@@ -1,24 +1,23 @@
 # Teams, reviews by risk, and the model by the work
 
-Wolfe runs a team of Claude agent sessions. This page says how a team is shaped, which model each
-member gets, and how many reviewers look at a PR.
+**Alpha** (`Wolfe`) directs **Beta** agents and **Pup** builders across isolated git worktrees. This page says how the pack is shaped, which model each member gets, and how many reviewers look at a PR.
 
 ## Teams
 
-- **One card, one agent, one branch, one PR.** Never stack a PR on another. A big project is split
-  into cards, one per planned PR, each with its own specialist.
-- A project with its own lead: the lead schedules a card per planned PR with an `Assigned to:` line
-  (the lead or a teammate) and a `Starts after:` line where order matters. The owners move the
+- **One card, one Pup, one branch, one PR.** Never stack a PR on another. A big project is split
+  into cards, one per planned PR, each with its own specialist Pup.
+- A project with its own Beta lead: the Beta schedules a card per planned PR with an `Assigned to:` line
+  (the lead or a Pup) and a `Starts after:` line where order matters. The owners move the
   cards as the PRs move.
-- **Agent limit.** `AGENT_LIMIT` (3 by default) card agents run at once. Reviewers do not count.
-- **Clashes.** Two agents never work in the same area at once. If an open PR or a running agent
+- **Pup limit.** `AGENT_LIMIT` (3 by default) Pup builders run at once. Reviewers do not count.
+- **Clashes.** Two Pups never work in the same area at once. If an open PR or a running Pup
   touches the same page, module or shared file, the later card waits.
-- Agents run inside the lead's session, each in its own worktree, and stop if the lead's session
-  stops. Talk to them through the lead.
-- **Start an agent** with the Agent tool: `subagent_type` general-purpose, `isolation: "worktree"`,
+- Built-in Pups run inside the lead's session, each in its own worktree, and stop if the lead's session
+  stops (`packrun` Pups run in separate processes). Talk to built-in Pups through the lead.
+- **Start a Pup** with the Agent tool (`subagent_type` general-purpose, `isolation: "worktree"`,
   `run_in_background: true`, a `model`, an `effort`, a description such as "card: <short name>",
-  and the worker brief (`agents/worker-brief.md`) as the prompt.
-- The lead hands out migration numbers, so two agents never take the same one.
+  and `agents/worker-brief.md` as the prompt) or dispatch via `packrun.ps1 -Role pup`.
+- The Alpha or Beta hands out migration numbers, so two Pups never take the same one.
 
 ## The model by the work
 

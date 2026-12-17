@@ -1,12 +1,12 @@
 ﻿<#
 .SYNOPSIS
-    packrun: Dispatches a bounded coding or research task to a low-cost CCR
-    (OpenRouter) or local (Ollama / vLLM) Claude Code worker without touching
-    your main Claude Max subscription session.
+    packrun: Dispatches a bounded coding or research task as a Pup (worker) on
+    a low-cost CCR (OpenRouter) or local (Ollama / vLLM) model without touching
+    your main Alpha (Wolfe) Claude Max subscription session.
 
     Every run streams JSON events under runs\ (<RunId>.meta.json +
     <RunId>.events.jsonl) so WolfeDen can display the conversation live while
-    printing the final assistant text cleanly to stdout for Wolfe.
+    printing the final assistant text cleanly to stdout for Alpha (Wolfe).
 
 .EXAMPLE
     powershell -NoProfile -ExecutionPolicy Bypass -File .\packrun.ps1 `
@@ -50,7 +50,7 @@ param(
     # Optional parent Claude session_id & explicit role for WolfeDen tree nesting.
     [string]$ParentSessionId = "",
 
-    [ValidateSet("", "wolfe", "manager", "worker", "reviewer")]
+    [ValidateSet("", "alpha", "beta", "pup", "reviewer", "wolfe", "manager", "worker")]
     [string]$Role = "",
 
     [ValidateSet("", "low", "medium", "high", "xhigh", "max")]

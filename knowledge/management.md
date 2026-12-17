@@ -98,7 +98,7 @@ threads that end in a decision record.
 - **Dual reporting makes the hybrid work:** a manager sets priorities, a peer group sets the
   professional standard.
 - **One person can sit on several planes,** such as a team and a standards council.
-**For us:** mission teams with managers, plus shared services (incident response, a review guild,
+**For us:** mission teams led by **Beta** agents, plus shared services (incident response, a review guild,
 the merge queue). Reviewers answer to a team for priorities and to the guild for standards.
 
 ### Modes of control
@@ -107,7 +107,7 @@ the merge queue). Reviewers answer to a team for priorities and to the guild for
 - **Culture** (shared values, so the group's interest comes first): when complexity, uncertainty
   and ambiguity (CUA) are high.
 High self-interest combined with high CUA produces chaos. **For us:** briefs and recipes are the
-contract for low-CUA work. High-CUA work goes to managers who carry the shared rules, memory and
+contract for low-CUA Pup work. High-CUA work goes to Alpha or Beta agents who carry the shared rules, memory and
 reasons.
 
 ### Task-relevant maturity (TRM)

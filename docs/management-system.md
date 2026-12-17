@@ -1,10 +1,10 @@
 # The management system
 
-This is the Director level of `docs/levels.md`.
+This is the Director level of `docs/levels.md` (**Alpha** + **Beta** + **Pups**).
 
-How the team lead, promoted to **Director**, runs a small fleet of agent teams. It adapts Andrew
+How **Alpha** (`Wolfe`), promoted to **Director**, runs a small fleet of **Beta**-led teams and **Pup** builders. It adapts Andrew
 Grove's *High Output Management* (1983) to agents. Grove's three ideas carry over almost unchanged:
-treat the work as production, judge a manager by the output of the teams they lead, and get peak
+treat the work as production, judge a Beta agent by the output of the team they lead, and get peak
 performance from each player. What changes is that the players are model instances. Their
 "motivation" is the brief and the context they get, and their cost shows up in tokens.
 
@@ -142,20 +142,20 @@ higher level.
 
 ## 7. Organisation: a hybrid of mission teams and functional services
 
-- **Mission teams** own an outcome end to end: a named team with a manager, its own board, its own
+- **Mission teams** own an outcome end to end: a named team with a **Beta** agent, its own board, its own
   label, and OKRs.
 - **Functional services** are shared across teams for economies of scale and consistent standards:
   - **incident response**, which also owns production access;
   - **a review guild**, a pool of top-tier security and runtime reviewers working to one standard;
   - **the merge queue and CI**.
-- **Dual reporting:** a reviewer serves the team's manager on priorities, and the guild's standard
+- **Dual reporting:** a reviewer serves the team's Beta on priorities, and the guild's standard
   (the security checklist) on how to judge. Peers on the guild agree the standard together.
-- **Span of control:** the Director keeps 4–8 direct reports (managers plus services). Past 8, add a
-  layer: a senior manager over related teams.
+- **Span of control:** Alpha keeps 4–8 direct reports (Beta agents plus services). Past 8, add a
+  layer: a senior Beta over related teams.
 - **Modes of control, by complexity, uncertainty and ambiguity (CUA):**
-  - **low CUA:** contracts (briefs, recipes, checklists) are enough;
+  - **low CUA:** contracts (briefs, recipes, checklists) are enough for Pups;
   - **high CUA:** cultural values are needed (shared rules, memory, the "why" behind decisions),
-    so high-CUA work goes to managers who carry that context, not to fresh builders.
+    so high-CUA work goes to Beta agents who carry that context, not to fresh Pups.
 
 ## 8. Planning and OKRs
 

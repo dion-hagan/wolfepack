@@ -201,7 +201,7 @@ def print_welcome_banner(t: Theme) -> None:
         r"        /  _        _  \     Your Cozy AI Coding Pack                 ",
         r"       |  (o)  /\  (o)  |    Built for Claude users new to agents     ",
         r"        \     /  \     /                                              ",
-        r"         \___(____)___/      Opus Team Lead + Cheap/Local Workers     ",
+        r"         \___(____)___/      Alpha Lead + Beta Leads + Cheap/Local Pups  ",
     ]
     print()
     for i, line in enumerate(wolf):
@@ -218,12 +218,13 @@ def print_welcome_banner(t: Theme) -> None:
             "Welcome to the Pack!",
             [
                 "Normally, chatting with Claude is like texting one smart friend.",
-                "WolfePack turns Claude into a TEAM LEAD ('Wolfe') who delegates",
-                "coding grunt work via `packrun` to fast, inexpensive worker models —",
-                "saving 70-90% of Claude API overages while keeping Opus quality.",
+                "WolfePack turns Claude into your ALPHA AGENT ('Wolfe') who directs",
+                "Beta managers and delegates bounded work via `packrun` to fast,",
+                "inexpensive Pups — saving 70-90% of Claude API quota while keeping",
+                "Opus quality.",
                 "",
-                "And `WolfeDen` gives you a warm, cozy dashboard to watch every",
-                "agent work live and jump into any conversation anytime.",
+                "And `WolfeDen` gives you a warm, cozy home base to watch Alpha,",
+                "Beta, and Pup threads live and jump into any conversation anytime.",
             ],
             color_fn=t.amber,
         )
@@ -233,20 +234,20 @@ def print_welcome_banner(t: Theme) -> None:
 def print_glossary_cards(t: Theme, interactive: bool = False, demo: bool = False) -> None:
     arch = [
         "  +------------------------------------------------------------------+",
-        "  |  YOU (Manager) -- set goals, approve PRs, answer hard questions  |",
+        "  |  YOU (Human Owner) -- set goals, approve PRs, answer hard calls  |",
         "  +----------------------------------+-------------------------------+",
         "                                     |",
         "                                     v  (Claude Pro/Max subscription)",
         "  +------------------------------------------------------------------+",
-        "  |  WOLFE (Orchestrator / Claude Code Opus)                         |",
+        "  |  WOLFE (Alpha Agent / Claude Code Opus)                          |",
         "  |  Plans work, writes tight briefs, reviews diffs, merges safe PRs |",
         "  +-----------------+--------------------------------+---------------+",
         "                    |                                |",
-        "     risky / auth   |                                |  routine cards",
+        "     domain teams   |                                |  bounded tasks",
         "                    v                                v  (packrun)",
         "  +-------------------------+    +-----------------------------------+",
-        "  | Native Claude Subagent  |    | CCR / Ollama / vLLM Workers       |",
-        "  | (Opus 5.5)              |    | DeepSeek / GLM-5.4 / Local Qwen4  |",
+        "  | Beta Agents             |    | packrun Pups (CCR / Ollama / vLLM)|",
+        "  | (Domain Managers)       |    | DeepSeek / GLM-5.4 / Local Qwen4  |",
         "  +-------------------------+    +--+----------------+---------------+",
         "                                    |                |",
         "                                    v                v",
@@ -257,11 +258,11 @@ def print_glossary_cards(t: Theme, interactive: bool = False, demo: bool = False
     ]
     print(t.bold(t.cyan("HOW THE PIECES FIT TOGETHER:")))
     for line in arch:
-        if "YOU" in line or "WOLFE" in line:
+        if "YOU" in line or "WOLFE" in line or "Alpha" in line:
             print(t.amber(line))
-        elif "WolfeDen" in line:
+        elif "WolfeDen" in line or "Beta" in line:
             print(t.gold(line))
-        elif "CCR" in line or "worktree" in line:
+        elif "CCR" in line or "packrun Pups" in line or "worktree" in line:
             print(t.emerald(line))
         else:
             print(t.slate(line))
@@ -270,25 +271,26 @@ def print_glossary_cards(t: Theme, interactive: bool = False, demo: bool = False
     worktree_art = [
         "  main checkout (clean!)     ~/code/my-app",
         "     |",
-        "     +--> worktree-1         .claude/worktrees/fix-login   (Worker A)",
-        "     +--> worktree-2         .claude/worktrees/add-tests   (Worker B)",
-        "     +--> worktree-3         .claude/worktrees/docs-polish (Worker C)",
+        "     +--> worktree-1         .claude/worktrees/fix-login   (Pup A)",
+        "     +--> worktree-2         .claude/worktrees/add-tests   (Pup B)",
+        "     +--> worktree-3         .claude/worktrees/docs-polish (Pup C)",
     ]
     print(
         box(
             t,
-            "JARGON DECODER #1: Agents, Orchestrators & Worktrees",
+            "JARGON DECODER #1: Alpha, Beta, Pups & Worktrees",
             [
                 f"{t.bold('Agent vs. Chat:')} Chat answers one question. An agent has tools",
                 "  (read files, edit code, run tests, use git) so it works in a loop",
                 "  until the job is verified.",
                 "",
-                f"{t.bold('Orchestrator vs. Worker:')} Instead of letting one expensive model",
-                "  burn quota reading 50 files, the Orchestrator (Wolfe) plans and",
-                "  reviews, while Workers execute well-scoped tasks cheaply.",
+                f"{t.bold('Alpha / Beta / Pups:')} Instead of letting one flagship model burn",
+                "  quota reading 50 files, Wolfe (Alpha) leads strategy and merges,",
+                "  Beta agents own larger domain streams, and Pups execute bounded",
+                "  tasks cheaply.",
                 "",
                 f"{t.bold('Git Worktree:')} A separate checked-out folder of your same git repo.",
-                "  It lets 3 workers edit 3 branches at once without stepping on",
+                "  It lets 3 Pups edit 3 branches at once without stepping on",
                 "  each other's files:",
                 *worktree_art,
             ],
@@ -306,14 +308,14 @@ def print_glossary_cards(t: Theme, interactive: bool = False, demo: bool = False
             t,
             "JARGON DECODER #2: WolfePack, packrun, WolfeDen & CCR",
             [
-                f"{t.bold('WolfePack:')} The team playbook & rules (Wolfe, Card Agents,",
+                f"{t.bold('WolfePack:')} The team playbook & rules (Alpha, Beta, Pups,",
                 "  Reviewers, Trello kanban flow, and safe-to-merge checklists).",
                 "",
-                f"{t.bold('packrun (packages/packrun):')} The worker harness that dispatches",
+                f"{t.bold('packrun (packages/packrun):')} The Pup harness that dispatches",
                 "  tasks to cheap cloud models or local GPUs and logs every event.",
                 "",
-                f"{t.bold('WolfeDen (packages/wolfeden):')} Your warm, cozy web home base",
-                "  on http://127.0.0.1:4100 to watch live threads & reply directly.",
+                f"{t.bold('WolfeDen (packages/wolfeden):')} Your warm, cozy home base",
+                "  on http://127.0.0.1:4100 to watch Alpha, Beta & Pup threads live.",
                 "",
                 f"{t.bold('CCR (Claude Code Router):')} A local translator on port 3456.",
                 "  Claude Code speaks Anthropic's API; CCR translates that so",
@@ -525,7 +527,7 @@ def print_preflight(t: Theme, env: dict[str, object]) -> None:
             "gh_auth": "gh auth login   (choose GitHub.com -> HTTPS -> Browser)",
             "claude": "npm install -g @anthropic-ai/claude-code   (or claude.ai/download)",
         }
-        hint_lines = ["Install the missing required tools before running live workers:", ""]
+        hint_lines = ["Install the missing required tools before running live Pups:", ""]
         for key in missing_req:
             if key in install_hints:
                 hint_lines.append(f"  * {key}: {t.bold(install_hints[key])}")
@@ -632,8 +634,8 @@ def run_act3_wolfepack(t: Theme, env: dict[str, object], demo: bool) -> None:
 
 def run_act4_ccr(t: Theme, env: dict[str, object], demo: bool) -> str:
     print_act_header(
-        t, 4, 7, "Worker Brains & Cost Control (CCR + OpenRouter)",
-        "Choose where your packrun workers run — and keep your Claude subscription safe."
+        t, 4, 7, "Pup Brains & Cost Control (CCR + OpenRouter)",
+        "Choose where your packrun Pups run — and keep your Alpha subscription safe."
     )
     chart = [
         "  Weekly spend for heavy multi-agent coding (after your Claude sub):",
@@ -646,7 +648,7 @@ def run_act4_ccr(t: Theme, env: dict[str, object], demo: bool) -> str:
         print(line)
     print()
 
-    print("  Pick your worker strategy:")
+    print("  Pick your Pup routing strategy:")
     print(f"    {t.bold('1.')} {t.emerald('Cloud Flash via OpenRouter')} (Recommended start: fast, ~$15-45/wk, any laptop)")
     print(f"    {t.bold('2.')} {t.violet('Local GPU Only')} ($0/token via Ollama or vLLM; needs 24-32GB+ VRAM / Unified RAM)")
     print(f"    {t.bold('3.')} {t.cyan('Hybrid: OpenRouter + Local GPU')} (Best of both worlds!)")
@@ -663,7 +665,7 @@ def run_act4_ccr(t: Theme, env: dict[str, object], demo: bool) -> str:
                 "     Leave vanilla `claude` untouched so Wolfe (Opus) stays on",
                 "     your flat-rate Claude subscription.",
                 "  2. Create an isolated profile named `Open Router` (CLI mode).",
-                "  3. Map EVERY model slot so subagents never leak to Anthropic API:",
+                "  3. Map EVERY model slot so Pups never leak to Anthropic API:",
                 "       * Default : deepseek/deepseek-v4.1-flash",
                 "       * Sonnet  : z-ai/glm-5.3-flash",
                 "       * Opus    : z-ai/glm-5.4",
@@ -701,7 +703,7 @@ def run_act4_ccr(t: Theme, env: dict[str, object], demo: bool) -> str:
 def run_act5_install_skill(t: Theme, demo: bool) -> None:
     print_act_header(
         t, 5, 7, "Install the `delegate-worker` Skill",
-        "Teaches Wolfe how and when to dispatch workers via packrun."
+        "Teaches Alpha (Wolfe) & Beta agents how and when to dispatch Pups via packrun."
     )
     src = REPO_DIR / "skills" / "delegate-worker" / "SKILL.md"
     dst = Path.home() / ".claude" / "skills" / "delegate-worker" / "SKILL.md"
@@ -744,7 +746,7 @@ def run_act6_local_gpu(t: Theme, env: dict[str, object], strategy: str) -> None:
                 "  knowledge parameters, but only activates ~3.8B per token — giving",
                 "  35B brains at 3B speed!",
                 "",
-                "  32GB VRAM Budget: [###### Weights ~21GB ######][### 131k KV ###]",
+                "  32GB VRAM Budget: [###### Weights ~21GB ######][### 64k KV ###]",
             ],
             color_fn=t.violet,
         )
@@ -753,7 +755,7 @@ def run_act6_local_gpu(t: Theme, env: dict[str, object], strategy: str) -> None:
     if strategy == "1":
         print(t.dim("  Since you picked Cloud Flash, you can skip local GPU setup for now!"))
     print(f"  * {t.bold('Quick local start (Ollama):')}  powershell -File {PACKRUN_DIR / 'start-ollama-64k.ps1'}")
-    print(f"  * {t.bold('Parallel agents (vLLM):')}      powershell -File {PACKRUN_DIR / 'start-vllm.ps1'}  (port 8100)")
+    print(f"  * {t.bold('Parallel Pups (vLLM):')}        powershell -File {PACKRUN_DIR / 'start-vllm.ps1'}  (port 8100)")
     print(f"  * {t.dim('Detected GPU:')} {t.cyan(str(env['gpu']))}")
 
 
@@ -765,7 +767,7 @@ def run_act7_launchpad(
 ) -> None:
     print_act_header(
         t, 7, 7, "Launchpad: Step Into WolfeDen",
-        "Start the cozy WolfeDen UI and watch your workers live."
+        "Start the cozy WolfeDen UI and watch your Alpha, Beta & Pup threads live."
     )
     suggested = projects_dir or detect_default_projects_dir()
     if demo:
@@ -776,7 +778,7 @@ def run_act7_launchpad(
             ok_cfg, msg_cfg = save_wolfeden_config(projects_dir, dry_run=False)
             print((t.emerald(f"  [OK] {msg_cfg}") if ok_cfg else t.rose(f"  {msg_cfg}")))
         else:
-            chosen = ask(t, "Default projects directory for WolfeDen (+ Send a Wolf)", default=suggested, demo=demo)
+            chosen = ask(t, "Default projects directory for WolfeDen (+ Send a Pup)", default=suggested, demo=demo)
             ok_cfg, msg_cfg = save_wolfeden_config(chosen, dry_run=False)
             print((t.emerald(f"  [OK] {msg_cfg}") if ok_cfg else t.rose(f"  {msg_cfg}")))
 
@@ -805,7 +807,7 @@ def run_act7_launchpad(
         '     -Model deepseek -PermissionMode plan -Label "first-test" `',
         f'     -Cwd {REPO_DIR} -Task "Summarize the folders here."',
         "",
-        f"{t.bold('3. Start Wolfe (Claude Code)')}:",
+        f"{t.bold('3. Start Wolfe (Alpha Agent)')}:",
         "   Open `claude` in your repo, paste `agents/wolfe.md`, then paste",
         f"   {t.cyan('packages/packrun/prompts/smoke-test-orchestrator.md')}!",
     ]

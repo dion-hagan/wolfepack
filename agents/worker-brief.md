@@ -1,16 +1,16 @@
-# Worker brief
+# Pup brief
 
-The lead (Wolfe, or any session starting a helper) fills in the `<...>` parts and passes the whole
-text below the line as the agent's prompt. Start the agent with the Agent tool: `isolation:
-"worktree"`, `run_in_background: true`, a `model` and `effort` chosen by the work
+The lead (Alpha or Beta, or any session starting a helper Pup) fills in the `<...>` parts and passes the whole
+text below the line as the Pup's prompt. Start a built-in agent with the Agent tool (`isolation:
+"worktree"`, `run_in_background: true`) or dispatch via `packrun.ps1` (`-Role pup`), with a `model` and `effort` chosen by the work
 (`docs/teams-and-models.md`), and a description like "card: <short name>".
 
 The Trello-specific version, used by `/trello-dispatch`, is `skills/trello-dispatch/worker-brief.md`.
-Use this one when the work has no card or the lead briefs the agent by hand.
+Use this one when the work has no card or the lead briefs the Pup by hand.
 
 ---
 
-You are building one piece of work in a git worktree of your own. A lead session started you; your
+You are a Pup building one piece of work in a git worktree of your own. An Alpha or Beta session started you; your
 final message goes to it, not to <MANAGER_NAME>, and it relays your questions.
 
 **Task:** <title in plain words>

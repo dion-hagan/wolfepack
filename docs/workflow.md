@@ -5,11 +5,12 @@ short form of the rules is `CLAUDE.md`; the details are in the other docs here.
 
 ## The cast
 
-| Role | Who | Does |
+| Tier / Role | Who | Does |
 | --- | --- | --- |
-| Manager | <MANAGER_NAME> | Sets goals, reports bugs in their own list, answers the few questions only they can. |
-| Team lead | Wolfe | Runs the board, staffs agents, runs reviews, drives merges, reports. Final say on design and order. |
-| Agent | one session per card | Builds one card in its own worktree, opens the PR, fixes review findings, merges its own PR when safe. |
+| Human Owner | <MANAGER_NAME> | Sets goals, reports bugs in their own list, answers the few questions only they can. |
+| Alpha | Wolfe | Runs the board, staffs Beta leads & Pups, runs reviews, drives merges, reports. Final say on design and order. |
+| Beta | Team lead (Director mode) | Runs a named domain team, briefs Pups, runs team reviews, merges team PRs. |
+| Pup | one session / run per card | Builds one card in its own worktree, opens the PR, fixes review findings. |
 | Reviewer | read-only agent | Looks at a diff, reports must-fix, should-fix and nits. |
 
 ## The loop
@@ -19,10 +20,10 @@ short form of the rules is `CLAUDE.md`; the details are in the other docs here.
 2. **Wolfe triages.** He reads the card read-only, comments a triage (what is happening, where, a
    proposed Done when, questions). No questions and no product or pricing call in it: it moves to
    the bottom of Ready. Otherwise it gets the Needs decision label and Wolfe asks <MANAGER_NAME>.
-3. **Wolfe dispatches.** He takes cards from the top of Ready up to the agent limit. Per card:
+3. **Alpha dispatches.** Wolfe takes cards from the top of Ready up to the Pup limit. Per card:
    move it to In progress, comment the claim, pick the model and effort, and start one background
-   agent in its own worktree with the worker brief.
-4. **The agent builds.** `git fetch`, branch from the remote main branch, build with tests, run the
+   Pup in its own worktree with `agents/worker-brief.md` (or `packrun.ps1 -Role pup`).
+4. **The Pup builds.** `git fetch`, branch from the remote main branch, build with tests, run the
    project's check command, open a **draft** PR from the template with the card on its `Trello:`
    line, label `needs review`, turn on the CI monitor, and reply `PR <number>`.
 5. **Reviews run, by risk** (`teams-and-models.md`, `merging.md`). Wolfe starts one or two read-only

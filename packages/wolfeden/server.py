@@ -338,6 +338,7 @@ def _get_ui_config():
         "update_status": dict(_UPDATE_STATUS),
         "pinned_ids": _clean_id_list(cfg.get("pinned_ids")),
         "archived_ids": _clean_id_list(cfg.get("archived_ids")),
+        "auto_archive_pups": bool(cfg.get("auto_archive_pups", True)),
         "model_display_mode": display_mode,
         "model_aliases": _clean_model_aliases(cfg.get("model_aliases")),
     }
@@ -544,18 +545,37 @@ def _clean_custom_title(title):
     return text if len(text) <= 36 else text[:33].rstrip() + "..."
 
 
+_ROLE_ALIASES = {
+    "alpha": "alpha",
+    "wolfe": "alpha",
+    "orchestrator": "alpha",
+    "beta": "beta",
+    "manager": "beta",
+    "pup": "pup",
+    "worker": "pup",
+    "reviewer": "reviewer",
+}
+
+
+def _normalize_role(role):
+    if not isinstance(role, str):
+        return None
+    return _ROLE_ALIASES.get(role.strip().lower())
+
+
 def _detect_role(source, label, custom_title="", explicit_role=None, is_subagent=False):
-    if explicit_role in ("wolfe", "manager", "worker", "reviewer"):
-        return explicit_role
+    norm = _normalize_role(explicit_role)
+    if norm:
+        return norm
     combined = ("%s %s" % (custom_title or "", label or "")).lower()
     if not is_subagent and source == "claude":
-        if "wolfe" in combined or "you're the orchestrator" in combined or "team lead" in combined:
-            return "wolfe"
+        if "alpha" in combined or "wolfe" in combined or "you're the orchestrator" in combined or "team lead" in combined:
+            return "alpha"
     if "reviewer" in combined or "code review" in combined or "read-only code review" in combined:
         return "reviewer"
-    if "manager" in combined or "design team" in combined or "architect" in combined or "planner" in combined:
-        return "manager"
-    return "worker"
+    if "beta" in combined or "manager" in combined or "design team" in combined or "architect" in combined or "planner" in combined:
+        return "beta"
+    return "pup"
 
 
 def _smart_title(custom_title, raw_label, role, fallback_id=""):
@@ -606,14 +626,16 @@ def _smart_title(custom_title, raw_label, role, fallback_id=""):
         if picked:
             phrase = " ".join(w if w.isupper() else w.capitalize() for w in picked)
             return phrase
-        if role == "wolfe":
-            return "Wolfe Orchestrator"
-        if role == "manager":
-            return "Agent Team Manager"
+        if role == "alpha":
+            return "Wolfe (Alpha)"
+        if role == "beta":
+            return "Beta Agent Lead"
         if role == "reviewer":
             return "PR Code Reviewer"
+        if role == "pup":
+            return "Pup Session"
 
-    return str(fallback_id or "Agent Session")[:24]
+    return str(fallback_id or "Pup Session")[:24]
 
 
 def _repo_root(cwd):
@@ -1149,14 +1171,14 @@ def _list_sessions():
         if sid and not s.get("is_subagent") and sid not in by_sid:
             by_sid[sid] = s
 
-    # Identify Wolfe / orchestrator anchors by repo root.
-    wolfe_sessions = [s for s in sessions if s.get("role") == "wolfe"]
-    wolfe_by_repo = {}
-    for w in wolfe_sessions:
+    # Identify Alpha (Wolfe) orchestrator anchors by repo root.
+    alpha_sessions = [s for s in sessions if s.get("role") == "alpha"]
+    alpha_by_repo = {}
+    for w in alpha_sessions:
         root = _repo_root(w.get("cwd"))
-        if root and root not in wolfe_by_repo:
-            wolfe_by_repo[root] = w
-    latest_wolfe = wolfe_sessions[0] if wolfe_sessions else None
+        if root and root not in alpha_by_repo:
+            alpha_by_repo[root] = w
+    latest_alpha = alpha_sessions[0] if alpha_sessions else None
 
     for s in sessions:
         parent_id = None
@@ -1165,19 +1187,19 @@ def _list_sessions():
             parent_id = by_sid[psid]["id"]
         elif s.get("source") == "harness":
             root = _repo_root(s.get("cwd"))
-            if root and root in wolfe_by_repo:
-                parent_id = wolfe_by_repo[root]["id"]
-            elif s.get("sender") != "user" and latest_wolfe is not None:
-                parent_id = latest_wolfe["id"]
+            if root and root in alpha_by_repo:
+                parent_id = alpha_by_repo[root]["id"]
+            elif s.get("sender") != "user" and latest_alpha is not None:
+                parent_id = latest_alpha["id"]
         s["parent_id"] = parent_id
 
-    # Promote any parent that has child sessions to manager (unless already wolfe),
+    # Promote any parent that has child sessions from Pup to Beta (unless already Alpha),
     # and ensure no cycle exists in parent_id links.
     parent_ids_with_kids = {s["parent_id"] for s in sessions if s.get("parent_id")}
     for pid in parent_ids_with_kids:
         p = by_id.get(pid)
-        if p and p.get("role") == "worker":
-            p["role"] = "manager"
+        if p and p.get("role") == "pup":
+            p["role"] = "beta"
 
     for s in sessions:
         seen = {s["id"]}
@@ -1712,7 +1734,7 @@ def _normalize_harness_event(obj):
     ts = obj.get("timestamp")
     if kind == "harness_user":
         sender = _coerce_text(obj.get("sender"))
-        items.append({"kind": "user", "sender": "You" if sender == "user" else "Wolfe / Orchestrator",
+        items.append({"kind": "user", "sender": "You" if sender == "user" else "Alpha (Wolfe)",
                       "text": _coerce_text(obj.get("text")), "timestamp": ts})
     elif kind == "harness_stderr":
         items.append({"kind": "stderr", "text": _coerce_text(obj.get("text")), "timestamp": ts})
@@ -2184,6 +2206,11 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self._json(400, {"error": "model_aliases must be an object"})
                 return
             updates["model_aliases"] = _clean_model_aliases(payload["model_aliases"])
+        if "auto_archive_pups" in payload:
+            if not isinstance(payload["auto_archive_pups"], bool):
+                self._json(400, {"error": "auto_archive_pups must be a boolean"})
+                return
+            updates["auto_archive_pups"] = payload["auto_archive_pups"]
         if updates:
             try:
                 _write_wolfeden_config(updates)

@@ -12,13 +12,12 @@ label and self-merge sections, and keep the rest (reporting, shell pitfalls, mem
 
 ## 1. Who is who
 
-- **<MANAGER_NAME> is the manager.** They set goals and answer the few questions only they can answer.
-- **Wolfe is the team lead.** Wolfe is a long-running session (titled "Wolfe") that staffs agent
-  sessions, runs the board, relays messages and reports to <MANAGER_NAME>. **Wolfe's decisions are final.**
+- **<MANAGER_NAME> is the human owner.** They set goals and answer the few questions only they can answer.
+- **Wolfe is the Alpha agent (top-level team lead).** Wolfe is a long-running session (titled "Wolfe") that staffs Beta leads and Pup agents, runs the board, relays messages and reports to <MANAGER_NAME>. **Wolfe's decisions are final.**
   Wolfe makes design calls, merge order, staffing and what is ready, and tells <MANAGER_NAME> each decision
   and its reason in chat. <MANAGER_NAME> can overrule; nobody else can.
-- **Agent sessions** each build one card in their own git worktree, open a PR and merge it
-  themselves when it is safe.
+- **Beta agents** lead domain teams at Director level, staffing Pups and managing team boards (`agents/manager-brief.md`).
+- **Pup sessions** each build one card or bounded task in their own git worktree (`agents/worker-brief.md` or `packrun`), open a PR and merge it when safe.
 - **Reviewers** are read-only agents that look at a diff and report.
 - Treat this like a real team of software engineers. A session that is unsure asks the team lead
   (or <MANAGER_NAME>, for the items in section 2), not the other way round.
@@ -360,7 +359,7 @@ database or console access:
 
 ## 21. Legal questions are logged, not blockers
 
-Unless the manager says otherwise: an open legal question (a grey area in how data may be used, a
+Unless the human owner says otherwise: an open legal question (a grey area in how data may be used, a
 licence reading, whether an opt-out is needed) goes as one line on a single running "Lawyer session
 questions" card on the ops board, and the work continues. Build so a later compliance fix is cheap: a
 feature switch, an opt-out hook, data kept rather than destroyed. Never ship something known to be

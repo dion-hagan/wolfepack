@@ -6,15 +6,15 @@
         /  _        _  \     Your Cozy AI Coding Pack
        |  (o)  /\  (o)  |    Built for Claude users new to agents
         \     /  \     /
-         \___(____)___/      Opus Team Lead + Cheap/Local Workers
+        \___(____)___/      Alpha Lead + Beta Leads + Cheap/Local Pups
 ```
 
 > **Named in homage to Wolfe, the guy who taught me how to be a real engineer.**
 >
-> Normally, chatting with Claude is like texting one smart friend. **WolfePack** turns Claude into a **Team Lead (`Wolfe`)** backed by a warm, cozy monorepo:
-> - **WolfePack (root)** — The team playbook, rules, Trello kanban workflow, and safe-to-merge checklists.
-> - **[`packrun`](packages/packrun/)** — The worker harness that dispatches coding grunt work to cheap cloud models (**DeepSeek**, **GLM-5.4**) or your local GPU (**Qwen4** via Ollama / vLLM), cutting Claude API overages by ~70–90%.
-> - **[`WolfeDen`](packages/wolfeden/)** — A warm, cozy local web dashboard (`http://127.0.0.1:4100`) where you watch every agent work live and jump into any conversation directly.
+> Normally, chatting with Claude is like texting one smart friend. **WolfePack** turns Claude into your **Alpha Agent (`Wolfe`)** backed by a warm, cozy monorepo:
+> - **WolfePack (root)** — The pack playbook, rules, Trello kanban workflow, and safe-to-merge checklists across **Alpha**, **Beta**, and **Pup** tiers.
+> - **[`packrun`](packages/packrun/)** — The **Pup** harness that dispatches bounded tasks to cheap cloud models (**DeepSeek**, **GLM-5.4**) or your local GPU (**Qwen4** via Ollama / vLLM), cutting Claude API overages by ~70–90%.
+> - **[`WolfeDen`](packages/wolfeden/)** — A warm, cozy local web home base (`http://127.0.0.1:4100`) where you watch every **Alpha**, **Beta**, and **Pup** thread live and jump into any conversation directly.
 >
 > It is **project-neutral**: point it at any repository and any pair of Trello boards by filling in one config file.
 
@@ -62,20 +62,20 @@ Useful agent flags: `--agent --dry-run` (inspect without modifying files), `--ag
 
 ```text
   +------------------------------------------------------------------+
-  |  YOU (Manager) -- set goals, approve PRs, answer hard questions  |
+  |  YOU (Human Owner) -- set goals, approve PRs, answer hard calls  |
   +----------------------------------+-------------------------------+
                                      |
                                      v  (Claude Pro/Max subscription)
   +------------------------------------------------------------------+
-  |  WOLFE (Orchestrator / Claude Code Opus)                         |
+  |  WOLFE (Alpha Agent / Claude Code Opus)                          |
   |  Plans work, writes tight briefs, reviews diffs, merges safe PRs |
   +-----------------+--------------------------------+---------------+
                     |                                |
-     risky / auth   |                                |  routine cards
+     domain teams   |                                |  bounded tasks
                     v                                v  (packrun)
   +-------------------------+    +-----------------------------------+
-  | Native Claude Subagent  |    | CCR / Ollama / vLLM Workers       |
-  | (Opus 5.5)              |    | DeepSeek / GLM-5.4 / Local Qwen4  |
+  | Beta Agents             |    | packrun Pups (CCR / Ollama / vLLM)|
+  | (Domain Managers)       |    | DeepSeek / GLM-5.4 / Local Qwen4  |
   +-------------------------+    +--+----------------+---------------+
                                     |                |
                                     v                v
@@ -100,16 +100,16 @@ Useful agent flags: `--agent --dry-run` (inspect without modifying files), `--ag
 ## Jargon Decoder (Plain English for First-Timers)
 
 - **Agent vs. Chat:** Chat answers one question. An **agent** has tools (`Read`, `Edit`, `Bash`, `git`) so it can explore code, make changes, run tests, and fix its own mistakes in a loop until verified.
-- **Orchestrator vs. Worker:** Letting one expensive flagship model read 50 files burns quota fast. **Wolfe** (the Orchestrator, on your Claude subscription) plans, coordinates, and reviews, while **Workers** execute tight, well-scoped briefs cheaply via `packrun`.
-- **Git Worktree:** A separate checked-out folder of your same git repo so 3 workers can edit 3 branches simultaneously without colliding:
+- **Alpha / Beta / Pups:** Letting one expensive flagship model read 50 files burns quota fast. **Alpha (`Wolfe`)** leads strategy and merges, **Beta agents** manage domain streams, and **Pups** execute tight, well-scoped briefs cheaply via `packrun`.
+- **Git Worktree:** A separate checked-out folder of your same git repo so 3 Pups can edit 3 branches simultaneously without colliding:
   ```text
   main checkout (clean!)     ~/code/my-app
      |
-     +--> worktree-1         .claude/worktrees/fix-login   (Worker A)
-     +--> worktree-2         .claude/worktrees/add-tests   (Worker B)
-     +--> worktree-3         .claude/worktrees/docs-polish (Worker C)
+     +--> worktree-1         .claude/worktrees/fix-login   (Pup A)
+     +--> worktree-2         .claude/worktrees/add-tests   (Pup B)
+     +--> worktree-3         .claude/worktrees/docs-polish (Pup C)
   ```
-- **CCR (Claude Code Router):** A local translator on port `3456`. Claude Code speaks Anthropic's API; CCR translates that so `packrun` workers can run on **OpenRouter** (DeepSeek / GLM) or local **vLLM** — while leaving your vanilla `claude` command untouched on your Claude Pro/Max subscription.
+- **CCR (Claude Code Router):** A local translator on port `3456`. Claude Code speaks Anthropic's API; CCR translates that so `packrun` Pups can run on **OpenRouter** (DeepSeek / GLM) or local **vLLM** — while leaving your vanilla `claude` command untouched on your Claude Pro/Max subscription.
 - **Context / Quantization / MoE (for local GPUs):**
   - **Context Window:** Working memory size (agents need `64k–131k+` tokens; Ollama defaults to `4k–8k` unless configured via `packages/packrun/start-ollama-64k.ps1`).
   - **Quantization (`4-bit` / `NVFP4`):** Shrinks model weights ~4× so smart models fit in `32 GB` VRAM with minimal quality loss.
@@ -129,17 +129,19 @@ Useful agent flags: `--agent --dry-run` (inspect without modifying files), `--ag
   +--------------+--------------+--------------+--------------+
 ```
 
-- **<MANAGER_NAME> is the manager.** You set goals, report bugs in plain words, and answer the few questions only you can (money, accounts, secrets, pricing, legal).
-- **Wolfe is the team lead.** A long-running Claude session (`agents/wolfe.md`) that staffs agents, runs the Trello board, coordinates reviews, drives merges, and reports back with a status table.
-- **Card agents** each take one card in an isolated git worktree, open a PR, and merge it once it passes the safe-to-merge checklist.
+- **<MANAGER_NAME> is the human owner.** You set goals, report bugs in plain words, and answer the few questions only you can (money, accounts, secrets, pricing, legal).
+- **Alpha (Wolfe)** is the top-level lead (`agents/wolfe.md`) that staffs the pack, runs the Trello board, coordinates reviews, drives merges, and reports back with a status table.
+- **Beta agents** (`agents/manager-brief.md`) lead domain teams at Director level, staffing Pups and managing team boards.
+- **Pups** (`agents/worker-brief.md` or `packrun`) each take one card or bounded task in an isolated git worktree, open a PR, and finish cleanly.
 - **Reviewers** are read-only agents. Risky changes (migrations, billing, auth, security) get two reviewers plus a top-tier security reviewer.
 
-| Role | Who | Reads | Writes |
+| Tier / Role | Who | Reads | Writes |
 | --- | --- | --- | --- |
-| Manager | `<MANAGER_NAME>` | status tables, the boards | their list on the board, answers in chat |
-| Team lead | Wolfe (`agents/wolfe.md`) | everything | board moves, comments, reviews, merges, reports. No feature code |
-| Card agent | one background session per card (`agents/worker-brief.md` or `packrun`) | its card, the repo | one branch, one PR |
-| Reviewer | read-only agents (`agents/reviewer-briefs.md`) | one diff | one report |
+| Human Owner | `<MANAGER_NAME>` | status tables, the boards | their list on the board, answers in chat |
+| Alpha | Wolfe (`agents/wolfe.md`) | everything | board moves, comments, reviews, merges, reports. No feature code |
+| Beta | Domain lead (`agents/manager-brief.md`) | team board, team diffs | team coordination, team PRs & merges |
+| Pup | One task/card runner (`agents/worker-brief.md` or `packrun`) | its card/brief, the repo | one branch, one PR |
+| Reviewer | Read-only agents (`agents/reviewer-briefs.md`) | one diff | one report |
 | Docs reviewer | Sonnet / Flash reviewer | a docs-only diff | one short report |
 
 ---
@@ -155,7 +157,7 @@ wolfepack/
   install.ps1 / install.sh   installs CLAUDE.md, skills, and starter config
   LICENSE                    MIT
   packages/
-    packrun/                 worker execution harness (OpenRouter + Ollama + vLLM)
+    packrun/                 Pup execution harness (OpenRouter + Ollama + vLLM)
       packrun.ps1            streams JSON logs to runs/, returns clean stdout
       start-ollama-64k.ps1   sets 64k context + q8_0 KV cache for Ollama
       start-vllm.ps1         runs Qwen4-35B-A3B-NVFP4 on :8100 w/ 64k context
@@ -187,7 +189,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\packages\wolfeden\start-wo
 ```
 
 Open **`http://127.0.0.1:4100`** (or install it as a standalone desktop PWA) to:
-- Watch **Wolfe's native Claude sessions/subagents** and **`packrun` workers** live in a nested tree with **Pinned / Archived** threads, **PR CI badges**, unread dots, and desktop notifications.
+- Watch **Alpha (`Wolfe`), Beta agents,** and **`packrun` Pups** live in a single-row-filtered tree with **Pinned / Archived** threads (including **auto-archive for finished Pups**), **PR CI badges**, unread dots, and desktop notifications.
 - Compare **Claude Cloud API Savings** and **Claude Ultra quota offload %** live in the **Usage** tab, or customize **Claude (`Opus` / `Sonnet` / `Haiku`) ↔ CCR** naming in **Settings**.
 - Expand **Thinking** blocks and paired **Tool Call** cards (`Read`, `Edit`, `Bash` + exit status), jump anywhere with **`Ctrl+K`**, or message any agent directly (`--resume`).
 
@@ -220,7 +222,7 @@ Without the remaining full-setup steps:
 3. **Run the setup wizard:** `.\setup.ps1` (Windows) or `./setup.sh` (macOS/Linux), or let your agent run `python setup.py --agent`.
 4. **Fill in `~/.claude/wolfepack.config.yaml`:** replace `<OWNER>/<REPO>`, `<BOARD_URL>`, `<OPS_BOARD_URL>`, and your repo's check command.
 5. **Make the Trello boards:** agent board + private ops board per `docs/trello-board.md`, and connect **Trello** in `claude.ai` → Settings → Connectors.
-6. **Configure Claude Code Router (CCR) for `packrun` workers:**
+6. **Configure Claude Code Router (CCR) for `packrun` Pups:**
    - Add your **OpenRouter** provider (`deepseek/deepseek-v4.1-flash`, `z-ai/glm-5.3-flash`, `z-ai/glm-5.4`).
    - Create an isolated profile named **`Open Router`** — **never** set Effect Scope to `System default` (so vanilla `claude` stays on your Claude subscription).
    - Map Default/Haiku/Sonnet/Opus/Fable slots explicitly and uncheck any `claude-*` models.

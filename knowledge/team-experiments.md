@@ -13,13 +13,13 @@
   merge, and escalations to the Director.
 - **Result:** pending.
 
-### Experiment 2: managers per team (in progress)
-- **Change:** each mission team gets a manager agent (top tier, medium effort). It owns staffing,
-  reviews, fix rounds and merges, and reports to the Director only at milestones. Each team has a
+### Experiment 2: Beta leads per team (in progress)
+- **Change:** each mission team gets a **Beta agent** (top tier, medium effort). It owns staffing Pups,
+  reviews, fix rounds and merges, and reports to Alpha only at milestones. Each team has a
   clever name, a coloured label for its PRs, and its own board.
-- **Hypothesis:** the Director's context is the scaling limit; managers absorb the builders' and
+- **Hypothesis:** Alpha's context is the scaling limit; Beta agents absorb the Pups' and
   reviewers' handoffs, so more teams can run in parallel.
-- **Early signal:** within 10 minutes, one manager escalated a real cross-team conflict (a duplicate
+- **Early signal:** within 10 minutes, one Beta escalated a real cross-team conflict (a duplicate
   mechanism being built by another team) with a proposal and a fallback, and it was settled in one
   reply.
 - **Result:** pending.
