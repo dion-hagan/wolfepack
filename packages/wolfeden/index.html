@@ -3008,7 +3008,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
     const roots = [];
     for (const s of visibleSessions) {
       if (pinnedSet.has(s.id)) continue;
-      if (s.parent_id && byId.has(s.parent_id) && !pinnedSet.has(s.parent_id)) {
+      if (s.parent_id && byId.has(s.parent_id)) {
         childrenMap.get(s.parent_id).push(s);
       } else {
         roots.push(s);
@@ -3024,7 +3024,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
       }
       return best;
     }
-    pinnedList.sort(function (a, b) { return sessionTs(b) - sessionTs(a); });
+    pinnedList.sort(function (a, b) { return latestDescTs(b) - latestDescTs(a); });
     roots.sort(function (a, b) {
       const aKids = (childrenMap.get(a.id) || []).length > 0 ? 0 : 1;
       const bKids = (childrenMap.get(b.id) || []).length > 0 ? 0 : 1;
@@ -3064,7 +3064,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
       pinHdr.textContent = "Pinned";
       frag.appendChild(pinHdr);
       for (const p of pinnedList) {
-        frag.appendChild(buildSessionButton(p, false, false, 0));
+        frag.appendChild(renderNode(p, 0));
       }
       if (roots.length) {
         const allHdr = document.createElement("div");
