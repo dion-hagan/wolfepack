@@ -23,7 +23,7 @@
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet("deepseek", "glm", "glm-pro", "local-qwen", "local-vllm", "antigravity-pro", "antigravity-flash", "antigravity-flash-lite", "codex-gpt", "codex-mini")]
+    [ValidatePattern('^(deepseek|glm|glm-pro|local-qwen|local-vllm|antigravity-pro|antigravity-flash|antigravity-flash-lite|codex-gpt|codex-mini|OpenRouter/[A-Za-z0-9._-]+/[A-Za-z0-9._:-]+(\[1m\])?|ollama/[A-Za-z0-9._:-]+|vLLM/[A-Za-z0-9._:-]+)$')]
     [string]$Model = "deepseek",
 
     [string]$Task = "",
@@ -204,9 +204,12 @@ $modelMap = @{
     "codex-mini"             = "OpenRouter/openai/gpt-5.4-mini"
 }
 
-$resolvedModel = $modelMap[$Model]
-if ($Model -eq "local-qwen") {
-    $resolvedModel = "ollama/qwen4:35b-a3b"
+$resolvedModel = if ($modelMap.ContainsKey($Model)) {
+    $modelMap[$Model]
+} elseif ($Model -eq "local-qwen") {
+    "ollama/qwen4:35b-a3b"
+} else {
+    $Model
 }
 
 $startStamp = Get-IsoTimestampUtc
@@ -369,7 +372,7 @@ function Invoke-WorkerCli {
         [Parameter(Mandatory = $true)][string]$PromptBody,
         [Parameter(Mandatory = $true)][string[]]$CliArgs
     )
-    if ($Model -eq "local-qwen") {
+    if ($Model -eq "local-qwen" -or $Model -like "ollama/*") {
         if (-not (Test-Path -LiteralPath $localConfigDir)) {
             New-Item -ItemType Directory -Path $localConfigDir -Force | Out-Null
         }
@@ -387,7 +390,9 @@ function Invoke-WorkerCli {
             $env:CLAUDE_CODE_MAX_CONTEXT_TOKENS = "60000"
             $ErrorActionPreference = "Continue"
 
-            $PromptBody | & claude --model "qwen4:35b-a3b" @CliArgs 2>&1 | & $processStream
+            $ollamaTag = ($resolvedModel -replace '^ollama/', '')
+            if (-not $ollamaTag) { $ollamaTag = "qwen4:35b-a3b" }
+            $PromptBody | & claude --model $ollamaTag @CliArgs 2>&1 | & $processStream
             $runState.lastExitCode = $LASTEXITCODE
         } finally {
             $ErrorActionPreference = $prevEap

@@ -239,6 +239,17 @@ _FAILOVER_MODEL_MAP = {
 
 _BUILTIN_BY_ID = {p["id"]: p for p in DEFAULT_PROFILES}
 _PROFILE_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$")
+_DYNAMIC_MODEL_RE = re.compile(
+    r"^(?:OpenRouter/[A-Za-z0-9._-]+/[A-Za-z0-9._:-]+(?:\[1m\])?|ollama/[A-Za-z0-9._:-]+|vLLM/[A-Za-z0-9._:-]+)$"
+)
+
+
+def is_supported_model_id(val):
+    """Return True for built-in alias keys or validated OpenRouter/local model routes."""
+    if not isinstance(val, str):
+        return False
+    cleaned = val.strip()
+    return cleaned in PROVIDER_MODELS or bool(_DYNAMIC_MODEL_RE.match(cleaned))
 _PROFILES_LOCK = threading.Lock()
 _CREATE_NO_WINDOW = 0x08000000
 _LOCAL_PROBE_TIMEOUT_S = 0.4
@@ -472,7 +483,7 @@ def _normalize_profile_dict(raw, fallback_builtin=None):
     if isinstance(raw_slots, dict):
         for role in SLOT_ROLES:
             val = raw_slots.get(role)
-            if isinstance(val, str) and val.strip() in PROVIDER_MODELS:
+            if isinstance(val, str) and is_supported_model_id(val):
                 slots[role] = val.strip()
 
     failover = raw.get("failover")
@@ -641,7 +652,7 @@ def save_profile(payload, path=None):
                 if model_id is None or str(model_id).strip() == "":
                     continue
                 cleaned_model = str(model_id).strip()
-                if cleaned_model not in PROVIDER_MODELS:
+                if not is_supported_model_id(cleaned_model):
                     raise ValueError(f"Unknown model id for slot '{role}': {cleaned_model}")
                 base_slots[role] = cleaned_model
 
@@ -1056,10 +1067,11 @@ def run_provider_prompt(model, prompt, cwd, effort="", permission_mode="acceptEd
             ok, text, err = _parse_json_cli_output(proc.stdout, proc.stderr, proc.returncode)
             return _result(ok, text=text, transport="native", error=err)
 
-        if model == "local-qwen":
+        if model == "local-qwen" or model.startswith("ollama/"):
             claude_exe = _find_claude_bin()
             if not claude_exe:
                 return _result(False, error="claude CLI not found for local-qwen adapter")
+            ollama_tag = model[len("ollama/"):] if model.startswith("ollama/") else "qwen4:35b-a3b"
             local_cfg = pathlib.Path.home() / ".claude" / "worker-profiles" / "local-qwen"
             local_cfg.mkdir(parents=True, exist_ok=True)
             env["ANTHROPIC_BASE_URL"] = "http://127.0.0.1:11434"
@@ -1070,7 +1082,7 @@ def run_provider_prompt(model, prompt, cwd, effort="", permission_mode="acceptEd
             cmd = [
                 claude_exe,
                 "--model",
-                "qwen4:35b-a3b",
+                ollama_tag,
                 "-p",
                 prompt,
                 "--permission-mode",
@@ -1084,8 +1096,8 @@ def run_provider_prompt(model, prompt, cwd, effort="", permission_mode="acceptEd
             ok, text, err = _parse_json_cli_output(proc.stdout, proc.stderr, proc.returncode)
             return _result(ok, text=text, transport="ollama", error=err)
 
-        if model in ("deepseek", "glm", "glm-pro", "local-vllm"):
-            resolved = meta["openrouter_model"]
+        if model in ("deepseek", "glm", "glm-pro", "local-vllm") or model.startswith(("OpenRouter/", "vLLM/")):
+            resolved = meta["openrouter_model"] if meta else model
             proc, wrap_err = _run_ccr_turn(resolved, prompt, cwd, effort, mode, timeout, env)
             if wrap_err:
                 return _result(False, error=wrap_err)

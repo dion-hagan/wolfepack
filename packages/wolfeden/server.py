@@ -44,6 +44,7 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 import providers as _providers  # noqa: E402
 import council as _council  # noqa: E402
+import recommender as _recommender  # noqa: E402
 ROOT = HERE.parent.parent
 PACKRUN_DIR = ROOT / "packages" / "packrun"
 RUNS_DIR = PACKRUN_DIR / "runs"
@@ -88,6 +89,10 @@ ALLOWED_MODELS = (
     "antigravity-pro", "antigravity-flash", "antigravity-flash-lite",
     "codex-gpt", "codex-mini",
 )
+
+
+def _is_valid_run_model(val):
+    return isinstance(val, str) and (val.strip() in ALLOWED_MODELS or _providers.is_supported_model_id(val))
 ALLOWED_PERMISSION_MODES = ("acceptEdits", "plan", "default")
 ALLOWED_EFFORTS = ("", "low", "medium", "high", "xhigh", "max")
 ALLOWED_CLAUDE_MODELS = ("", "opus", "sonnet", "fable", "haiku")
@@ -4295,7 +4300,7 @@ def _execute_handoff(source, key, payload):
         raise ValueError("handoff summary is required")
     target_model = str(payload.get("target_model") or "").strip()
     if not target_model:
-        if source == "harness" and meta.get("model") in ALLOWED_MODELS:
+        if source == "harness" and _is_valid_run_model(meta.get("model")):
             target_model = meta["model"]
         else:
             target_model = "claude-opus"
@@ -4357,7 +4362,7 @@ def _execute_handoff(source, key, payload):
             _ACTIVE_CLAUDE_PROCS[canonical_tmp] = proc.pid
             result = {"ok": True, "source": "claude", "session_id": new_sid, "handoff_from": meta["id"], "warm": False}
     else:
-        if target_model not in ALLOWED_MODELS:
+        if not _is_valid_run_model(target_model):
             raise ValueError("invalid target_model")
         mode = str(payload.get("permission_mode") or meta.get("permission_mode") or "acceptEdits")
         if mode not in ALLOWED_PERMISSION_MODES:
@@ -4543,6 +4548,28 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/config" and len(parts) == 2:
             self._json(200, _get_ui_config())
+            return
+        if path == "/api/setup/hardware" and len(parts) == 3:
+            hw = _recommender.detect_hardware()
+            cat = _recommender.load_model_catalog(refresh_remote=False)
+            self._json(200, {"hardware": hw, "catalog_stats": cat.get("stats", {})})
+            return
+        if path == "/api/catalog/models" and len(parts) == 3:
+            refresh = str(query.get("refresh", ["0"])[0]).lower() in ("1", "true", "yes")
+            cat = _recommender.load_model_catalog(refresh_remote=refresh)
+            models = list(cat.get("models") or [])
+            q_str = str(query.get("q", [""])[0]).strip().lower()
+            fam_str = str(query.get("family", [""])[0]).strip().lower()
+            if fam_str:
+                models = [m for m in models if str(m.get("provider_family") or "").lower() == fam_str]
+            if q_str:
+                models = [
+                    m for m in models
+                    if q_str in str(m.get("id") or "").lower()
+                    or q_str in str(m.get("display_name") or "").lower()
+                    or q_str in str(m.get("route_key") or "").lower()
+                ]
+            self._json(200, {"models": models, "stats": cat.get("stats", {})})
             return
         if path == "/api/update/status":
             q_ch = query.get("channel", [None])[0]
@@ -4874,6 +4901,21 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self._json(500, {"error": "could not store upload: %s" % exc})
                 return
             self._json(201, saved)
+            return
+        if path == "/api/setup/recommend":
+            try:
+                rec = _recommender.recommend_pack_config(
+                    workload=payload.get("workload", "medium"),
+                    budget_amount=float(payload.get("budget_amount", 50.0) or 0.0),
+                    budget_period=payload.get("budget_period", "monthly"),
+                    preferred_cloud=payload.get("preferred_cloud", "auto"),
+                    hardware=payload.get("hardware"),
+                    refresh_remote=bool(payload.get("refresh_remote", False)),
+                )
+            except (ValueError, TypeError) as exc:
+                self._json(400, {"error": str(exc)})
+                return
+            self._json(200, rec)
             return
         if path == "/api/profiles":
             try:
@@ -5405,11 +5447,11 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             self._json(409, {"error": "working directory no longer exists"})
             return
         if source == "harness":
-            if req_model and req_model not in ALLOWED_MODELS:
+            if req_model and not _is_valid_run_model(req_model):
                 self._json(400, {"error": "invalid model"})
                 return
             model = req_model or meta.get("model")
-            if model not in ALLOWED_MODELS:
+            if not _is_valid_run_model(model):
                 model = "deepseek"
         elif req_model and not _valid_claude_model(req_model):
             self._json(400, {"error": "invalid model"})
@@ -5510,7 +5552,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if tier not in ("pup", "beta", "alpha"):
             tier = "pup"
         alpha_profile = payload.get("alpha_profile") if isinstance(payload.get("alpha_profile"), dict) else {}
-        if model not in ALLOWED_MODELS:
+        if not _is_valid_run_model(model):
             self._json(400, {"error": "invalid model"})
             return
         if mode not in ALLOWED_PERMISSION_MODES:

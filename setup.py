@@ -862,6 +862,60 @@ def install_delegate_skill(dry_run: bool = False) -> tuple[bool, str]:
     return True, f"installed delegate-worker skill -> {dst}"
 
 
+def _import_recommender():
+    if str(WOLFEDEN_DIR) not in sys.path:
+        sys.path.insert(0, str(WOLFEDEN_DIR))
+    import recommender  # type: ignore[import-not-found]
+    return recommender
+
+
+def build_pack_recommendation(
+    workload: str = "medium",
+    budget: float = 50.0,
+    budget_period: str = "monthly",
+    preferred_cloud: str = "auto",
+    refresh_catalog: bool = False,
+) -> dict:
+    rec_mod = _import_recommender()
+    return rec_mod.recommend_pack_config(
+        workload=workload,
+        budget_amount=float(budget),
+        budget_period=budget_period,
+        preferred_cloud=preferred_cloud,
+        refresh_remote=refresh_catalog,
+    )
+
+
+def save_recommended_profile(rec: dict, dry_run: bool = False) -> tuple[bool, str]:
+    if str(WOLFEDEN_DIR) not in sys.path:
+        sys.path.insert(0, str(WOLFEDEN_DIR))
+    import providers  # type: ignore[import-not-found]
+    prof = rec.get("recommended_profile") or {}
+    if dry_run:
+        return True, f"would save recommended profile '{prof.get('name')}' -> {PROFILES_CONFIG_PATH}"
+    state = providers.save_profile(prof, path=PROFILES_CONFIG_PATH)
+    providers.set_active_profile(profile_id=prof.get("id"), path=PROFILES_CONFIG_PATH)
+    return True, f"saved & activated '{prof.get('name')}' ({len(state.get('profiles', []))} packs)"
+
+
+def print_recommendation_summary(t: Theme, rec: dict) -> None:
+    hw = rec.get("hardware") or {}
+    cat = rec.get("catalog_stats") or {}
+    est = rec.get("estimated_cost") or {}
+    rb = rec.get("role_breakdown") or {}
+    lines = [
+        f"Hardware : {hw.get('gpu_name', 'CPU')} ({hw.get('vram_gb', 0)} GB VRAM, {hw.get('ram_gb', 0)} GB RAM, tier={hw.get('tier')})",
+        f"Catalog  : {cat.get('total_models', 0)} models ({cat.get('openrouter_count', 0)} OpenRouter/cloud, {cat.get('local_count', 0)} local)",
+        f"Est Cost : ${est.get('weekly_usd', 0):.2f}/wk (${est.get('monthly_usd', 0):.2f}/mo, fit={est.get('budget_fit')}, {est.get('savings_vs_all_flagship_pct', 0)}% below all-flagship)",
+        "",
+    ]
+    for role in ("alpha", "beta", "pup", "reviewer", "scout"):
+        info = rb.get(role) or {}
+        alts = ", ".join(a.get("route_key", "") for a in (info.get("alternatives") or [])[:2])
+        lines.append(f"  {role.title():<9} -> {info.get('route_key', '?')} (${info.get('weekly_cost_usd', 0):.2f}/wk)" + (f" [alts: {alts}]" if alts else ""))
+    print(box(t, "SMART PACK ADVISOR RECOMMENDATION", lines, color_fn=t.emerald))
+
+
 def install_init_skill(dry_run: bool = False) -> tuple[bool, str]:
     """Install skills/init/SKILL.md to ~/.claude/skills/init/SKILL.md."""
     src = REPO_DIR / "skills" / "init" / "SKILL.md"
@@ -1452,6 +1506,12 @@ def run_agent_mode(
     app_shortcut: bool | None = None,
     default_provider: str | None = None,
     add_provider: str | None = None,
+    recommend: bool = False,
+    workload: str = "medium",
+    budget: float = 50.0,
+    budget_period: str = "monthly",
+    preferred_cloud: str = "auto",
+    refresh_catalog: bool = False,
 ) -> int:
     """Non-interactive setup mode returning structured JSON for AI coding agents."""
     env = detect_environment()
@@ -1484,6 +1544,17 @@ def run_agent_mode(
                 "ok": True,
                 "detail": f"provider profiles already configured (active={cur_act}, enabled={', '.join(cur_en)}) -> {PROFILES_CONFIG_PATH}",
             })
+    rec_result = None
+    if recommend:
+        rec_result = build_pack_recommendation(
+            workload=workload,
+            budget=budget,
+            budget_period=budget_period,
+            preferred_cloud=preferred_cloud,
+            refresh_catalog=refresh_catalog,
+        )
+        ok_rec, msg_rec = save_recommended_profile(rec_result, dry_run=dry_run)
+        actions_taken.append({"step": "pack_advisor", "ok": ok_rec, "detail": msg_rec})
 
     target_dir = projects_dir or detect_default_projects_dir()
     if projects_dir or (not skip_install and not WOLFEDEN_CONFIG_PATH.exists()):
@@ -1645,6 +1716,8 @@ def run_agent_mode(
         },
         "status": "needs_user_action" if user_actions else "ready",
     }
+    if rec_result is not None:
+        payload["recommendation"] = rec_result
     print(json.dumps(payload, indent=2))
     if dry_run:
         return 0
@@ -1680,6 +1753,18 @@ def main() -> int:
                         help="Set the default WolfeDen provider pack (claude, neon, codex, hybrid).")
     parser.add_argument("--add-provider", choices=SUPPORTED_PROVIDERS, default=None,
                         help="Add an enabled provider (claude, neon, codex, hybrid) to ~/.claude/wolfeden-profiles.json without changing an existing default.")
+    parser.add_argument("--recommend", action="store_true",
+                        help="Run the hardware & budget Pack Advisor across all frontier CCR/OpenRouter models.")
+    parser.add_argument("--workload", choices=("light", "medium", "heavy", "swarm"), default="medium",
+                        help="Expected coding agent volume for --recommend.")
+    parser.add_argument("--budget", type=float, default=50.0,
+                        help="Target spend budget in USD for --recommend (default: 50).")
+    parser.add_argument("--budget-period", choices=("weekly", "monthly"), default="monthly",
+                        help="Budget period for --budget (default: monthly).")
+    parser.add_argument("--preferred-cloud", choices=("auto", "claude", "antigravity", "codex", "openrouter", "local_only"), default="auto",
+                        help="Preferred cloud family or local_only for --recommend.")
+    parser.add_argument("--refresh-catalog", action="store_true",
+                        help="Fetch fresh OpenRouter model catalog during --recommend.")
     parser.add_argument("--demo", action="store_true", help="Non-interactive preview of the full 7-act walkthrough.")
     parser.add_argument("--check", action="store_true", help="Run only the live preflight system check.")
     parser.add_argument("--glossary", action="store_true", help="Print the Jargon Decoder & architecture diagrams.")
@@ -1696,9 +1781,29 @@ def main() -> int:
             app_shortcut=args.app_shortcut,
             default_provider=args.default_provider,
             add_provider=args.add_provider,
+            recommend=args.recommend,
+            workload=args.workload,
+            budget=args.budget,
+            budget_period=args.budget_period,
+            preferred_cloud=args.preferred_cloud,
+            refresh_catalog=args.refresh_catalog,
         )
 
     t = Theme(enabled=not args.no_color)
+
+    if args.recommend:
+        rec = build_pack_recommendation(
+            workload=args.workload,
+            budget=args.budget,
+            budget_period=args.budget_period,
+            preferred_cloud=args.preferred_cloud,
+            refresh_catalog=args.refresh_catalog,
+        )
+        print_recommendation_summary(t, rec)
+        if not args.dry_run:
+            ok_r, msg_r = save_recommended_profile(rec, dry_run=False)
+            print(t.emerald(f"  [OK] {msg_r}") if ok_r else t.rose(f"  [ERR] {msg_r}"))
+        return 0
 
     if args.add_provider:
         if args.default_provider:

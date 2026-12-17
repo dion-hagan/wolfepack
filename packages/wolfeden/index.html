@@ -2900,6 +2900,61 @@ table.usage-table tr:last-child td { border-bottom: none; }
           <div class="mono" style="color:var(--dim);margin-top:8px">Requires <span style="color:var(--muted)">ngrok config add-authtoken &lt;TOKEN&gt;</span> once in your terminal; reserve your free static domain at dashboard.ngrok.com.</div>
         </div>
 
+        <div class="settings-card" id="packAdvisorCard">
+          <div class="split-head">
+            <div>
+              <strong>Smart Pack Advisor</strong>
+              <div class="mono" id="advisorHardwareText" style="color:var(--dim);margin-top:2px">Scanning local hardware &amp; CCR/OpenRouter frontier catalog...</div>
+            </div>
+            <button class="btn-ghost" id="advisorRefreshCatalogBtn" type="button" style="font-size:11.5px;padding:4px 10px">Refresh OpenRouter Catalog</button>
+          </div>
+          <div class="profile-editor-grid" style="margin-top:10px">
+            <div>
+              <label for="advisorWorkload">Expected Workload</label>
+              <select id="advisorWorkload">
+                <option value="light">Light (solo / side-project)</option>
+                <option value="medium" selected>Medium (daily feature work)</option>
+                <option value="heavy">Heavy (parallel multi-PRs)</option>
+                <option value="swarm">Swarm (continuous pack ops)</option>
+              </select>
+            </div>
+            <div>
+              <label for="advisorBudget">Budget ($ USD)</label>
+              <input id="advisorBudget" type="number" min="0" step="5" value="50">
+            </div>
+            <div>
+              <label for="advisorPeriod">Budget Period</label>
+              <select id="advisorPeriod">
+                <option value="monthly" selected>Per Month</option>
+                <option value="weekly">Per Week</option>
+              </select>
+            </div>
+            <div>
+              <label for="advisorCloud">Preferred Cloud / Local</label>
+              <select id="advisorCloud">
+                <option value="auto" selected>Auto (Best Value Mix)</option>
+                <option value="claude">Claude (Anthropic + OpenRouter)</option>
+                <option value="antigravity">Neon (Gemini / Antigravity)</option>
+                <option value="codex">Codex (OpenAI GPT-5)</option>
+                <option value="openrouter">OpenRouter Frontier Mix</option>
+                <option value="local_only">Fully Local GPU ($0/token)</option>
+              </select>
+            </div>
+          </div>
+          <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:10px;align-items:center">
+            <span class="mono" id="advisorStatusMsg" style="color:var(--dim)"></span>
+            <button class="btn-send" id="advisorRunBtn" type="button" style="font-size:12px;padding:5px 12px">Recommend Pack</button>
+          </div>
+          <div id="advisorResultBox" style="display:none;margin-top:12px;padding-top:10px;border-top:1px solid var(--border)">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px">
+              <div class="mono" id="advisorCostLine" style="color:var(--ok);font-weight:600"></div>
+              <button class="btn-send" id="advisorApplyBtn" type="button" style="font-size:12px;padding:5px 12px">Apply as Active Pack</button>
+            </div>
+            <div id="advisorNotes" class="mono" style="color:var(--dim);margin-bottom:8px;font-size:11.5px"></div>
+            <div id="advisorRolesList" style="display:flex;flex-direction:column;gap:6px"></div>
+          </div>
+        </div>
+
         <div class="settings-card" id="packProfilesCard">
           <div class="split-head">
             <div>
@@ -3498,6 +3553,19 @@ table.usage-table tr:last-child td { border-bottom: none; }
     resetAliasesBtn: document.getElementById("resetAliasesBtn"),
     settingsDefaultCwd: document.getElementById("settingsDefaultCwd"),
     saveDefaultCwdBtn: document.getElementById("saveDefaultCwdBtn"),
+    advisorHardwareText: document.getElementById("advisorHardwareText"),
+    advisorRefreshCatalogBtn: document.getElementById("advisorRefreshCatalogBtn"),
+    advisorWorkload: document.getElementById("advisorWorkload"),
+    advisorBudget: document.getElementById("advisorBudget"),
+    advisorPeriod: document.getElementById("advisorPeriod"),
+    advisorCloud: document.getElementById("advisorCloud"),
+    advisorStatusMsg: document.getElementById("advisorStatusMsg"),
+    advisorRunBtn: document.getElementById("advisorRunBtn"),
+    advisorResultBox: document.getElementById("advisorResultBox"),
+    advisorCostLine: document.getElementById("advisorCostLine"),
+    advisorApplyBtn: document.getElementById("advisorApplyBtn"),
+    advisorNotes: document.getElementById("advisorNotes"),
+    advisorRolesList: document.getElementById("advisorRolesList"),
     settingsNotifyToggle: document.getElementById("settingsNotifyToggle"),
     settingsNotifyHint: document.getElementById("settingsNotifyHint"),
     winPills: document.getElementById("winPills"),
@@ -3915,6 +3983,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
     } else if (isSettings) {
       syncSettingsView();
       fetchConfig();
+      if (window._fetchAdvisorHardware) window._fetchAdvisorHardware();
     } else if (state.activeId && state.activeMeta) {
       markSeen(state.activeId, state.activeMeta.updated_at);
       renderSidebar();
@@ -6503,27 +6572,134 @@ table.usage-table tr:last-child td { border-bottom: none; }
       }
     });
   }
-  if (el.packProfileList) {
-    el.packProfileList.addEventListener("click", async function (ev) {
-      const actBtn = ev.target.closest("[data-activate-pack]");
-      if (actBtn) {
-        await setActivePackState({ profile_id: actBtn.dataset.activatePack });
-        return;
+    if (el.packProfileList) {
+      el.packProfileList.addEventListener("click", async function (ev) {
+        const actBtn = ev.target.closest("[data-activate-pack]");
+        if (actBtn) {
+          await setActivePackState({ profile_id: actBtn.dataset.activatePack });
+          return;
+        }
+        const delBtn = ev.target.closest("[data-del-pack]");
+        if (delBtn) {
+          try {
+            const res = await fetch("/api/profiles/" + encodeURIComponent(delBtn.dataset.delPack), { method: "DELETE" });
+            const data = await res.json().catch(function () { return {}; });
+            if (res.ok && data.active_profile_id) {
+              state.packProfiles = data;
+              renderPackControls();
+              renderSidebar();
+            }
+          } catch (_) {}
+        }
+      });
+    }
+
+    let lastRecommendation = null;
+
+    async function fetchAdvisorHardware() {
+      if (!el.advisorHardwareText) return;
+      try {
+        const res = await fetch("/api/setup/hardware");
+        if (!res.ok) return;
+        const d = await res.json();
+        const hw = d.hardware || {};
+        const cat = d.catalog_stats || {};
+        const rt = hw.local_runtimes || {};
+        const runtimes = ["vllm", "ollama"].filter(function (k) { return rt[k] && rt[k].available; }).join(", ") || "none running";
+        el.advisorHardwareText.textContent = (hw.gpu_name || "CPU-only") + " (" + (hw.vram_gb || 0) + " GB VRAM · " + (hw.ram_gb || 0) + " GB RAM · " + (hw.cpu_cores || "?") + " cores · local: " + runtimes + ") · " + (cat.total_models || 0) + " frontier models loaded";
+      } catch (_) {}
+    }
+    window._fetchAdvisorHardware = fetchAdvisorHardware;
+
+    function renderRecommendation(rec) {
+      if (!rec || !el.advisorResultBox) return;
+      lastRecommendation = rec;
+      const est = rec.estimated_cost || {};
+      el.advisorCostLine.textContent = "Est. " + fmtMoney(est.weekly_usd, false) + "/wk (" + fmtMoney(est.monthly_usd, false) + "/mo · " + (est.budget_fit || "fit") + " · " + (est.savings_vs_all_flagship_pct || 0) + "% vs all-flagship)";
+      const notes = [].concat(rec.warnings || [], rec.setup_tips || []);
+      el.advisorNotes.textContent = notes.join(" · ");
+      const rb = rec.role_breakdown || {};
+      const roles = ["alpha", "beta", "pup", "reviewer", "scout"];
+      el.advisorRolesList.innerHTML = roles.map(function (r) {
+        const info = rb[r] || {};
+        const opts = [{ route_key: info.route_key, display_name: info.display_name, weekly_cost_usd: info.weekly_cost_usd }]
+          .concat(Array.isArray(info.alternatives) ? info.alternatives : []);
+        const selectHtml = opts.map(function (o) {
+          const priceBit = o.weekly_cost_usd != null ? (" — $" + Number(o.weekly_cost_usd).toFixed(2) + "/wk") : "";
+          return '<option value="' + esc(o.route_key) + '">' + esc((o.display_name || o.route_key) + priceBit) + '</option>';
+        }).join("");
+        return '<div class="profile-row">'
+          + '<div class="profile-row-meta" style="flex:1"><strong style="text-transform:capitalize">' + esc(r) + '</strong>'
+          + '<div class="profile-row-sub">' + esc(info.why || "") + '</div></div>'
+          + '<select class="ctrl-select" data-advisor-role="' + esc(r) + '" style="max-width:290px">' + selectHtml + '</select>'
+          + '</div>';
+      }).join("");
+      el.advisorResultBox.style.display = "block";
+    }
+
+    async function runPackAdvisor(refreshRemote) {
+      if (!el.advisorRunBtn) return;
+      el.advisorRunBtn.disabled = true;
+      if (el.advisorRefreshCatalogBtn) el.advisorRefreshCatalogBtn.disabled = true;
+      if (el.advisorStatusMsg) { el.advisorStatusMsg.textContent = refreshRemote ? "Refreshing OpenRouter catalog..." : "Computing optimal pack..."; el.advisorStatusMsg.style.color = "var(--dim)"; }
+      try {
+        const res = await fetch("/api/setup/recommend", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            workload: el.advisorWorkload ? el.advisorWorkload.value : "medium",
+            budget_amount: Number(el.advisorBudget ? el.advisorBudget.value : 50),
+            budget_period: el.advisorPeriod ? el.advisorPeriod.value : "monthly",
+            preferred_cloud: el.advisorCloud ? el.advisorCloud.value : "auto",
+            refresh_remote: Boolean(refreshRemote),
+          }),
+        });
+        const data = await res.json().catch(function () { return {}; });
+        if (!res.ok) {
+          if (el.advisorStatusMsg) { el.advisorStatusMsg.textContent = data.error || ("HTTP " + res.status); el.advisorStatusMsg.style.color = "var(--danger)"; }
+          return;
+        }
+        renderRecommendation(data);
+        if (refreshRemote) fetchAdvisorHardware();
+        if (el.advisorStatusMsg) el.advisorStatusMsg.textContent = "";
+      } catch (err) {
+        if (el.advisorStatusMsg) { el.advisorStatusMsg.textContent = err.message; el.advisorStatusMsg.style.color = "var(--danger)"; }
+      } finally {
+        el.advisorRunBtn.disabled = false;
+        if (el.advisorRefreshCatalogBtn) el.advisorRefreshCatalogBtn.disabled = false;
       }
-      const delBtn = ev.target.closest("[data-del-pack]");
-      if (delBtn) {
+    }
+
+    if (el.advisorRunBtn) el.advisorRunBtn.addEventListener("click", function () { runPackAdvisor(false); });
+    if (el.advisorRefreshCatalogBtn) el.advisorRefreshCatalogBtn.addEventListener("click", function () { runPackAdvisor(true); });
+    if (el.advisorApplyBtn) {
+      el.advisorApplyBtn.addEventListener("click", async function () {
+        if (!lastRecommendation || !lastRecommendation.recommended_profile) return;
+        const prof = Object.assign({}, lastRecommendation.recommended_profile);
+        const slots = Object.assign({}, prof.slots || {});
+        for (const sel of el.advisorRolesList.querySelectorAll("[data-advisor-role]")) {
+          if (sel.dataset.advisorRole && sel.value) slots[sel.dataset.advisorRole] = sel.value;
+        }
+        prof.slots = slots;
+        el.advisorApplyBtn.disabled = true;
         try {
-          const res = await fetch("/api/profiles/" + encodeURIComponent(delBtn.dataset.delPack), { method: "DELETE" });
+          const res = await fetch("/api/profiles", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(prof),
+          });
           const data = await res.json().catch(function () { return {}; });
-          if (res.ok && data.active_profile_id) {
+          if (res.ok) {
             state.packProfiles = data;
-            renderPackControls();
-            renderSidebar();
+            await setActivePackState({ profile_id: prof.id });
+            if (el.advisorStatusMsg) { el.advisorStatusMsg.textContent = "Applied as active pack!"; el.advisorStatusMsg.style.color = "var(--ok)"; }
           }
-        } catch (_) {}
-      }
-    });
-  }
+        } catch (_) {
+        } finally {
+          el.advisorApplyBtn.disabled = false;
+        }
+      });
+    }
 
   if (el.updateChannelSelect) {
     el.updateChannelSelect.addEventListener("change", async function () {
