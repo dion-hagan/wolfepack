@@ -1,0 +1,346 @@
+<#
+.SYNOPSIS
+    packrun: Dispatches a bounded coding or research task to a low-cost CCR
+    (OpenRouter) or local (Ollama / vLLM) Claude Code worker without touching
+    your main Claude Max subscription session.
+
+    Every run streams JSON events under runs\ (<RunId>.meta.json +
+    <RunId>.events.jsonl) so WolfeDen can display the conversation live while
+    printing the final assistant text cleanly to stdout for Wolfe.
+
+.EXAMPLE
+    powershell -NoProfile -ExecutionPolicy Bypass -File .\packrun.ps1 `
+        -Model deepseek -Cwd C:\code\my-repo -Task "Add unit tests for foo.py and run pytest"
+
+.EXAMPLE
+    powershell -NoProfile -ExecutionPolicy Bypass -File .\packrun.ps1 `
+        -Model local-qwen -PermissionMode plan -Cwd C:\code\my-repo -TaskFile C:\Temp\brief.md
+
+.EXAMPLE
+    powershell -NoProfile -ExecutionPolicy Bypass -File .\packrun.ps1 `
+        -Model local-vllm -Cwd C:\code\my-repo -TaskFile C:\Temp\brief.md `
+        -Label "Refactor payment service" -ResumeSessionId 4355c30e-e207-4407-98b5-fdb9dea8a811
+#>
+[CmdletBinding()]
+param(
+    [ValidateSet("deepseek", "glm", "glm-pro", "local-qwen", "local-vllm")]
+    [string]$Model = "deepseek",
+
+    [string]$Task = "",
+
+    [string]$TaskFile = "",
+
+    [string]$Cwd = (Get-Location).Path,
+
+    [ValidateSet("acceptEdits", "plan", "default")]
+    [string]$PermissionMode = "acceptEdits",
+
+    # Human-readable title shown in the WolfeDen sidebar (defaults to prompt's first 60 chars).
+    [string]$Label = "",
+
+    # Run log id (defaults to a timestamp + short guid).
+    [string]$RunId = "",
+
+    # Resume an existing Claude Code session (appends --resume <id>).
+    [string]$ResumeSessionId = "",
+
+    # Recorded on the synthetic user turn ("orchestrator" or "user").
+    [string]$Sender = "orchestrator",
+
+    [int]$MaxTurns = 30,
+
+    [string[]]$AllowedTools = @(
+        "Read", "Edit", "Write", "Glob", "Grep",
+        "Bash(python -m unittest *)",
+        "Bash(python -m pytest *)",
+        "Bash(pytest *)",
+        "Bash(python scripts/check.py *)",
+        "Bash(ruff *)",
+        "Bash(deno task *)",
+        "Bash(git status*)",
+        "Bash(git diff*)",
+        "PowerShell(python -m unittest *)",
+        "PowerShell(python -m pytest *)",
+        "PowerShell(pytest *)",
+        "PowerShell(python scripts/check.py *)",
+        "PowerShell(ruff *)",
+        "PowerShell(deno task *)",
+        "PowerShell(git status*)",
+        "PowerShell(git diff*)"
+    )
+)
+
+$ErrorActionPreference = "Stop"
+
+if (-not $Task -and -not $TaskFile) {
+    Write-Error "Provide either -Task or -TaskFile."
+    exit 2
+}
+
+if ($TaskFile) {
+    if (-not (Test-Path -LiteralPath $TaskFile)) {
+        Write-Error "TaskFile not found: $TaskFile"
+        exit 2
+    }
+    $promptText = Get-Content -LiteralPath $TaskFile -Raw -Encoding UTF8
+} else {
+    $promptText = $Task
+}
+
+if (-not (Test-Path -LiteralPath $Cwd)) {
+    Write-Error "Working directory not found: $Cwd"
+    exit 2
+}
+
+# --- Run logging (WolfeDen) ----------------------------------------------------------
+$utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+
+if (-not $RunId) {
+    $RunId = "$(Get-Date -Format 'yyyyMMdd-HHmmss')-$([guid]::NewGuid().ToString('N').Substring(0,6))"
+}
+if (-not $Label) {
+    $oneLine = ($promptText -replace '\s+', ' ').Trim()
+    if ($oneLine.Length -gt 60) { $oneLine = $oneLine.Substring(0, 60) }
+    $Label = $oneLine
+}
+
+$runsDir = Join-Path $PSScriptRoot "runs"
+if (-not (Test-Path -LiteralPath $runsDir)) {
+    New-Item -ItemType Directory -Path $runsDir -Force | Out-Null
+}
+
+$metaPath = Join-Path $runsDir "$RunId.meta.json"
+$eventsPath = Join-Path $runsDir "$RunId.events.jsonl"
+
+function Get-IsoTimestampUtc {
+    return [DateTime]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ")
+}
+
+function Write-RunMeta {
+    param([Parameter(Mandatory = $true)][System.Collections.Specialized.OrderedDictionary]$Meta)
+    [System.IO.File]::WriteAllText($metaPath, ($Meta | ConvertTo-Json -Depth 8) + "`n", $utf8NoBom)
+}
+
+function Write-StderrEvent {
+    param([string]$Text)
+    $evt = [ordered]@{
+        type      = "harness_stderr"
+        timestamp = (Get-IsoTimestampUtc)
+        text      = $Text
+    } | ConvertTo-Json -Compress
+    [System.IO.File]::AppendAllText($eventsPath, $evt + "`n", $utf8NoBom)
+}
+
+$ccrWrapper = Join-Path $env:APPDATA "claude-code-router\bin\ccr-claude-code-wrapper-claude-code.cmd"
+$localConfigDir = Join-Path $env:USERPROFILE ".claude\worker-profiles\local-qwen"
+
+$modelMap = @{
+    "deepseek"    = "OpenRouter/deepseek/deepseek-v4.1-flash[1m]"
+    "glm"         = "OpenRouter/z-ai/glm-5.3-flash[1m]"
+    "glm-pro"     = "OpenRouter/z-ai/glm-5.4"
+    "local-vllm"  = "vLLM/qwen4-35b-a3b"
+}
+
+$resolvedModel = $modelMap[$Model]
+if ($Model -eq "local-qwen") {
+    $resolvedModel = "ollama/qwen4:35b-a3b"
+}
+
+$startStamp = Get-IsoTimestampUtc
+if ($ResumeSessionId -and (Test-Path -LiteralPath $metaPath)) {
+    try {
+        $prevMeta = Get-Content -LiteralPath $metaPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($prevMeta.started_at) { $startStamp = [string]$prevMeta.started_at }
+        if (-not $PSBoundParameters.ContainsKey("Label") -and $prevMeta.label) {
+            $Label = [string]$prevMeta.label
+        }
+    } catch { }
+}
+$nowStamp = Get-IsoTimestampUtc
+$meta = [ordered]@{
+    run_id          = $RunId
+    label           = $Label
+    model           = $Model
+    resolved_model  = $resolvedModel
+    cwd             = $Cwd
+    permission_mode = $PermissionMode
+    status          = "running"
+    pid             = $PID
+    started_at      = $startStamp
+    updated_at      = $nowStamp
+    finished_at     = $null
+    exit_code       = $null
+    duration_s      = $null
+    session_id      = $(if ($ResumeSessionId) { $ResumeSessionId } else { $null })
+    usage           = $null
+}
+Write-RunMeta -Meta $meta
+
+# Synthetic user turn so WolfeDen shows the brief before any model output arrives.
+$firstTurn = [ordered]@{
+    type      = "harness_user"
+    timestamp = $nowStamp
+    sender    = $Sender
+    text      = $promptText
+} | ConvertTo-Json -Compress
+if ($ResumeSessionId -and (Test-Path -LiteralPath $eventsPath)) {
+    [System.IO.File]::AppendAllText($eventsPath, $firstTurn + "`n", $utf8NoBom)
+} else {
+    [System.IO.File]::WriteAllText($eventsPath, $firstTurn + "`n", $utf8NoBom)
+}
+
+# Mutable run state, shared with the pipeline's process block (reference type).
+$runState = @{
+    finalResultText   = ""
+    lastAssistantText = ""
+    usage             = $null
+}
+
+# Handles each stream-json line in real time: appends it to the run log, tracks
+# the final result, and surfaces real stderr lines.
+$processStream = {
+    process {
+        $line = $_.ToString()
+
+        if ($line -match '^\[claude-code:unrecognized_model\]') { return }
+        if ($line -match "We're changing auto mode to no longer charge for classifier") { return }
+        if (-not $line.Trim()) { return }
+
+        if ($line.TrimStart().StartsWith("{")) {
+            [System.IO.File]::AppendAllText($eventsPath, $line + "`n", $utf8NoBom)
+            $ev = $null
+            try { $ev = $line | ConvertFrom-Json } catch { }
+            if ($null -eq $ev) { return }
+
+            if ($ev.session_id -and $ev.session_id -ne $meta.session_id) {
+                $meta["session_id"] = [string]$ev.session_id
+                $meta["updated_at"] = Get-IsoTimestampUtc
+                Write-RunMeta -Meta $meta
+            }
+
+            if ($ev.type -eq "assistant" -and $ev.message) {
+                $textParts = @()
+                foreach ($b in @($ev.message.content)) {
+                    if ($b -and $b.type -eq "text" -and $b.text) { $textParts += [string]$b.text }
+                }
+                if ($textParts.Count -gt 0) { $runState.lastAssistantText = ($textParts -join "") }
+            }
+
+            if ($ev.type -eq "result") {
+                if ($null -ne $ev.result) { $runState.finalResultText = [string]$ev.result }
+                $runState.usage = [ordered]@{
+                    usage          = $ev.usage
+                    total_cost_usd = $ev.total_cost_usd
+                    num_turns      = $ev.num_turns
+                    duration_ms    = $ev.duration_ms
+                    is_error       = $ev.is_error
+                    subtype        = $ev.subtype
+                }
+                $meta["usage"] = $runState.usage
+                $meta["updated_at"] = Get-IsoTimestampUtc
+                Write-RunMeta -Meta $meta
+            }
+            return
+        }
+
+        # Non-JSON line (real stderr or a CLI banner): log it and echo it.
+        Write-StderrEvent -Text $line
+        Write-Output $line
+    }
+}
+
+$sw = [System.Diagnostics.Stopwatch]::StartNew()
+$exitCode = $null
+Push-Location -LiteralPath $Cwd
+try {
+    $claudeArgs = @(
+        "-p",
+        "--permission-mode", $PermissionMode,
+        "--max-turns", $MaxTurns.ToString(),
+        "--output-format", "stream-json",
+        "--verbose"
+    )
+    if ($ResumeSessionId) {
+        $claudeArgs += @("--resume", $ResumeSessionId)
+    }
+    if ($PermissionMode -ne "plan" -and $AllowedTools -and $AllowedTools.Count -gt 0) {
+        $claudeArgs += @("--allowedTools", ($AllowedTools -join ","))
+    }
+
+    if ($Model -eq "local-qwen") {
+        if (-not (Test-Path -LiteralPath $localConfigDir)) {
+            New-Item -ItemType Directory -Path $localConfigDir -Force | Out-Null
+        }
+        $prevBaseUrl = $env:ANTHROPIC_BASE_URL
+        $prevAuthToken = $env:ANTHROPIC_AUTH_TOKEN
+        $prevApiKey = $env:ANTHROPIC_API_KEY
+        $prevConfigDir = $env:CLAUDE_CONFIG_DIR
+        $prevMaxCtx = $env:CLAUDE_CODE_MAX_CONTEXT_TOKENS
+        $prevEap = $ErrorActionPreference
+        try {
+            $env:ANTHROPIC_BASE_URL = "http://127.0.0.1:11434"
+            $env:ANTHROPIC_AUTH_TOKEN = "ollama"
+            $env:ANTHROPIC_API_KEY = ""
+            $env:CLAUDE_CONFIG_DIR = $localConfigDir
+            $env:CLAUDE_CODE_MAX_CONTEXT_TOKENS = "60000"
+            $ErrorActionPreference = "Continue"
+
+            Write-Host "[packrun] model=$resolvedModel (local-qwen) mode=$PermissionMode cwd=$Cwd" -ForegroundColor Cyan
+            $promptText | & claude --model "qwen4:35b-a3b" @claudeArgs 2>&1 | & $processStream
+            $exitCode = $LASTEXITCODE
+        } finally {
+            $ErrorActionPreference = $prevEap
+            $env:ANTHROPIC_BASE_URL = $prevBaseUrl
+            $env:ANTHROPIC_AUTH_TOKEN = $prevAuthToken
+            $env:ANTHROPIC_API_KEY = $prevApiKey
+            $env:CLAUDE_CONFIG_DIR = $prevConfigDir
+            $env:CLAUDE_CODE_MAX_CONTEXT_TOKENS = $prevMaxCtx
+        }
+    } else {
+        if (-not (Test-Path -LiteralPath $ccrWrapper)) {
+            $errMsg = "CCR wrapper not found at $ccrWrapper. Open Claude Code Router and save your Open Router profile first."
+            Write-StderrEvent -Text $errMsg
+            $exitCode = 2
+            Write-Error $errMsg
+        } else {
+            $prevEap = $ErrorActionPreference
+            try {
+                $ErrorActionPreference = "Continue"
+                Write-Host "[packrun] model=$resolvedModel mode=$PermissionMode cwd=$Cwd" -ForegroundColor Cyan
+                $promptText | & $ccrWrapper --model $resolvedModel @claudeArgs 2>&1 | & $processStream
+                $exitCode = $LASTEXITCODE
+            } finally {
+                $ErrorActionPreference = $prevEap
+            }
+        }
+    }
+} catch {
+    $exitCode = $(if ($null -ne $exitCode) { $exitCode } else { 1 })
+    $errText = $_.ToString()
+    Write-StderrEvent -Text $errText
+    Write-Error $errText
+} finally {
+    Pop-Location
+    $sw.Stop()
+
+    $endStamp = Get-IsoTimestampUtc
+    $meta["status"] = $(if ($null -ne $exitCode -and $exitCode -eq 0) { "done" } else { "failed" })
+    $meta["finished_at"] = $endStamp
+    $meta["updated_at"] = $endStamp
+    $meta["exit_code"] = $exitCode
+    $meta["duration_s"] = [math]::Round($sw.Elapsed.TotalSeconds, 1)
+    $meta["usage"] = $runState.usage
+    Write-RunMeta -Meta $meta
+
+    Write-Host "[packrun] finished in $([math]::Round($sw.Elapsed.TotalSeconds, 1))s (exit=$exitCode)" -ForegroundColor DarkGray
+}
+
+# Clean text output for orchestrators: the final result, or the last assistant text as a fallback.
+$textOut = $runState.finalResultText
+if (-not $textOut) { $textOut = $runState.lastAssistantText }
+if ($textOut) {
+    Write-Output $textOut
+}
+
+if ($null -eq $exitCode) { $exitCode = 1 }
+exit $exitCode

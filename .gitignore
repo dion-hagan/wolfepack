@@ -5,3 +5,7 @@ wolfepack.config.md
 *.bak-*
 .DS_Store
 Thumbs.db
+packages/packrun/runs/
+runs/
+__pycache__/
+*.pyc

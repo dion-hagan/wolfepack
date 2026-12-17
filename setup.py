@@ -1,0 +1,920 @@
+#!/usr/bin/env python3
+"""Interactive & agent-native setup wizard for WolfePack (packrun + WolfeDen).
+
+Human usage:
+  python setup.py              Full guided interactive walkthrough
+  python setup.py --demo       Non-interactive preview of all 7 acts
+  python setup.py --check      Run only the live preflight system check
+  python setup.py --glossary   Print the Jargon Decoder & architecture diagrams
+  python setup.py --no-color   Disable ANSI colors
+
+Agent-native usage (non-interactive structured JSON):
+  python setup.py --agent                  Run safe local installs, output JSON
+  python setup.py --agent --dry-run        Inspect state & required human steps
+  python setup.py --agent --skip-install   Skip install.ps1/install.sh execution
+"""
+
+from __future__ import annotations
+
+import argparse
+import ctypes
+import json
+import os
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import textwrap
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Callable
+
+REPO_DIR = Path(__file__).resolve().parent
+PACKRUN_DIR = REPO_DIR / "packages" / "packrun"
+WOLFEDEN_DIR = REPO_DIR / "packages" / "wolfeden"
+WOLFE_PACK_REPO = "https://github.com/dion-hagan/wolfepack.git"
+DEFAULT_WOLFEDEN_PORT = 4100
+
+
+class Theme:
+    """Warm ANSI palette with Windows VT & NO_COLOR support."""
+
+    def __init__(self, enabled: bool = True) -> None:
+        self.enabled = enabled and not os.environ.get("NO_COLOR")
+        self.utf8 = self._configure_terminal()
+
+    def _configure_terminal(self) -> bool:
+        if os.name == "nt":
+            try:
+                kernel32 = ctypes.windll.kernel32
+                handle = kernel32.GetStdHandle(-11)  # STD_OUTPUT_HANDLE
+                mode = ctypes.c_uint32()
+                if kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+                    kernel32.SetConsoleMode(handle, mode.value | 0x0004)
+            except Exception:
+                pass
+        try:
+            if hasattr(sys.stdout, "reconfigure"):
+                sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+            enc = (sys.stdout.encoding or "").lower()
+            return "utf" in enc
+        except Exception:
+            return False
+
+    def _wrap(self, code: str, text: str) -> str:
+        if not self.enabled:
+            return text
+        return f"\033[{code}m{text}\033[0m"
+
+    def bold(self, text: str) -> str:
+        return self._wrap("1", text)
+
+    def dim(self, text: str) -> str:
+        return self._wrap("2", text)
+
+    def amber(self, text: str) -> str:
+        return self._wrap("38;5;215", text)
+
+    def cyan(self, text: str) -> str:
+        return self._wrap("38;5;81", text)
+
+    def emerald(self, text: str) -> str:
+        return self._wrap("38;5;78", text)
+
+    def violet(self, text: str) -> str:
+        return self._wrap("38;5;141", text)
+
+    def rose(self, text: str) -> str:
+        return self._wrap("38;5;204", text)
+
+    def gold(self, text: str) -> str:
+        return self._wrap("38;5;221", text)
+
+    def slate(self, text: str) -> str:
+        return self._wrap("38;5;245", text)
+
+
+ANSI_RE = re.compile(r"\033\[[0-9;]*m")
+
+
+def visible_len(text: str) -> int:
+    return len(ANSI_RE.sub("", text))
+
+
+def pad_ansi(text: str, width: int) -> str:
+    extra = max(0, width - visible_len(text))
+    return text + (" " * extra)
+
+
+def box(
+    t: Theme,
+    title: str,
+    lines: list[str],
+    color_fn: Callable[[str], str] | None = None,
+    width: int = 78,
+) -> str:
+    paint = color_fn or t.cyan
+    tl, tr, bl, br, h, v = (
+        ("╭", "╮", "╰", "╯", "─", "│") if t.utf8 else ("+", "+", "+", "+", "-", "|")
+    )
+    inner = width - 4
+    title_str = f" {title} " if title else ""
+    top_fill = max(1, width - 2 - len(title_str) - 1)
+    top = paint(f"{tl}{h}") + t.bold(paint(title_str)) + paint(f"{h * top_fill}{tr}")
+    out = [top]
+    for raw in lines:
+        if raw == "---":
+            out.append(paint(f"{v}{h * (width - 2)}{v}"))
+            continue
+        if visible_len(raw) <= inner:
+            out.append(f"{paint(v)} {pad_ansi(raw, inner)} {paint(v)}")
+        else:
+            wrapped = textwrap.wrap(ANSI_RE.sub("", raw), width=inner) or [""]
+            for wline in wrapped:
+                out.append(f"{paint(v)} {pad_ansi(wline, inner)} {paint(v)}")
+    out.append(paint(f"{bl}{h * (width - 2)}{br}"))
+    return "\n".join(out)
+
+
+def print_act_header(t: Theme, act_num: int, total: int, title: str, subtitle: str) -> None:
+    bar_fill = ("█" if t.utf8 else "#") * act_num + ("░" if t.utf8 else "-") * (total - act_num)
+    print()
+    print(t.slate(f"[{bar_fill}] Act {act_num} of {total}"))
+    print(t.bold(t.amber(f"=== {title} ===")))
+    print(t.dim(subtitle))
+    print()
+
+
+def ask(t: Theme, prompt: str, default: str = "", demo: bool = False) -> str:
+    suffix = f" [{default}]" if default else ""
+    if demo:
+        print(f"{t.cyan('?')} {prompt}{suffix}: {t.dim(default or '(demo)')}")
+        return default
+    try:
+        ans = input(f"{t.cyan('?')} {prompt}{suffix}: ").strip()
+        return ans if ans else default
+    except EOFError:
+        return default
+
+
+def ask_yes_no(t: Theme, prompt: str, default: bool = True, demo: bool = False) -> bool:
+    hint = "Y/n" if default else "y/N"
+    ans = ask(t, f"{prompt} ({hint})", "y" if default else "n", demo=demo).lower()
+    return ans in ("y", "yes", "true", "1")
+
+
+def pause_step(t: Theme, msg: str = "Press Enter to continue (or 'q' to quit)...", demo: bool = False) -> None:
+    if demo:
+        print(t.dim(f"  -> {msg} [auto-advance in --demo]"))
+        return
+    try:
+        ans = input(f"\n{t.slate(msg)} ").strip().lower()
+        if ans in ("q", "quit", "exit"):
+            print(t.amber("\nSetup paused. Re-run `python setup.py` anytime to pick up where you left off!"))
+            sys.exit(0)
+    except EOFError:
+        pass
+
+
+def run_quiet(cmd: list[str], timeout: int = 15) -> tuple[int, str]:
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+        )
+        out = (proc.stdout or proc.stderr or "").strip()
+        return proc.returncode, out
+    except Exception as exc:
+        return 1, str(exc)
+
+
+def print_welcome_banner(t: Theme) -> None:
+    wolf = [
+        r"          / \      / \                                                ",
+        r"         /   \____/   \      WOLFE-PACK  //  packrun + WolfeDen       ",
+        r"        /  _        _  \     Your Cozy AI Coding Pack                 ",
+        r"       |  (o)  /\  (o)  |    Built for Claude users new to agents     ",
+        r"        \     /  \     /                                              ",
+        r"         \___(____)___/      Opus Team Lead + Cheap/Local Workers     ",
+    ]
+    print()
+    for i, line in enumerate(wolf):
+        if i in (1, 2):
+            print(t.bold(t.amber(line)))
+        elif i == 3:
+            print(t.cyan(line))
+        else:
+            print(t.gold(line))
+    print()
+    print(
+        box(
+            t,
+            "Welcome to the Pack!",
+            [
+                "Normally, chatting with Claude is like texting one smart friend.",
+                "WolfePack turns Claude into a TEAM LEAD ('Wolfe') who delegates",
+                "coding grunt work via `packrun` to fast, inexpensive worker models —",
+                "saving 70-90% of Claude API overages while keeping Opus quality.",
+                "",
+                "And `WolfeDen` gives you a warm, cozy dashboard to watch every",
+                "agent work live and jump into any conversation anytime.",
+            ],
+            color_fn=t.amber,
+        )
+    )
+
+
+def print_glossary_cards(t: Theme, interactive: bool = False, demo: bool = False) -> None:
+    arch = [
+        "  +------------------------------------------------------------------+",
+        "  |  YOU (Manager) -- set goals, approve PRs, answer hard questions  |",
+        "  +----------------------------------+-------------------------------+",
+        "                                     |",
+        "                                     v  (Claude Pro/Max subscription)",
+        "  +------------------------------------------------------------------+",
+        "  |  WOLFE (Orchestrator / Claude Code Opus)                         |",
+        "  |  Plans work, writes tight briefs, reviews diffs, merges safe PRs |",
+        "  +-----------------+--------------------------------+---------------+",
+        "                    |                                |",
+        "     risky / auth   |                                |  routine cards",
+        "                    v                                v  (packrun)",
+        "  +-------------------------+    +-----------------------------------+",
+        "  | Native Claude Subagent  |    | CCR / Ollama / vLLM Workers       |",
+        "  | (Opus 5.5)              |    | DeepSeek / GLM-5.4 / Local Qwen4  |",
+        "  +-------------------------+    +--+----------------+---------------+",
+        "                                    |                |",
+        "                                    v                v",
+        "                            [worktree-A]      [worktree-B]",
+        "                                    \\                /",
+        "                                     v              v",
+        "                         WolfeDen UI (http://127.0.0.1:4100)",
+    ]
+    print(t.bold(t.cyan("HOW THE PIECES FIT TOGETHER:")))
+    for line in arch:
+        if "YOU" in line or "WOLFE" in line:
+            print(t.amber(line))
+        elif "WolfeDen" in line:
+            print(t.gold(line))
+        elif "CCR" in line or "worktree" in line:
+            print(t.emerald(line))
+        else:
+            print(t.slate(line))
+    print()
+
+    worktree_art = [
+        "  main checkout (clean!)     ~/code/my-app",
+        "     |",
+        "     +--> worktree-1         .claude/worktrees/fix-login   (Worker A)",
+        "     +--> worktree-2         .claude/worktrees/add-tests   (Worker B)",
+        "     +--> worktree-3         .claude/worktrees/docs-polish (Worker C)",
+    ]
+    print(
+        box(
+            t,
+            "JARGON DECODER #1: Agents, Orchestrators & Worktrees",
+            [
+                f"{t.bold('Agent vs. Chat:')} Chat answers one question. An agent has tools",
+                "  (read files, edit code, run tests, use git) so it works in a loop",
+                "  until the job is verified.",
+                "",
+                f"{t.bold('Orchestrator vs. Worker:')} Instead of letting one expensive model",
+                "  burn quota reading 50 files, the Orchestrator (Wolfe) plans and",
+                "  reviews, while Workers execute well-scoped tasks cheaply.",
+                "",
+                f"{t.bold('Git Worktree:')} A separate checked-out folder of your same git repo.",
+                "  It lets 3 workers edit 3 branches at once without stepping on",
+                "  each other's files:",
+                *worktree_art,
+            ],
+            color_fn=t.cyan,
+        )
+    )
+    print()
+
+    if interactive and not demo:
+        if not ask_yes_no(t, "Show Jargon Decoder #2 (WolfePack, packrun, WolfeDen & CCR)?", default=True, demo=demo):
+            return
+
+    print(
+        box(
+            t,
+            "JARGON DECODER #2: WolfePack, packrun, WolfeDen & CCR",
+            [
+                f"{t.bold('WolfePack:')} The team playbook & rules (Wolfe, Card Agents,",
+                "  Reviewers, Trello kanban flow, and safe-to-merge checklists).",
+                "",
+                f"{t.bold('packrun (packages/packrun):')} The worker harness that dispatches",
+                "  tasks to cheap cloud models or local GPUs and logs every event.",
+                "",
+                f"{t.bold('WolfeDen (packages/wolfeden):')} Your warm, cozy web home base",
+                "  on http://127.0.0.1:4100 to watch live threads & reply directly.",
+                "",
+                f"{t.bold('CCR (Claude Code Router):')} A local translator on port 3456.",
+                "  Claude Code speaks Anthropic's API; CCR translates that so",
+                "  packrun can drive OpenRouter (DeepSeek / GLM) or local vLLM.",
+            ],
+            color_fn=t.emerald,
+        )
+    )
+
+
+def detect_environment() -> dict[str, object]:
+    system = platform.system()
+    is_win = system == "Windows"
+    config_path = Path.home() / ".claude" / "wolfepack.config.yaml"
+    config_placeholders: list[str] = []
+    if config_path.exists():
+        try:
+            cfg_text = config_path.read_text(encoding="utf-8", errors="replace")
+            config_placeholders = sorted(set(re.findall(r"<[A-Z0-9_]+>", cfg_text)))
+        except Exception:
+            pass
+
+    info: dict[str, object] = {
+        "os": system,
+        "arch": platform.machine(),
+        "tools": {},
+        "gpu": "None detected",
+        "ccr_found": False,
+        "settings_override": False,
+        "skill_installed": (Path.home() / ".claude" / "skills" / "delegate-worker" / "SKILL.md").exists(),
+        "wolfepack_installed": config_path.exists(),
+        "config_placeholders": config_placeholders,
+    }
+
+    checks = {
+        "python": ["python" if is_win else "python3", "--version"],
+        "git": ["git", "--version"],
+        "gh": ["gh", "--version"],
+        "claude": ["claude", "--version"],
+        "node": ["node", "--version"],
+        "docker": ["docker", "--version"],
+        "ollama": ["ollama", "--version"],
+    }
+    tools: dict[str, tuple[bool, str]] = {}
+    for name, cmd in checks.items():
+        exe = shutil.which(cmd[0])
+        if not exe and name == "python":
+            exe = sys.executable
+            cmd[0] = sys.executable
+        if exe:
+            rc, out = run_quiet(cmd, timeout=5)
+            lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
+            first_line = next((ln for ln in lines if "version" in ln.lower()), lines[0] if lines else "installed")
+            tools[name] = (rc == 0, first_line[:46])
+        else:
+            tools[name] = (False, "not installed")
+
+    if tools["gh"][0]:
+        rc, _out = run_quiet(["gh", "auth", "status"], timeout=6)
+        tools["gh_auth"] = (rc == 0, "logged in" if rc == 0 else "run: gh auth login")
+    else:
+        tools["gh_auth"] = (False, "install gh first")
+
+    if is_win:
+        ccr_wrapper = Path(os.environ.get("APPDATA", "")) / "claude-code-router" / "bin" / "ccr-claude-code-wrapper-claude-code.cmd"
+        info["ccr_found"] = ccr_wrapper.exists()
+    else:
+        ccr_dir = Path.home() / ".claude-code-router"
+        info["ccr_found"] = ccr_dir.exists() or bool(shutil.which("ccr"))
+
+    if shutil.which("nvidia-smi"):
+        rc, out = run_quiet(["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader"], timeout=5)
+        if rc == 0 and out:
+            info["gpu"] = out.splitlines()[0].strip()
+    elif system == "Darwin":
+        rc, out = run_quiet(["sysctl", "-n", "machdep.cpu.brand_string"], timeout=4)
+        if rc == 0 and out:
+            info["gpu"] = out.strip()
+
+    settings_path = Path.home() / ".claude" / "settings.json"
+    if settings_path.exists():
+        try:
+            data = json.loads(settings_path.read_text(encoding="utf-8"))
+            env_map = data.get("env") or {}
+            if "ANTHROPIC_BASE_URL" in env_map or "apiKeyHelper" in data:
+                info["settings_override"] = True
+        except Exception:
+            pass
+
+    info["tools"] = tools
+    return info
+
+
+def print_preflight(t: Theme, env: dict[str, object]) -> None:
+    tools: dict[str, tuple[bool, str]] = env["tools"]  # type: ignore[assignment]
+    required = {"python", "git", "gh", "gh_auth", "claude"}
+    rows = [
+        f"  OS / Arch : {env['os']} ({env['arch']})",
+        f"  GPU / SoC : {env['gpu']}",
+        "---",
+    ]
+    missing_req: list[str] = []
+    for key, label in [
+        ("python", "Python 3"),
+        ("git", "Git"),
+        ("gh", "GitHub CLI (gh)"),
+        ("gh_auth", "GitHub Auth"),
+        ("claude", "Claude Code CLI"),
+        ("node", "Node.js (for CCR)"),
+        ("docker", "Docker (for vLLM)"),
+        ("ollama", "Ollama (optional GPU)"),
+    ]:
+        ok, detail = tools[key]
+        if ok:
+            badge = t.emerald("[OK]      ")
+        elif key in required:
+            badge = t.rose("[MISSING] ")
+            missing_req.append(key)
+        else:
+            badge = t.gold("[OPTIONAL]")
+        rows.append(f"  {badge} {label:<20} {t.dim(detail)}")
+
+    ccr_badge = t.emerald("[OK]      ") if env["ccr_found"] else t.gold("[SETUP]   ")
+    rows.append(f"  {ccr_badge} {'Claude Code Router':<20} {t.dim('detected' if env['ccr_found'] else 'configured in Act 4')}")
+
+    skill_badge = t.emerald("[OK]      ") if env["skill_installed"] else t.gold("[PENDING] ")
+    rows.append(f"  {skill_badge} {'delegate-worker':<20} {t.dim('installed' if env['skill_installed'] else 'installed in Act 5')}")
+
+    placeholders: list[str] = env["config_placeholders"]  # type: ignore[assignment]
+    if env["wolfepack_installed"]:
+        wp_detail = f"needs {len(placeholders)} placeholders" if placeholders else "configured"
+        wp_badge = t.gold("[FILL IN] ") if placeholders else t.emerald("[OK]      ")
+    else:
+        wp_detail = "installed in Act 3"
+        wp_badge = t.gold("[PENDING] ")
+    rows.append(f"  {wp_badge} {'WolfePack config':<20} {t.dim(wp_detail)}")
+
+    print(box(t, "LIVE PREFLIGHT CHECK", rows, color_fn=t.cyan))
+
+    if missing_req:
+        print()
+        is_win = env["os"] == "Windows"
+        install_hints = {
+            "git": "winget install --id Git.Git -e" if is_win else "brew install git",
+            "gh": "winget install --id GitHub.cli -e" if is_win else "brew install gh",
+            "gh_auth": "gh auth login   (choose GitHub.com -> HTTPS -> Browser)",
+            "claude": "npm install -g @anthropic-ai/claude-code   (or claude.ai/download)",
+        }
+        hint_lines = ["Install the missing required tools before running live workers:", ""]
+        for key in missing_req:
+            if key in install_hints:
+                hint_lines.append(f"  * {key}: {t.bold(install_hints[key])}")
+        print(box(t, "ACTION NEEDED FOR MISSING TOOLS", hint_lines, color_fn=t.rose))
+
+
+def install_wolfepack_base(dry_run: bool = False) -> tuple[bool, str]:
+    """Run WolfePack's root install.ps1 / install.sh cleanly."""
+    is_win = platform.system() == "Windows"
+    installer = REPO_DIR / ("install.ps1" if is_win else "install.sh")
+    if not installer.exists():
+        return False, f"installer not found: {installer}"
+    if dry_run:
+        return True, f"would run {installer.name}"
+    cmd = (
+        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(installer)]
+        if is_win
+        else ["bash", str(installer)]
+    )
+    rc, out = run_quiet(cmd, timeout=60)
+    return rc == 0, out
+
+
+def install_delegate_skill(dry_run: bool = False) -> tuple[bool, str]:
+    """Install skills/delegate-worker/SKILL.md to ~/.claude/skills/ with local packrun path."""
+    src = REPO_DIR / "skills" / "delegate-worker" / "SKILL.md"
+    dst_dir = Path.home() / ".claude" / "skills" / "delegate-worker"
+    dst = dst_dir / "SKILL.md"
+    if not src.exists():
+        return False, f"missing source skill at {src}"
+
+    packrun_path = str(PACKRUN_DIR / "packrun.ps1")
+    desired = src.read_text(encoding="utf-8").replace("<wolfepack-path>\\packages\\packrun\\packrun.ps1", packrun_path)
+    desired = desired.replace(r"C:\code\wolfepack\packages\packrun\packrun.ps1", packrun_path)
+
+    if dst.exists():
+        try:
+            if dst.read_text(encoding="utf-8") == desired:
+                return True, "delegate-worker skill already up to date"
+        except Exception:
+            pass
+
+    if dry_run:
+        return True, f"would install delegate-worker skill -> {dst}"
+
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    if dst.exists():
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+        backup = dst_dir / f"SKILL.md.bak-{stamp}"
+        shutil.copy2(dst, backup)
+    dst.write_text(desired, encoding="utf-8", newline="\n")
+    return True, f"installed delegate-worker skill -> {dst}"
+
+
+def run_act3_wolfepack(t: Theme, env: dict[str, object], demo: bool) -> None:
+    print_act_header(
+        t, 3, 7, "WolfePack: Your Team Playbook",
+        "Install Wolfe's global rules, skills, and Trello workflow into ~/.claude."
+    )
+    kanban = [
+        "  +--------------+--------------+--------------+--------------+",
+        "  |    Ready     | In Progress  |  In Review   |     Done     |",
+        "  +--------------+--------------+--------------+--------------+",
+        "  | [Card #12]   | [Card #11]   | [PR #44]     | [PR #43]     |",
+        "  | Add tests    | Fix auth     | DeepSeek ->  | Merged by    |",
+        "  |              | (GLM-5.4)    | GLM reviewed | Wolfe!       |",
+        "  +--------------+--------------+--------------+--------------+",
+    ]
+    for line in kanban:
+        print(t.cyan(line))
+    print()
+
+    if env["wolfepack_installed"]:
+        print(t.emerald("  [OK] ~/.claude/wolfepack.config.yaml is already present!"))
+    else:
+        print("  Running this repo's installer copies CLAUDE.md, Trello skills,")
+        print("  and a starter wolfepack.config.yaml into ~/.claude/ (safely backing up any diffs).\n")
+
+    installer_name = "install.ps1" if env["os"] == "Windows" else "install.sh"
+    if demo:
+        print(t.dim(f"  [demo] Would offer to run ./{installer_name} from {REPO_DIR}"))
+        return
+
+    if ask_yes_no(t, f"Run {installer_name} now?", default=not bool(env["wolfepack_installed"]), demo=demo):
+        ok, out = install_wolfepack_base(dry_run=False)
+        if ok:
+            print(t.emerald("  [OK] WolfePack base installed!"))
+        else:
+            print(t.rose(f"  Installer output:\n{out}"))
+    else:
+        print(
+            box(
+                t,
+                "Finish WolfePack Config Anytime",
+                [
+                    f"1. Run ./{installer_name} in {REPO_DIR}",
+                    "2. Fill in ~/.claude/wolfepack.config.yaml (<OWNER>/<REPO> + Trello URLs)",
+                    "3. Connect Trello in claude.ai -> Settings -> Connectors",
+                ],
+                color_fn=t.gold,
+            )
+        )
+
+
+def run_act4_ccr(t: Theme, env: dict[str, object], demo: bool) -> str:
+    print_act_header(
+        t, 4, 7, "Worker Brains & Cost Control (CCR + OpenRouter)",
+        "Choose where your packrun workers run — and keep your Claude subscription safe."
+    )
+    chart = [
+        "  Weekly spend for heavy multi-agent coding (after your Claude sub):",
+        "",
+        f"  Raw Claude API (all agents) : {t.rose('####################')} ~$500/wk",
+        f"  GLM-5.4 + DeepSeek Hybrid   : {t.emerald('##')}                   ~$15-45/wk",
+        f"  Local GPU (RTX 5090 / Mac)  : {t.violet('$0')}                   $0/wk (electricity only)",
+    ]
+    for line in chart:
+        print(line)
+    print()
+
+    print("  Pick your worker strategy:")
+    print(f"    {t.bold('1.')} {t.emerald('Cloud Flash via OpenRouter')} (Recommended start: fast, ~$15-45/wk, any laptop)")
+    print(f"    {t.bold('2.')} {t.violet('Local GPU Only')} ($0/token via Ollama or vLLM; needs 24-32GB+ VRAM / Unified RAM)")
+    print(f"    {t.bold('3.')} {t.cyan('Hybrid: OpenRouter + Local GPU')} (Best of both worlds!)")
+    choice = ask(t, "Choose 1, 2, or 3", default="3", demo=demo)
+
+    print()
+    print(
+        box(
+            t,
+            "IMPORTANT: Protect Your Claude Pro/Max Subscription",
+            [
+                "When configuring Claude Code Router (CCR):",
+                f"  1. {t.rose('DO NOT')} set Effect Scope to 'System default'!",
+                "     Leave vanilla `claude` untouched so Wolfe (Opus) stays on",
+                "     your flat-rate Claude subscription.",
+                "  2. Create an isolated profile named `Open Router` (CLI mode).",
+                "  3. Map EVERY model slot so subagents never leak to Anthropic API:",
+                "       * Default : deepseek/deepseek-v4.1-flash",
+                "       * Sonnet  : z-ai/glm-5.3-flash",
+                "       * Opus    : z-ai/glm-5.4",
+                "       * Haiku   : deepseek/deepseek-v4.1-flash (or local Qwen4!)",
+                "       * Fable   : z-ai/glm-5.4",
+                "  4. Uncheck any `claude-*` models in the Allowed list.",
+            ],
+            color_fn=t.rose,
+        )
+    )
+
+    if env["settings_override"]:
+        print()
+        print(
+            box(
+                t,
+                "WARNING: ~/.claude/settings.json Currently Has a CCR Override",
+                [
+                    "Your vanilla `claude` command has `ANTHROPIC_BASE_URL` or",
+                    "`apiKeyHelper` set, which routes your main sessions through CCR.",
+                    "Open CCR -> Restore original settings if you want `claude`",
+                    "to use your Claude Pro/Max subscription directly.",
+                ],
+                color_fn=t.amber,
+            )
+        )
+
+    if not env["ccr_found"]:
+        print()
+        print(t.gold("  Install CCR: ") + t.bold("npm install -g @musistudio/claude-code-router@latest") + t.dim(" (or desktop app)"))
+        print(t.gold("  Open CCR UI: ") + t.bold("ccr ui") + t.dim(" -> add OpenRouter provider -> save profile"))
+    return choice
+
+
+def run_act5_install_skill(t: Theme, demo: bool) -> None:
+    print_act_header(
+        t, 5, 7, "Install the `delegate-worker` Skill",
+        "Teaches Wolfe how and when to dispatch workers via packrun."
+    )
+    src = REPO_DIR / "skills" / "delegate-worker" / "SKILL.md"
+    dst = Path.home() / ".claude" / "skills" / "delegate-worker" / "SKILL.md"
+
+    print(f"  Source : {src}")
+    print(f"  Target : {dst}")
+    print("  (packrun.ps1 path is rewritten to your local repo automatically.)\n")
+
+    if demo:
+        print(t.dim("  [demo] Would install delegate-worker skill into ~/.claude/skills/delegate-worker/SKILL.md"))
+        return
+
+    if not ask_yes_no(t, "Install/update the `delegate-worker` skill now?", default=True, demo=demo):
+        print(t.gold("  Skipped. You can copy skills/delegate-worker/SKILL.md anytime."))
+        return
+
+    ok, msg = install_delegate_skill(dry_run=False)
+    print(t.emerald(f"  [OK] {msg}") if ok else t.rose(f"  {msg}"))
+
+
+def run_act6_local_gpu(t: Theme, env: dict[str, object], strategy: str) -> None:
+    print_act_header(
+        t, 6, 7, "Local GPU Bonus (Ollama / vLLM + AI Jargon)",
+        "Run $0/token local models on your own GPU or Mac Studio."
+    )
+    print(
+        box(
+            t,
+            "JARGON DECODER #3: Context, Quantization & MoE",
+            [
+                f"{t.bold('Context Window:')} How much code + chat history fits in working",
+                "  memory at once. Agents need 64k-131k+ tokens (Ollama defaults to",
+                "  tiny 4k-8k unless you configure it!).",
+                "",
+                f"{t.bold('Quantization (4-bit / NVFP4):')} Compresses model weights from 16-bit",
+                "  to 4-bit so big smart models fit in 32GB VRAM with minimal quality",
+                "  loss. On RTX 5090, NVFP4 runs natively on Blackwell Tensor Cores.",
+                "",
+                f"{t.bold('MoE (Mixture-of-Experts):')} E.g. Qwen4-35B-A3B has 35B total",
+                "  knowledge parameters, but only activates ~3.8B per token — giving",
+                "  35B brains at 3B speed!",
+                "",
+                "  32GB VRAM Budget: [###### Weights ~21GB ######][### 131k KV ###]",
+            ],
+            color_fn=t.violet,
+        )
+    )
+    print()
+    if strategy == "1":
+        print(t.dim("  Since you picked Cloud Flash, you can skip local GPU setup for now!"))
+    print(f"  * {t.bold('Quick local start (Ollama):')}  powershell -File {PACKRUN_DIR / 'start-ollama-64k.ps1'}")
+    print(f"  * {t.bold('Parallel agents (vLLM):')}      powershell -File {PACKRUN_DIR / 'start-vllm.ps1'}  (port 8100)")
+    print(f"  * {t.dim('Detected GPU:')} {t.cyan(str(env['gpu']))}")
+
+
+def run_act7_launchpad(t: Theme, demo: bool) -> None:
+    print_act_header(
+        t, 7, 7, "Launchpad: Step Into WolfeDen",
+        "Start the cozy WolfeDen UI and watch your workers live."
+    )
+    cheat_sheet = [
+        f"{t.bold('1. Start WolfeDen')} (warm home base for all agents):",
+        f"   python {WOLFEDEN_DIR / 'server.py'} --port {DEFAULT_WOLFEDEN_PORT}",
+        f"   Open: {t.cyan(f'http://127.0.0.1:{DEFAULT_WOLFEDEN_PORT}')}",
+        "",
+        f"{t.bold('2. Run a safe read-only packrun smoke test')}:",
+        "   powershell -NoProfile -ExecutionPolicy Bypass `",
+        f"     -File {PACKRUN_DIR / 'packrun.ps1'} `",
+        '     -Model deepseek -PermissionMode plan -Label "first-test" `',
+        f'     -Cwd {REPO_DIR} -Task "Summarize the folders here."',
+        "",
+        f"{t.bold('3. Start Wolfe (Claude Code)')}:",
+        "   Open `claude` in your repo, paste `agents/wolfe.md`, then paste",
+        f"   {t.cyan('packages/packrun/prompts/smoke-test-orchestrator.md')}!",
+    ]
+    print(box(t, "CHEAT SHEET — SAVE THIS!", cheat_sheet, color_fn=t.emerald))
+    print()
+
+    server_script = WOLFEDEN_DIR / "server.py"
+    if not demo and server_script.exists():
+        if ask_yes_no(t, f"Launch WolfeDen on http://127.0.0.1:{DEFAULT_WOLFEDEN_PORT} now?", default=False, demo=demo):
+            print(t.cyan(f"\n  Launching WolfeDen at http://127.0.0.1:{DEFAULT_WOLFEDEN_PORT} ..."))
+            print(t.dim("  Press Ctrl+C to stop when done.\n"))
+            subprocess.run([sys.executable, str(server_script), "--port", str(DEFAULT_WOLFEDEN_PORT)])
+
+
+def run_agent_mode(dry_run: bool, skip_install: bool) -> int:
+    """Non-interactive setup mode returning structured JSON for AI coding agents."""
+    env = detect_environment()
+    tools: dict[str, tuple[bool, str]] = env["tools"]  # type: ignore[assignment]
+    is_win = env["os"] == "Windows"
+
+    actions_taken: list[dict[str, object]] = []
+    if not skip_install:
+        ok_wp, msg_wp = install_wolfepack_base(dry_run=dry_run)
+        actions_taken.append({"step": "install_wolfepack_base", "ok": ok_wp, "detail": msg_wp})
+        ok_sk, msg_sk = install_delegate_skill(dry_run=dry_run)
+        actions_taken.append({"step": "install_delegate_skill", "ok": ok_sk, "detail": msg_sk})
+        # Re-detect after automated installs if not dry-run.
+        if not dry_run:
+            env = detect_environment()
+            tools = env["tools"]  # type: ignore[assignment]
+
+    install_cmds = {
+        "git": "winget install --id Git.Git -e" if is_win else "brew install git",
+        "gh": "winget install --id GitHub.cli -e" if is_win else "brew install gh",
+        "gh_auth": "gh auth login",
+        "claude": "npm install -g @anthropic-ai/claude-code",
+        "node": "winget install --id OpenJS.NodeJS.LTS -e" if is_win else "brew install node",
+        "docker": "winget install --id Docker.DockerDesktop -e" if is_win else "brew install --cask docker",
+        "ollama": "winget install --id Ollama.Ollama -e" if is_win else "brew install ollama",
+    }
+
+    preflight: dict[str, object] = {}
+    required = {"python", "git", "gh", "gh_auth", "claude"}
+    for name, (ok, detail) in tools.items():
+        preflight[name] = {
+            "ok": ok,
+            "detail": detail,
+            "required": name in required,
+            "install_cmd": install_cmds.get(name),
+        }
+
+    user_actions: list[dict[str, object]] = []
+    if not tools["gh_auth"][0]:
+        user_actions.append({
+            "id": "github_auth",
+            "priority": "required",
+            "title": "Authenticate GitHub CLI",
+            "why_human_needed": "Interactive browser OAuth login is required.",
+            "instructions": "Run `gh auth login` (GitHub.com -> HTTPS -> Login with web browser).",
+            "verify_cmd": "gh auth status",
+        })
+    if not tools["claude"][0]:
+        user_actions.append({
+            "id": "install_claude_code",
+            "priority": "required",
+            "title": "Install and sign in to Claude Code",
+            "why_human_needed": "Requires installing Claude Code and logging into your Claude Pro/Max account.",
+            "instructions": f"Run `{install_cmds['claude']}` and then run `claude` to complete `/login`.",
+            "verify_cmd": "claude --version",
+        })
+    if env["settings_override"]:
+        user_actions.append({
+            "id": "restore_claude_settings",
+            "priority": "required",
+            "title": "Remove CCR global override from ~/.claude/settings.json",
+            "why_human_needed": "Confirm user wants vanilla `claude` on their flat-rate Claude subscription.",
+            "instructions": "In Claude Code Router, click 'Restore original settings' so Effect Scope is NOT 'System default'.",
+            "verify_cmd": "python setup.py --check",
+        })
+    if not env["ccr_found"]:
+        user_actions.append({
+            "id": "configure_ccr",
+            "priority": "recommended",
+            "title": "Install & configure Claude Code Router (CCR) with OpenRouter",
+            "why_human_needed": "Requires the user's OpenRouter API key (never read/stored by this script).",
+            "instructions": (
+                "1. Install CCR (`npm install -g @musistudio/claude-code-router@latest` or desktop app). "
+                "2. Run `ccr ui` -> add OpenRouter provider + API key. "
+                "3. Create an isolated profile named `Open Router` (NOT System default) mapping "
+                "Default/Haiku=`deepseek/deepseek-v4.1-flash`, Sonnet=`z-ai/glm-5.3-flash`, Opus/Fable=`z-ai/glm-5.4`."
+            ),
+            "verify_cmd": "python setup.py --check",
+        })
+
+    placeholders: list[str] = env["config_placeholders"]  # type: ignore[assignment]
+    if not env["wolfepack_installed"] or placeholders:
+        user_actions.append({
+            "id": "configure_wolfepack_trello",
+            "priority": "recommended",
+            "title": "Fill in ~/.claude/wolfepack.config.yaml & connect Trello",
+            "why_human_needed": "Requires the user's GitHub <OWNER>/<REPO> and private Trello board URLs.",
+            "instructions": (
+                f"Edit {Path.home() / '.claude' / 'wolfepack.config.yaml'} to replace placeholders "
+                f"({', '.join(placeholders) if placeholders else '<OWNER>/<REPO>, <BOARD_URL>, <OPS_BOARD_URL>'}), "
+                "and connect Trello in claude.ai -> Settings -> Connectors."
+            ),
+            "verify_cmd": "python setup.py --check",
+        })
+
+    has_required_action = any(a["priority"] == "required" for a in user_actions) or bool(user_actions)
+    payload = {
+        "schema_version": 1,
+        "mode": "agent",
+        "dry_run": dry_run,
+        "repo_dir": str(REPO_DIR),
+        "os": env["os"],
+        "arch": env["arch"],
+        "gpu": env["gpu"],
+        "preflight": preflight,
+        "ccr_found": env["ccr_found"],
+        "wolfepack_installed": env["wolfepack_installed"],
+        "config_placeholders": placeholders,
+        "skill_installed": env["skill_installed"],
+        "settings_override": env["settings_override"],
+        "actions_taken": actions_taken,
+        "user_actions_required": user_actions,
+        "next_commands": {
+            "start_wolfeden": f"python {WOLFEDEN_DIR / 'server.py'} --port {DEFAULT_WOLFEDEN_PORT}",
+            "smoke_test": (
+                f'powershell -NoProfile -ExecutionPolicy Bypass -File "{PACKRUN_DIR / "packrun.ps1"}" '
+                f'-Model deepseek -PermissionMode plan -Label "first-test" -Cwd "{REPO_DIR}" '
+                '-Task "Summarize the folders here."'
+            ),
+            "recheck": f"python {REPO_DIR / 'setup.py'} --agent --dry-run",
+        },
+        "status": "needs_user_action" if user_actions else "ready",
+    }
+    print(json.dumps(payload, indent=2))
+    if dry_run:
+        return 0
+    return 2 if has_required_action else 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Interactive & agent-native setup wizard for WolfePack.")
+    parser.add_argument("--agent", "--json", dest="agent", action="store_true",
+                        help="Agent-native non-interactive mode: run safe installs and emit structured JSON.")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="With --agent: inspect environment without modifying files.")
+    parser.add_argument("--skip-install", action="store_true",
+                        help="With --agent: skip running install.ps1/install.sh and skill copy.")
+    parser.add_argument("--demo", action="store_true", help="Non-interactive preview of the full 7-act walkthrough.")
+    parser.add_argument("--check", action="store_true", help="Run only the live preflight system check.")
+    parser.add_argument("--glossary", action="store_true", help="Print the Jargon Decoder & architecture diagrams.")
+    parser.add_argument("--no-color", action="store_true", help="Disable ANSI terminal colors.")
+    args = parser.parse_args()
+
+    if args.agent:
+        return run_agent_mode(dry_run=args.dry_run, skip_install=args.skip_install)
+
+    t = Theme(enabled=not args.no_color)
+
+    if args.check:
+        print_welcome_banner(t)
+        print_preflight(t, detect_environment())
+        return 0
+
+    if args.glossary:
+        print_welcome_banner(t)
+        print_glossary_cards(t, interactive=False, demo=True)
+        return 0
+
+    print_welcome_banner(t)
+
+    print_act_header(
+        t, 1, 7, "The Big Picture (Zero-Jargon Intro)",
+        "How WolfePack, packrun, and WolfeDen turn one Claude chat into a cozy coding team."
+    )
+    print_glossary_cards(t, interactive=True, demo=args.demo)
+    pause_step(t, demo=args.demo)
+
+    print_act_header(
+        t, 2, 7, "Preflight Check",
+        "Scanning this machine for Git, GitHub CLI, Claude Code, CCR, and GPUs..."
+    )
+    env = detect_environment()
+    print_preflight(t, env)
+    pause_step(t, demo=args.demo)
+
+    run_act3_wolfepack(t, env, demo=args.demo)
+    pause_step(t, demo=args.demo)
+
+    strategy = run_act4_ccr(t, env, demo=args.demo)
+    pause_step(t, demo=args.demo)
+
+    run_act5_install_skill(t, demo=args.demo)
+    pause_step(t, demo=args.demo)
+
+    run_act6_local_gpu(t, env, strategy)
+    pause_step(t, demo=args.demo)
+
+    run_act7_launchpad(t, demo=args.demo)
+    print(t.bold(t.amber("\nAll set! Welcome to the Den.\n")))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

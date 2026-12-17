@@ -1,200 +1,238 @@
 # wolfepack
 
-Named in homage to Wolfe, the guy who taught me how to be a real engineer.
+```text
+          / \      / \
+         /   \____/   \      WOLFE-PACK  //  packrun + WolfeDen
+        /  _        _  \     Your Cozy AI Coding Pack
+       |  (o)  /\  (o)  |    Built for Claude users new to agents
+        \     /  \     /
+         \___(____)___/      Opus Team Lead + Cheap/Local Workers
+```
 
-A personal, centralized Claude Code agent setup. It is a small **team of agents** that
-works through a Trello kanban board, opens pull requests, and merges them itself when they are safe.
-Everything a new computer needs is in this repo, so it can be picked up in minutes.
+> **Named in homage to Wolfe, the guy who taught me how to be a real engineer.**
+>
+> Normally, chatting with Claude is like texting one smart friend. **WolfePack** turns Claude into a **Team Lead (`Wolfe`)** backed by a warm, cozy monorepo:
+> - **WolfePack (root)** — The team playbook, rules, Trello kanban workflow, and safe-to-merge checklists.
+> - **[`packrun`](packages/packrun/)** — The worker harness that dispatches coding grunt work to cheap cloud models (**DeepSeek**, **GLM-5.4**) or your local GPU (**Qwen4** via Ollama / vLLM), cutting Claude API overages by ~70–90%.
+> - **[`WolfeDen`](packages/wolfeden/)** — A warm, cozy local web dashboard (`http://127.0.0.1:4100`) where you watch every agent work live and jump into any conversation directly.
+>
+> It is **project-neutral**: point it at any repository and any pair of Trello boards by filling in one config file.
 
-It is project-neutral. Nothing here names a product: you point it at any repository and any pair
-of Trello boards by filling in one config file.
+---
 
-## The idea
+## Quick Start: Two Easy Ways to Set Up
 
-- **<MANAGER_NAME> is the manager.** They set goals, report bugs in their own words, and answer the few
-  questions only they can (money, accounts, secrets, pricing, legal).
-- **Wolfe is the team lead.** Wolfe is a long-running Claude session. He staffs agents, runs the
-  board, runs the reviews, drives merges and reports back with a status table. His calls are final
-  unless <MANAGER_NAME> overrules them.
-- **Agents** each take one Trello card, work in their own git worktree, open a PR, and merge it
-  themselves once it passes the safe-to-merge checklist.
-- **Reviewers** are read-only agents. How many look at a PR depends on its risk.
-- **Trello** is where work waits and where <MANAGER_NAME> can see it move. A second, private board holds the
-  manual steps only they can do.
-- **The cheapest model that fits** does each job, and Wolfe reports the evidence and a rough cost.
+### 1. For Humans — Interactive CLI Wizard (Recommended for Beginners)
 
-## Roles
+No prior agent experience needed. Run the colorful setup script — it explains every concept in plain English with ASCII graphics, checks your machine, and walks you through everything step-by-step:
+
+```powershell
+git clone https://github.com/dion-hagan/wolfepack.git ~/code/wolfepack
+cd ~/code/wolfepack
+
+# Windows (PowerShell)
+.\setup.ps1
+
+# macOS / Linux
+./setup.sh
+
+# Or directly with Python 3
+python setup.py
+```
+
+Handy flags: `python setup.py --check` (system preflight only), `--glossary` (diagrams + jargon cards), `--demo` (non-interactive preview).
+
+### 2. For AI Agents — Agent-Native Setup
+
+Already using Claude Code or another coding agent? Paste this straight to your agent and let it install everything automatically, pausing only when your login, API key, or Trello URL is required:
+
+```text
+Clone https://github.com/dion-hagan/wolfepack.git and run `python setup.py --agent`
+(or `.\setup.ps1 --agent` on Windows). It installs the base rules and skills
+automatically and outputs JSON. Read `user_actions_required` in the JSON, help
+me complete any human-only steps (GitHub login, OpenRouter key in CCR, Trello
+board links), then re-run `python setup.py --agent --dry-run` to verify.
+```
+
+Useful agent flags: `--agent --dry-run` (inspect without modifying files), `--agent --skip-install` (status JSON only). Exit code `0` = ready, `2` = automated steps done and waiting on `user_actions_required`.
+
+---
+
+## The Big Picture (How Everything Fits Together)
+
+```text
+  +------------------------------------------------------------------+
+  |  YOU (Manager) -- set goals, approve PRs, answer hard questions  |
+  +----------------------------------+-------------------------------+
+                                     |
+                                     v  (Claude Pro/Max subscription)
+  +------------------------------------------------------------------+
+  |  WOLFE (Orchestrator / Claude Code Opus)                         |
+  |  Plans work, writes tight briefs, reviews diffs, merges safe PRs |
+  +-----------------+--------------------------------+---------------+
+                    |                                |
+     risky / auth   |                                |  routine cards
+                    v                                v  (packrun)
+  +-------------------------+    +-----------------------------------+
+  | Native Claude Subagent  |    | CCR / Ollama / vLLM Workers       |
+  | (Opus 5.5)              |    | DeepSeek / GLM-5.4 / Local Qwen4  |
+  +-------------------------+    +--+----------------+---------------+
+                                    |                |
+                                    v                v
+                            [worktree-A]      [worktree-B]
+                                    \                /
+                                     v              v
+                         WolfeDen UI (http://127.0.0.1:4100)
+```
+
+### Why Hybrid? (Weekly Spend Comparison)
+
+```text
+  Weekly spend for heavy multi-agent coding (beyond your Claude subscription):
+
+  Raw Claude API (all agents) : ####################  ~$500/wk
+  GLM-5.4 + DeepSeek Hybrid   : ##                    ~$15-45/wk
+  Local GPU (RTX 5090 / Mac)  : $0                    $0/wk (electricity only)
+```
+
+---
+
+## Jargon Decoder (Plain English for First-Timers)
+
+- **Agent vs. Chat:** Chat answers one question. An **agent** has tools (`Read`, `Edit`, `Bash`, `git`) so it can explore code, make changes, run tests, and fix its own mistakes in a loop until verified.
+- **Orchestrator vs. Worker:** Letting one expensive flagship model read 50 files burns quota fast. **Wolfe** (the Orchestrator, on your Claude subscription) plans, coordinates, and reviews, while **Workers** execute tight, well-scoped briefs cheaply via `packrun`.
+- **Git Worktree:** A separate checked-out folder of your same git repo so 3 workers can edit 3 branches simultaneously without colliding:
+  ```text
+  main checkout (clean!)     ~/code/my-app
+     |
+     +--> worktree-1         .claude/worktrees/fix-login   (Worker A)
+     +--> worktree-2         .claude/worktrees/add-tests   (Worker B)
+     +--> worktree-3         .claude/worktrees/docs-polish (Worker C)
+  ```
+- **CCR (Claude Code Router):** A local translator on port `3456`. Claude Code speaks Anthropic's API; CCR translates that so `packrun` workers can run on **OpenRouter** (DeepSeek / GLM) or local **vLLM** — while leaving your vanilla `claude` command untouched on your Claude Pro/Max subscription.
+- **Context / Quantization / MoE (for local GPUs):**
+  - **Context Window:** Working memory size (agents need `64k–131k+` tokens; Ollama defaults to `4k–8k` unless configured via `packages/packrun/start-ollama-64k.ps1`).
+  - **Quantization (`4-bit` / `NVFP4`):** Shrinks model weights ~4× so smart models fit in `32 GB` VRAM with minimal quality loss.
+  - **MoE (Mixture-of-Experts):** E.g. `Qwen4-35B-A3B` stores `35B` parameters of knowledge, but only activates `~3.8B` per token — big-model smarts at small-model speed.
+
+---
+
+## How the Team Works
+
+```text
+  +--------------+--------------+--------------+--------------+
+  |    Ready     | In Progress  |  In Review   |     Done     |
+  +--------------+--------------+--------------+--------------+
+  | [Card #12]   | [Card #11]   | [PR #44]     | [PR #43]     |
+  | Add tests    | Fix auth     | DeepSeek ->  | Merged by    |
+  |              | (GLM-5.4)    | GLM reviewed | Wolfe!       |
+  +--------------+--------------+--------------+--------------+
+```
+
+- **<MANAGER_NAME> is the manager.** You set goals, report bugs in plain words, and answer the few questions only you can (money, accounts, secrets, pricing, legal).
+- **Wolfe is the team lead.** A long-running Claude session (`agents/wolfe.md`) that staffs agents, runs the Trello board, coordinates reviews, drives merges, and reports back with a status table.
+- **Card agents** each take one card in an isolated git worktree, open a PR, and merge it once it passes the safe-to-merge checklist.
+- **Reviewers** are read-only agents. Risky changes (migrations, billing, auth, security) get two reviewers plus a top-tier security reviewer.
 
 | Role | Who | Reads | Writes |
 | --- | --- | --- | --- |
-| Manager | <MANAGER_NAME> | status tables, the boards | their list on the board, answers in chat |
+| Manager | `<MANAGER_NAME>` | status tables, the boards | their list on the board, answers in chat |
 | Team lead | Wolfe (`agents/wolfe.md`) | everything | board moves, comments, reviews, merges, reports. No feature code |
-| Card agent | one background session per card (`agents/worker-brief.md`) | its card, the repo | one branch, one PR |
+| Card agent | one background session per card (`agents/worker-brief.md` or `packrun`) | its card, the repo | one branch, one PR |
 | Reviewer | read-only agents (`agents/reviewer-briefs.md`) | one diff | one report |
-| Docs reviewer | a Sonnet-class reviewer | a docs-only diff | one short report |
+| Docs reviewer | Sonnet / Flash reviewer | a docs-only diff | one short report |
 
-## What is in the repo
+---
 
-```
+## What Is in the Monorepo
+
+```text
 wolfepack/
-  README.md                this file
-  CLAUDE.md                the global rules; installed to ~/.claude/CLAUDE.md
-  config.example.yaml        the placeholders you fill in (repo, boards, list names, check command)
-  install.sh               install on macOS / Linux / Git Bash
-  install.ps1              install on Windows PowerShell
-  LICENSE                  MIT
-  agents/
-    wolfe.md               the team lead's prompt: paste it into a new session
-    worker-brief.md        the brief for a card agent started by hand
-    reviewer-briefs.md     the runtime, structure, both-lens and docs reviewer briefs
-    incident-responder-brief.md  the read-only brief for an agent sent after an alert
-    manager-brief.md       the brief for a team manager agent (Director level)
-  skills/                  installed to ~/.claude/skills/
-    trello-dispatch/       SKILL.md + worker-brief.md: work the board
-    trello-card/           SKILL.md: take or file one card
-    incident-watch/        SKILL.md + alertwatch.py: Wolfe's alert watch and morning report
-  docs/
-    workflow.md            the end-to-end loop
-    trello-board.md        lists, labels, card format, the ops board, finishing a session
-    merging.md             labels, the safe-to-merge checklist, how to merge
-    teams-and-models.md    teams, the model by the work, reviews by risk, cost
-    desktop-app-settings.md  app settings, permission modes, Trello connector, gh auth
-    memory.md              memory folder conventions
-    incident-response.md   alert -> responder -> fix -> merge -> resolve; severity; the resolve rule; scaling
-    levels.md              the three levels of investment: Individual Contributor, Manager, Director
-    management-system.md   the Director playbook: production, paired indicators, leverage, TRM, OKRs, reviews
-    absence-mode.md        a trial: full operating permissions while <MANAGER_NAME> is away, with guardrails
-    long-running-work.md   launches that outlast a session: acceptance list, progress file, startup routine
-  knowledge/               the knowledge bank: what was learned, by area (management, operations, agent craft, experiments)
-  hooks/
-    block-python-stdin.py  PreToolUse hook (Windows): refuses `python -` and a bare `python`, which hang agent shells
-  templates/
-    pull_request_template.md   card.md   ops-card.md   status-report.md   acceptance.json
+  README.md                  this guide
+  setup.py / setup.ps1 / .sh interactive & agent-native onboarding wizard
+  CLAUDE.md                  global rules; installed to ~/.claude/CLAUDE.md
+  config.example.yaml        placeholders you fill in (repo, boards, check command)
+  install.ps1 / install.sh   installs CLAUDE.md, skills, and starter config
+  LICENSE                    MIT
+  packages/
+    packrun/                 worker execution harness (OpenRouter + Ollama + vLLM)
+      packrun.ps1            streams JSON logs to runs/, returns clean stdout
+      start-ollama-64k.ps1   sets 64k context + q8_0 KV cache for Ollama
+      start-vllm.ps1         runs Qwen4-35B-A3B-NVFP4 on :8100 w/ 131k context
+      docker-compose.vllm.yml
+      prompts/               smoke-test-orchestrator.md
+    wolfeden/                warm, cozy local dashboard (http://127.0.0.1:4100)
+      server.py              zero-dependency Python 3 stdlib backend
+      index.html             Claude Desktop-inspired fireside dark UI
+      start-wolfeden.ps1     one-command launcher (-OpenBrowser)
+  agents/                    wolfe.md, worker-brief.md, reviewer-briefs.md, manager-brief.md
+  skills/                    trello-dispatch, trello-card, incident-watch, delegate-worker
+  docs/                      workflow, trello-board, merging, teams-and-models, desktop-app-settings
+  knowledge/                 knowledge bank by area (management, operations, agent craft)
+  hooks/                     block-python-stdin.py (Windows PreToolUse safety hook)
+  templates/                 pull_request_template.md, card.md, status-report.md, acceptance.json
 ```
 
-## Quick start: the bare minimum (5 minutes)
+---
 
-You need Git and the Claude desktop app (with Claude Code), signed in.
+## WolfeDen: Your Cozy Local Home Base
 
-```
-git clone https://github.com/dion-hagan/wolfepack.git ~/code/wolfepack
-cd ~/code/wolfepack
-./install.sh          # Windows PowerShell: powershell -ExecutionPolicy Bypass -File .\install.ps1
-```
-
-Then open a Claude Code session in your project folder, paste all of `agents/wolfe.md` below its
-line, and rename the session **Wolfe**. That's it: the global rules are installed and Wolfe runs
-your work from chat.
-
-**What the bare minimum doesn't give you** (each is a step in the full setup below):
-
-- **No board, so no queue.** Without the Trello boards and connector, `/trello-dispatch` and
-  `/trello-card` don't work. You hand Wolfe work in chat, and nothing tracks it between sessions
-  except his memory.
-- **No self-merging.** Agents merge only when CI is green and the PR carries the `ready to merge`
-  label. Without a CI workflow and the eight labels, every PR waits for you to merge it.
-- **Placeholders stay placeholders.** `~/.claude/wolfepack.config.yaml` still holds `<OWNER>/<REPO>`
-  and the board URLs, so anything that reads them (the skills, the ops board) won't find them.
-- **No ops board.** Manual steps meant for you (keys, console settings) are mentioned in chat
-  instead of filed where you'll see them later.
-- **Default app settings.** Sessions may auto-archive when their PR closes, and auto mode may
-  refuse merges and card moves. `docs/desktop-app-settings.md` has the fixes.
-- **No GitHub CLI login.** Without `gh auth login`, agents can't open, check or merge PRs at all.
-  Most projects will want at least this step.
-
-## Full setup: a new computer in 15 minutes
-
-Windows, macOS and Linux all work. Commands that differ are shown for both.
-
-**1. Install the tools (3 min).** You need Git, the GitHub CLI and the Claude desktop app (with
-Claude Code).
-
-```
-# Windows (PowerShell)
-winget install --id Git.Git -e
-winget install --id GitHub.cli -e
-
-# macOS
-brew install git gh
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\packages\wolfeden\start-wolfeden.ps1 -OpenBrowser
+# or: python .\packages\wolfeden\server.py --port 4100
 ```
 
-Install the Claude desktop app from claude.ai/download and sign in.
+Open **`http://127.0.0.1:4100`** to:
+- Watch **Wolfe's native Claude sessions/subagents** and **`packrun` workers** live in one unified sidebar.
+- Expand **Thinking** blocks and paired **Tool Call** cards (`Read`, `Edit`, `Bash` + exit status).
+- Send follow-up messages directly into any agent's thread (`--resume`), or click **`+ Send a Wolf`** to launch a new worker straight from the UI.
 
-**2. Sign in to GitHub (1 min).**
+---
 
-```
-gh auth login        # GitHub.com, HTTPS, sign in through the browser
-gh auth status       # must show "Logged in" and the "repo" scope
-```
+## Bare Minimum vs. Full Setup
 
-**3. Get this repo (1 min).** It is public, so no sign-in is needed to clone it.
+### Bare Minimum (5 minutes)
 
-```
-git clone https://github.com/dion-hagan/wolfepack.git ~/code/wolfepack
-cd ~/code/wolfepack
-```
+Clone the repo, run `.\setup.ps1` (or `./setup.sh` / `./install.sh`), open Claude Code in your project folder, paste `agents/wolfe.md` below its line, and rename the session **Wolfe**.
 
-**4. Install (1 min).** It backs up anything it would replace and never touches `settings.json`.
+Without the remaining full-setup steps:
+- **No board, so no queue** (`/trello-dispatch` and `/trello-card` require Trello boards + connector).
+- **No self-merging** (requires CI + the eight PR labels in `docs/merging.md`).
+- **Placeholders stay placeholders** in `~/.claude/wolfepack.config.yaml`.
+- **No ops board** for manual steps only you can do.
+- **Default app settings** (check `docs/desktop-app-settings.md` for auto-archive & permission modes).
+- **No GitHub CLI login** (`gh auth login` is required for PRs and merges).
 
-```
-# Windows (PowerShell)
-powershell -ExecutionPolicy Bypass -File .\install.ps1
+### Full Setup (15 minutes)
 
-# macOS / Linux / Git Bash
-./install.sh
-```
+1. **Install tools:** `git`, `gh`, `python` (3.10+), and Claude Code (`claude.ai/download` or `npm install -g @anthropic-ai/claude-code`).
+2. **Sign in to GitHub:** `gh auth login` (`gh auth status` must show `repo` scope).
+3. **Run the setup wizard:** `.\setup.ps1` (Windows) or `./setup.sh` (macOS/Linux), or let your agent run `python setup.py --agent`.
+4. **Fill in `~/.claude/wolfepack.config.yaml`:** replace `<OWNER>/<REPO>`, `<BOARD_URL>`, `<OPS_BOARD_URL>`, and your repo's check command.
+5. **Make the Trello boards:** agent board + private ops board per `docs/trello-board.md`, and connect **Trello** in `claude.ai` → Settings → Connectors.
+6. **Configure Claude Code Router (CCR) for `packrun` workers:**
+   - Add your **OpenRouter** provider (`deepseek/deepseek-v4.1-flash`, `z-ai/glm-5.3-flash`, `z-ai/glm-5.4`).
+   - Create an isolated profile named **`Open Router`** — **never** set Effect Scope to `System default` (so vanilla `claude` stays on your Claude subscription).
+   - Map Default/Haiku/Sonnet/Opus/Fable slots explicitly and uncheck any `claude-*` models.
+7. **Create the 8 PR labels** from `docs/merging.md` on your target repo.
+8. **Start Wolfe & WolfeDen:** launch `start-wolfeden.ps1 -OpenBrowser`, open `claude` in your project, paste `agents/wolfe.md`, and run `packages/packrun/prompts/smoke-test-orchestrator.md`!
 
-Add `-DryRun` (PowerShell) or `--dry-run` (bash) first to see what it would do. Running it again is
-safe.
-
-**5. Fill in the config (3 min).** Open `~/.claude/wolfepack.config.yaml` and replace every
-`<PLACEHOLDER>`: `<OWNER>/<REPO>`, `<BOARD_URL>`, `<OPS_BOARD_URL>`, the check command. You will
-have the board URLs after step 6, so do the rest now and come back.
-
-**6. Make the boards (3 min).** In Trello create the agent board and the ops board exactly as
-`docs/trello-board.md` says (nine lists, six labels; three lists on the ops board). Paste both URLs
-into the config.
-
-**7. Connect Trello and set the app (2 min).**
-
-- claude.ai, Settings, Connectors: connect **Trello**.
-- In the desktop app, turn **Auto-archive sessions when their pull request closes** off.
-- Choose your permission mode. The prompting mode asks you before merges and card moves; auto mode
-  can refuse them. `docs/desktop-app-settings.md` explains both.
-
-**8. Create the PR labels (1 min).** Copy the eight `gh label create` lines from
-`docs/merging.md` and run them once against your repo.
-
-**9. Start Wolfe (1 min).** Open a Claude Code session in your project folder, paste all of
-`agents/wolfe.md` below its line, and rename the session **Wolfe**. He replies with what he found
-and the first status table.
-
-**10. Smoke test (1 min).** Put a small card in Ready on the agent board, then tell Wolfe
-`/trello-dispatch`. An agent should claim the card, open a draft PR, and Wolfe should run the reviews.
-
-If something is off, run the checklist at the end of `docs/desktop-app-settings.md`.
+---
 
 ## Updating
 
-Pull this repo and run the installer again. Changed files are backed up
-(`CLAUDE.md.bak-<time>`, `skills-backup-<time>/`) and unchanged files are skipped. Your
-`wolfepack.config.yaml` is never overwritten.
+Pull this repo and run `install.ps1` / `install.sh` (or `setup.py`) again. Changed files are backed up (`CLAUDE.md.bak-<time>`, `skills-backup-<time>/`) and unchanged files are skipped. Your `~/.claude/wolfepack.config.yaml` is never overwritten.
 
-## Using it in a project
+## Using It in a Project
 
-The global rules are generic. Each project still needs its own `CLAUDE.md` with its commands, its
-check command and its list of things never to touch, a PR template (start from
-`templates/pull_request_template.md`) and a CI workflow. The global rules say how the team works;
-the project says how the code builds.
+The global rules are generic. Each project still needs its own `CLAUDE.md` with its build/check commands and never-touch rules, a PR template (`templates/pull_request_template.md`), and a CI workflow.
 
 ## Safety
 
-- No secrets live in this repo, in the config or in memory. The installer never writes
-  `settings.json`.
-- Agents never touch production, push to the main branch, force-push, or merge a PR that fails the
-  checklist. Merges use `--squash --match-head-commit`, never `--admin` or `--auto`.
-- <MANAGER_NAME>'s own cards and notes are never rewritten; agents comment beside them.
+- **No secrets live in this repo**, in `wolfepack.config.yaml`, or in memory. Neither `install.*` nor `setup.py` ever writes `settings.json` or reads `.env` files.
+- Agents never touch production, push to `main`, force-push, or merge a PR that fails the checklist. Merges use `--squash --match-head-commit`, never `--admin` or `--auto`.
+- `<MANAGER_NAME>`'s own cards and notes are never rewritten; agents comment beside them.
 
 ## License
 
-MIT. See `LICENSE`.
+MIT. See [`LICENSE`](LICENSE).
