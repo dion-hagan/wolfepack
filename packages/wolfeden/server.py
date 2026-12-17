@@ -99,10 +99,12 @@ CLAUDE_WINDOW_HOURS = 168
 RUNNING_RECENT_SECONDS = 15
 
 WOLFEDEN_TASKS_PATH = pathlib.Path.home() / ".claude" / "wolfeden-tasks.json"
+WOLFEDEN_OVERAGE_PATH = pathlib.Path.home() / ".claude" / "wolfeden-overage.json"
 TASK_STATUSES = ("blocked", "queued", "in_progress", "ready", "done")
 TASK_PRIORITIES = ("low", "medium", "high", "urgent")
 DONE_ARCHIVE_AFTER_SECONDS = 24 * 3600
 _TASKS_LOCK = threading.Lock()
+_OVERAGE_LOCK = threading.Lock()
 
 DEFAULT_CLAUDE_DAILY_LIMIT_USD = 40.0
 DEFAULT_CLAUDE_WEEKLY_LIMIT_USD = 200.0
@@ -677,7 +679,7 @@ def _compute_usage_stats(model, resolved_model, raw_usage, total_cost_override=N
 
 
 def _record_message_usage(records, obj):
-    """Store latest/max token usage per message id alongside its timestamp."""
+    """Store latest/max token usage and fallback_credit flag per message id."""
     if obj.get("type") != "assistant":
         return
     msg = obj.get("message")
@@ -691,13 +693,15 @@ def _record_message_usage(records, obj):
     cw = int(u.get("cache_creation_input_tokens") or 0)
     cr = int(u.get("cache_read_input_tokens") or 0)
     out = int(u.get("output_tokens") or 0)
+    is_overage = bool(u.get("fallback_credit"))
     ts = _parse_ts(obj.get("timestamp"))
     ts_epoch = ts.timestamp() if ts is not None else None
     prev = records.get(mid)
     if prev is None:
-        records[mid] = (ts_epoch, inp, cw, cr, out)
+        records[mid] = (ts_epoch, inp, cw, cr, out, is_overage)
     else:
-        p_ts, p_inp, p_cw, p_cr, p_out = prev
+        p_ts, p_inp, p_cw, p_cr, p_out = prev[:5]
+        p_ov = bool(prev[5]) if len(prev) >= 6 else False
         # Streaming chunks repeat the same message.id with increasing output_tokens; retain max counts.
         records[mid] = (
             ts_epoch if p_ts is None else p_ts,
@@ -705,15 +709,17 @@ def _record_message_usage(records, obj):
             max(p_cw, cw),
             max(p_cr, cr),
             max(p_out, out),
+            p_ov or is_overage,
         )
 
 
 def _sum_usage_records(records, cutoff_epoch=None):
-    """Sum usage tuples (ts_epoch, inp, cw, cr, out), optionally filtering to ts >= cutoff_epoch."""
+    """Sum usage tuples (ts_epoch, inp, cw, cr, out[, is_overage]), optionally filtering to ts >= cutoff_epoch."""
     acc = {"input_tokens": 0, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0, "output_tokens": 0}
     first_ts = None
     vals = records.values() if isinstance(records, dict) else records
-    for ts_epoch, inp, cw, cr, out in vals:
+    for rec in vals:
+        ts_epoch, inp, cw, cr, out = rec[:5]
         if cutoff_epoch is not None and (ts_epoch is None or ts_epoch < cutoff_epoch):
             continue
         acc["input_tokens"] += inp
@@ -723,6 +729,56 @@ def _sum_usage_records(records, cutoff_epoch=None):
         if ts_epoch is not None and (first_ts is None or ts_epoch < first_ts):
             first_ts = ts_epoch
     return acc, first_ts
+
+
+def _sum_overage_records(records, cutoff_epoch=None):
+    """Sum token counts and per-day breakdown for assistant messages flagged with fallback_credit."""
+    acc = {"input_tokens": 0, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0, "output_tokens": 0}
+    count = 0
+    by_day = {}
+    vals = records.values() if isinstance(records, dict) else records
+    for rec in vals:
+        if len(rec) < 6 or not rec[5]:
+            continue
+        ts_epoch, inp, cw, cr, out = rec[:5]
+        if cutoff_epoch is not None and (ts_epoch is None or ts_epoch < cutoff_epoch):
+            continue
+        acc["input_tokens"] += inp
+        acc["cache_creation_input_tokens"] += cw
+        acc["cache_read_input_tokens"] += cr
+        acc["output_tokens"] += out
+        count += 1
+        if ts_epoch is not None:
+            day = datetime.datetime.fromtimestamp(ts_epoch, datetime.timezone.utc).strftime("%Y-%m-%d")
+            d = by_day.setdefault(day, [0, 0, 0, 0, 0])
+            d[0] += inp
+            d[1] += cw
+            d[2] += cr
+            d[3] += out
+            d[4] += 1
+    return acc, count, by_day
+
+
+def _group_usage_by_day(records, cutoff_epoch=None):
+    """Group usage records into UTC YYYY-MM-DD token totals for daily trend charts."""
+    by_day = {}
+    vals = records.values() if isinstance(records, dict) else records
+    for rec in vals:
+        ts_epoch, inp, cw, cr, out = rec[:5]
+        if ts_epoch is None:
+            continue
+        if cutoff_epoch is not None and ts_epoch < cutoff_epoch:
+            continue
+        day = datetime.datetime.fromtimestamp(ts_epoch, datetime.timezone.utc).strftime("%Y-%m-%d")
+        d = by_day.get(day)
+        if d is None:
+            d = {"input_tokens": 0, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0, "output_tokens": 0}
+            by_day[day] = d
+        d["input_tokens"] += inp
+        d["cache_creation_input_tokens"] += cw
+        d["cache_read_input_tokens"] += cr
+        d["output_tokens"] += out
+    return by_day
 
 
 _harness_usage_cache = {}
@@ -1310,6 +1366,7 @@ def _scan_claude_file_with_events(path):
     sampled = stat.st_size > (HEAD_BYTES + TAIL_BYTES)
     acc_usage, _first_ev_ts = _sum_usage_records(usage_records)
     usage_events = list(usage_records.values())
+    has_fallback_credit = any((len(r) >= 6 and r[5]) for r in usage_events)
     stats = _compute_usage_stats(model, model, acc_usage, sampled=sampled)
 
     base_entry = {
@@ -1337,6 +1394,7 @@ def _scan_claude_file_with_events(path):
         "usage": None,
         "stats": stats,
         "uses_claude_model": bool(stats.get("is_subscription") or ("claude" in str(model or "").lower())),
+        "has_fallback_credit": has_fallback_credit,
         "rate_limit_hit": rate_limit_hit,
         "rate_limit_mtime": stat.st_mtime if rate_limit_hit else None,
         "is_subagent": is_subagent,
@@ -1712,8 +1770,11 @@ def _list_sessions():
             s["display_title"] = override
             s["is_renamed"] = True
         s["uses_claude_credits"] = bool(
-            s.get("uses_claude_model")
-            and (s.get("status") == "running" or has_api_credits_env or sg.get("limit_reached") or sg.get("effective_low_spend"))
+            s.get("has_fallback_credit")
+            or (
+                s.get("uses_claude_model")
+                and (s.get("status") == "running" or has_api_credits_env or sg.get("limit_reached") or sg.get("effective_low_spend"))
+            )
         )
 
     return sessions
@@ -1793,6 +1854,116 @@ def _query_ccr_usage(cutoff_iso=None):
                 pass
 
 
+def _query_ccr_daily_usage(cutoff_iso=None):
+    """Read per-day provider/model rows from CCR usage.sqlite (read-only), or None."""
+    db_path = _find_ccr_usage_db()
+    if db_path is None:
+        return None
+    con = None
+    try:
+        con = sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True, timeout=2.0)
+        sql = (
+            "SELECT substr(created_at, 1, 10) AS day, provider, model, COUNT(*), "
+            "SUM(COALESCE(input_tokens, 0)), "
+            "SUM(COALESCE(cache_read_tokens, 0)), "
+            "SUM(COALESCE(cache_write_tokens, 0)), "
+            "SUM(COALESCE(output_tokens, 0)), "
+            "SUM(COALESCE(cost_usd, 0.0)) "
+            "FROM usage_events "
+        )
+        params = ()
+        if cutoff_iso:
+            sql += "WHERE created_at >= ? "
+            params = (cutoff_iso,)
+        sql += "GROUP BY day, provider, model ORDER BY day ASC"
+        return con.execute(sql, params).fetchall()
+    except (sqlite3.Error, OSError):
+        return None
+    finally:
+        if con is not None:
+            try:
+                con.close()
+            except sqlite3.Error:
+                pass
+
+
+def _is_direct_anthropic_ccr_row(provider, model, is_local):
+    """Return True when a CCR usage row represents paid non-subscription Anthropic API usage."""
+    if is_local:
+        return False
+    model_label = _short_model_label(model, model)
+    if _model_family(model_label) != "claude":
+        return False
+    prov = str(provider or "").strip().lower()
+    if any(tok in prov for tok in ("sub", "oauth", "claude-max", "claude-pro")):
+        return False
+    return True
+
+
+def _read_overage_entries_unlocked():
+    if not WOLFEDEN_OVERAGE_PATH.is_file():
+        return []
+    try:
+        data = json.loads(WOLFEDEN_OVERAGE_PATH.read_text(encoding="utf-8"))
+        entries = data.get("entries") if isinstance(data, dict) else data
+        return [e for e in entries if isinstance(e, dict)] if isinstance(entries, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def _write_overage_entries_unlocked(entries):
+    WOLFEDEN_OVERAGE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    tmp = WOLFEDEN_OVERAGE_PATH.with_suffix(".tmp")
+    tmp.write_text(
+        json.dumps({"entries": entries}, indent=2, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+    tmp.replace(WOLFEDEN_OVERAGE_PATH)
+
+
+def _add_overage_entry(payload):
+    if not isinstance(payload, dict):
+        raise ValueError("JSON object expected")
+    try:
+        amount = round(float(payload.get("amount_usd") or 0.0), 4)
+    except (TypeError, ValueError):
+        raise ValueError("amount_usd must be a number")
+    if amount <= 0:
+        raise ValueError("amount_usd must be positive")
+    raw_date = str(payload.get("date") or "").strip()
+    if raw_date:
+        if not re.match(r"^\d{4}-\d{2}-\d{2}$", raw_date):
+            raise ValueError("date must be YYYY-MM-DD")
+        date_str = raw_date
+    else:
+        date_str = _utcnow().strftime("%Y-%m-%d")
+    note = str(payload.get("note") or "").strip()[:160]
+    entry = {
+        "id": "ov_" + uuid.uuid4().hex[:10],
+        "date": date_str,
+        "amount_usd": round(amount, 2) if round(amount, 2) == amount else amount,
+        "note": note,
+        "created_at": _iso(_utcnow()),
+    }
+    with _OVERAGE_LOCK:
+        entries = _read_overage_entries_unlocked()
+        entries.append(entry)
+        entries.sort(key=lambda e: (str(e.get("date") or ""), str(e.get("created_at") or "")), reverse=True)
+        _write_overage_entries_unlocked(entries)
+    return entry
+
+
+def _delete_overage_entry(entry_id):
+    eid = str(entry_id or "").strip()
+    with _OVERAGE_LOCK:
+        entries = _read_overage_entries_unlocked()
+        remaining = [e for e in entries if e.get("id") != eid]
+        if len(remaining) == len(entries):
+            raise LookupError("overage entry not found")
+        _write_overage_entries_unlocked(remaining)
+    return True
+
+
 def _observed_hours_for(first_ts_epoch, now_epoch, win_hours):
     """Clamp observed active span to [24h, win_hours] so bursts don't explode and empty days don't dilute."""
     if first_ts_epoch is None:
@@ -1817,15 +1988,37 @@ def _model_family(model_label):
 
 
 def _compute_usage_report(window="7d"):
-    """Aggregate cost, tokens, cache hits, and active threads split by model."""
+    """Aggregate cost, tokens, cache hits, actual API overage, daily trends, and active threads."""
     now = _utcnow()
     now_epoch = now.timestamp()
-    hours_map = {"24h": 24.0, "7d": 168.0, "all": None}
+    hours_map = {"24h": 24.0, "7d": 168.0, "30d": 720.0, "all": None}
+    trend_days_map = {"24h": 1, "7d": 7, "30d": 30, "all": 30}
     if window not in hours_map:
         window = "7d"
     win_hours = hours_map[window]
+    trend_days = trend_days_map[window]
     cutoff = now - datetime.timedelta(hours=win_hours) if win_hours is not None else None
     cutoff_epoch = cutoff.timestamp() if cutoff is not None else None
+
+    today_date = now.date()
+    day_keys = [
+        (today_date - datetime.timedelta(days=i)).strftime("%Y-%m-%d")
+        for i in range(trend_days - 1, -1, -1)
+    ]
+    daily_map = {
+        d: {
+            "packrun_cost_usd": 0.0,
+            "tier_equiv_usd": 0.0,
+            "claude_sub_equiv_usd": 0.0,
+            "fallback_credit_usd": 0.0,
+            "direct_api_usd": 0.0,
+            "manual_overage_usd": 0.0,
+            "overage_events": 0,
+        }
+        for d in day_keys
+    }
+    daily_cutoff_dt = now - datetime.timedelta(days=trend_days)
+    daily_cutoff_iso = _iso(daily_cutoff_dt) if window == "all" else (_iso(cutoff) if cutoff is not None else None)
 
     by_model_map = {}
 
@@ -1869,6 +2062,10 @@ def _compute_usage_report(window="7d"):
     total_threads = 0
     packrun_first_ts = None
     claude_first_ts = None
+    fallback_credit_usd = 0.0
+    fallback_credit_events = 0
+    direct_api_usd = 0.0
+    direct_api_events = 0
 
     # 1) Harness / packrun thread counts + optional CCR ground-truth OpenRouter/local totals
     harness_sessions = _list_harness_sessions()
@@ -1938,6 +2135,9 @@ def _compute_usage_report(window="7d"):
             tot_cr += cr
             tot_cw += cw
             tot_out += out
+            if _is_direct_anthropic_ccr_row(provider, model, is_local) and cost > 0:
+                direct_api_usd += cost
+                direct_api_events += int(req_count or 1)
 
         for mlabel, (t_tot, t_act) in harness_threads_by_model.items():
             if mlabel not in matched_harness_labels:
@@ -1945,6 +2145,36 @@ def _compute_usage_report(window="7d"):
                 bucket = ensure_bucket(mlabel, prov, is_loc, is_sub)
                 bucket["total_threads"] += t_tot
                 bucket["active_threads"] += t_act
+
+        ccr_daily = _query_ccr_daily_usage(daily_cutoff_iso) or []
+        for day, provider, model, req_count, d_inp, d_cr, d_cw, d_out, d_cost in ccr_daily:
+            if day not in daily_map:
+                continue
+            model_label = _short_model_label(model, model)
+            _, _def_prov, is_local, _is_sub = _rate_for_model(model, model)
+            d_inp = int(d_inp or 0)
+            d_cr = int(d_cr or 0)
+            d_cw = int(d_cw or 0)
+            d_out = int(d_out or 0)
+            if is_local:
+                row_cost = 0.0
+            elif d_cost is not None and float(d_cost) > 0:
+                row_cost = float(d_cost)
+            else:
+                row_cost = _compute_usage_stats(model, model, {
+                    "input_tokens": d_inp,
+                    "cache_read_input_tokens": d_cr,
+                    "cache_creation_input_tokens": d_cw,
+                    "output_tokens": d_out,
+                })["est_cost_usd"]
+            slot = daily_map[day]
+            if _is_direct_anthropic_ccr_row(provider, model, is_local) and row_cost > 0:
+                slot["direct_api_usd"] += row_cost
+                slot["overage_events"] += int(req_count or 1)
+            else:
+                slot["packrun_cost_usd"] += row_cost
+                tier = _claude_baseline_for(model_label)
+                slot["tier_equiv_usd"] += _cost_from_rates(d_inp, d_cr, d_cw, d_out, CLAUDE_API_RATES[tier])
     else:
         cost_source = "packrun"
         for s, ts in harness_filtered:
@@ -1980,6 +2210,14 @@ def _compute_usage_report(window="7d"):
             tot_cr += cr
             tot_cw += cw
             tot_out += out
+            if first_epoch is not None:
+                day = datetime.datetime.fromtimestamp(first_epoch, datetime.timezone.utc).strftime("%Y-%m-%d")
+                if day in daily_map:
+                    slot = daily_map[day]
+                    slot["packrun_cost_usd"] += cost
+                    if not st.get("is_subscription"):
+                        tier = _claude_baseline_for(model_label)
+                        slot["tier_equiv_usd"] += _cost_from_rates(inp, cr, cw, out, CLAUDE_API_RATES[tier])
 
     # 2) Native Claude subscription transcripts (message-timestamp filtered within window)
     if PROJECTS_DIR.is_dir():
@@ -2041,6 +2279,28 @@ def _compute_usage_report(window="7d"):
             tot_cw += cw
             tot_out += out
 
+            by_day_usage = _group_usage_by_day(usage_events, cutoff_epoch)
+            for d_str, d_acc in by_day_usage.items():
+                if d_str in daily_map:
+                    d_st = _compute_usage_stats(model, model, d_acc, sampled=sampled)
+                    daily_map[d_str]["claude_sub_equiv_usd"] += d_st["est_cost_usd"]
+
+            ov_acc, ov_cnt, ov_days = _sum_overage_records(usage_events, cutoff_epoch)
+            if ov_cnt > 0:
+                ov_st = _compute_usage_stats(model, model, ov_acc, sampled=sampled)
+                fallback_credit_usd += ov_st["est_cost_usd"]
+                fallback_credit_events += ov_cnt
+                for d_str, (d_inp, d_cw, d_cr, d_out, d_cnt) in ov_days.items():
+                    if d_str in daily_map:
+                        d_ov_st = _compute_usage_stats(model, model, {
+                            "input_tokens": d_inp,
+                            "cache_creation_input_tokens": d_cw,
+                            "cache_read_input_tokens": d_cr,
+                            "output_tokens": d_out,
+                        }, sampled=sampled)
+                        daily_map[d_str]["fallback_credit_usd"] += d_ov_st["est_cost_usd"]
+                        daily_map[d_str]["overage_events"] += d_cnt
+
     by_model = []
     tier_equiv_offload = 0.0
     opus_equiv_offload = 0.0
@@ -2089,6 +2349,70 @@ def _compute_usage_report(window="7d"):
         else 0.0
     )
 
+    with _OVERAGE_LOCK:
+        all_manual_entries = _read_overage_entries_unlocked()
+    win_start_day = day_keys[0]
+    manual_in_window = [
+        e for e in all_manual_entries
+        if (window == "all" or str(e.get("date") or "") >= win_start_day)
+    ]
+    manual_overage_usd = 0.0
+    extra_old_overage_dates = set()
+    for me in manual_in_window:
+        amt = float(me.get("amount_usd") or 0.0)
+        d_str = str(me.get("date") or "")
+        manual_overage_usd += amt
+        if d_str in daily_map:
+            daily_map[d_str]["manual_overage_usd"] += amt
+            daily_map[d_str]["overage_events"] += 1
+        elif window == "all" and d_str and amt > 0:
+            extra_old_overage_dates.add(d_str)
+
+    daily_trend = []
+    overage_day_count = len(extra_old_overage_dates)
+    for d_str in day_keys:
+        slot = daily_map[d_str]
+        saved_day = max(0.0, slot["tier_equiv_usd"] - slot["packrun_cost_usd"])
+        ov_day = slot["fallback_credit_usd"] + slot["direct_api_usd"] + slot["manual_overage_usd"]
+        if ov_day > 0:
+            overage_day_count += 1
+        daily_trend.append({
+            "date": d_str,
+            "packrun_cost_usd": round(slot["packrun_cost_usd"], 4),
+            "saved_vs_claude_usd": round(saved_day, 4),
+            "claude_sub_equiv_usd": round(slot["claude_sub_equiv_usd"], 4),
+            "claude_api_overage_usd": round(ov_day, 4),
+            "fallback_credit_usd": round(slot["fallback_credit_usd"], 4),
+            "direct_api_usd": round(slot["direct_api_usd"], 4),
+            "manual_overage_usd": round(slot["manual_overage_usd"], 4),
+            "overage_events": int(slot["overage_events"]),
+        })
+
+    streak_days = 0
+    for item in reversed(daily_trend):
+        if item["claude_api_overage_usd"] > 0:
+            break
+        streak_days += 1
+
+    total_overage_usd = round(fallback_credit_usd + direct_api_usd + manual_overage_usd, 4)
+    total_overage_events = int(fallback_credit_events + direct_api_events + len(manual_in_window))
+    avg_overage_magnitude = round(total_overage_usd / overage_day_count, 2) if overage_day_count > 0 else 0.0
+    net_savings_usd = round(saved_vs_tier - total_overage_usd, 2)
+    overage_summary = {
+        "total_overage_usd": total_overage_usd,
+        "fallback_credit_usd": round(fallback_credit_usd, 4),
+        "direct_api_usd": round(direct_api_usd, 4),
+        "manual_overage_usd": round(manual_overage_usd, 4),
+        "overage_events": total_overage_events,
+        "overage_days": overage_day_count,
+        "tracked_days": len(daily_trend),
+        "avg_overage_magnitude_usd": avg_overage_magnitude,
+        "zero_overage_streak_days": streak_days,
+        "net_savings_usd": net_savings_usd,
+        "status": "clean" if total_overage_usd <= 0 else "overage",
+        "manual_entries": manual_in_window[:30],
+    }
+
     all_in = tot_inp + tot_cr + tot_cw
     all_tokens = all_in + tot_out
     return {
@@ -2108,6 +2432,7 @@ def _compute_usage_report(window="7d"):
             "active_threads": active_threads,
             "total_threads": total_threads,
             "offload_pct": round((packrun_tokens / all_tokens) * 100.0, 1) if all_tokens > 0 else 0.0,
+            "overage": overage_summary,
             "savings": {
                 "packrun_actual_usd": round(packrun_cost, 4),
                 "claude_tier_equiv_usd": round(tier_equiv_offload, 4),
@@ -2124,6 +2449,7 @@ def _compute_usage_report(window="7d"):
                 "ultra_quota_offload_pct": ultra_offload_pct,
             },
         },
+        "daily_trend": daily_trend,
         "by_model": by_model,
     }
 
@@ -3275,6 +3601,14 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     return
                 self._json(200, {"ok": True, "id": parts[2]})
                 return
+            if len(parts) == 4 and parts[:3] == ["api", "usage", "overage"]:
+                try:
+                    _delete_overage_entry(parts[3])
+                except LookupError:
+                    self._json(404, {"error": "overage entry not found"})
+                    return
+                self._json(200, {"ok": True, "id": parts[3]})
+                return
             self._json(404, {"error": "not found"})
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             pass
@@ -3301,6 +3635,14 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 return
             self._json(200, {"ok": True, "id": parts[2]})
             return
+        if len(parts) == 5 and parts[:3] == ["api", "usage", "overage"] and parts[4] == "delete":
+            try:
+                _delete_overage_entry(parts[3])
+            except LookupError:
+                self._json(404, {"error": "overage entry not found"})
+                return
+            self._json(200, {"ok": True, "id": parts[3]})
+            return
         if len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "stop":
             self._post_stop(parts[2])
             return
@@ -3309,6 +3651,14 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             payload = self._read_json_body(max_bytes=max_body)
         except (ValueError, UnicodeDecodeError):
             self._json(400, {"error": "invalid or oversized JSON body"})
+            return
+        if path == "/api/usage/overage":
+            try:
+                entry = _add_overage_entry(payload)
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)})
+                return
+            self._json(201, {"ok": True, "entry": entry})
             return
         if path == "/api/tasks":
             try:

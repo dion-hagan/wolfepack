@@ -1521,6 +1521,128 @@ details[open] .chev { transform: rotate(90deg); }
 .tasks-archived-list.open { display: flex; }
 
 /* Usage Page */
+.overage-hero {
+  border-radius: 14px;
+  padding: 15px 18px;
+  margin-bottom: 14px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.overage-hero.winning {
+  border-color: rgba(107, 196, 140, 0.45);
+  background: linear-gradient(135deg, rgba(107, 196, 140, 0.13), rgba(232, 156, 82, 0.05));
+}
+.overage-hero.alert {
+  border-color: rgba(228, 116, 112, 0.5);
+  background: linear-gradient(135deg, rgba(228, 116, 112, 0.15), rgba(232, 156, 82, 0.05));
+}
+.overage-hero-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.overage-title {
+  font-size: 16px;
+  font-weight: 750;
+  letter-spacing: -0.01em;
+}
+.overage-hero.winning .overage-title { color: #8ad6a3; }
+.overage-hero.alert .overage-title { color: #f6b3b0; }
+.overage-stats {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.overage-pill {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: rgba(0, 0, 0, 0.22);
+  color: var(--text);
+}
+.overage-log-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+.overage-entry-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 8px;
+  background: rgba(228, 116, 112, 0.12);
+  border: 1px solid rgba(228, 116, 112, 0.35);
+  color: #f6c2c0;
+}
+.overage-entry-chip button {
+  background: transparent;
+  border: 0;
+  color: var(--muted);
+  cursor: pointer;
+  padding: 0 2px;
+  font-size: 12px;
+}
+.overage-entry-chip button:hover { color: var(--danger); }
+.trend-chart {
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+  height: 110px;
+  padding: 10px 4px 4px;
+  border-bottom: 1px solid var(--border);
+}
+.trend-col {
+  flex: 1;
+  min-width: 8px;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 2px;
+}
+.trend-bars {
+  width: 100%;
+  flex: 1;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 2px;
+}
+.trend-bar-saved {
+  flex: 1;
+  max-width: 12px;
+  border-radius: 3px 3px 0 0;
+  background: linear-gradient(180deg, #83d9a0, var(--ok));
+  min-height: 2px;
+}
+.trend-bar-ov {
+  flex: 1;
+  max-width: 12px;
+  border-radius: 3px 3px 0 0;
+  background: linear-gradient(180deg, #f3908d, var(--danger));
+  min-height: 2px;
+}
+.trend-lbl {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  color: var(--dim);
+  white-space: nowrap;
+}
 .usage-view {
   display: none;
   flex: 1;
@@ -2184,8 +2306,21 @@ table.usage-table tr:last-child td { border-bottom: none; }
           <div class="win-pills" id="winPills">
             <button class="win-btn" data-win="24h">24h</button>
             <button class="win-btn active" data-win="7d">7d</button>
+            <button class="win-btn" data-win="30d">30d</button>
             <button class="win-btn" data-win="all">All</button>
           </div>
+        </div>
+
+        <div class="overage-hero winning" id="overageHeroCard">
+          <div class="overage-hero-top">
+            <div>
+              <div class="overage-title" id="overageHeroTitle">$0.00 Actual Claude API Overage</div>
+              <div class="overage-stats" id="overageHeroSub">Target: keep real Claude API extra-usage at $0.00 by offloading to OpenRouter &amp; local GPUs.</div>
+            </div>
+            <button class="btn-ghost" id="openOverageModalBtn" type="button" style="font-size:12px;padding:5px 11px">+ Log API Overage</button>
+          </div>
+          <div class="overage-stats" id="overageHeroPills"></div>
+          <div class="overage-log-row" id="overageEntriesRow" style="display:none"></div>
         </div>
 
         <div class="kpi-grid">
@@ -2244,6 +2379,17 @@ table.usage-table tr:last-child td { border-bottom: none; }
             <span id="savQuotaText">Claude Ultra quota offloaded: —</span>
             <span class="mono" id="savWeeklyText">Projected weekly savings: —</span>
           </div>
+        </div>
+
+        <div class="split-card" id="dailyTrendCard">
+          <div class="split-head">
+            <span><strong>Daily Overage vs. Offload Savings Trend</strong> (<span id="trendDaysLabel">7d</span>)</span>
+            <span class="mono" style="font-size:11px;color:var(--muted)">
+              <span style="color:var(--ok)">&#9632; Saved</span> &nbsp;
+              <span style="color:var(--danger)">&#9632; Actual Claude API Overage</span>
+            </span>
+          </div>
+          <div class="trend-chart" id="dailyTrendChart"></div>
         </div>
 
         <div class="split-card">
@@ -2662,6 +2808,34 @@ table.usage-table tr:last-child td { border-bottom: none; }
   </div>
 </div>
 
+<div class="modal-backdrop" id="overageModal">
+  <div class="modal" style="max-width:420px">
+    <div class="modal-head">
+      <h3>Log Claude API Overage Charge</h3>
+      <button class="btn-ghost" id="closeOverageModal" type="button">Close</button>
+    </div>
+    <div class="error-banner" id="overageModalError"></div>
+    <div class="field-grid-2">
+      <div class="field">
+        <label for="overageDateInput">Date</label>
+        <input id="overageDateInput" type="date">
+      </div>
+      <div class="field">
+        <label for="overageAmountInput">Overage Amount ($ USD)</label>
+        <input id="overageAmountInput" type="number" min="0.01" max="100000" step="0.01" placeholder="e.g. 12.50">
+      </div>
+    </div>
+    <div class="field">
+      <label for="overageNoteInput">Reason / Note (optional)</label>
+      <input id="overageNoteInput" type="text" maxlength="140" placeholder="e.g. Hit weekly cap during sprint">
+    </div>
+    <div class="modal-actions">
+      <button class="btn-ghost" id="cancelOverageModal" type="button">Cancel</button>
+      <button class="btn-send" id="saveOverageBtn" type="button">Save Overage</button>
+    </div>
+  </div>
+</div>
+
 <script>
 (function () {
   const state = {
@@ -2847,6 +3021,22 @@ table.usage-table tr:last-child td { border-bottom: none; }
     savModelChips: document.getElementById("savModelChips"),
     savQuotaText: document.getElementById("savQuotaText"),
     savWeeklyText: document.getElementById("savWeeklyText"),
+    overageHeroCard: document.getElementById("overageHeroCard"),
+    overageHeroTitle: document.getElementById("overageHeroTitle"),
+    overageHeroSub: document.getElementById("overageHeroSub"),
+    overageHeroPills: document.getElementById("overageHeroPills"),
+    overageEntriesRow: document.getElementById("overageEntriesRow"),
+    openOverageModalBtn: document.getElementById("openOverageModalBtn"),
+    trendDaysLabel: document.getElementById("trendDaysLabel"),
+    dailyTrendChart: document.getElementById("dailyTrendChart"),
+    overageModal: document.getElementById("overageModal"),
+    overageModalError: document.getElementById("overageModalError"),
+    overageDateInput: document.getElementById("overageDateInput"),
+    overageAmountInput: document.getElementById("overageAmountInput"),
+    overageNoteInput: document.getElementById("overageNoteInput"),
+    closeOverageModal: document.getElementById("closeOverageModal"),
+    cancelOverageModal: document.getElementById("cancelOverageModal"),
+    saveOverageBtn: document.getElementById("saveOverageBtn"),
     usageTableBody: document.getElementById("usageTableBody"),
     updateStatusText: document.getElementById("updateStatusText"),
     autoUpdateToggle: document.getElementById("autoUpdateToggle"),
@@ -4450,6 +4640,79 @@ table.usage-table tr:last-child td { border-bottom: none; }
       el.splitClaude.style.width = Math.max(0, 100 - off) + "%";
 
       const sav = s.savings || {};
+      const ov = s.overage || {};
+      const ovTotal = Number(ov.total_overage_usd || 0);
+      const ovDays = Number(ov.overage_days || 0);
+      const ovTracked = Number(ov.tracked_days || 7);
+      const ovEvents = Number(ov.overage_events || 0);
+      const ovAvg = Number(ov.avg_overage_magnitude_usd || 0);
+      const streak = Number(ov.zero_overage_streak_days || 0);
+      const netSav = Number(ov.net_savings_usd || 0);
+      const isWinning = ovTotal <= 0;
+      if (el.overageHeroCard) {
+        el.overageHeroCard.classList.toggle("winning", isWinning);
+        el.overageHeroCard.classList.toggle("alert", !isWinning);
+      }
+      if (el.overageHeroTitle) {
+        el.overageHeroTitle.textContent = isWinning
+          ? ("$0.00 Claude API Overage — On Target! (Net Saved: " + fmtMoney(Math.max(0, netSav), false) + ")")
+          : (fmtMoney(ovTotal, false) + " Actual Claude API Overage (" + ovEvents + " events across " + ovDays + "d)");
+      }
+      if (el.overageHeroSub) {
+        el.overageHeroSub.textContent = isWinning
+          ? ("Zero out-of-pocket Anthropic API overage in this " + state.usageWindow + " window — " + streak + "-day clean streak keeping Claude credits at $0.")
+          : ("Overage frequency: " + ovDays + "/" + ovTracked + " days (" + ovEvents + " events, avg $" + ovAvg.toFixed(2) + "/overage day) · Net after offload savings: " + (netSav >= 0 ? "+" : "-") + fmtMoney(Math.abs(netSav), false));
+      }
+      if (el.overageHeroPills) {
+        el.overageHeroPills.innerHTML =
+          '<span class="overage-pill">$0-Overage Streak: <strong>' + esc(streak) + 'd</strong></span>' +
+          '<span class="overage-pill">Overage Days: <strong>' + esc(ovDays) + '/' + esc(ovTracked) + '</strong></span>' +
+          '<span class="overage-pill">Avg Magnitude: <strong>$' + esc(ovAvg.toFixed(2)) + '</strong></span>' +
+          '<span class="overage-pill">Net Savings: <strong style="color:' + (netSav >= 0 ? 'var(--ok)' : 'var(--danger)') + '">' + (netSav >= 0 ? '+' : '-') + esc(fmtMoney(Math.abs(netSav), false)) + '</strong></span>';
+      }
+      if (el.overageEntriesRow) {
+        const mans = Array.isArray(ov.manual_entries) ? ov.manual_entries : [];
+        if (mans.length) {
+          el.overageEntriesRow.style.display = "flex";
+          el.overageEntriesRow.innerHTML = mans.map(function (m) {
+            return '<span class="overage-entry-chip" title="' + esc(m.note || "Logged overage") + '">' +
+              esc(m.date) + ': $' + Number(m.amount_usd || 0).toFixed(2) +
+              (m.note ? ' (' + esc(m.note) + ')' : '') +
+              '<button type="button" data-del-overage="' + esc(m.id) + '" title="Remove">&times;</button></span>';
+          }).join("");
+        } else {
+          el.overageEntriesRow.style.display = "none";
+          el.overageEntriesRow.innerHTML = "";
+        }
+      }
+
+      const trend = Array.isArray(data.daily_trend) ? data.daily_trend : [];
+      if (el.trendDaysLabel) el.trendDaysLabel.textContent = trend.length + "d";
+      if (el.dailyTrendChart) {
+        if (!trend.length) {
+          el.dailyTrendChart.innerHTML = '<div class="mono" style="color:var(--dim);margin:auto">No daily history yet</div>';
+        } else {
+          const maxTrend = Math.max.apply(null, [0.5].concat(trend.map(function (d) {
+            return Math.max(Number(d.saved_vs_claude_usd || 0), Number(d.claude_api_overage_usd || 0));
+          })));
+          el.dailyTrendChart.innerHTML = trend.map(function (d, idx) {
+            const sv = Number(d.saved_vs_claude_usd || 0);
+            const ovv = Number(d.claude_api_overage_usd || 0);
+            const svH = sv > 0 ? Math.max(4, Math.round((sv / maxTrend) * 86)) : 0;
+            const ovH = ovv > 0 ? Math.max(4, Math.round((ovv / maxTrend) * 86)) : 0;
+            const showLbl = trend.length <= 10 || idx === 0 || idx === trend.length - 1 || idx % 5 === 0;
+            const tip = d.date + " | Saved: $" + sv.toFixed(2) + " | API Overage: $" + ovv.toFixed(2) + " (" + (d.overage_events || 0) + " events)";
+            return '<div class="trend-col" title="' + esc(tip) + '">' +
+              '<div class="trend-bars">' +
+                (svH ? '<div class="trend-bar-saved" style="height:' + svH + 'px"></div>' : '<div style="width:4px"></div>') +
+                (ovH ? '<div class="trend-bar-ov" style="height:' + ovH + 'px"></div>' : '') +
+              '</div>' +
+              '<span class="trend-lbl">' + (showLbl ? esc(d.date.slice(5)) : '') + '</span>' +
+            '</div>';
+          }).join("");
+        }
+      }
+
       const actualUsd = Number(sav.packrun_actual_usd || 0);
       const tierUsd = Number(sav.claude_tier_equiv_usd || 0);
       const opusUsd = Number(sav.claude_opus_equiv_usd || 0);
@@ -5838,6 +6101,74 @@ table.usage-table tr:last-child td { border-bottom: none; }
     });
   }
 
+  function closeOverageModal() {
+    if (el.overageModal) el.overageModal.classList.remove("open");
+    if (el.overageModalError) el.overageModalError.classList.remove("show");
+  }
+  if (el.openOverageModalBtn) {
+    el.openOverageModalBtn.addEventListener("click", function () {
+      el.overageModalError.classList.remove("show");
+      if (el.overageDateInput) el.overageDateInput.value = new Date().toISOString().slice(0, 10);
+      if (el.overageAmountInput) el.overageAmountInput.value = "";
+      if (el.overageNoteInput) el.overageNoteInput.value = "";
+      el.overageModal.classList.add("open");
+      if (el.overageAmountInput) el.overageAmountInput.focus();
+    });
+  }
+  if (el.closeOverageModal) el.closeOverageModal.addEventListener("click", closeOverageModal);
+  if (el.cancelOverageModal) el.cancelOverageModal.addEventListener("click", closeOverageModal);
+  if (el.overageModal) {
+    el.overageModal.addEventListener("click", function (ev) {
+      if (ev.target === el.overageModal) closeOverageModal();
+    });
+  }
+  if (el.saveOverageBtn) {
+    el.saveOverageBtn.addEventListener("click", async function () {
+      el.overageModalError.classList.remove("show");
+      const amt = Number(el.overageAmountInput.value || 0);
+      if (!(amt > 0)) {
+        el.overageModalError.textContent = "Enter a positive USD amount.";
+        el.overageModalError.classList.add("show");
+        return;
+      }
+      el.saveOverageBtn.disabled = true;
+      try {
+        const res = await fetch("/api/usage/overage", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            date: el.overageDateInput.value || "",
+            amount_usd: amt,
+            note: (el.overageNoteInput.value || "").trim(),
+          }),
+        });
+        const data = await res.json().catch(function () { return {}; });
+        if (!res.ok) {
+          el.overageModalError.textContent = data.error || ("Save failed (HTTP " + res.status + ")");
+          el.overageModalError.classList.add("show");
+          return;
+        }
+        closeOverageModal();
+        await fetchUsage();
+      } catch (err) {
+        el.overageModalError.textContent = "Network error: " + err.message;
+        el.overageModalError.classList.add("show");
+      } finally {
+        el.saveOverageBtn.disabled = false;
+      }
+    });
+  }
+  if (el.overageEntriesRow) {
+    el.overageEntriesRow.addEventListener("click", async function (ev) {
+      const btn = ev.target.closest("[data-del-overage]");
+      if (!btn) return;
+      try {
+        await fetch("/api/usage/overage/" + encodeURIComponent(btn.dataset.delOverage), { method: "DELETE" });
+        await fetchUsage();
+      } catch (_) {}
+    });
+  }
+
   el.collapseSidebarBtn.addEventListener("click", function () { setSidebarCollapsed(true); });
   el.expandSidebarBtn.addEventListener("click", function () { setSidebarCollapsed(false); });
   document.addEventListener("keydown", function (ev) {
@@ -5879,6 +6210,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
       if (state.openMenuForId) { closeRowMenu(); return; }
       if (el.renameModal && el.renameModal.classList.contains("open")) { closeRenameModal(); return; }
       if (el.taskModal && el.taskModal.classList.contains("open")) { closeTaskModal(); return; }
+      if (el.overageModal && el.overageModal.classList.contains("open")) { closeOverageModal(); return; }
       if (state.drawerOpen && !state.cmdOpen && !el.newModal.classList.contains("open")) {
         setDrawerOpen(false);
       }
