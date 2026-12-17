@@ -6,14 +6,14 @@ Warm, cozy local desktop UI (`http://127.0.0.1:4100`) for watching **Alpha (`Wol
 
 ## Screenshots
 
-### Threads, Nested Trees, PR Badges & Live Tool Calls
-![WolfeDen Threads view showing pinned sessions, Alpha/Beta/Pup tree, PR CI status pills, and collapsible tool cards](assets/screenshot-threads.png)
+### Threads, Nested Trees, PR Badges & Diff / Terminal Drawer
+![WolfeDen Threads view showing pinned sessions, Alpha/Beta/Pup tree, PR CI status pills, SSE live stream, and right-side Git Diff & Terminal drawer](assets/screenshot-threads.png)
 
 ### Pack Usage, Claude Cloud API Savings & Quota Offload
 ![WolfeDen Usage tab showing weekly spend, Claude Cloud API savings comparison, Ultra quota offload, and per-model breakdown](assets/screenshot-usage.png)
 
-### Settings & Claude / CCR Model Mapping
-![WolfeDen Settings tab showing Claude vs actual model naming toggle, CCR alias mapping, workspace config, and auto-updates](assets/screenshot-settings.png)
+### Settings, CCR Model Mapping & Remote Access (`ngrok`)
+![WolfeDen Settings tab showing Claude/CCR alias mapping, auto-archive finished Pups, workspace config, and ngrok remote access](assets/screenshot-settings.png)
 
 ## Features
 
@@ -21,7 +21,10 @@ Warm, cozy local desktop UI (`http://127.0.0.1:4100`) for watching **Alpha (`Wol
 - **PR & CI Status Pills**: Automatically detects each thread's git branch / worktree and attaches clickable PR badges (`#42 ✓`, `#43 ●`, `#40 Merged`).
 - **Usage & Claude Cloud API Savings**: Compares actual OpenRouter + local GPU spend against tier-matched Claude Cloud API baselines (`Opus 5.5` / `Sonnet 5.5`), estimates Claude Ultra quota offload %, and lists both **Claude Tier** and **Actual Model** columns.
 - **Claude ↔ CCR Model Mapping (`Settings`)**: Switch pills, pickers, and headers between Claude tier conventions (`Fable` / `Opus` / `Sonnet` / `Haiku`) and raw CCR routes (hover any badge to inspect its counterpart).
-- **Native Desktop Shortcuts & Alerts**: `Ctrl+K` Command Palette, collapsible sidebar (`Ctrl+B`), unread dots + live tab badge counts, desktop completion notifications, and `/manifest.json` + `/sw.js` PWA app install support.
+- **Native Desktop Shortcuts & Alerts**: `Ctrl+K` Command Palette, collapsible sidebar (`Ctrl+B`), `Ctrl+J` Diff/Shell drawer, `Alt+Up/Down` thread stepping, `/` quick filter, `Escape` close, unread dots + live tab badge counts, desktop completion notifications, and `/manifest.json` + `/sw.js` PWA app install support.
+- **Git Diff & Terminal Drawer (`Diff / Shell`)**: Inspect live uncommitted changes (`GET /api/sessions/<id>/diff`) with colored unified diffs and browse chronological thread shell commands & outputs in a collapsible right drawer.
+- **Clipboard Image Paste & Drag-Drop**: Paste screenshots directly (`Ctrl+V`), drag-and-drop into the composer, or click **`+ Image`** (`POST /api/uploads`) to attach validated PNG/JPEG/WebP/GIF images directly to agent replies.
+- **SSE Live Streaming**: Streams incremental transcript events over `EventSource` (`GET /api/sessions/<id>/stream?after=n`) with automatic polling fallback.
 - **Direct Reply & Dispatch**: Message any Alpha, Beta, or Pup session straight from the composer (`--resume`), switch model/effort inline, stop running processes, or click **`+ Send a Pup`** to launch a new `packrun` Pup.
 - **Opt-In Remote Phone Access (`ngrok`)**: Toggle **Start ngrok with server** in **Settings** (or via `python setup.py`) to expose WolfeDen over a bookmarkable static HTTPS domain locked behind a Google/GitHub OAuth email allow-list (default: OFF).
 
