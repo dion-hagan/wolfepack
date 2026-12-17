@@ -1,0 +1,131 @@
+<#
+.SYNOPSIS
+    Silently ensures the WolfeDen server is running, then opens the installed
+    Microsoft Edge web app (or falls back to Edge app mode / default browser).
+#>
+[CmdletBinding()]
+param(
+    [string]$ListenHost = "127.0.0.1",
+    [int]$Port = 4100,
+    [string[]]$ExtraRunsDir = @(),
+    [string]$DefaultCwd = "",
+    [string]$EdgeAppId = "",
+    [switch]$NoBrowser
+)
+
+$ErrorActionPreference = "Stop"
+
+function Test-WolfeDenUp {
+    param([string]$Url)
+    try {
+        $resp = Invoke-WebRequest -Uri $Url -UseBasicParsing -TimeoutSec 2 -ErrorAction Stop
+        return ($resp.StatusCode -ge 200 -and $resp.StatusCode -lt 400)
+    } catch {
+        return $false
+    }
+}
+
+function Format-ProcessArg {
+    param([string]$Value)
+    if ($null -eq $Value) { return '""' }
+    if ($Value -match '[\s"]') {
+        return '"' + ($Value -replace '"', '\"') + '"'
+    }
+    return $Value
+}
+
+$healthHost = if ($ListenHost -eq "0.0.0.0" -or -not $ListenHost) { "127.0.0.1" } else { $ListenHost }
+$healthUrl = "http://${healthHost}:${Port}/"
+
+if (-not (Test-WolfeDenUp -Url $healthUrl)) {
+    $py = Get-Command python -ErrorAction SilentlyContinue
+    if (-not $py) {
+        $py = Get-Command py -ErrorAction SilentlyContinue
+    }
+    if (-not $py) {
+        Write-Error "Python 3 is required to run WolfeDen."
+        exit 1
+    }
+
+    $updateScript = Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) "scripts\update.py"
+    if (Test-Path -LiteralPath $updateScript) {
+        try {
+            if ($py.Name -eq "py.exe") {
+                & $py.Source -3 $updateScript --if-enabled 2>$null | Out-Null
+            } else {
+                & $py.Source $updateScript --if-enabled 2>$null | Out-Null
+            }
+        } catch { }
+    }
+
+    $stateDir = Join-Path $env:USERPROFILE ".claude"
+    if (-not (Test-Path -LiteralPath $stateDir)) {
+        New-Item -ItemType Directory -Path $stateDir -Force | Out-Null
+    }
+    $stdoutLog = Join-Path $stateDir "wolfeden-server.log"
+    $stderrLog = Join-Path $stateDir "wolfeden-server.err.log"
+
+    $serverScript = Join-Path $PSScriptRoot "server.py"
+    $rawArgs = @()
+    if ($py.Name -eq "py.exe") {
+        $rawArgs += "-3"
+    }
+    $rawArgs += @($serverScript, "--host", $ListenHost, "--port", $Port.ToString())
+    foreach ($d in $ExtraRunsDir) {
+        if ($d) { $rawArgs += @("--extra-runs-dir", $d) }
+    }
+    if ($DefaultCwd) {
+        $rawArgs += @("--default-cwd", $DefaultCwd)
+    }
+    $quotedArgs = ($rawArgs | ForEach-Object { Format-ProcessArg $_ }) -join " "
+
+    Start-Process -FilePath $py.Source `
+        -ArgumentList $quotedArgs `
+        -WorkingDirectory $PSScriptRoot `
+        -WindowStyle Hidden `
+        -RedirectStandardOutput $stdoutLog `
+        -RedirectStandardError $stderrLog | Out-Null
+
+    $deadline = (Get-Date).AddSeconds(10)
+    while ((Get-Date) -lt $deadline) {
+        if (Test-WolfeDenUp -Url $healthUrl) {
+            break
+        }
+        Start-Sleep -Milliseconds 200
+    }
+}
+
+if (-not $NoBrowser) {
+    $detectedAppId = $EdgeAppId
+    if (-not $detectedAppId) {
+        $webAppsDir = Join-Path $env:LOCALAPPDATA "Microsoft\Edge\User Data\Default\Web Applications"
+        if (Test-Path -LiteralPath $webAppsDir) {
+            $matchDir = Get-ChildItem -LiteralPath $webAppsDir -Directory -Filter "_crx__*" -ErrorAction SilentlyContinue |
+                Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName "WolfeDen.ico") } |
+                Select-Object -First 1
+            if ($matchDir) {
+                $detectedAppId = $matchDir.Name -replace '^_crx__', ''
+            }
+        }
+    }
+
+    $edgeProxy = @(
+        (Join-Path ${env:ProgramFiles(x86)} "Microsoft\Edge\Application\msedge_proxy.exe"),
+        (Join-Path $env:ProgramFiles "Microsoft\Edge\Application\msedge_proxy.exe")
+    ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
+
+    $edgeExe = @(
+        (Join-Path ${env:ProgramFiles(x86)} "Microsoft\Edge\Application\msedge.exe"),
+        (Join-Path $env:ProgramFiles "Microsoft\Edge\Application\msedge.exe")
+    ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
+
+    $appUrl = "http://localhost:${Port}/"
+    if ($edgeProxy -and $detectedAppId) {
+        $proxyArgs = "--profile-directory=Default --app-id=$detectedAppId --app-url=$appUrl"
+        Start-Process -FilePath $edgeProxy -ArgumentList $proxyArgs | Out-Null
+    } elseif ($edgeExe) {
+        Start-Process -FilePath $edgeExe -ArgumentList "--app=http://${healthHost}:${Port}/" | Out-Null
+    } else {
+        Start-Process "http://${healthHost}:${Port}/" | Out-Null
+    }
+}
