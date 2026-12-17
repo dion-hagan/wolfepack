@@ -87,6 +87,11 @@ _NGROK_STATUS = {"state": "stopped", "url": None, "detail": "Off"}
 
 # Maps canonical "claude:..." session id -> PID spawned by WolfeDen.
 _ACTIVE_CLAUDE_PROCS = {}
+_SHUTDOWN_EVENT = threading.Event()
+
+MAX_UPLOAD_BYTES = 8 * 1024 * 1024
+MAX_DIFF_BYTES = 120_000
+UPLOADS_DIR = pathlib.Path(tempfile.gettempdir()) / "wolfeden-uploads"
 
 MAX_CLAUDE_SESSIONS = 60
 MAX_USAGE_CLAUDE_SESSIONS = 120
@@ -2083,6 +2088,114 @@ def _load_claude_items(path):
     return items, skipped
 
 
+def _run_git(cwd, args, timeout=4.0):
+    try:
+        return subprocess.run(
+            ["git", "-C", str(cwd)] + list(args),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            creationflags=(getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0),
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def _session_git_diff(source, key):
+    meta, _, _ = _session_items(source, key, 10 ** 9)
+    cwd_raw = (meta.get("cwd") or "").strip()
+    if not cwd_raw or not pathlib.Path(cwd_raw).is_dir():
+        return {"is_repo": False, "root": "", "branch": "", "files": [], "diff": "", "truncated": False, "clean": True}
+
+    top = _run_git(cwd_raw, ["rev-parse", "--show-toplevel"])
+    if top is None or top.returncode != 0:
+        return {"is_repo": False, "root": "", "branch": "", "files": [], "diff": "", "truncated": False, "clean": True}
+    root = (top.stdout or "").strip() or cwd_raw
+
+    br_res = _run_git(root, ["rev-parse", "--abbrev-ref", "HEAD"])
+    branch = (br_res.stdout or "").strip() if br_res and br_res.returncode == 0 else ""
+
+    st_res = _run_git(root, ["status", "--short", "--untracked-files=all"])
+    files = []
+    if st_res and st_res.returncode == 0:
+        for line in (st_res.stdout or "").splitlines():
+            if len(line) < 4:
+                continue
+            status_code = line[:2].strip() or "?"
+            rel_path = line[3:].strip().strip('"')
+            if " -> " in rel_path:
+                rel_path = rel_path.split(" -> ", 1)[1].strip().strip('"')
+            if pathlib.Path(rel_path).name.lower().startswith(".env"):
+                continue
+            files.append({"status": status_code, "path": rel_path})
+
+    pathspecs = ["--", ".", ":(exclude).env", ":(exclude).env.*", ":(exclude)*.env"]
+    diff_res = _run_git(root, ["diff", "HEAD", "--no-color"] + pathspecs, timeout=5.0)
+    if diff_res is None or diff_res.returncode != 0:
+        diff_res = _run_git(root, ["diff", "--no-color"] + pathspecs, timeout=5.0)
+    diff_text = diff_res.stdout if (diff_res and diff_res.returncode == 0 and diff_res.stdout) else ""
+    truncated = False
+    if len(diff_text.encode("utf-8", "replace")) > MAX_DIFF_BYTES:
+        diff_text = diff_text.encode("utf-8", "replace")[:MAX_DIFF_BYTES].decode("utf-8", "replace")
+        diff_text += "\n\n... diff truncated at 120 KB ..."
+        truncated = True
+    return {
+        "is_repo": True,
+        "root": root,
+        "branch": branch,
+        "files": files,
+        "diff": diff_text,
+        "truncated": truncated,
+        "clean": len(files) == 0 and not diff_text.strip(),
+    }
+
+
+def _detect_image_magic(raw):
+    if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        return ".png", "image/png"
+    if raw.startswith(b"\xff\xd8\xff"):
+        return ".jpg", "image/jpeg"
+    if raw.startswith((b"GIF87a", b"GIF89a")):
+        return ".gif", "image/gif"
+    if len(raw) >= 12 and raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+        return ".webp", "image/webp"
+    return None, None
+
+
+def _save_image_upload(payload):
+    raw_b64 = payload.get("data_url") or payload.get("data_base64") or ""
+    if not isinstance(raw_b64, str) or not raw_b64.strip():
+        raise ValueError("missing image payload")
+    s = raw_b64.strip()
+    if s.lower().startswith("data:") and "," in s:
+        s = s.split(",", 1)[1]
+    try:
+        raw = base64.b64decode(s, validate=True)
+    except Exception as exc:
+        raise ValueError("invalid base64 image data: %s" % exc)
+    if not raw:
+        raise ValueError("empty image payload")
+    if len(raw) > MAX_UPLOAD_BYTES:
+        raise ValueError("image exceeds 8 MB limit")
+    ext, mime = _detect_image_magic(raw)
+    if not ext:
+        raise ValueError("unsupported image format; use PNG, JPEG, WebP, or GIF")
+    UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+    orig_stem = re.sub(r"[^A-Za-z0-9_-]+", "-", pathlib.Path(str(payload.get("filename") or "clip")).stem).strip("-")[:24] or "clip"
+    stamp = _utcnow().strftime("%Y%m%d-%H%M%S")
+    dest = UPLOADS_DIR / ("%s-%s-%s%s" % (orig_stem, stamp, uuid.uuid4().hex[:6], ext))
+    dest.write_bytes(raw)
+    return {
+        "ok": True,
+        "path": str(dest),
+        "filename": dest.name,
+        "size": len(raw),
+        "mime": mime,
+    }
+
+
 def _count_lines_between(path, start, end):
     span = end - start
     if span <= 0:
@@ -2202,12 +2315,12 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
     def _json(self, status, payload):
         self._send(status, _json_bytes(payload))
 
-    def _read_json_body(self):
+    def _read_json_body(self, max_bytes=1_000_000):
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             length = 0
-        if length <= 0 or length > 1_000_000:
+        if length <= 0 or length > max_bytes:
             raise ValueError("missing or oversized body")
         raw = self.rfile.read(length)
         payload = json.loads(raw.decode("utf-8"))
@@ -2256,6 +2369,12 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if path == "/api/usage" and len(parts) == 2:
             window = query.get("window", ["7d"])[0]
             self._json(200, _compute_usage_report(window))
+            return
+        if len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "diff":
+            self._get_session_diff(parts[2])
+            return
+        if len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "stream":
+            self._stream_session(parts[2], query.get("after", ["0"])[0])
             return
         if len(parts) == 3 and parts[0] == "api" and parts[1] == "sessions":
             self._get_session(parts[2], query.get("after", ["0"])[0])
@@ -2330,6 +2449,75 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             return
         self._json(200, {"meta": meta, "items": items, "total": total})
 
+    def _get_session_diff(self, encoded):
+        try:
+            source, key = _decode_session_id(encoded)
+        except ValueError:
+            self._json(400, {"error": "invalid session id"})
+            return
+        try:
+            diff_data = _session_git_diff(source, key)
+        except LookupError:
+            self._json(404, {"error": "session not found"})
+            return
+        self._json(200, diff_data)
+
+    def _stream_session(self, encoded, after_raw):
+        try:
+            source, key = _decode_session_id(encoded)
+        except ValueError:
+            self._json(400, {"error": "invalid session id"})
+            return
+        try:
+            cursor = max(0, int(after_raw))
+        except (TypeError, ValueError):
+            cursor = 0
+        try:
+            meta, items, total = _session_items(source, key, cursor)
+        except LookupError:
+            self._json(404, {"error": "session not found"})
+            return
+
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Connection", "keep-alive")
+        self.send_header("X-Accel-Buffering", "no")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+
+        def write_bytes(chunk):
+            self.wfile.write(chunk)
+            self.wfile.flush()
+
+        def send_frame(ev_name, payload):
+            frame = ("event: %s\ndata: %s\n\n" % (ev_name, json.dumps(payload, ensure_ascii=False))).encode("utf-8")
+            write_bytes(frame)
+
+        try:
+            send_frame("items", {"meta": meta, "items": items, "total": total})
+            cursor = total
+            prev_status = meta.get("status")
+            last_ping = time.monotonic()
+            while not _SHUTDOWN_EVENT.is_set():
+                time.sleep(0.4)
+                try:
+                    meta, new_items, new_total = _session_items(source, key, cursor)
+                except LookupError:
+                    send_frame("end", {"reason": "missing"})
+                    break
+                cur_status = meta.get("status")
+                if new_items or cur_status != prev_status or new_total != cursor:
+                    send_frame("items", {"meta": meta, "items": new_items, "total": new_total})
+                    cursor = new_total
+                    prev_status = cur_status
+                    last_ping = time.monotonic()
+                elif time.monotonic() - last_ping >= 10.0:
+                    write_bytes(b": ping\n\n")
+                    last_ping = time.monotonic()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+            pass
+
     def do_POST(self):
         try:
             self._handle_post()
@@ -2350,10 +2538,22 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "stop":
             self._post_stop(parts[2])
             return
+        max_body = 12_000_000 if path == "/api/uploads" else 1_000_000
         try:
-            payload = self._read_json_body()
+            payload = self._read_json_body(max_bytes=max_body)
         except (ValueError, UnicodeDecodeError):
-            self._json(400, {"error": "invalid JSON body"})
+            self._json(400, {"error": "invalid or oversized JSON body"})
+            return
+        if path == "/api/uploads":
+            try:
+                saved = _save_image_upload(payload)
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)})
+                return
+            except OSError as exc:
+                self._json(500, {"error": "could not store upload: %s" % exc})
+                return
+            self._json(201, saved)
             return
         if path == "/api/config":
             self._post_config(payload)
@@ -2664,9 +2864,11 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
 
 class WolfeDenServer(ThreadingHTTPServer):
     allow_reuse_address = False
+    daemon_threads = True
 
 
 def main(argv=None):
+    _SHUTDOWN_EVENT.clear()
     parser = argparse.ArgumentParser(description="WolfeDen local UI server")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=4100)
@@ -2695,6 +2897,7 @@ def main(argv=None):
     except KeyboardInterrupt:
         pass
     finally:
+        _SHUTDOWN_EVENT.set()
         _stop_ngrok()
         server.server_close()
     return 0

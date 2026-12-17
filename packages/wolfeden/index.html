@@ -523,6 +523,171 @@ button, input, select, textarea { font: inherit; color: inherit; }
   justify-content: space-between;
   gap: 14px;
 }
+.workspace-body {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+  overflow: hidden;
+  position: relative;
+}
+.thread-col {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+.side-drawer {
+  width: 0;
+  overflow: hidden;
+  flex-shrink: 0;
+  border-left: 0 solid var(--border);
+  background: var(--sidebar);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  transition: width 0.16s ease;
+}
+.side-drawer.open {
+  width: 420px;
+  max-width: 45vw;
+  border-left-width: 1px;
+}
+.drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.drawer-tabs {
+  display: inline-flex;
+  gap: 4px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 2px;
+}
+.drawer-tab {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.drawer-tab.active {
+  background: rgba(232, 156, 82, 0.18);
+  color: var(--claude);
+}
+.drawer-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.diff-file {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--text);
+}
+.diff-stat {
+  font-weight: 700;
+  font-size: 10.5px;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: rgba(232, 156, 82, 0.14);
+  color: var(--claude);
+  flex-shrink: 0;
+}
+.diff-pre {
+  margin: 0;
+  padding: 9px 10px;
+  background: #120f0d;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow-x: auto;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.45;
+  white-space: pre;
+}
+.diff-line { display: block; }
+.diff-line.add { color: #8ad6a3; background: rgba(107, 196, 140, 0.10); }
+.diff-line.del { color: #f2a4a1; background: rgba(228, 116, 112, 0.11); }
+.diff-line.hunk { color: #9ec0f4; }
+.term-card {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: #161310;
+  overflow: hidden;
+}
+.term-cmd {
+  padding: 7px 10px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--claude);
+  background: #1d1814;
+  border-bottom: 1px solid var(--border);
+  word-break: break-word;
+}
+.term-out {
+  margin: 0;
+  padding: 8px 10px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: #dfd6ca;
+  max-height: 220px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.attach-bar {
+  display: none;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.attach-bar.show { display: flex; }
+.attach-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border-radius: 8px;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text);
+}
+.attach-chip button {
+  background: transparent;
+  border: 0;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1;
+  padding: 0 2px;
+}
+.attach-chip button:hover { color: var(--danger); }
+.composer-box.dragover {
+  border-color: var(--claude);
+  background: rgba(232, 156, 82, 0.08);
+}
 .header-left { min-width: 0; flex: 1; }
 .header-title {
   font-size: 15px;
@@ -1435,6 +1600,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
   .app { grid-template-columns: 1fr; grid-template-rows: 44vh 1fr; }
   .app.sidebar-collapsed { grid-template-columns: 1fr; grid-template-rows: 0 1fr; }
   .sidebar { border-right: none; border-bottom: 1px solid var(--border); }
+  .side-drawer.open { position: absolute; right: 0; top: 0; bottom: 0; z-index: 25; width: min(92vw, 400px); max-width: 92vw; }
 }
 </style>
 </head>
@@ -1522,6 +1688,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
         </div>
       </div>
       <div class="header-right">
+        <button class="btn-ghost" id="hdrDrawerBtn" type="button" title="Toggle Diff &amp; Terminal drawer (Ctrl+J)" style="display:none;font-size:11.5px;padding:3px 9px">Diff / Shell</button>
         <button class="btn-icon" id="hdrPinBtn" type="button" title="Pin thread" aria-label="Pin thread" style="display:none"></button>
         <button class="btn-icon" id="hdrArchiveBtn" type="button" title="Archive thread" aria-label="Archive thread" style="display:none"></button>
         <span class="metric-chip cost" id="hdrCost" style="display:none"></span>
@@ -1532,7 +1699,9 @@ table.usage-table tr:last-child td { border-bottom: none; }
       </div>
     </header>
 
-    <div class="thread-scroll" id="threadScroll">
+    <div class="workspace-body" id="workspaceBody">
+      <div class="thread-col">
+        <div class="thread-scroll" id="threadScroll">
       <div class="thread-inner" id="threadInner">
         <div class="empty-state">
           <img class="den-hero-art" src="/assets/wolf-fireplace.jpg" alt="Pixel-art wolf sleeping by a cozy fireplace">
@@ -1561,17 +1730,41 @@ table.usage-table tr:last-child td { border-bottom: none; }
               <option value="max">max</option>
             </select>
           </label>
+          <input type="file" id="attachImgInput" accept="image/png,image/jpeg,image/webp,image/gif" style="display:none">
+          <button class="btn-ghost" id="attachImgBtn" type="button" title="Attach image (or Ctrl+V paste / drag &amp; drop)" style="font-size:11.5px;padding:3px 9px;margin-left:auto">+ Image</button>
         </div>
+        <div class="attach-bar" id="attachmentBar"></div>
         <div class="composer-box">
           <textarea id="replyInput" rows="1" placeholder="Select a session to message this agent directly..." disabled></textarea>
           <button class="btn-stop" id="composerStopBtn" type="button" style="display:none">&#9632; Stop</button>
           <button class="btn-send" id="replySend" disabled>Send</button>
         </div>
         <div class="composer-hint">
-          <span id="composerStatus">Enter to send · Shift+Enter for newline</span>
-          <span>Live polling every 1.2s</span>
+          <span id="composerStatus">Enter to send · Shift+Enter for newline · Paste or drop screenshots</span>
+          <span id="streamHintText">Live SSE stream</span>
         </div>
       </div>
+    </div>
+      </div>
+
+      <aside class="side-drawer" id="sideDrawer" aria-label="Changes and Terminal Drawer">
+        <div class="drawer-head">
+          <div class="drawer-tabs">
+            <button class="drawer-tab active" id="drawerTabChanges" data-dtab="changes" type="button">Changes</button>
+            <button class="drawer-tab" id="drawerTabTerminal" data-dtab="terminal" type="button">Terminal</button>
+          </div>
+          <div style="display:flex;align-items:center;gap:6px">
+            <button class="btn-ghost" id="refreshDiffBtn" type="button" title="Refresh git diff" style="font-size:11px;padding:3px 8px">Refresh</button>
+            <button class="btn-ghost" id="closeDrawerBtn" type="button" title="Close drawer (Escape)" style="font-size:11px;padding:3px 8px">&times;</button>
+          </div>
+        </div>
+        <div class="drawer-body" id="drawerChangesBody">
+          <div class="mono" style="color:var(--dim)">Select a session to inspect uncommitted git changes.</div>
+        </div>
+        <div class="drawer-body" id="drawerTerminalBody" style="display:none">
+          <div class="mono" style="color:var(--dim)">Shell commands run by this thread appear here.</div>
+        </div>
+      </aside>
     </div>
 
     <section class="usage-view" id="usageView">
@@ -1921,6 +2114,15 @@ table.usage-table tr:last-child td { border-bottom: none; }
     activeMeta: null,
     totalItems: 0,
     toolCards: new Map(),
+    terminalEvents: [],
+    terminalCards: new Map(),
+    attachments: [],
+    drawerOpen: false,
+    drawerTab: "changes",
+    diffLoading: false,
+    sseSource: null,
+    sseForId: null,
+    sseConnected: false,
     collapsedNodes: new Set(),
     pollTimer: null,
     usagePollTick: 0,
@@ -1986,6 +2188,20 @@ table.usage-table tr:last-child td { border-bottom: none; }
     hdrSid: document.getElementById("hdrSid"),
     hdrPinBtn: document.getElementById("hdrPinBtn"),
     hdrArchiveBtn: document.getElementById("hdrArchiveBtn"),
+    hdrDrawerBtn: document.getElementById("hdrDrawerBtn"),
+    workspaceBody: document.getElementById("workspaceBody"),
+    sideDrawer: document.getElementById("sideDrawer"),
+    drawerTabChanges: document.getElementById("drawerTabChanges"),
+    drawerTabTerminal: document.getElementById("drawerTabTerminal"),
+    refreshDiffBtn: document.getElementById("refreshDiffBtn"),
+    closeDrawerBtn: document.getElementById("closeDrawerBtn"),
+    drawerChangesBody: document.getElementById("drawerChangesBody"),
+    drawerTerminalBody: document.getElementById("drawerTerminalBody"),
+    attachImgBtn: document.getElementById("attachImgBtn"),
+    attachImgInput: document.getElementById("attachImgInput"),
+    attachmentBar: document.getElementById("attachmentBar"),
+    streamHintText: document.getElementById("streamHintText"),
+    composerBox: document.querySelector(".composer-box"),
     cmdModal: document.getElementById("cmdModal"),
     cmdInput: document.getElementById("cmdInput"),
     cmdList: document.getElementById("cmdList"),
@@ -2300,9 +2516,13 @@ table.usage-table tr:last-child td { border-bottom: none; }
     const isThreads = !isUsage && !isSettings;
     el.usageView.classList.toggle("open", isUsage);
     el.settingsView.classList.toggle("open", isSettings);
-    el.threadScroll.style.display = isThreads ? "block" : "none";
-    el.composerWrap.style.display = isThreads ? "block" : "none";
+    el.workspaceBody.style.display = isThreads ? "flex" : "none";
     el.threadHeader.style.display = isThreads && state.activeMeta ? "flex" : "none";
+    if (!isThreads) {
+      disconnectStream();
+    } else if (state.activeId) {
+      connectStream(state.activeId);
+    }
     if (isUsage) {
       fetchConfig();
       fetchUsage();
@@ -2316,11 +2536,17 @@ table.usage-table tr:last-child td { border-bottom: none; }
   }
 
   function showDenWelcome() {
+    disconnectStream();
     state.userClearedActive = true;
     state.activeId = null;
     state.activeMeta = null;
     state.totalItems = 0;
     state.toolCards.clear();
+    state.terminalEvents = [];
+    state.terminalCards.clear();
+    state.attachments = [];
+    renderAttachmentBar();
+    renderDrawerTerminal();
     switchView("threads");
     updateHeader(null);
     renderSidebar();
@@ -2804,6 +3030,8 @@ table.usage-table tr:last-child td { border-bottom: none; }
 
     const isPinned = state.pinnedIds.has(meta.id);
     const isArchived = state.archivedIds.has(meta.id);
+    el.hdrDrawerBtn.style.display = "inline-flex";
+    el.hdrDrawerBtn.classList.toggle("active", state.drawerOpen);
     el.hdrPinBtn.style.display = "inline-flex";
     el.hdrPinBtn.classList.toggle("active", isPinned);
     el.hdrPinBtn.innerHTML = PIN_SVG;
@@ -2880,6 +3108,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
     el.replySend.disabled = busy || !canReply;
     el.replyModel.disabled = busy || !canReply;
     el.replyEffort.disabled = busy || !canReply;
+    if (el.attachImgBtn) el.attachImgBtn.disabled = busy || !canReply;
     if (!canReply) {
       el.replyInput.placeholder = status === "running"
         ? "Waiting for session_id..."
@@ -3034,8 +3263,154 @@ table.usage-table tr:last-child td { border-bottom: none; }
     return sc.scrollHeight - sc.scrollTop - sc.clientHeight < 90;
   }
 
+  const DRAWER_OPEN_KEY = "wolfeden.drawerOpen";
+
+  function setDrawerTab(tab) {
+    state.drawerTab = tab === "terminal" ? "terminal" : "changes";
+    el.drawerTabChanges.classList.toggle("active", state.drawerTab === "changes");
+    el.drawerTabTerminal.classList.toggle("active", state.drawerTab === "terminal");
+    el.drawerChangesBody.style.display = state.drawerTab === "changes" ? "flex" : "none";
+    el.drawerTerminalBody.style.display = state.drawerTab === "terminal" ? "flex" : "none";
+    if (state.drawerOpen && state.drawerTab === "changes" && state.activeId) {
+      fetchSessionDiff();
+    }
+    if (state.drawerTab === "terminal") renderDrawerTerminal();
+  }
+
+  function setDrawerOpen(open) {
+    state.drawerOpen = Boolean(open);
+    el.sideDrawer.classList.toggle("open", state.drawerOpen);
+    if (el.hdrDrawerBtn) el.hdrDrawerBtn.classList.toggle("active", state.drawerOpen);
+    try { localStorage.setItem(DRAWER_OPEN_KEY, state.drawerOpen ? "1" : "0"); } catch (_) {}
+    if (state.drawerOpen && state.activeId && state.drawerTab === "changes") {
+      fetchSessionDiff();
+    }
+    if (state.drawerOpen && state.drawerTab === "terminal") renderDrawerTerminal();
+  }
+
+  function renderDiffHtml(diffText) {
+    const lines = String(diffText || "").split("\n");
+    return lines.map(function (ln) {
+      let cls = "";
+      if (ln.startsWith("+") && !ln.startsWith("+++")) cls = " add";
+      else if (ln.startsWith("-") && !ln.startsWith("---")) cls = " del";
+      else if (ln.startsWith("@@") || ln.startsWith("diff --git")) cls = " hunk";
+      return '<span class="diff-line' + cls + '">' + esc(ln) + '</span>';
+    }).join("\n");
+  }
+
+  async function fetchSessionDiff() {
+    if (!state.activeId || state.diffLoading) return;
+    state.diffLoading = true;
+    if (el.refreshDiffBtn) el.refreshDiffBtn.disabled = true;
+    try {
+      const res = await fetch("/api/sessions/" + encodeURIComponent(state.activeId) + "/diff");
+      if (!res.ok) return;
+      const d = await res.json();
+      if (!d.is_repo) {
+        el.drawerChangesBody.innerHTML = '<div class="mono" style="color:var(--dim)">Working directory is not a git repository.</div>';
+        return;
+      }
+      if (d.clean) {
+        el.drawerChangesBody.innerHTML =
+          '<div class="mono" style="color:var(--dim)">Working tree clean' +
+          (d.branch ? ' on <span style="color:var(--text)">' + esc(d.branch) + '</span>' : '') + '.</div>';
+        return;
+      }
+      const filesHtml = (d.files || []).map(function (f) {
+        return '<div class="diff-file"><span class="diff-stat">' + esc(f.status || "M") + '</span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="' + esc(f.path) + '">' + esc(f.path) + '</span></div>';
+      }).join("");
+      const diffBlock = d.diff
+        ? '<pre class="diff-pre">' + renderDiffHtml(d.diff) + '</pre>'
+        : '<div class="mono" style="color:var(--dim)">Untracked files only (no modified tracked diff).</div>';
+      el.drawerChangesBody.innerHTML =
+        (d.branch ? '<div class="mono" style="color:var(--muted)">Branch: <strong style="color:var(--text)">' + esc(d.branch) + '</strong> · ' + (d.files || []).length + ' changed</div>' : '') +
+        filesHtml + diffBlock;
+    } catch (_) {
+    } finally {
+      state.diffLoading = false;
+      if (el.refreshDiffBtn) el.refreshDiffBtn.disabled = false;
+    }
+  }
+
+  function renderDrawerTerminal() {
+    if (!el.drawerTerminalBody) return;
+    if (!state.terminalEvents.length) {
+      el.drawerTerminalBody.innerHTML = '<div class="mono" style="color:var(--dim)">Shell commands run by this thread appear here.</div>';
+      return;
+    }
+    const frag = document.createDocumentFragment();
+    for (const ev of state.terminalEvents) {
+      const card = document.createElement("div");
+      card.className = "term-card";
+      const cmd = document.createElement("div");
+      cmd.className = "term-cmd";
+      cmd.textContent = "$ " + (ev.command || ev.summary || ev.name || "shell");
+      const out = document.createElement("pre");
+      out.className = "term-out";
+      out.textContent = ev.output != null ? ev.output : "(running...)";
+      if (ev.is_error) out.style.color = "#f2a4a1";
+      card.appendChild(cmd);
+      card.appendChild(out);
+      frag.appendChild(card);
+    }
+    el.drawerTerminalBody.replaceChildren(frag);
+  }
+
+  function renderAttachmentBar() {
+    if (!el.attachmentBar) return;
+    if (!state.attachments.length) {
+      el.attachmentBar.classList.remove("show");
+      el.attachmentBar.innerHTML = "";
+      return;
+    }
+    el.attachmentBar.classList.add("show");
+    el.attachmentBar.innerHTML = state.attachments.map(function (a, idx) {
+      return '<span class="attach-chip" title="' + esc(a.path) + '">' +
+        '<span>&#128247; ' + esc(a.filename) + '</span>' +
+        '<button type="button" data-att-idx="' + idx + '" aria-label="Remove attachment">&times;</button>' +
+      '</span>';
+    }).join("");
+  }
+
+  async function uploadImageFile(file) {
+    if (!file || !state.activeId) return;
+    el.replyError.classList.remove("show");
+    const reader = new FileReader();
+    reader.onload = async function () {
+      try {
+        const res = await fetch("/api/uploads", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            filename: file.name || "clipboard.png",
+            data_url: String(reader.result || ""),
+          }),
+        });
+        const data = await res.json().catch(function () { return {}; });
+        if (!res.ok) {
+          el.replyError.textContent = data.error || ("Image upload failed (HTTP " + res.status + ")");
+          el.replyError.classList.add("show");
+          return;
+        }
+        state.attachments.push({ path: data.path, filename: data.filename });
+        renderAttachmentBar();
+      } catch (err) {
+        el.replyError.textContent = "Image upload failed: " + err.message;
+        el.replyError.classList.add("show");
+      }
+    };
+    reader.readAsDataURL(file);
+  }
+
   function appendItem(item) {
     if (item.kind === "tool_result") {
+      const termRec = item.tool_use_id ? state.terminalCards.get(item.tool_use_id) : null;
+      if (termRec) {
+        termRec.output = item.content || "(empty output)";
+        termRec.is_error = Boolean(item.is_error);
+        if (state.drawerOpen && state.drawerTab === "terminal") renderDrawerTerminal();
+      }
       const card = item.tool_use_id ? state.toolCards.get(item.tool_use_id) : null;
       if (card) {
         card.stateEl.className = "tool-state " + (item.is_error ? "err" : "ok");
@@ -3122,6 +3497,15 @@ table.usage-table tr:last-child td { border-bottom: none; }
           stateEl: sum.querySelector(".tool-state"),
           bodyEl: body,
         });
+      }
+      const toolNm = String(item.name || "").toLowerCase();
+      if (toolNm === "bash" || toolNm === "powershell" || toolNm === "shell" || toolNm === "cmd" || toolNm === "run_command") {
+        const inp = item.input && typeof item.input === "object" ? item.input : {};
+        const cmdText = String(inp.command || inp.CommandLine || inp.cmd || item.summary || item.name || "");
+        const rec = { command: cmdText, summary: item.summary, name: item.name, output: null, is_error: false };
+        state.terminalEvents.push(rec);
+        if (item.tool_use_id) state.terminalCards.set(item.tool_use_id, rec);
+        if (state.drawerOpen && state.drawerTab === "terminal") renderDrawerTerminal();
       }
       return;
     }
@@ -3375,12 +3759,87 @@ table.usage-table tr:last-child td { border-bottom: none; }
     } catch (_) {}
   }
 
+  function disconnectStream() {
+    if (state.sseSource) {
+      try { state.sseSource.close(); } catch (_) {}
+      state.sseSource = null;
+    }
+    state.sseForId = null;
+    state.sseConnected = false;
+    if (el.streamHintText) el.streamHintText.textContent = "Polling every 1.2s";
+  }
+
+  function consumeSessionPayload(data, forceScroll) {
+    const stick = forceScroll || isNearBottom();
+    state.activeMeta = data.meta || null;
+    if (!document.hidden && state.activeId) {
+      markSeen(state.activeId, state.activeMeta && state.activeMeta.updated_at);
+    }
+    if (state.activeMeta && state.activeMeta.skipped_items && state.totalItems === 0) {
+      const banner = document.createElement("div");
+      banner.className = "skipped-banner";
+      banner.textContent = "Showing head + tail of a very large transcript (" + state.activeMeta.skipped_items + " middle entries omitted).";
+      el.threadInner.appendChild(banner);
+    }
+    const items = Array.isArray(data.items) ? data.items : [];
+    let mayHaveChangedFiles = false;
+    for (const item of items) {
+      appendItem(item);
+      if (item.kind === "tool_use" || item.kind === "tool_result") {
+        mayHaveChangedFiles = true;
+      }
+    }
+    if (typeof data.total === "number") {
+      state.totalItems = data.total;
+    }
+    updateHeader(state.activeMeta);
+    if (stick && (forceScroll || items.length > 0)) {
+      el.threadScroll.scrollTop = el.threadScroll.scrollHeight;
+    }
+    if (mayHaveChangedFiles && state.drawerOpen && state.drawerTab === "changes") {
+      fetchSessionDiff();
+    }
+  }
+
+  function connectStream(id) {
+    if (!id || typeof EventSource === "undefined" || state.view !== "threads") return;
+    if (state.sseSource && state.sseForId === id) return;
+    disconnectStream();
+    const url = "/api/sessions/" + encodeURIComponent(id) + "/stream?after=" + state.totalItems;
+    const src = new EventSource(url);
+    state.sseSource = src;
+    state.sseForId = id;
+    src.onopen = function () {
+      if (state.sseSource !== src) return;
+      state.sseConnected = true;
+      if (el.streamHintText) el.streamHintText.textContent = "Live SSE stream";
+    };
+    src.addEventListener("items", function (ev) {
+      if (state.sseSource !== src || state.activeId !== id) return;
+      state.sseConnected = true;
+      if (el.streamHintText) el.streamHintText.textContent = "Live SSE stream";
+      try {
+        const data = JSON.parse(ev.data);
+        consumeSessionPayload(data, false);
+      } catch (_) {}
+    });
+    src.onerror = function () {
+      if (state.sseSource !== src) return;
+      state.sseConnected = false;
+      if (el.streamHintText) el.streamHintText.textContent = "Polling fallback";
+    };
+  }
+
   async function selectSession(id) {
     if (!id) return;
+    disconnectStream();
     state.userClearedActive = false;
     state.activeId = id;
     state.totalItems = 0;
     state.toolCards.clear();
+    state.terminalEvents = [];
+    state.terminalCards.clear();
+    renderDrawerTerminal();
     const matched = state.sessions.find(function (s) { return s.id === id; });
     markSeen(id, matched && matched.updated_at);
     el.threadInner.innerHTML = "";
@@ -3390,42 +3849,27 @@ table.usage-table tr:last-child td { border-bottom: none; }
     }
     renderSidebar();
     await pollActive(true);
+    if (state.drawerOpen && state.drawerTab === "changes") {
+      fetchSessionDiff();
+    }
+    connectStream(id);
   }
 
   async function pollActive(forceScroll) {
     if (!state.activeId || state.view !== "threads") return;
     try {
-      const stick = forceScroll || isNearBottom();
       const url = "/api/sessions/" + encodeURIComponent(state.activeId) + "?after=" + state.totalItems;
       const res = await fetch(url);
       if (!res.ok) return;
       const data = await res.json();
-      state.activeMeta = data.meta || null;
-      if (!document.hidden && state.activeId) {
-        markSeen(state.activeId, state.activeMeta && state.activeMeta.updated_at);
-      }
-      if (state.activeMeta && state.activeMeta.skipped_items && state.totalItems === 0) {
-        const banner = document.createElement("div");
-        banner.className = "skipped-banner";
-        banner.textContent = "Showing head + tail of a very large transcript (" + state.activeMeta.skipped_items + " middle entries omitted).";
-        el.threadInner.appendChild(banner);
-      }
-      const items = Array.isArray(data.items) ? data.items : [];
-      for (const item of items) {
-        appendItem(item);
-      }
-      if (typeof data.total === "number") {
-        state.totalItems = data.total;
-      }
-      updateHeader(state.activeMeta);
-      if (stick && (forceScroll || items.length > 0)) {
-        el.threadScroll.scrollTop = el.threadScroll.scrollHeight;
-      }
+      consumeSessionPayload(data, forceScroll);
     } catch (_) {}
   }
 
   async function sendReply() {
-    const msg = el.replyInput.value.trim();
+    const rawMsg = el.replyInput.value.trim();
+    const attLines = state.attachments.map(function (a) { return "[Attached image: " + a.path + "]"; });
+    const msg = attLines.length ? (attLines.join("\n") + (rawMsg ? "\n\n" + rawMsg : "")) : rawMsg;
     if (!msg || !state.activeId || state.replyInFlight) return;
     el.replyError.classList.remove("show");
     state.replyInFlight = true;
@@ -3447,6 +3891,8 @@ table.usage-table tr:last-child td { border-bottom: none; }
       } else {
         el.replyInput.value = "";
         el.replyInput.style.height = "auto";
+        state.attachments = [];
+        renderAttachmentBar();
         if (data.id && data.id !== state.activeId) {
           await fetchSessions();
           await selectSession(data.id);
@@ -3992,6 +4438,70 @@ table.usage-table tr:last-child td { border-bottom: none; }
   } catch (_) {
     setSidebarCollapsed(false);
   }
+  el.hdrDrawerBtn.addEventListener("click", function () {
+    setDrawerOpen(!state.drawerOpen);
+  });
+  el.closeDrawerBtn.addEventListener("click", function () {
+    setDrawerOpen(false);
+  });
+  el.drawerTabChanges.addEventListener("click", function () { setDrawerTab("changes"); });
+  el.drawerTabTerminal.addEventListener("click", function () { setDrawerTab("terminal"); });
+  el.refreshDiffBtn.addEventListener("click", function () { fetchSessionDiff(); });
+
+  el.attachImgBtn.addEventListener("click", function () {
+    if (!el.attachImgBtn.disabled) el.attachImgInput.click();
+  });
+  el.attachImgInput.addEventListener("change", function () {
+    const f = el.attachImgInput.files && el.attachImgInput.files[0];
+    if (f) uploadImageFile(f);
+    el.attachImgInput.value = "";
+  });
+  el.attachmentBar.addEventListener("click", function (ev) {
+    const btn = ev.target.closest("[data-att-idx]");
+    if (!btn) return;
+    const idx = Number(btn.dataset.attIdx);
+    if (!Number.isNaN(idx)) {
+      state.attachments.splice(idx, 1);
+      renderAttachmentBar();
+    }
+  });
+  el.replyInput.addEventListener("paste", function (ev) {
+    const items = ev.clipboardData && ev.clipboardData.items ? Array.from(ev.clipboardData.items) : [];
+    const imgItem = items.find(function (it) { return it.type && it.type.startsWith("image/"); });
+    if (imgItem) {
+      ev.preventDefault();
+      const file = imgItem.getAsFile();
+      if (file) uploadImageFile(file);
+    }
+  });
+  if (el.composerBox) {
+    el.composerBox.addEventListener("dragover", function (ev) {
+      if (el.replyInput.disabled) return;
+      ev.preventDefault();
+      el.composerBox.classList.add("dragover");
+    });
+    el.composerBox.addEventListener("dragleave", function () {
+      el.composerBox.classList.remove("dragover");
+    });
+    el.composerBox.addEventListener("drop", function (ev) {
+      el.composerBox.classList.remove("dragover");
+      if (el.replyInput.disabled) return;
+      const files = ev.dataTransfer && ev.dataTransfer.files ? Array.from(ev.dataTransfer.files) : [];
+      const img = files.find(function (f) { return f.type && f.type.startsWith("image/"); });
+      if (img) {
+        ev.preventDefault();
+        uploadImageFile(img);
+      }
+    });
+  }
+
+  try {
+    if (localStorage.getItem(DRAWER_OPEN_KEY) === "1") {
+      state.drawerOpen = true;
+      el.sideDrawer.classList.add("open");
+    }
+  } catch (_) {}
+
   el.collapseSidebarBtn.addEventListener("click", function () { setSidebarCollapsed(true); });
   el.expandSidebarBtn.addEventListener("click", function () { setSidebarCollapsed(false); });
   document.addEventListener("keydown", function (ev) {
@@ -4004,6 +4514,33 @@ table.usage-table tr:last-child td { border-bottom: none; }
     if ((ev.ctrlKey || ev.metaKey) && !ev.shiftKey && !ev.altKey && ev.key.toLowerCase() === "b") {
       ev.preventDefault();
       setSidebarCollapsed(!el.appRoot.classList.contains("sidebar-collapsed"));
+      return;
+    }
+    if ((ev.ctrlKey || ev.metaKey) && !ev.shiftKey && !ev.altKey && ev.key.toLowerCase() === "j") {
+      ev.preventDefault();
+      if (state.view === "threads") setDrawerOpen(!state.drawerOpen);
+      return;
+    }
+    const tag = document.activeElement && document.activeElement.tagName;
+    const editing = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+    if (ev.key === "/" && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !editing) {
+      ev.preventDefault();
+      if (el.appRoot.classList.contains("sidebar-collapsed")) setSidebarCollapsed(false);
+      el.searchInput.focus();
+      return;
+    }
+    if (ev.altKey && !ev.ctrlKey && !ev.metaKey && (ev.key === "ArrowDown" || ev.key === "ArrowUp")) {
+      const items = Array.from(el.sessionList.querySelectorAll(".session-item"));
+      if (!items.length) return;
+      ev.preventDefault();
+      const idx = items.findIndex(function (node) { return node.classList.contains("active"); });
+      const delta = ev.key === "ArrowDown" ? 1 : -1;
+      const nextIdx = idx < 0 ? 0 : (idx + delta + items.length) % items.length;
+      items[nextIdx].click();
+      return;
+    }
+    if (ev.key === "Escape" && state.drawerOpen && !state.cmdOpen && !el.newModal.classList.contains("open")) {
+      setDrawerOpen(false);
     }
   });
   document.addEventListener("visibilitychange", function () {
@@ -4022,7 +4559,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
   fetchSessions();
   state.pollTimer = setInterval(function () {
     fetchSessions();
-    pollActive(false);
+    if (!state.sseConnected) pollActive(false);
     if (state.view === "usage") {
       state.usagePollTick = (state.usagePollTick + 1) % 4;
       if (state.usagePollTick === 0) fetchUsage();
