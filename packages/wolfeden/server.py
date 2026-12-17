@@ -90,6 +90,26 @@ _NGROK_STATUS = {"state": "stopped", "url": None, "detail": "Off"}
 _ACTIVE_CLAUDE_PROCS = {}
 _SHUTDOWN_EVENT = threading.Event()
 
+DEFAULT_WARM_SESSIONS_ENABLED = True
+DEFAULT_WARM_IDLE_TTL_MINUTES = 20
+CREATE_NO_WINDOW = 0x08000000
+_HARNESS_MODEL_MAP = {
+    "deepseek": "OpenRouter/deepseek/deepseek-v4.1-flash[1m]",
+    "glm": "OpenRouter/z-ai/glm-5.3-flash[1m]",
+    "glm-pro": "OpenRouter/z-ai/glm-5.4",
+    "local-vllm": "vLLM/qwen4-35b-a3b",
+    "local-qwen": "ollama/qwen4:35b-a3b",
+}
+_HARNESS_ALLOWED_TOOLS = (
+    "Read", "Edit", "Write", "Glob", "Grep",
+    "Bash(python -m unittest *)", "Bash(python -m pytest *)", "Bash(pytest *)",
+    "Bash(python scripts/check.py *)", "Bash(ruff *)", "Bash(deno task *)",
+    "Bash(git status*)", "Bash(git diff*)",
+    "PowerShell(python -m unittest *)", "PowerShell(python -m pytest *)", "PowerShell(pytest *)",
+    "PowerShell(python scripts/check.py *)", "PowerShell(ruff *)", "PowerShell(deno task *)",
+    "PowerShell(git status*)", "PowerShell(git diff*)",
+)
+
 MAX_UPLOAD_BYTES = 8 * 1024 * 1024
 MAX_DIFF_BYTES = 120_000
 UPLOADS_DIR = pathlib.Path(tempfile.gettempdir()) / "wolfeden-uploads"
@@ -578,6 +598,11 @@ def _get_ui_config():
         ngrok_domain = ""
     low_spend_on = bool(sg.get("effective_low_spend", False))
     maint_on = bool(low_spend_on and cfg.get("maintenance_mode", False))
+    raw_ttl = cfg.get("warm_session_ttl_minutes", DEFAULT_WARM_IDLE_TTL_MINUTES)
+    try:
+        warm_ttl = max(0, min(180, int(raw_ttl)))
+    except (TypeError, ValueError):
+        warm_ttl = DEFAULT_WARM_IDLE_TTL_MINUTES
     return {
         "default_cwd": default_cwd,
         "recent_cwds": recent_cwds,
@@ -587,6 +612,9 @@ def _get_ui_config():
         "archived_ids": _clean_id_list(cfg.get("archived_ids")),
         "custom_titles": _clean_custom_titles(cfg.get("custom_titles")),
         "auto_archive_pups": bool(cfg.get("auto_archive_pups", True)),
+        "warm_sessions_enabled": bool(cfg.get("warm_sessions_enabled", DEFAULT_WARM_SESSIONS_ENABLED)),
+        "warm_session_ttl_minutes": warm_ttl,
+        "warm_pool_count": _WARM_POOL.count(),
         "low_spend_mode": low_spend_on,
         "low_spend_auto_switch": bool(cfg.get("low_spend_auto_switch", True)),
         "claude_daily_limit_usd": sg["daily_limit_usd"],
@@ -789,6 +817,55 @@ def _group_usage_by_day(records, cutoff_epoch=None):
 
 
 _harness_usage_cache = {}
+
+
+def _context_window_for(model, resolved_model=None):
+    """Return nominal context window size in tokens for a model identifier."""
+    text = ("%s %s" % (resolved_model or "", model or "")).lower()
+    if "qwen" in text or "vllm" in text or "ollama" in text:
+        return 65_536
+    if "[1m]" in text or "opus-5" in text or "sonnet-5" in text or "deepseek" in text or "glm-5.3" in text or text.strip() == "glm":
+        return 1_000_000
+    return 200_000
+
+
+def _last_turn_context_tokens(records):
+    """Return total context tokens from the latest recorded assistant turn."""
+    vals = list(records.values() if isinstance(records, dict) else records)
+    if not vals:
+        return 0
+    best = None
+    best_key = None
+    for idx, rec in enumerate(vals):
+        ts_epoch = rec[0] if rec[0] is not None else -1.0
+        key = (ts_epoch, idx)
+        if best_key is None or key >= best_key:
+            best_key = key
+            best = rec
+    if best is None:
+        return 0
+    return int(best[1]) + int(best[2]) + int(best[3]) + int(best[4])
+
+
+def _attach_context_stats(stats, model, resolved_model, ctx_used):
+    win = _context_window_for(model, resolved_model)
+    used = max(0, int(ctx_used or 0))
+    stats["context_used_tokens"] = used
+    stats["context_window_tokens"] = win
+    stats["context_pct"] = round((used / win) * 100.0, 1) if win > 0 and used > 0 else 0.0
+    return stats
+
+
+def _harness_context_tokens(events_path):
+    """Read tail of a harness .events.jsonl to estimate current turn context size."""
+    try:
+        tail = _tail_bytes(events_path, 65536)
+    except OSError:
+        return 0
+    records = {}
+    for obj in _iter_json_lines(tail):
+        _record_message_usage(records, obj)
+    return _last_turn_context_tokens(records)
 
 
 def _harness_live_usage(events_path):
@@ -1082,8 +1159,12 @@ def _repo_root(cwd):
 def _enrich_harness_entry(meta, key):
     meta_dict = dict(meta)
     run_id = meta_dict.get("run_id") or key
+    canonical_id = "harness:%s" % run_id
+    warm_info = _WARM_POOL.info(canonical_id)
     status = meta_dict.get("status")
-    if status == "running" and not _pid_alive(meta_dict.get("pid")):
+    if warm_info:
+        status = "running" if warm_info.get("busy") else ("done" if status == "running" else (status or "done"))
+    elif status == "running" and not _pid_alive(meta_dict.get("pid")):
         status = "stopped"
     session_id = meta_dict.get("session_id") or None
     cwd = meta_dict.get("cwd") or None
@@ -1093,15 +1174,24 @@ def _enrich_harness_entry(meta, key):
     usage_wrap = meta_dict.get("usage") if isinstance(meta_dict.get("usage"), dict) else {}
     raw_u = usage_wrap.get("usage") if isinstance(usage_wrap.get("usage"), dict) else None
     cost_override = usage_wrap.get("total_cost_usd")
+    _, events_path = _find_harness_files(run_id)
     if raw_u is None:
-        _, events_path = _find_harness_files(run_id)
         raw_u = _harness_live_usage(events_path)
     stats = _compute_usage_stats(model, resolved_model, raw_u, total_cost_override=cost_override, sampled=False)
+    ctx_used = _harness_context_tokens(events_path)
+    if ctx_used == 0 and isinstance(raw_u, dict):
+        ctx_used = (
+            int(raw_u.get("input_tokens") or 0)
+            + int(raw_u.get("cache_creation_input_tokens") or 0)
+            + int(raw_u.get("cache_read_input_tokens") or 0)
+            + int(raw_u.get("output_tokens") or 0)
+        )
+    _attach_context_stats(stats, model, resolved_model, ctx_used)
     _, git_branch = _git_branch_for(cwd)
     role = _detect_role("harness", label, explicit_role=meta_dict.get("role"), git_branch=git_branch)
     display_title = _smart_title("", label, role, fallback_id=run_id, git_branch=git_branch)
     return {
-        "id": "harness:%s" % run_id,
+        "id": canonical_id,
         "source": "harness",
         "run_id": run_id,
         "session_id": session_id,
@@ -1117,6 +1207,8 @@ def _enrich_harness_entry(meta, key):
         "permission_mode": meta_dict.get("permission_mode"),
         "effort": meta_dict.get("effort") or None,
         "status": status,
+        "is_warm": bool(warm_info),
+        "warm_turns": int(warm_info.get("turns") or 0) if warm_info else 0,
         "started_at": meta_dict.get("started_at"),
         "updated_at": meta_dict.get("updated_at") or meta_dict.get("started_at"),
         "finished_at": meta_dict.get("finished_at"),
@@ -1253,6 +1345,9 @@ def _walk_transcripts():
 
 
 def _resolve_claude_status(entry_id, mtime, tail_state):
+    warm_info = _WARM_POOL.info(entry_id)
+    if warm_info:
+        return ("running", True) if warm_info.get("busy") else ("idle", False)
     if _claude_active_pid(entry_id):
         return "running", True
     if tail_state == "idle":
@@ -1375,6 +1470,7 @@ def _scan_claude_file_with_events(path):
     usage_events = list(usage_records.values())
     has_fallback_credit = any((len(r) >= 6 and r[5]) for r in usage_events)
     stats = _compute_usage_stats(model, model, acc_usage, sampled=sampled)
+    _attach_context_stats(stats, model, model, _last_turn_context_tokens(usage_events))
 
     base_entry = {
         "id": "claude:" + encoded,
@@ -1393,6 +1489,8 @@ def _scan_claude_file_with_events(path):
         "permission_mode": None,
         "effort": None,
         "status": "idle",
+        "is_warm": False,
+        "warm_turns": 0,
         "started_at": started_at or _iso(datetime.datetime.fromtimestamp(stat.st_ctime, datetime.timezone.utc)),
         "updated_at": last_ts or _iso(datetime.datetime.fromtimestamp(stat.st_mtime, datetime.timezone.utc)),
         "finished_at": None,
@@ -1410,6 +1508,10 @@ def _scan_claude_file_with_events(path):
     }
     _scan_cache[str(path)] = (cache_key, base_entry, usage_events, tail_state)
     entry = dict(base_entry)
+    warm_info = _WARM_POOL.info(entry["id"])
+    if warm_info:
+        entry["is_warm"] = True
+        entry["warm_turns"] = int(warm_info.get("turns") or 0)
     status, can_stop = _resolve_claude_status(entry["id"], stat.st_mtime, tail_state)
     entry["status"] = status
     entry["can_stop"] = can_stop
@@ -3610,6 +3712,575 @@ def _spawn_claude_reply(session_id, cwd, task_file, model="", effort=""):
     )
 
 
+def _find_claude_exe():
+    found = shutil.which("claude")
+    if found:
+        return found
+    candidate = pathlib.Path.home() / ".local" / "bin" / ("claude.exe" if os.name == "nt" else "claude")
+    return str(candidate) if candidate.is_file() else "claude"
+
+
+def _find_ccr_wrapper():
+    appdata = os.environ.get("APPDATA")
+    if appdata:
+        cand = pathlib.Path(appdata) / "claude-code-router" / "bin" / "ccr-claude-code-wrapper-claude-code.cmd"
+        if cand.is_file():
+            return cand
+    home_cand = pathlib.Path.home() / ".claude-code-router" / "bin" / "ccr-claude-code-wrapper-claude-code"
+    if home_cand.is_file():
+        return home_cand
+    return None
+
+
+class _WarmWorker:
+    """Persistent bidirectional stream-json CLI process for a single WolfeDen conversation."""
+
+    def __init__(self, session_key, source, session_id, cwd, model="", effort="",
+                 permission_mode="acceptEdits", run_id="", label="", new_session=False):
+        self.session_key = session_key
+        self.source = source
+        self.session_id = session_id
+        self.cwd = cwd
+        self.model = model or ""
+        self.effort = effort or ""
+        self.permission_mode = permission_mode or "acceptEdits"
+        self.run_id = run_id or ""
+        self.label = label or ""
+        self.new_session = bool(new_session)
+        self.proc = None
+        self.busy = False
+        self.turns = 0
+        self.last_active = time.time()
+        self._closing = False
+        self._lock = threading.Lock()
+        self._meta_path = (RUNS_DIR / ("%s.meta.json" % self.run_id)) if self.source == "harness" and self.run_id else None
+        self._events_path = (RUNS_DIR / ("%s.events.jsonl" % self.run_id)) if self.source == "harness" and self.run_id else None
+
+    def matches(self, model, effort):
+        return (model or "") == self.model and (effort or "") == self.effort
+
+    def is_alive(self):
+        return self.proc is not None and self.proc.poll() is None
+
+    def _update_harness_meta(self, updates):
+        if self._meta_path is None:
+            return
+        try:
+            if self._meta_path.is_file():
+                meta = json.loads(self._meta_path.read_text(encoding="utf-8"))
+            else:
+                meta = {}
+            if not isinstance(meta, dict):
+                meta = {}
+            meta.update(updates)
+            tmp = self._meta_path.with_suffix(".meta.tmp")
+            tmp.write_text(json.dumps(meta, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+            tmp.replace(self._meta_path)
+        except OSError:
+            pass
+
+    def _append_harness_line(self, line_text):
+        if self._events_path is None:
+            return
+        try:
+            self._events_path.parent.mkdir(parents=True, exist_ok=True)
+            with self._events_path.open("a", encoding="utf-8", newline="\n") as handle:
+                handle.write(line_text + "\n")
+        except OSError:
+            pass
+
+    def start(self):
+        claude_exe = _find_claude_exe()
+        env = dict(os.environ)
+        env.pop("CLAUDECODE", None)
+        stream_flags = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]
+
+        if self.source == "claude":
+            cmd = [claude_exe] + stream_flags + ["--permission-mode", "acceptEdits"]
+            if self.new_session:
+                cmd += ["--session-id", self.session_id]
+            else:
+                cmd += ["--resume", self.session_id]
+            if self.model:
+                cmd += ["--model", self.model]
+            if self.effort:
+                cmd += ["--effort", self.effort]
+        else:
+            mode = self.permission_mode if self.permission_mode in ALLOWED_PERMISSION_MODES else "acceptEdits"
+            cli_args = list(stream_flags) + ["--permission-mode", mode]
+            if self.session_id and not self.new_session:
+                cli_args += ["--resume", self.session_id]
+            elif self.session_id and self.new_session:
+                cli_args += ["--session-id", self.session_id]
+            if self.effort:
+                cli_args += ["--effort", self.effort]
+            if mode != "plan":
+                cli_args += ["--allowedTools", ",".join(_HARNESS_ALLOWED_TOOLS)]
+
+            if self.model == "local-qwen":
+                local_cfg = pathlib.Path.home() / ".claude" / "worker-profiles" / "local-qwen"
+                local_cfg.mkdir(parents=True, exist_ok=True)
+                env["ANTHROPIC_BASE_URL"] = "http://127.0.0.1:11434"
+                env["ANTHROPIC_AUTH_TOKEN"] = "ollama"
+                env["ANTHROPIC_API_KEY"] = ""
+                env["CLAUDE_CONFIG_DIR"] = str(local_cfg)
+                env["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] = "60000"
+                cmd = [claude_exe, "--model", "qwen4:35b-a3b"] + cli_args
+            else:
+                wrapper = _find_ccr_wrapper()
+                if wrapper is None:
+                    raise OSError("CCR wrapper not found")
+                resolved = _HARNESS_MODEL_MAP.get(self.model, _HARNESS_MODEL_MAP["deepseek"])
+                if os.name == "nt":
+                    cmd = ["cmd.exe", "/d", "/c", str(wrapper), "--model", resolved] + cli_args
+                else:
+                    cmd = [str(wrapper), "--model", resolved] + cli_args
+
+        kwargs = {
+            "stdin": subprocess.PIPE,
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.STDOUT,
+            "cwd": self.cwd,
+            "env": env,
+            "bufsize": 1,
+            "encoding": "utf-8",
+            "errors": "replace",
+        }
+        if os.name == "nt":
+            kwargs["creationflags"] = CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
+        else:
+            kwargs["start_new_session"] = True
+        self.proc = subprocess.Popen(cmd, **kwargs)
+        threading.Thread(target=self._reader_loop, daemon=True).start()
+
+    def _reader_loop(self):
+        proc = self.proc
+        if proc is None or proc.stdout is None:
+            return
+        try:
+            for raw_line in proc.stdout:
+                line = raw_line.rstrip("\r\n")
+                stripped = line.strip()
+                if not stripped:
+                    continue
+                if stripped.startswith("[claude-code:unrecognized_model]"):
+                    continue
+                if "We're changing auto mode to no longer charge for classifier" in stripped:
+                    continue
+                if stripped.startswith("{"):
+                    if self.source == "harness":
+                        self._append_harness_line(stripped)
+                    try:
+                        ev = json.loads(stripped)
+                    except ValueError:
+                        ev = None
+                    if isinstance(ev, dict):
+                        ev_sid = ev.get("session_id")
+                        if isinstance(ev_sid, str) and ev_sid and ev_sid != self.session_id:
+                            self.session_id = ev_sid
+                            if self.source == "harness":
+                                self._update_harness_meta({"session_id": ev_sid, "updated_at": _iso(_utcnow())})
+                        if ev.get("type") == "result":
+                            with self._lock:
+                                self.busy = False
+                                self.last_active = time.time()
+                            if self.source == "harness":
+                                now = _iso(_utcnow())
+                                self._update_harness_meta({
+                                    "status": "error" if ev.get("is_error") else "done",
+                                    "updated_at": now,
+                                    "finished_at": now,
+                                    "usage": {
+                                        "usage": ev.get("usage"),
+                                        "total_cost_usd": ev.get("total_cost_usd"),
+                                        "num_turns": ev.get("num_turns"),
+                                        "duration_ms": ev.get("duration_ms"),
+                                        "is_error": ev.get("is_error"),
+                                        "subtype": ev.get("subtype"),
+                                    },
+                                })
+                elif self.source == "harness":
+                    self._append_harness_line(json.dumps({
+                        "type": "harness_stderr",
+                        "timestamp": _iso(_utcnow()),
+                        "text": stripped,
+                    }, ensure_ascii=False))
+        except OSError:
+            pass
+        finally:
+            with self._lock:
+                was_busy = self.busy
+                self.busy = False
+                self.last_active = time.time()
+            if self.source == "harness" and was_busy and not self._closing:
+                now = _iso(_utcnow())
+                self._update_harness_meta({"status": "done", "updated_at": now, "finished_at": now})
+
+    def send_turn(self, prompt_text):
+        with self._lock:
+            if not self.is_alive():
+                raise OSError("warm worker process exited")
+            if self.busy:
+                raise RuntimeError("warm worker is already running a turn")
+            now = _iso(_utcnow())
+            if self.source == "harness":
+                self._append_harness_line(json.dumps({
+                    "type": "harness_user",
+                    "timestamp": now,
+                    "sender": "user",
+                    "text": prompt_text,
+                }, ensure_ascii=False))
+                self._update_harness_meta({
+                    "status": "running",
+                    "pid": self.proc.pid,
+                    "warm": True,
+                    "updated_at": now,
+                    "finished_at": None,
+                })
+            payload = json.dumps({"type": "user", "message": {"role": "user", "content": prompt_text}}, ensure_ascii=False)
+            self.proc.stdin.write(payload + "\n")
+            self.proc.stdin.flush()
+            self.busy = True
+            self.turns += 1
+            self.last_active = time.time()
+            self.new_session = False
+
+    def stop(self):
+        self._closing = True
+        proc = self.proc
+        if proc is not None:
+            try:
+                if proc.stdin:
+                    proc.stdin.close()
+            except OSError:
+                pass
+            if proc.poll() is None:
+                _kill_pid_tree(proc.pid)
+        with self._lock:
+            self.busy = False
+
+
+class _WarmSessionPool:
+    """Manages persistent warm conversations across Claude and packrun threads."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._workers = {}
+        self._reaper_started = False
+
+    def _ensure_reaper(self):
+        with self._lock:
+            if self._reaper_started:
+                return
+            self._reaper_started = True
+        threading.Thread(target=self._reaper_loop, daemon=True).start()
+
+    def _reaper_loop(self):
+        while not _SHUTDOWN_EVENT.wait(30.0):
+            try:
+                cfg = _read_wolfeden_config()
+                ttl_min = cfg.get("warm_session_ttl_minutes", DEFAULT_WARM_IDLE_TTL_MINUTES)
+                ttl_s = max(0, int(ttl_min)) * 60.0
+            except (TypeError, ValueError):
+                ttl_s = DEFAULT_WARM_IDLE_TTL_MINUTES * 60.0
+            now = time.time()
+            to_retire = []
+            with self._lock:
+                for key, worker in list(self._workers.items()):
+                    if not worker.is_alive():
+                        self._workers.pop(key, None)
+                    elif ttl_s > 0 and not worker.busy and (now - worker.last_active) > ttl_s:
+                        to_retire.append(self._workers.pop(key))
+            for worker in to_retire:
+                worker.stop()
+
+    def count(self):
+        with self._lock:
+            dead = [k for k, w in self._workers.items() if not w.is_alive()]
+            for k in dead:
+                self._workers.pop(k, None)
+            return len(self._workers)
+
+    def info(self, session_key):
+        with self._lock:
+            w = self._workers.get(session_key)
+            if w is None or not w.is_alive():
+                self._workers.pop(session_key, None)
+                return None
+            return {"busy": w.busy, "turns": w.turns, "pid": w.proc.pid, "model": w.model}
+
+    def is_warm(self, session_key):
+        return self.info(session_key) is not None
+
+    def is_busy(self, session_key):
+        inf = self.info(session_key)
+        return bool(inf and inf.get("busy"))
+
+    def send_message(self, session_key, source, session_id, cwd, prompt_text,
+                     model="", effort="", permission_mode="acceptEdits",
+                     run_id="", label="", new_session=False):
+        self._ensure_reaper()
+        old_worker = None
+        worker = None
+        with self._lock:
+            cur = self._workers.get(session_key)
+            if cur is not None and not cur.is_alive():
+                self._workers.pop(session_key, None)
+                cur = None
+            if cur is not None:
+                if cur.busy:
+                    raise RuntimeError("session is already busy")
+                if not cur.matches(model, effort):
+                    old_worker = self._workers.pop(session_key)
+                else:
+                    worker = cur
+        if old_worker is not None:
+            old_worker.stop()
+        if worker is None:
+            worker = _WarmWorker(
+                session_key=session_key,
+                source=source,
+                session_id=session_id,
+                cwd=cwd,
+                model=model,
+                effort=effort,
+                permission_mode=permission_mode,
+                run_id=run_id,
+                label=label,
+                new_session=new_session,
+            )
+            worker.start()
+            with self._lock:
+                self._workers[session_key] = worker
+        try:
+            worker.send_turn(prompt_text)
+        except Exception:
+            with self._lock:
+                if self._workers.get(session_key) is worker:
+                    self._workers.pop(session_key, None)
+            worker.stop()
+            raise
+        return worker
+
+    def stop(self, session_key):
+        with self._lock:
+            worker = self._workers.pop(session_key, None)
+        if worker is None:
+            return False
+        worker.stop()
+        return True
+
+    def shutdown_all(self):
+        with self._lock:
+            workers = list(self._workers.values())
+            self._workers.clear()
+        for worker in workers:
+            worker.stop()
+
+
+_WARM_POOL = _WarmSessionPool()
+atexit.register(_WARM_POOL.shutdown_all)
+
+
+def _draft_handoff_brief(source, key):
+    """Build a compact editable handoff brief from the current thread without spending LLM tokens."""
+    meta, items, _total = _session_items(source, key, 0)
+    cwd = meta.get("cwd") or ""
+    branch = _git_branch_for(cwd)[1] if cwd else ""
+    git_short = ""
+    if cwd and pathlib.Path(cwd).is_dir():
+        try:
+            res = subprocess.run(
+                ["git", "status", "--short"],
+                cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=4,
+            )
+            if res.returncode == 0 and res.stdout.strip():
+                lines = res.stdout.strip().splitlines()[:12]
+                git_short = "\n".join(lines)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    user_msgs = []
+    last_assistant = ""
+    for item in items:
+        kind = item.get("kind")
+        txt = str(item.get("text") or "").strip()
+        if not txt:
+            continue
+        if kind == "user":
+            user_msgs.append(_clip(txt.replace("\n", " "), 320))
+        elif kind == "assistant":
+            last_assistant = _clip(txt, 900)
+    recent_users = user_msgs[-2:]
+    parts = [
+        "# Context Handoff Brief",
+        "- Previous Thread: %s (%s)" % (meta.get("display_title") or meta.get("label") or meta.get("id"), meta.get("id")),
+    ]
+    if cwd:
+        parts.append("- Working Directory: %s%s" % (cwd, (" (branch: %s)" % branch) if branch else ""))
+    if recent_users:
+        parts.append("\n## Recent Requests")
+        for um in recent_users:
+            parts.append("- %s" % um)
+    if git_short:
+        parts.append("\n## Working Tree (`git status --short`)\n```text\n%s\n```" % git_short)
+    if last_assistant:
+        parts.append("\n## Latest Status / Findings\n%s" % last_assistant)
+    parts.append("\n## Next Step\nContinue cleanly from this state using fresh context. Avoid re-reading completed history.")
+    stats = meta.get("stats") or {}
+    return {
+        "title": meta.get("display_title") or meta.get("label") or "",
+        "cwd": cwd,
+        "model": meta.get("model") or "",
+        "source": source,
+        "context_pct": stats.get("context_pct") or 0.0,
+        "draft_text": "\n".join(parts),
+    }
+
+
+def _execute_handoff(source, key, payload):
+    """Spawn a fresh linked session seeded with an edited handoff brief and optionally archive old."""
+    if not isinstance(payload, dict):
+        raise ValueError("JSON object expected")
+    meta, _items, _total = _session_items(source, key, 0)
+    cwd = meta.get("cwd") or ""
+    if not cwd or not pathlib.Path(cwd).is_dir():
+        raise RuntimeError("working directory no longer exists")
+    summary = str(payload.get("summary") or "").strip()
+    if not summary:
+        raise ValueError("handoff summary is required")
+    target_model = str(payload.get("target_model") or "").strip()
+    if not target_model:
+        if source == "harness" and meta.get("model") in ALLOWED_MODELS:
+            target_model = meta["model"]
+        else:
+            target_model = "claude-opus"
+    label = str(payload.get("label") or "").strip()
+    if not label:
+        base_title = str(meta.get("display_title") or meta.get("label") or "Session").strip()
+        label = "%s (cont.)" % base_title[:48]
+    archive_old = bool(payload.get("archive_old", False))
+
+    sg_now = _compute_spend_guard()
+    prompt_body = summary
+    if sg_now.get("effective_low_spend") and sg_now.get("maintenance_mode") and _MAINTENANCE_NOTICE not in prompt_body:
+        prompt_body = _MAINTENANCE_NOTICE + "\n\n" + prompt_body
+
+    cfg = _read_wolfeden_config()
+    warm_on = bool(cfg.get("warm_sessions_enabled", DEFAULT_WARM_SESSIONS_ENABLED))
+
+    result = None
+    if target_model == "claude" or target_model.startswith("claude-"):
+        claude_alias = ""
+        if target_model in ("claude-opus", "opus"):
+            claude_alias = "opus"
+        elif target_model in ("claude-sonnet", "sonnet"):
+            claude_alias = "sonnet"
+        elif target_model in ("claude-haiku", "haiku"):
+            claude_alias = "haiku"
+        elif _valid_claude_model(target_model):
+            claude_alias = target_model
+        new_sid = str(uuid.uuid4())
+        canonical_tmp = "claude-handoff:%s" % new_sid
+        if warm_on:
+            try:
+                _WARM_POOL.send_message(
+                    session_key=canonical_tmp,
+                    source="claude",
+                    session_id=new_sid,
+                    cwd=cwd,
+                    prompt_text=prompt_body,
+                    model=claude_alias,
+                    new_session=True,
+                )
+                result = {"ok": True, "source": "claude", "session_id": new_sid, "handoff_from": meta["id"], "warm": True}
+            except (OSError, RuntimeError):
+                result = None
+        if result is None:
+            task_file = _write_temp_text(prompt_body)
+            claude_exe = _find_claude_exe()
+            extra = (" --model " + _ps_quote(claude_alias)) if claude_alias else ""
+            script = (
+                "$ErrorActionPreference = 'Continue'; "
+                "try { [System.IO.File]::ReadAllText(%s, [System.Text.Encoding]::UTF8) | & %s --session-id %s%s -p "
+                "--permission-mode acceptEdits --output-format stream-json --verbose | Out-Null } "
+                "catch { } finally { Remove-Item -LiteralPath %s -Force -ErrorAction SilentlyContinue }"
+            ) % (_ps_quote(task_file), _ps_quote(claude_exe), _ps_quote(new_sid), extra, _ps_quote(task_file))
+            proc = _spawn_detached(
+                ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script],
+                cwd=cwd,
+            )
+            _ACTIVE_CLAUDE_PROCS[canonical_tmp] = proc.pid
+            result = {"ok": True, "source": "claude", "session_id": new_sid, "handoff_from": meta["id"], "warm": False}
+    else:
+        if target_model not in ALLOWED_MODELS:
+            raise ValueError("invalid target_model")
+        mode = str(payload.get("permission_mode") or meta.get("permission_mode") or "acceptEdits")
+        if mode not in ALLOWED_PERMISSION_MODES:
+            mode = "acceptEdits"
+        new_run_id = _new_run_id()
+        now = _iso(_utcnow())
+        RUNS_DIR.mkdir(parents=True, exist_ok=True)
+        seed_meta = {
+            "run_id": new_run_id,
+            "label": label,
+            "model": target_model,
+            "resolved_model": _HARNESS_MODEL_MAP.get(target_model, target_model),
+            "cwd": cwd,
+            "permission_mode": mode,
+            "effort": meta.get("effort") or None,
+            "parent_session_id": meta.get("parent_session_id") or meta.get("session_id"),
+            "role": meta.get("role") or "pup",
+            "sender": "user",
+            "handoff_from": meta["id"],
+            "status": "running",
+            "pid": None,
+            "started_at": now,
+            "updated_at": now,
+            "finished_at": None,
+            "exit_code": None,
+            "duration_s": None,
+            "session_id": None,
+            "usage": None,
+        }
+        (RUNS_DIR / ("%s.meta.json" % new_run_id)).write_text(json.dumps(seed_meta, indent=2) + "\n", encoding="utf-8")
+        canonical_new = "harness:%s" % new_run_id
+        started_warm = False
+        if warm_on:
+            try:
+                _WARM_POOL.send_message(
+                    session_key=canonical_new,
+                    source="harness",
+                    session_id=None,
+                    cwd=cwd,
+                    prompt_text=prompt_body,
+                    model=target_model,
+                    effort=meta.get("effort") or "",
+                    permission_mode=mode,
+                    run_id=new_run_id,
+                    label=label,
+                    new_session=True,
+                )
+                started_warm = True
+            except (OSError, RuntimeError):
+                started_warm = False
+        if not started_warm:
+            task_file = _write_temp_text(prompt_body)
+            proc = _launch_worker(target_model, cwd, mode, new_run_id, label, task_file)
+            seed_meta["pid"] = proc.pid
+            (RUNS_DIR / ("%s.meta.json" % new_run_id)).write_text(json.dumps(seed_meta, indent=2) + "\n", encoding="utf-8")
+        result = {"ok": True, "id": canonical_new, "run_id": new_run_id, "handoff_from": meta["id"], "warm": started_warm}
+
+    if archive_old:
+        archived = _clean_id_list(cfg.get("archived_ids"))
+        if meta["id"] not in archived:
+            archived.append(meta["id"])
+            try:
+                _write_wolfeden_config({"archived_ids": archived})
+            except OSError:
+                pass
+    return result
+
+
 # --- HTTP handler ---------------------------------------------------------------------
 
 
@@ -4003,6 +4674,33 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 return
             self._json(200, {"ok": True, "snapshot": snap, "spend_guard": _compute_spend_guard(force=True)})
             return
+        if len(parts) == 5 and parts[:2] == ["api", "sessions"] and parts[3] == "handoff" and parts[4] == "draft":
+            try:
+                source, key = _decode_session_id(parts[2])
+                draft = _draft_handoff_brief(source, key)
+            except ValueError:
+                self._json(400, {"error": "invalid session id"})
+                return
+            except LookupError:
+                self._json(404, {"error": "session not found"})
+                return
+            self._json(200, draft)
+            return
+        if len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "handoff":
+            try:
+                source, key = _decode_session_id(parts[2])
+                res = _execute_handoff(source, key, payload)
+            except LookupError:
+                self._json(404, {"error": "session not found"})
+                return
+            except (ValueError, RuntimeError) as exc:
+                self._json(400, {"error": str(exc)})
+                return
+            except OSError as exc:
+                self._json(500, {"error": "could not start handoff thread: %s" % exc})
+                return
+            self._json(202, res)
+            return
         if len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "reply":
             self._post_reply(parts[2], payload)
             return
@@ -4058,6 +4756,23 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self._json(400, {"error": "auto_archive_pups must be a boolean"})
                 return
             updates["auto_archive_pups"] = payload["auto_archive_pups"]
+        if "warm_sessions_enabled" in payload:
+            if not isinstance(payload["warm_sessions_enabled"], bool):
+                self._json(400, {"error": "warm_sessions_enabled must be a boolean"})
+                return
+            updates["warm_sessions_enabled"] = payload["warm_sessions_enabled"]
+            if not payload["warm_sessions_enabled"]:
+                _WARM_POOL.shutdown_all()
+        if "warm_session_ttl_minutes" in payload:
+            try:
+                ttl_val = int(payload["warm_session_ttl_minutes"])
+            except (TypeError, ValueError):
+                self._json(400, {"error": "warm_session_ttl_minutes must be an integer"})
+                return
+            if ttl_val < 0 or ttl_val > 180:
+                self._json(400, {"error": "warm_session_ttl_minutes must be between 0 and 180"})
+                return
+            updates["warm_session_ttl_minutes"] = ttl_val
         cur_cfg = _read_wolfeden_config()
         if "low_spend_mode" in payload:
             if not isinstance(payload["low_spend_mode"], bool):
@@ -4256,6 +4971,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             self._json(400, {"error": "invalid session id"})
             return
         if source == "harness":
+            warm_stopped = _WARM_POOL.stop("harness:%s" % key)
             meta_path, events_path = _find_harness_files(key)
             if not meta_path.is_file():
                 self._json(404, {"error": "session not found"})
@@ -4269,8 +4985,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self._json(500, {"error": "invalid session metadata"})
                 return
             pid = meta.get("pid")
-            was_alive = _pid_alive(pid)
-            if was_alive:
+            was_alive = bool(warm_stopped or _pid_alive(pid))
+            if was_alive and not warm_stopped:
                 _kill_pid_tree(pid)
             now = _iso(_utcnow())
             meta["status"] = "stopped"
@@ -4296,6 +5012,9 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             return
 
         sid_key = urllib.parse.unquote(encoded)
+        if _WARM_POOL.stop(sid_key):
+            self._json(200, {"ok": True, "stopped": True, "status": "idle"})
+            return
         pid = _claude_active_pid(sid_key)
         if pid:
             _kill_pid_tree(pid)
@@ -4348,6 +5067,47 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         msg_body = message
         if sg_now.get("effective_low_spend") and sg_now.get("maintenance_mode") and _MAINTENANCE_NOTICE not in msg_body:
             msg_body = _MAINTENANCE_NOTICE + "\n\n" + msg_body
+
+        cfg = _read_wolfeden_config()
+        warm_on = bool(cfg.get("warm_sessions_enabled", DEFAULT_WARM_SESSIONS_ENABLED))
+        if warm_on:
+            try:
+                if source == "harness":
+                    mode = meta.get("permission_mode")
+                    if mode not in ALLOWED_PERMISSION_MODES:
+                        mode = "acceptEdits"
+                    run_id = key
+                    _WARM_POOL.send_message(
+                        session_key="harness:%s" % run_id,
+                        source="harness",
+                        session_id=session_id,
+                        cwd=cwd,
+                        prompt_text=msg_body,
+                        model=model,
+                        effort=effort,
+                        permission_mode=mode,
+                        run_id=run_id,
+                        label=meta.get("label") or "",
+                    )
+                    self._json(202, {"ok": True, "run_id": run_id, "id": "harness:%s" % run_id, "warm": True})
+                else:
+                    _WARM_POOL.send_message(
+                        session_key=meta["id"],
+                        source="claude",
+                        session_id=session_id,
+                        cwd=cwd,
+                        prompt_text=msg_body,
+                        model=req_model,
+                        effort=effort,
+                    )
+                    self._json(202, {"ok": True, "warm": True})
+                return
+            except RuntimeError as exc:
+                self._json(409, {"error": str(exc)})
+                return
+            except OSError:
+                pass
+
         task_file = _write_temp_text(msg_body)
         try:
             if source == "harness":
@@ -4358,11 +5118,11 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 existing_label = meta.get("label") or ""
                 _launch_worker(model, cwd, mode, run_id, existing_label, task_file,
                                resume_session_id=session_id, effort=effort)
-                self._json(202, {"ok": True, "run_id": run_id, "id": "harness:%s" % run_id})
+                self._json(202, {"ok": True, "run_id": run_id, "id": "harness:%s" % run_id, "warm": False})
             else:
                 proc = _spawn_claude_reply(session_id, cwd, task_file, model=req_model, effort=effort)
                 _ACTIVE_CLAUDE_PROCS[meta["id"]] = proc.pid
-                self._json(202, {"ok": True})
+                self._json(202, {"ok": True, "warm": False})
         except OSError as exc:
             try:
                 os.unlink(task_file)
@@ -4474,6 +5234,7 @@ def main(argv=None):
         pass
     finally:
         _SHUTDOWN_EVENT.set()
+        _WARM_POOL.shutdown_all()
         _stop_ngrok()
         server.server_close()
     return 0

@@ -899,6 +899,28 @@ button, input, select, textarea { font: inherit; color: inherit; }
   border-color: rgba(107, 196, 140, 0.30);
   background: rgba(107, 196, 140, 0.08);
 }
+.metric-chip.warm {
+  color: var(--emerald);
+  border-color: rgba(107, 196, 140, 0.36);
+  background: rgba(107, 196, 140, 0.12);
+  font-weight: 600;
+}
+.metric-chip.ctx {
+  color: var(--muted);
+  border-color: var(--border);
+  background: var(--surface);
+  font-weight: 600;
+}
+.metric-chip.ctx.warn {
+  color: var(--warn);
+  border-color: rgba(232, 184, 92, 0.42);
+  background: rgba(232, 184, 92, 0.12);
+}
+.metric-chip.ctx.danger {
+  color: #f5b9b6;
+  border-color: rgba(228, 116, 112, 0.52);
+  background: rgba(228, 116, 112, 0.16);
+}
 .status-pill {
   display: inline-flex;
   align-items: center;
@@ -2121,9 +2143,12 @@ table.usage-table tr:last-child td { border-bottom: none; }
   .header .copy-sid,
   .header #hdrCache,
   .header #hdrTokens,
+  .header #hdrWarm,
   .header #hdrPinBtn,
   .header #hdrArchiveBtn { display: none !important; }
-  .header #hdrDrawerBtn { padding: 3px 7px; font-size: 11px; }
+  .header #hdrDrawerBtn,
+  .header #hdrHandoffBtn { padding: 3px 7px; font-size: 11px; }
+  .header #hdrContext { padding: 2px 6px; font-size: 10.5px; }
   .header .status-pill { padding: 2px 7px; font-size: 11px; }
   .thread-scroll { padding: 12px 10px; }
   .composer-wrap { padding: 8px 10px; }
@@ -2218,9 +2243,12 @@ table.usage-table tr:last-child td { border-bottom: none; }
         </div>
       </div>
       <div class="header-right">
+        <button class="btn-ghost" id="hdrHandoffBtn" type="button" title="Compact &amp; handoff into a fresh thread" style="display:none;font-size:11.5px;padding:3px 9px">Handoff</button>
         <button class="btn-ghost" id="hdrDrawerBtn" type="button" title="Toggle Diff &amp; Terminal drawer (Ctrl+J)" style="display:none;font-size:11.5px;padding:3px 9px">Diff / Shell</button>
         <button class="btn-icon" id="hdrPinBtn" type="button" title="Pin thread" aria-label="Pin thread" style="display:none"></button>
         <button class="btn-icon" id="hdrArchiveBtn" type="button" title="Archive thread" aria-label="Archive thread" style="display:none"></button>
+        <span class="metric-chip warm" id="hdrWarm" style="display:none"></span>
+        <span class="metric-chip ctx" id="hdrContext" style="display:none"></span>
         <span class="metric-chip cost" id="hdrCost" style="display:none"></span>
         <span class="metric-chip cache" id="hdrCache" style="display:none"></span>
         <span class="metric-chip" id="hdrTokens" style="display:none"></span>
@@ -2591,6 +2619,17 @@ table.usage-table tr:last-child td { border-bottom: none; }
             </label>
             <span class="mono" style="color:var(--dim)">Pinned or manually restored threads stay visible</span>
           </div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding-top:4px;border-top:1px solid var(--border)">
+            <label style="display:inline-flex;align-items:center;gap:7px;cursor:pointer;font-size:12.5px;color:var(--text)">
+              <input type="checkbox" id="warmSessionsToggle" style="accent-color:var(--emerald);cursor:pointer" checked>
+              <span>Warm persistent conversations (keeps prompt cache hot across replies)</span>
+            </label>
+            <div style="display:inline-flex;align-items:center;gap:8px">
+              <span class="mono" style="color:var(--dim)">Idle TTL (min):</span>
+              <input id="warmTtlInput" type="number" min="0" max="180" step="5" value="20" style="width:64px;background:var(--surface);border:1px solid var(--border);border-radius:7px;padding:3px 7px;font-size:12px;color:var(--text)">
+              <span class="overage-pill" id="warmPoolText">0 warm</span>
+            </div>
+          </div>
         </div>
 
         <div class="settings-card">
@@ -2730,6 +2769,45 @@ table.usage-table tr:last-child td { border-bottom: none; }
       </div>
     </section>
   </main>
+</div>
+
+<div class="modal-backdrop" id="handoffModal">
+  <div class="modal">
+    <div class="modal-head">
+      <h3>Compact &amp; Handoff to Fresh Thread</h3>
+      <button class="btn-ghost" id="closeHandoffModal" type="button">Close</button>
+    </div>
+    <div class="error-banner" id="handoffError"></div>
+    <div class="field-grid-2">
+      <div class="field">
+        <label for="handoffTargetModel">Target Model / Brain</label>
+        <select id="handoffTargetModel">
+          <option value="">Keep current model</option>
+          <option value="claude-opus">Claude Opus (Alpha)</option>
+          <option value="claude-sonnet">Claude Sonnet</option>
+          <option value="deepseek">deepseek (v4.1-flash)</option>
+          <option value="glm">glm (5.3-flash)</option>
+          <option value="glm-pro">glm-pro (5.4)</option>
+          <option value="local-vllm">local-vllm (Qwen4 parallel)</option>
+          <option value="local-qwen">local-qwen (Ollama 5090)</option>
+        </select>
+      </div>
+      <div class="field" style="justify-content:flex-end">
+        <label style="display:inline-flex;align-items:center;gap:7px;cursor:pointer;font-size:12.5px;color:var(--text);padding-bottom:7px">
+          <input type="checkbox" id="handoffArchiveCheck" style="accent-color:var(--claude);cursor:pointer">
+          <span>Archive current thread after handoff</span>
+        </label>
+      </div>
+    </div>
+    <div class="field">
+      <label for="handoffSummaryInput">Handoff Brief (starts the fresh context cleanly)</label>
+      <textarea id="handoffSummaryInput" rows="10" placeholder="Generating handoff brief..."></textarea>
+    </div>
+    <div class="modal-actions">
+      <button class="btn-ghost" id="cancelHandoffBtn" type="button">Cancel</button>
+      <button class="btn-send" id="startHandoffBtn" type="button">Start Fresh Thread</button>
+    </div>
+  </div>
 </div>
 
 <div class="modal-backdrop" id="newModal">
@@ -3037,6 +3115,20 @@ table.usage-table tr:last-child td { border-bottom: none; }
     hdrCost: document.getElementById("hdrCost"),
     hdrCache: document.getElementById("hdrCache"),
     hdrTokens: document.getElementById("hdrTokens"),
+    hdrWarm: document.getElementById("hdrWarm"),
+    hdrContext: document.getElementById("hdrContext"),
+    hdrHandoffBtn: document.getElementById("hdrHandoffBtn"),
+    warmSessionsToggle: document.getElementById("warmSessionsToggle"),
+    warmTtlInput: document.getElementById("warmTtlInput"),
+    warmPoolText: document.getElementById("warmPoolText"),
+    handoffModal: document.getElementById("handoffModal"),
+    closeHandoffModal: document.getElementById("closeHandoffModal"),
+    cancelHandoffBtn: document.getElementById("cancelHandoffBtn"),
+    startHandoffBtn: document.getElementById("startHandoffBtn"),
+    handoffError: document.getElementById("handoffError"),
+    handoffTargetModel: document.getElementById("handoffTargetModel"),
+    handoffSummaryInput: document.getElementById("handoffSummaryInput"),
+    handoffArchiveCheck: document.getElementById("handoffArchiveCheck"),
     hdrStatus: document.getElementById("hdrStatus"),
     hdrDot: document.getElementById("hdrDot"),
     hdrStatusText: document.getElementById("hdrStatusText"),
@@ -3946,6 +4038,9 @@ table.usage-table tr:last-child td { border-bottom: none; }
     const isArchived = state.archivedIds.has(meta.id);
     el.hdrDrawerBtn.style.display = "inline-flex";
     el.hdrDrawerBtn.classList.toggle("active", state.drawerOpen);
+    if (el.hdrHandoffBtn) {
+      el.hdrHandoffBtn.style.display = meta.cwd ? "inline-flex" : "none";
+    }
     el.hdrPinBtn.style.display = "inline-flex";
     el.hdrPinBtn.classList.toggle("active", isPinned);
     el.hdrPinBtn.innerHTML = PIN_SVG;
@@ -3965,6 +4060,30 @@ table.usage-table tr:last-child td { border-bottom: none; }
 
     const st = meta.stats || {};
     const u = meta.usage || {};
+    if (el.hdrWarm) {
+      if (meta.is_warm) {
+        el.hdrWarm.style.display = "inline-flex";
+        el.hdrWarm.textContent = "warm" + (meta.warm_turns ? (" · " + meta.warm_turns + "t") : "");
+        el.hdrWarm.title = "Persistent warm stream-json process keeping prompt cache alive";
+      } else {
+        el.hdrWarm.style.display = "none";
+      }
+    }
+    const ctxPct = Number(st.context_pct || 0);
+    const ctxUsed = Number(st.context_used_tokens || 0);
+    const ctxWin = Number(st.context_window_tokens || 0);
+    if (el.hdrContext) {
+      if (ctxUsed > 0 && ctxWin > 0) {
+        el.hdrContext.style.display = "inline-flex";
+        el.hdrContext.textContent = ctxPct.toFixed(ctxPct >= 10 ? 0 : 1) + "% ctx";
+        const lowOn = Boolean(state.spendGuard && state.spendGuard.effective_low_spend);
+        const warnAt = lowOn ? 45 : 55;
+        el.hdrContext.className = "metric-chip ctx" + (ctxPct >= 75 ? " danger" : (ctxPct >= warnAt ? " warn" : ""));
+        el.hdrContext.title = fmtTokens(ctxUsed) + " / " + fmtTokens(ctxWin) + " context used" + (ctxPct >= warnAt ? " — consider 1-click Handoff" : "");
+      } else {
+        el.hdrContext.style.display = "none";
+      }
+    }
     if (st.total_tokens > 0 || st.est_cost_usd > 0 || st.is_local) {
       el.hdrCost.style.display = "inline-flex";
       if (st.is_local) {
@@ -4688,6 +4807,15 @@ table.usage-table tr:last-child td { border-bottom: none; }
     }
     if (el.autoArchivePupsToggle) {
       el.autoArchivePupsToggle.checked = Boolean(state.autoArchivePups);
+    }
+    if (el.warmSessionsToggle && data.warm_sessions_enabled != null) {
+      el.warmSessionsToggle.checked = Boolean(data.warm_sessions_enabled);
+    }
+    if (el.warmTtlInput && data.warm_session_ttl_minutes != null && document.activeElement !== el.warmTtlInput) {
+      el.warmTtlInput.value = String(data.warm_session_ttl_minutes);
+    }
+    if (el.warmPoolText && data.warm_pool_count != null) {
+      el.warmPoolText.textContent = String(data.warm_pool_count) + " warm";
     }
     renderSpendGuard(data.spend_guard || {
       effective_low_spend: Boolean(data.low_spend_mode),
@@ -5509,6 +5637,116 @@ table.usage-table tr:last-child td { border-bottom: none; }
       });
     } catch (_) {}
   });
+
+  if (el.warmSessionsToggle) {
+    el.warmSessionsToggle.addEventListener("change", function () {
+      postSpendConfig({ warm_sessions_enabled: el.warmSessionsToggle.checked });
+    });
+  }
+  if (el.warmTtlInput) {
+    el.warmTtlInput.addEventListener("change", function () {
+      const ttl = Math.max(0, Math.min(180, Math.round(Number(el.warmTtlInput.value || 20))));
+      el.warmTtlInput.value = String(ttl);
+      postSpendConfig({ warm_session_ttl_minutes: ttl });
+    });
+  }
+
+  function closeHandoffModal() {
+    if (el.handoffModal) el.handoffModal.classList.remove("open");
+    if (el.handoffError) el.handoffError.classList.remove("show");
+  }
+
+  async function openHandoffModal() {
+    if (!state.activeId || !el.handoffModal) return;
+    el.handoffError.classList.remove("show");
+    el.handoffSummaryInput.value = "Drafting compact handoff brief...";
+    el.handoffArchiveCheck.checked = false;
+    el.startHandoffBtn.disabled = true;
+    if (state.activeMeta && state.activeMeta.source === "harness" && state.activeMeta.model) {
+      el.handoffTargetModel.value = state.activeMeta.model;
+    } else {
+      el.handoffTargetModel.value = "claude-opus";
+    }
+    el.handoffModal.classList.add("open");
+    try {
+      const res = await fetch("/api/sessions/" + encodeURIComponent(state.activeId) + "/handoff/draft", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+      const data = await res.json().catch(function () { return {}; });
+      if (!res.ok) {
+        el.handoffSummaryInput.value = "";
+        el.handoffError.textContent = data.error || ("Draft failed (HTTP " + res.status + ")");
+        el.handoffError.classList.add("show");
+      } else {
+        el.handoffSummaryInput.value = data.draft_text || "";
+      }
+    } catch (err) {
+      el.handoffSummaryInput.value = "";
+      el.handoffError.textContent = "Network error: " + err.message;
+      el.handoffError.classList.add("show");
+    } finally {
+      el.startHandoffBtn.disabled = false;
+      el.handoffSummaryInput.focus();
+    }
+  }
+
+  if (el.hdrHandoffBtn) {
+    el.hdrHandoffBtn.addEventListener("click", openHandoffModal);
+  }
+  if (el.closeHandoffModal) el.closeHandoffModal.addEventListener("click", closeHandoffModal);
+  if (el.cancelHandoffBtn) el.cancelHandoffBtn.addEventListener("click", closeHandoffModal);
+  if (el.handoffModal) {
+    el.handoffModal.addEventListener("click", function (ev) {
+      if (ev.target === el.handoffModal) closeHandoffModal();
+    });
+  }
+  if (el.startHandoffBtn) {
+    el.startHandoffBtn.addEventListener("click", async function () {
+      if (!state.activeId) return;
+      const summary = (el.handoffSummaryInput.value || "").trim();
+      if (!summary) {
+        el.handoffError.textContent = "Handoff brief cannot be empty.";
+        el.handoffError.classList.add("show");
+        return;
+      }
+      el.handoffError.classList.remove("show");
+      el.startHandoffBtn.disabled = true;
+      el.startHandoffBtn.textContent = "Starting...";
+      try {
+        const res = await fetch("/api/sessions/" + encodeURIComponent(state.activeId) + "/handoff", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            target_model: el.handoffTargetModel.value || "",
+            summary: summary,
+            archive_old: Boolean(el.handoffArchiveCheck.checked),
+          }),
+        });
+        const data = await res.json().catch(function () { return {}; });
+        if (!res.ok) {
+          el.handoffError.textContent = data.error || ("Handoff failed (HTTP " + res.status + ")");
+          el.handoffError.classList.add("show");
+          return;
+        }
+        closeHandoffModal();
+        await fetchConfig();
+        await fetchSessions();
+        if (data.id) {
+          await selectSession(data.id);
+        } else if (el.handoffArchiveCheck.checked) {
+          showDenWelcome();
+        }
+      } catch (err) {
+        el.handoffError.textContent = "Network error: " + err.message;
+        el.handoffError.classList.add("show");
+      } finally {
+        el.startHandoffBtn.disabled = false;
+        el.startHandoffBtn.textContent = "Start Fresh Thread";
+      }
+    });
+  }
 
   async function saveNgrokConfig(enabledOverride) {
     const enabled = enabledOverride !== undefined ? enabledOverride : el.ngrokEnabledToggle.checked;
@@ -6384,6 +6622,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
     if (ev.key === "Escape") {
       if (state.openMenuForId) { closeRowMenu(); return; }
       if (el.renameModal && el.renameModal.classList.contains("open")) { closeRenameModal(); return; }
+      if (el.handoffModal && el.handoffModal.classList.contains("open")) { closeHandoffModal(); return; }
       if (el.taskModal && el.taskModal.classList.contains("open")) { closeTaskModal(); return; }
       if (el.overageModal && el.overageModal.classList.contains("open")) { closeOverageModal(); return; }
       if (state.drawerOpen && !state.cmdOpen && !el.newModal.classList.contains("open")) {
