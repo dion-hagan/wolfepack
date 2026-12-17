@@ -98,6 +98,12 @@ MAX_USAGE_CLAUDE_SESSIONS = 120
 CLAUDE_WINDOW_HOURS = 168
 RUNNING_RECENT_SECONDS = 15
 
+WOLFEDEN_TASKS_PATH = pathlib.Path.home() / ".claude" / "wolfeden-tasks.json"
+TASK_STATUSES = ("blocked", "queued", "in_progress", "ready", "done")
+TASK_PRIORITIES = ("low", "medium", "high", "urgent")
+DONE_ARCHIVE_AFTER_SECONDS = 24 * 3600
+_TASKS_LOCK = threading.Lock()
+
 # Strict id pattern for run ids and Claude session ids (no separators, no traversal).
 _ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
@@ -1408,6 +1414,66 @@ def _summarize_pr_ci(rollup):
     return "pending" if has_pending else "pass"
 
 
+def _fetch_repo_prs_sync(repo_root):
+    by_branch = {}
+    try:
+        kwargs = {
+            "cwd": repo_root,
+            "stdin": subprocess.DEVNULL,
+            "capture_output": True,
+            "text": True,
+            "encoding": "utf-8",
+            "errors": "replace",
+            "timeout": 12,
+        }
+        if sys.platform == "win32":
+            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+        proc = subprocess.run(
+            [
+                "gh", "pr", "list",
+                "--state", "all",
+                "--limit", "40",
+                "--json", "number,title,state,isDraft,headRefName,url,statusCheckRollup,labels,mergedAt,updatedAt",
+            ],
+            **kwargs,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            rows = json.loads(proc.stdout)
+            if isinstance(rows, list):
+                for pr in rows:
+                    if not isinstance(pr, dict):
+                        continue
+                    branch = pr.get("headRefName")
+                    if not branch:
+                        continue
+                    raw_labels = pr.get("labels") or []
+                    labels = [
+                        str(lbl.get("name") or "").strip()
+                        for lbl in raw_labels
+                        if isinstance(lbl, dict) and str(lbl.get("name") or "").strip()
+                    ]
+                    entry = {
+                        "number": pr.get("number"),
+                        "title": pr.get("title") or "",
+                        "state": str(pr.get("state") or "").upper(),
+                        "is_draft": bool(pr.get("isDraft")),
+                        "ci": _summarize_pr_ci(pr.get("statusCheckRollup")),
+                        "url": pr.get("url") or "",
+                        "head_ref": branch,
+                        "labels": labels,
+                        "merged_at": pr.get("mergedAt") or None,
+                        "updated_at": pr.get("updatedAt") or None,
+                    }
+                    prev = by_branch.get(branch)
+                    if prev is None or (entry["state"] == "OPEN" and prev["state"] != "OPEN") or (
+                        entry["state"] == prev["state"] and (entry["number"] or 0) > (prev["number"] or 0)
+                    ):
+                        by_branch[branch] = entry
+    except (OSError, subprocess.SubprocessError, ValueError):
+        pass
+    return by_branch
+
+
 def _refresh_pr_cache_async(repo_root):
     if not repo_root:
         return
@@ -1420,50 +1486,7 @@ def _refresh_pr_cache_async(repo_root):
     def worker():
         by_branch = {}
         try:
-            kwargs = {
-                "cwd": repo_root,
-                "stdin": subprocess.DEVNULL,
-                "capture_output": True,
-                "text": True,
-                "encoding": "utf-8",
-                "errors": "replace",
-                "timeout": 12,
-            }
-            if sys.platform == "win32":
-                kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
-            proc = subprocess.run(
-                [
-                    "gh", "pr", "list",
-                    "--state", "all",
-                    "--limit", "40",
-                    "--json", "number,title,state,isDraft,headRefName,url,statusCheckRollup",
-                ],
-                **kwargs,
-            )
-            if proc.returncode == 0 and proc.stdout.strip():
-                rows = json.loads(proc.stdout)
-                if isinstance(rows, list):
-                    for pr in rows:
-                        if not isinstance(pr, dict):
-                            continue
-                        branch = pr.get("headRefName")
-                        if not branch:
-                            continue
-                        entry = {
-                            "number": pr.get("number"),
-                            "title": pr.get("title") or "",
-                            "state": str(pr.get("state") or "").upper(),
-                            "is_draft": bool(pr.get("isDraft")),
-                            "ci": _summarize_pr_ci(pr.get("statusCheckRollup")),
-                            "url": pr.get("url") or "",
-                        }
-                        prev = by_branch.get(branch)
-                        if prev is None or (entry["state"] == "OPEN" and prev["state"] != "OPEN") or (
-                            entry["state"] == prev["state"] and (entry["number"] or 0) > (prev["number"] or 0)
-                        ):
-                            by_branch[branch] = entry
-        except (OSError, subprocess.SubprocessError, ValueError):
-            pass
+            by_branch = _fetch_repo_prs_sync(repo_root)
         finally:
             with _PR_LOCK:
                 prev_entry = _PR_CACHE.get(key)
@@ -1474,6 +1497,35 @@ def _refresh_pr_cache_async(repo_root):
                 _PR_INFLIGHT.discard(key)
 
     threading.Thread(target=worker, name="wolfeden-pr-refresh", daemon=True).start()
+
+
+def _collect_all_cached_prs(default_cwd=""):
+    """Return list of PR dicts from _PR_CACHE (fetching default_cwd synchronously if cache is empty)."""
+    with _PR_LOCK:
+        empty = len(_PR_CACHE) == 0
+    if empty and default_cwd and pathlib.Path(default_cwd).is_dir():
+        root_str, _ = _git_branch_for(default_cwd)
+        target = root_str or default_cwd
+        key = os.path.normcase(_repo_root(target) or os.path.normpath(target))
+        by_branch = _fetch_repo_prs_sync(target)
+        with _PR_LOCK:
+            _PR_CACHE[key] = (time.time(), by_branch)
+    out = []
+    seen_urls = set()
+    with _PR_LOCK:
+        entries = list(_PR_CACHE.values())
+    for _ts, by_branch in entries:
+        for branch, pr in (by_branch or {}).items():
+            url = pr.get("url") or ""
+            if url and url in seen_urls:
+                continue
+            if url:
+                seen_urls.add(url)
+            item = dict(pr)
+            if not item.get("head_ref"):
+                item["head_ref"] = branch
+            out.append(item)
+    return out
 
 
 def _attach_git_pr(entry):
@@ -2409,6 +2461,298 @@ def _save_image_upload(payload):
     }
 
 
+def _read_tasks_unlocked():
+    if not WOLFEDEN_TASKS_PATH.is_file():
+        return []
+    try:
+        data = json.loads(WOLFEDEN_TASKS_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    raw_tasks = data.get("tasks") if isinstance(data, dict) else data
+    if not isinstance(raw_tasks, list):
+        return []
+    return [t for t in raw_tasks if isinstance(t, dict) and isinstance(t.get("id"), str) and t.get("id")]
+
+
+def _write_tasks_unlocked(tasks):
+    WOLFEDEN_TASKS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    payload = {"version": 1, "tasks": tasks}
+    WOLFEDEN_TASKS_PATH.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+
+
+def _sweep_done_tasks(tasks, now=None):
+    """Archive any active task that has been in 'done' for >= 24 hours."""
+    ref_now = now or _utcnow()
+    changed = False
+    for t in tasks:
+        if t.get("archived") or t.get("status") != "done":
+            continue
+        dt = _parse_ts(t.get("done_at")) or _parse_ts(t.get("updated_at"))
+        if dt is None:
+            t["done_at"] = _iso(ref_now)
+            changed = True
+            continue
+        if (ref_now - dt).total_seconds() >= DONE_ARCHIVE_AFTER_SECONDS:
+            t["archived"] = True
+            t["archived_at"] = _iso(ref_now)
+            changed = True
+    return changed
+
+
+def _tasks_response_unlocked(tasks, extra=None):
+    epoch = datetime.datetime.min.replace(tzinfo=datetime.timezone.utc)
+    ordered = sorted(tasks, key=lambda t: _parse_ts(t.get("updated_at")) or epoch, reverse=True)
+    res = {
+        "tasks": ordered,
+        "active_count": sum(1 for t in ordered if not t.get("archived")),
+        "archived_count": sum(1 for t in ordered if t.get("archived")),
+    }
+    if extra:
+        res.update(extra)
+    return res
+
+
+def _clean_task_str(val, max_len, single_line=True):
+    if not isinstance(val, str):
+        return ""
+    s = " ".join(val.split()).strip() if single_line else val.strip()
+    return s[:max_len]
+
+
+def _clean_pr_url(val):
+    s = _clean_task_str(val, 300, single_line=True)
+    if not s:
+        return ""
+    if not (s.startswith("https://") or s.startswith("http://")):
+        raise ValueError("pr_url must start with http:// or https://")
+    return s
+
+
+def _list_tasks():
+    with _TASKS_LOCK:
+        tasks = _read_tasks_unlocked()
+        if _sweep_done_tasks(tasks):
+            try:
+                _write_tasks_unlocked(tasks)
+            except OSError:
+                pass
+        return _tasks_response_unlocked(tasks)
+
+
+def _create_task(payload):
+    title = _clean_task_str(payload.get("title"), 140)
+    if not title:
+        raise ValueError("title is required")
+    status = str(payload.get("status") or "queued").strip().lower()
+    if status not in TASK_STATUSES:
+        raise ValueError("invalid task status")
+    priority = str(payload.get("priority") or "medium").strip().lower()
+    if priority not in TASK_PRIORITIES:
+        raise ValueError("invalid task priority")
+    pr_url = _clean_pr_url(payload.get("pr_url") or "")
+    raw_pr_num = payload.get("pr_number")
+    pr_number = None
+    if raw_pr_num is not None and raw_pr_num != "":
+        try:
+            pr_number = int(raw_pr_num)
+        except (TypeError, ValueError):
+            raise ValueError("pr_number must be an integer")
+    elif pr_url:
+        m_num = re.search(r"/pull/(\d+)\b", pr_url)
+        if m_num:
+            pr_number = int(m_num.group(1))
+    now_iso = _iso(_utcnow())
+    task = {
+        "id": "task-" + uuid.uuid4().hex[:10],
+        "title": title,
+        "description": _clean_task_str(payload.get("description") or "", 2000, single_line=False),
+        "status": status,
+        "priority": priority,
+        "owner": _clean_task_str(payload.get("owner") or "", 60),
+        "thread_id": _clean_task_str(payload.get("thread_id") or "", 240),
+        "pr_url": pr_url,
+        "pr_number": pr_number,
+        "source": "manual",
+        "created_at": now_iso,
+        "updated_at": now_iso,
+        "done_at": now_iso if status == "done" else None,
+        "archived": False,
+        "archived_at": None,
+    }
+    with _TASKS_LOCK:
+        tasks = _read_tasks_unlocked()
+        _sweep_done_tasks(tasks)
+        tasks.append(task)
+        _write_tasks_unlocked(tasks)
+    return task
+
+
+def _update_task(task_id, payload):
+    tid = str(task_id or "").strip()
+    if not tid:
+        raise LookupError("task not found")
+    now_iso = _iso(_utcnow())
+    with _TASKS_LOCK:
+        tasks = _read_tasks_unlocked()
+        target = next((t for t in tasks if t.get("id") == tid), None)
+        if target is None:
+            raise LookupError("task not found")
+        if "title" in payload:
+            t_val = _clean_task_str(payload.get("title"), 140)
+            if not t_val:
+                raise ValueError("title cannot be empty")
+            target["title"] = t_val
+        if "description" in payload:
+            target["description"] = _clean_task_str(payload.get("description") or "", 2000, single_line=False)
+        if "priority" in payload:
+            prio = str(payload.get("priority") or "").strip().lower()
+            if prio not in TASK_PRIORITIES:
+                raise ValueError("invalid task priority")
+            target["priority"] = prio
+        if "owner" in payload:
+            target["owner"] = _clean_task_str(payload.get("owner") or "", 60)
+        if "thread_id" in payload:
+            target["thread_id"] = _clean_task_str(payload.get("thread_id") or "", 240)
+        if "pr_url" in payload:
+            pr_url = _clean_pr_url(payload.get("pr_url") or "")
+            target["pr_url"] = pr_url
+            m_num = re.search(r"/pull/(\d+)\b", pr_url) if pr_url else None
+            if "pr_number" not in payload:
+                target["pr_number"] = int(m_num.group(1)) if m_num else None
+        if "pr_number" in payload:
+            raw_num = payload.get("pr_number")
+            target["pr_number"] = int(raw_num) if raw_num not in (None, "") else None
+        if "status" in payload:
+            new_st = str(payload.get("status") or "").strip().lower()
+            if new_st not in TASK_STATUSES:
+                raise ValueError("invalid task status")
+            old_st = target.get("status")
+            target["status"] = new_st
+            if new_st == "done":
+                if old_st != "done" or target.get("archived"):
+                    target["done_at"] = now_iso
+                target["archived"] = False
+                target["archived_at"] = None
+            else:
+                target["done_at"] = None
+                if old_st == "done" and "archived" not in payload:
+                    target["archived"] = False
+                    target["archived_at"] = None
+        if "archived" in payload:
+            arch = bool(payload.get("archived"))
+            target["archived"] = arch
+            if arch:
+                target["archived_at"] = now_iso
+            else:
+                target["archived_at"] = None
+                if target.get("status") == "done":
+                    target["done_at"] = now_iso
+        target["updated_at"] = now_iso
+        _sweep_done_tasks(tasks)
+        _write_tasks_unlocked(tasks)
+        return dict(target)
+
+
+def _delete_task(task_id):
+    tid = str(task_id or "").strip()
+    with _TASKS_LOCK:
+        tasks = _read_tasks_unlocked()
+        kept = [t for t in tasks if t.get("id") != tid]
+        if len(kept) == len(tasks):
+            raise LookupError("task not found")
+        _write_tasks_unlocked(kept)
+
+
+def _map_pr_to_task_status(pr):
+    state = str(pr.get("state") or "").upper()
+    if state == "MERGED":
+        return "done"
+    labels = [str(x).lower() for x in (pr.get("labels") or [])]
+    if any("blocked" in lbl or "waiting" in lbl for lbl in labels) or pr.get("ci") == "fail":
+        return "blocked"
+    if any("ready" in lbl for lbl in labels) or (not pr.get("is_draft") and pr.get("ci") == "pass"):
+        return "ready"
+    return "in_progress"
+
+
+def _sync_tasks_from_prs():
+    now_dt = _utcnow()
+    now_iso = _iso(now_dt)
+    prs = _collect_all_cached_prs(_get_default_cwd())
+    sessions = _list_sessions()
+    sess_by_branch = {}
+    for s in sessions:
+        br = s.get("git_branch")
+        if br and br not in sess_by_branch:
+            sess_by_branch[br] = s
+
+    synced = 0
+    with _TASKS_LOCK:
+        tasks = _read_tasks_unlocked()
+        by_pr_url = {t.get("pr_url"): t for t in tasks if t.get("pr_url")}
+        for pr in prs:
+            pr_url = pr.get("url") or ""
+            pr_state = str(pr.get("state") or "").upper()
+            if not pr_url or pr_state == "CLOSED":
+                continue
+            status = _map_pr_to_task_status(pr)
+            head_ref = pr.get("head_ref") or ""
+            matched = sess_by_branch.get(head_ref)
+            done_ts_str = pr.get("merged_at") or pr.get("updated_at") or now_iso
+            done_dt = _parse_ts(done_ts_str) or now_dt
+            too_old_merged = status == "done" and (now_dt - done_dt).total_seconds() >= DONE_ARCHIVE_AFTER_SECONDS
+
+            existing = by_pr_url.get(pr_url)
+            if existing is None:
+                if too_old_merged:
+                    continue
+                task = {
+                    "id": "task-" + uuid.uuid4().hex[:10],
+                    "title": _clean_task_str(pr.get("title") or ("PR #%s" % pr.get("number")), 140),
+                    "description": ("Branch: " + head_ref) if head_ref else "",
+                    "status": status,
+                    "priority": "high" if status == "blocked" else "medium",
+                    "owner": _clean_task_str((matched or {}).get("display_title") or "", 60),
+                    "thread_id": _clean_task_str((matched or {}).get("id") or "", 240),
+                    "pr_url": pr_url,
+                    "pr_number": pr.get("number"),
+                    "source": "pr",
+                    "created_at": now_iso,
+                    "updated_at": now_iso,
+                    "done_at": done_ts_str if status == "done" else None,
+                    "archived": False,
+                    "archived_at": None,
+                }
+                tasks.append(task)
+                by_pr_url[pr_url] = task
+                synced += 1
+            else:
+                changed = False
+                if existing.get("status") != status:
+                    existing["status"] = status
+                    if status == "done":
+                        existing["done_at"] = done_ts_str
+                        existing["archived"] = bool(too_old_merged)
+                        existing["archived_at"] = now_iso if too_old_merged else None
+                    else:
+                        existing["done_at"] = None
+                        existing["archived"] = False
+                        existing["archived_at"] = None
+                    changed = True
+                if matched and not existing.get("thread_id"):
+                    existing["thread_id"] = matched.get("id") or ""
+                    if not existing.get("owner"):
+                        existing["owner"] = _clean_task_str(matched.get("display_title") or "", 60)
+                    changed = True
+                if changed:
+                    existing["updated_at"] = now_iso
+                    synced += 1
+
+        _sweep_done_tasks(tasks, now=now_dt)
+        _write_tasks_unlocked(tasks)
+        return _tasks_response_unlocked(tasks, {"synced_count": synced})
+
+
 def _count_lines_between(path, start, end):
     span = end - start
     if span <= 0:
@@ -2583,6 +2927,9 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             window = query.get("window", ["7d"])[0]
             self._json(200, _compute_usage_report(window))
             return
+        if path == "/api/tasks" and len(parts) == 2:
+            self._json(200, _list_tasks())
+            return
         if len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "diff":
             self._get_session_diff(parts[2])
             return
@@ -2743,10 +3090,71 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             except Exception:
                 pass
 
+    def do_PATCH(self):
+        try:
+            path, parts, _query = self._route()
+            if len(parts) == 3 and parts[:2] == ["api", "tasks"]:
+                try:
+                    payload = self._read_json_body()
+                except (ValueError, UnicodeDecodeError):
+                    self._json(400, {"error": "invalid JSON body"})
+                    return
+                try:
+                    task = _update_task(parts[2], payload)
+                except ValueError as exc:
+                    self._json(400, {"error": str(exc)})
+                    return
+                except LookupError:
+                    self._json(404, {"error": "task not found"})
+                    return
+                self._json(200, {"ok": True, "task": task})
+                return
+            self._json(404, {"error": "not found"})
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            pass
+        except Exception as exc:
+            self.log_message("PATCH %s failed: %r", self.path, exc)
+            try:
+                self._json(500, {"error": "internal error"})
+            except Exception:
+                pass
+
+    def do_DELETE(self):
+        try:
+            _path, parts, _query = self._route()
+            if len(parts) == 3 and parts[:2] == ["api", "tasks"]:
+                try:
+                    _delete_task(parts[2])
+                except LookupError:
+                    self._json(404, {"error": "task not found"})
+                    return
+                self._json(200, {"ok": True, "id": parts[2]})
+                return
+            self._json(404, {"error": "not found"})
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            pass
+        except Exception as exc:
+            self.log_message("DELETE %s failed: %r", self.path, exc)
+            try:
+                self._json(500, {"error": "internal error"})
+            except Exception:
+                pass
+
     def _handle_post(self):
         path, parts, _query = self._route()
         if path == "/api/update":
             self._post_update()
+            return
+        if path == "/api/tasks/sync":
+            self._json(200, _sync_tasks_from_prs())
+            return
+        if len(parts) == 4 and parts[:2] == ["api", "tasks"] and parts[3] == "delete":
+            try:
+                _delete_task(parts[2])
+            except LookupError:
+                self._json(404, {"error": "task not found"})
+                return
+            self._json(200, {"ok": True, "id": parts[2]})
             return
         if len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "stop":
             self._post_stop(parts[2])
@@ -2756,6 +3164,25 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             payload = self._read_json_body(max_bytes=max_body)
         except (ValueError, UnicodeDecodeError):
             self._json(400, {"error": "invalid or oversized JSON body"})
+            return
+        if path == "/api/tasks":
+            try:
+                task = _create_task(payload)
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)})
+                return
+            self._json(201, {"ok": True, "task": task})
+            return
+        if len(parts) == 3 and parts[:2] == ["api", "tasks"]:
+            try:
+                task = _update_task(parts[2], payload)
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)})
+                return
+            except LookupError:
+                self._json(404, {"error": "task not found"})
+                return
+            self._json(200, {"ok": True, "task": task})
             return
         if path == "/api/uploads":
             try:

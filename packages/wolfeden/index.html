@@ -149,15 +149,16 @@ button, input, select, textarea { font: inherit; color: inherit; }
   background: transparent;
   border: none;
   border-radius: 7px;
-  padding: 5px 8px;
-  font-size: 12px;
+  padding: 5px 4px;
+  font-size: 11.5px;
   font-weight: 600;
   color: var(--muted);
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: 4px;
+  white-space: nowrap;
   transition: background 0.15s, color 0.15s;
 }
 .nav-tab:hover { color: var(--text); }
@@ -1234,6 +1235,205 @@ details[open] .chev { transform: rotate(90deg); }
   color: var(--dim);
 }
 
+/* Tasks Kanban View */
+.tasks-view {
+  display: none;
+  flex: 1;
+  overflow: hidden;
+  flex-direction: column;
+  padding: 20px 24px 22px;
+  gap: 14px;
+}
+.tasks-view.open { display: flex; }
+.tasks-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+.tasks-head h1 { margin: 0; font-size: 20px; letter-spacing: -0.01em; }
+.tasks-head p { margin: 3px 0 0; color: var(--muted); font-size: 12.5px; }
+.app.sidebar-collapsed .tasks-head { padding-left: 44px; }
+.tasks-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.kanban-board {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: repeat(5, minmax(220px, 1fr));
+  gap: 11px;
+  overflow-x: auto;
+  padding-bottom: 4px;
+}
+.kanban-col {
+  background: var(--sidebar);
+  border: 1px solid var(--border);
+  border-radius: 13px;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+.kanban-col.drag-over {
+  border-color: var(--claude);
+  background: rgba(232, 156, 82, 0.06);
+}
+.kanban-col-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 10px 11px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+.kanban-col-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.kanban-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+.kanban-dot.blocked { background: var(--danger); }
+.kanban-dot.queued { background: var(--dim); }
+.kanban-dot.in_progress { background: var(--claude); }
+.kanban-dot.ready { background: var(--deepseek); }
+.kanban-dot.done { background: var(--ok); }
+.kanban-count {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--muted);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 0 6px;
+}
+.kanban-add-col {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.kanban-add-col:hover { color: var(--text); border-color: var(--border-strong); }
+.kanban-cards {
+  flex: 1;
+  overflow-y: auto;
+  padding: 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.task-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 9px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  cursor: grab;
+  transition: border-color 0.12s, background 0.12s;
+}
+.task-card:hover { border-color: var(--border-strong); background: var(--elevated); }
+.task-card.dragging { opacity: 0.45; }
+.task-card-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 6px;
+}
+.task-card-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+  line-height: 1.35;
+  cursor: pointer;
+}
+.task-card-title:hover { color: var(--claude); }
+.prio-pill {
+  font-size: 9.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  padding: 1px 5px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  color: var(--muted);
+  flex-shrink: 0;
+}
+.prio-urgent { color: #f6b3b0; border-color: rgba(228, 116, 112, 0.45); background: rgba(228, 116, 112, 0.14); }
+.prio-high { color: var(--claude); border-color: rgba(232, 156, 82, 0.4); background: rgba(232, 156, 82, 0.12); }
+.prio-medium { color: var(--deepseek); border-color: rgba(100, 189, 214, 0.3); background: rgba(100, 189, 214, 0.08); }
+.prio-low { color: var(--dim); }
+.task-card-desc {
+  font-size: 11.5px;
+  color: var(--muted);
+  line-height: 1.4;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.task-card-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-size: 10.5px;
+  color: var(--dim);
+}
+.task-link-btn {
+  background: transparent;
+  border: 1px solid var(--border);
+  color: var(--muted);
+  border-radius: 6px;
+  padding: 1px 6px;
+  font-size: 10.5px;
+  cursor: pointer;
+  text-decoration: none;
+}
+.task-link-btn:hover { color: var(--text); border-color: var(--border-strong); }
+.task-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding-top: 4px;
+  border-top: 1px solid rgba(255, 255, 255, 0.05);
+}
+.task-status-sel {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  color: var(--muted);
+  border-radius: 6px;
+  font-size: 10.5px;
+  padding: 2px 5px;
+  max-width: 122px;
+}
+.tasks-archived-list {
+  display: none;
+  flex: 1;
+  overflow-y: auto;
+  flex-direction: column;
+  gap: 8px;
+}
+.tasks-archived-list.open { display: flex; }
+
 /* Usage Page */
 .usage-view {
   display: none;
@@ -1681,6 +1881,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
       </div>
       <div class="nav-tabs" id="navTabs">
         <button class="nav-tab active" data-view="threads">Threads <span class="count-pill" id="activeCountPill" style="display:none">0</span></button>
+        <button class="nav-tab" data-view="tasks">Tasks <span class="count-pill" id="tasksCountPill" style="display:none">0</span></button>
         <button class="nav-tab" data-view="usage">Usage</button>
         <button class="nav-tab" data-view="settings">Settings</button>
       </div>
@@ -1815,6 +2016,76 @@ table.usage-table tr:last-child td { border-bottom: none; }
         </div>
       </aside>
     </div>
+
+    <section class="tasks-view" id="tasksView">
+      <div class="tasks-head">
+        <div>
+          <h1>Pack Tasks</h1>
+          <p>Blocked &middot; Queued &middot; In-Progress &middot; Ready (to merge) &middot; Done (stays in Done 24h before archiving)</p>
+        </div>
+        <div class="tasks-actions">
+          <input class="search-input" id="taskSearchInput" type="search" placeholder="Filter tasks..." style="width:180px">
+          <button class="btn-ghost" id="syncTasksBtn" type="button" title="Pull open and recently merged PRs from GitHub" style="font-size:12px;padding:5px 10px">Sync PRs</button>
+          <button class="filter-toggle-btn" id="taskArchiveBtn" type="button" style="font-size:12px;padding:5px 10px">Archived</button>
+          <button class="btn-new" id="openTaskModalBtn" type="button">+ New Task</button>
+        </div>
+      </div>
+
+      <div class="kanban-board" id="kanbanBoard">
+        <div class="kanban-col" data-status="blocked">
+          <div class="kanban-col-head">
+            <span class="kanban-col-title"><span class="kanban-dot blocked"></span><span>Blocked</span></span>
+            <span style="display:inline-flex;align-items:center;gap:5px">
+              <span class="kanban-count" data-count-for="blocked">0</span>
+              <button type="button" class="kanban-add-col" data-add-status="blocked" title="Add Blocked task">+</button>
+            </span>
+          </div>
+          <div class="kanban-cards" data-col-cards="blocked"></div>
+        </div>
+        <div class="kanban-col" data-status="queued">
+          <div class="kanban-col-head">
+            <span class="kanban-col-title"><span class="kanban-dot queued"></span><span>Queued</span></span>
+            <span style="display:inline-flex;align-items:center;gap:5px">
+              <span class="kanban-count" data-count-for="queued">0</span>
+              <button type="button" class="kanban-add-col" data-add-status="queued" title="Add Queued task">+</button>
+            </span>
+          </div>
+          <div class="kanban-cards" data-col-cards="queued"></div>
+        </div>
+        <div class="kanban-col" data-status="in_progress">
+          <div class="kanban-col-head">
+            <span class="kanban-col-title"><span class="kanban-dot in_progress"></span><span>In-Progress</span></span>
+            <span style="display:inline-flex;align-items:center;gap:5px">
+              <span class="kanban-count" data-count-for="in_progress">0</span>
+              <button type="button" class="kanban-add-col" data-add-status="in_progress" title="Add In-Progress task">+</button>
+            </span>
+          </div>
+          <div class="kanban-cards" data-col-cards="in_progress"></div>
+        </div>
+        <div class="kanban-col" data-status="ready">
+          <div class="kanban-col-head">
+            <span class="kanban-col-title"><span class="kanban-dot ready"></span><span>Ready (to merge)</span></span>
+            <span style="display:inline-flex;align-items:center;gap:5px">
+              <span class="kanban-count" data-count-for="ready">0</span>
+              <button type="button" class="kanban-add-col" data-add-status="ready" title="Add Ready task">+</button>
+            </span>
+          </div>
+          <div class="kanban-cards" data-col-cards="ready"></div>
+        </div>
+        <div class="kanban-col" data-status="done">
+          <div class="kanban-col-head">
+            <span class="kanban-col-title"><span class="kanban-dot done"></span><span>Done (24h)</span></span>
+            <span style="display:inline-flex;align-items:center;gap:5px">
+              <span class="kanban-count" data-count-for="done">0</span>
+              <button type="button" class="kanban-add-col" data-add-status="done" title="Add Done task">+</button>
+            </span>
+          </div>
+          <div class="kanban-cards" data-col-cards="done"></div>
+        </div>
+      </div>
+
+      <div class="tasks-archived-list" id="tasksArchivedList"></div>
+    </section>
 
     <section class="usage-view" id="usageView">
       <div class="usage-inner">
@@ -2012,9 +2283,9 @@ table.usage-table tr:last-child td { border-bottom: none; }
           <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
             <label style="display:inline-flex;align-items:center;gap:7px;cursor:pointer;font-size:12.5px;color:var(--text)">
               <input type="checkbox" id="autoArchivePupsToggle" style="accent-color:var(--claude);cursor:pointer" checked>
-              <span>Auto-archive finished Pup threads</span>
+              <span>Auto-archive finished Pup &amp; Reviewer threads</span>
             </label>
-            <span class="mono" style="color:var(--dim)">Pinned or manually restored Pups stay visible</span>
+            <span class="mono" style="color:var(--dim)">Pinned or manually restored threads stay visible</span>
           </div>
         </div>
 
@@ -2173,6 +2444,69 @@ table.usage-table tr:last-child td { border-bottom: none; }
   </div>
 </div>
 
+<div class="modal-backdrop" id="taskModal">
+  <div class="modal" style="max-width:520px">
+    <div class="modal-head">
+      <h3 id="taskModalHeading">New Task</h3>
+      <button class="btn-ghost" id="closeTaskModal" type="button">Close</button>
+    </div>
+    <div class="error-banner" id="taskModalError"></div>
+    <div class="field">
+      <label for="taskTitleInput">Title</label>
+      <input id="taskTitleInput" type="text" maxlength="140" placeholder="Short summary of work item or PR...">
+    </div>
+    <div class="field-grid-3">
+      <div class="field">
+        <label for="taskStatusInput">Column</label>
+        <select id="taskStatusInput">
+          <option value="blocked">Blocked</option>
+          <option value="queued" selected>Queued</option>
+          <option value="in_progress">In-Progress</option>
+          <option value="ready">Ready (to merge)</option>
+          <option value="done">Done (24h)</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="taskPriorityInput">Priority</label>
+        <select id="taskPriorityInput">
+          <option value="low">Low</option>
+          <option value="medium" selected>Medium</option>
+          <option value="high">High</option>
+          <option value="urgent">Urgent</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="taskOwnerInput">Owner / Agent</label>
+        <input id="taskOwnerInput" type="text" maxlength="60" placeholder="e.g. Wolfe, Beta, Pup">
+      </div>
+    </div>
+    <div class="field-grid-2">
+      <div class="field">
+        <label for="taskThreadSelect">Linked Thread (optional)</label>
+        <select id="taskThreadSelect"><option value="">(none)</option></select>
+      </div>
+      <div class="field">
+        <label for="taskPrUrlInput">PR URL (optional)</label>
+        <input id="taskPrUrlInput" type="text" maxlength="300" placeholder="https://github.com/org/repo/pull/42">
+      </div>
+    </div>
+    <div class="field">
+      <label for="taskDescInput">Notes (optional)</label>
+      <textarea id="taskDescInput" rows="3" maxlength="2000" placeholder="Blocker details, scope, verification command..."></textarea>
+    </div>
+    <div class="modal-actions" style="justify-content:space-between">
+      <div style="display:flex;gap:6px">
+        <button class="btn-ghost" id="deleteTaskBtn" type="button" style="color:var(--danger);display:none">Delete</button>
+        <button class="btn-ghost" id="archiveTaskBtn" type="button" style="display:none">Archive</button>
+      </div>
+      <div style="display:flex;gap:8px">
+        <button class="btn-ghost" id="cancelTaskBtn" type="button">Cancel</button>
+        <button class="btn-send" id="saveTaskBtn" type="button">Save Task</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <script>
 (function () {
   const state = {
@@ -2220,6 +2554,11 @@ table.usage-table tr:last-child td { border-bottom: none; }
     customTitles: {},
     openMenuForId: null,
     renamingId: null,
+    tasks: [],
+    taskSearch: "",
+    showArchivedTasks: false,
+    editingTaskId: null,
+    dragTaskId: null,
     modelDisplayMode: "claude",
     modelAliases: {
       "glm-pro": "Opus",
@@ -2299,6 +2638,29 @@ table.usage-table tr:last-child td { border-bottom: none; }
     threadInner: document.getElementById("threadInner"),
     composerWrap: document.getElementById("composerWrap"),
     usageView: document.getElementById("usageView"),
+    tasksView: document.getElementById("tasksView"),
+    tasksCountPill: document.getElementById("tasksCountPill"),
+    taskSearchInput: document.getElementById("taskSearchInput"),
+    syncTasksBtn: document.getElementById("syncTasksBtn"),
+    taskArchiveBtn: document.getElementById("taskArchiveBtn"),
+    openTaskModalBtn: document.getElementById("openTaskModalBtn"),
+    kanbanBoard: document.getElementById("kanbanBoard"),
+    tasksArchivedList: document.getElementById("tasksArchivedList"),
+    taskModal: document.getElementById("taskModal"),
+    taskModalHeading: document.getElementById("taskModalHeading"),
+    taskModalError: document.getElementById("taskModalError"),
+    taskTitleInput: document.getElementById("taskTitleInput"),
+    taskStatusInput: document.getElementById("taskStatusInput"),
+    taskPriorityInput: document.getElementById("taskPriorityInput"),
+    taskOwnerInput: document.getElementById("taskOwnerInput"),
+    taskThreadSelect: document.getElementById("taskThreadSelect"),
+    taskPrUrlInput: document.getElementById("taskPrUrlInput"),
+    taskDescInput: document.getElementById("taskDescInput"),
+    closeTaskModal: document.getElementById("closeTaskModal"),
+    cancelTaskBtn: document.getElementById("cancelTaskBtn"),
+    deleteTaskBtn: document.getElementById("deleteTaskBtn"),
+    archiveTaskBtn: document.getElementById("archiveTaskBtn"),
+    saveTaskBtn: document.getElementById("saveTaskBtn"),
     settingsView: document.getElementById("settingsView"),
     modelModeGroup: document.getElementById("modelModeGroup"),
     resetAliasesBtn: document.getElementById("resetAliasesBtn"),
@@ -2594,9 +2956,11 @@ table.usage-table tr:last-child td { border-bottom: none; }
     for (const b of el.navTabs.querySelectorAll(".nav-tab")) {
       b.classList.toggle("active", b.dataset.view === view);
     }
+    const isTasks = view === "tasks";
     const isUsage = view === "usage";
     const isSettings = view === "settings";
-    const isThreads = !isUsage && !isSettings;
+    const isThreads = !isTasks && !isUsage && !isSettings;
+    el.tasksView.classList.toggle("open", isTasks);
     el.usageView.classList.toggle("open", isUsage);
     el.settingsView.classList.toggle("open", isSettings);
     el.workspaceBody.style.display = isThreads ? "flex" : "none";
@@ -2606,7 +2970,9 @@ table.usage-table tr:last-child td { border-bottom: none; }
     } else if (state.activeId) {
       connectStream(state.activeId);
     }
-    if (isUsage) {
+    if (isTasks) {
+      fetchTasks();
+    } else if (isUsage) {
       fetchConfig();
       fetchUsage();
     } else if (isSettings) {
@@ -2820,7 +3186,8 @@ table.usage-table tr:last-child td { border-bottom: none; }
     let added = false;
     for (const s of sessions) {
       if (!s || !s.id) continue;
-      if (normalizeRole(s.role) !== "pup") continue;
+      const nr = normalizeRole(s.role);
+      if (nr !== "pup" && nr !== "reviewer") continue;
       if (s.status !== "done" && s.status !== "idle") continue;
       if (state.pinnedIds.has(s.id) || state.manualUnarchivedIds.has(s.id) || state.archivedIds.has(s.id)) continue;
       state.archivedIds.add(s.id);
@@ -4164,6 +4531,8 @@ table.usage-table tr:last-child td { border-bottom: none; }
     const q = (query || "").trim().toLowerCase();
     const actions = [
       { group: "Actions", label: "Send a Pup (New packrun run)", sub: "New run", run: function () { el.openNewModal.click(); } },
+      { group: "Actions", label: "New Kanban Task", sub: "Tasks", run: function () { openTaskModal(null, "queued"); } },
+      { group: "Actions", label: "Switch to Tasks Kanban", sub: "View", run: function () { switchView("tasks"); } },
       { group: "Actions", label: "Switch to Usage & Savings", sub: "View", run: function () { switchView("usage"); } },
       { group: "Actions", label: "Switch to Settings", sub: "View", run: function () { switchView("settings"); } },
       { group: "Actions", label: "Switch to Threads", sub: "View", run: function () { switchView("threads"); } },
@@ -4655,6 +5024,257 @@ table.usage-table tr:last-child td { border-bottom: none; }
     el.renameInput.select();
   }
 
+  const TASK_STATUS_META = [
+    { key: "blocked", label: "Blocked" },
+    { key: "queued", label: "Queued" },
+    { key: "in_progress", label: "In-Progress" },
+    { key: "ready", label: "Ready (to merge)" },
+    { key: "done", label: "Done (24h)" },
+  ];
+
+  function doneRemainingText(t) {
+    if (!t || t.status !== "done" || !t.done_at) return "";
+    const doneMs = Date.parse(t.done_at);
+    if (!Number.isFinite(doneMs)) return "";
+    const leftHours = Math.max(0, (doneMs + 24 * 3600 * 1000 - Date.now()) / 3600000);
+    if (leftHours < 1) return "Archives <1h";
+    return "Archives in " + Math.ceil(leftHours) + "h";
+  }
+
+  function renderTasks() {
+    if (!el.kanbanBoard || !el.tasksArchivedList) return;
+    const allTasks = Array.isArray(state.tasks) ? state.tasks : [];
+    const activeTasks = allTasks.filter(function (t) { return !t.archived; });
+    const archivedTasks = allTasks.filter(function (t) { return t.archived; });
+    if (el.tasksCountPill) {
+      el.tasksCountPill.style.display = activeTasks.length > 0 ? "inline-block" : "none";
+      el.tasksCountPill.textContent = String(activeTasks.length);
+    }
+    if (el.taskArchiveBtn) {
+      el.taskArchiveBtn.textContent = archivedTasks.length > 0 ? "Archived (" + archivedTasks.length + ")" : "Archived";
+      el.taskArchiveBtn.classList.toggle("active", state.showArchivedTasks);
+    }
+
+    const q = (state.taskSearch || "").trim().toLowerCase();
+    function matchesTask(t) {
+      if (!q) return true;
+      return [t.title, t.description, t.owner, t.pr_number ? ("#" + t.pr_number) : "", t.pr_url].join(" ").toLowerCase().includes(q);
+    }
+
+    el.kanbanBoard.style.display = state.showArchivedTasks ? "none" : "grid";
+    el.tasksArchivedList.classList.toggle("open", state.showArchivedTasks);
+
+    if (state.showArchivedTasks) {
+      const list = archivedTasks.filter(matchesTask);
+      if (!list.length) {
+        el.tasksArchivedList.innerHTML = '<div style="padding:28px;text-align:center;color:var(--dim);font-size:12.5px">No archived tasks yet (Done cards auto-archive after 24 hours).</div>';
+        return;
+      }
+      const frag = document.createDocumentFragment();
+      for (const t of list) {
+        const card = document.createElement("div");
+        card.className = "task-card";
+        card.style.cursor = "default";
+        card.innerHTML =
+          '<div class="task-card-top">' +
+            '<span class="task-card-title" data-edit-task="' + esc(t.id) + '">' + esc(t.title) + '</span>' +
+            '<span class="prio-pill prio-' + esc(t.priority || "medium") + '">' + esc(t.priority || "medium") + '</span>' +
+          '</div>' +
+          '<div class="task-card-meta">' +
+            (t.owner ? '<span>' + esc(t.owner) + '</span>' : '') +
+            '<span>Archived ' + esc(relTime(t.archived_at || t.updated_at)) + '</span>' +
+            (t.pr_url ? '<a class="task-link-btn" href="' + esc(t.pr_url) + '" target="_blank" rel="noopener">PR #' + esc(t.pr_number || "") + '</a>' : '') +
+          '</div>' +
+          '<div class="task-card-foot">' +
+            '<span class="mono" style="color:var(--dim)">' + esc(t.status || "done") + '</span>' +
+            '<div style="display:flex;gap:6px">' +
+              '<button type="button" class="task-link-btn" data-restore-task="' + esc(t.id) + '">Restore</button>' +
+              '<button type="button" class="task-link-btn" data-del-task="' + esc(t.id) + '" style="color:var(--danger)">Delete</button>' +
+            '</div>' +
+          '</div>';
+        frag.appendChild(card);
+      }
+      el.tasksArchivedList.replaceChildren(frag);
+      return;
+    }
+
+    for (const colMeta of TASK_STATUS_META) {
+      const colEl = el.kanbanBoard.querySelector('[data-col-cards="' + colMeta.key + '"]');
+      const cntEl = el.kanbanBoard.querySelector('[data-count-for="' + colMeta.key + '"]');
+      const colTasks = activeTasks.filter(function (t) { return t.status === colMeta.key && matchesTask(t); });
+      if (cntEl) cntEl.textContent = String(colTasks.length);
+      if (!colEl) continue;
+      if (!colTasks.length) {
+        colEl.innerHTML = '<div style="padding:14px 8px;text-align:center;color:var(--dim);font-size:11.5px">Drop or add tasks</div>';
+        continue;
+      }
+      const frag = document.createDocumentFragment();
+      for (const t of colTasks) {
+        const card = document.createElement("div");
+        card.className = "task-card";
+        card.draggable = true;
+        card.dataset.taskId = t.id;
+        card.addEventListener("dragstart", function (ev) {
+          state.dragTaskId = t.id;
+          card.classList.add("dragging");
+          if (ev.dataTransfer) {
+            ev.dataTransfer.effectAllowed = "move";
+            ev.dataTransfer.setData("text/plain", t.id);
+          }
+        });
+        card.addEventListener("dragend", function () {
+          state.dragTaskId = null;
+          card.classList.remove("dragging");
+        });
+
+        const doneBadge = t.status === "done" ? doneRemainingText(t) : "";
+        const selOpts = TASK_STATUS_META.map(function (m) {
+          return '<option value="' + m.key + '"' + (m.key === t.status ? ' selected' : '') + '>' + esc(m.label) + '</option>';
+        }).join("");
+        const canDispatch = t.status === "queued" || t.status === "blocked";
+        card.innerHTML =
+          '<div class="task-card-top">' +
+            '<span class="task-card-title" data-edit-task="' + esc(t.id) + '">' + esc(t.title) + '</span>' +
+            '<span class="prio-pill prio-' + esc(t.priority || "medium") + '">' + esc(t.priority || "medium") + '</span>' +
+          '</div>' +
+          (t.description ? '<div class="task-card-desc">' + esc(t.description) + '</div>' : '') +
+          '<div class="task-card-meta">' +
+            (t.owner ? '<span class="role-tag">' + esc(t.owner) + '</span>' : '') +
+            (t.pr_url ? '<a class="task-link-btn" href="' + esc(t.pr_url) + '" target="_blank" rel="noopener">#' + esc(t.pr_number || "PR") + '</a>' : '') +
+            (t.thread_id ? '<button type="button" class="task-link-btn" data-jump-thread="' + esc(t.thread_id) + '">Thread</button>' : '') +
+            (doneBadge ? '<span class="mono" style="color:var(--ok)">' + esc(doneBadge) + '</span>' : '') +
+          '</div>' +
+          '<div class="task-card-foot">' +
+            '<select class="task-status-sel" data-move-task="' + esc(t.id) + '" aria-label="Move column">' + selOpts + '</select>' +
+            '<div style="display:flex;gap:4px">' +
+              (canDispatch ? '<button type="button" class="task-link-btn" data-pup-task="' + esc(t.id) + '" title="Dispatch a Pup for this task">Send Pup</button>' : '') +
+              '<button type="button" class="task-link-btn" data-edit-task="' + esc(t.id) + '">Edit</button>' +
+            '</div>' +
+          '</div>';
+        frag.appendChild(card);
+      }
+      colEl.replaceChildren(frag);
+    }
+  }
+
+  async function fetchTasks() {
+    try {
+      const res = await fetch("/api/tasks");
+      if (!res.ok) return;
+      const data = await res.json();
+      if (Array.isArray(data.tasks)) {
+        state.tasks = data.tasks;
+        renderTasks();
+      }
+    } catch (_) {}
+  }
+
+  async function patchTask(id, payload) {
+    try {
+      const res = await fetch("/api/tasks/" + encodeURIComponent(id), {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (res.ok) await fetchTasks();
+    } catch (_) {}
+  }
+
+  async function deleteTaskById(id) {
+    try {
+      const res = await fetch("/api/tasks/" + encodeURIComponent(id), { method: "DELETE" });
+      if (res.ok) await fetchTasks();
+    } catch (_) {}
+  }
+
+  function closeTaskModal() {
+    state.editingTaskId = null;
+    if (el.taskModal) el.taskModal.classList.remove("open");
+    if (el.taskModalError) el.taskModalError.classList.remove("show");
+  }
+
+  function openTaskModal(taskObj, defaultStatus) {
+    if (!el.taskModal) return;
+    el.taskModalError.classList.remove("show");
+    const opts = ['<option value="">(none)</option>'].concat(
+      state.sessions.slice(0, 60).map(function (s) {
+        return '<option value="' + esc(s.id) + '">' + esc(displayTitleFor(s)) + ' [' + esc(roleDisplayName(s.role)) + ']</option>';
+      })
+    );
+    el.taskThreadSelect.innerHTML = opts.join("");
+    if (taskObj) {
+      state.editingTaskId = taskObj.id;
+      el.taskModalHeading.textContent = "Edit Task";
+      el.taskTitleInput.value = taskObj.title || "";
+      el.taskStatusInput.value = taskObj.status || "queued";
+      el.taskPriorityInput.value = taskObj.priority || "medium";
+      el.taskOwnerInput.value = taskObj.owner || "";
+      el.taskThreadSelect.value = taskObj.thread_id || "";
+      el.taskPrUrlInput.value = taskObj.pr_url || "";
+      el.taskDescInput.value = taskObj.description || "";
+      el.deleteTaskBtn.style.display = "inline-flex";
+      el.archiveTaskBtn.style.display = "inline-flex";
+      el.archiveTaskBtn.textContent = taskObj.archived ? "Restore" : "Archive";
+    } else {
+      state.editingTaskId = null;
+      el.taskModalHeading.textContent = "New Task";
+      el.taskTitleInput.value = "";
+      el.taskStatusInput.value = defaultStatus || "queued";
+      el.taskPriorityInput.value = "medium";
+      el.taskOwnerInput.value = "";
+      el.taskThreadSelect.value = "";
+      el.taskPrUrlInput.value = "";
+      el.taskDescInput.value = "";
+      el.deleteTaskBtn.style.display = "none";
+      el.archiveTaskBtn.style.display = "none";
+    }
+    el.taskModal.classList.add("open");
+    el.taskTitleInput.focus();
+  }
+
+  async function saveTaskForm() {
+    el.taskModalError.classList.remove("show");
+    const payload = {
+      title: (el.taskTitleInput.value || "").trim(),
+      status: el.taskStatusInput.value || "queued",
+      priority: el.taskPriorityInput.value || "medium",
+      owner: (el.taskOwnerInput.value || "").trim(),
+      thread_id: el.taskThreadSelect.value || "",
+      pr_url: (el.taskPrUrlInput.value || "").trim(),
+      description: (el.taskDescInput.value || "").trim(),
+    };
+    if (!payload.title) {
+      el.taskModalError.textContent = "Title is required.";
+      el.taskModalError.classList.add("show");
+      return;
+    }
+    el.saveTaskBtn.disabled = true;
+    try {
+      const url = state.editingTaskId
+        ? ("/api/tasks/" + encodeURIComponent(state.editingTaskId))
+        : "/api/tasks";
+      const method = state.editingTaskId ? "PATCH" : "POST";
+      const res = await fetch(url, {
+        method: method,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(function () { return {}; });
+      if (!res.ok) {
+        el.taskModalError.textContent = data.error || ("Save failed (HTTP " + res.status + ")");
+        el.taskModalError.classList.add("show");
+        return;
+      }
+      closeTaskModal();
+      await fetchTasks();
+    } catch (err) {
+      el.taskModalError.textContent = "Network error: " + err.message;
+      el.taskModalError.classList.add("show");
+    } finally {
+      el.saveTaskBtn.disabled = false;
+    }
+  }
+
   async function saveThreadRename(id, rawTitle) {
     if (!id) return;
     const clean = String(rawTitle || "").replace(/\s+/g, " ").trim().slice(0, 80);
@@ -4715,6 +5335,124 @@ table.usage-table tr:last-child td { border-bottom: none; }
     }
   });
 
+  if (el.taskSearchInput) {
+    el.taskSearchInput.addEventListener("input", function () {
+      state.taskSearch = el.taskSearchInput.value;
+      renderTasks();
+    });
+  }
+  if (el.taskArchiveBtn) {
+    el.taskArchiveBtn.addEventListener("click", function () {
+      state.showArchivedTasks = !state.showArchivedTasks;
+      renderTasks();
+    });
+  }
+  if (el.openTaskModalBtn) {
+    el.openTaskModalBtn.addEventListener("click", function () { openTaskModal(null, "queued"); });
+  }
+  if (el.syncTasksBtn) {
+    el.syncTasksBtn.addEventListener("click", async function () {
+      el.syncTasksBtn.disabled = true;
+      el.syncTasksBtn.textContent = "Syncing...";
+      try {
+        const res = await fetch("/api/tasks/sync", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+        if (res.ok) {
+          const data = await res.json();
+          if (Array.isArray(data.tasks)) {
+            state.tasks = data.tasks;
+            renderTasks();
+          }
+        }
+      } catch (_) {
+      } finally {
+        el.syncTasksBtn.disabled = false;
+        el.syncTasksBtn.textContent = "Sync PRs";
+      }
+    });
+  }
+  if (el.kanbanBoard) {
+    for (const col of el.kanbanBoard.querySelectorAll(".kanban-col")) {
+      col.addEventListener("dragover", function (ev) {
+        if (!state.dragTaskId) return;
+        ev.preventDefault();
+        col.classList.add("drag-over");
+      });
+      col.addEventListener("dragleave", function () {
+        col.classList.remove("drag-over");
+      });
+      col.addEventListener("drop", function (ev) {
+        ev.preventDefault();
+        col.classList.remove("drag-over");
+        const tid = state.dragTaskId || (ev.dataTransfer && ev.dataTransfer.getData("text/plain"));
+        const nextSt = col.dataset.status;
+        if (tid && nextSt) patchTask(tid, { status: nextSt });
+      });
+    }
+    el.kanbanBoard.addEventListener("change", function (ev) {
+      const sel = ev.target.closest("[data-move-task]");
+      if (sel) patchTask(sel.dataset.moveTask, { status: sel.value });
+    });
+    el.kanbanBoard.addEventListener("click", function (ev) {
+      const addCol = ev.target.closest("[data-add-status]");
+      if (addCol) { openTaskModal(null, addCol.dataset.addStatus); return; }
+      const jumpBtn = ev.target.closest("[data-jump-thread]");
+      if (jumpBtn) { selectSession(jumpBtn.dataset.jumpThread); return; }
+      const pupBtn = ev.target.closest("[data-pup-task]");
+      if (pupBtn) {
+        const t = state.tasks.find(function (x) { return x.id === pupBtn.dataset.pupTask; });
+        if (t) {
+          el.openNewModal.click();
+          el.newLabel.value = String(t.title || "").slice(0, 40);
+          el.newPrompt.value = t.title + (t.description ? ("\n\n" + t.description) : "") + (t.pr_url ? ("\nPR: " + t.pr_url) : "");
+        }
+        return;
+      }
+      const editBtn = ev.target.closest("[data-edit-task]");
+      if (editBtn) {
+        const t = state.tasks.find(function (x) { return x.id === editBtn.dataset.editTask; });
+        if (t) openTaskModal(t);
+      }
+    });
+  }
+  if (el.tasksArchivedList) {
+    el.tasksArchivedList.addEventListener("click", function (ev) {
+      const restBtn = ev.target.closest("[data-restore-task]");
+      if (restBtn) { patchTask(restBtn.dataset.restoreTask, { archived: false }); return; }
+      const delBtn = ev.target.closest("[data-del-task]");
+      if (delBtn) { deleteTaskById(delBtn.dataset.delTask); return; }
+      const editBtn = ev.target.closest("[data-edit-task]");
+      if (editBtn) {
+        const t = state.tasks.find(function (x) { return x.id === editBtn.dataset.editTask; });
+        if (t) openTaskModal(t);
+      }
+    });
+  }
+  if (el.closeTaskModal) el.closeTaskModal.addEventListener("click", closeTaskModal);
+  if (el.cancelTaskBtn) el.cancelTaskBtn.addEventListener("click", closeTaskModal);
+  if (el.taskModal) {
+    el.taskModal.addEventListener("click", function (ev) {
+      if (ev.target === el.taskModal) closeTaskModal();
+    });
+  }
+  if (el.saveTaskBtn) el.saveTaskBtn.addEventListener("click", saveTaskForm);
+  if (el.deleteTaskBtn) {
+    el.deleteTaskBtn.addEventListener("click", async function () {
+      const id = state.editingTaskId;
+      if (!id) return;
+      closeTaskModal();
+      await deleteTaskById(id);
+    });
+  }
+  if (el.archiveTaskBtn) {
+    el.archiveTaskBtn.addEventListener("click", async function () {
+      const id = state.editingTaskId;
+      const cur = state.tasks.find(function (x) { return x.id === id; });
+      if (!id || !cur) return;
+      closeTaskModal();
+      await patchTask(id, { archived: !cur.archived });
+    });
+  }
+
   el.collapseSidebarBtn.addEventListener("click", function () { setSidebarCollapsed(true); });
   el.expandSidebarBtn.addEventListener("click", function () { setSidebarCollapsed(false); });
   document.addEventListener("keydown", function (ev) {
@@ -4755,6 +5493,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
     if (ev.key === "Escape") {
       if (state.openMenuForId) { closeRowMenu(); return; }
       if (el.renameModal && el.renameModal.classList.contains("open")) { closeRenameModal(); return; }
+      if (el.taskModal && el.taskModal.classList.contains("open")) { closeTaskModal(); return; }
       if (state.drawerOpen && !state.cmdOpen && !el.newModal.classList.contains("open")) {
         setDrawerOpen(false);
       }
@@ -4774,12 +5513,16 @@ table.usage-table tr:last-child td { border-bottom: none; }
   updateNotifyButton();
   fetchConfig();
   fetchSessions();
+  fetchTasks();
   state.pollTimer = setInterval(function () {
     fetchSessions();
     if (!state.sseConnected) pollActive(false);
-    if (state.view === "usage") {
+    if (state.view === "usage" || state.view === "tasks") {
       state.usagePollTick = (state.usagePollTick + 1) % 4;
-      if (state.usagePollTick === 0) fetchUsage();
+      if (state.usagePollTick === 0) {
+        if (state.view === "usage") fetchUsage();
+        if (state.view === "tasks") fetchTasks();
+      }
     }
   }, 1200);
 })();
