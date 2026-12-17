@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     packrun: Dispatches a bounded coding or research task to a low-cost CCR
     (OpenRouter) or local (Ollama / vLLM) Claude Code worker without touching
@@ -216,6 +216,9 @@ $runState = @{
     finalResultText   = ""
     lastAssistantText = ""
     usage             = $null
+    hitMaxTurns       = $false
+    subtype           = $null
+    lastExitCode      = $null
 }
 
 # Handles each stream-json line in real time: appends it to the run log, tracks
@@ -249,7 +252,13 @@ $processStream = {
             }
 
             if ($ev.type -eq "result") {
-                if ($null -ne $ev.result) { $runState.finalResultText = [string]$ev.result }
+                $runState.subtype = $ev.subtype
+                if ($ev.subtype -eq "error_max_turns") {
+                    $runState.hitMaxTurns = $true
+                }
+                if ($null -ne $ev.result -and [string]$ev.result -ne "") {
+                    $runState.finalResultText = [string]$ev.result
+                }
                 $runState.usage = [ordered]@{
                     usage          = $ev.usage
                     total_cost_usd = $ev.total_cost_usd
@@ -268,6 +277,58 @@ $processStream = {
         # Non-JSON line (real stderr or a CLI banner): log it and echo it.
         Write-StderrEvent -Text $line
         Write-Output $line
+    }
+}
+
+function Invoke-WorkerCli {
+    param(
+        [Parameter(Mandatory = $true)][string]$PromptBody,
+        [Parameter(Mandatory = $true)][string[]]$CliArgs
+    )
+    if ($Model -eq "local-qwen") {
+        if (-not (Test-Path -LiteralPath $localConfigDir)) {
+            New-Item -ItemType Directory -Path $localConfigDir -Force | Out-Null
+        }
+        $prevBaseUrl = $env:ANTHROPIC_BASE_URL
+        $prevAuthToken = $env:ANTHROPIC_AUTH_TOKEN
+        $prevApiKey = $env:ANTHROPIC_API_KEY
+        $prevConfigDir = $env:CLAUDE_CONFIG_DIR
+        $prevMaxCtx = $env:CLAUDE_CODE_MAX_CONTEXT_TOKENS
+        $prevEap = $ErrorActionPreference
+        try {
+            $env:ANTHROPIC_BASE_URL = "http://127.0.0.1:11434"
+            $env:ANTHROPIC_AUTH_TOKEN = "ollama"
+            $env:ANTHROPIC_API_KEY = ""
+            $env:CLAUDE_CONFIG_DIR = $localConfigDir
+            $env:CLAUDE_CODE_MAX_CONTEXT_TOKENS = "60000"
+            $ErrorActionPreference = "Continue"
+
+            $PromptBody | & claude --model "qwen4:35b-a3b" @CliArgs 2>&1 | & $processStream
+            $runState.lastExitCode = $LASTEXITCODE
+        } finally {
+            $ErrorActionPreference = $prevEap
+            $env:ANTHROPIC_BASE_URL = $prevBaseUrl
+            $env:ANTHROPIC_AUTH_TOKEN = $prevAuthToken
+            $env:ANTHROPIC_API_KEY = $prevApiKey
+            $env:CLAUDE_CONFIG_DIR = $prevConfigDir
+            $env:CLAUDE_CODE_MAX_CONTEXT_TOKENS = $prevMaxCtx
+        }
+    } else {
+        if (-not (Test-Path -LiteralPath $ccrWrapper)) {
+            $errMsg = "CCR wrapper not found at $ccrWrapper. Open Claude Code Router and save your Open Router profile first."
+            Write-StderrEvent -Text $errMsg
+            $runState.lastExitCode = 2
+            Write-Error $errMsg
+            return
+        }
+        $prevEap = $ErrorActionPreference
+        try {
+            $ErrorActionPreference = "Continue"
+            $PromptBody | & $ccrWrapper --model $resolvedModel @CliArgs 2>&1 | & $processStream
+            $runState.lastExitCode = $LASTEXITCODE
+        } finally {
+            $ErrorActionPreference = $prevEap
+        }
     }
 }
 
@@ -292,52 +353,59 @@ try {
         $claudeArgs += @("--allowedTools", ($AllowedTools -join ","))
     }
 
-    if ($Model -eq "local-qwen") {
-        if (-not (Test-Path -LiteralPath $localConfigDir)) {
-            New-Item -ItemType Directory -Path $localConfigDir -Force | Out-Null
-        }
-        $prevBaseUrl = $env:ANTHROPIC_BASE_URL
-        $prevAuthToken = $env:ANTHROPIC_AUTH_TOKEN
-        $prevApiKey = $env:ANTHROPIC_API_KEY
-        $prevConfigDir = $env:CLAUDE_CONFIG_DIR
-        $prevMaxCtx = $env:CLAUDE_CODE_MAX_CONTEXT_TOKENS
-        $prevEap = $ErrorActionPreference
-        try {
-            $env:ANTHROPIC_BASE_URL = "http://127.0.0.1:11434"
-            $env:ANTHROPIC_AUTH_TOKEN = "ollama"
-            $env:ANTHROPIC_API_KEY = ""
-            $env:CLAUDE_CONFIG_DIR = $localConfigDir
-            $env:CLAUDE_CODE_MAX_CONTEXT_TOKENS = "60000"
-            $ErrorActionPreference = "Continue"
+    $tag = $(if ($Model -eq "local-qwen") { "$resolvedModel (local-qwen)" } else { $resolvedModel })
+    Write-Host "[packrun] model=$tag mode=$PermissionMode cwd=$Cwd" -ForegroundColor Cyan
+    Invoke-WorkerCli -PromptBody $promptText -CliArgs $claudeArgs
+    $exitCode = $runState.lastExitCode
 
-            Write-Host "[packrun] model=$resolvedModel (local-qwen) mode=$PermissionMode cwd=$Cwd" -ForegroundColor Cyan
-            $promptText | & claude --model "qwen4:35b-a3b" @claudeArgs 2>&1 | & $processStream
-            $exitCode = $LASTEXITCODE
-        } finally {
-            $ErrorActionPreference = $prevEap
-            $env:ANTHROPIC_BASE_URL = $prevBaseUrl
-            $env:ANTHROPIC_AUTH_TOKEN = $prevAuthToken
-            $env:ANTHROPIC_API_KEY = $prevApiKey
-            $env:CLAUDE_CONFIG_DIR = $prevConfigDir
-            $env:CLAUDE_CODE_MAX_CONTEXT_TOKENS = $prevMaxCtx
-        }
-    } else {
-        if (-not (Test-Path -LiteralPath $ccrWrapper)) {
-            $errMsg = "CCR wrapper not found at $ccrWrapper. Open Claude Code Router and save your Open Router profile first."
-            Write-StderrEvent -Text $errMsg
-            $exitCode = 2
-            Write-Error $errMsg
-        } else {
-            $prevEap = $ErrorActionPreference
+    if ($runState.hitMaxTurns -and (-not $runState.finalResultText -or -not $runState.finalResultText.Trim())) {
+        Write-StderrEvent -Text "Worker reached MaxTurns ($MaxTurns) without a final report — requesting a read-only wrap-up summary."
+        Write-Host "[packrun] MaxTurns ($MaxTurns) reached — requesting wrap-up summary..." -ForegroundColor Yellow
+        if ($meta["session_id"]) {
+            $wrapArgs = @(
+                "-p",
+                "--resume", [string]$meta["session_id"],
+                "--permission-mode", "plan",
+                "--max-turns", "2",
+                "--output-format", "stream-json",
+                "--verbose"
+            )
+            if ($Effort) {
+                $wrapArgs += @("--effort", $Effort)
+            }
+            $wrapPrompt = "You reached your turn limit ($MaxTurns turns). Without calling any more tools, write a concise final report: (1) what you completed, (2) files modified, (3) test/check results so far, and (4) anything still unfinished."
             try {
-                $ErrorActionPreference = "Continue"
-                Write-Host "[packrun] model=$resolvedModel mode=$PermissionMode cwd=$Cwd" -ForegroundColor Cyan
-                $promptText | & $ccrWrapper --model $resolvedModel @claudeArgs 2>&1 | & $processStream
-                $exitCode = $LASTEXITCODE
-            } finally {
-                $ErrorActionPreference = $prevEap
+                Invoke-WorkerCli -PromptBody $wrapPrompt -CliArgs $wrapArgs | Out-Null
+            } catch { }
+        }
+        $gitShort = ""
+        try {
+            $prevEapGit = $ErrorActionPreference
+            $ErrorActionPreference = "Continue"
+            $gitLines = & git status --short 2>$null
+            $ErrorActionPreference = $prevEapGit
+            if ($LASTEXITCODE -eq 0 -and $gitLines) {
+                $gitShort = ($gitLines -join "`n").Trim()
+            }
+        } catch { }
+        if ($gitShort) {
+            $footer = "`n`n[packrun] Note: hit MaxTurns ($MaxTurns). Working tree status:`n$gitShort"
+            if ($runState.finalResultText) {
+                $runState.finalResultText = $runState.finalResultText.TrimEnd() + $footer
+            } elseif ($runState.lastAssistantText) {
+                $runState.lastAssistantText = $runState.lastAssistantText.TrimEnd() + $footer
+            } else {
+                $runState.finalResultText = "[packrun] Note: hit MaxTurns ($MaxTurns). Working tree status:`n$gitShort"
             }
         }
+    }
+
+    $resolvedOut = $(if ($runState.finalResultText -and $runState.finalResultText.Trim()) { $runState.finalResultText } else { $runState.lastAssistantText })
+    if ($exitCode -eq 0 -and (-not $resolvedOut -or -not $resolvedOut.Trim())) {
+        $emptyMsg = "Worker exited 0 with empty output (possible upstream stream drop)."
+        Write-StderrEvent -Text $emptyMsg
+        Write-Host "[packrun] ERROR: $emptyMsg" -ForegroundColor Red
+        $exitCode = 3
     }
 } catch {
     $exitCode = $(if ($null -ne $exitCode) { $exitCode } else { 1 })

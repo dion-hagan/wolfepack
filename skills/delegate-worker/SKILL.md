@@ -21,9 +21,9 @@ Use `<wolfepack-path>\packages\packrun\packrun.ps1` to offload bounded coding an
 
 ## Choosing a Worker Model (`-Model`)
 
-- `deepseek` (`deepseek-v4.1-flash`, OpenRouter) — **Default implementer.** Fast, crisp diffs and tool-calling.
-- `glm` (`glm-5.3-flash`, OpenRouter) — **Budget debugger / UI.** Good for stubborn bugs and multimodal/UI checks.
-- `glm-pro` (`glm-5.4`, OpenRouter) — **Senior worker reasoning** when a task is too complex for Flash or touches multiple files/recipes.
+- `glm` (`glm-5.3-flash`, OpenRouter) — **Default builder.** Steadiest on bounded coding and test-writing tasks; follows tool rules cleanly and catches brief contradictions.
+- `deepseek` (`deepseek-v4.1-flash`, OpenRouter) — **Fast builder.** Fastest turnaround when tests can run; always inspect `git status` afterward for stray scratch files.
+- `glm-pro` (`glm-5.4`, OpenRouter) — **First-pass reviewer & failure debugger.** Strong bug-catching and root-cause recovery; pair with Opus for final review on privacy/blocks, auth, payments, or migrations.
 - `local-qwen` (`qwen4:35b-a3b`, local GPU via Ollama, $0) — **Zero-cost fast worker** for read-only exploration (`-PermissionMode plan`), summaries, and quick lookups.
 - `local-vllm` (`vLLM/qwen4-35b-a3b`, local GPU via vLLM on `:8100`, $0) — **Zero-cost parallel worker** with continuous batching and 131k context for concurrent local subagents.
 
@@ -37,7 +37,8 @@ Every brief must include:
 3. **Conventions:** Relevant rules (e.g. LF line endings, never read `.env`, specific test command).
 4. **Verification:** Exact command the worker must run before finishing (safe test/lint commands like `python -m unittest`, `pytest`, `python scripts/check.py`, `ruff`, `deno task`, `git status`, `git diff` are pre-allowed in `acceptEdits`).
 5. **Connectors note:** Isolated workers do NOT have external connectors (like Trello/Linear) — the orchestrator handles board moves/comments.
-6. **Output:** Ask for a concise summary of files changed, verification results, and any blockers.
+6. **Unicode / special characters:** If a task involves Unicode escapes or invisible characters (e.g. zero-width spaces), instruct the worker to construct them with `chr(0x200B)` / explicit helper expressions rather than raw `\uXXXX` string literals so JSON tool-call decoding never writes literal invisible characters into files.
+7. **Output:** Ask for a concise summary of files changed, verification results, and any blockers.
 
 ## Invoking & Resuming a Worker
 
@@ -45,7 +46,7 @@ Pass `-Label` so the thread shows a clear title in **WolfeDen** (`http://127.0.0
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File "<wolfepack-path>\packages\packrun\packrun.ps1" `
-  -Model deepseek `
+  -Model glm `
   -Cwd "<repo-or-worktree-path>" `
   -PermissionMode acceptEdits `
   -Label "Add unit tests for parser" `
