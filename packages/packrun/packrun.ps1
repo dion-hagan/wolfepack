@@ -82,9 +82,9 @@ if ($TaskFile) {
         Write-Error "TaskFile not found: $TaskFile"
         exit 2
     }
-    $promptText = Get-Content -LiteralPath $TaskFile -Raw -Encoding UTF8
+    $promptText = [System.IO.File]::ReadAllText((Resolve-Path -LiteralPath $TaskFile).Path, [System.Text.Encoding]::UTF8)
 } else {
-    $promptText = $Task
+    $promptText = $Task.ToString()
 }
 
 if (-not (Test-Path -LiteralPath $Cwd)) {
@@ -180,8 +180,8 @@ Write-RunMeta -Meta $meta
 $firstTurn = [ordered]@{
     type      = "harness_user"
     timestamp = $nowStamp
-    sender    = $Sender
-    text      = $promptText
+    sender    = $Sender.ToString()
+    text      = $promptText.ToString()
 } | ConvertTo-Json -Compress
 if ($ResumeSessionId -and (Test-Path -LiteralPath $eventsPath)) {
     [System.IO.File]::AppendAllText($eventsPath, $firstTurn + "`n", $utf8NoBom)

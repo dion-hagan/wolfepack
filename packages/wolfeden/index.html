@@ -957,8 +957,15 @@ details[open] .chev { transform: rotate(90deg); }
     return s;
   }
 
+  function toText(val) {
+    if (val == null) return "";
+    if (typeof val === "string") return val;
+    if (typeof val === "object" && typeof val.value === "string") return val.value;
+    try { return JSON.stringify(val, null, 2); } catch (_) { return String(val); }
+  }
+
   function renderMarkdown(text) {
-    const src = String(text == null ? "" : text).replace(/\r\n/g, "\n");
+    const src = toText(text).replace(/\r\n/g, "\n");
     const blocks = [];
     const fenced = src.replace(/```([A-Za-z0-9_+-]*)\n([\s\S]*?)```/g, function (_, lang, code) {
       const idx = blocks.length;

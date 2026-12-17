@@ -478,27 +478,38 @@ def _resolve_claude_path(rel):
     return target
 
 
+def _coerce_text(value):
+    """Unwrap PowerShell ETS NoteProperty dicts ({"value": "..."}) or values to str."""
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, dict) and isinstance(value.get("value"), str):
+        return value["value"]
+    return json.dumps(value, ensure_ascii=False)
+
+
 def _normalize_harness_event(obj):
     """Convert one stream-json event (or harness_* line) into uniform items."""
     items = []
     kind = obj.get("type")
     ts = obj.get("timestamp")
     if kind == "harness_user":
-        sender = obj.get("sender")
+        sender = _coerce_text(obj.get("sender"))
         items.append({"kind": "user", "sender": "You" if sender == "user" else "Wolfe / Orchestrator",
-                      "text": obj.get("text") or "", "timestamp": ts})
+                      "text": _coerce_text(obj.get("text")), "timestamp": ts})
     elif kind == "harness_stderr":
-        items.append({"kind": "stderr", "text": obj.get("text") or "", "timestamp": ts})
+        items.append({"kind": "stderr", "text": _coerce_text(obj.get("text")), "timestamp": ts})
     elif kind == "assistant" and isinstance(obj.get("message"), dict):
         for block in obj["message"].get("content") or []:
             if not isinstance(block, dict):
                 continue
             btype = block.get("type")
             if btype == "text" and block.get("text"):
-                items.append({"kind": "assistant", "text": block["text"],
+                items.append({"kind": "assistant", "text": _coerce_text(block["text"]),
                               "model": obj["message"].get("model"), "timestamp": ts})
             elif btype == "thinking" and block.get("thinking"):
-                items.append({"kind": "thinking", "text": block["thinking"], "timestamp": ts})
+                items.append({"kind": "thinking", "text": _coerce_text(block["thinking"]), "timestamp": ts})
             elif btype == "tool_use":
                 tool_input = block.get("input")
                 items.append({"kind": "tool_use", "tool_use_id": block.get("id"),
@@ -515,7 +526,7 @@ def _normalize_harness_event(obj):
         items.append({"kind": "system_result", "duration_ms": obj.get("duration_ms"),
                       "num_turns": obj.get("num_turns"), "cost_usd": obj.get("total_cost_usd"),
                       "usage": obj.get("usage"), "is_error": bool(obj.get("is_error")),
-                      "text": obj.get("result") if obj.get("is_error") else None,
+                      "text": _coerce_text(obj.get("result")) if obj.get("is_error") else None,
                       "timestamp": ts})
     return items
 
