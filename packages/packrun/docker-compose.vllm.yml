@@ -8,8 +8,11 @@ services:
       - "127.0.0.1:8100:8000"
     volumes:
       - "${USERPROFILE}/.cache/huggingface:/root/.cache/huggingface"
+      - vllm-cache:/root/.cache/vllm
+      - flashinfer-cache:/root/.cache/flashinfer
     environment:
       - HF_XET_HIGH_PERFORMANCE=1
+      - VLLM_ENGINE_READY_TIMEOUT_S=1800
     deploy:
       resources:
         reservations:
@@ -40,3 +43,7 @@ services:
       - "--reasoning-parser"
       - "qwen3"
       - "--trust-remote-code"
+
+volumes:
+  vllm-cache:
+  flashinfer-cache:
