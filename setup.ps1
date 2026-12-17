@@ -3,6 +3,8 @@
     Launches the interactive & agent-native WolfePack setup wizard (including
     automated Edge/Chrome standalone WolfeDen app shortcuts; pass --no-app-shortcut to skip).
     Pass --agent for non-interactive JSON output for AI coding agents.
+    Pass --default-provider {claude|neon|codex|hybrid} or --add-provider {claude|neon|codex|hybrid}
+    to set or add WolfeDen provider profiles.
 #>
 $ErrorActionPreference = "Stop"
 

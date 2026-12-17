@@ -23,7 +23,7 @@
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet("deepseek", "glm", "glm-pro", "local-qwen", "local-vllm")]
+    [ValidateSet("deepseek", "glm", "glm-pro", "local-qwen", "local-vllm", "antigravity-pro", "antigravity-flash", "antigravity-flash-lite", "codex-gpt", "codex-mini")]
     [string]$Model = "deepseek",
 
     [string]$Task = "",
@@ -193,10 +193,15 @@ if ($lowSpendActive -and -not $ForceModel) {
 }
 
 $modelMap = @{
-    "deepseek"    = "OpenRouter/deepseek/deepseek-v4.1-flash[1m]"
-    "glm"         = "OpenRouter/z-ai/glm-5.3-flash[1m]"
-    "glm-pro"     = "OpenRouter/z-ai/glm-5.4"
-    "local-vllm"  = "vLLM/qwen4-35b-a3b"
+    "deepseek"               = "OpenRouter/deepseek/deepseek-v4.1-flash[1m]"
+    "glm"                    = "OpenRouter/z-ai/glm-5.3-flash[1m]"
+    "glm-pro"                = "OpenRouter/z-ai/glm-5.4"
+    "local-vllm"             = "vLLM/qwen4-35b-a3b"
+    "antigravity-pro"        = "OpenRouter/google/gemini-2.5-pro"
+    "antigravity-flash"      = "OpenRouter/google/gemini-2.5-flash"
+    "antigravity-flash-lite" = "OpenRouter/google/gemini-2.5-flash-lite"
+    "codex-gpt"              = "OpenRouter/openai/gpt-5.4"
+    "codex-mini"             = "OpenRouter/openai/gpt-5.4-mini"
 }
 
 $resolvedModel = $modelMap[$Model]

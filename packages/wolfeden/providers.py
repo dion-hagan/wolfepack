@@ -1,0 +1,1116 @@
+"""WolfeDen provider catalog, pack profiles, detection, and single-turn adapters.
+
+Stdlib-only module; optional provider SDKs are imported lazily inside functions.
+"""
+
+import copy
+import importlib.util
+import json
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import threading
+import time
+import urllib.error
+import urllib.request
+
+PROFILES_PATH = pathlib.Path.home() / ".claude" / "wolfeden-profiles.json"
+
+VALID_FAILOVERS = ("low_spend", "swap_neon", "swap_codex", "pause")
+VALID_VIEW_MODES = ("all", "isolated")
+SLOT_ROLES = ("alpha", "beta", "pup", "reviewer", "scout")
+
+PROVIDER_ORDER = (
+    "claude",
+    "antigravity",
+    "codex",
+    "openrouter",
+    "local-vllm",
+    "local-qwen",
+)
+
+PROVIDER_LABELS = {
+    "claude": "Claude Code",
+    "antigravity": "Antigravity (Gemini)",
+    "codex": "Codex (OpenAI)",
+    "openrouter": "OpenRouter (CCR)",
+    "local-vllm": "Local vLLM",
+    "local-qwen": "Local Ollama",
+}
+
+PROVIDER_MODELS = {
+    "claude-opus": {
+        "id": "claude-opus",
+        "label": "Claude Opus",
+        "provider_id": "claude",
+        "family": "claude",
+        "openrouter_model": None,
+        "context_window": 1_000_000,
+        "is_local": False,
+        "is_subscription": True,
+    },
+    "claude-sonnet": {
+        "id": "claude-sonnet",
+        "label": "Claude Sonnet",
+        "provider_id": "claude",
+        "family": "claude",
+        "openrouter_model": None,
+        "context_window": 1_000_000,
+        "is_local": False,
+        "is_subscription": True,
+    },
+    "antigravity-pro": {
+        "id": "antigravity-pro",
+        "label": "Antigravity Pro",
+        "provider_id": "antigravity",
+        "family": "antigravity",
+        "openrouter_model": "OpenRouter/google/gemini-2.5-pro",
+        "context_window": 1_000_000,
+        "is_local": False,
+        "is_subscription": False,
+    },
+    "antigravity-flash": {
+        "id": "antigravity-flash",
+        "label": "Antigravity Flash",
+        "provider_id": "antigravity",
+        "family": "antigravity",
+        "openrouter_model": "OpenRouter/google/gemini-2.5-flash",
+        "context_window": 1_000_000,
+        "is_local": False,
+        "is_subscription": False,
+    },
+    "antigravity-flash-lite": {
+        "id": "antigravity-flash-lite",
+        "label": "Antigravity Flash Lite",
+        "provider_id": "antigravity",
+        "family": "antigravity",
+        "openrouter_model": "OpenRouter/google/gemini-2.5-flash-lite",
+        "context_window": 1_000_000,
+        "is_local": False,
+        "is_subscription": False,
+    },
+    "codex-gpt": {
+        "id": "codex-gpt",
+        "label": "Codex GPT-5.4",
+        "provider_id": "codex",
+        "family": "codex",
+        "openrouter_model": "OpenRouter/openai/gpt-5.4",
+        "context_window": 400_000,
+        "is_local": False,
+        "is_subscription": False,
+    },
+    "codex-mini": {
+        "id": "codex-mini",
+        "label": "Codex GPT-5.4 Mini",
+        "provider_id": "codex",
+        "family": "codex",
+        "openrouter_model": "OpenRouter/openai/gpt-5.4-mini",
+        "context_window": 400_000,
+        "is_local": False,
+        "is_subscription": False,
+    },
+    "deepseek": {
+        "id": "deepseek",
+        "label": "DeepSeek V4.1 Flash",
+        "provider_id": "openrouter",
+        "family": "deepseek",
+        "openrouter_model": "OpenRouter/deepseek/deepseek-v4.1-flash[1m]",
+        "context_window": 1_000_000,
+        "is_local": False,
+        "is_subscription": False,
+    },
+    "glm": {
+        "id": "glm",
+        "label": "GLM-5.3 Flash",
+        "provider_id": "openrouter",
+        "family": "glm",
+        "openrouter_model": "OpenRouter/z-ai/glm-5.3-flash[1m]",
+        "context_window": 1_000_000,
+        "is_local": False,
+        "is_subscription": False,
+    },
+    "glm-pro": {
+        "id": "glm-pro",
+        "label": "GLM-5.4 Pro",
+        "provider_id": "openrouter",
+        "family": "glm",
+        "openrouter_model": "OpenRouter/z-ai/glm-5.4",
+        "context_window": 200_000,
+        "is_local": False,
+        "is_subscription": False,
+    },
+    "local-vllm": {
+        "id": "local-vllm",
+        "label": "Local vLLM (Qwen4 35B-A3B)",
+        "provider_id": "local-vllm",
+        "family": "qwen",
+        "openrouter_model": "vLLM/qwen4-35b-a3b",
+        "context_window": 65_536,
+        "is_local": True,
+        "is_subscription": False,
+    },
+    "local-qwen": {
+        "id": "local-qwen",
+        "label": "Local Ollama (Qwen4 35B-A3B)",
+        "provider_id": "local-qwen",
+        "family": "qwen",
+        "openrouter_model": "ollama/qwen4:35b-a3b",
+        "context_window": 65_536,
+        "is_local": True,
+        "is_subscription": False,
+    },
+}
+
+DEFAULT_PROFILES = [
+    {
+        "id": "claude",
+        "name": "Wolfe \u00b7 Claude",
+        "icon": "wolf",
+        "color": "#e89c52",
+        "slots": {
+            "alpha": "claude-opus",
+            "beta": "claude-sonnet",
+            "pup": "deepseek",
+            "reviewer": "glm-pro",
+            "scout": "local-vllm",
+        },
+        "failover": "low_spend",
+        "builtin": True,
+        "isolated": False,
+    },
+    {
+        "id": "neon",
+        "name": "Neon \u00b7 Antigravity",
+        "icon": "spark",
+        "color": "#5bc0eb",
+        "slots": {
+            "alpha": "antigravity-pro",
+            "beta": "antigravity-flash",
+            "pup": "antigravity-flash-lite",
+            "reviewer": "antigravity-pro",
+            "scout": "local-vllm",
+        },
+        "failover": "swap_codex",
+        "builtin": True,
+        "isolated": True,
+    },
+    {
+        "id": "codex",
+        "name": "Codex \u00b7 GPT",
+        "icon": "bolt",
+        "color": "#6bc48c",
+        "slots": {
+            "alpha": "codex-gpt",
+            "beta": "codex-mini",
+            "pup": "codex-mini",
+            "reviewer": "codex-gpt",
+            "scout": "local-vllm",
+        },
+        "failover": "swap_neon",
+        "builtin": True,
+        "isolated": True,
+    },
+    {
+        "id": "hybrid",
+        "name": "Hybrid Pack",
+        "icon": "layers",
+        "color": "#b494ef",
+        "slots": {
+            "alpha": "claude-opus",
+            "beta": "antigravity-pro",
+            "pup": "deepseek",
+            "reviewer": "glm-pro",
+            "scout": "local-vllm",
+        },
+        "failover": "low_spend",
+        "builtin": True,
+        "isolated": False,
+    },
+]
+
+_FAILOVER_MODEL_MAP = {
+    "swap_neon": "antigravity-pro",
+    "swap_codex": "codex-gpt",
+    "low_spend": "glm-pro",
+    "pause": None,
+}
+
+_BUILTIN_BY_ID = {p["id"]: p for p in DEFAULT_PROFILES}
+_PROFILE_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$")
+_PROFILES_LOCK = threading.Lock()
+_CREATE_NO_WINDOW = 0x08000000
+_LOCAL_PROBE_TIMEOUT_S = 0.4
+_VLLM_MODELS_URL = "http://127.0.0.1:8100/v1/models"
+_OLLAMA_TAGS_URL = "http://127.0.0.1:11434/api/tags"
+
+
+def _find_claude_bin():
+    found = shutil.which("claude")
+    if found:
+        return found
+    local_bin = pathlib.Path.home() / ".local" / "bin"
+    names = ("claude.exe", "claude") if os.name == "nt" else ("claude",)
+    for name in names:
+        cand = local_bin / name
+        if cand.is_file():
+            return str(cand)
+    return None
+
+
+def _find_ccr_wrapper():
+    appdata = os.environ.get("APPDATA")
+    if appdata:
+        cand = pathlib.Path(appdata) / "claude-code-router" / "bin" / "ccr-claude-code-wrapper-claude-code.cmd"
+        if cand.is_file():
+            return str(cand)
+    home_bin = pathlib.Path.home() / ".claude-code-router" / "bin"
+    for name in ("ccr-claude-code-wrapper-claude-code.cmd", "ccr-claude-code-wrapper-claude-code"):
+        cand = home_bin / name
+        if cand.is_file():
+            return str(cand)
+    return shutil.which("ccr-claude-code-wrapper-claude-code")
+
+
+def _find_ccr_codex_wrapper():
+    appdata = os.environ.get("APPDATA")
+    if appdata:
+        cand = pathlib.Path(appdata) / "claude-code-router" / "bin" / "ccr-codex-cli-stdio-default-codex.cmd"
+        if cand.is_file():
+            return str(cand)
+    return None
+
+
+def _has_module(module_name):
+    try:
+        return importlib.util.find_spec(module_name) is not None
+    except (ImportError, ModuleNotFoundError, ValueError):
+        return False
+
+
+def _probe_http_json(url, timeout=_LOCAL_PROBE_TIMEOUT_S):
+    req = urllib.request.Request(url, method="GET", headers={"Accept": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            status = getattr(resp, "status", 200)
+            body = resp.read(65536).decode("utf-8", errors="replace")
+            if status < 200 or status >= 300:
+                return False, f"HTTP {status}"
+            try:
+                parsed = json.loads(body) if body.strip() else {}
+            except ValueError:
+                parsed = {}
+            if isinstance(parsed, dict):
+                items = parsed.get("data") if "data" in parsed else parsed.get("models")
+                if isinstance(items, list):
+                    return True, f"Listening ({len(items)} models)"
+            return True, "Listening"
+    except (urllib.error.URLError, OSError, ValueError, TimeoutError) as exc:
+        return False, str(exc)
+
+
+def detect_providers(probe_local=True):
+    """Detect available native, fallback, and local LLM providers."""
+    ccr_wrapper = _find_ccr_wrapper()
+    fallback_ok = bool(ccr_wrapper)
+
+    claude_bin = _find_claude_bin()
+    claude_ok = bool(claude_bin)
+
+    has_agy_sdk = _has_module("google.antigravity")
+    agy_bin = shutil.which("agy")
+    agy_ls = (os.environ.get("ANTIGRAVITY_LS_ADDRESS") or "").strip()
+    agy_brain = (pathlib.Path.home() / ".gemini" / "antigravity" / "brain").exists()
+    agy_native = bool(has_agy_sdk or agy_bin or agy_ls or agy_brain)
+    agy_parts = []
+    if has_agy_sdk:
+        agy_parts.append("python SDK")
+    if agy_bin:
+        agy_parts.append("agy CLI")
+    if agy_ls:
+        agy_parts.append("ANTIGRAVITY_LS_ADDRESS")
+    if agy_brain:
+        agy_parts.append("brain dir")
+    if has_agy_sdk:
+        agy_transport = "sdk"
+    elif agy_bin:
+        agy_transport = "cli"
+    elif agy_ls or agy_brain:
+        agy_transport = "native"
+    elif fallback_ok:
+        agy_transport = "openrouter"
+    else:
+        agy_transport = "unavailable"
+    agy_detail = ", ".join(agy_parts) if agy_parts else (
+        "OpenRouter fallback via CCR" if fallback_ok else "No SDK, CLI, or CCR wrapper found"
+    )
+
+    codex_bin = shutil.which("codex")
+    codex_ccr_cmd = _find_ccr_codex_wrapper()
+    codex_dir = (pathlib.Path.home() / ".codex").exists()
+    codex_native = bool(codex_bin or codex_ccr_cmd or codex_dir)
+    codex_parts = []
+    if codex_bin:
+        codex_parts.append("codex CLI")
+    if codex_ccr_cmd:
+        codex_parts.append("CCR codex wrapper")
+    if codex_dir:
+        codex_parts.append("~/.codex")
+    if codex_bin:
+        codex_transport = "cli"
+    elif codex_ccr_cmd:
+        codex_transport = "ccr-codex"
+    elif codex_dir:
+        codex_transport = "native"
+    elif fallback_ok:
+        codex_transport = "openrouter"
+    else:
+        codex_transport = "unavailable"
+    codex_detail = ", ".join(codex_parts) if codex_parts else (
+        "OpenRouter fallback via CCR" if fallback_ok else "No CLI, wrapper, or CCR fallback found"
+    )
+
+    if probe_local:
+        vllm_ok, vllm_detail = _probe_http_json(_VLLM_MODELS_URL)
+        qwen_ok, qwen_detail = _probe_http_json(_OLLAMA_TAGS_URL)
+    else:
+        vllm_ok, vllm_detail = False, "Local probe skipped"
+        qwen_ok, qwen_detail = False, "Local probe skipped"
+
+    return {
+        "claude": {
+            "id": "claude",
+            "name": PROVIDER_LABELS["claude"],
+            "available": claude_ok,
+            "native_available": claude_ok,
+            "fallback_available": False,
+            "transport": "native" if claude_ok else "unavailable",
+            "detail": claude_bin if claude_ok else "claude CLI not found",
+        },
+        "antigravity": {
+            "id": "antigravity",
+            "name": PROVIDER_LABELS["antigravity"],
+            "available": agy_native or fallback_ok,
+            "native_available": agy_native,
+            "fallback_available": fallback_ok,
+            "transport": agy_transport,
+            "detail": agy_detail,
+        },
+        "codex": {
+            "id": "codex",
+            "name": PROVIDER_LABELS["codex"],
+            "available": codex_native or fallback_ok,
+            "native_available": codex_native,
+            "fallback_available": fallback_ok,
+            "transport": codex_transport,
+            "detail": codex_detail,
+        },
+        "openrouter": {
+            "id": "openrouter",
+            "name": PROVIDER_LABELS["openrouter"],
+            "available": fallback_ok,
+            "native_available": fallback_ok,
+            "fallback_available": False,
+            "transport": "ccr" if fallback_ok else "unavailable",
+            "detail": ccr_wrapper if fallback_ok else "CCR wrapper not found",
+        },
+        "local-vllm": {
+            "id": "local-vllm",
+            "name": PROVIDER_LABELS["local-vllm"],
+            "available": vllm_ok,
+            "native_available": vllm_ok,
+            "fallback_available": False,
+            "transport": "http" if vllm_ok else "unavailable",
+            "detail": vllm_detail,
+        },
+        "local-qwen": {
+            "id": "local-qwen",
+            "name": PROVIDER_LABELS["local-qwen"],
+            "available": qwen_ok,
+            "native_available": qwen_ok,
+            "fallback_available": False,
+            "transport": "http" if qwen_ok else "unavailable",
+            "detail": qwen_detail,
+        },
+    }
+
+
+def _resolve_path(path):
+    return pathlib.Path(path) if path is not None else PROFILES_PATH
+
+
+def _default_enabled_providers():
+    return {pid: True for pid in PROVIDER_ORDER}
+
+
+def _normalize_enabled_providers(raw):
+    defaults = _default_enabled_providers()
+    if isinstance(raw, dict):
+        for pid in PROVIDER_ORDER:
+            if pid in raw:
+                defaults[pid] = bool(raw[pid])
+    elif isinstance(raw, (list, tuple, set)):
+        enabled_set = {str(item) for item in raw}
+        for pid in PROVIDER_ORDER:
+            defaults[pid] = pid in enabled_set
+    return defaults
+
+
+def _normalize_profile_dict(raw, fallback_builtin=None):
+    if not isinstance(raw, dict):
+        return None
+    pid = str(raw.get("id") or "").strip()
+    if not pid or not _PROFILE_ID_RE.match(pid):
+        return None
+
+    base = fallback_builtin or _BUILTIN_BY_ID.get(pid)
+    default_slots = copy.deepcopy(base["slots"]) if base else copy.deepcopy(DEFAULT_PROFILES[0]["slots"])
+
+    raw_slots = raw.get("slots")
+    slots = dict(default_slots)
+    if isinstance(raw_slots, dict):
+        for role in SLOT_ROLES:
+            val = raw_slots.get(role)
+            if isinstance(val, str) and val.strip() in PROVIDER_MODELS:
+                slots[role] = val.strip()
+
+    failover = raw.get("failover")
+    if failover not in VALID_FAILOVERS:
+        failover = base["failover"] if base else "low_spend"
+
+    name = str(raw.get("name") or raw.get("label") or (base["name"] if base else pid)).strip() or pid
+    icon = str(raw.get("icon") or (base["icon"] if base else "layers")).strip() or "layers"
+    color = str(raw.get("color") or (base["color"] if base else "#e89c52")).strip() or "#e89c52"
+    builtin = bool(base) or bool(raw.get("builtin", False))
+    isolated = bool(raw.get("isolated", base["isolated"] if base else False))
+
+    return {
+        "id": pid,
+        "name": name,
+        "icon": icon,
+        "color": color,
+        "slots": slots,
+        "failover": failover,
+        "builtin": builtin,
+        "isolated": isolated,
+    }
+
+
+def _default_state():
+    return {
+        "active_profile_id": DEFAULT_PROFILES[0]["id"],
+        "view_mode": "all",
+        "enabled_providers": _default_enabled_providers(),
+        "profiles": copy.deepcopy(DEFAULT_PROFILES),
+    }
+
+
+def _normalize_state(raw):
+    if not isinstance(raw, dict):
+        return _default_state()
+
+    profiles = []
+    seen_ids = set()
+    raw_profiles = raw.get("profiles")
+    if isinstance(raw_profiles, list):
+        for item in raw_profiles:
+            norm = _normalize_profile_dict(item)
+            if norm and norm["id"] not in seen_ids:
+                profiles.append(norm)
+                seen_ids.add(norm["id"])
+
+    for builtin in DEFAULT_PROFILES:
+        if builtin["id"] not in seen_ids:
+            profiles.append(copy.deepcopy(builtin))
+            seen_ids.add(builtin["id"])
+
+    view_mode = raw.get("view_mode")
+    if view_mode not in VALID_VIEW_MODES:
+        view_mode = "all"
+
+    active_id = str(raw.get("active_profile_id") or "").strip()
+    if active_id not in seen_ids:
+        active_id = profiles[0]["id"] if profiles else DEFAULT_PROFILES[0]["id"]
+
+    return {
+        "active_profile_id": active_id,
+        "view_mode": view_mode,
+        "enabled_providers": _normalize_enabled_providers(raw.get("enabled_providers")),
+        "profiles": profiles,
+    }
+
+
+def _write_state_unlocked(target_path, state):
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = target_path.with_name(f".{target_path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    payload = json.dumps(state, indent=2, ensure_ascii=False) + "\n"
+    try:
+        tmp_path.write_text(payload, encoding="utf-8", newline="\n")
+        tmp_path.replace(target_path)
+    finally:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+
+
+def _load_state_unlocked(target_path):
+    if not target_path.is_file():
+        state = _default_state()
+        _write_state_unlocked(target_path, state)
+        return state
+    try:
+        raw_text = target_path.read_text(encoding="utf-8")
+        parsed = json.loads(raw_text) if raw_text.strip() else None
+    except (OSError, ValueError):
+        parsed = None
+    if not isinstance(parsed, dict):
+        state = _default_state()
+        _write_state_unlocked(target_path, state)
+        return state
+    return _normalize_state(parsed)
+
+
+def load_profiles_state(path=None):
+    """Load WolfeDen pack profiles state, seeding defaults when missing."""
+    target_path = _resolve_path(path)
+    with _PROFILES_LOCK:
+        return copy.deepcopy(_load_state_unlocked(target_path))
+
+
+def save_profile(payload, path=None):
+    """Validate and upsert a pack profile, returning the updated state."""
+    if not isinstance(payload, dict):
+        raise ValueError("Profile payload must be a JSON object")
+
+    raw_id = payload.get("id")
+    if raw_id is not None:
+        pid = str(raw_id).strip()
+        if not pid or not _PROFILE_ID_RE.match(pid):
+            raise ValueError("Invalid profile id; use 1-64 alphanumeric, '-' or '_' characters")
+    else:
+        raw_name = str(payload.get("name") or payload.get("label") or "").strip()
+        slug = re.sub(r"[^a-zA-Z0-9_-]+", "-", raw_name).strip("-_").lower()
+        if not slug or not _PROFILE_ID_RE.match(slug):
+            raise ValueError("Profile id is required")
+        pid = slug[:64]
+
+    target_path = _resolve_path(path)
+    with _PROFILES_LOCK:
+        state = _load_state_unlocked(target_path)
+        profiles = state["profiles"]
+        existing_idx = next((idx for idx, p in enumerate(profiles) if p["id"] == pid), None)
+        existing = profiles[existing_idx] if existing_idx is not None else None
+        builtin_base = _BUILTIN_BY_ID.get(pid)
+
+        if "name" in payload or "label" in payload:
+            name = str(payload.get("name") if "name" in payload else payload.get("label") or "").strip()
+            if not name:
+                raise ValueError("Profile name cannot be empty")
+        elif existing is not None:
+            name = existing["name"]
+        else:
+            raise ValueError("Profile name is required")
+
+        if "icon" in payload:
+            icon = str(payload.get("icon") or "").strip() or "layers"
+        elif existing is not None:
+            icon = existing["icon"]
+        else:
+            icon = "layers"
+
+        if "color" in payload:
+            color = str(payload.get("color") or "").strip()
+            if not color:
+                raise ValueError("Profile color cannot be empty")
+        elif existing is not None:
+            color = existing["color"]
+        else:
+            color = "#e89c52"
+
+        base_slots = copy.deepcopy(existing["slots"]) if existing is not None else copy.deepcopy(DEFAULT_PROFILES[0]["slots"])
+        if "slots" in payload and payload["slots"] is not None:
+            raw_slots = payload["slots"]
+            if not isinstance(raw_slots, dict):
+                raise ValueError("Profile slots must be an object")
+            for role, model_id in raw_slots.items():
+                if role not in SLOT_ROLES:
+                    raise ValueError(f"Unknown slot role: {role}")
+                if model_id is None or str(model_id).strip() == "":
+                    continue
+                cleaned_model = str(model_id).strip()
+                if cleaned_model not in PROVIDER_MODELS:
+                    raise ValueError(f"Unknown model id for slot '{role}': {cleaned_model}")
+                base_slots[role] = cleaned_model
+
+        if "failover" in payload and payload["failover"] is not None:
+            failover = str(payload["failover"]).strip()
+            if failover not in VALID_FAILOVERS:
+                raise ValueError(f"Invalid failover '{failover}'; expected one of {VALID_FAILOVERS}")
+        elif existing is not None:
+            failover = existing["failover"]
+        else:
+            failover = "low_spend"
+
+        is_builtin = bool(builtin_base) or (bool(existing.get("builtin")) if existing else False)
+        if "isolated" in payload:
+            isolated = bool(payload["isolated"])
+        elif existing is not None:
+            isolated = bool(existing["isolated"])
+        else:
+            isolated = False
+
+        record = {
+            "id": pid,
+            "name": name,
+            "icon": icon,
+            "color": color,
+            "slots": base_slots,
+            "failover": failover,
+            "builtin": is_builtin,
+            "isolated": isolated,
+        }
+
+        if existing_idx is not None:
+            profiles[existing_idx] = record
+        else:
+            profiles.append(record)
+
+        _write_state_unlocked(target_path, state)
+        return copy.deepcopy(state)
+
+
+def delete_profile(profile_id, path=None):
+    """Delete a custom pack profile; refuses deleting built-in packs."""
+    pid = str(profile_id or "").strip()
+    if not pid:
+        raise ValueError("Profile id is required")
+
+    target_path = _resolve_path(path)
+    with _PROFILES_LOCK:
+        state = _load_state_unlocked(target_path)
+        profiles = state["profiles"]
+        match = next((p for p in profiles if p["id"] == pid), None)
+        if match is None:
+            raise ValueError(f"Profile not found: {pid}")
+        if match.get("builtin") or pid in _BUILTIN_BY_ID:
+            raise ValueError(f"Cannot delete built-in profile: {pid}")
+
+        state["profiles"] = [p for p in profiles if p["id"] != pid]
+        if state["active_profile_id"] == pid:
+            state["active_profile_id"] = state["profiles"][0]["id"] if state["profiles"] else "claude"
+
+        _write_state_unlocked(target_path, state)
+        return copy.deepcopy(state)
+
+
+def set_active_profile(profile_id=None, view_mode=None, path=None):
+    """Update active_profile_id and/or view_mode ('all' or 'isolated')."""
+    target_path = _resolve_path(path)
+    with _PROFILES_LOCK:
+        state = _load_state_unlocked(target_path)
+        if profile_id is not None:
+            pid = str(profile_id).strip()
+            if not any(p["id"] == pid for p in state["profiles"]):
+                raise ValueError(f"Profile not found: {pid}")
+            state["active_profile_id"] = pid
+
+        if view_mode is not None:
+            mode = str(view_mode).strip()
+            if mode not in VALID_VIEW_MODES:
+                raise ValueError(f"Invalid view_mode '{mode}'; expected 'all' or 'isolated'")
+            state["view_mode"] = mode
+
+        _write_state_unlocked(target_path, state)
+        return copy.deepcopy(state)
+
+
+def resolve_failover_model(profile_id, state=None):
+    """Resolve the failover model id for a pack profile (or None for 'pause')."""
+    active_state = state if isinstance(state, dict) else load_profiles_state()
+    pid = str(profile_id or "").strip()
+    profiles = active_state.get("profiles") if isinstance(active_state, dict) else None
+    if not isinstance(profiles, list):
+        profiles = DEFAULT_PROFILES
+    profile = next((p for p in profiles if isinstance(p, dict) and p.get("id") == pid), None)
+    if profile is None:
+        return None
+    return _FAILOVER_MODEL_MAP.get(profile.get("failover"))
+
+
+def provider_for_model(model, resolved_model=None):
+    """Return canonical provider id for a model or resolved OpenRouter/local identifier."""
+    m = str(model or "").strip().lower()
+    r = str(resolved_model or "").strip().lower()
+
+    def _from_token(tok):
+        if not tok:
+            return None
+        if tok in PROVIDER_MODELS:
+            return PROVIDER_MODELS[tok]["provider_id"]
+        if tok.startswith("vllm/") or tok == "local-vllm":
+            return "local-vllm"
+        if tok.startswith("ollama/") or tok == "local-qwen" or tok.startswith("qwen4:"):
+            return "local-qwen"
+        if tok.startswith("openrouter/google/") or tok.startswith("antigravity") or "gemini" in tok:
+            return "antigravity"
+        if tok.startswith("openrouter/openai/") or tok.startswith("codex") or tok.startswith("gpt-"):
+            return "codex"
+        if tok.startswith("openrouter/") or tok in ("deepseek", "glm", "glm-pro"):
+            return "openrouter"
+        if tok in ("opus", "sonnet", "haiku", "fable") or tok.startswith("claude"):
+            return "claude"
+        return None
+
+    # Prefer explicit routed targets when a generic Claude alias wraps OpenRouter/local models.
+    if r and (r.startswith("openrouter/") or r.startswith("vllm/") or r.startswith("ollama/")):
+        routed = _from_token(r)
+        if routed:
+            return routed
+
+    primary = _from_token(m)
+    if primary:
+        return primary
+
+    fallback = _from_token(r)
+    if fallback:
+        return fallback
+
+    return "claude"
+
+
+def session_pack_id(session, state=None):
+    """Infer the pack profile id for a session dict."""
+    if not isinstance(session, dict):
+        return "claude"
+
+    explicit = session.get("pack_id")
+    if isinstance(explicit, str) and explicit.strip():
+        return explicit.strip()
+
+    known_ids = {"claude", "neon", "codex", "hybrid"}
+    if isinstance(state, dict) and isinstance(state.get("profiles"), list):
+        for p in state["profiles"]:
+            if isinstance(p, dict) and isinstance(p.get("id"), str) and p["id"]:
+                known_ids.add(p["id"])
+
+    tag = session.get("tag")
+    if isinstance(tag, str) and tag.strip().lower() in known_ids:
+        return tag.strip().lower()
+
+    tags = session.get("tags")
+    if isinstance(tags, (list, tuple, set)):
+        for item in tags:
+            if isinstance(item, str) and item.strip().lower() in known_ids:
+                return item.strip().lower()
+
+    provider = provider_for_model(session.get("model"), session.get("resolved_model"))
+    if provider == "antigravity":
+        return "neon"
+    if provider == "codex":
+        return "codex"
+    if provider == "claude":
+        return "claude"
+
+    if isinstance(state, dict):
+        active_id = state.get("active_profile_id")
+        model_id = str(session.get("model") or "").strip()
+        profiles = state.get("profiles") or []
+        active_profile = next((p for p in profiles if isinstance(p, dict) and p.get("id") == active_id), None)
+        if active_profile and model_id and model_id in (active_profile.get("slots") or {}).values():
+            return active_id
+
+    return "claude"
+
+
+def _extract_text_from_json_obj(obj):
+    if not isinstance(obj, dict):
+        return None
+    for key in ("result", "text", "response", "content", "output_text"):
+        val = obj.get(key)
+        if isinstance(val, str) and val:
+            return val
+    item = obj.get("item")
+    if isinstance(item, dict) and item.get("type") == "agent_message":
+        val = item.get("text")
+        if isinstance(val, str) and val:
+            return val
+    msg = obj.get("message")
+    if isinstance(msg, dict):
+        val = msg.get("content")
+        if isinstance(val, str) and val:
+            return val
+    return None
+
+
+def _parse_json_cli_output(stdout, stderr, returncode):
+    raw = (stdout or "").strip()
+    if raw:
+        try:
+            obj = json.loads(raw)
+            if isinstance(obj, dict):
+                is_err = bool(obj.get("is_error")) or (obj.get("type") == "error")
+                text = _extract_text_from_json_obj(obj) or ""
+                if is_err:
+                    err_msg = text or str(obj.get("error") or stderr or "CLI returned an error").strip()
+                    return False, text, err_msg
+                if returncode == 0:
+                    return True, text, None
+                return False, text, (stderr or text or f"Exit code {returncode}").strip()
+        except ValueError:
+            pass
+
+        collected = []
+        last_err = None
+        for line in raw.splitlines():
+            stripped = line.strip()
+            if not stripped.startswith("{"):
+                continue
+            try:
+                ev = json.loads(stripped)
+            except ValueError:
+                continue
+            if not isinstance(ev, dict):
+                continue
+            if ev.get("is_error") or ev.get("type") == "error":
+                last_err = str(ev.get("error") or ev.get("message") or ev.get("result") or "CLI error").strip()
+            extracted = _extract_text_from_json_obj(ev)
+            if extracted:
+                collected.append(extracted)
+        if last_err:
+            return False, "\n".join(collected), last_err
+        if collected and returncode == 0:
+            return True, collected[-1], None
+
+    if returncode == 0:
+        return True, raw, None
+    err = (stderr or raw or f"Exit code {returncode}").strip()
+    return False, "", err
+
+
+def _run_subprocess(cmd, cwd, env, timeout):
+    kwargs = {
+        "capture_output": True,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+        "timeout": timeout,
+        "env": env,
+    }
+    if cwd is not None:
+        kwargs["cwd"] = str(cwd)
+    if os.name == "nt":
+        kwargs["creationflags"] = _CREATE_NO_WINDOW
+    return subprocess.run(cmd, **kwargs)
+
+
+def _run_ccr_turn(resolved_model, prompt, cwd, effort, permission_mode, timeout, env):
+    wrapper = _find_ccr_wrapper()
+    if not wrapper:
+        return None, "CCR wrapper not found"
+
+    cli_args = [
+        "--model",
+        resolved_model,
+        "-p",
+        prompt,
+        "--permission-mode",
+        permission_mode or "acceptEdits",
+        "--output-format",
+        "json",
+    ]
+    if effort:
+        cli_args += ["--effort", effort]
+
+    if os.name == "nt" and str(wrapper).lower().endswith((".cmd", ".bat")):
+        cmd = ["cmd.exe", "/d", "/c", str(wrapper)] + cli_args
+    else:
+        cmd = [str(wrapper)] + cli_args
+    return _run_subprocess(cmd, cwd, env, timeout), None
+
+
+def _try_antigravity_sdk(model, prompt, cwd, timeout):
+    try:
+        import asyncio
+        import google.antigravity as antigravity
+    except (ImportError, ModuleNotFoundError):
+        return None
+
+    async def _invoke():
+        for fn_name in ("run_prompt", "generate", "prompt", "ask"):
+            fn = getattr(antigravity, fn_name, None)
+            if callable(fn):
+                res = fn(prompt=prompt, model=model, cwd=str(cwd) if cwd is not None else None)
+                if hasattr(res, "__await__"):
+                    return await asyncio.wait_for(res, timeout=timeout)
+                return res
+        client_cls = getattr(antigravity, "Client", None) or getattr(antigravity, "AntigravityClient", None)
+        if callable(client_cls):
+            client = client_cls()
+            for method_name in ("run_prompt", "generate", "prompt"):
+                method = getattr(client, method_name, None)
+                if callable(method):
+                    res = method(prompt=prompt, model=model, cwd=str(cwd) if cwd is not None else None)
+                    if hasattr(res, "__await__"):
+                        return await asyncio.wait_for(res, timeout=timeout)
+                    return res
+        raise NotImplementedError("google.antigravity SDK exposes no compatible entrypoint")
+
+    try:
+        out = asyncio.run(_invoke())
+    except NotImplementedError:
+        return None
+    except Exception as exc:
+        return False, "", f"Antigravity SDK error: {exc}"
+
+    if isinstance(out, dict):
+        text = _extract_text_from_json_obj(out) or str(out.get("output") or "")
+        return True, text, None
+    return True, str(out or ""), None
+
+
+def run_provider_prompt(model, prompt, cwd, effort="", permission_mode="acceptEdits", timeout=180):
+    """Run a bounded single-turn prompt across Claude, Antigravity, Codex, OpenRouter, or local."""
+    t0 = time.monotonic()
+
+    def _result(ok, text="", transport="unavailable", error=None):
+        return {
+            "ok": bool(ok),
+            "text": text or "",
+            "model": model,
+            "transport": transport,
+            "duration_ms": int((time.monotonic() - t0) * 1000),
+            "error": error,
+        }
+
+    if not isinstance(prompt, str) or not prompt.strip():
+        return _result(False, error="Prompt must be a non-empty string")
+
+    env = dict(os.environ)
+    env.pop("CLAUDECODE", None)
+    mode = permission_mode or "acceptEdits"
+    meta = PROVIDER_MODELS.get(model)
+
+    try:
+        if model.startswith("antigravity-"):
+            sdk_res = _try_antigravity_sdk(model, prompt, cwd, timeout)
+            if sdk_res is not None:
+                ok, text, err = sdk_res
+                return _result(ok, text=text, transport="sdk", error=err)
+
+            agy_bin = shutil.which("agy")
+            if agy_bin:
+                cmd = [agy_bin, "-p", prompt, "--model", model]
+                proc = _run_subprocess(cmd, cwd, env, timeout)
+                ok, text, err = _parse_json_cli_output(proc.stdout, proc.stderr, proc.returncode)
+                return _result(ok, text=text, transport="cli", error=err)
+
+            resolved = meta["openrouter_model"] if meta else None
+            if not resolved:
+                return _result(False, error=f"No OpenRouter mapping for {model}")
+            proc, wrap_err = _run_ccr_turn(resolved, prompt, cwd, effort, mode, timeout, env)
+            if wrap_err:
+                return _result(False, error=wrap_err)
+            ok, text, err = _parse_json_cli_output(proc.stdout, proc.stderr, proc.returncode)
+            return _result(ok, text=text, transport="openrouter", error=err)
+
+        if model.startswith("codex-"):
+            codex_bin = shutil.which("codex")
+            if codex_bin:
+                cmd = [codex_bin, "exec", "--json", prompt]
+                proc = _run_subprocess(cmd, cwd, env, timeout)
+                ok, text, err = _parse_json_cli_output(proc.stdout, proc.stderr, proc.returncode)
+                return _result(ok, text=text, transport="cli", error=err)
+
+            resolved = meta["openrouter_model"] if meta else None
+            if not resolved:
+                return _result(False, error=f"No OpenRouter mapping for {model}")
+            proc, wrap_err = _run_ccr_turn(resolved, prompt, cwd, effort, mode, timeout, env)
+            if wrap_err:
+                return _result(False, error=wrap_err)
+            ok, text, err = _parse_json_cli_output(proc.stdout, proc.stderr, proc.returncode)
+            return _result(ok, text=text, transport="openrouter", error=err)
+
+        if model.startswith("claude-"):
+            claude_exe = _find_claude_bin()
+            if not claude_exe:
+                return _result(False, error="claude CLI not found")
+            claude_alias_map = {"claude-opus": "opus", "claude-sonnet": "sonnet"}
+            cli_model = claude_alias_map.get(model, model)
+            cmd = [
+                claude_exe,
+                "-p",
+                prompt,
+                "--permission-mode",
+                mode,
+                "--output-format",
+                "json",
+                "--model",
+                cli_model,
+            ]
+            if effort:
+                cmd += ["--effort", effort]
+            proc = _run_subprocess(cmd, cwd, env, timeout)
+            ok, text, err = _parse_json_cli_output(proc.stdout, proc.stderr, proc.returncode)
+            return _result(ok, text=text, transport="native", error=err)
+
+        if model == "local-qwen":
+            claude_exe = _find_claude_bin()
+            if not claude_exe:
+                return _result(False, error="claude CLI not found for local-qwen adapter")
+            local_cfg = pathlib.Path.home() / ".claude" / "worker-profiles" / "local-qwen"
+            local_cfg.mkdir(parents=True, exist_ok=True)
+            env["ANTHROPIC_BASE_URL"] = "http://127.0.0.1:11434"
+            env["ANTHROPIC_AUTH_TOKEN"] = "ollama"
+            env["ANTHROPIC_API_KEY"] = ""
+            env["CLAUDE_CONFIG_DIR"] = str(local_cfg)
+            env["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] = "60000"
+            cmd = [
+                claude_exe,
+                "--model",
+                "qwen4:35b-a3b",
+                "-p",
+                prompt,
+                "--permission-mode",
+                mode,
+                "--output-format",
+                "json",
+            ]
+            if effort:
+                cmd += ["--effort", effort]
+            proc = _run_subprocess(cmd, cwd, env, timeout)
+            ok, text, err = _parse_json_cli_output(proc.stdout, proc.stderr, proc.returncode)
+            return _result(ok, text=text, transport="ollama", error=err)
+
+        if model in ("deepseek", "glm", "glm-pro", "local-vllm"):
+            resolved = meta["openrouter_model"]
+            proc, wrap_err = _run_ccr_turn(resolved, prompt, cwd, effort, mode, timeout, env)
+            if wrap_err:
+                return _result(False, error=wrap_err)
+            ok, text, err = _parse_json_cli_output(proc.stdout, proc.stderr, proc.returncode)
+            return _result(ok, text=text, transport="ccr", error=err)
+
+        return _result(False, error=f"Unsupported model: {model}")
+    except subprocess.TimeoutExpired:
+        return _result(False, transport="timeout", error=f"Timed out after {timeout}s")
+    except OSError as exc:
+        return _result(False, error=str(exc))
+
+
+__all__ = [
+    "DEFAULT_PROFILES",
+    "PROFILES_PATH",
+    "PROVIDER_MODELS",
+    "VALID_FAILOVERS",
+    "delete_profile",
+    "detect_providers",
+    "load_profiles_state",
+    "provider_for_model",
+    "resolve_failover_model",
+    "run_provider_prompt",
+    "save_profile",
+    "session_pack_id",
+    "set_active_profile",
+]

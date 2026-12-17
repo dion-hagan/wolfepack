@@ -40,6 +40,9 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = pathlib.Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+import providers as _providers  # noqa: E402
 ROOT = HERE.parent.parent
 PACKRUN_DIR = ROOT / "packages" / "packrun"
 RUNS_DIR = PACKRUN_DIR / "runs"
@@ -65,7 +68,11 @@ ASSET_CONTENT_TYPES = {
 # Optional extra run directories passed via --extra-runs-dir (read-only fallback for legacy runs).
 EXTRA_RUNS_DIRS = []
 
-ALLOWED_MODELS = ("deepseek", "glm", "glm-pro", "local-qwen", "local-vllm")
+ALLOWED_MODELS = (
+    "deepseek", "glm", "glm-pro", "local-qwen", "local-vllm",
+    "antigravity-pro", "antigravity-flash", "antigravity-flash-lite",
+    "codex-gpt", "codex-mini",
+)
 ALLOWED_PERMISSION_MODES = ("acceptEdits", "plan", "default")
 ALLOWED_EFFORTS = ("", "low", "medium", "high", "xhigh", "max")
 ALLOWED_CLAUDE_MODELS = ("", "opus", "sonnet", "fable", "haiku")
@@ -78,6 +85,11 @@ DEFAULT_MODEL_ALIASES = {
     "glm": "Sonnet",
     "local-vllm": "Haiku",
     "local-qwen": "Haiku",
+    "antigravity-pro": "Opus",
+    "antigravity-flash": "Sonnet",
+    "antigravity-flash-lite": "Haiku",
+    "codex-gpt": "Opus",
+    "codex-mini": "Sonnet",
 }
 ALLOWED_NGROK_OAUTH_PROVIDERS = ("", "google", "github", "microsoft", "gitlab")
 _NGROK_DOMAIN_RE = re.compile(r"^[A-Za-z0-9.-]*$")
@@ -99,6 +111,11 @@ _HARNESS_MODEL_MAP = {
     "glm-pro": "OpenRouter/z-ai/glm-5.4",
     "local-vllm": "vLLM/qwen4-35b-a3b",
     "local-qwen": "ollama/qwen4:35b-a3b",
+    "antigravity-pro": "OpenRouter/google/gemini-2.5-pro",
+    "antigravity-flash": "OpenRouter/google/gemini-2.5-flash",
+    "antigravity-flash-lite": "OpenRouter/google/gemini-2.5-flash-lite",
+    "codex-gpt": "OpenRouter/openai/gpt-5.4",
+    "codex-mini": "OpenRouter/openai/gpt-5.4-mini",
 }
 _HARNESS_ALLOWED_TOOLS = (
     "Read", "Edit", "Write", "Glob", "Grep",
@@ -623,6 +640,7 @@ def _get_ui_config():
         "spend_guard": sg,
         "model_display_mode": display_mode,
         "model_aliases": _clean_model_aliases(cfg.get("model_aliases")),
+        "pack_profiles": _providers.load_profiles_state(),
         "ngrok_enabled": bool(cfg.get("ngrok_enabled", False)),
         "ngrok_domain": ngrok_domain,
         "ngrok_oauth_provider": oauth_prov,
@@ -644,6 +662,13 @@ def _find_harness_files(run_id):
 
 # (input_per_1m, cache_read_per_1m, cache_write_per_1m, output_per_1m)
 _MODEL_RATES = [
+    ("gemini-2.5-pro", (1.25, 0.31, 1.25, 10.0), "Antigravity / OR", False, False),
+    ("antigravity-pro", (1.25, 0.31, 1.25, 10.0), "Antigravity", False, False),
+    ("antigravity", (0.15, 0.04, 0.15, 0.60), "Antigravity", False, False),
+    ("gemini", (0.15, 0.04, 0.15, 0.60), "Antigravity / OR", False, False),
+    ("codex-gpt", (2.50, 0.625, 2.50, 10.0), "Codex", False, False),
+    ("codex-mini", (0.50, 0.125, 0.50, 2.00), "Codex", False, False),
+    ("gpt-5", (2.50, 0.625, 2.50, 10.0), "Codex / OR", False, False),
     ("deepseek", (0.05, 0.018, 0.05, 0.48), "OpenRouter", False, False),
     ("glm-5.3", (0.074, 0.02, 0.074, 0.24), "OpenRouter", False, False),
     ("glm-flash", (0.074, 0.02, 0.074, 0.24), "OpenRouter", False, False),
@@ -1872,7 +1897,11 @@ def _list_sessions():
     _differentiate_alphas(sessions)
     custom_titles = _clean_custom_titles(_read_wolfeden_config().get("custom_titles"))
     has_api_credits_env = bool(os.environ.get("ANTHROPIC_API_KEY"))
+    profiles_state = _providers.load_profiles_state()
     for s in sessions:
+        s["provider_id"] = _providers.provider_for_model(s.get("model"), s.get("resolved_model"))
+        if not s.get("pack_id"):
+            s["pack_id"] = _providers.session_pack_id(s, state=profiles_state)
         s["auto_title"] = s.get("display_title") or ""
         override = custom_titles.get(s.get("id"))
         if override:
@@ -3671,6 +3700,78 @@ def _new_run_id():
     return "%s-%s" % (stamp, uuid.uuid4().hex[:6])
 
 
+def _spawn_provider_run_thread(run_id, model, cwd, prompt_text, effort="", permission_mode="acceptEdits", meta_updates=None):
+    """Run an Antigravity or Codex turn asynchronously via providers adapter and log to harness JSONL."""
+    meta_path = RUNS_DIR / ("%s.meta.json" % run_id)
+    events_path = RUNS_DIR / ("%s.events.jsonl" % run_id)
+    RUNS_DIR.mkdir(parents=True, exist_ok=True)
+    now = _iso(_utcnow())
+    with events_path.open("a", encoding="utf-8", newline="\n") as handle:
+        handle.write(json.dumps({
+            "type": "harness_user",
+            "timestamp": now,
+            "sender": "user",
+            "text": prompt_text,
+        }, ensure_ascii=False) + "\n")
+
+    def _runner():
+        res = _providers.run_provider_prompt(
+            model=model,
+            prompt=prompt_text,
+            cwd=cwd,
+            effort=effort,
+            permission_mode=permission_mode,
+        )
+        fin = _iso(_utcnow())
+        txt = str(res.get("text") or "").strip()
+        err = str(res.get("error") or "").strip()
+        with events_path.open("a", encoding="utf-8", newline="\n") as handle:
+            if txt:
+                handle.write(json.dumps({
+                    "type": "assistant",
+                    "timestamp": fin,
+                    "message": {
+                        "id": "prv_%s" % uuid.uuid4().hex[:8],
+                        "content": [{"type": "text", "text": txt}],
+                        "usage": {"input_tokens": 0, "output_tokens": 0},
+                    },
+                }, ensure_ascii=False) + "\n")
+            if err and not res.get("ok"):
+                handle.write(json.dumps({
+                    "type": "harness_stderr",
+                    "timestamp": fin,
+                    "text": err,
+                }, ensure_ascii=False) + "\n")
+            handle.write(json.dumps({
+                "type": "result",
+                "timestamp": fin,
+                "subtype": "success" if res.get("ok") else "error",
+                "is_error": not bool(res.get("ok")),
+                "duration_ms": res.get("duration_ms") or 0,
+                "num_turns": 1,
+                "result": txt or err,
+            }, ensure_ascii=False) + "\n")
+        try:
+            cur_meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.is_file() else {}
+            if not isinstance(cur_meta, dict):
+                cur_meta = {}
+            cur_meta.update({
+                "status": "done" if res.get("ok") else "failed",
+                "updated_at": fin,
+                "finished_at": fin,
+                "duration_s": round((res.get("duration_ms") or 0) / 1000.0, 1),
+                "provider_transport": res.get("transport"),
+                "session_id": cur_meta.get("session_id") or run_id,
+            })
+            if isinstance(meta_updates, dict):
+                cur_meta.update(meta_updates)
+            meta_path.write_text(json.dumps(cur_meta, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        except OSError:
+            pass
+
+    threading.Thread(target=_runner, daemon=True).start()
+
+
 def _launch_worker(model, cwd, permission_mode, run_id, label, task_file, resume_session_id="", effort=""):
     args = [
         "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", RUN_WORKER,
@@ -4245,6 +4346,26 @@ def _execute_handoff(source, key, payload):
         (RUNS_DIR / ("%s.meta.json" % new_run_id)).write_text(json.dumps(seed_meta, indent=2) + "\n", encoding="utf-8")
         canonical_new = "harness:%s" % new_run_id
         started_warm = False
+        if target_model.startswith(("antigravity-", "codex-")):
+            _spawn_provider_run_thread(
+                new_run_id,
+                target_model,
+                cwd,
+                prompt_body,
+                effort=meta.get("effort") or "",
+                permission_mode=mode,
+                meta_updates={"pack_id": _providers.session_pack_id({"model": target_model})},
+            )
+            result = {"ok": True, "id": canonical_new, "run_id": new_run_id, "handoff_from": meta["id"], "warm": False}
+            if archive_old:
+                archived = _clean_id_list(cfg.get("archived_ids"))
+                if meta["id"] not in archived:
+                    archived.append(meta["id"])
+                    try:
+                        _write_wolfeden_config({"archived_ids": archived})
+                    except OSError:
+                        pass
+            return result
         if warm_on:
             try:
                 _WARM_POOL.send_message(
@@ -4353,6 +4474,15 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             return
         if len(parts) == 2 and parts[0] == "assets":
             self._serve_asset(parts[1])
+            return
+        if path == "/api/providers" and len(parts) == 2:
+            self._json(200, {
+                "providers": _providers.detect_providers(probe_local=True),
+                "models": list(_providers.PROVIDER_MODELS.values()),
+            })
+            return
+        if path == "/api/profiles" and len(parts) == 2:
+            self._json(200, _providers.load_profiles_state())
             return
         if path == "/api/config" and len(parts) == 2:
             self._json(200, _get_ui_config())
@@ -4567,6 +4697,17 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     return
                 self._json(200, {"ok": True, "id": parts[2]})
                 return
+            if len(parts) == 3 and parts[:2] == ["api", "profiles"]:
+                try:
+                    state = _providers.delete_profile(parts[2])
+                except ValueError as exc:
+                    self._json(400, {"error": str(exc)})
+                    return
+                except LookupError:
+                    self._json(404, {"error": "profile not found"})
+                    return
+                self._json(200, {"ok": True, **state})
+                return
             if len(parts) == 4 and parts[:3] == ["api", "usage", "overage"]:
                 try:
                     _delete_overage_entry(parts[3])
@@ -4655,6 +4796,36 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self._json(500, {"error": "could not store upload: %s" % exc})
                 return
             self._json(201, saved)
+            return
+        if path == "/api/profiles":
+            try:
+                state = _providers.save_profile(payload)
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)})
+                return
+            self._json(200, {"ok": True, **state})
+            return
+        if path == "/api/profiles/active":
+            try:
+                state = _providers.set_active_profile(
+                    profile_id=payload.get("profile_id"),
+                    view_mode=payload.get("view_mode"),
+                )
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)})
+                return
+            self._json(200, {"ok": True, **state})
+            return
+        if len(parts) == 4 and parts[:2] == ["api", "profiles"] and parts[3] == "delete":
+            try:
+                state = _providers.delete_profile(parts[2])
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)})
+                return
+            except LookupError:
+                self._json(404, {"error": "profile not found"})
+                return
+            self._json(200, {"ok": True, **state})
             return
         if path == "/api/config":
             self._post_config(payload)
@@ -5070,6 +5241,23 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
 
         cfg = _read_wolfeden_config()
         warm_on = bool(cfg.get("warm_sessions_enabled", DEFAULT_WARM_SESSIONS_ENABLED))
+        if source == "harness" and model.startswith(("antigravity-", "codex-")):
+            mode = meta.get("permission_mode")
+            if mode not in ALLOWED_PERMISSION_MODES:
+                mode = "acceptEdits"
+            run_id = key
+            recent_ctx = []
+            for it in _session_items(source, key, 0)[1][-6:]:
+                if it.get("kind") in ("user", "assistant") and it.get("text"):
+                    recent_ctx.append("%s: %s" % (it["kind"].upper(), _clip(it["text"], 400)))
+            ctx_prompt = (
+                ("Previous turns for continuity:\n" + "\n".join(recent_ctx) + "\n\nNew message:\n" + msg_body)
+                if recent_ctx
+                else msg_body
+            )
+            _spawn_provider_run_thread(run_id, model, cwd, ctx_prompt, effort=effort, permission_mode=mode)
+            self._json(202, {"ok": True, "run_id": run_id, "id": "harness:%s" % run_id, "warm": False})
+            return
         if warm_on:
             try:
                 if source == "harness":
@@ -5159,14 +5347,39 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if sg_now.get("effective_low_spend") and sg_now.get("maintenance_mode") and _MAINTENANCE_NOTICE not in prompt_body:
             prompt_body = _MAINTENANCE_NOTICE + "\n\n" + prompt_body
         run_id = _new_run_id()
+        now = _iso(_utcnow())
+        one_line = " ".join(prompt.split())
+        if len(one_line) > 60:
+            one_line = one_line[:60]
+        if model.startswith(("antigravity-", "codex-")):
+            RUNS_DIR.mkdir(parents=True, exist_ok=True)
+            seed_meta = {
+                "run_id": run_id,
+                "label": label or one_line,
+                "model": model,
+                "resolved_model": _HARNESS_MODEL_MAP.get(model, model),
+                "cwd": cwd,
+                "permission_mode": mode,
+                "effort": effort or None,
+                "pack_id": _providers.session_pack_id({"model": model}),
+                "status": "running",
+                "pid": None,
+                "started_at": now,
+                "updated_at": now,
+                "finished_at": None,
+                "exit_code": None,
+                "duration_s": None,
+                "session_id": run_id,
+                "usage": None,
+            }
+            (RUNS_DIR / ("%s.meta.json" % run_id)).write_text(json.dumps(seed_meta, indent=2) + "\n", encoding="utf-8")
+            _spawn_provider_run_thread(run_id, model, cwd, prompt_body, effort=effort, permission_mode=mode)
+            self._json(202, {"ok": True, "run_id": run_id, "id": "harness:%s" % run_id})
+            return
         task_file = _write_temp_text(prompt_body)
         try:
             proc = _launch_worker(model, cwd, mode, run_id, label, task_file, effort=effort)
             RUNS_DIR.mkdir(parents=True, exist_ok=True)
-            now = _iso(_utcnow())
-            one_line = " ".join(prompt.split())
-            if len(one_line) > 60:
-                one_line = one_line[:60]
             seed_meta = {
                 "run_id": run_id,
                 "label": label or one_line,

@@ -2,22 +2,26 @@
 """Interactive & agent-native setup wizard for WolfePack (packrun + WolfeDen).
 
 Human usage:
-  python setup.py              Full guided interactive walkthrough
-  python setup.py --demo       Non-interactive preview of all 7 acts
-  python setup.py --check      Run only the live preflight system check
-  python setup.py --glossary   Print the Jargon Decoder & architecture diagrams
-  python setup.py --no-color   Disable ANSI colors
+  python setup.py                         Full guided interactive walkthrough
+  python setup.py --demo                  Non-interactive preview of all 7 acts
+  python setup.py --check                 Run only the live preflight system check
+  python setup.py --glossary              Print the Jargon Decoder & architecture diagrams
+  python setup.py --default-provider P    Set default provider (claude, neon, codex, hybrid)
+  python setup.py --add-provider P        Add an enabled provider without changing default
+  python setup.py --no-color              Disable ANSI colors
 
 Agent-native usage (non-interactive structured JSON):
   python setup.py --agent                  Run safe local installs, output JSON
   python setup.py --agent --dry-run        Inspect state & required human steps
   python setup.py --agent --skip-install   Skip install.ps1/install.sh execution
+  python setup.py --agent --add-provider neon --dry-run
 """
 
 from __future__ import annotations
 
 import argparse
 import ctypes
+import importlib.util
 import json
 import os
 import platform
@@ -38,6 +42,48 @@ WOLFEDEN_DIR = REPO_DIR / "packages" / "wolfeden"
 WOLFE_PACK_REPO = "https://github.com/dion-hagan/wolfepack.git"
 DEFAULT_WOLFEDEN_PORT = 4100
 WOLFEDEN_CONFIG_PATH = Path.home() / ".claude" / "wolfeden.json"
+PROFILES_CONFIG_PATH = Path.home() / ".claude" / "wolfeden-profiles.json"
+SUPPORTED_PROVIDERS = ("claude", "neon", "codex", "hybrid")
+
+BUILTIN_PROVIDER_PROFILES: dict[str, dict[str, object]] = {
+    "claude": {
+        "id": "claude",
+        "name": "Claude (Wolfe · Opus)",
+        "provider": "claude",
+        "alpha_model": "claude-opus-4-6",
+        "pup_models": ["deepseek", "glm", "glm-pro", "local-qwen", "local-vllm"],
+        "description": "Wolfe (Alpha / Opus) with packrun Pups via CCR or local GPU",
+    },
+    "neon": {
+        "id": "neon",
+        "name": "Neon (Antigravity / Gemini)",
+        "provider": "neon",
+        "alpha_model": "antigravity-pro",
+        "pup_models": ["antigravity-pro", "antigravity-flash", "antigravity-flash-lite"],
+        "description": "Gemini 2.5 Pro / Flash / Flash-Lite via OpenRouter CCR or google-antigravity SDK",
+    },
+    "codex": {
+        "id": "codex",
+        "name": "Codex (GPT)",
+        "provider": "codex",
+        "alpha_model": "codex-gpt",
+        "pup_models": ["codex-gpt", "codex-mini"],
+        "description": "OpenAI GPT-5.4 / GPT-5.4-mini via OpenRouter CCR or codex CLI",
+    },
+    "hybrid": {
+        "id": "hybrid",
+        "name": "Hybrid Pack",
+        "provider": "hybrid",
+        "alpha_model": "claude-opus-4-6",
+        "pup_models": [
+            "deepseek", "glm", "glm-pro",
+            "antigravity-pro", "antigravity-flash", "antigravity-flash-lite",
+            "codex-gpt", "codex-mini",
+            "local-qwen", "local-vllm",
+        ],
+        "description": "Multi-provider pack combining Claude, Neon (Gemini), Codex (GPT), and local GPUs",
+    },
+}
 
 
 class Theme:
@@ -338,6 +384,180 @@ def load_wolfeden_config() -> dict[str, object]:
         return {}
 
 
+def load_profiles_config() -> dict[str, object]:
+    """Load ~/.claude/wolfeden-profiles.json if present and valid."""
+    if not PROFILES_CONFIG_PATH.exists():
+        return {}
+    try:
+        data = json.loads(PROFILES_CONFIG_PATH.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _build_profiles_state(
+    base: dict[str, object],
+    provider: str,
+    add_only: bool = False,
+) -> dict[str, object]:
+    """Return updated wolfeden-profiles.json state without mutating inputs or disk."""
+    prov = provider.strip().lower()
+    data: dict[str, object] = dict(base)
+    data["version"] = 1
+
+    raw_profiles = base.get("profiles")
+    profiles: dict[str, object] = dict(raw_profiles) if isinstance(raw_profiles, dict) else {}
+    for key, template in BUILTIN_PROVIDER_PROFILES.items():
+        if key not in profiles:
+            profiles[key] = dict(template)
+
+    raw_enabled = base.get("enabled_providers")
+    existing_enabled: list[str] = []
+    if isinstance(raw_enabled, list):
+        for item in raw_enabled:
+            s = str(item).strip().lower()
+            if s and s not in existing_enabled:
+                existing_enabled.append(s)
+
+    if add_only:
+        raw_active = base.get("active_profile_id")
+        active_id = (
+            str(raw_active).strip().lower()
+            if isinstance(raw_active, str) and raw_active.strip()
+            else "claude"
+        )
+        raw_vm = base.get("view_mode")
+        view_mode = (
+            str(raw_vm).strip().lower()
+            if isinstance(raw_vm, str) and raw_vm.strip()
+            else ("isolated" if active_id in ("neon", "codex") else "all")
+        )
+        new_enabled = list(existing_enabled)
+        if active_id in SUPPORTED_PROVIDERS and active_id not in new_enabled:
+            new_enabled.append(active_id)
+        if "claude" not in new_enabled and active_id == "claude":
+            new_enabled.insert(0, "claude")
+        if prov not in new_enabled:
+            new_enabled.append(prov)
+    else:
+        active_id = prov
+        view_mode = "isolated" if prov in ("neon", "codex") else "all"
+        new_enabled = ["claude"]
+        if prov in ("neon", "codex"):
+            new_enabled.append(prov)
+        elif prov == "hybrid":
+            for extra in ("neon", "codex", "hybrid"):
+                if extra not in new_enabled:
+                    new_enabled.append(extra)
+        for existing in existing_enabled:
+            if existing not in new_enabled:
+                new_enabled.append(existing)
+
+    data["active_profile_id"] = active_id
+    data["view_mode"] = view_mode
+    data["enabled_providers"] = new_enabled
+    data["profiles"] = profiles
+    return data
+
+
+def configure_provider_profile(
+    provider: str,
+    add_only: bool = False,
+    dry_run: bool = False,
+) -> tuple[bool, str]:
+    """Initialize or update ~/.claude/wolfeden-profiles.json for a provider pack."""
+    prov = (provider or "").strip().lower()
+    if prov not in SUPPORTED_PROVIDERS:
+        return False, f"unsupported provider '{provider}'; choose one of: {', '.join(SUPPORTED_PROVIDERS)}"
+
+    base = load_profiles_config()
+    raw_prev_enabled = base.get("enabled_providers")
+    prev_enabled = (
+        {str(p).strip().lower() for p in raw_prev_enabled}
+        if isinstance(raw_prev_enabled, list)
+        else set()
+    )
+    updated = _build_profiles_state(base, prov, add_only=add_only)
+    active_id = str(updated["active_profile_id"])
+    view_mode = str(updated["view_mode"])
+    enabled_list = [str(p) for p in updated["enabled_providers"]]  # type: ignore[union-attr]
+    enabled_str = ", ".join(enabled_list)
+
+    if dry_run:
+        if add_only:
+            return True, f"would add provider '{prov}' (active_profile_id={active_id}, enabled={enabled_str}) -> {PROFILES_CONFIG_PATH}"
+        return True, f"would configure default provider '{prov}' (view_mode={view_mode}, enabled={enabled_str}) -> {PROFILES_CONFIG_PATH}"
+
+    PROFILES_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    PROFILES_CONFIG_PATH.write_text(json.dumps(updated, indent=2) + "\n", encoding="utf-8", newline="\n")
+
+    if add_only:
+        verb = "already enabled, ensured profile for" if prov in prev_enabled and PROFILES_CONFIG_PATH.exists() else "added provider"
+        return True, f"{verb} '{prov}' (active_profile_id={active_id}, enabled={enabled_str}) -> {PROFILES_CONFIG_PATH}"
+    return True, f"configured default provider '{prov}' (view_mode={view_mode}, enabled={enabled_str}) -> {PROFILES_CONFIG_PATH}"
+
+
+def _detect_ccr_installed() -> bool:
+    if platform.system() == "Windows":
+        ccr_wrapper = Path(os.environ.get("APPDATA", "")) / "claude-code-router" / "bin" / "ccr-claude-code-wrapper-claude-code.cmd"
+        return ccr_wrapper.exists()
+    ccr_dir = Path.home() / ".claude-code-router"
+    return ccr_dir.exists() or bool(shutil.which("ccr"))
+
+
+def _has_python_module(mod_name: str) -> bool:
+    try:
+        return importlib.util.find_spec(mod_name) is not None
+    except Exception:
+        return False
+
+
+def get_provider_readiness_hints(provider: str, env: dict[str, object] | None = None) -> list[str]:
+    """Return concise setup/readiness hints for a WolfeDen provider pack."""
+    prov = (provider or "claude").strip().lower()
+    ccr_found = bool(env.get("ccr_found")) if env is not None else _detect_ccr_installed()
+    claude_ok = bool(shutil.which("claude"))
+    codex_cli = bool(shutil.which("codex"))
+    gemini_cli = bool(shutil.which("antigravity") or shutil.which("gemini"))
+    antigravity_sdk = _has_python_module("google_antigravity") or _has_python_module("google.genai")
+
+    hints: list[str] = []
+    if prov in ("claude", "hybrid"):
+        hints.append(
+            "Claude CLI: detected (`claude` ready for Wolfe / Alpha)"
+            if claude_ok
+            else "Claude CLI: not found — install `npm install -g @anthropic-ai/claude-code` and run `/login`"
+        )
+        hints.append(
+            "OpenRouter/CCR: detected (ready for deepseek / glm / glm-pro Pups)"
+            if ccr_found
+            else "OpenRouter/CCR: not configured yet — install CCR and add your OpenRouter profile for Pups"
+        )
+    if prov in ("neon", "hybrid"):
+        hints.append(
+            "Neon via OpenRouter/CCR: ready for `packrun.ps1 -Model antigravity-pro|antigravity-flash|antigravity-flash-lite`"
+            if ccr_found
+            else "Neon via OpenRouter/CCR: configure CCR + OpenRouter to run `antigravity-pro/flash/flash-lite` via packrun"
+        )
+        hints.append(
+            "Neon native SDK/CLI: detected (`google-antigravity` / Gemini CLI available)"
+            if (antigravity_sdk or gemini_cli)
+            else "Neon native path (optional): install `google-antigravity` SDK or `gemini` CLI if bypassing OpenRouter/CCR"
+        )
+    if prov in ("codex", "hybrid"):
+        hints.append(
+            "Codex via OpenRouter/CCR: ready for `packrun.ps1 -Model codex-gpt|codex-mini`"
+            if ccr_found
+            else "Codex via OpenRouter/CCR: configure CCR + OpenRouter to run `codex-gpt/codex-mini` via packrun"
+        )
+        hints.append(
+            "Codex native CLI: detected (`codex` on PATH)"
+            if codex_cli
+            else "Codex native path (optional): install `npm install -g @openai/codex` if using native `codex` CLI instead of OpenRouter/CCR"
+        )
+    return hints
+
+
 def detect_default_projects_dir() -> str:
     cfg_val = load_wolfeden_config().get("default_cwd")
     if isinstance(cfg_val, str) and cfg_val.strip():
@@ -418,6 +638,19 @@ def detect_environment() -> dict[str, object]:
         except Exception:
             pass
 
+    profiles_cfg = load_profiles_config()
+    raw_enabled_provs = profiles_cfg.get("enabled_providers")
+    enabled_provs = (
+        [str(p) for p in raw_enabled_provs if str(p).strip()]
+        if isinstance(raw_enabled_provs, list)
+        else []
+    )
+    active_prov = (
+        str(profiles_cfg.get("active_profile_id") or "claude")
+        if PROFILES_CONFIG_PATH.exists() and profiles_cfg
+        else None
+    )
+
     info: dict[str, object] = {
         "os": system,
         "arch": platform.machine(),
@@ -430,6 +663,9 @@ def detect_environment() -> dict[str, object]:
         "config_placeholders": config_placeholders,
         "default_cwd": detect_default_projects_dir(),
         "wolfeden_config_exists": WOLFEDEN_CONFIG_PATH.exists(),
+        "profiles_config_exists": PROFILES_CONFIG_PATH.exists(),
+        "active_provider": active_prov,
+        "enabled_providers": enabled_provs,
         "auto_update": bool(load_wolfeden_config().get("auto_update", False)),
         "ngrok_enabled": bool(load_wolfeden_config().get("ngrok_enabled", False)),
     }
@@ -541,6 +777,16 @@ def print_preflight(t: Theme, env: dict[str, object]) -> None:
 
     proj_badge = t.emerald("[OK]      ") if env["wolfeden_config_exists"] else t.cyan("[AUTO]    ")
     rows.append(f"  {proj_badge} {'Projects directory':<20} {t.dim(str(env['default_cwd']))}")
+
+    if env["profiles_config_exists"]:
+        enabled_list = env.get("enabled_providers") or []
+        enabled_txt = ", ".join(str(p) for p in enabled_list) if isinstance(enabled_list, list) and enabled_list else str(env.get("active_provider") or "claude")
+        prov_badge = t.emerald("[OK]      ")
+        prov_detail = f"default={env.get('active_provider') or 'claude'} (enabled: {enabled_txt})"
+    else:
+        prov_badge = t.gold("[SETUP]   ")
+        prov_detail = "configured in Act 4"
+    rows.append(f"  {prov_badge} {'Provider profile':<20} {t.dim(prov_detail)}")
 
     au_on = bool(env["auto_update"])
     au_badge = t.emerald("[ON]      ") if au_on else t.dim("[OFF]     ")
@@ -841,11 +1087,59 @@ def run_act3_wolfepack(t: Theme, env: dict[str, object], demo: bool) -> None:
         )
 
 
-def run_act4_ccr(t: Theme, env: dict[str, object], demo: bool) -> str:
+def run_act4_ccr(
+    t: Theme,
+    env: dict[str, object],
+    demo: bool,
+    default_provider: str | None = None,
+) -> tuple[str, str]:
     print_act_header(
-        t, 4, 7, "Pup Brains & Cost Control (CCR + OpenRouter)",
-        "Choose where your packrun Pups run — and keep your Alpha subscription safe."
+        t, 4, 7, "Provider Pack & Pup Brains (CCR + OpenRouter)",
+        "Choose your default WolfeDen provider and where packrun Pups run."
     )
+
+    provider_menu = {
+        "1": "claude",
+        "2": "neon",
+        "3": "codex",
+        "4": "hybrid",
+    }
+    reverse_menu = {v: k for k, v in provider_menu.items()}
+
+    if default_provider:
+        chosen_provider = default_provider
+        if demo:
+            print(t.dim(f"  [demo] Would configure default provider '{chosen_provider}' -> {PROFILES_CONFIG_PATH}\n"))
+        else:
+            ok_p, msg_p = configure_provider_profile(chosen_provider, add_only=False, dry_run=False)
+            print(t.emerald(f"  [OK] {msg_p}\n") if ok_p else t.rose(f"  {msg_p}\n"))
+    elif not PROFILES_CONFIG_PATH.exists() or not default_provider:
+        print("  Choose your first / default provider pack:")
+        print(f"    {t.bold('1.')} {t.amber('Claude (Wolfe · Opus)')}          (Recommended: Alpha on Claude sub + Pups)")
+        print(f"    {t.bold('2.')} {t.cyan('Neon (Antigravity / Gemini)')}    (Gemini 2.5 Pro / Flash isolated workspace)")
+        print(f"    {t.bold('3.')} {t.emerald('Codex (GPT)')}                  (OpenAI GPT-5.4 / Mini isolated workspace)")
+        print(f"    {t.bold('4.')} {t.violet('Hybrid Pack')}                  (Claude + Neon + Codex all enabled)")
+        cur_active = str(env.get("active_provider") or "")
+        default_num = reverse_menu.get(cur_active, "1") if PROFILES_CONFIG_PATH.exists() else "1"
+        p_choice = ask(t, "Choose 1, 2, 3, or 4", default=default_num, demo=demo)
+        chosen_provider = provider_menu.get(p_choice.strip(), "claude")
+        if demo:
+            print(t.dim(f"  [demo] Would save default provider '{chosen_provider}' -> {PROFILES_CONFIG_PATH}\n"))
+        else:
+            ok_p, msg_p = configure_provider_profile(chosen_provider, add_only=False, dry_run=False)
+            print(t.emerald(f"  [OK] {msg_p}\n") if ok_p else t.rose(f"  {msg_p}\n"))
+
+    readiness_hints = get_provider_readiness_hints(chosen_provider, env)
+    print(
+        box(
+            t,
+            f"PROVIDER READINESS ({chosen_provider.upper()})",
+            [f"  * {hint}" for hint in readiness_hints],
+            color_fn=t.cyan,
+        )
+    )
+    print()
+
     chart = [
         "  Weekly spend for heavy multi-agent coding (after your Claude sub):",
         "",
@@ -906,7 +1200,7 @@ def run_act4_ccr(t: Theme, env: dict[str, object], demo: bool) -> str:
         print()
         print(t.gold("  Install CCR: ") + t.bold("npm install -g @musistudio/claude-code-router@latest") + t.dim(" (or desktop app)"))
         print(t.gold("  Open CCR UI: ") + t.bold("ccr ui") + t.dim(" -> add OpenRouter provider -> save profile"))
-    return choice
+    return choice, chosen_provider
 
 
 def run_act5_install_skill(t: Theme, demo: bool) -> None:
@@ -977,11 +1271,22 @@ def run_act7_launchpad(
     auto_update: bool | None = None,
     ngrok_enabled: bool | None = None,
     app_shortcut: bool | None = None,
+    active_provider: str | None = None,
 ) -> None:
     print_act_header(
         t, 7, 7, "Launchpad: Step Into WolfeDen",
         "Start the cozy WolfeDen UI and watch your Alpha, Beta & Pup threads live."
     )
+    profiles_cfg = load_profiles_config()
+    resolved_provider = active_provider or str(profiles_cfg.get("active_profile_id") or "claude")
+    raw_enabled = profiles_cfg.get("enabled_providers")
+    enabled_list = (
+        [str(p) for p in raw_enabled if str(p).strip()]
+        if isinstance(raw_enabled, list) and raw_enabled
+        else (["claude", resolved_provider] if resolved_provider in ("neon", "codex") else ["claude"])
+    )
+    print(f"  {t.bold('Active provider pack:')} {t.cyan(resolved_provider)} {t.dim('(enabled: ' + ', '.join(enabled_list) + ')')}")
+    print(t.dim(f"  Add more anytime: python {REPO_DIR / 'setup.py'} --add-provider neon|codex|hybrid\n"))
     suggested = projects_dir or detect_default_projects_dir()
     print(box(t, "WHY ENABLE NGROK REMOTE ACCESS? (OPTIONAL)", [
         f"{t.bold('Check in on your Pack from your phone:')} WolfeDen can launch `ngrok`",
@@ -1115,6 +1420,8 @@ def run_agent_mode(
     auto_update: bool | None = None,
     ngrok_enabled: bool | None = None,
     app_shortcut: bool | None = None,
+    default_provider: str | None = None,
+    add_provider: str | None = None,
 ) -> int:
     """Non-interactive setup mode returning structured JSON for AI coding agents."""
     env = detect_environment()
@@ -1122,6 +1429,32 @@ def run_agent_mode(
     is_win = env["os"] == "Windows"
 
     actions_taken: list[dict[str, object]] = []
+    effective_profiles = load_profiles_config()
+    if default_provider:
+        ok_prov, msg_prov = configure_provider_profile(default_provider, add_only=False, dry_run=dry_run)
+        actions_taken.append({"step": "provider_setup", "ok": ok_prov, "detail": msg_prov})
+        if ok_prov:
+            effective_profiles = _build_profiles_state(effective_profiles, default_provider, add_only=False)
+    if add_provider:
+        ok_add, msg_add = configure_provider_profile(add_provider, add_only=True, dry_run=dry_run)
+        actions_taken.append({"step": "provider_setup", "ok": ok_add, "detail": msg_add})
+        if ok_add:
+            effective_profiles = _build_profiles_state(effective_profiles, add_provider, add_only=True)
+    if not default_provider and not add_provider:
+        if not skip_install and not PROFILES_CONFIG_PATH.exists():
+            ok_prov, msg_prov = configure_provider_profile("claude", add_only=False, dry_run=dry_run)
+            actions_taken.append({"step": "provider_setup", "ok": ok_prov, "detail": msg_prov})
+            if ok_prov:
+                effective_profiles = _build_profiles_state(effective_profiles, "claude", add_only=False)
+        elif PROFILES_CONFIG_PATH.exists():
+            cur_act = str(effective_profiles.get("active_profile_id") or "claude")
+            cur_en = [str(p) for p in (effective_profiles.get("enabled_providers") or [])] if isinstance(effective_profiles.get("enabled_providers"), list) else []
+            actions_taken.append({
+                "step": "provider_setup",
+                "ok": True,
+                "detail": f"provider profiles already configured (active={cur_act}, enabled={', '.join(cur_en)}) -> {PROFILES_CONFIG_PATH}",
+            })
+
     target_dir = projects_dir or detect_default_projects_dir()
     if projects_dir or (not skip_install and not WOLFEDEN_CONFIG_PATH.exists()):
         ok_cfg, msg_cfg = save_wolfeden_config(target_dir, dry_run=dry_run)
@@ -1232,6 +1565,18 @@ def run_agent_mode(
             "verify_cmd": "python setup.py --check",
         })
 
+    active_provider = str(effective_profiles.get("active_profile_id") or "claude") if effective_profiles else "claude"
+    raw_eff_enabled = effective_profiles.get("enabled_providers") if effective_profiles else None
+    enabled_providers = (
+        [str(p) for p in raw_eff_enabled if str(p).strip()]
+        if isinstance(raw_eff_enabled, list)
+        else ["claude"]
+    )
+    provider_readiness = {
+        prov: get_provider_readiness_hints(prov, env)
+        for prov in (enabled_providers or [active_provider])
+    }
+
     has_required_action = any(a["priority"] == "required" for a in user_actions) or bool(user_actions)
     payload = {
         "schema_version": 1,
@@ -1242,6 +1587,10 @@ def run_agent_mode(
         "auto_update": bool(auto_update if auto_update is not None else load_wolfeden_config().get("auto_update", False)),
         "ngrok_enabled": bool(ngrok_enabled if ngrok_enabled is not None else load_wolfeden_config().get("ngrok_enabled", False)),
         "wolfeden_config_path": str(WOLFEDEN_CONFIG_PATH),
+        "profiles_config_path": str(PROFILES_CONFIG_PATH),
+        "active_provider": active_provider,
+        "enabled_providers": enabled_providers,
+        "provider_readiness": provider_readiness,
         "os": env["os"],
         "arch": env["arch"],
         "gpu": env["gpu"],
@@ -1295,6 +1644,10 @@ def main() -> int:
                           help="Create Start Menu / Desktop standalone Edge/Chrome app shortcuts for WolfeDen.")
     sc_group.add_argument("--no-app-shortcut", dest="app_shortcut", action="store_false",
                           help="Skip creating desktop/Start Menu app shortcuts.")
+    parser.add_argument("--default-provider", choices=SUPPORTED_PROVIDERS, default=None,
+                        help="Set the default WolfeDen provider pack (claude, neon, codex, hybrid).")
+    parser.add_argument("--add-provider", choices=SUPPORTED_PROVIDERS, default=None,
+                        help="Add an enabled provider (claude, neon, codex, hybrid) to ~/.claude/wolfeden-profiles.json without changing an existing default.")
     parser.add_argument("--demo", action="store_true", help="Non-interactive preview of the full 7-act walkthrough.")
     parser.add_argument("--check", action="store_true", help="Run only the live preflight system check.")
     parser.add_argument("--glossary", action="store_true", help="Print the Jargon Decoder & architecture diagrams.")
@@ -1309,9 +1662,25 @@ def main() -> int:
             auto_update=args.auto_update,
             ngrok_enabled=args.ngrok_enabled,
             app_shortcut=args.app_shortcut,
+            default_provider=args.default_provider,
+            add_provider=args.add_provider,
         )
 
     t = Theme(enabled=not args.no_color)
+
+    if args.add_provider:
+        if args.default_provider:
+            ok_def, msg_def = configure_provider_profile(args.default_provider, add_only=False, dry_run=args.dry_run)
+            print(t.emerald(f"  [OK] {msg_def}") if ok_def else t.rose(f"  [ERR] {msg_def}"))
+            if not ok_def:
+                return 1
+        ok_add, msg_add = configure_provider_profile(args.add_provider, add_only=True, dry_run=args.dry_run)
+        print(t.emerald(f"  [OK] {msg_add}") if ok_add else t.rose(f"  [ERR] {msg_add}"))
+        if ok_add:
+            hints = get_provider_readiness_hints(args.add_provider)
+            print(box(t, f"PROVIDER READY CHECK ({args.add_provider.upper()})", [f"  * {h}" for h in hints], color_fn=t.cyan))
+            return 0
+        return 1
 
     if args.check:
         print_welcome_banner(t)
@@ -1343,7 +1712,7 @@ def main() -> int:
     run_act3_wolfepack(t, env, demo=args.demo)
     pause_step(t, demo=args.demo)
 
-    strategy = run_act4_ccr(t, env, demo=args.demo)
+    strategy, chosen_provider = run_act4_ccr(t, env, demo=args.demo, default_provider=args.default_provider)
     pause_step(t, demo=args.demo)
 
     run_act5_install_skill(t, demo=args.demo)
@@ -1359,6 +1728,7 @@ def main() -> int:
         auto_update=args.auto_update,
         ngrok_enabled=args.ngrok_enabled,
         app_shortcut=args.app_shortcut,
+        active_provider=chosen_provider,
     )
     print(t.bold(t.amber("\nAll set! Welcome to the Den.\n")))
     return 0
