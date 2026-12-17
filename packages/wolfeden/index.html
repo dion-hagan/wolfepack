@@ -660,6 +660,69 @@ button, input, select, textarea { font: inherit; color: inherit; }
   padding: 5px 8px;
   font-size: 12px;
 }
+.mention-chips { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; margin-bottom: 6px; }
+.mention-chip {
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--muted);
+  border-radius: 999px;
+  padding: 2px 8px;
+  font-size: 11px;
+  font-family: var(--mono);
+  cursor: pointer;
+}
+.mention-chip:hover { color: var(--text); border-color: var(--claude); background: rgba(232, 156, 82, 0.12); }
+.council-list-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 8px 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--dim);
+}
+.council-turn {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  padding: 12px 14px;
+  margin-bottom: 10px;
+}
+.council-turn.user { border-color: rgba(232, 156, 82, 0.35); background: rgba(232, 156, 82, 0.06); }
+.council-turn-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.council-speaker { display: inline-flex; align-items: center; gap: 8px; font-weight: 600; font-size: 13px; }
+.council-avatar {
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 700;
+  color: #161311;
+  flex-shrink: 0;
+}
+.alpha-check-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  font-size: 12px;
+  cursor: pointer;
+}
+.alpha-check-pill input { accent-color: var(--claude); cursor: pointer; }
 
 .role-tag {
   font-size: 10px;
@@ -2242,6 +2305,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
           <div class="brand-sub">Warm home base for the pack</div>
         </div>
         <div class="brand-actions">
+          <button class="btn-ghost" id="openCouncilBtn" type="button" title="Start an Alpha-to-Alpha Council strategy session" style="font-size:11.5px;padding:4px 8px">Council</button>
           <button class="btn-new" id="openNewModal">+ Send a Pup</button>
           <button class="btn-icon" id="notifyToggleBtn" type="button" title="Enable desktop notifications" aria-label="Toggle desktop notifications" aria-pressed="false">
             <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -2375,6 +2439,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
           <input type="file" id="attachImgInput" accept="image/png,image/jpeg,image/webp,image/gif" style="display:none">
           <button class="btn-ghost" id="attachImgBtn" type="button" title="Attach image (or Ctrl+V paste / drag &amp; drop)" style="font-size:11.5px;padding:3px 9px;margin-left:auto">+ Image</button>
         </div>
+        <div class="mention-chips" id="mentionChipsRow" style="display:none"></div>
         <div class="attach-bar" id="attachmentBar"></div>
         <div class="composer-box">
           <textarea id="replyInput" rows="1" placeholder="Select a session to message this agent directly..." disabled></textarea>
@@ -2927,6 +2992,43 @@ table.usage-table tr:last-child td { border-bottom: none; }
   </main>
 </div>
 
+<div class="modal-backdrop" id="councilModal">
+  <div class="modal">
+    <div class="modal-head">
+      <h3>Start an Alpha-to-Alpha Council</h3>
+      <button class="btn-ghost" id="closeCouncilModal" type="button">Close</button>
+    </div>
+    <div class="error-banner" id="councilError"></div>
+    <div class="field">
+      <label>Participating Alphas (choose 2+)</label>
+      <div id="councilParticipantsRow" style="display:flex;flex-wrap:wrap;gap:6px"></div>
+    </div>
+    <div class="field-grid-2">
+      <div class="field">
+        <label for="councilRoundsSelect">Rounds</label>
+        <select id="councilRoundsSelect">
+          <option value="1">1 round (quick consult)</option>
+          <option value="2" selected>2 rounds (strategy exchange)</option>
+          <option value="3">3 rounds (deep debate)</option>
+          <option value="4">4 rounds</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="councilCwdInput">Working Directory</label>
+        <input id="councilCwdInput" type="text" list="recentCwds" placeholder="Project workspace path">
+      </div>
+    </div>
+    <div class="field">
+      <label for="councilTopicInput">Topic / Question for the Council</label>
+      <textarea id="councilTopicInput" rows="3" placeholder="e.g. Compare migrating the queue to Postgres LISTEN/NOTIFY vs keeping polling, and split the rollout steps."></textarea>
+    </div>
+    <div class="modal-actions">
+      <button class="btn-ghost" id="cancelCouncilModal" type="button">Cancel</button>
+      <button class="btn-send" id="startCouncilBtn" type="button">Convene Council</button>
+    </div>
+  </div>
+</div>
+
 <div class="modal-backdrop" id="handoffModal">
   <div class="modal">
     <div class="modal-head">
@@ -3211,6 +3313,10 @@ table.usage-table tr:last-child td { border-bottom: none; }
     lastSpendAlertKey: "",
     providers: {},
     packProfiles: { active_profile_id: "claude", view_mode: "all", enabled_providers: {}, profiles: [] },
+    alphas: [],
+    councils: [],
+    activeCouncilId: null,
+    activeCouncil: null,
     modelDisplayMode: "claude",
     modelAliases: {
       "glm-pro": "Opus",
@@ -3406,6 +3512,17 @@ table.usage-table tr:last-child td { border-bottom: none; }
     packSaveMsg: document.getElementById("packSaveMsg"),
     cancelCustomPackBtn: document.getElementById("cancelCustomPackBtn"),
     saveCustomPackBtn: document.getElementById("saveCustomPackBtn"),
+    openCouncilBtn: document.getElementById("openCouncilBtn"),
+    mentionChipsRow: document.getElementById("mentionChipsRow"),
+    councilModal: document.getElementById("councilModal"),
+    closeCouncilModal: document.getElementById("closeCouncilModal"),
+    cancelCouncilModal: document.getElementById("cancelCouncilModal"),
+    startCouncilBtn: document.getElementById("startCouncilBtn"),
+    councilError: document.getElementById("councilError"),
+    councilParticipantsRow: document.getElementById("councilParticipantsRow"),
+    councilRoundsSelect: document.getElementById("councilRoundsSelect"),
+    councilCwdInput: document.getElementById("councilCwdInput"),
+    councilTopicInput: document.getElementById("councilTopicInput"),
     spendBanners: document.getElementById("spendBanners"),
     quotaSourcePill: document.getElementById("quotaSourcePill"),
     quotaHintText: document.getElementById("quotaHintText"),
@@ -4210,6 +4327,23 @@ table.usage-table tr:last-child td { border-bottom: none; }
     }
     for (const r of roots) {
       frag.appendChild(renderNode(r, 0));
+    }
+    if (Array.isArray(state.councils)) {
+      const cHdr = document.createElement("div");
+      cHdr.className = "council-list-hdr";
+      cHdr.innerHTML = '<span>Councils (' + state.councils.length + ')</span><button class="btn-ghost" type="button" data-new-council="1" style="font-size:10.5px;padding:1px 6px">+ New</button>';
+      frag.appendChild(cHdr);
+      for (const c of state.councils.slice(0, 10)) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "session-item" + (state.activeCouncilId === c.id ? " active" : "");
+        const names = (c.participants || []).map(function (p) { return "@" + p.handle; }).join(" + ");
+        const st = c.status || "done";
+        btn.innerHTML = '<div class="session-title-row"><span class="session-title"><span class="status-dot ' + esc(st === "done" ? "completed" : st) + '"></span>' + esc((c.topic || "Council").slice(0, 44)) + '</span></div>'
+          + '<div class="session-meta"><span class="badge badge-claude">Council</span><span>' + esc(names) + '</span><span>' + esc(relTime(c.updated_at)) + '</span></div>';
+        btn.addEventListener("click", function () { selectCouncil(c.id); });
+        frag.appendChild(btn);
+      }
     }
     el.sessionList.replaceChildren(frag);
   }
@@ -5016,6 +5150,10 @@ table.usage-table tr:last-child td { border-bottom: none; }
       state.packProfiles = data.pack_profiles;
       renderPackControls();
     }
+    if (Array.isArray(data.alphas)) {
+      state.alphas = data.alphas;
+      renderMentionChips();
+    }
     if (Array.isArray(data.pinned_ids)) {
       state.pinnedIds = new Set(data.pinned_ids);
       try { localStorage.setItem(PINS_LS_KEY, JSON.stringify(data.pinned_ids)); } catch (_) {}
@@ -5351,6 +5489,8 @@ table.usage-table tr:last-child td { border-bottom: none; }
   async function selectSession(id) {
     if (!id) return;
     disconnectStream();
+    state.activeCouncilId = null;
+    state.activeCouncil = null;
     state.userClearedActive = false;
     state.activeId = id;
     state.totalItems = 0;
@@ -5388,6 +5528,10 @@ table.usage-table tr:last-child td { border-bottom: none; }
   }
 
   async function sendReply() {
+    if (state.activeCouncilId) {
+      await sendCouncilMessage();
+      return;
+    }
     const rawMsg = el.replyInput.value.trim();
     const attLines = state.attachments.map(function (a) { return "[Attached image: " + a.path + "]"; });
     const msg = attLines.length ? (attLines.join("\n") + (rawMsg ? "\n\n" + rawMsg : "")) : rawMsg;
@@ -5414,6 +5558,10 @@ table.usage-table tr:last-child td { border-bottom: none; }
         el.replyInput.style.height = "auto";
         state.attachments = [];
         renderAttachmentBar();
+        if (Array.isArray(data.consulted_alphas) && data.consulted_alphas.length) {
+          el.composerStatus.textContent = "Sent · Consulted @" + data.consulted_alphas.join(", @") + " in Council";
+          fetchCouncils();
+        }
         if (data.id && data.id !== state.activeId) {
           await fetchSessions();
           await selectSession(data.id);
@@ -5431,6 +5579,13 @@ table.usage-table tr:last-child td { border-bottom: none; }
   }
 
   async function stopActiveSession() {
+    if (state.activeCouncilId) {
+      try {
+        await fetch("/api/councils/" + encodeURIComponent(state.activeCouncilId) + "/stop", { method: "POST", body: "{}" });
+        await pollActiveCouncil();
+      } catch (_) {}
+      return;
+    }
     if (!state.activeId || state.stopInFlight) return;
     el.replyError.classList.remove("show");
     state.stopInFlight = true;
@@ -7046,17 +7201,245 @@ table.usage-table tr:last-child td { border-bottom: none; }
     navigator.serviceWorker.register("/sw.js").catch(function () {});
   }
 
+  function renderMentionChips() {
+    if (!el.mentionChipsRow) return;
+    const list = Array.isArray(state.alphas) ? state.alphas : [];
+    if (!list.length) {
+      el.mentionChipsRow.style.display = "none";
+      el.mentionChipsRow.innerHTML = "";
+      return;
+    }
+    el.mentionChipsRow.style.display = "flex";
+    el.mentionChipsRow.innerHTML = '<span style="font-size:11px;color:var(--dim)">Consult Alpha:</span>' + list.map(function (a) {
+      return '<button class="mention-chip" type="button" data-mention="' + esc(a.handle) + '" title="' + esc((a.name || a.handle) + " · " + (a.model || "")) + '">@' + esc(a.handle) + '</button>';
+    }).join("");
+  }
+
+  if (el.mentionChipsRow) {
+    el.mentionChipsRow.addEventListener("click", function (ev) {
+      const btn = ev.target.closest("[data-mention]");
+      if (!btn || el.replyInput.disabled) return;
+      const tag = "@" + btn.dataset.mention + " ";
+      const cur = el.replyInput.value || "";
+      el.replyInput.value = cur && !cur.endsWith(" ") ? (cur + " " + tag) : (cur + tag);
+      el.replyInput.focus();
+    });
+  }
+
+  if (el.sessionList) {
+    el.sessionList.addEventListener("click", function (ev) {
+      if (ev.target.closest("[data-new-council]")) openCouncilModal();
+    });
+  }
+
+  async function fetchCouncils() {
+    try {
+      const res = await fetch("/api/councils");
+      if (!res.ok) return;
+      const data = await res.json();
+      if (Array.isArray(data.councils)) {
+        state.councils = data.councils;
+        renderSidebar();
+      }
+    } catch (_) {}
+  }
+
+  function renderCouncilThread(c) {
+    if (!c || state.activeCouncilId !== c.id || state.view !== "threads") return;
+    state.activeCouncil = c;
+    el.threadHeader.style.display = "flex";
+    el.hdrTitle.textContent = "Council · " + (c.topic || "").slice(0, 64);
+    el.hdrRole.style.display = "inline-block";
+    el.hdrRole.className = "role-tag role-alpha";
+    el.hdrRole.textContent = "Alpha Council";
+    el.hdrModel.className = "badge badge-claude";
+    el.hdrModel.textContent = (c.participants || []).map(function (p) { return p.name; }).join(" ↔ ");
+    el.hdrEffort.style.display = "none";
+    el.hdrCwd.textContent = c.cwd || state.defaultCwd || "(default cwd)";
+    el.hdrPr.style.display = "none";
+    el.hdrSid.style.display = "none";
+    el.hdrDrawerBtn.style.display = "none";
+    if (el.hdrHandoffBtn) el.hdrHandoffBtn.style.display = "none";
+    el.hdrPinBtn.style.display = "none";
+    el.hdrArchiveBtn.style.display = "none";
+    el.hdrWarm.style.display = "none";
+    if (el.hdrContext) el.hdrContext.style.display = "none";
+    el.hdrCost.style.display = "none";
+    el.hdrCache.style.display = "none";
+    el.hdrTokens.style.display = "none";
+    const running = c.status === "running";
+    el.hdrDot.className = "status-dot " + (c.status === "done" ? "completed" : (c.status || "idle"));
+    el.hdrStatusText.textContent = c.status || "done";
+    el.hdrStopBtn.style.display = running ? "inline-flex" : "none";
+    el.hdrStopBtn.disabled = false;
+    el.composerStopBtn.style.display = running ? "inline-flex" : "none";
+    el.replyModel.disabled = true;
+    el.replyEffort.disabled = true;
+    el.replyInput.disabled = running;
+    el.replySend.disabled = running;
+    el.replyInput.placeholder = running ? "Council Alphas are deliberating..." : "Guide the Council or target an Alpha with @handle...";
+
+    const turns = Array.isArray(c.turns) ? c.turns : [];
+    const alphaColorMap = {};
+    for (const p of (c.participants || [])) {
+      alphaColorMap[p.handle] = p.color || "#e89c52";
+    }
+    el.threadInner.innerHTML = turns.map(function (t) {
+      const isUser = t.speaker_type === "user";
+      const bg = isUser ? "#e89c52" : (alphaColorMap[t.handle] || "#5bc0eb");
+      const initials = (t.speaker || "A").slice(0, 1).toUpperCase();
+      const handleTag = t.handle ? (' <span class="mono" style="color:var(--dim);font-weight:400">@' + esc(t.handle) + '</span>') : "";
+      const modTag = t.model ? ('<span class="badge badge-' + badgeFamily(t.model) + '">' + esc(displayModelLabel(t.model)) + '</span>') : "";
+      const body = t.error
+        ? ('<div style="color:var(--danger);font-size:12.5px">Error: ' + esc(t.error) + '</div>')
+        : ('<div class="msg-body">' + renderMarkdown(t.text || "") + '</div>');
+      return '<div class="council-turn' + (isUser ? ' user' : '') + '">'
+        + '<div class="council-turn-head"><div class="council-speaker">'
+        + '<span class="council-avatar" style="background:' + esc(bg) + '">' + esc(initials) + '</span>'
+        + '<span>' + esc(t.speaker || "Alpha") + handleTag + '</span>' + modTag
+        + '</div><span class="mono" style="color:var(--dim);font-size:11px">Round ' + esc(t.round) + ' · ' + esc(relTime(t.timestamp)) + '</span></div>'
+        + body + '</div>';
+    }).join("");
+  }
+
+  async function selectCouncil(cid) {
+    if (!cid) return;
+    disconnectStream();
+    state.activeId = null;
+    state.activeMeta = null;
+    state.activeCouncilId = cid;
+    state.userClearedActive = false;
+    if (state.view !== "threads") switchView("threads");
+    if (isMobileLayout()) setSidebarCollapsed(true, false);
+    renderSidebar();
+    await pollActiveCouncil();
+  }
+
+  async function pollActiveCouncil() {
+    if (!state.activeCouncilId) return;
+    try {
+      const res = await fetch("/api/councils/" + encodeURIComponent(state.activeCouncilId));
+      if (!res.ok) return;
+      const data = await res.json();
+      renderCouncilThread(data);
+    } catch (_) {}
+  }
+
+  async function sendCouncilMessage() {
+    const msg = (el.replyInput.value || "").trim();
+    if (!msg || !state.activeCouncilId || state.replyInFlight) return;
+    state.replyInFlight = true;
+    el.replyError.classList.remove("show");
+    try {
+      const res = await fetch("/api/councils/" + encodeURIComponent(state.activeCouncilId) + "/message", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: msg }),
+      });
+      const data = await res.json().catch(function () { return {}; });
+      if (!res.ok) {
+        el.replyError.textContent = data.error || ("HTTP " + res.status);
+        el.replyError.classList.add("show");
+        return;
+      }
+      el.replyInput.value = "";
+      el.replyInput.style.height = "auto";
+      if (data.council) renderCouncilThread(data.council);
+      await fetchCouncils();
+    } catch (err) {
+      el.replyError.textContent = err.message;
+      el.replyError.classList.add("show");
+    } finally {
+      state.replyInFlight = false;
+    }
+  }
+
+  function openCouncilModal() {
+    if (!el.councilModal) return;
+    el.councilError.classList.remove("show");
+    const alphas = Array.isArray(state.alphas) && state.alphas.length ? state.alphas : [
+      { handle: "wolfe", name: "Wolfe", model: "claude-opus" },
+      { handle: "neon", name: "Neon", model: "antigravity-pro" },
+    ];
+    el.councilParticipantsRow.innerHTML = alphas.map(function (a, i) {
+      const checked = (a.handle === "wolfe" || a.handle === "neon" || i < 2) ? " checked" : "";
+      return '<label class="alpha-check-pill"><input type="checkbox" value="' + esc(a.handle) + '"' + checked + '><span>' + esc(a.name) + ' (@' + esc(a.handle) + ')</span></label>';
+    }).join("");
+    if (el.councilCwdInput && !el.councilCwdInput.value) el.councilCwdInput.value = state.defaultCwd || "";
+    el.councilModal.classList.add("open");
+    if (el.councilTopicInput) el.councilTopicInput.focus();
+  }
+
+  function closeCouncilModal() {
+    if (el.councilModal) el.councilModal.classList.remove("open");
+  }
+
+  if (el.openCouncilBtn) el.openCouncilBtn.addEventListener("click", openCouncilModal);
+  if (el.closeCouncilModal) el.closeCouncilModal.addEventListener("click", closeCouncilModal);
+  if (el.cancelCouncilModal) el.cancelCouncilModal.addEventListener("click", closeCouncilModal);
+  if (el.councilModal) {
+    el.councilModal.addEventListener("click", function (ev) { if (ev.target === el.councilModal) closeCouncilModal(); });
+  }
+  if (el.startCouncilBtn) {
+    el.startCouncilBtn.addEventListener("click", async function () {
+      const topic = (el.councilTopicInput.value || "").trim();
+      const parts = Array.from(el.councilParticipantsRow.querySelectorAll("input:checked")).map(function (i) { return i.value; });
+      if (parts.length < 2) {
+        el.councilError.textContent = "Select at least 2 Alphas to convene a Council.";
+        el.councilError.classList.add("show");
+        return;
+      }
+      if (!topic) {
+        el.councilError.textContent = "Enter a strategy question or topic.";
+        el.councilError.classList.add("show");
+        return;
+      }
+      el.startCouncilBtn.disabled = true;
+      el.councilError.classList.remove("show");
+      try {
+        const res = await fetch("/api/councils", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            topic: topic,
+            participants: parts,
+            max_rounds: Number(el.councilRoundsSelect.value || 2),
+            cwd: (el.councilCwdInput.value || "").trim() || state.defaultCwd || "",
+          }),
+        });
+        const data = await res.json().catch(function () { return {}; });
+        if (!res.ok) {
+          el.councilError.textContent = data.error || ("HTTP " + res.status);
+          el.councilError.classList.add("show");
+          return;
+        }
+        el.councilTopicInput.value = "";
+        closeCouncilModal();
+        await fetchCouncils();
+        if (data.id) await selectCouncil(data.id);
+      } catch (err) {
+        el.councilError.textContent = err.message;
+        el.councilError.classList.add("show");
+      } finally {
+        el.startCouncilBtn.disabled = false;
+      }
+    });
+  }
+
   updateNotifyButton();
   fetchConfig();
   fetchProviders();
+  fetchCouncils();
   fetchSessions();
   fetchTasks();
   state.pollTimer = setInterval(function () {
     fetchSessions();
-    if (!state.sseConnected) pollActive(false);
+    if (state.activeCouncilId) pollActiveCouncil();
+    else if (!state.sseConnected) pollActive(false);
     state.usagePollTick = (state.usagePollTick + 1) % 10;
     if (state.usagePollTick === 0) {
       fetchConfig();
+      fetchCouncils();
       if (state.view === "usage") fetchUsage();
       if (state.view === "tasks") fetchTasks();
     }

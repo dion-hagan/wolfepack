@@ -43,6 +43,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 import providers as _providers  # noqa: E402
+import council as _council  # noqa: E402
 ROOT = HERE.parent.parent
 PACKRUN_DIR = ROOT / "packages" / "packrun"
 RUNS_DIR = PACKRUN_DIR / "runs"
@@ -641,6 +642,7 @@ def _get_ui_config():
         "model_display_mode": display_mode,
         "model_aliases": _clean_model_aliases(cfg.get("model_aliases")),
         "pack_profiles": _providers.load_profiles_state(),
+        "alphas": _council.list_alphas(),
         "ngrok_enabled": bool(cfg.get("ngrok_enabled", False)),
         "ngrok_domain": ngrok_domain,
         "ngrok_oauth_provider": oauth_prov,
@@ -656,6 +658,26 @@ def _find_harness_files(run_id):
         if meta_path.is_file():
             return meta_path, rdir / ("%s.events.jsonl" % run_id)
     return RUNS_DIR / ("%s.meta.json" % run_id), RUNS_DIR / ("%s.events.jsonl" % run_id)
+
+
+def _invoke_alpha_turn(alpha_record, prompt, cwd, snapshot=None):
+    """Invoke a single read-only planning turn for an Alpha inside a Council."""
+    raw_model = str((alpha_record or {}).get("model") or "claude-opus").strip() or "claude-opus"
+    alias_norm = {
+        "opus": "claude-opus",
+        "sonnet": "claude-sonnet",
+        "haiku": "claude-sonnet",
+    }
+    model = alias_norm.get(raw_model.lower(), raw_model)
+    work_dir = cwd or _get_default_cwd()
+    return _providers.run_provider_prompt(
+        model=model,
+        prompt=prompt,
+        cwd=work_dir,
+        effort="",
+        permission_mode="plan",
+        timeout=180,
+    )
 
 
 # --- pricing, roles, smart titles & usage stats ----------------------------------------
@@ -4484,6 +4506,19 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if path == "/api/profiles" and len(parts) == 2:
             self._json(200, _providers.load_profiles_state())
             return
+        if path == "/api/alphas" and len(parts) == 2:
+            self._json(200, {"alphas": _council.list_alphas()})
+            return
+        if path == "/api/councils" and len(parts) == 2:
+            self._json(200, {"councils": _council.list_councils()})
+            return
+        if len(parts) == 3 and parts[:2] == ["api", "councils"]:
+            c_obj = _council.get_council(parts[2])
+            if c_obj is None:
+                self._json(404, {"error": "council not found"})
+                return
+            self._json(200, c_obj)
+            return
         if path == "/api/config" and len(parts) == 2:
             self._json(200, _get_ui_config())
             return
@@ -4708,6 +4743,17 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     return
                 self._json(200, {"ok": True, **state})
                 return
+            if len(parts) == 3 and parts[:2] == ["api", "alphas"]:
+                try:
+                    removed = _council.delete_alpha(parts[2])
+                except ValueError as exc:
+                    self._json(400, {"error": str(exc)})
+                    return
+                except LookupError:
+                    self._json(404, {"error": "alpha not found"})
+                    return
+                self._json(200, {"ok": True, "deleted": removed, "alphas": _council.list_alphas()})
+                return
             if len(parts) == 4 and parts[:3] == ["api", "usage", "overage"]:
                 try:
                     _delete_overage_entry(parts[3])
@@ -4826,6 +4872,71 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self._json(404, {"error": "profile not found"})
                 return
             self._json(200, {"ok": True, **state})
+            return
+        if path == "/api/alphas":
+            try:
+                alpha = _council.upsert_alpha(payload)
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)})
+                return
+            self._json(200, {"ok": True, "alpha": alpha, "alphas": _council.list_alphas()})
+            return
+        if len(parts) == 4 and parts[:2] == ["api", "alphas"] and parts[3] == "delete":
+            try:
+                removed = _council.delete_alpha(parts[2])
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)})
+                return
+            except LookupError:
+                self._json(404, {"error": "alpha not found"})
+                return
+            self._json(200, {"ok": True, "deleted": removed, "alphas": _council.list_alphas()})
+            return
+        if path == "/api/councils":
+            try:
+                c_payload = dict(payload)
+                if not str(c_payload.get("cwd") or "").strip():
+                    c_payload["cwd"] = _get_default_cwd()
+                c_obj = _council.start_council(c_payload, _invoke_alpha_turn, background=True)
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)})
+                return
+            self._json(201, {"ok": True, "council": c_obj, "id": c_obj["id"]})
+            return
+        if len(parts) == 4 and parts[:2] == ["api", "councils"] and parts[3] == "message":
+            try:
+                c_obj = _council.inject_human_turn(parts[2], payload.get("message"), _invoke_alpha_turn, background=True)
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)})
+                return
+            except LookupError:
+                self._json(404, {"error": "council not found"})
+                return
+            self._json(202, {"ok": True, "council": c_obj})
+            return
+        if len(parts) == 4 and parts[:2] == ["api", "councils"] and parts[3] == "stop":
+            try:
+                c_obj = _council.stop_council(parts[2])
+            except LookupError:
+                self._json(404, {"error": "council not found"})
+                return
+            self._json(200, {"ok": True, "council": c_obj})
+            return
+        if path == "/api/council/ask":
+            from_h = str(payload.get("from_handle") or "wolfe").strip()
+            to_h = str(payload.get("to_handle") or "").strip()
+            question = payload.get("question") or payload.get("message") or ""
+            ask_cwd = str(payload.get("cwd") or _get_default_cwd()).strip()
+            rounds = payload.get("max_rounds", 1)
+            if not to_h:
+                self._json(400, {"error": "to_handle is required"})
+                return
+            try:
+                res = _council.consult_alpha(from_h, to_h, question, ask_cwd, _invoke_alpha_turn, background=True, max_rounds=rounds)
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)})
+                return
+            self._json(201, {"ok": True, **res})
             return
         if path == "/api/config":
             self._post_config(payload)
@@ -5196,6 +5307,34 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             "error": "External Claude Desktop/CLI sessions cannot be stopped from WolfeDen — stop it in its own window."
         })
 
+    def _trigger_alpha_mentions(self, message, meta, cwd):
+        mentions = _council.extract_alpha_mentions(message)
+        if not mentions:
+            return [], []
+        m_low = str(meta.get("resolved_model") or meta.get("model") or "").lower()
+        from_h = "wolfe"
+        if "antigravity" in m_low or "gemini" in m_low:
+            from_h = "neon"
+        elif "codex" in m_low or "gpt-" in m_low:
+            from_h = "codex"
+        title_low = str(meta.get("display_title") or meta.get("label") or "").lower()
+        for a in _council.list_alphas():
+            if a.get("handle") and a["handle"] in title_low:
+                from_h = a["handle"]
+                break
+        consulted = []
+        council_ids = []
+        for to_h in mentions:
+            if to_h == from_h and len(mentions) > 1:
+                continue
+            try:
+                res = _council.consult_alpha(from_h, to_h, message, cwd, _invoke_alpha_turn, background=True, max_rounds=1)
+                consulted.append(to_h)
+                council_ids.append(res["id"])
+            except Exception:
+                pass
+        return consulted, council_ids
+
     def _post_reply(self, encoded, payload):
         message = payload.get("message")
         if not isinstance(message, str) or not message.strip():
@@ -5241,6 +5380,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
 
         cfg = _read_wolfeden_config()
         warm_on = bool(cfg.get("warm_sessions_enabled", DEFAULT_WARM_SESSIONS_ENABLED))
+        consulted_alphas, consult_council_ids = self._trigger_alpha_mentions(msg_body, meta, cwd)
         if source == "harness" and model.startswith(("antigravity-", "codex-")):
             mode = meta.get("permission_mode")
             if mode not in ALLOWED_PERMISSION_MODES:
@@ -5256,7 +5396,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 else msg_body
             )
             _spawn_provider_run_thread(run_id, model, cwd, ctx_prompt, effort=effort, permission_mode=mode)
-            self._json(202, {"ok": True, "run_id": run_id, "id": "harness:%s" % run_id, "warm": False})
+            self._json(202, {"ok": True, "run_id": run_id, "id": "harness:%s" % run_id, "warm": False, "consulted_alphas": consulted_alphas, "consult_council_ids": consult_council_ids})
             return
         if warm_on:
             try:
@@ -5277,7 +5417,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                         run_id=run_id,
                         label=meta.get("label") or "",
                     )
-                    self._json(202, {"ok": True, "run_id": run_id, "id": "harness:%s" % run_id, "warm": True})
+                    self._json(202, {"ok": True, "run_id": run_id, "id": "harness:%s" % run_id, "warm": True, "consulted_alphas": consulted_alphas, "consult_council_ids": consult_council_ids})
                 else:
                     _WARM_POOL.send_message(
                         session_key=meta["id"],
@@ -5288,7 +5428,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                         model=req_model,
                         effort=effort,
                     )
-                    self._json(202, {"ok": True, "warm": True})
+                    self._json(202, {"ok": True, "warm": True, "consulted_alphas": consulted_alphas, "consult_council_ids": consult_council_ids})
                 return
             except RuntimeError as exc:
                 self._json(409, {"error": str(exc)})
@@ -5306,11 +5446,11 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 existing_label = meta.get("label") or ""
                 _launch_worker(model, cwd, mode, run_id, existing_label, task_file,
                                resume_session_id=session_id, effort=effort)
-                self._json(202, {"ok": True, "run_id": run_id, "id": "harness:%s" % run_id, "warm": False})
+                self._json(202, {"ok": True, "run_id": run_id, "id": "harness:%s" % run_id, "warm": False, "consulted_alphas": consulted_alphas, "consult_council_ids": consult_council_ids})
             else:
                 proc = _spawn_claude_reply(session_id, cwd, task_file, model=req_model, effort=effort)
                 _ACTIVE_CLAUDE_PROCS[meta["id"]] = proc.pid
-                self._json(202, {"ok": True, "warm": False})
+                self._json(202, {"ok": True, "warm": False, "consulted_alphas": consulted_alphas, "consult_council_ids": consult_council_ids})
         except OSError as exc:
             try:
                 os.unlink(task_file)
