@@ -104,6 +104,20 @@ TASK_PRIORITIES = ("low", "medium", "high", "urgent")
 DONE_ARCHIVE_AFTER_SECONDS = 24 * 3600
 _TASKS_LOCK = threading.Lock()
 
+DEFAULT_CLAUDE_DAILY_LIMIT_USD = 40.0
+DEFAULT_CLAUDE_WEEKLY_LIMIT_USD = 200.0
+SPEND_WARNING_THRESHOLD_PCT = 95.0
+RATE_LIMIT_RECENT_SECONDS = 2 * 3600
+_RATE_LIMIT_RE = re.compile(
+    r"(?:usage\s+limit|rate\s+limit\s+reached|hit\s+your\s+(?:daily|weekly|5-hour|usage)?\s*limit|weekly\s+limit\s+reached|5-hour\s+limit)",
+    re.I,
+)
+_MAINTENANCE_NOTICE = (
+    "[MAINTENANCE MODE — INCIDENT-WATCH ONLY: Pause all feature/task work and only run incident-watch.]"
+)
+_SPEND_GUARD_LOCK = threading.Lock()
+_SPEND_GUARD_CACHE = {"ts": 0.0, "data": None}
+
 # Strict id pattern for run ids and Claude session ids (no separators, no traversal).
 _ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
@@ -544,6 +558,8 @@ def _get_ui_config():
             break
     raw_mode = cfg.get("model_display_mode")
     display_mode = raw_mode if raw_mode in ALLOWED_MODEL_DISPLAY_MODES else DEFAULT_MODEL_DISPLAY_MODE
+    sg = _compute_spend_guard(force=True)
+    cfg = _read_wolfeden_config()
     oauth_prov = str(cfg.get("ngrok_oauth_provider") if cfg.get("ngrok_oauth_provider") is not None else "google").strip().lower()
     if oauth_prov not in ALLOWED_NGROK_OAUTH_PROVIDERS:
         oauth_prov = "google"
@@ -551,6 +567,8 @@ def _get_ui_config():
         ngrok_domain = _clean_ngrok_domain(cfg.get("ngrok_domain") or "")
     except ValueError:
         ngrok_domain = ""
+    low_spend_on = bool(sg.get("effective_low_spend", False))
+    maint_on = bool(low_spend_on and cfg.get("maintenance_mode", False))
     return {
         "default_cwd": default_cwd,
         "recent_cwds": recent_cwds,
@@ -560,6 +578,12 @@ def _get_ui_config():
         "archived_ids": _clean_id_list(cfg.get("archived_ids")),
         "custom_titles": _clean_custom_titles(cfg.get("custom_titles")),
         "auto_archive_pups": bool(cfg.get("auto_archive_pups", True)),
+        "low_spend_mode": low_spend_on,
+        "low_spend_auto_switch": bool(cfg.get("low_spend_auto_switch", True)),
+        "claude_daily_limit_usd": sg["daily_limit_usd"],
+        "claude_weekly_limit_usd": sg["weekly_limit_usd"],
+        "maintenance_mode": maint_on,
+        "spend_guard": sg,
         "model_display_mode": display_mode,
         "model_aliases": _clean_model_aliases(cfg.get("model_aliases")),
         "ngrok_enabled": bool(cfg.get("ngrok_enabled", False)),
@@ -1037,6 +1061,7 @@ def _enrich_harness_entry(meta, key):
         "exit_code": meta_dict.get("exit_code"),
         "usage": meta_dict.get("usage"),
         "stats": stats,
+        "uses_claude_model": bool("claude" in str(model or "").lower()),
         "is_subagent": False,
         "can_reply": bool(session_id and cwd),
         "can_stop": bool(status == "running"),
@@ -1203,6 +1228,7 @@ def _scan_claude_file_with_events(path):
     started_at = None
     last_ts = None
     tail_state = None
+    rate_limit_hit = False
     usage_records = {}
 
     for obj in _iter_json_lines(head):
@@ -1249,6 +1275,14 @@ def _scan_claude_file_with_events(path):
             session_id = obj["sessionId"]
         if cwd is None and isinstance(obj.get("cwd"), str):
             cwd = obj["cwd"]
+        if obj.get("isApiErrorMessage") or obj.get("error"):
+            err_txt = _coerce_text(obj.get("message") or obj.get("error") or "")
+            if _RATE_LIMIT_RE.search(err_txt):
+                rate_limit_hit = True
+        elif t == "assistant" and isinstance(obj.get("message"), dict):
+            msg_txt = _coerce_text(obj["message"].get("content") or "")
+            if _RATE_LIMIT_RE.search(msg_txt) and len(msg_txt) < 320:
+                rate_limit_hit = True
         _record_message_usage(usage_records, obj)
 
     if label is None and stat.st_size > HEAD_BYTES:
@@ -1302,6 +1336,9 @@ def _scan_claude_file_with_events(path):
         "exit_code": None,
         "usage": None,
         "stats": stats,
+        "uses_claude_model": bool(stats.get("is_subscription") or ("claude" in str(model or "").lower())),
+        "rate_limit_hit": rate_limit_hit,
+        "rate_limit_mtime": stat.st_mtime if rate_limit_hit else None,
         "is_subagent": is_subagent,
         "can_reply": bool(session_id and cwd),
         "can_stop": False,
@@ -1664,14 +1701,20 @@ def _list_sessions():
             cur = by_id[cur].get("parent_id")
         _attach_git_pr(s)
 
+    sg = _compute_spend_guard()
     _differentiate_alphas(sessions)
     custom_titles = _clean_custom_titles(_read_wolfeden_config().get("custom_titles"))
+    has_api_credits_env = bool(os.environ.get("ANTHROPIC_API_KEY"))
     for s in sessions:
         s["auto_title"] = s.get("display_title") or ""
         override = custom_titles.get(s.get("id"))
         if override:
             s["display_title"] = override
             s["is_renamed"] = True
+        s["uses_claude_credits"] = bool(
+            s.get("uses_claude_model")
+            and (s.get("status") == "running" or has_api_credits_env or sg.get("limit_reached") or sg.get("effective_low_spend"))
+        )
 
     return sessions
 
@@ -2085,6 +2128,103 @@ def _compute_usage_report(window="7d"):
     }
 
 
+def _invalidate_spend_guard_cache():
+    with _SPEND_GUARD_LOCK:
+        _SPEND_GUARD_CACHE["ts"] = 0.0
+        _SPEND_GUARD_CACHE["data"] = None
+
+
+def _compute_spend_guard(cfg=None, usage_24h=None, usage_7d=None, now_epoch=None, force=False):
+    """Compute Claude daily/weekly quota %, 95% warning, auto low-spend switch, and maintenance flag."""
+    if cfg is None:
+        cfg = _read_wolfeden_config()
+    now = time.time() if now_epoch is None else float(now_epoch)
+    if not force and usage_24h is None and usage_7d is None:
+        with _SPEND_GUARD_LOCK:
+            cached_ts = _SPEND_GUARD_CACHE["ts"]
+            cached_data = _SPEND_GUARD_CACHE["data"]
+        if cached_data is not None and (now - cached_ts) < 15.0:
+            if (
+                bool(cached_data.get("manual_low_spend")) == bool(cfg.get("low_spend_mode", False))
+                and bool(cached_data.get("maintenance_cfg")) == bool(cfg.get("maintenance_mode", False))
+                and bool(cached_data.get("auto_switch")) == bool(cfg.get("low_spend_auto_switch", True))
+            ):
+                return dict(cached_data)
+
+    u24 = usage_24h if usage_24h is not None else _compute_usage_report("24h")
+    u7 = usage_7d if usage_7d is not None else _compute_usage_report("7d")
+    daily_usd = float((u24.get("summary") or {}).get("claude_api_equiv_usd") or 0.0)
+    weekly_usd = float((u7.get("summary") or {}).get("claude_api_equiv_usd") or 0.0)
+
+    def _safe_limit(raw_val, default_val):
+        try:
+            v = float(raw_val)
+            return max(0.0, v)
+        except (TypeError, ValueError):
+            return default_val
+
+    daily_limit = _safe_limit(cfg.get("claude_daily_limit_usd", DEFAULT_CLAUDE_DAILY_LIMIT_USD), DEFAULT_CLAUDE_DAILY_LIMIT_USD)
+    weekly_limit = _safe_limit(cfg.get("claude_weekly_limit_usd", DEFAULT_CLAUDE_WEEKLY_LIMIT_USD), DEFAULT_CLAUDE_WEEKLY_LIMIT_USD)
+    daily_pct = round((daily_usd / daily_limit) * 100.0, 1) if daily_limit > 0 else 0.0
+    weekly_pct = round((weekly_usd / weekly_limit) * 100.0, 1) if weekly_limit > 0 else 0.0
+    peak_pct = max(daily_pct, weekly_pct)
+
+    rate_limit_detected = False
+    if PROJECTS_DIR.is_dir():
+        for cs in _list_claude_sessions():
+            if cs.get("rate_limit_hit") and cs.get("rate_limit_mtime"):
+                if (now - float(cs["rate_limit_mtime"])) <= RATE_LIMIT_RECENT_SECONDS:
+                    rate_limit_detected = True
+                    break
+
+    low_spend_manual = bool(cfg.get("low_spend_mode", False))
+    auto_switch = bool(cfg.get("low_spend_auto_switch", True))
+    maint_cfg = bool(cfg.get("maintenance_mode", False))
+    limit_reached = bool(
+        rate_limit_detected
+        or (daily_limit > 0 and daily_pct >= 100.0)
+        or (weekly_limit > 0 and weekly_pct >= 100.0)
+    )
+    warning_95 = bool(peak_pct >= SPEND_WARNING_THRESHOLD_PCT or rate_limit_detected)
+    auto_triggered = bool(cfg.get("low_spend_auto_triggered", False))
+    if limit_reached and auto_switch and not low_spend_manual:
+        try:
+            _write_wolfeden_config({"low_spend_mode": True, "low_spend_auto_triggered": True})
+            low_spend_manual = True
+            auto_triggered = True
+        except OSError:
+            pass
+
+    effective_low_spend = bool(low_spend_manual or (limit_reached and auto_switch))
+    effective_maint = bool(effective_low_spend and maint_cfg)
+    data = {
+        "daily_claude_usd": round(daily_usd, 2),
+        "daily_limit_usd": round(daily_limit, 2),
+        "daily_pct": daily_pct,
+        "weekly_claude_usd": round(weekly_usd, 2),
+        "weekly_limit_usd": round(weekly_limit, 2),
+        "weekly_pct": weekly_pct,
+        "peak_pct": peak_pct,
+        "warning_95": warning_95,
+        "limit_reached": limit_reached,
+        "rate_limit_detected": rate_limit_detected,
+        "manual_low_spend": low_spend_manual,
+        "auto_switch": auto_switch,
+        "auto_triggered": auto_triggered,
+        "effective_low_spend": effective_low_spend,
+        "maintenance_cfg": maint_cfg,
+        "maintenance_mode": effective_maint,
+        "beta_default_model": "glm-pro",
+        "pup_default_model": "local-vllm",
+        "quality_warning": "Low-Spend Mode routes Betas to GLM-5.4 and Pups to Qwen4; code quality may suffer.",
+    }
+    if usage_24h is None and usage_7d is None:
+        with _SPEND_GUARD_LOCK:
+            _SPEND_GUARD_CACHE["ts"] = now
+            _SPEND_GUARD_CACHE["data"] = dict(data)
+    return data
+
+
 # --- transcript normalization ---------------------------------------------------------
 
 
@@ -2311,6 +2451,11 @@ def _session_items(source, key, after):
     if override:
         meta["display_title"] = override
         meta["is_renamed"] = True
+    sg = _compute_spend_guard()
+    meta["uses_claude_credits"] = bool(
+        meta.get("uses_claude_model")
+        and (meta.get("status") == "running" or bool(os.environ.get("ANTHROPIC_API_KEY")) or sg.get("limit_reached") or sg.get("effective_low_spend"))
+    )
     return meta, items[after:], total
 
 
@@ -3253,6 +3398,37 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self._json(400, {"error": "auto_archive_pups must be a boolean"})
                 return
             updates["auto_archive_pups"] = payload["auto_archive_pups"]
+        cur_cfg = _read_wolfeden_config()
+        if "low_spend_mode" in payload:
+            if not isinstance(payload["low_spend_mode"], bool):
+                self._json(400, {"error": "low_spend_mode must be a boolean"})
+                return
+            updates["low_spend_mode"] = payload["low_spend_mode"]
+            if not payload["low_spend_mode"]:
+                updates["maintenance_mode"] = False
+                updates["low_spend_auto_triggered"] = False
+        if "low_spend_auto_switch" in payload:
+            if not isinstance(payload["low_spend_auto_switch"], bool):
+                self._json(400, {"error": "low_spend_auto_switch must be a boolean"})
+                return
+            updates["low_spend_auto_switch"] = payload["low_spend_auto_switch"]
+        for limit_key in ("claude_daily_limit_usd", "claude_weekly_limit_usd"):
+            if limit_key in payload:
+                try:
+                    val = float(payload[limit_key])
+                except (TypeError, ValueError):
+                    self._json(400, {"error": "%s must be a number" % limit_key})
+                    return
+                if val < 0 or val > 100000:
+                    self._json(400, {"error": "%s must be between 0 and 100000" % limit_key})
+                    return
+                updates[limit_key] = round(val, 2)
+        if "maintenance_mode" in payload:
+            if not isinstance(payload["maintenance_mode"], bool):
+                self._json(400, {"error": "maintenance_mode must be a boolean"})
+                return
+            next_low_spend = updates.get("low_spend_mode", bool(cur_cfg.get("low_spend_mode", False)))
+            updates["maintenance_mode"] = bool(payload["maintenance_mode"] and next_low_spend)
         ngrok_touched = False
         if "ngrok_enabled" in payload:
             if not isinstance(payload["ngrok_enabled"], bool):
@@ -3292,6 +3468,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if updates:
             try:
                 _write_wolfeden_config(updates)
+                _invalidate_spend_guard_cache()
             except OSError as exc:
                 self._json(500, {"error": "could not save config: %s" % exc})
                 return
@@ -3421,7 +3598,11 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         elif req_model and not _valid_claude_model(req_model):
             self._json(400, {"error": "invalid model"})
             return
-        task_file = _write_temp_text(message)
+        sg_now = _compute_spend_guard()
+        msg_body = message
+        if sg_now.get("effective_low_spend") and sg_now.get("maintenance_mode") and _MAINTENANCE_NOTICE not in msg_body:
+            msg_body = _MAINTENANCE_NOTICE + "\n\n" + msg_body
+        task_file = _write_temp_text(msg_body)
         try:
             if source == "harness":
                 mode = meta.get("permission_mode")
@@ -3467,8 +3648,12 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             return
         if not isinstance(label, str):
             label = ""
+        sg_now = _compute_spend_guard()
+        prompt_body = prompt
+        if sg_now.get("effective_low_spend") and sg_now.get("maintenance_mode") and _MAINTENANCE_NOTICE not in prompt_body:
+            prompt_body = _MAINTENANCE_NOTICE + "\n\n" + prompt_body
         run_id = _new_run_id()
-        task_file = _write_temp_text(prompt)
+        task_file = _write_temp_text(prompt_body)
         try:
             proc = _launch_worker(model, cwd, mode, run_id, label, task_file, effort=effort)
             RUNS_DIR.mkdir(parents=True, exist_ok=True)

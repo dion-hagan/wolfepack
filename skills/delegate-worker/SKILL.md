@@ -27,6 +27,12 @@ Use `<wolfepack-path>\packages\packrun\packrun.ps1` to offload bounded coding an
 - `glm-pro` (`glm-5.4`, OpenRouter) — **First-pass reviewer & failure debugger Pup.** Strong bug-catching and root-cause recovery; pair with Opus for final review on privacy/blocks, auth, payments, or migrations.
 - `local-qwen` (`qwen4:35b-a3b`, local GPU via Ollama, $0) — **Single-Pup local fallback** when vLLM isn't running.
 
+## Low-Spend & Maintenance Mode (`~/.claude/wolfeden.json`)
+
+- **95% / 100% Quota Guard:** WolfeDen warns at **95%** of daily/weekly Claude usage and automatically switches to **Low-Spend Mode** at **100%** (or manual toggle in Settings).
+- **Low-Spend Routing:** Betas default to **`glm-pro` (`GLM-5.4`)** and Pups default to **`local-vllm` (`Qwen4`)**. Expect a warning that code quality may suffer compared to Opus/Sonnet; verify diffs tightly before merging.
+- **Maintenance Mode (only when Low-Spend is enabled):** When `maintenance_mode: true`, **all Alphas, Betas, and Pups must pause feature/task work and only run incident-watch** until Maintenance Mode is turned off.
+
 ## How to Write a Good Pup Brief (Critical)
 
 Flash and local models perform near-frontier when given a sharp brief and wander when given a vague one. Always write the brief to a temporary file (e.g. `$env:TEMP\pup-brief.md`) and pass `-TaskFile` (piped via stdin so multi-line prompts pass cleanly without `.cmd` truncation).

@@ -465,6 +465,92 @@ button, input, select, textarea { font: inherit; color: inherit; }
   white-space: nowrap;
   flex: 1;
 }
+.session-label.claude-credits,
+.header-title.claude-credits {
+  color: #f47c78;
+  font-weight: 650;
+}
+.spend-banners {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  flex-shrink: 0;
+}
+.spend-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 18px;
+  font-size: 12px;
+  border-bottom: 1px solid var(--border);
+}
+.spend-banner.warn95 {
+  background: rgba(232, 184, 92, 0.14);
+  border-bottom-color: rgba(232, 184, 92, 0.35);
+  color: #f3d79b;
+}
+.spend-banner.lowspend {
+  background: rgba(232, 156, 82, 0.15);
+  border-bottom-color: rgba(232, 156, 82, 0.38);
+  color: #f6cfa4;
+}
+.spend-banner.maint {
+  background: rgba(228, 116, 112, 0.18);
+  border-bottom-color: rgba(228, 116, 112, 0.45);
+  color: #f8c2c0;
+}
+.quota-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+@media (max-width: 640px) { .quota-grid { grid-template-columns: 1fr; } }
+.quota-box {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.quota-bar-bg {
+  height: 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+  overflow: hidden;
+}
+.quota-bar-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+  background: var(--ok);
+  transition: width 0.25s ease;
+}
+.quota-bar-fill.warn { background: var(--warn); }
+.quota-bar-fill.over { background: var(--danger); }
+.maint-box {
+  display: none;
+  padding: 11px 13px;
+  border-radius: 10px;
+  background: rgba(228, 116, 112, 0.11);
+  border: 1px solid rgba(228, 116, 112, 0.42);
+  flex-direction: column;
+  gap: 4px;
+}
+.maint-box.show { display: flex; }
+.launch-notice {
+  display: none;
+  padding: 8px 11px;
+  border-radius: 9px;
+  font-size: 12px;
+  margin-bottom: 10px;
+  background: rgba(232, 184, 92, 0.14);
+  border: 1px solid rgba(232, 184, 92, 0.4);
+  color: #f3d79b;
+}
+.launch-notice.show { display: block; }
 .kid-count {
   font-size: 10.5px;
   color: var(--muted);
@@ -1918,6 +2004,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
   </aside>
 
   <main class="main">
+    <div class="spend-banners" id="spendBanners"></div>
     <button class="sidebar-expand-btn" id="expandSidebarBtn" type="button" title="Show sidebar (Ctrl+B)" aria-label="Show sidebar">
       <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <rect x="1.5" y="2.5" width="13" height="11" rx="2"/>
@@ -2290,6 +2377,63 @@ table.usage-table tr:last-child td { border-bottom: none; }
         </div>
 
         <div class="settings-card">
+          <div class="settings-card-head">
+            <div>
+              <h2>Low-Spend Mode &amp; Quota Guard</h2>
+              <p class="settings-card-sub">Warns at 95% of your Claude daily/weekly budget and auto-switches at 100% to GLM-5.4 (Betas) + Qwen4 (Pups).</p>
+            </div>
+          </div>
+          <div class="quota-grid">
+            <div class="quota-box">
+              <div style="display:flex;justify-content:space-between;font-size:12px">
+                <span>Daily Claude Usage</span>
+                <span class="mono" id="dailyQuotaText">$0.00 / $40.00 (0%)</span>
+              </div>
+              <div class="quota-bar-bg"><div class="quota-bar-fill" id="dailyQuotaFill"></div></div>
+            </div>
+            <div class="quota-box">
+              <div style="display:flex;justify-content:space-between;font-size:12px">
+                <span>Weekly Claude Usage</span>
+                <span class="mono" id="weeklyQuotaText">$0.00 / $200.00 (0%)</span>
+              </div>
+              <div class="quota-bar-bg"><div class="quota-bar-fill" id="weeklyQuotaFill"></div></div>
+            </div>
+          </div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+            <label style="display:inline-flex;align-items:center;gap:7px;cursor:pointer;font-size:12.5px;color:var(--text)">
+              <input type="checkbox" id="lowSpendToggle" style="accent-color:var(--warn);cursor:pointer">
+              <span>Low-Spend Mode (Beta &rarr; GLM-5.4 &middot; Pup &rarr; Qwen4)</span>
+            </label>
+            <span class="mono" style="color:var(--warn)">Warning: code quality may suffer</span>
+          </div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+            <label style="display:inline-flex;align-items:center;gap:7px;cursor:pointer;font-size:12.5px;color:var(--text)">
+              <input type="checkbox" id="lowSpendAutoToggle" style="accent-color:var(--claude);cursor:pointer" checked>
+              <span>Auto-enable Low-Spend Mode when daily or weekly Claude limit is reached</span>
+            </label>
+            <span class="mono" style="color:var(--dim)">Alerts at 95%</span>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr auto;gap:8px;align-items:end">
+            <div class="field">
+              <label for="dailyLimitInput">Daily Limit ($ equiv, 0=off)</label>
+              <input id="dailyLimitInput" type="number" min="0" max="100000" step="1">
+            </div>
+            <div class="field">
+              <label for="weeklyLimitInput">Weekly Limit ($ equiv, 0=off)</label>
+              <input id="weeklyLimitInput" type="number" min="0" max="100000" step="5">
+            </div>
+            <button class="btn-ghost" id="saveSpendLimitsBtn" type="button" style="font-size:12px;padding:6px 12px;height:33px">Save Limits</button>
+          </div>
+          <div class="maint-box" id="maintenanceModeBox">
+            <label style="display:inline-flex;align-items:center;gap:7px;cursor:pointer;font-size:12.5px;color:#f8c2c0;font-weight:600">
+              <input type="checkbox" id="maintenanceModeToggle" style="accent-color:var(--danger);cursor:pointer">
+              <span>Maintenance Mode (Incident-Watch Only)</span>
+            </label>
+            <span style="font-size:11.5px;color:#f2b6b3">Instructs all Alpha, Beta, and Pup agents to pause normal task work and only run incident-watch.</span>
+          </div>
+        </div>
+
+        <div class="settings-card">
           <div class="split-head" style="margin-bottom:10px">
             <div>
               <strong>Remote Access (ngrok &mdash; Phone / Static Address)</strong>
@@ -2363,6 +2507,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
       <button class="btn-ghost" id="closeNewModal" type="button">Close</button>
     </div>
     <div class="error-banner" id="launchError"></div>
+    <div class="launch-notice" id="launchSpendNotice"></div>
     <div class="field-grid-3">
       <div class="field">
         <label for="newModel">Model</label>
@@ -2559,6 +2704,8 @@ table.usage-table tr:last-child td { border-bottom: none; }
     showArchivedTasks: false,
     editingTaskId: null,
     dragTaskId: null,
+    spendGuard: null,
+    lastSpendAlertKey: "",
     modelDisplayMode: "claude",
     modelAliases: {
       "glm-pro": "Opus",
@@ -2703,6 +2850,19 @@ table.usage-table tr:last-child td { border-bottom: none; }
     ngrokAllowUnauthToggle: document.getElementById("ngrokAllowUnauthToggle"),
     ngrokSaveMsg: document.getElementById("ngrokSaveMsg"),
     saveNgrokBtn: document.getElementById("saveNgrokBtn"),
+    spendBanners: document.getElementById("spendBanners"),
+    dailyQuotaText: document.getElementById("dailyQuotaText"),
+    dailyQuotaFill: document.getElementById("dailyQuotaFill"),
+    weeklyQuotaText: document.getElementById("weeklyQuotaText"),
+    weeklyQuotaFill: document.getElementById("weeklyQuotaFill"),
+    lowSpendToggle: document.getElementById("lowSpendToggle"),
+    lowSpendAutoToggle: document.getElementById("lowSpendAutoToggle"),
+    dailyLimitInput: document.getElementById("dailyLimitInput"),
+    weeklyLimitInput: document.getElementById("weeklyLimitInput"),
+    saveSpendLimitsBtn: document.getElementById("saveSpendLimitsBtn"),
+    maintenanceModeBox: document.getElementById("maintenanceModeBox"),
+    maintenanceModeToggle: document.getElementById("maintenanceModeToggle"),
+    launchSpendNotice: document.getElementById("launchSpendNotice"),
     replyError: document.getElementById("replyError"),
     replyModel: document.getElementById("replyModel"),
     replyEffort: document.getElementById("replyEffort"),
@@ -3265,7 +3425,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
       '<div class="session-row-1">' +
         '<span class="status-dot ' + esc(s.status || "idle") + '"></span>' +
         unreadHtml +
-        '<span class="session-label" title="' + esc(s.label || title) + '">' + esc(title) + '</span>' +
+        '<span class="session-label' + (s.uses_claude_credits ? ' claude-credits' : '') + '" title="' + esc((s.uses_claude_credits ? '[Claude API credits] ' : '') + (s.label || title)) + '">' + esc(title) + '</span>' +
         kidsPill +
         '<span class="row-actions">' +
           (isPinned ? '<span class="row-pin-mark" title="Pinned">' + PIN_SVG + '</span>' : '') +
@@ -3453,7 +3613,8 @@ table.usage-table tr:last-child td { border-bottom: none; }
     }
     el.threadHeader.style.display = "flex";
     el.hdrTitle.textContent = displayTitleFor(meta);
-    el.hdrTitle.title = meta.label || "";
+    el.hdrTitle.classList.toggle("claude-credits", Boolean(meta.uses_claude_credits));
+    el.hdrTitle.title = (meta.uses_claude_credits ? "Currently using Claude API credits · " : "") + (meta.label || "");
 
     if (meta.role) {
       const nr = normalizeRole(meta.role);
@@ -4037,6 +4198,106 @@ table.usage-table tr:last-child td { border-bottom: none; }
     }
   }
 
+  function renderSpendGuard(sg) {
+    if (!sg || typeof sg !== "object") return;
+    state.spendGuard = sg;
+    const dUsd = Number(sg.daily_claude_usd || 0);
+    const dLim = Number(sg.daily_limit_usd || 0);
+    const dPct = Number(sg.daily_pct || 0);
+    const wUsd = Number(sg.weekly_claude_usd || 0);
+    const wLim = Number(sg.weekly_limit_usd || 0);
+    const wPct = Number(sg.weekly_pct || 0);
+
+    if (el.dailyQuotaText) {
+      el.dailyQuotaText.textContent = "$" + dUsd.toFixed(2) + (dLim > 0 ? (" / $" + dLim.toFixed(0) + " (" + dPct.toFixed(0) + "%)") : " (limit off)");
+    }
+    if (el.dailyQuotaFill) {
+      el.dailyQuotaFill.style.width = Math.min(100, dPct) + "%";
+      el.dailyQuotaFill.className = "quota-bar-fill" + (dPct >= 100 ? " over" : (dPct >= 95 ? " warn" : ""));
+    }
+    if (el.weeklyQuotaText) {
+      el.weeklyQuotaText.textContent = "$" + wUsd.toFixed(2) + (wLim > 0 ? (" / $" + wLim.toFixed(0) + " (" + wPct.toFixed(0) + "%)") : " (limit off)");
+    }
+    if (el.weeklyQuotaFill) {
+      el.weeklyQuotaFill.style.width = Math.min(100, wPct) + "%";
+      el.weeklyQuotaFill.className = "quota-bar-fill" + (wPct >= 100 ? " over" : (wPct >= 95 ? " warn" : ""));
+    }
+    const lowOn = Boolean(sg.effective_low_spend);
+    const maintOn = Boolean(lowOn && sg.maintenance_mode);
+    if (el.lowSpendToggle) el.lowSpendToggle.checked = lowOn;
+    if (el.lowSpendAutoToggle && sg.auto_switch != null) el.lowSpendAutoToggle.checked = Boolean(sg.auto_switch);
+    if (el.dailyLimitInput && document.activeElement !== el.dailyLimitInput) el.dailyLimitInput.value = String(dLim);
+    if (el.weeklyLimitInput && document.activeElement !== el.weeklyLimitInput) el.weeklyLimitInput.value = String(wLim);
+    if (el.maintenanceModeBox) el.maintenanceModeBox.classList.toggle("show", lowOn);
+    if (el.maintenanceModeToggle) el.maintenanceModeToggle.checked = maintOn;
+
+    if (el.spendBanners) {
+      const bars = [];
+      if (sg.warning_95 && !lowOn) {
+        const hitWhy = sg.rate_limit_detected
+          ? "Claude Code rate-limit detected."
+          : ("Claude usage reached " + Number(sg.peak_pct || 0).toFixed(0) + "% of your configured budget.");
+        bars.push(
+          '<div class="spend-banner warn95">' +
+            '<span><strong>95% Usage Warning:</strong> ' + esc(hitWhy) + ' Consider enabling Low-Spend Mode (Beta &rarr; GLM-5.4, Pup &rarr; Qwen4).</span>' +
+            '<button type="button" class="btn-ghost" data-spend-act="enable-low" style="font-size:11.5px;padding:3px 9px">Enable Low-Spend</button>' +
+          '</div>'
+        );
+      }
+      if (lowOn) {
+        bars.push(
+          '<div class="spend-banner lowspend">' +
+            '<span><strong>Low-Spend Mode Active' + (sg.auto_triggered ? ' (auto-switched at 100%)' : '') + ':</strong> Defaulting Betas to <strong>GLM-5.4</strong> and Pups to <strong>Qwen4</strong>. <em>Code quality may suffer.</em></span>' +
+            '<button type="button" class="btn-ghost" data-spend-act="open-settings" style="font-size:11.5px;padding:3px 9px">Settings</button>' +
+          '</div>'
+        );
+      }
+      if (maintOn) {
+        bars.push(
+          '<div class="spend-banner maint">' +
+            '<span><strong>MAINTENANCE MODE:</strong> All agents are instructed to pause task work and only run <strong>incident-watch</strong>.</span>' +
+            '<button type="button" class="btn-ghost" data-spend-act="exit-maint" style="font-size:11.5px;padding:3px 9px">Exit Maintenance</button>' +
+          '</div>'
+        );
+      }
+      el.spendBanners.innerHTML = bars.join("");
+    }
+
+    const alertKey = (sg.limit_reached ? "100" : (sg.warning_95 ? "95" : "")) + (lowOn ? "|L" : "");
+    if ((sg.warning_95 || sg.limit_reached) && alertKey && alertKey !== state.lastSpendAlertKey) {
+      state.lastSpendAlertKey = alertKey;
+      if (state.notifyEnabled && typeof Notification !== "undefined" && Notification.permission === "granted") {
+        try {
+          new Notification(
+            sg.limit_reached ? "WolfeDen: Claude Limit Reached" : "WolfeDen: 95% Usage Warning",
+            {
+              body: sg.limit_reached
+                ? "Low-Spend Mode (Beta -> GLM-5.4, Pup -> Qwen4). Code quality may suffer."
+                : ("Claude spend reached " + Number(sg.peak_pct || 0).toFixed(0) + "% of limit."),
+              icon: "/assets/wolf-icon-192.png",
+              tag: "wolfeden-spend-guard",
+            }
+          );
+        } catch (_) {}
+      }
+    }
+  }
+
+  async function postSpendConfig(body) {
+    try {
+      const res = await fetch("/api/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        applyConfigPayload(data);
+        await fetchSessions();
+      }
+    } catch (_) {}
+  }
+
   function applyConfigPayload(data) {
     if (!data || typeof data !== "object") return;
     state.defaultCwd = data.default_cwd || "";
@@ -4074,6 +4335,13 @@ table.usage-table tr:last-child td { border-bottom: none; }
     if (el.autoArchivePupsToggle) {
       el.autoArchivePupsToggle.checked = Boolean(state.autoArchivePups);
     }
+    renderSpendGuard(data.spend_guard || {
+      effective_low_spend: Boolean(data.low_spend_mode),
+      auto_switch: data.low_spend_auto_switch !== false,
+      daily_limit_usd: data.claude_daily_limit_usd != null ? data.claude_daily_limit_usd : 40,
+      weekly_limit_usd: data.claude_weekly_limit_usd != null ? data.claude_weekly_limit_usd : 200,
+      maintenance_mode: Boolean(data.maintenance_mode),
+    });
     if (data.model_aliases && typeof data.model_aliases === "object") {
       state.modelAliases = Object.assign({}, DEFAULT_MODEL_ALIASES, data.model_aliases);
     }
@@ -4700,6 +4968,22 @@ table.usage-table tr:last-child td { border-bottom: none; }
     el.launchError.classList.remove("show");
     if (!state.newCwdEdited) {
       el.newCwd.value = (state.activeMeta && state.activeMeta.cwd) || state.defaultCwd || "";
+    }
+    const lowOn = Boolean(state.spendGuard && state.spendGuard.effective_low_spend);
+    const maintOn = Boolean(lowOn && state.spendGuard && state.spendGuard.maintenance_mode);
+    if (lowOn) {
+      el.newModel.value = "local-vllm";
+    }
+    if (el.launchSpendNotice) {
+      if (maintOn) {
+        el.launchSpendNotice.textContent = "Maintenance Mode + Low-Spend active: defaulting Pup to Qwen4 and prepending incident-watch-only instruction. Code quality may suffer.";
+        el.launchSpendNotice.classList.add("show");
+      } else if (lowOn) {
+        el.launchSpendNotice.textContent = "Low-Spend Mode active: defaulting Pup to Qwen4 (Beta -> GLM-5.4). Warning: code quality may suffer.";
+        el.launchSpendNotice.classList.add("show");
+      } else {
+        el.launchSpendNotice.classList.remove("show");
+      }
     }
     fetchConfig();
     el.newModal.classList.add("open");
@@ -5453,6 +5737,47 @@ table.usage-table tr:last-child td { border-bottom: none; }
     });
   }
 
+  if (el.spendBanners) {
+    el.spendBanners.addEventListener("click", function (ev) {
+      const btn = ev.target.closest("[data-spend-act]");
+      if (!btn) return;
+      const act = btn.dataset.spendAct;
+      if (act === "enable-low") postSpendConfig({ low_spend_mode: true });
+      else if (act === "open-settings") switchView("settings");
+      else if (act === "exit-maint") postSpendConfig({ maintenance_mode: false });
+    });
+  }
+  if (el.lowSpendToggle) {
+    el.lowSpendToggle.addEventListener("change", function () {
+      const wanted = el.lowSpendToggle.checked;
+      postSpendConfig({ low_spend_mode: wanted, maintenance_mode: wanted ? Boolean(el.maintenanceModeToggle && el.maintenanceModeToggle.checked) : false });
+    });
+  }
+  if (el.lowSpendAutoToggle) {
+    el.lowSpendAutoToggle.addEventListener("change", function () {
+      postSpendConfig({ low_spend_auto_switch: el.lowSpendAutoToggle.checked });
+    });
+  }
+  if (el.maintenanceModeToggle) {
+    el.maintenanceModeToggle.addEventListener("change", function () {
+      postSpendConfig({ maintenance_mode: el.maintenanceModeToggle.checked });
+    });
+  }
+  if (el.saveSpendLimitsBtn) {
+    el.saveSpendLimitsBtn.addEventListener("click", async function () {
+      el.saveSpendLimitsBtn.disabled = true;
+      await postSpendConfig({
+        claude_daily_limit_usd: Number(el.dailyLimitInput.value || 0),
+        claude_weekly_limit_usd: Number(el.weeklyLimitInput.value || 0),
+      });
+      el.saveSpendLimitsBtn.textContent = "Saved!";
+      setTimeout(function () {
+        el.saveSpendLimitsBtn.textContent = "Save Limits";
+        el.saveSpendLimitsBtn.disabled = false;
+      }, 1200);
+    });
+  }
+
   el.collapseSidebarBtn.addEventListener("click", function () { setSidebarCollapsed(true); });
   el.expandSidebarBtn.addEventListener("click", function () { setSidebarCollapsed(false); });
   document.addEventListener("keydown", function (ev) {
@@ -5517,12 +5842,11 @@ table.usage-table tr:last-child td { border-bottom: none; }
   state.pollTimer = setInterval(function () {
     fetchSessions();
     if (!state.sseConnected) pollActive(false);
-    if (state.view === "usage" || state.view === "tasks") {
-      state.usagePollTick = (state.usagePollTick + 1) % 4;
-      if (state.usagePollTick === 0) {
-        if (state.view === "usage") fetchUsage();
-        if (state.view === "tasks") fetchTasks();
-      }
+    state.usagePollTick = (state.usagePollTick + 1) % 10;
+    if (state.usagePollTick === 0) {
+      fetchConfig();
+      if (state.view === "usage") fetchUsage();
+      if (state.view === "tasks") fetchTasks();
     }
   }, 1200);
 })();

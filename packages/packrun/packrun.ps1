@@ -143,6 +143,26 @@ function Write-StderrEvent {
 $ccrWrapper = Join-Path $env:APPDATA "claude-code-router\bin\ccr-claude-code-wrapper-claude-code.cmd"
 $localConfigDir = Join-Path $env:USERPROFILE ".claude\worker-profiles\local-qwen"
 
+$modelExplicitlySet = $PSBoundParameters.ContainsKey("Model")
+$wolfedenCfgPath = Join-Path $env:USERPROFILE ".claude\wolfeden.json"
+$lowSpendActive = $false
+$maintenanceActive = $false
+if (Test-Path -LiteralPath $wolfedenCfgPath) {
+    try {
+        $wdCfg = Get-Content -LiteralPath $wolfedenCfgPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        $lowSpendActive = [bool]$wdCfg.low_spend_mode
+        $maintenanceActive = [bool]($lowSpendActive -and $wdCfg.maintenance_mode)
+    } catch { }
+}
+if ($lowSpendActive -and -not $modelExplicitlySet) {
+    $roleLow = ($Role -as [string]).Trim().ToLower()
+    if ($roleLow -in @("beta", "manager")) {
+        $Model = "glm-pro"
+    } else {
+        $Model = "local-vllm"
+    }
+}
+
 $modelMap = @{
     "deepseek"    = "OpenRouter/deepseek/deepseek-v4.1-flash[1m]"
     "glm"         = "OpenRouter/z-ai/glm-5.3-flash[1m]"
@@ -193,10 +213,25 @@ $meta = [ordered]@{
     finished_at       = $null
     exit_code         = $null
     duration_s        = $null
+    low_spend_mode    = $lowSpendActive
+    maintenance_mode  = $maintenanceActive
     session_id        = $(if ($ResumeSessionId) { $ResumeSessionId } else { $null })
     usage             = $null
 }
 Write-RunMeta -Meta $meta
+
+if ($lowSpendActive) {
+    $lsWarn = "[low-spend] Low-Spend Mode active (Beta->GLM-5.4, Pup->Qwen4; running $Model). Warning: code quality may suffer."
+    Write-Warning $lsWarn
+    Write-StderrEvent -Text $lsWarn
+}
+if ($maintenanceActive) {
+    $maintBanner = "[MAINTENANCE MODE — INCIDENT-WATCH ONLY: Pause all normal feature/task work and only run incident-watch.]"
+    if ($promptText -notlike "*INCIDENT-WATCH ONLY*") {
+        $promptText = "$maintBanner`n`n$promptText"
+    }
+    Write-StderrEvent -Text "[maintenance] Maintenance Mode active: instructing agent to run incident-watch only."
+}
 
 # Synthetic user turn so WolfeDen shows the brief before any model output arrives.
 $firstTurn = [ordered]@{
