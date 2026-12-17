@@ -22,6 +22,7 @@ import os
 import pathlib
 import re
 import signal
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -59,7 +60,8 @@ ALLOWED_CLAUDE_MODELS = ("", "opus", "sonnet", "fable", "haiku")
 _ACTIVE_CLAUDE_PROCS = {}
 
 MAX_CLAUDE_SESSIONS = 60
-CLAUDE_WINDOW_HOURS = 72
+MAX_USAGE_CLAUDE_SESSIONS = 120
+CLAUDE_WINDOW_HOURS = 168
 RUNNING_RECENT_SECONDS = 15
 
 # Strict id pattern for run ids and Claude session ids (no separators, no traversal).
@@ -183,9 +185,9 @@ def _find_harness_files(run_id):
 
 # (input_per_1m, cache_read_per_1m, cache_write_per_1m, output_per_1m)
 _MODEL_RATES = [
-    ("deepseek", (0.15, 0.03, 0.15, 0.50), "OpenRouter", False, False),
-    ("glm-5.3", (0.15, 0.03, 0.15, 0.50), "OpenRouter", False, False),
-    ("glm-flash", (0.15, 0.03, 0.15, 0.50), "OpenRouter", False, False),
+    ("deepseek", (0.05, 0.018, 0.05, 0.48), "OpenRouter", False, False),
+    ("glm-5.3", (0.074, 0.02, 0.074, 0.24), "OpenRouter", False, False),
+    ("glm-flash", (0.074, 0.02, 0.074, 0.24), "OpenRouter", False, False),
     ("glm-5.4", (1.40, 0.26, 1.40, 4.40), "OpenRouter", False, False),
     ("glm-pro", (1.40, 0.26, 1.40, 4.40), "OpenRouter", False, False),
     ("glm", (1.40, 0.26, 1.40, 4.40), "OpenRouter", False, False),
@@ -193,10 +195,10 @@ _MODEL_RATES = [
     ("vllm", (0.0, 0.0, 0.0, 0.0), "Local GPU", True, False),
     ("ollama", (0.0, 0.0, 0.0, 0.0), "Local GPU", True, False),
     ("local-", (0.0, 0.0, 0.0, 0.0), "Local GPU", True, False),
-    ("opus", (15.0, 1.50, 18.75, 75.0), "Claude Sub", False, True),
-    ("fable", (10.0, 1.00, 12.50, 50.0), "Claude Sub", False, True),
-    ("sonnet", (3.0, 0.30, 3.75, 15.0), "Claude Sub", False, True),
-    ("haiku", (0.80, 0.08, 1.00, 4.00), "Claude Sub", False, True),
+    ("opus", (4.0, 0.20, 5.0, 20.0), "Claude Sub", False, True),
+    ("fable", (8.0, 0.20, 10.0, 40.0), "Claude Sub", False, True),
+    ("sonnet", (2.0, 0.10, 2.50, 10.0), "Claude Sub", False, True),
+    ("haiku", (0.10, 0.01, 0.125, 0.50), "Claude Sub", False, True),
 ]
 
 
@@ -211,14 +213,17 @@ def _rate_for_model(model, resolved_model=None):
 def _short_model_label(model, resolved_model=None):
     raw = resolved_model or model or "unknown"
     text = str(raw)
-    if text.startswith("OpenRouter/"):
-        text = text[len("OpenRouter/"):]
+    for prefix in ("OpenRouter/", "ollama/", "vLLM/", "vllm/"):
+        if text.startswith(prefix):
+            text = text[len(prefix):]
+            break
     if text.endswith("[1m]"):
         text = text[:-4]
     return text
 
 
 def _compute_usage_stats(model, resolved_model, raw_usage, total_cost_override=None, sampled=False):
+    del total_cost_override  # Claude CLI logs Anthropic prices for OpenRouter models; always compute from rate table.
     u = raw_usage if isinstance(raw_usage, dict) else {}
     inp = int(u.get("input_tokens") or 0)
     cw = int(u.get("cache_creation_input_tokens") or 0)
@@ -231,8 +236,6 @@ def _compute_usage_stats(model, resolved_model, raw_usage, total_cost_override=N
     (r_in, r_cr, r_cw, r_out), provider, is_local, is_sub = _rate_for_model(model, resolved_model)
     if is_local:
         est_cost = 0.0
-    elif total_cost_override is not None and float(total_cost_override) > 0:
-        est_cost = float(total_cost_override)
     else:
         est_cost = (inp * r_in + cr * r_cr + cw * r_cw + out * r_out) / 1_000_000.0
 
@@ -251,7 +254,8 @@ def _compute_usage_stats(model, resolved_model, raw_usage, total_cost_override=N
     }
 
 
-def _accumulate_message_usage(target, seen_ids, obj):
+def _record_message_usage(records, obj):
+    """Store latest/max token usage per message id alongside its timestamp."""
     if obj.get("type") != "assistant":
         return
     msg = obj.get("message")
@@ -260,15 +264,43 @@ def _accumulate_message_usage(target, seen_ids, obj):
     u = msg.get("usage")
     if not isinstance(u, dict):
         return
-    mid = msg.get("id") or obj.get("uuid")
-    if mid:
-        if mid in seen_ids:
-            return
-        seen_ids.add(mid)
-    target["input_tokens"] += int(u.get("input_tokens") or 0)
-    target["cache_creation_input_tokens"] += int(u.get("cache_creation_input_tokens") or 0)
-    target["cache_read_input_tokens"] += int(u.get("cache_read_input_tokens") or 0)
-    target["output_tokens"] += int(u.get("output_tokens") or 0)
+    mid = msg.get("id") or obj.get("uuid") or ("_%d" % len(records))
+    inp = int(u.get("input_tokens") or 0)
+    cw = int(u.get("cache_creation_input_tokens") or 0)
+    cr = int(u.get("cache_read_input_tokens") or 0)
+    out = int(u.get("output_tokens") or 0)
+    ts = _parse_ts(obj.get("timestamp"))
+    ts_epoch = ts.timestamp() if ts is not None else None
+    prev = records.get(mid)
+    if prev is None:
+        records[mid] = (ts_epoch, inp, cw, cr, out)
+    else:
+        p_ts, p_inp, p_cw, p_cr, p_out = prev
+        # Streaming chunks repeat the same message.id with increasing output_tokens; retain max counts.
+        records[mid] = (
+            ts_epoch if p_ts is None else p_ts,
+            max(p_inp, inp),
+            max(p_cw, cw),
+            max(p_cr, cr),
+            max(p_out, out),
+        )
+
+
+def _sum_usage_records(records, cutoff_epoch=None):
+    """Sum usage tuples (ts_epoch, inp, cw, cr, out), optionally filtering to ts >= cutoff_epoch."""
+    acc = {"input_tokens": 0, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0, "output_tokens": 0}
+    first_ts = None
+    vals = records.values() if isinstance(records, dict) else records
+    for ts_epoch, inp, cw, cr, out in vals:
+        if cutoff_epoch is not None and (ts_epoch is None or ts_epoch < cutoff_epoch):
+            continue
+        acc["input_tokens"] += inp
+        acc["cache_creation_input_tokens"] += cw
+        acc["cache_read_input_tokens"] += cr
+        acc["output_tokens"] += out
+        if ts_epoch is not None and (first_ts is None or ts_epoch < first_ts):
+            first_ts = ts_epoch
+    return acc, first_ts
 
 
 _harness_usage_cache = {}
@@ -284,14 +316,14 @@ def _harness_live_usage(events_path):
     cached = _harness_usage_cache.get(str(events_path))
     if cached and cached[0] == key:
         return cached[1]
-    acc = {"input_tokens": 0, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0, "output_tokens": 0}
-    seen_ids = set()
+    records = {}
     try:
         raw = events_path.read_bytes()
     except OSError:
-        return acc
+        return {"input_tokens": 0, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0, "output_tokens": 0}
     for obj in _iter_json_lines(raw):
-        _accumulate_message_usage(acc, seen_ids, obj)
+        _record_message_usage(records, obj)
+    acc, _first_ts = _sum_usage_records(records)
     _harness_usage_cache[str(events_path)] = (key, acc)
     return acc
 
@@ -598,18 +630,18 @@ def _walk_transcripts():
     return found
 
 
-def _scan_claude_file(path):
-    """Read head/tail of a native transcript to build its listing entry."""
+def _scan_claude_file_with_events(path):
+    """Read head/tail of a native transcript to build its listing entry + per-message usage records."""
     if not isinstance(path, pathlib.Path):
         path = pathlib.Path(path)
     try:
         stat = path.stat()
     except OSError:
-        return None
+        return None, []
     cache_key = (stat.st_mtime, stat.st_size)
     cached = _scan_cache.get(str(path))
     if cached and cached[0] == cache_key:
-        return cached[1]
+        return cached[1], cached[2]
     with path.open("rb") as handle:
         head = handle.read(HEAD_BYTES)
     tail = _tail_bytes(path, TAIL_BYTES)
@@ -620,8 +652,7 @@ def _scan_claude_file(path):
     custom_title = None
     started_at = None
     last_ts = None
-    acc_usage = {"input_tokens": 0, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0, "output_tokens": 0}
-    seen_msg_ids = set()
+    usage_records = {}
 
     for obj in _iter_json_lines(head):
         if session_id is None and isinstance(obj.get("sessionId"), str):
@@ -638,7 +669,7 @@ def _scan_claude_file(path):
                 label = candidate
         if started_at is None:
             started_at = _claude_line_ts(obj)
-        _accumulate_message_usage(acc_usage, seen_msg_ids, obj)
+        _record_message_usage(usage_records, obj)
 
     for obj in _iter_json_lines(tail):
         ts = _claude_line_ts(obj)
@@ -656,7 +687,7 @@ def _scan_claude_file(path):
             session_id = obj["sessionId"]
         if cwd is None and isinstance(obj.get("cwd"), str):
             cwd = obj["cwd"]
-        _accumulate_message_usage(acc_usage, seen_msg_ids, obj)
+        _record_message_usage(usage_records, obj)
 
     if label is None and stat.st_size > HEAD_BYTES:
         with path.open("rb") as handle:
@@ -681,6 +712,8 @@ def _scan_claude_file(path):
     role = _detect_role("claude", label or "", custom_title=custom_title or "", is_subagent=is_subagent)
     display_title = _smart_title(custom_title or "", label or "", role, fallback_id=path.stem)
     sampled = stat.st_size > (HEAD_BYTES + TAIL_BYTES)
+    acc_usage, _first_ev_ts = _sum_usage_records(usage_records)
+    usage_events = list(usage_records.values())
     stats = _compute_usage_stats(model, model, acc_usage, sampled=sampled)
 
     entry = {
@@ -711,7 +744,12 @@ def _scan_claude_file(path):
         "can_reply": bool(session_id and cwd),
         "can_stop": False,
     }
-    _scan_cache[str(path)] = (cache_key, entry)
+    _scan_cache[str(path)] = (cache_key, entry, usage_events)
+    return entry, usage_events
+
+
+def _scan_claude_file(path):
+    entry, _usage_events = _scan_claude_file_with_events(path)
     return entry
 
 
@@ -792,35 +830,125 @@ def _list_sessions():
     return sessions
 
 
+def _find_ccr_usage_db():
+    """Return Claude Code Router's usage.sqlite path if present on this machine."""
+    candidates = []
+    appdata = os.environ.get("APPDATA")
+    if appdata:
+        candidates.append(pathlib.Path(appdata) / "claude-code-router" / "usage.sqlite")
+    home = pathlib.Path.home()
+    candidates.extend([
+        home / "Library" / "Application Support" / "claude-code-router" / "usage.sqlite",
+        home / ".config" / "claude-code-router" / "usage.sqlite",
+        home / ".claude-code-router" / "usage.sqlite",
+    ])
+    for path in candidates:
+        try:
+            if path.is_file():
+                return path
+        except OSError:
+            continue
+    return None
+
+
+def _query_ccr_usage(cutoff_iso=None):
+    """Read aggregated request/token/cost rows from CCR usage.sqlite (read-only), or None."""
+    db_path = _find_ccr_usage_db()
+    if db_path is None:
+        return None
+    con = None
+    try:
+        con = sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True, timeout=2.0)
+        sql = (
+            "SELECT provider, model, COUNT(*), "
+            "SUM(COALESCE(input_tokens, 0)), "
+            "SUM(COALESCE(cache_read_tokens, 0)), "
+            "SUM(COALESCE(cache_write_tokens, 0)), "
+            "SUM(COALESCE(output_tokens, 0)), "
+            "SUM(COALESCE(cost_usd, 0.0)), "
+            "MIN(created_at), MAX(created_at) "
+            "FROM usage_events "
+        )
+        params = ()
+        if cutoff_iso:
+            sql += "WHERE created_at >= ? "
+            params = (cutoff_iso,)
+        sql += "GROUP BY provider, model"
+        return con.execute(sql, params).fetchall()
+    except (sqlite3.Error, OSError):
+        return None
+    finally:
+        if con is not None:
+            try:
+                con.close()
+            except sqlite3.Error:
+                pass
+
+
+def _observed_hours_for(first_ts_epoch, now_epoch, win_hours):
+    """Clamp observed active span to [24h, win_hours] so bursts don't explode and empty days don't dilute."""
+    if first_ts_epoch is None:
+        return win_hours if win_hours is not None else 168.0
+    span_h = max(24.0, (now_epoch - first_ts_epoch) / 3600.0)
+    if win_hours is not None:
+        return min(win_hours, span_h)
+    return span_h
+
+
+def _model_family(model_label):
+    ml = str(model_label or "").lower()
+    if "deepseek" in ml:
+        return "deepseek"
+    if "glm" in ml:
+        return "glm"
+    if "qwen" in ml or "vllm" in ml or "ollama" in ml:
+        return "qwen"
+    if "claude" in ml or "opus" in ml or "sonnet" in ml or "haiku" in ml or "fable" in ml:
+        return "claude"
+    return "unknown"
+
+
 def _compute_usage_report(window="7d"):
     """Aggregate cost, tokens, cache hits, and active threads split by model."""
     now = _utcnow()
+    now_epoch = now.timestamp()
     hours_map = {"24h": 24.0, "7d": 168.0, "all": None}
     if window not in hours_map:
         window = "7d"
     win_hours = hours_map[window]
     cutoff = now - datetime.timedelta(hours=win_hours) if win_hours is not None else None
-
-    sessions = _list_sessions()
-    filtered = []
-    min_ts = None
-    for s in sessions:
-        ts = _parse_ts(s.get("updated_at")) or _parse_ts(s.get("started_at"))
-        if cutoff is not None and (ts is None or ts < cutoff):
-            continue
-        filtered.append(s)
-        if ts is not None and (min_ts is None or ts < min_ts):
-            min_ts = ts
-
-    if win_hours is not None:
-        observed_hours = win_hours
-    elif min_ts is not None:
-        observed_hours = max(1.0, (now - min_ts).total_seconds() / 3600.0)
-    else:
-        observed_hours = 168.0
-    weekly_scale = 168.0 / max(1.0, observed_hours)
+    cutoff_epoch = cutoff.timestamp() if cutoff is not None else None
 
     by_model_map = {}
+
+    def ensure_bucket(model_label, provider, is_local, is_sub):
+        bucket = by_model_map.get(model_label)
+        if bucket is None:
+            bucket = {
+                "model": model_label,
+                "family": _model_family(model_label),
+                "provider": provider or "Other",
+                "is_local": bool(is_local),
+                "is_subscription": bool(is_sub),
+                "active_threads": 0,
+                "total_threads": 0,
+                "requests": 0,
+                "input_tokens": 0,
+                "cache_read_tokens": 0,
+                "cache_write_tokens": 0,
+                "output_tokens": 0,
+                "total_tokens": 0,
+                "est_cost_usd": 0.0,
+                "any_sampled": False,
+                "first_ts_epoch": None,
+            }
+            by_model_map[model_label] = bucket
+        return bucket
+
+    def touch_ts(bucket, ts_epoch):
+        if ts_epoch is not None and (bucket["first_ts_epoch"] is None or ts_epoch < bucket["first_ts_epoch"]):
+            bucket["first_ts_epoch"] = ts_epoch
+
     tot_cost = 0.0
     packrun_cost = 0.0
     claude_equiv_cost = 0.0
@@ -830,85 +958,197 @@ def _compute_usage_report(window="7d"):
     tot_out = 0
     packrun_tokens = 0
     active_threads = 0
+    total_threads = 0
+    packrun_first_ts = None
+    claude_first_ts = None
 
-    for s in filtered:
-        st = s.get("stats") or {}
-        model_label = _short_model_label(s.get("model"), s.get("resolved_model"))
-        fam = "unknown"
-        ml = model_label.lower()
-        if "deepseek" in ml:
-            fam = "deepseek"
-        elif "glm" in ml:
-            fam = "glm"
-        elif "qwen" in ml or "vllm" in ml or "ollama" in ml:
-            fam = "qwen"
-        elif "claude" in ml or "opus" in ml or "sonnet" in ml or "haiku" in ml or "fable" in ml:
-            fam = "claude"
-
+    # 1) Harness / packrun thread counts + optional CCR ground-truth OpenRouter/local totals
+    harness_sessions = _list_harness_sessions()
+    harness_filtered = []
+    harness_threads_by_model = {}
+    for s in harness_sessions:
+        ts = _parse_ts(s.get("updated_at")) or _parse_ts(s.get("started_at"))
+        if cutoff is not None and (ts is None or ts < cutoff):
+            continue
+        harness_filtered.append((s, ts))
+        total_threads += 1
         is_running = s.get("status") == "running"
         if is_running:
             active_threads += 1
+        mlabel = _short_model_label(s.get("model"), s.get("resolved_model"))
+        counts = harness_threads_by_model.setdefault(mlabel, [0, 0])
+        counts[0] += 1
+        if is_running:
+            counts[1] += 1
 
-        inp = int(st.get("input_tokens") or 0)
-        cr = int(st.get("cache_read_tokens") or 0)
-        cw = int(st.get("cache_write_tokens") or 0)
-        out = int(st.get("output_tokens") or 0)
-        ttok = int(st.get("total_tokens") or 0)
-        cost = float(st.get("est_cost_usd") or 0.0)
-        is_local = bool(st.get("is_local"))
-        is_sub = bool(st.get("is_subscription"))
+    ccr_rows = _query_ccr_usage(_iso(cutoff) if cutoff is not None else None)
+    if ccr_rows is not None:
+        cost_source = "ccr"
+        matched_harness_labels = set()
+        for provider, model, req_count, inp, cr, cw, out, cost_usd, min_ts_str, _max_ts_str in ccr_rows:
+            model_label = _short_model_label(model, model)
+            _, default_provider, is_local, is_sub = _rate_for_model(model, model)
+            inp = int(inp or 0)
+            cr = int(cr or 0)
+            cw = int(cw or 0)
+            out = int(out or 0)
+            ttok = inp + cr + cw + out
+            if is_local:
+                cost = 0.0
+            elif cost_usd is not None and float(cost_usd) > 0:
+                cost = float(cost_usd)
+            else:
+                cost = _compute_usage_stats(model, model, {
+                    "input_tokens": inp,
+                    "cache_read_input_tokens": cr,
+                    "cache_creation_input_tokens": cw,
+                    "output_tokens": out,
+                })["est_cost_usd"]
+            first_dt = _parse_ts(min_ts_str)
+            first_epoch = first_dt.timestamp() if first_dt is not None else None
+            if first_epoch is not None and (packrun_first_ts is None or first_epoch < packrun_first_ts):
+                packrun_first_ts = first_epoch
 
-        tot_cost += cost
-        if s.get("source") == "harness":
+            bucket = ensure_bucket(model_label, provider or default_provider, is_local, is_sub)
+            t_tot, t_act = harness_threads_by_model.get(model_label, [0, 0])
+            matched_harness_labels.add(model_label)
+            bucket["total_threads"] += t_tot
+            bucket["active_threads"] += t_act
+            bucket["requests"] += int(req_count or 0)
+            bucket["input_tokens"] += inp
+            bucket["cache_read_tokens"] += cr
+            bucket["cache_write_tokens"] += cw
+            bucket["output_tokens"] += out
+            bucket["total_tokens"] += ttok
+            bucket["est_cost_usd"] += cost
+            touch_ts(bucket, first_epoch)
+
+            tot_cost += cost
             packrun_cost += cost
             packrun_tokens += ttok
-        if is_sub or fam == "claude":
+            tot_inp += inp
+            tot_cr += cr
+            tot_cw += cw
+            tot_out += out
+
+        for mlabel, (t_tot, t_act) in harness_threads_by_model.items():
+            if mlabel not in matched_harness_labels:
+                _, prov, is_loc, is_sub = _rate_for_model(mlabel, mlabel)
+                bucket = ensure_bucket(mlabel, prov, is_loc, is_sub)
+                bucket["total_threads"] += t_tot
+                bucket["active_threads"] += t_act
+    else:
+        cost_source = "packrun"
+        for s, ts in harness_filtered:
+            st = s.get("stats") or {}
+            model_label = _short_model_label(s.get("model"), s.get("resolved_model"))
+            inp = int(st.get("input_tokens") or 0)
+            cr = int(st.get("cache_read_tokens") or 0)
+            cw = int(st.get("cache_write_tokens") or 0)
+            out = int(st.get("output_tokens") or 0)
+            ttok = int(st.get("total_tokens") or 0)
+            cost = float(st.get("est_cost_usd") or 0.0)
+            start_dt = _parse_ts(s.get("started_at")) or ts
+            first_epoch = start_dt.timestamp() if start_dt is not None else None
+            if first_epoch is not None and (packrun_first_ts is None or first_epoch < packrun_first_ts):
+                packrun_first_ts = first_epoch
+
+            bucket = ensure_bucket(model_label, st.get("provider"), st.get("is_local"), st.get("is_subscription"))
+            bucket["total_threads"] += 1
+            if s.get("status") == "running":
+                bucket["active_threads"] += 1
+            bucket["input_tokens"] += inp
+            bucket["cache_read_tokens"] += cr
+            bucket["cache_write_tokens"] += cw
+            bucket["output_tokens"] += out
+            bucket["total_tokens"] += ttok
+            bucket["est_cost_usd"] += cost
+            touch_ts(bucket, first_epoch)
+
+            tot_cost += cost
+            packrun_cost += cost
+            packrun_tokens += ttok
+            tot_inp += inp
+            tot_cr += cr
+            tot_cw += cw
+            tot_out += out
+
+    # 2) Native Claude subscription transcripts (message-timestamp filtered within window)
+    if PROJECTS_DIR.is_dir():
+        candidates = [
+            (mtime, pathlib.Path(path))
+            for mtime, path, _size in _walk_transcripts()
+            if cutoff_epoch is None or mtime >= cutoff_epoch
+        ]
+        candidates.sort(key=lambda item: item[0], reverse=True)
+        for mtime, path in candidates[:MAX_USAGE_CLAUDE_SESSIONS]:
+            entry, usage_events = _scan_claude_file_with_events(path)
+            if not entry:
+                continue
+            acc, first_ev_ts = _sum_usage_records(usage_events, cutoff_epoch)
+            ts = _parse_ts(entry.get("updated_at")) or _parse_ts(entry.get("started_at"))
+            ts_epoch = ts.timestamp() if ts is not None else mtime
+            if cutoff_epoch is not None and ts_epoch < cutoff_epoch and sum(acc.values()) == 0:
+                continue
+
+            model = entry.get("model")
+            model_label = _short_model_label(model, entry.get("resolved_model"))
+            sampled = bool((entry.get("stats") or {}).get("cost_is_sampled"))
+            st = _compute_usage_stats(model, model, acc, sampled=sampled)
+
+            is_running = bool(_claude_active_pid(entry["id"]) or (now_epoch - mtime) < RUNNING_RECENT_SECONDS)
+            total_threads += 1
+            if is_running:
+                active_threads += 1
+
+            first_epoch = first_ev_ts if first_ev_ts is not None else ts_epoch
+            if first_epoch is not None and (claude_first_ts is None or first_epoch < claude_first_ts):
+                claude_first_ts = first_epoch
+
+            inp = st["input_tokens"]
+            cr = st["cache_read_tokens"]
+            cw = st["cache_write_tokens"]
+            out = st["output_tokens"]
+            ttok = st["total_tokens"]
+            cost = st["est_cost_usd"]
+
+            bucket = ensure_bucket(model_label, st["provider"], st["is_local"], st["is_subscription"])
+            bucket["total_threads"] += 1
+            if is_running:
+                bucket["active_threads"] += 1
+            bucket["input_tokens"] += inp
+            bucket["cache_read_tokens"] += cr
+            bucket["cache_write_tokens"] += cw
+            bucket["output_tokens"] += out
+            bucket["total_tokens"] += ttok
+            bucket["est_cost_usd"] += cost
+            if sampled:
+                bucket["any_sampled"] = True
+            touch_ts(bucket, first_epoch)
+
+            tot_cost += cost
             claude_equiv_cost += cost
-        tot_inp += inp
-        tot_cr += cr
-        tot_cw += cw
-        tot_out += out
-
-        bucket = by_model_map.get(model_label)
-        if bucket is None:
-            bucket = {
-                "model": model_label,
-                "family": fam,
-                "provider": st.get("provider") or "Other",
-                "is_local": is_local,
-                "is_subscription": is_sub,
-                "active_threads": 0,
-                "total_threads": 0,
-                "input_tokens": 0,
-                "cache_read_tokens": 0,
-                "cache_write_tokens": 0,
-                "output_tokens": 0,
-                "total_tokens": 0,
-                "est_cost_usd": 0.0,
-                "any_sampled": False,
-            }
-            by_model_map[model_label] = bucket
-
-        bucket["total_threads"] += 1
-        if is_running:
-            bucket["active_threads"] += 1
-        bucket["input_tokens"] += inp
-        bucket["cache_read_tokens"] += cr
-        bucket["cache_write_tokens"] += cw
-        bucket["output_tokens"] += out
-        bucket["total_tokens"] += ttok
-        bucket["est_cost_usd"] += cost
-        if st.get("cost_is_sampled"):
-            bucket["any_sampled"] = True
+            tot_inp += inp
+            tot_cr += cr
+            tot_cw += cw
+            tot_out += out
 
     by_model = []
     for b in by_model_map.values():
         b_in = b["input_tokens"] + b["cache_read_tokens"] + b["cache_write_tokens"]
         b["cache_hit_pct"] = round((b["cache_read_tokens"] / b_in) * 100.0, 1) if b_in > 0 else 0.0
+        obs_h = _observed_hours_for(b.pop("first_ts_epoch", None), now_epoch, win_hours)
+        b["observed_days"] = round(obs_h / 24.0, 1)
         b["est_cost_usd"] = round(b["est_cost_usd"], 4)
-        b["projected_weekly_usd"] = round(b["est_cost_usd"] * weekly_scale, 2)
+        b["projected_weekly_usd"] = round(b["est_cost_usd"] * (168.0 / obs_h), 2)
         by_model.append(b)
     by_model.sort(key=lambda r: (r["active_threads"], r["total_tokens"]), reverse=True)
+
+    packrun_obs_h = _observed_hours_for(packrun_first_ts, now_epoch, win_hours)
+    valid_starts = [t for t in (packrun_first_ts, claude_first_ts) if t is not None]
+    all_obs_h = _observed_hours_for(min(valid_starts) if valid_starts else None, now_epoch, win_hours)
+    projected_weekly_packrun = round(packrun_cost * (168.0 / packrun_obs_h), 2)
+    projected_weekly_all = round(sum(b["projected_weekly_usd"] for b in by_model), 2)
 
     all_in = tot_inp + tot_cr + tot_cw
     all_tokens = all_in + tot_out
@@ -918,13 +1158,16 @@ def _compute_usage_report(window="7d"):
             "total_cost_usd": round(tot_cost, 4),
             "packrun_cost_usd": round(packrun_cost, 4),
             "claude_api_equiv_usd": round(claude_equiv_cost, 4),
-            "projected_weekly_usd": round(tot_cost * weekly_scale, 2),
-            "projected_weekly_packrun_usd": round(packrun_cost * weekly_scale, 2),
+            "projected_weekly_usd": projected_weekly_all,
+            "projected_weekly_packrun_usd": projected_weekly_packrun,
+            "packrun_observed_days": round(packrun_obs_h / 24.0, 1),
+            "observed_days": round(all_obs_h / 24.0, 1),
+            "cost_source": cost_source,
             "total_tokens": all_tokens,
             "cache_read_tokens": tot_cr,
             "cache_hit_pct": round((tot_cr / all_in) * 100.0, 1) if all_in > 0 else 0.0,
             "active_threads": active_threads,
-            "total_threads": len(filtered),
+            "total_threads": total_threads,
             "offload_pct": round((packrun_tokens / all_tokens) * 100.0, 1) if all_tokens > 0 else 0.0,
         },
         "by_model": by_model,

@@ -1152,9 +1152,9 @@ table.usage-table tr:last-child td { border-bottom: none; }
 
         <div class="kpi-grid">
           <div class="kpi-card">
-            <div class="kpi-label">Est. API Spend (Window)</div>
+            <div class="kpi-label">API Spend (packrun / CCR)</div>
             <div class="kpi-val ember" id="kpiTotalCost">$0.00</div>
-            <div class="kpi-sub" id="kpiCostSub">packrun $0.00 · Claude equiv $0.00</div>
+            <div class="kpi-sub" id="kpiCostSub">packrun $0.00 · Claude sub equiv $0.00</div>
           </div>
           <div class="kpi-card">
             <div class="kpi-label">Projected Weekly Spend</div>
@@ -2023,9 +2023,9 @@ table.usage-table tr:last-child td { border-bottom: none; }
       const data = await res.json();
       const s = data.summary || {};
       el.kpiTotalCost.textContent = fmtMoney(s.packrun_cost_usd, false);
-      el.kpiCostSub.textContent = "All API equiv: " + fmtMoney(s.total_cost_usd, true) + " (Claude sub: " + fmtMoney(s.claude_api_equiv_usd, true) + ")";
+      el.kpiCostSub.textContent = (s.cost_source === "ccr" ? "Exact via CCR" : "Est. via packrun") + " · Claude sub equiv: " + fmtMoney(s.claude_api_equiv_usd, true);
       el.kpiWeekly.textContent = fmtMoney(s.projected_weekly_packrun_usd, false) + "/wk";
-      el.kpiWeeklySub.textContent = "All equiv: " + fmtMoney(s.projected_weekly_usd, true) + "/wk";
+      el.kpiWeeklySub.textContent = "Based on " + (s.packrun_observed_days || 1) + "d observed · All equiv: " + fmtMoney(s.projected_weekly_usd, true) + "/wk";
       el.kpiCache.textContent = (s.cache_hit_pct || 0) + "%";
       el.kpiCacheSub.textContent = fmtTokens(s.cache_read_tokens) + " cache-read / " + fmtTokens(s.total_tokens) + " total";
       el.kpiActive.textContent = String(s.active_threads || 0);
@@ -2046,14 +2046,16 @@ table.usage-table tr:last-child td { border-bottom: none; }
         const tr = document.createElement("tr");
         const costText = r.is_local ? "$0.00 (local)" : fmtMoney(r.est_cost_usd, r.any_sampled) + (r.is_subscription ? " equiv" : "");
         const wkText = r.is_local ? "$0.00/wk" : fmtMoney(r.projected_weekly_usd, r.any_sampled) + "/wk";
+        const reqBit = r.requests > 0 ? ' <span style="color:var(--dim)">· ' + esc(r.requests) + ' req</span>' : '';
+        const wkTitle = "Extrapolated from " + (r.observed_days || 1) + "d of data in this window";
         tr.innerHTML =
           '<td><span class="badge badge-' + esc(r.family || "unknown") + '">' + esc(r.model) + '</span></td>' +
           '<td style="color:var(--muted)">' + esc(r.provider) + '</td>' +
-          '<td class="mono">' + esc(r.total_threads) + (r.active_threads > 0 ? ' <span style="color:var(--ok)">(' + esc(r.active_threads) + ' live)</span>' : '') + '</td>' +
+          '<td class="mono">' + esc(r.total_threads) + (r.active_threads > 0 ? ' <span style="color:var(--ok)">(' + esc(r.active_threads) + ' live)</span>' : '') + reqBit + '</td>' +
           '<td class="mono">' + esc(fmtTokens(r.total_tokens)) + '</td>' +
           '<td class="mono"><span class="mini-bar-bg"><span class="mini-bar-fill" style="width:' + Math.min(100, Number(r.cache_hit_pct || 0)) + '%"></span></span>' + esc(r.cache_hit_pct) + '%</td>' +
           '<td class="mono">' + esc(costText) + '</td>' +
-          '<td class="mono">' + esc(wkText) + '</td>';
+          '<td class="mono" title="' + esc(wkTitle) + '">' + esc(wkText) + '</td>';
         frag.appendChild(tr);
       }
       el.usageTableBody.replaceChildren(frag);
