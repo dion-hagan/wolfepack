@@ -259,6 +259,25 @@ def _get_default_cwd():
     return str(pathlib.Path.home())
 
 
+def _clean_id_list(raw, limit=500):
+    """Sanitize a list of session id strings, preserving order without duplicates."""
+    if not isinstance(raw, list):
+        return []
+    out = []
+    seen = set()
+    for item in raw:
+        if not isinstance(item, str):
+            continue
+        val = item.strip()
+        if not val or val in seen:
+            continue
+        seen.add(val)
+        out.append(val)
+        if len(out) >= limit:
+            break
+    return out
+
+
 def _get_ui_config():
     cfg = _read_wolfeden_config()
     default_cwd = _get_default_cwd()
@@ -290,6 +309,8 @@ def _get_ui_config():
         "recent_cwds": recent_cwds,
         "auto_update": bool(cfg.get("auto_update", False)),
         "update_status": dict(_UPDATE_STATUS),
+        "pinned_ids": _clean_id_list(cfg.get("pinned_ids")),
+        "archived_ids": _clean_id_list(cfg.get("archived_ids")),
     }
 
 
@@ -918,6 +939,173 @@ def _list_claude_sessions():
     return sessions
 
 
+_BRANCH_CACHE = {}
+_PR_CACHE = {}
+_PR_INFLIGHT = set()
+_PR_LOCK = threading.Lock()
+_BRANCH_TTL_SECONDS = 15.0
+_PR_TTL_SECONDS = 60.0
+
+
+def _find_git_info(cwd):
+    """Locate (repo_root_path, git_dir_path) for cwd by walking parents; returns (None, None) if not git."""
+    if not cwd:
+        return None, None
+    try:
+        cur = pathlib.Path(cwd).expanduser()
+        if cur.is_file():
+            cur = cur.parent
+    except OSError:
+        return None, None
+    for _ in range(10):
+        dotgit = cur / ".git"
+        try:
+            if dotgit.is_dir():
+                return cur, dotgit
+            if dotgit.is_file():
+                text = dotgit.read_text(encoding="utf-8", errors="replace").strip()
+                if text.lower().startswith("gitdir:"):
+                    raw_gd = text.split(":", 1)[1].strip()
+                    gd = pathlib.Path(raw_gd)
+                    if not gd.is_absolute():
+                        gd = (cur / gd).resolve()
+                    return cur, gd
+        except OSError:
+            return None, None
+        parent = cur.parent
+        if parent == cur:
+            break
+        cur = parent
+    return None, None
+
+
+def _git_branch_for(cwd):
+    """Return (repo_root_str, branch_name) for cwd without spawning git, cached briefly."""
+    if not cwd:
+        return None, None
+    key = os.path.normcase(os.path.normpath(str(cwd)))
+    now = time.time()
+    cached = _BRANCH_CACHE.get(key)
+    if cached and (now - cached[0]) < _BRANCH_TTL_SECONDS:
+        return cached[1], cached[2]
+    root, git_dir = _find_git_info(cwd)
+    branch = None
+    if git_dir is not None:
+        head_file = git_dir / "HEAD"
+        try:
+            head_txt = head_file.read_text(encoding="utf-8", errors="replace").strip()
+            if head_txt.startswith("ref: refs/heads/"):
+                branch = head_txt[len("ref: refs/heads/"):].strip() or None
+        except OSError:
+            branch = None
+    root_str = str(root) if root is not None else None
+    _BRANCH_CACHE[key] = (now, root_str, branch)
+    return root_str, branch
+
+
+def _summarize_pr_ci(rollup):
+    if not isinstance(rollup, list) or not rollup:
+        return "none"
+    has_pending = False
+    for check in rollup:
+        if not isinstance(check, dict):
+            continue
+        concl = str(check.get("conclusion") or "").upper()
+        state = str(check.get("state") or "").upper()
+        status = str(check.get("status") or "").upper()
+        if concl in ("FAILURE", "ERROR", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED", "CANCELLED") or state in ("FAILURE", "ERROR"):
+            return "fail"
+        if status in ("QUEUED", "IN_PROGRESS", "PENDING", "WAITING", "REQUESTED") or state in ("PENDING", "EXPECTED"):
+            has_pending = True
+    return "pending" if has_pending else "pass"
+
+
+def _refresh_pr_cache_async(repo_root):
+    if not repo_root:
+        return
+    key = os.path.normcase(_repo_root(repo_root) or os.path.normpath(repo_root))
+    with _PR_LOCK:
+        if key in _PR_INFLIGHT:
+            return
+        _PR_INFLIGHT.add(key)
+
+    def worker():
+        by_branch = {}
+        try:
+            kwargs = {
+                "cwd": repo_root,
+                "stdin": subprocess.DEVNULL,
+                "capture_output": True,
+                "text": True,
+                "encoding": "utf-8",
+                "errors": "replace",
+                "timeout": 12,
+            }
+            if sys.platform == "win32":
+                kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+            proc = subprocess.run(
+                [
+                    "gh", "pr", "list",
+                    "--state", "all",
+                    "--limit", "40",
+                    "--json", "number,title,state,isDraft,headRefName,url,statusCheckRollup",
+                ],
+                **kwargs,
+            )
+            if proc.returncode == 0 and proc.stdout.strip():
+                rows = json.loads(proc.stdout)
+                if isinstance(rows, list):
+                    for pr in rows:
+                        if not isinstance(pr, dict):
+                            continue
+                        branch = pr.get("headRefName")
+                        if not branch:
+                            continue
+                        entry = {
+                            "number": pr.get("number"),
+                            "title": pr.get("title") or "",
+                            "state": str(pr.get("state") or "").upper(),
+                            "is_draft": bool(pr.get("isDraft")),
+                            "ci": _summarize_pr_ci(pr.get("statusCheckRollup")),
+                            "url": pr.get("url") or "",
+                        }
+                        prev = by_branch.get(branch)
+                        if prev is None or (entry["state"] == "OPEN" and prev["state"] != "OPEN") or (
+                            entry["state"] == prev["state"] and (entry["number"] or 0) > (prev["number"] or 0)
+                        ):
+                            by_branch[branch] = entry
+        except (OSError, subprocess.SubprocessError, ValueError):
+            pass
+        finally:
+            with _PR_LOCK:
+                prev_entry = _PR_CACHE.get(key)
+                if by_branch or prev_entry is None:
+                    _PR_CACHE[key] = (time.time(), by_branch)
+                else:
+                    _PR_CACHE[key] = (time.time(), prev_entry[1])
+                _PR_INFLIGHT.discard(key)
+
+    threading.Thread(target=worker, name="wolfeden-pr-refresh", daemon=True).start()
+
+
+def _attach_git_pr(entry):
+    cwd = entry.get("cwd")
+    root_str, branch = _git_branch_for(cwd)
+    entry["git_branch"] = branch
+    entry["pr"] = None
+    if not branch or branch in ("main", "master") or not root_str:
+        return entry
+    cache_key = os.path.normcase(_repo_root(cwd) or os.path.normpath(root_str))
+    now = time.time()
+    with _PR_LOCK:
+        cached = _PR_CACHE.get(cache_key)
+    if cached is None or (now - cached[0]) > _PR_TTL_SECONDS:
+        _refresh_pr_cache_async(root_str)
+    if cached and branch in cached[1]:
+        entry["pr"] = dict(cached[1][branch])
+    return entry
+
+
 def _list_sessions():
     sessions = _list_harness_sessions() + _list_claude_sessions()
     epoch = datetime.datetime.min.replace(tzinfo=datetime.timezone.utc)
@@ -971,6 +1159,7 @@ def _list_sessions():
                 break
             seen.add(cur)
             cur = by_id[cur].get("parent_id")
+        _attach_git_pr(s)
 
     return sessions
 
@@ -1603,6 +1792,7 @@ def _session_items(source, key, after):
         after = 0
     if after < 0:
         after = 0
+    _attach_git_pr(meta)
     return meta, items[after:], total
 
 
@@ -1825,6 +2015,32 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if path == "/favicon.ico":
             self._serve_asset("wolf-favicon.svg")
             return
+        if path == "/manifest.json":
+            manifest = {
+                "name": "WolfeDen",
+                "short_name": "WolfeDen",
+                "description": "Warm home base for packrun workers and Claude Code sessions",
+                "start_url": "/",
+                "scope": "/",
+                "display": "standalone",
+                "background_color": "#161311",
+                "theme_color": "#161311",
+                "icons": [
+                    {"src": "/assets/wolf-icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any"},
+                    {"src": "/assets/wolf-icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any"},
+                    {"src": "/assets/wolf-favicon.svg", "sizes": "any", "type": "image/svg+xml"},
+                ],
+            }
+            self._send(200, _json_bytes(manifest), "application/manifest+json; charset=utf-8")
+            return
+        if path == "/sw.js":
+            sw_js = (
+                'self.addEventListener("install", function () { self.skipWaiting(); });\n'
+                'self.addEventListener("activate", function (ev) { ev.waitUntil(self.clients.claim()); });\n'
+                'self.addEventListener("fetch", function () {});\n'
+            ).encode("utf-8")
+            self._send(200, sw_js, "application/javascript; charset=utf-8", cache_control="no-cache")
+            return
         self._json(404, {"error": "not found"})
 
     def _serve_asset(self, raw_name):
@@ -1918,6 +2134,16 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self._json(400, {"error": "default_cwd must be a non-empty string"})
                 return
             updates["default_cwd"] = str(pathlib.Path(dc.strip()).expanduser())
+        if "pinned_ids" in payload:
+            if not isinstance(payload["pinned_ids"], list) or not all(isinstance(x, str) for x in payload["pinned_ids"]):
+                self._json(400, {"error": "pinned_ids must be a list of strings"})
+                return
+            updates["pinned_ids"] = _clean_id_list(payload["pinned_ids"])
+        if "archived_ids" in payload:
+            if not isinstance(payload["archived_ids"], list) or not all(isinstance(x, str) for x in payload["archived_ids"]):
+                self._json(400, {"error": "archived_ids must be a list of strings"})
+                return
+            updates["archived_ids"] = _clean_id_list(payload["archived_ids"])
         if updates:
             try:
                 _write_wolfeden_config(updates)

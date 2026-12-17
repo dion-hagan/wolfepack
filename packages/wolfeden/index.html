@@ -4,7 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>WolfeDen — Warm Home Base for the Pack</title>
+<link rel="manifest" href="/manifest.json">
+<meta name="theme-color" content="#161311">
 <link rel="icon" type="image/svg+xml" href="/assets/wolf-favicon.svg">
+<link rel="apple-touch-icon" href="/assets/wolf-icon-192.png">
 <style>
 :root {
   --bg: #161311;
@@ -126,6 +129,11 @@ button, input, select, textarea { font: inherit; color: inherit; }
   border-color: var(--border-strong);
   background: var(--surface);
 }
+.btn-icon.active {
+  color: var(--claude);
+  border-color: rgba(232, 156, 82, 0.45);
+  background: rgba(232, 156, 82, 0.12);
+}
 
 /* Primary view switch: Threads | Usage */
 .nav-tabs {
@@ -167,8 +175,15 @@ button, input, select, textarea { font: inherit; color: inherit; }
   border: 1px solid rgba(107, 196, 140, 0.3);
 }
 
+.search-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
 .search-input {
   width: 100%;
+  flex: 1;
+  min-width: 0;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 10px;
@@ -179,10 +194,29 @@ button, input, select, textarea { font: inherit; color: inherit; }
 }
 .search-input:focus { border-color: var(--border-strong); }
 .search-input::placeholder { color: var(--dim); }
+.cmd-trigger {
+  flex-shrink: 0;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 5px 7px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 0.15s, border-color 0.15s, background 0.15s;
+}
+.cmd-trigger:hover {
+  color: var(--text);
+  border-color: var(--border-strong);
+  background: var(--elevated);
+}
 
 .filter-pills {
   display: flex;
   gap: 5px;
+  flex-wrap: wrap;
 }
 .pill-btn {
   flex: 1;
@@ -220,7 +254,73 @@ button, input, select, textarea { font: inherit; color: inherit; }
   display: flex;
   align-items: stretch;
   gap: 2px;
+  position: relative;
 }
+.section-divider {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--dim);
+  padding: 8px 8px 4px;
+}
+.row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
+  opacity: 0;
+  transition: opacity 0.12s;
+  flex-shrink: 0;
+}
+.session-row-wrap:hover .row-actions,
+.row-actions.has-state { opacity: 1; }
+.row-action-btn {
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: var(--dim);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  cursor: pointer;
+}
+.row-action-btn:hover { background: var(--elevated); color: var(--text); }
+.row-action-btn.pinned { color: var(--claude); }
+.unread-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--claude);
+  box-shadow: 0 0 8px rgba(232, 156, 82, 0.85);
+  flex-shrink: 0;
+}
+.pr-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  text-decoration: none;
+  white-space: nowrap;
+  border: 1px solid var(--border);
+  color: var(--muted);
+  background: var(--surface);
+  flex-shrink: 0;
+}
+.pr-pill:hover { filter: brightness(1.15); }
+.pr-pass { color: var(--ok); background: rgba(107, 196, 140, 0.12); border-color: rgba(107, 196, 140, 0.34); }
+.pr-pending { color: var(--warn); background: rgba(232, 184, 92, 0.12); border-color: rgba(232, 184, 92, 0.34); }
+.pr-fail { color: var(--danger); background: rgba(228, 116, 112, 0.12); border-color: rgba(228, 116, 112, 0.36); }
+.pr-merged { color: var(--qwen); background: rgba(180, 148, 239, 0.13); border-color: rgba(180, 148, 239, 0.34); }
+.pr-draft { color: var(--muted); background: rgba(175, 163, 149, 0.10); border-color: rgba(175, 163, 149, 0.25); }
+.pr-open { color: var(--deepseek); background: rgba(100, 189, 214, 0.12); border-color: rgba(100, 189, 214, 0.32); }
 .tree-toggle {
   width: 20px;
   flex-shrink: 0;
@@ -1128,6 +1228,82 @@ table.usage-table tr:last-child td { border-bottom: none; }
 }
 .btn-ghost:hover { color: var(--text); border-color: var(--border-strong); }
 
+/* Command Palette */
+.cmd-modal {
+  position: fixed;
+  inset: 0;
+  background: rgba(12, 9, 7, 0.72);
+  display: none;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 10vh 16px 16px;
+  z-index: 60;
+}
+.cmd-modal.open { display: flex; }
+.cmd-box {
+  width: 100%;
+  max-width: 580px;
+  background: var(--sidebar);
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  overflow: hidden;
+  box-shadow: 0 28px 72px rgba(0, 0, 0, 0.65);
+  display: flex;
+  flex-direction: column;
+}
+.cmd-input {
+  width: 100%;
+  background: transparent;
+  border: none;
+  border-bottom: 1px solid var(--border);
+  padding: 13px 16px;
+  font-size: 14px;
+  color: var(--text);
+  outline: none;
+}
+.cmd-input::placeholder { color: var(--dim); }
+.cmd-list {
+  max-height: 360px;
+  overflow-y: auto;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.cmd-group {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--dim);
+  padding: 6px 10px 3px;
+}
+.cmd-item {
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  padding: 8px 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--text);
+}
+.cmd-item:hover, .cmd-item.selected {
+  background: var(--elevated);
+  border-color: rgba(232, 156, 82, 0.34);
+}
+.cmd-item-sub {
+  font-size: 11px;
+  color: var(--dim);
+  font-family: var(--font-mono);
+  flex-shrink: 0;
+}
+
 @media (max-width: 900px) {
   .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
@@ -1149,6 +1325,12 @@ table.usage-table tr:last-child td { border-bottom: none; }
         </div>
         <div class="brand-actions">
           <button class="btn-new" id="openNewModal">+ Send a Wolf</button>
+          <button class="btn-icon" id="notifyToggleBtn" type="button" title="Enable desktop notifications" aria-label="Toggle desktop notifications" aria-pressed="false">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 5.8a4 4 0 0 0-8 0c0 4.2-1.7 5.4-1.7 5.4h11.4S12 10 12 5.8Z"/>
+              <path d="M6.8 13.5a1.4 1.4 0 0 0 2.4 0"/>
+            </svg>
+          </button>
           <button class="btn-icon" id="collapseSidebarBtn" type="button" title="Collapse sidebar (Ctrl+B)" aria-label="Collapse sidebar">
             <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <rect x="1.5" y="2.5" width="13" height="11" rx="2"/>
@@ -1162,11 +1344,15 @@ table.usage-table tr:last-child td { border-bottom: none; }
         <button class="nav-tab active" data-view="threads">Threads <span class="count-pill" id="activeCountPill" style="display:none">0</span></button>
         <button class="nav-tab" data-view="usage">Usage</button>
       </div>
-      <input class="search-input" id="searchInput" type="search" placeholder="Filter by agent, task, or model...">
+      <div class="search-row">
+        <input class="search-input" id="searchInput" type="search" placeholder="Filter by agent, task, or model...">
+        <button class="cmd-trigger" id="openCmdPalette" type="button" title="Command Palette (Ctrl+K)">Ctrl+K</button>
+      </div>
       <div class="filter-pills" id="filterPills">
         <button class="pill-btn active" data-filter="all">All</button>
         <button class="pill-btn" data-filter="harness">packrun</button>
         <button class="pill-btn" data-filter="claude">Claude / Wolfe</button>
+        <button class="pill-btn" id="archiveFilterBtn" data-archive-toggle="1" type="button">Archived</button>
       </div>
     </div>
     <div class="session-list" id="sessionList"></div>
@@ -1197,10 +1383,13 @@ table.usage-table tr:last-child td { border-bottom: none; }
           <span class="badge" id="hdrModel"></span>
           <span class="effort-pill" id="hdrEffort" style="display:none"></span>
           <span class="cwd-pill" id="hdrCwd" title=""></span>
+          <a class="pr-pill" id="hdrPr" target="_blank" rel="noopener noreferrer" style="display:none"></a>
           <button class="copy-sid" id="hdrSid" title="Copy session ID"></button>
         </div>
       </div>
       <div class="header-right">
+        <button class="btn-icon" id="hdrPinBtn" type="button" title="Pin thread" aria-label="Pin thread" style="display:none"></button>
+        <button class="btn-icon" id="hdrArchiveBtn" type="button" title="Archive thread" aria-label="Archive thread" style="display:none"></button>
         <span class="metric-chip cost" id="hdrCost" style="display:none"></span>
         <span class="metric-chip cache" id="hdrCache" style="display:none"></span>
         <span class="metric-chip" id="hdrTokens" style="display:none"></span>
@@ -1429,6 +1618,13 @@ table.usage-table tr:last-child td { border-bottom: none; }
   </div>
 </div>
 
+<div class="cmd-modal" id="cmdModal" role="dialog" aria-modal="true" aria-label="Command Palette">
+  <div class="cmd-box">
+    <input class="cmd-input" id="cmdInput" type="search" placeholder="Jump to thread or run a command..." autocomplete="off">
+    <div class="cmd-list" id="cmdList"></div>
+  </div>
+</div>
+
 <script>
 (function () {
   const state = {
@@ -1451,16 +1647,31 @@ table.usage-table tr:last-child td { border-bottom: none; }
     defaultCwd: "",
     recentCwds: [],
     newCwdEdited: false,
+    pinnedIds: new Set(),
+    archivedIds: new Set(),
+    showArchived: false,
+    lastSeen: {},
+    prevStatuses: new Map(),
+    seededSessions: false,
+    notifyEnabled: false,
+    cmdOpen: false,
+    cmdIndex: 0,
+    cmdEntries: [],
   };
 
   const msgRawText = new WeakMap();
   const COPY_ICON_SVG = '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M3.5 10.5H3a1.5 1.5 0 0 1-1.5-1.5V3A1.5 1.5 0 0 1 3 1.5h6A1.5 1.5 0 0 1 10.5 3v.5"/></svg>';
   const CHECK_ICON_SVG = '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3.5 8.5 6.5 11.5 12.5 4.5"/></svg>';
+  const PIN_SVG = '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.8 2.2 13.8 6.2l-1.5 1.5-1-.3-2.6 2.6.4 1.8-1.2 1.2-2.6-2.6-2.6 2.6-.7-.7 2.6-2.6L2 6.9l1.2-1.2 1.8.4 2.6-2.6-.3-1 1.5-1.5Z"/></svg>';
+  const ARCHIVE_SVG = '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.5" width="12" height="3" rx="1"/><path d="M3 5.5v7.5a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V5.5"/><line x1="6.5" y1="8.5" x2="9.5" y2="8.5"/></svg>';
 
   const el = {
     appRoot: document.getElementById("appRoot"),
     collapseSidebarBtn: document.getElementById("collapseSidebarBtn"),
     expandSidebarBtn: document.getElementById("expandSidebarBtn"),
+    notifyToggleBtn: document.getElementById("notifyToggleBtn"),
+    openCmdPalette: document.getElementById("openCmdPalette"),
+    archiveFilterBtn: document.getElementById("archiveFilterBtn"),
     sessionList: document.getElementById("sessionList"),
     navTabs: document.getElementById("navTabs"),
     activeCountPill: document.getElementById("activeCountPill"),
@@ -1475,7 +1686,13 @@ table.usage-table tr:last-child td { border-bottom: none; }
     hdrModel: document.getElementById("hdrModel"),
     hdrEffort: document.getElementById("hdrEffort"),
     hdrCwd: document.getElementById("hdrCwd"),
+    hdrPr: document.getElementById("hdrPr"),
     hdrSid: document.getElementById("hdrSid"),
+    hdrPinBtn: document.getElementById("hdrPinBtn"),
+    hdrArchiveBtn: document.getElementById("hdrArchiveBtn"),
+    cmdModal: document.getElementById("cmdModal"),
+    cmdInput: document.getElementById("cmdInput"),
+    cmdList: document.getElementById("cmdList"),
     hdrCost: document.getElementById("hdrCost"),
     hdrCache: document.getElementById("hdrCache"),
     hdrTokens: document.getElementById("hdrTokens"),
@@ -1709,33 +1926,11 @@ table.usage-table tr:last-child td { border-bottom: none; }
     el.composerWrap.style.display = isUsage ? "none" : "block";
     el.threadHeader.style.display = isUsage ? "none" : (state.activeMeta ? "flex" : "none");
     if (isUsage) {
-      const SIDEBAR_PREF_KEY = "wolfeden.sidebarCollapsed";
-  function setSidebarCollapsed(collapsed) {
-    const isCollapsed = Boolean(collapsed);
-    el.appRoot.classList.toggle("sidebar-collapsed", isCollapsed);
-    el.collapseSidebarBtn.setAttribute("aria-expanded", String(!isCollapsed));
-    el.expandSidebarBtn.setAttribute("aria-expanded", String(!isCollapsed));
-    try {
-      localStorage.setItem(SIDEBAR_PREF_KEY, isCollapsed ? "1" : "0");
-    } catch (_) {
-    }
-  }
-  try {
-    setSidebarCollapsed(localStorage.getItem(SIDEBAR_PREF_KEY) === "1");
-  } catch (_) {
-    setSidebarCollapsed(false);
-  }
-  el.collapseSidebarBtn.addEventListener("click", function () { setSidebarCollapsed(true); });
-  el.expandSidebarBtn.addEventListener("click", function () { setSidebarCollapsed(false); });
-  document.addEventListener("keydown", function (ev) {
-    if ((ev.ctrlKey || ev.metaKey) && !ev.shiftKey && !ev.altKey && ev.key.toLowerCase() === "b") {
-      ev.preventDefault();
-      setSidebarCollapsed(!el.appRoot.classList.contains("sidebar-collapsed"));
-    }
-  });
-
-  fetchConfig();
+      fetchConfig();
       fetchUsage();
+    } else if (state.activeId && state.activeMeta) {
+      markSeen(state.activeId, state.activeMeta.updated_at);
+      renderSidebar();
     }
   }
 
@@ -1762,6 +1957,146 @@ table.usage-table tr:last-child td { border-bottom: none; }
     if (role === "manager") return '<span class="role-tag role-manager">Manager</span>';
     if (role === "reviewer") return '<span class="role-tag role-reviewer">Reviewer</span>';
     return "";
+  }
+
+  const LAST_SEEN_KEY = "wolfeden.lastSeen";
+  const NOTIFY_PREF_KEY = "wolfeden.notifyEnabled";
+  const PINS_LS_KEY = "wolfeden.pinnedIds";
+  const ARCHIVE_LS_KEY = "wolfeden.archivedIds";
+
+  function loadJsonStorage(key, fallback) {
+    try {
+      const raw = localStorage.getItem(key);
+      if (!raw) return fallback;
+      const parsed = JSON.parse(raw);
+      return parsed != null ? parsed : fallback;
+    } catch (_) {
+      return fallback;
+    }
+  }
+
+  state.lastSeen = loadJsonStorage(LAST_SEEN_KEY, {});
+  if (!state.lastSeen || typeof state.lastSeen !== "object") state.lastSeen = {};
+  state.pinnedIds = new Set(loadJsonStorage(PINS_LS_KEY, []));
+  state.archivedIds = new Set(loadJsonStorage(ARCHIVE_LS_KEY, []));
+  try {
+    state.notifyEnabled = localStorage.getItem(NOTIFY_PREF_KEY) === "1" && typeof Notification !== "undefined" && Notification.permission === "granted";
+  } catch (_) {
+    state.notifyEnabled = false;
+  }
+
+  function persistLastSeen() {
+    try { localStorage.setItem(LAST_SEEN_KEY, JSON.stringify(state.lastSeen)); } catch (_) {}
+  }
+
+  function sessionTs(s) {
+    return Date.parse((s && (s.updated_at || s.started_at)) || 0) || 0;
+  }
+
+  function markSeen(id, tsStr) {
+    if (!id) return;
+    const t = Math.max(Date.now(), Date.parse(tsStr || 0) || 0);
+    if ((state.lastSeen[id] || 0) < t) {
+      state.lastSeen[id] = t;
+      persistLastSeen();
+    }
+  }
+
+  function isUnread(s) {
+    if (!s || state.archivedIds.has(s.id)) return false;
+    if (s.id === state.activeId && state.view === "threads" && !document.hidden) return false;
+    const updated = sessionTs(s);
+    const seen = Number(state.lastSeen[s.id] || 0);
+    return updated > seen + 1000;
+  }
+
+  function updateNotifyButton() {
+    const active = state.notifyEnabled && typeof Notification !== "undefined" && Notification.permission === "granted";
+    el.notifyToggleBtn.classList.toggle("active", active);
+    el.notifyToggleBtn.setAttribute("aria-pressed", String(active));
+    el.notifyToggleBtn.title = active
+      ? "Desktop notifications enabled (click to turn off)"
+      : "Enable desktop notifications when a wolf finishes";
+  }
+
+  function updateWindowTitle() {
+    let unread = 0;
+    let running = 0;
+    for (const s of state.sessions) {
+      if (state.archivedIds.has(s.id)) continue;
+      if (s.status === "running") running += 1;
+      if (isUnread(s)) unread += 1;
+    }
+    if (unread > 0) {
+      document.title = "(" + unread + ") WolfeDen";
+    } else if (running > 0) {
+      document.title = "● " + running + " active — WolfeDen";
+    } else {
+      document.title = "WolfeDen — Warm Home Base for the Pack";
+    }
+  }
+
+  async function saveThreadPrefs() {
+    const pinned = Array.from(state.pinnedIds);
+    const archived = Array.from(state.archivedIds);
+    try { localStorage.setItem(PINS_LS_KEY, JSON.stringify(pinned)); } catch (_) {}
+    try { localStorage.setItem(ARCHIVE_LS_KEY, JSON.stringify(archived)); } catch (_) {}
+    try {
+      await fetch("/api/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pinned_ids: pinned, archived_ids: archived }),
+      });
+    } catch (_) {}
+  }
+
+  function togglePin(id) {
+    if (!id) return;
+    if (state.pinnedIds.has(id)) {
+      state.pinnedIds.delete(id);
+    } else {
+      state.pinnedIds.add(id);
+      state.archivedIds.delete(id);
+    }
+    saveThreadPrefs();
+    renderSidebar();
+    updateHeader(state.activeMeta);
+  }
+
+  function toggleArchive(id) {
+    if (!id) return;
+    if (state.archivedIds.has(id)) {
+      state.archivedIds.delete(id);
+    } else {
+      state.archivedIds.add(id);
+      state.pinnedIds.delete(id);
+    }
+    saveThreadPrefs();
+    renderSidebar();
+    updateHeader(state.activeMeta);
+  }
+
+  function prPillData(pr) {
+    if (!pr || !pr.number) return null;
+    if (pr.state === "MERGED") {
+      return { cls: "pr-merged", text: "#" + pr.number + " Merged", title: "PR #" + pr.number + " merged: " + (pr.title || "") };
+    }
+    if (pr.state === "CLOSED") {
+      return { cls: "pr-draft", text: "#" + pr.number + " Closed", title: "PR #" + pr.number + " closed: " + (pr.title || "") };
+    }
+    if (pr.is_draft) {
+      return { cls: "pr-draft", text: "#" + pr.number + " Draft", title: "Draft PR #" + pr.number + ": " + (pr.title || "") };
+    }
+    if (pr.ci === "pass") {
+      return { cls: "pr-pass", text: "#" + pr.number + " ✓", title: "PR #" + pr.number + " checks passed: " + (pr.title || "") };
+    }
+    if (pr.ci === "fail") {
+      return { cls: "pr-fail", text: "#" + pr.number + " ✗", title: "PR #" + pr.number + " checks failed: " + (pr.title || "") };
+    }
+    if (pr.ci === "pending") {
+      return { cls: "pr-pending", text: "#" + pr.number + " ●", title: "PR #" + pr.number + " checks running: " + (pr.title || "") };
+    }
+    return { cls: "pr-open", text: "#" + pr.number + " Open", title: "Open PR #" + pr.number + ": " + (pr.title || "") };
   }
 
   function buildSessionButton(s, hasKids, isCollapsed, kidCount) {
@@ -1797,35 +2132,96 @@ table.usage-table tr:last-child td { border-bottom: none; }
     const st = s.stats || {};
     const costBit = st.is_local ? "$0" : (st.total_tokens > 0 ? fmtMoney(st.est_cost_usd, st.cost_is_sampled) : "");
     const kidsPill = hasKids ? '<span class="kid-count">' + kidCount + '</span>' : "";
+    const unreadHtml = isUnread(s) ? '<span class="unread-dot" title="New activity"></span>' : "";
+    const isPinned = state.pinnedIds.has(s.id);
+    const isArchived = state.archivedIds.has(s.id);
+    const prInfo = prPillData(s.pr);
+    const prHtml = prInfo
+      ? '<a class="pr-pill ' + prInfo.cls + '" href="' + esc(s.pr.url || "#") + '" target="_blank" rel="noopener noreferrer" title="' + esc(prInfo.title) + '">' + esc(prInfo.text) + '</a>'
+      : '';
 
     btn.innerHTML =
       '<div class="session-row-1">' +
         '<span class="status-dot ' + esc(s.status || "idle") + '"></span>' +
+        unreadHtml +
         '<span class="session-label" title="' + esc(s.label || title) + '">' + esc(title) + '</span>' +
         kidsPill +
+        '<span class="row-actions' + (isPinned ? ' has-state' : '') + '">' +
+          '<button type="button" class="row-action-btn' + (isPinned ? ' pinned' : '') + '" data-pin-id="' + esc(s.id) + '" title="' + (isPinned ? 'Unpin thread' : 'Pin thread') + '" aria-label="Pin thread">' + PIN_SVG + '</button>' +
+          '<button type="button" class="row-action-btn" data-archive-id="' + esc(s.id) + '" title="' + (isArchived ? 'Unarchive thread' : 'Archive thread') + '" aria-label="Archive thread">' + ARCHIVE_SVG + '</button>' +
+        '</span>' +
       '</div>' +
       '<div class="session-row-2">' +
         roleBadgeHtml(s.role) +
         '<span class="badge badge-' + fam + '">' + esc(shortModelName(s)) + '</span>' +
+        prHtml +
         (costBit ? '<span class="session-cost-mini">' + esc(costBit) + '</span>' : '') +
         '<span class="session-time">' + esc(relTime(s.updated_at)) + '</span>' +
       '</div>';
 
-    btn.addEventListener("click", function () { selectSession(s.id); });
+    btn.addEventListener("click", function (ev) {
+      if (ev.target.closest("a.pr-pill")) {
+        ev.stopPropagation();
+        return;
+      }
+      const pinBtn = ev.target.closest("[data-pin-id]");
+      if (pinBtn) {
+        ev.stopPropagation();
+        togglePin(pinBtn.dataset.pinId);
+        return;
+      }
+      const archBtn = ev.target.closest("[data-archive-id]");
+      if (archBtn) {
+        ev.stopPropagation();
+        toggleArchive(archBtn.dataset.archiveId);
+        return;
+      }
+      selectSession(s.id);
+    });
     row.appendChild(btn);
     return row;
   }
 
   function renderSidebar() {
     updateHearth();
+    updateWindowTitle();
+    const archCount = state.sessions.filter(function (s) { return state.archivedIds.has(s.id); }).length;
+    el.archiveFilterBtn.textContent = archCount > 0 ? "Archived (" + archCount + ")" : "Archived";
+    el.archiveFilterBtn.classList.toggle("active", state.showArchived);
+
     const q = state.search.trim().toLowerCase();
     const hasFilter = state.filter !== "all" || q.length > 0;
 
-    if (hasFilter) {
-      const filtered = state.sessions.filter(function (s) {
+    if (state.showArchived) {
+      const archivedRows = state.sessions.filter(function (s) {
+        if (!state.archivedIds.has(s.id)) return false;
         if (state.filter !== "all" && s.source !== state.filter) return false;
         if (!q) return true;
-        const hay = [s.display_title, s.label, s.role, s.model, s.resolved_model, s.cwd, s.session_id].join(" ").toLowerCase();
+        const hay = [s.display_title, s.label, s.role, s.model, s.resolved_model, s.cwd, s.session_id, s.git_branch || ""].join(" ").toLowerCase();
+        return hay.includes(q);
+      });
+      if (!archivedRows.length) {
+        el.sessionList.innerHTML = '<div style="padding:24px 12px;text-align:center;color:var(--dim);font-size:12.5px">No archived threads</div>';
+        return;
+      }
+      const frag = document.createDocumentFragment();
+      const hdr = document.createElement("div");
+      hdr.className = "section-divider";
+      hdr.textContent = "Archived (" + archivedRows.length + ")";
+      frag.appendChild(hdr);
+      for (const s of archivedRows) {
+        frag.appendChild(buildSessionButton(s, false, false, 0));
+      }
+      el.sessionList.replaceChildren(frag);
+      return;
+    }
+
+    if (hasFilter) {
+      const filtered = state.sessions.filter(function (s) {
+        if (!q && state.archivedIds.has(s.id)) return false;
+        if (state.filter !== "all" && s.source !== state.filter) return false;
+        if (!q) return true;
+        const hay = [s.display_title, s.label, s.role, s.model, s.resolved_model, s.cwd, s.session_id, s.git_branch || ""].join(" ").toLowerCase();
         return hay.includes(q);
       });
       if (!filtered.length) {
@@ -1840,20 +2236,25 @@ table.usage-table tr:last-child td { border-bottom: none; }
       return;
     }
 
-    if (!state.sessions.length) {
-      el.sessionList.innerHTML = '<div style="padding:24px 12px;text-align:center;color:var(--dim);font-size:12.5px">No sessions yet</div>';
+    const visibleSessions = state.sessions.filter(function (s) { return !state.archivedIds.has(s.id); });
+    if (!visibleSessions.length) {
+      el.sessionList.innerHTML = '<div style="padding:24px 12px;text-align:center;color:var(--dim);font-size:12.5px">No active threads</div>';
       return;
     }
 
     const byId = new Map();
     const childrenMap = new Map();
-    for (const s of state.sessions) {
+    for (const s of visibleSessions) {
       byId.set(s.id, s);
       childrenMap.set(s.id, []);
     }
+    const pinnedList = visibleSessions.filter(function (s) { return state.pinnedIds.has(s.id); });
+    const pinnedSet = new Set(pinnedList.map(function (s) { return s.id; }));
+
     const roots = [];
-    for (const s of state.sessions) {
-      if (s.parent_id && byId.has(s.parent_id)) {
+    for (const s of visibleSessions) {
+      if (pinnedSet.has(s.id)) continue;
+      if (s.parent_id && byId.has(s.parent_id) && !pinnedSet.has(s.parent_id)) {
         childrenMap.get(s.parent_id).push(s);
       } else {
         roots.push(s);
@@ -1862,13 +2263,14 @@ table.usage-table tr:last-child td { border-bottom: none; }
 
     const roleOrder = { wolfe: 0, manager: 1, reviewer: 2, worker: 3 };
     function latestDescTs(node) {
-      let best = Date.parse(node.updated_at || node.started_at || 0) || 0;
+      let best = sessionTs(node);
       for (const c of childrenMap.get(node.id) || []) {
         const ct = latestDescTs(c);
         if (ct > best) best = ct;
       }
       return best;
     }
+    pinnedList.sort(function (a, b) { return sessionTs(b) - sessionTs(a); });
     roots.sort(function (a, b) {
       const aKids = (childrenMap.get(a.id) || []).length > 0 ? 0 : 1;
       const bKids = (childrenMap.get(b.id) || []).length > 0 ? 0 : 1;
@@ -1902,6 +2304,21 @@ table.usage-table tr:last-child td { border-bottom: none; }
     }
 
     const frag = document.createDocumentFragment();
+    if (pinnedList.length) {
+      const pinHdr = document.createElement("div");
+      pinHdr.className = "section-divider";
+      pinHdr.textContent = "Pinned";
+      frag.appendChild(pinHdr);
+      for (const p of pinnedList) {
+        frag.appendChild(buildSessionButton(p, false, false, 0));
+      }
+      if (roots.length) {
+        const allHdr = document.createElement("div");
+        allHdr.className = "section-divider";
+        allHdr.textContent = "All Threads";
+        frag.appendChild(allHdr);
+      }
+    }
     for (const r of roots) {
       frag.appendChild(renderNode(r, 0));
     }
@@ -1937,7 +2354,29 @@ table.usage-table tr:last-child td { border-bottom: none; }
     }
 
     el.hdrCwd.textContent = meta.cwd || "(no cwd)";
-    el.hdrCwd.title = meta.cwd || "";
+    el.hdrCwd.title = (meta.cwd || "") + (meta.git_branch ? " · branch: " + meta.git_branch : "");
+
+    const prInfo = prPillData(meta.pr);
+    if (prInfo && meta.pr && meta.pr.url) {
+      el.hdrPr.style.display = "inline-flex";
+      el.hdrPr.className = "pr-pill " + prInfo.cls;
+      el.hdrPr.href = meta.pr.url;
+      el.hdrPr.textContent = prInfo.text;
+      el.hdrPr.title = prInfo.title;
+    } else {
+      el.hdrPr.style.display = "none";
+    }
+
+    const isPinned = state.pinnedIds.has(meta.id);
+    const isArchived = state.archivedIds.has(meta.id);
+    el.hdrPinBtn.style.display = "inline-flex";
+    el.hdrPinBtn.classList.toggle("active", isPinned);
+    el.hdrPinBtn.innerHTML = PIN_SVG;
+    el.hdrPinBtn.title = isPinned ? "Unpin thread" : "Pin thread";
+    el.hdrArchiveBtn.style.display = "inline-flex";
+    el.hdrArchiveBtn.classList.toggle("active", isArchived);
+    el.hdrArchiveBtn.innerHTML = ARCHIVE_SVG;
+    el.hdrArchiveBtn.title = isArchived ? "Unarchive thread" : "Archive thread";
 
     if (meta.session_id) {
       el.hdrSid.style.display = "inline-block";
@@ -2240,6 +2679,16 @@ table.usage-table tr:last-child td { border-bottom: none; }
       }).join("");
       el.autoUpdateToggle.checked = Boolean(data.auto_update);
       renderUpdateStatus(data.update_status);
+      if (Array.isArray(data.pinned_ids)) {
+        state.pinnedIds = new Set(data.pinned_ids);
+        try { localStorage.setItem(PINS_LS_KEY, JSON.stringify(data.pinned_ids)); } catch (_) {}
+      }
+      if (Array.isArray(data.archived_ids)) {
+        state.archivedIds = new Set(data.archived_ids);
+        try { localStorage.setItem(ARCHIVE_LS_KEY, JSON.stringify(data.archived_ids)); } catch (_) {}
+      }
+      renderSidebar();
+      if (state.activeMeta) updateHeader(state.activeMeta);
     } catch (_) {}
   }
 
@@ -2248,10 +2697,48 @@ table.usage-table tr:last-child td { border-bottom: none; }
       const res = await fetch("/api/sessions");
       if (!res.ok) return;
       const data = await res.json();
-      state.sessions = Array.isArray(data.sessions) ? data.sessions : [];
+      const nextSessions = Array.isArray(data.sessions) ? data.sessions : [];
+      if (!state.seededSessions) {
+        let changed = false;
+        for (const s of nextSessions) {
+          state.prevStatuses.set(s.id, s.status);
+          if (state.lastSeen[s.id] == null) {
+            state.lastSeen[s.id] = sessionTs(s);
+            changed = true;
+          }
+        }
+        if (changed) persistLastSeen();
+        state.seededSessions = true;
+      } else {
+        for (const s of nextSessions) {
+          const prev = state.prevStatuses.get(s.id);
+          const cur = s.status;
+          state.prevStatuses.set(s.id, cur);
+          if (prev === "running" && cur !== "running") {
+            if (state.notifyEnabled && typeof Notification !== "undefined" && Notification.permission === "granted" && (document.hidden || s.id !== state.activeId)) {
+              try {
+                const title = s.display_title || s.label || "WolfeDen thread";
+                const verb = cur === "failed" ? "ended with error" : "finished";
+                const n = new Notification(title + " " + verb, {
+                  body: shortModelName(s) + (s.cwd ? " · " + s.cwd : ""),
+                  icon: "/assets/wolf-icon-192.png",
+                  tag: "wolfeden-" + s.id,
+                });
+                n.onclick = function () {
+                  window.focus();
+                  selectSession(s.id);
+                  n.close();
+                };
+              } catch (_) {}
+            }
+          }
+        }
+      }
+      state.sessions = nextSessions;
       renderSidebar();
       if (!state.activeId && !state.userClearedActive && state.sessions.length > 0 && state.view === "threads") {
-        await selectSession(state.sessions[0].id);
+        const firstVisible = state.sessions.find(function (s) { return !state.archivedIds.has(s.id); }) || state.sessions[0];
+        if (firstVisible) await selectSession(firstVisible.id);
       }
     } catch (_) {}
   }
@@ -2342,6 +2829,8 @@ table.usage-table tr:last-child td { border-bottom: none; }
     state.activeId = id;
     state.totalItems = 0;
     state.toolCards.clear();
+    const matched = state.sessions.find(function (s) { return s.id === id; });
+    markSeen(id, matched && matched.updated_at);
     el.threadInner.innerHTML = "";
     el.replyError.classList.remove("show");
     if (state.view !== "threads") {
@@ -2360,6 +2849,9 @@ table.usage-table tr:last-child td { border-bottom: none; }
       if (!res.ok) return;
       const data = await res.json();
       state.activeMeta = data.meta || null;
+      if (!document.hidden && state.activeId) {
+        markSeen(state.activeId, state.activeMeta && state.activeMeta.updated_at);
+      }
       if (state.activeMeta && state.activeMeta.skipped_items && state.totalItems === 0) {
         const banner = document.createElement("div");
         banner.className = "skipped-banner";
@@ -2516,11 +3008,161 @@ table.usage-table tr:last-child td { border-bottom: none; }
   el.filterPills.addEventListener("click", function (ev) {
     const btn = ev.target.closest(".pill-btn");
     if (!btn) return;
+    if (btn.dataset.archiveToggle) {
+      state.showArchived = !state.showArchived;
+      btn.classList.toggle("active", state.showArchived);
+      renderSidebar();
+      return;
+    }
     state.filter = btn.dataset.filter || "all";
-    for (const b of el.filterPills.querySelectorAll(".pill-btn")) {
+    for (const b of el.filterPills.querySelectorAll(".pill-btn[data-filter]")) {
       b.classList.toggle("active", b === btn);
     }
     renderSidebar();
+  });
+
+  el.hdrPinBtn.addEventListener("click", function () {
+    if (state.activeId) togglePin(state.activeId);
+  });
+  el.hdrArchiveBtn.addEventListener("click", function () {
+    if (state.activeId) toggleArchive(state.activeId);
+  });
+
+  el.notifyToggleBtn.addEventListener("click", async function () {
+    if (typeof Notification === "undefined") return;
+    if (state.notifyEnabled) {
+      state.notifyEnabled = false;
+      try { localStorage.setItem(NOTIFY_PREF_KEY, "0"); } catch (_) {}
+      updateNotifyButton();
+      return;
+    }
+    let perm = Notification.permission;
+    if (perm === "default") {
+      try { perm = await Notification.requestPermission(); } catch (_) { perm = "denied"; }
+    }
+    if (perm === "granted") {
+      state.notifyEnabled = true;
+      try { localStorage.setItem(NOTIFY_PREF_KEY, "1"); } catch (_) {}
+    } else {
+      state.notifyEnabled = false;
+    }
+    updateNotifyButton();
+  });
+
+  function openCmdPalette() {
+    state.cmdOpen = true;
+    state.cmdIndex = 0;
+    el.cmdInput.value = "";
+    el.cmdModal.classList.add("open");
+    renderCmdList();
+    el.cmdInput.focus();
+  }
+
+  function closeCmdPalette() {
+    state.cmdOpen = false;
+    el.cmdModal.classList.remove("open");
+  }
+
+  function buildCmdEntries(query) {
+    const q = (query || "").trim().toLowerCase();
+    const actions = [
+      { group: "Actions", label: "Send a Wolf (New Worker)", sub: "New run", run: function () { el.openNewModal.click(); } },
+      { group: "Actions", label: "Switch to Usage & Savings", sub: "View", run: function () { switchView("usage"); } },
+      { group: "Actions", label: "Switch to Threads", sub: "View", run: function () { switchView("threads"); } },
+      { group: "Actions", label: el.appRoot.classList.contains("sidebar-collapsed") ? "Show Sidebar" : "Collapse Sidebar", sub: "Ctrl+B", run: function () { setSidebarCollapsed(!el.appRoot.classList.contains("sidebar-collapsed")); } },
+      { group: "Actions", label: state.showArchived ? "Show Active Threads" : "View Archived Threads", sub: "Filter", run: function () { state.showArchived = !state.showArchived; renderSidebar(); } },
+    ];
+    if (state.activeId) {
+      actions.push({ group: "Actions", label: state.pinnedIds.has(state.activeId) ? "Unpin Current Thread" : "Pin Current Thread", sub: "Pin", run: function () { togglePin(state.activeId); } });
+      actions.push({ group: "Actions", label: state.archivedIds.has(state.activeId) ? "Unarchive Current Thread" : "Archive Current Thread", sub: "Archive", run: function () { toggleArchive(state.activeId); } });
+    }
+    const entries = [];
+    for (const a of actions) {
+      if (!q || a.label.toLowerCase().includes(q) || a.sub.toLowerCase().includes(q)) entries.push(a);
+    }
+    const matchedSessions = state.sessions.filter(function (s) {
+      if (!q) return !state.archivedIds.has(s.id);
+      const hay = [s.display_title, s.label, s.role, s.model, s.resolved_model, s.cwd, s.git_branch || ""].join(" ").toLowerCase();
+      return hay.includes(q);
+    }).slice(0, 24);
+    for (const s of matchedSessions) {
+      const title = s.display_title || s.label || s.run_id || s.session_id || "Session";
+      entries.push({
+        group: state.pinnedIds.has(s.id) ? "Pinned" : "Threads",
+        label: title,
+        sub: shortModelName(s) + (s.status === "running" ? " · live" : ""),
+        run: function () { selectSession(s.id); },
+      });
+    }
+    return entries;
+  }
+
+  function renderCmdList() {
+    state.cmdEntries = buildCmdEntries(el.cmdInput.value);
+    if (state.cmdIndex >= state.cmdEntries.length) state.cmdIndex = Math.max(0, state.cmdEntries.length - 1);
+    if (!state.cmdEntries.length) {
+      el.cmdList.innerHTML = '<div style="padding:18px;text-align:center;color:var(--dim);font-size:12.5px">No matching commands or threads</div>';
+      return;
+    }
+    const frag = document.createDocumentFragment();
+    let lastGroup = "";
+    state.cmdEntries.forEach(function (entry, idx) {
+      if (entry.group !== lastGroup) {
+        lastGroup = entry.group;
+        const grp = document.createElement("div");
+        grp.className = "cmd-group";
+        grp.textContent = entry.group;
+        frag.appendChild(grp);
+      }
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "cmd-item" + (idx === state.cmdIndex ? " selected" : "");
+      btn.dataset.cmdIdx = String(idx);
+      btn.innerHTML = '<span>' + esc(entry.label) + '</span><span class="cmd-item-sub">' + esc(entry.sub) + '</span>';
+      frag.appendChild(btn);
+    });
+    el.cmdList.replaceChildren(frag);
+    const selEl = el.cmdList.querySelector(".cmd-item.selected");
+    if (selEl && selEl.scrollIntoView) selEl.scrollIntoView({ block: "nearest" });
+  }
+
+  function runCmdItem(idx) {
+    const entry = state.cmdEntries[idx];
+    if (!entry) return;
+    closeCmdPalette();
+    entry.run();
+  }
+
+  el.openCmdPalette.addEventListener("click", openCmdPalette);
+  el.cmdInput.addEventListener("input", function () {
+    state.cmdIndex = 0;
+    renderCmdList();
+  });
+  el.cmdModal.addEventListener("click", function (ev) {
+    if (ev.target === el.cmdModal) { closeCmdPalette(); return; }
+    const itemBtn = ev.target.closest("[data-cmd-idx]");
+    if (itemBtn) runCmdItem(Number(itemBtn.dataset.cmdIdx));
+  });
+  el.cmdInput.addEventListener("keydown", function (ev) {
+    if (ev.key === "ArrowDown") {
+      ev.preventDefault();
+      if (state.cmdEntries.length) {
+        state.cmdIndex = (state.cmdIndex + 1) % state.cmdEntries.length;
+        renderCmdList();
+      }
+    } else if (ev.key === "ArrowUp") {
+      ev.preventDefault();
+      if (state.cmdEntries.length) {
+        state.cmdIndex = (state.cmdIndex - 1 + state.cmdEntries.length) % state.cmdEntries.length;
+        renderCmdList();
+      }
+    } else if (ev.key === "Enter") {
+      ev.preventDefault();
+      runCmdItem(state.cmdIndex);
+    } else if (ev.key === "Escape") {
+      ev.preventDefault();
+      closeCmdPalette();
+    }
   });
 
   el.hdrSid.addEventListener("click", function () {
@@ -2582,32 +3224,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
     if (!state.newCwdEdited) {
       el.newCwd.value = (state.activeMeta && state.activeMeta.cwd) || state.defaultCwd || "";
     }
-    const SIDEBAR_PREF_KEY = "wolfeden.sidebarCollapsed";
-  function setSidebarCollapsed(collapsed) {
-    const isCollapsed = Boolean(collapsed);
-    el.appRoot.classList.toggle("sidebar-collapsed", isCollapsed);
-    el.collapseSidebarBtn.setAttribute("aria-expanded", String(!isCollapsed));
-    el.expandSidebarBtn.setAttribute("aria-expanded", String(!isCollapsed));
-    try {
-      localStorage.setItem(SIDEBAR_PREF_KEY, isCollapsed ? "1" : "0");
-    } catch (_) {
-    }
-  }
-  try {
-    setSidebarCollapsed(localStorage.getItem(SIDEBAR_PREF_KEY) === "1");
-  } catch (_) {
-    setSidebarCollapsed(false);
-  }
-  el.collapseSidebarBtn.addEventListener("click", function () { setSidebarCollapsed(true); });
-  el.expandSidebarBtn.addEventListener("click", function () { setSidebarCollapsed(false); });
-  document.addEventListener("keydown", function (ev) {
-    if ((ev.ctrlKey || ev.metaKey) && !ev.shiftKey && !ev.altKey && ev.key.toLowerCase() === "b") {
-      ev.preventDefault();
-      setSidebarCollapsed(!el.appRoot.classList.contains("sidebar-collapsed"));
-    }
-  });
-
-  fetchConfig();
+    fetchConfig();
     el.newModal.classList.add("open");
     el.newPrompt.focus();
   });
@@ -2678,12 +3295,29 @@ table.usage-table tr:last-child td { border-bottom: none; }
   el.collapseSidebarBtn.addEventListener("click", function () { setSidebarCollapsed(true); });
   el.expandSidebarBtn.addEventListener("click", function () { setSidebarCollapsed(false); });
   document.addEventListener("keydown", function (ev) {
+    if ((ev.ctrlKey || ev.metaKey) && !ev.shiftKey && !ev.altKey && ev.key.toLowerCase() === "k") {
+      ev.preventDefault();
+      if (state.cmdOpen) closeCmdPalette();
+      else openCmdPalette();
+      return;
+    }
     if ((ev.ctrlKey || ev.metaKey) && !ev.shiftKey && !ev.altKey && ev.key.toLowerCase() === "b") {
       ev.preventDefault();
       setSidebarCollapsed(!el.appRoot.classList.contains("sidebar-collapsed"));
     }
   });
+  document.addEventListener("visibilitychange", function () {
+    if (!document.hidden && state.activeId && state.activeMeta && state.view === "threads") {
+      markSeen(state.activeId, state.activeMeta.updated_at);
+      renderSidebar();
+    }
+  });
 
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register("/sw.js").catch(function () {});
+  }
+
+  updateNotifyButton();
   fetchConfig();
   fetchSessions();
   state.pollTimer = setInterval(function () {
