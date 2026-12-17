@@ -665,10 +665,11 @@ def _count_lines_between(path, start, end):
 def _detached_flags():
     if os.name != "nt":
         return 0
-    flags = CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS
+    # Never combine DETACHED_PROCESS and CREATE_NO_WINDOW on Windows: doing so
+    # breaks consoleless PowerShell subprocesses so they exit 0 immediately.
     if hasattr(subprocess, "CREATE_NO_WINDOW"):
-        flags |= subprocess.CREATE_NO_WINDOW
-    return flags
+        return CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
+    return CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS
 
 
 def _spawn_detached(args, cwd=None):
@@ -698,10 +699,11 @@ def _launch_worker(model, cwd, permission_mode, run_id, label, task_file, resume
         "-Cwd", cwd,
         "-PermissionMode", permission_mode,
         "-RunId", run_id,
-        "-Label", label or "",
         "-Sender", "user",
         "-TaskFile", task_file,
     ]
+    if label:
+        args += ["-Label", label]
     if resume_session_id:
         args += ["-ResumeSessionId", resume_session_id]
     return _spawn_detached(args, cwd=cwd)
@@ -944,7 +946,32 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         run_id = _new_run_id()
         task_file = _write_temp_text(prompt)
         try:
-            _launch_worker(model, cwd, mode, run_id, label, task_file)
+            proc = _launch_worker(model, cwd, mode, run_id, label, task_file)
+            RUNS_DIR.mkdir(parents=True, exist_ok=True)
+            now = _iso(_utcnow())
+            one_line = " ".join(prompt.split())
+            if len(one_line) > 60:
+                one_line = one_line[:60]
+            seed_meta = {
+                "run_id": run_id,
+                "label": label or one_line,
+                "model": model,
+                "resolved_model": model,
+                "cwd": cwd,
+                "permission_mode": mode,
+                "status": "running",
+                "pid": proc.pid,
+                "started_at": now,
+                "updated_at": now,
+                "finished_at": None,
+                "exit_code": None,
+                "duration_s": None,
+                "session_id": None,
+                "usage": None,
+            }
+            meta_path = RUNS_DIR / ("%s.meta.json" % run_id)
+            if not meta_path.exists():
+                meta_path.write_text(json.dumps(seed_meta, indent=2) + "\n", encoding="utf-8")
         except OSError as exc:
             try:
                 os.unlink(task_file)
