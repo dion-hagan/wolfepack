@@ -5465,6 +5465,10 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         effort = str(payload.get("effort") or "").strip()
         label = payload.get("label")
         prompt = payload.get("prompt")
+        tier = str(payload.get("tier") or "pup").strip().lower()
+        if tier not in ("pup", "beta", "alpha"):
+            tier = "pup"
+        alpha_profile = payload.get("alpha_profile") if isinstance(payload.get("alpha_profile"), dict) else {}
         if model not in ALLOWED_MODELS:
             self._json(400, {"error": "invalid model"})
             return
@@ -5482,6 +5486,44 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             return
         if not isinstance(label, str):
             label = ""
+
+        registered_alpha = None
+        if tier == "alpha":
+            self_init = bool(alpha_profile.get("self_init", False))
+            a_name = str(alpha_profile.get("name") or "").strip()
+            a_handle = str(alpha_profile.get("handle") or "").strip()
+            a_gender = str(alpha_profile.get("gender") or "neutral").strip()
+            a_traits = alpha_profile.get("traits") or []
+            if isinstance(a_traits, str):
+                a_traits = [x.strip() for x in a_traits.split(",") if x.strip()]
+            if not self_init and a_name:
+                try:
+                    registered_alpha = _council.upsert_alpha({
+                        "handle": a_handle or None,
+                        "name": a_name,
+                        "gender": a_gender or "neutral",
+                        "traits": a_traits,
+                        "model": model,
+                        "pack_id": _providers.session_pack_id({"model": model}),
+                        "self_init": False,
+                    })
+                    if not label:
+                        label = registered_alpha["name"]
+                except ValueError as exc:
+                    self._json(400, {"error": str(exc)})
+                    return
+            if self_init:
+                if not label:
+                    label = a_name or "Alpha (/init)"
+                init_note = (
+                    "[Wolfepack /init Onboarding]\n"
+                    "You are a newly created Alpha strategist in WolfeDen. Follow skills/init/SKILL.md: "
+                    "choose (or confirm with the user) your Alpha name, lowercase @handle, gender/pronouns, "
+                    "and 3-5 personality traits, then register yourself via POST http://127.0.0.1:4100/api/alphas "
+                    "(or ~/.claude/wolfeden-alphas.json) using model '" + str(model) + "'.\n\n"
+                )
+                prompt = init_note + prompt
+
         sg_now = _compute_spend_guard()
         prompt_body = prompt
         if sg_now.get("effective_low_spend") and sg_now.get("maintenance_mode") and _MAINTENANCE_NOTICE not in prompt_body:
@@ -5491,11 +5533,12 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         one_line = " ".join(prompt.split())
         if len(one_line) > 60:
             one_line = one_line[:60]
-        if model.startswith(("antigravity-", "codex-")):
+        if model.startswith(("antigravity-", "codex-", "claude-")):
             RUNS_DIR.mkdir(parents=True, exist_ok=True)
             seed_meta = {
                 "run_id": run_id,
                 "label": label or one_line,
+                "role": tier,
                 "model": model,
                 "resolved_model": _HARNESS_MODEL_MAP.get(model, model),
                 "cwd": cwd,
@@ -5514,7 +5557,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             }
             (RUNS_DIR / ("%s.meta.json" % run_id)).write_text(json.dumps(seed_meta, indent=2) + "\n", encoding="utf-8")
             _spawn_provider_run_thread(run_id, model, cwd, prompt_body, effort=effort, permission_mode=mode)
-            self._json(202, {"ok": True, "run_id": run_id, "id": "harness:%s" % run_id})
+            self._json(202, {"ok": True, "run_id": run_id, "id": "harness:%s" % run_id, "alpha": registered_alpha})
             return
         task_file = _write_temp_text(prompt_body)
         try:
@@ -5523,6 +5566,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             seed_meta = {
                 "run_id": run_id,
                 "label": label or one_line,
+                "role": tier,
                 "model": model,
                 "resolved_model": model,
                 "cwd": cwd,
@@ -5548,7 +5592,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 pass
             self._json(500, {"error": "could not start worker: %s" % exc})
             return
-        self._json(202, {"ok": True, "run_id": run_id, "id": "harness:%s" % run_id})
+        self._json(202, {"ok": True, "run_id": run_id, "id": "harness:%s" % run_id, "alpha": registered_alpha})
 
 
 class WolfeDenServer(ThreadingHTTPServer):

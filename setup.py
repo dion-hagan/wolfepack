@@ -862,6 +862,34 @@ def install_delegate_skill(dry_run: bool = False) -> tuple[bool, str]:
     return True, f"installed delegate-worker skill -> {dst}"
 
 
+def install_init_skill(dry_run: bool = False) -> tuple[bool, str]:
+    """Install skills/init/SKILL.md to ~/.claude/skills/init/SKILL.md."""
+    src = REPO_DIR / "skills" / "init" / "SKILL.md"
+    dst_dir = Path.home() / ".claude" / "skills" / "init"
+    dst = dst_dir / "SKILL.md"
+    if not src.exists():
+        return False, f"missing source skill at {src}"
+
+    desired = src.read_text(encoding="utf-8")
+    if dst.exists():
+        try:
+            if dst.read_text(encoding="utf-8") == desired:
+                return True, "init skill already up to date"
+        except Exception:
+            pass
+
+    if dry_run:
+        return True, f"would install init skill -> {dst}"
+
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    if dst.exists():
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+        backup = dst_dir / f"SKILL.md.bak-{stamp}"
+        shutil.copy2(dst, backup)
+    dst.write_text(desired, encoding="utf-8", newline="\n")
+    return True, f"installed init skill -> {dst}"
+
+
 def install_spend_guard_hook(dry_run: bool = False) -> tuple[bool, str]:
     """Install spend-guard-hook.py and register a UserPromptSubmit hook in ~/.claude/settings.json."""
     src = WOLFEDEN_DIR / "spend-guard-hook.py"
@@ -1225,6 +1253,8 @@ def run_act5_install_skill(t: Theme, demo: bool) -> None:
 
     ok, msg = install_delegate_skill(dry_run=False)
     print(t.emerald(f"  [OK] {msg}") if ok else t.rose(f"  {msg}"))
+    ok_init, msg_init = install_init_skill(dry_run=False)
+    print(t.emerald(f"  [OK] {msg_init}") if ok_init else t.rose(f"  {msg_init}"))
     ok_hk, msg_hk = install_spend_guard_hook(dry_run=False)
     print(t.emerald(f"  [OK] {msg_hk}") if ok_hk else t.rose(f"  {msg_hk}"))
 
@@ -1477,6 +1507,8 @@ def run_agent_mode(
         actions_taken.append({"step": "install_wolfepack_base", "ok": ok_wp, "detail": msg_wp})
         ok_sk, msg_sk = install_delegate_skill(dry_run=dry_run)
         actions_taken.append({"step": "install_delegate_skill", "ok": ok_sk, "detail": msg_sk})
+        ok_in, msg_in = install_init_skill(dry_run=dry_run)
+        actions_taken.append({"step": "install_init_skill", "ok": ok_in, "detail": msg_in})
         ok_hk, msg_hk = install_spend_guard_hook(dry_run=dry_run)
         actions_taken.append({"step": "install_spend_guard_hook", "ok": ok_hk, "detail": msg_hk})
         if app_shortcut is not False:

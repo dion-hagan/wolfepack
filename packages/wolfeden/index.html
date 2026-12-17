@@ -2306,7 +2306,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
         </div>
         <div class="brand-actions">
           <button class="btn-ghost" id="openCouncilBtn" type="button" title="Start an Alpha-to-Alpha Council strategy session" style="font-size:11.5px;padding:4px 8px">Council</button>
-          <button class="btn-new" id="openNewModal">+ Send a Pup</button>
+          <button class="btn-new" id="openNewModal">+ New Agent</button>
           <button class="btn-icon" id="notifyToggleBtn" type="button" title="Enable desktop notifications" aria-label="Toggle desktop notifications" aria-pressed="false">
             <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M12 5.8a4 4 0 0 0-8 0c0 4.2-1.7 5.4-1.7 5.4h11.4S12 10 12 5.8Z"/>
@@ -3075,11 +3075,53 @@ table.usage-table tr:last-child td { border-bottom: none; }
 <div class="modal-backdrop" id="newModal">
   <div class="modal">
     <div class="modal-head">
-      <h3>Send a packrun Pup</h3>
+      <h3 id="newModalTitle">Launch a New Agent</h3>
       <button class="btn-ghost" id="closeNewModal" type="button">Close</button>
     </div>
     <div class="error-banner" id="launchError"></div>
     <div class="launch-notice" id="launchSpendNotice"></div>
+    <div class="field">
+      <label>Agent Tier</label>
+      <div class="seg-group" id="newTierGroup" role="group" aria-label="Agent tier">
+        <button class="seg-btn active" type="button" data-tier="pup">Pup (Worker)</button>
+        <button class="seg-btn" type="button" data-tier="beta">Beta (Manager)</button>
+        <button class="seg-btn" type="button" data-tier="alpha">Alpha (Strategist)</button>
+      </div>
+    </div>
+    <div id="newAlphaFields" style="display:none;padding:10px;border:1px solid var(--border);border-radius:8px;background:var(--surface-2);margin-bottom:10px">
+      <label style="display:flex;align-items:center;gap:7px;font-size:12px;color:var(--text);cursor:pointer;margin-bottom:8px">
+        <input type="checkbox" id="newAlphaSelfInit" style="accent-color:var(--claude);cursor:pointer">
+        <span>Let this Alpha choose its own wolf name, pronouns, and traits via <code>/init</code></span>
+      </label>
+      <div class="field-grid-2" id="newAlphaIdentityInputs">
+        <div class="field">
+          <label for="newAlphaName">Alpha Name</label>
+          <input id="newAlphaName" type="text" placeholder="e.g. Koda">
+        </div>
+        <div class="field">
+          <label for="newAlphaHandle">@handle (for mentions)</label>
+          <input id="newAlphaHandle" type="text" placeholder="e.g. koda">
+        </div>
+        <div class="field">
+          <label for="newAlphaGender">Gender / Pronouns</label>
+          <input id="newAlphaGender" type="text" placeholder="neutral / she / he">
+        </div>
+        <div class="field">
+          <label for="newAlphaTraits">Personality Traits</label>
+          <input id="newAlphaTraits" type="text" placeholder="calm, thorough, test-first">
+        </div>
+      </div>
+    </div>
+    <div class="field-grid-2" id="newBetaFields" style="display:none">
+      <div class="field">
+        <label for="newBetaLead">Lead Name</label>
+        <input id="newBetaLead" type="text" placeholder="e.g. Theo">
+      </div>
+      <div class="field">
+        <label for="newBetaTeam">Team Name</label>
+        <input id="newBetaTeam" type="text" placeholder="e.g. Core API">
+      </div>
+    </div>
     <div class="field-grid-3">
       <div class="field">
         <label for="newModel">Model</label>
@@ -3087,6 +3129,8 @@ table.usage-table tr:last-child td { border-bottom: none; }
           <option value="deepseek">deepseek (v4.1-flash)</option>
           <option value="glm">glm (5.3-flash)</option>
           <option value="glm-pro">glm-pro (5.4)</option>
+          <option value="claude-opus">claude-opus (Opus 5.5)</option>
+          <option value="claude-sonnet">claude-sonnet (Sonnet 5.5)</option>
           <option value="antigravity-pro">antigravity-pro (Neon)</option>
           <option value="antigravity-flash">antigravity-flash</option>
           <option value="antigravity-flash-lite">antigravity-flash-lite</option>
@@ -3121,7 +3165,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
       <input id="newCwd" type="text" list="recentCwds" placeholder="Path to your repo or worktree">
       <datalist id="recentCwds"></datalist>
     </div>
-    <div class="field">
+    <div class="field" id="newLabelField">
       <label for="newLabel">Label (optional)</label>
       <input id="newLabel" type="text" placeholder="Short 2-3 word title shown in sidebar">
     </div>
@@ -3131,7 +3175,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
     </div>
     <div class="modal-actions">
       <button class="btn-ghost" id="cancelNewModal" type="button">Cancel</button>
-      <button class="btn-send" id="launchBtn" type="button">Send Pup</button>
+      <button class="btn-send" id="launchBtn" type="button">Launch Agent</button>
     </div>
   </div>
 </div>
@@ -3523,6 +3567,19 @@ table.usage-table tr:last-child td { border-bottom: none; }
     councilRoundsSelect: document.getElementById("councilRoundsSelect"),
     councilCwdInput: document.getElementById("councilCwdInput"),
     councilTopicInput: document.getElementById("councilTopicInput"),
+    newTierGroup: document.getElementById("newTierGroup"),
+    newModalTitle: document.getElementById("newModalTitle"),
+    newAlphaFields: document.getElementById("newAlphaFields"),
+    newAlphaSelfInit: document.getElementById("newAlphaSelfInit"),
+    newAlphaIdentityInputs: document.getElementById("newAlphaIdentityInputs"),
+    newAlphaName: document.getElementById("newAlphaName"),
+    newAlphaHandle: document.getElementById("newAlphaHandle"),
+    newAlphaGender: document.getElementById("newAlphaGender"),
+    newAlphaTraits: document.getElementById("newAlphaTraits"),
+    newBetaFields: document.getElementById("newBetaFields"),
+    newBetaLead: document.getElementById("newBetaLead"),
+    newBetaTeam: document.getElementById("newBetaTeam"),
+    newTier: "pup",
     spendBanners: document.getElementById("spendBanners"),
     quotaSourcePill: document.getElementById("quotaSourcePill"),
     quotaHintText: document.getElementById("quotaHintText"),
@@ -3609,6 +3666,8 @@ table.usage-table tr:last-child td { border-bottom: none; }
     { key: "deepseek", actual: "deepseek-v4.1-flash", full: "OpenRouter/deepseek/deepseek-v4.1-flash[1m]" },
     { key: "glm", actual: "glm-5.3-flash", full: "OpenRouter/z-ai/glm-5.3-flash[1m]" },
     { key: "glm-pro", actual: "glm-5.4", full: "OpenRouter/z-ai/glm-5.4" },
+    { key: "claude-opus", actual: "claude-opus-5.5", full: "Anthropic/claude-opus" },
+    { key: "claude-sonnet", actual: "claude-sonnet-5.5", full: "Anthropic/claude-sonnet" },
     { key: "antigravity-pro", actual: "gemini-3.1-pro", full: "OpenRouter/google/gemini-3.1-pro-preview" },
     { key: "antigravity-flash", actual: "gemini-3-flash", full: "OpenRouter/google/gemini-3-flash-preview" },
     { key: "antigravity-flash-lite", actual: "gemini-3.1-flash-lite", full: "OpenRouter/google/gemini-3.1-flash-lite-preview" },
@@ -5614,14 +5673,39 @@ table.usage-table tr:last-child td { border-bottom: none; }
 
   async function launchWorker() {
     el.launchError.classList.remove("show");
+    const tier = el.newTier || "pup";
+    let computedLabel = el.newLabel.value.trim();
+    if (tier === "beta" && !computedLabel) {
+      const lead = (el.newBetaLead && el.newBetaLead.value || "").trim();
+      const team = (el.newBetaTeam && el.newBetaTeam.value || "").trim();
+      if (lead || team) computedLabel = [lead, team].filter(Boolean).join(" · ");
+    }
     const payload = {
+      tier: tier,
       model: el.newModel.value,
       permission_mode: el.newMode.value,
       effort: el.newEffort.value,
       cwd: el.newCwd.value.trim(),
-      label: el.newLabel.value.trim(),
+      label: computedLabel,
       prompt: el.newPrompt.value.trim(),
     };
+    if (tier === "alpha") {
+      const selfInit = Boolean(el.newAlphaSelfInit && el.newAlphaSelfInit.checked);
+      const aName = (el.newAlphaName && el.newAlphaName.value || "").trim();
+      const aHandle = (el.newAlphaHandle && el.newAlphaHandle.value || "").trim();
+      if (!selfInit && !aName) {
+        el.launchError.textContent = "Give your Alpha a name, or check 'Let this Alpha choose its own identity via /init'.";
+        el.launchError.classList.add("show");
+        return;
+      }
+      payload.alpha_profile = {
+        self_init: selfInit,
+        name: aName,
+        handle: aHandle,
+        gender: (el.newAlphaGender && el.newAlphaGender.value || "neutral").trim(),
+        traits: (el.newAlphaTraits && el.newAlphaTraits.value || "").trim(),
+      };
+    }
     if (!payload.cwd || !payload.prompt) {
       el.launchError.textContent = "Working directory and task brief are required.";
       el.launchError.classList.add("show");
@@ -5644,6 +5728,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
       el.newPrompt.value = "";
       el.newLabel.value = "";
       state.newCwdEdited = false;
+      if (data.alpha) await fetchConfig();
       await fetchSessions();
       if (data.id) {
         await selectSession(data.id);
@@ -5906,15 +5991,66 @@ table.usage-table tr:last-child td { border-bottom: none; }
     state.newCwdEdited = Boolean(el.newCwd.value.trim());
   });
 
+  function applyNewTierUi(tier) {
+    el.newTier = tier;
+    if (el.newTierGroup) {
+      for (const b of el.newTierGroup.querySelectorAll("[data-tier]")) {
+        b.classList.toggle("active", b.dataset.tier === tier);
+      }
+    }
+    if (el.newAlphaFields) el.newAlphaFields.style.display = tier === "alpha" ? "block" : "none";
+    if (el.newBetaFields) el.newBetaFields.style.display = tier === "beta" ? "grid" : "none";
+    if (el.newModalTitle) {
+      el.newModalTitle.textContent = tier === "alpha" ? "Spawn a New Alpha (/init)" : (tier === "beta" ? "Start a Beta Manager" : "Send a packrun Pup");
+    }
+    if (el.launchBtn) {
+      el.launchBtn.textContent = tier === "alpha" ? "Spawn Alpha" : (tier === "beta" ? "Start Beta" : "Send Pup");
+    }
+    if (tier === "alpha" && el.newModel) {
+      el.newModel.value = "claude-opus";
+    } else if (tier === "beta" && el.newModel) {
+      el.newModel.value = "claude-sonnet";
+    } else if (tier === "pup" && el.newModel) {
+      el.newModel.value = (el.newMode && el.newMode.value === "plan") ? "local-vllm" : "deepseek";
+    }
+  }
+
+  if (el.newTierGroup) {
+    el.newTierGroup.addEventListener("click", function (ev) {
+      const btn = ev.target.closest("[data-tier]");
+      if (btn) applyNewTierUi(btn.dataset.tier);
+    });
+  }
+  if (el.newAlphaName && el.newAlphaHandle) {
+    el.newAlphaName.addEventListener("input", function () {
+      if (!el.newAlphaHandle.dataset.edited) {
+        el.newAlphaHandle.value = el.newAlphaName.value.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 24);
+      }
+    });
+    el.newAlphaHandle.addEventListener("input", function () {
+      el.newAlphaHandle.dataset.edited = el.newAlphaHandle.value.trim() ? "1" : "";
+    });
+  }
+  if (el.newAlphaSelfInit) {
+    el.newAlphaSelfInit.addEventListener("change", function () {
+      const auto = Boolean(el.newAlphaSelfInit.checked);
+      if (el.newAlphaIdentityInputs) el.newAlphaIdentityInputs.style.opacity = auto ? "0.45" : "1";
+      if (auto && !el.newPrompt.value.trim()) {
+        el.newPrompt.value = "Run /init: choose a fitting wolf/canine Alpha name, @handle, pronouns, and 3-5 traits for this repo, register yourself in the Alpha Roster, and share your plan.";
+      }
+    });
+  }
+
   el.openNewModal.addEventListener("click", function () {
     el.launchError.classList.remove("show");
     if (!state.newCwdEdited) {
       el.newCwd.value = (state.activeMeta && state.activeMeta.cwd) || state.defaultCwd || "";
     }
+    applyNewTierUi(el.newTier || "pup");
     const lowOn = Boolean(state.spendGuard && state.spendGuard.effective_low_spend);
     const maintOn = Boolean(lowOn && state.spendGuard && state.spendGuard.maintenance_mode);
-    if (lowOn) {
-      el.newModel.value = el.newPerm.value === "plan" ? "local-vllm" : "deepseek";
+    if (lowOn && el.newTier === "pup") {
+      el.newModel.value = (el.newMode && el.newMode.value === "plan") ? "local-vllm" : "deepseek";
     }
     if (el.launchSpendNotice) {
       if (maintOn) {
