@@ -33,7 +33,16 @@ PACKRUN_DIR = ROOT / "packages" / "packrun"
 RUNS_DIR = PACKRUN_DIR / "runs"
 RUN_WORKER = PACKRUN_DIR / "packrun.ps1"
 INDEX_HTML = HERE / "index.html"
+ASSETS_DIR = HERE / "assets"
 PROJECTS_DIR = pathlib.Path.home() / ".claude" / "projects"
+
+ASSET_CONTENT_TYPES = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".svg": "image/svg+xml",
+}
 
 # Optional extra run directories passed via --extra-runs-dir (read-only fallback for legacy runs).
 EXTRA_RUNS_DIRS = []
@@ -728,11 +737,11 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         sys.stderr.write("%s - %s\n" % (self.address_string(), fmt % args))
 
-    def _send(self, status, body, content_type="application/json; charset=utf-8"):
+    def _send(self, status, body, content_type="application/json; charset=utf-8", cache_control="no-store"):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", cache_control)
         self.send_header("X-Content-Type-Options", "nosniff")
         self.end_headers()
         try:
@@ -785,6 +794,9 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 return
             self._send(200, body, "text/html; charset=utf-8")
             return
+        if len(parts) == 2 and parts[0] == "assets":
+            self._serve_asset(parts[1])
+            return
         if path == "/api/sessions" and len(parts) == 2:
             self._json(200, {"sessions": _list_sessions()})
             return
@@ -795,6 +807,32 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             self._send(204, b"")
             return
         self._json(404, {"error": "not found"})
+
+    def _serve_asset(self, raw_name):
+        name = urllib.parse.unquote(raw_name)
+        if not name or ".." in name or not re.match(r"^[A-Za-z0-9._-]+$", name):
+            self._json(404, {"error": "not found"})
+            return
+        ext = pathlib.Path(name).suffix.lower()
+        ctype = ASSET_CONTENT_TYPES.get(ext)
+        if not ctype:
+            self._json(404, {"error": "not found"})
+            return
+        try:
+            base = ASSETS_DIR.resolve()
+            target = (base / name).resolve()
+        except OSError:
+            self._json(404, {"error": "not found"})
+            return
+        if base not in target.parents or not target.is_file():
+            self._json(404, {"error": "not found"})
+            return
+        try:
+            body = target.read_bytes()
+        except OSError:
+            self._json(404, {"error": "not found"})
+            return
+        self._send(200, body, ctype, cache_control="public, max-age=3600")
 
     def _get_session(self, encoded, after):
         try:

@@ -326,16 +326,85 @@ button, input, select, textarea { font: inherit; color: inherit; }
   gap: 15px;
 }
 .empty-state {
-  margin: 60px auto;
+  margin: 28px auto;
   text-align: center;
   color: var(--muted);
-  max-width: 460px;
-  padding: 36px 28px;
-  background: radial-gradient(circle at 50% 0%, rgba(232, 156, 82, 0.12), transparent 65%), var(--surface);
+  max-width: 560px;
+  padding: 24px 26px 28px;
+  background: radial-gradient(circle at 50% 0%, rgba(232, 156, 82, 0.14), transparent 68%), var(--surface);
   border: 1px solid var(--border);
   border-radius: 18px;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.35);
 }
-.empty-state h2 { color: var(--text); font-size: 18px; margin: 0 0 8px; }
+.empty-state h2 { color: var(--text); font-size: 18px; margin: 14px 0 8px; }
+.empty-state p { margin: 0; font-size: 13.5px; }
+.den-hero-art {
+  width: 100%;
+  display: block;
+  border-radius: 12px;
+  border: 1px solid var(--border-strong);
+  image-rendering: pixelated;
+  box-shadow: 0 10px 30px rgba(232, 156, 82, 0.14);
+}
+
+/* Cozy sidebar hearth widget */
+.sidebar-hearth {
+  margin: 8px 10px 10px;
+  padding: 0;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 13px;
+  overflow: hidden;
+  cursor: pointer;
+  text-align: left;
+  flex-shrink: 0;
+  transition: border-color 0.15s, transform 0.1s;
+}
+.sidebar-hearth:hover {
+  border-color: rgba(232, 156, 82, 0.5);
+}
+.sidebar-hearth:active {
+  transform: translateY(1px);
+}
+.hearth-thumb-wrap {
+  position: relative;
+  height: 112px;
+  overflow: hidden;
+  background: #120f0d;
+}
+.hearth-thumb {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: cover;
+  object-position: center 62%;
+  image-rendering: pixelated;
+}
+.hearth-thumb-wrap::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, rgba(22, 19, 17, 0) 45%, rgba(28, 24, 21, 0.92) 100%);
+  pointer-events: none;
+}
+.hearth-caption {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 11px 9px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.hearth-caption .status-dot.resting {
+  background: var(--claude);
+  box-shadow: 0 0 8px rgba(232, 156, 82, 0.55);
+}
+.hearth-caption-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+}
 
 .skipped-banner {
   background: var(--surface);
@@ -675,6 +744,15 @@ details[open] .chev { transform: rotate(90deg); }
       </div>
     </div>
     <div class="session-list" id="sessionList"></div>
+    <button class="sidebar-hearth" id="hearthCard" type="button" title="Return to the Den overview">
+      <div class="hearth-thumb-wrap">
+        <img class="hearth-thumb" src="/assets/wolf-fireplace.jpg" alt="Pixel-art wolf sleeping by a fireplace">
+      </div>
+      <div class="hearth-caption">
+        <span class="status-dot resting" id="hearthDot"></span>
+        <span class="hearth-caption-text" id="hearthText">The pack is resting by the fire</span>
+      </div>
+    </button>
   </aside>
 
   <main class="main">
@@ -696,6 +774,7 @@ details[open] .chev { transform: rotate(90deg); }
     <div class="thread-scroll" id="threadScroll">
       <div class="thread-inner" id="threadInner">
         <div class="empty-state">
+          <img class="den-hero-art" src="/assets/wolf-fireplace.jpg" alt="Pixel-art wolf sleeping by a cozy fireplace">
           <h2>Welcome back to the Den</h2>
           <p>Pull up a chair by the fire. Pick any packrun worker or Wolfe session on the left to watch live tool calls, read thinking blocks, or message a sub-agent directly.</p>
         </div>
@@ -776,10 +855,14 @@ details[open] .chev { transform: rotate(90deg); }
     toolCards: new Map(),
     pollTimer: null,
     replyInFlight: false,
+    userClearedActive: false,
   };
 
   const el = {
     sessionList: document.getElementById("sessionList"),
+    hearthCard: document.getElementById("hearthCard"),
+    hearthDot: document.getElementById("hearthDot"),
+    hearthText: document.getElementById("hearthText"),
     searchInput: document.getElementById("searchInput"),
     filterPills: document.getElementById("filterPills"),
     threadHeader: document.getElementById("threadHeader"),
@@ -943,7 +1026,39 @@ details[open] .chev { transform: rotate(90deg); }
     return '<div class="md">' + html + "</div>";
   }
 
+  function updateHearth() {
+    const running = state.sessions.filter(function (s) { return s.status === "running"; }).length;
+    if (running === 0) {
+      el.hearthDot.className = "status-dot resting";
+      el.hearthText.textContent = "The pack is resting by the fire";
+    } else if (running === 1) {
+      el.hearthDot.className = "status-dot running";
+      el.hearthText.textContent = "1 wolf out on the trail";
+    } else {
+      el.hearthDot.className = "status-dot running";
+      el.hearthText.textContent = running + " wolves out on the trail";
+    }
+  }
+
+  function showDenWelcome() {
+    state.userClearedActive = true;
+    state.activeId = null;
+    state.activeMeta = null;
+    state.totalItems = 0;
+    state.toolCards.clear();
+    updateHeader(null);
+    renderSidebar();
+    el.threadInner.innerHTML =
+      '<div class="empty-state">' +
+        '<img class="den-hero-art" src="/assets/wolf-fireplace.jpg" alt="Pixel-art wolf sleeping by a cozy fireplace">' +
+        '<h2>Welcome back to the Den</h2>' +
+        '<p>Pull up a chair by the fire. Pick any packrun worker or Wolfe session on the left to watch live tool calls, read thinking blocks, or message a sub-agent directly.</p>' +
+      '</div>';
+    el.replyError.classList.remove("show");
+  }
+
   function renderSidebar() {
+    updateHearth();
     const q = state.search.trim().toLowerCase();
     const filtered = state.sessions.filter(function (s) {
       if (state.filter !== "all" && s.source !== state.filter) return false;
@@ -1163,7 +1278,7 @@ details[open] .chev { transform: rotate(90deg); }
       const data = await res.json();
       state.sessions = Array.isArray(data.sessions) ? data.sessions : [];
       renderSidebar();
-      if (!state.activeId && state.sessions.length > 0) {
+      if (!state.activeId && !state.userClearedActive && state.sessions.length > 0) {
         await selectSession(state.sessions[0].id);
       }
     } catch (_) {}
@@ -1171,6 +1286,7 @@ details[open] .chev { transform: rotate(90deg); }
 
   async function selectSession(id) {
     if (!id) return;
+    state.userClearedActive = false;
     state.activeId = id;
     state.totalItems = 0;
     state.toolCards.clear();
@@ -1290,6 +1406,8 @@ details[open] .chev { transform: rotate(90deg); }
     state.search = el.searchInput.value;
     renderSidebar();
   });
+
+  el.hearthCard.addEventListener("click", showDenWelcome);
 
   el.filterPills.addEventListener("click", function (ev) {
     const btn = ev.target.closest(".pill-btn");
