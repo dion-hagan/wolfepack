@@ -17,6 +17,7 @@ Endpoints:
 Binds to 127.0.0.1 by default. Never reads .env or credential files.
 """
 import argparse
+import atexit
 import base64
 import ctypes
 import datetime
@@ -24,6 +25,7 @@ import json
 import os
 import pathlib
 import re
+import shutil
 import signal
 import sqlite3
 import subprocess
@@ -32,6 +34,7 @@ import tempfile
 import threading
 import time
 import urllib.parse
+import urllib.request
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -75,6 +78,12 @@ DEFAULT_MODEL_ALIASES = {
     "local-vllm": "Haiku",
     "local-qwen": "Haiku",
 }
+ALLOWED_NGROK_OAUTH_PROVIDERS = ("", "google", "github", "microsoft", "gitlab")
+_NGROK_DOMAIN_RE = re.compile(r"^[A-Za-z0-9.-]*$")
+_NGROK_LOCK = threading.Lock()
+_NGROK_PROC = None
+_NGROK_PORT = 4100
+_NGROK_STATUS = {"state": "stopped", "url": None, "detail": "Off"}
 
 # Maps canonical "claude:..." session id -> PID spawned by WolfeDen.
 _ACTIVE_CLAUDE_PROCS = {}
@@ -303,6 +312,181 @@ def _clean_model_aliases(raw):
     return aliases
 
 
+def _ngrok_binary():
+    """Return path to ngrok executable if installed, else None."""
+    found = shutil.which("ngrok")
+    if found:
+        return found
+    if sys.platform == "win32":
+        local = os.environ.get("LOCALAPPDATA", "")
+        pf = os.environ.get("ProgramFiles", "")
+        for cand in (
+            pathlib.Path(local) / "Microsoft" / "WinGet" / "Links" / "ngrok.exe",
+            pathlib.Path(local) / "ngrok" / "ngrok.exe",
+            pathlib.Path(pf) / "ngrok" / "ngrok.exe",
+        ):
+            try:
+                if cand.is_file():
+                    return str(cand)
+            except OSError:
+                pass
+    return None
+
+
+def _clean_ngrok_domain(raw):
+    val = str(raw or "").strip()
+    val = re.sub(r"^https?://", "", val, flags=re.I)
+    val = val.split("/", 1)[0].strip().lower()
+    if not val:
+        return ""
+    if len(val) > 253 or not _NGROK_DOMAIN_RE.match(val):
+        raise ValueError("invalid ngrok domain")
+    return val
+
+
+def _stop_ngrok():
+    global _NGROK_PROC, _NGROK_STATUS
+    with _NGROK_LOCK:
+        proc = _NGROK_PROC
+        _NGROK_PROC = None
+        if proc is not None:
+            try:
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=3)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+            except OSError:
+                pass
+        _NGROK_STATUS = {"state": "stopped", "url": None, "detail": "Off"}
+
+
+atexit.register(_stop_ngrok)
+
+
+def _poll_ngrok_tunnel(proc, port, expected_url):
+    global _NGROK_STATUS
+    deadline = time.time() + 12.0
+    while time.time() < deadline:
+        with _NGROK_LOCK:
+            if _NGROK_PROC is not proc:
+                return
+        if proc.poll() is not None:
+            err = ""
+            try:
+                err = (proc.stderr.read() or "").strip() if proc.stderr else ""
+            except Exception:
+                err = ""
+            msg = err.splitlines()[-1][:180] if err else ("ngrok exited with code %s" % proc.returncode)
+            with _NGROK_LOCK:
+                if _NGROK_PROC is proc:
+                    _NGROK_STATUS = {"state": "error", "url": None, "detail": msg}
+            return
+        try:
+            with urllib.request.urlopen("http://127.0.0.1:4040/api/tunnels", timeout=1.2) as resp:
+                data = json.loads(resp.read().decode("utf-8", "replace"))
+            for t in data.get("tunnels") or []:
+                pub = t.get("public_url") or ""
+                addr = str((t.get("config") or {}).get("addr") or "")
+                if pub.startswith("https://") and (str(port) in addr or not addr):
+                    with _NGROK_LOCK:
+                        if _NGROK_PROC is proc:
+                            _NGROK_STATUS = {"state": "running", "url": pub, "detail": "Tunnel active"}
+                    return
+        except Exception:
+            pass
+        time.sleep(0.5)
+    with _NGROK_LOCK:
+        if _NGROK_PROC is proc and _NGROK_STATUS.get("state") == "starting":
+            _NGROK_STATUS = {
+                "state": "running" if expected_url else "starting",
+                "url": expected_url,
+                "detail": "Tunnel active" if expected_url else "Starting tunnel (check ngrok auth if unreachable)",
+            }
+
+
+def _start_ngrok(port, cfg):
+    global _NGROK_PROC, _NGROK_STATUS
+    _stop_ngrok()
+    bin_path = _ngrok_binary()
+    if not bin_path:
+        with _NGROK_LOCK:
+            _NGROK_STATUS = {
+                "state": "error",
+                "url": None,
+                "detail": "ngrok not installed (run: winget install Ngrok.Ngrok)",
+            }
+        return dict(_NGROK_STATUS)
+
+    try:
+        domain = _clean_ngrok_domain(cfg.get("ngrok_domain") or "")
+    except ValueError:
+        domain = ""
+    oauth_prov = str(cfg.get("ngrok_oauth_provider") if cfg.get("ngrok_oauth_provider") is not None else "google").strip().lower()
+    if oauth_prov not in ALLOWED_NGROK_OAUTH_PROVIDERS:
+        oauth_prov = "google"
+    oauth_email = str(cfg.get("ngrok_oauth_email") or "").strip()
+    allow_unauth = bool(cfg.get("ngrok_allow_unauthenticated", False))
+
+    if not allow_unauth and (not oauth_prov or not oauth_email):
+        with _NGROK_LOCK:
+            _NGROK_STATUS = {
+                "state": "blocked",
+                "url": ("https://" + domain) if domain else None,
+                "detail": "Set an OAuth provider + allowed email (recommended) before opening a public tunnel",
+            }
+        return dict(_NGROK_STATUS)
+
+    cmd = [bin_path, "http", "127.0.0.1:%d" % int(port)]
+    expected_url = None
+    if domain:
+        expected_url = "https://" + domain
+        cmd.append("--url=" + expected_url)
+    if oauth_prov and oauth_email:
+        cmd.extend(["--oauth=" + oauth_prov, "--oauth-allow-email=" + oauth_email])
+
+    kwargs = {
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.PIPE,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+    }
+    if sys.platform == "win32":
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+
+    try:
+        proc = subprocess.Popen(cmd, **kwargs)
+    except OSError as exc:
+        with _NGROK_LOCK:
+            _NGROK_STATUS = {"state": "error", "url": None, "detail": "Failed to launch ngrok: %s" % exc}
+        return dict(_NGROK_STATUS)
+
+    with _NGROK_LOCK:
+        _NGROK_PROC = proc
+        _NGROK_STATUS = {"state": "starting", "url": expected_url, "detail": "Starting ngrok tunnel..."}
+    threading.Thread(
+        target=_poll_ngrok_tunnel,
+        args=(proc, int(port), expected_url),
+        name="wolfeden-ngrok-watch",
+        daemon=True,
+    ).start()
+    return dict(_NGROK_STATUS)
+
+
+def _get_ngrok_status():
+    bin_path = _ngrok_binary()
+    with _NGROK_LOCK:
+        proc = _NGROK_PROC
+        st = dict(_NGROK_STATUS)
+    if proc is not None and proc.poll() is not None and st.get("state") in ("starting", "running"):
+        st = {"state": "error", "url": None, "detail": "ngrok exited (code %s)" % proc.returncode}
+    st["installed"] = bool(bin_path)
+    return st
+
+
 def _get_ui_config():
     cfg = _read_wolfeden_config()
     default_cwd = _get_default_cwd()
@@ -331,6 +515,13 @@ def _get_ui_config():
             break
     raw_mode = cfg.get("model_display_mode")
     display_mode = raw_mode if raw_mode in ALLOWED_MODEL_DISPLAY_MODES else DEFAULT_MODEL_DISPLAY_MODE
+    oauth_prov = str(cfg.get("ngrok_oauth_provider") if cfg.get("ngrok_oauth_provider") is not None else "google").strip().lower()
+    if oauth_prov not in ALLOWED_NGROK_OAUTH_PROVIDERS:
+        oauth_prov = "google"
+    try:
+        ngrok_domain = _clean_ngrok_domain(cfg.get("ngrok_domain") or "")
+    except ValueError:
+        ngrok_domain = ""
     return {
         "default_cwd": default_cwd,
         "recent_cwds": recent_cwds,
@@ -341,6 +532,12 @@ def _get_ui_config():
         "auto_archive_pups": bool(cfg.get("auto_archive_pups", True)),
         "model_display_mode": display_mode,
         "model_aliases": _clean_model_aliases(cfg.get("model_aliases")),
+        "ngrok_enabled": bool(cfg.get("ngrok_enabled", False)),
+        "ngrok_domain": ngrok_domain,
+        "ngrok_oauth_provider": oauth_prov,
+        "ngrok_oauth_email": str(cfg.get("ngrok_oauth_email") or ""),
+        "ngrok_allow_unauthenticated": bool(cfg.get("ngrok_allow_unauthenticated", False)),
+        "ngrok_status": _get_ngrok_status(),
     }
 
 
@@ -2211,12 +2408,54 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self._json(400, {"error": "auto_archive_pups must be a boolean"})
                 return
             updates["auto_archive_pups"] = payload["auto_archive_pups"]
+        ngrok_touched = False
+        if "ngrok_enabled" in payload:
+            if not isinstance(payload["ngrok_enabled"], bool):
+                self._json(400, {"error": "ngrok_enabled must be a boolean"})
+                return
+            updates["ngrok_enabled"] = payload["ngrok_enabled"]
+            ngrok_touched = True
+        if "ngrok_domain" in payload:
+            if not isinstance(payload["ngrok_domain"], str):
+                self._json(400, {"error": "ngrok_domain must be a string"})
+                return
+            try:
+                updates["ngrok_domain"] = _clean_ngrok_domain(payload["ngrok_domain"])
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)})
+                return
+            ngrok_touched = True
+        if "ngrok_oauth_provider" in payload:
+            prov = payload["ngrok_oauth_provider"]
+            if not isinstance(prov, str) or prov.strip().lower() not in ALLOWED_NGROK_OAUTH_PROVIDERS:
+                self._json(400, {"error": "unsupported ngrok_oauth_provider"})
+                return
+            updates["ngrok_oauth_provider"] = prov.strip().lower()
+            ngrok_touched = True
+        if "ngrok_oauth_email" in payload:
+            if not isinstance(payload["ngrok_oauth_email"], str):
+                self._json(400, {"error": "ngrok_oauth_email must be a string"})
+                return
+            updates["ngrok_oauth_email"] = payload["ngrok_oauth_email"].strip()
+            ngrok_touched = True
+        if "ngrok_allow_unauthenticated" in payload:
+            if not isinstance(payload["ngrok_allow_unauthenticated"], bool):
+                self._json(400, {"error": "ngrok_allow_unauthenticated must be a boolean"})
+                return
+            updates["ngrok_allow_unauthenticated"] = payload["ngrok_allow_unauthenticated"]
+            ngrok_touched = True
         if updates:
             try:
                 _write_wolfeden_config(updates)
             except OSError as exc:
                 self._json(500, {"error": "could not save config: %s" % exc})
                 return
+        if ngrok_touched:
+            new_cfg = _read_wolfeden_config()
+            if new_cfg.get("ngrok_enabled"):
+                _start_ngrok(_NGROK_PORT, new_cfg)
+            else:
+                _stop_ngrok()
         if turned_on:
             threading.Thread(
                 target=_run_repo_update,
@@ -2444,6 +2683,11 @@ def main(argv=None):
         if p.is_dir():
             EXTRA_RUNS_DIRS.append(p)
     _start_auto_update_thread()
+    global _NGROK_PORT
+    _NGROK_PORT = args.port
+    init_cfg = _read_wolfeden_config()
+    if init_cfg.get("ngrok_enabled"):
+        _start_ngrok(args.port, init_cfg)
     server = WolfeDenServer((args.host, args.port), WolfeDenHandler)
     print("WolfeDen listening on http://%s:%d" % (args.host, args.port), flush=True)
     try:
@@ -2451,6 +2695,7 @@ def main(argv=None):
     except KeyboardInterrupt:
         pass
     finally:
+        _stop_ngrok()
         server.server_close()
     return 0
 

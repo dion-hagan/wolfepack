@@ -1777,6 +1777,53 @@ table.usage-table tr:last-child td { border-bottom: none; }
         </div>
 
         <div class="settings-card">
+          <div class="split-head" style="margin-bottom:10px">
+            <div>
+              <strong>Remote Access (ngrok &mdash; Phone / Static Address)</strong>
+              <div class="mono" id="ngrokStatusText" style="color:var(--dim);margin-top:2px">Off</div>
+            </div>
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+              <a id="ngrokUrlLink" href="#" target="_blank" rel="noopener" class="mono" style="display:none;color:var(--emerald)"></a>
+              <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:12.5px;color:var(--text)">
+                <input type="checkbox" id="ngrokEnabledToggle" style="accent-color:var(--claude);cursor:pointer">
+                <span>Start ngrok with server</span>
+              </label>
+            </div>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 160px 1fr;gap:8px;margin-bottom:10px">
+            <div class="field">
+              <label for="ngrokDomainInput">Static Domain (optional)</label>
+              <input id="ngrokDomainInput" type="text" placeholder="your-name.ngrok-free.app">
+            </div>
+            <div class="field">
+              <label for="ngrokOAuthProvider">OAuth Gate</label>
+              <select id="ngrokOAuthProvider">
+                <option value="google">Google OAuth</option>
+                <option value="github">GitHub OAuth</option>
+                <option value="microsoft">Microsoft OAuth</option>
+                <option value="gitlab">GitLab OAuth</option>
+                <option value="">None (unsafe)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="ngrokOAuthEmailInput">Allowed Email (required with OAuth)</label>
+              <input id="ngrokOAuthEmailInput" type="email" placeholder="you@example.com">
+            </div>
+          </div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+            <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:11.5px;color:var(--muted)">
+              <input type="checkbox" id="ngrokAllowUnauthToggle" style="accent-color:var(--danger);cursor:pointer">
+              <span>Allow unauthenticated public tunnel (unsafe — only if using private access controls)</span>
+            </label>
+            <div style="display:flex;align-items:center;gap:8px">
+              <span class="mono" id="ngrokSaveMsg" style="color:var(--dim)"></span>
+              <button class="btn-ghost" id="saveNgrokBtn" type="button" style="font-size:12px;padding:4px 10px">Save Tunnel Settings</button>
+            </div>
+          </div>
+          <div class="mono" style="color:var(--dim);margin-top:8px">Requires <span style="color:var(--muted)">ngrok config add-authtoken &lt;TOKEN&gt;</span> once in your terminal; reserve your free static domain at dashboard.ngrok.com.</div>
+        </div>
+
+        <div class="settings-card">
           <div class="split-head">
             <div>
               <strong>WolfePack Auto-Updates</strong>
@@ -1986,6 +2033,15 @@ table.usage-table tr:last-child td { border-bottom: none; }
     updateStatusText: document.getElementById("updateStatusText"),
     autoUpdateToggle: document.getElementById("autoUpdateToggle"),
     checkUpdateBtn: document.getElementById("checkUpdateBtn"),
+    ngrokStatusText: document.getElementById("ngrokStatusText"),
+    ngrokUrlLink: document.getElementById("ngrokUrlLink"),
+    ngrokEnabledToggle: document.getElementById("ngrokEnabledToggle"),
+    ngrokDomainInput: document.getElementById("ngrokDomainInput"),
+    ngrokOAuthProvider: document.getElementById("ngrokOAuthProvider"),
+    ngrokOAuthEmailInput: document.getElementById("ngrokOAuthEmailInput"),
+    ngrokAllowUnauthToggle: document.getElementById("ngrokAllowUnauthToggle"),
+    ngrokSaveMsg: document.getElementById("ngrokSaveMsg"),
+    saveNgrokBtn: document.getElementById("saveNgrokBtn"),
     replyError: document.getElementById("replyError"),
     replyModel: document.getElementById("replyModel"),
     replyEffort: document.getElementById("replyEffort"),
@@ -2867,6 +2923,21 @@ table.usage-table tr:last-child td { border-bottom: none; }
     if (el.settingsDefaultCwd && document.activeElement !== el.settingsDefaultCwd) {
       el.settingsDefaultCwd.value = state.defaultCwd || "";
     }
+    if (el.ngrokDomainInput && document.activeElement !== el.ngrokDomainInput) {
+      el.ngrokDomainInput.value = state.ngrokDomain || "";
+    }
+    if (el.ngrokOAuthProvider && document.activeElement !== el.ngrokOAuthProvider) {
+      el.ngrokOAuthProvider.value = state.ngrokOAuthProvider != null ? state.ngrokOAuthProvider : "google";
+    }
+    if (el.ngrokOAuthEmailInput && document.activeElement !== el.ngrokOAuthEmailInput) {
+      el.ngrokOAuthEmailInput.value = state.ngrokOAuthEmail || "";
+    }
+    if (el.ngrokEnabledToggle) {
+      el.ngrokEnabledToggle.checked = Boolean(state.ngrokEnabled);
+    }
+    if (el.ngrokAllowUnauthToggle) {
+      el.ngrokAllowUnauthToggle.checked = Boolean(state.ngrokAllowUnauthenticated);
+    }
     updateNotifyButton();
   }
 
@@ -3093,41 +3164,79 @@ table.usage-table tr:last-child td { border-bottom: none; }
     el.updateStatusText.style.color = st.state === "error" ? "var(--danger)" : (st.updated ? "var(--ok)" : "var(--dim)");
   }
 
+  function renderNgrokStatus(st) {
+    if (!el.ngrokStatusText) return;
+    if (!st || typeof st !== "object") {
+      el.ngrokStatusText.textContent = "Off";
+      el.ngrokStatusText.style.color = "var(--dim)";
+      if (el.ngrokUrlLink) el.ngrokUrlLink.style.display = "none";
+      return;
+    }
+    const installedBit = st.installed === false ? " · ngrok CLI missing" : "";
+    el.ngrokStatusText.textContent = (st.detail || st.state || "Off") + installedBit;
+    el.ngrokStatusText.style.color = st.state === "error"
+      ? "var(--danger)"
+      : (st.state === "running" ? "var(--emerald)" : (st.state === "starting" ? "var(--amber)" : "var(--dim)"));
+    if (el.ngrokUrlLink) {
+      if (st.url) {
+        el.ngrokUrlLink.href = st.url;
+        el.ngrokUrlLink.textContent = st.url.replace(/^https?:\/\//, "");
+        el.ngrokUrlLink.style.display = "inline";
+      } else {
+        el.ngrokUrlLink.style.display = "none";
+      }
+    }
+    if (st.state === "starting") {
+      setTimeout(function () { fetchConfig(); }, 1800);
+    }
+  }
+
+  function applyConfigPayload(data) {
+    if (!data || typeof data !== "object") return;
+    state.defaultCwd = data.default_cwd || "";
+    state.recentCwds = Array.isArray(data.recent_cwds) ? data.recent_cwds : [];
+    el.newCwd.placeholder = state.defaultCwd || "Path to your repo or worktree";
+    el.recentCwds.innerHTML = state.recentCwds.map(function (c) {
+      return '<option value="' + esc(c) + '">';
+    }).join("");
+    el.autoUpdateToggle.checked = Boolean(data.auto_update);
+    renderUpdateStatus(data.update_status);
+    state.ngrokEnabled = Boolean(data.ngrok_enabled);
+    state.ngrokDomain = data.ngrok_domain || "";
+    state.ngrokOAuthProvider = data.ngrok_oauth_provider != null ? data.ngrok_oauth_provider : "google";
+    state.ngrokOAuthEmail = data.ngrok_oauth_email || "";
+    state.ngrokAllowUnauthenticated = Boolean(data.ngrok_allow_unauthenticated);
+    renderNgrokStatus(data.ngrok_status);
+    if (Array.isArray(data.pinned_ids)) {
+      state.pinnedIds = new Set(data.pinned_ids);
+      try { localStorage.setItem(PINS_LS_KEY, JSON.stringify(data.pinned_ids)); } catch (_) {}
+    }
+    if (Array.isArray(data.archived_ids)) {
+      state.archivedIds = new Set(data.archived_ids);
+      try { localStorage.setItem(ARCHIVE_LS_KEY, JSON.stringify(data.archived_ids)); } catch (_) {}
+    }
+    if (data.model_display_mode === "claude" || data.model_display_mode === "actual") {
+      state.modelDisplayMode = data.model_display_mode;
+    }
+    if (typeof data.auto_archive_pups === "boolean") {
+      state.autoArchivePups = data.auto_archive_pups;
+    }
+    if (el.autoArchivePupsToggle) {
+      el.autoArchivePupsToggle.checked = Boolean(state.autoArchivePups);
+    }
+    if (data.model_aliases && typeof data.model_aliases === "object") {
+      state.modelAliases = Object.assign({}, DEFAULT_MODEL_ALIASES, data.model_aliases);
+    }
+    if (state.sessions.length) maybeAutoArchivePups(state.sessions);
+    refreshModelPresentation();
+  }
+
   async function fetchConfig() {
     try {
       const res = await fetch("/api/config");
       if (!res.ok) return;
       const data = await res.json();
-      state.defaultCwd = data.default_cwd || "";
-      state.recentCwds = Array.isArray(data.recent_cwds) ? data.recent_cwds : [];
-      el.newCwd.placeholder = state.defaultCwd || "Path to your repo or worktree";
-      el.recentCwds.innerHTML = state.recentCwds.map(function (c) {
-        return '<option value="' + esc(c) + '">';
-      }).join("");
-      el.autoUpdateToggle.checked = Boolean(data.auto_update);
-      renderUpdateStatus(data.update_status);
-      if (Array.isArray(data.pinned_ids)) {
-        state.pinnedIds = new Set(data.pinned_ids);
-        try { localStorage.setItem(PINS_LS_KEY, JSON.stringify(data.pinned_ids)); } catch (_) {}
-      }
-      if (Array.isArray(data.archived_ids)) {
-        state.archivedIds = new Set(data.archived_ids);
-        try { localStorage.setItem(ARCHIVE_LS_KEY, JSON.stringify(data.archived_ids)); } catch (_) {}
-      }
-      if (data.model_display_mode === "claude" || data.model_display_mode === "actual") {
-        state.modelDisplayMode = data.model_display_mode;
-      }
-      if (typeof data.auto_archive_pups === "boolean") {
-        state.autoArchivePups = data.auto_archive_pups;
-      }
-      if (el.autoArchivePupsToggle) {
-        el.autoArchivePupsToggle.checked = Boolean(state.autoArchivePups);
-      }
-      if (data.model_aliases && typeof data.model_aliases === "object") {
-        state.modelAliases = Object.assign({}, DEFAULT_MODEL_ALIASES, data.model_aliases);
-      }
-      if (state.sessions.length) maybeAutoArchivePups(state.sessions);
-      refreshModelPresentation();
+      applyConfigPayload(data);
     } catch (_) {}
   }
 
@@ -3767,6 +3876,63 @@ table.usage-table tr:last-child td { border-bottom: none; }
         body: JSON.stringify({ auto_archive_pups: wanted }),
       });
     } catch (_) {}
+  });
+
+  async function saveNgrokConfig(enabledOverride) {
+    const enabled = enabledOverride !== undefined ? enabledOverride : el.ngrokEnabledToggle.checked;
+    const payload = {
+      ngrok_enabled: Boolean(enabled),
+      ngrok_domain: (el.ngrokDomainInput.value || "").trim(),
+      ngrok_oauth_provider: el.ngrokOAuthProvider.value || "",
+      ngrok_oauth_email: (el.ngrokOAuthEmailInput.value || "").trim(),
+      ngrok_allow_unauthenticated: Boolean(el.ngrokAllowUnauthToggle.checked),
+    };
+    el.saveNgrokBtn.disabled = true;
+    el.ngrokEnabledToggle.disabled = true;
+    if (el.ngrokSaveMsg) {
+      el.ngrokSaveMsg.textContent = "Saving...";
+      el.ngrokSaveMsg.style.color = "var(--dim)";
+    }
+    try {
+      const res = await fetch("/api/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(function () { return {}; });
+      if (!res.ok) {
+        if (el.ngrokSaveMsg) {
+          el.ngrokSaveMsg.textContent = data.error || ("Error HTTP " + res.status);
+          el.ngrokSaveMsg.style.color = "var(--danger)";
+        }
+        el.ngrokEnabledToggle.checked = Boolean(state.ngrokEnabled);
+        return;
+      }
+      applyConfigPayload(data);
+      if (el.ngrokSaveMsg) {
+        el.ngrokSaveMsg.textContent = "Saved!";
+        el.ngrokSaveMsg.style.color = "var(--ok)";
+        setTimeout(function () {
+          if (el.ngrokSaveMsg && el.ngrokSaveMsg.textContent === "Saved!") el.ngrokSaveMsg.textContent = "";
+        }, 1600);
+      }
+    } catch (err) {
+      if (el.ngrokSaveMsg) {
+        el.ngrokSaveMsg.textContent = "Request failed: " + err.message;
+        el.ngrokSaveMsg.style.color = "var(--danger)";
+      }
+    } finally {
+      el.saveNgrokBtn.disabled = false;
+      el.ngrokEnabledToggle.disabled = false;
+    }
+  }
+
+  el.ngrokEnabledToggle.addEventListener("change", function () {
+    saveNgrokConfig(el.ngrokEnabledToggle.checked);
+  });
+
+  el.saveNgrokBtn.addEventListener("click", function () {
+    saveNgrokConfig();
   });
 
   el.autoUpdateToggle.addEventListener("change", async function () {

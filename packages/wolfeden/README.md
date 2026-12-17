@@ -23,6 +23,15 @@ Warm, cozy local desktop UI (`http://127.0.0.1:4100`) for watching **Alpha (`Wol
 - **Claude ↔ CCR Model Mapping (`Settings`)**: Switch pills, pickers, and headers between Claude tier conventions (`Fable` / `Opus` / `Sonnet` / `Haiku`) and raw CCR routes (hover any badge to inspect its counterpart).
 - **Native Desktop Shortcuts & Alerts**: `Ctrl+K` Command Palette, collapsible sidebar (`Ctrl+B`), unread dots + live tab badge counts, desktop completion notifications, and `/manifest.json` + `/sw.js` PWA app install support.
 - **Direct Reply & Dispatch**: Message any Alpha, Beta, or Pup session straight from the composer (`--resume`), switch model/effort inline, stop running processes, or click **`+ Send a Pup`** to launch a new `packrun` Pup.
+- **Opt-In Remote Phone Access (`ngrok`)**: Toggle **Start ngrok with server** in **Settings** (or via `python setup.py`) to expose WolfeDen over a bookmarkable static HTTPS domain locked behind a Google/GitHub OAuth email allow-list (default: OFF).
+
+## Remote Access (`ngrok`)
+
+To check on running Alpha/Beta/Pup threads from your phone:
+
+1. Authenticate the `ngrok` CLI once: `ngrok config add-authtoken <TOKEN>`
+2. Optionally claim a free static domain at `dashboard.ngrok.com`.
+3. Enable **Start ngrok with server** under **WolfeDen → Settings → Remote Access (ngrok)**, enter your allowed Google/GitHub email for the OAuth gate, and click **Save Tunnel Settings**. The tunnel starts and stops cleanly alongside `server.py`.
 
 ## Usage
 
