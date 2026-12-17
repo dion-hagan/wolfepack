@@ -630,6 +630,17 @@ def _walk_transcripts():
     return found
 
 
+def _resolve_claude_status(entry_id, mtime, tail_state):
+    if _claude_active_pid(entry_id):
+        return "running", True
+    if tail_state == "idle":
+        return "idle", False
+    age = max(0.0, _utcnow().timestamp() - mtime)
+    if age < RUNNING_RECENT_SECONDS:
+        return "running", False
+    return "idle", False
+
+
 def _scan_claude_file_with_events(path):
     """Read head/tail of a native transcript to build its listing entry + per-message usage records."""
     if not isinstance(path, pathlib.Path):
@@ -640,8 +651,13 @@ def _scan_claude_file_with_events(path):
         return None, []
     cache_key = (stat.st_mtime, stat.st_size)
     cached = _scan_cache.get(str(path))
-    if cached and cached[0] == cache_key:
-        return cached[1], cached[2]
+    if cached and cached[0] == cache_key and len(cached) == 4:
+        _, base_entry, usage_events, tail_state = cached
+        entry = dict(base_entry)
+        status, can_stop = _resolve_claude_status(entry["id"], stat.st_mtime, tail_state)
+        entry["status"] = status
+        entry["can_stop"] = can_stop
+        return entry, usage_events
     with path.open("rb") as handle:
         head = handle.read(HEAD_BYTES)
     tail = _tail_bytes(path, TAIL_BYTES)
@@ -652,6 +668,7 @@ def _scan_claude_file_with_events(path):
     custom_title = None
     started_at = None
     last_ts = None
+    tail_state = None
     usage_records = {}
 
     for obj in _iter_json_lines(head):
@@ -675,14 +692,25 @@ def _scan_claude_file_with_events(path):
         ts = _claude_line_ts(obj)
         if ts:
             last_ts = ts
-        if obj.get("type") == "custom-title" and isinstance(obj.get("customTitle"), str):
+        t = obj.get("type")
+        if t == "custom-title" and isinstance(obj.get("customTitle"), str):
             custom_title = obj["customTitle"]
-        elif obj.get("type") == "agent-name" and isinstance(obj.get("agentName"), str) and not custom_title:
+        elif t == "agent-name" and isinstance(obj.get("agentName"), str) and not custom_title:
             custom_title = obj["agentName"]
-        if model is None and obj.get("type") == "assistant":
+        if model is None and t == "assistant":
             message = obj.get("message")
             if isinstance(message, dict) and isinstance(message.get("model"), str):
                 model = message["model"]
+        if t == "system" and obj.get("subtype") in ("stop_hook_summary", "turn_duration"):
+            tail_state = "idle"
+        elif t == "assistant" and isinstance(obj.get("message"), dict):
+            sr = obj["message"].get("stop_reason")
+            if sr == "end_turn":
+                tail_state = "idle"
+            elif sr == "tool_use":
+                tail_state = "busy"
+        elif t in ("user", "api-request", "api-request-blob", "queue-operation"):
+            tail_state = "busy"
         if session_id is None and isinstance(obj.get("sessionId"), str):
             session_id = obj["sessionId"]
         if cwd is None and isinstance(obj.get("cwd"), str):
@@ -705,7 +733,6 @@ def _scan_claude_file_with_events(path):
 
     rel = path.relative_to(PROJECTS_DIR).as_posix()
     encoded = base64.urlsafe_b64encode(rel.encode("utf-8")).decode("ascii").rstrip("=")
-    age = max(0.0, _utcnow().timestamp() - stat.st_mtime)
     is_subagent = "subagents" in path.parts
     parent_session_id = path.parent.parent.name if is_subagent and len(path.parts) >= 3 else None
     raw_label = custom_title or label or path.stem
@@ -716,7 +743,7 @@ def _scan_claude_file_with_events(path):
     usage_events = list(usage_records.values())
     stats = _compute_usage_stats(model, model, acc_usage, sampled=sampled)
 
-    entry = {
+    base_entry = {
         "id": "claude:" + encoded,
         "source": "claude",
         "run_id": None,
@@ -732,7 +759,7 @@ def _scan_claude_file_with_events(path):
         "cwd": cwd,
         "permission_mode": None,
         "effort": None,
-        "status": "running" if age < RUNNING_RECENT_SECONDS else "idle",
+        "status": "idle",
         "started_at": started_at or _iso(datetime.datetime.fromtimestamp(stat.st_ctime, datetime.timezone.utc)),
         "updated_at": last_ts or _iso(datetime.datetime.fromtimestamp(stat.st_mtime, datetime.timezone.utc)),
         "finished_at": None,
@@ -744,7 +771,11 @@ def _scan_claude_file_with_events(path):
         "can_reply": bool(session_id and cwd),
         "can_stop": False,
     }
-    _scan_cache[str(path)] = (cache_key, entry, usage_events)
+    _scan_cache[str(path)] = (cache_key, base_entry, usage_events, tail_state)
+    entry = dict(base_entry)
+    status, can_stop = _resolve_claude_status(entry["id"], stat.st_mtime, tail_state)
+    entry["status"] = status
+    entry["can_stop"] = can_stop
     return entry, usage_events
 
 
@@ -763,13 +794,7 @@ def _list_claude_sessions():
     for _mtime, path in candidates[:MAX_CLAUDE_SESSIONS]:
         entry = _scan_claude_file(path)
         if entry:
-            cloned = dict(entry)
-            if _claude_active_pid(cloned["id"]):
-                cloned["status"] = "running"
-                cloned["can_stop"] = True
-            else:
-                cloned["can_stop"] = False
-            sessions.append(cloned)
+            sessions.append(entry)
     return sessions
 
 
@@ -1096,7 +1121,7 @@ def _compute_usage_report(window="7d"):
             sampled = bool((entry.get("stats") or {}).get("cost_is_sampled"))
             st = _compute_usage_stats(model, model, acc, sampled=sampled)
 
-            is_running = bool(_claude_active_pid(entry["id"]) or (now_epoch - mtime) < RUNNING_RECENT_SECONDS)
+            is_running = entry.get("status") == "running"
             total_threads += 1
             if is_running:
                 active_threads += 1
@@ -1383,12 +1408,6 @@ def _session_items(source, key, after):
         meta = _scan_claude_file(path)
         if meta is None:
             raise LookupError("session not found")
-        meta = dict(meta)
-        if _claude_active_pid(meta["id"]):
-            meta["status"] = "running"
-            meta["can_stop"] = True
-        else:
-            meta["can_stop"] = False
         items, skipped = _load_claude_items(path)
         if skipped:
             meta["skipped_items"] = skipped
