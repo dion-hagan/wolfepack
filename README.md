@@ -129,7 +129,7 @@ Useful agent flags: `--agent --dry-run` (inspect without modifying files), `--ag
   +--------------+--------------+--------------+--------------+
 ```
 
-- **<MANAGER_NAME> is the human owner.** You set goals, report bugs in plain words, and answer the few questions only you can (money, accounts, secrets, pricing, legal).
+- **You (<MANAGER_NAME>) are the human owner.** You set goals, report bugs in plain words, and answer the few questions only you can (money, accounts, secrets, pricing, legal).
 - **Alpha (Wolfe)** is the top-level lead (`agents/wolfe.md`) that staffs the pack, runs the Trello board, coordinates reviews, drives merges, and reports back with a status table.
 - **Beta agents** (`agents/manager-brief.md`) lead domain teams at Director level, staffing Pups and managing team boards.
 - **Pups** (`agents/worker-brief.md` or `packrun`) each take one card or bounded task in an isolated git worktree, open a PR, and finish cleanly.
