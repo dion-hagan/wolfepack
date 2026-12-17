@@ -21,11 +21,11 @@ Use `<wolfepack-path>\packages\packrun\packrun.ps1` to offload bounded coding an
 
 ## Choosing a Worker Model (`-Model`)
 
-- `glm` (`glm-5.3-flash`, OpenRouter) — **Default builder.** Steadiest on bounded coding and test-writing tasks; follows tool rules cleanly and catches brief contradictions.
-- `deepseek` (`deepseek-v4.1-flash`, OpenRouter) — **Fast builder.** Fastest turnaround when tests can run; always inspect `git status` afterward for stray scratch files.
+- `local-vllm` (`vLLM/qwen4-35b-a3b`, local GPU on `:8100`, $0) — **Default zero-cost explorer & mechanical worker.** Use first for all read-only codebase exploration (`-PermissionMode plan`: call-site tracing, module summaries, log scans, diff pre-reads) and mechanical/boilerplate edits (docs, copy, type annotations, `ruff`/Biome lint fixes, renames, checklist audits). Supports up to 8 parallel workers on RTX 5090 with continuous batching. Also eligible for small unit-test & 1–3 file builds once validated by the orchestrator's benchmark.
+- `glm` (`glm-5.3-flash`, OpenRouter) — **Default cloud builder.** Steadiest on multi-file features, bug fixes, and test suites; follows tool rules cleanly and catches brief contradictions.
+- `deepseek` (`deepseek-v4.1-flash`, OpenRouter) — **Fast cloud builder.** Fastest turnaround when tests can run; always inspect `git status` afterward for stray scratch files.
 - `glm-pro` (`glm-5.4`, OpenRouter) — **First-pass reviewer & failure debugger.** Strong bug-catching and root-cause recovery; pair with Opus for final review on privacy/blocks, auth, payments, or migrations.
-- `local-qwen` (`qwen4:35b-a3b`, local GPU via Ollama, $0) — **Zero-cost fast worker** for read-only exploration (`-PermissionMode plan`), summaries, and quick lookups.
-- `local-vllm` (`vLLM/qwen4-35b-a3b`, local GPU via vLLM on `:8100`, $0) — **Zero-cost parallel worker** with continuous batching and 131k context for concurrent local subagents.
+- `local-qwen` (`qwen4:35b-a3b`, local GPU via Ollama, $0) — **Single-worker local fallback** when vLLM isn't running.
 
 ## How to Write a Good Worker Brief (Critical)
 
@@ -42,7 +42,7 @@ Every brief must include:
 
 ## Invoking & Resuming a Worker
 
-Pass `-Label` so the thread shows a clear title in **WolfeDen** (`http://127.0.0.1:4100`):
+Pass `-Label` (plus `-ParentSessionId <your-session-id> -Role worker|reviewer` so threads nest under you in **WolfeDen** at `http://127.0.0.1:4100`):
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File "<wolfepack-path>\packages\packrun\packrun.ps1" `
@@ -50,18 +50,22 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "<wolfepack-path>\packages\p
   -Cwd "<repo-or-worktree-path>" `
   -PermissionMode acceptEdits `
   -Label "Add unit tests for parser" `
+  -ParentSessionId "<your-session-id>" `
+  -Role worker `
   -MaxTurns 30 `
   -TaskFile "$env:TEMP\worker-brief.md"
 ```
 
-For read-only research/exploration on the local GPU:
+For read-only research/exploration or mechanical tasks on the $0 local GPU (up to 8 parallel workers via `local-vllm`):
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File "<wolfepack-path>\packages\packrun\packrun.ps1" `
-  -Model local-qwen `
+  -Model local-vllm `
   -Cwd "<repo-or-worktree-path>" `
   -PermissionMode plan `
   -Label "Locate auth call sites" `
+  -ParentSessionId "<your-session-id>" `
+  -Role worker `
   -MaxTurns 15 `
   -TaskFile "$env:TEMP\worker-brief.md"
 ```
