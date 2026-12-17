@@ -135,10 +135,10 @@ button, input, select, textarea { font: inherit; color: inherit; }
   background: rgba(232, 156, 82, 0.12);
 }
 
-/* Primary view switch: Threads | Usage */
+/* Primary view switch: Threads | Usage | Settings */
 .nav-tabs {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(3, 1fr);
   gap: 5px;
   background: var(--bg);
   padding: 3px;
@@ -1010,6 +1010,112 @@ details[open] .chev { transform: rotate(90deg); }
   padding: 26px 30px 44px;
 }
 .usage-view.open { display: block; }
+.settings-view {
+  display: none;
+  flex: 1;
+  overflow-y: auto;
+  padding: 26px 30px 44px;
+}
+.settings-view.open { display: block; }
+.settings-inner {
+  max-width: 820px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.settings-head h1 { margin: 0; font-size: 20px; letter-spacing: -0.01em; }
+.settings-head p { margin: 3px 0 0; color: var(--muted); font-size: 13px; }
+.app.sidebar-collapsed .settings-head { padding-left: 44px; }
+.settings-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.settings-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.settings-card-head h2 { margin: 0; font-size: 14.5px; }
+.settings-card-sub { margin: 2px 0 0; font-size: 12px; color: var(--muted); }
+.mode-toggle-group {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+@media (max-width: 640px) { .mode-toggle-group { grid-template-columns: 1fr; } }
+.mode-toggle-btn {
+  text-align: left;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  transition: border-color 0.15s, background 0.15s;
+}
+.mode-toggle-btn:hover { border-color: var(--border-strong); background: var(--elevated); }
+.mode-toggle-btn.active {
+  border-color: rgba(232, 156, 82, 0.55);
+  background: rgba(232, 156, 82, 0.11);
+}
+.mode-toggle-title { font-size: 13px; font-weight: 600; color: var(--text); }
+.mode-toggle-desc { font-size: 11.5px; color: var(--muted); }
+.alias-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.alias-table th {
+  text-align: left;
+  padding: 7px 10px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  border-bottom: 1px solid var(--border);
+}
+.alias-table td {
+  padding: 9px 10px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: middle;
+}
+.alias-table tr:last-child td { border-bottom: none; }
+.alias-select {
+  min-width: 112px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 4px 8px;
+  color: var(--text);
+  outline: none;
+}
+.alias-select:focus { border-color: var(--border-strong); }
+.settings-cwd-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.settings-cwd-row input {
+  flex: 1;
+  min-width: 220px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 6px 10px;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  color: var(--text);
+  outline: none;
+}
+.settings-cwd-row input:focus { border-color: var(--border-strong); }
 .usage-inner {
   max-width: 960px;
   margin: 0 auto;
@@ -1343,6 +1449,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
       <div class="nav-tabs" id="navTabs">
         <button class="nav-tab active" data-view="threads">Threads <span class="count-pill" id="activeCountPill" style="display:none">0</span></button>
         <button class="nav-tab" data-view="usage">Usage</button>
+        <button class="nav-tab" data-view="settings">Settings</button>
       </div>
       <div class="search-row">
         <input class="search-input" id="searchInput" type="search" placeholder="Filter by agent, task, or model...">
@@ -1527,7 +1634,8 @@ table.usage-table tr:last-child td { border-bottom: none; }
           <table class="usage-table">
             <thead>
               <tr>
-                <th>Model</th>
+                <th>Claude Tier</th>
+                <th>Actual Model</th>
                 <th>Provider</th>
                 <th>Threads (Active)</th>
                 <th>Tokens</th>
@@ -1539,8 +1647,102 @@ table.usage-table tr:last-child td { border-bottom: none; }
             <tbody id="usageTableBody"></tbody>
           </table>
         </div>
+      </div>
+    </section>
 
-        <div class="split-card">
+    <section class="settings-view" id="settingsView">
+      <div class="settings-inner">
+        <div class="settings-head">
+          <h1>WolfeDen Settings</h1>
+          <p>Switch model naming conventions, map CCR/local routes to Claude tiers, and configure workspace defaults.</p>
+        </div>
+
+        <div class="settings-card">
+          <div class="settings-card-head">
+            <div>
+              <h2>Model Naming Format</h2>
+              <p class="settings-card-sub">Controls model pills in the sidebar, thread headers, message headers, and worker pickers. Hover any pill to inspect its counterpart.</p>
+            </div>
+          </div>
+          <div class="mode-toggle-group" id="modelModeGroup">
+            <button type="button" class="mode-toggle-btn active" data-model-mode="claude">
+              <span class="mode-toggle-title">Claude Convention (Fable / Opus / Sonnet / Haiku)</span>
+              <span class="mode-toggle-desc">Show Claude tier names across WolfeDen; hover pills to inspect the actual CCR or local model.</span>
+            </button>
+            <button type="button" class="mode-toggle-btn" data-model-mode="actual">
+              <span class="mode-toggle-title">Actual / CCR Model Names</span>
+              <span class="mode-toggle-desc">Show underlying route names (z-ai/glm-5.4, deepseek-v4.1-flash, qwen4-35b-a3b); hover for Claude tier.</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="settings-card">
+          <div class="settings-card-head">
+            <div>
+              <h2>CCR &harr; Claude Model Mapping</h2>
+              <p class="settings-card-sub">Map each packrun / CCR backend model to its Claude tier equivalent.</p>
+            </div>
+            <button class="btn-ghost" id="resetAliasesBtn" type="button" style="font-size:12px;padding:4px 10px">Reset defaults</button>
+          </div>
+          <table class="alias-table">
+            <thead>
+              <tr>
+                <th>packrun Key</th>
+                <th>Actual / CCR Route</th>
+                <th>Claude Tier Label</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td class="mono">glm-pro</td>
+                <td class="mono" style="color:var(--glm)">OpenRouter/z-ai/glm-5.4</td>
+                <td><select class="alias-select" data-alias-key="glm-pro"><option value="Fable">Fable</option><option value="Opus">Opus</option><option value="Sonnet">Sonnet</option><option value="Haiku">Haiku</option></select></td>
+              </tr>
+              <tr>
+                <td class="mono">deepseek</td>
+                <td class="mono" style="color:var(--deepseek)">OpenRouter/deepseek/deepseek-v4.1-flash[1m]</td>
+                <td><select class="alias-select" data-alias-key="deepseek"><option value="Fable">Fable</option><option value="Opus">Opus</option><option value="Sonnet">Sonnet</option><option value="Haiku">Haiku</option></select></td>
+              </tr>
+              <tr>
+                <td class="mono">glm</td>
+                <td class="mono" style="color:var(--glm)">OpenRouter/z-ai/glm-5.3-flash[1m]</td>
+                <td><select class="alias-select" data-alias-key="glm"><option value="Fable">Fable</option><option value="Opus">Opus</option><option value="Sonnet">Sonnet</option><option value="Haiku">Haiku</option></select></td>
+              </tr>
+              <tr>
+                <td class="mono">local-vllm</td>
+                <td class="mono" style="color:var(--qwen)">vLLM/qwen4-35b-a3b (RTX 5090 64k)</td>
+                <td><select class="alias-select" data-alias-key="local-vllm"><option value="Fable">Fable</option><option value="Opus">Opus</option><option value="Sonnet">Sonnet</option><option value="Haiku">Haiku</option></select></td>
+              </tr>
+              <tr>
+                <td class="mono">local-qwen</td>
+                <td class="mono" style="color:var(--qwen)">ollama/qwen4:35b-a3b</td>
+                <td><select class="alias-select" data-alias-key="local-qwen"><option value="Fable">Fable</option><option value="Opus">Opus</option><option value="Sonnet">Sonnet</option><option value="Haiku">Haiku</option></select></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="settings-card">
+          <div class="settings-card-head">
+            <div>
+              <h2>Workspace &amp; Notifications</h2>
+              <p class="settings-card-sub">Default directory pre-filled in + Send a Wolf and desktop completion alerts.</p>
+            </div>
+          </div>
+          <div class="settings-cwd-row">
+            <input id="settingsDefaultCwd" type="text" list="recentCwds" placeholder="Default project path (e.g. C:\code)">
+            <button class="btn-ghost" id="saveDefaultCwdBtn" type="button" style="font-size:12px;padding:5px 12px">Save Path</button>
+          </div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+            <label style="display:inline-flex;align-items:center;gap:7px;cursor:pointer;font-size:12.5px;color:var(--text)">
+              <input type="checkbox" id="settingsNotifyToggle" style="accent-color:var(--claude);cursor:pointer">
+              <span>Desktop notifications when a wolf finishes</span>
+            </label>
+            <span class="mono" id="settingsNotifyHint" style="color:var(--dim)">Permission: default</span>
+          </div>
+        </div>
+
+        <div class="settings-card">
           <div class="split-head">
             <div>
               <strong>WolfePack Auto-Updates</strong>
@@ -1657,6 +1859,14 @@ table.usage-table tr:last-child td { border-bottom: none; }
     cmdOpen: false,
     cmdIndex: 0,
     cmdEntries: [],
+    modelDisplayMode: "claude",
+    modelAliases: {
+      "glm-pro": "Opus",
+      "deepseek": "Sonnet",
+      "glm": "Sonnet",
+      "local-vllm": "Haiku",
+      "local-qwen": "Haiku",
+    },
   };
 
   const msgRawText = new WeakMap();
@@ -1704,6 +1914,13 @@ table.usage-table tr:last-child td { border-bottom: none; }
     threadInner: document.getElementById("threadInner"),
     composerWrap: document.getElementById("composerWrap"),
     usageView: document.getElementById("usageView"),
+    settingsView: document.getElementById("settingsView"),
+    modelModeGroup: document.getElementById("modelModeGroup"),
+    resetAliasesBtn: document.getElementById("resetAliasesBtn"),
+    settingsDefaultCwd: document.getElementById("settingsDefaultCwd"),
+    saveDefaultCwdBtn: document.getElementById("saveDefaultCwdBtn"),
+    settingsNotifyToggle: document.getElementById("settingsNotifyToggle"),
+    settingsNotifyHint: document.getElementById("settingsNotifyHint"),
     winPills: document.getElementById("winPills"),
     kpiTotalCost: document.getElementById("kpiTotalCost"),
     kpiCostSub: document.getElementById("kpiCostSub"),
@@ -1777,9 +1994,72 @@ table.usage-table tr:last-child td { border-bottom: none; }
     return "unknown";
   }
 
-  function shortModelName(session) {
-    const raw = session.resolved_model || session.model || "unknown";
+  const DEFAULT_MODEL_ALIASES = {
+    "glm-pro": "Opus",
+    "deepseek": "Sonnet",
+    "glm": "Sonnet",
+    "local-vllm": "Haiku",
+    "local-qwen": "Haiku",
+  };
+  const PACKRUN_MODEL_SPECS = [
+    { key: "deepseek", actual: "deepseek-v4.1-flash", full: "OpenRouter/deepseek/deepseek-v4.1-flash[1m]" },
+    { key: "glm", actual: "glm-5.3-flash", full: "OpenRouter/z-ai/glm-5.3-flash[1m]" },
+    { key: "glm-pro", actual: "glm-5.4", full: "OpenRouter/z-ai/glm-5.4" },
+    { key: "local-qwen", actual: "local-qwen (Ollama)", full: "ollama/qwen4:35b-a3b" },
+    { key: "local-vllm", actual: "local-vllm (vLLM 64k)", full: "vLLM/qwen4-35b-a3b" },
+  ];
+
+  function rawModelOf(modelOrSession) {
+    if (!modelOrSession) return "unknown";
+    if (typeof modelOrSession === "string") return modelOrSession;
+    return modelOrSession.resolved_model || modelOrSession.model || "unknown";
+  }
+
+  function actualModelName(modelOrSession) {
+    const raw = rawModelOf(modelOrSession);
     return String(raw).replace(/^OpenRouter\//, "").replace(/\[1m\]$/, "");
+  }
+
+  function packrunAliasKeyFor(modelOrSession) {
+    const m = String(rawModelOf(modelOrSession)).toLowerCase();
+    if (m.includes("glm-pro") || m.includes("glm-5.4")) return "glm-pro";
+    if (m.includes("glm-5.3") || m.includes("glm-flash") || m === "glm" || m.endsWith("/glm")) return "glm";
+    if (m.includes("deepseek")) return "deepseek";
+    if (m.includes("local-vllm") || m.includes("vllm") || m.includes("qwen4-35b-a3b")) return "local-vllm";
+    if (m.includes("local-qwen") || m.includes("ollama") || m.includes("qwen4:35b-a3b")) return "local-qwen";
+    return null;
+  }
+
+  function claudeTierFor(modelOrSession) {
+    const aliasKey = packrunAliasKeyFor(modelOrSession);
+    if (aliasKey && state.modelAliases[aliasKey]) {
+      return state.modelAliases[aliasKey];
+    }
+    const low = actualModelName(modelOrSession).toLowerCase();
+    if (low.includes("fable")) return "Fable";
+    if (low.includes("opus")) return "Opus";
+    if (low.includes("sonnet")) return "Sonnet";
+    if (low.includes("haiku")) return "Haiku";
+    return actualModelName(modelOrSession);
+  }
+
+  function displayModelLabel(modelOrSession) {
+    return state.modelDisplayMode === "actual"
+      ? actualModelName(modelOrSession)
+      : claudeTierFor(modelOrSession);
+  }
+
+  function modelTooltip(modelOrSession) {
+    const actual = actualModelName(modelOrSession);
+    const tier = claudeTierFor(modelOrSession);
+    if (state.modelDisplayMode === "actual") {
+      return "Claude tier: " + tier + " (" + actual + ")";
+    }
+    return "Actual model: " + actual;
+  }
+
+  function shortModelName(session) {
+    return actualModelName(session);
   }
 
   function fmtMoney(val, sampled) {
@@ -1921,13 +2201,19 @@ table.usage-table tr:last-child td { border-bottom: none; }
       b.classList.toggle("active", b.dataset.view === view);
     }
     const isUsage = view === "usage";
+    const isSettings = view === "settings";
+    const isThreads = !isUsage && !isSettings;
     el.usageView.classList.toggle("open", isUsage);
-    el.threadScroll.style.display = isUsage ? "none" : "block";
-    el.composerWrap.style.display = isUsage ? "none" : "block";
-    el.threadHeader.style.display = isUsage ? "none" : (state.activeMeta ? "flex" : "none");
+    el.settingsView.classList.toggle("open", isSettings);
+    el.threadScroll.style.display = isThreads ? "block" : "none";
+    el.composerWrap.style.display = isThreads ? "block" : "none";
+    el.threadHeader.style.display = isThreads && state.activeMeta ? "flex" : "none";
     if (isUsage) {
       fetchConfig();
       fetchUsage();
+    } else if (isSettings) {
+      syncSettingsView();
+      fetchConfig();
     } else if (state.activeId && state.activeMeta) {
       markSeen(state.activeId, state.activeMeta.updated_at);
       renderSidebar();
@@ -1963,6 +2249,8 @@ table.usage-table tr:last-child td { border-bottom: none; }
   const NOTIFY_PREF_KEY = "wolfeden.notifyEnabled";
   const PINS_LS_KEY = "wolfeden.pinnedIds";
   const ARCHIVE_LS_KEY = "wolfeden.archivedIds";
+  const MODEL_MODE_KEY = "wolfeden.modelDisplayMode";
+  const MODEL_ALIASES_KEY = "wolfeden.modelAliases";
 
   function loadJsonStorage(key, fallback) {
     try {
@@ -1979,6 +2267,14 @@ table.usage-table tr:last-child td { border-bottom: none; }
   if (!state.lastSeen || typeof state.lastSeen !== "object") state.lastSeen = {};
   state.pinnedIds = new Set(loadJsonStorage(PINS_LS_KEY, []));
   state.archivedIds = new Set(loadJsonStorage(ARCHIVE_LS_KEY, []));
+  try {
+    const savedMode = localStorage.getItem(MODEL_MODE_KEY);
+    if (savedMode === "claude" || savedMode === "actual") state.modelDisplayMode = savedMode;
+  } catch (_) {}
+  const storedAliases = loadJsonStorage(MODEL_ALIASES_KEY, null);
+  if (storedAliases && typeof storedAliases === "object") {
+    state.modelAliases = Object.assign({}, DEFAULT_MODEL_ALIASES, storedAliases);
+  }
   try {
     state.notifyEnabled = localStorage.getItem(NOTIFY_PREF_KEY) === "1" && typeof Notification !== "undefined" && Notification.permission === "granted";
   } catch (_) {
@@ -2011,12 +2307,15 @@ table.usage-table tr:last-child td { border-bottom: none; }
   }
 
   function updateNotifyButton() {
-    const active = state.notifyEnabled && typeof Notification !== "undefined" && Notification.permission === "granted";
+    const perm = typeof Notification !== "undefined" ? Notification.permission : "unsupported";
+    const active = state.notifyEnabled && perm === "granted";
     el.notifyToggleBtn.classList.toggle("active", active);
     el.notifyToggleBtn.setAttribute("aria-pressed", String(active));
     el.notifyToggleBtn.title = active
       ? "Desktop notifications enabled (click to turn off)"
       : "Enable desktop notifications when a wolf finishes";
+    if (el.settingsNotifyToggle) el.settingsNotifyToggle.checked = active;
+    if (el.settingsNotifyHint) el.settingsNotifyHint.textContent = "Permission: " + perm;
   }
 
   function updateWindowTitle() {
@@ -2153,7 +2452,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
       '</div>' +
       '<div class="session-row-2">' +
         roleBadgeHtml(s.role) +
-        '<span class="badge badge-' + fam + '">' + esc(shortModelName(s)) + '</span>' +
+        '<span class="badge badge-' + fam + '" title="' + esc(modelTooltip(s)) + '">' + esc(displayModelLabel(s)) + '</span>' +
         prHtml +
         (costBit ? '<span class="session-cost-mini">' + esc(costBit) + '</span>' : '') +
         '<span class="session-time">' + esc(relTime(s.updated_at)) + '</span>' +
@@ -2197,7 +2496,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
         if (!state.archivedIds.has(s.id)) return false;
         if (state.filter !== "all" && s.source !== state.filter) return false;
         if (!q) return true;
-        const hay = [s.display_title, s.label, s.role, s.model, s.resolved_model, s.cwd, s.session_id, s.git_branch || ""].join(" ").toLowerCase();
+        const hay = [s.display_title, s.label, s.role, s.model, s.resolved_model, claudeTierFor(s), actualModelName(s), s.cwd, s.session_id, s.git_branch || ""].join(" ").toLowerCase();
         return hay.includes(q);
       });
       if (!archivedRows.length) {
@@ -2221,7 +2520,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
         if (!q && state.archivedIds.has(s.id)) return false;
         if (state.filter !== "all" && s.source !== state.filter) return false;
         if (!q) return true;
-        const hay = [s.display_title, s.label, s.role, s.model, s.resolved_model, s.cwd, s.session_id, s.git_branch || ""].join(" ").toLowerCase();
+        const hay = [s.display_title, s.label, s.role, s.model, s.resolved_model, claudeTierFor(s), actualModelName(s), s.cwd, s.session_id, s.git_branch || ""].join(" ").toLowerCase();
         return hay.includes(q);
       });
       if (!filtered.length) {
@@ -2344,7 +2643,8 @@ table.usage-table tr:last-child td { border-bottom: none; }
 
     const fam = badgeFamily(meta.resolved_model || meta.model);
     el.hdrModel.className = "badge badge-" + fam;
-    el.hdrModel.textContent = shortModelName(meta);
+    el.hdrModel.textContent = displayModelLabel(meta);
+    el.hdrModel.title = modelTooltip(meta);
 
     if (meta.effort) {
       el.hdrEffort.style.display = "inline-block";
@@ -2459,6 +2759,49 @@ table.usage-table tr:last-child td { border-bottom: none; }
     }
   }
 
+  function renderNewModelPicker() {
+    const prev = el.newModel.value || "deepseek";
+    el.newModel.innerHTML = PACKRUN_MODEL_SPECS.map(function (spec) {
+      const tier = state.modelAliases[spec.key] || claudeTierFor(spec.key);
+      const label = state.modelDisplayMode === "claude"
+        ? (tier + " (" + spec.actual + ")")
+        : (spec.key + " (" + spec.actual + ")");
+      const tip = state.modelDisplayMode === "claude"
+        ? ("Actual model: " + spec.full)
+        : ("Claude tier: " + tier);
+      return '<option value="' + esc(spec.key) + '" title="' + esc(tip) + '">' + esc(label) + '</option>';
+    }).join("");
+    const valid = PACKRUN_MODEL_SPECS.some(function (spec) { return spec.key === prev; });
+    el.newModel.value = valid ? prev : "deepseek";
+    const curSpec = PACKRUN_MODEL_SPECS.find(function (spec) { return spec.key === el.newModel.value; });
+    if (curSpec) el.newModel.title = modelTooltip(curSpec.full);
+  }
+
+  function syncSettingsView() {
+    for (const btn of el.modelModeGroup.querySelectorAll("[data-model-mode]")) {
+      btn.classList.toggle("active", btn.dataset.modelMode === state.modelDisplayMode);
+    }
+    for (const sel of el.settingsView.querySelectorAll(".alias-select")) {
+      const k = sel.dataset.aliasKey;
+      if (k && state.modelAliases[k]) sel.value = state.modelAliases[k];
+    }
+    if (el.settingsDefaultCwd && document.activeElement !== el.settingsDefaultCwd) {
+      el.settingsDefaultCwd.value = state.defaultCwd || "";
+    }
+    updateNotifyButton();
+  }
+
+  function refreshModelPresentation() {
+    state.controlsSyncedFor = null;
+    try { localStorage.setItem(MODEL_MODE_KEY, state.modelDisplayMode); } catch (_) {}
+    try { localStorage.setItem(MODEL_ALIASES_KEY, JSON.stringify(state.modelAliases)); } catch (_) {}
+    renderNewModelPicker();
+    syncSettingsView();
+    renderSidebar();
+    if (state.activeMeta) updateHeader(state.activeMeta);
+    if (state.view === "usage") fetchUsage();
+  }
+
   function syncComposerControls(meta) {
     if (!meta) {
       state.controlsSyncedFor = null;
@@ -2467,34 +2810,38 @@ table.usage-table tr:last-child td { border-bottom: none; }
       el.replyEffort.disabled = true;
       return;
     }
-    const key = meta.id + "|" + meta.source;
+    const key = meta.id + "|" + meta.source + "|" + state.modelDisplayMode;
     if (state.controlsSyncedFor === key) return;
     state.controlsSyncedFor = key;
     if (meta.source === "harness") {
-      const opts = [
-        ["deepseek", "deepseek (v4.1-flash)"],
-        ["glm", "glm (5.3-flash)"],
-        ["glm-pro", "glm-pro (5.4)"],
-        ["local-qwen", "local-qwen (Ollama)"],
-        ["local-vllm", "local-vllm (vLLM)"],
-      ];
-      el.replyModel.innerHTML = opts.map(function (o) {
-        return '<option value="' + esc(o[0]) + '">' + esc(o[1]) + '</option>';
+      el.replyModel.innerHTML = PACKRUN_MODEL_SPECS.map(function (spec) {
+        const tier = state.modelAliases[spec.key] || claudeTierFor(spec.key);
+        const label = state.modelDisplayMode === "claude"
+          ? (tier + " (" + spec.actual + ")")
+          : (spec.key + " (" + spec.actual + ")");
+        const tip = state.modelDisplayMode === "claude"
+          ? ("Actual model: " + spec.full)
+          : ("Claude tier: " + tier);
+        return '<option value="' + esc(spec.key) + '" title="' + esc(tip) + '">' + esc(label) + '</option>';
       }).join("");
-      const valid = opts.some(function (o) { return o[0] === meta.model; });
+      const valid = PACKRUN_MODEL_SPECS.some(function (spec) { return spec.key === meta.model; });
       el.replyModel.value = valid ? meta.model : "deepseek";
+      el.replyModel.title = modelTooltip(meta);
     } else {
+      const curLabel = displayModelLabel(meta);
+      const cap = function (s) { return s.charAt(0).toUpperCase() + s.slice(1); };
       const opts = [
-        ["", "Keep current (" + shortModelName(meta) + ")"],
-        ["opus", "opus"],
-        ["sonnet", "sonnet"],
-        ["fable", "fable"],
-        ["haiku", "haiku"],
+        ["", "Keep current (" + curLabel + ")", modelTooltip(meta)],
+        ["opus", state.modelDisplayMode === "claude" ? "Opus" : "opus", "Claude Opus tier"],
+        ["sonnet", state.modelDisplayMode === "claude" ? "Sonnet" : "sonnet", "Claude Sonnet tier"],
+        ["fable", state.modelDisplayMode === "claude" ? "Fable" : "fable", "Claude Fable tier"],
+        ["haiku", state.modelDisplayMode === "claude" ? "Haiku" : "haiku", "Claude Haiku tier"],
       ];
       el.replyModel.innerHTML = opts.map(function (o) {
-        return '<option value="' + esc(o[0]) + '">' + esc(o[1]) + '</option>';
+        return '<option value="' + esc(o[0]) + '" title="' + esc(o[2]) + '">' + esc(state.modelDisplayMode === "claude" && o[0] ? cap(o[0]) : o[1]) + '</option>';
       }).join("");
       el.replyModel.value = "";
+      el.replyModel.title = modelTooltip(meta);
     }
     el.replyEffort.value = meta.effort || "";
   }
@@ -2577,8 +2924,9 @@ table.usage-table tr:last-child td { border-bottom: none; }
     if (item.kind === "assistant") {
       const div = document.createElement("div");
       div.className = "msg-assistant";
+      const rawMod = item.model || "Assistant";
       div.innerHTML =
-        '<div class="msg-role"><span>' + esc(item.model || "Assistant") + '</span><span class="msg-role-right"><span class="ts">' + esc(fmtClock(item.timestamp)) + '</span></span></div>' +
+        '<div class="msg-role"><span title="' + esc(modelTooltip(rawMod)) + '">' + esc(displayModelLabel(rawMod)) + '</span><span class="msg-role-right"><span class="ts">' + esc(fmtClock(item.timestamp)) + '</span></span></div>' +
         renderMarkdown(item.text || "");
       div.querySelector(".msg-role-right").appendChild(makeCopyBtn(item.text || ""));
       el.threadInner.appendChild(div);
@@ -2687,8 +3035,13 @@ table.usage-table tr:last-child td { border-bottom: none; }
         state.archivedIds = new Set(data.archived_ids);
         try { localStorage.setItem(ARCHIVE_LS_KEY, JSON.stringify(data.archived_ids)); } catch (_) {}
       }
-      renderSidebar();
-      if (state.activeMeta) updateHeader(state.activeMeta);
+      if (data.model_display_mode === "claude" || data.model_display_mode === "actual") {
+        state.modelDisplayMode = data.model_display_mode;
+      }
+      if (data.model_aliases && typeof data.model_aliases === "object") {
+        state.modelAliases = Object.assign({}, DEFAULT_MODEL_ALIASES, data.model_aliases);
+      }
+      refreshModelPresentation();
     } catch (_) {}
   }
 
@@ -2720,7 +3073,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
                 const title = s.display_title || s.label || "WolfeDen thread";
                 const verb = cur === "failed" ? "ended with error" : "finished";
                 const n = new Notification(title + " " + verb, {
-                  body: shortModelName(s) + (s.cwd ? " · " + s.cwd : ""),
+                  body: displayModelLabel(s) + (s.cwd ? " · " + s.cwd : ""),
                   icon: "/assets/wolf-icon-192.png",
                   tag: "wolfeden-" + s.id,
                 });
@@ -2796,12 +3149,14 @@ table.usage-table tr:last-child td { border-bottom: none; }
       }
 
       if (!rows.length) {
-        el.usageTableBody.innerHTML = '<tr><td colspan="7" style="text-align:center;color:var(--dim);padding:24px">No sessions in this window</td></tr>';
+        el.usageTableBody.innerHTML = '<tr><td colspan="8" style="text-align:center;color:var(--dim);padding:24px">No sessions in this window</td></tr>';
         return;
       }
       const frag = document.createDocumentFragment();
       for (const r of rows) {
         const tr = document.createElement("tr");
+        const tierLabel = claudeTierFor(r.model);
+        const actualLabel = actualModelName(r.model);
         const costText = r.is_local ? "$0.00 (local)" : fmtMoney(r.est_cost_usd, r.any_sampled) + (r.is_subscription ? " equiv" : "");
         const savHint = (!r.is_subscription && Number(r.claude_equiv_usd || 0) > 0)
           ? '<div style="font-size:11px;color:var(--ok)">-' + esc(Number(r.savings_pct || 0).toFixed(0)) + '% vs ' + esc(r.claude_baseline || "Claude") + '</div>'
@@ -2810,7 +3165,8 @@ table.usage-table tr:last-child td { border-bottom: none; }
         const reqBit = r.requests > 0 ? ' <span style="color:var(--dim)">· ' + esc(r.requests) + ' req</span>' : '';
         const wkTitle = "Extrapolated from " + (r.observed_days || 1) + "d of data in this window";
         tr.innerHTML =
-          '<td><span class="badge badge-' + esc(r.family || "unknown") + '">' + esc(r.model) + '</span></td>' +
+          '<td><span class="badge badge-claude" title="Mapped Claude tier: ' + esc(tierLabel) + ' (actual: ' + esc(actualLabel) + ')">' + esc(tierLabel) + '</span></td>' +
+          '<td><span class="badge badge-' + esc(r.family || "unknown") + '" title="Claude tier: ' + esc(tierLabel) + '">' + esc(actualLabel) + '</span></td>' +
           '<td style="color:var(--muted)">' + esc(r.provider) + '</td>' +
           '<td class="mono">' + esc(r.total_threads) + (r.active_threads > 0 ? ' <span style="color:var(--ok)">(' + esc(r.active_threads) + ' live)</span>' : '') + reqBit + '</td>' +
           '<td class="mono">' + esc(fmtTokens(r.total_tokens)) + '</td>' +
@@ -3068,7 +3424,14 @@ table.usage-table tr:last-child td { border-bottom: none; }
     const actions = [
       { group: "Actions", label: "Send a Wolf (New Worker)", sub: "New run", run: function () { el.openNewModal.click(); } },
       { group: "Actions", label: "Switch to Usage & Savings", sub: "View", run: function () { switchView("usage"); } },
+      { group: "Actions", label: "Switch to Settings", sub: "View", run: function () { switchView("settings"); } },
       { group: "Actions", label: "Switch to Threads", sub: "View", run: function () { switchView("threads"); } },
+      { group: "Actions", label: "Toggle Model Names (" + (state.modelDisplayMode === "claude" ? "Show Actual" : "Show Claude Tiers") + ")", sub: "Settings", run: function () {
+        const nextMode = state.modelDisplayMode === "claude" ? "actual" : "claude";
+        state.modelDisplayMode = nextMode;
+        refreshModelPresentation();
+        fetch("/api/config", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ model_display_mode: nextMode }) }).catch(function () {});
+      } },
       { group: "Actions", label: el.appRoot.classList.contains("sidebar-collapsed") ? "Show Sidebar" : "Collapse Sidebar", sub: "Ctrl+B", run: function () { setSidebarCollapsed(!el.appRoot.classList.contains("sidebar-collapsed")); } },
       { group: "Actions", label: state.showArchived ? "Show Active Threads" : "View Archived Threads", sub: "Filter", run: function () { state.showArchived = !state.showArchived; renderSidebar(); } },
     ];
@@ -3082,7 +3445,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
     }
     const matchedSessions = state.sessions.filter(function (s) {
       if (!q) return !state.archivedIds.has(s.id);
-      const hay = [s.display_title, s.label, s.role, s.model, s.resolved_model, s.cwd, s.git_branch || ""].join(" ").toLowerCase();
+      const hay = [s.display_title, s.label, s.role, s.model, s.resolved_model, claudeTierFor(s), actualModelName(s), s.cwd, s.git_branch || ""].join(" ").toLowerCase();
       return hay.includes(q);
     }).slice(0, 24);
     for (const s of matchedSessions) {
@@ -3090,7 +3453,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
       entries.push({
         group: state.pinnedIds.has(s.id) ? "Pinned" : "Threads",
         label: title,
-        sub: shortModelName(s) + (s.status === "running" ? " · live" : ""),
+        sub: displayModelLabel(s) + (s.status === "running" ? " · live" : ""),
         run: function () { selectSession(s.id); },
       });
     }
@@ -3234,6 +3597,74 @@ table.usage-table tr:last-child td { border-bottom: none; }
     if (ev.target === el.newModal) el.newModal.classList.remove("open");
   });
   el.launchBtn.addEventListener("click", launchWorker);
+
+  el.modelModeGroup.addEventListener("click", async function (ev) {
+    const btn = ev.target.closest("[data-model-mode]");
+    if (!btn) return;
+    const nextMode = btn.dataset.modelMode;
+    if (nextMode !== "claude" && nextMode !== "actual") return;
+    state.modelDisplayMode = nextMode;
+    refreshModelPresentation();
+    try {
+      await fetch("/api/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ model_display_mode: nextMode }),
+      });
+    } catch (_) {}
+  });
+
+  el.settingsView.addEventListener("change", async function (ev) {
+    const sel = ev.target.closest(".alias-select");
+    if (!sel || !sel.dataset.aliasKey) return;
+    state.modelAliases[sel.dataset.aliasKey] = sel.value;
+    refreshModelPresentation();
+    try {
+      await fetch("/api/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ model_aliases: state.modelAliases }),
+      });
+    } catch (_) {}
+  });
+
+  el.resetAliasesBtn.addEventListener("click", async function () {
+    state.modelAliases = Object.assign({}, DEFAULT_MODEL_ALIASES);
+    refreshModelPresentation();
+    try {
+      await fetch("/api/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ model_aliases: state.modelAliases }),
+      });
+    } catch (_) {}
+  });
+
+  el.saveDefaultCwdBtn.addEventListener("click", async function () {
+    const val = el.settingsDefaultCwd.value.trim();
+    if (!val) return;
+    el.saveDefaultCwdBtn.disabled = true;
+    try {
+      const res = await fetch("/api/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ default_cwd: val }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        state.defaultCwd = data.default_cwd || val;
+        el.saveDefaultCwdBtn.textContent = "Saved!";
+        setTimeout(function () { el.saveDefaultCwdBtn.textContent = "Save Path"; }, 1200);
+      }
+    } catch (_) {
+    } finally {
+      el.saveDefaultCwdBtn.disabled = false;
+    }
+  });
+
+  el.settingsNotifyToggle.addEventListener("change", function () {
+    el.notifyToggleBtn.click();
+  });
 
   el.autoUpdateToggle.addEventListener("change", async function () {
     const wanted = el.autoUpdateToggle.checked;

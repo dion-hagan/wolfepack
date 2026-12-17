@@ -65,6 +65,16 @@ ALLOWED_MODELS = ("deepseek", "glm", "glm-pro", "local-qwen", "local-vllm")
 ALLOWED_PERMISSION_MODES = ("acceptEdits", "plan", "default")
 ALLOWED_EFFORTS = ("", "low", "medium", "high", "xhigh", "max")
 ALLOWED_CLAUDE_MODELS = ("", "opus", "sonnet", "fable", "haiku")
+DEFAULT_MODEL_DISPLAY_MODE = "claude"
+ALLOWED_MODEL_DISPLAY_MODES = ("claude", "actual")
+ALLOWED_CLAUDE_TIERS = ("Fable", "Opus", "Sonnet", "Haiku")
+DEFAULT_MODEL_ALIASES = {
+    "glm-pro": "Opus",
+    "deepseek": "Sonnet",
+    "glm": "Sonnet",
+    "local-vllm": "Haiku",
+    "local-qwen": "Haiku",
+}
 
 # Maps canonical "claude:..." session id -> PID spawned by WolfeDen.
 _ACTIVE_CLAUDE_PROCS = {}
@@ -278,6 +288,21 @@ def _clean_id_list(raw, limit=500):
     return out
 
 
+def _clean_model_aliases(raw):
+    """Sanitize {packrun_key: ClaudeTier} mapping against DEFAULT_MODEL_ALIASES."""
+    aliases = dict(DEFAULT_MODEL_ALIASES)
+    if not isinstance(raw, dict):
+        return aliases
+    tier_by_low = {t.lower(): t for t in ALLOWED_CLAUDE_TIERS}
+    for key, val in raw.items():
+        if key not in DEFAULT_MODEL_ALIASES or not isinstance(val, str):
+            continue
+        norm = tier_by_low.get(val.strip().lower())
+        if norm:
+            aliases[key] = norm
+    return aliases
+
+
 def _get_ui_config():
     cfg = _read_wolfeden_config()
     default_cwd = _get_default_cwd()
@@ -304,6 +329,8 @@ def _get_ui_config():
         add_cwd(s.get("cwd"))
         if len(recent_cwds) >= 15:
             break
+    raw_mode = cfg.get("model_display_mode")
+    display_mode = raw_mode if raw_mode in ALLOWED_MODEL_DISPLAY_MODES else DEFAULT_MODEL_DISPLAY_MODE
     return {
         "default_cwd": default_cwd,
         "recent_cwds": recent_cwds,
@@ -311,6 +338,8 @@ def _get_ui_config():
         "update_status": dict(_UPDATE_STATUS),
         "pinned_ids": _clean_id_list(cfg.get("pinned_ids")),
         "archived_ids": _clean_id_list(cfg.get("archived_ids")),
+        "model_display_mode": display_mode,
+        "model_aliases": _clean_model_aliases(cfg.get("model_aliases")),
     }
 
 
@@ -2144,6 +2173,17 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self._json(400, {"error": "archived_ids must be a list of strings"})
                 return
             updates["archived_ids"] = _clean_id_list(payload["archived_ids"])
+        if "model_display_mode" in payload:
+            mode = payload["model_display_mode"]
+            if not isinstance(mode, str) or mode not in ALLOWED_MODEL_DISPLAY_MODES:
+                self._json(400, {"error": "model_display_mode must be 'claude' or 'actual'"})
+                return
+            updates["model_display_mode"] = mode
+        if "model_aliases" in payload:
+            if not isinstance(payload["model_aliases"], dict):
+                self._json(400, {"error": "model_aliases must be an object"})
+                return
+            updates["model_aliases"] = _clean_model_aliases(payload["model_aliases"])
         if updates:
             try:
                 _write_wolfeden_config(updates)
