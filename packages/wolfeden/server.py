@@ -317,6 +317,24 @@ def _clean_model_aliases(raw):
     return aliases
 
 
+def _clean_custom_titles(raw, limit=500):
+    """Sanitize {session_id: custom_title} map stored in ~/.claude/wolfeden.json."""
+    out = {}
+    if not isinstance(raw, dict):
+        return out
+    for raw_k, raw_v in raw.items():
+        if not isinstance(raw_k, str) or not isinstance(raw_v, str):
+            continue
+        sid = raw_k.strip()
+        title = " ".join(raw_v.split()).strip()[:80]
+        if not sid or len(sid) > 240 or not title:
+            continue
+        out[sid] = title
+        if len(out) >= limit:
+            break
+    return out
+
+
 def _ngrok_binary():
     """Return path to ngrok executable if installed, else None."""
     found = shutil.which("ngrok")
@@ -534,6 +552,7 @@ def _get_ui_config():
         "update_status": dict(_UPDATE_STATUS),
         "pinned_ids": _clean_id_list(cfg.get("pinned_ids")),
         "archived_ids": _clean_id_list(cfg.get("archived_ids")),
+        "custom_titles": _clean_custom_titles(cfg.get("custom_titles")),
         "auto_archive_pups": bool(cfg.get("auto_archive_pups", True)),
         "model_display_mode": display_mode,
         "model_aliases": _clean_model_aliases(cfg.get("model_aliases")),
@@ -702,9 +721,23 @@ def _harness_live_usage(events_path):
 
 
 _UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
+_MANAGER_PATTERN_RE = re.compile(
+    r"^(?:start\s+)?(?:[^\w\s]+\s*)?([A-Z][a-zA-Z]{1,18})\s*[·•]\s*([^(\n]{2,40})(?:\s*\([^)\n]{0,80}\))?"
+)
+_NON_AGENT_NAMES = {
+    "pr", "review", "task", "step", "run", "session", "thread", "claude",
+    "test", "build", "fix", "brief", "note", "update", "start",
+    "this", "that", "here", "there", "all", "new",
+}
+_ALPHA_NAMES = ("wolfe", "neon")
+_ALPHA_WORD_RE = re.compile(r"\b(wolfe|neon)\b", re.I)
 _BOILERPLATE_PREFIX_RE = re.compile(
     r"^(?:"
-    r"you(?:'re|\s+are)\s+(?:the\s+|a\s+)?(?:team\s+lead|orchestrator|manager|reviewer|read-only\s+(?:code\s+)?reviewer|builder|agent|worker)[^.\n:]*[.\n:]*\s*|"
+    r"claude\s*\([^)]{0,80}\)\s*(?:(?:review|build|worker|task)\s+)?brief\.?\s*|"
+    r"you(?:'re|\s+are)\s+(?:the\s+|a\s+)?(?:team\s+lead|orchestrator|manager|reviewer|read-only\s+(?:code\s+)?reviewer|builder|agent|worker|pup|verifier|researcher)(?:\s+for\s+[^.\n:]{1,80})?[^.\n:]*[.\n:]*\s*|"
+    r"your\s+task(?:\s+is)?\s*[:\-]?\s*|"
+    r"review\s+brief\.?\s*|"
+    r"working\s+for\s+(?:wolfe|neon)[^.\n:]*[.\n:]\s*|"
     r"read-only\s+code\s+review\s+of\s+|"
     r"below\s+is\s+a\s+|"
     r"take\s+a\s+look\s+at\s+(?:our\s+|the\s+)?|"
@@ -719,16 +752,48 @@ _STOPWORDS = {
     "small", "team", "repo", "repository", "project", "code", "coding", "agents", "agent",
     "tell", "me", "why", "might", "have", "either", "about", "into", "first", "read", "claude",
     "claudemd", "docs", "changes", "change", "file", "files", "commit", "branch", "pull",
-    "request", "working", "work", "wolfepack", "wolfe", "when", "seems", "like", "feel",
+    "request", "working", "work", "wolfepack", "wolfe", "neon", "alpha", "beta", "pup",
+    "task", "brief", "builder", "verifying", "verify", "when", "seems", "like", "feel",
     "free", "below", "also", "just", "here", "what", "how", "there", "some", "any",
 }
+
+
+def _short_branch_label(branch):
+    b = str(branch or "").strip()
+    if not b:
+        return ""
+    for prefix in ("wolfe/", "neon/", "feat/", "fix/", "dh/"):
+        if b.lower().startswith(prefix) and len(b) > len(prefix):
+            b = b[len(prefix):]
+            break
+    if "/" in b and len(b) > 22:
+        b = b.rsplit("/", 1)[-1]
+    return b if len(b) <= 22 else b[:20].rstrip("-/") + ".."
+
+
+def _parse_named_agent(text):
+    """Parse 'Name · Team Name (...)' into (name, team), else (None, None)."""
+    s = " ".join(str(text or "").splitlines()[0].split()).strip() if text else ""
+    if not s or _UUID_RE.match(s):
+        return None, None
+    m = _MANAGER_PATTERN_RE.match(s)
+    if not m:
+        return None, None
+    name = m.group(1).strip()
+    team = " ".join(m.group(2).split()).strip(" -–—:·•")
+    if not name or not team or name.lower() in _NON_AGENT_NAMES:
+        return None, None
+    return name, team
 
 
 def _clean_custom_title(title):
     text = " ".join(str(title or "").split()).strip()
     if not text or _UUID_RE.match(text):
         return ""
-    # Strip trailing parenthetical if title is long, e.g. "Start Theo · Cutting Room (Trio-F3 Design)".
+    name, team = _parse_named_agent(text)
+    if name and team:
+        formatted = "%s · %s" % (name, team)
+        return formatted if len(formatted) <= 38 else formatted[:35].rstrip() + "..."
     if text.lower().startswith("start ") and len(text) > 12:
         rest = text[6:].strip()
         if rest.lower().startswith("the "):
@@ -765,24 +830,92 @@ def _normalize_role(role):
     return _ROLE_ALIASES.get(role.strip().lower())
 
 
-def _detect_role(source, label, custom_title="", explicit_role=None, is_subagent=False):
+def _is_delegated_brief(label):
+    low = " ".join(str(label or "").split()).strip().lower()
+    if not low:
+        return False
+    return bool(
+        re.match(r"^(?:you(?:'re|\s+are)\s+(?:a\s+|the\s+)?(?:builder|worker|pup|verifier)|claude\s*\([^)]+\)\s*(?:review|build|worker|task)?\s*brief)", low)
+    )
+
+
+def _detect_role(source, label, custom_title="", explicit_role=None, is_subagent=False, git_branch=None):
     norm = _normalize_role(explicit_role)
     if norm:
         return norm
     combined = ("%s %s" % (custom_title or "", label or "")).lower()
-    if not is_subagent and source == "claude":
-        if "alpha" in combined or "wolfe" in combined or "you're the orchestrator" in combined or "team lead" in combined:
-            return "alpha"
-    if "reviewer" in combined or "code review" in combined or "read-only code review" in combined:
+    if "reviewer" in combined or "code review" in combined or "read-only code review" in combined or "review brief" in combined or re.search(r"\breview\s+pr\s*#?\d+", combined):
         return "reviewer"
-    if "beta" in combined or "manager" in combined or "design team" in combined or "architect" in combined or "planner" in combined:
+    if is_subagent or _is_delegated_brief(label):
+        return "pup"
+
+    name_ct, team_ct = _parse_named_agent(custom_title or "")
+    name_lb, team_lb = _parse_named_agent(label or "")
+    matched_name = name_ct or name_lb
+    matched_team = team_ct or team_lb
+    if matched_name and matched_team:
+        if matched_name.lower() in _ALPHA_NAMES:
+            return "alpha"
         return "beta"
+
+    if source == "claude":
+        br_low = str(git_branch or "").strip().lower()
+        if (
+            _ALPHA_WORD_RE.search(custom_title or "")
+            or "alpha" in combined
+            or "team lead" in combined
+            or "you're the orchestrator" in combined
+            or "you are the orchestrator" in combined
+            or br_low.startswith(("wolfe/", "neon/"))
+        ):
+            return "alpha"
+        if "beta" in combined or "manager" in combined or "design team" in combined or "architect" in combined or "planner" in combined:
+            return "beta"
     return "pup"
 
 
-def _smart_title(custom_title, raw_label, role, fallback_id=""):
+def _alpha_identity(custom_title, raw_label, git_branch=""):
+    name, team = _parse_named_agent(custom_title or "")
+    if not (name and name.lower() in _ALPHA_NAMES):
+        n2, t2 = _parse_named_agent(raw_label or "")
+        if n2 and n2.lower() in _ALPHA_NAMES:
+            name, team = n2, t2
+    if name and name.lower() in _ALPHA_NAMES:
+        base = name.capitalize()
+        sub = team if team and team.lower() not in ("alpha", "team lead", "orchestrator") else ""
+        return base, sub
+
+    m = _ALPHA_WORD_RE.search(custom_title or "")
+    if m:
+        return m.group(1).capitalize(), ""
+    br_low = str(git_branch or "").strip().lower()
+    if br_low.startswith("neon/"):
+        return "Neon", ""
+    if br_low.startswith("wolfe/"):
+        return "Wolfe", ""
+    m_lbl = _ALPHA_WORD_RE.search(raw_label or "")
+    if m_lbl:
+        return m_lbl.group(1).capitalize(), ""
+    return "Wolfe", ""
+
+
+def _smart_title(custom_title, raw_label, role, fallback_id="", git_branch=""):
+    if role == "alpha":
+        base, sub = _alpha_identity(custom_title, raw_label, git_branch)
+        return "%s · %s" % (base, sub) if sub else base
+
+    if role == "beta":
+        name, team = _parse_named_agent(custom_title or "")
+        if not (name and team):
+            name, team = _parse_named_agent(raw_label or "")
+        if name and team:
+            formatted = "%s · %s" % (name, team)
+            return formatted if len(formatted) <= 38 else formatted[:35].rstrip() + "..."
+
     ct = _clean_custom_title(custom_title)
     if ct:
+        if ct.lower() == "review" and git_branch:
+            return "Review · %s" % _short_branch_label(git_branch)
         return ct[0].upper() + ct[1:] if len(ct) > 1 else ct.upper()
 
     raw = " ".join(str(raw_label or "").split()).strip()
@@ -793,6 +926,7 @@ def _smart_title(custom_title, raw_label, role, fallback_id=""):
             or low.startswith("you're ")
             or low.startswith("read-only ")
             or low.startswith("we're running ")
+            or _is_delegated_brief(raw)
             or len(raw) > 42
         )
         if not is_brief:
@@ -803,9 +937,8 @@ def _smart_title(custom_title, raw_label, role, fallback_id=""):
             suffix = "Review" if role == "reviewer" else "Task"
             return "PR %s %s" % (pr_match.group(1), suffix)
 
-        # Look for an explicit named agent at the start ("Callie is the tagger...").
         name_match = re.match(r"^([A-Z][a-z]{2,14})\s+(?:is|runs|leads|handles)\b", raw)
-        if name_match and name_match.group(1).lower() not in ("this", "that", "here", "there"):
+        if name_match and name_match.group(1).lower() not in _NON_AGENT_NAMES:
             agent_name = name_match.group(1)
             rest_words = re.findall(r"[A-Za-z0-9][A-Za-z0-9._-]*", raw[name_match.end():])
             picked = [w for w in rest_words if w.lower() not in _STOPWORDS][:2]
@@ -826,16 +959,16 @@ def _smart_title(custom_title, raw_label, role, fallback_id=""):
             if len(picked) == 3:
                 break
         if picked:
+            if len(picked) == 1 and picked[0].isdigit():
+                suffix = "Review" if role == "reviewer" else "Task"
+                return "PR %s %s" % (picked[0], suffix)
             phrase = " ".join(w if w.isupper() else w.capitalize() for w in picked)
+            if phrase.lower() == "review" and git_branch:
+                return "Review · %s" % _short_branch_label(git_branch)
             return phrase
-        if role == "alpha":
-            return "Wolfe (Alpha)"
-        if role == "beta":
-            return "Beta Agent Lead"
         if role == "reviewer":
-            return "PR Code Reviewer"
-        if role == "pup":
-            return "Pup Session"
+            return ("Review · %s" % _short_branch_label(git_branch)) if git_branch else "PR Code Reviewer"
+        return "Pup Session"
 
     return str(fallback_id or "Pup Session")[:24]
 
@@ -871,8 +1004,9 @@ def _enrich_harness_entry(meta, key):
         _, events_path = _find_harness_files(run_id)
         raw_u = _harness_live_usage(events_path)
     stats = _compute_usage_stats(model, resolved_model, raw_u, total_cost_override=cost_override, sampled=False)
-    role = _detect_role("harness", label, explicit_role=meta_dict.get("role"))
-    display_title = _smart_title("", label, role, fallback_id=run_id)
+    _, git_branch = _git_branch_for(cwd)
+    role = _detect_role("harness", label, explicit_role=meta_dict.get("role"), git_branch=git_branch)
+    display_title = _smart_title("", label, role, fallback_id=run_id, git_branch=git_branch)
     return {
         "id": "harness:%s" % run_id,
         "source": "harness",
@@ -1130,8 +1264,9 @@ def _scan_claude_file_with_events(path):
     is_subagent = "subagents" in path.parts
     parent_session_id = path.parent.parent.name if is_subagent and len(path.parts) >= 3 else None
     raw_label = custom_title or label or path.stem
-    role = _detect_role("claude", label or "", custom_title=custom_title or "", is_subagent=is_subagent)
-    display_title = _smart_title(custom_title or "", label or "", role, fallback_id=path.stem)
+    _, git_branch = _git_branch_for(cwd)
+    role = _detect_role("claude", label or "", custom_title=custom_title or "", is_subagent=is_subagent, git_branch=git_branch)
+    display_title = _smart_title(custom_title or "", label or "", role, fallback_id=path.stem, git_branch=git_branch)
     sampled = stat.st_size > (HEAD_BYTES + TAIL_BYTES)
     acc_usage, _first_ev_ts = _sum_usage_records(usage_records)
     usage_events = list(usage_records.values())
@@ -1359,6 +1494,69 @@ def _attach_git_pr(entry):
     return entry
 
 
+def _differentiate_alphas(sessions):
+    """Ensure multiple Alpha threads sharing a title carry a repo, branch, or index tag."""
+    groups = {}
+    for s in sessions:
+        if s.get("role") == "alpha":
+            key = str(s.get("display_title") or "Wolfe").strip().lower()
+            groups.setdefault(key, []).append(s)
+
+    for group in groups.values():
+        if len(group) <= 1:
+            continue
+        meta_tags = []
+        for s in group:
+            cwd = s.get("cwd") or ""
+            root = _repo_root(cwd)
+            repo_name = pathlib.Path(root).name if root else ""
+            branch_tag = _short_branch_label(s.get("git_branch"))
+            wt_raw = pathlib.Path(str(cwd)).name if cwd else ""
+            wt_tag = re.sub(r"-[0-9a-f]{6}$", "", wt_raw) if wt_raw else ""
+            if len(wt_tag) > 20:
+                wt_tag = wt_tag[:18].rstrip("-_") + ".."
+            meta_tags.append((s, repo_name, branch_tag, wt_tag))
+
+        distinct_repos = {r for _, r, _, _ in meta_tags if r}
+        distinct_branches = {b for _, _, b, _ in meta_tags if b}
+        distinct_wt = {w for _, _, _, w in meta_tags if w}
+        use_repo = len(distinct_repos) > 1
+        use_branch = len(distinct_branches) > 1
+        use_wt = len(distinct_wt) > 1
+
+        proposed = []
+        for s, repo_name, branch_tag, wt_tag in meta_tags:
+            if use_repo and use_branch and repo_name and branch_tag:
+                same_repo_branches = {b for _, r2, b, _ in meta_tags if r2 == repo_name and b}
+                diff = ("%s / %s" % (repo_name, branch_tag)) if len(same_repo_branches) > 1 else repo_name
+            elif use_repo and repo_name:
+                diff = repo_name
+            elif use_branch and branch_tag:
+                diff = branch_tag
+            elif use_wt and wt_tag:
+                diff = wt_tag
+            else:
+                diff = branch_tag or repo_name or wt_tag
+            proposed.append((s, diff))
+
+        counts = {}
+        for _, d in proposed:
+            if d:
+                counts[d] = counts.get(d, 0) + 1
+        seen_idx = {}
+        fallback_num = 1
+        for s, d in proposed:
+            base = s.get("display_title") or "Wolfe"
+            if d and counts.get(d, 0) == 1:
+                s["display_title"] = "%s · %s" % (base, d)
+            elif d:
+                seen_idx[d] = seen_idx.get(d, 0) + 1
+                s["display_title"] = "%s · %s #%d" % (base, d, seen_idx[d])
+            else:
+                s["display_title"] = "%s · #%d" % (base, fallback_num)
+                fallback_num += 1
+
+
 def _list_sessions():
     sessions = _list_harness_sessions() + _list_claude_sessions()
     epoch = datetime.datetime.min.replace(tzinfo=datetime.timezone.utc)
@@ -1413,6 +1611,15 @@ def _list_sessions():
             seen.add(cur)
             cur = by_id[cur].get("parent_id")
         _attach_git_pr(s)
+
+    _differentiate_alphas(sessions)
+    custom_titles = _clean_custom_titles(_read_wolfeden_config().get("custom_titles"))
+    for s in sessions:
+        s["auto_title"] = s.get("display_title") or ""
+        override = custom_titles.get(s.get("id"))
+        if override:
+            s["display_title"] = override
+            s["is_renamed"] = True
 
     return sessions
 
@@ -2046,6 +2253,12 @@ def _session_items(source, key, after):
     if after < 0:
         after = 0
     _attach_git_pr(meta)
+    custom_titles = _clean_custom_titles(_read_wolfeden_config().get("custom_titles"))
+    meta["auto_title"] = meta.get("display_title") or ""
+    override = custom_titles.get(meta.get("id"))
+    if override:
+        meta["display_title"] = override
+        meta["is_renamed"] = True
     return meta, items[after:], total
 
 
@@ -2592,6 +2805,11 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self._json(400, {"error": "archived_ids must be a list of strings"})
                 return
             updates["archived_ids"] = _clean_id_list(payload["archived_ids"])
+        if "custom_titles" in payload:
+            if not isinstance(payload["custom_titles"], dict):
+                self._json(400, {"error": "custom_titles must be an object"})
+                return
+            updates["custom_titles"] = _clean_custom_titles(payload["custom_titles"])
         if "model_display_mode" in payload:
             mode = payload["model_display_mode"]
             if not isinstance(mode, str) or mode not in ALLOWED_MODEL_DISPLAY_MODES:

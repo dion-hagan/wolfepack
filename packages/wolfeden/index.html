@@ -286,27 +286,76 @@ button, input, select, textarea { font: inherit; color: inherit; }
   align-items: center;
   gap: 2px;
   margin-left: auto;
-  opacity: 0;
-  transition: opacity 0.12s;
   flex-shrink: 0;
 }
-.session-row-wrap:hover .row-actions,
-.row-actions.has-state { opacity: 1; }
-.row-action-btn {
-  width: 20px;
+.row-pin-mark {
+  color: var(--claude);
+  display: inline-flex;
+  align-items: center;
+  opacity: 0.9;
+}
+.row-menu-btn {
+  width: 22px;
   height: 20px;
   border-radius: 6px;
-  border: none;
+  border: 1px solid transparent;
   background: transparent;
   color: var(--dim);
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  line-height: 1;
   padding: 0;
   cursor: pointer;
+  opacity: 0.45;
+  transition: opacity 0.12s, background 0.12s, color 0.12s, border-color 0.12s;
 }
-.row-action-btn:hover { background: var(--elevated); color: var(--text); }
-.row-action-btn.pinned { color: var(--claude); }
+.session-row-wrap:hover .row-menu-btn,
+.session-item.active .row-menu-btn,
+.row-menu-btn.open {
+  opacity: 1;
+}
+.row-menu-btn:hover,
+.row-menu-btn.open {
+  background: var(--elevated);
+  border-color: var(--border);
+  color: var(--text);
+}
+.row-menu {
+  position: fixed;
+  z-index: 60;
+  min-width: 152px;
+  background: var(--elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  padding: 4px;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.48);
+  display: none;
+  flex-direction: column;
+  gap: 2px;
+}
+.row-menu.open { display: flex; }
+.row-menu-item {
+  width: 100%;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 12.5px;
+  text-align: left;
+  padding: 6px 9px;
+  border-radius: 7px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.row-menu-item:hover {
+  background: var(--surface);
+  color: var(--claude);
+}
 .unread-dot {
   width: 7px;
   height: 7px;
@@ -2101,6 +2150,29 @@ table.usage-table tr:last-child td { border-bottom: none; }
   </div>
 </div>
 
+<div class="row-menu" id="rowActionMenu" role="menu"></div>
+
+<div class="modal-backdrop" id="renameModal">
+  <div class="modal" style="max-width:440px">
+    <div class="modal-head">
+      <h3>Rename thread</h3>
+      <button class="btn-ghost" id="closeRenameModal" type="button">Close</button>
+    </div>
+    <div class="field">
+      <label for="renameInput">Thread Title</label>
+      <input id="renameInput" type="text" maxlength="80" placeholder="Custom thread title...">
+      <div class="mono" id="renameAutoHint" style="color:var(--dim);margin-top:6px"></div>
+    </div>
+    <div class="modal-actions" style="justify-content:space-between">
+      <button class="btn-ghost" id="resetRenameBtn" type="button">Reset to auto</button>
+      <div style="display:flex;gap:8px">
+        <button class="btn-ghost" id="cancelRenameBtn" type="button">Cancel</button>
+        <button class="btn-send" id="saveRenameBtn" type="button">Save</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <script>
 (function () {
   const state = {
@@ -2145,6 +2217,9 @@ table.usage-table tr:last-child td { border-bottom: none; }
     cmdOpen: false,
     cmdIndex: 0,
     cmdEntries: [],
+    customTitles: {},
+    openMenuForId: null,
+    renamingId: null,
     modelDisplayMode: "claude",
     modelAliases: {
       "glm-pro": "Opus",
@@ -2205,6 +2280,14 @@ table.usage-table tr:last-child td { border-bottom: none; }
     cmdModal: document.getElementById("cmdModal"),
     cmdInput: document.getElementById("cmdInput"),
     cmdList: document.getElementById("cmdList"),
+    rowActionMenu: document.getElementById("rowActionMenu"),
+    renameModal: document.getElementById("renameModal"),
+    closeRenameModal: document.getElementById("closeRenameModal"),
+    cancelRenameBtn: document.getElementById("cancelRenameBtn"),
+    resetRenameBtn: document.getElementById("resetRenameBtn"),
+    saveRenameBtn: document.getElementById("saveRenameBtn"),
+    renameInput: document.getElementById("renameInput"),
+    renameAutoHint: document.getElementById("renameAutoHint"),
     hdrCost: document.getElementById("hdrCost"),
     hdrCache: document.getElementById("hdrCache"),
     hdrTokens: document.getElementById("hdrTokens"),
@@ -2589,6 +2672,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
   const PINS_LS_KEY = "wolfeden.pinnedIds";
   const ARCHIVE_LS_KEY = "wolfeden.archivedIds";
   const MANUAL_UNARCHIVE_KEY = "wolfeden.manualUnarchived";
+  const CUSTOM_TITLES_LS_KEY = "wolfeden.customTitles";
   const MODEL_MODE_KEY = "wolfeden.modelDisplayMode";
   const MODEL_ALIASES_KEY = "wolfeden.modelAliases";
 
@@ -2608,6 +2692,18 @@ table.usage-table tr:last-child td { border-bottom: none; }
   state.pinnedIds = new Set(loadJsonStorage(PINS_LS_KEY, []));
   state.archivedIds = new Set(loadJsonStorage(ARCHIVE_LS_KEY, []));
   state.manualUnarchivedIds = new Set(loadJsonStorage(MANUAL_UNARCHIVE_KEY, []));
+  const storedCustomTitles = loadJsonStorage(CUSTOM_TITLES_LS_KEY, {});
+  state.customTitles = storedCustomTitles && typeof storedCustomTitles === "object" && !Array.isArray(storedCustomTitles)
+    ? storedCustomTitles
+    : {};
+
+  function displayTitleFor(s) {
+    if (!s) return "Session";
+    if (s.id && state.customTitles[s.id]) return state.customTitles[s.id];
+    const listMatch = s.id ? state.sessions.find(function (x) { return x.id === s.id; }) : null;
+    if (listMatch && state.customTitles[listMatch.id]) return state.customTitles[listMatch.id];
+    return (listMatch && listMatch.display_title) || s.display_title || s.label || s.run_id || s.session_id || "Session";
+  }
   try {
     const savedMode = localStorage.getItem(MODEL_MODE_KEY);
     if (savedMode === "claude" || savedMode === "actual") state.modelDisplayMode = savedMode;
@@ -2786,13 +2882,13 @@ table.usage-table tr:last-child td { border-bottom: none; }
     btn.dataset.id = s.id;
 
     const fam = badgeFamily(s.resolved_model || s.model);
-    const title = s.display_title || s.label || s.run_id || s.session_id || "Session";
+    const title = displayTitleFor(s);
     const st = s.stats || {};
     const costBit = st.is_local ? "$0" : (st.total_tokens > 0 ? fmtMoney(st.est_cost_usd, st.cost_is_sampled) : "");
     const kidsPill = hasKids ? '<span class="kid-count">' + kidCount + '</span>' : "";
     const unreadHtml = isUnread(s) ? '<span class="unread-dot" title="New activity"></span>' : "";
     const isPinned = state.pinnedIds.has(s.id);
-    const isArchived = state.archivedIds.has(s.id);
+    const menuOpen = state.openMenuForId === s.id;
     const prInfo = prPillData(s.pr);
     const prHtml = prInfo
       ? '<a class="pr-pill ' + prInfo.cls + '" href="' + esc(s.pr.url || "#") + '" target="_blank" rel="noopener noreferrer" title="' + esc(prInfo.title) + '">' + esc(prInfo.text) + '</a>'
@@ -2804,9 +2900,9 @@ table.usage-table tr:last-child td { border-bottom: none; }
         unreadHtml +
         '<span class="session-label" title="' + esc(s.label || title) + '">' + esc(title) + '</span>' +
         kidsPill +
-        '<span class="row-actions' + (isPinned ? ' has-state' : '') + '">' +
-          '<button type="button" class="row-action-btn' + (isPinned ? ' pinned' : '') + '" data-pin-id="' + esc(s.id) + '" title="' + (isPinned ? 'Unpin thread' : 'Pin thread') + '" aria-label="Pin thread">' + PIN_SVG + '</button>' +
-          '<button type="button" class="row-action-btn" data-archive-id="' + esc(s.id) + '" title="' + (isArchived ? 'Unarchive thread' : 'Archive thread') + '" aria-label="Archive thread">' + ARCHIVE_SVG + '</button>' +
+        '<span class="row-actions">' +
+          (isPinned ? '<span class="row-pin-mark" title="Pinned">' + PIN_SVG + '</span>' : '') +
+          '<button type="button" class="row-menu-btn' + (menuOpen ? ' open' : '') + '" data-menu-id="' + esc(s.id) + '" title="Pin, rename, or archive" aria-label="Thread actions">&#8943;</button>' +
         '</span>' +
       '</div>' +
       '<div class="session-row-2">' +
@@ -2822,18 +2918,17 @@ table.usage-table tr:last-child td { border-bottom: none; }
         ev.stopPropagation();
         return;
       }
-      const pinBtn = ev.target.closest("[data-pin-id]");
-      if (pinBtn) {
+      const menuBtn = ev.target.closest("[data-menu-id]");
+      if (menuBtn) {
         ev.stopPropagation();
-        togglePin(pinBtn.dataset.pinId);
+        if (state.openMenuForId === s.id) {
+          closeRowMenu();
+        } else {
+          openRowMenu(s, menuBtn);
+        }
         return;
       }
-      const archBtn = ev.target.closest("[data-archive-id]");
-      if (archBtn) {
-        ev.stopPropagation();
-        toggleArchive(archBtn.dataset.archiveId);
-        return;
-      }
+      closeRowMenu();
       selectSession(s.id);
     });
     row.appendChild(btn);
@@ -2854,7 +2949,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
       if (state.filter !== "all" && s.source !== state.filter) return false;
       if (state.roleFilter !== "all" && normalizeRole(s.role) !== state.roleFilter) return false;
       if (!q) return true;
-      const hay = [s.display_title, s.label, s.role, roleDisplayName(s.role), s.model, s.resolved_model, claudeTierFor(s), actualModelName(s), s.cwd, s.session_id, s.git_branch || ""].join(" ").toLowerCase();
+      const hay = [displayTitleFor(s), s.display_title, s.label, s.role, roleDisplayName(s.role), s.model, s.resolved_model, claudeTierFor(s), actualModelName(s), s.cwd, s.session_id, s.git_branch || ""].join(" ").toLowerCase();
       return hay.includes(q);
     }
 
@@ -2990,7 +3085,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
       return;
     }
     el.threadHeader.style.display = "flex";
-    el.hdrTitle.textContent = meta.display_title || meta.label || meta.run_id || meta.session_id || "Session";
+    el.hdrTitle.textContent = displayTitleFor(meta);
     el.hdrTitle.title = meta.label || "";
 
     if (meta.role) {
@@ -3599,6 +3694,10 @@ table.usage-table tr:last-child td { border-bottom: none; }
       state.archivedIds = new Set(data.archived_ids);
       try { localStorage.setItem(ARCHIVE_LS_KEY, JSON.stringify(data.archived_ids)); } catch (_) {}
     }
+    if (data.custom_titles && typeof data.custom_titles === "object" && !Array.isArray(data.custom_titles)) {
+      state.customTitles = Object.assign({}, data.custom_titles);
+      try { localStorage.setItem(CUSTOM_TITLES_LS_KEY, JSON.stringify(state.customTitles)); } catch (_) {}
+    }
     if (data.model_display_mode === "claude" || data.model_display_mode === "actual") {
       state.modelDisplayMode = data.model_display_mode;
     }
@@ -3649,7 +3748,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
           if (prev === "running" && cur !== "running") {
             if (state.notifyEnabled && typeof Notification !== "undefined" && Notification.permission === "granted" && (document.hidden || s.id !== state.activeId)) {
               try {
-                const title = s.display_title || s.label || "WolfeDen thread";
+                const title = displayTitleFor(s);
                 const verb = cur === "failed" ? "ended with error" : "finished";
                 const n = new Notification(title + " " + verb, {
                   body: displayModelLabel(s) + (s.cwd ? " · " + s.cwd : ""),
@@ -4079,6 +4178,10 @@ table.usage-table tr:last-child td { border-bottom: none; }
     ];
     if (state.activeId) {
       actions.push({ group: "Actions", label: state.pinnedIds.has(state.activeId) ? "Unpin Current Thread" : "Pin Current Thread", sub: "Pin", run: function () { togglePin(state.activeId); } });
+      actions.push({ group: "Actions", label: "Rename Current Thread", sub: "Rename", run: function () {
+        const cur = state.sessions.find(function (x) { return x.id === state.activeId; }) || state.activeMeta;
+        if (cur) openRenameModal(cur);
+      } });
       actions.push({ group: "Actions", label: state.archivedIds.has(state.activeId) ? "Unarchive Current Thread" : "Archive Current Thread", sub: "Archive", run: function () { toggleArchive(state.activeId); } });
     }
     const entries = [];
@@ -4087,11 +4190,11 @@ table.usage-table tr:last-child td { border-bottom: none; }
     }
     const matchedSessions = state.sessions.filter(function (s) {
       if (!q) return !state.archivedIds.has(s.id);
-      const hay = [s.display_title, s.label, s.role, roleDisplayName(s.role), s.model, s.resolved_model, claudeTierFor(s), actualModelName(s), s.cwd, s.git_branch || ""].join(" ").toLowerCase();
+      const hay = [displayTitleFor(s), s.display_title, s.label, s.role, roleDisplayName(s.role), s.model, s.resolved_model, claudeTierFor(s), actualModelName(s), s.cwd, s.git_branch || ""].join(" ").toLowerCase();
       return hay.includes(q);
     }).slice(0, 24);
     for (const s of matchedSessions) {
-      const title = s.display_title || s.label || s.run_id || s.session_id || "Session";
+      const title = displayTitleFor(s);
       entries.push({
         group: state.pinnedIds.has(s.id) ? "Pinned" : "Threads",
         label: title,
@@ -4502,6 +4605,116 @@ table.usage-table tr:last-child td { border-bottom: none; }
     }
   } catch (_) {}
 
+  function closeRowMenu() {
+    state.openMenuForId = null;
+    if (el.rowActionMenu) {
+      el.rowActionMenu.classList.remove("open");
+      el.rowActionMenu.style.display = "none";
+      el.rowActionMenu.innerHTML = "";
+    }
+    for (const btn of el.sessionList.querySelectorAll(".row-menu-btn.open")) {
+      btn.classList.remove("open");
+    }
+  }
+
+  function openRowMenu(s, anchorBtn) {
+    if (!s || !el.rowActionMenu) return;
+    closeRowMenu();
+    state.openMenuForId = s.id;
+    anchorBtn.classList.add("open");
+    const isPinned = state.pinnedIds.has(s.id);
+    const isArchived = state.archivedIds.has(s.id);
+    el.rowActionMenu.innerHTML =
+      '<button type="button" class="row-menu-item" data-row-act="pin">' + PIN_SVG + '<span>' + (isPinned ? "Unpin thread" : "Pin thread") + '</span></button>' +
+      '<button type="button" class="row-menu-item" data-row-act="rename">&#9998;<span>Rename</span></button>' +
+      '<button type="button" class="row-menu-item" data-row-act="archive">' + ARCHIVE_SVG + '<span>' + (isArchived ? "Unarchive thread" : "Archive thread") + '</span></button>';
+    el.rowActionMenu.style.display = "flex";
+    el.rowActionMenu.classList.add("open");
+    const rect = anchorBtn.getBoundingClientRect();
+    const mw = el.rowActionMenu.offsetWidth || 156;
+    const mh = el.rowActionMenu.offsetHeight || 110;
+    const left = Math.max(8, Math.min(window.innerWidth - mw - 8, rect.right - mw));
+    const top = (rect.bottom + mh + 8 <= window.innerHeight) ? (rect.bottom + 4) : Math.max(8, rect.top - mh - 4);
+    el.rowActionMenu.style.left = left + "px";
+    el.rowActionMenu.style.top = top + "px";
+  }
+
+  function closeRenameModal() {
+    state.renamingId = null;
+    if (el.renameModal) el.renameModal.classList.remove("open");
+  }
+
+  function openRenameModal(s) {
+    if (!s || !el.renameModal) return;
+    state.renamingId = s.id;
+    el.renameInput.value = displayTitleFor(s);
+    const autoTxt = s.auto_title || s.display_title || s.label || "";
+    el.renameAutoHint.textContent = autoTxt ? ("Auto: " + autoTxt) : "";
+    el.renameModal.classList.add("open");
+    el.renameInput.focus();
+    el.renameInput.select();
+  }
+
+  async function saveThreadRename(id, rawTitle) {
+    if (!id) return;
+    const clean = String(rawTitle || "").replace(/\s+/g, " ").trim().slice(0, 80);
+    if (clean) {
+      state.customTitles[id] = clean;
+    } else {
+      delete state.customTitles[id];
+    }
+    try { localStorage.setItem(CUSTOM_TITLES_LS_KEY, JSON.stringify(state.customTitles)); } catch (_) {}
+    renderSidebar();
+    updateHeader(state.activeMeta);
+    closeRenameModal();
+    try {
+      await fetch("/api/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ custom_titles: state.customTitles }),
+      });
+    } catch (_) {}
+  }
+
+  el.rowActionMenu.addEventListener("click", function (ev) {
+    const item = ev.target.closest("[data-row-act]");
+    if (!item || !state.openMenuForId) return;
+    ev.stopPropagation();
+    const sid = state.openMenuForId;
+    const act = item.dataset.rowAct;
+    const sess = state.sessions.find(function (x) { return x.id === sid; }) || (state.activeMeta && state.activeMeta.id === sid ? state.activeMeta : { id: sid });
+    closeRowMenu();
+    if (act === "pin") togglePin(sid);
+    else if (act === "archive") toggleArchive(sid);
+    else if (act === "rename") openRenameModal(sess);
+  });
+  document.addEventListener("click", function (ev) {
+    if (!state.openMenuForId) return;
+    if (ev.target.closest("#rowActionMenu") || ev.target.closest("[data-menu-id]")) return;
+    closeRowMenu();
+  });
+  el.sessionList.addEventListener("scroll", closeRowMenu);
+  el.closeRenameModal.addEventListener("click", closeRenameModal);
+  el.cancelRenameBtn.addEventListener("click", closeRenameModal);
+  el.renameModal.addEventListener("click", function (ev) {
+    if (ev.target === el.renameModal) closeRenameModal();
+  });
+  el.saveRenameBtn.addEventListener("click", function () {
+    saveThreadRename(state.renamingId, el.renameInput.value);
+  });
+  el.resetRenameBtn.addEventListener("click", function () {
+    saveThreadRename(state.renamingId, "");
+  });
+  el.renameInput.addEventListener("keydown", function (ev) {
+    if (ev.key === "Enter") {
+      ev.preventDefault();
+      saveThreadRename(state.renamingId, el.renameInput.value);
+    } else if (ev.key === "Escape") {
+      ev.preventDefault();
+      closeRenameModal();
+    }
+  });
+
   el.collapseSidebarBtn.addEventListener("click", function () { setSidebarCollapsed(true); });
   el.expandSidebarBtn.addEventListener("click", function () { setSidebarCollapsed(false); });
   document.addEventListener("keydown", function (ev) {
@@ -4539,8 +4752,12 @@ table.usage-table tr:last-child td { border-bottom: none; }
       items[nextIdx].click();
       return;
     }
-    if (ev.key === "Escape" && state.drawerOpen && !state.cmdOpen && !el.newModal.classList.contains("open")) {
-      setDrawerOpen(false);
+    if (ev.key === "Escape") {
+      if (state.openMenuForId) { closeRowMenu(); return; }
+      if (el.renameModal && el.renameModal.classList.contains("open")) { closeRenameModal(); return; }
+      if (state.drawerOpen && !state.cmdOpen && !el.newModal.classList.contains("open")) {
+        setDrawerOpen(false);
+      }
     }
   });
   document.addEventListener("visibilitychange", function () {
