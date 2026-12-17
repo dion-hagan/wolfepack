@@ -35,6 +35,7 @@ PACKRUN_DIR = REPO_DIR / "packages" / "packrun"
 WOLFEDEN_DIR = REPO_DIR / "packages" / "wolfeden"
 WOLFE_PACK_REPO = "https://github.com/dion-hagan/wolfepack.git"
 DEFAULT_WOLFEDEN_PORT = 4100
+WOLFEDEN_CONFIG_PATH = Path.home() / ".claude" / "wolfeden.json"
 
 
 class Theme:
@@ -323,6 +324,46 @@ def print_glossary_cards(t: Theme, interactive: bool = False, demo: bool = False
     )
 
 
+def load_wolfeden_config() -> dict[str, object]:
+    if not WOLFEDEN_CONFIG_PATH.exists():
+        return {}
+    try:
+        data = json.loads(WOLFEDEN_CONFIG_PATH.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def detect_default_projects_dir() -> str:
+    cfg_val = load_wolfeden_config().get("default_cwd")
+    if isinstance(cfg_val, str) and cfg_val.strip():
+        return cfg_val.strip()
+    parent = REPO_DIR.parent
+    if parent.exists() and parent != parent.parent:
+        return str(parent)
+    home = Path.home()
+    for name in ("projects", "code", "dev", "src", "workspace", "repos"):
+        cand = home / name
+        if cand.is_dir():
+            return str(cand)
+    return str(home)
+
+
+def save_wolfeden_config(default_cwd: str, dry_run: bool = False) -> tuple[bool, str]:
+    normalized = str(Path(default_cwd.strip()).expanduser())
+    if not normalized:
+        return False, "default projects directory cannot be empty"
+    data = load_wolfeden_config()
+    if data.get("default_cwd") == normalized:
+        return True, f"default projects dir already set to {normalized}"
+    if dry_run:
+        return True, f"would save default_cwd={normalized} -> {WOLFEDEN_CONFIG_PATH}"
+    data["default_cwd"] = normalized
+    WOLFEDEN_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    WOLFEDEN_CONFIG_PATH.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8", newline="\n")
+    return True, f"saved default_cwd={normalized} -> {WOLFEDEN_CONFIG_PATH}"
+
+
 def detect_environment() -> dict[str, object]:
     system = platform.system()
     is_win = system == "Windows"
@@ -345,6 +386,8 @@ def detect_environment() -> dict[str, object]:
         "skill_installed": (Path.home() / ".claude" / "skills" / "delegate-worker" / "SKILL.md").exists(),
         "wolfepack_installed": config_path.exists(),
         "config_placeholders": config_placeholders,
+        "default_cwd": detect_default_projects_dir(),
+        "wolfeden_config_exists": WOLFEDEN_CONFIG_PATH.exists(),
     }
 
     checks = {
@@ -449,6 +492,9 @@ def print_preflight(t: Theme, env: dict[str, object]) -> None:
         wp_detail = "installed in Act 3"
         wp_badge = t.gold("[PENDING] ")
     rows.append(f"  {wp_badge} {'WolfePack config':<20} {t.dim(wp_detail)}")
+
+    proj_badge = t.emerald("[OK]      ") if env["wolfeden_config_exists"] else t.cyan("[AUTO]    ")
+    rows.append(f"  {proj_badge} {'Projects directory':<20} {t.dim(str(env['default_cwd']))}")
 
     print(box(t, "LIVE PREFLIGHT CHECK", rows, color_fn=t.cyan))
 
@@ -693,11 +739,22 @@ def run_act6_local_gpu(t: Theme, env: dict[str, object], strategy: str) -> None:
     print(f"  * {t.dim('Detected GPU:')} {t.cyan(str(env['gpu']))}")
 
 
-def run_act7_launchpad(t: Theme, demo: bool) -> None:
+def run_act7_launchpad(t: Theme, demo: bool, projects_dir: str | None = None) -> None:
     print_act_header(
         t, 7, 7, "Launchpad: Step Into WolfeDen",
         "Start the cozy WolfeDen UI and watch your workers live."
     )
+    suggested = projects_dir or detect_default_projects_dir()
+    if demo:
+        print(t.dim(f"  [demo] Would save WolfeDen default projects directory (default: {suggested}) -> {WOLFEDEN_CONFIG_PATH}\n"))
+    elif projects_dir:
+        ok_cfg, msg_cfg = save_wolfeden_config(projects_dir, dry_run=False)
+        print((t.emerald(f"  [OK] {msg_cfg}\n") if ok_cfg else t.rose(f"  {msg_cfg}\n")))
+    else:
+        chosen = ask(t, "Default projects directory for WolfeDen (+ Send a Wolf)", default=suggested, demo=demo)
+        ok_cfg, msg_cfg = save_wolfeden_config(chosen, dry_run=False)
+        print((t.emerald(f"  [OK] {msg_cfg}\n") if ok_cfg else t.rose(f"  {msg_cfg}\n")))
+
     cheat_sheet = [
         f"{t.bold('1. Start WolfeDen')} (warm home base for all agents):",
         f"   python {WOLFEDEN_DIR / 'server.py'} --port {DEFAULT_WOLFEDEN_PORT}",
@@ -724,13 +781,17 @@ def run_act7_launchpad(t: Theme, demo: bool) -> None:
             subprocess.run([sys.executable, str(server_script), "--port", str(DEFAULT_WOLFEDEN_PORT)])
 
 
-def run_agent_mode(dry_run: bool, skip_install: bool) -> int:
+def run_agent_mode(dry_run: bool, skip_install: bool, projects_dir: str | None = None) -> int:
     """Non-interactive setup mode returning structured JSON for AI coding agents."""
     env = detect_environment()
     tools: dict[str, tuple[bool, str]] = env["tools"]  # type: ignore[assignment]
     is_win = env["os"] == "Windows"
 
     actions_taken: list[dict[str, object]] = []
+    target_dir = projects_dir or detect_default_projects_dir()
+    if projects_dir or (not skip_install and not WOLFEDEN_CONFIG_PATH.exists()):
+        ok_cfg, msg_cfg = save_wolfeden_config(target_dir, dry_run=dry_run)
+        actions_taken.append({"step": "configure_wolfeden_default_cwd", "ok": ok_cfg, "detail": msg_cfg})
     if not skip_install:
         ok_wp, msg_wp = install_wolfepack_base(dry_run=dry_run)
         actions_taken.append({"step": "install_wolfepack_base", "ok": ok_wp, "detail": msg_wp})
@@ -825,6 +886,8 @@ def run_agent_mode(dry_run: bool, skip_install: bool) -> int:
         "mode": "agent",
         "dry_run": dry_run,
         "repo_dir": str(REPO_DIR),
+        "default_cwd": target_dir,
+        "wolfeden_config_path": str(WOLFEDEN_CONFIG_PATH),
         "os": env["os"],
         "arch": env["arch"],
         "gpu": env["gpu"],
@@ -861,6 +924,8 @@ def main() -> int:
                         help="With --agent: inspect environment without modifying files.")
     parser.add_argument("--skip-install", action="store_true",
                         help="With --agent: skip running install.ps1/install.sh and skill copy.")
+    parser.add_argument("--projects-dir", default=None,
+                        help="Default projects/code directory for WolfeDen (+ Send a Wolf), saved to ~/.claude/wolfeden.json.")
     parser.add_argument("--demo", action="store_true", help="Non-interactive preview of the full 7-act walkthrough.")
     parser.add_argument("--check", action="store_true", help="Run only the live preflight system check.")
     parser.add_argument("--glossary", action="store_true", help="Print the Jargon Decoder & architecture diagrams.")
@@ -868,7 +933,7 @@ def main() -> int:
     args = parser.parse_args()
 
     if args.agent:
-        return run_agent_mode(dry_run=args.dry_run, skip_install=args.skip_install)
+        return run_agent_mode(dry_run=args.dry_run, skip_install=args.skip_install, projects_dir=args.projects_dir)
 
     t = Theme(enabled=not args.no_color)
 
@@ -911,7 +976,7 @@ def main() -> int:
     run_act6_local_gpu(t, env, strategy)
     pause_step(t, demo=args.demo)
 
-    run_act7_launchpad(t, demo=args.demo)
+    run_act7_launchpad(t, demo=args.demo, projects_dir=args.projects_dir)
     print(t.bold(t.amber("\nAll set! Welcome to the Den.\n")))
     return 0
 

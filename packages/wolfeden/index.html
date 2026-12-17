@@ -1245,7 +1245,8 @@ table.usage-table tr:last-child td { border-bottom: none; }
     </div>
     <div class="field">
       <label for="newCwd">Working Directory / Worktree</label>
-      <input id="newCwd" type="text" placeholder="C:\code\my-repo">
+      <input id="newCwd" type="text" list="recentCwds" placeholder="Path to your repo or worktree">
+      <datalist id="recentCwds"></datalist>
     </div>
     <div class="field">
       <label for="newLabel">Label (optional)</label>
@@ -1281,6 +1282,9 @@ table.usage-table tr:last-child td { border-bottom: none; }
     stopInFlight: false,
     controlsSyncedFor: null,
     userClearedActive: false,
+    defaultCwd: "",
+    recentCwds: [],
+    newCwdEdited: false,
   };
 
   const msgRawText = new WeakMap();
@@ -1343,6 +1347,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
     newMode: document.getElementById("newMode"),
     newEffort: document.getElementById("newEffort"),
     newCwd: document.getElementById("newCwd"),
+    recentCwds: document.getElementById("recentCwds"),
     newLabel: document.getElementById("newLabel"),
     newPrompt: document.getElementById("newPrompt"),
     launchBtn: document.getElementById("launchBtn"),
@@ -2003,6 +2008,20 @@ table.usage-table tr:last-child td { border-bottom: none; }
     }
   }
 
+  async function fetchConfig() {
+    try {
+      const res = await fetch("/api/config");
+      if (!res.ok) return;
+      const data = await res.json();
+      state.defaultCwd = data.default_cwd || "";
+      state.recentCwds = Array.isArray(data.recent_cwds) ? data.recent_cwds : [];
+      el.newCwd.placeholder = state.defaultCwd || "Path to your repo or worktree";
+      el.recentCwds.innerHTML = state.recentCwds.map(function (c) {
+        return '<option value="' + esc(c) + '">';
+      }).join("");
+    } catch (_) {}
+  }
+
   async function fetchSessions() {
     try {
       const res = await fetch("/api/sessions");
@@ -2203,6 +2222,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
       el.newModal.classList.remove("open");
       el.newPrompt.value = "";
       el.newLabel.value = "";
+      state.newCwdEdited = false;
       await fetchSessions();
       if (data.id) {
         await selectSession(data.id);
@@ -2298,11 +2318,16 @@ table.usage-table tr:last-child td { border-bottom: none; }
   });
   el.replySend.addEventListener("click", sendReply);
 
+  el.newCwd.addEventListener("input", function () {
+    state.newCwdEdited = Boolean(el.newCwd.value.trim());
+  });
+
   el.openNewModal.addEventListener("click", function () {
     el.launchError.classList.remove("show");
-    if (!el.newCwd.value.trim()) {
-      el.newCwd.value = (state.activeMeta && state.activeMeta.cwd) || "C:\\code";
+    if (!state.newCwdEdited) {
+      el.newCwd.value = (state.activeMeta && state.activeMeta.cwd) || state.defaultCwd || "";
     }
+    fetchConfig();
     el.newModal.classList.add("open");
     el.newPrompt.focus();
   });
@@ -2313,9 +2338,11 @@ table.usage-table tr:last-child td { border-bottom: none; }
   });
   el.launchBtn.addEventListener("click", launchWorker);
 
+  fetchConfig();
   fetchSessions();
   state.pollTimer = setInterval(function () {
-    fetchSessions();
+    fetchConfig();
+  fetchSessions();
     pollActive(false);
     if (state.view === "usage") {
       state.usagePollTick = (state.usagePollTick + 1) % 4;

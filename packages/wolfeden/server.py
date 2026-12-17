@@ -4,6 +4,7 @@ native Claude Code sessions.
 
 Endpoints:
     GET  /                                   -> packages/wolfeden/index.html
+    GET  /api/config                         -> {"default_cwd": "...", "recent_cwds": [...]}
     GET  /api/sessions                       -> {"sessions": [...]} newest first
     GET  /api/usage?window=24h|7d|all        -> usage & cost breakdown by model
     GET  /api/sessions/<encoded_id>?after=n  -> {"meta": {...}, "items": [...], "total": n}
@@ -39,6 +40,8 @@ RUN_WORKER = PACKRUN_DIR / "packrun.ps1"
 INDEX_HTML = HERE / "index.html"
 ASSETS_DIR = HERE / "assets"
 PROJECTS_DIR = pathlib.Path.home() / ".claude" / "projects"
+WOLFEDEN_CONFIG_PATH = pathlib.Path.home() / ".claude" / "wolfeden.json"
+DEFAULT_CWD_OVERRIDE = None
 
 ASSET_CONTENT_TYPES = {
     ".png": "image/png",
@@ -171,6 +174,54 @@ def _all_runs_dirs():
         if extra not in dirs:
             dirs.append(extra)
     return dirs
+
+
+def _get_default_cwd():
+    """Resolve the default working directory from CLI, env, ~/.claude/wolfeden.json, or repo parent."""
+    if DEFAULT_CWD_OVERRIDE:
+        return str(pathlib.Path(DEFAULT_CWD_OVERRIDE).expanduser())
+    env_cwd = os.environ.get("WOLFEDEN_DEFAULT_CWD", "").strip()
+    if env_cwd:
+        return str(pathlib.Path(env_cwd).expanduser())
+    if WOLFEDEN_CONFIG_PATH.is_file():
+        try:
+            data = json.loads(WOLFEDEN_CONFIG_PATH.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and isinstance(data.get("default_cwd"), str) and data["default_cwd"].strip():
+                return str(pathlib.Path(data["default_cwd"].strip()).expanduser())
+        except (OSError, ValueError):
+            pass
+    parent = ROOT.parent
+    if parent.is_dir() and parent != parent.parent:
+        return str(parent)
+    return str(pathlib.Path.home())
+
+
+def _get_ui_config():
+    default_cwd = _get_default_cwd()
+    recent_cwds = []
+    seen = set()
+
+    def add_cwd(raw):
+        if not isinstance(raw, str) or not raw.strip():
+            return
+        norm = os.path.normpath(raw.strip())
+        key = os.path.normcase(norm)
+        if key in seen:
+            return
+        try:
+            if not pathlib.Path(norm).is_dir():
+                return
+        except OSError:
+            return
+        seen.add(key)
+        recent_cwds.append(norm)
+
+    add_cwd(default_cwd)
+    for s in _list_sessions():
+        add_cwd(s.get("cwd"))
+        if len(recent_cwds) >= 15:
+            break
+    return {"default_cwd": default_cwd, "recent_cwds": recent_cwds}
 
 
 def _find_harness_files(run_id):
@@ -1624,6 +1675,9 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if len(parts) == 2 and parts[0] == "assets":
             self._serve_asset(parts[1])
             return
+        if path == "/api/config" and len(parts) == 2:
+            self._json(200, _get_ui_config())
+            return
         if path == "/api/sessions" and len(parts) == 2:
             self._json(200, {"sessions": _list_sessions()})
             return
@@ -1899,7 +1953,12 @@ def main(argv=None):
     parser.add_argument("--port", type=int, default=4100)
     parser.add_argument("--extra-runs-dir", action="append", default=[],
                         help="Optional additional packrun runs/ folder to include")
+    parser.add_argument("--default-cwd", default="",
+                        help="Default working directory pre-filled in + Send a Wolf (overrides ~/.claude/wolfeden.json)")
     args = parser.parse_args(argv)
+    if args.default_cwd.strip():
+        global DEFAULT_CWD_OVERRIDE
+        DEFAULT_CWD_OVERRIDE = args.default_cwd.strip()
     for d in args.extra_runs_dir:
         p = pathlib.Path(d).expanduser().resolve()
         if p.is_dir():

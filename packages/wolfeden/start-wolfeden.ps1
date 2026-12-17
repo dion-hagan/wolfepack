@@ -11,7 +11,8 @@ param(
     [string]$ListenHost = "127.0.0.1",
     [int]$Port = 4100,
     [switch]$OpenBrowser,
-    [string[]]$ExtraRunsDir = @()
+    [string[]]$ExtraRunsDir = @(),
+    [string]$DefaultCwd = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -39,6 +40,9 @@ if ($OpenBrowser) {
 $serverArgs = @($serverScript, "--host", $ListenHost, "--port", $Port.ToString())
 foreach ($d in $ExtraRunsDir) {
     if ($d) { $serverArgs += @("--extra-runs-dir", $d) }
+}
+if ($DefaultCwd) {
+    $serverArgs += @("--default-cwd", $DefaultCwd)
 }
 
 Write-Host "Starting WolfeDen at $url ..." -ForegroundColor Cyan
