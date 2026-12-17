@@ -2,7 +2,7 @@
 
 ```text
           / \      / \
-         /   \____/   \      WOLFE-PACK  //  packrun + WolfeDen
+         /   \____/   \      WOLFE-PACK  //  WolfeDen + packrun
         /  _        _  \     Your Cozy AI Coding Pack
        |  (o)  /\  (o)  |    Built for Claude users new to agents
         \     /  \     /
