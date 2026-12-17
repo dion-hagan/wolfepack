@@ -1689,7 +1689,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             self._get_session(parts[2], query.get("after", ["0"])[0])
             return
         if path == "/favicon.ico":
-            self._send(204, b"")
+            self._serve_asset("wolf-favicon.svg")
             return
         self._json(404, {"error": "not found"})
 
