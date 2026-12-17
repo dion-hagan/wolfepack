@@ -158,13 +158,15 @@ wolfepack/
     packrun/                 worker execution harness (OpenRouter + Ollama + vLLM)
       packrun.ps1            streams JSON logs to runs/, returns clean stdout
       start-ollama-64k.ps1   sets 64k context + q8_0 KV cache for Ollama
-      start-vllm.ps1         runs Qwen4-35B-A3B-NVFP4 on :8100 w/ 131k context
+      start-vllm.ps1         runs Qwen4-35B-A3B-NVFP4 on :8100 w/ 64k context
       docker-compose.vllm.yml
+      assets/packrun-cover.jpg
       prompts/               smoke-test-orchestrator.md
     wolfeden/                warm, cozy local dashboard (http://127.0.0.1:4100)
       server.py              zero-dependency Python 3 stdlib backend
       index.html             Claude Desktop-inspired fireside dark UI
       start-wolfeden.ps1     one-command launcher (-OpenBrowser)
+      assets/                pixel-art covers, wolf favicon/PWA icons & UI screenshots
   agents/                    wolfe.md, worker-brief.md, reviewer-briefs.md, manager-brief.md
   skills/                    trello-dispatch, trello-card, incident-watch, delegate-worker
   docs/                      workflow, trello-board, merging, teams-and-models, desktop-app-settings
@@ -177,15 +179,23 @@ wolfepack/
 
 ## WolfeDen: Your Cozy Local Home Base
 
+![WolfeDen — Warm Home Base for the Pack](packages/wolfeden/assets/wolfeden-cover.jpg)
+
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\packages\wolfeden\start-wolfeden.ps1 -OpenBrowser
 # or: python .\packages\wolfeden\server.py --port 4100
 ```
 
-Open **`http://127.0.0.1:4100`** to:
-- Watch **Wolfe's native Claude sessions/subagents** and **`packrun` workers** live in one unified sidebar.
-- Expand **Thinking** blocks and paired **Tool Call** cards (`Read`, `Edit`, `Bash` + exit status).
-- Send follow-up messages directly into any agent's thread (`--resume`), or click **`+ Send a Wolf`** to launch a new worker straight from the UI.
+Open **`http://127.0.0.1:4100`** (or install it as a standalone desktop PWA) to:
+- Watch **Wolfe's native Claude sessions/subagents** and **`packrun` workers** live in a nested tree with **Pinned / Archived** threads, **PR CI badges**, unread dots, and desktop notifications.
+- Compare **Claude Cloud API Savings** and **Claude Ultra quota offload %** live in the **Usage** tab, or customize **Claude (`Opus` / `Sonnet` / `Haiku`) ↔ CCR** naming in **Settings**.
+- Expand **Thinking** blocks and paired **Tool Call** cards (`Read`, `Edit`, `Bash` + exit status), jump anywhere with **`Ctrl+K`**, or message any agent directly (`--resume`).
+
+![WolfeDen Threads view](packages/wolfeden/assets/screenshot-threads.png)
+
+![WolfeDen Usage & Claude Cloud API Savings view](packages/wolfeden/assets/screenshot-usage.png)
+
+See [`packages/packrun/README.md`](packages/packrun/README.md) ([cover art](packages/packrun/assets/packrun-cover.jpg)) and [`packages/wolfeden/README.md`](packages/wolfeden/README.md) (including the [Settings screenshot](packages/wolfeden/assets/screenshot-settings.png)).
 
 ---
 

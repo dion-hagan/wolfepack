@@ -1,13 +1,28 @@
+![WolfeDen — Warm Home Base for the Pack](assets/wolfeden-cover.jpg)
+
 # WolfeDen
 
-Warm, cozy local dashboard (`http://127.0.0.1:4100`) for watching **Wolfe** (Claude Code Opus) and **packrun** workers side-by-side—built with zero external dependencies (Python 3 stdlib + self-contained HTML/CSS/JS).
+Warm, cozy local desktop UI (`http://127.0.0.1:4100`) for watching **Wolfe** (Claude Code Opus) and **packrun** workers side-by-side—built with zero external dependencies (Python 3 stdlib + self-contained HTML/CSS/JS) and installable as a standalone PWA window.
+
+## Screenshots
+
+### Threads, Nested Trees, PR Badges & Live Tool Calls
+![WolfeDen Threads view showing pinned sessions, nested Manager/Worker tree, PR CI status pills, and collapsible tool cards](assets/screenshot-threads.png)
+
+### Pack Usage, Claude Cloud API Savings & Quota Offload
+![WolfeDen Usage tab showing weekly spend, Claude Cloud API savings comparison, Ultra quota offload, and per-model breakdown](assets/screenshot-usage.png)
+
+### Settings & Claude / CCR Model Mapping
+![WolfeDen Settings tab showing Claude vs actual model naming toggle, CCR alias mapping, workspace config, and auto-updates](assets/screenshot-settings.png)
 
 ## Features
 
-- Live 1.2s streaming feed of user/Wolfe briefs, collapsible thinking blocks, and paired tool-call cards (`Read`, `Edit`, `Bash`).
-- Unified sidebar combining `packages/packrun/runs/` workers and native `~/.claude/projects/` sessions/subagents.
-- Direct follow-up reply box (`--resume`) to message any worker or Claude session straight from the browser.
-- `+ Send a Wolf` modal to dispatch a new `packrun` worker directly.
+- **Nested Agent Tree + Pin & Archive**: Unifies `packages/packrun/runs/` workers and native `~/.claude/projects/` sessions/subagents (`Wolfe -> Managers -> Workers`), with persisted **Pinned** and **Archived** sections (`~/.claude/wolfeden.json`).
+- **PR & CI Status Pills**: Automatically detects each thread's git branch / worktree and attaches clickable PR badges (`#42 ✓`, `#43 ●`, `#40 Merged`).
+- **Usage & Claude Cloud API Savings**: Compares actual OpenRouter + local GPU spend against tier-matched Claude Cloud API baselines (`Opus 5.5` / `Sonnet 5.5`), estimates Claude Ultra quota offload %, and lists both **Claude Tier** and **Actual Model** columns.
+- **Claude ↔ CCR Model Mapping (`Settings`)**: Switch pills, pickers, and headers between Claude tier conventions (`Fable` / `Opus` / `Sonnet` / `Haiku`) and raw CCR routes (hover any badge to inspect its counterpart).
+- **Native Desktop Shortcuts & Alerts**: `Ctrl+K` Command Palette, collapsible sidebar (`Ctrl+B`), unread dots + live tab badge counts, desktop completion notifications, and `/manifest.json` + `/sw.js` PWA app install support.
+- **Direct Reply & Dispatch**: Message any worker or Claude session straight from the composer (`--resume`), switch model/effort inline, stop running processes, or click **`+ Send a Wolf`** to launch a new `packrun` worker.
 
 ## Usage
 
