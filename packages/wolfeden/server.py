@@ -54,9 +54,23 @@ PROJECTS_DIR = pathlib.Path.home() / ".claude" / "projects"
 WOLFEDEN_CONFIG_PATH = pathlib.Path.home() / ".claude" / "wolfeden.json"
 DEFAULT_CWD_OVERRIDE = None
 UPDATE_SCRIPT = ROOT / "scripts" / "update.py"
+VERSION_FILE = ROOT / "VERSION"
+ALLOWED_UPDATE_CHANNELS = ("stable", "beta", "latest")
+DEFAULT_UPDATE_CHANNEL = "stable"
 AUTO_UPDATE_INTERVAL_SECONDS = 6 * 3600
 _UPDATE_LOCK = threading.Lock()
 _UPDATE_STATUS = {"state": "idle", "detail": "Not checked yet"}
+
+
+def _read_app_version():
+    try:
+        if VERSION_FILE.is_file():
+            v = VERSION_FILE.read_text(encoding="utf-8").strip()
+            if v:
+                return v
+    except OSError:
+        pass
+    return "1.0.0"
 
 ASSET_CONTENT_TYPES = {
     ".png": "image/png",
@@ -292,13 +306,16 @@ def _write_wolfeden_config(updates):
     return data
 
 
-def _run_repo_update(apply=True, only_if_enabled=False):
+def _run_repo_update(apply=True, only_if_enabled=False, channel=None):
     global _UPDATE_STATUS
     if not UPDATE_SCRIPT.is_file():
         _UPDATE_STATUS = {"state": "error", "updated": False, "detail": "scripts/update.py not found"}
         return dict(_UPDATE_STATUS)
+    ch = str(channel or _read_wolfeden_config().get("update_channel") or DEFAULT_UPDATE_CHANNEL).strip().lower()
+    if ch not in ALLOWED_UPDATE_CHANNELS:
+        ch = DEFAULT_UPDATE_CHANNEL
     with _UPDATE_LOCK:
-        cmd = [sys.executable, str(UPDATE_SCRIPT), "--json", "--apply" if apply else "--check"]
+        cmd = [sys.executable, str(UPDATE_SCRIPT), "--json", "--channel", ch, "--apply" if apply else "--check"]
         if only_if_enabled:
             cmd.append("--if-enabled")
         try:
@@ -621,9 +638,14 @@ def _get_ui_config():
         warm_ttl = max(0, min(180, int(raw_ttl)))
     except (TypeError, ValueError):
         warm_ttl = DEFAULT_WARM_IDLE_TTL_MINUTES
+    raw_channel = str(cfg.get("update_channel") or DEFAULT_UPDATE_CHANNEL).strip().lower()
+    if raw_channel not in ALLOWED_UPDATE_CHANNELS:
+        raw_channel = DEFAULT_UPDATE_CHANNEL
     return {
         "default_cwd": default_cwd,
         "recent_cwds": recent_cwds,
+        "app_version": _read_app_version(),
+        "update_channel": raw_channel,
         "auto_update": bool(cfg.get("auto_update", False)),
         "update_status": dict(_UPDATE_STATUS),
         "pinned_ids": _clean_id_list(cfg.get("pinned_ids")),
@@ -4522,6 +4544,16 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if path == "/api/config" and len(parts) == 2:
             self._json(200, _get_ui_config())
             return
+        if path == "/api/update/status":
+            q_ch = query.get("channel", [None])[0]
+            st = _run_repo_update(apply=False, channel=q_ch)
+            self._json(200, {
+                "current_version": st.get("current_version") or _read_app_version(),
+                "channel": st.get("channel") or _get_ui_config().get("update_channel", DEFAULT_UPDATE_CHANNEL),
+                "update_status": st,
+                **st,
+            })
+            return
         if path == "/api/sessions" and len(parts) == 2:
             self._json(200, {"sessions": _list_sessions()})
             return
@@ -4774,7 +4806,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
 
     def _handle_post(self):
         path, parts, _query = self._route()
-        if path == "/api/update":
+        if path in ("/api/update", "/api/update/apply"):
             self._post_update()
             return
         if path == "/api/tasks/sync":
@@ -5001,6 +5033,12 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             was_on = bool(_read_wolfeden_config().get("auto_update", False))
             updates["auto_update"] = payload["auto_update"]
             turned_on = payload["auto_update"] and not was_on
+        if "update_channel" in payload:
+            ch = str(payload["update_channel"] or "").strip().lower()
+            if ch not in ALLOWED_UPDATE_CHANNELS:
+                self._json(400, {"error": "update_channel must be stable, beta, or latest"})
+                return
+            updates["update_channel"] = ch
         if "default_cwd" in payload:
             dc = payload["default_cwd"]
             if not isinstance(dc, str) or not dc.strip():
@@ -5145,6 +5183,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
 
     def _post_update(self):
         apply_flag = True
+        channel = None
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
@@ -5154,10 +5193,12 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 payload = self._read_json_body()
                 if "apply" in payload:
                     apply_flag = bool(payload["apply"])
+                if "channel" in payload and payload["channel"]:
+                    channel = str(payload["channel"]).strip().lower()
             except (ValueError, UnicodeDecodeError):
                 self._json(400, {"error": "invalid JSON body"})
                 return
-        status = _run_repo_update(apply=apply_flag, only_if_enabled=False)
+        status = _run_repo_update(apply=apply_flag, only_if_enabled=False, channel=channel)
         self._json(200, {"ok": status.get("state") != "error", "update_status": status})
 
     def _post_notify_pack(self, payload):

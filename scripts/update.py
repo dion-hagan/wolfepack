@@ -1,25 +1,108 @@
 #!/usr/bin/env python3
 """Safe, opt-in updater for the WolfePack monorepo.
 
-Only fast-forwards a clean `main` checkout from `origin/main`, optionally
-re-syncs the installed `delegate-worker` skill when present, and never discards
-local work. Settings live in `~/.claude/wolfeden.json` (`auto_update: true|false`).
+Supports three release channels configured via ``~/.claude/wolfeden.json``
+(``update_channel``) or ``--channel``:
+
+- ``stable`` (default): updates to the highest ``vX.Y.Z`` release tag.
+- ``beta``: updates to the highest release tag including ``-beta.N`` prereleases.
+- ``latest``: fast-forwards a clean ``main`` checkout from ``origin/main``.
+
+Never discards local tracked work, and optionally re-syncs the installed
+``delegate-worker`` skill when present.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import re
 import subprocess
 import sys
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
 REPO_DIR = Path(__file__).resolve().parent.parent
+VERSION_PATH = REPO_DIR / "VERSION"
+CHANGELOG_PATH = REPO_DIR / "CHANGELOG.md"
 WOLFEDEN_CONFIG_PATH = Path.home() / ".claude" / "wolfeden.json"
 SKILL_SRC = REPO_DIR / "skills" / "delegate-worker" / "SKILL.md"
 SKILL_DST = Path.home() / ".claude" / "skills" / "delegate-worker" / "SKILL.md"
 PACKRUN_PS1 = REPO_DIR / "packages" / "packrun" / "packrun.ps1"
+
+VALID_CHANNELS = ("stable", "beta", "latest")
+DEFAULT_CHANNEL = "stable"
+SEMVER_RE = re.compile(r"^[vV]?(\d+)\.(\d+)\.(\d+)(?:-beta\.(\d+))?$")
+
+
+@dataclass(frozen=True)
+class SemVer:
+    """Comparable SemVer value with optional ``-beta.N`` prerelease."""
+
+    major: int
+    minor: int
+    patch: int
+    beta: int | None = None
+
+    @property
+    def is_prerelease(self) -> bool:
+        return self.beta is not None
+
+    @property
+    def sort_key(self) -> tuple[int, int, int, int, int]:
+        return (self.major, self.minor, self.patch, 1 if self.beta is None else 0, self.beta or 0)
+
+    def __lt__(self, other: object) -> bool:
+        if not isinstance(other, SemVer):
+            return NotImplemented
+        return self.sort_key < other.sort_key
+
+    def __le__(self, other: object) -> bool:
+        if not isinstance(other, SemVer):
+            return NotImplemented
+        return self.sort_key <= other.sort_key
+
+    def __gt__(self, other: object) -> bool:
+        if not isinstance(other, SemVer):
+            return NotImplemented
+        return self.sort_key > other.sort_key
+
+    def __ge__(self, other: object) -> bool:
+        if not isinstance(other, SemVer):
+            return NotImplemented
+        return self.sort_key >= other.sort_key
+
+    def __str__(self) -> str:
+        base = f"{self.major}.{self.minor}.{self.patch}"
+        return f"{base}-beta.{self.beta}" if self.beta is not None else base
+
+
+def parse_semver(tag_str: str | None) -> SemVer | None:
+    """Parse ``vX.Y.Z`` or ``X.Y.Z[-beta.N]``; return ``None`` if invalid."""
+    if not tag_str:
+        return None
+    match = SEMVER_RE.match(tag_str.strip())
+    if not match:
+        return None
+    major, minor, patch = int(match.group(1)), int(match.group(2)), int(match.group(3))
+    beta = int(match.group(4)) if match.group(4) is not None else None
+    return SemVer(major=major, minor=minor, patch=patch, beta=beta)
+
+
+def read_current_version(path: Path = VERSION_PATH) -> str:
+    """Read the current SemVer string from ``VERSION`` (defaults to ``0.0.0``)."""
+    try:
+        if path.is_file():
+            raw = path.read_text(encoding="utf-8").strip()
+            parsed = parse_semver(raw)
+            if parsed is not None:
+                return str(parsed)
+            if raw:
+                return raw.lstrip("vV")
+    except OSError:
+        pass
+    return "0.0.0"
 
 
 def _iso_now() -> str:
@@ -38,6 +121,23 @@ def read_config() -> dict:
 
 def is_auto_update_enabled() -> bool:
     return bool(read_config().get("auto_update", False))
+
+
+def get_update_channel(channel: str | None = None) -> str:
+    """Resolve the active release channel from override or ``wolfeden.json``."""
+    if channel is not None:
+        normalized = channel.strip().lower()
+        if normalized not in VALID_CHANNELS:
+            raise ValueError(
+                f"Invalid update channel '{channel}'. Expected one of: {', '.join(VALID_CHANNELS)}."
+            )
+        return normalized
+    cfg_val = read_config().get("update_channel")
+    if isinstance(cfg_val, str):
+        normalized = cfg_val.strip().lower()
+        if normalized in VALID_CHANNELS:
+            return normalized
+    return DEFAULT_CHANNEL
 
 
 def _git(args: list[str], timeout: int = 15) -> tuple[int, str, str]:
@@ -73,9 +173,383 @@ def _sync_installed_skill_if_present() -> bool:
         return False
 
 
-def run_update(apply: bool = True, only_if_enabled: bool = False) -> dict:
+def _extract_changelog_section(text: str, version: str | None = None, max_chars: int = 1200) -> str:
+    if not text:
+        return ""
+    lines = text.splitlines()
+    start_idx: int | None = None
+    target_prefix = f"## [{version.lstrip('vV')}]" if version else "## ["
+    for idx, line in enumerate(lines):
+        if version and line.startswith(target_prefix):
+            start_idx = idx
+            break
+        if not version and line.startswith("## ["):
+            start_idx = idx
+            break
+    if start_idx is None and version:
+        for idx, line in enumerate(lines):
+            if line.startswith("## ["):
+                start_idx = idx
+                break
+    if start_idx is None:
+        return ""
+
+    collected = [lines[start_idx]]
+    for line in lines[start_idx + 1 :]:
+        if line.startswith("## ["):
+            break
+        collected.append(line)
+    section = "\n".join(collected).strip()
+    if len(section) > max_chars:
+        return section[: max_chars - 3].rstrip() + "..."
+    return section
+
+
+def _read_changelog_preview(ref: str | None = None, version: str | None = None) -> str:
+    if ref:
+        rc, out, _ = _git(["show", f"{ref}:CHANGELOG.md"])
+        if rc == 0 and out:
+            preview = _extract_changelog_section(out, version=version)
+            if preview:
+                return preview
+    try:
+        if CHANGELOG_PATH.is_file():
+            return _extract_changelog_section(
+                CHANGELOG_PATH.read_text(encoding="utf-8"), version=version
+            )
+    except OSError:
+        pass
+    return ""
+
+
+def _find_highest_tag(include_prereleases: bool) -> tuple[str | None, SemVer | None]:
+    rc, out, _ = _git(["tag", "-l"])
+    if rc != 0 or not out:
+        return None, None
+    best_tag: str | None = None
+    best_sv: SemVer | None = None
+    for raw_tag in out.splitlines():
+        tag = raw_tag.strip()
+        if not tag:
+            continue
+        sv = parse_semver(tag)
+        if sv is None:
+            continue
+        if not include_prereleases and sv.is_prerelease:
+            continue
+        if best_sv is None or sv > best_sv:
+            best_sv = sv
+            best_tag = tag
+    return best_tag, best_sv
+
+
+def _collect_post_update_info(prev_sha: str) -> tuple[str, str, list[str], bool, bool]:
+    _, new_sha, _ = _git(["rev-parse", "--short", "HEAD"])
+    rc_br, new_branch, _ = _git(["rev-parse", "--abbrev-ref", "HEAD"])
+    if rc_br != 0:
+        new_branch = ""
+    changed: list[str] = []
+    if prev_sha:
+        rc_diff, diff_out, _ = _git(["diff", "--name-only", prev_sha, "HEAD"])
+        if rc_diff == 0 and diff_out:
+            changed = [line.strip() for line in diff_out.splitlines() if line.strip()]
+    restart_needed = any(f.startswith("packages/wolfeden/server.py") for f in changed)
+    skill_synced = _sync_installed_skill_if_present()
+    return new_sha, new_branch, changed, restart_needed, skill_synced
+
+
+def _check_dirty_error(base: dict) -> dict | None:
+    rc_st, dirty, err_st = _git(["status", "--porcelain", "--untracked-files=no"])
+    if rc_st != 0:
+        return {**base, "state": "error", "detail": f"git status failed: {err_st}"}
+    if dirty:
+        return {
+            **base,
+            "state": "skipped_dirty",
+            "detail": "Skipped auto-update because tracked files have uncommitted changes.",
+        }
+    return None
+
+
+def _run_latest_channel(base: dict, branch: str, commit: str, apply: bool) -> dict:
+    current_version = base["current_version"]
+    latest_tag, latest_sv = _find_highest_tag(include_prereleases=False)
+    base = {**base, "latest_tag": latest_tag}
+
+    if branch not in ("main", "HEAD"):
+        return {
+            **base,
+            "state": "skipped_branch",
+            "detail": f"Skipped auto-update on branch '{branch}' (only updates 'main').",
+        }
+
+    if apply:
+        dirty_res = _check_dirty_error(base)
+        if dirty_res is not None:
+            return dirty_res
+
+    rc_fetch, _, err_fetch = _git(["fetch", "origin", "main", "--quiet"], timeout=15)
+    if rc_fetch != 0:
+        return {**base, "state": "error", "detail": f"Could not reach origin/main: {err_fetch}"}
+
+    if branch == "HEAD" and apply:
+        rc_co, _, err_co = _git(["checkout", "main"])
+        if rc_co != 0:
+            return {
+                **base,
+                "state": "skipped_branch",
+                "detail": f"Skipped auto-update on detached HEAD (could not switch to 'main': {err_co}).",
+            }
+        branch = "main"
+        base = {**base, "branch": branch}
+
+    rc_cnt, cnt_out, err_cnt = _git(["rev-list", "--count", "HEAD..origin/main"])
+    if rc_cnt != 0:
+        return {**base, "state": "error", "detail": f"Could not compare with origin/main: {err_cnt}"}
+    try:
+        behind = int(cnt_out or "0")
+    except ValueError:
+        behind = 0
+
+    remote_version = current_version
+    rc_ver, ver_out, _ = _git(["show", "origin/main:VERSION"])
+    if rc_ver == 0 and ver_out:
+        parsed_remote = parse_semver(ver_out)
+        if parsed_remote is not None:
+            remote_version = str(parsed_remote)
+    elif latest_sv is not None and behind > 0:
+        remote_version = str(latest_sv)
+
+    preview = _read_changelog_preview(
+        ref="origin/main" if behind > 0 else None,
+        version=remote_version,
+    )
+
+    if behind == 0:
+        return {
+            **base,
+            "state": "up_to_date",
+            "available_version": current_version,
+            "up_to_date": True,
+            "changelog_preview": preview,
+            "detail": f"Already up to date ({commit}).",
+        }
+
+    if not apply:
+        return {
+            **base,
+            "state": "update_available",
+            "behind": behind,
+            "available_version": remote_version,
+            "up_to_date": False,
+            "changelog_preview": preview,
+            "detail": f"{behind} update(s) available on origin/main.",
+        }
+
+    prev_sha = commit
+    rc_pull, _, err_pull = _git(["pull", "--ff-only", "origin", "main"], timeout=20)
+    if rc_pull != 0:
+        return {
+            **base,
+            "state": "error",
+            "behind": behind,
+            "available_version": remote_version,
+            "up_to_date": False,
+            "changelog_preview": preview,
+            "detail": f"Fast-forward pull failed (local branch diverged): {err_pull}",
+        }
+
+    new_sha, new_branch, changed, restart_needed, skill_synced = _collect_post_update_info(prev_sha)
+    new_version = read_current_version()
+    detail = f"Updated {prev_sha} -> {new_sha}"
+    if restart_needed:
+        detail += " (restart WolfeDen to load server changes)"
+
+    return {
+        **base,
+        "state": "updated",
+        "updated": True,
+        "previous_commit": prev_sha,
+        "commit": new_sha,
+        "branch": new_branch or branch,
+        "behind": 0,
+        "current_version": new_version,
+        "available_version": new_version,
+        "up_to_date": True,
+        "changelog_preview": _read_changelog_preview(version=new_version),
+        "changed_files": changed,
+        "skill_synced": skill_synced,
+        "restart_needed": restart_needed,
+        "detail": detail,
+    }
+
+
+def _checkout_or_ff_tag(best_tag: str, branch: str) -> tuple[bool, str]:
+    rc_tag_sha, tag_sha, err_sha = _git(["rev-parse", f"{best_tag}^{{commit}}"])
+    if rc_tag_sha != 0 or not tag_sha:
+        return False, f"Could not resolve tag '{best_tag}': {err_sha}"
+
+    rc_head_sha, head_sha, _ = _git(["rev-parse", "HEAD"])
+    if rc_head_sha == 0 and head_sha == tag_sha:
+        return True, ""
+
+    if branch == "main":
+        rc_anc, _, _ = _git(["merge-base", "--is-ancestor", "HEAD", tag_sha])
+        if rc_anc == 0:
+            rc_ff, _, _ = _git(["merge", "--ff-only", tag_sha], timeout=20)
+            if rc_ff == 0:
+                return True, ""
+
+    rc_main, main_sha, _ = _git(["rev-parse", "main^{commit}"])
+    if rc_main == 0 and main_sha == tag_sha:
+        rc_co_main, _, err_co_main = _git(["checkout", "main"])
+        if rc_co_main == 0:
+            return True, ""
+        return False, f"Could not checkout main at {best_tag}: {err_co_main}"
+
+    rc_co, _, err_co = _git(["checkout", "--detach", best_tag])
+    if rc_co != 0:
+        return False, f"Could not check out tag '{best_tag}': {err_co}"
+    return True, ""
+
+
+def _run_tag_channel(base: dict, branch: str, commit: str, apply: bool, include_prereleases: bool) -> dict:
+    current_version = base["current_version"]
+    current_sv = parse_semver(current_version)
+
+    if branch not in ("main", "HEAD"):
+        return {
+            **base,
+            "state": "skipped_branch",
+            "detail": f"Skipped auto-update on branch '{branch}' (only updates 'main' or tagged checkout).",
+        }
+
+    if apply:
+        dirty_res = _check_dirty_error(base)
+        if dirty_res is not None:
+            return dirty_res
+
+    rc_fetch, _, err_fetch = _git(["fetch", "--tags", "origin", "--quiet"], timeout=15)
+    if rc_fetch != 0:
+        return {**base, "state": "error", "detail": f"Could not fetch tags from origin: {err_fetch}"}
+
+    best_tag, best_sv = _find_highest_tag(include_prereleases=include_prereleases)
+    if best_tag is None or best_sv is None:
+        preview = _read_changelog_preview(version=current_version)
+        return {
+            **base,
+            "state": "up_to_date",
+            "available_version": current_version,
+            "latest_tag": None,
+            "up_to_date": True,
+            "changelog_preview": preview,
+            "detail": f"No release tags yet — up to date on v{current_version}",
+        }
+
+    available_version = str(best_sv)
+    preview = _read_changelog_preview(ref=best_tag, version=available_version)
+
+    rc_tag_sha, tag_sha, _ = _git(["rev-parse", f"{best_tag}^{{commit}}"])
+    rc_head_sha, head_sha, _ = _git(["rev-parse", "HEAD"])
+    at_target_commit = bool(rc_tag_sha == 0 and rc_head_sha == 0 and tag_sha == head_sha)
+
+    if current_sv is not None and (best_sv < current_sv or (best_sv == current_sv and (at_target_commit or branch == "main"))):
+        return {
+            **base,
+            "state": "up_to_date",
+            "available_version": available_version,
+            "latest_tag": best_tag,
+            "up_to_date": True,
+            "changelog_preview": _read_changelog_preview(version=current_version),
+            "detail": f"Already up to date on v{current_version} ({best_tag}).",
+        }
+
+    rc_cnt, cnt_out, _ = _git(["rev-list", "--count", f"HEAD..{best_tag}"])
+    try:
+        behind = int(cnt_out) if rc_cnt == 0 and cnt_out else 1
+    except ValueError:
+        behind = 1
+    if behind == 0 and not at_target_commit:
+        behind = 1
+
+    if not apply:
+        return {
+            **base,
+            "state": "update_available",
+            "behind": behind,
+            "available_version": available_version,
+            "latest_tag": best_tag,
+            "up_to_date": False,
+            "changelog_preview": preview,
+            "detail": f"Release {best_tag} available (current v{current_version}).",
+        }
+
+    prev_sha = commit
+    ok, err_checkout = _checkout_or_ff_tag(best_tag, branch)
+    if not ok:
+        return {
+            **base,
+            "state": "error",
+            "behind": behind,
+            "available_version": available_version,
+            "latest_tag": best_tag,
+            "up_to_date": False,
+            "changelog_preview": preview,
+            "detail": err_checkout,
+        }
+
+    new_sha, new_branch, changed, restart_needed, skill_synced = _collect_post_update_info(prev_sha)
+    new_version = read_current_version()
+    detail = f"Updated v{current_version} -> {best_tag} ({new_sha})"
+    if restart_needed:
+        detail += " (restart WolfeDen to load server changes)"
+
+    return {
+        **base,
+        "state": "updated",
+        "updated": True,
+        "previous_commit": prev_sha,
+        "commit": new_sha,
+        "branch": new_branch or branch,
+        "behind": 0,
+        "current_version": new_version,
+        "available_version": available_version,
+        "latest_tag": best_tag,
+        "up_to_date": True,
+        "changelog_preview": _read_changelog_preview(version=new_version),
+        "changed_files": changed,
+        "skill_synced": skill_synced,
+        "restart_needed": restart_needed,
+        "detail": detail,
+    }
+
+
+def run_update(apply: bool = True, only_if_enabled: bool = False, channel: str | None = None) -> dict:
+    """Check or apply a WolfePack update on the configured release channel."""
     checked_at = _iso_now()
     enabled = is_auto_update_enabled()
+    current_version = read_current_version()
+
+    try:
+        active_channel = get_update_channel(channel)
+    except ValueError as exc:
+        return {
+            "state": "error",
+            "enabled": enabled,
+            "updated": False,
+            "commit": "",
+            "branch": "",
+            "behind": 0,
+            "restart_needed": False,
+            "checked_at": checked_at,
+            "current_version": current_version,
+            "channel": channel or DEFAULT_CHANNEL,
+            "available_version": None,
+            "latest_tag": None,
+            "up_to_date": False,
+            "changelog_preview": "",
+            "detail": str(exc),
+        }
 
     rc_sha, commit, _ = _git(["rev-parse", "--short", "HEAD"])
     if rc_sha != 0:
@@ -91,6 +565,12 @@ def run_update(apply: bool = True, only_if_enabled: bool = False) -> dict:
             "behind": 0,
             "restart_needed": False,
             "checked_at": checked_at,
+            "current_version": current_version,
+            "channel": active_channel,
+            "available_version": None,
+            "latest_tag": None,
+            "up_to_date": False,
+            "changelog_preview": _read_changelog_preview(version=current_version),
             "detail": f"Could not inspect git repository: {err_br}",
         }
 
@@ -102,100 +582,50 @@ def run_update(apply: bool = True, only_if_enabled: bool = False) -> dict:
         "behind": 0,
         "restart_needed": False,
         "checked_at": checked_at,
+        "current_version": current_version,
+        "channel": active_channel,
+        "available_version": current_version,
+        "latest_tag": None,
+        "up_to_date": False,
+        "changelog_preview": _read_changelog_preview(version=current_version),
     }
 
     if only_if_enabled and not enabled:
         return {**base, "state": "disabled", "detail": "Auto-update is off."}
 
-    if branch != "main":
-        return {
-            **base,
-            "state": "skipped_branch",
-            "detail": f"Skipped auto-update on branch '{branch}' (only updates 'main').",
-        }
-
-    rc_st, dirty, err_st = _git(["status", "--porcelain", "--untracked-files=no"])
-    if rc_st != 0:
-        return {**base, "state": "error", "detail": f"git status failed: {err_st}"}
-    if dirty:
-        return {
-            **base,
-            "state": "skipped_dirty",
-            "detail": "Skipped auto-update because tracked files have uncommitted changes.",
-        }
-
-    rc_fetch, _, err_fetch = _git(["fetch", "origin", "main", "--quiet"], timeout=15)
-    if rc_fetch != 0:
-        return {**base, "state": "error", "detail": f"Could not reach origin/main: {err_fetch}"}
-
-    rc_cnt, cnt_out, err_cnt = _git(["rev-list", "--count", "HEAD..origin/main"])
-    if rc_cnt != 0:
-        return {**base, "state": "error", "detail": f"Could not compare with origin/main: {err_cnt}"}
-    try:
-        behind = int(cnt_out or "0")
-    except ValueError:
-        behind = 0
-
-    if behind == 0:
-        return {**base, "state": "up_to_date", "detail": f"Already up to date ({commit})."}
-
-    if not apply:
-        return {
-            **base,
-            "state": "update_available",
-            "behind": behind,
-            "detail": f"{behind} update(s) available on origin/main.",
-        }
-
-    prev_sha = commit
-    rc_pull, _, err_pull = _git(["pull", "--ff-only", "origin", "main"], timeout=20)
-    if rc_pull != 0:
-        return {
-            **base,
-            "state": "error",
-            "behind": behind,
-            "detail": f"Fast-forward pull failed (local branch diverged): {err_pull}",
-        }
-
-    _, new_sha, _ = _git(["rev-parse", "--short", "HEAD"])
-    changed: list[str] = []
-    if prev_sha:
-        rc_diff, diff_out, _ = _git(["diff", "--name-only", prev_sha, "HEAD"])
-        if rc_diff == 0 and diff_out:
-            changed = [line.strip() for line in diff_out.splitlines() if line.strip()]
-
-    restart_needed = any(f.startswith("packages/wolfeden/server.py") for f in changed)
-    skill_synced = _sync_installed_skill_if_present()
-    detail = f"Updated {prev_sha} -> {new_sha}"
-    if restart_needed:
-        detail += " (restart WolfeDen to load server changes)"
-
-    return {
-        "state": "updated",
-        "enabled": enabled,
-        "updated": True,
-        "previous_commit": prev_sha,
-        "commit": new_sha,
-        "branch": branch,
-        "behind": 0,
-        "changed_files": changed,
-        "skill_synced": skill_synced,
-        "restart_needed": restart_needed,
-        "checked_at": checked_at,
-        "detail": detail,
-    }
+    if active_channel == "latest":
+        return _run_latest_channel(base, branch, commit, apply=apply)
+    if active_channel == "beta":
+        return _run_tag_channel(base, branch, commit, apply=apply, include_prereleases=True)
+    return _run_tag_channel(base, branch, commit, apply=apply, include_prereleases=False)
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Safe opt-in updater for WolfePack.")
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--check", action="store_true", help="Check for updates without pulling.")
-    mode.add_argument("--apply", action="store_true", help="Fast-forward pull from origin/main (default).")
-    parser.add_argument("--if-enabled", action="store_true", help="Only run if ~/.claude/wolfeden.json sets auto_update=true.")
+    mode.add_argument(
+        "--status",
+        "--check",
+        dest="status",
+        action="store_true",
+        help="Check for updates without applying changes.",
+    )
+    mode.add_argument("--apply", action="store_true", help="Apply available update (default).")
+    parser.add_argument(
+        "--if-enabled",
+        action="store_true",
+        help="Only run if ~/.claude/wolfeden.json sets auto_update=true.",
+    )
+    parser.add_argument(
+        "--channel",
+        choices=VALID_CHANNELS,
+        default=None,
+        help="Override release channel (stable, beta, or latest).",
+    )
     parser.add_argument("--json", action="store_true", help="Emit structured JSON.")
     args = parser.parse_args(argv)
 
-    result = run_update(apply=not args.check, only_if_enabled=args.if_enabled)
+    result = run_update(apply=not args.status, only_if_enabled=args.if_enabled, channel=args.channel)
     if args.json:
         print(json.dumps(result, indent=2))
     else:

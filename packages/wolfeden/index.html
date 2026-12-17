@@ -2975,13 +2975,24 @@ table.usage-table tr:last-child td { border-bottom: none; }
         <div class="settings-card">
           <div class="split-head">
             <div>
-              <strong>WolfePack Auto-Updates</strong>
-              <div class="mono" id="updateStatusText" style="color:var(--dim);margin-top:2px">Not checked yet</div>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                <strong>WolfePack Auto-Updates</strong>
+                <span class="badge badge-claude" id="appVersionBadge">v1.0.0</span>
+              </div>
+              <div class="mono" id="updateStatusText" style="color:var(--dim);margin-top:4px">Not checked yet</div>
             </div>
-            <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+              <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted)">
+                <span>Channel</span>
+                <select id="updateChannelSelect" class="ctrl-select" aria-label="Release channel">
+                  <option value="stable">Stable (recommended)</option>
+                  <option value="beta">Beta (pre-releases)</option>
+                  <option value="latest">Latest (main branch)</option>
+                </select>
+              </label>
               <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:12.5px;color:var(--text)">
                 <input type="checkbox" id="autoUpdateToggle" style="accent-color:var(--claude);cursor:pointer">
-                <span>Auto-update from main</span>
+                <span>Auto-update</span>
               </label>
               <button class="btn-ghost" id="checkUpdateBtn" type="button" style="font-size:12px;padding:4px 10px">Check &amp; Update Now</button>
             </div>
@@ -3528,6 +3539,8 @@ table.usage-table tr:last-child td { border-bottom: none; }
     cancelOverageModal: document.getElementById("cancelOverageModal"),
     saveOverageBtn: document.getElementById("saveOverageBtn"),
     usageTableBody: document.getElementById("usageTableBody"),
+    appVersionBadge: document.getElementById("appVersionBadge"),
+    updateChannelSelect: document.getElementById("updateChannelSelect"),
     updateStatusText: document.getElementById("updateStatusText"),
     autoUpdateToggle: document.getElementById("autoUpdateToggle"),
     checkUpdateBtn: document.getElementById("checkUpdateBtn"),
@@ -4994,8 +5007,13 @@ table.usage-table tr:last-child td { border-bottom: none; }
       return;
     }
     const detail = st.detail || st.state || "Idle";
-    const commitBit = st.commit ? " · " + st.commit : "";
-    el.updateStatusText.textContent = detail + commitBit;
+    const verBit = st.current_version ? ("v" + st.current_version) : "";
+    const chBit = st.channel ? ("[" + st.channel + "]") : "";
+    const commitBit = st.commit ? st.commit : "";
+    el.updateStatusText.textContent = [verBit, chBit, detail, commitBit].filter(Boolean).join(" · ");
+    if (el.appVersionBadge && st.current_version) {
+      el.appVersionBadge.textContent = "v" + st.current_version;
+    }
     el.updateStatusText.style.color = st.state === "error" ? "var(--danger)" : (st.updated ? "var(--ok)" : "var(--dim)");
   }
 
@@ -5197,6 +5215,12 @@ table.usage-table tr:last-child td { border-bottom: none; }
     el.recentCwds.innerHTML = state.recentCwds.map(function (c) {
       return '<option value="' + esc(c) + '">';
     }).join("");
+    if (el.appVersionBadge && data.app_version) {
+      el.appVersionBadge.textContent = "v" + data.app_version;
+    }
+    if (el.updateChannelSelect && data.update_channel && document.activeElement !== el.updateChannelSelect) {
+      el.updateChannelSelect.value = data.update_channel;
+    }
     el.autoUpdateToggle.checked = Boolean(data.auto_update);
     renderUpdateStatus(data.update_status);
     state.ngrokEnabled = Boolean(data.ngrok_enabled);
@@ -6501,6 +6525,26 @@ table.usage-table tr:last-child td { border-bottom: none; }
     });
   }
 
+  if (el.updateChannelSelect) {
+    el.updateChannelSelect.addEventListener("change", async function () {
+      const ch = el.updateChannelSelect.value || "stable";
+      el.updateChannelSelect.disabled = true;
+      try {
+        await fetch("/api/config", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ update_channel: ch }),
+        });
+        const res = await fetch("/api/update/status?channel=" + encodeURIComponent(ch));
+        const st = await res.json().catch(function () { return null; });
+        if (st) renderUpdateStatus(st.update_status || st);
+      } catch (_) {
+      } finally {
+        el.updateChannelSelect.disabled = false;
+      }
+    });
+  }
+
   el.autoUpdateToggle.addEventListener("change", async function () {
     const wanted = el.autoUpdateToggle.checked;
     el.autoUpdateToggle.disabled = true;
@@ -6525,10 +6569,10 @@ table.usage-table tr:last-child td { border-bottom: none; }
     el.checkUpdateBtn.disabled = true;
     el.checkUpdateBtn.textContent = "Checking...";
     try {
-      const res = await fetch("/api/update", {
+      const res = await fetch("/api/update/apply", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ apply: true }),
+        body: JSON.stringify({ apply: true, channel: el.updateChannelSelect ? el.updateChannelSelect.value : "stable" }),
       });
       const data = await res.json().catch(function () { return {}; });
       if (data.update_status) {
