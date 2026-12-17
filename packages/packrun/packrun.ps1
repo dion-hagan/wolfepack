@@ -47,6 +47,15 @@ param(
     # Recorded on the synthetic user turn ("orchestrator" or "user").
     [string]$Sender = "orchestrator",
 
+    # Optional parent Claude session_id & explicit role for WolfeDen tree nesting.
+    [string]$ParentSessionId = "",
+
+    [ValidateSet("", "wolfe", "manager", "worker", "reviewer")]
+    [string]$Role = "",
+
+    [ValidateSet("", "low", "medium", "high", "xhigh", "max")]
+    [string]$Effort = "",
+
     [int]$MaxTurns = 30,
 
     [string[]]$AllowedTools = @(
@@ -154,25 +163,38 @@ if ($ResumeSessionId -and (Test-Path -LiteralPath $metaPath)) {
         if (-not $PSBoundParameters.ContainsKey("Label") -and $prevMeta.label) {
             $Label = [string]$prevMeta.label
         }
+        if (-not $PSBoundParameters.ContainsKey("ParentSessionId") -and $prevMeta.parent_session_id) {
+            $ParentSessionId = [string]$prevMeta.parent_session_id
+        }
+        if (-not $PSBoundParameters.ContainsKey("Role") -and $prevMeta.role) {
+            $Role = [string]$prevMeta.role
+        }
+        if (-not $PSBoundParameters.ContainsKey("Effort") -and $prevMeta.effort) {
+            $Effort = [string]$prevMeta.effort
+        }
     } catch { }
 }
 $nowStamp = Get-IsoTimestampUtc
 $meta = [ordered]@{
-    run_id          = $RunId
-    label           = $Label
-    model           = $Model
-    resolved_model  = $resolvedModel
-    cwd             = $Cwd
-    permission_mode = $PermissionMode
-    status          = "running"
-    pid             = $PID
-    started_at      = $startStamp
-    updated_at      = $nowStamp
-    finished_at     = $null
-    exit_code       = $null
-    duration_s      = $null
-    session_id      = $(if ($ResumeSessionId) { $ResumeSessionId } else { $null })
-    usage           = $null
+    run_id            = $RunId
+    label             = $Label
+    model             = $Model
+    resolved_model    = $resolvedModel
+    cwd               = $Cwd
+    permission_mode   = $PermissionMode
+    sender            = $Sender.ToString()
+    parent_session_id = $(if ($ParentSessionId) { $ParentSessionId } else { $null })
+    role              = $(if ($Role) { $Role } else { $null })
+    effort            = $(if ($Effort) { $Effort } else { $null })
+    status            = "running"
+    pid               = $PID
+    started_at        = $startStamp
+    updated_at        = $nowStamp
+    finished_at       = $null
+    exit_code         = $null
+    duration_s        = $null
+    session_id        = $(if ($ResumeSessionId) { $ResumeSessionId } else { $null })
+    usage             = $null
 }
 Write-RunMeta -Meta $meta
 
@@ -262,6 +284,9 @@ try {
     )
     if ($ResumeSessionId) {
         $claudeArgs += @("--resume", $ResumeSessionId)
+    }
+    if ($Effort) {
+        $claudeArgs += @("--effort", $Effort)
     }
     if ($PermissionMode -ne "plan" -and $AllowedTools -and $AllowedTools.Count -gt 0) {
         $claudeArgs += @("--allowedTools", ($AllowedTools -join ","))

@@ -33,7 +33,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 
 .app {
   display: grid;
-  grid-template-columns: 332px 1fr;
+  grid-template-columns: 356px 1fr;
   height: 100vh;
   overflow: hidden;
   background: radial-gradient(circle at 78% 12%, rgba(232, 156, 82, 0.055), transparent 46%), var(--bg);
@@ -48,11 +48,11 @@ button, input, select, textarea { font: inherit; color: inherit; }
   min-height: 0;
 }
 .sidebar-top {
-  padding: 16px 15px 12px;
+  padding: 15px 14px 10px;
   border-bottom: 1px solid var(--border);
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 9px;
 }
 .brand-row {
   display: flex;
@@ -91,7 +91,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
   color: var(--claude);
   border: 1px solid rgba(232, 156, 82, 0.38);
   border-radius: 10px;
-  padding: 6px 11px;
+  padding: 5px 10px;
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
@@ -100,13 +100,53 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .btn-new:hover { background: rgba(232, 156, 82, 0.25); border-color: rgba(232, 156, 82, 0.65); }
 .btn-new:active { transform: translateY(1px); }
 
+/* Primary view switch: Threads | Usage */
+.nav-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 5px;
+  background: var(--bg);
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.nav-tab {
+  background: transparent;
+  border: none;
+  border-radius: 7px;
+  padding: 5px 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  transition: background 0.15s, color 0.15s;
+}
+.nav-tab:hover { color: var(--text); }
+.nav-tab.active {
+  background: var(--elevated);
+  color: var(--text);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.3);
+}
+.count-pill {
+  font-size: 10.5px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: rgba(107, 196, 140, 0.16);
+  color: var(--ok);
+  border: 1px solid rgba(107, 196, 140, 0.3);
+}
+
 .search-input {
   width: 100%;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 10px;
-  padding: 7px 11px;
-  font-size: 13px;
+  padding: 6px 10px;
+  font-size: 12.5px;
   color: var(--text);
   outline: none;
 }
@@ -115,41 +155,77 @@ button, input, select, textarea { font: inherit; color: inherit; }
 
 .filter-pills {
   display: flex;
-  gap: 6px;
+  gap: 5px;
 }
 .pill-btn {
   flex: 1;
   background: transparent;
   border: 1px solid var(--border);
   color: var(--muted);
-  border-radius: 9px;
-  padding: 4px 8px;
-  font-size: 12px;
+  border-radius: 8px;
+  padding: 4px 7px;
+  font-size: 11.5px;
   cursor: pointer;
   transition: all 0.15s;
 }
 .pill-btn:hover { background: var(--surface); color: var(--text); }
 .pill-btn.active { background: var(--elevated); border-color: var(--border-strong); color: var(--text); font-weight: 600; }
 
+/* Nested tree session list */
 .session-list {
   flex: 1;
   overflow-y: auto;
-  padding: 9px;
+  padding: 8px;
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 2px;
+}
+.tree-children {
+  margin-left: 11px;
+  padding-left: 9px;
+  border-left: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-bottom: 4px;
+}
+.session-row-wrap {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+}
+.tree-toggle {
+  width: 20px;
+  flex-shrink: 0;
+  background: transparent;
+  border: none;
+  border-radius: 7px;
+  color: var(--dim);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  padding: 0;
+}
+.tree-toggle:hover { background: var(--surface); color: var(--text); }
+.tree-spacer {
+  width: 14px;
+  flex-shrink: 0;
 }
 .session-item {
   width: 100%;
+  flex: 1;
+  min-width: 0;
   text-align: left;
   background: transparent;
   border: 1px solid transparent;
-  border-radius: 12px;
-  padding: 10px 12px;
+  border-radius: 10px;
+  padding: 7px 9px;
   cursor: pointer;
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 4px;
   transition: background 0.12s, border-color 0.12s;
 }
 .session-item:hover { background: var(--surface); }
@@ -162,7 +238,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .session-row-1 {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   min-width: 0;
 }
 .status-dot {
@@ -187,50 +263,73 @@ button, input, select, textarea { font: inherit; color: inherit; }
 }
 
 .session-label {
-  font-size: 13px;
-  font-weight: 500;
+  font-size: 12.5px;
+  font-weight: 550;
   color: var(--text);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   flex: 1;
 }
+.kid-count {
+  font-size: 10.5px;
+  color: var(--muted);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 0 6px;
+  flex-shrink: 0;
+}
 .session-row-2 {
   display: flex;
   align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-  padding-left: 16px;
+  gap: 5px;
+  flex-wrap: nowrap;
+  padding-left: 15px;
+  min-width: 0;
 }
 .badge {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 1px 8px;
+  padding: 1px 7px;
   border-radius: 999px;
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 600;
   border: 1px solid transparent;
+  white-space: nowrap;
 }
 .badge-claude { color: var(--claude); background: rgba(232, 156, 82, 0.14); border-color: rgba(232, 156, 82, 0.30); }
 .badge-deepseek { color: var(--deepseek); background: rgba(100, 189, 214, 0.13); border-color: rgba(100, 189, 214, 0.28); }
 .badge-glm { color: var(--glm); background: rgba(107, 196, 140, 0.13); border-color: rgba(107, 196, 140, 0.28); }
 .badge-qwen { color: var(--qwen); background: rgba(180, 148, 239, 0.13); border-color: rgba(180, 148, 239, 0.28); }
 .badge-unknown { color: var(--muted); background: rgba(175, 163, 149, 0.12); border-color: rgba(175, 163, 149, 0.25); }
-.badge-sub { color: var(--muted); background: var(--surface); border-color: var(--border); font-weight: 500; }
 
-.session-meta-text {
-  font-size: 11px;
-  color: var(--dim);
-  overflow: hidden;
-  text-overflow: ellipsis;
+.role-tag {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 0 6px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  color: var(--muted);
+  background: var(--surface);
   white-space: nowrap;
-  max-width: 135px;
+}
+.role-wolfe { color: var(--claude); border-color: rgba(232, 156, 82, 0.35); background: rgba(232, 156, 82, 0.10); }
+.role-manager { color: var(--warn); border-color: rgba(232, 184, 92, 0.35); background: rgba(232, 184, 92, 0.10); }
+.role-reviewer { color: var(--deepseek); border-color: rgba(100, 189, 214, 0.30); background: rgba(100, 189, 214, 0.08); }
+
+.session-cost-mini {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--muted);
+  white-space: nowrap;
 }
 .session-time {
   margin-left: auto;
-  font-size: 11px;
+  font-size: 10.5px;
   color: var(--dim);
+  white-space: nowrap;
 }
 
 /* Main hearth pane */
@@ -243,14 +342,14 @@ button, input, select, textarea { font: inherit; color: inherit; }
   position: sticky;
   top: 0;
   z-index: 5;
-  background: rgba(22, 19, 17, 0.90);
+  background: rgba(22, 19, 17, 0.92);
   backdrop-filter: blur(10px);
   border-bottom: 1px solid var(--border);
-  padding: 13px 26px;
+  padding: 12px 24px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  gap: 14px;
 }
 .header-left { min-width: 0; flex: 1; }
 .header-title {
@@ -265,7 +364,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
   margin-top: 4px;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   flex-wrap: wrap;
   font-size: 12px;
   color: var(--muted);
@@ -278,7 +377,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
   border: 1px solid var(--border);
   padding: 2px 8px;
   border-radius: 7px;
-  max-width: 380px;
+  max-width: 300px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -298,25 +397,76 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .header-right {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 7px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   flex-shrink: 0;
+}
+.metric-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-family: var(--font-mono);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--muted);
+}
+.metric-chip.cost {
+  color: var(--claude);
+  border-color: rgba(232, 156, 82, 0.35);
+  background: rgba(232, 156, 82, 0.10);
+  font-weight: 600;
+}
+.metric-chip.cache {
+  color: var(--glm);
+  border-color: rgba(107, 196, 140, 0.30);
+  background: rgba(107, 196, 140, 0.08);
 }
 .status-pill {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 3px 11px;
+  padding: 3px 10px;
   border-radius: 999px;
   font-size: 12px;
   font-weight: 600;
   background: var(--surface);
   border: 1px solid var(--border);
 }
+.effort-pill {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--claude);
+  background: rgba(232, 156, 82, 0.10);
+  border: 1px solid rgba(232, 156, 82, 0.30);
+  padding: 1px 7px;
+  border-radius: 999px;
+}
+.btn-stop {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: rgba(228, 116, 112, 0.16);
+  color: #f5b9b6;
+  border: 1px solid rgba(228, 116, 112, 0.48);
+  border-radius: 9px;
+  padding: 4px 11px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.15s, border-color 0.15s;
+}
+.btn-stop:hover:not(:disabled) { background: rgba(228, 116, 112, 0.28); border-color: rgba(228, 116, 112, 0.75); }
+.btn-stop:disabled { opacity: 0.45; cursor: not-allowed; }
 
 .thread-scroll {
   flex: 1;
   overflow-y: auto;
-  padding: 26px 26px 34px;
+  padding: 24px 26px 32px;
 }
 .thread-inner {
   max-width: 840px;
@@ -326,7 +476,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
   gap: 15px;
 }
 .empty-state {
-  margin: 28px auto;
+  margin: 26px auto;
   text-align: center;
   color: var(--muted);
   max-width: 560px;
@@ -349,7 +499,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 
 /* Cozy sidebar hearth widget */
 .sidebar-hearth {
-  margin: 8px 10px 10px;
+  margin: 6px 10px 10px;
   padding: 0;
   background: var(--surface);
   border: 1px solid var(--border);
@@ -360,15 +510,11 @@ button, input, select, textarea { font: inherit; color: inherit; }
   flex-shrink: 0;
   transition: border-color 0.15s, transform 0.1s;
 }
-.sidebar-hearth:hover {
-  border-color: rgba(232, 156, 82, 0.5);
-}
-.sidebar-hearth:active {
-  transform: translateY(1px);
-}
+.sidebar-hearth:hover { border-color: rgba(232, 156, 82, 0.5); }
+.sidebar-hearth:active { transform: translateY(1px); }
 .hearth-thumb-wrap {
   position: relative;
-  height: 112px;
+  height: 100px;
   overflow: hidden;
   background: #120f0d;
 }
@@ -391,8 +537,8 @@ button, input, select, textarea { font: inherit; color: inherit; }
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 8px 11px 9px;
-  font-size: 12px;
+  padding: 7px 11px 8px;
+  font-size: 11.5px;
   color: var(--muted);
 }
 .hearth-caption .status-dot.resting {
@@ -416,7 +562,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
   text-align: center;
 }
 
-/* Cozy message cards */
+/* Message cards */
 .msg-user {
   align-self: flex-end;
   max-width: 86%;
@@ -442,6 +588,26 @@ button, input, select, textarea { font: inherit; color: inherit; }
   margin-bottom: 6px;
 }
 .msg-role .ts { font-weight: 400; color: var(--dim); }
+.msg-role-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.msg-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--dim);
+  border-radius: 6px;
+  padding: 2px 6px;
+  font-size: 11px;
+  cursor: pointer;
+  transition: all 0.12s;
+}
+.msg-copy-btn:hover { background: var(--elevated); border-color: var(--border); color: var(--text); }
+.msg-copy-btn.copied { color: var(--ok); border-color: rgba(107, 196, 140, 0.35); }
 
 .msg-assistant {
   background: var(--surface);
@@ -614,6 +780,31 @@ details[open] .chev { transform: rotate(90deg); }
   font-size: 12px;
 }
 .error-banner.show { display: block; }
+.composer-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.ctrl-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.ctrl-select {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--text);
+  border-radius: 8px;
+  padding: 3px 8px;
+  font-size: 12px;
+  outline: none;
+  cursor: pointer;
+}
+.ctrl-select:focus { border-color: var(--border-strong); }
+.ctrl-select:disabled { opacity: 0.5; cursor: not-allowed; }
 .composer-box {
   display: flex;
   align-items: flex-end;
@@ -657,6 +848,137 @@ details[open] .chev { transform: rotate(90deg); }
   color: var(--dim);
 }
 
+/* Usage Page */
+.usage-view {
+  display: none;
+  flex: 1;
+  overflow-y: auto;
+  padding: 26px 30px 44px;
+}
+.usage-view.open { display: block; }
+.usage-inner {
+  max-width: 960px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+.usage-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.usage-head h1 { margin: 0; font-size: 20px; letter-spacing: -0.01em; }
+.usage-head p { margin: 3px 0 0; color: var(--muted); font-size: 13px; }
+.win-pills {
+  display: flex;
+  gap: 6px;
+  background: var(--sidebar);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 3px;
+}
+.win-btn {
+  background: transparent;
+  border: none;
+  border-radius: 7px;
+  padding: 5px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  cursor: pointer;
+}
+.win-btn:hover { color: var(--text); }
+.win-btn.active { background: var(--elevated); color: var(--text); }
+
+.kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+.kpi-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 15px 17px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.kpi-label { font-size: 11.5px; color: var(--muted); font-weight: 600; }
+.kpi-val { font-size: 23px; font-weight: 700; letter-spacing: -0.02em; color: var(--text); }
+.kpi-val.ember { color: var(--claude); }
+.kpi-val.sage { color: var(--glm); }
+.kpi-sub { font-size: 11.5px; color: var(--dim); }
+
+.split-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 15px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.split-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.split-bar {
+  height: 10px;
+  border-radius: 999px;
+  background: var(--bg);
+  overflow: hidden;
+  display: flex;
+  border: 1px solid var(--border);
+}
+.split-packrun { background: linear-gradient(90deg, var(--deepseek), var(--glm)); }
+.split-claude { background: var(--claude); }
+
+.model-table-wrap {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  overflow-x: auto;
+}
+table.usage-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+table.usage-table th {
+  text-align: left;
+  padding: 11px 14px;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--dim);
+  border-bottom: 1px solid var(--border);
+}
+table.usage-table td {
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: middle;
+}
+table.usage-table tr:last-child td { border-bottom: none; }
+.mini-bar-bg {
+  width: 68px;
+  height: 6px;
+  background: var(--bg);
+  border-radius: 999px;
+  overflow: hidden;
+  display: inline-block;
+  vertical-align: middle;
+  margin-right: 7px;
+}
+.mini-bar-fill { height: 100%; background: var(--glm); }
+.mono { font-family: var(--font-mono); font-size: 12px; }
+
 /* Modal */
 .modal-backdrop {
   position: fixed;
@@ -681,17 +1003,11 @@ details[open] .chev { transform: rotate(90deg); }
   gap: 13px;
   box-shadow: 0 28px 72px rgba(0, 0, 0, 0.6);
 }
-.modal-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
+.modal-head { display: flex; align-items: center; justify-content: space-between; }
 .modal-head h3 { margin: 0; font-size: 15.5px; }
-.field-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 10px;
-}
+.field-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.field-grid-3 { display: grid; grid-template-columns: 1.15fr 1fr 0.85fr; gap: 10px; }
+@media (max-width: 600px) { .field-grid-3 { grid-template-columns: 1fr; } }
 .field { display: flex; flex-direction: column; gap: 4px; }
 .field label { font-size: 11.5px; color: var(--muted); font-weight: 600; }
 .field input, .field select, .field textarea {
@@ -703,12 +1019,7 @@ details[open] .chev { transform: rotate(90deg); }
   outline: none;
 }
 .field input:focus, .field select:focus, .field textarea:focus { border-color: var(--border-strong); }
-.modal-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  margin-top: 4px;
-}
+.modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
 .btn-ghost {
   background: transparent;
   border: 1px solid var(--border);
@@ -719,8 +1030,11 @@ details[open] .chev { transform: rotate(90deg); }
 }
 .btn-ghost:hover { color: var(--text); border-color: var(--border-strong); }
 
+@media (max-width: 900px) {
+  .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 @media (max-width: 820px) {
-  .app { grid-template-columns: 1fr; grid-template-rows: 42vh 1fr; }
+  .app { grid-template-columns: 1fr; grid-template-rows: 44vh 1fr; }
   .sidebar { border-right: none; border-bottom: 1px solid var(--border); }
 }
 </style>
@@ -736,7 +1050,11 @@ details[open] .chev { transform: rotate(90deg); }
         </div>
         <button class="btn-new" id="openNewModal">+ Send a Wolf</button>
       </div>
-      <input class="search-input" id="searchInput" type="search" placeholder="Filter by label, model, or folder...">
+      <div class="nav-tabs" id="navTabs">
+        <button class="nav-tab active" data-view="threads">Threads <span class="count-pill" id="activeCountPill" style="display:none">0</span></button>
+        <button class="nav-tab" data-view="usage">Usage</button>
+      </div>
+      <input class="search-input" id="searchInput" type="search" placeholder="Filter by agent, task, or model...">
       <div class="filter-pills" id="filterPills">
         <button class="pill-btn active" data-filter="all">All</button>
         <button class="pill-btn" data-filter="harness">packrun</button>
@@ -760,14 +1078,19 @@ details[open] .chev { transform: rotate(90deg); }
       <div class="header-left">
         <div class="header-title" id="hdrTitle"></div>
         <div class="header-sub">
+          <span class="role-tag" id="hdrRole" style="display:none"></span>
           <span class="badge" id="hdrModel"></span>
+          <span class="effort-pill" id="hdrEffort" style="display:none"></span>
           <span class="cwd-pill" id="hdrCwd" title=""></span>
           <button class="copy-sid" id="hdrSid" title="Copy session ID"></button>
         </div>
       </div>
       <div class="header-right">
-        <span class="session-meta-text" id="hdrUsage" style="max-width:none"></span>
+        <span class="metric-chip cost" id="hdrCost" style="display:none"></span>
+        <span class="metric-chip cache" id="hdrCache" style="display:none"></span>
+        <span class="metric-chip" id="hdrTokens" style="display:none"></span>
         <span class="status-pill" id="hdrStatus"><span class="status-dot" id="hdrDot"></span><span id="hdrStatusText"></span></span>
+        <button class="btn-stop" id="hdrStopBtn" type="button" style="display:none">&#9632; Stop</button>
       </div>
     </header>
 
@@ -781,11 +1104,29 @@ details[open] .chev { transform: rotate(90deg); }
       </div>
     </div>
 
-    <div class="composer-wrap">
+    <div class="composer-wrap" id="composerWrap">
       <div class="composer-inner">
         <div class="error-banner" id="replyError"></div>
+        <div class="composer-controls">
+          <label class="ctrl-group" for="replyModel">
+            <span>Model</span>
+            <select class="ctrl-select" id="replyModel" disabled></select>
+          </label>
+          <label class="ctrl-group" for="replyEffort">
+            <span>Effort</span>
+            <select class="ctrl-select" id="replyEffort" disabled>
+              <option value="">Default</option>
+              <option value="low">low</option>
+              <option value="medium">medium</option>
+              <option value="high">high</option>
+              <option value="xhigh">xhigh</option>
+              <option value="max">max</option>
+            </select>
+          </label>
+        </div>
         <div class="composer-box">
           <textarea id="replyInput" rows="1" placeholder="Select a session to message this agent directly..." disabled></textarea>
+          <button class="btn-stop" id="composerStopBtn" type="button" style="display:none">&#9632; Stop</button>
           <button class="btn-send" id="replySend" disabled>Send</button>
         </div>
         <div class="composer-hint">
@@ -794,6 +1135,73 @@ details[open] .chev { transform: rotate(90deg); }
         </div>
       </div>
     </div>
+
+    <section class="usage-view" id="usageView">
+      <div class="usage-inner">
+        <div class="usage-head">
+          <div>
+            <h1>Pack Usage &amp; Spend</h1>
+            <p>At-a-glance cost, cache efficiency, and active agent load across every model.</p>
+          </div>
+          <div class="win-pills" id="winPills">
+            <button class="win-btn" data-win="24h">24h</button>
+            <button class="win-btn active" data-win="7d">7d</button>
+            <button class="win-btn" data-win="all">All</button>
+          </div>
+        </div>
+
+        <div class="kpi-grid">
+          <div class="kpi-card">
+            <div class="kpi-label">Est. API Spend (Window)</div>
+            <div class="kpi-val ember" id="kpiTotalCost">$0.00</div>
+            <div class="kpi-sub" id="kpiCostSub">packrun $0.00 · Claude equiv $0.00</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Projected Weekly Spend</div>
+            <div class="kpi-val" id="kpiWeekly">$0.00</div>
+            <div class="kpi-sub" id="kpiWeeklySub">packrun ~$0.00/wk</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Prompt Cache Hit Rate</div>
+            <div class="kpi-val sage" id="kpiCache">0%</div>
+            <div class="kpi-sub" id="kpiCacheSub">0 cache-read tokens</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Active Agent Threads</div>
+            <div class="kpi-val" id="kpiActive">0</div>
+            <div class="kpi-sub" id="kpiActiveSub">0 total in window</div>
+          </div>
+        </div>
+
+        <div class="split-card">
+          <div class="split-head">
+            <span><strong>Token Offload Split</strong> (packrun OpenRouter + Local vs. Claude)</span>
+            <span class="mono" id="splitPctLabel">0% offloaded</span>
+          </div>
+          <div class="split-bar">
+            <div class="split-packrun" id="splitPackrun" style="width:0%"></div>
+            <div class="split-claude" id="splitClaude" style="width:0%"></div>
+          </div>
+        </div>
+
+        <div class="model-table-wrap">
+          <table class="usage-table">
+            <thead>
+              <tr>
+                <th>Model</th>
+                <th>Provider</th>
+                <th>Threads (Active)</th>
+                <th>Tokens</th>
+                <th>Cache Hit</th>
+                <th>Window Cost</th>
+                <th>Est. Weekly</th>
+              </tr>
+            </thead>
+            <tbody id="usageTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
   </main>
 </div>
 
@@ -804,7 +1212,7 @@ details[open] .chev { transform: rotate(90deg); }
       <button class="btn-ghost" id="closeNewModal" type="button">Close</button>
     </div>
     <div class="error-banner" id="launchError"></div>
-    <div class="field-grid">
+    <div class="field-grid-3">
       <div class="field">
         <label for="newModel">Model</label>
         <select id="newModel">
@@ -823,6 +1231,17 @@ details[open] .chev { transform: rotate(90deg); }
           <option value="default">default</option>
         </select>
       </div>
+      <div class="field">
+        <label for="newEffort">Effort</label>
+        <select id="newEffort">
+          <option value="">Default</option>
+          <option value="low">low</option>
+          <option value="medium">medium</option>
+          <option value="high">high</option>
+          <option value="xhigh">xhigh</option>
+          <option value="max">max</option>
+        </select>
+      </div>
     </div>
     <div class="field">
       <label for="newCwd">Working Directory / Worktree</label>
@@ -830,7 +1249,7 @@ details[open] .chev { transform: rotate(90deg); }
     </div>
     <div class="field">
       <label for="newLabel">Label (optional)</label>
-      <input id="newLabel" type="text" placeholder="Short title shown in sidebar">
+      <input id="newLabel" type="text" placeholder="Short 2-3 word title shown in sidebar">
     </div>
     <div class="field">
       <label for="newPrompt">Task Brief</label>
@@ -846,6 +1265,8 @@ details[open] .chev { transform: rotate(90deg); }
 <script>
 (function () {
   const state = {
+    view: "threads",
+    usageWindow: "7d",
     sessions: [],
     filter: "all",
     search: "",
@@ -853,13 +1274,23 @@ details[open] .chev { transform: rotate(90deg); }
     activeMeta: null,
     totalItems: 0,
     toolCards: new Map(),
+    collapsedNodes: new Set(),
     pollTimer: null,
+    usagePollTick: 0,
     replyInFlight: false,
+    stopInFlight: false,
+    controlsSyncedFor: null,
     userClearedActive: false,
   };
 
+  const msgRawText = new WeakMap();
+  const COPY_ICON_SVG = '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M3.5 10.5H3a1.5 1.5 0 0 1-1.5-1.5V3A1.5 1.5 0 0 1 3 1.5h6A1.5 1.5 0 0 1 10.5 3v.5"/></svg>';
+  const CHECK_ICON_SVG = '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3.5 8.5 6.5 11.5 12.5 4.5"/></svg>';
+
   const el = {
     sessionList: document.getElementById("sessionList"),
+    navTabs: document.getElementById("navTabs"),
+    activeCountPill: document.getElementById("activeCountPill"),
     hearthCard: document.getElementById("hearthCard"),
     hearthDot: document.getElementById("hearthDot"),
     hearthText: document.getElementById("hearthText"),
@@ -867,17 +1298,40 @@ details[open] .chev { transform: rotate(90deg); }
     filterPills: document.getElementById("filterPills"),
     threadHeader: document.getElementById("threadHeader"),
     hdrTitle: document.getElementById("hdrTitle"),
+    hdrRole: document.getElementById("hdrRole"),
     hdrModel: document.getElementById("hdrModel"),
+    hdrEffort: document.getElementById("hdrEffort"),
     hdrCwd: document.getElementById("hdrCwd"),
     hdrSid: document.getElementById("hdrSid"),
-    hdrUsage: document.getElementById("hdrUsage"),
+    hdrCost: document.getElementById("hdrCost"),
+    hdrCache: document.getElementById("hdrCache"),
+    hdrTokens: document.getElementById("hdrTokens"),
     hdrStatus: document.getElementById("hdrStatus"),
     hdrDot: document.getElementById("hdrDot"),
     hdrStatusText: document.getElementById("hdrStatusText"),
+    hdrStopBtn: document.getElementById("hdrStopBtn"),
     threadScroll: document.getElementById("threadScroll"),
     threadInner: document.getElementById("threadInner"),
+    composerWrap: document.getElementById("composerWrap"),
+    usageView: document.getElementById("usageView"),
+    winPills: document.getElementById("winPills"),
+    kpiTotalCost: document.getElementById("kpiTotalCost"),
+    kpiCostSub: document.getElementById("kpiCostSub"),
+    kpiWeekly: document.getElementById("kpiWeekly"),
+    kpiWeeklySub: document.getElementById("kpiWeeklySub"),
+    kpiCache: document.getElementById("kpiCache"),
+    kpiCacheSub: document.getElementById("kpiCacheSub"),
+    kpiActive: document.getElementById("kpiActive"),
+    kpiActiveSub: document.getElementById("kpiActiveSub"),
+    splitPctLabel: document.getElementById("splitPctLabel"),
+    splitPackrun: document.getElementById("splitPackrun"),
+    splitClaude: document.getElementById("splitClaude"),
+    usageTableBody: document.getElementById("usageTableBody"),
     replyError: document.getElementById("replyError"),
+    replyModel: document.getElementById("replyModel"),
+    replyEffort: document.getElementById("replyEffort"),
     replyInput: document.getElementById("replyInput"),
+    composerStopBtn: document.getElementById("composerStopBtn"),
     replySend: document.getElementById("replySend"),
     composerStatus: document.getElementById("composerStatus"),
     newModal: document.getElementById("newModal"),
@@ -887,6 +1341,7 @@ details[open] .chev { transform: rotate(90deg); }
     launchError: document.getElementById("launchError"),
     newModel: document.getElementById("newModel"),
     newMode: document.getElementById("newMode"),
+    newEffort: document.getElementById("newEffort"),
     newCwd: document.getElementById("newCwd"),
     newLabel: document.getElementById("newLabel"),
     newPrompt: document.getElementById("newPrompt"),
@@ -902,11 +1357,18 @@ details[open] .chev { transform: rotate(90deg); }
       .replace(/'/g, "&#39;");
   }
 
+  function toText(val) {
+    if (val == null) return "";
+    if (typeof val === "string") return val;
+    if (typeof val === "object" && typeof val.value === "string") return val.value;
+    try { return JSON.stringify(val, null, 2); } catch (_) { return String(val); }
+  }
+
   function badgeFamily(model) {
     const m = String(model || "").toLowerCase();
     if (m.includes("deepseek")) return "deepseek";
     if (m.includes("glm")) return "glm";
-    if (m.includes("qwen") || m.includes("vllm")) return "qwen";
+    if (m.includes("qwen") || m.includes("vllm") || m.includes("ollama")) return "qwen";
     if (m.includes("claude") || m.includes("opus") || m.includes("sonnet") || m.includes("haiku") || m.includes("fable")) return "claude";
     return "unknown";
   }
@@ -916,10 +1378,19 @@ details[open] .chev { transform: rotate(90deg); }
     return String(raw).replace(/^OpenRouter\//, "").replace(/\[1m\]$/, "");
   }
 
-  function baseFolder(cwd) {
-    if (!cwd) return "";
-    const parts = String(cwd).replace(/\\/g, "/").replace(/\/+$/, "").split("/");
-    return parts[parts.length - 1] || cwd;
+  function fmtMoney(val, sampled) {
+    const n = Number(val || 0);
+    const prefix = sampled ? "~$" : "$";
+    if (n === 0) return "$0.00";
+    if (n < 0.01) return prefix + n.toFixed(4);
+    return prefix + n.toFixed(2);
+  }
+
+  function fmtTokens(n) {
+    const v = Number(n || 0);
+    if (v >= 1_000_000) return (v / 1_000_000).toFixed(1) + "M";
+    if (v >= 1_000) return (v / 1_000).toFixed(1) + "k";
+    return String(v);
   }
 
   function relTime(iso) {
@@ -927,12 +1398,12 @@ details[open] .chev { transform: rotate(90deg); }
     const t = Date.parse(iso);
     if (Number.isNaN(t)) return "";
     const sec = Math.max(0, Math.floor((Date.now() - t) / 1000));
-    if (sec < 60) return sec + "s ago";
+    if (sec < 60) return sec + "s";
     const min = Math.floor(sec / 60);
-    if (min < 60) return min + "m ago";
+    if (min < 60) return min + "m";
     const hr = Math.floor(min / 60);
-    if (hr < 24) return hr + "h ago";
-    return Math.floor(hr / 24) + "d ago";
+    if (hr < 24) return hr + "h";
+    return Math.floor(hr / 24) + "d";
   }
 
   function fmtClock(iso) {
@@ -955,13 +1426,6 @@ details[open] .chev { transform: rotate(90deg); }
     s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
     s = s.replace(/\u0000C(\d+)\u0000/g, function (_, i) { return codeTokens[Number(i)]; });
     return s;
-  }
-
-  function toText(val) {
-    if (val == null) return "";
-    if (typeof val === "string") return val;
-    if (typeof val === "object" && typeof val.value === "string") return val.value;
-    try { return JSON.stringify(val, null, 2); } catch (_) { return String(val); }
   }
 
   function renderMarkdown(text) {
@@ -1038,12 +1502,27 @@ details[open] .chev { transform: rotate(90deg); }
     if (running === 0) {
       el.hearthDot.className = "status-dot resting";
       el.hearthText.textContent = "The pack is resting by the fire";
-    } else if (running === 1) {
-      el.hearthDot.className = "status-dot running";
-      el.hearthText.textContent = "1 wolf out on the trail";
+      el.activeCountPill.style.display = "none";
     } else {
       el.hearthDot.className = "status-dot running";
-      el.hearthText.textContent = running + " wolves out on the trail";
+      el.hearthText.textContent = running === 1 ? "1 wolf out on the trail" : (running + " wolves out on the trail");
+      el.activeCountPill.style.display = "inline-block";
+      el.activeCountPill.textContent = String(running);
+    }
+  }
+
+  function switchView(view) {
+    state.view = view;
+    for (const b of el.navTabs.querySelectorAll(".nav-tab")) {
+      b.classList.toggle("active", b.dataset.view === view);
+    }
+    const isUsage = view === "usage";
+    el.usageView.classList.toggle("open", isUsage);
+    el.threadScroll.style.display = isUsage ? "none" : "block";
+    el.composerWrap.style.display = isUsage ? "none" : "block";
+    el.threadHeader.style.display = isUsage ? "none" : (state.activeMeta ? "flex" : "none");
+    if (isUsage) {
+      fetchUsage();
     }
   }
 
@@ -1053,69 +1532,196 @@ details[open] .chev { transform: rotate(90deg); }
     state.activeMeta = null;
     state.totalItems = 0;
     state.toolCards.clear();
+    switchView("threads");
     updateHeader(null);
     renderSidebar();
     el.threadInner.innerHTML =
       '<div class="empty-state">' +
-        '<img class="den-hero-art" src="/assets/wolf-fireplace.jpg" alt="Pixel-art wolf sleeping by a cozy fireplace">' +
+        '<img class="den-hero-art" src="/assets/wolf-fireplace.jpg" alt="Pixel-art wolf sleeping by a fireplace">' +
         '<h2>Welcome back to the Den</h2>' +
         '<p>Pull up a chair by the fire. Pick any packrun worker or Wolfe session on the left to watch live tool calls, read thinking blocks, or message a sub-agent directly.</p>' +
       '</div>';
     el.replyError.classList.remove("show");
   }
 
+  function roleBadgeHtml(role) {
+    if (role === "wolfe") return '<span class="role-tag role-wolfe">Wolfe</span>';
+    if (role === "manager") return '<span class="role-tag role-manager">Manager</span>';
+    if (role === "reviewer") return '<span class="role-tag role-reviewer">Reviewer</span>';
+    return "";
+  }
+
+  function buildSessionButton(s, hasKids, isCollapsed, kidCount) {
+    const row = document.createElement("div");
+    row.className = "session-row-wrap";
+
+    if (hasKids) {
+      const tog = document.createElement("button");
+      tog.type = "button";
+      tog.className = "tree-toggle";
+      tog.innerHTML = isCollapsed ? "&#9654;" : "&#9660;";
+      tog.title = isCollapsed ? "Expand workers" : "Collapse workers";
+      tog.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        if (state.collapsedNodes.has(s.id)) state.collapsedNodes.delete(s.id);
+        else state.collapsedNodes.add(s.id);
+        renderSidebar();
+      });
+      row.appendChild(tog);
+    } else {
+      const sp = document.createElement("span");
+      sp.className = "tree-spacer";
+      row.appendChild(sp);
+    }
+
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "session-item" + (s.id === state.activeId && state.view === "threads" ? " active" : "");
+    btn.dataset.id = s.id;
+
+    const fam = badgeFamily(s.resolved_model || s.model);
+    const title = s.display_title || s.label || s.run_id || s.session_id || "Session";
+    const st = s.stats || {};
+    const costBit = st.is_local ? "$0" : (st.total_tokens > 0 ? fmtMoney(st.est_cost_usd, st.cost_is_sampled) : "");
+    const kidsPill = hasKids ? '<span class="kid-count">' + kidCount + '</span>' : "";
+
+    btn.innerHTML =
+      '<div class="session-row-1">' +
+        '<span class="status-dot ' + esc(s.status || "idle") + '"></span>' +
+        '<span class="session-label" title="' + esc(s.label || title) + '">' + esc(title) + '</span>' +
+        kidsPill +
+      '</div>' +
+      '<div class="session-row-2">' +
+        roleBadgeHtml(s.role) +
+        '<span class="badge badge-' + fam + '">' + esc(shortModelName(s)) + '</span>' +
+        (costBit ? '<span class="session-cost-mini">' + esc(costBit) + '</span>' : '') +
+        '<span class="session-time">' + esc(relTime(s.updated_at)) + '</span>' +
+      '</div>';
+
+    btn.addEventListener("click", function () { selectSession(s.id); });
+    row.appendChild(btn);
+    return row;
+  }
+
   function renderSidebar() {
     updateHearth();
     const q = state.search.trim().toLowerCase();
-    const filtered = state.sessions.filter(function (s) {
-      if (state.filter !== "all" && s.source !== state.filter) return false;
-      if (!q) return true;
-      const hay = [s.label, s.model, s.resolved_model, s.cwd, s.session_id].join(" ").toLowerCase();
-      return hay.includes(q);
-    });
+    const hasFilter = state.filter !== "all" || q.length > 0;
 
-    if (!filtered.length) {
-      el.sessionList.innerHTML = '<div style="padding:24px 12px;text-align:center;color:var(--dim);font-size:12.5px">No matching sessions</div>';
+    if (hasFilter) {
+      const filtered = state.sessions.filter(function (s) {
+        if (state.filter !== "all" && s.source !== state.filter) return false;
+        if (!q) return true;
+        const hay = [s.display_title, s.label, s.role, s.model, s.resolved_model, s.cwd, s.session_id].join(" ").toLowerCase();
+        return hay.includes(q);
+      });
+      if (!filtered.length) {
+        el.sessionList.innerHTML = '<div style="padding:24px 12px;text-align:center;color:var(--dim);font-size:12.5px">No matching sessions</div>';
+        return;
+      }
+      const frag = document.createDocumentFragment();
+      for (const s of filtered) {
+        frag.appendChild(buildSessionButton(s, false, false, 0));
+      }
+      el.sessionList.replaceChildren(frag);
       return;
     }
 
-    const frag = document.createDocumentFragment();
-    for (const s of filtered) {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "session-item" + (s.id === state.activeId ? " active" : "");
-      btn.dataset.id = s.id;
+    if (!state.sessions.length) {
+      el.sessionList.innerHTML = '<div style="padding:24px 12px;text-align:center;color:var(--dim);font-size:12.5px">No sessions yet</div>';
+      return;
+    }
 
-      const fam = badgeFamily(s.resolved_model || s.model);
-      const subBadge = s.is_subagent ? '<span class="badge badge-sub">subagent</span>' : "";
-      const folder = baseFolder(s.cwd);
-      btn.innerHTML =
-        '<div class="session-row-1">' +
-          '<span class="status-dot ' + esc(s.status || "idle") + '"></span>' +
-          '<span class="session-label" title="' + esc(s.label) + '">' + esc(s.label) + '</span>' +
-        '</div>' +
-        '<div class="session-row-2">' +
-          '<span class="badge badge-' + fam + '">' + esc(shortModelName(s)) + '</span>' +
-          subBadge +
-          (folder ? '<span class="session-meta-text" title="' + esc(s.cwd) + '">' + esc(folder) + '</span>' : '') +
-          '<span class="session-time">' + esc(relTime(s.updated_at)) + '</span>' +
-        '</div>';
-      btn.addEventListener("click", function () { selectSession(s.id); });
-      frag.appendChild(btn);
+    const byId = new Map();
+    const childrenMap = new Map();
+    for (const s of state.sessions) {
+      byId.set(s.id, s);
+      childrenMap.set(s.id, []);
+    }
+    const roots = [];
+    for (const s of state.sessions) {
+      if (s.parent_id && byId.has(s.parent_id)) {
+        childrenMap.get(s.parent_id).push(s);
+      } else {
+        roots.push(s);
+      }
+    }
+
+    const roleOrder = { wolfe: 0, manager: 1, reviewer: 2, worker: 3 };
+    function latestDescTs(node) {
+      let best = Date.parse(node.updated_at || node.started_at || 0) || 0;
+      for (const c of childrenMap.get(node.id) || []) {
+        const ct = latestDescTs(c);
+        if (ct > best) best = ct;
+      }
+      return best;
+    }
+    roots.sort(function (a, b) {
+      const aKids = (childrenMap.get(a.id) || []).length > 0 ? 0 : 1;
+      const bKids = (childrenMap.get(b.id) || []).length > 0 ? 0 : 1;
+      if (a.role === "wolfe" && b.role !== "wolfe") return -1;
+      if (b.role === "wolfe" && a.role !== "wolfe") return 1;
+      if (aKids !== bKids) return aKids - bKids;
+      return latestDescTs(b) - latestDescTs(a);
+    });
+
+    function renderNode(s, depth) {
+      const kids = childrenMap.get(s.id) || [];
+      kids.sort(function (a, b) {
+        const ra = roleOrder[a.role] ?? 3;
+        const rb = roleOrder[b.role] ?? 3;
+        if (ra !== rb) return ra - rb;
+        return latestDescTs(b) - latestDescTs(a);
+      });
+      const hasKids = kids.length > 0;
+      const isCollapsed = state.collapsedNodes.has(s.id);
+      const wrap = document.createElement("div");
+      wrap.appendChild(buildSessionButton(s, hasKids, isCollapsed, kids.length));
+      if (hasKids && !isCollapsed && depth < 4) {
+        const childBox = document.createElement("div");
+        childBox.className = "tree-children";
+        for (const c of kids) {
+          childBox.appendChild(renderNode(c, depth + 1));
+        }
+        wrap.appendChild(childBox);
+      }
+      return wrap;
+    }
+
+    const frag = document.createDocumentFragment();
+    for (const r of roots) {
+      frag.appendChild(renderNode(r, 0));
     }
     el.sessionList.replaceChildren(frag);
   }
 
   function updateHeader(meta) {
-    if (!meta) {
+    if (!meta || state.view !== "threads") {
       el.threadHeader.style.display = "none";
       return;
     }
     el.threadHeader.style.display = "flex";
-    el.hdrTitle.textContent = meta.label || meta.run_id || meta.session_id || "Session";
+    el.hdrTitle.textContent = meta.display_title || meta.label || meta.run_id || meta.session_id || "Session";
+    el.hdrTitle.title = meta.label || "";
+
+    if (meta.role) {
+      el.hdrRole.style.display = "inline-block";
+      el.hdrRole.className = "role-tag" + (meta.role === "wolfe" ? " role-wolfe" : (meta.role === "manager" ? " role-manager" : (meta.role === "reviewer" ? " role-reviewer" : "")));
+      el.hdrRole.textContent = meta.role;
+    } else {
+      el.hdrRole.style.display = "none";
+    }
+
     const fam = badgeFamily(meta.resolved_model || meta.model);
     el.hdrModel.className = "badge badge-" + fam;
     el.hdrModel.textContent = shortModelName(meta);
+
+    if (meta.effort) {
+      el.hdrEffort.style.display = "inline-block";
+      el.hdrEffort.textContent = "effort: " + meta.effort;
+    } else {
+      el.hdrEffort.style.display = "none";
+    }
 
     el.hdrCwd.textContent = meta.cwd || "(no cwd)";
     el.hdrCwd.title = meta.cwd || "";
@@ -1128,21 +1734,65 @@ details[open] .chev { transform: rotate(90deg); }
       el.hdrSid.style.display = "none";
     }
 
+    const st = meta.stats || {};
     const u = meta.usage || {};
-    const parts = [];
-    if (meta.duration_s != null) parts.push(meta.duration_s + "s");
-    if (u.num_turns != null) parts.push(u.num_turns + " turns");
-    if (u.total_cost_usd != null) parts.push("$" + Number(u.total_cost_usd).toFixed(4));
-    el.hdrUsage.textContent = parts.join(" · ");
+    if (st.total_tokens > 0 || st.est_cost_usd > 0 || st.is_local) {
+      el.hdrCost.style.display = "inline-flex";
+      if (st.is_local) {
+        el.hdrCost.textContent = "$0.00 local";
+        el.hdrCost.title = "Running on local GPU ($0/token)";
+      } else if (st.is_subscription) {
+        el.hdrCost.textContent = fmtMoney(st.est_cost_usd, st.cost_is_sampled) + " equiv";
+        el.hdrCost.title = (st.cost_is_sampled ? "Sampled head+tail " : "") + "API-equivalent cost (covered by Claude sub)";
+      } else {
+        el.hdrCost.textContent = fmtMoney(st.est_cost_usd, st.cost_is_sampled) + " est";
+        el.hdrCost.title = "Estimated OpenRouter API spend";
+      }
+      el.hdrCache.style.display = "inline-flex";
+      el.hdrCache.textContent = (st.cache_hit_pct || 0) + "% cache";
+      el.hdrTokens.style.display = "inline-flex";
+      const tokBits = [fmtTokens(st.total_tokens) + " tok"];
+      if (u.num_turns != null) tokBits.push(u.num_turns + " turns");
+      if (meta.duration_s != null) tokBits.push(meta.duration_s + "s");
+      el.hdrTokens.textContent = tokBits.join(" · ");
+    } else {
+      el.hdrCost.style.display = "none";
+      el.hdrCache.style.display = "none";
+      el.hdrTokens.style.display = "none";
+    }
 
     const status = meta.status || "idle";
     el.hdrDot.className = "status-dot " + status;
     el.hdrStatusText.textContent = status;
 
+    syncComposerControls(meta);
+
+    if (status === "running") {
+      el.hdrStopBtn.style.display = "inline-flex";
+      if (meta.can_stop) {
+        el.hdrStopBtn.disabled = state.stopInFlight;
+        el.hdrStopBtn.innerHTML = state.stopInFlight ? "Stopping..." : "&#9632; Stop";
+        el.hdrStopBtn.title = "Stop running agent process";
+        el.composerStopBtn.style.display = "inline-flex";
+        el.composerStopBtn.disabled = state.stopInFlight;
+        el.composerStopBtn.innerHTML = state.stopInFlight ? "Stopping..." : "&#9632; Stop";
+      } else {
+        el.hdrStopBtn.disabled = true;
+        el.hdrStopBtn.innerHTML = "&#9632; Stop";
+        el.hdrStopBtn.title = "External Claude Desktop/CLI session — stop it in its own window";
+        el.composerStopBtn.style.display = "none";
+      }
+    } else {
+      el.hdrStopBtn.style.display = "none";
+      el.composerStopBtn.style.display = "none";
+    }
+
     const busy = status === "running" || state.replyInFlight;
     const canReply = Boolean(meta.can_reply);
     el.replyInput.disabled = busy || !canReply;
     el.replySend.disabled = busy || !canReply;
+    el.replyModel.disabled = busy || !canReply;
+    el.replyEffort.disabled = busy || !canReply;
     if (!canReply) {
       el.replyInput.placeholder = status === "running"
         ? "Waiting for session_id..."
@@ -1150,11 +1800,84 @@ details[open] .chev { transform: rotate(90deg); }
       el.composerStatus.textContent = "Read-only session";
     } else if (busy) {
       el.replyInput.placeholder = "Agent is working...";
-      el.composerStatus.textContent = "Agent is working — composer unlocks when done";
+      el.composerStatus.textContent = "Agent is working — stop or wait for completion";
     } else {
       el.replyInput.placeholder = "Message this agent directly...";
       el.composerStatus.textContent = "Enter to send · Shift+Enter for newline";
     }
+  }
+
+  function syncComposerControls(meta) {
+    if (!meta) {
+      state.controlsSyncedFor = null;
+      el.replyModel.innerHTML = "";
+      el.replyModel.disabled = true;
+      el.replyEffort.disabled = true;
+      return;
+    }
+    const key = meta.id + "|" + meta.source;
+    if (state.controlsSyncedFor === key) return;
+    state.controlsSyncedFor = key;
+    if (meta.source === "harness") {
+      const opts = [
+        ["deepseek", "deepseek (v4.1-flash)"],
+        ["glm", "glm (5.3-flash)"],
+        ["glm-pro", "glm-pro (5.4)"],
+        ["local-qwen", "local-qwen (Ollama)"],
+        ["local-vllm", "local-vllm (vLLM)"],
+      ];
+      el.replyModel.innerHTML = opts.map(function (o) {
+        return '<option value="' + esc(o[0]) + '">' + esc(o[1]) + '</option>';
+      }).join("");
+      const valid = opts.some(function (o) { return o[0] === meta.model; });
+      el.replyModel.value = valid ? meta.model : "deepseek";
+    } else {
+      const opts = [
+        ["", "Keep current (" + shortModelName(meta) + ")"],
+        ["opus", "opus"],
+        ["sonnet", "sonnet"],
+        ["fable", "fable"],
+        ["haiku", "haiku"],
+      ];
+      el.replyModel.innerHTML = opts.map(function (o) {
+        return '<option value="' + esc(o[0]) + '">' + esc(o[1]) + '</option>';
+      }).join("");
+      el.replyModel.value = "";
+    }
+    el.replyEffort.value = meta.effort || "";
+  }
+
+  function makeCopyBtn(rawText) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "msg-copy-btn";
+    btn.dataset.copyMsg = "1";
+    btn.title = "Copy message to clipboard";
+    btn.innerHTML = COPY_ICON_SVG;
+    msgRawText.set(btn, toText(rawText));
+    return btn;
+  }
+
+  function copyString(text) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      return navigator.clipboard.writeText(text).catch(function () {
+        return fallbackCopy(text);
+      });
+    }
+    return fallbackCopy(text);
+  }
+
+  function fallbackCopy(text) {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    try { document.execCommand("copy"); } catch (_) {}
+    document.body.removeChild(ta);
+    return Promise.resolve();
   }
 
   function isNearBottom() {
@@ -1192,8 +1915,9 @@ details[open] .chev { transform: rotate(90deg); }
       const div = document.createElement("div");
       div.className = "msg-user" + (isOrch ? " from-orch" : "");
       div.innerHTML =
-        '<div class="msg-role"><span>' + esc(item.sender || "User") + '</span><span class="ts">' + esc(fmtClock(item.timestamp)) + '</span></div>' +
+        '<div class="msg-role"><span>' + esc(item.sender || "User") + '</span><span class="msg-role-right"><span class="ts">' + esc(fmtClock(item.timestamp)) + '</span></span></div>' +
         renderMarkdown(item.text || "");
+      div.querySelector(".msg-role-right").appendChild(makeCopyBtn(item.text || ""));
       el.threadInner.appendChild(div);
       return;
     }
@@ -1202,14 +1926,15 @@ details[open] .chev { transform: rotate(90deg); }
       const div = document.createElement("div");
       div.className = "msg-assistant";
       div.innerHTML =
-        '<div class="msg-role"><span>' + esc(item.model || "Assistant") + '</span><span class="ts">' + esc(fmtClock(item.timestamp)) + '</span></div>' +
+        '<div class="msg-role"><span>' + esc(item.model || "Assistant") + '</span><span class="msg-role-right"><span class="ts">' + esc(fmtClock(item.timestamp)) + '</span></span></div>' +
         renderMarkdown(item.text || "");
+      div.querySelector(".msg-role-right").appendChild(makeCopyBtn(item.text || ""));
       el.threadInner.appendChild(div);
       return;
     }
 
     if (item.kind === "thinking") {
-      const text = String(item.text || "");
+      const text = toText(item.text);
       const lines = text.split("\n").length;
       const det = document.createElement("details");
       det.className = "card-collapse";
@@ -1263,7 +1988,7 @@ details[open] .chev { transform: rotate(90deg); }
       if (item.text) {
         const p = document.createElement("div");
         p.style.marginTop = "4px";
-        p.textContent = item.text;
+        p.textContent = toText(item.text);
         div.appendChild(p);
       }
       el.threadInner.appendChild(div);
@@ -1273,7 +1998,7 @@ details[open] .chev { transform: rotate(90deg); }
     if (item.kind === "stderr") {
       const div = document.createElement("div");
       div.className = "msg-stderr";
-      div.textContent = item.text || "";
+      div.textContent = toText(item.text);
       el.threadInner.appendChild(div);
     }
   }
@@ -1285,9 +2010,53 @@ details[open] .chev { transform: rotate(90deg); }
       const data = await res.json();
       state.sessions = Array.isArray(data.sessions) ? data.sessions : [];
       renderSidebar();
-      if (!state.activeId && !state.userClearedActive && state.sessions.length > 0) {
+      if (!state.activeId && !state.userClearedActive && state.sessions.length > 0 && state.view === "threads") {
         await selectSession(state.sessions[0].id);
       }
+    } catch (_) {}
+  }
+
+  async function fetchUsage() {
+    try {
+      const res = await fetch("/api/usage?window=" + encodeURIComponent(state.usageWindow));
+      if (!res.ok) return;
+      const data = await res.json();
+      const s = data.summary || {};
+      el.kpiTotalCost.textContent = fmtMoney(s.packrun_cost_usd, false);
+      el.kpiCostSub.textContent = "All API equiv: " + fmtMoney(s.total_cost_usd, true) + " (Claude sub: " + fmtMoney(s.claude_api_equiv_usd, true) + ")";
+      el.kpiWeekly.textContent = fmtMoney(s.projected_weekly_packrun_usd, false) + "/wk";
+      el.kpiWeeklySub.textContent = "All equiv: " + fmtMoney(s.projected_weekly_usd, true) + "/wk";
+      el.kpiCache.textContent = (s.cache_hit_pct || 0) + "%";
+      el.kpiCacheSub.textContent = fmtTokens(s.cache_read_tokens) + " cache-read / " + fmtTokens(s.total_tokens) + " total";
+      el.kpiActive.textContent = String(s.active_threads || 0);
+      el.kpiActiveSub.textContent = (s.total_threads || 0) + " threads in " + state.usageWindow + " window";
+
+      const off = Number(s.offload_pct || 0);
+      el.splitPctLabel.textContent = off + "% packrun · " + Math.max(0, (100 - off)).toFixed(1) + "% Claude";
+      el.splitPackrun.style.width = off + "%";
+      el.splitClaude.style.width = Math.max(0, 100 - off) + "%";
+
+      const rows = Array.isArray(data.by_model) ? data.by_model : [];
+      if (!rows.length) {
+        el.usageTableBody.innerHTML = '<tr><td colspan="7" style="text-align:center;color:var(--dim);padding:24px">No sessions in this window</td></tr>';
+        return;
+      }
+      const frag = document.createDocumentFragment();
+      for (const r of rows) {
+        const tr = document.createElement("tr");
+        const costText = r.is_local ? "$0.00 (local)" : fmtMoney(r.est_cost_usd, r.any_sampled) + (r.is_subscription ? " equiv" : "");
+        const wkText = r.is_local ? "$0.00/wk" : fmtMoney(r.projected_weekly_usd, r.any_sampled) + "/wk";
+        tr.innerHTML =
+          '<td><span class="badge badge-' + esc(r.family || "unknown") + '">' + esc(r.model) + '</span></td>' +
+          '<td style="color:var(--muted)">' + esc(r.provider) + '</td>' +
+          '<td class="mono">' + esc(r.total_threads) + (r.active_threads > 0 ? ' <span style="color:var(--ok)">(' + esc(r.active_threads) + ' live)</span>' : '') + '</td>' +
+          '<td class="mono">' + esc(fmtTokens(r.total_tokens)) + '</td>' +
+          '<td class="mono"><span class="mini-bar-bg"><span class="mini-bar-fill" style="width:' + Math.min(100, Number(r.cache_hit_pct || 0)) + '%"></span></span>' + esc(r.cache_hit_pct) + '%</td>' +
+          '<td class="mono">' + esc(costText) + '</td>' +
+          '<td class="mono">' + esc(wkText) + '</td>';
+        frag.appendChild(tr);
+      }
+      el.usageTableBody.replaceChildren(frag);
     } catch (_) {}
   }
 
@@ -1299,12 +2068,15 @@ details[open] .chev { transform: rotate(90deg); }
     state.toolCards.clear();
     el.threadInner.innerHTML = "";
     el.replyError.classList.remove("show");
+    if (state.view !== "threads") {
+      switchView("threads");
+    }
     renderSidebar();
     await pollActive(true);
   }
 
   async function pollActive(forceScroll) {
-    if (!state.activeId) return;
+    if (!state.activeId || state.view !== "threads") return;
     try {
       const stick = forceScroll || isNearBottom();
       const url = "/api/sessions/" + encodeURIComponent(state.activeId) + "?after=" + state.totalItems;
@@ -1342,7 +2114,11 @@ details[open] .chev { transform: rotate(90deg); }
       const res = await fetch("/api/sessions/" + encodeURIComponent(state.activeId) + "/reply", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ message: msg }),
+        body: JSON.stringify({
+          message: msg,
+          model: el.replyModel.value,
+          effort: el.replyEffort.value,
+        }),
       });
       const data = await res.json().catch(function () { return {}; });
       if (!res.ok) {
@@ -1367,11 +2143,39 @@ details[open] .chev { transform: rotate(90deg); }
     }
   }
 
+  async function stopActiveSession() {
+    if (!state.activeId || state.stopInFlight) return;
+    el.replyError.classList.remove("show");
+    state.stopInFlight = true;
+    updateHeader(state.activeMeta);
+    try {
+      const res = await fetch("/api/sessions/" + encodeURIComponent(state.activeId) + "/stop", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+      const data = await res.json().catch(function () { return {}; });
+      if (!res.ok) {
+        el.replyError.textContent = data.error || ("Failed to stop process (HTTP " + res.status + ")");
+        el.replyError.classList.add("show");
+      }
+      await fetchSessions();
+      await pollActive(false);
+    } catch (err) {
+      el.replyError.textContent = "Network error stopping process: " + err.message;
+      el.replyError.classList.add("show");
+    } finally {
+      state.stopInFlight = false;
+      updateHeader(state.activeMeta);
+    }
+  }
+
   async function launchWorker() {
     el.launchError.classList.remove("show");
     const payload = {
       model: el.newModel.value,
       permission_mode: el.newMode.value,
+      effort: el.newEffort.value,
       cwd: el.newCwd.value.trim(),
       label: el.newLabel.value.trim(),
       prompt: el.newPrompt.value.trim(),
@@ -1409,6 +2213,22 @@ details[open] .chev { transform: rotate(90deg); }
     }
   }
 
+  el.navTabs.addEventListener("click", function (ev) {
+    const btn = ev.target.closest(".nav-tab");
+    if (!btn) return;
+    switchView(btn.dataset.view || "threads");
+  });
+
+  el.winPills.addEventListener("click", function (ev) {
+    const btn = ev.target.closest(".win-btn");
+    if (!btn) return;
+    state.usageWindow = btn.dataset.win || "7d";
+    for (const b of el.winPills.querySelectorAll(".win-btn")) {
+      b.classList.toggle("active", b === btn);
+    }
+    fetchUsage();
+  });
+
   el.searchInput.addEventListener("input", function () {
     state.search = el.searchInput.value;
     renderSidebar();
@@ -1437,15 +2257,31 @@ details[open] .chev { transform: rotate(90deg); }
   });
 
   el.threadInner.addEventListener("click", function (ev) {
+    const msgBtn = ev.target.closest("[data-copy-msg]");
+    if (msgBtn) {
+      const raw = msgRawText.get(msgBtn) || "";
+      copyString(raw).then(function () {
+        msgBtn.classList.add("copied");
+        msgBtn.innerHTML = CHECK_ICON_SVG + "<span>Copied</span>";
+        setTimeout(function () {
+          msgBtn.classList.remove("copied");
+          msgBtn.innerHTML = COPY_ICON_SVG;
+        }, 1200);
+      });
+      return;
+    }
     const btn = ev.target.closest("[data-copy-code]");
-    if (!btn || !navigator.clipboard) return;
+    if (!btn) return;
     const pre = btn.closest(".code-wrap").querySelector("pre");
     if (!pre) return;
-    navigator.clipboard.writeText(pre.textContent || "").then(function () {
+    copyString(pre.textContent || "").then(function () {
       btn.textContent = "Copied";
       setTimeout(function () { btn.textContent = "Copy"; }, 1200);
-    }).catch(function () {});
+    });
   });
+
+  el.hdrStopBtn.addEventListener("click", stopActiveSession);
+  el.composerStopBtn.addEventListener("click", stopActiveSession);
 
   el.replyInput.addEventListener("input", function () {
     el.replyInput.style.height = "auto";
@@ -1479,6 +2315,10 @@ details[open] .chev { transform: rotate(90deg); }
   state.pollTimer = setInterval(function () {
     fetchSessions();
     pollActive(false);
+    if (state.view === "usage") {
+      state.usagePollTick = (state.usagePollTick + 1) % 4;
+      if (state.usagePollTick === 0) fetchUsage();
+    }
   }, 1200);
 })();
 </script>
