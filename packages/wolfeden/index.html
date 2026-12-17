@@ -2054,9 +2054,32 @@ table.usage-table tr:last-child td { border-bottom: none; }
   .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 820px) {
-  .app { grid-template-columns: 1fr; grid-template-rows: 44vh 1fr; }
+  .app { grid-template-columns: 1fr; grid-template-rows: minmax(0, 38vh) 1fr; }
   .app.sidebar-collapsed { grid-template-columns: 1fr; grid-template-rows: 0 1fr; }
   .sidebar { border-right: none; border-bottom: 1px solid var(--border); }
+  .sidebar-hearth { display: none !important; }
+  .sidebar-top {
+    position: relative;
+    padding: 10px 12px 8px;
+    gap: 6px;
+    background-image: linear-gradient(180deg, rgba(16, 12, 10, 0.48) 0%, rgba(19, 15, 12, 0.80) 58%, var(--sidebar) 100%), url("/assets/wolf-fireplace.jpg");
+    background-size: cover;
+    background-position: center 58%;
+    background-repeat: no-repeat;
+  }
+  .sidebar-top .brand { text-shadow: 0 1px 4px rgba(0, 0, 0, 0.92); }
+  .sidebar-top .brand-sub { color: rgba(242, 224, 206, 0.88); text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9); }
+  .sidebar-top .btn-new { background: rgba(232, 156, 82, 0.28); backdrop-filter: blur(6px); }
+  .sidebar-top .btn-icon,
+  .sidebar-top .nav-tabs,
+  .sidebar-top .search-input,
+  .sidebar-top .cmd-trigger,
+  .sidebar-top .filter-select,
+  .sidebar-top .filter-toggle-btn {
+    background: rgba(20, 16, 13, 0.78);
+    backdrop-filter: blur(6px);
+  }
+  .den-hero-art { max-height: 150px; object-fit: cover; object-position: center 60%; }
   .side-drawer.open { position: absolute; right: 0; top: 0; bottom: 0; z-index: 25; width: min(92vw, 400px); max-width: 92vw; }
 }
 </style>
@@ -2526,21 +2549,26 @@ table.usage-table tr:last-child td { border-bottom: none; }
           <div class="settings-card-head">
             <div>
               <h2>Low-Spend Mode &amp; Quota Guard</h2>
-              <p class="settings-card-sub">Warns at 95% of your Claude daily/weekly budget and auto-switches at 100% to GLM-5.4 (Betas) + Qwen4 (Pups).</p>
+              <p class="settings-card-sub">Checks live Claude Code 5h/7d usage limits, warns at 95%, and activates Alpha-gated Low-Spend Mode at 100%.</p>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <span class="overage-pill" id="quotaSourcePill">Checking...</span>
+              <button class="btn-ghost" id="refreshQuotaBtn" type="button" style="font-size:11.5px;padding:4px 10px">Refresh</button>
             </div>
           </div>
+          <div class="mono" id="quotaHintText" style="display:none;font-size:11px;color:var(--warn)"></div>
           <div class="quota-grid">
             <div class="quota-box">
               <div style="display:flex;justify-content:space-between;font-size:12px">
-                <span>Daily Claude Usage</span>
-                <span class="mono" id="dailyQuotaText">$0.00 / $40.00 (0%)</span>
+                <span id="dailyQuotaLabel">5-Hour Session Limit</span>
+                <span class="mono" id="dailyQuotaText">0%</span>
               </div>
               <div class="quota-bar-bg"><div class="quota-bar-fill" id="dailyQuotaFill"></div></div>
             </div>
             <div class="quota-box">
               <div style="display:flex;justify-content:space-between;font-size:12px">
-                <span>Weekly Claude Usage</span>
-                <span class="mono" id="weeklyQuotaText">$0.00 / $200.00 (0%)</span>
+                <span id="weeklyQuotaLabel">7-Day Weekly Limit</span>
+                <span class="mono" id="weeklyQuotaText">0%</span>
               </div>
               <div class="quota-bar-bg"><div class="quota-bar-fill" id="weeklyQuotaFill"></div></div>
             </div>
@@ -2548,27 +2576,27 @@ table.usage-table tr:last-child td { border-bottom: none; }
           <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
             <label style="display:inline-flex;align-items:center;gap:7px;cursor:pointer;font-size:12.5px;color:var(--text)">
               <input type="checkbox" id="lowSpendToggle" style="accent-color:var(--warn);cursor:pointer">
-              <span>Low-Spend Mode (Beta &rarr; GLM-5.4 &middot; Pup &rarr; Qwen4)</span>
+              <span>Low-Spend Mode (Alpha sole Opus gate &middot; Betas idle &middot; DeepSeek/GLM builders &middot; GLM-5.4 plan review &middot; Qwen4 read-only)</span>
             </label>
-            <span class="mono" style="color:var(--warn)">Warning: code quality may suffer</span>
+            <span class="mono" style="color:var(--warn)">2&ndash;3 cards max</span>
           </div>
           <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
             <label style="display:inline-flex;align-items:center;gap:7px;cursor:pointer;font-size:12.5px;color:var(--text)">
               <input type="checkbox" id="lowSpendAutoToggle" style="accent-color:var(--claude);cursor:pointer" checked>
-              <span>Auto-enable Low-Spend Mode when daily or weekly Claude limit is reached</span>
+              <span>Auto-enable Low-Spend Mode when Claude Code 5h/7d limit reaches 100%</span>
             </label>
             <span class="mono" style="color:var(--dim)">Alerts at 95%</span>
           </div>
           <div style="display:grid;grid-template-columns:1fr 1fr auto;gap:8px;align-items:end">
             <div class="field">
-              <label for="dailyLimitInput">Daily Limit ($ equiv, 0=off)</label>
+              <label for="dailyLimitInput">Offline Fallback 24h Cap ($ equiv, 0=off)</label>
               <input id="dailyLimitInput" type="number" min="0" max="100000" step="1">
             </div>
             <div class="field">
-              <label for="weeklyLimitInput">Weekly Limit ($ equiv, 0=off)</label>
+              <label for="weeklyLimitInput">Offline Fallback 7d Cap ($ equiv, 0=off)</label>
               <input id="weeklyLimitInput" type="number" min="0" max="100000" step="5">
             </div>
-            <button class="btn-ghost" id="saveSpendLimitsBtn" type="button" style="font-size:12px;padding:6px 12px;height:33px">Save Limits</button>
+            <button class="btn-ghost" id="saveSpendLimitsBtn" type="button" style="font-size:12px;padding:6px 12px;height:33px">Save Fallback</button>
           </div>
           <div class="maint-box" id="maintenanceModeBox">
             <label style="display:inline-flex;align-items:center;gap:7px;cursor:pointer;font-size:12.5px;color:#f8c2c0;font-weight:600">
@@ -2585,7 +2613,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
               </select>
               <button class="btn-ghost" id="notifyPackBtn" type="button" style="font-size:12px;padding:5px 11px">Notify Pack Now</button>
             </div>
-            <span class="mono" id="notifyPackStatus" style="color:var(--dim)">Hook also injects active mode on next prompt</span>
+            <span class="mono" id="notifyPackStatus" style="color:var(--dim)">Keep on Alpha only during Low-Spend so idle Betas stay asleep</span>
           </div>
         </div>
 
@@ -3051,8 +3079,13 @@ table.usage-table tr:last-child td { border-bottom: none; }
     ngrokSaveMsg: document.getElementById("ngrokSaveMsg"),
     saveNgrokBtn: document.getElementById("saveNgrokBtn"),
     spendBanners: document.getElementById("spendBanners"),
+    quotaSourcePill: document.getElementById("quotaSourcePill"),
+    quotaHintText: document.getElementById("quotaHintText"),
+    refreshQuotaBtn: document.getElementById("refreshQuotaBtn"),
+    dailyQuotaLabel: document.getElementById("dailyQuotaLabel"),
     dailyQuotaText: document.getElementById("dailyQuotaText"),
     dailyQuotaFill: document.getElementById("dailyQuotaFill"),
+    weeklyQuotaLabel: document.getElementById("weeklyQuotaLabel"),
     weeklyQuotaText: document.getElementById("weeklyQuotaText"),
     weeklyQuotaFill: document.getElementById("weeklyQuotaFill"),
     lowSpendToggle: document.getElementById("lowSpendToggle"),
@@ -4401,30 +4434,87 @@ table.usage-table tr:last-child td { border-bottom: none; }
     }
   }
 
+  function fmtQuotaReset(isoStr) {
+    if (!isoStr) return "";
+    try {
+      const ms = new Date(isoStr).getTime() - Date.now();
+      if (!Number.isFinite(ms) || ms <= 0) return "";
+      const mins = Math.round(ms / 60000);
+      if (mins < 60) return "resets " + mins + "m";
+      const hrs = Math.floor(mins / 60);
+      if (hrs < 24) return "resets " + hrs + "h " + (mins % 60) + "m";
+      return "resets " + Math.floor(hrs / 24) + "d " + (hrs % 24) + "h";
+    } catch (_) {
+      return "";
+    }
+  }
+
   function renderSpendGuard(sg) {
     if (!sg || typeof sg !== "object") return;
     state.spendGuard = sg;
+    const isLiveQuota = Boolean(sg.quota_live);
+    const hasDesktopSample = sg.quota_source === "claude_desktop" && (sg.seven_day_pct != null || sg.five_hour_pct != null);
     const dUsd = Number(sg.daily_claude_usd || 0);
     const dLim = Number(sg.daily_limit_usd || 0);
-    const dPct = Number(sg.daily_pct || 0);
+    const dPct = sg.five_hour_pct != null ? Number(sg.five_hour_pct) : Number(sg.daily_pct || 0);
     const wUsd = Number(sg.weekly_claude_usd || 0);
     const wLim = Number(sg.weekly_limit_usd || 0);
-    const wPct = Number(sg.weekly_pct || 0);
+    const wPct = sg.seven_day_pct != null ? Number(sg.seven_day_pct) : Number(sg.weekly_pct || 0);
 
+    if (el.quotaSourcePill) {
+      el.quotaSourcePill.textContent = sg.quota_source_label || (isLiveQuota ? "Claude Code Live" : "Local Fallback");
+      el.quotaSourcePill.style.color = isLiveQuota ? "var(--ok)" : (hasDesktopSample ? "var(--warn)" : "var(--dim)");
+    }
+    if (el.quotaHintText) {
+      if (sg.quota_hint) {
+        el.quotaHintText.textContent = sg.quota_hint;
+        el.quotaHintText.style.display = "block";
+      } else {
+        el.quotaHintText.style.display = "none";
+      }
+    }
+
+    if (el.dailyQuotaLabel) {
+      el.dailyQuotaLabel.textContent = (isLiveQuota || hasDesktopSample)
+        ? "5-Hour Session Limit (Claude Code)"
+        : "24h Usage (Est. Fallback)";
+    }
     if (el.dailyQuotaText) {
-      el.dailyQuotaText.textContent = "$" + dUsd.toFixed(2) + (dLim > 0 ? (" / $" + dLim.toFixed(0) + " (" + dPct.toFixed(0) + "%)") : " (limit off)");
+      if (sg.five_hour_pct != null) {
+        const rst = fmtQuotaReset(sg.five_hour_resets_at);
+        el.dailyQuotaText.textContent = Number(sg.five_hour_pct).toFixed(0) + "% used" + (rst ? (" · " + rst) : "") + (sg.quota_is_stale ? " (stale)" : "");
+      } else if (isLiveQuota || hasDesktopSample) {
+        el.dailyQuotaText.textContent = "n/a in cache";
+      } else {
+        el.dailyQuotaText.textContent = "$" + dUsd.toFixed(2) + (dLim > 0 ? (" / $" + dLim.toFixed(0) + " (" + Number(sg.daily_pct || 0).toFixed(0) + "%)") : " (fallback off)");
+      }
     }
     if (el.dailyQuotaFill) {
-      el.dailyQuotaFill.style.width = Math.min(100, dPct) + "%";
-      el.dailyQuotaFill.className = "quota-bar-fill" + (dPct >= 100 ? " over" : (dPct >= 95 ? " warn" : ""));
+      const fillD = sg.five_hour_pct != null ? Number(sg.five_hour_pct) : (isLiveQuota ? 0 : Number(sg.daily_pct || 0));
+      el.dailyQuotaFill.style.width = Math.min(100, fillD) + "%";
+      el.dailyQuotaFill.className = "quota-bar-fill" + (fillD >= 100 ? " over" : (fillD >= 95 ? " warn" : ""));
+    }
+
+    if (el.weeklyQuotaLabel) {
+      el.weeklyQuotaLabel.textContent = (isLiveQuota || hasDesktopSample)
+        ? "7-Day Weekly Limit (Claude Code)"
+        : "7d Weekly Usage (Est. Fallback)";
     }
     if (el.weeklyQuotaText) {
-      el.weeklyQuotaText.textContent = "$" + wUsd.toFixed(2) + (wLim > 0 ? (" / $" + wLim.toFixed(0) + " (" + wPct.toFixed(0) + "%)") : " (limit off)");
+      if (sg.seven_day_pct != null) {
+        const rstW = fmtQuotaReset(sg.seven_day_resets_at);
+        const staleTag = sg.quota_is_stale ? " (last cached)" : "";
+        el.weeklyQuotaText.textContent = Number(sg.seven_day_pct).toFixed(0) + "% used" + (rstW ? (" · " + rstW) : "") + staleTag;
+      } else {
+        el.weeklyQuotaText.textContent = "$" + wUsd.toFixed(2) + (wLim > 0 ? (" / $" + wLim.toFixed(0) + " (" + Number(sg.weekly_pct || 0).toFixed(0) + "%)") : " (fallback off)");
+      }
     }
     if (el.weeklyQuotaFill) {
-      el.weeklyQuotaFill.style.width = Math.min(100, wPct) + "%";
-      el.weeklyQuotaFill.className = "quota-bar-fill" + (wPct >= 100 ? " over" : (wPct >= 95 ? " warn" : ""));
+      const fillW = sg.seven_day_pct != null ? Number(sg.seven_day_pct) : Number(sg.weekly_pct || 0);
+      el.weeklyQuotaFill.style.width = Math.min(100, fillW) + "%";
+      el.weeklyQuotaFill.className = "quota-bar-fill" + (fillW >= 100 ? " over" : (fillW >= 95 ? " warn" : ""));
     }
+
     const lowOn = Boolean(sg.effective_low_spend);
     const maintOn = Boolean(lowOn && sg.maintenance_mode);
     if (el.lowSpendToggle) el.lowSpendToggle.checked = lowOn;
@@ -4439,10 +4529,10 @@ table.usage-table tr:last-child td { border-bottom: none; }
       if (sg.warning_95 && !lowOn) {
         const hitWhy = sg.rate_limit_detected
           ? "Claude Code rate-limit detected."
-          : ("Claude usage reached " + Number(sg.peak_pct || 0).toFixed(0) + "% of your configured budget.");
+          : ("Claude usage reached " + Number(sg.peak_pct || 0).toFixed(0) + "% of your Claude Code limit.");
         bars.push(
           '<div class="spend-banner warn95">' +
-            '<span><strong>95% Usage Warning:</strong> ' + esc(hitWhy) + ' Consider enabling Low-Spend Mode (Beta &rarr; GLM-5.4, Pup &rarr; Qwen4).</span>' +
+            '<span><strong>95% Usage Warning:</strong> ' + esc(hitWhy) + ' Consider enabling Low-Spend Mode (Alpha sole gate · DeepSeek/GLM builders · GLM-5.4 review).</span>' +
             '<button type="button" class="btn-ghost" data-spend-act="enable-low" style="font-size:11.5px;padding:3px 9px">Enable Low-Spend</button>' +
           '</div>'
         );
@@ -4450,7 +4540,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
       if (lowOn) {
         bars.push(
           '<div class="spend-banner lowspend">' +
-            '<span><strong>Low-Spend Mode Active' + (sg.auto_triggered ? ' (auto-switched at 100%)' : '') + ':</strong> Defaulting Betas to <strong>GLM-5.4</strong> and Pups to <strong>Qwen4</strong>. <em>Code quality may suffer.</em></span>' +
+            '<span><strong>Low-Spend Mode Active' + (sg.auto_triggered ? ' (auto-switched at 100%)' : '') + ':</strong> Alpha (Opus) sole gate &middot; Betas idle &middot; Builders: <strong>DeepSeek/GLM</strong> &middot; Reviewers: <strong>GLM-5.4 (plan)</strong> &middot; Qwen4: read-only/tests.</span>' +
             '<span style="display:inline-flex;gap:6px">' +
               '<button type="button" class="btn-ghost" data-spend-act="notify-alpha" style="font-size:11.5px;padding:3px 9px">Notify Wolfe</button>' +
               '<button type="button" class="btn-ghost" data-spend-act="open-settings" style="font-size:11.5px;padding:3px 9px">Settings</button>' +
@@ -4481,8 +4571,8 @@ table.usage-table tr:last-child td { border-bottom: none; }
             sg.limit_reached ? "WolfeDen: Claude Limit Reached" : "WolfeDen: 95% Usage Warning",
             {
               body: sg.limit_reached
-                ? "Low-Spend Mode (Beta -> GLM-5.4, Pup -> Qwen4). Code quality may suffer."
-                : ("Claude spend reached " + Number(sg.peak_pct || 0).toFixed(0) + "% of limit."),
+                ? "Alpha-gated Low-Spend Mode: Betas idle, Builders -> DeepSeek/GLM, Review -> GLM-5.4 (plan), Qwen4 -> read-only."
+                : ("Claude Code quota reached " + Number(sg.peak_pct || 0).toFixed(0) + "%."),
               icon: "/assets/wolf-icon-192.png",
               tag: "wolfeden-spend-guard",
             }
@@ -5254,14 +5344,14 @@ table.usage-table tr:last-child td { border-bottom: none; }
     const lowOn = Boolean(state.spendGuard && state.spendGuard.effective_low_spend);
     const maintOn = Boolean(lowOn && state.spendGuard && state.spendGuard.maintenance_mode);
     if (lowOn) {
-      el.newModel.value = "local-vllm";
+      el.newModel.value = el.newPerm.value === "plan" ? "local-vllm" : "deepseek";
     }
     if (el.launchSpendNotice) {
       if (maintOn) {
-        el.launchSpendNotice.textContent = "Maintenance Mode + Low-Spend active: defaulting Pup to Qwen4 and prepending incident-watch-only instruction. Code quality may suffer.";
+        el.launchSpendNotice.textContent = "Maintenance Mode + Low-Spend active: Alpha is sole Opus gate; prepending incident-watch-only instruction.";
         el.launchSpendNotice.classList.add("show");
       } else if (lowOn) {
-        el.launchSpendNotice.textContent = "Low-Spend Mode active: defaulting Pup to Qwen4 (Beta -> GLM-5.4). Warning: code quality may suffer.";
+        el.launchSpendNotice.textContent = "Low-Spend Mode active: Builders -> deepseek (glm for stubborn bugs) · Reviewers -> glm-pro (plan) · Qwen4 -> read-only/tests.";
         el.launchSpendNotice.classList.add("show");
       } else {
         el.launchSpendNotice.classList.remove("show");
@@ -6095,9 +6185,30 @@ table.usage-table tr:last-child td { border-bottom: none; }
       });
       el.saveSpendLimitsBtn.textContent = "Saved!";
       setTimeout(function () {
-        el.saveSpendLimitsBtn.textContent = "Save Limits";
+        el.saveSpendLimitsBtn.textContent = "Save Fallback";
         el.saveSpendLimitsBtn.disabled = false;
       }, 1200);
+    });
+  }
+  if (el.refreshQuotaBtn) {
+    el.refreshQuotaBtn.addEventListener("click", async function () {
+      el.refreshQuotaBtn.disabled = true;
+      el.refreshQuotaBtn.textContent = "Checking...";
+      try {
+        const res = await fetch("/api/spend-guard/refresh", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: "{}",
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (data.spend_guard) renderSpendGuard(data.spend_guard);
+        }
+      } catch (_) {
+      } finally {
+        el.refreshQuotaBtn.disabled = false;
+        el.refreshQuotaBtn.textContent = "Refresh";
+      }
     });
   }
 

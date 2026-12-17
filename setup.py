@@ -23,6 +23,8 @@ import os
 import platform
 import re
 import shutil
+import stat
+import struct
 import subprocess
 import sys
 import textwrap
@@ -662,6 +664,133 @@ def install_spend_guard_hook(dry_run: bool = False) -> tuple[bool, str]:
     return True, f"installed spend-guard hook -> {dst} (registered UserPromptSubmit)"
 
 
+def ensure_wolf_icon_ico(dry_run: bool = False) -> Path | None:
+    """Create packages/wolfeden/assets/wolf-icon.ico from wolf-icon-192.png if needed."""
+    assets_dir = WOLFEDEN_DIR / "assets"
+    ico_path = assets_dir / "wolf-icon.ico"
+    if ico_path.is_file():
+        return ico_path
+    png_path = assets_dir / "wolf-icon-192.png"
+    if not png_path.is_file() or dry_run:
+        return ico_path if ico_path.is_file() else None
+    png = png_path.read_bytes()
+    header = struct.pack("<HHH", 0, 1, 1)
+    entry = struct.pack("<BBBBHHII", 192, 192, 0, 0, 1, 32, len(png), 22)
+    ico_path.write_bytes(header + entry + png)
+    return ico_path
+
+
+def install_desktop_app_shortcuts(
+    create_desktop: bool = True,
+    create_startup: bool = False,
+    dry_run: bool = False,
+) -> tuple[bool, str]:
+    """Create standalone Edge/Chrome app-mode shortcuts that auto-start WolfeDen server first."""
+    sys_name = platform.system()
+    if sys_name == "Windows":
+        vbs_path = WOLFEDEN_DIR / "launch-wolfeden.vbs"
+        if not vbs_path.is_file():
+            return False, f"missing Windows launcher at {vbs_path}"
+        ico_path = ensure_wolf_icon_ico(dry_run=dry_run)
+        icon_loc = f"{ico_path},0" if ico_path and (ico_path.is_file() or dry_run) else ""
+        appdata = Path(os.environ.get("APPDATA") or (Path.home() / "AppData" / "Roaming"))
+        targets = [appdata / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "WolfeDen.lnk"]
+        if create_desktop:
+            desk = Path.home() / "Desktop"
+            onedrive_desk = Path.home() / "OneDrive" / "Desktop"
+            desk_dir = onedrive_desk if (onedrive_desk.is_dir() and not (desk / "desktop.ini").is_file()) else desk
+            targets.append(desk_dir / "WolfeDen.lnk")
+        if create_startup:
+            targets.append(appdata / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup" / "WolfeDen.lnk")
+        if dry_run:
+            return True, "would create app shortcuts: " + ", ".join(str(p) for p in targets)
+        wscript = str(Path(os.environ.get("SystemRoot") or r"C:\Windows") / "System32" / "wscript.exe")
+        vbs_q = json.dumps(str(vbs_path))
+        wd_q = json.dumps(str(WOLFEDEN_DIR))
+        icon_q = json.dumps(icon_loc)
+        wscript_q = json.dumps(wscript)
+        ps_lines = ["$shell = New-Object -ComObject WScript.Shell"]
+        for lp in targets:
+            lp.parent.mkdir(parents=True, exist_ok=True)
+            lp_q = json.dumps(str(lp))
+            ps_lines.extend([
+                f"$sc = $shell.CreateShortcut({lp_q})",
+                f"$sc.TargetPath = {wscript_q}",
+                f"$sc.Arguments = {vbs_q}",
+                f"$sc.WorkingDirectory = {wd_q}",
+                "$sc.Description = \"Start WolfeDen server and open WolfeDen web app\"",
+            ])
+            if icon_loc:
+                ps_lines.append(f"$sc.IconLocation = {icon_q}")
+            ps_lines.append("$sc.Save()")
+        rc, out = run_quiet(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "; ".join(ps_lines)], timeout=20)
+        if rc != 0:
+            return False, f"shortcut creation failed: {out}"
+        return True, "created WolfeDen app shortcuts -> " + ", ".join(p.name for p in targets)
+
+    launcher_cmd = (
+        f'python3 -c "import urllib.request,subprocess,time,sys;'
+        f"u='http://127.0.0.1:{DEFAULT_WOLFEDEN_PORT}/';"
+        f"ok=False\ntry:\n ok=urllib.request.urlopen(u,timeout=1.5).status<400\nexcept Exception: pass\n"
+        f"if not ok: subprocess.Popen([sys.executable,{json.dumps(str(WOLFEDEN_DIR / 'server.py'))},'--port','{DEFAULT_WOLFEDEN_PORT}'],start_new_session=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)\n"
+        f'for _ in range(40):\n try:\n  if urllib.request.urlopen(u,timeout=1).status<400: break\n except Exception: time.sleep(0.2)\n"'
+    )
+    if sys_name == "Darwin":
+        app_cmd = Path.home() / "Applications" / "WolfeDen.command"
+        if dry_run:
+            return True, f"would create macOS launcher -> {app_cmd}"
+        app_cmd.parent.mkdir(parents=True, exist_ok=True)
+        script = (
+            "#!/usr/bin/env bash\n"
+            f"{launcher_cmd}\n"
+            f'if [ -d "/Applications/Microsoft Edge.app" ]; then\n'
+            f'  open -na "Microsoft Edge" --args --app="http://127.0.0.1:{DEFAULT_WOLFEDEN_PORT}/"\n'
+            f'elif [ -d "/Applications/Google Chrome.app" ]; then\n'
+            f'  open -na "Google Chrome" --args --app="http://127.0.0.1:{DEFAULT_WOLFEDEN_PORT}/"\n'
+            f"else\n"
+            f'  open "http://127.0.0.1:{DEFAULT_WOLFEDEN_PORT}/"\n'
+            f"fi\n"
+        )
+        app_cmd.write_text(script, encoding="utf-8", newline="\n")
+        app_cmd.chmod(app_cmd.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP)
+        return True, f"created macOS app launcher -> {app_cmd}"
+
+    desktop_file = Path.home() / ".local" / "share" / "applications" / "wolfeden.desktop"
+    if dry_run:
+        return True, f"would create desktop entry -> {desktop_file}"
+    desktop_file.parent.mkdir(parents=True, exist_ok=True)
+    helper_sh = Path.home() / ".local" / "bin" / "wolfeden-app"
+    helper_sh.parent.mkdir(parents=True, exist_ok=True)
+    helper_sh.write_text(
+        "#!/usr/bin/env bash\n"
+        f"{launcher_cmd}\n"
+        "for br in microsoft-edge google-chrome chromium chromium-browser; do\n"
+        "  if command -v \"$br\" >/dev/null 2>&1; then\n"
+        f"    nohup \"$br\" --app=\"http://127.0.0.1:{DEFAULT_WOLFEDEN_PORT}/\" >/dev/null 2>&1 &\n"
+        "    exit 0\n"
+        "  fi\n"
+        "done\n"
+        f"xdg-open \"http://127.0.0.1:{DEFAULT_WOLFEDEN_PORT}/\" >/dev/null 2>&1 &\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    helper_sh.chmod(helper_sh.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP)
+    icon_png = WOLFEDEN_DIR / "assets" / "wolf-icon-192.png"
+    desktop_file.write_text(
+        "[Desktop Entry]\n"
+        "Type=Application\n"
+        "Name=WolfeDen\n"
+        "Comment=Start WolfeDen server and open standalone app\n"
+        f"Exec={helper_sh}\n"
+        f"Icon={icon_png}\n"
+        "Terminal=false\n"
+        "Categories=Development;Utility;\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    return True, f"created desktop entry -> {desktop_file}"
+
+
 def run_act3_wolfepack(t: Theme, env: dict[str, object], demo: bool) -> None:
     print_act_header(
         t, 3, 7, "WolfePack: Your Team Playbook",
@@ -847,6 +976,7 @@ def run_act7_launchpad(
     projects_dir: str | None = None,
     auto_update: bool | None = None,
     ngrok_enabled: bool | None = None,
+    app_shortcut: bool | None = None,
 ) -> None:
     print_act_header(
         t, 7, 7, "Launchpad: Step Into WolfeDen",
@@ -932,6 +1062,26 @@ def run_act7_launchpad(
                 )
                 print((t.emerald(f"  [OK] {msg_ng}\n") if ok_ng else t.rose(f"  {msg_ng}\n")))
 
+        want_sc = app_shortcut
+        if want_sc is None:
+            want_sc = ask_yes_no(
+                t,
+                "Create Start Menu / Desktop app shortcut for WolfeDen (auto-starts server when opened in Edge/Chrome app mode)?",
+                default=True,
+                demo=demo,
+            )
+        if want_sc:
+            want_startup = ask_yes_no(
+                t,
+                "Also auto-start WolfeDen when you log in?",
+                default=False,
+                demo=demo,
+            )
+            ok_sc, msg_sc = install_desktop_app_shortcuts(create_desktop=True, create_startup=want_startup, dry_run=False)
+            print((t.emerald(f"  [OK] {msg_sc}\n") if ok_sc else t.rose(f"  {msg_sc}\n")))
+        else:
+            print(t.dim("  Skipped app shortcut creation.\n"))
+
     cheat_sheet = [
         f"{t.bold('1. Start WolfeDen')} (warm home base for all agents):",
         f"   python {WOLFEDEN_DIR / 'server.py'} --port {DEFAULT_WOLFEDEN_PORT}",
@@ -964,6 +1114,7 @@ def run_agent_mode(
     projects_dir: str | None = None,
     auto_update: bool | None = None,
     ngrok_enabled: bool | None = None,
+    app_shortcut: bool | None = None,
 ) -> int:
     """Non-interactive setup mode returning structured JSON for AI coding agents."""
     env = detect_environment()
@@ -995,6 +1146,9 @@ def run_agent_mode(
         actions_taken.append({"step": "install_delegate_skill", "ok": ok_sk, "detail": msg_sk})
         ok_hk, msg_hk = install_spend_guard_hook(dry_run=dry_run)
         actions_taken.append({"step": "install_spend_guard_hook", "ok": ok_hk, "detail": msg_hk})
+        if app_shortcut is not False:
+            ok_sc, msg_sc = install_desktop_app_shortcuts(create_desktop=True, create_startup=False, dry_run=dry_run)
+            actions_taken.append({"step": "install_desktop_app_shortcuts", "ok": ok_sc, "detail": msg_sc})
         # Re-detect after automated installs if not dry-run.
         if not dry_run:
             env = detect_environment()
@@ -1136,6 +1290,11 @@ def main() -> int:
                           help="Enable automatic ngrok static tunnel when WolfeDen starts.")
     ng_group.add_argument("--no-ngrok", dest="ngrok_enabled", action="store_false",
                           help="Keep ngrok remote tunnel disabled (default).")
+    sc_group = parser.add_mutually_exclusive_group()
+    sc_group.add_argument("--app-shortcut", dest="app_shortcut", action="store_true", default=None,
+                          help="Create Start Menu / Desktop standalone Edge/Chrome app shortcuts for WolfeDen.")
+    sc_group.add_argument("--no-app-shortcut", dest="app_shortcut", action="store_false",
+                          help="Skip creating desktop/Start Menu app shortcuts.")
     parser.add_argument("--demo", action="store_true", help="Non-interactive preview of the full 7-act walkthrough.")
     parser.add_argument("--check", action="store_true", help="Run only the live preflight system check.")
     parser.add_argument("--glossary", action="store_true", help="Print the Jargon Decoder & architecture diagrams.")
@@ -1149,6 +1308,7 @@ def main() -> int:
             projects_dir=args.projects_dir,
             auto_update=args.auto_update,
             ngrok_enabled=args.ngrok_enabled,
+            app_shortcut=args.app_shortcut,
         )
 
     t = Theme(enabled=not args.no_color)
@@ -1198,6 +1358,7 @@ def main() -> int:
         projects_dir=args.projects_dir,
         auto_update=args.auto_update,
         ngrok_enabled=args.ngrok_enabled,
+        app_shortcut=args.app_shortcut,
     )
     print(t.bold(t.amber("\nAll set! Welcome to the Den.\n")))
     return 0

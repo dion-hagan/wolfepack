@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Launches the interactive & agent-native WolfePack setup wizard (including
+# standalone Edge/Chrome WolfeDen app launchers; pass --no-app-shortcut to skip).
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

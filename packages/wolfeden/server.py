@@ -33,6 +33,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
@@ -119,6 +120,12 @@ _MAINTENANCE_NOTICE = (
 )
 _SPEND_GUARD_LOCK = threading.Lock()
 _SPEND_GUARD_CACHE = {"ts": 0.0, "data": None}
+WOLFEDEN_CLAUDE_QUOTA_PATH = pathlib.Path.home() / ".claude" / "wolfeden-claude-quota.json"
+CLAUDE_DESKTOP_USAGE_MAX_AGE_SECONDS = 6 * 3600
+CLAUDE_STATUSLINE_QUOTA_MAX_AGE_SECONDS = 24 * 3600
+CLAUDE_OAUTH_POLL_SECONDS = 300.0
+_CLAUDE_QUOTA_LOCK = threading.Lock()
+_CLAUDE_QUOTA_CACHE = {"ts": 0.0, "data": None, "oauth_attempt_ts": 0.0}
 
 # Strict id pattern for run ids and Claude session ids (no separators, no traversal).
 _ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
@@ -560,7 +567,7 @@ def _get_ui_config():
             break
     raw_mode = cfg.get("model_display_mode")
     display_mode = raw_mode if raw_mode in ALLOWED_MODEL_DISPLAY_MODES else DEFAULT_MODEL_DISPLAY_MODE
-    sg = _compute_spend_guard(force=True)
+    sg = _compute_spend_guard()
     cfg = _read_wolfeden_config()
     oauth_prov = str(cfg.get("ngrok_oauth_provider") if cfg.get("ngrok_oauth_provider") is not None else "google").strip().lower()
     if oauth_prov not in ALLOWED_NGROK_OAUTH_PROVIDERS:
@@ -2458,10 +2465,259 @@ def _invalidate_spend_guard_cache():
     with _SPEND_GUARD_LOCK:
         _SPEND_GUARD_CACHE["ts"] = 0.0
         _SPEND_GUARD_CACHE["data"] = None
+    with _CLAUDE_QUOTA_LOCK:
+        _CLAUDE_QUOTA_CACHE["ts"] = 0.0
+        _CLAUDE_QUOTA_CACHE["data"] = None
+
+
+def _claude_desktop_usage_paths():
+    paths = []
+    appdata = os.environ.get("APPDATA")
+    if appdata:
+        paths.append(pathlib.Path(appdata) / "Claude" / "plan-usage-history.json")
+    home = pathlib.Path.home()
+    paths.append(home / "AppData" / "Roaming" / "Claude" / "plan-usage-history.json")
+    paths.append(home / "Library" / "Application Support" / "Claude" / "plan-usage-history.json")
+    paths.append(home / ".config" / "Claude" / "plan-usage-history.json")
+    return paths
+
+
+def _save_claude_quota_snapshot(payload):
+    if not isinstance(payload, dict):
+        raise ValueError("JSON object expected")
+
+    def _pct_or_none(val):
+        if val is None or val == "":
+            return None
+        v = round(float(val), 1)
+        if v < 0 or v > 500:
+            raise ValueError("percentage out of range")
+        return v
+
+    five_h = _pct_or_none(payload.get("five_hour_pct"))
+    seven_d = _pct_or_none(payload.get("seven_day_pct"))
+    if five_h is None and seven_d is None:
+        raise ValueError("five_hour_pct or seven_day_pct is required")
+
+    snap = {
+        "five_hour_pct": five_h,
+        "seven_day_pct": seven_d,
+        "five_hour_resets_at": str(payload.get("five_hour_resets_at") or "").strip() or None,
+        "seven_day_resets_at": str(payload.get("seven_day_resets_at") or "").strip() or None,
+        "extra_usage_usd": round(float(payload.get("extra_usage_usd")), 2) if payload.get("extra_usage_usd") not in (None, "") else None,
+        "updated_at": _iso(_utcnow()),
+    }
+    WOLFEDEN_CLAUDE_QUOTA_PATH.parent.mkdir(parents=True, exist_ok=True)
+    tmp = WOLFEDEN_CLAUDE_QUOTA_PATH.with_suffix(".tmp")
+    tmp.write_text(json.dumps(snap, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(WOLFEDEN_CLAUDE_QUOTA_PATH)
+    _invalidate_spend_guard_cache()
+    return snap
+
+
+def _fetch_claude_code_quota(force=False, now_epoch=None):
+    """Read live Claude Code 5h/7d utilization via OAuth API, statusline file, or Claude Desktop cache."""
+    now = time.time() if now_epoch is None else float(now_epoch)
+    if not force:
+        with _CLAUDE_QUOTA_LOCK:
+            cached_ts = _CLAUDE_QUOTA_CACHE["ts"]
+            cached_data = _CLAUDE_QUOTA_CACHE["data"]
+        if cached_data is not None and (now - cached_ts) < 60.0:
+            return dict(cached_data)
+
+    sub_type = ""
+    rate_tier = ""
+    oauth_expired = False
+    has_token = False
+    access_token = None
+    creds_path = pathlib.Path.home() / ".claude" / ".credentials.json"
+    if creds_path.is_file():
+        try:
+            creds = json.loads(creds_path.read_text(encoding="utf-8"))
+            oauth = creds.get("claudeAiOauth") if isinstance(creds, dict) else None
+            if isinstance(oauth, dict):
+                sub_type = str(oauth.get("subscriptionType") or "")
+                rate_tier = str(oauth.get("rateLimitTier") or "")
+                tok = oauth.get("accessToken")
+                exp = oauth.get("expiresAt")
+                has_token = bool(isinstance(tok, str) and tok.strip())
+                exp_num = int(exp) if isinstance(exp, (int, float)) else None
+                if not has_token or (exp_num is not None and exp_num <= int(now * 1000)):
+                    oauth_expired = True
+                else:
+                    access_token = tok.strip()
+        except (OSError, ValueError, TypeError):
+            pass
+
+    result = None
+
+    # 1) Live Anthropic OAuth usage endpoint (rate-limited to avoid 429; persists good snapshots)
+    with _CLAUDE_QUOTA_LOCK:
+        last_oauth_try = float(_CLAUDE_QUOTA_CACHE.get("oauth_attempt_ts") or 0.0)
+    if access_token and (force or (now - last_oauth_try) >= CLAUDE_OAUTH_POLL_SECONDS):
+        with _CLAUDE_QUOTA_LOCK:
+            _CLAUDE_QUOTA_CACHE["oauth_attempt_ts"] = now
+        try:
+            req = urllib.request.Request(
+                "https://api.anthropic.com/api/oauth/usage",
+                headers={
+                    "Authorization": "Bearer " + access_token,
+                    "anthropic-beta": "oauth-2025-04-20",
+                    "User-Agent": "claude-code/2.1",
+                },
+                method="GET",
+            )
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                if resp.status == 200:
+                    payload = json.loads(resp.read().decode("utf-8"))
+                    fh = payload.get("five_hour") if isinstance(payload, dict) else None
+                    sd = payload.get("seven_day") if isinstance(payload, dict) else None
+                    xu = payload.get("extra_usage") if isinstance(payload, dict) else None
+                    fh_pct = float(fh["utilization"]) if isinstance(fh, dict) and fh.get("utilization") is not None else None
+                    sd_pct = float(sd["utilization"]) if isinstance(sd, dict) and sd.get("utilization") is not None else None
+                    xu_usd = None
+                    if isinstance(xu, dict) and xu.get("used_credits") is not None:
+                        xu_usd = round(float(xu["used_credits"]) / 100.0, 2)
+                    if fh_pct is not None or sd_pct is not None:
+                        result = {
+                            "source": "claude_oauth",
+                            "source_label": "Claude Code Live (OAuth)",
+                            "live_available": True,
+                            "is_stale": False,
+                            "five_hour_pct": round(fh_pct, 1) if fh_pct is not None else None,
+                            "five_hour_resets_at": fh.get("resets_at") if isinstance(fh, dict) else None,
+                            "seven_day_pct": round(sd_pct, 1) if sd_pct is not None else None,
+                            "seven_day_resets_at": sd.get("resets_at") if isinstance(sd, dict) else None,
+                            "extra_usage_usd": xu_usd,
+                            "updated_at": _iso(datetime.datetime.fromtimestamp(now, datetime.timezone.utc)),
+                            "oauth_expired": False,
+                            "subscription_type": sub_type,
+                            "rate_limit_tier": rate_tier,
+                            "hint": "",
+                        }
+                        try:
+                            WOLFEDEN_CLAUDE_QUOTA_PATH.parent.mkdir(parents=True, exist_ok=True)
+                            tmp_q = WOLFEDEN_CLAUDE_QUOTA_PATH.with_suffix(".tmp")
+                            tmp_q.write_text(json.dumps({
+                                "source": "claude_oauth",
+                                "five_hour_pct": result["five_hour_pct"],
+                                "seven_day_pct": result["seven_day_pct"],
+                                "five_hour_resets_at": result["five_hour_resets_at"],
+                                "seven_day_resets_at": result["seven_day_resets_at"],
+                                "extra_usage_usd": xu_usd,
+                                "updated_at": result["updated_at"],
+                            }, indent=2) + "\n", encoding="utf-8")
+                            tmp_q.replace(WOLFEDEN_CLAUDE_QUOTA_PATH)
+                        except OSError:
+                            pass
+        except urllib.error.HTTPError as exc:
+            if exc.code in (401, 403):
+                oauth_expired = True
+        except (urllib.error.URLError, OSError, ValueError, TypeError):
+            pass
+
+    # 2) Live Claude Code statusline/cached OAuth snapshot file (~/.claude/wolfeden-claude-quota.json)
+    if result is None and WOLFEDEN_CLAUDE_QUOTA_PATH.is_file():
+        try:
+            snap = json.loads(WOLFEDEN_CLAUDE_QUOTA_PATH.read_text(encoding="utf-8"))
+            if isinstance(snap, dict):
+                ts_dt = _parse_ts(snap.get("updated_at"))
+                age_s = (now - ts_dt.timestamp()) if ts_dt is not None else (now - WOLFEDEN_CLAUDE_QUOTA_PATH.stat().st_mtime)
+                if age_s <= CLAUDE_STATUSLINE_QUOTA_MAX_AGE_SECONDS:
+                    snap_src = str(snap.get("source") or "claude_statusline")
+                    lbl = "Claude Code Live (OAuth)" if snap_src == "claude_oauth" else "Claude Code Live (Status Hook)"
+                    result = {
+                        "source": snap_src,
+                        "source_label": lbl,
+                        "live_available": True,
+                        "is_stale": False,
+                        "five_hour_pct": snap.get("five_hour_pct"),
+                        "five_hour_resets_at": snap.get("five_hour_resets_at"),
+                        "seven_day_pct": snap.get("seven_day_pct"),
+                        "seven_day_resets_at": snap.get("seven_day_resets_at"),
+                        "extra_usage_usd": snap.get("extra_usage_usd"),
+                        "updated_at": snap.get("updated_at") or _iso(_utcnow()),
+                        "oauth_expired": oauth_expired,
+                        "subscription_type": sub_type,
+                        "rate_limit_tier": rate_tier,
+                        "hint": "",
+                    }
+        except (OSError, ValueError, TypeError):
+            pass
+
+    # 3) Claude Desktop local plan-usage-history.json cache
+    if result is None:
+        for desk_path in _claude_desktop_usage_paths():
+            if not desk_path.is_file():
+                continue
+            try:
+                desk = json.loads(desk_path.read_text(encoding="utf-8"))
+                samples = desk.get("samples") if isinstance(desk, dict) else None
+                if isinstance(samples, list) and samples:
+                    latest = samples[-1]
+                    t_ms = latest.get("t") if isinstance(latest, dict) else None
+                    u = latest.get("u") if isinstance(latest, dict) else None
+                    if isinstance(t_ms, (int, float)) and isinstance(u, dict):
+                        sample_epoch = float(t_ms) / 1000.0
+                        age_s = max(0.0, now - sample_epoch)
+                        is_stale = age_s > CLAUDE_DESKTOP_USAGE_MAX_AGE_SECONDS
+                        sd_raw = u.get("sd")
+                        fh_raw = u.get("fh") if u.get("fh") is not None else u.get("five_hour")
+                        xu_raw = u.get("xu")
+                        hint = ""
+                        if is_stale:
+                            age_h = age_s / 3600.0
+                            age_lbl = ("%.1fd" % (age_h / 24.0)) if age_h >= 48 else ("%.0fh" % age_h)
+                            hint = (
+                                "Desktop cache is %s old%s. Run `claude /login` for live 5h/7d percentages."
+                                % (age_lbl, " & OAuth token expired" if oauth_expired else "")
+                            )
+                        result = {
+                            "source": "claude_desktop",
+                            "source_label": "Claude Desktop Cache" if is_stale else "Claude Desktop Live",
+                            "live_available": not is_stale,
+                            "is_stale": is_stale,
+                            "five_hour_pct": round(float(fh_raw), 1) if fh_raw is not None else None,
+                            "five_hour_resets_at": None,
+                            "seven_day_pct": round(float(sd_raw), 1) if sd_raw is not None else None,
+                            "seven_day_resets_at": None,
+                            "extra_usage_usd": round(float(xu_raw), 2) if xu_raw is not None else None,
+                            "updated_at": _iso(datetime.datetime.fromtimestamp(sample_epoch, datetime.timezone.utc)),
+                            "oauth_expired": oauth_expired,
+                            "subscription_type": sub_type,
+                            "rate_limit_tier": rate_tier,
+                            "hint": hint,
+                        }
+                        break
+            except (OSError, ValueError, TypeError):
+                continue
+
+    if result is None:
+        result = {
+            "source": "estimated_fallback",
+            "source_label": "Local $ Equiv Fallback",
+            "live_available": False,
+            "is_stale": True,
+            "five_hour_pct": None,
+            "five_hour_resets_at": None,
+            "seven_day_pct": None,
+            "seven_day_resets_at": None,
+            "extra_usage_usd": None,
+            "updated_at": None,
+            "oauth_expired": oauth_expired or not has_token,
+            "subscription_type": sub_type,
+            "rate_limit_tier": rate_tier,
+            "hint": "Run `claude /login` so WolfeDen can read live 5-hour & 7-day Claude Code limits directly.",
+        }
+
+    with _CLAUDE_QUOTA_LOCK:
+        _CLAUDE_QUOTA_CACHE["ts"] = now
+        _CLAUDE_QUOTA_CACHE["data"] = dict(result)
+    return result
 
 
 def _compute_spend_guard(cfg=None, usage_24h=None, usage_7d=None, now_epoch=None, force=False):
-    """Compute Claude daily/weekly quota %, 95% warning, auto low-spend switch, and maintenance flag."""
+    """Compute Claude quota %, 95% warning, auto Alpha-gated Low-Spend switch, and maintenance flag."""
     if cfg is None:
         cfg = _read_wolfeden_config()
     now = time.time() if now_epoch is None else float(now_epoch)
@@ -2491,9 +2747,22 @@ def _compute_spend_guard(cfg=None, usage_24h=None, usage_7d=None, now_epoch=None
 
     daily_limit = _safe_limit(cfg.get("claude_daily_limit_usd", DEFAULT_CLAUDE_DAILY_LIMIT_USD), DEFAULT_CLAUDE_DAILY_LIMIT_USD)
     weekly_limit = _safe_limit(cfg.get("claude_weekly_limit_usd", DEFAULT_CLAUDE_WEEKLY_LIMIT_USD), DEFAULT_CLAUDE_WEEKLY_LIMIT_USD)
-    daily_pct = round((daily_usd / daily_limit) * 100.0, 1) if daily_limit > 0 else 0.0
-    weekly_pct = round((weekly_usd / weekly_limit) * 100.0, 1) if weekly_limit > 0 else 0.0
-    peak_pct = max(daily_pct, weekly_pct)
+    fallback_daily_pct = round((daily_usd / daily_limit) * 100.0, 1) if daily_limit > 0 else 0.0
+    fallback_weekly_pct = round((weekly_usd / weekly_limit) * 100.0, 1) if weekly_limit > 0 else 0.0
+
+    quota = _fetch_claude_code_quota(force=force, now_epoch=now)
+    live_quota = bool(quota.get("live_available"))
+    fh_pct = quota.get("five_hour_pct")
+    sd_pct = quota.get("seven_day_pct")
+
+    if live_quota:
+        daily_pct = round(float(fh_pct), 1) if fh_pct is not None else 0.0
+        weekly_pct = round(float(sd_pct), 1) if sd_pct is not None else 0.0
+        limit_by_pct = (fh_pct is not None and float(fh_pct) >= 100.0) or (sd_pct is not None and float(sd_pct) >= 100.0)
+    else:
+        daily_pct = fallback_daily_pct
+        weekly_pct = fallback_weekly_pct
+        limit_by_pct = (daily_limit > 0 and daily_pct >= 100.0) or (weekly_limit > 0 and weekly_pct >= 100.0)
 
     rate_limit_detected = False
     if PROJECTS_DIR.is_dir():
@@ -2503,14 +2772,11 @@ def _compute_spend_guard(cfg=None, usage_24h=None, usage_7d=None, now_epoch=None
                     rate_limit_detected = True
                     break
 
+    peak_pct = max(daily_pct, weekly_pct, 100.0 if rate_limit_detected else 0.0)
     low_spend_manual = bool(cfg.get("low_spend_mode", False))
     auto_switch = bool(cfg.get("low_spend_auto_switch", True))
     maint_cfg = bool(cfg.get("maintenance_mode", False))
-    limit_reached = bool(
-        rate_limit_detected
-        or (daily_limit > 0 and daily_pct >= 100.0)
-        or (weekly_limit > 0 and weekly_pct >= 100.0)
-    )
+    limit_reached = bool(rate_limit_detected or limit_by_pct)
     warning_95 = bool(peak_pct >= SPEND_WARNING_THRESHOLD_PCT or rate_limit_detected)
     auto_triggered = bool(cfg.get("low_spend_auto_triggered", False))
     if limit_reached and auto_switch and not low_spend_manual:
@@ -2524,12 +2790,29 @@ def _compute_spend_guard(cfg=None, usage_24h=None, usage_7d=None, now_epoch=None
     effective_low_spend = bool(low_spend_manual or (limit_reached and auto_switch))
     effective_maint = bool(effective_low_spend and maint_cfg)
     data = {
+        "quota_mode": "claude_code" if live_quota else "estimated_fallback",
+        "quota_source": quota.get("source"),
+        "quota_source_label": quota.get("source_label"),
+        "quota_live": live_quota,
+        "quota_is_stale": bool(quota.get("is_stale")),
+        "quota_updated_at": quota.get("updated_at"),
+        "quota_hint": quota.get("hint") or "",
+        "oauth_expired": bool(quota.get("oauth_expired")),
+        "subscription_type": quota.get("subscription_type") or "",
+        "rate_limit_tier": quota.get("rate_limit_tier") or "",
+        "five_hour_pct": fh_pct,
+        "five_hour_resets_at": quota.get("five_hour_resets_at"),
+        "seven_day_pct": sd_pct,
+        "seven_day_resets_at": quota.get("seven_day_resets_at"),
+        "claude_extra_usage_usd": quota.get("extra_usage_usd"),
         "daily_claude_usd": round(daily_usd, 2),
         "daily_limit_usd": round(daily_limit, 2),
         "daily_pct": daily_pct,
         "weekly_claude_usd": round(weekly_usd, 2),
         "weekly_limit_usd": round(weekly_limit, 2),
         "weekly_pct": weekly_pct,
+        "fallback_daily_pct": fallback_daily_pct,
+        "fallback_weekly_pct": fallback_weekly_pct,
         "peak_pct": peak_pct,
         "warning_95": warning_95,
         "limit_reached": limit_reached,
@@ -2540,9 +2823,17 @@ def _compute_spend_guard(cfg=None, usage_24h=None, usage_7d=None, now_epoch=None
         "effective_low_spend": effective_low_spend,
         "maintenance_cfg": maint_cfg,
         "maintenance_mode": effective_maint,
-        "beta_default_model": "glm-pro",
-        "pup_default_model": "local-vllm",
-        "quality_warning": "Low-Spend Mode routes Betas to GLM-5.4 and Pups to Qwen4; code quality may suffer.",
+        "alpha_sole_gate": True,
+        "betas_idle": True,
+        "builder_default_model": "deepseek",
+        "builder_fallback_model": "glm",
+        "reviewer_default_model": "glm-pro",
+        "scout_default_model": "local-vllm",
+        "max_wip_cards": 3,
+        "quality_warning": (
+            "Alpha-gated Low-Spend Mode: Alpha (Opus) is sole gate; Betas idle; "
+            "Builders -> DeepSeek/GLM; Reviewers -> GLM-5.4 (plan); Qwen4 -> read-only/tests."
+        ),
     }
     if usage_24h is None and usage_7d is None:
         with _SPEND_GUARD_LOCK:
@@ -3696,6 +3987,18 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if path == "/api/pack/notify":
             self._post_notify_pack(payload)
             return
+        if path == "/api/spend-guard/refresh":
+            _invalidate_spend_guard_cache()
+            self._json(200, {"ok": True, "spend_guard": _compute_spend_guard(force=True)})
+            return
+        if path == "/api/spend-guard/claude-quota":
+            try:
+                snap = _save_claude_quota_snapshot(payload)
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)})
+                return
+            self._json(200, {"ok": True, "snapshot": snap, "spend_guard": _compute_spend_guard(force=True)})
+            return
         if len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "reply":
             self._post_reply(parts[2], payload)
             return
@@ -3871,12 +4174,15 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 msg = (
                     "[WolfeDen Broadcast] LOW-SPEND + MAINTENANCE MODE ACTIVE: "
                     "Pause all normal feature/task work immediately and only run incident-watch. "
-                    "Any emergency Beta dispatches must use GLM-5.4 and Pups must use Qwen4 (local-vllm)."
+                    "Alpha stays sole Opus gate; keep Betas idle; any emergency Builders -> deepseek, "
+                    "Reviewers -> glm-pro (plan), Qwen4 -> read-only/tests."
                 )
             elif sg_now.get("effective_low_spend"):
                 msg = (
-                    "[WolfeDen Broadcast] LOW-SPEND MODE ACTIVE: Route Betas to GLM-5.4 (`glm-pro`) "
-                    "and Pups to Qwen4 (`local-vllm`). Code quality may suffer; review diffs closely."
+                    "[WolfeDen Broadcast] LOW-SPEND MODE ACTIVE (Alpha-Gated): Alpha (Opus) handles planning, "
+                    "Pup briefs, git/merges, and final diff review; Betas stay idle (<=10-line handoffs only for WIP); "
+                    "Builders -> deepseek (glm for stubborn bugs); Reviewers -> glm-pro (-PermissionMode plan); "
+                    "Qwen4 (local-vllm) -> read-only exploration, summaries, tests only (no builds); <=2-3 cards in flight."
                 )
             else:
                 msg = "[WolfeDen Broadcast] Low-Spend / Maintenance Mode cleared; normal routing resumed."

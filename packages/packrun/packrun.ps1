@@ -158,18 +158,35 @@ if (Test-Path -LiteralPath $wolfedenCfgPath) {
 }
 if ($lowSpendActive -and -not $ForceModel) {
     $origModel = $Model
+    $origPerm = $PermissionMode
     $roleLow = ($Role -as [string]).Trim().ToLower()
-    if ($roleLow -in @("beta", "manager")) {
+    if ($roleLow -eq "reviewer") {
+        $Model = "glm-pro"
+        $PermissionMode = "plan"
+    } elseif ($roleLow -in @("beta", "manager")) {
+        $bWarn = "[low-spend] Betas should remain idle in Alpha-gated Low-Spend Mode (only <=10-line handoffs for WIP). Routing $origModel -> glm-pro (plan)."
+        Write-Warning $bWarn
+        Write-StderrEvent -Text $bWarn
         if ($Model -notin @("local-vllm", "local-qwen")) {
             $Model = "glm-pro"
         }
-    } else {
-        if ($Model -ne "local-qwen") {
+        $PermissionMode = "plan"
+    } elseif ($PermissionMode -eq "plan") {
+        if ($Model -notin @("local-vllm", "local-qwen", "glm-pro")) {
             $Model = "local-vllm"
         }
+    } else {
+        if ($Model -in @("local-vllm", "local-qwen")) {
+            $qWarn = "[low-spend] Qwen4 ($Model) is read-only/tests only in Low-Spend Mode; routing build -> deepseek (pass -ForceModel to bypass)."
+            Write-Warning $qWarn
+            Write-StderrEvent -Text $qWarn
+            $Model = "deepseek"
+        } elseif ($Model -notin @("deepseek", "glm")) {
+            $Model = "deepseek"
+        }
     }
-    if ($modelExplicitlySet -and $origModel -ne $Model) {
-        $ovMsg = "[low-spend] Overrode -Model $origModel -> $Model (pass -ForceModel to bypass). Warning: code quality may suffer."
+    if ($modelExplicitlySet -and ($origModel -ne $Model -or $origPerm -ne $PermissionMode)) {
+        $ovMsg = "[low-spend] Routed $origModel ($origPerm) -> $Model ($PermissionMode) (pass -ForceModel to bypass)."
         Write-Warning $ovMsg
         Write-StderrEvent -Text $ovMsg
     }
@@ -233,7 +250,7 @@ $meta = [ordered]@{
 Write-RunMeta -Meta $meta
 
 if ($lowSpendActive) {
-    $lsWarn = "[low-spend] Low-Spend Mode active (Beta->GLM-5.4, Pup->Qwen4; running $Model). Warning: code quality may suffer."
+    $lsWarn = "[low-spend] Alpha-gated Low-Spend Mode active (Builders->deepseek/glm, Reviewers->glm-pro plan, Qwen4->read-only/tests; running $Model/$PermissionMode)."
     Write-Warning $lsWarn
     Write-StderrEvent -Text $lsWarn
 }

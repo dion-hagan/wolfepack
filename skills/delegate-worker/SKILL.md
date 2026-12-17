@@ -29,8 +29,14 @@ Use `<wolfepack-path>\packages\packrun\packrun.ps1` to offload bounded coding an
 
 ## Low-Spend & Maintenance Mode (`~/.claude/wolfeden.json`)
 
-- **95% / 100% Quota Guard:** WolfeDen warns at **95%** of daily/weekly Claude usage and automatically switches to **Low-Spend Mode** at **100%** (or manual toggle in Settings). A `UserPromptSubmit` hook (`wolfeden-spend-guard.py`) also informs active Alpha/Beta Claude sessions on their next turn.
-- **Low-Spend Routing:** While Low-Spend Mode is active, `packrun.ps1` enforces **`glm-pro` (`GLM-5.4`)** for Betas and **`local-vllm` (`Qwen4`)** for Pups unless `-ForceModel` is passed. Expect a warning that code quality may suffer compared to Opus/Sonnet; verify diffs tightly before merging.
+- **95% / 100% Quota Guard:** WolfeDen checks live Claude Code 5-hour & 7-day utilization, warns at **95%**, and activates **Alpha-Gated Low-Spend Mode** at **100%** (or manual toggle in Settings). A `UserPromptSubmit` hook (`wolfeden-spend-guard.py`) also informs active sessions on their next turn.
+- **Alpha-Gated Low-Spend Routing:** While Low-Spend Mode is active (`-ForceModel` overrides if needed):
+  1. **Alpha (Opus) is the sole gate:** Alpha plans each card, writes Pup briefs, handles every `git` fetch/commit/merge/push, runs the final diff review, and merges. Keep one Opus session rather than waking 10+ Betas.
+  2. **Betas go idle until reset:** Message only Betas with work already in flight (requesting a `<=10`-line handoff). Send idle Betas a single broadcast-log line at most rather than waking them.
+  3. **Builder Pups:** `deepseek` (`deepseek-v4.1-flash`) by default, `glm` (`glm-5.3-flash`) for stubborn bugs (`-Role pup -PermissionMode acceptEdits`). Pups never fetch, merge, commit, or push.
+  4. **Reviewer Pups:** `glm-pro` (`GLM-5.4`) with `-Role reviewer -PermissionMode plan` (read-only first pass before Alpha reads the diff).
+  5. **Qwen4 (`local-vllm`, 64k context):** Read-only exploration, summaries, and running tests only (`-PermissionMode plan`). No builds (`packrun.ps1` redirects non-`plan` Qwen4 builds to `deepseek`).
+  6. **Concurrency & Thread Tagging:** Keep at most **2–3 cards** in flight, always passing `-ParentSessionId <Alpha-session-id>` and `-Role pup|reviewer`.
 - **Maintenance Mode (only when Low-Spend is enabled):** When `maintenance_mode: true`, **all Alphas, Betas, and Pups must pause feature/task work and only run incident-watch** until Maintenance Mode is turned off.
 
 ## How to Write a Good Pup Brief (Critical)

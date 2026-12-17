@@ -119,12 +119,20 @@ if (-not $NoBrowser) {
         (Join-Path $env:ProgramFiles "Microsoft\Edge\Application\msedge.exe")
     ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
 
+    $chromeExe = @(
+        (Join-Path $env:ProgramFiles "Google\Chrome\Application\chrome.exe"),
+        (Join-Path ${env:ProgramFiles(x86)} "Google\Chrome\Application\chrome.exe"),
+        (Join-Path $env:LOCALAPPDATA "Google\Chrome\Application\chrome.exe")
+    ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
+
     $appUrl = "http://localhost:${Port}/"
     if ($edgeProxy -and $detectedAppId) {
         $proxyArgs = "--profile-directory=Default --app-id=$detectedAppId --app-url=$appUrl"
         Start-Process -FilePath $edgeProxy -ArgumentList $proxyArgs | Out-Null
     } elseif ($edgeExe) {
         Start-Process -FilePath $edgeExe -ArgumentList "--app=http://${healthHost}:${Port}/" | Out-Null
+    } elseif ($chromeExe) {
+        Start-Process -FilePath $chromeExe -ArgumentList "--app=http://${healthHost}:${Port}/" | Out-Null
     } else {
         Start-Process "http://${healthHost}:${Port}/" | Out-Null
     }

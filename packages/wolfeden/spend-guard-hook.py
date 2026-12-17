@@ -22,9 +22,13 @@ def build_notice(cfg):
     parts = []
     if low_spend:
         parts.append(
-            "[WolfeDen Low-Spend Mode ACTIVE] Claude usage budget reached. "
-            "Route Betas to glm-pro (GLM-5.4) and Pups to local-vllm (Qwen4). "
-            "Warning: code quality may suffer; double-check diffs carefully."
+            "[WolfeDen Low-Spend Mode ACTIVE — Alpha-Gated] Claude quota reached. "
+            "Keep Alpha (Opus) as the sole planner, git operator, final diff reviewer, and merge gate (1 Opus session). "
+            "Park idle Betas until reset (only message in-flight Betas for a <=10-line handoff). "
+            "Route Builder Pups to deepseek (glm for stubborn bugs; never fetch/commit/merge/push), "
+            "Reviewer Pups to glm-pro with -PermissionMode plan (read-only first pass), "
+            "and local-vllm (Qwen4) to read-only exploration, summaries, and running tests only (no builds). "
+            "Keep <=2-3 cards in flight with -ParentSessionId <Alpha> and -Role pup|reviewer."
         )
     if maint:
         parts.append(

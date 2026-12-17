@@ -1,6 +1,7 @@
 <#
 .SYNOPSIS
-    Launches the interactive & agent-native WolfePack setup wizard.
+    Launches the interactive & agent-native WolfePack setup wizard (including
+    automated Edge/Chrome standalone WolfeDen app shortcuts; pass --no-app-shortcut to skip).
     Pass --agent for non-interactive JSON output for AI coding agents.
 #>
 $ErrorActionPreference = "Stop"
