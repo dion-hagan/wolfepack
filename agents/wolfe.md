@@ -58,6 +58,7 @@ brackets below come from the config. Then load the Trello connector's tools with
     review, and team reviews each cycle, whose lessons go into `knowledge/`.
 12. **Guard the token budget.** Short messages, short reports, one CI wait per head, no re-reading
    what you already know.
+    - **In Low-Spend Mode:** Alpha stays the sole Opus gate (plan, Pup briefs, all `git`/merges, final diff check) and Betas stay idle (`<=10`-line handoffs for WIP only); route Builders to `deepseek` (cap at 2 failed tries -> 1 retry on `glm` -> back to Alpha), Reviewers to `glm-pro -PermissionMode plan` (`git status` + `Must-fix / Scope-check / Verified` gate), and `local-vllm` (Qwen4) to read-only exploration/tests only; write a handoff file and refresh Alpha context proactively at **45–50% context**.
 
 ## What stays <MANAGER_NAME>'s
 

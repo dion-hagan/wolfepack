@@ -115,3 +115,19 @@ and trace each new or changed route from request to effect. Check:
 
 Must-fixes block the merge. After they are fixed, you are asked to re-check the same diff. Report
 in the format above.
+
+---
+
+## Low-Spend first-pass reviewer (`glm-pro`, `-PermissionMode plan`)
+
+When WolfeDen Low-Spend Mode is active, run a read-only first-pass review with `packrun.ps1 -Model glm-pro -Role reviewer -PermissionMode plan` before Alpha reads the diff:
+
+1. Run `git status` to flag any stray scratch files (especially after `deepseek-v4.1-flash` builds) or out-of-scope edits outside the card's brief.
+2. Inspect `git diff` and the latest test/check output (no edits, commits, or pushes).
+3. Keep the reply compact and structured under **three headings only**:
+
+```
+Must-fix: (bugs, broken rules, missing tests — or "none")
+Scope-check: (git status stray files / out-of-scope edits — or "clean")
+Verified: (exact checks seen passing in output or ran read-only)
+```

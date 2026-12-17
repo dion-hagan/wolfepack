@@ -2827,12 +2827,16 @@ def _compute_spend_guard(cfg=None, usage_24h=None, usage_7d=None, now_epoch=None
         "betas_idle": True,
         "builder_default_model": "deepseek",
         "builder_fallback_model": "glm",
+        "builder_max_retries": 2,
         "reviewer_default_model": "glm-pro",
+        "reviewer_contract": "git status + Must-fix / Scope-check / Verified",
         "scout_default_model": "local-vllm",
+        "alpha_handoff_context_pct": 50,
         "max_wip_cards": 3,
         "quality_warning": (
-            "Alpha-gated Low-Spend Mode: Alpha (Opus) is sole gate; Betas idle; "
-            "Builders -> DeepSeek/GLM; Reviewers -> GLM-5.4 (plan); Qwen4 -> read-only/tests."
+            "Alpha-gated Low-Spend Mode: Alpha (Opus, handoff at 45-50% ctx) is sole gate; Betas idle; "
+            "Builders -> deepseek (2 tries -> glm -> Alpha); Reviewers -> glm-pro plan (git status + Must-fix / Scope-check / Verified); "
+            "Qwen4 -> read-only/tests."
         ),
     }
     if usage_24h is None and usage_7d is None:
@@ -4180,9 +4184,11 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             elif sg_now.get("effective_low_spend"):
                 msg = (
                     "[WolfeDen Broadcast] LOW-SPEND MODE ACTIVE (Alpha-Gated): Alpha (Opus) handles planning, "
-                    "Pup briefs, git/merges, and final diff review; Betas stay idle (<=10-line handoffs only for WIP); "
-                    "Builders -> deepseek (glm for stubborn bugs); Reviewers -> glm-pro (-PermissionMode plan); "
-                    "Qwen4 (local-vllm) -> read-only exploration, summaries, tests only (no builds); <=2-3 cards in flight."
+                    "Pup briefs, git/merges, and final diff review (handoff/refresh at 45-50% context); "
+                    "Betas stay idle (<=10-line handoffs only for WIP); "
+                    "Builders -> deepseek (max 2 failed tries -> 1 retry on glm -> Alpha); "
+                    "Reviewers -> glm-pro (-PermissionMode plan, check `git status` for stray/out-of-scope files + return Must-fix / Scope-check / Verified); "
+                    "Qwen4 (local-vllm) -> read-only/tests only (no builds); <=2-3 cards in flight."
                 )
             else:
                 msg = "[WolfeDen Broadcast] Low-Spend / Maintenance Mode cleared; normal routing resumed."

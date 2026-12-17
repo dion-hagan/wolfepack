@@ -23,10 +23,11 @@ def build_notice(cfg):
     if low_spend:
         parts.append(
             "[WolfeDen Low-Spend Mode ACTIVE — Alpha-Gated] Claude quota reached. "
-            "Keep Alpha (Opus) as the sole planner, git operator, final diff reviewer, and merge gate (1 Opus session). "
+            "Keep Alpha (Opus) as the sole planner, git operator, final diff reviewer, and merge gate (1 Opus session); "
+            "write a handoff file and refresh Alpha context around 45-50% rather than waiting for auto-compact. "
             "Park idle Betas until reset (only message in-flight Betas for a <=10-line handoff). "
-            "Route Builder Pups to deepseek (glm for stubborn bugs; never fetch/commit/merge/push), "
-            "Reviewer Pups to glm-pro with -PermissionMode plan (read-only first pass), "
+            "Route Builder Pups to deepseek (max 2 failed attempts -> 1 retry on glm -> escalate to Alpha; never fetch/commit/merge/push), "
+            "Reviewer Pups to glm-pro with -PermissionMode plan (check `git status` for stray/out-of-scope files and return Must-fix / Scope-check / Verified), "
             "and local-vllm (Qwen4) to read-only exploration, summaries, and running tests only (no builds). "
             "Keep <=2-3 cards in flight with -ParentSessionId <Alpha> and -Role pup|reviewer."
         )

@@ -242,17 +242,32 @@ $meta = [ordered]@{
     finished_at       = $null
     exit_code         = $null
     duration_s        = $null
-    low_spend_mode    = $lowSpendActive
-    maintenance_mode  = $maintenanceActive
-    session_id        = $(if ($ResumeSessionId) { $ResumeSessionId } else { $null })
-    usage             = $null
+    low_spend_mode       = $lowSpendActive
+    maintenance_mode     = $maintenanceActive
+    builder_max_retries  = $(if ($lowSpendActive) { 2 } else { $null })
+    reviewer_scope_gate  = $lowSpendActive
+    session_id           = $(if ($ResumeSessionId) { $ResumeSessionId } else { $null })
+    usage                = $null
 }
 Write-RunMeta -Meta $meta
 
 if ($lowSpendActive) {
-    $lsWarn = "[low-spend] Alpha-gated Low-Spend Mode active (Builders->deepseek/glm, Reviewers->glm-pro plan, Qwen4->read-only/tests; running $Model/$PermissionMode)."
+    $lsWarn = "[low-spend] Alpha-gated Low-Spend Mode active (Builders->deepseek/glm max 2 retries, Reviewers->glm-pro plan git-status gate, Qwen4->read-only/tests; running $Model/$PermissionMode)."
     Write-Warning $lsWarn
     Write-StderrEvent -Text $lsWarn
+
+    $activeRoleLow = ($Role -as [string]).Trim().ToLower()
+    if ($activeRoleLow -eq "reviewer") {
+        $revContract = "[LOW-SPEND REVIEWER CONTRACT: Read-only first pass. Run 'git status' to flag any stray scratch files or out-of-scope edits, then end with ONLY: Must-fix / Scope-check / Verified.]"
+        if ($promptText -notlike "*LOW-SPEND REVIEWER CONTRACT*") {
+            $promptText = "$revContract`n`n$promptText"
+        }
+    } elseif ($activeRoleLow -notin @("beta", "manager") -and $PermissionMode -ne "plan") {
+        $bldContract = "[LOW-SPEND BUILDER GUARDRAIL: Never run git fetch/commit/merge/push. Cap retries at 2 failed attempts on the same error, then stop and report the blocker cleanly for escalation (deepseek -> glm -> Alpha).]"
+        if ($promptText -notlike "*LOW-SPEND BUILDER GUARDRAIL*") {
+            $promptText = "$bldContract`n`n$promptText"
+        }
+    }
 }
 if ($maintenanceActive) {
     $maintBanner = "[MAINTENANCE MODE — INCIDENT-WATCH ONLY: Pause all normal feature/task work and only run incident-watch.]"

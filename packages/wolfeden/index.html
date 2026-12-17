@@ -2576,9 +2576,9 @@ table.usage-table tr:last-child td { border-bottom: none; }
           <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
             <label style="display:inline-flex;align-items:center;gap:7px;cursor:pointer;font-size:12.5px;color:var(--text)">
               <input type="checkbox" id="lowSpendToggle" style="accent-color:var(--warn);cursor:pointer">
-              <span>Low-Spend Mode (Alpha sole Opus gate &middot; Betas idle &middot; DeepSeek/GLM builders &middot; GLM-5.4 plan review &middot; Qwen4 read-only)</span>
+              <span>Low-Spend Mode (Alpha sole gate, 45&ndash;50% handoff &middot; Betas idle &middot; DeepSeek 2 tries &rarr; GLM &middot; GLM-5.4 <code>git status</code> review)</span>
             </label>
-            <span class="mono" style="color:var(--warn)">2&ndash;3 cards max</span>
+            <span class="mono" style="color:var(--warn)">2&ndash;3 cards &middot; 2-try cap</span>
           </div>
           <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
             <label style="display:inline-flex;align-items:center;gap:7px;cursor:pointer;font-size:12.5px;color:var(--text)">
@@ -4540,7 +4540,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
       if (lowOn) {
         bars.push(
           '<div class="spend-banner lowspend">' +
-            '<span><strong>Low-Spend Mode Active' + (sg.auto_triggered ? ' (auto-switched at 100%)' : '') + ':</strong> Alpha (Opus) sole gate &middot; Betas idle &middot; Builders: <strong>DeepSeek/GLM</strong> &middot; Reviewers: <strong>GLM-5.4 (plan)</strong> &middot; Qwen4: read-only/tests.</span>' +
+            '<span><strong>Low-Spend Mode Active' + (sg.auto_triggered ? ' (auto-switched at 100%)' : '') + ':</strong> Alpha sole gate (handoff @ 45&ndash;50% ctx) &middot; Betas idle &middot; Builders: <strong>DeepSeek (2 tries) &rarr; GLM</strong> &middot; Reviewers: <strong>GLM-5.4 (plan + git status)</strong> &middot; Qwen4: read-only/tests.</span>' +
             '<span style="display:inline-flex;gap:6px">' +
               '<button type="button" class="btn-ghost" data-spend-act="notify-alpha" style="font-size:11.5px;padding:3px 9px">Notify Wolfe</button>' +
               '<button type="button" class="btn-ghost" data-spend-act="open-settings" style="font-size:11.5px;padding:3px 9px">Settings</button>' +
@@ -5351,7 +5351,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
         el.launchSpendNotice.textContent = "Maintenance Mode + Low-Spend active: Alpha is sole Opus gate; prepending incident-watch-only instruction.";
         el.launchSpendNotice.classList.add("show");
       } else if (lowOn) {
-        el.launchSpendNotice.textContent = "Low-Spend Mode active: Builders -> deepseek (glm for stubborn bugs) · Reviewers -> glm-pro (plan) · Qwen4 -> read-only/tests.";
+        el.launchSpendNotice.textContent = "Low-Spend Mode active: Builders -> deepseek (2 tries -> glm -> Alpha) · Reviewers -> glm-pro plan (git status + Must-fix / Scope-check / Verified) · Qwen4 -> read-only/tests.";
         el.launchSpendNotice.classList.add("show");
       } else {
         el.launchSpendNotice.classList.remove("show");
