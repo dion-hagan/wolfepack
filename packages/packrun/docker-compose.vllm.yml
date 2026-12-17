@@ -25,6 +25,8 @@ services:
       - "--served-model-name"
       - "qwen4-35b-a3b"
       - "--language-model-only"
+      - "--enforce-eager"
+      - "--disable-flashinfer-autotune"
       - "--quantization"
       - "modelopt_fp4"
       - "--kv-cache-dtype"

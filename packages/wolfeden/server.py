@@ -975,6 +975,25 @@ def _list_sessions():
     return sessions
 
 
+CLAUDE_API_RATES = {
+    "opus": (4.0, 0.20, 5.0, 20.0),
+    "sonnet": (2.0, 0.10, 2.50, 10.0),
+}
+
+
+def _cost_from_rates(inp, cr, cw, out, rates):
+    in_r, cr_r, cw_r, out_r = rates
+    return (inp * in_r + cr * cr_r + cw * cw_r + out * out_r) / 1_000_000.0
+
+
+def _claude_baseline_for(model_label):
+    """Map an offloaded packrun or local model to the Claude Cloud API tier it replaces."""
+    low = (model_label or "").lower()
+    if "glm-5.4" in low or "glm-pro" in low:
+        return "opus"
+    return "sonnet"
+
+
 def _find_ccr_usage_db():
     """Return Claude Code Router's usage.sqlite path if present on this machine."""
     candidates = []
@@ -1279,6 +1298,10 @@ def _compute_usage_report(window="7d"):
             tot_out += out
 
     by_model = []
+    tier_equiv_offload = 0.0
+    opus_equiv_offload = 0.0
+    tier_equiv_weekly = 0.0
+    opus_equiv_weekly = 0.0
     for b in by_model_map.values():
         b_in = b["input_tokens"] + b["cache_read_tokens"] + b["cache_write_tokens"]
         b["cache_hit_pct"] = round((b["cache_read_tokens"] / b_in) * 100.0, 1) if b_in > 0 else 0.0
@@ -1286,6 +1309,24 @@ def _compute_usage_report(window="7d"):
         b["observed_days"] = round(obs_h / 24.0, 1)
         b["est_cost_usd"] = round(b["est_cost_usd"], 4)
         b["projected_weekly_usd"] = round(b["est_cost_usd"] * (168.0 / obs_h), 2)
+        if not b.get("is_subscription"):
+            tier = _claude_baseline_for(b.get("model"))
+            b_inp = b["input_tokens"]
+            b_cr = b["cache_read_tokens"]
+            b_cw = b["cache_write_tokens"]
+            b_out = b["output_tokens"]
+            t_eq = _cost_from_rates(b_inp, b_cr, b_cw, b_out, CLAUDE_API_RATES[tier])
+            o_eq = _cost_from_rates(b_inp, b_cr, b_cw, b_out, CLAUDE_API_RATES["opus"])
+            saved = max(0.0, t_eq - b["est_cost_usd"]) if t_eq > 0 else 0.0
+            b["claude_baseline"] = "Opus 5.5" if tier == "opus" else "Sonnet 5.5"
+            b["claude_equiv_usd"] = round(t_eq, 4)
+            b["saved_usd"] = round(saved, 4)
+            b["savings_pct"] = round((saved / t_eq) * 100.0, 1) if t_eq > 0 else 0.0
+            tier_equiv_offload += t_eq
+            opus_equiv_offload += o_eq
+            scale = 168.0 / obs_h
+            tier_equiv_weekly += t_eq * scale
+            opus_equiv_weekly += o_eq * scale
         by_model.append(b)
     by_model.sort(key=lambda r: (r["active_threads"], r["total_tokens"]), reverse=True)
 
@@ -1294,6 +1335,15 @@ def _compute_usage_report(window="7d"):
     all_obs_h = _observed_hours_for(min(valid_starts) if valid_starts else None, now_epoch, win_hours)
     projected_weekly_packrun = round(packrun_cost * (168.0 / packrun_obs_h), 2)
     projected_weekly_all = round(sum(b["projected_weekly_usd"] for b in by_model), 2)
+
+    saved_vs_tier = max(0.0, tier_equiv_offload - packrun_cost) if tier_equiv_offload > 0 else 0.0
+    saved_vs_opus = max(0.0, opus_equiv_offload - packrun_cost) if opus_equiv_offload > 0 else 0.0
+    total_claude_work_equiv = claude_equiv_cost + tier_equiv_offload
+    ultra_offload_pct = (
+        round((tier_equiv_offload / total_claude_work_equiv) * 100.0, 1)
+        if total_claude_work_equiv > 0
+        else 0.0
+    )
 
     all_in = tot_inp + tot_cr + tot_cw
     all_tokens = all_in + tot_out
@@ -1314,6 +1364,21 @@ def _compute_usage_report(window="7d"):
             "active_threads": active_threads,
             "total_threads": total_threads,
             "offload_pct": round((packrun_tokens / all_tokens) * 100.0, 1) if all_tokens > 0 else 0.0,
+            "savings": {
+                "packrun_actual_usd": round(packrun_cost, 4),
+                "claude_tier_equiv_usd": round(tier_equiv_offload, 4),
+                "claude_opus_equiv_usd": round(opus_equiv_offload, 4),
+                "saved_vs_tier_usd": round(saved_vs_tier, 4),
+                "saved_vs_opus_usd": round(saved_vs_opus, 4),
+                "pct_vs_tier": round((saved_vs_tier / tier_equiv_offload) * 100.0, 1) if tier_equiv_offload > 0 else 0.0,
+                "pct_vs_opus": round((saved_vs_opus / opus_equiv_offload) * 100.0, 1) if opus_equiv_offload > 0 else 0.0,
+                "weekly_actual_usd": projected_weekly_packrun,
+                "weekly_tier_equiv_usd": round(tier_equiv_weekly, 2),
+                "weekly_opus_equiv_usd": round(opus_equiv_weekly, 2),
+                "weekly_saved_tier_usd": round(max(0.0, tier_equiv_weekly - projected_weekly_packrun), 2),
+                "weekly_saved_opus_usd": round(max(0.0, opus_equiv_weekly - projected_weekly_packrun), 2),
+                "ultra_quota_offload_pct": ultra_offload_pct,
+            },
         },
         "by_model": by_model,
     }

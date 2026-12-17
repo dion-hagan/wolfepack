@@ -941,6 +941,50 @@ details[open] .chev { transform: rotate(90deg); }
 .split-packrun { background: linear-gradient(90deg, var(--deepseek), var(--glm)); }
 .split-claude { background: var(--claude); }
 
+.savings-card { margin-bottom: 14px; }
+.savings-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
+.savings-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ok);
+  background: rgba(107, 196, 140, 0.14);
+  border: 1px solid rgba(107, 196, 140, 0.3);
+}
+.bar-list { display: flex; flex-direction: column; gap: 9px; }
+.bar-row { display: flex; flex-direction: column; gap: 4px; }
+.bar-label-row { display: flex; justify-content: space-between; align-items: baseline; font-size: 12px; gap: 8px; }
+.bar-track { height: 10px; border-radius: 999px; background: rgba(255, 255, 255, 0.06); overflow: hidden; }
+.bar-fill { height: 100%; border-radius: 999px; transition: width 0.25s ease; }
+.bar-actual { background: linear-gradient(90deg, var(--ok), var(--deepseek)); }
+.bar-tier { background: var(--glm); opacity: 0.9; }
+.bar-opus { background: var(--claude); opacity: 0.85; }
+.savings-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 11px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+  font-size: 12px;
+  color: var(--muted);
+}
+.savings-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.sav-chip {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  color: var(--muted);
+}
+
 .model-table-wrap {
   background: var(--surface);
   border: 1px solid var(--border);
@@ -1174,6 +1218,41 @@ table.usage-table tr:last-child td { border-bottom: none; }
           </div>
         </div>
 
+        <div class="split-card savings-card" id="savingsCard">
+          <div class="savings-head">
+            <span><strong>Claude Cloud API Savings</strong> (packrun OpenRouter + Local vs. Anthropic API)</span>
+            <span class="savings-badge" id="savHeadline">—</span>
+          </div>
+          <div class="bar-list">
+            <div class="bar-row">
+              <div class="bar-label-row">
+                <span>Actual packrun spend</span>
+                <span class="mono" id="barActualVal">$0.00</span>
+              </div>
+              <div class="bar-track"><div class="bar-fill bar-actual" id="barActualFill" style="width:0%"></div></div>
+            </div>
+            <div class="bar-row">
+              <div class="bar-label-row">
+                <span>Tier-matched Claude API (GLM-5.4 &rarr; Opus 5.5, Flash/Qwen &rarr; Sonnet 5.5)</span>
+                <span class="mono" id="barTierVal">$0.00</span>
+              </div>
+              <div class="bar-track"><div class="bar-fill bar-tier" id="barTierFill" style="width:0%"></div></div>
+            </div>
+            <div class="bar-row">
+              <div class="bar-label-row">
+                <span>All-Opus 5.5 Cloud API baseline</span>
+                <span class="mono" id="barOpusVal">$0.00</span>
+              </div>
+              <div class="bar-track"><div class="bar-fill bar-opus" id="barOpusFill" style="width:0%"></div></div>
+            </div>
+          </div>
+          <div class="savings-chips" id="savModelChips"></div>
+          <div class="savings-meta">
+            <span id="savQuotaText">Claude Ultra quota offloaded: —</span>
+            <span class="mono" id="savWeeklyText">Projected weekly savings: —</span>
+          </div>
+        </div>
+
         <div class="split-card">
           <div class="split-head">
             <span><strong>Token Offload Split</strong> (packrun OpenRouter + Local vs. Claude)</span>
@@ -1347,6 +1426,16 @@ table.usage-table tr:last-child td { border-bottom: none; }
     splitPctLabel: document.getElementById("splitPctLabel"),
     splitPackrun: document.getElementById("splitPackrun"),
     splitClaude: document.getElementById("splitClaude"),
+    savHeadline: document.getElementById("savHeadline"),
+    barActualVal: document.getElementById("barActualVal"),
+    barActualFill: document.getElementById("barActualFill"),
+    barTierVal: document.getElementById("barTierVal"),
+    barTierFill: document.getElementById("barTierFill"),
+    barOpusVal: document.getElementById("barOpusVal"),
+    barOpusFill: document.getElementById("barOpusFill"),
+    savModelChips: document.getElementById("savModelChips"),
+    savQuotaText: document.getElementById("savQuotaText"),
+    savWeeklyText: document.getElementById("savWeeklyText"),
     usageTableBody: document.getElementById("usageTableBody"),
     updateStatusText: document.getElementById("updateStatusText"),
     autoUpdateToggle: document.getElementById("autoUpdateToggle"),
@@ -2089,7 +2178,38 @@ table.usage-table tr:last-child td { border-bottom: none; }
       el.splitPackrun.style.width = off + "%";
       el.splitClaude.style.width = Math.max(0, 100 - off) + "%";
 
+      const sav = s.savings || {};
+      const actualUsd = Number(sav.packrun_actual_usd || 0);
+      const tierUsd = Number(sav.claude_tier_equiv_usd || 0);
+      const opusUsd = Number(sav.claude_opus_equiv_usd || 0);
+      const savedTier = Number(sav.saved_vs_tier_usd || 0);
+      const savedOpus = Number(sav.saved_vs_opus_usd || 0);
+      const pctTier = Number(sav.pct_vs_tier || 0);
+      const maxBar = Math.max(actualUsd, tierUsd, opusUsd, 0.0001);
+      el.savHeadline.textContent = tierUsd > 0
+        ? "Saved " + fmtMoney(savedTier, false) + " (" + pctTier.toFixed(1) + "% cheaper vs tier)"
+        : "No offloaded tokens yet";
+      el.barActualVal.textContent = fmtMoney(actualUsd, false) + " (" + fmtMoney(sav.weekly_actual_usd || 0, false) + "/wk)";
+      el.barTierVal.textContent = fmtMoney(tierUsd, false) + " (saves " + fmtMoney(savedTier, false) + ")";
+      el.barOpusVal.textContent = fmtMoney(opusUsd, false) + " (saves " + fmtMoney(savedOpus, false) + ")";
+      el.barActualFill.style.width = (tierUsd > 0 || actualUsd > 0 ? Math.max(2, (actualUsd / maxBar) * 100) : 0).toFixed(1) + "%";
+      el.barTierFill.style.width = (tierUsd > 0 ? Math.max(2, (tierUsd / maxBar) * 100) : 0).toFixed(1) + "%";
+      el.barOpusFill.style.width = (opusUsd > 0 ? Math.max(2, (opusUsd / maxBar) * 100) : 0).toFixed(1) + "%";
+      el.savQuotaText.textContent = "Claude Ultra quota offloaded: " + Number(sav.ultra_quota_offload_pct || 0).toFixed(1) + "% of Claude-tier work shifted to packrun";
+      el.savWeeklyText.textContent = "Est. weekly savings: " + fmtMoney(sav.weekly_saved_tier_usd || 0, false) + "/wk (tier) · " + fmtMoney(sav.weekly_saved_opus_usd || 0, false) + "/wk (Opus)";
+
       const rows = Array.isArray(data.by_model) ? data.by_model : [];
+      const chipRows = rows.filter(r => !r.is_subscription && Number(r.claude_equiv_usd || 0) > 0);
+      if (chipRows.length) {
+        el.savModelChips.innerHTML = chipRows.map(r =>
+          '<span class="sav-chip"><strong style="color:var(--text)">' + esc(r.model) + '</strong>: ' +
+          esc(fmtMoney(r.saved_usd || 0, false)) + ' saved (<span style="color:var(--ok)">-' +
+          esc(Number(r.savings_pct || 0).toFixed(0)) + '%</span> vs ' + esc(r.claude_baseline || "Claude") + ')</span>'
+        ).join("");
+      } else {
+        el.savModelChips.innerHTML = '<span class="sav-chip">Run offloaded tasks (GLM / DeepSeek / Qwen) to see per-model savings</span>';
+      }
+
       if (!rows.length) {
         el.usageTableBody.innerHTML = '<tr><td colspan="7" style="text-align:center;color:var(--dim);padding:24px">No sessions in this window</td></tr>';
         return;
@@ -2098,6 +2218,9 @@ table.usage-table tr:last-child td { border-bottom: none; }
       for (const r of rows) {
         const tr = document.createElement("tr");
         const costText = r.is_local ? "$0.00 (local)" : fmtMoney(r.est_cost_usd, r.any_sampled) + (r.is_subscription ? " equiv" : "");
+        const savHint = (!r.is_subscription && Number(r.claude_equiv_usd || 0) > 0)
+          ? '<div style="font-size:11px;color:var(--ok)">-' + esc(Number(r.savings_pct || 0).toFixed(0)) + '% vs ' + esc(r.claude_baseline || "Claude") + '</div>'
+          : '';
         const wkText = r.is_local ? "$0.00/wk" : fmtMoney(r.projected_weekly_usd, r.any_sampled) + "/wk";
         const reqBit = r.requests > 0 ? ' <span style="color:var(--dim)">· ' + esc(r.requests) + ' req</span>' : '';
         const wkTitle = "Extrapolated from " + (r.observed_days || 1) + "d of data in this window";
@@ -2107,7 +2230,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
           '<td class="mono">' + esc(r.total_threads) + (r.active_threads > 0 ? ' <span style="color:var(--ok)">(' + esc(r.active_threads) + ' live)</span>' : '') + reqBit + '</td>' +
           '<td class="mono">' + esc(fmtTokens(r.total_tokens)) + '</td>' +
           '<td class="mono"><span class="mini-bar-bg"><span class="mini-bar-fill" style="width:' + Math.min(100, Number(r.cache_hit_pct || 0)) + '%"></span></span>' + esc(r.cache_hit_pct) + '%</td>' +
-          '<td class="mono">' + esc(costText) + '</td>' +
+          '<td class="mono">' + esc(costText) + savHint + '</td>' +
           '<td class="mono" title="' + esc(wkTitle) + '">' + esc(wkText) + '</td>';
         frag.appendChild(tr);
       }
