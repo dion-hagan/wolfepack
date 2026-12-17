@@ -29,8 +29,8 @@ Use `<wolfepack-path>\packages\packrun\packrun.ps1` to offload bounded coding an
 
 ## Low-Spend & Maintenance Mode (`~/.claude/wolfeden.json`)
 
-- **95% / 100% Quota Guard:** WolfeDen warns at **95%** of daily/weekly Claude usage and automatically switches to **Low-Spend Mode** at **100%** (or manual toggle in Settings).
-- **Low-Spend Routing:** Betas default to **`glm-pro` (`GLM-5.4`)** and Pups default to **`local-vllm` (`Qwen4`)**. Expect a warning that code quality may suffer compared to Opus/Sonnet; verify diffs tightly before merging.
+- **95% / 100% Quota Guard:** WolfeDen warns at **95%** of daily/weekly Claude usage and automatically switches to **Low-Spend Mode** at **100%** (or manual toggle in Settings). A `UserPromptSubmit` hook (`wolfeden-spend-guard.py`) also informs active Alpha/Beta Claude sessions on their next turn.
+- **Low-Spend Routing:** While Low-Spend Mode is active, `packrun.ps1` enforces **`glm-pro` (`GLM-5.4`)** for Betas and **`local-vllm` (`Qwen4`)** for Pups unless `-ForceModel` is passed. Expect a warning that code quality may suffer compared to Opus/Sonnet; verify diffs tightly before merging.
 - **Maintenance Mode (only when Low-Spend is enabled):** When `maintenance_mode: true`, **all Alphas, Betas, and Pups must pause feature/task work and only run incident-watch** until Maintenance Mode is turned off.
 
 ## How to Write a Good Pup Brief (Critical)

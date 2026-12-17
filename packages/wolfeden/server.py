@@ -485,7 +485,7 @@ def _start_ngrok(port, cfg):
     expected_url = None
     if domain:
         expected_url = "https://" + domain
-        cmd.append("--url=" + expected_url)
+        cmd.append("--domain=" + domain)
     if oauth_prov and oauth_email:
         cmd.extend(["--oauth=" + oauth_prov, "--oauth-allow-email=" + oauth_email])
 
@@ -3343,6 +3343,9 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if path == "/api/config":
             self._post_config(payload)
             return
+        if path == "/api/pack/notify":
+            self._post_notify_pack(payload)
+            return
         if len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "reply":
             self._post_reply(parts[2], payload)
             return
@@ -3502,6 +3505,87 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 return
         status = _run_repo_update(apply=apply_flag, only_if_enabled=False)
         self._json(200, {"ok": status.get("state") != "error", "update_status": status})
+
+    def _post_notify_pack(self, payload):
+        scope = str(payload.get("scope") or "alpha").strip().lower()
+        if scope not in ("alpha", "alpha_beta"):
+            self._json(400, {"error": "scope must be 'alpha' or 'alpha_beta'"})
+            return
+        dry_run = bool(payload.get("dry_run", False))
+        sg_now = _compute_spend_guard(force=True)
+        raw_msg = payload.get("message")
+        if isinstance(raw_msg, str) and raw_msg.strip():
+            msg = raw_msg.strip()[:1000]
+        else:
+            if sg_now.get("effective_low_spend") and sg_now.get("maintenance_mode"):
+                msg = (
+                    "[WolfeDen Broadcast] LOW-SPEND + MAINTENANCE MODE ACTIVE: "
+                    "Pause all normal feature/task work immediately and only run incident-watch. "
+                    "Any emergency Beta dispatches must use GLM-5.4 and Pups must use Qwen4 (local-vllm)."
+                )
+            elif sg_now.get("effective_low_spend"):
+                msg = (
+                    "[WolfeDen Broadcast] LOW-SPEND MODE ACTIVE: Route Betas to GLM-5.4 (`glm-pro`) "
+                    "and Pups to Qwen4 (`local-vllm`). Code quality may suffer; review diffs closely."
+                )
+            else:
+                msg = "[WolfeDen Broadcast] Low-Spend / Maintenance Mode cleared; normal routing resumed."
+
+        cfg = _read_wolfeden_config()
+        archived = set(_clean_id_list(cfg.get("archived_ids")))
+        allowed_roles = {"alpha"} if scope == "alpha" else {"alpha", "beta"}
+        notified = []
+        skipped = []
+        for s in _list_sessions():
+            if s.get("source") != "claude" or s.get("is_subagent"):
+                continue
+            if s.get("id") in archived:
+                continue
+            if s.get("role") not in allowed_roles:
+                continue
+            sid = s.get("session_id")
+            cwd = s.get("cwd")
+            if not s.get("can_reply") or not sid or not cwd or not _ID_RE.match(str(sid)) or not pathlib.Path(cwd).is_dir():
+                skipped.append({"id": s.get("id"), "title": s.get("display_title"), "reason": "cannot_reply"})
+                continue
+            if s.get("status") == "running" or _claude_active_pid(s.get("id")):
+                skipped.append({"id": s.get("id"), "title": s.get("display_title"), "reason": "already_running"})
+                continue
+            notified.append({
+                "id": s.get("id"),
+                "role": s.get("role"),
+                "title": s.get("display_title"),
+                "session_id": sid,
+                "cwd": cwd,
+            })
+            if len(notified) >= 12:
+                break
+
+        if not dry_run:
+            launched = []
+            for target in notified:
+                task_file = _write_temp_text(msg)
+                try:
+                    proc = _spawn_claude_reply(target["session_id"], target["cwd"], task_file)
+                    _ACTIVE_CLAUDE_PROCS[target["id"]] = proc.pid
+                    launched.append(target)
+                except OSError:
+                    try:
+                        os.unlink(task_file)
+                    except OSError:
+                        pass
+                    skipped.append({"id": target["id"], "title": target["title"], "reason": "spawn_failed"})
+            notified = launched
+
+        self._json(202, {
+            "ok": True,
+            "scope": scope,
+            "dry_run": dry_run,
+            "message": msg,
+            "count": len(notified),
+            "notified": [{"id": x["id"], "role": x["role"], "title": x["title"]} for x in notified],
+            "skipped": skipped,
+        })
 
     def _post_stop(self, encoded):
         try:

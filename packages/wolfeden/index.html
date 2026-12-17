@@ -2431,6 +2431,16 @@ table.usage-table tr:last-child td { border-bottom: none; }
             </label>
             <span style="font-size:11.5px;color:#f2b6b3">Instructs all Alpha, Beta, and Pup agents to pause normal task work and only run incident-watch.</span>
           </div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding-top:4px;border-top:1px solid var(--border)">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <select class="ctrl-select" id="notifyPackScope">
+                <option value="alpha">Notify Wolfe (Alpha only)</option>
+                <option value="alpha_beta">Notify Alpha + Active Betas</option>
+              </select>
+              <button class="btn-ghost" id="notifyPackBtn" type="button" style="font-size:12px;padding:5px 11px">Notify Pack Now</button>
+            </div>
+            <span class="mono" id="notifyPackStatus" style="color:var(--dim)">Hook also injects active mode on next prompt</span>
+          </div>
         </div>
 
         <div class="settings-card">
@@ -2862,6 +2872,9 @@ table.usage-table tr:last-child td { border-bottom: none; }
     saveSpendLimitsBtn: document.getElementById("saveSpendLimitsBtn"),
     maintenanceModeBox: document.getElementById("maintenanceModeBox"),
     maintenanceModeToggle: document.getElementById("maintenanceModeToggle"),
+    notifyPackScope: document.getElementById("notifyPackScope"),
+    notifyPackBtn: document.getElementById("notifyPackBtn"),
+    notifyPackStatus: document.getElementById("notifyPackStatus"),
     launchSpendNotice: document.getElementById("launchSpendNotice"),
     replyError: document.getElementById("replyError"),
     replyModel: document.getElementById("replyModel"),
@@ -4248,7 +4261,10 @@ table.usage-table tr:last-child td { border-bottom: none; }
         bars.push(
           '<div class="spend-banner lowspend">' +
             '<span><strong>Low-Spend Mode Active' + (sg.auto_triggered ? ' (auto-switched at 100%)' : '') + ':</strong> Defaulting Betas to <strong>GLM-5.4</strong> and Pups to <strong>Qwen4</strong>. <em>Code quality may suffer.</em></span>' +
-            '<button type="button" class="btn-ghost" data-spend-act="open-settings" style="font-size:11.5px;padding:3px 9px">Settings</button>' +
+            '<span style="display:inline-flex;gap:6px">' +
+              '<button type="button" class="btn-ghost" data-spend-act="notify-alpha" style="font-size:11.5px;padding:3px 9px">Notify Wolfe</button>' +
+              '<button type="button" class="btn-ghost" data-spend-act="open-settings" style="font-size:11.5px;padding:3px 9px">Settings</button>' +
+            '</span>' +
           '</div>'
         );
       }
@@ -4256,7 +4272,10 @@ table.usage-table tr:last-child td { border-bottom: none; }
         bars.push(
           '<div class="spend-banner maint">' +
             '<span><strong>MAINTENANCE MODE:</strong> All agents are instructed to pause task work and only run <strong>incident-watch</strong>.</span>' +
-            '<button type="button" class="btn-ghost" data-spend-act="exit-maint" style="font-size:11.5px;padding:3px 9px">Exit Maintenance</button>' +
+            '<span style="display:inline-flex;gap:6px">' +
+              '<button type="button" class="btn-ghost" data-spend-act="notify-alpha" style="font-size:11.5px;padding:3px 9px">Notify Wolfe</button>' +
+              '<button type="button" class="btn-ghost" data-spend-act="exit-maint" style="font-size:11.5px;padding:3px 9px">Exit Maintenance</button>' +
+            '</span>' +
           '</div>'
         );
       }
@@ -5737,6 +5756,43 @@ table.usage-table tr:last-child td { border-bottom: none; }
     });
   }
 
+  async function notifyPack(scope) {
+    const targetScope = scope || (el.notifyPackScope ? el.notifyPackScope.value : "alpha") || "alpha";
+    if (el.notifyPackBtn) el.notifyPackBtn.disabled = true;
+    if (el.notifyPackStatus) {
+      el.notifyPackStatus.textContent = "Notifying...";
+      el.notifyPackStatus.style.color = "var(--muted)";
+    }
+    try {
+      const res = await fetch("/api/pack/notify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ scope: targetScope }),
+      });
+      const data = await res.json().catch(function () { return {}; });
+      if (el.notifyPackStatus) {
+        if (!res.ok) {
+          el.notifyPackStatus.textContent = data.error || ("Notify failed (HTTP " + res.status + ")");
+          el.notifyPackStatus.style.color = "var(--danger)";
+        } else {
+          const n = Number(data.count || 0);
+          el.notifyPackStatus.textContent = n > 0
+            ? ("Notified " + n + " thread" + (n === 1 ? "" : "s"))
+            : "No idle targets found";
+          el.notifyPackStatus.style.color = n > 0 ? "var(--ok)" : "var(--dim)";
+        }
+      }
+      await fetchSessions();
+    } catch (err) {
+      if (el.notifyPackStatus) {
+        el.notifyPackStatus.textContent = "Notify failed: " + err.message;
+        el.notifyPackStatus.style.color = "var(--danger)";
+      }
+    } finally {
+      if (el.notifyPackBtn) el.notifyPackBtn.disabled = false;
+    }
+  }
+
   if (el.spendBanners) {
     el.spendBanners.addEventListener("click", function (ev) {
       const btn = ev.target.closest("[data-spend-act]");
@@ -5745,7 +5801,11 @@ table.usage-table tr:last-child td { border-bottom: none; }
       if (act === "enable-low") postSpendConfig({ low_spend_mode: true });
       else if (act === "open-settings") switchView("settings");
       else if (act === "exit-maint") postSpendConfig({ maintenance_mode: false });
+      else if (act === "notify-alpha") notifyPack("alpha");
     });
+  }
+  if (el.notifyPackBtn) {
+    el.notifyPackBtn.addEventListener("click", function () { notifyPack(); });
   }
   if (el.lowSpendToggle) {
     el.lowSpendToggle.addEventListener("change", function () {

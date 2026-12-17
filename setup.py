@@ -614,6 +614,54 @@ def install_delegate_skill(dry_run: bool = False) -> tuple[bool, str]:
     return True, f"installed delegate-worker skill -> {dst}"
 
 
+def install_spend_guard_hook(dry_run: bool = False) -> tuple[bool, str]:
+    """Install spend-guard-hook.py and register a UserPromptSubmit hook in ~/.claude/settings.json."""
+    src = WOLFEDEN_DIR / "spend-guard-hook.py"
+    if not src.is_file():
+        return False, f"missing spend-guard hook source at {src}"
+    dst_dir = Path.home() / ".claude" / "scripts"
+    dst = dst_dir / "wolfeden-spend-guard.py"
+    cmd_str = f'python "{dst.as_posix()}"'
+    settings_path = Path.home() / ".claude" / "settings.json"
+    if dry_run:
+        return True, f"would install spend-guard hook -> {dst} and register UserPromptSubmit in {settings_path}"
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(src, dst)
+    try:
+        settings = json.loads(settings_path.read_text(encoding="utf-8")) if settings_path.is_file() else {}
+        if not isinstance(settings, dict):
+            settings = {}
+    except Exception:
+        return False, f"could not parse existing {settings_path}"
+    hooks = settings.setdefault("hooks", {})
+    if not isinstance(hooks, dict):
+        return False, f"unexpected hooks format in {settings_path}"
+    ups = hooks.setdefault("UserPromptSubmit", [])
+    if not isinstance(ups, list):
+        ups = []
+        hooks["UserPromptSubmit"] = ups
+    already = any(
+        isinstance(entry, dict)
+        and any(
+            isinstance(h, dict) and "wolfeden-spend-guard.py" in str(h.get("command") or "")
+            for h in (entry.get("hooks") or [])
+        )
+        for entry in ups
+    )
+    if not already:
+        ups.append({
+            "hooks": [
+                {
+                    "type": "command",
+                    "command": cmd_str,
+                    "timeout": 5,
+                }
+            ]
+        })
+        settings_path.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8", newline="\n")
+    return True, f"installed spend-guard hook -> {dst} (registered UserPromptSubmit)"
+
+
 def run_act3_wolfepack(t: Theme, env: dict[str, object], demo: bool) -> None:
     print_act_header(
         t, 3, 7, "WolfePack: Your Team Playbook",
@@ -754,6 +802,8 @@ def run_act5_install_skill(t: Theme, demo: bool) -> None:
 
     ok, msg = install_delegate_skill(dry_run=False)
     print(t.emerald(f"  [OK] {msg}") if ok else t.rose(f"  {msg}"))
+    ok_hk, msg_hk = install_spend_guard_hook(dry_run=False)
+    print(t.emerald(f"  [OK] {msg_hk}") if ok_hk else t.rose(f"  {msg_hk}"))
 
 
 def run_act6_local_gpu(t: Theme, env: dict[str, object], strategy: str) -> None:
@@ -943,6 +993,8 @@ def run_agent_mode(
         actions_taken.append({"step": "install_wolfepack_base", "ok": ok_wp, "detail": msg_wp})
         ok_sk, msg_sk = install_delegate_skill(dry_run=dry_run)
         actions_taken.append({"step": "install_delegate_skill", "ok": ok_sk, "detail": msg_sk})
+        ok_hk, msg_hk = install_spend_guard_hook(dry_run=dry_run)
+        actions_taken.append({"step": "install_spend_guard_hook", "ok": ok_hk, "detail": msg_hk})
         # Re-detect after automated installs if not dry-run.
         if not dry_run:
             env = detect_environment()

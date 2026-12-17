@@ -56,6 +56,8 @@ param(
     [ValidateSet("", "low", "medium", "high", "xhigh", "max")]
     [string]$Effort = "",
 
+    [switch]$ForceModel,
+
     [int]$MaxTurns = 30,
 
     [string[]]$AllowedTools = @(
@@ -154,12 +156,22 @@ if (Test-Path -LiteralPath $wolfedenCfgPath) {
         $maintenanceActive = [bool]($lowSpendActive -and $wdCfg.maintenance_mode)
     } catch { }
 }
-if ($lowSpendActive -and -not $modelExplicitlySet) {
+if ($lowSpendActive -and -not $ForceModel) {
+    $origModel = $Model
     $roleLow = ($Role -as [string]).Trim().ToLower()
     if ($roleLow -in @("beta", "manager")) {
-        $Model = "glm-pro"
+        if ($Model -notin @("local-vllm", "local-qwen")) {
+            $Model = "glm-pro"
+        }
     } else {
-        $Model = "local-vllm"
+        if ($Model -ne "local-qwen") {
+            $Model = "local-vllm"
+        }
+    }
+    if ($modelExplicitlySet -and $origModel -ne $Model) {
+        $ovMsg = "[low-spend] Overrode -Model $origModel -> $Model (pass -ForceModel to bypass). Warning: code quality may suffer."
+        Write-Warning $ovMsg
+        Write-StderrEvent -Text $ovMsg
     }
 }
 
