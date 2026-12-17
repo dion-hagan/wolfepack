@@ -45,12 +45,16 @@ if str(HERE) not in sys.path:
 import providers as _providers  # noqa: E402
 import council as _council  # noqa: E402
 import recommender as _recommender  # noqa: E402
+import demo_data as _demo_data  # noqa: E402
 ROOT = HERE.parent.parent
 PACKRUN_DIR = ROOT / "packages" / "packrun"
 RUNS_DIR = PACKRUN_DIR / "runs"
 RUN_WORKER = PACKRUN_DIR / "packrun.ps1"
 INDEX_HTML = HERE / "index.html"
+GUIDE_HTML = HERE / "guide.html"
 ASSETS_DIR = HERE / "assets"
+DOCS_ASSETS_DIR = ROOT / "docs" / "assets"
+DEMO_MODE = False
 PROJECTS_DIR = pathlib.Path.home() / ".claude" / "projects"
 WOLFEDEN_CONFIG_PATH = pathlib.Path.home() / ".claude" / "wolfeden.json"
 DEFAULT_CWD_OVERRIDE = None
@@ -4521,9 +4525,109 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 return
             self._send(200, body, "text/html; charset=utf-8")
             return
+        if path in ("/guide", "/guide.html"):
+            try:
+                body = GUIDE_HTML.read_bytes()
+            except OSError:
+                self._json(404, {"error": "WolfeDen guide not found"})
+                return
+            self._send(200, body, "text/html; charset=utf-8")
+            return
         if len(parts) == 2 and parts[0] == "assets":
             self._serve_asset(parts[1])
             return
+        if DEMO_MODE:
+            if path == "/api/providers" and len(parts) == 2:
+                self._json(200, {
+                    "providers": {
+                        "claude": {"label": "Claude Code", "available": True, "detail": "Claude Pro/Max CLI ready"},
+                        "antigravity": {"label": "Antigravity (Gemini)", "available": True, "detail": "Neon Pack ready"},
+                        "codex": {"label": "Codex (OpenAI)", "available": True, "detail": "GPT-5 via OpenRouter/CLI"},
+                        "openrouter": {"label": "OpenRouter (CCR)", "available": True, "detail": "52+ curated / 400+ CCR frontier models"},
+                        "local-vllm": {"label": "Local vLLM", "available": True, "detail": "Listening on :8100"},
+                        "local-qwen": {"label": "Local Ollama", "available": True, "detail": "Listening on :11434"},
+                    },
+                    "models": list(_providers.PROVIDER_MODELS.values()),
+                })
+                return
+            if path == "/api/profiles" and len(parts) == 2:
+                self._json(200, _providers._default_state())
+                return
+            if path == "/api/alphas" and len(parts) == 2:
+                self._json(200, {"alphas": _demo_data.DEMO_ALPHAS})
+                return
+            if path == "/api/councils" and len(parts) == 2:
+                self._json(200, {"councils": _demo_data.DEMO_COUNCILS})
+                return
+            if len(parts) == 3 and parts[:2] == ["api", "councils"]:
+                c_obj = next((c for c in _demo_data.DEMO_COUNCILS if c["id"] == parts[2]), None)
+                self._json(200 if c_obj else 404, c_obj or {"error": "council not found"})
+                return
+            if path == "/api/config" and len(parts) == 2:
+                ver = _read_app_version()
+                self._json(200, {
+                    "default_cwd": "~/projects/acme-api",
+                    "recent_cwds": ["~/projects/acme-api", "~/projects/acme-web"],
+                    "app_version": ver,
+                    "update_channel": "stable",
+                    "auto_update": True,
+                    "update_status": {"state": "up_to_date", "current_version": ver, "channel": "stable", "detail": "Up to date on v" + ver},
+                    "pinned_ids": ["claude:demo-wolfe-main"],
+                    "archived_ids": [],
+                    "custom_titles": {},
+                    "auto_archive_pups": True,
+                    "warm_sessions_enabled": True,
+                    "warm_session_ttl_minutes": 20,
+                    "warm_pool_count": 1,
+                    "low_spend_mode": False,
+                    "low_spend_auto_switch": True,
+                    "claude_daily_limit_usd": 40.0,
+                    "claude_weekly_limit_usd": 200.0,
+                    "maintenance_mode": False,
+                    "spend_guard": {
+                        "effective_low_spend": False,
+                        "auto_switch": True,
+                        "daily_limit_usd": 40.0,
+                        "weekly_limit_usd": 200.0,
+                        "daily_pct": 18.0,
+                        "weekly_pct": 24.0,
+                        "maintenance_mode": False,
+                    },
+                    "model_display_mode": "claude",
+                    "model_aliases": dict(DEFAULT_MODEL_ALIASES),
+                    "pack_profiles": _providers._default_state(),
+                    "alphas": _demo_data.DEMO_ALPHAS,
+                    "ngrok_enabled": False,
+                    "ngrok_domain": "",
+                    "ngrok_oauth_provider": "google",
+                    "ngrok_oauth_email": "",
+                    "ngrok_allow_unauthenticated": False,
+                    "ngrok_status": {"state": "off", "detail": "Off"},
+                })
+                return
+            if path == "/api/sessions" and len(parts) == 2:
+                self._json(200, {"sessions": _demo_data.DEMO_SESSIONS})
+                return
+            if path == "/api/usage" and len(parts) == 2:
+                self._json(200, _demo_data.build_demo_usage(query.get("window", ["7d"])[0]))
+                return
+            if path == "/api/tasks" and len(parts) == 2:
+                self._json(200, {"tasks": _demo_data.DEMO_TASKS, "archived": []})
+                return
+            if path == "/api/setup/hardware" and len(parts) == 3:
+                cat = _recommender.load_model_catalog(refresh_remote=False, ccr_paths=[])
+                self._json(200, {"hardware": _demo_data.DEMO_HARDWARE, "catalog_stats": cat.get("stats", {})})
+                return
+            if len(parts) == 3 and parts[:2] == ["api", "sessions"]:
+                sid = urllib.parse.unquote(parts[2])
+                meta = next((s for s in _demo_data.DEMO_SESSIONS if s["id"] == sid), _demo_data.DEMO_SESSIONS[0])
+                after = int(query.get("after", ["0"])[0] or 0)
+                items = _demo_data.DEMO_THREAD_ITEMS[after:] if meta["id"] == "claude:demo-wolfe-main" else [
+                    {"kind": "assistant", "timestamp": meta["updated_at"], "text": f"**{meta['display_title']}** active on `{meta['resolved_model']}`."}
+                ][after:]
+                total = len(_demo_data.DEMO_THREAD_ITEMS) if meta["id"] == "claude:demo-wolfe-main" else 1
+                self._json(200, {"meta": meta, "items": items, "total": total})
+                return
         if path == "/api/providers" and len(parts) == 2:
             self._json(200, {
                 "providers": _providers.detect_providers(probe_local=True),
@@ -4641,18 +4745,20 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if not ctype:
             self._json(404, {"error": "not found"})
             return
-        try:
-            base = ASSETS_DIR.resolve()
-            target = (base / name).resolve()
-        except OSError:
-            self._json(404, {"error": "not found"})
-            return
-        if base not in target.parents or not target.is_file():
-            self._json(404, {"error": "not found"})
-            return
-        try:
-            body = target.read_bytes()
-        except OSError:
+        body = None
+        for root_dir in (ASSETS_DIR, DOCS_ASSETS_DIR):
+            try:
+                base = root_dir.resolve()
+                target = (base / name).resolve()
+            except OSError:
+                continue
+            if base in target.parents and target.is_file():
+                try:
+                    body = target.read_bytes()
+                    break
+                except OSError:
+                    continue
+        if body is None:
             self._json(404, {"error": "not found"})
             return
         self._send(200, body, ctype, cache_control="public, max-age=3600")
@@ -4904,12 +5010,15 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/setup/recommend":
             try:
+                hw_arg = payload.get("hardware")
+                if DEMO_MODE and not hw_arg:
+                    hw_arg = _demo_data.DEMO_HARDWARE
                 rec = _recommender.recommend_pack_config(
                     workload=payload.get("workload", "medium"),
                     budget_amount=float(payload.get("budget_amount", 50.0) or 0.0),
                     budget_period=payload.get("budget_period", "monthly"),
                     preferred_cloud=payload.get("preferred_cloud", "auto"),
-                    hardware=payload.get("hardware"),
+                    hardware=hw_arg,
                     refresh_remote=bool(payload.get("refresh_remote", False)),
                 )
             except (ValueError, TypeError) as exc:
@@ -5692,7 +5801,12 @@ def main(argv=None):
                         help="Optional additional packrun runs/ folder to include")
     parser.add_argument("--default-cwd", default="",
                         help="Default working directory pre-filled in + Send a Wolf (overrides ~/.claude/wolfeden.json)")
+    parser.add_argument("--demo-data", action="store_true",
+                        help="Serve synthetic public-safe demo data (for docs/screenshots/previews)")
     args = parser.parse_args(argv)
+    if args.demo_data:
+        global DEMO_MODE
+        DEMO_MODE = True
     if args.default_cwd.strip():
         global DEFAULT_CWD_OVERRIDE
         DEFAULT_CWD_OVERRIDE = args.default_cwd.strip()
@@ -5700,11 +5814,12 @@ def main(argv=None):
         p = pathlib.Path(d).expanduser().resolve()
         if p.is_dir():
             EXTRA_RUNS_DIRS.append(p)
-    _start_auto_update_thread()
+    if not DEMO_MODE:
+        _start_auto_update_thread()
     global _NGROK_PORT
     _NGROK_PORT = args.port
     init_cfg = _read_wolfeden_config()
-    if init_cfg.get("ngrok_enabled"):
+    if not DEMO_MODE and init_cfg.get("ngrok_enabled"):
         _start_ngrok(args.port, init_cfg)
     server = WolfeDenServer((args.host, args.port), WolfeDenHandler)
     print("WolfeDen listening on http://%s:%d" % (args.host, args.port), flush=True)

@@ -165,13 +165,18 @@ wolfepack/
       assets/packrun-cover.jpg
       prompts/               smoke-test-orchestrator.md
     wolfeden/                warm, cozy local dashboard (http://127.0.0.1:4100)
-      server.py              zero-dependency Python 3 stdlib backend
+      server.py              zero-dependency Python 3 stdlib backend (+ --demo-data & /guide)
       index.html             Claude Desktop-inspired fireside dark UI
+      guide.html             interactive visual architecture & operations guide (/guide)
+      providers.py           Claude, Neon (Antigravity), Codex, OpenRouter & local adapters
+      council.py             Alpha Roster, @<handle> routing & Alpha-to-Alpha Councils
+      recommender.py         hardware- & budget-aware Pack Advisor across frontier models
       start-wolfeden.ps1     one-command launcher (-OpenBrowser)
       assets/                pixel-art covers, wolf favicon/PWA icons & UI screenshots
   agents/                    wolfe.md, worker-brief.md, reviewer-briefs.md, manager-brief.md
-  skills/                    trello-dispatch, trello-card, incident-watch, delegate-worker
-  docs/                      workflow, trello-board, merging, teams-and-models, desktop-app-settings
+  skills/                    trello-dispatch, trello-card, incident-watch, delegate-worker, init
+  scripts/                   update.py (stable/beta/latest channels), release.py (SemVer bumper)
+  docs/                      workflow, trello-board, merging, teams-and-models, assets/guide-*.png
   knowledge/                 knowledge bank by area (management, operations, agent craft)
   hooks/                     block-python-stdin.py (Windows PreToolUse safety hook)
   templates/                 pull_request_template.md, card.md, status-report.md, acceptance.json
@@ -188,16 +193,20 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\packages\wolfeden\start-wo
 # or: python .\packages\wolfeden\server.py --port 4100
 ```
 
-Open **`http://127.0.0.1:4100`** (or install it as a standalone desktop PWA) to:
-- Watch **Alpha (`Wolfe`), Beta agents,** and **`packrun` Pups** live in a single-row-filtered tree with **Pinned / Archived** threads (including **auto-archive for finished Pups**), **PR CI badges**, unread dots, and desktop notifications.
-- Compare **Claude Cloud API Savings** and **Claude Ultra quota offload %** live in the **Usage** tab, or customize **Claude (`Opus` / `Sonnet` / `Haiku`) ↔ CCR** naming in **Settings**.
-- Expand **Thinking** blocks and paired **Tool Call** cards (`Read`, `Edit`, `Bash` + exit status), jump anywhere with **`Ctrl+K`**, or message any agent directly (`--resume`).
+Open **`http://127.0.0.1:4100`** (or install it as a standalone desktop PWA) — and click **Guide** in the top bar (or open **`http://127.0.0.1:4100/guide`** / [`packages/wolfeden/guide.html`](packages/wolfeden/guide.html)) for an interactive visual walkthrough with hover-tooltipped terminology and architecture diagrams:
+- **Warm Conversations & 1-Click Handoff:** Watch **Alpha, Beta,** and **`packrun` Pup** threads live over persistent warm streams with prompt caching, live **`% ctx` meter**, and 1-click **Compact & Handoff** when context approaches `45-55%`.
+- **Multi-Provider Pack Profiles:** Switch seamlessly between **Claude**, **Neon (Antigravity)**, **Codex (GPT)**, or custom mixed packs with `Isolated` / `All packs` sidebar filtering and automatic Limit Failover.
+- **Alpha Roster, `/init` & Alpha-to-Alpha Councils:** Spawn custom Alphas via `+ New Agent` or [`/init`](skills/init/SKILL.md) (with manual or self-chosen identity), route cross-Alpha checks with `@<handle>`, and convene multi-round **Councils**.
+- **Smart Pack Advisor & Usage Economics:** Auto-detect your GPU/VRAM/RAM/CPU and pick the best frontier models across your entire CCR / OpenRouter catalog + local Ollama / vLLM runtime for your weekly or monthly budget (`python setup.py --recommend`), while comparing live savings vs. raw Cloud API costs in **Usage**.
+- **SemVer Release Channels:** Choose **`stable`**, **`beta`**, or **`latest`** release channels in **Settings** (`v1.0.0`).
 
-![WolfeDen Threads view](packages/wolfeden/assets/screenshot-threads.png)
+![WolfeDen Threads & Pack Switcher view](docs/assets/guide-threads.png)
 
-![WolfeDen Usage & Claude Cloud API Savings view](packages/wolfeden/assets/screenshot-usage.png)
+![WolfeDen Alpha-to-Alpha Council view](docs/assets/guide-council.png)
 
-See [`packages/packrun/README.md`](packages/packrun/README.md) ([cover art](packages/packrun/assets/packrun-cover.jpg)) and [`packages/wolfeden/README.md`](packages/wolfeden/README.md) (including the [Settings screenshot](packages/wolfeden/assets/screenshot-settings.png)).
+![WolfeDen Usage & Claude Cloud API Savings view](docs/assets/guide-usage.png)
+
+See [`packages/packrun/README.md`](packages/packrun/README.md) ([cover art](packages/packrun/assets/packrun-cover.jpg)) and [`packages/wolfeden/README.md`](packages/wolfeden/README.md) (including [Settings & Smart Pack Advisor](docs/assets/guide-settings.png)).
 
 ---
 
@@ -233,7 +242,7 @@ Without the remaining full-setup steps:
 
 ## Updating
 
-Pull this repo and run `install.ps1` / `install.sh` (or `setup.py`) again. Changed files are backed up (`CLAUDE.md.bak-<time>`, `skills-backup-<time>/`) and unchanged files are skipped. Your `~/.claude/wolfepack.config.yaml` is never overwritten.
+Switch channels anytime in **WolfeDen Settings -> WolfePack Auto-Updates** (`stable`, `beta`, or `latest`), or run `python scripts/update.py --status` / `python scripts/update.py --apply --channel stable`. Your `~/.claude/wolfepack.config.yaml` and `~/.claude/wolfeden-profiles.json` are never overwritten.
 
 ## Using It in a Project
 

@@ -1,0 +1,1277 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WolfePack &amp; WolfeDen — Visual Technical Guide</title>
+<meta name="theme-color" content="#161311">
+<link rel="icon" type="image/svg+xml" href="/assets/wolf-favicon.svg">
+<link rel="apple-touch-icon" href="/assets/wolf-icon-192.png">
+<style>
+:root {
+  --bg: #161311;
+  --surface: #1f1b18;
+  --surface-2: #28221d;
+  --border: rgba(255, 224, 194, 0.10);
+  --border-strong: rgba(255, 224, 194, 0.22);
+  --text: #f3ece4;
+  --muted: #afa395;
+  --dim: #7a7066;
+  --amber: #e89c52;
+  --emerald: #6bc48c;
+  --sky: #64bdd6;
+  --violet: #b494ef;
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, "Cascadia Code", Consolas, "SF Mono", Menlo, monospace;
+  --radius: 14px;
+  --radius-sm: 9px;
+}
+
+* { box-sizing: border-box; }
+html {
+  scroll-behavior: smooth;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 15px;
+  line-height: 1.65;
+}
+body {
+  margin: 0;
+  min-height: 100vh;
+  background:
+    radial-gradient(circle at 82% 6%, rgba(232, 156, 82, 0.08), transparent 44%),
+    radial-gradient(circle at 14% 72%, rgba(100, 189, 214, 0.045), transparent 40%),
+    var(--bg);
+  color: var(--text);
+}
+a { color: var(--amber); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code, pre { font-family: var(--font-mono); }
+
+/* Mobile top bar (hidden on desktop) */
+.mobile-bar {
+  display: none;
+  position: sticky;
+  top: 0;
+  z-index: 40;
+  background: rgba(22, 19, 17, 0.94);
+  backdrop-filter: blur(10px);
+  border-bottom: 1px solid var(--border);
+  padding: 10px 16px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.mobile-bar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Main two-column shell */
+.shell {
+  max-width: 1220px;
+  margin: 0 auto;
+  padding: 28px 24px 72px;
+  display: grid;
+  grid-template-columns: 268px minmax(0, 1fr);
+  gap: 32px;
+  align-items: start;
+}
+
+/* Sticky Left Table of Contents */
+.toc-rail {
+  position: sticky;
+  top: 24px;
+  max-height: calc(100vh - 48px);
+  overflow-y: auto;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 18px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.brand-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.brand-title {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-weight: 700;
+  font-size: 15px;
+  letter-spacing: -0.01em;
+}
+.hearth-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 35%, #ffd29d, var(--amber));
+  box-shadow: 0 0 12px rgba(232, 156, 82, 0.7);
+  flex-shrink: 0;
+}
+.ver-pill {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--emerald);
+  background: rgba(107, 196, 140, 0.12);
+  border: 1px solid rgba(107, 196, 140, 0.28);
+  padding: 2px 7px;
+  border-radius: 999px;
+}
+.rail-actions {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 8px;
+}
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 7px 11px;
+  border-radius: var(--radius-sm);
+  font-size: 12.5px;
+  font-weight: 600;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-2);
+  color: var(--text);
+  cursor: pointer;
+  text-decoration: none;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+.btn:hover {
+  background: #332b25;
+  border-color: rgba(232, 156, 82, 0.45);
+  text-decoration: none;
+}
+.btn-amber {
+  background: rgba(232, 156, 82, 0.14);
+  border-color: rgba(232, 156, 82, 0.36);
+  color: #f7c38a;
+}
+.btn-amber:hover {
+  background: rgba(232, 156, 82, 0.24);
+  border-color: rgba(232, 156, 82, 0.6);
+}
+.toc-label {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--dim);
+  margin: 0 0 6px;
+  padding-left: 8px;
+}
+.toc-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.toc-link {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  font-size: 13px;
+  color: var(--muted);
+  border-left: 2px solid transparent;
+  transition: background 0.15s, color 0.15s, border-color 0.15s;
+}
+.toc-link:hover {
+  background: var(--surface-2);
+  color: var(--text);
+  text-decoration: none;
+}
+.toc-link.is-active {
+  background: rgba(232, 156, 82, 0.13);
+  color: var(--text);
+  border-left-color: var(--amber);
+  font-weight: 600;
+}
+.toc-num {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--dim);
+  min-width: 16px;
+}
+.toc-link.is-active .toc-num { color: var(--amber); }
+.toc-hint {
+  font-size: 12px;
+  color: var(--dim);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 10px 11px;
+  line-height: 1.45;
+}
+.toc-hint strong { color: var(--amber); font-weight: 600; }
+
+/* Content column */
+.content {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 28px;
+}
+
+/* Hero / Quickstart card */
+.hero {
+  background: linear-gradient(155deg, rgba(232, 156, 82, 0.11), rgba(31, 27, 24, 0.96) 52%);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  padding: 28px;
+  scroll-margin-top: 24px;
+}
+.eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--amber);
+  background: rgba(232, 156, 82, 0.12);
+  border: 1px solid rgba(232, 156, 82, 0.28);
+  padding: 3px 10px;
+  border-radius: 999px;
+  margin-bottom: 12px;
+}
+.hero h1 {
+  margin: 0 0 10px;
+  font-size: clamp(1.65rem, 2.8vw, 2.2rem);
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+}
+.hero-lead {
+  margin: 0 0 20px;
+  color: var(--muted);
+  font-size: 15.5px;
+  max-width: 66ch;
+}
+.quick-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 18px;
+}
+.quick-step {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 13px 14px;
+}
+.quick-step-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 700;
+  margin-bottom: 6px;
+}
+.step-badge {
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  background: rgba(232, 156, 82, 0.16);
+  color: var(--amber);
+}
+.quick-step p {
+  margin: 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+/* Code blocks with copy button */
+.code-card {
+  background: #120f0d;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+.code-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 7px 12px;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.copy-btn {
+  background: transparent;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  color: var(--muted);
+  font-size: 11px;
+  font-family: var(--font-sans);
+  padding: 2px 8px;
+  cursor: pointer;
+  transition: color 0.15s, border-color 0.15s, background 0.15s;
+}
+.copy-btn:hover { color: var(--text); border-color: var(--amber); }
+.copy-btn.copied { color: var(--emerald); border-color: rgba(107, 196, 140, 0.5); }
+.code-card pre {
+  margin: 0;
+  padding: 12px 14px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  overflow-x: auto;
+  color: #efe5d8;
+}
+
+/* Guide sections */
+.guide-section {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 26px;
+  scroll-margin-top: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.sec-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--border);
+}
+.sec-kicker {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--amber);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  display: block;
+  margin-bottom: 4px;
+}
+.sec-head h2 {
+  margin: 0;
+  font-size: 1.38rem;
+  line-height: 1.25;
+  letter-spacing: -0.015em;
+}
+.sec-summary {
+  margin: 0;
+  color: var(--muted);
+  font-size: 14.5px;
+  max-width: 72ch;
+}
+
+/* Cozy sub-cards */
+.card-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+.card-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+.card {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 15px 16px;
+}
+.card h3 {
+  margin: 0 0 6px;
+  font-size: 14px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.card p, .card ul {
+  margin: 0;
+  font-size: 13.5px;
+  color: var(--muted);
+}
+.card ul {
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.tag {
+  display: inline-block;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+}
+.tag-amber { color: var(--amber); background: rgba(232, 156, 82, 0.13); border-color: rgba(232, 156, 82, 0.30); }
+.tag-violet { color: var(--violet); background: rgba(180, 148, 239, 0.13); border-color: rgba(180, 148, 239, 0.30); }
+.tag-emerald { color: var(--emerald); background: rgba(107, 196, 140, 0.13); border-color: rgba(107, 196, 140, 0.30); }
+.tag-sky { color: var(--sky); background: rgba(100, 189, 214, 0.13); border-color: rgba(100, 189, 214, 0.30); }
+
+/* Callout strip */
+.callout {
+  background: rgba(232, 156, 82, 0.08);
+  border: 1px solid rgba(232, 156, 82, 0.24);
+  border-left: 3px solid var(--amber);
+  border-radius: var(--radius-sm);
+  padding: 12px 15px;
+  font-size: 13.5px;
+  color: var(--text);
+}
+.callout.sky {
+  background: rgba(100, 189, 214, 0.08);
+  border-color: rgba(100, 189, 214, 0.24);
+  border-left-color: var(--sky);
+}
+.callout.emerald {
+  background: rgba(107, 196, 140, 0.08);
+  border-color: rgba(107, 196, 140, 0.24);
+  border-left-color: var(--emerald);
+}
+
+/* Inline SVG diagrams */
+.diagram-box {
+  background: #14110f;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 14px;
+  overflow-x: auto;
+}
+.diagram-box svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  min-width: 560px;
+}
+.diagram-caption {
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--dim);
+  text-align: center;
+}
+
+/* Screenshot figures */
+.shot-fig {
+  margin: 0;
+  background: #120f0d;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+.shot-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--dim);
+}
+.shot-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: rgba(255, 224, 194, 0.18);
+}
+.shot-fig img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.shot-fig figcaption {
+  padding: 10px 14px;
+  font-size: 12.5px;
+  color: var(--muted);
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+}
+.shot-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+/* Context meter preview */
+.meter-row {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 12px;
+  align-items: center;
+  background: #14110f;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 12px 14px;
+}
+.meter-track {
+  height: 10px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  overflow: hidden;
+  border: 1px solid var(--border);
+  position: relative;
+}
+.meter-fill {
+  height: 100%;
+  width: 52%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--emerald) 0%, var(--amber) 78%, #e47470 100%);
+}
+.meter-label {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--amber);
+}
+
+/* Jargon tooltip terms */
+.term {
+  position: relative;
+  color: var(--text);
+  border-bottom: 1.5px dotted var(--amber);
+  cursor: help;
+  border-radius: 2px;
+  padding: 0 1px;
+  transition: background 0.12s, color 0.12s;
+}
+.term:hover,
+.term:focus-visible {
+  background: rgba(232, 156, 82, 0.14);
+  color: #ffd7aa;
+  outline: none;
+}
+
+/* Floating accessible tooltip (viewport-clamped via JS) */
+.term-popover {
+  position: fixed;
+  z-index: 1000;
+  max-width: min(310px, calc(100vw - 24px));
+  background: #2b231d;
+  color: var(--text);
+  border: 1px solid rgba(232, 156, 82, 0.45);
+  border-radius: 10px;
+  padding: 9px 12px;
+  font-size: 12.5px;
+  line-height: 1.48;
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.55);
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(4px);
+  transition: opacity 0.12s ease, transform 0.12s ease;
+}
+.term-popover.is-open {
+  opacity: 1;
+  transform: translateY(0);
+}
+.term-popover-title {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--amber);
+  margin-bottom: 3px;
+}
+
+/* Footer */
+.guide-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 18px 22px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  font-size: 13px;
+  color: var(--muted);
+}
+
+/* Responsive rules */
+@media (max-width: 960px) {
+  .mobile-bar { display: flex; }
+  .shell {
+    grid-template-columns: 1fr;
+    padding: 16px 16px 56px;
+    gap: 16px;
+  }
+  .toc-rail {
+    position: fixed;
+    top: 56px;
+    left: 14px;
+    right: 14px;
+    z-index: 39;
+    max-height: calc(100vh - 74px);
+    box-shadow: 0 18px 42px rgba(0, 0, 0, 0.65);
+    display: none;
+  }
+  .toc-rail.is-open { display: flex; }
+  .quick-grid,
+  .card-grid-2,
+  .card-grid-3,
+  .shot-pair {
+    grid-template-columns: 1fr;
+  }
+  .hero,
+  .guide-section {
+    padding: 20px 18px;
+  }
+}
+</style>
+</head>
+<body>
+
+<header class="mobile-bar">
+  <div class="brand-title">
+    <span class="hearth-dot" aria-hidden="true"></span>
+    <span>WolfePack Guide</span>
+  </div>
+  <div class="mobile-bar-actions">
+    <a class="btn btn-amber" href="/">&larr; Back to WolfeDen</a>
+    <a class="btn" href="https://github.com/dion-hagan/wolfepack" target="_blank" rel="noopener noreferrer">GitHub</a>
+    <button class="btn" id="tocToggleBtn" type="button" aria-expanded="false" aria-controls="tocRail">Contents &#9662;</button>
+  </div>
+</header>
+
+<div class="shell">
+  <aside class="toc-rail" id="tocRail" aria-label="Guide table of contents">
+    <div class="brand-head">
+      <div class="brand-title">
+        <span class="hearth-dot" aria-hidden="true"></span>
+        <span>WolfeDen Guide</span>
+      </div>
+      <span class="ver-pill">v1.0.0</span>
+    </div>
+
+    <div class="rail-actions">
+      <a class="btn btn-amber" href="/">&larr; Back to WolfeDen</a>
+      <a class="btn" href="https://github.com/dion-hagan/wolfepack" target="_blank" rel="noopener noreferrer">GitHub</a>
+    </div>
+
+    <nav aria-label="Guide sections">
+      <p class="toc-label">Table of Contents</p>
+      <ul class="toc-list">
+        <li><a class="toc-link is-active" href="#quickstart"><span class="toc-num">00</span>Quickstart</a></li>
+        <li><a class="toc-link" href="#pack-tiers"><span class="toc-num">01</span>The 3-Tier Pack</a></li>
+        <li><a class="toc-link" href="#context-warm"><span class="toc-num">02</span>Warm Context &amp; Handoff</a></li>
+        <li><a class="toc-link" href="#pack-profiles"><span class="toc-num">03</span>Pack Profiles &amp; Failover</a></li>
+        <li><a class="toc-link" href="#council-roster"><span class="toc-num">04</span>Alphas, /init &amp; Council</a></li>
+        <li><a class="toc-link" href="#pack-advisor"><span class="toc-num">05</span>Pack Advisor &amp; Usage</a></li>
+        <li><a class="toc-link" href="#releases-updates"><span class="toc-num">06</span>Releases &amp; Updates</a></li>
+      </ul>
+    </nav>
+
+    <div class="toc-hint">
+      <strong>Tip:</strong> Hover or focus any <span class="term" tabindex="0" data-tip="Underlined terms explain pack concepts, local inference tools, and cost mechanics in plain English.">dotted amber term</span> for a quick definition.
+    </div>
+  </aside>
+
+  <main class="content">
+    <!-- Quickstart -->
+    <section class="hero" id="quickstart" data-section="quickstart">
+      <span class="eyebrow">WolfePack &amp; WolfeDen &middot; Visual Field Manual</span>
+      <h1>Cozy, Cost-Smart Multi-Agent Coding</h1>
+      <p class="hero-lead">
+        <strong>WolfePack</strong> pairs a flagship <span class="term" tabindex="0" data-tip="Top-level orchestrator agent (e.g. Wolfe) that plans work, reviews diffs, coordinates the board, and merges verified PRs without burning expensive quota on boilerplate edits.">Alpha</span> planner with bounded <span class="term" tabindex="0" data-tip="Small, fast worker agent dispatched via packrun on low-cost cloud APIs or local GPUs to execute one scoped task in isolation.">Pup</span> runners, while <strong>WolfeDen</strong> gives you one warm local dashboard to watch, steer, and talk to every thread live.
+      </p>
+
+      <div class="quick-grid">
+        <div class="quick-step">
+          <div class="quick-step-head"><span class="step-badge">1</span>Run Setup Wizard</div>
+          <p>Checks tools, detects hardware, and scaffolds your pack config without touching secrets.</p>
+        </div>
+        <div class="quick-step">
+          <div class="quick-step-head"><span class="step-badge">2</span>Open WolfeDen</div>
+          <p>Starts the zero-dependency local server on <code>127.0.0.1:4100</code> with live thread streaming.</p>
+        </div>
+        <div class="quick-step">
+          <div class="quick-step-head"><span class="step-badge">3</span>Lead the Pack</div>
+          <p>Chat with your Alpha, dispatch Pups in isolated branches, and monitor spend in real time.</p>
+        </div>
+      </div>
+
+      <div class="code-card">
+        <div class="code-head">
+          <span>Quickstart Commands (Windows PowerShell or macOS/Linux)</span>
+          <button class="copy-btn" type="button" data-copy="git clone https://github.com/dion-hagan/wolfepack.git&#10;cd wolfepack&#10;python setup.py&#10;python packages/wolfeden/server.py --port 4100">Copy</button>
+        </div>
+        <pre><code>git clone https://github.com/dion-hagan/wolfepack.git
+cd wolfepack
+python setup.py
+python packages/wolfeden/server.py --port 4100</code></pre>
+      </div>
+    </section>
+
+    <!-- Section 1: The Big Picture -->
+    <section class="guide-section" id="pack-tiers" data-section="pack-tiers">
+      <div class="sec-head">
+        <div>
+          <span class="sec-kicker">Section 01</span>
+          <h2>The Big Picture: The 3-Tier Pack</h2>
+        </div>
+        <span class="tag tag-amber">~70&ndash;90% Quota Savings</span>
+      </div>
+      <p class="sec-summary">
+        Letting one flagship model read fifty files and grind through test loops burns quota fast. WolfePack splits the work across three focused tiers so expensive brains only make high-leverage decisions.
+      </p>
+
+      <div class="card-grid-3">
+        <div class="card">
+          <h3><span class="tag tag-amber">Alpha</span> Strategist &amp; Gate</h3>
+          <p>Plans architecture, writes crisp task briefs, runs code reviews, and merges safe PRs. Never wastes context on repetitive file edits.</p>
+        </div>
+        <div class="card">
+          <h3><span class="tag tag-violet">Beta</span> Domain Manager</h3>
+          <p>Optional <span class="term" tabindex="0" data-tip="Mid-tier domain lead agent that coordinates a specific area (frontend, backend, ops), staffs Pups, and vets team diffs before Alpha signs off.">Beta</span> leads own a subsystem board, coordinate parallel workers, and keep cross-file refactors aligned.</p>
+        </div>
+        <div class="card">
+          <h3><span class="tag tag-emerald">Pup</span> Bounded Runner</h3>
+          <p>Executes one focused card inside a clean git <span class="term" tabindex="0" data-tip="A separate checked-out folder linked to the same git repository so multiple Pups can edit different branches simultaneously without colliding.">Worktree</span> via <code>packrun</code>, streaming <span class="term" tabindex="0" data-tip="JSON Lines: one JSON event object per line streamed to disk so WolfeDen can render live thoughts, tool calls, and token usage in real time.">JSONL</span> events straight to WolfeDen.</p>
+        </div>
+      </div>
+
+      <div class="diagram-box">
+        <svg viewBox="0 0 760 220" role="img" aria-label="3-Tier Pack architecture diagram showing Alpha dispatching Beta and packrun Pups into isolated worktrees streaming to WolfeDen">
+          <defs>
+            <marker id="arr-amber" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+              <path d="M0,1 L7,4 L0,7 Z" fill="#e89c52"/>
+            </marker>
+            <marker id="arr-sky" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+              <path d="M0,1 L7,4 L0,7 Z" fill="#64bdd6"/>
+            </marker>
+            <marker id="arr-emerald" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+              <path d="M0,1 L7,4 L0,7 Z" fill="#6bc48c"/>
+            </marker>
+          </defs>
+
+          <!-- Alpha -->
+          <rect x="20" y="66" width="170" height="86" rx="12" fill="#28221d" stroke="#e89c52" stroke-width="1.6"/>
+          <text x="105" y="92" text-anchor="middle" fill="#e89c52" font-size="11" font-weight="700" font-family="ui-monospace, monospace">TIER 1 &middot; ALPHA</text>
+          <text x="105" y="114" text-anchor="middle" fill="#f3ece4" font-size="14" font-weight="700" font-family="sans-serif">Wolfe / Lead</text>
+          <text x="105" y="135" text-anchor="middle" fill="#afa395" font-size="11" font-family="sans-serif">Plans, reviews, merges</text>
+
+          <!-- Arrows Alpha -> Beta & packrun -->
+          <path d="M190,94 C230,94 235,54 275,54" fill="none" stroke="#e89c52" stroke-width="1.6" marker-end="url(#arr-amber)"/>
+          <path d="M190,126 C230,126 235,164 275,164" fill="none" stroke="#64bdd6" stroke-width="1.6" marker-end="url(#arr-sky)"/>
+          <text x="233" y="156" text-anchor="middle" fill="#64bdd6" font-size="10.5" font-family="ui-monospace, monospace">packrun</text>
+
+          <!-- Beta -->
+          <rect x="280" y="16" width="170" height="74" rx="12" fill="#28221d" stroke="#b494ef" stroke-width="1.5"/>
+          <text x="365" y="40" text-anchor="middle" fill="#b494ef" font-size="11" font-weight="700" font-family="ui-monospace, monospace">TIER 2 &middot; BETA</text>
+          <text x="365" y="61" text-anchor="middle" fill="#f3ece4" font-size="13.5" font-weight="700" font-family="sans-serif">Domain Lead</text>
+          <text x="365" y="79" text-anchor="middle" fill="#afa395" font-size="10.5" font-family="sans-serif">Coordinates team PRs</text>
+
+          <!-- Pup -->
+          <rect x="280" y="126" width="170" height="78" rx="12" fill="#28221d" stroke="#6bc48c" stroke-width="1.5"/>
+          <text x="365" y="150" text-anchor="middle" fill="#6bc48c" font-size="11" font-weight="700" font-family="ui-monospace, monospace">TIER 3 &middot; PUP</text>
+          <text x="365" y="171" text-anchor="middle" fill="#f3ece4" font-size="13.5" font-weight="700" font-family="sans-serif">packrun Worker</text>
+          <text x="365" y="190" text-anchor="middle" fill="#afa395" font-size="10.5" font-family="sans-serif">Cheap cloud / local GPU</text>
+
+          <!-- Beta -> Pup -->
+          <line x1="365" y1="90" x2="365" y2="122" stroke="#b494ef" stroke-width="1.4" stroke-dasharray="4 3" marker-end="url(#arr-emerald)"/>
+
+          <!-- Worktrees + WolfeDen -->
+          <path d="M450,148 L516,66" fill="none" stroke="#6bc48c" stroke-width="1.5" marker-end="url(#arr-emerald)"/>
+          <path d="M450,174 L516,164" fill="none" stroke="#6bc48c" stroke-width="1.5" marker-end="url(#arr-emerald)"/>
+
+          <rect x="522" y="26" width="216" height="66" rx="10" fill="#1f1b18" stroke="rgba(255,224,194,0.22)"/>
+          <text x="630" y="51" text-anchor="middle" fill="#f3ece4" font-size="12.5" font-weight="700" font-family="ui-monospace, monospace">Worktree A / B / C</text>
+          <text x="630" y="72" text-anchor="middle" fill="#afa395" font-size="11" font-family="sans-serif">Parallel branches, zero collisions</text>
+
+          <rect x="522" y="122" width="216" height="76" rx="12" fill="#28221d" stroke="#e89c52" stroke-width="1.5"/>
+          <text x="630" y="148" text-anchor="middle" fill="#e89c52" font-size="11" font-weight="700" font-family="ui-monospace, monospace">JSONL LIVE STREAM</text>
+          <text x="630" y="169" text-anchor="middle" fill="#f3ece4" font-size="13.5" font-weight="700" font-family="sans-serif">WolfeDen (:4100)</text>
+          <text x="630" y="187" text-anchor="middle" fill="#afa395" font-size="10.5" font-family="sans-serif">Watch, reply, inspect diffs live</text>
+        </svg>
+        <div class="diagram-caption">Alpha plans &amp; merges &rarr; Betas &amp; <code>packrun</code> Pups execute in parallel worktrees &rarr; WolfeDen streams every JSONL turn.</div>
+      </div>
+
+      <figure class="shot-fig">
+        <div class="shot-bar"><span class="shot-dot"></span><span class="shot-dot"></span><span class="shot-dot"></span><span>WolfeDen &middot; Threads Tree</span></div>
+        <img src="/assets/guide-threads.png" alt="WolfeDen Threads view showing Alpha, Beta, and Pup conversations in the sidebar tree" loading="lazy">
+        <figcaption>Live thread hierarchy in WolfeDen: Alpha leads, nested Betas, and <code>packrun</code> Pups with status pills, tool-call cards, and PR badges.</figcaption>
+      </figure>
+    </section>
+
+    <!-- Section 2: Conversations Without Blowing Context -->
+    <section class="guide-section" id="context-warm" data-section="context-warm">
+      <div class="sec-head">
+        <div>
+          <span class="sec-kicker">Section 02</span>
+          <h2>Conversations Without Blowing Context</h2>
+        </div>
+        <span class="tag tag-emerald">Warm stream-json + Prompt Cache</span>
+      </div>
+      <p class="sec-summary">
+        Cold-starting a CLI process on every reply wastes seconds and forces models to re-read your system prompt from scratch. WolfeDen keeps sessions warm, tracks fill percentage live, and hands off before reasoning degrades.
+      </p>
+
+      <div class="card-grid-2">
+        <div class="card">
+          <h3><span class="tag tag-emerald">Warm</span> Persistent <code>stream-json</code></h3>
+          <p><span class="term" tabindex="0" data-tip="Keeping an agent's stdin/stdout stream-json subprocess alive in a background pool across replies so your Prompt Cache stays hot and follow-ups respond immediately.">Warm Streaming</span> holds active subprocesses open across replies (configurable idle TTL, default 20 min). Repeated prefixes hit the <span class="term" tabindex="0" data-tip="Cached input prefix stored by the model provider so subsequent turns reuse prior system prompts and history at a fraction of the cost and latency.">Prompt Cache</span> instead of paying full input cost each turn.</p>
+        </div>
+        <div class="card">
+          <h3><span class="tag tag-amber">Handoff</span> 45&ndash;55% Context Sweet Spot</h3>
+          <p>Every model has a finite <span class="term" tabindex="0" data-tip="Total working memory measured in Tokens that an agent can read and reason over in a single thread before older details blur or get truncated.">Context Window</span> measured in <span class="term" tabindex="0" data-tip="Small text chunks (roughly 3-4 characters each) that models read, write, and bill by during every turn.">Tokens</span>. Around <strong>45&ndash;55%</strong> fill, hit <strong>Compact &amp; <span class="term" tabindex="0" data-tip="Distilling an active thread into a crisp structured brief and launching a fresh thread at low context fill, optionally swapping brains.">Handoff</span></strong> to spin up a crisp fresh thread without losing decisions.</p>
+        </div>
+      </div>
+
+      <div class="meter-row" aria-label="Example live context window fill meter">
+        <div>
+          <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:6px">
+            <span style="color:var(--muted)">Live Thread <code>% ctx</code> Meter (Handoff Zone: 45&ndash;55%)</span>
+            <span class="meter-label">52% ctx &rarr; Compact &amp; Handoff ready</span>
+          </div>
+          <div class="meter-track"><div class="meter-fill"></div></div>
+        </div>
+        <span class="tag tag-amber">1-Click Handoff</span>
+      </div>
+
+      <div class="diagram-box">
+        <svg viewBox="0 0 760 170" role="img" aria-label="Warm streaming loop leading to 45-55 percent context threshold and 1-click Compact and Handoff">
+          <defs>
+            <marker id="arr-warm" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+              <path d="M0,1 L7,4 L0,7 Z" fill="#6bc48c"/>
+            </marker>
+            <marker id="arr-hand" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+              <path d="M0,1 L7,4 L0,7 Z" fill="#e89c52"/>
+            </marker>
+          </defs>
+
+          <rect x="18" y="42" width="166" height="84" rx="11" fill="#28221d" stroke="#6bc48c" stroke-width="1.5"/>
+          <text x="101" y="68" text-anchor="middle" fill="#6bc48c" font-size="10.5" font-weight="700" font-family="ui-monospace, monospace">WARM STREAM-JSON</text>
+          <text x="101" y="89" text-anchor="middle" fill="#f3ece4" font-size="13" font-weight="700" font-family="sans-serif">Turns 1 &rarr; N</text>
+          <text x="101" y="109" text-anchor="middle" fill="#afa395" font-size="10.5" font-family="sans-serif">Hot Prompt Cache hits</text>
+
+          <line x1="184" y1="84" x2="226" y2="84" stroke="#6bc48c" stroke-width="1.6" marker-end="url(#arr-warm)"/>
+
+          <rect x="232" y="42" width="166" height="84" rx="11" fill="#28221d" stroke="#e89c52" stroke-width="1.5"/>
+          <text x="315" y="68" text-anchor="middle" fill="#e89c52" font-size="10.5" font-weight="700" font-family="ui-monospace, monospace">LIVE % CTX METER</text>
+          <text x="315" y="89" text-anchor="middle" fill="#f3ece4" font-size="13" font-weight="700" font-family="sans-serif">45&ndash;55% Fill</text>
+          <text x="315" y="109" text-anchor="middle" fill="#afa395" font-size="10.5" font-family="sans-serif">Sweet spot before drift</text>
+
+          <line x1="398" y1="84" x2="440" y2="84" stroke="#e89c52" stroke-width="1.6" marker-end="url(#arr-hand)"/>
+
+          <rect x="446" y="42" width="142" height="84" rx="11" fill="#28221d" stroke="#64bdd6" stroke-width="1.5"/>
+          <text x="517" y="68" text-anchor="middle" fill="#64bdd6" font-size="10.5" font-weight="700" font-family="ui-monospace, monospace">1-CLICK ACTION</text>
+          <text x="517" y="89" text-anchor="middle" fill="#f3ece4" font-size="12.5" font-weight="700" font-family="sans-serif">Compact &amp; Handoff</text>
+          <text x="517" y="109" text-anchor="middle" fill="#afa395" font-size="10.5" font-family="sans-serif">Brief + optional archive</text>
+
+          <line x1="588" y1="84" x2="626" y2="84" stroke="#e89c52" stroke-width="1.6" marker-end="url(#arr-hand)"/>
+
+          <rect x="632" y="42" width="110" height="84" rx="11" fill="#1f1b18" stroke="rgba(255,224,194,0.25)"/>
+          <text x="687" y="68" text-anchor="middle" fill="#6bc48c" font-size="10.5" font-weight="700" font-family="ui-monospace, monospace">FRESH THREAD</text>
+          <text x="687" y="89" text-anchor="middle" fill="#f3ece4" font-size="13" font-weight="700" font-family="sans-serif">~5% ctx</text>
+          <text x="687" y="109" text-anchor="middle" fill="#afa395" font-size="10.5" font-family="sans-serif">Sharp focus</text>
+        </svg>
+        <div class="diagram-caption">Keep replies instant while warm, then summarize and carry forward at 45&ndash;55% context fill.</div>
+      </div>
+    </section>
+
+    <!-- Section 3: Multi-Provider Pack Profiles & Failover -->
+    <section class="guide-section" id="pack-profiles" data-section="pack-profiles">
+      <div class="sec-head">
+        <div>
+          <span class="sec-kicker">Section 03</span>
+          <h2>Multi-Provider Pack Profiles &amp; Failover</h2>
+        </div>
+        <span class="tag tag-sky">Claude &middot; Neon &middot; Codex &middot; Custom</span>
+      </div>
+      <p class="sec-summary">
+        Never lock your workflow to one vendor or get stalled by a rate limit. Switch whole packs cleanly, mix providers per role, and keep your sidebar focused or unified.
+      </p>
+
+      <div class="card-grid-2">
+        <div class="card">
+          <h3><span class="tag tag-amber">Profiles</span> Built-in &amp; Mixed Packs</h3>
+          <ul>
+            <li><strong>Claude Pack</strong> &mdash; Opus / Sonnet / Haiku on your subscription.</li>
+            <li><strong>Neon (Antigravity)</strong> &mdash; Gemini Pro / Flash / Flash-Lite lanes.</li>
+            <li><strong>Codex (GPT)</strong> &mdash; OpenAI GPT-5.4 / Mini paired with fast Pups.</li>
+            <li><strong>Custom Mix</strong> &mdash; Route Pups through <span class="term" tabindex="0" data-tip="Claude Code Router: a local proxy on port 3456 that translates Anthropic-style requests to OpenRouter or local vLLM while leaving your main Claude login untouched.">CCR</span>, <span class="term" tabindex="0" data-tip="Unified API gateway giving your Pups access to DeepSeek, GLM, Qwen, and frontier cloud models with per-token billing.">OpenRouter</span>, or local <span class="term" tabindex="0" data-tip="High-throughput local inference server (default port 8100) for running quantized open-weights models like Qwen4 on your own GPU.">vLLM</span>.</li>
+          </ul>
+        </div>
+        <div class="card">
+          <h3><span class="tag tag-sky">Sidebar + Failover</span> Clean Isolation</h3>
+          <ul>
+            <li><strong>Isolated vs. All packs:</strong> Toggle the sidebar filter to inspect only the active pack&rsquo;s threads, or view every pack together in one tree.</li>
+            <li><strong>Limit <span class="term" tabindex="0" data-tip="Automatic or one-click fallback rule that swaps your pack to a healthy backup model (e.g. Neon Pro or Codex GPT) whenever a provider hits quota or rate limits.">Failover</span>:</strong> Configure a fallback action when rate limits hit so work shifts smoothly to Neon Pro, Codex GPT, or local inference without losing momentum.</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="callout sky">
+        <strong>Isolation rule:</strong> Keep your CCR profile scoped strictly to <code>packrun</code> Pups rather than system-default mode so your main <code>claude</code> CLI stays cleanly on your Claude subscription.
+      </div>
+    </section>
+
+    <!-- Section 4: Alpha Roster, /init & The Council -->
+    <section class="guide-section" id="council-roster" data-section="council-roster">
+      <div class="sec-head">
+        <div>
+          <span class="sec-kicker">Section 04</span>
+          <h2>Alpha Roster, <code>/init</code> &amp; The Council</h2>
+        </div>
+        <span class="tag tag-violet">Multi-Alpha Strategy</span>
+      </div>
+      <p class="sec-summary">
+        Give each Alpha lead a distinct voice and specialty, route questions directly with <code>@&lt;handle&gt;</code>, or convene a bounded Council when two brains beat one.
+      </p>
+
+      <div class="card-grid-3">
+        <div class="card">
+          <h3><span class="tag tag-amber">Roster</span> Custom Alphas</h3>
+          <p>Create new Alphas with custom traits, pronouns, colors, and backing models &mdash; or check <strong><code>/init</code></strong> to let a fresh Alpha choose its own wolf name and personality.</p>
+        </div>
+        <div class="card">
+          <h3><span class="tag tag-sky">@handle</span> Direct Routing</h3>
+          <p>Mention <code>@wolfe</code>, <code>@neon</code>, <code>@codex</code>, or any custom handle inside a thread to pull that Alpha&rsquo;s perspective into the conversation.</p>
+        </div>
+        <div class="card">
+          <h3><span class="tag tag-violet">Council</span> Bounded Sessions</h3>
+          <p>A <span class="term" tabindex="0" data-tip="A multi-round, read-only planning session where selected Alphas debate architecture, trade-offs, and task splits before dispatching Pups.">Council</span> runs a fixed number of read-only planning rounds on your topic &mdash; fast, auditable, and stoppable anytime.</p>
+        </div>
+      </div>
+
+      <div class="diagram-box">
+        <svg viewBox="0 0 760 195" role="img" aria-label="Council sequence diagram showing owner topic, Round 1 turns between Alphas, Round 2 synthesis, and Pup dispatch">
+          <defs>
+            <marker id="arr-c" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+              <path d="M0,1 L7,4 L0,7 Z" fill="#b494ef"/>
+            </marker>
+          </defs>
+
+          <!-- Lifelines -->
+          <rect x="24" y="16" width="118" height="32" rx="8" fill="#28221d" stroke="#e89c52"/>
+          <text x="83" y="36" text-anchor="middle" fill="#f3ece4" font-size="12" font-weight="700" font-family="sans-serif">You (Topic)</text>
+          <line x1="83" y1="48" x2="83" y2="176" stroke="rgba(255,224,194,0.16)" stroke-dasharray="4 4"/>
+
+          <rect x="206" y="16" width="118" height="32" rx="8" fill="#28221d" stroke="#e89c52"/>
+          <text x="265" y="36" text-anchor="middle" fill="#e89c52" font-size="12" font-weight="700" font-family="ui-monospace, monospace">@wolfe</text>
+          <line x1="265" y1="48" x2="265" y2="176" stroke="rgba(232,156,82,0.28)" stroke-dasharray="4 4"/>
+
+          <rect x="392" y="16" width="118" height="32" rx="8" fill="#28221d" stroke="#64bdd6"/>
+          <text x="451" y="36" text-anchor="middle" fill="#64bdd6" font-size="12" font-weight="700" font-family="ui-monospace, monospace">@neon</text>
+          <line x1="451" y1="48" x2="451" y2="176" stroke="rgba(100,189,214,0.28)" stroke-dasharray="4 4"/>
+
+          <rect x="578" y="16" width="154" height="32" rx="8" fill="#28221d" stroke="#6bc48c"/>
+          <text x="655" y="36" text-anchor="middle" fill="#6bc48c" font-size="12" font-weight="700" font-family="ui-monospace, monospace">@codex / Plan</text>
+          <line x1="655" y1="48" x2="655" y2="176" stroke="rgba(107,196,140,0.28)" stroke-dasharray="4 4"/>
+
+          <!-- Messages -->
+          <line x1="83" y1="74" x2="260" y2="74" stroke="#b494ef" stroke-width="1.6" marker-end="url(#arr-c)"/>
+          <text x="171" y="68" text-anchor="middle" fill="#afa395" font-size="10.5" font-family="sans-serif">1. Convene topic (2 rounds)</text>
+
+          <line x1="265" y1="100" x2="446" y2="100" stroke="#b494ef" stroke-width="1.6" marker-end="url(#arr-c)"/>
+          <text x="355" y="94" text-anchor="middle" fill="#afa395" font-size="10.5" font-family="sans-serif">2. Architecture proposal</text>
+
+          <line x1="451" y1="126" x2="650" y2="126" stroke="#b494ef" stroke-width="1.6" marker-end="url(#arr-c)"/>
+          <text x="550" y="120" text-anchor="middle" fill="#afa395" font-size="10.5" font-family="sans-serif">3. Trade-offs &amp; edge cases</text>
+
+          <line x1="655" y1="154" x2="88" y2="154" stroke="#b494ef" stroke-width="1.6" marker-end="url(#arr-c)"/>
+          <text x="370" y="148" text-anchor="middle" fill="#f3ece4" font-size="10.5" font-weight="600" font-family="sans-serif">4. Final consensus brief &amp; clean task split ready for Pups</text>
+        </svg>
+        <div class="diagram-caption">Bounded multi-round Council turns keep strategy sharp without runaway loops.</div>
+      </div>
+
+      <figure class="shot-fig">
+        <div class="shot-bar"><span class="shot-dot"></span><span class="shot-dot"></span><span class="shot-dot"></span><span>WolfeDen &middot; Alpha-to-Alpha Council</span></div>
+        <img src="/assets/guide-council.png" alt="WolfeDen Council modal and multi-Alpha strategy transcript" loading="lazy">
+        <figcaption>The Council view pairs participant chips, round limits, and color-coded speaker turns in one calm feed.</figcaption>
+      </figure>
+    </section>
+
+    <!-- Section 5: Smart Pack Advisor & Usage Economics -->
+    <section class="guide-section" id="pack-advisor" data-section="pack-advisor">
+      <div class="sec-head">
+        <div>
+          <span class="sec-kicker">Section 05</span>
+          <h2>Smart Pack Advisor &amp; Usage Economics</h2>
+        </div>
+        <span class="tag tag-emerald">Hardware + Budget Fit</span>
+      </div>
+      <p class="sec-summary">
+        Pick the right models for your exact machine and wallet. WolfeDen&rsquo;s Pack Advisor inspects your local hardware, probes running local engines, and optimizes all five pack roles against live CCR and OpenRouter pricing.
+      </p>
+
+      <div class="card-grid-2">
+        <div class="card">
+          <h3><span class="tag tag-sky">Hardware Scan</span> Auto-Detection</h3>
+          <p>Detects GPU model, <span class="term" tabindex="0" data-tip="Video RAM on your graphics card (or unified memory on Apple Silicon). Determines how large a quantized local model and context window can run cleanly.">VRAM</span>, system RAM, and CPU cores, and checks whether local <code>vLLM</code> (<code>:8100</code>) or Ollama (<code>:11434</code>) is already serving models.</p>
+        </div>
+        <div class="card">
+          <h3><span class="tag tag-emerald">Advisor</span> Budget &amp; Workload</h3>
+          <p>Choose your coding volume (<code>light</code>, <code>medium</code>, <code>heavy</code>, or <code>swarm</code>) and weekly/monthly USD cap to get tailored picks across Alpha, Beta, Pup, Reviewer, and Scout &mdash; or run <code>python setup.py --recommend</code> in the terminal.</p>
+        </div>
+      </div>
+
+      <div class="shot-pair">
+        <figure class="shot-fig">
+          <div class="shot-bar"><span class="shot-dot"></span><span class="shot-dot"></span><span class="shot-dot"></span><span>WolfeDen &middot; Usage &amp; Savings</span></div>
+          <img src="/assets/guide-usage.png" alt="WolfeDen Usage tab showing Claude Cloud API savings, quota offload, and Prompt Cache hit rate" loading="lazy">
+          <figcaption><strong>Usage view:</strong> Track estimated Cloud API savings, quota offload percentage, and Prompt Cache hit rate across models.</figcaption>
+        </figure>
+        <figure class="shot-fig">
+          <div class="shot-bar"><span class="shot-dot"></span><span class="shot-dot"></span><span class="shot-dot"></span><span>WolfeDen &middot; Settings &amp; Advisor</span></div>
+          <img src="/assets/guide-settings.png" alt="WolfeDen Settings tab showing Pack Profiles, Smart Pack Advisor, Warm Sessions, and Update Channel" loading="lazy">
+          <figcaption><strong>Settings view:</strong> Tune Pack Profiles, Failover, Smart Pack Advisor, Warm Streaming TTL, and Update Channels in one place.</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <!-- Section 6: Release Channels & Updates -->
+    <section class="guide-section" id="releases-updates" data-section="releases-updates">
+      <div class="sec-head">
+        <div>
+          <span class="sec-kicker">Section 06</span>
+          <h2>Release Channels &amp; Safe Updates</h2>
+        </div>
+        <span class="tag tag-amber">SemVer &amp; Fast-Forward</span>
+      </div>
+      <p class="sec-summary">
+        WolfePack follows <span class="term" tabindex="0" data-tip="Semantic Versioning (MAJOR.MINOR.PATCH, e.g. v1.0.0, plus optional -beta.N prereleases) so you always know if an update is a fix, feature, or breaking change.">SemVer</span> starting at <code>v1.0.0</code>, with opt-in channels that update safely without overwriting your local config or dirty worktrees.
+      </p>
+
+      <div class="card-grid-3">
+        <div class="card">
+          <h3><span class="tag tag-emerald">stable</span> Default</h3>
+          <p>Tracks the highest released <code>vX.Y.Z</code> tag. Best for daily work when you want tested features and zero surprises.</p>
+        </div>
+        <div class="card">
+          <h3><span class="tag tag-amber">beta</span> Early Access</h3>
+          <p>Includes <code>-beta.N</code> prerelease tags (such as <code>v1.1.0-beta.1</code>) so you can preview upcoming pack tools early.</p>
+        </div>
+        <div class="card">
+          <h3><span class="tag tag-sky">latest</span> Bleeding Edge</h3>
+          <p>Fast-forwards a clean <code>main</code> checkout directly from <code>origin/main</code>. Refuses to run if tracked local changes exist.</p>
+        </div>
+      </div>
+
+      <div class="code-card">
+        <div class="code-head">
+          <span>Pack Advisor &amp; Maintainer Release CLI</span>
+          <button class="copy-btn" type="button" data-copy="python setup.py --recommend --workload heavy --budget 40 --budget-period monthly&#10;python scripts/release.py --bump patch --notes &quot;Release summary&quot;">Copy</button>
+        </div>
+        <pre><code># Recommend a pack from hardware + budget
+python setup.py --recommend --workload heavy --budget 40 --budget-period monthly
+
+# Maintainer: bump SemVer, update CHANGELOG.md, and tag
+python scripts/release.py --bump patch --notes "Release summary"</code></pre>
+      </div>
+
+      <div class="callout emerald">
+        <strong>Non-destructive by design:</strong> Both WolfeDen&rsquo;s in-app updater and <code>scripts/update.py</code> only apply clean fast-forwards or tagged checkouts, leaving your <code>~/.claude/wolfepack.config.yaml</code> and uncommitted branches untouched.
+      </div>
+    </section>
+
+    <footer class="guide-footer">
+      <span>WolfePack &amp; WolfeDen &middot; Open Source MIT</span>
+      <div style="display:flex;gap:10px;flex-wrap:wrap">
+        <a class="btn btn-amber" href="/">&larr; Back to WolfeDen</a>
+        <a class="btn" href="https://github.com/dion-hagan/wolfepack" target="_blank" rel="noopener noreferrer">GitHub Repository</a>
+      </div>
+    </footer>
+  </main>
+</div>
+
+<div id="termTooltip" class="term-popover" role="tooltip" aria-hidden="true"></div>
+
+<script>
+(function () {
+  var tocRail = document.getElementById("tocRail");
+  var tocToggleBtn = document.getElementById("tocToggleBtn");
+  var tocLinks = Array.prototype.slice.call(document.querySelectorAll(".toc-link"));
+  var sections = Array.prototype.slice.call(document.querySelectorAll("[data-section]"));
+
+  function setActiveLink(sectionId) {
+    tocLinks.forEach(function (link) {
+      var target = link.getAttribute("href") === "#" + sectionId;
+      link.classList.toggle("is-active", target);
+    });
+  }
+
+  function closeMobileToc() {
+    if (!tocRail || !tocToggleBtn) return;
+    tocRail.classList.remove("is-open");
+    tocToggleBtn.setAttribute("aria-expanded", "false");
+  }
+
+  if (tocToggleBtn && tocRail) {
+    tocToggleBtn.addEventListener("click", function () {
+      var open = !tocRail.classList.contains("is-open");
+      tocRail.classList.toggle("is-open", open);
+      tocToggleBtn.setAttribute("aria-expanded", open ? "true" : "false");
+    });
+  }
+
+  tocLinks.forEach(function (link) {
+    link.addEventListener("click", function () {
+      var href = link.getAttribute("href") || "";
+      if (href.charAt(0) === "#") {
+        setActiveLink(href.slice(1));
+      }
+      if (window.innerWidth <= 960) {
+        closeMobileToc();
+      }
+    });
+  });
+
+  if ("IntersectionObserver" in window && sections.length) {
+    var visibleMap = {};
+    var observer = new IntersectionObserver(function (entries) {
+      entries.forEach(function (entry) {
+        var id = entry.target.getAttribute("data-section");
+        if (id) visibleMap[id] = entry.isIntersecting ? entry.intersectionRatio : 0;
+      });
+      var bestId = null;
+      var bestScore = 0;
+      sections.forEach(function (sec) {
+        var id = sec.getAttribute("data-section");
+        var score = visibleMap[id] || 0;
+        if (score > bestScore) {
+          bestScore = score;
+          bestId = id;
+        }
+      });
+      if (bestId) setActiveLink(bestId);
+    }, {
+      rootMargin: "-12% 0px -55% 0px",
+      threshold: [0.05, 0.25, 0.5, 0.75]
+    });
+    sections.forEach(function (sec) { observer.observe(sec); });
+  }
+
+  window.addEventListener("scroll", function () {
+    if (window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 48 && sections.length) {
+      setActiveLink(sections[sections.length - 1].getAttribute("data-section"));
+    }
+  }, { passive: true });
+
+  /* Viewport-safe accessible jargon tooltip */
+  var popover = document.getElementById("termTooltip");
+  var activeTerm = null;
+
+  function hideTip() {
+    if (!popover) return;
+    popover.classList.remove("is-open");
+    popover.setAttribute("aria-hidden", "true");
+    activeTerm = null;
+  }
+
+  function positionTip(el) {
+    if (!popover || !el) return;
+    var rect = el.getBoundingClientRect();
+    var pad = 12;
+    var tipW = popover.offsetWidth || 280;
+    var tipH = popover.offsetHeight || 72;
+
+    var left = rect.left + (rect.width / 2) - (tipW / 2);
+    left = Math.max(pad, Math.min(left, window.innerWidth - tipW - pad));
+
+    var top = rect.top - tipH - 10;
+    if (top < pad) {
+      top = rect.bottom + 10;
+    }
+    if (top + tipH > window.innerHeight - pad) {
+      top = Math.max(pad, window.innerHeight - tipH - pad);
+    }
+
+    popover.style.left = Math.round(left) + "px";
+    popover.style.top = Math.round(top) + "px";
+  }
+
+  function showTip(el) {
+    if (!popover || !el) return;
+    var text = el.getAttribute("data-tip");
+    if (!text) return;
+    activeTerm = el;
+    popover.textContent = "";
+    var titleEl = document.createElement("span");
+    titleEl.className = "term-popover-title";
+    titleEl.textContent = el.textContent.trim();
+    var bodyEl = document.createTextNode(text);
+    popover.appendChild(titleEl);
+    popover.appendChild(bodyEl);
+    popover.classList.add("is-open");
+    popover.setAttribute("aria-hidden", "false");
+    positionTip(el);
+  }
+
+  var terms = Array.prototype.slice.call(document.querySelectorAll(".term[data-tip]"));
+  terms.forEach(function (termEl) {
+    termEl.addEventListener("mouseenter", function () { showTip(termEl); });
+    termEl.addEventListener("mouseleave", hideTip);
+    termEl.addEventListener("focus", function () { showTip(termEl); });
+    termEl.addEventListener("blur", hideTip);
+    termEl.addEventListener("click", function (ev) {
+      ev.stopPropagation();
+      if (activeTerm === termEl && popover.classList.contains("is-open")) {
+        hideTip();
+      } else {
+        showTip(termEl);
+      }
+    });
+  });
+
+  document.addEventListener("click", function (ev) {
+    if (activeTerm && !ev.target.closest(".term[data-tip]")) {
+      hideTip();
+    }
+    if (tocRail && tocRail.classList.contains("is-open") && !ev.target.closest("#tocRail") && !ev.target.closest("#tocToggleBtn")) {
+      closeMobileToc();
+    }
+  });
+
+  document.addEventListener("keydown", function (ev) {
+    if (ev.key === "Escape") {
+      hideTip();
+      closeMobileToc();
+    }
+  });
+
+  window.addEventListener("resize", function () {
+    if (activeTerm && popover && popover.classList.contains("is-open")) {
+      positionTip(activeTerm);
+    }
+  });
+
+  /* Copy buttons on CLI cards */
+  Array.prototype.slice.call(document.querySelectorAll(".copy-btn[data-copy]")).forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var raw = btn.getAttribute("data-copy") || "";
+      if (!navigator.clipboard || !navigator.clipboard.writeText) return;
+      navigator.clipboard.writeText(raw).then(function () {
+        var prev = btn.textContent;
+        btn.textContent = "Copied";
+        btn.classList.add("copied");
+        setTimeout(function () {
+          btn.textContent = prev;
+          btn.classList.remove("copied");
+        }, 1500);
+      }).catch(function () {});
+    });
+  });
+})();
+</script>
+</body>
+</html>
