@@ -4,7 +4,9 @@ native Claude Code sessions.
 
 Endpoints:
     GET  /                                   -> packages/wolfeden/index.html
-    GET  /api/config                         -> {"default_cwd": "...", "recent_cwds": [...]}
+    GET  /api/config                         -> {"default_cwd": "...", "recent_cwds": [...], "auto_update": bool, "update_status": {...}}
+    POST /api/config                         -> {"auto_update"?, "default_cwd"?} -> updated config
+    POST /api/update                         -> check/apply fast-forward repo update -> {"ok": bool, "update_status": {...}}
     GET  /api/sessions                       -> {"sessions": [...]} newest first
     GET  /api/usage?window=24h|7d|all        -> usage & cost breakdown by model
     GET  /api/sessions/<encoded_id>?after=n  -> {"meta": {...}, "items": [...], "total": n}
@@ -27,6 +29,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.parse
 import uuid
@@ -42,6 +45,10 @@ ASSETS_DIR = HERE / "assets"
 PROJECTS_DIR = pathlib.Path.home() / ".claude" / "projects"
 WOLFEDEN_CONFIG_PATH = pathlib.Path.home() / ".claude" / "wolfeden.json"
 DEFAULT_CWD_OVERRIDE = None
+UPDATE_SCRIPT = ROOT / "scripts" / "update.py"
+AUTO_UPDATE_INTERVAL_SECONDS = 6 * 3600
+_UPDATE_LOCK = threading.Lock()
+_UPDATE_STATUS = {"state": "idle", "detail": "Not checked yet"}
 
 ASSET_CONTENT_TYPES = {
     ".png": "image/png",
@@ -176,6 +183,66 @@ def _all_runs_dirs():
     return dirs
 
 
+def _read_wolfeden_config():
+    if not WOLFEDEN_CONFIG_PATH.is_file():
+        return {}
+    try:
+        data = json.loads(WOLFEDEN_CONFIG_PATH.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_wolfeden_config(updates):
+    data = _read_wolfeden_config()
+    data.update(updates)
+    WOLFEDEN_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    WOLFEDEN_CONFIG_PATH.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8", newline="\n")
+    return data
+
+
+def _run_repo_update(apply=True, only_if_enabled=False):
+    global _UPDATE_STATUS
+    if not UPDATE_SCRIPT.is_file():
+        _UPDATE_STATUS = {"state": "error", "updated": False, "detail": "scripts/update.py not found"}
+        return dict(_UPDATE_STATUS)
+    with _UPDATE_LOCK:
+        cmd = [sys.executable, str(UPDATE_SCRIPT), "--json", "--apply" if apply else "--check"]
+        if only_if_enabled:
+            cmd.append("--if-enabled")
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
+            parsed = json.loads(proc.stdout.strip()) if proc.stdout and proc.stdout.strip() else None
+            if isinstance(parsed, dict):
+                _UPDATE_STATUS = parsed
+            else:
+                _UPDATE_STATUS = {
+                    "state": "error",
+                    "updated": False,
+                    "detail": (proc.stderr or proc.stdout or "Updater returned invalid output").strip()[:200],
+                }
+        except (OSError, subprocess.SubprocessError, ValueError) as exc:
+            _UPDATE_STATUS = {"state": "error", "updated": False, "detail": "Update check failed: %s" % exc}
+        return dict(_UPDATE_STATUS)
+
+
+def _auto_update_loop():
+    time.sleep(5.0)
+    while True:
+        try:
+            if _read_wolfeden_config().get("auto_update"):
+                _run_repo_update(apply=True, only_if_enabled=True)
+        except Exception:
+            pass
+        time.sleep(AUTO_UPDATE_INTERVAL_SECONDS)
+
+
+def _start_auto_update_thread():
+    t = threading.Thread(target=_auto_update_loop, name="wolfeden-auto-update", daemon=True)
+    t.start()
+    return t
+
+
 def _get_default_cwd():
     """Resolve the default working directory from CLI, env, ~/.claude/wolfeden.json, or repo parent."""
     if DEFAULT_CWD_OVERRIDE:
@@ -183,13 +250,9 @@ def _get_default_cwd():
     env_cwd = os.environ.get("WOLFEDEN_DEFAULT_CWD", "").strip()
     if env_cwd:
         return str(pathlib.Path(env_cwd).expanduser())
-    if WOLFEDEN_CONFIG_PATH.is_file():
-        try:
-            data = json.loads(WOLFEDEN_CONFIG_PATH.read_text(encoding="utf-8"))
-            if isinstance(data, dict) and isinstance(data.get("default_cwd"), str) and data["default_cwd"].strip():
-                return str(pathlib.Path(data["default_cwd"].strip()).expanduser())
-        except (OSError, ValueError):
-            pass
+    cfg = _read_wolfeden_config()
+    if isinstance(cfg.get("default_cwd"), str) and cfg["default_cwd"].strip():
+        return str(pathlib.Path(cfg["default_cwd"].strip()).expanduser())
     parent = ROOT.parent
     if parent.is_dir() and parent != parent.parent:
         return str(parent)
@@ -197,6 +260,7 @@ def _get_default_cwd():
 
 
 def _get_ui_config():
+    cfg = _read_wolfeden_config()
     default_cwd = _get_default_cwd()
     recent_cwds = []
     seen = set()
@@ -221,7 +285,12 @@ def _get_ui_config():
         add_cwd(s.get("cwd"))
         if len(recent_cwds) >= 15:
             break
-    return {"default_cwd": default_cwd, "recent_cwds": recent_cwds}
+    return {
+        "default_cwd": default_cwd,
+        "recent_cwds": recent_cwds,
+        "auto_update": bool(cfg.get("auto_update", False)),
+        "update_status": dict(_UPDATE_STATUS),
+    }
 
 
 def _find_harness_files(run_id):
@@ -1746,6 +1815,9 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
 
     def _handle_post(self):
         path, parts, _query = self._route()
+        if path == "/api/update":
+            self._post_update()
+            return
         if len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "stop":
             self._post_stop(parts[2])
             return
@@ -1754,6 +1826,9 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         except (ValueError, UnicodeDecodeError):
             self._json(400, {"error": "invalid JSON body"})
             return
+        if path == "/api/config":
+            self._post_config(payload)
+            return
         if len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "reply":
             self._post_reply(parts[2], payload)
             return
@@ -1761,6 +1836,53 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             self._post_launch(payload)
             return
         self._json(404, {"error": "not found"})
+
+    def _post_config(self, payload):
+        updates = {}
+        turned_on = False
+        if "auto_update" in payload:
+            if not isinstance(payload["auto_update"], bool):
+                self._json(400, {"error": "auto_update must be a boolean"})
+                return
+            was_on = bool(_read_wolfeden_config().get("auto_update", False))
+            updates["auto_update"] = payload["auto_update"]
+            turned_on = payload["auto_update"] and not was_on
+        if "default_cwd" in payload:
+            dc = payload["default_cwd"]
+            if not isinstance(dc, str) or not dc.strip():
+                self._json(400, {"error": "default_cwd must be a non-empty string"})
+                return
+            updates["default_cwd"] = str(pathlib.Path(dc.strip()).expanduser())
+        if updates:
+            try:
+                _write_wolfeden_config(updates)
+            except OSError as exc:
+                self._json(500, {"error": "could not save config: %s" % exc})
+                return
+        if turned_on:
+            threading.Thread(
+                target=_run_repo_update,
+                kwargs={"apply": True, "only_if_enabled": True},
+                daemon=True,
+            ).start()
+        self._json(200, _get_ui_config())
+
+    def _post_update(self):
+        apply_flag = True
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        if length > 0:
+            try:
+                payload = self._read_json_body()
+                if "apply" in payload:
+                    apply_flag = bool(payload["apply"])
+            except (ValueError, UnicodeDecodeError):
+                self._json(400, {"error": "invalid JSON body"})
+                return
+        status = _run_repo_update(apply=apply_flag, only_if_enabled=False)
+        self._json(200, {"ok": status.get("state") != "error", "update_status": status})
 
     def _post_stop(self, encoded):
         try:
@@ -1963,6 +2085,7 @@ def main(argv=None):
         p = pathlib.Path(d).expanduser().resolve()
         if p.is_dir():
             EXTRA_RUNS_DIRS.append(p)
+    _start_auto_update_thread()
     server = WolfeDenServer((args.host, args.port), WolfeDenHandler)
     print("WolfeDen listening on http://%s:%d" % (args.host, args.port), flush=True)
     try:

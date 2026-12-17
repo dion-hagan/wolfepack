@@ -26,6 +26,17 @@ if (-not $py) {
     exit 1
 }
 
+$updateScript = Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) "scripts\update.py"
+if (Test-Path -LiteralPath $updateScript) {
+    try {
+        if ($py.Name -eq "py.exe") {
+            & py -3 $updateScript --if-enabled
+        } else {
+            & $py.Source $updateScript --if-enabled
+        }
+    } catch { }
+}
+
 $serverScript = Join-Path $PSScriptRoot "server.py"
 $url = "http://${ListenHost}:${Port}"
 

@@ -364,6 +364,19 @@ def save_wolfeden_config(default_cwd: str, dry_run: bool = False) -> tuple[bool,
     return True, f"saved default_cwd={normalized} -> {WOLFEDEN_CONFIG_PATH}"
 
 
+def save_auto_update_config(enabled: bool, dry_run: bool = False) -> tuple[bool, str]:
+    data = load_wolfeden_config()
+    target = bool(enabled)
+    if bool(data.get("auto_update", False)) is target and "auto_update" in data:
+        return True, f"auto_update already {'enabled' if target else 'disabled'}"
+    if dry_run:
+        return True, f"would set auto_update={str(target).lower()} -> {WOLFEDEN_CONFIG_PATH}"
+    data["auto_update"] = target
+    WOLFEDEN_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    WOLFEDEN_CONFIG_PATH.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8", newline="\n")
+    return True, f"saved auto_update={str(target).lower()} -> {WOLFEDEN_CONFIG_PATH}"
+
+
 def detect_environment() -> dict[str, object]:
     system = platform.system()
     is_win = system == "Windows"
@@ -388,6 +401,7 @@ def detect_environment() -> dict[str, object]:
         "config_placeholders": config_placeholders,
         "default_cwd": detect_default_projects_dir(),
         "wolfeden_config_exists": WOLFEDEN_CONFIG_PATH.exists(),
+        "auto_update": bool(load_wolfeden_config().get("auto_update", False)),
     }
 
     checks = {
@@ -495,6 +509,10 @@ def print_preflight(t: Theme, env: dict[str, object]) -> None:
 
     proj_badge = t.emerald("[OK]      ") if env["wolfeden_config_exists"] else t.cyan("[AUTO]    ")
     rows.append(f"  {proj_badge} {'Projects directory':<20} {t.dim(str(env['default_cwd']))}")
+
+    au_on = bool(env["auto_update"])
+    au_badge = t.emerald("[ON]      ") if au_on else t.dim("[OFF]     ")
+    rows.append(f"  {au_badge} {'Auto-updates':<20} {t.dim('enabled (fast-forward main)' if au_on else 'opt-in via setup.py')}")
 
     print(box(t, "LIVE PREFLIGHT CHECK", rows, color_fn=t.cyan))
 
@@ -739,21 +757,42 @@ def run_act6_local_gpu(t: Theme, env: dict[str, object], strategy: str) -> None:
     print(f"  * {t.dim('Detected GPU:')} {t.cyan(str(env['gpu']))}")
 
 
-def run_act7_launchpad(t: Theme, demo: bool, projects_dir: str | None = None) -> None:
+def run_act7_launchpad(
+    t: Theme,
+    demo: bool,
+    projects_dir: str | None = None,
+    auto_update: bool | None = None,
+) -> None:
     print_act_header(
         t, 7, 7, "Launchpad: Step Into WolfeDen",
         "Start the cozy WolfeDen UI and watch your workers live."
     )
     suggested = projects_dir or detect_default_projects_dir()
     if demo:
-        print(t.dim(f"  [demo] Would save WolfeDen default projects directory (default: {suggested}) -> {WOLFEDEN_CONFIG_PATH}\n"))
-    elif projects_dir:
-        ok_cfg, msg_cfg = save_wolfeden_config(projects_dir, dry_run=False)
-        print((t.emerald(f"  [OK] {msg_cfg}\n") if ok_cfg else t.rose(f"  {msg_cfg}\n")))
+        print(t.dim(f"  [demo] Would save WolfeDen default projects directory (default: {suggested}) -> {WOLFEDEN_CONFIG_PATH}"))
+        print(t.dim(f"  [demo] Would ask whether to opt into safe fast-forward auto-updates (default: No) -> {WOLFEDEN_CONFIG_PATH}\n"))
     else:
-        chosen = ask(t, "Default projects directory for WolfeDen (+ Send a Wolf)", default=suggested, demo=demo)
-        ok_cfg, msg_cfg = save_wolfeden_config(chosen, dry_run=False)
-        print((t.emerald(f"  [OK] {msg_cfg}\n") if ok_cfg else t.rose(f"  {msg_cfg}\n")))
+        if projects_dir:
+            ok_cfg, msg_cfg = save_wolfeden_config(projects_dir, dry_run=False)
+            print((t.emerald(f"  [OK] {msg_cfg}") if ok_cfg else t.rose(f"  {msg_cfg}")))
+        else:
+            chosen = ask(t, "Default projects directory for WolfeDen (+ Send a Wolf)", default=suggested, demo=demo)
+            ok_cfg, msg_cfg = save_wolfeden_config(chosen, dry_run=False)
+            print((t.emerald(f"  [OK] {msg_cfg}") if ok_cfg else t.rose(f"  {msg_cfg}")))
+
+        if auto_update is not None:
+            ok_au, msg_au = save_auto_update_config(auto_update, dry_run=False)
+            print((t.emerald(f"  [OK] {msg_au}\n") if ok_au else t.rose(f"  {msg_au}\n")))
+        else:
+            cur_au = bool(load_wolfeden_config().get("auto_update", False))
+            opt_in = ask_yes_no(
+                t,
+                "Enable automatic updates for WolfePack (safe fast-forward pulls from main)?",
+                default=cur_au,
+                demo=demo,
+            )
+            ok_au, msg_au = save_auto_update_config(opt_in, dry_run=False)
+            print((t.emerald(f"  [OK] {msg_au}\n") if ok_au else t.rose(f"  {msg_au}\n")))
 
     cheat_sheet = [
         f"{t.bold('1. Start WolfeDen')} (warm home base for all agents):",
@@ -781,7 +820,12 @@ def run_act7_launchpad(t: Theme, demo: bool, projects_dir: str | None = None) ->
             subprocess.run([sys.executable, str(server_script), "--port", str(DEFAULT_WOLFEDEN_PORT)])
 
 
-def run_agent_mode(dry_run: bool, skip_install: bool, projects_dir: str | None = None) -> int:
+def run_agent_mode(
+    dry_run: bool,
+    skip_install: bool,
+    projects_dir: str | None = None,
+    auto_update: bool | None = None,
+) -> int:
     """Non-interactive setup mode returning structured JSON for AI coding agents."""
     env = detect_environment()
     tools: dict[str, tuple[bool, str]] = env["tools"]  # type: ignore[assignment]
@@ -792,6 +836,9 @@ def run_agent_mode(dry_run: bool, skip_install: bool, projects_dir: str | None =
     if projects_dir or (not skip_install and not WOLFEDEN_CONFIG_PATH.exists()):
         ok_cfg, msg_cfg = save_wolfeden_config(target_dir, dry_run=dry_run)
         actions_taken.append({"step": "configure_wolfeden_default_cwd", "ok": ok_cfg, "detail": msg_cfg})
+    if auto_update is not None:
+        ok_au, msg_au = save_auto_update_config(auto_update, dry_run=dry_run)
+        actions_taken.append({"step": "configure_auto_update", "ok": ok_au, "detail": msg_au})
     if not skip_install:
         ok_wp, msg_wp = install_wolfepack_base(dry_run=dry_run)
         actions_taken.append({"step": "install_wolfepack_base", "ok": ok_wp, "detail": msg_wp})
@@ -887,6 +934,7 @@ def run_agent_mode(dry_run: bool, skip_install: bool, projects_dir: str | None =
         "dry_run": dry_run,
         "repo_dir": str(REPO_DIR),
         "default_cwd": target_dir,
+        "auto_update": bool(auto_update if auto_update is not None else load_wolfeden_config().get("auto_update", False)),
         "wolfeden_config_path": str(WOLFEDEN_CONFIG_PATH),
         "os": env["os"],
         "arch": env["arch"],
@@ -926,6 +974,11 @@ def main() -> int:
                         help="With --agent: skip running install.ps1/install.sh and skill copy.")
     parser.add_argument("--projects-dir", default=None,
                         help="Default projects/code directory for WolfeDen (+ Send a Wolf), saved to ~/.claude/wolfeden.json.")
+    au_group = parser.add_mutually_exclusive_group()
+    au_group.add_argument("--auto-update", dest="auto_update", action="store_true", default=None,
+                          help="Opt into automatic safe fast-forward pulls from origin/main.")
+    au_group.add_argument("--no-auto-update", dest="auto_update", action="store_false",
+                          help="Disable automatic pulls from origin/main.")
     parser.add_argument("--demo", action="store_true", help="Non-interactive preview of the full 7-act walkthrough.")
     parser.add_argument("--check", action="store_true", help="Run only the live preflight system check.")
     parser.add_argument("--glossary", action="store_true", help="Print the Jargon Decoder & architecture diagrams.")
@@ -933,7 +986,12 @@ def main() -> int:
     args = parser.parse_args()
 
     if args.agent:
-        return run_agent_mode(dry_run=args.dry_run, skip_install=args.skip_install, projects_dir=args.projects_dir)
+        return run_agent_mode(
+            dry_run=args.dry_run,
+            skip_install=args.skip_install,
+            projects_dir=args.projects_dir,
+            auto_update=args.auto_update,
+        )
 
     t = Theme(enabled=not args.no_color)
 
@@ -976,7 +1034,7 @@ def main() -> int:
     run_act6_local_gpu(t, env, strategy)
     pause_step(t, demo=args.demo)
 
-    run_act7_launchpad(t, demo=args.demo, projects_dir=args.projects_dir)
+    run_act7_launchpad(t, demo=args.demo, projects_dir=args.projects_dir, auto_update=args.auto_update)
     print(t.bold(t.amber("\nAll set! Welcome to the Den.\n")))
     return 0
 

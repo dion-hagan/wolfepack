@@ -1201,6 +1201,22 @@ table.usage-table tr:last-child td { border-bottom: none; }
             <tbody id="usageTableBody"></tbody>
           </table>
         </div>
+
+        <div class="split-card">
+          <div class="split-head">
+            <div>
+              <strong>WolfePack Auto-Updates</strong>
+              <div class="mono" id="updateStatusText" style="color:var(--dim);margin-top:2px">Not checked yet</div>
+            </div>
+            <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+              <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:12.5px;color:var(--text)">
+                <input type="checkbox" id="autoUpdateToggle" style="accent-color:var(--claude);cursor:pointer">
+                <span>Auto-update from main</span>
+              </label>
+              <button class="btn-ghost" id="checkUpdateBtn" type="button" style="font-size:12px;padding:4px 10px">Check &amp; Update Now</button>
+            </div>
+          </div>
+        </div>
       </div>
     </section>
   </main>
@@ -1332,6 +1348,9 @@ table.usage-table tr:last-child td { border-bottom: none; }
     splitPackrun: document.getElementById("splitPackrun"),
     splitClaude: document.getElementById("splitClaude"),
     usageTableBody: document.getElementById("usageTableBody"),
+    updateStatusText: document.getElementById("updateStatusText"),
+    autoUpdateToggle: document.getElementById("autoUpdateToggle"),
+    checkUpdateBtn: document.getElementById("checkUpdateBtn"),
     replyError: document.getElementById("replyError"),
     replyModel: document.getElementById("replyModel"),
     replyEffort: document.getElementById("replyEffort"),
@@ -1528,6 +1547,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
     el.composerWrap.style.display = isUsage ? "none" : "block";
     el.threadHeader.style.display = isUsage ? "none" : (state.activeMeta ? "flex" : "none");
     if (isUsage) {
+      fetchConfig();
       fetchUsage();
     }
   }
@@ -2009,6 +2029,17 @@ table.usage-table tr:last-child td { border-bottom: none; }
     }
   }
 
+  function renderUpdateStatus(st) {
+    if (!st || typeof st !== "object") {
+      el.updateStatusText.textContent = "Not checked yet";
+      return;
+    }
+    const detail = st.detail || st.state || "Idle";
+    const commitBit = st.commit ? " · " + st.commit : "";
+    el.updateStatusText.textContent = detail + commitBit;
+    el.updateStatusText.style.color = st.state === "error" ? "var(--danger)" : (st.updated ? "var(--ok)" : "var(--dim)");
+  }
+
   async function fetchConfig() {
     try {
       const res = await fetch("/api/config");
@@ -2020,6 +2051,8 @@ table.usage-table tr:last-child td { border-bottom: none; }
       el.recentCwds.innerHTML = state.recentCwds.map(function (c) {
         return '<option value="' + esc(c) + '">';
       }).join("");
+      el.autoUpdateToggle.checked = Boolean(data.auto_update);
+      renderUpdateStatus(data.update_status);
     } catch (_) {}
   }
 
@@ -2339,11 +2372,51 @@ table.usage-table tr:last-child td { border-bottom: none; }
   });
   el.launchBtn.addEventListener("click", launchWorker);
 
+  el.autoUpdateToggle.addEventListener("change", async function () {
+    const wanted = el.autoUpdateToggle.checked;
+    el.autoUpdateToggle.disabled = true;
+    try {
+      const res = await fetch("/api/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ auto_update: wanted }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        el.autoUpdateToggle.checked = Boolean(data.auto_update);
+        renderUpdateStatus(data.update_status);
+      }
+    } catch (_) {
+    } finally {
+      el.autoUpdateToggle.disabled = false;
+    }
+  });
+
+  el.checkUpdateBtn.addEventListener("click", async function () {
+    el.checkUpdateBtn.disabled = true;
+    el.checkUpdateBtn.textContent = "Checking...";
+    try {
+      const res = await fetch("/api/update", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ apply: true }),
+      });
+      const data = await res.json().catch(function () { return {}; });
+      if (data.update_status) {
+        renderUpdateStatus(data.update_status);
+      }
+    } catch (err) {
+      renderUpdateStatus({ state: "error", detail: "Update request failed: " + err.message });
+    } finally {
+      el.checkUpdateBtn.disabled = false;
+      el.checkUpdateBtn.textContent = "Check & Update Now";
+    }
+  });
+
   fetchConfig();
   fetchSessions();
   state.pollTimer = setInterval(function () {
-    fetchConfig();
-  fetchSessions();
+    fetchSessions();
     pollActive(false);
     if (state.view === "usage") {
       state.usagePollTick = (state.usagePollTick + 1) % 4;
