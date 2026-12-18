@@ -917,8 +917,9 @@ def _parse_shell_segment(segment: str, *, posix_mode: bool = True):
     raw_first = cleaned.split(None, 1)[0].strip("\"'")
     if "\\" in raw_first and not _WIN_EXPLICIT_PATH_RE.match(raw_first):
         return None
+    effective_posix = False if "\\" in raw_first else posix_mode
     try:
-        tokens = shlex.split(cleaned, posix=posix_mode)
+        tokens = shlex.split(cleaned, posix=effective_posix)
     except ValueError:
         return None
     tokens = [t.strip("\"'") for t in tokens if t and t.strip("\"'")]

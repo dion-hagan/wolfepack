@@ -1590,10 +1590,15 @@ class LocalVllmSkillAndChainedBashApprovalTests(unittest.TestCase):
             # Backslash-escaped quotes hiding destructive segments
             r"git status && echo \' ; rm -rf / ; echo \'",
             'git status && echo \\" ; rm -rf / ; echo "',
-            # Backslash-obfuscated executables
+            # Backslash-obfuscated executables and explicit Windows path shells/destructive tools
             r"git status && r\m -rf /",
             r"git status && bas\h -c id",
             r"bas\h -c id",
+            r"git status && .\rm.exe -rf /",
+            r"git status && ..\rm.exe -rf /",
+            r"git status && .\bash.exe -c id",
+            r"git status && C:\Windows\System32\cmd.exe /c whoami",
+            r"C:\Windows\System32\cmd.exe /c whoami",
             # .exe suffixes, shell wrappers, command dispatchers, and malformed chains
             "git status && rm.exe -rf /",
             "git status && bash.exe -c id",
