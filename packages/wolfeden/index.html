@@ -1244,6 +1244,14 @@ select option:checked, select option:hover {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.header-proj-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
 .header-sub {
   margin-top: 0;
   display: flex;
@@ -1260,26 +1268,140 @@ select option:checked, select option:hover {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
+  align-items: flex-end;
   gap: 5px;
 }
 .header-actions {
   display: flex;
   align-items: center;
-  justify-content: flex-start;
+  justify-content: flex-end;
   gap: 6px;
   flex-wrap: wrap;
 }
 .header-meta-right {
   display: flex;
   align-items: center;
-  justify-content: flex-start;
+  justify-content: flex-end;
   gap: 6px;
   flex-wrap: wrap;
   min-width: 0;
 }
-.header-meta-right .cwd-pill {
-  max-width: 220px;
+.billing-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+}
+.billing-pill.mini {
+  padding: 1px 6px;
+  font-size: 9.5px;
+}
+.billing-pill.billing-plan {
+  color: var(--ok);
+  background: rgba(107, 196, 140, 0.12);
+  border-color: rgba(107, 196, 140, 0.34);
+}
+.billing-pill.billing-openrouter_api {
+  color: var(--warn);
+  background: rgba(232, 184, 92, 0.14);
+  border-color: rgba(232, 184, 92, 0.38);
+}
+.billing-pill.billing-claude_api {
+  color: #f6b3af;
+  background: rgba(228, 116, 112, 0.16);
+  border-color: rgba(228, 116, 112, 0.45);
+}
+.billing-pill.billing-local {
+  color: var(--qwen);
+  background: rgba(180, 148, 239, 0.13);
+  border-color: rgba(180, 148, 239, 0.35);
+}
+.mismatch-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #ffd38c;
+  background: rgba(232, 156, 82, 0.18);
+  border: 1px solid rgba(232, 156, 82, 0.48);
+  white-space: nowrap;
+}
+.mismatch-pill.mini { padding: 1px 6px; font-size: 9.5px; }
+.thread-routing-banner {
+  display: none;
+  padding: 7px 22px;
+  background: rgba(232, 184, 92, 0.12);
+  border-bottom: 1px solid rgba(232, 184, 92, 0.36);
+  color: #f7d996;
+  font-size: 12px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.thread-routing-banner.show { display: flex; }
+.route-pipeline {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+@media (max-width: 760px) { .route-pipeline { grid-template-columns: 1fr; } }
+.route-stage {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 9px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.route-stage-num {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--claude);
+}
+.cli-status-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+@media (max-width: 760px) { .cli-status-grid { grid-template-columns: 1fr; } }
+.cli-status-card {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 9px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.tag-vis-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+}
+.tag-vis-grid label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--text);
 }
 .cwd-pill {
   font-family: var(--font-mono);
@@ -2140,6 +2262,17 @@ details.work-step > summary:hover {
 }
 .ctrl-select:focus { border-color: var(--border-strong); }
 .ctrl-select:disabled { opacity: 0.5; cursor: not-allowed; }
+.ctrl-cwd-group {
+  flex: 1 1 200px;
+  min-width: 160px;
+}
+.ctrl-cwd-input {
+  width: 100%;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  cursor: text;
+}
 .composer-box {
   display: flex;
   align-items: flex-end;
@@ -3402,9 +3535,10 @@ table.usage-table tr:last-child td { border-bottom: none; }
   }
   .header-left { flex: 1 1 auto; min-width: 0; gap: 2px; overflow: hidden; }
   .header-title { font-size: 13.5px; text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85); }
-  .header-right { flex: 0 0 auto; align-items: flex-end; gap: 3px; }
+  .header-proj-row { display: none; }
+  .header-right { flex: 0 1 auto; max-width: calc(100% - 88px); min-width: 0; align-items: flex-end; gap: 3px; }
   .header-actions,
-  .header-meta-right { gap: 5px; flex-wrap: nowrap; justify-content: flex-end; }
+  .header-meta-right { gap: 5px; flex-wrap: nowrap; justify-content: flex-end; max-width: 100%; overflow: hidden; }
   .header-sub { margin-top: 0; gap: 5px; flex-wrap: nowrap; overflow: hidden; }
   .header .cwd-pill,
   .header .copy-sid,
@@ -3412,7 +3546,10 @@ table.usage-table tr:last-child td { border-bottom: none; }
   .header #hdrTokens,
   .header #hdrWarm,
   .header #hdrPinBtn,
-  .header #hdrArchiveBtn { display: none !important; }
+  .header #hdrArchiveBtn,
+  .header #hdrEffort,
+  .header #hdrMismatch { display: none !important; }
+  .header #hdrBilling { font-size: 9.5px; padding: 1px 6px; }
   .header #hdrDrawerBtn,
   .header #hdrHandoffBtn { padding: 3px 7px; font-size: 11px; }
   .header #hdrContext { padding: 2px 6px; font-size: 10.5px; }
@@ -3516,8 +3653,11 @@ table.usage-table tr:last-child td { border-bottom: none; }
     <header class="header" id="threadHeader" style="display:none">
       <div class="header-left">
         <div class="header-title" id="hdrTitle"></div>
-        <div class="header-sub">
+        <div class="header-proj-row">
           <button class="cwd-pill project-picker-pill" id="hdrProjectBtn" type="button" style="display:none" title="Assign or change thread project"></button>
+          <button class="copy-sid" id="hdrSid" title="Copy session ID"></button>
+        </div>
+        <div class="header-sub">
           <span class="role-tag" id="hdrRole" style="display:none"></span>
           <span class="badge" id="hdrModel"></span>
           <span class="effort-pill" id="hdrEffort" style="display:none"></span>
@@ -3533,17 +3673,21 @@ table.usage-table tr:last-child td { border-bottom: none; }
           <button class="btn-stop" id="hdrStopBtn" type="button" style="display:none">&#9632; Stop</button>
         </div>
         <div class="header-meta-right">
-          <span class="cwd-pill" id="hdrCwd" title=""></span>
-          <a class="pr-pill" id="hdrPr" target="_blank" rel="noopener noreferrer" style="display:none"></a>
-          <button class="copy-sid" id="hdrSid" title="Copy session ID"></button>
-          <span class="metric-chip warm" id="hdrWarm" style="display:none"></span>
-          <span class="metric-chip ctx" id="hdrContext" style="display:none"></span>
+          <span class="billing-pill" id="hdrBilling" style="display:none"></span>
+          <span class="mismatch-pill" id="hdrMismatch" style="display:none"></span>
           <span class="metric-chip cost" id="hdrCost" style="display:none"></span>
+          <span class="metric-chip ctx" id="hdrContext" style="display:none"></span>
+          <a class="pr-pill" id="hdrPr" target="_blank" rel="noopener noreferrer" style="display:none"></a>
           <span class="metric-chip cache" id="hdrCache" style="display:none"></span>
           <span class="metric-chip" id="hdrTokens" style="display:none"></span>
+          <span class="metric-chip warm" id="hdrWarm" style="display:none"></span>
         </div>
       </div>
     </header>
+    <div class="thread-routing-banner" id="threadRoutingBanner">
+      <span id="threadRoutingBannerText"></span>
+      <button class="btn-ghost" id="threadRoutingBannerBtn" type="button" style="font-size:11px;padding:2px 8px">Routing Settings</button>
+    </div>
 
     <div class="workspace-body" id="workspaceBody">
       <div class="thread-col">
@@ -3583,8 +3727,12 @@ table.usage-table tr:last-child td { border-bottom: none; }
               <option value="max">max</option>
             </select>
           </label>
+          <label class="ctrl-group ctrl-cwd-group" for="replyCwd">
+            <span>Path</span>
+            <input class="ctrl-select ctrl-cwd-input" id="replyCwd" type="text" list="recentCwds" placeholder="Working directory..." disabled>
+          </label>
           <input type="file" id="attachImgInput" accept="image/png,image/jpeg,image/webp,image/gif" style="display:none">
-          <button class="btn-ghost" id="attachImgBtn" type="button" title="Attach image (or Ctrl+V paste / drag &amp; drop)" style="font-size:11.5px;padding:3px 9px;margin-left:auto">+ Image</button>
+          <button class="btn-ghost" id="attachImgBtn" type="button" title="Attach image (or Ctrl+V paste / drag &amp; drop)" style="font-size:11.5px;padding:3px 9px">+ Image</button>
         </div>
         <div class="mention-chips" id="mentionChipsRow" style="display:none"></div>
         <div class="attach-bar" id="attachmentBar"></div>
@@ -3891,12 +4039,13 @@ table.usage-table tr:last-child td { border-bottom: none; }
           <button type="button" class="settings-nav-item active" data-settings-jump="sec-naming">1. Model Naming</button>
           <button type="button" class="settings-nav-item" data-settings-jump="packAdvisorCard">2. Smart Pack Advisor</button>
           <button type="button" class="settings-nav-item" data-settings-jump="packProfilesCard">3. Packs &amp; Failover</button>
-          <button type="button" class="settings-nav-item" data-settings-jump="sec-mapping">4. Model Mapping</button>
-          <button type="button" class="settings-nav-item" data-settings-jump="sec-quota">5. Quota &amp; Low-Spend</button>
-          <button type="button" class="settings-nav-item" data-settings-jump="sec-workspace">6. Workspace &amp; Alerts</button>
-          <button type="button" class="settings-nav-item" data-settings-jump="ccrManagerCard">7. CCR &amp; Providers</button>
-          <button type="button" class="settings-nav-item" data-settings-jump="sec-ngrok">8. Remote Access</button>
-          <button type="button" class="settings-nav-item" data-settings-jump="sec-updates">9. Auto-Updates</button>
+          <button type="button" class="settings-nav-item" data-settings-jump="sec-routing">4. Routing &amp; Fallback</button>
+          <button type="button" class="settings-nav-item" data-settings-jump="sec-mapping">5. Model Mapping</button>
+          <button type="button" class="settings-nav-item" data-settings-jump="sec-quota">6. Quota &amp; Low-Spend</button>
+          <button type="button" class="settings-nav-item" data-settings-jump="sec-workspace">7. Workspace &amp; Alerts</button>
+          <button type="button" class="settings-nav-item" data-settings-jump="ccrManagerCard">8. CCR &amp; Providers</button>
+          <button type="button" class="settings-nav-item" data-settings-jump="sec-ngrok">9. Remote Access</button>
+          <button type="button" class="settings-nav-item" data-settings-jump="sec-updates">10. Auto-Updates</button>
         </nav>
         <div class="settings-inner">
           <div class="settings-head">
@@ -4167,6 +4316,75 @@ table.usage-table tr:last-child td { border-bottom: none; }
           </div>
         </div>
 
+        <div class="settings-card" id="sec-routing">
+          <div class="settings-card-head">
+            <div>
+              <h2>Routing &amp; Fallback State Machine</h2>
+              <p class="settings-card-sub">Configure how WolfeDen runs plan subscriptions (Claude / Antigravity / Codex) vs. paid OpenRouter API and closest working fallbacks so you never get silently billed.</p>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center">
+              <span class="mono" id="routingSaveMsg" style="font-size:11px;color:var(--dim)"></span>
+              <button class="btn-ghost" id="refreshCliStatusBtn" type="button" style="font-size:11.5px;padding:4px 10px">Refresh CLIs</button>
+              <button class="btn-send" id="saveRoutingPolicyBtn" type="button" style="font-size:12px;padding:5px 12px">Save Routing Policy</button>
+            </div>
+          </div>
+          <div class="cli-status-grid" id="cliStatusGrid">
+            <div class="cli-status-card"><strong style="font-size:12px">Claude CLI</strong><span class="mono" style="font-size:11px;color:var(--dim)">Checking...</span></div>
+            <div class="cli-status-card"><strong style="font-size:12px">Antigravity (agy)</strong><span class="mono" style="font-size:11px;color:var(--dim)">Checking...</span></div>
+            <div class="cli-status-card"><strong style="font-size:12px">Codex CLI</strong><span class="mono" style="font-size:11px;color:var(--dim)">Checking...</span></div>
+          </div>
+          <div class="route-pipeline">
+            <div class="route-stage">
+              <span class="route-stage-num">Stage 1 &middot; Primary (Plan Credits)</span>
+              <strong style="font-size:12.5px">Native CLI (`claude` / `agy` / `codex`)</strong>
+              <span style="font-size:11.5px;color:var(--muted)">Runs directly against your subscription plan when installed &amp; signed in ($0 API credits).</span>
+            </div>
+            <div class="route-stage">
+              <span class="route-stage-num">Stage 2 &middot; Secondary (Exact API)</span>
+              <strong style="font-size:12.5px">OpenRouter Exact Model via CCR</strong>
+              <span style="font-size:11.5px;color:var(--muted)">If native CLI is missing or logged out, falls back per your policy below with explicit confirmation/warning.</span>
+            </div>
+            <div class="route-stage">
+              <span class="route-stage-num">Stage 3 &middot; Final Rescue</span>
+              <strong style="font-size:12.5px">Closest Working OpenRouter / Local</strong>
+              <span style="font-size:11.5px;color:var(--muted)">If OpenRouter API key is missing, CCR is down, or slug fails, selects the first healthy model in your fallback chain.</span>
+            </div>
+          </div>
+          <div class="profile-editor-grid">
+            <div>
+              <label for="routingNativeUnavailableSelect">When Native CLI (Plan Credits) Unavailable</label>
+              <select id="routingNativeUnavailableSelect">
+                <option value="confirm_openrouter">Confirm before using OpenRouter API (Recommended)</option>
+                <option value="warn_and_openrouter">Auto-fallback to OpenRouter API + Loud Banner Warning</option>
+                <option value="block_api_fallback">Block API Fallback ($0 Paid API Guard)</option>
+              </select>
+            </div>
+            <div>
+              <label for="routingOrFailureSelect">When OpenRouter Exact Model Fails</label>
+              <select id="routingOrFailureSelect">
+                <option value="fallback_closest_or">Fallback to Closest Working OpenRouter / Local Model</option>
+                <option value="fallback_local">Fallback to Local GPU ($0) Only</option>
+                <option value="fail_stop">Fail &amp; Stop (No Substitution)</option>
+              </select>
+            </div>
+          </div>
+          <div style="display:flex;gap:16px;flex-wrap:wrap">
+            <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:12px;color:var(--text)">
+              <input type="checkbox" id="routingWarnApiToggle" style="accent-color:var(--warn);cursor:pointer" checked>
+              <span>Warn loudly whenever OpenRouter API credits are active</span>
+            </label>
+            <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:12px;color:var(--text)">
+              <input type="checkbox" id="routingWarnMismatchToggle" style="accent-color:var(--warn);cursor:pointer" checked>
+              <span>Highlight &amp; warn when actual backend model differs from requested model</span>
+            </label>
+          </div>
+          <div class="field">
+            <label for="routingFallbackOrderInput">Closest Working Fallback Order (one route per line)</label>
+            <textarea id="routingFallbackOrderInput" rows="3" style="font-family:var(--font-mono);font-size:11.5px"></textarea>
+          </div>
+          <div class="mono" style="font-size:11px;color:var(--dim)">Install native Antigravity plan CLI: Windows <span style="color:var(--muted)">irm https://antigravity.google/cli/install.ps1 | iex</span> &middot; macOS/Linux <span style="color:var(--muted)">curl -fsSL https://antigravity.google/cli/install.sh | bash</span></div>
+        </div>
+
         <div class="settings-card" id="sec-mapping">
           <div class="settings-card-head">
             <div>
@@ -4372,6 +4590,18 @@ table.usage-table tr:last-child td { border-bottom: none; }
             </label>
             <span class="mono" style="color:var(--dim)">Archives completed Councils automatically</span>
           </div>
+          <div style="display:flex;flex-direction:column;gap:6px;padding-top:6px;border-top:1px solid var(--border)">
+            <div style="font-size:12.5px;color:var(--text);font-weight:600">Thread Tag Visibility (Sidebar &amp; Header)</div>
+            <div class="tag-vis-grid" id="threadTagVisibilityGroup">
+              <label><input type="checkbox" data-thread-tag="billing" checked style="accent-color:var(--claude)"><span>Billing</span></label>
+              <label><input type="checkbox" data-thread-tag="role" checked style="accent-color:var(--claude)"><span>Role</span></label>
+              <label><input type="checkbox" data-thread-tag="model" checked style="accent-color:var(--claude)"><span>Model</span></label>
+              <label><input type="checkbox" data-thread-tag="effort" checked style="accent-color:var(--claude)"><span>Effort</span></label>
+              <label><input type="checkbox" data-thread-tag="project" checked style="accent-color:var(--claude)"><span>Project</span></label>
+              <label><input type="checkbox" data-thread-tag="pr" checked style="accent-color:var(--claude)"><span>PR Status</span></label>
+              <label><input type="checkbox" data-thread-tag="cost" checked style="accent-color:var(--claude)"><span>Cost</span></label>
+            </div>
+          </div>
           <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding-top:4px;border-top:1px solid var(--border)">
             <label style="display:inline-flex;align-items:center;gap:7px;cursor:pointer;font-size:12.5px;color:var(--text)">
               <input type="checkbox" id="warmSessionsToggle" style="accent-color:var(--emerald);cursor:pointer" checked>
@@ -4570,6 +4800,22 @@ table.usage-table tr:last-child td { border-bottom: none; }
     <div class="modal-actions">
       <button class="btn-ghost" id="cancelCouncilModal" type="button">Cancel</button>
       <button class="btn-send" id="startCouncilBtn" type="button">Convene Council</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="apiFallbackModal">
+  <div class="modal">
+    <div class="modal-head">
+      <h3 style="color:var(--warn)">Paid API Fallback Warning</h3>
+      <button class="btn-ghost" id="closeApiFallbackModal" type="button">Close</button>
+    </div>
+    <p id="apiFallbackLead" style="margin:0;font-size:13px;color:var(--text)"></p>
+    <div id="apiFallbackSteps" style="display:flex;flex-direction:column;gap:6px"></div>
+    <div class="modal-actions">
+      <button class="btn-ghost" id="openRoutingSettingsBtn" type="button">Routing Settings</button>
+      <button class="btn-ghost" id="cancelApiFallbackBtn" type="button">Cancel ($0 Spent)</button>
+      <button class="btn-send" id="confirmApiFallbackBtn" type="button">Continue with OpenRouter API</button>
     </div>
   </div>
 </div>
@@ -4938,6 +5184,33 @@ table.usage-table tr:last-child td { border-bottom: none; }
     collapsedProjects: new Set(),
     projectsStatusFilter: "open",
     modelDisplayMode: "claude",
+    visibleThreadTags: {
+      billing: true,
+      role: true,
+      model: true,
+      effort: true,
+      project: true,
+      pr: true,
+      cost: true,
+    },
+    routingPolicy: {
+      on_native_unavailable: "confirm_openrouter",
+      on_openrouter_failure: "fallback_closest_or",
+      warn_on_api_credits: true,
+      warn_on_model_mismatch: true,
+      closest_model_order: [
+        "OpenRouter/google/gemini-4-neon",
+        "OpenRouter/google/gemini-4-carbon",
+        "OpenRouter/openai/gpt-6.2-sol",
+        "OpenRouter/z-ai/glm-5.4",
+        "OpenRouter/deepseek/deepseek-v4-pro",
+        "OpenRouter/deepseek/deepseek-v4.1-flash",
+        "vLLM/qwen4-35b-a3b",
+        "ollama/qwen4:35b-a3b",
+      ],
+    },
+    nativeCliStatus: null,
+    pendingFallbackConfirmFn: null,
     modelAliases: {
       "glm-pro": "Opus",
       "deepseek": "Sonnet",
@@ -4983,6 +5256,28 @@ table.usage-table tr:last-child td { border-bottom: none; }
     hdrEffort: document.getElementById("hdrEffort"),
     hdrCwd: document.getElementById("hdrCwd"),
     hdrProjectBtn: document.getElementById("hdrProjectBtn"),
+    hdrBilling: document.getElementById("hdrBilling"),
+    hdrMismatch: document.getElementById("hdrMismatch"),
+    threadRoutingBanner: document.getElementById("threadRoutingBanner"),
+    threadRoutingBannerText: document.getElementById("threadRoutingBannerText"),
+    threadRoutingBannerBtn: document.getElementById("threadRoutingBannerBtn"),
+    apiFallbackModal: document.getElementById("apiFallbackModal"),
+    apiFallbackLead: document.getElementById("apiFallbackLead"),
+    apiFallbackSteps: document.getElementById("apiFallbackSteps"),
+    closeApiFallbackModal: document.getElementById("closeApiFallbackModal"),
+    cancelApiFallbackBtn: document.getElementById("cancelApiFallbackBtn"),
+    confirmApiFallbackBtn: document.getElementById("confirmApiFallbackBtn"),
+    openRoutingSettingsBtn: document.getElementById("openRoutingSettingsBtn"),
+    cliStatusGrid: document.getElementById("cliStatusGrid"),
+    refreshCliStatusBtn: document.getElementById("refreshCliStatusBtn"),
+    saveRoutingPolicyBtn: document.getElementById("saveRoutingPolicyBtn"),
+    routingSaveMsg: document.getElementById("routingSaveMsg"),
+    routingNativeUnavailableSelect: document.getElementById("routingNativeUnavailableSelect"),
+    routingOrFailureSelect: document.getElementById("routingOrFailureSelect"),
+    routingWarnApiToggle: document.getElementById("routingWarnApiToggle"),
+    routingWarnMismatchToggle: document.getElementById("routingWarnMismatchToggle"),
+    routingFallbackOrderInput: document.getElementById("routingFallbackOrderInput"),
+    threadTagVisibilityGroup: document.getElementById("threadTagVisibilityGroup"),
     activeProjectFilterBar: document.getElementById("activeProjectFilterBar"),
     queuedMessagesBar: document.getElementById("queuedMessagesBar"),
     projectsView: document.getElementById("projectsView"),
@@ -5280,6 +5575,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
     replyError: document.getElementById("replyError"),
     replyModel: document.getElementById("replyModel"),
     replyEffort: document.getElementById("replyEffort"),
+    replyCwd: document.getElementById("replyCwd"),
     replyInput: document.getElementById("replyInput"),
     composerStopBtn: document.getElementById("composerStopBtn"),
     replySend: document.getElementById("replySend"),
@@ -6008,6 +6304,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
   const MANUAL_UNARCHIVE_KEY = "wolfeden.manualUnarchived";
   const CUSTOM_TITLES_LS_KEY = "wolfeden.customTitles";
   const MODEL_MODE_KEY = "wolfeden.modelDisplayMode";
+  const THREAD_TAGS_KEY = "wolfeden.visibleThreadTags";
   const MODEL_ALIASES_KEY = "wolfeden.modelAliases";
 
   function loadJsonStorage(key, fallback) {
@@ -6045,6 +6342,44 @@ table.usage-table tr:last-child td { border-bottom: none; }
   const storedAliases = loadJsonStorage(MODEL_ALIASES_KEY, null);
   if (storedAliases && typeof storedAliases === "object") {
     state.modelAliases = Object.assign({}, DEFAULT_MODEL_ALIASES, storedAliases);
+  }
+  const storedTagVis = loadJsonStorage(THREAD_TAGS_KEY, null);
+  if (storedTagVis && typeof storedTagVis === "object") {
+    state.visibleThreadTags = Object.assign({}, state.visibleThreadTags, storedTagVis);
+  }
+
+  function tagVisible(key) {
+    return !state.visibleThreadTags || state.visibleThreadTags[key] !== false;
+  }
+
+  function billingBadgeInfo(s) {
+    if (!s) return null;
+    const src = String(s.billing_source || "").toLowerCase();
+    const lbl = String(s.billing_label || "").trim();
+    if (src === "plan") return { cls: "billing-plan", text: lbl || "Plan", title: "Running on native subscription plan credits ($0 API overage)" };
+    if (src === "openrouter_api") return { cls: "billing-openrouter_api", text: lbl || "OpenRouter API", title: "Using paid OpenRouter API credits via CCR" };
+    if (src === "claude_api") return { cls: "billing-claude_api", text: lbl || "Claude API", title: "Using paid Claude API overage credits" };
+    if (src === "local") return { cls: "billing-local", text: lbl || "Local · $0", title: "Running locally on GPU ($0/token)" };
+    if (s.source === "antigravity") return { cls: "billing-plan", text: "Antigravity Plan", title: "Antigravity Plan" };
+    if (s.uses_claude_credits) return { cls: "billing-claude_api", text: "Claude API", title: "Using paid Claude API credits" };
+    const st = s.stats || {};
+    if (st.is_local) return { cls: "billing-local", text: "Local · $0", title: "Running locally ($0/token)" };
+    if (st.is_subscription || s.uses_claude_model) return { cls: "billing-plan", text: "Claude Plan", title: "Covered by Claude subscription plan" };
+    return { cls: "billing-openrouter_api", text: "OpenRouter API", title: "Estimated OpenRouter API billing" };
+  }
+
+  function billingBadgeHtml(s, mini) {
+    if (!tagVisible("billing")) return "";
+    const info = billingBadgeInfo(s);
+    if (!info) return "";
+    return '<span class="billing-pill ' + info.cls + (mini ? ' mini' : '') + '" title="' + esc(info.title) + '">' + esc(info.text) + '</span>';
+  }
+
+  function mismatchBadgeHtml(s, mini) {
+    if (!s || !s.model_mismatch) return "";
+    const act = actualModelName(s.actual_model || "");
+    const title = s.mismatch_detail || ("Backend ran on " + (s.actual_model || act));
+    return '<span class="mismatch-pill' + (mini ? ' mini' : '') + '" title="' + esc(title) + '">&#9888; ' + esc(act || "mismatch") + '</span>';
   }
   try {
     state.notifyEnabled = localStorage.getItem(NOTIFY_PREF_KEY) === "1" && typeof Notification !== "undefined" && Notification.permission === "granted";
@@ -6280,9 +6615,16 @@ table.usage-table tr:last-child td { border-bottom: none; }
     const isPinned = state.pinnedIds.has(s.id);
     const menuOpen = state.openMenuForId === s.id;
     const prInfo = prPillData(s.pr);
-    const prHtml = prInfo
+    const prHtml = (prInfo && tagVisible("pr"))
       ? '<a class="pr-pill ' + prInfo.cls + '" href="' + esc(s.pr.url || "#") + '" target="_blank" rel="noopener noreferrer" title="' + esc(prInfo.title) + '">' + esc(prInfo.text) + '</a>'
       : '';
+    const roleHtml = tagVisible("role") ? roleBadgeHtml(s.role) : '';
+    const modelHtml = tagVisible("model")
+      ? '<span class="badge badge-' + fam + '" title="' + esc(modelTooltip(s)) + '">' + esc(displayModelLabel(s)) + '</span>'
+      : '';
+    const billingHtml = billingBadgeHtml(s, true);
+    const mismatchHtml = mismatchBadgeHtml(s, true);
+    const costHtml = (costBit && tagVisible("cost")) ? '<span class="session-cost-mini">' + esc(costBit) + '</span>' : '';
 
     btn.innerHTML =
       '<div class="session-row-1">' +
@@ -6297,10 +6639,12 @@ table.usage-table tr:last-child td { border-bottom: none; }
         '</span>' +
       '</div>' +
       '<div class="session-row-2">' +
-        roleBadgeHtml(s.role) +
-        '<span class="badge badge-' + fam + '" title="' + esc(modelTooltip(s)) + '">' + esc(displayModelLabel(s)) + '</span>' +
+        roleHtml +
+        modelHtml +
+        billingHtml +
+        mismatchHtml +
         prHtml +
-        (costBit ? '<span class="session-cost-mini">' + esc(costBit) + '</span>' : '') +
+        costHtml +
         '<span class="session-time">' + esc(relTime(s.updated_at)) + '</span>' +
       '</div>';
 
@@ -6719,6 +7063,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
   function updateHeader(meta) {
     if (!meta || state.view !== "threads") {
       el.threadHeader.style.display = "none";
+      if (el.threadRoutingBanner) el.threadRoutingBanner.classList.remove("show");
       syncComposerFailoverBanner(null);
       return;
     }
@@ -6728,7 +7073,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
     el.hdrTitle.classList.toggle("claude-credits", Boolean(meta.uses_claude_credits));
     el.hdrTitle.title = (meta.uses_claude_credits ? "Currently using Claude API credits · " : "") + (meta.label || "");
 
-    if (meta.role) {
+    if (meta.role && tagVisible("role")) {
       const nr = normalizeRole(meta.role);
       el.hdrRole.style.display = "inline-block";
       el.hdrRole.className = "role-tag role-" + nr;
@@ -6737,35 +7082,80 @@ table.usage-table tr:last-child td { border-bottom: none; }
       el.hdrRole.style.display = "none";
     }
 
-    const fam = badgeFamily(meta.resolved_model || meta.model);
-    el.hdrModel.className = "badge badge-" + fam;
-    el.hdrModel.textContent = displayModelLabel(meta);
-    el.hdrModel.title = modelTooltip(meta);
+    if (tagVisible("model")) {
+      const fam = badgeFamily(meta.resolved_model || meta.model);
+      el.hdrModel.style.display = "inline-flex";
+      el.hdrModel.className = "badge badge-" + fam;
+      el.hdrModel.textContent = displayModelLabel(meta);
+      el.hdrModel.title = modelTooltip(meta);
+    } else {
+      el.hdrModel.style.display = "none";
+    }
 
-    if (meta.effort) {
+    if (meta.effort && tagVisible("effort")) {
       el.hdrEffort.style.display = "inline-block";
       el.hdrEffort.textContent = "effort: " + meta.effort;
     } else {
       el.hdrEffort.style.display = "none";
     }
 
-    el.hdrCwd.textContent = meta.cwd || "(no cwd)";
-    el.hdrCwd.title = (meta.cwd || "") + (meta.git_branch ? " · branch: " + meta.git_branch : "");
+    if (el.hdrCwd) {
+      el.hdrCwd.textContent = meta.cwd || "(no cwd)";
+      el.hdrCwd.title = (meta.cwd || "") + (meta.git_branch ? " · branch: " + meta.git_branch : "");
+    }
 
     if (el.hdrProjectBtn) {
-      const tProj = projectForThread(meta.id);
-      el.hdrProjectBtn.style.display = "inline-flex";
-      el.hdrProjectBtn.style.alignItems = "center";
-      el.hdrProjectBtn.style.gap = "5px";
-      if (tProj) {
-        el.hdrProjectBtn.innerHTML = '<span class="project-dot" style="margin-top:0;width:7px;height:7px;background:' + esc(tProj.color || "#e89c52") + '"></span><span>' + esc(tProj.name) + '</span>';
+      if (tagVisible("project")) {
+        const tProj = projectForThread(meta.id);
+        el.hdrProjectBtn.style.display = "inline-flex";
+        el.hdrProjectBtn.style.alignItems = "center";
+        el.hdrProjectBtn.style.gap = "5px";
+        if (tProj) {
+          el.hdrProjectBtn.innerHTML = '<span class="project-dot" style="margin-top:0;width:7px;height:7px;background:' + esc(tProj.color || "#e89c52") + '"></span><span>' + esc(tProj.name) + '</span>';
+        } else {
+          el.hdrProjectBtn.textContent = "+ Project";
+        }
       } else {
-        el.hdrProjectBtn.textContent = "+ Project";
+        el.hdrProjectBtn.style.display = "none";
+      }
+    }
+
+    if (el.hdrBilling) {
+      const bInfo = billingBadgeInfo(meta);
+      if (bInfo && tagVisible("billing")) {
+        el.hdrBilling.style.display = "inline-flex";
+        el.hdrBilling.className = "billing-pill " + bInfo.cls;
+        el.hdrBilling.textContent = bInfo.text;
+        el.hdrBilling.title = bInfo.title;
+      } else {
+        el.hdrBilling.style.display = "none";
+      }
+    }
+    if (el.hdrMismatch) {
+      if (meta.model_mismatch) {
+        el.hdrMismatch.style.display = "inline-flex";
+        el.hdrMismatch.innerHTML = "&#9888; Ran as " + esc(actualModelName(meta.actual_model || ""));
+        el.hdrMismatch.title = meta.mismatch_detail || ("Requested " + (meta.resolved_model || meta.model) + ", ran on " + meta.actual_model);
+      } else {
+        el.hdrMismatch.style.display = "none";
+      }
+    }
+    if (el.threadRoutingBanner && el.threadRoutingBannerText) {
+      const warnMismatch = Boolean(meta.model_mismatch && (!state.routingPolicy || state.routingPolicy.warn_on_model_mismatch !== false));
+      const warnFallback = Boolean(meta.fallback_notice && (!state.routingPolicy || state.routingPolicy.warn_on_api_credits !== false));
+      if (warnMismatch) {
+        el.threadRoutingBanner.classList.add("show");
+        el.threadRoutingBannerText.textContent = "⚠ Model mismatch: " + (meta.mismatch_detail || ("Requested " + (meta.resolved_model || meta.model) + ", backend answered as " + meta.actual_model)) + " · Billing: " + (meta.billing_label || "OpenRouter API");
+      } else if (warnFallback) {
+        el.threadRoutingBanner.classList.add("show");
+        el.threadRoutingBannerText.textContent = "⚠ Fallback routing active: " + meta.fallback_notice;
+      } else {
+        el.threadRoutingBanner.classList.remove("show");
       }
     }
 
     const prInfo = prPillData(meta.pr);
-    if (prInfo && meta.pr && meta.pr.url) {
+    if (prInfo && meta.pr && meta.pr.url && tagVisible("pr")) {
       el.hdrPr.style.display = "inline-flex";
       el.hdrPr.className = "pr-pill " + prInfo.cls;
       el.hdrPr.href = meta.pr.url;
@@ -6826,16 +7216,20 @@ table.usage-table tr:last-child td { border-bottom: none; }
       }
     }
     if (st.total_tokens > 0 || st.est_cost_usd > 0 || st.is_local) {
-      el.hdrCost.style.display = "inline-flex";
-      if (st.is_local) {
-        el.hdrCost.textContent = "$0.00 local";
-        el.hdrCost.title = "Running on local GPU ($0/token)";
-      } else if (st.is_subscription) {
-        el.hdrCost.textContent = fmtMoney(st.est_cost_usd, st.cost_is_sampled) + " equiv";
-        el.hdrCost.title = (st.cost_is_sampled ? "Sampled head+tail " : "") + "API-equivalent cost (covered by Claude sub)";
+      if (tagVisible("cost")) {
+        el.hdrCost.style.display = "inline-flex";
+        if (st.is_local) {
+          el.hdrCost.textContent = "$0.00 local";
+          el.hdrCost.title = "Running on local GPU ($0/token)";
+        } else if (st.is_subscription) {
+          el.hdrCost.textContent = fmtMoney(st.est_cost_usd, st.cost_is_sampled) + " equiv";
+          el.hdrCost.title = (st.cost_is_sampled ? "Sampled head+tail " : "") + "API-equivalent cost (covered by plan)";
+        } else {
+          el.hdrCost.textContent = fmtMoney(st.est_cost_usd, st.cost_is_sampled) + " est";
+          el.hdrCost.title = "Estimated OpenRouter API spend";
+        }
       } else {
-        el.hdrCost.textContent = fmtMoney(st.est_cost_usd, st.cost_is_sampled) + " est";
-        el.hdrCost.title = "Estimated OpenRouter API spend";
+        el.hdrCost.style.display = "none";
       }
       el.hdrCache.style.display = "inline-flex";
       el.hdrCache.textContent = (st.cache_hit_pct || 0) + "% cache";
@@ -6882,6 +7276,10 @@ table.usage-table tr:last-child td { border-bottom: none; }
     el.replySend.disabled = !canReply;
     el.replyModel.disabled = busy || !canReply;
     el.replyEffort.disabled = busy || !canReply;
+    if (el.replyCwd) {
+      el.replyCwd.disabled = busy || !canReply;
+      el.replyCwd.title = meta.git_branch ? ("branch: " + meta.git_branch) : (meta.cwd || "");
+    }
     if (el.attachImgBtn) el.attachImgBtn.disabled = !canReply;
     el.replySend.textContent = (busy && canReply) ? "Queue" : "Send";
     el.replySend.classList.toggle("queue-mode", Boolean(busy && canReply));
@@ -7002,6 +7400,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
     "sec-naming",
     "packAdvisorCard",
     "packProfilesCard",
+    "sec-routing",
     "sec-mapping",
     "sec-quota",
     "sec-workspace",
@@ -7047,7 +7446,15 @@ table.usage-table tr:last-child td { border-bottom: none; }
       el.replyModel.innerHTML = "";
       el.replyModel.disabled = true;
       el.replyEffort.disabled = true;
+      if (el.replyCwd) {
+        el.replyCwd.value = "";
+        el.replyCwd.disabled = true;
+      }
       return;
+    }
+    if (el.replyCwd && document.activeElement !== el.replyCwd && state.lastCwdSyncId !== (meta.id + "|" + (meta.cwd || ""))) {
+      el.replyCwd.value = meta.cwd || "";
+      state.lastCwdSyncId = meta.id + "|" + (meta.cwd || "");
     }
     const key = meta.id + "|" + meta.source + "|" + state.modelDisplayMode;
     if (state.controlsSyncedFor === key) return;
@@ -7985,8 +8392,125 @@ table.usage-table tr:last-child td { border-bottom: none; }
     if (data.model_aliases && typeof data.model_aliases === "object") {
       state.modelAliases = Object.assign({}, DEFAULT_MODEL_ALIASES, data.model_aliases);
     }
+    if (data.routing_policy && typeof data.routing_policy === "object") {
+      state.routingPolicy = Object.assign({}, state.routingPolicy, data.routing_policy);
+    }
+    if (data.visible_thread_tags && typeof data.visible_thread_tags === "object") {
+      state.visibleThreadTags = Object.assign({}, state.visibleThreadTags, data.visible_thread_tags);
+      try { localStorage.setItem(THREAD_TAGS_KEY, JSON.stringify(state.visibleThreadTags)); } catch (_) {}
+    }
+    syncRoutingSettingsUi();
+    syncThreadTagVisibilityUi();
     if (state.sessions.length) maybeAutoArchivePups(state.sessions);
     refreshModelPresentation();
+  }
+
+  function syncThreadTagVisibilityUi() {
+    if (!el.threadTagVisibilityGroup) return;
+    for (const cb of el.threadTagVisibilityGroup.querySelectorAll("[data-thread-tag]")) {
+      const k = cb.getAttribute("data-thread-tag");
+      if (k) cb.checked = tagVisible(k);
+    }
+  }
+
+  function renderNativeCliCards(cli) {
+    if (!el.cliStatusGrid) return;
+    const keys = ["claude", "agy", "codex"];
+    const fallbackNames = { claude: "Claude CLI", agy: "Antigravity (agy)", codex: "Codex CLI" };
+    el.cliStatusGrid.innerHTML = keys.map(function (k) {
+      const info = (cli && cli[k]) || {};
+      const installed = Boolean(info.installed);
+      const auth = info.authenticated;
+      let pillCls = "cli-missing";
+      let pillTxt = "Not Installed";
+      let pillColor = "var(--danger)";
+      if (installed && auth === true) {
+        pillCls = "cli-ok";
+        pillTxt = "Ready (Plan Credits)";
+        pillColor = "var(--ok)";
+      } else if (installed && auth === false) {
+        pillCls = "cli-warn";
+        pillTxt = "Login Required";
+        pillColor = "var(--warn)";
+      } else if (installed) {
+        pillCls = "cli-warn";
+        pillTxt = "Installed";
+        pillColor = "var(--claude)";
+      }
+      return '<div class="cli-status-card">' +
+        '<div style="display:flex;justify-content:space-between;align-items:center;gap:6px">' +
+          '<strong style="font-size:12px">' + esc(info.name || fallbackNames[k]) + '</strong>' +
+          '<span class="overage-pill ' + pillCls + '" style="color:' + pillColor + ';font-size:10px">' + esc(pillTxt) + '</span>' +
+        '</div>' +
+        '<div class="mono" style="font-size:11px;color:var(--muted);word-break:break-word">' + esc(info.detail || "Probing...") + '</div>' +
+      '</div>';
+    }).join("");
+  }
+
+  function syncRoutingSettingsUi() {
+    const pol = state.routingPolicy || {};
+    if (el.routingNativeUnavailableSelect && document.activeElement !== el.routingNativeUnavailableSelect) {
+      el.routingNativeUnavailableSelect.value = pol.on_native_unavailable || "confirm_openrouter";
+    }
+    if (el.routingOrFailureSelect && document.activeElement !== el.routingOrFailureSelect) {
+      el.routingOrFailureSelect.value = pol.on_openrouter_failure || "fallback_closest_or";
+    }
+    if (el.routingWarnApiToggle) el.routingWarnApiToggle.checked = pol.warn_on_api_credits !== false;
+    if (el.routingWarnMismatchToggle) el.routingWarnMismatchToggle.checked = pol.warn_on_model_mismatch !== false;
+    if (el.routingFallbackOrderInput && document.activeElement !== el.routingFallbackOrderInput) {
+      el.routingFallbackOrderInput.value = Array.isArray(pol.closest_model_order) ? pol.closest_model_order.join("\n") : "";
+    }
+    if (state.nativeCliStatus) renderNativeCliCards(state.nativeCliStatus);
+  }
+
+  async function fetchRoutingStatus(refresh) {
+    try {
+      const res = await fetch("/api/routing/status" + (refresh ? "?refresh=1" : ""));
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data.native_cli) {
+        state.nativeCliStatus = data.native_cli;
+        renderNativeCliCards(data.native_cli);
+      }
+      if (data.routing_policy) {
+        state.routingPolicy = Object.assign({}, state.routingPolicy, data.routing_policy);
+        syncRoutingSettingsUi();
+      }
+    } catch (_) {}
+  }
+
+  function openApiFallbackModal(preflight, errorMsg, onConfirmFn) {
+    if (!el.apiFallbackModal) {
+      if (confirm((errorMsg || "Continue with paid OpenRouter API credits?"))) onConfirmFn();
+      return;
+    }
+    state.pendingFallbackConfirmFn = onConfirmFn;
+    const pf = preflight || {};
+    const target = pf.resolved_route || pf.effective_model || pf.requested_model || "OpenRouter";
+    if (el.apiFallbackLead) {
+      el.apiFallbackLead.textContent =
+        (pf.warning || errorMsg || "Native plan CLI is unavailable.") +
+        " Continuing will route to " + target + " using paid OpenRouter API credits.";
+    }
+    if (el.apiFallbackSteps) {
+      const steps = Array.isArray(pf.steps) ? pf.steps : [];
+      el.apiFallbackSteps.innerHTML = steps.map(function (st) {
+        const col = st.status === "selected" ? "var(--warn)" : (st.status === "failed" || st.status === "blocked" ? "var(--danger)" : "var(--dim)");
+        return '<div style="padding:7px 10px;border:1px solid var(--border);border-radius:8px;background:var(--bg);font-size:12px">' +
+          '<div style="display:flex;justify-content:space-between;gap:8px">' +
+            '<strong>Stage ' + esc(st.stage || "?") + ': ' + esc(st.name || "") + '</strong>' +
+            '<span class="mono" style="color:' + col + ';font-size:11px">' + esc(st.status || "") + '</span>' +
+          '</div>' +
+          '<div class="mono" style="font-size:11px;color:var(--muted);margin-top:2px">' + esc(st.detail || "") + '</div>' +
+        '</div>';
+      }).join("");
+    }
+    el.apiFallbackModal.classList.add("open");
+  }
+
+  function closeApiFallbackModal() {
+    state.pendingFallbackConfirmFn = null;
+    if (el.apiFallbackModal) el.apiFallbackModal.classList.remove("open");
   }
 
   async function fetchConfig() {
@@ -8642,7 +9166,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
     });
   }
 
-  async function sendReply(forceApi) {
+  async function sendReply(forceApi, confirmApiFallback) {
     if (state.activeCouncilId) {
       await sendCouncilMessage();
       return;
@@ -8651,7 +9175,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
     const attLines = state.attachments.map(function (a) { return "[Attached image: " + a.path + "]"; });
     const msg = attLines.length ? (attLines.join("\n") + (rawMsg ? "\n\n" + rawMsg : "")) : rawMsg;
     if (!msg || !state.activeId) return;
-    if (forceApi !== true && isCurrentTargetBusy()) {
+    if (forceApi !== true && confirmApiFallback !== true && isCurrentTargetBusy()) {
       enqueueActiveMessage();
       return;
     }
@@ -8666,7 +9190,11 @@ table.usage-table tr:last-child td { border-bottom: none; }
         model: el.replyModel.value,
         effort: el.replyEffort.value,
       };
+      if (el.replyCwd && el.replyCwd.value.trim()) {
+        bodyPayload.cwd = el.replyCwd.value.trim();
+      }
       if (forceApi === true) bodyPayload.force_api = true;
+      if (confirmApiFallback === true) bodyPayload.confirm_api_fallback = true;
       const res = await fetch("/api/sessions/" + encodeURIComponent(state.activeId) + "/reply", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -8674,6 +9202,12 @@ table.usage-table tr:last-child td { border-bottom: none; }
       });
       const data = await res.json().catch(function () { return {}; });
       if (!res.ok) {
+        if (res.status === 409 && data && data.code === "API_FALLBACK_CONFIRM_REQUIRED") {
+          openApiFallbackModal(data.preflight, data.error, function () {
+            sendReply(forceApi === true, true);
+          });
+          return;
+        }
         if (res.status === 409 && data && data.failover_blocked) {
           const fo = data.failover || {};
           const parts = ['<span>' + esc(data.error || "Failover is active; Claude turns are blocked.") + '</span>'];
@@ -8696,6 +9230,8 @@ table.usage-table tr:last-child td { border-bottom: none; }
         if (Array.isArray(data.consulted_alphas) && data.consulted_alphas.length) {
           el.composerStatus.textContent = "Sent · Consulted @" + data.consulted_alphas.join(", @") + " in Council";
           fetchCouncils();
+        } else if (data.preflight && data.preflight.warning) {
+          el.composerStatus.textContent = "⚠ " + data.preflight.warning;
         }
         if (data.id && data.id !== state.activeId) {
           await fetchSessions();
@@ -8803,26 +9339,41 @@ table.usage-table tr:last-child td { border-bottom: none; }
     }
     el.launchBtn.disabled = true;
     try {
-      const res = await fetch("/api/runs/launch", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-      const data = await res.json().catch(function () { return {}; });
-      if (!res.ok) {
-        el.launchError.textContent = data.error || ("Launch failed (HTTP " + res.status + ")");
-        el.launchError.classList.add("show");
-        return;
-      }
-      el.newModal.classList.remove("open");
-      el.newPrompt.value = "";
-      el.newLabel.value = "";
-      state.newCwdEdited = false;
-      if (data.alpha) await fetchConfig();
-      await fetchSessions();
-      if (data.id) {
-        await selectSession(data.id);
-      }
+      const submitLaunch = async function (confirmApiFallback) {
+        if (confirmApiFallback) payload.confirm_api_fallback = true;
+        const res = await fetch("/api/runs/launch", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json().catch(function () { return {}; });
+        if (!res.ok) {
+          if (res.status === 409 && data && data.code === "API_FALLBACK_CONFIRM_REQUIRED") {
+            openApiFallbackModal(data.preflight, data.error, async function () {
+              el.launchBtn.disabled = true;
+              try {
+                await submitLaunch(true);
+              } finally {
+                el.launchBtn.disabled = false;
+              }
+            });
+            return;
+          }
+          el.launchError.textContent = data.error || ("Launch failed (HTTP " + res.status + ")");
+          el.launchError.classList.add("show");
+          return;
+        }
+        el.newModal.classList.remove("open");
+        el.newPrompt.value = "";
+        el.newLabel.value = "";
+        state.newCwdEdited = false;
+        if (data.alpha) await fetchConfig();
+        await fetchSessions();
+        if (data.id) {
+          await selectSession(data.id);
+        }
+      };
+      await submitLaunch(false);
     } catch (err) {
       el.launchError.textContent = "Network error launching worker: " + err.message;
       el.launchError.classList.add("show");
@@ -9555,6 +10106,93 @@ table.usage-table tr:last-child td { border-bottom: none; }
           body: JSON.stringify({ auto_archive_councils: wanted }),
         });
       } catch (_) {}
+    });
+  }
+
+  if (el.threadTagVisibilityGroup) {
+    el.threadTagVisibilityGroup.addEventListener("change", async function (ev) {
+      const cb = ev.target.closest("[data-thread-tag]");
+      if (!cb) return;
+      const key = cb.getAttribute("data-thread-tag");
+      if (!key) return;
+      state.visibleThreadTags = Object.assign({}, state.visibleThreadTags, { [key]: cb.checked });
+      try { localStorage.setItem(THREAD_TAGS_KEY, JSON.stringify(state.visibleThreadTags)); } catch (_) {}
+      renderSidebar();
+      if (state.activeMeta) updateHeader(state.activeMeta);
+      try {
+        await fetch("/api/config", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ visible_thread_tags: state.visibleThreadTags }),
+        });
+      } catch (_) {}
+    });
+  }
+
+  if (el.refreshCliStatusBtn) {
+    el.refreshCliStatusBtn.addEventListener("click", function () { fetchRoutingStatus(true); });
+  }
+  if (el.saveRoutingPolicyBtn) {
+    el.saveRoutingPolicyBtn.addEventListener("click", async function () {
+      const order = (el.routingFallbackOrderInput ? el.routingFallbackOrderInput.value : "")
+        .split(/\r?\n/)
+        .map(function (x) { return x.trim(); })
+        .filter(Boolean);
+      const nextPol = {
+        on_native_unavailable: el.routingNativeUnavailableSelect ? el.routingNativeUnavailableSelect.value : "confirm_openrouter",
+        on_openrouter_failure: el.routingOrFailureSelect ? el.routingOrFailureSelect.value : "fallback_closest_or",
+        warn_on_api_credits: el.routingWarnApiToggle ? el.routingWarnApiToggle.checked : true,
+        warn_on_model_mismatch: el.routingWarnMismatchToggle ? el.routingWarnMismatchToggle.checked : true,
+        closest_model_order: order,
+      };
+      el.saveRoutingPolicyBtn.disabled = true;
+      if (el.routingSaveMsg) el.routingSaveMsg.textContent = "Saving...";
+      try {
+        const res = await fetch("/api/config", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ routing_policy: nextPol }),
+        });
+        const data = await res.json().catch(function () { return {}; });
+        if (!res.ok) {
+          if (el.routingSaveMsg) el.routingSaveMsg.textContent = data.error || "Save failed";
+          return;
+        }
+        applyConfigPayload(data);
+        if (el.routingSaveMsg) {
+          el.routingSaveMsg.textContent = "Saved!";
+          setTimeout(function () { if (el.routingSaveMsg) el.routingSaveMsg.textContent = ""; }, 1500);
+        }
+      } catch (err) {
+        if (el.routingSaveMsg) el.routingSaveMsg.textContent = err.message;
+      } finally {
+        el.saveRoutingPolicyBtn.disabled = false;
+      }
+    });
+  }
+  if (el.closeApiFallbackModal) el.closeApiFallbackModal.addEventListener("click", closeApiFallbackModal);
+  if (el.cancelApiFallbackBtn) el.cancelApiFallbackBtn.addEventListener("click", closeApiFallbackModal);
+  if (el.openRoutingSettingsBtn) {
+    el.openRoutingSettingsBtn.addEventListener("click", function () {
+      closeApiFallbackModal();
+      if (el.newModal) el.newModal.classList.remove("open");
+      switchView("settings");
+      const card = document.getElementById("sec-routing");
+      if (card) card.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+  }
+  if (el.confirmApiFallbackBtn) {
+    el.confirmApiFallbackBtn.addEventListener("click", async function () {
+      const fn = state.pendingFallbackConfirmFn;
+      closeApiFallbackModal();
+      if (typeof fn === "function") await fn();
+    });
+  }
+  if (el.threadRoutingBannerBtn) {
+    el.threadRoutingBannerBtn.addEventListener("click", function () {
+      switchView("settings");
+      const card = document.getElementById("sec-routing");
+      if (card) card.scrollIntoView({ behavior: "smooth", block: "start" });
     });
   }
 
@@ -11780,7 +12418,14 @@ table.usage-table tr:last-child td { border-bottom: none; }
     el.hdrModel.className = "badge badge-claude";
     el.hdrModel.textContent = (c.participants || []).map(function (p) { return p.name; }).join(" ↔ ");
     el.hdrEffort.style.display = "none";
-    el.hdrCwd.textContent = c.cwd || state.defaultCwd || "(default cwd)";
+    if (el.hdrCwd) el.hdrCwd.textContent = c.cwd || state.defaultCwd || "(default cwd)";
+    if (el.hdrBilling) el.hdrBilling.style.display = "none";
+    if (el.hdrMismatch) el.hdrMismatch.style.display = "none";
+    if (el.threadRoutingBanner) el.threadRoutingBanner.classList.remove("show");
+    if (el.replyCwd) {
+      el.replyCwd.value = c.cwd || state.defaultCwd || "";
+      el.replyCwd.disabled = true;
+    }
     if (el.hdrProjectBtn) {
       const cProj = c.project_id ? (state.projects || []).find(function (p) { return p.id === c.project_id; }) : null;
       el.hdrProjectBtn.style.display = "inline-flex";
@@ -12048,6 +12693,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
 
   updateNotifyButton();
   fetchConfig();
+  fetchRoutingStatus(false);
   fetchProviders();
   fetchCcrStatus();
   fetchCouncils();

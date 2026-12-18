@@ -21,6 +21,7 @@ import atexit
 import base64
 import ctypes
 import datetime
+import hashlib
 import json
 import os
 import pathlib
@@ -124,6 +125,27 @@ DEFAULT_MODEL_ALIASES = {
     "codex-gpt": "Opus",
     "codex-mini": "Sonnet",
 }
+DEFAULT_VISIBLE_THREAD_TAGS = {
+    "billing": True,
+    "role": True,
+    "model": True,
+    "effort": True,
+    "project": True,
+    "pr": True,
+    "cost": True,
+}
+ALLOWED_THREAD_TAG_KEYS = ("billing", "role", "model", "effort", "project", "pr", "cost")
+
+
+def _clean_visible_thread_tags(raw):
+    tags = dict(DEFAULT_VISIBLE_THREAD_TAGS)
+    if isinstance(raw, dict):
+        for k in ALLOWED_THREAD_TAG_KEYS:
+            if k in raw:
+                tags[k] = bool(raw[k])
+    return tags
+
+
 ALLOWED_NGROK_OAUTH_PROVIDERS = ("", "google", "github", "microsoft", "gitlab")
 _NGROK_DOMAIN_RE = re.compile(r"^[A-Za-z0-9.-]*$")
 _NGROK_LOCK = threading.Lock()
@@ -716,6 +738,8 @@ def _get_ui_config():
         "workload_guard": _compute_workload_guard(cfg=cfg, spend_guard=sg),
         "model_display_mode": display_mode,
         "model_aliases": _clean_model_aliases(cfg.get("model_aliases")),
+        "routing_policy": _providers.sanitize_routing_policy(cfg.get("routing_policy")),
+        "visible_thread_tags": _clean_visible_thread_tags(cfg.get("visible_thread_tags")),
         "pack_profiles": _providers.load_profiles_state(),
         "alphas": _council.list_alphas(),
         "projects": enriched_projects,
@@ -1004,6 +1028,112 @@ def _harness_context_tokens(events_path):
     for obj in _iter_json_lines(tail):
         _record_message_usage(records, obj)
     return _last_turn_context_tokens(records)
+
+
+_harness_actual_model_cache = {}
+
+
+def _harness_actual_model(events_path):
+    """Return the latest real backend message.model recorded in a harness .events.jsonl."""
+    try:
+        stat = events_path.stat()
+    except OSError:
+        return None
+    key = (stat.st_mtime, stat.st_size)
+    cached = _harness_actual_model_cache.get(str(events_path))
+    if cached and cached[0] == key:
+        return cached[1]
+    actual = None
+    try:
+        raw = events_path.read_bytes()
+    except OSError:
+        return None
+    for obj in _iter_json_lines(raw):
+        if obj.get("type") == "assistant":
+            msg = obj.get("message")
+            if isinstance(msg, dict):
+                m = str(msg.get("model") or "").strip()
+                if m and m != "<synthetic>":
+                    actual = m
+    _harness_actual_model_cache[str(events_path)] = (key, actual)
+    return actual
+
+
+def _normalize_model_slug(raw):
+    text = str(raw or "").strip().lower()
+    for prefix in ("openrouter/", "ollama/", "vllm/", "anthropic/"):
+        if text.startswith(prefix):
+            text = text[len(prefix):]
+    if "/" in text:
+        text = text.split("/", 1)[1]
+    if text.endswith("[1m]"):
+        text = text[:-4]
+    text = re.sub(r"-(?:low|medium|high|xhigh)$", "", text)
+    return text
+
+
+def _models_match(requested_or_resolved, actual_model, requested_alias=""):
+    if not actual_model:
+        return True
+    act = _normalize_model_slug(actual_model)
+    req = _normalize_model_slug(requested_or_resolved)
+    alias = _normalize_model_slug(requested_alias)
+    if not act or (not req and not alias):
+        return True
+    if act == req or act == alias:
+        return True
+    for tier in ("fable", "opus", "sonnet", "haiku"):
+        if f"claude-{tier}" in act and (f"claude-{tier}" in req or f"claude-{tier}" in alias):
+            return True
+    # Note: antigravity-flash previously resolved to gemini-4-argon in OpenRouter vs gemini-4-hydrogen in agy CLI.
+    if alias == "antigravity-pro" and "gemini-4-neon" in act:
+        return True
+    if alias == "antigravity-carbon" and "gemini-4-carbon" in act:
+        return True
+    if alias in ("antigravity-flash", "antigravity-flash-lite") and ("gemini-4-hydrogen" in act or "gemini-4-argon" in act):
+        return True
+    return False
+
+
+def _session_billing_info(entry, meta_dict=None):
+    """Return canonical (billing_source, billing_label) for any session card."""
+    md = meta_dict if isinstance(meta_dict, dict) else {}
+    src = str(entry.get("source") or md.get("source") or "").lower()
+    actual = str(entry.get("actual_model") or md.get("actual_model") or "").strip()
+    model = str(entry.get("model") or md.get("model") or "").strip()
+    resolved = str(entry.get("resolved_model") or md.get("resolved_model") or "").strip()
+    transport = str(entry.get("transport") or md.get("transport") or "").lower()
+    explicit_src = str(md.get("billing_source") or entry.get("billing_source") or "").strip().lower()
+    uses_claude_credits = bool(entry.get("uses_claude_credits") or entry.get("has_fallback_credit"))
+
+    # Runtime ground-truth check overrides stale static metadata if actual_model reveals OpenRouter or Local.
+    eff_low = (actual or resolved or model).lower()
+    if any(tok in eff_low for tok in ("qwen", "vllm", "ollama", "local-")) or transport in ("local_http", "ollama"):
+        return "local", "Local · $0"
+    if actual:
+        act_low = actual.lower()
+        if any(ns in act_low for ns in ("deepseek/", "z-ai/", "openai/", "openrouter/")) or (
+            "/" in act_low and not act_low.startswith("anthropic/")
+        ):
+            return "openrouter_api", "OpenRouter API"
+
+    if src == "antigravity" or transport in ("agy_cli", "sdk"):
+        return "plan", "Antigravity Plan"
+    if transport == "codex_cli":
+        return "plan", "Codex Plan"
+    if src == "claude" or transport == "claude_cli":
+        return ("claude_api", "Claude API") if uses_claude_credits else ("plan", "Claude Plan")
+    if explicit_src == "openrouter_api":
+        return "openrouter_api", "OpenRouter API"
+    if explicit_src == "plan":
+        if "antigravity" in model.lower() or "gemini" in eff_low:
+            return "plan", "Antigravity Plan"
+        if "codex" in model.lower() or "gpt-" in eff_low:
+            return "plan", "Codex Plan"
+        return ("claude_api", "Claude API") if uses_claude_credits else ("plan", "Claude Plan")
+    if eff_low.startswith(("claude-", "anthropic/")):
+        return ("claude_api", "Claude API") if uses_claude_credits else ("plan", "Claude Plan")
+    return "openrouter_api", "OpenRouter API"
 
 
 def _harness_live_usage(events_path):
@@ -1315,7 +1445,15 @@ def _enrich_harness_entry(meta, key):
     _, events_path = _find_harness_files(run_id)
     if raw_u is None:
         raw_u = _harness_live_usage(events_path)
-    stats = _compute_usage_stats(model, resolved_model, raw_u, total_cost_override=cost_override, sampled=False)
+    actual_model = str(meta_dict.get("actual_model") or "").strip() or _harness_actual_model(events_path)
+    requested_target = resolved_model or model
+    model_mismatch = bool(actual_model and not _models_match(requested_target, actual_model, requested_alias=model or ""))
+    mismatch_detail = ""
+    if model_mismatch:
+        mismatch_detail = f"Requested {requested_target}, actual model ran: {actual_model}"
+    pricing_model = actual_model if model_mismatch else model
+    pricing_resolved = actual_model if model_mismatch else resolved_model
+    stats = _compute_usage_stats(pricing_model, pricing_resolved, raw_u, total_cost_override=cost_override, sampled=False)
     ctx_used = _harness_context_tokens(events_path)
     if ctx_used == 0 and isinstance(raw_u, dict):
         ctx_used = (
@@ -1324,11 +1462,11 @@ def _enrich_harness_entry(meta, key):
             + int(raw_u.get("cache_read_input_tokens") or 0)
             + int(raw_u.get("output_tokens") or 0)
         )
-    _attach_context_stats(stats, model, resolved_model, ctx_used)
+    _attach_context_stats(stats, pricing_model, pricing_resolved, ctx_used)
     _, git_branch = _git_branch_for(cwd)
     role = _detect_role("harness", label, explicit_role=meta_dict.get("role"), git_branch=git_branch)
     display_title = _smart_title("", label, role, fallback_id=run_id, git_branch=git_branch)
-    return {
+    out = {
         "id": canonical_id,
         "source": "harness",
         "run_id": run_id,
@@ -1341,6 +1479,12 @@ def _enrich_harness_entry(meta, key):
         "display_title": display_title,
         "model": model,
         "resolved_model": resolved_model,
+        "actual_model": actual_model,
+        "model_mismatch": model_mismatch,
+        "mismatch_detail": mismatch_detail,
+        "fallback_notice": str(meta_dict.get("fallback_notice") or ""),
+        "fallback_level": int(meta_dict.get("fallback_level") or 0),
+        "transport": str(meta_dict.get("transport") or ""),
         "cwd": cwd,
         "permission_mode": meta_dict.get("permission_mode"),
         "effort": meta_dict.get("effort") or None,
@@ -1354,11 +1498,15 @@ def _enrich_harness_entry(meta, key):
         "exit_code": meta_dict.get("exit_code"),
         "usage": meta_dict.get("usage"),
         "stats": stats,
-        "uses_claude_model": bool("claude" in str(model or "").lower()),
+        "uses_claude_model": bool("claude" in str((actual_model or model or "")).lower()),
         "is_subagent": False,
-        "can_reply": bool(session_id and cwd),
+        "can_reply": bool(cwd and (session_id or status != "running")),
         "can_stop": bool(status == "running"),
     }
+    b_src, b_lbl = _session_billing_info(out, meta_dict=meta_dict)
+    out["billing_source"] = b_src
+    out["billing_label"] = b_lbl
+    return out
 
 
 def _list_harness_sessions():
@@ -1390,6 +1538,7 @@ LIST_CACHE_SECONDS = 10.0
 
 _scan_cache = {}
 _walk_cache = {"at": 0.0, "files": []}
+_roots_cache = {"at": 0.0, "roots": []}
 
 
 def _tail_bytes(path, limit):
@@ -1455,28 +1604,159 @@ def _first_user_prompt(obj):
     return one_line
 
 
+def _router_profiles_dirs():
+    """Candidate claude-code-router `profiles` directories across platforms."""
+    dirs = []
+    appdata = os.environ.get("APPDATA", "").strip()
+    if appdata:
+        dirs.append(pathlib.Path(appdata) / "claude-code-router" / "profiles")
+    home = pathlib.Path.home()
+    dirs.extend([
+        home / "Library" / "Application Support" / "claude-code-router" / "profiles",
+        home / ".config" / "claude-code-router" / "profiles",
+        home / ".claude-code-router" / "profiles",
+    ])
+    return dirs
+
+
+def _claude_projects_roots():
+    """Every directory that can hold Claude Code transcripts, default install first.
+
+    A plain install writes transcripts under `~/.claude/projects`. When Claude Code
+    is driven through a router (claude-code-router), the active profile redirects the
+    config dir, so that profile's transcripts live under the router's `profiles` tree
+    instead. Scanning every root keeps sessions visible however they were launched.
+    `WOLFEDEN_PROJECTS_DIRS` (os.pathsep-separated) adds extra roots (the default
+    root is always scanned first and cannot be removed this way).
+    """
+    cached = _roots_cache.get("roots")
+    if cached and time.monotonic() - _roots_cache["at"] < LIST_CACHE_SECONDS:
+        return list(cached)
+    roots = []
+    seen = set()
+
+    def _add(raw):
+        if not raw:
+            return
+        try:
+            candidate = pathlib.Path(str(raw)).expanduser()
+            resolved = candidate.resolve()
+        except (OSError, ValueError):
+            return
+        key = str(resolved).casefold()
+        # Skip exact duplicates and any root nested inside one already added
+        # (walking both would list the same file twice under two ids).
+        for existing in seen:
+            if key == existing or key.startswith(existing.rstrip("/") + "/") or existing.startswith(key.rstrip("/") + "/"):
+                return
+        seen.add(key)
+        roots.append(candidate)
+
+    _add(PROJECTS_DIR)
+    for chunk in os.environ.get("WOLFEDEN_PROJECTS_DIRS", "").split(os.pathsep):
+        if chunk.strip():
+            _add(chunk.strip())
+    for router_root in _router_profiles_dirs():
+        try:
+            for profile_projects in sorted(router_root.glob("*/projects")):
+                if profile_projects.is_dir():
+                    _add(profile_projects)
+            for profile_projects in sorted(router_root.glob("*/*/projects")):
+                if profile_projects.is_dir():
+                    _add(profile_projects)
+        except OSError:
+            continue
+    # Single atomic swap so a concurrent reader never sees roots without a
+    # matching timestamp (or vice versa).
+    _roots_cache["roots"] = roots
+    _roots_cache["at"] = time.monotonic()
+    return list(roots)
+
+
+def _has_claude_projects_root():
+    """True if at least one known transcript root exists on disk."""
+    return any(root.is_dir() for root in _claude_projects_roots())
+
+
+_ROOT_TAG_DIR = "_root"
+
+
+def _root_tag(root):
+    """Short, stable, order-independent tag for a projects root (hash of its path)."""
+    try:
+        key = str(root.resolve()).casefold()
+    except OSError:
+        key = str(root).casefold()
+    return hashlib.sha1(key.encode("utf-8", "replace")).hexdigest()[:8]
+
+
+def _split_root_tag(rel):
+    """Split an id segment into (tag, bare_rel).
+
+    Ids for the default root are the bare relative path (byte-stable with ids
+    written before multi-root scanning). Ids for any other root are
+    `_root/<tag>/<bare_rel>`. A segment that merely *looks* tagged but whose tag
+    matches no current root is returned as (None, original), so a genuine file
+    named like a tag is not misread.
+    """
+    if not rel.startswith(_ROOT_TAG_DIR + "/"):
+        return None, rel
+    parts = rel.split("/", 2)
+    if len(parts) != 3 or not parts[1] or not parts[2]:
+        return None, rel
+    tag, bare = parts[1], parts[2]
+    if any(_root_tag(root) == tag for index, root in enumerate(_claude_projects_roots()) if index > 0):
+        return tag, bare
+    return None, rel
+
+
+def _transcript_rel(path):
+    """Return (rel, tag) locating `path` under a known projects root.
+
+    `rel` is the path relative to the root that holds it; `tag` is None for the
+    default root (so its ids stay byte-stable) and a stable hash for any other
+    root, so equal relative paths under two roots never collapse onto one id.
+    Raises LookupError if the path is under no known root (a walk/encode race):
+    better to skip a session than to alias two of them onto one id.
+    """
+    for index, root in enumerate(_claude_projects_roots()):
+        try:
+            rel = path.relative_to(root).as_posix()
+        except ValueError:
+            continue
+        return rel, (None if index == 0 else _root_tag(root))
+    raise LookupError("transcript is under no known projects root: %s" % path)
+
+
+def encode_transcript_id(rel, tag):
+    """Encode a transcript's relative path (+ root tag) into a session id."""
+    payload = rel if not tag else "%s/%s/%s" % (_ROOT_TAG_DIR, tag, rel)
+    return base64.urlsafe_b64encode(payload.encode("utf-8")).decode("ascii").rstrip("=")
+
+
 def _walk_transcripts():
-    """List (mtime, path) for every transcript under PROJECTS_DIR, cached briefly."""
+    """List (mtime, path, size) for every transcript under the known roots, cached briefly."""
     now = time.monotonic()
     if _walk_cache["files"] and now - _walk_cache["at"] < LIST_CACHE_SECONDS:
         return _walk_cache["files"]
     found = []
-    stack = [str(PROJECTS_DIR)]
-    while stack:
-        folder = stack.pop()
-        try:
-            with os.scandir(folder) as entries:
-                for entry in entries:
-                    try:
-                        if entry.is_dir(follow_symlinks=False):
-                            stack.append(entry.path)
-                        elif entry.name.endswith(".jsonl"):
-                            info = entry.stat(follow_symlinks=False)
-                            found.append((info.st_mtime, entry.path, info.st_size))
-                    except OSError:
-                        continue
-        except OSError:
-            continue
+    for root in _claude_projects_roots():
+        stack = [str(root)]
+        while stack:
+            folder = stack.pop()
+            try:
+                with os.scandir(folder) as entries:
+                    for entry in entries:
+                        try:
+                            if entry.is_dir(follow_symlinks=False):
+                                stack.append(entry.path)
+                            elif entry.name.endswith(".jsonl"):
+                                info = entry.stat(follow_symlinks=False)
+                                found.append((info.st_mtime, entry.path, info.st_size))
+                        except OSError:
+                            continue
+            except OSError:
+                continue
     _walk_cache["files"] = found
     _walk_cache["at"] = now
     return found
@@ -1595,8 +1875,11 @@ def _scan_claude_file_with_events(path):
                     label = candidate
                     break
 
-    rel = path.relative_to(PROJECTS_DIR).as_posix()
-    encoded = base64.urlsafe_b64encode(rel.encode("utf-8")).decode("ascii").rstrip("=")
+    try:
+        rel, root_tag = _transcript_rel(path)
+    except LookupError:
+        return None, []
+    encoded = encode_transcript_id(rel, root_tag)
     is_subagent = "subagents" in path.parts
     parent_session_id = path.parent.parent.name if is_subagent and len(path.parts) >= 3 else None
     raw_label = custom_title or label or path.stem
@@ -1663,7 +1946,7 @@ def _scan_claude_file(path):
 
 def _list_claude_sessions():
     sessions = []
-    if not PROJECTS_DIR.is_dir():
+    if not _has_claude_projects_root():
         return sessions
     cutoff = _utcnow().timestamp() - CLAUDE_WINDOW_HOURS * 3600
     candidates = [(mtime, pathlib.Path(path)) for mtime, path, _size in _walk_transcripts() if mtime >= cutoff]
@@ -2031,6 +2314,15 @@ def _list_sessions():
                 and (s.get("status") == "running" or has_api_credits_env or sg.get("limit_reached") or sg.get("effective_low_spend"))
             )
         )
+        if not s.get("billing_source"):
+            b_src, b_lbl = _session_billing_info(s)
+            s["billing_source"] = b_src
+            s["billing_label"] = b_lbl
+        if "model_mismatch" not in s:
+            s["model_mismatch"] = False
+            s["mismatch_detail"] = ""
+        if "fallback_notice" not in s:
+            s["fallback_notice"] = ""
 
     return sessions
 
@@ -2506,7 +2798,7 @@ def _compute_usage_report(window="7d"):
                         slot["tier_equiv_usd"] += _cost_from_rates(inp, cr, cw, out, CLAUDE_API_RATES[tier])
 
     # 2) Native Claude subscription transcripts (message-timestamp filtered within window)
-    if PROJECTS_DIR.is_dir():
+    if _has_claude_projects_root():
         candidates = [
             (mtime, pathlib.Path(path))
             for mtime, path, _size in _walk_transcripts()
@@ -3376,7 +3668,7 @@ def _compute_spend_guard(cfg=None, usage_24h=None, usage_7d=None, now_epoch=None
         limit_by_pct = (daily_limit > 0 and daily_pct >= 100.0) or (weekly_limit > 0 and weekly_pct >= 100.0)
 
     rate_limit_detected = False
-    if PROJECTS_DIR.is_dir():
+    if _has_claude_projects_root():
         for cs in _list_claude_sessions():
             if cs.get("rate_limit_hit") and cs.get("rate_limit_mtime"):
                 if (now - float(cs["rate_limit_mtime"])) <= RATE_LIMIT_RECENT_SECONDS:
@@ -3765,18 +4057,37 @@ def _decode_session_id(raw_segment):
 
 
 def _resolve_claude_path(rel):
-    """Resolve a decoded relative transcript path, refusing anything outside PROJECTS_DIR."""
-    if not isinstance(rel, str) or not rel or ".." in rel.split("/") or "\\" in rel or rel.startswith("/"):
+    """Resolve a decoded relative transcript path under a known projects root.
+
+    The relative segment is validated first, then every known root is tried and the
+    resolved path must stay inside that root (the same containment rule as before,
+    applied per root). A path that escapes every root is refused.
+    """
+    if not isinstance(rel, str) or not rel or "\\" in rel or rel.startswith("/"):
         raise LookupError("bad session path")
-    if not rel.endswith(".jsonl") or not all(part.strip() == part and part not in ("", ".", "..") for part in rel.split("/")):
+    # Non-default roots carry a `_root/<tag>/` prefix (see encode_transcript_id).
+    # Strip a recognised tag, then validate and resolve the bare path.
+    tag, bare = _split_root_tag(rel)
+    if ".." in bare.split("/") or not bare.endswith(".jsonl"):
         raise LookupError("bad session path")
-    base = PROJECTS_DIR.resolve()
-    target = (base / rel).resolve()
-    if target != base and base not in target.parents:
+    if not all(part.strip() == part and part not in ("", ".", "..") for part in bare.split("/")):
         raise LookupError("bad session path")
-    if not target.is_file():
-        raise LookupError("session not found")
-    return target
+    for index, candidate_root in enumerate(_claude_projects_roots()):
+        if tag is None:
+            if index != 0:
+                continue  # untagged ids belong to the default root only
+        elif _root_tag(candidate_root) != tag:
+            continue
+        try:
+            base = candidate_root.resolve()
+            target = (base / bare).resolve()
+        except OSError:
+            continue
+        if target != base and base not in target.parents:
+            continue
+        if target.is_file():
+            return target
+    raise LookupError("session not found")
 
 
 def _coerce_text(value):
@@ -4412,6 +4723,266 @@ def _new_run_id():
     return "%s-%s" % (stamp, uuid.uuid4().hex[:6])
 
 
+def _spawn_agy_run_thread(
+    run_id,
+    model,
+    cwd,
+    prompt_text,
+    effort="",
+    permission_mode="acceptEdits",
+    meta_updates=None,
+    display_text=None,
+    existing_conversation_id=None,
+):
+    """Run a native Antigravity (`agy -p --output-format stream-json`) turn and write WolfeDen events.jsonl."""
+    agy_bin = _providers._find_agy_bin()
+    if not agy_bin:
+        raise OSError("agy CLI is not installed")
+    meta_path = RUNS_DIR / ("%s.meta.json" % run_id)
+    events_path = RUNS_DIR / ("%s.events.jsonl" % run_id)
+    RUNS_DIR.mkdir(parents=True, exist_ok=True)
+    now = _iso(_utcnow())
+    agy_model = _providers.resolve_agy_model(model, effort=effort)
+    agy_mode = "plan" if permission_mode == "plan" else "accept-edits"
+
+    with events_path.open("a", encoding="utf-8", newline="\n") as handle:
+        handle.write(json.dumps({
+            "type": "harness_user",
+            "timestamp": now,
+            "sender": "user",
+            "text": display_text if display_text is not None else prompt_text,
+        }, ensure_ascii=False) + "\n")
+
+    cmd = [
+        agy_bin,
+        "-p",
+        prompt_text,
+        "--model",
+        agy_model,
+        "--mode",
+        agy_mode,
+        "--output-format",
+        "stream-json",
+    ]
+    if permission_mode != "plan":
+        cmd.append("--dangerously-skip-permissions")
+    if _providers.is_valid_uuid(existing_conversation_id):
+        cmd += ["--conversation", str(existing_conversation_id).strip()]
+
+    kwargs = {
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "cwd": cwd,
+        "bufsize": 1,
+        "encoding": "utf-8",
+        "errors": "replace",
+    }
+    if os.name == "nt":
+        kwargs["creationflags"] = CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
+    else:
+        kwargs["start_new_session"] = True
+
+    proc = subprocess.Popen(cmd, **kwargs)
+
+    def _write_meta(updates):
+        try:
+            cur = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.is_file() else {}
+            if not isinstance(cur, dict):
+                cur = {}
+            cur.update(updates)
+            tmp = meta_path.with_suffix(".meta.tmp")
+            tmp.write_text(json.dumps(cur, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+            tmp.replace(meta_path)
+        except OSError:
+            pass
+
+    _write_meta({
+        "status": "running",
+        "pid": proc.pid,
+        "transport": "agy_cli",
+        "billing_source": "plan",
+        "billing_label": "Antigravity Plan",
+        "resolved_model": agy_model,
+        "actual_model": agy_model,
+        "updated_at": now,
+        "finished_at": None,
+        **({"session_id": existing_conversation_id} if _providers.is_valid_uuid(existing_conversation_id) else {}),
+        **(meta_updates if isinstance(meta_updates, dict) else {}),
+    })
+
+    def _append_evt(obj):
+        try:
+            with events_path.open("a", encoding="utf-8", newline="\n") as handle:
+                handle.write(json.dumps(obj, ensure_ascii=False) + "\n")
+        except OSError:
+            pass
+
+    def _translate_usage(u):
+        if not isinstance(u, dict):
+            return {"input_tokens": 0, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0, "output_tokens": 0}
+        return {
+            "input_tokens": int(u.get("input_tokens") or 0),
+            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": int(u.get("cache_read_tokens") or u.get("cache_read_input_tokens") or 0),
+            "output_tokens": int(u.get("output_tokens") or 0),
+            "output_tokens_details": {"thinking_tokens": int(u.get("thinking_tokens") or 0)},
+        }
+
+    def _pump():
+        conv_id = existing_conversation_id if _providers.is_valid_uuid(existing_conversation_id) else None
+        text_buf = ""
+        last_usage = None
+        tool_seen = set()
+        try:
+            if proc.stdout:
+                for raw_line in proc.stdout:
+                    line = raw_line.strip()
+                    if not line.startswith("{"):
+                        if line:
+                            _append_evt({"type": "harness_stderr", "timestamp": _iso(_utcnow()), "text": line})
+                        continue
+                    try:
+                        ev = json.loads(line)
+                    except ValueError:
+                        continue
+                    if not isinstance(ev, dict):
+                        continue
+                    ts = _iso(_utcnow())
+                    kind = ev.get("event")
+                    cid = ev.get("conversation_id")
+                    if isinstance(cid, str) and cid:
+                        conv_id = cid
+                    if kind == "init":
+                        init_obj = ev.get("init") if isinstance(ev.get("init"), dict) else {}
+                        eff_m = str(init_obj.get("model") or agy_model)
+                        _write_meta({"session_id": conv_id, "actual_model": eff_m, "resolved_model": eff_m, "updated_at": ts})
+                        _append_evt({"type": "system", "subtype": "init", "timestamp": ts, "session_id": conv_id, "model": eff_m, "cwd": cwd})
+                    elif kind == "step_update":
+                        su = ev.get("step_update") if isinstance(ev.get("step_update"), dict) else {}
+                        if isinstance(su.get("conversation_id"), str) and su.get("conversation_id"):
+                            conv_id = su["conversation_id"]
+                        st_type = str(su.get("step_type") or "")
+                        st_state = str(su.get("state") or "")
+                        delta = su.get("text_delta")
+                        if isinstance(delta, str) and delta:
+                            text_buf += delta
+                        if isinstance(su.get("usage"), dict):
+                            last_usage = _translate_usage(su["usage"])
+                        if st_type == "tool" and st_state == "DONE":
+                            step_key = su.get("step_index")
+                            if step_key not in tool_seen:
+                                tool_seen.add(step_key)
+                                tname = str(su.get("tool_name") or su.get("name") or "tool")
+                                _append_evt({
+                                    "type": "assistant",
+                                    "timestamp": ts,
+                                    "session_id": conv_id,
+                                    "message": {
+                                        "id": "agy_tool_%s" % uuid.uuid4().hex[:8],
+                                        "model": agy_model,
+                                        "content": [{"type": "tool_use", "id": "agy_%s" % uuid.uuid4().hex[:8], "name": tname, "input": su.get("args") or {}}],
+                                        "usage": {"input_tokens": 0, "output_tokens": 0},
+                                    },
+                                })
+                        elif st_type == "agent_response" and st_state == "DONE":
+                            msg_txt = text_buf.strip()
+                            if msg_txt:
+                                _append_evt({
+                                    "type": "assistant",
+                                    "timestamp": ts,
+                                    "session_id": conv_id,
+                                    "message": {
+                                        "id": "agy_%s" % uuid.uuid4().hex[:8],
+                                        "model": agy_model,
+                                        "content": [{"type": "text", "text": msg_txt}],
+                                        "usage": last_usage or {"input_tokens": 0, "output_tokens": 0},
+                                    },
+                                })
+                            text_buf = ""
+                    elif kind == "result":
+                        res_obj = ev.get("result") if isinstance(ev.get("result"), dict) else {}
+                        if isinstance(res_obj.get("conversation_id"), str) and res_obj.get("conversation_id"):
+                            conv_id = res_obj["conversation_id"]
+                        r_usage = _translate_usage(res_obj.get("usage")) if isinstance(res_obj.get("usage"), dict) else (last_usage or {})
+                        r_status = str(res_obj.get("status") or "").upper()
+                        r_text = str(res_obj.get("response") or "").strip()
+                        r_err = str(res_obj.get("error") or "").strip()
+                        is_err = (r_status != "SUCCESS")
+                        if text_buf.strip() or (r_text and not last_usage):
+                            emit_txt = text_buf.strip() or r_text
+                            if emit_txt:
+                                _append_evt({
+                                    "type": "assistant",
+                                    "timestamp": ts,
+                                    "session_id": conv_id,
+                                    "message": {
+                                        "id": "agy_%s" % uuid.uuid4().hex[:8],
+                                        "model": agy_model,
+                                        "content": [{"type": "text", "text": emit_txt}],
+                                        "usage": r_usage,
+                                    },
+                                })
+                            text_buf = ""
+                        if is_err and r_err:
+                            _append_evt({"type": "harness_stderr", "timestamp": ts, "text": r_err})
+                        dur_ms = int(round(float(res_obj.get("duration_seconds") or 0.0) * 1000))
+                        _append_evt({
+                            "type": "result",
+                            "timestamp": ts,
+                            "subtype": "error" if is_err else "success",
+                            "is_error": is_err,
+                            "session_id": conv_id,
+                            "duration_ms": dur_ms,
+                            "num_turns": int(res_obj.get("num_turns") or 1),
+                            "usage": r_usage,
+                            "result": r_text or r_err,
+                        })
+                        _write_meta({
+                            "status": "failed" if is_err else "done",
+                            "exit_code": 1 if is_err else 0,
+                            "updated_at": ts,
+                            "finished_at": ts,
+                            "duration_s": round(float(res_obj.get("duration_seconds") or 0.0), 1),
+                            "session_id": conv_id,
+                            "actual_model": agy_model,
+                            "resolved_model": agy_model,
+                            "usage": {
+                                "usage": r_usage,
+                                "num_turns": int(res_obj.get("num_turns") or 1),
+                                "duration_ms": dur_ms,
+                                "is_error": is_err,
+                                "subtype": "error" if is_err else "success",
+                            },
+                        })
+        finally:
+            stderr_txt = ""
+            try:
+                if proc.stderr:
+                    stderr_txt = (proc.stderr.read() or "").strip()
+            except OSError:
+                pass
+            rc = proc.wait()
+            fin = _iso(_utcnow())
+            if stderr_txt:
+                _append_evt({"type": "harness_stderr", "timestamp": fin, "text": stderr_txt})
+            try:
+                cur_m = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.is_file() else {}
+            except (OSError, ValueError):
+                cur_m = {}
+            if isinstance(cur_m, dict) and cur_m.get("status") == "running":
+                _write_meta({
+                    "status": "done" if rc == 0 else "failed",
+                    "exit_code": rc,
+                    "updated_at": fin,
+                    "finished_at": fin,
+                    "session_id": conv_id,
+                })
+
+    threading.Thread(target=_pump, daemon=True).start()
+    return proc
+
+
 def _spawn_provider_run_thread(
     run_id,
     model,
@@ -4624,6 +5195,7 @@ class _WarmWorker:
         self.last_active = time.time()
         self._closing = False
         self._lock = threading.Lock()
+        self._settings_override_path = None
         self._meta_path = (RUNS_DIR / ("%s.meta.json" % self.run_id)) if self.source == "harness" and self.run_id else None
         self._events_path = (RUNS_DIR / ("%s.events.jsonl" % self.run_id)) if self.source == "harness" and self.run_id else None
 
@@ -4709,11 +5281,17 @@ class _WarmWorker:
                 wrapper = _find_ccr_wrapper()
                 if wrapper is None:
                     raise OSError("CCR wrapper not found")
-                resolved = _HARNESS_MODEL_MAP.get(self.model, _HARNESS_MODEL_MAP["deepseek"])
-                if os.name == "nt":
-                    cmd = ["cmd.exe", "/d", "/c", str(wrapper), "--model", resolved] + cli_args
+                if self.model.startswith(("OpenRouter/", "vLLM/", "ollama/")):
+                    resolved = self.model
                 else:
-                    cmd = [str(wrapper), "--model", resolved] + cli_args
+                    resolved = _HARNESS_MODEL_MAP.get(self.model, _HARNESS_MODEL_MAP["deepseek"])
+                override_path = _providers.build_ccr_settings_override(resolved, env)
+                self._settings_override_path = override_path
+                extra_settings = ["--settings", override_path] if override_path else []
+                if os.name == "nt":
+                    cmd = ["cmd.exe", "/d", "/c", str(wrapper), "--model", resolved] + extra_settings + cli_args
+                else:
+                    cmd = [str(wrapper), "--model", resolved] + extra_settings + cli_args
 
         kwargs = {
             "stdin": subprocess.PIPE,
@@ -4794,6 +5372,12 @@ class _WarmWorker:
             if self.source == "harness" and was_busy and not self._closing:
                 now = _iso(_utcnow())
                 self._update_harness_meta({"status": "done", "updated_at": now, "finished_at": now})
+            if self._settings_override_path:
+                try:
+                    os.unlink(self._settings_override_path)
+                except OSError:
+                    pass
+                self._settings_override_path = None
 
     def send_turn(self, prompt_text):
         with self._lock:
@@ -5325,6 +5909,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     "overload_max_queued_tasks": DEFAULT_OVERLOAD_MAX_QUEUED_TASKS,
                     "overload_burst_10m": DEFAULT_OVERLOAD_BURST_10M,
                     "overload_burn_rate_usd_hr": DEFAULT_OVERLOAD_BURN_RATE_USD_HR,
+                    "routing_policy": dict(_providers.DEFAULT_ROUTING_POLICY),
+                    "visible_thread_tags": dict(DEFAULT_VISIBLE_THREAD_TAGS),
                     "workload_guard": {
                         "enabled": True,
                         "overloaded": False,
@@ -5441,6 +6027,14 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/config" and len(parts) == 2:
             self._json(200, _get_ui_config())
+            return
+        if path == "/api/routing/status" and len(parts) == 3:
+            refresh = str(query.get("refresh", ["0"])[0]).lower() in ("1", "true", "yes")
+            cfg = _read_wolfeden_config()
+            self._json(200, {
+                "native_cli": _providers.probe_native_cli_status(force=refresh),
+                "routing_policy": _providers.sanitize_routing_policy(cfg.get("routing_policy")),
+            })
             return
         if path == "/api/setup/hardware" and len(parts) == 3:
             hw = _recommender.detect_hardware()
@@ -6086,6 +6680,13 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if path == "/api/config":
             self._post_config(payload)
             return
+        if path == "/api/routing/preflight":
+            req_m = str(payload.get("model") or "deepseek").strip()
+            cfg = _read_wolfeden_config()
+            pol = _providers.sanitize_routing_policy(cfg.get("routing_policy"))
+            preflight = _providers.resolve_execution_route(req_m, routing_policy=pol)
+            self._json(200, {"ok": True, "preflight": preflight, "routing_policy": pol})
+            return
         if path == "/api/pack/notify":
             self._post_notify_pack(payload)
             return
@@ -6184,6 +6785,16 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self._json(400, {"error": "model_aliases must be an object"})
                 return
             updates["model_aliases"] = _clean_model_aliases(payload["model_aliases"])
+        if "routing_policy" in payload:
+            if not isinstance(payload["routing_policy"], dict):
+                self._json(400, {"error": "routing_policy must be an object"})
+                return
+            updates["routing_policy"] = _providers.sanitize_routing_policy(payload["routing_policy"])
+        if "visible_thread_tags" in payload:
+            if not isinstance(payload["visible_thread_tags"], dict):
+                self._json(400, {"error": "visible_thread_tags must be an object"})
+                return
+            updates["visible_thread_tags"] = _clean_visible_thread_tags(payload["visible_thread_tags"])
         if "auto_archive_pups" in payload:
             if not isinstance(payload["auto_archive_pups"], bool):
                 self._json(400, {"error": "auto_archive_pups must be a boolean"})
@@ -6563,8 +7174,29 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             return
         session_id = meta.get("session_id")
         cwd = meta.get("cwd")
-        if not session_id or not cwd or not _ID_RE.match(str(session_id)):
+        req_cwd = str(payload.get("cwd") or "").strip()
+        if req_cwd and cwd and os.path.normcase(os.path.normpath(req_cwd)) != os.path.normcase(os.path.normpath(str(cwd))):
+            if not pathlib.Path(req_cwd).is_dir():
+                self._json(400, {"error": "cwd does not exist"})
+                return
+            cwd = str(pathlib.Path(req_cwd))
+            _WARM_POOL.stop(meta["id"])
+            if source == "harness":
+                mp_cwd, _ = _find_harness_files(key)
+                if mp_cwd.is_file():
+                    try:
+                        cm = json.loads(mp_cwd.read_text(encoding="utf-8"))
+                        if isinstance(cm, dict):
+                            cm["cwd"] = cwd
+                            cm["updated_at"] = _iso(_utcnow())
+                            mp_cwd.write_text(json.dumps(cm, indent=2) + "\n", encoding="utf-8")
+                    except (OSError, ValueError):
+                        pass
+        if not cwd or (source == "claude" and (not session_id or not _ID_RE.match(str(session_id)))):
             self._json(409, {"error": "this session cannot be replied to (no session id)"})
+            return
+        if source == "harness" and session_id and not _ID_RE.match(str(session_id)):
+            self._json(409, {"error": "this session cannot be replied to (invalid session id)"})
             return
         if not pathlib.Path(cwd).is_dir():
             self._json(409, {"error": "working directory no longer exists"})
@@ -6576,9 +7208,11 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             model = req_model or meta.get("model")
             if not _is_valid_run_model(model):
                 model = "deepseek"
-        elif req_model and not _valid_claude_model(req_model):
-            self._json(400, {"error": "invalid model"})
-            return
+        else:
+            if req_model and not _valid_claude_model(req_model):
+                self._json(400, {"error": "invalid model"})
+                return
+            model = req_model or meta.get("model") or "claude-opus"
         sg_now = _compute_spend_guard()
         act_fo = (sg_now.get("failover_policy") or {}).get("active_failover")
         is_claude_turn = (source == "claude") or (source == "harness" and str(model).startswith("claude-"))
@@ -6597,16 +7231,34 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 "can_override": True,
             })
             return
+
+        cfg = _read_wolfeden_config()
+        routing_pol = _providers.sanitize_routing_policy(cfg.get("routing_policy"))
+        route = None
+        eff_model = model
+        if source == "harness":
+            route = _providers.resolve_execution_route(model, routing_policy=routing_pol)
+            if route.get("blocked"):
+                self._json(409, {"error": route.get("reason") or "Routing blocked by policy", "code": "ROUTING_BLOCKED", "preflight": route})
+                return
+            if route.get("requires_confirmation") and not payload.get("confirm_api_fallback"):
+                self._json(409, {
+                    "error": route.get("warning") or "Confirmation required before falling back to paid OpenRouter API credits.",
+                    "code": "API_FALLBACK_CONFIRM_REQUIRED",
+                    "preflight": route,
+                })
+                return
+            eff_model = route.get("effective_model") or model
+
         msg_body = message
         if sg_now.get("effective_low_spend") and sg_now.get("maintenance_mode") and _MAINTENANCE_NOTICE not in msg_body:
             msg_body = _MAINTENANCE_NOTICE + "\n\n" + msg_body
 
-        cfg = _read_wolfeden_config()
         warm_on = bool(cfg.get("warm_sessions_enabled", DEFAULT_WARM_SESSIONS_ENABLED))
         consulted_alphas, consult_council_ids = self._trigger_alpha_mentions(msg_body, meta, cwd)
         use_new_sid = False
         prompt_to_send = msg_body
-        if source == "harness" and not _providers.is_valid_uuid(session_id):
+        if source == "harness" and (not session_id or not _providers.is_valid_uuid(session_id)):
             use_new_sid = True
             session_id = str(uuid.uuid4())
             recent_ctx = []
@@ -6618,6 +7270,61 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     recent_ctx.append("%s: %s" % (it["kind"].upper(), _clip(txt_it, 400)))
             if recent_ctx and not msg_body.startswith("Previous turns for continuity:"):
                 prompt_to_send = "Previous turns for continuity:\n" + "\n".join(recent_ctx) + "\n\nNew message:\n" + msg_body
+
+        if source == "harness" and route and route.get("transport") == "agy_cli":
+            mode = meta.get("permission_mode")
+            if mode not in ALLOWED_PERMISSION_MODES:
+                mode = "acceptEdits"
+            run_id = key
+            existing_cid = meta.get("session_id") if _providers.is_valid_uuid(meta.get("session_id")) else None
+            _WARM_POOL.stop("harness:%s" % run_id)
+            try:
+                _spawn_agy_run_thread(
+                    run_id=run_id,
+                    model=model,
+                    cwd=cwd,
+                    prompt_text=prompt_to_send,
+                    effort=effort,
+                    permission_mode=mode,
+                    display_text=msg_body,
+                    existing_conversation_id=existing_cid,
+                    meta_updates={
+                        "cwd": cwd,
+                        "fallback_level": route.get("fallback_level", 0),
+                        "fallback_notice": route.get("warning") or "",
+                    },
+                )
+            except OSError as exc:
+                self._json(500, {"error": "could not start agy CLI: %s" % exc})
+                return
+            self._json(202, {
+                "ok": True,
+                "run_id": run_id,
+                "id": "harness:%s" % run_id,
+                "warm": False,
+                "preflight": route,
+                "consulted_alphas": consulted_alphas,
+                "consult_council_ids": consult_council_ids,
+            })
+            return
+
+        if source == "harness" and route:
+            mp_rt, _ = _find_harness_files(key)
+            if mp_rt.is_file():
+                try:
+                    cm = json.loads(mp_rt.read_text(encoding="utf-8"))
+                    if isinstance(cm, dict):
+                        cm.update({
+                            "transport": route.get("transport") or cm.get("transport"),
+                            "billing_source": route.get("billing_source") or cm.get("billing_source"),
+                            "billing_label": route.get("billing_label") or cm.get("billing_label"),
+                            "fallback_level": route.get("fallback_level", 0),
+                            "fallback_notice": route.get("warning") or "",
+                            "resolved_model": route.get("resolved_route") or cm.get("resolved_model"),
+                        })
+                        mp_rt.write_text(json.dumps(cm, indent=2) + "\n", encoding="utf-8")
+                except (OSError, ValueError):
+                    pass
 
         if warm_on:
             try:
@@ -6632,14 +7339,14 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                         session_id=session_id,
                         cwd=cwd,
                         prompt_text=prompt_to_send,
-                        model=model,
+                        model=eff_model,
                         effort=effort,
                         permission_mode=mode,
                         run_id=run_id,
                         label=meta.get("label") or "",
                         new_session=use_new_sid,
                     )
-                    self._json(202, {"ok": True, "run_id": run_id, "id": "harness:%s" % run_id, "warm": True, "consulted_alphas": consulted_alphas, "consult_council_ids": consult_council_ids})
+                    self._json(202, {"ok": True, "run_id": run_id, "id": "harness:%s" % run_id, "warm": True, "preflight": route, "consulted_alphas": consulted_alphas, "consult_council_ids": consult_council_ids})
                 else:
                     _WARM_POOL.send_message(
                         session_key=meta["id"],
@@ -6666,10 +7373,10 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     mode = "acceptEdits"
                 run_id = key
                 existing_label = meta.get("label") or ""
-                _launch_worker(model, cwd, mode, run_id, existing_label, task_file,
+                _launch_worker(eff_model, cwd, mode, run_id, existing_label, task_file,
                                resume_session_id="" if use_new_sid else session_id, effort=effort,
                                role=str(meta.get("role") or ""))
-                self._json(202, {"ok": True, "run_id": run_id, "id": "harness:%s" % run_id, "warm": False, "consulted_alphas": consulted_alphas, "consult_council_ids": consult_council_ids})
+                self._json(202, {"ok": True, "run_id": run_id, "id": "harness:%s" % run_id, "warm": False, "preflight": route, "consulted_alphas": consulted_alphas, "consult_council_ids": consult_council_ids})
             else:
                 proc = _spawn_claude_reply(session_id, cwd, task_file, model=req_model, effort=effort)
                 _ACTIVE_CLAUDE_PROCS[meta["id"]] = proc.pid
@@ -6762,6 +7469,26 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     "can_override": True,
                 })
                 return
+        cfg = _read_wolfeden_config()
+        routing_pol = _providers.sanitize_routing_policy(cfg.get("routing_policy"))
+        route = _providers.resolve_execution_route(model, routing_policy=routing_pol)
+        if route.get("blocked"):
+            self._json(409, {
+                "error": route.get("reason") or "Routing blocked by policy.",
+                "code": "ROUTING_BLOCKED",
+                "preflight": route,
+            })
+            return
+        if route.get("requires_confirmation") and not payload.get("confirm_api_fallback"):
+            self._json(409, {
+                "error": route.get("warning") or "Confirmation required before using paid OpenRouter API credits.",
+                "code": "API_FALLBACK_CONFIRM_REQUIRED",
+                "preflight": route,
+            })
+            return
+
+        eff_model = route.get("effective_model") or model
+        resolved_route = route.get("resolved_route") or _HARNESS_MODEL_MAP.get(eff_model, eff_model)
         prompt_body = prompt
         if sg_now.get("effective_low_spend") and sg_now.get("maintenance_mode") and _MAINTENANCE_NOTICE not in prompt_body:
             prompt_body = _MAINTENANCE_NOTICE + "\n\n" + prompt_body
@@ -6771,37 +7498,71 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         one_line = " ".join(prompt.split())
         if len(one_line) > 60:
             one_line = one_line[:60]
-        if model.startswith("claude-"):
+        base_seed_meta = {
+            "run_id": run_id,
+            "label": label or one_line,
+            "role": tier,
+            "model": eff_model,
+            "requested_model": model,
+            "resolved_model": resolved_route,
+            "transport": route.get("transport"),
+            "billing_source": route.get("billing_source"),
+            "billing_label": route.get("billing_label"),
+            "fallback_level": route.get("fallback_level", 0),
+            "fallback_notice": route.get("warning") or "",
+            "cwd": cwd,
+            "permission_mode": mode,
+            "effort": effort or None,
+            "pack_id": _providers.session_pack_id({"model": model}),
+            "status": "running",
+            "pid": None,
+            "started_at": now,
+            "updated_at": now,
+            "finished_at": None,
+            "exit_code": None,
+            "duration_s": None,
+            "session_id": None,
+            "usage": None,
+        }
+        if route.get("transport") == "agy_cli":
+            RUNS_DIR.mkdir(parents=True, exist_ok=True)
+            base_seed_meta["actual_model"] = resolved_route
+            (RUNS_DIR / ("%s.meta.json" % run_id)).write_text(json.dumps(base_seed_meta, indent=2) + "\n", encoding="utf-8")
+            try:
+                _spawn_agy_run_thread(
+                    run_id=run_id,
+                    model=model,
+                    cwd=cwd,
+                    prompt_text=prompt_body,
+                    effort=effort,
+                    permission_mode=mode,
+                    meta_updates=base_seed_meta,
+                )
+            except OSError as exc:
+                self._json(500, {"error": "could not start agy CLI: %s" % exc})
+                return
+            _record_launch_event()
+            if project_id:
+                try:
+                    _projects.assign_thread_project("harness:%s" % run_id, project_id)
+                except (ValueError, LookupError):
+                    pass
+            self._json(202, {"ok": True, "run_id": run_id, "id": "harness:%s" % run_id, "alpha": registered_alpha, "preflight": route})
+            return
+
+        warm_on = bool(cfg.get("warm_sessions_enabled", DEFAULT_WARM_SESSIONS_ENABLED))
+        if warm_on and _find_claude_exe() and route.get("transport") in ("claude_cli", "openrouter_ccr", "local_http"):
             RUNS_DIR.mkdir(parents=True, exist_ok=True)
             real_sid = str(uuid.uuid4())
-            seed_meta = {
-                "run_id": run_id,
-                "label": label or one_line,
-                "role": tier,
-                "model": model,
-                "resolved_model": _HARNESS_MODEL_MAP.get(model, model),
-                "cwd": cwd,
-                "permission_mode": mode,
-                "effort": effort or None,
-                "pack_id": _providers.session_pack_id({"model": model}),
-                "status": "running",
-                "pid": None,
-                "started_at": now,
-                "updated_at": now,
-                "finished_at": None,
-                "exit_code": None,
-                "duration_s": None,
-                "session_id": real_sid,
-                "usage": None,
-            }
-            (RUNS_DIR / ("%s.meta.json" % run_id)).write_text(json.dumps(seed_meta, indent=2) + "\n", encoding="utf-8")
+            base_seed_meta["session_id"] = real_sid
+            (RUNS_DIR / ("%s.meta.json" % run_id)).write_text(json.dumps(base_seed_meta, indent=2) + "\n", encoding="utf-8")
             _WARM_POOL.send_message(
                 session_key="harness:%s" % run_id,
                 source="harness",
                 session_id=real_sid,
                 cwd=cwd,
                 prompt_text=prompt_body,
-                model=model,
+                model=eff_model,
                 effort=effort,
                 permission_mode=mode,
                 run_id=run_id,
@@ -6814,35 +7575,16 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     _projects.assign_thread_project("harness:%s" % run_id, project_id)
                 except (ValueError, LookupError):
                     pass
-            self._json(202, {"ok": True, "run_id": run_id, "id": "harness:%s" % run_id, "alpha": registered_alpha})
+            self._json(202, {"ok": True, "run_id": run_id, "id": "harness:%s" % run_id, "alpha": registered_alpha, "preflight": route})
             return
         task_file = _write_temp_text(prompt_body)
         try:
-            proc = _launch_worker(model, cwd, mode, run_id, label, task_file, effort=effort, role=tier)
+            proc = _launch_worker(eff_model, cwd, mode, run_id, label, task_file, effort=effort, role=tier)
             RUNS_DIR.mkdir(parents=True, exist_ok=True)
-            seed_meta = {
-                "run_id": run_id,
-                "label": label or one_line,
-                "role": tier,
-                "model": model,
-                "resolved_model": _HARNESS_MODEL_MAP.get(model, model),
-                "cwd": cwd,
-                "permission_mode": mode,
-                "effort": effort or None,
-                "pack_id": _providers.session_pack_id({"model": model}),
-                "status": "running",
-                "pid": proc.pid,
-                "started_at": now,
-                "updated_at": now,
-                "finished_at": None,
-                "exit_code": None,
-                "duration_s": None,
-                "session_id": None,
-                "usage": None,
-            }
+            base_seed_meta["pid"] = proc.pid
             meta_path = RUNS_DIR / ("%s.meta.json" % run_id)
             if not meta_path.exists():
-                meta_path.write_text(json.dumps(seed_meta, indent=2) + "\n", encoding="utf-8")
+                meta_path.write_text(json.dumps(base_seed_meta, indent=2) + "\n", encoding="utf-8")
         except OSError as exc:
             try:
                 os.unlink(task_file)
@@ -6856,7 +7598,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 _projects.assign_thread_project("harness:%s" % run_id, project_id)
             except (ValueError, LookupError):
                 pass
-        self._json(202, {"ok": True, "run_id": run_id, "id": "harness:%s" % run_id, "alpha": registered_alpha})
+        self._json(202, {"ok": True, "run_id": run_id, "id": "harness:%s" % run_id, "alpha": registered_alpha, "preflight": route})
 
 
 class WolfeDenServer(ThreadingHTTPServer):

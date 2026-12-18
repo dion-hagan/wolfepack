@@ -11,6 +11,7 @@ import pathlib
 import re
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 import urllib.error
@@ -21,7 +22,33 @@ PROFILES_PATH = pathlib.Path.home() / ".claude" / "wolfeden-profiles.json"
 VALID_FAILOVERS = ("low_spend", "swap_neon", "swap_codex", "pause")
 VALID_VIEW_MODES = ("all", "isolated")
 VALID_EXHAUSTION_ACTIONS = ("handoff_and_stop", "continue_api")
+VALID_NATIVE_UNAVAILABLE_ACTIONS = ("confirm_openrouter", "warn_and_openrouter", "block_api_fallback")
+VALID_OPENROUTER_FAILURE_ACTIONS = ("fallback_closest_or", "fallback_local", "fail_stop")
 SLOT_ROLES = ("alpha", "beta", "pup", "reviewer", "scout")
+
+DEFAULT_ROUTING_POLICY = {
+    "on_native_unavailable": "confirm_openrouter",
+    "on_openrouter_failure": "fallback_closest_or",
+    "warn_on_api_credits": True,
+    "warn_on_model_mismatch": True,
+    "closest_model_order": [
+        "OpenRouter/google/gemini-4-neon",
+        "OpenRouter/google/gemini-4-carbon",
+        "OpenRouter/openai/gpt-6.2-sol",
+        "OpenRouter/z-ai/glm-5.4",
+        "OpenRouter/deepseek/deepseek-v4-pro",
+        "OpenRouter/deepseek/deepseek-v4.1-flash",
+        "vLLM/qwen4-35b-a3b",
+        "ollama/qwen4:35b-a3b",
+    ],
+}
+
+AGY_MODEL_MAP = {
+    "antigravity-pro": "gemini-4-neon",
+    "antigravity-carbon": "gemini-4-carbon",
+    "antigravity-flash": "gemini-4-hydrogen",
+    "antigravity-flash-lite": "gemini-4-hydrogen",
+}
 
 DEFAULT_FAILOVER_POLICY = {
     "enabled": True,
@@ -313,6 +340,185 @@ def _find_claude_bin():
     return None
 
 
+def _find_agy_bin():
+    found = shutil.which("agy")
+    if found:
+        return found
+    cands = []
+    if os.name == "nt":
+        local_app = pathlib.Path(os.environ.get("LOCALAPPDATA") or (pathlib.Path.home() / "AppData" / "Local"))
+        cands.extend([
+            local_app / "agy" / "bin" / "agy.exe",
+            local_app / "agy" / "bin" / "agy.cmd",
+        ])
+    cands.extend([
+        pathlib.Path.home() / ".local" / "bin" / "agy",
+        pathlib.Path("/usr/local/bin/agy"),
+    ])
+    for cand in cands:
+        try:
+            if cand.is_file():
+                return str(cand)
+        except OSError:
+            pass
+    return None
+
+
+def _find_codex_bin():
+    found = shutil.which("codex")
+    if found:
+        return found
+    cands = []
+    if os.name == "nt":
+        appdata = pathlib.Path(os.environ.get("APPDATA") or (pathlib.Path.home() / "AppData" / "Roaming"))
+        cands.extend([
+            appdata / "npm" / "codex.cmd",
+            appdata / "npm" / "codex.exe",
+        ])
+    cands.extend([
+        pathlib.Path.home() / ".local" / "bin" / "codex",
+        pathlib.Path("/usr/local/bin/codex"),
+    ])
+    for cand in cands:
+        try:
+            if cand.is_file():
+                return str(cand)
+        except OSError:
+            pass
+    return None
+
+
+def resolve_agy_model(model, effort=""):
+    """Map an Antigravity alias key to a valid `agy --model` identifier."""
+    raw = str(model or "antigravity-pro").strip()
+    eff = str(effort or "").strip().lower()
+    base = AGY_MODEL_MAP.get(raw, raw)
+    if base.startswith("gemini-pro-orchestrator"):
+        return base
+    if re.search(r"-(?:low|medium|high|xhigh)$", base):
+        return base
+    tier = "high"
+    if eff == "low":
+        tier = "low"
+    elif eff == "medium":
+        tier = "medium"
+    elif eff == "max" and base != "gemini-4-carbon":
+        tier = "xhigh"
+    return f"{base}-{tier}"
+
+
+_CLI_PROBE_LOCK = threading.Lock()
+_CLI_PROBE_CACHE = {"at": 0.0, "data": None}
+_CLI_PROBE_TTL_S = 60.0
+
+
+def invalidate_cli_probe_cache():
+    with _CLI_PROBE_LOCK:
+        _CLI_PROBE_CACHE["at"] = 0.0
+        _CLI_PROBE_CACHE["data"] = None
+
+
+def _run_quick_cmd(cmd, timeout=4.0):
+    kw = {
+        "capture_output": True,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+        "timeout": timeout,
+    }
+    if os.name == "nt":
+        kw["creationflags"] = _CREATE_NO_WINDOW
+    return subprocess.run(cmd, **kw)
+
+
+def probe_native_cli_status(force=False):
+    """Probe installed status and auth state of claude, agy, and codex CLIs (60s TTL)."""
+    now = time.monotonic()
+    with _CLI_PROBE_LOCK:
+        if not force and _CLI_PROBE_CACHE["data"] is not None and (now - _CLI_PROBE_CACHE["at"]) < _CLI_PROBE_TTL_S:
+            return copy.deepcopy(_CLI_PROBE_CACHE["data"])
+
+    claude_bin = _find_claude_bin()
+    claude_ver = ""
+    if claude_bin:
+        try:
+            r = _run_quick_cmd([claude_bin, "--version"], timeout=3.0)
+            claude_ver = (r.stdout or "").strip().splitlines()[0][:60] if r.returncode == 0 and r.stdout else ""
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+    agy_bin = _find_agy_bin()
+    agy_auth = False if agy_bin else None
+    agy_ver = ""
+    agy_detail = "agy CLI not installed (run `irm https://antigravity.google/cli/install.ps1 | iex` on Windows or `curl -fsSL https://antigravity.google/cli/install.sh | bash` on macOS/Linux)"
+    if agy_bin:
+        try:
+            rv = _run_quick_cmd([agy_bin, "--version"], timeout=4.0)
+            if rv.returncode == 0 and rv.stdout:
+                agy_ver = rv.stdout.strip().splitlines()[0][:60]
+        except (OSError, subprocess.SubprocessError):
+            pass
+        try:
+            rs = _run_quick_cmd([agy_bin, "login", "--status"], timeout=5.0)
+            out_txt = ((rs.stdout or "") + " " + (rs.stderr or "")).strip()
+            agy_auth = (rs.returncode == 0)
+            if agy_auth:
+                agy_detail = out_txt or "Signed in"
+            else:
+                agy_detail = out_txt or "Installed, login required (run `agy login`)"
+        except (OSError, subprocess.SubprocessError) as exc:
+            agy_auth = False
+            agy_detail = f"Installed at {agy_bin}; auth check error: {exc}"
+
+    codex_bin = _find_codex_bin()
+    codex_auth = None
+    codex_ver = ""
+    codex_detail = "codex CLI not installed"
+    if codex_bin:
+        codex_auth = (pathlib.Path.home() / ".codex" / "auth.json").is_file()
+        codex_detail = "Installed (%s)" % ("auth found" if codex_auth else "check `codex login`")
+        try:
+            rc = _run_quick_cmd([codex_bin, "--version"], timeout=3.0)
+            if rc.returncode == 0 and rc.stdout:
+                codex_ver = rc.stdout.strip().splitlines()[0][:60]
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+    data = {
+        "claude": {
+            "id": "claude",
+            "name": "Claude CLI (claude)",
+            "installed": bool(claude_bin),
+            "authenticated": True if claude_bin else False,
+            "bin_path": claude_bin or "",
+            "version": claude_ver,
+            "detail": claude_bin if claude_bin else "claude CLI not found",
+        },
+        "agy": {
+            "id": "agy",
+            "name": "Antigravity CLI (agy)",
+            "installed": bool(agy_bin),
+            "authenticated": agy_auth,
+            "bin_path": agy_bin or "",
+            "version": agy_ver,
+            "detail": agy_detail,
+        },
+        "codex": {
+            "id": "codex",
+            "name": "Codex CLI (codex)",
+            "installed": bool(codex_bin),
+            "authenticated": codex_auth,
+            "bin_path": codex_bin or "",
+            "version": codex_ver,
+            "detail": codex_detail,
+        },
+    }
+    with _CLI_PROBE_LOCK:
+        _CLI_PROBE_CACHE["at"] = time.monotonic()
+        _CLI_PROBE_CACHE["data"] = copy.deepcopy(data)
+    return data
+
+
 def _find_ccr_wrapper():
     appdata = os.environ.get("APPDATA")
     if appdata:
@@ -373,56 +579,46 @@ def detect_providers(probe_local=True):
     claude_ok = bool(claude_bin)
 
     has_agy_sdk = _has_module("google.antigravity")
-    agy_bin = shutil.which("agy")
-    agy_ls = (os.environ.get("ANTIGRAVITY_LS_ADDRESS") or "").strip()
-    agy_brain = (pathlib.Path.home() / ".gemini" / "antigravity" / "brain").exists()
-    agy_native = bool(has_agy_sdk or agy_bin or agy_ls or agy_brain)
+    native_status = probe_native_cli_status(force=False)
+    agy_info = native_status.get("agy") or {}
+    agy_bin = agy_info.get("bin_path") or _find_agy_bin()
+    agy_signed_in = bool(agy_info.get("installed") and agy_info.get("authenticated"))
+    agy_native = bool(has_agy_sdk or agy_signed_in)
     agy_parts = []
     if has_agy_sdk:
         agy_parts.append("python SDK")
-    if agy_bin:
-        agy_parts.append("agy CLI")
-    if agy_ls:
-        agy_parts.append("ANTIGRAVITY_LS_ADDRESS")
-    if agy_brain:
-        agy_parts.append("brain dir")
+    if agy_info.get("installed"):
+        agy_parts.append(f"agy CLI ({agy_info.get('detail') or 'installed'})")
     if has_agy_sdk:
         agy_transport = "sdk"
-    elif agy_bin:
+    elif agy_signed_in:
         agy_transport = "cli"
-    elif agy_ls or agy_brain:
-        agy_transport = "native"
     elif fallback_ok:
         agy_transport = "openrouter"
     else:
         agy_transport = "unavailable"
-    agy_detail = ", ".join(agy_parts) if agy_parts else (
-        "OpenRouter fallback via CCR" if fallback_ok else "No SDK, CLI, or CCR wrapper found"
+    agy_detail = ", ".join(agy_parts) if agy_native else (
+        (agy_info.get("detail") + " · OpenRouter fallback via CCR") if fallback_ok and agy_info.get("installed")
+        else ("OpenRouter fallback via CCR (install agy CLI for plan credits)" if fallback_ok else (agy_info.get("detail") or "No SDK, agy CLI, or CCR wrapper found"))
     )
 
-    codex_bin = shutil.which("codex")
+    codex_info = native_status.get("codex") or {}
+    codex_bin = codex_info.get("bin_path") or _find_codex_bin()
     codex_ccr_cmd = _find_ccr_codex_wrapper()
-    codex_dir = (pathlib.Path.home() / ".codex").exists()
-    codex_native = bool(codex_bin or codex_ccr_cmd or codex_dir)
+    codex_native = bool(codex_bin and codex_info.get("authenticated") is not False)
     codex_parts = []
     if codex_bin:
-        codex_parts.append("codex CLI")
+        codex_parts.append(f"codex CLI ({codex_info.get('detail') or 'installed'})")
     if codex_ccr_cmd:
         codex_parts.append("CCR codex wrapper")
-    if codex_dir:
-        codex_parts.append("~/.codex")
-    if codex_bin:
+    if codex_native:
         codex_transport = "cli"
-    elif codex_ccr_cmd:
-        codex_transport = "ccr-codex"
-    elif codex_dir:
-        codex_transport = "native"
     elif fallback_ok:
         codex_transport = "openrouter"
     else:
         codex_transport = "unavailable"
-    codex_detail = ", ".join(codex_parts) if codex_parts else (
-        "OpenRouter fallback via CCR" if fallback_ok else "No CLI, wrapper, or CCR fallback found"
+    codex_detail = ", ".join(codex_parts) if codex_native else (
+        "OpenRouter fallback via CCR (install codex CLI for plan credits)" if fallback_ok else "No CLI or CCR fallback found"
     )
 
     if probe_local:
@@ -1363,6 +1559,370 @@ def _run_streaming_subprocess(cmd, cwd, env, timeout, input_text=None, on_event=
     return False, final_text, (stderr_txt or final_text or f"Exit code {rc}"), last_sid[0]
 
 
+def sanitize_routing_policy(raw):
+    """Return a clean routing_policy dictionary merged with defaults."""
+    pol = copy.deepcopy(DEFAULT_ROUTING_POLICY)
+    if not isinstance(raw, dict):
+        return pol
+    na = str(raw.get("on_native_unavailable") or "").strip().lower()
+    if na in VALID_NATIVE_UNAVAILABLE_ACTIONS:
+        pol["on_native_unavailable"] = na
+    of = str(raw.get("on_openrouter_failure") or "").strip().lower()
+    if of in VALID_OPENROUTER_FAILURE_ACTIONS:
+        pol["on_openrouter_failure"] = of
+    if "warn_on_api_credits" in raw:
+        pol["warn_on_api_credits"] = bool(raw.get("warn_on_api_credits"))
+    if "warn_on_model_mismatch" in raw:
+        pol["warn_on_model_mismatch"] = bool(raw.get("warn_on_model_mismatch"))
+    raw_order = raw.get("closest_model_order")
+    if isinstance(raw_order, list):
+        cleaned = []
+        seen = set()
+        for item in raw_order:
+            if not isinstance(item, str):
+                continue
+            s = item.strip()
+            if s and is_supported_model_id(s) and s not in seen:
+                cleaned.append(s)
+                seen.add(s)
+        if cleaned:
+            pol["closest_model_order"] = cleaned
+    return pol
+
+
+def _load_ccr_status_safe():
+    try:
+        import ccr_manager as _ccr_mgr
+        return _ccr_mgr.get_ccr_status(probe_gateway=True)
+    except Exception:
+        return None
+
+
+def _strip_route_slug(route):
+    text = str(route or "").strip()
+    if text.startswith("OpenRouter/"):
+        text = text[len("OpenRouter/"):]
+    elif text.startswith("vLLM/"):
+        text = text[len("vLLM/"):]
+    elif text.startswith("ollama/"):
+        text = text[len("ollama/"):]
+    if text.endswith("[1m]"):
+        text = text[:-4]
+    return text
+
+
+def _openrouter_health(ccr_status, target_route):
+    if not _find_ccr_wrapper():
+        return False, "CCR wrapper not found"
+    if not isinstance(ccr_status, dict):
+        return False, "CCR status unavailable"
+    gw = ccr_status.get("gateway") or {}
+    if not gw.get("running"):
+        return False, "CCR gateway is not running on port %s" % (gw.get("port") or 3456)
+    or_prov = None
+    for p in ccr_status.get("providers") or []:
+        if str(p.get("name") or "").strip().lower() == "openrouter":
+            or_prov = p
+            break
+    if not or_prov:
+        return False, "OpenRouter provider is not configured in CCR"
+    if not or_prov.get("has_key"):
+        return False, "OpenRouter API key is missing in CCR"
+    models = [str(m).strip().lower() for m in (or_prov.get("models") or []) if str(m).strip()]
+    slug = _strip_route_slug(target_route).lower()
+    if models and slug not in models:
+        return False, f"Model '{_strip_route_slug(target_route)}' is not in CCR's configured OpenRouter model list"
+    return True, "CCR gateway + OpenRouter API ready"
+
+
+def _local_health(route, local_status):
+    low = str(route or "").lower()
+    if low == "local-vllm" or low.startswith("vllm/"):
+        info = (local_status or {}).get("local-vllm") or {}
+        return bool(info.get("available")), str(info.get("detail") or "vLLM unavailable")
+    if low == "local-qwen" or low.startswith("ollama/"):
+        info = (local_status or {}).get("local-qwen") or {}
+        return bool(info.get("available")), str(info.get("detail") or "Ollama unavailable")
+    return False, "Not a local route"
+
+
+def resolve_execution_route(
+    model,
+    routing_policy=None,
+    ccr_status=None,
+    local_status=None,
+    native_status=None,
+):
+    """Evaluate the 3-stage routing state machine for a requested WolfeDen model."""
+    req = str(model or "deepseek").strip()
+    pol = sanitize_routing_policy(routing_policy)
+    cli = native_status if isinstance(native_status, dict) else probe_native_cli_status(force=False)
+    ccr = ccr_status if isinstance(ccr_status, dict) else _load_ccr_status_safe()
+    loc = local_status if isinstance(local_status, dict) else detect_providers(probe_local=True)
+    meta = PROVIDER_MODELS.get(req) or {}
+
+    def _finish(
+        effective_model,
+        resolved_route,
+        transport,
+        billing_source,
+        billing_label,
+        fallback_level,
+        requires_confirmation=False,
+        blocked=False,
+        warning="",
+        reason="",
+        steps=None,
+    ):
+        return {
+            "requested_model": req,
+            "effective_model": effective_model,
+            "resolved_route": resolved_route,
+            "transport": transport,
+            "billing_source": billing_source,
+            "billing_label": billing_label,
+            "fallback_level": fallback_level,
+            "requires_confirmation": bool(requires_confirmation),
+            "blocked": bool(blocked),
+            "warning": warning,
+            "reason": reason,
+            "steps": steps or [],
+            "native_cli": {
+                "claude": cli.get("claude", {}),
+                "agy": cli.get("agy", {}),
+                "codex": cli.get("codex", {}),
+            },
+        }
+
+    if req in ("local-vllm", "local-qwen") or req.startswith(("vLLM/", "ollama/")):
+        ok_loc, loc_detail = _local_health(req, loc)
+        if ok_loc:
+            return _finish(
+                req, req, "local_http", "local", "Local · $0", 0,
+                steps=[{"stage": 1, "name": "Local GPU Endpoint", "status": "selected", "detail": loc_detail}],
+            )
+        alt = "local-qwen" if "vllm" in req.lower() else "local-vllm"
+        ok_alt, alt_detail = _local_health(alt, loc)
+        if ok_alt:
+            return _finish(
+                alt, alt, "local_http", "local", "Local · $0", 2,
+                warning=f"Requested {req} was unavailable ({loc_detail}); fell back to {alt} ($0).",
+                steps=[
+                    {"stage": 1, "name": "Requested Local GPU", "status": "failed", "detail": loc_detail},
+                    {"stage": 3, "name": "Alternate Local GPU", "status": "selected", "detail": alt_detail},
+                ],
+            )
+        return _finish(
+            req, req, "blocked", "blocked", "Blocked", 2,
+            blocked=True,
+            reason=f"{req} is not reachable ({loc_detail}) and no other local GPU server is running.",
+            steps=[{"stage": 1, "name": "Local GPU Endpoint", "status": "blocked", "detail": loc_detail}],
+        )
+
+    if req.startswith("claude-"):
+        c_info = cli.get("claude") or {}
+        if c_info.get("installed") and c_info.get("authenticated") is not False:
+            return _finish(
+                req, req, "claude_cli", "plan", "Claude Plan", 0,
+                steps=[{"stage": 1, "name": "Claude Native CLI (Plan Credits)", "status": "selected", "detail": c_info.get("detail") or "Ready"}],
+            )
+        return _finish(
+            req, req, "blocked", "blocked", "Blocked", 0,
+            blocked=True,
+            reason=f"Claude CLI is not available ({c_info.get('detail') or 'missing'}).",
+            steps=[{"stage": 1, "name": "Claude Native CLI", "status": "blocked", "detail": c_info.get("detail") or "Unavailable"}],
+        )
+
+    steps = []
+    exact_or = meta.get("openrouter_model") if meta else (req if req.startswith("OpenRouter/") else None)
+
+    is_native_plan_family = req.startswith("antigravity-") or req.startswith("codex-")
+    if req.startswith("antigravity-"):
+        a_info = cli.get("agy") or {}
+        has_sdk = _has_module("google.antigravity")
+        if has_sdk or (a_info.get("installed") and a_info.get("authenticated")):
+            agy_slug = resolve_agy_model(req)
+            detail = "Python SDK" if has_sdk else f"agy CLI ({a_info.get('detail') or 'signed in'}) -> {agy_slug}"
+            return _finish(
+                req, agy_slug, "agy_cli", "plan", "Antigravity Plan", 0,
+                steps=[{"stage": 1, "name": "Antigravity Native CLI (Plan Credits)", "status": "selected", "detail": detail}],
+            )
+        steps.append({
+            "stage": 1,
+            "name": "Antigravity Native CLI (Plan Credits)",
+            "status": "failed",
+            "detail": a_info.get("detail") or "agy CLI not installed or not signed in",
+        })
+    elif req.startswith("codex-"):
+        x_info = cli.get("codex") or {}
+        if x_info.get("installed") and x_info.get("authenticated") is not False:
+            return _finish(
+                req, req, "codex_cli", "plan", "Codex Plan", 0,
+                steps=[{"stage": 1, "name": "Codex Native CLI (Plan Credits)", "status": "selected", "detail": x_info.get("detail") or "Ready"}],
+            )
+        steps.append({
+            "stage": 1,
+            "name": "Codex Native CLI (Plan Credits)",
+            "status": "failed",
+            "detail": x_info.get("detail") or "codex CLI not installed or not signed in",
+        })
+
+    if is_native_plan_family and pol["on_native_unavailable"] == "block_api_fallback":
+        steps.append({
+            "stage": 2,
+            "name": "OpenRouter Exact Model (API)",
+            "status": "blocked",
+            "detail": "Blocked by policy ($0 API fallback guard active).",
+        })
+        reason = (
+            f"Native CLI for '{req}' is unavailable ({steps[0]['detail']}), "
+            "and your Routing Policy blocks falling back to paid OpenRouter API credits."
+        )
+        return _finish(req, exact_or or req, "blocked", "blocked", "Blocked", 1, blocked=True, reason=reason, steps=steps)
+
+    if exact_or:
+        or_ok, or_detail = _openrouter_health(ccr, exact_or)
+        if or_ok:
+            need_confirm = bool(is_native_plan_family and pol["on_native_unavailable"] == "confirm_openrouter")
+            warn_msg = ""
+            if is_native_plan_family:
+                warn_msg = (
+                    f"Native plan CLI unavailable ({steps[0]['detail']}). "
+                    f"Running {exact_or} via CCR will use paid OpenRouter API credits."
+                )
+            steps.append({
+                "stage": 2 if is_native_plan_family else 1,
+                "name": "OpenRouter via CCR (Paid API)",
+                "status": "selected",
+                "detail": f"{exact_or} ({or_detail})",
+            })
+            return _finish(
+                req, exact_or, "openrouter_ccr", "openrouter_api", "OpenRouter API",
+                fallback_level=1 if is_native_plan_family else 0,
+                requires_confirmation=need_confirm,
+                warning=warn_msg,
+                steps=steps,
+            )
+        steps.append({
+            "stage": 2 if is_native_plan_family else 1,
+            "name": "OpenRouter Exact Model (API)",
+            "status": "failed",
+            "detail": or_detail,
+        })
+    else:
+        steps.append({
+            "stage": 2,
+            "name": "OpenRouter Exact Model (API)",
+            "status": "failed",
+            "detail": f"No OpenRouter route mapped for '{req}'",
+        })
+
+    fail_action = pol["on_openrouter_failure"]
+    if fail_action == "fail_stop":
+        steps.append({"stage": 3, "name": "Closest Working Fallback", "status": "blocked", "detail": "Disabled by policy (fail_stop)."})
+        return _finish(
+            req, exact_or or req, "blocked", "blocked", "Blocked", 2,
+            blocked=True,
+            reason=f"Requested model '{req}' unavailable ({steps[-2]['detail']}) and fallback is set to Fail & Stop.",
+            steps=steps,
+        )
+
+    candidates = list(pol["closest_model_order"])
+    if fail_action == "fallback_local":
+        candidates = [c for c in candidates if str(c).startswith(("vLLM/", "ollama/"))] + ["vLLM/qwen4-35b-a3b", "ollama/qwen4:35b-a3b"]
+    else:
+        for p in (ccr or {}).get("providers") or []:
+            if str(p.get("name") or "").strip().lower() == "openrouter" and p.get("has_key"):
+                for m in p.get("models") or []:
+                    cand_route = m if str(m).startswith("OpenRouter/") else f"OpenRouter/{m}"
+                    if cand_route not in candidates:
+                        candidates.append(cand_route)
+
+    picked_route = None
+    picked_transport = None
+    picked_billing = None
+    picked_label = None
+    picked_detail = ""
+    for cand in candidates:
+        if cand.startswith("OpenRouter/"):
+            if fail_action == "fallback_local":
+                continue
+            ok_c, det_c = _openrouter_health(ccr, cand)
+            if ok_c:
+                picked_route = cand
+                picked_transport = "openrouter_ccr"
+                picked_billing = "openrouter_api"
+                picked_label = "OpenRouter API"
+                picked_detail = det_c
+                break
+        elif cand.startswith(("vLLM/", "ollama/")):
+            ok_c, det_c = _local_health(cand, loc)
+            if ok_c:
+                picked_route = cand
+                picked_transport = "local_http"
+                picked_billing = "local"
+                picked_label = "Local · $0"
+                picked_detail = det_c
+                break
+
+    if picked_route:
+        need_confirm = bool(
+            picked_billing == "openrouter_api"
+            and pol["on_native_unavailable"] == "confirm_openrouter"
+            and (is_native_plan_family or exact_or)
+        )
+        warn_msg = (
+            f"Requested {req} ({exact_or or 'native'}) could not be routed directly "
+            f"({steps[-1]['detail']}). Closest working model: {picked_route} ({picked_label})."
+        )
+        steps.append({
+            "stage": 3,
+            "name": "Closest Working Fallback",
+            "status": "selected",
+            "detail": f"{picked_route} ({picked_detail})",
+        })
+        return _finish(
+            picked_route, picked_route, picked_transport, picked_billing, picked_label, 2,
+            requires_confirmation=need_confirm,
+            warning=warn_msg,
+            steps=steps,
+        )
+
+    steps.append({"stage": 3, "name": "Closest Working Fallback", "status": "blocked", "detail": "No working OpenRouter or local fallback model found."})
+    return _finish(
+        req, exact_or or req, "blocked", "blocked", "Blocked", 2,
+        blocked=True,
+        reason=f"Cannot run '{req}': {steps[-2]['detail']}, and no fallback OpenRouter or local GPU endpoint is available.",
+        steps=steps,
+    )
+
+
+def build_ccr_settings_override(resolved_model, env=None):
+    """Write a temp settings JSON file forcing CCR wrapper env vars to resolved_model."""
+    if isinstance(env, dict):
+        env["ANTHROPIC_MODEL"] = resolved_model
+        env["CCR_CLAUDE_CODE_MODEL"] = resolved_model
+        env["CODEXL_CLAUDE_CODE_MODEL"] = resolved_model
+    fd, path = tempfile.mkstemp(prefix="wolfeden-ccr-", suffix=".json")
+    try:
+        payload = {
+            "env": {
+                "ANTHROPIC_MODEL": resolved_model,
+                "CCR_CLAUDE_CODE_MODEL": resolved_model,
+                "CODEXL_CLAUDE_CODE_MODEL": resolved_model,
+            }
+        }
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh)
+    except Exception:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        return None
+    return path
+
+
 def _run_ccr_turn(
     resolved_model,
     prompt,
@@ -1384,6 +1944,7 @@ def _run_ccr_turn(
 
     streaming = on_event is not None or stop_event is not None
     mode = permission_mode or "acceptEdits"
+    override_path = build_ccr_settings_override(resolved_model, env)
     cli_args = [
         "--model",
         resolved_model,
@@ -1393,6 +1954,8 @@ def _run_ccr_turn(
         "--output-format",
         "stream-json" if streaming else "json",
     ]
+    if override_path:
+        cli_args += ["--settings", override_path]
     if streaming:
         cli_args.append("--verbose")
     if is_valid_uuid(session_id):
@@ -1406,9 +1969,16 @@ def _run_ccr_turn(
         cmd = ["cmd.exe", "/d", "/c", str(wrapper)] + cli_args
     else:
         cmd = [str(wrapper)] + cli_args
-    if streaming:
-        return _run_streaming_subprocess(cmd, cwd, env, timeout, input_text=prompt, on_event=on_event, stop_event=stop_event), None
-    return _run_subprocess(cmd, cwd, env, timeout, input_text=prompt), None
+    try:
+        if streaming:
+            return _run_streaming_subprocess(cmd, cwd, env, timeout, input_text=prompt, on_event=on_event, stop_event=stop_event), None
+        return _run_subprocess(cmd, cwd, env, timeout, input_text=prompt), None
+    finally:
+        if override_path:
+            try:
+                os.unlink(override_path)
+            except OSError:
+                pass
 
 
 def _try_antigravity_sdk(model, prompt, cwd, timeout):
@@ -1496,17 +2066,33 @@ def run_provider_prompt(
 
     try:
         if model.startswith("antigravity-"):
-            if not is_valid_uuid(session_id):
-                sdk_res = _try_antigravity_sdk(model, prompt, cwd, timeout)
-                if sdk_res is not None:
-                    ok, text, err = sdk_res
-                    return _result(ok, text=text, transport="sdk", error=err)
+            sdk_res = _try_antigravity_sdk(model, prompt, cwd, timeout) if not is_valid_uuid(session_id) else None
+            if sdk_res is not None:
+                ok, text, err = sdk_res
+                return _result(ok, text=text, transport="sdk", error=err)
 
-                agy_bin = shutil.which("agy")
-                if agy_bin:
-                    cmd = [agy_bin, "-p", prompt, "--model", model]
-                    ok, text, err, sid = _run_claude_like(cmd, None)
-                    return _result(ok, text=text, transport="cli", error=err, sid=sid)
+            cli_status = probe_native_cli_status(force=False).get("agy") or {}
+            agy_bin = cli_status.get("bin_path") or _find_agy_bin()
+            if agy_bin and cli_status.get("authenticated"):
+                agy_model = resolve_agy_model(model, effort=effort)
+                agy_mode = "plan" if mode == "plan" else ("auto" if mode in ("bypassPermissions", "dontAsk") else "accept-edits")
+                cmd = [agy_bin, "-p", prompt, "--model", agy_model, "--mode", agy_mode, "--output-format", "json"]
+                if mode != "plan":
+                    cmd.append("--dangerously-skip-permissions")
+                if is_valid_uuid(session_id) and not new_session:
+                    cmd += ["--conversation", str(session_id).strip()]
+                proc = _run_subprocess(cmd, cwd, env, timeout, input_text=None)
+                try:
+                    obj = json.loads((proc.stdout or "").strip())
+                except ValueError:
+                    obj = None
+                if isinstance(obj, dict):
+                    ok_a = str(obj.get("status") or "").upper() == "SUCCESS"
+                    txt_a = str(obj.get("response") or "").strip()
+                    err_a = str(obj.get("error") or proc.stderr or "").strip() or None
+                    cid_a = obj.get("conversation_id")
+                    return _result(ok_a, text=txt_a, transport="agy_cli", error=None if ok_a else err_a, sid=cid_a)
+                return _result(proc.returncode == 0, text=(proc.stdout or "").strip(), transport="agy_cli", error=(proc.stderr or "").strip() or None)
 
             resolved = meta["openrouter_model"] if meta else None
             if not resolved:
@@ -1628,22 +2214,32 @@ def run_provider_prompt(
 
 
 __all__ = [
+    "AGY_MODEL_MAP",
     "DEFAULT_FAILOVER_POLICY",
     "DEFAULT_PROFILES",
+    "DEFAULT_ROUTING_POLICY",
     "PROFILES_PATH",
     "PROVIDER_MODELS",
     "VALID_EXHAUSTION_ACTIONS",
     "VALID_FAILOVERS",
+    "VALID_NATIVE_UNAVAILABLE_ACTIONS",
+    "VALID_OPENROUTER_FAILURE_ACTIONS",
+    "build_ccr_settings_override",
     "delete_profile",
     "detect_providers",
     "first_enabled_pack",
+    "invalidate_cli_probe_cache",
     "is_valid_uuid",
     "load_profiles_state",
     "next_failover_pack",
+    "probe_native_cli_status",
     "provider_for_model",
     "reorder_profiles",
+    "resolve_agy_model",
+    "resolve_execution_route",
     "resolve_failover_model",
     "run_provider_prompt",
+    "sanitize_routing_policy",
     "save_profile",
     "session_pack_id",
     "set_active_profile",
