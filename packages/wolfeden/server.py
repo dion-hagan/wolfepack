@@ -44,6 +44,7 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 import providers as _providers  # noqa: E402
 import council as _council  # noqa: E402
+import projects as _projects  # noqa: E402
 import recommender as _recommender  # noqa: E402
 import demo_data as _demo_data  # noqa: E402
 import antigravity_store as _agy_store  # noqa: E402
@@ -683,6 +684,8 @@ def _get_ui_config():
     raw_channel = str(cfg.get("update_channel") or DEFAULT_UPDATE_CHANNEL).strip().lower()
     if raw_channel not in ALLOWED_UPDATE_CHANNELS:
         raw_channel = DEFAULT_UPDATE_CHANNEL
+    st_proj = _projects.load_projects_state()
+    enriched_projects = _projects.enrich_projects(st_proj, _list_sessions())
     return {
         "default_cwd": default_cwd,
         "recent_cwds": recent_cwds,
@@ -714,6 +717,8 @@ def _get_ui_config():
         "model_aliases": _clean_model_aliases(cfg.get("model_aliases")),
         "pack_profiles": _providers.load_profiles_state(),
         "alphas": _council.list_alphas(),
+        "projects": enriched_projects,
+        "thread_projects": st_proj["thread_projects"],
         "ngrok_enabled": bool(cfg.get("ngrok_enabled", False)),
         "ngrok_domain": ngrok_domain,
         "ngrok_oauth_provider": oauth_prov,
@@ -731,7 +736,7 @@ def _find_harness_files(run_id):
     return RUNS_DIR / ("%s.meta.json" % run_id), RUNS_DIR / ("%s.events.jsonl" % run_id)
 
 
-def _invoke_alpha_turn(alpha_record, prompt, cwd, snapshot=None):
+def _invoke_alpha_turn(alpha_record, prompt, cwd, snapshot=None, on_event=None, stop_event=None):
     """Invoke a single read-only planning turn for an Alpha inside a Council."""
     raw_model = str((alpha_record or {}).get("model") or "claude-opus").strip() or "claude-opus"
     alias_norm = {
@@ -748,6 +753,8 @@ def _invoke_alpha_turn(alpha_record, prompt, cwd, snapshot=None):
         effort="",
         permission_mode="plan",
         timeout=180,
+        on_event=on_event,
+        stop_event=stop_event,
     )
 
 
@@ -5351,6 +5358,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     "model_aliases": dict(DEFAULT_MODEL_ALIASES),
                     "pack_profiles": _providers._default_state(),
                     "alphas": _demo_data.DEMO_ALPHAS,
+                    "projects": [],
+                    "thread_projects": {},
                     "ngrok_enabled": False,
                     "ngrok_domain": "",
                     "ngrok_oauth_provider": "google",
@@ -5367,6 +5376,9 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/tasks" and len(parts) == 2:
                 self._json(200, {"tasks": _demo_data.DEMO_TASKS, "archived": []})
+                return
+            if path == "/api/projects" and len(parts) == 2:
+                self._json(200, {"projects": [], "thread_projects": {}})
                 return
             if path == "/api/setup/hardware" and len(parts) == 3:
                 cat = _recommender.load_model_catalog(refresh_remote=False, ccr_paths=[])
@@ -5410,6 +5422,13 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/councils" and len(parts) == 2:
             self._json(200, {"councils": _council.list_councils()})
+            return
+        if path == "/api/projects" and len(parts) == 2:
+            st_proj = _projects.load_projects_state()
+            self._json(200, {
+                "projects": _projects.enrich_projects(st_proj, _list_sessions()),
+                "thread_projects": st_proj["thread_projects"],
+            })
             return
         if len(parts) == 3 and parts[:2] == ["api", "councils"]:
             c_obj = _council.get_council(parts[2])
@@ -5652,6 +5671,27 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     return
                 self._json(200, {"ok": True, "task": task})
                 return
+            if len(parts) == 3 and parts[:2] == ["api", "projects"]:
+                try:
+                    payload = self._read_json_body()
+                except (ValueError, UnicodeDecodeError):
+                    self._json(400, {"error": "invalid JSON body"})
+                    return
+                try:
+                    proj, st_proj = _projects.update_project(parts[2], payload)
+                except ValueError as exc:
+                    self._json(400, {"error": str(exc)})
+                    return
+                except LookupError:
+                    self._json(404, {"error": "project not found"})
+                    return
+                self._json(200, {
+                    "ok": True,
+                    "project": proj,
+                    "projects": _projects.enrich_projects(st_proj, _list_sessions()),
+                    "thread_projects": st_proj["thread_projects"],
+                })
+                return
             self._json(404, {"error": "not found"})
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             pass
@@ -5694,6 +5734,19 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     self._json(404, {"error": "alpha not found"})
                     return
                 self._json(200, {"ok": True, "deleted": removed, "alphas": _council.list_alphas()})
+                return
+            if len(parts) == 3 and parts[:2] == ["api", "projects"]:
+                try:
+                    removed, st_proj = _projects.delete_project(parts[2])
+                except LookupError:
+                    self._json(404, {"error": "project not found"})
+                    return
+                self._json(200, {
+                    "ok": True,
+                    "deleted": removed,
+                    "projects": _projects.enrich_projects(st_proj, _list_sessions()),
+                    "thread_projects": st_proj["thread_projects"],
+                })
                 return
             if len(parts) == 4 and parts[:3] == ["api", "usage", "overage"]:
                 try:
@@ -5936,6 +5989,36 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self._json(400, {"error": str(exc)})
                 return
             self._json(201, {"ok": True, "council": c_obj, "id": c_obj["id"]})
+            return
+        if path == "/api/projects" and len(parts) == 2:
+            try:
+                proj, st_proj = _projects.create_project(payload)
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)})
+                return
+            self._json(201, {
+                "ok": True,
+                "project": proj,
+                "projects": _projects.enrich_projects(st_proj, _list_sessions()),
+                "thread_projects": st_proj["thread_projects"],
+            })
+            return
+        if path == "/api/projects/assign":
+            tid = str(payload.get("thread_id") or "").strip()
+            pid = str(payload.get("project_id") or "").strip()
+            try:
+                st_proj = _projects.assign_thread_project(tid, pid)
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)})
+                return
+            except LookupError:
+                self._json(404, {"error": "project not found"})
+                return
+            self._json(200, {
+                "ok": True,
+                "projects": _projects.enrich_projects(st_proj, _list_sessions()),
+                "thread_projects": st_proj["thread_projects"],
+            })
             return
         if len(parts) == 4 and parts[:2] == ["api", "councils"] and parts[3] == "message":
             try:
@@ -6650,6 +6733,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if sg_now.get("effective_low_spend") and sg_now.get("maintenance_mode") and _MAINTENANCE_NOTICE not in prompt_body:
             prompt_body = _MAINTENANCE_NOTICE + "\n\n" + prompt_body
         run_id = _new_run_id()
+        project_id = str(payload.get("project_id") or "").strip()
         now = _iso(_utcnow())
         one_line = " ".join(prompt.split())
         if len(one_line) > 60:
@@ -6692,6 +6776,11 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 new_session=True,
             )
             _record_launch_event()
+            if project_id:
+                try:
+                    _projects.assign_thread_project("harness:%s" % run_id, project_id)
+                except (ValueError, LookupError):
+                    pass
             self._json(202, {"ok": True, "run_id": run_id, "id": "harness:%s" % run_id, "alpha": registered_alpha})
             return
         task_file = _write_temp_text(prompt_body)
@@ -6729,6 +6818,11 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             self._json(500, {"error": "could not start worker: %s" % exc})
             return
         _record_launch_event()
+        if project_id:
+            try:
+                _projects.assign_thread_project("harness:%s" % run_id, project_id)
+            except (ValueError, LookupError):
+                pass
         self._json(202, {"ok": True, "run_id": run_id, "id": "harness:%s" % run_id, "alpha": registered_alpha})
 
 
@@ -6760,6 +6854,7 @@ def main(argv=None):
         if p.is_dir():
             EXTRA_RUNS_DIRS.append(p)
     if not DEMO_MODE:
+        _council.reconcile_orphaned_councils()
         _start_auto_update_thread()
     global _NGROK_PORT
     _NGROK_PORT = args.port

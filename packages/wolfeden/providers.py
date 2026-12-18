@@ -1113,6 +1113,44 @@ def _parse_json_cli_output(stdout, stderr, returncode):
     return False, "", err, None
 
 
+def _kill_proc_tree(proc):
+    """Best-effort termination of a subprocess and its children."""
+    if proc is None:
+        return
+    pid = getattr(proc, "pid", None)
+    if os.name == "nt" and isinstance(pid, int) and pid > 0:
+        try:
+            subprocess.run(
+                ["taskkill", "/PID", str(pid), "/T", "/F"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=8,
+                creationflags=_CREATE_NO_WINDOW,
+                check=False,
+            )
+            return
+        except Exception:
+            pass
+    try:
+        proc.kill()
+    except OSError:
+        pass
+
+
+def _summarize_tool_use(name, inp):
+    """Return a concise one-line description for a tool_use event."""
+    if isinstance(inp, dict):
+        for key in (
+            "file_path", "path", "TargetFile", "command", "CommandLine",
+            "cmd", "pattern", "Query", "query", "description", "url",
+        ):
+            val = inp.get(key)
+            if isinstance(val, str) and val.strip():
+                one = " ".join(val.strip().split())
+                return one[:87] + "..." if len(one) > 90 else one
+    return str(name or "Tool")[:90]
+
+
 def _run_subprocess(cmd, cwd, env, timeout, input_text=None):
     kwargs = {
         "capture_output": True,
@@ -1131,11 +1169,220 @@ def _run_subprocess(cmd, cwd, env, timeout, input_text=None):
     return subprocess.run(cmd, **kwargs)
 
 
-def _run_ccr_turn(resolved_model, prompt, cwd, effort, permission_mode, timeout, env, session_id=None, new_session=False):
+def _run_streaming_subprocess(cmd, cwd, env, timeout, input_text=None, on_event=None, stop_event=None):
+    """Run a CLI subprocess with line-buffered stdout, emitting live events."""
+    kwargs = {
+        "stdin": subprocess.PIPE if input_text is not None else subprocess.DEVNULL,
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+        "bufsize": 1,
+        "env": env,
+    }
+    if cwd is not None:
+        kwargs["cwd"] = str(cwd)
+    if os.name == "nt":
+        kwargs["creationflags"] = _CREATE_NO_WINDOW
+    proc = subprocess.Popen(cmd, **kwargs)
+
+    state_lock = threading.Lock()
+    assistant_chunks = []
+    delta_chunks = []
+    plain_lines = []
+    stderr_chunks = []
+    last_sid = [None]
+    result_info = {"text": "", "is_error": False, "error": None}
+
+    def _emit(payload):
+        if callable(on_event):
+            try:
+                on_event(payload)
+            except Exception:
+                pass
+
+    def _writer():
+        if proc.stdin is None:
+            return
+        try:
+            if input_text is not None:
+                proc.stdin.write(input_text)
+                proc.stdin.flush()
+        except OSError:
+            pass
+        finally:
+            try:
+                proc.stdin.close()
+            except OSError:
+                pass
+
+    def _read_stderr():
+        if proc.stderr is None:
+            return
+        try:
+            for chunk in proc.stderr:
+                stderr_chunks.append(chunk)
+        except OSError:
+            pass
+
+    def _handle_json_ev(ev):
+        if not isinstance(ev, dict):
+            return
+        cand_sid = ev.get("session_id")
+        if isinstance(cand_sid, str) and is_valid_uuid(cand_sid):
+            last_sid[0] = cand_sid.strip()
+        ev_type = ev.get("type")
+        if ev_type == "stream_event" and isinstance(ev.get("event"), dict):
+            _handle_json_ev(ev["event"])
+            return
+        if ev_type == "assistant":
+            msg = ev.get("message")
+            content = msg.get("content") if isinstance(msg, dict) else ev.get("content")
+            if isinstance(content, list):
+                for blk in content:
+                    if not isinstance(blk, dict):
+                        continue
+                    btype = blk.get("type")
+                    if btype == "thinking":
+                        t_txt = " ".join(str(blk.get("thinking") or "").split())[:140]
+                        if t_txt:
+                            _emit({"kind": "thinking", "text": t_txt})
+                    elif btype == "tool_use":
+                        nm = str(blk.get("name") or "Tool")
+                        _emit({
+                            "kind": "tool",
+                            "name": nm,
+                            "summary": _summarize_tool_use(nm, blk.get("input")),
+                        })
+                    elif btype == "text":
+                        tx = str(blk.get("text") or "")
+                        if tx:
+                            with state_lock:
+                                assistant_chunks.append(tx)
+                            _emit({"kind": "text", "text": tx})
+            elif isinstance(content, str) and content:
+                with state_lock:
+                    assistant_chunks.append(content)
+                _emit({"kind": "text", "text": content})
+            return
+        if ev_type == "content_block_delta":
+            delta = ev.get("delta") or {}
+            if delta.get("type") == "text_delta":
+                tx = str(delta.get("text") or "")
+                if tx:
+                    with state_lock:
+                        delta_chunks.append(tx)
+                    _emit({"kind": "text_delta", "text": tx})
+            return
+        if ev_type == "result":
+            res_txt = _extract_text_from_json_obj(ev) or ""
+            is_err = bool(ev.get("is_error"))
+            err_msg = None
+            if is_err:
+                err_msg = str(ev.get("error") or res_txt or "CLI returned an error").strip()
+            with state_lock:
+                if res_txt:
+                    result_info["text"] = res_txt
+                if is_err:
+                    result_info["is_error"] = True
+                    result_info["error"] = err_msg
+            return
+        if ev_type == "error" or ev.get("is_error"):
+            err_msg = str(ev.get("error") or ev.get("message") or ev.get("result") or "CLI error").strip()
+            with state_lock:
+                result_info["is_error"] = True
+                result_info["error"] = err_msg
+
+    def _read_stdout():
+        if proc.stdout is None:
+            return
+        try:
+            for raw_line in iter(proc.stdout.readline, ""):
+                line = raw_line.rstrip("\r\n")
+                stripped = line.strip()
+                if not stripped:
+                    continue
+                if stripped.startswith("{"):
+                    try:
+                        obj = json.loads(stripped)
+                        if isinstance(obj, dict):
+                            _handle_json_ev(obj)
+                            continue
+                    except ValueError:
+                        pass
+                with state_lock:
+                    plain_lines.append(line)
+                _emit({"kind": "text", "text": line})
+        except OSError:
+            pass
+
+    t_in = threading.Thread(target=_writer, daemon=True)
+    t_out = threading.Thread(target=_read_stdout, daemon=True)
+    t_err = threading.Thread(target=_read_stderr, daemon=True)
+    t_in.start()
+    t_out.start()
+    t_err.start()
+
+    deadline = time.monotonic() + float(timeout or 180)
+    stopped = False
+    timed_out = False
+    while proc.poll() is None:
+        if stop_event is not None and stop_event.is_set():
+            stopped = True
+            _kill_proc_tree(proc)
+            break
+        if time.monotonic() >= deadline:
+            timed_out = True
+            _kill_proc_tree(proc)
+            break
+        time.sleep(0.15)
+
+    t_out.join(timeout=2.0)
+    t_err.join(timeout=1.0)
+    rc = proc.poll()
+    stderr_txt = "".join(stderr_chunks).strip()
+    with state_lock:
+        final_text = (
+            result_info["text"]
+            or "".join(delta_chunks)
+            or "\n\n".join(assistant_chunks)
+            or "\n".join(plain_lines)
+        ).strip()
+        is_err = result_info["is_error"]
+        res_err = result_info["error"]
+
+    if timed_out:
+        raise subprocess.TimeoutExpired(cmd, timeout)
+    if stopped:
+        return False, final_text, "Stopped by user", last_sid[0]
+    if is_err or res_err:
+        return False, final_text, (res_err or stderr_txt or "CLI error"), last_sid[0]
+    if rc == 0:
+        return True, final_text, None, last_sid[0]
+    return False, final_text, (stderr_txt or final_text or f"Exit code {rc}"), last_sid[0]
+
+
+def _run_ccr_turn(
+    resolved_model,
+    prompt,
+    cwd,
+    effort,
+    permission_mode,
+    timeout,
+    env,
+    session_id=None,
+    new_session=False,
+    on_event=None,
+    stop_event=None,
+):
     wrapper = _find_ccr_wrapper()
     if not wrapper:
+        if on_event is not None or stop_event is not None:
+            return (False, "", "CCR wrapper not found", None), "CCR wrapper not found"
         return None, "CCR wrapper not found"
 
+    streaming = on_event is not None or stop_event is not None
     mode = permission_mode or "acceptEdits"
     cli_args = [
         "--model",
@@ -1144,8 +1391,10 @@ def _run_ccr_turn(resolved_model, prompt, cwd, effort, permission_mode, timeout,
         "--permission-mode",
         mode,
         "--output-format",
-        "json",
+        "stream-json" if streaming else "json",
     ]
+    if streaming:
+        cli_args.append("--verbose")
     if is_valid_uuid(session_id):
         cli_args += ["--session-id" if new_session else "--resume", session_id.strip()]
     if effort:
@@ -1157,6 +1406,8 @@ def _run_ccr_turn(resolved_model, prompt, cwd, effort, permission_mode, timeout,
         cmd = ["cmd.exe", "/d", "/c", str(wrapper)] + cli_args
     else:
         cmd = [str(wrapper)] + cli_args
+    if streaming:
+        return _run_streaming_subprocess(cmd, cwd, env, timeout, input_text=prompt, on_event=on_event, stop_event=stop_event), None
     return _run_subprocess(cmd, cwd, env, timeout, input_text=prompt), None
 
 
@@ -1209,9 +1460,12 @@ def run_provider_prompt(
     timeout=180,
     session_id=None,
     new_session=False,
+    on_event=None,
+    stop_event=None,
 ):
     """Run a bounded single-turn prompt across Claude, Antigravity, Codex, OpenRouter, or local."""
     t0 = time.monotonic()
+    streaming = on_event is not None or stop_event is not None
 
     def _result(ok, text="", transport="unavailable", error=None, sid=None):
         return {
@@ -1223,6 +1477,14 @@ def run_provider_prompt(
             "error": error,
             "session_id": sid,
         }
+
+    def _run_claude_like(cmd, input_text):
+        if streaming:
+            return _run_streaming_subprocess(
+                cmd, cwd, env, timeout, input_text=input_text, on_event=on_event, stop_event=stop_event
+            )
+        proc = _run_subprocess(cmd, cwd, env, timeout, input_text=input_text)
+        return _parse_json_cli_output(proc.stdout, proc.stderr, proc.returncode)
 
     if not isinstance(prompt, str) or not prompt.strip():
         return _result(False, error="Prompt must be a non-empty string")
@@ -1243,17 +1505,22 @@ def run_provider_prompt(
                 agy_bin = shutil.which("agy")
                 if agy_bin:
                     cmd = [agy_bin, "-p", prompt, "--model", model]
-                    proc = _run_subprocess(cmd, cwd, env, timeout)
-                    ok, text, err, sid = _parse_json_cli_output(proc.stdout, proc.stderr, proc.returncode)
+                    ok, text, err, sid = _run_claude_like(cmd, None)
                     return _result(ok, text=text, transport="cli", error=err, sid=sid)
 
             resolved = meta["openrouter_model"] if meta else None
             if not resolved:
                 return _result(False, error=f"No OpenRouter mapping for {model}")
-            proc, wrap_err = _run_ccr_turn(resolved, prompt, cwd, effort, mode, timeout, env, session_id=session_id, new_session=new_session)
+            out_obj, wrap_err = _run_ccr_turn(
+                resolved, prompt, cwd, effort, mode, timeout, env,
+                session_id=session_id, new_session=new_session, on_event=on_event, stop_event=stop_event,
+            )
             if wrap_err:
                 return _result(False, error=wrap_err)
-            ok, text, err, sid = _parse_json_cli_output(proc.stdout, proc.stderr, proc.returncode)
+            if streaming:
+                ok, text, err, sid = out_obj
+            else:
+                ok, text, err, sid = _parse_json_cli_output(out_obj.stdout, out_obj.stderr, out_obj.returncode)
             return _result(ok, text=text, transport="openrouter", error=err, sid=sid)
 
         if model.startswith("codex-"):
@@ -1261,17 +1528,22 @@ def run_provider_prompt(
                 codex_bin = shutil.which("codex")
                 if codex_bin:
                     cmd = [codex_bin, "exec", "--json", prompt]
-                    proc = _run_subprocess(cmd, cwd, env, timeout)
-                    ok, text, err, sid = _parse_json_cli_output(proc.stdout, proc.stderr, proc.returncode)
+                    ok, text, err, sid = _run_claude_like(cmd, None)
                     return _result(ok, text=text, transport="cli", error=err, sid=sid)
 
             resolved = meta["openrouter_model"] if meta else None
             if not resolved:
                 return _result(False, error=f"No OpenRouter mapping for {model}")
-            proc, wrap_err = _run_ccr_turn(resolved, prompt, cwd, effort, mode, timeout, env, session_id=session_id, new_session=new_session)
+            out_obj, wrap_err = _run_ccr_turn(
+                resolved, prompt, cwd, effort, mode, timeout, env,
+                session_id=session_id, new_session=new_session, on_event=on_event, stop_event=stop_event,
+            )
             if wrap_err:
                 return _result(False, error=wrap_err)
-            ok, text, err, sid = _parse_json_cli_output(proc.stdout, proc.stderr, proc.returncode)
+            if streaming:
+                ok, text, err, sid = out_obj
+            else:
+                ok, text, err, sid = _parse_json_cli_output(out_obj.stdout, out_obj.stderr, out_obj.returncode)
             return _result(ok, text=text, transport="openrouter", error=err, sid=sid)
 
         if model.startswith("claude-"):
@@ -1286,18 +1558,19 @@ def run_provider_prompt(
                 "--permission-mode",
                 mode,
                 "--output-format",
-                "json",
+                "stream-json" if streaming else "json",
                 "--model",
                 cli_model,
             ]
+            if streaming:
+                cmd.append("--verbose")
             if is_valid_uuid(session_id):
                 cmd += ["--session-id" if new_session else "--resume", session_id.strip()]
             if effort:
                 cmd += ["--effort", effort]
             if mode != "plan":
                 cmd += ["--allowedTools", ",".join(_PROVIDER_ALLOWED_TOOLS)]
-            proc = _run_subprocess(cmd, cwd, env, timeout, input_text=prompt)
-            ok, text, err, sid = _parse_json_cli_output(proc.stdout, proc.stderr, proc.returncode)
+            ok, text, err, sid = _run_claude_like(cmd, prompt)
             return _result(ok, text=text, transport="native", error=err, sid=sid)
 
         if model == "local-qwen" or model.startswith("ollama/"):
@@ -1320,24 +1593,31 @@ def run_provider_prompt(
                 "--permission-mode",
                 mode,
                 "--output-format",
-                "json",
+                "stream-json" if streaming else "json",
             ]
+            if streaming:
+                cmd.append("--verbose")
             if is_valid_uuid(session_id):
                 cmd += ["--session-id" if new_session else "--resume", session_id.strip()]
             if effort:
                 cmd += ["--effort", effort]
             if mode != "plan":
                 cmd += ["--allowedTools", ",".join(_PROVIDER_ALLOWED_TOOLS)]
-            proc = _run_subprocess(cmd, cwd, env, timeout, input_text=prompt)
-            ok, text, err, sid = _parse_json_cli_output(proc.stdout, proc.stderr, proc.returncode)
+            ok, text, err, sid = _run_claude_like(cmd, prompt)
             return _result(ok, text=text, transport="ollama", error=err, sid=sid)
 
         if model in ("deepseek", "glm", "glm-pro", "local-vllm") or model.startswith(("OpenRouter/", "vLLM/")):
             resolved = meta["openrouter_model"] if meta else model
-            proc, wrap_err = _run_ccr_turn(resolved, prompt, cwd, effort, mode, timeout, env, session_id=session_id, new_session=new_session)
+            out_obj, wrap_err = _run_ccr_turn(
+                resolved, prompt, cwd, effort, mode, timeout, env,
+                session_id=session_id, new_session=new_session, on_event=on_event, stop_event=stop_event,
+            )
             if wrap_err:
                 return _result(False, error=wrap_err)
-            ok, text, err, sid = _parse_json_cli_output(proc.stdout, proc.stderr, proc.returncode)
+            if streaming:
+                ok, text, err, sid = out_obj
+            else:
+                ok, text, err, sid = _parse_json_cli_output(out_obj.stdout, out_obj.stderr, out_obj.returncode)
             return _result(ok, text=text, transport="ccr", error=err, sid=sid)
 
         return _result(False, error=f"Unsupported model: {model}")

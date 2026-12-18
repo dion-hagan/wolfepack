@@ -6,6 +6,7 @@ collaborative councils backed by atomic JSON file storage.
 
 import copy
 import datetime
+import inspect
 import json
 import os
 import pathlib
@@ -58,6 +59,50 @@ _ALPHAS_LOCK = threading.RLock()
 _COUNCILS_LOCK = threading.RLock()
 _STOP_LOCK = threading.Lock()
 _STOP_FLAGS: dict[str, threading.Event] = {}
+_LIVE_LOCK = threading.Lock()
+_ACTIVE_COUNCIL_IDS: set[str] = set()
+_LIVE_STATES: dict[str, dict] = {}
+
+
+def _overlay_live_state(council: dict) -> dict:
+    """Return a copy of council with any active streaming turn overlaid (no disk write)."""
+    out = copy.deepcopy(council)
+    cid = out.get("id")
+    if not cid:
+        return out
+    with _LIVE_LOCK:
+        live = _LIVE_STATES.get(cid)
+        if not live:
+            return out
+        live_turn = copy.deepcopy(live.get("turn") or {})
+        active_speaker = copy.deepcopy(live.get("active_speaker") or {})
+    if live_turn:
+        out.setdefault("turns", []).append(live_turn)
+    if active_speaker:
+        out["active_speaker"] = active_speaker
+    return out
+
+
+def reconcile_orphaned_councils(path=None) -> int:
+    """Mark leftover 'running' councils from prior server runs as stopped + interrupted."""
+    target = _resolve_path(path, COUNCILS_PATH)
+    now = _now_iso()
+    changed = 0
+    with _LIVE_LOCK:
+        active_ids = set(_ACTIVE_COUNCIL_IDS)
+    with _COUNCILS_LOCK:
+        councils = _load_councils(target)
+        for council in councils:
+            cid = council.get("id")
+            if council.get("status") == "running" and cid not in active_ids:
+                council["status"] = "stopped"
+                council["interrupted"] = True
+                council["updated_at"] = now
+                council["finished_at"] = council.get("finished_at") or now
+                changed += 1
+        if changed:
+            _atomic_write_json(target, councils)
+    return changed
 
 
 def _now_iso() -> str:
@@ -354,7 +399,8 @@ def list_councils(path=None) -> list[dict]:
         councils = _load_councils(target)
         indexed = list(enumerate(councils))
         indexed.sort(key=lambda pair: (str(pair[1].get("created_at") or ""), -pair[0]), reverse=True)
-        return [copy.deepcopy(pair[1]) for pair in indexed]
+        copies = [copy.deepcopy(pair[1]) for pair in indexed]
+    return [_overlay_live_state(c) for c in copies]
 
 
 def get_council(cid, path=None) -> dict:
@@ -364,8 +410,11 @@ def get_council(cid, path=None) -> dict:
         councils = _load_councils(target)
         for council in councils:
             if council.get("id") == cid:
-                return copy.deepcopy(council)
-    raise LookupError(f"Council not found: {cid}")
+                found = copy.deepcopy(council)
+                break
+        else:
+            raise LookupError(f"Council not found: {cid}")
+    return _overlay_live_state(found)
 
 
 def _get_or_create_stop_flag(cid: str, reset: bool = False) -> threading.Event:
@@ -400,6 +449,8 @@ def stop_council(cid, path=None) -> dict:
 
     target = _resolve_path(path, COUNCILS_PATH)
     now = _now_iso()
+    with _LIVE_LOCK:
+        _LIVE_STATES.pop(cid, None)
     with _COUNCILS_LOCK:
         councils = _load_councils(target)
         for idx, council in enumerate(councils):
@@ -471,6 +522,17 @@ def _normalize_invoke_result(raw, alpha: dict) -> tuple[bool, str, str, str | No
     return False, "", default_model, "Invalid response from alpha invoker"
 
 
+def _supports_stream_kwargs(fn) -> bool:
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    for param in sig.parameters.values():
+        if param.kind == inspect.Parameter.VAR_KEYWORD or param.name == "on_event":
+            return True
+    return False
+
+
 def _run_rounds(
     cid: str,
     target: pathlib.Path,
@@ -480,75 +542,169 @@ def _run_rounds(
 ) -> dict:
     any_errored = False
     last_valid_text = ""
+    accepts_stream = _supports_stream_kwargs(invoke_alpha_fn)
+    with _LIVE_LOCK:
+        _ACTIVE_COUNCIL_IDS.add(cid)
 
-    for round_idx, participants in round_schedule:
-        for alpha in participants:
+    try:
+        for round_idx, participants in round_schedule:
+            for alpha in participants:
+                if stop_ev.is_set() or _is_stopped(cid, target):
+                    break
+                snapshot = get_council(cid, path=target)
+                prompt = _build_alpha_prompt(alpha, snapshot, round_idx)
+                cwd = snapshot.get("cwd") or ""
+                total_rounds = snapshot.get("max_rounds", 1)
+                live_turn = {
+                    "id": "tr_live_" + uuid.uuid4().hex[:8],
+                    "round": round_idx,
+                    "speaker_type": "alpha",
+                    "speaker": alpha["name"],
+                    "handle": alpha["handle"],
+                    "model": str(alpha.get("model") or ""),
+                    "status": "streaming",
+                    "activity": f"Deliberating (Round {round_idx} of {total_rounds})...",
+                    "text": "",
+                    "steps": [],
+                    "timestamp": _now_iso(),
+                    "error": None,
+                }
+                with _LIVE_LOCK:
+                    _LIVE_STATES[cid] = {
+                        "turn": live_turn,
+                        "active_speaker": {
+                            "name": alpha["name"],
+                            "handle": alpha["handle"],
+                            "model": str(alpha.get("model") or ""),
+                            "round": round_idx,
+                        },
+                    }
+
+                text_mode = [None]
+
+                def _on_event(ev):
+                    if not isinstance(ev, dict):
+                        return
+                    kind = ev.get("kind")
+                    with _LIVE_LOCK:
+                        entry = _LIVE_STATES.get(cid)
+                        if not entry:
+                            return
+                        lt = entry["turn"]
+                        steps = lt["steps"]
+                        if kind == "thinking":
+                            snip = str(ev.get("text") or "").strip()
+                            if snip:
+                                steps.append({"kind": "thought", "summary": snip})
+                                if len(steps) > 60:
+                                    del steps[:-60]
+                                lt["activity"] = "Thinking: " + snip[:68]
+                        elif kind == "tool":
+                            nm = str(ev.get("name") or "Tool")
+                            sm = str(ev.get("summary") or nm)
+                            steps.append({"kind": "tool", "name": nm, "summary": sm})
+                            if len(steps) > 60:
+                                del steps[:-60]
+                            lt["activity"] = f"{nm}: {sm[:64]}"
+                        elif kind == "text":
+                            chunk = str(ev.get("text") or "")
+                            if chunk:
+                                if lt["text"] and text_mode[0] == "text":
+                                    lt["text"] += "\n\n" + chunk
+                                else:
+                                    lt["text"] += chunk
+                                text_mode[0] = "text"
+                                lt["activity"] = "Writing response..."
+                        elif kind == "text_delta":
+                            delta = str(ev.get("text") or "")
+                            if delta:
+                                lt["text"] += delta
+                                text_mode[0] = "text_delta"
+                                lt["activity"] = "Writing response..."
+
+                try:
+                    if accepts_stream:
+                        raw_res = invoke_alpha_fn(
+                            copy.deepcopy(alpha),
+                            prompt,
+                            cwd,
+                            copy.deepcopy(snapshot),
+                            on_event=_on_event,
+                            stop_event=stop_ev,
+                        )
+                    else:
+                        raw_res = invoke_alpha_fn(copy.deepcopy(alpha), prompt, cwd, copy.deepcopy(snapshot))
+                    ok, text, model, error = _normalize_invoke_result(raw_res, alpha)
+                except Exception as exc:
+                    ok = False
+                    text = ""
+                    model = str(alpha.get("model") or "")
+                    error = str(exc) or exc.__class__.__name__
+
+                with _LIVE_LOCK:
+                    entry = _LIVE_STATES.pop(cid, None)
+                    steps_snap = list((entry or {}).get("turn", {}).get("steps") or [])
+
+                if not ok or error:
+                    any_errored = True
+                elif text:
+                    last_valid_text = text
+
+                now = _now_iso()
+                turn = {
+                    "id": "tr_" + uuid.uuid4().hex[:10],
+                    "round": round_idx,
+                    "speaker_type": "alpha",
+                    "speaker": alpha["name"],
+                    "handle": alpha["handle"],
+                    "model": model,
+                    "status": "error" if (error or not ok) else "done",
+                    "text": text,
+                    "steps": steps_snap,
+                    "timestamp": now,
+                    "error": error,
+                }
+                with _COUNCILS_LOCK:
+                    councils = _load_councils(target)
+                    for idx, council in enumerate(councils):
+                        if council.get("id") == cid:
+                            council.setdefault("turns", []).append(turn)
+                            council["interrupted"] = False
+                            if text and not error:
+                                council["summary"] = text
+                            council["updated_at"] = now
+                            councils[idx] = council
+                            _atomic_write_json(target, councils)
+                            break
+
             if stop_ev.is_set() or _is_stopped(cid, target):
                 break
-            snapshot = get_council(cid, path=target)
-            prompt = _build_alpha_prompt(alpha, snapshot, round_idx)
-            cwd = snapshot.get("cwd") or ""
-            try:
-                raw_res = invoke_alpha_fn(copy.deepcopy(alpha), prompt, cwd, copy.deepcopy(snapshot))
-                ok, text, model, error = _normalize_invoke_result(raw_res, alpha)
-            except Exception as exc:
-                ok = False
-                text = ""
-                model = str(alpha.get("model") or "")
-                error = str(exc) or exc.__class__.__name__
 
-            if not ok or error:
-                any_errored = True
-            elif text:
-                last_valid_text = text
-
-            now = _now_iso()
-            turn = {
-                "id": "tr_" + uuid.uuid4().hex[:10],
-                "round": round_idx,
-                "speaker_type": "alpha",
-                "speaker": alpha["name"],
-                "handle": alpha["handle"],
-                "model": model,
-                "text": text,
-                "timestamp": now,
-                "error": error,
-            }
-            with _COUNCILS_LOCK:
-                councils = _load_councils(target)
-                for idx, council in enumerate(councils):
-                    if council.get("id") == cid:
-                        council.setdefault("turns", []).append(turn)
-                        if text and not error:
-                            council["summary"] = text
-                        council["updated_at"] = now
-                        councils[idx] = council
-                        _atomic_write_json(target, councils)
-                        break
-
-        if stop_ev.is_set() or _is_stopped(cid, target):
-            break
-
-    now = _now_iso()
-    with _COUNCILS_LOCK:
-        councils = _load_councils(target)
-        for idx, council in enumerate(councils):
-            if council.get("id") == cid:
-                stopped = stop_ev.is_set() or council.get("status") == "stopped"
-                if stopped:
-                    council["status"] = "stopped"
-                elif any_errored and not last_valid_text:
-                    council["status"] = "error"
-                else:
-                    council["status"] = "done"
-                if last_valid_text:
-                    council["summary"] = last_valid_text
-                council["updated_at"] = now
-                council["finished_at"] = now
-                councils[idx] = council
-                _atomic_write_json(target, councils)
-                return copy.deepcopy(council)
-    raise LookupError(f"Council not found: {cid}")
+        now = _now_iso()
+        with _COUNCILS_LOCK:
+            councils = _load_councils(target)
+            for idx, council in enumerate(councils):
+                if council.get("id") == cid:
+                    stopped = stop_ev.is_set() or council.get("status") == "stopped"
+                    if stopped:
+                        council["status"] = "stopped"
+                    elif any_errored and not last_valid_text:
+                        council["status"] = "error"
+                    else:
+                        council["status"] = "done"
+                    council["interrupted"] = False
+                    if last_valid_text:
+                        council["summary"] = last_valid_text
+                    council["updated_at"] = now
+                    council["finished_at"] = now
+                    councils[idx] = council
+                    _atomic_write_json(target, councils)
+                    return copy.deepcopy(council)
+        raise LookupError(f"Council not found: {cid}")
+    finally:
+        with _LIVE_LOCK:
+            _LIVE_STATES.pop(cid, None)
+            _ACTIVE_COUNCIL_IDS.discard(cid)
 
 
 def _resolve_participants(raw_participants, alphas_path, min_participants: int = 2) -> list[dict]:
@@ -676,6 +832,8 @@ def inject_human_turn(cid, message, invoke_alpha_fn, path=None, background=True)
 
     target = _resolve_path(path, COUNCILS_PATH)
     now = _now_iso()
+    with _LIVE_LOCK:
+        _LIVE_STATES.pop(cid, None)
     with _COUNCILS_LOCK:
         councils = _load_councils(target)
         council_idx = next((i for i, item in enumerate(councils) if item.get("id") == cid), None)
@@ -707,6 +865,7 @@ def inject_human_turn(cid, message, invoke_alpha_fn, path=None, background=True)
         }
         council.setdefault("turns", []).append(human_turn)
         council["status"] = "running"
+        council["interrupted"] = False
         council["updated_at"] = now
         council["finished_at"] = None
         councils[council_idx] = council

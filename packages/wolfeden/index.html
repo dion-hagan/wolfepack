@@ -185,11 +185,11 @@ select option:checked, select option:hover {
   background: rgba(232, 156, 82, 0.12);
 }
 
-/* Primary view switch: Threads | Tasks | Usage | Settings */
+/* Primary view switch: Threads | Projects | Tasks | Usage | Settings */
 .nav-tabs {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 3px;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 2px;
   background: var(--bg);
   padding: 3px;
   border: 1px solid var(--border);
@@ -199,15 +199,15 @@ select option:checked, select option:hover {
   background: transparent;
   border: none;
   border-radius: 7px;
-  padding: 5px 4px;
-  font-size: 11.5px;
+  padding: 5px 2px;
+  font-size: 11px;
   font-weight: 600;
   color: var(--muted);
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 4px;
+  gap: 3px;
   white-space: nowrap;
   transition: background 0.15s, color 0.15s;
 }
@@ -882,6 +882,66 @@ select option:checked, select option:hover {
   margin-bottom: 10px;
 }
 .council-turn.user { border-color: rgba(232, 156, 82, 0.35); background: rgba(232, 156, 82, 0.06); }
+.council-turn.streaming {
+  border-color: rgba(232, 156, 82, 0.45);
+  box-shadow: 0 0 0 1px rgba(232, 156, 82, 0.16), 0 6px 20px rgba(0, 0, 0, 0.25);
+}
+.council-live-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-family: var(--font-mono);
+  background: rgba(232, 156, 82, 0.12);
+  border: 1px solid rgba(232, 156, 82, 0.32);
+  color: #f6c48a;
+  max-width: 340px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.council-pulse-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--claude);
+  animation: councilPulse 1.3s ease-in-out infinite;
+  flex-shrink: 0;
+}
+@keyframes councilPulse {
+  0%, 100% { opacity: 0.35; transform: scale(0.85); }
+  50% { opacity: 1; transform: scale(1.1); }
+}
+.stream-cursor {
+  display: inline-block;
+  width: 7px;
+  height: 15px;
+  margin-left: 3px;
+  vertical-align: -2px;
+  background: var(--claude);
+  border-radius: 2px;
+  animation: councilPulse 0.9s steps(2, start) infinite;
+}
+.council-live-banner, .council-interrupted-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 9px 13px;
+  border-radius: 10px;
+  font-size: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+}
+.council-interrupted-banner {
+  border-color: rgba(232, 184, 92, 0.36);
+  background: rgba(232, 184, 92, 0.08);
+  color: #f3d79b;
+}
 .council-turn-head {
   display: flex;
   align-items: center;
@@ -2023,12 +2083,222 @@ details.work-step > summary:hover {
 }
 .btn-send:hover:not(:disabled) { filter: brightness(1.08); }
 .btn-send:disabled { opacity: 0.45; cursor: not-allowed; }
+.btn-send.queue-mode {
+  background: linear-gradient(180deg, #4a3726, #35271b);
+  color: #f6c48a;
+  border: 1px solid rgba(232, 156, 82, 0.48);
+}
+.queued-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(232, 156, 82, 0.30);
+  background: rgba(232, 156, 82, 0.07);
+}
+.queued-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  font-weight: 650;
+  color: #f6c48a;
+}
+.queued-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.queued-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  font-size: 12px;
+}
+.queued-idx {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--claude);
+  font-weight: 700;
+  flex-shrink: 0;
+}
+.queued-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+}
+.queued-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.queue-badge {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: rgba(232, 156, 82, 0.16);
+  color: #f6c48a;
+  border: 1px solid rgba(232, 156, 82, 0.35);
+}
 .composer-hint {
   display: flex;
   justify-content: space-between;
   font-size: 11px;
   color: var(--dim);
 }
+
+/* Projects View & Sidebar Project Groups */
+.projects-view {
+  display: none;
+  flex: 1;
+  overflow-y: auto;
+  flex-direction: column;
+  padding: 22px 26px 28px;
+  gap: 14px;
+}
+.projects-view.open { display: flex; }
+.projects-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.projects-head h1 { margin: 0; font-size: 19px; }
+.projects-head p { margin: 3px 0 0; color: var(--muted); font-size: 12.5px; }
+.project-create-card {
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 13px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.project-create-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+  gap: 8px;
+}
+.project-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 12px;
+}
+.project-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 13px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  transition: border-color 0.14s, transform 0.12s;
+}
+.project-card:hover { border-color: var(--border-strong); }
+.project-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+.project-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  margin-top: 5px;
+}
+.project-status-pill {
+  font-size: 10.5px;
+  font-weight: 650;
+  padding: 2px 8px;
+  border-radius: 999px;
+  text-transform: capitalize;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--muted);
+}
+.project-status-pill.st-active { color: var(--ok); border-color: rgba(107, 196, 140, 0.35); background: rgba(107, 196, 140, 0.10); }
+.project-status-pill.st-paused { color: var(--warn); border-color: rgba(232, 184, 92, 0.35); background: rgba(232, 184, 92, 0.10); }
+.project-status-pill.st-completed { color: var(--deepseek); border-color: rgba(100, 189, 214, 0.35); background: rgba(100, 189, 214, 0.10); }
+.project-status-pill.st-archived { color: var(--dim); opacity: 0.75; }
+.project-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+}
+.project-metric { display: flex; flex-direction: column; gap: 1px; }
+.project-metric span { font-size: 10.5px; color: var(--dim); }
+.project-metric strong { font-family: var(--font-mono); font-size: 12.5px; color: var(--text); }
+.project-card-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.sidebar-project-banner {
+  margin-top: 8px;
+  padding: 6px 9px;
+  border-radius: 9px;
+  border: 1px solid rgba(232, 156, 82, 0.35);
+  background: rgba(232, 156, 82, 0.10);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11.5px;
+}
+.project-folder-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 7px 8px 4px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--muted);
+}
+.project-folder-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: transparent;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  color: inherit;
+  font: inherit;
+  min-width: 0;
+  flex: 1;
+  text-align: left;
+}
+.project-folder-toggle span.pf-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.project-picker-pill {
+  cursor: pointer;
+  transition: border-color 0.12s, color 0.12s;
+}
+.project-picker-pill:hover { border-color: var(--claude); color: var(--text); }
 
 /* Tasks Kanban View */
 .tasks-view {
@@ -2995,6 +3265,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
       </div>
       <div class="nav-tabs" id="navTabs">
         <button class="nav-tab active" data-view="threads">Threads <span class="count-pill" id="activeCountPill" style="display:none">0</span></button>
+        <button class="nav-tab" data-view="projects">Projects <span class="count-pill" id="projectsCountPill" style="display:none">0</span></button>
         <button class="nav-tab" data-view="tasks">Tasks <span class="count-pill" id="tasksCountPill" style="display:none">0</span></button>
         <button class="nav-tab" data-view="usage">Usage</button>
         <button class="nav-tab" data-view="settings">Settings</button>
@@ -3028,6 +3299,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
         </select>
         <button class="filter-toggle-btn" id="archiveFilterBtn" type="button" title="Toggle archived threads">Archived</button>
       </div>
+      <div class="sidebar-project-banner" id="activeProjectFilterBar" style="display:none"></div>
     </div>
     <div class="session-list" id="sessionList"></div>
     <button class="sidebar-hearth" id="hearthCard" type="button" title="Return to the Den overview">
@@ -3058,6 +3330,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
           <span class="badge" id="hdrModel"></span>
           <span class="effort-pill" id="hdrEffort" style="display:none"></span>
           <span class="cwd-pill" id="hdrCwd" title=""></span>
+          <button class="cwd-pill project-picker-pill" id="hdrProjectBtn" type="button" style="display:none" title="Assign or change thread project"></button>
           <a class="pr-pill" id="hdrPr" target="_blank" rel="noopener noreferrer" style="display:none"></a>
           <button class="copy-sid" id="hdrSid" title="Copy session ID"></button>
         </div>
@@ -3120,6 +3393,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
         </div>
         <div class="mention-chips" id="mentionChipsRow" style="display:none"></div>
         <div class="attach-bar" id="attachmentBar"></div>
+        <div class="queued-bar" id="queuedMessagesBar" style="display:none"></div>
         <div class="composer-box">
           <textarea id="replyInput" rows="1" placeholder="Select a session to message this agent directly..." disabled></textarea>
           <button class="btn-stop" id="composerStopBtn" type="button" style="display:none">&#9632; Stop</button>
@@ -3152,6 +3426,69 @@ table.usage-table tr:last-child td { border-bottom: none; }
         </div>
       </aside>
     </div>
+
+    <section class="projects-view" id="projectsView">
+      <div class="projects-head">
+        <div>
+          <h1>Projects</h1>
+          <p>Group related threads, track project spend and status, and jump straight into an isolated project view sorted by recent activity.</p>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <div class="seg-group" id="projectsFilterGroup" role="group" aria-label="Filter projects by status">
+            <button class="seg-btn active" type="button" data-proj-filter="open">Open</button>
+            <button class="seg-btn" type="button" data-proj-filter="all">All</button>
+            <button class="seg-btn" type="button" data-proj-filter="archived">Archived</button>
+          </div>
+          <button class="btn-new" id="toggleCreateProjectBtn" type="button">+ New Project</button>
+        </div>
+      </div>
+
+      <div class="project-create-card" id="createProjectCard">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+          <strong style="font-size:13px">Create Project</strong>
+          <span class="mono" style="font-size:11px;color:var(--dim)" id="projCreateMsg"></span>
+        </div>
+        <div class="project-create-grid">
+          <div class="field">
+            <label for="projNameInput">Project Name</label>
+            <input id="projNameInput" type="text" placeholder="e.g. API v2 Launch" maxlength="80">
+          </div>
+          <div class="field">
+            <label for="projCwdInput">Workspace Path (optional)</label>
+            <input id="projCwdInput" type="text" list="recentCwds" placeholder="e.g. C:\code\my-app">
+          </div>
+          <div class="field">
+            <label for="projStatusSelect">Status</label>
+            <select id="projStatusSelect">
+              <option value="active" selected>Active</option>
+              <option value="paused">Paused</option>
+              <option value="completed">Completed</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="projColorSelect">Accent Color</label>
+            <select id="projColorSelect">
+              <option value="#e89c52">Amber</option>
+              <option value="#5bc0eb">Neon Cyan</option>
+              <option value="#6bc48c">Emerald</option>
+              <option value="#b494ef">Violet</option>
+              <option value="#e87a90">Rose</option>
+              <option value="#64bdd6">Teal</option>
+            </select>
+          </div>
+        </div>
+        <div style="display:flex;gap:8px;align-items:end;flex-wrap:wrap">
+          <div class="field" style="flex:1;min-width:220px">
+            <label for="projDescInput">Description (optional)</label>
+            <input id="projDescInput" type="text" placeholder="Goal, scope, or notes for this workspace">
+          </div>
+          <button class="btn-ghost" id="cancelCreateProjectBtn" type="button" style="display:none;font-size:12px;padding:6px 12px">Hide</button>
+          <button class="btn-send" id="createProjectBtn" type="button" style="padding:7px 14px">Create Project</button>
+        </div>
+      </div>
+
+      <div class="project-grid" id="projectsList"></div>
+    </section>
 
     <section class="tasks-view" id="tasksView">
       <div class="tasks-head">
@@ -4288,6 +4625,17 @@ table.usage-table tr:last-child td { border-bottom: none; }
 
 <script>
 (function () {
+  const QUEUE_LS_KEY = "wolfeden_msg_queues_v1";
+  function loadMessageQueues() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(QUEUE_LS_KEY) || "{}");
+      return raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+    } catch (_) { return {}; }
+  }
+  function saveMessageQueues() {
+    try { localStorage.setItem(QUEUE_LS_KEY, JSON.stringify(state.messageQueues || {})); } catch (_) {}
+  }
+
   const state = {
     view: "threads",
     usageWindow: "7d",
@@ -4352,6 +4700,14 @@ table.usage-table tr:last-child td { border-bottom: none; }
     councils: [],
     activeCouncilId: null,
     activeCouncil: null,
+    lastCouncilSig: "",
+    messageQueues: loadMessageQueues(),
+    flushingQueueKeys: new Set(),
+    projects: [],
+    threadProjects: {},
+    activeProjectId: null,
+    collapsedProjects: new Set(),
+    projectsStatusFilter: "open",
     modelDisplayMode: "claude",
     modelAliases: {
       "glm-pro": "Opus",
@@ -4396,6 +4752,23 @@ table.usage-table tr:last-child td { border-bottom: none; }
     hdrModel: document.getElementById("hdrModel"),
     hdrEffort: document.getElementById("hdrEffort"),
     hdrCwd: document.getElementById("hdrCwd"),
+    hdrProjectBtn: document.getElementById("hdrProjectBtn"),
+    activeProjectFilterBar: document.getElementById("activeProjectFilterBar"),
+    queuedMessagesBar: document.getElementById("queuedMessagesBar"),
+    projectsView: document.getElementById("projectsView"),
+    projectsCountPill: document.getElementById("projectsCountPill"),
+    projectsFilterGroup: document.getElementById("projectsFilterGroup"),
+    toggleCreateProjectBtn: document.getElementById("toggleCreateProjectBtn"),
+    createProjectCard: document.getElementById("createProjectCard"),
+    projNameInput: document.getElementById("projNameInput"),
+    projCwdInput: document.getElementById("projCwdInput"),
+    projStatusSelect: document.getElementById("projStatusSelect"),
+    projColorSelect: document.getElementById("projColorSelect"),
+    projDescInput: document.getElementById("projDescInput"),
+    projCreateMsg: document.getElementById("projCreateMsg"),
+    cancelCreateProjectBtn: document.getElementById("cancelCreateProjectBtn"),
+    createProjectBtn: document.getElementById("createProjectBtn"),
+    projectsList: document.getElementById("projectsList"),
     hdrPr: document.getElementById("hdrPr"),
     hdrSid: document.getElementById("hdrSid"),
     hdrPinBtn: document.getElementById("hdrPinBtn"),
@@ -5306,10 +5679,12 @@ table.usage-table tr:last-child td { border-bottom: none; }
       b.classList.toggle("active", b.dataset.view === view);
     }
     const isTasks = view === "tasks";
+    const isProjects = view === "projects";
     const isUsage = view === "usage";
     const isSettings = view === "settings";
-    const isThreads = !isTasks && !isUsage && !isSettings;
+    const isThreads = !isTasks && !isProjects && !isUsage && !isSettings;
     el.tasksView.classList.toggle("open", isTasks);
+    if (el.projectsView) el.projectsView.classList.toggle("open", isProjects);
     el.usageView.classList.toggle("open", isUsage);
     el.settingsView.classList.toggle("open", isSettings);
     el.workspaceBody.style.display = isThreads ? "flex" : "none";
@@ -5324,6 +5699,8 @@ table.usage-table tr:last-child td { border-bottom: none; }
     }
     if (isTasks) {
       fetchTasks();
+    } else if (isProjects) {
+      fetchProjects();
     } else if (isUsage) {
       fetchConfig();
       fetchUsage();
@@ -5339,6 +5716,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
       markSeen(state.activeId, state.activeMeta.updated_at);
       renderSidebar();
     }
+    renderQueuedMessagesBar();
   }
 
   function showDenWelcome() {
@@ -5611,6 +5989,8 @@ table.usage-table tr:last-child td { border-bottom: none; }
     const st = s.stats || {};
     const costBit = st.is_local ? "$0" : (st.total_tokens > 0 ? fmtMoney(st.est_cost_usd, st.cost_is_sampled) : "");
     const kidsPill = hasKids ? '<span class="kid-count">' + kidCount + '</span>' : "";
+    const qLen = ((state.messageQueues || {})["session:" + s.id] || []).length;
+    const qPill = qLen > 0 ? '<span class="queue-badge" title="' + qLen + ' queued message(s)">Q:' + qLen + '</span>' : "";
     const unreadHtml = isUnread(s) ? '<span class="unread-dot" title="New activity"></span>' : "";
     const isPinned = state.pinnedIds.has(s.id);
     const menuOpen = state.openMenuForId === s.id;
@@ -5624,6 +6004,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
         '<span class="status-dot ' + esc(s.status || "idle") + '"></span>' +
         unreadHtml +
         '<span class="session-label' + (s.uses_claude_credits ? ' claude-credits' : '') + '" title="' + esc((s.uses_claude_credits ? '[Claude API credits] ' : '') + (s.label || title)) + '">' + esc(title) + '</span>' +
+        qPill +
         kidsPill +
         '<span class="row-actions">' +
           (isPinned ? '<span class="row-pin-mark" title="Pinned">' + PIN_SVG + '</span>' : '') +
@@ -5679,9 +6060,44 @@ table.usage-table tr:last-child td { border-bottom: none; }
     return true;
   }
 
+  function projectForThread(threadId) {
+    if (!threadId) return null;
+    const pid = (state.threadProjects || {})[threadId];
+    if (!pid) return null;
+    return (state.projects || []).find(function (p) { return p.id === pid; }) || null;
+  }
+
   function renderSidebar() {
     updateHearth();
     updateWindowTitle();
+    const openProjCount = (state.projects || []).filter(function (p) { return p.status === "active" || p.status === "paused"; }).length;
+    if (el.projectsCountPill) {
+      el.projectsCountPill.style.display = openProjCount > 0 ? "inline-block" : "none";
+      el.projectsCountPill.textContent = String(openProjCount);
+    }
+    const activeProj = state.activeProjectId
+      ? (state.projects || []).find(function (p) { return p.id === state.activeProjectId; })
+      : null;
+    if (state.activeProjectId && !activeProj) {
+      state.activeProjectId = null;
+    }
+    if (el.activeProjectFilterBar) {
+      if (activeProj) {
+        el.activeProjectFilterBar.style.display = "flex";
+        el.activeProjectFilterBar.innerHTML =
+          '<span style="display:inline-flex;align-items:center;gap:6px;min-width:0;flex:1">' +
+            '<span class="project-dot" style="margin-top:0;background:' + esc(activeProj.color || "#e89c52") + '"></span>' +
+            '<strong style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(activeProj.name) + '</strong>' +
+          '</span>' +
+          '<span style="display:inline-flex;gap:4px;align-items:center;flex-shrink:0">' +
+            '<button class="btn-ghost" type="button" data-proj-new-thread="1" style="font-size:10.5px;padding:1px 6px">+ New</button>' +
+            '<button class="btn-ghost" type="button" data-proj-clear-filter="1" style="font-size:10.5px;padding:1px 6px">All &times;</button>' +
+          '</span>';
+      } else {
+        el.activeProjectFilterBar.style.display = "none";
+      }
+    }
+
     const archCount = state.sessions.filter(function (s) { return state.archivedIds.has(s.id) && matchesPackIsolation(s); }).length;
     el.archiveFilterBtn.textContent = archCount > 0 ? "Archived (" + archCount + ")" : "Archived";
     el.archiveFilterBtn.classList.toggle("active", state.showArchived);
@@ -5690,6 +6106,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
     const hasFilter = state.filter !== "all" || state.roleFilter !== "all" || q.length > 0;
 
     function matchesControls(s) {
+      if (activeProj && (state.threadProjects || {})[s.id] !== activeProj.id) return false;
       if (!matchesPackIsolation(s)) return false;
       if (state.filter !== "all" && s.source !== state.filter) return false;
       if (state.roleFilter !== "all" && normalizeRole(s.role) !== state.roleFilter) return false;
@@ -5735,9 +6152,15 @@ table.usage-table tr:last-child td { border-bottom: none; }
       return;
     }
 
-    const visibleSessions = state.sessions.filter(function (s) { return !state.archivedIds.has(s.id) && matchesPackIsolation(s); });
-    if (!visibleSessions.length) {
-      el.sessionList.innerHTML = '<div style="padding:24px 12px;text-align:center;color:var(--dim);font-size:12.5px">No active threads (check Archived)</div>';
+    const visibleSessions = state.sessions.filter(function (s) {
+      if (state.archivedIds.has(s.id) || !matchesPackIsolation(s)) return false;
+      if (activeProj && (state.threadProjects || {})[s.id] !== activeProj.id) return false;
+      return true;
+    });
+    if (!visibleSessions.length && !(Array.isArray(state.councils) && state.councils.length && !activeProj)) {
+      el.sessionList.innerHTML = activeProj
+        ? '<div style="padding:24px 12px;text-align:center;color:var(--dim);font-size:12.5px">No threads assigned to <strong>' + esc(activeProj.name) + '</strong> yet.<br><span style="font-size:11px">Assign via thread ⋯ menu or launch + New above.</span></div>'
+        : '<div style="padding:24px 12px;text-align:center;color:var(--dim);font-size:12.5px">No active threads (check Archived)</div>';
       return;
     }
 
@@ -5747,7 +6170,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
       byId.set(s.id, s);
       childrenMap.set(s.id, []);
     }
-    const pinnedList = visibleSessions.filter(function (s) { return state.pinnedIds.has(s.id); });
+    const pinnedList = activeProj ? [] : visibleSessions.filter(function (s) { return state.pinnedIds.has(s.id); });
     const pinnedSet = new Set(pinnedList.map(function (s) { return s.id; }));
 
     const roots = [];
@@ -5771,6 +6194,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
     }
     pinnedList.sort(function (a, b) { return latestDescTs(b) - latestDescTs(a); });
     roots.sort(function (a, b) {
+      if (activeProj) return latestDescTs(b) - latestDescTs(a);
       const aKids = (childrenMap.get(a.id) || []).length > 0 ? 0 : 1;
       const bKids = (childrenMap.get(b.id) || []).length > 0 ? 0 : 1;
       if (normalizeRole(a.role) === "alpha" && normalizeRole(b.role) !== "alpha") return -1;
@@ -5811,17 +6235,60 @@ table.usage-table tr:last-child td { border-bottom: none; }
       for (const p of pinnedList) {
         frag.appendChild(renderNode(p, 0));
       }
-      if (roots.length) {
+    }
+
+    const projList = Array.isArray(state.projects) ? state.projects : [];
+    if (!activeProj && projList.length) {
+      const projMap = new Map();
+      const unassignedRoots = [];
+      for (const p of projList) projMap.set(p.id, []);
+      for (const r of roots) {
+        const pid = (state.threadProjects || {})[r.id];
+        if (pid && projMap.has(pid)) projMap.get(pid).push(r);
+        else unassignedRoots.push(r);
+      }
+      for (const p of projList) {
+        const pRoots = projMap.get(p.id) || [];
+        if (!pRoots.length && p.status !== "active") continue;
+        pRoots.sort(function (a, b) { return latestDescTs(b) - latestDescTs(a); });
+        const collapsed = state.collapsedProjects.has(p.id);
+        const fHdr = document.createElement("div");
+        fHdr.className = "project-folder-head";
+        fHdr.innerHTML =
+          '<button type="button" class="project-folder-toggle" data-toggle-proj-folder="' + esc(p.id) + '" title="Toggle project threads">' +
+            '<span>' + (collapsed ? "&#9654;" : "&#9660;") + '</span>' +
+            '<span class="project-dot" style="margin-top:0;width:8px;height:8px;background:' + esc(p.color || "#e89c52") + '"></span>' +
+            '<span class="pf-name">' + esc(p.name) + '</span>' +
+            '<span class="kid-count">' + pRoots.length + '</span>' +
+          '</button>' +
+          '<button type="button" class="btn-ghost" data-isolate-proj="' + esc(p.id) + '" style="font-size:10px;padding:1px 5px" title="Open isolated project view">Focus</button>';
+        frag.appendChild(fHdr);
+        if (!collapsed) {
+          for (const pr of pRoots) frag.appendChild(renderNode(pr, 0));
+        }
+      }
+      if (unassignedRoots.length) {
+        const allHdr = document.createElement("div");
+        allHdr.className = "section-divider";
+        allHdr.textContent = "All Threads";
+        frag.appendChild(allHdr);
+        for (const ur of unassignedRoots) {
+          frag.appendChild(renderNode(ur, 0));
+        }
+      }
+    } else {
+      if (pinnedList.length && roots.length) {
         const allHdr = document.createElement("div");
         allHdr.className = "section-divider";
         allHdr.textContent = "All Threads";
         frag.appendChild(allHdr);
       }
+      for (const r of roots) {
+        frag.appendChild(renderNode(r, 0));
+      }
     }
-    for (const r of roots) {
-      frag.appendChild(renderNode(r, 0));
-    }
-    if (Array.isArray(state.councils)) {
+
+    if (!activeProj && Array.isArray(state.councils)) {
       const cHdr = document.createElement("div");
       cHdr.className = "council-list-hdr";
       cHdr.innerHTML = '<span>Councils (' + state.councils.length + ')</span><button class="btn-ghost" type="button" data-new-council="1" style="font-size:10.5px;padding:1px 6px">+ New</button>';
@@ -5832,7 +6299,9 @@ table.usage-table tr:last-child td { border-bottom: none; }
         btn.className = "session-item" + (state.activeCouncilId === c.id ? " active" : "");
         const names = (c.participants || []).map(function (p) { return "@" + p.handle; }).join(" + ");
         const st = c.status || "done";
-        btn.innerHTML = '<div class="session-title-row"><span class="session-title"><span class="status-dot ' + esc(st === "done" ? "completed" : st) + '"></span>' + esc((c.topic || "Council").slice(0, 44)) + '</span></div>'
+        const cqLen = ((state.messageQueues || {})["council:" + c.id] || []).length;
+        const cqBadge = cqLen > 0 ? ' <span class="queue-badge">Q:' + cqLen + '</span>' : "";
+        btn.innerHTML = '<div class="session-title-row"><span class="session-title"><span class="status-dot ' + esc(st === "done" ? "completed" : st) + '"></span>' + esc((c.topic || "Council").slice(0, 44)) + '</span>' + cqBadge + '</div>'
           + '<div class="session-meta"><span class="badge badge-claude">Council</span><span>' + esc(names) + '</span><span>' + esc(relTime(c.updated_at)) + '</span></div>';
         btn.addEventListener("click", function () { selectCouncil(c.id); });
         frag.appendChild(btn);
@@ -5903,6 +6372,18 @@ table.usage-table tr:last-child td { border-bottom: none; }
 
     el.hdrCwd.textContent = meta.cwd || "(no cwd)";
     el.hdrCwd.title = (meta.cwd || "") + (meta.git_branch ? " · branch: " + meta.git_branch : "");
+
+    if (el.hdrProjectBtn) {
+      const tProj = projectForThread(meta.id);
+      el.hdrProjectBtn.style.display = "inline-flex";
+      el.hdrProjectBtn.style.alignItems = "center";
+      el.hdrProjectBtn.style.gap = "5px";
+      if (tProj) {
+        el.hdrProjectBtn.innerHTML = '<span class="project-dot" style="margin-top:0;width:7px;height:7px;background:' + esc(tProj.color || "#e89c52") + '"></span><span>' + esc(tProj.name) + '</span>';
+      } else {
+        el.hdrProjectBtn.textContent = "+ Project";
+      }
+    }
 
     const prInfo = prPillData(meta.pr);
     if (prInfo && meta.pr && meta.pr.url) {
@@ -6018,11 +6499,13 @@ table.usage-table tr:last-child td { border-bottom: none; }
 
     const busy = status === "running" || state.replyInFlight;
     const canReply = Boolean(meta.can_reply);
-    el.replyInput.disabled = busy || !canReply;
-    el.replySend.disabled = busy || !canReply;
+    el.replyInput.disabled = !canReply;
+    el.replySend.disabled = !canReply;
     el.replyModel.disabled = busy || !canReply;
     el.replyEffort.disabled = busy || !canReply;
-    if (el.attachImgBtn) el.attachImgBtn.disabled = busy || !canReply;
+    if (el.attachImgBtn) el.attachImgBtn.disabled = !canReply;
+    el.replySend.textContent = (busy && canReply) ? "Queue" : "Send";
+    el.replySend.classList.toggle("queue-mode", Boolean(busy && canReply));
     if (!canReply) {
       if (meta.source === "antigravity") {
         el.replyInput.placeholder = "Live Antigravity IDE transcript (read-only) — reply in Antigravity IDE or spawn a Neon agent via + New Agent.";
@@ -6034,11 +6517,15 @@ table.usage-table tr:last-child td { border-bottom: none; }
         el.composerStatus.textContent = "Read-only session";
       }
     } else if (busy) {
-      el.replyInput.placeholder = "Agent is working...";
-      el.composerStatus.textContent = "Agent is working — stop or wait for completion";
+      el.replyInput.placeholder = "Agent is working — type to queue a follow-up message...";
+      el.composerStatus.textContent = "Enter to queue · Auto-sends when agent finishes";
     } else {
       el.replyInput.placeholder = "Message this agent directly...";
       el.composerStatus.textContent = "Enter to send · Shift+Enter for newline";
+    }
+    renderQueuedMessagesBar();
+    if (!busy && canReply && meta.id) {
+      maybeFlushMessageQueue("session:" + meta.id);
     }
   }
 
@@ -7031,6 +7518,9 @@ table.usage-table tr:last-child td { border-bottom: none; }
       state.alphas = data.alphas;
       renderMentionChips();
     }
+    if (Array.isArray(data.projects) || (data.thread_projects && typeof data.thread_projects === "object")) {
+      applyProjectsPayload(data);
+    }
     if (Array.isArray(data.pinned_ids)) {
       state.pinnedIds = new Set(data.pinned_ids);
       try { localStorage.setItem(PINS_LS_KEY, JSON.stringify(data.pinned_ids)); } catch (_) {}
@@ -7135,6 +7625,11 @@ table.usage-table tr:last-child td { border-bottom: none; }
       if (data.workload_guard) renderWorkloadGuard(data.workload_guard);
       maybeAutoArchivePups(nextSessions);
       renderSidebar();
+      for (const s of nextSessions) {
+        if (s.status !== "running" && s.can_reply && ((state.messageQueues || {})["session:" + s.id] || []).length) {
+          maybeFlushMessageQueue("session:" + s.id);
+        }
+      }
       if (!state.activeId && !state.activeCouncilId && !state.userClearedActive && state.sessions.length > 0 && state.view === "threads") {
         const firstVisible = state.sessions.find(function (s) { return !state.archivedIds.has(s.id); }) || state.sessions[0];
         if (firstVisible) await selectSession(firstVisible.id);
@@ -7456,6 +7951,278 @@ table.usage-table tr:last-child td { border-bottom: none; }
     } catch (_) {}
   }
 
+  function activeQueueKey() {
+    if (state.activeCouncilId) return "council:" + state.activeCouncilId;
+    if (state.activeId) return "session:" + state.activeId;
+    return null;
+  }
+
+  function isCurrentTargetBusy() {
+    if (state.activeCouncilId) {
+      return Boolean((state.activeCouncil && state.activeCouncil.status === "running") || state.replyInFlight);
+    }
+    if (state.activeMeta) {
+      return Boolean(state.activeMeta.status === "running" || state.replyInFlight);
+    }
+    return Boolean(state.replyInFlight);
+  }
+
+  function renderQueuedMessagesBar() {
+    if (!el.queuedMessagesBar) return;
+    const key = activeQueueKey();
+    const list = (key && state.view === "threads" && Array.isArray((state.messageQueues || {})[key]))
+      ? state.messageQueues[key]
+      : [];
+    if (!list.length) {
+      el.queuedMessagesBar.style.display = "none";
+      el.queuedMessagesBar.innerHTML = "";
+      return;
+    }
+    const busy = isCurrentTargetBusy();
+    const rowsHtml = list.map(function (item, idx) {
+      const oneLine = String(item.rawMsg || item.message || "").replace(/\s+/g, " ").trim() || "(attachment)";
+      const sendNowBtn = !busy
+        ? '<button type="button" class="btn-ghost" data-q-send-now="' + idx + '" style="font-size:10.5px;padding:1px 6px">Send Now</button>'
+        : "";
+      const upBtn = idx > 0
+        ? '<button type="button" class="btn-ghost" data-q-up="' + idx + '" style="font-size:10.5px;padding:1px 5px" title="Move up">&uarr;</button>'
+        : "";
+      return '<div class="queued-item">'
+        + '<span class="queued-idx">#' + (idx + 1) + '</span>'
+        + '<span class="queued-text" title="' + esc(item.message || "") + '">' + esc(oneLine) + '</span>'
+        + '<span class="queued-actions">'
+        + sendNowBtn + upBtn
+        + '<button type="button" class="btn-ghost" data-q-edit="' + idx + '" style="font-size:10.5px;padding:1px 6px">Edit</button>'
+        + '<button type="button" class="btn-ghost" data-q-remove="' + idx + '" style="font-size:10.5px;padding:1px 6px;color:var(--danger)" title="Remove">&times;</button>'
+        + '</span></div>';
+    }).join("");
+    el.queuedMessagesBar.innerHTML =
+      '<div class="queued-head">'
+      + '<span>Queued (' + list.length + ') &middot; ' + (busy ? "Will auto-send when agent finishes" : "Ready to dispatch") + '</span>'
+      + '<button type="button" class="btn-ghost" data-q-clear="1" style="font-size:10.5px;padding:1px 6px">Clear all</button>'
+      + '</div><div class="queued-list">' + rowsHtml + '</div>';
+    el.queuedMessagesBar.style.display = "flex";
+  }
+
+  function enqueueActiveMessage() {
+    const key = activeQueueKey();
+    if (!key) return false;
+    const rawMsg = el.replyInput.value.trim();
+    const attLines = state.attachments.map(function (a) { return "[Attached image: " + a.path + "]"; });
+    const msg = attLines.length ? (attLines.join("\n") + (rawMsg ? "\n\n" + rawMsg : "")) : rawMsg;
+    if (!msg) return false;
+    const list = Array.isArray(state.messageQueues[key]) ? state.messageQueues[key].slice() : [];
+    list.push({
+      id: "q_" + Date.now() + "_" + Math.random().toString(16).slice(2, 6),
+      rawMsg: rawMsg,
+      attachments: state.attachments.slice(),
+      message: msg,
+      model: el.replyModel ? el.replyModel.value : "",
+      effort: el.replyEffort ? el.replyEffort.value : "",
+      createdAt: new Date().toISOString(),
+    });
+    state.messageQueues[key] = list;
+    saveMessageQueues();
+    el.replyInput.value = "";
+    el.replyInput.style.height = "auto";
+    state.attachments = [];
+    renderAttachmentBar();
+    renderQueuedMessagesBar();
+    renderSidebar();
+    el.composerStatus.textContent = "Queued (#" + list.length + ") — will send automatically when ready";
+    return true;
+  }
+
+  async function dispatchQueuedSessionMessage(sessionId, item) {
+    const activeTarget = state.activeId === sessionId && !state.activeCouncilId;
+    if (activeTarget) {
+      el.replyError.classList.remove("show");
+      el.replyError.textContent = "";
+      state.replyInFlight = true;
+      updateHeader(state.activeMeta);
+    }
+    try {
+      const res = await fetch("/api/sessions/" + encodeURIComponent(sessionId) + "/reply", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          message: item.message,
+          model: item.model || "",
+          effort: item.effort || "",
+        }),
+      });
+      const data = await res.json().catch(function () { return {}; });
+      if (!res.ok) {
+        if (activeTarget) {
+          el.replyError.textContent = data.error || ("Failed to send queued reply (HTTP " + res.status + ")");
+          el.replyError.classList.add("show");
+        }
+        return false;
+      }
+      if (activeTarget) {
+        if (data.id && data.id !== state.activeId) {
+          await fetchSessions();
+          await selectSession(data.id);
+        } else {
+          await pollActive(true);
+        }
+      } else {
+        await fetchSessions();
+      }
+      return true;
+    } catch (err) {
+      if (activeTarget) {
+        el.replyError.textContent = "Network error sending queued reply: " + err.message;
+        el.replyError.classList.add("show");
+      }
+      return false;
+    } finally {
+      if (activeTarget) {
+        state.replyInFlight = false;
+        updateHeader(state.activeMeta);
+      }
+    }
+  }
+
+  async function dispatchQueuedCouncilMessage(councilId, item) {
+    const activeTarget = state.activeCouncilId === councilId;
+    if (activeTarget) {
+      state.replyInFlight = true;
+      el.replyError.classList.remove("show");
+    }
+    try {
+      const res = await fetch("/api/councils/" + encodeURIComponent(councilId) + "/message", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: item.message }),
+      });
+      const data = await res.json().catch(function () { return {}; });
+      if (!res.ok) {
+        if (activeTarget) {
+          el.replyError.textContent = data.error || ("HTTP " + res.status);
+          el.replyError.classList.add("show");
+        }
+        return false;
+      }
+      if (data.council && activeTarget) renderCouncilThread(data.council);
+      await fetchCouncils();
+      return true;
+    } catch (err) {
+      if (activeTarget) {
+        el.replyError.textContent = err.message;
+        el.replyError.classList.add("show");
+      }
+      return false;
+    } finally {
+      if (activeTarget) {
+        state.replyInFlight = false;
+        if (state.activeCouncil) renderCouncilThread(state.activeCouncil);
+      }
+    }
+  }
+
+  async function maybeFlushMessageQueue(key) {
+    if (!key || state.flushingQueueKeys.has(key)) return;
+    const queue = state.messageQueues[key];
+    if (!Array.isArray(queue) || !queue.length) return;
+    const item = queue.shift();
+    if (!queue.length) delete state.messageQueues[key];
+    saveMessageQueues();
+    renderQueuedMessagesBar();
+    renderSidebar();
+    state.flushingQueueKeys.add(key);
+    let ok = false;
+    try {
+      if (key.startsWith("council:")) {
+        ok = await dispatchQueuedCouncilMessage(key.slice("council:".length), item);
+      } else if (key.startsWith("session:")) {
+        ok = await dispatchQueuedSessionMessage(key.slice("session:".length), item);
+      }
+    } finally {
+      if (!ok) {
+        const cur = Array.isArray(state.messageQueues[key]) ? state.messageQueues[key].slice() : [];
+        cur.unshift(item);
+        state.messageQueues[key] = cur;
+        saveMessageQueues();
+        renderQueuedMessagesBar();
+        renderSidebar();
+      }
+      state.flushingQueueKeys.delete(key);
+    }
+  }
+
+  if (el.queuedMessagesBar) {
+    el.queuedMessagesBar.addEventListener("click", function (ev) {
+      const key = activeQueueKey();
+      if (!key || !Array.isArray(state.messageQueues[key])) return;
+      const list = state.messageQueues[key].slice();
+      if (ev.target.closest("[data-q-clear]")) {
+        delete state.messageQueues[key];
+        saveMessageQueues();
+        renderQueuedMessagesBar();
+        renderSidebar();
+        return;
+      }
+      const rem = ev.target.closest("[data-q-remove]");
+      if (rem) {
+        const idx = Number(rem.dataset.qRemove);
+        if (idx >= 0 && idx < list.length) list.splice(idx, 1);
+        if (list.length) state.messageQueues[key] = list;
+        else delete state.messageQueues[key];
+        saveMessageQueues();
+        renderQueuedMessagesBar();
+        renderSidebar();
+        return;
+      }
+      const up = ev.target.closest("[data-q-up]");
+      if (up) {
+        const idx = Number(up.dataset.qUp);
+        if (idx > 0 && idx < list.length) {
+          const tmp = list[idx - 1];
+          list[idx - 1] = list[idx];
+          list[idx] = tmp;
+          state.messageQueues[key] = list;
+          saveMessageQueues();
+          renderQueuedMessagesBar();
+        }
+        return;
+      }
+      const ed = ev.target.closest("[data-q-edit]");
+      if (ed) {
+        const idx = Number(ed.dataset.qEdit);
+        if (idx >= 0 && idx < list.length) {
+          const [picked] = list.splice(idx, 1);
+          if (list.length) state.messageQueues[key] = list;
+          else delete state.messageQueues[key];
+          saveMessageQueues();
+          if (picked.rawMsg != null) el.replyInput.value = picked.rawMsg;
+          else el.replyInput.value = picked.message || "";
+          if (Array.isArray(picked.attachments)) {
+            state.attachments = picked.attachments.slice();
+            renderAttachmentBar();
+          }
+          el.replyInput.style.height = "auto";
+          el.replyInput.style.height = Math.min(el.replyInput.scrollHeight, 160) + "px";
+          el.replyInput.focus();
+          renderQueuedMessagesBar();
+          renderSidebar();
+        }
+        return;
+      }
+      const sendNow = ev.target.closest("[data-q-send-now]");
+      if (sendNow && !isCurrentTargetBusy()) {
+        const idx = Number(sendNow.dataset.qSendNow);
+        if (idx > 0 && idx < list.length) {
+          const [picked] = list.splice(idx, 1);
+          list.unshift(picked);
+          state.messageQueues[key] = list;
+          saveMessageQueues();
+        }
+        maybeFlushMessageQueue(key);
+      }
+    });
+  }
+
   async function sendReply(forceApi) {
     if (state.activeCouncilId) {
       await sendCouncilMessage();
@@ -7464,7 +8231,12 @@ table.usage-table tr:last-child td { border-bottom: none; }
     const rawMsg = el.replyInput.value.trim();
     const attLines = state.attachments.map(function (a) { return "[Attached image: " + a.path + "]"; });
     const msg = attLines.length ? (attLines.join("\n") + (rawMsg ? "\n\n" + rawMsg : "")) : rawMsg;
-    if (!msg || !state.activeId || state.replyInFlight) return;
+    if (!msg || !state.activeId) return;
+    if (forceApi !== true && isCurrentTargetBusy()) {
+      enqueueActiveMessage();
+      return;
+    }
+    if (state.replyInFlight) return;
     el.replyError.classList.remove("show");
     el.replyError.textContent = "";
     state.replyInFlight = true;
@@ -7587,6 +8359,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
       label: computedLabel,
       prompt: el.newPrompt.value.trim(),
     };
+    if (state.activeProjectId) payload.project_id = state.activeProjectId;
     if (tier === "alpha") {
       const selfInit = Boolean(el.newAlphaSelfInit && el.newAlphaSelfInit.checked);
       const aName = (el.newAlphaName && el.newAlphaName.value || "").trim();
@@ -7677,6 +8450,240 @@ table.usage-table tr:last-child td { border-bottom: none; }
     el.archiveFilterBtn.classList.toggle("active", state.showArchived);
     renderSidebar();
   });
+
+  function applyProjectsPayload(data) {
+    if (!data || typeof data !== "object") return;
+    if (Array.isArray(data.projects)) state.projects = data.projects;
+    if (data.thread_projects && typeof data.thread_projects === "object" && !Array.isArray(data.thread_projects)) {
+      state.threadProjects = Object.assign({}, data.thread_projects);
+    }
+    renderProjectsView();
+    renderSidebar();
+    if (state.activeMeta) updateHeader(state.activeMeta);
+  }
+
+  async function fetchProjects() {
+    try {
+      const res = await fetch("/api/projects");
+      if (!res.ok) return;
+      const data = await res.json();
+      applyProjectsPayload(data);
+    } catch (_) {}
+  }
+
+  async function assignThreadToProject(threadId, projectId) {
+    try {
+      const res = await fetch("/api/projects/assign", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ thread_id: threadId, project_id: projectId || "" }),
+      });
+      const data = await res.json().catch(function () { return {}; });
+      if (res.ok) applyProjectsPayload(data);
+    } catch (_) {}
+  }
+
+  async function openProjectIsolated(projId) {
+    if (!projId) return;
+    state.activeProjectId = projId;
+    state.showArchived = false;
+    switchView("threads");
+    renderSidebar();
+    const matching = state.sessions.filter(function (s) {
+      return !state.archivedIds.has(s.id) && (state.threadProjects || {})[s.id] === projId;
+    }).sort(function (a, b) { return sessionTs(b) - sessionTs(a); });
+    if (matching.length && !matching.some(function (s) { return s.id === state.activeId; })) {
+      await selectSession(matching[0].id);
+    }
+  }
+
+  function renderProjectsView() {
+    if (!el.projectsList) return;
+    const allProjs = Array.isArray(state.projects) ? state.projects : [];
+    const filt = state.projectsStatusFilter || "open";
+    if (el.projectsFilterGroup) {
+      for (const btn of el.projectsFilterGroup.querySelectorAll("[data-proj-filter]")) {
+        btn.classList.toggle("active", btn.dataset.projFilter === filt);
+      }
+    }
+    const list = allProjs.filter(function (p) {
+      if (filt === "open") return p.status === "active" || p.status === "paused";
+      if (filt === "archived") return p.status === "archived" || p.status === "completed";
+      return true;
+    }).slice().sort(function (a, b) {
+      return String(b.last_activity_at || b.updated_at || "").localeCompare(String(a.last_activity_at || a.updated_at || ""));
+    });
+
+    if (!list.length) {
+      el.projectsList.innerHTML = '<div style="grid-column:1 / -1;padding:28px;text-align:center;color:var(--dim);font-size:13px;border:1px dashed var(--border);border-radius:12px">'
+        + (allProjs.length ? "No projects match this filter." : "No projects yet — use the Create Project form above to group your Threads.")
+        + '</div>';
+      return;
+    }
+
+    el.projectsList.innerHTML = list.map(function (p) {
+      const st = p.status || "active";
+      const runBit = p.running_count > 0 ? (' · ' + p.running_count + ' running') : "";
+      const spendVal = fmtMoney(p.spend_usd || 0, false);
+      const actTime = p.last_activity_at ? relTime(p.last_activity_at) : relTime(p.created_at);
+      return '<div class="project-card">'
+        + '<div class="project-card-head">'
+        + '<div style="display:flex;align-items:flex-start;gap:9px;min-width:0">'
+        + '<span class="project-dot" style="background:' + esc(p.color || "#e89c52") + '"></span>'
+        + '<div style="min-width:0"><strong style="font-size:14.5px">' + esc(p.name) + '</strong>'
+        + (p.cwd ? ('<div class="mono" style="font-size:11px;color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(p.cwd) + '</div>') : "")
+        + '</div></div>'
+        + '<span class="project-status-pill st-' + esc(st) + '">' + esc(st) + '</span>'
+        + '</div>'
+        + (p.description ? ('<div style="font-size:12.5px;color:var(--muted)">' + esc(p.description) + '</div>') : "")
+        + '<div class="project-metrics">'
+        + '<div class="project-metric"><span>Spend</span><strong>' + esc(spendVal) + '</strong></div>'
+        + '<div class="project-metric"><span>Threads</span><strong>' + String(p.thread_count || 0) + esc(runBit) + '</strong></div>'
+        + '<div class="project-metric"><span>Last Active</span><strong>' + esc(actTime || "just now") + '</strong></div>'
+        + '</div>'
+        + '<div class="project-card-actions">'
+        + '<select class="ctrl-select" data-proj-status="' + esc(p.id) + '" style="font-size:11.5px;padding:3px 7px">'
+        + '<option value="active"' + (st === "active" ? " selected" : "") + '>Active</option>'
+        + '<option value="paused"' + (st === "paused" ? " selected" : "") + '>Paused</option>'
+        + '<option value="completed"' + (st === "completed" ? " selected" : "") + '>Completed</option>'
+        + '<option value="archived"' + (st === "archived" ? " selected" : "") + '>Archived</option>'
+        + '</select>'
+        + '<div style="display:flex;gap:6px;align-items:center">'
+        + '<button class="btn-ghost" type="button" data-proj-delete="' + esc(p.id) + '" style="font-size:11px;padding:4px 8px;color:var(--danger)">Delete</button>'
+        + '<button class="btn-send" type="button" data-proj-open="' + esc(p.id) + '" style="font-size:11.5px;padding:5px 11px">Open Threads &rarr;</button>'
+        + '</div></div></div>';
+    }).join("");
+  }
+
+  if (el.toggleCreateProjectBtn && el.createProjectCard) {
+    el.toggleCreateProjectBtn.addEventListener("click", function () {
+      const showing = el.createProjectCard.style.display !== "none";
+      el.createProjectCard.style.display = showing ? "none" : "flex";
+      if (!showing && el.projNameInput) el.projNameInput.focus();
+    });
+  }
+  if (el.cancelCreateProjectBtn && el.createProjectCard) {
+    el.cancelCreateProjectBtn.addEventListener("click", function () {
+      el.createProjectCard.style.display = "none";
+    });
+  }
+  if (el.projectsFilterGroup) {
+    el.projectsFilterGroup.addEventListener("click", function (ev) {
+      const btn = ev.target.closest("[data-proj-filter]");
+      if (!btn) return;
+      state.projectsStatusFilter = btn.dataset.projFilter || "open";
+      renderProjectsView();
+    });
+  }
+  if (el.createProjectBtn) {
+    el.createProjectBtn.addEventListener("click", async function () {
+      const name = (el.projNameInput && el.projNameInput.value || "").trim();
+      if (!name) {
+        if (el.projCreateMsg) { el.projCreateMsg.textContent = "Project name is required"; el.projCreateMsg.style.color = "var(--danger)"; }
+        if (el.projNameInput) el.projNameInput.focus();
+        return;
+      }
+      el.createProjectBtn.disabled = true;
+      if (el.projCreateMsg) { el.projCreateMsg.textContent = "Creating..."; el.projCreateMsg.style.color = "var(--dim)"; }
+      try {
+        const res = await fetch("/api/projects", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            name: name,
+            cwd: (el.projCwdInput && el.projCwdInput.value || "").trim(),
+            status: el.projStatusSelect ? el.projStatusSelect.value : "active",
+            color: el.projColorSelect ? el.projColorSelect.value : "#e89c52",
+            description: (el.projDescInput && el.projDescInput.value || "").trim(),
+          }),
+        });
+        const data = await res.json().catch(function () { return {}; });
+        if (!res.ok) {
+          if (el.projCreateMsg) { el.projCreateMsg.textContent = data.error || ("HTTP " + res.status); el.projCreateMsg.style.color = "var(--danger)"; }
+          return;
+        }
+        if (el.projNameInput) el.projNameInput.value = "";
+        if (el.projDescInput) el.projDescInput.value = "";
+        if (el.projCreateMsg) { el.projCreateMsg.textContent = "Created"; el.projCreateMsg.style.color = "var(--ok)"; }
+        applyProjectsPayload(data);
+      } catch (err) {
+        if (el.projCreateMsg) { el.projCreateMsg.textContent = err.message; el.projCreateMsg.style.color = "var(--danger)"; }
+      } finally {
+        el.createProjectBtn.disabled = false;
+      }
+    });
+  }
+  if (el.projectsList) {
+    el.projectsList.addEventListener("click", async function (ev) {
+      const openBtn = ev.target.closest("[data-proj-open]");
+      if (openBtn) {
+        await openProjectIsolated(openBtn.dataset.projOpen);
+        return;
+      }
+      const delBtn = ev.target.closest("[data-proj-delete]");
+      if (delBtn) {
+        const pid = delBtn.dataset.projDelete;
+        try {
+          const res = await fetch("/api/projects/" + encodeURIComponent(pid), { method: "DELETE" });
+          const data = await res.json().catch(function () { return {}; });
+          if (res.ok) {
+            if (state.activeProjectId === pid) state.activeProjectId = null;
+            applyProjectsPayload(data);
+          }
+        } catch (_) {}
+      }
+    });
+    el.projectsList.addEventListener("change", async function (ev) {
+      const sel = ev.target.closest("[data-proj-status]");
+      if (!sel) return;
+      const pid = sel.dataset.projStatus;
+      try {
+        const res = await fetch("/api/projects/" + encodeURIComponent(pid), {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ status: sel.value }),
+        });
+        const data = await res.json().catch(function () { return {}; });
+        if (res.ok) applyProjectsPayload(data);
+      } catch (_) {}
+    });
+  }
+  if (el.activeProjectFilterBar) {
+    el.activeProjectFilterBar.addEventListener("click", function (ev) {
+      if (ev.target.closest("[data-proj-clear-filter]")) {
+        state.activeProjectId = null;
+        renderSidebar();
+        return;
+      }
+      if (ev.target.closest("[data-proj-new-thread]") && el.openNewModal) {
+        el.openNewModal.click();
+      }
+    });
+  }
+  if (el.sessionList) {
+    el.sessionList.addEventListener("click", function (ev) {
+      const tog = ev.target.closest("[data-toggle-proj-folder]");
+      if (tog) {
+        const pid = tog.dataset.toggleProjFolder;
+        if (state.collapsedProjects.has(pid)) state.collapsedProjects.delete(pid);
+        else state.collapsedProjects.add(pid);
+        renderSidebar();
+        return;
+      }
+      const iso = ev.target.closest("[data-isolate-proj]");
+      if (iso) {
+        openProjectIsolated(iso.dataset.isolateProj);
+      }
+    });
+  }
+  if (el.hdrProjectBtn) {
+    el.hdrProjectBtn.addEventListener("click", function (ev) {
+      ev.stopPropagation();
+      if (!state.activeMeta) return;
+      if (state.openMenuForId === state.activeMeta.id) { closeRowMenu(); return; }
+      openRowMenu(state.activeMeta, el.hdrProjectBtn);
+    });
+  }
 
   el.hdrPinBtn.addEventListener("click", function () {
     if (state.activeId) togglePin(state.activeId);
@@ -9425,10 +10432,24 @@ table.usage-table tr:last-child td { border-bottom: none; }
     anchorBtn.classList.add("open");
     const isPinned = state.pinnedIds.has(s.id);
     const isArchived = state.archivedIds.has(s.id);
+    const curProjId = (state.threadProjects || {})[s.id] || "";
+    const projBtns = (state.projects || []).map(function (p) {
+      const checked = p.id === curProjId ? "&#10003; " : "";
+      return '<button type="button" class="row-menu-item" data-row-act="assign-proj" data-proj-id="' + esc(p.id) + '">' +
+        '<span class="project-dot" style="margin-top:0;width:8px;height:8px;background:' + esc(p.color || "#e89c52") + '"></span>' +
+        '<span>' + checked + esc(p.name) + '</span></button>';
+    }).join("");
+    const removeProjBtn = curProjId
+      ? '<button type="button" class="row-menu-item" data-row-act="unassign-proj"><span>&times; Remove from project</span></button>'
+      : "";
     el.rowActionMenu.innerHTML =
       '<button type="button" class="row-menu-item" data-row-act="pin">' + PIN_SVG + '<span>' + (isPinned ? "Unpin thread" : "Pin thread") + '</span></button>' +
       '<button type="button" class="row-menu-item" data-row-act="rename">&#9998;<span>Rename</span></button>' +
-      '<button type="button" class="row-menu-item" data-row-act="archive">' + ARCHIVE_SVG + '<span>' + (isArchived ? "Unarchive thread" : "Archive thread") + '</span></button>';
+      '<button type="button" class="row-menu-item" data-row-act="archive">' + ARCHIVE_SVG + '<span>' + (isArchived ? "Unarchive thread" : "Archive thread") + '</span></button>' +
+      '<div style="height:1px;background:var(--border);margin:4px 0"></div>' +
+      '<div style="font-size:10px;color:var(--dim);padding:2px 8px;text-transform:uppercase;letter-spacing:0.05em">Project</div>' +
+      projBtns + removeProjBtn +
+      '<button type="button" class="row-menu-item" data-row-act="new-proj"><span>+ New project...</span></button>';
     el.rowActionMenu.style.display = "flex";
     el.rowActionMenu.classList.add("open");
     const rect = anchorBtn.getBoundingClientRect();
@@ -9740,6 +10761,14 @@ table.usage-table tr:last-child td { border-bottom: none; }
     if (act === "pin") togglePin(sid);
     else if (act === "archive") toggleArchive(sid);
     else if (act === "rename") openRenameModal(sess);
+    else if (act === "assign-proj" && item.dataset.projId) assignThreadToProject(sid, item.dataset.projId);
+    else if (act === "unassign-proj") assignThreadToProject(sid, "");
+    else if (act === "new-proj") {
+      switchView("projects");
+      if (el.createProjectCard) el.createProjectCard.style.display = "flex";
+      if (el.projCwdInput && sess && sess.cwd) el.projCwdInput.value = sess.cwd;
+      if (el.projNameInput) el.projNameInput.focus();
+    }
   });
   document.addEventListener("click", function (ev) {
     if (!state.openMenuForId) return;
@@ -10203,8 +11232,32 @@ table.usage-table tr:last-child td { border-bottom: none; }
       if (Array.isArray(data.councils)) {
         state.councils = data.councils;
         renderSidebar();
+        for (const c of data.councils) {
+          if (c.status !== "running" && ((state.messageQueues || {})["council:" + c.id] || []).length) {
+            maybeFlushMessageQueue("council:" + c.id);
+          }
+        }
       }
     } catch (_) {}
+  }
+
+  function councilRenderSig(c) {
+    const turns = Array.isArray(c.turns) ? c.turns : [];
+    return [
+      c.id,
+      c.status || "",
+      c.interrupted ? "1" : "0",
+      turns.map(function (t) {
+        return [
+          t.id || "",
+          t.status || "",
+          String(t.text || "").length,
+          t.activity || "",
+          Array.isArray(t.steps) ? t.steps.length : 0,
+          t.error || "",
+        ].join(":");
+      }).join("|"),
+    ].join(";");
   }
 
   function renderCouncilThread(c) {
@@ -10219,6 +11272,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
     el.hdrModel.textContent = (c.participants || []).map(function (p) { return p.name; }).join(" ↔ ");
     el.hdrEffort.style.display = "none";
     el.hdrCwd.textContent = c.cwd || state.defaultCwd || "(default cwd)";
+    if (el.hdrProjectBtn) el.hdrProjectBtn.style.display = "none";
     el.hdrPr.style.display = "none";
     el.hdrSid.style.display = "none";
     el.hdrDrawerBtn.style.display = "none";
@@ -10238,31 +11292,87 @@ table.usage-table tr:last-child td { border-bottom: none; }
     el.composerStopBtn.style.display = running ? "inline-flex" : "none";
     el.replyModel.disabled = true;
     el.replyEffort.disabled = true;
-    el.replyInput.disabled = running;
-    el.replySend.disabled = running;
-    el.replyInput.placeholder = running ? "Council Alphas are deliberating..." : "Guide the Council or target an Alpha with @handle...";
+    el.replyInput.disabled = false;
+    el.replySend.disabled = false;
+    el.replySend.textContent = running ? "Queue" : "Send";
+    el.replySend.classList.toggle("queue-mode", running);
+    el.replyInput.placeholder = running
+      ? "Alphas are deliberating — type to queue a follow-up..."
+      : "Guide the Council or target an Alpha with @handle...";
+    el.composerStatus.textContent = running
+      ? "Enter to queue · Auto-sends when round finishes"
+      : "Enter to send · Shift+Enter for newline";
+    renderQueuedMessagesBar();
 
-    const turns = Array.isArray(c.turns) ? c.turns : [];
-    const alphaColorMap = {};
-    for (const p of (c.participants || [])) {
-      alphaColorMap[p.handle] = p.color || "#e89c52";
+    const sig = councilRenderSig(c);
+    if (sig !== state.lastCouncilSig) {
+      const sc = el.threadScroll;
+      const nearBottom = !sc || (sc.scrollHeight - sc.scrollTop - sc.clientHeight) <= 150;
+      state.lastCouncilSig = sig;
+      const turns = Array.isArray(c.turns) ? c.turns : [];
+      const alphaColorMap = {};
+      for (const p of (c.participants || [])) {
+        alphaColorMap[p.handle] = p.color || "#e89c52";
+      }
+      const turnsHtml = turns.map(function (t) {
+        const isUser = t.speaker_type === "user";
+        const isStreaming = t.status === "streaming";
+        const bg = isUser ? "#e89c52" : (alphaColorMap[t.handle] || "#5bc0eb");
+        const initials = (t.speaker || "A").slice(0, 1).toUpperCase();
+        const handleTag = t.handle ? (' <span class="mono" style="color:var(--dim);font-weight:400">@' + esc(t.handle) + '</span>') : "";
+        const modTag = t.model ? ('<span class="badge badge-' + badgeFamily(t.model) + '">' + esc(displayModelLabel(t.model)) + '</span>') : "";
+        const liveTag = isStreaming
+          ? ('<span class="council-live-pill"><span class="council-pulse-dot"></span><span>' + esc(t.activity || "Deliberating...") + '</span></span>')
+          : "";
+        const steps = Array.isArray(t.steps) ? t.steps : [];
+        let stepsHtml = "";
+        if (steps.length) {
+          const stepsInner = steps.map(function (st) {
+            const kLbl = st.kind === "thought" ? "thought" : (st.name || "tool");
+            return '<div class="work-step" style="padding:3px 8px;display:flex;gap:8px;font-size:11.5px;color:var(--muted)">'
+              + '<span class="work-step-kind">' + esc(kLbl) + '</span>'
+              + '<span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(st.summary || "") + '</span>'
+              + '</div>';
+          }).join("");
+          stepsHtml = '<details class="work-group"' + (isStreaming ? " open" : "") + ' style="margin-bottom:8px">'
+            + '<summary><span class="chev">&#9654;</span><span class="work-group-title">' + (isStreaming ? "Deliberating" : "Worked") + '</span><span class="work-group-meta"> · ' + steps.length + ' steps</span></summary>'
+            + '<div class="work-group-list">' + stepsInner + '</div></details>';
+        }
+        let body = "";
+        if (t.error) {
+          body = '<div style="color:var(--danger);font-size:12.5px">Error: ' + esc(t.error) + '</div>';
+        } else if (t.text) {
+          body = '<div class="msg-body">' + renderMarkdown(t.text) + (isStreaming ? '<span class="stream-cursor"></span>' : "") + '</div>';
+        } else if (isStreaming) {
+          body = '<div style="font-size:12.5px;color:var(--dim);font-style:italic">' + esc(t.activity || "Thinking...") + '</div>';
+        }
+        return '<div class="council-turn' + (isUser ? ' user' : '') + (isStreaming ? ' streaming' : '') + '">'
+          + '<div class="council-turn-head"><div class="council-speaker">'
+          + '<span class="council-avatar" style="background:' + esc(bg) + '">' + esc(initials) + '</span>'
+          + '<span>' + esc(t.speaker || "Alpha") + handleTag + '</span>' + modTag + liveTag
+          + '</div><span class="mono" style="color:var(--dim);font-size:11px">Round ' + esc(t.round) + ' · ' + esc(relTime(t.timestamp)) + '</span></div>'
+          + stepsHtml + body + '</div>';
+      }).join("");
+
+      let tailHtml = "";
+      const hasStreaming = turns.some(function (t) { return t.status === "streaming"; });
+      if (running && !hasStreaming) {
+        const sp = c.active_speaker || {};
+        const who = sp.name ? (sp.name + (sp.handle ? " (@" + sp.handle + ")" : "")) : "Next Alpha";
+        tailHtml = '<div class="council-live-banner"><span style="display:inline-flex;align-items:center;gap:8px"><span class="council-pulse-dot"></span><span>Preparing ' + esc(who) + ' (Round ' + esc(sp.round || 1) + ' of ' + esc(c.max_rounds || 1) + ')...</span></span></div>';
+      } else if (c.interrupted && c.status === "stopped") {
+        tailHtml = '<div class="council-interrupted-banner">'
+          + '<span>This council was interrupted when the server restarted.</span>'
+          + '<button class="btn-send" type="button" data-resume-council="1" style="font-size:11.5px;padding:4px 10px">Resume Council</button>'
+          + '</div>';
+      }
+      el.threadInner.innerHTML = turnsHtml + tailHtml;
+      if (nearBottom && sc) sc.scrollTop = sc.scrollHeight;
     }
-    el.threadInner.innerHTML = turns.map(function (t) {
-      const isUser = t.speaker_type === "user";
-      const bg = isUser ? "#e89c52" : (alphaColorMap[t.handle] || "#5bc0eb");
-      const initials = (t.speaker || "A").slice(0, 1).toUpperCase();
-      const handleTag = t.handle ? (' <span class="mono" style="color:var(--dim);font-weight:400">@' + esc(t.handle) + '</span>') : "";
-      const modTag = t.model ? ('<span class="badge badge-' + badgeFamily(t.model) + '">' + esc(displayModelLabel(t.model)) + '</span>') : "";
-      const body = t.error
-        ? ('<div style="color:var(--danger);font-size:12.5px">Error: ' + esc(t.error) + '</div>')
-        : ('<div class="msg-body">' + renderMarkdown(t.text || "") + '</div>');
-      return '<div class="council-turn' + (isUser ? ' user' : '') + '">'
-        + '<div class="council-turn-head"><div class="council-speaker">'
-        + '<span class="council-avatar" style="background:' + esc(bg) + '">' + esc(initials) + '</span>'
-        + '<span>' + esc(t.speaker || "Alpha") + handleTag + '</span>' + modTag
-        + '</div><span class="mono" style="color:var(--dim);font-size:11px">Round ' + esc(t.round) + ' · ' + esc(relTime(t.timestamp)) + '</span></div>'
-        + body + '</div>';
-    }).join("");
+
+    if (!running && !state.replyInFlight) {
+      maybeFlushMessageQueue("council:" + c.id);
+    }
   }
 
   async function selectCouncil(cid) {
@@ -10271,6 +11381,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
     state.activeId = null;
     state.activeMeta = null;
     state.activeCouncilId = cid;
+    state.lastCouncilSig = "";
     state.userClearedActive = false;
     if (state.view !== "threads") switchView("threads");
     if (isMobileLayout()) setSidebarCollapsed(true, false);
@@ -10290,7 +11401,12 @@ table.usage-table tr:last-child td { border-bottom: none; }
 
   async function sendCouncilMessage() {
     const msg = (el.replyInput.value || "").trim();
-    if (!msg || !state.activeCouncilId || state.replyInFlight) return;
+    if (!msg || !state.activeCouncilId) return;
+    if (isCurrentTargetBusy()) {
+      enqueueActiveMessage();
+      return;
+    }
+    if (state.replyInFlight) return;
     state.replyInFlight = true;
     el.replyError.classList.remove("show");
     try {
@@ -10314,7 +11430,18 @@ table.usage-table tr:last-child td { border-bottom: none; }
       el.replyError.classList.add("show");
     } finally {
       state.replyInFlight = false;
+      if (state.activeCouncil) renderCouncilThread(state.activeCouncil);
     }
+  }
+  if (el.threadInner) {
+    el.threadInner.addEventListener("click", async function (ev) {
+      const rBtn = ev.target.closest("[data-resume-council]");
+      if (!rBtn || !state.activeCouncilId) return;
+      rBtn.disabled = true;
+      await dispatchQueuedCouncilMessage(state.activeCouncilId, {
+        message: "Continue the council deliberation from where we left off.",
+      });
+    });
   }
 
   function openCouncilModal() {
@@ -10406,6 +11533,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
       fetchCouncils();
       if (state.view === "usage") fetchUsage();
       if (state.view === "tasks") fetchTasks();
+      if (state.view === "projects") fetchProjects();
     }
   }, 1200);
 })();
