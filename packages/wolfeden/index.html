@@ -2233,6 +2233,10 @@ details.work-step > summary:hover {
   flex-direction: column;
   gap: 7px;
 }
+.live-steps-card.anchored {
+  max-width: 920px;
+  margin: 8px 0 10px;
+}
 .live-step-row {
   display: flex;
   align-items: center;
@@ -6146,6 +6150,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
     toolCards: new Map(),
     activeWorkGroup: null,
     liveSteps: [],
+    liveStepsAnchorEl: null,
     liveFocus: "",
     liveFocusExplicit: false,
     liveFocusSince: null,
@@ -9597,6 +9602,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
 
   function resetProgressDock() {
     state.liveSteps = [];
+    state.liveStepsAnchorEl = null;
     state.liveFocus = "";
     state.liveFocusExplicit = false;
     state.liveFocusSince = null;
@@ -9610,6 +9616,44 @@ table.usage-table tr:last-child td { border-bottom: none; }
       el.threadProgressDock.innerHTML = "";
       el.threadProgressDock.style.display = "none";
     }
+  }
+
+  function areStepsAllTerminal(steps) {
+    if (!Array.isArray(steps) || !steps.length) return false;
+    return steps.every(function (st) {
+      const s = st && st.status;
+      return s === "done" || s === "skipped" || s === "failed";
+    });
+  }
+
+  function buildStepsCardInnerHtml(steps, finalizeInProgress) {
+    let html = "";
+    for (const st of steps) {
+      const effSt = (finalizeInProgress && st.status === "in_progress") ? "done" : st.status;
+      html += '<div class="live-step-row ' + esc(effSt) + '">' +
+        stepStatusIconHtml(effSt) +
+        '<span>' + esc(st.title || "(step)") + '</span>' +
+      '</div>';
+    }
+    return html;
+  }
+
+  function anchorLiveStepsInline(finalizeInProgress) {
+    const steps = Array.isArray(state.liveSteps) ? state.liveSteps : [];
+    if (!steps.length || !el.threadInner) return;
+    const card = document.createElement("div");
+    card.className = "live-steps-card anchored";
+    card.innerHTML = buildStepsCardInnerHtml(steps, Boolean(finalizeInProgress));
+    const anchor = state.liveStepsAnchorEl;
+    if (anchor && anchor.parentNode === el.threadInner) {
+      anchor.insertAdjacentElement("afterend", card);
+    } else {
+      el.threadInner.appendChild(card);
+    }
+    state.liveSteps = [];
+    state.liveStepsAnchorEl = null;
+    state.liveTaskMap.clear();
+    state.liveTaskSeq = 0;
   }
 
   function stepStatusIconHtml(status) {
@@ -9639,8 +9683,13 @@ table.usage-table tr:last-child td { border-bottom: none; }
       return;
     }
     const isRunning = Boolean(state.activeMeta && state.activeMeta.status === "running");
-    const steps = Array.isArray(state.liveSteps) ? state.liveSteps : [];
-    const hasSteps = steps.length > 0;
+    let steps = Array.isArray(state.liveSteps) ? state.liveSteps : [];
+    if (!isRunning && steps.length > 0) {
+      const stName = state.activeMeta ? String(state.activeMeta.status || "") : "";
+      anchorLiveStepsInline(stName === "done" || stName === "idle");
+      steps = [];
+    }
+    const hasSteps = isRunning && steps.length > 0;
     const focusTxt = String(state.liveFocus || "").trim();
     const showFocus = isRunning && Boolean(focusTxt || hasSteps);
 
@@ -9655,15 +9704,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
 
     let html = "";
     if (hasSteps) {
-      html += '<div class="live-steps-card">';
-      for (const st of steps) {
-        const effSt = (!isRunning && st.status === "in_progress") ? "done" : st.status;
-        html += '<div class="live-step-row ' + esc(effSt) + '">' +
-          stepStatusIconHtml(effSt) +
-          '<span>' + esc(st.title || "(step)") + '</span>' +
-        '</div>';
-      }
-      html += '</div>';
+      html += '<div class="live-steps-card">' + buildStepsCardInnerHtml(steps, false) + '</div>';
     }
     if (showFocus) {
       const label = focusTxt || (steps.find(function (x) { return x.status === "in_progress"; }) || {}).activeForm || (steps.find(function (x) { return x.status === "in_progress"; }) || {}).title || "Working...";
@@ -9718,7 +9759,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
     if (out.length) state.liveSteps = out;
   }
 
-  function ingestProgressToolItem(item) {
+  function ingestProgressToolItem(item, workGroupRootEl) {
     if (!item || item.kind !== "tool_use") return;
     const rawName = String(item.name || "");
     const toolNorm = rawName.replace(/^default_api:/i, "").toLowerCase();
@@ -9737,6 +9778,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
             status: normalizeStepStatus(st && st.status),
           };
         });
+        if (workGroupRootEl) state.liveStepsAnchorEl = workGroupRootEl;
       }
       return;
     }
@@ -9759,6 +9801,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
             status: normalizeStepStatus(t && t.status),
           };
         });
+        if (workGroupRootEl) state.liveStepsAnchorEl = workGroupRootEl;
         const active = state.liveSteps.find(function (x) { return x.status === "in_progress"; });
         if (active && (active.activeForm || active.title)) {
           state.liveFocus = active.activeForm || active.title;
@@ -9778,6 +9821,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
         status: normalizeStepStatus(inp.status || "pending"),
       });
       syncTaskMapToSteps();
+      if (workGroupRootEl) state.liveStepsAnchorEl = workGroupRootEl;
       return;
     }
     if (toolNorm === "taskupdate" && inp.taskId != null) {
@@ -9792,6 +9836,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
           if (inp.activeForm) cur.activeForm = String(inp.activeForm);
         }
         syncTaskMapToSteps();
+        if (workGroupRootEl) state.liveStepsAnchorEl = workGroupRootEl;
         if (cur.status === "in_progress" && (cur.activeForm || cur.subject)) {
           state.liveFocus = cur.activeForm || cur.subject;
           state.liveFocusExplicit = true;
@@ -9856,6 +9901,9 @@ table.usage-table tr:last-child td { border-bottom: none; }
 
     if (item.kind === "user") {
       closeActiveWorkGroup(item.timestamp);
+      if (state.liveSteps.length > 0) {
+        anchorLiveStepsInline(true);
+      }
       const senderLabel = item.sender || "You";
       const isAgent = item.sender_type === "agent" || (senderLabel !== "You" && senderLabel.toLowerCase() !== "user");
       const agentTag = isAgent ? '<span class="msg-agent-tag">Agent</span>' : "";
@@ -9871,6 +9919,9 @@ table.usage-table tr:last-child td { border-bottom: none; }
 
     if (item.kind === "assistant") {
       closeActiveWorkGroup(item.timestamp);
+      if (areStepsAllTerminal(state.liveSteps)) {
+        anchorLiveStepsInline(false);
+      }
       const div = document.createElement("div");
       div.className = "msg-assistant";
       const rawMod = item.model || "Assistant";
@@ -9912,8 +9963,8 @@ table.usage-table tr:last-child td { border-bottom: none; }
     }
 
     if (item.kind === "tool_use") {
-      ingestProgressToolItem(item);
       const group = ensureWorkGroup(parseItemTs(item.timestamp));
+      ingestProgressToolItem(item, group.rootEl);
       group.toolCount += 1;
       group.pendingTools += 1;
       const det = document.createElement("details");
@@ -9960,6 +10011,9 @@ table.usage-table tr:last-child td { border-bottom: none; }
 
     if (item.kind === "system_result") {
       closeActiveWorkGroup(item.timestamp, item.duration_ms);
+      if (state.liveSteps.length > 0) {
+        anchorLiveStepsInline(!item.is_error);
+      }
       const div = document.createElement("div");
       div.className = "sys-result" + (item.is_error ? " err" : "");
       const bits = [];

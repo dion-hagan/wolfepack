@@ -245,6 +245,13 @@ class TestAssistantSnippetFallback(unittest.TestCase):
         finally:
             server.WOLFEDEN_CONFIG_PATH = orig_cfg_path
 
+    def test_completed_checklist_anchors_inline_instead_of_bottom_dock(self):
+        html = (WOLFEDEN_DIR / "index.html").read_text(encoding="utf-8")
+        self.assertIn(".live-steps-card.anchored", html)
+        self.assertIn("function areStepsAllTerminal(", html)
+        self.assertIn("function anchorLiveStepsInline(", html)
+        self.assertIn("const hasSteps = isRunning && steps.length > 0;", html)
+
 
 if __name__ == "__main__":
     unittest.main()
