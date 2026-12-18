@@ -16,6 +16,7 @@ import urllib.error
 import urllib.request
 
 ANTIGRAVITY_BRAIN_DIR = pathlib.Path.home() / ".gemini" / "antigravity" / "brain"
+ANTIGRAVITY_CLI_BRAIN_DIR = pathlib.Path.home() / ".gemini" / "antigravity-cli" / "brain"
 _CONV_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{4,120}$")
 RUNNING_RECENT_SECONDS = 15.0
 DEFAULT_CONTEXT_WINDOW = 1_000_000
@@ -32,6 +33,8 @@ _ADDITIONAL_META_RE = re.compile(r"<ADDITIONAL_METADATA>.*?</ADDITIONAL_METADATA
 _SETTINGS_CHANGE_RE = re.compile(r"<USER_SETTINGS_CHANGE>.*?</USER_SETTINGS_CHANGE>", re.DOTALL)
 _USER_REQ_TAG_RE = re.compile(r"</?USER_REQUEST>")
 _CONV_ID_EXTRACT_RE = re.compile(r'"conversationId"\s*:\s*"([A-Za-z0-9][A-Za-z0-9._-]{4,120})"')
+_SYS_MSG_SENDER_RE = re.compile(r"\[Message\][^\n]*\bsender=([A-Za-z0-9][A-Za-z0-9._-]{4,120})\b")
+_SYS_MSG_CONTENT_RE = re.compile(r"\[Message\][^\n]*\bcontent=([^\n]+)")
 _FILE_EXT_RE = re.compile(r"\.[A-Za-z0-9]{1,8}$")
 
 _DIR_ARG_KEYS = (
@@ -150,7 +153,7 @@ def _tool_summary(name, tool_input):
 
 def _is_antigravity_internal_path(path_str):
     norm = path_str.replace("\\", "/").lower()
-    return "/.gemini/antigravity/" in norm
+    return "/.gemini/antigravity/" in norm or "/.gemini/antigravity-cli/" in norm
 
 
 def _candidate_to_dir(raw_path, allow_internal=False):
@@ -270,25 +273,55 @@ def _format_display_title(label, conv_id, is_subagent, role_hint=""):
     return prefix + short
 
 
+def _brain_roots(brain_dir=None):
+    """Return ordered list of brain directories to scan (IDE + CLI by default)."""
+    if brain_dir is not None:
+        if isinstance(brain_dir, (list, tuple, set)):
+            raw_roots = [pathlib.Path(d) for d in brain_dir if d is not None]
+        else:
+            raw_roots = [pathlib.Path(brain_dir)]
+    else:
+        raw_roots = [ANTIGRAVITY_BRAIN_DIR, ANTIGRAVITY_CLI_BRAIN_DIR]
+    out = []
+    seen = set()
+    for root in raw_roots:
+        key = str(root)
+        if key not in seen:
+            seen.add(key)
+            out.append(root)
+    return out
+
+
 def _brain_root(brain_dir):
     return pathlib.Path(brain_dir) if brain_dir is not None else ANTIGRAVITY_BRAIN_DIR
 
 
 def _resolve_transcript_path(conv_id, brain_dir=None):
-    """Validate conv_id and resolve transcript.jsonl inside brain_dir, raising LookupError otherwise."""
+    """Validate conv_id and resolve transcript.jsonl inside brain_dir(s), raising LookupError otherwise."""
     if not isinstance(conv_id, str) or not _CONV_ID_RE.match(conv_id) or ".." in conv_id:
         raise LookupError("invalid conversation id")
-    root = _brain_root(brain_dir)
-    try:
-        base = root.resolve()
-        target = (base / conv_id / ".system_generated" / "logs" / "transcript.jsonl").resolve()
-    except OSError as exc:
-        raise LookupError("invalid conversation path") from exc
-    if target == base or base not in target.parents:
-        raise LookupError("invalid conversation path")
-    if not target.is_file():
+    best_target = None
+    best_mtime_ns = -1
+    for root in _brain_roots(brain_dir):
+        try:
+            base = root.resolve()
+            target = (base / conv_id / ".system_generated" / "logs" / "transcript.jsonl").resolve()
+        except OSError:
+            continue
+        if target == base or base not in target.parents:
+            continue
+        try:
+            if not target.is_file():
+                continue
+            mtime_ns = target.stat().st_mtime_ns
+        except OSError:
+            continue
+        if best_target is None or mtime_ns > best_mtime_ns:
+            best_target = target
+            best_mtime_ns = mtime_ns
+    if best_target is None:
         raise LookupError("conversation transcript not found")
-    return target
+    return best_target
 
 
 def _parse_transcript_full(path, conv_id):
@@ -299,6 +332,8 @@ def _parse_transcript_full(path, conv_id):
     children = {}             # child_conv_id -> role_hint
 
     first_label = None
+    system_label = None
+    inferred_parent_id = None
     latest_model = None
     existing_cwd = None
     plausible_cwd = None
@@ -434,7 +469,24 @@ def _parse_transcript_full(path, conv_id):
                 "timestamp": ts or obj.get("created_at"),
             })
 
-        elif ev_type in ("SYSTEM_MESSAGE", "CHECKPOINT"):
+        elif ev_type == "SYSTEM_MESSAGE":
+            raw_sys = obj.get("content")
+            if isinstance(raw_sys, str) and raw_sys:
+                if inferred_parent_id is None and first_label is None:
+                    m_sender = _SYS_MSG_SENDER_RE.search(raw_sys)
+                    if m_sender:
+                        cand_parent = m_sender.group(1).strip()
+                        if cand_parent != conv_id and _CONV_ID_RE.match(cand_parent):
+                            inferred_parent_id = cand_parent
+                if system_label is None and first_label is None:
+                    m_content = _SYS_MSG_CONTENT_RE.search(raw_sys)
+                    if m_content:
+                        cleaned_sys = " ".join(m_content.group(1).split()).strip()
+                        if cleaned_sys:
+                            system_label = _clip(cleaned_sys, 100)
+            continue
+
+        elif ev_type == "CHECKPOINT":
             continue
 
     total_in = total_inp + total_cr
@@ -462,13 +514,14 @@ def _parse_transcript_full(path, conv_id):
     summary = {
         "conv_id": conv_id,
         "model": latest_model or "antigravity-pro",
-        "label": first_label or conv_id[:12],
+        "label": first_label or system_label or conv_id[:12],
         "cwd": existing_cwd or plausible_cwd,
         "started_at": started_at,
         "updated_at": updated_at,
         "last_status": last_status,
         "stats": stats,
         "children": children,
+        "inferred_parent_id": inferred_parent_id,
     }
     return summary, items
 
@@ -565,44 +618,64 @@ def _build_session_dict(summary, stat, parent_conv_id=None, role_hint="", now_ts
     }
 
 
-def _scan_brain_summaries(root):
-    """Scan `<root>/*/.system_generated/logs/transcript.jsonl` into (parsed_list, parent_map)."""
-    parsed = []
-    parent_map = {}  # child_conv_id -> (parent_conv_id, child_role_hint)
-    if not root.is_dir():
-        return parsed, parent_map
+def _scan_brain_summaries(roots):
+    """Scan `<root>/*/.system_generated/logs/transcript.jsonl` across root(s) into (parsed_list, parent_map)."""
+    if isinstance(roots, (list, tuple, set)):
+        root_list = [pathlib.Path(r) for r in roots if r is not None]
+    else:
+        root_list = [pathlib.Path(roots)]
 
-    try:
-        entries = list(root.iterdir())
-    except OSError:
-        return parsed, parent_map
+    parsed_by_id = {}  # conv_id -> (summary, stat)
+    parent_map = {}    # child_conv_id -> (parent_conv_id, child_role_hint)
 
-    for conv_dir in entries:
-        conv_id = conv_dir.name
-        if not _CONV_ID_RE.match(conv_id):
+    for root in root_list:
+        if not root.is_dir():
             continue
-        transcript = conv_dir / ".system_generated" / "logs" / "transcript.jsonl"
         try:
-            if not transcript.is_file():
-                continue
-            summary, stat = _load_cached_summary(transcript, conv_id)
+            entries = list(root.iterdir())
         except OSError:
             continue
-        parsed.append((summary, stat))
-        for child_id, role_hint in summary["children"].items():
-            if child_id not in parent_map or role_hint:
-                parent_map[child_id] = (conv_id, role_hint)
+
+        for conv_dir in entries:
+            conv_id = conv_dir.name
+            if not _CONV_ID_RE.match(conv_id):
+                continue
+            transcript = conv_dir / ".system_generated" / "logs" / "transcript.jsonl"
+            try:
+                if not transcript.is_file():
+                    continue
+                summary, stat = _load_cached_summary(transcript, conv_id)
+            except OSError:
+                continue
+            existing = parsed_by_id.get(conv_id)
+            if existing is None or stat.st_mtime_ns > existing[1].st_mtime_ns:
+                parsed_by_id[conv_id] = (summary, stat)
+            for child_id, role_hint in summary["children"].items():
+                if child_id not in parent_map or role_hint:
+                    parent_map[child_id] = (conv_id, role_hint)
+
+    parsed = list(parsed_by_id.values())
+    for summary, _stat in parsed:
+        conv_id = summary["conv_id"]
+        inferred = summary.get("inferred_parent_id")
+        if (
+            inferred
+            and inferred != conv_id
+            and conv_id not in parent_map
+            and (parent_map.get(inferred) or (None,))[0] != conv_id
+        ):
+            parent_map[conv_id] = (inferred, "")
 
     return parsed, parent_map
 
 
 def list_antigravity_sessions(brain_dir=None, limit=80):
-    """Discover Antigravity transcripts and return WolfeDen session dicts newest-first."""
-    root = _brain_root(brain_dir)
-    if not root.is_dir():
+    """Discover Antigravity transcripts (IDE + CLI) and return WolfeDen session dicts newest-first."""
+    roots = [r for r in _brain_roots(brain_dir) if r.is_dir()]
+    if not roots:
         return []
 
-    parsed, parent_map = _scan_brain_summaries(root)
+    parsed, parent_map = _scan_brain_summaries(roots)
     now_ts = time.time()
     sessions = []
     for summary, stat in parsed:
@@ -636,10 +709,10 @@ def read_antigravity_items(conv_id, after=0, brain_dir=None):
     except OSError as exc:
         raise LookupError("conversation transcript not found") from exc
 
-    root = _brain_root(brain_dir)
-    _parsed, parent_map = _scan_brain_summaries(root)
+    roots = _brain_roots(brain_dir)
+    _parsed, parent_map = _scan_brain_summaries(roots)
     parent_info = parent_map.get(conv_id)
-    parent_conv_id = parent_info[0] if parent_info else None
+    parent_conv_id = parent_info[0] if parent_info else summary.get("inferred_parent_id")
     role_hint = parent_info[1] if parent_info else ""
     meta = _build_session_dict(summary, stat, parent_conv_id=parent_conv_id, role_hint=role_hint)
 

@@ -44,7 +44,9 @@ stretch whose length you choose, so silence never hides a stall.
 
 **Reporting** (SendMessage to Wolfe), at milestones: a PR opened, merged, blocked, or a
 decision needed. Keep each under 80 words: the PR title, its state, and what's needed. Decisions use
-the six questions (what, when, who decides, consulted, ratifies, informed).
+the six questions (what, when, who decides, consulted, ratifies, informed). When running in WolfeDen
+(`WOLFEDEN_THREAD_ID` set), also update your 1-line sidebar preview at milestones, blockers, and asks
+(`skills/thread-preview/SKILL.md` / `scripts/set-preview.py`).
 
 **When your cards are all Done,** send a final report and stop:
 - PRs merged;

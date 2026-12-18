@@ -73,6 +73,9 @@ DEMO_SESSIONS = [
         "uses_claude_credits": False,
         "started_at": "2026-12-17T18:10:00Z",
         "updated_at": "2026-12-17T22:50:00Z",
+        "status_preview": "Action needed: confirm Redis failover TTL (60s vs 300s) before merging PR #412.",
+        "status_preview_kind": "action",
+        "status_preview_updated_at": "2026-12-17T22:50:00Z",
         "stats": {
             "total_tokens": 148200,
             "context_used_tokens": 86400,
@@ -106,6 +109,9 @@ DEMO_SESSIONS = [
         "can_stop": False,
         "started_at": "2026-12-17T19:00:00Z",
         "updated_at": "2026-12-17T22:42:00Z",
+        "status_preview": "Working: wiring burst-limit middleware tests across auth and upload endpoints.",
+        "status_preview_kind": "working",
+        "status_preview_updated_at": "2026-12-17T22:42:00Z",
         "stats": {
             "total_tokens": 92400,
             "context_used_tokens": 41000,
@@ -138,6 +144,9 @@ DEMO_SESSIONS = [
         "can_stop": False,
         "started_at": "2026-12-17T21:15:00Z",
         "updated_at": "2026-12-17T22:30:00Z",
+        "status_preview": "Done: added 18 token-bucket unit tests (18/18 passing) in tests/test_limiter.py.",
+        "status_preview_kind": "done",
+        "status_preview_updated_at": "2026-12-17T22:30:00Z",
         "duration_s": 42,
         "stats": {
             "total_tokens": 114000,
@@ -170,6 +179,9 @@ DEMO_SESSIONS = [
         "can_stop": False,
         "started_at": "2026-12-17T22:10:00Z",
         "updated_at": "2026-12-17T22:38:00Z",
+        "status_preview": "Done: diff review clean — zero security findings, 1 minor naming suggestion posted.",
+        "status_preview_kind": "done",
+        "status_preview_updated_at": "2026-12-17T22:38:00Z",
         "duration_s": 29,
         "stats": {
             "total_tokens": 64200,
@@ -201,6 +213,9 @@ DEMO_SESSIONS = [
         "can_stop": False,
         "started_at": "2026-12-17T20:05:00Z",
         "updated_at": "2026-12-17T22:25:00Z",
+        "status_preview": "Blocked: waiting on staging OAuth callback URL to finish mobile sign-in QA.",
+        "status_preview_kind": "blocked",
+        "status_preview_updated_at": "2026-12-17T22:25:00Z",
         "stats": {
             "total_tokens": 81500,
             "context_used_tokens": 48900,
@@ -231,6 +246,9 @@ DEMO_SESSIONS = [
         "can_stop": False,
         "started_at": "2026-12-17T22:00:00Z",
         "updated_at": "2026-12-17T22:18:00Z",
+        "status_preview": "Done: local Qwen4 regression sweep passed (0 failures in 18s).",
+        "status_preview_kind": "done",
+        "status_preview_updated_at": "2026-12-17T22:18:00Z",
         "duration_s": 18,
         "stats": {
             "total_tokens": 54000,

@@ -48,6 +48,8 @@ rules), stop and ask.
    `auto_archive_on_close: false`).
 7. Finish with a message that starts `PR <number>`, then: what changed, the tests you ran with their
    counts, and anything you were unsure of. The lead runs the reviews and sends you the reports.
+   If `WOLFEDEN_THREAD_ID` is set to your own thread, keep your WolfeDen sidebar preview current at
+   start, blockers/questions, and finish (`skills/thread-preview/SKILL.md` / `scripts/set-preview.py`).
 8. When the reports come: fix the items marked to fix in a "Review fixes" commit, push once, and
    fill in the PR's Reviews section (which lenses ran, what each found, what changed) and Known
    limits (what is left, and why). Then `gh pr ready <number>` and run

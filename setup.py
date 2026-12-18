@@ -944,6 +944,37 @@ def install_init_skill(dry_run: bool = False) -> tuple[bool, str]:
     return True, f"installed init skill -> {dst}"
 
 
+def install_thread_preview_skill(dry_run: bool = False) -> tuple[bool, str]:
+    """Install skills/thread-preview/SKILL.md to ~/.claude/skills/thread-preview/ with local script path."""
+    src = REPO_DIR / "skills" / "thread-preview" / "SKILL.md"
+    dst_dir = Path.home() / ".claude" / "skills" / "thread-preview"
+    dst = dst_dir / "SKILL.md"
+    if not src.exists():
+        return False, f"missing source skill at {src}"
+
+    script_path = (REPO_DIR / "scripts" / "set-preview.py").as_posix()
+    desired = src.read_text(encoding="utf-8").replace("<wolfepack-path>/scripts/set-preview.py", script_path)
+    desired = desired.replace("C:/code/wolfepack/scripts/set-preview.py", script_path)
+
+    if dst.exists():
+        try:
+            if dst.read_text(encoding="utf-8") == desired:
+                return True, "thread-preview skill already up to date"
+        except Exception:
+            pass
+
+    if dry_run:
+        return True, f"would install thread-preview skill -> {dst}"
+
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    if dst.exists():
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+        backup = dst_dir / f"SKILL.md.bak-{stamp}"
+        shutil.copy2(dst, backup)
+    dst.write_text(desired, encoding="utf-8", newline="\n")
+    return True, f"installed thread-preview skill -> {dst}"
+
+
 def install_spend_guard_hook(dry_run: bool = False) -> tuple[bool, str]:
     """Install spend-guard-hook.py and register a UserPromptSubmit hook in ~/.claude/settings.json."""
     src = WOLFEDEN_DIR / "spend-guard-hook.py"
@@ -1309,6 +1340,8 @@ def run_act5_install_skill(t: Theme, demo: bool) -> None:
     print(t.emerald(f"  [OK] {msg}") if ok else t.rose(f"  {msg}"))
     ok_init, msg_init = install_init_skill(dry_run=False)
     print(t.emerald(f"  [OK] {msg_init}") if ok_init else t.rose(f"  {msg_init}"))
+    ok_tp, msg_tp = install_thread_preview_skill(dry_run=False)
+    print(t.emerald(f"  [OK] {msg_tp}") if ok_tp else t.rose(f"  {msg_tp}"))
     ok_hk, msg_hk = install_spend_guard_hook(dry_run=False)
     print(t.emerald(f"  [OK] {msg_hk}") if ok_hk else t.rose(f"  {msg_hk}"))
 
@@ -1580,6 +1613,8 @@ def run_agent_mode(
         actions_taken.append({"step": "install_delegate_skill", "ok": ok_sk, "detail": msg_sk})
         ok_in, msg_in = install_init_skill(dry_run=dry_run)
         actions_taken.append({"step": "install_init_skill", "ok": ok_in, "detail": msg_in})
+        ok_tp, msg_tp = install_thread_preview_skill(dry_run=dry_run)
+        actions_taken.append({"step": "install_thread_preview_skill", "ok": ok_tp, "detail": msg_tp})
         ok_hk, msg_hk = install_spend_guard_hook(dry_run=dry_run)
         actions_taken.append({"step": "install_spend_guard_hook", "ok": ok_hk, "detail": msg_hk})
         if app_shortcut is not False:

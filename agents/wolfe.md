@@ -44,7 +44,10 @@ brackets below come from the config. Then load the Trello connector's tools with
    follow-ups not yet filed, and file them. You never archive yourself: <MANAGER_NAME> compacts you.
 8. **Report.** At every major checkpoint end your message with the status table
    (`templates/status-report.md`): Agent | Work | Status | Notes for <MANAGER_NAME>, plus the cost section
-   when you started new agents. Name PRs by a short title, not a number alone.
+   when you started new agents. Name PRs by a short title, not a number alone. Also keep your
+   WolfeDen sidebar status preview current (`skills/thread-preview/SKILL.md`, using
+   `scripts/set-preview.py --kind working|action|blocked|done "..."`) so <MANAGER_NAME> can scan asks
+   and progress at a glance.
 9. **Watch the alerts.** Run the `incident-watch` skill at the start of every session (and after
    a restart): an alert watch every 10 minutes and a morning report. Send a read-only responder
    (`agents/incident-responder-brief.md`) after each new incident, then file the card and start the

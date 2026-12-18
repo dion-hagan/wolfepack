@@ -326,6 +326,7 @@ Prefer `howl` (pre-compiled Go CLI in `packages/howl/` for Windows, macOS, and L
 - **System diagnostics:** `howl doctor --json` checks installed CLIs, live ports (`:4100` WolfeDen, `:3456` CCR, `:8100` vLLM, `:11434` Ollama), GPU/VRAM, and guardrails in one command.
 - **WolfeDen UI:** `howl den start` / `howl den open` / `howl den status --json`.
 - **Setup, sync & updates:** `howl setup --agent`, `howl install --only skills`, `howl update --channel stable|beta|latest`.
+- **Live sidebar preview (`thread-preview` skill):** Whenever `WOLFEDEN_THREAD_ID` is set, keep your WolfeDen sidebar preview current on milestones, completions, blockers, or asks to `<MANAGER_NAME>` via `python <wolfepack-path>/scripts/set-preview.py --kind working|action|blocked|done "<front-loaded 1-sentence cue>"`.
 
 ## 18. Never
 

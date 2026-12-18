@@ -189,8 +189,8 @@ wolfepack/
       start-wolfeden.ps1     one-command launcher (-OpenBrowser)
       assets/                pixel-art covers, wolf favicon/PWA icons & UI screenshots
   agents/                    wolfe.md, worker-brief.md, reviewer-briefs.md, manager-brief.md
-  skills/                    trello-dispatch, trello-card, incident-watch, delegate-worker, init
-  scripts/                   build-howl.ps1/.sh (6-target Go builds), update.py, release.py
+  skills/                    trello-dispatch, trello-card, incident-watch, delegate-worker, init, thread-preview
+  scripts/                   build-howl.ps1/.sh (6-target Go builds), set-preview.py, update.py, release.py
   docs/                      workflow, trello-board, merging, teams-and-models, assets/guide-*.png
   knowledge/                 knowledge bank by area (management, operations, agent craft)
   hooks/                     block-python-stdin.py (Windows PreToolUse safety hook)
