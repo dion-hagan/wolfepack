@@ -5,6 +5,12 @@ All notable changes to WolfePack are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.3] - 2026-12-18
+
+### Changed
+
+- **Inline-Anchored Completed Checklists:** Active task checklists still float in the bottom dock while a job is running, then automatically anchor inline in the chat transcript right where the work finished (on all-terminal steps, turn end, or next user message) instead of sticking to the bottom of the chat on later turns.
+
 ## [1.1.2] - 2026-12-18
 
 ### Changed
