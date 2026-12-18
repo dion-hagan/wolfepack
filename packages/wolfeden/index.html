@@ -696,7 +696,7 @@ select option:checked, select option:hover {
   font-size: 12px;
 }
 .profile-row.active { border-color: rgba(232, 156, 82, 0.45); background: rgba(232, 156, 82, 0.08); }
-.profile-row-meta { min-width: 0; }
+.profile-row-meta { flex: 1; min-width: 0; }
 .profile-row-sub { color: var(--dim); font-size: 11px; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .profile-editor-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin-top: 8px; }
 .profile-editor-grid label { display: block; font-size: 11px; color: var(--muted); margin-bottom: 3px; }
@@ -1374,8 +1374,135 @@ details.card-collapse summary::-webkit-details-marker { display: none; }
 details.card-collapse summary:hover { background: var(--surface); color: var(--text); }
 details.card-collapse[open] summary { border-bottom: 1px solid var(--border); }
 
-.chev { font-size: 10px; color: var(--dim); transition: transform 0.15s; }
-details[open] .chev { transform: rotate(90deg); }
+.chev { font-size: 10px; color: var(--dim); transition: transform 0.15s; flex-shrink: 0; }
+details[open] > summary .chev { transform: rotate(90deg); }
+
+/* Condensed inline Antigravity-style Work Groups (Thinking + Tool batches) */
+details.work-group {
+  background: transparent;
+  border: none;
+  margin: 2px 0;
+  padding: 0;
+}
+details.work-group > summary.work-group-summary {
+  list-style: none;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 3px 8px 3px 2px;
+  border-radius: 6px;
+  font-size: 12.5px;
+  color: var(--muted);
+  user-select: none;
+  max-width: 100%;
+}
+details.work-group > summary.work-group-summary::-webkit-details-marker { display: none; }
+details.work-group > summary.work-group-summary:hover {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.035);
+}
+.work-group-label {
+  font-weight: 500;
+  color: inherit;
+}
+.work-group-meta {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--dim);
+}
+.work-group-meta.err { color: var(--danger); }
+.work-group-pulse {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--claude);
+  animation: pulse 1.3s ease-in-out infinite;
+  flex-shrink: 0;
+}
+.work-group-list {
+  margin: 4px 0 6px 7px;
+  padding: 2px 0 2px 12px;
+  border-left: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+details.work-step {
+  background: transparent;
+  border: none;
+  border-radius: 6px;
+  overflow: hidden;
+}
+details.work-step > summary {
+  list-style: none;
+  cursor: pointer;
+  padding: 4px 8px;
+  border-radius: 6px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--muted);
+  user-select: none;
+}
+details.work-step > summary::-webkit-details-marker { display: none; }
+details.work-step > summary:hover {
+  background: rgba(255, 255, 255, 0.035);
+  color: var(--text);
+}
+.work-step-kind {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--dim);
+  flex-shrink: 0;
+  text-transform: lowercase;
+}
+.work-step-title {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text);
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.work-step-preview {
+  font-size: 11.5px;
+  color: var(--dim);
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.work-step-body {
+  margin: 4px 0 6px 16px;
+  padding: 8px 10px;
+  background: #14110f;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.work-step-body pre {
+  margin: 0;
+  padding: 8px 10px;
+  background: #100d0b;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  overflow-x: auto;
+  max-height: 300px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: #e4dbce;
+}
 
 .tool-summary-text {
   font-family: var(--font-mono);
@@ -3579,6 +3706,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
     activeMeta: null,
     totalItems: 0,
     toolCards: new Map(),
+    activeWorkGroup: null,
     terminalEvents: [],
     terminalCards: new Map(),
     attachments: [],
@@ -4307,6 +4435,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
     state.activeMeta = null;
     state.totalItems = 0;
     state.toolCards.clear();
+    state.activeWorkGroup = null;
     state.terminalEvents = [];
     state.terminalCards.clear();
     state.attachments = [];
@@ -5295,6 +5424,116 @@ table.usage-table tr:last-child td { border-bottom: none; }
     reader.readAsDataURL(file);
   }
 
+  function parseItemTs(ts) {
+    if (ts == null || ts === "") return null;
+    if (typeof ts === "number" && Number.isFinite(ts)) return ts;
+    const ms = Date.parse(String(ts));
+    return Number.isFinite(ms) ? ms : null;
+  }
+
+  function formatWorkDuration(ms) {
+    if (!ms || ms < 1000) return "";
+    const totalSec = Math.round(ms / 1000);
+    if (totalSec < 60) return totalSec + "s";
+    const mins = Math.floor(totalSec / 60);
+    const remSec = totalSec % 60;
+    if (mins < 60) {
+      return remSec >= 5 ? (mins + "m " + remSec + "s") : (mins + "m");
+    }
+    const hrs = Math.floor(mins / 60);
+    const remMin = mins % 60;
+    return remMin > 0 ? (hrs + "h " + remMin + "m") : (hrs + "h");
+  }
+
+  function ensureWorkGroup(tsMs) {
+    if (state.activeWorkGroup) {
+      const g = state.activeWorkGroup;
+      if (tsMs != null) {
+        if (g.startTs == null || tsMs < g.startTs) g.startTs = tsMs;
+        if (g.endTs == null || tsMs > g.endTs) g.endTs = tsMs;
+      }
+      return g;
+    }
+    const det = document.createElement("details");
+    det.className = "work-group";
+    const sum = document.createElement("summary");
+    sum.className = "work-group-summary";
+    sum.innerHTML =
+      '<span class="work-group-pulse" style="display:none"></span>' +
+      '<span class="chev">&#9654;</span>' +
+      '<span class="work-group-label">Worked</span>' +
+      '<span class="work-group-meta"></span>';
+    const listEl = document.createElement("div");
+    listEl.className = "work-group-list";
+    det.appendChild(sum);
+    det.appendChild(listEl);
+    el.threadInner.appendChild(det);
+    const group = {
+      rootEl: det,
+      pulseEl: sum.querySelector(".work-group-pulse"),
+      labelEl: sum.querySelector(".work-group-label"),
+      metaEl: sum.querySelector(".work-group-meta"),
+      listEl: listEl,
+      startTs: tsMs,
+      endTs: tsMs,
+      overrideDurationMs: null,
+      thoughtCount: 0,
+      toolCount: 0,
+      pendingTools: 0,
+      errorCount: 0,
+    };
+    state.activeWorkGroup = group;
+    return group;
+  }
+
+  function updateWorkGroupSummary(group) {
+    if (!group) return;
+    let durMs = 0;
+    if (group.startTs != null && group.endTs != null && group.endTs > group.startTs) {
+      durMs = group.endTs - group.startTs;
+    } else if (group.overrideDurationMs && group.overrideDurationMs >= 1000) {
+      durMs = group.overrideDurationMs;
+    }
+    const durTxt = formatWorkDuration(durMs);
+    if (group.pendingTools > 0 && !group.settledStopped) {
+      group.pulseEl.style.display = "inline-block";
+      group.labelEl.textContent = durTxt ? ("Working for " + durTxt + "…") : "Working…";
+    } else {
+      group.pulseEl.style.display = "none";
+      if (group.toolCount === 0 && group.thoughtCount > 0) {
+        group.labelEl.textContent = durTxt
+          ? ("Thought for " + durTxt)
+          : ("Thought" + (group.thoughtCount > 1 ? " (" + group.thoughtCount + ")" : ""));
+      } else {
+        group.labelEl.textContent = durTxt ? ("Worked for " + durTxt) : "Worked";
+      }
+    }
+    const parts = [];
+    if (group.toolCount > 0) parts.push(group.toolCount + (group.toolCount === 1 ? " tool" : " tools"));
+    if (group.thoughtCount > 0 && group.toolCount > 0) {
+      parts.push(group.thoughtCount + (group.thoughtCount === 1 ? " thought" : " thoughts"));
+    }
+    if (group.errorCount > 0) {
+      parts.push(group.errorCount + (group.errorCount === 1 ? " error" : " errors"));
+    }
+    group.metaEl.textContent = parts.length ? ("· " + parts.join(" · ")) : "";
+    group.metaEl.className = "work-group-meta" + (group.errorCount > 0 ? " err" : "");
+  }
+
+  function closeActiveWorkGroup(ts, fallbackDurationMs) {
+    const group = state.activeWorkGroup;
+    if (!group) return;
+    const tsMs = parseItemTs(ts);
+    if (tsMs != null && (group.endTs == null || tsMs > group.endTs)) {
+      if (group.startTs == null || tsMs >= group.startTs) group.endTs = tsMs;
+    }
+    if (fallbackDurationMs && fallbackDurationMs > 0 && (group.startTs == null || group.endTs == null || group.endTs <= group.startTs)) {
+      group.overrideDurationMs = fallbackDurationMs;
+    }
+    updateWorkGroupSummary(group);
+    state.activeWorkGroup = null;
+  }
+
   function appendItem(item) {
     if (item.kind === "tool_result") {
       const termRec = item.tool_use_id ? state.terminalCards.get(item.tool_use_id) : null;
@@ -5314,19 +5553,34 @@ table.usage-table tr:last-child td { border-bottom: none; }
         lbl.textContent = item.is_error ? "Error output" : "Result";
         card.bodyEl.appendChild(lbl);
         card.bodyEl.appendChild(outPre);
+        if (!card.settled && card.group) {
+          card.settled = true;
+          card.group.pendingTools = Math.max(0, card.group.pendingTools - 1);
+          if (item.is_error) card.group.errorCount += 1;
+          const resTs = parseItemTs(item.timestamp);
+          if (resTs != null && (card.group.endTs == null || resTs > card.group.endTs)) {
+            card.group.endTs = resTs;
+          }
+          updateWorkGroupSummary(card.group);
+        }
         return;
       }
+      const group = ensureWorkGroup(parseItemTs(item.timestamp));
+      group.toolCount += 1;
+      if (item.is_error) group.errorCount += 1;
       const orphan = document.createElement("details");
-      orphan.className = "card-collapse";
+      orphan.className = "work-step";
       orphan.innerHTML =
-        '<summary><span class="chev">&#9654;</span><span class="tool-summary-text">Tool result</span>' +
+        '<summary><span class="chev">&#9654;</span><span class="work-step-kind">tool</span><span class="work-step-title">Tool result</span>' +
         '<span class="tool-state ' + (item.is_error ? "err" : "ok") + '">' + (item.is_error ? "Error" : "Done") + '</span></summary>' +
-        '<div class="collapse-body"><pre>' + esc(item.content || "") + '</pre></div>';
-      el.threadInner.appendChild(orphan);
+        '<div class="work-step-body"><pre>' + esc(item.content || "") + '</pre></div>';
+      group.listEl.appendChild(orphan);
+      updateWorkGroupSummary(group);
       return;
     }
 
     if (item.kind === "user") {
+      closeActiveWorkGroup(item.timestamp);
       const isOrch = String(item.sender || "").toLowerCase().includes("wolfe");
       const div = document.createElement("div");
       div.className = "msg-user" + (isOrch ? " from-orch" : "");
@@ -5339,6 +5593,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
     }
 
     if (item.kind === "assistant") {
+      closeActiveWorkGroup(item.timestamp);
       const div = document.createElement("div");
       div.className = "msg-assistant";
       const rawMod = item.model || "Assistant";
@@ -5352,28 +5607,46 @@ table.usage-table tr:last-child td { border-bottom: none; }
 
     if (item.kind === "thinking") {
       const text = toText(item.text);
-      const lines = text.split("\n").length;
+      const lines = text ? text.split("\n").length : 0;
+      const snippet = text.replace(/\s+/g, " ").trim().slice(0, 96);
+      const group = ensureWorkGroup(parseItemTs(item.timestamp));
+      group.thoughtCount += 1;
       const det = document.createElement("details");
-      det.className = "card-collapse";
-      det.innerHTML =
-        '<summary><span class="chev">&#9654;</span><span class="tool-summary-text">Thinking (' +
-        lines + ' lines, ' + text.length + ' chars)</span></summary>' +
-        '<div class="collapse-body"><pre>' + esc(text) + '</pre></div>';
-      el.threadInner.appendChild(det);
+      det.className = "work-step";
+      const sum = document.createElement("summary");
+      sum.innerHTML =
+        '<span class="chev">&#9654;</span>' +
+        '<span class="work-step-kind">thought</span>' +
+        '<span class="work-step-preview"></span>' +
+        '<span class="tool-state" style="color:var(--dim);font-weight:500">' + lines + 'L</span>';
+      sum.querySelector(".work-step-preview").textContent = snippet || ("(" + lines + " lines)");
+      const body = document.createElement("div");
+      body.className = "work-step-body";
+      const pre = document.createElement("pre");
+      pre.textContent = text;
+      body.appendChild(pre);
+      det.appendChild(sum);
+      det.appendChild(body);
+      group.listEl.appendChild(det);
+      updateWorkGroupSummary(group);
       return;
     }
 
     if (item.kind === "tool_use") {
+      const group = ensureWorkGroup(parseItemTs(item.timestamp));
+      group.toolCount += 1;
+      group.pendingTools += 1;
       const det = document.createElement("details");
-      det.className = "card-collapse";
+      det.className = "work-step";
       const sum = document.createElement("summary");
       sum.innerHTML =
         '<span class="chev">&#9654;</span>' +
-        '<span class="tool-summary-text"></span>' +
+        '<span class="work-step-kind">tool</span>' +
+        '<span class="work-step-title"></span>' +
         '<span class="tool-state pending">Running</span>';
-      sum.querySelector(".tool-summary-text").textContent = item.summary || item.name || "Tool";
+      sum.querySelector(".work-step-title").textContent = item.summary || item.name || "Tool";
       const body = document.createElement("div");
-      body.className = "collapse-body";
+      body.className = "work-step-body";
       const argLbl = document.createElement("div");
       argLbl.style.fontWeight = "600";
       argLbl.textContent = "Arguments";
@@ -5383,13 +5656,16 @@ table.usage-table tr:last-child td { border-bottom: none; }
       body.appendChild(argPre);
       det.appendChild(sum);
       det.appendChild(body);
-      el.threadInner.appendChild(det);
+      group.listEl.appendChild(det);
       if (item.tool_use_id) {
         state.toolCards.set(item.tool_use_id, {
           stateEl: sum.querySelector(".tool-state"),
           bodyEl: body,
+          group: group,
+          settled: false,
         });
       }
+      updateWorkGroupSummary(group);
       const toolNm = String(item.name || "").toLowerCase();
       if (toolNm === "bash" || toolNm === "powershell" || toolNm === "shell" || toolNm === "cmd" || toolNm === "run_command") {
         const inp = item.input && typeof item.input === "object" ? item.input : {};
@@ -5403,6 +5679,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
     }
 
     if (item.kind === "system_result") {
+      closeActiveWorkGroup(item.timestamp, item.duration_ms);
       const div = document.createElement("div");
       div.className = "sys-result" + (item.is_error ? " err" : "");
       const bits = [];
@@ -5422,6 +5699,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
     }
 
     if (item.kind === "stderr") {
+      closeActiveWorkGroup(item.timestamp);
       const div = document.createElement("div");
       div.className = "msg-stderr";
       div.textContent = toText(item.text);
@@ -5992,6 +6270,10 @@ table.usage-table tr:last-child td { border-bottom: none; }
         mayHaveChangedFiles = true;
       }
     }
+    if (state.activeWorkGroup && state.activeMeta && state.activeMeta.status !== "running") {
+      state.activeWorkGroup.settledStopped = true;
+      updateWorkGroupSummary(state.activeWorkGroup);
+    }
     if (typeof data.total === "number") {
       state.totalItems = data.total;
     }
@@ -6042,6 +6324,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
     state.activeId = id;
     state.totalItems = 0;
     state.toolCards.clear();
+    state.activeWorkGroup = null;
     state.terminalEvents = [];
     state.terminalCards.clear();
     renderDrawerTerminal();
