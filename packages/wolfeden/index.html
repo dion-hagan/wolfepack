@@ -1684,6 +1684,19 @@ select option:checked, select option:hover {
   border-left: 3px solid var(--claude);
   border-radius: 12px;
 }
+.msg-agent-tag {
+  display: inline-flex;
+  align-items: center;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(232, 156, 82, 0.18);
+  color: var(--claude);
+  border: 1px solid rgba(232, 156, 82, 0.34);
+}
 .msg-role {
   display: flex;
   align-items: center;
@@ -2133,6 +2146,93 @@ details.work-step > summary:hover {
   gap: 6px;
   font-size: 12px;
   color: var(--muted);
+}
+
+/* Antigravity-style live task checklist + current-activity bar */
+.thread-progress-dock {
+  max-width: 920px;
+  margin: 12px auto 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.live-steps-card {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.02);
+  padding: 10px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.live-step-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 13px;
+  line-height: 1.35;
+  color: var(--muted);
+}
+.live-step-row.in_progress {
+  color: var(--text);
+  font-weight: 500;
+}
+.live-step-row.done {
+  color: var(--muted);
+}
+.live-step-row.failed {
+  color: var(--danger);
+}
+.live-step-row.skipped {
+  color: var(--dim);
+  text-decoration: line-through;
+}
+.live-step-ico {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.step-ico-active {
+  display: grid;
+  grid-template-columns: repeat(2, 4px);
+  gap: 2px;
+  width: 10px;
+  height: 10px;
+}
+.step-ico-active span {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--claude);
+  animation: pulse 1.3s ease-in-out infinite;
+}
+.step-ico-active span:nth-child(2) { animation-delay: 0.15s; }
+.step-ico-active span:nth-child(3) { animation-delay: 0.3s; }
+.step-ico-active span:nth-child(4) { animation-delay: 0.45s; }
+.live-focus-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  align-self: flex-start;
+  padding: 3px 8px 3px 2px;
+  border-radius: 6px;
+  background: transparent;
+  border: none;
+  font-size: 12.5px;
+  color: var(--muted);
+  cursor: pointer;
+}
+.live-focus-bar:hover {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.035);
+}
+.live-focus-elapsed {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--dim);
 }
 .work-step-body pre {
   margin: 0;
@@ -3699,6 +3799,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
           <p>Pull up a chair by the fire. Pick any packrun Pup, Beta manager, or Alpha session on the left to watch live tool calls, read thinking blocks, or message an agent directly.</p>
         </div>
       </div>
+      <div class="thread-progress-dock" id="threadProgressDock" style="display:none"></div>
     </div>
 
     <div class="composer-wrap" id="composerWrap">
@@ -5122,6 +5223,13 @@ table.usage-table tr:last-child td { border-bottom: none; }
     newModelManual: false,
     toolCards: new Map(),
     activeWorkGroup: null,
+    liveSteps: [],
+    liveFocus: "",
+    liveFocusExplicit: false,
+    liveFocusSince: null,
+    liveTaskMap: new Map(),
+    liveTaskSeq: 0,
+    liveFocusTimer: null,
     terminalEvents: [],
     terminalCards: new Map(),
     attachments: [],
@@ -5346,6 +5454,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
     hdrStopBtn: document.getElementById("hdrStopBtn"),
     threadScroll: document.getElementById("threadScroll"),
     threadInner: document.getElementById("threadInner"),
+    threadProgressDock: document.getElementById("threadProgressDock"),
     composerWrap: document.getElementById("composerWrap"),
     usageView: document.getElementById("usageView"),
     tasksView: document.getElementById("tasksView"),
@@ -5794,6 +5903,35 @@ table.usage-table tr:last-child td { border-bottom: none; }
     if (n === 0) return "$0.00";
     if (n < 0.01) return prefix + n.toFixed(4);
     return prefix + n.toFixed(2);
+  }
+
+  function fmtWeeklyPct(pct, sampled, suffix) {
+    const n = Number(pct || 0);
+    const sfx = suffix || "wk";
+    if (!Number.isFinite(n) || n <= 0) return "0% " + sfx;
+    if (n < 0.05) return "<0.1% " + sfx;
+    const prefix = sampled ? "~" : "";
+    return prefix + (n >= 10 ? n.toFixed(0) : n.toFixed(1)) + "% " + sfx;
+  }
+
+  function sessionCostMode(s) {
+    if (!s || typeof s !== "object") return "api";
+    const st = s.stats || {};
+    if (st.cost_mode === "local" || st.cost_mode === "plan" || st.cost_mode === "api") {
+      return st.cost_mode;
+    }
+    const bSrc = String(s.billing_source || "").toLowerCase();
+    if (bSrc === "local" || st.is_local) return "local";
+    if (bSrc === "plan" || (!bSrc && st.is_subscription && !s.has_fallback_credit)) return "plan";
+    return "api";
+  }
+
+  function planPlatformLabel(plat) {
+    const p = String(plat || "").toLowerCase();
+    if (p === "antigravity") return "Antigravity";
+    if (p === "codex") return "Codex";
+    if (p === "claude") return "Claude";
+    return "Cloud";
   }
 
   function fmtTokens(n) {
@@ -6255,6 +6393,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
     state.totalItems = 0;
     state.toolCards.clear();
     state.activeWorkGroup = null;
+    resetProgressDock();
     state.terminalEvents = [];
     state.terminalCards.clear();
     state.attachments = [];
@@ -6607,7 +6746,15 @@ table.usage-table tr:last-child td { border-bottom: none; }
     const fam = badgeFamily(s.resolved_model || s.model);
     const title = displayTitleFor(s);
     const st = s.stats || {};
-    const costBit = st.is_local ? "$0" : (st.total_tokens > 0 ? fmtMoney(st.est_cost_usd, st.cost_is_sampled) : "");
+    const cMode = sessionCostMode(s);
+    let costBit = "";
+    if (cMode === "local") {
+      costBit = "$0";
+    } else if (cMode === "plan") {
+      if (st.total_tokens > 0) costBit = fmtWeeklyPct(st.weekly_limit_pct, st.cost_is_sampled, "wk");
+    } else if (st.total_tokens > 0 || st.est_cost_usd > 0) {
+      costBit = fmtMoney(st.est_cost_usd, st.cost_is_sampled) + " API";
+    }
     const kidsPill = hasKids ? '<span class="kid-count">' + kidCount + '</span>' : "";
     const qLen = ((state.messageQueues || {})["session:" + s.id] || []).length;
     const qPill = qLen > 0 ? '<span class="queue-badge" title="' + qLen + ' queued message(s)">Q:' + qLen + '</span>' : "";
@@ -7258,18 +7405,25 @@ table.usage-table tr:last-child td { border-bottom: none; }
         el.hdrContext.style.display = "none";
       }
     }
-    if (st.total_tokens > 0 || st.est_cost_usd > 0 || st.is_local) {
+    const cMode = sessionCostMode(meta);
+    if (st.total_tokens > 0 || st.est_cost_usd > 0 || cMode === "local") {
       if (tagVisible("cost")) {
         el.hdrCost.style.display = "inline-flex";
-        if (st.is_local) {
+        if (cMode === "local") {
           el.hdrCost.textContent = "$0.00 local";
           el.hdrCost.title = "Running on local GPU ($0/token)";
-        } else if (st.is_subscription) {
-          el.hdrCost.textContent = fmtMoney(st.est_cost_usd, st.cost_is_sampled) + " equiv";
-          el.hdrCost.title = (st.cost_is_sampled ? "Sampled head+tail " : "") + "API-equivalent cost (covered by plan)";
+        } else if (cMode === "plan") {
+          const platName = planPlatformLabel(st.plan_platform);
+          const wkCap = Number(st.weekly_limit_usd || 0);
+          el.hdrCost.textContent = fmtWeeklyPct(st.weekly_limit_pct, st.cost_is_sampled, "weekly");
+          el.hdrCost.title =
+            (st.cost_is_sampled ? "Sampled ~" : "") +
+            fmtWeeklyPct(st.weekly_limit_pct, false, "of " + platName + " weekly limit") +
+            (st.weekly_limit_calibrated ? " (calibrated to live OAuth)" : (wkCap > 0 ? (" (est. $" + wkCap.toFixed(0) + "/wk cap)") : "")) +
+            " · covered by plan";
         } else {
-          el.hdrCost.textContent = fmtMoney(st.est_cost_usd, st.cost_is_sampled) + " est";
-          el.hdrCost.title = "Estimated OpenRouter API spend";
+          el.hdrCost.textContent = fmtMoney(st.est_cost_usd, st.cost_is_sampled) + " API";
+          el.hdrCost.title = fmtMoney(st.est_cost_usd, st.cost_is_sampled) + " spent in " + (meta.billing_label || "API") + " credits";
         }
       } else {
         el.hdrCost.style.display = "none";
@@ -7825,6 +7979,229 @@ table.usage-table tr:last-child td { border-bottom: none; }
     state.activeWorkGroup = null;
   }
 
+  function normalizeStepStatus(raw) {
+    const s = String(raw || "pending").trim().toLowerCase();
+    if (s === "completed" || s === "done" || s === "finished") return "done";
+    if (s === "in_progress" || s === "running" || s === "active") return "in_progress";
+    if (s === "failed" || s === "error") return "failed";
+    if (s === "skipped" || s === "cancelled" || s === "canceled") return "skipped";
+    return "pending";
+  }
+
+  function resetProgressDock() {
+    state.liveSteps = [];
+    state.liveFocus = "";
+    state.liveFocusExplicit = false;
+    state.liveFocusSince = null;
+    state.liveTaskMap.clear();
+    state.liveTaskSeq = 0;
+    if (state.liveFocusTimer) {
+      clearInterval(state.liveFocusTimer);
+      state.liveFocusTimer = null;
+    }
+    if (el.threadProgressDock) {
+      el.threadProgressDock.innerHTML = "";
+      el.threadProgressDock.style.display = "none";
+    }
+  }
+
+  function stepStatusIconHtml(status) {
+    if (status === "in_progress") {
+      return '<span class="live-step-ico" title="In progress"><span class="step-ico-active"><span></span><span></span><span></span><span></span></span></span>';
+    }
+    if (status === "done") {
+      return '<span class="live-step-ico" title="Done"><svg width="14" height="14" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="6.5" stroke="#6bc48c" stroke-width="1.3"/><path d="M5.2 8.2l1.9 1.9 3.8-4" stroke="#6bc48c" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></span>';
+    }
+    if (status === "failed") {
+      return '<span class="live-step-ico" title="Failed"><svg width="14" height="14" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="6.5" stroke="#e06c64" stroke-width="1.3"/><path d="M5.6 5.6l4.8 4.8M10.4 5.6l-4.8 4.8" stroke="#e06c64" stroke-width="1.3" stroke-linecap="round"/></svg></span>';
+    }
+    if (status === "skipped") {
+      return '<span class="live-step-ico" title="Skipped"><svg width="14" height="14" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="6.5" stroke="#85786c" stroke-width="1.2"/><path d="M5.5 8h5" stroke="#85786c" stroke-width="1.3" stroke-linecap="round"/></svg></span>';
+    }
+    return '<span class="live-step-ico" title="Pending"><svg width="14" height="14" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="6.2" stroke="rgba(255,245,234,0.28)" stroke-width="1.2"/></svg></span>';
+  }
+
+  function renderThreadProgressDock() {
+    if (!el.threadProgressDock) return;
+    if (state.view !== "threads" || state.activeCouncilId || !state.activeId) {
+      el.threadProgressDock.style.display = "none";
+      if (state.liveFocusTimer) {
+        clearInterval(state.liveFocusTimer);
+        state.liveFocusTimer = null;
+      }
+      return;
+    }
+    const isRunning = Boolean(state.activeMeta && state.activeMeta.status === "running");
+    const steps = Array.isArray(state.liveSteps) ? state.liveSteps : [];
+    const hasSteps = steps.length > 0;
+    const focusTxt = String(state.liveFocus || "").trim();
+    const showFocus = isRunning && Boolean(focusTxt || hasSteps);
+
+    if (!hasSteps && !showFocus) {
+      el.threadProgressDock.style.display = "none";
+      if (state.liveFocusTimer) {
+        clearInterval(state.liveFocusTimer);
+        state.liveFocusTimer = null;
+      }
+      return;
+    }
+
+    let html = "";
+    if (hasSteps) {
+      html += '<div class="live-steps-card">';
+      for (const st of steps) {
+        const effSt = (!isRunning && st.status === "in_progress") ? "done" : st.status;
+        html += '<div class="live-step-row ' + esc(effSt) + '">' +
+          stepStatusIconHtml(effSt) +
+          '<span>' + esc(st.title || "(step)") + '</span>' +
+        '</div>';
+      }
+      html += '</div>';
+    }
+    if (showFocus) {
+      const label = focusTxt || (steps.find(function (x) { return x.status === "in_progress"; }) || {}).activeForm || (steps.find(function (x) { return x.status === "in_progress"; }) || {}).title || "Working...";
+      const since = state.liveFocusSince || Date.now();
+      const elapsedSec = Math.max(0, Math.round((Date.now() - since) / 1000));
+      const elapsedTxt = formatWorkDuration(elapsedSec * 1000) || (elapsedSec + "s");
+      html += '<button type="button" class="live-focus-bar" id="liveFocusBarBtn" title="Jump to latest activity details">' +
+        '<span>' + esc(label) + '</span>' +
+        '<span class="live-focus-elapsed">' + esc(elapsedTxt) + '</span>' +
+        '<span>&#8250;</span>' +
+      '</button>';
+    }
+
+    el.threadProgressDock.innerHTML = html;
+    el.threadProgressDock.style.display = "flex";
+    const btn = document.getElementById("liveFocusBarBtn");
+    if (btn) {
+      btn.addEventListener("click", function () {
+        const groups = el.threadInner.querySelectorAll("details.work-group");
+        if (groups.length) {
+          const last = groups[groups.length - 1];
+          last.open = true;
+          last.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        }
+      });
+    }
+    if (showFocus && !state.liveFocusTimer) {
+      state.liveFocusTimer = setInterval(function () {
+        if (!state.activeMeta || state.activeMeta.status !== "running") {
+          renderThreadProgressDock();
+          return;
+        }
+        const elap = document.querySelector("#liveFocusBarBtn .live-focus-elapsed");
+        if (elap && state.liveFocusSince) {
+          const sec = Math.max(0, Math.round((Date.now() - state.liveFocusSince) / 1000));
+          elap.textContent = formatWorkDuration(sec * 1000) || (sec + "s");
+        }
+      }, 1000);
+    } else if (!showFocus && state.liveFocusTimer) {
+      clearInterval(state.liveFocusTimer);
+      state.liveFocusTimer = null;
+    }
+  }
+
+  function syncTaskMapToSteps() {
+    const out = [];
+    for (const rec of state.liveTaskMap.values()) {
+      if (rec && rec.status !== "deleted" && rec.subject) {
+        out.push({ title: rec.subject, activeForm: rec.activeForm || "", status: normalizeStepStatus(rec.status) });
+      }
+    }
+    if (out.length) state.liveSteps = out;
+  }
+
+  function ingestProgressToolItem(item) {
+    if (!item || item.kind !== "tool_use") return;
+    const rawName = String(item.name || "");
+    const toolNorm = rawName.replace(/^default_api:/i, "").toLowerCase();
+    const inp = item.input && typeof item.input === "object" ? item.input : {};
+    const tsMs = parseItemTs(item.timestamp) || Date.now();
+
+    if (toolNorm === "update_steps") {
+      let rawSteps = inp.steps;
+      if (typeof rawSteps === "string") {
+        try { rawSteps = JSON.parse(rawSteps); } catch (_) { rawSteps = null; }
+      }
+      if (Array.isArray(rawSteps)) {
+        state.liveSteps = rawSteps.map(function (st) {
+          return {
+            title: String((st && (st.title || st.name)) || ""),
+            status: normalizeStepStatus(st && st.status),
+          };
+        });
+      }
+      return;
+    }
+    if (toolNorm === "update_focus" && inp.focus) {
+      state.liveFocus = String(inp.focus).trim();
+      state.liveFocusExplicit = true;
+      state.liveFocusSince = tsMs;
+      return;
+    }
+    if (toolNorm === "todowrite") {
+      let rawTodos = inp.todos;
+      if (typeof rawTodos === "string") {
+        try { rawTodos = JSON.parse(rawTodos); } catch (_) { rawTodos = null; }
+      }
+      if (Array.isArray(rawTodos)) {
+        state.liveSteps = rawTodos.map(function (t) {
+          return {
+            title: String((t && (t.content || t.title)) || ""),
+            activeForm: String((t && t.activeForm) || ""),
+            status: normalizeStepStatus(t && t.status),
+          };
+        });
+        const active = state.liveSteps.find(function (x) { return x.status === "in_progress"; });
+        if (active && (active.activeForm || active.title)) {
+          state.liveFocus = active.activeForm || active.title;
+          state.liveFocusExplicit = true;
+          state.liveFocusSince = tsMs;
+        }
+      }
+      return;
+    }
+    if (toolNorm === "taskcreate" && inp.subject) {
+      state.liveTaskSeq += 1;
+      const key = String(state.liveTaskSeq);
+      state.liveTaskMap.set(key, {
+        id: key,
+        subject: String(inp.subject),
+        activeForm: String(inp.activeForm || ""),
+        status: normalizeStepStatus(inp.status || "pending"),
+      });
+      syncTaskMapToSteps();
+      return;
+    }
+    if (toolNorm === "taskupdate" && inp.taskId != null) {
+      const tid = String(inp.taskId);
+      const cur = state.liveTaskMap.get(tid);
+      if (cur) {
+        if (String(inp.status || "").toLowerCase() === "deleted") {
+          cur.status = "deleted";
+        } else {
+          if (inp.status) cur.status = normalizeStepStatus(inp.status);
+          if (inp.subject) cur.subject = String(inp.subject);
+          if (inp.activeForm) cur.activeForm = String(inp.activeForm);
+        }
+        syncTaskMapToSteps();
+        if (cur.status === "in_progress" && (cur.activeForm || cur.subject)) {
+          state.liveFocus = cur.activeForm || cur.subject;
+          state.liveFocusExplicit = true;
+          state.liveFocusSince = tsMs;
+        }
+      }
+      return;
+    }
+    if (!state.liveFocusExplicit) {
+      const summ = String(item.summary || item.name || "").trim();
+      if (summ) {
+        state.liveFocus = summ;
+        if (!state.liveFocusSince) state.liveFocusSince = tsMs;
+      }
+    }
+  }
+
   function appendItem(item) {
     if (item.kind === "tool_result") {
       const termRec = item.tool_use_id ? state.terminalCards.get(item.tool_use_id) : null;
@@ -7872,11 +8249,13 @@ table.usage-table tr:last-child td { border-bottom: none; }
 
     if (item.kind === "user") {
       closeActiveWorkGroup(item.timestamp);
-      const isOrch = String(item.sender || "").toLowerCase().includes("wolfe");
+      const senderLabel = item.sender || "You";
+      const isAgent = item.sender_type === "agent" || (senderLabel !== "You" && senderLabel.toLowerCase() !== "user");
+      const agentTag = isAgent ? '<span class="msg-agent-tag">Agent</span>' : "";
       const div = document.createElement("div");
-      div.className = "msg-user" + (isOrch ? " from-orch" : "");
+      div.className = "msg-user" + (isAgent ? " from-orch" : "");
       div.innerHTML =
-        '<div class="msg-role"><span class="msg-role-left"><span class="msg-sender-name">' + esc(item.sender || "You") + '</span></span><span class="msg-role-right"><span class="ts">' + esc(fmtClock(item.timestamp)) + '</span></span></div>' +
+        '<div class="msg-role"><span class="msg-role-left">' + agentTag + '<span class="msg-sender-name">' + esc(senderLabel) + '</span></span><span class="msg-role-right"><span class="ts">' + esc(fmtClock(item.timestamp)) + '</span></span></div>' +
         renderMarkdown(item.text || "");
       div.querySelector(".msg-role-right").appendChild(makeCopyBtn(item.text || ""));
       el.threadInner.appendChild(div);
@@ -7926,6 +8305,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
     }
 
     if (item.kind === "tool_use") {
+      ingestProgressToolItem(item);
       const group = ensureWorkGroup(parseItemTs(item.timestamp));
       group.toolCount += 1;
       group.pendingTools += 1;
@@ -7979,7 +8359,18 @@ table.usage-table tr:last-child td { border-bottom: none; }
       bits.push(item.is_error ? "Run ended with error" : "Turn complete");
       if (item.num_turns != null) bits.push(item.num_turns + " turns");
       if (item.duration_ms != null) bits.push((item.duration_ms / 1000).toFixed(1) + "s");
-      if (item.cost_usd != null) bits.push("$" + Number(item.cost_usd).toFixed(4));
+      const cMode = item.cost_mode || sessionCostMode(state.activeMeta || {});
+      if (cMode === "local") {
+        bits.push("$0 local");
+      } else if (cMode === "plan") {
+        let wPct = item.weekly_limit_pct != null ? Number(item.weekly_limit_pct) : null;
+        if (wPct == null && item.cost_usd != null && state.activeMeta && state.activeMeta.stats && state.activeMeta.stats.weekly_limit_usd > 0) {
+          wPct = (Number(item.cost_usd) / Number(state.activeMeta.stats.weekly_limit_usd)) * 100;
+        }
+        if (wPct != null && Number.isFinite(wPct)) bits.push("+" + fmtWeeklyPct(wPct, false, "wk"));
+      } else if (item.cost_usd != null) {
+        bits.push("+" + fmtMoney(item.cost_usd, false) + " API");
+      }
       const meta = document.createElement("div");
       meta.className = "sys-result-meta";
       meta.textContent = bits.join(" · ");
@@ -8855,6 +9246,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
       state.totalItems = Math.max(state.totalItems, data.total);
     }
     updateHeader(state.activeMeta);
+    renderThreadProgressDock();
     if (stick && (forceScroll || freshItems.length > 0)) {
       el.threadScroll.scrollTop = el.threadScroll.scrollHeight;
     }
@@ -8902,6 +9294,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
     state.totalItems = 0;
     state.toolCards.clear();
     state.activeWorkGroup = null;
+    resetProgressDock();
     state.terminalEvents = [];
     state.terminalCards.clear();
     renderDrawerTerminal();
@@ -12592,6 +12985,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
     disconnectStream();
     state.activeId = null;
     state.activeMeta = null;
+    resetProgressDock();
     state.activeCouncilId = cid;
     state.lastCouncilSig = "";
     state.userClearedActive = false;

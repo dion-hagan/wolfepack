@@ -206,6 +206,9 @@ _OVERAGE_LOCK = threading.Lock()
 
 DEFAULT_CLAUDE_DAILY_LIMIT_USD = 40.0
 DEFAULT_CLAUDE_WEEKLY_LIMIT_USD = 200.0
+DEFAULT_ANTIGRAVITY_WEEKLY_LIMIT_USD = 150.0
+DEFAULT_CODEX_WEEKLY_LIMIT_USD = 150.0
+_SESSION_NAME_MAP = {}
 SPEND_WARNING_THRESHOLD_PCT = 95.0
 RATE_LIMIT_RECENT_SECONDS = 2 * 3600
 DEFAULT_OVERLOAD_GUARD_ENABLED = True
@@ -1128,7 +1131,11 @@ def _session_billing_info(entry, meta_dict=None):
     resolved = str(entry.get("resolved_model") or md.get("resolved_model") or "").strip()
     transport = str(entry.get("transport") or md.get("transport") or "").lower()
     explicit_src = str(md.get("billing_source") or entry.get("billing_source") or "").strip().lower()
-    uses_claude_credits = bool(entry.get("uses_claude_credits") or entry.get("has_fallback_credit"))
+    uses_claude_credits = bool(
+        entry.get("has_fallback_credit")
+        or explicit_src == "claude_api"
+        or bool(os.environ.get("ANTHROPIC_API_KEY"))
+    )
 
     # Runtime ground-truth check overrides stale static metadata if actual_model reveals OpenRouter or Local.
     eff_low = (actual or resolved or model).lower()
@@ -1175,9 +1182,18 @@ def _harness_live_usage(events_path):
         raw = events_path.read_bytes()
     except OSError:
         return {"input_tokens": 0, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0, "output_tokens": 0}
+    res_acc = {"input_tokens": 0, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0, "output_tokens": 0}
     for obj in _iter_json_lines(raw):
         _record_message_usage(records, obj)
+        if obj.get("type") == "result" and isinstance(obj.get("usage"), dict):
+            ru = obj["usage"]
+            res_acc["input_tokens"] += int(ru.get("input_tokens") or 0)
+            res_acc["cache_creation_input_tokens"] += int(ru.get("cache_creation_input_tokens") or 0)
+            res_acc["cache_read_input_tokens"] += int(ru.get("cache_read_input_tokens") or 0)
+            res_acc["output_tokens"] += int(ru.get("output_tokens") or 0)
     acc, _first_ts = _sum_usage_records(records)
+    if sum(acc.values()) == 0 and sum(res_acc.values()) > 0:
+        acc = res_acc
     _harness_usage_cache[str(events_path)] = (key, acc)
     return acc
 
@@ -1508,11 +1524,17 @@ def _enrich_harness_entry(meta, key):
     resolved_model = meta_dict.get("resolved_model")
     label = _coerce_text(meta_dict.get("label")) or run_id
     usage_wrap = meta_dict.get("usage") if isinstance(meta_dict.get("usage"), dict) else {}
-    raw_u = usage_wrap.get("usage") if isinstance(usage_wrap.get("usage"), dict) else None
+    last_u = usage_wrap.get("usage") if isinstance(usage_wrap.get("usage"), dict) else None
     cost_override = usage_wrap.get("total_cost_usd")
     _, events_path = _find_harness_files(run_id)
-    if raw_u is None:
-        raw_u = _harness_live_usage(events_path)
+    live_u = _harness_live_usage(events_path)
+    if live_u and any(
+        int(live_u.get(k) or 0) > 0
+        for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")
+    ):
+        raw_u = live_u
+    else:
+        raw_u = last_u if last_u is not None else live_u
     actual_model = str(meta_dict.get("actual_model") or "").strip() or _harness_actual_model(events_path)
     requested_target = resolved_model or model
     model_mismatch = bool(actual_model and not _models_match(requested_target, actual_model, requested_alias=model or ""))
@@ -2313,6 +2335,100 @@ def _is_ephemeral_council_prompt(label):
     return ("Council Topic:" in txt) or ("Persona instructions:" in txt)
 
 
+def _weekly_limit_for_platform(platform, sg=None, cfg=None):
+    """Return (weekly_limit_usd, is_calibrated) for claude, antigravity, or codex subscriptions."""
+    sg_d = sg if isinstance(sg, dict) else {}
+    cfg_d = cfg if isinstance(cfg, dict) else {}
+    plat = str(platform or "claude").strip().lower()
+    if plat == "claude":
+        try:
+            sd_pct = float(sg_d.get("seven_day_pct")) if sg_d.get("seven_day_pct") is not None else None
+        except (TypeError, ValueError):
+            sd_pct = None
+        try:
+            wk_usd = float(sg_d.get("weekly_claude_usd") or 0.0)
+        except (TypeError, ValueError):
+            wk_usd = 0.0
+        if sg_d.get("quota_live") and sd_pct is not None and sd_pct >= 5.0 and wk_usd > 0.0:
+            implied = wk_usd / (sd_pct / 100.0)
+            if implied >= 15.0:
+                return round(implied, 2), True
+        raw_lim = sg_d.get("weekly_limit_usd")
+        if raw_lim is None:
+            raw_lim = cfg_d.get("claude_weekly_limit_usd", DEFAULT_CLAUDE_WEEKLY_LIMIT_USD)
+        try:
+            val = float(raw_lim)
+        except (TypeError, ValueError):
+            val = DEFAULT_CLAUDE_WEEKLY_LIMIT_USD
+        return (val if val > 0 else DEFAULT_CLAUDE_WEEKLY_LIMIT_USD), False
+    if plat == "antigravity":
+        raw_lim = cfg_d.get("antigravity_weekly_limit_usd", DEFAULT_ANTIGRAVITY_WEEKLY_LIMIT_USD)
+        try:
+            val = float(raw_lim)
+        except (TypeError, ValueError):
+            val = DEFAULT_ANTIGRAVITY_WEEKLY_LIMIT_USD
+        return (val if val > 0 else DEFAULT_ANTIGRAVITY_WEEKLY_LIMIT_USD), False
+    if plat == "codex":
+        raw_lim = cfg_d.get("codex_weekly_limit_usd", DEFAULT_CODEX_WEEKLY_LIMIT_USD)
+        try:
+            val = float(raw_lim)
+        except (TypeError, ValueError):
+            val = DEFAULT_CODEX_WEEKLY_LIMIT_USD
+        return (val if val > 0 else DEFAULT_CODEX_WEEKLY_LIMIT_USD), False
+    return DEFAULT_CLAUDE_WEEKLY_LIMIT_USD, False
+
+
+def _attach_plan_quota_stats(session, sg=None, cfg=None):
+    """Attach canonical cost_mode ('plan'|'api'|'local'), plan_platform, and weekly_limit_pct to session['stats']."""
+    if not isinstance(session, dict):
+        return session
+    st = session.get("stats")
+    if not isinstance(st, dict):
+        st = {}
+        session["stats"] = st
+
+    if session.get("source") == "antigravity" and int(st.get("total_tokens") or 0) > 0 and not float(st.get("est_cost_usd") or 0.0):
+        calc = _compute_usage_stats(
+            session.get("model") or "antigravity-pro",
+            session.get("resolved_model"),
+            {
+                "input_tokens": int(st.get("input_tokens") or 0),
+                "cache_read_input_tokens": int(st.get("cache_read_tokens") or 0),
+                "cache_creation_input_tokens": int(st.get("cache_write_tokens") or 0),
+                "output_tokens": int(st.get("output_tokens") or 0),
+            },
+        )
+        st["est_cost_usd"] = calc.get("est_cost_usd", 0.0)
+
+    b_src = str(session.get("billing_source") or "").strip().lower()
+    if b_src == "local" or st.get("is_local"):
+        cost_mode = "local"
+    elif b_src == "plan" or (not b_src and st.get("is_subscription") and not session.get("has_fallback_credit")):
+        cost_mode = "plan"
+    else:
+        cost_mode = "api"
+
+    hint = " ".join(
+        str(session.get(k) or "")
+        for k in ("provider_id", "billing_label", "model", "resolved_model", "actual_model", "source")
+    ).lower()
+    if "antigravity" in hint or "gemini" in hint:
+        plan_platform = "antigravity"
+    elif "codex" in hint or "gpt-" in hint or "openai" in hint:
+        plan_platform = "codex"
+    else:
+        plan_platform = "claude"
+
+    limit_usd, calibrated = _weekly_limit_for_platform(plan_platform, sg=sg, cfg=cfg)
+    est_usd = float(st.get("est_cost_usd") or 0.0)
+    st["cost_mode"] = cost_mode
+    st["plan_platform"] = plan_platform
+    st["weekly_limit_usd"] = round(limit_usd, 2)
+    st["weekly_limit_calibrated"] = bool(calibrated)
+    st["weekly_limit_pct"] = round((est_usd / limit_usd) * 100.0, 2) if (cost_mode == "plan" and limit_usd > 0) else None
+    return session
+
+
 def _list_sessions():
     harness_sessions = _list_harness_sessions()
     claude_sessions = _list_claude_sessions()
@@ -2442,9 +2558,11 @@ def _list_sessions():
 
     sg = _compute_spend_guard()
     _differentiate_alphas(sessions)
-    custom_titles = _clean_custom_titles(_read_wolfeden_config().get("custom_titles"))
+    cfg = _read_wolfeden_config()
+    custom_titles = _clean_custom_titles(cfg.get("custom_titles"))
     has_api_credits_env = bool(os.environ.get("ANTHROPIC_API_KEY"))
     profiles_state = _providers.load_profiles_state()
+    name_map = {}
     for s in sessions:
         if not s.get("provider_id"):
             s["provider_id"] = _providers.provider_for_model(s.get("model"), s.get("resolved_model"))
@@ -2476,6 +2594,22 @@ def _list_sessions():
             s["mismatch_detail"] = ""
         if "fallback_notice" not in s:
             s["fallback_notice"] = ""
+        _attach_plan_quota_stats(s, sg=sg, cfg=cfg)
+        disp = s.get("display_title") or s.get("label") or ""
+        if disp:
+            if s.get("id"):
+                name_map[str(s["id"])] = disp
+            if not s.get("is_subagent"):
+                for k_id in (
+                    s.get("session_id"),
+                    s.get("agy_conversation_id"),
+                    *(s.get("prior_session_ids") or ()),
+                    *(s.get("alias_ids") or ()),
+                ):
+                    if k_id:
+                        name_map[str(k_id)] = disp
+    global _SESSION_NAME_MAP
+    _SESSION_NAME_MAP = name_map
 
     return sessions
 
@@ -4255,15 +4389,98 @@ def _coerce_text(value):
     return json.dumps(value, ensure_ascii=False)
 
 
+_TEAMMATE_MSG_RE = re.compile(
+    r"^\s*<(?:teammate|agent)-message\b([^>]*)>([\s\S]*?)</(?:teammate|agent)-message>\s*$",
+    re.I,
+)
+_ATTR_SENDER_RE = re.compile(r'\b(?:teammate_id|from|sender|name)\s*=\s*"([^"]+)"', re.I)
+_HOST_MSG_RE = re.compile(
+    r"^\s*\[Message\]\s+[^\n]*?\bsender=([^\s\]]+)[^\n]*?\bcontent=([\s\S]*)$"
+)
+_FROM_HANDLE_RE = re.compile(
+    r"^\s*(?:\[From\s+@([a-z0-9_-]{2,30})\]|From\s+@([a-z0-9_-]{2,30}):|Message\s+from\s+([A-Za-z][A-Za-z0-9 _.-]{1,32}):)",
+    re.I,
+)
+
+
+def _resolve_agent_sender_label(raw_sender, name_map=None):
+    raw = str(raw_sender or "").strip()
+    if not raw:
+        return None
+    nmap = name_map if isinstance(name_map, dict) else _SESSION_NAME_MAP
+    cand = raw.lstrip("@")
+    for key in (raw, cand, f"antigravity:{cand}", f"harness:{cand}"):
+        if key in nmap and nmap[key]:
+            return nmap[key]
+    if cand.startswith("local_") and cand[6:] in nmap:
+        return nmap[cand[6:]]
+    try:
+        alphas = _council.list_alphas()
+    except Exception:
+        alphas = []
+    low = cand.lower()
+    for a in alphas:
+        if str(a.get("handle") or "").strip().lower() == low or str(a.get("name") or "").strip().lower() == low:
+            return str(a.get("name") or cand)
+    if low == "system":
+        return "System"
+    if "/task-" in raw:
+        base = raw.split("/task-", 1)[0]
+        for key in (base, f"antigravity:{base}", f"harness:{base}"):
+            if key in nmap and nmap[key]:
+                return f"{nmap[key]} Task"
+        return "Background Task"
+    return raw
+
+
+def _detect_inter_agent_sender(text, name_map=None):
+    """Return (sender_name, display_text, is_agent_msg) when text is an inter-agent or sub-agent wrapper."""
+    raw = str(text or "")
+    stripped = raw.strip()
+    if not stripped:
+        return None, raw, False
+
+    m_tm = _TEAMMATE_MSG_RE.match(stripped)
+    if m_tm:
+        attrs, body = m_tm.group(1), m_tm.group(2).strip()
+        m_attr = _ATTR_SENDER_RE.search(attrs or "")
+        sender_raw = m_attr.group(1).strip() if m_attr else "Teammate"
+        resolved = _resolve_agent_sender_label(sender_raw, name_map=name_map) or sender_raw
+        return resolved, body or stripped, True
+
+    m_msg = _HOST_MSG_RE.match(stripped)
+    if m_msg:
+        sender_raw = m_msg.group(1).strip()
+        body = m_msg.group(2).strip()
+        if body.startswith("[BROWSER_HOST_FACTS"):
+            return "Browser Host", body, True
+        resolved = _resolve_agent_sender_label(sender_raw, name_map=name_map) or sender_raw
+        return resolved, body or stripped, True
+
+    m_from = _FROM_HANDLE_RE.match(stripped)
+    if m_from:
+        tok = m_from.group(1) or m_from.group(2) or m_from.group(3)
+        resolved = _resolve_agent_sender_label(tok, name_map=name_map) or tok.strip()
+        return resolved, raw, True
+
+    return None, raw, False
+
+
 def _normalize_harness_event(obj):
     """Convert one stream-json event (or harness_* line) into uniform items."""
     items = []
     kind = obj.get("type")
     ts = obj.get("timestamp")
     if kind == "harness_user":
-        sender = _coerce_text(obj.get("sender"))
-        items.append({"kind": "user", "sender": "You" if sender == "user" else "Alpha (Wolfe)",
-                      "text": _coerce_text(obj.get("text")), "timestamp": ts})
+        sender_raw = _coerce_text(obj.get("sender")).strip()
+        if sender_raw == "user":
+            items.append({"kind": "user", "sender": "You", "sender_type": "user",
+                          "explicit_human": True, "text": _coerce_text(obj.get("text")), "timestamp": ts})
+        else:
+            is_generic = sender_raw.lower() in ("", "orchestrator", "alpha")
+            label = "Alpha" if is_generic else (_resolve_agent_sender_label(sender_raw) or sender_raw)
+            items.append({"kind": "user", "sender": label, "sender_type": "agent",
+                          "text": _coerce_text(obj.get("text")), "timestamp": ts})
     elif kind == "harness_stderr":
         items.append({"kind": "stderr", "text": _coerce_text(obj.get("text")), "timestamp": ts})
     elif kind == "assistant" and isinstance(obj.get("message"), dict):
@@ -4310,9 +4527,13 @@ def _normalize_claude_line(obj):
         text = _user_text_of(message).strip()
         has_tool_results = isinstance(content, list) and any(
             isinstance(b, dict) and b.get("type") == "tool_result" for b in content)
-        is_noise = obj.get("isMeta") or obj.get("isCompactSummary") or (text.startswith("<") and not has_tool_results)
+        det_sender, det_text, is_inter = _detect_inter_agent_sender(text) if text else (None, text, False)
+        is_noise = obj.get("isMeta") or obj.get("isCompactSummary") or (text.startswith("<") and not has_tool_results and not is_inter)
         if text and not is_noise and not has_tool_results:
-            items.append({"kind": "user", "sender": "You", "text": text, "timestamp": ts})
+            if is_inter and det_sender:
+                items.append({"kind": "user", "sender": det_sender, "sender_type": "agent", "text": det_text, "timestamp": ts})
+            else:
+                items.append({"kind": "user", "sender": "You", "text": text, "timestamp": ts})
         if isinstance(content, list):
             for block in content:
                 if isinstance(block, dict) and block.get("type") == "tool_result":
@@ -4338,8 +4559,29 @@ def _normalize_claude_line(obj):
     return items
 
 
+def _resolve_parent_sender_name(meta, name_map):
+    for cand in (meta.get("parent_id"), meta.get("parent_session_id")):
+        if not cand:
+            continue
+        c_str = str(cand).strip()
+        for key in (c_str, c_str[6:] if c_str.startswith("local_") else None):
+            if key and key in name_map and name_map[key]:
+                return name_map[key]
+    raw_sender = str(meta.get("sender") or "").strip()
+    if raw_sender and raw_sender.lower() not in ("user", "orchestrator", "alpha"):
+        return _resolve_agent_sender_label(raw_sender, name_map=name_map) or raw_sender
+    if meta.get("is_subagent") or meta.get("parent_session_id") or meta.get("parent_id"):
+        return "Parent Agent"
+    return None
+
+
 def _session_items(source, key, after):
     """Return (meta, items[after:], total) for a session."""
+    if not _SESSION_NAME_MAP:
+        try:
+            _list_sessions()
+        except Exception:
+            pass
     if source == "harness":
         meta_path, events_path = _find_harness_files(key)
         try:
@@ -4349,23 +4591,25 @@ def _session_items(source, key, after):
         if not isinstance(meta, dict):
             raise LookupError("run not found")
         meta = _enrich_harness_entry(meta, key)
-        items = []
+        raw_items = []
         try:
             raw = events_path.read_bytes()
         except OSError:
             raw = b""
         for obj in _iter_json_lines(raw):
-            items.extend(_normalize_harness_event(obj))
+            raw_items.extend(_normalize_harness_event(obj))
     elif source == "antigravity":
-        meta, items, _ag_total = _agy_store.read_antigravity_items(key, after=0)
+        meta, raw_items, _ag_total = _agy_store.read_antigravity_items(key, after=0)
     else:
         path = _resolve_claude_path(key)
         meta = _scan_claude_file(path)
         if meta is None:
             raise LookupError("session not found")
-        items, skipped = _load_claude_items(path)
+        raw_items, skipped = _load_claude_items(path)
         if skipped:
             meta["skipped_items"] = skipped
+
+    items = [dict(it) for it in raw_items]
     total = len(items)
     try:
         after = int(after)
@@ -4374,17 +4618,80 @@ def _session_items(source, key, after):
     if after < 0:
         after = 0
     _attach_git_pr(meta)
-    custom_titles = _clean_custom_titles(_read_wolfeden_config().get("custom_titles"))
+    cfg = _read_wolfeden_config()
+    custom_titles = _clean_custom_titles(cfg.get("custom_titles"))
     meta["auto_title"] = meta.get("display_title") or ""
     override = custom_titles.get(meta.get("id"))
     if override:
         meta["display_title"] = override
         meta["is_renamed"] = True
-    sg = _compute_spend_guard()
+    sg = _compute_spend_guard(cfg=cfg)
+    if not meta.get("provider_id"):
+        meta["provider_id"] = _providers.provider_for_model(meta.get("model"), meta.get("resolved_model"))
     meta["uses_claude_credits"] = bool(
-        meta.get("uses_claude_model")
-        and (meta.get("status") == "running" or bool(os.environ.get("ANTHROPIC_API_KEY")) or sg.get("limit_reached") or sg.get("effective_low_spend"))
+        meta.get("has_fallback_credit")
+        or (
+            meta.get("uses_claude_model")
+            and (meta.get("status") == "running" or bool(os.environ.get("ANTHROPIC_API_KEY")) or sg.get("limit_reached") or sg.get("effective_low_spend"))
+        )
     )
+    if not meta.get("billing_source"):
+        b_src, b_lbl = _session_billing_info(meta)
+        meta["billing_source"] = b_src
+        meta["billing_label"] = b_lbl
+    _attach_plan_quota_stats(meta, sg=sg, cfg=cfg)
+
+    parent_agent_name = _resolve_parent_sender_name(meta, _SESSION_NAME_MAP)
+    meta["parent_name"] = parent_agent_name
+    st_meta = meta.get("stats") or {}
+    c_mode = st_meta.get("cost_mode") or "api"
+    wk_limit = float(st_meta.get("weekly_limit_usd") or 0.0)
+    pricing_model = meta.get("actual_model") if meta.get("model_mismatch") else meta.get("model")
+    pricing_resolved = meta.get("actual_model") if meta.get("model_mismatch") else meta.get("resolved_model")
+    is_child_agent = bool(
+        meta.get("is_subagent")
+        or meta.get("parent_id")
+        or meta.get("parent_session_id")
+        or (str(meta.get("sender") or "").lower() not in ("", "user"))
+    )
+
+    for it in items:
+        ikind = it.get("kind")
+        if ikind == "user":
+            explicit_human = bool(it.pop("explicit_human", False))
+            det_sender, det_text, is_inter = _detect_inter_agent_sender(it.get("text") or "", _SESSION_NAME_MAP)
+            if is_inter and det_sender:
+                it["sender"] = det_sender
+                it["sender_type"] = "agent"
+                it["text"] = det_text
+            elif is_child_agent and not explicit_human and it.get("sender") in (None, "", "You"):
+                it["sender"] = parent_agent_name or "Parent Agent"
+                it["sender_type"] = "agent"
+            elif it.get("sender_type") == "agent" and it.get("sender") in ("Alpha", "Alpha (Wolfe)", "orchestrator") and parent_agent_name:
+                it["sender"] = parent_agent_name
+            else:
+                it.setdefault("sender_type", "user" if it.get("sender") in (None, "", "You") else "agent")
+        elif ikind == "system_result":
+            u_turn = it.get("usage")
+            if isinstance(u_turn, dict) and any(
+                int(u_turn.get(k) or 0) > 0
+                for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")
+            ):
+                turn_cost = float(_compute_usage_stats(pricing_model, pricing_resolved, u_turn).get("est_cost_usd") or 0.0)
+            elif c_mode == "local":
+                turn_cost = 0.0
+            else:
+                try:
+                    turn_cost = float(it.get("cost_usd") or 0.0)
+                except (TypeError, ValueError):
+                    turn_cost = 0.0
+            it["cost_usd"] = round(turn_cost, 4)
+            it["cost_mode"] = c_mode
+            it["billing_label"] = meta.get("billing_label") or ""
+            it["plan_platform"] = st_meta.get("plan_platform")
+            if c_mode == "plan" and wk_limit > 0:
+                it["weekly_limit_pct"] = round((turn_cost / wk_limit) * 100.0, 2)
+
     return meta, items[after:], total
 
 
