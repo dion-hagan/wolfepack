@@ -33,11 +33,11 @@ Very quickly, my setup outgrew a single chat window:
 - **Beyond engineering:** I needed legal, finance, trust & safety, and security perspectives grounded directly in my actual codebase, not generic advice from a blank chat.
 - **Earlier quota walls:** As the workload grew, I started hitting my weekly Claude limits earlier and earlier in the week.
 - **Rising complexity and spend:** My local desktop setup got harder to wrangle, and the bill got harder to predict.
-- **Granular cost control:** I needed a way to tune an entire fleet of agents financially—spending frontier tokens on judgment and architecture, not on grepping logs or running boilerplate checks.
+- **Granular cost control:** I needed a way to tune an entire fleet of agents financially, as we pivoted to spending frontier tokens on high-level decision-making and architecture, leaving lower-level tasks to more cost-efficient models.
 
 **WolfePack is the answer I built for myself:** a multi-provider agent harness where different models run side by side and coordinate as a single org. Route UI/UX to whichever frontier model leads that month, hand routine builds to cheaper or local models, fail over cleanly before hitting overage, and avoid weekly quota walls and single-provider lock-in. It's designed from the ground up to be token-efficient, reliable, durable, and safe.
 
-WolfePack is for the engineer who wants their AI harness to actually function like a company—not just a team of coders.
+WolfePack is for the engineer who wants their AI harness to actually function less more like a team of engineers, and more like a company.
 
 ---
 
