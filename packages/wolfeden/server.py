@@ -36,6 +36,7 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -366,22 +367,42 @@ def _all_runs_dirs():
     return dirs
 
 
-def _read_wolfeden_config():
-    if not WOLFEDEN_CONFIG_PATH.is_file():
-        return {}
-    try:
-        data = json.loads(WOLFEDEN_CONFIG_PATH.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
-        return {}
-
-
 _WOLFEDEN_CONFIG_LOCK = threading.RLock()
+
+
+def _read_wolfeden_config_strict():
+    """Read wolfeden.json under lock, retrying transient Windows sharing errors instead of silently returning {}."""
+    with _WOLFEDEN_CONFIG_LOCK:
+        if not WOLFEDEN_CONFIG_PATH.is_file():
+            return {}
+        last_err = None
+        for attempt in range(6):
+            try:
+                raw = WOLFEDEN_CONFIG_PATH.read_text(encoding="utf-8")
+                data = json.loads(raw)
+                return data if isinstance(data, dict) else {}
+            except FileNotFoundError:
+                return {}
+            except ValueError:
+                return {}
+            except PermissionError as exc:
+                last_err = exc
+                time.sleep(0.015 * (attempt + 1))
+        if last_err is not None:
+            raise last_err
+        return {}
+
+
+def _read_wolfeden_config():
+    try:
+        return _read_wolfeden_config_strict()
+    except OSError:
+        return {}
 
 
 def _write_wolfeden_config(updates):
     with _WOLFEDEN_CONFIG_LOCK:
-        data = _read_wolfeden_config()
+        data = _read_wolfeden_config_strict()
         data.update(updates)
         WOLFEDEN_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
         payload = json.dumps(data, indent=2) + "\n"
@@ -390,7 +411,17 @@ def _write_wolfeden_config(updates):
         )
         try:
             tmp_path.write_text(payload, encoding="utf-8", newline="\n")
-            os.replace(str(tmp_path), str(WOLFEDEN_CONFIG_PATH))
+            last_err = None
+            for attempt in range(6):
+                try:
+                    os.replace(str(tmp_path), str(WOLFEDEN_CONFIG_PATH))
+                    last_err = None
+                    break
+                except PermissionError as exc:
+                    last_err = exc
+                    time.sleep(0.015 * (attempt + 1))
+            if last_err is not None:
+                raise last_err
         except OSError:
             try:
                 tmp_path.unlink()
@@ -398,6 +429,21 @@ def _write_wolfeden_config(updates):
                 pass
             raise
         return data
+
+
+def _next_prefs_version(cfg):
+    try:
+        cur = int(cfg.get("prefs_version") or 0)
+    except (TypeError, ValueError):
+        cur = 0
+    return max(0, cur) + 1
+
+
+def _read_prefs_version(cfg):
+    try:
+        return max(0, int(cfg.get("prefs_version") or 0))
+    except (TypeError, ValueError):
+        return 0
 
 
 _THREAD_ID_RE = re.compile(r"^(?:harness|claude|antigravity):[A-Za-z0-9._-]{1,512}$")
@@ -420,17 +466,26 @@ def _canonical_id_for_alias(tid):
     return mapped or tid
 
 
+def _aliases_for_canonical(canonical_tid):
+    """Return all known alias thread ids currently mapped to canonical_tid."""
+    with _ALIAS_MAP_LOCK:
+        return [alias for alias, canon in _ALIAS_TO_CANONICAL.items() if canon == canonical_tid and alias != canonical_tid]
+
+
 class _SidebarSseHub:
     """Thread-safe pub/sub fan-out for live sidebar SSE events (previews & prefs)."""
 
-    def __init__(self, max_queue=64):
+    def __init__(self, max_queue=64, max_subscribers=64):
         self._lock = threading.Lock()
         self._subscribers = set()
         self._max_queue = max_queue
+        self._max_subscribers = max_subscribers
 
     def subscribe(self):
         q = queue.Queue(maxsize=self._max_queue)
         with self._lock:
+            if len(self._subscribers) >= self._max_subscribers:
+                return None
             self._subscribers.add(q)
         return q
 
@@ -508,14 +563,16 @@ def _set_thread_archived(thread_id, archived, alias_ids=None):
         else:
             remove_arch = {tid} | extra_keys
             archived_ids = [x for x in archived_ids if x not in remove_arch]
-        _write_wolfeden_config({"archived_ids": archived_ids, "pinned_ids": pinned_ids})
-    _SIDEBAR_SSE_HUB.publish("prefs", {"archived_ids": archived_ids, "pinned_ids": pinned_ids})
+        prefs_ver = _next_prefs_version(cfg)
+        _write_wolfeden_config({"archived_ids": archived_ids, "pinned_ids": pinned_ids, "prefs_version": prefs_ver})
+    _SIDEBAR_SSE_HUB.publish("prefs", {"archived_ids": archived_ids, "pinned_ids": pinned_ids, "prefs_version": prefs_ver})
     return {
         "id": tid,
         "archived": archived,
         "pinned": tid in pinned_ids,
         "archived_ids": archived_ids,
         "pinned_ids": pinned_ids,
+        "prefs_version": prefs_ver,
     }
 
 
@@ -523,6 +580,8 @@ def _set_threads_archived(thread_ids, archived):
     """Atomically archive or unarchive a batch of threads under a single _WOLFEDEN_CONFIG_LOCK."""
     if not isinstance(thread_ids, list) or not thread_ids:
         raise ValueError("ids must be a non-empty list of strings")
+    if len(thread_ids) > 500:
+        raise ValueError("ids must contain at most 500 entries")
     if not isinstance(archived, bool):
         raise ValueError("archived must be a boolean")
     valid_ids = []
@@ -544,50 +603,65 @@ def _set_threads_archived(thread_ids, archived):
             pinned_ids = [x for x in pinned_ids if x not in seen]
         else:
             archived_ids = [x for x in archived_ids if x not in seen]
-        _write_wolfeden_config({"archived_ids": archived_ids, "pinned_ids": pinned_ids})
-    _SIDEBAR_SSE_HUB.publish("prefs", {"archived_ids": archived_ids, "pinned_ids": pinned_ids})
+        prefs_ver = _next_prefs_version(cfg)
+        _write_wolfeden_config({"archived_ids": archived_ids, "pinned_ids": pinned_ids, "prefs_version": prefs_ver})
+    _SIDEBAR_SSE_HUB.publish("prefs", {"archived_ids": archived_ids, "pinned_ids": pinned_ids, "prefs_version": prefs_ver})
     return {
         "archived": archived,
         "updated_ids": valid_ids,
         "archived_ids": archived_ids,
         "pinned_ids": pinned_ids,
+        "prefs_version": prefs_ver,
     }
 
 
-def _set_thread_pinned(thread_id, pinned):
+def _set_thread_pinned(thread_id, pinned, alias_ids=None):
     """Atomically pin or unpin one thread under _WOLFEDEN_CONFIG_LOCK."""
     tid = _validate_thread_id(thread_id)
     if not tid:
         raise ValueError("invalid session id")
     if not isinstance(pinned, bool):
         raise ValueError("pinned must be a boolean")
+    extra_keys = set()
+    if isinstance(alias_ids, (list, tuple, set)):
+        for raw_a in alias_ids:
+            aid = _validate_thread_id(raw_a)
+            if aid:
+                extra_keys.add(aid)
     with _WOLFEDEN_CONFIG_LOCK:
         cfg = _read_wolfeden_config()
         pinned_ids = _clean_id_list(cfg.get("pinned_ids"))
         archived_ids = _clean_id_list(cfg.get("archived_ids"))
         if pinned:
             _append_id_capped(pinned_ids, tid)
-            archived_ids = [x for x in archived_ids if x != tid]
+            remove_arch = {tid} | extra_keys
+            archived_ids = [x for x in archived_ids if x not in remove_arch]
         else:
-            pinned_ids = [x for x in pinned_ids if x != tid]
-        _write_wolfeden_config({"pinned_ids": pinned_ids, "archived_ids": archived_ids})
-    _SIDEBAR_SSE_HUB.publish("prefs", {"archived_ids": archived_ids, "pinned_ids": pinned_ids})
+            remove_pins = {tid} | extra_keys
+            pinned_ids = [x for x in pinned_ids if x not in remove_pins]
+        prefs_ver = _next_prefs_version(cfg)
+        _write_wolfeden_config({"pinned_ids": pinned_ids, "archived_ids": archived_ids, "prefs_version": prefs_ver})
+    _SIDEBAR_SSE_HUB.publish("prefs", {"archived_ids": archived_ids, "pinned_ids": pinned_ids, "prefs_version": prefs_ver})
     return {
         "id": tid,
         "pinned": pinned,
         "archived": tid in archived_ids,
         "archived_ids": archived_ids,
         "pinned_ids": pinned_ids,
+        "prefs_version": prefs_ver,
     }
 
 
 def _sanitize_preview_text(raw, max_len=MAX_PREVIEW_LEN):
-    """Strip ANSI/control chars, collapse newlines & whitespace to single spaces, cap length."""
+    """Strip ANSI/control/bidi format chars, collapse newlines & whitespace to single spaces, cap length."""
     if not isinstance(raw, str):
         return ""
     cleaned = _permissions.strip_ansi(raw)
     cleaned = cleaned.replace("\r", " ").replace("\n", " ").replace("\t", " ")
-    cleaned = "".join(ch for ch in cleaned if ord(ch) >= 32 and not (127 <= ord(ch) <= 159))
+    cleaned = "".join(
+        ch for ch in cleaned
+        if ord(ch) >= 32 and not (127 <= ord(ch) <= 159) and unicodedata.category(ch) != "Cf"
+    )
     cleaned = " ".join(cleaned.split()).strip()
     if len(cleaned) > max_len:
         cleaned = cleaned[:max_len].rstrip()
@@ -627,6 +701,11 @@ def _resolve_preview_for_session(session_obj, previews):
     for aid in (session_obj.get("alias_ids") or ()):
         if isinstance(aid, str) and aid and aid not in candidates:
             candidates.append(aid)
+    sess_sid = session_obj.get("session_id")
+    if isinstance(sess_sid, str) and sess_sid.strip():
+        c_key = "claude:%s" % sess_sid.strip()
+        if c_key not in candidates:
+            candidates.append(c_key)
     agy_cid = session_obj.get("agy_conversation_id")
     if isinstance(agy_cid, str) and agy_cid.strip():
         agy_key = "antigravity:%s" % agy_cid.strip()
@@ -634,9 +713,10 @@ def _resolve_preview_for_session(session_obj, previews):
             candidates.append(agy_key)
     for prior in (session_obj.get("prior_session_ids") or ()):
         if isinstance(prior, str) and prior.strip():
-            p_key = "antigravity:%s" % prior.strip()
-            if p_key not in candidates:
-                candidates.append(p_key)
+            ps = prior.strip()
+            for p_key in ("antigravity:%s" % ps, "claude:%s" % ps):
+                if p_key not in candidates:
+                    candidates.append(p_key)
     best = None
     best_ts = ""
     for key in candidates:
@@ -671,6 +751,7 @@ def _set_thread_preview(thread_id, text, kind=None):
         norm_kind = "working"
 
     canonical_tid = _canonical_id_for_alias(raw_tid)
+    known_aliases = _aliases_for_canonical(canonical_tid)
     cleaned_text = _sanitize_preview_text(text or "")
 
     with _WOLFEDEN_CONFIG_LOCK:
@@ -680,6 +761,8 @@ def _set_thread_preview(thread_id, text, kind=None):
             previews.pop(canonical_tid, None)
             if raw_tid != canonical_tid:
                 previews.pop(raw_tid, None)
+            for alias_key in known_aliases:
+                previews.pop(alias_key, None)
             result_entry = {"text": "", "kind": "", "updated_at": None}
         else:
             now_iso = _iso(_utcnow())
@@ -687,6 +770,8 @@ def _set_thread_preview(thread_id, text, kind=None):
             previews[canonical_tid] = entry
             if raw_tid != canonical_tid:
                 previews.pop(raw_tid, None)
+            for alias_key in known_aliases:
+                previews.pop(alias_key, None)
             if len(previews) > 500:
                 oldest_key = min(
                     (k for k in previews if k != canonical_tid),
@@ -1089,6 +1174,7 @@ def _get_ui_config():
         "update_status": dict(_UPDATE_STATUS),
         "pinned_ids": _clean_id_list(cfg.get("pinned_ids")),
         "archived_ids": _clean_id_list(cfg.get("archived_ids")),
+        "prefs_version": _read_prefs_version(cfg),
         "custom_titles": _clean_custom_titles(cfg.get("custom_titles")),
         "status_previews": _clean_status_previews(cfg.get("status_previews")),
         "auto_archive_pups": bool(cfg.get("auto_archive_pups", True)),
@@ -3206,12 +3292,22 @@ def _list_sessions():
             for aid in (s.get("alias_ids") or ()):
                 if isinstance(aid, str) and aid.strip():
                     alias_map[aid.strip()] = canon_id
+            sess_sid = s.get("session_id")
+            if isinstance(sess_sid, str) and sess_sid.strip():
+                c_alias = "claude:%s" % sess_sid.strip()
+                if c_alias != canon_id:
+                    alias_map[c_alias] = canon_id
             agy_cid = s.get("agy_conversation_id")
             if isinstance(agy_cid, str) and agy_cid.strip():
-                alias_map["antigravity:%s" % agy_cid.strip()] = canon_id
+                a_alias = "antigravity:%s" % agy_cid.strip()
+                if a_alias != canon_id:
+                    alias_map[a_alias] = canon_id
             for prior_sid in (s.get("prior_session_ids") or ()):
                 if isinstance(prior_sid, str) and prior_sid.strip():
-                    alias_map["antigravity:%s" % prior_sid.strip()] = canon_id
+                    ps = prior_sid.strip()
+                    for p_alias in ("antigravity:%s" % ps, "claude:%s" % ps):
+                        if p_alias != canon_id:
+                            alias_map[p_alias] = canon_id
         s["uses_claude_credits"] = bool(
             s.get("has_fallback_credit")
             or (
@@ -6386,6 +6482,7 @@ def _spawn_provider_run_thread(
             permission_mode=permission_mode,
             session_id=session_id,
             new_session=new_session,
+            extra_env=_thread_env("harness:%s" % run_id),
         )
         fin = _iso(_utcnow())
         txt = str(res.get("text") or "").strip()
@@ -6556,7 +6653,7 @@ def _ps_quote(value):
     return "'" + s + "'"
 
 
-def _spawn_claude_reply(session_id, cwd, task_file, model="", effort="", permission_mode="acceptEdits"):
+def _spawn_claude_reply(session_id, cwd, task_file, model="", effort="", permission_mode="acceptEdits", thread_id=None):
     cli_mode = _permissions.normalize_claude_cli_permission_mode(permission_mode)
     extra_flags = ""
     if model:
@@ -6571,10 +6668,11 @@ def _spawn_claude_reply(session_id, cwd, task_file, model="", effort="", permiss
         "--permission-mode %s --output-format stream-json --verbose | Out-Null } "
         "catch { } finally { Remove-Item -LiteralPath %s -Force -ErrorAction SilentlyContinue }"
     ) % (_ps_quote(task_file), _ps_quote(session_id), extra_flags, _ps_quote(cli_mode), _ps_quote(task_file))
+    canonical_tid = thread_id or ("claude:%s" % session_id)
     return _spawn_detached(
         ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script],
         cwd=cwd,
-        env=_thread_env("claude:%s" % session_id),
+        env=_thread_env(canonical_tid),
     )
 
 
@@ -8100,6 +8198,12 @@ def _execute_handoff(source, key, payload):
             src_preview = _resolve_preview_for_session(meta, status_previews)
             if src_preview:
                 status_previews[canonical_new] = dict(src_preview)
+                if len(status_previews) > 500:
+                    oldest_key = min(
+                        (k for k in status_previews if k != canonical_new),
+                        key=lambda k: status_previews[k].get("updated_at") or "",
+                    )
+                    status_previews.pop(oldest_key, None)
                 cfg_updates["status_previews"] = status_previews
                 moved_preview = dict(src_preview)
             pinned_ids = _clean_id_list(cur_cfg.get("pinned_ids"))
@@ -8118,10 +8222,17 @@ def _execute_handoff(source, key, payload):
                     pinned_ids = [x for x in pinned_ids if x != src_id]
                     cfg_updates["pinned_ids"] = pinned_ids
                     prefs_changed = True
+            if prefs_changed:
+                prefs_ver = _next_prefs_version(cur_cfg)
+                cfg_updates["prefs_version"] = prefs_ver
             if cfg_updates:
                 _write_wolfeden_config(cfg_updates)
                 if prefs_changed:
-                    prefs_snapshot = {"archived_ids": archived_ids, "pinned_ids": pinned_ids}
+                    prefs_snapshot = {
+                        "archived_ids": archived_ids,
+                        "pinned_ids": pinned_ids,
+                        "prefs_version": prefs_ver,
+                    }
     except OSError:
         pass
     if prefs_snapshot is not None:
@@ -8265,6 +8376,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     "update_status": {"state": "up_to_date", "current_version": ver, "channel": "stable", "detail": "Up to date on v" + ver},
                     "pinned_ids": ["claude:demo-wolfe-main"],
                     "archived_ids": [],
+                    "prefs_version": 0,
                     "custom_titles": {},
                     "status_previews": {},
                     "auto_archive_pups": True,
@@ -8673,16 +8785,18 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
 
     def _stream_events(self):
         """Lightweight global SSE stream pushing sidebar status previews and thread prefs immediately."""
-        self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("Connection", "keep-alive")
-        self.send_header("X-Accel-Buffering", "no")
-        self.send_header("X-Content-Type-Options", "nosniff")
-        self.end_headers()
-
         sub_q = _SIDEBAR_SSE_HUB.subscribe()
+        if sub_q is None:
+            self._json(503, {"error": "too many concurrent event streams"})
+            return
         try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "keep-alive")
+            self.send_header("X-Accel-Buffering", "no")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
             self.wfile.write(b": connected\n\n")
             self.wfile.flush()
             while not _SHUTDOWN_EVENT.is_set():
@@ -9376,8 +9490,12 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if not isinstance(pinned, bool):
             self._json(400, {"error": "pinned must be a boolean"})
             return
+        alias_ids = payload.get("alias_ids")
+        if alias_ids is not None and (not isinstance(alias_ids, list) or not all(isinstance(x, str) for x in alias_ids)):
+            self._json(400, {"error": "alias_ids must be a list of strings"})
+            return
         try:
-            res = _set_thread_pinned(tid, pinned)
+            res = _set_thread_pinned(tid, pinned, alias_ids=alias_ids)
         except ValueError as exc:
             self._json(400, {"error": str(exc)})
             return
@@ -9634,13 +9752,27 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 return
             updates["ngrok_allow_unauthenticated"] = payload["ngrok_allow_unauthenticated"]
             ngrok_touched = True
+        prefs_broadcast = None
         if updates:
             try:
-                _write_wolfeden_config(updates)
+                if "pinned_ids" in updates or "archived_ids" in updates:
+                    with _WOLFEDEN_CONFIG_LOCK:
+                        cur_cfg = _read_wolfeden_config()
+                        updates["prefs_version"] = _next_prefs_version(cur_cfg)
+                        saved = _write_wolfeden_config(updates)
+                    prefs_broadcast = {
+                        "archived_ids": _clean_id_list(saved.get("archived_ids")),
+                        "pinned_ids": _clean_id_list(saved.get("pinned_ids")),
+                        "prefs_version": _read_prefs_version(saved),
+                    }
+                else:
+                    _write_wolfeden_config(updates)
                 _invalidate_spend_guard_cache()
             except OSError as exc:
                 self._json(500, {"error": "could not save config: %s" % exc})
                 return
+        if prefs_broadcast is not None:
+            _SIDEBAR_SSE_HUB.publish("prefs", prefs_broadcast)
         if ngrok_touched:
             new_cfg = _read_wolfeden_config()
             if new_cfg.get("ngrok_enabled"):
@@ -9740,7 +9872,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             for target in notified:
                 task_file = _write_temp_text(msg)
                 try:
-                    proc = _spawn_claude_reply(target["session_id"], target["cwd"], task_file)
+                    proc = _spawn_claude_reply(target["session_id"], target["cwd"], task_file, thread_id=target["id"])
                     _ACTIVE_CLAUDE_PROCS[target["id"]] = proc.pid
                     launched.append(target)
                 except OSError:
@@ -9968,7 +10100,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if not sent:
             task_file = _write_temp_text(compact_cmd)
             try:
-                proc = _spawn_claude_reply(session_id, cwd, task_file)
+                proc = _spawn_claude_reply(session_id, cwd, task_file, thread_id=meta["id"])
                 _ACTIVE_CLAUDE_PROCS[meta["id"]] = proc.pid
             except OSError as exc:
                 try:
@@ -10568,7 +10700,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
 
         task_file = _write_temp_text(msg_body)
         try:
-            proc = _spawn_claude_reply(session_id, cwd, task_file, model=req_model, effort=effort, permission_mode=claude_mode)
+            proc = _spawn_claude_reply(session_id, cwd, task_file, model=req_model, effort=effort, permission_mode=claude_mode, thread_id=meta["id"])
             _ACTIVE_CLAUDE_PROCS[meta["id"]] = proc.pid
             self._json(202, {"ok": True, "warm": False, "consulted_alphas": consulted_alphas, "consult_council_ids": consult_council_ids})
         except OSError as exc:

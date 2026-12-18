@@ -4,6 +4,7 @@ and iMessage-style agent status previews (storage, validation, SSE, handoff/comp
 
 import copy
 import http.server
+import importlib.util
 import io
 import json
 import os
@@ -57,12 +58,14 @@ def _encode_seg(tid):
     return urllib.parse.quote(tid, safe="")
 
 
-def _write_transcript(brain_root, conv_id, records):
+def _write_transcript(brain_root, conv_id, records, mtime=None):
     log_dir = brain_root / conv_id / ".system_generated" / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
     path = log_dir / "transcript.jsonl"
     body = "\n".join(json.dumps(r) for r in records) + "\n"
     path.write_text(body, encoding="utf-8", newline="\n")
+    if mtime is not None:
+        os.utime(path, (mtime, mtime))
     return path
 
 
@@ -803,6 +806,253 @@ class StatusPreviewTests(unittest.TestCase):
             self.assertTrue(installed.is_file())
             self.assertNotIn("<wolfepack-path>", installed.read_text(encoding="utf-8"))
             self.assertIn("scripts/set-preview.py", installed.read_text(encoding="utf-8"))
+
+
+class ReviewHardeningRegressionTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp_path = pathlib.Path(self._tmp.name)
+        self.cfg_path = self.tmp_path / "wolfeden.json"
+        self.cwd = self.tmp_path / "repo"
+        self.cwd.mkdir(parents=True, exist_ok=True)
+        with _server._ALIAS_MAP_LOCK:
+            self._saved_aliases = dict(_server._ALIAS_TO_CANONICAL)
+            _server._ALIAS_TO_CANONICAL.clear()
+
+    def tearDown(self):
+        with _server._ALIAS_MAP_LOCK:
+            _server._ALIAS_TO_CANONICAL.clear()
+            _server._ALIAS_TO_CANONICAL.update(self._saved_aliases)
+        self._tmp.cleanup()
+
+    def test_cold_claude_reply_passes_canonical_thread_id_and_uuid_alias_resolves(self):
+        canonical_claude_id = "claude:cHJvai9zZXNzLmpzb25s"
+        uuid_sid = "11111111-2222-3333-4444-555555555555"
+        with mock.patch.object(_server, "_spawn_detached") as m_spawn, \
+             mock.patch.object(_server, "_SERVER_HOST", "127.0.0.1"), \
+             mock.patch.object(_server, "_SERVER_PORT", 4188):
+            _server._spawn_claude_reply(uuid_sid, str(self.cwd), "C:/tmp/reply.txt", thread_id=canonical_claude_id)
+        env = m_spawn.call_args.kwargs["env"]
+        self.assertEqual(env["WOLFEDEN_THREAD_ID"], canonical_claude_id)
+        self.assertEqual(env["WOLFEDEN_URL"], "http://127.0.0.1:4188")
+
+        # Preview written under claude:<uuid> also resolves onto canonical claude:<encoded> session.
+        claude_session = {
+            "id": canonical_claude_id,
+            "source": "claude",
+            "session_id": uuid_sid,
+            "prior_session_ids": ["99999999-8888-7777-6666-555555555555"],
+            "alias_ids": [],
+        }
+        previews = {
+            "claude:" + uuid_sid: {"text": "Working: cold Claude turn", "kind": "working", "updated_at": "2026-12-18T08:00:00Z"},
+        }
+        resolved = _server._resolve_preview_for_session(claude_session, previews)
+        self.assertIsNotNone(resolved)
+        self.assertEqual(resolved["text"], "Working: cold Claude turn")
+
+    def test_clearing_canonical_id_purges_alias_keyed_preview_preventing_resurrection(self):
+        cid = "901d8633-a4cf-44f6-bcc4-a70c39f73c49"
+        alias_id = "antigravity:" + cid
+        canon_id = "harness:bram-alias-clear"
+        with mock.patch.object(_server, "WOLFEDEN_CONFIG_PATH", self.cfg_path):
+            # Step 1: Write preview under alias before alias map knows it.
+            _server._set_thread_preview(alias_id, "Action needed: stale alias ask", kind="action")
+            disk1 = json.loads(self.cfg_path.read_text(encoding="utf-8"))
+            self.assertIn(alias_id, disk1["status_previews"])
+
+            # Step 2: Populate alias map (as _list_sessions does).
+            with _server._ALIAS_MAP_LOCK:
+                _server._ALIAS_TO_CANONICAL[alias_id] = canon_id
+
+            # Step 3: Clear via canonical ID — MUST purge alias_id too so preview never resurrects.
+            res = _server._set_thread_preview(canon_id, "")
+            self.assertEqual(res["status_preview"], "")
+            disk2 = json.loads(self.cfg_path.read_text(encoding="utf-8"))
+            self.assertNotIn(canon_id, disk2["status_previews"])
+            self.assertNotIn(alias_id, disk2["status_previews"])
+
+    def test_concurrent_config_reads_and_writes_succeed_without_permission_error(self):
+        errors = []
+        stop = threading.Event()
+
+        def reader():
+            while not stop.is_set():
+                try:
+                    data = _server._read_wolfeden_config()
+                    if not isinstance(data, dict):
+                        errors.append(RuntimeError("non-dict config"))
+                except Exception as exc:
+                    errors.append(exc)
+
+        def writer(wid):
+            try:
+                for j in range(10):
+                    _server._set_thread_archived("harness:rw-%d-%d" % (wid, j), True)
+            except Exception as exc:
+                errors.append(exc)
+
+        with mock.patch.object(_server, "WOLFEDEN_CONFIG_PATH", self.cfg_path):
+            readers = [threading.Thread(target=reader) for _ in range(4)]
+            writers = [threading.Thread(target=writer, args=(w,)) for w in range(4)]
+            for r in readers:
+                r.start()
+            for w in writers:
+                w.start()
+            for w in writers:
+                w.join(timeout=15.0)
+            stop.set()
+            for r in readers:
+                r.join(timeout=5.0)
+
+        self.assertEqual(errors, [])
+        saved = json.loads(self.cfg_path.read_text(encoding="utf-8"))
+        self.assertEqual(len(saved["archived_ids"]), 40)
+        self.assertGreaterEqual(saved["prefs_version"], 40)
+
+    def test_prefs_version_pin_alias_batch_cap_and_sse_subscriber_cap(self):
+        with mock.patch.object(_server, "WOLFEDEN_CONFIG_PATH", self.cfg_path), \
+             mock.patch.object(_server, "DEMO_MODE", False):
+            r1 = _server._set_thread_archived("harness:pv-1", True)
+            r2 = _server._set_thread_pinned("harness:pv-1", True)
+            self.assertGreater(r2["prefs_version"], r1["prefs_version"])
+
+            # Pin alias symmetry: unpinning removes alias_ids too.
+            self.cfg_path.write_text(
+                json.dumps({"pinned_ids": ["harness:pv-2", "antigravity:pv-alias-2"], "prefs_version": r2["prefs_version"]}),
+                encoding="utf-8",
+            )
+            r3 = _server._set_thread_pinned("harness:pv-2", False, alias_ids=["antigravity:pv-alias-2"])
+            self.assertEqual(r3["pinned_ids"], [])
+            self.assertGreater(r3["prefs_version"], r2["prefs_version"])
+
+            # Batch cap (>500 rejected).
+            with self.assertRaises(ValueError):
+                _server._set_threads_archived(["harness:b-%d" % i for i in range(501)], True)
+
+            # Legacy POST /api/config publishes prefs SSE + bumps prefs_version.
+            hub = _server._SidebarSseHub(max_subscribers=2)
+            q1 = hub.subscribe()
+            q2 = hub.subscribe()
+            self.assertIsNotNone(q1)
+            self.assertIsNotNone(q2)
+            self.assertIsNone(hub.subscribe())
+            try:
+                with mock.patch.object(_server, "_SIDEBAR_SSE_HUB", hub):
+                    h = _FakeHandler()
+                    h._post_config({"archived_ids": ["harness:legacy-1"]})
+                    self.assertEqual(h.responses[-1][0], 200)
+                    ev_name, payload = q1.get(timeout=1.0)
+                    self.assertEqual(ev_name, "prefs")
+                    self.assertEqual(payload["archived_ids"], ["harness:legacy-1"])
+                    self.assertGreater(payload["prefs_version"], r3["prefs_version"])
+                    # 3rd subscriber gets 503 on _stream_events.
+                    h._stream_events()
+                    self.assertEqual(h.responses[-1][0], 503)
+            finally:
+                hub.unsubscribe(q1)
+                hub.unsubscribe(q2)
+
+    def test_antigravity_multi_root_dedup_and_three_node_cycle_rejection(self):
+        ide_brain = self.tmp_path / "ide_brain"
+        cli_brain = self.tmp_path / "cli_brain"
+        ide_brain.mkdir()
+        cli_brain.mkdir()
+
+        dup_cid = "11111111-aaaa-bbbb-cccc-111111111111"
+        stale_child = "22222222-aaaa-bbbb-cccc-222222222222"
+        fresh_child = "33333333-aaaa-bbbb-cccc-333333333333"
+
+        # Older IDE copy claims stale_child; newer CLI copy claims fresh_child.
+        _write_transcript(ide_brain, dup_cid, [
+            {"type": "USER_INPUT", "source": "USER_EXPLICIT", "status": "DONE", "created_at": "2026-12-18T01:00:00Z", "content": "Old"},
+            {"type": "GENERIC", "status": "DONE", "created_at": "2026-12-18T01:01:00Z",
+             "content": json.dumps({"conversationId": stale_child, "logAbsoluteUri": "file:///old"})},
+        ], mtime=1700000100)
+        _write_transcript(cli_brain, dup_cid, [
+            {"type": "USER_INPUT", "source": "USER_EXPLICIT", "status": "DONE", "created_at": "2026-12-18T02:00:00Z", "content": "New"},
+            {"type": "GENERIC", "status": "DONE", "created_at": "2026-12-18T02:01:00Z",
+             "content": json.dumps({"conversationId": fresh_child, "logAbsoluteUri": "file:///new"})},
+        ], mtime=1700000200)
+        _write_transcript(cli_brain, stale_child, [
+            {"type": "USER_INPUT", "source": "USER_EXPLICIT", "status": "DONE", "created_at": "2026-12-18T01:02:00Z", "content": "Stale"},
+        ])
+        _write_transcript(cli_brain, fresh_child, [
+            {"type": "USER_INPUT", "source": "USER_EXPLICIT", "status": "DONE", "created_at": "2026-12-18T02:02:00Z", "content": "Fresh"},
+        ])
+
+        # 3-node cycle via SYSTEM_MESSAGE sender: A -> B -> C -> A
+        ca = "aaaaaaaa-0000-0000-0000-000000000001"
+        cb = "bbbbbbbb-0000-0000-0000-000000000002"
+        cc = "cccccccc-0000-0000-0000-000000000003"
+        _write_transcript(cli_brain, ca, [
+            {"type": "SYSTEM_MESSAGE", "status": "DONE", "created_at": "2026-12-18T03:00:00Z",
+             "content": "[Message] sender=%s content=Cycle A" % cb},
+        ])
+        _write_transcript(cli_brain, cb, [
+            {"type": "SYSTEM_MESSAGE", "status": "DONE", "created_at": "2026-12-18T03:00:01Z",
+             "content": "[Message] sender=%s content=Cycle B" % cc},
+        ])
+        _write_transcript(cli_brain, cc, [
+            {"type": "SYSTEM_MESSAGE", "status": "DONE", "created_at": "2026-12-18T03:00:02Z",
+             "content": "[Message] sender=%s content=Cycle C" % ca},
+        ])
+
+        with mock.patch.object(_agy_store, "ANTIGRAVITY_BRAIN_DIR", ide_brain), \
+             mock.patch.object(_agy_store, "ANTIGRAVITY_CLI_BRAIN_DIR", cli_brain):
+            sessions = _agy_store.list_antigravity_sessions(limit=50)
+            by_id = {s["id"]: s for s in sessions}
+            # Stale child from superseded IDE copy must NOT be parented to dup_cid.
+            self.assertIsNone(by_id["antigravity:" + stale_child]["parent_id"])
+            self.assertEqual(by_id["antigravity:" + fresh_child]["parent_id"], "antigravity:" + dup_cid)
+            # 3-node cycle must be broken cleanly (at least one node has parent_id None, no loop).
+            for start in (ca, cb, cc):
+                seen = set()
+                cur = "antigravity:" + start
+                while cur:
+                    self.assertNotIn(cur, seen)
+                    seen.add(cur)
+                    cur = by_id[cur]["parent_id"]
+            # read_antigravity_items must agree with cycle rejection for the broken node.
+            broken = [c for c in (ca, cb, cc) if by_id["antigravity:" + c]["parent_id"] is None]
+            self.assertEqual(len(broken), 1)
+            meta_b, _items_b, _tot_b = _agy_store.read_antigravity_items(broken[0])
+            self.assertIsNone(meta_b["parent_id"])
+
+    def test_preview_500_cap_bidi_stripping_and_set_preview_url_hardening(self):
+        # Bidi/format controls stripped from preview text.
+        bidi = "Action needed:\u202e evil\u2066 text\ufeff ok"
+        self.assertEqual(_server._sanitize_preview_text(bidi), "Action needed: evil text ok")
+
+        # 500-entry eviction cap preserves the newest preview.
+        seed = {
+            "harness:old-%04d" % i: {
+                "text": "Old %d" % i,
+                "kind": "working",
+                "updated_at": "2026-01-01T00:%02d:%02dZ" % (i // 60, i % 60),
+            }
+            for i in range(500)
+        }
+        self.cfg_path.write_text(json.dumps({"status_previews": seed}), encoding="utf-8")
+        with mock.patch.object(_server, "WOLFEDEN_CONFIG_PATH", self.cfg_path):
+            _server._set_thread_preview("harness:brand-new", "Done: 501st preview", kind="done")
+        saved = json.loads(self.cfg_path.read_text(encoding="utf-8"))["status_previews"]
+        self.assertEqual(len(saved), 500)
+        self.assertIn("harness:brand-new", saved)
+        self.assertNotIn("harness:old-0000", saved)
+
+        # set-preview.py rejects query, fragment, userinfo, and whitespace in --url.
+        spec = importlib.util.spec_from_file_location("set_preview_mod", str(ROOT / "scripts" / "set-preview.py"))
+        sp_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(sp_mod)
+        for bad_url in (
+            "http://127.0.0.1:4100?x=1",
+            "http://127.0.0.1:4100#frag",
+            "http://user:pass@127.0.0.1:4100",
+            "http://127.0.0.1:4100\nHost: evil",
+        ):
+            with self.assertRaises(ValueError, msg=bad_url):
+                sp_mod.normalize_base_url(bad_url)
 
 
 if __name__ == "__main__":

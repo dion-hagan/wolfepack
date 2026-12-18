@@ -2210,6 +2210,7 @@ def run_provider_prompt(
     on_event=None,
     stop_event=None,
     allowed_tools=_UNSET,
+    extra_env=None,
 ):
     """Run a single-turn prompt across Claude, Antigravity, Codex, OpenRouter, or local.
 
@@ -2245,6 +2246,8 @@ def run_provider_prompt(
         return _result(False, error="Prompt must be a non-empty string")
 
     env = dict(os.environ)
+    if isinstance(extra_env, dict):
+        env.update(extra_env)
     env.pop("CLAUDECODE", None)
     mode = permission_mode or "acceptEdits"
     meta = PROVIDER_MODELS.get(model)

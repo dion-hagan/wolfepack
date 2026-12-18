@@ -6237,6 +6237,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
     pendingArchiveOps: new Map(),
     pendingPinOps: new Map(),
     prefOpSeq: 0,
+    lastPrefsVersion: -1,
     eventsSource: null,
     routingPolicy: {
       on_native_unavailable: "confirm_openrouter",
@@ -7575,6 +7576,10 @@ table.usage-table tr:last-child td { border-bottom: none; }
 
   function applyServerThreadPrefs(data) {
     if (!data || typeof data !== "object") return;
+    if (typeof data.prefs_version === "number" && Number.isFinite(data.prefs_version)) {
+      if (data.prefs_version < state.lastPrefsVersion) return;
+      state.lastPrefsVersion = data.prefs_version;
+    }
     if (Array.isArray(data.pinned_ids)) {
       const nextPins = new Set(data.pinned_ids);
       state.pendingPinOps.forEach(function (op, tid) {
@@ -7594,12 +7599,14 @@ table.usage-table tr:last-child td { border-bottom: none; }
     syncThreadPrefsStorage();
   }
 
-  async function persistThreadPin(id, wantedPinned, seq) {
+  async function persistThreadPin(id, wantedPinned, aliasIds, seq) {
     try {
+      const body = { pinned: Boolean(wantedPinned) };
+      if (Array.isArray(aliasIds) && aliasIds.length) body.alias_ids = aliasIds;
       const res = await fetch("/api/sessions/" + encodeURIComponent(id) + "/pin", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ pinned: Boolean(wantedPinned) }),
+        body: JSON.stringify(body),
       });
       const data = await res.json().catch(function () { return {}; });
       const curPin = state.pendingPinOps.get(id);
@@ -7610,12 +7617,15 @@ table.usage-table tr:last-child td { border-bottom: none; }
         applyServerThreadPrefs(data);
         renderSidebar();
         updateHeader(state.activeMeta);
+      } else if (res.status !== 403) {
+        fetchConfig();
       }
     } catch (_) {
       const curPin = state.pendingPinOps.get(id);
       if (curPin && curPin.seq === seq) state.pendingPinOps.delete(id);
       const curArch = state.pendingArchiveOps.get(id);
       if (curArch && curArch.seq === seq) state.pendingArchiveOps.delete(id);
+      fetchConfig();
     }
   }
 
@@ -7637,12 +7647,15 @@ table.usage-table tr:last-child td { border-bottom: none; }
         applyServerThreadPrefs(data);
         renderSidebar();
         updateHeader(state.activeMeta);
+      } else if (res.status !== 403) {
+        fetchConfig();
       }
     } catch (_) {
       const curArch = state.pendingArchiveOps.get(id);
       if (curArch && curArch.seq === seq) state.pendingArchiveOps.delete(id);
       const curPin = state.pendingPinOps.get(id);
       if (curPin && curPin.seq === seq) state.pendingPinOps.delete(id);
+      fetchConfig();
     }
   }
 
@@ -7663,29 +7676,35 @@ table.usage-table tr:last-child td { border-bottom: none; }
         applyServerThreadPrefs(data);
         renderSidebar();
         updateHeader(state.activeMeta);
+      } else if (res.status !== 403) {
+        fetchConfig();
       }
     } catch (_) {
       for (const tid of ids) {
         const curArch = state.pendingArchiveOps.get(tid);
         if (curArch && curArch.seq === seq) state.pendingArchiveOps.delete(tid);
       }
+      fetchConfig();
     }
   }
 
   function togglePin(id) {
     if (!id) return;
     const seq = ++state.prefOpSeq;
-    const wantedPinned = !state.pinnedIds.has(id);
+    const matched = (state.sessions || []).find(function (s) { return s && s.id === id; });
+    const aliasIds = matched && Array.isArray(matched.alias_ids) ? matched.alias_ids : [];
+    const wantedPinned = matched ? !isThreadPinned(matched) : !state.pinnedIds.has(id);
     if (wantedPinned) {
       state.pinnedIds.add(id);
       state.archivedIds.delete(id);
       state.pendingArchiveOps.set(id, { wanted: false, seq: seq });
     } else {
       state.pinnedIds.delete(id);
+      for (const aid of aliasIds) state.pinnedIds.delete(aid);
     }
     state.pendingPinOps.set(id, { wanted: wantedPinned, seq: seq });
     syncThreadPrefsStorage();
-    persistThreadPin(id, wantedPinned, seq);
+    persistThreadPin(id, wantedPinned, aliasIds, seq);
     renderSidebar();
     updateHeader(state.activeMeta);
   }
@@ -15970,6 +15989,14 @@ table.usage-table tr:last-child td { border-bottom: none; }
       } catch (_) {}
     });
   }
+
+  window.addEventListener("beforeunload", function () {
+    if (state.eventsSource) {
+      try { state.eventsSource.close(); } catch (_) {}
+      state.eventsSource = null;
+    }
+    disconnectStream();
+  });
 
   updateNotifyButton();
   fetchConfig();

@@ -285,7 +285,7 @@ def _brain_roots(brain_dir=None):
     out = []
     seen = set()
     for root in raw_roots:
-        key = str(root)
+        key = os.path.normcase(os.path.abspath(str(root)))
         if key not in seen:
             seen.add(key)
             out.append(root)
@@ -476,7 +476,7 @@ def _parse_transcript_full(path, conv_id):
                     m_sender = _SYS_MSG_SENDER_RE.search(raw_sys)
                     if m_sender:
                         cand_parent = m_sender.group(1).strip()
-                        if cand_parent != conv_id and _CONV_ID_RE.match(cand_parent):
+                        if cand_parent != conv_id and ".." not in cand_parent and _CONV_ID_RE.match(cand_parent):
                             inferred_parent_id = cand_parent
                 if system_label is None and first_label is None:
                     m_content = _SYS_MSG_CONTENT_RE.search(raw_sys)
@@ -632,16 +632,19 @@ def _scan_brain_summaries(roots):
         if not root.is_dir():
             continue
         try:
-            entries = list(root.iterdir())
+            base = root.resolve()
+            entries = list(base.iterdir())
         except OSError:
             continue
 
         for conv_dir in entries:
             conv_id = conv_dir.name
-            if not _CONV_ID_RE.match(conv_id):
+            if not _CONV_ID_RE.match(conv_id) or ".." in conv_id:
                 continue
-            transcript = conv_dir / ".system_generated" / "logs" / "transcript.jsonl"
             try:
+                transcript = (conv_dir / ".system_generated" / "logs" / "transcript.jsonl").resolve()
+                if transcript == base or base not in transcript.parents:
+                    continue
                 if not transcript.is_file():
                     continue
                 summary, stat = _load_cached_summary(transcript, conv_id)
@@ -650,19 +653,40 @@ def _scan_brain_summaries(roots):
             existing = parsed_by_id.get(conv_id)
             if existing is None or stat.st_mtime_ns > existing[1].st_mtime_ns:
                 parsed_by_id[conv_id] = (summary, stat)
-            for child_id, role_hint in summary["children"].items():
-                if child_id not in parent_map or role_hint:
-                    parent_map[child_id] = (conv_id, role_hint)
 
     parsed = list(parsed_by_id.values())
+
+    def _creates_cycle(child_id, cand_parent_id):
+        if cand_parent_id == child_id:
+            return True
+        cur = cand_parent_id
+        seen = {child_id}
+        while cur:
+            if cur in seen:
+                return True
+            seen.add(cur)
+            p_info = parent_map.get(cur)
+            cur = p_info[0] if p_info else None
+        return False
+
+    for summary, _stat in parsed:
+        conv_id = summary["conv_id"]
+        for child_id, role_hint in summary["children"].items():
+            if not _CONV_ID_RE.match(child_id) or ".." in child_id:
+                continue
+            if _creates_cycle(child_id, conv_id):
+                continue
+            if child_id not in parent_map or role_hint:
+                parent_map[child_id] = (conv_id, role_hint)
+
     for summary, _stat in parsed:
         conv_id = summary["conv_id"]
         inferred = summary.get("inferred_parent_id")
         if (
             inferred
-            and inferred != conv_id
+            and ".." not in inferred
             and conv_id not in parent_map
-            and (parent_map.get(inferred) or (None,))[0] != conv_id
+            and not _creates_cycle(conv_id, inferred)
         ):
             parent_map[conv_id] = (inferred, "")
 
@@ -712,7 +736,7 @@ def read_antigravity_items(conv_id, after=0, brain_dir=None):
     roots = _brain_roots(brain_dir)
     _parsed, parent_map = _scan_brain_summaries(roots)
     parent_info = parent_map.get(conv_id)
-    parent_conv_id = parent_info[0] if parent_info else summary.get("inferred_parent_id")
+    parent_conv_id = parent_info[0] if parent_info else None
     role_hint = parent_info[1] if parent_info else ""
     meta = _build_session_dict(summary, stat, parent_conv_id=parent_conv_id, role_hint=role_hint)
 

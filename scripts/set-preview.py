@@ -71,10 +71,24 @@ def build_parser():
 
 def normalize_base_url(raw_url):
     base = (raw_url or DEFAULT_URL).strip().rstrip("/")
+    if any(ord(ch) <= 32 or ord(ch) == 127 for ch in base):
+        raise ValueError("invalid WolfeDen URL: %r (contains whitespace or control characters)" % (raw_url,))
     parsed = urllib.parse.urlparse(base)
-    if parsed.scheme not in ("http", "https") or not parsed.netloc:
-        raise ValueError("invalid WolfeDen URL: %r (expected http:// or https://)" % (raw_url,))
+    if (
+        parsed.scheme not in ("http", "https")
+        or not parsed.netloc
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise ValueError("invalid WolfeDen URL: %r (expected clean http:// or https:// origin)" % (raw_url,))
     return base
+
+
+def _is_loopback_url(url):
+    host = (urllib.parse.urlparse(url).hostname or "").strip().lower()
+    return host in ("127.0.0.1", "localhost", "::1")
 
 
 def post_preview(thread_id, text, kind="working", base_url=DEFAULT_URL, timeout=5.0):
@@ -92,7 +106,12 @@ def post_preview(thread_id, text, kind="working", base_url=DEFAULT_URL, timeout=
         method="POST",
         headers={"Content-Type": "application/json; charset=utf-8"},
     )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    if _is_loopback_url(url):
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        cm = opener.open(req, timeout=timeout)
+    else:
+        cm = urllib.request.urlopen(req, timeout=timeout)
+    with cm as resp:
         raw = resp.read().decode("utf-8", errors="replace")
     return json.loads(raw) if raw.strip() else {"ok": True}
 
