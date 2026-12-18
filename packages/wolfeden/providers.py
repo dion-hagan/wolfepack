@@ -2115,6 +2115,13 @@ def _run_ccr_turn(
     streaming = on_event is not None or stop_event is not None
     mode = _permissions.normalize_claude_cli_permission_mode(permission_mode)
     sub_timeout = None if (timeout is None or timeout <= 0) else timeout
+    env = dict(env)
+    env["CCR_REMOTE_SYNC_ENABLED"] = "0"
+    env["CCR_REMOTE_SYNC_INJECT_STDIN"] = "0"
+    env["CODEXL_REMOTE_SYNC_ENABLED"] = "0"
+    env["CODEXL_REMOTE_SYNC_INJECT_STDIN"] = "0"
+    env["CCR_BOT_GATEWAY_ENABLED"] = "false"
+    env["CODEXL_BOT_GATEWAY_ENABLED"] = "false"
     override_path = build_ccr_settings_override(resolved_model, env, cwd=cwd)
     try:
         cli_args = [

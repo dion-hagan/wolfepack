@@ -7082,6 +7082,8 @@ class _WarmWorker:
                 # control_request/control_response frames (never hijack stdin or inject remote text).
                 env["CCR_REMOTE_SYNC_ENABLED"] = "0"
                 env["CCR_REMOTE_SYNC_INJECT_STDIN"] = "0"
+                env["CODEXL_REMOTE_SYNC_ENABLED"] = "0"
+                env["CODEXL_REMOTE_SYNC_INJECT_STDIN"] = "0"
                 env["CCR_BOT_GATEWAY_ENABLED"] = "false"
                 env["CODEXL_BOT_GATEWAY_ENABLED"] = "false"
                 extra_settings = ["--settings", override_path] if override_path else []

@@ -65,15 +65,16 @@ _SENSITIVE_DIR_NAMES = frozenset({".ssh", ".aws", ".gnupg", ".kube", ".claude", 
 _BLANKET_WILDCARD_RE = re.compile(
     r"^(?:\*+|(?:Bash|PowerShell|Read|Edit|Write|Glob|Grep|MultiEdit|NotebookEdit|Skill|"
     r"command|run_command|read_file|write_file|edit_file|list_dir|find_by_name|grep_search)"
-    r"(?:\(\s*(?:\*+|:+\*+|\*+:+\*+|\*+\s+\*+)?\s*\))?)$",
+    r"(?:\s*\(\s*[/*?:\\\s]*\))?)$",
     re.IGNORECASE,
 )
 
 # Matches file-tool rules wrapping a root or global wildcard path (e.g. Read(**), Read(//**), Read(C:/**)).
 _FILE_TOOL_CALL_RE = re.compile(
-    r"^(?:Read|Edit|Write|Glob|Grep|MultiEdit|NotebookEdit|read_file|write_file|edit_file|list_dir|find_by_name|grep_search)\((.*)\)$",
+    r"^(?:Read|Edit|Write|Glob|Grep|MultiEdit|NotebookEdit|read_file|write_file|edit_file|list_dir|find_by_name|grep_search)\s*\((.*)\)$",
     re.IGNORECASE,
 )
+_SKILL_TOOL_CALL_RE = re.compile(r"^Skill\s*\((.*)\)$", re.IGNORECASE)
 _ROOT_FILE_GLOB_RE = re.compile(
     r"^(?:~|/+|(?://)?[A-Za-z]:[/\\]*|//[A-Za-z]/+)?(?:\*+|[/\\]\*+)?[/\\]*$"
 )
@@ -127,21 +128,27 @@ _SHELL_TOOLS = {"bash", "powershell", "run_command"}
 _UNSAFE_SHELL_META_RE = re.compile(r"[`<>]|\$\(|<\(|>\(|\r|\n")
 _BENIGN_REDIRECT_RE = re.compile(r"(?:^|\s)(?:2?>\s*(?:/dev/null|nul)|2>&1)(?=\s|$)", re.IGNORECASE)
 _SAFE_TOKEN_RE = re.compile(r"^[A-Za-z0-9._:@/+\\-]+$")
+_WIN_EXPLICIT_PATH_RE = re.compile(r"^(?:[A-Za-z]:\\|\.\.?\\)")
+_EXE_SUFFIX_RE = re.compile(r"\.(?:exe|cmd|bat|com|ps1)$", re.IGNORECASE)
 _SAFE_SUBCMD_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,60}$")
-_SAFE_SKILL_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,80}$")
+_SAFE_SKILL_NAME_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9._:/-]{0,79}[A-Za-z0-9])?$")
 _SKILL_MSG_RE = re.compile(
-    r"(?:execute|run|use|invoke)\s+skill\s*:\s*([A-Za-z0-9/][A-Za-z0-9._:/-]{0,80})",
+    r"(?:execute|run|use|invoke)\s+skill\s*:\s*(\S+)",
     re.IGNORECASE,
 )
 _RAW_SHELL_EXES = {
-    "sh", "bash", "zsh", "fish", "dash", "ksh",
-    "cmd", "cmd.exe", "powershell", "powershell.exe", "pwsh", "pwsh.exe",
-    "eval", "exec",
+    "sh", "bash", "zsh", "fish", "dash", "ksh", "csh", "tcsh",
+    "cmd", "powershell", "pwsh", "wsl",
+    "source", ".", "eval", "exec", "iex", "invoke-expression",
 }
 _DESTRUCTIVE_CHAIN_EXES = {
-    "rm", "rmdir", "del", "erase", "format", "mkfs", "dd",
-    "sudo", "su", "runas", "chmod", "chown", "shutdown", "reboot",
+    "rm", "rmdir", "rd", "ri", "del", "erase", "format", "mkfs", "dd",
+    "sudo", "su", "doas", "pkexec", "runas", "chmod", "chown", "icacls", "takeown",
+    "shutdown", "reboot", "diskpart", "reg", "taskkill", "stop-process",
     "remove-item", "clear-disk",
+}
+_CHAIN_WRAPPER_EXES = {
+    "env", "command", "builtin", "nohup", "nice", "timeout", "xargs", "stdbuf", "time",
 }
 _CHAIN_PRELUDE_EXES = {"cd", "pushd"}
 _WIN_PATH_RE = re.compile(r"(?:[A-Za-z]:[/\\][^\s\"'`<>|*?,\)]+)")
@@ -255,6 +262,17 @@ def _is_blanket_or_root_rule(cleaned: str) -> bool:
             return True
         norm_inner = inner.replace("\\", "/")
         if _ROOT_FILE_GLOB_RE.match(norm_inner):
+            return True
+    m_skill = _SKILL_TOOL_CALL_RE.match(cleaned)
+    if m_skill:
+        inner = m_skill.group(1).strip()
+        if (
+            not inner
+            or ".." in inner
+            or "*" in inner
+            or "?" in inner
+            or not _SAFE_SKILL_NAME_RE.match(inner)
+        ):
             return True
     return False
 
@@ -798,6 +816,8 @@ def _infer_tool_from_message(message: str) -> str:
         return "Grep"
     if "glob" in low:
         return "Glob"
+    if _SKILL_MSG_RE.search(message or ""):
+        return "Skill"
     return ""
 
 
@@ -823,12 +843,13 @@ def _extract_command_from_message(message: str) -> str:
 
 
 def _split_shell_chain(command: str) -> list[str]:
-    """Split a shell command on unquoted &&, ||, ;, or | into non-empty segments."""
+    """Split a shell command on unquoted &&, ||, ;, or | into non-empty segments, failing closed on malformed chains or unquoted escapes."""
     segments = []
     buf = []
     quote = None
     i = 0
     n = len(command)
+    saw_trailing_sep = False
     while i < n:
         ch = command[i]
         if quote:
@@ -840,6 +861,12 @@ def _split_shell_chain(command: str) -> list[str]:
                 buf.append(command[i])
             i += 1
             continue
+        if ch == "\\":
+            if i + 1 >= n or command[i + 1] in ("'", '"', ";", "|", "&", "\\"):
+                return []
+            buf.append(ch)
+            i += 1
+            continue
         if ch in ("'", '"'):
             quote = ch
             buf.append(ch)
@@ -847,20 +874,25 @@ def _split_shell_chain(command: str) -> list[str]:
             continue
         if ch == ";" or ch == "|":
             seg = "".join(buf).strip()
-            if seg:
-                segments.append(seg)
+            if not seg:
+                return []
+            segments.append(seg)
             buf = []
             if ch == "|" and i + 1 < n and command[i + 1] == "|":
                 i += 2
+                saw_trailing_sep = True
             else:
                 i += 1
+                saw_trailing_sep = (ch == "|")
             continue
         if ch == "&" and i + 1 < n and command[i + 1] == "&":
             seg = "".join(buf).strip()
-            if seg:
-                segments.append(seg)
+            if not seg:
+                return []
+            segments.append(seg)
             buf = []
             i += 2
+            saw_trailing_sep = True
             continue
         buf.append(ch)
         i += 1
@@ -869,31 +901,41 @@ def _split_shell_chain(command: str) -> list[str]:
     tail = "".join(buf).strip()
     if tail:
         segments.append(tail)
+    elif saw_trailing_sep:
+        return []
     return segments
 
 
-def _parse_shell_segment(segment: str):
-    """Parse one shell segment into (exe_base, tokens) or None if unsafe/invalid."""
+def _parse_shell_segment(segment: str, *, posix_mode: bool = True):
+    """Parse one shell segment into (exe_base, exe_stem, tokens) or None if unsafe/invalid."""
     cleaned = _BENIGN_REDIRECT_RE.sub(" ", segment).strip()
     if not cleaned:
         return None
     # Reject command substitution, remaining redirections, lone background '&', or newlines.
     if _UNSAFE_SHELL_META_RE.search(cleaned) or "&" in cleaned:
         return None
+    raw_first = cleaned.split(None, 1)[0].strip("\"'")
+    if "\\" in raw_first and not _WIN_EXPLICIT_PATH_RE.match(raw_first):
+        return None
     try:
-        tokens = shlex.split(cleaned, posix=(os.name != "nt"))
+        tokens = shlex.split(cleaned, posix=posix_mode)
     except ValueError:
-        tokens = cleaned.split()
+        return None
     tokens = [t.strip("\"'") for t in tokens if t and t.strip("\"'")]
     if not tokens:
         return None
     exe = tokens[0]
     if not exe or exe.startswith("-") or "=" in exe or not _SAFE_TOKEN_RE.match(exe):
         return None
+    if "\\" in exe and not _WIN_EXPLICIT_PATH_RE.match(exe):
+        return None
     exe_base = pathlib.PurePath(exe.replace("\\", "/")).name
     if not exe_base:
         return None
-    return exe_base, tokens
+    exe_stem = _EXE_SUFFIX_RE.sub("", exe_base.lower())
+    if not exe_stem:
+        return None
+    return exe_base, exe_stem, tokens
 
 
 def _suggest_shell_rule(tool_name: str, command: str):
@@ -908,43 +950,40 @@ def _suggest_shell_rule(tool_name: str, command: str):
     if not segments:
         return None
 
+    low_tool = (tool_name or "").strip().lower()
+    posix_mode = low_tool != "powershell"
     is_chained = len(segments) > 1
     parsed_segments = []
     for seg in segments:
-        parsed = _parse_shell_segment(seg)
+        parsed = _parse_shell_segment(seg, posix_mode=posix_mode)
         if parsed is None:
             return None
-        exe_base, tokens = parsed
-        low_exe = exe_base.lower()
-        if is_chained and low_exe in _DESTRUCTIVE_CHAIN_EXES:
+        exe_base, exe_stem, tokens = parsed
+        if exe_stem in _RAW_SHELL_EXES:
             return None
-        if is_chained and low_exe in _RAW_SHELL_EXES:
+        if is_chained and (exe_stem in _DESTRUCTIVE_CHAIN_EXES or exe_stem in _CHAIN_WRAPPER_EXES):
             return None
-        parsed_segments.append((exe_base, tokens))
+        parsed_segments.append((exe_base, exe_stem, tokens))
 
     chosen = None
-    for idx, (exe_base, tokens) in enumerate(parsed_segments):
-        low_exe = exe_base.lower()
-        if low_exe in _RAW_SHELL_EXES:
+    for idx, (exe_base, exe_stem, tokens) in enumerate(parsed_segments):
+        if is_chained and exe_stem in _CHAIN_PRELUDE_EXES and idx + 1 < len(parsed_segments):
             continue
-        if is_chained and low_exe in _CHAIN_PRELUDE_EXES and idx + 1 < len(parsed_segments):
-            continue
-        chosen = (exe_base, tokens)
+        chosen = (exe_base, exe_stem, tokens)
         break
     if chosen is None:
         return None
 
-    exe_base, tokens = chosen
+    exe_base, exe_stem, tokens = chosen
     # Build a tight prefix: e.g. "git status", "python -m unittest", "deno task", or "<exe>".
     prefix_parts = [exe_base]
-    if len(tokens) >= 3 and exe_base.lower() in ("python", "python3", "python.exe", "py") and tokens[1] == "-m" and _SAFE_SUBCMD_RE.match(tokens[2]):
+    if len(tokens) >= 3 and exe_stem in ("python", "python3", "py") and tokens[1] == "-m" and _SAFE_SUBCMD_RE.match(tokens[2]):
         prefix_parts = [exe_base, "-m", tokens[2]]
-    elif len(tokens) >= 3 and exe_base.lower() == "deno" and tokens[1] == "task" and _SAFE_SUBCMD_RE.match(tokens[2]):
+    elif len(tokens) >= 3 and exe_stem == "deno" and tokens[1] == "task" and _SAFE_SUBCMD_RE.match(tokens[2]):
         prefix_parts = [exe_base, "task", tokens[2]]
     elif len(tokens) >= 2 and _SAFE_SUBCMD_RE.match(tokens[1]) and "/" not in tokens[1] and "\\" not in tokens[1]:
         prefix_parts = [exe_base, tokens[1]]
 
-    low_tool = (tool_name or "").strip().lower()
     if low_tool == "powershell":
         rule_tool = "PowerShell"
     elif low_tool == "run_command" and "-" in exe_base and exe_base[0].isupper():
@@ -961,6 +1000,7 @@ def _suggest_shell_rule(tool_name: str, command: str):
 
 def _suggest_skill_rule(tool_input, message: str):
     raw_name = ""
+    from_message = False
     if isinstance(tool_input, dict):
         for k in ("skill", "skill_name", "name"):
             v = tool_input.get(k)
@@ -971,8 +1011,11 @@ def _suggest_skill_rule(tool_input, message: str):
         m = _SKILL_MSG_RE.search(message)
         if m:
             raw_name = m.group(1).strip()
+            from_message = True
     if not raw_name:
         return None
+    if from_message and len(raw_name) > 1 and raw_name[-1] in ".,;)" and not raw_name.endswith(".."):
+        raw_name = raw_name[:-1]
     skill_name = raw_name.lstrip("/").strip()
     if (
         not skill_name
@@ -1055,12 +1098,13 @@ def suggest_denial_fix(tool_name, tool_input, message="", cwd=None) -> dict:
     elif isinstance(tool_input, (list, tuple, set, str)):
         _collect_nested_strings(tool_input, input_strings)
 
-    if not path_val and low_tool not in _SHELL_TOOLS:
-        path_val = _extract_path_from_message(msg)
-    if not cmd_val and (low_tool in _SHELL_TOOLS or not path_val):
-        cmd_val = _extract_command_from_message(msg)
+    if low_tool != "skill":
+        if not path_val and low_tool not in _SHELL_TOOLS:
+            path_val = _extract_path_from_message(msg)
+        if not cmd_val and (low_tool in _SHELL_TOOLS or not path_val):
+            cmd_val = _extract_command_from_message(msg)
 
-    target_summary = path_val or cmd_val or url_val or (skill_val if low_tool == "skill" else "")
+    target_summary = (skill_val if low_tool == "skill" else "") or path_val or cmd_val or url_val
     if not target_summary and msg:
         first_line = next((ln.strip() for ln in msg.splitlines() if ln.strip()), "")
         target_summary = first_line[:160]
