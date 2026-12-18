@@ -5,6 +5,14 @@ All notable changes to WolfePack are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.2] - 2026-12-18
+
+### Changed
+
+- **Cross-Provider Skill Sync & `create-skill` (`skills/create-skill/SKILL.md`, `scripts/sync-skills.py`):** Added a canonical cross-provider skill validator and synchronizer that fans all WolfePack skills out to Claude Code (`~/.claude/skills/`), Antigravity (`~/.gemini/config/plugins/wolfepack/` with `plugin.json` + standing `rules/AGENTS.md`), and Codex CLI (`~/.codex/skills/`), added repo-level `.agents/skills.json`, and wired `install.ps1`, `install.sh`, `setup.py`, and `howl install` so skills never go dark on Antigravity/Neon or Codex again.
+- **1-Line Assistant Snippet Fallback:** Threads without an explicit `status_preview` now automatically show a dimmed iMessage-style 1-line plain-text snippet of their last assistant reply across Claude, Antigravity, and Harness sessions (stripping markdown, code fences, ANSI, and bidi chars; explicit agent previews always take priority).
+- **Inline Approval Refusal-Card & CCR `local-vllm` Hardening:** Non-protected refusal cards now always offer an editable Rule input + `Allow & Retry` / `Allow & Save` inline (downgrading `Open Permissions Settings` to a secondary link), added `Skill(<name>)` and safe chained-`Bash` rule suggestions in `permissions.py`, and hardened warm/cold CCR env vars so `--permission-prompt-tool=stdio` flows cleanly without middleware stdin interference.
+
 ## [1.1.1] - 2026-12-18
 
 ### Changed
