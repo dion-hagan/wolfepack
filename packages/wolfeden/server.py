@@ -1557,6 +1557,10 @@ def _enrich_harness_entry(meta, key):
     _, git_branch = _git_branch_for(cwd)
     role = _detect_role("harness", label, explicit_role=meta_dict.get("role"), git_branch=git_branch)
     display_title = _smart_title("", label, role, fallback_id=run_id, git_branch=git_branch)
+    parent_id = _safe_optional_parent_ref(meta_dict.get("parent_id"), self_id=canonical_id)
+    parent_session_id = _safe_optional_parent_ref(meta_dict.get("parent_session_id"), self_id=canonical_id)
+    raw_pack_id = meta_dict.get("pack_id")
+    pack_id = raw_pack_id.strip() if isinstance(raw_pack_id, str) and raw_pack_id.strip() else None
     out = {
         "id": canonical_id,
         "source": "harness",
@@ -1564,8 +1568,9 @@ def _enrich_harness_entry(meta, key):
         "session_id": session_id,
         "agy_conversation_id": meta_dict.get("agy_conversation_id") or None,
         "prior_session_ids": [str(x) for x in (meta_dict.get("prior_session_ids") or []) if x],
-        "parent_session_id": meta_dict.get("parent_session_id"),
-        "parent_id": None,
+        "parent_session_id": parent_session_id,
+        "parent_id": parent_id,
+        "pack_id": pack_id,
         "sender": meta_dict.get("sender") or "orchestrator",
         "role": role,
         "label": label,
@@ -2430,6 +2435,104 @@ def _attach_plan_quota_stats(session, sg=None, cfg=None):
     return session
 
 
+_PARENT_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,239}$")
+
+
+def _clean_optional_parent_ref(val, field_name):
+    if val is None:
+        return None
+    if not isinstance(val, str):
+        raise ValueError("invalid %s" % field_name)
+    if len(val) > 512:
+        raise ValueError("invalid %s" % field_name)
+    if any(ord(ch) < 32 or ord(ch) == 127 or ch in ("\x85", "\u2028", "\u2029") for ch in val):
+        raise ValueError("invalid %s" % field_name)
+    cleaned = val.strip()
+    if not cleaned:
+        return None
+    if not _PARENT_REF_RE.fullmatch(cleaned):
+        raise ValueError("invalid %s" % field_name)
+    return cleaned
+
+
+def _safe_optional_parent_ref(val, self_id=None):
+    try:
+        cleaned = _clean_optional_parent_ref(val, "parent_id")
+    except ValueError:
+        return None
+    if cleaned and self_id and cleaned == str(self_id):
+        return None
+    return cleaned
+
+
+def _session_project_id(sess, thread_projects):
+    if not isinstance(sess, dict) or not isinstance(thread_projects, dict) or not thread_projects:
+        return None
+    sid = sess.get("id")
+    if sid:
+        pid = thread_projects.get(str(sid))
+        if pid:
+            return pid
+    for aid in (sess.get("alias_ids") or ()):
+        if aid:
+            pid = thread_projects.get(str(aid))
+            if pid:
+                return pid
+    return None
+
+
+def _pick_fallback_alpha(sess, candidates, alpha_proj, alpha_root, s_proj, s_pack, s_root):
+    if not candidates:
+        return None
+    if s_proj:
+        same_proj = [w for w in candidates if alpha_proj.get(w["id"]) == s_proj]
+        if same_proj:
+            if s_pack and s_root:
+                both = [w for w in same_proj if w.get("pack_id") == s_pack and alpha_root.get(w["id"]) == s_root]
+                if both:
+                    return both[0]["id"]
+            if s_pack:
+                by_pack = [w for w in same_proj if w.get("pack_id") == s_pack]
+                if by_pack:
+                    return by_pack[0]["id"]
+            if s_root:
+                by_root = [w for w in same_proj if alpha_root.get(w["id"]) == s_root]
+                if by_root:
+                    return by_root[0]["id"]
+            return same_proj[0]["id"]
+    if s_pack:
+        same_pack = [w for w in candidates if w.get("pack_id") == s_pack]
+        if sess.get("sender") == "user" and not s_proj:
+            same_pack = [w for w in same_pack if s_root and alpha_root.get(w["id"]) == s_root]
+        if same_pack:
+            if s_proj:
+                unassigned = [w for w in same_pack if alpha_proj.get(w["id"]) is None]
+                pool = unassigned if unassigned else same_pack
+            else:
+                pool = same_pack
+            if s_root:
+                by_root = [w for w in pool if alpha_root.get(w["id"]) == s_root]
+                if by_root:
+                    return by_root[0]["id"]
+            return pool[0]["id"]
+    if s_root:
+        same_root = [w for w in candidates if alpha_root.get(w["id"]) == s_root]
+        if same_root:
+            if s_proj:
+                unassigned = [w for w in same_root if alpha_proj.get(w["id"]) is None]
+                pool = unassigned if unassigned else same_root
+            else:
+                pool = same_root
+            return pool[0]["id"]
+    if sess.get("sender") != "user":
+        if s_proj:
+            unassigned = [w for w in candidates if alpha_proj.get(w["id"]) is None]
+            if unassigned:
+                return unassigned[0]["id"]
+        return candidates[0]["id"]
+    return None
+
+
 def _list_sessions():
     harness_sessions = _list_harness_sessions()
     claude_sessions = _list_claude_sessions()
@@ -2495,8 +2598,14 @@ def _list_sessions():
     # Index primary (non-subagent) sessions by session_id (including prior/agy IDs) for parent nesting.
     by_sid = {}
     by_id = {}
+    by_alias = {}
     for s in sessions:
         by_id[s["id"]] = s
+        for aid in (s.get("alias_ids") or ()):
+            if aid:
+                aid_str = str(aid).strip()
+                if aid_str and aid_str not in by_alias:
+                    by_alias[aid_str] = s
         if not s.get("is_subagent"):
             prefer = s.get("source") == "harness"
             for cand_sid in (s.get("session_id"), s.get("agy_conversation_id"), *(s.get("prior_session_ids") or ())):
@@ -2511,35 +2620,72 @@ def _list_sessions():
             found = by_sid.get(key[6:])
         return found
 
-    # Identify Alpha (Wolfe/Coyote/Neon/Rook) orchestrator anchors by repo root.
+    def _resolve_parent_target(val):
+        if not val:
+            return None
+        key = str(val).strip()
+        if not key:
+            return None
+        target = by_id.get(key) or by_alias.get(key) or _lookup_sid(key)
+        if target is None and (key.startswith("claude:") or key.startswith("antigravity:")):
+            target = _lookup_sid(key.split(":", 1)[1])
+        return target
+
+    profiles_state = _providers.load_profiles_state()
+    thread_projects = (_projects.load_projects_state() or {}).get("thread_projects") or {}
+    for s in sessions:
+        if not s.get("provider_id"):
+            s["provider_id"] = _providers.provider_for_model(s.get("model"), s.get("resolved_model"))
+        if not s.get("pack_id"):
+            s["pack_id"] = _providers.session_pack_id(s, state=profiles_state)
+
+    # Identify Alpha (Wolfe/Coyote/Neon/Rook) orchestrator anchors for scoped fallback nesting.
     alpha_sessions = [s for s in sessions if s.get("role") == "alpha" and s.get("source") != "antigravity"]
-    alpha_by_repo = {}
-    for w in alpha_sessions:
-        root = _repo_root(w.get("cwd"))
-        if root and root not in alpha_by_repo:
-            alpha_by_repo[root] = w
-    latest_alpha = alpha_sessions[0] if alpha_sessions else None
+    alpha_proj = {w["id"]: _session_project_id(w, thread_projects) for w in alpha_sessions}
+    alpha_root = {w["id"]: _repo_root(w.get("cwd")) for w in alpha_sessions}
 
     for s in sessions:
         parent_id = None
-        preset_pid = s.get("parent_id")
+        raw_preset_pid = s.get("parent_id")
+        preset_pid = raw_preset_pid.strip() if isinstance(raw_preset_pid, str) else ""
         psid = s.get("parent_session_id")
-        if s.get("source") == "antigravity" and preset_pid and preset_pid in by_id and preset_pid != s["id"]:
-            parent_id = preset_pid
-        elif psid:
-            target = _lookup_sid(psid)
+        if s.get("source") in ("antigravity", "harness") and preset_pid:
+            target = _resolve_parent_target(preset_pid)
             if target is not None and target["id"] != s["id"]:
                 parent_id = target["id"]
-        elif s.get("source") == "harness" and s.get("role") != "alpha":
-            root = _repo_root(s.get("cwd"))
-            if root and root in alpha_by_repo and alpha_by_repo[root]["id"] != s["id"]:
-                parent_id = alpha_by_repo[root]["id"]
-            elif s.get("sender") != "user" and latest_alpha is not None and latest_alpha["id"] != s["id"]:
-                parent_id = latest_alpha["id"]
+        if parent_id is None and psid:
+            target = _resolve_parent_target(psid)
+            if target is not None and target["id"] != s["id"]:
+                parent_id = target["id"]
+        if parent_id is None and s.get("source") == "harness" and s.get("role") != "alpha":
+            candidates = [w for w in alpha_sessions if w["id"] != s["id"]]
+            if candidates:
+                s_proj = _session_project_id(s, thread_projects)
+                s_pack = s.get("pack_id")
+                s_root = _repo_root(s.get("cwd"))
+                parent_id = _pick_fallback_alpha(
+                    s, candidates, alpha_proj, alpha_root, s_proj, s_pack, s_root
+                )
         s["parent_id"] = parent_id
 
-    # Promote any parent that has child sessions from Pup to Beta (unless already Alpha),
-    # and ensure no cycle exists in parent_id links.
+    # Ensure no cycle or dangling link exists in parent_id before promoting parents to Beta.
+    for s in sessions:
+        path = [s["id"]]
+        pos = {s["id"]: 0}
+        cur = s.get("parent_id")
+        while cur:
+            if cur not in by_id:
+                by_id[path[-1]]["parent_id"] = None
+                break
+            if cur in pos:
+                for node_id in path[pos[cur]:]:
+                    by_id[node_id]["parent_id"] = None
+                break
+            pos[cur] = len(path)
+            path.append(cur)
+            cur = by_id[cur].get("parent_id")
+
+    # Promote any parent that has child sessions from Pup to Beta (unless already Alpha).
     parent_ids_with_kids = {s["parent_id"] for s in sessions if s.get("parent_id")}
     for pid in parent_ids_with_kids:
         p = by_id.get(pid)
@@ -2547,14 +2693,6 @@ def _list_sessions():
             p["role"] = "beta"
 
     for s in sessions:
-        seen = {s["id"]}
-        cur = s.get("parent_id")
-        while cur:
-            if cur in seen or cur not in by_id:
-                s["parent_id"] = None
-                break
-            seen.add(cur)
-            cur = by_id[cur].get("parent_id")
         _attach_git_pr(s)
 
     sg = _compute_spend_guard()
@@ -2562,13 +2700,8 @@ def _list_sessions():
     cfg = _read_wolfeden_config()
     custom_titles = _clean_custom_titles(cfg.get("custom_titles"))
     has_api_credits_env = bool(os.environ.get("ANTHROPIC_API_KEY"))
-    profiles_state = _providers.load_profiles_state()
     name_map = {}
     for s in sessions:
-        if not s.get("provider_id"):
-            s["provider_id"] = _providers.provider_for_model(s.get("model"), s.get("resolved_model"))
-        if not s.get("pack_id"):
-            s["pack_id"] = _providers.session_pack_id(s, state=profiles_state)
         s["auto_title"] = s.get("display_title") or ""
         override = custom_titles.get(s.get("id"))
         if not override:
@@ -5685,8 +5818,9 @@ def _thread_env(thread_id):
     return env
 
 
-def _launch_worker(model, cwd, permission_mode, run_id, label, task_file, resume_session_id="", effort="", role=""):
+def _launch_worker(model, cwd, permission_mode, run_id, label, task_file, resume_session_id="", effort="", role="", parent_session_id=""):
     env = _thread_env("harness:%s" % run_id)
+    parent_ref = _safe_optional_parent_ref(parent_session_id) or ""
     howl_bin = _find_howl_bin()
     if howl_bin:
         args = [
@@ -5707,6 +5841,8 @@ def _launch_worker(model, cwd, permission_mode, run_id, label, task_file, resume
             args += ["--resume", resume_session_id]
         if effort:
             args += ["--effort", effort]
+        if parent_ref:
+            args.append("--parent=" + parent_ref)
         return _spawn_detached(args, cwd=cwd, env=env)
 
     args = [
@@ -5726,6 +5862,8 @@ def _launch_worker(model, cwd, permission_mode, run_id, label, task_file, resume
         args += ["-ResumeSessionId", resume_session_id]
     if effort:
         args += ["-Effort", effort]
+    if parent_ref:
+        args += ["-ParentSessionId", parent_ref]
     return _spawn_detached(args, cwd=cwd, env=env)
 
 
@@ -8240,7 +8378,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 existing_label = meta.get("label") or ""
                 _launch_worker(eff_model, cwd, mode, run_id, existing_label, task_file,
                                resume_session_id="" if use_new_sid else session_id, effort=effort,
-                               role=str(meta.get("role") or ""))
+                               role=str(meta.get("role") or ""),
+                               parent_session_id=(meta.get("parent_id") or meta.get("parent_session_id") or ""))
                 self._json(202, {"ok": True, "run_id": run_id, "id": "harness:%s" % run_id, "warm": False, "preflight": route, "consulted_alphas": consulted_alphas, "consult_council_ids": consult_council_ids})
             else:
                 proc = _spawn_claude_reply(session_id, cwd, task_file, model=req_model, effort=effort)
@@ -8281,8 +8420,24 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             return
         if not isinstance(label, str):
             label = ""
+        try:
+            parent_id = _clean_optional_parent_ref(payload.get("parent_id"), "parent_id")
+            parent_session_id = _clean_optional_parent_ref(payload.get("parent_session_id"), "parent_session_id")
+        except ValueError as exc:
+            self._json(400, {"error": str(exc)})
+            return
+        if tier == "alpha" and (parent_id or parent_session_id):
+            self._json(400, {"error": "alpha sessions cannot have a parent"})
+            return
 
         run_id = _new_run_id()
+        canonical_self = "harness:%s" % run_id
+        if parent_id == canonical_self:
+            self._json(400, {"error": "invalid parent_id"})
+            return
+        if parent_session_id == canonical_self:
+            self._json(400, {"error": "invalid parent_session_id"})
+            return
         registered_alpha = None
         if tier == "alpha":
             self_init = bool(alpha_profile.get("self_init", False))
@@ -8380,6 +8535,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             "permission_mode": mode,
             "effort": effort or None,
             "pack_id": _providers.session_pack_id({"model": model}),
+            "parent_id": parent_id,
+            "parent_session_id": parent_session_id,
             "status": "running",
             "pid": None,
             "started_at": now,
@@ -8445,7 +8602,17 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             return
         task_file = _write_temp_text(prompt_body)
         try:
-            proc = _launch_worker(eff_model, cwd, mode, run_id, label, task_file, effort=effort, role=tier)
+            proc = _launch_worker(
+                eff_model,
+                cwd,
+                mode,
+                run_id,
+                label,
+                task_file,
+                effort=effort,
+                role=tier,
+                parent_session_id=(parent_id or parent_session_id or ""),
+            )
             RUNS_DIR.mkdir(parents=True, exist_ok=True)
             base_seed_meta["pid"] = proc.pid
             meta_path = RUNS_DIR / ("%s.meta.json" % run_id)
