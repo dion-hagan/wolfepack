@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>WolfePack &amp; WolfeDen — Visual Technical Guide</title>
 <meta name="theme-color" content="#161311">
 <link rel="icon" type="image/svg+xml" href="/assets/wolf-favicon.svg">
@@ -44,6 +44,19 @@ body {
     radial-gradient(circle at 14% 72%, rgba(100, 189, 214, 0.045), transparent 40%),
     var(--bg);
   color: var(--text);
+  overflow-x: clip;
+}
+/* Nothing may push the page sideways on a narrow screen. `clip` (not `hidden`)
+   keeps the sticky top bar and TOC rail working, since it opens no scroll box. */
+.card,
+.callout,
+.hero,
+.guide-section,
+.code-card,
+.diagram-box {
+  max-width: 100%;
+  min-width: 0;
+  overflow-wrap: break-word;
 }
 a { color: var(--amber); text-decoration: none; }
 a:hover { text-decoration: underline; }
@@ -333,6 +346,7 @@ code, pre { font-family: var(--font-mono); }
   font-size: 12.5px;
   line-height: 1.55;
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
   color: #efe5d8;
 }
 
@@ -455,6 +469,7 @@ code, pre { font-family: var(--font-mono); }
   border-radius: var(--radius-sm);
   padding: 14px;
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
 }
 .diagram-box svg {
   display: block;
@@ -608,22 +623,44 @@ code, pre { font-family: var(--font-mono); }
 
 /* Responsive rules */
 @media (max-width: 960px) {
-  .mobile-bar { display: flex; }
+  .mobile-bar {
+    display: flex;
+    padding: calc(8px + env(safe-area-inset-top, 0px)) 12px 8px;
+    gap: 8px;
+  }
+  .mobile-bar .brand-title {
+    font-size: 14px;
+    white-space: nowrap;
+    flex-shrink: 0;
+    gap: 7px;
+  }
+  .mobile-bar-actions {
+    gap: 6px;
+    flex-shrink: 0;
+  }
+  .mobile-bar .btn {
+    white-space: nowrap;
+    min-height: 36px;
+    padding: 6px 10px;
+    font-size: 12px;
+  }
   .shell {
     grid-template-columns: 1fr;
-    padding: 16px 16px 56px;
+    padding: 16px 14px calc(56px + env(safe-area-inset-bottom, 0px));
     gap: 16px;
   }
   .toc-rail {
     position: fixed;
-    top: 56px;
+    top: calc(56px + env(safe-area-inset-top, 0px));
     left: 14px;
     right: 14px;
     z-index: 39;
-    max-height: calc(100vh - 74px);
+    max-height: calc(100dvh - 72px);
+    overscroll-behavior: contain;
     box-shadow: 0 18px 42px rgba(0, 0, 0, 0.65);
     display: none;
   }
+  .toc-link { min-height: 38px; }
   .toc-rail.is-open { display: flex; }
   .quick-grid,
   .card-grid-2,
@@ -636,6 +673,24 @@ code, pre { font-family: var(--font-mono); }
     padding: 20px 18px;
   }
 }
+
+/* Very narrow phones (iPhone SE / 375px): trim the top bar to one row and
+   give cramped inner blocks room to breathe. */
+@media (max-width: 520px) {
+  .hide-xs { display: none !important; }
+  .mobile-bar .brand-title { font-size: 13.5px; }
+  .mobile-bar .btn { padding: 6px 9px; font-size: 12px; }
+  .hero,
+  .guide-section { padding: 16px 14px; }
+  .eyebrow {
+    font-size: 10.5px;
+    max-width: 100%;
+    white-space: normal;
+  }
+  .code-head { flex-wrap: wrap; gap: 6px; }
+  .copy-btn { min-height: 32px; padding: 4px 10px; }
+  .meter-row { grid-template-columns: 1fr; gap: 8px; }
+}
 </style>
 </head>
 <body>
@@ -646,8 +701,8 @@ code, pre { font-family: var(--font-mono); }
     <span>WolfePack Guide</span>
   </div>
   <div class="mobile-bar-actions">
-    <a class="btn btn-amber" href="/">&larr; Back to WolfeDen</a>
-    <a class="btn" href="https://github.com/dion-hagan/wolfepack" target="_blank" rel="noopener noreferrer">GitHub</a>
+    <a class="btn btn-amber" href="/">&larr; <span class="hide-xs">Back to </span>WolfeDen</a>
+    <a class="btn hide-xs" href="https://github.com/dion-hagan/wolfepack" target="_blank" rel="noopener noreferrer">GitHub</a>
     <button class="btn" id="tocToggleBtn" type="button" aria-expanded="false" aria-controls="tocRail">Contents &#9662;</button>
   </div>
 </header>
