@@ -19,6 +19,7 @@ Binds to 127.0.0.1 by default. Never reads .env or credential files.
 import argparse
 import atexit
 import base64
+import collections
 import ctypes
 import datetime
 import hashlib
@@ -2885,6 +2886,10 @@ def _list_sessions():
         if "fallback_notice" not in s:
             s["fallback_notice"] = ""
         _attach_plan_quota_stats(s, sg=sg, cfg=cfg)
+        sid_for_approvals = str(s.get("id") or "").strip()
+        pending_list = _APPROVALS.list_for_session(sid_for_approvals) if sid_for_approvals else []
+        s["pending_approvals"] = pending_list
+        s["pending_approval_count"] = len(pending_list)
         disp = s.get("display_title") or s.get("label") or ""
         if disp:
             if s.get("id"):
@@ -5126,6 +5131,11 @@ def _session_items(source, key, after):
             if c_mode == "plan" and wk_limit > 0:
                 it["weekly_limit_pct"] = round((turn_cost / wk_limit) * 100.0, 2)
 
+    canonical_sid = str(meta.get("id") or "").strip()
+    pending_approvals = _APPROVALS.list_for_session(canonical_sid) if canonical_sid else []
+    meta["pending_approvals"] = pending_approvals
+    meta["pending_approval_count"] = len(pending_approvals)
+
     return meta, items[after:], total
 
 
@@ -6218,6 +6228,224 @@ def _find_ccr_wrapper():
     return None
 
 
+MAX_PENDING_APPROVALS_PER_SESSION = 50
+MAX_APPROVAL_INPUT_PREVIEW_CHARS = 2000
+
+
+def _format_approval_input_preview(tool_input, max_chars=MAX_APPROVAL_INPUT_PREVIEW_CHARS):
+    try:
+        raw = json.dumps(tool_input if isinstance(tool_input, dict) else {}, ensure_ascii=False)
+    except (TypeError, ValueError):
+        raw = "{}"
+    cleaned = _permissions.strip_ansi(raw)
+    if len(cleaned) > max_chars:
+        return cleaned[: max(0, max_chars - 3)] + "..."
+    return cleaned
+
+
+def _build_session_updated_permissions(rule=None, directory=None):
+    """Build Claude stdio updatedPermissions strictly from validated rules/dirs with destination='session'."""
+    updates = []
+    if isinstance(rule, str) and rule.strip():
+        cleaned = rule.strip()
+        m = re.match(r"^([A-Za-z0-9_.:-]+)\((.*)\)$", cleaned)
+        if m:
+            rule_obj = {"toolName": m.group(1), "ruleContent": m.group(2)}
+        else:
+            rule_obj = {"toolName": cleaned}
+        updates.append({
+            "type": "addRules",
+            "rules": [rule_obj],
+            "behavior": "allow",
+            "destination": "session",
+        })
+    if isinstance(directory, str) and directory.strip():
+        updates.append({
+            "type": "addDirectories",
+            "directories": [directory.strip()],
+            "destination": "session",
+        })
+    return updates
+
+
+def _has_nested_safety_escalation(obj, *, _depth=0, _max_depth=10):
+    """Recursively detect safetyCheck or classifier_approvable=False in nested decision_reason objects."""
+    if _depth > _max_depth:
+        return False
+    if isinstance(obj, dict):
+        if (
+            obj.get("type") == "safetyCheck"
+            or obj.get("decision_reason_type") == "safetyCheck"
+            or obj.get("decisionReasonType") == "safetyCheck"
+        ):
+            return True
+        if obj.get("classifier_approvable") is False or obj.get("classifierApprovable") is False:
+            return True
+        for val in obj.values():
+            if isinstance(val, (dict, list, tuple)):
+                if _has_nested_safety_escalation(val, _depth=_depth + 1, _max_depth=_max_depth):
+                    return True
+    elif isinstance(obj, (list, tuple)):
+        for item in obj:
+            if isinstance(item, (dict, list, tuple)):
+                if _has_nested_safety_escalation(item, _depth=_depth + 1, _max_depth=_max_depth):
+                    return True
+    return False
+
+
+class _ApprovalRegistry:
+    """Thread-safe in-memory registry of live mid-turn stdio approval requests."""
+
+    _INTERNAL_KEYS = frozenset({"_raw_input", "_permission_suggestions", "_cwd", "_worker_id"})
+
+    def __init__(self, max_per_session=MAX_PENDING_APPROVALS_PER_SESSION):
+        self._lock = threading.RLock()
+        self._max_per_session = max(1, int(max_per_session))
+        self._by_session = {}
+        self._in_flight = set()
+
+    def add(self, session_key, request_id, public_entry, internal_data=None):
+        sk = str(session_key or "").strip()
+        rid = str(request_id or "").strip()
+        if not sk or not rid:
+            return None
+        pub = {
+            k: v
+            for k, v in dict(public_entry or {}).items()
+            if k not in self._INTERNAL_KEYS and not str(k).startswith("_")
+        }
+        internal = dict(internal_data or {})
+        with self._lock:
+            od = self._by_session.get(sk)
+            if od is None:
+                od = collections.OrderedDict()
+                self._by_session[sk] = od
+            if rid not in od:
+                while len(od) >= self._max_per_session:
+                    evicted_rid, _ = od.popitem(last=False)
+                    self._in_flight.discard((sk, evicted_rid))
+            od[rid] = {"public": pub, "internal": internal}
+            self._in_flight.discard((sk, rid))
+            return dict(pub)
+
+    def get(self, session_key, request_id):
+        sk = str(session_key or "").strip()
+        rid = str(request_id or "").strip()
+        if not sk or not rid:
+            return None
+        with self._lock:
+            od = self._by_session.get(sk)
+            if not od or rid not in od:
+                return None
+            rec = od[rid]
+            return {"public": dict(rec["public"]), "internal": dict(rec["internal"])}
+
+    def begin_send(self, session_key, request_id):
+        """Atomically claim a pending approval for stdin send.
+
+        Returns ("ok", entry_dict), ("in_flight", None), or ("missing", None).
+        """
+        sk = str(session_key or "").strip()
+        rid = str(request_id or "").strip()
+        if not sk or not rid:
+            return "missing", None
+        with self._lock:
+            od = self._by_session.get(sk)
+            if not od or rid not in od:
+                return "missing", None
+            key = (sk, rid)
+            if key in self._in_flight:
+                return "in_flight", None
+            self._in_flight.add(key)
+            rec = od[rid]
+            return "ok", {"public": dict(rec["public"]), "internal": dict(rec["internal"])}
+
+    def abort_send(self, session_key, request_id):
+        sk = str(session_key or "").strip()
+        rid = str(request_id or "").strip()
+        with self._lock:
+            self._in_flight.discard((sk, rid))
+
+    def pop(self, session_key, request_id):
+        sk = str(session_key or "").strip()
+        rid = str(request_id or "").strip()
+        if not sk or not rid:
+            return None
+        with self._lock:
+            self._in_flight.discard((sk, rid))
+            od = self._by_session.get(sk)
+            if not od or rid not in od:
+                return None
+            rec = od.pop(rid)
+            if not od:
+                self._by_session.pop(sk, None)
+            return {"public": dict(rec["public"]), "internal": dict(rec["internal"])}
+
+    def cancel(self, session_key, request_id):
+        return self.pop(session_key, request_id) is not None
+
+    def clear_session(self, session_key, worker_id=None):
+        sk = str(session_key or "").strip()
+        if not sk:
+            return 0
+        with self._lock:
+            od = self._by_session.get(sk)
+            if not od:
+                return 0
+            if worker_id is None:
+                self._by_session.pop(sk, None)
+                for rid in od.keys():
+                    self._in_flight.discard((sk, rid))
+                return len(od)
+            to_remove = [
+                rid for rid, rec in od.items()
+                if rec["internal"].get("_worker_id") == worker_id
+            ]
+            for rid in to_remove:
+                od.pop(rid, None)
+                self._in_flight.discard((sk, rid))
+            if not od:
+                self._by_session.pop(sk, None)
+            return len(to_remove)
+
+    def has_pending(self, session_key):
+        sk = str(session_key or "").strip()
+        if not sk:
+            return False
+        with self._lock:
+            od = self._by_session.get(sk)
+            return bool(od)
+
+    def list_for_session(self, session_key):
+        sk = str(session_key or "").strip()
+        if not sk:
+            return []
+        with self._lock:
+            od = self._by_session.get(sk)
+            if not od:
+                return []
+            return [dict(rec["public"]) for rec in od.values()]
+
+    def count_for_session(self, session_key):
+        sk = str(session_key or "").strip()
+        if not sk:
+            return 0
+        with self._lock:
+            od = self._by_session.get(sk)
+            return len(od) if od else 0
+
+    def signature_for_session(self, session_key):
+        sk = str(session_key or "").strip()
+        if not sk:
+            return ()
+        with self._lock:
+            od = self._by_session.get(sk)
+            return tuple(od.keys()) if od else ()
+
+
+_APPROVALS = _ApprovalRegistry()
+
+
 class _WarmWorker:
     """Persistent bidirectional stream-json CLI process for a single WolfeDen conversation."""
 
@@ -6226,6 +6454,7 @@ class _WarmWorker:
                  auto_close_after_turn=False, on_evict=None, add_dirs=None,
                  permissions_fingerprint=None):
         self.session_key = session_key
+        self.worker_id = uuid.uuid4().hex
         self.source = source
         self.session_id = session_id
         self.cwd = cwd
@@ -6322,9 +6551,15 @@ class _WarmWorker:
 
         raw_mode = self.permission_mode if self.permission_mode in ALLOWED_PERMISSION_MODES else "acceptEdits"
         cli_mode = _permissions.normalize_claude_cli_permission_mode(raw_mode)
+        eff_mode = str(self.permission_mode or "").strip()
+        prompt_tool_flags = (
+            ["--permission-prompt-tool=stdio"]
+            if eff_mode != "bypassPermissions" and cli_mode != "bypassPermissions"
+            else []
+        )
 
         if self.source == "claude":
-            cmd = [claude_exe] + stream_flags + ["--permission-mode", cli_mode] + add_dir_flags
+            cmd = [claude_exe] + stream_flags + ["--permission-mode", cli_mode] + prompt_tool_flags + add_dir_flags
             if self.new_session:
                 cmd += ["--session-id", self.session_id]
             else:
@@ -6334,7 +6569,7 @@ class _WarmWorker:
             if self.effort:
                 cmd += ["--effort", self.effort]
         else:
-            cli_args = list(stream_flags) + ["--permission-mode", cli_mode] + add_dir_flags
+            cli_args = list(stream_flags) + ["--permission-mode", cli_mode] + prompt_tool_flags + add_dir_flags
             if self.session_id and not self.new_session:
                 cli_args += ["--resume", self.session_id]
             elif self.session_id and self.new_session:
@@ -6402,6 +6637,206 @@ class _WarmWorker:
             raise
         threading.Thread(target=self._reader_loop, daemon=True).start()
 
+    def _send_control_error(self, request_id, error_message):
+        with self._lock:
+            if not self.is_alive() or self.proc.stdin is None:
+                return
+            envelope = {
+                "type": "control_response",
+                "response": {
+                    "subtype": "error",
+                    "request_id": str(request_id),
+                    "error": str(error_message or "Unsupported control request"),
+                },
+            }
+            try:
+                self.proc.stdin.write(json.dumps(envelope, ensure_ascii=False) + "\n")
+                self.proc.stdin.flush()
+                self.last_active = time.time()
+            except (OSError, ValueError):
+                pass
+
+    def _handle_control_request(self, ev):
+        request_id = str(ev.get("request_id") or "").strip()
+        req = ev.get("request")
+        if not request_id:
+            return
+        if not isinstance(req, dict) or req.get("subtype") != "can_use_tool":
+            self._send_control_error(request_id, "Unsupported control request subtype")
+            return
+
+        raw_tool_name = _permissions.strip_ansi(
+            str(req.get("tool_name") or req.get("toolName") or "")
+        ).strip()
+        raw_display_name = _permissions.strip_ansi(
+            str(req.get("display_name") or req.get("displayName") or "")
+        ).strip()
+        raw_input = req.get("input")
+        tool_input = raw_input if isinstance(raw_input, dict) else {}
+        tool_use_id = str(
+            req.get("tool_use_id") or req.get("toolUseID") or req.get("toolUseId") or ""
+        ).strip()
+        blocked_path = _permissions.strip_ansi(
+            str(req.get("blocked_path") or req.get("blockedPath") or "")
+        ).strip()
+
+        raw_reason = req.get("decision_reason")
+        if raw_reason is None:
+            raw_reason = req.get("decisionReason")
+        raw_reason_type = req.get("decision_reason_type")
+        if raw_reason_type is None:
+            raw_reason_type = req.get("decisionReasonType")
+        if isinstance(raw_reason, dict):
+            if not raw_reason_type:
+                raw_reason_type = (
+                    raw_reason.get("type")
+                    or raw_reason.get("decision_reason_type")
+                    or raw_reason.get("decisionReasonType")
+                    or ""
+                )
+            reason_text = raw_reason.get("reason") or raw_reason.get("message") or ""
+            if not reason_text and isinstance(raw_reason.get("reasons"), list):
+                parts_r = []
+                for item in raw_reason["reasons"]:
+                    if isinstance(item, dict):
+                        t = item.get("reason") or item.get("message") or ""
+                        if t:
+                            parts_r.append(str(t))
+                    elif isinstance(item, str) and item.strip():
+                        parts_r.append(item.strip())
+                reason_text = "; ".join(parts_r)
+            decision_reason = _permissions.strip_ansi(str(reason_text)).strip()
+        else:
+            decision_reason = _permissions.strip_ansi(str(raw_reason or "")).strip()
+        decision_reason_type = _permissions.strip_ansi(str(raw_reason_type or "")).strip()
+
+        if "classifier_approvable" in req:
+            classifier_approvable = req.get("classifier_approvable")
+        elif "classifierApprovable" in req:
+            classifier_approvable = req.get("classifierApprovable")
+        else:
+            classifier_approvable = None
+
+        is_safety_check = (
+            decision_reason_type == "safetyCheck"
+            or (decision_reason_type == "subcommandResults" and classifier_approvable is False)
+            or (isinstance(raw_reason, (dict, list)) and _has_nested_safety_escalation(raw_reason))
+            or any(
+                _has_nested_safety_escalation(req.get(k))
+                for k in ("reasons", "subcommandResults", "subcommand_results", "results")
+                if isinstance(req.get(k), (dict, list))
+            )
+        )
+
+        sugg = _permissions.suggest_denial_fix(
+            raw_tool_name,
+            tool_input,
+            message=decision_reason,
+            cwd=self.cwd,
+        )
+        tool_name = raw_tool_name or sugg.get("tool_name") or "Tool"
+        display_name = raw_display_name or tool_name
+        protected_blocked = bool(
+            sugg.get("protected_blocked")
+            or (blocked_path and _permissions.is_protected_secret_target(blocked_path))
+        )
+
+        suggested_rule = sugg.get("suggested_rule")
+        suggested_directory = sugg.get("suggested_directory")
+
+        if not protected_blocked and not is_safety_check and not suggested_directory and blocked_path:
+            if not _permissions._has_control_chars(blocked_path) and not blocked_path.startswith("-"):
+                try:
+                    bp = pathlib.Path(blocked_path).expanduser()
+                    cand_dir = None
+                    if bp.exists() and bp.is_dir():
+                        cand_dir = bp.resolve()
+                    elif bp.parent.exists() and bp.parent.is_dir():
+                        cand_dir = bp.parent.resolve()
+                    if cand_dir is not None:
+                        try:
+                            norm_dir = _permissions.validate_directory(str(cand_dir), must_exist=True)
+                        except ValueError:
+                            norm_dir = None
+                        if norm_dir and not _permissions._is_within_dir(cand_dir, self.cwd):
+                            suggested_directory = norm_dir
+                except OSError:
+                    pass
+
+        if protected_blocked or is_safety_check:
+            suggested_rule = None
+            suggested_directory = None
+
+        target_summary = _permissions.strip_ansi(
+            str(sugg.get("target_summary") or blocked_path or tool_name or "")
+        ).strip()[:160]
+
+        public_entry = {
+            "request_id": request_id,
+            "session_key": self.session_key,
+            "tool_name": tool_name,
+            "display_name": display_name,
+            "tool_use_id": tool_use_id,
+            "target_summary": target_summary,
+            "input_preview": _format_approval_input_preview(tool_input),
+            "blocked_path": blocked_path,
+            "decision_reason": decision_reason,
+            "decision_reason_type": decision_reason_type,
+            "is_safety_check": is_safety_check,
+            "protected_blocked": protected_blocked,
+            "suggested_rule": suggested_rule,
+            "suggested_directory": suggested_directory,
+            "created_at": _iso(_utcnow()),
+        }
+        internal_data = {
+            "_raw_input": tool_input,
+            "_cwd": self.cwd or "",
+            "_worker_id": self.worker_id,
+        }
+        _APPROVALS.add(self.session_key, request_id, public_entry, internal_data)
+
+    def send_control_response(
+        self,
+        request_id,
+        *,
+        allow,
+        raw_input=None,
+        updated_permissions=None,
+        deny_message="",
+    ):
+        with self._lock:
+            if not self.is_alive() or self.proc.stdin is None:
+                raise OSError("worker process exited")
+            if allow:
+                resp_body = {
+                    "behavior": "allow",
+                    "updatedInput": raw_input if isinstance(raw_input, dict) else {},
+                }
+                if isinstance(updated_permissions, list) and updated_permissions:
+                    resp_body["updatedPermissions"] = updated_permissions
+            else:
+                clean_msg = _permissions.strip_ansi(str(deny_message or "")).strip()
+                if not clean_msg:
+                    clean_msg = "Denied by user in WolfeDen"
+                if len(clean_msg) > 500:
+                    clean_msg = clean_msg[:500]
+                resp_body = {
+                    "behavior": "deny",
+                    "message": clean_msg,
+                    "interrupt": False,
+                }
+            envelope = {
+                "type": "control_response",
+                "response": {
+                    "subtype": "success",
+                    "request_id": str(request_id),
+                    "response": resp_body,
+                },
+            }
+            self.proc.stdin.write(json.dumps(envelope, ensure_ascii=False) + "\n")
+            self.proc.stdin.flush()
+            self.last_active = time.time()
+
     def _reader_loop(self):
         proc = self.proc
         try:
@@ -6417,12 +6852,22 @@ class _WarmWorker:
                 if "We're changing auto mode to no longer charge for classifier" in stripped:
                     continue
                 if stripped.startswith("{"):
-                    if self.source == "harness":
-                        self._append_harness_line(stripped)
                     try:
                         ev = json.loads(stripped)
                     except ValueError:
                         ev = None
+                    if isinstance(ev, dict):
+                        ev_type = ev.get("type")
+                        if ev_type == "control_request":
+                            self._handle_control_request(ev)
+                            continue
+                        if ev_type == "control_cancel_request":
+                            req_id = str(ev.get("request_id") or "").strip()
+                            if req_id:
+                                _APPROVALS.cancel(self.session_key, req_id)
+                            continue
+                    if self.source == "harness":
+                        self._append_harness_line(stripped)
                     if isinstance(ev, dict):
                         ev_sid = ev.get("session_id")
                         if isinstance(ev_sid, str) and ev_sid and ev_sid != self.session_id:
@@ -6430,6 +6875,7 @@ class _WarmWorker:
                             if self.source == "harness":
                                 self._update_harness_meta({"session_id": ev_sid, "updated_at": _iso(_utcnow())})
                         if ev.get("type") == "result":
+                            _APPROVALS.clear_session(self.session_key, worker_id=self.worker_id)
                             with self._lock:
                                 self.busy = False
                                 self.last_active = time.time()
@@ -6467,9 +6913,10 @@ class _WarmWorker:
                         "timestamp": _iso(_utcnow()),
                         "text": stripped,
                     }, ensure_ascii=False))
-        except OSError:
+        except (OSError, ValueError):
             pass
         finally:
+            _APPROVALS.clear_session(self.session_key, worker_id=self.worker_id)
             with self._lock:
                 was_busy = self.busy
                 self.busy = False
@@ -6533,6 +6980,7 @@ class _WarmWorker:
 
     def stop(self):
         self._closing = True
+        _APPROVALS.clear_session(self.session_key, worker_id=self.worker_id)
         proc = self.proc
         if proc is not None:
             try:
@@ -6576,10 +7024,24 @@ class _WarmSessionPool:
                 for key, worker in list(self._workers.items()):
                     if not worker.is_alive():
                         self._workers.pop(key, None)
-                    elif ttl_s > 0 and not worker.busy and (now - worker.last_active) > ttl_s:
+                        _APPROVALS.clear_session(worker.session_key, worker_id=getattr(worker, "worker_id", None))
+                    elif (
+                        ttl_s > 0
+                        and not worker.busy
+                        and not _APPROVALS.has_pending(worker.session_key)
+                        and (now - worker.last_active) > ttl_s
+                    ):
                         to_retire.append(self._workers.pop(key))
             for worker in to_retire:
                 worker.stop()
+
+    def get_worker(self, session_key):
+        with self._lock:
+            w = self._workers.get(session_key)
+            if w is None or not w.is_alive():
+                self._workers.pop(session_key, None)
+                return None
+            return w
 
     def count(self):
         with self._lock:
@@ -7757,6 +8219,9 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             send_frame("items", {"meta": meta, "items": items, "total": total})
             cursor = total
             prev_status = meta.get("status")
+            prev_approval_sig = tuple(
+                p.get("request_id") for p in (meta.get("pending_approvals") or ())
+            )
             last_ping = time.monotonic()
             while not _SHUTDOWN_EVENT.is_set():
                 time.sleep(0.4)
@@ -7766,10 +8231,19 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     send_frame("end", {"reason": "missing"})
                     break
                 cur_status = meta.get("status")
-                if new_items or cur_status != prev_status or new_total != cursor:
+                cur_approval_sig = tuple(
+                    p.get("request_id") for p in (meta.get("pending_approvals") or ())
+                )
+                if (
+                    new_items
+                    or cur_status != prev_status
+                    or new_total != cursor
+                    or cur_approval_sig != prev_approval_sig
+                ):
                     send_frame("items", {"meta": meta, "items": new_items, "total": new_total})
                     cursor = new_total
                     prev_status = cur_status
+                    prev_approval_sig = cur_approval_sig
                     last_ping = time.monotonic()
                 elif time.monotonic() - last_ping >= 10.0:
                     write_bytes(b": ping\n\n")
@@ -7937,6 +8411,23 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             return
         if len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "stop":
             self._post_stop(parts[2])
+            return
+        if len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "approvals":
+            if DEMO_MODE:
+                self._json(403, {"error": "Approvals cannot be answered in demo mode"})
+                return
+            self._json(400, {"error": "invalid request id"})
+            return
+        if len(parts) == 5 and parts[:2] == ["api", "sessions"] and parts[3] == "approvals":
+            if DEMO_MODE:
+                self._json(403, {"error": "Approvals cannot be answered in demo mode"})
+                return
+            try:
+                payload = self._read_json_body(max_bytes=1_000_000)
+            except (ValueError, UnicodeDecodeError):
+                self._json(400, {"error": "invalid or oversized JSON body"})
+                return
+            self._post_approval(parts[2], parts[4], payload)
             return
         if len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "compact":
             try:
@@ -8699,6 +9190,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             return
         if source == "harness":
             warm_stopped = _WARM_POOL.stop("harness:%s" % key)
+            _APPROVALS.clear_session("harness:%s" % key)
             meta_path, events_path = _find_harness_files(key)
             if not meta_path.is_file():
                 self._json(404, {"error": "session not found"})
@@ -8746,12 +9238,14 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
 
         sid_key = urllib.parse.unquote(encoded)
         if _WARM_POOL.stop(sid_key):
+            _APPROVALS.clear_session(sid_key)
             self._json(200, {"ok": True, "stopped": True, "status": "idle"})
             return
         pid = _claude_active_pid(sid_key)
         if pid:
             _kill_pid_tree(pid)
             _ACTIVE_CLAUDE_PROCS.pop(sid_key, None)
+            _APPROVALS.clear_session(sid_key)
             self._json(200, {"ok": True, "stopped": True, "status": "idle"})
             return
         self._json(409, {
@@ -8900,6 +9394,157 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self._json(500, {"error": "could not start Claude compaction: %s" % exc})
                 return
         self._json(202, {"ok": True, "id": meta["id"], "mode": "native_slash_compact"})
+
+    def _post_approval(self, encoded_session, encoded_request_id, payload):
+        if DEMO_MODE:
+            self._json(403, {"error": "Approvals cannot be answered in demo mode"})
+            return
+        try:
+            source, key = _decode_session_id(encoded_session)
+        except ValueError:
+            self._json(400, {"error": "invalid session id"})
+            return
+        session_key = ("harness:%s" % key) if source == "harness" else urllib.parse.unquote(encoded_session)
+
+        request_id = urllib.parse.unquote(encoded_request_id or "").strip()
+        if not request_id or len(request_id) > 200 or _permissions._has_control_chars(request_id):
+            self._json(400, {"error": "invalid request id"})
+            return
+
+        if not isinstance(payload, dict):
+            self._json(400, {"error": "body must be a JSON object"})
+            return
+
+        decision = str(payload.get("decision") or "").strip()
+        if decision not in ("allow_once", "allow_save", "deny"):
+            self._json(400, {"error": "invalid decision"})
+            return
+
+        raw_message = payload.get("message")
+        if raw_message is not None and not isinstance(raw_message, str):
+            self._json(400, {"error": "message must be a string"})
+            return
+        deny_msg = raw_message or ""
+
+        scope = "user"
+        save_kind = ""
+        if decision == "allow_save":
+            scope = payload.get("scope") or "user"
+            save_kind_raw = payload.get("save_kind")
+            save_kind = str(save_kind_raw).strip().lower() if save_kind_raw is not None else ""
+            if save_kind not in ("", "rule", "directory"):
+                self._json(400, {"error": "invalid save_kind; expected 'rule' or 'directory'"})
+                return
+
+        claim_status, entry = _APPROVALS.begin_send(session_key, request_id)
+        if claim_status == "missing":
+            self._json(404, {"error": "approval request not found or expired"})
+            return
+        if claim_status == "in_flight":
+            self._json(409, {"error": "approval decision already in flight"})
+            return
+
+        pending = entry["public"]
+        internal = entry["internal"]
+        entry_worker_id = internal.get("_worker_id")
+
+        if decision == "allow_save":
+            if pending.get("protected_blocked"):
+                _APPROVALS.abort_send(session_key, request_id)
+                self._json(400, {"error": "Protected secret target cannot be saved as an allow rule"})
+                return
+            if pending.get("is_safety_check"):
+                _APPROVALS.abort_send(session_key, request_id)
+                self._json(400, {"error": "Safety check escalations cannot be saved as permanent allow rules"})
+                return
+
+        worker = _WARM_POOL.get_worker(session_key)
+        if (
+            worker is None
+            or not worker.is_alive()
+            or (entry_worker_id is not None and getattr(worker, "worker_id", None) != entry_worker_id)
+        ):
+            _APPROVALS.clear_session(session_key, worker_id=entry_worker_id)
+            self._json(409, {"error": "worker process exited before receiving approval"})
+            return
+
+        saved = False
+        updated_perms = None
+        if decision == "allow_save":
+            rule_to_save = None
+            dir_to_save = None
+            if save_kind == "directory":
+                dir_to_save = (
+                    payload.get("directory")
+                    if "directory" in payload and payload.get("directory") is not None
+                    else pending.get("suggested_directory")
+                )
+            elif save_kind == "rule":
+                rule_to_save = (
+                    payload.get("rule")
+                    if "rule" in payload and payload.get("rule") is not None
+                    else pending.get("suggested_rule")
+                )
+            else:
+                if "rule" in payload or "directory" in payload:
+                    rule_to_save = payload.get("rule")
+                    dir_to_save = payload.get("directory")
+                else:
+                    rule_to_save = pending.get("suggested_rule")
+                    dir_to_save = pending.get("suggested_directory")
+
+            try:
+                add_res = _permissions.add_permission(
+                    scope=scope,
+                    cwd=internal.get("_cwd") or None,
+                    target="claude",
+                    rule=rule_to_save,
+                    directory=dir_to_save,
+                )
+                saved = True
+                effective_rule = add_res.get("added_rule")
+                if effective_rule is None and isinstance(rule_to_save, str) and rule_to_save.strip():
+                    effective_rule = _permissions.validate_rule(rule_to_save)
+                effective_dir = add_res.get("added_directory")
+                if effective_dir is None and isinstance(dir_to_save, str) and dir_to_save.strip():
+                    effective_dir = _permissions.validate_directory(dir_to_save, must_exist=True)
+                built_updates = _build_session_updated_permissions(
+                    rule=effective_rule,
+                    directory=effective_dir,
+                )
+                if built_updates:
+                    updated_perms = built_updates
+            except ValueError as exc:
+                _APPROVALS.abort_send(session_key, request_id)
+                self._json(400, {"error": str(exc)})
+                return
+            except OSError as exc:
+                _APPROVALS.abort_send(session_key, request_id)
+                self._json(500, {"error": str(exc)})
+                return
+
+        try:
+            worker.send_control_response(
+                request_id,
+                allow=(decision in ("allow_once", "allow_save")),
+                raw_input=internal.get("_raw_input"),
+                updated_permissions=updated_perms,
+                deny_message=deny_msg,
+            )
+        except (OSError, ValueError):
+            _APPROVALS.clear_session(session_key, worker_id=entry_worker_id)
+            self._json(409, {"error": "worker process exited before receiving approval"})
+            return
+
+        _APPROVALS.pop(session_key, request_id)
+        remaining = _APPROVALS.count_for_session(session_key)
+        self._json(200, {
+            "ok": True,
+            "request_id": request_id,
+            "decision": decision,
+            "saved": saved,
+            "remaining": remaining,
+        })
 
     def _get_permissions(self, query):
         scope = query.get("scope", ["user"])[0]

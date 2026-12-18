@@ -136,6 +136,24 @@ _WIN_PATH_RE = re.compile(r"(?:[A-Za-z]:[/\\][^\s\"'`<>|*?,\)]+)")
 _POSIX_PATH_RE = re.compile(r"(?:(?<=[\s\"'`(])|^)(/(?:[A-Za-z0-9._-]+/)+[A-Za-z0-9._-]+)")
 _BACKTICK_CMD_RE = re.compile(r"`([^`\r\n]{2,200})`")
 
+# ANSI escape sequences (7-bit/8-bit OSC & CSI, 3-byte intermediate ESC, and residual ESC/C1).
+_ANSI_OSC_RE = re.compile(r"(?:\x1b\]|\x9d)[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c)", re.DOTALL)
+_ANSI_CSI_RE = re.compile(r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]")
+_ANSI_ESC_RE = re.compile(r"\x1b(?:[ -/]+[0-~]|[@-Z\\-_]|[0-?])?|\x9b|\x9d|\x9c")
+
+
+def strip_ansi(text) -> str:
+    """Remove 7-bit/8-bit ANSI CSI, OSC, intermediate ESC, and residual control sequences from text."""
+    if text is None:
+        return ""
+    s = text if isinstance(text, str) else str(text)
+    if "\x1b" not in s and "\x9b" not in s and "\x9d" not in s:
+        return s
+    s = _ANSI_OSC_RE.sub("", s)
+    s = _ANSI_CSI_RE.sub("", s)
+    s = _ANSI_ESC_RE.sub("", s)
+    return s
+
 
 def normalize_claude_cli_permission_mode(mode) -> str:
     """Map API permission modes onto valid Claude CLI 2.1.x --permission-mode values."""
@@ -178,7 +196,11 @@ def _is_filesystem_root(path_obj: pathlib.Path) -> bool:
 
 
 def _is_sensitive_directory(path_obj: pathlib.Path) -> bool:
-    """Return True if path_obj is a filesystem root, Path.home(), or sensitive credential dir/descendant."""
+    """Return True if path_obj is a filesystem root, Path.home(), or sensitive credential dir/descendant.
+
+    Legitimate repo worktrees under `<repo>/.claude/worktrees/<name>` (and their descendants)
+    are allowed, while `~/.claude` (and all its descendants) and `<repo>/.claude` itself remain blocked.
+    """
     try:
         resolved = path_obj.resolve()
     except OSError:
@@ -189,11 +211,25 @@ def _is_sensitive_directory(path_obj: pathlib.Path) -> bool:
         home_resolved = pathlib.Path.home().resolve()
         if resolved == home_resolved:
             return True
-    except OSError:
-        pass
-    for part in resolved.parts:
-        if part.lower() in _SENSITIVE_DIR_NAMES:
+        home_claude = home_resolved / ".claude"
+        if resolved == home_claude or home_claude in resolved.parents:
             return True
+    except (OSError, RuntimeError):
+        return True
+    parts = [p.lower() for p in resolved.parts]
+    for i, part in enumerate(parts):
+        if part not in _SENSITIVE_DIR_NAMES:
+            continue
+        if (
+            part == ".claude"
+            and i >= 2
+            and i + 2 < len(parts)
+            and parts[i + 1] == "worktrees"
+            and parts[i + 2]
+            and parts[i + 2] not in _SENSITIVE_DIR_NAMES
+        ):
+            continue
+        return True
     return False
 
 
@@ -712,10 +748,10 @@ def is_permission_denial_text(text) -> bool:
     if not isinstance(text, str) or not text.strip():
         return False
     low = text.lower()
-    if any(phrase in low for phrase in _DENIAL_PHRASES):
-        return True
     if any(ind in low for ind in _OS_ERROR_INDICATORS):
         return False
+    if any(phrase in low for phrase in _DENIAL_PHRASES):
+        return True
     return False
 
 
@@ -817,6 +853,34 @@ def _suggest_shell_rule(tool_name: str, command: str):
         return None
 
 
+def _collect_nested_strings(
+    obj,
+    out: list[str],
+    *,
+    _depth: int = 0,
+    _max_depth: int = 8,
+    _max_items: int = 200,
+) -> None:
+    if _depth > _max_depth or len(out) >= _max_items:
+        return
+    if isinstance(obj, str):
+        s = obj.strip()
+        if s:
+            out.append(s)
+    elif isinstance(obj, dict):
+        for k, v in obj.items():
+            if len(out) >= _max_items:
+                break
+            if isinstance(k, str) and k.strip():
+                out.append(k.strip())
+            _collect_nested_strings(v, out, _depth=_depth + 1, _max_depth=_max_depth, _max_items=_max_items)
+    elif isinstance(obj, (list, tuple, set)):
+        for item in obj:
+            if len(out) >= _max_items:
+                break
+            _collect_nested_strings(item, out, _depth=_depth + 1, _max_depth=_max_depth, _max_items=_max_items)
+
+
 def suggest_denial_fix(tool_name, tool_input, message="", cwd=None) -> dict:
     """Suggest a safe allow rule and/or additional directory for a refused tool call."""
     raw_tool = str(tool_name or "").strip()
@@ -844,9 +908,9 @@ def suggest_denial_fix(tool_name, tool_input, message="", cwd=None) -> dict:
             if isinstance(v, str) and v.strip():
                 url_val = v.strip()
                 break
-        for v in tool_input.values():
-            if isinstance(v, str) and v.strip():
-                input_strings.append(v.strip())
+        _collect_nested_strings(tool_input, input_strings)
+    elif isinstance(tool_input, (list, tuple, set, str)):
+        _collect_nested_strings(tool_input, input_strings)
 
     if not path_val and low_tool not in _SHELL_TOOLS:
         path_val = _extract_path_from_message(msg)
@@ -965,6 +1029,7 @@ __all__ = [
     "is_protected_secret_target",
     "normalize_claude_cli_permission_mode",
     "remove_permission",
+    "strip_ansi",
     "suggest_denial_fix",
     "validate_directory",
     "validate_rule",

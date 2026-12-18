@@ -4061,6 +4061,288 @@ table.usage-table tr:last-child td { border-bottom: none; }
 }
 .quick-add-dir-bar input:focus { border-color: var(--claude); }
 
+/* Sidebar Pending Approval Pill Badge */
+@keyframes approvalPulse {
+  0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--warn) 45%, transparent); }
+  50% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--warn) 0%, transparent); }
+}
+.approval-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  flex-shrink: 0;
+  background: var(--surface);
+  background: color-mix(in srgb, var(--warn) 22%, var(--bg));
+  color: var(--warn);
+  border: 1px solid color-mix(in srgb, var(--warn) 68%, transparent);
+  animation: approvalPulse 2s ease-in-out infinite;
+}
+
+/* Pinned Composer Approval Required Banner */
+.approval-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: var(--surface);
+  background: color-mix(in srgb, var(--warn) 9%, var(--surface));
+  border: 1px solid var(--warn);
+  border-left: 4px solid var(--warn);
+  border-radius: 11px;
+  padding: 10px 13px;
+  max-height: 44vh;
+  overflow-y: auto;
+}
+.approval-banner.hidden { display: none; }
+.approval-banner.safety-check {
+  background: var(--surface);
+  background: color-mix(in srgb, var(--danger) 13%, var(--surface));
+  border: 1.5px solid var(--danger);
+  border-left: 5px solid var(--danger);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--danger) 28%, transparent);
+}
+.approval-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.approval-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--text);
+  flex-wrap: wrap;
+}
+.approval-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  background: var(--bg);
+  border: 1px solid var(--warn);
+  color: var(--warn);
+  font-size: 12px;
+  flex-shrink: 0;
+}
+.approval-banner.safety-check .approval-icon {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+.approval-safety-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  background: var(--bg);
+  background: color-mix(in srgb, var(--danger) 22%, var(--bg));
+  color: var(--danger);
+  border: 1px solid var(--danger);
+}
+.approval-queue-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  background: var(--bg);
+  background: color-mix(in srgb, var(--warn) 18%, var(--bg));
+  color: var(--warn);
+  border: 1px solid color-mix(in srgb, var(--warn) 55%, transparent);
+}
+.approval-banner.safety-check .approval-queue-pill {
+  background: color-mix(in srgb, var(--danger) 18%, var(--bg));
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 60%, transparent);
+}
+.approval-ts {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--dim);
+  white-space: nowrap;
+}
+.approval-target {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 6px 9px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text);
+  word-break: break-all;
+  white-space: pre-wrap;
+  max-height: 110px;
+  overflow-y: auto;
+}
+.approval-reason {
+  font-size: 12px;
+  color: var(--muted);
+  white-space: pre-wrap;
+  line-height: 1.45;
+}
+.approval-banner.safety-check .approval-reason {
+  color: var(--text);
+}
+.approval-details {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 5px 9px;
+  font-size: 11.5px;
+}
+.approval-details > summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-weight: 550;
+  user-select: none;
+}
+.approval-details > summary:hover { color: var(--text); }
+.approval-blocked-path {
+  margin-top: 6px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--warn);
+  word-break: break-all;
+}
+.approval-details-pre {
+  margin: 6px 0 0;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text);
+  white-space: pre-wrap;
+  word-break: break-all;
+  max-height: 180px;
+  overflow-y: auto;
+}
+.approval-protected {
+  background: var(--bg);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  padding: 7px 10px;
+  font-size: 12px;
+  color: var(--muted);
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.approval-save-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.approval-label {
+  font-size: 11.5px;
+  color: var(--muted);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.approval-input {
+  flex: 1 1 200px;
+  min-width: 140px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 4px 9px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text);
+  outline: none;
+}
+.approval-input:focus { border-color: var(--warn); }
+.approval-actions {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.approval-btn-allow {
+  font-size: 12px;
+  padding: 5px 12px;
+}
+.approval-btn-override {
+  background: var(--bg);
+  background: color-mix(in srgb, var(--danger) 24%, var(--bg));
+  color: var(--danger);
+  border: 1.5px solid var(--danger);
+  border-radius: 9px;
+  padding: 5px 12px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.approval-btn-override:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger) 34%, var(--bg));
+}
+.approval-btn-override:disabled { opacity: 0.45; cursor: not-allowed; }
+.approval-btn-save {
+  background: var(--bg);
+  background: color-mix(in srgb, var(--warn) 18%, var(--bg));
+  color: var(--warn);
+  border: 1px solid color-mix(in srgb, var(--warn) 60%, transparent);
+  border-radius: 9px;
+  padding: 5px 11px;
+  font-size: 12px;
+  font-weight: 650;
+  cursor: pointer;
+}
+.approval-btn-save:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--warn) 28%, var(--bg));
+}
+.approval-btn-save:disabled { opacity: 0.45; cursor: not-allowed; }
+.approval-btn-deny {
+  background: transparent;
+  color: var(--danger);
+  border: 1px solid color-mix(in srgb, var(--danger) 50%, var(--border));
+  border-radius: 9px;
+  padding: 5px 11px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.approval-btn-deny:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger) 14%, transparent);
+  border-color: var(--danger);
+}
+.approval-btn-deny:disabled { opacity: 0.45; cursor: not-allowed; }
+.approval-deny-note {
+  flex: 1 1 150px;
+  min-width: 120px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 4px 8px;
+  font-size: 11.5px;
+  color: var(--text);
+  outline: none;
+}
+.approval-deny-note:focus { border-color: var(--danger); }
+.approval-status {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--muted);
+  min-height: 0;
+}
+.approval-status:empty { display: none; }
+.approval-status.ok { color: var(--ok); }
+.approval-status.err { color: var(--danger); }
+
 @media (max-width: 900px) {
   .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
@@ -4306,6 +4588,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
             <button class="btn-send" id="composerReturnFailoverBtn" type="button" style="font-size:11px;padding:3px 9px">Hand Back to #1</button>
           </div>
         </div>
+        <div id="approvalBanner" class="approval-banner hidden" role="region" aria-label="Pending tool approval"></div>
         <div class="error-banner" id="replyError"></div>
         <div class="composer-controls">
           <label class="ctrl-group" for="replyModel">
@@ -5867,6 +6150,9 @@ table.usage-table tr:last-child td { border-bottom: none; }
     permScope: "user",
     permSnapshot: null,
     permLoading: false,
+    approvalInFlight: new Set(),
+    approvalBannerKey: "",
+    approvalBannerHeadKey: "",
     userClearedActive: false,
     defaultCwd: "",
     recentCwds: [],
@@ -6256,6 +6542,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
     composerFailoverText: document.getElementById("composerFailoverText"),
     composerJumpFailoverBtn: document.getElementById("composerJumpFailoverBtn"),
     composerReturnFailoverBtn: document.getElementById("composerReturnFailoverBtn"),
+    approvalBanner: document.getElementById("approvalBanner"),
     packSaveMsg: document.getElementById("packSaveMsg"),
     cancelCustomPackBtn: document.getElementById("cancelCustomPackBtn"),
     saveCustomPackBtn: document.getElementById("saveCustomPackBtn"),
@@ -6386,6 +6673,11 @@ table.usage-table tr:last-child td { border-bottom: none; }
     if (typeof val === "string") return val;
     if (typeof val === "object" && typeof val.value === "string") return val.value;
     try { return JSON.stringify(val, null, 2); } catch (_) { return String(val); }
+  }
+
+  const ANSI_ESCAPE_RE = /(?:\x1B\]|\x9D)[^\x07\x1B\x9C]*(?:\x07|\x1B\\|\x9C)|(?:\x1B\[|\x9B)[0-?]*[ -/]*[@-~]|\x1B[ -/]+[0-~]|\x1B[@-Z\\-_]|[\x1B\x9B\x9D]/g;
+  function stripAnsi(val) {
+    return toText(val).replace(ANSI_ESCAPE_RE, "");
   }
 
   function badgeFamily(model) {
@@ -7052,6 +7344,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
       renderSidebar();
     }
     renderQueuedMessagesBar();
+    renderApprovalBanner(isThreads && !state.activeCouncilId ? state.activeMeta : null);
   }
 
   function showDenWelcome() {
@@ -7059,6 +7352,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
     state.userClearedActive = true;
     state.activeId = null;
     state.activeMeta = null;
+    renderApprovalBanner(null);
     state.totalItems = 0;
     state.toolCards.clear();
     state.activeWorkGroup = null;
@@ -7297,6 +7591,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
     let added = false;
     for (const s of sessions) {
       if (!s || !s.id) continue;
+      if ((s.pending_approval_count || 0) > 0 || (Array.isArray(s.pending_approvals) && s.pending_approvals.length > 0)) continue;
       const nr = normalizeRole(s.role);
       if (nr !== "pup" && nr !== "reviewer") continue;
       if (s.status !== "done" && s.status !== "idle") continue;
@@ -7463,6 +7758,26 @@ table.usage-table tr:last-child td { border-bottom: none; }
         costHtml +
         '<span class="session-time">' + esc(relTime(s.updated_at)) + '</span>' +
       '</div>';
+
+    const pendingApprovalCount = Number(
+      s.pending_approval_count || (Array.isArray(s.pending_approvals) ? s.pending_approvals.length : 0) || 0
+    );
+    if (pendingApprovalCount > 0) {
+      const row1 = btn.querySelector(".session-row-1");
+      if (row1) {
+        const appBadge = document.createElement("span");
+        appBadge.className = "approval-badge";
+        appBadge.textContent = pendingApprovalCount === 1
+          ? "Needs Approval"
+          : ("Approval (" + pendingApprovalCount + ")");
+        appBadge.title = pendingApprovalCount === 1
+          ? "1 pending tool approval"
+          : (pendingApprovalCount + " pending tool approvals");
+        const anchor = row1.querySelector(".queue-badge, .kid-count, .row-actions");
+        if (anchor) row1.insertBefore(appBadge, anchor);
+        else row1.appendChild(appBadge);
+      }
+    }
 
     btn.addEventListener("click", function (ev) {
       if (ev.target.closest("a.pr-pill")) {
@@ -7919,15 +8234,407 @@ table.usage-table tr:last-child td { border-bottom: none; }
     el.composerFailoverBanner.classList.add("show");
   }
 
+  function renderApprovalBanner(meta) {
+    if (!el.approvalBanner) return;
+    const hideBanner = function () {
+      el.approvalBanner.classList.add("hidden");
+      el.approvalBanner.classList.remove("safety-check");
+      el.approvalBanner.replaceChildren();
+      state.approvalBannerKey = "";
+      state.approvalBannerHeadKey = "";
+    };
+    if (state.view !== "threads" || state.activeCouncilId || !meta || !meta.id) {
+      hideBanner();
+      return;
+    }
+    if (state.activeId && meta.id !== state.activeId) {
+      return;
+    }
+    const pending = Array.isArray(meta.pending_approvals) ? meta.pending_approvals : [];
+    if (!pending.length) {
+      hideBanner();
+      return;
+    }
+    const req = pending[0];
+    if (!req || !req.request_id) {
+      hideBanner();
+      return;
+    }
+    const reqSessionId = String(meta.id);
+    const reqId = String(req.request_id);
+    const headKey = reqSessionId + ":" + reqId;
+    const fullKey = headKey + ":" + pending.length;
+
+    if (state.approvalBannerKey === fullKey && !el.approvalBanner.classList.contains("hidden")) {
+      return;
+    }
+    if (state.approvalBannerHeadKey === headKey && !el.approvalBanner.classList.contains("hidden")) {
+      const qPill = el.approvalBanner.querySelector(".approval-queue-pill");
+      if (qPill) {
+        if (pending.length > 1) {
+          qPill.textContent = "1 of " + pending.length + " pending";
+          qPill.style.display = "inline-flex";
+        } else {
+          qPill.textContent = "";
+          qPill.style.display = "none";
+        }
+      }
+      state.approvalBannerKey = fullKey;
+      return;
+    }
+
+    state.approvalBannerKey = fullKey;
+    state.approvalBannerHeadKey = headKey;
+
+    const isSafetyCheck = Boolean(req.is_safety_check);
+    const isProtected = Boolean(req.protected_blocked);
+    const toolLabel = stripAnsi(req.display_name || req.tool_name || "").trim() || "Tool";
+    const targetSummary = stripAnsi(req.target_summary || "").trim();
+    const decisionReason = stripAnsi(req.decision_reason || "").trim();
+    const inputPreview = stripAnsi(req.input_preview || "").trim();
+    const blockedPath = stripAnsi(req.blocked_path || "").trim();
+    const suggestedRule = stripAnsi(req.suggested_rule || "").trim();
+    const suggestedDir = stripAnsi(req.suggested_directory || "").trim();
+    const activeCwd = String(meta.cwd || "").trim();
+    const canSave = !isProtected && !isSafetyCheck && Boolean(suggestedRule || suggestedDir);
+
+    el.approvalBanner.classList.remove("hidden");
+    el.approvalBanner.classList.toggle("safety-check", isSafetyCheck || isProtected);
+
+    const frag = document.createDocumentFragment();
+
+    const head = document.createElement("div");
+    head.className = "approval-head";
+
+    const titleWrap = document.createElement("div");
+    titleWrap.className = "approval-title-wrap";
+
+    const iconEl = document.createElement("span");
+    iconEl.className = "approval-icon";
+    iconEl.setAttribute("aria-hidden", "true");
+    iconEl.textContent = isSafetyCheck ? "\u26A0" : (isProtected ? "\uD83D\uDD12" : "\uD83D\uDEE1");
+    titleWrap.appendChild(iconEl);
+
+    if (isSafetyCheck || isProtected) {
+      const warnPill = document.createElement("span");
+      warnPill.className = "approval-safety-pill";
+      warnPill.textContent = isSafetyCheck
+        ? "Safety Check \u2014 Explicit Approval Required"
+        : "Protected Secret Target \u2014 Explicit Approval Required";
+      titleWrap.appendChild(warnPill);
+
+      const toolSpan = document.createElement("span");
+      toolSpan.textContent = "\u00b7 " + toolLabel;
+      titleWrap.appendChild(toolSpan);
+    } else {
+      const titleSpan = document.createElement("span");
+      titleSpan.textContent = "Approval Required \u00b7 " + toolLabel;
+      titleWrap.appendChild(titleSpan);
+    }
+
+    const queuePill = document.createElement("span");
+    queuePill.className = "approval-queue-pill";
+    if (pending.length > 1) {
+      queuePill.textContent = "1 of " + pending.length + " pending";
+      queuePill.style.display = "inline-flex";
+    } else {
+      queuePill.style.display = "none";
+    }
+    titleWrap.appendChild(queuePill);
+    head.appendChild(titleWrap);
+
+    const tsEl = document.createElement("span");
+    tsEl.className = "approval-ts";
+    tsEl.textContent = fmtClock(req.created_at);
+    head.appendChild(tsEl);
+    frag.appendChild(head);
+
+    if (targetSummary) {
+      const targetBox = document.createElement("div");
+      targetBox.className = "approval-target";
+      targetBox.textContent = targetSummary;
+      frag.appendChild(targetBox);
+    }
+
+    if (decisionReason) {
+      const reasonBox = document.createElement("div");
+      reasonBox.className = "approval-reason";
+      reasonBox.textContent = decisionReason;
+      frag.appendChild(reasonBox);
+    }
+
+    if (inputPreview || blockedPath) {
+      const detailsEl = document.createElement("details");
+      detailsEl.className = "approval-details";
+      const summaryEl = document.createElement("summary");
+      summaryEl.textContent = blockedPath ? "Inspect tool input & blocked path" : "Inspect tool input";
+      detailsEl.appendChild(summaryEl);
+      if (blockedPath) {
+        const bpEl = document.createElement("div");
+        bpEl.className = "approval-blocked-path";
+        bpEl.textContent = "Blocked path: " + blockedPath;
+        detailsEl.appendChild(bpEl);
+      }
+      if (inputPreview) {
+        const preEl = document.createElement("pre");
+        preEl.className = "approval-details-pre";
+        preEl.textContent = inputPreview;
+        detailsEl.appendChild(preEl);
+      }
+      frag.appendChild(detailsEl);
+    }
+
+    if (isProtected) {
+      const lockBox = document.createElement("div");
+      lockBox.className = "approval-protected";
+      const lockIcon = document.createElement("span");
+      lockIcon.setAttribute("aria-hidden", "true");
+      lockIcon.textContent = "\uD83D\uDD12";
+      const lockText = document.createElement("span");
+      lockText.textContent = "Protected secret target (.env) \u2014 Allow & Save is disabled.";
+      lockBox.appendChild(lockIcon);
+      lockBox.appendChild(lockText);
+      frag.appendChild(lockBox);
+    }
+
+    let scopeSel = null;
+    let kindSel = null;
+    let fixedSaveKind = suggestedDir ? "directory" : "rule";
+    let saveInput = null;
+    const controlsToToggle = [];
+
+    if (canSave) {
+      const saveRow = document.createElement("div");
+      saveRow.className = "approval-save-row";
+
+      const scopeLbl = document.createElement("span");
+      scopeLbl.className = "approval-label";
+      scopeLbl.textContent = "Scope";
+      scopeSel = document.createElement("select");
+      scopeSel.className = "ctrl-select";
+      scopeSel.setAttribute("aria-label", "Approval save scope");
+      const optUser = document.createElement("option");
+      optUser.value = "user";
+      optUser.textContent = "User";
+      const optProj = document.createElement("option");
+      optProj.value = "project";
+      optProj.textContent = activeCwd ? "Project" : "Project (no cwd)";
+      optProj.disabled = !activeCwd;
+      scopeSel.appendChild(optUser);
+      scopeSel.appendChild(optProj);
+      controlsToToggle.push(scopeSel);
+      saveRow.appendChild(scopeLbl);
+      saveRow.appendChild(scopeSel);
+
+      const drafts = {
+        directory: suggestedDir,
+        rule: suggestedRule,
+      };
+      let currentKind = suggestedDir ? "directory" : "rule";
+
+      if (suggestedRule && suggestedDir) {
+        kindSel = document.createElement("select");
+        kindSel.className = "ctrl-select";
+        kindSel.setAttribute("aria-label", "Approval save kind");
+        const optDir = document.createElement("option");
+        optDir.value = "directory";
+        optDir.textContent = "Folder";
+        const optRule = document.createElement("option");
+        optRule.value = "rule";
+        optRule.textContent = "Rule";
+        kindSel.appendChild(optDir);
+        kindSel.appendChild(optRule);
+        kindSel.value = currentKind;
+        controlsToToggle.push(kindSel);
+        saveRow.appendChild(kindSel);
+      } else {
+        const kindLbl = document.createElement("span");
+        kindLbl.className = "approval-label";
+        kindLbl.textContent = currentKind === "directory" ? "Folder" : "Rule";
+        saveRow.appendChild(kindLbl);
+      }
+
+      saveInput = document.createElement("input");
+      saveInput.type = "text";
+      saveInput.className = "approval-input";
+      saveInput.setAttribute("aria-label", "Permission rule or directory to save");
+      saveInput.value = suggestedDir || suggestedRule;
+      saveInput.addEventListener("keydown", function (ev) {
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          ev.stopPropagation();
+        }
+      });
+      if (kindSel) {
+        kindSel.addEventListener("change", function () {
+          drafts[currentKind] = saveInput.value;
+          currentKind = kindSel.value === "directory" ? "directory" : "rule";
+          saveInput.value = drafts[currentKind] || "";
+        });
+      }
+      controlsToToggle.push(saveInput);
+      saveRow.appendChild(saveInput);
+      frag.appendChild(saveRow);
+    }
+
+    const actionsRow = document.createElement("div");
+    actionsRow.className = "approval-actions";
+
+    const allowOnceBtn = document.createElement("button");
+    allowOnceBtn.type = "button";
+    allowOnceBtn.className = (isSafetyCheck || isProtected) ? "approval-btn-override" : "btn-send approval-btn-allow";
+    allowOnceBtn.textContent = isSafetyCheck
+      ? "Allow Once (Override)"
+      : (isProtected ? "Allow Once (Secret Target)" : "Allow Once");
+    controlsToToggle.push(allowOnceBtn);
+    actionsRow.appendChild(allowOnceBtn);
+
+    let allowSaveBtn = null;
+    if (canSave && saveInput) {
+      allowSaveBtn = document.createElement("button");
+      allowSaveBtn.type = "button";
+      allowSaveBtn.className = "approval-btn-save";
+      allowSaveBtn.textContent = "Allow & Save";
+      controlsToToggle.push(allowSaveBtn);
+      actionsRow.appendChild(allowSaveBtn);
+    }
+
+    const denyBtn = document.createElement("button");
+    denyBtn.type = "button";
+    denyBtn.className = "approval-btn-deny";
+    denyBtn.textContent = "Deny";
+    controlsToToggle.push(denyBtn);
+    actionsRow.appendChild(denyBtn);
+
+    const denyNoteInput = document.createElement("input");
+    denyNoteInput.type = "text";
+    denyNoteInput.className = "approval-deny-note";
+    denyNoteInput.placeholder = "Optional deny note...";
+    denyNoteInput.setAttribute("aria-label", "Optional reason when denying approval");
+    denyNoteInput.addEventListener("keydown", function (ev) {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        ev.stopPropagation();
+      }
+    });
+    controlsToToggle.push(denyNoteInput);
+    actionsRow.appendChild(denyNoteInput);
+    frag.appendChild(actionsRow);
+
+    const statusLine = document.createElement("div");
+    statusLine.className = "approval-status";
+    statusLine.setAttribute("role", "status");
+    statusLine.setAttribute("aria-live", "polite");
+    frag.appendChild(statusLine);
+
+    const setBusy = function (busy) {
+      for (const ctrl of controlsToToggle) {
+        if (ctrl) ctrl.disabled = busy;
+      }
+    };
+
+    const submitDecision = async function (decision) {
+      if (state.approvalInFlight.has(headKey)) return;
+      const payload = { decision: decision };
+      if (decision === "allow_save") {
+        const chosenKind = kindSel
+          ? (kindSel.value === "directory" ? "directory" : "rule")
+          : fixedSaveKind;
+        const chosenVal = saveInput ? saveInput.value.trim() : "";
+        if (!chosenVal) {
+          statusLine.className = "approval-status err";
+          statusLine.textContent = chosenKind === "directory"
+            ? "Folder path cannot be empty."
+            : "Rule cannot be empty.";
+          return;
+        }
+        payload.scope = (scopeSel && scopeSel.value === "project" && activeCwd) ? "project" : "user";
+        payload.save_kind = chosenKind;
+        if (chosenKind === "directory") payload.directory = chosenVal;
+        else payload.rule = chosenVal;
+      } else if (decision === "deny") {
+        const noteVal = denyNoteInput.value.trim();
+        if (noteVal) payload.message = noteVal;
+      }
+
+      state.approvalInFlight.add(headKey);
+      setBusy(true);
+      statusLine.className = "approval-status";
+      statusLine.textContent = "Sending decision...";
+
+      let keepDisabled = false;
+      try {
+        const url = "/api/sessions/" + encodeURIComponent(reqSessionId)
+          + "/approvals/" + encodeURIComponent(reqId);
+        const res = await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json().catch(function () { return {}; });
+        if (!res.ok) {
+          statusLine.className = "approval-status err";
+          statusLine.textContent = stripAnsi(data.error || ("Decision failed (HTTP " + res.status + ")"));
+          if (res.status === 404 || res.status === 409) {
+            keepDisabled = true;
+            if (state.approvalBannerHeadKey === headKey) {
+              state.approvalBannerKey = "";
+              state.approvalBannerHeadKey = "";
+            }
+            if (state.activeId === reqSessionId && !state.activeCouncilId) {
+              await pollActive(true);
+            }
+            fetchSessions();
+          }
+          return;
+        }
+        keepDisabled = true;
+        if (state.approvalBannerHeadKey === headKey) {
+          state.approvalBannerKey = "";
+          state.approvalBannerHeadKey = "";
+        }
+        statusLine.className = "approval-status ok";
+        statusLine.textContent = "Decision recorded.";
+        if (state.activeId === reqSessionId && !state.activeCouncilId) {
+          await pollActive(true);
+        }
+        fetchSessions();
+      } catch (err) {
+        statusLine.className = "approval-status err";
+        statusLine.textContent = "Network error: " + (err && err.message ? err.message : String(err));
+      } finally {
+        state.approvalInFlight.delete(headKey);
+        if (!keepDisabled && state.approvalBannerHeadKey === headKey) {
+          setBusy(false);
+        }
+      }
+    };
+
+    allowOnceBtn.addEventListener("click", function () { submitDecision("allow_once"); });
+    if (allowSaveBtn) {
+      allowSaveBtn.addEventListener("click", function () { submitDecision("allow_save"); });
+    }
+    denyBtn.addEventListener("click", function () { submitDecision("deny"); });
+
+    if (state.approvalInFlight.has(headKey)) {
+      setBusy(true);
+      statusLine.textContent = "Sending decision...";
+    }
+
+    el.approvalBanner.replaceChildren(frag);
+  }
+
   function updateHeader(meta) {
     if (!meta || state.view !== "threads") {
       closeHdrMoreMenu();
       el.threadHeader.style.display = "none";
       if (el.threadRoutingBanner) el.threadRoutingBanner.classList.remove("show");
       syncComposerFailoverBanner(null);
+      renderApprovalBanner(null);
       return;
     }
     syncComposerFailoverBanner(meta);
+    renderApprovalBanner(meta);
     el.threadHeader.style.display = "flex";
     el.hdrTitle.textContent = displayTitleFor(meta);
     el.hdrTitle.classList.toggle("claude-credits", Boolean(meta.uses_claude_credits));
@@ -10431,6 +11138,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
     if (!id) return;
     closeHdrMoreMenu();
     closeQuickAddDirBar();
+    renderApprovalBanner(null);
     disconnectStream();
     state.activeCouncilId = null;
     state.activeCouncil = null;
@@ -14160,6 +14868,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
     if (el.hdrBilling) el.hdrBilling.style.display = "none";
     if (el.hdrMismatch) el.hdrMismatch.style.display = "none";
     if (el.threadRoutingBanner) el.threadRoutingBanner.classList.remove("show");
+    renderApprovalBanner(null);
     if (el.replyCwd) {
       el.replyCwd.value = c.cwd || state.defaultCwd || "";
       el.replyCwd.disabled = true;
@@ -14300,6 +15009,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
   async function selectCouncil(cid) {
     if (!cid) return;
     closeQuickAddDirBar();
+    renderApprovalBanner(null);
     disconnectStream();
     state.activeId = null;
     state.activeMeta = null;
