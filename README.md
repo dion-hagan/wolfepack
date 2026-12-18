@@ -1,13 +1,6 @@
 # wolfepack
 
-```text
-          / \      / \
-         /   \____/   \      WOLFE-PACK  //  WolfeDen + packrun
-        /  _        _  \     Your Cozy AI Coding Pack
-       |  (o)  /\  (o)  |    Built for Claude users new to agents
-        \     /  \     /
-        \___(____)___/      Alpha Lead + Beta Leads + Cheap/Local Pups
-```
+![Wolves howling at the moon overlooking a cozy pine-valley cabin](docs/assets/wolves-howling.jpg)
 
 > **Named in homage to Wolfe, the guy who taught me how to be a real engineer.**
 >
@@ -20,8 +13,6 @@
 > It is **project-neutral**: point it at any repository and any pair of Trello boards by filling in one config file.
 
 ---
-
-![Wolves howling at the moon overlooking a cozy pine-valley cabin](docs/assets/wolves-howling.jpg)
 
 ## Why I Built WolfePack
 
