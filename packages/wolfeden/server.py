@@ -4828,6 +4828,10 @@ def _build_continuity_prompt(source, key, new_message, max_turns=8):
     return str(new_message or "")
 
 
+_AGY_TOOL_INPUT_CAP = 4000    # chars per tool-input string kept in events.jsonl (e.g. a whole file being written)
+_AGY_TOOL_OUTPUT_CAP = 16000  # chars of tool output / error kept per result
+
+
 def _spawn_agy_run_thread(
     run_id,
     model,
@@ -5006,14 +5010,22 @@ def _spawn_agy_run_thread(
                         if st_type == "tool" and st_state in ("ACTIVE", "DONE", "ERROR"):
                             # agy emits ACTIVE when a tool starts, then DONE/ERROR; inputs live in tool_info.parameters.
                             info = su.get("tool_info") if isinstance(su.get("tool_info"), dict) else {}
-                            step_key = su.get("step_index")
+                            step_idx = su.get("step_index")
+                            if step_idx is None:
+                                # No index: a fresh call on ACTIVE, else pair with the latest unfinished call.
+                                pending = [k for k in tool_seen if k[1] is None and k not in tool_done]
+                                step_key = pending[-1] if st_state != "ACTIVE" and pending else (conv_id, None, len(tool_seen))
+                            else:
+                                step_key = (conv_id, step_idx)
                             tool_id = tool_seen.get(step_key)
                             if tool_id is None:
-                                tool_id = "agy_%s_%s" % (uuid.uuid4().hex[:6], step_key)
+                                tool_id = "agy_%s_%s" % (uuid.uuid4().hex[:6], len(tool_seen))
                                 tool_seen[step_key] = tool_id
                                 params = info.get("parameters")
                                 if not isinstance(params, dict):
                                     params = su.get("args") if isinstance(su.get("args"), dict) else {}
+                                params = {k: (_clip(v, _AGY_TOOL_INPUT_CAP) + "… (truncated)" if isinstance(v, str) and len(v) > _AGY_TOOL_INPUT_CAP else v)
+                                          for k, v in params.items()}
                                 _append_evt({
                                     "type": "assistant",
                                     "timestamp": ts,
@@ -5038,6 +5050,8 @@ def _spawn_agy_run_thread(
                                 else:
                                     raw_out = info.get("output")
                                     out_text = raw_out if isinstance(raw_out, str) else ("" if raw_out is None else json.dumps(raw_out, ensure_ascii=False))
+                                if len(out_text) > _AGY_TOOL_OUTPUT_CAP:
+                                    out_text = _clip(out_text, _AGY_TOOL_OUTPUT_CAP) + "\n… (truncated)"
                                 _append_evt({
                                     "type": "user",
                                     "timestamp": ts,
@@ -5052,7 +5066,6 @@ def _spawn_agy_run_thread(
                                         }],
                                     },
                                 })
-                                _write_meta({"updated_at": ts})
                         elif st_type == "agent_response" and st_state == "DONE":
                             msg_txt = text_buf.strip()
                             if msg_txt:
