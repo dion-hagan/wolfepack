@@ -550,6 +550,60 @@ select option:checked, select option:hover {
   border-bottom-color: rgba(228, 116, 112, 0.45);
   color: #f8c2c0;
 }
+.spend-banner.overload {
+  background: rgba(232, 184, 92, 0.14);
+  border-bottom-color: rgba(232, 184, 92, 0.36);
+  color: #f5dda6;
+}
+.spend-banner.overload.critical {
+  background: rgba(228, 116, 112, 0.18);
+  border-bottom-color: rgba(228, 116, 112, 0.46);
+  color: #f8c2c0;
+}
+.tasks-overload-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  margin-bottom: 10px;
+  border-radius: 10px;
+  background: rgba(232, 184, 92, 0.12);
+  border: 1px solid rgba(232, 184, 92, 0.35);
+  color: #f5dda6;
+  font-size: 12px;
+}
+.tasks-overload-banner.critical {
+  background: rgba(228, 116, 112, 0.14);
+  border-color: rgba(228, 116, 112, 0.45);
+  color: #f8c2c0;
+}
+.overload-settings-box {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.overload-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+  gap: 8px;
+  align-items: end;
+}
+.overload-grid label { display: block; font-size: 11px; color: var(--muted); margin-bottom: 3px; }
+.overload-grid input {
+  width: 100%;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--text);
+  padding: 5px 8px;
+  font-size: 12px;
+}
 .quota-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -2883,6 +2937,8 @@ table.usage-table tr:last-child td { border-bottom: none; }
         </div>
       </div>
 
+      <div class="tasks-overload-banner" id="tasksOverloadBanner" style="display:none"></div>
+
       <div class="kanban-board" id="kanbanBoard">
         <div class="kanban-col" data-status="blocked">
           <div class="kanban-col-head">
@@ -3261,6 +3317,36 @@ table.usage-table tr:last-child td { border-bottom: none; }
               <input id="weeklyLimitInput" type="number" min="0" max="100000" step="5">
             </div>
             <button class="btn-ghost" id="saveSpendLimitsBtn" type="button" style="font-size:12px;padding:6px 12px;height:33px">Save Fallback</button>
+          </div>
+          <div class="overload-settings-box">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+              <label style="display:inline-flex;align-items:center;gap:7px;cursor:pointer;font-size:12.5px;color:var(--text);font-weight:600">
+                <input type="checkbox" id="overloadGuardToggle" style="accent-color:var(--warn);cursor:pointer" checked>
+                <span>Over-Leverage &amp; Burn-Rate Guard (warns on excessive WIP, dropped tasks, bursts &amp; fast spend)</span>
+              </label>
+              <div style="display:flex;align-items:center;gap:8px">
+                <span class="mono" id="overloadGuardSaveMsg" style="font-size:11px;color:var(--dim)"></span>
+                <button class="btn-ghost" id="saveOverloadGuardBtn" type="button" style="font-size:12px;padding:4px 10px">Save Guard</button>
+              </div>
+            </div>
+            <div class="overload-grid">
+              <div>
+                <label for="overloadMaxRunningInput">Max Running Agents</label>
+                <input id="overloadMaxRunningInput" type="number" min="1" max="50" step="1" value="6">
+              </div>
+              <div>
+                <label for="overloadMaxWipInput">Max In-Progress Tasks</label>
+                <input id="overloadMaxWipInput" type="number" min="1" max="50" step="1" value="6">
+              </div>
+              <div>
+                <label for="overloadBurstInput">10m Launch Burst Limit</label>
+                <input id="overloadBurstInput" type="number" min="1" max="30" step="1" value="4">
+              </div>
+              <div>
+                <label for="overloadBurnRateInput">Burn Alert ($/hr)</label>
+                <input id="overloadBurnRateInput" type="number" min="0" max="500" step="0.5" value="8">
+              </div>
+            </div>
           </div>
           <div class="maint-box" id="maintenanceModeBox">
             <label style="display:inline-flex;align-items:center;gap:7px;cursor:pointer;font-size:12.5px;color:#f8c2c0;font-weight:600">
@@ -3745,6 +3831,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
     </div>
     <div class="error-banner" id="launchError"></div>
     <div class="launch-notice" id="launchSpendNotice"></div>
+    <div class="launch-notice" id="launchOverloadNotice"></div>
     <div class="field">
       <label>Agent Tier</label>
       <div class="seg-group" id="newTierGroup" role="group" aria-label="Agent tier">
@@ -4008,6 +4095,9 @@ table.usage-table tr:last-child td { border-bottom: none; }
     manualUnarchivedIds: new Set(),
     autoArchivePups: true,
     showArchived: false,
+    workloadGuard: null,
+    overloadSnoozedUntil: 0,
+    lastWorkloadAlertKey: "",
     lastSeen: {},
     prevStatuses: new Map(),
     seededSessions: false,
@@ -4343,6 +4433,15 @@ table.usage-table tr:last-child td { border-bottom: none; }
     notifyPackBtn: document.getElementById("notifyPackBtn"),
     notifyPackStatus: document.getElementById("notifyPackStatus"),
     launchSpendNotice: document.getElementById("launchSpendNotice"),
+    launchOverloadNotice: document.getElementById("launchOverloadNotice"),
+    tasksOverloadBanner: document.getElementById("tasksOverloadBanner"),
+    overloadGuardToggle: document.getElementById("overloadGuardToggle"),
+    overloadMaxRunningInput: document.getElementById("overloadMaxRunningInput"),
+    overloadMaxWipInput: document.getElementById("overloadMaxWipInput"),
+    overloadBurstInput: document.getElementById("overloadBurstInput"),
+    overloadBurnRateInput: document.getElementById("overloadBurnRateInput"),
+    overloadGuardSaveMsg: document.getElementById("overloadGuardSaveMsg"),
+    saveOverloadGuardBtn: document.getElementById("saveOverloadGuardBtn"),
     replyError: document.getElementById("replyError"),
     replyModel: document.getElementById("replyModel"),
     replyEffort: document.getElementById("replyEffort"),
@@ -6180,43 +6279,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
     if (el.maintenanceModeBox) el.maintenanceModeBox.classList.toggle("show", lowOn);
     if (el.maintenanceModeToggle) el.maintenanceModeToggle.checked = maintOn;
 
-    if (el.spendBanners) {
-      const bars = [];
-      if (sg.warning_95 && !lowOn) {
-        const hitWhy = sg.rate_limit_detected
-          ? "Claude Code rate-limit detected."
-          : ("Claude usage reached " + Number(sg.peak_pct || 0).toFixed(0) + "% of your Claude Code limit.");
-        bars.push(
-          '<div class="spend-banner warn95">' +
-            '<span><strong>95% Usage Warning:</strong> ' + esc(hitWhy) + ' Consider enabling Low-Spend Mode (Alpha sole gate · DeepSeek/GLM builders · GLM-5.4 review).</span>' +
-            '<button type="button" class="btn-ghost" data-spend-act="enable-low" style="font-size:11.5px;padding:3px 9px">Enable Low-Spend</button>' +
-          '</div>'
-        );
-      }
-      if (lowOn) {
-        bars.push(
-          '<div class="spend-banner lowspend">' +
-            '<span><strong>Low-Spend Mode Active' + (sg.auto_triggered ? ' (auto-switched at 100%)' : '') + ':</strong> Alpha sole gate (handoff @ 45&ndash;50% ctx) &middot; Betas idle &middot; Builders: <strong>DeepSeek (2 tries) &rarr; GLM</strong> &middot; Reviewers: <strong>GLM-5.4 (plan + git status)</strong> &middot; Qwen4: read-only/tests.</span>' +
-            '<span style="display:inline-flex;gap:6px">' +
-              '<button type="button" class="btn-ghost" data-spend-act="notify-alpha" style="font-size:11.5px;padding:3px 9px">Notify Wolfe</button>' +
-              '<button type="button" class="btn-ghost" data-spend-act="open-settings" style="font-size:11.5px;padding:3px 9px">Settings</button>' +
-            '</span>' +
-          '</div>'
-        );
-      }
-      if (maintOn) {
-        bars.push(
-          '<div class="spend-banner maint">' +
-            '<span><strong>MAINTENANCE MODE:</strong> All agents are instructed to pause task work and only run <strong>incident-watch</strong>.</span>' +
-            '<span style="display:inline-flex;gap:6px">' +
-              '<button type="button" class="btn-ghost" data-spend-act="notify-alpha" style="font-size:11.5px;padding:3px 9px">Notify Wolfe</button>' +
-              '<button type="button" class="btn-ghost" data-spend-act="exit-maint" style="font-size:11.5px;padding:3px 9px">Exit Maintenance</button>' +
-            '</span>' +
-          '</div>'
-        );
-      }
-      el.spendBanners.innerHTML = bars.join("");
-    }
+    renderTopBanners();
 
     const alertKey = (sg.limit_reached ? "100" : (sg.warning_95 ? "95" : "")) + (lowOn ? "|L" : "");
     if ((sg.warning_95 || sg.limit_reached) && alertKey && alertKey !== state.lastSpendAlertKey) {
@@ -6235,6 +6298,177 @@ table.usage-table tr:last-child td { border-bottom: none; }
           );
         } catch (_) {}
       }
+    }
+  }
+
+  function renderTopBanners() {
+    if (!el.spendBanners) return;
+    const sg = state.spendGuard || {};
+    const wg = state.workloadGuard || {};
+    const lowOn = Boolean(sg.effective_low_spend);
+    const maintOn = Boolean(lowOn && sg.maintenance_mode);
+    const bars = [];
+    if (sg.warning_95 && !lowOn) {
+      const hitWhy = sg.rate_limit_detected
+        ? "Claude Code rate-limit detected."
+        : ("Claude usage reached " + Number(sg.peak_pct || 0).toFixed(0) + "% of your Claude Code limit.");
+      bars.push(
+        '<div class="spend-banner warn95">' +
+          '<span><strong>95% Usage Warning:</strong> ' + esc(hitWhy) + ' Consider enabling Low-Spend Mode (Alpha sole gate · DeepSeek/GLM builders · GLM-5.4 review).</span>' +
+          '<button type="button" class="btn-ghost" data-spend-act="enable-low" style="font-size:11.5px;padding:3px 9px">Enable Low-Spend</button>' +
+        '</div>'
+      );
+    }
+    if (lowOn) {
+      bars.push(
+        '<div class="spend-banner lowspend">' +
+          '<span><strong>Low-Spend Mode Active' + (sg.auto_triggered ? ' (auto-switched at 100%)' : '') + ':</strong> Alpha sole gate (handoff @ 45&ndash;50% ctx) &middot; Betas idle &middot; Builders: <strong>DeepSeek (2 tries) &rarr; GLM</strong> &middot; Reviewers: <strong>GLM-5.4 (plan + git status)</strong> &middot; Qwen4: read-only/tests.</span>' +
+          '<span style="display:inline-flex;gap:6px">' +
+            '<button type="button" class="btn-ghost" data-spend-act="notify-alpha" style="font-size:11.5px;padding:3px 9px">Notify Wolfe</button>' +
+            '<button type="button" class="btn-ghost" data-spend-act="open-settings" style="font-size:11.5px;padding:3px 9px">Settings</button>' +
+          '</span>' +
+        '</div>'
+      );
+    }
+    if (maintOn) {
+      bars.push(
+        '<div class="spend-banner maint">' +
+          '<span><strong>MAINTENANCE MODE:</strong> All agents are instructed to pause task work and only run <strong>incident-watch</strong>.</span>' +
+          '<span style="display:inline-flex;gap:6px">' +
+            '<button type="button" class="btn-ghost" data-spend-act="notify-alpha" style="font-size:11.5px;padding:3px 9px">Notify Wolfe</button>' +
+            '<button type="button" class="btn-ghost" data-spend-act="exit-maint" style="font-size:11.5px;padding:3px 9px">Exit Maintenance</button>' +
+          '</span>' +
+        '</div>'
+      );
+    }
+    if (wg.overloaded && Date.now() >= (state.overloadSnoozedUntil || 0)) {
+      const reasons = Array.isArray(wg.reasons) ? wg.reasons.slice(0, 2).map(function (r) { return r.message; }).join(" · ") : "";
+      const isCrit = wg.level === "critical";
+      const badge = isCrit ? "High Overload Risk" : "Over-Leveraged Warning";
+      bars.push(
+        '<div class="spend-banner overload' + (isCrit ? ' critical' : '') + '">' +
+          '<span><strong>' + badge + ':</strong> ' + esc(reasons || wg.summary || "Too many concurrent tasks.") + '</span>' +
+          '<span style="display:inline-flex;gap:6px;flex-wrap:wrap">' +
+            '<button type="button" class="btn-ghost" data-spend-act="open-tasks" style="font-size:11.5px;padding:3px 9px">Review Tasks</button>' +
+            '<button type="button" class="btn-ghost" data-spend-act="triage-alpha" style="font-size:11.5px;padding:3px 9px">Ask Alpha to Triage</button>' +
+            '<button type="button" class="btn-ghost" data-spend-act="snooze-overload" style="font-size:11.5px;padding:3px 9px">Snooze 15m</button>' +
+          '</span>' +
+        '</div>'
+      );
+    }
+    el.spendBanners.innerHTML = bars.join("");
+  }
+
+  function syncLaunchOverloadNotice() {
+    if (!el.launchOverloadNotice) return;
+    const wg = state.workloadGuard;
+    if (!wg || !wg.overloaded) {
+      el.launchOverloadNotice.classList.remove("show");
+      return;
+    }
+    const reasons = Array.isArray(wg.reasons) ? wg.reasons.map(function (r) { return r.message; }).join(" · ") : (wg.summary || "");
+    el.launchOverloadNotice.textContent = "Workload Guard: " + reasons + " Consider having your Alpha triage queued/WIP work before launching another thread.";
+    el.launchOverloadNotice.classList.add("show");
+  }
+
+  async function triageOverloadWithAlpha() {
+    const wg = state.workloadGuard || {};
+    const c = wg.counts || {};
+    const reasonText = Array.isArray(wg.reasons) ? wg.reasons.map(function (r) { return "- " + r.message; }).join("\n") : "";
+    const brief = "Workload & Burn-Rate Triage Request:\n"
+      + "Current load: " + (c.running_agents || 0) + " running agents, "
+      + (c.in_progress_tasks || 0) + " In-Progress tasks (" + (c.unattended_wip_tasks || 0) + " unattended), "
+      + (c.queued_tasks || 0) + " Queued, ~$" + Number(c.burn_rate_usd_hr || 0).toFixed(2) + "/hr burn.\n"
+      + (reasonText ? ("Triggers:\n" + reasonText + "\n") : "")
+      + "Please triage active vs. queued tasks, identify anything that should pause/re-queue so nothing gets dropped, and keep spend controlled.";
+    const sessions = Array.isArray(state.sessions) ? state.sessions : [];
+    const targetAlpha = sessions.find(function (s) {
+      return normalizeRole(s.role) === "alpha" && !state.archivedIds.has(s.id);
+    }) || sessions.find(function (s) {
+      return normalizeRole(s.role) === "beta" && !state.archivedIds.has(s.id);
+    });
+    if (targetAlpha) {
+      switchView("threads");
+      await selectSession(targetAlpha.id);
+      if (el.replyInput) {
+        el.replyInput.value = brief;
+        el.replyInput.style.height = "auto";
+        el.replyInput.style.height = Math.min(180, el.replyInput.scrollHeight) + "px";
+        el.replyInput.focus();
+      }
+    } else {
+      openCouncilModal();
+      if (el.councilTopicInput) el.councilTopicInput.value = brief;
+    }
+  }
+
+  function renderWorkloadGuard(wg) {
+    if (!wg || typeof wg !== "object") return;
+    state.workloadGuard = wg;
+    const lim = wg.limits || {};
+    if (el.overloadGuardToggle && document.activeElement !== el.overloadGuardToggle && wg.enabled != null) {
+      el.overloadGuardToggle.checked = Boolean(wg.enabled);
+    }
+    if (el.overloadMaxRunningInput && document.activeElement !== el.overloadMaxRunningInput && (lim.configured_max_running != null || lim.max_running != null)) {
+      el.overloadMaxRunningInput.value = String(lim.configured_max_running != null ? lim.configured_max_running : lim.max_running);
+    }
+    if (el.overloadMaxWipInput && document.activeElement !== el.overloadMaxWipInput && (lim.configured_max_wip_tasks != null || lim.max_wip_tasks != null)) {
+      el.overloadMaxWipInput.value = String(lim.configured_max_wip_tasks != null ? lim.configured_max_wip_tasks : lim.max_wip_tasks);
+    }
+    if (el.overloadBurstInput && document.activeElement !== el.overloadBurstInput && lim.burst_10m != null) {
+      el.overloadBurstInput.value = String(lim.burst_10m);
+    }
+    if (el.overloadBurnRateInput && document.activeElement !== el.overloadBurnRateInput && lim.burn_rate_usd_hr != null) {
+      el.overloadBurnRateInput.value = String(lim.burn_rate_usd_hr);
+    }
+
+    renderTopBanners();
+
+    if (el.tasksOverloadBanner) {
+      if (wg.overloaded) {
+        const isCrit = wg.level === "critical";
+        const reasonsHtml = (Array.isArray(wg.reasons) ? wg.reasons : []).map(function (r) {
+          return "<li>" + esc(r.message) + "</li>";
+        }).join("");
+        el.tasksOverloadBanner.className = "tasks-overload-banner" + (isCrit ? " critical" : "");
+        el.tasksOverloadBanner.innerHTML = '<div style="flex:1;min-width:240px">'
+          + '<strong>' + (isCrit ? "High Overload Risk: " : "Over-Leveraged on Tasks: ") + '</strong>' + esc(wg.summary || "")
+          + (reasonsHtml ? ('<ul style="margin:4px 0 0 18px;padding:0">' + reasonsHtml + '</ul>') : "")
+          + '</div>'
+          + '<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">'
+          + '<button type="button" class="btn-ghost" data-overload-act="triage-alpha" style="font-size:11.5px;padding:4px 10px">Ask Alpha to Triage</button>'
+          + '<button type="button" class="btn-ghost" data-overload-act="snooze-overload" style="font-size:11.5px;padding:4px 10px">Snooze 15m</button>'
+          + '</div>';
+        el.tasksOverloadBanner.style.display = "flex";
+      } else {
+        el.tasksOverloadBanner.style.display = "none";
+      }
+    }
+
+    if (el.newModal && el.newModal.classList.contains("open")) {
+      syncLaunchOverloadNotice();
+    }
+
+    if (wg.overloaded) {
+      const codes = (Array.isArray(wg.reasons) ? wg.reasons.map(function (r) { return r.code; }).join(",") : "");
+      const wKey = String(wg.level || "warn") + ":" + codes;
+      if (wKey && wKey !== state.lastWorkloadAlertKey) {
+        state.lastWorkloadAlertKey = wKey;
+        if (state.notifyEnabled && typeof Notification !== "undefined" && Notification.permission === "granted") {
+          try {
+            new Notification(
+              wg.level === "critical" ? "WolfeDen: High Task Overload Risk" : "WolfeDen: Over-Leveraged on Tasks",
+              {
+                body: wg.summary || "Too many concurrent tasks or fast burn rate detected.",
+                icon: "/assets/wolf-icon-192.png",
+                tag: "wolfeden-workload-guard",
+              }
+            );
+          } catch (_) {}
+        }
+      }
+    } else {
+      state.lastWorkloadAlertKey = "";
     }
   }
 
@@ -6324,6 +6558,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
       state.packProfiles.failover_policy = data.spend_guard.failover_policy;
       renderFailoverPolicy();
     }
+    if (data.workload_guard) renderWorkloadGuard(data.workload_guard);
     if (data.model_aliases && typeof data.model_aliases === "object") {
       state.modelAliases = Object.assign({}, DEFAULT_MODEL_ALIASES, data.model_aliases);
     }
@@ -6383,6 +6618,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
         }
       }
       state.sessions = nextSessions;
+      if (data.workload_guard) renderWorkloadGuard(data.workload_guard);
       maybeAutoArchivePups(nextSessions);
       renderSidebar();
       if (!state.activeId && !state.userClearedActive && state.sessions.length > 0 && state.view === "threads") {
@@ -7223,6 +7459,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
         el.launchSpendNotice.classList.remove("show");
       }
     }
+    syncLaunchOverloadNotice();
     fetchConfig();
     el.newModal.classList.add("open");
     el.newPrompt.focus();
@@ -7840,7 +8077,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
             el.failoverPolicyStatus.style.color = "var(--ok)";
           }
           if (data.handoff_session_id) {
-            setView("threads");
+            switchView("threads");
             await selectSession(data.handoff_session_id);
           }
         } else if (el.failoverPolicyStatus) {
@@ -7875,7 +8112,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
             el.failoverPolicyStatus.style.color = "var(--ok)";
           }
           if (data.handoff_session_id) {
-            setView("threads");
+            switchView("threads");
             await selectSession(data.handoff_session_id);
           }
         }
@@ -7900,7 +8137,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
       const sid = (btn && btn.dataset && btn.dataset.sessionId)
         || (state.packProfiles && state.packProfiles.failover_policy && state.packProfiles.failover_policy.active_failover && state.packProfiles.failover_policy.active_failover.handoff_session_id);
       if (!sid) return;
-      setView("threads");
+      switchView("threads");
       selectSession(sid);
     }
     if (el.jumpFailoverThreadBtn) el.jumpFailoverThreadBtn.addEventListener("click", function () { openActiveFailoverTakeover(el.jumpFailoverThreadBtn); });
@@ -8840,6 +9077,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
         state.tasks = data.tasks;
         renderTasks();
       }
+      if (data.workload_guard) renderWorkloadGuard(data.workload_guard);
     } catch (_) {}
   }
 
@@ -9171,8 +9409,56 @@ table.usage-table tr:last-child td { border-bottom: none; }
       const act = btn.dataset.spendAct;
       if (act === "enable-low") postSpendConfig({ low_spend_mode: true });
       else if (act === "open-settings") switchView("settings");
+      else if (act === "open-tasks") switchView("tasks");
+      else if (act === "triage-alpha") triageOverloadWithAlpha();
+      else if (act === "snooze-overload") {
+        state.overloadSnoozedUntil = Date.now() + 15 * 60 * 1000;
+        renderTopBanners();
+      }
       else if (act === "exit-maint") postSpendConfig({ maintenance_mode: false });
       else if (act === "notify-alpha") notifyPack("alpha");
+    });
+  }
+  if (el.tasksOverloadBanner) {
+    el.tasksOverloadBanner.addEventListener("click", function (ev) {
+      const btn = ev.target.closest("[data-overload-act]");
+      if (!btn) return;
+      const act = btn.dataset.overloadAct;
+      if (act === "triage-alpha") triageOverloadWithAlpha();
+      else if (act === "snooze-overload") {
+        state.overloadSnoozedUntil = Date.now() + 15 * 60 * 1000;
+        el.tasksOverloadBanner.style.display = "none";
+        renderTopBanners();
+      }
+    });
+  }
+  if (el.overloadGuardToggle) {
+    el.overloadGuardToggle.addEventListener("change", function () {
+      postSpendConfig({ overload_guard_enabled: Boolean(el.overloadGuardToggle.checked) });
+    });
+  }
+  if (el.saveOverloadGuardBtn) {
+    el.saveOverloadGuardBtn.addEventListener("click", async function () {
+      el.saveOverloadGuardBtn.disabled = true;
+      if (el.overloadGuardSaveMsg) {
+        el.overloadGuardSaveMsg.textContent = "Saving...";
+        el.overloadGuardSaveMsg.style.color = "var(--dim)";
+      }
+      await postSpendConfig({
+        overload_guard_enabled: el.overloadGuardToggle ? Boolean(el.overloadGuardToggle.checked) : true,
+        overload_max_running: Number(el.overloadMaxRunningInput ? el.overloadMaxRunningInput.value : 6),
+        overload_max_wip_tasks: Number(el.overloadMaxWipInput ? el.overloadMaxWipInput.value : 6),
+        overload_burst_10m: Number(el.overloadBurstInput ? el.overloadBurstInput.value : 4),
+        overload_burn_rate_usd_hr: Number(el.overloadBurnRateInput ? el.overloadBurnRateInput.value : 8),
+      });
+      if (el.overloadGuardSaveMsg) {
+        el.overloadGuardSaveMsg.textContent = "Saved";
+        el.overloadGuardSaveMsg.style.color = "var(--ok)";
+      }
+      setTimeout(function () {
+        if (el.overloadGuardSaveMsg) el.overloadGuardSaveMsg.textContent = "";
+        if (el.saveOverloadGuardBtn) el.saveOverloadGuardBtn.disabled = false;
+      }, 1200);
     });
   }
   if (el.notifyPackBtn) {

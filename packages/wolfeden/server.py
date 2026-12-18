@@ -185,6 +185,24 @@ DEFAULT_CLAUDE_DAILY_LIMIT_USD = 40.0
 DEFAULT_CLAUDE_WEEKLY_LIMIT_USD = 200.0
 SPEND_WARNING_THRESHOLD_PCT = 95.0
 RATE_LIMIT_RECENT_SECONDS = 2 * 3600
+DEFAULT_OVERLOAD_GUARD_ENABLED = True
+DEFAULT_OVERLOAD_MAX_RUNNING = 6
+DEFAULT_OVERLOAD_MAX_WIP_TASKS = 6
+DEFAULT_OVERLOAD_MAX_QUEUED_TASKS = 10
+DEFAULT_OVERLOAD_BURST_10M = 4
+DEFAULT_OVERLOAD_BURN_RATE_USD_HR = 8.0
+STALE_WIP_TASK_SECONDS = 2 * 3600
+_RECENT_LAUNCH_LOCK = threading.Lock()
+_RECENT_LAUNCH_TS = []
+
+
+def _record_launch_event(now_epoch=None):
+    """Record a task/agent launch timestamp for 10-minute burst detection."""
+    now = time.time() if now_epoch is None else float(now_epoch)
+    cutoff = now - 600.0
+    with _RECENT_LAUNCH_LOCK:
+        _RECENT_LAUNCH_TS[:] = [ts for ts in _RECENT_LAUNCH_TS if ts >= cutoff]
+        _RECENT_LAUNCH_TS.append(now)
 _RATE_LIMIT_RE = re.compile(
     r"(?:usage\s+limit|rate\s+limit\s+reached|hit\s+your\s+(?:daily|weekly|5-hour|usage)?\s*limit|weekly\s+limit\s+reached|5-hour\s+limit)",
     re.I,
@@ -685,6 +703,13 @@ def _get_ui_config():
         "claude_weekly_limit_usd": sg["weekly_limit_usd"],
         "maintenance_mode": maint_on,
         "spend_guard": sg,
+        "overload_guard_enabled": bool(cfg.get("overload_guard_enabled", DEFAULT_OVERLOAD_GUARD_ENABLED)),
+        "overload_max_running": int(cfg.get("overload_max_running", DEFAULT_OVERLOAD_MAX_RUNNING) or DEFAULT_OVERLOAD_MAX_RUNNING),
+        "overload_max_wip_tasks": int(cfg.get("overload_max_wip_tasks", DEFAULT_OVERLOAD_MAX_WIP_TASKS) or DEFAULT_OVERLOAD_MAX_WIP_TASKS),
+        "overload_max_queued_tasks": int(cfg.get("overload_max_queued_tasks", DEFAULT_OVERLOAD_MAX_QUEUED_TASKS) or DEFAULT_OVERLOAD_MAX_QUEUED_TASKS),
+        "overload_burst_10m": int(cfg.get("overload_burst_10m", DEFAULT_OVERLOAD_BURST_10M) or DEFAULT_OVERLOAD_BURST_10M),
+        "overload_burn_rate_usd_hr": float(cfg.get("overload_burn_rate_usd_hr", DEFAULT_OVERLOAD_BURN_RATE_USD_HR) if cfg.get("overload_burn_rate_usd_hr") is not None else DEFAULT_OVERLOAD_BURN_RATE_USD_HR),
+        "workload_guard": _compute_workload_guard(cfg=cfg, spend_guard=sg),
         "model_display_mode": display_mode,
         "model_aliases": _clean_model_aliases(cfg.get("model_aliases")),
         "pack_profiles": _providers.load_profiles_state(),
@@ -3462,6 +3487,193 @@ def _compute_spend_guard(cfg=None, usage_24h=None, usage_7d=None, now_epoch=None
     return data
 
 
+def _compute_workload_guard(cfg=None, sessions=None, tasks_payload=None, spend_guard=None, now_epoch=None):
+    """Detect task over-leverage, dropped/unattended WIP tasks, launch bursts, and accelerating burn rate."""
+    if cfg is None:
+        cfg = _read_wolfeden_config()
+    now = time.time() if now_epoch is None else float(now_epoch)
+    enabled = bool(cfg.get("overload_guard_enabled", DEFAULT_OVERLOAD_GUARD_ENABLED))
+
+    def _safe_int(raw_val, default_val, lo, hi):
+        try:
+            v = int(raw_val)
+            return max(lo, min(hi, v))
+        except (TypeError, ValueError):
+            return default_val
+
+    def _safe_float(raw_val, default_val, lo, hi):
+        try:
+            v = float(raw_val)
+            return round(max(lo, min(hi, v)), 2)
+        except (TypeError, ValueError):
+            return default_val
+
+    max_running = _safe_int(cfg.get("overload_max_running", DEFAULT_OVERLOAD_MAX_RUNNING), DEFAULT_OVERLOAD_MAX_RUNNING, 1, 50)
+    max_wip_tasks = _safe_int(cfg.get("overload_max_wip_tasks", DEFAULT_OVERLOAD_MAX_WIP_TASKS), DEFAULT_OVERLOAD_MAX_WIP_TASKS, 1, 50)
+    max_queued_tasks = _safe_int(cfg.get("overload_max_queued_tasks", DEFAULT_OVERLOAD_MAX_QUEUED_TASKS), DEFAULT_OVERLOAD_MAX_QUEUED_TASKS, 1, 100)
+    burst_10m = _safe_int(cfg.get("overload_burst_10m", DEFAULT_OVERLOAD_BURST_10M), DEFAULT_OVERLOAD_BURST_10M, 1, 30)
+    burn_rate_limit = _safe_float(cfg.get("overload_burn_rate_usd_hr", DEFAULT_OVERLOAD_BURN_RATE_USD_HR), DEFAULT_OVERLOAD_BURN_RATE_USD_HR, 0.0, 500.0)
+
+    if spend_guard is None:
+        spend_guard = _compute_spend_guard(cfg=cfg, now_epoch=now)
+    if sessions is None:
+        sessions = _list_sessions()
+    if tasks_payload is None:
+        tasks_payload = _list_tasks()
+
+    low_spend_on = bool(spend_guard.get("effective_low_spend"))
+    eff_max_running = min(max_running, 3) if low_spend_on else max_running
+    eff_max_wip = min(max_wip_tasks, 3) if low_spend_on else max_wip_tasks
+
+    running_sessions = [s for s in sessions if s.get("status") == "running"]
+    running_agents = len(running_sessions)
+    running_claude = 0
+    running_pups = 0
+    running_betas = 0
+    running_alphas = 0
+    for s in running_sessions:
+        m_name = str(s.get("resolved_model") or s.get("model") or "").lower()
+        if m_name.startswith("claude") or s.get("uses_claude_credits"):
+            running_claude += 1
+        role_tok = str(s.get("role") or "").strip().lower()
+        if role_tok in ("alpha", "orchestrator"):
+            running_alphas += 1
+        elif role_tok in ("beta", "manager"):
+            running_betas += 1
+        elif role_tok in ("pup", "worker", "reviewer", "scout"):
+            running_pups += 1
+
+    tasks = list((tasks_payload or {}).get("tasks") or [])
+    in_progress_tasks = 0
+    queued_tasks = 0
+    blocked_tasks = 0
+    unattended_wip_tasks = 0
+    running_ids = {s.get("id") for s in running_sessions if s.get("id")}
+
+    for t in tasks:
+        st = str(t.get("status") or "").strip().lower()
+        if st == "in_progress":
+            in_progress_tasks += 1
+            tid = str(t.get("thread_id") or "").strip()
+            if tid not in running_ids:
+                upd_dt = _parse_ts(t.get("updated_at") or "")
+                if not tid or upd_dt is None or (now - upd_dt.timestamp()) >= STALE_WIP_TASK_SECONDS:
+                    unattended_wip_tasks += 1
+        elif st == "queued":
+            queued_tasks += 1
+        elif st == "blocked":
+            blocked_tasks += 1
+
+    cutoff_10m = now - 600.0
+    cutoff_1h = now - 3600.0
+    with _RECENT_LAUNCH_LOCK:
+        _RECENT_LAUNCH_TS[:] = [ts for ts in _RECENT_LAUNCH_TS if ts >= cutoff_10m]
+        in_mem_10m = len(_RECENT_LAUNCH_TS)
+
+    harness_started_10m = 0
+    recent_1h_usd = 0.0
+    for s in sessions:
+        sid = str(s.get("id") or "")
+        if sid.startswith("harness:"):
+            st_dt = _parse_ts(s.get("started_at") or "")
+            if st_dt is not None and st_dt.timestamp() >= cutoff_10m:
+                harness_started_10m += 1
+        upd_dt = _parse_ts(s.get("updated_at") or "")
+        if upd_dt is not None and upd_dt.timestamp() >= cutoff_1h:
+            cost_val = float((s.get("stats") or {}).get("est_cost_usd") or 0.0)
+            if cost_val > 0.0:
+                recent_1h_usd += cost_val
+
+    recent_launches_10m = max(in_mem_10m, harness_started_10m)
+    daily_usd = float(spend_guard.get("daily_claude_usd") or 0.0)
+    daily_pace_usd_hr = round(daily_usd / 24.0, 2) if daily_usd > 0 else 0.0
+    burn_rate_usd_hr = round(max(recent_1h_usd, daily_pace_usd_hr), 2)
+    peak_pct = float(spend_guard.get("peak_pct") or 0.0)
+
+    reasons = []
+    if running_agents >= eff_max_running:
+        sev = "critical" if running_agents >= (eff_max_running + 2) else "warn"
+        reasons.append({
+            "code": "running_agents",
+            "severity": sev,
+            "message": f"{running_agents} agents running concurrently (limit {eff_max_running}) — high risk of context thrashing or runaway usage.",
+        })
+    if in_progress_tasks >= eff_max_wip:
+        sev = "critical" if in_progress_tasks >= (eff_max_wip + 3) else "warn"
+        reasons.append({
+            "code": "wip_tasks",
+            "severity": sev,
+            "message": f"{in_progress_tasks} tasks marked In-Progress (limit {eff_max_wip}) — ask your Alpha/Beta to finish or re-queue before starting more.",
+        })
+    if unattended_wip_tasks >= 2:
+        reasons.append({
+            "code": "unattended_wip",
+            "severity": "warn",
+            "message": f"{unattended_wip_tasks} In-Progress tasks have no active running agent — risk of being accidentally dropped.",
+        })
+    if queued_tasks >= max_queued_tasks:
+        reasons.append({
+            "code": "queued_tasks",
+            "severity": "warn",
+            "message": f"{queued_tasks} tasks piled up in Queued (threshold {max_queued_tasks}) — triage backlog with your Alpha.",
+        })
+    if recent_launches_10m >= burst_10m:
+        reasons.append({
+            "code": "burst_launches",
+            "severity": "warn",
+            "message": f"{recent_launches_10m} tasks/agents fired in the last 10 minutes — rapid bursts can outpace Alpha/Beta triage.",
+        })
+    if (burn_rate_limit > 0 and burn_rate_usd_hr >= burn_rate_limit) or (running_claude >= 3 and peak_pct >= 75.0):
+        sev = "critical" if (peak_pct >= 85.0 or (burn_rate_limit > 0 and burn_rate_usd_hr >= burn_rate_limit * 1.5)) else "warn"
+        reasons.append({
+            "code": "fast_burn",
+            "severity": sev,
+            "message": f"Usage accelerating (~${burn_rate_usd_hr:.2f}/hr, {running_claude} concurrent Claude threads at {peak_pct:.0f}% quota) — risk of burning through limits early.",
+        })
+
+    overloaded = bool(enabled and reasons)
+    if not overloaded:
+        level = "ok"
+        summary = ""
+        recommendation = ""
+    else:
+        level = "critical" if any(r.get("severity") == "critical" for r in reasons) else "warn"
+        summary = f"Over-leveraged: {len(reasons)} guardrails tripped ({running_agents} running · {in_progress_tasks} WIP · ~${burn_rate_usd_hr:.2f}/hr)."
+        recommendation = "Ask your active Alpha/Beta to prioritize, re-queue excess WIP, or pause low-priority Pups before launching more."
+
+    return {
+        "enabled": enabled,
+        "overloaded": overloaded,
+        "level": level,
+        "summary": summary,
+        "recommendation": recommendation,
+        "counts": {
+            "running_agents": running_agents,
+            "running_claude": running_claude,
+            "running_alphas": running_alphas,
+            "running_betas": running_betas,
+            "running_pups": running_pups,
+            "in_progress_tasks": in_progress_tasks,
+            "unattended_wip_tasks": unattended_wip_tasks,
+            "queued_tasks": queued_tasks,
+            "blocked_tasks": blocked_tasks,
+            "recent_launches_10m": recent_launches_10m,
+            "burn_rate_usd_hr": burn_rate_usd_hr,
+            "peak_quota_pct": round(peak_pct, 1),
+        },
+        "limits": {
+            "max_running": eff_max_running,
+            "configured_max_running": max_running,
+            "max_wip_tasks": eff_max_wip,
+            "configured_max_wip_tasks": max_wip_tasks,
+            "max_queued_tasks": max_queued_tasks,
+            "burst_10m": burst_10m,
+            "burn_rate_usd_hr": burn_rate_limit,
+        },
+        "reasons": reasons,
+    }
+
+
 # --- transcript normalization ---------------------------------------------------------
 
 
@@ -5098,6 +5310,43 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                         "weekly_pct": 24.0,
                         "maintenance_mode": False,
                     },
+                    "overload_guard_enabled": True,
+                    "overload_max_running": DEFAULT_OVERLOAD_MAX_RUNNING,
+                    "overload_max_wip_tasks": DEFAULT_OVERLOAD_MAX_WIP_TASKS,
+                    "overload_max_queued_tasks": DEFAULT_OVERLOAD_MAX_QUEUED_TASKS,
+                    "overload_burst_10m": DEFAULT_OVERLOAD_BURST_10M,
+                    "overload_burn_rate_usd_hr": DEFAULT_OVERLOAD_BURN_RATE_USD_HR,
+                    "workload_guard": {
+                        "enabled": True,
+                        "overloaded": False,
+                        "level": "ok",
+                        "summary": "",
+                        "recommendation": "",
+                        "counts": {
+                            "running_agents": 1,
+                            "running_claude": 1,
+                            "running_alphas": 1,
+                            "running_betas": 0,
+                            "running_pups": 0,
+                            "in_progress_tasks": 1,
+                            "unattended_wip_tasks": 0,
+                            "queued_tasks": 1,
+                            "blocked_tasks": 0,
+                            "recent_launches_10m": 0,
+                            "burn_rate_usd_hr": 0.4,
+                            "peak_quota_pct": 24.0,
+                        },
+                        "limits": {
+                            "max_running": DEFAULT_OVERLOAD_MAX_RUNNING,
+                            "configured_max_running": DEFAULT_OVERLOAD_MAX_RUNNING,
+                            "max_wip_tasks": DEFAULT_OVERLOAD_MAX_WIP_TASKS,
+                            "configured_max_wip_tasks": DEFAULT_OVERLOAD_MAX_WIP_TASKS,
+                            "max_queued_tasks": DEFAULT_OVERLOAD_MAX_QUEUED_TASKS,
+                            "burst_10m": DEFAULT_OVERLOAD_BURST_10M,
+                            "burn_rate_usd_hr": DEFAULT_OVERLOAD_BURN_RATE_USD_HR,
+                        },
+                        "reasons": [],
+                    },
                     "model_display_mode": "claude",
                     "model_aliases": dict(DEFAULT_MODEL_ALIASES),
                     "pack_profiles": _providers._default_state(),
@@ -5211,14 +5460,16 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             })
             return
         if path == "/api/sessions" and len(parts) == 2:
-            self._json(200, {"sessions": _list_sessions()})
+            sessions = _list_sessions()
+            self._json(200, {"sessions": sessions, "workload_guard": _compute_workload_guard(sessions=sessions)})
             return
         if path == "/api/usage" and len(parts) == 2:
             window = query.get("window", ["7d"])[0]
             self._json(200, _compute_usage_report(window))
             return
         if path == "/api/tasks" and len(parts) == 2:
-            self._json(200, _list_tasks())
+            tasks_resp = _list_tasks()
+            self._json(200, {**tasks_resp, "workload_guard": _compute_workload_guard(tasks_payload=tasks_resp)})
             return
         if len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "diff":
             self._get_session_diff(parts[2])
@@ -5875,6 +6126,37 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 return
             next_low_spend = updates.get("low_spend_mode", bool(cur_cfg.get("low_spend_mode", False)))
             updates["maintenance_mode"] = bool(payload["maintenance_mode"] and next_low_spend)
+        if "overload_guard_enabled" in payload:
+            if not isinstance(payload["overload_guard_enabled"], bool):
+                self._json(400, {"error": "overload_guard_enabled must be a boolean"})
+                return
+            updates["overload_guard_enabled"] = payload["overload_guard_enabled"]
+        for int_key, lo, hi in (
+            ("overload_max_running", 1, 50),
+            ("overload_max_wip_tasks", 1, 50),
+            ("overload_max_queued_tasks", 1, 100),
+            ("overload_burst_10m", 1, 30),
+        ):
+            if int_key in payload:
+                try:
+                    iv = int(payload[int_key])
+                except (TypeError, ValueError):
+                    self._json(400, {"error": "%s must be an integer" % int_key})
+                    return
+                if iv < lo or iv > hi:
+                    self._json(400, {"error": "%s must be between %d and %d" % (int_key, lo, hi)})
+                    return
+                updates[int_key] = iv
+        if "overload_burn_rate_usd_hr" in payload:
+            try:
+                fv = float(payload["overload_burn_rate_usd_hr"])
+            except (TypeError, ValueError):
+                self._json(400, {"error": "overload_burn_rate_usd_hr must be a number"})
+                return
+            if fv < 0 or fv > 500:
+                self._json(400, {"error": "overload_burn_rate_usd_hr must be between 0 and 500"})
+                return
+            updates["overload_burn_rate_usd_hr"] = round(fv, 2)
         ngrok_touched = False
         if "ngrok_enabled" in payload:
             if not isinstance(payload["ngrok_enabled"], bool):
@@ -6409,6 +6691,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 label=label or one_line,
                 new_session=True,
             )
+            _record_launch_event()
             self._json(202, {"ok": True, "run_id": run_id, "id": "harness:%s" % run_id, "alpha": registered_alpha})
             return
         task_file = _write_temp_text(prompt_body)
@@ -6445,6 +6728,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 pass
             self._json(500, {"error": "could not start worker: %s" % exc})
             return
+        _record_launch_event()
         self._json(202, {"ok": True, "run_id": run_id, "id": "harness:%s" % run_id, "alpha": registered_alpha})
 
 
