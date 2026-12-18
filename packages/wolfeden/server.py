@@ -4100,17 +4100,18 @@ def _tool_summary(name, tool_input):
                 return value.strip()
         return None
 
-    path = pick("file_path", "path", "notebook_path")
+    # Capitalised keys are Antigravity (agy) tool parameters.
+    path = pick("file_path", "path", "notebook_path", "Path", "TargetFile", "AbsolutePath")
     if path is not None:
-        return "%s %s" % (name, path.replace("\\", "/").rsplit("/", 1)[-1])
-    command = pick("command", "cmd")
+        return "%s %s" % (name, path.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1] or path)
+    command = pick("command", "cmd", "CommandLine")
     if command is not None:
         one_line = " ".join(command.split())
         return "%s %s" % (name, one_line if len(one_line) <= 60 else one_line[:57] + "...")
-    pattern = pick("pattern")
+    pattern = pick("pattern", "Pattern")
     if pattern is not None:
         return "%s %r" % (name, _clip(pattern, 60))
-    query = pick("query", "url", "description", "prompt", "skill")
+    query = pick("query", "url", "description", "prompt", "skill", "Query", "Url", "SearchPath", "DirectoryPath")
     if query is not None:
         return "%s %s" % (name, _clip(" ".join(query.split()), 60))
     return name
@@ -4915,17 +4916,19 @@ def _spawn_agy_run_thread(
         except OSError:
             pass
 
-    init_meta = {
+    init_meta = {}
+    if isinstance(meta_updates, dict):
+        for k, v in meta_updates.items():
+            if k not in ("billing_source", "billing_label", "actual_model", "resolved_model", "agy_conversation_id"):
+                init_meta[k] = v
+    # Applied after the seed (which carries "pid": None) so the run is seen as live, not "stopped".
+    init_meta.update({
         "status": "running",
         "pid": proc.pid,
         "transport": "agy_cli",
         "updated_at": now,
         "finished_at": None,
-    }
-    if isinstance(meta_updates, dict):
-        for k, v in meta_updates.items():
-            if k not in ("billing_source", "billing_label", "actual_model", "resolved_model", "agy_conversation_id"):
-                init_meta[k] = v
+    })
     _write_meta(init_meta)
 
     def _append_evt(obj):
@@ -4950,7 +4953,8 @@ def _spawn_agy_run_thread(
         conv_id = initial_conv
         text_buf = ""
         last_usage = None
-        tool_seen = set()
+        tool_seen = {}
+        tool_done = set()
         got_init = False
         got_result = False
         try:
@@ -4999,11 +5003,17 @@ def _spawn_agy_run_thread(
                             text_buf += delta
                         if isinstance(su.get("usage"), dict):
                             last_usage = _translate_usage(su["usage"])
-                        if st_type == "tool" and st_state == "DONE":
+                        if st_type == "tool" and st_state in ("ACTIVE", "DONE", "ERROR"):
+                            # agy emits ACTIVE when a tool starts, then DONE/ERROR; inputs live in tool_info.parameters.
+                            info = su.get("tool_info") if isinstance(su.get("tool_info"), dict) else {}
                             step_key = su.get("step_index")
-                            if step_key not in tool_seen:
-                                tool_seen.add(step_key)
-                                tname = str(su.get("tool_name") or su.get("name") or "tool")
+                            tool_id = tool_seen.get(step_key)
+                            if tool_id is None:
+                                tool_id = "agy_%s_%s" % (uuid.uuid4().hex[:6], step_key)
+                                tool_seen[step_key] = tool_id
+                                params = info.get("parameters")
+                                if not isinstance(params, dict):
+                                    params = su.get("args") if isinstance(su.get("args"), dict) else {}
                                 _append_evt({
                                     "type": "assistant",
                                     "timestamp": ts,
@@ -5011,10 +5021,38 @@ def _spawn_agy_run_thread(
                                     "message": {
                                         "id": "agy_tool_%s" % uuid.uuid4().hex[:8],
                                         "model": agy_model,
-                                        "content": [{"type": "tool_use", "id": "agy_%s" % uuid.uuid4().hex[:8], "name": tname, "input": su.get("args") or {}}],
+                                        "content": [{
+                                            "type": "tool_use",
+                                            "id": tool_id,
+                                            "name": str(su.get("tool_name") or info.get("name") or su.get("name") or "tool"),
+                                            "input": params,
+                                        }],
                                         "usage": {"input_tokens": 0, "output_tokens": 0},
                                     },
                                 })
+                            if st_state in ("DONE", "ERROR") and step_key not in tool_done:
+                                tool_done.add(step_key)
+                                err = info.get("error") if isinstance(info.get("error"), dict) else {}
+                                if st_state == "ERROR":
+                                    out_text = str(err.get("message") or err.get("type") or "Tool failed")
+                                else:
+                                    raw_out = info.get("output")
+                                    out_text = raw_out if isinstance(raw_out, str) else ("" if raw_out is None else json.dumps(raw_out, ensure_ascii=False))
+                                _append_evt({
+                                    "type": "user",
+                                    "timestamp": ts,
+                                    "session_id": conv_id,
+                                    "message": {
+                                        "role": "user",
+                                        "content": [{
+                                            "type": "tool_result",
+                                            "tool_use_id": tool_id,
+                                            "content": out_text or "(no output)",
+                                            "is_error": st_state == "ERROR",
+                                        }],
+                                    },
+                                })
+                                _write_meta({"updated_at": ts})
                         elif st_type == "agent_response" and st_state == "DONE":
                             msg_txt = text_buf.strip()
                             if msg_txt:
