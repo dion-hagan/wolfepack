@@ -1,0 +1,198 @@
+package cli
+
+import (
+	"bytes"
+	"errors"
+	"sort"
+	"strings"
+	"testing"
+
+	"github.com/dion-hagan/wolfepack/packages/howl/internal/config"
+	"github.com/dion-hagan/wolfepack/packages/howl/internal/runner"
+)
+
+// captureRunOpts swaps the runner entry point for a recorder so a flag-parsing
+// test never spawns a real Claude CLI, and restores it afterwards.
+func captureRunOpts(t *testing.T) *runner.Options {
+	t.Helper()
+	captured := new(runner.Options)
+	original := runPup
+	runPup = func(opts runner.Options) (runner.Result, error) {
+		*captured = opts
+		return runner.Result{}, nil
+	}
+	t.Cleanup(func() { runPup = original })
+	return captured
+}
+
+func TestRunFlagExtraAllowedToolsParsing(t *testing.T) {
+	cases := []struct {
+		name string
+		args []string
+		want []string
+	}{
+		{
+			name: "comma separated",
+			args: []string{"--extra-allowed-tools", "Bash(npm test *),Bash(cargo test *)"},
+			want: []string{"Bash(npm test *)", "Bash(cargo test *)"},
+		},
+		{
+			name: "repeated flags accumulate",
+			args: []string{"--extra-allowed-tools", "Bash(npm test *)", "--extra-allowed-tools", "PowerShell(npm test *)"},
+			want: []string{"Bash(npm test *)", "PowerShell(npm test *)"},
+		},
+		{
+			name: "absent leaves the defaults in charge",
+			args: nil,
+			want: nil,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			captured := captureRunOpts(t)
+			cmd := newRunCmd()
+			cmd.SetArgs(append([]string{"--task", "do the thing"}, tc.args...))
+			cmd.SetOut(&bytes.Buffer{})
+			cmd.SetErr(&bytes.Buffer{})
+
+			if err := cmd.Execute(); err != nil {
+				var exitErr *ExitError
+				if !errors.As(err, &exitErr) {
+					t.Fatalf("unexpected error: %v", err)
+				}
+			}
+			if !sameStrings(captured.ExtraAllowedTools, tc.want) {
+				t.Errorf("ExtraAllowedTools = %v, want %v", captured.ExtraAllowedTools, tc.want)
+			}
+			if captured.Task != "do the thing" {
+				t.Errorf("expected the task to reach the runner, got %q", captured.Task)
+			}
+		})
+	}
+}
+
+func TestRunFlagExtraAllowedToolsAppendsToDefaults(t *testing.T) {
+	captured := captureRunOpts(t)
+	cmd := newRunCmd()
+	cmd.SetArgs([]string{"--task", "t", "--extra-allowed-tools", "Bash(npm test *)"})
+	cmd.SetOut(&bytes.Buffer{})
+	cmd.SetErr(&bytes.Buffer{})
+	if err := cmd.Execute(); err != nil {
+		var exitErr *ExitError
+		if !errors.As(err, &exitErr) {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	}
+
+	// The CLI leaves AllowedTools unset for the runner to resolve, so that
+	// --extra-allowed-tools appends to the defaults rather than replacing them.
+	if len(captured.AllowedTools) != 0 {
+		t.Errorf("expected AllowedTools to stay unset, got %v", captured.AllowedTools)
+	}
+	effective := runner.ResolveAllowedTools(captured.AllowedTools, captured.ExtraAllowedTools)
+	for _, want := range []string{"Bash(npm test *)", "PowerShell(npm test *)", "Bash(go test *)", "Read"} {
+		if !containsStr(effective, want) {
+			t.Errorf("expected %q in the effective tool set: %v", want, effective)
+		}
+	}
+}
+
+func TestRunFlagAllowedToolsReplacesDefaults(t *testing.T) {
+	captured := captureRunOpts(t)
+	cmd := newRunCmd()
+	cmd.SetArgs([]string{"--task", "t", "--allowed-tools", "Read,Grep"})
+	cmd.SetOut(&bytes.Buffer{})
+	cmd.SetErr(&bytes.Buffer{})
+	if err := cmd.Execute(); err != nil {
+		var exitErr *ExitError
+		if !errors.As(err, &exitErr) {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	}
+	if !sameStrings(captured.AllowedTools, []string{"Read", "Grep"}) {
+		t.Errorf("AllowedTools = %v, want [Read Grep]", captured.AllowedTools)
+	}
+	effective := runner.ResolveAllowedTools(captured.AllowedTools, nil)
+	if containsStr(effective, "Bash(go test *)") {
+		t.Errorf("--allowed-tools must replace defaults, but a default survived: %v", effective)
+	}
+}
+
+func TestHelpModelsListsEveryBuiltinRoute(t *testing.T) {
+	var out bytes.Buffer
+	cmd := newRunCmd()
+	cmd.SetOut(&out)
+	cmd.SetErr(&bytes.Buffer{})
+	cmd.SetArgs([]string{"--help-models"})
+
+	err := cmd.Execute()
+	var exitErr *ExitError
+	if !errors.As(err, &exitErr) || exitErr.Code != 0 {
+		t.Fatalf("--help-models must exit 0, got %v", err)
+	}
+
+	printed := out.String()
+	want := make([]string, 0, len(config.BuiltinRouteKeys))
+	for key := range config.BuiltinRouteKeys {
+		want = append(want, key)
+	}
+	sort.Strings(want)
+	for _, key := range want {
+		if !strings.Contains(printed, key) {
+			t.Errorf("--help-models is missing alias %q", key)
+		}
+		if route := config.BuiltinRouteKeys[key]; !strings.Contains(printed, route) {
+			t.Errorf("--help-models is missing the route %q for %q", route, key)
+		}
+	}
+
+	// The newly added aliases must be visible, not just present in the map.
+	for _, line := range []string{"antigravity-carbon", "OpenRouter/google/gemini-4-carbon", "codex-astra", "OpenRouter/openai/gpt-6.2-astra"} {
+		if !strings.Contains(printed, line) {
+			t.Errorf("--help-models output is missing %q:\n%s", line, printed)
+		}
+	}
+
+	// Every alias the run command advertises must actually resolve.
+	for key := range config.BuiltinRouteKeys {
+		if !runner.IsValidModel(key) {
+			t.Errorf("alias %q is undocumented to the runner: IsValidModel returned false", key)
+		}
+	}
+}
+
+func TestRunCommandExposesExtraAllowedToolsFlag(t *testing.T) {
+	cmd := newRunCmd()
+	flag := cmd.Flags().Lookup("extra-allowed-tools")
+	if flag == nil {
+		t.Fatal("expected an --extra-allowed-tools flag")
+	}
+	const want = "Additional allowed tools appended to defaults (unlike --allowed-tools which replaces defaults)"
+	if flag.Usage != want {
+		t.Errorf("flag help = %q, want %q", flag.Usage, want)
+	}
+	if flag.Value.Type() != "stringSlice" {
+		t.Errorf("expected a repeatable/comma-separated stringSlice, got %q", flag.Value.Type())
+	}
+}
+
+func sameStrings(got, want []string) bool {
+	if len(got) != len(want) {
+		return false
+	}
+	for i := range got {
+		if got[i] != want[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func containsStr(list []string, want string) bool {
+	for _, item := range list {
+		if item == want {
+			return true
+		}
+	}
+	return false
+}

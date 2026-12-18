@@ -4,12 +4,18 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sort"
 	"strings"
 
 	"github.com/spf13/cobra"
 
+	"github.com/dion-hagan/wolfepack/packages/howl/internal/config"
 	"github.com/dion-hagan/wolfepack/packages/howl/internal/runner"
 )
+
+// runPup is the runner entry point. It is a variable so tests can assert the
+// flags that reach runner.Options without spawning a real Claude CLI.
+var runPup = runner.Run
 
 func newRunCmd() *cobra.Command {
 	opts := runner.Options{
@@ -19,6 +25,7 @@ func newRunCmd() *cobra.Command {
 		MaxTurns:       30,
 	}
 	var allowedTools []string
+	var extraAllowedTools []string
 	var readStdin bool
 
 	cmd := &cobra.Command{
@@ -31,6 +38,7 @@ func newRunCmd() *cobra.Command {
 			if len(allowedTools) > 0 {
 				opts.AllowedTools = allowedTools
 			}
+			opts.ExtraAllowedTools = extraAllowedTools
 			if readStdin && opts.Task == "" && opts.TaskFile == "" {
 				b, err := io.ReadAll(os.Stdin)
 				if err != nil {
@@ -39,7 +47,7 @@ func newRunCmd() *cobra.Command {
 				opts.Task = strings.TrimSpace(string(b))
 			}
 
-			res, err := runner.Run(opts)
+			res, err := runPup(opts)
 			if err != nil {
 				code := res.ExitCode
 				if code == 0 {
@@ -70,20 +78,20 @@ func newRunCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&opts.ForceModel, "force-model", false, "Bypass Low-Spend / Maintenance routing guardrails")
 	cmd.Flags().IntVar(&opts.MaxTurns, "max-turns", 30, "Maximum tool-use turns before wrap-up summary")
 	cmd.Flags().StringSliceVar(&allowedTools, "allowed-tools", nil, "Override default allowed tools list")
+	cmd.Flags().StringSliceVar(&extraAllowedTools, "extra-allowed-tools", nil, "Additional allowed tools appended to defaults (unlike --allowed-tools which replaces defaults)")
 	cmd.Flags().Bool("help-models", false, "List built-in Pup model aliases")
 	cmd.PreRunE = func(cmd *cobra.Command, args []string) error {
 		if hm, _ := cmd.Flags().GetBool("help-models"); hm {
-			fmt.Println("Built-in model aliases -> resolved route:")
-			fmt.Println("  deepseek               OpenRouter/deepseek/deepseek-v4.1-flash[1m]")
-			fmt.Println("  glm                    OpenRouter/z-ai/glm-5.3-flash[1m]")
-			fmt.Println("  glm-pro                OpenRouter/z-ai/glm-5.4")
-			fmt.Println("  antigravity-pro        OpenRouter/google/gemini-4-neon")
-			fmt.Println("  antigravity-flash      OpenRouter/google/gemini-4-argon")
-			fmt.Println("  antigravity-flash-lite OpenRouter/google/gemini-4-hydrogen")
-			fmt.Println("  codex-gpt              OpenRouter/openai/gpt-6.2-sol")
-			fmt.Println("  codex-mini             OpenRouter/openai/gpt-6-luna")
-			fmt.Println("  local-vllm             vLLM/qwen4-35b-a3b")
-			fmt.Println("  local-qwen             ollama/qwen4:35b-a3b")
+			out := cmd.OutOrStdout()
+			fmt.Fprintln(out, "Built-in model aliases -> resolved route:")
+			keys := make([]string, 0, len(config.BuiltinRouteKeys))
+			for key := range config.BuiltinRouteKeys {
+				keys = append(keys, key)
+			}
+			sort.Strings(keys)
+			for _, key := range keys {
+				fmt.Fprintf(out, "  %-22s %s\n", key, config.BuiltinRouteKeys[key])
+			}
 			return &ExitError{Code: 0}
 		}
 		return nil

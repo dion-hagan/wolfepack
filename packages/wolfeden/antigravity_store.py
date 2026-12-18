@@ -121,8 +121,61 @@ def _clip(text, limit):
     return text if len(text) <= limit else text[:limit]
 
 
+_SKILL_TOOL_NAMES = {"skill", "use_skill", "load_skill", "invoke_skill"}
+_SKILL_READ_TOOLS = {"read", "read_file", "view_file", "view_file_outline", "read_text_file"}
+_SKILL_FOLDER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$")
+_SKILL_PATH_KEYS = ("file_path", "path", "Path", "TargetFile", "AbsolutePath", "FilePath", "filePath")
+
+
+def detect_skill_invocation(name, tool_input):
+    """Return the skill name a tool call loads or invokes, or None.
+
+    Recognises the Claude Code / `howl` Skill tool and the file-read loaders used by
+    Antigravity and Codex. Anything else (Edit, Write, Bash, a root SKILL.md) is not
+    a skill invocation.
+    """
+    lname = str(name or "").strip().lower()
+
+    if lname in _SKILL_TOOL_NAMES and isinstance(tool_input, dict):
+        for key in ("skill", "name", "skill_name"):
+            val = tool_input.get(key)
+            if isinstance(val, str) and val.strip():
+                skill = val.strip().lstrip("/").strip()
+                if skill:
+                    return skill
+        return None
+
+    if lname in _SKILL_READ_TOOLS and isinstance(tool_input, dict):
+        raw_path = None
+        for key in _SKILL_PATH_KEYS:
+            val = tool_input.get(key)
+            if isinstance(val, str) and val.strip():
+                raw_path = val.strip()
+                break
+        if raw_path is None:
+            return None
+        parts = [p for p in raw_path.replace("\\", "/").split("/") if p]
+        if len(parts) < 3:
+            return None
+        if parts[-1].lower() != "skill.md":
+            return None
+        if parts[-3].lower() not in ("skills", ".skills"):
+            return None
+        folder = parts[-2]
+        if folder.lower() in (".", "..", "skills"):
+            return None
+        if not _SKILL_FOLDER_RE.match(folder):
+            return None
+        return folder
+
+    return None
+
+
 def _tool_summary(name, tool_input):
     """Concise one-line description of a tool call, e.g. `read_file server.py`."""
+    skill_name = detect_skill_invocation(name, tool_input)
+    if skill_name:
+        return "Skill %s" % skill_name
     name = str(name or "Tool")
     if not isinstance(tool_input, dict):
         return name
@@ -479,14 +532,18 @@ def _parse_transcript_full(path, conv_id):
                             plausible_cwd = pl_d
                     tool_use_id = "ag-%d-%d" % (line_idx, tc_idx)
                     pending_calls.append((tool_use_id, tc_name, args))
-                    items.append({
+                    skill_name = detect_skill_invocation(tc_name, args)
+                    item = {
                         "kind": "tool_use",
                         "tool_use_id": tool_use_id,
                         "name": tc_name,
                         "input": args,
-                        "summary": _tool_summary(tc_name, args),
+                        "summary": ("Skill %s" % skill_name) if skill_name else _tool_summary(tc_name, args),
                         "timestamp": ts or obj.get("created_at"),
-                    })
+                    }
+                    if skill_name:
+                        item["skill_name"] = skill_name
+                    items.append(item)
 
         elif ev_type == "GENERIC":
             raw_content = obj.get("content")

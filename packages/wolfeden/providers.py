@@ -22,6 +22,7 @@ _HERE = pathlib.Path(__file__).resolve().parent
 if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
 import permissions as _permissions  # noqa: E402
+import antigravity_store as _agy_store  # noqa: E402
 
 PROFILES_PATH = pathlib.Path.home() / ".claude" / "wolfeden-profiles.json"
 
@@ -1356,6 +1357,9 @@ def _kill_proc_tree(proc):
 
 def _summarize_tool_use(name, inp):
     """Return a concise one-line description for a tool_use event."""
+    skill_name = _agy_store.detect_skill_invocation(name, inp)
+    if skill_name:
+        return "Skill %s" % skill_name
     if isinstance(inp, dict):
         for key in (
             "file_path", "path", "Path", "TargetFile", "AbsolutePath",
@@ -1518,11 +1522,15 @@ def _run_streaming_subprocess(cmd, cwd, env, timeout, input_text=None, on_event=
                     params = info.get("parameters")
                     if not isinstance(params, dict):
                         params = su.get("args") if isinstance(su.get("args"), dict) else {}
-                    _emit({
+                    skill_name = _agy_store.detect_skill_invocation(nm, params)
+                    payload = {
                         "kind": "tool",
                         "name": nm,
                         "summary": _summarize_tool_use(nm, params),
-                    })
+                    }
+                    if skill_name:
+                        payload["skill_name"] = skill_name
+                    _emit(payload)
             return
         if agy_event == "result":
             res_obj = ev.get("result") if isinstance(ev.get("result"), dict) else {}
@@ -1570,11 +1578,15 @@ def _run_streaming_subprocess(cmd, cwd, env, timeout, input_text=None, on_event=
                         "command": item.get("command") or "",
                         "path": item.get("path") or "",
                     }
-                    _emit({
+                    skill_name = _agy_store.detect_skill_invocation(nm, summary_inp)
+                    payload = {
                         "kind": "tool",
                         "name": nm,
                         "summary": _summarize_tool_use(nm, summary_inp),
-                    })
+                    }
+                    if skill_name:
+                        payload["skill_name"] = skill_name
+                    _emit(payload)
             return
         if ev_type == "turn.failed":
             err_obj = ev.get("error")
@@ -1602,11 +1614,16 @@ def _run_streaming_subprocess(cmd, cwd, env, timeout, input_text=None, on_event=
                             _emit({"kind": "thinking", "text": t_txt})
                     elif btype == "tool_use":
                         nm = str(blk.get("name") or "Tool")
-                        _emit({
+                        tool_inp = blk.get("input")
+                        skill_name = _agy_store.detect_skill_invocation(nm, tool_inp)
+                        payload = {
                             "kind": "tool",
                             "name": nm,
-                            "summary": _summarize_tool_use(nm, blk.get("input")),
-                        })
+                            "summary": _summarize_tool_use(nm, tool_inp),
+                        }
+                        if skill_name:
+                            payload["skill_name"] = skill_name
+                        _emit(payload)
                     elif btype == "text":
                         tx = str(blk.get("text") or "")
                         if tx:

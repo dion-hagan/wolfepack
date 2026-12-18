@@ -47,11 +47,13 @@ Run `howl run --help-models` (or `howl doctor --json`) anytime to verify model r
 
 Flash and local models perform near-frontier when given a sharp brief and wander when given a vague one. Always write the brief to a temporary file (e.g. `$env:TEMP\pup-brief.md` on Windows or `/tmp/pup-brief.md` on macOS/Linux) and pass `--task-file` (which `howl run` pipes cleanly via stdin so multi-line prompts never truncate).
 
+**Right-size the brief first.** A Builder Pup should own **1–3 tightly coupled files**, not a subsystem. Name each file by its exact path and give a line anchor for the code you mean (e.g. `packages/howl/internal/runner/runner.go:120`) so the Pup edits the right block on the first try instead of re-exploring the repo. A Pup that has to read ten files to find the one you meant burns its turn budget on discovery and returns half-done work. If a card genuinely spans more than three files, split it into two sequential Pups (or parallel Pups on disjoint files) rather than widening one brief.
+
 Every brief must include:
 1. **Goal:** One-paragraph description of the exact change or question.
-2. **Scope:** Exact file paths / directories to read or edit (and what NOT to touch).
+2. **Scope:** Exact file paths / directories to read or edit (and what NOT to touch). Keep it to **1–3 files** with a line anchor each; say explicitly which files are out of scope.
 3. **Conventions:** Relevant rules (e.g. LF line endings, never read `.env`, specific test command).
-4. **Verification:** Exact command the Pup must run before finishing (safe test/lint commands like `python -m unittest`, `pytest`, `python scripts/check.py`, `ruff`, `deno task`, `git status`, `git diff` are pre-allowed in `acceptEdits`).
+4. **Verification:** Exact command the Pup must run before finishing (safe test/lint commands like `python -m unittest`, `pytest`, `python scripts/check.py`, `ruff`, `deno task`, `git status`, `git diff` are pre-allowed in `acceptEdits` — see [Turn budgets, allowed tools & live progress](#turn-budgets-allowed-tools--live-progress)).
 5. **Connectors note:** Isolated Pups do NOT have external connectors (like Trello/Linear) — the Alpha/Beta session handles board moves/comments.
 6. **Unicode / special characters:** If a task involves Unicode escapes or invisible characters (e.g. zero-width spaces), instruct the Pup to construct them with `chr(0x200B)` / explicit helper expressions rather than raw `\uXXXX` string literals so JSON tool-call decoding never writes literal invisible characters into files.
 7. **Output:** Ask for a concise summary of files changed, verification results, and any blockers.
@@ -68,9 +70,12 @@ howl run \
   --label "Add unit tests for parser" \
   --parent "<your-session-id>" \
   --role pup \
-  --max-turns 30 \
+  --max-turns 45 \
+  --extra-allowed-tools "npm test *" \
   --task-file "/tmp/pup-brief.md"
 ```
+
+`--extra-allowed-tools` **appends** to the built-in safe defaults (it does not replace them), so use it for a project-specific command the Pup needs. `--allowed-tools` **replaces** the defaults outright — only reach for it when you deliberately want a narrow or wider set than the default.
 
 For read-only research/exploration or mechanical tasks on the $0 local GPU (`local-vllm`):
 
@@ -82,7 +87,7 @@ howl run \
   --label "Locate auth call sites" \
   --parent "<your-session-id>" \
   --role pup \
-  --max-turns 15 \
+  --max-turns 20 \
   --task-file "/tmp/pup-brief.md"
 ```
 
@@ -100,6 +105,37 @@ howl run \
 > **Windows fallback (only if `howl` is not installed yet):**  
 > `powershell -NoProfile -ExecutionPolicy Bypass -File "<wolfepack-path>\packages\packrun\packrun.ps1" -Model glm -Cwd "<path>" -PermissionMode acceptEdits -Label "..." -ParentSessionId "<id>" -Role pup -TaskFile "$env:TEMP\pup-brief.md"`
 
+## Turn budgets, allowed tools & live progress
+
+**Recommended `--max-turns` defaults.** Size the budget to the role, not to the card's ambition:
+
+| Role | Permission mode | `--max-turns` |
+| --- | --- | --- |
+| Builder Pup (edits code, runs tests) | `acceptEdits` | **40–45** |
+| Reviewer Pup (read-only, reports) | `plan` | **20–25** |
+
+A Builder Pup under 40 turns tends to stop mid-edit on a multi-file change; a Reviewer Pup over 25 is usually re-reading what it already read. Raise the budget only when a brief legitimately needs it, and prefer splitting the brief instead.
+
+**Default allowed tools.** `howl run` (and the `packrun.ps1` fallback) pre-approve safe read/test/lint/build/git-read commands so a Pup never stalls on a permission prompt mid-task:
+
+- `python -m *`, `python scripts/*`
+- `go test *`, `go vet *`, `go build *`
+- `ruff *`, `deno task *`
+- `git status *`, `git diff *`, `git log *`, `git show *`
+
+Destructive and remote commands stay **blocked**: `git push`, `git reset`, `git clean`, `rm`. Pups never fetch, merge, commit, or push — the Alpha/Beta does that.
+
+Two flags adjust the set:
+
+- `--extra-allowed-tools "<pattern>"` — **appends** to the defaults. Use this for a project-specific command (e.g. `npm test *`, `cargo test *`) while keeping every safe default in place.
+- `--allowed-tools "<pattern>"` — **replaces** the defaults outright. Use deliberately and sparingly; it silently drops the safe read/test defaults above.
+
+**Live progress & heartbeats.** `howl run` streams throttled progress to **stderr** — `[howl] turn N · <tool> · <elapsed>s` — plus a heartbeat roughly every **30s**. Watch that stream to tell a healthy slow reasoning model (`glm-pro` on a hard bug) from a genuinely hung run: a heartbeat with a rising turn counter is progress, silence past a couple of heartbeat intervals is not.
+
+**`partial` status.** When a Pup hits its `--max-turns` ceiling, `howl` does not just kill it. It runs a tool-free single-turn wrap-up (`--tools "" --max-turns 1`) so the Pup reports what it finished and what remains, accumulates usage accurately, and marks the run `hit_max_turns: true`. If that wrap-up returns a non-empty report, the run is recorded as **`status: "partial"`** — shown in **WolfeDen** as a warm amber **`Partial`** badge. `partial` is deliberately distinct from **`failed`**: a `partial` run produced usable work and a report you can act on (finish the remainder yourself, or resume the Pup); a `failed` run crashed or returned nothing usable.
+
 ## After the Pup Returns
 
 Always inspect `git status` and `git diff` in Alpha/Beta before accepting or committing the Pup's changes. Keep a hard cap of **2 failed test/fix attempts on `deepseek`** -> **1 retry on `glm`** (`glm-5.3-flash`) -> then escalate directly back to Alpha/Opus.
+
+Read the run's `status` before you decide what to do next. A **`partial`** run (Pup hit `--max-turns` but returned a wrap-up report) is not a failure: read the report, then either finish the remainder yourself or `--resume` the Pup with a tighter follow-up brief. Only a **`failed`** run counts against the retry cap above.
