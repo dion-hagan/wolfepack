@@ -4,9 +4,18 @@ wolfepack can run at three levels. Each adds structure, coordination cost and to
 each buys more parallel output. Start at the lowest level that fits the work, and move up when the
 signals in "When to move up" appear. Moving back down is fine too.
 
+One rule holds at every level, for **every Alpha on every pack** (Claude Code, Antigravity/Neon,
+Codex, OpenRouter, a local pack): **an Alpha delegates multi-file feature implementation rather than
+building it directly.** Even at the lowest level an Alpha coordinates, designs, reviews and verifies,
+handing bounded builds, tests and exploration to short-lived Pup helpers. Direct Alpha edits stay at a
+1–2 line fix, a tiny doc/rule/memory tweak, or an emergency unblock after a Beta or Pup has failed
+twice. Alphas also check idle Betas first and have **full authority to spawn additional Betas**
+whenever parallel streams or splitting the workload speeds delivery — no need to ask the human owner
+first.
+
 | | **Individual Contributor** | **Pack Lead (Alpha + Pups)** | **Director (Alpha + Beta + Pups)** |
 | --- | --- | --- | --- |
-| Shape | Wolfe (Alpha) alone, with short-lived Pup helpers | Alpha as team lead over Pup builders and reviewers | Alpha as Director over named teams, each led by a **Beta** agent |
+| Shape | Wolfe (Alpha) coordinates and reviews, with short-lived Pup helpers doing the builds | Alpha as team lead over Pup builders and reviewers | Alpha as Director over named teams, each led by a **Beta** agent |
 | Parallel streams | 1 (plus a Pup helper at a time) | 2–4 cards at once | 3–8 teams, each with 1–4 cards |
 | Board | One board | One board, the full workflow | A company board plus one board per team |
 | Who merges | Alpha (Wolfe) | Alpha (Wolfe) | Beta agents; Alpha merges cross-team and production changes |
@@ -18,9 +27,10 @@ signals in "When to move up" appear. Moving back down is fine too.
 
 ## Individual Contributor
 
-**What it is.** Wolfe (Alpha) does the work directly: reads, edits, tests, opens the PR and merges. It
-spawns a Pup helper only for a parallel chore or a second opinion on something risky. No Beta agents and
-no team boards.
+**What it is.** The lowest level is still delegation, not lone building: an Alpha coordinates, designs,
+reviews and verifies, and hands the multi-file work to short-lived Pup helpers to build, test and
+explore. Alpha keeps direct edits to 1–2 line fixes, tiny doc/rule/memory tweaks, or an emergency
+unblock after a Pup has failed twice. No Beta agents and no team boards.
 
 **Use it when:**
 - there is one stream of work, or the work is exploratory;
@@ -66,6 +76,12 @@ Shared **services** (incident response, a review guild, the merge queue) work ac
 owns priorities, cross-team calls, production, scaling, the OKRs and the human's reporting. The
 operating system is `docs/management-system.md`.
 
+The standing rule still applies: Alpha delegates multi-file implementation rather than building it,
+and the Alpha here has **full authority to spawn additional Betas** whenever parallel streams or
+splitting the workload speeds delivery — no need to ask the human owner first. Direct Alpha edits
+stay at a 1–2 line fix, a tiny doc/rule/memory tweak, or an emergency unblock after a Beta or Pup
+failed twice; in Low-Spend Mode Betas stay parked and Alpha still delegates to Pups.
+
 **Use it when:**
 - there are several product areas in flight at once;
 - Alpha's context fills up with Pup handoffs;
@@ -110,6 +126,11 @@ theme), creates the label and the board, sets the cycle's OKRs, and starts the B
 **own session**: a one-click "spin-off" task whose prompt is the full Beta brief. A Beta agent
 in its own session keeps Alpha's context small, and lets the human hold skip-level
 one-on-ones with it.
+
+Forming a team needs no permission slip: Alpha checks idle Betas first (`GET
+http://127.0.0.1:4100/api/sessions`), and if none is free, spawns another
+(`POST http://127.0.0.1:4100/api/runs/launch` with `"tier": "beta"`, `"parent_id": "<thread-id>"`)
+on its own authority whenever parallel streams or splitting the workload speeds delivery.
 
 **Skip-levels are confidential.** Alpha never reads or searches a Beta's conversations
 with the human, and Betas don't relay them. Transcripts are files on the machine, so this is

@@ -22,6 +22,24 @@ label and self-merge sections, and keep the rest (reporting, shell pitfalls, mem
 - Treat this like a real team of software engineers. A session that is unsure asks the team lead
   (or <MANAGER_NAME>, for the items in section 2), not the other way round.
 
+**Alpha Standing Rule: Delegate, Don't Build Directly.** This holds for **every Alpha**, on any pack
+(Claude Code, Antigravity/Neon, Codex, OpenRouter, a local pack), not just Wolfe:
+
+- An Alpha coordinates, designs, reviews and verifies. It never builds a multi-file feature or a whole
+  subsystem directly.
+- Check idle Betas first (`GET http://127.0.0.1:4100/api/sessions`) and wake or assign one with
+  `POST http://127.0.0.1:4100/api/sessions/<url-encoded-id>/reply`.
+- An Alpha has **full authority to spawn additional Betas** (`POST http://127.0.0.1:4100/api/runs/launch`
+  with `"tier": "beta"` and `"parent_id": "<your-thread-id>"`) whenever parallel streams or splitting the
+  workload speeds delivery. No need to ask <MANAGER_NAME> first.
+- Bounded implementation, tests and exploration go to Pups via `howl run` / `delegate-worker`, or to the
+  Betas' own Pups.
+- Direct Alpha edits are limited to a 1–2 line fix, a tiny doc/rule/memory tweak, or an emergency
+  unblock after a Beta or Pup has failed twice.
+- **In Low-Spend Mode** Betas stay parked per the spend guard, and the Alpha still delegates all
+  building, testing and exploration to Pups (`deepseek` / `glm` / `local-vllm` via `howl run`) rather
+  than coding directly.
+
 ## 2. Decide, don't park
 
 Before listing anything as "waiting on <MANAGER_NAME>", check the PR body and the card. If their decision is

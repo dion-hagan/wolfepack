@@ -16,9 +16,9 @@ WolfePack runs agents across multiple runtimes at once, and **each runtime disco
 
 | Runtime | Global Skill Location | Always-On Rules Location |
 |---|---|---|
-| **Claude Code** (incl. CCR / Ollama via Claude CLI) | `~/.claude/skills/<name>/SKILL.md` | `~/.claude/CLAUDE.md` |
+| **Claude Code** (incl. CCR / Ollama via Claude CLI) | `~/.claude/skills/<name>/SKILL.md` | `~/.claude/rules/wolfepack-standing-rules.md` (plus `~/.claude/CLAUDE.md`) |
 | **Antigravity** (`agy` / Neon / Gemini) | `~/.gemini/config/plugins/wolfepack/skills/<name>/SKILL.md` | `~/.gemini/config/plugins/wolfepack/rules/AGENTS.md` |
-| **Codex CLI** (`codex` / OpenAI) | `~/.codex/skills/<name>/SKILL.md` | `AGENTS.md` / `~/.codex/` |
+| **Codex CLI** (`codex` / OpenAI) | `~/.codex/skills/<name>/SKILL.md` | `~/.codex/AGENTS.md` (managed block) |
 | **Repo / Workspace Discovery** | `<wolfepack>/.agents/skills.json` -> `skills/` | `CLAUDE.md`, `agents/*.md` |
 
 Historically, installers and ad-hoc copies only wrote to `~/.claude/skills/`, leaving Antigravity (Neon/Gemini) and Codex agents completely blind to newly created skills (such as `thread-preview`).

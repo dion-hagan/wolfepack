@@ -254,6 +254,37 @@ _RATE_LIMIT_RE = re.compile(
 _MAINTENANCE_NOTICE = (
     "[MAINTENANCE MODE — INCIDENT-WATCH ONLY: Pause all feature/task work and only run incident-watch.]"
 )
+# Deliberately contains no "@" character: mention routing must never trigger on this notice.
+_ALPHA_STANDING_RULE_NOTICE = (
+    "[ALPHA STANDING RULE — DELEGATE, DON'T BUILD DIRECTLY]\n"
+    "You are an Alpha strategist. Coordinate, design, review, and verify; never build multi-file features or full subsystems directly.\n"
+    "- Check idle Betas first (GET http://127.0.0.1:4100/api/sessions) and assign via POST http://127.0.0.1:4100/api/sessions/<url-encoded-id>/reply.\n"
+    "- Full authority to spawn additional Betas (POST http://127.0.0.1:4100/api/runs/launch with tier='beta' and parent_id set to your thread id) whenever parallel streams or workload splitting helps — no need to ask first.\n"
+    "- Delegate bounded implementation, tests, and exploration to Pups via howl run / delegate-worker (or let Betas staff their own Pups).\n"
+    "- Direct-Alpha edits are limited to 1-2 line fixes, tiny doc/rule/memory tweaks, or emergency unblock after a Beta/Pup fails twice.\n"
+    "- In Low-Spend Mode, Betas stay parked per spend-guard and Alpha still delegates building, testing, and exploration to Pups (deepseek / glm / local-vllm via howl run)."
+)
+
+
+def _prepend_alpha_standing_rule(prompt, tier):
+    """Prefix the Alpha delegation rule for Alpha-tier launches only, at most once."""
+    text = "" if prompt is None else str(prompt)
+    if str(tier or "").strip().lower() != "alpha":
+        return text
+    if _ALPHA_STANDING_RULE_NOTICE in text:
+        return text
+    if not text:
+        return _ALPHA_STANDING_RULE_NOTICE
+    return _ALPHA_STANDING_RULE_NOTICE + "\n\n" + text
+
+
+def _strip_nul_bytes(text):
+    """Remove embedded NUL bytes, which subprocess.Popen rejects on every platform."""
+    if text is None:
+        return ""
+    return str(text).replace(chr(0), "")
+
+
 _SPEND_GUARD_LOCK = threading.Lock()
 _SPEND_GUARD_CACHE = {"ts": 0.0, "data": None}
 WOLFEDEN_CLAUDE_QUOTA_PATH = pathlib.Path.home() / ".claude" / "wolfeden-claude-quota.json"
@@ -4686,6 +4717,7 @@ def _resolve_target_alpha(target_pack):
 
 def _spawn_failover_takeover(target_model, cwd, label, prompt_body, effort=""):
     """Launch a live takeover thread on target_model using streaming howl/packrun or WarmPool."""
+    prompt_body = _prepend_alpha_standing_rule(prompt_body, "alpha")
     run_id = _new_run_id()
     now = _iso(_utcnow())
     RUNS_DIR.mkdir(parents=True, exist_ok=True)
@@ -6400,6 +6432,11 @@ def _spawn_agy_run_thread(
     agy_bin = _providers._find_agy_bin()
     if not agy_bin:
         raise OSError("agy CLI is not installed")
+    prompt_text = _strip_nul_bytes(prompt_text)
+    if fallback_prompt_text is not None:
+        fallback_prompt_text = _strip_nul_bytes(fallback_prompt_text)
+    if display_text is not None:
+        display_text = _strip_nul_bytes(display_text)
     meta_path = RUNS_DIR / ("%s.meta.json" % run_id)
     events_path = RUNS_DIR / ("%s.events.jsonl" % run_id)
     RUNS_DIR.mkdir(parents=True, exist_ok=True)
@@ -6420,7 +6457,7 @@ def _spawn_agy_run_thread(
         c = [
             agy_bin,
             "-p",
-            p_text,
+            _strip_nul_bytes(p_text),
             "--model",
             agy_model,
             "--mode",
@@ -8052,7 +8089,7 @@ def _build_compaction_brief(source, key, note=""):
                 parts.append("### Latest Response\n%s" % am)
             else:
                 parts.append("- %s" % am)
-    return "\n".join(parts)
+    return _strip_nul_bytes("\n".join(parts))
 
 
 def _clear_pending_compaction_summary(run_id):
@@ -8095,7 +8132,7 @@ def _compact_harness_session(run_id, trigger="manual", note=""):
         prev_tokens = int(stats.get("context_used_tokens") or 0)
         ctx_win = int(stats.get("context_window_tokens") or 0)
 
-        summary = _build_compaction_brief("harness", run_id, note=note)
+        summary = _strip_nul_bytes(_build_compaction_brief("harness", run_id, note=note))
 
         _WARM_POOL.stop(canonical_id)
 
@@ -11396,7 +11433,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         eff_model = route.get("effective_model") or model
         _capture_turn_checkpoint_safe(canonical_self, cwd, prompt_preview=prompt)
         resolved_route = route.get("resolved_route") or _HARNESS_MODEL_MAP.get(eff_model, eff_model)
-        prompt_body = prompt
+        prompt_body = _prepend_alpha_standing_rule(prompt, tier)
         if sg_now.get("effective_low_spend") and sg_now.get("maintenance_mode") and _MAINTENANCE_NOTICE not in prompt_body:
             prompt_body = _MAINTENANCE_NOTICE + "\n\n" + prompt_body
         project_id = str(payload.get("project_id") or "").strip()

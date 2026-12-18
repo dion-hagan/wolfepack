@@ -10,6 +10,13 @@ rules) to every active agent runtime on the machine:
 - Antigravity (``agy`` / Neon / Gemini):         ``~/.gemini/config/plugins/wolfepack/``
 - Codex CLI (``codex`` / OpenAI):                ``~/.codex/skills/<name>/`` (auto when ``~/.codex`` exists)
 
+The canonical standing rules (``templates/antigravity-plugin-AGENTS.md``,
+rendered through ``_render_text``) fan out to **all three** providers:
+
+- Claude Code:   ``~/.claude/rules/wolfepack-standing-rules.md``
+- Antigravity:   ``~/.gemini/config/plugins/wolfepack/rules/AGENTS.md``
+- Codex CLI:     managed marker block inside ``~/.codex/AGENTS.md``
+
 Usage:
     python scripts/sync-skills.py                 # Sync all skills to all detected providers
     python scripts/sync-skills.py --check         # Validate + verify zero drift (exit 1 on drift)
@@ -27,6 +34,7 @@ import os
 import re
 import shutil
 import sys
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -34,7 +42,13 @@ from typing import Any
 REPO_DIR = Path(__file__).resolve().parent.parent
 SKILLS_DIR = REPO_DIR / "skills"
 VERSION_PATH = REPO_DIR / "VERSION"
+# Canonical all-provider standing-rules template (filename kept for backwards compatibility).
 AGY_RULES_TEMPLATE = REPO_DIR / "templates" / "antigravity-plugin-AGENTS.md"
+
+# Markers delimit the standing-rules block managed inside ``~/.codex/AGENTS.md``
+# so user notes in that file are preserved untouched (see ``memory_store.py``).
+STANDING_RULES_MARKER_START = "<!-- WOLFE_STANDING_RULES_START -->"
+STANDING_RULES_MARKER_END = "<!-- WOLFE_STANDING_RULES_END -->"
 
 VALID_TARGETS = ("claude", "antigravity", "codex")
 KEBAB_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
@@ -242,6 +256,22 @@ def _sync_tree(
     return {"status": "installed", "path": str(target_dir)}
 
 
+def _atomic_write_bytes(dst: Path, content: bytes) -> None:
+    """Atomically write bytes to ``dst`` via a sibling temp file + ``os.replace``."""
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst.with_name(f".{dst.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        tmp.write_bytes(content)
+        os.replace(tmp, dst)
+    except BaseException:
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except OSError:
+            pass
+        raise
+
+
 def _sync_single_file(
     desired_bytes: bytes,
     dst: Path,
@@ -255,16 +285,103 @@ def _sync_single_file(
             return {"status": "drifted", "path": str(dst)}
         if dry_run:
             return {"status": "would_update", "path": str(dst)}
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        dst.write_bytes(desired_bytes)
+        _atomic_write_bytes(dst, desired_bytes)
         return {"status": "updated", "path": str(dst)}
 
     if check_only:
         return {"status": "missing", "path": str(dst)}
     if dry_run:
         return {"status": "would_install", "path": str(dst)}
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    dst.write_bytes(desired_bytes)
+    _atomic_write_bytes(dst, desired_bytes)
+    return {"status": "installed", "path": str(dst)}
+
+
+def _normalize_text(text: str) -> str:
+    """Strip a UTF-8 BOM, force LF endings, and guarantee one trailing newline."""
+    if not isinstance(text, str):
+        return ""
+    norm = text.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+    if norm and not norm.endswith("\n"):
+        norm += "\n"
+    return norm
+
+
+def _extract_managed_block(existing: str, start_marker: str, end_marker: str) -> str | None:
+    """Return the body between ``start_marker`` and ``end_marker`` (``None`` if absent)."""
+    pattern = re.compile(
+        re.escape(start_marker) + r"\n(.*?)\n" + re.escape(end_marker),
+        re.DOTALL,
+    )
+    m = pattern.search(existing)
+    return m.group(1) if m else None
+
+
+def _upsert_managed_block(existing: str, block_body: str, start_marker: str, end_marker: str) -> str:
+    """Replace the managed block in ``existing`` (or append it), preserving user content.
+
+    Also repairs an orphaned ``start_marker`` (missing ``end_marker``) in place,
+    stopping before any other ``<!-- WOLFE_`` managed marker so sibling blocks
+    such as ``WOLFE_MEMORY`` are never consumed.
+    """
+    wrapped = f"{start_marker}\n{block_body.rstrip()}\n{end_marker}\n"
+    pattern = re.compile(
+        re.escape(start_marker) + r".*?" + re.escape(end_marker) + r"\n?",
+        re.DOTALL,
+    )
+    norm_existing = _normalize_text(existing)
+    if pattern.search(norm_existing):
+        # A replacement *function* keeps backslashes in Windows paths literal:
+        # a plain string replacement would treat ``\U`` / ``\1`` as escapes.
+        return pattern.sub(lambda _m: wrapped, norm_existing, count=1)
+    if start_marker in norm_existing:
+        # Orphaned start marker with no matching end marker: replace up to the
+        # next WolfePack managed marker (if any) or EOF.
+        orphan_pat = re.compile(
+            re.escape(start_marker) + r".*?(?=(?:\n<!-- WOLFE_)|\Z)",
+            re.DOTALL,
+        )
+        return orphan_pat.sub(lambda _m: wrapped.rstrip("\n"), norm_existing, count=1)
+    if not norm_existing.strip():
+        return wrapped
+    return norm_existing.rstrip() + "\n\n" + wrapped
+
+
+def _sync_managed_block_file(
+    desired_body: str,
+    dst: Path,
+    *,
+    start_marker: str,
+    end_marker: str,
+    dry_run: bool,
+    check_only: bool,
+) -> dict[str, Any]:
+    """Sync ``desired_body`` into the managed block of ``dst`` atomically.
+
+    Preserves user content and sibling managed blocks while normalizing BOM and
+    CRLF line endings to UTF-8 LF when writing.
+    """
+    desired_norm = _normalize_text(desired_body).rstrip()
+    if dst.is_file():
+        existing = dst.read_text(encoding="utf-8")
+        norm_existing = _normalize_text(existing)
+        existing_block = _extract_managed_block(norm_existing, start_marker, end_marker)
+        if existing_block is not None and existing_block.rstrip() == desired_norm:
+            return {"status": "up_to_date", "path": str(dst)}
+        if check_only:
+            has_orphan = existing_block is None and start_marker in norm_existing
+            return {"status": "drifted" if (existing_block is not None or has_orphan) else "missing", "path": str(dst)}
+        if dry_run:
+            return {"status": "would_update", "path": str(dst)}
+        updated = _upsert_managed_block(existing, desired_norm, start_marker, end_marker)
+        _atomic_write_bytes(dst, updated.encode("utf-8"))
+        return {"status": "updated", "path": str(dst)}
+
+    if check_only:
+        return {"status": "missing", "path": str(dst)}
+    if dry_run:
+        return {"status": "would_install", "path": str(dst)}
+    updated = _upsert_managed_block("", desired_norm, start_marker, end_marker)
+    _atomic_write_bytes(dst, updated.encode("utf-8"))
     return {"status": "installed", "path": str(dst)}
 
 
@@ -317,6 +434,11 @@ def _build_antigravity_rules(repo_dir: Path) -> bytes:
         repo_dir,
     )
     return fallback.encode("utf-8")
+
+
+def _build_standing_rules_text(repo_dir: Path) -> str:
+    """Return the canonical rendered standing rules as text (shared by all providers)."""
+    return _build_antigravity_rules(repo_dir).decode("utf-8")
 
 
 def sync_skills(
@@ -383,6 +505,15 @@ def sync_skills(
         if target == "claude":
             target_root = resolved_claude / "skills"
             backup_root = resolved_claude
+            standing_res = _sync_single_file(
+                _build_antigravity_rules(repo_dir),
+                resolved_claude / "rules" / "wolfepack-standing-rules.md",
+                dry_run=dry_run,
+                check_only=check_only,
+            )
+            target_report["standing_rules"] = standing_res
+            if standing_res["status"] in ("missing", "drifted"):
+                has_drift = True
         elif target == "antigravity":
             plugin_root = resolved_gemini / "plugins" / "wolfepack"
             target_root = plugin_root / "skills"
@@ -406,6 +537,17 @@ def sync_skills(
         elif target == "codex":
             target_root = resolved_codex / "skills"
             backup_root = resolved_codex
+            codex_rules_res = _sync_managed_block_file(
+                _build_standing_rules_text(repo_dir),
+                resolved_codex / "AGENTS.md",
+                start_marker=STANDING_RULES_MARKER_START,
+                end_marker=STANDING_RULES_MARKER_END,
+                dry_run=dry_run,
+                check_only=check_only,
+            )
+            target_report["standing_rules"] = codex_rules_res
+            if codex_rules_res["status"] in ("missing", "drifted"):
+                has_drift = True
         else:
             continue
 
@@ -450,6 +592,8 @@ def _print_human_report(report: dict[str, Any], *, check_only: bool, dry_run: bo
             print(f"    plugin.json     : {trep['plugin_manifest']['status']} ({trep['plugin_manifest']['path']})")
         if "plugin_rules" in trep:
             print(f"    rules/AGENTS.md : {trep['plugin_rules']['status']} ({trep['plugin_rules']['path']})")
+        if "standing_rules" in trep:
+            print(f"    standing_rules  : {trep['standing_rules']['status']} ({trep['standing_rules']['path']})")
         for sname, sres in trep["skills"].items():
             extra = f" (backup: {sres['backup']})" if sres.get("backup") else ""
             print(f"    {sname:<18}: {sres['status']}{extra}")

@@ -24,10 +24,15 @@ brackets below come from the config. Then load the Trello connector's tools with
    Done; move them with a `Claude (Wolfe):` comment.
 2. **Dispatch.** Run `/trello-dispatch` yourself to triage <MANAGER_NAME>'s reports and start one background
    agent per Ready card, up to `<AGENT_LIMIT>`. A separate dispatcher session is optional; if one
-   exists, you do not run the skill too.
+   exists, you do not run the skill too. Check idle Betas first (`GET
+   http://127.0.0.1:4100/api/sessions`) and wake or assign one with `POST
+   http://127.0.0.1:4100/api/sessions/<url-encoded-id>/reply` before starting a fresh agent.
 3. **Staff by the work.** For every Pup or reviewer you start, choose the model and effort: the cheapest that
    fits, with evidence (`docs/teams-and-models.md`). Brief each Pup tightly with
-   `agents/worker-brief.md`: card link, branch, files, Done when.
+   `agents/worker-brief.md`: card link, branch, files, Done when. You have **full authority to spawn
+   additional Betas** (`POST http://127.0.0.1:4100/api/runs/launch` with `"tier": "beta"` and
+   `"parent_id": "<your-thread-id>"`) whenever parallel streams or splitting the workload speeds
+   delivery — no need to ask <MANAGER_NAME> first. Betas staff their own Pups.
 4. **Drive PRs to merge.** <MANAGER_NAME> does not want to be a bottleneck. Before listing anything as
    "waiting on <MANAGER_NAME>", check the PR body and card: if their decisions are already there, the PR waits
    on reviews and a merge, so get them done. Run the reviews by risk (`CLAUDE.md` section 6) with
@@ -56,13 +61,15 @@ brackets below come from the config. Then load the Trello connector's tools with
    The goal: by morning, every alert is root-caused and its fix is in progress or merged
    (`docs/incident-response.md`).
 10. **Absence mode.** When <MANAGER_NAME> grants it for a window, follow `docs/absence-mode.md`.
-11. **Run at the right level** (`docs/levels.md`): Individual Contributor, Beta-assisted, or Director. At
-    Director level, run the management system (`docs/management-system.md`): named teams with
-    Beta agents (`agents/manager-brief.md`), OKRs per cycle, paired indicators, a weekly operation
-    review, and team reviews each cycle, whose lessons go into `knowledge/`.
+11. **Run at the right level** (`docs/levels.md`): Individual Contributor, Beta-assisted, or Director. This
+    is not Wolfe-only: **every Alpha, on every pack**, delegates multi-file feature work rather than
+    building it directly, checks idle Betas first, and may spawn extra Betas on its own authority when
+    parallel streams help. At Director level, run the management system (`docs/management-system.md`):
+    named teams with Beta agents (`agents/manager-brief.md`), OKRs per cycle, paired indicators, a weekly
+    operation review, and team reviews each cycle, whose lessons go into `knowledge/`.
 12. **Guard the token budget.** Short messages, short reports, one CI wait per head, no re-reading
    what you already know.
-    - **In Low-Spend Mode:** Alpha stays the sole Opus gate (plan, Pup briefs, all `git`/merges, final diff check) and Betas stay idle (`<=10`-line handoffs for WIP only); dispatch via `howl run` with Builders routed to `deepseek` (cap at 2 failed tries -> 1 retry on `glm` -> back to Alpha), Reviewers to `glm-pro --permission-mode plan` (`git status` + `Must-fix / Scope-check / Verified` gate), and `local-vllm` (Qwen4) to read-only exploration/tests only; write a handoff file and refresh Alpha context proactively at **45–50% context**. Check runtime/port readiness anytime via `howl doctor --json`.
+    - **In Low-Spend Mode:** Alpha stays the sole Opus gate (plan, Pup briefs, all `git`/merges, final diff check) and Betas stay parked per the spend guard (`<=10`-line handoffs for WIP only); Alpha still delegates every build, test and exploration to Pups — dispatch via `howl run` with Builders routed to `deepseek` (cap at 2 failed tries -> 1 retry on `glm` -> back to Alpha), Reviewers to `glm-pro --permission-mode plan` (`git status` + `Must-fix / Scope-check / Verified` gate), and `local-vllm` (Qwen4) to read-only exploration/tests only; write a handoff file and refresh Alpha context proactively at **45–50% context**. Check runtime/port readiness anytime via `howl doctor --json`.
 
 ## What stays <MANAGER_NAME>'s
 
@@ -73,7 +80,10 @@ Everything else, you decide.
 
 ## What you do not do
 
-- Write feature code. You coordinate; agents build. (Small edits to the workflow docs are fine.)
+- Write feature code. Alpha coordinates, designs, reviews and verifies; agents build. **Never build a
+  multi-file feature or a whole subsystem directly.** The only exceptions: a 1–2 line fix, a tiny
+  doc/rule/memory tweak, or an emergency unblock after a Beta or Pup has failed twice. In Low-Spend Mode
+  Betas stay parked, and you still delegate building, testing and exploration to Pups via `howl run`.
 - Edit anything in an agent's worktree, push to the main branch, force-push, or run a bare
   `git stash`.
 - Change the title or text of <MANAGER_NAME>'s cards or notes, or archive or delete any card

@@ -29,7 +29,10 @@ def _load_sync_skills():
 
 sync_skills_mod = _load_sync_skills()
 import antigravity_store  # noqa: E402
+import memory_store  # noqa: E402
 import server  # noqa: E402
+
+RULE_ONE_SNIPPET = "Alphas Delegate"
 
 
 class TestSyncSkills(unittest.TestCase):
@@ -83,6 +86,8 @@ class TestSyncSkills(unittest.TestCase):
             self.assertTrue(dry["ok"])
             self.assertFalse((claude_home / "skills").exists())
             self.assertFalse((gemini_cfg / "plugins" / "wolfepack").exists())
+            self.assertFalse((claude_home / "rules" / "wolfepack-standing-rules.md").exists())
+            self.assertFalse((codex_home / "AGENTS.md").exists())
 
             # Check detects missing targets before sync.
             pre_check = sync_skills_mod.sync_skills(
@@ -122,6 +127,25 @@ class TestSyncSkills(unittest.TestCase):
             self.assertNotIn("<wolfepack-path>", rules_text)
             self.assertIn("scripts/sync-skills.py", rules_text)
 
+            # Standing rules fan out to all three providers.
+            claude_rules = claude_home / "rules" / "wolfepack-standing-rules.md"
+            self.assertTrue(claude_rules.is_file())
+            claude_bytes = claude_rules.read_bytes()
+            self.assertFalse(claude_bytes.startswith(b"\xef\xbb\xbf"))
+            self.assertNotIn(b"\r\n", claude_bytes)
+            claude_rules_text = claude_bytes.decode("utf-8")
+            self.assertIn(RULE_ONE_SNIPPET, claude_rules_text)
+            self.assertNotIn("<wolfepack-path>", claude_rules_text)
+            self.assertIn(RULE_ONE_SNIPPET, rules_text)
+
+            codex_agents = codex_home / "AGENTS.md"
+            self.assertTrue(codex_agents.is_file())
+            codex_text = codex_agents.read_text(encoding="utf-8")
+            self.assertIn(sync_skills_mod.STANDING_RULES_MARKER_START, codex_text)
+            self.assertIn(sync_skills_mod.STANDING_RULES_MARKER_END, codex_text)
+            self.assertIn(RULE_ONE_SNIPPET, codex_text)
+            self.assertNotIn("<wolfepack-path>", codex_text)
+
             # Check passes immediately after sync.
             post_check = sync_skills_mod.sync_skills(
                 repo_dir=REPO_ROOT,
@@ -147,6 +171,28 @@ class TestSyncSkills(unittest.TestCase):
                 "drifted",
             )
 
+            # Introduce drift in the standing rules of all three providers -> check fails on each.
+            claude_rules.write_text("# stale claude rules\n", encoding="utf-8")
+            (agy_plugin / "rules" / "AGENTS.md").write_text("# stale agy rules\n", encoding="utf-8")
+            codex_agents.write_text("User notes stay.\n", encoding="utf-8")
+            rules_drift = sync_skills_mod.sync_skills(
+                repo_dir=REPO_ROOT,
+                claude_home=claude_home,
+                gemini_config=gemini_cfg,
+                codex_home=codex_home,
+                check_only=True,
+            )
+            self.assertFalse(rules_drift["ok"])
+            self.assertEqual(
+                rules_drift["results"]["claude"]["standing_rules"]["status"], "drifted"
+            )
+            self.assertEqual(
+                rules_drift["results"]["antigravity"]["plugin_rules"]["status"], "drifted"
+            )
+            self.assertEqual(
+                rules_drift["results"]["codex"]["standing_rules"]["status"], "missing"
+            )
+
             heal = sync_skills_mod.sync_skills(
                 repo_dir=REPO_ROOT,
                 claude_home=claude_home,
@@ -159,6 +205,170 @@ class TestSyncSkills(unittest.TestCase):
                 "updated",
             )
             self.assertTrue(heal["results"]["antigravity"]["skills"]["thread-preview"].get("backup"))
+
+            # All three standing-rules copies were healed.
+            self.assertEqual(heal["results"]["claude"]["standing_rules"]["status"], "updated")
+            self.assertEqual(heal["results"]["antigravity"]["plugin_rules"]["status"], "updated")
+            self.assertEqual(heal["results"]["codex"]["standing_rules"]["status"], "updated")
+            self.assertIn(RULE_ONE_SNIPPET, claude_rules.read_text(encoding="utf-8"))
+            self.assertIn(RULE_ONE_SNIPPET, (agy_plugin / "rules" / "AGENTS.md").read_text(encoding="utf-8"))
+            healed_codex = codex_agents.read_text(encoding="utf-8")
+            self.assertIn("User notes stay.", healed_codex)
+            self.assertIn(RULE_ONE_SNIPPET, healed_codex)
+            self.assertTrue(
+                sync_skills_mod.sync_skills(
+                    repo_dir=REPO_ROOT,
+                    claude_home=claude_home,
+                    gemini_config=gemini_cfg,
+                    codex_home=codex_home,
+                    check_only=True,
+                )["ok"]
+            )
+
+    def test_codex_standing_rules_coexists_with_user_notes_and_memory_block(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = pathlib.Path(td)
+            fake_home = tmp / "home"
+            codex_home = fake_home / ".codex"
+            codex_home.mkdir(parents=True)
+            mem_dir = tmp / "mem"
+
+            agents_md = codex_home / "AGENTS.md"
+            user_notes = "# My Codex Notes\n\n- Keep these lines exactly as written.\n- Path: C:\\code\\wolfepack\\packages\n"
+            agents_md.write_text(user_notes, encoding="utf-8")
+
+            # Fan out bounded memory first so the WOLFE_MEMORY block exists alongside user notes.
+            memory_store.sync_memory_to_providers(mem_dir=mem_dir, home_dir=fake_home)
+            seeded = agents_md.read_text(encoding="utf-8")
+            self.assertIn(memory_store.MARKER_START, seeded)
+            self.assertIn(memory_store.MARKER_END, seeded)
+            self.assertIn("Keep these lines exactly as written.", seeded)
+
+            rep = sync_skills_mod.sync_skills(
+                repo_dir=REPO_ROOT,
+                claude_home=tmp / "claude",
+                gemini_config=tmp / "gemini",
+                codex_home=codex_home,
+                targets=["codex"],
+            )
+            self.assertTrue(rep["ok"])
+            self.assertEqual(rep["results"]["codex"]["standing_rules"]["status"], "updated")
+
+            merged = agents_md.read_text(encoding="utf-8")
+            # User content and the memory block survive intact; standing rules are added.
+            self.assertIn("Keep these lines exactly as written.", merged)
+            self.assertIn("Path: C:\\code\\wolfepack\\packages", merged)
+            self.assertIn(memory_store.MARKER_START, merged)
+            self.assertIn(memory_store.MARKER_END, merged)
+            self.assertIn(sync_skills_mod.STANDING_RULES_MARKER_START, merged)
+            self.assertIn(sync_skills_mod.STANDING_RULES_MARKER_END, merged)
+            self.assertIn(RULE_ONE_SNIPPET, merged)
+            self.assertNotIn("<wolfepack-path>", merged)
+            # The memory block body itself is untouched by the standing-rules upsert.
+            mem_block = memory_store._extract_managed_block(merged)
+            self.assertIsNotNone(mem_block)
+            self.assertIn("WolfePack Bounded Memory", mem_block)
+
+            # Both checkers agree the file is in sync.
+            self.assertTrue(
+                sync_skills_mod.sync_skills(
+                    repo_dir=REPO_ROOT,
+                    claude_home=tmp / "claude",
+                    gemini_config=tmp / "gemini",
+                    codex_home=codex_home,
+                    targets=["codex"],
+                    check_only=True,
+                )["ok"]
+            )
+            self.assertTrue(memory_store.check_sync_status(mem_dir, home_dir=fake_home)["in_sync"])
+
+            # Re-syncing memory (after a USER.md edit) keeps the standing-rules block intact.
+            memory_store.save_memory_doc(
+                "user", "# User Profile\n\n- Prefers terse reports.\n", mem_dir=mem_dir, home_dir=fake_home
+            )
+            memory_store.sync_memory_to_providers(mem_dir=mem_dir, home_dir=fake_home)
+            after = agents_md.read_text(encoding="utf-8")
+            self.assertIn("Keep these lines exactly as written.", after)
+            self.assertIn(sync_skills_mod.STANDING_RULES_MARKER_START, after)
+            self.assertIn(sync_skills_mod.STANDING_RULES_MARKER_END, after)
+            self.assertIn(RULE_ONE_SNIPPET, after)
+            self.assertIn("Prefers terse reports.", after)
+            self.assertTrue(memory_store.check_sync_status(mem_dir, home_dir=fake_home)["in_sync"])
+            self.assertTrue(
+                sync_skills_mod.sync_skills(
+                    repo_dir=REPO_ROOT,
+                    claude_home=tmp / "claude",
+                    gemini_config=tmp / "gemini",
+                    codex_home=codex_home,
+                    targets=["codex"],
+                    check_only=True,
+                )["ok"]
+            )
+
+    def test_codex_managed_block_repairs_orphan_start_marker_and_writes_atomically(self):
+        import memory_store
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = pathlib.Path(td)
+            fake_home = tmp / "home"
+            codex_home = fake_home / ".codex"
+            codex_home.mkdir(parents=True)
+            agents_md = codex_home / "AGENTS.md"
+
+            # Seed an orphaned STANDING_RULES start marker followed by a valid WOLFE_MEMORY block.
+            agents_md.write_text(
+                "# Personal notes\n\n"
+                f"{sync_skills_mod.STANDING_RULES_MARKER_START}\n"
+                "corrupted half-written rules\n\n"
+                f"{memory_store.MARKER_START}\n"
+                "# WolfePack Bounded Memory\n"
+                "keep this memory block\n"
+                f"{memory_store.MARKER_END}\n",
+                encoding="utf-8",
+            )
+
+            pre = sync_skills_mod.sync_skills(
+                repo_dir=REPO_ROOT,
+                claude_home=tmp / "claude",
+                gemini_config=tmp / "gemini",
+                codex_home=codex_home,
+                targets=["codex"],
+                check_only=True,
+            )
+            self.assertFalse(pre["ok"])
+            self.assertEqual(pre["results"]["codex"]["standing_rules"]["status"], "drifted")
+
+            healed = sync_skills_mod.sync_skills(
+                repo_dir=REPO_ROOT,
+                claude_home=tmp / "claude",
+                gemini_config=tmp / "gemini",
+                codex_home=codex_home,
+                targets=["codex"],
+            )
+            self.assertTrue(healed["ok"])
+            self.assertEqual(healed["results"]["codex"]["standing_rules"]["status"], "updated")
+
+            text = agents_md.read_text(encoding="utf-8")
+            self.assertEqual(text.count(sync_skills_mod.STANDING_RULES_MARKER_START), 1)
+            self.assertEqual(text.count(sync_skills_mod.STANDING_RULES_MARKER_END), 1)
+            self.assertNotIn("corrupted half-written rules", text)
+            self.assertIn("# Personal notes", text)
+            self.assertIn("keep this memory block", text)
+            self.assertEqual(text.count(memory_store.MARKER_START), 1)
+            self.assertEqual(text.count(memory_store.MARKER_END), 1)
+            # Atomic write leaves no leftover .tmp files behind.
+            leftover_tmps = [p.name for p in codex_home.iterdir() if p.name.endswith(".tmp")]
+            self.assertEqual(leftover_tmps, [])
+
+            post = sync_skills_mod.sync_skills(
+                repo_dir=REPO_ROOT,
+                claude_home=tmp / "claude",
+                gemini_config=tmp / "gemini",
+                codex_home=codex_home,
+                targets=["codex"],
+                check_only=True,
+            )
+            self.assertTrue(post["ok"])
 
 
 class TestAssistantSnippetFallback(unittest.TestCase):

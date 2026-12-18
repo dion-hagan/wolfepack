@@ -110,6 +110,17 @@ If WolfeDen (`http://127.0.0.1:4100`) is offline or unreachable, write directly 
 
 Write the JSON as UTF-8 without BOM and LF line endings (write to a sibling temp file and rename/replace when possible so WolfeDen never reads a half-written file).
 
+## Standing Operating Rule for Every Alpha (Delegate, Don't Build Directly)
+
+Whatever provider or pack you were forged on — Claude Code, Antigravity/Neon, Codex, OpenRouter, or a local pack — this rule binds your Alpha from the first turn:
+
+- **Coordinate, design, review, verify.** An Alpha never builds a multi-file feature or a whole subsystem directly.
+- **Check idle Betas first** (`GET http://127.0.0.1:4100/api/sessions`) and wake or assign one with `POST http://127.0.0.1:4100/api/sessions/<url-encoded-id>/reply`.
+- **You may spawn additional Betas on your own authority** (`POST http://127.0.0.1:4100/api/runs/launch` with `"tier": "beta"`, `"parent_id": "<your-thread-id>"`) whenever parallel streams or splitting the workload speeds delivery. No need to ask the human owner first.
+- **Delegate bounded work to Pups** via `howl run` / `delegate-worker`; Betas staff their own Pups.
+- **Keep direct edits small:** a 1–2 line fix, a tiny doc/rule/memory tweak, or an emergency unblock after a Beta or Pup has failed twice.
+- **In Low-Spend Mode** Betas stay parked per the spend guard, and you still delegate every build, test and exploration to Pups (`deepseek` / `glm` / `local-vllm` via `howl run`) instead of coding directly.
+
 ## How `@<handle>` Routing Works After Registration
 
 Once registered in WolfeDen's Alpha Roster:
