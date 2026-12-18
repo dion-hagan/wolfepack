@@ -50,6 +50,7 @@ import recommender as _recommender  # noqa: E402
 import demo_data as _demo_data  # noqa: E402
 import antigravity_store as _agy_store  # noqa: E402
 import ccr_manager as _ccr_mgr  # noqa: E402
+import permissions as _permissions  # noqa: E402
 ROOT = HERE.parent.parent
 PACKRUN_DIR = ROOT / "packages" / "packrun"
 RUNS_DIR = PACKRUN_DIR / "runs"
@@ -102,7 +103,7 @@ ALLOWED_MODELS = (
 
 def _is_valid_run_model(val):
     return isinstance(val, str) and (val.strip() in ALLOWED_MODELS or _providers.is_supported_model_id(val))
-ALLOWED_PERMISSION_MODES = ("acceptEdits", "plan", "default")
+ALLOWED_PERMISSION_MODES = ("acceptEdits", "auto", "plan", "manual", "dontAsk", "default")
 ALLOWED_EFFORTS = ("", "low", "medium", "high", "xhigh", "max")
 ALLOWED_CLAUDE_MODELS = ("", "opus", "sonnet", "fable", "haiku")
 DEFAULT_MODEL_DISPLAY_MODE = "claude"
@@ -4755,6 +4756,93 @@ def _detect_inter_agent_sender(text, name_map=None):
     return None, raw, False
 
 
+def _make_permission_denial_item(tool_name, tool_use_id, tool_input, message, timestamp, cwd=None, target="claude"):
+    fix = _permissions.suggest_denial_fix(tool_name, tool_input, message=message, cwd=cwd)
+    t_name = str(tool_name or fix.get("tool_name") or "").strip() or "Tool"
+    msg_text = str(message or "").strip()
+    if not msg_text:
+        if fix.get("target_summary"):
+            msg_text = "Permission required for %s (%s)" % (t_name, fix["target_summary"])
+        else:
+            msg_text = "Permission required for %s" % t_name
+    clean_target = "agy" if str(target or "").strip().lower() == "agy" else "claude"
+    return {
+        "kind": "permission_denial",
+        "target": clean_target,
+        "tool_name": t_name,
+        "tool_use_id": str(tool_use_id or ""),
+        "target_summary": fix.get("target_summary") or "",
+        "message": msg_text,
+        "suggested_rule": fix.get("suggested_rule"),
+        "suggested_directory": fix.get("suggested_directory"),
+        "protected_blocked": bool(fix.get("protected_blocked")),
+        "timestamp": timestamp,
+    }
+
+
+def _enrich_permission_denials(raw_items, cwd=None, transport=None):
+    """Enrich permission_denial items with earlier tool_use inputs/cwd/target and drop duplicate denials."""
+    tool_uses = {}
+    seen_denial_ids = set()
+    seen_turn_keys = set()
+    session_target = "agy" if str(transport or "").strip().lower() == "agy_cli" else "claude"
+    out = []
+    for item in raw_items:
+        kind = item.get("kind")
+        if kind == "user":
+            seen_turn_keys.clear()
+            out.append(dict(item))
+            continue
+        if kind == "system_result":
+            seen_turn_keys.clear()
+            out.append(dict(item))
+            continue
+        if kind == "tool_use":
+            tuid = str(item.get("tool_use_id") or "")
+            if tuid:
+                tool_uses[tuid] = (item.get("name") or "", item.get("input"))
+            out.append(dict(item))
+            continue
+        if kind == "permission_denial":
+            tuid = str(item.get("tool_use_id") or "")
+            if tuid and tuid in seen_denial_ids:
+                continue
+            if tuid and tuid in tool_uses:
+                tu_name, tu_input = tool_uses[tuid]
+                enriched = _make_permission_denial_item(
+                    tu_name or item.get("tool_name") or "",
+                    tuid,
+                    tu_input,
+                    item.get("message") or "",
+                    item.get("timestamp"),
+                    cwd=cwd,
+                    target=session_target,
+                )
+            else:
+                enriched = dict(item)
+                enriched["target"] = session_target
+                if cwd and enriched.get("suggested_directory"):
+                    try:
+                        if _permissions._is_within_dir(pathlib.Path(enriched["suggested_directory"]), cwd):
+                            enriched["suggested_directory"] = None
+                    except OSError:
+                        pass
+            turn_key = (
+                str(enriched.get("tool_name") or "").strip().lower(),
+                str(enriched.get("target_summary") or "").strip().lower(),
+            )
+            if not tuid and turn_key[1] and turn_key in seen_turn_keys:
+                continue
+            out.append(enriched)
+            if tuid:
+                seen_denial_ids.add(tuid)
+            if turn_key[1]:
+                seen_turn_keys.add(turn_key)
+            continue
+        out.append(dict(item))
+    return out
+
+
 def _normalize_harness_event(obj):
     """Convert one stream-json event (or harness_* line) into uniform items."""
     items = []
@@ -4809,10 +4897,29 @@ def _normalize_harness_event(obj):
     elif kind == "user" and isinstance(obj.get("message"), dict):
         for block in obj["message"].get("content") or []:
             if isinstance(block, dict) and block.get("type") == "tool_result":
-                items.append({"kind": "tool_result", "tool_use_id": block.get("tool_use_id"),
-                              "content": _result_text(block.get("content")),
-                              "is_error": bool(block.get("is_error")), "timestamp": ts})
+                text_content = _result_text(block.get("content"))
+                is_err = bool(block.get("is_error"))
+                tuid = block.get("tool_use_id")
+                items.append({"kind": "tool_result", "tool_use_id": tuid,
+                              "content": text_content,
+                              "is_error": is_err, "timestamp": ts})
+                if is_err and _permissions.is_permission_denial_text(text_content):
+                    items.append(_make_permission_denial_item(
+                        block.get("tool_name") or "", tuid, block.get("tool_input"), text_content, ts
+                    ))
     elif kind == "result":
+        denials = obj.get("permission_denials")
+        if isinstance(denials, list):
+            for entry in denials:
+                if not isinstance(entry, dict):
+                    continue
+                d_tool = entry.get("tool_name") or entry.get("tool") or entry.get("name") or ""
+                d_id = entry.get("tool_use_id") or entry.get("id") or ""
+                d_input = entry.get("tool_input") if isinstance(entry.get("tool_input"), dict) else (
+                    entry.get("input") if isinstance(entry.get("input"), dict) else None
+                )
+                d_msg = _coerce_text(entry.get("message") or entry.get("reason") or entry.get("error") or "")
+                items.append(_make_permission_denial_item(d_tool, d_id, d_input, d_msg, ts))
         items.append({"kind": "system_result", "duration_ms": obj.get("duration_ms"),
                       "num_turns": obj.get("num_turns"), "cost_usd": obj.get("total_cost_usd"),
                       "usage": obj.get("usage"), "is_error": bool(obj.get("is_error")),
@@ -4857,9 +4964,16 @@ def _normalize_claude_line(obj):
         if isinstance(content, list):
             for block in content:
                 if isinstance(block, dict) and block.get("type") == "tool_result":
-                    items.append({"kind": "tool_result", "tool_use_id": block.get("tool_use_id"),
-                                  "content": _result_text(block.get("content")),
-                                  "is_error": bool(block.get("is_error")), "timestamp": ts})
+                    text_content = _result_text(block.get("content"))
+                    is_err = bool(block.get("is_error"))
+                    tuid = block.get("tool_use_id")
+                    items.append({"kind": "tool_result", "tool_use_id": tuid,
+                                  "content": text_content,
+                                  "is_error": is_err, "timestamp": ts})
+                    if is_err and _permissions.is_permission_denial_text(text_content):
+                        items.append(_make_permission_denial_item(
+                            block.get("tool_name") or "", tuid, block.get("tool_input"), text_content, ts
+                        ))
     elif kind == "assistant":
         for block in content or []:
             if not isinstance(block, dict):
@@ -4929,7 +5043,7 @@ def _session_items(source, key, after):
         if skipped:
             meta["skipped_items"] = skipped
 
-    items = [dict(it) for it in raw_items]
+    items = _enrich_permission_denials(raw_items, cwd=meta.get("cwd"), transport=meta.get("transport"))
     total = len(items)
     try:
         after = int(after)
@@ -5548,7 +5662,8 @@ def _spawn_agy_run_thread(
     RUNS_DIR.mkdir(parents=True, exist_ok=True)
     now = _iso(_utcnow())
     agy_model = _providers.resolve_agy_model(model, effort=effort)
-    agy_mode = "plan" if permission_mode == "plan" else "accept-edits"
+    agy_mode = "plan" if permission_mode == "plan" else ("auto" if permission_mode in ("auto", "dontAsk") else "accept-edits")
+    agy_add_dirs = _permissions.get_effective_additional_dirs(cwd=cwd)
 
     with events_path.open("a", encoding="utf-8", newline="\n") as handle:
         handle.write(json.dumps({
@@ -5570,7 +5685,9 @@ def _spawn_agy_run_thread(
             "--output-format",
             "stream-json",
         ]
-        if permission_mode != "plan":
+        for extra_dir in agy_add_dirs:
+            c += ["--add-dir", extra_dir]
+        if permission_mode not in ("plan", "manual"):
             c.append("--dangerously-skip-permissions")
         if _providers.is_valid_uuid(conv_arg):
             c += ["--conversation", str(conv_arg).strip()]
@@ -5990,8 +6107,19 @@ def _thread_env(thread_id):
     return env
 
 
+def _cold_worker_permission_mode(mode):
+    """Map API permission modes to values accepted by howl.exe / packrun.ps1 (acceptEdits, plan, default)."""
+    cleaned = str(mode or "acceptEdits").strip()
+    if cleaned == "plan":
+        return "plan"
+    if cleaned == "manual":
+        return "default"
+    return "acceptEdits"
+
+
 def _launch_worker(model, cwd, permission_mode, run_id, label, task_file, resume_session_id="", effort="", role="", parent_session_id=""):
     env = _thread_env("harness:%s" % run_id)
+    cold_mode = _cold_worker_permission_mode(permission_mode)
     parent_ref = _safe_optional_parent_ref(parent_session_id) or ""
     howl_bin = _find_howl_bin()
     if howl_bin:
@@ -6000,7 +6128,7 @@ def _launch_worker(model, cwd, permission_mode, run_id, label, task_file, resume
             "--repo", str(ROOT),
             "--model", model,
             "--cwd", cwd,
-            "--permission-mode", permission_mode,
+            "--permission-mode", cold_mode,
             "--run-id", run_id,
             "--sender", "user",
             "--task-file", task_file,
@@ -6021,7 +6149,7 @@ def _launch_worker(model, cwd, permission_mode, run_id, label, task_file, resume
         "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", RUN_WORKER,
         "-Model", model,
         "-Cwd", cwd,
-        "-PermissionMode", permission_mode,
+        "-PermissionMode", cold_mode,
         "-RunId", run_id,
         "-Sender", "user",
         "-TaskFile", task_file,
@@ -6039,22 +6167,31 @@ def _launch_worker(model, cwd, permission_mode, run_id, label, task_file, resume
     return _spawn_detached(args, cwd=cwd, env=env)
 
 
+_PS_SINGLE_QUOTES = ("'", "\u2018", "\u2019", "\u201a", "\u201b")
+
+
 def _ps_quote(value):
-    return "'" + str(value).replace("'", "''") + "'"
+    s = str(value)
+    for q in _PS_SINGLE_QUOTES:
+        s = s.replace(q, q + q)
+    return "'" + s + "'"
 
 
-def _spawn_claude_reply(session_id, cwd, task_file, model="", effort=""):
+def _spawn_claude_reply(session_id, cwd, task_file, model="", effort="", permission_mode="acceptEdits"):
+    cli_mode = _permissions.normalize_claude_cli_permission_mode(permission_mode)
     extra_flags = ""
     if model:
         extra_flags += " --model " + _ps_quote(model)
     if effort:
         extra_flags += " --effort " + _ps_quote(effort)
+    for extra_dir in _permissions.get_effective_additional_dirs(cwd=cwd):
+        extra_flags += " --add-dir " + _ps_quote(extra_dir)
     script = (
         "$ErrorActionPreference = 'Continue'; "
         "try { [System.IO.File]::ReadAllText(%s, [System.Text.Encoding]::UTF8) | claude --resume %s%s -p "
-        "--permission-mode acceptEdits --output-format stream-json --verbose | Out-Null } "
+        "--permission-mode %s --output-format stream-json --verbose | Out-Null } "
         "catch { } finally { Remove-Item -LiteralPath %s -Force -ErrorAction SilentlyContinue }"
-    ) % (_ps_quote(task_file), _ps_quote(session_id), extra_flags, _ps_quote(task_file))
+    ) % (_ps_quote(task_file), _ps_quote(session_id), extra_flags, _ps_quote(cli_mode), _ps_quote(task_file))
     return _spawn_detached(
         ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script],
         cwd=cwd,
@@ -6086,7 +6223,8 @@ class _WarmWorker:
 
     def __init__(self, session_key, source, session_id, cwd, model="", effort="",
                  permission_mode="acceptEdits", run_id="", label="", new_session=False,
-                 auto_close_after_turn=False, on_evict=None):
+                 auto_close_after_turn=False, on_evict=None, add_dirs=None,
+                 permissions_fingerprint=None):
         self.session_key = session_key
         self.source = source
         self.session_id = session_id
@@ -6094,6 +6232,16 @@ class _WarmWorker:
         self.model = model or ""
         self.effort = effort or ""
         self.permission_mode = permission_mode or "acceptEdits"
+        self.add_dirs = (
+            tuple(add_dirs)
+            if add_dirs is not None
+            else tuple(_permissions.get_effective_additional_dirs(cwd=cwd))
+        )
+        self.permissions_fingerprint = (
+            permissions_fingerprint
+            if permissions_fingerprint is not None
+            else _permissions.get_permissions_fingerprint(cwd=cwd)
+        )
         self.run_id = run_id or ""
         self.label = label or ""
         self.new_session = bool(new_session)
@@ -6109,8 +6257,29 @@ class _WarmWorker:
         self._meta_path = (RUNS_DIR / ("%s.meta.json" % self.run_id)) if self.source == "harness" and self.run_id else None
         self._events_path = (RUNS_DIR / ("%s.events.jsonl" % self.run_id)) if self.source == "harness" and self.run_id else None
 
-    def matches(self, model, effort):
-        return (model or "") == self.model and (effort or "") == self.effort
+    def matches(self, model, effort, permission_mode=None, add_dirs=None, permissions_fingerprint=None):
+        if (model or "") != self.model or (effort or "") != self.effort:
+            return False
+        if permission_mode is not None:
+            want_mode = _permissions.normalize_claude_cli_permission_mode(permission_mode)
+            have_mode = _permissions.normalize_claude_cli_permission_mode(self.permission_mode)
+            if want_mode != have_mode:
+                return False
+        if add_dirs is not None and tuple(add_dirs) != self.add_dirs:
+            return False
+        if permissions_fingerprint is not None and permissions_fingerprint != self.permissions_fingerprint:
+            return False
+        return True
+
+    def _cleanup_settings_override(self):
+        with self._lock:
+            path = self._settings_override_path
+            self._settings_override_path = None
+        if path:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
 
     def is_alive(self):
         return self.proc is not None and self.proc.poll() is None
@@ -6143,8 +6312,19 @@ class _WarmWorker:
             self.session_id = str(uuid.uuid4())
             self.new_session = True
 
+        add_dir_flags = []
+        for extra_dir in self.add_dirs:
+            try:
+                safe_dir = _permissions.validate_directory(extra_dir, must_exist=True)
+            except ValueError:
+                continue
+            add_dir_flags += ["--add-dir", safe_dir]
+
+        raw_mode = self.permission_mode if self.permission_mode in ALLOWED_PERMISSION_MODES else "acceptEdits"
+        cli_mode = _permissions.normalize_claude_cli_permission_mode(raw_mode)
+
         if self.source == "claude":
-            cmd = [claude_exe] + stream_flags + ["--permission-mode", "acceptEdits"]
+            cmd = [claude_exe] + stream_flags + ["--permission-mode", cli_mode] + add_dir_flags
             if self.new_session:
                 cmd += ["--session-id", self.session_id]
             else:
@@ -6154,22 +6334,22 @@ class _WarmWorker:
             if self.effort:
                 cmd += ["--effort", self.effort]
         else:
-            mode = self.permission_mode if self.permission_mode in ALLOWED_PERMISSION_MODES else "acceptEdits"
-            cli_args = list(stream_flags) + ["--permission-mode", mode]
+            cli_args = list(stream_flags) + ["--permission-mode", cli_mode] + add_dir_flags
             if self.session_id and not self.new_session:
                 cli_args += ["--resume", self.session_id]
             elif self.session_id and self.new_session:
                 cli_args += ["--session-id", self.session_id]
             if self.effort:
                 cli_args += ["--effort", self.effort]
-            if mode != "plan":
+            if cli_mode != "plan":
                 cli_args += ["--allowedTools", ",".join(_HARNESS_ALLOWED_TOOLS)]
 
             if self.model.startswith("claude-"):
                 claude_alias_map = {"claude-fable": "fable", "claude-opus": "opus", "claude-sonnet": "sonnet"}
                 cli_model = claude_alias_map.get(self.model, "opus")
                 cmd = [claude_exe, "--model", cli_model] + cli_args
-            elif self.model == "local-qwen":
+            elif self.model == "local-qwen" or self.model.startswith("ollama/"):
+                ollama_tag = self.model[len("ollama/"):] if self.model.startswith("ollama/") else "qwen4:35b-a3b"
                 local_cfg = pathlib.Path.home() / ".claude" / "worker-profiles" / "local-qwen"
                 local_cfg.mkdir(parents=True, exist_ok=True)
                 env["ANTHROPIC_BASE_URL"] = "http://127.0.0.1:11434"
@@ -6177,7 +6357,14 @@ class _WarmWorker:
                 env["ANTHROPIC_API_KEY"] = ""
                 env["CLAUDE_CONFIG_DIR"] = str(local_cfg)
                 env["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] = "60000"
-                cmd = [claude_exe, "--model", "qwen4:35b-a3b"] + cli_args
+                override_path = None
+                try:
+                    override_path = _permissions.write_temp_permissions_settings(cwd=self.cwd)
+                except OSError:
+                    override_path = None
+                self._settings_override_path = override_path
+                extra_settings = ["--settings", override_path] if override_path else []
+                cmd = [claude_exe, "--model", ollama_tag] + extra_settings + cli_args
             else:
                 wrapper = _find_ccr_wrapper()
                 if wrapper is None:
@@ -6186,7 +6373,7 @@ class _WarmWorker:
                     resolved = self.model
                 else:
                     resolved = _HARNESS_MODEL_MAP.get(self.model, _HARNESS_MODEL_MAP["deepseek"])
-                override_path = _providers.build_ccr_settings_override(resolved, env)
+                override_path = _providers.build_ccr_settings_override(resolved, env, cwd=self.cwd)
                 self._settings_override_path = override_path
                 extra_settings = ["--settings", override_path] if override_path else []
                 if os.name == "nt":
@@ -6208,14 +6395,18 @@ class _WarmWorker:
             kwargs["creationflags"] = CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
         else:
             kwargs["start_new_session"] = True
-        self.proc = subprocess.Popen(cmd, **kwargs)
+        try:
+            self.proc = subprocess.Popen(cmd, **kwargs)
+        except Exception:
+            self._cleanup_settings_override()
+            raise
         threading.Thread(target=self._reader_loop, daemon=True).start()
 
     def _reader_loop(self):
         proc = self.proc
-        if proc is None or proc.stdout is None:
-            return
         try:
+            if proc is None or proc.stdout is None:
+                return
             for raw_line in proc.stdout:
                 line = raw_line.rstrip("\r\n")
                 stripped = line.strip()
@@ -6286,7 +6477,7 @@ class _WarmWorker:
             if self.source == "harness" and was_busy and not self._closing:
                 now = _iso(_utcnow())
                 self._update_harness_meta({"status": "done", "updated_at": now, "finished_at": now})
-            if self.auto_close_after_turn:
+            if self.auto_close_after_turn and proc is not None:
                 try:
                     if proc.stdin:
                         proc.stdin.close()
@@ -6304,12 +6495,7 @@ class _WarmWorker:
                         self._on_evict(self)
                     except Exception:
                         pass
-            if self._settings_override_path:
-                try:
-                    os.unlink(self._settings_override_path)
-                except OSError:
-                    pass
-                self._settings_override_path = None
+            self._cleanup_settings_override()
 
     def send_turn(self, prompt_text, display_text=None, clear_pending_compaction=False):
         with self._lock:
@@ -6358,6 +6544,7 @@ class _WarmWorker:
                 _kill_pid_tree(proc.pid)
         with self._lock:
             self.busy = False
+        self._cleanup_settings_override()
 
 
 class _WarmSessionPool:
@@ -6426,6 +6613,8 @@ class _WarmSessionPool:
                      run_id="", label="", new_session=False, display_text=None,
                      auto_close_after_turn=False, clear_pending_compaction=False):
         self._ensure_reaper()
+        eff_add_dirs = tuple(_permissions.get_effective_additional_dirs(cwd=cwd))
+        eff_fp = _permissions.get_permissions_fingerprint(cwd=cwd)
         old_worker = None
         worker = None
         with self._lock:
@@ -6436,7 +6625,13 @@ class _WarmSessionPool:
             if cur is not None:
                 if cur.busy:
                     raise RuntimeError("session is already busy")
-                if not cur.matches(model, effort):
+                if not cur.matches(
+                    model,
+                    effort,
+                    permission_mode=permission_mode,
+                    add_dirs=eff_add_dirs,
+                    permissions_fingerprint=eff_fp,
+                ):
                     old_worker = self._workers.pop(session_key)
                 else:
                     worker = cur
@@ -6456,6 +6651,8 @@ class _WarmSessionPool:
                 new_session=new_session,
                 auto_close_after_turn=auto_close_after_turn,
                 on_evict=lambda w: self._evict_worker(session_key, w),
+                add_dirs=eff_add_dirs,
+                permissions_fingerprint=eff_fp,
             )
             worker.start()
             with self._lock:
@@ -7286,6 +7483,29 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             if path == "/api/projects" and len(parts) == 2:
                 self._json(200, {"projects": [], "thread_projects": {}})
                 return
+            if path == "/api/permissions" and len(parts) == 2:
+                scope_d = str(query.get("scope", ["user"])[0] or "user").strip().lower()
+                if scope_d not in _permissions.VALID_SCOPES:
+                    self._json(400, {"error": "invalid scope"})
+                    return
+                self._json(200, {
+                    "ok": True,
+                    "scope": scope_d,
+                    "cwd": "~/projects/acme-api" if scope_d == "project" else "",
+                    "settings_path": "~/projects/acme-api/.claude/settings.local.json" if scope_d == "project" else "~/.claude/settings.json",
+                    "exists": True,
+                    "allow": ["Bash(git status:*)", "Bash(python -m unittest:*)"],
+                    "deny": list(_permissions.PROTECTED_DENY_PATTERNS),
+                    "additional_directories": [],
+                    "protected_deny": list(_permissions.PROTECTED_DENY_PATTERNS),
+                    "agy": {
+                        "settings_path": "~/.gemini/antigravity-cli/settings.json",
+                        "exists": True,
+                        "allow": [],
+                        "deny": [],
+                    },
+                })
+                return
             if path == "/api/setup/hardware" and len(parts) == 3:
                 cat = _recommender.load_model_catalog(refresh_remote=False, ccr_paths=[])
                 self._json(200, {"hardware": _demo_data.DEMO_HARDWARE, "catalog_stats": cat.get("stats", {})})
@@ -7345,6 +7565,9 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/config" and len(parts) == 2:
             self._json(200, _get_ui_config())
+            return
+        if path == "/api/permissions" and len(parts) == 2:
+            self._get_permissions(query)
             return
         if path == "/api/routing/status" and len(parts) == 3:
             refresh = str(query.get("refresh", ["0"])[0]).lower() in ("1", "true", "yes")
@@ -7618,7 +7841,15 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
 
     def do_DELETE(self):
         try:
-            _path, parts, _query = self._route()
+            path, parts, _query = self._route()
+            if path == "/api/permissions/allow" and len(parts) == 3:
+                try:
+                    payload = self._read_json_body(max_bytes=1_000_000)
+                except (ValueError, UnicodeDecodeError):
+                    self._json(400, {"error": "invalid or oversized JSON body"})
+                    return
+                self._handle_permissions_remove(payload)
+                return
             if len(parts) == 3 and parts[:2] == ["api", "tasks"]:
                 try:
                     _delete_task(parts[2])
@@ -7727,6 +7958,12 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             payload = self._read_json_body(max_bytes=max_body)
         except (ValueError, UnicodeDecodeError):
             self._json(400, {"error": "invalid or oversized JSON body"})
+            return
+        if path == "/api/permissions/allow" and len(parts) == 3:
+            self._handle_permissions_allow(payload)
+            return
+        if path == "/api/permissions/remove" and len(parts) == 3:
+            self._handle_permissions_remove(payload)
             return
         if path == "/api/usage/overage":
             try:
@@ -8664,6 +8901,65 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 return
         self._json(202, {"ok": True, "id": meta["id"], "mode": "native_slash_compact"})
 
+    def _get_permissions(self, query):
+        scope = query.get("scope", ["user"])[0]
+        cwd = query.get("cwd", [""])[0]
+        try:
+            snap = _permissions.get_permissions_snapshot(scope=scope, cwd=cwd or None)
+        except ValueError as exc:
+            self._json(400, {"error": str(exc)})
+            return
+        except OSError as exc:
+            self._json(500, {"error": str(exc)})
+            return
+        self._json(200, snap)
+
+    def _handle_permissions_allow(self, payload):
+        if DEMO_MODE:
+            self._json(403, {"error": "Permissions cannot be modified in demo mode"})
+            return
+        if not isinstance(payload, dict):
+            self._json(400, {"error": "body must be a JSON object"})
+            return
+        try:
+            res = _permissions.add_permission(
+                scope=payload.get("scope", "user"),
+                cwd=payload.get("cwd"),
+                target=payload.get("target", "claude"),
+                rule=payload.get("rule"),
+                directory=payload.get("directory"),
+            )
+        except ValueError as exc:
+            self._json(400, {"error": str(exc)})
+            return
+        except OSError as exc:
+            self._json(500, {"error": str(exc)})
+            return
+        self._json(200, res)
+
+    def _handle_permissions_remove(self, payload):
+        if DEMO_MODE:
+            self._json(403, {"error": "Permissions cannot be modified in demo mode"})
+            return
+        if not isinstance(payload, dict):
+            self._json(400, {"error": "body must be a JSON object"})
+            return
+        try:
+            res = _permissions.remove_permission(
+                scope=payload.get("scope", "user"),
+                cwd=payload.get("cwd"),
+                target=payload.get("target", "claude"),
+                rule=payload.get("rule"),
+                directory=payload.get("directory"),
+            )
+        except ValueError as exc:
+            self._json(400, {"error": str(exc)})
+            return
+        except OSError as exc:
+            self._json(500, {"error": str(exc)})
+            return
+        self._json(200, res)
+
     def _post_reply(self, encoded, payload):
         message = payload.get("message")
         if not isinstance(message, str) or not message.strip():
@@ -8674,6 +8970,13 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if effort not in ALLOWED_EFFORTS:
             self._json(400, {"error": "invalid effort"})
             return
+        raw_req_mode = payload.get("permission_mode")
+        req_mode = None
+        if raw_req_mode is not None and str(raw_req_mode).strip() != "":
+            req_mode = str(raw_req_mode).strip()
+            if req_mode not in ALLOWED_PERMISSION_MODES:
+                self._json(400, {"error": "invalid permission_mode"})
+                return
         try:
             source, key = _decode_session_id(encoded)
         except ValueError:
@@ -8842,10 +9145,24 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     if recent_ctx and not msg_body.startswith("Previous turns for continuity:"):
                         prompt_to_send = "Previous turns for continuity:\n" + "\n".join(recent_ctx) + "\n\nNew message:\n" + msg_body
 
+                effective_mode = req_mode or meta.get("permission_mode")
+                if effective_mode not in ALLOWED_PERMISSION_MODES:
+                    effective_mode = "acceptEdits"
+                if req_mode and req_mode != meta.get("permission_mode"):
+                    mp_pm, _ = _find_harness_files(key)
+                    if mp_pm.is_file():
+                        try:
+                            _update_harness_meta_atomic(
+                                mp_pm,
+                                {"permission_mode": effective_mode, "updated_at": _iso(_utcnow())},
+                                run_id=key,
+                            )
+                        except OSError:
+                            pass
+                    meta["permission_mode"] = effective_mode
+
                 if route and route.get("transport") == "agy_cli":
-                    mode = meta.get("permission_mode")
-                    if mode not in ALLOWED_PERMISSION_MODES:
-                        mode = "acceptEdits"
+                    mode = effective_mode
                     run_id = key
                     if pending_brief:
                         existing_cid = None
@@ -8862,6 +9179,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     _WARM_POOL.stop("harness:%s" % run_id)
                     agy_meta_updates = {
                         "cwd": cwd,
+                        "permission_mode": mode,
                         "fallback_level": route.get("fallback_level", 0),
                         "fallback_notice": route.get("warning") or "",
                     }
@@ -8918,9 +9236,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
 
                 if warm_on or use_new_sid:
                     try:
-                        mode = meta.get("permission_mode")
-                        if mode not in ALLOWED_PERMISSION_MODES:
-                            mode = "acceptEdits"
+                        mode = effective_mode
                         run_id = key
                         if use_new_sid:
                             _WARM_POOL.stop("harness:%s" % run_id)
@@ -8963,9 +9279,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
 
                 task_file = _write_temp_text(prompt_to_send)
                 try:
-                    mode = meta.get("permission_mode")
-                    if mode not in ALLOWED_PERMISSION_MODES:
-                        mode = "acceptEdits"
+                    mode = effective_mode
                     run_id = key
                     existing_label = meta.get("label") or ""
                     _WARM_POOL.stop("harness:%s" % run_id)
@@ -8999,6 +9313,10 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     self._json(500, {"error": "could not start worker: %s" % exc})
                 return
 
+        claude_mode = req_mode or meta.get("permission_mode") or "acceptEdits"
+        if claude_mode not in ALLOWED_PERMISSION_MODES:
+            claude_mode = "acceptEdits"
+
         if warm_on:
             try:
                 _WARM_POOL.send_message(
@@ -9009,6 +9327,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     prompt_text=msg_body,
                     model=req_model,
                     effort=effort,
+                    permission_mode=claude_mode,
                 )
                 self._json(202, {"ok": True, "warm": True, "consulted_alphas": consulted_alphas, "consult_council_ids": consult_council_ids})
                 return
@@ -9020,7 +9339,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
 
         task_file = _write_temp_text(msg_body)
         try:
-            proc = _spawn_claude_reply(session_id, cwd, task_file, model=req_model, effort=effort)
+            proc = _spawn_claude_reply(session_id, cwd, task_file, model=req_model, effort=effort, permission_mode=claude_mode)
             _ACTIVE_CLAUDE_PROCS[meta["id"]] = proc.pid
             self._json(202, {"ok": True, "warm": False, "consulted_alphas": consulted_alphas, "consult_council_ids": consult_council_ids})
         except OSError as exc:

@@ -3710,6 +3710,357 @@ table.usage-table tr:last-child td { border-bottom: none; }
   flex-shrink: 0;
 }
 
+/* Permissions & Allowed Folders (Settings + Inline Refusal Card + Quick Add Folder Bar) */
+.perm-scope-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.perm-cwd-input {
+  flex: 1 1 240px;
+  min-width: 180px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 5px 10px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text);
+  outline: none;
+}
+.perm-cwd-input:focus { border-color: var(--border-strong); }
+.perm-path-note {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--dim);
+  word-break: break-all;
+}
+.perm-status {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--muted);
+  min-height: 16px;
+}
+.perm-status.ok { color: var(--ok); }
+.perm-status.err { color: var(--danger); }
+.perm-subsection {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.perm-subsection-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.perm-subsection-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+.perm-count-pill {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 1px 7px;
+}
+.perm-helper {
+  font-size: 11.5px;
+  color: var(--muted);
+  margin: 0;
+}
+.perm-filter-input {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 4px 9px;
+  font-size: 12px;
+  color: var(--text);
+  outline: none;
+  min-width: 170px;
+}
+.perm-filter-input:focus { border-color: var(--border-strong); }
+.perm-list {
+  max-height: 220px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.perm-empty {
+  font-size: 12px;
+  color: var(--dim);
+  font-style: italic;
+  padding: 4px 2px;
+}
+.perm-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 9px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text);
+}
+.perm-row-text {
+  min-width: 0;
+  flex: 1;
+  word-break: break-all;
+}
+.perm-row.protected {
+  border-color: var(--border-strong);
+  color: var(--muted);
+}
+.perm-lock-tag {
+  font-family: var(--font-sans);
+  font-size: 10.5px;
+  color: var(--warn);
+  border: 1px solid var(--border-strong);
+  background: var(--bg);
+  border-radius: 999px;
+  padding: 1px 7px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.perm-rm-btn {
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--dim);
+  border-radius: 6px;
+  width: 22px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: color 0.14s, background 0.14s, border-color 0.14s;
+}
+.perm-rm-btn:hover:not(:disabled) {
+  color: var(--danger);
+  background: var(--hover);
+  border-color: var(--border-strong);
+}
+.perm-rm-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.perm-add-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.perm-add-row input {
+  flex: 1 1 220px;
+  min-width: 160px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 5px 10px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text);
+  outline: none;
+}
+.perm-add-row input:focus { border-color: var(--border-strong); }
+.perm-agy-details {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 14px;
+}
+.perm-agy-details > summary {
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  list-style: none;
+}
+.perm-agy-details > summary::-webkit-details-marker { display: none; }
+.perm-agy-details-body {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* Inline Permission Refusal Card */
+.perm-denial-card {
+  background: var(--surface);
+  background: color-mix(in srgb, var(--warn) 8%, var(--surface));
+  border: 1px solid var(--warn);
+  border-left: 4px solid var(--warn);
+  border-radius: 12px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.perm-denial-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.perm-denial-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--text);
+}
+.perm-denial-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  background: var(--bg);
+  border: 1px solid var(--warn);
+  color: var(--warn);
+  font-size: 12px;
+  flex-shrink: 0;
+}
+.perm-denial-ts {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--dim);
+}
+.perm-denial-target {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text);
+  word-break: break-all;
+  white-space: pre-wrap;
+}
+.perm-denial-msg {
+  font-size: 12.5px;
+  color: var(--muted);
+  white-space: pre-wrap;
+  line-height: 1.48;
+}
+.perm-denial-protected {
+  background: var(--bg);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 12px;
+  color: var(--muted);
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.perm-denial-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.perm-denial-label {
+  font-size: 11.5px;
+  color: var(--muted);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.perm-denial-input {
+  flex: 1 1 220px;
+  min-width: 150px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 5px 9px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text);
+  outline: none;
+}
+.perm-denial-input:focus { border-color: var(--warn); }
+.perm-denial-actions {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.perm-denial-status {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.perm-denial-status.ok { color: var(--ok); }
+.perm-denial-status.err { color: var(--danger); }
+.perm-denial-card.dismissed {
+  padding: 7px 12px;
+  border-color: var(--border);
+  border-left-color: var(--dim);
+  background: var(--surface);
+  opacity: 0.78;
+}
+.perm-denial-card.dismissed .perm-denial-body {
+  display: none;
+}
+.perm-denial-restore-btn {
+  display: none;
+  font-size: 11px;
+  padding: 2px 8px;
+}
+.perm-denial-card.dismissed .perm-denial-restore-btn {
+  display: inline-flex;
+}
+
+/* Quick Add Folder Inline Bar above Composer */
+.quick-add-dir-bar {
+  display: none;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  padding: 7px 10px;
+}
+.quick-add-dir-bar.open { display: flex; }
+.quick-add-dir-bar input {
+  flex: 1 1 220px;
+  min-width: 160px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 4px 9px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text);
+  outline: none;
+}
+.quick-add-dir-bar input:focus { border-color: var(--claude); }
+
 @media (max-width: 900px) {
   .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
@@ -3972,12 +4323,34 @@ table.usage-table tr:last-child td { border-bottom: none; }
               <option value="max">max</option>
             </select>
           </label>
+          <label class="ctrl-group" for="replyPermMode">
+            <span>Mode</span>
+            <select class="ctrl-select" id="replyPermMode" disabled>
+              <option value="acceptEdits">Accept edits</option>
+              <option value="auto">Auto</option>
+              <option value="plan">Plan (read-only)</option>
+              <option value="manual">Manual (ask)</option>
+              <option value="dontAsk">Don't ask</option>
+            </select>
+          </label>
           <label class="ctrl-group ctrl-cwd-group" for="replyCwd">
             <span>Path</span>
             <input class="ctrl-select ctrl-cwd-input" id="replyCwd" type="text" list="recentCwds" placeholder="Working directory..." disabled>
           </label>
+          <button class="btn-ghost" id="replyAddDirBtn" type="button" title="Add an allowed folder to permissions settings" style="font-size:11.5px;padding:3px 9px">+ Folder</button>
           <input type="file" id="attachImgInput" accept="image/png,image/jpeg,image/webp,image/gif" style="display:none">
           <button class="btn-ghost" id="attachImgBtn" type="button" title="Attach image (or Ctrl+V paste / drag &amp; drop)" style="font-size:11.5px;padding:3px 9px">+ Image</button>
+        </div>
+        <div class="quick-add-dir-bar" id="quickAddDirBar" role="region" aria-label="Quick add allowed folder">
+          <span class="perm-denial-label">Allow folder</span>
+          <input id="quickAddDirInput" type="text" list="recentCwds" placeholder="Paste folder path (e.g. C:\code\other-repo)...">
+          <select class="ctrl-select" id="quickAddDirScope" aria-label="Permission scope">
+            <option value="user">User</option>
+            <option value="project">Project</option>
+          </select>
+          <button class="btn-send" id="quickAddDirSubmit" type="button" style="font-size:11.5px;padding:4px 10px">Add to Settings</button>
+          <button class="btn-ghost" id="quickAddDirClose" type="button" title="Close (Escape)" style="font-size:11px;padding:3px 7px">&times;</button>
+          <span class="perm-status" id="quickAddDirStatus" style="flex-basis:100%;min-height:0"></span>
         </div>
         <div class="mention-chips" id="mentionChipsRow" style="display:none"></div>
         <div class="attach-bar" id="attachmentBar"></div>
@@ -4288,9 +4661,10 @@ table.usage-table tr:last-child td { border-bottom: none; }
           <button type="button" class="settings-nav-item" data-settings-jump="sec-mapping">5. Model Mapping</button>
           <button type="button" class="settings-nav-item" data-settings-jump="sec-quota">6. Quota &amp; Low-Spend</button>
           <button type="button" class="settings-nav-item" data-settings-jump="sec-workspace">7. Workspace &amp; Alerts</button>
-          <button type="button" class="settings-nav-item" data-settings-jump="ccrManagerCard">8. CCR &amp; Providers</button>
-          <button type="button" class="settings-nav-item" data-settings-jump="sec-ngrok">9. Remote Access</button>
-          <button type="button" class="settings-nav-item" data-settings-jump="sec-updates">10. Auto-Updates</button>
+          <button type="button" class="settings-nav-item" data-settings-jump="sec-permissions">8. Permissions &amp; Folders</button>
+          <button type="button" class="settings-nav-item" data-settings-jump="ccrManagerCard">9. CCR &amp; Providers</button>
+          <button type="button" class="settings-nav-item" data-settings-jump="sec-ngrok">10. Remote Access</button>
+          <button type="button" class="settings-nav-item" data-settings-jump="sec-updates">11. Auto-Updates</button>
         </nav>
         <div class="settings-inner">
           <div class="settings-head">
@@ -4873,6 +5247,71 @@ table.usage-table tr:last-child td { border-bottom: none; }
           </div>
         </div>
 
+        <div class="settings-card" id="sec-permissions">
+          <div class="settings-card-head">
+            <div>
+              <h2>Permissions &amp; Allowed Folders</h2>
+              <p class="settings-card-sub">Manage tool allow rules and extra directories shared across Claude, CCR/OpenRouter, Ollama, and Antigravity runs.</p>
+            </div>
+          </div>
+          <div class="perm-scope-bar">
+            <div class="seg-group" role="group" aria-label="Permissions scope">
+              <button type="button" class="seg-btn active" id="permScopeUserBtn" data-perm-scope="user">User</button>
+              <button type="button" class="seg-btn" id="permScopeProjectBtn" data-perm-scope="project">Project</button>
+            </div>
+            <input class="perm-cwd-input" id="permProjectCwdInput" type="text" list="recentCwds" placeholder="Project folder path (used for Project scope)...">
+            <button class="btn-ghost" id="permReloadBtn" type="button" style="font-size:12px;padding:5px 11px">Reload</button>
+          </div>
+          <div class="perm-path-note" id="permSettingsPath">Loading permissions...</div>
+          <div class="perm-status" id="permStatusMsg" role="status" aria-live="polite"></div>
+
+          <div class="perm-subsection">
+            <div class="perm-subsection-head">
+              <span class="perm-subsection-title">Allowed Folders <span class="perm-count-pill" id="permDirCount">0</span></span>
+            </div>
+            <p class="perm-helper">Passed via --add-dir to Claude, CCR/OpenRouter, Ollama, and Antigravity sessions.</p>
+            <div class="perm-list" id="permDirList"></div>
+            <div class="perm-add-row">
+              <input id="permAddDirInput" type="text" list="recentCwds" placeholder="e.g. C:\code\other-repo">
+              <button class="btn-ghost" id="permAddDirBtn" type="button" style="font-size:12px;padding:5px 12px">Add Folder</button>
+            </div>
+          </div>
+
+          <div class="perm-subsection">
+            <div class="perm-subsection-head">
+              <span class="perm-subsection-title">Claude / CCR / Ollama Allow Rules <span class="perm-count-pill" id="permRuleCount">0</span></span>
+              <input class="perm-filter-input" id="permRuleFilter" type="search" placeholder="Filter rules...">
+            </div>
+            <div class="perm-list" id="permRuleList"></div>
+            <div class="perm-add-row">
+              <input id="permAddRuleInput" type="text" placeholder="e.g. Bash(pytest:*) or Read(C:/code/repo/**)">
+              <button class="btn-ghost" id="permAddRuleBtn" type="button" style="font-size:12px;padding:5px 12px">Add Rule</button>
+            </div>
+          </div>
+
+          <details class="perm-agy-details" id="permAgyDetails">
+            <summary>
+              <span class="perm-subsection-title">Antigravity (agy) Allow Rules (user-global) <span class="perm-count-pill" id="permAgyCount">0</span></span>
+              <span class="perm-path-note" id="permAgyPath"></span>
+            </summary>
+            <div class="perm-agy-details-body">
+              <div class="perm-list" id="permAgyRuleList"></div>
+              <div class="perm-add-row">
+                <input id="permAddAgyRuleInput" type="text" placeholder="e.g. Bash(pytest:*)">
+                <button class="btn-ghost" id="permAddAgyRuleBtn" type="button" style="font-size:12px;padding:5px 12px">Add agy Rule</button>
+              </div>
+            </div>
+          </details>
+
+          <div class="perm-subsection">
+            <div class="perm-subsection-head">
+              <span class="perm-subsection-title">&#128274; Protected Deny Rules <span class="perm-count-pill" id="permDenyCount">0</span></span>
+              <span class="perm-lock-tag">Protected &mdash; cannot be removed from UI</span>
+            </div>
+            <div class="perm-list" id="permDenyList"></div>
+          </div>
+        </div>
+
         <div class="settings-card" id="ccrManagerCard">
           <div class="settings-card-head">
             <div>
@@ -5212,9 +5651,11 @@ table.usage-table tr:last-child td { border-bottom: none; }
       <div class="field">
         <label for="newMode">Permission Mode</label>
         <select id="newMode">
-          <option value="acceptEdits">acceptEdits</option>
-          <option value="plan">plan (read-only)</option>
-          <option value="default">default</option>
+          <option value="acceptEdits" selected>Accept edits</option>
+          <option value="auto">Auto</option>
+          <option value="plan">Plan (read-only)</option>
+          <option value="manual">Manual (ask)</option>
+          <option value="dontAsk">Don't ask</option>
         </select>
       </div>
       <div class="field">
@@ -5422,6 +5863,10 @@ table.usage-table tr:last-child td { border-bottom: none; }
     replyInFlight: false,
     stopInFlight: false,
     controlsSyncedFor: null,
+    lastPermModeSyncId: "",
+    permScope: "user",
+    permSnapshot: null,
+    permLoading: false,
     userClearedActive: false,
     defaultCwd: "",
     recentCwds: [],
@@ -5876,7 +6321,38 @@ table.usage-table tr:last-child td { border-bottom: none; }
     replyError: document.getElementById("replyError"),
     replyModel: document.getElementById("replyModel"),
     replyEffort: document.getElementById("replyEffort"),
+    replyPermMode: document.getElementById("replyPermMode"),
     replyCwd: document.getElementById("replyCwd"),
+    replyAddDirBtn: document.getElementById("replyAddDirBtn"),
+    quickAddDirBar: document.getElementById("quickAddDirBar"),
+    quickAddDirInput: document.getElementById("quickAddDirInput"),
+    quickAddDirScope: document.getElementById("quickAddDirScope"),
+    quickAddDirSubmit: document.getElementById("quickAddDirSubmit"),
+    quickAddDirClose: document.getElementById("quickAddDirClose"),
+    quickAddDirStatus: document.getElementById("quickAddDirStatus"),
+    permScopeUserBtn: document.getElementById("permScopeUserBtn"),
+    permScopeProjectBtn: document.getElementById("permScopeProjectBtn"),
+    permProjectCwdInput: document.getElementById("permProjectCwdInput"),
+    permReloadBtn: document.getElementById("permReloadBtn"),
+    permSettingsPath: document.getElementById("permSettingsPath"),
+    permStatusMsg: document.getElementById("permStatusMsg"),
+    permDirCount: document.getElementById("permDirCount"),
+    permDirList: document.getElementById("permDirList"),
+    permAddDirInput: document.getElementById("permAddDirInput"),
+    permAddDirBtn: document.getElementById("permAddDirBtn"),
+    permRuleCount: document.getElementById("permRuleCount"),
+    permRuleFilter: document.getElementById("permRuleFilter"),
+    permRuleList: document.getElementById("permRuleList"),
+    permAddRuleInput: document.getElementById("permAddRuleInput"),
+    permAddRuleBtn: document.getElementById("permAddRuleBtn"),
+    permAgyDetails: document.getElementById("permAgyDetails"),
+    permAgyCount: document.getElementById("permAgyCount"),
+    permAgyPath: document.getElementById("permAgyPath"),
+    permAgyRuleList: document.getElementById("permAgyRuleList"),
+    permAddAgyRuleInput: document.getElementById("permAddAgyRuleInput"),
+    permAddAgyRuleBtn: document.getElementById("permAddAgyRuleBtn"),
+    permDenyCount: document.getElementById("permDenyCount"),
+    permDenyList: document.getElementById("permDenyList"),
     replyInput: document.getElementById("replyInput"),
     composerStopBtn: document.getElementById("composerStopBtn"),
     replySend: document.getElementById("replySend"),
@@ -6565,6 +7041,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
     } else if (isSettings) {
       syncSettingsView();
       fetchConfig();
+      loadPermissionsPanel();
       if (window._fetchCcrStatus) window._fetchCcrStatus();
       if (window._fetchAdvisorHardware) window._fetchAdvisorHardware();
     } else if (state.activeCouncilId) {
@@ -7708,6 +8185,9 @@ table.usage-table tr:last-child td { border-bottom: none; }
     el.replySend.disabled = !canReply;
     el.replyModel.disabled = busy || !canReply;
     el.replyEffort.disabled = busy || !canReply;
+    if (el.replyPermMode) {
+      el.replyPermMode.disabled = busy || !canReply;
+    }
     if (el.replyCwd) {
       el.replyCwd.disabled = busy || !canReply;
       el.replyCwd.title = meta.git_branch ? ("branch: " + meta.git_branch) : (meta.cwd || "");
@@ -7836,6 +8316,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
     "sec-mapping",
     "sec-quota",
     "sec-workspace",
+    "sec-permissions",
     "ccrManagerCard",
     "sec-ngrok",
     "sec-updates",
@@ -7872,12 +8353,25 @@ table.usage-table tr:last-child td { border-bottom: none; }
     if (state.view === "usage") fetchUsage();
   }
 
+  const VALID_PERM_MODES = ["acceptEdits", "auto", "plan", "manual", "dontAsk"];
+
+  function normalizePermMode(mode) {
+    const raw = String(mode || "").trim();
+    if (!raw || raw === "default") return "acceptEdits";
+    return VALID_PERM_MODES.includes(raw) ? raw : "acceptEdits";
+  }
+
   function syncComposerControls(meta) {
     if (!meta) {
       state.controlsSyncedFor = null;
+      state.lastPermModeSyncId = "";
       el.replyModel.innerHTML = "";
       el.replyModel.disabled = true;
       el.replyEffort.disabled = true;
+      if (el.replyPermMode) {
+        el.replyPermMode.value = "acceptEdits";
+        el.replyPermMode.disabled = true;
+      }
       if (el.replyCwd) {
         el.replyCwd.value = "";
         el.replyCwd.disabled = true;
@@ -7887,6 +8381,13 @@ table.usage-table tr:last-child td { border-bottom: none; }
     if (el.replyCwd && document.activeElement !== el.replyCwd && state.lastCwdSyncId !== (meta.id + "|" + (meta.cwd || ""))) {
       el.replyCwd.value = meta.cwd || "";
       state.lastCwdSyncId = meta.id + "|" + (meta.cwd || "");
+    }
+    if (el.replyPermMode && document.activeElement !== el.replyPermMode) {
+      const permKey = meta.id + "|" + (meta.permission_mode || "");
+      if (state.lastPermModeSyncId !== permKey) {
+        el.replyPermMode.value = normalizePermMode(meta.permission_mode);
+        state.lastPermModeSyncId = permKey;
+      }
     }
     const key = meta.id + "|" + meta.source + "|" + state.modelDisplayMode;
     if (state.controlsSyncedFor === key) return;
@@ -8691,6 +9192,320 @@ table.usage-table tr:last-child td { border-bottom: none; }
 
       det.appendChild(body);
       el.threadInner.appendChild(det);
+      return;
+    }
+
+    if (item.kind === "permission_denial") {
+      closeActiveWorkGroup(item.timestamp);
+      const cardSessionId = state.activeId;
+      const card = document.createElement("div");
+      card.className = "perm-denial-card";
+
+      const head = document.createElement("div");
+      head.className = "perm-denial-head";
+
+      const titleWrap = document.createElement("div");
+      titleWrap.className = "perm-denial-title-wrap";
+      const iconEl = document.createElement("span");
+      iconEl.className = "perm-denial-icon";
+      iconEl.setAttribute("aria-hidden", "true");
+      iconEl.textContent = item.protected_blocked ? "\uD83D\uDD12" : "\uD83D\uDEE1";
+      const titleText = document.createElement("span");
+      const toolLabel = toText(item.tool_name).trim() || "Tool";
+      titleText.textContent = "Permission required \u00b7 " + toolLabel;
+      titleWrap.appendChild(iconEl);
+      titleWrap.appendChild(titleText);
+      head.appendChild(titleWrap);
+
+      const headRight = document.createElement("div");
+      headRight.style.display = "inline-flex";
+      headRight.style.alignItems = "center";
+      headRight.style.gap = "8px";
+
+      const restoreBtn = document.createElement("button");
+      restoreBtn.type = "button";
+      restoreBtn.className = "btn-ghost perm-denial-restore-btn";
+      restoreBtn.textContent = "Show";
+      restoreBtn.addEventListener("click", function () {
+        card.classList.remove("dismissed");
+      });
+      headRight.appendChild(restoreBtn);
+
+      const tsEl = document.createElement("span");
+      tsEl.className = "perm-denial-ts";
+      tsEl.textContent = fmtClock(item.timestamp);
+      headRight.appendChild(tsEl);
+      head.appendChild(headRight);
+      card.appendChild(head);
+
+      const body = document.createElement("div");
+      body.className = "perm-denial-body";
+      body.style.display = "flex";
+      body.style.flexDirection = "column";
+      body.style.gap = "8px";
+
+      const targetSummary = toText(item.target_summary).trim();
+      if (targetSummary) {
+        const targetBox = document.createElement("div");
+        targetBox.className = "perm-denial-target";
+        targetBox.textContent = targetSummary;
+        body.appendChild(targetBox);
+      }
+
+      const refusalMsg = toText(item.message).trim();
+      if (refusalMsg) {
+        const msgBox = document.createElement("div");
+        msgBox.className = "perm-denial-msg";
+        msgBox.textContent = refusalMsg;
+        body.appendChild(msgBox);
+      }
+
+      if (item.protected_blocked) {
+        const lockBox = document.createElement("div");
+        lockBox.className = "perm-denial-protected";
+        const lockGlyph = document.createElement("span");
+        lockGlyph.setAttribute("aria-hidden", "true");
+        lockGlyph.textContent = "\uD83D\uDD12";
+        const lockText = document.createElement("span");
+        lockText.textContent = "Protected secret path (.env) \u2014 blocked by safety guardrail and cannot be allowed from WolfeDen.";
+        lockBox.appendChild(lockGlyph);
+        lockBox.appendChild(lockText);
+        body.appendChild(lockBox);
+
+        const dismissRow = document.createElement("div");
+        dismissRow.className = "perm-denial-actions";
+        const dismissBtn = document.createElement("button");
+        dismissBtn.type = "button";
+        dismissBtn.className = "btn-ghost";
+        dismissBtn.style.fontSize = "11.5px";
+        dismissBtn.style.padding = "4px 10px";
+        dismissBtn.textContent = "Dismiss";
+        dismissBtn.addEventListener("click", function () {
+          card.classList.add("dismissed");
+        });
+        dismissRow.appendChild(dismissBtn);
+        body.appendChild(dismissRow);
+      } else {
+        const activeCwd = (state.activeMeta && state.activeMeta.cwd)
+          || (el.replyCwd && el.replyCwd.value.trim())
+          || "";
+        const suggestedDir = toText(item.suggested_directory).trim();
+        const suggestedRule = toText(item.suggested_rule).trim();
+        const permTarget = toText(item.target).trim() || "claude";
+
+        const scopeRow = document.createElement("div");
+        scopeRow.className = "perm-denial-row";
+        const scopeLbl = document.createElement("span");
+        scopeLbl.className = "perm-denial-label";
+        scopeLbl.textContent = "Scope";
+        const scopeSel = document.createElement("select");
+        scopeSel.className = "ctrl-select";
+        const optUser = document.createElement("option");
+        optUser.value = "user";
+        optUser.textContent = "User (global)";
+        const optProj = document.createElement("option");
+        optProj.value = "project";
+        optProj.textContent = activeCwd ? "Project" : "Project (no cwd)";
+        optProj.disabled = !activeCwd;
+        scopeSel.appendChild(optUser);
+        scopeSel.appendChild(optProj);
+        scopeRow.appendChild(scopeLbl);
+        scopeRow.appendChild(scopeSel);
+        body.appendChild(scopeRow);
+
+        let dirInput = null;
+        if (suggestedDir) {
+          const dirRow = document.createElement("div");
+          dirRow.className = "perm-denial-row";
+          const dirLbl = document.createElement("span");
+          dirLbl.className = "perm-denial-label";
+          dirLbl.textContent = "Folder";
+          dirInput = document.createElement("input");
+          dirInput.type = "text";
+          dirInput.className = "perm-denial-input";
+          dirInput.value = suggestedDir;
+          dirRow.appendChild(dirLbl);
+          dirRow.appendChild(dirInput);
+          body.appendChild(dirRow);
+        }
+
+        let ruleInput = null;
+        if (suggestedRule) {
+          const ruleRow = document.createElement("div");
+          ruleRow.className = "perm-denial-row";
+          const ruleLbl = document.createElement("span");
+          ruleLbl.className = "perm-denial-label";
+          ruleLbl.textContent = "Rule";
+          ruleInput = document.createElement("input");
+          ruleInput.type = "text";
+          ruleInput.className = "perm-denial-input";
+          ruleInput.value = suggestedRule;
+          ruleRow.appendChild(ruleLbl);
+          ruleRow.appendChild(ruleInput);
+          body.appendChild(ruleRow);
+        }
+
+        const actionsRow = document.createElement("div");
+        actionsRow.className = "perm-denial-actions";
+        const statusLine = document.createElement("div");
+        statusLine.className = "perm-denial-status";
+
+        const actionButtons = [];
+        const setCardBusy = function (busy) {
+          for (const b of actionButtons) b.disabled = busy;
+          scopeSel.disabled = busy;
+          if (dirInput) dirInput.disabled = busy;
+          if (ruleInput) ruleInput.disabled = busy;
+        };
+
+        const runCardAllow = async function (kind, shouldRetry) {
+          const isDir = kind === "directory";
+          const effectiveTarget = isDir ? "claude" : (permTarget || "claude");
+          const scopeVal = effectiveTarget === "agy"
+            ? "user"
+            : (scopeSel.value === "project" ? "project" : "user");
+          const value = isDir
+            ? (dirInput ? dirInput.value.trim() : "")
+            : (ruleInput ? ruleInput.value.trim() : "");
+          if (!value) {
+            statusLine.className = "perm-denial-status err";
+            statusLine.textContent = isDir ? "Folder path cannot be empty." : "Rule cannot be empty.";
+            return;
+          }
+          const payload = { scope: scopeVal, target: effectiveTarget };
+          if (scopeVal === "project" && activeCwd) payload.cwd = activeCwd;
+          if (isDir) payload.directory = value;
+          else payload.rule = value;
+
+          setCardBusy(true);
+          statusLine.className = "perm-denial-status";
+          statusLine.textContent = "Saving to settings...";
+          try {
+            const res = await fetch("/api/permissions/allow", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(payload),
+            });
+            const data = await res.json().catch(function () { return {}; });
+            if (!res.ok) {
+              statusLine.className = "perm-denial-status err";
+              statusLine.textContent = data.error || ("Failed to save permission (HTTP " + res.status + ")");
+              return;
+            }
+            if (data.snapshot) {
+              if (effectiveTarget === "agy" && state.permScope === "project" && state.permSnapshot && data.snapshot.agy) {
+                state.permSnapshot.agy = data.snapshot.agy;
+                if (state.view === "settings") renderPermissionsPanel();
+              } else if (state.permScope === scopeVal) {
+                state.permSnapshot = data.snapshot;
+                if (state.view === "settings") renderPermissionsPanel();
+              }
+            }
+            const baseMsg = data.duplicate ? "Already allowed in settings" : "Saved to settings";
+            statusLine.className = "perm-denial-status ok";
+            if (shouldRetry) {
+              if (!cardSessionId || state.activeId !== cardSessionId || state.activeCouncilId) {
+                statusLine.textContent = baseMsg + " \u00b7 switch back to this thread to retry";
+              } else {
+                statusLine.textContent = baseMsg + " \u2014 sending retry...";
+                const retryOutcome = await sendReply(false, false, "Permission granted \u2014 please retry the blocked step.");
+                if (retryOutcome === "sent") {
+                  statusLine.className = "perm-denial-status ok";
+                  statusLine.textContent = baseMsg + " \u00b7 retry sent";
+                } else if (retryOutcome === "queued") {
+                  statusLine.className = "perm-denial-status ok";
+                  statusLine.textContent = baseMsg + " \u00b7 retry queued (waiting for turn to finish)";
+                } else if (retryOutcome === "confirm") {
+                  statusLine.className = "perm-denial-status ok";
+                  statusLine.textContent = baseMsg + " \u00b7 confirm routing modal to retry";
+                } else {
+                  statusLine.className = "perm-denial-status err";
+                  statusLine.textContent = baseMsg + " \u00b7 retry could not be sent (see composer error)";
+                }
+              }
+            } else {
+              statusLine.textContent = baseMsg;
+            }
+          } catch (err) {
+            statusLine.className = "perm-denial-status err";
+            statusLine.textContent = "Network error: " + (err && err.message ? err.message : String(err));
+          } finally {
+            setCardBusy(false);
+          }
+        };
+
+        if (suggestedDir) {
+          const addDirRetryBtn = document.createElement("button");
+          addDirRetryBtn.type = "button";
+          addDirRetryBtn.className = "btn-send";
+          addDirRetryBtn.style.fontSize = "11.5px";
+          addDirRetryBtn.style.padding = "5px 11px";
+          addDirRetryBtn.textContent = "Add Folder & Retry";
+          addDirRetryBtn.addEventListener("click", function () { runCardAllow("directory", true); });
+          actionsRow.appendChild(addDirRetryBtn);
+          actionButtons.push(addDirRetryBtn);
+
+          const addDirOnlyBtn = document.createElement("button");
+          addDirOnlyBtn.type = "button";
+          addDirOnlyBtn.className = "btn-ghost";
+          addDirOnlyBtn.style.fontSize = "11.5px";
+          addDirOnlyBtn.style.padding = "4px 10px";
+          addDirOnlyBtn.textContent = "Add Folder Only";
+          addDirOnlyBtn.addEventListener("click", function () { runCardAllow("directory", false); });
+          actionsRow.appendChild(addDirOnlyBtn);
+          actionButtons.push(addDirOnlyBtn);
+        }
+
+        if (suggestedRule) {
+          const allowRetryBtn = document.createElement("button");
+          allowRetryBtn.type = "button";
+          allowRetryBtn.className = suggestedDir ? "btn-ghost" : "btn-send";
+          allowRetryBtn.style.fontSize = "11.5px";
+          allowRetryBtn.style.padding = suggestedDir ? "4px 10px" : "5px 11px";
+          allowRetryBtn.textContent = "Allow & Retry";
+          allowRetryBtn.addEventListener("click", function () { runCardAllow("rule", true); });
+          actionsRow.appendChild(allowRetryBtn);
+          actionButtons.push(allowRetryBtn);
+
+          const allowSaveBtn = document.createElement("button");
+          allowSaveBtn.type = "button";
+          allowSaveBtn.className = "btn-ghost";
+          allowSaveBtn.style.fontSize = "11.5px";
+          allowSaveBtn.style.padding = "4px 10px";
+          allowSaveBtn.textContent = "Allow & Save";
+          allowSaveBtn.addEventListener("click", function () { runCardAllow("rule", false); });
+          actionsRow.appendChild(allowSaveBtn);
+          actionButtons.push(allowSaveBtn);
+        }
+
+        if (!suggestedDir && !suggestedRule) {
+          const openSettingsBtn = document.createElement("button");
+          openSettingsBtn.type = "button";
+          openSettingsBtn.className = "btn-send";
+          openSettingsBtn.style.fontSize = "11.5px";
+          openSettingsBtn.style.padding = "5px 11px";
+          openSettingsBtn.textContent = "Open Permissions Settings";
+          openSettingsBtn.addEventListener("click", function () { openPermissionsSettings(); });
+          actionsRow.appendChild(openSettingsBtn);
+        }
+
+        const dismissBtn = document.createElement("button");
+        dismissBtn.type = "button";
+        dismissBtn.className = "btn-ghost";
+        dismissBtn.style.fontSize = "11.5px";
+        dismissBtn.style.padding = "4px 10px";
+        dismissBtn.textContent = "Dismiss";
+        dismissBtn.addEventListener("click", function () {
+          card.classList.add("dismissed");
+        });
+        actionsRow.appendChild(dismissBtn);
+
+        body.appendChild(actionsRow);
+        body.appendChild(statusLine);
+      }
+
+      card.appendChild(body);
+      el.threadInner.appendChild(card);
       return;
     }
 
@@ -9615,6 +10430,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
   async function selectSession(id) {
     if (!id) return;
     closeHdrMoreMenu();
+    closeQuickAddDirBar();
     disconnectStream();
     state.activeCouncilId = null;
     state.activeCouncil = null;
@@ -9712,29 +10528,33 @@ table.usage-table tr:last-child td { border-bottom: none; }
     el.queuedMessagesBar.style.display = "flex";
   }
 
-  function enqueueActiveMessage() {
+  function enqueueActiveMessage(overrideMessage) {
     const key = activeQueueKey();
     if (!key) return false;
-    const rawMsg = el.replyInput.value.trim();
-    const attLines = state.attachments.map(function (a) { return "[Attached image: " + a.path + "]"; });
+    const hasOverride = typeof overrideMessage === "string" && overrideMessage.trim().length > 0;
+    const rawMsg = hasOverride ? overrideMessage.trim() : el.replyInput.value.trim();
+    const attLines = hasOverride ? [] : state.attachments.map(function (a) { return "[Attached image: " + a.path + "]"; });
     const msg = attLines.length ? (attLines.join("\n") + (rawMsg ? "\n\n" + rawMsg : "")) : rawMsg;
     if (!msg) return false;
     const list = Array.isArray(state.messageQueues[key]) ? state.messageQueues[key].slice() : [];
     list.push({
       id: "q_" + Date.now() + "_" + Math.random().toString(16).slice(2, 6),
       rawMsg: rawMsg,
-      attachments: state.attachments.slice(),
+      attachments: hasOverride ? [] : state.attachments.slice(),
       message: msg,
       model: el.replyModel ? el.replyModel.value : "",
       effort: el.replyEffort ? el.replyEffort.value : "",
+      permission_mode: el.replyPermMode ? el.replyPermMode.value : "",
       createdAt: new Date().toISOString(),
     });
     state.messageQueues[key] = list;
     saveMessageQueues();
-    el.replyInput.value = "";
-    el.replyInput.style.height = "auto";
-    state.attachments = [];
-    renderAttachmentBar();
+    if (!hasOverride) {
+      el.replyInput.value = "";
+      el.replyInput.style.height = "auto";
+      state.attachments = [];
+      renderAttachmentBar();
+    }
     renderQueuedMessagesBar();
     renderSidebar();
     el.composerStatus.textContent = "Queued (#" + list.length + ") — will send automatically when ready";
@@ -9750,14 +10570,16 @@ table.usage-table tr:last-child td { border-bottom: none; }
       updateHeader(state.activeMeta);
     }
     try {
+      const queuedBody = {
+        message: item.message,
+        model: item.model || "",
+        effort: item.effort || "",
+      };
+      if (item.permission_mode) queuedBody.permission_mode = item.permission_mode;
       const res = await fetch("/api/sessions/" + encodeURIComponent(sessionId) + "/reply", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          message: item.message,
-          model: item.model || "",
-          effort: item.effort || "",
-        }),
+        body: JSON.stringify(queuedBody),
       });
       const data = await res.json().catch(function () { return {}; });
       if (!res.ok) {
@@ -9935,30 +10757,34 @@ table.usage-table tr:last-child td { border-bottom: none; }
     });
   }
 
-  async function sendReply(forceApi, confirmApiFallback) {
+  async function sendReply(forceApi, confirmApiFallback, overrideMessage) {
     if (state.activeCouncilId) {
       await sendCouncilMessage();
-      return;
+      return "sent";
     }
-    const rawMsg = el.replyInput.value.trim();
-    const attLines = state.attachments.map(function (a) { return "[Attached image: " + a.path + "]"; });
+    const hasOverride = typeof overrideMessage === "string" && overrideMessage.trim().length > 0;
+    const rawMsg = hasOverride ? overrideMessage.trim() : el.replyInput.value.trim();
+    const attLines = hasOverride ? [] : state.attachments.map(function (a) { return "[Attached image: " + a.path + "]"; });
     const msg = attLines.length ? (attLines.join("\n") + (rawMsg ? "\n\n" + rawMsg : "")) : rawMsg;
-    if (!msg || !state.activeId) return;
-    if (forceApi !== true && confirmApiFallback !== true && isCurrentTargetBusy()) {
-      enqueueActiveMessage();
-      return;
+    if (!msg || !state.activeId) return "error";
+    if (forceApi !== true && confirmApiFallback !== true && (isCurrentTargetBusy() || state.replyInFlight)) {
+      return enqueueActiveMessage(hasOverride ? rawMsg : undefined) ? "queued" : "error";
     }
-    if (state.replyInFlight) return;
+    if (state.replyInFlight) return "error";
     el.replyError.classList.remove("show");
     el.replyError.textContent = "";
     state.replyInFlight = true;
     updateHeader(state.activeMeta);
+    let outcome = "error";
     try {
       const bodyPayload = {
         message: msg,
         model: el.replyModel.value,
         effort: el.replyEffort.value,
       };
+      if (el.replyPermMode && el.replyPermMode.value) {
+        bodyPayload.permission_mode = el.replyPermMode.value;
+      }
       if (el.replyCwd && el.replyCwd.value.trim()) {
         bodyPayload.cwd = el.replyCwd.value.trim();
       }
@@ -9973,9 +10799,10 @@ table.usage-table tr:last-child td { border-bottom: none; }
       if (!res.ok) {
         if (res.status === 409 && data && data.code === "API_FALLBACK_CONFIRM_REQUIRED") {
           openApiFallbackModal(data.preflight, data.error, function () {
-            sendReply(forceApi === true, true);
+            sendReply(forceApi === true, true, hasOverride ? rawMsg : undefined);
           });
-          return;
+          outcome = "confirm";
+          return outcome;
         }
         if (res.status === 409 && data && data.failover_blocked) {
           const fo = data.failover || {};
@@ -9991,11 +10818,15 @@ table.usage-table tr:last-child td { border-bottom: none; }
           el.replyError.textContent = data.error || ("Failed to send reply (HTTP " + res.status + ")");
         }
         el.replyError.classList.add("show");
+        outcome = "error";
       } else {
-        el.replyInput.value = "";
-        el.replyInput.style.height = "auto";
-        state.attachments = [];
-        renderAttachmentBar();
+        outcome = "sent";
+        if (!hasOverride) {
+          el.replyInput.value = "";
+          el.replyInput.style.height = "auto";
+          state.attachments = [];
+          renderAttachmentBar();
+        }
         if (Array.isArray(data.consulted_alphas) && data.consulted_alphas.length) {
           el.composerStatus.textContent = "Sent · Consulted @" + data.consulted_alphas.join(", @") + " in Council";
           fetchCouncils();
@@ -10015,10 +10846,12 @@ table.usage-table tr:last-child td { border-bottom: none; }
     } catch (err) {
       el.replyError.textContent = "Network error sending reply: " + err.message;
       el.replyError.classList.add("show");
+      outcome = "error";
     } finally {
       state.replyInFlight = false;
       updateHeader(state.activeMeta);
     }
+    return outcome;
   }
   if (el.replyError) {
     el.replyError.addEventListener("click", function (ev) {
@@ -13221,6 +14054,8 @@ table.usage-table tr:last-child td { border-bottom: none; }
       if (el.councilModal && el.councilModal.classList.contains("open")) { closeCouncilModal(); return; }
       if (el.taskModal && el.taskModal.classList.contains("open")) { closeTaskModal(); return; }
       if (el.overageModal && el.overageModal.classList.contains("open")) { closeOverageModal(); return; }
+      if (el.newModal && el.newModal.classList.contains("open")) { el.newModal.classList.remove("open"); return; }
+      if (el.quickAddDirBar && el.quickAddDirBar.classList.contains("open") && !state.cmdOpen) { closeQuickAddDirBar(); return; }
       if (state.drawerOpen && !state.cmdOpen && !el.newModal.classList.contains("open")) {
         setDrawerOpen(false);
       }
@@ -13364,6 +14199,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
     el.composerStopBtn.style.display = running ? "inline-flex" : "none";
     el.replyModel.disabled = true;
     el.replyEffort.disabled = true;
+    if (el.replyPermMode) el.replyPermMode.disabled = true;
     el.replyInput.disabled = false;
     el.replySend.disabled = false;
     el.replySend.textContent = running ? "Queue" : "Send";
@@ -13463,6 +14299,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
 
   async function selectCouncil(cid) {
     if (!cid) return;
+    closeQuickAddDirBar();
     disconnectStream();
     state.activeId = null;
     state.activeMeta = null;
@@ -13729,6 +14566,499 @@ table.usage-table tr:last-child td { border-bottom: none; }
         el.councilError.classList.add("show");
       } finally {
         el.startCouncilBtn.disabled = false;
+      }
+    });
+  }
+
+  /* Permissions & Allowed Folders Panel + Quick Add Folder Bar */
+  function setPermStatus(msg, kind) {
+    if (!el.permStatusMsg) return;
+    el.permStatusMsg.className = "perm-status" + (kind ? (" " + kind) : "");
+    el.permStatusMsg.textContent = msg || "";
+  }
+
+  function getEffectivePermCwd() {
+    const typed = el.permProjectCwdInput ? el.permProjectCwdInput.value.trim() : "";
+    if (typed) return typed;
+    return (state.activeMeta && state.activeMeta.cwd) || state.defaultCwd || "";
+  }
+
+  function openPermissionsSettings() {
+    switchView("settings");
+    requestAnimationFrame(function () {
+      const sec = document.getElementById("sec-permissions");
+      if (sec) {
+        setActiveSettingsNav("sec-permissions");
+        sec.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+    });
+  }
+
+  function buildPermRow(text, opts) {
+    const row = document.createElement("div");
+    row.className = "perm-row" + (opts && opts.protected ? " protected" : "");
+    const span = document.createElement("span");
+    span.className = "perm-row-text";
+    span.textContent = text;
+    row.appendChild(span);
+    if (opts && opts.protected) {
+      const lock = document.createElement("span");
+      lock.className = "perm-lock-tag";
+      lock.textContent = "\uD83D\uDD12 Protected";
+      row.appendChild(lock);
+    } else if (opts && opts.readOnly) {
+      const tag = document.createElement("span");
+      tag.className = "perm-lock-tag";
+      tag.style.color = "var(--muted)";
+      tag.textContent = "Read-only";
+      row.appendChild(tag);
+    } else if (opts && typeof opts.onRemove === "function") {
+      const rmBtn = document.createElement("button");
+      rmBtn.type = "button";
+      rmBtn.className = "perm-rm-btn";
+      rmBtn.title = "Remove";
+      rmBtn.setAttribute("aria-label", "Remove " + text);
+      rmBtn.textContent = "\u00d7";
+      rmBtn.addEventListener("click", function () {
+        rmBtn.disabled = true;
+        opts.onRemove().finally(function () {
+          rmBtn.disabled = false;
+        });
+      });
+      row.appendChild(rmBtn);
+    }
+    return row;
+  }
+
+  function renderPermEmpty(container, text) {
+    const div = document.createElement("div");
+    div.className = "perm-empty";
+    div.textContent = text;
+    container.replaceChildren(div);
+  }
+
+  function renderPermissionsPanel() {
+    const snap = state.permSnapshot;
+    const scope = state.permScope === "project" ? "project" : "user";
+    if (el.permScopeUserBtn) el.permScopeUserBtn.classList.toggle("active", scope === "user");
+    if (el.permScopeProjectBtn) el.permScopeProjectBtn.classList.toggle("active", scope === "project");
+
+    if (!snap || typeof snap !== "object") {
+      if (el.permSettingsPath) el.permSettingsPath.textContent = state.permLoading ? "Loading permissions..." : "No permissions loaded yet.";
+      return;
+    }
+
+    if (el.permSettingsPath) {
+      const pText = snap.settings_path ? String(snap.settings_path) : "(unknown settings path)";
+      el.permSettingsPath.textContent = pText + (snap.exists === false ? " (file will be created on first add)" : "");
+    }
+
+    const activeCwd = snap.cwd || getEffectivePermCwd();
+
+    // 1. Allowed Folders (additionalDirectories)
+    const dirs = Array.isArray(snap.additional_directories) ? snap.additional_directories : [];
+    if (el.permDirCount) el.permDirCount.textContent = String(dirs.length);
+    if (el.permDirList) {
+      if (!dirs.length) {
+        renderPermEmpty(el.permDirList, "No extra folders configured for this scope.");
+      } else {
+        const frag = document.createDocumentFragment();
+        for (const dirPath of dirs) {
+          frag.appendChild(buildPermRow(String(dirPath), {
+            onRemove: function () {
+              return postPermissionMutation("/api/permissions/remove", {
+                scope: scope,
+                cwd: scope === "project" ? activeCwd : undefined,
+                target: "claude",
+                directory: String(dirPath),
+              }, "Removed folder");
+            },
+          }));
+        }
+        el.permDirList.replaceChildren(frag);
+      }
+    }
+
+    // 2. Claude / CCR / Ollama Allow Rules
+    const allRules = Array.isArray(snap.allow) ? snap.allow : [];
+    const filterQ = (el.permRuleFilter ? el.permRuleFilter.value : "").trim().toLowerCase();
+    const filteredRules = filterQ
+      ? allRules.filter(function (r) { return String(r).toLowerCase().includes(filterQ); })
+      : allRules;
+    if (el.permRuleCount) {
+      el.permRuleCount.textContent = filterQ
+        ? (filteredRules.length + " / " + allRules.length)
+        : String(allRules.length);
+    }
+    if (el.permRuleList) {
+      if (!allRules.length) {
+        renderPermEmpty(el.permRuleList, "No allow rules in this scope.");
+      } else if (!filteredRules.length) {
+        renderPermEmpty(el.permRuleList, "No rules match \"" + filterQ + "\".");
+      } else {
+        const frag = document.createDocumentFragment();
+        for (const rule of filteredRules) {
+          frag.appendChild(buildPermRow(String(rule), {
+            onRemove: function () {
+              return postPermissionMutation("/api/permissions/remove", {
+                scope: scope,
+                cwd: scope === "project" ? activeCwd : undefined,
+                target: "claude",
+                rule: String(rule),
+              }, "Removed rule");
+            },
+          }));
+        }
+        el.permRuleList.replaceChildren(frag);
+      }
+    }
+
+    // 3. Antigravity (agy) Allow Rules (user-global)
+    const agy = (snap.agy && typeof snap.agy === "object") ? snap.agy : { allow: [], deny: [], settings_path: "", exists: false };
+    const agyRules = Array.isArray(agy.allow) ? agy.allow : [];
+    if (el.permAgyCount) el.permAgyCount.textContent = String(agyRules.length);
+    if (el.permAgyPath) {
+      el.permAgyPath.textContent = agy.settings_path ? String(agy.settings_path) : "";
+    }
+    if (el.permAgyRuleList) {
+      if (!agyRules.length) {
+        renderPermEmpty(el.permAgyRuleList, "No Antigravity (agy) allow rules configured.");
+      } else {
+        const frag = document.createDocumentFragment();
+        for (const rule of agyRules) {
+          frag.appendChild(buildPermRow(String(rule), {
+            onRemove: function () {
+              return postPermissionMutation("/api/permissions/remove", {
+                scope: "user",
+                target: "agy",
+                rule: String(rule),
+              }, "Removed agy rule");
+            },
+          }));
+        }
+        el.permAgyRuleList.replaceChildren(frag);
+      }
+    }
+
+    // 4. Protected Deny Rules (read-only)
+    const denySet = new Set();
+    const protectedList = Array.isArray(snap.protected_deny) ? snap.protected_deny : [];
+    const denyList = Array.isArray(snap.deny) ? snap.deny : [];
+    const mergedDeny = [];
+    for (const r of protectedList) {
+      const s = String(r);
+      if (!denySet.has(s)) {
+        denySet.add(s);
+        mergedDeny.push({ text: s, protected: true });
+      }
+    }
+    for (const r of denyList) {
+      const s = String(r);
+      if (!denySet.has(s)) {
+        denySet.add(s);
+        mergedDeny.push({ text: s, protected: false });
+      }
+    }
+    if (el.permDenyCount) el.permDenyCount.textContent = String(mergedDeny.length);
+    if (el.permDenyList) {
+      if (!mergedDeny.length) {
+        renderPermEmpty(el.permDenyList, "No deny rules configured.");
+      } else {
+        const frag = document.createDocumentFragment();
+        for (const entry of mergedDeny) {
+          frag.appendChild(buildPermRow(entry.text, { protected: entry.protected, readOnly: !entry.protected }));
+        }
+        el.permDenyList.replaceChildren(frag);
+      }
+    }
+  }
+
+  async function loadPermissionsPanel(silent) {
+    if (!el.permDirList) return;
+    if (el.permProjectCwdInput && !el.permProjectCwdInput.value.trim()) {
+      const prefill = (state.activeMeta && state.activeMeta.cwd) || state.defaultCwd || "";
+      if (prefill) el.permProjectCwdInput.value = prefill;
+    }
+    const scope = state.permScope === "project" ? "project" : "user";
+    const cwd = getEffectivePermCwd();
+    if (scope === "project" && !cwd) {
+      setPermStatus("Enter a project folder path to load Project scope permissions.", "err");
+      renderPermissionsPanel();
+      return;
+    }
+    state.permLoading = true;
+    if (!silent) setPermStatus("Loading permissions...", "");
+    try {
+      let url = "/api/permissions?scope=" + encodeURIComponent(scope);
+      if (cwd) url += "&cwd=" + encodeURIComponent(cwd);
+      const res = await fetch(url);
+      const data = await res.json().catch(function () { return {}; });
+      if (!res.ok) {
+        setPermStatus(data.error || ("Failed to load permissions (HTTP " + res.status + ")"), "err");
+        return;
+      }
+      state.permSnapshot = data;
+      renderPermissionsPanel();
+      if (!silent) setPermStatus("", "");
+    } catch (err) {
+      setPermStatus("Network error loading permissions: " + (err && err.message ? err.message : String(err)), "err");
+    } finally {
+      state.permLoading = false;
+    }
+  }
+
+  async function postPermissionMutation(endpoint, payload, successLabel) {
+    const cleanPayload = {};
+    for (const k of Object.keys(payload)) {
+      if (payload[k] !== undefined && payload[k] !== "") cleanPayload[k] = payload[k];
+    }
+    try {
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(cleanPayload),
+      });
+      const data = await res.json().catch(function () { return {}; });
+      if (!res.ok) {
+        setPermStatus(data.error || ("Request failed (HTTP " + res.status + ")"), "err");
+        return false;
+      }
+      if (data.snapshot) {
+        if (cleanPayload.target === "agy" && state.permScope === "project" && state.permSnapshot && data.snapshot.agy) {
+          state.permSnapshot.agy = data.snapshot.agy;
+          renderPermissionsPanel();
+        } else {
+          state.permSnapshot = data.snapshot;
+          renderPermissionsPanel();
+        }
+      } else {
+        await loadPermissionsPanel(true);
+      }
+      if (data.duplicate) {
+        setPermStatus("Already allowed", "ok");
+      } else {
+        setPermStatus(successLabel || "Updated permissions", "ok");
+      }
+      return true;
+    } catch (err) {
+      setPermStatus("Network error: " + (err && err.message ? err.message : String(err)), "err");
+      return false;
+    }
+  }
+
+  if (el.permScopeUserBtn) {
+    el.permScopeUserBtn.addEventListener("click", function () {
+      state.permScope = "user";
+      loadPermissionsPanel();
+    });
+  }
+  if (el.permScopeProjectBtn) {
+    el.permScopeProjectBtn.addEventListener("click", function () {
+      state.permScope = "project";
+      loadPermissionsPanel();
+    });
+  }
+  if (el.permReloadBtn) {
+    el.permReloadBtn.addEventListener("click", function () {
+      loadPermissionsPanel();
+    });
+  }
+  if (el.permProjectCwdInput) {
+    el.permProjectCwdInput.addEventListener("keydown", function (ev) {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        loadPermissionsPanel();
+      }
+    });
+  }
+  if (el.permRuleFilter) {
+    el.permRuleFilter.addEventListener("input", function () {
+      renderPermissionsPanel();
+    });
+  }
+
+  async function submitPermAddDir() {
+    if (!el.permAddDirInput) return;
+    const dir = el.permAddDirInput.value.trim();
+    if (!dir) {
+      setPermStatus("Enter a folder path to add.", "err");
+      return;
+    }
+    const scope = state.permScope === "project" ? "project" : "user";
+    const cwd = getEffectivePermCwd();
+    if (scope === "project" && !cwd) {
+      setPermStatus("Enter a project folder path first for Project scope.", "err");
+      return;
+    }
+    if (el.permAddDirBtn) el.permAddDirBtn.disabled = true;
+    try {
+      const ok = await postPermissionMutation("/api/permissions/allow", {
+        scope: scope,
+        cwd: scope === "project" ? cwd : undefined,
+        target: "claude",
+        directory: dir,
+      }, "Added folder");
+      if (ok) el.permAddDirInput.value = "";
+    } finally {
+      if (el.permAddDirBtn) el.permAddDirBtn.disabled = false;
+    }
+  }
+  if (el.permAddDirBtn) el.permAddDirBtn.addEventListener("click", submitPermAddDir);
+  if (el.permAddDirInput) {
+    el.permAddDirInput.addEventListener("keydown", function (ev) {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        submitPermAddDir();
+      }
+    });
+  }
+
+  async function submitPermAddRule(target, inputEl, btnEl, okMsg) {
+    if (!inputEl) return;
+    const rule = inputEl.value.trim();
+    if (!rule) {
+      setPermStatus("Enter an allow rule first.", "err");
+      return;
+    }
+    const scope = target === "agy"
+      ? "user"
+      : (state.permScope === "project" ? "project" : "user");
+    const cwd = getEffectivePermCwd();
+    if (scope === "project" && !cwd) {
+      setPermStatus("Enter a project folder path first for Project scope.", "err");
+      return;
+    }
+    if (btnEl) btnEl.disabled = true;
+    try {
+      const ok = await postPermissionMutation("/api/permissions/allow", {
+        scope: scope,
+        cwd: scope === "project" ? cwd : undefined,
+        target: target,
+        rule: rule,
+      }, okMsg);
+      if (ok) inputEl.value = "";
+    } finally {
+      if (btnEl) btnEl.disabled = false;
+    }
+  }
+  if (el.permAddRuleBtn) {
+    el.permAddRuleBtn.addEventListener("click", function () {
+      submitPermAddRule("claude", el.permAddRuleInput, el.permAddRuleBtn, "Added rule");
+    });
+  }
+  if (el.permAddRuleInput) {
+    el.permAddRuleInput.addEventListener("keydown", function (ev) {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        submitPermAddRule("claude", el.permAddRuleInput, el.permAddRuleBtn, "Added rule");
+      }
+    });
+  }
+  if (el.permAddAgyRuleBtn) {
+    el.permAddAgyRuleBtn.addEventListener("click", function () {
+      submitPermAddRule("agy", el.permAddAgyRuleInput, el.permAddAgyRuleBtn, "Added agy rule");
+    });
+  }
+  if (el.permAddAgyRuleInput) {
+    el.permAddAgyRuleInput.addEventListener("keydown", function (ev) {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        submitPermAddRule("agy", el.permAddAgyRuleInput, el.permAddAgyRuleBtn, "Added agy rule");
+      }
+    });
+  }
+
+  function closeQuickAddDirBar() {
+    if (!el.quickAddDirBar) return;
+    el.quickAddDirBar.classList.remove("open");
+    if (el.quickAddDirStatus) {
+      el.quickAddDirStatus.textContent = "";
+      el.quickAddDirStatus.className = "perm-status";
+    }
+  }
+
+  function openQuickAddDirBar() {
+    if (!el.quickAddDirBar) return;
+    const activeCwd = (el.replyCwd && el.replyCwd.value.trim())
+      || (state.activeMeta && state.activeMeta.cwd)
+      || "";
+    if (el.quickAddDirScope) {
+      const projOpt = el.quickAddDirScope.querySelector('option[value="project"]');
+      if (projOpt) projOpt.disabled = !activeCwd;
+      if (!activeCwd && el.quickAddDirScope.value === "project") {
+        el.quickAddDirScope.value = "user";
+      }
+    }
+    if (el.quickAddDirStatus) {
+      el.quickAddDirStatus.textContent = "";
+      el.quickAddDirStatus.className = "perm-status";
+    }
+    el.quickAddDirBar.classList.add("open");
+    if (el.quickAddDirInput) el.quickAddDirInput.focus();
+  }
+
+  async function submitQuickAddDir() {
+    if (!el.quickAddDirInput || !el.quickAddDirStatus) return;
+    const dir = el.quickAddDirInput.value.trim();
+    if (!dir) {
+      el.quickAddDirStatus.className = "perm-status err";
+      el.quickAddDirStatus.textContent = "Paste a folder path first.";
+      return;
+    }
+    const scope = (el.quickAddDirScope && el.quickAddDirScope.value === "project") ? "project" : "user";
+    const activeCwd = (el.replyCwd && el.replyCwd.value.trim())
+      || (state.activeMeta && state.activeMeta.cwd)
+      || "";
+    const payload = { scope: scope, target: "claude", directory: dir };
+    if (scope === "project" && activeCwd) payload.cwd = activeCwd;
+    if (el.quickAddDirSubmit) el.quickAddDirSubmit.disabled = true;
+    el.quickAddDirStatus.className = "perm-status";
+    el.quickAddDirStatus.textContent = "Saving...";
+    try {
+      const res = await fetch("/api/permissions/allow", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(function () { return {}; });
+      if (!res.ok) {
+        el.quickAddDirStatus.className = "perm-status err";
+        el.quickAddDirStatus.textContent = data.error || ("Failed (HTTP " + res.status + ")");
+        return;
+      }
+      if (data.snapshot && state.permScope === scope) {
+        state.permSnapshot = data.snapshot;
+      }
+      el.quickAddDirInput.value = "";
+      el.quickAddDirStatus.className = "perm-status ok";
+      el.quickAddDirStatus.textContent = data.duplicate ? "Already allowed in settings." : "Added folder to settings.";
+    } catch (err) {
+      el.quickAddDirStatus.className = "perm-status err";
+      el.quickAddDirStatus.textContent = "Network error: " + (err && err.message ? err.message : String(err));
+    } finally {
+      if (el.quickAddDirSubmit) el.quickAddDirSubmit.disabled = false;
+    }
+  }
+
+  if (el.replyAddDirBtn) {
+    el.replyAddDirBtn.addEventListener("click", function () {
+      if (el.quickAddDirBar && el.quickAddDirBar.classList.contains("open")) {
+        closeQuickAddDirBar();
+      } else {
+        openQuickAddDirBar();
+      }
+    });
+  }
+  if (el.quickAddDirClose) el.quickAddDirClose.addEventListener("click", closeQuickAddDirBar);
+  if (el.quickAddDirSubmit) el.quickAddDirSubmit.addEventListener("click", submitQuickAddDir);
+  if (el.quickAddDirInput) {
+    el.quickAddDirInput.addEventListener("keydown", function (ev) {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        submitQuickAddDir();
+      } else if (ev.key === "Escape") {
+        ev.preventDefault();
+        closeQuickAddDirBar();
       }
     });
   }

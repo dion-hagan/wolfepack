@@ -11,11 +11,17 @@ import pathlib
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 import urllib.error
 import urllib.request
+
+_HERE = pathlib.Path(__file__).resolve().parent
+if str(_HERE) not in sys.path:
+    sys.path.insert(0, str(_HERE))
+import permissions as _permissions  # noqa: E402
 
 PROFILES_PATH = pathlib.Path.home() / ".claude" / "wolfeden-profiles.json"
 
@@ -2070,30 +2076,19 @@ def resolve_execution_route(
     )
 
 
-def build_ccr_settings_override(resolved_model, env=None):
-    """Write a temp settings JSON file forcing CCR wrapper env vars to resolved_model."""
+def build_ccr_settings_override(resolved_model, env=None, cwd=None):
+    """Write a temp settings JSON file with CCR model env vars plus merged permissions & deny rules."""
+    env_map = {
+        "ANTHROPIC_MODEL": resolved_model,
+        "CCR_CLAUDE_CODE_MODEL": resolved_model,
+        "CODEXL_CLAUDE_CODE_MODEL": resolved_model,
+    }
     if isinstance(env, dict):
-        env["ANTHROPIC_MODEL"] = resolved_model
-        env["CCR_CLAUDE_CODE_MODEL"] = resolved_model
-        env["CODEXL_CLAUDE_CODE_MODEL"] = resolved_model
-    fd, path = tempfile.mkstemp(prefix="wolfeden-ccr-", suffix=".json")
+        env.update(env_map)
     try:
-        payload = {
-            "env": {
-                "ANTHROPIC_MODEL": resolved_model,
-                "CCR_CLAUDE_CODE_MODEL": resolved_model,
-                "CODEXL_CLAUDE_CODE_MODEL": resolved_model,
-            }
-        }
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(payload, fh)
-    except Exception:
-        try:
-            os.close(fd)
-        except OSError:
-            pass
+        return _permissions.write_temp_permissions_settings(base_env=env_map, cwd=cwd)
+    except OSError:
         return None
-    return path
 
 
 def _run_ccr_turn(
@@ -2118,37 +2113,39 @@ def _run_ccr_turn(
         return None, "CCR wrapper not found"
 
     streaming = on_event is not None or stop_event is not None
-    mode = permission_mode or "acceptEdits"
+    mode = _permissions.normalize_claude_cli_permission_mode(permission_mode)
     sub_timeout = None if (timeout is None or timeout <= 0) else timeout
-    override_path = build_ccr_settings_override(resolved_model, env)
-    cli_args = [
-        "--model",
-        resolved_model,
-        "-p",
-        "--permission-mode",
-        mode,
-        "--output-format",
-        "stream-json" if streaming else "json",
-    ]
-    if override_path:
-        cli_args += ["--settings", override_path]
-    if streaming:
-        cli_args.append("--verbose")
-    if is_valid_uuid(session_id):
-        cli_args += ["--session-id" if new_session else "--resume", session_id.strip()]
-    elif ephemeral:
-        cli_args.append("--no-session-persistence")
-    if effort:
-        cli_args += ["--effort", effort]
-    eff_tools = _PROVIDER_ALLOWED_TOOLS if allowed_tools is _UNSET else allowed_tools
-    if mode != "plan" and eff_tools:
-        cli_args += ["--allowedTools", ",".join(eff_tools)]
-
-    if os.name == "nt" and str(wrapper).lower().endswith((".cmd", ".bat")):
-        cmd = ["cmd.exe", "/d", "/c", str(wrapper)] + cli_args
-    else:
-        cmd = [str(wrapper)] + cli_args
+    override_path = build_ccr_settings_override(resolved_model, env, cwd=cwd)
     try:
+        cli_args = [
+            "--model",
+            resolved_model,
+            "-p",
+            "--permission-mode",
+            mode,
+            "--output-format",
+            "stream-json" if streaming else "json",
+        ]
+        if override_path:
+            cli_args += ["--settings", override_path]
+        for extra_dir in _permissions.get_effective_additional_dirs(cwd=cwd):
+            cli_args += ["--add-dir", extra_dir]
+        if streaming:
+            cli_args.append("--verbose")
+        if is_valid_uuid(session_id):
+            cli_args += ["--session-id" if new_session else "--resume", session_id.strip()]
+        elif ephemeral:
+            cli_args.append("--no-session-persistence")
+        if effort:
+            cli_args += ["--effort", effort]
+        eff_tools = _PROVIDER_ALLOWED_TOOLS if allowed_tools is _UNSET else allowed_tools
+        if mode != "plan" and eff_tools:
+            cli_args += ["--allowedTools", ",".join(eff_tools)]
+
+        if os.name == "nt" and str(wrapper).lower().endswith((".cmd", ".bat")):
+            cmd = ["cmd.exe", "/d", "/c", str(wrapper)] + cli_args
+        else:
+            cmd = [str(wrapper)] + cli_args
         if streaming:
             return _run_streaming_subprocess(cmd, cwd, env, sub_timeout, input_text=prompt, on_event=on_event, stop_event=stop_event), None
         return _run_subprocess(cmd, cwd, env, sub_timeout, input_text=prompt), None
@@ -2263,12 +2260,14 @@ def run_provider_prompt(
             agy_bin = cli_status.get("bin_path") or _find_agy_bin()
             if agy_bin and cli_status.get("authenticated"):
                 agy_model = resolve_agy_model(model, effort=effort)
-                agy_mode = "plan" if mode == "plan" else ("auto" if mode in ("bypassPermissions", "dontAsk") else "accept-edits")
+                agy_mode = "plan" if mode == "plan" else ("auto" if mode in ("bypassPermissions", "dontAsk", "auto") else "accept-edits")
                 agy_args = [
                     "-p", prompt, "--model", agy_model, "--mode", agy_mode,
                     "--output-format", "stream-json" if streaming else "json",
                 ]
-                if mode != "plan":
+                for extra_dir in _permissions.get_effective_additional_dirs(cwd=cwd):
+                    agy_args += ["--add-dir", extra_dir]
+                if mode not in ("plan", "manual"):
                     agy_args.append("--dangerously-skip-permissions")
                 if is_valid_uuid(session_id) and not new_session:
                     agy_args += ["--conversation", str(session_id).strip()]
@@ -2341,16 +2340,19 @@ def run_provider_prompt(
                 return _result(False, error="claude CLI not found")
             claude_alias_map = {"claude-fable": "fable", "claude-opus": "opus", "claude-sonnet": "sonnet"}
             cli_model = claude_alias_map.get(model, model)
+            cli_mode = _permissions.normalize_claude_cli_permission_mode(mode)
             cmd = [
                 claude_exe,
                 "-p",
                 "--permission-mode",
-                mode,
+                cli_mode,
                 "--output-format",
                 "stream-json" if streaming else "json",
                 "--model",
                 cli_model,
             ]
+            for extra_dir in _permissions.get_effective_additional_dirs(cwd=cwd):
+                cmd += ["--add-dir", extra_dir]
             if streaming:
                 cmd.append("--verbose")
             if is_valid_uuid(session_id):
@@ -2359,7 +2361,7 @@ def run_provider_prompt(
                 cmd.append("--no-session-persistence")
             if effort:
                 cmd += ["--effort", effort]
-            if mode != "plan" and eff_tools:
+            if cli_mode != "plan" and eff_tools:
                 cmd += ["--allowedTools", ",".join(eff_tools)]
             ok, text, err, sid = _run_claude_like(cmd, prompt)
             return _result(ok, text=text, transport="native", error=err, sid=sid)
@@ -2376,27 +2378,44 @@ def run_provider_prompt(
             env["ANTHROPIC_API_KEY"] = ""
             env["CLAUDE_CONFIG_DIR"] = str(local_cfg)
             env["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] = "60000"
-            cmd = [
-                claude_exe,
-                "--model",
-                ollama_tag,
-                "-p",
-                "--permission-mode",
-                mode,
-                "--output-format",
-                "stream-json" if streaming else "json",
-            ]
-            if streaming:
-                cmd.append("--verbose")
-            if is_valid_uuid(session_id):
-                cmd += ["--session-id" if new_session else "--resume", session_id.strip()]
-            elif ephemeral:
-                cmd.append("--no-session-persistence")
-            if effort:
-                cmd += ["--effort", effort]
-            if mode != "plan" and eff_tools:
-                cmd += ["--allowedTools", ",".join(eff_tools)]
-            ok, text, err, sid = _run_claude_like(cmd, prompt)
+            cli_mode = _permissions.normalize_claude_cli_permission_mode(mode)
+            override_path = None
+            try:
+                override_path = _permissions.write_temp_permissions_settings(cwd=cwd)
+            except OSError:
+                override_path = None
+            try:
+                cmd = [
+                    claude_exe,
+                    "--model",
+                    ollama_tag,
+                    "-p",
+                    "--permission-mode",
+                    cli_mode,
+                    "--output-format",
+                    "stream-json" if streaming else "json",
+                ]
+                if override_path:
+                    cmd += ["--settings", override_path]
+                for extra_dir in _permissions.get_effective_additional_dirs(cwd=cwd):
+                    cmd += ["--add-dir", extra_dir]
+                if streaming:
+                    cmd.append("--verbose")
+                if is_valid_uuid(session_id):
+                    cmd += ["--session-id" if new_session else "--resume", session_id.strip()]
+                elif ephemeral:
+                    cmd.append("--no-session-persistence")
+                if effort:
+                    cmd += ["--effort", effort]
+                if cli_mode != "plan" and eff_tools:
+                    cmd += ["--allowedTools", ",".join(eff_tools)]
+                ok, text, err, sid = _run_claude_like(cmd, prompt)
+            finally:
+                if override_path:
+                    try:
+                        os.unlink(override_path)
+                    except OSError:
+                        pass
             return _result(ok, text=text, transport="ollama", error=err, sid=sid)
 
         if model in ("deepseek", "glm", "glm-pro", "local-vllm") or model.startswith(("OpenRouter/", "vLLM/")):
