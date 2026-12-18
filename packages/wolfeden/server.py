@@ -54,6 +54,11 @@ import demo_data as _demo_data  # noqa: E402
 import antigravity_store as _agy_store  # noqa: E402
 import ccr_manager as _ccr_mgr  # noqa: E402
 import permissions as _permissions  # noqa: E402
+import recall as _recall  # noqa: E402
+import memory_store as _memory  # noqa: E402
+import skill_curator as _curator  # noqa: E402
+import scheduler as _scheduler  # noqa: E402
+import checkpoints as _checkpoints  # noqa: E402
 ROOT = HERE.parent.parent
 PACKRUN_DIR = ROOT / "packages" / "packrun"
 RUNS_DIR = PACKRUN_DIR / "runs"
@@ -889,6 +894,154 @@ def _start_auto_update_thread():
     t = threading.Thread(target=_auto_update_loop, name="wolfeden-auto-update", daemon=True)
     t.start()
     return t
+
+
+_RECALL_LOCK = threading.Lock()
+_RECALL_INDEX = None
+_CRON_LOCK = threading.Lock()
+_CRON_SCHEDULER = None
+RECALL_REINDEX_INTERVAL_SECONDS = 300
+
+
+def _get_recall_index():
+    global _RECALL_INDEX
+    with _RECALL_LOCK:
+        target = _recall.default_db_path()
+        if _RECALL_INDEX is None or _RECALL_INDEX.db_path != target:
+            _RECALL_INDEX = _recall.RecallIndex(target)
+        return _RECALL_INDEX
+
+
+def _load_session_for_recall(sess):
+    sid = str(sess.get("id") or "")
+    source, key = _decode_session_id(sid)
+    meta, items, _total = _session_items(source, key, 0)
+    return meta, items
+
+
+def _run_recall_reindex(force=False, max_sessions=400):
+    idx = _get_recall_index()
+    return idx.reindex_all(_list_sessions, _load_session_for_recall, force=bool(force), max_sessions=max_sessions)
+
+
+def _recall_indexer_loop():
+    time.sleep(6.0)
+    while not _SHUTDOWN_EVENT.is_set():
+        try:
+            _run_recall_reindex(force=False, max_sessions=300)
+        except Exception:
+            pass
+        _SHUTDOWN_EVENT.wait(RECALL_REINDEX_INTERVAL_SECONDS)
+
+
+def _start_recall_indexer_thread():
+    t = threading.Thread(target=_recall_indexer_loop, name="wolfeden-recall-indexer", daemon=True)
+    t.start()
+    return t
+
+
+def _run_scheduled_action(sched, check_output):
+    """Dispatch a triggered cron schedule action inside WolfeDen."""
+    action_type = str(sched.get("action_type") or "run_pup").strip().lower()
+    prompt = str(sched.get("rendered_prompt") or sched.get("prompt") or "").strip()
+    cwd = str(sched.get("cwd") or "").strip() or _get_default_cwd()
+    model = str(sched.get("model") or "deepseek").strip()
+    if not _is_valid_run_model(model):
+        model = "deepseek"
+    name = str(sched.get("name") or "Scheduled job").strip()
+
+    if action_type == "reply_thread":
+        target_sid = str(sched.get("target_session_id") or "").strip()
+        if not target_sid:
+            return {"ok": False, "error": "target_session_id is required for reply_thread"}
+        try:
+            source, key = _decode_session_id(target_sid)
+            meta, _items, _total = _session_items(source, key, 0)
+            t_cwd = meta.get("cwd") or cwd
+            if source == "harness":
+                mp, _ = _find_harness_files(key)
+                if mp.is_file():
+                    _update_harness_meta_atomic(mp, {"updated_at": _iso(_utcnow())}, run_id=key)
+            _WARM_POOL.send_turn(
+                meta["id"],
+                prompt,
+                model=meta.get("model") or model,
+                cwd=t_cwd,
+                permission_mode=meta.get("permission_mode") or "acceptEdits",
+                session_id=meta.get("session_id"),
+                source=source,
+                run_id=key if source == "harness" else None,
+            )
+            return {"ok": True, "session_id": meta["id"], "summary": "Posted scheduled update to thread"}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    # Default: launch a fresh isolated harness Pup run visible in WolfeDen.
+    run_id = _new_run_id()
+    RUNS_DIR.mkdir(parents=True, exist_ok=True)
+    now = _iso(_utcnow())
+    seed_meta = {
+        "run_id": run_id,
+        "label": f"[Cron] {name}",
+        "role": "pup",
+        "model": model,
+        "requested_model": model,
+        "resolved_model": _HARNESS_MODEL_MAP.get(model, model),
+        "cwd": cwd,
+        "permission_mode": "acceptEdits",
+        "status": "running",
+        "pid": None,
+        "started_at": now,
+        "updated_at": now,
+        "finished_at": None,
+        "exit_code": None,
+        "duration_s": None,
+        "session_id": None,
+        "usage": None,
+        "schedule_id": sched.get("id"),
+    }
+    (RUNS_DIR / f"{run_id}.meta.json").write_text(json.dumps(seed_meta, indent=2) + "\n", encoding="utf-8")
+    task_file = RUNS_DIR / f"{run_id}.prompt.txt"
+    task_file.write_text(prompt, encoding="utf-8")
+    try:
+        _launch_worker(model, cwd, "acceptEdits", run_id, f"[Cron] {name}", task_file)
+    except Exception as exc:
+        seed_meta["status"] = "error"
+        seed_meta["error"] = str(exc)
+        seed_meta["finished_at"] = _iso(_utcnow())
+        (RUNS_DIR / f"{run_id}.meta.json").write_text(json.dumps(seed_meta, indent=2) + "\n", encoding="utf-8")
+        return {"ok": False, "error": str(exc)}
+    return {"ok": True, "run_id": run_id, "session_id": f"harness:{run_id}", "summary": f"Launched Pup ({model})"}
+
+
+def _on_schedule_event(event_type, payload):
+    try:
+        _SIDEBAR_SSE_HUB.publish(event_type, payload)
+    except Exception:
+        pass
+
+
+def _get_cron_scheduler():
+    global _CRON_SCHEDULER
+    with _CRON_LOCK:
+        target = _scheduler.default_schedules_path()
+        if _CRON_SCHEDULER is None or _CRON_SCHEDULER.store_path != target:
+            _CRON_SCHEDULER = _scheduler.CronScheduler(
+                target,
+                action_runner=_run_scheduled_action,
+                on_event=_on_schedule_event,
+            )
+        return _CRON_SCHEDULER
+
+
+def _capture_turn_checkpoint_safe(session_id, cwd, prompt_preview=""):
+    """Best-effort pre-turn Git plumbing checkpoint (never blocks or fails a turn)."""
+    if DEMO_MODE or not session_id or not cwd:
+        return None
+    try:
+        return _checkpoints.capture_checkpoint(session_id, cwd, prompt_preview=prompt_preview)
+    except Exception:
+        return None
 
 
 def _get_default_cwd():
@@ -8750,6 +8903,71 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             tasks_resp = _list_tasks()
             self._json(200, {**tasks_resp, "workload_guard": _compute_workload_guard(tasks_payload=tasks_resp)})
             return
+        if path == "/api/recall/status" and len(parts) == 3:
+            self._json(200, _get_recall_index().status())
+            return
+        if path == "/api/recall/search" and len(parts) == 3:
+            q_str = query.get("q", [""])[0]
+            prov = query.get("provider", [""])[0]
+            proj = query.get("project", [""])[0]
+            role_f = query.get("role", [""])[0]
+            try:
+                lim = int(query.get("limit", ["25"])[0])
+            except ValueError:
+                lim = 25
+            idx = _get_recall_index()
+            if idx.status().get("total_sessions", 0) == 0 and not DEMO_MODE:
+                try:
+                    _run_recall_reindex(force=False, max_sessions=200)
+                except Exception:
+                    pass
+            res = idx.search(q_str, provider=prov, project=proj, role=role_f, limit=lim)
+            res["status"] = idx.status()
+            self._json(200, res)
+            return
+        if path == "/api/memory" and len(parts) == 2:
+            self._json(200, _memory.get_memory_state())
+            return
+        if path == "/api/skills/audit" and len(parts) == 3:
+            self._json(200, _curator.audit_skills(repo_dir=ROOT, recall_index=_get_recall_index()))
+            return
+        if path == "/api/skills/proposals" and len(parts) == 3:
+            st_f = query.get("status", ["pending"])[0]
+            self._json(200, {"proposals": _curator.list_proposals(status=st_f)})
+            return
+        if path == "/api/schedules" and len(parts) == 2:
+            sched = _get_cron_scheduler()
+            self._json(200, {
+                "schedules": sched.list_schedules(),
+                "presets": _scheduler.SCHEDULE_PRESETS,
+            })
+            return
+        if len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "checkpoints":
+            try:
+                source, key = _decode_session_id(parts[2])
+            except ValueError:
+                self._json(400, {"error": "invalid session id"})
+                return
+            sid = "%s:%s" % (source, key)
+            self._json(200, {"session_id": sid, "checkpoints": _checkpoints.list_checkpoints(sid)})
+            return
+        if len(parts) == 6 and parts[:2] == ["api", "sessions"] and parts[3] == "checkpoints" and parts[5] == "diff":
+            try:
+                source, key = _decode_session_id(parts[2])
+            except ValueError:
+                self._json(400, {"error": "invalid session id"})
+                return
+            sid = "%s:%s" % (source, key)
+            try:
+                diff = _checkpoints.diff_checkpoint(sid, parts[4])
+            except LookupError as exc:
+                self._json(404, {"error": str(exc)})
+                return
+            except Exception as exc:
+                self._json(400, {"error": str(exc)})
+                return
+            self._json(200, diff)
+            return
         if len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "diff":
             self._get_session_diff(parts[2])
             return
@@ -9010,6 +9228,22 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     "thread_projects": st_proj["thread_projects"],
                 })
                 return
+            if len(parts) == 3 and parts[:2] == ["api", "schedules"]:
+                try:
+                    payload = self._read_json_body()
+                except (ValueError, UnicodeDecodeError):
+                    self._json(400, {"error": "invalid JSON body"})
+                    return
+                try:
+                    sched_obj = _get_cron_scheduler().update_schedule(parts[2], payload)
+                except ValueError as exc:
+                    self._json(400, {"error": str(exc)})
+                    return
+                except LookupError:
+                    self._json(404, {"error": "schedule not found"})
+                    return
+                self._json(200, {"ok": True, "schedule": sched_obj})
+                return
             self._json(404, {"error": "not found"})
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             pass
@@ -9074,6 +9308,14 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     "thread_projects": st_proj["thread_projects"],
                 })
                 return
+            if len(parts) == 3 and parts[:2] == ["api", "schedules"]:
+                try:
+                    _get_cron_scheduler().delete_schedule(parts[2])
+                except LookupError:
+                    self._json(404, {"error": "schedule not found"})
+                    return
+                self._json(200, {"ok": True, "id": parts[2]})
+                return
             if len(parts) == 4 and parts[:3] == ["api", "usage", "overage"]:
                 try:
                     _delete_overage_entry(parts[3])
@@ -9096,6 +9338,72 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         path, parts, _query = self._route()
         if path in ("/api/update", "/api/update/apply"):
             self._post_update()
+            return
+        if path == "/api/recall/reindex" and len(parts) == 3:
+            try:
+                content_len = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                content_len = 0
+            body_r = {}
+            if content_len > 0:
+                try:
+                    body_r = self._read_json_body(max_bytes=100_000)
+                except (ValueError, UnicodeDecodeError):
+                    self._json(400, {"error": "invalid JSON body"})
+                    return
+            res = _run_recall_reindex(force=bool(body_r.get("force", False)))
+            self._json(200, res)
+            return
+        if path == "/api/memory/sync" and len(parts) == 3:
+            if DEMO_MODE:
+                self._json(403, {"error": "Memory sync is disabled in demo mode"})
+                return
+            try:
+                content_len = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                content_len = 0
+            body_m = {}
+            if content_len > 0:
+                try:
+                    body_m = self._read_json_body(max_bytes=100_000)
+                except (ValueError, UnicodeDecodeError):
+                    self._json(400, {"error": "invalid JSON body"})
+                    return
+            self._json(200, _memory.sync_memory_to_providers(dry_run=bool(body_m.get("dry_run", False))))
+            return
+        if len(parts) == 4 and parts[:2] == ["api", "schedules"] and parts[3] == "run":
+            if DEMO_MODE:
+                self._json(403, {"error": "Schedules cannot be executed in demo mode"})
+                return
+            try:
+                res = _get_cron_scheduler().execute_schedule(parts[2], manual=True)
+            except LookupError:
+                self._json(404, {"error": "schedule not found"})
+                return
+            except Exception as exc:
+                self._json(500, {"error": str(exc)})
+                return
+            self._json(200, res)
+            return
+        if len(parts) == 6 and parts[:2] == ["api", "sessions"] and parts[3] == "checkpoints" and parts[5] == "restore":
+            if DEMO_MODE:
+                self._json(403, {"error": "Checkpoint restore is disabled in demo mode"})
+                return
+            try:
+                source, key = _decode_session_id(parts[2])
+            except ValueError:
+                self._json(400, {"error": "invalid session id"})
+                return
+            sid = "%s:%s" % (source, key)
+            try:
+                res = _checkpoints.restore_checkpoint(sid, parts[4])
+            except LookupError as exc:
+                self._json(404, {"error": str(exc)})
+                return
+            except Exception as exc:
+                self._json(400, {"error": str(exc)})
+                return
+            self._json(200, res)
             return
         if path == "/api/tasks/sync":
             self._json(200, _sync_tasks_from_prs())
@@ -9156,6 +9464,122 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             payload = self._read_json_body(max_bytes=max_body)
         except (ValueError, UnicodeDecodeError):
             self._json(400, {"error": "invalid or oversized JSON body"})
+            return
+        if path == "/api/memory" and len(parts) == 2:
+            if DEMO_MODE:
+                self._json(403, {"error": "Memory editing is disabled in demo mode"})
+                return
+            try:
+                if "kind" in payload:
+                    st = _memory.save_memory_doc(
+                        payload.get("kind"),
+                        payload.get("content", ""),
+                        budget=payload.get("budget"),
+                        force=bool(payload.get("force", False)),
+                        auto_sync=bool(payload.get("auto_sync", False)),
+                    )
+                else:
+                    st = _memory.update_budgets(
+                        user_budget=payload.get("user_budget"),
+                        memory_budget=payload.get("memory_budget"),
+                    )
+            except _memory.BudgetExceededError as exc:
+                self._json(422, {
+                    "error": str(exc),
+                    "code": "BUDGET_EXCEEDED",
+                    "kind": exc.kind,
+                    "tokens": exc.tokens,
+                    "budget": exc.budget,
+                    "overflow": exc.overflow,
+                })
+                return
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)})
+                return
+            self._json(200, {"ok": True, **st})
+            return
+        if path == "/api/skills/proposals" and len(parts) == 3:
+            if DEMO_MODE:
+                self._json(403, {"error": "Skill proposals are disabled in demo mode"})
+                return
+            try:
+                prop = _curator.create_proposal(
+                    name=str(payload.get("name") or ""),
+                    description=str(payload.get("description") or ""),
+                    content=str(payload.get("content") or ""),
+                    reason=str(payload.get("reason") or ""),
+                    source_session_id=str(payload.get("source_session_id") or ""),
+                    proposed_by=str(payload.get("proposed_by") or "agent"),
+                    repo_dir=ROOT,
+                )
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)})
+                return
+            self._json(201, {"ok": True, "proposal": prop})
+            return
+        if len(parts) == 5 and parts[:3] == ["api", "skills", "proposals"] and parts[4] == "approve":
+            if DEMO_MODE:
+                self._json(403, {"error": "Skill approval is disabled in demo mode"})
+                return
+            try:
+                edited = payload.get("content") if "content" in payload else None
+                prop = _curator.approve_proposal(
+                    parts[3],
+                    edited_content=edited,
+                    repo_dir=ROOT,
+                    run_sync=bool(payload.get("sync", True)),
+                )
+            except LookupError as exc:
+                self._json(404, {"error": str(exc)})
+                return
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)})
+                return
+            self._json(200, {"ok": True, "proposal": prop})
+            return
+        if len(parts) == 5 and parts[:3] == ["api", "skills", "proposals"] and parts[4] == "reject":
+            try:
+                prop = _curator.reject_proposal(parts[3], reason=str(payload.get("reason") or ""))
+            except LookupError as exc:
+                self._json(404, {"error": str(exc)})
+                return
+            self._json(200, {"ok": True, "proposal": prop})
+            return
+        if path == "/api/schedules" and len(parts) == 2:
+            if DEMO_MODE:
+                self._json(403, {"error": "Schedules cannot be created in demo mode"})
+                return
+            try:
+                sched_obj = _get_cron_scheduler().create_schedule(payload)
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)})
+                return
+            self._json(201, {"ok": True, "schedule": sched_obj})
+            return
+        if len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "checkpoints":
+            if DEMO_MODE:
+                self._json(403, {"error": "Checkpoints are disabled in demo mode"})
+                return
+            try:
+                source, key = _decode_session_id(parts[2])
+                meta, _items, _total = _session_items(source, key, 0)
+            except ValueError:
+                self._json(400, {"error": "invalid session id"})
+                return
+            except LookupError:
+                self._json(404, {"error": "session not found"})
+                return
+            cp_cwd = str(payload.get("cwd") or meta.get("cwd") or "").strip()
+            cp_obj = _checkpoints.capture_checkpoint(
+                meta["id"],
+                cp_cwd,
+                prompt_preview=str(payload.get("prompt_preview") or ""),
+                label=str(payload.get("label") or "Manual checkpoint"),
+            )
+            if cp_obj is None:
+                self._json(409, {"error": "Working directory is not inside a Git repository"})
+                return
+            self._json(201, {"ok": True, "checkpoint": cp_obj})
             return
         if path == "/api/permissions/allow" and len(parts) == 3:
             self._handle_permissions_allow(payload)
@@ -10573,6 +10997,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             msg_body = _MAINTENANCE_NOTICE + "\n\n" + msg_body
 
         warm_on = bool(cfg.get("warm_sessions_enabled", DEFAULT_WARM_SESSIONS_ENABLED))
+        _capture_turn_checkpoint_safe(meta.get("id"), cwd, prompt_preview=message)
         consulted_alphas, consult_council_ids = self._trigger_alpha_mentions(msg_body, meta, cwd)
 
         if source == "harness":
@@ -10969,6 +11394,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             return
 
         eff_model = route.get("effective_model") or model
+        _capture_turn_checkpoint_safe(canonical_self, cwd, prompt_preview=prompt)
         resolved_route = route.get("resolved_route") or _HARNESS_MODEL_MAP.get(eff_model, eff_model)
         prompt_body = prompt
         if sg_now.get("effective_low_spend") and sg_now.get("maintenance_mode") and _MAINTENANCE_NOTICE not in prompt_body:
@@ -11123,6 +11549,8 @@ def main(argv=None):
     if not DEMO_MODE:
         _council.reconcile_orphaned_councils()
         _start_auto_update_thread()
+        _start_recall_indexer_thread()
+        _get_cron_scheduler().start()
     global _NGROK_PORT
     _NGROK_PORT = args.port
     init_cfg = _read_wolfeden_config()
@@ -11144,6 +11572,8 @@ def main(argv=None):
         pass
     finally:
         _SHUTDOWN_EVENT.set()
+        if _CRON_SCHEDULER is not None:
+            _CRON_SCHEDULER.stop()
         _SIDEBAR_SSE_HUB.shutdown()
         _WARM_POOL.shutdown_all()
         _stop_ngrok()

@@ -4457,6 +4457,55 @@ table.usage-table tr:last-child td { border-bottom: none; }
   .den-hero-art { max-height: 150px; object-fit: cover; object-position: center 60%; }
   .side-drawer.open { position: absolute; right: 0; top: 0; bottom: 0; z-index: 25; width: min(92vw, 400px); max-width: 92vw; }
 }
+/* ===== Hermes-inspired Harness Upgrades: Recall, Schedules, Memory, Skills, Checkpoints ===== */
+.nav-tabs { flex-wrap: wrap; }
+.hermes-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 14px; }
+.hermes-card {
+  background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+  padding: 14px 16px; display: flex; flex-direction: column; gap: 10px;
+}
+.hermes-card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.hermes-card-title { font-size: 14px; font-weight: 600; color: var(--text); display: flex; align-items: center; gap: 8px; }
+.hermes-pill {
+  display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 600;
+  padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); background: var(--surface-2);
+}
+.hermes-pill.ok { color: #7fd49a; border-color: rgba(127,212,154,.35); background: rgba(127,212,154,.08); }
+.hermes-pill.warn { color: #f0b35b; border-color: rgba(240,179,91,.4); background: rgba(240,179,91,.1); }
+.hermes-pill.over, .hermes-pill.err { color: #f07b6e; border-color: rgba(240,123,110,.4); background: rgba(240,123,110,.1); }
+.token-meter { height: 6px; border-radius: 999px; background: var(--surface-2); overflow: hidden; border: 1px solid var(--border); }
+.token-meter-fill { height: 100%; border-radius: 999px; background: #7fd49a; transition: width .2s ease, background .2s ease; }
+.token-meter-fill.warn { background: #f0b35b; }
+.token-meter-fill.over { background: #f07b6e; }
+.mem-editor {
+  width: 100%; min-height: 220px; resize: vertical; font-family: var(--mono); font-size: 12.5px; line-height: 1.5;
+  background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px;
+}
+.mem-editor:focus { outline: none; border-color: var(--claude); }
+.recall-hit {
+  padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface);
+  cursor: pointer; transition: border-color .15s, background .15s; display: flex; flex-direction: column; gap: 5px;
+}
+.recall-hit:hover { border-color: var(--claude); background: var(--surface-2); }
+.recall-hit mark { background: rgba(240, 179, 91, .28); color: var(--text); border-radius: 3px; padding: 0 2px; }
+.recall-snippet { font-size: 12.5px; color: var(--text-dim, var(--muted)); line-height: 1.45; white-space: pre-wrap; word-break: break-word; }
+.sched-form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; }
+.sched-run-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  font-size: 11.5px; padding: 5px 8px; border-radius: 6px; background: var(--bg); border: 1px solid var(--border);
+}
+.cp-item {
+  padding: 9px 11px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface);
+  cursor: pointer; display: flex; flex-direction: column; gap: 4px;
+}
+.cp-item.active, .cp-item:hover { border-color: var(--claude); background: var(--surface-2); }
+.cp-diff-pre {
+  background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 10px;
+  font-family: var(--mono); font-size: 11.5px; line-height: 1.45; max-height: 280px; overflow: auto; white-space: pre;
+}
+.skill-audit-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.skill-audit-table th, .skill-audit-table td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); }
+.skill-audit-table th { color: var(--muted); font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; }
 </style>
 </head>
 <body>
@@ -4489,11 +4538,14 @@ table.usage-table tr:last-child td { border-bottom: none; }
         <button class="nav-tab active" data-view="threads">Threads <span class="count-pill" id="activeCountPill" style="display:none">0</span></button>
         <button class="nav-tab" data-view="projects">Projects <span class="count-pill" id="projectsCountPill" style="display:none">0</span></button>
         <button class="nav-tab" data-view="tasks">Tasks <span class="count-pill" id="tasksCountPill" style="display:none">0</span></button>
+        <button class="nav-tab" data-view="schedules">Cron <span class="count-pill" id="schedulesCountPill" style="display:none">0</span></button>
+        <button class="nav-tab" data-view="memory">Memory <span class="count-pill" id="memoryProposalsPill" style="display:none">0</span></button>
         <button class="nav-tab" data-view="usage">Usage</button>
         <button class="nav-tab" data-view="settings">Settings</button>
       </div>
       <div class="search-row">
         <input class="search-input" id="searchInput" type="search" placeholder="Filter by agent, task, or model...">
+        <button class="cmd-trigger" id="openRecallBtn" type="button" title="Cross-Session Transcript Recall (Ctrl+Shift+F)">Recall</button>
         <button class="cmd-trigger" id="openCmdPalette" type="button" title="Command Palette (Ctrl+K)">Ctrl+K</button>
       </div>
       <div class="pack-switcher" id="packSwitcherBar">
@@ -4567,6 +4619,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
           <div class="hdr-more-wrap" id="hdrMoreWrap" style="display:none">
             <button class="btn-icon hdr-more-btn" id="hdrMoreBtn" type="button" title="More thread actions" aria-label="More thread actions" aria-haspopup="menu" aria-expanded="false">&#8943;</button>
           </div>
+          <button class="btn-ghost" id="hdrUndoBtn" type="button" title="Turn Checkpoints &amp; /undo rollback" style="display:none;font-size:11.5px;padding:3px 9px">Undo <span class="count-pill" id="hdrUndoCount" style="display:none;margin-left:4px">0</span></button>
           <button class="btn-ghost" id="hdrDrawerBtn" type="button" title="Toggle Diff &amp; Terminal drawer (Ctrl+J)" style="display:none;font-size:11.5px;padding:3px 9px">Diff / Shell</button>
           <button class="btn-icon" id="hdrPinBtn" type="button" title="Pin thread" aria-label="Pin thread" style="display:none"></button>
           <button class="btn-icon" id="hdrArchiveBtn" type="button" title="Archive thread" aria-label="Archive thread" style="display:none"></button>
@@ -5763,7 +5816,195 @@ table.usage-table tr:last-child td { border-bottom: none; }
         </div>
       </div>
     </section>
+
+    <section class="settings-view" id="schedulesView">
+      <div class="settings-inner">
+        <div class="settings-head">
+          <div>
+            <h2>Cron Schedules &amp; Zero-Token Watchers</h2>
+            <p class="settings-sub">Always-on recurring jobs decoupled from live chat threads. Add a zero-token <code>check_cmd</code> so WolfeDen only wakes an agent when something actually triggers.</p>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center">
+            <button class="btn-ghost" id="refreshSchedulesBtn" type="button">Refresh</button>
+            <button class="btn-send" id="toggleNewScheduleBtn" type="button">+ New Schedule</button>
+          </div>
+        </div>
+        <div class="hermes-card" id="schedulePresetsBar" style="margin-bottom:14px">
+          <div class="hermes-card-head">
+            <div class="hermes-card-title">Quick Presets</div>
+            <span style="font-size:12px;color:var(--muted)">Click a preset to pre-fill the form below</span>
+          </div>
+          <div id="schedulePresetsList" style="display:flex;gap:8px;flex-wrap:wrap"></div>
+        </div>
+        <div class="hermes-card" id="newScheduleFormCard" style="display:none;margin-bottom:16px">
+          <div class="hermes-card-head">
+            <div class="hermes-card-title">Create Cron Schedule</div>
+            <button class="btn-ghost" id="cancelNewScheduleBtn" type="button" style="font-size:12px;padding:3px 9px">Cancel</button>
+          </div>
+          <div class="error-banner" id="scheduleFormError"></div>
+          <div class="sched-form-grid">
+            <label class="field"><span>Name</span><input id="schedName" type="text" placeholder="Incident Watch"></label>
+            <label class="field"><span>Cron (5-field local time)</span><input id="schedCron" type="text" placeholder="*/10 * * * *" value="*/10 * * * *"></label>
+            <label class="field"><span>Working Directory (CWD)</span><input id="schedCwd" type="text" placeholder="C:\code\dual-video-wall"></label>
+            <label class="field"><span>Action Type</span>
+              <select id="schedActionType" class="ctrl-select">
+                <option value="run_pup">Launch isolated Pup</option>
+                <option value="command">Run shell command</option>
+                <option value="reply_thread">Post into existing thread</option>
+              </select>
+            </label>
+            <label class="field"><span>Model (for Pup)</span>
+              <select id="schedModel" class="ctrl-select">
+                <option value="deepseek">deepseek (budget)</option>
+                <option value="glm">glm (budget)</option>
+                <option value="local-vllm">local-vllm ($0 GPU)</option>
+                <option value="local-qwen">local-qwen ($0 Ollama)</option>
+                <option value="claude-sonnet">claude-sonnet</option>
+                <option value="antigravity-flash">antigravity-flash</option>
+              </select>
+            </label>
+            <label class="field"><span>Trigger On</span>
+              <select id="schedTriggerOn" class="ctrl-select">
+                <option value="nonzero">Zero-token check exits non-zero</option>
+                <option value="output">Zero-token check prints output</option>
+                <option value="always">Always run on schedule</option>
+              </select>
+            </label>
+          </div>
+          <label class="field"><span>Optional Zero-Token Pre-Flight Check Command (<code>check_cmd</code>)</span>
+            <input id="schedCheckCmd" type="text" placeholder="Leave empty to always trigger, or e.g. python scripts/check_alerts.py">
+          </label>
+          <label class="field" id="schedPromptWrap"><span>Prompt (supports <code>{check_output}</code>)</span>
+            <textarea id="schedPrompt" rows="3" placeholder="Investigate the alert output and summarize root cause..."></textarea>
+          </label>
+          <label class="field" id="schedActionCmdWrap" style="display:none"><span>Action Command</span>
+            <input id="schedActionCmd" type="text" placeholder="python scripts/nightly.py">
+          </label>
+          <label class="field" id="schedTargetSessionWrap" style="display:none"><span>Target Session ID</span>
+            <input id="schedTargetSession" type="text" placeholder="harness:... or claude:...">
+          </label>
+          <div style="display:flex;justify-content:flex-end;gap:8px">
+            <button class="btn-send" id="saveScheduleBtn" type="button">Save Schedule</button>
+          </div>
+        </div>
+        <div id="schedulesList" style="display:flex;flex-direction:column;gap:12px"></div>
+      </div>
+    </section>
+
+    <section class="settings-view" id="memoryView">
+      <div class="settings-inner">
+        <div class="settings-head">
+          <div>
+            <h2>Bounded Memory &amp; Skill Curator</h2>
+            <p class="settings-sub">Keep <code>USER.md</code> (500 tok) and <code>MEMORY.md</code> (800 tok) tight and synced across Claude, Antigravity, and Codex — plus review agent-proposed skills and audit staleness.</p>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <button class="btn-ghost" id="refreshMemoryBtn" type="button">Refresh</button>
+            <button class="btn-send" id="syncMemoryBtn" type="button">Sync Memory to All Providers</button>
+          </div>
+        </div>
+        <div id="memorySyncBar" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:14px"></div>
+        <div class="error-banner" id="memoryError"></div>
+        <div class="hermes-grid" style="margin-bottom:18px">
+          <div class="hermes-card">
+            <div class="hermes-card-head">
+              <div class="hermes-card-title">USER.md <span class="hermes-pill" id="userMemPill">0 / 500 tok</span></div>
+              <div style="display:flex;gap:6px;align-items:center">
+                <input id="userBudgetInput" type="number" min="100" max="4000" step="50" style="width:74px;font-size:12px;padding:3px 6px" title="Token budget for USER.md">
+                <button class="btn-send" id="saveUserMemBtn" type="button" style="font-size:12px;padding:4px 10px">Save &amp; Sync</button>
+              </div>
+            </div>
+            <div class="token-meter"><div class="token-meter-fill" id="userMemMeter" style="width:0%"></div></div>
+            <textarea class="mem-editor" id="userMemEditor" spellcheck="false" placeholder="# User Profile..."></textarea>
+          </div>
+          <div class="hermes-card">
+            <div class="hermes-card-head">
+              <div class="hermes-card-title">MEMORY.md <span class="hermes-pill" id="packMemPill">0 / 800 tok</span></div>
+              <div style="display:flex;gap:6px;align-items:center">
+                <input id="packBudgetInput" type="number" min="100" max="4000" step="50" style="width:74px;font-size:12px;padding:3px 6px" title="Token budget for MEMORY.md">
+                <button class="btn-send" id="savePackMemBtn" type="button" style="font-size:12px;padding:4px 10px">Save &amp; Sync</button>
+              </div>
+            </div>
+            <div class="token-meter"><div class="token-meter-fill" id="packMemMeter" style="width:0%"></div></div>
+            <textarea class="mem-editor" id="packMemEditor" spellcheck="false" placeholder="# Pack Memory..."></textarea>
+          </div>
+        </div>
+
+        <div class="hermes-card" style="margin-bottom:18px">
+          <div class="hermes-card-head">
+            <div class="hermes-card-title">Skill Proposal Queue <span class="hermes-pill" id="proposalsCountBadge">0 pending</span></div>
+            <button class="btn-ghost" id="toggleProposeSkillBtn" type="button" style="font-size:12px;padding:4px 10px">+ Propose Skill</button>
+          </div>
+          <div id="proposeSkillForm" style="display:none;flex-direction:column;gap:8px;padding:10px;border:1px solid var(--border);border-radius:8px;background:var(--bg)">
+            <div class="sched-form-grid">
+              <label class="field"><span>Skill Name (kebab-case)</span><input id="propSkillName" type="text" placeholder="fix-vllm-port"></label>
+              <label class="field"><span>Short Description</span><input id="propSkillDesc" type="text" placeholder="Recover cleanly when local vLLM port 8100 is bound"></label>
+              <label class="field"><span>Reason / Trigger</span><input id="propSkillReason" type="text" placeholder="Recurring friction across sessions"></label>
+            </div>
+            <label class="field"><span>SKILL.md Body</span><textarea id="propSkillBody" rows="4" placeholder="# Steps..."></textarea></label>
+            <div style="display:flex;justify-content:flex-end;gap:8px">
+              <button class="btn-ghost" id="cancelProposeSkillBtn" type="button" style="font-size:12px">Cancel</button>
+              <button class="btn-send" id="submitProposeSkillBtn" type="button" style="font-size:12px">Queue Proposal</button>
+            </div>
+          </div>
+          <div id="skillProposalsList" style="display:flex;flex-direction:column;gap:10px"></div>
+        </div>
+
+        <div class="hermes-card">
+          <div class="hermes-card-head">
+            <div class="hermes-card-title">Installed Skills Health &amp; Staleness Audit <span class="hermes-pill" id="skillSyncStatusPill">checking...</span></div>
+            <button class="btn-ghost" id="refreshSkillAuditBtn" type="button" style="font-size:12px;padding:4px 10px">Re-Audit</button>
+          </div>
+          <div id="skillAuditContainer" style="overflow-x:auto"></div>
+        </div>
+      </div>
+    </section>
   </main>
+</div>
+
+<div class="modal-backdrop" id="recallModal">
+  <div class="modal" style="max-width:780px">
+    <div class="modal-head">
+      <h3>Cross-Session Transcript Recall (FTS5)</h3>
+      <div style="display:flex;gap:8px;align-items:center">
+        <span id="recallIndexMeta" style="font-size:11.5px;color:var(--muted)"></span>
+        <button class="btn-ghost" id="recallReindexBtn" type="button" style="font-size:12px;padding:3px 9px">Reindex</button>
+        <button class="btn-ghost" id="closeRecallModal" type="button">Close</button>
+      </div>
+    </div>
+    <div style="display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap">
+      <input id="recallQueryInput" type="search" style="flex:1;min-width:220px" placeholder="Search across Claude, Antigravity, Codex, and Pup transcripts...">
+      <select id="recallProviderFilter" class="ctrl-select" style="width:150px">
+        <option value="">All providers</option>
+        <option value="claude">Claude</option>
+        <option value="antigravity">Antigravity</option>
+        <option value="codex">Codex</option>
+        <option value="openrouter">OpenRouter / Pups</option>
+      </select>
+      <button class="btn-send" id="recallSearchBtn" type="button">Search</button>
+    </div>
+    <div id="recallResultsList" style="display:flex;flex-direction:column;gap:8px;max-height:58vh;overflow-y:auto"></div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="undoModal">
+  <div class="modal" style="max-width:820px">
+    <div class="modal-head">
+      <h3>Turn Checkpoints &amp; /undo Rollback</h3>
+      <div style="display:flex;gap:8px;align-items:center">
+        <button class="btn-ghost" id="createManualCheckpointBtn" type="button" style="font-size:12px;padding:3px 9px">+ Save Checkpoint</button>
+        <button class="btn-ghost" id="closeUndoModal" type="button">Close</button>
+      </div>
+    </div>
+    <div class="error-banner" id="undoError"></div>
+    <p style="font-size:12px;color:var(--muted);margin:0 0 10px 0">WolfeDen automatically snapshots your Git workspace before each turn (without touching <code>.git/index</code>, <code>git stash</code>, or <code>.env</code>). Restoring saves a safety backup first.</p>
+    <div style="display:grid;grid-template-columns:260px 1fr;gap:12px;min-height:280px">
+      <div id="undoCheckpointList" style="display:flex;flex-direction:column;gap:6px;max-height:52vh;overflow-y:auto"></div>
+      <div id="undoDiffPane" style="display:flex;flex-direction:column;gap:8px;min-width:0">
+        <div style="font-size:12.5px;color:var(--muted)">Select a checkpoint on the left to inspect changes since that turn.</div>
+      </div>
+    </div>
+  </div>
 </div>
 
 <div class="modal-backdrop" id="councilModal">
@@ -6432,6 +6673,11 @@ table.usage-table tr:last-child td { border-bottom: none; }
     archiveTaskBtn: document.getElementById("archiveTaskBtn"),
     saveTaskBtn: document.getElementById("saveTaskBtn"),
     settingsView: document.getElementById("settingsView"),
+    schedulesView: document.getElementById("schedulesView"),
+    memoryView: document.getElementById("memoryView"),
+    hdrUndoBtn: document.getElementById("hdrUndoBtn"),
+    hdrUndoCount: document.getElementById("hdrUndoCount"),
+    openRecallBtn: document.getElementById("openRecallBtn"),
     settingsNav: document.getElementById("settingsNav"),
     modelModeGroup: document.getElementById("modelModeGroup"),
     resetAliasesBtn: document.getElementById("resetAliasesBtn"),
@@ -7340,9 +7586,13 @@ table.usage-table tr:last-child td { border-bottom: none; }
     const isProjects = view === "projects";
     const isUsage = view === "usage";
     const isSettings = view === "settings";
-    const isThreads = !isTasks && !isProjects && !isUsage && !isSettings;
+    const isSchedules = view === "schedules";
+    const isMemory = view === "memory";
+    const isThreads = !isTasks && !isProjects && !isUsage && !isSettings && !isSchedules && !isMemory;
     el.tasksView.classList.toggle("open", isTasks);
     if (el.projectsView) el.projectsView.classList.toggle("open", isProjects);
+    if (el.schedulesView) el.schedulesView.classList.toggle("open", isSchedules);
+    if (el.memoryView) el.memoryView.classList.toggle("open", isMemory);
     el.usageView.classList.toggle("open", isUsage);
     el.settingsView.classList.toggle("open", isSettings);
     el.workspaceBody.style.display = isThreads ? "flex" : "none";
@@ -7359,6 +7609,10 @@ table.usage-table tr:last-child td { border-bottom: none; }
       fetchTasks();
     } else if (isProjects) {
       fetchProjects();
+    } else if (isSchedules) {
+      if (window._fetchSchedules) window._fetchSchedules();
+    } else if (isMemory) {
+      if (window._fetchMemoryAndSkills) window._fetchMemoryAndSkills();
     } else if (isUsage) {
       fetchConfig();
       fetchUsage();
@@ -8904,6 +9158,10 @@ table.usage-table tr:last-child td { border-bottom: none; }
     const isPinned = state.pinnedIds.has(meta.id);
     const isArchived = state.archivedIds.has(meta.id);
     el.hdrDrawerBtn.style.display = "inline-flex";
+    if (el.hdrUndoBtn) {
+      el.hdrUndoBtn.style.display = "inline-flex";
+      if (window._refreshUndoCount && meta && meta.id) window._refreshUndoCount(meta.id);
+    }
     el.hdrDrawerBtn.classList.toggle("active", state.drawerOpen);
     const canCompact = Boolean(meta.cwd && meta.source !== "antigravity" && (meta.source !== "claude" || meta.session_id));
     if (el.hdrCompactBtn) {
@@ -11705,6 +11963,11 @@ table.usage-table tr:last-child td { border-bottom: none; }
     }
     const hasOverride = typeof overrideMessage === "string" && overrideMessage.trim().length > 0;
     const rawMsg = hasOverride ? overrideMessage.trim() : el.replyInput.value.trim();
+    if (!hasOverride && /^\/undo(?:\s|$)/i.test(rawMsg)) {
+      el.replyInput.value = "";
+      if (window._openUndoModal) window._openUndoModal(state.activeId);
+      return "sent";
+    }
     const attLines = hasOverride ? [] : state.attachments.map(function (a) { return "[Attached image: " + a.path + "]"; });
     const msg = attLines.length ? (attLines.join("\n") + (rawMsg ? "\n\n" + rawMsg : "")) : rawMsg;
     if (!msg || !state.activeId) return "error";
@@ -12272,6 +12535,9 @@ table.usage-table tr:last-child td { border-bottom: none; }
     const actions = [
       { group: "Actions", label: "Send a Pup (New packrun run)", sub: "New run", run: function () { el.openNewModal.click(); } },
       { group: "Actions", label: "New Kanban Task", sub: "Tasks", run: function () { openTaskModal(null, "queued"); } },
+      { group: "Actions", label: "Cross-Session Recall Search (FTS5)", sub: "Ctrl+Shift+F", run: function () { if (window._openRecallModal) window._openRecallModal(); } },
+      { group: "Actions", label: "Switch to Cron Schedules & Watchers", sub: "View", run: function () { switchView("schedules"); } },
+      { group: "Actions", label: "Switch to Bounded Memory & Skill Curator", sub: "View", run: function () { switchView("memory"); } },
       { group: "Actions", label: "Switch to Tasks Kanban", sub: "View", run: function () { switchView("tasks"); } },
       { group: "Actions", label: "Switch to Usage & Savings", sub: "View", run: function () { switchView("usage"); } },
       { group: "Actions", label: "Switch to Settings", sub: "View", run: function () { switchView("settings"); } },
@@ -15120,6 +15386,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
     el.hdrPr.style.display = "none";
     el.hdrSid.style.display = "none";
     el.hdrDrawerBtn.style.display = "none";
+    if (el.hdrUndoBtn) el.hdrUndoBtn.style.display = "none";
     if (el.hdrCompactBtn) el.hdrCompactBtn.style.display = "none";
     if (el.hdrMoreWrap) el.hdrMoreWrap.style.display = "none";
     closeHdrMoreMenu();
@@ -16054,6 +16321,636 @@ table.usage-table tr:last-child td { border-bottom: none; }
     }
     disconnectStream();
   });
+
+  /* ===== Hermes-inspired Harness Upgrades UI ===== */
+  (function initHermesUpgrades() {
+    function formatSnippetSafe(raw) {
+      const safe = esc(raw || "");
+      return safe.replace(/\[\[([\s\S]*?)\]\]/g, "<mark>$1</mark>");
+    }
+
+    function approxTokensClient(txt) {
+      const s = String(txt || "").trim();
+      if (!s) return 0;
+      const chars = s.length / 4.0;
+      const words = (s.match(/[A-Za-z0-9_]+|[^\sA-Za-z0-9_]/g) || []).length * 1.15;
+      return Math.max(1, Math.ceil((chars + words) / 2.0));
+    }
+
+    /* --- 1. Cross-Session Transcript Recall (FTS5) --- */
+    const recallModal = document.getElementById("recallModal");
+    const recallInput = document.getElementById("recallQueryInput");
+    const recallProv = document.getElementById("recallProviderFilter");
+    const recallList = document.getElementById("recallResultsList");
+    const recallMeta = document.getElementById("recallIndexMeta");
+
+    async function loadRecallStatus() {
+      try {
+        const res = await fetch("/api/recall/status");
+        if (!res.ok) return;
+        const st = await res.json();
+        if (recallMeta) {
+          recallMeta.textContent = (st.total_sessions || 0) + " sessions · " + (st.total_messages || 0) + " msgs";
+        }
+      } catch (_) {}
+    }
+
+    async function runRecallSearch() {
+      if (!recallInput || !recallList) return;
+      const q = recallInput.value.trim();
+      if (!q) {
+        recallList.innerHTML = '<div style="font-size:12.5px;color:var(--muted);padding:12px">Type keywords, error messages, file names, or decisions to search across all Claude, Antigravity, Codex, and Pup threads.</div>';
+        return;
+      }
+      recallList.innerHTML = '<div style="font-size:12.5px;color:var(--muted);padding:12px">Searching transcripts...</div>';
+      try {
+        const params = new URLSearchParams({ q: q, limit: "30" });
+        if (recallProv && recallProv.value) params.set("provider", recallProv.value);
+        const res = await fetch("/api/recall/search?" + params.toString());
+        const data = await res.json();
+        if (data.status && recallMeta) {
+          recallMeta.textContent = (data.status.total_sessions || 0) + " sessions · " + (data.status.total_messages || 0) + " msgs";
+        }
+        const hits = Array.isArray(data.results) ? data.results : [];
+        if (!hits.length) {
+          recallList.innerHTML = '<div style="font-size:12.5px;color:var(--muted);padding:12px">No matches found for <code>' + esc(q) + '</code>. Try clicking Reindex if this is a brand-new thread.</div>';
+          return;
+        }
+        recallList.innerHTML = hits.map(function (h) {
+          const when = h.ts ? new Date(h.ts).toLocaleString() : "";
+          return '<div class="recall-hit" data-sid="' + esc(h.session_id) + '">'
+            + '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">'
+            + '<strong style="font-size:13px;color:var(--text)">' + esc(h.title || h.session_id) + '</strong>'
+            + '<div style="display:flex;gap:6px;align-items:center">'
+            + '<span class="hermes-pill">' + esc(h.provider_id || h.source || "thread") + '</span>'
+            + '<span class="hermes-pill">' + esc(h.role || "msg") + '</span>'
+            + (h.project ? '<span class="hermes-pill">' + esc(h.project) + '</span>' : '')
+            + '<span style="font-size:11px;color:var(--muted)">' + esc(when) + '</span>'
+            + '</div></div>'
+            + '<div class="recall-snippet">' + formatSnippetSafe(h.snippet) + '</div>'
+            + '</div>';
+        }).join("");
+        recallList.querySelectorAll(".recall-hit").forEach(function (card) {
+          card.addEventListener("click", function () {
+            const sid = card.dataset.sid;
+            if (recallModal) recallModal.classList.remove("open");
+            if (sid) {
+              switchView("threads");
+              selectSession(sid);
+            }
+          });
+        });
+      } catch (err) {
+        recallList.innerHTML = '<div style="color:#f07b6e;font-size:12.5px;padding:10px">Recall failed: ' + esc(String(err)) + '</div>';
+      }
+    }
+
+    window._openRecallModal = function () {
+      if (!recallModal) return;
+      recallModal.classList.add("open");
+      loadRecallStatus();
+      if (recallInput) {
+        recallInput.focus();
+        recallInput.select();
+      }
+      if (recallList && !recallList.innerHTML.trim()) runRecallSearch();
+    };
+
+    if (el.openRecallBtn) el.openRecallBtn.addEventListener("click", window._openRecallModal);
+    const closeRecallBtn = document.getElementById("closeRecallModal");
+    if (closeRecallBtn) closeRecallBtn.addEventListener("click", function () { recallModal.classList.remove("open"); });
+    if (recallModal) recallModal.addEventListener("click", function (ev) { if (ev.target === recallModal) recallModal.classList.remove("open"); });
+    const recallSearchBtn = document.getElementById("recallSearchBtn");
+    if (recallSearchBtn) recallSearchBtn.addEventListener("click", runRecallSearch);
+    if (recallInput) recallInput.addEventListener("keydown", function (ev) { if (ev.key === "Enter") { ev.preventDefault(); runRecallSearch(); } });
+    if (recallProv) recallProv.addEventListener("change", runRecallSearch);
+    const recallReindexBtn = document.getElementById("recallReindexBtn");
+    if (recallReindexBtn) {
+      recallReindexBtn.addEventListener("click", async function () {
+        recallReindexBtn.disabled = true;
+        recallReindexBtn.textContent = "Indexing...";
+        try {
+          await fetch("/api/recall/reindex", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ force: false }) });
+          await loadRecallStatus();
+          if (recallInput && recallInput.value.trim()) await runRecallSearch();
+        } finally {
+          recallReindexBtn.disabled = false;
+          recallReindexBtn.textContent = "Reindex";
+        }
+      });
+    }
+    window.addEventListener("keydown", function (ev) {
+      if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && ev.key.toLowerCase() === "f") {
+        ev.preventDefault();
+        window._openRecallModal();
+      }
+    });
+
+    /* --- 2. Built-in Cron Schedules & Zero-Token Watchers --- */
+    const schedList = document.getElementById("schedulesList");
+    const schedPresetsList = document.getElementById("schedulePresetsList");
+    const schedFormCard = document.getElementById("newScheduleFormCard");
+    const schedErr = document.getElementById("scheduleFormError");
+    const schedActionType = document.getElementById("schedActionType");
+    const schedCountPill = document.getElementById("schedulesCountPill");
+
+    function updateScheduleActionFields() {
+      const val = schedActionType ? schedActionType.value : "run_pup";
+      const pWrap = document.getElementById("schedPromptWrap");
+      const cWrap = document.getElementById("schedActionCmdWrap");
+      const tWrap = document.getElementById("schedTargetSessionWrap");
+      if (pWrap) pWrap.style.display = val === "command" ? "none" : "flex";
+      if (cWrap) cWrap.style.display = val === "command" ? "flex" : "none";
+      if (tWrap) tWrap.style.display = val === "reply_thread" ? "flex" : "none";
+    }
+    if (schedActionType) schedActionType.addEventListener("change", updateScheduleActionFields);
+
+    const toggleNewSchedBtn = document.getElementById("toggleNewScheduleBtn");
+    const cancelNewSchedBtn = document.getElementById("cancelNewScheduleBtn");
+    if (toggleNewSchedBtn) {
+      toggleNewSchedBtn.addEventListener("click", function () {
+        if (!schedFormCard) return;
+        const show = schedFormCard.style.display === "none";
+        schedFormCard.style.display = show ? "flex" : "none";
+        const cwdEl = document.getElementById("schedCwd");
+        if (show && cwdEl && !cwdEl.value && state.defaultCwd) cwdEl.value = state.defaultCwd;
+        updateScheduleActionFields();
+      });
+    }
+    if (cancelNewSchedBtn) cancelNewSchedBtn.addEventListener("click", function () { if (schedFormCard) schedFormCard.style.display = "none"; });
+
+    async function fetchSchedules() {
+      if (!schedList) return;
+      try {
+        const res = await fetch("/api/schedules");
+        if (!res.ok) return;
+        const data = await res.json();
+        const schedules = Array.isArray(data.schedules) ? data.schedules : [];
+        const presets = Array.isArray(data.presets) ? data.presets : [];
+        const enabledCount = schedules.filter(function (s) { return s.enabled; }).length;
+        if (schedCountPill) {
+          schedCountPill.textContent = String(enabledCount);
+          schedCountPill.style.display = enabledCount > 0 ? "inline-flex" : "none";
+        }
+        if (schedPresetsList && presets.length) {
+          schedPresetsList.innerHTML = presets.map(function (p, i) {
+            return '<button class="btn-ghost" type="button" data-preset-idx="' + i + '" style="font-size:12px;padding:4px 10px" title="' + esc(p.description) + '">+ ' + esc(p.name) + '</button>';
+          }).join("");
+          schedPresetsList.querySelectorAll("button[data-preset-idx]").forEach(function (btn) {
+            btn.addEventListener("click", function () {
+              const p = presets[Number(btn.dataset.presetIdx)];
+              if (!p) return;
+              if (schedFormCard) schedFormCard.style.display = "flex";
+              document.getElementById("schedName").value = p.name || "";
+              document.getElementById("schedCron").value = p.cron || "*/10 * * * *";
+              document.getElementById("schedCwd").value = state.defaultCwd || "";
+              document.getElementById("schedCheckCmd").value = p.check_cmd || "";
+              document.getElementById("schedTriggerOn").value = p.trigger_on || "nonzero";
+              document.getElementById("schedActionType").value = p.action_type || "run_pup";
+              document.getElementById("schedModel").value = p.model || "deepseek";
+              document.getElementById("schedPrompt").value = p.prompt || "";
+              updateScheduleActionFields();
+            });
+          });
+        }
+        if (!schedules.length) {
+          schedList.innerHTML = '<div class="hermes-card"><div style="font-size:13px;color:var(--muted)">No schedules yet. Click a Quick Preset above or <strong>+ New Schedule</strong> to set up an always-on watcher.</div></div>';
+          return;
+        }
+        schedList.innerHTML = schedules.map(function (s) {
+          const runs = Array.isArray(s.runs) ? s.runs.slice(0, 5) : [];
+          const runsHtml = runs.length ? runs.map(function (r) {
+            const cls = r.status === "skipped_zero_token" ? "ok" : (r.status === "ok" ? "ok" : "err");
+            return '<div class="sched-run-row">'
+              + '<span class="hermes-pill ' + cls + '">' + esc(r.status) + '</span>'
+              + '<span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text)">' + esc(r.summary || "") + '</span>'
+              + '<span style="color:var(--muted)">' + esc(r.finished_at ? new Date(r.finished_at).toLocaleTimeString() : "") + '</span>'
+              + '</div>';
+          }).join("") : '<div style="font-size:11.5px;color:var(--muted)">No runs recorded yet.</div>';
+          return '<div class="hermes-card" data-sched-id="' + esc(s.id) + '">'
+            + '<div class="hermes-card-head">'
+            + '<div class="hermes-card-title">'
+            + '<span>' + esc(s.name) + '</span>'
+            + '<span class="hermes-pill">' + esc(s.cron) + '</span>'
+            + (s.has_zero_token_check ? '<span class="hermes-pill ok">Zero-Token Watcher</span>' : '')
+            + '<span class="hermes-pill ' + (s.enabled ? "ok" : "warn") + '">' + (s.enabled ? "Enabled" : "Paused") + '</span>'
+            + '</div>'
+            + '<div style="display:flex;gap:6px;align-items:center">'
+            + '<button class="btn-ghost sched-run-btn" type="button" style="font-size:11.5px;padding:3px 9px">Run Now</button>'
+            + '<button class="btn-ghost sched-toggle-btn" type="button" style="font-size:11.5px;padding:3px 9px">' + (s.enabled ? "Pause" : "Enable") + '</button>'
+            + '<button class="btn-ghost sched-del-btn" type="button" style="font-size:11.5px;padding:3px 9px;color:#f07b6e">Delete</button>'
+            + '</div></div>'
+            + '<div style="display:flex;gap:12px;flex-wrap:wrap;font-size:12px;color:var(--muted)">'
+            + '<span>Action: <strong style="color:var(--text)">' + esc(s.action_type) + (s.action_type === "run_pup" ? " (" + esc(s.model) + ")" : "") + '</strong></span>'
+            + '<span>Next: <strong style="color:var(--text)">' + esc(s.next_run_at || "paused") + '</strong></span>'
+            + '<span>0-Token Skips: <strong style="color:#7fd49a">' + esc(String(s.zero_token_skips || 0)) + '</strong></span>'
+            + '<span>Triggered: <strong style="color:var(--text)">' + esc(String(s.triggered_runs || 0)) + '</strong></span>'
+            + '</div>'
+            + (s.check_cmd ? '<div style="font-size:11.5px;font-family:var(--mono);color:var(--muted);background:var(--bg);padding:5px 8px;border-radius:6px;border:1px solid var(--border)">check (' + esc(s.trigger_on) + '): ' + esc(s.check_cmd) + '</div>' : '')
+            + '<div style="display:flex;flex-direction:column;gap:4px">' + runsHtml + '</div>'
+            + '</div>';
+        }).join("");
+
+        schedList.querySelectorAll(".hermes-card[data-sched-id]").forEach(function (card) {
+          const sid = card.dataset.schedId;
+          const obj = schedules.find(function (x) { return x.id === sid; });
+          card.querySelector(".sched-run-btn").addEventListener("click", async function (ev) {
+            const btn = ev.currentTarget;
+            btn.disabled = true;
+            btn.textContent = "Running...";
+            try {
+              await fetch("/api/schedules/" + encodeURIComponent(sid) + "/run", { method: "POST" });
+              await fetchSchedules();
+            } finally {
+              btn.disabled = false;
+              btn.textContent = "Run Now";
+            }
+          });
+          card.querySelector(".sched-toggle-btn").addEventListener("click", async function () {
+            await fetch("/api/schedules/" + encodeURIComponent(sid), {
+              method: "PATCH",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ enabled: !(obj && obj.enabled) }),
+            });
+            await fetchSchedules();
+          });
+          card.querySelector(".sched-del-btn").addEventListener("click", async function () {
+            if (!confirm("Delete schedule '" + (obj ? obj.name : sid) + "'?")) return;
+            await fetch("/api/schedules/" + encodeURIComponent(sid), { method: "DELETE" });
+            await fetchSchedules();
+          });
+        });
+      } catch (_) {}
+    }
+
+    const saveSchedBtn = document.getElementById("saveScheduleBtn");
+    if (saveSchedBtn) {
+      saveSchedBtn.addEventListener("click", async function () {
+        if (schedErr) { schedErr.classList.remove("show"); schedErr.textContent = ""; }
+        const body = {
+          name: document.getElementById("schedName").value.trim(),
+          cron: document.getElementById("schedCron").value.trim(),
+          cwd: document.getElementById("schedCwd").value.trim(),
+          check_cmd: document.getElementById("schedCheckCmd").value.trim(),
+          trigger_on: document.getElementById("schedTriggerOn").value,
+          action_type: document.getElementById("schedActionType").value,
+          model: document.getElementById("schedModel").value,
+          prompt: document.getElementById("schedPrompt").value.trim(),
+          action_cmd: document.getElementById("schedActionCmd").value.trim(),
+          target_session_id: document.getElementById("schedTargetSession").value.trim(),
+        };
+        const res = await fetch("/api/schedules", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        const data = await res.json().catch(function () { return {}; });
+        if (!res.ok) {
+          if (schedErr) { schedErr.textContent = data.error || "Could not create schedule"; schedErr.classList.add("show"); }
+          return;
+        }
+        if (schedFormCard) schedFormCard.style.display = "none";
+        await fetchSchedules();
+      });
+    }
+    const refreshSchedBtn = document.getElementById("refreshSchedulesBtn");
+    if (refreshSchedBtn) refreshSchedBtn.addEventListener("click", fetchSchedules);
+    window._fetchSchedules = fetchSchedules;
+
+    /* --- 3. Bounded Memory (USER.md + MEMORY.md) & Skill Curator --- */
+    const userMemEd = document.getElementById("userMemEditor");
+    const packMemEd = document.getElementById("packMemEditor");
+    const userBudgetIn = document.getElementById("userBudgetInput");
+    const packBudgetIn = document.getElementById("packBudgetInput");
+    const userPill = document.getElementById("userMemPill");
+    const packPill = document.getElementById("packMemPill");
+    const userMeter = document.getElementById("userMemMeter");
+    const packMeter = document.getElementById("packMemMeter");
+    const memSyncBar = document.getElementById("memorySyncBar");
+    const memErr = document.getElementById("memoryError");
+    const proposalsList = document.getElementById("skillProposalsList");
+    const proposalsBadge = document.getElementById("proposalsCountBadge");
+    const memTabPill = document.getElementById("memoryProposalsPill");
+    const auditContainer = document.getElementById("skillAuditContainer");
+    const skillSyncPill = document.getElementById("skillSyncStatusPill");
+
+    function updateLiveMeter(editorEl, budgetEl, pillEl, meterEl) {
+      if (!editorEl || !budgetEl || !pillEl || !meterEl) return;
+      const cap = Math.max(100, Number(budgetEl.value) || 500);
+      const tok = approxTokensClient(editorEl.value);
+      const pct = Math.min(100, Math.round((tok / cap) * 100));
+      const cls = tok > cap ? "over" : (pct >= 85 ? "warn" : "ok");
+      pillEl.textContent = tok + " / " + cap + " tok";
+      pillEl.className = "hermes-pill " + cls;
+      meterEl.style.width = pct + "%";
+      meterEl.className = "token-meter-fill " + (cls === "ok" ? "" : cls);
+    }
+    if (userMemEd) userMemEd.addEventListener("input", function () { updateLiveMeter(userMemEd, userBudgetIn, userPill, userMeter); });
+    if (userBudgetIn) userBudgetIn.addEventListener("input", function () { updateLiveMeter(userMemEd, userBudgetIn, userPill, userMeter); });
+    if (packMemEd) packMemEd.addEventListener("input", function () { updateLiveMeter(packMemEd, packBudgetIn, packPill, packMeter); });
+    if (packBudgetIn) packBudgetIn.addEventListener("input", function () { updateLiveMeter(packMemEd, packBudgetIn, packPill, packMeter); });
+
+    function renderMemoryState(st) {
+      if (!st || !st.user || !st.memory) return;
+      if (userMemEd) userMemEd.value = st.user.content || "";
+      if (packMemEd) packMemEd.value = st.memory.content || "";
+      if (userBudgetIn) userBudgetIn.value = st.user.budget || 500;
+      if (packBudgetIn) packBudgetIn.value = st.memory.budget || 800;
+      updateLiveMeter(userMemEd, userBudgetIn, userPill, userMeter);
+      updateLiveMeter(packMemEd, packBudgetIn, packPill, packMeter);
+      if (memSyncBar && st.sync && Array.isArray(st.sync.providers)) {
+        memSyncBar.innerHTML = '<span style="font-size:12px;color:var(--muted)">Provider sync:</span>'
+          + st.sync.providers.map(function (p) {
+            const cls = !p.active ? "" : (p.in_sync ? "ok" : "warn");
+            return '<span class="hermes-pill ' + cls + '">' + esc(p.provider) + ': ' + esc(p.status) + '</span>';
+          }).join("")
+          + (st.last_synced_at ? '<span style="font-size:11.5px;color:var(--muted)">Last synced ' + esc(new Date(st.last_synced_at).toLocaleString()) + '</span>' : '');
+      }
+    }
+
+    async function saveMemDoc(kind, force) {
+      if (memErr) { memErr.classList.remove("show"); memErr.textContent = ""; }
+      const content = kind === "user" ? userMemEd.value : packMemEd.value;
+      const budget = Number(kind === "user" ? userBudgetIn.value : packBudgetIn.value) || (kind === "user" ? 500 : 800);
+      const res = await fetch("/api/memory", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ kind: kind, content: content, budget: budget, force: Boolean(force), auto_sync: true }),
+      });
+      const data = await res.json().catch(function () { return {}; });
+      if (!res.ok) {
+        if (res.status === 422 && data.code === "BUDGET_EXCEEDED") {
+          if (confirm(data.error + "\n\nSave over budget anyway?")) {
+            return saveMemDoc(kind, true);
+          }
+        }
+        if (memErr) { memErr.textContent = data.error || "Save failed"; memErr.classList.add("show"); }
+        return;
+      }
+      renderMemoryState(data);
+    }
+
+    async function fetchMemoryAndSkills() {
+      try {
+        const [mRes, pRes, aRes] = await Promise.all([
+          fetch("/api/memory"),
+          fetch("/api/skills/proposals?status=pending"),
+          fetch("/api/skills/audit"),
+        ]);
+        if (mRes.ok) renderMemoryState(await mRes.json());
+        if (pRes.ok) {
+          const pData = await pRes.json();
+          const props = Array.isArray(pData.proposals) ? pData.proposals : [];
+          if (proposalsBadge) {
+            proposalsBadge.textContent = props.length + " pending";
+            proposalsBadge.className = "hermes-pill " + (props.length > 0 ? "warn" : "ok");
+          }
+          if (memTabPill) {
+            memTabPill.textContent = String(props.length);
+            memTabPill.style.display = props.length > 0 ? "inline-flex" : "none";
+          }
+          if (proposalsList) {
+            if (!props.length) {
+              proposalsList.innerHTML = '<div style="font-size:12.5px;color:var(--muted)">No pending skill proposals. Agents can propose reusable skills via <code>scripts/propose-skill.py</code> or click <strong>+ Propose Skill</strong>.</div>';
+            } else {
+              proposalsList.innerHTML = props.map(function (p) {
+                return '<div class="hermes-card" data-prop-id="' + esc(p.id) + '" style="background:var(--bg)">'
+                  + '<div class="hermes-card-head">'
+                  + '<div class="hermes-card-title"><code>' + esc(p.name) + '</code>'
+                  + '<span class="hermes-pill ' + (p.is_update ? "warn" : "ok") + '">' + (p.is_update ? "UPDATE" : "NEW") + '</span>'
+                  + '<span class="hermes-pill">by ' + esc(p.proposed_by || "agent") + '</span>'
+                  + '</div>'
+                  + '<div style="display:flex;gap:6px">'
+                  + '<button class="btn-send prop-approve-btn" type="button" style="font-size:11.5px;padding:3px 10px">Approve &amp; Sync</button>'
+                  + '<button class="btn-ghost prop-reject-btn" type="button" style="font-size:11.5px;padding:3px 9px;color:#f07b6e">Reject</button>'
+                  + '</div></div>'
+                  + (p.reason ? '<div style="font-size:12px;color:var(--muted)">Reason: ' + esc(p.reason) + '</div>' : '')
+                  + '<textarea class="mem-editor prop-content-ed" style="min-height:140px">' + esc(p.content || "") + '</textarea>'
+                  + '</div>';
+              }).join("");
+              proposalsList.querySelectorAll(".hermes-card[data-prop-id]").forEach(function (card) {
+                const pid = card.dataset.propId;
+                const ed = card.querySelector(".prop-content-ed");
+                card.querySelector(".prop-approve-btn").addEventListener("click", async function (ev) {
+                  const btn = ev.currentTarget;
+                  btn.disabled = true;
+                  btn.textContent = "Syncing...";
+                  const res = await fetch("/api/skills/proposals/" + encodeURIComponent(pid) + "/approve", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ content: ed.value, sync: true }),
+                  });
+                  const d = await res.json().catch(function () { return {}; });
+                  if (!res.ok) {
+                    alert(d.error || "Approval failed");
+                    btn.disabled = false;
+                    btn.textContent = "Approve & Sync";
+                    return;
+                  }
+                  await fetchMemoryAndSkills();
+                });
+                card.querySelector(".prop-reject-btn").addEventListener("click", async function () {
+                  await fetch("/api/skills/proposals/" + encodeURIComponent(pid) + "/reject", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ reason: "Rejected in WolfeDen" }),
+                  });
+                  await fetchMemoryAndSkills();
+                });
+              });
+            }
+          }
+        }
+        if (aRes.ok && auditContainer) {
+          const a = await aRes.json();
+          if (skillSyncPill) {
+            skillSyncPill.textContent = a.in_sync ? "All Providers In Sync" : "Sync Drift Detected";
+            skillSyncPill.className = "hermes-pill " + (a.in_sync ? "ok" : "warn");
+          }
+          const rows = (a.skills || []).map(function (s) {
+            const cls = s.health === "healthy" ? "ok" : (s.health === "error" ? "err" : "warn");
+            return '<tr>'
+              + '<td><code>' + esc(s.name) + '</code></td>'
+              + '<td><span class="hermes-pill ' + cls + '">' + esc(s.health) + '</span></td>'
+              + '<td>' + esc(String(s.mentions || 0)) + ' (' + esc(String(s.sessions || 0)) + ' threads)</td>'
+              + '<td>' + esc(String(s.age_days || 0)) + 'd</td>'
+              + '<td style="color:var(--muted);max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc((s.errors && s.errors.length ? s.errors.join("; ") : s.description) || "") + '</td>'
+              + '</tr>';
+          }).join("");
+          auditContainer.innerHTML = '<table class="skill-audit-table"><thead><tr><th>Skill</th><th>Health</th><th>Transcript Mentions</th><th>Age</th><th>Notes</th></tr></thead><tbody>' + rows + '</tbody></table>';
+        }
+      } catch (_) {}
+    }
+
+    const saveUserBtn = document.getElementById("saveUserMemBtn");
+    const savePackBtn = document.getElementById("savePackMemBtn");
+    const syncMemBtn = document.getElementById("syncMemoryBtn");
+    const refreshMemBtn = document.getElementById("refreshMemoryBtn");
+    const refreshAuditBtn = document.getElementById("refreshSkillAuditBtn");
+    if (saveUserBtn) saveUserBtn.addEventListener("click", function () { saveMemDoc("user", false); });
+    if (savePackBtn) savePackBtn.addEventListener("click", function () { saveMemDoc("memory", false); });
+    if (syncMemBtn) syncMemBtn.addEventListener("click", async function () {
+      syncMemBtn.disabled = true;
+      try {
+        await fetch("/api/memory/sync", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+        await fetchMemoryAndSkills();
+      } finally { syncMemBtn.disabled = false; }
+    });
+    if (refreshMemBtn) refreshMemBtn.addEventListener("click", fetchMemoryAndSkills);
+    if (refreshAuditBtn) refreshAuditBtn.addEventListener("click", fetchMemoryAndSkills);
+
+    const propForm = document.getElementById("proposeSkillForm");
+    const togglePropBtn = document.getElementById("toggleProposeSkillBtn");
+    const cancelPropBtn = document.getElementById("cancelProposeSkillBtn");
+    const submitPropBtn = document.getElementById("submitProposeSkillBtn");
+    if (togglePropBtn && propForm) togglePropBtn.addEventListener("click", function () { propForm.style.display = propForm.style.display === "none" ? "flex" : "none"; });
+    if (cancelPropBtn && propForm) cancelPropBtn.addEventListener("click", function () { propForm.style.display = "none"; });
+    if (submitPropBtn) {
+      submitPropBtn.addEventListener("click", async function () {
+        const res = await fetch("/api/skills/proposals", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            name: document.getElementById("propSkillName").value.trim(),
+            description: document.getElementById("propSkillDesc").value.trim(),
+            reason: document.getElementById("propSkillReason").value.trim(),
+            content: document.getElementById("propSkillBody").value,
+            proposed_by: "user",
+          }),
+        });
+        const d = await res.json().catch(function () { return {}; });
+        if (!res.ok) { alert(d.error || "Could not create proposal"); return; }
+        if (propForm) propForm.style.display = "none";
+        document.getElementById("propSkillName").value = "";
+        document.getElementById("propSkillDesc").value = "";
+        document.getElementById("propSkillReason").value = "";
+        document.getElementById("propSkillBody").value = "";
+        await fetchMemoryAndSkills();
+      });
+    }
+    window._fetchMemoryAndSkills = fetchMemoryAndSkills;
+
+    /* --- 4. Turn Checkpoints & /undo Rollback --- */
+    const undoModal = document.getElementById("undoModal");
+    const undoList = document.getElementById("undoCheckpointList");
+    const undoDiffPane = document.getElementById("undoDiffPane");
+    const undoErr = document.getElementById("undoError");
+    let undoSessionId = null;
+
+    window._refreshUndoCount = async function (sid) {
+      if (!sid || !el.hdrUndoCount) return;
+      try {
+        const res = await fetch("/api/sessions/" + encodeURIComponent(sid) + "/checkpoints");
+        if (!res.ok) return;
+        const data = await res.json();
+        const cnt = (data.checkpoints || []).length;
+        el.hdrUndoCount.textContent = String(cnt);
+        el.hdrUndoCount.style.display = cnt > 0 ? "inline-flex" : "none";
+      } catch (_) {}
+    };
+
+    async function loadCheckpointDiff(sid, cpId) {
+      if (!undoDiffPane) return;
+      undoDiffPane.innerHTML = '<div style="font-size:12.5px;color:var(--muted)">Computing diff against current workspace...</div>';
+      const res = await fetch("/api/sessions/" + encodeURIComponent(sid) + "/checkpoints/" + encodeURIComponent(cpId) + "/diff");
+      const data = await res.json().catch(function () { return {}; });
+      if (!res.ok) {
+        undoDiffPane.innerHTML = '<div style="color:#f07b6e;font-size:12.5px">' + esc(data.error || "Could not load diff") + '</div>';
+        return;
+      }
+      const files = Array.isArray(data.files) ? data.files : [];
+      const filesHtml = files.length ? files.map(function (f) {
+        const cls = f.undo_action === "delete_file" ? "err" : (f.undo_action === "restore_file" ? "ok" : "warn");
+        return '<div class="sched-run-row"><span class="hermes-pill ' + cls + '">' + esc(f.undo_action) + '</span><code style="flex:1">' + esc(f.path) + '</code></div>';
+      }).join("") : '<div style="font-size:12.5px;color:#7fd49a">Workspace already matches this checkpoint (0 changes).</div>';
+      undoDiffPane.innerHTML = '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">'
+        + '<strong style="font-size:13px">Turn #' + esc(String(data.checkpoint.turn_index || "")) + ' · ' + esc(data.checkpoint.label || data.checkpoint.prompt_preview || data.checkpoint.id) + '</strong>'
+        + (data.has_changes ? '<button class="btn-send" id="confirmRollbackBtn" type="button" style="font-size:12px;padding:4px 12px">Rollback to This Turn</button>' : '')
+        + '</div>'
+        + '<div style="display:flex;flex-direction:column;gap:4px">' + filesHtml + '</div>'
+        + (data.diff ? '<pre class="cp-diff-pre">' + esc(data.diff) + '</pre>' : '');
+      const rbBtn = document.getElementById("confirmRollbackBtn");
+      if (rbBtn) {
+        rbBtn.addEventListener("click", async function () {
+          if (!confirm("Roll back workspace files to Turn #" + data.checkpoint.turn_index + "?\n\nA safety backup checkpoint will be saved first so you can undo this rollback.")) return;
+          rbBtn.disabled = true;
+          rbBtn.textContent = "Rolling back...";
+          const rRes = await fetch("/api/sessions/" + encodeURIComponent(sid) + "/checkpoints/" + encodeURIComponent(cpId) + "/restore", { method: "POST" });
+          const rData = await rRes.json().catch(function () { return {}; });
+          if (!rRes.ok) {
+            if (undoErr) { undoErr.textContent = rData.error || "Rollback failed"; undoErr.classList.add("show"); }
+            rbBtn.disabled = false;
+            rbBtn.textContent = "Rollback to This Turn";
+            return;
+          }
+          await window._openUndoModal(sid);
+        });
+      }
+    }
+
+    window._openUndoModal = async function (sid) {
+      if (!undoModal || !sid) return;
+      undoSessionId = sid;
+      if (undoErr) { undoErr.classList.remove("show"); undoErr.textContent = ""; }
+      undoModal.classList.add("open");
+      if (undoList) undoList.innerHTML = '<div style="font-size:12px;color:var(--muted)">Loading checkpoints...</div>';
+      const res = await fetch("/api/sessions/" + encodeURIComponent(sid) + "/checkpoints");
+      const data = await res.json().catch(function () { return {}; });
+      const cps = Array.isArray(data.checkpoints) ? data.checkpoints : [];
+      if (el.hdrUndoCount) {
+        el.hdrUndoCount.textContent = String(cps.length);
+        el.hdrUndoCount.style.display = cps.length > 0 ? "inline-flex" : "none";
+      }
+      if (!cps.length) {
+        undoList.innerHTML = '<div style="font-size:12px;color:var(--muted)">No checkpoints yet for this thread. Checkpoints are captured automatically before every turn in Git workspaces, or click <strong>+ Save Checkpoint</strong>.</div>';
+        undoDiffPane.innerHTML = '<div style="font-size:12.5px;color:var(--muted)">Nothing to roll back yet.</div>';
+        return;
+      }
+      undoList.innerHTML = cps.map(function (c, i) {
+        return '<div class="cp-item' + (i === 0 ? " active" : "") + '" data-cp-id="' + esc(c.id) + '">'
+          + '<div style="display:flex;justify-content:space-between;gap:6px;align-items:center">'
+          + '<strong style="font-size:12px">Turn #' + esc(String(c.turn_index || "")) + (c.is_backup ? ' (Backup)' : '') + '</strong>'
+          + '<span style="font-size:10.5px;color:var(--muted)">' + esc(c.created_at ? new Date(c.created_at).toLocaleTimeString() : "") + '</span>'
+          + '</div>'
+          + '<div style="font-size:11.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(c.label || c.prompt_preview || c.tree_sha.slice(0, 8)) + '</div>'
+          + '</div>';
+      }).join("");
+      undoList.querySelectorAll(".cp-item").forEach(function (item) {
+        item.addEventListener("click", function () {
+          undoList.querySelectorAll(".cp-item").forEach(function (x) { x.classList.remove("active"); });
+          item.classList.add("active");
+          loadCheckpointDiff(sid, item.dataset.cpId);
+        });
+      });
+      loadCheckpointDiff(sid, cps[0].id);
+    };
+
+    if (el.hdrUndoBtn) el.hdrUndoBtn.addEventListener("click", function () { if (state.activeId) window._openUndoModal(state.activeId); });
+    const closeUndoBtn = document.getElementById("closeUndoModal");
+    if (closeUndoBtn) closeUndoBtn.addEventListener("click", function () { undoModal.classList.remove("open"); });
+    if (undoModal) undoModal.addEventListener("click", function (ev) { if (ev.target === undoModal) undoModal.classList.remove("open"); });
+    const manualCpBtn = document.getElementById("createManualCheckpointBtn");
+    if (manualCpBtn) {
+      manualCpBtn.addEventListener("click", async function () {
+        if (!undoSessionId) return;
+        const res = await fetch("/api/sessions/" + encodeURIComponent(undoSessionId) + "/checkpoints", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ label: "Manual checkpoint" }),
+        });
+        const d = await res.json().catch(function () { return {}; });
+        if (!res.ok) {
+          if (undoErr) { undoErr.textContent = d.error || "Checkpoint failed"; undoErr.classList.add("show"); }
+          return;
+        }
+        await window._openUndoModal(undoSessionId);
+      });
+    }
+
+    // Light background badge refresh on startup
+    fetchSchedules();
+    fetchMemoryAndSkills();
+  })();
 
   updateNotifyButton();
   fetchConfig();

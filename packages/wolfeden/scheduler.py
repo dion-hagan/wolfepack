@@ -1,0 +1,619 @@
+#!/usr/bin/env python3
+"""Built-in cron scheduler with zero-token pre-flight watchers for WolfeDen.
+
+Runs recurring tasks decoupled from live chat sessions. Supports standard
+5-field cron expressions in pure Python stdlib (no external deps) and optional
+zero-token ``check_cmd`` shell scripts that only wake an agent/Pup when a
+condition triggers (non-zero exit or non-empty output).
+
+Stdlib-only. Never reads .env or credential files.
+"""
+from __future__ import annotations
+
+import datetime
+import json
+import os
+import pathlib
+import re
+import subprocess
+import threading
+import time
+import uuid
+from typing import Any, Callable
+
+DEFAULT_SCHEDULES_PATH = pathlib.Path.home() / ".claude" / "wolfeden-schedules.json"
+MAX_RUN_HISTORY = 25
+ALLOWED_TRIGGER_ON = ("nonzero", "output", "always")
+ALLOWED_ACTION_TYPES = ("run_pup", "command", "reply_thread")
+
+CRON_ALIASES = {
+    "@hourly": "0 * * * *",
+    "@daily": "0 9 * * *",
+    "@weekly": "0 9 * * 1",
+    "@every_10m": "*/10 * * * *",
+    "@every_15m": "*/15 * * * *",
+    "@every_30m": "*/30 * * * *",
+}
+
+SCHEDULE_PRESETS = [
+    {
+        "key": "incident-watch",
+        "name": "Incident Watch (Zero-Token)",
+        "description": "Runs a local health/alert check script every 10 minutes; wakes a Pup only on non-zero exit.",
+        "cron": "*/10 * * * *",
+        "check_cmd": "python -c \"import sys; sys.exit(0)\"",
+        "trigger_on": "nonzero",
+        "action_type": "run_pup",
+        "model": "deepseek",
+        "prompt": "Alert watcher triggered. Investigate this output and summarize root cause + next steps:\n\n{check_output}",
+    },
+    {
+        "key": "morning-briefing",
+        "name": "Morning Repo Briefing",
+        "description": "Daily 8:30 AM summary of recent commits, open PRs, and failing checks.",
+        "cron": "30 8 * * 1-5",
+        "check_cmd": "",
+        "trigger_on": "always",
+        "action_type": "run_pup",
+        "model": "deepseek",
+        "prompt": "Prepare a crisp morning engineering briefing: git log since yesterday, open PRs, and any test or lint issues.",
+    },
+    {
+        "key": "nightly-audit",
+        "name": "Nightly Test & Lint Watch",
+        "description": "Runs your test suite nightly at 2:00 AM; wakes a builder only if tests fail.",
+        "cron": "0 2 * * *",
+        "check_cmd": "python -m unittest discover -s tests",
+        "trigger_on": "nonzero",
+        "action_type": "run_pup",
+        "model": "glm",
+        "prompt": "Nightly tests failed. Diagnose the failure output below and propose a minimal fix:\n\n{check_output}",
+    },
+]
+
+
+def default_schedules_path() -> pathlib.Path:
+    override = os.environ.get("WOLFEPACK_SCHEDULES_FILE", "").strip()
+    if override:
+        return pathlib.Path(override).expanduser()
+    return DEFAULT_SCHEDULES_PATH
+
+
+def _utc_now_iso() -> str:
+    return (
+        datetime.datetime.now(datetime.timezone.utc)
+        .isoformat(timespec="seconds")
+        .replace("+00:00", "Z")
+    )
+
+
+def _atomic_write_json(path: pathlib.Path, data: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    tmp.write_bytes((json.dumps(data, indent=2) + "\n").encode("utf-8"))
+    os.replace(tmp, path)
+
+
+def _parse_cron_field(field: str, min_val: int, max_val: int, *, allow_seven_as_zero: bool = False) -> set[int]:
+    field = (field or "").strip()
+    if not field:
+        raise ValueError("Empty cron field")
+    values: set[int] = set()
+    for part in field.split(","):
+        part = part.strip()
+        if not part:
+            raise ValueError(f"Empty list item in cron field {field!r}")
+        step = 1
+        if "/" in part:
+            base, step_s = part.split("/", 1)
+            if not step_s.isdigit() or int(step_s) <= 0:
+                raise ValueError(f"Invalid step {step_s!r} in cron field {field!r}")
+            step = int(step_s)
+        else:
+            base = part
+
+        if base == "*":
+            start, end = min_val, max_val
+        elif "-" in base:
+            s_a, s_b = base.split("-", 1)
+            if not (s_a.isdigit() and s_b.isdigit()):
+                raise ValueError(f"Invalid range {base!r} in cron field {field!r}")
+            start, end = int(s_a), int(s_b)
+        else:
+            if not base.isdigit():
+                raise ValueError(f"Invalid token {base!r} in cron field {field!r}")
+            start = end = int(base)
+
+        if allow_seven_as_zero and start == 7 and end == 7:
+            start = end = 0
+        upper_bound = 7 if allow_seven_as_zero else max_val
+        if start < min_val or end > upper_bound or start > end:
+            raise ValueError(f"Out-of-range value {base!r} for bounds {min_val}-{max_val}")
+
+        for v in range(start, end + 1, step):
+            if allow_seven_as_zero and v == 7:
+                values.add(0)
+            else:
+                values.add(v)
+
+    if not values:
+        raise ValueError(f"Cron field {field!r} matched no values")
+    return values
+
+
+def parse_cron(expr: str) -> tuple[set[int], set[int], set[int], set[int], set[int]]:
+    """Parse a 5-field cron expression (min hour dom month dow) or @alias."""
+    raw = (expr or "").strip()
+    raw = CRON_ALIASES.get(raw.lower(), raw)
+    parts = raw.split()
+    if len(parts) != 5:
+        raise ValueError(
+            f"Cron expression must have 5 fields (min hour dom month dow), got {len(parts)}: {expr!r}"
+        )
+    minutes = _parse_cron_field(parts[0], 0, 59)
+    hours = _parse_cron_field(parts[1], 0, 23)
+    doms = _parse_cron_field(parts[2], 1, 31)
+    months = _parse_cron_field(parts[3], 1, 12)
+    dows = _parse_cron_field(parts[4], 0, 6, allow_seven_as_zero=True)
+    return minutes, hours, doms, months, dows
+
+
+def cron_matches(expr: str, dt: datetime.datetime) -> bool:
+    """Return True if local datetime ``dt`` matches the 5-field cron expression."""
+    minutes, hours, doms, months, dows = parse_cron(expr)
+    # Standard POSIX cron: 0=Sunday .. 6=Saturday. Python weekday(): 0=Monday .. 6=Sunday.
+    cron_dow = (dt.weekday() + 1) % 7
+    return (
+        dt.minute in minutes
+        and dt.hour in hours
+        and dt.day in doms
+        and dt.month in months
+        and cron_dow in dows
+    )
+
+
+def next_run_iso(expr: str, after: datetime.datetime | None = None, *, max_lookahead_days: int = 32) -> str | None:
+    """Compute the next local run timestamp (ISO-8601) for a valid cron expression."""
+    try:
+        minutes, hours, doms, months, dows = parse_cron(expr)
+    except ValueError:
+        return None
+    cur = (after or datetime.datetime.now()).replace(second=0, microsecond=0) + datetime.timedelta(minutes=1)
+    end = cur + datetime.timedelta(days=max_lookahead_days)
+    while cur <= end:
+        if cur.month not in months:
+            # Jump to first day of next month
+            if cur.month == 12:
+                cur = cur.replace(year=cur.year + 1, month=1, day=1, hour=0, minute=0)
+            else:
+                cur = cur.replace(month=cur.month + 1, day=1, hour=0, minute=0)
+            continue
+        cron_dow = (cur.weekday() + 1) % 7
+        if cur.day not in doms or cron_dow not in dows:
+            cur = (cur + datetime.timedelta(days=1)).replace(hour=0, minute=0)
+            continue
+        if cur.hour not in hours:
+            cur = (cur + datetime.timedelta(hours=1)).replace(minute=0)
+            continue
+        if cur.minute in minutes:
+            return cur.isoformat(timespec="minutes")
+        cur += datetime.timedelta(minutes=1)
+    return None
+
+
+def _safe_id(val: str) -> str:
+    clean = re.sub(r"[^A-Za-z0-9_-]", "", (val or "").strip())
+    if not clean or len(clean) > 80:
+        raise ValueError("Invalid schedule id")
+    return clean
+
+
+def _run_shell_cmd(cmd: str, cwd: str, timeout_sec: int = 30) -> dict[str, Any]:
+    started = time.monotonic()
+    work_dir = cwd if (cwd and pathlib.Path(cwd).is_dir()) else None
+    try:
+        proc = subprocess.run(
+            cmd,
+            shell=True,
+            cwd=work_dir,
+            capture_output=True,
+            text=True,
+            timeout=max(1, min(int(timeout_sec or 30), 600)),
+        )
+        out = (proc.stdout or "").strip()
+        err = (proc.stderr or "").strip()
+        combined = "\n".join(p for p in (out, err) if p).strip()
+        return {
+            "ok": proc.returncode == 0,
+            "returncode": proc.returncode,
+            "stdout": out[-4000:],
+            "stderr": err[-2000:],
+            "output": combined[-4000:],
+            "elapsed_ms": int((time.monotonic() - started) * 1000),
+            "timed_out": False,
+        }
+    except subprocess.TimeoutExpired as exc:
+        return {
+            "ok": False,
+            "returncode": -1,
+            "stdout": "",
+            "stderr": f"Command timed out after {timeout_sec}s",
+            "output": f"Command timed out after {timeout_sec}s",
+            "elapsed_ms": int((time.monotonic() - started) * 1000),
+            "timed_out": True,
+        }
+    except Exception as exc:
+        return {
+            "ok": False,
+            "returncode": -1,
+            "stdout": "",
+            "stderr": str(exc),
+            "output": str(exc),
+            "elapsed_ms": int((time.monotonic() - started) * 1000),
+            "timed_out": False,
+        }
+
+
+class CronScheduler:
+    """Thread-safe persistent cron scheduler with zero-token pre-flight checks."""
+
+    def __init__(
+        self,
+        store_path: pathlib.Path | str | None = None,
+        *,
+        action_runner: Callable[[dict[str, Any], str], dict[str, Any]] | None = None,
+        on_event: Callable[[str, dict[str, Any]], None] | None = None,
+        tick_seconds: float = 15.0,
+    ):
+        self.store_path = pathlib.Path(store_path) if store_path else default_schedules_path()
+        self.action_runner = action_runner
+        self.on_event = on_event
+        self.tick_seconds = max(1.0, float(tick_seconds))
+        self._lock = threading.RLock()
+        self._stop_event = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._in_flight: set[str] = set()
+
+    def _load_all(self) -> list[dict[str, Any]]:
+        if not self.store_path.is_file():
+            return []
+        try:
+            raw = json.loads(self.store_path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict) and isinstance(raw.get("schedules"), list):
+                return [x for x in raw["schedules"] if isinstance(x, dict)]
+            if isinstance(raw, list):
+                return [x for x in raw if isinstance(x, dict)]
+        except (OSError, ValueError):
+            pass
+        return []
+
+    def _save_all(self, schedules: list[dict[str, Any]]) -> None:
+        _atomic_write_json(self.store_path, {"version": 1, "schedules": schedules})
+
+    def _enrich(self, item: dict[str, Any]) -> dict[str, Any]:
+        out = dict(item)
+        out["next_run_at"] = next_run_iso(out.get("cron", "")) if out.get("enabled", True) else None
+        out["running"] = out.get("id") in self._in_flight
+        out["has_zero_token_check"] = bool((out.get("check_cmd") or "").strip())
+        return out
+
+    def list_schedules(self) -> list[dict[str, Any]]:
+        with self._lock:
+            items = self._load_all()
+            return [self._enrich(it) for it in items]
+
+    def get_schedule(self, schedule_id: str) -> dict[str, Any]:
+        sid = _safe_id(schedule_id)
+        with self._lock:
+            for it in self._load_all():
+                if it.get("id") == sid:
+                    return self._enrich(it)
+        raise LookupError(f"Schedule {sid} not found")
+
+    def create_schedule(self, payload: dict[str, Any]) -> dict[str, Any]:
+        name = str(payload.get("name") or "").strip()
+        if not name:
+            raise ValueError("Schedule name is required.")
+        cron_expr = str(payload.get("cron") or "").strip()
+        parse_cron(cron_expr)  # validates syntax
+
+        trigger_on = str(payload.get("trigger_on") or "nonzero").strip().lower()
+        if trigger_on not in ALLOWED_TRIGGER_ON:
+            raise ValueError(f"trigger_on must be one of {ALLOWED_TRIGGER_ON}")
+
+        action_type = str(payload.get("action_type") or "run_pup").strip().lower()
+        if action_type not in ALLOWED_ACTION_TYPES:
+            raise ValueError(f"action_type must be one of {ALLOWED_ACTION_TYPES}")
+
+        prompt = str(payload.get("prompt") or "").strip()
+        action_cmd = str(payload.get("action_cmd") or "").strip()
+        if action_type in ("run_pup", "reply_thread") and not prompt:
+            raise ValueError("prompt is required for run_pup and reply_thread schedules.")
+        if action_type == "command" and not action_cmd:
+            raise ValueError("action_cmd is required for command schedules.")
+
+        now = _utc_now_iso()
+        rec: dict[str, Any] = {
+            "id": f"sched-{uuid.uuid4().hex[:10]}",
+            "name": name[:120],
+            "cron": CRON_ALIASES.get(cron_expr.lower(), cron_expr),
+            "enabled": bool(payload.get("enabled", True)),
+            "cwd": str(payload.get("cwd") or "").strip(),
+            "check_cmd": str(payload.get("check_cmd") or "").strip(),
+            "trigger_on": trigger_on,
+            "action_type": action_type,
+            "model": str(payload.get("model") or "deepseek").strip(),
+            "prompt": prompt,
+            "action_cmd": action_cmd,
+            "target_session_id": str(payload.get("target_session_id") or "").strip(),
+            "timeout_sec": max(5, min(int(payload.get("timeout_sec") or 60), 600)),
+            "created_at": now,
+            "updated_at": now,
+            "last_run_at": None,
+            "last_status": None,
+            "last_summary": "",
+            "last_minute_key": "",
+            "zero_token_skips": 0,
+            "triggered_runs": 0,
+            "runs": [],
+        }
+
+        with self._lock:
+            items = self._load_all()
+            items.insert(0, rec)
+            self._save_all(items)
+            return self._enrich(rec)
+
+    def update_schedule(self, schedule_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        sid = _safe_id(schedule_id)
+        with self._lock:
+            items = self._load_all()
+            target = None
+            for it in items:
+                if it.get("id") == sid:
+                    target = it
+                    break
+            if target is None:
+                raise LookupError(f"Schedule {sid} not found")
+
+            if "name" in payload:
+                n = str(payload["name"] or "").strip()
+                if not n:
+                    raise ValueError("Schedule name cannot be empty.")
+                target["name"] = n[:120]
+            if "cron" in payload:
+                c = str(payload["cron"] or "").strip()
+                parse_cron(c)
+                target["cron"] = CRON_ALIASES.get(c.lower(), c)
+            if "enabled" in payload:
+                target["enabled"] = bool(payload["enabled"])
+            if "cwd" in payload:
+                target["cwd"] = str(payload["cwd"] or "").strip()
+            if "check_cmd" in payload:
+                target["check_cmd"] = str(payload["check_cmd"] or "").strip()
+            if "trigger_on" in payload:
+                t = str(payload["trigger_on"] or "").strip().lower()
+                if t not in ALLOWED_TRIGGER_ON:
+                    raise ValueError(f"trigger_on must be one of {ALLOWED_TRIGGER_ON}")
+                target["trigger_on"] = t
+            if "action_type" in payload:
+                a = str(payload["action_type"] or "").strip().lower()
+                if a not in ALLOWED_ACTION_TYPES:
+                    raise ValueError(f"action_type must be one of {ALLOWED_ACTION_TYPES}")
+                target["action_type"] = a
+            if "model" in payload:
+                target["model"] = str(payload["model"] or "deepseek").strip()
+            if "prompt" in payload:
+                target["prompt"] = str(payload["prompt"] or "").strip()
+            if "action_cmd" in payload:
+                target["action_cmd"] = str(payload["action_cmd"] or "").strip()
+            if "target_session_id" in payload:
+                target["target_session_id"] = str(payload["target_session_id"] or "").strip()
+            if "timeout_sec" in payload:
+                target["timeout_sec"] = max(5, min(int(payload["timeout_sec"] or 60), 600))
+
+            target["updated_at"] = _utc_now_iso()
+            self._save_all(items)
+            return self._enrich(target)
+
+    def delete_schedule(self, schedule_id: str) -> bool:
+        sid = _safe_id(schedule_id)
+        with self._lock:
+            items = self._load_all()
+            kept = [it for it in items if it.get("id") != sid]
+            if len(kept) == len(items):
+                raise LookupError(f"Schedule {sid} not found")
+            self._save_all(kept)
+            return True
+
+    def execute_schedule(
+        self,
+        schedule_id: str,
+        *,
+        manual: bool = False,
+        minute_key: str = "",
+    ) -> dict[str, Any]:
+        """Run a schedule synchronously (zero-token check first, then action if triggered)."""
+        sid = _safe_id(schedule_id)
+        with self._lock:
+            if sid in self._in_flight:
+                return {"ok": False, "status": "already_running", "schedule_id": sid}
+            sched = None
+            for it in self._load_all():
+                if it.get("id") == sid:
+                    sched = dict(it)
+                    break
+            if sched is None:
+                raise LookupError(f"Schedule {sid} not found")
+            self._in_flight.add(sid)
+
+        started = time.monotonic()
+        run_id = f"run-{uuid.uuid4().hex[:8]}"
+        started_iso = _utc_now_iso()
+        try:
+            check_cmd = (sched.get("check_cmd") or "").strip()
+            trigger_on = (sched.get("trigger_on") or "nonzero").strip().lower()
+            check_output = ""
+            triggered = True
+            check_result = None
+
+            if check_cmd:
+                check_result = _run_shell_cmd(check_cmd, sched.get("cwd") or "", sched.get("timeout_sec") or 30)
+                check_output = check_result.get("output") or ""
+                if trigger_on == "nonzero":
+                    triggered = check_result["returncode"] != 0
+                elif trigger_on == "output":
+                    triggered = bool(check_output.strip())
+                else:
+                    triggered = True
+
+            if not triggered:
+                run_rec = {
+                    "run_id": run_id,
+                    "started_at": started_iso,
+                    "finished_at": _utc_now_iso(),
+                    "manual": manual,
+                    "status": "skipped_zero_token",
+                    "summary": "Pre-flight check passed (0 LLM tokens used).",
+                    "check_returncode": check_result["returncode"] if check_result else 0,
+                    "elapsed_ms": int((time.monotonic() - started) * 1000),
+                }
+                self._record_run(sid, run_rec, minute_key=minute_key, skipped_zero_token=True)
+                return {"ok": True, "schedule_id": sid, "run": run_rec}
+
+            # Triggered — dispatch action!
+            action_type = (sched.get("action_type") or "run_pup").strip().lower()
+            rendered_prompt = (sched.get("prompt") or "").replace(
+                "{check_output}", check_output or "(no output)"
+            )
+            sched_for_run = dict(sched)
+            sched_for_run["rendered_prompt"] = rendered_prompt
+
+            if action_type == "command":
+                res = _run_shell_cmd(
+                    sched.get("action_cmd") or "",
+                    sched.get("cwd") or "",
+                    sched.get("timeout_sec") or 60,
+                )
+                status = "ok" if res["ok"] else "error"
+                summary = (res["output"] or f"Exit code {res['returncode']}")[:300]
+                extra = {"returncode": res["returncode"], "output": res["output"][-1500:]}
+            elif self.action_runner is not None:
+                res = self.action_runner(sched_for_run, check_output) or {}
+                status = "ok" if res.get("ok", True) else "error"
+                summary = str(res.get("summary") or res.get("error") or "Dispatched")[:300]
+                extra = {k: v for k, v in res.items() if k in ("session_id", "run_id", "error")}
+            else:
+                status = "ok"
+                summary = "Triggered (no action_runner attached)"
+                extra = {}
+
+            run_rec = {
+                "run_id": run_id,
+                "started_at": started_iso,
+                "finished_at": _utc_now_iso(),
+                "manual": manual,
+                "status": status,
+                "summary": summary,
+                "elapsed_ms": int((time.monotonic() - started) * 1000),
+                **extra,
+            }
+            self._record_run(sid, run_rec, minute_key=minute_key, skipped_zero_token=False)
+            if self.on_event:
+                try:
+                    self.on_event("schedule_run", {"schedule_id": sid, "name": sched.get("name"), "run": run_rec})
+                except Exception:
+                    pass
+            return {"ok": status == "ok", "schedule_id": sid, "run": run_rec}
+        finally:
+            with self._lock:
+                self._in_flight.discard(sid)
+
+    def _record_run(
+        self,
+        schedule_id: str,
+        run_rec: dict[str, Any],
+        *,
+        minute_key: str = "",
+        skipped_zero_token: bool = False,
+    ) -> None:
+        with self._lock:
+            items = self._load_all()
+            for it in items:
+                if it.get("id") == schedule_id:
+                    it["last_run_at"] = run_rec["finished_at"]
+                    it["last_status"] = run_rec["status"]
+                    it["last_summary"] = run_rec["summary"]
+                    if minute_key:
+                        it["last_minute_key"] = minute_key
+                    if skipped_zero_token:
+                        it["zero_token_skips"] = int(it.get("zero_token_skips") or 0) + 1
+                    else:
+                        it["triggered_runs"] = int(it.get("triggered_runs") or 0) + 1
+                    runs = it.get("runs") if isinstance(it.get("runs"), list) else []
+                    runs.insert(0, run_rec)
+                    it["runs"] = runs[:MAX_RUN_HISTORY]
+                    break
+            self._save_all(items)
+
+    def tick(self, now: datetime.datetime | None = None, *, async_dispatch: bool = True) -> list[str]:
+        """Evaluate all enabled schedules for ``now`` and dispatch due ones. Returns fired IDs."""
+        dt = (now or datetime.datetime.now()).replace(second=0, microsecond=0)
+        minute_key = dt.strftime("%Y-%m-%d %H:%M")
+        due_ids: list[str] = []
+
+        with self._lock:
+            items = self._load_all()
+            changed = False
+            for it in items:
+                if not it.get("enabled", True):
+                    continue
+                sid = it.get("id")
+                if not sid or sid in self._in_flight:
+                    continue
+                if it.get("last_minute_key") == minute_key:
+                    continue
+                try:
+                    if cron_matches(it.get("cron", ""), dt):
+                        it["last_minute_key"] = minute_key
+                        changed = True
+                        due_ids.append(sid)
+                except ValueError:
+                    continue
+            if changed:
+                self._save_all(items)
+
+        for sid in due_ids:
+            if async_dispatch:
+                t = threading.Thread(
+                    target=self.execute_schedule,
+                    args=(sid,),
+                    kwargs={"manual": False, "minute_key": minute_key},
+                    daemon=True,
+                )
+                t.start()
+            else:
+                self.execute_schedule(sid, manual=False, minute_key=minute_key)
+        return due_ids
+
+    def start(self) -> None:
+        with self._lock:
+            if self._thread is not None and self._thread.is_alive():
+                return
+            self._stop_event.clear()
+            self._thread = threading.Thread(target=self._loop, name="wolfeden-cron", daemon=True)
+            self._thread.start()
+
+    def stop(self) -> None:
+        self._stop_event.set()
+        t = self._thread
+        if t is not None and t.is_alive():
+            t.join(timeout=2.0)
+
+    def _loop(self) -> None:
+        while not self._stop_event.is_set():
+            try:
+                self.tick(async_dispatch=True)
+            except Exception:
+                pass
+            self._stop_event.wait(self.tick_seconds)
