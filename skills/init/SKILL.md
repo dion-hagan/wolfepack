@@ -38,7 +38,7 @@ Check the existing roster (`GET http://127.0.0.1:4100/api/alphas` or `~/.claude/
 
 When WolfeDen is running locally, register by sending a `POST` request with `self_init: true`. WolfeDen validates the handle, preserves all existing Alphas, and persists the record atomically.
 
-**Name your thread at the same time.** Pass your WolfeDen thread id as `thread_id` and WolfeDen renames the thread to `🐺 <Name>`. The id is in the `WOLFEDEN_THREAD_ID` environment variable, and in the `[Wolfepack /init Onboarding]` note when WolfeDen launched you (e.g. `harness:20261218-043423-39e96e`). Leave it out if you have neither; the response's `thread_title` is `null` when no thread was renamed.
+**Name your thread at the same time.** Pass your WolfeDen thread id as `thread_id` and WolfeDen renames the thread to `🐺 <Name>`. The id is in the `WOLFEDEN_THREAD_ID` environment variable, and in the `[Wolfepack /init Onboarding]` note when WolfeDen launched you (e.g. `harness:20261218-043423-39e96e`). Leave it out if you have neither; the response's `thread_title` is `null` when no thread was renamed. Only the Alpha forging its own identity passes it: a Pup or reviewer you start inherits your `WOLFEDEN_THREAD_ID`, and passing it would rename your thread.
 
 ```bash
 curl -sS -X POST "http://127.0.0.1:4100/api/alphas" \

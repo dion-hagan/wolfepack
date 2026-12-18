@@ -382,7 +382,8 @@ def _set_thread_title(thread_id, title):
     if not _THREAD_ID_RE.match(tid):
         return None
     with _WOLFEDEN_CONFIG_LOCK:
-        titles = _clean_custom_titles(_read_wolfeden_config().get("custom_titles"))
+        titles = _read_wolfeden_config().get("custom_titles")
+        titles = dict(titles) if isinstance(titles, dict) else {}
         titles[tid] = title
         cleaned = _clean_custom_titles(titles)
         if tid not in cleaned:
@@ -1190,14 +1191,16 @@ _NON_AGENT_NAMES = {
     "test", "build", "fix", "brief", "note", "update", "start",
     "this", "that", "here", "there", "all", "new",
 }
-_BUILTIN_ALPHA_NAMES = {"wolfe": "Wolfe", "neon": "Neon"}
+_ALPHA_NAMES = ("wolfe", "neon")
+_ALPHA_WORD_RE = re.compile(r"\b(wolfe|neon)\b", re.I)
 _ALPHA_NAME_TOKEN_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,23}$")
-_ALPHA_ROSTER_CACHE = {"sig": None, "names": dict(_BUILTIN_ALPHA_NAMES), "word_re": None}
+_ALPHA_TITLE_PREFIX_RE = re.compile(r"^[^A-Za-z0-9]+")
+_ALPHA_ROSTER_CACHE = {"sig": None, "names": None}
 _ALPHA_ROSTER_LOCK = threading.Lock()
 
 
 def _alpha_roster_names():
-    """Return ({lower_name_or_handle: display_name}, word_regex) for every Alpha in the roster, cached on file mtime."""
+    """Return {lower_name_or_handle: display_name} for every roster Alpha, cached on the roster file's mtime."""
     try:
         st = _council.ALPHAS_PATH.stat()
         sig = (st.st_mtime_ns, st.st_size)
@@ -1205,12 +1208,12 @@ def _alpha_roster_names():
         sig = None
     with _ALPHA_ROSTER_LOCK:
         cache = _ALPHA_ROSTER_CACHE
-        if cache["word_re"] is not None and cache["sig"] == sig:
-            return cache["names"], cache["word_re"]
-        names = dict(_BUILTIN_ALPHA_NAMES)
+        if cache["names"] is not None and cache["sig"] == sig:
+            return dict(cache["names"])
+        names = {"wolfe": "Wolfe", "neon": "Neon"}
         try:
             roster = _council.list_alphas()
-        except Exception:
+        except (OSError, ValueError):
             roster = []
         for alpha in roster:
             display = " ".join(str(alpha.get("name") or "").split())
@@ -1218,9 +1221,14 @@ def _alpha_roster_names():
                 key = str(raw or "").strip().lower()
                 if _ALPHA_NAME_TOKEN_RE.match(key) and key not in _NON_AGENT_NAMES and display:
                     names.setdefault(key, display)
-        pattern = "|".join(re.escape(k) for k in sorted(names, key=len, reverse=True))
-        cache.update(sig=sig, names=names, word_re=re.compile(r"\b(%s)\b" % pattern, re.I))
-        return cache["names"], cache["word_re"]
+        cache.update(sig=sig, names=names)
+        return dict(names)
+
+
+def _roster_alpha_title(text, names):
+    """Display name when `text` is exactly an Alpha's name (e.g. '🐺 Kestrel' or 'kestrel'), else None."""
+    bare = _ALPHA_TITLE_PREFIX_RE.sub("", " ".join(str(text or "").split())).strip().lower()
+    return names.get(bare)
 _BOILERPLATE_PREFIX_RE = re.compile(
     r"^(?:"
     r"claude\s*\([^)]{0,80}\)\s*(?:(?:review|build|worker|task)\s+)?brief\.?\s*|"
@@ -1343,16 +1351,15 @@ def _detect_role(source, label, custom_title="", explicit_role=None, is_subagent
     name_lb, team_lb = _parse_named_agent(label or "")
     matched_name = name_ct or name_lb
     matched_team = team_ct or team_lb
-    alpha_names, alpha_word_re = _alpha_roster_names()
     if matched_name and matched_team:
-        if matched_name.lower() in alpha_names:
+        if matched_name.lower() in _ALPHA_NAMES:
             return "alpha"
         return "beta"
 
     if source == "claude":
         br_low = str(git_branch or "").strip().lower()
         if (
-            alpha_word_re.search(custom_title or "")
+            _ALPHA_WORD_RE.search(custom_title or "")
             or "alpha" in combined
             or "team lead" in combined
             or "you're the orchestrator" in combined
@@ -1366,7 +1373,8 @@ def _detect_role(source, label, custom_title="", explicit_role=None, is_subagent
 
 
 def _alpha_identity(custom_title, raw_label, git_branch=""):
-    alpha_names, alpha_word_re = _alpha_roster_names()
+    # Roster Alphas match only as 'Name · Team' or an exact name; free-text word matching stays wolfe/neon only.
+    alpha_names = _alpha_roster_names()
     name, team = _parse_named_agent(custom_title or "")
     if not (name and name.lower() in alpha_names):
         n2, t2 = _parse_named_agent(raw_label or "")
@@ -1377,17 +1385,23 @@ def _alpha_identity(custom_title, raw_label, git_branch=""):
         sub = team if team and team.lower() not in ("alpha", "team lead", "orchestrator") else ""
         return base, sub
 
-    m = alpha_word_re.search(custom_title or "")
+    exact = _roster_alpha_title(custom_title, alpha_names)
+    if exact:
+        return exact, ""
+    m = _ALPHA_WORD_RE.search(custom_title or "")
     if m:
-        return alpha_names[m.group(1).lower()], ""
+        return m.group(1).capitalize(), ""
     br_low = str(git_branch or "").strip().lower()
     if br_low.startswith("neon/"):
         return "Neon", ""
     if br_low.startswith("wolfe/"):
         return "Wolfe", ""
-    m_lbl = alpha_word_re.search(raw_label or "")
+    exact = _roster_alpha_title(raw_label, alpha_names)
+    if exact:
+        return exact, ""
+    m_lbl = _ALPHA_WORD_RE.search(raw_label or "")
     if m_lbl:
-        return alpha_names[m_lbl.group(1).lower()], ""
+        return m_lbl.group(1).capitalize(), ""
     return "Wolfe", ""
 
 
@@ -5305,7 +5319,10 @@ def _find_howl_bin():
 def _thread_env(thread_id):
     """Child-process environment that tells the agent which WolfeDen thread it is running in."""
     env = dict(os.environ)
-    env["WOLFEDEN_THREAD_ID"] = str(thread_id)
+    if _THREAD_ID_RE.match(str(thread_id or "")):
+        env["WOLFEDEN_THREAD_ID"] = str(thread_id)
+    else:
+        env.pop("WOLFEDEN_THREAD_ID", None)
     return env
 
 
@@ -6786,7 +6803,10 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             # A self-registering Alpha names its own thread (WOLFEDEN_THREAD_ID) so the sidebar follows the roster.
             thread_title = None
             if payload.get("thread_id"):
-                thread_title = _set_thread_title(payload.get("thread_id"), "🐺 %s" % alpha["name"])
+                try:
+                    thread_title = _set_thread_title(payload.get("thread_id"), "🐺 %s" % alpha["name"])
+                except OSError:
+                    thread_title = None
             self._json(200, {"ok": True, "alpha": alpha, "alphas": _council.list_alphas(), "thread_title": thread_title})
             return
         if len(parts) == 4 and parts[:2] == ["api", "alphas"] and parts[3] == "delete":
