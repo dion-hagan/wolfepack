@@ -361,12 +361,34 @@ def _read_wolfeden_config():
         return {}
 
 
+_WOLFEDEN_CONFIG_LOCK = threading.RLock()
+
+
 def _write_wolfeden_config(updates):
-    data = _read_wolfeden_config()
-    data.update(updates)
-    WOLFEDEN_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
-    WOLFEDEN_CONFIG_PATH.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8", newline="\n")
-    return data
+    with _WOLFEDEN_CONFIG_LOCK:
+        data = _read_wolfeden_config()
+        data.update(updates)
+        WOLFEDEN_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+        WOLFEDEN_CONFIG_PATH.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8", newline="\n")
+        return data
+
+
+_THREAD_ID_RE = re.compile(r"^(?:harness|claude|antigravity):[A-Za-z0-9._-]{1,230}$")
+
+
+def _set_thread_title(thread_id, title):
+    """Set one thread's custom title without clobbering titles written concurrently; returns the title or None."""
+    tid = str(thread_id or "").strip()
+    if not _THREAD_ID_RE.match(tid):
+        return None
+    with _WOLFEDEN_CONFIG_LOCK:
+        titles = _clean_custom_titles(_read_wolfeden_config().get("custom_titles"))
+        titles[tid] = title
+        cleaned = _clean_custom_titles(titles)
+        if tid not in cleaned:
+            return None
+        _write_wolfeden_config({"custom_titles": cleaned})
+        return cleaned[tid]
 
 
 def _run_repo_update(apply=True, only_if_enabled=False, channel=None):
@@ -1168,8 +1190,37 @@ _NON_AGENT_NAMES = {
     "test", "build", "fix", "brief", "note", "update", "start",
     "this", "that", "here", "there", "all", "new",
 }
-_ALPHA_NAMES = ("wolfe", "neon")
-_ALPHA_WORD_RE = re.compile(r"\b(wolfe|neon)\b", re.I)
+_BUILTIN_ALPHA_NAMES = {"wolfe": "Wolfe", "neon": "Neon"}
+_ALPHA_NAME_TOKEN_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,23}$")
+_ALPHA_ROSTER_CACHE = {"sig": None, "names": dict(_BUILTIN_ALPHA_NAMES), "word_re": None}
+_ALPHA_ROSTER_LOCK = threading.Lock()
+
+
+def _alpha_roster_names():
+    """Return ({lower_name_or_handle: display_name}, word_regex) for every Alpha in the roster, cached on file mtime."""
+    try:
+        st = _council.ALPHAS_PATH.stat()
+        sig = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        sig = None
+    with _ALPHA_ROSTER_LOCK:
+        cache = _ALPHA_ROSTER_CACHE
+        if cache["word_re"] is not None and cache["sig"] == sig:
+            return cache["names"], cache["word_re"]
+        names = dict(_BUILTIN_ALPHA_NAMES)
+        try:
+            roster = _council.list_alphas()
+        except Exception:
+            roster = []
+        for alpha in roster:
+            display = " ".join(str(alpha.get("name") or "").split())
+            for raw in (alpha.get("handle"), alpha.get("name")):
+                key = str(raw or "").strip().lower()
+                if _ALPHA_NAME_TOKEN_RE.match(key) and key not in _NON_AGENT_NAMES and display:
+                    names.setdefault(key, display)
+        pattern = "|".join(re.escape(k) for k in sorted(names, key=len, reverse=True))
+        cache.update(sig=sig, names=names, word_re=re.compile(r"\b(%s)\b" % pattern, re.I))
+        return cache["names"], cache["word_re"]
 _BOILERPLATE_PREFIX_RE = re.compile(
     r"^(?:"
     r"claude\s*\([^)]{0,80}\)\s*(?:(?:review|build|worker|task)\s+)?brief\.?\s*|"
@@ -1292,15 +1343,16 @@ def _detect_role(source, label, custom_title="", explicit_role=None, is_subagent
     name_lb, team_lb = _parse_named_agent(label or "")
     matched_name = name_ct or name_lb
     matched_team = team_ct or team_lb
+    alpha_names, alpha_word_re = _alpha_roster_names()
     if matched_name and matched_team:
-        if matched_name.lower() in _ALPHA_NAMES:
+        if matched_name.lower() in alpha_names:
             return "alpha"
         return "beta"
 
     if source == "claude":
         br_low = str(git_branch or "").strip().lower()
         if (
-            _ALPHA_WORD_RE.search(custom_title or "")
+            alpha_word_re.search(custom_title or "")
             or "alpha" in combined
             or "team lead" in combined
             or "you're the orchestrator" in combined
@@ -1314,27 +1366,28 @@ def _detect_role(source, label, custom_title="", explicit_role=None, is_subagent
 
 
 def _alpha_identity(custom_title, raw_label, git_branch=""):
+    alpha_names, alpha_word_re = _alpha_roster_names()
     name, team = _parse_named_agent(custom_title or "")
-    if not (name and name.lower() in _ALPHA_NAMES):
+    if not (name and name.lower() in alpha_names):
         n2, t2 = _parse_named_agent(raw_label or "")
-        if n2 and n2.lower() in _ALPHA_NAMES:
+        if n2 and n2.lower() in alpha_names:
             name, team = n2, t2
-    if name and name.lower() in _ALPHA_NAMES:
-        base = name.capitalize()
+    if name and name.lower() in alpha_names:
+        base = alpha_names[name.lower()]
         sub = team if team and team.lower() not in ("alpha", "team lead", "orchestrator") else ""
         return base, sub
 
-    m = _ALPHA_WORD_RE.search(custom_title or "")
+    m = alpha_word_re.search(custom_title or "")
     if m:
-        return m.group(1).capitalize(), ""
+        return alpha_names[m.group(1).lower()], ""
     br_low = str(git_branch or "").strip().lower()
     if br_low.startswith("neon/"):
         return "Neon", ""
     if br_low.startswith("wolfe/"):
         return "Wolfe", ""
-    m_lbl = _ALPHA_WORD_RE.search(raw_label or "")
+    m_lbl = alpha_word_re.search(raw_label or "")
     if m_lbl:
-        return m_lbl.group(1).capitalize(), ""
+        return alpha_names[m_lbl.group(1).lower()], ""
     return "Wolfe", ""
 
 
@@ -4789,13 +4842,14 @@ def _detached_flags():
     return CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS
 
 
-def _spawn_detached(args, cwd=None):
+def _spawn_detached(args, cwd=None, env=None):
     kwargs = {
         "cwd": str(cwd) if cwd else None,
         "stdin": subprocess.DEVNULL,
         "stdout": subprocess.DEVNULL,
         "stderr": subprocess.DEVNULL,
         "close_fds": True,
+        "env": env,
     }
     if os.name == "nt":
         kwargs["creationflags"] = _detached_flags()
@@ -4885,6 +4939,7 @@ def _spawn_agy_run_thread(
             "bufsize": 1,
             "encoding": "utf-8",
             "errors": "replace",
+            "env": _thread_env("harness:%s" % run_id),
         }
         if os.name == "nt":
             kw["creationflags"] = CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
@@ -5247,7 +5302,15 @@ def _find_howl_bin():
     return found or ""
 
 
+def _thread_env(thread_id):
+    """Child-process environment that tells the agent which WolfeDen thread it is running in."""
+    env = dict(os.environ)
+    env["WOLFEDEN_THREAD_ID"] = str(thread_id)
+    return env
+
+
 def _launch_worker(model, cwd, permission_mode, run_id, label, task_file, resume_session_id="", effort="", role=""):
+    env = _thread_env("harness:%s" % run_id)
     howl_bin = _find_howl_bin()
     if howl_bin:
         args = [
@@ -5268,7 +5331,7 @@ def _launch_worker(model, cwd, permission_mode, run_id, label, task_file, resume
             args += ["--resume", resume_session_id]
         if effort:
             args += ["--effort", effort]
-        return _spawn_detached(args, cwd=cwd)
+        return _spawn_detached(args, cwd=cwd, env=env)
 
     args = [
         "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", RUN_WORKER,
@@ -5287,7 +5350,7 @@ def _launch_worker(model, cwd, permission_mode, run_id, label, task_file, resume
         args += ["-ResumeSessionId", resume_session_id]
     if effort:
         args += ["-Effort", effort]
-    return _spawn_detached(args, cwd=cwd)
+    return _spawn_detached(args, cwd=cwd, env=env)
 
 
 def _ps_quote(value):
@@ -5392,7 +5455,7 @@ class _WarmWorker:
 
     def start(self):
         claude_exe = _find_claude_exe()
-        env = dict(os.environ)
+        env = _thread_env(self.session_key)
         env.pop("CLAUDECODE", None)
         stream_flags = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]
 
@@ -6720,7 +6783,11 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             except ValueError as exc:
                 self._json(400, {"error": str(exc)})
                 return
-            self._json(200, {"ok": True, "alpha": alpha, "alphas": _council.list_alphas()})
+            # A self-registering Alpha names its own thread (WOLFEDEN_THREAD_ID) so the sidebar follows the roster.
+            thread_title = None
+            if payload.get("thread_id"):
+                thread_title = _set_thread_title(payload.get("thread_id"), "🐺 %s" % alpha["name"])
+            self._json(200, {"ok": True, "alpha": alpha, "alphas": _council.list_alphas(), "thread_title": thread_title})
             return
         if len(parts) == 4 and parts[:2] == ["api", "alphas"] and parts[3] == "delete":
             try:
@@ -7582,6 +7649,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if not isinstance(label, str):
             label = ""
 
+        run_id = _new_run_id()
         registered_alpha = None
         if tier == "alpha":
             self_init = bool(alpha_profile.get("self_init", False))
@@ -7617,6 +7685,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     "choose (or confirm with the user) your Alpha name, lowercase @handle, gender/pronouns, "
                     "and 3-5 personality traits, then register yourself via POST http://127.0.0.1:4100/api/alphas "
                     "(or update ~/.claude/wolfeden-alphas.json preserving existing alphas) using model '" + str(model) + "'. "
+                    "Include \"thread_id\": \"harness:" + run_id + "\" in that POST so WolfeDen renames this thread to your Alpha name. "
                     "Taken handles currently in roster: " + taken_handles + ".\n\n"
                 )
                 prompt = init_note + prompt
@@ -7657,7 +7726,6 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         prompt_body = prompt
         if sg_now.get("effective_low_spend") and sg_now.get("maintenance_mode") and _MAINTENANCE_NOTICE not in prompt_body:
             prompt_body = _MAINTENANCE_NOTICE + "\n\n" + prompt_body
-        run_id = _new_run_id()
         project_id = str(payload.get("project_id") or "").strip()
         now = _iso(_utcnow())
         one_line = " ".join(prompt.split())

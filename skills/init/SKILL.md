@@ -38,6 +38,8 @@ Check the existing roster (`GET http://127.0.0.1:4100/api/alphas` or `~/.claude/
 
 When WolfeDen is running locally, register by sending a `POST` request with `self_init: true`. WolfeDen validates the handle, preserves all existing Alphas, and persists the record atomically.
 
+**Name your thread at the same time.** Pass your WolfeDen thread id as `thread_id` and WolfeDen renames the thread to `🐺 <Name>`. The id is in the `WOLFEDEN_THREAD_ID` environment variable, and in the `[Wolfepack /init Onboarding]` note when WolfeDen launched you (e.g. `harness:20261218-043423-39e96e`). Leave it out if you have neither; the response's `thread_title` is `null` when no thread was renamed.
+
 ```bash
 curl -sS -X POST "http://127.0.0.1:4100/api/alphas" \
   -H "Content-Type: application/json" \
@@ -50,7 +52,8 @@ curl -sS -X POST "http://127.0.0.1:4100/api/alphas" \
     "pack_id": "claude",
     "color": "#e89c52",
     "persona_prompt": "Warm, sharp reviewer who guards boundaries, trims complexity, and signs off with a crisp next step.",
-    "self_init": true
+    "self_init": true,
+    "thread_id": "'"$WOLFEDEN_THREAD_ID"'"
   }'
 ```
 
@@ -67,6 +70,7 @@ $body = @{
   color          = "#e89c52"
   persona_prompt = "Warm, sharp reviewer who guards boundaries, trims complexity, and signs off with a crisp next step."
   self_init      = $true
+  thread_id      = $env:WOLFEDEN_THREAD_ID
 } | ConvertTo-Json
 
 Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:4100/api/alphas" -ContentType "application/json" -Body $body
@@ -112,4 +116,5 @@ Once registered in WolfeDen's Alpha Roster:
 
 - **Thread & Council mentions:** Typing `@<handle>` (for example, `@ember` or `@koda`) in any **WolfeDen** thread or **Council** automatically routes that consultation to the matching Alpha, loading their name, pronouns, traits, model brain, pack affinity, and `persona_prompt`.
 - **Multi-Alpha Councils:** Mention multiple handles together (such as `@wolfe @neon @ember`) to convene a multi-round Council where each Alpha weighs in from their own specialty and voice.
+- **Thread title:** With `thread_id` set, your thread shows as `🐺 <Name>` in the WolfeDen sidebar; threads titled after a roster Alpha also stop falling back to `Wolfe · …`.
 - **Immediate readiness:** Finish `/init` by confirming the saved profile (name, `@handle`, model brain, pack affinity, and traits) and letting the user know they can summon you anytime with `@<handle>`.
