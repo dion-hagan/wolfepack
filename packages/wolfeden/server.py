@@ -59,6 +59,7 @@ import memory_store as _memory  # noqa: E402
 import skill_curator as _curator  # noqa: E402
 import scheduler as _scheduler  # noqa: E402
 import checkpoints as _checkpoints  # noqa: E402
+import thread_rotation as _thread_rotation  # noqa: E402
 ROOT = HERE.parent.parent
 PACKRUN_DIR = ROOT / "packages" / "packrun"
 RUNS_DIR = PACKRUN_DIR / "runs"
@@ -1384,6 +1385,7 @@ def _get_ui_config():
     if raw_channel not in ALLOWED_UPDATE_CHANNELS:
         raw_channel = DEFAULT_UPDATE_CHANNEL
     auto_compact_on, auto_compact_thr = _auto_compact_config(cfg)
+    auto_rotate_on, auto_rotate_max_comp, auto_rotate_max_kids = _thread_rotation.get_auto_rotate_config(cfg)
     st_proj = _projects.load_projects_state()
     enriched_projects = _projects.enrich_projects(st_proj, _list_sessions())
     return {
@@ -1405,6 +1407,9 @@ def _get_ui_config():
         "warm_pool_count": _WARM_POOL.count(),
         "auto_compact_enabled": auto_compact_on,
         "auto_compact_threshold_pct": auto_compact_thr,
+        "auto_rotate_enabled": auto_rotate_on,
+        "auto_rotate_max_compactions": auto_rotate_max_comp,
+        "auto_rotate_max_children": auto_rotate_max_kids,
         "low_spend_mode": low_spend_on,
         "low_spend_auto_switch": bool(cfg.get("low_spend_auto_switch", True)),
         "claude_daily_limit_usd": sg["daily_limit_usd"],
@@ -1778,6 +1783,10 @@ def _harness_context_tokens(events_path):
         saw_compaction = False
         for obj in _iter_json_lines(tail):
             if obj.get("type") == "harness_compaction":
+                records.clear()
+                saw_compaction = True
+                continue
+            if obj.get("type") == "harness_rotation" and obj.get("direction") == "started":
                 records.clear()
                 saw_compaction = True
                 continue
@@ -2459,6 +2468,13 @@ def _enrich_harness_entry(meta, key):
         "compaction_count": int(meta_dict.get("compaction_count") or 0),
         "last_compacted_at": meta_dict.get("last_compacted_at") or None,
         "has_pending_compaction": has_pending_compaction,
+        "shift_number": int(meta_dict.get("shift_number") or 1),
+        "rotated_from": meta_dict.get("rotated_from") or None,
+        "rotated_to": meta_dict.get("rotated_to") or None,
+        "rotated_at": meta_dict.get("rotated_at") or None,
+        "rotation_reason": meta_dict.get("rotation_reason") or None,
+        "alpha_id": meta_dict.get("alpha_id") or None,
+        "project_id": meta_dict.get("project_id") or None,
         "last_assistant_snippet": _harness_last_assistant_snippet(events_path),
         "can_reply": bool(cwd and (session_id or status != "running")),
         "can_stop": bool(status == "running"),
@@ -3566,6 +3582,7 @@ def _list_sessions():
             target = _resolve_parent_target(psid)
             if target is not None and target["id"] != s["id"]:
                 parent_id = target["id"]
+        used_fallback_parent = False
         if parent_id is None and s.get("source") == "harness" and s.get("role") != "alpha":
             candidates = [w for w in alpha_sessions if w["id"] != s["id"]]
             if candidates:
@@ -3575,7 +3592,10 @@ def _list_sessions():
                 parent_id = _pick_fallback_alpha(
                     s, candidates, alpha_proj, alpha_root, s_proj, s_pack, s_root
                 )
+                used_fallback_parent = bool(parent_id)
         s["parent_id"] = parent_id
+        if used_fallback_parent:
+            s["parent_is_fallback"] = True
 
     # Ensure no cycle or dangling link exists in parent_id before promoting parents to Beta.
     for s in sessions:
@@ -5686,6 +5706,19 @@ def _normalize_harness_event(obj):
             "compaction_count": obj.get("compaction_count"),
             "summary": _coerce_text(obj.get("summary")),
         })
+    elif kind == "harness_rotation":
+        items.append({
+            "kind": "rotation",
+            "timestamp": ts,
+            "direction": str(obj.get("direction") or ""),
+            "from_id": obj.get("from_id"),
+            "to_id": obj.get("to_id"),
+            "shift_number": obj.get("shift_number"),
+            "reason": str(obj.get("reason") or ""),
+            "reason_text": _coerce_text(obj.get("reason_text")),
+            "archived_children_count": int(obj.get("archived_children_count") or 0),
+            "summary": _coerce_text(obj.get("summary")),
+        })
     elif kind == "assistant" and isinstance(obj.get("message"), dict):
         for block in obj["message"].get("content") or []:
             if not isinstance(block, dict):
@@ -6839,6 +6872,8 @@ def _spawn_agy_run_thread(
                 upd["session_id"] = conv_id
                 upd["agy_conversation_id"] = conv_id
             _write_meta(upd)
+            if rc == 0:
+                _schedule_post_turn_auto_rotate(run_id)
 
     threading.Thread(target=_pump, daemon=True).start()
     return proc
@@ -6931,6 +6966,8 @@ def _spawn_provider_run_thread(
             if isinstance(meta_updates, dict):
                 cur_meta.update(meta_updates)
             meta_path.write_text(json.dumps(cur_meta, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+            if res.get("ok"):
+                _schedule_post_turn_auto_rotate(run_id)
         except OSError:
             pass
 
@@ -7766,6 +7803,8 @@ class _WarmWorker:
                                         "subtype": ev.get("subtype"),
                                     },
                                 })
+                                if not ev.get("is_error"):
+                                    _schedule_post_turn_auto_rotate(self.run_id)
                             if self.auto_close_after_turn:
                                 self._closing = True
                                 try:
@@ -7796,6 +7835,7 @@ class _WarmWorker:
             if self.source == "harness" and was_busy and not self._closing:
                 now = _iso(_utcnow())
                 self._update_harness_meta({"status": "done", "updated_at": now, "finished_at": now})
+                _schedule_post_turn_auto_rotate(self.run_id)
             if self.auto_close_after_turn and proc is not None:
                 try:
                     if proc.stdin:
@@ -8260,6 +8300,36 @@ def _compact_harness_session(run_id, trigger="manual", note=""):
             "summary": summary,
             "meta": _enrich_harness_entry(updated_meta, run_id),
         }
+
+
+def _rotate_harness_thread(run_id, reason="compaction_limit", reason_text="", note="", sessions=None, trigger_recall=True):
+    """Rotate a harness thread to a brand-new 0%-context Fresh Shift thread."""
+    return _thread_rotation.rotate_harness_thread(
+        run_id,
+        srv=sys.modules[__name__],
+        reason=reason,
+        reason_text=reason_text,
+        note=note,
+        sessions=sessions,
+        trigger_recall=trigger_recall,
+    )
+
+
+def _schedule_post_turn_auto_rotate(run_id):
+    """Check post-turn Fresh Shift rotation eligibility in a daemon thread without blocking worker cleanup."""
+    if DEMO_MODE or not run_id:
+        return
+
+    def _run():
+        try:
+            _thread_rotation.maybe_post_turn_auto_rotate(run_id, srv=sys.modules[__name__])
+        except Exception:
+            pass
+
+    try:
+        threading.Thread(target=_run, name="wolfeden-auto-rotate", daemon=True).start()
+    except Exception:
+        pass
 
 
 def _draft_council_context(cwd="", project_id="", session_ids=None, max_chars=8000, include_git=True, include_peers=True):
@@ -10329,6 +10399,11 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self._json(400, {"error": "auto_compact_threshold_pct must be between 50 and 95"})
                 return
             updates["auto_compact_threshold_pct"] = thr_val
+        rot_updates, rot_err = _thread_rotation.validate_auto_rotate_config_updates(payload)
+        if rot_err:
+            self._json(400, {"error": rot_err})
+            return
+        updates.update(rot_updates)
         cur_cfg = _read_wolfeden_config()
         if "low_spend_mode" in payload:
             if not isinstance(payload["low_spend_mode"], bool):
@@ -11111,6 +11186,14 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         consulted_alphas, consult_council_ids = self._trigger_alpha_mentions(msg_body, meta, cwd)
 
         if source == "harness":
+            key, rot_info = _thread_rotation.prepare_reply_rotation(key, srv=sys.modules[__name__], cfg=cfg)
+            if rot_info:
+                try:
+                    meta, _items, _total = _session_items(source, key, 0)
+                    session_id = meta.get("session_id")
+                    cwd = req_cwd or meta.get("cwd") or cwd
+                except LookupError:
+                    pass
             with _meta_lock_for(key):
                 auto_compacted = False
                 ac_enabled, ac_threshold = _auto_compact_config(cfg)
@@ -11142,30 +11225,72 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     and ctx_pct_now >= float(ac_threshold)
                 ):
                     try:
-                        _compact_harness_session(key, trigger="auto")
-                        auto_compacted = True
-                        meta, _items, _total = _session_items(source, key, 0)
-                        session_id = meta.get("session_id")
-                        if mp_ac.is_file():
-                            try:
-                                loaded_m = json.loads(mp_ac.read_text(encoding="utf-8"))
-                                if isinstance(loaded_m, dict):
-                                    raw_meta_disk = loaded_m
-                            except (OSError, ValueError):
-                                pass
+                        rot_elig, rot_code, rot_text = _thread_rotation.should_auto_rotate(
+                            meta,
+                            raw_meta_disk=raw_meta_disk,
+                            sessions=_list_sessions(),
+                            cfg=cfg,
+                            demo_mode=DEMO_MODE,
+                            is_busy=is_busy_now,
+                            pid_alive=_pid_alive(raw_meta_disk.get("pid")),
+                            is_child_busy_fn=_WARM_POOL.is_busy,
+                            context_pct=ctx_pct_now,
+                            auto_compact_threshold_pct=ac_threshold,
+                            trigger="auto_compact",
+                            srv=sys.modules[__name__],
+                        )
+                        if rot_elig:
+                            rot_res = _rotate_harness_thread(key, reason=rot_code, reason_text=rot_text)
+                            if rot_res.get("ok") and rot_res.get("new_run_id"):
+                                rot_info = {
+                                    "rotated_from": rot_res.get("old_id") or ("harness:%s" % key),
+                                    "rotated_to": rot_res.get("new_id"),
+                                    "rotation_reason": rot_res.get("reason_text") or rot_text,
+                                }
+                                key = rot_res["new_run_id"]
+                                meta, _items, _total = _session_items(source, key, 0)
+                                session_id = meta.get("session_id")
+                                mp_ac, _ = _find_harness_files(key)
+                                if mp_ac.is_file():
+                                    try:
+                                        loaded_m = json.loads(mp_ac.read_text(encoding="utf-8"))
+                                        if isinstance(loaded_m, dict):
+                                            raw_meta_disk = loaded_m
+                                    except (OSError, ValueError):
+                                        pass
+                        else:
+                            _compact_harness_session(key, trigger="auto")
+                            auto_compacted = True
+                            meta, _items, _total = _session_items(source, key, 0)
+                            session_id = meta.get("session_id")
+                            if mp_ac.is_file():
+                                try:
+                                    loaded_m = json.loads(mp_ac.read_text(encoding="utf-8"))
+                                    if isinstance(loaded_m, dict):
+                                        raw_meta_disk = loaded_m
+                                except (OSError, ValueError):
+                                    pass
                     except (OSError, RuntimeError, LookupError):
                         pass
                 pending_brief = str(raw_meta_disk.get("pending_compaction_summary") or "").strip()
+                rot_payload = dict(rot_info) if rot_info else {}
 
                 use_new_sid = False
                 prompt_to_send = msg_body
                 display_to_record = None
                 if pending_brief:
-                    prompt_to_send = (
-                        "This conversation was compacted in place to stay within context limits. "
-                        "Continue seamlessly using the summary below.\n\n%s\n\nUser message:\n%s"
-                        % (pending_brief, msg_body)
-                    )
+                    if raw_meta_disk.get("rotated_from"):
+                        prompt_to_send = (
+                            "This is a fresh shift automatically rotated from your previous session to stay within context limits. "
+                            "Continue seamlessly using the handoff summary below.\n\n%s\n\nUser message:\n%s"
+                            % (pending_brief, msg_body)
+                        )
+                    else:
+                        prompt_to_send = (
+                            "This conversation was compacted in place to stay within context limits. "
+                            "Continue seamlessly using the summary below.\n\n%s\n\nUser message:\n%s"
+                            % (pending_brief, msg_body)
+                        )
                     display_to_record = msg_body
                     use_new_sid = True
                     session_id = str(uuid.uuid4())
@@ -11249,6 +11374,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                         "preflight": route,
                         "consulted_alphas": consulted_alphas,
                         "consult_council_ids": consult_council_ids,
+                        **rot_payload,
                     })
                     return
 
@@ -11304,6 +11430,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                             "preflight": route,
                             "consulted_alphas": consulted_alphas,
                             "consult_council_ids": consult_council_ids,
+                            **rot_payload,
                         })
                         return
                     except RuntimeError as exc:
@@ -11341,6 +11468,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                         "preflight": route,
                         "consulted_alphas": consulted_alphas,
                         "consult_council_ids": consult_council_ids,
+                        **rot_payload,
                     })
                 except OSError as exc:
                     try:
