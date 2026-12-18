@@ -3521,13 +3521,16 @@ table.usage-table tr:last-child td { border-bottom: none; }
           <option value="deepseek">deepseek (v4.1-flash)</option>
           <option value="glm">glm (5.3-flash)</option>
           <option value="glm-pro">glm-pro (5.4)</option>
+          <option value="claude-fable">claude-fable (Fable 5.2 · Orchestrator)</option>
           <option value="claude-opus">claude-opus (Opus 5.5)</option>
           <option value="claude-sonnet">claude-sonnet (Sonnet 5.5)</option>
-          <option value="antigravity-pro">antigravity-pro (Neon)</option>
-          <option value="antigravity-flash">antigravity-flash</option>
-          <option value="antigravity-flash-lite">antigravity-flash-lite</option>
-          <option value="codex-gpt">codex-gpt (GPT-5)</option>
-          <option value="codex-mini">codex-mini</option>
+          <option value="antigravity-pro">antigravity-pro (Gemini 4 Neon · Orchestrator)</option>
+          <option value="antigravity-carbon">antigravity-carbon (Gemini 4 Carbon)</option>
+          <option value="antigravity-flash">antigravity-flash (Gemini 4 Argon)</option>
+          <option value="antigravity-flash-lite">antigravity-flash-lite (Gemini 4 Hydrogen)</option>
+          <option value="codex-astra">codex-astra (GPT-6.2 Astra · Orchestrator)</option>
+          <option value="codex-gpt">codex-gpt (GPT-6.2 Sol)</option>
+          <option value="codex-mini">codex-mini (GPT-6 Luna)</option>
           <option value="local-qwen">local-qwen (Ollama 5090)</option>
           <option value="local-vllm">local-vllm (vLLM 5090)</option>
         </select>
@@ -3705,6 +3708,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
     activeId: null,
     activeMeta: null,
     totalItems: 0,
+    newModelManual: false,
     toolCards: new Map(),
     activeWorkGroup: null,
     terminalEvents: [],
@@ -4101,9 +4105,14 @@ table.usage-table tr:last-child td { border-bottom: none; }
     "glm": "Sonnet",
     "local-vllm": "Haiku",
     "local-qwen": "Haiku",
-    "antigravity-pro": "Opus",
+    "claude-fable": "Fable",
+    "claude-opus": "Opus",
+    "claude-sonnet": "Sonnet",
+    "antigravity-pro": "Fable",
+    "antigravity-carbon": "Opus",
     "antigravity-flash": "Sonnet",
     "antigravity-flash-lite": "Haiku",
+    "codex-astra": "Fable",
     "codex-gpt": "Opus",
     "codex-mini": "Sonnet",
   };
@@ -4111,11 +4120,14 @@ table.usage-table tr:last-child td { border-bottom: none; }
     { key: "deepseek", actual: "deepseek-v4.1-flash", full: "OpenRouter/deepseek/deepseek-v4.1-flash[1m]" },
     { key: "glm", actual: "glm-5.3-flash", full: "OpenRouter/z-ai/glm-5.3-flash[1m]" },
     { key: "glm-pro", actual: "glm-5.4", full: "OpenRouter/z-ai/glm-5.4" },
+    { key: "claude-fable", actual: "claude-fable-5.2 (Orchestrator)", full: "Anthropic/claude-fable" },
     { key: "claude-opus", actual: "claude-opus-5.5", full: "Anthropic/claude-opus" },
     { key: "claude-sonnet", actual: "claude-sonnet-5.5", full: "Anthropic/claude-sonnet" },
-    { key: "antigravity-pro", actual: "gemini-4-neon", full: "OpenRouter/google/gemini-4-neon" },
+    { key: "antigravity-pro", actual: "gemini-4-neon (Orchestrator)", full: "OpenRouter/google/gemini-4-neon" },
+    { key: "antigravity-carbon", actual: "gemini-4-carbon", full: "OpenRouter/google/gemini-4-carbon" },
     { key: "antigravity-flash", actual: "gemini-4-argon", full: "OpenRouter/google/gemini-4-argon" },
     { key: "antigravity-flash-lite", actual: "gemini-4-hydrogen", full: "OpenRouter/google/gemini-4-hydrogen" },
+    { key: "codex-astra", actual: "gpt-6.2-astra (Orchestrator)", full: "OpenRouter/openai/gpt-6.2-astra" },
     { key: "codex-gpt", actual: "gpt-6.2-sol", full: "OpenRouter/openai/gpt-6.2-sol" },
     { key: "codex-mini", actual: "gpt-6-luna", full: "OpenRouter/openai/gpt-6-luna" },
     { key: "local-qwen", actual: "local-qwen (Ollama)", full: "ollama/qwen4:35b-a3b" },
@@ -6263,8 +6275,12 @@ table.usage-table tr:last-child td { border-bottom: none; }
       el.threadInner.appendChild(banner);
     }
     const items = Array.isArray(data.items) ? data.items : [];
+    const totalCount = typeof data.total === "number" ? data.total : (state.totalItems + items.length);
+    const startIdx = Math.max(0, totalCount - items.length);
+    const skipCount = Math.max(0, state.totalItems - startIdx);
+    const freshItems = skipCount > 0 ? items.slice(skipCount) : items;
     let mayHaveChangedFiles = false;
-    for (const item of items) {
+    for (const item of freshItems) {
       appendItem(item);
       if (item.kind === "tool_use" || item.kind === "tool_result") {
         mayHaveChangedFiles = true;
@@ -6275,10 +6291,10 @@ table.usage-table tr:last-child td { border-bottom: none; }
       updateWorkGroupSummary(state.activeWorkGroup);
     }
     if (typeof data.total === "number") {
-      state.totalItems = data.total;
+      state.totalItems = Math.max(state.totalItems, data.total);
     }
     updateHeader(state.activeMeta);
-    if (stick && (forceScroll || items.length > 0)) {
+    if (stick && (forceScroll || freshItems.length > 0)) {
       el.threadScroll.scrollTop = el.threadScroll.scrollHeight;
     }
     if (mayHaveChangedFiles && state.drawerOpen && state.drawerTab === "changes") {
@@ -6763,6 +6779,17 @@ table.usage-table tr:last-child td { border-bottom: none; }
     state.newCwdEdited = Boolean(el.newCwd.value.trim());
   });
 
+  function defaultModelForTier(tier) {
+    const act = activePackProfile();
+    const slotModel = act && act.slots && act.slots[tier];
+    if (slotModel && el.newModel && Array.from(el.newModel.options).some(function (o) { return o.value === slotModel; })) {
+      return slotModel;
+    }
+    if (tier === "alpha") return "claude-opus";
+    if (tier === "beta") return "claude-sonnet";
+    return (el.newMode && el.newMode.value === "plan") ? "local-vllm" : "deepseek";
+  }
+
   function applyNewTierUi(tier) {
     el.newTier = tier;
     if (el.newTierGroup) {
@@ -6778,13 +6805,15 @@ table.usage-table tr:last-child td { border-bottom: none; }
     if (el.launchBtn) {
       el.launchBtn.textContent = tier === "alpha" ? "Spawn Alpha" : (tier === "beta" ? "Start Beta" : "Send Pup");
     }
-    if (tier === "alpha" && el.newModel) {
-      el.newModel.value = "claude-opus";
-    } else if (tier === "beta" && el.newModel) {
-      el.newModel.value = "claude-sonnet";
-    } else if (tier === "pup" && el.newModel) {
-      el.newModel.value = (el.newMode && el.newMode.value === "plan") ? "local-vllm" : "deepseek";
+    if (el.newModel && !state.newModelManual) {
+      el.newModel.value = defaultModelForTier(tier);
     }
+  }
+
+  if (el.newModel) {
+    el.newModel.addEventListener("change", function () {
+      state.newModelManual = true;
+    });
   }
 
   if (el.newTierGroup) {
@@ -6815,6 +6844,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
 
   el.openNewModal.addEventListener("click", function () {
     el.launchError.classList.remove("show");
+    state.newModelManual = false;
     if (!state.newCwdEdited) {
       el.newCwd.value = (state.activeMeta && state.activeMeta.cwd) || state.defaultCwd || "";
     }

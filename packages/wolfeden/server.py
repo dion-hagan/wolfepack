@@ -92,8 +92,9 @@ EXTRA_RUNS_DIRS = []
 
 ALLOWED_MODELS = (
     "deepseek", "glm", "glm-pro", "local-qwen", "local-vllm",
-    "antigravity-pro", "antigravity-flash", "antigravity-flash-lite",
-    "codex-gpt", "codex-mini",
+    "claude-fable", "claude-opus", "claude-sonnet",
+    "antigravity-pro", "antigravity-carbon", "antigravity-flash", "antigravity-flash-lite",
+    "codex-astra", "codex-gpt", "codex-mini",
 )
 
 
@@ -111,9 +112,14 @@ DEFAULT_MODEL_ALIASES = {
     "glm": "Sonnet",
     "local-vllm": "Haiku",
     "local-qwen": "Haiku",
-    "antigravity-pro": "Opus",
+    "claude-fable": "Fable",
+    "claude-opus": "Opus",
+    "claude-sonnet": "Sonnet",
+    "antigravity-pro": "Fable",
+    "antigravity-carbon": "Opus",
     "antigravity-flash": "Sonnet",
     "antigravity-flash-lite": "Haiku",
+    "codex-astra": "Fable",
     "codex-gpt": "Opus",
     "codex-mini": "Sonnet",
 }
@@ -137,9 +143,14 @@ _HARNESS_MODEL_MAP = {
     "glm-pro": "OpenRouter/z-ai/glm-5.4",
     "local-vllm": "vLLM/qwen4-35b-a3b",
     "local-qwen": "ollama/qwen4:35b-a3b",
+    "claude-fable": "Anthropic/claude-fable",
+    "claude-opus": "Anthropic/claude-opus",
+    "claude-sonnet": "Anthropic/claude-sonnet",
     "antigravity-pro": "OpenRouter/google/gemini-4-neon",
+    "antigravity-carbon": "OpenRouter/google/gemini-4-carbon",
     "antigravity-flash": "OpenRouter/google/gemini-4-argon",
     "antigravity-flash-lite": "OpenRouter/google/gemini-4-hydrogen",
+    "codex-astra": "OpenRouter/openai/gpt-6.2-astra",
     "codex-gpt": "OpenRouter/openai/gpt-6.2-sol",
     "codex-mini": "OpenRouter/openai/gpt-6-luna",
 }
@@ -147,10 +158,10 @@ _HARNESS_ALLOWED_TOOLS = (
     "Read", "Edit", "Write", "Glob", "Grep",
     "Bash(python -m unittest *)", "Bash(python -m pytest *)", "Bash(pytest *)",
     "Bash(python scripts/check.py *)", "Bash(ruff *)", "Bash(deno task *)",
-    "Bash(git status*)", "Bash(git diff*)",
+    "Bash(curl *)", "Bash(git status*)", "Bash(git diff*)",
     "PowerShell(python -m unittest *)", "PowerShell(python -m pytest *)", "PowerShell(pytest *)",
     "PowerShell(python scripts/check.py *)", "PowerShell(ruff *)", "PowerShell(deno task *)",
-    "PowerShell(git status*)", "PowerShell(git diff*)",
+    "PowerShell(Invoke-RestMethod *)", "PowerShell(git status*)", "PowerShell(git diff*)",
 )
 
 MAX_UPLOAD_BYTES = 8 * 1024 * 1024
@@ -3860,8 +3871,19 @@ def _new_run_id():
     return "%s-%s" % (stamp, uuid.uuid4().hex[:6])
 
 
-def _spawn_provider_run_thread(run_id, model, cwd, prompt_text, effort="", permission_mode="acceptEdits", meta_updates=None):
-    """Run an Antigravity or Codex turn asynchronously via providers adapter and log to harness JSONL."""
+def _spawn_provider_run_thread(
+    run_id,
+    model,
+    cwd,
+    prompt_text,
+    effort="",
+    permission_mode="acceptEdits",
+    meta_updates=None,
+    display_text=None,
+    session_id=None,
+    new_session=False,
+):
+    """Run an Antigravity, Codex, or Claude turn asynchronously via providers adapter and log to harness JSONL."""
     meta_path = RUNS_DIR / ("%s.meta.json" % run_id)
     events_path = RUNS_DIR / ("%s.events.jsonl" % run_id)
     RUNS_DIR.mkdir(parents=True, exist_ok=True)
@@ -3871,7 +3893,7 @@ def _spawn_provider_run_thread(run_id, model, cwd, prompt_text, effort="", permi
             "type": "harness_user",
             "timestamp": now,
             "sender": "user",
-            "text": prompt_text,
+            "text": display_text if display_text is not None else prompt_text,
         }, ensure_ascii=False) + "\n")
 
     def _runner():
@@ -3881,15 +3903,21 @@ def _spawn_provider_run_thread(run_id, model, cwd, prompt_text, effort="", permi
             cwd=cwd,
             effort=effort,
             permission_mode=permission_mode,
+            session_id=session_id,
+            new_session=new_session,
         )
         fin = _iso(_utcnow())
         txt = str(res.get("text") or "").strip()
         err = str(res.get("error") or "").strip()
+        res_sid = res.get("session_id")
+        if not _providers.is_valid_uuid(res_sid):
+            res_sid = session_id if _providers.is_valid_uuid(session_id) else None
         with events_path.open("a", encoding="utf-8", newline="\n") as handle:
             if txt:
                 handle.write(json.dumps({
                     "type": "assistant",
                     "timestamp": fin,
+                    "session_id": res_sid,
                     "message": {
                         "id": "prv_%s" % uuid.uuid4().hex[:8],
                         "content": [{"type": "text", "text": txt}],
@@ -3909,19 +3937,22 @@ def _spawn_provider_run_thread(run_id, model, cwd, prompt_text, effort="", permi
                 "is_error": not bool(res.get("ok")),
                 "duration_ms": res.get("duration_ms") or 0,
                 "num_turns": 1,
+                "session_id": res_sid,
                 "result": txt or err,
             }, ensure_ascii=False) + "\n")
         try:
             cur_meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.is_file() else {}
             if not isinstance(cur_meta, dict):
                 cur_meta = {}
+            prev_sid = cur_meta.get("session_id")
+            final_sid = res_sid or (prev_sid if _providers.is_valid_uuid(prev_sid) else None)
             cur_meta.update({
                 "status": "done" if res.get("ok") else "failed",
                 "updated_at": fin,
                 "finished_at": fin,
                 "duration_s": round((res.get("duration_ms") or 0) / 1000.0, 1),
                 "provider_transport": res.get("transport"),
-                "session_id": cur_meta.get("session_id") or run_id,
+                "session_id": final_sid,
             })
             if isinstance(meta_updates, dict):
                 cur_meta.update(meta_updates)
@@ -3946,7 +3977,7 @@ def _find_howl_bin():
     return found or ""
 
 
-def _launch_worker(model, cwd, permission_mode, run_id, label, task_file, resume_session_id="", effort=""):
+def _launch_worker(model, cwd, permission_mode, run_id, label, task_file, resume_session_id="", effort="", role=""):
     howl_bin = _find_howl_bin()
     if howl_bin:
         args = [
@@ -3961,7 +3992,9 @@ def _launch_worker(model, cwd, permission_mode, run_id, label, task_file, resume
         ]
         if label:
             args += ["--label", label]
-        if resume_session_id:
+        if role:
+            args += ["--role", role]
+        if resume_session_id and _providers.is_valid_uuid(resume_session_id):
             args += ["--resume", resume_session_id]
         if effort:
             args += ["--effort", effort]
@@ -3978,7 +4011,9 @@ def _launch_worker(model, cwd, permission_mode, run_id, label, task_file, resume
     ]
     if label:
         args += ["-Label", label]
-    if resume_session_id:
+    if role:
+        args += ["-Role", role]
+    if resume_session_id and _providers.is_valid_uuid(resume_session_id):
         args += ["-ResumeSessionId", resume_session_id]
     if effort:
         args += ["-Effort", effort]
@@ -4090,6 +4125,10 @@ class _WarmWorker:
         env.pop("CLAUDECODE", None)
         stream_flags = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]
 
+        if not _providers.is_valid_uuid(self.session_id):
+            self.session_id = str(uuid.uuid4())
+            self.new_session = True
+
         if self.source == "claude":
             cmd = [claude_exe] + stream_flags + ["--permission-mode", "acceptEdits"]
             if self.new_session:
@@ -4112,7 +4151,11 @@ class _WarmWorker:
             if mode != "plan":
                 cli_args += ["--allowedTools", ",".join(_HARNESS_ALLOWED_TOOLS)]
 
-            if self.model == "local-qwen":
+            if self.model.startswith("claude-"):
+                claude_alias_map = {"claude-fable": "fable", "claude-opus": "opus", "claude-sonnet": "sonnet"}
+                cli_model = claude_alias_map.get(self.model, "opus")
+                cmd = [claude_exe, "--model", cli_model] + cli_args
+            elif self.model == "local-qwen":
                 local_cfg = pathlib.Path.home() / ".claude" / "worker-profiles" / "local-qwen"
                 local_cfg.mkdir(parents=True, exist_ok=True)
                 env["ANTHROPIC_BASE_URL"] = "http://127.0.0.1:11434"
@@ -5780,23 +5823,21 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         cfg = _read_wolfeden_config()
         warm_on = bool(cfg.get("warm_sessions_enabled", DEFAULT_WARM_SESSIONS_ENABLED))
         consulted_alphas, consult_council_ids = self._trigger_alpha_mentions(msg_body, meta, cwd)
-        if source == "harness" and model.startswith(("antigravity-", "codex-")):
-            mode = meta.get("permission_mode")
-            if mode not in ALLOWED_PERMISSION_MODES:
-                mode = "acceptEdits"
-            run_id = key
+        use_new_sid = False
+        prompt_to_send = msg_body
+        if source == "harness" and not _providers.is_valid_uuid(session_id):
+            use_new_sid = True
+            session_id = str(uuid.uuid4())
             recent_ctx = []
             for it in _session_items(source, key, 0)[1][-6:]:
                 if it.get("kind") in ("user", "assistant") and it.get("text"):
-                    recent_ctx.append("%s: %s" % (it["kind"].upper(), _clip(it["text"], 400)))
-            ctx_prompt = (
-                ("Previous turns for continuity:\n" + "\n".join(recent_ctx) + "\n\nNew message:\n" + msg_body)
-                if recent_ctx
-                else msg_body
-            )
-            _spawn_provider_run_thread(run_id, model, cwd, ctx_prompt, effort=effort, permission_mode=mode)
-            self._json(202, {"ok": True, "run_id": run_id, "id": "harness:%s" % run_id, "warm": False, "consulted_alphas": consulted_alphas, "consult_council_ids": consult_council_ids})
-            return
+                    txt_it = str(it["text"]).strip()
+                    if txt_it.startswith("Previous turns for continuity:"):
+                        continue
+                    recent_ctx.append("%s: %s" % (it["kind"].upper(), _clip(txt_it, 400)))
+            if recent_ctx and not msg_body.startswith("Previous turns for continuity:"):
+                prompt_to_send = "Previous turns for continuity:\n" + "\n".join(recent_ctx) + "\n\nNew message:\n" + msg_body
+
         if warm_on:
             try:
                 if source == "harness":
@@ -5809,12 +5850,13 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                         source="harness",
                         session_id=session_id,
                         cwd=cwd,
-                        prompt_text=msg_body,
+                        prompt_text=prompt_to_send,
                         model=model,
                         effort=effort,
                         permission_mode=mode,
                         run_id=run_id,
                         label=meta.get("label") or "",
+                        new_session=use_new_sid,
                     )
                     self._json(202, {"ok": True, "run_id": run_id, "id": "harness:%s" % run_id, "warm": True, "consulted_alphas": consulted_alphas, "consult_council_ids": consult_council_ids})
                 else:
@@ -5835,7 +5877,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             except OSError:
                 pass
 
-        task_file = _write_temp_text(msg_body)
+        task_file = _write_temp_text(prompt_to_send)
         try:
             if source == "harness":
                 mode = meta.get("permission_mode")
@@ -5844,7 +5886,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 run_id = key
                 existing_label = meta.get("label") or ""
                 _launch_worker(model, cwd, mode, run_id, existing_label, task_file,
-                               resume_session_id=session_id, effort=effort)
+                               resume_session_id="" if use_new_sid else session_id, effort=effort,
+                               role=str(meta.get("role") or ""))
                 self._json(202, {"ok": True, "run_id": run_id, "id": "harness:%s" % run_id, "warm": False, "consulted_alphas": consulted_alphas, "consult_council_ids": consult_council_ids})
             else:
                 proc = _spawn_claude_reply(session_id, cwd, task_file, model=req_model, effort=effort)
@@ -5914,12 +5957,14 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             if self_init:
                 if not label:
                     label = a_name or "Alpha (/init)"
+                taken_handles = ", ".join(("@" + str(a.get("handle"))) for a in _council.list_alphas() if a.get("handle")) or "@wolfe, @neon, @codex"
                 init_note = (
                     "[Wolfepack /init Onboarding]\n"
                     "You are a newly created Alpha strategist in WolfeDen. Follow skills/init/SKILL.md: "
                     "choose (or confirm with the user) your Alpha name, lowercase @handle, gender/pronouns, "
                     "and 3-5 personality traits, then register yourself via POST http://127.0.0.1:4100/api/alphas "
-                    "(or ~/.claude/wolfeden-alphas.json) using model '" + str(model) + "'.\n\n"
+                    "(or update ~/.claude/wolfeden-alphas.json preserving existing alphas) using model '" + str(model) + "'. "
+                    "Taken handles currently in roster: " + taken_handles + ".\n\n"
                 )
                 prompt = init_note + prompt
 
@@ -5932,8 +5977,9 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         one_line = " ".join(prompt.split())
         if len(one_line) > 60:
             one_line = one_line[:60]
-        if model.startswith(("antigravity-", "codex-", "claude-")):
+        if model.startswith("claude-"):
             RUNS_DIR.mkdir(parents=True, exist_ok=True)
+            real_sid = str(uuid.uuid4())
             seed_meta = {
                 "run_id": run_id,
                 "label": label or one_line,
@@ -5951,26 +5997,39 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 "finished_at": None,
                 "exit_code": None,
                 "duration_s": None,
-                "session_id": run_id,
+                "session_id": real_sid,
                 "usage": None,
             }
             (RUNS_DIR / ("%s.meta.json" % run_id)).write_text(json.dumps(seed_meta, indent=2) + "\n", encoding="utf-8")
-            _spawn_provider_run_thread(run_id, model, cwd, prompt_body, effort=effort, permission_mode=mode)
+            _WARM_POOL.send_message(
+                session_key="harness:%s" % run_id,
+                source="harness",
+                session_id=real_sid,
+                cwd=cwd,
+                prompt_text=prompt_body,
+                model=model,
+                effort=effort,
+                permission_mode=mode,
+                run_id=run_id,
+                label=label or one_line,
+                new_session=True,
+            )
             self._json(202, {"ok": True, "run_id": run_id, "id": "harness:%s" % run_id, "alpha": registered_alpha})
             return
         task_file = _write_temp_text(prompt_body)
         try:
-            proc = _launch_worker(model, cwd, mode, run_id, label, task_file, effort=effort)
+            proc = _launch_worker(model, cwd, mode, run_id, label, task_file, effort=effort, role=tier)
             RUNS_DIR.mkdir(parents=True, exist_ok=True)
             seed_meta = {
                 "run_id": run_id,
                 "label": label or one_line,
                 "role": tier,
                 "model": model,
-                "resolved_model": model,
+                "resolved_model": _HARNESS_MODEL_MAP.get(model, model),
                 "cwd": cwd,
                 "permission_mode": mode,
                 "effort": effort or None,
+                "pack_id": _providers.session_pack_id({"model": model}),
                 "status": "running",
                 "pid": proc.pid,
                 "started_at": now,

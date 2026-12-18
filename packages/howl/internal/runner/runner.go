@@ -31,6 +31,7 @@ var DefaultAllowedTools = []string{
 	"Bash(python scripts/check.py *)",
 	"Bash(ruff *)",
 	"Bash(deno task *)",
+	"Bash(curl *)",
 	"Bash(git status*)",
 	"Bash(git diff*)",
 	"PowerShell(python -m unittest *)",
@@ -39,6 +40,7 @@ var DefaultAllowedTools = []string{
 	"PowerShell(python scripts/check.py *)",
 	"PowerShell(ruff *)",
 	"PowerShell(deno task *)",
+	"PowerShell(Invoke-RestMethod *)",
 	"PowerShell(git status*)",
 	"PowerShell(git diff*)",
 }

@@ -41,9 +41,19 @@ PROVIDER_LABELS = {
 }
 
 PROVIDER_MODELS = {
+    "claude-fable": {
+        "id": "claude-fable",
+        "label": "Claude Fable 5.2 (Orchestrator)",
+        "provider_id": "claude",
+        "family": "claude",
+        "openrouter_model": None,
+        "context_window": 1_000_000,
+        "is_local": False,
+        "is_subscription": True,
+    },
     "claude-opus": {
         "id": "claude-opus",
-        "label": "Claude Opus",
+        "label": "Claude Opus 5.5",
         "provider_id": "claude",
         "family": "claude",
         "openrouter_model": None,
@@ -53,7 +63,7 @@ PROVIDER_MODELS = {
     },
     "claude-sonnet": {
         "id": "claude-sonnet",
-        "label": "Claude Sonnet",
+        "label": "Claude Sonnet 5.5",
         "provider_id": "claude",
         "family": "claude",
         "openrouter_model": None,
@@ -63,10 +73,20 @@ PROVIDER_MODELS = {
     },
     "antigravity-pro": {
         "id": "antigravity-pro",
-        "label": "Gemini 4 Neon",
+        "label": "Gemini 4 Neon (Orchestrator)",
         "provider_id": "antigravity",
         "family": "antigravity",
         "openrouter_model": "OpenRouter/google/gemini-4-neon",
+        "context_window": 1_048_576,
+        "is_local": False,
+        "is_subscription": False,
+    },
+    "antigravity-carbon": {
+        "id": "antigravity-carbon",
+        "label": "Gemini 4 Carbon",
+        "provider_id": "antigravity",
+        "family": "antigravity",
+        "openrouter_model": "OpenRouter/google/gemini-4-carbon",
         "context_window": 1_048_576,
         "is_local": False,
         "is_subscription": False,
@@ -88,6 +108,16 @@ PROVIDER_MODELS = {
         "family": "antigravity",
         "openrouter_model": "OpenRouter/google/gemini-4-hydrogen",
         "context_window": 1_048_576,
+        "is_local": False,
+        "is_subscription": False,
+    },
+    "codex-astra": {
+        "id": "codex-astra",
+        "label": "GPT-6.2 Astra (Orchestrator)",
+        "provider_id": "codex",
+        "family": "codex",
+        "openrouter_model": "OpenRouter/openai/gpt-6.2-astra",
+        "context_window": 1_050_000,
         "is_local": False,
         "is_subscription": False,
     },
@@ -856,25 +886,44 @@ def _extract_text_from_json_obj(obj):
     return None
 
 
+_UUID_RE = re.compile(
+    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+)
+
+_PROVIDER_ALLOWED_TOOLS = (
+    "Read", "Edit", "Write", "Glob", "Grep",
+    "Bash(curl *)", "Bash(git status*)", "Bash(git diff*)",
+    "PowerShell(Invoke-RestMethod *)", "PowerShell(git status*)", "PowerShell(git diff*)",
+)
+
+
+def is_valid_uuid(val):
+    """Return True if val is a well-formed RFC 4122 UUID string."""
+    return isinstance(val, str) and bool(_UUID_RE.match(val.strip()))
+
+
 def _parse_json_cli_output(stdout, stderr, returncode):
     raw = (stdout or "").strip()
     if raw:
         try:
             obj = json.loads(raw)
             if isinstance(obj, dict):
+                sid = obj.get("session_id")
+                sid = sid.strip() if isinstance(sid, str) and is_valid_uuid(sid) else None
                 is_err = bool(obj.get("is_error")) or (obj.get("type") == "error")
                 text = _extract_text_from_json_obj(obj) or ""
                 if is_err:
                     err_msg = text or str(obj.get("error") or stderr or "CLI returned an error").strip()
-                    return False, text, err_msg
+                    return False, text, err_msg, sid
                 if returncode == 0:
-                    return True, text, None
-                return False, text, (stderr or text or f"Exit code {returncode}").strip()
+                    return True, text, None, sid
+                return False, text, (stderr or text or f"Exit code {returncode}").strip(), sid
         except ValueError:
             pass
 
         collected = []
         last_err = None
+        last_sid = None
         for line in raw.splitlines():
             stripped = line.strip()
             if not stripped.startswith("{"):
@@ -885,23 +934,26 @@ def _parse_json_cli_output(stdout, stderr, returncode):
                 continue
             if not isinstance(ev, dict):
                 continue
+            cand_sid = ev.get("session_id")
+            if isinstance(cand_sid, str) and is_valid_uuid(cand_sid):
+                last_sid = cand_sid.strip()
             if ev.get("is_error") or ev.get("type") == "error":
                 last_err = str(ev.get("error") or ev.get("message") or ev.get("result") or "CLI error").strip()
             extracted = _extract_text_from_json_obj(ev)
             if extracted:
                 collected.append(extracted)
         if last_err:
-            return False, "\n".join(collected), last_err
+            return False, "\n".join(collected), last_err, last_sid
         if collected and returncode == 0:
-            return True, collected[-1], None
+            return True, collected[-1], None, last_sid
 
     if returncode == 0:
-        return True, raw, None
+        return True, raw, None, None
     err = (stderr or raw or f"Exit code {returncode}").strip()
-    return False, "", err
+    return False, "", err, None
 
 
-def _run_subprocess(cmd, cwd, env, timeout):
+def _run_subprocess(cmd, cwd, env, timeout, input_text=None):
     kwargs = {
         "capture_output": True,
         "text": True,
@@ -910,6 +962,8 @@ def _run_subprocess(cmd, cwd, env, timeout):
         "timeout": timeout,
         "env": env,
     }
+    if input_text is not None:
+        kwargs["input"] = input_text
     if cwd is not None:
         kwargs["cwd"] = str(cwd)
     if os.name == "nt":
@@ -917,29 +971,33 @@ def _run_subprocess(cmd, cwd, env, timeout):
     return subprocess.run(cmd, **kwargs)
 
 
-def _run_ccr_turn(resolved_model, prompt, cwd, effort, permission_mode, timeout, env):
+def _run_ccr_turn(resolved_model, prompt, cwd, effort, permission_mode, timeout, env, session_id=None, new_session=False):
     wrapper = _find_ccr_wrapper()
     if not wrapper:
         return None, "CCR wrapper not found"
 
+    mode = permission_mode or "acceptEdits"
     cli_args = [
         "--model",
         resolved_model,
         "-p",
-        prompt,
         "--permission-mode",
-        permission_mode or "acceptEdits",
+        mode,
         "--output-format",
         "json",
     ]
+    if is_valid_uuid(session_id):
+        cli_args += ["--session-id" if new_session else "--resume", session_id.strip()]
     if effort:
         cli_args += ["--effort", effort]
+    if mode != "plan":
+        cli_args += ["--allowedTools", ",".join(_PROVIDER_ALLOWED_TOOLS)]
 
     if os.name == "nt" and str(wrapper).lower().endswith((".cmd", ".bat")):
         cmd = ["cmd.exe", "/d", "/c", str(wrapper)] + cli_args
     else:
         cmd = [str(wrapper)] + cli_args
-    return _run_subprocess(cmd, cwd, env, timeout), None
+    return _run_subprocess(cmd, cwd, env, timeout, input_text=prompt), None
 
 
 def _try_antigravity_sdk(model, prompt, cwd, timeout):
@@ -982,11 +1040,20 @@ def _try_antigravity_sdk(model, prompt, cwd, timeout):
     return True, str(out or ""), None
 
 
-def run_provider_prompt(model, prompt, cwd, effort="", permission_mode="acceptEdits", timeout=180):
+def run_provider_prompt(
+    model,
+    prompt,
+    cwd,
+    effort="",
+    permission_mode="acceptEdits",
+    timeout=180,
+    session_id=None,
+    new_session=False,
+):
     """Run a bounded single-turn prompt across Claude, Antigravity, Codex, OpenRouter, or local."""
     t0 = time.monotonic()
 
-    def _result(ok, text="", transport="unavailable", error=None):
+    def _result(ok, text="", transport="unavailable", error=None, sid=None):
         return {
             "ok": bool(ok),
             "text": text or "",
@@ -994,6 +1061,7 @@ def run_provider_prompt(model, prompt, cwd, effort="", permission_mode="acceptEd
             "transport": transport,
             "duration_ms": int((time.monotonic() - t0) * 1000),
             "error": error,
+            "session_id": sid,
         }
 
     if not isinstance(prompt, str) or not prompt.strip():
@@ -1006,54 +1074,55 @@ def run_provider_prompt(model, prompt, cwd, effort="", permission_mode="acceptEd
 
     try:
         if model.startswith("antigravity-"):
-            sdk_res = _try_antigravity_sdk(model, prompt, cwd, timeout)
-            if sdk_res is not None:
-                ok, text, err = sdk_res
-                return _result(ok, text=text, transport="sdk", error=err)
+            if not is_valid_uuid(session_id):
+                sdk_res = _try_antigravity_sdk(model, prompt, cwd, timeout)
+                if sdk_res is not None:
+                    ok, text, err = sdk_res
+                    return _result(ok, text=text, transport="sdk", error=err)
 
-            agy_bin = shutil.which("agy")
-            if agy_bin:
-                cmd = [agy_bin, "-p", prompt, "--model", model]
-                proc = _run_subprocess(cmd, cwd, env, timeout)
-                ok, text, err = _parse_json_cli_output(proc.stdout, proc.stderr, proc.returncode)
-                return _result(ok, text=text, transport="cli", error=err)
+                agy_bin = shutil.which("agy")
+                if agy_bin:
+                    cmd = [agy_bin, "-p", prompt, "--model", model]
+                    proc = _run_subprocess(cmd, cwd, env, timeout)
+                    ok, text, err, sid = _parse_json_cli_output(proc.stdout, proc.stderr, proc.returncode)
+                    return _result(ok, text=text, transport="cli", error=err, sid=sid)
 
             resolved = meta["openrouter_model"] if meta else None
             if not resolved:
                 return _result(False, error=f"No OpenRouter mapping for {model}")
-            proc, wrap_err = _run_ccr_turn(resolved, prompt, cwd, effort, mode, timeout, env)
+            proc, wrap_err = _run_ccr_turn(resolved, prompt, cwd, effort, mode, timeout, env, session_id=session_id, new_session=new_session)
             if wrap_err:
                 return _result(False, error=wrap_err)
-            ok, text, err = _parse_json_cli_output(proc.stdout, proc.stderr, proc.returncode)
-            return _result(ok, text=text, transport="openrouter", error=err)
+            ok, text, err, sid = _parse_json_cli_output(proc.stdout, proc.stderr, proc.returncode)
+            return _result(ok, text=text, transport="openrouter", error=err, sid=sid)
 
         if model.startswith("codex-"):
-            codex_bin = shutil.which("codex")
-            if codex_bin:
-                cmd = [codex_bin, "exec", "--json", prompt]
-                proc = _run_subprocess(cmd, cwd, env, timeout)
-                ok, text, err = _parse_json_cli_output(proc.stdout, proc.stderr, proc.returncode)
-                return _result(ok, text=text, transport="cli", error=err)
+            if not is_valid_uuid(session_id):
+                codex_bin = shutil.which("codex")
+                if codex_bin:
+                    cmd = [codex_bin, "exec", "--json", prompt]
+                    proc = _run_subprocess(cmd, cwd, env, timeout)
+                    ok, text, err, sid = _parse_json_cli_output(proc.stdout, proc.stderr, proc.returncode)
+                    return _result(ok, text=text, transport="cli", error=err, sid=sid)
 
             resolved = meta["openrouter_model"] if meta else None
             if not resolved:
                 return _result(False, error=f"No OpenRouter mapping for {model}")
-            proc, wrap_err = _run_ccr_turn(resolved, prompt, cwd, effort, mode, timeout, env)
+            proc, wrap_err = _run_ccr_turn(resolved, prompt, cwd, effort, mode, timeout, env, session_id=session_id, new_session=new_session)
             if wrap_err:
                 return _result(False, error=wrap_err)
-            ok, text, err = _parse_json_cli_output(proc.stdout, proc.stderr, proc.returncode)
-            return _result(ok, text=text, transport="openrouter", error=err)
+            ok, text, err, sid = _parse_json_cli_output(proc.stdout, proc.stderr, proc.returncode)
+            return _result(ok, text=text, transport="openrouter", error=err, sid=sid)
 
         if model.startswith("claude-"):
             claude_exe = _find_claude_bin()
             if not claude_exe:
                 return _result(False, error="claude CLI not found")
-            claude_alias_map = {"claude-opus": "opus", "claude-sonnet": "sonnet"}
+            claude_alias_map = {"claude-fable": "fable", "claude-opus": "opus", "claude-sonnet": "sonnet"}
             cli_model = claude_alias_map.get(model, model)
             cmd = [
                 claude_exe,
                 "-p",
-                prompt,
                 "--permission-mode",
                 mode,
                 "--output-format",
@@ -1061,11 +1130,15 @@ def run_provider_prompt(model, prompt, cwd, effort="", permission_mode="acceptEd
                 "--model",
                 cli_model,
             ]
+            if is_valid_uuid(session_id):
+                cmd += ["--session-id" if new_session else "--resume", session_id.strip()]
             if effort:
                 cmd += ["--effort", effort]
-            proc = _run_subprocess(cmd, cwd, env, timeout)
-            ok, text, err = _parse_json_cli_output(proc.stdout, proc.stderr, proc.returncode)
-            return _result(ok, text=text, transport="native", error=err)
+            if mode != "plan":
+                cmd += ["--allowedTools", ",".join(_PROVIDER_ALLOWED_TOOLS)]
+            proc = _run_subprocess(cmd, cwd, env, timeout, input_text=prompt)
+            ok, text, err, sid = _parse_json_cli_output(proc.stdout, proc.stderr, proc.returncode)
+            return _result(ok, text=text, transport="native", error=err, sid=sid)
 
         if model == "local-qwen" or model.startswith("ollama/"):
             claude_exe = _find_claude_bin()
@@ -1084,25 +1157,28 @@ def run_provider_prompt(model, prompt, cwd, effort="", permission_mode="acceptEd
                 "--model",
                 ollama_tag,
                 "-p",
-                prompt,
                 "--permission-mode",
                 mode,
                 "--output-format",
                 "json",
             ]
+            if is_valid_uuid(session_id):
+                cmd += ["--session-id" if new_session else "--resume", session_id.strip()]
             if effort:
                 cmd += ["--effort", effort]
-            proc = _run_subprocess(cmd, cwd, env, timeout)
-            ok, text, err = _parse_json_cli_output(proc.stdout, proc.stderr, proc.returncode)
-            return _result(ok, text=text, transport="ollama", error=err)
+            if mode != "plan":
+                cmd += ["--allowedTools", ",".join(_PROVIDER_ALLOWED_TOOLS)]
+            proc = _run_subprocess(cmd, cwd, env, timeout, input_text=prompt)
+            ok, text, err, sid = _parse_json_cli_output(proc.stdout, proc.stderr, proc.returncode)
+            return _result(ok, text=text, transport="ollama", error=err, sid=sid)
 
         if model in ("deepseek", "glm", "glm-pro", "local-vllm") or model.startswith(("OpenRouter/", "vLLM/")):
             resolved = meta["openrouter_model"] if meta else model
-            proc, wrap_err = _run_ccr_turn(resolved, prompt, cwd, effort, mode, timeout, env)
+            proc, wrap_err = _run_ccr_turn(resolved, prompt, cwd, effort, mode, timeout, env, session_id=session_id, new_session=new_session)
             if wrap_err:
                 return _result(False, error=wrap_err)
-            ok, text, err = _parse_json_cli_output(proc.stdout, proc.stderr, proc.returncode)
-            return _result(ok, text=text, transport="ccr", error=err)
+            ok, text, err, sid = _parse_json_cli_output(proc.stdout, proc.stderr, proc.returncode)
+            return _result(ok, text=text, transport="ccr", error=err, sid=sid)
 
         return _result(False, error=f"Unsupported model: {model}")
     except subprocess.TimeoutExpired:
@@ -1118,6 +1194,7 @@ __all__ = [
     "VALID_FAILOVERS",
     "delete_profile",
     "detect_providers",
+    "is_valid_uuid",
     "load_profiles_state",
     "provider_for_model",
     "resolve_failover_model",
