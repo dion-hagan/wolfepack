@@ -59,11 +59,11 @@ _PROVIDER_PREFIX_ALIASES = {
 _WOLFEPACK_ROUTE_ALIASES = {
     "anthropic/claude-opus-5.5": "claude-opus",
     "anthropic/claude-sonnet-5.5": "claude-sonnet",
-    "google/gemini-2.5-pro": "antigravity-pro",
-    "google/gemini-2.5-flash": "antigravity-flash",
-    "google/gemini-2.5-flash-lite": "antigravity-flash-lite",
-    "openai/gpt-5.4": "codex-gpt",
-    "openai/gpt-5.4-mini": "codex-mini",
+    "google/gemini-4-neon": "antigravity-pro",
+    "google/gemini-4-argon": "antigravity-flash",
+    "google/gemini-4-hydrogen": "antigravity-flash-lite",
+    "openai/gpt-6.2-sol": "codex-gpt",
+    "openai/gpt-6-luna": "codex-mini",
     "deepseek/deepseek-v4.1-flash": "deepseek",
     "z-ai/glm-5.3-flash": "glm",
     "z-ai/glm-5.4": "glm-pro",
@@ -141,47 +141,50 @@ def _resolve_route_key(model_id, is_local=False, local_runtime=None):
 def _build_curated_records():
     # (id, display_name, family, ctx, in_m, out_m, cache_m, reasoning, open_w, min_vram, runtime, quality, roles_fit, strengths)
     specs = [
-        # Anthropic
-        ("anthropic/claude-opus-5.5", "Claude Opus 5.5", "anthropic", 1_000_000, 4.0, 20.0, 0.2, True, False, 0, None, 98, ["alpha", "reviewer"], "Premier architecture, complex debugging, and plan review"),
+        # Anthropic (Fable / Opus / Sonnet / Haiku)
+        ("anthropic/claude-fable-5.2", "Claude Fable 5.2", "anthropic", 1_000_000, 8.0, 40.0, 0.2, True, False, 0, None, 99, ["alpha", "reviewer"], "Highest-depth Anthropic reasoning for critical architecture & security"),
+        ("anthropic/claude-opus-5.5", "Claude Opus 5.5", "anthropic", 1_000_000, 4.0, 20.0, 0.2, True, False, 0, None, 97, ["alpha", "reviewer"], "Premier architecture, complex debugging, and plan review"),
         ("anthropic/claude-sonnet-5.5", "Claude Sonnet 5.5", "anthropic", 1_000_000, 2.0, 10.0, 0.1, True, False, 0, None, 93, ["alpha", "beta", "reviewer"], "Balanced frontier coding speed and reasoning"),
-        ("anthropic/claude-haiku-5.5", "Claude Haiku 5.5", "anthropic", 1_000_000, 0.1, 0.5, 0.01, True, False, 0, None, 80, ["pup", "scout", "beta"], "Ultra-fast 1M-context Claude tier for subagents"),
-        # OpenAI
-        ("openai/gpt-5.6-sol", "GPT-5.6 Sol", "openai", 1_050_000, 4.0, 20.0, 0.4, True, False, 0, None, 97, ["alpha", "reviewer"], "Top-tier OpenAI reasoning and systems architecture"),
-        ("openai/gpt-5.6-terra", "GPT-5.6 Terra", "openai", 1_050_000, 2.0, 12.0, 0.2, True, False, 0, None, 92, ["alpha", "beta", "reviewer"], "Strong full-stack coding and multi-file refactoring"),
-        ("openai/gpt-5.6-luna", "GPT-5.6 Luna", "openai", 1_050_000, 0.2, 1.2, 0.02, True, False, 0, None, 84, ["beta", "pup", "scout"], "High-efficiency 1M-context OpenAI workhorse"),
-        ("openai/gpt-5.5", "GPT-5.5", "openai", 1_050_000, 5.0, 30.0, 0.5, True, False, 0, None, 96, ["alpha", "reviewer"], "High-depth OpenAI flagship for difficult refactors"),
-        ("openai/gpt-5.4", "GPT-5.4 (Codex)", "openai", 1_050_000, 2.5, 15.0, 0.25, True, False, 0, None, 94, ["alpha", "beta", "reviewer"], "Proven Codex flagship with strong tool-use discipline"),
-        ("openai/gpt-5.3-codex", "GPT-5.3 Codex", "openai", 400_000, 1.75, 14.0, 0.175, True, False, 0, None, 91, ["alpha", "beta", "pup"], "Specialized agentic coding and patch generation"),
-        ("openai/gpt-5.4-mini", "GPT-5.4 Mini", "openai", 409_600, 0.75, 4.5, 0.075, True, False, 0, None, 85, ["beta", "pup", "reviewer"], "Fast Codex companion for feature edits and reviews"),
-        ("openai/gpt-5.4-nano", "GPT-5.4 Nano", "openai", 409_600, 0.2, 1.25, 0.02, True, False, 0, None, 79, ["pup", "scout"], "Low-cost high-throughput OpenAI worker model"),
-        # Google
-        ("google/gemini-3.1-pro-preview", "Gemini 3.1 Pro", "google", 1_048_576, 2.0, 12.0, 0.2, True, False, 0, None, 94, ["alpha", "beta", "reviewer"], "1M-context multimodal reasoning and codebase analysis"),
-        ("google/gemini-2.5-pro", "Gemini 2.5 Pro", "google", 1_000_000, 1.25, 10.0, 0.31, True, False, 0, None, 90, ["alpha", "beta", "reviewer"], "Antigravity Pro default with 1M context window"),
-        ("google/gemini-3.8-flash", "Gemini 3.8 Flash", "google", 1_048_576, 0.825, 4.125, 0.0825, True, False, 0, None, 88, ["beta", "pup", "reviewer"], "Fast 1M-context Gemini Flash for parallel coding"),
-        ("google/gemini-2.5-flash", "Gemini 2.5 Flash", "google", 1_000_000, 0.30, 2.50, 0.075, True, False, 0, None, 83, ["beta", "pup"], "Antigravity Flash workhorse"),
-        ("google/gemini-3.5-flash-lite", "Gemini 3.5 Flash Lite", "google", 1_048_576, 0.30, 2.50, 0.03, True, False, 0, None, 81, ["pup", "scout"], "High-speed 1M-context triage and exploration"),
-        ("google/gemini-3.1-flash-lite", "Gemini 3.1 Flash Lite", "google", 1_048_576, 0.25, 1.50, 0.025, True, False, 0, None, 79, ["pup", "scout"], "Budget 1M-context Gemini Lite for scout & pup loops"),
-        ("google/gemini-2.5-flash-lite", "Gemini 2.5 Flash Lite", "google", 1_000_000, 0.10, 0.40, 0.025, False, False, 0, None, 75, ["pup", "scout"], "Antigravity Flash Lite low-spend worker"),
-        ("google/gemma-4-31b-it:free", "Gemma 4 31B IT (Free)", "google", 262_144, 0.0, 0.0, 0.0, True, True, 0, None, 78, ["beta", "pup", "reviewer", "scout"], "Free-tier open-weights reasoning and code model"),
-        ("google/gemma-4-26b-a4b-it:free", "Gemma 4 26B-A4B IT (Free)", "google", 262_144, 0.0, 0.0, 0.0, True, True, 0, None, 76, ["pup", "scout"], "Free-tier MoE model with fast tool calling"),
+        ("anthropic/claude-haiku-5.5", "Claude Haiku 5.5", "anthropic", 1_000_000, 0.1, 0.5, 0.01, True, False, 0, None, 84, ["pup", "scout", "beta"], "Ultra-fast 1M-context Claude tier for subagents"),
+        # OpenAI / Codex (Astra / Sol / Terra / Luna)
+        ("openai/gpt-6.2-astra", "GPT-6.2 Astra", "openai", 1_050_000, 8.0, 40.0, 0.4, True, False, 0, None, 99, ["alpha", "reviewer"], "Flagship OpenAI Astra reasoning for hard systems architecture"),
+        ("openai/gpt-6.2-sol", "GPT-6.2 Sol", "openai", 1_050_000, 2.0, 10.0, 0.1, True, False, 0, None, 96, ["alpha", "beta", "reviewer"], "High-discipline 1M-context Codex Sol model at strong value"),
+        ("openai/gpt-6.1-terra", "GPT-6.1 Terra", "openai", 1_050_000, 1.0, 5.0, 0.05, True, False, 0, None, 92, ["beta", "pup", "reviewer"], "Fast 1M-context Codex Terra workhorse for multi-file PRs"),
+        ("openai/gpt-6-luna", "GPT-6 Luna", "openai", 1_050_000, 0.1, 0.5, 0.01, True, False, 0, None, 87, ["pup", "scout", "beta"], "Ultra-fast 1M-context Codex Luna builder & scout"),
+        ("openai/gpt-5.6-sol", "GPT-5.6 Sol", "openai", 1_050_000, 4.0, 20.0, 0.4, True, False, 0, None, 86, ["alpha", "reviewer"], "Previous-gen OpenAI Sol fallback"),
+        ("openai/gpt-5.4", "GPT-5.4 (Legacy)", "openai", 1_050_000, 2.5, 15.0, 0.25, True, False, 0, None, 82, ["alpha", "beta"], "Previous-gen Codex fallback"),
+        ("openai/gpt-5.3-codex", "GPT-5.3 Codex (Legacy)", "openai", 400_000, 1.75, 14.0, 0.175, True, False, 0, None, 78, ["beta", "pup"], "Previous-gen specialized patch coder"),
+        ("openai/gpt-5.4-mini", "GPT-5.4 Mini (Legacy)", "openai", 409_600, 0.75, 4.5, 0.075, True, False, 0, None, 77, ["pup", "scout"], "Legacy compact OpenAI worker"),
+        # Google / Gemini (Neon / Carbon / Argon / Hydrogen)
+        ("google/gemini-4-neon", "Gemini 4 Neon", "google", 1_048_576, 3.0, 15.0, 0.15, True, False, 0, None, 97, ["alpha", "reviewer"], "Flagship Gemini 4 Neon reasoning & architecture"),
+        ("google/gemini-4-carbon", "Gemini 4 Carbon", "google", 1_048_576, 2.0, 10.0, 0.10, True, False, 0, None, 94, ["alpha", "beta", "reviewer"], "High-capacity Gemini 4 Carbon for planning and code review"),
+        ("google/gemini-4-argon", "Gemini 4 Argon", "google", 1_048_576, 2.0, 10.0, 0.10, True, False, 0, None, 92, ["beta", "pup", "reviewer"], "High-throughput 1M-context Gemini 4 Argon coding engine"),
+        ("google/gemini-4-hydrogen", "Gemini 4 Hydrogen", "google", 1_048_576, 1.5, 7.5, 0.075, True, False, 0, None, 88, ["beta", "pup", "scout"], "Fast 1M-context Gemini 4 Hydrogen for parallel workers"),
+        ("google/gemini-3.8-flash", "Gemini 3.8 Flash", "google", 1_048_576, 0.75, 3.75, 0.075, True, False, 0, None, 84, ["pup", "scout", "beta"], "Lower-cost 1M-context Gemini Flash alternative"),
+        ("google/gemini-3.5-flash-lite", "Gemini 3.5 Flash Lite", "google", 1_048_576, 0.30, 2.50, 0.03, True, False, 0, None, 80, ["pup", "scout"], "Budget 1M-context Gemini Flash Lite"),
+        ("google/gemini-2.5-pro", "Gemini 2.5 Pro (Legacy)", "google", 1_000_000, 1.25, 10.0, 0.31, True, False, 0, None, 78, ["beta"], "Legacy Gemini 2.5 Pro fallback"),
+        ("google/gemini-2.5-flash", "Gemini 2.5 Flash (Legacy)", "google", 1_000_000, 0.30, 2.50, 0.075, True, False, 0, None, 74, ["pup"], "Legacy Gemini 2.5 Flash fallback"),
+        ("google/gemini-2.5-flash-lite", "Gemini 2.5 Flash Lite (Legacy)", "google", 1_000_000, 0.10, 0.40, 0.025, False, False, 0, None, 70, ["scout"], "Legacy budget Gemini Lite fallback"),
+        ("google/gemma-4-31b-it:free", "Gemma 4 31B IT (Free)", "google", 262_144, 0.0, 0.0, 0.0, True, True, 0, None, 75, ["pup", "scout"], "Free-tier open-weights reasoning and code model"),
+        ("google/gemma-4-26b-a4b-it:free", "Gemma 4 26B-A4B IT (Free)", "google", 262_144, 0.0, 0.0, 0.0, True, True, 0, None, 73, ["pup", "scout"], "Free-tier MoE model with fast tool calling"),
         # DeepSeek
-        ("deepseek/deepseek-v4-pro", "DeepSeek V4 Pro", "deepseek", 1_050_000, 0.9, 1.5, 0.2, True, True, 0, None, 93, ["alpha", "beta", "reviewer"], "Exceptional reasoning-per-dollar frontier open-weights model"),
-        ("deepseek/deepseek-v4.1-flash", "DeepSeek V4.1 Flash", "deepseek", 1_050_000, 0.0498, 0.1992, 0.000996, True, True, 0, None, 86, ["beta", "pup", "scout"], "Ultra-cheap 1M-context coding workhorse with reasoning"),
-        ("deepseek/deepseek-v4-flash-latest", "DeepSeek V4 Flash", "deepseek", 1_048_576, 0.044, 0.132, 0.0014, True, True, 0, None, 84, ["pup", "scout"], "High-throughput low-cost coding and scout agent"),
+        ("deepseek/deepseek-v4-pro", "DeepSeek V4 Pro", "deepseek", 1_050_000, 0.9, 1.5, 0.2, True, True, 0, None, 94, ["alpha", "beta", "reviewer"], "Exceptional reasoning-per-dollar frontier open-weights model"),
+        ("deepseek/deepseek-v4.1-flash", "DeepSeek V4.1 Flash", "deepseek", 1_050_000, 0.0498, 0.1992, 0.000996, True, True, 0, None, 91, ["pup", "beta", "scout"], "Ultra-cheap 1M-context frontier coding workhorse"),
+        ("deepseek/deepseek-v4-flash-latest", "DeepSeek V4 Flash", "deepseek", 1_048_576, 0.044, 0.132, 0.0014, True, True, 0, None, 83, ["pup", "scout"], "High-throughput low-cost coding and scout agent"),
         # Zhipu (GLM)
-        ("z-ai/glm-5.4", "GLM-5.4 Pro", "z-ai", 200_000, 1.4, 4.4, 0.26, True, False, 0, None, 91, ["alpha", "reviewer", "beta"], "Sharp strict code reviewer and plan auditor"),
+        ("z-ai/glm-5.4", "GLM-5.4 Pro", "z-ai", 200_000, 1.4, 4.4, 0.26, True, False, 0, None, 93, ["reviewer", "alpha", "beta"], "Sharp strict code reviewer and plan auditor"),
         ("z-ai/glm-5.3-prime", "GLM-5.3 Prime", "z-ai", 1_048_576, 1.68, 5.28, 0.336, True, False, 0, None, 90, ["alpha", "reviewer"], "1M-context GLM flagship for deep architecture review"),
-        ("z-ai/glm-5.3", "GLM-5.3", "z-ai", 1_310_720, 0.0699, 1.4, 0.0689, True, True, 0, None, 87, ["beta", "reviewer", "pup"], "1.3M-context high-value coding & review model"),
-        ("z-ai/glm-5.3-flash", "GLM-5.3 Flash", "z-ai", 1_310_720, 0.0399, 0.0784, 0.03, True, True, 0, None, 83, ["pup", "scout", "reviewer"], "1.3M-context ultra-low-cost GLM fallback & scout"),
+        ("z-ai/glm-5.3", "GLM-5.3", "z-ai", 1_310_720, 0.0699, 1.4, 0.0689, True, True, 0, None, 89, ["beta", "reviewer", "pup"], "1.3M-context high-value coding & review model"),
+        ("z-ai/glm-5.3-flash", "GLM-5.3 Flash", "z-ai", 1_310_720, 0.0399, 0.0784, 0.03, True, True, 0, None, 86, ["pup", "scout", "reviewer"], "1.3M-context ultra-low-cost GLM fallback & scout"),
         # Alibaba (Qwen)
-        ("qwen/qwen4-max", "Qwen4 Max", "qwen", 1_000_000, 1.425, 4.275, 0.07125, True, False, 0, None, 92, ["alpha", "beta", "reviewer"], "1M-context flagship Qwen with strong code reasoning"),
-        ("qwen/qwen3-coder-next", "Qwen3 Coder Next", "qwen", 262_144, 0.12, 0.80, 0.07, True, True, 0, None, 89, ["beta", "pup", "reviewer"], "Purpose-built agentic coding model at very low cost"),
-        ("qwen/qwen3-coder-flash", "Qwen3 Coder Flash", "qwen", 1_000_000, 0.195, 0.975, 0.039, True, False, 0, None, 85, ["beta", "pup", "scout"], "1M-context fast coding specialist"),
-        ("qwen/qwen3.5-397b-a17b", "Qwen3.5 397B-A17B", "qwen", 262_144, 0.45, 3.0, 0.22, True, True, 0, None, 90, ["alpha", "beta", "reviewer"], "Large sparse MoE with strong multi-step reasoning"),
-        ("qwen/qwen3.5-35b-a3b", "Qwen3.5 35B-A3B", "qwen", 262_144, 0.14, 1.0, 0.05, True, True, 0, None, 82, ["pup", "scout"], "Lean active-3B MoE for fast tool execution"),
+        ("qwen/qwen4-max", "Qwen4 Max", "qwen", 1_000_000, 1.425, 4.275, 0.07125, True, False, 0, None, 93, ["alpha", "beta", "reviewer"], "1M-context flagship Qwen4 with strong code reasoning"),
+        ("qwen/qwen3-coder-next", "Qwen3 Coder Next (Legacy)", "qwen", 262_144, 0.12, 0.80, 0.07, True, True, 0, None, 77, ["pup", "scout"], "Legacy Qwen3 agentic coder for tight budget fallback"),
+        ("qwen/qwen3-coder-flash", "Qwen3 Coder Flash (Legacy)", "qwen", 1_000_000, 0.195, 0.975, 0.039, True, False, 0, None, 74, ["pup", "scout"], "Legacy Qwen3 fast coder"),
+        ("qwen/qwen3.5-397b-a17b", "Qwen3.5 397B-A17B (Legacy)", "qwen", 262_144, 0.45, 3.0, 0.22, True, True, 0, None, 78, ["beta", "reviewer"], "Legacy large sparse MoE"),
+        ("qwen/qwen3.5-35b-a3b", "Qwen3.5 35B-A3B (Legacy)", "qwen", 262_144, 0.14, 1.0, 0.05, True, True, 0, None, 73, ["pup", "scout"], "Legacy active-3B MoE"),
         # Moonshot
         ("moonshotai/kimi-k3.1-pro", "Kimi K3.1 Pro", "moonshotai", 1_113_088, 0.253, 8.8, 0.18, True, True, 0, None, 91, ["alpha", "reviewer"], "1.1M-context deep reasoning and repo comprehension"),
-        ("moonshotai/kimi-k2.7-code", "Kimi K2.7 Code", "moonshotai", 271_360, 0.60, 3.0, 0.12, True, True, 0, None, 88, ["beta", "pup", "reviewer"], "Coding-tuned Kimi with reliable tool calls"),
+        ("moonshotai/kimi-k2.7-code", "Kimi K2.7 Code", "moonshotai", 271_360, 0.60, 3.0, 0.12, True, True, 0, None, 87, ["beta", "pup", "reviewer"], "Coding-tuned Kimi with reliable tool calls"),
         # MiniMax
         ("minimax/minimax-m3", "MiniMax M3", "minimax", 1_048_576, 0.30, 1.2, 0.06, True, True, 0, None, 86, ["beta", "pup", "reviewer"], "1M-context balanced agentic coding model"),
         ("minimax/minimax-m3.1-flash", "MiniMax M3.1 Flash", "minimax", 1_048_576, 0.15, 0.60, 0.015, True, True, 0, None, 82, ["pup", "scout"], "Fast 1M-context budget worker"),
@@ -190,18 +193,18 @@ def _build_curated_records():
         ("x-ai/grok-4.5", "Grok 4.5", "x-ai", 2_000_000, 2.0, 6.0, 0.3, True, False, 0, None, 91, ["alpha", "reviewer"], "2M-context massive-repo synthesis and review"),
         ("x-ai/grok-4.3", "Grok 4.3", "x-ai", 1_000_000, 1.25, 2.5, 0.2, True, False, 0, None, 87, ["beta", "reviewer", "pup"], "1M-context cost-effective Grok coder"),
         # Mistral
-        ("mistralai/mistral-large-4-0", "Mistral Large 4.0", "mistralai", 1_048_576, 0.70, 2.1, 0.07, True, False, 0, None, 89, ["alpha", "beta", "reviewer"], "1M-context European frontier reasoning & coding"),
-        ("mistralai/devstral-2512", "Devstral 2512", "mistralai", 262_144, 0.40, 2.0, 0.04, False, True, 0, None, 86, ["beta", "pup"], "Software-engineering specialist with clean diffs"),
-        ("mistralai/codestral-2508", "Codestral 2508", "mistralai", 256_000, 0.30, 0.90, 0.03, False, False, 0, None, 82, ["pup", "scout"], "Low-latency code completion and quick edits"),
+        ("mistralai/mistral-large-4-0", "Mistral Large 4.0", "mistralai", 1_048_576, 0.70, 2.1, 0.07, True, False, 0, None, 89, ["alpha", "beta", "reviewer"], "1M-context frontier reasoning & coding"),
+        ("mistralai/devstral-2512", "Devstral 2512 (Legacy)", "mistralai", 262_144, 0.40, 2.0, 0.04, False, True, 0, None, 76, ["beta", "pup"], "Legacy software-engineering model"),
+        ("mistralai/codestral-2508", "Codestral 2508 (Legacy)", "mistralai", 256_000, 0.30, 0.90, 0.03, False, False, 0, None, 74, ["pup", "scout"], "Legacy code completion model"),
         # Meta
-        ("meta-llama/llama-4-maverick", "Llama 4 Maverick", "meta-llama", 1_048_576, 0.35, 1.0, 0.17, False, True, 0, None, 86, ["beta", "pup", "reviewer"], "1M-context open-weights MoE general coder"),
+        ("meta-llama/llama-4-maverick", "Llama 4 Maverick", "meta-llama", 1_048_576, 0.35, 1.0, 0.17, False, True, 0, None, 85, ["beta", "pup", "reviewer"], "1M-context open-weights MoE general coder"),
         ("meta-llama/llama-4-scout", "Llama 4 Scout", "meta-llama", 1_310_720, 0.10, 0.30, 0.05, False, True, 0, None, 80, ["scout", "pup"], "1.3M-context ultra-wide repo exploration & search"),
         # Local Open-Weights
-        ("vllm/qwen4-35b-a3b", "Local vLLM (Qwen4 35B-A3B)", "qwen", 65_536, 0.0, 0.0, 0.0, True, True, 24, "vllm", 84, ["scout", "pup", "beta"], "Zero-cost workstation vLLM MoE for fast local scout/pup runs"),
-        ("ollama/qwen4:35b-a3b", "Local Ollama (Qwen4 35B-A3B)", "qwen", 65_536, 0.0, 0.0, 0.0, True, True, 24, "ollama", 83, ["scout", "pup", "beta"], "Zero-cost workstation Ollama MoE model"),
-        ("ollama/qwen3-coder:30b-a3b", "Local Qwen3 Coder 30B-A3B", "qwen", 32_768, 0.0, 0.0, 0.0, True, True, 20, "ollama", 81, ["scout", "pup", "beta"], "High-speed local coding MoE fitting 20GB+ VRAM"),
+        ("vllm/qwen4-35b-a3b", "Local vLLM (Qwen4 35B-A3B)", "qwen", 65_536, 0.0, 0.0, 0.0, True, True, 24, "vllm", 86, ["scout", "pup", "beta"], "Zero-cost workstation vLLM MoE for fast local scout/pup runs"),
+        ("ollama/qwen4:35b-a3b", "Local Ollama (Qwen4 35B-A3B)", "qwen", 65_536, 0.0, 0.0, 0.0, True, True, 24, "ollama", 85, ["scout", "pup", "beta"], "Zero-cost workstation Ollama MoE model"),
+        ("ollama/qwen3-coder:30b-a3b", "Local Qwen3 Coder 30B-A3B", "qwen", 32_768, 0.0, 0.0, 0.0, True, True, 20, "ollama", 78, ["scout", "pup"], "High-speed local coding MoE fitting 20GB+ VRAM"),
         ("ollama/gemma4:26b-a4b", "Local Gemma 4 26B-A4B", "google", 32_768, 0.0, 0.0, 0.0, True, True, 16, "ollama", 78, ["scout", "pup"], "16GB-class local MoE with strong reasoning"),
-        ("ollama/devstral:24b", "Local Devstral 24B", "mistralai", 32_768, 0.0, 0.0, 0.0, False, True, 16, "ollama", 77, ["scout", "pup"], "16GB-class local software-engineering model"),
+        ("ollama/devstral:24b", "Local Devstral 24B", "mistralai", 32_768, 0.0, 0.0, 0.0, False, True, 16, "ollama", 76, ["scout", "pup"], "16GB-class local software-engineering model"),
         ("ollama/qwen3:14b", "Local Qwen3 14B", "qwen", 16_384, 0.0, 0.0, 0.0, True, True, 10, "ollama", 72, ["scout", "pup"], "Mid-VRAM (10GB+) local model for scout & test summaries"),
         ("ollama/qwen3:8b", "Local Qwen3 8B", "qwen", 16_384, 0.0, 0.0, 0.0, True, True, 6, "ollama", 64, ["scout", "pup"], "Low-VRAM (6GB+) lightweight local scout"),
         ("ollama/qwen3:4b", "Local Qwen3 4B (CPU)", "qwen", 8_192, 0.0, 0.0, 0.0, False, True, 0, "ollama", 52, ["scout", "pup"], "Zero-GPU CPU-capable local fallback for tiny summaries"),
@@ -604,24 +607,38 @@ def _extract_ccr_pricing(raw_entry):
         return None
 
 
+_NOISY_VARIANT_RE = re.compile(
+    r"(?:uncensored|abliterated|heretic|-law$|-cyber|-tts$|-live|-transcribe|-image|-fp4$|-flex$|-spot$|-marathon$|-fast$|-ultrafast$|-economy$|-speed$|-original$|-disc$|-decisions$|-contributor$|-2026-|-260\d{3})",
+    re.I,
+)
+
+
 def _heuristic_profile(model_id, family, ctx, in_m, out_m, reasoning, open_w):
     low = model_id.lower()
     score = 72
-    if any(k in low for k in ("opus-5", "gpt-5.6-sol", "gpt-5.5", "gemini-3.1-pro", "grok-4.7", "qwen4-max")):
-        score = 94
-    elif any(k in low for k in ("opus", "gpt-5.4", "sonnet-5", "5.6-terra", "deepseek-v4-pro", "glm-5.4", "glm-5.3-prime", "kimi-k3", "grok-4.5")):
-        score = 90
-    elif any(k in low for k in ("sonnet", "codex", "coder-next", "397b", "large-4", "grok-4.3", "kimi-k2", "minimax-m3", "maverick")) and "mini" not in low:
-        score = 86
-    elif any(k in low for k in ("flash", "mini", "luna", "devstral", "codestral", "coder")):
+    if any(k in low for k in ("fable-5", "gpt-6.2-astra", "gpt-6-astra", "gpt-6.2-pro")):
+        score = 97
+    elif any(k in low for k in ("opus-5.5", "gpt-6.2-sol", "gpt-6-sol", "gemini-4-neon", "grok-4.7", "qwen4-max")):
+        score = 95
+    elif any(k in low for k in ("gemini-4-carbon", "gemini-4-argon", "gpt-6.1-terra", "deepseek-v4-pro", "glm-5.4", "glm-5.3-prime", "kimi-k3", "sonnet-5.5")):
+        score = 91
+    elif any(k in low for k in ("gemini-4-hydrogen", "gpt-6-luna", "deepseek-v4.1-flash", "glm-5.3", "large-4", "grok-4.5")):
+        score = 87
+    elif any(k in low for k in ("gpt-5.6-sol", "gpt-5.5", "gemini-3.1-pro", "gemini-3.8-flash", "kimi-k2", "minimax-m3", "maverick")):
+        score = 83
+    elif any(k in low for k in ("flash", "mini", "luna", "haiku", "coder")):
         score = 79
-    elif any(k in low for k in ("nano", "lite", "haiku", "scout", "8b", "7b")):
-        score = 75
+    elif any(k in low for k in ("nano", "lite", "scout", "8b", "7b")):
+        score = 74
     elif ":free" in low:
-        score = 73
+        score = 72
 
-    # Non-coding specialized endpoints should not win coding roles.
-    if any(k in low for k in ("-search-", "audio", "realtime", "image", "tts", "transcribe", "moderation")):
+    # Legacy generation penalty so older releases (Qwen3, Gemini 2.x, GPT-5.3/5.4, Claude 3/4) fall back behind current frontier.
+    if any(k in low for k in ("qwen3", "qwen2", "gemini-2.", "gemini-1.", "gpt-5.3", "gpt-5.4", "gpt-4", "claude-3", "claude-4", "deepseek-v3", "glm-4", "llama-3", "devstral-25", "codestral-25")):
+        score = max(55, score - 10)
+
+    # Non-coding or noisy variant endpoints should not win coding roles.
+    if any(k in low for k in ("-search-", "audio", "realtime", "image", "tts", "transcribe", "moderation")) or _NOISY_VARIANT_RE.search(low):
         score = min(score, 50)
 
     if reasoning:
@@ -632,17 +649,17 @@ def _heuristic_profile(model_id, family, ctx, in_m, out_m, reasoning, open_w):
         # OpenRouter :free endpoints are rate-limited; reserve them for ultra-tight/$0 budgets.
         score = min(score, 72)
 
-    is_lightweight = any(k in low for k in ("flash", "mini", "nano", "lite", "haiku", "scout", "8b", "7b", ":free"))
+    is_lightweight = any(k in low for k in ("flash", "mini", "nano", "lite", "haiku", "luna", "hydrogen", "scout", "8b", "7b", ":free"))
     roles = []
-    if score >= 88 and not is_lightweight and (reasoning or "pro" in low or "opus" in low or "max" in low):
+    if score >= 88 and not is_lightweight and (reasoning or "pro" in low or "opus" in low or "fable" in low or "astra" in low or "sol" in low or "neon" in low or "carbon" in low or "max" in low):
         roles.append("alpha")
     if score >= 80:
         roles.append("beta")
-    if (in_m is not None and in_m <= 0.8) or any(k in low for k in ("flash", "mini", "nano", "lite", "coder", "haiku", "devstral", ":free")):
+    if (in_m is not None and in_m <= 2.2) or any(k in low for k in ("flash", "mini", "nano", "lite", "coder", "haiku", "luna", "terra", "argon", "hydrogen", ":free")):
         roles.append("pup")
-    if score >= 85 and not is_lightweight and (reasoning or "pro" in low or "glm" in low):
+    if score >= 85 and not is_lightweight and (reasoning or "pro" in low or "glm" in low or "astra" in low or "sol" in low or "neon" in low or "carbon" in low):
         roles.append("reviewer")
-    if (in_m is not None and in_m <= 0.5) or ctx >= 500_000 or is_lightweight:
+    if (in_m is not None and in_m <= 1.6) or ctx >= 500_000 or is_lightweight:
         roles.append("scout")
     if not roles:
         roles = ["beta", "pup"]
@@ -701,7 +718,7 @@ def _normalize_ccr_entry(raw):
     pricing_info = _extract_ccr_pricing(raw)
     offer_or_model = pricing_info[3] if pricing_info else None
     norm_id = _normalize_openrouter_id(raw_id, offer_model=offer_or_model)
-    if not norm_id:
+    if not norm_id or _NOISY_VARIANT_RE.search(norm_id) or "@" in norm_id:
         return None
     if "/" not in norm_id and raw_provider:
         norm_id = f"{_normalize_provider_family(raw_provider)}/{norm_id}"

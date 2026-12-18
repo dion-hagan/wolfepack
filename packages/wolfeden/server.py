@@ -46,6 +46,8 @@ import providers as _providers  # noqa: E402
 import council as _council  # noqa: E402
 import recommender as _recommender  # noqa: E402
 import demo_data as _demo_data  # noqa: E402
+import antigravity_store as _agy_store  # noqa: E402
+import ccr_manager as _ccr_mgr  # noqa: E402
 ROOT = HERE.parent.parent
 PACKRUN_DIR = ROOT / "packages" / "packrun"
 RUNS_DIR = PACKRUN_DIR / "runs"
@@ -101,7 +103,7 @@ ALLOWED_PERMISSION_MODES = ("acceptEdits", "plan", "default")
 ALLOWED_EFFORTS = ("", "low", "medium", "high", "xhigh", "max")
 ALLOWED_CLAUDE_MODELS = ("", "opus", "sonnet", "fable", "haiku")
 DEFAULT_MODEL_DISPLAY_MODE = "claude"
-ALLOWED_MODEL_DISPLAY_MODES = ("claude", "actual")
+ALLOWED_MODEL_DISPLAY_MODES = ("claude", "codex", "gemini", "actual")
 ALLOWED_CLAUDE_TIERS = ("Fable", "Opus", "Sonnet", "Haiku")
 DEFAULT_MODEL_ALIASES = {
     "glm-pro": "Opus",
@@ -135,11 +137,11 @@ _HARNESS_MODEL_MAP = {
     "glm-pro": "OpenRouter/z-ai/glm-5.4",
     "local-vllm": "vLLM/qwen4-35b-a3b",
     "local-qwen": "ollama/qwen4:35b-a3b",
-    "antigravity-pro": "OpenRouter/google/gemini-2.5-pro",
-    "antigravity-flash": "OpenRouter/google/gemini-2.5-flash",
-    "antigravity-flash-lite": "OpenRouter/google/gemini-2.5-flash-lite",
-    "codex-gpt": "OpenRouter/openai/gpt-5.4",
-    "codex-mini": "OpenRouter/openai/gpt-5.4-mini",
+    "antigravity-pro": "OpenRouter/google/gemini-4-neon",
+    "antigravity-flash": "OpenRouter/google/gemini-4-argon",
+    "antigravity-flash-lite": "OpenRouter/google/gemini-4-hydrogen",
+    "codex-gpt": "OpenRouter/openai/gpt-6.2-sol",
+    "codex-mini": "OpenRouter/openai/gpt-6-luna",
 }
 _HARNESS_ALLOWED_TOOLS = (
     "Read", "Edit", "Write", "Glob", "Grep",
@@ -717,12 +719,24 @@ def _invoke_alpha_turn(alpha_record, prompt, cwd, snapshot=None):
 
 # (input_per_1m, cache_read_per_1m, cache_write_per_1m, output_per_1m)
 _MODEL_RATES = [
+    ("gemini-4-neon", (3.0, 0.15, 3.0, 15.0), "Antigravity / OR", False, False),
+    ("gemini-4-carbon", (2.0, 0.10, 2.0, 10.0), "Antigravity / OR", False, False),
+    ("gemini-4-argon", (2.0, 0.10, 2.0, 10.0), "Antigravity / OR", False, False),
+    ("gemini-4-hydrogen", (1.5, 0.075, 1.5, 7.5), "Antigravity / OR", False, False),
     ("gemini-2.5-pro", (1.25, 0.31, 1.25, 10.0), "Antigravity / OR", False, False),
-    ("antigravity-pro", (1.25, 0.31, 1.25, 10.0), "Antigravity", False, False),
-    ("antigravity", (0.15, 0.04, 0.15, 0.60), "Antigravity", False, False),
-    ("gemini", (0.15, 0.04, 0.15, 0.60), "Antigravity / OR", False, False),
-    ("codex-gpt", (2.50, 0.625, 2.50, 10.0), "Codex", False, False),
-    ("codex-mini", (0.50, 0.125, 0.50, 2.00), "Codex", False, False),
+    ("antigravity-pro", (3.0, 0.15, 3.0, 15.0), "Antigravity", False, False),
+    ("antigravity-flash-lite", (1.5, 0.075, 1.5, 7.5), "Antigravity", False, False),
+    ("antigravity", (2.0, 0.10, 2.0, 10.0), "Antigravity", False, False),
+    ("gemini", (0.75, 0.075, 0.75, 3.75), "Antigravity / OR", False, False),
+    ("gpt-6.2-astra", (8.0, 0.40, 8.0, 40.0), "Codex / OR", False, False),
+    ("gpt-6-astra", (10.0, 1.0, 10.0, 50.0), "Codex / OR", False, False),
+    ("gpt-6.2-sol", (2.0, 0.10, 2.0, 10.0), "Codex / OR", False, False),
+    ("gpt-6.1-sol", (2.0, 0.10, 2.0, 10.0), "Codex / OR", False, False),
+    ("gpt-6-sol", (2.0, 0.20, 2.0, 10.0), "Codex / OR", False, False),
+    ("gpt-6.1-terra", (1.0, 0.05, 1.0, 5.0), "Codex / OR", False, False),
+    ("gpt-6-luna", (0.10, 0.01, 0.10, 0.50), "Codex / OR", False, False),
+    ("codex-gpt", (2.0, 0.10, 2.0, 10.0), "Codex", False, False),
+    ("codex-mini", (0.10, 0.01, 0.10, 0.50), "Codex", False, False),
     ("gpt-5", (2.50, 0.625, 2.50, 10.0), "Codex / OR", False, False),
     ("deepseek", (0.05, 0.018, 0.05, 0.48), "OpenRouter", False, False),
     ("glm-5.3", (0.074, 0.02, 0.074, 0.24), "OpenRouter", False, False),
@@ -1894,11 +1908,11 @@ def _differentiate_alphas(sessions):
 
 
 def _list_sessions():
-    sessions = _list_harness_sessions() + _list_claude_sessions()
+    sessions = _list_harness_sessions() + _list_claude_sessions() + _agy_store.list_antigravity_sessions()
     epoch = datetime.datetime.min.replace(tzinfo=datetime.timezone.utc)
     sessions.sort(key=lambda s: _parse_ts(s.get("updated_at")) or epoch, reverse=True)
 
-    # Index primary (non-subagent) sessions by Claude session_id for parent nesting.
+    # Index primary (non-subagent) sessions by session_id for parent nesting.
     by_sid = {}
     by_id = {}
     for s in sessions:
@@ -1908,7 +1922,7 @@ def _list_sessions():
             by_sid[sid] = s
 
     # Identify Alpha (Wolfe) orchestrator anchors by repo root.
-    alpha_sessions = [s for s in sessions if s.get("role") == "alpha"]
+    alpha_sessions = [s for s in sessions if s.get("role") == "alpha" and s.get("source") != "antigravity"]
     alpha_by_repo = {}
     for w in alpha_sessions:
         root = _repo_root(w.get("cwd"))
@@ -1918,8 +1932,11 @@ def _list_sessions():
 
     for s in sessions:
         parent_id = None
+        preset_pid = s.get("parent_id")
         psid = s.get("parent_session_id")
-        if psid and psid in by_sid and by_sid[psid]["id"] != s["id"]:
+        if s.get("source") == "antigravity" and preset_pid and preset_pid in by_id and preset_pid != s["id"]:
+            parent_id = preset_pid
+        elif psid and psid in by_sid and by_sid[psid]["id"] != s["id"]:
             parent_id = by_sid[psid]["id"]
         elif s.get("source") == "harness":
             root = _repo_root(s.get("cwd"))
@@ -1954,7 +1971,8 @@ def _list_sessions():
     has_api_credits_env = bool(os.environ.get("ANTHROPIC_API_KEY"))
     profiles_state = _providers.load_profiles_state()
     for s in sessions:
-        s["provider_id"] = _providers.provider_for_model(s.get("model"), s.get("resolved_model"))
+        if not s.get("provider_id"):
+            s["provider_id"] = _providers.provider_for_model(s.get("model"), s.get("resolved_model"))
         if not s.get("pack_id"):
             s["pack_id"] = _providers.session_pack_id(s, state=profiles_state)
         s["auto_title"] = s.get("display_title") or ""
@@ -1976,6 +1994,33 @@ def _list_sessions():
 CLAUDE_API_RATES = {
     "opus": (4.0, 0.20, 5.0, 20.0),
     "sonnet": (2.0, 0.10, 2.50, 10.0),
+}
+
+ECOSYSTEM_API_RATES = {
+    "claude": {
+        "high": (4.0, 0.20, 5.0, 20.0),
+        "mid": (2.0, 0.10, 2.50, 10.0),
+        "top": (4.0, 0.20, 5.0, 20.0),
+        "high_label": "Opus 5.5",
+        "mid_label": "Sonnet 5.5",
+        "top_label": "Opus 5.5",
+    },
+    "codex": {
+        "high": (2.0, 0.10, 2.0, 10.0),
+        "mid": (1.0, 0.05, 1.0, 5.0),
+        "top": (8.0, 0.40, 8.0, 40.0),
+        "high_label": "GPT-6.2 Sol",
+        "mid_label": "GPT-6.1 Terra",
+        "top_label": "GPT-6.2 Astra",
+    },
+    "gemini": {
+        "high": (3.0, 0.15, 3.0, 15.0),
+        "mid": (2.0, 0.10, 2.0, 10.0),
+        "top": (3.0, 0.15, 3.0, 15.0),
+        "high_label": "Gemini 4 Neon",
+        "mid_label": "Gemini 4 Argon",
+        "top_label": "Gemini 4 Neon",
+    },
 }
 
 
@@ -2169,6 +2214,10 @@ def _observed_hours_for(first_ts_epoch, now_epoch, win_hours):
 
 def _model_family(model_label):
     ml = str(model_label or "").lower()
+    if "gemini" in ml or "antigravity" in ml or any(w in ml for w in ("neon", "carbon", "argon", "hydrogen")):
+        return "antigravity"
+    if "codex" in ml or "gpt-" in ml or any(w in ml for w in ("astra", "sol", "terra", "luna")):
+        return "codex"
     if "deepseek" in ml:
         return "deepseek"
     if "glm" in ml:
@@ -2499,6 +2548,10 @@ def _compute_usage_report(window="7d"):
     opus_equiv_offload = 0.0
     tier_equiv_weekly = 0.0
     opus_equiv_weekly = 0.0
+    eco_acc = {
+        eco: {"tier_offload": 0.0, "top_offload": 0.0, "tier_weekly": 0.0, "top_weekly": 0.0}
+        for eco in ECOSYSTEM_API_RATES
+    }
     for b in by_model_map.values():
         b_in = b["input_tokens"] + b["cache_read_tokens"] + b["cache_write_tokens"]
         b["cache_hit_pct"] = round((b["cache_read_tokens"] / b_in) * 100.0, 1) if b_in > 0 else 0.0
@@ -2524,6 +2577,25 @@ def _compute_usage_report(window="7d"):
             scale = 168.0 / obs_h
             tier_equiv_weekly += t_eq * scale
             opus_equiv_weekly += o_eq * scale
+
+            eco_map = {}
+            is_high = tier == "opus"
+            for eco, cfg_rates in ECOSYSTEM_API_RATES.items():
+                e_tier_eq = _cost_from_rates(b_inp, b_cr, b_cw, b_out, cfg_rates["high" if is_high else "mid"])
+                e_top_eq = _cost_from_rates(b_inp, b_cr, b_cw, b_out, cfg_rates["top"])
+                e_saved = max(0.0, e_tier_eq - b["est_cost_usd"]) if e_tier_eq > 0 else 0.0
+                eco_map[eco] = {
+                    "baseline": cfg_rates["high_label"] if is_high else cfg_rates["mid_label"],
+                    "tier_equiv_usd": round(e_tier_eq, 4),
+                    "top_equiv_usd": round(e_top_eq, 4),
+                    "saved_usd": round(e_saved, 4),
+                    "savings_pct": round((e_saved / e_tier_eq) * 100.0, 1) if e_tier_eq > 0 else 0.0,
+                }
+                eco_acc[eco]["tier_offload"] += e_tier_eq
+                eco_acc[eco]["top_offload"] += e_top_eq
+                eco_acc[eco]["tier_weekly"] += e_tier_eq * scale
+                eco_acc[eco]["top_weekly"] += e_top_eq * scale
+            b["ecosystem_savings"] = eco_map
         by_model.append(b)
     by_model.sort(key=lambda r: (r["active_threads"], r["total_tokens"]), reverse=True)
 
@@ -2541,6 +2613,31 @@ def _compute_usage_report(window="7d"):
         if total_claude_work_equiv > 0
         else 0.0
     )
+
+    savings_by_ecosystem = {}
+    for eco, acc in eco_acc.items():
+        cfg_rates = ECOSYSTEM_API_RATES[eco]
+        e_t_off = acc["tier_offload"]
+        e_top_off = acc["top_offload"]
+        e_saved_tier = max(0.0, e_t_off - packrun_cost) if e_t_off > 0 else 0.0
+        e_saved_top = max(0.0, e_top_off - packrun_cost) if e_top_off > 0 else 0.0
+        e_work_eq = claude_equiv_cost + e_t_off
+        savings_by_ecosystem[eco] = {
+            "packrun_actual_usd": round(packrun_cost, 4),
+            "tier_equiv_usd": round(e_t_off, 4),
+            "top_equiv_usd": round(e_top_off, 4),
+            "saved_vs_tier_usd": round(e_saved_tier, 4),
+            "saved_vs_top_usd": round(e_saved_top, 4),
+            "pct_vs_tier": round((e_saved_tier / e_t_off) * 100.0, 1) if e_t_off > 0 else 0.0,
+            "pct_vs_top": round((e_saved_top / e_top_off) * 100.0, 1) if e_top_off > 0 else 0.0,
+            "weekly_actual_usd": projected_weekly_packrun,
+            "weekly_saved_tier_usd": round(max(0.0, acc["tier_weekly"] - projected_weekly_packrun), 2),
+            "weekly_saved_top_usd": round(max(0.0, acc["top_weekly"] - projected_weekly_packrun), 2),
+            "tier_bar_label": f"Tier-matched API ({cfg_rates['high_label']} / {cfg_rates['mid_label']})",
+            "top_bar_label": f"All-{cfg_rates['top_label']} Cloud API baseline",
+            "top_label": cfg_rates["top_label"],
+            "quota_offload_pct": round((e_t_off / e_work_eq) * 100.0, 1) if e_work_eq > 0 else 0.0,
+        }
 
     with _OVERAGE_LOCK:
         all_manual_entries = _read_overage_entries_unlocked()
@@ -2640,6 +2737,7 @@ def _compute_usage_report(window="7d"):
                 "weekly_saved_tier_usd": round(max(0.0, tier_equiv_weekly - projected_weekly_packrun), 2),
                 "weekly_saved_opus_usd": round(max(0.0, opus_equiv_weekly - projected_weekly_packrun), 2),
                 "ultra_quota_offload_pct": ultra_offload_pct,
+                "by_ecosystem": savings_by_ecosystem,
             },
         },
         "daily_trend": daily_trend,
@@ -3106,6 +3204,11 @@ def _decode_session_id(raw_segment):
         if not _ID_RE.match(run_id) or ".." in run_id:
             raise ValueError("bad run id")
         return "harness", run_id
+    if token.startswith("antigravity:"):
+        conv_id = token[len("antigravity:"):]
+        if not _ID_RE.match(conv_id) or ".." in conv_id:
+            raise ValueError("bad antigravity session id")
+        return "antigravity", conv_id
     raise ValueError("bad session id")
 
 
@@ -3236,6 +3339,8 @@ def _session_items(source, key, after):
             raw = b""
         for obj in _iter_json_lines(raw):
             items.extend(_normalize_harness_event(obj))
+    elif source == "antigravity":
+        meta, items, _ag_total = _agy_store.read_antigravity_items(key, after=0)
     else:
         path = _resolve_claude_path(key)
         meta = _scan_claude_file(path)
@@ -4620,6 +4725,20 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 cat = _recommender.load_model_catalog(refresh_remote=False, ccr_paths=[])
                 self._json(200, {"hardware": _demo_data.DEMO_HARDWARE, "catalog_stats": cat.get("stats", {})})
                 return
+            if path == "/api/ccr/status" and len(parts) == 3:
+                self._json(200, {
+                    "installed": True,
+                    "db_path": "~/ccr/config.sqlite",
+                    "gateway": {"enabled": True, "host": "127.0.0.1", "port": 3456, "running": True},
+                    "providers": [
+                        {"name": "OpenRouter", "api_base_url": "https://openrouter.ai/api/v1", "models": list(_ccr_mgr.FRONTIER_GEMINI_PACK), "has_key": True, "has_transformer": False},
+                        {"name": "Ollama", "api_base_url": "http://127.0.0.1:11434", "models": ["qwen4:35b-a3b"], "has_key": False, "has_transformer": False},
+                    ],
+                    "profiles": [{"id": "open-router", "name": "Open Router", "agent": "claude-code", "scope": "ccr", "enabled": True, "opusModel": "OpenRouter,google/gemini-3.1-pro-preview", "sonnetModel": "OpenRouter,deepseek/deepseek-v4.1-flash", "haikuModel": "Ollama,qwen4:35b-a3b"}],
+                    "presets": _ccr_mgr.PROVIDER_PRESETS,
+                    "frontier_pack": list(_ccr_mgr.FRONTIER_GEMINI_PACK),
+                })
+                return
             if len(parts) == 3 and parts[:2] == ["api", "sessions"]:
                 sid = urllib.parse.unquote(parts[2])
                 meta = next((s for s in _demo_data.DEMO_SESSIONS if s["id"] == sid), _demo_data.DEMO_SESSIONS[0])
@@ -4659,6 +4778,12 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             hw = _recommender.detect_hardware()
             cat = _recommender.load_model_catalog(refresh_remote=False)
             self._json(200, {"hardware": hw, "catalog_stats": cat.get("stats", {})})
+            return
+        if path == "/api/ccr/status" and len(parts) == 3:
+            try:
+                self._json(200, _ccr_mgr.get_ccr_status(probe_gateway=True))
+            except (ValueError, RuntimeError, OSError) as exc:
+                self._json(500, {"error": str(exc)})
             return
         if path == "/api/catalog/models" and len(parts) == 3:
             refresh = str(query.get("refresh", ["0"])[0]).lower() in ("1", "true", "yes")
@@ -5028,6 +5153,36 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 return
             self._json(200, rec)
             return
+        if path == "/api/ccr/sync":
+            try:
+                models_arg = payload.get("models")
+                if models_arg is None:
+                    models_arg = []
+                res = _ccr_mgr.sync_models_to_ccr(
+                    models=models_arg,
+                    provider_name=str(payload.get("provider_name") or "OpenRouter"),
+                    profile_slots=payload.get("profile_slots"),
+                    profile_name=payload.get("profile_name"),
+                )
+            except FileNotFoundError as exc:
+                self._json(404, {"error": str(exc)})
+                return
+            except (ValueError, RuntimeError) as exc:
+                self._json(400, {"error": str(exc)})
+                return
+            self._json(200, res)
+            return
+        if path == "/api/ccr/providers":
+            try:
+                res = _ccr_mgr.upsert_ccr_provider(payload)
+            except FileNotFoundError as exc:
+                self._json(404, {"error": str(exc)})
+                return
+            except (ValueError, RuntimeError) as exc:
+                self._json(400, {"error": str(exc)})
+                return
+            self._json(200, res)
+            return
         if path == "/api/profiles":
             try:
                 state = _providers.save_profile(payload)
@@ -5216,7 +5371,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if "model_display_mode" in payload:
             mode = payload["model_display_mode"]
             if not isinstance(mode, str) or mode not in ALLOWED_MODEL_DISPLAY_MODES:
-                self._json(400, {"error": "model_display_mode must be 'claude' or 'actual'"})
+                self._json(400, {"error": "model_display_mode must be 'claude', 'codex', 'gemini', or 'actual'"})
                 return
             updates["model_display_mode"] = mode
         if "model_aliases" in payload:
@@ -5446,6 +5601,11 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         except ValueError:
             self._json(400, {"error": "invalid session id"})
             return
+        if source == "antigravity":
+            self._json(409, {
+                "error": "Antigravity IDE transcripts are read-only here; reply directly in Antigravity IDE or start a new Neon thread via + New Agent."
+            })
+            return
         if source == "harness":
             warm_stopped = _WARM_POOL.stop("harness:%s" % key)
             meta_path, events_path = _find_harness_files(key)
@@ -5485,6 +5645,12 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 except OSError:
                     pass
             self._json(200, {"ok": True, "stopped": bool(was_alive), "status": "stopped"})
+            return
+
+        if source == "antigravity":
+            self._json(409, {
+                "error": "Antigravity IDE transcripts are read-only here; stop it directly in Antigravity IDE."
+            })
             return
 
         sid_key = urllib.parse.unquote(encoded)
@@ -5543,6 +5709,11 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             source, key = _decode_session_id(encoded)
         except ValueError:
             self._json(400, {"error": "invalid session id"})
+            return
+        if source == "antigravity":
+            self._json(409, {
+                "error": "Antigravity IDE transcripts are read-only here; reply directly in Antigravity IDE or start a new Neon thread via + New Agent."
+            })
             return
         try:
             meta, _items, _total = _session_items(source, key, 0)

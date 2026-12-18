@@ -1,0 +1,700 @@
+#!/usr/bin/env python3
+"""Native Antigravity (Neon) IDE transcript discovery and parsing for WolfeDen.
+
+Stdlib-only reader for `<brain_dir>/<conv_id>/.system_generated/logs/transcript.jsonl`
+plus optional ConversationService client when environment variables are configured.
+"""
+from collections import deque
+import datetime
+import json
+import os
+import pathlib
+import re
+import threading
+import time
+import urllib.error
+import urllib.request
+
+ANTIGRAVITY_BRAIN_DIR = pathlib.Path.home() / ".gemini" / "antigravity" / "brain"
+_CONV_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{4,120}$")
+RUNNING_RECENT_SECONDS = 15.0
+DEFAULT_CONTEXT_WINDOW = 1_000_000
+
+_CACHE_LOCK = threading.Lock()
+_SUMMARY_CACHE = {}  # path_str -> (mtime_ns, size, cached_data)
+_ITEMS_CACHE = {}    # path_str -> (mtime_ns, size, cached_data)
+
+_DONE_STATUSES = ("DONE", "COMPLETED", "ERROR", "CANCELLED", "")
+_ERROR_STATUSES = ("ERROR", "FAILED", "CANCELLED")
+_BOILERPLATE_PREFIXES = ("<CONTEXT_SUMMARY>", "<SYSTEM_MESSAGE>", "<CRITICAL_")
+
+_ADDITIONAL_META_RE = re.compile(r"<ADDITIONAL_METADATA>.*?</ADDITIONAL_METADATA>", re.DOTALL)
+_SETTINGS_CHANGE_RE = re.compile(r"<USER_SETTINGS_CHANGE>.*?</USER_SETTINGS_CHANGE>", re.DOTALL)
+_USER_REQ_TAG_RE = re.compile(r"</?USER_REQUEST>")
+_CONV_ID_EXTRACT_RE = re.compile(r'"conversationId"\s*:\s*"([A-Za-z0-9][A-Za-z0-9._-]{4,120})"')
+_FILE_EXT_RE = re.compile(r"\.[A-Za-z0-9]{1,8}$")
+
+_DIR_ARG_KEYS = (
+    "Cwd", "cwd", "WorkingDirectory", "working_directory",
+    "Directory", "directory", "SearchDirectory", "SearchPath",
+)
+_FILE_ARG_KEYS = (
+    "Path", "path", "file_path", "TargetFile", "AbsolutePath",
+    "NotebookPath", "notebook_path", "FilePath",
+)
+_CMD_ARG_KEYS = ("CommandLine", "command", "cmd")
+
+
+def _iso(dt):
+    return dt.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def _normalize_ts(value):
+    """Parse an ISO-8601 string and return normalized UTC ISO-8601 'Z' string, or None."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip()
+    if text[-1] in "Zz":
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=datetime.timezone.utc)
+    return _iso(parsed.astimezone(datetime.timezone.utc))
+
+
+def _epoch_iso(epoch_sec):
+    return _iso(datetime.datetime.fromtimestamp(epoch_sec, datetime.timezone.utc))
+
+
+def _clean_user_text(content):
+    """Strip wrapper tags from USER_INPUT content; return '' if boilerplate/empty."""
+    if not isinstance(content, str):
+        return ""
+    text = _ADDITIONAL_META_RE.sub("", content)
+    text = _SETTINGS_CHANGE_RE.sub("", text)
+    text = _USER_REQ_TAG_RE.sub("", text).strip()
+    if not text or text.startswith(_BOILERPLATE_PREFIXES):
+        return ""
+    return text
+
+
+def _unwrap_arg_value(val):
+    """Unwrap double-JSON-encoded string values frequently emitted in Antigravity logs."""
+    if isinstance(val, str) and len(val) >= 2 and val[0] == '"' and val[-1] == '"':
+        try:
+            parsed = json.loads(val)
+        except ValueError:
+            return val
+        if isinstance(parsed, str):
+            return parsed
+    return val
+
+
+def _normalize_tool_args(raw_args):
+    """Normalize tool_calls args/input into a flat dict with unwrapped string values."""
+    if raw_args is None:
+        return {}
+    if isinstance(raw_args, str):
+        try:
+            parsed = json.loads(raw_args)
+        except ValueError:
+            return {"raw": raw_args}
+        if isinstance(parsed, dict):
+            raw_args = parsed
+        else:
+            return {"value": parsed}
+    if not isinstance(raw_args, dict):
+        return {"value": raw_args}
+    return {str(k): _unwrap_arg_value(v) for k, v in raw_args.items()}
+
+
+def _clip(text, limit):
+    if not isinstance(text, str):
+        return ""
+    return text if len(text) <= limit else text[:limit]
+
+
+def _tool_summary(name, tool_input):
+    """Concise one-line description of a tool call, e.g. `read_file server.py`."""
+    name = str(name or "Tool")
+    if not isinstance(tool_input, dict):
+        return name
+
+    def pick(*keys):
+        for key in keys:
+            val = tool_input.get(key)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+        return None
+
+    path = pick("file_path", "path", "Path", "TargetFile", "AbsolutePath", "notebook_path")
+    if path is not None:
+        return "%s %s" % (name, path.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1] or path)
+    command = pick("command", "cmd", "CommandLine")
+    if command is not None:
+        one_line = " ".join(command.split())
+        return "%s %s" % (name, one_line if len(one_line) <= 60 else one_line[:57] + "...")
+    pattern = pick("pattern", "Pattern", "query", "Query")
+    if pattern is not None:
+        one_line = " ".join(pattern.split())
+        return "%s %s" % (name, one_line if len(one_line) <= 60 else one_line[:57] + "...")
+    detail = pick("Role", "role", "url", "Url", "description", "Description", "prompt", "Prompt", "focus", "skill")
+    if detail is not None:
+        one_line = " ".join(detail.split())
+        return "%s %s" % (name, one_line if len(one_line) <= 60 else one_line[:57] + "...")
+    return name
+
+
+def _is_antigravity_internal_path(path_str):
+    norm = path_str.replace("\\", "/").lower()
+    return "/.gemini/antigravity/" in norm
+
+
+def _candidate_to_dir(raw_path, allow_internal=False):
+    """Return `(dir_str, is_existing)` for a raw path string, or `(None, False)`."""
+    if not isinstance(raw_path, str):
+        return None, False
+    s = raw_path.strip().strip('"').strip("'")
+    if not s or "://" in s:
+        return None, False
+    if not (re.match(r"^[A-Za-z]:[/\\]", s) or s.startswith("/")):
+        return None, False
+    if s.startswith("//"):
+        return None, False
+    if not allow_internal and _is_antigravity_internal_path(s):
+        return None, False
+    try:
+        p = pathlib.Path(s)
+        if p.is_dir():
+            return str(p), True
+        if p.is_file():
+            return str(p.parent), True
+    except OSError:
+        pass
+    norm = s.replace("\\", "/").rstrip("/")
+    if not norm:
+        return None, False
+    last = norm.rsplit("/", 1)[-1]
+    if _FILE_EXT_RE.search(last):
+        parent = str(pathlib.Path(s).parent)
+        return (parent, False) if parent and parent != s else (None, False)
+    return s, False
+
+
+def _extract_paths_from_command(cmd):
+    """Extract plausible directory paths from a shell CommandLine string."""
+    if not isinstance(cmd, str) or not cmd.strip():
+        return []
+    candidates = []
+    for match in re.finditer(r'([A-Za-z]:[/\\][^"\'\s;|><]+|/(?:Users|home|workspace|workspaces|repo|repos|code|src|tmp|var|opt|mnt)/[^"\'\s;|><]+)', cmd):
+        candidates.append(match.group(1))
+    return candidates
+
+
+def _infer_cwd_from_args(args):
+    """Return `(existing_dir, plausible_dir)` found in normalized tool args."""
+    if not isinstance(args, dict):
+        return None, None
+    plausible = None
+    for key in _DIR_ARG_KEYS:
+        d, exists = _candidate_to_dir(args.get(key))
+        if exists:
+            return d, d
+        if d and plausible is None:
+            plausible = d
+    for key in _FILE_ARG_KEYS:
+        d, exists = _candidate_to_dir(args.get(key))
+        if exists:
+            return d, d
+        if d and plausible is None:
+            plausible = d
+    for key in _CMD_ARG_KEYS:
+        cmd = args.get(key)
+        if isinstance(cmd, str):
+            for cand in _extract_paths_from_command(cmd):
+                d, exists = _candidate_to_dir(cand)
+                if exists:
+                    return d, d
+                if d and plausible is None:
+                    plausible = d
+    return None, plausible
+
+
+def _extract_subagent_child_id(content, self_conv_id):
+    """Extract child conversationId from invoke_subagent GENERIC output, or None."""
+    if not isinstance(content, str):
+        return None
+    if "conversationId" not in content or "logAbsoluteUri" not in content:
+        return None
+    m = _CONV_ID_EXTRACT_RE.search(content)
+    if not m:
+        return None
+    child_id = m.group(1).strip()
+    if child_id == self_conv_id or not _CONV_ID_RE.match(child_id):
+        return None
+    return child_id
+
+
+def _shorten_words(text, max_len):
+    cleaned = " ".join(str(text or "").split()).strip()
+    if not cleaned:
+        return ""
+    if len(cleaned) <= max_len:
+        return cleaned
+    if max_len <= 3:
+        return cleaned[:max_len]
+    cut = cleaned[: max_len - 3].rstrip()
+    if " " in cut and len(cut.rsplit(" ", 1)[0]) >= 6:
+        cut = cut.rsplit(" ", 1)[0].rstrip(" ,;:-")
+    return cut + "..."
+
+
+def _format_display_title(label, conv_id, is_subagent, role_hint=""):
+    """Build display_title for top-level ('Neon · ...' <= 38 chars) or child subagent."""
+    if is_subagent:
+        if isinstance(role_hint, str) and role_hint.strip():
+            return _shorten_words(role_hint.strip(), 38)
+        short = _shorten_words(label or conv_id[:12], 27)
+        if not short:
+            short = conv_id[:12]
+        title = "Subagent · %s" % short
+        return _shorten_words(title, 38)
+    prefix = "Neon · "
+    budget = 38 - len(prefix)
+    short = _shorten_words(label or conv_id[:12], budget)
+    if not short:
+        short = conv_id[:12]
+    return prefix + short
+
+
+def _brain_root(brain_dir):
+    return pathlib.Path(brain_dir) if brain_dir is not None else ANTIGRAVITY_BRAIN_DIR
+
+
+def _resolve_transcript_path(conv_id, brain_dir=None):
+    """Validate conv_id and resolve transcript.jsonl inside brain_dir, raising LookupError otherwise."""
+    if not isinstance(conv_id, str) or not _CONV_ID_RE.match(conv_id) or ".." in conv_id:
+        raise LookupError("invalid conversation id")
+    root = _brain_root(brain_dir)
+    try:
+        base = root.resolve()
+        target = (base / conv_id / ".system_generated" / "logs" / "transcript.jsonl").resolve()
+    except OSError as exc:
+        raise LookupError("invalid conversation path") from exc
+    if target == base or base not in target.parents:
+        raise LookupError("invalid conversation path")
+    if not target.is_file():
+        raise LookupError("conversation transcript not found")
+    return target
+
+
+def _parse_transcript_full(path, conv_id):
+    """Parse transcript JSONL once into raw summary metadata + normalized display items."""
+    raw_bytes = path.read_bytes()
+    items = []
+    pending_calls = deque()  # (tool_use_id, tool_name, normalized_args)
+    children = {}             # child_conv_id -> role_hint
+
+    first_label = None
+    latest_model = None
+    existing_cwd = None
+    plausible_cwd = None
+    started_at = None
+    updated_at = None
+    last_status = ""
+
+    total_inp = 0
+    total_cr = 0
+    total_out = 0
+    last_turn_ctx = 0
+
+    for line_idx, raw_line in enumerate(raw_bytes.splitlines()):
+        text_line = raw_line.decode("utf-8", errors="replace").strip()
+        if not text_line:
+            continue
+        try:
+            obj = json.loads(text_line)
+        except ValueError:
+            continue
+        if not isinstance(obj, dict):
+            continue
+
+        ev_type = obj.get("type")
+        ev_status = obj.get("status")
+        if isinstance(ev_status, str):
+            last_status = ev_status.strip().upper()
+        ts = _normalize_ts(obj.get("created_at"))
+        if ts:
+            if started_at is None:
+                started_at = ts
+            updated_at = ts
+
+        if ev_type == "USER_INPUT":
+            source = obj.get("source")
+            if source not in (None, "", "USER_EXPLICIT"):
+                continue
+            cleaned = _clean_user_text(obj.get("content"))
+            if not cleaned:
+                continue
+            if first_label is None:
+                first_label = _clip(" ".join(cleaned.split()), 100)
+            items.append({
+                "kind": "user",
+                "sender": "You",
+                "text": cleaned,
+                "timestamp": ts or obj.get("created_at"),
+            })
+
+        elif ev_type == "PLANNER_RESPONSE":
+            model = obj.get("model")
+            if isinstance(model, str) and model.strip():
+                latest_model = model.strip()
+
+            inp = int(obj.get("input_tokens") or 0)
+            cr = int(obj.get("cache_read_tokens") or 0)
+            out = int(obj.get("output_tokens") or 0)
+            total_inp += inp
+            total_cr += cr
+            total_out += out
+            if inp or cr:
+                last_turn_ctx = inp + cr
+
+            thinking = obj.get("thinking")
+            if isinstance(thinking, str) and thinking.strip():
+                items.append({
+                    "kind": "thinking",
+                    "text": thinking.strip(),
+                    "timestamp": ts or obj.get("created_at"),
+                })
+
+            content = obj.get("content")
+            if isinstance(content, str) and content.strip():
+                items.append({
+                    "kind": "assistant",
+                    "text": content,
+                    "model": latest_model or "antigravity-pro",
+                    "timestamp": ts or obj.get("created_at"),
+                })
+
+            tool_calls = obj.get("tool_calls")
+            if isinstance(tool_calls, list):
+                for tc_idx, tc in enumerate(tool_calls):
+                    if not isinstance(tc, dict):
+                        continue
+                    tc_name = str(tc.get("name") or "Tool")
+                    raw_args = tc.get("args") if "args" in tc else tc.get("input")
+                    args = _normalize_tool_args(raw_args)
+                    if existing_cwd is None:
+                        ex_d, pl_d = _infer_cwd_from_args(args)
+                        if ex_d:
+                            existing_cwd = ex_d
+                        if pl_d and plausible_cwd is None:
+                            plausible_cwd = pl_d
+                    tool_use_id = "ag-%d-%d" % (line_idx, tc_idx)
+                    pending_calls.append((tool_use_id, tc_name, args))
+                    items.append({
+                        "kind": "tool_use",
+                        "tool_use_id": tool_use_id,
+                        "name": tc_name,
+                        "input": args,
+                        "summary": _tool_summary(tc_name, args),
+                        "timestamp": ts or obj.get("created_at"),
+                    })
+
+        elif ev_type == "GENERIC":
+            raw_content = obj.get("content")
+            result_text = raw_content if isinstance(raw_content, str) else (
+                "" if raw_content is None else json.dumps(raw_content, ensure_ascii=False)
+            )
+            paired_id = None
+            paired_name = None
+            paired_args = None
+            if pending_calls:
+                paired_id, paired_name, paired_args = pending_calls.popleft()
+
+            child_id = _extract_subagent_child_id(result_text, conv_id)
+            if child_id:
+                role_hint = ""
+                if paired_name == "invoke_subagent" and isinstance(paired_args, dict):
+                    raw_role = paired_args.get("Role") or paired_args.get("role")
+                    if isinstance(raw_role, str):
+                        role_hint = raw_role.strip()
+                if child_id not in children or role_hint:
+                    children[child_id] = role_hint
+
+            is_error = str(ev_status or "").strip().upper() in _ERROR_STATUSES
+            items.append({
+                "kind": "tool_result",
+                "tool_use_id": paired_id,
+                "content": result_text,
+                "is_error": is_error,
+                "timestamp": ts or obj.get("created_at"),
+            })
+
+        elif ev_type in ("SYSTEM_MESSAGE", "CHECKPOINT"):
+            continue
+
+    total_in = total_inp + total_cr
+    total_tokens = total_in + total_out
+    cache_hit_pct = round((total_cr / total_in) * 100.0, 1) if total_in > 0 else 0.0
+    context_pct = round((last_turn_ctx / DEFAULT_CONTEXT_WINDOW) * 100.0, 1) if last_turn_ctx > 0 else 0.0
+
+    stats = {
+        "input_tokens": total_inp,
+        "cache_read_tokens": total_cr,
+        "cache_write_tokens": 0,
+        "output_tokens": total_out,
+        "total_tokens": total_tokens,
+        "cache_hit_pct": cache_hit_pct,
+        "est_cost_usd": 0.0,
+        "provider": "Antigravity (IDE)",
+        "is_local": False,
+        "is_subscription": True,
+        "cost_is_sampled": False,
+        "context_used_tokens": last_turn_ctx,
+        "context_window_tokens": DEFAULT_CONTEXT_WINDOW,
+        "context_pct": context_pct,
+    }
+
+    summary = {
+        "conv_id": conv_id,
+        "model": latest_model or "antigravity-pro",
+        "label": first_label or conv_id[:12],
+        "cwd": existing_cwd or plausible_cwd,
+        "started_at": started_at,
+        "updated_at": updated_at,
+        "last_status": last_status,
+        "stats": stats,
+        "children": children,
+    }
+    return summary, items
+
+
+def _load_cached_summary(path, conv_id):
+    """Return (summary_dict, stat) using mtime_ns+size cache."""
+    stat = path.stat()
+    path_str = str(path)
+    sig = (stat.st_mtime_ns, stat.st_size)
+    with _CACHE_LOCK:
+        cached = _SUMMARY_CACHE.get(path_str)
+        if cached and cached[0] == sig[0] and cached[1] == sig[1]:
+            return cached[2], stat
+
+    summary, items = _parse_transcript_full(path, conv_id)
+    with _CACHE_LOCK:
+        _SUMMARY_CACHE[path_str] = (sig[0], sig[1], summary)
+        _ITEMS_CACHE[path_str] = (sig[0], sig[1], items)
+    return summary, stat
+
+
+def _load_cached_items(path, conv_id):
+    """Return (items_list, summary_dict, stat) using mtime_ns+size cache."""
+    stat = path.stat()
+    path_str = str(path)
+    sig = (stat.st_mtime_ns, stat.st_size)
+    with _CACHE_LOCK:
+        cached_items = _ITEMS_CACHE.get(path_str)
+        cached_summary = _SUMMARY_CACHE.get(path_str)
+        if (
+            cached_items and cached_items[0] == sig[0] and cached_items[1] == sig[1]
+            and cached_summary and cached_summary[0] == sig[0] and cached_summary[1] == sig[1]
+        ):
+            return cached_items[2], cached_summary[2], stat
+
+    summary, items = _parse_transcript_full(path, conv_id)
+    with _CACHE_LOCK:
+        _SUMMARY_CACHE[path_str] = (sig[0], sig[1], summary)
+        _ITEMS_CACHE[path_str] = (sig[0], sig[1], items)
+    return items, summary, stat
+
+
+def _build_session_dict(summary, stat, parent_conv_id=None, role_hint="", now_ts=None):
+    """Construct a WolfeDen session dict from a cached transcript summary + parent link."""
+    conv_id = summary["conv_id"]
+    is_subagent = bool(parent_conv_id)
+    role = "pup" if is_subagent else "alpha"
+    model = summary["model"] or "antigravity-pro"
+    label = summary["label"] or conv_id[:12]
+    now = time.time() if now_ts is None else now_ts
+    last_status = summary["last_status"]
+    is_running = (last_status not in _DONE_STATUSES) or ((now - stat.st_mtime) <= RUNNING_RECENT_SECONDS)
+
+    started_at = summary["started_at"] or _epoch_iso(stat.st_ctime)
+    updated_at = summary["updated_at"] or _epoch_iso(stat.st_mtime)
+
+    return {
+        "id": "antigravity:" + conv_id,
+        "source": "antigravity",
+        "run_id": None,
+        "session_id": conv_id,
+        "parent_session_id": parent_conv_id,
+        "parent_id": ("antigravity:" + parent_conv_id) if parent_conv_id else None,
+        "is_subagent": is_subagent,
+        "role": role,
+        "provider_id": "antigravity",
+        "pack_id": "neon",
+        "model": model,
+        "resolved_model": model,
+        "label": label,
+        "display_title": _format_display_title(label, conv_id, is_subagent, role_hint=role_hint),
+        "cwd": summary["cwd"],
+        "status": "running" if is_running else "idle",
+        "started_at": started_at,
+        "updated_at": updated_at,
+        "finished_at": None,
+        "duration_s": None,
+        "exit_code": None,
+        "permission_mode": None,
+        "effort": None,
+        "sender": None,
+        "is_warm": False,
+        "warm_turns": 0,
+        "uses_claude_model": False,
+        "has_fallback_credit": False,
+        "rate_limit_hit": False,
+        "rate_limit_mtime": None,
+        "stats": dict(summary["stats"]),
+        "can_reply": False,
+        "can_stop": False,
+    }
+
+
+def _scan_brain_summaries(root):
+    """Scan `<root>/*/.system_generated/logs/transcript.jsonl` into (parsed_list, parent_map)."""
+    parsed = []
+    parent_map = {}  # child_conv_id -> (parent_conv_id, child_role_hint)
+    if not root.is_dir():
+        return parsed, parent_map
+
+    try:
+        entries = list(root.iterdir())
+    except OSError:
+        return parsed, parent_map
+
+    for conv_dir in entries:
+        conv_id = conv_dir.name
+        if not _CONV_ID_RE.match(conv_id):
+            continue
+        transcript = conv_dir / ".system_generated" / "logs" / "transcript.jsonl"
+        try:
+            if not transcript.is_file():
+                continue
+            summary, stat = _load_cached_summary(transcript, conv_id)
+        except OSError:
+            continue
+        parsed.append((summary, stat))
+        for child_id, role_hint in summary["children"].items():
+            if child_id not in parent_map or role_hint:
+                parent_map[child_id] = (conv_id, role_hint)
+
+    return parsed, parent_map
+
+
+def list_antigravity_sessions(brain_dir=None, limit=80):
+    """Discover Antigravity transcripts and return WolfeDen session dicts newest-first."""
+    root = _brain_root(brain_dir)
+    if not root.is_dir():
+        return []
+
+    parsed, parent_map = _scan_brain_summaries(root)
+    now_ts = time.time()
+    sessions = []
+    for summary, stat in parsed:
+        conv_id = summary["conv_id"]
+        parent_info = parent_map.get(conv_id)
+        parent_conv_id = parent_info[0] if parent_info else None
+        role_hint = parent_info[1] if parent_info else ""
+        sessions.append(_build_session_dict(
+            summary,
+            stat,
+            parent_conv_id=parent_conv_id,
+            role_hint=role_hint,
+            now_ts=now_ts,
+        ))
+
+    sessions.sort(key=lambda s: s.get("updated_at") or "", reverse=True)
+    if limit is not None:
+        try:
+            cap = max(0, int(limit))
+        except (TypeError, ValueError):
+            cap = 80
+        sessions = sessions[:cap]
+    return sessions
+
+
+def read_antigravity_items(conv_id, after=0, brain_dir=None):
+    """Return `(meta, items[after:], total)` for a single Antigravity conversation."""
+    path = _resolve_transcript_path(conv_id, brain_dir=brain_dir)
+    try:
+        items, summary, stat = _load_cached_items(path, conv_id)
+    except OSError as exc:
+        raise LookupError("conversation transcript not found") from exc
+
+    root = _brain_root(brain_dir)
+    _parsed, parent_map = _scan_brain_summaries(root)
+    parent_info = parent_map.get(conv_id)
+    parent_conv_id = parent_info[0] if parent_info else None
+    role_hint = parent_info[1] if parent_info else ""
+    meta = _build_session_dict(summary, stat, parent_conv_id=parent_conv_id, role_hint=role_hint)
+
+    try:
+        offset = max(0, int(after))
+    except (TypeError, ValueError):
+        offset = 0
+
+    sliced = [dict(item) for item in items[offset:]]
+    return meta, sliced, len(items)
+
+
+def conversation_service_available():
+    """Return True iff ANTIGRAVITY_LS_ADDRESS and ANTIGRAVITY_CSRF_TOKEN are both set."""
+    addr = (os.environ.get("ANTIGRAVITY_LS_ADDRESS") or "").strip()
+    token = (os.environ.get("ANTIGRAVITY_CSRF_TOKEN") or "").strip()
+    return bool(addr and token)
+
+
+def create_antigravity_conversation(prompt, title="", model="flash"):
+    """Create an Antigravity conversation via Connect RPC when env vars are configured."""
+    addr = (os.environ.get("ANTIGRAVITY_LS_ADDRESS") or "").strip()
+    token = (os.environ.get("ANTIGRAVITY_CSRF_TOKEN") or "").strip()
+    if not addr or not token:
+        raise RuntimeError("Antigravity ConversationService env vars not set")
+
+    base = addr.rstrip("/")
+    if not base.startswith(("http://", "https://")):
+        base = "http://" + base
+    url = base + "/product.v1.ConversationService/CreateConversation"
+
+    payload = {"prompt": str(prompt or "")}
+    if title:
+        payload["title"] = str(title)
+    if model:
+        payload["model"] = str(model)
+
+    body = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=body,
+        method="POST",
+        headers={
+            "Content-Type": "application/json",
+            "Connect-Protocol-Version": "1",
+            "x-antigravity-csrf-token": token,
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+    except urllib.error.URLError as exc:
+        raise RuntimeError("Antigravity ConversationService request failed: %s" % exc) from exc
+
+    if not raw.strip():
+        return {}
+    try:
+        data = json.loads(raw)
+    except ValueError as exc:
+        raise RuntimeError("Invalid JSON from Antigravity ConversationService") from exc
+    return data if isinstance(data, dict) else {"result": data}

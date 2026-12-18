@@ -63,51 +63,51 @@ PROVIDER_MODELS = {
     },
     "antigravity-pro": {
         "id": "antigravity-pro",
-        "label": "Antigravity Pro",
+        "label": "Gemini 4 Neon",
         "provider_id": "antigravity",
         "family": "antigravity",
-        "openrouter_model": "OpenRouter/google/gemini-2.5-pro",
-        "context_window": 1_000_000,
+        "openrouter_model": "OpenRouter/google/gemini-4-neon",
+        "context_window": 1_048_576,
         "is_local": False,
         "is_subscription": False,
     },
     "antigravity-flash": {
         "id": "antigravity-flash",
-        "label": "Antigravity Flash",
+        "label": "Gemini 4 Argon",
         "provider_id": "antigravity",
         "family": "antigravity",
-        "openrouter_model": "OpenRouter/google/gemini-2.5-flash",
-        "context_window": 1_000_000,
+        "openrouter_model": "OpenRouter/google/gemini-4-argon",
+        "context_window": 1_048_576,
         "is_local": False,
         "is_subscription": False,
     },
     "antigravity-flash-lite": {
         "id": "antigravity-flash-lite",
-        "label": "Antigravity Flash Lite",
+        "label": "Gemini 4 Hydrogen",
         "provider_id": "antigravity",
         "family": "antigravity",
-        "openrouter_model": "OpenRouter/google/gemini-2.5-flash-lite",
-        "context_window": 1_000_000,
+        "openrouter_model": "OpenRouter/google/gemini-4-hydrogen",
+        "context_window": 1_048_576,
         "is_local": False,
         "is_subscription": False,
     },
     "codex-gpt": {
         "id": "codex-gpt",
-        "label": "Codex GPT-5.4",
+        "label": "GPT-6.2 Sol",
         "provider_id": "codex",
         "family": "codex",
-        "openrouter_model": "OpenRouter/openai/gpt-5.4",
-        "context_window": 400_000,
+        "openrouter_model": "OpenRouter/openai/gpt-6.2-sol",
+        "context_window": 1_050_000,
         "is_local": False,
         "is_subscription": False,
     },
     "codex-mini": {
         "id": "codex-mini",
-        "label": "Codex GPT-5.4 Mini",
+        "label": "GPT-6 Luna",
         "provider_id": "codex",
         "family": "codex",
-        "openrouter_model": "OpenRouter/openai/gpt-5.4-mini",
-        "context_window": 400_000,
+        "openrouter_model": "OpenRouter/openai/gpt-6-luna",
+        "context_window": 1_050_000,
         "is_local": False,
         "is_subscription": False,
     },
@@ -765,9 +765,9 @@ def provider_for_model(model, resolved_model=None):
             return "local-vllm"
         if tok.startswith("ollama/") or tok == "local-qwen" or tok.startswith("qwen4:"):
             return "local-qwen"
-        if tok.startswith("openrouter/google/") or tok.startswith("antigravity") or "gemini" in tok:
+        if tok.startswith("openrouter/google/") or tok.startswith("antigravity") or any(w in tok for w in ("gemini", "neon", "carbon", "argon", "hydrogen")):
             return "antigravity"
-        if tok.startswith("openrouter/openai/") or tok.startswith("codex") or tok.startswith("gpt-"):
+        if tok.startswith("openrouter/openai/") or tok.startswith("codex") or tok.startswith("gpt-") or any(w in tok for w in ("astra", "sol", "terra", "luna")):
             return "codex"
         if tok.startswith("openrouter/") or tok in ("deepseek", "glm", "glm-pro"):
             return "openrouter"
