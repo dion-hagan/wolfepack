@@ -47,16 +47,19 @@ if (-not (Test-WolfeDenUp -Url $healthUrl)) {
         exit 1
     }
 
-    $updateScript = Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) "scripts\update.py"
-    if (Test-Path -LiteralPath $updateScript) {
-        try {
-            if ($py.Name -eq "py.exe") {
-                & $py.Source -3 $updateScript --if-enabled 2>$null | Out-Null
-            } else {
-                & $py.Source $updateScript --if-enabled 2>$null | Out-Null
+    # Clear any wedged wolfeden server process holding $Port if it failed our HTTP health check.
+    try {
+        $listeners = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue
+        if ($listeners) {
+            foreach ($ownPid in ($listeners | Select-Object -ExpandProperty OwningProcess -Unique)) {
+                $procInfo = Get-CimInstance Win32_Process -Filter "ProcessId = $ownPid" -ErrorAction SilentlyContinue
+                if ($procInfo -and $procInfo.CommandLine -like "*wolfeden*server.py*") {
+                    Stop-Process -Id $ownPid -Force -ErrorAction SilentlyContinue
+                }
             }
-        } catch { }
-    }
+            Start-Sleep -Milliseconds 300
+        }
+    } catch { }
 
     $stateDir = Join-Path $env:USERPROFILE ".claude"
     if (-not (Test-Path -LiteralPath $stateDir)) {
@@ -86,7 +89,7 @@ if (-not (Test-WolfeDenUp -Url $healthUrl)) {
         -RedirectStandardOutput $stdoutLog `
         -RedirectStandardError $stderrLog | Out-Null
 
-    $deadline = (Get-Date).AddSeconds(10)
+    $deadline = (Get-Date).AddSeconds(12)
     while ((Get-Date) -lt $deadline) {
         if (Test-WolfeDenUp -Url $healthUrl) {
             break

@@ -491,10 +491,12 @@ def _poll_ngrok_tunnel(proc, port, expected_url):
         if proc.poll() is not None:
             err = ""
             try:
-                err = (proc.stderr.read() or "").strip() if proc.stderr else ""
+                out_pipe = proc.stdout or proc.stderr
+                err = (out_pipe.read() or "").strip() if out_pipe else ""
             except Exception:
                 err = ""
-            msg = err.splitlines()[-1][:180] if err else ("ngrok exited with code %s" % proc.returncode)
+            err_lines = [ln for ln in err.splitlines() if "ERROR:" in ln or "lvl=eror" in ln or "lvl=crit" in ln] or err.splitlines()
+            msg = err_lines[-1][:180] if err_lines else ("ngrok exited with code %s" % proc.returncode)
             with _NGROK_LOCK:
                 if _NGROK_PROC is proc:
                     _NGROK_STATUS = {"state": "error", "url": None, "detail": msg}
@@ -554,18 +556,18 @@ def _start_ngrok(port, cfg):
             }
         return dict(_NGROK_STATUS)
 
-    cmd = [bin_path, "http", "127.0.0.1:%d" % int(port)]
+    cmd = [bin_path, "http", "127.0.0.1:%d" % int(port), "--log=stdout"]
     expected_url = None
     if domain:
         expected_url = "https://" + domain
-        cmd.append("--domain=" + domain)
+        cmd.append("--url=" + expected_url)
     if oauth_prov and oauth_email:
         cmd.extend(["--oauth=" + oauth_prov, "--oauth-allow-email=" + oauth_email])
 
     kwargs = {
         "stdin": subprocess.DEVNULL,
-        "stdout": subprocess.DEVNULL,
-        "stderr": subprocess.PIPE,
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.STDOUT,
         "text": True,
         "encoding": "utf-8",
         "errors": "replace",
