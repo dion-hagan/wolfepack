@@ -10200,7 +10200,8 @@ table.usage-table tr:last-child td { border-bottom: none; }
         }
 
         let ruleInput = null;
-        if (suggestedRule) {
+        const showRuleControls = Boolean(suggestedRule) || !suggestedDir;
+        if (showRuleControls) {
           const ruleRow = document.createElement("div");
           ruleRow.className = "perm-denial-row";
           const ruleLbl = document.createElement("span");
@@ -10210,6 +10211,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
           ruleInput.type = "text";
           ruleInput.className = "perm-denial-input";
           ruleInput.value = suggestedRule;
+          ruleInput.placeholder = "e.g. Bash(git status:*) or Skill(update-config)";
           ruleRow.appendChild(ruleLbl);
           ruleRow.appendChild(ruleInput);
           body.appendChild(ruleRow);
@@ -10326,7 +10328,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
           actionButtons.push(addDirOnlyBtn);
         }
 
-        if (suggestedRule) {
+        if (showRuleControls) {
           const allowRetryBtn = document.createElement("button");
           allowRetryBtn.type = "button";
           allowRetryBtn.className = suggestedDir ? "btn-ghost" : "btn-send";
@@ -10351,9 +10353,9 @@ table.usage-table tr:last-child td { border-bottom: none; }
         if (!suggestedDir && !suggestedRule) {
           const openSettingsBtn = document.createElement("button");
           openSettingsBtn.type = "button";
-          openSettingsBtn.className = "btn-send";
+          openSettingsBtn.className = "btn-ghost";
           openSettingsBtn.style.fontSize = "11.5px";
-          openSettingsBtn.style.padding = "5px 11px";
+          openSettingsBtn.style.padding = "4px 10px";
           openSettingsBtn.textContent = "Open Permissions Settings";
           openSettingsBtn.addEventListener("click", function () { openPermissionsSettings(); });
           actionsRow.appendChild(openSettingsBtn);

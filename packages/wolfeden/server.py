@@ -7078,6 +7078,12 @@ class _WarmWorker:
                     resolved = _HARNESS_MODEL_MAP.get(self.model, _HARNESS_MODEL_MAP["deepseek"])
                 override_path = _providers.build_ccr_settings_override(resolved, env, cwd=self.cwd)
                 self._settings_override_path = override_path
+                # Keep CCR's stdio stream clean for stream-json + --permission-prompt-tool=stdio
+                # control_request/control_response frames (never hijack stdin or inject remote text).
+                env["CCR_REMOTE_SYNC_ENABLED"] = "0"
+                env["CCR_REMOTE_SYNC_INJECT_STDIN"] = "0"
+                env["CCR_BOT_GATEWAY_ENABLED"] = "false"
+                env["CODEXL_BOT_GATEWAY_ENABLED"] = "false"
                 extra_settings = ["--settings", override_path] if override_path else []
                 if os.name == "nt":
                     cmd = ["cmd.exe", "/d", "/c", str(wrapper), "--model", resolved] + extra_settings + cli_args

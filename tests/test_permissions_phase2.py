@@ -7,6 +7,7 @@ import pathlib
 import subprocess
 import sys
 import tempfile
+import textwrap
 import threading
 import time
 import unittest
@@ -1471,6 +1472,243 @@ class ApprovalSecurityAndSseTests(unittest.TestCase):
         self.assertEqual(frames[1]["meta"]["pending_approvals"][0]["request_id"], "req_sse_1")
         self.assertEqual(frames[2]["total"], 0)
         self.assertEqual(frames[2]["meta"]["pending_approval_count"], 0)
+
+
+class LocalVllmSkillAndChainedBashApprovalTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp_path = pathlib.Path(self._tmp.name)
+        self.runs_dir = self.tmp_path / "runs"
+        self.runs_dir.mkdir(parents=True, exist_ok=True)
+        self.cwd = self.tmp_path / "repo"
+        self.cwd.mkdir(parents=True, exist_ok=True)
+        self.user_cfg = self.tmp_path / "user-settings.json"
+        self.agy_cfg = self.tmp_path / "agy-settings.json"
+        self.approvals = _server._ApprovalRegistry()
+        self.pool = _server._WarmSessionPool()
+        self._spawned_workers = []
+
+    def tearDown(self):
+        self.pool.shutdown_all()
+        for w in self._spawned_workers:
+            w.stop()
+            proc = w.proc
+            if proc is not None:
+                try:
+                    proc.wait(timeout=3.0)
+                except Exception:
+                    try:
+                        proc.kill()
+                        proc.wait(timeout=2.0)
+                    except Exception:
+                        pass
+                for stream in (proc.stdin, proc.stdout, proc.stderr):
+                    if stream is not None:
+                        try:
+                            stream.close()
+                        except Exception:
+                            pass
+        self._tmp.cleanup()
+
+    def test_skill_tool_suggestions_and_blanket_wildcard_rejection(self):
+        # Structured tool_input skill name.
+        fix1 = _permissions.suggest_denial_fix("Skill", {"skill": "update-config"}, "Execute skill: update-config")
+        self.assertFalse(fix1["protected_blocked"])
+        self.assertEqual(fix1["suggested_rule"], "Skill(update-config)")
+        self.assertIsNone(fix1["suggested_directory"])
+
+        # Leading slash normalized away.
+        fix2 = _permissions.suggest_denial_fix("Skill", {"skill": "/init"}, "")
+        self.assertEqual(fix2["suggested_rule"], "Skill(init)")
+
+        # Message-only fallback (no tool_input, matching live Claude permission_denied event).
+        fix3 = _permissions.suggest_denial_fix("Skill", {}, "Execute skill: update-config")
+        self.assertEqual(fix3["suggested_rule"], "Skill(update-config)")
+
+        # Unsafe skill names and wildcards rejected.
+        for bad_skill in ("*", "foo*", "a?b", "../etc/passwd", "bad\nname", ""):
+            fx = _permissions.suggest_denial_fix("Skill", {"skill": bad_skill}, "")
+            self.assertIsNone(fx["suggested_rule"], msg=repr(bad_skill))
+
+        # Protected .env reference inside Skill args blocks suggestions completely.
+        fix_env = _permissions.suggest_denial_fix("Skill", {"skill": "update-config", "args": "cat .env"}, "")
+        self.assertTrue(fix_env["protected_blocked"])
+        self.assertIsNone(fix_env["suggested_rule"])
+
+        # validate_rule rejects blanket Skill and Skill(*) while accepting Skill(update-config).
+        self.assertEqual(_permissions.validate_rule("Skill(update-config)"), "Skill(update-config)")
+        for blanket in ("Skill", "Skill(*)", "Skill( * )"):
+            with self.assertRaises(ValueError, msg=blanket):
+                _permissions.validate_rule(blanket)
+
+    def test_chained_bash_suggestions_and_strict_safety_blocks(self):
+        cases_ok = [
+            (
+                "ls ~/.claude/wolfeden-alphas.json 2>/dev/null && cat ~/.claude/wolfeden-alphas.json",
+                "Bash(ls:*)",
+            ),
+            (
+                "cd C:/code/wolfepack && git status --short",
+                "Bash(git status:*)",
+            ),
+            (
+                "git log -n 5 | head -n 5",
+                "Bash(git log:*)",
+            ),
+            (
+                "python -m unittest tests.test_a; python -m unittest tests.test_b",
+                "Bash(python -m unittest:*)",
+            ),
+        ]
+        for cmd, expected in cases_ok:
+            fix = _permissions.suggest_denial_fix("Bash", {"command": cmd}, "")
+            self.assertFalse(fix["protected_blocked"], msg=cmd)
+            self.assertEqual(fix["suggested_rule"], expected, msg=cmd)
+
+        # Unsafe chains must return suggested_rule=None (and .env sets protected_blocked=True).
+        unsafe_cmds = [
+            "git status && rm -rf /",
+            "rm -rf /tmp/foo && echo done",
+            "bash -c 'echo hi' && git status",
+            "git status && powershell -Command ls",
+            "git status && sh -c 'id'",
+            "echo hi > /tmp/out.txt && cat /tmp/out.txt",
+            "echo $(whoami) && git status",
+            "echo `whoami` && git status",
+            "git status & whoami",
+        ]
+        for cmd in unsafe_cmds:
+            fix = _permissions.suggest_denial_fix("Bash", {"command": cmd}, "")
+            self.assertIsNone(fix["suggested_rule"], msg=cmd)
+
+        fix_env = _permissions.suggest_denial_fix("Bash", {"command": "ls .env 2>/dev/null && cat .env"}, "")
+        self.assertTrue(fix_env["protected_blocked"])
+        self.assertIsNone(fix_env["suggested_rule"])
+
+    def test_inline_denial_card_renders_editable_rule_input_and_secondary_settings_when_no_suggestion(self):
+        html = (WOLFEDEN_DIR / "index.html").read_text(encoding="utf-8")
+        self.assertIn("const showRuleControls = Boolean(suggestedRule) || !suggestedDir;", html)
+        self.assertIn('ruleInput.placeholder = "e.g. Bash(git status:*) or Skill(update-config)";', html)
+        # Ensure Open Permissions Settings is downgraded to secondary btn-ghost when no suggestion.
+        no_sug_idx = html.index("if (!suggestedDir && !suggestedRule)")
+        snippet = html[no_sug_idx : no_sug_idx + 420]
+        self.assertIn('openSettingsBtn.className = "btn-ghost";', snippet)
+        self.assertNotIn('openSettingsBtn.className = "btn-send";', snippet)
+
+    def test_ccr_local_vllm_warm_worker_forwards_stdio_approval_through_wrapper_and_disables_remote_sync(self):
+        run_id = "ccr-vllm-live-stdio"
+        session_key = f"harness:{run_id}"
+        _write_harness_run(self.runs_dir, run_id, self.cwd)
+        argv_out = self.tmp_path / "inner_argv.json"
+        resp_out = self.tmp_path / "inner_resp.json"
+        env_out = self.tmp_path / "inner_env.json"
+
+        inner_py = self.tmp_path / "fake_claude_inner.py"
+        inner_py.write_text(
+            textwrap.dedent(
+                f"""\
+                import json, os, sys
+                with open({str(argv_out)!r}, "w", encoding="utf-8") as fh:
+                    json.dump(sys.argv[1:], fh)
+                with open({str(env_out)!r}, "w", encoding="utf-8") as fh:
+                    json.dump({{
+                        "CCR_REMOTE_SYNC_ENABLED": os.environ.get("CCR_REMOTE_SYNC_ENABLED"),
+                        "CCR_REMOTE_SYNC_INJECT_STDIN": os.environ.get("CCR_REMOTE_SYNC_INJECT_STDIN"),
+                        "CCR_BOT_GATEWAY_ENABLED": os.environ.get("CCR_BOT_GATEWAY_ENABLED"),
+                    }}, fh)
+                for raw in sys.stdin:
+                    raw = raw.strip()
+                    if not raw:
+                        continue
+                    msg = json.loads(raw)
+                    if msg.get("type") == "user":
+                        req = {{
+                            "type": "control_request",
+                            "request_id": "req_ccr_vllm_1",
+                            "request": {{
+                                "subtype": "can_use_tool",
+                                "tool_name": "Skill",
+                                "display_name": "Skill",
+                                "tool_use_id": "tu_ccr_1",
+                                "input": {{"skill": "update-config"}},
+                                "decision_reason": "Execute skill: update-config",
+                            }},
+                        }}
+                        sys.stdout.write(json.dumps(req) + "\\n")
+                        sys.stdout.flush()
+                    elif msg.get("type") == "control_response":
+                        with open({str(resp_out)!r}, "w", encoding="utf-8") as fh:
+                            json.dump(msg, fh)
+                        sys.stdout.write(json.dumps({{"type": "result", "is_error": False, "subtype": "success"}}) + "\\n")
+                        sys.stdout.flush()
+                        break
+                """
+            ),
+            encoding="utf-8",
+            newline="\n",
+        )
+
+        if os.name == "nt":
+            wrapper = self.tmp_path / "fake-ccr-wrapper.cmd"
+            wrapper.write_text(
+                f'@echo off\r\n"{sys.executable}" "{inner_py}" %*\r\n',
+                encoding="ascii",
+            )
+        else:
+            wrapper = self.tmp_path / "fake-ccr-wrapper.sh"
+            wrapper.write_text(
+                f'#!/bin/sh\nexec "{sys.executable}" "{inner_py}" "$@"\n',
+                encoding="utf-8",
+                newline="\n",
+            )
+            os.chmod(wrapper, 0o755)
+
+        with mock.patch.object(_server, "RUNS_DIR", self.runs_dir), \
+             mock.patch.object(_server, "EXTRA_RUNS_DIRS", []), \
+             mock.patch.object(_server, "_APPROVALS", self.approvals), \
+             mock.patch.object(_server, "_WARM_POOL", self.pool), \
+             mock.patch.object(_server, "DEMO_MODE", False), \
+             mock.patch.object(_server, "_find_ccr_wrapper", return_value=wrapper), \
+             mock.patch.object(_permissions, "CLAUDE_USER_SETTINGS_PATH", self.user_cfg), \
+             mock.patch.object(_permissions, "AGY_USER_SETTINGS_PATH", self.agy_cfg), \
+             mock.patch.object(_providers, "build_ccr_settings_override", return_value=None):
+            worker = _server._WarmWorker(
+                session_key=session_key,
+                source="harness",
+                session_id="11111111-2222-3333-4444-555555555555",
+                cwd=str(self.cwd),
+                model="local-vllm",
+                permission_mode="acceptEdits",
+                run_id=run_id,
+                label="Alpha (/init)",
+            )
+            worker.start()
+            self._spawned_workers.append(worker)
+            with self.pool._lock:
+                self.pool._workers[session_key] = worker
+            worker.send_turn("Run /init")
+            self.assertTrue(_wait_until(lambda: self.approvals.has_pending(session_key), timeout=8.0))
+            pending = self.approvals.list_for_session(session_key)
+            self.assertEqual(len(pending), 1)
+            self.assertEqual(pending[0]["suggested_rule"], "Skill(update-config)")
+
+            h = _FakeHandler(
+                path=f"/api/sessions/{_encode_seg(session_key)}/approvals/req_ccr_vllm_1",
+                body_bytes=json.dumps({"decision": "allow_once"}).encode("utf-8"),
+            )
+            h._handle_post()
+            self.assertEqual(h.responses[-1][0], 200)
+            self.assertTrue(_wait_until(lambda: resp_out.is_file(), timeout=8.0))
+
+        inner_argv = json.loads(argv_out.read_text(encoding="utf-8"))
+        self.assertIn("--permission-prompt-tool=stdio", inner_argv)
+        self.assertIn("vLLM/qwen4-35b-a3b", inner_argv)
+        inner_env = json.loads(env_out.read_text(encoding="utf-8"))
+        self.assertEqual(inner_env["CCR_REMOTE_SYNC_ENABLED"], "0")
+        self.assertEqual(inner_env["CCR_REMOTE_SYNC_INJECT_STDIN"], "0")
+        self.assertEqual(inner_env["CCR_BOT_GATEWAY_ENABLED"], "false")
+        received_resp = json.loads(resp_out.read_text(encoding="utf-8"))
+        self.assertEqual(received_resp["response"]["response"]["behavior"], "allow")
 
 
 if __name__ == "__main__":
