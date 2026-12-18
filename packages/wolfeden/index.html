@@ -3082,8 +3082,8 @@ table.usage-table tr:last-child td { border-bottom: none; }
               <select id="advisorCloud">
                 <option value="auto" selected>Auto (Best Value Mix)</option>
                 <option value="claude">Claude (Anthropic + OpenRouter)</option>
-                <option value="antigravity">Neon (Gemini / Antigravity)</option>
-                <option value="codex">Codex (OpenAI GPT-5)</option>
+                <option value="antigravity">Neon (Gemini 4 / Antigravity)</option>
+                <option value="codex">Codex (OpenAI GPT-6)</option>
                 <option value="openrouter">OpenRouter Frontier Mix</option>
                 <option value="local_only">Fully Local GPU ($0/token)</option>
               </select>
@@ -3126,6 +3126,10 @@ table.usage-table tr:last-child td { border-bottom: none; }
           <div class="provider-pill-row" id="providerStatusRow"></div>
           <div class="profile-list" id="packProfileList"></div>
           <div id="customPackEditor" style="display:none;margin-top:10px;padding-top:10px;border-top:1px solid var(--border)">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+              <strong id="packEditorTitle" style="font-size:12.5px;color:var(--claude)">New Custom Pack</strong>
+              <span class="mono" style="font-size:11px;color:var(--dim)">Customize all 5 roles &amp; failover routing</span>
+            </div>
             <div class="profile-editor-grid">
               <div>
                 <label for="customPackName">Pack Name</label>
@@ -3134,33 +3138,68 @@ table.usage-table tr:last-child td { border-bottom: none; }
               <div>
                 <label for="customPackAlpha">Alpha Model</label>
                 <select id="customPackAlpha">
-                  <option value="claude-opus">Claude Opus</option>
-                  <option value="antigravity-pro">Neon / Antigravity Pro</option>
-                  <option value="codex-gpt">Codex GPT</option>
-                  <option value="glm-pro">GLM-5.4 (OpenRouter)</option>
+                  <option value="claude-opus">Claude Opus 5.5</option>
+                  <option value="OpenRouter/anthropic/claude-fable-5.2">Claude Fable 5.2 (OpenRouter)</option>
+                  <option value="antigravity-pro">Gemini 4 Neon (Antigravity Pro)</option>
+                  <option value="OpenRouter/google/gemini-4-carbon">Gemini 4 Carbon</option>
+                  <option value="codex-gpt">GPT-6.2 Sol (Codex)</option>
+                  <option value="OpenRouter/openai/gpt-6.2-astra">GPT-6.2 Astra</option>
+                  <option value="glm-pro">GLM-5.4 Pro</option>
+                  <option value="OpenRouter/deepseek/deepseek-v4-pro">DeepSeek V4 Pro</option>
+                  <option value="OpenRouter/x-ai/grok-4.7">Grok 4.7</option>
                 </select>
               </div>
               <div>
                 <label for="customPackBeta">Beta Model</label>
                 <select id="customPackBeta">
-                  <option value="claude-sonnet">Claude Sonnet</option>
-                  <option value="antigravity-pro">Neon / Antigravity Pro</option>
-                  <option value="antigravity-flash">Antigravity Flash</option>
-                  <option value="codex-gpt">Codex GPT</option>
-                  <option value="glm-pro">GLM-5.4</option>
-                  <option value="deepseek">DeepSeek v4.1 Flash</option>
+                  <option value="claude-opus">Claude Opus 5.5</option>
+                  <option value="claude-sonnet">Claude Sonnet 5.5</option>
+                  <option value="antigravity-pro">Gemini 4 Neon (Antigravity Pro)</option>
+                  <option value="OpenRouter/google/gemini-4-carbon">Gemini 4 Carbon</option>
+                  <option value="antigravity-flash">Gemini 4 Argon</option>
+                  <option value="codex-gpt">GPT-6.2 Sol (Codex)</option>
+                  <option value="OpenRouter/openai/gpt-6.1-terra">GPT-6.1 Terra</option>
+                  <option value="codex-mini">GPT-6 Luna</option>
+                  <option value="glm-pro">GLM-5.4 Pro</option>
+                  <option value="OpenRouter/deepseek/deepseek-v4-pro">DeepSeek V4 Pro</option>
+                  <option value="deepseek">DeepSeek V4.1 Flash</option>
                 </select>
               </div>
               <div>
                 <label for="customPackPup">Pup Model</label>
                 <select id="customPackPup">
-                  <option value="deepseek">DeepSeek v4.1 Flash</option>
-                  <option value="glm">GLM 5.3 Flash</option>
-                  <option value="antigravity-flash">Antigravity Flash</option>
-                  <option value="antigravity-flash-lite">Antigravity Flash Lite</option>
-                  <option value="codex-mini">Codex Mini</option>
+                  <option value="deepseek">DeepSeek V4.1 Flash</option>
+                  <option value="glm">GLM-5.3 Flash</option>
+                  <option value="glm-pro">GLM-5.4 Pro</option>
+                  <option value="antigravity-flash">Gemini 4 Argon</option>
+                  <option value="antigravity-flash-lite">Gemini 4 Hydrogen</option>
+                  <option value="codex-mini">GPT-6 Luna</option>
+                  <option value="OpenRouter/openai/gpt-6.1-terra">GPT-6.1 Terra</option>
                   <option value="local-vllm">Local Qwen4 (vLLM)</option>
                   <option value="local-qwen">Local Qwen4 (Ollama)</option>
+                </select>
+              </div>
+              <div>
+                <label for="customPackReviewer">Reviewer Model</label>
+                <select id="customPackReviewer">
+                  <option value="glm-pro">GLM-5.4 Pro</option>
+                  <option value="claude-opus">Claude Opus 5.5</option>
+                  <option value="claude-sonnet">Claude Sonnet 5.5</option>
+                  <option value="antigravity-pro">Gemini 4 Neon</option>
+                  <option value="OpenRouter/google/gemini-4-carbon">Gemini 4 Carbon</option>
+                  <option value="codex-gpt">GPT-6.2 Sol</option>
+                  <option value="OpenRouter/deepseek/deepseek-v4-pro">DeepSeek V4 Pro</option>
+                </select>
+              </div>
+              <div>
+                <label for="customPackScout">Scout Model</label>
+                <select id="customPackScout">
+                  <option value="local-vllm">Local Qwen4 (vLLM, $0)</option>
+                  <option value="local-qwen">Local Qwen4 (Ollama, $0)</option>
+                  <option value="deepseek">DeepSeek V4.1 Flash</option>
+                  <option value="glm">GLM-5.3 Flash</option>
+                  <option value="antigravity-flash-lite">Gemini 4 Hydrogen</option>
+                  <option value="codex-mini">GPT-6 Luna</option>
                 </select>
               </div>
               <div>
@@ -3173,10 +3212,16 @@ table.usage-table tr:last-child td { border-bottom: none; }
                 </select>
               </div>
             </div>
-            <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:8px;align-items:center">
-              <span class="mono" id="packSaveMsg" style="color:var(--dim)"></span>
-              <button class="btn-ghost" id="cancelCustomPackBtn" type="button" style="font-size:12px;padding:4px 10px">Cancel</button>
-              <button class="btn-send" id="saveCustomPackBtn" type="button" style="font-size:12px;padding:5px 12px">Save &amp; Activate Pack</button>
+            <div style="display:flex;justify-content:space-between;gap:8px;margin-top:8px;align-items:center;flex-wrap:wrap">
+              <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:12px;color:var(--muted)">
+                <input type="checkbox" id="customPackIsolated" style="accent-color:var(--claude);cursor:pointer">
+                <span>Isolate pack threads when selected</span>
+              </label>
+              <div style="display:flex;gap:8px;align-items:center">
+                <span class="mono" id="packSaveMsg" style="color:var(--dim)"></span>
+                <button class="btn-ghost" id="cancelCustomPackBtn" type="button" style="font-size:12px;padding:4px 10px">Cancel</button>
+                <button class="btn-send" id="saveCustomPackBtn" type="button" style="font-size:12px;padding:5px 12px">Save &amp; Activate Pack</button>
+              </div>
             </div>
           </div>
         </div>
@@ -3816,11 +3861,15 @@ table.usage-table tr:last-child td { border-bottom: none; }
     packProfileList: document.getElementById("packProfileList"),
     toggleNewPackBtn: document.getElementById("toggleNewPackBtn"),
     customPackEditor: document.getElementById("customPackEditor"),
+    packEditorTitle: document.getElementById("packEditorTitle"),
     customPackName: document.getElementById("customPackName"),
     customPackAlpha: document.getElementById("customPackAlpha"),
     customPackBeta: document.getElementById("customPackBeta"),
     customPackPup: document.getElementById("customPackPup"),
+    customPackReviewer: document.getElementById("customPackReviewer"),
+    customPackScout: document.getElementById("customPackScout"),
     customPackFailover: document.getElementById("customPackFailover"),
+    customPackIsolated: document.getElementById("customPackIsolated"),
     packSaveMsg: document.getElementById("packSaveMsg"),
     cancelCustomPackBtn: document.getElementById("cancelCustomPackBtn"),
     saveCustomPackBtn: document.getElementById("saveCustomPackBtn"),
@@ -6801,7 +6850,8 @@ table.usage-table tr:last-child td { border-bottom: none; }
       el.packProfileList.innerHTML = profiles.map(function (p) {
         const isAct = p.id === activeId;
         const sl = p.slots || {};
-        const sub = "Alpha: " + (sl.alpha || "?") + " · Beta: " + (sl.beta || "?") + " · Pup: " + (sl.pup || "?") + " · Failover: " + (p.failover || "low_spend");
+        const sub = "Alpha: " + (sl.alpha || "?") + " · Beta: " + (sl.beta || "?") + " · Pup: " + (sl.pup || "?") + " · Reviewer: " + (sl.reviewer || "?") + " · Scout: " + (sl.scout || "local-vllm") + " · Failover: " + (p.failover || "low_spend");
+        const editBtn = '<button class="btn-ghost" type="button" data-edit-pack="' + esc(p.id) + '" style="font-size:11px;padding:3px 8px">Edit</button>';
         const delBtn = p.builtin ? "" : '<button class="btn-ghost" type="button" data-del-pack="' + esc(p.id) + '" style="font-size:11px;padding:3px 8px;color:var(--danger)">Delete</button>';
         const actBtn = isAct
           ? '<span class="mono" style="color:var(--claude);font-weight:600">Active</span>'
@@ -6809,7 +6859,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
         return '<div class="profile-row' + (isAct ? ' active' : '') + '">'
           + '<div class="profile-row-meta"><strong>' + esc(p.name) + '</strong>'
           + '<div class="profile-row-sub">' + esc(sub) + '</div></div>'
-          + '<div style="display:flex;gap:6px;align-items:center">' + actBtn + delBtn + '</div></div>';
+          + '<div style="display:flex;gap:6px;align-items:center">' + actBtn + editBtn + delBtn + '</div></div>';
       }).join("");
     }
     const act = activePackProfile();
@@ -6864,13 +6914,66 @@ table.usage-table tr:last-child td { border-bottom: none; }
       setActivePackState({ view_mode: btn.dataset.packView });
     });
   }
+  let editingPackId = null;
+
+  function setSelectOptionWithFallback(selectEl, val) {
+    if (!selectEl || !val) return;
+    const exists = Array.from(selectEl.options).some(function (opt) { return opt.value === val; });
+    if (!exists) {
+      const opt = document.createElement("option");
+      opt.value = val;
+      opt.textContent = val;
+      opt.dataset.dynamicOpt = "1";
+      selectEl.insertBefore(opt, selectEl.firstChild);
+    }
+    selectEl.value = val;
+  }
+
+  function openPackEditor(pack) {
+    if (!el.customPackEditor) return;
+    if (el.packSaveMsg) el.packSaveMsg.textContent = "";
+    if (pack && pack.id) {
+      editingPackId = pack.id;
+      if (el.packEditorTitle) el.packEditorTitle.textContent = "Editing Pack · " + (pack.name || pack.id);
+      if (el.saveCustomPackBtn) el.saveCustomPackBtn.textContent = "Save Changes";
+      if (el.customPackName) el.customPackName.value = pack.name || "";
+      const sl = pack.slots || {};
+      setSelectOptionWithFallback(el.customPackAlpha, sl.alpha || "claude-opus");
+      setSelectOptionWithFallback(el.customPackBeta, sl.beta || "claude-opus");
+      setSelectOptionWithFallback(el.customPackPup, sl.pup || "deepseek");
+      setSelectOptionWithFallback(el.customPackReviewer, sl.reviewer || "glm-pro");
+      setSelectOptionWithFallback(el.customPackScout, sl.scout || "local-vllm");
+      setSelectOptionWithFallback(el.customPackFailover, pack.failover || "low_spend");
+      if (el.customPackIsolated) el.customPackIsolated.checked = Boolean(pack.isolated);
+    } else {
+      editingPackId = null;
+      if (el.packEditorTitle) el.packEditorTitle.textContent = "New Custom Pack";
+      if (el.saveCustomPackBtn) el.saveCustomPackBtn.textContent = "Save & Activate Pack";
+      if (el.customPackName) el.customPackName.value = "";
+      if (el.customPackAlpha) el.customPackAlpha.value = "claude-opus";
+      if (el.customPackBeta) el.customPackBeta.value = "claude-opus";
+      if (el.customPackPup) el.customPackPup.value = "deepseek";
+      if (el.customPackReviewer) el.customPackReviewer.value = "glm-pro";
+      if (el.customPackScout) el.customPackScout.value = "local-vllm";
+      if (el.customPackFailover) el.customPackFailover.value = "low_spend";
+      if (el.customPackIsolated) el.customPackIsolated.checked = Boolean(state.packProfiles && state.packProfiles.view_mode === "isolated");
+    }
+    el.customPackEditor.style.display = "block";
+    el.customPackEditor.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+
   if (el.toggleNewPackBtn && el.customPackEditor) {
     el.toggleNewPackBtn.addEventListener("click", function () {
-      el.customPackEditor.style.display = el.customPackEditor.style.display === "none" ? "block" : "none";
+      if (el.customPackEditor.style.display === "block" && editingPackId === null) {
+        el.customPackEditor.style.display = "none";
+      } else {
+        openPackEditor(null);
+      }
     });
   }
   if (el.cancelCustomPackBtn && el.customPackEditor) {
     el.cancelCustomPackBtn.addEventListener("click", function () {
+      editingPackId = null;
       el.customPackEditor.style.display = "none";
     });
   }
@@ -6884,31 +6987,40 @@ table.usage-table tr:last-child td { border-bottom: none; }
       el.saveCustomPackBtn.disabled = true;
       if (el.packSaveMsg) { el.packSaveMsg.textContent = "Saving..."; el.packSaveMsg.style.color = "var(--dim)"; }
       try {
+        const bodyObj = {
+          name: name,
+          slots: {
+            alpha: el.customPackAlpha.value,
+            beta: el.customPackBeta.value,
+            pup: el.customPackPup.value,
+            reviewer: el.customPackReviewer ? el.customPackReviewer.value : el.customPackBeta.value,
+            scout: el.customPackScout ? el.customPackScout.value : "local-vllm",
+          },
+          failover: el.customPackFailover.value,
+          isolated: el.customPackIsolated ? Boolean(el.customPackIsolated.checked) : (state.packProfiles && state.packProfiles.view_mode === "isolated"),
+        };
+        if (editingPackId) bodyObj.id = editingPackId;
         const res = await fetch("/api/profiles", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            name: name,
-            slots: {
-              alpha: el.customPackAlpha.value,
-              beta: el.customPackBeta.value,
-              pup: el.customPackPup.value,
-              reviewer: el.customPackBeta.value,
-              scout: "local-vllm",
-            },
-            failover: el.customPackFailover.value,
-            isolated: (state.packProfiles && state.packProfiles.view_mode === "isolated"),
-          }),
+          body: JSON.stringify(bodyObj),
         });
         const data = await res.json().catch(function () { return {}; });
         if (!res.ok) {
           if (el.packSaveMsg) { el.packSaveMsg.textContent = data.error || ("HTTP " + res.status); el.packSaveMsg.style.color = "var(--danger)"; }
           return;
         }
-        const created = (data.profiles || []).find(function (p) { return p.name === name; });
+        const wasEditing = Boolean(editingPackId);
         state.packProfiles = data;
-        if (created) await setActivePackState({ profile_id: created.id });
-        else { renderPackControls(); renderSidebar(); }
+        if (!wasEditing) {
+          const created = (data.profiles || []).find(function (p) { return p.name === name; });
+          if (created) await setActivePackState({ profile_id: created.id });
+          else { renderPackControls(); renderSidebar(); }
+        } else {
+          renderPackControls();
+          renderSidebar();
+        }
+        editingPackId = null;
         el.customPackName.value = "";
         el.customPackEditor.style.display = "none";
         if (el.packSaveMsg) el.packSaveMsg.textContent = "";
@@ -6921,6 +7033,12 @@ table.usage-table tr:last-child td { border-bottom: none; }
   }
     if (el.packProfileList) {
       el.packProfileList.addEventListener("click", async function (ev) {
+        const editBtn = ev.target.closest("[data-edit-pack]");
+        if (editBtn) {
+          const prof = ((state.packProfiles && state.packProfiles.profiles) || []).find(function (p) { return p.id === editBtn.dataset.editPack; });
+          if (prof) openPackEditor(prof);
+          return;
+        }
         const actBtn = ev.target.closest("[data-activate-pack]");
         if (actBtn) {
           await setActivePackState({ profile_id: actBtn.dataset.activatePack });

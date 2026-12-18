@@ -142,25 +142,25 @@ def _build_curated_records():
     # (id, display_name, family, ctx, in_m, out_m, cache_m, reasoning, open_w, min_vram, runtime, quality, roles_fit, strengths)
     specs = [
         # Anthropic (Fable / Opus / Sonnet / Haiku)
-        ("anthropic/claude-fable-5.2", "Claude Fable 5.2", "anthropic", 1_000_000, 8.0, 40.0, 0.2, True, False, 0, None, 99, ["alpha", "reviewer"], "Highest-depth Anthropic reasoning for critical architecture & security"),
-        ("anthropic/claude-opus-5.5", "Claude Opus 5.5", "anthropic", 1_000_000, 4.0, 20.0, 0.2, True, False, 0, None, 97, ["alpha", "reviewer"], "Premier architecture, complex debugging, and plan review"),
+        ("anthropic/claude-fable-5.2", "Claude Fable 5.2", "anthropic", 1_000_000, 8.0, 40.0, 0.2, True, False, 0, None, 99, ["alpha", "beta", "reviewer"], "Highest-depth Anthropic reasoning for critical architecture & security"),
+        ("anthropic/claude-opus-5.5", "Claude Opus 5.5", "anthropic", 1_000_000, 4.0, 20.0, 0.2, True, False, 0, None, 97, ["alpha", "beta", "reviewer"], "Premier architecture, complex debugging, and plan review"),
         ("anthropic/claude-sonnet-5.5", "Claude Sonnet 5.5", "anthropic", 1_000_000, 2.0, 10.0, 0.1, True, False, 0, None, 93, ["alpha", "beta", "reviewer"], "Balanced frontier coding speed and reasoning"),
-        ("anthropic/claude-haiku-5.5", "Claude Haiku 5.5", "anthropic", 1_000_000, 0.1, 0.5, 0.01, True, False, 0, None, 84, ["pup", "scout", "beta"], "Ultra-fast 1M-context Claude tier for subagents"),
+        ("anthropic/claude-haiku-5.5", "Claude Haiku 5.5", "anthropic", 1_000_000, 0.1, 0.5, 0.01, True, False, 0, None, 84, ["pup", "scout"], "Ultra-fast 1M-context Claude tier for subagents"),
         # OpenAI / Codex (Astra / Sol / Terra / Luna)
-        ("openai/gpt-6.2-astra", "GPT-6.2 Astra", "openai", 1_050_000, 8.0, 40.0, 0.4, True, False, 0, None, 99, ["alpha", "reviewer"], "Flagship OpenAI Astra reasoning for hard systems architecture"),
+        ("openai/gpt-6.2-astra", "GPT-6.2 Astra", "openai", 1_050_000, 8.0, 40.0, 0.4, True, False, 0, None, 99, ["alpha", "beta", "reviewer"], "Flagship OpenAI Astra reasoning for hard systems architecture"),
         ("openai/gpt-6.2-sol", "GPT-6.2 Sol", "openai", 1_050_000, 2.0, 10.0, 0.1, True, False, 0, None, 96, ["alpha", "beta", "reviewer"], "High-discipline 1M-context Codex Sol model at strong value"),
         ("openai/gpt-6.1-terra", "GPT-6.1 Terra", "openai", 1_050_000, 1.0, 5.0, 0.05, True, False, 0, None, 92, ["beta", "pup", "reviewer"], "Fast 1M-context Codex Terra workhorse for multi-file PRs"),
-        ("openai/gpt-6-luna", "GPT-6 Luna", "openai", 1_050_000, 0.1, 0.5, 0.01, True, False, 0, None, 87, ["pup", "scout", "beta"], "Ultra-fast 1M-context Codex Luna builder & scout"),
-        ("openai/gpt-5.6-sol", "GPT-5.6 Sol", "openai", 1_050_000, 4.0, 20.0, 0.4, True, False, 0, None, 86, ["alpha", "reviewer"], "Previous-gen OpenAI Sol fallback"),
+        ("openai/gpt-6-luna", "GPT-6 Luna", "openai", 1_050_000, 0.1, 0.5, 0.01, True, False, 0, None, 87, ["pup", "scout"], "Ultra-fast 1M-context Codex Luna builder & scout"),
+        ("openai/gpt-5.6-sol", "GPT-5.6 Sol", "openai", 1_050_000, 4.0, 20.0, 0.4, True, False, 0, None, 86, ["alpha", "beta", "reviewer"], "Previous-gen OpenAI Sol fallback"),
         ("openai/gpt-5.4", "GPT-5.4 (Legacy)", "openai", 1_050_000, 2.5, 15.0, 0.25, True, False, 0, None, 82, ["alpha", "beta"], "Previous-gen Codex fallback"),
         ("openai/gpt-5.3-codex", "GPT-5.3 Codex (Legacy)", "openai", 400_000, 1.75, 14.0, 0.175, True, False, 0, None, 78, ["beta", "pup"], "Previous-gen specialized patch coder"),
         ("openai/gpt-5.4-mini", "GPT-5.4 Mini (Legacy)", "openai", 409_600, 0.75, 4.5, 0.075, True, False, 0, None, 77, ["pup", "scout"], "Legacy compact OpenAI worker"),
         # Google / Gemini (Neon / Carbon / Argon / Hydrogen)
-        ("google/gemini-4-neon", "Gemini 4 Neon", "google", 1_048_576, 3.0, 15.0, 0.15, True, False, 0, None, 97, ["alpha", "reviewer"], "Flagship Gemini 4 Neon reasoning & architecture"),
+        ("google/gemini-4-neon", "Gemini 4 Neon", "google", 1_048_576, 3.0, 15.0, 0.15, True, False, 0, None, 97, ["alpha", "beta", "reviewer"], "Flagship Gemini 4 Neon reasoning & architecture"),
         ("google/gemini-4-carbon", "Gemini 4 Carbon", "google", 1_048_576, 2.0, 10.0, 0.10, True, False, 0, None, 94, ["alpha", "beta", "reviewer"], "High-capacity Gemini 4 Carbon for planning and code review"),
         ("google/gemini-4-argon", "Gemini 4 Argon", "google", 1_048_576, 2.0, 10.0, 0.10, True, False, 0, None, 92, ["beta", "pup", "reviewer"], "High-throughput 1M-context Gemini 4 Argon coding engine"),
-        ("google/gemini-4-hydrogen", "Gemini 4 Hydrogen", "google", 1_048_576, 1.5, 7.5, 0.075, True, False, 0, None, 88, ["beta", "pup", "scout"], "Fast 1M-context Gemini 4 Hydrogen for parallel workers"),
-        ("google/gemini-3.8-flash", "Gemini 3.8 Flash", "google", 1_048_576, 0.75, 3.75, 0.075, True, False, 0, None, 84, ["pup", "scout", "beta"], "Lower-cost 1M-context Gemini Flash alternative"),
+        ("google/gemini-4-hydrogen", "Gemini 4 Hydrogen", "google", 1_048_576, 1.5, 7.5, 0.075, True, False, 0, None, 88, ["pup", "scout", "beta"], "Fast 1M-context Gemini 4 Hydrogen for parallel workers"),
+        ("google/gemini-3.8-flash", "Gemini 3.8 Flash", "google", 1_048_576, 0.75, 3.75, 0.075, True, False, 0, None, 84, ["pup", "scout"], "Lower-cost 1M-context Gemini Flash alternative"),
         ("google/gemini-3.5-flash-lite", "Gemini 3.5 Flash Lite", "google", 1_048_576, 0.30, 2.50, 0.03, True, False, 0, None, 80, ["pup", "scout"], "Budget 1M-context Gemini Flash Lite"),
         ("google/gemini-2.5-pro", "Gemini 2.5 Pro (Legacy)", "google", 1_000_000, 1.25, 10.0, 0.31, True, False, 0, None, 78, ["beta"], "Legacy Gemini 2.5 Pro fallback"),
         ("google/gemini-2.5-flash", "Gemini 2.5 Flash (Legacy)", "google", 1_000_000, 0.30, 2.50, 0.075, True, False, 0, None, 74, ["pup"], "Legacy Gemini 2.5 Flash fallback"),
@@ -173,7 +173,7 @@ def _build_curated_records():
         ("deepseek/deepseek-v4-flash-latest", "DeepSeek V4 Flash", "deepseek", 1_048_576, 0.044, 0.132, 0.0014, True, True, 0, None, 83, ["pup", "scout"], "High-throughput low-cost coding and scout agent"),
         # Zhipu (GLM)
         ("z-ai/glm-5.4", "GLM-5.4 Pro", "z-ai", 200_000, 1.4, 4.4, 0.26, True, False, 0, None, 93, ["reviewer", "alpha", "beta"], "Sharp strict code reviewer and plan auditor"),
-        ("z-ai/glm-5.3-prime", "GLM-5.3 Prime", "z-ai", 1_048_576, 1.68, 5.28, 0.336, True, False, 0, None, 90, ["alpha", "reviewer"], "1M-context GLM flagship for deep architecture review"),
+        ("z-ai/glm-5.3-prime", "GLM-5.3 Prime", "z-ai", 1_048_576, 1.68, 5.28, 0.336, True, False, 0, None, 90, ["alpha", "beta", "reviewer"], "1M-context GLM flagship for deep architecture review"),
         ("z-ai/glm-5.3", "GLM-5.3", "z-ai", 1_310_720, 0.0699, 1.4, 0.0689, True, True, 0, None, 89, ["beta", "reviewer", "pup"], "1.3M-context high-value coding & review model"),
         ("z-ai/glm-5.3-flash", "GLM-5.3 Flash", "z-ai", 1_310_720, 0.0399, 0.0784, 0.03, True, True, 0, None, 86, ["pup", "scout", "reviewer"], "1.3M-context ultra-low-cost GLM fallback & scout"),
         # Alibaba (Qwen)
@@ -653,7 +653,7 @@ def _heuristic_profile(model_id, family, ctx, in_m, out_m, reasoning, open_w):
     roles = []
     if score >= 88 and not is_lightweight and (reasoning or "pro" in low or "opus" in low or "fable" in low or "astra" in low or "sol" in low or "neon" in low or "carbon" in low or "max" in low):
         roles.append("alpha")
-    if score >= 80:
+    if score >= 85 and not is_lightweight:
         roles.append("beta")
     if (in_m is not None and in_m <= 2.2) or any(k in low for k in ("flash", "mini", "nano", "lite", "coder", "haiku", "luna", "terra", "argon", "hydrogen", ":free")):
         roles.append("pup")
@@ -1033,13 +1033,29 @@ def _choose_local_runtime(hardware, preferred_cloud):
     return "none"
 
 
+_EXCLUDED_FAMILIES_BY_CLOUD = {
+    "antigravity": frozenset({"openai", "anthropic"}),
+    "codex": frozenset({"google", "anthropic"}),
+    "claude": frozenset({"openai", "google"}),
+}
+
+_PRIMARY_FAMILY_BY_CLOUD = {
+    "claude": "anthropic",
+    "antigravity": "google",
+    "codex": "openai",
+}
+
+
 def _score_candidate(model, role, workload_tokens, preferred_cloud, hardware, preferred_runtime, weekly_budget):
     eff_vram = float(hardware.get("effective_vram_gb") or 0.0)
+    fam = model.get("provider_family")
     if model["is_local"]:
         if model["min_vram_gb"] > eff_vram:
             return None
-        if preferred_cloud != "local_only" and role in ("alpha", "reviewer"):
+        if preferred_cloud != "local_only" and role in ("alpha", "beta", "reviewer"):
             return None
+    elif fam in _EXCLUDED_FAMILIES_BY_CLOUD.get(preferred_cloud, ()):
+        return None
 
     if preferred_cloud == "local_only" and not model["is_local"]:
         return None
@@ -1052,26 +1068,25 @@ def _score_candidate(model, role, workload_tokens, preferred_cloud, hardware, pr
         score += 5.0
 
     ctx = int(model.get("context_tokens") or 0)
-    if role in ("alpha", "reviewer", "scout"):
+    if role in ("alpha", "beta", "reviewer", "scout"):
         if ctx >= 1_000_000:
             score += 5.0
         elif ctx >= 256_000:
             score += 2.5
 
-    if role in ("alpha", "reviewer") and model.get("reasoning"):
+    if role in ("alpha", "beta", "reviewer") and model.get("reasoning"):
         score += 6.0
 
-    fam = model.get("provider_family")
     rk = model.get("route_key", "")
     if preferred_cloud == "claude":
         if fam == "anthropic":
-            score += 22.0 if role in ("alpha", "beta", "reviewer") else 6.0
+            score += 24.0 if role in ("alpha", "beta", "reviewer") else 6.0
     elif preferred_cloud == "antigravity":
         if fam == "google" and not model["is_local"]:
-            score += 22.0 if role in ("alpha", "beta", "reviewer", "pup") else 8.0
+            score += 28.0 if role in ("alpha", "beta", "reviewer", "pup") else 8.0
     elif preferred_cloud == "codex":
         if fam == "openai":
-            score += 22.0 if role in ("alpha", "beta", "reviewer") else 10.0
+            score += 28.0 if role in ("alpha", "beta", "reviewer", "pup") else 10.0
     elif preferred_cloud == "openrouter":
         if rk.startswith("OpenRouter/") or rk in ("deepseek", "glm", "glm-pro"):
             score += 10.0
@@ -1098,7 +1113,7 @@ def _score_candidate(model, role, workload_tokens, preferred_cloud, hardware, pr
     # Normalize cost against budget so high-budget users keep flagship quality while tight budgets favor value.
     cost = _weekly_role_cost(model, workload_tokens[role])
     budget_scale = max(5.0, weekly_budget)
-    role_share = {"alpha": 0.40, "reviewer": 0.25, "beta": 0.45, "pup": 0.70, "scout": 0.90}[role]
+    role_share = {"alpha": 0.30, "beta": 0.32, "reviewer": 0.35, "pup": 0.70, "scout": 0.90}[role]
     cost_ratio = cost / budget_scale
     score -= cost_ratio * 12.0 * role_share
     return score
@@ -1126,19 +1141,33 @@ def _build_diverse_alternatives(ranked, chosen_id, role, workload_tokens, prefer
     selected = []
     seen_ids = {chosen_id}
     seen_families = set()
+    primary_fam = _PRIMARY_FAMILY_BY_CLOUD.get(preferred_cloud)
+
+    # Pass 0: for dedicated cloud ecosystems (Gemini / Codex / Claude), surface same-family tiers first.
+    if primary_fam and role != "scout":
+        for _, model in ranked:
+            if model["id"] in seen_ids or model["is_local"]:
+                continue
+            if model.get("provider_family") != primary_fam:
+                continue
+            selected.append(model)
+            seen_ids.add(model["id"])
+            if len(selected) >= limit:
+                break
 
     # Pass 1: pick highest-scored model from distinct provider families.
-    for _, model in ranked:
-        if model["id"] in seen_ids:
-            continue
-        fam = model["provider_family"]
-        if fam in seen_families:
-            continue
-        selected.append(model)
-        seen_ids.add(model["id"])
-        seen_families.add(fam)
-        if len(selected) >= limit:
-            break
+    if len(selected) < limit:
+        for _, model in ranked:
+            if model["id"] in seen_ids:
+                continue
+            fam = model["provider_family"]
+            if fam in seen_families:
+                continue
+            selected.append(model)
+            seen_ids.add(model["id"])
+            seen_families.add(fam)
+            if len(selected) >= limit:
+                break
 
     # Pass 2: fill remaining slots with next highest-scored candidates.
     if len(selected) < limit:
@@ -1157,6 +1186,7 @@ def _build_diverse_alternatives(ranked, chosen_id, role, workload_tokens, prefer
             "model_id": model["id"],
             "display_name": model["display_name"],
             "provider_family": model["provider_family"],
+            "is_local": bool(model.get("is_local")),
             "input_per_m": model["input_per_m"],
             "output_per_m": model["output_per_m"],
             "context_tokens": model["context_tokens"],
@@ -1224,12 +1254,12 @@ def recommend_pack_config(
         return sum(_weekly_role_cost(current_picks[r], workload_tokens[r]) for r in SLOT_ROLES)
 
     if _total_weekly(picks) > weekly_budget:
-        # Downgrade high-volume roles first; preserve Alpha/Reviewer quality until needed.
+        # Downgrade high-volume roles first; protect Alpha & Director-level Betas ahead of Reviewers.
         stage_groups = (
             ("scout", "pup"),
-            ("scout", "pup", "beta"),
-            ("scout", "pup", "beta", "reviewer"),
-            ("scout", "pup", "beta", "reviewer", "alpha"),
+            ("scout", "pup", "reviewer"),
+            ("scout", "pup", "reviewer", "beta"),
+            ("scout", "pup", "reviewer", "beta", "alpha"),
         )
         for active_roles in stage_groups:
             for _ in range(30):
@@ -1257,11 +1287,11 @@ def recommend_pack_config(
                         useful_savings = min(savings, gap)
                         penalty = max(0.25, cur_sc - sc)
                         if (
-                            role == "alpha"
+                            role in ("alpha", "beta", "reviewer", "pup")
                             and c_key in ("claude", "antigravity", "codex")
                             and cur_m["provider_family"] != cand["provider_family"]
                         ):
-                            penalty += 12.0
+                            penalty += 14.0
                         metric = penalty / max(0.05, useful_savings)
                         if best_metric is None or metric < best_metric:
                             best_metric = metric
@@ -1276,7 +1306,7 @@ def recommend_pack_config(
     if weekly_budget > 0.0 and preferred_cloud != "local_only":
         for _ in range(2):
             improved = False
-            for role in ("alpha", "reviewer", "beta", "pup"):
+            for role in ("alpha", "beta", "reviewer", "pup"):
                 cur_m = picks[role]
                 cur_sc = next(
                     (s for s, m in ranked_by_role[role] if m["id"] == cur_m["id"]),
@@ -1331,6 +1361,7 @@ def recommend_pack_config(
             "model_id": chosen["id"],
             "display_name": chosen["display_name"],
             "provider_family": chosen["provider_family"],
+            "is_local": bool(chosen.get("is_local")),
             "input_per_m": chosen["input_per_m"],
             "output_per_m": chosen["output_per_m"],
             "context_tokens": chosen["context_tokens"],

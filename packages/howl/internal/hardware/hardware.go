@@ -156,7 +156,7 @@ func Recommend(specs Specs, workload, preferred string, weeklyBudgetUSD float64)
 		rec.Headline = "Claude Hybrid Pack (Fable/Opus Alpha + DeepSeek/GLM Pups + Local Qwen4)"
 		rec.Summary = "Keeps Claude Opus/Fable fresh for architecture & merges while offloading loops ~80-90%."
 		rec.Slots["alpha"] = "Claude Opus 5.5 (Pro/Max subscription)"
-		rec.Slots["beta"] = "glm-pro (GLM-5.4) or Claude Sonnet 5.5"
+		rec.Slots["beta"] = "Claude Opus 5.5 or Sonnet 5.5 (Pro/Max)"
 		rec.Slots["pup"] = "deepseek (DeepSeek-V4.1-Flash) / glm (GLM-5.3-Flash)"
 		rec.Slots["reviewer"] = "glm-pro (GLM-5.4)"
 		rec.EstimatedCost = "$5-25/wk OpenRouter + $0 subscription overflow"
