@@ -2468,6 +2468,119 @@ details.work-step > summary:hover {
   color: var(--muted);
 }
 
+/* Fresh-shift rotation notice (auto rotation, no manual control) */
+.rotation-notice {
+  margin: 12px auto;
+  max-width: 760px;
+  padding: 11px 14px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-left: 3px solid var(--accent, var(--claude));
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--text);
+}
+.rotation-notice.retired {
+  opacity: 0.9;
+}
+.rotation-notice-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.rotation-notice-title {
+  font-weight: 600;
+  font-size: 12.5px;
+  color: var(--text);
+}
+.rotation-notice-clock {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--dim);
+}
+.rotation-notice-body {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.rotation-notice-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.rotation-link-btn {
+  background: none;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 3px 10px;
+  font-size: 11.5px;
+  color: var(--accent, var(--claude));
+  cursor: pointer;
+}
+.rotation-link-btn:hover {
+  border-color: var(--accent, var(--claude));
+}
+.rotation-handoff-details {
+  font-size: 12px;
+  color: var(--muted);
+}
+.rotation-handoff-details > summary {
+  cursor: pointer;
+  color: var(--accent, var(--claude));
+  font-size: 11.5px;
+  user-select: none;
+}
+.rotation-toast-host {
+  position: fixed;
+  right: 18px;
+  bottom: 18px;
+  z-index: 950;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  pointer-events: none;
+  max-width: min(420px, calc(100vw - 36px));
+}
+.rotation-toast {
+  pointer-events: auto;
+  background: var(--elevated, var(--surface));
+  border: 1px solid var(--border-strong);
+  border-left: 3px solid var(--accent, var(--claude));
+  border-radius: 10px;
+  padding: 10px 13px;
+  box-shadow: 0 8px 24px rgba(0,0,0,0.32);
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 1.4;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+.rotation-toast-text {
+  flex: 1;
+  min-width: 0;
+}
+.rotation-toast-close {
+  background: none;
+  border: none;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+.rotation-toast-close:hover {
+  color: var(--text);
+}
+.rotation-toast .rotation-link-btn {
+  margin-top: 5px;
+}
+
 .msg-stderr {
   padding: 9px 13px;
   border-radius: 11px;
@@ -10378,6 +10491,94 @@ table.usage-table tr:last-child td { border-bottom: none; }
       return;
     }
 
+    if (item.kind === "rotation") {
+      closeActiveWorkGroup(item.timestamp);
+      const direction = String(item.direction || "started").toLowerCase();
+      const shiftNum = Number(item.shift_number || 2);
+      const reasonText = toText(item.reason_text || item.reason).trim();
+      const archivedCount = Number(item.archived_children_count || 0);
+      const fromId = toText(item.from_id).trim();
+      const toId = toText(item.to_id).trim();
+      const handoffText = toText(item.summary).trim();
+      const kidsBit = archivedCount > 0
+        ? (archivedCount + " child thread" + (archivedCount === 1 ? "" : "s") + " archived to Recall")
+        : "";
+
+      const notice = document.createElement("div");
+      notice.className = "rotation-notice" + (direction === "retired" ? " retired" : "");
+
+      const head = document.createElement("div");
+      head.className = "rotation-notice-head";
+      const title = document.createElement("span");
+      title.className = "rotation-notice-title";
+      const clock = document.createElement("span");
+      clock.className = "rotation-notice-clock";
+      const clockStr = fmtClock(item.timestamp);
+      if (clockStr) clock.textContent = clockStr;
+      head.appendChild(title);
+      head.appendChild(clock);
+      notice.appendChild(head);
+
+      const bodyEl = document.createElement("div");
+      bodyEl.className = "rotation-notice-body";
+
+      if (direction === "retired") {
+        title.textContent = "Shift archived — automatically rotated to fresh shift #" + shiftNum;
+        const bits = [];
+        if (reasonText) bits.push(reasonText);
+        if (kidsBit) bits.push(kidsBit);
+        if (bits.length) bodyEl.textContent = bits.join(" · ");
+        notice.appendChild(bodyEl);
+        if (toId) {
+          const actions = document.createElement("div");
+          actions.className = "rotation-notice-actions";
+          const openBtn = document.createElement("button");
+          openBtn.type = "button";
+          openBtn.className = "rotation-link-btn";
+          openBtn.textContent = "Open active shift →";
+          openBtn.addEventListener("click", function () { selectSession(toId); });
+          actions.appendChild(openBtn);
+          notice.appendChild(actions);
+        }
+      } else {
+        title.textContent = "Fresh shift #" + shiftNum + " started — automatically rotated from previous session";
+        const bits = [];
+        if (reasonText) bits.push(reasonText);
+        if (kidsBit) bits.push(kidsBit);
+        bits.push("Same persona, fresh 0% context.");
+        bodyEl.textContent = bits.join(" · ");
+        notice.appendChild(bodyEl);
+        if (fromId || handoffText) {
+          const actions = document.createElement("div");
+          actions.className = "rotation-notice-actions";
+          if (fromId) {
+            const viewBtn = document.createElement("button");
+            viewBtn.type = "button";
+            viewBtn.className = "rotation-link-btn";
+            viewBtn.textContent = "View archived shift →";
+            viewBtn.addEventListener("click", function () { selectSession(fromId); });
+            actions.appendChild(viewBtn);
+          }
+          if (actions.children.length) notice.appendChild(actions);
+        }
+        if (handoffText) {
+          const detEl = document.createElement("details");
+          detEl.className = "rotation-handoff-details";
+          const sum = document.createElement("summary");
+          sum.textContent = "View carried-over handoff brief";
+          detEl.appendChild(sum);
+          const pre = document.createElement("pre");
+          pre.className = "compaction-summary";
+          pre.textContent = handoffText;
+          detEl.appendChild(pre);
+          notice.appendChild(detEl);
+        }
+      }
+
+      el.threadInner.appendChild(notice);
+      return;
+    }
+
     if (item.kind === "permission_denial") {
       closeActiveWorkGroup(item.timestamp);
       const cardSessionId = state.activeId;
@@ -11789,13 +11990,19 @@ table.usage-table tr:last-child td { border-bottom: none; }
         return false;
       }
       if (activeTarget) {
-        if (data.auto_compacted && el.composerStatus) {
+        const rotatedTarget = data.rotated_to || (data.id && data.id !== state.activeId ? data.id : null);
+        if (data.rotated_to) {
+          if (el.composerStatus) {
+            el.composerStatus.textContent = "Rotated to a fresh shift (" + (data.rotation_reason || "context & history archived to Recall") + ") — continuing seamlessly";
+          }
+          showRotationToast("Rotated to a fresh shift — continuing seamlessly", data.rotated_to);
+        } else if (data.auto_compacted && el.composerStatus) {
           el.composerStatus.textContent = "Auto-compacted into a fresh context — continuing in this thread";
           fetchSessions();
         }
-        if (data.id && data.id !== state.activeId) {
+        if (rotatedTarget) {
           await fetchSessions();
-          await selectSession(data.id);
+          await selectSession(rotatedTarget);
         } else {
           await pollActive(true);
         }
@@ -12034,15 +12241,19 @@ table.usage-table tr:last-child td { border-bottom: none; }
         if (Array.isArray(data.consulted_alphas) && data.consulted_alphas.length) {
           el.composerStatus.textContent = "Sent · Consulted @" + data.consulted_alphas.join(", @") + " in Council";
           fetchCouncils();
+        } else if (data.rotated_to) {
+          el.composerStatus.textContent = "Rotated to a fresh shift (" + (data.rotation_reason || "context & history archived to Recall") + ") — continuing seamlessly";
+          showRotationToast("Rotated to a fresh shift — continuing seamlessly", data.rotated_to);
         } else if (data.auto_compacted) {
           el.composerStatus.textContent = "Auto-compacted into a fresh context — continuing in this thread";
           fetchSessions();
         } else if (data.preflight && data.preflight.warning) {
           el.composerStatus.textContent = "⚠ " + data.preflight.warning;
         }
-        if (data.id && data.id !== state.activeId) {
+        const rotatedTarget = data.rotated_to || (data.id && data.id !== state.activeId ? data.id : null);
+        if (rotatedTarget) {
           await fetchSessions();
-          await selectSession(data.id);
+          await selectSession(rotatedTarget);
         } else {
           await pollActive(true);
         }
@@ -16273,6 +16484,65 @@ table.usage-table tr:last-child td { border-bottom: none; }
     });
   }
 
+  function showRotationToast(message, targetId) {
+    try {
+      if (!state._rotationToastSeen) state._rotationToastSeen = new Map();
+      const key = String(targetId || message || "");
+      const seen = state._rotationToastSeen.get(key);
+      if (seen && (Date.now() - seen) < 5000) return;
+      state._rotationToastSeen.set(key, Date.now());
+
+      let host = document.getElementById("rotationToastHost");
+      if (!host) {
+        host = document.createElement("div");
+        host.id = "rotationToastHost";
+        host.className = "rotation-toast-host";
+        host.setAttribute("aria-live", "polite");
+        document.body.appendChild(host);
+      }
+
+      const toast = document.createElement("div");
+      toast.className = "rotation-toast";
+
+      const textEl = document.createElement("div");
+      textEl.className = "rotation-toast-text";
+      textEl.textContent = message || "Thread rotated to a fresh shift";
+      toast.appendChild(textEl);
+
+      const closeBtn = document.createElement("button");
+      closeBtn.type = "button";
+      closeBtn.className = "rotation-toast-close";
+      closeBtn.setAttribute("aria-label", "Dismiss");
+      closeBtn.textContent = "×";
+      closeBtn.addEventListener("click", function () {
+        if (toast.parentNode) toast.parentNode.removeChild(toast);
+      });
+      toast.appendChild(closeBtn);
+
+      if (targetId && targetId !== state.activeId) {
+        const openBtn = document.createElement("button");
+        openBtn.type = "button";
+        openBtn.className = "rotation-link-btn";
+        openBtn.textContent = "Open";
+        openBtn.addEventListener("click", function () {
+          selectSession(targetId);
+          if (toast.parentNode) toast.parentNode.removeChild(toast);
+        });
+        const actions = document.createElement("div");
+        actions.style.flex = "0 0 auto";
+        actions.style.display = "flex";
+        actions.style.flexDirection = "column";
+        actions.appendChild(openBtn);
+        toast.insertBefore(actions, closeBtn);
+      }
+
+      host.appendChild(toast);
+      setTimeout(function () {
+        if (toast.parentNode) toast.parentNode.removeChild(toast);
+      }, 8000);
+    } catch (_) {}
+  }
+
   function connectSidebarEvents() {
     if (typeof EventSource === "undefined" || state.eventsSource) return;
     const src = new EventSource("/api/events");
@@ -16310,6 +16580,28 @@ table.usage-table tr:last-child td { border-bottom: none; }
         applyServerThreadPrefs(data);
         renderSidebar();
         updateHeader(state.activeMeta);
+      } catch (_) {}
+    });
+    src.addEventListener("thread_rotated", function (ev) {
+      try {
+        const data = JSON.parse(ev.data);
+        if (!data || !data.new_id) return;
+        const title = toText(data.display_title).trim() || "Thread";
+        const bits = [];
+        if (data.reason_text) bits.push(toText(data.reason_text).trim());
+        else if (data.reason) bits.push(toText(data.reason).trim());
+        const kids = Number(data.archived_children_count || 0);
+        if (kids > 0) {
+          bits.push(kids + " child thread" + (kids === 1 ? "" : "s") + " archived to Recall");
+        }
+        const detail = bits.length ? (" (" + bits.join(" · ") + ")") : "";
+        showRotationToast(title + " rotated to a fresh shift" + detail, data.new_id);
+        const wasViewingOld = Boolean(data.old_id && state.activeId === data.old_id);
+        Promise.resolve(fetchSessions()).then(function () {
+          if (wasViewingOld && state.activeId === data.old_id && data.new_id) {
+            selectSession(data.new_id);
+          }
+        });
       } catch (_) {}
     });
   }

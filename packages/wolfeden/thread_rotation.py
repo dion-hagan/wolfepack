@@ -1,0 +1,1162 @@
+"""Automated "Fresh Shift" thread rotation for WolfeDen harness threads.
+
+A long-running Alpha/Beta harness thread accumulates two kinds of baggage:
+
+* in-place compactions (``compaction_count``) that keep re-summarizing an ever
+  larger transcript, and
+* finished child threads (Pups, reviewers, delegated builds) that stay nested
+  under the parent.
+
+When either limit is reached and the thread is safely idle, WolfeDen retires the
+thread and spins up a *fresh shift*: a brand-new harness run that inherits the
+thread's identity (title, role, project, pins) and starts its model context from
+a zero-token handoff brief. The old shift and its finished children are archived
+but stay fully searchable through Recall (`/recall`).
+
+This module owns every policy, guard and mutation for that flow so
+``server.py`` only needs thin hooks. It talks to the server module through the
+``srv`` argument (``sys.modules[__name__]``) and never imports it back.
+
+Stdlib only. Never reads ``.env`` or credential files.
+"""
+
+from __future__ import annotations
+
+import datetime
+import json
+import os
+import pathlib
+import tempfile
+import threading
+
+# --- configuration ------------------------------------------------------------
+
+DEFAULT_AUTO_ROTATE_ENABLED = True
+DEFAULT_AUTO_ROTATE_MAX_COMPACTIONS = 2
+DEFAULT_AUTO_ROTATE_MAX_CHILDREN = 12
+MIN_AUTO_ROTATE_MAX_COMPACTIONS = 1
+MAX_AUTO_ROTATE_MAX_COMPACTIONS = 10
+MIN_AUTO_ROTATE_MAX_CHILDREN = 4
+MAX_AUTO_ROTATE_MAX_CHILDREN = 50
+
+# Roles that may be rotated. Pups, reviewers and workers are deliberately excluded:
+# they are short-lived by design and their parent owns the nesting relationship.
+ROTATABLE_ROLES = ("alpha", "beta", "wolfe", "manager", "")
+NEVER_ROTATABLE_ROLES = ("pup", "reviewer", "worker")
+
+RECALL_CHILD_INDEX_LIMIT = 20
+
+
+def get_auto_rotate_config(cfg=None):
+    """Return ``(enabled, max_compactions, max_children)`` for fresh-shift rotation.
+
+    Values are clamped to the supported ranges; ``bool`` is rejected for the
+    numeric limits because ``True``/``False`` are ``int`` subclasses in Python.
+    """
+    if not isinstance(cfg, dict):
+        cfg = {}
+    enabled = bool(cfg.get("auto_rotate_enabled", DEFAULT_AUTO_ROTATE_ENABLED))
+    return enabled, _clamp_int(
+        cfg.get("auto_rotate_max_compactions"),
+        DEFAULT_AUTO_ROTATE_MAX_COMPACTIONS,
+        MIN_AUTO_ROTATE_MAX_COMPACTIONS,
+        MAX_AUTO_ROTATE_MAX_COMPACTIONS,
+    ), _clamp_int(
+        cfg.get("auto_rotate_max_children"),
+        DEFAULT_AUTO_ROTATE_MAX_CHILDREN,
+        MIN_AUTO_ROTATE_MAX_CHILDREN,
+        MAX_AUTO_ROTATE_MAX_CHILDREN,
+    )
+
+
+def _clamp_int(raw, default, low, high):
+    if isinstance(raw, bool):
+        return default
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return default
+    return max(low, min(high, value))
+
+
+def validate_auto_rotate_config_updates(payload):
+    """Validate rotation keys from a ``POST /api/config`` payload.
+
+    Returns ``(updates, None)`` when every supplied key is valid, otherwise
+    ``({}, error_message)`` so the caller can answer with HTTP 400.
+    """
+    updates = {}
+    if not isinstance(payload, dict):
+        return {}, "payload must be an object"
+    if "auto_rotate_enabled" in payload:
+        if not isinstance(payload["auto_rotate_enabled"], bool):
+            return {}, "auto_rotate_enabled must be a boolean"
+        updates["auto_rotate_enabled"] = payload["auto_rotate_enabled"]
+    if "auto_rotate_max_compactions" in payload:
+        raw = payload["auto_rotate_max_compactions"]
+        if isinstance(raw, bool) or not isinstance(raw, int):
+            return {}, "auto_rotate_max_compactions must be an integer"
+        if raw < MIN_AUTO_ROTATE_MAX_COMPACTIONS or raw > MAX_AUTO_ROTATE_MAX_COMPACTIONS:
+            return {}, "auto_rotate_max_compactions must be between %d and %d" % (
+                MIN_AUTO_ROTATE_MAX_COMPACTIONS,
+                MAX_AUTO_ROTATE_MAX_COMPACTIONS,
+            )
+        updates["auto_rotate_max_compactions"] = raw
+    if "auto_rotate_max_children" in payload:
+        raw = payload["auto_rotate_max_children"]
+        if isinstance(raw, bool) or not isinstance(raw, int):
+            return {}, "auto_rotate_max_children must be an integer"
+        if raw < MIN_AUTO_ROTATE_MAX_CHILDREN or raw > MAX_AUTO_ROTATE_MAX_CHILDREN:
+            return {}, "auto_rotate_max_children must be between %d and %d" % (
+                MIN_AUTO_ROTATE_MAX_CHILDREN,
+                MAX_AUTO_ROTATE_MAX_CHILDREN,
+            )
+        updates["auto_rotate_max_children"] = raw
+    return updates, None
+
+
+# --- eligibility and safety guards --------------------------------------------
+
+
+def is_rotatable_role(meta):
+    """True when this session may be replaced by a fresh shift.
+
+    Subagents and the short-lived worker tiers (Pup, Reviewer, Worker) are never
+    rotated: their lifetime is bounded by the card they were spawned for.
+    """
+    if not isinstance(meta, dict):
+        return False
+    if bool(meta.get("is_subagent")):
+        return False
+    role = str(meta.get("role") or "").strip().lower()
+    if role in NEVER_ROTATABLE_ROLES:
+        return False
+    return role in ROTATABLE_ROLES
+
+
+def _split_canonical_id(canonical_id):
+    """Return ``(source, key)`` for a canonical thread id, e.g. ('harness', 'run-1')."""
+    raw = str(canonical_id or "").strip()
+    if ":" in raw:
+        source, key = raw.split(":", 1)
+        return source.strip().lower(), key.strip()
+    return "harness", raw
+
+
+def _valid_ids(raw_ids):
+    out = set()
+    if isinstance(raw_ids, str):
+        raw_ids = [raw_ids]
+    for item in raw_ids or ():
+        if isinstance(item, str) and item.strip():
+            out.add(item.strip())
+    return out
+
+
+def _has_stored_parent_link(session, srv):
+    """Return False when a harness session's on-disk meta has no stored parent link.
+
+    ``_list_sessions()`` populates ``parent_id`` via fallback Alpha guessing for
+    display nesting. Checking both ``parent_is_fallback`` and the on-disk meta
+    guarantees unparented siblings are never counted as children or archived.
+    """
+    if bool(session.get("parent_is_fallback")):
+        return False
+    if srv is None or str(session.get("source") or "").strip().lower() != "harness":
+        return True
+    run_id = str(session.get("run_id") or "").strip()
+    if not run_id:
+        cid = str(session.get("id") or "").strip()
+        if cid.startswith("harness:"):
+            run_id = cid.split(":", 1)[1]
+    if not run_id:
+        return True
+    try:
+        meta_path, _ = srv._find_harness_files(run_id)
+        if not pathlib.Path(meta_path).is_file():
+            return True
+        disk = _read_meta_json(meta_path)
+    except Exception:
+        return True
+    stored_pid = str(disk.get("parent_id") or "").strip()
+    stored_psid = str(disk.get("parent_session_id") or "").strip()
+    return bool(stored_pid or stored_psid)
+
+
+def inspect_direct_children(canonical_id, sessions, *, alias_ids=None, is_busy_fn=None, srv=None):
+    """Split the direct children of ``canonical_id`` into ``(running, non_running)``.
+
+    A child is matched only on an explicit stored ``parent_id`` or
+    ``parent_session_id`` link (ignoring fallback-guessed display nesting from
+    ``_list_sessions()``). A child counts as running when its status says so, or
+    when the optional ``is_busy_fn`` (the warm pool) reports an in-flight turn.
+    """
+    canonical = str(canonical_id or "").strip()
+    if not canonical:
+        return [], []
+    _, run_id = _split_canonical_id(canonical)
+    alias_set = _valid_ids(alias_ids)
+    parent_keys = {canonical} | alias_set
+    parent_session_keys = {canonical, run_id} | alias_set
+    running = []
+    non_running = []
+    for session in sessions or ():
+        if not isinstance(session, dict):
+            continue
+        child_id = str(session.get("id") or "").strip()
+        if not child_id or child_id == canonical:
+            continue
+        if not _has_stored_parent_link(session, srv):
+            continue
+        parent_id = session.get("parent_id")
+        parent_raw = parent_id.strip() if isinstance(parent_id, str) else ""
+        matched = bool(parent_raw) and parent_raw in parent_keys
+        if not matched and not parent_raw:
+            psid = session.get("parent_session_id")
+            psid_raw = psid.strip() if isinstance(psid, str) else ""
+            matched = bool(psid_raw) and psid_raw in parent_session_keys
+        if not matched:
+            continue
+        status = str(session.get("status") or "").strip().lower()
+        busy = False
+        if is_busy_fn is not None:
+            try:
+                busy = bool(is_busy_fn(child_id))
+            except Exception:
+                busy = False
+        if status == "running" or busy:
+            running.append(session)
+        else:
+            non_running.append(session)
+    return running, non_running
+
+
+def format_reason_text(reason_code, *, compaction_count=0, children_count=0):
+    """Human-readable one-liner explaining why a thread was rotated."""
+    code = str(reason_code or "").strip().lower()
+    if code == "compaction_limit":
+        if compaction_count:
+            return "%d compactions reached" % int(compaction_count)
+        return "compaction limit reached"
+    if code == "child_limit":
+        if children_count:
+            return "%d child threads accumulated" % int(children_count)
+        return "child thread limit reached"
+    if not code:
+        return "rotation requested"
+    return code.replace("_", " ").strip().capitalize()
+
+
+def should_auto_rotate(
+    meta,
+    *,
+    raw_meta_disk=None,
+    sessions=None,
+    cfg=None,
+    demo_mode=False,
+    is_busy=False,
+    pid_alive=False,
+    is_child_busy_fn=None,
+    context_pct=None,
+    auto_compact_threshold_pct=75,
+    trigger="post_turn",
+    srv=None,
+):
+    """Return ``(eligible, reason_code, reason_text)`` for a rotation right now.
+
+    Every safety guard must pass; any of them failing returns
+    ``(False, "", "")`` so callers can treat a falsy reason code as "do nothing".
+    """
+    if demo_mode:
+        return False, "", ""
+
+    enabled, max_compactions, max_children = get_auto_rotate_config(cfg)
+    if not enabled:
+        return False, "", ""
+
+    if not isinstance(meta, dict):
+        return False, "", ""
+
+    source = str(meta.get("source") or "").strip()
+    if source and source != "harness":
+        return False, "", ""
+
+    if not is_rotatable_role(meta):
+        return False, "", ""
+
+    disk = raw_meta_disk if isinstance(raw_meta_disk, dict) else {}
+
+    # Idempotency: a thread that already points at a successor must never rotate
+    # again, otherwise a rotation loop could spawn threads without bound.
+    if str(meta.get("rotated_to") or "").strip() or str(disk.get("rotated_to") or "").strip():
+        return False, "", ""
+
+    # Never retire a thread that still owns an in-flight turn.
+    if is_busy:
+        return False, "", ""
+    if str(meta.get("status") or "").strip().lower() == "running":
+        return False, "", ""
+    if pid_alive and str(disk.get("status") or "").strip().lower() == "running":
+        return False, "", ""
+
+    canonical_id = str(meta.get("id") or "").strip()
+    if not canonical_id:
+        run_id = str(meta.get("run_id") or disk.get("run_id") or "").strip()
+        canonical_id = "harness:%s" % run_id if run_id else ""
+    running_children, non_running_children = inspect_direct_children(
+        canonical_id,
+        sessions or [],
+        alias_ids=meta.get("alias_ids") or disk.get("alias_ids"),
+        is_busy_fn=is_child_busy_fn,
+        srv=srv,
+    )
+    if running_children:
+        return False, "", ""
+
+    raw_count = disk.get("compaction_count")
+    if raw_count is None:
+        raw_count = meta.get("compaction_count")
+    try:
+        compaction_count = int(raw_count or 0)
+    except (TypeError, ValueError):
+        compaction_count = 0
+    finished_children_count = len(non_running_children)
+
+    trigger_code = str(trigger or "post_turn").strip().lower()
+
+    if trigger_code == "auto_compact":
+        if compaction_count >= max_compactions:
+            return True, "compaction_limit", format_reason_text("compaction_limit", compaction_count=compaction_count)
+        return False, "", ""
+
+    if trigger_code == "post_turn":
+        threshold = _safe_float(auto_compact_threshold_pct, 75.0)
+        pct = None if context_pct is None else _safe_float(context_pct, None)
+        if pct is not None and pct >= threshold and compaction_count >= max_compactions:
+            return True, "compaction_limit", format_reason_text("compaction_limit", compaction_count=compaction_count)
+        if finished_children_count >= max_children:
+            return True, "child_limit", format_reason_text("child_limit", children_count=finished_children_count)
+        return False, "", ""
+
+    if trigger_code == "pre_reply":
+        if compaction_count >= max_compactions:
+            return True, "compaction_limit", format_reason_text("compaction_limit", compaction_count=compaction_count)
+        if finished_children_count >= max_children:
+            return True, "child_limit", format_reason_text("child_limit", children_count=finished_children_count)
+        return False, "", ""
+
+    return False, "", ""
+
+
+def _safe_float(raw, default):
+    if isinstance(raw, bool):
+        return default
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        return default
+
+
+# --- handoff formatting -------------------------------------------------------
+
+
+def build_rotation_handoff_brief(base_brief, old_id, old_shift_number=1):
+    """Append a one-line pointer to the archived shift and its Recall history."""
+    text = "" if base_brief is None else str(base_brief)
+    try:
+        shift = int(old_shift_number)
+    except (TypeError, ValueError):
+        shift = 1
+    if shift < 1:
+        shift = 1
+    text += (
+        "\n\n---\nArchived shift #%d: `%s` — search full prior history anytime via WolfeDen Recall (`/recall`)."
+        % (shift, str(old_id or ""))
+    )
+    return text
+
+
+# --- alpha roster link maintenance --------------------------------------------
+
+
+def update_alpha_roster_thread_link(old_ids, new_id, *, council_module=None, alphas_path=None):
+    """Point every Alpha record that referenced a retired shift at its successor.
+
+    Returns the number of Alpha records updated. A missing roster file is left
+    alone - this never creates or seeds one.
+    """
+    if council_module is None:
+        return 0
+    new_canonical = str(new_id or "").strip()
+    old_set = _valid_ids(old_ids)
+    if not old_set or not new_canonical:
+        return 0
+    raw_target = alphas_path if alphas_path is not None else getattr(council_module, "ALPHAS_PATH", None)
+    if raw_target is None:
+        return 0
+    target = pathlib.Path(raw_target)
+    try:
+        if not target.is_file():
+            return 0
+    except OSError:
+        return 0
+    lock = getattr(council_module, "_ALPHAS_LOCK", None)
+    writer = getattr(council_module, "_atomic_write_json", None)
+    if lock is None or writer is None:
+        return 0
+    now = _iso_now(council_module)
+    with lock:
+        try:
+            parsed = json.loads(target.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return 0
+        if isinstance(parsed, dict) and isinstance(parsed.get("alphas"), list):
+            records = parsed["alphas"]
+            write_payload = parsed
+        elif isinstance(parsed, list):
+            records = parsed
+            write_payload = records
+        else:
+            return 0
+        changed = 0
+        for record in records:
+            if not isinstance(record, dict):
+                continue
+            hit = False
+            for key in ("thread_id", "active_thread_id", "session_id"):
+                value = record.get(key)
+                if isinstance(value, str) and value.strip() in old_set:
+                    record[key] = new_canonical
+                    hit = True
+            if hit:
+                record["updated_at"] = now
+                changed += 1
+        if changed:
+            writer(target, write_payload)
+    return changed
+
+
+def _iso_now(council_module=None):
+    helper = getattr(council_module, "_now_iso", None) if council_module is not None else None
+    if callable(helper):
+        try:
+            return str(helper())
+        except Exception:
+            pass
+    import datetime
+
+    return datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+# --- atomic rotation ----------------------------------------------------------
+
+
+def _write_json_atomic(path, payload):
+    """Write JSON as UTF-8 (no BOM), LF endings, via a temp file + os.replace."""
+    target = pathlib.Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=target.name + ".", suffix=".tmp", dir=str(target.parent))
+    tmp_path = pathlib.Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
+        os.replace(str(tmp_path), str(target))
+    except BaseException:
+        try:
+            tmp_path.unlink()
+        except OSError:
+            pass
+        raise
+
+
+def _append_event(events_path, event):
+    path = pathlib.Path(events_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8", newline="\n") as handle:
+        handle.write(json.dumps(event, ensure_ascii=False) + "\n")
+
+
+def _read_meta_json(meta_path):
+    try:
+        loaded = json.loads(pathlib.Path(meta_path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return loaded if isinstance(loaded, dict) else {}
+
+
+def _find_session_entry(sessions, canonical_id, alias_ids):
+    keys = {canonical_id} | _valid_ids(alias_ids)
+    for session in sessions or ():
+        if not isinstance(session, dict):
+            continue
+        if str(session.get("id") or "").strip() in keys:
+            return session
+    return None
+
+
+def _resolve_project_id(srv, old_canonical_id, alias_ids, meta_dict):
+    explicit = str(meta_dict.get("project_id") or "").strip()
+    if explicit:
+        return explicit
+    try:
+        state = srv._projects.load_projects_state()
+    except Exception:
+        return ""
+    thread_projects = (state or {}).get("thread_projects") or {}
+    for key in [old_canonical_id] + sorted(_valid_ids(alias_ids)):
+        value = thread_projects.get(key)
+        if value:
+            return str(value).strip()
+    return ""
+
+
+def _rotate_recall_children(srv, non_running_kids):
+    """Best-effort: index the archived children too, so their history stays searchable."""
+    try:
+        index = srv._get_recall_index()
+    except Exception:
+        return
+    for child in list(non_running_kids)[:RECALL_CHILD_INDEX_LIMIT]:
+        child_id = str((child or {}).get("id") or "").strip()
+        if not child_id:
+            continue
+        try:
+            source, key = srv._decode_session_id(child_id)
+            child_meta, child_items, _ = srv._session_items(source, key, 0)
+            index.index_session(child_meta, child_items, force=True)
+        except Exception:
+            continue
+
+
+def _trigger_recall_index(srv, run_id, non_running_kids):
+    """Spawn a daemon thread that re-indexes the retired shift (never blocks rotation)."""
+
+    def _worker():
+        try:
+            index = srv._get_recall_index()
+            old_meta, old_items, _ = srv._session_items("harness", run_id, 0)
+            index.index_session(old_meta, old_items, force=True)
+        except Exception:
+            pass
+        try:
+            _rotate_recall_children(srv, non_running_kids)
+        except Exception:
+            pass
+
+    try:
+        threading.Thread(target=_worker, daemon=True).start()
+    except Exception:
+        pass
+
+
+def rotate_harness_thread(
+    run_id,
+    *,
+    srv,
+    reason="compaction_limit",
+    reason_text="",
+    note="",
+    sessions=None,
+    trigger_recall=True,
+):
+    """Retire ``harness:<run_id>`` and start a fresh shift that inherits its identity.
+
+    Returns a result dict. ``{"ok": False, "rotated": False, "skipped": <why>}``
+    means nothing changed and the caller should keep using the old thread; an
+    ``already_rotated`` result is a safe no-op for a retry.
+    """
+    if srv is None:
+        raise ValueError("srv module is required")
+    if bool(getattr(srv, "DEMO_MODE", False)):
+        return {"ok": False, "rotated": False, "skipped": "demo_mode"}
+
+    reason_code = str(reason or "compaction_limit").strip() or "compaction_limit"
+    requested_reason_text = str(reason_text or "").strip()
+
+    with srv._meta_lock_for(run_id):
+        meta_path, events_path = srv._find_harness_files(run_id)
+        if not pathlib.Path(meta_path).is_file():
+            raise LookupError("session not found")
+        meta_dict = _read_meta_json(meta_path)
+        if not meta_dict:
+            raise OSError("invalid session metadata")
+
+        old_canonical_id = "harness:%s" % run_id
+
+        existing_rotated_to = str(meta_dict.get("rotated_to") or "").strip()
+        if existing_rotated_to:
+            existing_new_run = (
+                existing_rotated_to.split(":", 1)[1]
+                if existing_rotated_to.startswith("harness:")
+                else existing_rotated_to
+            )
+            try:
+                existing_shift = int(meta_dict.get("shift_number") or 1) + 1
+            except (TypeError, ValueError):
+                existing_shift = 2
+            return {
+                "ok": True,
+                "rotated": False,
+                "already_rotated": True,
+                "old_id": old_canonical_id,
+                "new_id": existing_rotated_to,
+                "old_run_id": run_id,
+                "new_run_id": existing_new_run,
+                "shift_number": existing_shift,
+                "reason": str(meta_dict.get("rotation_reason") or reason_code or ""),
+                "reason_text": str(meta_dict.get("rotation_reason_text") or requested_reason_text or ""),
+                "archived_children_count": int(meta_dict.get("rotation_archived_children_count") or 0),
+            }
+
+        # --- in-lock safety guards -------------------------------------------
+        try:
+            warm_busy = bool(srv._WARM_POOL.is_busy(old_canonical_id))
+        except Exception:
+            warm_busy = False
+        running_alive = False
+        if str(meta_dict.get("status") or "").lower() == "running":
+            try:
+                running_alive = bool(srv._pid_alive(meta_dict.get("pid")))
+            except Exception:
+                running_alive = False
+        if warm_busy or running_alive:
+            return {"ok": False, "rotated": False, "skipped": "running"}
+
+        try:
+            enriched = srv._enrich_harness_entry(meta_dict, run_id)
+        except Exception:
+            enriched = dict(meta_dict)
+        if not is_rotatable_role(enriched) or not is_rotatable_role(meta_dict):
+            return {"ok": False, "rotated": False, "skipped": "ineligible_role"}
+
+        all_sessions = sessions if sessions is not None else srv._list_sessions()
+        old_entry = None
+        try:
+            old_entry = _find_session_entry(all_sessions, old_canonical_id, meta_dict.get("alias_ids"))
+        except Exception:
+            old_entry = None
+        old_aliases = (old_entry or {}).get("alias_ids") or meta_dict.get("alias_ids") or []
+
+        running_kids, non_running_kids = inspect_direct_children(
+            old_canonical_id,
+            all_sessions,
+            alias_ids=old_aliases,
+            is_busy_fn=srv._WARM_POOL.is_busy,
+            srv=srv,
+        )
+        if running_kids:
+            return {"ok": False, "rotated": False, "skipped": "running_children"}
+
+        # --- handoff brief and human reason ----------------------------------
+        try:
+            old_shift_num = int(meta_dict.get("shift_number") or 1)
+        except (TypeError, ValueError):
+            old_shift_num = 1
+        if old_shift_num < 1:
+            old_shift_num = 1
+        new_shift_num = old_shift_num + 1
+        try:
+            comp_count = int(meta_dict.get("compaction_count") or 0)
+        except (TypeError, ValueError):
+            comp_count = 0
+        archived_children_count = len(non_running_kids)
+        final_reason_text = requested_reason_text or format_reason_text(
+            reason_code, compaction_count=comp_count, children_count=archived_children_count
+        )
+        base_brief = srv._build_compaction_brief("harness", run_id, note=note)
+        handoff_brief = srv._strip_nul_bytes(build_rotation_handoff_brief(base_brief, old_canonical_id, old_shift_num))
+
+        # --- retire old worker, create the fresh shift ------------------------
+        try:
+            srv._WARM_POOL.stop(old_canonical_id)
+        except Exception:
+            pass
+
+        runs_dir = pathlib.Path(srv.RUNS_DIR)
+        new_run_id = srv._new_run_id()
+        for _ in range(20):
+            if not (runs_dir / ("%s.meta.json" % new_run_id)).exists():
+                break
+            new_run_id = srv._new_run_id()
+        new_canonical_id = "harness:%s" % new_run_id
+
+        now = srv._iso(srv._utcnow())
+        project_id = _resolve_project_id(srv, old_canonical_id, old_aliases, meta_dict)
+
+        entry_source = old_entry if isinstance(old_entry, dict) else {}
+        new_meta = {}
+        for key in (
+            "label",
+            "model",
+            "requested_model",
+            "resolved_model",
+            "transport",
+            "billing_source",
+            "billing_label",
+            "effort",
+            "cwd",
+            "permission_mode",
+            "parent_id",
+            "parent_session_id",
+            "pack_id",
+            "alpha_id",
+        ):
+            if key == "pack_id":
+                value = meta_dict.get("pack_id") or enriched.get("pack_id")
+            elif key == "parent_id":
+                value = meta_dict.get("parent_id")
+            elif key == "alpha_id":
+                value = meta_dict.get("alpha_id")
+            else:
+                value = meta_dict.get(key)
+            if value is not None:
+                new_meta[key] = value
+        new_meta["role"] = meta_dict.get("role") or enriched.get("role")
+        new_meta["sender"] = meta_dict.get("sender") or "orchestrator"
+        for key in ("display_title", "auto_title", "is_renamed"):
+            if meta_dict.get(key) is not None:
+                new_meta[key] = meta_dict.get(key)
+            elif entry_source.get(key) is not None:
+                new_meta[key] = entry_source.get(key)
+        if project_id:
+            new_meta["project_id"] = project_id
+
+        new_meta.update(
+            {
+                "run_id": new_run_id,
+                "status": "done",
+                "pid": None,
+                "started_at": now,
+                "updated_at": now,
+                "finished_at": now,
+                "exit_code": 0,
+                "duration_s": None,
+                "usage": None,
+                "rotated_from": old_canonical_id,
+                "shift_number": new_shift_num,
+                "compaction_count": 0,
+                "session_id": None,
+                "agy_conversation_id": None,
+                "prior_session_ids": [],
+                "pending_compaction_summary": handoff_brief,
+            }
+        )
+
+        new_meta_path = runs_dir / ("%s.meta.json" % new_run_id)
+        new_events_path = runs_dir / ("%s.events.jsonl" % new_run_id)
+        _write_json_atomic(new_meta_path, new_meta)
+        _append_event(
+            new_events_path,
+            {
+                "type": "harness_rotation",
+                "direction": "started",
+                "timestamp": now,
+                "from_id": old_canonical_id,
+                "to_id": new_canonical_id,
+                "shift_number": new_shift_num,
+                "reason": reason_code,
+                "reason_text": final_reason_text,
+                "archived_children_count": archived_children_count,
+                "summary": handoff_brief,
+            },
+        )
+
+        _append_event(
+            events_path,
+            {
+                "type": "harness_rotation",
+                "direction": "retired",
+                "timestamp": now,
+                "from_id": old_canonical_id,
+                "to_id": new_canonical_id,
+                "shift_number": new_shift_num,
+                "reason": reason_code,
+                "reason_text": final_reason_text,
+                "archived_children_count": archived_children_count,
+            },
+        )
+        try:
+            srv._update_harness_meta_atomic(
+                meta_path,
+                {
+                    "rotated_to": new_canonical_id,
+                    "rotated_at": now,
+                    "rotation_reason": reason_code,
+                    "rotation_reason_text": final_reason_text,
+                    "rotation_archived_children_count": archived_children_count,
+                    "updated_at": now,
+                },
+                run_id=run_id,
+            )
+        except OSError:
+            pass
+
+        # --- project carry-over ----------------------------------------------
+        if project_id:
+            try:
+                srv._projects.assign_thread_project(new_canonical_id, project_id)
+            except (ValueError, LookupError, OSError):
+                pass
+
+        # --- cascade-archive, title and pin transfer --------------------------
+        archive_ids = _collect_archive_ids(srv, old_canonical_id, old_aliases, non_running_kids)
+        fallback_title = str(
+            entry_source.get("display_title")
+            or enriched.get("display_title")
+            or meta_dict.get("label")
+            or old_canonical_id
+        )
+        final_display_title = _transfer_thread_prefs(
+            srv,
+            old_canonical_id,
+            old_aliases,
+            new_canonical_id,
+            archive_ids,
+            fallback_title=fallback_title,
+        )
+
+        # --- alpha roster link ------------------------------------------------
+        try:
+            update_alpha_roster_thread_link(
+                {old_canonical_id, run_id} | _valid_ids(old_aliases),
+                new_canonical_id,
+                council_module=getattr(srv, "_council", None),
+            )
+        except (OSError, ValueError):
+            pass
+
+        if trigger_recall:
+            _trigger_recall_index(srv, run_id, non_running_kids)
+
+        try:
+            srv._SIDEBAR_SSE_HUB.publish(
+                "thread_rotated",
+                {
+                    "old_id": old_canonical_id,
+                    "new_id": new_canonical_id,
+                    "display_title": final_display_title,
+                    "shift_number": new_shift_num,
+                    "reason": reason_code,
+                    "reason_text": final_reason_text,
+                    "archived_children_count": archived_children_count,
+                    "timestamp": now,
+                },
+            )
+        except Exception:
+            pass
+
+        try:
+            new_meta_enriched = srv._enrich_harness_entry(new_meta, new_run_id)
+        except Exception:
+            new_meta_enriched = dict(new_meta)
+
+        return {
+            "ok": True,
+            "rotated": True,
+            "already_rotated": False,
+            "old_id": old_canonical_id,
+            "new_id": new_canonical_id,
+            "old_run_id": run_id,
+            "new_run_id": new_run_id,
+            "display_title": final_display_title,
+            "shift_number": new_shift_num,
+            "reason": reason_code,
+            "reason_text": final_reason_text,
+            "archived_children_count": archived_children_count,
+            "archived_ids": archive_ids,
+            "summary": handoff_brief,
+            "timestamp": now,
+            "meta": new_meta_enriched,
+        }
+
+
+def _collect_archive_ids(srv, old_canonical_id, old_aliases, non_running_kids):
+    """Ordered, de-duplicated and validated list of thread ids to archive."""
+    candidates = [old_canonical_id]
+    candidates.extend(sorted(_valid_ids(old_aliases)))
+    for child in non_running_kids or ():
+        if not isinstance(child, dict):
+            continue
+        child_id = child.get("id")
+        if isinstance(child_id, str) and child_id.strip():
+            candidates.append(child_id.strip())
+        for alias in child.get("alias_ids") or ():
+            if isinstance(alias, str) and alias.strip():
+                candidates.append(alias.strip())
+    out = []
+    seen = set()
+    for raw in candidates:
+        tid = srv._validate_thread_id(raw)
+        if not tid or tid in seen:
+            continue
+        seen.add(tid)
+        out.append(tid)
+    return out
+
+
+def _transfer_thread_prefs(
+    srv, old_canonical_id, old_aliases, new_canonical_id, archive_ids, fallback_title=""
+):
+    """Archive the retired ids, move pin and custom title onto the fresh shift."""
+    old_keys = {old_canonical_id} | _valid_ids(old_aliases)
+    with srv._WOLFEDEN_CONFIG_LOCK:
+        cfg = srv._read_wolfeden_config()
+        archived_ids = srv._clean_id_list(cfg.get("archived_ids"))
+        pinned_ids = srv._clean_id_list(cfg.get("pinned_ids"))
+        for tid in archive_ids:
+            srv._append_id_capped(archived_ids, tid)
+        was_pinned = any(tid in pinned_ids for tid in old_keys)
+        pinned_ids = [x for x in pinned_ids if x not in set(archive_ids)]
+        if was_pinned:
+            srv._append_id_capped(pinned_ids, new_canonical_id)
+        custom_titles = srv._clean_custom_titles(cfg.get("custom_titles"))
+        moved_title = ""
+        for key in [old_canonical_id] + sorted(_valid_ids(old_aliases)):
+            if key in custom_titles:
+                moved_title = custom_titles[key]
+                break
+        if moved_title:
+            custom_titles[new_canonical_id] = moved_title
+        prefs_ver = srv._next_prefs_version(cfg)
+        updates = {
+            "archived_ids": archived_ids,
+            "pinned_ids": pinned_ids,
+            "prefs_version": prefs_ver,
+        }
+        if moved_title:
+            updates["custom_titles"] = custom_titles
+        srv._write_wolfeden_config(updates)
+    try:
+        srv._SIDEBAR_SSE_HUB.publish(
+            "prefs",
+            {"archived_ids": archived_ids, "pinned_ids": pinned_ids, "prefs_version": prefs_ver},
+        )
+    except Exception:
+        pass
+    if moved_title:
+        return moved_title
+    return str(fallback_title or old_canonical_id)
+
+
+# --- hooks used by server.py --------------------------------------------------
+
+
+def resolve_active_shift_target(run_id, *, srv, max_hops=5):
+    """Follow a ``rotated_to`` chain from ``run_id``.
+
+    Returns ``(target_run_id, reason_code, reason_text)``; for a thread that was
+    never rotated it returns ``(run_id, None, None)``.
+    """
+    if srv is None:
+        return run_id, None, None
+    current = str(run_id or "").strip()
+    if not current:
+        return current, None, None
+    reason_code = None
+    reason_text = None
+    visited = {current}
+    for _ in range(max(0, int(max_hops))):
+        meta_path, _events = srv._find_harness_files(current)
+        meta = _read_meta_json(meta_path)
+        nxt = str(meta.get("rotated_to") or "").strip()
+        if not nxt:
+            break
+        next_run = nxt.split(":", 1)[1] if nxt.startswith("harness:") else nxt
+        if not next_run or next_run == current:
+            break
+        if next_run in visited:
+            break
+        reason_code = str(meta.get("rotation_reason") or reason_code or "").strip() or reason_code
+        reason_text = str(meta.get("rotation_reason_text") or reason_text or "").strip() or reason_text
+        visited.add(next_run)
+        current = next_run
+    if current == str(run_id or "").strip():
+        return current, None, None
+    return current, reason_code, reason_text
+
+
+def prepare_reply_rotation(run_id, *, srv, cfg=None):
+    """Decide, before dispatch, whether a reply should land on a newer shift.
+
+    Returns ``(target_run_id, rotation_info_or_None)``. ``rotation_info`` carries
+    the ``rotated_from`` / ``rotated_to`` / ``rotation_reason`` fields the reply
+    endpoint reports back and the prompt builder uses to switch wording.
+    """
+    if srv is None:
+        return run_id, None
+    if bool(getattr(srv, "DEMO_MODE", False)):
+        return run_id, None
+    key = str(run_id or "").strip()
+    if not key:
+        return run_id, None
+
+    with srv._meta_lock_for(key):
+        meta_path, _events = srv._find_harness_files(key)
+        if not pathlib.Path(meta_path).is_file():
+            return run_id, None
+        raw_meta = _read_meta_json(meta_path)
+        if not raw_meta:
+            return run_id, None
+
+        if str(raw_meta.get("rotated_to") or "").strip():
+            target_run_id, r_code, r_text = resolve_active_shift_target(key, srv=srv)
+            return target_run_id, {
+                "rotated_from": "harness:%s" % key,
+                "rotated_to": "harness:%s" % target_run_id,
+                "rotation_reason": r_text or r_code or "Rotated to fresh shift",
+            }
+
+        try:
+            enriched = srv._enrich_harness_entry(raw_meta, key)
+        except Exception:
+            enriched = dict(raw_meta)
+        try:
+            sessions = srv._list_sessions()
+        except Exception:
+            sessions = []
+        try:
+            is_busy = bool(srv._WARM_POOL.is_busy("harness:%s" % key))
+        except Exception:
+            is_busy = False
+        try:
+            pid_alive = bool(srv._pid_alive(raw_meta.get("pid")))
+        except Exception:
+            pid_alive = False
+
+        eligible, reason_code, reason_text = should_auto_rotate(
+            enriched,
+            raw_meta_disk=raw_meta,
+            sessions=sessions,
+            cfg=cfg,
+            demo_mode=bool(getattr(srv, "DEMO_MODE", False)),
+            is_busy=is_busy,
+            pid_alive=pid_alive,
+            is_child_busy_fn=srv._WARM_POOL.is_busy,
+            trigger="pre_reply",
+            srv=srv,
+        )
+        if not eligible:
+            return run_id, None
+
+        try:
+            res = rotate_harness_thread(
+                key, srv=srv, reason=reason_code, reason_text=reason_text, sessions=sessions
+            )
+        except (OSError, LookupError, RuntimeError):
+            return run_id, None
+        if res.get("ok") and res.get("new_run_id"):
+            return res["new_run_id"], {
+                "rotated_from": res.get("old_id") or ("harness:%s" % key),
+                "rotated_to": res.get("new_id"),
+                "rotation_reason": res.get("reason_text") or reason_text,
+            }
+    return run_id, None
+
+
+def maybe_post_turn_auto_rotate(run_id, *, srv):
+    """Rotate after a harness turn finished cleanly, if policy says so.
+
+    Safe to call more than once for the same turn: the idempotency guard inside
+    :func:`should_auto_rotate` stops a second rotation. Returns the rotation
+    result dict, or ``None`` when nothing happened.
+    """
+    if srv is None:
+        return None
+    if bool(getattr(srv, "DEMO_MODE", False)):
+        return None
+    key = str(run_id or "").strip()
+    if not key:
+        return None
+    try:
+        cfg = srv._read_wolfeden_config()
+    except Exception:
+        cfg = {}
+    try:
+        _ac_enabled, ac_threshold = srv._auto_compact_config(cfg)
+    except Exception:
+        ac_threshold = 75
+
+    with srv._meta_lock_for(key):
+        meta_path, _events = srv._find_harness_files(key)
+        if not pathlib.Path(meta_path).is_file():
+            return None
+        raw_meta = _read_meta_json(meta_path)
+        if not raw_meta:
+            return None
+        if str(raw_meta.get("status") or "").strip().lower() != "done":
+            return None
+        if str(raw_meta.get("rotated_to") or "").strip():
+            return None
+
+        try:
+            enriched = srv._enrich_harness_entry(raw_meta, key)
+        except Exception:
+            enriched = dict(raw_meta)
+        stats = enriched.get("stats") if isinstance(enriched.get("stats"), dict) else {}
+        try:
+            ctx_pct = float((stats or {}).get("context_pct") or 0.0)
+        except (TypeError, ValueError):
+            ctx_pct = 0.0
+        try:
+            sessions = srv._list_sessions()
+        except Exception:
+            sessions = []
+        try:
+            is_busy = bool(srv._WARM_POOL.is_busy("harness:%s" % key))
+        except Exception:
+            is_busy = False
+        try:
+            pid_alive = bool(srv._pid_alive(raw_meta.get("pid")))
+        except Exception:
+            pid_alive = False
+
+        eligible, reason_code, reason_text = should_auto_rotate(
+            enriched,
+            raw_meta_disk=raw_meta,
+            sessions=sessions,
+            cfg=cfg,
+            is_busy=is_busy,
+            pid_alive=pid_alive,
+            is_child_busy_fn=srv._WARM_POOL.is_busy,
+            context_pct=ctx_pct,
+            auto_compact_threshold_pct=ac_threshold,
+            trigger="post_turn",
+            srv=srv,
+        )
+        if not eligible:
+            return None
+        try:
+            res = rotate_harness_thread(
+                key, srv=srv, reason=reason_code, reason_text=reason_text, sessions=sessions
+            )
+        except (OSError, LookupError, RuntimeError):
+            return None
+
+    if res.get("ok") and res.get("rotated"):
+        return res
+    return None
+
+
+__all__ = [
+    "DEFAULT_AUTO_ROTATE_ENABLED",
+    "DEFAULT_AUTO_ROTATE_MAX_COMPACTIONS",
+    "DEFAULT_AUTO_ROTATE_MAX_CHILDREN",
+    "MIN_AUTO_ROTATE_MAX_COMPACTIONS",
+    "MAX_AUTO_ROTATE_MAX_COMPACTIONS",
+    "MIN_AUTO_ROTATE_MAX_CHILDREN",
+    "MAX_AUTO_ROTATE_MAX_CHILDREN",
+    "ROTATABLE_ROLES",
+    "NEVER_ROTATABLE_ROLES",
+    "get_auto_rotate_config",
+    "validate_auto_rotate_config_updates",
+    "is_rotatable_role",
+    "inspect_direct_children",
+    "format_reason_text",
+    "should_auto_rotate",
+    "build_rotation_handoff_brief",
+    "update_alpha_roster_thread_link",
+    "rotate_harness_thread",
+    "resolve_active_shift_target",
+    "prepare_reply_rotation",
+    "maybe_post_turn_auto_rotate",
+]
