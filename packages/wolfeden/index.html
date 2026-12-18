@@ -5313,13 +5313,13 @@ table.usage-table tr:last-child td { border-bottom: none; }
     el.usageView.classList.toggle("open", isUsage);
     el.settingsView.classList.toggle("open", isSettings);
     el.workspaceBody.style.display = isThreads ? "flex" : "none";
-    el.threadHeader.style.display = isThreads && state.activeMeta ? "flex" : "none";
+    el.threadHeader.style.display = isThreads && (state.activeMeta || state.activeCouncilId) ? "flex" : "none";
     if (!isThreads && isMobileLayout()) {
       setSidebarCollapsed(true, false);
     }
     if (!isThreads) {
       disconnectStream();
-    } else if (state.activeId) {
+    } else if (state.activeId && !state.activeCouncilId) {
       connectStream(state.activeId);
     }
     if (isTasks) {
@@ -5332,6 +5332,9 @@ table.usage-table tr:last-child td { border-bottom: none; }
       fetchConfig();
       if (window._fetchCcrStatus) window._fetchCcrStatus();
       if (window._fetchAdvisorHardware) window._fetchAdvisorHardware();
+    } else if (state.activeCouncilId) {
+      pollActiveCouncil();
+      renderSidebar();
     } else if (state.activeId && state.activeMeta) {
       markSeen(state.activeId, state.activeMeta.updated_at);
       renderSidebar();
@@ -7132,7 +7135,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
       if (data.workload_guard) renderWorkloadGuard(data.workload_guard);
       maybeAutoArchivePups(nextSessions);
       renderSidebar();
-      if (!state.activeId && !state.userClearedActive && state.sessions.length > 0 && state.view === "threads") {
+      if (!state.activeId && !state.activeCouncilId && !state.userClearedActive && state.sessions.length > 0 && state.view === "threads") {
         const firstVisible = state.sessions.find(function (s) { return !state.archivedIds.has(s.id); }) || state.sessions[0];
         if (firstVisible) await selectSession(firstVisible.id);
       }
@@ -7433,6 +7436,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
     }
     renderSidebar();
     await pollActive(true);
+    if (state.activeId !== id || state.activeCouncilId) return;
     if (state.drawerOpen && state.drawerTab === "changes") {
       fetchSessionDiff();
     }
@@ -7440,12 +7444,14 @@ table.usage-table tr:last-child td { border-bottom: none; }
   }
 
   async function pollActive(forceScroll) {
-    if (!state.activeId || state.view !== "threads") return;
+    const reqId = state.activeId;
+    if (!reqId || state.activeCouncilId || state.view !== "threads") return;
     try {
-      const url = "/api/sessions/" + encodeURIComponent(state.activeId) + "?after=" + state.totalItems;
+      const url = "/api/sessions/" + encodeURIComponent(reqId) + "?after=" + state.totalItems;
       const res = await fetch(url);
       if (!res.ok) return;
       const data = await res.json();
+      if (state.activeId !== reqId || state.activeCouncilId || state.view !== "threads") return;
       consumeSessionPayload(data, forceScroll);
     } catch (_) {}
   }
