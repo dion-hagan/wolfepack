@@ -3932,7 +3932,41 @@ def _spawn_provider_run_thread(run_id, model, cwd, prompt_text, effort="", permi
     threading.Thread(target=_runner, daemon=True).start()
 
 
+def _find_howl_bin():
+    """Return path to the cross-platform `howl` binary if built or installed on PATH."""
+    exe_name = "howl.exe" if os.name == "nt" else "howl"
+    local_bin = ROOT / "packages" / "howl" / "bin" / exe_name
+    if local_bin.is_file():
+        return str(local_bin)
+    if os.name == "nt":
+        user_bin = pathlib.Path(os.environ.get("LOCALAPPDATA", "")) / "wolfepack" / "bin" / "howl.exe"
+        if user_bin.is_file():
+            return str(user_bin)
+    found = shutil.which("howl")
+    return found or ""
+
+
 def _launch_worker(model, cwd, permission_mode, run_id, label, task_file, resume_session_id="", effort=""):
+    howl_bin = _find_howl_bin()
+    if howl_bin:
+        args = [
+            howl_bin, "run",
+            "--repo", str(ROOT),
+            "--model", model,
+            "--cwd", cwd,
+            "--permission-mode", permission_mode,
+            "--run-id", run_id,
+            "--sender", "user",
+            "--task-file", task_file,
+        ]
+        if label:
+            args += ["--label", label]
+        if resume_session_id:
+            args += ["--resume", resume_session_id]
+        if effort:
+            args += ["--effort", effort]
+        return _spawn_detached(args, cwd=cwd)
+
     args = [
         "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", RUN_WORKER,
         "-Model", model,

@@ -2,7 +2,7 @@
 
 The lead (Alpha or Beta, or any session starting a helper Pup) fills in the `<...>` parts and passes the whole
 text below the line as the Pup's prompt. Start a built-in agent with the Agent tool (`isolation:
-"worktree"`, `run_in_background: true`) or dispatch via `packrun.ps1` (`-Role pup`), with a `model` and `effort` chosen by the work
+"worktree"`, `run_in_background: true`) or dispatch via `howl run --role pup` (or legacy `packrun.ps1 -Role pup`), with a `model` and `effort` chosen by the work
 (`docs/teams-and-models.md`), and a description like "card: <short name>".
 
 The Trello-specific version, used by `/trello-dispatch`, is `skills/trello-dispatch/worker-brief.md`.

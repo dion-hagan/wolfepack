@@ -22,7 +22,7 @@ short form of the rules is `CLAUDE.md`; the details are in the other docs here.
    the bottom of Ready. Otherwise it gets the Needs decision label and Wolfe asks <MANAGER_NAME>.
 3. **Alpha dispatches.** Wolfe takes cards from the top of Ready up to the Pup limit. Per card:
    move it to In progress, comment the claim, pick the model and effort, and start one background
-   Pup in its own worktree with `agents/worker-brief.md` (or `packrun.ps1 -Role pup`).
+   Pup in its own worktree with `agents/worker-brief.md` (or `howl run --role pup`, falling back to `packrun.ps1 -Role pup`).
 4. **The Pup builds.** `git fetch`, branch from the remote main branch, build with tests, run the
    project's check command, open a **draft** PR from the template with the card on its `Trello:`
    line, label `needs review`, turn on the CI monitor, and reply `PR <number>`.

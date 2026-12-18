@@ -3,7 +3,7 @@
 # The one file you fill in. The docs, skills and agent prompts write these values as <KEY>
 # (for example <MANAGER_NAME>, <BOARD_URL>); agents read them from here whenever they need one.
 #
-# Where it lives: install.sh / install.ps1 copy this file to ~/.claude/wolfepack.config.yaml if you
+# Where it lives: `howl install` (or install.sh / install.ps1) copies this file to ~/.claude/wolfepack.config.yaml if you
 # don't have one yet (they never overwrite it). A project can override it with its own
 # wolfepack.config.yaml in the repo root: the project's file wins, key by key.
 #

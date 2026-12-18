@@ -1,0 +1,291 @@
+package config
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+)
+
+// DefaultPort is the default WolfeDen HTTP server port.
+const DefaultPort = 4100
+
+// BuiltinRouteKeys lists all short model keys accepted by `howl run`.
+var BuiltinRouteKeys = map[string]string{
+	"deepseek":               "OpenRouter/deepseek/deepseek-v4.1-flash[1m]",
+	"glm":                    "OpenRouter/z-ai/glm-5.3-flash[1m]",
+	"glm-pro":                "OpenRouter/z-ai/glm-5.4",
+	"antigravity-pro":        "OpenRouter/google/gemini-4-neon",
+	"antigravity-flash":      "OpenRouter/google/gemini-4-argon",
+	"antigravity-flash-lite": "OpenRouter/google/gemini-4-hydrogen",
+	"codex-gpt":              "OpenRouter/openai/gpt-6.2-sol",
+	"codex-mini":             "OpenRouter/openai/gpt-6-luna",
+	"local-vllm":             "vLLM/qwen4-35b-a3b",
+	"local-qwen":             "ollama/qwen4:35b-a3b",
+}
+
+// SupportedProviders matches setup.py's primary ecosystems.
+var SupportedProviders = []string{"claude", "neon", "codex", "hybrid"}
+
+// UpdateChannels lists supported WolfePack release channels.
+var UpdateChannels = []string{"stable", "beta", "latest"}
+
+// WolfeDenConfig mirrors ~/.claude/wolfeden.json (camelCase/snake_case fields used by server.py).
+type WolfeDenConfig struct {
+	DefaultCwd         string                 `json:"default_cwd,omitempty"`
+	RecentCwds         []string               `json:"recent_cwds,omitempty"`
+	AutoUpdate         bool                   `json:"auto_update,omitempty"`
+	UpdateChannel      string                 `json:"update_channel,omitempty"`
+	LowSpendMode       bool                   `json:"low_spend_mode,omitempty"`
+	MaintenanceMode    bool                   `json:"maintenance_mode,omitempty"`
+	NgrokEnabled       bool                   `json:"ngrok_enabled,omitempty"`
+	NgrokDomain        string                 `json:"ngrok_domain,omitempty"`
+	NgrokOAuthProvider string                 `json:"ngrok_oauth_provider,omitempty"`
+	NgrokOAuthEmail    string                 `json:"ngrok_oauth_email,omitempty"`
+	Extra              map[string]interface{} `json:"-"`
+}
+
+// Paths resolves all relevant WolfePack / Claude / CCR paths on the current OS.
+type Paths struct {
+	HomeDir        string
+	ClaudeHome     string
+	RepoRoot       string
+	RunsDir        string
+	WolfedenCfg    string
+	ProfilesCfg    string
+	LocalQwenDir   string
+	HowlInstallBin string
+	CCRCmd         string
+}
+
+// ResolvePaths locates directories cleanly across Windows, macOS, and Linux.
+func ResolvePaths(repoOverride, claudeHomeOverride string) (Paths, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		home = "."
+	}
+
+	claudeHome := strings.TrimSpace(claudeHomeOverride)
+	if claudeHome == "" {
+		claudeHome = strings.TrimSpace(os.Getenv("CLAUDE_HOME"))
+	}
+	if claudeHome == "" {
+		claudeHome = filepath.Join(home, ".claude")
+	}
+
+	repoRoot := FindRepoRoot(repoOverride)
+	runsDir := ""
+	if repoRoot != "" {
+		runsDir = filepath.Join(repoRoot, "packages", "packrun", "runs")
+	} else {
+		runsDir = filepath.Join(claudeHome, "packrun-runs")
+	}
+
+	binName := "howl"
+	installDir := filepath.Join(home, ".local", "bin")
+	if runtime.GOOS == "windows" {
+		binName = "howl.exe"
+		localApp := os.Getenv("LOCALAPPDATA")
+		if localApp == "" {
+			localApp = filepath.Join(home, "AppData", "Local")
+		}
+		installDir = filepath.Join(localApp, "wolfepack", "bin")
+	}
+
+	return Paths{
+		HomeDir:        home,
+		ClaudeHome:     claudeHome,
+		RepoRoot:       repoRoot,
+		RunsDir:        runsDir,
+		WolfedenCfg:    filepath.Join(claudeHome, "wolfeden.json"),
+		ProfilesCfg:    filepath.Join(claudeHome, "wolfeden-profiles.json"),
+		LocalQwenDir:   filepath.Join(claudeHome, "worker-profiles", "local-qwen"),
+		HowlInstallBin: filepath.Join(installDir, binName),
+		CCRCmd:         FindCCRBinary(),
+	}, nil
+}
+
+// FindRepoRoot discovers the local WolfePack checkout by checking:
+// 1. explicit override (--repo or WOLFE_PACK_REPO env)
+// 2. current working directory & parents
+// 3. relative to the running howl executable
+// 4. common ~/code/wolfepack, ~/projects/wolfepack locations
+func FindRepoRoot(override string) string {
+	var candidates []string
+	if strings.TrimSpace(override) != "" {
+		candidates = append(candidates, override)
+	}
+	if envRepo := strings.TrimSpace(os.Getenv("WOLFE_PACK_REPO")); envRepo != "" {
+		candidates = append(candidates, envRepo)
+	}
+	if wd, err := os.Getwd(); err == nil {
+		cur := wd
+		for i := 0; i < 6; i++ {
+			candidates = append(candidates, cur)
+			parent := filepath.Dir(cur)
+			if parent == cur {
+				break
+			}
+			cur = parent
+		}
+	}
+	if exe, err := os.Executable(); err == nil {
+		cur := filepath.Dir(exe)
+		for i := 0; i < 5; i++ {
+			candidates = append(candidates, cur)
+			parent := filepath.Dir(cur)
+			if parent == cur {
+				break
+			}
+			cur = parent
+		}
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		for _, sub := range []string{
+			filepath.Join("code", "wolfepack"),
+			filepath.Join("projects", "wolfepack"),
+			filepath.Join("dev", "wolfepack"),
+			filepath.Join("src", "wolfepack"),
+			"wolfepack",
+		} {
+			candidates = append(candidates, filepath.Join(home, sub))
+		}
+		if runtime.GOOS == "windows" {
+			candidates = append(candidates, `C:\code\wolfepack`)
+		}
+	}
+
+	seen := map[string]bool{}
+	for _, c := range candidates {
+		abs, err := filepath.Abs(c)
+		if err != nil || seen[abs] {
+			continue
+		}
+		seen[abs] = true
+		if isWolfePackRoot(abs) {
+			return abs
+		}
+	}
+	return ""
+}
+
+func isWolfePackRoot(dir string) bool {
+	if _, err := os.Stat(filepath.Join(dir, "CLAUDE.md")); err != nil {
+		return false
+	}
+	if _, err := os.Stat(filepath.Join(dir, "packages", "wolfeden", "server.py")); err != nil {
+		return false
+	}
+	return true
+}
+
+// FindCCRBinary locates Claude Code Router across Windows, macOS, and Linux.
+func FindCCRBinary() string {
+	if runtime.GOOS == "windows" {
+		if appData := os.Getenv("APPDATA"); appData != "" {
+			cand := filepath.Join(appData, "claude-code-router", "bin", "ccr-claude-code-wrapper-claude-code.cmd")
+			if _, err := os.Stat(cand); err == nil {
+				return cand
+			}
+			npmCmd := filepath.Join(appData, "npm", "ccr.cmd")
+			if _, err := os.Stat(npmCmd); err == nil {
+				return npmCmd
+			}
+		}
+	}
+	for _, name := range []string{"ccr-claude-code-wrapper-claude-code", "ccr"} {
+		if p := LookPathSimple(name); p != "" {
+			return p
+		}
+	}
+	return ""
+}
+
+// LookPathSimple is a thin wrapper around PATH resolution used across packages.
+func LookPathSimple(bin string) string {
+	pathEnv := os.Getenv("PATH")
+	if pathEnv == "" {
+		return ""
+	}
+	exts := []string{""}
+	if runtime.GOOS == "windows" {
+		exts = []string{".exe", ".cmd", ".bat", ""}
+	}
+	for _, dir := range filepath.SplitList(pathEnv) {
+		if dir == "" {
+			continue
+		}
+		for _, ext := range exts {
+			cand := filepath.Join(dir, bin+ext)
+			if info, err := os.Stat(cand); err == nil && !info.IsDir() {
+				return cand
+			}
+		}
+	}
+	return ""
+}
+
+// LoadWolfedenRaw reads ~/.claude/wolfeden.json preserving unknown fields.
+func LoadWolfedenRaw(path string) (map[string]interface{}, error) {
+	raw := map[string]interface{}{}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return raw, nil
+		}
+		return raw, err
+	}
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return map[string]interface{}{}, err
+	}
+	return raw, nil
+}
+
+// SaveWolfedenRaw writes ~/.claude/wolfeden.json cleanly (UTF-8, LF, 2-space indent).
+func SaveWolfedenRaw(path string, data map[string]interface{}) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	out, err := json.MarshalIndent(data, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, append(out, '\n'), 0o644)
+}
+
+// ReadLowSpendFlags reads low_spend_mode and maintenance_mode from wolfeden.json.
+func ReadLowSpendFlags(path string) (lowSpend bool, maintenance bool) {
+	raw, err := LoadWolfedenRaw(path)
+	if err != nil {
+		return false, false
+	}
+	if v, ok := raw["low_spend_mode"].(bool); ok {
+		lowSpend = v
+	}
+	if v, ok := raw["maintenance_mode"].(bool); ok && lowSpend {
+		maintenance = v
+	}
+	return lowSpend, maintenance
+}
+
+// DetectDefaultProjectsDir returns wolfeden.json default_cwd, repo parent, or ~/code fallback.
+func DetectDefaultProjectsDir(paths Paths) string {
+	raw, _ := LoadWolfedenRaw(paths.WolfedenCfg)
+	if s, ok := raw["default_cwd"].(string); ok && strings.TrimSpace(s) != "" {
+		return strings.TrimSpace(s)
+	}
+	if paths.RepoRoot != "" {
+		parent := filepath.Dir(paths.RepoRoot)
+		if parent != "" && parent != paths.RepoRoot {
+			return parent
+		}
+	}
+	for _, sub := range []string{"projects", "code", "dev", "src", "workspace", "repos"} {
+		cand := filepath.Join(paths.HomeDir, sub)
+		if info, err := os.Stat(cand); err == nil && info.IsDir() {
+			return cand
+		}
+	}
+	return paths.HomeDir
+}

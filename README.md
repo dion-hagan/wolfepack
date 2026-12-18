@@ -13,18 +13,30 @@
 >
 > Normally, chatting with Claude is like texting one smart friend. **WolfePack** turns Claude into your **Alpha Agent (`Wolfe`)** backed by a warm, cozy monorepo:
 > - **WolfePack (root)** — The pack playbook, rules, Trello kanban workflow, and safe-to-merge checklists across **Alpha**, **Beta**, and **Pup** tiers.
-> - **[`packrun`](packages/packrun/)** — The **Pup** harness that dispatches bounded tasks to cheap cloud models (**DeepSeek**, **GLM-5.4**) or your local GPU (**Qwen4** via Ollama / vLLM), cutting Claude API overages by ~70–90%.
+> - **[`howl`](packages/howl/)** — The warm, cross-platform Go CLI (`howl run`, `howl setup`, `howl den`, `howl doctor`, `howl update`) — one pre-compiled binary for **Linux, macOS, and Windows** replacing legacy OS-specific scripts.
+> - **[`packrun`](packages/packrun/)** — The **Pup** execution layer & prompts driving cheap cloud models (**DeepSeek**, **GLM-5.4**, **Codex**, **Gemini**) or your local GPU (**Qwen4** via Ollama / vLLM), cutting Claude API overages by ~70–90%.
 > - **[`WolfeDen`](packages/wolfeden/)** — A warm, cozy local web home base (`http://127.0.0.1:4100`) where you watch every **Alpha**, **Beta**, and **Pup** thread live and jump into any conversation directly.
 >
 > It is **project-neutral**: point it at any repository and any pair of Trello boards by filling in one config file.
 
 ---
 
-## Quick Start: Two Easy Ways to Set Up
+## Quick Start: Three Easy Ways to Set Up
 
-### 1. For Humans — Interactive CLI Wizard (Recommended for Beginners)
+### 1. Pre-Built Cross-Platform CLI — `howl` (Recommended: Linux, macOS, Windows)
 
-No prior agent experience needed. Run the colorful setup script — it explains every concept in plain English with ASCII graphics, checks your machine, and walks you through everything step-by-step:
+Download the pre-compiled binary from [GitHub Releases](https://github.com/dion-hagan/wolfepack/releases) (or build from source via `./scripts/build-howl.sh` / `.\scripts\build-howl.ps1`), then run:
+
+```bash
+howl setup       # Interactive cozy 7-act walkthrough + hardware advisor
+howl doctor      # Check tools, GPU/VRAM, live ports (:4100/:3456/:8100/:11434)
+howl den open    # Launch WolfeDen at http://127.0.0.1:4100
+howl glossary    # Plain-English Jargon Decoder cards
+```
+
+### 2. Legacy Script Fallback (`setup.py` / `.ps1` / `.sh`)
+
+Don't have the `howl` binary on PATH yet? The original script setup still works out of the box:
 
 ```powershell
 git clone https://github.com/dion-hagan/wolfepack.git ~/code/wolfepack
@@ -40,18 +52,18 @@ cd ~/code/wolfepack
 python setup.py
 ```
 
-Handy flags: `python setup.py --check` (system preflight only), `--glossary` (diagrams + jargon cards), `--demo` (non-interactive preview).
+Handy flags: `howl setup --check` (`python setup.py --check`), `--glossary`, `--demo`.
 
-### 2. For AI Agents — Agent-Native Setup
+### 3. For AI Agents — Agent-Native Setup
 
 Already using Claude Code or another coding agent? Paste this straight to your agent and let it install everything automatically, pausing only when your login, API key, or Trello URL is required:
 
 ```text
-Clone https://github.com/dion-hagan/wolfepack.git and run `python setup.py --agent`
-(or `.\setup.ps1 --agent` on Windows). It installs the base rules and skills
-automatically and outputs JSON. Read `user_actions_required` in the JSON, help
-me complete any human-only steps (GitHub login, OpenRouter key in CCR, Trello
-board links), then re-run `python setup.py --agent --dry-run` to verify.
+Clone https://github.com/dion-hagan/wolfepack.git and run `howl setup --agent`
+(or `python setup.py --agent` if `howl` isn't installed yet). It installs the base rules
+and skills automatically and outputs JSON. Read `user_actions_required` in the JSON, help
+me complete any human-only steps (GitHub login, OpenRouter key in CCR, Trello board links),
+then re-run `howl setup --agent --dry-run` (or `howl doctor --json`) to verify.
 ```
 
 Useful agent flags: `--agent --dry-run` (inspect without modifying files), `--agent --skip-install` (status JSON only). Exit code `0` = ready, `2` = automated steps done and waiting on `user_actions_required`.
@@ -157,8 +169,9 @@ wolfepack/
   install.ps1 / install.sh   installs CLAUDE.md, skills, and starter config
   LICENSE                    MIT
   packages/
+    howl/                    cross-platform Go CLI (`howl run`, `setup`, `den`, `doctor`, `update`)
     packrun/                 Pup execution harness (OpenRouter + Ollama + vLLM)
-      packrun.ps1            streams JSON logs to runs/, returns clean stdout
+      packrun.ps1            PowerShell Pup fallback (also driven via `howl run`)
       start-ollama-64k.ps1   sets 64k context + q8_0 KV cache for Ollama
       start-vllm.ps1         runs Qwen4-35B-A3B-NVFP4 on :8100 w/ 64k context
       docker-compose.vllm.yml
@@ -175,7 +188,7 @@ wolfepack/
       assets/                pixel-art covers, wolf favicon/PWA icons & UI screenshots
   agents/                    wolfe.md, worker-brief.md, reviewer-briefs.md, manager-brief.md
   skills/                    trello-dispatch, trello-card, incident-watch, delegate-worker, init
-  scripts/                   update.py (stable/beta/latest channels), release.py (SemVer bumper)
+  scripts/                   build-howl.ps1/.sh (6-target Go builds), update.py, release.py
   docs/                      workflow, trello-board, merging, teams-and-models, assets/guide-*.png
   knowledge/                 knowledge bank by area (management, operations, agent craft)
   hooks/                     block-python-stdin.py (Windows PreToolUse safety hook)
@@ -188,9 +201,12 @@ wolfepack/
 
 ![WolfeDen — Warm Home Base for the Pack](packages/wolfeden/assets/wolfeden-cover.jpg)
 
-```powershell
+```bash
+# Preferred cross-platform launch:
+howl den open
+# Or fallback scripts:
 powershell -NoProfile -ExecutionPolicy Bypass -File .\packages\wolfeden\start-wolfeden.ps1 -OpenBrowser
-# or: python .\packages\wolfeden\server.py --port 4100
+# python .\packages\wolfeden\server.py --port 4100
 ```
 
 Open **`http://127.0.0.1:4100`** (or install it as a standalone desktop PWA) — and click **Guide** in the top bar (or open **`http://127.0.0.1:4100/guide`** / [`packages/wolfeden/guide.html`](packages/wolfeden/guide.html)) for an interactive visual walkthrough with hover-tooltipped terminology and architecture diagrams:
@@ -214,7 +230,7 @@ See [`packages/packrun/README.md`](packages/packrun/README.md) ([cover art](pack
 
 ### Bare Minimum (5 minutes)
 
-Clone the repo, run `.\setup.ps1` (or `./setup.sh` / `./install.sh`), open Claude Code in your project folder, paste `agents/wolfe.md` below its line, and rename the session **Wolfe**.
+Clone the repo, run `howl setup` (or `.\setup.ps1` / `./setup.sh` / `./install.sh`), open Claude Code in your project folder, paste `agents/wolfe.md` below its line, and rename the session **Wolfe**.
 
 Without the remaining full-setup steps:
 - **No board, so no queue** (`/trello-dispatch` and `/trello-card` require Trello boards + connector).
@@ -228,7 +244,7 @@ Without the remaining full-setup steps:
 
 1. **Install tools:** `git`, `gh`, `python` (3.10+), and Claude Code (`claude.ai/download` or `npm install -g @anthropic-ai/claude-code`).
 2. **Sign in to GitHub:** `gh auth login` (`gh auth status` must show `repo` scope).
-3. **Run the setup wizard:** `.\setup.ps1` (Windows) or `./setup.sh` (macOS/Linux), or let your agent run `python setup.py --agent`.
+3. **Run the setup wizard:** `howl setup` (cross-platform), `.\setup.ps1` (Windows), or `./setup.sh` (macOS/Linux) — or let your agent run `howl setup --agent`.
 4. **Fill in `~/.claude/wolfepack.config.yaml`:** replace `<OWNER>/<REPO>`, `<BOARD_URL>`, `<OPS_BOARD_URL>`, and your repo's check command.
 5. **Make the Trello boards:** agent board + private ops board per `docs/trello-board.md`, and connect **Trello** in `claude.ai` → Settings → Connectors.
 6. **Configure Claude Code Router (CCR) for `packrun` Pups:**
@@ -236,13 +252,13 @@ Without the remaining full-setup steps:
    - Create an isolated profile named **`Open Router`** — **never** set Effect Scope to `System default` (so vanilla `claude` stays on your Claude subscription).
    - Map Default/Haiku/Sonnet/Opus/Fable slots explicitly and uncheck any `claude-*` models.
 7. **Create the 8 PR labels** from `docs/merging.md` on your target repo.
-8. **Start Wolfe & WolfeDen:** launch `start-wolfeden.ps1 -OpenBrowser`, open `claude` in your project, paste `agents/wolfe.md`, and run `packages/packrun/prompts/smoke-test-orchestrator.md`!
+8. **Start Wolfe & WolfeDen:** run `howl den open`, open `claude` in your project, paste `agents/wolfe.md`, and run `packages/packrun/prompts/smoke-test-orchestrator.md`!
 
 ---
 
 ## Updating
 
-Switch channels anytime in **WolfeDen Settings -> WolfePack Auto-Updates** (`stable`, `beta`, or `latest`), or run `python scripts/update.py --status` / `python scripts/update.py --apply --channel stable`. Your `~/.claude/wolfepack.config.yaml` and `~/.claude/wolfeden-profiles.json` are never overwritten.
+Switch channels anytime in **WolfeDen Settings -> WolfePack Auto-Updates** (`stable`, `beta`, or `latest`), or run `howl update` / `howl update --apply --channel stable` (or `python scripts/update.py --status`). Your `~/.claude/wolfepack.config.yaml` and `~/.claude/wolfeden-profiles.json` are never overwritten.
 
 ## Using It in a Project
 

@@ -1,11 +1,11 @@
 ---
 name: delegate-worker
-description: Delegate bounded implementation, test-writing, refactoring, or codebase exploration tasks as Pups on low-cost OpenRouter (DeepSeek-V4.1-Flash / GLM-5.3-Flash / GLM-5.4) or local RTX 5090 (Qwen4-35B-A3B via Ollama or vLLM) via packrun.ps1. Use this in Alpha/Beta sessions to offload heavy token loops from Opus quota.
+description: Delegate bounded implementation, test-writing, refactoring, or codebase exploration tasks as Pups on low-cost OpenRouter (DeepSeek-V4.1-Flash / GLM-5.3-Flash / GLM-5.4 / Codex / Gemini) or local RTX 5090 (Qwen4-35B-A3B via Ollama or vLLM) via `howl run` (cross-platform Go CLI; falls back to packrun.ps1). Use this in Alpha/Beta sessions to offload heavy token loops from Opus quota.
 ---
 
-# Delegate to Low-Cost & Local Pups (`packrun`)
+# Delegate to Low-Cost & Local Pups (`howl run` / `packrun`)
 
-Use `<wolfepack-path>\packages\packrun\packrun.ps1` to offload bounded coding and research work from your Alpha (`Wolfe`) or Beta session without burning Claude API quota. All Pup runs stream live into **WolfeDen** (`http://127.0.0.1:4100`).
+Use **`howl run`** (our cross-platform Go CLI for Linux, macOS, and Windows; falls back to `<wolfepack-path>\packages\packrun\packrun.ps1` if `howl` isn't built/installed) to offload bounded coding and research work from your Alpha (`Wolfe`) or Beta session without burning Claude API quota. All Pup runs stream live into **WolfeDen** (`http://127.0.0.1:4100`).
 
 ## When to Delegate vs. Keep in Opus
 
@@ -13,35 +13,39 @@ Use `<wolfepack-path>\packages\packrun\packrun.ps1` to offload bounded coding an
   - Implementing a well-specified feature or bug fix once you have decided the design.
   - Writing or expanding unit/integration tests.
   - Mechanical multi-file refactors, renames, type annotations, lint/check fixes.
-  - Broad codebase exploration, file summarization, or locating call sites (`-PermissionMode plan`).
+  - Broad codebase exploration, file summarization, or locating call sites (`--permission-mode plan`).
 - **Keep in Alpha / Opus:**
   - Architecture, design trade-offs, and ambiguous requirements.
   - Hard cross-file root-cause debugging after a Pup gets stuck.
   - Final `git diff` review, merge decisions, and anything touching secrets, billing, auth, or production.
 
-## Choosing a Pup Model (`-Model`)
+## Choosing a Pup Model (`--model`)
 
-- `local-vllm` (`vLLM/qwen4-35b-a3b`, local GPU on `:8100`, $0) — **Default zero-cost explorer & mechanical Pup.** Use first for all read-only codebase exploration (`-PermissionMode plan`: call-site tracing, module summaries, log scans, diff pre-reads) and mechanical/boilerplate edits (docs, copy, type annotations, `ruff`/Biome lint fixes, renames, checklist audits). Supports up to 8 parallel Pups on RTX 5090 with continuous batching. Also eligible for small unit-test & 1–3 file builds once validated by the Alpha's benchmark.
+- `local-vllm` (`vLLM/qwen4-35b-a3b`, local GPU on `:8100`, $0) — **Default zero-cost explorer & mechanical Pup.** Use first for all read-only codebase exploration (`--permission-mode plan`: call-site tracing, module summaries, log scans, diff pre-reads) and mechanical/boilerplate edits (docs, copy, type annotations, `ruff`/Biome lint fixes, renames, checklist audits). Supports parallel Pups on RTX 5090 with continuous batching.
 - `glm` (`glm-5.3-flash`, OpenRouter) — **Default cloud builder Pup.** Steadiest on multi-file features, bug fixes, and test suites; follows tool rules cleanly and catches brief contradictions.
 - `deepseek` (`deepseek-v4.1-flash`, OpenRouter) — **Fast cloud builder Pup.** Fastest turnaround when tests can run; always inspect `git status` afterward for stray scratch files.
 - `glm-pro` (`glm-5.4`, OpenRouter) — **First-pass reviewer & failure debugger Pup.** Strong bug-catching and root-cause recovery; pair with Opus for final review on privacy/blocks, auth, payments, or migrations.
+- `antigravity-pro` / `antigravity-flash` / `antigravity-flash-lite` — Gemini 4 Neon / Argon / Hydrogen via OpenRouter/CCR.
+- `codex-gpt` / `codex-mini` — GPT-6.2 Sol / GPT-6 Luna via OpenRouter/CCR.
 - `local-qwen` (`qwen4:35b-a3b`, local GPU via Ollama, $0) — **Single-Pup local fallback** when vLLM isn't running.
+
+Run `howl run --help-models` (or `howl doctor --json`) anytime to verify model routes and live local runtimes.
 
 ## Low-Spend & Maintenance Mode (`~/.claude/wolfeden.json`)
 
 - **95% / 100% Quota Guard:** WolfeDen checks live Claude Code 5-hour & 7-day utilization, warns at **95%**, and activates **Alpha-Gated Low-Spend Mode** at **100%** (or manual toggle in Settings). A `UserPromptSubmit` hook (`wolfeden-spend-guard.py`) also informs active sessions on their next turn.
-- **Alpha-Gated Low-Spend Routing:** While Low-Spend Mode is active (`-ForceModel` overrides if needed):
+- **Alpha-Gated Low-Spend Routing:** While Low-Spend Mode is active (`--force-model` overrides if needed):
   1. **Alpha (Opus) is the sole gate:** Alpha plans each card, writes Pup briefs, handles every `git` fetch/commit/merge/push, runs the final diff review, and merges. Keep one Opus session rather than waking 10+ Betas; **write a handoff file and refresh Alpha context around 45–50%** rather than waiting for auto-compact.
   2. **Betas go idle until reset:** Message only Betas with work already in flight (requesting a `<=10`-line handoff). Send idle Betas a single broadcast-log line at most rather than waking them.
-  3. **Builder Pups (hard 2-try cap):** `deepseek` (`deepseek-v4.1-flash`) by default (`-Role pup -PermissionMode acceptEdits`). **Cap at 2 failed fix/test attempts on the same error**, then escalate once to `glm` (`glm-5.3-flash`); if `glm` stalls once, hand straight back to Alpha instead of burning OpenRouter loops. Pups never fetch, merge, commit, or push.
-  4. **Reviewer Pups:** `glm-pro` (`GLM-5.4`) with `-Role reviewer -PermissionMode plan` (read-only first pass before Alpha reads the diff). Must run `git status` to catch stray scratch files and out-of-scope edits, and return a concise **Must-fix / Scope-check / Verified** report.
-  5. **Qwen4 (`local-vllm`, 64k context):** Read-only exploration, summaries, and running tests only (`-PermissionMode plan`). No builds (`packrun.ps1` redirects non-`plan` Qwen4 builds to `deepseek`).
-  6. **Concurrency & Thread Tagging:** Keep at most **2–3 cards** in flight, always passing `-ParentSessionId <Alpha-session-id>` and `-Role pup|reviewer`.
-- **Maintenance Mode (only when Low-Spend is enabled):** When `maintenance_mode: true`, **all Alphas, Betas, and Pups must pause feature/task work and only run incident-watch** until Maintenance Mode is turned off.
+  3. **Builder Pups (hard 2-try cap):** `deepseek` (`deepseek-v4.1-flash`) by default (`--role pup --permission-mode acceptEdits`). **Cap at 2 failed fix/test attempts on the same error**, then escalate once to `glm` (`glm-5.3-flash`); if `glm` stalls once, hand straight back to Alpha instead of burning OpenRouter loops. Pups never fetch, merge, commit, or push.
+  4. **Reviewer Pups:** `glm-pro` (`GLM-5.4`) with `--role reviewer --permission-mode plan` (read-only first pass before Alpha reads the diff). Must run `git status` to catch stray scratch files and out-of-scope edits, and return a concise **Must-fix / Scope-check / Verified** report.
+  5. **Qwen4 (`local-vllm`, 64k context):** Read-only exploration, summaries, and running tests only (`--permission-mode plan`). No builds (`howl run` and `packrun.ps1` redirect non-`plan` Qwen4 builds to `deepseek`).
+  6. **Concurrency & Thread Tagging:** Keep at most **2–3 cards** in flight, always passing `--parent <Alpha-session-id>` and `--role pup|reviewer`.
+- **Maintenance Mode (only when Low-Spend is enabled):** When `maintenance_mode: true`, **all Alphas, Betas, and Pups must pause feature/task work and only run incident-watch** until Maintenance Mode is turned off (`howl run` refuses non-incident runs automatically with exit code 2).
 
 ## How to Write a Good Pup Brief (Critical)
 
-Flash and local models perform near-frontier when given a sharp brief and wander when given a vague one. Always write the brief to a temporary file (e.g. `$env:TEMP\pup-brief.md`) and pass `-TaskFile` (piped via stdin so multi-line prompts pass cleanly without `.cmd` truncation).
+Flash and local models perform near-frontier when given a sharp brief and wander when given a vague one. Always write the brief to a temporary file (e.g. `$env:TEMP\pup-brief.md` on Windows or `/tmp/pup-brief.md` on macOS/Linux) and pass `--task-file` (which `howl run` pipes cleanly via stdin so multi-line prompts never truncate).
 
 Every brief must include:
 1. **Goal:** One-paragraph description of the exact change or question.
@@ -52,46 +56,49 @@ Every brief must include:
 6. **Unicode / special characters:** If a task involves Unicode escapes or invisible characters (e.g. zero-width spaces), instruct the Pup to construct them with `chr(0x200B)` / explicit helper expressions rather than raw `\uXXXX` string literals so JSON tool-call decoding never writes literal invisible characters into files.
 7. **Output:** Ask for a concise summary of files changed, verification results, and any blockers.
 
-## Invoking & Resuming a Pup
+## Invoking & Resuming a Pup (`howl run`)
 
-Pass `-Label` (plus `-ParentSessionId <your-session-id> -Role pup|reviewer` so threads nest under you in **WolfeDen** at `http://127.0.0.1:4100`):
+Pass `--label` (plus `--parent <your-session-id> --role pup|reviewer` so threads nest under you in **WolfeDen** at `http://127.0.0.1:4100`). Works identically on Linux, macOS, and Windows:
 
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File "<wolfepack-path>\packages\packrun\packrun.ps1" `
-  -Model glm `
-  -Cwd "<repo-or-worktree-path>" `
-  -PermissionMode acceptEdits `
-  -Label "Add unit tests for parser" `
-  -ParentSessionId "<your-session-id>" `
-  -Role pup `
-  -MaxTurns 30 `
-  -TaskFile "$env:TEMP\pup-brief.md"
+```bash
+howl run \
+  --model glm \
+  --cwd "<repo-or-worktree-path>" \
+  --permission-mode acceptEdits \
+  --label "Add unit tests for parser" \
+  --parent "<your-session-id>" \
+  --role pup \
+  --max-turns 30 \
+  --task-file "/tmp/pup-brief.md"
 ```
 
-For read-only research/exploration or mechanical tasks on the $0 local GPU (up to 8 parallel Pups via `local-vllm`):
+For read-only research/exploration or mechanical tasks on the $0 local GPU (`local-vllm`):
 
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File "<wolfepack-path>\packages\packrun\packrun.ps1" `
-  -Model local-vllm `
-  -Cwd "<repo-or-worktree-path>" `
-  -PermissionMode plan `
-  -Label "Locate auth call sites" `
-  -ParentSessionId "<your-session-id>" `
-  -Role pup `
-  -MaxTurns 15 `
-  -TaskFile "$env:TEMP\pup-brief.md"
+```bash
+howl run \
+  --model local-vllm \
+  --cwd "<repo-or-worktree-path>" \
+  --permission-mode plan \
+  --label "Locate auth call sites" \
+  --parent "<your-session-id>" \
+  --role pup \
+  --max-turns 15 \
+  --task-file "/tmp/pup-brief.md"
 ```
 
-To follow up in the same Pup conversation (`-ResumeSessionId` from `packages\packrun\runs\<run_id>.meta.json` or the WolfeDen header):
+To follow up in the same Pup conversation (`session_id` from `packages/packrun/runs/<run_id>.meta.json` or the WolfeDen header):
 
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File "<wolfepack-path>\packages\packrun\packrun.ps1" `
-  -Model deepseek `
-  -Cwd "<repo-or-worktree-path>" `
-  -RunId "<existing-run-id>" `
-  -ResumeSessionId "<session-id>" `
-  -TaskFile "$env:TEMP\followup-brief.md"
+```bash
+howl run \
+  --model deepseek \
+  --cwd "<repo-or-worktree-path>" \
+  --run-id "<existing-run-id>" \
+  --resume "<session-id>" \
+  --task-file "/tmp/followup-brief.md"
 ```
+
+> **Windows fallback (only if `howl` is not installed yet):**  
+> `powershell -NoProfile -ExecutionPolicy Bypass -File "<wolfepack-path>\packages\packrun\packrun.ps1" -Model glm -Cwd "<path>" -PermissionMode acceptEdits -Label "..." -ParentSessionId "<id>" -Role pup -TaskFile "$env:TEMP\pup-brief.md"`
 
 ## After the Pup Returns
 

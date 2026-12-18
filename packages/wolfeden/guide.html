@@ -711,13 +711,13 @@ code, pre { font-family: var(--font-mono); }
 
       <div class="code-card">
         <div class="code-head">
-          <span>Quickstart Commands (Windows PowerShell or macOS/Linux)</span>
-          <button class="copy-btn" type="button" data-copy="git clone https://github.com/dion-hagan/wolfepack.git&#10;cd wolfepack&#10;python setup.py&#10;python packages/wolfeden/server.py --port 4100">Copy</button>
+          <span>Quickstart Commands (howl CLI — Linux, macOS &amp; Windows)</span>
+          <button class="copy-btn" type="button" data-copy="git clone https://github.com/dion-hagan/wolfepack.git&#10;cd wolfepack&#10;howl setup&#10;howl den open">Copy</button>
         </div>
         <pre><code>git clone https://github.com/dion-hagan/wolfepack.git
 cd wolfepack
-python setup.py
-python packages/wolfeden/server.py --port 4100</code></pre>
+howl setup       # or fallback: python setup.py
+howl den open    # or fallback: python packages/wolfeden/server.py --port 4100</code></pre>
       </div>
     </section>
 
@@ -1070,10 +1070,10 @@ python packages/wolfeden/server.py --port 4100</code></pre>
       <div class="code-card">
         <div class="code-head">
           <span>Pack Advisor &amp; Maintainer Release CLI</span>
-          <button class="copy-btn" type="button" data-copy="python setup.py --recommend --workload heavy --budget 40 --budget-period monthly&#10;python scripts/release.py --bump patch --notes &quot;Release summary&quot;">Copy</button>
+          <button class="copy-btn" type="button" data-copy="howl setup --recommend --workload heavy --budget 40&#10;python scripts/release.py --bump patch --notes &quot;Release summary&quot;">Copy</button>
         </div>
         <pre><code># Recommend a pack from hardware + budget
-python setup.py --recommend --workload heavy --budget 40 --budget-period monthly
+howl setup --recommend --workload heavy --budget 40   # or: python setup.py --recommend
 
 # Maintainer: bump SemVer, update CHANGELOG.md, and tag
 python scripts/release.py --bump patch --notes "Release summary"</code></pre>

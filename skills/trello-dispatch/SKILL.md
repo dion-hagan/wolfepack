@@ -89,9 +89,9 @@ merges or closes (`merged`, `closed`).
      `origin/<MAIN_BRANCH>`, every open PR (`<MIGRATION_LIST_COMMAND>`) and the roster.
    - **Choose the model:** the cheapest that fits, with evidence (files touched, risk, ambiguity).
      Write the choice and the reason in the roster row; the status report needs them.
-   - **Start the agent:** the Agent tool, `subagent_type` general-purpose, `isolation` "worktree",
+   - **Start the agent:** either the built-in Agent tool (`subagent_type` general-purpose, `isolation` "worktree",
      `run_in_background` true, the `model` and `effort` you chose, a description "card: <short
-     name>", and as its prompt [worker-brief.md](worker-brief.md) filled in. Roster row: `building`.
+     name>", and as its prompt [worker-brief.md](worker-brief.md) filled in) or dispatch externally via `howl run --role pup` (see `delegate-worker`). Roster row: `building`.
 6. Tell <MANAGER_NAME> in a few lines: what started (with model, effort and why), what is running, what
    waits and on what.
 7. Under `/loop`: with rows building, reviewing or fixing, schedule the next wake-up in 1200 to 1800

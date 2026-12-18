@@ -17,7 +17,7 @@ label and self-merge sections, and keep the rest (reporting, shell pitfalls, mem
   Wolfe makes design calls, merge order, staffing and what is ready, and tells <MANAGER_NAME> each decision
   and its reason in chat. <MANAGER_NAME> can overrule; nobody else can.
 - **Beta agents** lead domain teams at Director level, staffing Pups and managing team boards (`agents/manager-brief.md`).
-- **Pup sessions** each build one card or bounded task in their own git worktree (`agents/worker-brief.md` or `packrun`), open a PR and merge it when safe.
+- **Pup sessions** each build one card or bounded task in their own git worktree (`agents/worker-brief.md` or `howl run`, with `packrun.ps1` as a PowerShell fallback), open a PR and merge it when safe.
 - **Reviewers** are read-only agents that look at a diff and report.
 - Treat this like a real team of software engineers. A session that is unsure asks the team lead
   (or <MANAGER_NAME>, for the items in section 2), not the other way round.
@@ -317,6 +317,15 @@ conventions: `docs/memory.md`.
   Write files with the Write tool, Python or Bash.
 - **Line endings are LF** in repos here. Check `.gitattributes` before committing from Windows.
 - **Fetch and compare with origin first** (section 3) before trusting a branch or a worktree.
+
+## 17b. Using `howl` (Cross-Platform WolfePack CLI)
+
+Prefer `howl` (pre-compiled Go CLI in `packages/howl/` for Windows, macOS, and Linux) over OS-specific `.ps1`/`.sh`/`.py` wrapper scripts whenever it is installed:
+
+- **Dispatch a Pup:** `howl run --model <alias> --cwd <worktree> --permission-mode acceptEdits|plan --label "<title>" --parent <session-id> --role pup|reviewer --task-file <brief.md>` (writes WolfeDen logs cleanly across all OSes and enforces Low-Spend / Maintenance guardrails). Falls back to `packages/packrun/packrun.ps1` on Windows if `howl` is unavailable.
+- **System diagnostics:** `howl doctor --json` checks installed CLIs, live ports (`:4100` WolfeDen, `:3456` CCR, `:8100` vLLM, `:11434` Ollama), GPU/VRAM, and guardrails in one command.
+- **WolfeDen UI:** `howl den start` / `howl den open` / `howl den status --json`.
+- **Setup, sync & updates:** `howl setup --agent`, `howl install --only skills`, `howl update --channel stable|beta|latest`.
 
 ## 18. Never
 

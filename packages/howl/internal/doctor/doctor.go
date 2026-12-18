@@ -1,0 +1,303 @@
+package doctor
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/dion-hagan/wolfepack/packages/howl/internal/config"
+	"github.com/dion-hagan/wolfepack/packages/howl/internal/hardware"
+	"github.com/dion-hagan/wolfepack/packages/howl/internal/theme"
+)
+
+// ToolCheck captures a CLI binary availability check.
+type ToolCheck struct {
+	Name     string `json:"name"`
+	Label    string `json:"label"`
+	OK       bool   `json:"ok"`
+	Required bool   `json:"required"`
+	Detail   string `json:"detail"`
+	Path     string `json:"path,omitempty"`
+}
+
+// ServiceCheck captures a live HTTP port health probe.
+type ServiceCheck struct {
+	Name   string `json:"name"`
+	URL    string `json:"url"`
+	Up     bool   `json:"up"`
+	Detail string `json:"detail"`
+}
+
+// Report aggregates diagnostics across tools, services, hardware, and configs.
+type Report struct {
+	OS                   string          `json:"os"`
+	Arch                 string          `json:"arch"`
+	RepoRoot             string          `json:"repo_root"`
+	ClaudeHome           string          `json:"claude_home"`
+	DefaultCwd           string          `json:"default_cwd"`
+	Hardware             hardware.Specs  `json:"hardware"`
+	Tools                []ToolCheck     `json:"tools"`
+	Services             []ServiceCheck  `json:"services"`
+	CCRFounds            bool            `json:"ccr_found"`
+	SkillInstalled       bool            `json:"skill_installed"`
+	ConfigInstalled      bool            `json:"config_installed"`
+	WolfedenCfgExists    bool            `json:"wolfeden_config_exists"`
+	ProfilesCfgExists    bool            `json:"profiles_config_exists"`
+	AntigravityDetected  bool            `json:"antigravity_detected"`
+	LowSpendMode         bool            `json:"low_spend_mode"`
+	MaintenanceMode      bool            `json:"maintenance_mode"`
+	AutoUpdate           bool            `json:"auto_update"`
+	NgrokEnabled         bool            `json:"ngrok_enabled"`
+	MissingRequiredCount int             `json:"missing_required_count"`
+}
+
+// Run inspects tools, ports, hardware, and WolfePack files.
+func Run(paths config.Paths) Report {
+	rep := Report{
+		OS:         runtime.GOOS,
+		Arch:       runtime.GOARCH,
+		RepoRoot:   paths.RepoRoot,
+		ClaudeHome: paths.ClaudeHome,
+		DefaultCwd: config.DetectDefaultProjectsDir(paths),
+		Hardware:   hardware.Detect(),
+		CCRFounds:  paths.CCRCmd != "",
+	}
+
+	if _, err := os.Stat(filepath.Join(paths.ClaudeHome, "skills", "delegate-worker", "SKILL.md")); err == nil {
+		rep.SkillInstalled = true
+	}
+	if _, err := os.Stat(filepath.Join(paths.ClaudeHome, "wolfepack.config.yaml")); err == nil {
+		rep.ConfigInstalled = true
+	}
+	if _, err := os.Stat(paths.WolfedenCfg); err == nil {
+		rep.WolfedenCfgExists = true
+	}
+	if _, err := os.Stat(paths.ProfilesCfg); err == nil {
+		rep.ProfilesCfgExists = true
+	}
+	rep.LowSpendMode, rep.MaintenanceMode = config.ReadLowSpendFlags(paths.WolfedenCfg)
+	if raw, err := config.LoadWolfedenRaw(paths.WolfedenCfg); err == nil {
+		rep.AutoUpdate, _ = raw["auto_update"].(bool)
+		rep.NgrokEnabled, _ = raw["ngrok_enabled"].(bool)
+	}
+
+	// Check Antigravity IDE transcripts directory.
+	agDir := filepath.Join(paths.HomeDir, ".gemini", "antigravity", "conversations")
+	if entries, err := os.ReadDir(agDir); err == nil && len(entries) > 0 {
+		rep.AntigravityDetected = true
+	}
+
+	pyCmd := "python3"
+	if runtime.GOOS == "windows" {
+		pyCmd = "python"
+	}
+	toolSpecs := []struct {
+		name     string
+		label    string
+		bin      string
+		args     []string
+		required bool
+	}{
+		{"git", "Git", "git", []string{"--version"}, true},
+		{"gh", "GitHub CLI (gh)", "gh", []string{"--version"}, true},
+		{"python", "Python 3", pyCmd, []string{"--version"}, true},
+		{"claude", "Claude Code CLI", "claude", []string{"--version"}, true},
+		{"node", "Node.js (CCR)", "node", []string{"--version"}, false},
+		{"ollama", "Ollama (Local GPU)", "ollama", []string{"--version"}, false},
+		{"ngrok", "ngrok (Remote Mobile)", "ngrok", []string{"version"}, false},
+		{"go", "Go Toolchain", "go", []string{"version"}, false},
+	}
+
+	for _, spec := range toolSpecs {
+		tc := ToolCheck{
+			Name:     spec.name,
+			Label:    spec.label,
+			Required: spec.required,
+		}
+		bin := config.LookPathSimple(spec.bin)
+		if bin == "" && spec.name == "python" {
+			for _, alt := range []string{"python", "python3", "py"} {
+				if p := config.LookPathSimple(alt); p != "" {
+					bin = p
+					break
+				}
+			}
+		}
+		if bin == "" {
+			tc.Detail = "not installed"
+			if tc.Required {
+				rep.MissingRequiredCount++
+			}
+		} else {
+			tc.Path = bin
+			ok, out := runQuick(bin, spec.args...)
+			tc.OK = ok
+			if out == "" && ok {
+				out = "installed"
+			} else if out == "" {
+				out = "check failed"
+			}
+			if len(out) > 48 {
+				out = out[:48]
+			}
+			tc.Detail = out
+			if !tc.OK && tc.Required {
+				rep.MissingRequiredCount++
+			}
+		}
+		rep.Tools = append(rep.Tools, tc)
+	}
+
+	// Probe gh auth status.
+	ghAuth := ToolCheck{Name: "gh_auth", Label: "GitHub Auth", Required: true}
+	if config.LookPathSimple("gh") != "" {
+		ok, _ := runQuick("gh", "auth", "status")
+		ghAuth.OK = ok
+		if ok {
+			ghAuth.Detail = "logged in"
+		} else {
+			ghAuth.Detail = "run: gh auth login"
+			rep.MissingRequiredCount++
+		}
+	} else {
+		ghAuth.Detail = "install gh first"
+		rep.MissingRequiredCount++
+	}
+	rep.Tools = append(rep.Tools, ghAuth)
+
+	// Probe local HTTP services.
+	svcSpecs := []struct {
+		name string
+		url  string
+	}{
+		{"WolfeDen UI", "http://127.0.0.1:4100/api/config"},
+		{"CCR Router", "http://127.0.0.1:3456/"},
+		{"vLLM Server", "http://127.0.0.1:8100/v1/models"},
+		{"Ollama Server", "http://127.0.0.1:11434/api/tags"},
+	}
+	for _, s := range svcSpecs {
+		up, code := probeHTTP(s.url)
+		det := "offline"
+		if up {
+			det = fmt.Sprintf("listening (HTTP %d)", code)
+		}
+		rep.Services = append(rep.Services, ServiceCheck{
+			Name:   s.name,
+			URL:    s.url,
+			Up:     up,
+			Detail: det,
+		})
+	}
+
+	return rep
+}
+
+// Render formats a cozy Lipgloss diagnostic view for humans.
+func Render(t *theme.Theme, rep Report) string {
+	var b strings.Builder
+	b.WriteString(t.MiniHeader("howl doctor", "WolfePack hearth & system diagnostics"))
+	b.WriteString("\n\n")
+
+	sysLines := []string{
+		fmt.Sprintf("  OS / Arch   : %s (%s, %d CPU cores)", rep.OS, rep.Arch, rep.Hardware.CPUCores),
+		fmt.Sprintf("  GPU / SoC   : %s", rep.Hardware.GPUName),
+		fmt.Sprintf("  Repo Root   : %s", valueOrFallback(rep.RepoRoot, "(not found — pass --repo)")),
+		fmt.Sprintf("  Projects Dir: %s", rep.DefaultCwd),
+		"---",
+	}
+	for _, tc := range rep.Tools {
+		kind := "optional"
+		if tc.OK {
+			kind = "ok"
+		} else if tc.Required {
+			kind = "missing"
+		}
+		sysLines = append(sysLines, fmt.Sprintf("  %s %-22s %s", t.Badge(kind, ""), tc.Label, t.Muted.Render(tc.Detail)))
+	}
+	ccrKind, ccrTxt := "warn", "not detected (needed for OpenRouter/vLLM Pups)"
+	if rep.CCRFounds {
+		ccrKind, ccrTxt = "ok", "detected"
+	}
+	sysLines = append(sysLines, fmt.Sprintf("  %s %-22s %s", t.Badge(ccrKind, ""), "Claude Code Router", t.Muted.Render(ccrTxt)))
+
+	skillKind, skillTxt := "pending", "run: howl install"
+	if rep.SkillInstalled {
+		skillKind, skillTxt = "ok", "installed in ~/.claude/skills"
+	}
+	sysLines = append(sysLines, fmt.Sprintf("  %s %-22s %s", t.Badge(skillKind, ""), "delegate-worker skill", t.Muted.Render(skillTxt)))
+
+	agKind, agTxt := "optional", "none found (~/.gemini/antigravity)"
+	if rep.AntigravityDetected {
+		agKind, agTxt = "ok", "transcripts detected"
+	}
+	sysLines = append(sysLines, fmt.Sprintf("  %s %-22s %s", t.Badge(agKind, ""), "Antigravity (Neon)", t.Muted.Render(agTxt)))
+
+	b.WriteString(t.Box("PACK WORKSTATION & TOOLS", sysLines, theme.ColorCyan))
+	b.WriteString("\n\n")
+
+	var svcLines []string
+	for _, s := range rep.Services {
+		kind := "warn"
+		if s.Up {
+			kind = "ok"
+		}
+		svcLines = append(svcLines, fmt.Sprintf("  %s %-18s %s", t.Badge(kind, ""), s.Name, t.Muted.Render(s.Detail)))
+	}
+	modeStr := "normal"
+	if rep.MaintenanceMode {
+		modeStr = "MAINTENANCE MODE (incident-watch only)"
+	} else if rep.LowSpendMode {
+		modeStr = "LOW-SPEND MODE (Alpha-gated)"
+	}
+	svcLines = append(svcLines, "---")
+	svcLines = append(svcLines, fmt.Sprintf("  Spend Guard : %s", t.Bold.Render(modeStr)))
+	svcLines = append(svcLines, fmt.Sprintf("  Auto-Update : %v   Remote ngrok : %v", rep.AutoUpdate, rep.NgrokEnabled))
+
+	b.WriteString(t.Box("LIVE SERVICES & GUARDRAILS", svcLines, theme.ColorAmber))
+	b.WriteString("\n")
+	return b.String()
+}
+
+func runQuick(bin string, args ...string) (bool, string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, args...)
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	err := cmd.Run()
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	first := ""
+	for _, ln := range lines {
+		ln = strings.TrimSpace(ln)
+		if ln != "" {
+			first = ln
+			break
+		}
+	}
+	return err == nil, first
+}
+
+func probeHTTP(url string) (bool, int) {
+	client := &http.Client{Timeout: 450 * time.Millisecond}
+	resp, err := client.Get(url)
+	if err != nil {
+		return false, 0
+	}
+	_ = resp.Body.Close()
+	return resp.StatusCode < 500, resp.StatusCode
+}
+
+func valueOrFallback(v, fb string) string {
+	if strings.TrimSpace(v) == "" {
+		return fb
+	}
+	return v
+}

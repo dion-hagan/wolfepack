@@ -38,6 +38,16 @@ To check on running Alpha/Beta/Pup threads from your phone:
 
 ## Usage
 
+```bash
+# Preferred cross-platform CLI (Linux, macOS, Windows):
+howl den open
+# Check status / start server only:
+howl den start
+howl den status
+```
+
+Fallback scripts:
+
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\start-wolfeden.ps1 -OpenBrowser
 # or:

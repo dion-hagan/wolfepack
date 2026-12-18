@@ -16,7 +16,7 @@
   stops (`packrun` Pups run in separate processes). Talk to built-in Pups through the lead.
 - **Start a Pup** with the Agent tool (`subagent_type` general-purpose, `isolation: "worktree"`,
   `run_in_background: true`, a `model`, an `effort`, a description such as "card: <short name>",
-  and `agents/worker-brief.md` as the prompt) or dispatch via `packrun.ps1 -Role pup`.
+  and `agents/worker-brief.md` as the prompt) or dispatch via `howl run --role pup` (or legacy `packrun.ps1 -Role pup` on Windows).
 - The Alpha or Beta hands out migration numbers, so two Pups never take the same one.
 
 ## The model by the work

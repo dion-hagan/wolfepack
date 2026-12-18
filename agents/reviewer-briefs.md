@@ -118,9 +118,9 @@ in the format above.
 
 ---
 
-## Low-Spend first-pass reviewer (`glm-pro`, `-PermissionMode plan`)
+## Low-Spend first-pass reviewer (`glm-pro`, `--permission-mode plan`)
 
-When WolfeDen Low-Spend Mode is active, run a read-only first-pass review with `packrun.ps1 -Model glm-pro -Role reviewer -PermissionMode plan` before Alpha reads the diff:
+When WolfeDen Low-Spend Mode is active, run a read-only first-pass review with `howl run --model glm-pro --role reviewer --permission-mode plan` (or legacy `packrun.ps1 -Model glm-pro -Role reviewer -PermissionMode plan`) before Alpha reads the diff:
 
 1. Run `git status` to flag any stray scratch files (especially after `deepseek-v4.1-flash` builds) or out-of-scope edits outside the card's brief.
 2. Inspect `git diff` and the latest test/check output (no edits, commits, or pushes).
