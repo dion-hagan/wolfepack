@@ -576,24 +576,43 @@ def _append_id_capped(id_list, tid, limit=500):
         del id_list[:-limit]
 
 
-def _set_thread_archived(thread_id, archived, alias_ids=None):
-    """Atomically archive or unarchive one thread under _WOLFEDEN_CONFIG_LOCK."""
-    tid = _validate_thread_id(thread_id)
+def _canonical_pref_keys(tid, alias_ids=None):
+    """Resolve tid to its canonical id and collect every stale key that must be cleaned up.
+
+    Returns (tid, extra_keys) where extra_keys holds the pre-canonicalization id, any
+    validated caller-supplied alias ids, and every alias currently mapped to the
+    canonical id — everything except the canonical id itself.
+    """
+    tid = _validate_thread_id(tid)
     if not tid:
         raise ValueError("invalid session id")
-    if not isinstance(archived, bool):
-        raise ValueError("archived must be a boolean")
     extra_keys = set()
     if isinstance(alias_ids, (list, tuple, set)):
         for raw_a in alias_ids:
             aid = _validate_thread_id(raw_a)
             if aid:
                 extra_keys.add(aid)
+    canon_tid = _canonical_id_for_alias(tid)
+    if canon_tid != tid:
+        extra_keys.add(tid)
+        tid = canon_tid
+    extra_keys.update(_aliases_for_canonical(tid))
+    extra_keys.discard(tid)
+    return tid, extra_keys
+
+
+def _set_thread_archived(thread_id, archived, alias_ids=None):
+    """Atomically archive or unarchive one thread under _WOLFEDEN_CONFIG_LOCK."""
+    tid, extra_keys = _canonical_pref_keys(thread_id, alias_ids)
+    if not isinstance(archived, bool):
+        raise ValueError("archived must be a boolean")
     with _WOLFEDEN_CONFIG_LOCK:
         cfg = _read_wolfeden_config()
         archived_ids = _clean_id_list(cfg.get("archived_ids"))
         pinned_ids = _clean_id_list(cfg.get("pinned_ids"))
         if archived:
+            # Drop stale alias entries first so the canonical id counts once toward the cap.
+            archived_ids = [x for x in archived_ids if x not in extra_keys]
             _append_id_capped(archived_ids, tid)
             remove_pins = {tid} | extra_keys
             pinned_ids = [x for x in pinned_ids if x not in remove_pins]
@@ -623,23 +642,27 @@ def _set_threads_archived(thread_ids, archived):
         raise ValueError("archived must be a boolean")
     valid_ids = []
     seen = set()
+    alias_keys = set()
     for raw_id in thread_ids:
-        tid = _validate_thread_id(raw_id)
-        if not tid:
-            raise ValueError("invalid session id")
+        tid, extra = _canonical_pref_keys(raw_id)
         if tid not in seen:
             seen.add(tid)
             valid_ids.append(tid)
+        alias_keys.update(extra)
     with _WOLFEDEN_CONFIG_LOCK:
         cfg = _read_wolfeden_config()
         archived_ids = _clean_id_list(cfg.get("archived_ids"))
         pinned_ids = _clean_id_list(cfg.get("pinned_ids"))
         if archived:
+            # Drop stale alias entries first so each canonical id counts once toward the cap.
+            archived_ids = [x for x in archived_ids if x not in alias_keys]
             for tid in valid_ids:
                 _append_id_capped(archived_ids, tid)
-            pinned_ids = [x for x in pinned_ids if x not in seen]
+            remove_pins = seen | alias_keys
+            pinned_ids = [x for x in pinned_ids if x not in remove_pins]
         else:
-            archived_ids = [x for x in archived_ids if x not in seen]
+            remove_arch = seen | alias_keys
+            archived_ids = [x for x in archived_ids if x not in remove_arch]
         prefs_ver = _next_prefs_version(cfg)
         _write_wolfeden_config({"archived_ids": archived_ids, "pinned_ids": pinned_ids, "prefs_version": prefs_ver})
     _SIDEBAR_SSE_HUB.publish("prefs", {"archived_ids": archived_ids, "pinned_ids": pinned_ids, "prefs_version": prefs_ver})
@@ -654,22 +677,16 @@ def _set_threads_archived(thread_ids, archived):
 
 def _set_thread_pinned(thread_id, pinned, alias_ids=None):
     """Atomically pin or unpin one thread under _WOLFEDEN_CONFIG_LOCK."""
-    tid = _validate_thread_id(thread_id)
-    if not tid:
-        raise ValueError("invalid session id")
+    tid, extra_keys = _canonical_pref_keys(thread_id, alias_ids)
     if not isinstance(pinned, bool):
         raise ValueError("pinned must be a boolean")
-    extra_keys = set()
-    if isinstance(alias_ids, (list, tuple, set)):
-        for raw_a in alias_ids:
-            aid = _validate_thread_id(raw_a)
-            if aid:
-                extra_keys.add(aid)
     with _WOLFEDEN_CONFIG_LOCK:
         cfg = _read_wolfeden_config()
         pinned_ids = _clean_id_list(cfg.get("pinned_ids"))
         archived_ids = _clean_id_list(cfg.get("archived_ids"))
         if pinned:
+            # Drop stale alias entries first so the canonical id counts once toward the cap.
+            pinned_ids = [x for x in pinned_ids if x not in extra_keys]
             _append_id_capped(pinned_ids, tid)
             remove_arch = {tid} | extra_keys
             archived_ids = [x for x in archived_ids if x not in remove_arch]
@@ -10318,6 +10335,25 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self._json(400, {"error": "default_cwd must be a non-empty string"})
                 return
             updates["default_cwd"] = str(pathlib.Path(dc.strip()).expanduser())
+        def _stale_prefs_response(cur_cfg, cur_ver):
+            self._json(409, {
+                "error": "stale or missing expected_prefs_version; use /api/sessions/<id>/archive or /api/sessions/<id>/pin",
+                "archived_ids": _clean_id_list(cur_cfg.get("archived_ids")),
+                "pinned_ids": _clean_id_list(cur_cfg.get("pinned_ids")),
+                "prefs_version": cur_ver,
+            })
+
+        expected_ver = payload.get("expected_prefs_version")
+        has_pref_lists = "pinned_ids" in payload or "archived_ids" in payload
+        if has_pref_lists:
+            # A stale tab may post a whole pref list it read long ago, silently clobbering
+            # newer archives/pins. Reject that before any side-effect (warm pool shutdown,
+            # config write, SSE) unless the caller proves it saw the current version.
+            cur_cfg = _read_wolfeden_config()
+            cur_ver = _read_prefs_version(cur_cfg)
+            if not isinstance(expected_ver, int) or isinstance(expected_ver, bool) or expected_ver != cur_ver:
+                _stale_prefs_response(cur_cfg, cur_ver)
+                return
         if "pinned_ids" in payload:
             if not isinstance(payload["pinned_ids"], list) or not all(isinstance(x, str) for x in payload["pinned_ids"]):
                 self._json(400, {"error": "pinned_ids must be a list of strings"})
@@ -10506,10 +10542,20 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if updates:
             try:
                 if "pinned_ids" in updates or "archived_ids" in updates:
+                    stale_cfg = None
                     with _WOLFEDEN_CONFIG_LOCK:
                         cur_cfg = _read_wolfeden_config()
-                        updates["prefs_version"] = _next_prefs_version(cur_cfg)
-                        saved = _write_wolfeden_config(updates)
+                        # Re-check under the lock: another writer may have bumped the version
+                        # between the early guard and here (TOCTOU), which would make this
+                        # stale-tab payload clobber their change.
+                        if _read_prefs_version(cur_cfg) != expected_ver:
+                            stale_cfg = cur_cfg
+                        else:
+                            updates["prefs_version"] = _next_prefs_version(cur_cfg)
+                            saved = _write_wolfeden_config(updates)
+                    if stale_cfg is not None:
+                        _stale_prefs_response(stale_cfg, _read_prefs_version(stale_cfg))
+                        return
                     prefs_broadcast = {
                         "archived_ids": _clean_id_list(saved.get("archived_ids")),
                         "pinned_ids": _clean_id_list(saved.get("pinned_ids")),

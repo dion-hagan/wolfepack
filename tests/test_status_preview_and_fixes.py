@@ -940,7 +940,10 @@ class ReviewHardeningRegressionTests(unittest.TestCase):
             try:
                 with mock.patch.object(_server, "_SIDEBAR_SSE_HUB", hub):
                     h = _FakeHandler()
-                    h._post_config({"archived_ids": ["harness:legacy-1"]})
+                    h._post_config({
+                        "archived_ids": ["harness:legacy-1"],
+                        "expected_prefs_version": r3["prefs_version"],
+                    })
                     self.assertEqual(h.responses[-1][0], 200)
                     ev_name, payload = q1.get(timeout=1.0)
                     self.assertEqual(ev_name, "prefs")
@@ -952,6 +955,150 @@ class ReviewHardeningRegressionTests(unittest.TestCase):
             finally:
                 hub.unsubscribe(q1)
                 hub.unsubscribe(q2)
+
+    def test_legacy_config_pref_lists_require_current_expected_prefs_version(self):
+        with mock.patch.object(_server, "WOLFEDEN_CONFIG_PATH", self.cfg_path), \
+             mock.patch.object(_server, "DEMO_MODE", False):
+            _server._write_wolfeden_config({"archived_ids": ["harness:keep-1"], "pinned_ids": ["harness:keep-2"]})
+            cur_ver = _server._read_prefs_version(_server._read_wolfeden_config())
+            before = self.cfg_path.read_text(encoding="utf-8")
+
+            hub = _server._SidebarSseHub(max_subscribers=4)
+            q = hub.subscribe()
+            self.assertIsNotNone(q)
+            try:
+                with mock.patch.object(_server, "_SIDEBAR_SSE_HUB", hub):
+                    # Missing version -> 409 with current server state, no write, no SSE.
+                    for bad_payload in (
+                        {"archived_ids": ["harness:stale"]},
+                        {"pinned_ids": ["harness:stale"]},
+                        {"archived_ids": ["harness:stale"], "expected_prefs_version": cur_ver + 1},
+                        {"archived_ids": ["harness:stale"], "expected_prefs_version": True},
+                        {"archived_ids": ["harness:stale"], "expected_prefs_version": False},
+                        {"archived_ids": ["harness:stale"], "expected_prefs_version": "0"},
+                        {"archived_ids": ["harness:stale"], "expected_prefs_version": None},
+                    ):
+                        h = _FakeHandler()
+                        h._post_config(dict(bad_payload))
+                        self.assertEqual(h.responses[-1][0], 409, bad_payload)
+                        body = h.responses[-1][1]
+                        self.assertIn("error", body)
+                        self.assertEqual(body["archived_ids"], ["harness:keep-1"])
+                        self.assertEqual(body["pinned_ids"], ["harness:keep-2"])
+                        self.assertEqual(body["prefs_version"], cur_ver)
+                        # Untouched on disk and no SSE published.
+                        self.assertEqual(self.cfg_path.read_text(encoding="utf-8"), before)
+                        with self.assertRaises(Exception):
+                            q.get(timeout=0.1)
+
+                    # Matching version -> 200, write, version bump, SSE prefs.
+                    h = _FakeHandler()
+                    h._post_config({"archived_ids": ["harness:keep-1", "harness:new-3"], "expected_prefs_version": cur_ver})
+                    self.assertEqual(h.responses[-1][0], 200)
+                    ev_name, payload = q.get(timeout=1.0)
+                    self.assertEqual(ev_name, "prefs")
+                    self.assertIn("harness:new-3", payload["archived_ids"])
+                    self.assertGreater(payload["prefs_version"], cur_ver)
+
+                    # Non-pref config write needs no version and preserves pref lists.
+                    after_ver = payload["prefs_version"]
+                    h = _FakeHandler()
+                    h._post_config({"auto_archive_pups": False})
+                    self.assertEqual(h.responses[-1][0], 200)
+                    saved = json.loads(self.cfg_path.read_text(encoding="utf-8"))
+                    self.assertEqual(saved["prefs_version"], after_ver)
+                    self.assertIn("harness:new-3", saved["archived_ids"])
+                    self.assertEqual(saved["pinned_ids"], ["harness:keep-2"])
+            finally:
+                hub.unsubscribe(q)
+
+    def test_legacy_config_pref_list_version_recheck_under_lock(self):
+        """A version bump between the early guard and the locked write must still 409 (TOCTOU)."""
+        with mock.patch.object(_server, "WOLFEDEN_CONFIG_PATH", self.cfg_path), \
+             mock.patch.object(_server, "DEMO_MODE", False):
+            _server._write_wolfeden_config({"archived_ids": ["harness:keep-1"]})
+            cur_ver = _server._read_prefs_version(_server._read_wolfeden_config())
+            before = self.cfg_path.read_text(encoding="utf-8")
+
+            real_read = _server._read_wolfeden_config
+            calls = {"n": 0}
+
+            def _read_racing():
+                # First read is the early guard (sees cur_ver); every later read reports the
+                # version a concurrent writer bumped, as if it won the race in between.
+                calls["n"] += 1
+                cfg = dict(real_read())
+                if calls["n"] >= 2:
+                    cfg["prefs_version"] = cur_ver + 1
+                return cfg
+
+            hub = _server._SidebarSseHub(max_subscribers=4)
+            q = hub.subscribe()
+            try:
+                with mock.patch.object(_server, "_SIDEBAR_SSE_HUB", hub), \
+                     mock.patch.object(_server, "_read_wolfeden_config", side_effect=_read_racing):
+                    h = _FakeHandler()
+                    h._post_config({"archived_ids": ["harness:stale"], "expected_prefs_version": cur_ver})
+                    self.assertEqual(h.responses[-1][0], 409)
+                    self.assertEqual(h.responses[-1][1]["prefs_version"], cur_ver + 1)
+                    self.assertEqual(h.responses[-1][1]["archived_ids"], ["harness:keep-1"])
+                    with self.assertRaises(Exception):
+                        q.get(timeout=0.1)
+            finally:
+                hub.unsubscribe(q)
+
+            # The stale payload never reached disk and the version was not bumped.
+            saved = json.loads(self.cfg_path.read_text(encoding="utf-8"))
+            self.assertNotIn("harness:stale", saved["archived_ids"])
+            self.assertEqual(saved["archived_ids"], ["harness:keep-1"])
+            self.assertEqual(self.cfg_path.read_text(encoding="utf-8"), before)
+
+    def test_archive_pin_canonical_alias_consistency(self):
+        canon = "harness:canon-1"
+        alias = "antigravity:canon-1"
+        with mock.patch.object(_server, "WOLFEDEN_CONFIG_PATH", self.cfg_path):
+            with _server._ALIAS_MAP_LOCK:
+                _server._ALIAS_TO_CANONICAL[alias] = canon
+            try:
+                # Archiving via the alias stores the canonical id, once.
+                res = _server._set_thread_archived(alias, True)
+                self.assertEqual(res["id"], canon)
+                self.assertEqual(res["archived_ids"], [canon])
+
+                # Archiving the canonical id with the alias listed adds no duplicate slot.
+                res = _server._set_thread_archived(canon, True, alias_ids=[alias])
+                self.assertEqual(res["archived_ids"], [canon])
+
+                # A stale alias entry left on disk is folded into the canonical id.
+                _server._write_wolfeden_config({"archived_ids": [alias]})
+                res = _server._set_thread_archived(canon, True)
+                self.assertEqual(res["archived_ids"], [canon])
+
+                # Unarchiving via the alias clears the canonical entry too.
+                res = _server._set_thread_archived(alias, False)
+                self.assertEqual(res["archived_ids"], [])
+                # Unarchiving via the canonical id clears an alias-keyed entry too.
+                _server._write_wolfeden_config({"archived_ids": [alias]})
+                res = _server._set_thread_archived(canon, False)
+                self.assertEqual(res["archived_ids"], [])
+
+                # Pinning mirrors the same canonical/alias normalization.
+                res = _server._set_thread_pinned(alias, True)
+                self.assertEqual(res["id"], canon)
+                self.assertEqual(res["pinned_ids"], [canon])
+                res = _server._set_thread_pinned(canon, True, alias_ids=[alias])
+                self.assertEqual(res["pinned_ids"], [canon])
+                res = _server._set_thread_pinned(alias, False)
+                self.assertEqual(res["pinned_ids"], [])
+
+                # Batch archive canonicalizes alias ids and drops stale alias entries.
+                _server._write_wolfeden_config({"archived_ids": [alias]})
+                res = _server._set_threads_archived([alias, canon], True)
+                self.assertEqual(res["updated_ids"], [canon])
+                self.assertEqual(res["archived_ids"], [canon])
+            finally:
+                with _server._ALIAS_MAP_LOCK:
+                    _server._ALIAS_TO_CANONICAL.pop(alias, None)
 
     def test_antigravity_multi_root_dedup_and_three_node_cycle_rejection(self):
         ide_brain = self.tmp_path / "ide_brain"

@@ -7017,6 +7017,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
     newCwdEdited: false,
     pinnedIds: new Set(),
     archivedIds: new Set(),
+    configLoaded: false,
     manualUnarchivedIds: new Set(),
     manualUnarchivedCouncils: new Set(),
     autoArchivePups: true,
@@ -8389,7 +8390,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
   }
 
   function isUnread(s) {
-    if (!s || state.archivedIds.has(s.id)) return false;
+    if (!s || isThreadArchived(s)) return false;
     if (s.id === state.activeId && state.view === "threads" && !document.hidden) return false;
     const updated = sessionTs(s);
     const seen = Number(state.lastSeen[s.id] || 0);
@@ -8412,7 +8413,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
     let unread = 0;
     let running = 0;
     for (const s of state.sessions) {
-      if (state.archivedIds.has(s.id)) continue;
+      if (isThreadArchived(s)) continue;
       if (s.status === "running") running += 1;
       if (isUnread(s)) unread += 1;
     }
@@ -8431,28 +8432,46 @@ table.usage-table tr:last-child td { border-bottom: none; }
   }
 
   function applyServerThreadPrefs(data) {
-    if (!data || typeof data !== "object") return;
+    if (!data || typeof data !== "object") return false;
     if (typeof data.prefs_version === "number" && Number.isFinite(data.prefs_version)) {
-      if (data.prefs_version < state.lastPrefsVersion) return;
+      if (data.prefs_version < state.lastPrefsVersion) return false;
       state.lastPrefsVersion = data.prefs_version;
     }
+    let changed = false;
     if (Array.isArray(data.pinned_ids)) {
+      const prevPins = new Set(state.pinnedIds);
       const nextPins = new Set(data.pinned_ids);
       state.pendingPinOps.forEach(function (op, tid) {
         if (op.wanted) nextPins.add(tid);
         else nextPins.delete(tid);
+        if (!op.wanted && Array.isArray(op.aliasIds)) {
+          for (const aid of op.aliasIds) nextPins.delete(aid);
+        }
       });
       state.pinnedIds = nextPins;
+      changed = changed || prevPins.size !== nextPins.size
+        || Array.from(prevPins).some(function (pid) { return !nextPins.has(pid); });
     }
     if (Array.isArray(data.archived_ids)) {
+      const prevArch = new Set(state.archivedIds);
       const nextArch = new Set(data.archived_ids);
       state.pendingArchiveOps.forEach(function (op, tid) {
         if (op.wanted) nextArch.add(tid);
         else nextArch.delete(tid);
+        if (!op.wanted && Array.isArray(op.aliasIds)) {
+          for (const aid of op.aliasIds) nextArch.delete(aid);
+        }
       });
       state.archivedIds = nextArch;
+      changed = changed || prevArch.size !== nextArch.size
+        || Array.from(prevArch).some(function (aid) { return !nextArch.has(aid); });
     }
     syncThreadPrefsStorage();
+    if (changed) {
+      if (typeof el !== "undefined" && el.sessionList) renderSidebar();
+      if (state.activeMeta) updateHeader(state.activeMeta);
+    }
+    return changed;
   }
 
   async function persistThreadPin(id, wantedPinned, aliasIds, seq) {
@@ -8553,12 +8572,13 @@ table.usage-table tr:last-child td { border-bottom: none; }
     if (wantedPinned) {
       state.pinnedIds.add(id);
       state.archivedIds.delete(id);
-      state.pendingArchiveOps.set(id, { wanted: false, seq: seq });
+      for (const aid of aliasIds) state.archivedIds.delete(aid);
+      state.pendingArchiveOps.set(id, { wanted: false, seq: seq, aliasIds: aliasIds });
     } else {
       state.pinnedIds.delete(id);
       for (const aid of aliasIds) state.pinnedIds.delete(aid);
     }
-    state.pendingPinOps.set(id, { wanted: wantedPinned, seq: seq });
+    state.pendingPinOps.set(id, { wanted: wantedPinned, seq: seq, aliasIds: aliasIds });
     syncThreadPrefsStorage();
     persistThreadPin(id, wantedPinned, aliasIds, seq);
     renderSidebar();
@@ -8568,28 +8588,30 @@ table.usage-table tr:last-child td { border-bottom: none; }
   function toggleArchive(id) {
     if (!id) return;
     const seq = ++state.prefOpSeq;
-    const wantedArchived = !state.archivedIds.has(id);
+    const matched = (state.sessions || []).find(function (s) { return s && s.id === id; });
+    const aliasIds = matched && Array.isArray(matched.alias_ids) ? matched.alias_ids : [];
+    const wantedArchived = matched ? !isThreadArchived(matched) : !state.archivedIds.has(id);
     if (wantedArchived) {
       state.archivedIds.add(id);
       state.manualUnarchivedIds.delete(id);
       state.pinnedIds.delete(id);
-      state.pendingPinOps.set(id, { wanted: false, seq: seq });
+      for (const aid of aliasIds) state.pinnedIds.delete(aid);
+      state.pendingPinOps.set(id, { wanted: false, seq: seq, aliasIds: aliasIds });
     } else {
       state.archivedIds.delete(id);
+      for (const aid of aliasIds) state.archivedIds.delete(aid);
       state.manualUnarchivedIds.add(id);
     }
-    state.pendingArchiveOps.set(id, { wanted: wantedArchived, seq: seq });
+    state.pendingArchiveOps.set(id, { wanted: wantedArchived, seq: seq, aliasIds: aliasIds });
     try { localStorage.setItem(MANUAL_UNARCHIVE_KEY, JSON.stringify(Array.from(state.manualUnarchivedIds))); } catch (_) {}
     syncThreadPrefsStorage();
-    const matched = (state.sessions || []).find(function (s) { return s && s.id === id; });
-    const aliasIds = matched && Array.isArray(matched.alias_ids) ? matched.alias_ids : [];
     persistThreadArchive(id, wantedArchived, aliasIds, seq);
     renderSidebar();
     updateHeader(state.activeMeta);
   }
 
   function maybeAutoArchivePups(sessions) {
-    if (!state.autoArchivePups || !Array.isArray(sessions) || !sessions.length) return false;
+    if (!state.configLoaded || !state.autoArchivePups || !Array.isArray(sessions) || !sessions.length) return false;
     const toArchive = [];
     for (const s of sessions) {
       if (!s || !s.id) continue;
@@ -8597,7 +8619,9 @@ table.usage-table tr:last-child td { border-bottom: none; }
       const nr = normalizeRole(s.role);
       if (nr !== "pup" && nr !== "reviewer") continue;
       if (s.status !== "done" && s.status !== "idle") continue;
-      if (s.id === state.activeId || state.pinnedIds.has(s.id) || state.manualUnarchivedIds.has(s.id) || state.archivedIds.has(s.id)) continue;
+      const manualUnarchived = state.manualUnarchivedIds.has(s.id)
+        || (Array.isArray(s.alias_ids) && s.alias_ids.some(function (aid) { return state.manualUnarchivedIds.has(aid); }));
+      if (s.id === state.activeId || isThreadPinned(s) || isThreadArchived(s) || manualUnarchived) continue;
       state.archivedIds.add(s.id);
       toArchive.push(s.id);
     }
@@ -8736,7 +8760,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
       ? '<span class="status-badge-partial" title="Reached MaxTurns with wrap-up summary">Partial</span>'
       : "";
     const unreadHtml = isUnread(s) ? '<span class="unread-dot" title="New activity"></span>' : "";
-    const isPinned = state.pinnedIds.has(s.id);
+    const isPinned = isThreadPinned(s);
     const menuOpen = state.openMenuForId === s.id;
     const prInfo = prPillData(s.pr);
     const prHtml = (prInfo && tagVisible("pr"))
@@ -8880,6 +8904,13 @@ table.usage-table tr:last-child td { border-bottom: none; }
     return aliases.some(function (aid) { return state.pinnedIds.has(aid); });
   }
 
+  function isThreadArchived(s) {
+    if (!s) return false;
+    if (state.archivedIds.has(s.id)) return true;
+    const aliases = Array.isArray(s.alias_ids) ? s.alias_ids : [];
+    return aliases.some(function (aid) { return state.archivedIds.has(aid); });
+  }
+
   function projectForThread(threadId) {
     if (!threadId) return null;
     const pid = directProjectIdFor(threadId);
@@ -8974,7 +9005,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
       }
     }
 
-    const archSessCount = state.sessions.filter(function (s) { return state.archivedIds.has(s.id) && matchesPackIsolation(s); }).length;
+    const archSessCount = state.sessions.filter(function (s) { return isThreadArchived(s) && matchesPackIsolation(s); }).length;
     const archCouncilCount = (state.councils || []).filter(function (c) { return Boolean(c.archived); }).length;
     const archCount = archSessCount + archCouncilCount;
     el.archiveFilterBtn.textContent = archCount > 0 ? "Archived (" + archCount + ")" : "Archived";
@@ -9043,7 +9074,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
 
     if (state.showArchived) {
       const archivedRows = state.sessions.filter(function (s) {
-        return state.archivedIds.has(s.id) && matchesControls(s);
+        return isThreadArchived(s) && matchesControls(s);
       });
       const frag = document.createDocumentFragment();
       if (archivedRows.length) {
@@ -9066,7 +9097,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
 
     if (hasFilter) {
       const filtered = state.sessions.filter(function (s) {
-        if (!q && state.archivedIds.has(s.id)) return false;
+        if (!q && isThreadArchived(s)) return false;
         return matchesControls(s);
       });
       if (!filtered.length) {
@@ -9082,7 +9113,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
     }
 
     const packVisible = state.sessions.filter(function (s) {
-      if (state.archivedIds.has(s.id) || !matchesPackIsolation(s)) return false;
+      if (isThreadArchived(s) || !matchesPackIsolation(s)) return false;
       return true;
     });
     const packById = new Map();
@@ -9755,8 +9786,9 @@ table.usage-table tr:last-child td { border-bottom: none; }
       el.hdrPr.style.display = "none";
     }
 
-    const isPinned = state.pinnedIds.has(meta.id);
-    const isArchived = state.archivedIds.has(meta.id);
+    const sessForMeta = (state.sessions || []).find(function (x) { return x && x.id === meta.id; }) || meta;
+    const isPinned = isThreadPinned(sessForMeta);
+    const isArchived = isThreadArchived(sessForMeta);
     el.hdrDrawerBtn.style.display = "inline-flex";
     if (el.hdrUndoBtn) {
       el.hdrUndoBtn.style.display = "inline-flex";
@@ -11706,9 +11738,9 @@ table.usage-table tr:last-child td { border-bottom: none; }
       + "Please triage active vs. queued tasks, identify anything that should pause/re-queue so nothing gets dropped, and keep spend controlled.";
     const sessions = Array.isArray(state.sessions) ? state.sessions : [];
     const targetAlpha = sessions.find(function (s) {
-      return normalizeRole(s.role) === "alpha" && !state.archivedIds.has(s.id);
+      return normalizeRole(s.role) === "alpha" && !isThreadArchived(s);
     }) || sessions.find(function (s) {
-      return normalizeRole(s.role) === "beta" && !state.archivedIds.has(s.id);
+      return normalizeRole(s.role) === "beta" && !isThreadArchived(s);
     });
     if (targetAlpha) {
       switchView("threads");
@@ -11919,6 +11951,10 @@ table.usage-table tr:last-child td { border-bottom: none; }
     syncRoutingSettingsUi();
     syncThreadTagVisibilityUi();
     if (state.sessions.length) maybeAutoArchivePups(state.sessions);
+    if (state.configLoaded && !state.activeId && !state.activeCouncilId && !state.userClearedActive && state.sessions.length > 0 && state.view === "threads") {
+      const firstVisible = state.sessions.find(function (s) { return !isThreadArchived(s); }) || state.sessions[0];
+      if (firstVisible) selectSession(firstVisible.id);
+    }
     refreshModelPresentation();
   }
 
@@ -12035,6 +12071,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
       const res = await fetch("/api/config");
       if (!res.ok) return;
       const data = await res.json();
+      state.configLoaded = true;
       applyConfigPayload(data);
     } catch (_) {}
   }
@@ -12092,8 +12129,8 @@ table.usage-table tr:last-child td { border-bottom: none; }
           maybeFlushMessageQueue("session:" + s.id);
         }
       }
-      if (!state.activeId && !state.activeCouncilId && !state.userClearedActive && state.sessions.length > 0 && state.view === "threads") {
-        const firstVisible = state.sessions.find(function (s) { return !state.archivedIds.has(s.id); }) || state.sessions[0];
+      if (state.configLoaded && !state.activeId && !state.activeCouncilId && !state.userClearedActive && state.sessions.length > 0 && state.view === "threads") {
+        const firstVisible = state.sessions.find(function (s) { return !isThreadArchived(s); }) || state.sessions[0];
         if (firstVisible) await selectSession(firstVisible.id);
       }
     } catch (_) {}
@@ -13056,7 +13093,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
     const allById = new Map();
     for (const s of state.sessions) allById.set(s.id, s);
     const matching = state.sessions.filter(function (s) {
-      return !state.archivedIds.has(s.id) && effectiveProjectIdFor(s, allById) === projId;
+      return !isThreadArchived(s) && effectiveProjectIdFor(s, allById) === projId;
     }).sort(function (a, b) { return sessionTs(b) - sessionTs(a); });
     if (matching.length && !matching.some(function (s) { return s.id === state.activeId; })) {
       await selectSession(matching[0].id);
@@ -13325,26 +13362,27 @@ table.usage-table tr:last-child td { border-bottom: none; }
       { group: "Actions", label: state.showArchived ? "Show Active Threads" : "View Archived Threads", sub: "Filter", run: function () { state.showArchived = !state.showArchived; renderSidebar(); } },
     ];
     if (state.activeId) {
-      actions.push({ group: "Actions", label: state.pinnedIds.has(state.activeId) ? "Unpin Current Thread" : "Pin Current Thread", sub: "Pin", run: function () { togglePin(state.activeId); } });
+      const activeSess = state.sessions.find(function (x) { return x && x.id === state.activeId; }) || state.activeMeta;
+      actions.push({ group: "Actions", label: isThreadPinned(activeSess) ? "Unpin Current Thread" : "Pin Current Thread", sub: "Pin", run: function () { togglePin(state.activeId); } });
       actions.push({ group: "Actions", label: "Rename Current Thread", sub: "Rename", run: function () {
         const cur = state.sessions.find(function (x) { return x.id === state.activeId; }) || state.activeMeta;
         if (cur) openRenameModal(cur);
       } });
-      actions.push({ group: "Actions", label: state.archivedIds.has(state.activeId) ? "Unarchive Current Thread" : "Archive Current Thread", sub: "Archive", run: function () { toggleArchive(state.activeId); } });
+      actions.push({ group: "Actions", label: isThreadArchived(activeSess) ? "Unarchive Current Thread" : "Archive Current Thread", sub: "Archive", run: function () { toggleArchive(state.activeId); } });
     }
     const entries = [];
     for (const a of actions) {
       if (!q || a.label.toLowerCase().includes(q) || a.sub.toLowerCase().includes(q)) entries.push(a);
     }
     const matchedSessions = state.sessions.filter(function (s) {
-      if (!q) return !state.archivedIds.has(s.id);
+      if (!q) return !isThreadArchived(s);
       const hay = [displayTitleFor(s), s.display_title, s.label, s.role, roleDisplayName(s.role), s.model, s.resolved_model, claudeTierFor(s), actualModelName(s), s.cwd, s.git_branch || ""].join(" ").toLowerCase();
       return hay.includes(q);
     }).slice(0, 24);
     for (const s of matchedSessions) {
       const title = displayTitleFor(s);
       entries.push({
-        group: state.pinnedIds.has(s.id) ? "Pinned" : "Threads",
+        group: isThreadPinned(s) ? "Pinned" : "Threads",
         label: title,
         sub: displayModelLabel(s) + (s.status === "running" ? " · live" : ""),
         run: function () { selectSession(s.id); },
@@ -15282,8 +15320,8 @@ table.usage-table tr:last-child td { border-bottom: none; }
     closeRowMenu();
     state.openMenuForId = s.id;
     anchorBtn.classList.add("open");
-    const isPinned = state.pinnedIds.has(s.id);
-    const isArchived = state.archivedIds.has(s.id);
+    const isPinned = isThreadPinned(s);
+    const isArchived = isThreadArchived(s);
     const curProjId = (state.threadProjects || {})[s.id] || "";
     const projBtns = (state.projects || []).map(function (p) {
       const checked = p.id === curProjId ? "&#10003; " : "";
@@ -16462,7 +16500,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
     }
     if (el.councilContextThreadSelect) {
       const recentThreads = (state.sessions || []).filter(function (s) {
-        return s && s.id && !s.is_subagent && !state.archivedIds.has(s.id);
+        return s && s.id && !s.is_subagent && !isThreadArchived(s);
       }).slice(0, 30);
       el.councilContextThreadSelect.innerHTML = '<option value="">None (workspace &amp; project only)</option>' + recentThreads.map(function (s) {
         const lbl = (s.display_title || s.label || s.id).slice(0, 60);
@@ -17838,27 +17876,29 @@ table.usage-table tr:last-child td { border-bottom: none; }
   })();
 
   updateNotifyButton();
-  fetchConfig();
   fetchRoutingStatus(false);
   fetchProviders();
   fetchCcrStatus();
   fetchCouncils();
-  fetchSessions();
   fetchTasks();
   connectSidebarEvents();
-  state.pollTimer = setInterval(function () {
+  fetchConfig().then(function () {
     fetchSessions();
-    if (state.activeCouncilId) pollActiveCouncil();
-    else if (!state.sseConnected) pollActive(false);
-    state.usagePollTick = (state.usagePollTick + 1) % 10;
-    if (state.usagePollTick === 0) {
-      fetchConfig();
-      fetchCouncils();
-      if (state.view === "usage") fetchUsage();
-      if (state.view === "tasks") fetchTasks();
-      if (state.view === "projects") fetchProjects();
-    }
-  }, 1200);
+    state.pollTimer = setInterval(function () {
+      if (!state.configLoaded) fetchConfig();
+      fetchSessions();
+      if (state.activeCouncilId) pollActiveCouncil();
+      else if (!state.sseConnected) pollActive(false);
+      state.usagePollTick = (state.usagePollTick + 1) % 10;
+      if (state.usagePollTick === 0) {
+        fetchConfig();
+        fetchCouncils();
+        if (state.view === "usage") fetchUsage();
+        if (state.view === "tasks") fetchTasks();
+        if (state.view === "projects") fetchProjects();
+      }
+    }, 1200);
+  });
 })();
 </script>
 </body>
