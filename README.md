@@ -4,11 +4,20 @@
 
 > **Named in homage to Wolfe, the guy who taught me how to be a real engineer.**
 >
-> Normally, chatting with Claude is like texting one smart friend. **WolfePack** turns Claude into your **Alpha Agent (`Wolfe`)** backed by a warm, cozy monorepo:
-> - **WolfePack (root)** — The pack playbook, rules, Trello kanban workflow, and safe-to-merge checklists across **Alpha**, **Beta**, and **Pup** tiers.
-> - **[`howl`](packages/howl/)** — The warm, cross-platform Go CLI (`howl run`, `howl setup`, `howl den`, `howl doctor`, `howl update`) — one pre-compiled binary for **Linux, macOS, and Windows** replacing legacy OS-specific scripts.
-> - **[`packrun`](packages/packrun/)** — The **Pup** execution layer & prompts driving cheap cloud models (**DeepSeek**, **GLM-5.4**, **Codex**, **Gemini**) or your local GPU (**Qwen4** via Ollama / vLLM), cutting Claude API overages by ~70–90%.
-> - **[`WolfeDen`](packages/wolfeden/)** — A warm, cozy local web home base (`http://127.0.0.1:4100`) where you watch every **Alpha**, **Beta**, and **Pup** thread live and jump into any conversation directly.
+> Most AI coding setups feel like texting one smart contractor—great until you hit a weekly quota wall, lose context, or need more than raw code. **WolfePack** is a cozy, multi-provider AI harness built to run like an actual company, coordinating **Alpha** directors, **Beta** domain managers, and **Pup** builders across cloud subscriptions, cheap APIs, and local GPUs:
+>
+> **The stack**
+> - **WolfePack (root)** — The operating playbook, role briefs, Trello kanban workflow, cost discipline, and safe-to-merge checklists across **Alpha**, **Beta**, and **Pup** tiers.
+> - **[`howl`](packages/howl/)** — The cross-platform Go CLI (`howl setup`, `howl run`, `howl den`, `howl doctor`, `howl update`, `howl glossary`) — one pre-compiled binary for **Linux, macOS, and Windows** with SemVer release channels (`stable`, `beta`, `latest`).
+> - **[`packrun`](packages/packrun/)** — The multi-provider execution layer routing tasks across **Claude**, **Antigravity (Gemini)**, **Codex**, budget cloud models (**DeepSeek**, **GLM-5.4** via OpenRouter/CCR), and your local GPU (**Qwen4** via Ollama / vLLM), cutting flagship API overages by ~70–90%.
+> - **[`WolfeDen`](packages/wolfeden/)** — Your local web command center (`http://127.0.0.1:4100`) to organize work by **Project**, watch every **Alpha**, **Beta**, and **Pup** thread live, and jump straight into any conversation (with optional remote access).
+>
+> **Built to run like a company**
+> - **Multi-Alpha Councils & `/init` personas** — Forge named Alphas on different model families and convene multi-round Councils with auto-seeded workspace, git, and thread context to debate architecture, UX, and trade-offs.
+> - **Spend guards & automatic quota failover** — Track daily and weekly limits per provider, enable low-spend mode, and automatically shift work across packs before burning surprise API overage.
+> - **Seamless in-place Auto-Compact** — Long-running threads automatically rotate to fresh context at turn boundaries without losing scrollback or spawning messy chat forks.
+> - **Live approval prompts & unified permissions** — Manage allowed tools and folders directly in WolfeDen with interactive mid-turn approval prompts and built-in `.env`/secret deny guardrails.
+> - **24/7 incident watch & cross-functional teams** — Run round-the-clock alert watchers, isolated git worktrees, mandatory read-only security/runtime reviews, and confidential skip-level 1-1s with domain Beta managers (engineering, design, finance, security, legal, ops).
 >
 > It is **project-neutral**: point it at any repository and any pair of Trello boards by filling in one config file.
 
@@ -28,7 +37,7 @@ Very quickly, my setup outgrew a single chat window:
 
 **WolfePack is the answer I built for myself:** a multi-provider agent harness where different models run side by side and coordinate as a single org. Route UI/UX to whichever frontier model leads that month, hand routine builds to cheaper or local models, fail over cleanly before hitting overage, and avoid weekly quota walls and single-provider lock-in. It's designed from the ground up to be token-efficient, reliable, durable, and safe.
 
-WolfePack is for the engineer who wants their AI harness to actually function less more like a team of engineers, and more like a company.
+WolfePack is for the engineer who wants their AI harness to actually function less like a team of engineers, and more like a company.
 
 ---
 
