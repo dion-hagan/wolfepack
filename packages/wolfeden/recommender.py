@@ -103,6 +103,13 @@ WORKLOAD_TOKEN_PROFILES = {
     },
 }
 
+WORKLOAD_PARALLEL_AGENTS = {
+    "light": {"alpha": 1, "beta": 1, "pup": 1, "reviewer": 1, "scout": 1},
+    "medium": {"alpha": 1, "beta": 2, "pup": 3, "reviewer": 1, "scout": 2},
+    "heavy": {"alpha": 1, "beta": 4, "pup": 6, "reviewer": 2, "scout": 3},
+    "swarm": {"alpha": 1, "beta": 6, "pup": 12, "reviewer": 4, "scout": 6},
+}
+
 _CCR_CACHE_LOCK = threading.Lock()
 _CCR_FILE_CACHE = {}  # (path_str, mtime_ns) -> list[dict]
 
@@ -1181,6 +1188,7 @@ def _build_diverse_alternatives(ranked, chosen_id, role, workload_tokens, prefer
 
     out = []
     for model in selected:
+        alt_weekly = round(_weekly_role_cost(model, workload_tokens[role]), 2)
         out.append({
             "route_key": model["route_key"],
             "model_id": model["id"],
@@ -1190,7 +1198,8 @@ def _build_diverse_alternatives(ranked, chosen_id, role, workload_tokens, prefer
             "input_per_m": model["input_per_m"],
             "output_per_m": model["output_per_m"],
             "context_tokens": model["context_tokens"],
-            "weekly_cost_usd": round(_weekly_role_cost(model, workload_tokens[role]), 2),
+            "weekly_cost_usd": alt_weekly,
+            "monthly_cost_usd": round(alt_weekly * WEEKS_PER_MONTH, 2),
             "why": _explain_pick(model, role, preferred_cloud),
         })
     return out
@@ -1352,6 +1361,8 @@ def recommend_pack_config(
     else:
         savings_pct = 0.0
 
+    parallel_map = WORKLOAD_PARALLEL_AGENTS[w_key]
+    total_parallel = sum(parallel_map.values())
     role_breakdown = {}
     for role in SLOT_ROLES:
         chosen = picks[role]
@@ -1366,6 +1377,13 @@ def recommend_pack_config(
             "output_per_m": chosen["output_per_m"],
             "context_tokens": chosen["context_tokens"],
             "weekly_cost_usd": role_weekly,
+            "monthly_cost_usd": round(role_weekly * WEEKS_PER_MONTH, 2),
+            "parallel_agents": parallel_map[role],
+            "weekly_tokens_m": {
+                "input": workload_tokens[role][0],
+                "output": workload_tokens[role][1],
+                "cache_read": workload_tokens[role][2],
+            },
             "why": _explain_pick(chosen, role, c_key),
             "alternatives": _build_diverse_alternatives(
                 ranked_by_role[role],
@@ -1432,6 +1450,8 @@ def recommend_pack_config(
         "hardware": hw,
         "catalog_stats": catalog["stats"],
         "workload": w_key,
+        "parallel_agents": dict(parallel_map),
+        "total_parallel_agents": total_parallel,
         "budget": {
             "amount": round(budget_val, 2),
             "period": p_key,
@@ -1460,6 +1480,7 @@ __all__ = [
     "VALID_BUDGET_PERIODS",
     "VALID_PREFERRED_CLOUDS",
     "VALID_WORKLOADS",
+    "WORKLOAD_PARALLEL_AGENTS",
     "WORKLOAD_TOKEN_PROFILES",
     "detect_hardware",
     "load_model_catalog",

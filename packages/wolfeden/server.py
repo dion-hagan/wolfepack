@@ -3011,6 +3011,289 @@ def _fetch_claude_code_quota(force=False, now_epoch=None):
     return result
 
 
+_FAILOVER_LOCK = threading.Lock()
+_FAILOVER_IN_FLIGHT = False
+_LAST_HANDOFF_PATH = pathlib.Path.home() / ".claude" / "wolfeden-last-handoff.md"
+
+
+def _clear_spend_guard_cache():
+    with _SPEND_GUARD_LOCK:
+        _SPEND_GUARD_CACHE["ts"] = 0.0
+        _SPEND_GUARD_CACHE["data"] = None
+
+
+def _find_best_source_session(preferred_id=None):
+    """Return (source, key, meta_dict) for the best active/recent Alpha or Claude session."""
+    if preferred_id:
+        try:
+            src, key = _decode_session_id(str(preferred_id))
+            meta, _items, _tot = _session_items(src, key, 0)
+            return src, key, meta
+        except Exception:
+            pass
+    cfg = _read_wolfeden_config()
+    archived = set(_clean_id_list(cfg.get("archived_ids")))
+    sessions = [s for s in _list_sessions() if s.get("id") not in archived and s.get("source") in ("claude", "harness")]
+    if not sessions:
+        return None, None, None
+
+    def _rank(s):
+        is_claude_src = 1 if s.get("source") == "claude" else 0
+        is_alpha = 1 if (s.get("role") == "alpha" or "wolfe" in str(s.get("display_title") or s.get("label") or "").lower()) else 0
+        is_running = 1 if s.get("status") == "running" else 0
+        ts = str(s.get("updated_at") or s.get("started_at") or "")
+        return (is_alpha, is_claude_src, is_running, ts)
+
+    best = max(sessions, key=_rank)
+    try:
+        src, key = _decode_session_id(best["id"])
+        meta, _items, _tot = _session_items(src, key, 0)
+        return src, key, meta
+    except Exception:
+        return None, None, None
+
+
+def _resolve_target_alpha(target_pack):
+    """Pick the best registered Alpha matching target_pack (prefer custom Alphas like @fox over builtin)."""
+    if not isinstance(target_pack, dict):
+        return None
+    pid = str(target_pack.get("id") or "").strip().lower()
+    alpha_slot = str((target_pack.get("slots") or {}).get("alpha") or "").strip()
+    alphas = _council.list_alphas()
+    candidates = [a for a in alphas if str(a.get("pack_id") or "").strip().lower() == pid]
+    if not candidates and alpha_slot:
+        candidates = [a for a in alphas if str(a.get("model") or "").strip() == alpha_slot]
+    if not candidates:
+        return None
+    candidates.sort(key=lambda a: (0 if not a.get("builtin") else 1, 0 if str(a.get("handle") or "") == "fox" else 1))
+    return candidates[0]
+
+
+def _spawn_failover_takeover(target_model, cwd, label, prompt_body, effort=""):
+    """Launch a live takeover thread on target_model using streaming howl/packrun or WarmPool."""
+    run_id = _new_run_id()
+    now = _iso(_utcnow())
+    RUNS_DIR.mkdir(parents=True, exist_ok=True)
+    if str(target_model).startswith("claude-"):
+        real_sid = str(uuid.uuid4())
+        seed_meta = {
+            "run_id": run_id,
+            "label": label,
+            "role": "alpha",
+            "model": target_model,
+            "resolved_model": _HARNESS_MODEL_MAP.get(target_model, target_model),
+            "cwd": cwd,
+            "permission_mode": "acceptEdits",
+            "effort": effort or None,
+            "pack_id": _providers.session_pack_id({"model": target_model}),
+            "status": "running",
+            "pid": None,
+            "started_at": now,
+            "updated_at": now,
+            "finished_at": None,
+            "exit_code": None,
+            "duration_s": None,
+            "session_id": real_sid,
+            "usage": None,
+        }
+        (RUNS_DIR / ("%s.meta.json" % run_id)).write_text(json.dumps(seed_meta, indent=2) + "\n", encoding="utf-8")
+        _WARM_POOL.send_message(
+            session_key="harness:%s" % run_id,
+            source="harness",
+            session_id=real_sid,
+            cwd=cwd,
+            prompt_text=prompt_body,
+            model=target_model,
+            effort=effort,
+            permission_mode="acceptEdits",
+            run_id=run_id,
+            label=label,
+            new_session=True,
+        )
+        return run_id
+
+    task_file = _write_temp_text(prompt_body)
+    proc = _launch_worker(target_model, cwd, "acceptEdits", run_id, label, task_file, effort=effort, role="alpha")
+    seed_meta = {
+        "run_id": run_id,
+        "label": label,
+        "role": "alpha",
+        "model": target_model,
+        "resolved_model": _HARNESS_MODEL_MAP.get(target_model, target_model),
+        "cwd": cwd,
+        "permission_mode": "acceptEdits",
+        "effort": effort or None,
+        "pack_id": _providers.session_pack_id({"model": target_model}),
+        "status": "running",
+        "pid": proc.pid,
+        "started_at": now,
+        "updated_at": now,
+        "finished_at": None,
+        "exit_code": None,
+        "duration_s": None,
+        "session_id": None,
+        "usage": None,
+    }
+    meta_path = RUNS_DIR / ("%s.meta.json" % run_id)
+    if not meta_path.exists():
+        meta_path.write_text(json.dumps(seed_meta, indent=2) + "\n", encoding="utf-8")
+    return run_id
+
+
+def _trigger_pack_failover(reason="Quota threshold reached", source_session_id=None, manual=False):
+    """Execute zero-Claude-token priority failover to the next enabled pack or apply exhaustion policy."""
+    global _FAILOVER_IN_FLIGHT
+    with _FAILOVER_LOCK:
+        try:
+            profiles_state = _providers.load_profiles_state()
+            pol = profiles_state.get("failover_policy") or {}
+            cur_id = profiles_state.get("active_profile_id")
+            if pol.get("active_failover") and not manual:
+                return {"ok": True, "already_active": True, **profiles_state}
+
+            src, key, src_meta = _find_best_source_session(source_session_id)
+            brief_text = ""
+            cwd = _get_default_cwd()
+            src_canonical = None
+            if src and key:
+                try:
+                    draft = _draft_handoff_brief(src, key)
+                    brief_text = str(draft.get("brief") or "").strip()
+                    if draft.get("cwd") and pathlib.Path(draft["cwd"]).is_dir():
+                        cwd = draft["cwd"]
+                    src_canonical = (src_meta or {}).get("id") or ("%s:%s" % (src, key))
+                except Exception:
+                    pass
+            if not brief_text:
+                branch = _git_branch_for(cwd)[1] if cwd else ""
+                brief_text = "# Context Handoff Brief\n- Working Directory: %s%s\n- Note: Triggered automatically to preserve subscription budget ($0 overage)." % (
+                    cwd, (" (branch: %s)" % branch) if branch else ""
+                )
+
+            try:
+                _LAST_HANDOFF_PATH.parent.mkdir(parents=True, exist_ok=True)
+                _LAST_HANDOFF_PATH.write_text(brief_text + "\n", encoding="utf-8", newline="\n")
+            except OSError:
+                pass
+
+            next_pack = _providers.next_failover_pack(cur_id, profiles_state)
+            now = _iso(_utcnow())
+            if next_pack is not None:
+                target_model = (next_pack.get("slots") or {}).get("alpha") or "antigravity-pro"
+                alpha = _resolve_target_alpha(next_pack)
+                alpha_name = alpha["name"] if alpha else next_pack["name"]
+                alpha_handle = alpha["handle"] if alpha else None
+                persona_line = ("Identity: You are %s (@%s). %s\n" % (alpha_name, alpha_handle, alpha.get("persona_prompt") or "")) if alpha else ""
+                takeover_label = "%s · Failover Takeover" % alpha_name
+                takeover_prompt = (
+                    "[WolfeDen Auto-Failover Takeover]\n"
+                    "Reason: %s\n"
+                    "%s"
+                    "You are taking over as Alpha lead on Pack '%s' so the primary subscription spends $0 in overage.\n"
+                    "Review the zero-token handoff context below, inspect git status/branch if needed, and share your immediate continuation plan.\n\n%s"
+                ) % (reason, persona_line, next_pack["name"], brief_text)
+                run_id = _spawn_failover_takeover(target_model, cwd, takeover_label, takeover_prompt)
+                handoff_sid = "harness:%s" % run_id
+                _providers.set_active_profile(profile_id=next_pack["id"])
+                fo_record = {
+                    "from_profile_id": cur_id,
+                    "to_profile_id": next_pack["id"],
+                    "to_profile_name": next_pack["name"],
+                    "target_model": target_model,
+                    "target_alpha": alpha_handle,
+                    "target_alpha_name": alpha_name,
+                    "handoff_session_id": handoff_sid,
+                    "source_session_id": src_canonical,
+                    "handoff_file": str(_LAST_HANDOFF_PATH),
+                    "triggered_at": now,
+                    "reason": reason,
+                    "exhausted": False,
+                    "action": "next_pack",
+                }
+                new_state = _providers.update_failover_policy({"active_failover": fo_record})
+                _clear_spend_guard_cache()
+                return {"ok": True, "handoff_session_id": handoff_sid, **new_state}
+
+            action = pol.get("exhaustion_action") or "handoff_and_stop"
+            if action == "continue_api":
+                fb_model = pol.get("api_fallback_model") or "antigravity-pro"
+                takeover_prompt = (
+                    "[WolfeDen API Fallback Continuation]\n"
+                    "Reason: %s (all priority packs reached limit; continuing on Cloud API model %s per user policy).\n"
+                    "Pick up cleanly from the handoff brief below.\n\n%s"
+                ) % (reason, fb_model, brief_text)
+                run_id = _spawn_failover_takeover(fb_model, cwd, "Failover API Fallback (%s)" % fb_model, takeover_prompt)
+                handoff_sid = "harness:%s" % run_id
+                fo_record = {
+                    "from_profile_id": cur_id,
+                    "to_profile_id": None,
+                    "to_profile_name": "Cloud API (%s)" % fb_model,
+                    "target_model": fb_model,
+                    "target_alpha": None,
+                    "target_alpha_name": fb_model,
+                    "handoff_session_id": handoff_sid,
+                    "source_session_id": src_canonical,
+                    "handoff_file": str(_LAST_HANDOFF_PATH),
+                    "triggered_at": now,
+                    "reason": reason,
+                    "exhausted": True,
+                    "action": "continue_api",
+                }
+                new_state = _providers.update_failover_policy({"active_failover": fo_record})
+                _clear_spend_guard_cache()
+                return {"ok": True, "handoff_session_id": handoff_sid, **new_state}
+
+            fo_record = {
+                "from_profile_id": cur_id,
+                "to_profile_id": None,
+                "to_profile_name": "Paused ($0 overage)",
+                "target_model": None,
+                "target_alpha": None,
+                "target_alpha_name": None,
+                "handoff_session_id": None,
+                "source_session_id": src_canonical,
+                "handoff_file": str(_LAST_HANDOFF_PATH),
+                "triggered_at": now,
+                "reason": reason,
+                "exhausted": True,
+                "action": "handoff_and_stop",
+            }
+            new_state = _providers.update_failover_policy({"active_failover": fo_record})
+            _clear_spend_guard_cache()
+            return {"ok": True, "paused": True, "handoff_file": str(_LAST_HANDOFF_PATH), **new_state}
+        finally:
+            _FAILOVER_IN_FLIGHT = False
+
+
+def _return_from_failover(handoff_back=False):
+    """Return active pack to #1 enabled pack and clear active failover state."""
+    with _FAILOVER_LOCK:
+        profiles_state = _providers.load_profiles_state()
+        pol = profiles_state.get("failover_policy") or {}
+        act_fo = pol.get("active_failover") if isinstance(pol, dict) else None
+        top_pack = _providers.first_enabled_pack(profiles_state)
+        if top_pack is not None:
+            _providers.set_active_profile(profile_id=top_pack["id"])
+        handoff_sid = None
+        if handoff_back and isinstance(act_fo, dict) and act_fo.get("handoff_session_id") and top_pack is not None:
+            try:
+                src, key = _decode_session_id(act_fo["handoff_session_id"])
+                draft = _draft_handoff_brief(src, key)
+                cwd = draft.get("cwd") or _get_default_cwd()
+                target_model = (top_pack.get("slots") or {}).get("alpha") or "claude-opus"
+                prompt = (
+                    "[WolfeDen Return Handoff]\n"
+                    "Quota has reset. Resuming primary pack '%s' with context from failover session:\n\n%s"
+                ) % (top_pack["name"], draft.get("brief") or "")
+                run_id = _spawn_failover_takeover(target_model, cwd, "%s · Quota Reset Return" % top_pack["name"], prompt)
+                handoff_sid = "harness:%s" % run_id
+            except Exception:
+                pass
+        new_state = _providers.update_failover_policy({"active_failover": None})
+        _clear_spend_guard_cache()
+        return {"ok": True, "handoff_session_id": handoff_sid, **new_state}
+
+
 def _compute_spend_guard(cfg=None, usage_24h=None, usage_7d=None, now_epoch=None, force=False):
     """Compute Claude quota %, 95% warning, auto Alpha-gated Low-Spend switch, and maintenance flag."""
     if cfg is None:
@@ -3084,6 +3367,41 @@ def _compute_spend_guard(cfg=None, usage_24h=None, usage_7d=None, now_epoch=None
 
     effective_low_spend = bool(low_spend_manual or (limit_reached and auto_switch))
     effective_maint = bool(effective_low_spend and maint_cfg)
+
+    profiles_state = _providers.load_profiles_state()
+    failover_pol = profiles_state.get("failover_policy") or dict(_providers.DEFAULT_FAILOVER_POLICY)
+    act_pack = next(
+        (p for p in (profiles_state.get("profiles") or []) if p.get("id") == profiles_state.get("active_profile_id")),
+        None,
+    )
+    act_alpha_model = str(((act_pack or {}).get("slots") or {}).get("alpha") or "")
+    on_claude_sub = profiles_state.get("active_profile_id") == "claude" or act_alpha_model.startswith("claude-")
+    fo_thresh = float(failover_pol.get("threshold_pct") or 95.0)
+    should_proactive_failover = bool(
+        usage_24h is None
+        and usage_7d is None
+        and now_epoch is None
+        and failover_pol.get("enabled", True)
+        and not failover_pol.get("active_failover")
+        and on_claude_sub
+        and (peak_pct >= fo_thresh or rate_limit_detected)
+    )
+    global _FAILOVER_IN_FLIGHT
+    if should_proactive_failover and not _FAILOVER_IN_FLIGHT:
+        _FAILOVER_IN_FLIGHT = True
+        reason = "Claude quota reached %.0f%% (threshold %.0f%%)" % (peak_pct, fo_thresh)
+        threading.Thread(
+            target=_trigger_pack_failover,
+            kwargs={"reason": reason, "manual": False},
+            daemon=True,
+        ).start()
+
+    quota_reset_ready = bool(
+        failover_pol.get("active_failover")
+        and peak_pct < max(10.0, fo_thresh - 15.0)
+        and not rate_limit_detected
+    )
+
     data = {
         "quota_mode": "claude_code" if live_quota else "estimated_fallback",
         "quota_source": quota.get("source"),
@@ -3118,6 +3436,9 @@ def _compute_spend_guard(cfg=None, usage_24h=None, usage_7d=None, now_epoch=None
         "effective_low_spend": effective_low_spend,
         "maintenance_cfg": maint_cfg,
         "maintenance_mode": effective_maint,
+        "failover_policy": failover_pol,
+        "failover_threshold_pct": fo_thresh,
+        "quota_reset_ready": quota_reset_ready,
         "alpha_sole_gate": True,
         "betas_idle": True,
         "builder_default_model": "deepseek",
@@ -5279,6 +5600,51 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 return
             self._json(200, {"ok": True, **state})
             return
+        if path == "/api/profiles/reorder":
+            try:
+                state = _providers.reorder_profiles(payload.get("order"))
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)})
+                return
+            self._json(200, {"ok": True, **state})
+            return
+        if path == "/api/profiles/failover-policy":
+            try:
+                state = _providers.update_failover_policy(payload)
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)})
+                return
+            _clear_spend_guard_cache()
+            self._json(200, {"ok": True, **state})
+            return
+        if len(parts) == 4 and parts[:2] == ["api", "profiles"] and parts[3] == "toggle":
+            try:
+                state = _providers.set_profile_enabled(parts[2], bool(payload.get("enabled", True)))
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)})
+                return
+            self._json(200, {"ok": True, **state})
+            return
+        if path == "/api/failover/trigger":
+            try:
+                res = _trigger_pack_failover(
+                    reason=str(payload.get("reason") or "Manual priority failover"),
+                    source_session_id=payload.get("source_session_id"),
+                    manual=True,
+                )
+            except Exception as exc:
+                self._json(500, {"error": "failover failed: %s" % exc})
+                return
+            self._json(200, res)
+            return
+        if path == "/api/failover/return":
+            try:
+                res = _return_from_failover(handoff_back=bool(payload.get("handoff_back", False)))
+            except Exception as exc:
+                self._json(500, {"error": "failover return failed: %s" % exc})
+                return
+            self._json(200, res)
+            return
         if len(parts) == 4 and parts[:2] == ["api", "profiles"] and parts[3] == "delete":
             try:
                 state = _providers.delete_profile(parts[2])
@@ -5816,6 +6182,23 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             self._json(400, {"error": "invalid model"})
             return
         sg_now = _compute_spend_guard()
+        act_fo = (sg_now.get("failover_policy") or {}).get("active_failover")
+        is_claude_turn = (source == "claude") or (source == "harness" and str(model).startswith("claude-"))
+        exhausted_stop = bool(act_fo and act_fo.get("exhausted") and act_fo.get("action") == "handoff_and_stop")
+        claude_blocked = bool(act_fo and act_fo.get("from_profile_id") == "claude" and is_claude_turn and not (act_fo.get("exhausted") and act_fo.get("action") == "continue_api"))
+        if not payload.get("force_api") and (exhausted_stop or claude_blocked):
+            msg_err = (
+                "All enabled packs reached their quota limit; work paused ($0 overage). Pass force_api or update Failover Policy to continue."
+                if exhausted_stop
+                else ("Claude failover active — work handed off to %s ($0 API overage). Continue there or pass force_api." % (act_fo.get("to_profile_name") or "next pack"))
+            )
+            self._json(409, {
+                "error": msg_err,
+                "failover_blocked": True,
+                "failover": act_fo,
+                "can_override": True,
+            })
+            return
         msg_body = message
         if sg_now.get("effective_low_spend") and sg_now.get("maintenance_mode") and _MAINTENANCE_NOTICE not in msg_body:
             msg_body = _MAINTENANCE_NOTICE + "\n\n" + msg_body
@@ -5969,6 +6352,18 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 prompt = init_note + prompt
 
         sg_now = _compute_spend_guard()
+        act_fo = (sg_now.get("failover_policy") or {}).get("active_failover")
+        if not payload.get("force_api") and act_fo:
+            exhausted_stop = bool(act_fo.get("exhausted") and act_fo.get("action") == "handoff_and_stop")
+            claude_blocked = bool(act_fo.get("from_profile_id") == "claude" and str(model).startswith("claude-") and not (act_fo.get("exhausted") and act_fo.get("action") == "continue_api"))
+            if exhausted_stop or claude_blocked:
+                self._json(409, {
+                    "error": "Failover is active (%s); launching a new Claude subscription session is paused to prevent API overage." % (act_fo.get("to_profile_name") or "handed off"),
+                    "failover_blocked": True,
+                    "failover": act_fo,
+                    "can_override": True,
+                })
+                return
         prompt_body = prompt
         if sg_now.get("effective_low_spend") and sg_now.get("maintenance_mode") and _MAINTENANCE_NOTICE not in prompt_body:
             prompt_body = _MAINTENANCE_NOTICE + "\n\n" + prompt_body

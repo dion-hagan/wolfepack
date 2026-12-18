@@ -20,7 +20,16 @@ PROFILES_PATH = pathlib.Path.home() / ".claude" / "wolfeden-profiles.json"
 
 VALID_FAILOVERS = ("low_spend", "swap_neon", "swap_codex", "pause")
 VALID_VIEW_MODES = ("all", "isolated")
+VALID_EXHAUSTION_ACTIONS = ("handoff_and_stop", "continue_api")
 SLOT_ROLES = ("alpha", "beta", "pup", "reviewer", "scout")
+
+DEFAULT_FAILOVER_POLICY = {
+    "enabled": True,
+    "threshold_pct": 95,
+    "exhaustion_action": "handoff_and_stop",
+    "api_fallback_model": "antigravity-pro",
+    "active_failover": None,
+}
 
 PROVIDER_ORDER = (
     "claude",
@@ -209,6 +218,7 @@ DEFAULT_PROFILES = [
         "failover": "low_spend",
         "builtin": True,
         "isolated": False,
+        "enabled": True,
     },
     {
         "id": "neon",
@@ -225,6 +235,7 @@ DEFAULT_PROFILES = [
         "failover": "swap_codex",
         "builtin": True,
         "isolated": True,
+        "enabled": True,
     },
     {
         "id": "codex",
@@ -241,6 +252,7 @@ DEFAULT_PROFILES = [
         "failover": "swap_neon",
         "builtin": True,
         "isolated": True,
+        "enabled": True,
     },
     {
         "id": "hybrid",
@@ -257,6 +269,7 @@ DEFAULT_PROFILES = [
         "failover": "low_spend",
         "builtin": True,
         "isolated": False,
+        "enabled": True,
     },
 ]
 
@@ -525,6 +538,7 @@ def _normalize_profile_dict(raw, fallback_builtin=None):
     color = str(raw.get("color") or (base["color"] if base else "#e89c52")).strip() or "#e89c52"
     builtin = bool(base) or bool(raw.get("builtin", False))
     isolated = bool(raw.get("isolated", base["isolated"] if base else False))
+    enabled = bool(raw.get("enabled", base.get("enabled", True) if base else True))
 
     return {
         "id": pid,
@@ -535,7 +549,35 @@ def _normalize_profile_dict(raw, fallback_builtin=None):
         "failover": failover,
         "builtin": builtin,
         "isolated": isolated,
+        "enabled": enabled,
     }
+
+
+def _normalize_failover_policy(raw):
+    pol = copy.deepcopy(DEFAULT_FAILOVER_POLICY)
+    if not isinstance(raw, dict):
+        return pol
+    if "enabled" in raw:
+        pol["enabled"] = bool(raw.get("enabled"))
+    if "threshold_pct" in raw and raw.get("threshold_pct") is not None:
+        try:
+            pct = float(raw["threshold_pct"])
+            pct = max(50.0, min(100.0, pct))
+            pol["threshold_pct"] = int(pct) if pct.is_integer() else round(pct, 1)
+        except (TypeError, ValueError):
+            pass
+    action = str(raw.get("exhaustion_action") or "").strip()
+    if action in VALID_EXHAUSTION_ACTIONS:
+        pol["exhaustion_action"] = action
+    fb_model = raw.get("api_fallback_model")
+    if isinstance(fb_model, str) and is_supported_model_id(fb_model.strip()):
+        pol["api_fallback_model"] = fb_model.strip()
+    act_fo = raw.get("active_failover")
+    if isinstance(act_fo, dict):
+        pol["active_failover"] = dict(act_fo)
+    elif act_fo is None:
+        pol["active_failover"] = None
+    return pol
 
 
 def _default_state():
@@ -543,6 +585,7 @@ def _default_state():
         "active_profile_id": DEFAULT_PROFILES[0]["id"],
         "view_mode": "all",
         "enabled_providers": _default_enabled_providers(),
+        "failover_policy": copy.deepcopy(DEFAULT_FAILOVER_POLICY),
         "profiles": copy.deepcopy(DEFAULT_PROFILES),
     }
 
@@ -578,6 +621,7 @@ def _normalize_state(raw):
         "active_profile_id": active_id,
         "view_mode": view_mode,
         "enabled_providers": _normalize_enabled_providers(raw.get("enabled_providers")),
+        "failover_policy": _normalize_failover_policy(raw.get("failover_policy")),
         "profiles": profiles,
     }
 
@@ -702,6 +746,12 @@ def save_profile(payload, path=None):
             isolated = bool(existing["isolated"])
         else:
             isolated = False
+        if "enabled" in payload:
+            enabled = bool(payload["enabled"])
+        elif existing is not None:
+            enabled = bool(existing.get("enabled", True))
+        else:
+            enabled = True
 
         record = {
             "id": pid,
@@ -712,6 +762,7 @@ def save_profile(payload, path=None):
             "failover": failover,
             "builtin": is_builtin,
             "isolated": isolated,
+            "enabled": enabled,
         }
 
         if existing_idx is not None:
@@ -766,6 +817,115 @@ def set_active_profile(profile_id=None, view_mode=None, path=None):
 
         _write_state_unlocked(target_path, state)
         return copy.deepcopy(state)
+
+
+def reorder_profiles(order_ids, path=None):
+    """Reorder profiles according to priority list `order_ids`."""
+    if not isinstance(order_ids, (list, tuple)):
+        raise ValueError("order must be a list of profile ids")
+    target_path = _resolve_path(path)
+    with _PROFILES_LOCK:
+        state = _load_state_unlocked(target_path)
+        by_id = {p["id"]: p for p in state["profiles"]}
+        reordered = []
+        seen = set()
+        for raw_pid in order_ids:
+            pid = str(raw_pid or "").strip()
+            if pid in by_id and pid not in seen:
+                reordered.append(by_id[pid])
+                seen.add(pid)
+        for p in state["profiles"]:
+            if p["id"] not in seen:
+                reordered.append(p)
+                seen.add(p["id"])
+        state["profiles"] = reordered
+        _write_state_unlocked(target_path, state)
+        return copy.deepcopy(state)
+
+
+def set_profile_enabled(profile_id, enabled, path=None):
+    """Enable or disable a pack profile in priority order."""
+    pid = str(profile_id or "").strip()
+    if not pid:
+        raise ValueError("Profile id is required")
+    target_path = _resolve_path(path)
+    with _PROFILES_LOCK:
+        state = _load_state_unlocked(target_path)
+        match = next((p for p in state["profiles"] if p["id"] == pid), None)
+        if match is None:
+            raise ValueError(f"Profile not found: {pid}")
+        match["enabled"] = bool(enabled)
+        if not match["enabled"] and state["active_profile_id"] == pid:
+            fallback = next((p for p in state["profiles"] if p.get("enabled", True)), None)
+            if fallback is not None:
+                state["active_profile_id"] = fallback["id"]
+        _write_state_unlocked(target_path, state)
+        return copy.deepcopy(state)
+
+
+def update_failover_policy(payload, path=None):
+    """Update top-level priority failover & exhaustion policy settings."""
+    if not isinstance(payload, dict):
+        raise ValueError("Policy payload must be a JSON object")
+    target_path = _resolve_path(path)
+    with _PROFILES_LOCK:
+        state = _load_state_unlocked(target_path)
+        pol = copy.deepcopy(state.get("failover_policy") or DEFAULT_FAILOVER_POLICY)
+        if "enabled" in payload:
+            pol["enabled"] = bool(payload["enabled"])
+        if "threshold_pct" in payload and payload["threshold_pct"] is not None:
+            try:
+                pct = float(payload["threshold_pct"])
+            except (TypeError, ValueError) as exc:
+                raise ValueError("threshold_pct must be numeric") from exc
+            if pct < 50 or pct > 100:
+                raise ValueError("threshold_pct must be between 50 and 100")
+            pol["threshold_pct"] = int(pct) if pct.is_integer() else round(pct, 1)
+        if "exhaustion_action" in payload and payload["exhaustion_action"] is not None:
+            act = str(payload["exhaustion_action"]).strip()
+            if act not in VALID_EXHAUSTION_ACTIONS:
+                raise ValueError(f"Invalid exhaustion_action '{act}'; expected one of {VALID_EXHAUSTION_ACTIONS}")
+            pol["exhaustion_action"] = act
+        if "api_fallback_model" in payload and payload["api_fallback_model"] is not None:
+            fbm = str(payload["api_fallback_model"]).strip()
+            if not is_supported_model_id(fbm):
+                raise ValueError(f"Unknown api_fallback_model '{fbm}'")
+            pol["api_fallback_model"] = fbm
+        if "active_failover" in payload:
+            af = payload["active_failover"]
+            if af is not None and not isinstance(af, dict):
+                raise ValueError("active_failover must be an object or null")
+            pol["active_failover"] = dict(af) if af is not None else None
+        state["failover_policy"] = _normalize_failover_policy(pol)
+        _write_state_unlocked(target_path, state)
+        return copy.deepcopy(state)
+
+
+def first_enabled_pack(state=None):
+    """Return the highest-priority enabled pack profile."""
+    active_state = state if isinstance(state, dict) else load_profiles_state()
+    profiles = active_state.get("profiles") if isinstance(active_state, dict) else DEFAULT_PROFILES
+    for p in profiles:
+        if isinstance(p, dict) and p.get("enabled", True):
+            return copy.deepcopy(p)
+    return copy.deepcopy(profiles[0]) if profiles else None
+
+
+def next_failover_pack(current_profile_id=None, state=None):
+    """Return the next enabled pack profile after current_profile_id in priority order."""
+    active_state = state if isinstance(state, dict) else load_profiles_state()
+    profiles = active_state.get("profiles") if isinstance(active_state, dict) else []
+    cur_id = str(current_profile_id or active_state.get("active_profile_id") or "").strip()
+    found_idx = next(
+        (i for i, p in enumerate(profiles) if isinstance(p, dict) and p.get("id") == cur_id),
+        -1,
+    )
+    if found_idx < 0:
+        return None
+    for cand in profiles[found_idx + 1:]:
+        if isinstance(cand, dict) and cand.get("enabled", True):
+            return copy.deepcopy(cand)
+    return None
 
 
 def resolve_failover_model(profile_id, state=None):
@@ -1188,18 +1348,25 @@ def run_provider_prompt(
 
 
 __all__ = [
+    "DEFAULT_FAILOVER_POLICY",
     "DEFAULT_PROFILES",
     "PROFILES_PATH",
     "PROVIDER_MODELS",
+    "VALID_EXHAUSTION_ACTIONS",
     "VALID_FAILOVERS",
     "delete_profile",
     "detect_providers",
+    "first_enabled_pack",
     "is_valid_uuid",
     "load_profiles_state",
+    "next_failover_pack",
     "provider_for_model",
+    "reorder_profiles",
     "resolve_failover_model",
     "run_provider_prompt",
     "save_profile",
     "session_pack_id",
     "set_active_profile",
+    "set_profile_enabled",
+    "update_failover_policy",
 ]

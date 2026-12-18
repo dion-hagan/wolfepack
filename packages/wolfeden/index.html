@@ -694,8 +694,96 @@ select option:checked, select option:hover {
   border: 1px solid var(--border);
   background: var(--surface-2);
   font-size: 12px;
+  transition: border-color 0.14s, background 0.14s, opacity 0.14s;
 }
+.profile-row[draggable="true"] { cursor: grab; }
+.profile-row.dragging { opacity: 0.45; }
+.profile-row.drag-over { border-color: var(--claude); background: rgba(232, 156, 82, 0.14); }
+.profile-row.disabled-pack { opacity: 0.55; }
 .profile-row.active { border-color: rgba(232, 156, 82, 0.45); background: rgba(232, 156, 82, 0.08); }
+.drag-handle {
+  color: var(--dim);
+  font-size: 13px;
+  letter-spacing: -1px;
+  padding: 2px 3px;
+  cursor: grab;
+  user-select: none;
+  flex-shrink: 0;
+}
+.pack-priority-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  background: var(--surface-3);
+  color: var(--muted);
+  border: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.pack-priority-badge.p1 {
+  background: rgba(232, 156, 82, 0.16);
+  color: var(--claude);
+  border-color: rgba(232, 156, 82, 0.38);
+}
+.pack-priority-badge.off {
+  opacity: 0.65;
+  font-weight: 500;
+}
+.pack-toggle-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--muted);
+  cursor: pointer;
+  user-select: none;
+}
+.pack-toggle-switch input { accent-color: var(--claude); cursor: pointer; }
+.failover-policy-box {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.failover-policy-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 8px;
+  align-items: end;
+}
+.failover-policy-grid label { display: block; font-size: 11px; color: var(--muted); margin-bottom: 3px; }
+.failover-policy-grid input, .failover-policy-grid select {
+  width: 100%;
+  background-color: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--text);
+  padding: 5px 8px;
+  font-size: 12px;
+}
+.failover-banner {
+  display: none;
+  padding: 8px 12px;
+  border-radius: 9px;
+  background: rgba(232, 156, 82, 0.12);
+  border: 1px solid rgba(232, 156, 82, 0.38);
+  color: var(--text);
+  font-size: 12px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.failover-banner.show { display: flex; }
 .profile-row-meta { flex: 1; min-width: 0; }
 .profile-row-sub { color: var(--dim); font-size: 11px; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .profile-editor-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin-top: 8px; }
@@ -2022,6 +2110,128 @@ details.work-step > summary:hover {
 }
 .settings-card-head h2 { margin: 0; font-size: 14.5px; }
 .settings-card-sub { margin: 2px 0 0; font-size: 12px; color: var(--muted); }
+.advisor-chart-box {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px 14px;
+  margin-bottom: 10px;
+}
+.advisor-chart-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.advisor-chart-body {
+  display: grid;
+  grid-template-columns: 52px 1fr;
+  gap: 10px;
+  align-items: stretch;
+  height: 196px;
+  margin-top: 10px;
+}
+.advisor-chart-yaxis {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  text-align: right;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--dim);
+  padding: 6px 0 44px;
+}
+.advisor-chart-plot {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px;
+  align-items: end;
+  border-left: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  padding: 8px 10px 0;
+  background-image: linear-gradient(to bottom, rgba(255, 255, 255, 0.05) 1px, transparent 1px);
+  background-size: 100% 33.333%;
+  background-position: 0 8px;
+}
+.advisor-bar-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  height: 100%;
+  min-width: 0;
+}
+.advisor-bar-val {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text);
+  margin-bottom: 4px;
+  white-space: nowrap;
+}
+.advisor-bar-track {
+  flex: 1;
+  width: 100%;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  min-height: 0;
+}
+.advisor-bar-fill {
+  width: 62%;
+  max-width: 54px;
+  border-radius: 6px 6px 2px 2px;
+  transition: height 0.2s ease, opacity 0.2s ease;
+  min-height: 3px;
+}
+.advisor-bar-fill.role-alpha { background: linear-gradient(180deg, #f3b16c, #d98236); }
+.advisor-bar-fill.role-beta { background: linear-gradient(180deg, #c6aaf7, #956ee0); }
+.advisor-bar-fill.role-pup { background: linear-gradient(180deg, #74cff4, #3ba4d4); }
+.advisor-bar-fill.role-reviewer { background: linear-gradient(180deg, #f095a8, #d45d78); }
+.advisor-bar-fill.role-scout { background: linear-gradient(180deg, #83d8a3, #4ea871); }
+.advisor-bar-fill.zero-bar {
+  height: 3px !important;
+  opacity: 0.45;
+  background: var(--border);
+}
+.advisor-bar-foot {
+  width: 100%;
+  text-align: center;
+  padding-top: 6px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  height: 44px;
+  flex-shrink: 0;
+}
+.advisor-bar-role {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text);
+  text-transform: capitalize;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.advisor-bar-count {
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--muted);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 0 5px;
+}
+.advisor-bar-model {
+  width: 100%;
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .mode-toggle-group {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -2597,6 +2807,13 @@ table.usage-table tr:last-child td { border-bottom: none; }
 
     <div class="composer-wrap" id="composerWrap">
       <div class="composer-inner">
+        <div class="failover-banner" id="composerFailoverBanner">
+          <div style="min-width:0;flex:1" id="composerFailoverText"></div>
+          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+            <button class="btn-ghost" id="composerJumpFailoverBtn" type="button" style="font-size:11px;padding:3px 9px;display:none">Open Takeover</button>
+            <button class="btn-send" id="composerReturnFailoverBtn" type="button" style="font-size:11px;padding:3px 9px">Hand Back to #1</button>
+          </div>
+        </div>
         <div class="error-banner" id="replyError"></div>
         <div class="composer-controls">
           <label class="ctrl-group" for="replyModel">
@@ -3065,10 +3282,11 @@ table.usage-table tr:last-child td { border-bottom: none; }
         </div>
 
         <div class="settings-card">
-          <div class="split-head" style="margin-bottom:10px">
+          <div class="settings-card-head" style="margin-bottom:4px">
             <div>
-              <strong>Remote Access (ngrok &mdash; Phone / Static Address)</strong>
-              <div class="mono" id="ngrokStatusText" style="color:var(--dim);margin-top:2px">Off</div>
+              <h2>Remote Access (ngrok &mdash; Phone / Static Address)</h2>
+              <p class="settings-card-sub">Expose your local WolfeDen server to your phone or laptop over a static ngrok URL gated by OAuth.</p>
+              <div class="mono" id="ngrokStatusText" style="color:var(--dim);margin-top:4px">Off</div>
             </div>
             <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
               <a id="ngrokUrlLink" href="#" target="_blank" rel="noopener" class="mono" style="display:none;color:var(--emerald)"></a>
@@ -3112,10 +3330,11 @@ table.usage-table tr:last-child td { border-bottom: none; }
         </div>
 
         <div class="settings-card" id="ccrManagerCard">
-          <div class="split-head">
+          <div class="settings-card-head">
             <div>
-              <strong>CCR Gateway &amp; Providers</strong>
-              <div class="mono" id="ccrDbText" style="color:var(--dim);margin-top:2px">Checking local Claude Code Router configuration...</div>
+              <h2>CCR Gateway &amp; Providers</h2>
+              <p class="settings-card-sub">Connect OpenRouter, Google Gemini, OpenAI, or local vLLM/Ollama routes to Claude Code Router and manage isolated provider profiles.</p>
+              <div class="mono" id="ccrDbText" style="color:var(--dim);margin-top:4px">Checking local Claude Code Router configuration...</div>
             </div>
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
               <span class="overage-pill" id="ccrGatewayPill">Checking...</span>
@@ -3176,10 +3395,11 @@ table.usage-table tr:last-child td { border-bottom: none; }
         </div>
 
         <div class="settings-card" id="packAdvisorCard">
-          <div class="split-head">
+          <div class="settings-card-head">
             <div>
-              <strong>Smart Pack Advisor</strong>
-              <div class="mono" id="advisorHardwareText" style="color:var(--dim);margin-top:2px">Scanning local hardware &amp; CCR/OpenRouter frontier catalog...</div>
+              <h2>Smart Pack Advisor</h2>
+              <p class="settings-card-sub">Estimate weekly and monthly spend across agent roles from your expected workload, budget, and local GPU, then apply a tuned 5-role pack.</p>
+              <div class="mono" id="advisorHardwareText" style="color:var(--dim);margin-top:4px">Scanning local hardware &amp; CCR/OpenRouter frontier catalog...</div>
             </div>
             <button class="btn-ghost" id="advisorRefreshCatalogBtn" type="button" style="font-size:11.5px;padding:4px 10px">Refresh OpenRouter Catalog</button>
           </div>
@@ -3232,15 +3452,30 @@ table.usage-table tr:last-child td { border-bottom: none; }
               </div>
             </div>
             <div id="advisorNotes" class="mono" style="color:var(--dim);margin-bottom:8px;font-size:11.5px"></div>
+            <div class="advisor-chart-box" id="advisorChartBox">
+              <div class="advisor-chart-head">
+                <div>
+                  <strong style="font-size:12.5px">Estimated Cost by Role</strong>
+                  <span class="mono" id="advisorChartTotal" style="margin-left:8px;color:var(--ok);font-weight:600"></span>
+                  <div class="mono" id="advisorChartMeta" style="font-size:11px;color:var(--dim);margin-top:2px"></div>
+                </div>
+                <div class="seg-group" id="advisorChartPeriodGroup" role="group" aria-label="Advisor cost chart period">
+                  <button class="seg-btn active" type="button" data-advisor-chart-period="weekly">Weekly</button>
+                  <button class="seg-btn" type="button" data-advisor-chart-period="monthly">Monthly</button>
+                </div>
+              </div>
+              <div id="advisorChartCanvas"></div>
+            </div>
             <div id="advisorRolesList" style="display:flex;flex-direction:column;gap:6px"></div>
           </div>
         </div>
 
         <div class="settings-card" id="packProfilesCard">
-          <div class="split-head">
+          <div class="settings-card-head">
             <div>
-              <strong>Packs &amp; Cloud Providers</strong>
-              <div class="mono" style="color:var(--dim);margin-top:2px" id="packSummaryText">Switch between Claude, Neon (Antigravity), Codex, or mix-and-match packs</div>
+              <h2>Packs &amp; Priority Failover</h2>
+              <p class="settings-card-sub">Order your agent packs from #1 downward so WolfeDen hands off work automatically before hitting subscription limits.</p>
+              <div class="mono" style="color:var(--dim);margin-top:4px" id="packSummaryText">Drag packs to set failover priority (#1 → #2 → #3). Disabled packs are skipped.</div>
             </div>
             <div style="display:flex;gap:6px;align-items:center">
               <div class="seg-group" id="packViewModeGroup" role="group" aria-label="Pack thread isolation">
@@ -3251,11 +3486,57 @@ table.usage-table tr:last-child td { border-bottom: none; }
             </div>
           </div>
           <div class="provider-pill-row" id="providerStatusRow"></div>
+          <div class="failover-policy-box" id="failoverPolicyBox">
+            <div id="activeFailoverStatusRow" class="failover-banner" style="display:none">
+              <div id="activeFailoverText" style="min-width:0;flex:1"></div>
+              <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+                <button class="btn-ghost" id="jumpFailoverThreadBtn" type="button" style="font-size:11px;padding:3px 9px;display:none">Open Takeover Thread</button>
+                <button class="btn-send" id="returnFailoverBtn" type="button" style="font-size:11px;padding:3px 9px">Hand Back to #1</button>
+              </div>
+            </div>
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+              <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:12px;font-weight:600">
+                <input type="checkbox" id="failoverEnabledToggle" style="accent-color:var(--claude);cursor:pointer">
+                <span>Auto-failover down priority order before hitting limit ($0 Claude overage)</span>
+              </label>
+              <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+                <span class="mono" id="failoverPolicyStatus" style="font-size:11px;color:var(--dim)"></span>
+                <button class="btn-ghost" id="testFailoverBtn" type="button" style="font-size:11.5px;padding:4px 9px" title="Run a zero-token handoff right now to test your next priority pack">Test Failover Now</button>
+                <button class="btn-send" id="saveFailoverPolicyBtn" type="button" style="font-size:11.5px;padding:4px 10px">Save Policy</button>
+              </div>
+            </div>
+            <div class="failover-policy-grid">
+              <div>
+                <label for="failoverThresholdInput">Failover Trigger (% quota)</label>
+                <input id="failoverThresholdInput" type="number" min="50" max="99" value="95" title="Fires before 100% so handoff finishes on disk with $0 Claude API overage">
+              </div>
+              <div>
+                <label for="failoverExhaustionSelect">When Last Enabled Pack Hits Limit</label>
+                <select id="failoverExhaustionSelect">
+                  <option value="handoff_and_stop">Save Handoff Brief &amp; Pause Work ($0 overage)</option>
+                  <option value="continue_api">Continue Working on Cloud API Credits</option>
+                </select>
+              </div>
+              <div id="failoverApiModelRow" style="display:none">
+                <label for="failoverApiModelSelect">Fallback Cloud API Model</label>
+                <select id="failoverApiModelSelect">
+                  <option value="antigravity-pro">Gemini 4 Neon (Antigravity Pro)</option>
+                  <option value="OpenRouter/anthropic/claude-fable-5.2">Claude Fable 5.2 (OpenRouter)</option>
+                  <option value="claude-opus">Claude Opus 5.5 (Claude API)</option>
+                  <option value="codex-gpt">GPT-6.2 Sol (Codex / OpenAI)</option>
+                  <option value="OpenRouter/openai/gpt-6.2-astra">GPT-6.2 Astra (OpenRouter)</option>
+                  <option value="OpenRouter/google/gemini-4-carbon">Gemini 4 Carbon (OpenRouter)</option>
+                  <option value="glm-pro">GLM-5.4 Pro (OpenRouter)</option>
+                  <option value="OpenRouter/deepseek/deepseek-v4-pro">DeepSeek V4 Pro (OpenRouter)</option>
+                </select>
+              </div>
+            </div>
+          </div>
           <div class="profile-list" id="packProfileList"></div>
           <div id="customPackEditor" style="display:none;margin-top:10px;padding-top:10px;border-top:1px solid var(--border)">
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
               <strong id="packEditorTitle" style="font-size:12.5px;color:var(--claude)">New Custom Pack</strong>
-              <span class="mono" style="font-size:11px;color:var(--dim)">Customize all 5 roles &amp; failover routing</span>
+              <span class="mono" style="font-size:11px;color:var(--dim)">Customize all 5 roles (drag rows above to set failover priority)</span>
             </div>
             <div class="profile-editor-grid">
               <div>
@@ -3329,15 +3610,6 @@ table.usage-table tr:last-child td { border-bottom: none; }
                   <option value="codex-mini">GPT-6 Luna</option>
                 </select>
               </div>
-              <div>
-                <label for="customPackFailover">Limit Failover</label>
-                <select id="customPackFailover">
-                  <option value="low_spend">Drop to Low-Spend / GLM-5.4</option>
-                  <option value="swap_neon">Switch to Neon Pro</option>
-                  <option value="swap_codex">Switch to Codex GPT</option>
-                  <option value="pause">Pause Non-Alpha Work</option>
-                </select>
-              </div>
             </div>
             <div style="display:flex;justify-content:space-between;gap:8px;margin-top:8px;align-items:center;flex-wrap:wrap">
               <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:12px;color:var(--muted)">
@@ -3354,12 +3626,13 @@ table.usage-table tr:last-child td { border-bottom: none; }
         </div>
 
         <div class="settings-card">
-          <div class="split-head">
+          <div class="settings-card-head">
             <div>
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                <strong>WolfePack Auto-Updates</strong>
+                <h2>WolfePack Auto-Updates</h2>
                 <span class="badge badge-claude" id="appVersionBadge">v1.0.0</span>
               </div>
+              <p class="settings-card-sub">Choose your release channel (stable, beta, or latest) and keep WolfeDen and the howl CLI updated automatically.</p>
               <div class="mono" id="updateStatusText" style="color:var(--dim);margin-top:4px">Not checked yet</div>
             </div>
             <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
@@ -3916,6 +4189,11 @@ table.usage-table tr:last-child td { border-bottom: none; }
     ccrSaveProviderBtn: document.getElementById("ccrSaveProviderBtn"),
     ccrProfilesList: document.getElementById("ccrProfilesList"),
     advisorNotes: document.getElementById("advisorNotes"),
+    advisorChartBox: document.getElementById("advisorChartBox"),
+    advisorChartTotal: document.getElementById("advisorChartTotal"),
+    advisorChartMeta: document.getElementById("advisorChartMeta"),
+    advisorChartPeriodGroup: document.getElementById("advisorChartPeriodGroup"),
+    advisorChartCanvas: document.getElementById("advisorChartCanvas"),
     advisorRolesList: document.getElementById("advisorRolesList"),
     settingsNotifyToggle: document.getElementById("settingsNotifyToggle"),
     settingsNotifyHint: document.getElementById("settingsNotifyHint"),
@@ -4000,8 +4278,23 @@ table.usage-table tr:last-child td { border-bottom: none; }
     customPackPup: document.getElementById("customPackPup"),
     customPackReviewer: document.getElementById("customPackReviewer"),
     customPackScout: document.getElementById("customPackScout"),
-    customPackFailover: document.getElementById("customPackFailover"),
     customPackIsolated: document.getElementById("customPackIsolated"),
+    failoverEnabledToggle: document.getElementById("failoverEnabledToggle"),
+    failoverThresholdInput: document.getElementById("failoverThresholdInput"),
+    failoverExhaustionSelect: document.getElementById("failoverExhaustionSelect"),
+    failoverApiModelRow: document.getElementById("failoverApiModelRow"),
+    failoverApiModelSelect: document.getElementById("failoverApiModelSelect"),
+    saveFailoverPolicyBtn: document.getElementById("saveFailoverPolicyBtn"),
+    testFailoverBtn: document.getElementById("testFailoverBtn"),
+    failoverPolicyStatus: document.getElementById("failoverPolicyStatus"),
+    activeFailoverStatusRow: document.getElementById("activeFailoverStatusRow"),
+    activeFailoverText: document.getElementById("activeFailoverText"),
+    jumpFailoverThreadBtn: document.getElementById("jumpFailoverThreadBtn"),
+    returnFailoverBtn: document.getElementById("returnFailoverBtn"),
+    composerFailoverBanner: document.getElementById("composerFailoverBanner"),
+    composerFailoverText: document.getElementById("composerFailoverText"),
+    composerJumpFailoverBtn: document.getElementById("composerJumpFailoverBtn"),
+    composerReturnFailoverBtn: document.getElementById("composerReturnFailoverBtn"),
     packSaveMsg: document.getElementById("packSaveMsg"),
     cancelCustomPackBtn: document.getElementById("cancelCustomPackBtn"),
     saveCustomPackBtn: document.getElementById("saveCustomPackBtn"),
@@ -4940,11 +5233,40 @@ table.usage-table tr:last-child td { border-bottom: none; }
     el.sessionList.replaceChildren(frag);
   }
 
+  function syncComposerFailoverBanner(meta) {
+    if (!el.composerFailoverBanner) return;
+    const fp = (state.packProfiles && state.packProfiles.failover_policy) || (state.spendGuard && state.spendGuard.failover_policy) || null;
+    const af = fp && fp.active_failover;
+    if (!af || !meta || state.view !== "threads") {
+      el.composerFailoverBanner.classList.remove("show");
+      return;
+    }
+    const targetName = (af.target_alpha_name ? ("@" + (af.target_alpha || af.target_alpha_name) + " (" + af.target_alpha_name + ")") : "") || af.to_profile_name || af.to_profile_id || "next pack";
+    const fromLabel = af.from_profile_id || "primary";
+    const onTakeoverThread = Boolean(af.handoff_session_id && meta.id === af.handoff_session_id);
+    if (el.composerFailoverText) {
+      if (af.paused || af.exhausted) {
+        el.composerFailoverText.textContent = "Last pack limit reached (" + fromLabel + ") — work paused with $0 API overage." + (af.handoff_file ? (" Handoff saved to " + af.handoff_file) : "");
+      } else if (onTakeoverThread) {
+        el.composerFailoverText.textContent = "Failover active: " + targetName + " took over from " + fromLabel + " ($0 Claude overage).";
+      } else {
+        el.composerFailoverText.textContent = "Failover active (" + fromLabel + " → " + targetName + "). Claude turns are paused to avoid API overage.";
+      }
+    }
+    if (el.composerJumpFailoverBtn) {
+      el.composerJumpFailoverBtn.style.display = (af.handoff_session_id && !onTakeoverThread) ? "inline-flex" : "none";
+      el.composerJumpFailoverBtn.dataset.sessionId = af.handoff_session_id || "";
+    }
+    el.composerFailoverBanner.classList.add("show");
+  }
+
   function updateHeader(meta) {
     if (!meta || state.view !== "threads") {
       el.threadHeader.style.display = "none";
+      syncComposerFailoverBanner(null);
       return;
     }
+    syncComposerFailoverBanner(meta);
     el.threadHeader.style.display = "flex";
     el.hdrTitle.textContent = displayTitleFor(meta);
     el.hdrTitle.classList.toggle("claude-credits", Boolean(meta.uses_claude_credits));
@@ -5780,6 +6102,10 @@ table.usage-table tr:last-child td { border-bottom: none; }
   function renderSpendGuard(sg) {
     if (!sg || typeof sg !== "object") return;
     state.spendGuard = sg;
+    if (sg.failover_policy && state.packProfiles) {
+      state.packProfiles.failover_policy = sg.failover_policy;
+      if (typeof renderFailoverPolicy === "function") renderFailoverPolicy();
+    }
     const isLiveQuota = Boolean(sg.quota_live);
     const hasDesktopSample = sg.quota_source === "claude_desktop" && (sg.seven_day_pct != null || sg.five_hour_pct != null);
     const dUsd = Number(sg.daily_claude_usd || 0);
@@ -5994,6 +6320,10 @@ table.usage-table tr:last-child td { border-bottom: none; }
       weekly_limit_usd: data.claude_weekly_limit_usd != null ? data.claude_weekly_limit_usd : 200,
       maintenance_mode: Boolean(data.maintenance_mode),
     });
+    if (data.spend_guard && data.spend_guard.failover_policy && state.packProfiles) {
+      state.packProfiles.failover_policy = data.spend_guard.failover_policy;
+      renderFailoverPolicy();
+    }
     if (data.model_aliases && typeof data.model_aliases === "object") {
       state.modelAliases = Object.assign({}, DEFAULT_MODEL_ALIASES, data.model_aliases);
     }
@@ -6373,7 +6703,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
     } catch (_) {}
   }
 
-  async function sendReply() {
+  async function sendReply(forceApi) {
     if (state.activeCouncilId) {
       await sendCouncilMessage();
       return;
@@ -6383,21 +6713,36 @@ table.usage-table tr:last-child td { border-bottom: none; }
     const msg = attLines.length ? (attLines.join("\n") + (rawMsg ? "\n\n" + rawMsg : "")) : rawMsg;
     if (!msg || !state.activeId || state.replyInFlight) return;
     el.replyError.classList.remove("show");
+    el.replyError.textContent = "";
     state.replyInFlight = true;
     updateHeader(state.activeMeta);
     try {
+      const bodyPayload = {
+        message: msg,
+        model: el.replyModel.value,
+        effort: el.replyEffort.value,
+      };
+      if (forceApi === true) bodyPayload.force_api = true;
       const res = await fetch("/api/sessions/" + encodeURIComponent(state.activeId) + "/reply", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          message: msg,
-          model: el.replyModel.value,
-          effort: el.replyEffort.value,
-        }),
+        body: JSON.stringify(bodyPayload),
       });
       const data = await res.json().catch(function () { return {}; });
       if (!res.ok) {
-        el.replyError.textContent = data.error || ("Failed to send reply (HTTP " + res.status + ")");
+        if (res.status === 409 && data && data.failover_blocked) {
+          const fo = data.failover || {};
+          const parts = ['<span>' + esc(data.error || "Failover is active; Claude turns are blocked.") + '</span>'];
+          if (fo.handoff_session_id) {
+            parts.push(' <button class="btn-ghost" type="button" data-open-failover-id="' + esc(fo.handoff_session_id) + '" style="font-size:11px;padding:2px 8px;margin-left:6px">Open Takeover Thread</button>');
+          }
+          if (data.can_override) {
+            parts.push(' <button class="btn-ghost" type="button" data-force-api-reply="1" style="font-size:11px;padding:2px 8px;margin-left:6px;border-color:var(--danger);color:#f5b9b6">Continue on API Anyway</button>');
+          }
+          el.replyError.innerHTML = parts.join("");
+        } else {
+          el.replyError.textContent = data.error || ("Failed to send reply (HTTP " + res.status + ")");
+        }
         el.replyError.classList.add("show");
       } else {
         el.replyInput.value = "";
@@ -6422,6 +6767,19 @@ table.usage-table tr:last-child td { border-bottom: none; }
       state.replyInFlight = false;
       updateHeader(state.activeMeta);
     }
+  }
+  if (el.replyError) {
+    el.replyError.addEventListener("click", function (ev) {
+      const openBtn = ev.target.closest("[data-open-failover-id]");
+      if (openBtn && openBtn.dataset.openFailoverId) {
+        selectSession(openBtn.dataset.openFailoverId);
+        return;
+      }
+      const forceBtn = ev.target.closest("[data-force-api-reply]");
+      if (forceBtn) {
+        sendReply(true);
+      }
+    });
   }
 
   async function stopActiveSession() {
@@ -7127,6 +7485,49 @@ table.usage-table tr:last-child td { border-bottom: none; }
     saveNgrokConfig();
   });
 
+  function renderFailoverPolicy() {
+    const ps = state.packProfiles || {};
+    const fp = ps.failover_policy || (state.spendGuard && state.spendGuard.failover_policy) || {};
+    if (el.failoverEnabledToggle && document.activeElement !== el.failoverEnabledToggle) {
+      el.failoverEnabledToggle.checked = fp.enabled !== false;
+    }
+    if (el.failoverThresholdInput && document.activeElement !== el.failoverThresholdInput) {
+      el.failoverThresholdInput.value = String(fp.threshold_pct != null ? fp.threshold_pct : 95);
+    }
+    const exhaustion = fp.exhaustion_action || "handoff_and_stop";
+    if (el.failoverExhaustionSelect && document.activeElement !== el.failoverExhaustionSelect) {
+      el.failoverExhaustionSelect.value = exhaustion;
+    }
+    if (el.failoverApiModelRow) {
+      const shownVal = el.failoverExhaustionSelect ? el.failoverExhaustionSelect.value : exhaustion;
+      el.failoverApiModelRow.style.display = shownVal === "continue_api" ? "block" : "none";
+    }
+    if (el.failoverApiModelSelect && document.activeElement !== el.failoverApiModelSelect) {
+      setSelectOptionWithFallback(el.failoverApiModelSelect, fp.api_fallback_model || "antigravity-pro");
+    }
+    const af = fp.active_failover;
+    if (el.activeFailoverStatusRow) {
+      if (af && typeof af === "object") {
+        const targetLabel = af.target_alpha ? ("@" + af.target_alpha + " (" + (af.target_alpha_name || af.to_profile_name || "") + ")") : (af.to_profile_name || af.to_profile_id || "next pack");
+        if (el.activeFailoverText) {
+          if (af.paused || af.exhausted) {
+            el.activeFailoverText.textContent = "Last pack limit reached (" + (af.from_profile_id || "primary") + ") — paused work with $0 API overage.";
+          } else {
+            el.activeFailoverText.textContent = "Failover Active: " + (af.from_profile_id || "primary") + " → " + targetLabel + " · Reason: " + (af.reason || "quota");
+          }
+        }
+        if (el.jumpFailoverThreadBtn) {
+          el.jumpFailoverThreadBtn.style.display = af.handoff_session_id ? "inline-flex" : "none";
+          el.jumpFailoverThreadBtn.dataset.sessionId = af.handoff_session_id || "";
+        }
+        el.activeFailoverStatusRow.style.display = "flex";
+      } else {
+        el.activeFailoverStatusRow.style.display = "none";
+      }
+    }
+    syncComposerFailoverBanner(state.activeMeta);
+  }
+
   function renderPackControls() {
     const ps = state.packProfiles || {};
     const profiles = Array.isArray(ps.profiles) ? ps.profiles : [];
@@ -7135,7 +7536,8 @@ table.usage-table tr:last-child td { border-bottom: none; }
 
     if (el.packProfileSelect && profiles.length) {
       el.packProfileSelect.innerHTML = profiles.map(function (p) {
-        return '<option value="' + esc(p.id) + '">' + esc(p.name) + '</option>';
+        const dis = p.enabled === false ? " (disabled)" : "";
+        return '<option value="' + esc(p.id) + '">' + esc(p.name + dis) + '</option>';
       }).join("");
       el.packProfileSelect.value = activeId;
     }
@@ -7160,25 +7562,41 @@ table.usage-table tr:last-child td { border-bottom: none; }
       }).join("");
     }
     if (el.packProfileList && profiles.length) {
-      el.packProfileList.innerHTML = profiles.map(function (p) {
+      let enabledRank = 0;
+      el.packProfileList.innerHTML = profiles.map(function (p, idx) {
+        const isEnabled = p.enabled !== false;
         const isAct = p.id === activeId;
+        if (isEnabled) enabledRank += 1;
+        const badgeText = isEnabled ? ("#" + enabledRank) : "OFF";
+        const badgeCls = "pack-priority-badge" + (isEnabled && enabledRank === 1 ? " p1" : (!isEnabled ? " off" : ""));
         const sl = p.slots || {};
-        const sub = "Alpha: " + (sl.alpha || "?") + " · Beta: " + (sl.beta || "?") + " · Pup: " + (sl.pup || "?") + " · Reviewer: " + (sl.reviewer || "?") + " · Scout: " + (sl.scout || "local-vllm") + " · Failover: " + (p.failover || "low_spend");
+        const sub = "Alpha: " + (sl.alpha || "?") + " · Beta: " + (sl.beta || "?") + " · Pup: " + (sl.pup || "?") + " · Reviewer: " + (sl.reviewer || "?") + " · Scout: " + (sl.scout || "local-vllm");
+        const upDisabled = idx === 0 ? " disabled" : "";
+        const downDisabled = idx === profiles.length - 1 ? " disabled" : "";
+        const moveBtns = '<button class="btn-ghost" type="button" data-move-pack="up" data-pack-id="' + esc(p.id) + '" style="font-size:10.5px;padding:2px 6px"' + upDisabled + ' title="Move higher priority">▲</button>'
+          + '<button class="btn-ghost" type="button" data-move-pack="down" data-pack-id="' + esc(p.id) + '" style="font-size:10.5px;padding:2px 6px"' + downDisabled + ' title="Move lower priority">▼</button>';
+        const toggleHtml = '<label class="pack-toggle-switch" title="Include or skip this pack during failover">'
+          + '<input type="checkbox" data-toggle-pack="' + esc(p.id) + '"' + (isEnabled ? " checked" : "") + '>'
+          + '<span>' + (isEnabled ? "On" : "Off") + '</span></label>';
         const editBtn = '<button class="btn-ghost" type="button" data-edit-pack="' + esc(p.id) + '" style="font-size:11px;padding:3px 8px">Edit</button>';
         const delBtn = p.builtin ? "" : '<button class="btn-ghost" type="button" data-del-pack="' + esc(p.id) + '" style="font-size:11px;padding:3px 8px;color:var(--danger)">Delete</button>';
         const actBtn = isAct
           ? '<span class="mono" style="color:var(--claude);font-weight:600">Active</span>'
-          : '<button class="btn-ghost" type="button" data-activate-pack="' + esc(p.id) + '" style="font-size:11px;padding:3px 8px">Activate</button>';
-        return '<div class="profile-row' + (isAct ? ' active' : '') + '">'
+          : '<button class="btn-ghost" type="button" data-activate-pack="' + esc(p.id) + '" style="font-size:11px;padding:3px 8px"' + (isEnabled ? "" : " disabled") + '>Activate</button>';
+        return '<div class="profile-row' + (isAct ? ' active' : '') + (isEnabled ? '' : ' disabled-pack') + '" draggable="true" data-pack-row="' + esc(p.id) + '">'
+          + '<span class="drag-handle" title="Drag to reorder failover priority">⋮⋮</span>'
+          + '<span class="' + badgeCls + '">' + badgeText + '</span>'
           + '<div class="profile-row-meta"><strong>' + esc(p.name) + '</strong>'
           + '<div class="profile-row-sub">' + esc(sub) + '</div></div>'
-          + '<div style="display:flex;gap:6px;align-items:center">' + actBtn + editBtn + delBtn + '</div></div>';
+          + '<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">' + moveBtns + toggleHtml + actBtn + editBtn + delBtn + '</div></div>';
       }).join("");
     }
     const act = activePackProfile();
+    const enabledNames = profiles.filter(function (p) { return p.enabled !== false; }).map(function (p, i) { return "#" + (i + 1) + " " + p.name; });
     if (el.packSummaryText && act) {
-      el.packSummaryText.textContent = "Active: " + act.name + " (" + (isolated ? "isolated threads" : "all packs combined") + ")";
+      el.packSummaryText.textContent = (enabledNames.length ? ("Failover order: " + enabledNames.join(" → ") + " · ") : "") + "Active: " + act.name + " (" + (isolated ? "isolated" : "all packs") + ")";
     }
+    renderFailoverPolicy();
   }
 
   async function fetchProviders() {
@@ -7256,7 +7674,6 @@ table.usage-table tr:last-child td { border-bottom: none; }
       setSelectOptionWithFallback(el.customPackPup, sl.pup || "deepseek");
       setSelectOptionWithFallback(el.customPackReviewer, sl.reviewer || "glm-pro");
       setSelectOptionWithFallback(el.customPackScout, sl.scout || "local-vllm");
-      setSelectOptionWithFallback(el.customPackFailover, pack.failover || "low_spend");
       if (el.customPackIsolated) el.customPackIsolated.checked = Boolean(pack.isolated);
     } else {
       editingPackId = null;
@@ -7268,7 +7685,6 @@ table.usage-table tr:last-child td { border-bottom: none; }
       if (el.customPackPup) el.customPackPup.value = "deepseek";
       if (el.customPackReviewer) el.customPackReviewer.value = "glm-pro";
       if (el.customPackScout) el.customPackScout.value = "local-vllm";
-      if (el.customPackFailover) el.customPackFailover.value = "low_spend";
       if (el.customPackIsolated) el.customPackIsolated.checked = Boolean(state.packProfiles && state.packProfiles.view_mode === "isolated");
     }
     el.customPackEditor.style.display = "block";
@@ -7309,7 +7725,6 @@ table.usage-table tr:last-child td { border-bottom: none; }
             reviewer: el.customPackReviewer ? el.customPackReviewer.value : el.customPackBeta.value,
             scout: el.customPackScout ? el.customPackScout.value : "local-vllm",
           },
-          failover: el.customPackFailover.value,
           isolated: el.customPackIsolated ? Boolean(el.customPackIsolated.checked) : (state.packProfiles && state.packProfiles.view_mode === "isolated"),
         };
         if (editingPackId) bodyObj.id = editingPackId;
@@ -7344,8 +7759,247 @@ table.usage-table tr:last-child td { border-bottom: none; }
       }
     });
   }
+    async function savePackOrder(orderIds) {
+      if (!Array.isArray(orderIds) || !orderIds.length) return;
+      try {
+        const res = await fetch("/api/profiles/reorder", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ order: orderIds }),
+        });
+        const data = await res.json().catch(function () { return {}; });
+        if (res.ok && Array.isArray(data.profiles)) {
+          state.packProfiles = data;
+          renderPackControls();
+          if (el.failoverPolicyStatus) {
+            el.failoverPolicyStatus.textContent = "Priority order saved";
+            el.failoverPolicyStatus.style.color = "var(--ok)";
+          }
+        }
+      } catch (_) {}
+    }
+
+    async function saveFailoverPolicy() {
+      if (el.failoverPolicyStatus) {
+        el.failoverPolicyStatus.textContent = "Saving policy...";
+        el.failoverPolicyStatus.style.color = "var(--dim)";
+      }
+      try {
+        const payload = {
+          enabled: el.failoverEnabledToggle ? Boolean(el.failoverEnabledToggle.checked) : true,
+          threshold_pct: el.failoverThresholdInput ? Number(el.failoverThresholdInput.value || 95) : 95,
+          exhaustion_action: el.failoverExhaustionSelect ? el.failoverExhaustionSelect.value : "handoff_and_stop",
+          api_fallback_model: el.failoverApiModelSelect ? el.failoverApiModelSelect.value : "antigravity-pro",
+        };
+        const res = await fetch("/api/profiles/failover-policy", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json().catch(function () { return {}; });
+        if (res.ok && data.failover_policy) {
+          state.packProfiles = data;
+          renderPackControls();
+          await fetchConfig();
+          if (el.failoverPolicyStatus) {
+            el.failoverPolicyStatus.textContent = "Policy saved";
+            el.failoverPolicyStatus.style.color = "var(--ok)";
+          }
+        } else if (el.failoverPolicyStatus) {
+          el.failoverPolicyStatus.textContent = data.error || ("HTTP " + res.status);
+          el.failoverPolicyStatus.style.color = "var(--danger)";
+        }
+      } catch (err) {
+        if (el.failoverPolicyStatus) {
+          el.failoverPolicyStatus.textContent = err.message;
+          el.failoverPolicyStatus.style.color = "var(--danger)";
+        }
+      }
+    }
+
+    async function triggerFailoverNow(reason) {
+      if (el.testFailoverBtn) el.testFailoverBtn.disabled = true;
+      if (el.failoverPolicyStatus) {
+        el.failoverPolicyStatus.textContent = "Running zero-token handoff...";
+        el.failoverPolicyStatus.style.color = "var(--dim)";
+      }
+      try {
+        const res = await fetch("/api/failover/trigger", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ reason: reason || "manual_test", source_session_id: state.activeId || "" }),
+        });
+        const data = await res.json().catch(function () { return {}; });
+        if (res.ok) {
+          await fetchConfig();
+          await fetchSessions();
+          if (el.failoverPolicyStatus) {
+            el.failoverPolicyStatus.textContent = data.paused
+              ? "Last pack exhausted — handoff brief saved & work paused"
+              : ("Failed over to " + (data.target_alpha ? ("@" + data.target_alpha) : (data.to_profile_name || data.active_profile_id || "next pack")));
+            el.failoverPolicyStatus.style.color = "var(--ok)";
+          }
+          if (data.handoff_session_id) {
+            setView("threads");
+            await selectSession(data.handoff_session_id);
+          }
+        } else if (el.failoverPolicyStatus) {
+          el.failoverPolicyStatus.textContent = data.error || ("HTTP " + res.status);
+          el.failoverPolicyStatus.style.color = "var(--danger)";
+        }
+      } catch (err) {
+        if (el.failoverPolicyStatus) {
+          el.failoverPolicyStatus.textContent = err.message;
+          el.failoverPolicyStatus.style.color = "var(--danger)";
+        }
+      } finally {
+        if (el.testFailoverBtn) el.testFailoverBtn.disabled = false;
+      }
+    }
+
+    async function returnFromFailover() {
+      if (el.returnFailoverBtn) el.returnFailoverBtn.disabled = true;
+      if (el.composerReturnFailoverBtn) el.composerReturnFailoverBtn.disabled = true;
+      try {
+        const res = await fetch("/api/failover/return", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ handoff_back: true }),
+        });
+        const data = await res.json().catch(function () { return {}; });
+        if (res.ok) {
+          await fetchConfig();
+          await fetchSessions();
+          if (el.failoverPolicyStatus) {
+            el.failoverPolicyStatus.textContent = "Returned to #" + 1 + " priority pack (" + (data.active_profile_id || "primary") + ")";
+            el.failoverPolicyStatus.style.color = "var(--ok)";
+          }
+          if (data.handoff_session_id) {
+            setView("threads");
+            await selectSession(data.handoff_session_id);
+          }
+        }
+      } catch (_) {} finally {
+        if (el.returnFailoverBtn) el.returnFailoverBtn.disabled = false;
+        if (el.composerReturnFailoverBtn) el.composerReturnFailoverBtn.disabled = false;
+      }
+    }
+
+    if (el.failoverExhaustionSelect) {
+      el.failoverExhaustionSelect.addEventListener("change", function () {
+        if (el.failoverApiModelRow) {
+          el.failoverApiModelRow.style.display = el.failoverExhaustionSelect.value === "continue_api" ? "block" : "none";
+        }
+      });
+    }
+    if (el.saveFailoverPolicyBtn) el.saveFailoverPolicyBtn.addEventListener("click", saveFailoverPolicy);
+    if (el.testFailoverBtn) el.testFailoverBtn.addEventListener("click", function () { triggerFailoverNow("manual_test"); });
+    if (el.returnFailoverBtn) el.returnFailoverBtn.addEventListener("click", returnFromFailover);
+    if (el.composerReturnFailoverBtn) el.composerReturnFailoverBtn.addEventListener("click", returnFromFailover);
+    function openActiveFailoverTakeover(btn) {
+      const sid = (btn && btn.dataset && btn.dataset.sessionId)
+        || (state.packProfiles && state.packProfiles.failover_policy && state.packProfiles.failover_policy.active_failover && state.packProfiles.failover_policy.active_failover.handoff_session_id);
+      if (!sid) return;
+      setView("threads");
+      selectSession(sid);
+    }
+    if (el.jumpFailoverThreadBtn) el.jumpFailoverThreadBtn.addEventListener("click", function () { openActiveFailoverTakeover(el.jumpFailoverThreadBtn); });
+    if (el.composerJumpFailoverBtn) el.composerJumpFailoverBtn.addEventListener("click", function () { openActiveFailoverTakeover(el.composerJumpFailoverBtn); });
+
+    let draggingPackId = null;
     if (el.packProfileList) {
+      el.packProfileList.addEventListener("dragstart", function (ev) {
+        const row = ev.target.closest("[data-pack-row]");
+        if (!row) return;
+        draggingPackId = row.dataset.packRow || null;
+        row.classList.add("dragging");
+        if (ev.dataTransfer) {
+          ev.dataTransfer.effectAllowed = "move";
+          try { ev.dataTransfer.setData("text/plain", draggingPackId || ""); } catch (_) {}
+        }
+      });
+      el.packProfileList.addEventListener("dragover", function (ev) {
+        const row = ev.target.closest("[data-pack-row]");
+        if (!row || !draggingPackId) return;
+        ev.preventDefault();
+        if (ev.dataTransfer) ev.dataTransfer.dropEffect = "move";
+        for (const r of el.packProfileList.querySelectorAll("[data-pack-row].drag-over")) {
+          if (r !== row) r.classList.remove("drag-over");
+        }
+        if (row.dataset.packRow !== draggingPackId) row.classList.add("drag-over");
+      });
+      el.packProfileList.addEventListener("dragleave", function (ev) {
+        const row = ev.target.closest("[data-pack-row]");
+        if (row) row.classList.remove("drag-over");
+      });
+      el.packProfileList.addEventListener("dragend", function () {
+        draggingPackId = null;
+        for (const r of el.packProfileList.querySelectorAll("[data-pack-row]")) {
+          r.classList.remove("dragging", "drag-over");
+        }
+      });
+      el.packProfileList.addEventListener("drop", async function (ev) {
+        const row = ev.target.closest("[data-pack-row]");
+        ev.preventDefault();
+        for (const r of el.packProfileList.querySelectorAll("[data-pack-row]")) {
+          r.classList.remove("dragging", "drag-over");
+        }
+        const targetId = row && row.dataset.packRow;
+        const srcId = draggingPackId;
+        draggingPackId = null;
+        if (!srcId || !targetId || srcId === targetId) return;
+        const profs = (state.packProfiles && state.packProfiles.profiles) || [];
+        const ids = profs.map(function (p) { return p.id; });
+        const fromIdx = ids.indexOf(srcId);
+        const toIdx = ids.indexOf(targetId);
+        if (fromIdx < 0 || toIdx < 0) return;
+        ids.splice(fromIdx, 1);
+        ids.splice(toIdx, 0, srcId);
+        await savePackOrder(ids);
+      });
+      el.packProfileList.addEventListener("change", async function (ev) {
+        const toggle = ev.target.closest("[data-toggle-pack]");
+        if (!toggle) return;
+        const packId = toggle.dataset.togglePack;
+        try {
+          const res = await fetch("/api/profiles/" + encodeURIComponent(packId) + "/toggle", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ enabled: Boolean(toggle.checked) }),
+          });
+          const data = await res.json().catch(function () { return {}; });
+          if (res.ok && Array.isArray(data.profiles)) {
+            state.packProfiles = data;
+            renderPackControls();
+            renderSidebar();
+          } else {
+            toggle.checked = !toggle.checked;
+            if (el.failoverPolicyStatus && data.error) {
+              el.failoverPolicyStatus.textContent = data.error;
+              el.failoverPolicyStatus.style.color = "var(--danger)";
+            }
+          }
+        } catch (_) {
+          toggle.checked = !toggle.checked;
+        }
+      });
       el.packProfileList.addEventListener("click", async function (ev) {
+        const moveBtn = ev.target.closest("[data-move-pack]");
+        if (moveBtn) {
+          const dir = moveBtn.dataset.movePack;
+          const pid = moveBtn.dataset.packId;
+          const profs = (state.packProfiles && state.packProfiles.profiles) || [];
+          const ids = profs.map(function (p) { return p.id; });
+          const idx = ids.indexOf(pid);
+          const swapIdx = dir === "up" ? idx - 1 : idx + 1;
+          if (idx >= 0 && swapIdx >= 0 && swapIdx < ids.length) {
+            const tmp = ids[swapIdx];
+            ids[swapIdx] = ids[idx];
+            ids[idx] = tmp;
+            await savePackOrder(ids);
+          }
+          return;
+        }
         const editBtn = ev.target.closest("[data-edit-pack]");
         if (editBtn) {
           const prof = ((state.packProfiles && state.packProfiles.profiles) || []).find(function (p) { return p.id === editBtn.dataset.editPack; });
@@ -7605,30 +8259,153 @@ table.usage-table tr:last-child td { border-bottom: none; }
       });
     }
 
+    let advisorChartPeriod = "weekly";
+
+    function niceChartCeiling(rawMax) {
+      if (!rawMax || rawMax <= 0) return 1;
+      const pow = Math.pow(10, Math.floor(Math.log10(rawMax)));
+      const norm = rawMax / pow;
+      const steps = [1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10];
+      for (const s of steps) {
+        if (s >= norm) return s * pow;
+      }
+      return 10 * pow;
+    }
+
+    function fmtAxisUsd(v) {
+      if (v >= 100) return "$" + Math.round(v);
+      if (v >= 10 || Math.abs(v - Math.round(v)) < 0.01) return "$" + v.toFixed(0);
+      return "$" + v.toFixed(2);
+    }
+
+    function renderAdvisorCostChart() {
+      if (!el.advisorChartCanvas || !lastRecommendation) return;
+      const rec = lastRecommendation;
+      const rb = rec.role_breakdown || {};
+      const roles = ["alpha", "beta", "pup", "reviewer", "scout"];
+      const WEEKS_PER_MO = 52 / 12;
+      const rows = roles.map(function (r) {
+        const info = rb[r] || {};
+        const sel = el.advisorRolesList ? el.advisorRolesList.querySelector('[data-advisor-role="' + r + '"]') : null;
+        const opt = sel && sel.selectedOptions && sel.selectedOptions[0] ? sel.selectedOptions[0] : null;
+        const weekly = opt && opt.dataset.weekly != null ? Number(opt.dataset.weekly) : Number(info.weekly_cost_usd || 0);
+        const monthly = opt && opt.dataset.monthly != null ? Number(opt.dataset.monthly) : (info.monthly_cost_usd != null ? Number(info.monthly_cost_usd) : Number((weekly * WEEKS_PER_MO).toFixed(2)));
+        const modelLabel = (opt && opt.dataset.label) ? opt.dataset.label : (info.display_name || info.route_key || r);
+        const parallel = Number(info.parallel_agents || (rec.parallel_agents && rec.parallel_agents[r]) || 1);
+        const tokens = info.weekly_tokens_m || {};
+        return {
+          role: r,
+          weekly: Number.isFinite(weekly) ? weekly : 0,
+          monthly: Number.isFinite(monthly) ? monthly : 0,
+          modelLabel: modelLabel,
+          parallel: parallel,
+          tokens: tokens,
+        };
+      });
+
+      const isMonthly = advisorChartPeriod === "monthly";
+      const totalWeekly = rows.reduce(function (acc, item) { return acc + item.weekly; }, 0);
+      const totalMonthly = rows.reduce(function (acc, item) { return acc + item.monthly; }, 0);
+      const activeTotal = isMonthly ? totalMonthly : totalWeekly;
+      const est = rec.estimated_cost || {};
+      if (el.advisorCostLine) {
+        el.advisorCostLine.textContent = "Est. " + fmtMoney(totalWeekly, false) + "/wk (" + fmtMoney(totalMonthly, false) + "/mo · " + (est.budget_fit || "fit") + " · " + (est.savings_vs_all_flagship_pct || 0) + "% vs all-flagship)";
+      }
+      if (el.advisorChartTotal) {
+        el.advisorChartTotal.textContent = fmtMoney(activeTotal, false) + (isMonthly ? " / month" : " / week");
+      }
+      if (el.advisorChartMeta) {
+        const totPar = rec.total_parallel_agents || rows.reduce(function (acc, item) { return acc + item.parallel; }, 0);
+        el.advisorChartMeta.textContent = String(totPar) + " parallel agents across " + (rec.workload || "medium") + " workload · hover bars for breakdown";
+      }
+      if (el.advisorChartPeriodGroup) {
+        for (const btn of el.advisorChartPeriodGroup.querySelectorAll("[data-advisor-chart-period]")) {
+          btn.classList.toggle("active", btn.dataset.advisorChartPeriod === advisorChartPeriod);
+        }
+      }
+
+      const values = rows.map(function (item) { return isMonthly ? item.monthly : item.weekly; });
+      const rawMax = Math.max.apply(null, values.concat([0]));
+      const maxVal = rawMax > 0 ? niceChartCeiling(rawMax) : 1;
+      const ticks = [maxVal, maxVal * (2 / 3), maxVal / 3, 0];
+
+      const yaxisHtml = ticks.map(function (t) {
+        return "<span>" + esc(fmtAxisUsd(t)) + "</span>";
+      }).join("");
+
+      const barsHtml = rows.map(function (item) {
+        const val = isMonthly ? item.monthly : item.weekly;
+        const pct = maxVal > 0 ? Math.max(0, Math.min(100, (val / maxVal) * 100)) : 0;
+        const sharePct = activeTotal > 0 ? ((val / activeTotal) * 100).toFixed(0) : "0";
+        const tokNote = (item.tokens && item.tokens.input != null)
+          ? ("\nEst. weekly volume: " + item.tokens.input + "M in / " + item.tokens.output + "M out / " + item.tokens.cache_read + "M cache")
+          : "";
+        const tip = item.role.toUpperCase() + " (×" + item.parallel + " parallel)\nModel: " + item.modelLabel + "\nWeekly: $" + item.weekly.toFixed(2) + "/wk · Monthly: $" + item.monthly.toFixed(2) + "/mo (" + sharePct + "% of total)" + tokNote;
+        const fillCls = "advisor-bar-fill role-" + esc(item.role) + (val <= 0 ? " zero-bar" : "");
+        const barStyle = val <= 0 ? "" : ('height:' + Math.max(pct, 4).toFixed(1) + '%');
+        return '<div class="advisor-bar-col" title="' + esc(tip) + '">'
+          + '<div class="advisor-bar-val">$' + val.toFixed(val >= 100 ? 0 : 2) + '</div>'
+          + '<div class="advisor-bar-track"><div class="' + fillCls + '" style="' + barStyle + '"></div></div>'
+          + '<div class="advisor-bar-foot">'
+          + '<span class="advisor-bar-role">' + esc(item.role) + ' <span class="advisor-bar-count">×' + String(item.parallel) + '</span></span>'
+          + '<span class="advisor-bar-model">' + esc(item.modelLabel) + '</span>'
+          + '</div>'
+          + '</div>';
+      }).join("");
+
+      el.advisorChartCanvas.innerHTML = '<div class="advisor-chart-body">'
+        + '<div class="advisor-chart-yaxis">' + yaxisHtml + '</div>'
+        + '<div class="advisor-chart-plot">' + barsHtml + '</div>'
+        + '</div>';
+    }
+
     function renderRecommendation(rec) {
       if (!rec || !el.advisorResultBox) return;
       lastRecommendation = rec;
-      const est = rec.estimated_cost || {};
-      el.advisorCostLine.textContent = "Est. " + fmtMoney(est.weekly_usd, false) + "/wk (" + fmtMoney(est.monthly_usd, false) + "/mo · " + (est.budget_fit || "fit") + " · " + (est.savings_vs_all_flagship_pct || 0) + "% vs all-flagship)";
       const notes = [].concat(rec.warnings || [], rec.setup_tips || []);
       el.advisorNotes.textContent = notes.join(" · ");
       const rb = rec.role_breakdown || {};
       const roles = ["alpha", "beta", "pup", "reviewer", "scout"];
+      const WEEKS_PER_MO = 52 / 12;
       el.advisorRolesList.innerHTML = roles.map(function (r) {
         const info = rb[r] || {};
-        const opts = [{ route_key: info.route_key, display_name: info.display_name, weekly_cost_usd: info.weekly_cost_usd }]
+        const parallelCount = Number(info.parallel_agents || (rec.parallel_agents && rec.parallel_agents[r]) || 1);
+        const baseMonthly = info.monthly_cost_usd != null ? info.monthly_cost_usd : (info.weekly_cost_usd != null ? Number((Number(info.weekly_cost_usd) * WEEKS_PER_MO).toFixed(2)) : null);
+        const opts = [{ route_key: info.route_key, display_name: info.display_name, weekly_cost_usd: info.weekly_cost_usd, monthly_cost_usd: baseMonthly }]
           .concat(Array.isArray(info.alternatives) ? info.alternatives : []);
         const selectHtml = opts.map(function (o) {
-          const priceBit = o.weekly_cost_usd != null ? (" — $" + Number(o.weekly_cost_usd).toFixed(2) + "/wk") : "";
-          return '<option value="' + esc(o.route_key) + '">' + esc((o.display_name || o.route_key) + priceBit) + '</option>';
+          const wk = o.weekly_cost_usd != null ? Number(o.weekly_cost_usd) : 0;
+          const mo = o.monthly_cost_usd != null ? Number(o.monthly_cost_usd) : Number((wk * WEEKS_PER_MO).toFixed(2));
+          const priceBit = o.weekly_cost_usd != null ? (" — $" + wk.toFixed(2) + "/wk") : "";
+          const label = o.display_name || o.route_key || "";
+          return '<option value="' + esc(o.route_key) + '" data-weekly="' + esc(wk.toFixed(2)) + '" data-monthly="' + esc(mo.toFixed(2)) + '" data-label="' + esc(label) + '">' + esc(label + priceBit) + '</option>';
         }).join("");
         return '<div class="profile-row">'
-          + '<div class="profile-row-meta" style="flex:1"><strong style="text-transform:capitalize">' + esc(r) + '</strong>'
+          + '<div class="profile-row-meta" style="flex:1"><strong style="text-transform:capitalize">' + esc(r) + '</strong> <span class="advisor-bar-count">×' + String(parallelCount) + ' parallel</span>'
           + '<div class="profile-row-sub">' + esc(info.why || "") + '</div></div>'
           + '<select class="ctrl-select" data-advisor-role="' + esc(r) + '" style="max-width:290px">' + selectHtml + '</select>'
           + '</div>';
       }).join("");
+      renderAdvisorCostChart();
       el.advisorResultBox.style.display = "block";
+    }
+
+    if (el.advisorChartPeriodGroup) {
+      el.advisorChartPeriodGroup.addEventListener("click", function (ev) {
+        const btn = ev.target.closest("[data-advisor-chart-period]");
+        if (!btn) return;
+        const p = btn.dataset.advisorChartPeriod;
+        if (p !== "weekly" && p !== "monthly") return;
+        advisorChartPeriod = p;
+        renderAdvisorCostChart();
+      });
+    }
+    if (el.advisorRolesList) {
+      el.advisorRolesList.addEventListener("change", function (ev) {
+        if (ev.target && ev.target.matches("[data-advisor-role]")) {
+          renderAdvisorCostChart();
+        }
+      });
     }
 
     async function runPackAdvisor(refreshRemote) {
