@@ -707,6 +707,42 @@ def _run_rounds(
             _ACTIVE_COUNCIL_IDS.discard(cid)
 
 
+def set_council_archived(cid, archived, path=None) -> dict:
+    """Mark a council archived or unarchived on disk."""
+    target = _resolve_path(path, COUNCILS_PATH)
+    now = _now_iso()
+    with _COUNCILS_LOCK:
+        councils = _load_councils(target)
+        for idx, council in enumerate(councils):
+            if council.get("id") == cid:
+                council["archived"] = bool(archived)
+                council["archived_at"] = now if council["archived"] else None
+                council["updated_at"] = now
+                councils[idx] = council
+                _atomic_write_json(target, councils)
+                found = copy.deepcopy(council)
+                return _overlay_live_state(found)
+    raise LookupError(f"Council not found: {cid}")
+
+
+def set_council_project(cid, project_id, path=None) -> dict:
+    """Assign (or clear) a council's project_id on disk."""
+    target = _resolve_path(path, COUNCILS_PATH)
+    now = _now_iso()
+    clean_pid = str(project_id or "").strip()[:64]
+    with _COUNCILS_LOCK:
+        councils = _load_councils(target)
+        for idx, council in enumerate(councils):
+            if council.get("id") == cid:
+                council["project_id"] = clean_pid
+                council["updated_at"] = now
+                councils[idx] = council
+                _atomic_write_json(target, councils)
+                found = copy.deepcopy(council)
+                return _overlay_live_state(found)
+    raise LookupError(f"Council not found: {cid}")
+
+
 def _resolve_participants(raw_participants, alphas_path, min_participants: int = 2) -> list[dict]:
     if raw_participants is None:
         raw_participants = ["wolfe", "neon"]
@@ -784,6 +820,9 @@ def _start_council_internal(
         "id": cid,
         "topic": topic,
         "cwd": cwd,
+        "project_id": str(payload.get("project_id") or "").strip()[:64],
+        "archived": False,
+        "archived_at": None,
         "participants": participants,
         "max_rounds": max_rounds,
         "status": "running",

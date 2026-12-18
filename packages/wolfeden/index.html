@@ -102,6 +102,8 @@ select option:checked, select option:hover {
   display: flex;
   flex-direction: column;
   min-height: 0;
+  min-width: 0;
+  overflow: hidden;
 }
 .sidebar-top {
   padding: 15px 14px 10px;
@@ -115,11 +117,14 @@ select option:checked, select option:hover {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  min-width: 0;
 }
 .brand-wrap {
   display: flex;
   flex-direction: column;
   gap: 1px;
+  min-width: 0;
+  flex: 1;
 }
 .brand {
   display: flex;
@@ -134,6 +139,9 @@ select option:checked, select option:hover {
   font-size: 11px;
   color: var(--dim);
   padding-left: 19px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .hearth-dot {
   width: 10px;
@@ -1045,11 +1053,13 @@ select option:checked, select option:hover {
   background: rgba(22, 19, 17, 0.92);
   backdrop-filter: blur(10px);
   border-bottom: 1px solid var(--border);
-  padding: 12px 24px;
+  padding: 11px 22px;
   display: flex;
-  align-items: center;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: flex-start;
   justify-content: space-between;
-  gap: 14px;
+  gap: 8px 18px;
 }
 .workspace-body {
   flex: 1;
@@ -1216,8 +1226,17 @@ select option:checked, select option:hover {
   border-color: var(--claude);
   background: rgba(232, 156, 82, 0.08);
 }
-.header-left { min-width: 0; flex: 1; }
+.header-left {
+  flex: 1 1 280px;
+  min-width: 220px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+}
 .header-title {
+  width: 100%;
+  min-width: 0;
   font-size: 15px;
   font-weight: 600;
   color: var(--text);
@@ -1226,13 +1245,41 @@ select option:checked, select option:hover {
   white-space: nowrap;
 }
 .header-sub {
-  margin-top: 4px;
+  margin-top: 0;
   display: flex;
   align-items: center;
-  gap: 8px;
+  justify-content: flex-start;
+  gap: 6px;
   flex-wrap: wrap;
+  min-width: 0;
   font-size: 12px;
   color: var(--muted);
+}
+.header-right {
+  flex: 1.4 1 440px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+}
+.header-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.header-meta-right {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.header-meta-right .cwd-pill {
+  max-width: 220px;
 }
 .cwd-pill {
   font-family: var(--font-mono);
@@ -1256,17 +1303,9 @@ select option:checked, select option:hover {
   padding: 2px 8px;
   border-radius: 7px;
   cursor: pointer;
+  white-space: nowrap;
 }
 .copy-sid:hover { border-color: var(--border-strong); color: var(--text); }
-
-.header-right {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  flex-shrink: 0;
-}
 .metric-chip {
   display: inline-flex;
   align-items: center;
@@ -1331,6 +1370,7 @@ select option:checked, select option:hover {
   border: 1px solid rgba(232, 156, 82, 0.30);
   padding: 1px 7px;
   border-radius: 999px;
+  white-space: nowrap;
 }
 .btn-stop {
   display: inline-flex;
@@ -1422,6 +1462,59 @@ select option:checked, select option:hover {
   background: linear-gradient(180deg, rgba(22, 19, 17, 0) 45%, rgba(28, 24, 21, 0.92) 100%);
   pointer-events: none;
 }
+.hearth-overlay-actions {
+  position: absolute;
+  left: 8px;
+  bottom: 8px;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.hearth-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(18, 15, 13, 0.80);
+  backdrop-filter: blur(6px);
+  border: 1px solid rgba(243, 236, 226, 0.22);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+  transition: border-color 0.14s, background 0.14s;
+}
+.hearth-pill-btn:hover {
+  background: rgba(35, 30, 26, 0.94);
+  border-color: rgba(232, 156, 82, 0.55);
+  color: #f6c48a;
+}
+.council-row-wrap {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.council-row-wrap .session-item { flex: 1; min-width: 0; }
+.council-arch-btn {
+  opacity: 0;
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--dim);
+  border-radius: 7px;
+  padding: 4px 6px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: opacity 0.12s, background 0.12s, color 0.12s, border-color 0.12s;
+}
+.council-row-wrap:hover .council-arch-btn,
+.council-arch-btn:focus-visible { opacity: 1; }
+.council-arch-btn:hover { background: var(--surface); border-color: var(--border); color: var(--text); }
 .hearth-caption {
   display: flex;
   align-items: center;
@@ -2636,16 +2729,68 @@ details.work-step > summary:hover {
   padding: 26px 30px 44px;
 }
 .settings-view.open { display: block; }
-.settings-inner {
-  max-width: 820px;
+.settings-shell {
+  max-width: 1060px;
   margin: 0 auto;
+  display: grid;
+  grid-template-columns: 196px minmax(0, 1fr);
+  gap: 22px;
+  align-items: start;
+}
+.settings-nav {
+  position: sticky;
+  top: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 10px 8px;
+}
+.settings-nav-label {
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--dim);
+  padding: 2px 8px 6px;
+}
+.settings-nav-item {
+  text-align: left;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  padding: 6px 9px;
+  font-size: 12px;
+  color: var(--muted);
+  cursor: pointer;
+  transition: background 0.14s, color 0.14s, border-color 0.14s;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.settings-nav-item:hover {
+  background: var(--elevated);
+  color: var(--text);
+}
+.settings-nav-item.active {
+  background: rgba(232, 156, 82, 0.14);
+  border-color: rgba(232, 156, 82, 0.36);
+  color: var(--text);
+  font-weight: 600;
+}
+.settings-inner {
+  min-width: 0;
+  max-width: 820px;
+  width: 100%;
   display: flex;
   flex-direction: column;
   gap: 16px;
 }
 .settings-head h1 { margin: 0; font-size: 20px; letter-spacing: -0.01em; }
 .settings-head p { margin: 3px 0 0; color: var(--muted); font-size: 13px; }
-.app.sidebar-collapsed .settings-head { padding-left: 44px; }
+.app.sidebar-collapsed .settings-shell { padding-left: 44px; }
 .settings-card {
   background: var(--surface);
   border: 1px solid var(--border);
@@ -2654,6 +2799,34 @@ details.work-step > summary:hover {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  scroll-margin-top: 14px;
+}
+.settings-jump-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 5px;
+  font-size: 12px;
+  color: var(--claude);
+  text-decoration: none;
+}
+.settings-jump-link:hover { text-decoration: underline; }
+@media (max-width: 900px) {
+  .settings-shell {
+    grid-template-columns: 1fr;
+    gap: 14px;
+  }
+  .settings-nav {
+    position: static;
+    flex-direction: row;
+    flex-wrap: wrap;
+    padding: 8px;
+  }
+  .settings-nav-label { display: none; }
+  .settings-nav-item {
+    padding: 5px 9px;
+    font-size: 11.5px;
+  }
 }
 .settings-card-head {
   display: flex;
@@ -2810,6 +2983,18 @@ details.work-step > summary:hover {
   background: rgba(232, 156, 82, 0.11);
 }
 .mode-toggle-title { font-size: 13px; font-weight: 600; color: var(--text); }
+.mode-toggle-models {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(107, 196, 140, 0.28);
+  background: rgba(0, 0, 0, 0.22);
+  color: var(--ok);
+  width: fit-content;
+  margin-top: 1px;
+}
 .mode-toggle-desc { font-size: 11.5px; color: var(--muted); }
 .alias-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
 .alias-table th {
@@ -3208,15 +3393,19 @@ table.usage-table tr:last-child td { border-bottom: none; }
   .header {
     padding: 8px 12px 8px 50px;
     flex-wrap: nowrap;
+    align-items: center;
     gap: 8px;
     background-image: linear-gradient(180deg, rgba(16, 12, 10, 0.72) 0%, rgba(22, 19, 17, 0.94) 100%), url("/assets/wolf-fireplace.jpg");
     background-size: cover;
     background-position: center 58%;
     background-repeat: no-repeat;
   }
+  .header-left { flex: 1 1 auto; min-width: 0; gap: 2px; overflow: hidden; }
   .header-title { font-size: 13.5px; text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85); }
-  .header-sub { margin-top: 2px; gap: 5px; flex-wrap: nowrap; overflow: hidden; }
-  .header-right { gap: 5px; flex-wrap: nowrap; flex-shrink: 0; }
+  .header-right { flex: 0 0 auto; align-items: flex-end; gap: 3px; }
+  .header-actions,
+  .header-meta-right { gap: 5px; flex-wrap: nowrap; justify-content: flex-end; }
+  .header-sub { margin-top: 0; gap: 5px; flex-wrap: nowrap; overflow: hidden; }
   .header .cwd-pill,
   .header .copy-sid,
   .header #hdrCache,
@@ -3245,8 +3434,6 @@ table.usage-table tr:last-child td { border-bottom: none; }
           <div class="brand-sub">Warm home base for the pack</div>
         </div>
         <div class="brand-actions">
-          <a class="btn-ghost" href="/guide" target="_blank" rel="noopener" title="Interactive Visual Architecture &amp; Usage Guide" style="font-size:11.5px;padding:4px 8px;text-decoration:none">Guide</a>
-          <button class="btn-ghost" id="openCouncilBtn" type="button" title="Start an Alpha-to-Alpha Council strategy session" style="font-size:11.5px;padding:4px 8px">Council</button>
           <button class="btn-new" id="openNewModal">+ New Agent</button>
           <button class="btn-icon" id="notifyToggleBtn" type="button" title="Enable desktop notifications" aria-label="Toggle desktop notifications" aria-pressed="false">
             <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -3284,8 +3471,8 @@ table.usage-table tr:last-child td { border-bottom: none; }
         <button class="pack-mode-btn" id="packViewModeBtn" type="button" title="Toggle between isolated pack threads and all threads">All packs</button>
       </div>
       <div class="filter-bar" id="filterBar">
-        <select class="filter-select" id="roleFilter" aria-label="Filter by agent tier">
-          <option value="all">All tiers</option>
+        <select class="filter-select" id="roleFilter" aria-label="Filter by agent role">
+          <option value="all">All roles</option>
           <option value="alpha">Alpha</option>
           <option value="beta">Beta</option>
           <option value="pup">Pup</option>
@@ -3293,24 +3480,28 @@ table.usage-table tr:last-child td { border-bottom: none; }
         </select>
         <select class="filter-select" id="sourceFilter" aria-label="Filter by source">
           <option value="all">All sources</option>
-          <option value="harness">packrun (Pups)</option>
-          <option value="claude" id="sourceFilterPrimaryOpt">Claude / Alpha</option>
-          <option value="antigravity">Antigravity (Neon)</option>
+          <option value="harness">Pups (packrun)</option>
+          <option value="claude" id="sourceFilterPrimaryOpt">Claude Code</option>
+          <option value="antigravity">Antigravity (Gemini)</option>
         </select>
-        <button class="filter-toggle-btn" id="archiveFilterBtn" type="button" title="Toggle archived threads">Archived</button>
+        <button class="filter-toggle-btn" id="archiveFilterBtn" type="button" title="Toggle archived threads &amp; councils">Archived</button>
       </div>
       <div class="sidebar-project-banner" id="activeProjectFilterBar" style="display:none"></div>
     </div>
     <div class="session-list" id="sessionList"></div>
-    <button class="sidebar-hearth" id="hearthCard" type="button" title="Return to the Den overview">
+    <div class="sidebar-hearth" id="hearthCard" role="button" tabindex="0" title="Return to the Den overview">
       <div class="hearth-thumb-wrap">
         <img class="hearth-thumb" src="/assets/wolf-fireplace.jpg" alt="Pixel-art wolf sleeping by a fireplace">
+        <div class="hearth-overlay-actions">
+          <a class="hearth-pill-btn" href="/guide" target="_blank" rel="noopener" title="Interactive Visual Architecture &amp; Usage Guide">Guide</a>
+          <button class="hearth-pill-btn" id="openCouncilBtn" type="button" title="Start an Alpha-to-Alpha Council strategy session">Council</button>
+        </div>
       </div>
       <div class="hearth-caption">
         <span class="status-dot resting" id="hearthDot"></span>
         <span class="hearth-caption-text" id="hearthText">The pack is resting by the fire</span>
       </div>
-    </button>
+    </div>
   </aside>
 
   <main class="main">
@@ -3326,27 +3517,31 @@ table.usage-table tr:last-child td { border-bottom: none; }
       <div class="header-left">
         <div class="header-title" id="hdrTitle"></div>
         <div class="header-sub">
+          <button class="cwd-pill project-picker-pill" id="hdrProjectBtn" type="button" style="display:none" title="Assign or change thread project"></button>
           <span class="role-tag" id="hdrRole" style="display:none"></span>
           <span class="badge" id="hdrModel"></span>
           <span class="effort-pill" id="hdrEffort" style="display:none"></span>
-          <span class="cwd-pill" id="hdrCwd" title=""></span>
-          <button class="cwd-pill project-picker-pill" id="hdrProjectBtn" type="button" style="display:none" title="Assign or change thread project"></button>
-          <a class="pr-pill" id="hdrPr" target="_blank" rel="noopener noreferrer" style="display:none"></a>
-          <button class="copy-sid" id="hdrSid" title="Copy session ID"></button>
         </div>
       </div>
       <div class="header-right">
-        <button class="btn-ghost" id="hdrHandoffBtn" type="button" title="Compact &amp; handoff into a fresh thread" style="display:none;font-size:11.5px;padding:3px 9px">Handoff</button>
-        <button class="btn-ghost" id="hdrDrawerBtn" type="button" title="Toggle Diff &amp; Terminal drawer (Ctrl+J)" style="display:none;font-size:11.5px;padding:3px 9px">Diff / Shell</button>
-        <button class="btn-icon" id="hdrPinBtn" type="button" title="Pin thread" aria-label="Pin thread" style="display:none"></button>
-        <button class="btn-icon" id="hdrArchiveBtn" type="button" title="Archive thread" aria-label="Archive thread" style="display:none"></button>
-        <span class="metric-chip warm" id="hdrWarm" style="display:none"></span>
-        <span class="metric-chip ctx" id="hdrContext" style="display:none"></span>
-        <span class="metric-chip cost" id="hdrCost" style="display:none"></span>
-        <span class="metric-chip cache" id="hdrCache" style="display:none"></span>
-        <span class="metric-chip" id="hdrTokens" style="display:none"></span>
-        <span class="status-pill" id="hdrStatus"><span class="status-dot" id="hdrDot"></span><span id="hdrStatusText"></span></span>
-        <button class="btn-stop" id="hdrStopBtn" type="button" style="display:none">&#9632; Stop</button>
+        <div class="header-actions">
+          <button class="btn-ghost" id="hdrHandoffBtn" type="button" title="Compact &amp; handoff into a fresh thread" style="display:none;font-size:11.5px;padding:3px 9px">Handoff</button>
+          <button class="btn-ghost" id="hdrDrawerBtn" type="button" title="Toggle Diff &amp; Terminal drawer (Ctrl+J)" style="display:none;font-size:11.5px;padding:3px 9px">Diff / Shell</button>
+          <button class="btn-icon" id="hdrPinBtn" type="button" title="Pin thread" aria-label="Pin thread" style="display:none"></button>
+          <button class="btn-icon" id="hdrArchiveBtn" type="button" title="Archive thread" aria-label="Archive thread" style="display:none"></button>
+          <span class="status-pill" id="hdrStatus"><span class="status-dot" id="hdrDot"></span><span id="hdrStatusText"></span></span>
+          <button class="btn-stop" id="hdrStopBtn" type="button" style="display:none">&#9632; Stop</button>
+        </div>
+        <div class="header-meta-right">
+          <span class="cwd-pill" id="hdrCwd" title=""></span>
+          <a class="pr-pill" id="hdrPr" target="_blank" rel="noopener noreferrer" style="display:none"></a>
+          <button class="copy-sid" id="hdrSid" title="Copy session ID"></button>
+          <span class="metric-chip warm" id="hdrWarm" style="display:none"></span>
+          <span class="metric-chip ctx" id="hdrContext" style="display:none"></span>
+          <span class="metric-chip cost" id="hdrCost" style="display:none"></span>
+          <span class="metric-chip cache" id="hdrCache" style="display:none"></span>
+          <span class="metric-chip" id="hdrTokens" style="display:none"></span>
+        </div>
       </div>
     </header>
 
@@ -3690,13 +3885,26 @@ table.usage-table tr:last-child td { border-bottom: none; }
     </section>
 
     <section class="settings-view" id="settingsView">
-      <div class="settings-inner">
-        <div class="settings-head">
+      <div class="settings-shell">
+        <nav class="settings-nav" id="settingsNav" aria-label="Settings sections">
+          <div class="settings-nav-label">Sections</div>
+          <button type="button" class="settings-nav-item active" data-settings-jump="sec-naming">1. Model Naming</button>
+          <button type="button" class="settings-nav-item" data-settings-jump="packAdvisorCard">2. Smart Pack Advisor</button>
+          <button type="button" class="settings-nav-item" data-settings-jump="packProfilesCard">3. Packs &amp; Failover</button>
+          <button type="button" class="settings-nav-item" data-settings-jump="sec-mapping">4. Model Mapping</button>
+          <button type="button" class="settings-nav-item" data-settings-jump="sec-quota">5. Quota &amp; Low-Spend</button>
+          <button type="button" class="settings-nav-item" data-settings-jump="sec-workspace">6. Workspace &amp; Alerts</button>
+          <button type="button" class="settings-nav-item" data-settings-jump="ccrManagerCard">7. CCR &amp; Providers</button>
+          <button type="button" class="settings-nav-item" data-settings-jump="sec-ngrok">8. Remote Access</button>
+          <button type="button" class="settings-nav-item" data-settings-jump="sec-updates">9. Auto-Updates</button>
+        </nav>
+        <div class="settings-inner">
+          <div class="settings-head">
           <h1>WolfeDen Settings</h1>
-          <p id="settingsLeadText">Switch ecosystem conventions (Claude / Codex / Gemini), map CCR/local routes, and configure workspace defaults.</p>
+          <p id="settingsLeadText">Switch primary ecosystems (Claude / Codex / Gemini), map CCR/local routes, and configure workspace defaults.</p>
         </div>
 
-        <div class="settings-card">
+        <div class="settings-card" id="sec-naming">
           <div class="settings-card-head">
             <div>
               <h2>Model Naming Format &amp; Primary Ecosystem</h2>
@@ -3705,346 +3913,26 @@ table.usage-table tr:last-child td { border-bottom: none; }
           </div>
           <div class="mode-toggle-group" id="modelModeGroup">
             <button type="button" class="mode-toggle-btn active" data-model-mode="claude">
-              <span class="mode-toggle-title">Claude Convention (Fable / Opus / Sonnet / Haiku)</span>
+              <span class="mode-toggle-title">Claude</span>
+              <span class="mode-toggle-models">Fable &middot; Opus &middot; Sonnet &middot; Haiku</span>
               <span class="mode-toggle-desc">Claude-first tier labels, quota guard copy, and Anthropic API savings baselines.</span>
             </button>
             <button type="button" class="mode-toggle-btn" data-model-mode="codex">
-              <span class="mode-toggle-title">Codex Convention (Astra / Sol / Terra / Luna)</span>
-              <span class="mode-toggle-desc">Codex-first UI language, GPT-6 Astra/Sol/Terra/Luna tiers, and OpenAI API savings baselines.</span>
+              <span class="mode-toggle-title">Codex</span>
+              <span class="mode-toggle-models">Astra &middot; Sol &middot; Terra &middot; Luna</span>
+              <span class="mode-toggle-desc">Codex-first UI language, GPT-6 tiers, and OpenAI API savings baselines.</span>
             </button>
             <button type="button" class="mode-toggle-btn" data-model-mode="gemini">
-              <span class="mode-toggle-title">Gemini Convention (Neon / Carbon / Argon / Hydrogen)</span>
+              <span class="mode-toggle-title">Gemini</span>
+              <span class="mode-toggle-models">Neon &middot; Carbon &middot; Argon &middot; Hydrogen</span>
               <span class="mode-toggle-desc">Antigravity/Gemini-first UI language, Gemini 4 element tiers, and Google API savings baselines.</span>
             </button>
             <button type="button" class="mode-toggle-btn" data-model-mode="actual">
-              <span class="mode-toggle-title">Actual / CCR Model Names</span>
-              <span class="mode-toggle-desc">Show underlying route slugs (gpt-6.2-sol, gemini-4-neon, deepseek-v4.1-flash); hover for tier.</span>
+              <span class="mode-toggle-title">Actual / CCR</span>
+              <span class="mode-toggle-models">gpt-6.2-sol &middot; gemini-4-neon &middot; deepseek-v4.1-flash</span>
+              <span class="mode-toggle-desc">Show underlying route slugs across pills and pickers; hover any pill to inspect its tier.</span>
             </button>
           </div>
-        </div>
-
-        <div class="settings-card">
-          <div class="settings-card-head">
-            <div>
-              <h2 id="aliasCardTitle">CCR &harr; Claude Model Mapping</h2>
-              <p class="settings-card-sub" id="aliasCardSub">Map each packrun / CCR backend model to its tier equivalent.</p>
-            </div>
-            <button class="btn-ghost" id="resetAliasesBtn" type="button" style="font-size:12px;padding:4px 10px">Reset defaults</button>
-          </div>
-          <table class="alias-table">
-            <thead>
-              <tr>
-                <th>packrun Key</th>
-                <th>Actual / CCR Route</th>
-                <th id="aliasTierColHead">Claude Tier Label</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td class="mono">codex-gpt</td>
-                <td class="mono" style="color:var(--codex, #74d1be)">OpenRouter/openai/gpt-6.2-sol</td>
-                <td><select class="alias-select" data-alias-key="codex-gpt"><option value="Fable">Fable</option><option value="Opus">Opus</option><option value="Sonnet">Sonnet</option><option value="Haiku">Haiku</option></select></td>
-              </tr>
-              <tr>
-                <td class="mono">codex-mini</td>
-                <td class="mono" style="color:var(--codex, #74d1be)">OpenRouter/openai/gpt-6-luna</td>
-                <td><select class="alias-select" data-alias-key="codex-mini"><option value="Fable">Fable</option><option value="Opus">Opus</option><option value="Sonnet">Sonnet</option><option value="Haiku">Haiku</option></select></td>
-              </tr>
-              <tr>
-                <td class="mono">antigravity-pro</td>
-                <td class="mono" style="color:#95baf7">OpenRouter/google/gemini-4-neon</td>
-                <td><select class="alias-select" data-alias-key="antigravity-pro"><option value="Fable">Fable</option><option value="Opus">Opus</option><option value="Sonnet">Sonnet</option><option value="Haiku">Haiku</option></select></td>
-              </tr>
-              <tr>
-                <td class="mono">antigravity-flash</td>
-                <td class="mono" style="color:#95baf7">OpenRouter/google/gemini-4-argon</td>
-                <td><select class="alias-select" data-alias-key="antigravity-flash"><option value="Fable">Fable</option><option value="Opus">Opus</option><option value="Sonnet">Sonnet</option><option value="Haiku">Haiku</option></select></td>
-              </tr>
-              <tr>
-                <td class="mono">antigravity-flash-lite</td>
-                <td class="mono" style="color:#95baf7">OpenRouter/google/gemini-4-hydrogen</td>
-                <td><select class="alias-select" data-alias-key="antigravity-flash-lite"><option value="Fable">Fable</option><option value="Opus">Opus</option><option value="Sonnet">Sonnet</option><option value="Haiku">Haiku</option></select></td>
-              </tr>
-              <tr>
-                <td class="mono">glm-pro</td>
-                <td class="mono" style="color:var(--glm)">OpenRouter/z-ai/glm-5.4</td>
-                <td><select class="alias-select" data-alias-key="glm-pro"><option value="Fable">Fable</option><option value="Opus">Opus</option><option value="Sonnet">Sonnet</option><option value="Haiku">Haiku</option></select></td>
-              </tr>
-              <tr>
-                <td class="mono">deepseek</td>
-                <td class="mono" style="color:var(--deepseek)">OpenRouter/deepseek/deepseek-v4.1-flash[1m]</td>
-                <td><select class="alias-select" data-alias-key="deepseek"><option value="Fable">Fable</option><option value="Opus">Opus</option><option value="Sonnet">Sonnet</option><option value="Haiku">Haiku</option></select></td>
-              </tr>
-              <tr>
-                <td class="mono">glm</td>
-                <td class="mono" style="color:var(--glm)">OpenRouter/z-ai/glm-5.3-flash[1m]</td>
-                <td><select class="alias-select" data-alias-key="glm"><option value="Fable">Fable</option><option value="Opus">Opus</option><option value="Sonnet">Sonnet</option><option value="Haiku">Haiku</option></select></td>
-              </tr>
-              <tr>
-                <td class="mono">local-vllm</td>
-                <td class="mono" style="color:var(--qwen)">vLLM/qwen4-35b-a3b (RTX 5090 64k)</td>
-                <td><select class="alias-select" data-alias-key="local-vllm"><option value="Fable">Fable</option><option value="Opus">Opus</option><option value="Sonnet">Sonnet</option><option value="Haiku">Haiku</option></select></td>
-              </tr>
-              <tr>
-                <td class="mono">local-qwen</td>
-                <td class="mono" style="color:var(--qwen)">ollama/qwen4:35b-a3b</td>
-                <td><select class="alias-select" data-alias-key="local-qwen"><option value="Fable">Fable</option><option value="Opus">Opus</option><option value="Sonnet">Sonnet</option><option value="Haiku">Haiku</option></select></td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-
-        <div class="settings-card">
-          <div class="settings-card-head">
-            <div>
-              <h2>Workspace &amp; Notifications</h2>
-              <p class="settings-card-sub">Default directory pre-filled in + Send a Pup and desktop completion alerts.</p>
-            </div>
-          </div>
-          <div class="settings-cwd-row">
-            <input id="settingsDefaultCwd" type="text" list="recentCwds" placeholder="Default project path (e.g. C:\code)">
-            <button class="btn-ghost" id="saveDefaultCwdBtn" type="button" style="font-size:12px;padding:5px 12px">Save Path</button>
-          </div>
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
-            <label style="display:inline-flex;align-items:center;gap:7px;cursor:pointer;font-size:12.5px;color:var(--text)">
-              <input type="checkbox" id="settingsNotifyToggle" style="accent-color:var(--claude);cursor:pointer">
-              <span>Desktop notifications when a Pup or agent finishes</span>
-            </label>
-            <span class="mono" id="settingsNotifyHint" style="color:var(--dim)">Permission: default</span>
-          </div>
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
-            <label style="display:inline-flex;align-items:center;gap:7px;cursor:pointer;font-size:12.5px;color:var(--text)">
-              <input type="checkbox" id="autoArchivePupsToggle" style="accent-color:var(--claude);cursor:pointer" checked>
-              <span>Auto-archive finished Pup &amp; Reviewer threads</span>
-            </label>
-            <span class="mono" style="color:var(--dim)">Pinned or manually restored threads stay visible</span>
-          </div>
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding-top:4px;border-top:1px solid var(--border)">
-            <label style="display:inline-flex;align-items:center;gap:7px;cursor:pointer;font-size:12.5px;color:var(--text)">
-              <input type="checkbox" id="warmSessionsToggle" style="accent-color:var(--emerald);cursor:pointer" checked>
-              <span>Warm persistent conversations (keeps prompt cache hot across replies)</span>
-            </label>
-            <div style="display:inline-flex;align-items:center;gap:8px">
-              <span class="mono" style="color:var(--dim)">Idle TTL (min):</span>
-              <input id="warmTtlInput" type="number" min="0" max="180" step="5" value="20" style="width:64px;background:var(--surface);border:1px solid var(--border);border-radius:7px;padding:3px 7px;font-size:12px;color:var(--text)">
-              <span class="overage-pill" id="warmPoolText">0 warm</span>
-            </div>
-          </div>
-        </div>
-
-        <div class="settings-card">
-          <div class="settings-card-head">
-            <div>
-              <h2>Low-Spend Mode &amp; Quota Guard</h2>
-              <p class="settings-card-sub" id="quotaCardSub">Checks live Claude Code 5h/7d usage limits, warns at 95%, and activates Alpha-gated Low-Spend Mode at 100%.</p>
-            </div>
-            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-              <span class="overage-pill" id="quotaSourcePill">Checking...</span>
-              <button class="btn-ghost" id="refreshQuotaBtn" type="button" style="font-size:11.5px;padding:4px 10px">Refresh</button>
-            </div>
-          </div>
-          <div class="mono" id="quotaHintText" style="display:none;font-size:11px;color:var(--warn)"></div>
-          <div class="quota-grid">
-            <div class="quota-box">
-              <div style="display:flex;justify-content:space-between;font-size:12px">
-                <span id="dailyQuotaLabel">5-Hour Session Limit</span>
-                <span class="mono" id="dailyQuotaText">0%</span>
-              </div>
-              <div class="quota-bar-bg"><div class="quota-bar-fill" id="dailyQuotaFill"></div></div>
-            </div>
-            <div class="quota-box">
-              <div style="display:flex;justify-content:space-between;font-size:12px">
-                <span id="weeklyQuotaLabel">7-Day Weekly Limit</span>
-                <span class="mono" id="weeklyQuotaText">0%</span>
-              </div>
-              <div class="quota-bar-bg"><div class="quota-bar-fill" id="weeklyQuotaFill"></div></div>
-            </div>
-          </div>
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
-            <label style="display:inline-flex;align-items:center;gap:7px;cursor:pointer;font-size:12.5px;color:var(--text)">
-              <input type="checkbox" id="lowSpendToggle" style="accent-color:var(--warn);cursor:pointer">
-              <span>Low-Spend Mode (Alpha sole gate, 45&ndash;50% handoff &middot; Betas idle &middot; DeepSeek 2 tries &rarr; GLM &middot; GLM-5.4 <code>git status</code> review)</span>
-            </label>
-            <span class="mono" style="color:var(--warn)">2&ndash;3 cards &middot; 2-try cap</span>
-          </div>
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
-            <label style="display:inline-flex;align-items:center;gap:7px;cursor:pointer;font-size:12.5px;color:var(--text)">
-              <input type="checkbox" id="lowSpendAutoToggle" style="accent-color:var(--claude);cursor:pointer" checked>
-              <span id="lowSpendAutoLabel">Auto-enable Low-Spend Mode when Claude Code 5h/7d limit reaches 100%</span>
-            </label>
-            <span class="mono" style="color:var(--dim)">Alerts at 95%</span>
-          </div>
-          <div style="display:grid;grid-template-columns:1fr 1fr auto;gap:8px;align-items:end">
-            <div class="field">
-              <label for="dailyLimitInput">Offline Fallback 24h Cap ($ equiv, 0=off)</label>
-              <input id="dailyLimitInput" type="number" min="0" max="100000" step="1">
-            </div>
-            <div class="field">
-              <label for="weeklyLimitInput">Offline Fallback 7d Cap ($ equiv, 0=off)</label>
-              <input id="weeklyLimitInput" type="number" min="0" max="100000" step="5">
-            </div>
-            <button class="btn-ghost" id="saveSpendLimitsBtn" type="button" style="font-size:12px;padding:6px 12px;height:33px">Save Fallback</button>
-          </div>
-          <div class="overload-settings-box">
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
-              <label style="display:inline-flex;align-items:center;gap:7px;cursor:pointer;font-size:12.5px;color:var(--text);font-weight:600">
-                <input type="checkbox" id="overloadGuardToggle" style="accent-color:var(--warn);cursor:pointer" checked>
-                <span>Over-Leverage &amp; Burn-Rate Guard (warns on excessive WIP, dropped tasks, bursts &amp; fast spend)</span>
-              </label>
-              <div style="display:flex;align-items:center;gap:8px">
-                <span class="mono" id="overloadGuardSaveMsg" style="font-size:11px;color:var(--dim)"></span>
-                <button class="btn-ghost" id="saveOverloadGuardBtn" type="button" style="font-size:12px;padding:4px 10px">Save Guard</button>
-              </div>
-            </div>
-            <div class="overload-grid">
-              <div>
-                <label for="overloadMaxRunningInput">Max Running Agents</label>
-                <input id="overloadMaxRunningInput" type="number" min="1" max="50" step="1" value="6">
-              </div>
-              <div>
-                <label for="overloadMaxWipInput">Max In-Progress Tasks</label>
-                <input id="overloadMaxWipInput" type="number" min="1" max="50" step="1" value="6">
-              </div>
-              <div>
-                <label for="overloadBurstInput">10m Launch Burst Limit</label>
-                <input id="overloadBurstInput" type="number" min="1" max="30" step="1" value="4">
-              </div>
-              <div>
-                <label for="overloadBurnRateInput">Burn Alert ($/hr)</label>
-                <input id="overloadBurnRateInput" type="number" min="0" max="500" step="0.5" value="8">
-              </div>
-            </div>
-          </div>
-          <div class="maint-box" id="maintenanceModeBox">
-            <label style="display:inline-flex;align-items:center;gap:7px;cursor:pointer;font-size:12.5px;color:#f8c2c0;font-weight:600">
-              <input type="checkbox" id="maintenanceModeToggle" style="accent-color:var(--danger);cursor:pointer">
-              <span>Maintenance Mode (Incident-Watch Only)</span>
-            </label>
-            <span style="font-size:11.5px;color:#f2b6b3">Instructs all Alpha, Beta, and Pup agents to pause normal task work and only run incident-watch.</span>
-          </div>
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding-top:4px;border-top:1px solid var(--border)">
-            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-              <select class="ctrl-select" id="notifyPackScope">
-                <option value="alpha">Notify Wolfe (Alpha only)</option>
-                <option value="alpha_beta">Notify Alpha + Active Betas</option>
-              </select>
-              <button class="btn-ghost" id="notifyPackBtn" type="button" style="font-size:12px;padding:5px 11px">Notify Pack Now</button>
-            </div>
-            <span class="mono" id="notifyPackStatus" style="color:var(--dim)">Keep on Alpha only during Low-Spend so idle Betas stay asleep</span>
-          </div>
-        </div>
-
-        <div class="settings-card">
-          <div class="settings-card-head" style="margin-bottom:4px">
-            <div>
-              <h2>Remote Access (ngrok &mdash; Phone / Static Address)</h2>
-              <p class="settings-card-sub">Expose your local WolfeDen server to your phone or laptop over a static ngrok URL gated by OAuth.</p>
-              <div class="mono" id="ngrokStatusText" style="color:var(--dim);margin-top:4px">Off</div>
-            </div>
-            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
-              <a id="ngrokUrlLink" href="#" target="_blank" rel="noopener" class="mono" style="display:none;color:var(--emerald)"></a>
-              <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:12.5px;color:var(--text)">
-                <input type="checkbox" id="ngrokEnabledToggle" style="accent-color:var(--claude);cursor:pointer">
-                <span>Start ngrok with server</span>
-              </label>
-            </div>
-          </div>
-          <div style="display:grid;grid-template-columns:1fr 160px 1fr;gap:8px;margin-bottom:10px">
-            <div class="field">
-              <label for="ngrokDomainInput">Static Domain (optional)</label>
-              <input id="ngrokDomainInput" type="text" placeholder="your-name.ngrok-free.app">
-            </div>
-            <div class="field">
-              <label for="ngrokOAuthProvider">OAuth Gate</label>
-              <select id="ngrokOAuthProvider">
-                <option value="google">Google OAuth</option>
-                <option value="github">GitHub OAuth</option>
-                <option value="microsoft">Microsoft OAuth</option>
-                <option value="gitlab">GitLab OAuth</option>
-                <option value="">None (unsafe)</option>
-              </select>
-            </div>
-            <div class="field">
-              <label for="ngrokOAuthEmailInput">Allowed Email (required with OAuth)</label>
-              <input id="ngrokOAuthEmailInput" type="email" placeholder="you@example.com">
-            </div>
-          </div>
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
-            <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:11.5px;color:var(--muted)">
-              <input type="checkbox" id="ngrokAllowUnauthToggle" style="accent-color:var(--danger);cursor:pointer">
-              <span>Allow unauthenticated public tunnel (unsafe — only if using private access controls)</span>
-            </label>
-            <div style="display:flex;align-items:center;gap:8px">
-              <span class="mono" id="ngrokSaveMsg" style="color:var(--dim)"></span>
-              <button class="btn-ghost" id="saveNgrokBtn" type="button" style="font-size:12px;padding:4px 10px">Save Tunnel Settings</button>
-            </div>
-          </div>
-          <div class="mono" style="color:var(--dim);margin-top:8px">Requires <span style="color:var(--muted)">ngrok config add-authtoken &lt;TOKEN&gt;</span> once in your terminal; reserve your free static domain at dashboard.ngrok.com.</div>
-        </div>
-
-        <div class="settings-card" id="ccrManagerCard">
-          <div class="settings-card-head">
-            <div>
-              <h2>CCR Gateway &amp; Providers</h2>
-              <p class="settings-card-sub">Connect OpenRouter, Google Gemini, OpenAI, or local vLLM/Ollama routes to Claude Code Router and manage isolated provider profiles.</p>
-              <div class="mono" id="ccrDbText" style="color:var(--dim);margin-top:4px">Checking local Claude Code Router configuration...</div>
-            </div>
-            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-              <span class="overage-pill" id="ccrGatewayPill">Checking...</span>
-              <button class="btn-ghost" id="ccrRefreshBtn" type="button" style="font-size:11.5px;padding:4px 10px">Refresh</button>
-              <button class="btn-ghost" id="ccrToggleProviderFormBtn" type="button" style="font-size:11.5px;padding:4px 10px">+ Add / Update Provider</button>
-            </div>
-          </div>
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:8px 10px;border-radius:9px;background:var(--surface-2);border:1px solid var(--border)">
-            <div style="font-size:12px;color:var(--muted)">
-              Need Gemini 4 (Neon / Carbon / Argon / Hydrogen), GPT-6 (Sol / Terra / Luna), or DeepSeek V4 Pro in CCR?
-            </div>
-            <button class="btn-send" id="ccrQuickGeminiBtn" type="button" style="font-size:12px;padding:5px 12px">Add Gemini 4 &amp; GPT-6 Frontier Models to OpenRouter</button>
-          </div>
-          <div class="mono" id="ccrSyncMsg" style="color:var(--dim);display:none;font-size:11.5px"></div>
-          <div class="profile-list" id="ccrProvidersList"></div>
-          <div id="ccrProviderForm" style="display:none;margin-top:10px;padding-top:10px;border-top:1px solid var(--border)">
-            <div class="profile-editor-grid">
-              <div>
-                <label for="ccrPresetSelect">Provider Preset</label>
-                <select id="ccrPresetSelect">
-                  <option value="google_gemini">Google Gemini Direct (AI Studio)</option>
-                  <option value="openrouter">OpenRouter (Gemini / GPT / DeepSeek)</option>
-                  <option value="openai">OpenAI Direct (GPT-5)</option>
-                  <option value="ollama">Ollama (Local GPU)</option>
-                  <option value="vllm">vLLM (Local GPU)</option>
-                  <option value="custom">Custom OpenAI-Compatible</option>
-                </select>
-              </div>
-              <div>
-                <label for="ccrProvName">Provider Name</label>
-                <input id="ccrProvName" type="text" placeholder="e.g. Google Gemini">
-              </div>
-              <div>
-                <label for="ccrProvUrl">API Base URL</label>
-                <input id="ccrProvUrl" type="url" placeholder="https://generativelanguage.googleapis.com/v1beta/openai/">
-              </div>
-              <div>
-                <label for="ccrProvModels">Models (comma-separated)</label>
-                <input id="ccrProvModels" type="text" placeholder="gemini-2.5-pro, gemini-2.5-flash">
-              </div>
-              <div>
-                <label for="ccrProvKey">API Key (leave blank to keep existing)</label>
-                <input id="ccrProvKey" type="password" autocomplete="off" placeholder="Optional for local / update">
-              </div>
-            </div>
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-top:8px">
-              <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:12px;color:var(--text)">
-                <input type="checkbox" id="ccrCreateProfileCheck" style="accent-color:var(--claude);cursor:pointer" checked>
-                <span>Also create isolated CCR profile (never touches Claude sub)</span>
-              </label>
-              <div style="display:flex;gap:8px;align-items:center">
-                <button class="btn-ghost" id="ccrCancelProviderBtn" type="button" style="font-size:12px;padding:4px 10px">Cancel</button>
-                <button class="btn-send" id="ccrSaveProviderBtn" type="button" style="font-size:12px;padding:5px 12px">Save Provider</button>
-              </div>
-            </div>
-          </div>
-          <div class="profile-list" id="ccrProfilesList"></div>
         </div>
 
         <div class="settings-card" id="packAdvisorCard">
@@ -4128,6 +4016,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
             <div>
               <h2>Packs &amp; Priority Failover</h2>
               <p class="settings-card-sub">Order your agent packs from #1 downward so WolfeDen hands off work automatically before hitting subscription limits.</p>
+              <a class="settings-jump-link" href="#packAdvisorCard" data-settings-jump="packAdvisorCard">Not sure what models fit your budget? Open Smart Pack Advisor &uarr;</a>
               <div class="mono" style="color:var(--dim);margin-top:4px" id="packSummaryText">Drag packs to set failover priority (#1 → #2 → #3). Disabled packs are skipped.</div>
             </div>
             <div style="display:flex;gap:6px;align-items:center">
@@ -4278,7 +4167,338 @@ table.usage-table tr:last-child td { border-bottom: none; }
           </div>
         </div>
 
-        <div class="settings-card">
+        <div class="settings-card" id="sec-mapping">
+          <div class="settings-card-head">
+            <div>
+              <h2 id="aliasCardTitle">CCR &harr; Claude Model Mapping</h2>
+              <p class="settings-card-sub" id="aliasCardSub">Map each packrun / CCR backend model to its tier equivalent.</p>
+            </div>
+            <button class="btn-ghost" id="resetAliasesBtn" type="button" style="font-size:12px;padding:4px 10px">Reset defaults</button>
+          </div>
+          <table class="alias-table">
+            <thead>
+              <tr>
+                <th>packrun Key</th>
+                <th>Actual / CCR Route</th>
+                <th id="aliasTierColHead">Claude Tier Label</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td class="mono">codex-gpt</td>
+                <td class="mono" style="color:var(--codex, #74d1be)">OpenRouter/openai/gpt-6.2-sol</td>
+                <td><select class="alias-select" data-alias-key="codex-gpt"><option value="Fable">Fable</option><option value="Opus">Opus</option><option value="Sonnet">Sonnet</option><option value="Haiku">Haiku</option></select></td>
+              </tr>
+              <tr>
+                <td class="mono">codex-mini</td>
+                <td class="mono" style="color:var(--codex, #74d1be)">OpenRouter/openai/gpt-6-luna</td>
+                <td><select class="alias-select" data-alias-key="codex-mini"><option value="Fable">Fable</option><option value="Opus">Opus</option><option value="Sonnet">Sonnet</option><option value="Haiku">Haiku</option></select></td>
+              </tr>
+              <tr>
+                <td class="mono">antigravity-pro</td>
+                <td class="mono" style="color:#95baf7">OpenRouter/google/gemini-4-neon</td>
+                <td><select class="alias-select" data-alias-key="antigravity-pro"><option value="Fable">Fable</option><option value="Opus">Opus</option><option value="Sonnet">Sonnet</option><option value="Haiku">Haiku</option></select></td>
+              </tr>
+              <tr>
+                <td class="mono">antigravity-flash</td>
+                <td class="mono" style="color:#95baf7">OpenRouter/google/gemini-4-argon</td>
+                <td><select class="alias-select" data-alias-key="antigravity-flash"><option value="Fable">Fable</option><option value="Opus">Opus</option><option value="Sonnet">Sonnet</option><option value="Haiku">Haiku</option></select></td>
+              </tr>
+              <tr>
+                <td class="mono">antigravity-flash-lite</td>
+                <td class="mono" style="color:#95baf7">OpenRouter/google/gemini-4-hydrogen</td>
+                <td><select class="alias-select" data-alias-key="antigravity-flash-lite"><option value="Fable">Fable</option><option value="Opus">Opus</option><option value="Sonnet">Sonnet</option><option value="Haiku">Haiku</option></select></td>
+              </tr>
+              <tr>
+                <td class="mono">glm-pro</td>
+                <td class="mono" style="color:var(--glm)">OpenRouter/z-ai/glm-5.4</td>
+                <td><select class="alias-select" data-alias-key="glm-pro"><option value="Fable">Fable</option><option value="Opus">Opus</option><option value="Sonnet">Sonnet</option><option value="Haiku">Haiku</option></select></td>
+              </tr>
+              <tr>
+                <td class="mono">deepseek</td>
+                <td class="mono" style="color:var(--deepseek)">OpenRouter/deepseek/deepseek-v4.1-flash[1m]</td>
+                <td><select class="alias-select" data-alias-key="deepseek"><option value="Fable">Fable</option><option value="Opus">Opus</option><option value="Sonnet">Sonnet</option><option value="Haiku">Haiku</option></select></td>
+              </tr>
+              <tr>
+                <td class="mono">glm</td>
+                <td class="mono" style="color:var(--glm)">OpenRouter/z-ai/glm-5.3-flash[1m]</td>
+                <td><select class="alias-select" data-alias-key="glm"><option value="Fable">Fable</option><option value="Opus">Opus</option><option value="Sonnet">Sonnet</option><option value="Haiku">Haiku</option></select></td>
+              </tr>
+              <tr>
+                <td class="mono">local-vllm</td>
+                <td class="mono" style="color:var(--qwen)">vLLM/qwen4-35b-a3b (RTX 5090 64k)</td>
+                <td><select class="alias-select" data-alias-key="local-vllm"><option value="Fable">Fable</option><option value="Opus">Opus</option><option value="Sonnet">Sonnet</option><option value="Haiku">Haiku</option></select></td>
+              </tr>
+              <tr>
+                <td class="mono">local-qwen</td>
+                <td class="mono" style="color:var(--qwen)">ollama/qwen4:35b-a3b</td>
+                <td><select class="alias-select" data-alias-key="local-qwen"><option value="Fable">Fable</option><option value="Opus">Opus</option><option value="Sonnet">Sonnet</option><option value="Haiku">Haiku</option></select></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="settings-card" id="sec-quota">
+          <div class="settings-card-head">
+            <div>
+              <h2>Low-Spend Mode &amp; Quota Guard</h2>
+              <p class="settings-card-sub" id="quotaCardSub">Checks live Claude Code 5h/7d usage limits, warns at 95%, and activates Alpha-gated Low-Spend Mode at 100%.</p>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <span class="overage-pill" id="quotaSourcePill">Checking...</span>
+              <button class="btn-ghost" id="refreshQuotaBtn" type="button" style="font-size:11.5px;padding:4px 10px">Refresh</button>
+            </div>
+          </div>
+          <div class="mono" id="quotaHintText" style="display:none;font-size:11px;color:var(--warn)"></div>
+          <div class="quota-grid">
+            <div class="quota-box">
+              <div style="display:flex;justify-content:space-between;font-size:12px">
+                <span id="dailyQuotaLabel">5-Hour Session Limit</span>
+                <span class="mono" id="dailyQuotaText">0%</span>
+              </div>
+              <div class="quota-bar-bg"><div class="quota-bar-fill" id="dailyQuotaFill"></div></div>
+            </div>
+            <div class="quota-box">
+              <div style="display:flex;justify-content:space-between;font-size:12px">
+                <span id="weeklyQuotaLabel">7-Day Weekly Limit</span>
+                <span class="mono" id="weeklyQuotaText">0%</span>
+              </div>
+              <div class="quota-bar-bg"><div class="quota-bar-fill" id="weeklyQuotaFill"></div></div>
+            </div>
+          </div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+            <label style="display:inline-flex;align-items:center;gap:7px;cursor:pointer;font-size:12.5px;color:var(--text)">
+              <input type="checkbox" id="lowSpendToggle" style="accent-color:var(--warn);cursor:pointer">
+              <span>Low-Spend Mode (Alpha sole gate, 45&ndash;50% handoff &middot; Betas idle &middot; DeepSeek 2 tries &rarr; GLM &middot; GLM-5.4 <code>git status</code> review)</span>
+            </label>
+            <span class="mono" style="color:var(--warn)">2&ndash;3 cards &middot; 2-try cap</span>
+          </div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+            <label style="display:inline-flex;align-items:center;gap:7px;cursor:pointer;font-size:12.5px;color:var(--text)">
+              <input type="checkbox" id="lowSpendAutoToggle" style="accent-color:var(--claude);cursor:pointer" checked>
+              <span id="lowSpendAutoLabel">Auto-enable Low-Spend Mode when Claude Code 5h/7d limit reaches 100%</span>
+            </label>
+            <span class="mono" style="color:var(--dim)">Alerts at 95%</span>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr auto;gap:8px;align-items:end">
+            <div class="field">
+              <label for="dailyLimitInput">Offline Fallback 24h Cap ($ equiv, 0=off)</label>
+              <input id="dailyLimitInput" type="number" min="0" max="100000" step="1">
+            </div>
+            <div class="field">
+              <label for="weeklyLimitInput">Offline Fallback 7d Cap ($ equiv, 0=off)</label>
+              <input id="weeklyLimitInput" type="number" min="0" max="100000" step="5">
+            </div>
+            <button class="btn-ghost" id="saveSpendLimitsBtn" type="button" style="font-size:12px;padding:6px 12px;height:33px">Save Fallback</button>
+          </div>
+          <div class="overload-settings-box">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+              <label style="display:inline-flex;align-items:center;gap:7px;cursor:pointer;font-size:12.5px;color:var(--text);font-weight:600">
+                <input type="checkbox" id="overloadGuardToggle" style="accent-color:var(--warn);cursor:pointer" checked>
+                <span>Over-Leverage &amp; Burn-Rate Guard (warns on excessive WIP, dropped tasks, bursts &amp; fast spend)</span>
+              </label>
+              <div style="display:flex;align-items:center;gap:8px">
+                <span class="mono" id="overloadGuardSaveMsg" style="font-size:11px;color:var(--dim)"></span>
+                <button class="btn-ghost" id="saveOverloadGuardBtn" type="button" style="font-size:12px;padding:4px 10px">Save Guard</button>
+              </div>
+            </div>
+            <div class="overload-grid">
+              <div>
+                <label for="overloadMaxRunningInput">Max Running Agents</label>
+                <input id="overloadMaxRunningInput" type="number" min="1" max="50" step="1" value="6">
+              </div>
+              <div>
+                <label for="overloadMaxWipInput">Max In-Progress Tasks</label>
+                <input id="overloadMaxWipInput" type="number" min="1" max="50" step="1" value="6">
+              </div>
+              <div>
+                <label for="overloadBurstInput">10m Launch Burst Limit</label>
+                <input id="overloadBurstInput" type="number" min="1" max="30" step="1" value="4">
+              </div>
+              <div>
+                <label for="overloadBurnRateInput">Burn Alert ($/hr)</label>
+                <input id="overloadBurnRateInput" type="number" min="0" max="500" step="0.5" value="8">
+              </div>
+            </div>
+          </div>
+          <div class="maint-box" id="maintenanceModeBox">
+            <label style="display:inline-flex;align-items:center;gap:7px;cursor:pointer;font-size:12.5px;color:#f8c2c0;font-weight:600">
+              <input type="checkbox" id="maintenanceModeToggle" style="accent-color:var(--danger);cursor:pointer">
+              <span>Maintenance Mode (Incident-Watch Only)</span>
+            </label>
+            <span style="font-size:11.5px;color:#f2b6b3">Instructs all Alpha, Beta, and Pup agents to pause normal task work and only run incident-watch.</span>
+          </div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding-top:4px;border-top:1px solid var(--border)">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <select class="ctrl-select" id="notifyPackScope">
+                <option value="alpha">Notify Wolfe (Alpha only)</option>
+                <option value="alpha_beta">Notify Alpha + Active Betas</option>
+              </select>
+              <button class="btn-ghost" id="notifyPackBtn" type="button" style="font-size:12px;padding:5px 11px">Notify Pack Now</button>
+            </div>
+            <span class="mono" id="notifyPackStatus" style="color:var(--dim)">Keep on Alpha only during Low-Spend so idle Betas stay asleep</span>
+          </div>
+        </div>
+
+        <div class="settings-card" id="sec-workspace">
+          <div class="settings-card-head">
+            <div>
+              <h2>Workspace &amp; Notifications</h2>
+              <p class="settings-card-sub">Default directory pre-filled in + Send a Pup and desktop completion alerts.</p>
+            </div>
+          </div>
+          <div class="settings-cwd-row">
+            <input id="settingsDefaultCwd" type="text" list="recentCwds" placeholder="Default project path (e.g. C:\code)">
+            <button class="btn-ghost" id="saveDefaultCwdBtn" type="button" style="font-size:12px;padding:5px 12px">Save Path</button>
+          </div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+            <label style="display:inline-flex;align-items:center;gap:7px;cursor:pointer;font-size:12.5px;color:var(--text)">
+              <input type="checkbox" id="settingsNotifyToggle" style="accent-color:var(--claude);cursor:pointer">
+              <span>Desktop notifications when a Pup or agent finishes</span>
+            </label>
+            <span class="mono" id="settingsNotifyHint" style="color:var(--dim)">Permission: default</span>
+          </div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+            <label style="display:inline-flex;align-items:center;gap:7px;cursor:pointer;font-size:12.5px;color:var(--text)">
+              <input type="checkbox" id="autoArchivePupsToggle" style="accent-color:var(--claude);cursor:pointer" checked>
+              <span>Auto-archive finished Pup &amp; Reviewer threads</span>
+            </label>
+            <span class="mono" style="color:var(--dim)">Pinned or manually restored threads stay visible</span>
+          </div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+            <label style="display:inline-flex;align-items:center;gap:7px;cursor:pointer;font-size:12.5px;color:var(--text)">
+              <input type="checkbox" id="autoArchiveCouncilsToggle" style="accent-color:var(--claude);cursor:pointer">
+              <span>Auto-archive finished Councils</span>
+            </label>
+            <span class="mono" style="color:var(--dim)">Archives completed Councils automatically</span>
+          </div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding-top:4px;border-top:1px solid var(--border)">
+            <label style="display:inline-flex;align-items:center;gap:7px;cursor:pointer;font-size:12.5px;color:var(--text)">
+              <input type="checkbox" id="warmSessionsToggle" style="accent-color:var(--emerald);cursor:pointer" checked>
+              <span>Warm persistent conversations (keeps prompt cache hot across replies)</span>
+            </label>
+            <div style="display:inline-flex;align-items:center;gap:8px">
+              <span class="mono" style="color:var(--dim)">Idle TTL (min):</span>
+              <input id="warmTtlInput" type="number" min="0" max="180" step="5" value="20" style="width:64px;background:var(--surface);border:1px solid var(--border);border-radius:7px;padding:3px 7px;font-size:12px;color:var(--text)">
+              <span class="overage-pill" id="warmPoolText">0 warm</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="settings-card" id="ccrManagerCard">
+          <div class="settings-card-head">
+            <div>
+              <h2>CCR Gateway &amp; Providers</h2>
+              <p class="settings-card-sub">Connect OpenRouter, Google Gemini, OpenAI, or local vLLM/Ollama routes to Claude Code Router and manage isolated provider profiles.</p>
+              <div class="mono" id="ccrDbText" style="color:var(--dim);margin-top:4px">Checking local Claude Code Router configuration...</div>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <span class="overage-pill" id="ccrGatewayPill">Checking...</span>
+              <button class="btn-ghost" id="ccrRefreshBtn" type="button" style="font-size:11.5px;padding:4px 10px">Refresh</button>
+              <button class="btn-ghost" id="ccrToggleProviderFormBtn" type="button" style="font-size:11.5px;padding:4px 10px">+ Add / Update Provider</button>
+            </div>
+          </div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:8px 10px;border-radius:9px;background:var(--surface-2);border:1px solid var(--border)">
+            <div style="font-size:12px;color:var(--muted)">
+              Need Gemini 4 (Neon / Carbon / Argon / Hydrogen), GPT-6 (Sol / Terra / Luna), or DeepSeek V4 Pro in CCR?
+            </div>
+            <button class="btn-send" id="ccrQuickGeminiBtn" type="button" style="font-size:12px;padding:5px 12px">Add Gemini 4 &amp; GPT-6 Frontier Models to OpenRouter</button>
+          </div>
+          <div class="mono" id="ccrSyncMsg" style="color:var(--dim);display:none;font-size:11.5px"></div>
+          <div class="profile-list" id="ccrProvidersList"></div>
+          <div id="ccrProviderForm" style="display:none;margin-top:10px;padding-top:10px;border-top:1px solid var(--border)">
+            <div class="profile-editor-grid">
+              <div>
+                <label for="ccrPresetSelect">Provider Preset</label>
+                <select id="ccrPresetSelect">
+                  <option value="google_gemini">Google Gemini Direct (AI Studio)</option>
+                  <option value="openrouter">OpenRouter (Gemini / GPT / DeepSeek)</option>
+                  <option value="openai">OpenAI Direct (GPT-5)</option>
+                  <option value="ollama">Ollama (Local GPU)</option>
+                  <option value="vllm">vLLM (Local GPU)</option>
+                  <option value="custom">Custom OpenAI-Compatible</option>
+                </select>
+              </div>
+              <div>
+                <label for="ccrProvName">Provider Name</label>
+                <input id="ccrProvName" type="text" placeholder="e.g. Google Gemini">
+              </div>
+              <div>
+                <label for="ccrProvUrl">API Base URL</label>
+                <input id="ccrProvUrl" type="url" placeholder="https://generativelanguage.googleapis.com/v1beta/openai/">
+              </div>
+              <div>
+                <label for="ccrProvModels">Models (comma-separated)</label>
+                <input id="ccrProvModels" type="text" placeholder="gemini-2.5-pro, gemini-2.5-flash">
+              </div>
+              <div>
+                <label for="ccrProvKey">API Key (leave blank to keep existing)</label>
+                <input id="ccrProvKey" type="password" autocomplete="off" placeholder="Optional for local / update">
+              </div>
+            </div>
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-top:8px">
+              <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:12px;color:var(--text)">
+                <input type="checkbox" id="ccrCreateProfileCheck" style="accent-color:var(--claude);cursor:pointer" checked>
+                <span>Also create isolated CCR profile (never touches Claude sub)</span>
+              </label>
+              <div style="display:flex;gap:8px;align-items:center">
+                <button class="btn-ghost" id="ccrCancelProviderBtn" type="button" style="font-size:12px;padding:4px 10px">Cancel</button>
+                <button class="btn-send" id="ccrSaveProviderBtn" type="button" style="font-size:12px;padding:5px 12px">Save Provider</button>
+              </div>
+            </div>
+          </div>
+          <div class="profile-list" id="ccrProfilesList"></div>
+        </div>
+
+        <div class="settings-card" id="sec-ngrok">
+          <div class="settings-card-head" style="margin-bottom:4px">
+            <div>
+              <h2>Remote Access (ngrok &mdash; Phone / Static Address)</h2>
+              <p class="settings-card-sub">Expose your local WolfeDen server to your phone or laptop over a static ngrok URL gated by OAuth.</p>
+              <div class="mono" id="ngrokStatusText" style="color:var(--dim);margin-top:4px">Off</div>
+            </div>
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+              <a id="ngrokUrlLink" href="#" target="_blank" rel="noopener" class="mono" style="display:none;color:var(--emerald)"></a>
+              <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:12.5px;color:var(--text)">
+                <input type="checkbox" id="ngrokEnabledToggle" style="accent-color:var(--claude);cursor:pointer">
+                <span>Start ngrok with server</span>
+              </label>
+            </div>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 160px 1fr;gap:8px;margin-bottom:10px">
+            <div class="field">
+              <label for="ngrokDomainInput">Static Domain (optional)</label>
+              <input id="ngrokDomainInput" type="text" placeholder="your-name.ngrok-free.app">
+            </div>
+            <div class="field">
+              <label for="ngrokOAuthProvider">OAuth Gate</label>
+              <select id="ngrokOAuthProvider">
+                <option value="google">Google OAuth</option>
+                <option value="github">GitHub OAuth</option>
+                <option value="microsoft">Microsoft OAuth</option>
+                <option value="gitlab">GitLab OAuth</option>
+                <option value="">None (unsafe)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="ngrokOAuthEmailInput">Allowed Email (required with OAuth)</label>
+              <input id="ngrokOAuthEmailInput" type="email" placeholder="you@example.com">
+            </div>
+          </div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+            <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:11.5px;color:var(--muted)">
+              <input type="checkbox" id="ngrokAllowUnauthToggle" style="accent-color:var(--danger);cursor:pointer">
+              <span>Allow unauthenticated public tunnel (unsafe — only if using private access controls)</span>
+            </label>
+            <div style="display:flex;align-items:center;gap:8px">
+              <span class="mono" id="ngrokSaveMsg" style="color:var(--dim)"></span>
+              <button class="btn-ghost" id="saveNgrokBtn" type="button" style="font-size:12px;padding:4px 10px">Save Tunnel Settings</button>
+            </div>
+          </div>
+          <div class="mono" style="color:var(--dim);margin-top:8px">Requires <span style="color:var(--muted)">ngrok config add-authtoken &lt;TOKEN&gt;</span> once in your terminal; reserve your free static domain at dashboard.ngrok.com.</div>
+        </div>
+
+        <div class="settings-card" id="sec-updates">
           <div class="settings-card-head">
             <div>
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
@@ -4304,6 +4524,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
               <button class="btn-ghost" id="checkUpdateBtn" type="button" style="font-size:12px;padding:4px 10px">Check &amp; Update Now</button>
             </div>
           </div>
+        </div>
         </div>
       </div>
     </section>
@@ -4335,6 +4556,12 @@ table.usage-table tr:last-child td { border-bottom: none; }
         <label for="councilCwdInput">Working Directory</label>
         <input id="councilCwdInput" type="text" list="recentCwds" placeholder="Project workspace path">
       </div>
+    </div>
+    <div class="field">
+      <label for="councilProjectSelect">Project (optional)</label>
+      <select id="councilProjectSelect">
+        <option value="">No project (All Threads)</option>
+      </select>
     </div>
     <div class="field">
       <label for="councilTopicInput">Topic / Question for the Council</label>
@@ -4671,7 +4898,9 @@ table.usage-table tr:last-child td { border-bottom: none; }
     pinnedIds: new Set(),
     archivedIds: new Set(),
     manualUnarchivedIds: new Set(),
+    manualUnarchivedCouncils: new Set(),
     autoArchivePups: true,
+    autoArchiveCouncils: false,
     showArchived: false,
     workloadGuard: null,
     overloadSnoozedUntil: 0,
@@ -4746,6 +4975,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
     roleFilter: document.getElementById("roleFilter"),
     sourceFilter: document.getElementById("sourceFilter"),
     autoArchivePupsToggle: document.getElementById("autoArchivePupsToggle"),
+    autoArchiveCouncilsToggle: document.getElementById("autoArchiveCouncilsToggle"),
     threadHeader: document.getElementById("threadHeader"),
     hdrTitle: document.getElementById("hdrTitle"),
     hdrRole: document.getElementById("hdrRole"),
@@ -4847,6 +5077,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
     archiveTaskBtn: document.getElementById("archiveTaskBtn"),
     saveTaskBtn: document.getElementById("saveTaskBtn"),
     settingsView: document.getElementById("settingsView"),
+    settingsNav: document.getElementById("settingsNav"),
     modelModeGroup: document.getElementById("modelModeGroup"),
     resetAliasesBtn: document.getElementById("resetAliasesBtn"),
     settingsDefaultCwd: document.getElementById("settingsDefaultCwd"),
@@ -5001,6 +5232,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
     councilParticipantsRow: document.getElementById("councilParticipantsRow"),
     councilRoundsSelect: document.getElementById("councilRoundsSelect"),
     councilCwdInput: document.getElementById("councilCwdInput"),
+    councilProjectSelect: document.getElementById("councilProjectSelect"),
     councilTopicInput: document.getElementById("councilTopicInput"),
     newTierGroup: document.getElementById("newTierGroup"),
     newModalTitle: document.getElementById("newModalTitle"),
@@ -5933,6 +6165,59 @@ table.usage-table tr:last-child td { border-bottom: none; }
     return added;
   }
 
+  async function toggleCouncilArchive(cid, wanted) {
+    if (!cid) return;
+    if (!wanted) state.manualUnarchivedCouncils.add(cid);
+    else state.manualUnarchivedCouncils.delete(cid);
+    const local = (state.councils || []).find(function (x) { return x.id === cid; });
+    if (local) local.archived = Boolean(wanted);
+    renderSidebar();
+    if (state.activeCouncilId === cid && state.activeCouncil) {
+      state.activeCouncil.archived = Boolean(wanted);
+      renderCouncilThread(state.activeCouncil);
+    }
+    try {
+      const res = await fetch("/api/councils/" + encodeURIComponent(cid) + "/archive", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ archived: Boolean(wanted) }),
+      });
+      const data = await res.json().catch(function () { return {}; });
+      if (res.ok && Array.isArray(data.councils)) {
+        state.councils = data.councils;
+        renderSidebar();
+        if (state.activeCouncilId === cid && data.council) renderCouncilThread(data.council);
+      }
+    } catch (_) {}
+  }
+
+  async function assignCouncilToProject(cid, projectId) {
+    if (!cid) return;
+    try {
+      const res = await fetch("/api/councils/" + encodeURIComponent(cid) + "/project", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ project_id: projectId || "" }),
+      });
+      const data = await res.json().catch(function () { return {}; });
+      if (res.ok && Array.isArray(data.councils)) {
+        state.councils = data.councils;
+        renderSidebar();
+        if (state.activeCouncilId === cid && data.council) renderCouncilThread(data.council);
+      }
+    } catch (_) {}
+  }
+
+  async function maybeAutoArchiveCouncils(councils) {
+    if (!state.autoArchiveCouncils || !Array.isArray(councils) || !councils.length) return;
+    for (const c of councils) {
+      if (!c || !c.id || c.archived) continue;
+      if (c.status !== "done") continue;
+      if (c.id === state.activeCouncilId || state.manualUnarchivedCouncils.has(c.id)) continue;
+      await toggleCouncilArchive(c.id, true);
+    }
+  }
+
   function prPillData(pr) {
     if (!pr || !pr.number) return null;
     if (pr.state === "MERGED") {
@@ -6067,6 +6352,62 @@ table.usage-table tr:last-child td { border-bottom: none; }
     return (state.projects || []).find(function (p) { return p.id === pid; }) || null;
   }
 
+  function renderSourceFilter() {
+    if (!el.sourceFilter) return;
+    const prev = state.filter || el.sourceFilter.value || "all";
+    const provs = state.providers || {};
+    const order = ["claude", "antigravity", "codex", "openrouter", "local-vllm", "local-qwen"];
+    const fallbackLabels = {
+      claude: "Claude Code",
+      antigravity: "Antigravity (Gemini)",
+      codex: "Codex (OpenAI)",
+      openrouter: "OpenRouter",
+      "local-vllm": "Local vLLM (Qwen4)",
+      "local-qwen": "Local Ollama (Qwen4)",
+    };
+    const seenKeys = new Set();
+    const opts = [
+      { value: "all", label: "All sources" },
+      { value: "harness", label: "Pups (packrun)" },
+    ];
+    for (const k of order.concat(Object.keys(provs))) {
+      if (seenKeys.has(k)) continue;
+      seenKeys.add(k);
+      const info = provs[k];
+      if (!info || info.available || k === "claude" || k === "antigravity" || k === prev) {
+        opts.push({
+          value: k,
+          label: (info && info.label) || fallbackLabels[k] || k,
+        });
+      }
+    }
+    el.sourceFilter.innerHTML = opts.map(function (o) {
+      return '<option value="' + esc(o.value) + '">' + esc(o.label) + "</option>";
+    }).join("");
+    const hasPrev = opts.some(function (o) { return o.value === prev; });
+    el.sourceFilter.value = hasPrev ? prev : "all";
+    state.filter = el.sourceFilter.value || "all";
+  }
+
+  function matchesSourceFilter(s, filterVal) {
+    if (!filterVal || filterVal === "all") return true;
+    if (filterVal === "harness") return s.source === "harness";
+    const rawMod = String(rawModelOf(s) || "");
+    const fam = badgeFamily(rawMod);
+    if (filterVal === "claude") return s.source === "claude" || s.provider_id === "claude" || fam === "claude";
+    if (filterVal === "antigravity") return s.source === "antigravity" || s.provider_id === "antigravity" || fam === "antigravity";
+    if (filterVal === "codex") return s.source === "codex" || s.provider_id === "codex" || fam === "codex";
+    if (filterVal === "openrouter") {
+      return s.provider_id === "openrouter"
+        || rawMod.toLowerCase().includes("openrouter")
+        || ["deepseek", "glm", "glm-pro"].includes(String(s.model || ""));
+    }
+    if (filterVal === "local-vllm" || filterVal === "local-qwen") {
+      return s.provider_id === filterVal || s.model === filterVal || fam === "qwen";
+    }
+    return s.source === filterVal || s.provider_id === filterVal;
+  }
+
   function renderSidebar() {
     updateHearth();
     updateWindowTitle();
@@ -6098,7 +6439,9 @@ table.usage-table tr:last-child td { border-bottom: none; }
       }
     }
 
-    const archCount = state.sessions.filter(function (s) { return state.archivedIds.has(s.id) && matchesPackIsolation(s); }).length;
+    const archSessCount = state.sessions.filter(function (s) { return state.archivedIds.has(s.id) && matchesPackIsolation(s); }).length;
+    const archCouncilCount = (state.councils || []).filter(function (c) { return Boolean(c.archived); }).length;
+    const archCount = archSessCount + archCouncilCount;
     el.archiveFilterBtn.textContent = archCount > 0 ? "Archived (" + archCount + ")" : "Archived";
     el.archiveFilterBtn.classList.toggle("active", state.showArchived);
 
@@ -6108,28 +6451,79 @@ table.usage-table tr:last-child td { border-bottom: none; }
     function matchesControls(s) {
       if (activeProj && (state.threadProjects || {})[s.id] !== activeProj.id) return false;
       if (!matchesPackIsolation(s)) return false;
-      if (state.filter !== "all" && s.source !== state.filter) return false;
+      if (!matchesSourceFilter(s, state.filter)) return false;
       if (state.roleFilter !== "all" && normalizeRole(s.role) !== state.roleFilter) return false;
       if (!q) return true;
       const hay = [displayTitleFor(s), s.display_title, s.label, s.role, roleDisplayName(s.role), s.model, s.resolved_model, claudeTierFor(s), actualModelName(s), s.cwd, s.session_id, s.git_branch || ""].join(" ").toLowerCase();
       return hay.includes(q);
     }
 
+    function appendCouncilsSection(frag, archivedMode) {
+      if (!Array.isArray(state.councils)) return 0;
+      const matching = state.councils.filter(function (c) {
+        if (Boolean(c.archived) !== Boolean(archivedMode)) return false;
+        if (activeProj && (c.project_id || "") !== activeProj.id) return false;
+        if (q) {
+          const hay = [c.topic || "", c.cwd || "", (c.participants || []).map(function (p) { return p.name + " @" + p.handle; }).join(" ")].join(" ").toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+      if (!archivedMode && !matching.length && activeProj) return 0;
+      const cHdr = document.createElement("div");
+      cHdr.className = "council-list-hdr";
+      cHdr.innerHTML = '<span>' + (archivedMode ? "Archived Councils" : "Councils") + " (" + matching.length + ')</span>' + (archivedMode ? "" : '<button class="btn-ghost" type="button" data-new-council="1" style="font-size:10.5px;padding:1px 6px">+ New</button>');
+      frag.appendChild(cHdr);
+      for (const c of matching.slice(0, 12)) {
+        const wrap = document.createElement("div");
+        wrap.className = "council-row-wrap";
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "session-item" + (state.activeCouncilId === c.id ? " active" : "");
+        const names = (c.participants || []).map(function (p) { return "@" + p.handle; }).join(" + ");
+        const st = c.status || "done";
+        const cqLen = ((state.messageQueues || {})["council:" + c.id] || []).length;
+        const cqBadge = cqLen > 0 ? ' <span class="queue-badge">Q:' + cqLen + '</span>' : "";
+        const cProj = !activeProj && c.project_id ? (state.projects || []).find(function (p) { return p.id === c.project_id; }) : null;
+        const cProjBadge = cProj ? ('<span class="project-dot" style="margin-top:0;width:6px;height:6px;background:' + esc(cProj.color || "#e89c52") + '" title="Project: ' + esc(cProj.name) + '"></span>') : "";
+        btn.innerHTML = '<div class="session-title-row"><span class="session-title"><span class="status-dot ' + esc(st === "done" ? "completed" : st) + '"></span>' + esc((c.topic || "Council").slice(0, 44)) + '</span>' + cqBadge + '</div>'
+          + '<div class="session-meta"><span class="badge badge-claude">Council</span>' + cProjBadge + '<span>' + esc(names) + '</span><span>' + esc(relTime(c.updated_at)) + '</span></div>';
+        btn.addEventListener("click", function () { selectCouncil(c.id); });
+        const archBtn = document.createElement("button");
+        archBtn.type = "button";
+        archBtn.className = "council-arch-btn";
+        archBtn.title = archivedMode ? "Unarchive council" : "Archive council";
+        archBtn.setAttribute("aria-label", archBtn.title);
+        archBtn.innerHTML = ARCHIVE_SVG;
+        archBtn.addEventListener("click", function (ev) {
+          ev.stopPropagation();
+          toggleCouncilArchive(c.id, !c.archived);
+        });
+        wrap.appendChild(btn);
+        wrap.appendChild(archBtn);
+        frag.appendChild(wrap);
+      }
+      return matching.length;
+    }
+
     if (state.showArchived) {
       const archivedRows = state.sessions.filter(function (s) {
         return state.archivedIds.has(s.id) && matchesControls(s);
       });
-      if (!archivedRows.length) {
-        el.sessionList.innerHTML = '<div style="padding:24px 12px;text-align:center;color:var(--dim);font-size:12.5px">No archived threads</div>';
-        return;
-      }
       const frag = document.createDocumentFragment();
-      const hdr = document.createElement("div");
-      hdr.className = "section-divider";
-      hdr.textContent = "Archived (" + archivedRows.length + ")";
-      frag.appendChild(hdr);
-      for (const s of archivedRows) {
-        frag.appendChild(buildSessionButton(s, false, false, 0));
+      if (archivedRows.length) {
+        const hdr = document.createElement("div");
+        hdr.className = "section-divider";
+        hdr.textContent = "Archived Threads (" + archivedRows.length + ")";
+        frag.appendChild(hdr);
+        for (const s of archivedRows) {
+          frag.appendChild(buildSessionButton(s, false, false, 0));
+        }
+      }
+      const archCouncilsRendered = appendCouncilsSection(frag, true);
+      if (!archivedRows.length && !archCouncilsRendered) {
+        el.sessionList.innerHTML = '<div style="padding:24px 12px;text-align:center;color:var(--dim);font-size:12.5px">No archived threads or councils</div>';
+        return;
       }
       el.sessionList.replaceChildren(frag);
       return;
@@ -6157,9 +6551,12 @@ table.usage-table tr:last-child td { border-bottom: none; }
       if (activeProj && (state.threadProjects || {})[s.id] !== activeProj.id) return false;
       return true;
     });
-    if (!visibleSessions.length && !(Array.isArray(state.councils) && state.councils.length && !activeProj)) {
+    const visibleProjCouncils = (state.councils || []).filter(function (c) {
+      return !c.archived && (!activeProj || (c.project_id || "") === activeProj.id);
+    });
+    if (!visibleSessions.length && !visibleProjCouncils.length) {
       el.sessionList.innerHTML = activeProj
-        ? '<div style="padding:24px 12px;text-align:center;color:var(--dim);font-size:12.5px">No threads assigned to <strong>' + esc(activeProj.name) + '</strong> yet.<br><span style="font-size:11px">Assign via thread ⋯ menu or launch + New above.</span></div>'
+        ? '<div style="padding:24px 12px;text-align:center;color:var(--dim);font-size:12.5px">No threads or councils assigned to <strong>' + esc(activeProj.name) + '</strong> yet.<br><span style="font-size:11px">Assign via thread ⋯ menu or launch + New above.</span></div>'
         : '<div style="padding:24px 12px;text-align:center;color:var(--dim);font-size:12.5px">No active threads (check Archived)</div>';
       return;
     }
@@ -6288,25 +6685,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
       }
     }
 
-    if (!activeProj && Array.isArray(state.councils)) {
-      const cHdr = document.createElement("div");
-      cHdr.className = "council-list-hdr";
-      cHdr.innerHTML = '<span>Councils (' + state.councils.length + ')</span><button class="btn-ghost" type="button" data-new-council="1" style="font-size:10.5px;padding:1px 6px">+ New</button>';
-      frag.appendChild(cHdr);
-      for (const c of state.councils.slice(0, 10)) {
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = "session-item" + (state.activeCouncilId === c.id ? " active" : "");
-        const names = (c.participants || []).map(function (p) { return "@" + p.handle; }).join(" + ");
-        const st = c.status || "done";
-        const cqLen = ((state.messageQueues || {})["council:" + c.id] || []).length;
-        const cqBadge = cqLen > 0 ? ' <span class="queue-badge">Q:' + cqLen + '</span>' : "";
-        btn.innerHTML = '<div class="session-title-row"><span class="session-title"><span class="status-dot ' + esc(st === "done" ? "completed" : st) + '"></span>' + esc((c.topic || "Council").slice(0, 44)) + '</span>' + cqBadge + '</div>'
-          + '<div class="session-meta"><span class="badge badge-claude">Council</span><span>' + esc(names) + '</span><span>' + esc(relTime(c.updated_at)) + '</span></div>';
-        btn.addEventListener("click", function () { selectCouncil(c.id); });
-        frag.appendChild(btn);
-      }
-    }
+    appendCouncilsSection(frag, false);
     el.sessionList.replaceChildren(frag);
   }
 
@@ -6616,6 +6995,39 @@ table.usage-table tr:last-child td { border-bottom: none; }
       el.ngrokAllowUnauthToggle.checked = Boolean(state.ngrokAllowUnauthenticated);
     }
     updateNotifyButton();
+    updateSettingsNavScrollSpy();
+  }
+
+  const SETTINGS_SECTION_IDS = [
+    "sec-naming",
+    "packAdvisorCard",
+    "packProfilesCard",
+    "sec-mapping",
+    "sec-quota",
+    "sec-workspace",
+    "ccrManagerCard",
+    "sec-ngrok",
+    "sec-updates",
+  ];
+
+  function setActiveSettingsNav(activeId) {
+    if (!el.settingsNav) return;
+    for (const btn of el.settingsNav.querySelectorAll("[data-settings-jump]")) {
+      btn.classList.toggle("active", btn.getAttribute("data-settings-jump") === activeId);
+    }
+  }
+
+  function updateSettingsNavScrollSpy() {
+    if (!el.settingsView || !el.settingsNav || !el.settingsView.classList.contains("open")) return;
+    const viewTop = el.settingsView.getBoundingClientRect().top;
+    const threshold = viewTop + 110;
+    let current = SETTINGS_SECTION_IDS[0];
+    for (const sid of SETTINGS_SECTION_IDS) {
+      const node = document.getElementById(sid);
+      if (!node) continue;
+      if (node.getBoundingClientRect().top <= threshold) current = sid;
+    }
+    setActiveSettingsNav(current);
   }
 
   function refreshModelPresentation() {
@@ -7542,6 +7954,13 @@ table.usage-table tr:last-child td { border-bottom: none; }
     if (el.autoArchivePupsToggle) {
       el.autoArchivePupsToggle.checked = Boolean(state.autoArchivePups);
     }
+    if (typeof data.auto_archive_councils === "boolean") {
+      state.autoArchiveCouncils = data.auto_archive_councils;
+    }
+    if (el.autoArchiveCouncilsToggle) {
+      el.autoArchiveCouncilsToggle.checked = Boolean(state.autoArchiveCouncils);
+    }
+    if (state.councils.length) maybeAutoArchiveCouncils(state.councils);
     if (el.warmSessionsToggle && data.warm_sessions_enabled != null) {
       el.warmSessionsToggle.checked = Boolean(data.warm_sessions_enabled);
     }
@@ -8433,7 +8852,20 @@ table.usage-table tr:last-child td { border-bottom: none; }
     renderSidebar();
   });
 
-  el.hearthCard.addEventListener("click", showDenWelcome);
+  el.hearthCard.addEventListener("click", function (ev) {
+    if (ev.target.closest(".hearth-overlay-actions")) {
+      ev.stopPropagation();
+      return;
+    }
+    showDenWelcome();
+  });
+  el.hearthCard.addEventListener("keydown", function (ev) {
+    if (ev.target.closest(".hearth-overlay-actions")) return;
+    if (ev.key === "Enter" || ev.key === " ") {
+      ev.preventDefault();
+      showDenWelcome();
+    }
+  });
 
   el.roleFilter.addEventListener("change", function () {
     state.roleFilter = el.roleFilter.value || "all";
@@ -8679,6 +9111,11 @@ table.usage-table tr:last-child td { border-bottom: none; }
   if (el.hdrProjectBtn) {
     el.hdrProjectBtn.addEventListener("click", function (ev) {
       ev.stopPropagation();
+      if (state.activeCouncilId && state.activeCouncil) {
+        if (state.openMenuForId === state.activeCouncilId) { closeRowMenu(); return; }
+        openCouncilProjectMenu(state.activeCouncil, el.hdrProjectBtn);
+        return;
+      }
       if (!state.activeMeta) return;
       if (state.openMenuForId === state.activeMeta.id) { closeRowMenu(); return; }
       openRowMenu(state.activeMeta, el.hdrProjectBtn);
@@ -8689,6 +9126,10 @@ table.usage-table tr:last-child td { border-bottom: none; }
     if (state.activeId) togglePin(state.activeId);
   });
   el.hdrArchiveBtn.addEventListener("click", function () {
+    if (state.activeCouncilId && state.activeCouncil) {
+      toggleCouncilArchive(state.activeCouncilId, !state.activeCouncil.archived);
+      return;
+    }
     if (state.activeId) toggleArchive(state.activeId);
   });
 
@@ -9015,6 +9456,26 @@ table.usage-table tr:last-child td { border-bottom: none; }
     } catch (_) {}
   });
 
+  el.settingsView.addEventListener("click", function (ev) {
+    const jump = ev.target.closest("[data-settings-jump]");
+    if (!jump) return;
+    ev.preventDefault();
+    const targetId = jump.getAttribute("data-settings-jump") || "";
+    const target = targetId ? document.getElementById(targetId) : null;
+    if (!target) return;
+    setActiveSettingsNav(targetId);
+    target.scrollIntoView({ behavior: "smooth", block: "start" });
+  });
+
+  let settingsSpyRaf = 0;
+  el.settingsView.addEventListener("scroll", function () {
+    if (settingsSpyRaf) return;
+    settingsSpyRaf = requestAnimationFrame(function () {
+      settingsSpyRaf = 0;
+      updateSettingsNavScrollSpy();
+    });
+  });
+
   el.settingsView.addEventListener("change", async function (ev) {
     const sel = ev.target.closest(".alias-select");
     if (!sel || !sel.dataset.aliasKey) return;
@@ -9082,6 +9543,20 @@ table.usage-table tr:last-child td { border-bottom: none; }
       });
     } catch (_) {}
   });
+  if (el.autoArchiveCouncilsToggle) {
+    el.autoArchiveCouncilsToggle.addEventListener("change", async function () {
+      const wanted = el.autoArchiveCouncilsToggle.checked;
+      state.autoArchiveCouncils = wanted;
+      if (wanted && state.councils.length) maybeAutoArchiveCouncils(state.councils);
+      try {
+        await fetch("/api/config", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ auto_archive_councils: wanted }),
+        });
+      } catch (_) {}
+    });
+  }
 
   if (el.warmSessionsToggle) {
     el.warmSessionsToggle.addEventListener("change", function () {
@@ -9371,6 +9846,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
       const data = await res.json();
       if (data && data.providers) {
         state.providers = data.providers;
+        renderSourceFilter();
         renderPackControls();
       }
     } catch (_) {}
@@ -10425,6 +10901,36 @@ table.usage-table tr:last-child td { border-bottom: none; }
     }
   }
 
+  function openCouncilProjectMenu(c, anchorBtn) {
+    if (!c || !el.rowActionMenu) return;
+    closeRowMenu();
+    state.openMenuForId = c.id;
+    anchorBtn.classList.add("open");
+    const curProjId = c.project_id || "";
+    const projBtns = (state.projects || []).map(function (p) {
+      const checked = p.id === curProjId ? "&#10003; " : "";
+      return '<button type="button" class="row-menu-item" data-row-act="assign-council-proj" data-proj-id="' + esc(p.id) + '">' +
+        '<span class="project-dot" style="margin-top:0;width:8px;height:8px;background:' + esc(p.color || "#e89c52") + '"></span>' +
+        '<span>' + checked + esc(p.name) + '</span></button>';
+    }).join("");
+    const removeBtn = curProjId
+      ? '<button type="button" class="row-menu-item" data-row-act="unassign-council-proj"><span>&times; Remove from project</span></button>'
+      : "";
+    el.rowActionMenu.innerHTML =
+      '<div style="font-size:10px;color:var(--dim);padding:2px 8px;text-transform:uppercase;letter-spacing:0.05em">Council Project</div>' +
+      projBtns + removeBtn +
+      '<button type="button" class="row-menu-item" data-row-act="new-proj"><span>+ New project...</span></button>';
+    el.rowActionMenu.style.display = "flex";
+    el.rowActionMenu.classList.add("open");
+    const rect = anchorBtn.getBoundingClientRect();
+    const mw = el.rowActionMenu.offsetWidth || 156;
+    const mh = el.rowActionMenu.offsetHeight || 110;
+    const left = Math.max(8, Math.min(window.innerWidth - mw - 8, rect.left));
+    const top = (rect.bottom + mh + 8 <= window.innerHeight) ? (rect.bottom + 4) : Math.max(8, rect.top - mh - 4);
+    el.rowActionMenu.style.left = left + "px";
+    el.rowActionMenu.style.top = top + "px";
+  }
+
   function openRowMenu(s, anchorBtn) {
     if (!s || !el.rowActionMenu) return;
     closeRowMenu();
@@ -10763,6 +11269,8 @@ table.usage-table tr:last-child td { border-bottom: none; }
     else if (act === "rename") openRenameModal(sess);
     else if (act === "assign-proj" && item.dataset.projId) assignThreadToProject(sid, item.dataset.projId);
     else if (act === "unassign-proj") assignThreadToProject(sid, "");
+    else if (act === "assign-council-proj" && item.dataset.projId) assignCouncilToProject(sid, item.dataset.projId);
+    else if (act === "unassign-council-proj") assignCouncilToProject(sid, "");
     else if (act === "new-proj") {
       switchView("projects");
       if (el.createProjectCard) el.createProjectCard.style.display = "flex";
@@ -11231,6 +11739,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
       const data = await res.json();
       if (Array.isArray(data.councils)) {
         state.councils = data.councils;
+        maybeAutoArchiveCouncils(data.councils);
         renderSidebar();
         for (const c of data.councils) {
           if (c.status !== "running" && ((state.messageQueues || {})["council:" + c.id] || []).length) {
@@ -11272,13 +11781,26 @@ table.usage-table tr:last-child td { border-bottom: none; }
     el.hdrModel.textContent = (c.participants || []).map(function (p) { return p.name; }).join(" ↔ ");
     el.hdrEffort.style.display = "none";
     el.hdrCwd.textContent = c.cwd || state.defaultCwd || "(default cwd)";
-    if (el.hdrProjectBtn) el.hdrProjectBtn.style.display = "none";
+    if (el.hdrProjectBtn) {
+      const cProj = c.project_id ? (state.projects || []).find(function (p) { return p.id === c.project_id; }) : null;
+      el.hdrProjectBtn.style.display = "inline-flex";
+      el.hdrProjectBtn.style.alignItems = "center";
+      el.hdrProjectBtn.style.gap = "5px";
+      if (cProj) {
+        el.hdrProjectBtn.innerHTML = '<span class="project-dot" style="margin-top:0;width:7px;height:7px;background:' + esc(cProj.color || "#e89c52") + '"></span><span>' + esc(cProj.name) + '</span>';
+      } else {
+        el.hdrProjectBtn.textContent = "+ Project";
+      }
+    }
     el.hdrPr.style.display = "none";
     el.hdrSid.style.display = "none";
     el.hdrDrawerBtn.style.display = "none";
     if (el.hdrHandoffBtn) el.hdrHandoffBtn.style.display = "none";
     el.hdrPinBtn.style.display = "none";
-    el.hdrArchiveBtn.style.display = "none";
+    el.hdrArchiveBtn.style.display = "inline-flex";
+    el.hdrArchiveBtn.classList.toggle("active", Boolean(c.archived));
+    el.hdrArchiveBtn.innerHTML = ARCHIVE_SVG;
+    el.hdrArchiveBtn.title = c.archived ? "Unarchive council" : "Archive council";
     el.hdrWarm.style.display = "none";
     if (el.hdrContext) el.hdrContext.style.display = "none";
     el.hdrCost.style.display = "none";
@@ -11456,6 +11978,13 @@ table.usage-table tr:last-child td { border-bottom: none; }
       return '<label class="alpha-check-pill"><input type="checkbox" value="' + esc(a.handle) + '"' + checked + '><span>' + esc(a.name) + ' (@' + esc(a.handle) + ')</span></label>';
     }).join("");
     if (el.councilCwdInput && !el.councilCwdInput.value) el.councilCwdInput.value = state.defaultCwd || "";
+    if (el.councilProjectSelect) {
+      const projs = Array.isArray(state.projects) ? state.projects : [];
+      el.councilProjectSelect.innerHTML = '<option value="">No project (All Threads)</option>' + projs.map(function (p) {
+        return '<option value="' + esc(p.id) + '">' + esc(p.name) + "</option>";
+      }).join("");
+      el.councilProjectSelect.value = state.activeProjectId || "";
+    }
     el.councilModal.classList.add("open");
     if (el.councilTopicInput) el.councilTopicInput.focus();
   }
@@ -11495,6 +12024,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
             participants: parts,
             max_rounds: Number(el.councilRoundsSelect.value || 2),
             cwd: (el.councilCwdInput.value || "").trim() || state.defaultCwd || "",
+            project_id: el.councilProjectSelect ? (el.councilProjectSelect.value || "") : (state.activeProjectId || ""),
           }),
         });
         const data = await res.json().catch(function () { return {}; });

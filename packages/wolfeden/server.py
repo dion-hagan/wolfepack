@@ -697,6 +697,7 @@ def _get_ui_config():
         "archived_ids": _clean_id_list(cfg.get("archived_ids")),
         "custom_titles": _clean_custom_titles(cfg.get("custom_titles")),
         "auto_archive_pups": bool(cfg.get("auto_archive_pups", True)),
+        "auto_archive_councils": bool(cfg.get("auto_archive_councils", False)),
         "warm_sessions_enabled": bool(cfg.get("warm_sessions_enabled", DEFAULT_WARM_SESSIONS_ENABLED)),
         "warm_session_ttl_minutes": warm_ttl,
         "warm_pool_count": _WARM_POOL.count(),
@@ -5300,6 +5301,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     "archived_ids": [],
                     "custom_titles": {},
                     "auto_archive_pups": True,
+                    "auto_archive_councils": False,
                     "warm_sessions_enabled": True,
                     "warm_session_ttl_minutes": 20,
                     "warm_pool_count": 1,
@@ -6039,6 +6041,32 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 return
             self._json(200, {"ok": True, "council": c_obj})
             return
+        if len(parts) == 4 and parts[:2] == ["api", "councils"] and parts[3] == "archive":
+            archived_val = payload.get("archived")
+            if not isinstance(archived_val, bool):
+                self._json(400, {"error": "archived must be a boolean"})
+                return
+            try:
+                c_obj = _council.set_council_archived(parts[2], archived_val)
+            except LookupError:
+                self._json(404, {"error": "council not found"})
+                return
+            self._json(200, {"ok": True, "council": c_obj, "councils": _council.list_councils()})
+            return
+        if len(parts) == 4 and parts[:2] == ["api", "councils"] and parts[3] == "project":
+            proj_id = str(payload.get("project_id") or "").strip()
+            if proj_id:
+                st_proj = _projects.load_projects_state()
+                if not any(p.get("id") == proj_id for p in (st_proj.get("projects") or [])):
+                    self._json(404, {"error": "project not found"})
+                    return
+            try:
+                c_obj = _council.set_council_project(parts[2], proj_id)
+            except LookupError:
+                self._json(404, {"error": "council not found"})
+                return
+            self._json(200, {"ok": True, "council": c_obj, "councils": _council.list_councils()})
+            return
         if path == "/api/council/ask":
             from_h = str(payload.get("from_handle") or "wolfe").strip()
             to_h = str(payload.get("to_handle") or "").strip()
@@ -6161,6 +6189,11 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self._json(400, {"error": "auto_archive_pups must be a boolean"})
                 return
             updates["auto_archive_pups"] = payload["auto_archive_pups"]
+        if "auto_archive_councils" in payload:
+            if not isinstance(payload["auto_archive_councils"], bool):
+                self._json(400, {"error": "auto_archive_councils must be a boolean"})
+                return
+            updates["auto_archive_councils"] = payload["auto_archive_councils"]
         if "warm_sessions_enabled" in payload:
             if not isinstance(payload["warm_sessions_enabled"], bool):
                 self._json(400, {"error": "warm_sessions_enabled must be a boolean"})
