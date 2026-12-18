@@ -1251,6 +1251,7 @@ _PROVIDER_ALLOWED_TOOLS = (
     "Bash(curl *)", "Bash(git status*)", "Bash(git diff*)",
     "PowerShell(Invoke-RestMethod *)", "PowerShell(git status*)", "PowerShell(git diff*)",
 )
+_UNSET = object()
 
 
 def is_valid_uuid(val):
@@ -1309,6 +1310,13 @@ def _parse_json_cli_output(stdout, stderr, returncode):
     return False, "", err, None
 
 
+def _wrap_cli_cmd(exe, args):
+    exe_str = str(exe)
+    if os.name == "nt" and exe_str.lower().endswith((".cmd", ".bat")):
+        return ["cmd.exe", "/d", "/c", exe_str] + list(args)
+    return [exe_str] + list(args)
+
+
 def _kill_proc_tree(proc):
     """Best-effort termination of a subprocess and its children."""
     if proc is None:
@@ -1327,6 +1335,13 @@ def _kill_proc_tree(proc):
             return
         except Exception:
             pass
+    elif os.name != "nt" and isinstance(pid, int) and pid > 0:
+        try:
+            import signal
+            os.killpg(os.getpgid(pid), signal.SIGKILL)
+            return
+        except Exception:
+            pass
     try:
         proc.kill()
     except OSError:
@@ -1337,8 +1352,10 @@ def _summarize_tool_use(name, inp):
     """Return a concise one-line description for a tool_use event."""
     if isinstance(inp, dict):
         for key in (
-            "file_path", "path", "TargetFile", "command", "CommandLine",
-            "cmd", "pattern", "Query", "query", "description", "url",
+            "file_path", "path", "Path", "TargetFile", "AbsolutePath",
+            "command", "CommandLine", "cmd",
+            "pattern", "Pattern", "Query", "query",
+            "SearchPath", "DirectoryPath", "description", "url", "Url", "Prompt",
         ):
             val = inp.get(key)
             if isinstance(val, str) and val.strip():
@@ -1367,6 +1384,9 @@ def _run_subprocess(cmd, cwd, env, timeout, input_text=None):
 
 def _run_streaming_subprocess(cmd, cwd, env, timeout, input_text=None, on_event=None, stop_event=None):
     """Run a CLI subprocess with line-buffered stdout, emitting live events."""
+    if stop_event is not None and stop_event.is_set():
+        return False, "", "Stopped by user", None
+
     kwargs = {
         "stdin": subprocess.PIPE if input_text is not None else subprocess.DEVNULL,
         "stdout": subprocess.PIPE,
@@ -1381,6 +1401,8 @@ def _run_streaming_subprocess(cmd, cwd, env, timeout, input_text=None, on_event=
         kwargs["cwd"] = str(cwd)
     if os.name == "nt":
         kwargs["creationflags"] = _CREATE_NO_WINDOW
+    else:
+        kwargs["start_new_session"] = True
     proc = subprocess.Popen(cmd, **kwargs)
 
     state_lock = threading.Lock()
@@ -1390,6 +1412,11 @@ def _run_streaming_subprocess(cmd, cwd, env, timeout, input_text=None, on_event=
     stderr_chunks = []
     last_sid = [None]
     result_info = {"text": "", "is_error": False, "error": None}
+    agy_tool_seen = set()
+    agy_pending_unindexed = [0]
+    agy_thinking_seen = set()
+    agy_resp_needs_sep = [False]
+    codex_tool_seen = set()
 
     def _emit(payload):
         if callable(on_event):
@@ -1397,6 +1424,15 @@ def _run_streaming_subprocess(cmd, cwd, env, timeout, input_text=None, on_event=
                 on_event(payload)
             except Exception:
                 pass
+
+    def _set_sid(cand):
+        if isinstance(cand, str) and is_valid_uuid(cand):
+            with state_lock:
+                last_sid[0] = cand.strip()
+
+    def _get_sid():
+        with state_lock:
+            return last_sid[0]
 
     def _writer():
         if proc.stdin is None:
@@ -1418,17 +1454,131 @@ def _run_streaming_subprocess(cmd, cwd, env, timeout, input_text=None, on_event=
             return
         try:
             for chunk in proc.stderr:
-                stderr_chunks.append(chunk)
+                with state_lock:
+                    stderr_chunks.append(chunk)
         except OSError:
             pass
 
     def _handle_json_ev(ev):
         if not isinstance(ev, dict):
             return
-        cand_sid = ev.get("session_id")
-        if isinstance(cand_sid, str) and is_valid_uuid(cand_sid):
-            last_sid[0] = cand_sid.strip()
+        _set_sid(ev.get("session_id") or ev.get("conversation_id"))
+        agy_event = ev.get("event")
+        if agy_event == "step_update" and isinstance(ev.get("step_update"), dict):
+            su = ev["step_update"]
+            _set_sid(su.get("conversation_id"))
+            st_type = str(su.get("step_type") or "")
+            st_state = str(su.get("state") or "")
+            delta = su.get("text_delta")
+            if isinstance(delta, str) and delta:
+                with state_lock:
+                    if agy_resp_needs_sep[0] and delta_chunks:
+                        delta_chunks.append("\n\n")
+                        _emit({"kind": "text_delta", "text": "\n\n"})
+                    agy_resp_needs_sep[0] = False
+                    delta_chunks.append(delta)
+                _emit({"kind": "text_delta", "text": delta})
+            if st_type == "agent_response" and st_state == "DONE":
+                with state_lock:
+                    if delta_chunks:
+                        agy_resp_needs_sep[0] = True
+            elif st_type == "thinking":
+                t_key = (_get_sid(), su.get("step_index"))
+                if st_state == "DONE" or (su.get("step_index") is not None and t_key not in agy_thinking_seen):
+                    t_txt = " ".join(str(su.get("thinking") or su.get("text") or "").split())[:140]
+                    if t_txt:
+                        if su.get("step_index") is not None:
+                            agy_thinking_seen.add(t_key)
+                        _emit({"kind": "thinking", "text": t_txt})
+            elif st_type == "tool" and st_state in ("ACTIVE", "DONE", "ERROR"):
+                info = su.get("tool_info") if isinstance(su.get("tool_info"), dict) else {}
+                step_idx = su.get("step_index")
+                should_emit = False
+                if step_idx is None:
+                    if st_state == "ACTIVE":
+                        agy_pending_unindexed[0] += 1
+                        should_emit = True
+                    elif agy_pending_unindexed[0] > 0:
+                        agy_pending_unindexed[0] -= 1
+                    else:
+                        should_emit = True
+                else:
+                    step_key = (_get_sid(), step_idx)
+                    if step_key not in agy_tool_seen:
+                        agy_tool_seen.add(step_key)
+                        should_emit = True
+                if should_emit:
+                    nm = str(su.get("tool_name") or info.get("name") or su.get("name") or "Tool")
+                    params = info.get("parameters")
+                    if not isinstance(params, dict):
+                        params = su.get("args") if isinstance(su.get("args"), dict) else {}
+                    _emit({
+                        "kind": "tool",
+                        "name": nm,
+                        "summary": _summarize_tool_use(nm, params),
+                    })
+            return
+        if agy_event == "result":
+            res_obj = ev.get("result") if isinstance(ev.get("result"), dict) else {}
+            _set_sid(res_obj.get("conversation_id"))
+            r_status = str(res_obj.get("status") or "").upper()
+            r_text = str(res_obj.get("response") or "").strip()
+            r_err = str(res_obj.get("error") or ev.get("error") or "").strip()
+            is_err = (r_status != "SUCCESS") if r_status else bool(r_err)
+            with state_lock:
+                if r_text:
+                    result_info["text"] = r_text
+                if is_err:
+                    result_info["is_error"] = True
+                    result_info["error"] = r_err or r_text or "agy returned an error"
+            return
+        if agy_event == "error":
+            err_msg = str(ev.get("error") or ev.get("message") or "agy error").strip()
+            with state_lock:
+                result_info["is_error"] = True
+                result_info["error"] = err_msg
+            return
+        if agy_event == "init":
+            return
         ev_type = ev.get("type")
+        if ev_type in ("item.started", "item.completed") and isinstance(ev.get("item"), dict):
+            item = ev["item"]
+            i_type = item.get("type")
+            i_id = item.get("id")
+            if i_type == "agent_message" and ev_type == "item.completed":
+                tx = str(item.get("text") or "").strip()
+                if tx:
+                    with state_lock:
+                        assistant_chunks.append(tx)
+                    _emit({"kind": "text", "text": tx})
+            elif i_type == "reasoning" and ev_type == "item.completed":
+                t_txt = " ".join(str(item.get("text") or "").split())[:140]
+                if t_txt:
+                    _emit({"kind": "thinking", "text": t_txt})
+            elif i_type in ("command_execution", "mcp_tool_call", "file_change"):
+                if i_id is None or i_id not in codex_tool_seen:
+                    if i_id is not None:
+                        codex_tool_seen.add(i_id)
+                    nm = str(item.get("tool") or i_type)
+                    summary_inp = {
+                        "command": item.get("command") or "",
+                        "path": item.get("path") or "",
+                    }
+                    _emit({
+                        "kind": "tool",
+                        "name": nm,
+                        "summary": _summarize_tool_use(nm, summary_inp),
+                    })
+            return
+        if ev_type == "turn.failed":
+            err_obj = ev.get("error")
+            err_msg = (
+                str(err_obj.get("message") or err_obj) if isinstance(err_obj, dict) else str(err_obj or "Codex turn failed")
+            ).strip()
+            with state_lock:
+                result_info["is_error"] = True
+                result_info["error"] = err_msg
+            return
         if ev_type == "stream_event" and isinstance(ev.get("event"), dict):
             _handle_json_ev(ev["event"])
             return
@@ -1520,43 +1670,66 @@ def _run_streaming_subprocess(cmd, cwd, env, timeout, input_text=None, on_event=
     t_out.start()
     t_err.start()
 
-    deadline = time.monotonic() + float(timeout or 180)
+    deadline = None if (timeout is None or timeout <= 0) else (time.monotonic() + float(timeout))
     stopped = False
     timed_out = False
-    while proc.poll() is None:
-        if stop_event is not None and stop_event.is_set():
-            stopped = True
-            _kill_proc_tree(proc)
-            break
-        if time.monotonic() >= deadline:
-            timed_out = True
-            _kill_proc_tree(proc)
-            break
-        time.sleep(0.15)
+    try:
+        while proc.poll() is None:
+            if stop_event is not None and stop_event.is_set():
+                stopped = True
+                _kill_proc_tree(proc)
+                try:
+                    proc.wait(timeout=3.0)
+                except subprocess.TimeoutExpired:
+                    pass
+                break
+            if deadline is not None and time.monotonic() >= deadline:
+                timed_out = True
+                _kill_proc_tree(proc)
+                try:
+                    proc.wait(timeout=3.0)
+                except subprocess.TimeoutExpired:
+                    pass
+                break
+            time.sleep(0.15)
+        t_out.join(timeout=2.0)
+        t_err.join(timeout=1.0)
+    finally:
+        for pipe in (proc.stdout, proc.stderr):
+            if pipe is not None:
+                try:
+                    pipe.close()
+                except OSError:
+                    pass
 
-    t_out.join(timeout=2.0)
-    t_err.join(timeout=1.0)
     rc = proc.poll()
-    stderr_txt = "".join(stderr_chunks).strip()
     with state_lock:
+        stderr_txt = "".join(stderr_chunks).strip()
+        streamed_deltas = "".join(delta_chunks).strip()
+        res_text = (result_info["text"] or "").strip()
+        preferred_text = (
+            streamed_deltas
+            if (streamed_deltas and len(streamed_deltas) > len(res_text))
+            else (res_text or streamed_deltas)
+        )
         final_text = (
-            result_info["text"]
-            or "".join(delta_chunks)
+            preferred_text
             or "\n\n".join(assistant_chunks)
             or "\n".join(plain_lines)
         ).strip()
         is_err = result_info["is_error"]
         res_err = result_info["error"]
+        sid_val = last_sid[0]
 
     if timed_out:
         raise subprocess.TimeoutExpired(cmd, timeout)
     if stopped:
-        return False, final_text, "Stopped by user", last_sid[0]
+        return False, final_text, "Stopped by user", sid_val
     if is_err or res_err:
-        return False, final_text, (res_err or stderr_txt or "CLI error"), last_sid[0]
+        return False, final_text, (res_err or stderr_txt or "CLI error"), sid_val
     if rc == 0:
-        return True, final_text, None, last_sid[0]
-    return False, final_text, (stderr_txt or final_text or f"Exit code {rc}"), last_sid[0]
+        return True, final_text, None, sid_val
+    return False, final_text, (stderr_txt or f"Exit code {rc}"), sid_val
 
 
 def sanitize_routing_policy(raw):
@@ -1936,6 +2109,7 @@ def _run_ccr_turn(
     ephemeral=False,
     on_event=None,
     stop_event=None,
+    allowed_tools=_UNSET,
 ):
     wrapper = _find_ccr_wrapper()
     if not wrapper:
@@ -1945,6 +2119,7 @@ def _run_ccr_turn(
 
     streaming = on_event is not None or stop_event is not None
     mode = permission_mode or "acceptEdits"
+    sub_timeout = None if (timeout is None or timeout <= 0) else timeout
     override_path = build_ccr_settings_override(resolved_model, env)
     cli_args = [
         "--model",
@@ -1965,8 +2140,9 @@ def _run_ccr_turn(
         cli_args.append("--no-session-persistence")
     if effort:
         cli_args += ["--effort", effort]
-    if mode != "plan":
-        cli_args += ["--allowedTools", ",".join(_PROVIDER_ALLOWED_TOOLS)]
+    eff_tools = _PROVIDER_ALLOWED_TOOLS if allowed_tools is _UNSET else allowed_tools
+    if mode != "plan" and eff_tools:
+        cli_args += ["--allowedTools", ",".join(eff_tools)]
 
     if os.name == "nt" and str(wrapper).lower().endswith((".cmd", ".bat")):
         cmd = ["cmd.exe", "/d", "/c", str(wrapper)] + cli_args
@@ -1974,8 +2150,8 @@ def _run_ccr_turn(
         cmd = [str(wrapper)] + cli_args
     try:
         if streaming:
-            return _run_streaming_subprocess(cmd, cwd, env, timeout, input_text=prompt, on_event=on_event, stop_event=stop_event), None
-        return _run_subprocess(cmd, cwd, env, timeout, input_text=prompt), None
+            return _run_streaming_subprocess(cmd, cwd, env, sub_timeout, input_text=prompt, on_event=on_event, stop_event=stop_event), None
+        return _run_subprocess(cmd, cwd, env, sub_timeout, input_text=prompt), None
     finally:
         if override_path:
             try:
@@ -2036,10 +2212,18 @@ def run_provider_prompt(
     ephemeral=False,
     on_event=None,
     stop_event=None,
+    allowed_tools=_UNSET,
 ):
-    """Run a bounded single-turn prompt across Claude, Antigravity, Codex, OpenRouter, or local."""
+    """Run a single-turn prompt across Claude, Antigravity, Codex, OpenRouter, or local.
+
+    Pass ``timeout=None`` (or ``<= 0``) to disable the subprocess timeout, and
+    ``allowed_tools=None`` to omit ``--allowedTools`` so the agent runs with its
+    normal capabilities.
+    """
     t0 = time.monotonic()
     streaming = on_event is not None or stop_event is not None
+    sub_timeout = None if (timeout is None or timeout <= 0) else timeout
+    eff_tools = _PROVIDER_ALLOWED_TOOLS if allowed_tools is _UNSET else allowed_tools
 
     def _result(ok, text="", transport="unavailable", error=None, sid=None):
         return {
@@ -2055,9 +2239,9 @@ def run_provider_prompt(
     def _run_claude_like(cmd, input_text):
         if streaming:
             return _run_streaming_subprocess(
-                cmd, cwd, env, timeout, input_text=input_text, on_event=on_event, stop_event=stop_event
+                cmd, cwd, env, sub_timeout, input_text=input_text, on_event=on_event, stop_event=stop_event
             )
-        proc = _run_subprocess(cmd, cwd, env, timeout, input_text=input_text)
+        proc = _run_subprocess(cmd, cwd, env, sub_timeout, input_text=input_text)
         return _parse_json_cli_output(proc.stdout, proc.stderr, proc.returncode)
 
     if not isinstance(prompt, str) or not prompt.strip():
@@ -2070,7 +2254,7 @@ def run_provider_prompt(
 
     try:
         if model.startswith("antigravity-"):
-            sdk_res = _try_antigravity_sdk(model, prompt, cwd, timeout) if not is_valid_uuid(session_id) else None
+            sdk_res = _try_antigravity_sdk(model, prompt, cwd, sub_timeout) if not is_valid_uuid(session_id) else None
             if sdk_res is not None:
                 ok, text, err = sdk_res
                 return _result(ok, text=text, transport="sdk", error=err)
@@ -2080,12 +2264,21 @@ def run_provider_prompt(
             if agy_bin and cli_status.get("authenticated"):
                 agy_model = resolve_agy_model(model, effort=effort)
                 agy_mode = "plan" if mode == "plan" else ("auto" if mode in ("bypassPermissions", "dontAsk") else "accept-edits")
-                cmd = [agy_bin, "-p", prompt, "--model", agy_model, "--mode", agy_mode, "--output-format", "json"]
+                agy_args = [
+                    "-p", prompt, "--model", agy_model, "--mode", agy_mode,
+                    "--output-format", "stream-json" if streaming else "json",
+                ]
                 if mode != "plan":
-                    cmd.append("--dangerously-skip-permissions")
+                    agy_args.append("--dangerously-skip-permissions")
                 if is_valid_uuid(session_id) and not new_session:
-                    cmd += ["--conversation", str(session_id).strip()]
-                proc = _run_subprocess(cmd, cwd, env, timeout, input_text=None)
+                    agy_args += ["--conversation", str(session_id).strip()]
+                cmd = _wrap_cli_cmd(agy_bin, agy_args)
+                if streaming:
+                    ok_a, txt_a, err_a, cid_a = _run_streaming_subprocess(
+                        cmd, cwd, env, sub_timeout, input_text=None, on_event=on_event, stop_event=stop_event
+                    )
+                    return _result(ok_a, text=txt_a, transport="agy_cli", error=err_a, sid=cid_a)
+                proc = _run_subprocess(cmd, cwd, env, sub_timeout, input_text=None)
                 try:
                     obj = json.loads((proc.stdout or "").strip())
                 except ValueError:
@@ -2102,8 +2295,9 @@ def run_provider_prompt(
             if not resolved:
                 return _result(False, error=f"No OpenRouter mapping for {model}")
             out_obj, wrap_err = _run_ccr_turn(
-                resolved, prompt, cwd, effort, mode, timeout, env,
-                session_id=session_id, new_session=new_session, ephemeral=ephemeral, on_event=on_event, stop_event=stop_event,
+                resolved, prompt, cwd, effort, mode, sub_timeout, env,
+                session_id=session_id, new_session=new_session, ephemeral=ephemeral,
+                on_event=on_event, stop_event=stop_event, allowed_tools=allowed_tools,
             )
             if wrap_err:
                 return _result(False, error=wrap_err)
@@ -2115,18 +2309,23 @@ def run_provider_prompt(
 
         if model.startswith("codex-"):
             if not is_valid_uuid(session_id):
-                codex_bin = shutil.which("codex")
+                codex_bin = _find_codex_bin()
                 if codex_bin:
-                    cmd = [codex_bin, "exec", "--json", prompt]
-                    ok, text, err, sid = _run_claude_like(cmd, None)
+                    codex_args = ["exec", "--json"]
+                    if mode != "plan":
+                        codex_args.append("--full-auto")
+                    codex_args.append("-")
+                    cmd = _wrap_cli_cmd(codex_bin, codex_args)
+                    ok, text, err, sid = _run_claude_like(cmd, prompt)
                     return _result(ok, text=text, transport="cli", error=err, sid=sid)
 
             resolved = meta["openrouter_model"] if meta else None
             if not resolved:
                 return _result(False, error=f"No OpenRouter mapping for {model}")
             out_obj, wrap_err = _run_ccr_turn(
-                resolved, prompt, cwd, effort, mode, timeout, env,
-                session_id=session_id, new_session=new_session, ephemeral=ephemeral, on_event=on_event, stop_event=stop_event,
+                resolved, prompt, cwd, effort, mode, sub_timeout, env,
+                session_id=session_id, new_session=new_session, ephemeral=ephemeral,
+                on_event=on_event, stop_event=stop_event, allowed_tools=allowed_tools,
             )
             if wrap_err:
                 return _result(False, error=wrap_err)
@@ -2160,8 +2359,8 @@ def run_provider_prompt(
                 cmd.append("--no-session-persistence")
             if effort:
                 cmd += ["--effort", effort]
-            if mode != "plan":
-                cmd += ["--allowedTools", ",".join(_PROVIDER_ALLOWED_TOOLS)]
+            if mode != "plan" and eff_tools:
+                cmd += ["--allowedTools", ",".join(eff_tools)]
             ok, text, err, sid = _run_claude_like(cmd, prompt)
             return _result(ok, text=text, transport="native", error=err, sid=sid)
 
@@ -2195,16 +2394,17 @@ def run_provider_prompt(
                 cmd.append("--no-session-persistence")
             if effort:
                 cmd += ["--effort", effort]
-            if mode != "plan":
-                cmd += ["--allowedTools", ",".join(_PROVIDER_ALLOWED_TOOLS)]
+            if mode != "plan" and eff_tools:
+                cmd += ["--allowedTools", ",".join(eff_tools)]
             ok, text, err, sid = _run_claude_like(cmd, prompt)
             return _result(ok, text=text, transport="ollama", error=err, sid=sid)
 
         if model in ("deepseek", "glm", "glm-pro", "local-vllm") or model.startswith(("OpenRouter/", "vLLM/")):
             resolved = meta["openrouter_model"] if meta else model
             out_obj, wrap_err = _run_ccr_turn(
-                resolved, prompt, cwd, effort, mode, timeout, env,
-                session_id=session_id, new_session=new_session, ephemeral=ephemeral, on_event=on_event, stop_event=stop_event,
+                resolved, prompt, cwd, effort, mode, sub_timeout, env,
+                session_id=session_id, new_session=new_session, ephemeral=ephemeral,
+                on_event=on_event, stop_event=stop_event, allowed_tools=allowed_tools,
             )
             if wrap_err:
                 return _result(False, error=wrap_err)

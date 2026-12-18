@@ -494,11 +494,24 @@ def _build_alpha_prompt(alpha: dict, council: dict, round_idx: int) -> str:
             f"Round: {round_idx} of {council.get('max_rounds', 1)}",
             "Participants:",
             *roster_lines,
+        ]
+    )
+    context_text = str(council.get("context") or "").strip()
+    if context_text:
+        parts.extend(
+            [
+                "",
+                "Starting Context (current state when this council was convened):",
+                context_text,
+            ]
+        )
+    parts.extend(
+        [
             "",
             "Conversation so far:",
             *(transcript_lines or ["(No prior turns)"]),
             "",
-            "Provide your next concise, substantive contribution to the council.",
+            "You have your normal tools and capabilities—shape your contribution freely to advance the council.",
         ]
     )
     return "\n".join(parts)
@@ -804,6 +817,13 @@ def _start_council_internal(
     )
     max_rounds = _validate_max_rounds(payload.get("max_rounds"), default=default_rounds)
     cwd = str(payload.get("cwd") or "").strip()
+    context_text = str(payload.get("context") or "").strip()[:24000]
+    raw_sources = payload.get("context_sources")
+    context_sources = (
+        [str(s).strip()[:120] for s in raw_sources if str(s or "").strip()][:12]
+        if isinstance(raw_sources, (list, tuple))
+        else []
+    )
 
     target = _resolve_path(path, COUNCILS_PATH)
     now = _now_iso()
@@ -819,6 +839,8 @@ def _start_council_internal(
     council = {
         "id": cid,
         "topic": topic,
+        "context": context_text,
+        "context_sources": context_sources,
         "cwd": cwd,
         "project_id": str(payload.get("project_id") or "").strip()[:64],
         "archived": False,
@@ -935,6 +957,9 @@ def consult_alpha(
     alphas_path=None,
     background=True,
     max_rounds=1,
+    context="",
+    context_sources=None,
+    project_id="",
 ) -> dict:
     """Start a direct Alpha-to-Alpha (or targeted single-Alpha) consult council."""
     text = str(question or "").strip()
@@ -963,6 +988,9 @@ def consult_alpha(
             "participants": participants,
             "max_rounds": max_rounds,
             "cwd": cwd or "",
+            "project_id": project_id or "",
+            "context": context or "",
+            "context_sources": list(context_sources) if isinstance(context_sources, (list, tuple)) else [],
         },
         invoke_alpha_fn=invoke_alpha_fn,
         path=path,

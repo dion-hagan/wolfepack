@@ -4888,15 +4888,31 @@ table.usage-table tr:last-child td { border-bottom: none; }
         <input id="councilCwdInput" type="text" list="recentCwds" placeholder="Project workspace path">
       </div>
     </div>
-    <div class="field">
-      <label for="councilProjectSelect">Project (optional)</label>
-      <select id="councilProjectSelect">
-        <option value="">No project (All Threads)</option>
-      </select>
+    <div class="field-grid-2">
+      <div class="field">
+        <label for="councilProjectSelect">Project (optional)</label>
+        <select id="councilProjectSelect">
+          <option value="">No project (All Threads)</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="councilContextThreadSelect">Seed From Thread (optional)</label>
+        <select id="councilContextThreadSelect">
+          <option value="">None (workspace &amp; project only)</option>
+        </select>
+      </div>
     </div>
     <div class="field">
       <label for="councilTopicInput">Topic / Question for the Council</label>
       <textarea id="councilTopicInput" rows="3" placeholder="e.g. Compare migrating the queue to Postgres LISTEN/NOTIFY vs keeping polling, and split the rollout steps."></textarea>
+    </div>
+    <div class="field">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px">
+        <label for="councilContextInput" style="margin:0">Starting Context (shared with every Alpha)</label>
+        <button class="btn-ghost" id="councilRefreshContextBtn" type="button" style="font-size:11px;padding:2px 8px">↻ Refresh</button>
+      </div>
+      <textarea id="councilContextInput" rows="5" placeholder="Auto-filled from project, git state, and selected thread. Edit freely or clear for a blank slate."></textarea>
+      <div id="councilContextMeta" style="font-size:11px;color:var(--dim);margin-top:4px"></div>
     </div>
     <div class="modal-actions">
       <button class="btn-ghost" id="cancelCouncilModal" type="button">Cancel</button>
@@ -5637,7 +5653,11 @@ table.usage-table tr:last-child td { border-bottom: none; }
     councilRoundsSelect: document.getElementById("councilRoundsSelect"),
     councilCwdInput: document.getElementById("councilCwdInput"),
     councilProjectSelect: document.getElementById("councilProjectSelect"),
+    councilContextThreadSelect: document.getElementById("councilContextThreadSelect"),
     councilTopicInput: document.getElementById("councilTopicInput"),
+    councilContextInput: document.getElementById("councilContextInput"),
+    councilRefreshContextBtn: document.getElementById("councilRefreshContextBtn"),
+    councilContextMeta: document.getElementById("councilContextMeta"),
     newTierGroup: document.getElementById("newTierGroup"),
     newModalTitle: document.getElementById("newModalTitle"),
     newAlphaFields: document.getElementById("newAlphaFields"),
@@ -12759,6 +12779,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
       if (state.openMenuForId) { closeRowMenu(); return; }
       if (el.renameModal && el.renameModal.classList.contains("open")) { closeRenameModal(); return; }
       if (el.handoffModal && el.handoffModal.classList.contains("open")) { closeHandoffModal(); return; }
+      if (el.councilModal && el.councilModal.classList.contains("open")) { closeCouncilModal(); return; }
       if (el.taskModal && el.taskModal.classList.contains("open")) { closeTaskModal(); return; }
       if (el.overageModal && el.overageModal.classList.contains("open")) { closeOverageModal(); return; }
       if (state.drawerOpen && !state.cmdOpen && !el.newModal.classList.contains("open")) {
@@ -12828,10 +12849,15 @@ table.usage-table tr:last-child td { border-bottom: none; }
 
   function councilRenderSig(c) {
     const turns = Array.isArray(c.turns) ? c.turns : [];
+    const sp = c.active_speaker || {};
+    const srcs = Array.isArray(c.context_sources) ? c.context_sources.join(",") : "";
     return [
       c.id,
       c.status || "",
       c.interrupted ? "1" : "0",
+      String(c.context || "").length,
+      srcs,
+      (sp.handle || "") + ":" + (sp.round || ""),
       turns.map(function (t) {
         return [
           t.id || "",
@@ -12944,11 +12970,13 @@ table.usage-table tr:last-child td { border-bottom: none; }
             + '<div class="work-group-list">' + stepsInner + '</div></details>';
         }
         let body = "";
+        const hasText = Boolean(String(t.text || "").trim());
+        if (hasText) {
+          body += '<div class="msg-body">' + renderMarkdown(t.text) + (isStreaming ? '<span class="stream-cursor"></span>' : "") + '</div>';
+        }
         if (t.error) {
-          body = '<div style="color:var(--danger);font-size:12.5px">Error: ' + esc(t.error) + '</div>';
-        } else if (t.text) {
-          body = '<div class="msg-body">' + renderMarkdown(t.text) + (isStreaming ? '<span class="stream-cursor"></span>' : "") + '</div>';
-        } else if (isStreaming) {
+          body += '<div style="color:var(--danger);font-size:12.5px;margin-top:' + (hasText ? "8px" : "0") + '">Error: ' + esc(t.error) + '</div>';
+        } else if (!hasText && isStreaming) {
           body = '<div style="font-size:12.5px;color:var(--dim);font-style:italic">' + esc(t.activity || "Thinking...") + '</div>';
         }
         return '<div class="council-turn' + (isUser ? ' user' : '') + (isStreaming ? ' streaming' : '') + '">'
@@ -12971,7 +12999,19 @@ table.usage-table tr:last-child td { border-bottom: none; }
           + '<button class="btn-send" type="button" data-resume-council="1" style="font-size:11.5px;padding:4px 10px">Resume Council</button>'
           + '</div>';
       }
-      el.threadInner.innerHTML = turnsHtml + tailHtml;
+      let contextHtml = "";
+      if (c.context && String(c.context).trim()) {
+        const prevCtxEl = el.threadInner ? el.threadInner.querySelector("details[data-council-context]") : null;
+        const wasOpen = Boolean(prevCtxEl && prevCtxEl.open);
+        const srcList = Array.isArray(c.context_sources) ? c.context_sources.filter(Boolean) : [];
+        const srcMeta = srcList.length ? (" · " + srcList.join(", ")) : "";
+        contextHtml = '<details class="work-group" data-council-context="1"' + (wasOpen ? " open" : "") + ' style="margin-bottom:12px">'
+          + '<summary><span class="chev">&#9654;</span><span class="work-group-title">Starting Context</span>'
+          + '<span class="work-group-meta">' + esc(srcMeta || (" · " + String(c.context).length + " chars")) + '</span></summary>'
+          + '<div class="msg-body" style="padding:10px 12px;font-size:12.5px;border-top:1px solid var(--border)">' + renderMarkdown(String(c.context)) + '</div>'
+          + '</details>';
+      }
+      el.threadInner.innerHTML = contextHtml + turnsHtml + tailHtml;
       if (nearBottom && sc) sc.scrollTop = sc.scrollHeight;
     }
 
@@ -13050,6 +13090,59 @@ table.usage-table tr:last-child td { border-bottom: none; }
     });
   }
 
+  let councilContextDirty = false;
+  let councilDraftSources = [];
+  let councilDraftSeq = 0;
+  let councilDraftInFlight = false;
+
+  async function draftCouncilContext(force) {
+    if (!el.councilContextInput) return;
+    if (councilContextDirty && !force) {
+      if (el.councilContextMeta) {
+        el.councilContextMeta.textContent = "Custom context kept — click ↻ Refresh to pull from the new selection.";
+      }
+      return;
+    }
+    const seq = ++councilDraftSeq;
+    councilDraftInFlight = true;
+    const cwdVal = (el.councilCwdInput && el.councilCwdInput.value || "").trim() || state.defaultCwd || "";
+    const projVal = el.councilProjectSelect ? (el.councilProjectSelect.value || "") : (state.activeProjectId || "");
+    const thrVal = el.councilContextThreadSelect ? (el.councilContextThreadSelect.value || "") : "";
+    if (el.councilContextMeta) el.councilContextMeta.textContent = "Drafting starting context...";
+    try {
+      const res = await fetch("/api/councils/context/draft", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          cwd: cwdVal,
+          project_id: projVal,
+          session_ids: thrVal ? [thrVal] : [],
+        }),
+      });
+      if (seq !== councilDraftSeq) return;
+      councilDraftInFlight = false;
+      if (councilContextDirty) return;
+      const data = await res.json().catch(function () { return {}; });
+      if (!res.ok) {
+        if (el.councilContextMeta) el.councilContextMeta.textContent = "Could not auto-draft context (" + (data.error || ("HTTP " + res.status)) + ").";
+        return;
+      }
+      if (councilContextDirty) return;
+      el.councilContextInput.value = data.context || "";
+      councilContextDirty = false;
+      councilDraftSources = Array.isArray(data.sources) ? data.sources : [];
+      if (el.councilContextMeta) {
+        el.councilContextMeta.textContent = councilDraftSources.length
+          ? ("Seeded from: " + councilDraftSources.join(" · "))
+          : "No automatic context found — type or paste notes above if helpful.";
+      }
+    } catch (err) {
+      if (seq !== councilDraftSeq) return;
+      councilDraftInFlight = false;
+      if (el.councilContextMeta) el.councilContextMeta.textContent = "Context draft unavailable: " + err.message;
+    }
+  }
+
   function openCouncilModal() {
     if (!el.councilModal) return;
     el.councilError.classList.remove("show");
@@ -13061,20 +13154,76 @@ table.usage-table tr:last-child td { border-bottom: none; }
       const checked = (a.handle === "wolfe" || a.handle === "neon" || i < 2) ? " checked" : "";
       return '<label class="alpha-check-pill"><input type="checkbox" value="' + esc(a.handle) + '"' + checked + '><span>' + esc(a.name) + ' (@' + esc(a.handle) + ')</span></label>';
     }).join("");
-    if (el.councilCwdInput && !el.councilCwdInput.value) el.councilCwdInput.value = state.defaultCwd || "";
+    const projs = Array.isArray(state.projects) ? state.projects : [];
+    const activeProj = state.activeProjectId ? projs.find(function (p) { return p.id === state.activeProjectId; }) : null;
+    const preferredCwd = (state.activeMeta && state.activeMeta.cwd)
+      || (state.activeCouncil && state.activeCouncil.cwd)
+      || (activeProj && activeProj.cwd)
+      || state.defaultCwd
+      || "";
+    if (el.councilCwdInput) el.councilCwdInput.value = preferredCwd;
     if (el.councilProjectSelect) {
-      const projs = Array.isArray(state.projects) ? state.projects : [];
       el.councilProjectSelect.innerHTML = '<option value="">No project (All Threads)</option>' + projs.map(function (p) {
         return '<option value="' + esc(p.id) + '">' + esc(p.name) + "</option>";
       }).join("");
       el.councilProjectSelect.value = state.activeProjectId || "";
     }
+    if (el.councilContextThreadSelect) {
+      const recentThreads = (state.sessions || []).filter(function (s) {
+        return s && s.id && !s.is_subagent && !state.archivedIds.has(s.id);
+      }).slice(0, 30);
+      el.councilContextThreadSelect.innerHTML = '<option value="">None (workspace &amp; project only)</option>' + recentThreads.map(function (s) {
+        const lbl = (s.display_title || s.label || s.id).slice(0, 60);
+        return '<option value="' + esc(s.id) + '">' + esc(lbl) + "</option>";
+      }).join("");
+      const activeIsListed = state.activeId && recentThreads.some(function (s) { return s.id === state.activeId; });
+      el.councilContextThreadSelect.value = activeIsListed ? state.activeId : "";
+    }
+    councilContextDirty = false;
+    councilDraftSources = [];
+    if (el.councilContextInput) el.councilContextInput.value = "";
     el.councilModal.classList.add("open");
+    draftCouncilContext(true);
     if (el.councilTopicInput) el.councilTopicInput.focus();
   }
 
   function closeCouncilModal() {
+    ++councilDraftSeq;
+    councilDraftInFlight = false;
     if (el.councilModal) el.councilModal.classList.remove("open");
+  }
+
+  if (el.councilContextInput) {
+    el.councilContextInput.addEventListener("input", function () {
+      councilContextDirty = true;
+    });
+  }
+  if (el.councilRefreshContextBtn) {
+    el.councilRefreshContextBtn.addEventListener("click", function () {
+      councilContextDirty = false;
+      draftCouncilContext(true);
+    });
+  }
+  if (el.councilProjectSelect) {
+    el.councilProjectSelect.addEventListener("change", function () {
+      const selPid = el.councilProjectSelect.value || "";
+      const proj = selPid ? (state.projects || []).find(function (p) { return p.id === selPid; }) : null;
+      if (proj && proj.cwd && el.councilCwdInput) el.councilCwdInput.value = proj.cwd;
+      draftCouncilContext(false);
+    });
+  }
+  if (el.councilContextThreadSelect) {
+    el.councilContextThreadSelect.addEventListener("change", function () {
+      const selSid = el.councilContextThreadSelect.value || "";
+      const thr = selSid ? (state.sessions || []).find(function (s) { return s.id === selSid; }) : null;
+      if (thr && thr.cwd && el.councilCwdInput) el.councilCwdInput.value = thr.cwd;
+      draftCouncilContext(false);
+    });
+  }
+  if (el.councilCwdInput) {
+    el.councilCwdInput.addEventListener("change", function () {
+      draftCouncilContext(false);
+    });
   }
 
   if (el.openCouncilBtn) el.openCouncilBtn.addEventListener("click", openCouncilModal);
@@ -13100,16 +13249,26 @@ table.usage-table tr:last-child td { border-bottom: none; }
       el.startCouncilBtn.disabled = true;
       el.councilError.classList.remove("show");
       try {
+        const ctxText = el.councilContextInput ? (el.councilContextInput.value || "").trim() : "";
+        const selThr = el.councilContextThreadSelect ? (el.councilContextThreadSelect.value || "") : "";
+        const letServerAutoSeed = Boolean(councilDraftInFlight && !councilContextDirty && !ctxText);
+        const postBody = {
+          topic: topic,
+          participants: parts,
+          max_rounds: Number(el.councilRoundsSelect.value || 2),
+          cwd: (el.councilCwdInput.value || "").trim() || state.defaultCwd || "",
+          project_id: el.councilProjectSelect ? (el.councilProjectSelect.value || "") : (state.activeProjectId || ""),
+          context_session_ids: selThr ? [selThr] : [],
+          auto_context: letServerAutoSeed,
+        };
+        if (!letServerAutoSeed) {
+          postBody.context = ctxText;
+          postBody.context_sources = ctxText ? councilDraftSources : [];
+        }
         const res = await fetch("/api/councils", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            topic: topic,
-            participants: parts,
-            max_rounds: Number(el.councilRoundsSelect.value || 2),
-            cwd: (el.councilCwdInput.value || "").trim() || state.defaultCwd || "",
-            project_id: el.councilProjectSelect ? (el.councilProjectSelect.value || "") : (state.activeProjectId || ""),
-          }),
+          body: JSON.stringify(postBody),
         });
         const data = await res.json().catch(function () { return {}; });
         if (!res.ok) {
@@ -13118,6 +13277,9 @@ table.usage-table tr:last-child td { border-bottom: none; }
           return;
         }
         el.councilTopicInput.value = "";
+        if (el.councilContextInput) el.councilContextInput.value = "";
+        councilContextDirty = false;
+        councilDraftSources = [];
         closeCouncilModal();
         await fetchCouncils();
         if (data.id) await selectCouncil(data.id);

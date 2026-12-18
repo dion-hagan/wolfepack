@@ -788,7 +788,7 @@ def _find_harness_files(run_id):
 
 
 def _invoke_alpha_turn(alpha_record, prompt, cwd, snapshot=None, on_event=None, stop_event=None):
-    """Invoke a single read-only planning turn for an Alpha inside a Council."""
+    """Invoke an Alpha turn inside a Council with its normal capabilities and no forced timeout."""
     raw_model = str((alpha_record or {}).get("model") or "claude-opus").strip() or "claude-opus"
     alias_norm = {
         "opus": "claude-opus",
@@ -802,11 +802,12 @@ def _invoke_alpha_turn(alpha_record, prompt, cwd, snapshot=None, on_event=None, 
         prompt=prompt,
         cwd=work_dir,
         effort="",
-        permission_mode="plan",
-        timeout=180,
+        permission_mode="acceptEdits",
+        timeout=None,
         ephemeral=True,
         on_event=on_event,
         stop_event=stop_event,
+        allowed_tools=None,
     )
 
 
@@ -6196,6 +6197,191 @@ def _draft_handoff_brief(source, key):
     }
 
 
+def _draft_council_context(cwd="", project_id="", session_ids=None, max_chars=8000, include_git=True, include_peers=True):
+    """Build a zero-token starting context snapshot for a new Council from project, git, and threads."""
+    raw_cwd = str(cwd or "").strip()
+    clean_cwd = str(pathlib.Path(raw_cwd).expanduser()) if raw_cwd else ""
+    clean_pid = str(project_id or "").strip()
+    raw_sids = session_ids
+    if isinstance(raw_sids, str):
+        raw_sids = [raw_sids]
+    sids = []
+    if isinstance(raw_sids, (list, tuple)):
+        for item in raw_sids:
+            val = str(item or "").strip()
+            if val and val not in sids:
+                sids.append(val)
+    sids = sids[:3]
+
+    sections = []
+    sources = []
+
+    st_proj = None
+    proj_obj = None
+    if clean_pid:
+        try:
+            st_proj = _projects.load_projects_state()
+            proj_obj = next((p for p in (st_proj.get("projects") or []) if p.get("id") == clean_pid), None)
+        except Exception:
+            proj_obj = None
+    if proj_obj:
+        p_lines = ["## Project: %s" % (proj_obj.get("name") or clean_pid)]
+        if proj_obj.get("status"):
+            p_lines.append("- Status: %s" % proj_obj["status"])
+        if proj_obj.get("description"):
+            p_lines.append("- Description: %s" % _clip(str(proj_obj["description"]).strip(), 500))
+        if proj_obj.get("cwd"):
+            p_lines.append("- Project Directory: %s" % proj_obj["cwd"])
+            if not clean_cwd:
+                clean_cwd = str(pathlib.Path(str(proj_obj["cwd"]).strip()).expanduser())
+        sections.append("\n".join(p_lines))
+        sources.append("project:%s" % " ".join(str(proj_obj.get("name") or clean_pid).split()))
+
+    attached_blocks = []
+    for sid in sids:
+        try:
+            src, key = _decode_session_id(sid)
+            meta, items, _total = _session_items(src, key, 0)
+        except Exception:
+            continue
+        t_title = " ".join(str(meta.get("display_title") or meta.get("label") or sid).split())
+        t_cwd = str(meta.get("cwd") or "").strip()
+        if not clean_cwd and t_cwd:
+            clean_cwd = str(pathlib.Path(t_cwd).expanduser())
+        t_model = meta.get("resolved_model") or meta.get("model") or ""
+        t_status = meta.get("status") or ""
+        user_msgs = []
+        last_asst = ""
+        for item in items:
+            kind = item.get("kind")
+            txt = str(item.get("text") or "").strip()
+            if not txt:
+                continue
+            if kind == "user":
+                user_msgs.append(_clip(txt.replace("\n", " "), 300))
+            elif kind == "assistant":
+                last_asst = _clip(txt, 850)
+        t_lines = ["### Thread: %s (%s)" % (t_title, sid)]
+        meta_bits = []
+        if t_model:
+            meta_bits.append("model: %s" % t_model)
+        if t_status:
+            meta_bits.append("status: %s" % t_status)
+        if t_cwd:
+            meta_bits.append("cwd: %s" % t_cwd)
+        if meta_bits:
+            t_lines.append("- " + " | ".join(meta_bits))
+        if user_msgs:
+            t_lines.append("- Recent requests:")
+            for um in user_msgs[-2:]:
+                t_lines.append("  - %s" % um)
+        if last_asst:
+            t_lines.append("- Latest findings / status:\n%s" % last_asst)
+        attached_blocks.append("\n".join(t_lines))
+        sources.append("thread:%s" % _clip(t_title, 48))
+
+    if not clean_cwd:
+        clean_cwd = _get_default_cwd()
+
+    def _fenced(body):
+        fence = "~~~~" if "```" in body else "```"
+        return "%stext\n%s\n%s" % (fence, body, fence)
+
+    if include_git and clean_cwd and pathlib.Path(clean_cwd).is_dir():
+        ws_lines = ["## Workspace"]
+        branch = _git_branch_for(clean_cwd)[1]
+        ws_lines.append("- Directory: %s%s" % (clean_cwd, (" (branch: %s)" % branch) if branch else ""))
+        sub_kw = {
+            "cwd": clean_cwd,
+            "stdin": subprocess.DEVNULL,
+            "capture_output": True,
+            "text": True,
+            "encoding": "utf-8",
+            "errors": "replace",
+            "timeout": 4,
+        }
+        if os.name == "nt":
+            sub_kw["creationflags"] = CREATE_NO_WINDOW
+        git_status_txt = ""
+        git_log_txt = ""
+        try:
+            res_st = subprocess.run(["git", "status", "--short"], **sub_kw)
+            if res_st.returncode == 0:
+                raw_lines = [ln for ln in res_st.stdout.splitlines() if ln.strip()]
+                if raw_lines:
+                    shown = raw_lines[:15]
+                    if len(raw_lines) > 15:
+                        shown.append("... (+%d more)" % (len(raw_lines) - 15))
+                    git_status_txt = "\n".join(shown)
+                else:
+                    git_status_txt = "(clean)"
+        except (OSError, subprocess.SubprocessError):
+            pass
+        try:
+            res_log = subprocess.run(["git", "log", "--oneline", "-5"], **sub_kw)
+            if res_log.returncode == 0 and res_log.stdout.strip():
+                git_log_txt = "\n".join(res_log.stdout.strip().splitlines()[:5])
+        except (OSError, subprocess.SubprocessError):
+            pass
+        if git_status_txt:
+            ws_lines.append("- Working tree (`git status --short`):\n%s" % _fenced(git_status_txt))
+        if git_log_txt:
+            ws_lines.append("- Recent commits:\n%s" % _fenced(git_log_txt))
+        sections.append("\n".join(ws_lines))
+        sources.append("workspace:%s" % (branch or pathlib.Path(clean_cwd).name or clean_cwd))
+    elif clean_cwd:
+        sections.append("## Workspace\n- Directory: %s" % clean_cwd)
+
+    if attached_blocks:
+        sections.append("## Attached Thread Context\n" + "\n\n".join(attached_blocks))
+
+    if include_peers:
+        try:
+            cfg = _read_wolfeden_config()
+            archived = set(_clean_id_list(cfg.get("archived_ids")))
+            if st_proj is None:
+                st_proj = _projects.load_projects_state()
+            thread_proj = (st_proj or {}).get("thread_projects") or {}
+            norm_cwd = clean_cwd.replace("\\", "/").rstrip("/").lower() if clean_cwd else ""
+            peer_lines = []
+            for s in _list_sessions():
+                sid = s.get("id") or ""
+                if not sid or sid in sids or sid in archived or s.get("is_subagent"):
+                    continue
+                matches = False
+                if clean_pid and thread_proj.get(sid) == clean_pid:
+                    matches = True
+                elif norm_cwd:
+                    scwd = str(s.get("cwd") or "").replace("\\", "/").rstrip("/").lower()
+                    if scwd and (scwd == norm_cwd or scwd.startswith(norm_cwd + "/")):
+                        matches = True
+                if not matches:
+                    continue
+                title = " ".join(str(s.get("display_title") or s.get("label") or sid).split())
+                status = s.get("status") or "idle"
+                role = s.get("role") or ""
+                peer_lines.append("- %s [%s%s]" % (title, status, (", " + role) if role else ""))
+                if len(peer_lines) >= 6:
+                    break
+            if peer_lines:
+                sections.append("## Other Active / Recent Threads Here\n" + "\n".join(peer_lines))
+        except Exception:
+            pass
+
+    text = "\n\n".join(sections).strip()
+    if max_chars and len(text) > max_chars:
+        if max_chars > 32:
+            text = text[: max_chars - 24].rstrip() + "\n... (context truncated)"
+        else:
+            text = text[:max_chars]
+    return {
+        "context": text,
+        "sources": sources,
+        "cwd": clean_cwd,
+        "project_id": clean_pid,
+    }
+
+
 def _execute_handoff(source, key, payload):
     """Spawn a fresh linked session seeded with an edited handoff brief and optionally archive old."""
     if not isinstance(payload, dict):
@@ -7178,11 +7364,39 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 return
             self._json(200, {"ok": True, "deleted": removed, "alphas": _council.list_alphas()})
             return
+        if path == "/api/councils/context/draft":
+            if DEMO_MODE:
+                self._json(200, {
+                    "ok": True,
+                    "context": "## Workspace\n- Directory: ~/projects/acme-api (branch: main)\n- Working tree: (clean)",
+                    "sources": ["workspace:main"],
+                    "cwd": str(payload.get("cwd") or "~/projects/acme-api"),
+                    "project_id": str(payload.get("project_id") or ""),
+                })
+                return
+            draft = _draft_council_context(
+                cwd=payload.get("cwd") or "",
+                project_id=payload.get("project_id") or "",
+                session_ids=payload.get("session_ids"),
+            )
+            self._json(200, {"ok": True, **draft})
+            return
         if path == "/api/councils":
             try:
                 c_payload = dict(payload)
                 if not str(c_payload.get("cwd") or "").strip():
                     c_payload["cwd"] = _get_default_cwd()
+                auto_ctx = c_payload.get("auto_context", True)
+                if c_payload.get("context") is None and auto_ctx is not False and not DEMO_MODE:
+                    draft = _draft_council_context(
+                        cwd=c_payload.get("cwd") or "",
+                        project_id=c_payload.get("project_id") or "",
+                        session_ids=c_payload.get("context_session_ids"),
+                    )
+                    if draft.get("context"):
+                        c_payload["context"] = draft["context"]
+                    if draft.get("sources") and not c_payload.get("context_sources"):
+                        c_payload["context_sources"] = draft["sources"]
                 c_obj = _council.start_council(c_payload, _invoke_alpha_turn, background=True)
             except ValueError as exc:
                 self._json(400, {"error": str(exc)})
@@ -7270,11 +7484,27 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             question = payload.get("question") or payload.get("message") or ""
             ask_cwd = str(payload.get("cwd") or _get_default_cwd()).strip()
             rounds = payload.get("max_rounds", 1)
+            ask_pid = str(payload.get("project_id") or "").strip()
+            ask_ctx = payload.get("context")
+            ask_sources = payload.get("context_sources")
+            if ask_ctx is None and payload.get("auto_context", True) is not False and not DEMO_MODE:
+                draft = _draft_council_context(
+                    cwd=ask_cwd,
+                    project_id=ask_pid,
+                    session_ids=payload.get("context_session_ids"),
+                )
+                ask_ctx = draft.get("context") or ""
+                if not ask_sources:
+                    ask_sources = draft.get("sources") or []
             if not to_h:
                 self._json(400, {"error": "to_handle is required"})
                 return
             try:
-                res = _council.consult_alpha(from_h, to_h, question, ask_cwd, _invoke_alpha_turn, background=True, max_rounds=rounds)
+                res = _council.consult_alpha(
+                    from_h, to_h, question, ask_cwd, _invoke_alpha_turn,
+                    background=True, max_rounds=rounds,
+                    context=ask_ctx or "", context_sources=ask_sources, project_id=ask_pid,
+                )
             except ValueError as exc:
                 self._json(400, {"error": str(exc)})
                 return
@@ -7739,11 +7969,36 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 break
         consulted = []
         council_ids = []
+        src_sid = meta.get("id") or ""
+        src_pid = ""
+        try:
+            st_proj = _projects.load_projects_state()
+            t_proj = st_proj.get("thread_projects") or {}
+            cand_ids = [src_sid] + list(meta.get("alias_ids") or [])
+            for cid_cand in cand_ids:
+                if cid_cand and t_proj.get(cid_cand):
+                    src_pid = str(t_proj[cid_cand]).strip()
+                    break
+        except Exception:
+            src_pid = ""
+        ctx_draft = _draft_council_context(
+            cwd=cwd,
+            project_id=src_pid,
+            session_ids=[src_sid] if src_sid else None,
+            include_git=False,
+            include_peers=False,
+        )
         for to_h in mentions:
             if to_h == from_h and len(mentions) > 1:
                 continue
             try:
-                res = _council.consult_alpha(from_h, to_h, message, cwd, _invoke_alpha_turn, background=True, max_rounds=1)
+                res = _council.consult_alpha(
+                    from_h, to_h, message, cwd, _invoke_alpha_turn,
+                    background=True, max_rounds=1,
+                    context=ctx_draft.get("context") or "",
+                    context_sources=ctx_draft.get("sources") or [],
+                    project_id=src_pid,
+                )
                 consulted.append(to_h)
                 council_ids.append(res["id"])
             except Exception:
