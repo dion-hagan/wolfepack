@@ -15,12 +15,14 @@ import (
 
 // Options configures `howl install`.
 type Options struct {
-	SrcRepo    string
-	ClaudeHome string
-	HowlBin    string
-	Only       string // "", "skills", "claude-md", "config", "self"
-	DryRun     bool
-	InstallBin bool
+	SrcRepo      string
+	ClaudeHome   string
+	GeminiConfig string // Optional: sync Antigravity plugin (~/.gemini/config/plugins/wolfepack)
+	CodexHome    string // Optional: sync Codex skills (~/.codex/skills)
+	HowlBin      string
+	Only         string // "", "skills", "claude-md", "config", "self"
+	DryRun       bool
+	InstallBin   bool
 }
 
 // ItemAction records what happened (or would happen) for one installed component.
@@ -98,6 +100,34 @@ func Run(opts Options) (Report, error) {
 				return rep, err
 			}
 			rep.Actions = append(rep.Actions, act)
+		}
+
+		// 2b. Antigravity plugin (~/.gemini/config/plugins/wolfepack)
+		if opts.GeminiConfig != "" {
+			pluginRoot := filepath.Join(opts.GeminiConfig, "plugins", "wolfepack")
+			agActions, err := syncAntigravityPlugin(opts.SrcRepo, pluginRoot, entries, stamp, opts.DryRun)
+			if err != nil {
+				return rep, err
+			}
+			rep.Actions = append(rep.Actions, agActions...)
+		}
+
+		// 2c. Codex CLI (~/.codex/skills)
+		if opts.CodexHome != "" {
+			for _, entry := range entries {
+				if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
+					continue
+				}
+				name := entry.Name()
+				srcDir := filepath.Join(skillsRoot, name)
+				dstDir := filepath.Join(opts.CodexHome, "skills", name)
+				act, err := syncSkillDir(srcDir, dstDir, opts.CodexHome, name, stamp, opts.DryRun)
+				if err != nil {
+					return rep, err
+				}
+				act.Target = "codex:" + name
+				rep.Actions = append(rep.Actions, act)
+			}
 		}
 	}
 
@@ -250,6 +280,81 @@ func syncSkillDir(srcDir, dstDir, claudeHome, name, stamp string, dryRun bool) (
 		return ItemAction{}, err
 	}
 	return ItemAction{Target: target, Status: "updated", Detail: "backed up & updated", Backup: bakDir}, nil
+}
+
+func syncAntigravityPlugin(srcRepo, pluginRoot string, skillEntries []os.DirEntry, stamp string, dryRun bool) ([]ItemAction, error) {
+	var actions []ItemAction
+	ver := "1.0.0"
+	if b, err := os.ReadFile(filepath.Join(srcRepo, "VERSION")); err == nil {
+		if trimmed := strings.TrimSpace(string(b)); trimmed != "" {
+			ver = trimmed
+		}
+	}
+	manifestBytes := []byte(fmt.Sprintf(
+		"{\n  \"name\": \"wolfepack\",\n  \"displayName\": \"WolfePack\",\n  \"version\": %q,\n  \"description\": \"WolfePack cross-provider skills and workflow rules (synced via scripts/sync-skills.py).\"\n}\n",
+		ver,
+	))
+	actMan, err := syncBytesFile(manifestBytes, filepath.Join(pluginRoot, "plugin.json"), "antigravity:plugin.json", dryRun)
+	if err != nil {
+		return nil, err
+	}
+	actions = append(actions, actMan)
+
+	rulesTpl := filepath.Join(srcRepo, "templates", "antigravity-plugin-AGENTS.md")
+	if b, err := os.ReadFile(rulesTpl); err == nil {
+		posixRepo := filepath.ToSlash(srcRepo)
+		rendered := strings.ReplaceAll(strings.ReplaceAll(string(b), "\r\n", "\n"), "<wolfepack-path>", posixRepo)
+		actRules, err := syncBytesFile([]byte(rendered), filepath.Join(pluginRoot, "rules", "AGENTS.md"), "antigravity:AGENTS.md", dryRun)
+		if err != nil {
+			return nil, err
+		}
+		actions = append(actions, actRules)
+	}
+
+	skillsRoot := filepath.Join(srcRepo, "skills")
+	for _, entry := range skillEntries {
+		if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
+			continue
+		}
+		name := entry.Name()
+		srcDir := filepath.Join(skillsRoot, name)
+		dstDir := filepath.Join(pluginRoot, "skills", name)
+		act, err := syncSkillDir(srcDir, dstDir, pluginRoot, name, stamp, dryRun)
+		if err != nil {
+			return nil, err
+		}
+		act.Target = "antigravity:" + name
+		actions = append(actions, act)
+	}
+	return actions, nil
+}
+
+func syncBytesFile(desired []byte, dst, target string, dryRun bool) (ItemAction, error) {
+	if existing, err := os.ReadFile(dst); err == nil {
+		if string(existing) == string(desired) {
+			return ItemAction{Target: target, Status: "up_to_date", Detail: "already up to date"}, nil
+		}
+		if dryRun {
+			return ItemAction{Target: target, Status: "would_update", Detail: "would update " + dst}, nil
+		}
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			return ItemAction{}, err
+		}
+		if err := os.WriteFile(dst, desired, 0o644); err != nil {
+			return ItemAction{}, err
+		}
+		return ItemAction{Target: target, Status: "updated", Detail: "updated " + dst}, nil
+	}
+	if dryRun {
+		return ItemAction{Target: target, Status: "would_install", Detail: "would install " + dst}, nil
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return ItemAction{}, err
+	}
+	if err := os.WriteFile(dst, desired, 0o644); err != nil {
+		return ItemAction{}, err
+	}
+	return ItemAction{Target: target, Status: "installed", Detail: "installed " + dst}, nil
 }
 
 // TreeHash computes a deterministic sorted SHA-256 manifest matching install.ps1/install.sh.

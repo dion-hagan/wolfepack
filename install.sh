@@ -79,6 +79,22 @@ for dir in "$SRC"/skills/*/; do
   fi
 done
 
+# 2b. cross-provider skill sync (Antigravity plugin + Codex CLI)
+SYNC_SCRIPT="$SRC/scripts/sync-skills.py"
+if { [ -z "${CLAUDE_HOME:-}" ] || [ -n "${GEMINI_CONFIG_DIR:-}" ] || [ -n "${CODEX_HOME:-}" ]; } && [ -f "$SYNC_SCRIPT" ]; then
+  PY_BIN="$(command -v python3 || command -v python || true)"
+  if [ -n "$PY_BIN" ]; then
+    SYNC_ARGS=("$SYNC_SCRIPT" --repo "$SRC" --claude-home "$DEST")
+    [ -n "${GEMINI_CONFIG_DIR:-}" ] && SYNC_ARGS+=(--gemini-config "$GEMINI_CONFIG_DIR")
+    [ -n "${CODEX_HOME:-}" ] && SYNC_ARGS+=(--codex-home "$CODEX_HOME")
+    [ "$DRY" = 1 ] && SYNC_ARGS+=(--dry-run)
+    say "skills (cross-provider sync -> Claude / Antigravity / Codex):"
+    "$PY_BIN" "${SYNC_ARGS[@]}"
+  else
+    say "skills (cross-provider): python3 not found; skipped Antigravity/Codex sync (run scripts/sync-skills.py once Python is installed)"
+  fi
+fi
+
 # 3. config (never overwritten)
 if [ -f "$DEST/wolfepack.config.yaml" ]; then
   say "wolfepack.config.yaml: exists; left alone"

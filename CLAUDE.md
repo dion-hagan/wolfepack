@@ -327,6 +327,7 @@ Prefer `howl` (pre-compiled Go CLI in `packages/howl/` for Windows, macOS, and L
 - **WolfeDen UI:** `howl den start` / `howl den open` / `howl den status --json`.
 - **Setup, sync & updates:** `howl setup --agent`, `howl install --only skills`, `howl update --channel stable|beta|latest`.
 - **Live sidebar preview (`thread-preview` skill):** Whenever `WOLFEDEN_THREAD_ID` is set, keep your WolfeDen sidebar preview current on milestones, completions, blockers, or asks to `<MANAGER_NAME>` via `python <wolfepack-path>/scripts/set-preview.py --kind working|action|blocked|done "<front-loaded 1-sentence cue>"`.
+- **Creating or editing skills (`create-skill` skill):** Always author skills in `<wolfepack-path>/skills/<kebab-name>/SKILL.md` (LF, no BOM, `<wolfepack-path>` placeholders) and fan them out across Claude Code, Antigravity (`~/.gemini/config/plugins/wolfepack/`), and Codex (`~/.codex/skills/`) via `python <wolfepack-path>/scripts/sync-skills.py` + `--check`.
 
 ## 18. Never
 

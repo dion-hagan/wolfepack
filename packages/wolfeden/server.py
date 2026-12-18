@@ -668,6 +668,43 @@ def _sanitize_preview_text(raw, max_len=MAX_PREVIEW_LEN):
     return cleaned
 
 
+_SNIPPET_MD_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]+\)")
+_SNIPPET_MD_HEADING_RE = re.compile(r"^\s{0,3}#{1,6}\s+")
+_SNIPPET_MD_LIST_RE = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+")
+_SNIPPET_MD_TABLE_SEP_RE = re.compile(r"^\s*\|?[\s:|-]+\|?\s*$")
+MAX_SNIPPET_LEN = 180
+
+
+def _extract_assistant_snippet(raw, max_len=MAX_SNIPPET_LEN):
+    """Build a crisp, single-line plain-text fallback preview from an assistant reply."""
+    if not isinstance(raw, str) or not raw.strip():
+        return ""
+    lines = []
+    in_fence = False
+    for raw_line in raw.splitlines():
+        s = raw_line.strip()
+        if s.startswith("```") or s.startswith("~~~"):
+            in_fence = not in_fence
+            continue
+        if in_fence or not s:
+            continue
+        if _SNIPPET_MD_TABLE_SEP_RE.match(s):
+            continue
+        if s.startswith("<") and s.endswith(">") and len(s) < 60:
+            continue
+        s = _SNIPPET_MD_HEADING_RE.sub("", s)
+        s = _SNIPPET_MD_LIST_RE.sub("", s)
+        s = _SNIPPET_MD_LINK_RE.sub(r"\1", s)
+        s = s.replace("**", "").replace("__", "").replace("`", "")
+        s = s.lstrip("> ").strip()
+        if not s:
+            continue
+        lines.append(s)
+        if sum(len(x) for x in lines) >= max_len:
+            break
+    return _sanitize_preview_text(" ".join(lines), max_len=max_len)
+
+
 def _clean_status_previews(raw, limit=500):
     """Sanitize {thread_id: {text, kind, updated_at}} map stored in ~/.claude/wolfeden.json."""
     out = {}
@@ -1572,6 +1609,56 @@ def _harness_context_tokens(events_path):
 
 
 _harness_actual_model_cache = {}
+_harness_snippet_cache = {}
+HARNESS_SNIPPET_TAIL_BYTES = 65536
+
+
+def _assistant_text_of(message):
+    """Extract plain assistant reply text from a Claude/harness message dict (ignoring thinking/tool blocks)."""
+    if not isinstance(message, dict):
+        return ""
+    content = message.get("content")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for block in content:
+            if isinstance(block, dict) and block.get("type") == "text":
+                val = block.get("text")
+                if isinstance(val, str) and val.strip():
+                    parts.append(val)
+        return "\n".join(parts)
+    return ""
+
+
+def _harness_last_assistant_snippet(events_path):
+    """Return a cached 1-line plain-text snippet of the last assistant reply in a harness .events.jsonl."""
+    try:
+        stat = events_path.stat()
+    except OSError:
+        return ""
+    key = (stat.st_mtime_ns, stat.st_size)
+    cached = _harness_snippet_cache.get(str(events_path))
+    if cached and cached[0] == key:
+        return cached[1]
+    try:
+        raw = _tail_bytes(events_path, HARNESS_SNIPPET_TAIL_BYTES)
+    except OSError:
+        return ""
+    last_text = ""
+    for obj in _iter_json_lines(raw):
+        t = obj.get("type")
+        if t == "assistant" and isinstance(obj.get("message"), dict):
+            msg_txt = _assistant_text_of(obj["message"])
+            if msg_txt and msg_txt.strip():
+                last_text = msg_txt
+        elif t == "result":
+            res_txt = _coerce_text(obj.get("result") or "")
+            if res_txt and res_txt.strip():
+                last_text = res_txt
+    snippet = _extract_assistant_snippet(last_text)
+    _harness_snippet_cache[str(events_path)] = (key, snippet)
+    return snippet
 
 
 def _harness_actual_model(events_path):
@@ -2133,6 +2220,7 @@ def _enrich_harness_entry(meta, key):
         "compaction_count": int(meta_dict.get("compaction_count") or 0),
         "last_compacted_at": meta_dict.get("last_compacted_at") or None,
         "has_pending_compaction": has_pending_compaction,
+        "last_assistant_snippet": _harness_last_assistant_snippet(events_path),
         "can_reply": bool(cwd and (session_id or status != "running")),
         "can_stop": bool(status == "running"),
     }
@@ -2437,6 +2525,7 @@ def _scan_claude_file_with_events(path):
     started_at = None
     last_ts = None
     tail_state = None
+    last_assistant_text = ""
     rate_limit_hit = False
     usage_records = {}
     ctx_usage_records = {}
@@ -2460,6 +2549,10 @@ def _scan_claude_file_with_events(path):
                 label = candidate
         if started_at is None:
             started_at = _claude_line_ts(obj)
+        if obj.get("type") == "assistant" and isinstance(obj.get("message"), dict):
+            head_txt = _assistant_text_of(obj["message"])
+            if head_txt and head_txt.strip():
+                last_assistant_text = head_txt
         _record_message_usage(usage_records, obj)
         if count_head_compactions:
             if obj.get("type") == "system" and obj.get("subtype") == "compact_boundary":
@@ -2506,8 +2599,11 @@ def _scan_claude_file_with_events(path):
             if _RATE_LIMIT_RE.search(err_txt):
                 rate_limit_hit = True
         elif t == "assistant" and isinstance(obj.get("message"), dict):
-            msg_txt = _coerce_text(obj["message"].get("content") or "")
-            if _RATE_LIMIT_RE.search(msg_txt) and len(msg_txt) < 320:
+            msg_txt = _assistant_text_of(obj["message"])
+            if msg_txt and msg_txt.strip():
+                last_assistant_text = msg_txt
+            raw_msg_txt = msg_txt or _coerce_text(obj["message"].get("content") or "")
+            if _RATE_LIMIT_RE.search(raw_msg_txt) and len(raw_msg_txt) < 320:
                 rate_limit_hit = True
         _record_message_usage(usage_records, obj)
         if t == "system" and obj.get("subtype") == "compact_boundary":
@@ -2591,6 +2687,7 @@ def _scan_claude_file_with_events(path):
         "compaction_count": compaction_count,
         "last_compacted_at": last_compacted_at,
         "has_pending_compaction": False,
+        "last_assistant_snippet": _extract_assistant_snippet(last_assistant_text),
         "can_reply": bool(session_id and cwd),
         "can_stop": False,
     }
@@ -3146,6 +3243,8 @@ def _list_sessions():
             owner.setdefault("alias_ids", [])
             if c["id"] not in owner["alias_ids"]:
                 owner["alias_ids"].append(c["id"])
+            if not owner.get("last_assistant_snippet") and c.get("last_assistant_snippet"):
+                owner["last_assistant_snippet"] = c["last_assistant_snippet"]
             continue
         kept_claude.append(c)
 
@@ -3157,6 +3256,8 @@ def _list_sessions():
             owner.setdefault("alias_ids", [])
             if a["id"] not in owner["alias_ids"]:
                 owner["alias_ids"].append(a["id"])
+            if not owner.get("last_assistant_snippet") and a.get("last_assistant_snippet"):
+                owner["last_assistant_snippet"] = a["last_assistant_snippet"]
             continue
         kept_agy.append(a)
 
@@ -3284,9 +3385,21 @@ def _list_sessions():
             s["display_title"] = override
             s["is_renamed"] = True
         preview_entry = _resolve_preview_for_session(s, status_previews)
-        s["status_preview"] = preview_entry["text"] if preview_entry else ""
-        s["status_preview_kind"] = preview_entry["kind"] if preview_entry else ""
-        s["status_preview_updated_at"] = preview_entry["updated_at"] if preview_entry else None
+        if preview_entry:
+            s["status_preview"] = preview_entry["text"]
+            s["status_preview_kind"] = preview_entry["kind"]
+            s["status_preview_updated_at"] = preview_entry["updated_at"]
+            s["status_preview_is_fallback"] = False
+        elif s.get("last_assistant_snippet"):
+            s["status_preview"] = s["last_assistant_snippet"]
+            s["status_preview_kind"] = "snippet"
+            s["status_preview_updated_at"] = s.get("updated_at")
+            s["status_preview_is_fallback"] = True
+        else:
+            s["status_preview"] = ""
+            s["status_preview_kind"] = ""
+            s["status_preview_updated_at"] = None
+            s["status_preview_is_fallback"] = False
         if s.get("id"):
             canon_id = str(s["id"])
             for aid in (s.get("alias_ids") or ()):
@@ -5508,9 +5621,29 @@ def _session_items(source, key, after):
         meta["display_title"] = override
         meta["is_renamed"] = True
     preview_entry = _resolve_preview_for_session(meta, status_previews)
-    meta["status_preview"] = preview_entry["text"] if preview_entry else ""
-    meta["status_preview_kind"] = preview_entry["kind"] if preview_entry else ""
-    meta["status_preview_updated_at"] = preview_entry["updated_at"] if preview_entry else None
+    if preview_entry:
+        meta["status_preview"] = preview_entry["text"]
+        meta["status_preview_kind"] = preview_entry["kind"]
+        meta["status_preview_updated_at"] = preview_entry["updated_at"]
+        meta["status_preview_is_fallback"] = False
+    else:
+        fallback_snippet = str(meta.get("last_assistant_snippet") or "").strip()
+        if not fallback_snippet:
+            for it in reversed(items):
+                if it.get("kind") == "assistant" and isinstance(it.get("text"), str) and it["text"].strip():
+                    fallback_snippet = _extract_assistant_snippet(it["text"])
+                    if fallback_snippet:
+                        break
+        if fallback_snippet:
+            meta["status_preview"] = fallback_snippet
+            meta["status_preview_kind"] = "snippet"
+            meta["status_preview_updated_at"] = meta.get("updated_at")
+            meta["status_preview_is_fallback"] = True
+        else:
+            meta["status_preview"] = ""
+            meta["status_preview_kind"] = ""
+            meta["status_preview_updated_at"] = None
+            meta["status_preview_is_fallback"] = False
     sg = _compute_spend_guard(cfg=cfg)
     if not meta.get("provider_id"):
         meta["provider_id"] = _providers.provider_for_model(meta.get("model"), meta.get("resolved_model"))

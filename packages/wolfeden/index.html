@@ -696,7 +696,8 @@ select option:checked, select option:hover {
   color: var(--warn);
   font-weight: 500;
 }
-.session-preview.kind-idle {
+.session-preview.kind-idle,
+.session-preview.kind-snippet {
   color: var(--dim);
 }
 .badge {
@@ -7892,7 +7893,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
     const costHtml = (costBit && tagVisible("cost")) ? '<span class="session-cost-mini">' + esc(costBit) + '</span>' : '';
     const rawPreview = typeof s.status_preview === "string" ? s.status_preview.trim() : "";
     const rawPreviewKind = typeof s.status_preview_kind === "string" ? s.status_preview_kind.trim().toLowerCase() : "";
-    const safePreviewKind = (rawPreviewKind === "action" || rawPreviewKind === "blocked" || rawPreviewKind === "done" || rawPreviewKind === "idle" || rawPreviewKind === "working")
+    const safePreviewKind = (rawPreviewKind === "action" || rawPreviewKind === "blocked" || rawPreviewKind === "done" || rawPreviewKind === "idle" || rawPreviewKind === "working" || rawPreviewKind === "snippet")
       ? rawPreviewKind
       : "working";
     const previewHtml = (rawPreview && tagVisible("preview"))
@@ -15978,7 +15979,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
           state.activeMeta.status_preview_updated_at = data.status_preview_updated_at || null;
         }
         if (matchedAny) renderSidebar();
-        else fetchSessions();
+        if (!matchedAny || !data.status_preview) fetchSessions();
       } catch (_) {}
     });
     src.addEventListener("prefs", function (ev) {

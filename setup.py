@@ -944,6 +944,26 @@ def install_init_skill(dry_run: bool = False) -> tuple[bool, str]:
     return True, f"installed init skill -> {dst}"
 
 
+def install_all_skills(dry_run: bool = False) -> tuple[bool, str]:
+    """Sync all canonical skills/* across Claude Code, Antigravity, and Codex via scripts/sync-skills.py."""
+    sync_script = REPO_DIR / "scripts" / "sync-skills.py"
+    if not sync_script.is_file():
+        return False, f"missing skill sync script at {sync_script}"
+    cmd = [sys.executable, str(sync_script), "--repo", str(REPO_DIR), "--json"]
+    if dry_run:
+        cmd.append("--dry-run")
+    rc, out = run_quiet(cmd, timeout=60)
+    if rc != 0:
+        return False, f"sync-skills failed (exit {rc}): {(out or '').strip()[:240]}"
+    try:
+        report = json.loads(out or "{}")
+    except Exception:
+        return True, "synced skills across providers"
+    targets = ", ".join(report.get("targets") or []) or "providers"
+    skills = report.get("skills") or []
+    return True, f"synced {len(skills)} skill(s) across {targets}"
+
+
 def install_thread_preview_skill(dry_run: bool = False) -> tuple[bool, str]:
     """Install skills/thread-preview/SKILL.md to ~/.claude/skills/thread-preview/ with local script path."""
     src = REPO_DIR / "skills" / "thread-preview" / "SKILL.md"
@@ -1336,12 +1356,8 @@ def run_act5_install_skill(t: Theme, demo: bool) -> None:
         print(t.gold("  Skipped. You can copy skills/delegate-worker/SKILL.md anytime."))
         return
 
-    ok, msg = install_delegate_skill(dry_run=False)
-    print(t.emerald(f"  [OK] {msg}") if ok else t.rose(f"  {msg}"))
-    ok_init, msg_init = install_init_skill(dry_run=False)
-    print(t.emerald(f"  [OK] {msg_init}") if ok_init else t.rose(f"  {msg_init}"))
-    ok_tp, msg_tp = install_thread_preview_skill(dry_run=False)
-    print(t.emerald(f"  [OK] {msg_tp}") if ok_tp else t.rose(f"  {msg_tp}"))
+    ok_all, msg_all = install_all_skills(dry_run=False)
+    print(t.emerald(f"  [OK] {msg_all}") if ok_all else t.rose(f"  {msg_all}"))
     ok_hk, msg_hk = install_spend_guard_hook(dry_run=False)
     print(t.emerald(f"  [OK] {msg_hk}") if ok_hk else t.rose(f"  {msg_hk}"))
 
@@ -1609,12 +1625,8 @@ def run_agent_mode(
     if not skip_install:
         ok_wp, msg_wp = install_wolfepack_base(dry_run=dry_run)
         actions_taken.append({"step": "install_wolfepack_base", "ok": ok_wp, "detail": msg_wp})
-        ok_sk, msg_sk = install_delegate_skill(dry_run=dry_run)
-        actions_taken.append({"step": "install_delegate_skill", "ok": ok_sk, "detail": msg_sk})
-        ok_in, msg_in = install_init_skill(dry_run=dry_run)
-        actions_taken.append({"step": "install_init_skill", "ok": ok_in, "detail": msg_in})
-        ok_tp, msg_tp = install_thread_preview_skill(dry_run=dry_run)
-        actions_taken.append({"step": "install_thread_preview_skill", "ok": ok_tp, "detail": msg_tp})
+        ok_all, msg_all = install_all_skills(dry_run=dry_run)
+        actions_taken.append({"step": "install_all_skills", "ok": ok_all, "detail": msg_all})
         ok_hk, msg_hk = install_spend_guard_hook(dry_run=dry_run)
         actions_taken.append({"step": "install_spend_guard_hook", "ok": ok_hk, "detail": msg_hk})
         if app_shortcut is not False:

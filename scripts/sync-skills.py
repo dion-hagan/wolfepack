@@ -1,0 +1,514 @@
+#!/usr/bin/env python3
+"""Cross-provider skill validator and synchronizer for WolfePack.
+
+Solves the multi-provider skill discovery gap once and for all by treating
+``<wolfepack>/skills/<name>/`` as the single canonical source of truth and
+syncing validated skills (plus the Antigravity plugin manifest & standing
+rules) to every active agent runtime on the machine:
+
+- Claude Code (and CCR / Ollama via Claude CLI): ``~/.claude/skills/<name>/``
+- Antigravity (``agy`` / Neon / Gemini):         ``~/.gemini/config/plugins/wolfepack/``
+- Codex CLI (``codex`` / OpenAI):                ``~/.codex/skills/<name>/`` (auto when ``~/.codex`` exists)
+
+Usage:
+    python scripts/sync-skills.py                 # Sync all skills to all detected providers
+    python scripts/sync-skills.py --check         # Validate + verify zero drift (exit 1 on drift)
+    python scripts/sync-skills.py --dry-run       # Preview planned writes without touching disk
+    python scripts/sync-skills.py --skill foo     # Sync or check a single skill
+    python scripts/sync-skills.py --targets claude,antigravity,codex
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+REPO_DIR = Path(__file__).resolve().parent.parent
+SKILLS_DIR = REPO_DIR / "skills"
+VERSION_PATH = REPO_DIR / "VERSION"
+AGY_RULES_TEMPLATE = REPO_DIR / "templates" / "antigravity-plugin-AGENTS.md"
+
+VALID_TARGETS = ("claude", "antigravity", "codex")
+KEBAB_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+FRONTMATTER_RE = re.compile(r"\A---\n(.*?)\n---(?:\n|\Z)", re.DOTALL)
+TEXT_EXTS = {
+    ".md", ".txt", ".json", ".yaml", ".yml", ".toml", ".py", ".sh", ".ps1", ".js", ".ts",
+}
+
+
+def _read_version(repo_dir: Path) -> str:
+    vpath = repo_dir / "VERSION"
+    if vpath.is_file():
+        val = vpath.read_text(encoding="utf-8").strip()
+        if val:
+            return val
+    return "1.0.0"
+
+
+def _parse_frontmatter(text: str) -> dict[str, str]:
+    """Parse minimal YAML frontmatter fields (`name`, `description`) without external deps."""
+    m = FRONTMATTER_RE.match(text)
+    if not m:
+        return {}
+    block = m.group(1)
+    fields: dict[str, str] = {}
+    lines = block.splitlines()
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        if not line.strip() or line.lstrip().startswith("#"):
+            i += 1
+            continue
+        m_key = re.match(r"^([A-Za-z0-9_-]+)\s*:\s*(.*)$", line)
+        if not m_key:
+            i += 1
+            continue
+        key = m_key.group(1).strip().lower()
+        val = m_key.group(2).strip()
+        if val in (">", ">-", "|", "|-"):
+            collected: list[str] = []
+            i += 1
+            while i < len(lines) and (lines[i].startswith(" ") or lines[i].startswith("\t") or not lines[i].strip()):
+                collected.append(lines[i].strip())
+                i += 1
+            fields[key] = " ".join(part for part in collected if part).strip()
+            continue
+        if len(val) >= 2 and ((val[0] == val[-1] == '"') or (val[0] == val[-1] == "'")):
+            val = val[1:-1]
+        fields[key] = val.strip()
+        i += 1
+    return fields
+
+
+def validate_skill_dir(skill_dir: Path) -> list[str]:
+    """Return a list of validation errors for a canonical skill directory (empty if valid)."""
+    errors: list[str] = []
+    name = skill_dir.name
+    if not KEBAB_RE.match(name):
+        errors.append(f"{name}: directory name must be lowercase kebab-case (a-z, 0-9, hyphens)")
+
+    skill_md = skill_dir / "SKILL.md"
+    if not skill_md.is_file():
+        errors.append(f"{name}: missing required SKILL.md")
+        return errors
+
+    raw_bytes = skill_md.read_bytes()
+    if raw_bytes.startswith(b"\xef\xbb\xbf"):
+        errors.append(f"{name}/SKILL.md: contains UTF-8 BOM (must be UTF-8 without BOM)")
+    if b"\r\n" in raw_bytes:
+        errors.append(f"{name}/SKILL.md: contains CRLF line endings (must use LF)")
+
+    try:
+        text = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        errors.append(f"{name}/SKILL.md: invalid UTF-8 ({exc})")
+        return errors
+
+    normalized = text.lstrip("\ufeff").replace("\r\n", "\n")
+    fm = _parse_frontmatter(normalized)
+    if not fm:
+        errors.append(f"{name}/SKILL.md: missing YAML frontmatter (--- ... ---)")
+        return errors
+
+    fm_name = fm.get("name", "")
+    fm_desc = fm.get("description", "")
+    if not fm_name:
+        errors.append(f"{name}/SKILL.md: frontmatter missing required 'name'")
+    elif fm_name != name:
+        errors.append(f"{name}/SKILL.md: frontmatter name '{fm_name}' does not match folder '{name}'")
+    if not fm_desc:
+        errors.append(f"{name}/SKILL.md: frontmatter missing required 'description'")
+    return errors
+
+
+def _render_text(text: str, repo_dir: Path) -> str:
+    """Substitute `<wolfepack-path>` and hardcoded local checkout paths cleanly."""
+    posix_repo = repo_dir.resolve().as_posix()
+    packrun_path = str((repo_dir / "packages" / "packrun" / "packrun.ps1").resolve())
+    preview_script = (repo_dir / "scripts" / "set-preview.py").resolve().as_posix()
+    sync_script = (repo_dir / "scripts" / "sync-skills.py").resolve().as_posix()
+
+    out = text.replace("\r\n", "\n")
+    out = out.replace("<wolfepack-path>\\packages\\packrun\\packrun.ps1", packrun_path)
+    out = out.replace(r"C:\code\wolfepack\packages\packrun\packrun.ps1", packrun_path)
+    out = out.replace("<wolfepack-path>/scripts/set-preview.py", preview_script)
+    out = out.replace("C:/code/wolfepack/scripts/set-preview.py", preview_script)
+    out = out.replace("<wolfepack-path>/scripts/sync-skills.py", sync_script)
+    out = out.replace("C:/code/wolfepack/scripts/sync-skills.py", sync_script)
+    out = out.replace("<wolfepack-path>", posix_repo)
+    return out
+
+
+def render_skill_files(skill_dir: Path, repo_dir: Path) -> dict[str, bytes]:
+    """Return `{rel_posix_path: rendered_bytes}` for all files in a skill directory."""
+    rendered: dict[str, bytes] = {}
+    for item in sorted(skill_dir.rglob("*")):
+        if not item.is_file():
+            continue
+        rel = item.relative_to(skill_dir).as_posix()
+        # Skip hidden backup files if any exist in a dirty checkout.
+        if any(part.startswith(".") or ".bak-" in part for part in item.relative_to(skill_dir).parts):
+            continue
+        raw = item.read_bytes()
+        if item.suffix.lower() in TEXT_EXTS:
+            try:
+                txt = raw.decode("utf-8")
+                raw = _render_text(txt, repo_dir).encode("utf-8")
+            except UnicodeDecodeError:
+                pass
+        rendered[rel] = raw
+    return rendered
+
+
+def _read_existing_tree(target_dir: Path) -> dict[str, bytes]:
+    if not target_dir.is_dir():
+        return {}
+    out: dict[str, bytes] = {}
+    for item in sorted(target_dir.rglob("*")):
+        if not item.is_file():
+            continue
+        rel = item.relative_to(target_dir).as_posix()
+        if ".bak-" in rel:
+            continue
+        out[rel] = item.read_bytes()
+    return out
+
+
+def _tree_digest(file_map: dict[str, bytes]) -> str:
+    h = hashlib.sha256()
+    for rel in sorted(file_map.keys()):
+        h.update(rel.encode("utf-8"))
+        h.update(b"\x00")
+        h.update(hashlib.sha256(file_map[rel]).digest())
+        h.update(b"\n")
+    return h.hexdigest()
+
+
+def _write_file_map(target_dir: Path, file_map: dict[str, bytes]) -> None:
+    target_dir.mkdir(parents=True, exist_ok=True)
+    for rel, content in sorted(file_map.items()):
+        dst = target_dir / Path(rel)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_bytes(content)
+
+
+def _sync_tree(
+    desired: dict[str, bytes],
+    target_dir: Path,
+    backup_root: Path | None,
+    backup_name: str,
+    stamp: str,
+    dry_run: bool,
+    check_only: bool,
+) -> dict[str, Any]:
+    exists = target_dir.is_dir()
+    if exists:
+        existing = _read_existing_tree(target_dir)
+        if _tree_digest(existing) == _tree_digest(desired):
+            return {"status": "up_to_date", "path": str(target_dir)}
+        if check_only:
+            return {"status": "drifted", "path": str(target_dir)}
+        if dry_run:
+            return {"status": "would_update", "path": str(target_dir)}
+        backup_path = ""
+        if backup_root is not None:
+            bdir = backup_root / f"skills-backup-{stamp}" / backup_name
+            bdir.parent.mkdir(parents=True, exist_ok=True)
+            if bdir.exists():
+                shutil.rmtree(bdir)
+            shutil.move(str(target_dir), str(bdir))
+            backup_path = str(bdir)
+        else:
+            shutil.rmtree(target_dir)
+        _write_file_map(target_dir, desired)
+        res: dict[str, Any] = {"status": "updated", "path": str(target_dir)}
+        if backup_path:
+            res["backup"] = backup_path
+        return res
+
+    if check_only:
+        return {"status": "missing", "path": str(target_dir)}
+    if dry_run:
+        return {"status": "would_install", "path": str(target_dir)}
+    _write_file_map(target_dir, desired)
+    return {"status": "installed", "path": str(target_dir)}
+
+
+def _sync_single_file(
+    desired_bytes: bytes,
+    dst: Path,
+    dry_run: bool,
+    check_only: bool,
+) -> dict[str, Any]:
+    if dst.is_file():
+        if dst.read_bytes() == desired_bytes:
+            return {"status": "up_to_date", "path": str(dst)}
+        if check_only:
+            return {"status": "drifted", "path": str(dst)}
+        if dry_run:
+            return {"status": "would_update", "path": str(dst)}
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_bytes(desired_bytes)
+        return {"status": "updated", "path": str(dst)}
+
+    if check_only:
+        return {"status": "missing", "path": str(dst)}
+    if dry_run:
+        return {"status": "would_install", "path": str(dst)}
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    dst.write_bytes(desired_bytes)
+    return {"status": "installed", "path": str(dst)}
+
+
+def resolve_targets(
+    explicit_targets: list[str] | None,
+    *,
+    claude_home: Path,
+    gemini_config: Path,
+    codex_home: Path,
+    all_targets: bool = False,
+) -> list[str]:
+    if explicit_targets:
+        out: list[str] = []
+        for raw in explicit_targets:
+            for part in raw.split(","):
+                t = part.strip().lower()
+                if not t:
+                    continue
+                if t not in VALID_TARGETS:
+                    raise ValueError(f"Unknown target '{t}'. Expected one of: {', '.join(VALID_TARGETS)}")
+                if t not in out:
+                    out.append(t)
+        return out
+
+    targets = ["claude", "antigravity"]
+    if all_targets or codex_home.is_dir():
+        targets.append("codex")
+    return targets
+
+
+def _build_antigravity_plugin_manifest(repo_dir: Path) -> bytes:
+    payload = {
+        "name": "wolfepack",
+        "displayName": "WolfePack",
+        "version": _read_version(repo_dir),
+        "description": "WolfePack cross-provider skills and workflow rules (synced via scripts/sync-skills.py).",
+    }
+    return (json.dumps(payload, indent=2) + "\n").encode("utf-8")
+
+
+def _build_antigravity_rules(repo_dir: Path) -> bytes:
+    tpl = repo_dir / "templates" / "antigravity-plugin-AGENTS.md"
+    if tpl.is_file():
+        text = _render_text(tpl.read_text(encoding="utf-8"), repo_dir)
+        return text.encode("utf-8")
+    fallback = _render_text(
+        "# WolfePack Global Rules\n\n"
+        "- Update your WolfeDen preview via `python <wolfepack-path>/scripts/set-preview.py`.\n"
+        "- Sync skills across providers via `python <wolfepack-path>/scripts/sync-skills.py`.\n",
+        repo_dir,
+    )
+    return fallback.encode("utf-8")
+
+
+def sync_skills(
+    *,
+    repo_dir: Path = REPO_DIR,
+    claude_home: Path | None = None,
+    gemini_config: Path | None = None,
+    codex_home: Path | None = None,
+    targets: list[str] | None = None,
+    all_targets: bool = False,
+    skill_filter: str | None = None,
+    dry_run: bool = False,
+    check_only: bool = False,
+) -> dict[str, Any]:
+    """Validate canonical skills and sync (or check) across all configured provider targets."""
+    repo_dir = Path(repo_dir).resolve()
+    skills_root = repo_dir / "skills"
+    if not skills_root.is_dir():
+        raise FileNotFoundError(f"Canonical skills directory not found: {skills_root}")
+
+    home = Path.home()
+    resolved_claude = Path(claude_home or os.environ.get("CLAUDE_HOME") or (home / ".claude")).expanduser()
+    resolved_gemini = Path(gemini_config or os.environ.get("GEMINI_CONFIG_DIR") or (home / ".gemini" / "config")).expanduser()
+    resolved_codex = Path(codex_home or os.environ.get("CODEX_HOME") or (home / ".codex")).expanduser()
+
+    active_targets = resolve_targets(
+        targets,
+        claude_home=resolved_claude,
+        gemini_config=resolved_gemini,
+        codex_home=resolved_codex,
+        all_targets=all_targets,
+    )
+
+    skill_dirs = sorted(p for p in skills_root.iterdir() if p.is_dir() and not p.name.startswith("."))
+    if skill_filter:
+        skill_dirs = [p for p in skill_dirs if p.name == skill_filter]
+        if not skill_dirs:
+            raise FileNotFoundError(f"Skill '{skill_filter}' not found under {skills_root}")
+
+    validation_errors: list[str] = []
+    rendered_by_skill: dict[str, dict[str, bytes]] = {}
+    for sdir in skill_dirs:
+        errs = validate_skill_dir(sdir)
+        validation_errors.extend(errs)
+        if not errs:
+            rendered_by_skill[sdir.name] = render_skill_files(sdir, repo_dir)
+
+    if validation_errors:
+        return {
+            "ok": False,
+            "repo_dir": str(repo_dir),
+            "targets": active_targets,
+            "skills": [p.name for p in skill_dirs],
+            "validation_errors": validation_errors,
+            "results": {},
+        }
+
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    results: dict[str, Any] = {}
+    has_drift = False
+
+    for target in active_targets:
+        target_report: dict[str, Any] = {"skills": {}}
+        if target == "claude":
+            target_root = resolved_claude / "skills"
+            backup_root = resolved_claude
+        elif target == "antigravity":
+            plugin_root = resolved_gemini / "plugins" / "wolfepack"
+            target_root = plugin_root / "skills"
+            backup_root = plugin_root
+            manifest_res = _sync_single_file(
+                _build_antigravity_plugin_manifest(repo_dir),
+                plugin_root / "plugin.json",
+                dry_run=dry_run,
+                check_only=check_only,
+            )
+            rules_res = _sync_single_file(
+                _build_antigravity_rules(repo_dir),
+                plugin_root / "rules" / "AGENTS.md",
+                dry_run=dry_run,
+                check_only=check_only,
+            )
+            target_report["plugin_manifest"] = manifest_res
+            target_report["plugin_rules"] = rules_res
+            if manifest_res["status"] in ("missing", "drifted") or rules_res["status"] in ("missing", "drifted"):
+                has_drift = True
+        elif target == "codex":
+            target_root = resolved_codex / "skills"
+            backup_root = resolved_codex
+        else:
+            continue
+
+        for sname, file_map in rendered_by_skill.items():
+            res = _sync_tree(
+                file_map,
+                target_root / sname,
+                backup_root=backup_root,
+                backup_name=sname,
+                stamp=stamp,
+                dry_run=dry_run,
+                check_only=check_only,
+            )
+            target_report["skills"][sname] = res
+            if res["status"] in ("missing", "drifted"):
+                has_drift = True
+
+        results[target] = target_report
+
+    return {
+        "ok": not has_drift,
+        "repo_dir": str(repo_dir),
+        "targets": active_targets,
+        "skills": sorted(rendered_by_skill.keys()),
+        "validation_errors": [],
+        "results": results,
+    }
+
+
+def _print_human_report(report: dict[str, Any], *, check_only: bool, dry_run: bool) -> None:
+    if report["validation_errors"]:
+        print("[sync-skills] Validation failed:", file=sys.stderr)
+        for err in report["validation_errors"]:
+            print(f"  - {err}", file=sys.stderr)
+        return
+
+    mode = "check" if check_only else ("dry-run" if dry_run else "sync")
+    print(f"[sync-skills] {mode}: {len(report['skills'])} skill(s) -> {', '.join(report['targets'])}")
+    for target, trep in report["results"].items():
+        print(f"  [{target}]")
+        if "plugin_manifest" in trep:
+            print(f"    plugin.json     : {trep['plugin_manifest']['status']} ({trep['plugin_manifest']['path']})")
+        if "plugin_rules" in trep:
+            print(f"    rules/AGENTS.md : {trep['plugin_rules']['status']} ({trep['plugin_rules']['path']})")
+        for sname, sres in trep["skills"].items():
+            extra = f" (backup: {sres['backup']})" if sres.get("backup") else ""
+            print(f"    {sname:<18}: {sres['status']}{extra}")
+    if check_only:
+        if report["ok"]:
+            print("[sync-skills] OK: all providers are in sync.")
+        else:
+            print("[sync-skills] DRIFT DETECTED: run `python scripts/sync-skills.py` to fix.", file=sys.stderr)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Validate and sync WolfePack skills across Claude Code, Antigravity, and Codex."
+    )
+    parser.add_argument("--repo", default=str(REPO_DIR), help="Path to wolfepack checkout")
+    parser.add_argument("--claude-home", default="", help="Override ~/.claude directory")
+    parser.add_argument("--gemini-config", default="", help="Override ~/.gemini/config directory")
+    parser.add_argument("--codex-home", default="", help="Override ~/.codex directory")
+    parser.add_argument(
+        "--targets",
+        action="append",
+        help="Comma-separated target list (claude,antigravity,codex). Defaults to claude,antigravity (+ codex if ~/.codex exists).",
+    )
+    parser.add_argument("--all-targets", action="store_true", help="Include codex even if ~/.codex does not exist yet")
+    parser.add_argument("--skill", default="", help="Sync or check a single skill by folder name")
+    parser.add_argument("--dry-run", action="store_true", help="Show planned changes without writing files")
+    parser.add_argument("--check", action="store_true", help="Validate and exit non-zero if any provider has drifted")
+    parser.add_argument("--json", action="store_true", help="Emit JSON summary to stdout")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        report = sync_skills(
+            repo_dir=Path(args.repo),
+            claude_home=Path(args.claude_home) if args.claude_home else None,
+            gemini_config=Path(args.gemini_config) if args.gemini_config else None,
+            codex_home=Path(args.codex_home) if args.codex_home else None,
+            targets=args.targets,
+            all_targets=args.all_targets,
+            skill_filter=args.skill.strip() or None,
+            dry_run=args.dry_run,
+            check_only=args.check,
+        )
+    except (FileNotFoundError, ValueError, OSError) as exc:
+        if args.json:
+            print(json.dumps({"ok": False, "error": str(exc)}, indent=2))
+        else:
+            print(f"[sync-skills] Error: {exc}", file=sys.stderr)
+        return 1
+
+    if args.json:
+        print(json.dumps(report, indent=2))
+    else:
+        _print_human_report(report, check_only=args.check, dry_run=args.dry_run)
+    return 0 if report["ok"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

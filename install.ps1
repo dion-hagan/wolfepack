@@ -83,6 +83,25 @@ foreach ($dir in Get-ChildItem -Path (Join-Path $Src 'skills') -Directory) {
     }
 }
 
+# 2b. cross-provider skill sync (Antigravity plugin + Codex CLI)
+$syncScript = Join-Path (Join-Path $Src 'scripts') 'sync-skills.py'
+$syncCrossProvider = (-not $env:CLAUDE_HOME) -or $env:GEMINI_CONFIG_DIR -or $env:CODEX_HOME
+if ($syncCrossProvider -and (Test-Path $syncScript)) {
+    $pyCmd = Get-Command python -ErrorAction SilentlyContinue
+    if (-not $pyCmd) { $pyCmd = Get-Command python3 -ErrorAction SilentlyContinue }
+    if ($pyCmd) {
+        $syncArgs = @($syncScript, '--repo', $Src, '--claude-home', $Dest)
+        if ($env:GEMINI_CONFIG_DIR) { $syncArgs += @('--gemini-config', $env:GEMINI_CONFIG_DIR) }
+        if ($env:CODEX_HOME) { $syncArgs += @('--codex-home', $env:CODEX_HOME) }
+        if ($DryRun) { $syncArgs += '--dry-run' }
+        Say 'skills (cross-provider sync -> Claude / Antigravity / Codex):'
+        & $pyCmd.Source @syncArgs
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    } else {
+        Say 'skills (cross-provider): python not found; skipped Antigravity/Codex sync (run scripts/sync-skills.py once Python is installed)'
+    }
+}
+
 # 3. config (never overwritten)
 $dstConfig = Join-Path $Dest 'wolfepack.config.yaml'
 if (Test-Path $dstConfig) {

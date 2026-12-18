@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 
 	"github.com/spf13/cobra"
 
@@ -17,6 +18,8 @@ func newInstallCmd() *cobra.Command {
 	var jsonOut bool
 	var only string
 	var claudeHome string
+	var geminiConfig string
+	var codexHome string
 	var installSelf bool
 
 	cmd := &cobra.Command{
@@ -31,13 +34,32 @@ func newInstallCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if geminiConfig == "" && claudeHome == "" {
+				if envG := os.Getenv("GEMINI_CONFIG_DIR"); envG != "" {
+					geminiConfig = envG
+				} else if paths.HomeDir != "" {
+					geminiConfig = filepath.Join(paths.HomeDir, ".gemini", "config")
+				}
+			}
+			if codexHome == "" && claudeHome == "" {
+				if envC := os.Getenv("CODEX_HOME"); envC != "" {
+					codexHome = envC
+				} else if paths.HomeDir != "" {
+					cand := filepath.Join(paths.HomeDir, ".codex")
+					if st, statErr := os.Stat(cand); statErr == nil && st.IsDir() {
+						codexHome = cand
+					}
+				}
+			}
 			rep, err := installer.Run(installer.Options{
-				SrcRepo:    paths.RepoRoot,
-				ClaudeHome: paths.ClaudeHome,
-				HowlBin:    paths.HowlInstallBin,
-				Only:       only,
-				DryRun:     dryRun,
-				InstallBin: installSelf,
+				SrcRepo:      paths.RepoRoot,
+				ClaudeHome:   paths.ClaudeHome,
+				GeminiConfig: geminiConfig,
+				CodexHome:    codexHome,
+				HowlBin:      paths.HowlInstallBin,
+				Only:         only,
+				DryRun:       dryRun,
+				InstallBin:   installSelf,
 			})
 			if err != nil {
 				return err
@@ -70,6 +92,8 @@ func newInstallCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "Output structured JSON report")
 	cmd.Flags().StringVar(&only, "only", "", "Install a single part: skills, claude-md, config, or self")
 	cmd.Flags().StringVar(&claudeHome, "claude-home", "", "Override destination directory (defaults to ~/.claude or $CLAUDE_HOME)")
+	cmd.Flags().StringVar(&geminiConfig, "gemini-config", "", "Override Antigravity config directory (defaults to ~/.gemini/config)")
+	cmd.Flags().StringVar(&codexHome, "codex-home", "", "Override Codex home directory (defaults to ~/.codex when present)")
 	cmd.Flags().BoolVar(&installSelf, "self", true, "Also install this howl executable into user PATH")
 
 	return cmd

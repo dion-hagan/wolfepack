@@ -47,7 +47,8 @@ brackets below come from the config. Then load the Trello connector's tools with
    when you started new agents. Name PRs by a short title, not a number alone. Also keep your
    WolfeDen sidebar status preview current (`skills/thread-preview/SKILL.md`, using
    `scripts/set-preview.py --kind working|action|blocked|done "..."`) so <MANAGER_NAME> can scan asks
-   and progress at a glance.
+   and progress at a glance. Whenever creating or editing a skill, use `skills/create-skill/SKILL.md`
+   and run `python scripts/sync-skills.py` + `--check` so Claude Code, Antigravity, and Codex stay in sync.
 9. **Watch the alerts.** Run the `incident-watch` skill at the start of every session (and after
    a restart): an alert watch every 10 minutes and a morning report. Send a read-only responder
    (`agents/incident-responder-brief.md`) after each new incident, then file the card and start the

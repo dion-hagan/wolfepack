@@ -12,6 +12,7 @@ import pathlib
 import re
 import threading
 import time
+import unicodedata
 import urllib.error
 import urllib.request
 
@@ -324,6 +325,52 @@ def _resolve_transcript_path(conv_id, brain_dir=None):
     return best_target
 
 
+_MD_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]+\)")
+_MD_HEADING_RE = re.compile(r"^\s{0,3}#{1,6}\s+")
+_MD_LIST_RE = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+")
+_MD_TABLE_SEP_RE = re.compile(r"^\s*\|?[\s:|-]+\|?\s*$")
+_ANSI_ESC_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]")
+
+
+def _extract_assistant_snippet(text, max_len=180):
+    """Turn a raw assistant reply into a crisp 1-line plain-text iMessage-style preview."""
+    if not isinstance(text, str) or not text.strip():
+        return ""
+    cleaned = _ANSI_ESC_RE.sub("", text)
+    lines = []
+    in_fence = False
+    for raw_line in cleaned.splitlines():
+        s = raw_line.strip()
+        if s.startswith("```") or s.startswith("~~~"):
+            in_fence = not in_fence
+            continue
+        if in_fence or not s:
+            continue
+        if _MD_TABLE_SEP_RE.match(s):
+            continue
+        if s.startswith("<") and s.endswith(">") and len(s) < 60:
+            continue
+        s = _MD_HEADING_RE.sub("", s)
+        s = _MD_LIST_RE.sub("", s)
+        s = _MD_LINK_RE.sub(r"\1", s)
+        s = s.replace("**", "").replace("__", "").replace("`", "")
+        s = s.lstrip("> ").strip()
+        if not s:
+            continue
+        lines.append(s)
+        if sum(len(x) for x in lines) >= max_len:
+            break
+    joined = " ".join(" ".join(lines).split()).strip()
+    joined = "".join(
+        ch for ch in joined
+        if ord(ch) >= 32 and not (127 <= ord(ch) <= 159) and unicodedata.category(ch) != "Cf"
+    )
+    joined = " ".join(joined.split()).strip()
+    if len(joined) > max_len:
+        joined = joined[:max_len].rstrip()
+    return joined
+
+
 def _parse_transcript_full(path, conv_id):
     """Parse transcript JSONL once into raw summary metadata + normalized display items."""
     raw_bytes = path.read_bytes()
@@ -340,6 +387,7 @@ def _parse_transcript_full(path, conv_id):
     started_at = None
     updated_at = None
     last_status = ""
+    last_assistant_text = ""
 
     total_inp = 0
     total_cr = 0
@@ -407,6 +455,7 @@ def _parse_transcript_full(path, conv_id):
 
             content = obj.get("content")
             if isinstance(content, str) and content.strip():
+                last_assistant_text = content
                 items.append({
                     "kind": "assistant",
                     "text": content,
@@ -522,6 +571,7 @@ def _parse_transcript_full(path, conv_id):
         "stats": stats,
         "children": children,
         "inferred_parent_id": inferred_parent_id,
+        "last_assistant_snippet": _extract_assistant_snippet(last_assistant_text),
     }
     return summary, items
 
@@ -613,6 +663,7 @@ def _build_session_dict(summary, stat, parent_conv_id=None, role_hint="", now_ts
         "compaction_count": 0,
         "last_compacted_at": None,
         "has_pending_compaction": False,
+        "last_assistant_snippet": summary.get("last_assistant_snippet") or "",
         "can_reply": False,
         "can_stop": False,
     }
