@@ -246,6 +246,12 @@ def enrich_projects(state, sessions=None) -> list[dict]:
             continue
         sid = str(sess.get("id") or "")
         pid = tp.get(sid)
+        if not pid:
+            for aid in (sess.get("alias_ids") or ()):
+                cand = tp.get(str(aid))
+                if cand:
+                    pid = cand
+                    break
         if pid in by_proj:
             by_proj[pid].append(sess)
 

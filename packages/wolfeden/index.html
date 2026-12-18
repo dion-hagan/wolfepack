@@ -6689,9 +6689,46 @@ table.usage-table tr:last-child td { border-bottom: none; }
     return true;
   }
 
+  function directProjectIdFor(s) {
+    if (!s) return "";
+    const tp = state.threadProjects || {};
+    if (typeof s === "string") {
+      if (tp[s]) return tp[s];
+      const found = (state.sessions || []).find(function (x) { return x.id === s; });
+      if (!found) return "";
+      s = found;
+    }
+    if (s.id && tp[s.id]) return tp[s.id];
+    const aliases = Array.isArray(s.alias_ids) ? s.alias_ids : [];
+    for (const aid of aliases) {
+      if (tp[aid]) return tp[aid];
+    }
+    return "";
+  }
+
+  function effectiveProjectIdFor(s, allById) {
+    if (!s) return "";
+    const seen = new Set();
+    let cur = s;
+    while (cur && cur.id && !seen.has(cur.id)) {
+      seen.add(cur.id);
+      const pid = directProjectIdFor(cur);
+      if (pid) return pid;
+      cur = cur.parent_id && allById ? allById.get(cur.parent_id) : null;
+    }
+    return "";
+  }
+
+  function isThreadPinned(s) {
+    if (!s) return false;
+    if (state.pinnedIds.has(s.id)) return true;
+    const aliases = Array.isArray(s.alias_ids) ? s.alias_ids : [];
+    return aliases.some(function (aid) { return state.pinnedIds.has(aid); });
+  }
+
   function projectForThread(threadId) {
     if (!threadId) return null;
-    const pid = (state.threadProjects || {})[threadId];
+    const pid = directProjectIdFor(threadId);
     if (!pid) return null;
     return (state.projects || []).find(function (p) { return p.id === pid; }) || null;
   }
@@ -6890,11 +6927,17 @@ table.usage-table tr:last-child td { border-bottom: none; }
       return;
     }
 
-    const visibleSessions = state.sessions.filter(function (s) {
+    const packVisible = state.sessions.filter(function (s) {
       if (state.archivedIds.has(s.id) || !matchesPackIsolation(s)) return false;
-      if (activeProj && (state.threadProjects || {})[s.id] !== activeProj.id) return false;
       return true;
     });
+    const packById = new Map();
+    for (const s of packVisible) {
+      packById.set(s.id, s);
+    }
+    const visibleSessions = activeProj
+      ? packVisible.filter(function (s) { return effectiveProjectIdFor(s, packById) === activeProj.id; })
+      : packVisible;
     const visibleProjCouncils = (state.councils || []).filter(function (c) {
       return !c.archived && (!activeProj || (c.project_id || "") === activeProj.id);
     });
@@ -6911,7 +6954,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
       byId.set(s.id, s);
       childrenMap.set(s.id, []);
     }
-    const pinnedList = activeProj ? [] : visibleSessions.filter(function (s) { return state.pinnedIds.has(s.id); });
+    const pinnedList = activeProj ? [] : visibleSessions.filter(function (s) { return isThreadPinned(s); });
     const pinnedSet = new Set(pinnedList.map(function (s) { return s.id; }));
 
     const roots = [];
@@ -6984,7 +7027,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
       const unassignedRoots = [];
       for (const p of projList) projMap.set(p.id, []);
       for (const r of roots) {
-        const pid = (state.threadProjects || {})[r.id];
+        const pid = directProjectIdFor(r);
         if (pid && projMap.has(pid)) projMap.get(pid).push(r);
         else unassignedRoots.push(r);
       }
@@ -9472,8 +9515,10 @@ table.usage-table tr:last-child td { border-bottom: none; }
     state.showArchived = false;
     switchView("threads");
     renderSidebar();
+    const allById = new Map();
+    for (const s of state.sessions) allById.set(s.id, s);
     const matching = state.sessions.filter(function (s) {
-      return !state.archivedIds.has(s.id) && (state.threadProjects || {})[s.id] === projId;
+      return !state.archivedIds.has(s.id) && effectiveProjectIdFor(s, allById) === projId;
     }).sort(function (a, b) { return sessionTs(b) - sessionTs(a); });
     if (matching.length && !matching.some(function (s) { return s.id === state.activeId; })) {
       await selectSession(matching[0].id);

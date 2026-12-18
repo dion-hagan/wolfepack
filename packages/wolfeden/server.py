@@ -778,6 +778,7 @@ def _invoke_alpha_turn(alpha_record, prompt, cwd, snapshot=None, on_event=None, 
         effort="",
         permission_mode="plan",
         timeout=180,
+        ephemeral=True,
         on_event=on_event,
         stop_event=stop_event,
     )
@@ -1471,6 +1472,8 @@ def _enrich_harness_entry(meta, key):
         "source": "harness",
         "run_id": run_id,
         "session_id": session_id,
+        "agy_conversation_id": meta_dict.get("agy_conversation_id") or None,
+        "prior_session_ids": [str(x) for x in (meta_dict.get("prior_session_ids") or []) if x],
         "parent_session_id": meta_dict.get("parent_session_id"),
         "parent_id": None,
         "sender": meta_dict.get("sender") or "orchestrator",
@@ -2234,21 +2237,97 @@ def _differentiate_alphas(sessions):
                 fallback_num += 1
 
 
+def _is_ephemeral_council_prompt(label):
+    txt = str(label or "").strip()
+    if not txt.startswith("You are "):
+        return False
+    if "Traits:" not in txt:
+        return False
+    return ("Council Topic:" in txt) or ("Persona instructions:" in txt)
+
+
 def _list_sessions():
-    sessions = _list_harness_sessions() + _list_claude_sessions() + _agy_store.list_antigravity_sessions()
+    harness_sessions = _list_harness_sessions()
+    claude_sessions = _list_claude_sessions()
+    agy_sessions = _agy_store.list_antigravity_sessions()
+
+    def _register_sid(mapping, sid, entry, force=False):
+        if not sid:
+            return
+        val = str(sid).strip()
+        if not val:
+            return
+        if force or val not in mapping:
+            mapping[val] = entry
+        if val.startswith("local_") and len(val) > 6:
+            stripped = val[6:]
+            if force or stripped not in mapping:
+                mapping[stripped] = entry
+
+    harness_by_sid = {}
+    for h in harness_sessions:
+        for cand_sid in (h.get("session_id"), h.get("agy_conversation_id"), *(h.get("prior_session_ids") or ())):
+            _register_sid(harness_by_sid, cand_sid, h)
+
+    council_turn_sids = {
+        c.get("session_id")
+        for c in claude_sessions
+        if not c.get("is_subagent") and c.get("session_id") and _is_ephemeral_council_prompt(c.get("label"))
+    }
+
+    kept_claude = []
+    for c in claude_sessions:
+        csid = c.get("session_id")
+        if c.get("is_subagent"):
+            if c.get("parent_session_id") in council_turn_sids:
+                continue
+            kept_claude.append(c)
+            continue
+        if csid and csid in council_turn_sids:
+            continue
+        owner = harness_by_sid.get(csid) if csid else None
+        if owner is not None:
+            owner.setdefault("alias_ids", [])
+            if c["id"] not in owner["alias_ids"]:
+                owner["alias_ids"].append(c["id"])
+            continue
+        kept_claude.append(c)
+
+    kept_agy = []
+    for a in agy_sessions:
+        asid = a.get("session_id")
+        owner = harness_by_sid.get(asid) if (not a.get("is_subagent") and asid) else None
+        if owner is not None:
+            owner.setdefault("alias_ids", [])
+            if a["id"] not in owner["alias_ids"]:
+                owner["alias_ids"].append(a["id"])
+            continue
+        kept_agy.append(a)
+
+    sessions = harness_sessions + kept_claude + kept_agy
     epoch = datetime.datetime.min.replace(tzinfo=datetime.timezone.utc)
     sessions.sort(key=lambda s: _parse_ts(s.get("updated_at")) or epoch, reverse=True)
 
-    # Index primary (non-subagent) sessions by session_id for parent nesting.
+    # Index primary (non-subagent) sessions by session_id (including prior/agy IDs) for parent nesting.
     by_sid = {}
     by_id = {}
     for s in sessions:
         by_id[s["id"]] = s
-        sid = s.get("session_id")
-        if sid and not s.get("is_subagent") and sid not in by_sid:
-            by_sid[sid] = s
+        if not s.get("is_subagent"):
+            prefer = s.get("source") == "harness"
+            for cand_sid in (s.get("session_id"), s.get("agy_conversation_id"), *(s.get("prior_session_ids") or ())):
+                _register_sid(by_sid, cand_sid, s, force=prefer)
 
-    # Identify Alpha (Wolfe) orchestrator anchors by repo root.
+    def _lookup_sid(val):
+        if not val:
+            return None
+        key = str(val).strip()
+        found = by_sid.get(key)
+        if found is None and key.startswith("local_") and len(key) > 6:
+            found = by_sid.get(key[6:])
+        return found
+
+    # Identify Alpha (Wolfe/Coyote/Neon/Rook) orchestrator anchors by repo root.
     alpha_sessions = [s for s in sessions if s.get("role") == "alpha" and s.get("source") != "antigravity"]
     alpha_by_repo = {}
     for w in alpha_sessions:
@@ -2263,13 +2342,15 @@ def _list_sessions():
         psid = s.get("parent_session_id")
         if s.get("source") == "antigravity" and preset_pid and preset_pid in by_id and preset_pid != s["id"]:
             parent_id = preset_pid
-        elif psid and psid in by_sid and by_sid[psid]["id"] != s["id"]:
-            parent_id = by_sid[psid]["id"]
-        elif s.get("source") == "harness":
+        elif psid:
+            target = _lookup_sid(psid)
+            if target is not None and target["id"] != s["id"]:
+                parent_id = target["id"]
+        elif s.get("source") == "harness" and s.get("role") != "alpha":
             root = _repo_root(s.get("cwd"))
-            if root and root in alpha_by_repo:
+            if root and root in alpha_by_repo and alpha_by_repo[root]["id"] != s["id"]:
                 parent_id = alpha_by_repo[root]["id"]
-            elif s.get("sender") != "user" and latest_alpha is not None:
+            elif s.get("sender") != "user" and latest_alpha is not None and latest_alpha["id"] != s["id"]:
                 parent_id = latest_alpha["id"]
         s["parent_id"] = parent_id
 
@@ -2304,6 +2385,11 @@ def _list_sessions():
             s["pack_id"] = _providers.session_pack_id(s, state=profiles_state)
         s["auto_title"] = s.get("display_title") or ""
         override = custom_titles.get(s.get("id"))
+        if not override:
+            for aid in (s.get("alias_ids") or ()):
+                override = custom_titles.get(aid)
+                if override:
+                    break
         if override:
             s["display_title"] = override
             s["is_renamed"] = True
@@ -4723,6 +4809,24 @@ def _new_run_id():
     return "%s-%s" % (stamp, uuid.uuid4().hex[:6])
 
 
+def _build_continuity_prompt(source, key, new_message, max_turns=8):
+    """Build a compact transcript recap when migrating an existing thread to a fresh CLI conversation."""
+    recent_ctx = []
+    try:
+        items = _session_items(source, key, 0)[1]
+    except Exception:
+        items = []
+    for it in items[-max_turns:]:
+        if it.get("kind") in ("user", "assistant") and it.get("text"):
+            txt_it = str(it["text"]).strip()
+            if txt_it.startswith("Previous turns for continuity:"):
+                continue
+            recent_ctx.append("%s: %s" % (it["kind"].upper(), _clip(txt_it, 600)))
+    if recent_ctx and not str(new_message or "").startswith("Previous turns for continuity:"):
+        return "Previous turns for continuity:\n" + "\n".join(recent_ctx) + "\n\nNew message:\n" + str(new_message or "")
+    return str(new_message or "")
+
+
 def _spawn_agy_run_thread(
     run_id,
     model,
@@ -4733,6 +4837,7 @@ def _spawn_agy_run_thread(
     meta_updates=None,
     display_text=None,
     existing_conversation_id=None,
+    fallback_prompt_text=None,
 ):
     """Run a native Antigravity (`agy -p --output-format stream-json`) turn and write WolfeDen events.jsonl."""
     agy_bin = _providers._find_agy_bin()
@@ -4753,63 +4858,75 @@ def _spawn_agy_run_thread(
             "text": display_text if display_text is not None else prompt_text,
         }, ensure_ascii=False) + "\n")
 
-    cmd = [
-        agy_bin,
-        "-p",
-        prompt_text,
-        "--model",
-        agy_model,
-        "--mode",
-        agy_mode,
-        "--output-format",
-        "stream-json",
-    ]
-    if permission_mode != "plan":
-        cmd.append("--dangerously-skip-permissions")
-    if _providers.is_valid_uuid(existing_conversation_id):
-        cmd += ["--conversation", str(existing_conversation_id).strip()]
+    def _build_cmd(p_text, conv_arg):
+        c = [
+            agy_bin,
+            "-p",
+            p_text,
+            "--model",
+            agy_model,
+            "--mode",
+            agy_mode,
+            "--output-format",
+            "stream-json",
+        ]
+        if permission_mode != "plan":
+            c.append("--dangerously-skip-permissions")
+        if _providers.is_valid_uuid(conv_arg):
+            c += ["--conversation", str(conv_arg).strip()]
+        return c
 
-    kwargs = {
-        "stdin": subprocess.DEVNULL,
-        "stdout": subprocess.PIPE,
-        "stderr": subprocess.PIPE,
-        "cwd": cwd,
-        "bufsize": 1,
-        "encoding": "utf-8",
-        "errors": "replace",
-    }
-    if os.name == "nt":
-        kwargs["creationflags"] = CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
-    else:
-        kwargs["start_new_session"] = True
+    def _popen(cmd_args):
+        kw = {
+            "stdin": subprocess.DEVNULL,
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.PIPE,
+            "cwd": cwd,
+            "bufsize": 1,
+            "encoding": "utf-8",
+            "errors": "replace",
+        }
+        if os.name == "nt":
+            kw["creationflags"] = CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
+        else:
+            kw["start_new_session"] = True
+        return subprocess.Popen(cmd_args, **kw)
 
-    proc = subprocess.Popen(cmd, **kwargs)
+    first_conv = str(existing_conversation_id).strip() if _providers.is_valid_uuid(existing_conversation_id) else None
+    proc = _popen(_build_cmd(prompt_text, first_conv))
 
     def _write_meta(updates):
         try:
             cur = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.is_file() else {}
             if not isinstance(cur, dict):
                 cur = {}
-            cur.update(updates)
+            upd_copy = dict(updates)
+            new_sid = upd_copy.get("session_id")
+            prev_sid = cur.get("session_id")
+            if new_sid and prev_sid and str(prev_sid) != str(new_sid):
+                prior = [str(x) for x in (cur.get("prior_session_ids") or []) if x]
+                if str(prev_sid) not in prior:
+                    prior.append(str(prev_sid))
+                upd_copy["prior_session_ids"] = prior
+            cur.update(upd_copy)
             tmp = meta_path.with_suffix(".meta.tmp")
             tmp.write_text(json.dumps(cur, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
             tmp.replace(meta_path)
         except OSError:
             pass
 
-    _write_meta({
+    init_meta = {
         "status": "running",
         "pid": proc.pid,
         "transport": "agy_cli",
-        "billing_source": "plan",
-        "billing_label": "Antigravity Plan",
-        "resolved_model": agy_model,
-        "actual_model": agy_model,
         "updated_at": now,
         "finished_at": None,
-        **({"session_id": existing_conversation_id} if _providers.is_valid_uuid(existing_conversation_id) else {}),
-        **(meta_updates if isinstance(meta_updates, dict) else {}),
-    })
+    }
+    if isinstance(meta_updates, dict):
+        for k, v in meta_updates.items():
+            if k not in ("billing_source", "billing_label", "actual_model", "resolved_model", "agy_conversation_id"):
+                init_meta[k] = v
+    _write_meta(init_meta)
 
     def _append_evt(obj):
         try:
@@ -4829,14 +4946,16 @@ def _spawn_agy_run_thread(
             "output_tokens_details": {"thinking_tokens": int(u.get("thinking_tokens") or 0)},
         }
 
-    def _pump():
-        conv_id = existing_conversation_id if _providers.is_valid_uuid(existing_conversation_id) else None
+    def _run_once(active_proc, initial_conv):
+        conv_id = initial_conv
         text_buf = ""
         last_usage = None
         tool_seen = set()
+        got_init = False
+        got_result = False
         try:
-            if proc.stdout:
-                for raw_line in proc.stdout:
+            if active_proc.stdout:
+                for raw_line in active_proc.stdout:
                     line = raw_line.strip()
                     if not line.startswith("{"):
                         if line:
@@ -4854,9 +4973,20 @@ def _spawn_agy_run_thread(
                     if isinstance(cid, str) and cid:
                         conv_id = cid
                     if kind == "init":
+                        got_init = True
                         init_obj = ev.get("init") if isinstance(ev.get("init"), dict) else {}
                         eff_m = str(init_obj.get("model") or agy_model)
-                        _write_meta({"session_id": conv_id, "actual_model": eff_m, "resolved_model": eff_m, "updated_at": ts})
+                        m_upd = {
+                            "billing_source": "plan",
+                            "billing_label": "Antigravity Plan",
+                            "actual_model": eff_m,
+                            "resolved_model": eff_m,
+                            "updated_at": ts,
+                        }
+                        if conv_id:
+                            m_upd["session_id"] = conv_id
+                            m_upd["agy_conversation_id"] = conv_id
+                        _write_meta(m_upd)
                         _append_evt({"type": "system", "subtype": "init", "timestamp": ts, "session_id": conv_id, "model": eff_m, "cwd": cwd})
                     elif kind == "step_update":
                         su = ev.get("step_update") if isinstance(ev.get("step_update"), dict) else {}
@@ -4901,6 +5031,7 @@ def _spawn_agy_run_thread(
                                 })
                             text_buf = ""
                     elif kind == "result":
+                        got_result = True
                         res_obj = ev.get("result") if isinstance(ev.get("result"), dict) else {}
                         if isinstance(res_obj.get("conversation_id"), str) and res_obj.get("conversation_id"):
                             conv_id = res_obj["conversation_id"]
@@ -4938,13 +5069,14 @@ def _spawn_agy_run_thread(
                             "usage": r_usage,
                             "result": r_text or r_err,
                         })
-                        _write_meta({
+                        res_meta = {
                             "status": "failed" if is_err else "done",
                             "exit_code": 1 if is_err else 0,
                             "updated_at": ts,
                             "finished_at": ts,
                             "duration_s": round(float(res_obj.get("duration_seconds") or 0.0), 1),
-                            "session_id": conv_id,
+                            "billing_source": "plan",
+                            "billing_label": "Antigravity Plan",
                             "actual_model": agy_model,
                             "resolved_model": agy_model,
                             "usage": {
@@ -4954,30 +5086,56 @@ def _spawn_agy_run_thread(
                                 "is_error": is_err,
                                 "subtype": "error" if is_err else "success",
                             },
-                        })
+                        }
+                        if conv_id:
+                            res_meta["session_id"] = conv_id
+                            res_meta["agy_conversation_id"] = conv_id
+                        _write_meta(res_meta)
         finally:
             stderr_txt = ""
             try:
-                if proc.stderr:
-                    stderr_txt = (proc.stderr.read() or "").strip()
+                if active_proc.stderr:
+                    stderr_txt = (active_proc.stderr.read() or "").strip()
             except OSError:
                 pass
-            rc = proc.wait()
-            fin = _iso(_utcnow())
-            if stderr_txt:
-                _append_evt({"type": "harness_stderr", "timestamp": fin, "text": stderr_txt})
+            rc = active_proc.wait()
+        return rc, stderr_txt, got_init, got_result, conv_id
+
+    def _pump():
+        rc, stderr_txt, got_init, got_result, conv_id = _run_once(proc, first_conv)
+        if first_conv and not got_init and rc != 0 and "not found" in stderr_txt.lower():
+            _append_evt({
+                "type": "harness_stderr",
+                "timestamp": _iso(_utcnow()),
+                "text": "Previous agy conversation not found; starting a fresh native agy conversation with recent context...",
+            })
+            retry_prompt = fallback_prompt_text or prompt_text
             try:
-                cur_m = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.is_file() else {}
-            except (OSError, ValueError):
-                cur_m = {}
-            if isinstance(cur_m, dict) and cur_m.get("status") == "running":
-                _write_meta({
-                    "status": "done" if rc == 0 else "failed",
-                    "exit_code": rc,
-                    "updated_at": fin,
-                    "finished_at": fin,
-                    "session_id": conv_id,
-                })
+                retry_proc = _popen(_build_cmd(retry_prompt, None))
+                _write_meta({"pid": retry_proc.pid, "updated_at": _iso(_utcnow())})
+                rc, stderr_txt, got_init, got_result, conv_id = _run_once(retry_proc, None)
+            except OSError as exc:
+                stderr_txt = str(exc)
+                rc = 1
+
+        fin = _iso(_utcnow())
+        if stderr_txt:
+            _append_evt({"type": "harness_stderr", "timestamp": fin, "text": stderr_txt})
+        try:
+            cur_m = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.is_file() else {}
+        except (OSError, ValueError):
+            cur_m = {}
+        if isinstance(cur_m, dict) and cur_m.get("status") == "running":
+            upd = {
+                "status": "done" if rc == 0 else "failed",
+                "exit_code": rc,
+                "updated_at": fin,
+                "finished_at": fin,
+            }
+            if conv_id and got_init:
+                upd["session_id"] = conv_id
+                upd["agy_conversation_id"] = conv_id
+            _write_meta(upd)
 
     threading.Thread(target=_pump, daemon=True).start()
     return proc
@@ -7276,18 +7434,25 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             if mode not in ALLOWED_PERMISSION_MODES:
                 mode = "acceptEdits"
             run_id = key
-            existing_cid = meta.get("session_id") if _providers.is_valid_uuid(meta.get("session_id")) else None
+            existing_cid = (
+                meta.get("agy_conversation_id")
+                if _providers.is_valid_uuid(meta.get("agy_conversation_id"))
+                else None
+            )
+            recap_prompt = _build_continuity_prompt(source, key, msg_body, max_turns=8)
+            send_prompt = msg_body if existing_cid else recap_prompt
             _WARM_POOL.stop("harness:%s" % run_id)
             try:
                 _spawn_agy_run_thread(
                     run_id=run_id,
                     model=model,
                     cwd=cwd,
-                    prompt_text=prompt_to_send,
+                    prompt_text=send_prompt,
                     effort=effort,
                     permission_mode=mode,
                     display_text=msg_body,
                     existing_conversation_id=existing_cid,
+                    fallback_prompt_text=recap_prompt,
                     meta_updates={
                         "cwd": cwd,
                         "fallback_level": route.get("fallback_level", 0),

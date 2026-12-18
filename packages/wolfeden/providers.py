@@ -1933,6 +1933,7 @@ def _run_ccr_turn(
     env,
     session_id=None,
     new_session=False,
+    ephemeral=False,
     on_event=None,
     stop_event=None,
 ):
@@ -1960,6 +1961,8 @@ def _run_ccr_turn(
         cli_args.append("--verbose")
     if is_valid_uuid(session_id):
         cli_args += ["--session-id" if new_session else "--resume", session_id.strip()]
+    elif ephemeral:
+        cli_args.append("--no-session-persistence")
     if effort:
         cli_args += ["--effort", effort]
     if mode != "plan":
@@ -2030,6 +2033,7 @@ def run_provider_prompt(
     timeout=180,
     session_id=None,
     new_session=False,
+    ephemeral=False,
     on_event=None,
     stop_event=None,
 ):
@@ -2099,7 +2103,7 @@ def run_provider_prompt(
                 return _result(False, error=f"No OpenRouter mapping for {model}")
             out_obj, wrap_err = _run_ccr_turn(
                 resolved, prompt, cwd, effort, mode, timeout, env,
-                session_id=session_id, new_session=new_session, on_event=on_event, stop_event=stop_event,
+                session_id=session_id, new_session=new_session, ephemeral=ephemeral, on_event=on_event, stop_event=stop_event,
             )
             if wrap_err:
                 return _result(False, error=wrap_err)
@@ -2122,7 +2126,7 @@ def run_provider_prompt(
                 return _result(False, error=f"No OpenRouter mapping for {model}")
             out_obj, wrap_err = _run_ccr_turn(
                 resolved, prompt, cwd, effort, mode, timeout, env,
-                session_id=session_id, new_session=new_session, on_event=on_event, stop_event=stop_event,
+                session_id=session_id, new_session=new_session, ephemeral=ephemeral, on_event=on_event, stop_event=stop_event,
             )
             if wrap_err:
                 return _result(False, error=wrap_err)
@@ -2152,6 +2156,8 @@ def run_provider_prompt(
                 cmd.append("--verbose")
             if is_valid_uuid(session_id):
                 cmd += ["--session-id" if new_session else "--resume", session_id.strip()]
+            elif ephemeral:
+                cmd.append("--no-session-persistence")
             if effort:
                 cmd += ["--effort", effort]
             if mode != "plan":
@@ -2185,6 +2191,8 @@ def run_provider_prompt(
                 cmd.append("--verbose")
             if is_valid_uuid(session_id):
                 cmd += ["--session-id" if new_session else "--resume", session_id.strip()]
+            elif ephemeral:
+                cmd.append("--no-session-persistence")
             if effort:
                 cmd += ["--effort", effort]
             if mode != "plan":
@@ -2196,7 +2204,7 @@ def run_provider_prompt(
             resolved = meta["openrouter_model"] if meta else model
             out_obj, wrap_err = _run_ccr_turn(
                 resolved, prompt, cwd, effort, mode, timeout, env,
-                session_id=session_id, new_session=new_session, on_event=on_event, stop_event=stop_event,
+                session_id=session_id, new_session=new_session, ephemeral=ephemeral, on_event=on_event, stop_event=stop_event,
             )
             if wrap_err:
                 return _result(False, error=wrap_err)
