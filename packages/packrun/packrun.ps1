@@ -23,7 +23,7 @@
 #>
 [CmdletBinding()]
 param(
-    [ValidatePattern('^(deepseek|glm|glm-pro|local-qwen|local-vllm|antigravity-pro|antigravity-flash|antigravity-flash-lite|codex-gpt|codex-mini|OpenRouter/[A-Za-z0-9._-]+/[A-Za-z0-9._:-]+(\[1m\])?|ollama/[A-Za-z0-9._:-]+|vLLM/[A-Za-z0-9._:-]+)$')]
+    [ValidatePattern('^(deepseek|glm|glm-pro|local-qwen|local-vllm|antigravity-pro|antigravity-carbon|antigravity-flash|antigravity-flash-lite|codex-astra|codex-gpt|codex-mini|OpenRouter/[A-Za-z0-9._-]+/[A-Za-z0-9._:-]+(\[1m\])?|ollama/[A-Za-z0-9._:-]+|vLLM/[A-Za-z0-9._:-]+)$')]
     [string]$Model = "deepseek",
 
     [string]$Task = "",
@@ -66,19 +66,49 @@ param(
         "Bash(python -m pytest *)",
         "Bash(pytest *)",
         "Bash(python scripts/check.py *)",
+        "Bash(python scripts/*)",
+        "Bash(python -m *)",
         "Bash(ruff *)",
         "Bash(deno task *)",
+        "Bash(go test *)",
+        "Bash(go vet *)",
+        "Bash(go build *)",
         "Bash(git status*)",
         "Bash(git diff*)",
+        "Bash(git log*)",
+        "Bash(git show*)",
+        "Bash(git -C * status*)",
+        "Bash(git -C * diff*)",
+        "Bash(git -C * log*)",
+        "Bash(git -C * show*)",
+        "Bash(git --no-pager status*)",
+        "Bash(git --no-pager diff*)",
         "PowerShell(python -m unittest *)",
         "PowerShell(python -m pytest *)",
         "PowerShell(pytest *)",
         "PowerShell(python scripts/check.py *)",
+        "PowerShell(python scripts/*)",
+        "PowerShell(python -m *)",
         "PowerShell(ruff *)",
         "PowerShell(deno task *)",
+        "PowerShell(go test *)",
+        "PowerShell(go vet *)",
+        "PowerShell(go build *)",
         "PowerShell(git status*)",
-        "PowerShell(git diff*)"
-    )
+        "PowerShell(git diff*)",
+        "PowerShell(git log*)",
+        "PowerShell(git show*)",
+        "PowerShell(git -C * status*)",
+        "PowerShell(git -C * diff*)",
+        "PowerShell(git -C * log*)",
+        "PowerShell(git -C * show*)",
+        "PowerShell(git --no-pager status*)",
+        "PowerShell(git --no-pager diff*)"
+    ),
+
+    # Extra safe commands appended to $AllowedTools (merged + deduplicated).
+    # Use this to widen pre-approval for one run without replacing the defaults.
+    [string[]]$ExtraAllowedTools = @()
 )
 
 $ErrorActionPreference = "Stop"
@@ -196,12 +226,14 @@ $modelMap = @{
     "deepseek"               = "OpenRouter/deepseek/deepseek-v4.1-flash[1m]"
     "glm"                    = "OpenRouter/z-ai/glm-5.3-flash[1m]"
     "glm-pro"                = "OpenRouter/z-ai/glm-5.4"
+    "antigravity-pro"        = "OpenRouter/google/gemini-4-neon"
+    "antigravity-carbon"     = "OpenRouter/google/gemini-4-carbon"
+    "antigravity-flash"      = "OpenRouter/google/gemini-4-argon"
+    "antigravity-flash-lite" = "OpenRouter/google/gemini-4-hydrogen"
+    "codex-astra"            = "OpenRouter/openai/gpt-6.2-astra"
+    "codex-gpt"              = "OpenRouter/openai/gpt-6.2-sol"
+    "codex-mini"             = "OpenRouter/openai/gpt-6-luna"
     "local-vllm"             = "vLLM/qwen4-35b-a3b"
-    "antigravity-pro"        = "OpenRouter/google/gemini-2.5-pro"
-    "antigravity-flash"      = "OpenRouter/google/gemini-2.5-flash"
-    "antigravity-flash-lite" = "OpenRouter/google/gemini-2.5-flash-lite"
-    "codex-gpt"              = "OpenRouter/openai/gpt-5.4"
-    "codex-mini"             = "OpenRouter/openai/gpt-5.4-mini"
 }
 
 $resolvedModel = if ($modelMap.ContainsKey($Model)) {
@@ -285,6 +317,16 @@ if ($maintenanceActive) {
     Write-StderrEvent -Text "[maintenance] Maintenance Mode active: instructing agent to run incident-watch only."
 }
 
+# Headless Pups have nobody to approve a shell command, so a denied Bash call can
+# waste several turns retrying. Steer them to native tools up front on any
+# edit-capable run that is not resuming an established conversation.
+if ($PermissionMode -ne "plan" -and -not $ResumeSessionId) {
+    $headlessHint = "[HEADLESS PUP GUARDRAIL: Prefer native Read, Grep, and Glob tools over shell pipelines for searching/inspecting files. If a shell command is denied for approval, never retry it more than once — switch to native tools or report the limitation.]"
+    if ($promptText -notlike "*HEADLESS PUP GUARDRAIL*") {
+        $promptText = "$headlessHint`n`n$promptText"
+    }
+}
+
 # Synthetic user turn so WolfeDen shows the brief before any model output arrives.
 $firstTurn = [ordered]@{
     type      = "harness_user"
@@ -298,6 +340,64 @@ if ($ResumeSessionId -and (Test-Path -LiteralPath $eventsPath)) {
     [System.IO.File]::WriteAllText($eventsPath, $firstTurn + "`n", $utf8NoBom)
 }
 
+# Normalizes an event's `usage` object (PSCustomObject from ConvertFrom-Json, or
+# an ordered dict) into a plain ordered dict so token counts can be summed.
+function ConvertTo-UsageHashtable {
+    param($Usage)
+    $h = [ordered]@{}
+    if ($null -eq $Usage) { return $h }
+    if ($Usage -is [System.Collections.IDictionary]) {
+        foreach ($k in $Usage.Keys) { $h[[string]$k] = $Usage[$k] }
+        return $h
+    }
+    foreach ($p in $Usage.PSObject.Properties) { $h[$p.Name] = $p.Value }
+    return $h
+}
+
+# Folds a `result` event's usage into the run's running totals. The MaxTurns
+# wrap-up is a second CLI process, so its tokens are added to the first pass's
+# counters instead of replacing them.
+function Merge-RunUsage {
+    param($Existing, $Event)
+
+    if ($null -eq $Existing) {
+        return [ordered]@{
+            usage          = $Event.usage
+            total_cost_usd = $Event.total_cost_usd
+            num_turns      = $Event.num_turns
+            duration_ms    = $Event.duration_ms
+            is_error       = $Event.is_error
+            subtype        = $Event.subtype
+        }
+    }
+
+    $prevU = ConvertTo-UsageHashtable $Existing.usage
+    $newU = ConvertTo-UsageHashtable $Event.usage
+    $sumU = [ordered]@{}
+    foreach ($k in @("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")) {
+        $a = if ($prevU.Contains($k) -and $null -ne $prevU[$k]) { [int64]$prevU[$k] } else { 0 }
+        $b = if ($newU.Contains($k) -and $null -ne $newU[$k]) { [int64]$newU[$k] } else { 0 }
+        $sumU[$k] = $a + $b
+    }
+
+    $prevTurns = if ($null -ne $Existing.num_turns) { [int]$Existing.num_turns } else { 0 }
+    $prevMs = if ($null -ne $Existing.duration_ms) { [int64]$Existing.duration_ms } else { 0 }
+    $prevCost = if ($null -ne $Existing.total_cost_usd) { [double]$Existing.total_cost_usd } else { 0.0 }
+    $newCost = if ($null -ne $Event.total_cost_usd) { [double]$Event.total_cost_usd } else { 0.0 }
+    # Claude Code usually reports a cumulative cost per result event: keep the
+    # larger figure, but if the counters restarted (fresh session) add them.
+    $cost = if ($newCost -ge $prevCost) { $newCost } else { $prevCost + $newCost }
+
+    return [ordered]@{
+        usage          = $sumU
+        total_cost_usd = $cost
+        num_turns      = $prevTurns + [int]$Event.num_turns
+        duration_ms    = $prevMs + [int64]$Event.duration_ms
+        is_error       = $Event.is_error
+        subtype        = $Event.subtype
+    }
+}
+
 # Mutable run state, shared with the pipeline's process block (reference type).
 $runState = @{
     finalResultText   = ""
@@ -306,6 +406,8 @@ $runState = @{
     hitMaxTurns       = $false
     subtype           = $null
     lastExitCode      = $null
+    wrapAttempted     = $false
+    wrapExitCode      = 0
 }
 
 # Handles each stream-json line in real time: appends it to the run log, tracks
@@ -346,14 +448,10 @@ $processStream = {
                 if ($null -ne $ev.result -and [string]$ev.result -ne "") {
                     $runState.finalResultText = [string]$ev.result
                 }
-                $runState.usage = [ordered]@{
-                    usage          = $ev.usage
-                    total_cost_usd = $ev.total_cost_usd
-                    num_turns      = $ev.num_turns
-                    duration_ms    = $ev.duration_ms
-                    is_error       = $ev.is_error
-                    subtype        = $ev.subtype
-                }
+                $runState.usage = Merge-RunUsage -Existing $runState.usage -Event $ev
+                # The wrap-up pass re-emits `result` with subtype "success" and carries
+                # no error_max_turns marker, so the flag survives as an explicit field.
+                $runState.usage["hit_max_turns"] = [bool]$runState.hitMaxTurns
                 $meta["usage"] = $runState.usage
                 $meta["updated_at"] = Get-IsoTimestampUtc
                 Write-RunMeta -Meta $meta
@@ -439,7 +537,14 @@ try {
         $claudeArgs += @("--effort", $Effort)
     }
     if ($PermissionMode -ne "plan" -and $AllowedTools -and $AllowedTools.Count -gt 0) {
-        $claudeArgs += @("--allowedTools", ($AllowedTools -join ","))
+        # Merge extras onto the defaults, deduplicated, order-stable.
+        $effectiveTools = @($AllowedTools)
+        foreach ($extra in @($ExtraAllowedTools)) {
+            if (-not $extra) { continue }
+            $t = $extra.Trim()
+            if ($t -and $t -notin $effectiveTools) { $effectiveTools += $t }
+        }
+        $claudeArgs += @("--allowedTools", ($effectiveTools -join ","))
     }
 
     $tag = $(if ($Model -eq "local-qwen") { "$resolvedModel (local-qwen)" } else { $resolvedModel })
@@ -451,11 +556,13 @@ try {
         Write-StderrEvent -Text "Worker reached MaxTurns ($MaxTurns) without a final report — requesting a read-only wrap-up summary."
         Write-Host "[packrun] MaxTurns ($MaxTurns) reached — requesting wrap-up summary..." -ForegroundColor Yellow
         if ($meta["session_id"]) {
+            # Tool-free single turn: the Pup must summarise, not keep working, and
+            # must not settle into plan mode or drop a plan file in the repo.
             $wrapArgs = @(
                 "-p",
                 "--resume", [string]$meta["session_id"],
-                "--permission-mode", "plan",
-                "--max-turns", "2",
+                "--tools", "",
+                "--max-turns", "1",
                 "--output-format", "stream-json",
                 "--verbose"
             )
@@ -463,9 +570,13 @@ try {
                 $wrapArgs += @("--effort", $Effort)
             }
             $wrapPrompt = "You reached your turn limit ($MaxTurns turns). Without calling any more tools, write a concise final report: (1) what you completed, (2) files modified, (3) test/check results so far, and (4) anything still unfinished."
+            $runState.wrapAttempted = $true
             try {
                 Invoke-WorkerCli -PromptBody $wrapPrompt -CliArgs $wrapArgs | Out-Null
-            } catch { }
+                $runState.wrapExitCode = $(if ($null -ne $runState.lastExitCode) { [int]$runState.lastExitCode } else { 0 })
+            } catch {
+                $runState.wrapExitCode = 1
+            }
         }
         $gitShort = ""
         try {
@@ -506,7 +617,17 @@ try {
     $sw.Stop()
 
     $endStamp = Get-IsoTimestampUtc
-    $meta["status"] = $(if ($null -ne $exitCode -and $exitCode -eq 0) { "done" } else { "failed" })
+    # A MaxTurns run that still handed back a usable report is "partial": the work
+    # is worth reading and resuming, unlike a crash. A failed wrap-up means the
+    # report never arrived, so it stays "failed".
+    if ($runState.hitMaxTurns -and $resolvedOut -and $resolvedOut.Trim() -and (-not $runState.wrapAttempted -or $runState.wrapExitCode -eq 0)) {
+        $meta["status"] = "partial"
+    } elseif ($null -ne $exitCode -and $exitCode -eq 0) {
+        $meta["status"] = "done"
+    } else {
+        $meta["status"] = "failed"
+    }
+    $meta["hit_max_turns"] = [bool]$runState.hitMaxTurns
     $meta["finished_at"] = $endStamp
     $meta["updated_at"] = $endStamp
     $meta["exit_code"] = $exitCode

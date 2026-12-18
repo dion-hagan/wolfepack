@@ -1968,6 +1968,13 @@ def _harness_live_usage(events_path):
     except OSError:
         return {"input_tokens": 0, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0, "output_tokens": 0}
     res_acc = {"input_tokens": 0, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0, "output_tokens": 0}
+    # Fallback signals for killed CCR/OpenRouter runs: their assistant chunks report {0, 0}
+    # usage and the process is stopped before a `result` event is written, so neither the
+    # exact records nor res_acc hold anything. Estimate from thinking deltas and text volume.
+    has_assistant = False
+    est_thinking = 0
+    est_out_chars = 0
+    est_in_chars = 0
     for obj in _iter_json_lines(raw):
         _record_message_usage(records, obj)
         if obj.get("type") == "result" and isinstance(obj.get("usage"), dict):
@@ -1976,9 +1983,39 @@ def _harness_live_usage(events_path):
             res_acc["cache_creation_input_tokens"] += int(ru.get("cache_creation_input_tokens") or 0)
             res_acc["cache_read_input_tokens"] += int(ru.get("cache_read_input_tokens") or 0)
             res_acc["output_tokens"] += int(ru.get("output_tokens") or 0)
+        elif obj.get("type") == "system" and obj.get("subtype") == "thinking_tokens":
+            has_assistant = True
+            est_thinking += max(0, int(obj.get("estimated_tokens_delta") or 0))
+        elif obj.get("type") == "harness_user":
+            txt = obj.get("text")
+            if isinstance(txt, str):
+                est_in_chars += len(txt)
+        elif obj.get("type") == "user" and isinstance(obj.get("message"), dict):
+            for block in obj["message"].get("content") or []:
+                if isinstance(block, dict) and block.get("type") == "tool_result":
+                    est_in_chars += len(_result_text(block.get("content")))
+        elif obj.get("type") == "assistant" and isinstance(obj.get("message"), dict):
+            has_assistant = True
+            for block in obj["message"].get("content") or []:
+                if not isinstance(block, dict):
+                    continue
+                if block.get("text"):
+                    est_out_chars += len(str(block["text"]))
+                if block.get("thinking"):
+                    est_out_chars += len(str(block["thinking"]))
+                if block.get("type") == "tool_use":
+                    est_out_chars += len(json.dumps(block.get("input") or {}, ensure_ascii=False))
     acc, _first_ts = _sum_usage_records(records)
     if sum(acc.values()) == 0 and sum(res_acc.values()) > 0:
         acc = res_acc
+    elif sum(acc.values()) == 0 and has_assistant and (est_in_chars > 0 or est_out_chars > 0 or est_thinking > 0):
+        acc = {
+            "input_tokens": max(1, est_in_chars // 4) if est_in_chars > 0 else 0,
+            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 0,
+            "output_tokens": est_thinking + (max(1, est_out_chars // 4) if est_out_chars > 0 else 0),
+            "_estimated": True,
+        }
     _harness_usage_cache[str(events_path)] = (key, acc)
     return acc
 
@@ -2305,6 +2342,16 @@ def _repo_root(cwd):
 # --- session listing -----------------------------------------------------------------
 
 
+_USAGE_TOKEN_KEYS = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")
+
+
+def _usage_has_tokens(usage):
+    """True when a usage dict carries at least one non-zero token count."""
+    if not isinstance(usage, dict):
+        return False
+    return any(int(usage.get(k) or 0) > 0 for k in _USAGE_TOKEN_KEYS)
+
+
 def _enrich_harness_entry(meta, key):
     meta_dict = dict(meta)
     run_id = meta_dict.get("run_id") or key
@@ -2325,13 +2372,20 @@ def _enrich_harness_entry(meta, key):
     cost_override = usage_wrap.get("total_cost_usd")
     _, events_path = _find_harness_files(run_id)
     live_u = _harness_live_usage(events_path)
-    if live_u and any(
-        int(live_u.get(k) or 0) > 0
-        for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")
-    ):
+    # Priority: exact live usage, then the exact `result`-event usage, then the estimated
+    # fallback for stopped runs, then whatever is available.
+    if _usage_has_tokens(live_u) and not (isinstance(live_u, dict) and live_u.get("_estimated")):
         raw_u = live_u
+        is_sampled = False
+    elif _usage_has_tokens(last_u):
+        raw_u = last_u
+        is_sampled = bool(usage_wrap.get("estimated"))
+    elif _usage_has_tokens(live_u):
+        raw_u = live_u
+        is_sampled = True
     else:
         raw_u = last_u if last_u is not None else live_u
+        is_sampled = False
     actual_model = str(meta_dict.get("actual_model") or "").strip() or _harness_actual_model(events_path)
     requested_target = resolved_model or model
     model_mismatch = bool(actual_model and not _models_match(requested_target, actual_model, requested_alias=model or ""))
@@ -2340,7 +2394,7 @@ def _enrich_harness_entry(meta, key):
         mismatch_detail = f"Requested {requested_target}, actual model ran: {actual_model}"
     pricing_model = actual_model if model_mismatch else model
     pricing_resolved = actual_model if model_mismatch else resolved_model
-    stats = _compute_usage_stats(pricing_model, pricing_resolved, raw_u, total_cost_override=cost_override, sampled=False)
+    stats = _compute_usage_stats(pricing_model, pricing_resolved, raw_u, total_cost_override=cost_override, sampled=is_sampled)
     compaction_count = int(meta_dict.get("compaction_count") or 0)
     has_pending_compaction = bool(str(meta_dict.get("pending_compaction_summary") or "").strip())
     if has_pending_compaction:
@@ -2390,6 +2444,7 @@ def _enrich_harness_entry(meta, key):
         "permission_mode": meta_dict.get("permission_mode"),
         "effort": meta_dict.get("effort") or None,
         "status": status,
+        "hit_max_turns": bool(meta_dict.get("hit_max_turns") or usage_wrap.get("hit_max_turns") or (status == "partial")),
         "is_warm": bool(warm_info),
         "warm_turns": int(warm_info.get("turns") or 0) if warm_info else 0,
         "started_at": meta_dict.get("started_at"),
@@ -5323,8 +5378,16 @@ def _result_text(content):
     return json.dumps(content, ensure_ascii=False)
 
 
+def _detect_skill_invocation(name, tool_input):
+    """Return the skill name a tool call loads or invokes, or None (cross-provider)."""
+    return _agy_store.detect_skill_invocation(name, tool_input)
+
+
 def _tool_summary(name, tool_input):
     """Concise one-line description of a tool call, e.g. `Read server.py`."""
+    skill_name = _detect_skill_invocation(name, tool_input)
+    if skill_name:
+        return "Skill %s" % skill_name
     name = name or "Tool"
     if not isinstance(tool_input, dict):
         return name
@@ -5635,10 +5698,15 @@ def _normalize_harness_event(obj):
                 items.append({"kind": "thinking", "text": _coerce_text(block["thinking"]), "timestamp": ts})
             elif btype == "tool_use":
                 tool_input = block.get("input")
-                items.append({"kind": "tool_use", "tool_use_id": block.get("id"),
-                              "name": block.get("name"), "input": tool_input,
-                              "summary": _tool_summary(block.get("name"), tool_input),
-                              "timestamp": ts})
+                tool_name = block.get("name")
+                skill_name = _detect_skill_invocation(tool_name, tool_input)
+                item = {"kind": "tool_use", "tool_use_id": block.get("id"),
+                        "name": tool_name, "input": tool_input,
+                        "summary": ("Skill %s" % skill_name) if skill_name else _tool_summary(tool_name, tool_input),
+                        "timestamp": ts}
+                if skill_name:
+                    item["skill_name"] = skill_name
+                items.append(item)
     elif kind == "user" and isinstance(obj.get("message"), dict):
         for block in obj["message"].get("content") or []:
             if isinstance(block, dict) and block.get("type") == "tool_result":
@@ -5731,10 +5799,15 @@ def _normalize_claude_line(obj):
                 items.append({"kind": "thinking", "text": block["thinking"], "timestamp": ts})
             elif btype == "tool_use":
                 tool_input = block.get("input")
-                items.append({"kind": "tool_use", "tool_use_id": block.get("id"),
-                              "name": block.get("name"), "input": tool_input,
-                              "summary": _tool_summary(block.get("name"), tool_input),
-                              "timestamp": ts})
+                tool_name = block.get("name")
+                skill_name = _detect_skill_invocation(tool_name, tool_input)
+                item = {"kind": "tool_use", "tool_use_id": block.get("id"),
+                        "name": tool_name, "input": tool_input,
+                        "summary": ("Skill %s" % skill_name) if skill_name else _tool_summary(tool_name, tool_input),
+                        "timestamp": ts}
+                if skill_name:
+                    item["skill_name"] = skill_name
+                items.append(item)
     return items
 
 

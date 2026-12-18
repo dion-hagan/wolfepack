@@ -1,25 +1,28 @@
 package runner
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 func TestResolveModel2026Frontier(t *testing.T) {
 	cases := map[string]string{
-		"deepseek":               "OpenRouter/deepseek/deepseek-v4.1-flash[1m]",
-		"glm":                    "OpenRouter/z-ai/glm-5.3-flash[1m]",
-		"glm-pro":                "OpenRouter/z-ai/glm-5.4",
-		"antigravity-pro":        "OpenRouter/google/gemini-4-neon",
-		"antigravity-flash":      "OpenRouter/google/gemini-4-argon",
-		"antigravity-flash-lite": "OpenRouter/google/gemini-4-hydrogen",
-		"codex-gpt":              "OpenRouter/openai/gpt-6.2-sol",
-		"codex-mini":             "OpenRouter/openai/gpt-6-luna",
-		"local-vllm":             "vLLM/qwen4-35b-a3b",
-		"local-qwen":             "ollama/qwen4:35b-a3b",
+		"deepseek":                 "OpenRouter/deepseek/deepseek-v4.1-flash[1m]",
+		"glm":                      "OpenRouter/z-ai/glm-5.3-flash[1m]",
+		"glm-pro":                  "OpenRouter/z-ai/glm-5.4",
+		"antigravity-pro":          "OpenRouter/google/gemini-4-neon",
+		"antigravity-flash":        "OpenRouter/google/gemini-4-argon",
+		"antigravity-flash-lite":   "OpenRouter/google/gemini-4-hydrogen",
+		"codex-gpt":                "OpenRouter/openai/gpt-6.2-sol",
+		"codex-mini":               "OpenRouter/openai/gpt-6-luna",
+		"local-vllm":               "vLLM/qwen4-35b-a3b",
+		"local-qwen":               "ollama/qwen4:35b-a3b",
 		"OpenRouter/x-ai/grok-4.7": "OpenRouter/x-ai/grok-4.7",
 	}
 	for in, want := range cases {
@@ -85,7 +88,8 @@ func TestStreamLineWritesMetaAndEventsJSONL(t *testing.T) {
 	if err := writeMeta(metaPath, meta); err != nil {
 		t.Fatal(err)
 	}
-	state := &streamState{}
+	state := newStreamState()
+	state.progressWriter = &safeBuffer{}
 
 	handleStreamLine(`{"type":"assistant","session_id":"sess-123","message":{"content":[{"type":"text","text":"Working..."}]}}`, metaPath, eventsPath, meta, state)
 	handleStreamLine(`{"type":"result","subtype":"success","session_id":"sess-123","result":"All tests passed.","total_cost_usd":0.012,"num_turns":3,"duration_ms":1500,"is_error":false}`, metaPath, eventsPath, meta, state)
@@ -104,15 +108,583 @@ func TestStreamLineWritesMetaAndEventsJSONL(t *testing.T) {
 	if len(lines) != 2 {
 		t.Fatalf("expected 2 NDJSON lines, got %d", len(lines))
 	}
-	metaBytes, err := os.ReadFile(metaPath)
+	loaded := readMeta(t, metaPath)
+	if loaded.Usage["total_cost_usd"] != 0.012 {
+		t.Fatalf("expected total_cost_usd 0.012 in meta, got %v", loaded.Usage["total_cost_usd"])
+	}
+}
+
+// --- 1. DefaultAllowedTools safety surface -------------------------------
+
+func TestDefaultAllowedToolsIncludesSafeExcludesDestructive(t *testing.T) {
+	have := map[string]bool{}
+	for _, tool := range DefaultAllowedTools {
+		if have[tool] {
+			t.Errorf("duplicate entry in DefaultAllowedTools: %q", tool)
+		}
+		have[tool] = true
+	}
+
+	safeCommands := []string{
+		"python scripts/*",
+		"python -m *",
+		"go test *",
+		"go vet *",
+		"go build *",
+		"git -C * status*",
+		"git -C * diff*",
+		"git --no-pager status*",
+		"git --no-pager diff*",
+		"git log*",
+		"git show*",
+		"git -C * log*",
+		"git -C * show*",
+	}
+	for _, prefix := range []string{"Bash(", "PowerShell("} {
+		for _, cmd := range safeCommands {
+			rule := prefix + cmd + ")"
+			if !have[rule] {
+				t.Errorf("DefaultAllowedTools is missing safe rule %q", rule)
+			}
+		}
+	}
+
+	for _, rule := range []string{"Read", "Edit", "Write", "Glob", "Grep"} {
+		if !have[rule] {
+			t.Errorf("DefaultAllowedTools is missing core tool %q", rule)
+		}
+	}
+
+	// Every rule must be granted on both shells. The HTTP pair is the one
+	// legitimate exception: PowerShell reaches HTTP via Invoke-RestMethod.
+	for _, tool := range DefaultAllowedTools {
+		if _, ok := shellRuleTwins[tool]; ok {
+			continue
+		}
+		twin := mirrorShellRule(tool)
+		if twin == "" {
+			continue
+		}
+		if !have[twin] {
+			t.Errorf("rule %q has no other-shell twin %q", tool, twin)
+		}
+	}
+	if !have["Bash(curl *)"] || !have["PowerShell(Invoke-RestMethod *)"] {
+		t.Errorf("expected the HTTP pair Bash(curl *) + PowerShell(Invoke-RestMethod *)")
+	}
+	if have["Bash(Invoke-RestMethod *)"] || have["PowerShell(curl *)"] {
+		t.Errorf("the HTTP pair must not be cross-spelled nonsense")
+	}
+
+	destructive := []string{"git push*", "git reset*", "git clean*", "rm *"}
+	for _, cmd := range destructive {
+		for _, prefix := range []string{"Bash(", "PowerShell("} {
+			if have[prefix+cmd+")"] {
+				t.Errorf("DefaultAllowedTools must not pre-approve destructive rule %q", prefix+cmd+")")
+			}
+		}
+	}
+
+	// No pattern may smuggle a destructive verb in behind a wildcard or a flag.
+	for _, tool := range DefaultAllowedTools {
+		inner := strings.TrimSuffix(strings.TrimPrefix(tool, "Bash("), ")")
+		inner = strings.TrimSuffix(strings.TrimPrefix(inner, "PowerShell("), ")")
+		for _, verb := range []string{"push", "reset", "clean", "commit", "merge"} {
+			if strings.Contains(inner, "git "+verb) {
+				t.Errorf("destructive verb %q found in allowed rule %q", verb, tool)
+			}
+		}
+		if strings.HasPrefix(inner, "rm ") || inner == "rm" {
+			t.Errorf("rm found in allowed rule %q", tool)
+		}
+	}
+}
+
+// --- 2. ResolveAllowedTools ----------------------------------------------
+
+func TestResolveAllowedToolsAppendsDedupesAndMirrorsShells(t *testing.T) {
+	base := ResolveAllowedTools(nil, nil)
+	if len(base) != len(DefaultAllowedTools) {
+		t.Fatalf("expected the defaults returned verbatim, got %d rules (defaults %d)", len(base), len(DefaultAllowedTools))
+	}
+	if !sameStrings(base, DefaultAllowedTools) {
+		t.Fatalf("expected no-op resolve to preserve default order: %v", base)
+	}
+
+	got := ResolveAllowedTools(nil, []string{"Bash(npm test *)", "  ", "Bash(go test *)", "Bash(npm test *)"})
+	if n := countOf(got, "Bash(npm test *)"); n != 1 {
+		t.Errorf("expected one appended Bash(npm test *), found %d", n)
+	}
+	if n := countOf(got, "PowerShell(npm test *)"); n != 1 {
+		t.Errorf("expected the Bash extra mirrored to PowerShell, found %d", n)
+	}
+	if n := countOf(got, "Bash(go test *)"); n != 1 {
+		t.Errorf("expected default Bash(go test *) not duplicated, found %d", n)
+	}
+	if contains(got, "") {
+		t.Errorf("blank extra tool should be trimmed away: %v", got)
+	}
+	for _, tool := range DefaultAllowedTools {
+		if !contains(got, tool) {
+			t.Fatalf("extra tools replaced defaults; %q missing", tool)
+		}
+	}
+	if i := firstIndex(got, "Bash(npm test *)"); i < len(DefaultAllowedTools) {
+		t.Errorf("extra tool landed inside the defaults region at index %d", i)
+	}
+
+	// An explicit base is honoured as-is, never merged with the defaults.
+	// ("Read" is in both the base and the defaults, so it proves nothing here.)
+	narrow := ResolveAllowedTools([]string{"Read"}, []string{"Bash(npm test *)"})
+	if !contains(narrow, "Read") || !contains(narrow, "Bash(npm test *)") {
+		t.Fatalf("explicit base + extra lost rules: %v", narrow)
+	}
+	for _, tool := range DefaultAllowedTools {
+		if tool == "Read" {
+			continue
+		}
+		if contains(narrow, tool) {
+			t.Fatalf("explicit base must replace the defaults, but found %q", tool)
+		}
+	}
+	if !contains(narrow, "PowerShell(npm test *)") {
+		t.Errorf("explicit-base path should also mirror shells: %v", narrow)
+	}
+
+	// PowerShell extras mirror back to Bash too.
+	mirrored := ResolveAllowedTools([]string{"Read"}, []string{"PowerShell(cargo test *)"})
+	if !contains(mirrored, "Bash(cargo test *)") {
+		t.Errorf("PowerShell extra was not mirrored to Bash: %v", mirrored)
+	}
+
+	// Options plumbing: Run merges ExtraAllowedTools onto the defaults.
+	optsAll := ResolveAllowedTools(nil, []string{"Bash(npm run lint *)"})
+	if !contains(optsAll, "Bash(npm run lint *)") || !contains(optsAll, "Bash(go test *)") {
+		t.Errorf("ExtraAllowedTools must keep defaults and add the extra: %v", optsAll)
+	}
+}
+
+// --- 3. applyHeadlessGuardrail -------------------------------------------
+
+func TestApplyHeadlessGuardrailInjectsOnceAndSkipsPlanOrResume(t *testing.T) {
+	const body = "Do the thing."
+
+	fresh := applyHeadlessGuardrail(body, "acceptEdits", "")
+	if !strings.Contains(fresh, "HEADLESS PUP GUARDRAIL") {
+		t.Fatalf("expected guardrail injected for a fresh acceptEdits run: %q", fresh)
+	}
+	if !strings.HasSuffix(fresh, body) {
+		t.Fatalf("guardrail must be prepended, not appended: %q", fresh)
+	}
+
+	if got := applyHeadlessGuardrail(body, "plan", ""); got != body {
+		t.Errorf("plan mode has no tools to deny; expected no guardrail, got %q", got)
+	}
+	if got := applyHeadlessGuardrail(body, "acceptEdits", "sess-1"); got != body {
+		t.Errorf("a resumed session already carries the hint; expected no guardrail, got %q", got)
+	}
+
+	already := applyHeadlessGuardrail(body, "acceptEdits", "")
+	if got := applyHeadlessGuardrail(already, "acceptEdits", ""); got != already {
+		t.Errorf("expected an already-guarded prompt to be left untouched")
+	}
+}
+
+// --- 4. buildWrapUpArgs --------------------------------------------------
+
+func TestBuildWrapUpArgsDisablesToolsWithoutPlanMode(t *testing.T) {
+	args := buildWrapUpArgs("sess-9", "high")
+	joined := strings.Join(args, " ")
+
+	if !argValueEquals(args, "--resume", "sess-9") {
+		t.Errorf("expected --resume sess-9: %v", args)
+	}
+	if !argValueEquals(args, "--tools", "") {
+		t.Errorf(`expected --tools "" so every built-in tool is off: %v`, args)
+	}
+	if !argValueEquals(args, "--max-turns", "1") {
+		t.Errorf("expected --max-turns 1 for a report-only turn: %v", args)
+	}
+	if strings.Contains(joined, "permission-mode") {
+		t.Errorf("wrap-up must not enter plan mode (plan mode refuses the report turn): %v", args)
+	}
+	if !argValueEquals(args, "--effort", "high") {
+		t.Errorf("expected --effort to be forwarded: %v", args)
+	}
+	if !argValueEquals(args, "--output-format", "stream-json") {
+		t.Errorf("expected stream-json output so the wrap-up result is parsed: %v", args)
+	}
+
+	noEffort := buildWrapUpArgs("sess-9", "")
+	if strings.Contains(strings.Join(noEffort, " "), "--effort") {
+		t.Errorf("empty effort should omit --effort: %v", noEffort)
+	}
+}
+
+// --- 5. mergeResultUsage ------------------------------------------------
+
+func TestMergeResultUsageAccumulatesAcrossWrapUp(t *testing.T) {
+	mainRun := map[string]interface{}{
+		"subtype":        "error_max_turns",
+		"is_error":       true,
+		"result":         "still working",
+		"num_turns":      float64(30),
+		"duration_ms":    float64(60_000),
+		"total_cost_usd": float64(0.50),
+		"usage": map[string]interface{}{
+			usageTokens:        float64(1000),
+			usageCacheCreation: float64(200),
+			usageCacheRead:     float64(5000),
+			usageOutput:        float64(300),
+		},
+	}
+	wrapUp := map[string]interface{}{
+		"subtype":        "success",
+		"is_error":       false,
+		"result":         "final report",
+		"num_turns":      float64(1),
+		"duration_ms":    float64(4_000),
+		"total_cost_usd": float64(0.60),
+		"usage": map[string]interface{}{
+			usageTokens:        float64(50),
+			usageCacheCreation: float64(0),
+			usageCacheRead:     float64(400),
+			usageOutput:        float64(120),
+		},
+	}
+
+	merged := mergeResultUsage(nil, mainRun, true)
+	if merged["hit_max_turns"] != true {
+		t.Fatalf("expected hit_max_turns recorded on the first result")
+	}
+	merged = mergeResultUsage(merged, wrapUp, true)
+	merged = mergeResultUsage(merged, map[string]interface{}{"num_turns": float64(1)}, true)
+
+	if merged["hit_max_turns"] != true {
+		t.Errorf("hit_max_turns lost after merge: %v", merged)
+	}
+	if sub, _ := merged["subtype"].(string); sub != "error_max_turns" {
+		t.Errorf("expected subtype error_max_turns preserved, got %q", sub)
+	}
+	if got := numVal(merged["num_turns"]); got != 32 {
+		t.Errorf("expected num_turns 30+1+1 = 32, got %v", got)
+	}
+	if got := numVal(merged["duration_ms"]); got != 64_000 {
+		t.Errorf("expected duration_ms 60000+4000 = 64000, got %v", got)
+	}
+
+	usage, ok := merged["usage"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("expected a nested usage object, got %T", merged["usage"])
+	}
+	for key, want := range map[string]int64{
+		usageTokens:        1050,
+		usageCacheCreation: 200,
+		usageCacheRead:     5400,
+		usageOutput:        420,
+	} {
+		if got := usageInt(merged, key); got != want {
+			t.Errorf("expected %s = %d, got %d", key, want, got)
+		}
+		if got, _ := usage[key].(int64); got != want {
+			t.Errorf("expected the flushed %s key to be an int64 %d, got %T", key, want, usage[key])
+		}
+	}
+
+	// The wrap-up --resume reports cumulative cost >= the main run's; keep the larger.
+	if got := numVal(merged["total_cost_usd"]); got != 0.60 {
+		t.Errorf("expected cumulative total_cost_usd 0.60, got %v", got)
+	}
+	if isErr, _ := merged["is_error"].(bool); isErr {
+		t.Errorf("expected the latest is_error (false) to win")
+	}
+
+	// A wrap-up that lost the cost keeps the previous value verbatim.
+	noCost := mergeResultUsage(mainRun, map[string]interface{}{"num_turns": float64(1)}, true)
+	if got, _ := noCost["total_cost_usd"].(float64); got != 0.50 {
+		t.Errorf("expected the previous cost preserved when the wrap-up omits it, got %v", got)
+	}
+}
+
+func TestMergeResultUsageKeepsTokenTotalsAcrossThreeResults(t *testing.T) {
+	prev := mergeResultUsage(nil, map[string]interface{}{
+		"num_turns": float64(2),
+		"usage":     map[string]interface{}{usageTokens: float64(100)},
+	}, false)
+	// A later pass must add to the already-accumulated counters rather than
+	// resetting them to whatever the new event alone reported.
+	got := mergeResultUsage(prev, map[string]interface{}{
+		"num_turns": float64(3),
+		"usage":     map[string]interface{}{usageTokens: float64(7)},
+	}, false)
+	if n := usageInt(got, usageTokens); n != 107 {
+		t.Errorf("expected 100+7 = 107 input tokens, got %d", n)
+	}
+	if n := numVal(got["num_turns"]); n != 5 {
+		t.Errorf("expected num_turns 2+3 = 5, got %v", n)
+	}
+	if prev["hit_max_turns"] == true {
+		t.Errorf("hit_max_turns must not be set on a clean run")
+	}
+}
+
+// --- 6. resolveFinalStatus ----------------------------------------------
+
+func TestResolveFinalStatusTable(t *testing.T) {
+	cases := []struct {
+		name          string
+		exitCode      int
+		hitMaxTurns   bool
+		wrapAttempted bool
+		wrapExitCode  int
+		out           string
+		want          string
+	}{
+		{"max turns with a successful wrap-up report", 1, true, true, 0, "final report", "partial"},
+		{"max turns, wrap-up unattempted, last text kept", 1, true, false, 0, "last assistant text", "partial"},
+		{"max turns with a failed wrap-up", 1, true, true, 1, "final report", "failed"},
+		{"max turns with empty output", 1, true, true, 0, "   ", "failed"},
+		{"clean exit with output", 0, false, false, 0, "All done.", "done"},
+		{"clean exit with empty output", 0, false, false, 0, "", "failed"},
+		{"real error with output", 2, false, false, 0, "partial text", "failed"},
+		{"non-zero exit that also hit max turns", 1, true, true, 0, "", "failed"},
+	}
+	for _, tc := range cases {
+		got := resolveFinalStatus(tc.exitCode, tc.hitMaxTurns, tc.wrapAttempted, tc.wrapExitCode, tc.out)
+		if got != tc.want {
+			t.Errorf("%s: resolveFinalStatus(%d, %v, %v, %d, %q) = %q, want %q",
+				tc.name, tc.exitCode, tc.hitMaxTurns, tc.wrapAttempted, tc.wrapExitCode, tc.out, got, tc.want)
+		}
+	}
+}
+
+// --- 7. Progress stderr emission & incremental meta flushing -------------
+
+func TestHandleStreamLineEmitsProgressAndFlushesIncrementalMeta(t *testing.T) {
+	dir := t.TempDir()
+	metaPath := filepath.Join(dir, "prog.meta.json")
+	eventsPath := filepath.Join(dir, "prog.events.jsonl")
+	meta := &Meta{RunID: "prog", Label: "Progress", Status: "running", StartedAt: isoNow()}
+	if err := writeMeta(metaPath, meta); err != nil {
+		t.Fatal(err)
+	}
+
+	var buf safeBuffer
+	state := newStreamState()
+	state.progressWriter = &buf
+	state.startTime = time.Now().Add(-3 * time.Second)
+	state.progressInterval = 0 // emit on every assistant event
+
+	handleStreamLine(`{"type":"assistant","session_id":"sess-prog","message":{"id":"msg_1","usage":{"input_tokens":10,"output_tokens":2},"content":[{"type":"tool_use","name":"Read"}]}}`, metaPath, eventsPath, meta, state)
+	first := buf.String()
+	if !strings.Contains(first, "turn 1") {
+		t.Fatalf("expected a turn-1 progress line on stderr, got %q", first)
+	}
+	if !strings.Contains(first, "Read") {
+		t.Errorf("expected the last tool name in the progress line, got %q", first)
+	}
+
+	// Streaming chunks repeat a message id: no extra turn, but tokens keep growing.
+	handleStreamLine(`{"type":"assistant","session_id":"sess-prog","message":{"id":"msg_1","usage":{"input_tokens":10,"output_tokens":9},"content":[{"type":"tool_use","name":"Grep"}]}}`, metaPath, eventsPath, meta, state)
+	if state.turns != 1 {
+		t.Errorf("expected repeated msg_1 chunks to count as one turn, got %d", state.turns)
+	}
+	if got := state.liveTokenTotals().outputTokens; got != 9 {
+		t.Errorf("expected the max output_tokens across chunks = 9, got %d", got)
+	}
+	if state.lastTool != "Grep" {
+		t.Errorf("expected the newest tool name to win, got %q", state.lastTool)
+	}
+
+	handleStreamLine(`{"type":"assistant","session_id":"sess-prog","message":{"id":"msg_2","content":[{"type":"text","text":"done"}]}}`, metaPath, eventsPath, meta, state)
+	if state.turns != 2 {
+		t.Errorf("expected a new message id to advance to turn 2, got %d", state.turns)
+	}
+	if state.lastAssistantText != "done" {
+		t.Errorf("expected the assistant text captured, got %q", state.lastAssistantText)
+	}
+
+	// Thinking-token deltas accumulate into the incremental meta.
+	handleStreamLine(`{"type":"system","subtype":"thinking_tokens","estimated_tokens_delta":120}`, metaPath, eventsPath, meta, state)
+	if state.thinkingTokens != 120 {
+		t.Fatalf("expected 120 thinking tokens, got %d", state.thinkingTokens)
+	}
+	state.flushIncrementalMeta(metaPath, meta, true)
+
+	loaded := readMeta(t, metaPath)
+	if n := usageInt(loaded.Usage, usageTokens); n != 10 {
+		t.Errorf("expected 10 input tokens flushed, got %d", n)
+	}
+	if n := usageInt(loaded.Usage, usageOutput); n != 9 {
+		t.Errorf("expected 9 output tokens flushed, got %d", n)
+	}
+	if n := numVal(loaded.Usage["num_turns"]); n != 2 {
+		t.Errorf("expected num_turns 2 flushed, got %v", n)
+	}
+	if n := numVal(loaded.Usage["estimated_thinking_tokens"]); n != 120 {
+		t.Errorf("expected estimated_thinking_tokens 120, got %v", n)
+	}
+	if n := numVal(loaded.Usage["duration_ms"]); n <= 0 {
+		t.Errorf("expected a positive duration_ms, got %v", n)
+	}
+
+	// A later result event must win over the live counters and never be zeroed by them.
+	handleStreamLine(`{"type":"result","subtype":"success","result":"ok","num_turns":4,"duration_ms":9000,"total_cost_usd":0.02,"usage":{"input_tokens":500,"output_tokens":80}}`, metaPath, eventsPath, meta, state)
+	state.turns = 0
+	state.thinkingTokens = 0
+	state.liveTokens = map[string]tokenCounts{}
+	state.flushIncrementalMeta(metaPath, meta, true)
+
+	loaded = readMeta(t, metaPath)
+	if n := usageInt(loaded.Usage, usageTokens); n != 500 {
+		t.Errorf("expected result usage 500 to survive the live flush, got %d", n)
+	}
+	if n := usageInt(loaded.Usage, usageOutput); n != 80 {
+		t.Errorf("expected result usage 80 to survive the live flush, got %d", n)
+	}
+	if n := numVal(loaded.Usage["num_turns"]); n != 4 {
+		t.Errorf("expected num_turns 4 from the result event to be kept, got %v", n)
+	}
+
+	// Non-JSON output is echoed to stderr as an event, not parsed as a frame.
+	handleStreamLine("  not json at all  ", metaPath, eventsPath, meta, state)
+	if !strings.Contains(buf.String(), "not json at all") {
+		t.Errorf("expected the raw line echoed to stderr, got %q", buf.String())
+	}
+	evData, err := os.ReadFile(eventsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(evData), "harness_stderr") {
+		t.Errorf("expected stray stderr wrapped as a harness_stderr event")
+	}
+	if !strings.Contains(string(evData), "not json at all") {
+		t.Errorf("expected the raw line preserved in the event log")
+	}
+}
+
+func TestRunHeartbeatEmitsWhenIdleThenStops(t *testing.T) {
+	var buf safeBuffer
+	state := newStreamState()
+	state.progressWriter = &buf
+	state.startTime = time.Now().Add(-120 * time.Second)
+	state.heartbeatInterval = 5 * time.Millisecond
+	state.turns = 3
+	state.lastTool = "Bash"
+
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		runHeartbeat(state, stop)
+		close(done)
+	}()
+
+	waitFor(t, &buf, "heartbeat")
+	out := buf.String()
+	if !strings.Contains(out, "turn 3") {
+		t.Errorf("expected the heartbeat to name the turn, got %q", out)
+	}
+	if !strings.Contains(out, "Bash") {
+		t.Errorf("expected the heartbeat to name the last tool, got %q", out)
+	}
+
+	close(stop)
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("runHeartbeat did not return after its stop channel closed")
+	}
+}
+
+// safeBuffer is an io.Writer a background goroutine can write to while the test
+// reads it, which keeps the progress/heartbeat tests race-free under -race.
+type safeBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (s *safeBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.buf.Write(p)
+}
+
+func (s *safeBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.buf.String()
+}
+
+func waitFor(t *testing.T, buf *safeBuffer, needle string) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if strings.Contains(buf.String(), needle) {
+			return
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %q in output %q", needle, buf.String())
+}
+
+func readMeta(t *testing.T, path string) *Meta {
+	t.Helper()
+	b, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var loaded Meta
-	if err := json.Unmarshal(metaBytes, &loaded); err != nil {
+	if err := json.Unmarshal(b, &loaded); err != nil {
 		t.Fatal(err)
 	}
-	if loaded.Usage["total_cost_usd"] != 0.012 {
-		t.Fatalf("expected total_cost_usd 0.012 in meta, got %v", loaded.Usage["total_cost_usd"])
+	return &loaded
+}
+
+func contains(list []string, want string) bool {
+	return countOf(list, want) > 0
+}
+
+func sameStrings(got, want []string) bool {
+	if len(got) != len(want) {
+		return false
 	}
+	for i := range got {
+		if got[i] != want[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func countOf(list []string, want string) int {
+	n := 0
+	for _, item := range list {
+		if item == want {
+			n++
+		}
+	}
+	return n
+}
+
+func firstIndex(list []string, want string) int {
+	for i, item := range list {
+		if item == want {
+			return i
+		}
+	}
+	return -1
+}
+
+// argValueEquals reports whether args carries `name` with the exact `value`,
+// in either the two-argument or the `name=value` form.
+func argValueEquals(args []string, name, value string) bool {
+	for i, arg := range args {
+		if arg == name && i+1 < len(args) && args[i+1] == value {
+			return true
+		}
+		if strings.HasPrefix(arg, name+"=") && strings.TrimPrefix(arg, name+"=") == value {
+			return true
+		}
+	}
+	return false
 }

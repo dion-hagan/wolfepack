@@ -22,27 +22,261 @@ import (
 	"github.com/dion-hagan/wolfepack/packages/howl/internal/theme"
 )
 
+// safeShellPatterns are the commands a headless Pup may run for free. Nothing
+// here writes to a remote or deletes: destructive or remote-mutating verbs
+// (git push/reset/clean/commit/merge, rm, ...) stay out on purpose, because a
+// headless Pup must never be handed them for free. Each pattern is granted on
+// both shells; the HTTP pair is separate because Bash and PowerShell spell it
+// differently.
+var safeShellPatterns = []string{
+	"python -m unittest *",
+	"python -m pytest *",
+	"pytest *",
+	"python scripts/check.py *",
+	"python scripts/*",
+	"python -m *",
+	"go test *",
+	"go vet *",
+	"go build *",
+	"ruff *",
+	"deno task *",
+	"git status*",
+	"git diff*",
+	"git -C * status*",
+	"git -C * diff*",
+	"git --no-pager status*",
+	"git --no-pager diff*",
+	"git log*",
+	"git show*",
+	"git -C * log*",
+	"git -C * show*",
+}
+
 // DefaultAllowedTools mirrors packrun.ps1's pre-approved read/edit/test/git tools.
-var DefaultAllowedTools = []string{
-	"Read", "Edit", "Write", "Glob", "Grep",
-	"Bash(python -m unittest *)",
-	"Bash(python -m pytest *)",
-	"Bash(pytest *)",
-	"Bash(python scripts/check.py *)",
-	"Bash(ruff *)",
-	"Bash(deno task *)",
-	"Bash(curl *)",
-	"Bash(git status*)",
-	"Bash(git diff*)",
-	"PowerShell(python -m unittest *)",
-	"PowerShell(python -m pytest *)",
-	"PowerShell(pytest *)",
-	"PowerShell(python scripts/check.py *)",
-	"PowerShell(ruff *)",
-	"PowerShell(deno task *)",
-	"PowerShell(Invoke-RestMethod *)",
-	"PowerShell(git status*)",
-	"PowerShell(git diff*)",
+var DefaultAllowedTools = buildDefaultAllowedTools()
+
+func buildDefaultAllowedTools() []string {
+	tools := []string{"Read", "Edit", "Write", "Glob", "Grep"}
+	for _, pattern := range safeShellPatterns {
+		tools = append(tools, "Bash("+pattern+")", "PowerShell("+pattern+")")
+	}
+	return append(tools, "Bash(curl *)", "PowerShell(Invoke-RestMethod *)")
+}
+
+// shellRuleTwins lists the rules whose other-shell spelling is not a straight
+// prefix swap: PowerShell reaches HTTP through Invoke-RestMethod, not curl.
+var shellRuleTwins = map[string]string{
+	"Bash(curl *)":                    "PowerShell(Invoke-RestMethod *)",
+	"PowerShell(Invoke-RestMethod *)": "Bash(curl *)",
+}
+
+// mirrorShellRule returns the same rule expressed for the other shell, or ""
+// for a rule that names no shell.
+func mirrorShellRule(tool string) string {
+	if twin, ok := shellRuleTwins[tool]; ok {
+		return twin
+	}
+	switch {
+	case strings.HasPrefix(tool, "Bash("):
+		return "PowerShell(" + strings.TrimPrefix(tool, "Bash(")
+	case strings.HasPrefix(tool, "PowerShell("):
+		return "Bash(" + strings.TrimPrefix(tool, "PowerShell(")
+	}
+	return ""
+}
+
+// ResolveAllowedTools merges extra tools onto base (or the defaults when base
+// is empty), trimming blanks and deduplicating while preserving order. The
+// result always names both the Bash and PowerShell form of every rule, so a
+// tool granted on one shell is never silently unavailable on the other.
+func ResolveAllowedTools(base, extra []string) []string {
+	out := make([]string, 0, len(base)+len(extra))
+	if len(base) > 0 {
+		out = append(out, base...)
+	} else {
+		out = append(out, DefaultAllowedTools...)
+	}
+	seen := make(map[string]bool, len(out))
+	for _, tool := range out {
+		seen[tool] = true
+	}
+	for _, tool := range extra {
+		tool = strings.TrimSpace(tool)
+		if tool == "" || seen[tool] {
+			continue
+		}
+		seen[tool] = true
+		out = append(out, tool)
+	}
+	return ensureAllPlatforms(out)
+}
+
+func ensureAllPlatforms(tools []string) []string {
+	out := make([]string, 0, len(tools)*2)
+	seen := make(map[string]bool, len(tools)*2)
+	add := func(tool string) {
+		if tool == "" || seen[tool] {
+			return
+		}
+		seen[tool] = true
+		out = append(out, tool)
+	}
+	for _, tool := range tools {
+		add(tool)
+		add(mirrorShellRule(tool))
+	}
+	return out
+}
+
+// headlessGuardrailHint steers headless Pups away from shell pipelines that
+// trip approval denials, and away from denial-retry loops.
+const headlessGuardrailHint = "[HEADLESS PUP GUARDRAIL: Prefer native Read, Grep, and Glob tools over shell pipelines for searching/inspecting files. If a shell command is denied for approval, never retry it more than once — switch to native tools or report the limitation.]"
+
+// applyHeadlessGuardrail prepends the headless guardrail hint once for fresh
+// non-plan runs: plan mode has no tools to deny, and resumed sessions already
+// carry the hint (or their own contracts) from the first invocation.
+func applyHeadlessGuardrail(promptText, permMode, resumeSessionID string) string {
+	if permMode == "plan" || resumeSessionID != "" || strings.Contains(promptText, "HEADLESS PUP GUARDRAIL") {
+		return promptText
+	}
+	return headlessGuardrailHint + "\n\n" + promptText
+}
+
+// buildWrapUpArgs builds the tool-free single-turn args for the MaxTurns
+// wrap-up call. `--tools ""` disables all built-in tools without entering plan
+// mode (plan mode would write plan files and refuse the report turn).
+func buildWrapUpArgs(sessionID, effort string) []string {
+	args := []string{
+		"-p", "--resume", sessionID,
+		"--tools", "",
+		"--max-turns", "1",
+		"--output-format", "stream-json",
+		"--verbose",
+	}
+	if effort != "" {
+		args = append(args, "--effort", effort)
+	}
+	return args
+}
+
+// resolveFinalStatus maps the run outcome onto meta.status. A MaxTurns run
+// whose wrap-up still produced a report is "partial", not "failed": the work
+// happened, only the turn budget ran out.
+func resolveFinalStatus(exitCode int, hitMaxTurns, wrapAttempted bool, wrapExitCode int, resolvedOut string) string {
+	out := strings.TrimSpace(resolvedOut)
+	if hitMaxTurns && out != "" && (!wrapAttempted || wrapExitCode == 0) {
+		return "partial"
+	}
+	if exitCode == 0 && out != "" {
+		return "done"
+	}
+	return "failed"
+}
+
+const (
+	usageTokens        = "input_tokens"
+	usageCacheCreation = "cache_creation_input_tokens"
+	usageCacheRead     = "cache_read_input_tokens"
+	usageOutput        = "output_tokens"
+)
+
+// usageInt reads a token counter from m, preferring the nested "usage" object
+// (the shape Claude emits and WolfeDen reads) and falling back to m itself.
+// Values may be JSON numbers (float64) or counters this package already
+// accumulated (int64), so chained merges never silently reset to zero.
+func usageInt(m map[string]interface{}, key string) int64 {
+	wrap, _ := m["usage"].(map[string]interface{})
+	if wrap == nil {
+		wrap = m
+	}
+	switch v := wrap[key].(type) {
+	case float64:
+		return int64(v)
+	case int64:
+		return v
+	}
+	return 0
+}
+
+// mergeResultUsage accumulates usage across multiple `result` events (the main
+// run's error_max_turns followed by the wrap-up call's success) instead of
+// letting the wrap-up overwrite the main run's counters.
+func mergeResultUsage(prev, ev map[string]interface{}, hitMaxTurns bool) map[string]interface{} {
+	if prev == nil {
+		out := map[string]interface{}{
+			"usage":          ev["usage"],
+			"total_cost_usd": ev["total_cost_usd"],
+			"num_turns":      ev["num_turns"],
+			"duration_ms":    ev["duration_ms"],
+			"is_error":       ev["is_error"],
+			"subtype":        ev["subtype"],
+		}
+		if hitMaxTurns {
+			out["hit_max_turns"] = true
+			out["subtype"] = "error_max_turns"
+		}
+		return out
+	}
+
+	out := make(map[string]interface{}, len(prev)+2)
+	for k, v := range prev {
+		out[k] = v
+	}
+
+	// Token counters belong inside the nested "usage" object, so make sure it
+	// exists (and is a copy, never the event's own map) before accumulating.
+	wrap, ok := out["usage"].(map[string]interface{})
+	if !ok {
+		wrap = map[string]interface{}{}
+		out["usage"] = wrap
+	} else {
+		merged := make(map[string]interface{}, len(wrap)+4)
+		for k, v := range wrap {
+			merged[k] = v
+		}
+		wrap = merged
+		out["usage"] = merged
+	}
+	for _, key := range []string{usageTokens, usageCacheCreation, usageCacheRead, usageOutput} {
+		wrap[key] = usageInt(out, key) + usageInt(ev, key)
+	}
+
+	// Wrap-up sessions resume the same Claude session, so its result carries
+	// cumulative turns/duration; sum regardless so nothing undercounts.
+	out["num_turns"] = numVal(prev["num_turns"]) + numVal(ev["num_turns"])
+	out["duration_ms"] = numVal(prev["duration_ms"]) + numVal(ev["duration_ms"])
+
+	// Claude --resume reports cumulative session cost: take ev's cost when it
+	// grew on its own, otherwise sum so nothing undercounts. The original value
+	// is kept verbatim whenever no summing is needed.
+	evCost, hasEvCost := ev["total_cost_usd"]
+	switch {
+	case !hasEvCost:
+		out["total_cost_usd"] = prev["total_cost_usd"]
+	case numVal(evCost) >= numVal(prev["total_cost_usd"]):
+		out["total_cost_usd"] = evCost
+	default:
+		out["total_cost_usd"] = numVal(prev["total_cost_usd"]) + numVal(evCost)
+	}
+
+	if hitMaxTurns {
+		out["hit_max_turns"] = true
+		if sub, _ := out["subtype"].(string); sub != "error_max_turns" {
+			out["subtype"] = "error_max_turns"
+		}
+	}
+	if isErr, ok := ev["is_error"]; ok {
+		out["is_error"] = isErr
+	}
+	return out
+}
+
+// numVal coerces a JSON number (float64) or nil into float64 for summing.
+func numVal(v interface{}) float64 {
+	if f, ok := v.(float64); ok {
+		return f
+	}
+	return 0
 }
 
 var (
@@ -54,22 +288,23 @@ var (
 
 // Options configures one `howl run` Pup execution.
 type Options struct {
-	Model           string
-	ModelExplicit   bool
-	Task            string
-	TaskFile        string
-	Cwd             string
-	PermissionMode  string
-	Label           string
-	RunID           string
-	ResumeSessionID string
-	Sender          string
-	ParentSessionID string
-	Role            string
-	Effort          string
-	ForceModel      bool
-	MaxTurns        int
-	AllowedTools    []string
+	Model             string
+	ModelExplicit     bool
+	Task              string
+	TaskFile          string
+	Cwd               string
+	PermissionMode    string
+	Label             string
+	RunID             string
+	ResumeSessionID   string
+	Sender            string
+	ParentSessionID   string
+	Role              string
+	Effort            string
+	ForceModel        bool
+	MaxTurns          int
+	AllowedTools      []string
+	ExtraAllowedTools []string
 
 	// Paths overrides (auto-resolved if empty).
 	RepoRoot     string
@@ -105,6 +340,7 @@ type Meta struct {
 	ReviewerScopeGate bool                   `json:"reviewer_scope_gate"`
 	SessionID         *string                `json:"session_id"`
 	Usage             map[string]interface{} `json:"usage"`
+	HitMaxTurns       bool                   `json:"hit_max_turns,omitempty"`
 }
 
 // Result captures the final outcome of a Pup run.
@@ -246,9 +482,7 @@ func Run(opts Options) (Result, error) {
 	if opts.MaxTurns <= 0 {
 		opts.MaxTurns = 30
 	}
-	if len(opts.AllowedTools) == 0 {
-		opts.AllowedTools = DefaultAllowedTools
-	}
+	opts.AllowedTools = ResolveAllowedTools(opts.AllowedTools, opts.ExtraAllowedTools)
 	if opts.Cwd == "" {
 		wd, err := os.Getwd()
 		if err != nil {
@@ -346,6 +580,7 @@ func Run(opts Options) (Result, error) {
 	if dec.PromptPrefix != "" && !strings.Contains(promptText, "LOW-SPEND") && !strings.Contains(promptText, "INCIDENT-WATCH ONLY") {
 		promptText = dec.PromptPrefix + "\n\n" + promptText
 	}
+	promptText = applyHeadlessGuardrail(promptText, opts.PermissionMode, opts.ResumeSessionID)
 
 	nowStamp := isoNow()
 	meta := Meta{
@@ -423,26 +658,21 @@ func Run(opts Options) (Result, error) {
 	fmt.Fprintf(os.Stderr, "%s\n", t.Cyan.Render(fmt.Sprintf("[howl] model=%s mode=%s cwd=%s", tag, opts.PermissionMode, opts.Cwd)))
 
 	startTime := time.Now()
-	state := &streamState{}
+	state := newStreamState()
+	state.startTime = startTime
 	exitCode := invokeWorkerCLI(paths, opts, dec.ResolvedModel, promptText, claudeArgs, metaPath, eventsPath, &meta, state)
 
+	wrapAttempted := false
+	wrapExitCode := 0
 	if state.hitMaxTurns && strings.TrimSpace(state.finalResultText) == "" {
 		msg := fmt.Sprintf("Worker reached MaxTurns (%d) without a final report — requesting a read-only wrap-up summary.", opts.MaxTurns)
 		_ = appendStderrEvent(eventsPath, msg)
 		fmt.Fprintf(os.Stderr, "%s\n", t.Gold.Render("[howl] "+msg))
 		if meta.SessionID != nil && *meta.SessionID != "" {
-			wrapArgs := []string{
-				"-p", "--resume", *meta.SessionID,
-				"--permission-mode", "plan",
-				"--max-turns", "2",
-				"--output-format", "stream-json",
-				"--verbose",
-			}
-			if opts.Effort != "" {
-				wrapArgs = append(wrapArgs, "--effort", opts.Effort)
-			}
+			wrapAttempted = true
+			wrapArgs := buildWrapUpArgs(*meta.SessionID, opts.Effort)
 			wrapPrompt := fmt.Sprintf("You reached your turn limit (%d turns). Without calling any more tools, write a concise final report: (1) what you completed, (2) files modified, (3) test/check results so far, and (4) anything still unfinished.", opts.MaxTurns)
-			_ = invokeWorkerCLI(paths, opts, dec.ResolvedModel, wrapPrompt, wrapArgs, metaPath, eventsPath, &meta, state)
+			wrapExitCode = invokeWorkerCLI(paths, opts, dec.ResolvedModel, wrapPrompt, wrapArgs, metaPath, eventsPath, &meta, state)
 		}
 		if gs := gitShortStatus(opts.Cwd); gs != "" {
 			footer := fmt.Sprintf("\n\n[howl] Note: hit MaxTurns (%d). Working tree status:\n%s", opts.MaxTurns, gs)
@@ -469,11 +699,8 @@ func Run(opts Options) (Result, error) {
 
 	elapsed := time.Since(startTime)
 	endStamp := isoNow()
-	if exitCode == 0 {
-		meta.Status = "done"
-	} else {
-		meta.Status = "failed"
-	}
+	meta.Status = resolveFinalStatus(exitCode, state.hitMaxTurns, wrapAttempted, wrapExitCode, resolvedOut)
+	meta.HitMaxTurns = state.hitMaxTurns
 	meta.FinishedAt = &endStamp
 	meta.UpdatedAt = endStamp
 	meta.ExitCode = &exitCode
@@ -482,7 +709,7 @@ func Run(opts Options) (Result, error) {
 	meta.Usage = state.usage
 	_ = writeMeta(metaPath, &meta)
 
-	fmt.Fprintf(os.Stderr, "%s\n", t.Muted.Render(fmt.Sprintf("[howl] finished in %.1fs (exit=%d)", durSec, exitCode)))
+	fmt.Fprintf(os.Stderr, "%s\n", t.Muted.Render(fmt.Sprintf("[howl] finished in %.1fs (status=%s, exit=%d)", durSec, meta.Status, exitCode)))
 
 	outText := state.finalResultText
 	if outText == "" {
@@ -510,6 +737,43 @@ type streamState struct {
 	lastAssistantText string
 	usage             map[string]interface{}
 	hitMaxTurns       bool
+
+	// metaMu serialises meta.json read-modify-writes: stdout and stderr are
+	// scanned concurrently and both call writeMeta.
+	metaMu sync.Mutex
+
+	// Live progress / incremental usage tracking.
+	startTime         time.Time
+	lastProgressEmit  time.Time
+	lastMetaFlush     time.Time
+	turns             int
+	lastTool          string
+	thinkingTokens    int64
+	seenMessageIDs    map[string]bool
+	liveTokens        map[string]tokenCounts
+	accumulatedUsage  map[string]interface{}
+	progressWriter    io.Writer
+	progressInterval  time.Duration
+	heartbeatInterval time.Duration
+}
+
+// tokenCounts holds the per-message usage maxima WolfeDen also tracks
+// (streaming chunks repeat a message id with growing output_tokens).
+type tokenCounts struct {
+	inputTokens   int64
+	cacheCreation int64
+	cacheRead     int64
+	outputTokens  int64
+}
+
+func newStreamState() *streamState {
+	return &streamState{
+		seenMessageIDs:    map[string]bool{},
+		liveTokens:        map[string]tokenCounts{},
+		progressWriter:    os.Stderr,
+		progressInterval:  15 * time.Second,
+		heartbeatInterval: 30 * time.Second,
+	}
 }
 
 func invokeWorkerCLI(paths config.Paths, opts Options, resolvedModel, promptBody string, cliArgs []string, metaPath, eventsPath string, meta *Meta, state *streamState) int {
@@ -573,6 +837,10 @@ func invokeWorkerCLI(paths config.Paths, opts Options, resolvedModel, promptBody
 		return 1
 	}
 
+	stopHB := make(chan struct{})
+	defer close(stopHB)
+	go runHeartbeat(state, stopHB)
+
 	var wg sync.WaitGroup
 	wg.Add(2)
 	scan := func(r io.Reader) {
@@ -612,6 +880,10 @@ func handleStreamLine(line, metaPath, eventsPath string, meta *Meta, state *stre
 		if json.Unmarshal([]byte(trimmed), &ev) == nil {
 			state.mu.Lock()
 			defer state.mu.Unlock()
+			// stdout and stderr are scanned by two goroutines; serialise the
+			// shared meta.json read-modify-write so neither clobbers the other.
+			state.metaMu.Lock()
+			defer state.metaMu.Unlock()
 
 			_ = appendLine(eventsPath, line)
 			if sid, ok := ev["session_id"].(string); ok && sid != "" {
@@ -621,26 +893,19 @@ func handleStreamLine(line, metaPath, eventsPath string, meta *Meta, state *stre
 					_ = writeMeta(metaPath, meta)
 				}
 			}
-			if evType, _ := ev["type"].(string); evType == "assistant" {
-				if msg, ok := ev["message"].(map[string]interface{}); ok {
-					if content, ok := msg["content"].([]interface{}); ok {
-						var sb strings.Builder
-						for _, raw := range content {
-							if blk, ok := raw.(map[string]interface{}); ok {
-								if blk["type"] == "text" {
-									if txt, ok := blk["text"].(string); ok {
-										sb.WriteString(txt)
-									}
-								}
-							}
-						}
-						if sb.Len() > 0 {
-							state.lastAssistantText = sb.String()
-						}
+			evType, _ := ev["type"].(string)
+			switch evType {
+			case "assistant":
+				state.trackAssistantEvent(ev)
+				state.emitProgress()
+				state.flushIncrementalMeta(metaPath, meta, false)
+			case "system":
+				if subtype, _ := ev["subtype"].(string); subtype == "thinking_tokens" {
+					if delta, ok := ev["estimated_tokens_delta"].(float64); ok && delta > 0 {
+						state.thinkingTokens += int64(delta)
 					}
 				}
-			}
-			if evType, _ := ev["type"].(string); evType == "result" {
+			case "result":
 				subtype, _ := ev["subtype"].(string)
 				if subtype == "error_max_turns" {
 					state.hitMaxTurns = true
@@ -648,15 +913,10 @@ func handleStreamLine(line, metaPath, eventsPath string, meta *Meta, state *stre
 				if resStr, ok := ev["result"].(string); ok && resStr != "" {
 					state.finalResultText = resStr
 				}
-				state.usage = map[string]interface{}{
-					"usage":          ev["usage"],
-					"total_cost_usd": ev["total_cost_usd"],
-					"num_turns":      ev["num_turns"],
-					"duration_ms":    ev["duration_ms"],
-					"is_error":       ev["is_error"],
-					"subtype":        subtype,
-				}
+				state.accumulatedUsage = mergeResultUsage(state.accumulatedUsage, ev, state.hitMaxTurns)
+				state.usage = state.accumulatedUsage
 				meta.Usage = state.usage
+				meta.HitMaxTurns = state.hitMaxTurns
 				meta.UpdatedAt = isoNow()
 				_ = writeMeta(metaPath, meta)
 			}
@@ -665,7 +925,216 @@ func handleStreamLine(line, metaPath, eventsPath string, meta *Meta, state *stre
 	}
 
 	_ = appendStderrEvent(eventsPath, line)
-	fmt.Fprintln(os.Stderr, line)
+	state.writeStderr(line)
+}
+
+// trackAssistantEvent records turns, the last tool name, and per-message usage
+// maxima from one `assistant` stream event.
+func (s *streamState) trackAssistantEvent(ev map[string]interface{}) {
+	msg, _ := ev["message"].(map[string]interface{})
+	if msg == nil {
+		return
+	}
+	msgID, _ := msg["id"].(string)
+
+	if msgID != "" {
+		if !s.seenMessageIDs[msgID] {
+			s.seenMessageIDs[msgID] = true
+			s.turns++
+		}
+	} else {
+		// Streaming chunks without an id still mark activity.
+		s.turns++
+	}
+
+	if u, ok := msg["usage"].(map[string]interface{}); ok {
+		key := msgID
+		if key == "" {
+			key = fmt.Sprintf("anon-%d", len(s.liveTokens))
+		}
+		prev := s.liveTokens[key]
+		next := tokenCounts{
+			inputTokens:   maxInt64(prev.inputTokens, intFromJSON(u["input_tokens"])),
+			cacheCreation: maxInt64(prev.cacheCreation, intFromJSON(u["cache_creation_input_tokens"])),
+			cacheRead:     maxInt64(prev.cacheRead, intFromJSON(u["cache_read_input_tokens"])),
+			outputTokens:  maxInt64(prev.outputTokens, intFromJSON(u["output_tokens"])),
+		}
+		s.liveTokens[key] = next
+	}
+
+	if content, ok := msg["content"].([]interface{}); ok {
+		var sb strings.Builder
+		for _, raw := range content {
+			blk, ok := raw.(map[string]interface{})
+			if !ok {
+				continue
+			}
+			switch blk["type"] {
+			case "text":
+				if txt, ok := blk["text"].(string); ok {
+					sb.WriteString(txt)
+				}
+			case "tool_use":
+				if name, ok := blk["name"].(string); ok && name != "" {
+					s.lastTool = name
+				}
+			}
+		}
+		if sb.Len() > 0 {
+			s.lastAssistantText = sb.String()
+		}
+	}
+}
+
+// liveTokenTotals sums the per-message maxima into one totals view.
+func (s *streamState) liveTokenTotals() tokenCounts {
+	var tot tokenCounts
+	for _, c := range s.liveTokens {
+		tot.inputTokens += c.inputTokens
+		tot.cacheCreation += c.cacheCreation
+		tot.cacheRead += c.cacheRead
+		tot.outputTokens += c.outputTokens
+	}
+	return tot
+}
+
+// emitProgress writes a throttled stderr progress line for the current turn.
+func (s *streamState) emitProgress() {
+	now := time.Now()
+	if !s.lastProgressEmit.IsZero() && now.Sub(s.lastProgressEmit) < s.progressInterval {
+		return
+	}
+	s.lastProgressEmit = now
+	s.writeProgress(fmt.Sprintf("[howl] turn %d · %s · %ds elapsed", s.turns, s.progressLabel(), int(now.Sub(s.startTime).Seconds())))
+}
+
+// writeProgress emits one progress line to the injected writer (stderr).
+func (s *streamState) writeProgress(text string) {
+	w := s.progressWriter
+	if w == nil {
+		w = os.Stderr
+	}
+	fmt.Fprintln(w, text)
+}
+
+// writeStderr echoes a raw non-JSON line from the worker to the same writer
+// the progress lines use (stderr in production), replacing the process-global
+// stream so the two goroutines share one destination.
+func (s *streamState) writeStderr(text string) {
+	s.writeProgress(text)
+}
+
+// progressLabel picks what to show for the current turn.
+func (s *streamState) progressLabel() string {
+	if s.lastTool != "" {
+		return s.lastTool
+	}
+	return "waiting"
+}
+
+// flushIncrementalMeta writes live turns/duration/token counts into meta.json
+// so stopped runs keep their usage. It never zeroes accumulated `result`
+// usage: existing usage keys are only raised, and a full flush only happens
+// when there is live data (or force is set and nothing was written yet).
+func (s *streamState) flushIncrementalMeta(metaPath string, meta *Meta, force bool) {
+	now := time.Now()
+	if !force && !s.lastMetaFlush.IsZero() && now.Sub(s.lastMetaFlush) < 10*time.Second {
+		return
+	}
+	s.lastMetaFlush = now
+
+	if meta.Usage == nil {
+		meta.Usage = map[string]interface{}{}
+	}
+	tot := s.liveTokenTotals()
+	if tot.inputTokens == 0 && tot.cacheCreation == 0 && tot.cacheRead == 0 && tot.outputTokens == 0 && s.thinkingTokens == 0 {
+		if !force || meta.Usage["num_turns"] != nil {
+			return
+		}
+	}
+	meta.Usage["num_turns"] = s.turns
+	meta.Usage["duration_ms"] = now.Sub(s.startTime).Milliseconds()
+	if s.thinkingTokens > 0 {
+		meta.Usage["estimated_thinking_tokens"] = s.thinkingTokens
+	}
+	if wrap, ok := meta.Usage["usage"].(map[string]interface{}); ok {
+		// Never overwrite accumulated result usage with zeros.
+		mergeLiveTokens(wrap, tot)
+	} else if tot.inputTokens > 0 || tot.cacheCreation > 0 || tot.cacheRead > 0 || tot.outputTokens > 0 {
+		meta.Usage["usage"] = map[string]interface{}{
+			usageTokens:        tot.inputTokens,
+			usageCacheCreation: tot.cacheCreation,
+			usageCacheRead:     tot.cacheRead,
+			usageOutput:        tot.outputTokens,
+		}
+	}
+	meta.UpdatedAt = isoNow()
+	_ = writeMeta(metaPath, meta)
+}
+
+// mergeLiveTokens raises each usage key to at least the live total.
+func mergeLiveTokens(wrap map[string]interface{}, tot tokenCounts) {
+	for key, val := range map[string]int64{
+		usageTokens:        tot.inputTokens,
+		usageCacheCreation: tot.cacheCreation,
+		usageCacheRead:     tot.cacheRead,
+		usageOutput:        tot.outputTokens,
+	} {
+		if val <= 0 {
+			continue
+		}
+		if cur, ok := wrap[key].(float64); ok && int64(cur) >= val {
+			continue
+		}
+		wrap[key] = val
+	}
+}
+
+// runHeartbeat emits a keep-alive line whenever no progress line has fired
+// recently, so watchers can tell a hung run from a busy one.
+func runHeartbeat(state *streamState, stop <-chan struct{}) {
+	interval := state.heartbeatInterval
+	if interval <= 0 {
+		interval = 30 * time.Second
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case <-ticker.C:
+		}
+		state.mu.Lock()
+		idle := time.Since(state.lastProgressEmit)
+		if state.lastProgressEmit.IsZero() {
+			idle = time.Since(state.startTime)
+		}
+		if idle < interval {
+			state.mu.Unlock()
+			continue
+		}
+		state.lastProgressEmit = time.Now()
+		label := state.progressLabel()
+		turns := state.turns
+		elapsed := int(time.Since(state.startTime).Seconds())
+		state.mu.Unlock()
+		state.writeProgress(fmt.Sprintf("[howl] heartbeat · turn %d · %s · %ds elapsed", turns, label, elapsed))
+	}
+}
+
+func maxInt64(a, b int64) int64 {
+	if a > b {
+		return a
+	}
+	return b
+}
+
+func intFromJSON(v interface{}) int64 {
+	if f, ok := v.(float64); ok {
+		return int64(f)
+	}
+	return 0
 }
 
 func writeMeta(path string, meta *Meta) error {
