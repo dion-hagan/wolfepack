@@ -1473,6 +1473,54 @@ select option:checked, select option:hover {
   border-color: rgba(228, 116, 112, 0.52);
   background: rgba(228, 116, 112, 0.16);
 }
+.metric-chip.ctx.fresh {
+  color: var(--emerald);
+  border-color: rgba(107, 196, 140, 0.36);
+  background: rgba(107, 196, 140, 0.11);
+}
+.hdr-compact-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border-radius: 999px;
+  transition: color 0.15s, border-color 0.15s, background 0.15s, opacity 0.15s;
+}
+.hdr-compact-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.hdr-compact-btn.is-fresh {
+  color: var(--emerald);
+  border-color: rgba(107, 196, 140, 0.38);
+  background: rgba(107, 196, 140, 0.10);
+  opacity: 0.9;
+}
+.hdr-more-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.hdr-more-btn {
+  width: 26px;
+  height: 26px;
+  font-size: 14px;
+  line-height: 1;
+  padding: 0;
+}
+.hdr-more-menu {
+  position: fixed;
+  z-index: 65;
+  min-width: 204px;
+  background: var(--elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  padding: 4px;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
+  display: none;
+  flex-direction: column;
+  gap: 2px;
+}
+.hdr-more-menu.open { display: flex; }
 .status-pill {
   display: inline-flex;
   align-items: center;
@@ -2302,6 +2350,99 @@ details.work-step > summary:hover {
 .sys-result.err { border-color: rgba(228, 116, 112, 0.45); color: var(--danger); }
 .sys-result-meta { display: flex; align-items: center; justify-content: space-between; width: 100%; }
 .sys-result-body { width: 100%; margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--border); color: var(--text); }
+
+.compaction-divider {
+  margin: 12px 0;
+  width: 100%;
+}
+.compaction-divider > summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+  user-select: none;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+.compaction-divider > summary::-webkit-details-marker { display: none; }
+.compaction-divider > summary::before,
+.compaction-divider > summary::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}
+.compaction-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 11px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  white-space: nowrap;
+  transition: border-color 0.15s, color 0.15s, background 0.15s;
+}
+.compaction-divider > summary:hover .compaction-pill,
+.compaction-divider[open] > summary .compaction-pill {
+  border-color: var(--border-strong);
+  color: var(--text);
+  background: var(--elevated);
+}
+.compaction-pill .chev {
+  display: inline-block;
+  font-size: 9px;
+  color: var(--dim);
+  transition: transform 0.15s;
+}
+.compaction-divider[open] .compaction-pill .chev {
+  transform: rotate(90deg);
+}
+.compaction-body {
+  margin: 8px auto 2px;
+  max-width: 760px;
+  padding: 10px 13px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.compaction-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--dim);
+}
+.compaction-summary {
+  margin: 0;
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 280px;
+  overflow-y: auto;
+}
+.compaction-empty-note {
+  font-size: 12px;
+  color: var(--muted);
+}
 
 .msg-stderr {
   padding: 9px 13px;
@@ -3651,7 +3792,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
   .header #hdrMismatch { display: none !important; }
   .header #hdrBilling { font-size: 9.5px; padding: 1px 6px; }
   .header #hdrDrawerBtn,
-  .header #hdrHandoffBtn { padding: 3px 7px; font-size: 11px; }
+  .header #hdrCompactBtn { padding: 3px 7px; font-size: 11px; }
   .header #hdrContext { padding: 2px 6px; font-size: 10.5px; }
   .header .status-pill { padding: 2px 7px; font-size: 11px; }
   .thread-scroll { padding: 12px 10px; }
@@ -3765,7 +3906,10 @@ table.usage-table tr:last-child td { border-bottom: none; }
       </div>
       <div class="header-right">
         <div class="header-actions">
-          <button class="btn-ghost" id="hdrHandoffBtn" type="button" title="Compact &amp; handoff into a fresh thread" style="display:none;font-size:11.5px;padding:3px 9px">Handoff</button>
+          <button class="btn-ghost hdr-compact-btn" id="hdrCompactBtn" type="button" title="Compact context in place — keeps this same thread" style="display:none;font-size:11.5px;padding:3px 10px">Compact</button>
+          <div class="hdr-more-wrap" id="hdrMoreWrap" style="display:none">
+            <button class="btn-icon hdr-more-btn" id="hdrMoreBtn" type="button" title="More thread actions" aria-label="More thread actions" aria-haspopup="menu" aria-expanded="false">&#8943;</button>
+          </div>
           <button class="btn-ghost" id="hdrDrawerBtn" type="button" title="Toggle Diff &amp; Terminal drawer (Ctrl+J)" style="display:none;font-size:11.5px;padding:3px 9px">Diff / Shell</button>
           <button class="btn-icon" id="hdrPinBtn" type="button" title="Pin thread" aria-label="Pin thread" style="display:none"></button>
           <button class="btn-icon" id="hdrArchiveBtn" type="button" title="Archive thread" aria-label="Archive thread" style="display:none"></button>
@@ -4714,6 +4858,19 @@ table.usage-table tr:last-child td { border-bottom: none; }
               <span class="overage-pill" id="warmPoolText">0 warm</span>
             </div>
           </div>
+          <div style="display:flex;flex-direction:column;gap:5px;padding-top:6px;border-top:1px solid var(--border)">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+              <label style="display:inline-flex;align-items:center;gap:7px;cursor:pointer;font-size:12.5px;color:var(--text)">
+                <input type="checkbox" id="autoCompactToggle" style="accent-color:var(--emerald);cursor:pointer" checked>
+                <span>Auto-compact long threads</span>
+              </label>
+              <div id="autoCompactThresholdWrap" style="display:inline-flex;align-items:center;gap:8px">
+                <label class="mono" for="autoCompactThresholdInput" style="color:var(--dim)">Auto-compact threshold (%):</label>
+                <input id="autoCompactThresholdInput" type="number" min="50" max="95" step="5" value="75" style="width:64px;background:var(--surface);border:1px solid var(--border);border-radius:7px;padding:3px 7px;font-size:12px;color:var(--text)">
+              </div>
+            </div>
+            <div style="font-size:11.5px;color:var(--muted);padding-left:22px">Automatically rotates managed WolfeDen threads into a fresh backend context at the threshold, keeping all history in the same chat. Native Claude threads use the 1-click Compact button.</div>
+          </div>
         </div>
 
         <div class="settings-card" id="ccrManagerCard">
@@ -5213,6 +5370,10 @@ table.usage-table tr:last-child td { border-bottom: none; }
   </div>
 </div>
 
+<div class="hdr-more-menu" id="hdrMoreMenu" role="menu">
+  <button class="row-menu-item" id="hdrHandoffBtn" type="button" role="menuitem" title="Fork or handoff into a fresh thread">Fork / Handoff to new thread&hellip;</button>
+</div>
+
 <script>
 (function () {
   const QUEUE_LS_KEY = "wolfeden_msg_queues_v1";
@@ -5271,6 +5432,10 @@ table.usage-table tr:last-child td { border-bottom: none; }
     manualUnarchivedCouncils: new Set(),
     autoArchivePups: true,
     autoArchiveCouncils: false,
+    autoCompactEnabled: true,
+    autoCompactThresholdPct: 75,
+    compactInFlight: false,
+    hdrMoreOpen: false,
     showArchived: false,
     workloadGuard: null,
     overloadSnoozedUntil: 0,
@@ -5452,10 +5617,17 @@ table.usage-table tr:last-child td { border-bottom: none; }
     hdrTokens: document.getElementById("hdrTokens"),
     hdrWarm: document.getElementById("hdrWarm"),
     hdrContext: document.getElementById("hdrContext"),
+    hdrCompactBtn: document.getElementById("hdrCompactBtn"),
+    hdrMoreWrap: document.getElementById("hdrMoreWrap"),
+    hdrMoreBtn: document.getElementById("hdrMoreBtn"),
+    hdrMoreMenu: document.getElementById("hdrMoreMenu"),
     hdrHandoffBtn: document.getElementById("hdrHandoffBtn"),
     warmSessionsToggle: document.getElementById("warmSessionsToggle"),
     warmTtlInput: document.getElementById("warmTtlInput"),
     warmPoolText: document.getElementById("warmPoolText"),
+    autoCompactToggle: document.getElementById("autoCompactToggle"),
+    autoCompactThresholdInput: document.getElementById("autoCompactThresholdInput"),
+    autoCompactThresholdWrap: document.getElementById("autoCompactThresholdWrap"),
     handoffModal: document.getElementById("handoffModal"),
     closeHandoffModal: document.getElementById("closeHandoffModal"),
     cancelHandoffBtn: document.getElementById("cancelHandoffBtn"),
@@ -6651,7 +6823,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
       const nr = normalizeRole(s.role);
       if (nr !== "pup" && nr !== "reviewer") continue;
       if (s.status !== "done" && s.status !== "idle") continue;
-      if (state.pinnedIds.has(s.id) || state.manualUnarchivedIds.has(s.id) || state.archivedIds.has(s.id)) continue;
+      if (s.id === state.activeId || state.pinnedIds.has(s.id) || state.manualUnarchivedIds.has(s.id) || state.archivedIds.has(s.id)) continue;
       state.archivedIds.add(s.id);
       added = true;
     }
@@ -7272,6 +7444,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
 
   function updateHeader(meta) {
     if (!meta || state.view !== "threads") {
+      closeHdrMoreMenu();
       el.threadHeader.style.display = "none";
       if (el.threadRoutingBanner) el.threadRoutingBanner.classList.remove("show");
       syncComposerFailoverBanner(null);
@@ -7379,8 +7552,40 @@ table.usage-table tr:last-child td { border-bottom: none; }
     const isArchived = state.archivedIds.has(meta.id);
     el.hdrDrawerBtn.style.display = "inline-flex";
     el.hdrDrawerBtn.classList.toggle("active", state.drawerOpen);
-    if (el.hdrHandoffBtn) {
-      el.hdrHandoffBtn.style.display = meta.cwd ? "inline-flex" : "none";
+    const canCompact = Boolean(meta.cwd && meta.source !== "antigravity" && (meta.source !== "claude" || meta.session_id));
+    if (el.hdrCompactBtn) {
+      if (canCompact) {
+        el.hdrCompactBtn.style.display = "inline-flex";
+        const isRunning = meta.status === "running" || state.replyInFlight;
+        const isFresh = Boolean(meta.has_pending_compaction);
+        const isNativeClaude = meta.source === "claude";
+        el.hdrCompactBtn.classList.toggle("is-fresh", isFresh && !state.compactInFlight && !isRunning);
+        if (state.compactInFlight) {
+          el.hdrCompactBtn.disabled = true;
+          el.hdrCompactBtn.textContent = "Compacting...";
+          el.hdrCompactBtn.title = "Compacting context in place...";
+        } else if (isRunning) {
+          el.hdrCompactBtn.disabled = true;
+          el.hdrCompactBtn.textContent = "Compact";
+          el.hdrCompactBtn.title = "Wait for current turn to finish";
+        } else if (isFresh) {
+          el.hdrCompactBtn.disabled = true;
+          el.hdrCompactBtn.textContent = "Fresh";
+          el.hdrCompactBtn.title = "Fresh context ready for your next message";
+        } else {
+          el.hdrCompactBtn.disabled = false;
+          el.hdrCompactBtn.textContent = "Compact";
+          el.hdrCompactBtn.title = isNativeClaude
+            ? "Run native Claude /compact in this thread"
+            : "Compact context in place — keeps this same thread";
+        }
+      } else {
+        el.hdrCompactBtn.style.display = "none";
+      }
+    }
+    if (el.hdrMoreWrap) {
+      el.hdrMoreWrap.style.display = meta.cwd ? "inline-flex" : "none";
+      if (!meta.cwd) closeHdrMoreMenu();
     }
     el.hdrPinBtn.style.display = "inline-flex";
     el.hdrPinBtn.classList.toggle("active", isPinned);
@@ -7414,13 +7619,23 @@ table.usage-table tr:last-child td { border-bottom: none; }
     const ctxUsed = Number(st.context_used_tokens || 0);
     const ctxWin = Number(st.context_window_tokens || 0);
     if (el.hdrContext) {
-      if (ctxUsed > 0 && ctxWin > 0) {
+      const compactAt = Math.max(50, Math.min(95, Number(state.autoCompactThresholdPct || 75)));
+      const autoCompactOn = state.autoCompactEnabled !== false;
+      if (meta.has_pending_compaction && ctxUsed === 0) {
+        el.hdrContext.style.display = "inline-flex";
+        el.hdrContext.textContent = "Fresh ctx";
+        el.hdrContext.className = "metric-chip ctx fresh";
+        el.hdrContext.title = "Context compacted in place — next reply starts with a fresh window";
+      } else if (ctxUsed > 0 && ctxWin > 0) {
         el.hdrContext.style.display = "inline-flex";
         el.hdrContext.textContent = ctxPct.toFixed(ctxPct >= 10 ? 0 : 1) + "% ctx";
         const lowOn = Boolean(state.spendGuard && state.spendGuard.effective_low_spend);
         const warnAt = lowOn ? 45 : 55;
-        el.hdrContext.className = "metric-chip ctx" + (ctxPct >= 75 ? " danger" : (ctxPct >= warnAt ? " warn" : ""));
-        el.hdrContext.title = fmtTokens(ctxUsed) + " / " + fmtTokens(ctxWin) + " context used" + (ctxPct >= warnAt ? " — consider 1-click Handoff" : "");
+        el.hdrContext.className = "metric-chip ctx" + (ctxPct >= compactAt ? " danger" : (ctxPct >= warnAt ? " warn" : ""));
+        const compactHint = autoCompactOn
+          ? (" — Auto-compacts at " + compactAt + "% · click Compact to rotate in place")
+          : " — Auto-compact off · click Compact to rotate in place";
+        el.hdrContext.title = fmtTokens(ctxUsed) + " / " + fmtTokens(ctxWin) + " context used" + (ctxPct >= warnAt ? compactHint : "");
       } else {
         el.hdrContext.style.display = "none";
       }
@@ -8405,6 +8620,80 @@ table.usage-table tr:last-child td { border-bottom: none; }
       return;
     }
 
+    if (item.kind === "compaction") {
+      closeActiveWorkGroup(item.timestamp);
+      const trigger = String(item.trigger || "manual").toLowerCase();
+      const prefix = trigger === "auto"
+        ? "Auto-compacted"
+        : (trigger === "native" ? "Native context compacted" : "Context compacted");
+      const prevTok = Number(item.prev_tokens || 0);
+      const prevPct = Number(item.prev_context_pct || 0);
+      let detail = "fresh context";
+      if (prevTok > 0) {
+        const tokLabel = prevTok >= 1000 ? (Math.round(prevTok / 1000) + "k") : fmtTokens(prevTok);
+        const pctBit = prevPct > 0 ? (" (" + Math.round(prevPct) + "%)") : "";
+        detail = tokLabel + pctBit + " \u2192 fresh context";
+      } else if (prevPct > 0) {
+        detail = Math.round(prevPct) + "% \u2192 fresh context";
+      }
+      const pillText = prefix + " \u00b7 " + detail;
+      const summaryText = toText(item.summary).trim();
+
+      const det = document.createElement("details");
+      det.className = "compaction-divider";
+
+      const sumEl = document.createElement("summary");
+      const pill = document.createElement("span");
+      pill.className = "compaction-pill";
+      const chev = document.createElement("span");
+      chev.className = "chev";
+      chev.textContent = "\u25b6";
+      const lbl = document.createElement("span");
+      lbl.textContent = pillText;
+      pill.appendChild(chev);
+      pill.appendChild(lbl);
+      sumEl.appendChild(pill);
+      det.appendChild(sumEl);
+
+      const body = document.createElement("div");
+      body.className = "compaction-body";
+
+      const metaBits = [];
+      metaBits.push("Trigger: " + trigger);
+      if (item.compaction_count != null && Number(item.compaction_count) > 0) {
+        metaBits.push("Compaction #" + Number(item.compaction_count));
+      }
+      if (item.prev_session_id) {
+        metaBits.push("Prev session: " + String(item.prev_session_id).slice(0, 12));
+      }
+      const clockStr = fmtClock(item.timestamp);
+      if (clockStr) metaBits.push(clockStr);
+      if (metaBits.length) {
+        const metaRow = document.createElement("div");
+        metaRow.className = "compaction-meta";
+        metaRow.textContent = metaBits.join(" \u00b7 ");
+        body.appendChild(metaRow);
+      }
+
+      if (summaryText) {
+        const pre = document.createElement("pre");
+        pre.className = "compaction-summary";
+        pre.textContent = summaryText;
+        body.appendChild(pre);
+      } else {
+        const note = document.createElement("div");
+        note.className = "compaction-empty-note";
+        note.textContent = trigger === "native"
+          ? "Claude Code compacted this session in place."
+          : "Context compacted in place into a fresh window.";
+        body.appendChild(note);
+      }
+
+      det.appendChild(body);
+      el.threadInner.appendChild(det);
+      return;
+    }
+
     if (item.kind === "stderr") {
       closeActiveWorkGroup(item.timestamp);
       const div = document.createElement("div");
@@ -8830,6 +9119,25 @@ table.usage-table tr:last-child td { border-bottom: none; }
     }
     if (el.warmPoolText && data.warm_pool_count != null) {
       el.warmPoolText.textContent = String(data.warm_pool_count) + " warm";
+    }
+    if (typeof data.auto_compact_enabled === "boolean") {
+      state.autoCompactEnabled = data.auto_compact_enabled;
+    }
+    if (data.auto_compact_threshold_pct != null) {
+      const pct = Math.max(50, Math.min(95, Math.round(Number(data.auto_compact_threshold_pct) || 75)));
+      state.autoCompactThresholdPct = pct;
+    }
+    if (el.autoCompactToggle) {
+      el.autoCompactToggle.checked = Boolean(state.autoCompactEnabled);
+    }
+    if (el.autoCompactThresholdInput) {
+      if (document.activeElement !== el.autoCompactThresholdInput) {
+        el.autoCompactThresholdInput.value = String(state.autoCompactThresholdPct);
+      }
+      el.autoCompactThresholdInput.disabled = !state.autoCompactEnabled;
+    }
+    if (el.autoCompactThresholdWrap) {
+      el.autoCompactThresholdWrap.style.opacity = state.autoCompactEnabled ? "1" : "0.5";
     }
     renderSpendGuard(data.spend_guard || {
       effective_low_spend: Boolean(data.low_spend_mode),
@@ -9306,6 +9614,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
 
   async function selectSession(id) {
     if (!id) return;
+    closeHdrMoreMenu();
     disconnectStream();
     state.activeCouncilId = null;
     state.activeCouncil = null;
@@ -9459,6 +9768,10 @@ table.usage-table tr:last-child td { border-bottom: none; }
         return false;
       }
       if (activeTarget) {
+        if (data.auto_compacted && el.composerStatus) {
+          el.composerStatus.textContent = "Auto-compacted into a fresh context — continuing in this thread";
+          fetchSessions();
+        }
         if (data.id && data.id !== state.activeId) {
           await fetchSessions();
           await selectSession(data.id);
@@ -9686,6 +9999,9 @@ table.usage-table tr:last-child td { border-bottom: none; }
         if (Array.isArray(data.consulted_alphas) && data.consulted_alphas.length) {
           el.composerStatus.textContent = "Sent · Consulted @" + data.consulted_alphas.join(", @") + " in Council";
           fetchCouncils();
+        } else if (data.auto_compacted) {
+          el.composerStatus.textContent = "Auto-compacted into a fresh context — continuing in this thread";
+          fetchSessions();
         } else if (data.preflight && data.preflight.warning) {
           el.composerStatus.textContent = "⚠ " + data.preflight.warning;
         }
@@ -10666,6 +10982,125 @@ table.usage-table tr:last-child td { border-bottom: none; }
       postSpendConfig({ warm_session_ttl_minutes: ttl });
     });
   }
+  if (el.autoCompactToggle) {
+    el.autoCompactToggle.addEventListener("change", function () {
+      const enabled = Boolean(el.autoCompactToggle.checked);
+      state.autoCompactEnabled = enabled;
+      if (el.autoCompactThresholdInput) el.autoCompactThresholdInput.disabled = !enabled;
+      if (el.autoCompactThresholdWrap) el.autoCompactThresholdWrap.style.opacity = enabled ? "1" : "0.5";
+      if (state.activeMeta) updateHeader(state.activeMeta);
+      postSpendConfig({
+        auto_compact_enabled: enabled,
+        auto_compact_threshold_pct: state.autoCompactThresholdPct,
+      });
+    });
+  }
+  if (el.autoCompactThresholdInput) {
+    el.autoCompactThresholdInput.addEventListener("change", function () {
+      const pct = Math.max(50, Math.min(95, Math.round(Number(el.autoCompactThresholdInput.value) || 75)));
+      el.autoCompactThresholdInput.value = String(pct);
+      state.autoCompactThresholdPct = pct;
+      if (state.activeMeta) updateHeader(state.activeMeta);
+      postSpendConfig({
+        auto_compact_enabled: state.autoCompactEnabled,
+        auto_compact_threshold_pct: pct,
+      });
+    });
+  }
+
+  function closeHdrMoreMenu() {
+    state.hdrMoreOpen = false;
+    if (el.hdrMoreMenu) el.hdrMoreMenu.classList.remove("open");
+    if (el.hdrMoreBtn) {
+      el.hdrMoreBtn.classList.remove("active");
+      el.hdrMoreBtn.setAttribute("aria-expanded", "false");
+    }
+  }
+
+  function toggleHdrMoreMenu() {
+    if (!el.hdrMoreMenu || !el.hdrMoreBtn) return;
+    if (state.hdrMoreOpen) {
+      closeHdrMoreMenu();
+      return;
+    }
+    state.hdrMoreOpen = true;
+    el.hdrMoreMenu.classList.add("open");
+    el.hdrMoreBtn.classList.add("active");
+    el.hdrMoreBtn.setAttribute("aria-expanded", "true");
+    const rect = el.hdrMoreBtn.getBoundingClientRect();
+    const menuWidth = el.hdrMoreMenu.offsetWidth || 204;
+    const left = Math.max(8, Math.min(window.innerWidth - menuWidth - 8, rect.right - menuWidth));
+    const top = Math.min(window.innerHeight - 60, rect.bottom + 5);
+    el.hdrMoreMenu.style.left = left + "px";
+    el.hdrMoreMenu.style.top = top + "px";
+  }
+
+  if (el.hdrMoreBtn) {
+    el.hdrMoreBtn.addEventListener("click", function (ev) {
+      ev.stopPropagation();
+      toggleHdrMoreMenu();
+    });
+  }
+  document.addEventListener("click", function (ev) {
+    if (!state.hdrMoreOpen) return;
+    if (el.hdrMoreWrap && el.hdrMoreWrap.contains(ev.target)) return;
+    if (el.hdrMoreMenu && el.hdrMoreMenu.contains(ev.target)) return;
+    closeHdrMoreMenu();
+  });
+  window.addEventListener("resize", function () {
+    if (state.hdrMoreOpen) closeHdrMoreMenu();
+  });
+
+  async function runInPlaceCompact() {
+    const reqId = state.activeId;
+    if (!reqId || state.compactInFlight) return;
+    closeHdrMoreMenu();
+    if (el.replyError) {
+      el.replyError.classList.remove("show");
+      el.replyError.textContent = "";
+    }
+    state.compactInFlight = true;
+    updateHeader(state.activeMeta);
+    try {
+      const res = await fetch("/api/sessions/" + encodeURIComponent(reqId) + "/compact", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+      const data = await res.json().catch(function () { return {}; });
+      if (!res.ok) {
+        if (state.activeId === reqId && el.replyError) {
+          el.replyError.textContent = data.error || ("Compact failed (HTTP " + res.status + ")");
+          el.replyError.classList.add("show");
+        }
+        return;
+      }
+      if (data.meta && state.activeId === reqId) {
+        state.activeMeta = data.meta;
+      }
+      if (state.activeId === reqId && el.composerStatus) {
+        el.composerStatus.textContent = data.mode === "native_slash_compact"
+          ? "Native /compact started in this thread"
+          : "Context compacted in place — next reply starts fresh";
+      }
+      if (state.activeId === reqId) {
+        await pollActive(true);
+      }
+      await fetchSessions();
+    } catch (err) {
+      if (state.activeId === reqId && el.replyError) {
+        el.replyError.textContent = "Network error compacting session: " + err.message;
+        el.replyError.classList.add("show");
+      }
+    } finally {
+      state.compactInFlight = false;
+      updateHeader(state.activeMeta);
+    }
+  }
+
+  if (el.hdrCompactBtn) {
+    el.hdrCompactBtn.addEventListener("click", runInPlaceCompact);
+  }
 
   function closeHandoffModal() {
     if (el.handoffModal) el.handoffModal.classList.remove("open");
@@ -10709,7 +11144,10 @@ table.usage-table tr:last-child td { border-bottom: none; }
   }
 
   if (el.hdrHandoffBtn) {
-    el.hdrHandoffBtn.addEventListener("click", openHandoffModal);
+    el.hdrHandoffBtn.addEventListener("click", function () {
+      closeHdrMoreMenu();
+      openHandoffModal();
+    });
   }
   if (el.closeHandoffModal) el.closeHandoffModal.addEventListener("click", closeHandoffModal);
   if (el.cancelHandoffBtn) el.cancelHandoffBtn.addEventListener("click", closeHandoffModal);
@@ -12776,6 +13214,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
       return;
     }
     if (ev.key === "Escape") {
+      if (state.hdrMoreOpen) { closeHdrMoreMenu(); return; }
       if (state.openMenuForId) { closeRowMenu(); return; }
       if (el.renameModal && el.renameModal.classList.contains("open")) { closeRenameModal(); return; }
       if (el.handoffModal && el.handoffModal.classList.contains("open")) { closeHandoffModal(); return; }
@@ -12904,7 +13343,9 @@ table.usage-table tr:last-child td { border-bottom: none; }
     el.hdrPr.style.display = "none";
     el.hdrSid.style.display = "none";
     el.hdrDrawerBtn.style.display = "none";
-    if (el.hdrHandoffBtn) el.hdrHandoffBtn.style.display = "none";
+    if (el.hdrCompactBtn) el.hdrCompactBtn.style.display = "none";
+    if (el.hdrMoreWrap) el.hdrMoreWrap.style.display = "none";
+    closeHdrMoreMenu();
     el.hdrPinBtn.style.display = "none";
     el.hdrArchiveBtn.style.display = "inline-flex";
     el.hdrArchiveBtn.classList.toggle("active", Boolean(c.archived));

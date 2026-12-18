@@ -557,6 +557,9 @@ def _build_session_dict(summary, stat, parent_conv_id=None, role_hint="", now_ts
         "rate_limit_hit": False,
         "rate_limit_mtime": None,
         "stats": dict(summary["stats"]),
+        "compaction_count": 0,
+        "last_compacted_at": None,
+        "has_pending_compaction": False,
         "can_reply": False,
         "can_stop": False,
     }
