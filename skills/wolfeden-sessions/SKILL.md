@@ -181,6 +181,85 @@ curl -sS -X POST "${AUTH[@]}" -H "Content-Type: application/json" \
 
 This is the correct pattern for Alpha → Beta and Beta → Pup delegation: dispatch, end your turn, and let the callback wake you.
 
+## 6. Background commands and shared terminal (`/api/tasks/*`)
+
+Long-running or noisy commands do not belong in your foreground turn. The **Background Command Manager** runs them as child processes, captures merged stdout/stderr into a bounded ring plus an on-disk log, streams the output live, and wakes your session when it matters. The WolfeDen **Terminal drawer** (the shared terminal panel) is the human-facing view of the same tasks.
+
+### Start a task
+
+```bash
+curl -sS -X POST "${AUTH[@]}" -H "Content-Type: application/json" \
+  "$WOLFEDEN_URL/api/tasks/start" \
+  -d '{
+        "command": "python -m pytest tests/ -q",
+        "cwd": "C:/code/myproject",
+        "kind": "oneshot",
+        "timeout_s": 900,
+        "notify_on_done": true,
+        "notify_on_match": "ERROR|Traceback",
+        "min_interval_s": 10,
+        "show_in_terminal": true,
+        "label": "pytest-run"
+      }'
+```
+
+Returns **`202`** with the task snapshot (`id` matches `bg_[0-9a-f]{8}`).
+
+| Field | Meaning |
+| --- | --- |
+| `command` | String (run through the shell) or list of strings (spawned directly). Required |
+| `cwd` | Working directory. Humans: any existing directory. Agents: inside their project fence |
+| `kind` | `"oneshot"` (default) or `"daemon"` (survives as a service; add `health_url`/`ready_regex` for probes) |
+| `timeout_s` | Oneshot cap (default 3600, max 86400); `0` on a daemon means no timeout |
+| `notify_on_done` | Wake the owner with `[Background Task Completed]` when it settles (default: on for agent oneshots) |
+| `notify_on_match` | Regex; each matching output line wakes the owner with `[Background Task Match]` |
+| `min_interval_s` | Debounce between match wakes (default `10` seconds) — a burst of 50 matching lines is one wake |
+| `show_in_terminal` | `true` (default) lights the task up in the Terminal drawer |
+| `label` | Human-friendly name shown in the drawer and wake messages |
+
+### List, inspect and stream
+
+```bash
+# Agents always get the background-task list; humans pass ?type=bg (or any filter)
+curl -sS "${AUTH[@]}" "$WOLFEDEN_URL/api/tasks?type=bg"
+curl -sS "${AUTH[@]}" "$WOLFEDEN_URL/api/tasks?status=running&kind=daemon&owner_thread_id=$WOLFEDEN_THREAD_ID"
+
+# Bounded tail (default 200 lines) or resume from a byte offset
+curl -sS "${AUTH[@]}" "$WOLFEDEN_URL/api/tasks/<id>?tail=200"
+curl -sS "${AUTH[@]}" "$WOLFEDEN_URL/api/tasks/<id>?offset=1024"
+
+# Live SSE stream: a "task" snapshot frame, then "chunk" frames, then one "done" frame
+curl -sS -N "${AUTH[@]}" "$WOLFEDEN_URL/api/tasks/<id>/stream"
+
+# Stop: graceful terminate first, whole-process-tree kill if it ignores that
+curl -sS -X POST "${AUTH[@]}" "$WOLFEDEN_URL/api/tasks/<id>/stop"
+```
+
+`GET /api/tasks/<id>` returns `{task, output, next_offset, truncated}` — `next_offset` is monotonic, so `?offset=<next_offset>` resumes exactly where you left off. The bare human `GET /api/tasks` keeps the Kanban board shape (`tasks`, `active_count`, `archived_count`, `workload_guard`) and adds `bg_tasks` alongside it.
+
+### Wake-ups and fencing
+
+- **Completion wake:** when a task settles and `notify_on_done` is on, the owner receives one structured `[Background Task Completed]` message (status, exit code, duration, bounded tail) through the same non-blocking callback queue as `[Session Idle]`. End your turn after dispatching; the wake brings you back.
+- **Monitor wake:** with `notify_on_match`, each line matching the regex triggers one `[Background Task Match]` wake, debounced by `min_interval_s` (default `10s`). This is the cheap "watch the log for me" pattern.
+- **Fencing:** an agent's `cwd` must sit inside its project fence, and `command` is checked against the project permission policy — Tier-3 (human-only) commands are blocked for everyone (`403 command_blocked`), and non-Den-Lead agents additionally need a Tier-1 (auto-approve) match (`403 permission_denied` otherwise).
+- **Ownership:** agents may only inspect or stop tasks they own or that belong to their descendants. Another project's task is `403 cross_project_denied`; an unrelated sibling in the same project is `403 task_access_denied`. Mutating routes require the Bearer token (`401 auth_token_required`); a thread-id header alone cannot start or stop tasks.
+
+## 7. Graceful WolfeDen self-restart (`POST /api/server/restart`)
+
+Upgrading WolfeDen should not require finding the process and killing it. This route drains the server, spawns a detached replacement on the same port, and exits — the UI reconnects automatically.
+
+```bash
+curl -sS -X POST "${AUTH[@]}" -H "Content-Type: application/json" \
+  "$WOLFEDEN_URL/api/server/restart" \
+  -d '{"force": false, "drain_timeout_s": 15}'
+```
+
+- **Who may call it:** the **Human** owner or the **Den Lead** (`WOLFEDEN_SCOPE=den`) only. Regular Project Alphas, Betas and Pups get **`403 restart_forbidden`**, and restart is disabled outright in `DEMO_MODE`.
+- **`409 active_runs_in_progress`:** with `force: false`, running harness sessions and active `oneshot` background tasks block the restart. The body lists `active_run_ids` and a `hint` (retry with `force=true` or wait). `force: true` restarts anyway and reports what was in flight as `active_runs_at_restart`.
+- **`202` response:** `{"ok": true, "restarting": true, "pid": <old pid>, "active_runs_at_restart": [...]}`. The old pid broadcasts a `"server_restarting"` SSE event, then the replacement process respawns detached and retries the port bind briefly while the old listener exits (`EADDRINUSE` resolves in a couple of seconds instead of failing startup).
+- **`409 restart_in_progress`:** a second restart request while one is pending is a conflict, not a re-schedule.
+- **Verifying the swap:** `GET /api/health` answers `{"ok": true}` with `X-WolfeDen-Pid` and `X-WolfeDen-Started-At` headers — a new pid/start time means the restart landed.
+
 ## Rules of thumb
 
 - **Check status before you reply.** `/status` is free; a reply costs tokens and interrupts someone's work.

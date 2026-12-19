@@ -1577,6 +1577,266 @@ select option:checked, select option:hover {
   white-space: pre-wrap;
   word-break: break-word;
 }
+
+/* Shared terminal panel: sub-tabs, shell bar, live viewer, background task list */
+.term-subtabs {
+  display: inline-flex;
+  gap: 3px;
+  align-self: flex-start;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 2px;
+}
+.term-subtab {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 4px 9px;
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.term-subtab.active {
+  background: rgba(232, 156, 82, 0.18);
+  color: var(--claude);
+}
+.term-badge-dot {
+  display: inline-block;
+  min-width: 15px;
+  text-align: center;
+  line-height: 13px;
+  padding: 0 4px;
+  border-radius: 999px;
+  font-size: 10px;
+  background: rgba(232, 184, 92, 0.2);
+  color: var(--warn);
+  border: 1px solid rgba(232, 184, 92, 0.4);
+}
+.term-shell-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: #161310;
+  padding: 8px 10px;
+}
+.term-shell-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.term-prompt {
+  flex: 0 0 auto;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--dim);
+}
+.term-cwd-input {
+  flex: 0 1 200px;
+  min-width: 80px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  padding: 4px 7px;
+  outline: none;
+}
+.term-cwd-input:focus { border-color: var(--border-strong); color: var(--text); }
+.term-cmd-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  padding: 5px 8px;
+  outline: none;
+}
+.term-cmd-input:focus { border-color: var(--claude); }
+.term-btn {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+  border-radius: 7px;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 4px 9px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.term-btn:hover:not(:disabled) { color: var(--text); border-color: var(--border-strong); }
+.term-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.term-btn.primary {
+  color: var(--claude);
+  border-color: rgba(232, 156, 82, 0.4);
+  background: rgba(232, 156, 82, 0.12);
+}
+.term-btn.danger { color: var(--danger); border-color: rgba(228, 116, 112, 0.35); }
+.term-viewer {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: #12100e;
+  overflow: hidden;
+}
+.term-viewer-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  padding: 6px 9px;
+  background: #1d1814;
+  border-bottom: 1px solid var(--border);
+}
+.term-viewer-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--claude);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.term-status-pill {
+  flex: 0 0 auto;
+  font-size: 10px;
+  font-weight: 700;
+  white-space: nowrap;
+  border-radius: 999px;
+  padding: 1px 7px;
+  border: 1px solid var(--border);
+  color: var(--muted);
+}
+.term-status-pill.running { color: var(--ok); border-color: rgba(107, 196, 140, 0.4); background: rgba(107, 196, 140, 0.12); }
+.term-status-pill.done { color: var(--emerald); border-color: rgba(107, 196, 140, 0.3); }
+.term-status-pill.failed { color: var(--danger); border-color: rgba(228, 116, 112, 0.4); background: rgba(228, 116, 112, 0.12); }
+.term-status-pill.stopped { color: var(--warn); border-color: rgba(232, 184, 92, 0.4); background: rgba(232, 184, 92, 0.12); }
+.term-elapsed {
+  flex: 0 0 auto;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--dim);
+  white-space: nowrap;
+}
+.term-live-pre {
+  margin: 0;
+  padding: 8px 10px;
+  height: 190px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.45;
+  color: #dfd6ca;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.term-empty {
+  padding: 8px 10px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--dim);
+}
+.term-error {
+  border: 1px solid rgba(228, 116, 112, 0.4);
+  background: rgba(228, 116, 112, 0.1);
+  color: #f2a4a1;
+  border-radius: 9px;
+  padding: 7px 9px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  word-break: break-word;
+}
+.term-section-label {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--dim);
+}
+.term-task-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.term-task-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: #161310;
+  padding: 6px 8px;
+}
+.term-task-row.active {
+  border-color: rgba(232, 156, 82, 0.45);
+  background: rgba(232, 156, 82, 0.08);
+}
+.term-task-main {
+  flex: 1 1 120px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.term-task-label {
+  font-size: 11.5px;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.term-task-cmd {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.term-task-meta {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.term-dot {
+  flex: 0 0 auto;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--dim);
+}
+.term-dot.running { background: var(--ok); box-shadow: 0 0 0 3px rgba(107, 196, 140, 0.16); }
+.term-dot.done { background: var(--emerald); }
+.term-dot.failed { background: var(--danger); }
+.term-dot.stopped { background: var(--warn); }
+.term-mini-btn {
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--muted);
+  border-radius: 6px;
+  font-size: 10.5px;
+  padding: 2px 7px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.term-mini-btn:hover:not(:disabled) { color: var(--text); border-color: var(--border-strong); }
+.term-mini-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+
 .attach-bar {
   display: none;
   flex-wrap: wrap;
@@ -5912,6 +6172,12 @@ table.usage-table tr:last-child td { border-bottom: none; }
               <path d="M6.8 13.5a1.4 1.4 0 0 0 2.4 0"/>
             </svg>
           </button>
+          <button class="btn-icon" id="hdrRestartBtn" type="button" title="Gracefully restart WolfeDen server" aria-label="Restart WolfeDen server">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7"/>
+              <polyline points="13.5 2.5 13.5 6 10 6"/>
+            </svg>
+          </button>
           <button class="btn-icon" id="collapseSidebarBtn" type="button" title="Collapse sidebar (Ctrl+B)" aria-label="Collapse sidebar">
             <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <rect x="1.5" y="2.5" width="13" height="11" rx="2"/>
@@ -6141,7 +6407,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
         <div class="drawer-head">
           <div class="drawer-tabs">
             <button class="drawer-tab active" id="drawerTabChanges" data-dtab="changes" type="button">Changes</button>
-            <button class="drawer-tab" id="drawerTabTerminal" data-dtab="terminal" type="button">Terminal</button>
+            <button class="drawer-tab" id="drawerTabTerminal" data-dtab="terminal" type="button">Terminal <span class="count-pill" id="drawerTerminalBadge" style="display:none;margin-left:4px">0</span></button>
           </div>
           <div style="display:flex;align-items:center;gap:6px">
             <button class="btn-ghost" id="refreshDiffBtn" type="button" title="Refresh git diff" style="font-size:11px;padding:3px 8px">Refresh</button>
@@ -7720,6 +7986,20 @@ table.usage-table tr:last-child td { border-bottom: none; }
   </div>
 </div>
 
+<div class="modal-backdrop" id="restartModal">
+  <div class="modal" style="max-width:470px">
+    <div class="modal-head">
+      <h3>Active runs in progress</h3>
+    </div>
+    <div class="mono" id="restartModalHint" style="color:var(--muted);font-size:12px;line-height:1.5">Restarting WolfeDen interrupts every run below. Wait for them to finish, or restart anyway.</div>
+    <div id="restartActiveRunsList" style="display:flex;flex-direction:column;gap:5px;max-height:220px;overflow-y:auto"></div>
+    <div class="modal-actions">
+      <button class="btn-ghost" id="cancelRestartModal" type="button">Cancel</button>
+      <button class="btn-send" id="confirmForceRestartBtn" type="button">Restart anyway</button>
+    </div>
+  </div>
+</div>
+
 <div class="modal-backdrop" id="taskModal">
   <div class="modal" style="max-width:520px">
     <div class="modal-head">
@@ -7991,6 +8271,19 @@ table.usage-table tr:last-child td { border-bottom: none; }
     attachments: [],
     drawerOpen: false,
     drawerTab: "changes",
+    terminalSubTab: "live",
+    terminalCmdDraft: "",
+    terminalCwdDraft: "",
+    termLastError: "",
+    bgTasks: [],
+    activeBgTaskId: null,
+    bgTaskOutput: "",
+    bgTaskStream: null,
+    bgTaskTimer: null,
+    bgTaskUnread: false,
+    serverRestarting: false,
+    restartPollTimer: null,
+    pendingRestartRunIds: [],
     diffLoading: false,
     sseSource: null,
     sseForId: null,
@@ -8204,6 +8497,12 @@ table.usage-table tr:last-child td { border-bottom: none; }
     closeDrawerBtn: document.getElementById("closeDrawerBtn"),
     drawerChangesBody: document.getElementById("drawerChangesBody"),
     drawerTerminalBody: document.getElementById("drawerTerminalBody"),
+    drawerTerminalBadge: document.getElementById("drawerTerminalBadge"),
+    hdrRestartBtn: document.getElementById("hdrRestartBtn"),
+    restartModal: document.getElementById("restartModal"),
+    restartActiveRunsList: document.getElementById("restartActiveRunsList"),
+    cancelRestartModal: document.getElementById("cancelRestartModal"),
+    confirmForceRestartBtn: document.getElementById("confirmForceRestartBtn"),
     attachImgBtn: document.getElementById("attachImgBtn"),
     composerMobileImgBtn: document.getElementById("composerMobileImgBtn"),
     composerOptsToggle: document.getElementById("composerOptsToggle"),
@@ -11657,7 +11956,10 @@ table.usage-table tr:last-child td { border-bottom: none; }
     if (state.drawerOpen && state.drawerTab === "changes" && state.activeId) {
       fetchSessionDiff();
     }
-    if (state.drawerTab === "terminal") renderDrawerTerminal();
+    if (state.drawerTab === "terminal") {
+      renderDrawerTerminal();
+      fetchBgTasks();
+    }
   }
 
   function setDrawerOpen(open) {
@@ -11668,7 +11970,10 @@ table.usage-table tr:last-child td { border-bottom: none; }
     if (state.drawerOpen && state.activeId && state.drawerTab === "changes") {
       fetchSessionDiff();
     }
-    if (state.drawerOpen && state.drawerTab === "terminal") renderDrawerTerminal();
+    if (state.drawerOpen && state.drawerTab === "terminal") {
+      renderDrawerTerminal();
+      fetchBgTasks();
+    }
   }
 
   function renderDiffHtml(diffText) {
@@ -11716,11 +12021,279 @@ table.usage-table tr:last-child td { border-bottom: none; }
     }
   }
 
-  function renderDrawerTerminal() {
-    if (!el.drawerTerminalBody) return;
-    if (!state.terminalEvents.length) {
-      el.drawerTerminalBody.innerHTML = '<div class="mono" style="color:var(--dim)">Shell commands run by this thread appear here.</div>';
+  /* ===== Shared terminal panel: background tasks, live shell, tool log ===== */
+
+  const TERM_MAX_DOM_CHARS = 256 * 1024;
+  const TERM_TASK_LIST_LIMIT = 12;
+  const TERM_TERMINAL_STATUSES = ["done", "failed", "stopped", "timed_out"];
+  // ESC/BEL are built from char codes so index.html never carries a raw control byte.
+  const TERM_ESC_CHAR = String.fromCharCode(27);
+  const TERM_BEL_CHAR = String.fromCharCode(7);
+  const TERM_ANSI_CSI_RE = new RegExp(TERM_ESC_CHAR + "\\[[0-9;?]*[ -/]*[@-~]", "g");
+  const TERM_ANSI_OSC_RE = new RegExp(
+    TERM_ESC_CHAR + "\\][^" + TERM_BEL_CHAR + TERM_ESC_CHAR + "]*" +
+    "(?:" + TERM_BEL_CHAR + "|" + TERM_ESC_CHAR + "\\\\)",
+    "g"
+  );
+
+  function stripAnsiText(str) {
+    return String(str == null ? "" : str)
+      .replace(TERM_ANSI_CSI_RE, "")
+      .replace(TERM_ANSI_OSC_RE, "");
+  }
+
+  function termButton(label, extraClass) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "term-btn" + (extraClass ? " " + extraClass : "");
+    b.textContent = label;
+    return b;
+  }
+
+  function termMiniButton(label) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "term-mini-btn";
+    b.textContent = label;
+    return b;
+  }
+
+  function commandPreview(command) {
+    if (Array.isArray(command)) return command.join(" ");
+    return String(command == null ? "" : command).replace(/\s+/g, " ").trim();
+  }
+
+  // The backend snapshot keys a task as task_id; tolerate id for future shapes.
+  function bgTaskIdOf(task) {
+    if (!task || typeof task !== "object") return "";
+    return String(task.task_id || task.id || "");
+  }
+
+  function findBgTask(taskId) {
+    const tid = String(taskId || "");
+    if (!tid) return null;
+    const list = Array.isArray(state.bgTasks) ? state.bgTasks : [];
+    for (const t of list) {
+      if (bgTaskIdOf(t) === tid) return t;
+    }
+    return null;
+  }
+
+  function isTerminalTaskStatus(status) {
+    return TERM_TERMINAL_STATUSES.indexOf(String(status || "").toLowerCase()) >= 0;
+  }
+
+  function upsertBgTask(task) {
+    const tid = bgTaskIdOf(task);
+    if (!tid) return null;
+    const list = Array.isArray(state.bgTasks) ? state.bgTasks.slice() : [];
+    const idx = list.findIndex(function (t) { return bgTaskIdOf(t) === tid; });
+    if (idx >= 0) list[idx] = Object.assign({}, list[idx], task);
+    else list.unshift(task);
+    state.bgTasks = list.slice(0, 80);
+    return findBgTask(tid);
+  }
+
+  function updateTerminalBadge() {
+    const badge = el.drawerTerminalBadge;
+    if (!badge) return;
+    const list = Array.isArray(state.bgTasks) ? state.bgTasks : [];
+    let running = 0;
+    for (const t of list) {
+      if (String((t && t.status) || "").toLowerCase() === "running") running += 1;
+    }
+    if (state.bgTaskUnread) {
+      badge.style.display = "";
+      badge.textContent = "!";
+      badge.classList.add("term-badge-dot");
+    } else if (running > 0) {
+      badge.style.display = "";
+      badge.textContent = String(running);
+      badge.classList.add("term-badge-dot");
+    } else {
+      badge.style.display = "none";
+      badge.textContent = "0";
+      badge.classList.remove("term-badge-dot");
+    }
+  }
+
+  function formatTermElapsed(secs) {
+    const s = Math.max(0, Math.floor(Number(secs) || 0));
+    if (s < 60) return s + "s";
+    return Math.floor(s / 60) + "m " + (s % 60) + "s";
+  }
+
+  function bgTaskElapsedSeconds(task) {
+    if (!task) return 0;
+    if (task.duration_s != null) {
+      const direct = Number(task.duration_s);
+      if (Number.isFinite(direct)) return Math.max(0, Math.round(direct));
+    }
+    const ref = task.started_at || task.created_at;
+    if (!ref) return 0;
+    const ms = Date.parse(ref);
+    if (!Number.isFinite(ms)) return 0;
+    return Math.max(0, Math.round((Date.now() - ms) / 1000));
+  }
+
+  function statusLabel(task) {
+    if (!task) return "idle";
+    const st = String(task.status || "").toLowerCase();
+    if (!st) return "unknown";
+    if (st === "running") return "running";
+    const bits = [];
+    if (task.duration_s != null && Number.isFinite(Number(task.duration_s))) {
+      bits.push(formatTermElapsed(Number(task.duration_s)));
+    }
+    if (task.exit_code != null) bits.push("exit " + task.exit_code);
+    const tail = bits.length ? " · " + bits.join(" · ") : "";
+    if (st === "done") return "done" + tail;
+    if (st === "failed") return "failed" + tail;
+    if (st === "stopped") return "stopped" + tail;
+    if (st === "timed_out") return "timed out" + tail;
+    return st + tail;
+  }
+
+  function statusPillClass(task) {
+    const st = String((task && task.status) || "").toLowerCase();
+    if (st === "running") return " running";
+    if (st === "done") return " done";
+    if (st === "failed") return " failed";
+    if (st === "stopped" || st === "timed_out") return " stopped";
+    return "";
+  }
+
+  function statusDotClass(task) {
+    const st = String((task && task.status) || "").toLowerCase();
+    if (st === "running") return "running";
+    if (st === "done") return "done";
+    if (st === "failed") return "failed";
+    if (st === "stopped" || st === "timed_out") return "stopped";
+    return "";
+  }
+
+  function termDefaultCwd() {
+    const meta = state.activeMeta || {};
+    return String(meta.cwd || state.defaultCwd || "");
+  }
+
+  function termCwdValue() {
+    const draft = String(state.terminalCwdDraft || "").trim();
+    return draft || termDefaultCwd();
+  }
+
+  function stopBgTaskElapsedTimer() {
+    if (state.bgTaskTimer) {
+      try { clearInterval(state.bgTaskTimer); } catch (_) {}
+      state.bgTaskTimer = null;
+    }
+  }
+
+  function disconnectBgTaskStream() {
+    if (state.bgTaskStream) {
+      try { state.bgTaskStream.close(); } catch (_) {}
+      state.bgTaskStream = null;
+    }
+    stopBgTaskElapsedTimer();
+  }
+
+  function startBgTaskElapsedTimer() {
+    stopBgTaskElapsedTimer();
+    state.bgTaskTimer = setInterval(function () {
+      const body = el.drawerTerminalBody;
+      if (!body) return;
+      const node = body.querySelector("[data-term-elapsed]");
+      if (!node) return;
+      const task = findBgTask(state.activeBgTaskId);
+      node.textContent = formatTermElapsed(bgTaskElapsedSeconds(task));
+      if (task && isTerminalTaskStatus(task.status)) stopBgTaskElapsedTimer();
+    }, 1000);
+  }
+
+  async function fetchBgTasks() {
+    try {
+      const res = await fetch("/api/tasks?type=bg");
+      if (!res.ok) return;
+      const data = await res.json();
+      state.bgTasks = Array.isArray(data.tasks) ? data.tasks
+        : (Array.isArray(data.bg_tasks) ? data.bg_tasks : []);
+      updateTerminalBadge();
+      if (state.drawerOpen && state.drawerTab === "terminal") renderDrawerTerminalLiveList();
+    } catch (_) {}
+  }
+
+  function scrollTermPreToBottom() {
+    const body = el.drawerTerminalBody;
+    if (!body) return;
+    const pre = body.querySelector("[data-term-pre]");
+    if (pre) pre.scrollTop = pre.scrollHeight;
+  }
+
+  function appendTermOutput() {
+    const body = el.drawerTerminalBody;
+    if (!body) return;
+    const pre = body.querySelector("[data-term-pre]");
+    if (!pre) {
+      const oldViewer = body.querySelector("[data-term-viewer]");
+      if (oldViewer && oldViewer.parentNode) {
+        oldViewer.parentNode.replaceChild(buildTermViewer(), oldViewer);
+        scrollTermPreToBottom();
+      }
       return;
+    }
+    const nearBottom = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 48;
+    pre.textContent = state.bgTaskOutput;
+    if (nearBottom) pre.scrollTop = pre.scrollHeight;
+  }
+
+  function paintTermViewerHead() {
+    const body = el.drawerTerminalBody;
+    if (!body) return;
+    const task = findBgTask(state.activeBgTaskId);
+    const title = body.querySelector("[data-term-title]");
+    if (title) {
+      title.textContent = task
+        ? ("$ " + (task.label || commandPreview(task.command) || bgTaskIdOf(task)))
+        : "No task selected";
+    }
+    const pill = body.querySelector("[data-term-status]");
+    if (pill) {
+      pill.className = "term-status-pill" + statusPillClass(task);
+      pill.textContent = statusLabel(task);
+    }
+    const elapsed = body.querySelector("[data-term-elapsed]");
+    if (elapsed) elapsed.textContent = task ? formatTermElapsed(bgTaskElapsedSeconds(task)) : "";
+    const stopBtn = body.querySelector("[data-term-stop]");
+    if (stopBtn) stopBtn.disabled = !task || isTerminalTaskStatus(task.status);
+  }
+
+  function buildTermSubTabs() {
+    const wrap = document.createElement("div");
+    wrap.className = "term-subtabs";
+    wrap.setAttribute("data-term-subtabs", "1");
+    const toolCount = Array.isArray(state.terminalEvents) ? state.terminalEvents.length : 0;
+    const tabs = [
+      { key: "live", label: "Live Tasks & Shell" },
+      { key: "tool_log", label: "Thread Tool Log" + (toolCount ? " (" + toolCount + ")" : "") },
+    ];
+    for (const t of tabs) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "term-subtab" + (state.terminalSubTab === t.key ? " active" : "");
+      b.textContent = t.label;
+      b.setAttribute("data-term-subtab", t.key);
+      wrap.appendChild(b);
+    }
+    return wrap;
+  }
+
+  function buildToolLogCards() {
+    if (!Array.isArray(state.terminalEvents) || !state.terminalEvents.length) {
+      const empty = document.createElement("div");
+      empty.className = "mono";
+      empty.style.color = "var(--dim)";
+      empty.textContent = "Shell commands run by this thread appear here.";
+      return empty;
     }
     const frag = document.createDocumentFragment();
     for (const ev of state.terminalEvents) {
@@ -11737,7 +12310,452 @@ table.usage-table tr:last-child td { border-bottom: none; }
       card.appendChild(out);
       frag.appendChild(card);
     }
-    el.drawerTerminalBody.replaceChildren(frag);
+    return frag;
+  }
+
+  function buildTermShellBar() {
+    const bar = document.createElement("div");
+    bar.className = "term-shell-bar";
+
+    const cwdRow = document.createElement("div");
+    cwdRow.className = "term-shell-row";
+    const cwdPrompt = document.createElement("span");
+    cwdPrompt.className = "term-prompt";
+    cwdPrompt.textContent = "cwd";
+    const cwdInput = document.createElement("input");
+    cwdInput.type = "text";
+    cwdInput.className = "term-cwd-input";
+    cwdInput.setAttribute("data-term-cwd", "1");
+    cwdInput.setAttribute("aria-label", "Working directory");
+    cwdInput.placeholder = termDefaultCwd() || "working directory";
+    cwdInput.value = termCwdValue();
+    cwdRow.appendChild(cwdPrompt);
+    cwdRow.appendChild(cwdInput);
+    bar.appendChild(cwdRow);
+
+    const cmdRow = document.createElement("div");
+    cmdRow.className = "term-shell-row";
+    const dollar = document.createElement("span");
+    dollar.className = "term-prompt";
+    dollar.style.color = "var(--claude)";
+    dollar.textContent = "$";
+    const cmdInput = document.createElement("input");
+    cmdInput.type = "text";
+    cmdInput.className = "term-cmd-input";
+    cmdInput.setAttribute("data-term-cmd", "1");
+    cmdInput.setAttribute("aria-label", "Shell command");
+    cmdInput.placeholder = "Run a command…";
+    cmdInput.value = String(state.terminalCmdDraft || "");
+    cmdRow.appendChild(dollar);
+    cmdRow.appendChild(cmdInput);
+    bar.appendChild(cmdRow);
+
+    const btnRow = document.createElement("div");
+    btnRow.className = "term-shell-row";
+    btnRow.style.justifyContent = "flex-end";
+    const runBtn = termButton("Run", "primary");
+    runBtn.setAttribute("data-term-run", "1");
+    const bgBtn = termButton("Run BG");
+    bgBtn.setAttribute("data-term-run-bg", "1");
+    const stopBtn = termButton("Stop / Ctrl+C", "danger");
+    stopBtn.setAttribute("data-term-stop-active", "1");
+    const activeTask = findBgTask(state.activeBgTaskId);
+    stopBtn.disabled = !activeTask || isTerminalTaskStatus(activeTask.status);
+    btnRow.appendChild(runBtn);
+    btnRow.appendChild(bgBtn);
+    btnRow.appendChild(stopBtn);
+    bar.appendChild(btnRow);
+    return bar;
+  }
+
+  function buildTermViewer() {
+    const task = findBgTask(state.activeBgTaskId);
+    const wrap = document.createElement("div");
+    wrap.className = "term-viewer";
+    wrap.setAttribute("data-term-viewer", "1");
+
+    const head = document.createElement("div");
+    head.className = "term-viewer-head";
+    const title = document.createElement("span");
+    title.className = "term-viewer-title";
+    title.setAttribute("data-term-title", "1");
+    title.textContent = task
+      ? ("$ " + (task.label || commandPreview(task.command) || bgTaskIdOf(task)))
+      : "No task selected";
+    const pill = document.createElement("span");
+    pill.className = "term-status-pill" + statusPillClass(task);
+    pill.setAttribute("data-term-status", "1");
+    pill.textContent = statusLabel(task);
+    const elapsed = document.createElement("span");
+    elapsed.className = "term-elapsed";
+    elapsed.setAttribute("data-term-elapsed", "1");
+    elapsed.textContent = task ? formatTermElapsed(bgTaskElapsedSeconds(task)) : "";
+    const stopBtn = termButton("Stop", "danger");
+    stopBtn.setAttribute("data-term-stop", "1");
+    stopBtn.disabled = !task || isTerminalTaskStatus(task.status);
+    head.appendChild(title);
+    head.appendChild(pill);
+    head.appendChild(elapsed);
+    head.appendChild(stopBtn);
+    wrap.appendChild(head);
+
+    const out = String(state.bgTaskOutput || "");
+    if (task || out) {
+      const pre = document.createElement("pre");
+      pre.className = "term-live-pre";
+      pre.setAttribute("data-term-pre", "1");
+      pre.textContent = out;
+      wrap.appendChild(pre);
+    } else {
+      const hint = document.createElement("div");
+      hint.className = "term-empty";
+      hint.textContent = "Run a command above, or press Inspect on a background task below to stream its output here.";
+      wrap.appendChild(hint);
+    }
+    return wrap;
+  }
+
+  function buildTermTaskRow(task) {
+    const tid = bgTaskIdOf(task);
+    const row = document.createElement("div");
+    row.className = "term-task-row" + (tid && tid === String(state.activeBgTaskId || "") ? " active" : "");
+    row.setAttribute("data-term-task", tid);
+
+    const dot = document.createElement("span");
+    dot.className = "term-dot" + (statusDotClass(task) ? " " + statusDotClass(task) : "");
+    row.appendChild(dot);
+
+    const main = document.createElement("div");
+    main.className = "term-task-main";
+    const lab = document.createElement("div");
+    lab.className = "term-task-label";
+    lab.textContent = String(task.label || commandPreview(task.command) || tid);
+    const cmd = document.createElement("div");
+    cmd.className = "term-task-cmd";
+    cmd.textContent = commandPreview(task.command);
+    cmd.title = commandPreview(task.command);
+    main.appendChild(lab);
+    main.appendChild(cmd);
+    row.appendChild(main);
+
+    const meta = document.createElement("div");
+    meta.className = "term-task-meta";
+    const pill = document.createElement("span");
+    pill.className = "term-status-pill" + statusPillClass(task);
+    pill.textContent = statusLabel(task);
+    meta.appendChild(pill);
+    const inspect = termMiniButton("Inspect");
+    inspect.setAttribute("data-term-inspect", tid);
+    meta.appendChild(inspect);
+    const stopBtn = termMiniButton("Stop");
+    stopBtn.setAttribute("data-term-stop-task", tid);
+    stopBtn.disabled = isTerminalTaskStatus(task.status);
+    meta.appendChild(stopBtn);
+    row.appendChild(meta);
+    return row;
+  }
+
+  function termVisibleTasks() {
+    const list = (Array.isArray(state.bgTasks) ? state.bgTasks : [])
+      .filter(function (t) { return t && typeof t === "object"; });
+    const sorted = list.slice().sort(function (a, b) {
+      const ar = a && !isTerminalTaskStatus(a.status) ? 0 : 1;
+      const br = b && !isTerminalTaskStatus(b.status) ? 0 : 1;
+      if (ar !== br) return ar - br;
+      return String((b && b.created_at) || "").localeCompare(String((a && a.created_at) || ""));
+    });
+    return sorted.slice(0, TERM_TASK_LIST_LIMIT);
+  }
+
+  function buildTermTaskList() {
+    const wrap = document.createElement("div");
+    wrap.className = "term-task-list";
+    wrap.setAttribute("data-term-tasklist", "1");
+    const label = document.createElement("div");
+    label.className = "term-section-label";
+    label.textContent = "Background tasks";
+    wrap.appendChild(label);
+    const list = termVisibleTasks();
+    if (!list.length) {
+      const empty = document.createElement("div");
+      empty.className = "term-empty";
+      empty.textContent = "No background tasks yet. Use Run BG to start one.";
+      wrap.appendChild(empty);
+      return wrap;
+    }
+    for (const t of list) wrap.appendChild(buildTermTaskRow(t));
+    return wrap;
+  }
+
+  // Capture what the user has typed so a re-render never eats it or the caret.
+  function captureTermDrafts() {
+    const body = el.drawerTerminalBody;
+    if (!body) return false;
+    const cmd = body.querySelector("[data-term-cmd]");
+    const cwd = body.querySelector("[data-term-cwd]");
+    if (cmd) state.terminalCmdDraft = cmd.value;
+    if (cwd) state.terminalCwdDraft = cwd.value;
+    return Boolean(cmd && document.activeElement === cmd);
+  }
+
+  function restoreTermDraftFocus(hadFocus) {
+    const body = el.drawerTerminalBody;
+    if (!body || !hadFocus) return;
+    const cmd = body.querySelector("[data-term-cmd]");
+    if (!cmd) return;
+    try { cmd.focus(); } catch (_) {}
+  }
+
+  function renderDrawerTerminal() {
+    if (!el.drawerTerminalBody) return;
+    const hadFocus = captureTermDrafts();
+    const body = el.drawerTerminalBody;
+    const frag = document.createDocumentFragment();
+    frag.appendChild(buildTermSubTabs());
+    if (state.terminalSubTab === "tool_log") {
+      frag.appendChild(buildToolLogCards());
+    } else {
+      if (state.termLastError) {
+        const err = document.createElement("div");
+        err.className = "term-error";
+        err.textContent = state.termLastError;
+        frag.appendChild(err);
+      }
+      frag.appendChild(buildTermShellBar());
+      frag.appendChild(buildTermViewer());
+      frag.appendChild(buildTermTaskList());
+    }
+    body.replaceChildren(frag);
+    restoreTermDraftFocus(hadFocus);
+    if (state.terminalSubTab === "live") scrollTermPreToBottom();
+  }
+
+  // Targeted refresh: task list + viewer header only, so a burst of SSE "tasks"
+  // events never rebuilds the command box the user is typing in.
+  function renderDrawerTerminalLiveList() {
+    if (!el.drawerTerminalBody) return;
+    if (state.drawerTab !== "terminal" || state.terminalSubTab !== "live") return;
+    const body = el.drawerTerminalBody;
+    if (!body.querySelector("[data-term-tasklist]")) {
+      renderDrawerTerminal();
+      return;
+    }
+    const hadFocus = captureTermDrafts();
+    const oldList = body.querySelector("[data-term-tasklist]");
+    if (oldList && oldList.parentNode) oldList.parentNode.replaceChild(buildTermTaskList(), oldList);
+    paintTermViewerHead();
+    restoreTermDraftFocus(hadFocus);
+  }
+
+  function selectBgTask(taskId) {
+    const tid = String(taskId || "");
+    if (!tid) return;
+    state.activeBgTaskId = tid;
+    state.bgTaskOutput = "";
+    state.bgTaskUnread = false;
+    state.termLastError = "";
+    disconnectBgTaskStream();
+    updateTerminalBadge();
+    if (typeof EventSource === "undefined") {
+      renderDrawerTerminal();
+      return;
+    }
+    let es = null;
+    try {
+      es = new EventSource("/api/tasks/" + encodeURIComponent(tid) + "/stream");
+    } catch (_) {
+      es = null;
+    }
+    if (!es) {
+      renderDrawerTerminal();
+      return;
+    }
+    state.bgTaskStream = es;
+    const isCurrent = function () { return state.bgTaskStream === es; };
+    const closeSelf = function () {
+      stopBgTaskElapsedTimer();
+      try { es.close(); } catch (_) {}
+      if (state.bgTaskStream === es) state.bgTaskStream = null;
+    };
+
+    es.addEventListener("task", function (ev) {
+      if (!isCurrent()) return;
+      try {
+        const d = JSON.parse(ev.data || "{}");
+        if (d && d.task) upsertBgTask(d.task);
+        let out = stripAnsiText((d && d.output) || "");
+        if (out.length > TERM_MAX_DOM_CHARS) out = out.slice(-TERM_MAX_DOM_CHARS);
+        state.bgTaskOutput = out;
+        renderDrawerTerminalLiveList();
+        appendTermOutput();
+      } catch (_) {}
+    });
+
+    es.addEventListener("chunk", function (ev) {
+      if (!isCurrent()) return;
+      try {
+        const d = JSON.parse(ev.data || "{}");
+        const text = stripAnsiText((d && d.text) || "");
+        if (!text) return;
+        state.bgTaskOutput += text;
+        if (state.bgTaskOutput.length > TERM_MAX_DOM_CHARS) {
+          state.bgTaskOutput = state.bgTaskOutput.slice(-TERM_MAX_DOM_CHARS);
+        }
+        appendTermOutput();
+      } catch (_) {}
+    });
+
+    es.addEventListener("done", function (ev) {
+      if (!isCurrent()) return;
+      try {
+        const d = JSON.parse(ev.data || "{}");
+        if (d && d.task) upsertBgTask(d.task);
+      } catch (_) {}
+      closeSelf();
+      renderDrawerTerminalLiveList();
+    });
+
+    es.onerror = function () {
+      if (!isCurrent()) return;
+      const task = findBgTask(tid);
+      if (!task || isTerminalTaskStatus(task.status)) closeSelf();
+    };
+
+    const known = findBgTask(tid);
+    if (known && isTerminalTaskStatus(known.status)) stopBgTaskElapsedTimer();
+    else startBgTaskElapsedTimer();
+    renderDrawerTerminal();
+  }
+
+  function showTermError(msg) {
+    state.termLastError = String(msg == null ? "" : msg).slice(0, 400);
+    renderDrawerTerminal();
+  }
+
+  async function startBgTaskFromTerminal(command, cwd, backgroundMode) {
+    const cmd = String(command == null ? "" : command).trim();
+    if (!cmd) return;
+    const workDir = String(
+      cwd || (state.activeMeta && state.activeMeta.cwd) || state.defaultCwd || ""
+    );
+    try {
+      const res = await fetch("/api/tasks/start", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          command: cmd,
+          cwd: workDir,
+          kind: "oneshot",
+          show_in_terminal: true,
+          label: backgroundMode ? ("BG: " + cmd.slice(0, 60)) : cmd.slice(0, 60),
+        }),
+      });
+      let data = null;
+      try { data = await res.json(); } catch (_) { data = null; }
+      if (res.ok && data && data.task) {
+        upsertBgTask(data.task);
+        state.terminalCmdDraft = "";
+        state.termLastError = "";
+        updateTerminalBadge();
+        selectBgTask(bgTaskIdOf(data.task));
+        return;
+      }
+      showTermError((data && (data.error || data.message)) || ("could not start task (HTTP " + res.status + ")"));
+    } catch (err) {
+      showTermError((err && err.message) || "could not reach WolfeDen");
+    }
+  }
+
+  async function stopBgTask(taskId) {
+    const tid = String(taskId || "");
+    if (!tid) return;
+    try {
+      const res = await fetch("/api/tasks/" + encodeURIComponent(tid) + "/stop", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+      let data = null;
+      try { data = await res.json(); } catch (_) { data = null; }
+      if (res.ok && data && data.task) {
+        upsertBgTask(data.task);
+        updateTerminalBadge();
+        renderDrawerTerminalLiveList();
+        return;
+      }
+      showTermError((data && (data.error || data.message)) || ("could not stop task (HTTP " + res.status + ")"));
+    } catch (err) {
+      showTermError((err && err.message) || "could not reach WolfeDen");
+    }
+  }
+
+  function wireDrawerTerminalPanel() {
+    const body = el.drawerTerminalBody;
+    if (!body || body.dataset.termWired) return;
+    body.dataset.termWired = "1";
+
+    body.addEventListener("click", function (ev) {
+      const target = ev.target;
+      if (!target || typeof target.closest !== "function") return;
+      const subtab = target.closest("[data-term-subtab]");
+      if (subtab) {
+        state.terminalSubTab = subtab.getAttribute("data-term-subtab") === "tool_log" ? "tool_log" : "live";
+        state.termLastError = "";
+        renderDrawerTerminal();
+        return;
+      }
+      const inspect = target.closest("[data-term-inspect]");
+      if (inspect) {
+        selectBgTask(inspect.getAttribute("data-term-inspect"));
+        return;
+      }
+      const stopTask = target.closest("[data-term-stop-task]");
+      if (stopTask) {
+        stopBgTask(stopTask.getAttribute("data-term-stop-task"));
+        return;
+      }
+      if (target.closest("[data-term-stop-active]") || target.closest("[data-term-stop]")) {
+        if (state.activeBgTaskId) stopBgTask(state.activeBgTaskId);
+        return;
+      }
+      if (target.closest("[data-term-run-bg]")) {
+        startBgTaskFromTerminal(state.terminalCmdDraft, termCwdValue(), true);
+        return;
+      }
+      if (target.closest("[data-term-run]")) {
+        startBgTaskFromTerminal(state.terminalCmdDraft, termCwdValue(), false);
+      }
+    });
+
+    body.addEventListener("input", function (ev) {
+      const target = ev.target;
+      if (!target || typeof target.closest !== "function") return;
+      const cmd = target.closest("[data-term-cmd]");
+      if (cmd) {
+        state.terminalCmdDraft = cmd.value;
+        return;
+      }
+      const cwd = target.closest("[data-term-cwd]");
+      if (cwd) state.terminalCwdDraft = cwd.value;
+    });
+
+    body.addEventListener("keydown", function (ev) {
+      const target = ev.target;
+      if (!target || typeof target.closest !== "function") return;
+      const cmd = target.closest("[data-term-cmd]");
+      if (!cmd) return;
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        startBgTaskFromTerminal(cmd.value, termCwdValue(), false);
+        return;
+      }
+      // Ctrl/Cmd+C inside an empty command box stops the active task instead of copying.
+      if ((ev.key === "c" || ev.key === "C") && (ev.ctrlKey || ev.metaKey) && !cmd.value) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (state.activeBgTaskId) stopBgTask(state.activeBgTaskId);
+      }
+    });
   }
 
   function renderAttachmentBar() {
@@ -13591,6 +14609,10 @@ table.usage-table tr:last-child td { border-bottom: none; }
     if (!banner) return;
     const rb = state.reconnectBanner || { visible: false, failures: 0, reason: "" };
     banner.classList.toggle("show", Boolean(rb.visible));
+    if (rb.visible && state.serverRestarting && textEl) {
+      textEl.textContent = "WolfeDen is restarting — waiting for server…";
+      return;
+    }
     if (rb.visible && textEl) {
       const hasCached = (state.sessions && state.sessions.length > 0) || (state.projects && state.projects.length > 0);
       const suffix = hasCached ? " (showing last-known threads)" : "";
@@ -13664,6 +14686,174 @@ table.usage-table tr:last-child td { border-bottom: none; }
       slot.timer = null;
     }
     slot.attempt = 0;
+  }
+
+  /* ===== Graceful WolfeDen self-restart: confirm, restart, wait, resume ===== */
+
+  const RESTART_POLL_INTERVAL_MS = 600;
+  const RESTART_POLL_TIMEOUT_MS = 60000;
+  const RESTART_MIN_WAIT_MS = 1500;
+
+  function closeRestartModal() {
+    if (el.restartModal) el.restartModal.classList.remove("open");
+  }
+
+  function buildRestartRunRow(runId) {
+    const rid = String(runId == null ? "" : runId);
+    const row = document.createElement("div");
+    row.className = "term-task-row";
+    const dot = document.createElement("span");
+    dot.className = "term-dot running";
+    row.appendChild(dot);
+    const main = document.createElement("div");
+    main.className = "term-task-main";
+    const title = document.createElement("div");
+    title.className = "term-task-label";
+    const sub = document.createElement("div");
+    sub.className = "term-task-cmd";
+    const sessions = Array.isArray(state.sessions) ? state.sessions : [];
+    const sess = sessions.find(function (s) {
+      return s && (s.id === rid || s.run_id === rid || s.session_id === rid);
+    });
+    const task = (Array.isArray(state.bgTasks) ? state.bgTasks : []).find(function (t) {
+      return bgTaskIdOf(t) === rid;
+    });
+    if (sess) {
+      title.textContent = displayTitleFor(sess);
+      sub.textContent = [sess.status, sess.cwd].filter(Boolean).join(" · ");
+    } else if (task) {
+      title.textContent = String(task.label || commandPreview(task.command) || rid);
+      sub.textContent = [commandPreview(task.command), task.cwd].filter(Boolean).join(" · ");
+    } else {
+      title.textContent = rid || "Active run";
+      sub.textContent = "active run";
+    }
+    main.appendChild(title);
+    main.appendChild(sub);
+    row.appendChild(main);
+    return row;
+  }
+
+  function openRestartModal(activeRunIds) {
+    state.pendingRestartRunIds = Array.isArray(activeRunIds) ? activeRunIds.slice() : [];
+    if (!el.restartModal) return;
+    const list = el.restartActiveRunsList;
+    if (list) {
+      const frag = document.createDocumentFragment();
+      const ids = state.pendingRestartRunIds;
+      if (!ids.length) {
+        const row = document.createElement("div");
+        row.className = "term-empty";
+        row.textContent = "WolfeDen could not name the active runs. Restarting interrupts whatever is in flight.";
+        frag.appendChild(row);
+      }
+      for (const rid of ids) frag.appendChild(buildRestartRunRow(rid));
+      list.replaceChildren(frag);
+    }
+    el.restartModal.classList.add("open");
+  }
+
+  function reconnectSidebarEvents() {
+    if (state.eventsSource) {
+      try { state.eventsSource.close(); } catch (_) {}
+      state.eventsSource = null;
+    }
+    connectSidebarEvents();
+  }
+
+  function finishRestartReconnect() {
+    if (state.restartPollTimer) {
+      try { clearInterval(state.restartPollTimer); } catch (_) {}
+      state.restartPollTimer = null;
+    }
+    state.serverRestarting = false;
+    clearSidebarReconnectError("restart");
+    reconnectSidebarEvents();
+    Promise.resolve()
+      .then(function () { return fetchConfig(); })
+      .then(function () { return fetchSessions(); })
+      .then(function () { return fetchBgTasks(); })
+      .then(function () {
+        if (state.drawerOpen && state.drawerTab === "terminal") renderDrawerTerminalLiveList();
+      })
+      .catch(function () {});
+  }
+
+  // Poll /api/health until the process behind it is demonstrably new (or, when no
+  // previous pid was reported, until a first successful probe well after the ask).
+  function beginRestartReconnectFlow(prevPid) {
+    if (state.restartPollTimer) {
+      try { clearInterval(state.restartPollTimer); } catch (_) {}
+      state.restartPollTimer = null;
+    }
+    state.serverRestarting = true;
+    showSidebarReconnectError("restart", "restarting server");
+    const startedAt = Date.now();
+    const prev = prevPid == null ? 0 : (Number(prevPid) || 0);
+    let sawFailure = false;
+
+    const poll = async function () {
+      if (Date.now() - startedAt > RESTART_POLL_TIMEOUT_MS) {
+        finishRestartReconnect();
+        return;
+      }
+      try {
+        const res = await fetch("/api/health", { cache: "no-store" });
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        let d = null;
+        try { d = await res.json(); } catch (_) { d = null; }
+        const nextPid = Number(res.headers.get("X-WolfeDen-Pid") || (d && d.pid) || 0);
+        if (prev && nextPid && nextPid !== prev) {
+          finishRestartReconnect();
+          return;
+        }
+        if (prev && nextPid && nextPid === prev) {
+          // Old process is still draining; keep polling until it drops or a new PID answers.
+          return;
+        }
+        if ((sawFailure || Date.now() - startedAt >= RESTART_MIN_WAIT_MS) && d && d.ok === true) {
+          finishRestartReconnect();
+        }
+      } catch (_) {
+        sawFailure = true;
+      }
+    };
+
+    state.restartPollTimer = setInterval(function () { poll(); }, RESTART_POLL_INTERVAL_MS);
+    poll();
+  }
+
+  async function requestServerRestart(force) {
+    const btn = el.hdrRestartBtn;
+    if (btn) btn.disabled = true;
+    try {
+      const res = await fetch("/api/server/restart", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ force: Boolean(force), drain_timeout_s: 15 }),
+      });
+      let data = null;
+      try { data = await res.json(); } catch (_) { data = null; }
+      if (res.status === 409) {
+        openRestartModal(data && data.active_run_ids);
+        return;
+      }
+      if (res.ok) {
+        closeRestartModal();
+        beginRestartReconnectFlow(data && data.pid ? data.pid : null);
+        return;
+      }
+      const msg = String((data && (data.error || data.message)) || ("HTTP " + res.status));
+      console.error("WolfeDen restart request failed:", msg);
+      showSidebarReconnectError("restart", msg.slice(0, 48));
+      setTimeout(function () { clearSidebarReconnectError("restart"); }, 5000);
+    } catch (err) {
+      console.error("WolfeDen restart request threw:", err);
+      showSidebarReconnectError("restart", "offline");
+      setTimeout(function () { clearSidebarReconnectError("restart"); }, 5000);
+    } finally {
+      if (btn && !state.serverRestarting) btn.disabled = false;
+    }
   }
 
   const sidebarReconnectRetryBtnEl = document.getElementById("sidebarReconnectRetryBtn");
@@ -19379,6 +20569,21 @@ table.usage-table tr:last-child td { border-bottom: none; }
   el.drawerTabChanges.addEventListener("click", function () { setDrawerTab("changes"); });
   el.drawerTabTerminal.addEventListener("click", function () { setDrawerTab("terminal"); });
   el.refreshDiffBtn.addEventListener("click", function () { fetchSessionDiff(); });
+  wireDrawerTerminalPanel();
+  if (el.hdrRestartBtn) {
+    el.hdrRestartBtn.addEventListener("click", function () { requestServerRestart(false); });
+  }
+  if (el.cancelRestartModal) {
+    el.cancelRestartModal.addEventListener("click", function () { closeRestartModal(); });
+  }
+  if (el.confirmForceRestartBtn) {
+    el.confirmForceRestartBtn.addEventListener("click", function () { requestServerRestart(true); });
+  }
+  if (el.restartModal) {
+    el.restartModal.addEventListener("click", function (ev) {
+      if (ev.target === el.restartModal) closeRestartModal();
+    });
+  }
 
   el.attachImgBtn.addEventListener("click", function () {
     if (!el.attachImgBtn.disabled) el.attachImgInput.click();
@@ -20309,6 +21514,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
     if (ev.key === "Escape") {
       if (state.hdrMoreOpen) { closeHdrMoreMenu(); return; }
       if (state.openMenuForId) { closeRowMenu(); return; }
+      if (el.restartModal && el.restartModal.classList.contains("open")) { closeRestartModal(); return; }
       if (el.renameModal && el.renameModal.classList.contains("open")) { closeRenameModal(); return; }
       if (el.handoffModal && el.handoffModal.classList.contains("open")) { closeHandoffModal(); return; }
       if (el.councilModal && el.councilModal.classList.contains("open")) { closeCouncilModal(); return; }
@@ -21490,12 +22696,46 @@ table.usage-table tr:last-child td { border-bottom: none; }
     src.addEventListener("sessions", function () {
       fetchSessions();
     });
+    src.addEventListener("tasks", function (ev) {
+      try {
+        const data = JSON.parse(ev.data || "{}");
+        const task = data && data.task;
+        if (task && (task.task_id || task.id)) {
+          upsertBgTask(task);
+          if (data.reason === "started" && task.show_in_terminal) {
+            state.bgTaskUnread = true;
+            if (state.drawerOpen && state.drawerTab === "terminal" && !state.activeBgTaskId) {
+              selectBgTask(bgTaskIdOf(task));
+            }
+          }
+          updateTerminalBadge();
+          if (state.drawerOpen && state.drawerTab === "terminal") {
+            renderDrawerTerminalLiveList();
+          }
+        } else {
+          fetchBgTasks();
+        }
+      } catch (_) {}
+    });
+    src.addEventListener("server_restarting", function (ev) {
+      try {
+        const data = JSON.parse(ev.data || "{}");
+        beginRestartReconnectFlow(data && data.pid ? data.pid : null);
+      } catch (_) {
+        beginRestartReconnectFlow(null);
+      }
+    });
   }
 
   window.addEventListener("beforeunload", function () {
     if (state.eventsSource) {
       try { state.eventsSource.close(); } catch (_) {}
       state.eventsSource = null;
+    }
+    disconnectBgTaskStream();
+    if (state.restartPollTimer) {
+      try { clearInterval(state.restartPollTimer); } catch (_) {}
+      state.restartPollTimer = null;
     }
     disconnectStream();
   });

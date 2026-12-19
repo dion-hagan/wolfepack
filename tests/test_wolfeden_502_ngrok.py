@@ -825,11 +825,12 @@ class TestNgrokLifecycleHardening(unittest.TestCase):
                 raise OSError(10048, "Address already in use")
 
         start_mock = mock.Mock(side_effect=lambda port, cfg: events.append("start_ngrok"))
-        with self._main_patches(_ExplodingServer, start_mock):
+        with self._main_patches(_ExplodingServer, start_mock), mock.patch.object(_server.time, "sleep"):
             with self.assertRaises(OSError):
                 _server.main(["--host", "127.0.0.1", "--port", "4101"])
         start_mock.assert_not_called()
-        self.assertEqual(events, ["bind_attempt"],
+        self.assertGreaterEqual(len(events), 1)
+        self.assertEqual(set(events), {"bind_attempt"},
                          "a failed bind must never leave a public tunnel pointing at nothing")
 
 

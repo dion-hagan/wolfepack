@@ -23,6 +23,7 @@ import collections
 import copy
 import ctypes
 import datetime
+import errno
 import hashlib
 import json
 import math
@@ -66,6 +67,7 @@ import checkpoints as _checkpoints  # noqa: E402
 import thread_rotation as _thread_rotation  # noqa: E402
 import session_ops as _session_ops  # noqa: E402
 import pr_monitor as _pr_monitor  # noqa: E402
+import bg_tasks as _bg_tasks  # noqa: E402
 ROOT = HERE.parent.parent
 PACKRUN_DIR = ROOT / "packages" / "packrun"
 RUNS_DIR = PACKRUN_DIR / "runs"
@@ -2332,6 +2334,193 @@ def _get_pr_monitor():
                 on_event=_on_pr_monitor_event,
             )
         return _PR_MONITOR
+
+
+_BG_TASKS_LOCK = threading.RLock()
+_BG_TASKS = None
+# Process identity for /api/health headers; main() refreshes both on every launch.
+_SERVER_STARTED_AT = _iso(_utcnow())
+_ACTIVE_SERVER = None
+_SERVER_ARGV = None
+_SERVER_LAUNCH_CWD = None
+_RESTART_LOCK = threading.Lock()
+_RESTART_IN_PROGRESS = False
+
+
+def _get_bg_tasks():
+    """Lazily build the background-task manager for the current log dir."""
+    global _BG_TASKS
+    with _BG_TASKS_LOCK:
+        target = _bg_tasks.default_tasks_log_dir()
+        if _BG_TASKS is None or _BG_TASKS.log_dir != target:
+            if _BG_TASKS is not None:
+                try:
+                    _BG_TASKS.shutdown_all()
+                except Exception:
+                    pass
+            _BG_TASKS = _bg_tasks.BackgroundTaskManager(log_dir=target)
+        return _BG_TASKS
+
+
+def _collect_active_restart_runs():
+    """Ids of sessions still running plus active oneshot bg tasks (restart guard)."""
+    ids = []
+    seen = set()
+
+    def _add(val):
+        val = str(val or "").strip()
+        if val and val not in seen:
+            seen.add(val)
+            ids.append(val)
+
+    try:
+        sessions = _list_sessions(use_cache=False)
+    except Exception:
+        sessions = []
+    for s in sessions or []:
+        if not isinstance(s, dict):
+            continue
+        sid = str(s.get("id") or "").strip()
+        if not sid:
+            continue
+        try:
+            busy = _is_session_busy(sid, s)
+        except Exception:
+            busy = False
+        if str(s.get("status") or "").strip().lower() == "running" or busy:
+            _add(sid)
+    try:
+        for tid in _get_bg_tasks().active_oneshot_ids():
+            _add(tid)
+    except Exception:
+        pass
+    return ids
+
+
+def _execute_server_restart(*, drain_timeout_s=15.0, active_run_ids=None, force=False):
+    """Drain the server, spawn a detached replacement process, then exit.
+
+    Module-level and patchable so tests can mock it without killing the
+    process. Runs on a timer thread: it stops every scheduler/monitor/pool,
+    shuts the HTTP server down within ``drain_timeout_s``, spawns
+    ``[python, server.py, *argv]`` detached with logs under ~/.claude, then
+    exits via os._exit(0). On spawn failure the restart guards are released
+    so the request can be retried.
+    """
+    global _RESTART_IN_PROGRESS
+    argv = list(_SERVER_ARGV) if _SERVER_ARGV is not None else list(sys.argv[1:])
+    script = str(pathlib.Path(__file__).resolve())
+    cmd = [sys.executable, script, *argv]
+    sys.stderr.write(
+        "WolfeDen self-restart: old pid=%s cmd=%r active_runs=%r force=%s\n"
+        % (os.getpid(), cmd, list(active_run_ids or []), bool(force))
+    )
+    sys.stderr.flush()
+    if _ACTIVE_SERVER is not None:
+        _SHUTDOWN_EVENT.set()
+        try:
+            if _BG_TASKS is not None:
+                _BG_TASKS.shutdown_all()
+        except Exception:
+            pass
+        try:
+            if _CRON_SCHEDULER is not None:
+                _CRON_SCHEDULER.stop()
+        except Exception:
+            pass
+        try:
+            if _PR_MONITOR is not None:
+                _PR_MONITOR.stop()
+        except Exception:
+            pass
+        try:
+            _WARM_POOL.shutdown_all()
+        except Exception:
+            pass
+        try:
+            _SIDEBAR_SSE_HUB.shutdown()
+        except Exception:
+            pass
+        try:
+            _stop_ngrok()
+        except Exception:
+            pass
+        srv = _ACTIVE_SERVER
+        # shutdown() blocks until serve_forever returns; bound it so a stuck
+        # handler thread cannot wedge the restart.
+        drain_thread = threading.Thread(target=srv.shutdown, daemon=True)
+        drain_thread.start()
+        drain_thread.join(timeout=max(0.0, float(drain_timeout_s)))
+        try:
+            srv.server_close()
+        except Exception:
+            pass
+    if os.name == "nt":
+        popen_kwargs = {
+            "creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS,
+        }
+    else:
+        popen_kwargs = {"start_new_session": True}
+    popen_kwargs.update({
+        "cwd": _SERVER_LAUNCH_CWD or str(ROOT),
+        "stdin": subprocess.DEVNULL,
+        "close_fds": (os.name != "nt"),
+    })
+    opened = []
+    out_f = subprocess.DEVNULL
+    err_f = subprocess.DEVNULL
+    try:
+        log_dir = pathlib.Path.home() / ".claude"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        out_f = open(str(log_dir / "wolfeden-server.log"), "ab")
+        opened.append(out_f)
+        err_f = open(str(log_dir / "wolfeden-server-err.log"), "ab")
+        opened.append(err_f)
+    except OSError:
+        for fh in opened:
+            try:
+                fh.close()
+            except Exception:
+                pass
+        opened = []
+        out_f = subprocess.DEVNULL
+        err_f = subprocess.DEVNULL
+    try:
+        subprocess.Popen(cmd, stdout=out_f, stderr=err_f, **popen_kwargs)
+    except OSError as exc:
+        sys.stderr.write("WolfeDen restart failed to spawn replacement: %r\n" % (exc,))
+        sys.stderr.flush()
+        _RESTART_IN_PROGRESS = False
+        try:
+            _RESTART_LOCK.release()
+        except RuntimeError:
+            pass
+        return
+    finally:
+        for fh in opened:
+            try:
+                fh.close()
+            except Exception:
+                pass
+    os._exit(0)
+
+
+def _schedule_server_restart(*, delay_s=0.4, drain_timeout_s=15.0, active_run_ids=None, force=False):
+    """Fire ``_execute_server_restart`` on a daemon timer after the SSE broadcast."""
+    global _RESTART_IN_PROGRESS
+    _RESTART_IN_PROGRESS = True
+    timer = threading.Timer(
+        delay_s,
+        _execute_server_restart,
+        kwargs={
+            "drain_timeout_s": float(drain_timeout_s),
+            "active_run_ids": list(active_run_ids or []),
+            "force": bool(force),
+        },
+    )
+    timer.daemon = True
+    timer.start()
+    return timer
 
 
 def _capture_turn_checkpoint_safe(session_id, cwd, prompt_preview=""):
@@ -12597,20 +12786,22 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         ts = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime())
         sys.stderr.write("[%s] %s - %s\n" % (ts, self.address_string(), fmt % args))
 
-    def _send(self, status, body, content_type="application/json; charset=utf-8", cache_control="no-store"):
+    def _send(self, status, body, content_type="application/json; charset=utf-8", cache_control="no-store", extra_headers=None):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", cache_control)
         self.send_header("X-Content-Type-Options", "nosniff")
+        for hdr_key, hdr_val in (extra_headers or {}).items():
+            self.send_header(str(hdr_key), str(hdr_val))
         self.end_headers()
         try:
             self.wfile.write(body)
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             pass
 
-    def _json(self, status, payload):
-        self._send(status, _json_bytes(payload))
+    def _json(self, status, payload, extra_headers=None):
+        self._send(status, _json_bytes(payload), extra_headers=extra_headers)
 
     def _read_json_body(self, max_bytes=1_000_000):
         try:
@@ -12657,7 +12848,12 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
     def _handle_get(self):
         path, parts, query = self._route()
         if path == "/api/health" and len(parts) == 2:
-            self._json(200, {"ok": True})
+            # Body stays {"ok": True} for existing probes; the pid/start headers
+            # let the UI notice a fresh process after a self-restart.
+            self._json(200, {"ok": True}, extra_headers={
+                "X-WolfeDen-Pid": str(os.getpid()),
+                "X-WolfeDen-Started-At": _SERVER_STARTED_AT,
+            })
             return
         if path in ("/", "/index.html"):
             try:
@@ -12804,7 +13000,11 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self._json(200, _demo_data.build_demo_usage(query.get("window", ["7d"])[0]))
                 return
             if path == "/api/tasks" and len(parts) == 2:
-                self._json(200, {"tasks": _demo_data.DEMO_TASKS, "archived": []})
+                q_type = str(query.get("type", [""])[0] or "").strip().lower()
+                if q_type == "bg":
+                    self._json(200, {"ok": True, "tasks": [], "bg_tasks": []})
+                else:
+                    self._json(200, {"tasks": _demo_data.DEMO_TASKS, "archived": [], "bg_tasks": []})
                 return
             if path == "/api/projects" and len(parts) == 2:
                 self._json(200, {"projects": [], "thread_projects": {}})
@@ -13203,8 +13403,90 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             self._json(200, _compute_usage_report(window))
             return
         if path == "/api/tasks" and len(parts) == 2:
+            caller = self._require_valid_caller()
+            if caller is None:
+                return
+            # Agents always get the background-task list; anyone else gets it too
+            # when a bg filter key is present, unless they explicitly ask for the
+            # kanban board with type=kanban.
+            q_type = str(query.get("type", [""])[0] or "").strip().lower()
+            bg_filter_keys = ("owner_thread_id", "project_id", "status", "kind", "bg", "type")
+            wants_bg = q_type != "kanban" and (
+                caller.get("kind") == "agent"
+                or any(k in query for k in bg_filter_keys)
+            )
+            if wants_bg:
+                try:
+                    bg_list = _get_bg_tasks().list_tasks(
+                        caller=caller,
+                        srv=sys.modules[__name__],
+                        owner_thread_id=str(query.get("owner_thread_id", [""])[0] or "").strip() or None,
+                        project_id=str(query.get("project_id", [""])[0] or "").strip() or None,
+                        status=str(query.get("status", [""])[0] or "").strip() or None,
+                        kind=str(query.get("kind", [""])[0] or "").strip() or None,
+                    )
+                except _bg_tasks.TaskError as exc:
+                    self._json(exc.status, exc.to_body())
+                    return
+                self._json(200, {"ok": True, "tasks": bg_list, "bg_tasks": bg_list})
+                return
             tasks_resp = _list_tasks()
-            self._json(200, {**tasks_resp, "workload_guard": _compute_workload_guard(tasks_payload=tasks_resp)})
+            # Kanban board response keeps its exact existing keys; bg tasks ride
+            # along as a supplementary list and a bg failure never breaks it.
+            try:
+                bg_list = _get_bg_tasks().list_tasks(caller=caller, srv=sys.modules[__name__])
+            except _bg_tasks.TaskError:
+                bg_list = []
+            self._json(200, {
+                **tasks_resp,
+                "bg_tasks": bg_list,
+                "workload_guard": _compute_workload_guard(tasks_payload=tasks_resp),
+            })
+            return
+        if len(parts) == 3 and parts[:2] == ["api", "tasks"]:
+            caller = self._require_valid_caller()
+            if caller is None:
+                return
+            tid = urllib.parse.unquote(parts[2])
+            try:
+                tail = int(query.get("tail", ["200"])[0])
+            except ValueError:
+                self._json(400, {"error": "invalid tail or offset"})
+                return
+            try:
+                off_raw = query.get("offset", [None])[0]
+                offset = int(off_raw) if off_raw is not None and str(off_raw).strip() != "" else None
+            except ValueError:
+                self._json(400, {"error": "invalid tail or offset"})
+                return
+            try:
+                res = _get_bg_tasks().get_task(
+                    tid, caller=caller, srv=sys.modules[__name__], tail=tail, offset=offset
+                )
+            except _bg_tasks.TaskError as exc:
+                self._json(exc.status, exc.to_body())
+                return
+            self._json(200, {"ok": True, **res})
+            return
+        if len(parts) == 4 and parts[:2] == ["api", "tasks"] and parts[3] == "stream":
+            caller = self._require_valid_caller()
+            if caller is None:
+                return
+            tid = urllib.parse.unquote(parts[2])
+            try:
+                off_raw = query.get("offset", [None])[0]
+                offset = int(off_raw) if off_raw is not None and str(off_raw).strip() != "" else None
+            except ValueError:
+                self._json(400, {"error": "invalid tail or offset"})
+                return
+            try:
+                snapshot, initial_out, next_off, truncated, q, unsub = _get_bg_tasks().subscribe(
+                    tid, caller=caller, srv=sys.modules[__name__], offset=offset
+                )
+            except _bg_tasks.TaskError as exc:
+                self._json(exc.status, exc.to_body())
+                return
+            self._stream_task_sse(snapshot, initial_out, next_off, truncated, q, unsub)
             return
         if path == "/api/recall/status" and len(parts) == 3:
             self._json(200, _get_recall_index().status())
@@ -13509,6 +13791,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             self._json(503, {"error": "too many concurrent event streams"})
             return
         try:
+            self.close_connection = True
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
@@ -13535,6 +13818,136 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             pass
         finally:
             _SIDEBAR_SSE_HUB.unsubscribe(sub_q)
+
+    def _stream_task_sse(self, snapshot, initial_out, next_off, truncated, q, unsub):
+        """Stream one background task's snapshot then its output as SSE until done."""
+        def _frame(event_name, payload):
+            return ("event: %s\ndata: %s\n\n" % (event_name, json.dumps(payload, ensure_ascii=False))).encode("utf-8")
+
+        try:
+            self.close_connection = True
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "keep-alive")
+            self.send_header("X-Accel-Buffering", "no")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            self.wfile.write(_frame("task", {
+                "task": snapshot,
+                "output": initial_out,
+                "next_offset": next_off,
+                "truncated": truncated,
+            }))
+            self.wfile.flush()
+            if str(snapshot.get("status") or "") in _bg_tasks.TERMINAL_STATUSES:
+                self.wfile.write(_frame("done", {"task": snapshot}))
+                self.wfile.flush()
+                return
+            last_ping = time.monotonic()
+            while not _SHUTDOWN_EVENT.is_set():
+                try:
+                    item = q.get(timeout=1.0)
+                except queue.Empty:
+                    if time.monotonic() - last_ping >= 15.0:
+                        self.wfile.write(b": keepalive\n\n")
+                        self.wfile.flush()
+                        last_ping = time.monotonic()
+                    continue
+                item_type = str((item or {}).get("type") or "")
+                if item_type == "chunk":
+                    self.wfile.write(_frame("chunk", item))
+                    self.wfile.flush()
+                    last_ping = time.monotonic()
+                elif item_type == "done":
+                    self.wfile.write(_frame("done", item))
+                    self.wfile.flush()
+                    break
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+            pass
+        finally:
+            try:
+                unsub()
+            except Exception:
+                pass
+
+    def _post_server_restart(self, payload):
+        """POST /api/server/restart: Human or authenticated Den Lead only."""
+        global _RESTART_IN_PROGRESS
+        if DEMO_MODE:
+            self._json(403, {"error": "Server restart is disabled in demo mode", "code": "demo_mode"})
+            return
+        caller = self._require_valid_caller()
+        if caller is None:
+            return
+        if caller["kind"] == "human":
+            pass
+        elif caller["kind"] == "agent":
+            if not caller.get("authenticated"):
+                self._json(401, {
+                    "error": "Server restart requires an authenticated Bearer token (Authorization: Bearer $WOLFEDEN_THREAD_TOKEN)",
+                    "code": "auth_token_required",
+                })
+                return
+            if str(caller.get("tier") or "").strip().lower() != "den_lead":
+                self._json(403, {
+                    "error": "Server restart is restricted to Human/CEO or Den Lead",
+                    "code": "restart_forbidden",
+                })
+                return
+        else:
+            self._json(403, {"error": "unauthorized caller", "code": "unauthorized"})
+            return
+        force = payload.get("force", False)
+        if not isinstance(force, bool):
+            self._json(400, {"error": "force must be a boolean"})
+            return
+        drain_timeout_s = payload.get("drain_timeout_s", 15)
+        if isinstance(drain_timeout_s, bool) or not isinstance(drain_timeout_s, (int, float)):
+            self._json(400, {"error": "drain_timeout_s must be a number"})
+            return
+        drain_timeout_s = float(drain_timeout_s)
+        if not (0 < drain_timeout_s <= 120):
+            self._json(400, {"error": "drain_timeout_s must be greater than 0 and at most 120"})
+            return
+        active_ids = _collect_active_restart_runs()
+        if active_ids and not force:
+            self._json(409, {
+                "error": "active runs in progress",
+                "code": "active_runs_in_progress",
+                "active_run_ids": active_ids,
+                "hint": "retry with force=true or wait for runs to finish",
+            })
+            return
+        # The lock stays held for the life of the process: a second restart
+        # request while the timer is pending is a conflict, not a re-schedule.
+        if not _RESTART_LOCK.acquire(blocking=False):
+            self._json(409, {"error": "server restart already in progress", "code": "restart_in_progress"})
+            return
+        try:
+            _SIDEBAR_SSE_HUB.publish("server_restarting", {
+                "pid": os.getpid(),
+                "active_runs_at_restart": active_ids,
+                "force": force,
+                "drain_timeout_s": drain_timeout_s,
+            })
+        except Exception:
+            pass
+        try:
+            _schedule_server_restart(
+                drain_timeout_s=drain_timeout_s, active_run_ids=active_ids, force=force
+            )
+        except Exception:
+            _RESTART_LOCK.release()
+            _RESTART_IN_PROGRESS = False
+            self._json(500, {"error": "could not schedule restart"})
+            return
+        self._json(202, {
+            "ok": True,
+            "restarting": True,
+            "pid": os.getpid(),
+            "active_runs_at_restart": active_ids,
+        })
 
     def do_POST(self):
         try:
@@ -14048,6 +14461,67 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 payload = {}
             st_c, body_c = _session_ops.clear_session(parts[2], payload, caller=caller, srv=sys.modules[__name__])
             self._json(st_c, body_c)
+            return
+        # Background-task and restart routes sit before the generic body read so
+        # they can demand a strict body (start) or tolerate a missing one (stop,
+        # restart) without tripping the kanban routes' 400.
+        if path == "/api/tasks/start" and len(parts) == 3:
+            if DEMO_MODE:
+                self._json(403, {"error": "Background tasks cannot be started in demo mode"})
+                return
+            caller = self._require_valid_caller()
+            if caller is None:
+                return
+            try:
+                payload = self._read_json_body()
+            except (ValueError, UnicodeDecodeError):
+                self._json(400, {"error": "invalid JSON body"})
+                return
+            try:
+                task = _get_bg_tasks().start_task(payload, caller=caller, srv=sys.modules[__name__])
+            except _bg_tasks.TaskError as exc:
+                self._json(exc.status, exc.to_body())
+                return
+            self._json(202, {"ok": True, "task": task})
+            return
+        if len(parts) == 4 and parts[:2] == ["api", "tasks"] and parts[3] == "stop":
+            try:
+                content_len_s = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                content_len_s = 0
+            if content_len_s > 0:
+                try:
+                    self.rfile.read(min(content_len_s, 100_000))
+                except OSError:
+                    pass
+            if DEMO_MODE:
+                self._json(403, {"error": "Background tasks cannot be stopped in demo mode"})
+                return
+            caller = self._require_valid_caller()
+            if caller is None:
+                return
+            try:
+                task = _get_bg_tasks().stop_task(
+                    urllib.parse.unquote(parts[2]), caller=caller, srv=sys.modules[__name__]
+                )
+            except _bg_tasks.TaskError as exc:
+                self._json(exc.status, exc.to_body())
+                return
+            self._json(200, {"ok": True, "task": task})
+            return
+        if path == "/api/server/restart" and len(parts) == 3:
+            try:
+                content_len = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                content_len = 0
+            payload_r = {}
+            if content_len > 0:
+                try:
+                    payload_r = self._read_json_body(max_bytes=100_000)
+                except (ValueError, UnicodeDecodeError):
+                    self._json(400, {"error": "invalid JSON body"})
+                    return
+            self._post_server_restart(payload_r)
             return
         max_body = 12_000_000 if path == "/api/uploads" else 1_000_000
         try:
@@ -17773,8 +18247,37 @@ class WolfeDenServer(ThreadingHTTPServer):
         super().handle_error(request, client_address)
 
 
+def _bind_wolfeden_server(host, port, *, max_attempts=10, retry_delay_s=0.25):
+    """Bind the listening socket, briefly retrying while an old process exits.
+
+    A self-restart spawns the replacement before the old listener is fully
+    gone, so EADDRINUSE (Windows WSAEADDRINUSE 10048) resolves within a couple
+    of seconds instead of failing startup; other bind errors re-raise at once.
+    """
+    attempt = 0
+    while True:
+        attempt += 1
+        try:
+            return WolfeDenServer((host, port), WolfeDenHandler)
+        except OSError as exc:
+            msg = str(exc).lower()
+            addr_in_use = (
+                getattr(exc, "errno", None) == errno.EADDRINUSE
+                or getattr(exc, "winerror", None) == 10048
+                or "address already in use" in msg
+                or "only one usage of each socket address" in msg
+            )
+            if not addr_in_use or attempt >= max_attempts:
+                raise
+            time.sleep(retry_delay_s)
+
+
 def main(argv=None):
+    global _SERVER_ARGV, _SERVER_LAUNCH_CWD, _SERVER_STARTED_AT, _ACTIVE_SERVER
     _SHUTDOWN_EVENT.clear()
+    _SERVER_ARGV = list(argv) if argv is not None else list(sys.argv[1:])
+    _SERVER_LAUNCH_CWD = os.getcwd()
+    _SERVER_STARTED_AT = _iso(_utcnow())
     parser = argparse.ArgumentParser(description="WolfeDen local UI server")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=4100)
@@ -17804,7 +18307,7 @@ def main(argv=None):
         _get_pr_monitor().start()
     global _NGROK_PORT
     _NGROK_PORT = args.port
-    server = WolfeDenServer((args.host, args.port), WolfeDenHandler)
+    server = _bind_wolfeden_server(args.host, args.port)
     global _SERVER_HOST, _SERVER_PORT
     try:
         bound_host, bound_port = server.server_address[:2]
@@ -17820,10 +18323,12 @@ def main(argv=None):
         _start_ngrok(_SERVER_PORT, init_cfg)
     print("WolfeDen listening on http://%s:%d" % (args.host, _SERVER_PORT), flush=True)
     try:
+        _ACTIVE_SERVER = server
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
+        _ACTIVE_SERVER = None
         _SHUTDOWN_EVENT.set()
         if _CRON_SCHEDULER is not None:
             _CRON_SCHEDULER.stop()
@@ -17831,6 +18336,8 @@ def main(argv=None):
             _PR_MONITOR.stop()
         _SIDEBAR_SSE_HUB.shutdown()
         _WARM_POOL.shutdown_all()
+        if _BG_TASKS is not None:
+            _BG_TASKS.shutdown_all()
         _stop_ngrok()
         server.server_close()
     return 0
