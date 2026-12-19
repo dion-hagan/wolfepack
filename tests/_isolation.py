@@ -150,8 +150,11 @@ def install_test_sandbox() -> pathlib.Path:
             setattr(mod, attr_name, root / rel)
 
     server = loaded.get("server")
-    if server is not None and hasattr(server, "_reset_runtime_tokens_cache"):
-        server._reset_runtime_tokens_cache()
+    if server is not None:
+        if hasattr(server, "_reset_runtime_tokens_cache"):
+            server._reset_runtime_tokens_cache()
+        if hasattr(server, "_invalidate_sessions_cache"):
+            server._invalidate_sessions_cache()
 
     _SANDBOX_ROOT = root
     return root

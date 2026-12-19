@@ -174,17 +174,18 @@ func Run(paths config.Paths) Report {
 
 	// Probe local HTTP services.
 	svcSpecs := []struct {
-		name string
-		url  string
+		name        string
+		url         string
+		fallbackURL string
 	}{
-		{"WolfeDen UI", "http://127.0.0.1:4100/api/config"},
-		{"CCR Router", "http://127.0.0.1:3456/"},
-		{"vLLM Server", "http://127.0.0.1:8100/v1/models"},
-		{"Basalt Server", config.BasaltModelsURL()},
-		{"Ollama Server", "http://127.0.0.1:11434/api/tags"},
+		{"WolfeDen UI", "http://127.0.0.1:4100/api/health", "http://127.0.0.1:4100/api/config"},
+		{"CCR Router", "http://127.0.0.1:3456/", ""},
+		{"vLLM Server", "http://127.0.0.1:8100/v1/models", ""},
+		{"Basalt Server", config.BasaltModelsURL(), ""},
+		{"Ollama Server", "http://127.0.0.1:11434/api/tags", ""},
 	}
 	for _, s := range svcSpecs {
-		up, code := probeHTTP(s.url)
+		up, code := probeHTTPWithFallback(s.url, s.fallbackURL)
 		det := "offline"
 		if up {
 			det = fmt.Sprintf("listening (HTTP %d)", code)
@@ -286,14 +287,24 @@ func runQuick(bin string, args ...string) (bool, string) {
 	return err == nil, first
 }
 
+const httpProbeTimeout = 1500 * time.Millisecond
+
 func probeHTTP(url string) (bool, int) {
-	client := &http.Client{Timeout: 450 * time.Millisecond}
+	client := &http.Client{Timeout: httpProbeTimeout}
 	resp, err := client.Get(url)
 	if err != nil {
 		return false, 0
 	}
 	_ = resp.Body.Close()
 	return resp.StatusCode < 500, resp.StatusCode
+}
+
+func probeHTTPWithFallback(url, fallbackURL string) (bool, int) {
+	up, code := probeHTTP(url)
+	if code == http.StatusNotFound && fallbackURL != "" {
+		return probeHTTP(fallbackURL)
+	}
+	return up, code
 }
 
 func valueOrFallback(v, fb string) string {

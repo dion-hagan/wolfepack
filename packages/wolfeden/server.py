@@ -256,6 +256,7 @@ def _record_launch_event(now_epoch=None):
     with _RECENT_LAUNCH_LOCK:
         _RECENT_LAUNCH_TS[:] = [ts for ts in _RECENT_LAUNCH_TS if ts >= cutoff]
         _RECENT_LAUNCH_TS.append(now)
+    _invalidate_sessions_cache()
 _RATE_LIMIT_RE = re.compile(
     r"(?:usage\s+limit|rate\s+limit\s+reached|hit\s+your\s+(?:daily|weekly|5-hour|usage)?\s*limit|weekly\s+limit\s+reached|5-hour\s+limit)",
     re.I,
@@ -485,7 +486,7 @@ def _build_den_lead_seat_preamble(den_lead, alpha_obj):
     return "\n".join(lines).replace("@", "(at)")
 
 
-def _find_live_den_lead_seat(den_lead=None):
+def _find_live_den_lead_seat(den_lead=None, *, sessions=None):
     """Return ``(session_dict_or_None, status_str)`` for the configured Den Lead seat."""
     dl = den_lead if isinstance(den_lead, dict) else _projects.load_den_lead()
     existing_tid = str(dl.get("thread_id") or "").strip()
@@ -495,7 +496,8 @@ def _find_live_den_lead_seat(den_lead=None):
         archived_ids = set(_clean_id_list(_read_wolfeden_config().get("archived_ids")))
     except (OSError, ValueError):
         archived_ids = set()
-    for s in _list_sessions():
+    session_list = _list_sessions() if sessions is None else sessions
+    for s in session_list:
         sid = str(s.get("id") or "").strip()
         aliases = [str(a).strip() for a in (s.get("alias_ids") or ()) if a]
         if sid != existing_tid and existing_tid not in aliases:
@@ -523,12 +525,12 @@ def _find_live_den_lead_seat(den_lead=None):
     return None, "offline"
 
 
-def _enrich_den_lead(den_lead=None):
+def _enrich_den_lead(den_lead=None, *, sessions=None):
     """Return enriched Den Lead payload with Alpha persona, live seat_status, and #den inbox count."""
     dl = copy.deepcopy(den_lead) if isinstance(den_lead, dict) else _projects.load_den_lead()
     handle = str(dl.get("alpha_handle") or "").strip().lower()
     alpha_obj = _council.find_alpha(handle) if handle else None
-    live_sess, seat_status = _find_live_den_lead_seat(dl)
+    live_sess, seat_status = _find_live_den_lead_seat(dl, sessions=sessions)
     dl["alpha"] = copy.deepcopy(alpha_obj) if isinstance(alpha_obj, dict) else None
     dl["seat_status"] = seat_status
     dl["unread_inbox_count"] = _bridge.unread_inbox_count(_bridge.DEN_PROJECT_ID)
@@ -972,6 +974,7 @@ def _write_wolfeden_config(updates):
             except OSError:
                 pass
             raise
+        _invalidate_sessions_cache()
         return data
 
 
@@ -2389,14 +2392,14 @@ def _get_ui_config():
         recent_cwds.append(norm)
 
     add_cwd(default_cwd)
-    for s in _list_sessions():
+    sessions = _list_sessions()
+    for s in sessions:
         add_cwd(s.get("cwd"))
         if len(recent_cwds) >= 15:
             break
     raw_mode = cfg.get("model_display_mode")
     display_mode = raw_mode if raw_mode in ALLOWED_MODEL_DISPLAY_MODES else DEFAULT_MODEL_DISPLAY_MODE
-    sg = _compute_spend_guard()
-    cfg = _read_wolfeden_config()
+    sg = _compute_spend_guard(cfg=cfg)
     oauth_prov = str(cfg.get("ngrok_oauth_provider") if cfg.get("ngrok_oauth_provider") is not None else "google").strip().lower()
     if oauth_prov not in ALLOWED_NGROK_OAUTH_PROVIDERS:
         oauth_prov = "google"
@@ -2417,7 +2420,7 @@ def _get_ui_config():
     auto_compact_on, auto_compact_thr = _auto_compact_config(cfg)
     auto_rotate_on, auto_rotate_max_comp, auto_rotate_max_kids = _thread_rotation.get_auto_rotate_config(cfg)
     st_proj = _projects.load_projects_state()
-    enriched_projects = _projects.enrich_projects(st_proj, _list_sessions())
+    enriched_projects = _projects.enrich_projects(st_proj, sessions)
     return {
         "default_cwd": default_cwd,
         "recent_cwds": recent_cwds,
@@ -2452,7 +2455,7 @@ def _get_ui_config():
         "overload_max_queued_tasks": int(cfg.get("overload_max_queued_tasks", DEFAULT_OVERLOAD_MAX_QUEUED_TASKS) or DEFAULT_OVERLOAD_MAX_QUEUED_TASKS),
         "overload_burst_10m": int(cfg.get("overload_burst_10m", DEFAULT_OVERLOAD_BURST_10M) or DEFAULT_OVERLOAD_BURST_10M),
         "overload_burn_rate_usd_hr": float(cfg.get("overload_burn_rate_usd_hr", DEFAULT_OVERLOAD_BURN_RATE_USD_HR) if cfg.get("overload_burn_rate_usd_hr") is not None else DEFAULT_OVERLOAD_BURN_RATE_USD_HR),
-        "workload_guard": _compute_workload_guard(cfg=cfg, spend_guard=sg),
+        "workload_guard": _compute_workload_guard(cfg=cfg, sessions=sessions, spend_guard=sg),
         "model_display_mode": display_mode,
         "model_aliases": _clean_model_aliases(cfg.get("model_aliases")),
         "routing_policy": _providers.sanitize_routing_policy(cfg.get("routing_policy")),
@@ -2461,7 +2464,7 @@ def _get_ui_config():
         "alphas": _council.list_alphas(),
         "projects": enriched_projects,
         "thread_projects": st_proj["thread_projects"],
-        "den_lead": _enrich_den_lead(),
+        "den_lead": _enrich_den_lead(sessions=sessions),
         "ngrok_enabled": bool(cfg.get("ngrok_enabled", False)),
         "ngrok_domain": ngrok_domain,
         "ngrok_oauth_provider": oauth_prov,
@@ -2529,6 +2532,7 @@ def _update_harness_meta_atomic(meta_path, updater_or_dict, run_id=None):
             except OSError:
                 pass
             raise
+        _invalidate_sessions_cache()
         return cur
 
 
@@ -4765,7 +4769,98 @@ def _pick_fallback_alpha(sess, candidates, alpha_proj, alpha_root, s_proj, s_pac
     return None
 
 
-def _list_sessions():
+_SESSIONS_CACHE_LOCK = threading.RLock()
+_SESSIONS_CACHE_TTL_SECONDS = 1.5
+_SESSIONS_CACHE_GENERATION = 0
+_SESSIONS_CACHE = {"ts": 0.0, "key": None, "data": None}
+
+
+def _invalidate_sessions_cache():
+    """Drop the short-lived _list_sessions() TTL cache immediately after mutations."""
+    global _SESSIONS_CACHE_GENERATION
+    with _SESSIONS_CACHE_LOCK:
+        _SESSIONS_CACHE_GENERATION += 1
+        _SESSIONS_CACHE["ts"] = 0.0
+        _SESSIONS_CACHE["key"] = None
+        _SESSIONS_CACHE["data"] = None
+
+
+def _safe_mtime_ns(path_obj):
+    try:
+        return os.stat(path_obj).st_mtime_ns
+    except OSError:
+        return 0
+
+
+def _runs_meta_signature():
+    """Fast zero-open fingerprint of *.meta.json files across runs dirs via os.scandir."""
+    count = 0
+    max_mtime = 0
+    total_size = 0
+    for rdir in _all_runs_dirs():
+        try:
+            with os.scandir(rdir) as it:
+                for entry in it:
+                    if not entry.name.endswith(".meta.json"):
+                        continue
+                    try:
+                        st = entry.stat()
+                    except OSError:
+                        continue
+                    count += 1
+                    if st.st_mtime_ns > max_mtime:
+                        max_mtime = st.st_mtime_ns
+                    total_size += st.st_size
+        except OSError:
+            continue
+    return (count, max_mtime, total_size)
+
+
+def _sessions_cache_key():
+    return (
+        _SESSIONS_CACHE_GENERATION,
+        _APPROVALS.version,
+        str(RUNS_DIR),
+        tuple(str(d) for d in EXTRA_RUNS_DIRS),
+        str(WOLFEDEN_CONFIG_PATH),
+        str(_projects.PROJECTS_PATH),
+        id(_list_harness_sessions),
+        id(_list_claude_sessions),
+        id(_agy_store.list_antigravity_sessions),
+        id(_pid_alive),
+        _runs_meta_signature(),
+        _safe_mtime_ns(WOLFEDEN_CONFIG_PATH),
+        _safe_mtime_ns(_projects.PROJECTS_PATH),
+    )
+
+
+def _list_sessions(use_cache=True):
+    if use_cache and _SESSIONS_CACHE_TTL_SECONDS > 0:
+        with _SESSIONS_CACHE_LOCK:
+            key_now = _sessions_cache_key()
+            cached = _SESSIONS_CACHE["data"]
+            if (
+                cached is not None
+                and _SESSIONS_CACHE["key"] == key_now
+                and (time.monotonic() - _SESSIONS_CACHE["ts"]) < _SESSIONS_CACHE_TTL_SECONDS
+            ):
+                return copy.deepcopy(cached)
+            gen_before = _SESSIONS_CACHE_GENERATION
+    else:
+        gen_before = None
+
+    sessions = _list_sessions_uncached()
+
+    if use_cache and _SESSIONS_CACHE_TTL_SECONDS > 0:
+        with _SESSIONS_CACHE_LOCK:
+            if _SESSIONS_CACHE_GENERATION == gen_before:
+                _SESSIONS_CACHE["data"] = copy.deepcopy(sessions)
+                _SESSIONS_CACHE["key"] = _sessions_cache_key()
+                _SESSIONS_CACHE["ts"] = time.monotonic()
+    return sessions
+
+
+def _list_sessions_uncached():
     harness_sessions = _list_harness_sessions()
     claude_sessions = _list_claude_sessions()
     agy_sessions = _agy_store.list_antigravity_sessions()
@@ -8684,11 +8779,13 @@ def _spawn_claude_reply(session_id, cwd, task_file, model="", effort="", permiss
         "catch { } finally { Remove-Item -LiteralPath %s -Force -ErrorAction SilentlyContinue }"
     ) % (_ps_quote(task_file), _ps_quote(session_id), extra_flags, _ps_quote(cli_mode), _ps_quote(task_file))
     canonical_tid = thread_id or ("claude:%s" % session_id)
-    return _spawn_detached(
+    proc = _spawn_detached(
         ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script],
         cwd=cwd,
         env=_thread_env(canonical_tid),
     )
+    _invalidate_sessions_cache()
+    return proc
 
 
 def _find_claude_exe():
@@ -8786,6 +8883,11 @@ class _ApprovalRegistry:
         self._max_per_session = max(1, int(max_per_session))
         self._by_session = {}
         self._in_flight = set()
+        self._version = 0
+
+    @property
+    def version(self):
+        return self._version
 
     def add(self, session_key, request_id, public_entry, internal_data=None):
         sk = str(session_key or "").strip()
@@ -8809,6 +8911,7 @@ class _ApprovalRegistry:
                     self._in_flight.discard((sk, evicted_rid))
             od[rid] = {"public": pub, "internal": internal}
             self._in_flight.discard((sk, rid))
+            self._version += 1
             return dict(pub)
 
     def get(self, session_key, request_id):
@@ -8862,6 +8965,7 @@ class _ApprovalRegistry:
             rec = od.pop(rid)
             if not od:
                 self._by_session.pop(sk, None)
+            self._version += 1
             return {"public": dict(rec["public"]), "internal": dict(rec["internal"])}
 
     def cancel(self, session_key, request_id):
@@ -8879,6 +8983,7 @@ class _ApprovalRegistry:
                 self._by_session.pop(sk, None)
                 for rid in od.keys():
                     self._in_flight.discard((sk, rid))
+                self._version += 1
                 return len(od)
             to_remove = [
                 rid for rid, rec in od.items()
@@ -8889,6 +8994,8 @@ class _ApprovalRegistry:
                 self._in_flight.discard((sk, rid))
             if not od:
                 self._by_session.pop(sk, None)
+            if to_remove:
+                self._version += 1
             return len(to_remove)
 
     def has_pending(self, session_key):
@@ -8976,6 +9083,7 @@ class _ApprovalRegistry:
             pub["escalated_by"] = str(escalated_by or "")
             pub["escalated_at"] = _iso(_utcnow())
             od[rid]["internal"]["_permission_tier"] = 3
+            self._version += 1
             return dict(pub)
 
     def count_for_session(self, session_key):
@@ -9770,6 +9878,7 @@ class _WarmSessionPool:
                     self._workers.pop(session_key, None)
             worker.stop()
             raise
+        _invalidate_sessions_cache()
         return worker
 
     def stop(self, session_key):
@@ -9778,6 +9887,7 @@ class _WarmSessionPool:
         if worker is None:
             return False
         worker.stop()
+        _invalidate_sessions_cache()
         return True
 
     def shutdown_all(self):
@@ -11243,6 +11353,9 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
 
     def _handle_get(self):
         path, parts, query = self._route()
+        if path == "/api/health" and len(parts) == 2:
+            self._json(200, {"ok": True})
+            return
         if path in ("/", "/index.html"):
             try:
                 body = INDEX_HTML.read_bytes()
@@ -12162,6 +12275,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     self._json(400, {"error": "invalid JSON body"})
                     return
                 st_p, body_p = _session_ops.patch_session(parts[2], payload, caller=caller, srv=sys.modules[__name__])
+                if st_p == 200:
+                    _invalidate_sessions_cache()
                 self._json(st_p, body_p)
                 return
             if path == "/api/den-lead" and len(parts) == 2:
@@ -12193,6 +12308,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     updated_dl.get("thread_id") or "",
                     alpha_handle=updated_dl.get("alpha_handle") or "",
                 )
+                _invalidate_sessions_cache()
                 self._json(200, {"ok": True, "den_lead": _enrich_den_lead(updated_dl)})
                 return
             if len(parts) == 3 and parts[:2] == ["api", "projects"]:
@@ -14140,6 +14256,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             _kill_pid_tree(pid)
             _ACTIVE_CLAUDE_PROCS.pop(sid_key, None)
             _APPROVALS.clear_session(sid_key)
+            _invalidate_sessions_cache()
             _session_ops.schedule_idle_notifications(
                 sid_key, status_override="idle", srv=sys.modules[__name__]
             )
@@ -15346,6 +15463,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         try:
             proc = _spawn_claude_reply(session_id, cwd, task_file, model=req_model, effort=effort, permission_mode=claude_mode, thread_id=meta["id"])
             _ACTIVE_CLAUDE_PROCS[meta["id"]] = proc.pid
+            _invalidate_sessions_cache()
             _register_idle_if_needed(meta["id"], 0)
             if notify_when_idle and isinstance(proc, subprocess.Popen):
                 _cid_watch = meta["id"]

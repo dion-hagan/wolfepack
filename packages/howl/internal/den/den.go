@@ -24,18 +24,29 @@ type Status struct {
 	DefaultCwd   string `json:"default_cwd,omitempty"`
 }
 
-// HealthCheck probes http://127.0.0.1:<port>/api/config cleanly within 1.5s.
+// HealthCheck probes http://127.0.0.1:<port>/api/health (falling back to /api/config on 404) within 2s.
 func HealthCheck(host string, port int) bool {
 	if host == "" || host == "0.0.0.0" {
 		host = "127.0.0.1"
 	}
-	client := &http.Client{Timeout: 1500 * time.Millisecond}
-	resp, err := client.Get(fmt.Sprintf("http://%s:%d/api/config", host, port))
+	client := &http.Client{Timeout: 2000 * time.Millisecond}
+	resp, err := client.Get(fmt.Sprintf("http://%s:%d/api/health", host, port))
 	if err != nil {
 		return false
 	}
 	_ = resp.Body.Close()
-	return resp.StatusCode >= 200 && resp.StatusCode < 400
+	if resp.StatusCode >= 200 && resp.StatusCode < 400 {
+		return true
+	}
+	if resp.StatusCode == http.StatusNotFound {
+		fb, fbErr := client.Get(fmt.Sprintf("http://%s:%d/api/config", host, port))
+		if fbErr != nil {
+			return false
+		}
+		_ = fb.Body.Close()
+		return fb.StatusCode >= 200 && fb.StatusCode < 400
+	}
+	return false
 }
 
 // GetStatus inspects live WolfeDen reachability, session count, and wolfeden.json tunnel settings.

@@ -5757,6 +5757,40 @@ table.usage-table tr:last-child td { border-bottom: none; }
 @media (max-width: 720px) {
   .den-lead-settings-grid { grid-template-columns: 1fr; }
 }
+/* Queue #6: Sidebar reconnect / retry resilience banner */
+.sidebar-reconnect-banner {
+  margin: 6px 10px 2px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(245, 158, 11, 0.48);
+  background: rgba(245, 158, 11, 0.14);
+  color: #fde68a;
+  font-size: 11.5px;
+  display: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.sidebar-reconnect-banner.show { display: flex; }
+.sidebar-reconnect-text {
+  flex: 1;
+  min-width: 0;
+  line-height: 1.3;
+}
+.sidebar-reconnect-retry {
+  background: rgba(245, 158, 11, 0.24);
+  border: 1px solid rgba(252, 211, 77, 0.55);
+  color: #fef3c7;
+  border-radius: 7px;
+  padding: 3px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+  font-family: inherit;
+}
+.sidebar-reconnect-retry:hover { background: rgba(245, 158, 11, 0.36); }
+.sidebar-reconnect-retry:disabled { opacity: 0.6; cursor: default; }
 </style>
 </head>
 <body>
@@ -5833,6 +5867,10 @@ table.usage-table tr:last-child td { border-bottom: none; }
           <option value="antigravity">Antigravity (Gemini)</option>
         </select>
         <button class="filter-toggle-btn" id="archiveFilterBtn" type="button" title="Toggle archived threads &amp; councils">Archived</button>
+      </div>
+      <div class="sidebar-reconnect-banner" id="sidebarReconnectBanner" role="status" aria-live="polite">
+        <span class="sidebar-reconnect-text" id="sidebarReconnectText">Connection lost — retrying&hellip;</span>
+        <button class="sidebar-reconnect-retry" id="sidebarReconnectRetryBtn" type="button">Retry</button>
       </div>
       <div class="den-lead-card" id="denLeadCard" style="display:none" role="region" aria-label="Den Lead"></div>
       <div class="sidebar-project-banner" id="activeProjectFilterBar" style="display:none"></div>
@@ -7926,6 +7964,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
     spendGuard: null,
     denLead: null,
     globalApprovals: [],
+    reconnectBanner: { visible: false, failures: 0, reason: "", endpoints: {} },
     lastSpendAlertKey: "",
     providers: {},
     ccrStatus: null,
@@ -13344,21 +13383,91 @@ table.usage-table tr:last-child td { border-bottom: none; }
     if (el.apiFallbackModal) el.apiFallbackModal.classList.remove("open");
   }
 
+  function renderSidebarReconnectBanner() {
+    const banner = document.getElementById("sidebarReconnectBanner");
+    const textEl = document.getElementById("sidebarReconnectText");
+    if (!banner) return;
+    const rb = state.reconnectBanner || { visible: false, failures: 0, reason: "" };
+    banner.classList.toggle("show", Boolean(rb.visible));
+    if (rb.visible && textEl) {
+      const hasCached = (state.sessions && state.sessions.length > 0) || (state.projects && state.projects.length > 0);
+      const suffix = hasCached ? " (showing last-known threads)" : "";
+      const detail = rb.reason ? " (" + rb.reason + ")" : "";
+      textEl.textContent = "Reconnecting to WolfeDen" + detail + " — retrying\u2026" + suffix;
+    }
+  }
+
+  function showSidebarReconnectError(endpoint, reason) {
+    if (!state.reconnectBanner) state.reconnectBanner = { visible: false, failures: 0, reason: "", endpoints: {} };
+    if (!state.reconnectBanner.endpoints) state.reconnectBanner.endpoints = {};
+    const ep = String(endpoint || "api");
+    const cleanReason = String(reason || "").slice(0, 48);
+    state.reconnectBanner.endpoints[ep] = cleanReason || "offline";
+    state.reconnectBanner.visible = true;
+    state.reconnectBanner.failures = (state.reconnectBanner.failures || 0) + 1;
+    state.reconnectBanner.reason = cleanReason;
+    renderSidebarReconnectBanner();
+  }
+
+  function clearSidebarReconnectError(endpoint) {
+    if (!state.reconnectBanner) return;
+    if (state.reconnectBanner.endpoints && endpoint) {
+      delete state.reconnectBanner.endpoints[String(endpoint)];
+    } else if (!endpoint) {
+      state.reconnectBanner.endpoints = {};
+    }
+    const remaining = state.reconnectBanner.endpoints ? Object.values(state.reconnectBanner.endpoints) : [];
+    if (remaining.length > 0) {
+      state.reconnectBanner.reason = String(remaining[0] || "");
+      state.reconnectBanner.visible = true;
+      renderSidebarReconnectBanner();
+      return;
+    }
+    if (!state.reconnectBanner.visible) return;
+    state.reconnectBanner.visible = false;
+    state.reconnectBanner.failures = 0;
+    state.reconnectBanner.reason = "";
+    renderSidebarReconnectBanner();
+  }
+
+  const sidebarReconnectRetryBtnEl = document.getElementById("sidebarReconnectRetryBtn");
+  if (sidebarReconnectRetryBtnEl && !sidebarReconnectRetryBtnEl.dataset.wired) {
+    sidebarReconnectRetryBtnEl.dataset.wired = "1";
+    sidebarReconnectRetryBtnEl.addEventListener("click", async function () {
+      sidebarReconnectRetryBtnEl.disabled = true;
+      try {
+        await Promise.all([fetchConfig(), fetchSessions()]);
+      } finally {
+        sidebarReconnectRetryBtnEl.disabled = false;
+      }
+    });
+  }
+
   async function fetchConfig() {
     try {
       const res = await fetch("/api/config");
-      if (!res.ok) return;
+      if (!res.ok) {
+        showSidebarReconnectError("config", "HTTP " + res.status);
+        return;
+      }
       const data = await res.json();
       state.configLoaded = true;
+      clearSidebarReconnectError("config");
       applyConfigPayload(data);
-    } catch (_) {}
+    } catch (err) {
+      showSidebarReconnectError("config", (err && err.name === "AbortError") ? "timeout" : "offline");
+    }
   }
 
   async function fetchSessions() {
     try {
       const res = await fetch("/api/sessions");
-      if (!res.ok) return;
+      if (!res.ok) {
+        showSidebarReconnectError("sessions", "HTTP " + res.status);
+        return;
+      }
       const data = await res.json();
+      clearSidebarReconnectError("sessions");
       const nextSessions = Array.isArray(data.sessions) ? data.sessions : [];
       if (!state.seededSessions) {
         let changed = false;
@@ -13418,7 +13527,9 @@ table.usage-table tr:last-child td { border-bottom: none; }
         const firstVisible = state.sessions.find(function (s) { return !isThreadArchived(s); }) || state.sessions[0];
         if (firstVisible) await selectSession(firstVisible.id);
       }
-    } catch (_) {}
+    } catch (err) {
+      showSidebarReconnectError("sessions", (err && err.name === "AbortError") ? "timeout" : "offline");
+    }
   }
 
   async function fetchUsage() {

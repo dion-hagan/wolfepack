@@ -16,11 +16,28 @@ param(
 $ErrorActionPreference = "Stop"
 
 function Test-WolfeDenUp {
-    param([string]$Url)
+    param(
+        [string]$Url,
+        [string]$FallbackUrl = ""
+    )
     try {
-        $resp = Invoke-WebRequest -Uri $Url -UseBasicParsing -TimeoutSec 2 -ErrorAction Stop
+        $resp = Invoke-WebRequest -Uri $Url -UseBasicParsing -TimeoutSec 3 -ErrorAction Stop
         return ($resp.StatusCode -ge 200 -and $resp.StatusCode -lt 400)
     } catch {
+        $statusCode = $null
+        try {
+            if ($_.Exception.Response -and $_.Exception.Response.StatusCode) {
+                $statusCode = [int]$_.Exception.Response.StatusCode
+            }
+        } catch { }
+        if ($statusCode -eq 404 -and $FallbackUrl) {
+            try {
+                $fb = Invoke-WebRequest -Uri $FallbackUrl -UseBasicParsing -TimeoutSec 3 -ErrorAction Stop
+                return ($fb.StatusCode -ge 200 -and $fb.StatusCode -lt 400)
+            } catch {
+                return $false
+            }
+        }
         return $false
     }
 }
@@ -35,9 +52,10 @@ function Format-ProcessArg {
 }
 
 $healthHost = if ($ListenHost -eq "0.0.0.0" -or -not $ListenHost) { "127.0.0.1" } else { $ListenHost }
-$healthUrl = "http://${healthHost}:${Port}/"
+$healthUrl = "http://${healthHost}:${Port}/api/health"
+$fallbackHealthUrl = "http://${healthHost}:${Port}/api/config"
 
-if (-not (Test-WolfeDenUp -Url $healthUrl)) {
+if (-not (Test-WolfeDenUp -Url $healthUrl -FallbackUrl $fallbackHealthUrl)) {
     $py = Get-Command python -ErrorAction SilentlyContinue
     if (-not $py) {
         $py = Get-Command py -ErrorAction SilentlyContinue
@@ -91,7 +109,7 @@ if (-not (Test-WolfeDenUp -Url $healthUrl)) {
 
     $deadline = (Get-Date).AddSeconds(12)
     while ((Get-Date) -lt $deadline) {
-        if (Test-WolfeDenUp -Url $healthUrl) {
+        if (Test-WolfeDenUp -Url $healthUrl -FallbackUrl $fallbackHealthUrl) {
             break
         }
         Start-Sleep -Milliseconds 200
