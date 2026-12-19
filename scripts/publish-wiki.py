@@ -186,7 +186,15 @@ def main() -> int:
             print("After pushing, verify light & dark mode rendering on GitHub Wiki.")
             return 0
 
-        run_git(clone_dir, "commit", "-m", args.message)
+        for key in ("user.name", "user.email"):
+            val = run_git(root, "config", "--get", key, check=False).stdout.strip()
+            if val:
+                run_git(clone_dir, "config", key, val)
+
+        commit = run_git(clone_dir, "commit", "-m", args.message, check=False)
+        if commit.returncode != 0:
+            print(f"Commit failed:\n{commit.stderr or commit.stdout}", file=sys.stderr)
+            return 1
         push = run_git(clone_dir, "push", "origin", "HEAD", check=False)
         if push.returncode != 0:
             print(f"Push failed:\n{push.stderr}", file=sys.stderr)
