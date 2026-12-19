@@ -1,0 +1,11 @@
+id: "07-skill-code-execution-batch"
+title: "code-execution batched multi-lookup exploration compression"
+category: skills
+weight: 1.0
+description: >
+  Verifies scripts/codeexec (glob, grep, index, read, run) compresses a multi-lookup
+  codebase exploration into one bounded output strictly within max_chars / token budget,
+  pruning DEFAULT_SKIP_DIRS and achieving >= 75% compression versus naive raw reads.
+thresholds:
+  max_output_chars: 4000
+  min_compression_pct: 75.0

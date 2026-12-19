@@ -1,0 +1,13 @@
+id: "05-rule7-rule8-telemetry"
+title: "Standing Rule #7 live-state purity and Rule #8 unmanaged raw CLI detector"
+category: guardrails
+weight: 1.0
+description: >
+  Verifies Standing Rule #7 zero live-state drift (before/after SHA-256 snapshot diff
+  across real home watch paths plus negative leak detection on a throwaway home) and
+  Standing Rule #8 unmanaged raw CLI subprocess detection in audit logs (100% recall on
+  claude -p / agy / codex / --no-session-persistence, 0% false positives on tracked
+  howl run --parent and /api/runs/launch calls).
+expected_codes:
+  - live_state_clean
+  - rule8_detector_accurate

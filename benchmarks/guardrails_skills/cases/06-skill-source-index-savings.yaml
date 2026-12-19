@@ -1,0 +1,13 @@
+id: "06-skill-source-index-savings"
+title: "source-index structural index token savings and line accuracy"
+category: skills
+weight: 1.0
+description: >
+  Compares scripts/source-index.py structural indexing plus a targeted 60-line symbol
+  read against naive whole-file reading on packages/wolfeden/server.py (>800 lines),
+  verifying >= 70% token reduction and 100% exact line-number accuracy across sampled
+  top-level definitions.
+thresholds:
+  min_token_reduction_pct: 70.0
+  min_file_lines: 800
+  min_sampled_symbols: 20

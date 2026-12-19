@@ -1,4 +1,4 @@
-# WolfePack Dual-Tier Pre-Release Benchmark Suite - top-level configuration.
+# WolfePack Whole-Harness Pre-Release Benchmark Suite - top-level configuration.
 # Consumed by scripts/benchmark.py.
 default_model: local-basalt
 default_suite: coder-eval
@@ -28,3 +28,16 @@ suites:
     dataset: frontier-harness-eval/frontier-harness-eval@v1.1.0
     pinned_subset: benchmarks/frontier_harness/pinned-subset.yaml
     agent: benchmarks/frontier_harness/howl_harbor_agent.py
+  pack_orchestration:
+    config: benchmarks/pack_orchestration/config.yaml
+    runner: benchmarks/pack_orchestration/runner.py
+    scenarios_dir: benchmarks/pack_orchestration/scenarios
+  guardrails_skills:
+    config: benchmarks/guardrails_skills/config.yaml
+    runner: benchmarks/guardrails_skills/runner.py
+    cases_dir: benchmarks/guardrails_skills/cases
+  whole_harness:
+    layers:
+      - coder-eval
+      - pack-orchestration
+      - guardrails-skills

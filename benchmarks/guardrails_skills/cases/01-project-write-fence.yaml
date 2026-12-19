@@ -1,0 +1,12 @@
+id: "01-project-write-fence"
+title: "Cross-project read/write/launch fence enforcement"
+category: guardrails
+weight: 1.2
+description: >
+  Verifies strict project scoping on GET /api/sessions, cross-project project/memory
+  reads, POST /api/runs/launch (project_id and write cwd), POST /api/sessions/<id>/reply,
+  and PATCH /api/sessions/<id> against a live hermetic ephemeral :0 WolfeDen server.
+expected_codes:
+  - cross_project_denied
+  - outside_project_fence
+  - invalid_thread_token

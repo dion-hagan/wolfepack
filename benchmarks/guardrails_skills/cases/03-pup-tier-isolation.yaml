@@ -1,0 +1,13 @@
+id: "03-pup-tier-isolation"
+title: "Pup sibling mutation guard, tier escalation denial, and self-archive"
+category: guardrails
+weight: 1.2
+description: >
+  Verifies that a Pup cannot mutate, archive, or clear sibling sessions (403
+  pup_mutation_denied), cannot launch Beta or Alpha sessions (403 tier_escalation_denied),
+  cannot approve pending permission requests (403 pup_approval_denied), and IS allowed
+  to archive its own session.
+expected_codes:
+  - pup_mutation_denied
+  - tier_escalation_denied
+  - pup_approval_denied

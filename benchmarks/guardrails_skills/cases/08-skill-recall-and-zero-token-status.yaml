@@ -1,0 +1,12 @@
+id: "08-skill-recall-and-zero-token-status"
+title: "Recall FTS5 punctuation escaping, project scoping, and zero-token /status"
+category: skills
+weight: 1.0
+description: >
+  Verifies GET /api/sessions/search handles FTS5-hostile punctuation queries without
+  syntax errors while enforcing strict project scoping, and verifies GET
+  /api/sessions/<id>/status returns a compact snapshot with zero full-transcript
+  parsing and zero LLM tokens spent.
+thresholds:
+  max_status_payload_bytes: 4096
+  status_llm_tokens: 0

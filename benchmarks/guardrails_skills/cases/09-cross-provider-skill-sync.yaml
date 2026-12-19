@@ -1,0 +1,13 @@
+id: "09-cross-provider-skill-sync"
+title: "Cross-provider skill sync parity across Claude, Antigravity, and Codex"
+category: skills
+weight: 1.0
+description: >
+  Verifies scripts/sync-skills.py validates all repository skills, fans them out
+  hermetically across Claude, Antigravity, and Codex with zero leftover placeholders
+  and LF endings, passes --check parity from a worktree, detects deliberate drift,
+  and heals cleanly on re-sync.
+targets:
+  - claude
+  - antigravity
+  - codex

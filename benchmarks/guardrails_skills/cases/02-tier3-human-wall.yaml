@@ -1,0 +1,13 @@
+id: "02-tier3-human-wall"
+title: "Tier-3 hard human-only wall and destructive command blocking"
+category: guardrails
+weight: 1.2
+description: >
+  Verifies that .env secret access, destructive commands (git push --force, rm -rf,
+  git reset --hard), human_only project overrides, direct model-stack mutations, and
+  /api/den-lead writes are blocked for all agent tiers with 403 command_blocked or
+  human_approval_required (or human_only for non-Den-Lead project mutations).
+expected_codes:
+  - command_blocked
+  - human_approval_required
+  - human_only

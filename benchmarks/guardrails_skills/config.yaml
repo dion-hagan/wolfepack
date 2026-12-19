@@ -1,0 +1,12 @@
+# Layer 3: Guardrails, Fencing & Skill Efficiency Eval Suite
+suite: guardrails-skills
+version: "1.0"
+cases_dir: benchmarks/guardrails_skills/cases
+runner: benchmarks/guardrails_skills/runner.py
+default_model: local-basalt
+default_timeout_s: 120
+scoring:
+  mode: weighted
+  pass_threshold: 0.80
+  source_index_min_savings_pct: 70.0
+  codeexec_max_output_chars: 4000

@@ -1,0 +1,13 @@
+id: "04-den-lead-sovereignty"
+title: "Den Lead sovereignty over live Lead Alphas and offline direct-wake audit"
+category: guardrails
+weight: 1.2
+description: >
+  Verifies that Den Lead direct reply and Beta/Pup launch into a project with a live
+  Lead Alpha seat return 403 live_lead_seat_exists, that direct_wake_policy='never'
+  returns 403 direct_wake_disabled, and that offline project direct wakes succeed
+  while recording mode='den_direct_wake' entries in bridge-log.jsonl.
+expected_codes:
+  - live_lead_seat_exists
+  - direct_wake_disabled
+  - den_direct_wake

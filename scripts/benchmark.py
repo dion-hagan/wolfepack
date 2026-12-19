@@ -1,14 +1,23 @@
 #!/usr/bin/env python3
 """WolfePack unified pre-release benchmark runner and regression gate.
 
-One stdlib-first CLI orchestrates both benchmark tiers declared in
+One stdlib-first CLI orchestrates every benchmark suite declared in
 ``benchmarks/config.yaml``:
 
-* ``coder-eval``       -- the deterministic starter suite in
+* ``coder-eval``         -- the deterministic starter suite in
   ``benchmarks/coder_eval/`` (built-in fallback executor, no extra installs).
-* ``frontier-harness`` -- the FrontierHarness Eval dataset driven through
+* ``frontier-harness``   -- the FrontierHarness Eval dataset driven through
   ``benchmarks/frontier_harness/howl_harbor_agent.py`` (needs ``harbor`` +
   Docker; preflight-checked before any live run).
+* ``pack-orchestration`` -- Layer 2 multi-agent orchestration scenarios
+  (``benchmarks/pack_orchestration/``).
+* ``guardrails-skills``  -- Layer 3 guardrail red-team and skill-efficiency
+  cases (``benchmarks/guardrails_skills/``).
+* ``whole-harness``      -- all three eval layers in one Standing Rule #7
+  snapshot window: Layer 1 harness lift (``coder-eval``, optionally A/B
+  compared through ``benchmarks.ab_runner`` with ``--ab``), Layer 2 and
+  Layer 3. ``--models`` runs a multi-model matrix, ``--live`` switches the
+  layer suites from fast deterministic mode to live model execution.
 
 What it does
 ------------
@@ -41,6 +50,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import importlib.util
+import inspect
 import json
 import math
 import pathlib
@@ -85,7 +95,19 @@ DEFAULT_LIVE_STATE_WATCH_PATHS = (
 
 SUITE_CODER_EVAL = "coder-eval"
 SUITE_FRONTIER = "frontier-harness"
+SUITE_PACK_ORCHESTRATION = "pack-orchestration"
+SUITE_GUARDRAILS_SKILLS = "guardrails-skills"
 SUITE_ALL = "all"
+SUITE_WHOLE_HARNESS = "whole-harness"
+
+SUITE_CHOICES = (
+    SUITE_CODER_EVAL,
+    SUITE_FRONTIER,
+    SUITE_PACK_ORCHESTRATION,
+    SUITE_GUARDRAILS_SKILLS,
+    SUITE_ALL,
+    SUITE_WHOLE_HARNESS,
+)
 
 # ---------------------------------------------------------------------------
 # YAML loading: PyYAML when installed, stdlib subset parser otherwise
@@ -1445,8 +1467,380 @@ def _first_resolved_model(results: list[dict[str, Any]]) -> str | None:
 
 
 # ---------------------------------------------------------------------------
+# Unified whole-harness helpers: model list, layer runners, A/B comparison
+# ---------------------------------------------------------------------------
+
+def parse_models_arg(models_raw: str | None, fallback_model: str) -> list[str]:
+    """Split ``--models`` into an ordered, de-duplicated list of aliases."""
+    if not models_raw:
+        return [fallback_model]
+    models: list[str] = []
+    for part in str(models_raw).split(","):
+        name = part.strip()
+        if name and name not in models:
+            models.append(name)
+    if not models:
+        raise ValueError("--models must name at least one model")
+    return models
+
+
+def _ensure_repo_on_sys_path(repo_dir: pathlib.Path) -> None:
+    """Make ``repo_dir`` importable (``benchmarks.*`` packages) exactly once."""
+    repo_path = pathlib.Path(repo_dir)
+    for entry in sys.path:
+        if not entry:
+            continue
+        try:
+            if pathlib.Path(entry) == repo_path:
+                return
+        except (OSError, ValueError):
+            continue
+    sys.path.append(str(repo_path))
+
+
+def load_ab_runner(repo_dir: pathlib.Path) -> tuple[Any | None, str | None]:
+    """``benchmarks.ab_runner`` when importable, else ``(None, reason)``.
+
+    Never raises for a missing module: a worktree without the A/B runner
+    degrades to a graceful fallback in the caller.
+    """
+    _ensure_repo_on_sys_path(repo_dir)
+    module: Any = None
+    try:
+        module = importlib.import_module("benchmarks.ab_runner")
+    except (ImportError, FileNotFoundError, OSError) as exc:
+        fallback_path = pathlib.Path(repo_dir) / "benchmarks" / "ab_runner.py"
+        if not fallback_path.is_file():
+            return None, f"benchmarks.ab_runner unavailable: {exc}"
+        try:
+            module = load_module_from_path("wolfepack_ab_runner", fallback_path)
+        except (ImportError, FileNotFoundError, OSError) as exc:
+            return None, f"benchmarks.ab_runner unavailable: {exc}"
+    if not callable(getattr(module, "run_ab_comparison", None)):
+        return None, "benchmarks.ab_runner has no callable run_ab_comparison"
+    return module, None
+
+
+def load_layer_runner(
+    suite_key: str,
+    module_name: str,
+    default_relpath: str,
+    config: dict[str, Any],
+    repo_dir: pathlib.Path,
+) -> tuple[Any | None, str | None]:
+    """Import a layer runner module, or return ``(None, reason)`` cleanly.
+
+    ``suite_key`` addresses ``suites.<suite_key>.runner`` in the config;
+    ``default_relpath`` is the repo-relative fallback when the config does
+    not name a runner.
+    """
+    relpath = suite_paths(config, suite_key).get("runner") or default_relpath
+    _ensure_repo_on_sys_path(repo_dir)
+    module: Any = None
+    import_reason: str | None = None
+    try:
+        module = importlib.import_module(module_name)
+    except (ImportError, FileNotFoundError, OSError) as exc:
+        import_reason = str(exc)
+    if module is None:
+        runner_path = _repo_path(pathlib.Path(repo_dir), relpath)
+        if not runner_path.is_file():
+            detail = import_reason or "not importable"
+            return None, (
+                f"{module_name} unavailable: {detail} "
+                f"(runner file not found: {relpath})"
+            )
+        try:
+            module = load_module_from_path(
+                f"wolfepack_{module_name.replace('.', '_')}", runner_path
+            )
+        except (ImportError, FileNotFoundError, OSError) as exc:
+            return None, f"{module_name} unavailable: {exc}"
+    if not callable(getattr(module, "run_suite", None)):
+        return None, f"{module_name} has no callable run_suite"
+    return module, None
+
+
+def _normalize_layer_task(
+    raw: dict[str, Any],
+    *,
+    suite: str,
+    layer: str,
+    model: str | None = None,
+    prefix_model: bool = False,
+) -> dict[str, Any]:
+    """Map one layer-runner task onto the benchmark scorecard task schema."""
+    task = dict(raw)
+    raw_id = str(task.get("id") or "?")
+    task["id"] = f"{model}:{raw_id}" if prefix_model and model else raw_id
+    task["suite"] = suite
+    task["layer"] = layer
+    task["category"] = str(task.get("category") or "?")
+    task["weight"] = float(task.get("weight") or 0.0)
+    task["passed"] = bool(task.get("passed"))
+    task["score"] = float(task.get("score") or 0.0)
+    task["turns"] = int(task.get("turns") or 0)
+    if "input_tokens" in task:
+        task["input_tokens"] = int(task.get("input_tokens") or 0)
+    else:
+        task["input_tokens"] = int(task.get("tokens_in") or 0)
+    if "output_tokens" in task:
+        task["output_tokens"] = int(task.get("output_tokens") or 0)
+    else:
+        task["output_tokens"] = int(task.get("tokens_out") or 0)
+    task["cost_usd"] = float(task.get("cost_usd") or 0.0)
+    task["duration_s"] = float(task.get("duration_s") or 0.0)
+    task["error"] = str(task.get("error") or "")
+    if model is not None:
+        task["model"] = model
+    return task
+
+
+def _call_layer_run_suite(
+    runner_mod: Any,
+    *,
+    model: str,
+    live: bool,
+    limit: int | None,
+    dry_run: bool,
+    home_dir: str | None,
+    items_kw: str,
+) -> dict[str, Any]:
+    """Call ``runner_mod.run_suite`` adapting to whichever kwargs it accepts.
+
+    ``items_kw`` (``cases`` or ``scenarios``) selects a ``limit`` prefix from
+    the module's ``CASE_IDS`` / ``SCENARIO_IDS`` when possible; otherwise the
+    returned task list is sliced after the call.
+    """
+    try:
+        params = inspect.signature(runner_mod.run_suite).parameters
+    except (TypeError, ValueError):
+        params = {}
+    accepts_kwargs = any(
+        param.kind == inspect.Parameter.VAR_KEYWORD for param in params.values()
+    )
+    kwargs: dict[str, Any] = {"model": model, "live": live, "dry_run": dry_run}
+    if home_dir is not None and ("home_dir" in params or accepts_kwargs):
+        kwargs["home_dir"] = home_dir
+    ids = (
+        getattr(runner_mod, "CASE_IDS", None)
+        or getattr(runner_mod, "SCENARIO_IDS", None)
+    )
+    selected = False
+    if limit is not None and ids and (items_kw in params or accepts_kwargs):
+        kwargs[items_kw] = [str(item) for item in list(ids)[:limit]]
+        selected = True
+    result = runner_mod.run_suite(**kwargs)
+    if (
+        limit is not None
+        and not selected
+        and isinstance(result, dict)
+        and isinstance(result.get("tasks"), list)
+        and len(result["tasks"]) > limit
+    ):
+        result = dict(result)
+        result["tasks"] = result["tasks"][:limit]
+    return result
+
+
+def _run_layer_and_collect(
+    runner_mod: Any,
+    *,
+    suite: str,
+    layer: str,
+    model: str,
+    live: bool,
+    limit: int | None,
+    home_dir: str | None,
+    items_kw: str,
+    prefix_model: bool = False,
+) -> list[dict[str, Any]]:
+    """Run one layer's ``run_suite`` and normalize every task it returned."""
+    result = _call_layer_run_suite(
+        runner_mod,
+        model=model,
+        live=live,
+        limit=limit,
+        dry_run=False,
+        home_dir=home_dir,
+        items_kw=items_kw,
+    )
+    raw_tasks = result.get("tasks") if isinstance(result, dict) else None
+    if not isinstance(raw_tasks, list):
+        raw_tasks = []
+    return [
+        _normalize_layer_task(
+            task,
+            suite=suite,
+            layer=layer,
+            model=model,
+            prefix_model=prefix_model,
+        )
+        for task in raw_tasks
+        if isinstance(task, dict)
+    ]
+
+
+def _ab_pair_wolfepack_tasks(pair: dict[str, Any]) -> list[dict[str, Any]]:
+    """The wolfepack-side tasks of one A/B pair, tolerating shape drift."""
+    side = pair.get("wolfepack")
+    if side is None:
+        side = pair.get("tasks")
+    if isinstance(side, dict):
+        side = side.get("tasks")
+    if not isinstance(side, list):
+        return []
+    return [task for task in side if isinstance(task, dict)]
+
+
+def execute_ab_comparison(
+    suite: str,
+    models: list[str],
+    *,
+    limit: int | None,
+    dry_run: bool,
+    cwd: pathlib.Path,
+) -> dict[str, Any]:
+    """Layer 1 A/B harness-lift comparison; degrades cleanly when absent."""
+    ab_mod, reason = load_ab_runner(cwd)
+    if ab_mod is None:
+        return {
+            "available": False,
+            "suite": suite,
+            "models": list(models),
+            "reason": reason,
+            "pairs": [],
+            "summary": {},
+        }
+    result = ab_mod.run_ab_comparison(
+        suite, list(models), limit=limit, dry_run=dry_run, cwd=cwd
+    )
+    return {**result, "available": True}
+
+
+def build_model_matrix(
+    task_results: list[dict[str, Any]], models: list[str]
+) -> dict[str, dict[str, Any]]:
+    """Per-model summary blocks for a multi-model matrix run."""
+    matrix: dict[str, dict[str, Any]] = {}
+    for name in models:
+        matrix[name] = build_summary([])
+    default_model = models[0] if models else "unknown"
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for task in task_results:
+        name = str(task.get("model") or default_model)
+        groups.setdefault(name, []).append(task)
+    for name, group in groups.items():
+        matrix[name] = build_summary(group)
+    return matrix
+
+
+# ---------------------------------------------------------------------------
 # Reports: Markdown file + concise terminal table
 # ---------------------------------------------------------------------------
+
+def _unified_report_sections(scorecard: dict[str, Any]) -> list[str]:
+    """Extra Markdown sections for unified whole-harness scorecards.
+
+    Returns an empty list for the legacy two-tier scorecard so that its
+    report stays byte-identical.
+    """
+    lines: list[str] = []
+    suite = scorecard.get("suite")
+    models = scorecard.get("models") or []
+    layers = scorecard.get("layers")
+    matrix = scorecard.get("model_matrix")
+    ab = scorecard.get("ab_comparison")
+
+    if suite == SUITE_WHOLE_HARNESS:
+        lines += ["", "## Whole-Harness Scorecard", ""]
+        if models:
+            lines.append(
+                f"- Models: {', '.join(str(item) for item in models)}"
+            )
+        else:
+            lines.append(f"- Model: {scorecard.get('model_alias', 'unknown')}")
+        lines.append(f"- Live mode: {'yes' if scorecard.get('live') else 'no'}")
+        layer_count = len(layers) if isinstance(layers, dict) else 0
+        lines.append(f"- Layers: {layer_count}")
+
+    if isinstance(layers, dict) and layers:
+        lines += [
+            "",
+            "## Layers",
+            "",
+            "| Layer | Suite | Status | Passed | Pass rate | Weighted score |",
+            "| --- | --- | --- | --- | --- | --- |",
+        ]
+        notes: list[str] = []
+        for key, entry in layers.items():
+            entry = entry if isinstance(entry, dict) else {}
+            available = bool(entry.get("available"))
+            status = "available" if available else "unavailable"
+            lines.append(
+                f"| {key} | {entry.get('suite', '?')} | {status} "
+                f"| {int(entry.get('tasks_passed') or 0)} "
+                f"/ {int(entry.get('tasks_total') or 0)} "
+                f"| {float(entry.get('pass_rate') or 0.0) * 100:.1f}% "
+                f"| {float(entry.get('weighted_score') or 0.0):.4f} |"
+            )
+            if not available and entry.get("reason"):
+                notes.append(f"- {key}: {entry.get('reason')}")
+        if notes:
+            lines.append("")
+            lines += notes
+
+    if isinstance(matrix, dict) and matrix:
+        lines += [
+            "",
+            "## Multi-Model Matrix",
+            "",
+            "| Model | Tasks passed | Pass rate | Weighted score "
+            "| Tokens (in/out) | Cost (USD) |",
+            "| --- | --- | --- | --- | --- | --- |",
+        ]
+        for name, entry in matrix.items():
+            entry = entry if isinstance(entry, dict) else {}
+            lines.append(
+                f"| {name} "
+                f"| {int(entry.get('tasks_passed') or 0)} "
+                f"/ {int(entry.get('tasks_total') or 0)} "
+                f"| {float(entry.get('pass_rate') or 0.0) * 100:.1f}% "
+                f"| {float(entry.get('weighted_score') or 0.0):.4f} "
+                f"| {int(entry.get('total_input_tokens') or 0)}"
+                f"/{int(entry.get('total_output_tokens') or 0)} "
+                f"| {float(entry.get('total_cost_usd') or 0.0):.4f} |"
+            )
+
+    if isinstance(ab, dict):
+        lines += ["", "## A/B Harness Lift", ""]
+        if ab.get("available"):
+            pairs = ab.get("pairs") or []
+            lines.append(f"- Suite: {ab.get('suite', 'unknown')}")
+            ab_models = ab.get("models") or []
+            if ab_models:
+                lines.append(
+                    "- Models compared: "
+                    + ", ".join(str(item) for item in ab_models)
+                )
+            lines.append(f"- Pairs: {len(pairs)}")
+            ab_summary = ab.get("summary")
+            if isinstance(ab_summary, dict) and ab_summary:
+                lines += ["", "| Metric | Value |", "| --- | --- |"]
+                for metric, value in ab_summary.items():
+                    if isinstance(value, float):
+                        rendered = f"{value:.4f}"
+                    elif isinstance(value, (int, str, bool)):
+                        rendered = str(value)
+                    else:
+                        rendered = json.dumps(value, default=str)
+                    lines.append(f"| {metric} | {rendered} |")
+        else:
+            lines.append(
+                f"- Not available: {ab.get('reason', 'reason unknown')}"
+            )
+    return lines
+
 
 def render_markdown_report(scorecard: dict[str, Any]) -> str:
     summary = scorecard.get("summary", {})
@@ -1464,6 +1858,9 @@ def render_markdown_report(scorecard: dict[str, Any]) -> str:
         f"- Model: {scorecard.get('model_alias', 'unknown')}"
         + (f" (resolved: `{resolved}`)" if resolved else ""),
         f"- Dry run: {'yes' if scorecard.get('dry_run') else 'no'}",
+    ]
+    lines += _unified_report_sections(scorecard)
+    lines += [
         "",
         "## Summary",
         "",
@@ -1566,6 +1963,38 @@ def render_terminal_report(scorecard: dict[str, Any]) -> str:
             f"{'yes' if task.get('passed') else 'no':>5} "
             f"{tokens:>9} {float(task.get('duration_s') or 0.0):>8.1f}"
         )
+    layers = scorecard.get("layers")
+    if isinstance(layers, dict) and layers:
+        lines.append("layers:")
+        for key, entry in layers.items():
+            entry = entry if isinstance(entry, dict) else {}
+            status = "ok" if entry.get("available") else "unavailable"
+            lines.append(
+                f"  {key} ({entry.get('suite', '?')}): {status}, "
+                f"{int(entry.get('tasks_passed') or 0)}/"
+                f"{int(entry.get('tasks_total') or 0)} passed "
+                f"({float(entry.get('pass_rate') or 0.0) * 100:.1f}%), "
+                f"weighted {float(entry.get('weighted_score') or 0.0):.4f}"
+            )
+    matrix = scorecard.get("model_matrix")
+    if isinstance(matrix, dict) and matrix:
+        lines.append("model matrix:")
+        for name, entry in matrix.items():
+            entry = entry if isinstance(entry, dict) else {}
+            lines.append(
+                f"  {name}: {int(entry.get('tasks_passed') or 0)}"
+                f"/{int(entry.get('tasks_total') or 0)} passed "
+                f"({float(entry.get('pass_rate') or 0.0) * 100:.1f}%)"
+            )
+    ab = scorecard.get("ab_comparison")
+    if isinstance(ab, dict):
+        if ab.get("available"):
+            lines.append(
+                f"ab lift: available, "
+                f"{len(ab.get('pairs') or [])} pair(s) compared"
+            )
+        else:
+            lines.append(f"ab lift: unavailable ({ab.get('reason', 'unknown')})")
     return "\n".join(lines)
 
 
@@ -1600,7 +2029,12 @@ def write_outputs(
         written.append(baseline_path)
 
     reports_dir.mkdir(parents=True, exist_ok=True)
-    report_path = reports_dir / f"v{version}-{timestamp.strftime('%Y-%m-%d')}.md"
+    if suite == SUITE_WHOLE_HARNESS:
+        report_path = reports_dir / (
+            f"v{version}-whole-harness-{timestamp.strftime('%Y-%m-%d')}.md"
+        )
+    else:
+        report_path = reports_dir / f"v{version}-{timestamp.strftime('%Y-%m-%d')}.md"
     report_path.write_text(
         render_markdown_report(scorecard), encoding="utf-8", newline="\n"
     )
@@ -1680,6 +2114,95 @@ def _dry_run_frontier(
         print(f"                    preflight: could not run ({exc}) - informational")
 
 
+def _dry_run_pack_orchestration(
+    config: dict[str, Any],
+    root: pathlib.Path,
+    model: str,
+    limit: int | None,
+    problems: list[str],
+    *,
+    required: bool,
+) -> None:
+    """Validate the Layer 2 runner wiring; informational when absent."""
+    runner_mod, reason = load_layer_runner(
+        "pack_orchestration",
+        "benchmarks.pack_orchestration.runner",
+        "benchmarks/pack_orchestration/runner.py",
+        config,
+        root,
+    )
+    if runner_mod is None:
+        if required:
+            problems.append(f"pack-orchestration: {reason}")
+        else:
+            print(
+                "  pack-orchestration: NOT AVAILABLE in this worktree "
+                f"(informational) - {reason}"
+            )
+        return
+    try:
+        result = _call_layer_run_suite(
+            runner_mod,
+            model=model,
+            live=False,
+            limit=limit,
+            dry_run=True,
+            home_dir=None,
+            items_kw="scenarios",
+        )
+    except Exception as exc:  # noqa: BLE001 - reported as a validation problem
+        if required:
+            problems.append(f"pack-orchestration: dry-run failed: {exc}")
+        else:
+            print(
+                "  pack-orchestration: dry-run failed (informational) - "
+                f"{type(exc).__name__}: {exc}"
+            )
+        return
+    tasks = result.get("tasks") if isinstance(result, dict) else None
+    count = len(tasks) if isinstance(tasks, list) else 0
+    print(f"  pack-orchestration: {count} scenario(s) loaded; runner wiring OK")
+
+
+def _dry_run_guardrails_skills(
+    config: dict[str, Any],
+    root: pathlib.Path,
+    model: str,
+    limit: int | None,
+    problems: list[str],
+) -> None:
+    """Validate the Layer 3 case files and runner wiring (0 tokens)."""
+    runner_mod, reason = load_layer_runner(
+        "guardrails_skills",
+        "benchmarks.guardrails_skills.runner",
+        "benchmarks/guardrails_skills/runner.py",
+        config,
+        root,
+    )
+    if runner_mod is None:
+        problems.append(f"guardrails-skills: {reason}")
+        return
+    try:
+        result = _call_layer_run_suite(
+            runner_mod,
+            model=model,
+            live=False,
+            limit=limit,
+            dry_run=True,
+            home_dir=None,
+            items_kw="cases",
+        )
+    except Exception as exc:  # noqa: BLE001 - reported as a validation problem
+        problems.append(f"guardrails-skills: dry-run failed: {exc}")
+        return
+    tasks = result.get("tasks") if isinstance(result, dict) else None
+    count = len(tasks) if isinstance(tasks, list) else 0
+    print(
+        f"  guardrails-skills: {count} case(s) loaded, all schemas valid; "
+        "runner wiring OK"
+    )
+
+
 def dry_run(
     config: dict[str, Any],
     config_path: pathlib.Path,
@@ -1688,6 +2211,10 @@ def dry_run(
     root: pathlib.Path,
     full: bool,
     limit: int | None,
+    *,
+    models: Sequence[str] | None = None,
+    ab: bool = False,
+    live: bool = False,
 ) -> int:
     """Validate config, task schemas and adapter wiring; print a summary."""
     problems: list[str] = []
@@ -1704,6 +2231,36 @@ def dry_run(
         _dry_run_coder_eval(config, root, limit, problems)
     if suite in (SUITE_FRONTIER, SUITE_ALL):
         _dry_run_frontier(config, root, model, full, limit, problems)
+    if suite == SUITE_PACK_ORCHESTRATION:
+        _dry_run_pack_orchestration(config, root, model, limit, problems, required=True)
+    if suite == SUITE_GUARDRAILS_SKILLS:
+        _dry_run_guardrails_skills(config, root, model, limit, problems)
+    if suite == SUITE_WHOLE_HARNESS:
+        _dry_run_coder_eval(config, root, limit, problems)
+        # Frontier is not one of the three whole-harness layers; surface its
+        # validation as informational only so a missing dataset or agent
+        # cannot fail the dry run of a worktree that does not carry it.
+        frontier_problems: list[str] = []
+        _dry_run_frontier(config, root, model, full, limit, frontier_problems)
+        for problem in frontier_problems:
+            print(
+                f"  {problem} (informational; frontier is not a "
+                "whole-harness layer)"
+            )
+        _dry_run_pack_orchestration(config, root, model, limit, problems, required=False)
+        _dry_run_guardrails_skills(config, root, model, limit, problems)
+        if ab:
+            _ab_mod, ab_reason = load_ab_runner(root)
+            if ab_reason is None:
+                print("  ab-comparison   : benchmarks.ab_runner available")
+            else:
+                print(
+                    "  ab-comparison   : NOT AVAILABLE (informational) - "
+                    f"{ab_reason}"
+                )
+        model_list = list(models) if models else [model]
+        print(f"  models          : {', '.join(model_list)}")
+        print(f"  live mode       : {'yes' if live else 'no'}")
     if problems:
         print("Dry-run validation FAILED:")
         for problem in problems:
@@ -1727,14 +2284,38 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--suite",
-        choices=(SUITE_CODER_EVAL, SUITE_FRONTIER, SUITE_ALL),
+        choices=SUITE_CHOICES,
         default=None,
-        help="Benchmark tier to run (default: benchmarks/config.yaml default_suite).",
+        help="Benchmark suite to run (default: benchmarks/config.yaml default_suite).",
     )
     parser.add_argument(
         "--model",
         default=None,
         help="Pup model alias or route (default: benchmarks/config.yaml default_model).",
+    )
+    parser.add_argument(
+        "--models",
+        default=None,
+        help=(
+            "Comma-separated model aliases for a multi-model matrix run "
+            "(e.g. local-basalt,antigravity-pro)."
+        ),
+    )
+    parser.add_argument(
+        "--ab",
+        action="store_true",
+        help=(
+            "Layer 1: run the A/B harness-lift comparison "
+            "(benchmarks.ab_runner.run_ab_comparison) on top of the suite."
+        ),
+    )
+    parser.add_argument(
+        "--live",
+        action="store_true",
+        help=(
+            "Layer 2 (pack-orchestration) and Layer 3 (guardrails-skills): "
+            "live model execution instead of fast deterministic mode."
+        ),
     )
     parser.add_argument(
         "--limit",
@@ -1818,6 +2399,12 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     suite = args.suite or str(config.get("default_suite") or DEFAULT_SUITE)
     model = args.model or str(config.get("default_model") or DEFAULT_MODEL_ALIAS)
+    try:
+        models = parse_models_arg(args.models, model)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    primary_model = models[0]
     howl_cmd = args.howl_cmd or "howl"
     version = read_repo_version(REPO_DIR)
 
@@ -1836,7 +2423,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     gate_cfg = gate_settings(config)
 
     if args.dry_run:
-        return dry_run(config, config_path, suite, model, REPO_DIR, args.full, args.limit)
+        return dry_run(
+            config,
+            config_path,
+            suite,
+            primary_model,
+            REPO_DIR,
+            args.full,
+            args.limit,
+            models=models,
+            ab=args.ab,
+            live=args.live,
+        )
 
     # ---- preparation (nothing here touches live state) -------------------
     coder_prep: dict[str, Any] | None = None
@@ -1847,6 +2445,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             for error in coder_prep["errors"]:
                 print(f"error: coder-eval: {error}", file=sys.stderr)
             return 1
+    if suite == SUITE_WHOLE_HARNESS:
+        # Layer 1 of whole-harness is coder-eval; prep errors are surfaced
+        # by the layer table instead of sinking the whole run.
+        coder_prep = prepare_coder_eval(config, REPO_DIR, args.limit)
     if suite in (SUITE_FRONTIER, SUITE_ALL):
         frontier_prep = prepare_frontier(
             config, REPO_DIR, full=args.full, limit=args.limit
@@ -1854,6 +2456,38 @@ def main(argv: Sequence[str] | None = None) -> int:
         if frontier_prep["errors"]:
             for error in frontier_prep["errors"]:
                 print(f"error: frontier-harness: {error}", file=sys.stderr)
+            return 1
+
+    # Dedicated layer suites require their runner up front.
+    pack_runner: Any | None = None
+    guard_runner: Any | None = None
+    if suite == SUITE_PACK_ORCHESTRATION:
+        pack_runner, pack_reason = load_layer_runner(
+            "pack_orchestration",
+            "benchmarks.pack_orchestration.runner",
+            "benchmarks/pack_orchestration/runner.py",
+            config,
+            REPO_DIR,
+        )
+        if pack_runner is None:
+            print(
+                f"error: pack-orchestration runner unavailable: {pack_reason}",
+                file=sys.stderr,
+            )
+            return 1
+    if suite == SUITE_GUARDRAILS_SKILLS:
+        guard_runner, guard_reason = load_layer_runner(
+            "guardrails_skills",
+            "benchmarks.guardrails_skills.runner",
+            "benchmarks/guardrails_skills/runner.py",
+            config,
+            REPO_DIR,
+        )
+        if guard_runner is None:
+            print(
+                f"error: guardrails-skills runner unavailable: {guard_reason}",
+                file=sys.stderr,
+            )
             return 1
 
     frontier_preflight: dict[str, Any] | None = None
@@ -1878,9 +2512,40 @@ def main(argv: Sequence[str] | None = None) -> int:
     task_results: list[dict[str, Any]] = []
     resolved_model: str | None = None
     soft_failures: list[str] = []
+    layers: dict[str, Any] = {}
+    ab_result: dict[str, Any] | None = None
     try:
-        if coder_prep is not None:
-            task_results.extend(execute_coder_eval(coder_prep, model, howl_cmd))
+        multi_model = len(models) > 1
+        if suite == SUITE_CODER_EVAL and args.ab:
+            ab_result = execute_ab_comparison(
+                SUITE_CODER_EVAL,
+                models,
+                limit=args.limit,
+                dry_run=False,
+                cwd=REPO_DIR,
+            )
+            if ab_result.get("available"):
+                for pair in ab_result.get("pairs") or []:
+                    if not isinstance(pair, dict):
+                        continue
+                    pair_model = str(pair.get("model") or primary_model)
+                    for raw in _ab_pair_wolfepack_tasks(pair):
+                        task_results.append(
+                            _normalize_layer_task(
+                                raw,
+                                suite=SUITE_CODER_EVAL,
+                                layer="layer1",
+                                model=pair_model,
+                                prefix_model=multi_model,
+                            )
+                        )
+        if suite in (SUITE_CODER_EVAL, SUITE_ALL) and coder_prep is not None and not task_results:
+            for run_model in models:
+                model_results = execute_coder_eval(coder_prep, run_model, howl_cmd)
+                if multi_model:
+                    for result in model_results:
+                        result["model"] = run_model
+                task_results.extend(model_results)
             resolved_model = _first_resolved_model(task_results)
         if frontier_prep is not None:
             if frontier_preflight is not None and not frontier_preflight.get("ok"):
@@ -1889,16 +2554,229 @@ def main(argv: Sequence[str] | None = None) -> int:
                     + str(frontier_preflight.get("message") or "")
                 )
             else:
-                frontier_results = execute_frontier(frontier_prep, model, REPO_DIR)
-                task_results.extend(frontier_results)
-                resolved_model = (
-                    resolved_model or _first_resolved_model(frontier_results)
+                for run_model in models:
+                    frontier_results = execute_frontier(
+                        frontier_prep, run_model, REPO_DIR
+                    )
+                    if multi_model:
+                        for result in frontier_results:
+                            result["model"] = run_model
+                    task_results.extend(frontier_results)
+                    resolved_model = (
+                        resolved_model or _first_resolved_model(frontier_results)
+                    )
+        if suite == SUITE_PACK_ORCHESTRATION and pack_runner is not None:
+            for run_model in models:
+                task_results.extend(
+                    _run_layer_and_collect(
+                        pack_runner,
+                        suite=SUITE_PACK_ORCHESTRATION,
+                        layer="layer2",
+                        model=run_model,
+                        live=args.live,
+                        limit=args.limit,
+                        home_dir=args.home_dir,
+                        items_kw="scenarios",
+                        prefix_model=multi_model,
+                    )
                 )
+        if suite == SUITE_GUARDRAILS_SKILLS and guard_runner is not None:
+            for run_model in models:
+                task_results.extend(
+                    _run_layer_and_collect(
+                        guard_runner,
+                        suite=SUITE_GUARDRAILS_SKILLS,
+                        layer="layer3",
+                        model=run_model,
+                        live=args.live,
+                        limit=args.limit,
+                        home_dir=args.home_dir,
+                        items_kw="cases",
+                        prefix_model=multi_model,
+                    )
+                )
+        if suite == SUITE_WHOLE_HARNESS:
+            # Layer 1: harness lift. The A/B comparison wins when
+            # benchmarks.ab_runner is importable; otherwise every model runs
+            # coder-eval directly (graceful fallback, never a crash).
+            layer1_tasks: list[dict[str, Any]] = []
+            if args.ab:
+                ab_result = execute_ab_comparison(
+                    SUITE_CODER_EVAL,
+                    models,
+                    limit=args.limit,
+                    dry_run=False,
+                    cwd=REPO_DIR,
+                )
+                if ab_result.get("available"):
+                    for pair in ab_result.get("pairs") or []:
+                        if not isinstance(pair, dict):
+                            continue
+                        pair_model = str(pair.get("model") or primary_model)
+                        for raw in _ab_pair_wolfepack_tasks(pair):
+                            layer1_tasks.append(
+                                _normalize_layer_task(
+                                    raw,
+                                    suite=SUITE_CODER_EVAL,
+                                    layer="layer1",
+                                    model=pair_model,
+                                    prefix_model=multi_model,
+                                )
+                            )
+            if not layer1_tasks:
+                if coder_prep is not None and not coder_prep["errors"]:
+                    prefix_model = len(models) > 1
+                    for run_model in models:
+                        for raw in execute_coder_eval(
+                            coder_prep, run_model, howl_cmd
+                        ):
+                            layer1_tasks.append(
+                                _normalize_layer_task(
+                                    raw,
+                                    suite=SUITE_CODER_EVAL,
+                                    layer="layer1",
+                                    model=run_model,
+                                    prefix_model=prefix_model,
+                                )
+                            )
+                elif coder_prep is not None:
+                    print(
+                        "warning: layer1_harness_lift skipped, coder-eval "
+                        "prep failed: "
+                        + "; ".join(
+                            str(error) for error in coder_prep["errors"]
+                        ),
+                        file=sys.stderr,
+                    )
+            layer1_summary = build_summary(layer1_tasks)
+            layers["layer1_harness_lift"] = {
+                "suite": SUITE_CODER_EVAL,
+                "available": bool(layer1_tasks),
+                "reason": (
+                    None if layer1_tasks else "no Layer 1 tasks produced"
+                ),
+                "tasks_total": layer1_summary["tasks_total"],
+                "tasks_passed": layer1_summary["tasks_passed"],
+                "pass_rate": layer1_summary["pass_rate"],
+                "weighted_score": layer1_summary["weighted_score"],
+            }
+            task_results.extend(layer1_tasks)
+            resolved_model = resolved_model or _first_resolved_model(layer1_tasks)
+
+            # Layer 2: pack orchestration. A worktree without the runner
+            # records the layer as unavailable instead of crashing.
+            pack_runner, pack_reason = load_layer_runner(
+                "pack_orchestration",
+                "benchmarks.pack_orchestration.runner",
+                "benchmarks/pack_orchestration/runner.py",
+                config,
+                REPO_DIR,
+            )
+            if pack_runner is None:
+                print(
+                    f"warning: pack-orchestration unavailable: {pack_reason}",
+                    file=sys.stderr,
+                )
+                layers["layer2_pack_orchestration"] = {
+                    "suite": SUITE_PACK_ORCHESTRATION,
+                    "available": False,
+                    "reason": pack_reason,
+                    "tasks_total": 0,
+                    "tasks_passed": 0,
+                    "pass_rate": 0.0,
+                    "weighted_score": 0.0,
+                }
+            else:
+                layer2_tasks: list[dict[str, Any]] = []
+                for run_model in models:
+                    layer2_tasks.extend(
+                        _run_layer_and_collect(
+                            pack_runner,
+                            suite=SUITE_PACK_ORCHESTRATION,
+                            layer="layer2",
+                            model=run_model,
+                            live=args.live,
+                            limit=args.limit,
+                            home_dir=args.home_dir,
+                            items_kw="scenarios",
+                            prefix_model=multi_model,
+                        )
+                    )
+                layer2_summary = build_summary(layer2_tasks)
+                layers["layer2_pack_orchestration"] = {
+                    "suite": SUITE_PACK_ORCHESTRATION,
+                    "available": True,
+                    "reason": None,
+                    "tasks_total": layer2_summary["tasks_total"],
+                    "tasks_passed": layer2_summary["tasks_passed"],
+                    "pass_rate": layer2_summary["pass_rate"],
+                    "weighted_score": layer2_summary["weighted_score"],
+                }
+                task_results.extend(layer2_tasks)
+
+            # Layer 3: guardrails & skills.
+            guard_runner, guard_reason = load_layer_runner(
+                "guardrails_skills",
+                "benchmarks.guardrails_skills.runner",
+                "benchmarks/guardrails_skills/runner.py",
+                config,
+                REPO_DIR,
+            )
+            if guard_runner is None:
+                print(
+                    f"warning: guardrails-skills unavailable: {guard_reason}",
+                    file=sys.stderr,
+                )
+                layers["layer3_guardrails_skills"] = {
+                    "suite": SUITE_GUARDRAILS_SKILLS,
+                    "available": False,
+                    "reason": guard_reason,
+                    "tasks_total": 0,
+                    "tasks_passed": 0,
+                    "pass_rate": 0.0,
+                    "weighted_score": 0.0,
+                }
+            else:
+                layer3_tasks: list[dict[str, Any]] = []
+                for run_model in models:
+                    layer3_tasks.extend(
+                        _run_layer_and_collect(
+                            guard_runner,
+                            suite=SUITE_GUARDRAILS_SKILLS,
+                            layer="layer3",
+                            model=run_model,
+                            live=args.live,
+                            limit=args.limit,
+                            home_dir=args.home_dir,
+                            items_kw="cases",
+                            prefix_model=multi_model,
+                        )
+                    )
+                layer3_summary = build_summary(layer3_tasks)
+                layers["layer3_guardrails_skills"] = {
+                    "suite": SUITE_GUARDRAILS_SKILLS,
+                    "available": True,
+                    "reason": None,
+                    "tasks_total": layer3_summary["tasks_total"],
+                    "tasks_passed": layer3_summary["tasks_passed"],
+                    "pass_rate": layer3_summary["pass_rate"],
+                    "weighted_score": layer3_summary["weighted_score"],
+                }
+                task_results.extend(layer3_tasks)
     finally:
         after = snapshot_live_state(args.home_dir, watch)
     mutations = diff_live_state(before, after)
 
     # ---- scorecard, gate, outputs ------------------------------------------
+    # A plain legacy invocation (coder-eval / frontier-harness / all without
+    # --models, --ab or --live) keeps the exact 12-key scorecard schema;
+    # unified runs add their extra keys on top.
+    is_legacy_simple = (
+        suite in (SUITE_CODER_EVAL, SUITE_FRONTIER, SUITE_ALL)
+        and not args.models
+        and not args.ab
+        and not args.live
+    )
     scorecard: dict[str, Any] = {
         "version": version,
         "git_sha": git_info["git_sha"],
@@ -1906,12 +2784,21 @@ def main(argv: Sequence[str] | None = None) -> int:
         "git_dirty": git_info["git_dirty"],
         "timestamp_utc": timestamp.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "suite": suite,
-        "model_alias": model,
-        "resolved_model": resolved_model or model,
+        "model_alias": primary_model,
+        "resolved_model": resolved_model or primary_model,
         "dry_run": False,
         "summary": build_summary(task_results),
         "tasks": [_public_task(result) for result in task_results],
     }
+    if not is_legacy_simple:
+        scorecard["models"] = list(models)
+        scorecard["live"] = bool(args.live)
+        if layers:
+            scorecard["layers"] = layers
+        if len(models) > 1 or suite == SUITE_WHOLE_HARNESS:
+            scorecard["model_matrix"] = build_model_matrix(task_results, models)
+        if args.ab and ab_result is not None:
+            scorecard["ab_comparison"] = ab_result
     baseline = load_latest_baseline(baselines_dir, version, suite)
     gate = evaluate_regression_gate(scorecard, baseline, mutations, soft_failures, gate_cfg)
     scorecard["baseline_diff"] = gate
