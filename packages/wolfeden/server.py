@@ -260,12 +260,14 @@ _MAINTENANCE_NOTICE = (
 # Deliberately contains no "@" character: mention routing must never trigger on this notice.
 _ALPHA_STANDING_RULE_NOTICE = (
     "[ALPHA STANDING RULE — DELEGATE, DON'T BUILD DIRECTLY]\n"
-    "You are an Alpha strategist. Coordinate, design, review, and verify; never build multi-file features or full subsystems directly.\n"
+    "You are an Alpha strategist. Coordinate, design, review, and verify; never build multi-file features or full subsystems directly when pack capacity is open.\n"
     "- Check idle Betas first (GET http://127.0.0.1:4100/api/sessions) and assign via POST http://127.0.0.1:4100/api/sessions/<url-encoded-id>/reply.\n"
-    "- Full authority to spawn additional Betas (POST http://127.0.0.1:4100/api/runs/launch with tier='beta' and parent_id set to your thread id) whenever parallel streams or workload splitting helps — no need to ask first.\n"
+    "- Full authority to spawn additional Betas (POST http://127.0.0.1:4100/api/runs/launch with tier='beta' and parent_id set to your thread id) whenever parallel streams or workload splitting helps — no need to ask first — while staying within the configured concurrency/burn limit.\n"
     "- Delegate bounded implementation, tests, and exploration to Pups via howl run / delegate-worker (or let Betas staff their own Pups).\n"
-    "- Direct-Alpha edits are limited to 1-2 line fixes, tiny doc/rule/memory tweaks, or emergency unblock after a Beta/Pup fails twice.\n"
-    "- In Low-Spend Mode, Betas stay parked per spend-guard and Alpha still delegates building, testing, and exploration to Pups (deepseek / glm / local-vllm via howl run)."
+    "- Direct-Alpha edits are limited to 1-2 line fixes, tiny doc/rule/memory tweaks, emergency unblock after a Beta/Pup fails twice, or starting queued unblocked work yourself while the pack is at/near its concurrency limit until active slots free up.\n"
+    "- In Low-Spend Mode, Betas stay parked per spend-guard and Alpha still delegates building, testing, and exploration to Pups (deepseek / glm / local-vllm via howl run).\n"
+    "- Never block your turn with schedule() timers, polling loops, or sleep loops waiting on a Beta. Dispatch or wake the Beta and end your turn immediately so the human can keep chatting with you; server-side auto-wake (notify_parent_on_done, ON by default) automatically wakes you when the Beta finishes, errors, or blocks.\n"
+    "- Respect Pack Concurrency & Burn Limits (Queue + Drain): track active Betas and Pups via GET http://127.0.0.1:4100/api/sessions against configured AGENT_LIMIT and burn-guard thresholds; do not keep spawning far over the limit. When at/near the limit and new asks arrive, queue them clearly, begin working on them yourself (scoping, design, prep, or direct implementation of unblocked work), and delegate queued items to Betas/Pups as active slots free up."
 )
 
 
@@ -6263,6 +6265,9 @@ def _normalize_harness_event(obj):
         if sender_raw == "user":
             items.append({"kind": "user", "sender": "You", "sender_type": "user",
                           "explicit_human": True, "text": _coerce_text(obj.get("text")), "timestamp": ts})
+        elif sender_raw == "beta_callback":
+            items.append({"kind": "user", "sender": "Beta Callback", "sender_type": "beta_callback",
+                          "explicit_human": False, "text": _coerce_text(obj.get("text")), "timestamp": ts})
         else:
             is_generic = sender_raw.lower() in ("", "orchestrator", "alpha")
             label = "Alpha" if is_generic else (_resolve_agent_sender_label(sender_raw) or sender_raw)
@@ -7115,6 +7120,7 @@ def _spawn_agy_run_thread(
     display_text=None,
     existing_conversation_id=None,
     fallback_prompt_text=None,
+    sender="user",
 ):
     """Run a native Antigravity (`agy -p --output-format stream-json`) turn and write WolfeDen events.jsonl."""
     agy_bin = _providers._find_agy_bin()
@@ -7137,7 +7143,7 @@ def _spawn_agy_run_thread(
         handle.write(json.dumps({
             "type": "harness_user",
             "timestamp": now,
-            "sender": "user",
+            "sender": sender,
             "text": display_text if display_text is not None else prompt_text,
         }, ensure_ascii=False) + "\n")
 
@@ -7431,43 +7437,58 @@ def _spawn_agy_run_thread(
         return rc, stderr_txt, got_init, got_result, conv_id
 
     def _pump():
-        rc, stderr_txt, got_init, got_result, conv_id = _run_once(proc, first_conv)
-        if first_conv and not got_init and rc != 0 and "not found" in stderr_txt.lower():
-            _append_evt({
-                "type": "harness_stderr",
-                "timestamp": _iso(_utcnow()),
-                "text": "Previous agy conversation not found; starting a fresh native agy conversation with recent context...",
-            })
-            retry_prompt = fallback_prompt_text or prompt_text
-            try:
-                retry_proc = _popen(_build_cmd(retry_prompt, None))
-                _write_meta({"pid": retry_proc.pid, "updated_at": _iso(_utcnow())})
-                rc, stderr_txt, got_init, got_result, conv_id = _run_once(retry_proc, None)
-            except OSError as exc:
-                stderr_txt = str(exc)
-                rc = 1
-
-        fin = _iso(_utcnow())
-        if stderr_txt:
-            _append_evt({"type": "harness_stderr", "timestamp": fin, "text": stderr_txt})
         try:
-            cur_m = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.is_file() else {}
-        except (OSError, ValueError):
-            cur_m = {}
-        if isinstance(cur_m, dict) and cur_m.get("status") == "running":
-            upd = {
-                "status": "done" if rc == 0 else "failed",
-                "exit_code": rc,
-                "updated_at": fin,
-                "finished_at": fin,
-            }
-            if conv_id and got_init:
-                upd["session_id"] = conv_id
-                upd["agy_conversation_id"] = conv_id
-            _write_meta(upd)
-            if rc == 0:
-                _schedule_post_turn_auto_rotate(run_id)
+            rc, stderr_txt, got_init, got_result, conv_id = _run_once(proc, first_conv)
+            if first_conv and not got_init and rc != 0 and "not found" in stderr_txt.lower():
+                _append_evt({
+                    "type": "harness_stderr",
+                    "timestamp": _iso(_utcnow()),
+                    "text": "Previous agy conversation not found; starting a fresh native agy conversation with recent context...",
+                })
+                retry_prompt = fallback_prompt_text or prompt_text
+                try:
+                    retry_proc = _popen(_build_cmd(retry_prompt, None))
+                    _write_meta({"pid": retry_proc.pid, "updated_at": _iso(_utcnow())})
+                    rc, stderr_txt, got_init, got_result, conv_id = _run_once(retry_proc, None)
+                except OSError as exc:
+                    stderr_txt = str(exc)
+                    rc = 1
 
+            fin = _iso(_utcnow())
+            if stderr_txt:
+                _append_evt({"type": "harness_stderr", "timestamp": fin, "text": stderr_txt})
+            try:
+                cur_m = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.is_file() else {}
+            except (OSError, ValueError):
+                cur_m = {}
+            if isinstance(cur_m, dict) and cur_m.get("status") == "running":
+                upd = {
+                    "status": "done" if rc == 0 else "failed",
+                    "exit_code": rc,
+                    "updated_at": fin,
+                    "finished_at": fin,
+                }
+                if conv_id and got_init:
+                    upd["session_id"] = conv_id
+                    upd["agy_conversation_id"] = conv_id
+                _write_meta(upd)
+                if rc == 0:
+                    _schedule_post_turn_auto_rotate(run_id)
+        finally:
+            with _PARENT_WAKE_LOCK:
+                _ACTIVE_PROVIDER_RUNS.discard(cid)
+            try:
+                _maybe_notify_parent_on_child_done(run_id, observed_running=True)
+            except Exception:
+                pass
+            try:
+                _drain_parent_callback_queue(cid)
+            except Exception:
+                pass
+
+    cid = "harness:%s" % run_id
+    with _PARENT_WAKE_LOCK:
+        _ACTIVE_PROVIDER_RUNS.add(cid)
     threading.Thread(target=_pump, daemon=True).start()
     return proc
 
@@ -7483,6 +7504,7 @@ def _spawn_provider_run_thread(
     display_text=None,
     session_id=None,
     new_session=False,
+    sender="user",
 ):
     """Run an Antigravity, Codex, or Claude turn asynchronously via providers adapter and log to harness JSONL."""
     meta_path = RUNS_DIR / ("%s.meta.json" % run_id)
@@ -7493,77 +7515,92 @@ def _spawn_provider_run_thread(
         handle.write(json.dumps({
             "type": "harness_user",
             "timestamp": now,
-            "sender": "user",
+            "sender": sender,
             "text": display_text if display_text is not None else prompt_text,
         }, ensure_ascii=False) + "\n")
 
     def _runner():
-        res = _providers.run_provider_prompt(
-            model=model,
-            prompt=prompt_text,
-            cwd=cwd,
-            effort=effort,
-            permission_mode=permission_mode,
-            session_id=session_id,
-            new_session=new_session,
-            extra_env=_thread_env("harness:%s" % run_id),
-        )
-        fin = _iso(_utcnow())
-        txt = str(res.get("text") or "").strip()
-        err = str(res.get("error") or "").strip()
-        res_sid = res.get("session_id")
-        if not _providers.is_valid_uuid(res_sid):
-            res_sid = session_id if _providers.is_valid_uuid(session_id) else None
-        with events_path.open("a", encoding="utf-8", newline="\n") as handle:
-            if txt:
-                handle.write(json.dumps({
-                    "type": "assistant",
-                    "timestamp": fin,
-                    "session_id": res_sid,
-                    "message": {
-                        "id": "prv_%s" % uuid.uuid4().hex[:8],
-                        "content": [{"type": "text", "text": txt}],
-                        "usage": {"input_tokens": 0, "output_tokens": 0},
-                    },
-                }, ensure_ascii=False) + "\n")
-            if err and not res.get("ok"):
-                handle.write(json.dumps({
-                    "type": "harness_stderr",
-                    "timestamp": fin,
-                    "text": err,
-                }, ensure_ascii=False) + "\n")
-            handle.write(json.dumps({
-                "type": "result",
-                "timestamp": fin,
-                "subtype": "success" if res.get("ok") else "error",
-                "is_error": not bool(res.get("ok")),
-                "duration_ms": res.get("duration_ms") or 0,
-                "num_turns": 1,
-                "session_id": res_sid,
-                "result": txt or err,
-            }, ensure_ascii=False) + "\n")
         try:
-            cur_meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.is_file() else {}
-            if not isinstance(cur_meta, dict):
-                cur_meta = {}
-            prev_sid = cur_meta.get("session_id")
-            final_sid = res_sid or (prev_sid if _providers.is_valid_uuid(prev_sid) else None)
-            cur_meta.update({
-                "status": "done" if res.get("ok") else "failed",
-                "updated_at": fin,
-                "finished_at": fin,
-                "duration_s": round((res.get("duration_ms") or 0) / 1000.0, 1),
-                "provider_transport": res.get("transport"),
-                "session_id": final_sid,
-            })
-            if isinstance(meta_updates, dict):
-                cur_meta.update(meta_updates)
-            meta_path.write_text(json.dumps(cur_meta, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-            if res.get("ok"):
-                _schedule_post_turn_auto_rotate(run_id)
-        except OSError:
-            pass
+            res = _providers.run_provider_prompt(
+                model=model,
+                prompt=prompt_text,
+                cwd=cwd,
+                effort=effort,
+                permission_mode=permission_mode,
+                session_id=session_id,
+                new_session=new_session,
+                extra_env=_thread_env("harness:%s" % run_id),
+            )
+            fin = _iso(_utcnow())
+            txt = str(res.get("text") or "").strip()
+            err = str(res.get("error") or "").strip()
+            res_sid = res.get("session_id")
+            if not _providers.is_valid_uuid(res_sid):
+                res_sid = session_id if _providers.is_valid_uuid(session_id) else None
+            with events_path.open("a", encoding="utf-8", newline="\n") as handle:
+                if txt:
+                    handle.write(json.dumps({
+                        "type": "assistant",
+                        "timestamp": fin,
+                        "session_id": res_sid,
+                        "message": {
+                            "id": "prv_%s" % uuid.uuid4().hex[:8],
+                            "content": [{"type": "text", "text": txt}],
+                            "usage": {"input_tokens": 0, "output_tokens": 0},
+                        },
+                    }, ensure_ascii=False) + "\n")
+                if err and not res.get("ok"):
+                    handle.write(json.dumps({
+                        "type": "harness_stderr",
+                        "timestamp": fin,
+                        "text": err,
+                    }, ensure_ascii=False) + "\n")
+                handle.write(json.dumps({
+                    "type": "result",
+                    "timestamp": fin,
+                    "subtype": "success" if res.get("ok") else "error",
+                    "is_error": not bool(res.get("ok")),
+                    "duration_ms": res.get("duration_ms") or 0,
+                    "num_turns": 1,
+                    "session_id": res_sid,
+                    "result": txt or err,
+                }, ensure_ascii=False) + "\n")
+            try:
+                cur_meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.is_file() else {}
+                if not isinstance(cur_meta, dict):
+                    cur_meta = {}
+                prev_sid = cur_meta.get("session_id")
+                final_sid = res_sid or (prev_sid if _providers.is_valid_uuid(prev_sid) else None)
+                cur_meta.update({
+                    "status": "done" if res.get("ok") else "failed",
+                    "updated_at": fin,
+                    "finished_at": fin,
+                    "duration_s": round((res.get("duration_ms") or 0) / 1000.0, 1),
+                    "provider_transport": res.get("transport"),
+                    "session_id": final_sid,
+                })
+                if isinstance(meta_updates, dict):
+                    cur_meta.update(meta_updates)
+                meta_path.write_text(json.dumps(cur_meta, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+                if res.get("ok"):
+                    _schedule_post_turn_auto_rotate(run_id)
+            except OSError:
+                pass
+        finally:
+            with _PARENT_WAKE_LOCK:
+                _ACTIVE_PROVIDER_RUNS.discard(cid)
+            try:
+                _maybe_notify_parent_on_child_done(run_id, observed_running=True)
+            except Exception:
+                pass
+            try:
+                _drain_parent_callback_queue(cid)
+            except Exception:
+                pass
 
+    cid = "harness:%s" % run_id
+    with _PARENT_WAKE_LOCK:
+        _ACTIVE_PROVIDER_RUNS.add(cid)
     threading.Thread(target=_runner, daemon=True).start()
 
 
@@ -7801,7 +7838,7 @@ def _cold_worker_permission_mode(mode):
     return "acceptEdits"
 
 
-def _launch_worker(model, cwd, permission_mode, run_id, label, task_file, resume_session_id="", effort="", role="", parent_session_id=""):
+def _launch_worker(model, cwd, permission_mode, run_id, label, task_file, resume_session_id="", effort="", role="", parent_session_id="", sender="user"):
     env = _thread_env("harness:%s" % run_id)
     cold_mode = _cold_worker_permission_mode(permission_mode)
     parent_ref = _safe_optional_parent_ref(parent_session_id) or ""
@@ -7814,7 +7851,7 @@ def _launch_worker(model, cwd, permission_mode, run_id, label, task_file, resume
             "--cwd", cwd,
             "--permission-mode", cold_mode,
             "--run-id", run_id,
-            "--sender", "user",
+            "--sender", str(sender or "user"),
             "--task-file", task_file,
         ]
         if label:
@@ -7835,7 +7872,7 @@ def _launch_worker(model, cwd, permission_mode, run_id, label, task_file, resume
         "-Cwd", cwd,
         "-PermissionMode", cold_mode,
         "-RunId", run_id,
-        "-Sender", "user",
+        "-Sender", str(sender or "user"),
         "-TaskFile", task_file,
     ]
     if label:
@@ -8659,6 +8696,9 @@ class _WarmWorker:
                                 })
                                 if not ev.get("is_error"):
                                     _schedule_post_turn_auto_rotate(self.run_id)
+                            if self.source == "harness":
+                                _schedule_child_done_notification(self.run_id, observed_running=True)
+                            _schedule_parent_queue_drain(self.session_key)
                             if self.auto_close_after_turn:
                                 self._closing = True
                                 try:
@@ -8690,6 +8730,9 @@ class _WarmWorker:
                 now = _iso(_utcnow())
                 self._update_harness_meta({"status": "done", "updated_at": now, "finished_at": now})
                 _schedule_post_turn_auto_rotate(self.run_id)
+                _schedule_child_done_notification(self.run_id, observed_running=True)
+            if was_busy:
+                _schedule_parent_queue_drain(self.session_key)
             if self.auto_close_after_turn and proc is not None:
                 try:
                     if proc.stdin:
@@ -8710,7 +8753,7 @@ class _WarmWorker:
                         pass
             self._cleanup_settings_override()
 
-    def send_turn(self, prompt_text, display_text=None, clear_pending_compaction=False):
+    def send_turn(self, prompt_text, display_text=None, clear_pending_compaction=False, sender="user"):
         with self._lock:
             if not self.is_alive():
                 raise OSError("warm worker process exited")
@@ -8724,7 +8767,7 @@ class _WarmWorker:
                 self._append_harness_line(json.dumps({
                     "type": "harness_user",
                     "timestamp": now,
-                    "sender": "user",
+                    "sender": sender,
                     "text": display_text if display_text is not None else prompt_text,
                 }, ensure_ascii=False))
                 meta_upd = {
@@ -8733,6 +8776,8 @@ class _WarmWorker:
                     "warm": not self.auto_close_after_turn,
                     "updated_at": now,
                     "finished_at": None,
+                    "last_turn_sender": sender,
+                    "triggered_by_callback": (sender == "beta_callback"),
                 }
                 if self.session_id:
                     meta_upd["session_id"] = self.session_id
@@ -8839,7 +8884,7 @@ class _WarmSessionPool:
     def send_message(self, session_key, source, session_id, cwd, prompt_text,
                      model="", effort="", permission_mode="acceptEdits",
                      run_id="", label="", new_session=False, display_text=None,
-                     auto_close_after_turn=False, clear_pending_compaction=False):
+                     auto_close_after_turn=False, clear_pending_compaction=False, sender="user"):
         self._ensure_reaper()
         eff_add_dirs = tuple(_permissions.get_effective_additional_dirs(cwd=cwd))
         eff_fp = _permissions.get_permissions_fingerprint(cwd=cwd)
@@ -8888,11 +8933,13 @@ class _WarmSessionPool:
         else:
             worker.auto_close_after_turn = bool(auto_close_after_turn)
         try:
-            worker.send_turn(
-                prompt_text,
-                display_text=display_text,
-                clear_pending_compaction=clear_pending_compaction,
-            )
+            send_kw = {
+                "display_text": display_text,
+                "clear_pending_compaction": clear_pending_compaction,
+            }
+            if sender and sender != "user":
+                send_kw["sender"] = sender
+            worker.send_turn(prompt_text, **send_kw)
         except Exception:
             with self._lock:
                 if self._workers.get(session_key) is worker:
@@ -9182,6 +9229,713 @@ def _schedule_post_turn_auto_rotate(run_id):
 
     try:
         threading.Thread(target=_run, name="wolfeden-auto-rotate", daemon=True).start()
+    except Exception:
+        pass
+
+
+# ---------------------------------------------------------------------------
+# Parent auto-wake: notify an Alpha when a child Beta run reaches a terminal
+# state, without the Alpha having to poll or block its own turn.
+# ---------------------------------------------------------------------------
+
+_CHILD_NOTIFY_TERMINAL_STATUSES = frozenset({"done", "error", "failed", "partial", "stopped", "needs_input"})
+_PARENT_WAKE_SNIPPET_CAP = 600
+_PARENT_WAKE_QUEUE_MAX = 50
+_PARENT_WAKE_POLL_INTERVAL_SECONDS = 2.0
+_PARENT_WAKE_LOCK = threading.RLock()
+_PARENT_WAKE_QUEUES = {}
+_PARENT_WAKE_QUEUED_KEYS = set()
+_PARENT_WAKE_DRAINING = set()
+_OBSERVED_RUNNING_CHILDREN = set()
+_ACTIVE_PROVIDER_RUNS = set()
+
+
+def _reset_parent_wake_state():
+    """Clear every parent-wake collection (used by tests)."""
+    with _PARENT_WAKE_LOCK:
+        _PARENT_WAKE_QUEUES.clear()
+        _PARENT_WAKE_QUEUED_KEYS.clear()
+        _PARENT_WAKE_DRAINING.clear()
+        _OBSERVED_RUNNING_CHILDREN.clear()
+        _ACTIVE_PROVIDER_RUNS.clear()
+
+
+def _resolve_child_parent_session(child_meta, *, sessions=None):
+    """Resolve a child's explicit parent ref (parent_id / parent_session_id) to a session dict and id."""
+    if not isinstance(child_meta, dict):
+        return None, None
+    explicit = []
+    for field in ("parent_id", "parent_session_id"):
+        val = child_meta.get(field)
+        if isinstance(val, str) and val.strip():
+            explicit.append(val.strip())
+    if not explicit:
+        return None, None
+    if sessions is None:
+        sessions = _list_sessions()
+    by_id = {}
+    by_alias = {}
+    by_sid = {}
+    for s in sessions or ():
+        sid_key = str(s.get("id") or "").strip()
+        if not sid_key:
+            continue
+        by_id[sid_key] = s
+        for aid in (s.get("alias_ids") or ()):
+            if aid:
+                aid_str = str(aid).strip()
+                if aid_str and aid_str not in by_alias:
+                    by_alias[aid_str] = s
+        if not s.get("is_subagent"):
+            prefer = s.get("source") == "harness"
+            for cand_sid in (s.get("session_id"), s.get("agy_conversation_id"), *(s.get("prior_session_ids") or ())):
+                if not cand_sid:
+                    continue
+                cand_key = str(cand_sid).strip()
+                if not cand_key:
+                    continue
+                if prefer or cand_key not in by_sid:
+                    by_sid[cand_key] = s
+
+    def _lookup_sid(val):
+        if not val:
+            return None
+        key = str(val).strip()
+        found = by_sid.get(key)
+        if found is None and key.startswith("local_") and len(key) > 6:
+            found = by_sid.get(key[6:])
+        return found
+
+    for ref in explicit:
+        target = by_id.get(ref) or by_alias.get(ref) or _lookup_sid(ref)
+        if target is None and (ref.startswith("claude:") or ref.startswith("antigravity:")):
+            target = _lookup_sid(ref.split(":", 1)[1])
+        if target is not None:
+            return target, str(target.get("id") or "").strip()
+    return None, None
+
+
+def _is_parent_archived(parent_meta, *, cfg=None):
+    """True when the parent session is archived (flag or archived_ids list)."""
+    if not isinstance(parent_meta, dict):
+        return True
+    cfg_obj = cfg if cfg is not None else _read_wolfeden_config()
+    archived_set = set(_clean_id_list((cfg_obj or {}).get("archived_ids")))
+    if bool(parent_meta.get("archived")):
+        return True
+    pid = str(parent_meta.get("id") or "").strip()
+    if pid and pid in archived_set:
+        return True
+    for aid in (parent_meta.get("alias_ids") or ()):
+        if str(aid).strip() in archived_set:
+            return True
+    return False
+
+
+def _should_notify_parent(child_meta, parent_meta, *, cfg=None):
+    """Return (allowed, reason) for whether a finished child should wake its parent."""
+    if not isinstance(child_meta, dict):
+        return False, "child_missing"
+    opt = child_meta.get("notify_parent_on_done")
+    if opt is False:
+        return False, "opted_out"
+    if str(child_meta.get("last_turn_sender") or "").strip().lower() == "beta_callback":
+        return False, "callback_loop_guard"
+    if child_meta.get("triggered_by_callback") is True:
+        return False, "callback_loop_guard"
+    if not isinstance(parent_meta, dict) or not parent_meta.get("id"):
+        return False, "parent_missing"
+    run_id = str(child_meta.get("run_id") or "").strip()
+    child_id = str(child_meta.get("id") or ("harness:%s" % run_id if run_id else "")).strip()
+    parent_id = str(parent_meta.get("id") or "").strip()
+    if child_id and parent_id == child_id:
+        return False, "self_parent"
+    if str(parent_meta.get("source") or "").strip().lower() == "antigravity":
+        return False, "parent_read_only"
+    if _is_parent_archived(parent_meta, cfg=cfg):
+        return False, "parent_archived"
+    parent_role = str(parent_meta.get("role") or "").strip().lower()
+    if parent_role != "alpha" and opt is not True:
+        return False, "parent_not_alpha"
+    return True, "ok"
+
+
+def _format_duration_compact(child_meta):
+    """Compact human duration for a finished child run ("12.4s" / "3m 07s" / "unknown")."""
+    if not isinstance(child_meta, dict):
+        return "unknown"
+    dur = child_meta.get("duration_s")
+    sec = None
+    if isinstance(dur, (int, float)) and not isinstance(dur, bool) and dur >= 0:
+        sec = float(dur)
+    else:
+        started = _parse_ts(child_meta.get("started_at"))
+        finished = _parse_ts(child_meta.get("finished_at"))
+        if started is not None and finished is not None:
+            sec = (finished - started).total_seconds()
+    if sec is None or sec < 0:
+        return "unknown"
+    if sec < 60:
+        return "%.1fs" % sec
+    return "%dm %02ds" % (int(sec // 60), int(sec % 60))
+
+
+def _format_beta_completed_callback(child_meta, *, status_override=None, cfg=None):
+    """Build the structured `[Beta Completed]` callback text for a finished child run."""
+    child_meta = child_meta if isinstance(child_meta, dict) else {}
+    run_id = str(child_meta.get("run_id") or "").strip()
+    child_id = str(child_meta.get("id") or ("harness:%s" % run_id)).strip()
+    label = " ".join(str(child_meta.get("label") or child_meta.get("display_title") or run_id or child_id).split())
+    status = str(status_override or child_meta.get("status") or "done").strip().lower()
+    duration_str = _format_duration_compact(child_meta)
+    cfg_obj = cfg if cfg is not None else _read_wolfeden_config()
+    preview_text = ""
+    try:
+        preview = _resolve_preview_for_session(child_meta, _clean_status_previews((cfg_obj or {}).get("status_previews")))
+        if isinstance(preview, dict):
+            p_kind = str(preview.get("kind") or "").strip()
+            p_text = _clip(" ".join(str(preview.get("text") or "").split()), 240)
+            if p_text:
+                preview_text = ("[%s] %s" % (p_kind, p_text)) if p_kind else p_text
+        elif preview:
+            preview_text = _clip(" ".join(str(preview).split()), 240)
+    except Exception:
+        preview_text = ""
+    snippet = str(child_meta.get("last_assistant_snippet") or "").strip()
+    if not snippet and run_id:
+        try:
+            _, events_path = _find_harness_files(run_id)
+            snippet = str(_harness_last_assistant_snippet(events_path) or "").strip()
+        except Exception:
+            snippet = ""
+    snippet = _clip(" ".join(snippet.split()), _PARENT_WAKE_SNIPPET_CAP)
+    lines = [
+        "[Beta Completed]",
+        "- Beta: %s (%s)" % (label, child_id),
+        "- Status: %s" % status,
+        "- Duration: %s" % duration_str,
+    ]
+    if preview_text and preview_text != snippet:
+        lines.append("- Preview: %s" % preview_text)
+    lines.append("- Summary: %s" % (snippet or "(no output captured)"))
+    return "\n".join(lines)
+
+
+def _is_session_busy(session_id, session_meta=None):
+    """True when the given session currently has a turn in flight."""
+    sid = str(session_id or "").strip()
+    if not sid:
+        return False
+    try:
+        if _WARM_POOL.is_busy(sid):
+            return True
+    except Exception:
+        pass
+    with _PARENT_WAKE_LOCK:
+        if sid in _ACTIVE_PROVIDER_RUNS:
+            return True
+    if sid.startswith("harness:"):
+        rid = sid.split(":", 1)[1]
+        try:
+            meta_path, _ = _find_harness_files(rid)
+            if meta_path.is_file():
+                try:
+                    raw = json.loads(meta_path.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    raw = {}
+                if isinstance(raw, dict) and raw.get("status") == "running":
+                    if _pid_alive(raw.get("pid")):
+                        return True
+                    if raw.get("pid") is None:
+                        upd_dt = _parse_ts(raw.get("updated_at") or raw.get("started_at"))
+                        if upd_dt is not None and (_utcnow() - upd_dt).total_seconds() < 15.0:
+                            return True
+        except Exception:
+            pass
+        if isinstance(session_meta, dict) and session_meta.get("status") == "running" and _pid_alive(session_meta.get("pid")):
+            return True
+    if sid.startswith("claude:"):
+        try:
+            if _claude_active_pid(sid):
+                return True
+        except Exception:
+            pass
+        if isinstance(session_meta, dict) and session_meta.get("status") == "running":
+            return True
+    return False
+
+
+def _deliver_parent_callback_to_thread(parent_id, message_text, *, sender="beta_callback"):
+    """Deliver a callback message into the parent session; raise RuntimeError when the parent is busy."""
+    source, key = _decode_session_id(parent_id)
+    if not source or not key:
+        return False, "bad_session_id"
+    if str(source).strip().lower() == "antigravity":
+        return False, "parent_read_only"
+    cfg = _read_wolfeden_config()
+    sessions = _list_sessions()
+    meta = None
+    for s in sessions or ():
+        if str(s.get("id") or "").strip() == str(parent_id).strip():
+            meta = s
+            break
+    if meta is None:
+        return False, "parent_missing"
+    cwd = str(meta.get("cwd") or "").strip()
+    if not cwd or not pathlib.Path(cwd).is_dir():
+        return False, "parent_cwd_missing"
+    if _is_parent_archived(meta, cfg=cfg):
+        return False, "parent_archived"
+    if _is_session_busy(parent_id, meta):
+        raise RuntimeError("parent session is busy")
+    warm_on = bool((cfg or {}).get("warm_sessions_enabled", DEFAULT_WARM_SESSIONS_ENABLED))
+    if source == "harness":
+        model = str(meta.get("model") or "")
+        if not _is_valid_run_model(model):
+            model = "deepseek"
+        effort = str(meta.get("effort") or "")
+        permission_mode = str(meta.get("permission_mode") or "acceptEdits")
+        effective_mode = permission_mode if permission_mode in ALLOWED_PERMISSION_MODES else "acceptEdits"
+        routing_policy = _providers.sanitize_routing_policy((cfg or {}).get("routing_policy"))
+        route = _providers.resolve_execution_route(model, routing_policy=routing_policy)
+        eff_model = route.get("effective_model") or model
+        session_id = meta.get("session_id")
+        use_new_sid = not (session_id and _providers.is_valid_uuid(session_id))
+        if use_new_sid:
+            session_id = str(uuid.uuid4())
+        meta_path, _ = _find_harness_files(key)
+        try:
+            raw_disk = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.is_file() else {}
+        except (OSError, ValueError):
+            raw_disk = {}
+        if not isinstance(raw_disk, dict):
+            raw_disk = {}
+        pend = str(raw_disk.get("pending_compaction_summary") or "").strip()
+        display_to_record = message_text
+        send_text = message_text
+        if pend:
+            intro = (
+                "Context was just compacted/rotated. Summary of the work so far:\n%s\n\n"
+                "Continue from here with the message below.\n\n" % pend
+            )
+            send_text = intro + message_text
+            display_to_record = message_text
+            use_new_sid = True
+            session_id = str(uuid.uuid4())
+        _update_harness_meta_atomic(meta_path, {
+            "last_turn_sender": sender,
+            "triggered_by_callback": (sender == "beta_callback"),
+            "notify_armed": False,
+        }, run_id=key)
+        if route.get("transport") == "agy_cli":
+            existing_agy_cid = None if pend else meta.get("agy_conversation_id")
+            _spawn_agy_run_thread(
+                key,
+                eff_model,
+                cwd,
+                send_text,
+                effort=effort,
+                permission_mode=effective_mode,
+                display_text=display_to_record,
+                existing_conversation_id=existing_agy_cid,
+                sender=sender,
+            )
+            if pend:
+                _update_harness_meta_atomic(meta_path, {"pending_compaction_summary": None}, run_id=key)
+            return True, ""
+        if warm_on or use_new_sid:
+            try:
+                _WARM_POOL.send_message(
+                    "harness:%s" % key,
+                    "harness",
+                    session_id,
+                    cwd,
+                    send_text,
+                    model=eff_model,
+                    effort=effort,
+                    permission_mode=effective_mode,
+                    run_id=key,
+                    label=str(meta.get("label") or ""),
+                    new_session=use_new_sid,
+                    display_text=display_to_record,
+                    auto_close_after_turn=(not warm_on),
+                    clear_pending_compaction=bool(pend),
+                    sender=sender,
+                )
+                return True, ""
+            except OSError:
+                if use_new_sid:
+                    raise
+        task_file = _write_temp_text(send_text)
+        try:
+            proc = _launch_worker(
+                eff_model,
+                cwd,
+                effective_mode,
+                key,
+                str(meta.get("label") or ""),
+                task_file,
+                resume_session_id=(session_id or ""),
+                effort=effort,
+                role=str(meta.get("role") or ""),
+                parent_session_id="",
+                sender=sender,
+            )
+        except OSError:
+            try:
+                os.unlink(task_file)
+            except OSError:
+                pass
+            raise
+        raw_proc_pid = getattr(proc, "pid", None)
+        safe_proc_pid = raw_proc_pid if isinstance(raw_proc_pid, int) and not isinstance(raw_proc_pid, bool) else None
+        _update_harness_meta_atomic(meta_path, {
+            "status": "running",
+            "pid": safe_proc_pid,
+            "finished_at": None,
+            "updated_at": _iso(_utcnow()),
+        }, run_id=key)
+        return True, ""
+    if source == "claude":
+        session_id = str(meta.get("session_id") or "").strip()
+        if not session_id or not _ID_RE.match(session_id):
+            return False, "parent_session_id_missing"
+        model = str(meta.get("model") or "")
+        effort = str(meta.get("effort") or "")
+        permission_mode = str(meta.get("permission_mode") or "acceptEdits")
+        if permission_mode not in ALLOWED_PERMISSION_MODES:
+            permission_mode = "acceptEdits"
+        if warm_on:
+            try:
+                _WARM_POOL.send_message(
+                    meta["id"],
+                    "claude",
+                    session_id,
+                    cwd,
+                    message_text,
+                    model=model,
+                    effort=effort,
+                    permission_mode=permission_mode,
+                    label=str(meta.get("label") or ""),
+                    sender=sender,
+                )
+                return True, ""
+            except OSError:
+                pass
+        task_file = _write_temp_text(message_text)
+        try:
+            proc = _spawn_claude_reply(
+                session_id,
+                cwd,
+                task_file,
+                model=model,
+                effort=effort,
+                permission_mode=permission_mode,
+                thread_id=meta["id"],
+            )
+        except OSError:
+            try:
+                os.unlink(task_file)
+            except OSError:
+                pass
+            raise
+        try:
+            _ACTIVE_CLAUDE_PROCS[meta["id"]] = proc.pid
+        except Exception:
+            pass
+        return True, ""
+    return False, "unsupported_source"
+
+
+def _enqueue_parent_callback(parent_id, item, *, attempt_drain=True):
+    """Queue a callback for a parent session, de-duplicated on (parent, child, turn, finished_at)."""
+    pid = str(parent_id or "").strip()
+    if not pid or not isinstance(item, dict):
+        return {"queued": 0, "drained": 0, "reason": "bad_args"}
+    dedup_key = (pid, item.get("child_id"), item.get("turn_seq"), item.get("finished_at"))
+    with _PARENT_WAKE_LOCK:
+        if dedup_key in _PARENT_WAKE_QUEUED_KEYS:
+            q = _PARENT_WAKE_QUEUES.get(pid)
+            return {"queued": len(q) if q is not None else 0, "drained": 0, "reason": "duplicate"}
+        q = _PARENT_WAKE_QUEUES.get(pid)
+        if q is None:
+            q = collections.deque()
+            _PARENT_WAKE_QUEUES[pid] = q
+        q.append(item)
+        _PARENT_WAKE_QUEUED_KEYS.add(dedup_key)
+        while len(q) > _PARENT_WAKE_QUEUE_MAX:
+            evicted = q.popleft()
+            _PARENT_WAKE_QUEUED_KEYS.discard(
+                (pid, evicted.get("child_id"), evicted.get("turn_seq"), evicted.get("finished_at"))
+            )
+        queued = len(q)
+    if attempt_drain:
+        return _drain_parent_callback_queue(pid)
+    return {"queued": queued, "drained": 0, "reason": "queued"}
+
+
+def _drain_parent_callback_queue(parent_id):
+    """Deliver the next queued callback to its parent, re-queueing if the parent turns out busy."""
+    pid = str(parent_id or "").strip()
+    if not pid:
+        return {"drained": 0, "queued": 0}
+    with _PARENT_WAKE_LOCK:
+        q = _PARENT_WAKE_QUEUES.get(pid)
+        if q is None or not q:
+            return {"drained": 0, "queued": 0}
+        if pid in _PARENT_WAKE_DRAINING:
+            return {"drained": 0, "queued": len(q), "reason": "already_draining"}
+        if _is_session_busy(pid):
+            return {"drained": 0, "queued": len(q), "reason": "parent_busy"}
+        item = q.popleft()
+        dedup_key = (pid, item.get("child_id"), item.get("turn_seq"), item.get("finished_at"))
+        _PARENT_WAKE_QUEUED_KEYS.discard(dedup_key)
+        _PARENT_WAKE_DRAINING.add(pid)
+    requeue = False
+    delivered_ok = False
+    try:
+        res_ok, _res_err = _deliver_parent_callback_to_thread(
+            pid, item.get("message") or "", sender=item.get("sender") or "beta_callback"
+        )
+        delivered_ok = bool(res_ok)
+    except RuntimeError:
+        requeue = True
+    except Exception:
+        requeue = False
+    finally:
+        with _PARENT_WAKE_LOCK:
+            if requeue:
+                q = _PARENT_WAKE_QUEUES.get(pid)
+                if q is None:
+                    q = collections.deque()
+                    _PARENT_WAKE_QUEUES[pid] = q
+                q.appendleft(item)
+                _PARENT_WAKE_QUEUED_KEYS.add(dedup_key)
+            _PARENT_WAKE_DRAINING.discard(pid)
+            cur = _PARENT_WAKE_QUEUES.get(pid)
+            if cur is not None and not cur:
+                _PARENT_WAKE_QUEUES.pop(pid, None)
+            queued = len(_PARENT_WAKE_QUEUES.get(pid) or ())
+    if requeue:
+        return {"drained": 0, "queued": queued, "reason": "parent_busy"}
+    return {"drained": 1 if delivered_ok else 0, "queued": queued}
+
+
+def _maybe_notify_parent_on_child_done(run_id, *, observed_running=False):
+    """Notify a child run's parent once per finished turn (dedup + opt-out + loop-guarded)."""
+    if DEMO_MODE or not run_id:
+        return {"notified": False, "reason": "disabled"}
+    rid = str(run_id).strip()
+    meta_path, events_path = _find_harness_files(rid)
+    if not meta_path.is_file():
+        return {"notified": False, "reason": "missing_meta"}
+    parent_id = ""
+    stamped_fin_at = ""
+    message_text = ""
+    status = ""
+    turn_seq = 0
+    with _meta_lock_for(rid):
+        try:
+            raw_meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            raw_meta = {}
+        if not isinstance(raw_meta, dict):
+            return {"notified": False, "reason": "missing_meta"}
+        status = str(raw_meta.get("status") or "").strip().lower()
+        if status not in _CHILD_NOTIFY_TERMINAL_STATUSES:
+            return {"notified": False, "reason": "not_terminal"}
+        turn_seq = int(raw_meta.get("turn_seq") or 0)
+        fin_at = str(raw_meta.get("finished_at") or "").strip()
+        if turn_seq > 0 and raw_meta.get("notified_turn_seq") == turn_seq:
+            return {"notified": False, "reason": "duplicate"}
+        if fin_at and raw_meta.get("last_notified_finished_at") == fin_at:
+            return {"notified": False, "reason": "duplicate"}
+        if turn_seq == 0 and not fin_at and raw_meta.get("last_notified_finished_at"):
+            return {"notified": False, "reason": "duplicate"}
+        if raw_meta.get("notify_parent_on_done") is False:
+            if raw_meta.get("notify_armed"):
+                _update_harness_meta_atomic(meta_path, {"notify_armed": False}, run_id=rid)
+            return {"notified": False, "reason": "opted_out"}
+        if str(raw_meta.get("last_turn_sender") or "").strip().lower() == "beta_callback" or raw_meta.get("triggered_by_callback") is True:
+            if raw_meta.get("notify_armed"):
+                _update_harness_meta_atomic(meta_path, {"notify_armed": False}, run_id=rid)
+            return {"notified": False, "reason": "callback_loop_guard"}
+        if not raw_meta.get("notify_armed") and not observed_running:
+            return {"notified": False, "reason": "not_armed"}
+        cfg = _read_wolfeden_config()
+        enriched_child = _enrich_harness_entry(raw_meta, rid)
+        child_for_check = dict(enriched_child) if isinstance(enriched_child, dict) else dict(raw_meta)
+        child_for_check["run_id"] = rid
+        for field in ("parent_id", "parent_session_id", "notify_parent_on_done",
+                      "last_turn_sender", "triggered_by_callback"):
+            if field in raw_meta:
+                child_for_check[field] = raw_meta.get(field)
+        parent_meta, parent_id = _resolve_child_parent_session(child_for_check)
+        allowed, reason = _should_notify_parent(child_for_check, parent_meta, cfg=cfg)
+        if not allowed:
+            _update_harness_meta_atomic(meta_path, {"notify_armed": False}, run_id=rid)
+            return {"notified": False, "reason": reason}
+        message_text = _format_beta_completed_callback(child_for_check, status_override=status, cfg=cfg)
+        stamped_fin_at = fin_at or _iso(_utcnow())
+        _update_harness_meta_atomic(meta_path, {
+            "notified_turn_seq": turn_seq,
+            "last_notified_finished_at": stamped_fin_at,
+            "notify_armed": False,
+            "last_notified_parent_id": parent_id,
+        }, run_id=rid)
+    item = {
+        "child_id": "harness:%s" % rid,
+        "parent_id": parent_id,
+        "turn_seq": turn_seq,
+        "finished_at": stamped_fin_at,
+        "message": message_text,
+        "sender": "beta_callback",
+        "status": status,
+    }
+    qres = _enqueue_parent_callback(parent_id, item, attempt_drain=True)
+    return {
+        "notified": True,
+        "parent_id": parent_id,
+        "delivered": bool(qres.get("drained")),
+        "queued": int(qres.get("queued") or 0),
+        "message": message_text,
+    }
+
+
+def _schedule_child_done_notification(run_id, *, observed_running=False):
+    """Fire the child-done notification on a daemon thread so callers never block."""
+    if DEMO_MODE or not run_id:
+        return
+    meta_path, _ = _find_harness_files(run_id)
+    if not meta_path.is_file():
+        return
+    try:
+        quick_meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    if not isinstance(quick_meta, dict):
+        return
+    if quick_meta.get("notify_parent_on_done") is False:
+        return
+    if not (quick_meta.get("parent_id") or quick_meta.get("parent_session_id")):
+        return
+
+    def _run():
+        try:
+            _maybe_notify_parent_on_child_done(run_id, observed_running=observed_running)
+        except Exception:
+            pass
+
+    try:
+        threading.Thread(target=_run, name="wolfeden-child-notify", daemon=True).start()
+    except Exception:
+        pass
+
+
+def _schedule_parent_queue_drain(session_key):
+    """Drain a session's pending callback queue on a daemon thread."""
+    if DEMO_MODE or not session_key:
+        return
+    with _PARENT_WAKE_LOCK:
+        if not _PARENT_WAKE_QUEUES.get(str(session_key).strip()):
+            return
+
+    def _run():
+        try:
+            _drain_parent_callback_queue(session_key)
+        except Exception:
+            pass
+
+    try:
+        threading.Thread(target=_run, name="wolfeden-parent-drain", daemon=True).start()
+    except Exception:
+        pass
+
+
+def _scan_child_completions_and_drain_once():
+    """Detect stale "running" children and terminal children, then drain pending parent callbacks."""
+    if DEMO_MODE:
+        return
+    for rdir in _all_runs_dirs():
+        try:
+            meta_files = list(rdir.glob("*.meta.json"))
+        except OSError:
+            continue
+        for meta_path in meta_files:
+            run_id = meta_path.name[:-len(".meta.json")]
+            if not run_id:
+                continue
+            try:
+                raw = json.loads(meta_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if not isinstance(raw, dict):
+                continue
+            status = str(raw.get("status") or "").strip().lower()
+            cid = "harness:%s" % run_id
+            if status == "running":
+                with _PARENT_WAKE_LOCK:
+                    in_flight = cid in _ACTIVE_PROVIDER_RUNS
+                try:
+                    warm_busy = _WARM_POOL.is_busy(cid)
+                except Exception:
+                    warm_busy = False
+                is_live = in_flight or warm_busy or _pid_alive(raw.get("pid"))
+                if is_live:
+                    with _PARENT_WAKE_LOCK:
+                        _OBSERVED_RUNNING_CHILDREN.add(run_id)
+                    continue
+                with _PARENT_WAKE_LOCK:
+                    was_observed = run_id in _OBSERVED_RUNNING_CHILDREN
+                    _OBSERVED_RUNNING_CHILDREN.discard(run_id)
+                if not was_observed and not raw.get("notify_armed"):
+                    continue
+                now_iso = _iso(_utcnow())
+                try:
+                    _update_harness_meta_atomic(meta_path, {
+                        "status": "stopped",
+                        "finished_at": now_iso,
+                        "updated_at": now_iso,
+                    }, run_id=run_id)
+                except OSError:
+                    pass
+                try:
+                    _maybe_notify_parent_on_child_done(run_id, observed_running=True)
+                except Exception:
+                    pass
+            elif status in _CHILD_NOTIFY_TERMINAL_STATUSES:
+                with _PARENT_WAKE_LOCK:
+                    was_running = run_id in _OBSERVED_RUNNING_CHILDREN
+                    _OBSERVED_RUNNING_CHILDREN.discard(run_id)
+                if was_running or raw.get("notify_armed"):
+                    try:
+                        _maybe_notify_parent_on_child_done(run_id, observed_running=was_running)
+                    except Exception:
+                        pass
+    with _PARENT_WAKE_LOCK:
+        parent_keys = list(_PARENT_WAKE_QUEUES.keys())
+    for pid in parent_keys:
+        try:
+            _drain_parent_callback_queue(pid)
+        except Exception:
+            pass
+
+
+def _parent_wake_watcher_loop():
+    """Background poll: catch children whose process died without writing a terminal status."""
+    while not _SHUTDOWN_EVENT.wait(_PARENT_WAKE_POLL_INTERVAL_SECONDS):
+        try:
+            _scan_child_completions_and_drain_once()
+        except Exception:
+            pass
+
+
+def _start_parent_wake_watcher_thread():
+    """Start the parent-wake watcher daemon thread once."""
+    if DEMO_MODE:
+        return
+    try:
+        threading.Thread(target=_parent_wake_watcher_loop, name="wolfeden-parent-wake", daemon=True).start()
     except Exception:
         pass
 
@@ -12058,11 +12812,12 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             if was_alive and not warm_stopped:
                 _kill_pid_tree(pid)
             now = _iso(_utcnow())
-            meta["status"] = "stopped"
-            meta["finished_at"] = now
-            meta["updated_at"] = now
             try:
-                meta_path.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+                _update_harness_meta_atomic(
+                    meta_path,
+                    {"status": "stopped", "finished_at": now, "updated_at": now},
+                    run_id=key,
+                )
             except OSError as exc:
                 self._json(500, {"error": "could not update session metadata: %s" % exc})
                 return
@@ -12077,6 +12832,9 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                         handle.write(evt + "\n")
                 except OSError:
                     pass
+            if was_alive:
+                _schedule_child_done_notification(key, observed_running=True)
+            _schedule_parent_queue_drain("harness:%s" % key)
             self._json(200, {"ok": True, "stopped": bool(was_alive), "status": "stopped"})
             return
 
@@ -12089,6 +12847,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         sid_key = urllib.parse.unquote(encoded)
         if _WARM_POOL.stop(sid_key):
             _APPROVALS.clear_session(sid_key)
+            _schedule_parent_queue_drain(sid_key)
             self._json(200, {"ok": True, "stopped": True, "status": "idle"})
             return
         pid = _claude_active_pid(sid_key)
@@ -12096,6 +12855,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             _kill_pid_tree(pid)
             _ACTIVE_CLAUDE_PROCS.pop(sid_key, None)
             _APPROVALS.clear_session(sid_key)
+            _schedule_parent_queue_drain(sid_key)
             self._json(200, {"ok": True, "stopped": True, "status": "idle"})
             return
         self._json(409, {
@@ -12623,6 +13383,10 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             if req_mode not in ALLOWED_PERMISSION_MODES:
                 self._json(400, {"error": "invalid permission_mode"})
                 return
+        raw_notify = payload.get("notify_parent_on_done")
+        if raw_notify is not None and not isinstance(raw_notify, bool):
+            self._json(400, {"error": "notify_parent_on_done must be a boolean"})
+            return
         try:
             source, key = _decode_session_id(encoded)
         except ValueError:
@@ -12850,6 +13614,18 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 pending_brief = str(raw_meta_disk.get("pending_compaction_summary") or "").strip()
                 rot_payload = dict(rot_info) if rot_info else {}
 
+                next_turn_seq = int(raw_meta_disk.get("turn_seq") or 0) + 1
+                eff_notify = raw_notify if raw_notify is not None else raw_meta_disk.get("notify_parent_on_done")
+                is_alpha_role = str(raw_meta_disk.get("role") or meta.get("role") or "").strip().lower() == "alpha"
+                turn_start_meta = {
+                    "turn_seq": next_turn_seq,
+                    "notify_armed": (eff_notify is not False) and (not is_alpha_role),
+                    "last_turn_sender": "user",
+                    "triggered_by_callback": False,
+                }
+                if raw_notify is not None:
+                    turn_start_meta["notify_parent_on_done"] = raw_notify
+
                 use_new_sid = False
                 prompt_to_send = msg_body
                 display_to_record = None
@@ -12919,6 +13695,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                         "permission_mode": mode,
                         "fallback_level": route.get("fallback_level", 0),
                         "fallback_notice": route.get("warning") or "",
+                        **turn_start_meta,
                     }
                     if pending_brief:
                         agy_meta_updates["pending_compaction_summary"] = None
@@ -12938,6 +13715,9 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     except OSError as exc:
                         self._json(500, {"error": "could not start agy CLI: %s" % exc})
                         return
+                    if turn_start_meta["notify_armed"]:
+                        with _PARENT_WAKE_LOCK:
+                            _OBSERVED_RUNNING_CHILDREN.add(run_id)
                     if pending_brief:
                         _clear_pending_compaction_summary(run_id)
                     self._json(202, {
@@ -12994,6 +13774,12 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                             auto_close_after_turn=(not warm_on),
                             clear_pending_compaction=bool(pending_brief),
                         )
+                        mp_wm, _ = _find_harness_files(run_id)
+                        if mp_wm.is_file():
+                            _update_harness_meta_atomic(mp_wm, turn_start_meta, run_id=run_id)
+                        if turn_start_meta["notify_armed"]:
+                            with _PARENT_WAKE_LOCK:
+                                _OBSERVED_RUNNING_CHILDREN.add(run_id)
                         if pending_brief:
                             _clear_pending_compaction_summary(run_id)
                         self._json(202, {
@@ -13022,7 +13808,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     run_id = key
                     existing_label = meta.get("label") or ""
                     _WARM_POOL.stop("harness:%s" % run_id)
-                    _launch_worker(
+                    proc = _launch_worker(
                         eff_model,
                         cwd,
                         mode,
@@ -13034,6 +13820,20 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                         role=str(meta.get("role") or ""),
                         parent_session_id=(meta.get("parent_id") or meta.get("parent_session_id") or ""),
                     )
+                    mp_cw, _ = _find_harness_files(run_id)
+                    if mp_cw.is_file():
+                        raw_cw_pid = getattr(proc, "pid", None)
+                        safe_cw_pid = raw_cw_pid if isinstance(raw_cw_pid, int) and not isinstance(raw_cw_pid, bool) else None
+                        _update_harness_meta_atomic(mp_cw, {
+                            **turn_start_meta,
+                            "status": "running",
+                            "pid": safe_cw_pid,
+                            "finished_at": None,
+                            "updated_at": _iso(_utcnow()),
+                        }, run_id=run_id)
+                    if turn_start_meta["notify_armed"]:
+                        with _PARENT_WAKE_LOCK:
+                            _OBSERVED_RUNNING_CHILDREN.add(run_id)
                     self._json(202, {
                         "ok": True,
                         "run_id": run_id,
@@ -13413,6 +14213,9 @@ def _execute_launch(payload, *, skip_alpha_upsert=False):
     tier = str(payload.get("tier") or "pup").strip().lower()
     if tier not in ("pup", "beta", "alpha"):
         tier = "pup"
+    raw_notify = payload.get("notify_parent_on_done")
+    if raw_notify is not None and not isinstance(raw_notify, bool):
+        return 400, {"error": "notify_parent_on_done must be a boolean"}
     alpha_profile = payload.get("alpha_profile") if isinstance(payload.get("alpha_profile"), dict) else {}
     if not _is_valid_run_model(model):
         return 400, {"error": "invalid model"}
@@ -13547,6 +14350,13 @@ def _execute_launch(payload, *, skip_alpha_upsert=False):
         "duration_s": None,
         "session_id": None,
         "usage": None,
+        "notify_parent_on_done": raw_notify,
+        "turn_seq": 1,
+        "notify_armed": (raw_notify is not False) and (tier != "alpha"),
+        "last_turn_sender": "user",
+        "triggered_by_callback": False,
+        "notified_turn_seq": None,
+        "last_notified_finished_at": None,
     }
     if project_id:
         base_seed_meta["project_id"] = project_id
@@ -13574,6 +14384,9 @@ def _execute_launch(payload, *, skip_alpha_upsert=False):
             )
         except OSError as exc:
             return 500, {"error": "could not start agy CLI: %s" % exc}
+        if base_seed_meta.get("notify_armed"):
+            with _PARENT_WAKE_LOCK:
+                _OBSERVED_RUNNING_CHILDREN.add(run_id)
         _record_launch_event()
         return 202, {"ok": True, "run_id": run_id, "id": "harness:%s" % run_id, "alpha": registered_alpha, "preflight": route, "model": eff_model}
 
@@ -13596,6 +14409,9 @@ def _execute_launch(payload, *, skip_alpha_upsert=False):
             label=label or one_line,
             new_session=True,
         )
+        if base_seed_meta.get("notify_armed"):
+            with _PARENT_WAKE_LOCK:
+                _OBSERVED_RUNNING_CHILDREN.add(run_id)
         _record_launch_event()
         return 202, {"ok": True, "run_id": run_id, "id": "harness:%s" % run_id, "alpha": registered_alpha, "preflight": route, "model": eff_model}
     task_file = _write_temp_text(prompt_body)
@@ -13616,6 +14432,9 @@ def _execute_launch(payload, *, skip_alpha_upsert=False):
         meta_path = RUNS_DIR / ("%s.meta.json" % run_id)
         if not meta_path.exists():
             meta_path.write_text(json.dumps(base_seed_meta, indent=2) + "\n", encoding="utf-8")
+        if base_seed_meta.get("notify_armed"):
+            with _PARENT_WAKE_LOCK:
+                _OBSERVED_RUNNING_CHILDREN.add(run_id)
     except OSError as exc:
         try:
             os.unlink(task_file)
@@ -13657,6 +14476,7 @@ def main(argv=None):
         _council.reconcile_orphaned_councils()
         _start_auto_update_thread()
         _start_recall_indexer_thread()
+        _start_parent_wake_watcher_thread()
         _get_cron_scheduler().start()
     global _NGROK_PORT
     _NGROK_PORT = args.port
