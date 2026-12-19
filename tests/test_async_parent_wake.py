@@ -44,6 +44,12 @@ WOLFEDEN_DIR = ROOT / "packages" / "wolfeden"
 if str(WOLFEDEN_DIR) not in sys.path:
     sys.path.insert(0, str(WOLFEDEN_DIR))
 
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from tests._isolation import install_test_sandbox  # noqa: E402
+
+install_test_sandbox()
+
 import antigravity_store as _agy_store  # noqa: E402
 import bridge as _bridge  # noqa: E402
 import council as _council  # noqa: E402
