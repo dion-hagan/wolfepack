@@ -14280,12 +14280,41 @@ table.usage-table tr:last-child td { border-bottom: none; }
     });
   }
 
+  async function stopActiveCouncil(cid) {
+    const targetCid = cid || state.activeCouncilId;
+    if (!targetCid || state.stopInFlight) return;
+    el.replyError.classList.remove("show");
+    state.stopInFlight = true;
+    if (el.hdrStopBtn) el.hdrStopBtn.disabled = true;
+    if (el.composerStopBtn) el.composerStopBtn.disabled = true;
+    try {
+      const res = await fetch("/api/councils/" + encodeURIComponent(targetCid) + "/stop", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+      const data = await res.json().catch(function () { return {}; });
+      if (!res.ok) {
+        el.replyError.textContent = data.error || ("Failed to stop council (HTTP " + res.status + ")");
+        el.replyError.classList.add("show");
+      } else if (data.council && state.activeCouncilId === targetCid) {
+        renderCouncilThread(data.council);
+      }
+      await fetchCouncils();
+      await pollActiveCouncil();
+    } catch (err) {
+      el.replyError.textContent = "Network error stopping council: " + err.message;
+      el.replyError.classList.add("show");
+    } finally {
+      state.stopInFlight = false;
+      if (el.hdrStopBtn) el.hdrStopBtn.disabled = false;
+      if (el.composerStopBtn) el.composerStopBtn.disabled = false;
+    }
+  }
+
   async function stopActiveSession() {
     if (state.activeCouncilId) {
-      try {
-        await fetch("/api/councils/" + encodeURIComponent(state.activeCouncilId) + "/stop", { method: "POST", body: "{}" });
-        await pollActiveCouncil();
-      } catch (_) {}
+      await stopActiveCouncil(state.activeCouncilId);
       return;
     }
     if (!state.activeId || state.stopInFlight) return;
@@ -19982,8 +20011,9 @@ table.usage-table tr:last-child td { border-bottom: none; }
     el.hdrDot.className = "status-dot " + (c.status === "done" ? "completed" : (c.status || "idle"));
     el.hdrStatusText.textContent = c.status || "done";
     el.hdrStopBtn.style.display = running ? "inline-flex" : "none";
-    el.hdrStopBtn.disabled = false;
+    el.hdrStopBtn.disabled = Boolean(state.stopInFlight);
     el.composerStopBtn.style.display = running ? "inline-flex" : "none";
+    el.composerStopBtn.disabled = Boolean(state.stopInFlight);
     el.replyModel.disabled = true;
     el.replyEffort.disabled = true;
     if (el.replyPermMode) el.replyPermMode.disabled = true;
@@ -20056,7 +20086,13 @@ table.usage-table tr:last-child td { border-bottom: none; }
       if (running && !hasStreaming) {
         const sp = c.active_speaker || {};
         const who = sp.name ? (sp.name + (sp.handle ? " (@" + sp.handle + ")" : "")) : "Next Alpha";
-        tailHtml = '<div class="council-live-banner"><span style="display:inline-flex;align-items:center;gap:8px"><span class="council-pulse-dot"></span><span>Preparing ' + esc(who) + ' (Round ' + esc(sp.round || 1) + ' of ' + esc(c.max_rounds || 1) + ')...</span></span></div>';
+        tailHtml = '<div class="council-live-banner"><span style="display:inline-flex;align-items:center;gap:8px"><span class="council-pulse-dot"></span><span>Preparing ' + esc(who) + ' (Round ' + esc(sp.round || 1) + ' of ' + esc(c.max_rounds || 1) + ')...</span></span>'
+          + '<button class="btn-stop" type="button" data-stop-council="1" style="font-size:11.5px;padding:3px 10px">&#9632; Stop Council</button>'
+          + '</div>';
+      } else if (running && hasStreaming) {
+        tailHtml = '<div class="council-live-banner"><span style="display:inline-flex;align-items:center;gap:8px"><span class="council-pulse-dot"></span><span>Council deliberating (read-only)...</span></span>'
+          + '<button class="btn-stop" type="button" data-stop-council="1" style="font-size:11.5px;padding:3px 10px">&#9632; Stop Council</button>'
+          + '</div>';
       } else if (c.interrupted && c.status === "stopped") {
         tailHtml = '<div class="council-interrupted-banner">'
           + '<span>This council was interrupted when the server restarted.</span>'
@@ -20147,6 +20183,12 @@ table.usage-table tr:last-child td { border-bottom: none; }
   }
   if (el.threadInner) {
     el.threadInner.addEventListener("click", async function (ev) {
+      const sBtn = ev.target.closest("[data-stop-council]");
+      if (sBtn && state.activeCouncilId) {
+        sBtn.disabled = true;
+        await stopActiveCouncil(state.activeCouncilId);
+        return;
+      }
       const rBtn = ev.target.closest("[data-resume-council]");
       if (!rBtn || !state.activeCouncilId) return;
       rBtn.disabled = true;
@@ -20325,6 +20367,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
           cwd: (el.councilCwdInput.value || "").trim() || state.defaultCwd || "",
           project_id: el.councilProjectSelect ? (el.councilProjectSelect.value || "") : (state.activeProjectId || ""),
           context_session_ids: selThr ? [selThr] : [],
+          origin_thread_id: selThr || state.activeId || "",
           auto_context: letServerAutoSeed,
         };
         if (!letServerAutoSeed) {

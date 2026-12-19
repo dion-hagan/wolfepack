@@ -487,11 +487,22 @@ class TestApiVisibilityAndCouncilFence(_HermeticM2Mixin, unittest.TestCase):
             self.assertEqual(st, 403)
             self.assertEqual(body["code"], "outside_project_fence")
 
-            # _trigger_alpha_mentions now allowed for Beta, pinned to own project & root_cwd.
+            # Agent callers skip auto-mentions by default unless allow_mention_consult=True.
+            m_consult.reset_mock()
+            skipped, skipped_cids = fake_handler._trigger_alpha_mentions(
+                "Hey @wolfe thoughts?", meta_a, str(self.outside_dir),
+                caller={"kind": "agent", "tier": "beta", "project_id": self.proj_a["id"]},
+            )
+            self.assertEqual(skipped, [])
+            self.assertEqual(skipped_cids, [])
+            m_consult.assert_not_called()
+
+            # _trigger_alpha_mentions allowed for Beta with explicit opt-in, pinned to own project & root_cwd.
             m_consult.reset_mock()
             consulted, cids = fake_handler._trigger_alpha_mentions(
                 "Hey @wolfe thoughts?", meta_a, str(self.outside_dir),
                 caller={"kind": "agent", "tier": "beta", "project_id": self.proj_a["id"]},
+                allow_mention_consult=True,
             )
             self.assertEqual(consulted, ["wolfe"])
             self.assertEqual(cids, ["c_ok"])

@@ -33,6 +33,24 @@ _BOILERPLATE_PREFIXES = ("<CONTEXT_SUMMARY>", "<SYSTEM_MESSAGE>", "<CRITICAL_")
 _ADDITIONAL_META_RE = re.compile(r"<ADDITIONAL_METADATA>.*?</ADDITIONAL_METADATA>", re.DOTALL)
 _SETTINGS_CHANGE_RE = re.compile(r"<USER_SETTINGS_CHANGE>.*?</USER_SETTINGS_CHANGE>", re.DOTALL)
 _USER_REQ_TAG_RE = re.compile(r"</?USER_REQUEST>")
+_COUNCIL_PROMPT_START_RE = re.compile(
+    r"^You are [^\n]{1,120}\(@[A-Za-z0-9_-]{1,32}\)\.\s*Traits:",
+    re.IGNORECASE,
+)
+
+
+def is_council_internal_prompt(text):
+    """Return True if ``text`` looks like an ephemeral Council/Consult prompt."""
+    txt = str(text or "").strip()
+    if not txt:
+        return False
+    if "[WolfeDen Council" in txt:
+        return True
+    if _COUNCIL_PROMPT_START_RE.match(txt):
+        return True
+    if txt.startswith("You are ") and "Traits:" in txt:
+        return ("Council Topic:" in txt) or ("Persona instructions:" in txt)
+    return False
 _CONV_ID_EXTRACT_RE = re.compile(r'"conversationId"\s*:\s*"([A-Za-z0-9][A-Za-z0-9._-]{4,120})"')
 _SYS_MSG_SENDER_RE = re.compile(r"\[Message\][^\n]*\bsender=([A-Za-z0-9][A-Za-z0-9._-]{4,120})\b")
 _SYS_MSG_CONTENT_RE = re.compile(r"\[Message\][^\n]*\bcontent=([^\n]+)")
@@ -556,6 +574,7 @@ def _parse_transcript_full(path, conv_id):
     children = {}             # child_conv_id -> role_hint
 
     first_label = None
+    is_council_internal = False
     system_label = None
     inferred_parent_id = None
     latest_model = None
@@ -601,6 +620,7 @@ def _parse_transcript_full(path, conv_id):
                 continue
             if first_label is None:
                 first_label = _clip(" ".join(cleaned.split()), 100)
+                is_council_internal = is_council_internal_prompt(cleaned)
             items.append({
                 "kind": "user",
                 "sender": "You",
@@ -745,6 +765,7 @@ def _parse_transcript_full(path, conv_id):
         "conv_id": conv_id,
         "model": latest_model or "antigravity-pro",
         "label": first_label or system_label or conv_id[:12],
+        "is_council_internal": bool(is_council_internal),
         "cwd": existing_cwd or plausible_cwd,
         "started_at": started_at,
         "updated_at": updated_at,
@@ -845,6 +866,7 @@ def _build_session_dict(summary, stat, parent_conv_id=None, role_hint="", now_ts
         "last_compacted_at": None,
         "has_pending_compaction": False,
         "last_assistant_snippet": summary.get("last_assistant_snippet") or "",
+        "is_council_internal": bool(summary.get("is_council_internal")),
         "can_reply": False,
         "can_stop": False,
     }
@@ -925,17 +947,40 @@ def _scan_brain_summaries(roots):
     return parsed, parent_map
 
 
-def list_antigravity_sessions(brain_dir=None, limit=80):
+def list_antigravity_sessions(brain_dir=None, limit=80, include_council_internal=False):
     """Discover Antigravity transcripts (IDE + CLI) and return WolfeDen session dicts newest-first."""
     roots = [r for r in _brain_roots(brain_dir) if r.is_dir()]
     if not roots:
         return []
 
     parsed, parent_map = _scan_brain_summaries(roots)
+    council_conv_ids = set()
+    if not include_council_internal:
+        for summary, _stat in parsed:
+            if summary.get("is_council_internal") or is_council_internal_prompt(summary.get("label")):
+                council_conv_ids.add(summary["conv_id"])
+
+    def _has_council_ancestor(cid):
+        if cid in council_conv_ids:
+            return True
+        seen = {cid}
+        cur = parent_map.get(cid)
+        while cur:
+            pid = cur[0]
+            if pid in council_conv_ids:
+                return True
+            if not pid or pid in seen:
+                break
+            seen.add(pid)
+            cur = parent_map.get(pid)
+        return False
+
     now_ts = time.time()
     sessions = []
     for summary, stat in parsed:
         conv_id = summary["conv_id"]
+        if not include_council_internal and _has_council_ancestor(conv_id):
+            continue
         parent_info = parent_map.get(conv_id)
         parent_conv_id = parent_info[0] if parent_info else None
         role_hint = parent_info[1] if parent_info else ""

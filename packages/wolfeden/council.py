@@ -511,7 +511,7 @@ def _build_alpha_prompt(alpha: dict, council: dict, round_idx: int) -> str:
             "Conversation so far:",
             *(transcript_lines or ["(No prior turns)"]),
             "",
-            "You have your normal tools and capabilities—shape your contribution freely to advance the council.",
+            "This council turn is read-only (advisory deliberation only — inspect files or discuss strategy, do not edit files or run destructive commands).",
         ]
     )
     return "\n".join(parts)
@@ -552,6 +552,7 @@ def _run_rounds(
     invoke_alpha_fn,
     round_schedule: list[tuple[int, list[dict]]],
     stop_ev: threading.Event,
+    on_complete=None,
 ) -> dict:
     any_errored = False
     last_valid_text = ""
@@ -694,6 +695,7 @@ def _run_rounds(
                 break
 
         now = _now_iso()
+        final_council = None
         with _COUNCILS_LOCK:
             councils = _load_councils(target)
             for idx, council in enumerate(councils):
@@ -712,8 +714,16 @@ def _run_rounds(
                     council["finished_at"] = now
                     councils[idx] = council
                     _atomic_write_json(target, councils)
-                    return copy.deepcopy(council)
-        raise LookupError(f"Council not found: {cid}")
+                    final_council = copy.deepcopy(council)
+                    break
+        if final_council is None:
+            raise LookupError(f"Council not found: {cid}")
+        if callable(on_complete):
+            try:
+                on_complete(copy.deepcopy(final_council))
+            except Exception:
+                pass
+        return final_council
     finally:
         with _LIVE_LOCK:
             _LIVE_STATES.pop(cid, None)
@@ -800,6 +810,7 @@ def _start_council_internal(
     background: bool = True,
     min_participants: int = 2,
     default_rounds: int = 2,
+    on_complete=None,
 ) -> dict:
     if not isinstance(payload, dict):
         raise ValueError("payload must be a dict")
@@ -843,6 +854,7 @@ def _start_council_internal(
         "context_sources": context_sources,
         "cwd": cwd,
         "project_id": str(payload.get("project_id") or "").strip()[:64],
+        "origin_thread_id": str(payload.get("origin_thread_id") or "").strip()[:240],
         "archived": False,
         "archived_at": None,
         "participants": participants,
@@ -861,16 +873,16 @@ def _start_council_internal(
     if background:
         worker = threading.Thread(
             target=_run_rounds,
-            args=(cid, target, invoke_alpha_fn, schedule, stop_ev),
+            args=(cid, target, invoke_alpha_fn, schedule, stop_ev, on_complete),
             name=f"council-{cid}",
             daemon=True,
         )
         worker.start()
         return saved
-    return _run_rounds(cid, target, invoke_alpha_fn, schedule, stop_ev)
+    return _run_rounds(cid, target, invoke_alpha_fn, schedule, stop_ev, on_complete=on_complete)
 
 
-def start_council(payload, invoke_alpha_fn, path=None, alphas_path=None, background=True) -> dict:
+def start_council(payload, invoke_alpha_fn, path=None, alphas_path=None, background=True, on_complete=None) -> dict:
     """Create and run a multi-Alpha council session."""
     return _start_council_internal(
         payload=payload,
@@ -880,10 +892,11 @@ def start_council(payload, invoke_alpha_fn, path=None, alphas_path=None, backgro
         background=background,
         min_participants=2,
         default_rounds=2,
+        on_complete=on_complete,
     )
 
 
-def inject_human_turn(cid, message, invoke_alpha_fn, path=None, background=True) -> dict:
+def inject_human_turn(cid, message, invoke_alpha_fn, path=None, background=True, on_complete=None) -> dict:
     """Append a user message to a council and run one follow-up round."""
     if not callable(invoke_alpha_fn):
         raise ValueError("invoke_alpha_fn must be callable")
@@ -938,13 +951,13 @@ def inject_human_turn(cid, message, invoke_alpha_fn, path=None, background=True)
     if background:
         worker = threading.Thread(
             target=_run_rounds,
-            args=(cid, target, invoke_alpha_fn, schedule, stop_ev),
+            args=(cid, target, invoke_alpha_fn, schedule, stop_ev, on_complete),
             name=f"council-inject-{cid}",
             daemon=True,
         )
         worker.start()
         return saved
-    return _run_rounds(cid, target, invoke_alpha_fn, schedule, stop_ev)
+    return _run_rounds(cid, target, invoke_alpha_fn, schedule, stop_ev, on_complete=on_complete)
 
 
 def consult_alpha(
@@ -960,6 +973,8 @@ def consult_alpha(
     context="",
     context_sources=None,
     project_id="",
+    origin_thread_id="",
+    on_complete=None,
 ) -> dict:
     """Start a direct Alpha-to-Alpha (or targeted single-Alpha) consult council."""
     text = str(question or "").strip()
@@ -989,6 +1004,7 @@ def consult_alpha(
             "max_rounds": max_rounds,
             "cwd": cwd or "",
             "project_id": project_id or "",
+            "origin_thread_id": origin_thread_id or "",
             "context": context or "",
             "context_sources": list(context_sources) if isinstance(context_sources, (list, tuple)) else [],
         },
@@ -998,5 +1014,6 @@ def consult_alpha(
         background=background,
         min_participants=min_participants,
         default_rounds=1,
+        on_complete=on_complete,
     )
     return {"council": council, "id": council["id"]}

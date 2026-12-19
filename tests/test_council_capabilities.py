@@ -276,14 +276,15 @@ class ProviderTimeoutAndStreamingTests(unittest.TestCase):
 
 
 class CouncilCapabilitiesAndContextTests(unittest.TestCase):
-    def test_invoke_alpha_turn_runs_unrestricted_with_no_timeout(self):
+    def test_invoke_alpha_turn_defaults_to_read_only_and_bounded_timeout(self):
         with mock.patch.object(_providers, "run_provider_prompt", return_value={"ok": True, "text": "done"}) as m_run:
             _server._invoke_alpha_turn({"handle": "alpha1", "model": "antigravity-pro"}, "prompt", str(ROOT))
         m_run.assert_called_once()
         kwargs = m_run.call_args.kwargs
-        self.assertEqual(kwargs["permission_mode"], "acceptEdits")
-        self.assertIsNone(kwargs["timeout"])
-        self.assertIsNone(kwargs["allowed_tools"])
+        self.assertEqual(kwargs["permission_mode"], "plan")
+        self.assertEqual(kwargs["timeout"], _server.DEFAULT_COUNCIL_TURN_TIMEOUT_S)
+        self.assertGreater(kwargs["timeout"], 0)
+        self.assertEqual(kwargs["allowed_tools"], _server.COUNCIL_READ_ONLY_TOOLS)
         self.assertTrue(kwargs["ephemeral"])
 
     def test_council_persists_context_and_injects_into_prompt_on_every_round(self):
@@ -320,7 +321,7 @@ class CouncilCapabilitiesAndContextTests(unittest.TestCase):
                 self.assertIn("Starting Context (current state when this council was convened):", prompt)
                 self.assertIn("Active work: council seed", prompt)
                 self.assertNotIn("Provide your next concise", prompt)
-                self.assertIn("normal tools and capabilities", prompt)
+                self.assertIn("read-only", prompt)
                 self.assertTrue(_server._is_ephemeral_council_prompt(prompt))
 
     def test_consult_alpha_preserves_context_and_project(self):

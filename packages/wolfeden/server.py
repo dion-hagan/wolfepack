@@ -2544,8 +2544,22 @@ def _find_harness_files(run_id):
     return RUNS_DIR / ("%s.meta.json" % run_id), RUNS_DIR / ("%s.events.jsonl" % run_id)
 
 
-def _invoke_alpha_turn(alpha_record, prompt, cwd, snapshot=None, on_event=None, stop_event=None):
-    """Invoke an Alpha turn inside a Council with its normal capabilities and no forced timeout."""
+DEFAULT_COUNCIL_TURN_TIMEOUT_S = 180
+COUNCIL_READ_ONLY_TOOLS = ("Read", "Glob", "Grep")
+
+
+def _invoke_alpha_turn(
+    alpha_record,
+    prompt,
+    cwd,
+    snapshot=None,
+    on_event=None,
+    stop_event=None,
+    permission_mode="plan",
+    timeout=DEFAULT_COUNCIL_TURN_TIMEOUT_S,
+    allowed_tools=COUNCIL_READ_ONLY_TOOLS,
+):
+    """Invoke an Alpha turn inside a Council — strictly read-only and bounded by default."""
     raw_model = str((alpha_record or {}).get("model") or "claude-opus").strip() or "claude-opus"
     alias_norm = {
         "opus": "claude-opus",
@@ -2554,18 +2568,345 @@ def _invoke_alpha_turn(alpha_record, prompt, cwd, snapshot=None, on_event=None, 
     }
     model = alias_norm.get(raw_model.lower(), raw_model)
     work_dir = cwd or _get_default_cwd()
+    eff_mode = str(permission_mode or "plan").strip() or "plan"
+    eff_timeout = DEFAULT_COUNCIL_TURN_TIMEOUT_S if (timeout is None or timeout <= 0) else timeout
+    eff_tools = COUNCIL_READ_ONLY_TOOLS if allowed_tools is None else allowed_tools
     return _providers.run_provider_prompt(
         model=model,
         prompt=prompt,
         cwd=work_dir,
         effort="",
-        permission_mode="acceptEdits",
-        timeout=None,
+        permission_mode=eff_mode,
+        timeout=eff_timeout,
         ephemeral=True,
         on_event=on_event,
         stop_event=stop_event,
-        allowed_tools=None,
+        allowed_tools=eff_tools,
     )
+
+
+def _match_alpha_token_in_text(text, handle, name=""):
+    """True when ``handle`` or Alpha display ``name`` appears as a distinct token in ``text``."""
+    raw = str(text or "").strip()
+    if not raw:
+        return False
+    h = str(handle or "").strip().lstrip("@").lower()
+    if h and re.search(r"(?:^|[^A-Za-z0-9_-])@?" + re.escape(h) + r"(?:$|[^A-Za-z0-9_-])", raw, re.IGNORECASE):
+        return True
+    nm = str(name or "").strip()
+    if len(nm) >= 2 and re.search(r"(?:^|[^A-Za-z0-9_-])" + re.escape(nm) + r"(?:$|[^A-Za-z0-9_-])", raw, re.IGNORECASE):
+        return True
+    return False
+
+
+def _resolve_thread_alpha_handle(meta):
+    """Return the Alpha handle that owns ``meta`` (or ``''`` for non-Alpha threads like Betas/Pups)."""
+    if not isinstance(meta, dict):
+        return ""
+    direct = str(meta.get("alpha_handle") or "").strip().lstrip("@").lower()
+    if direct:
+        return direct
+    cand_ids = {str(meta.get("id") or "").strip()}
+    for aid in (meta.get("alias_ids") or ()):
+        if aid:
+            cand_ids.add(str(aid).strip())
+    cand_ids.discard("")
+    if cand_ids:
+        try:
+            dl = _projects.load_den_lead() or {}
+            dl_tid = str(dl.get("thread_id") or "").strip()
+            dl_h = str(dl.get("alpha_handle") or "").strip().lstrip("@").lower()
+            if dl_tid and dl_tid in cand_ids and dl_h:
+                return dl_h
+        except Exception:
+            pass
+        try:
+            st_proj = _projects.load_projects_state() or {}
+            for proj in (st_proj.get("projects") or ()):
+                if not isinstance(proj, dict):
+                    continue
+                ltid = str(proj.get("lead_thread_id") or "").strip()
+                lh = str(proj.get("lead_alpha_handle") or "").strip().lstrip("@").lower()
+                if ltid and ltid in cand_ids and lh:
+                    return lh
+        except Exception:
+            pass
+    role = str(meta.get("role") or "").strip().lower()
+    if role in ("beta", "pup"):
+        return ""
+    title_text = "%s %s" % (meta.get("display_title") or "", meta.get("label") or "")
+    try:
+        for a in _council.list_alphas():
+            ah = str(a.get("handle") or "").strip().lower()
+            if ah and _match_alpha_token_in_text(title_text, ah, a.get("name") or ""):
+                return ah
+    except Exception:
+        pass
+    if role in ("alpha", "den_lead"):
+        m_low = str(meta.get("resolved_model") or meta.get("model") or "").lower()
+        if "antigravity" in m_low or "gemini" in m_low:
+            return "neon"
+        if "codex" in m_low or "gpt-" in m_low:
+            return "codex"
+        if any(tok in m_low for tok in ("claude", "opus", "sonnet", "fable")):
+            return "wolfe"
+    return ""
+
+
+def _resolve_caller_alpha_handle(caller):
+    """Return the calling Alpha's handle when ``caller`` is an Alpha/Den Lead, else ``''``."""
+    if not isinstance(caller, dict):
+        return ""
+    direct = str(caller.get("alpha_handle") or "").strip().lstrip("@").lower()
+    if direct:
+        return direct
+    caller_tid = str(caller.get("thread_id") or "").strip()
+    if not caller_tid:
+        return ""
+    try:
+        dl = _projects.load_den_lead() or {}
+        if str(dl.get("thread_id") or "").strip() == caller_tid:
+            dl_h = str(dl.get("alpha_handle") or "").strip().lstrip("@").lower()
+            if dl_h:
+                return dl_h
+    except Exception:
+        pass
+    try:
+        st_proj = _projects.load_projects_state() or {}
+        for proj in (st_proj.get("projects") or ()):
+            if not isinstance(proj, dict):
+                continue
+            if str(proj.get("lead_thread_id") or "").strip() == caller_tid:
+                lh = str(proj.get("lead_alpha_handle") or "").strip().lstrip("@").lower()
+                if lh:
+                    return lh
+    except Exception:
+        pass
+    return ""
+
+
+def _is_live_replyable_alpha_session(sess, archived_ids, exclude_ids):
+    """Return True when ``sess`` is a live, replyable (non-archived, non-dead, non-IDE) thread."""
+    if not isinstance(sess, dict):
+        return False
+    sid = str(sess.get("id") or "").strip()
+    if not sid or sid in exclude_ids:
+        return False
+    aliases = [str(a).strip() for a in (sess.get("alias_ids") or ()) if a]
+    if any(a in exclude_ids for a in aliases):
+        return False
+    if sess.get("archived") or sid in archived_ids or any(a in archived_ids for a in aliases):
+        return False
+    if str(sess.get("status") or "").lower() in _DEAD_SEAT_STATUSES:
+        return False
+    if str(sess.get("source") or "").lower() == "antigravity" or sid.startswith("antigravity:"):
+        return False
+    cwd = str(sess.get("cwd") or "").strip()
+    if cwd and not pathlib.Path(cwd).is_dir():
+        return False
+    is_claude = str(sess.get("source") or "").lower() == "claude" or sid.startswith("claude:")
+    if is_claude and not _ID_RE.match(str(sess.get("session_id") or "")):
+        return False
+    return True
+
+
+def _find_live_alpha_thread(handle, *, project_id="", exclude_thread_id="", same_project_only=False, sessions=None):
+    """Resolve an Alpha handle's live bound thread (Den Lead > project lead_thread_id > live Alpha session)."""
+    target_h = str(handle or "").strip().lstrip("@").lower()
+    if not target_h:
+        return None
+    excl = {str(exclude_thread_id or "").strip()}
+    excl.discard("")
+    try:
+        archived_ids = set(_clean_id_list(_read_wolfeden_config().get("archived_ids")))
+    except (OSError, ValueError):
+        archived_ids = set()
+
+    # 1. Den Lead config (den-lead.json), unless caller is restricted to a single project.
+    if not (same_project_only and project_id):
+        try:
+            dl = _projects.load_den_lead() or {}
+            if str(dl.get("alpha_handle") or "").strip().lstrip("@").lower() == target_h:
+                dl_sess, _st = _find_live_den_lead_seat(dl)
+                if dl_sess is not None and _is_live_replyable_alpha_session(dl_sess, archived_ids, excl):
+                    return dl_sess
+        except Exception:
+            pass
+
+    # 2. Project lead_thread_id bindings (same project first, then any project if allowed).
+    try:
+        st_proj = _projects.load_projects_state() or {}
+        projs = [p for p in (st_proj.get("projects") or ()) if isinstance(p, dict)]
+        tp_map = st_proj.get("thread_projects") or {}
+    except Exception:
+        projs = []
+        tp_map = {}
+
+    matching_projs = [
+        p for p in projs
+        if str(p.get("lead_alpha_handle") or "").strip().lstrip("@").lower() == target_h
+    ]
+    if project_id:
+        matching_projs.sort(key=lambda p: 0 if p.get("id") == project_id else 1)
+    for proj in matching_projs:
+        if same_project_only and project_id and proj.get("id") != project_id:
+            continue
+        seat = _find_live_project_lead_seat(proj)
+        if seat is not None and _is_live_replyable_alpha_session(seat, archived_ids, excl):
+            return seat
+
+    # 3. Live Alpha/Den Lead session matching alpha_handle or title/label.
+    alpha_obj = None
+    try:
+        alpha_obj = _council.find_alpha(target_h)
+    except Exception:
+        alpha_obj = None
+    alpha_name = str((alpha_obj or {}).get("name") or "").strip()
+
+    sess_list = sessions if sessions is not None else _list_sessions()
+    same_proj_match = None
+    any_match = None
+    for s in sess_list or ():
+        if not _is_live_replyable_alpha_session(s, archived_ids, excl):
+            continue
+        if s.get("is_subagent"):
+            continue
+        role = str(s.get("role") or "").strip().lower()
+        if role not in ("alpha", "den_lead"):
+            continue
+        s_handle = str(s.get("alpha_handle") or "").strip().lstrip("@").lower()
+        title_text = "%s %s" % (s.get("display_title") or "", s.get("label") or "")
+        if s_handle != target_h and not _match_alpha_token_in_text(title_text, target_h, alpha_name):
+            continue
+        s_pid = _resolve_session_project_id(s, thread_projects=tp_map) or ""
+        if same_project_only and project_id and s_pid != project_id:
+            continue
+        if project_id and s_pid == project_id and same_proj_match is None:
+            same_proj_match = s
+            break
+        if any_match is None:
+            any_match = s
+    return same_proj_match or any_match
+
+
+def _deliver_mention_consult_to_live_thread(
+    target_session,
+    *,
+    from_handle,
+    to_handle,
+    message,
+    origin_thread_id="",
+    origin_title="",
+    caller_thread_id="",
+):
+    """Route a mention consult directly into a target Alpha's live thread with notify_when_idle callback."""
+    target_tid = str((target_session or {}).get("id") or "").strip()
+    if not target_tid:
+        return {"ok": False, "error": "missing target thread id"}
+    callback_target_id = str(caller_thread_id or origin_thread_id or "").strip()
+    if callback_target_id == target_tid or callback_target_id.startswith("antigravity:"):
+        callback_target_id = ""
+    from_lbl = ("(at)%s" % from_handle) if from_handle else "origin thread"
+    origin_note = origin_title or origin_thread_id or "origin thread"
+    lines = [
+        "[Mention Consult from %s | origin: %s]" % (from_lbl, origin_note),
+        str(message or "").strip(),
+    ]
+    if callback_target_id:
+        lines.append(
+            "(Routed directly into your live thread to preserve context. Reply here — "
+            "a summary of your response will be sent back to %s when this turn finishes.)"
+            % callback_target_id
+        )
+    consult_prompt = "\n\n".join(lines)
+
+    def _queue_for_when_idle():
+        item = {
+            "child_id": "consult:%s:%s" % (origin_thread_id or "human", uuid.uuid4().hex[:8]),
+            "parent_id": target_tid,
+            "turn_seq": 0,
+            "finished_at": _iso(_utcnow()),
+            "message": consult_prompt,
+            "sender": "mention_consult",
+            "callback_kind": "mention_consult",
+            "register_idle_waiter_for": callback_target_id,
+            "caller_thread_id": str(caller_thread_id or origin_thread_id or "").strip(),
+        }
+        _enqueue_parent_callback(target_tid, item, attempt_drain=True)
+        return {
+            "ok": True,
+            "thread_id": target_tid,
+            "queued": True,
+            "notify_target_thread_id": callback_target_id,
+        }
+
+    if _is_session_busy(target_tid, target_session):
+        return _queue_for_when_idle()
+
+    ok, err = _deliver_bridge_message_to_thread(target_tid, consult_prompt)
+    if ok:
+        if callback_target_id:
+            try:
+                _session_ops.register_idle_waiter(
+                    target_tid,
+                    callback_target_id,
+                    caller_thread_id=str(caller_thread_id or origin_thread_id or "").strip(),
+                    turn_seq=0,
+                )
+            except Exception:
+                pass
+        return {
+            "ok": True,
+            "thread_id": target_tid,
+            "queued": False,
+            "notify_target_thread_id": callback_target_id,
+        }
+    err_low = str(err or "").lower()
+    if "busy" in err_low or "already running" in err_low:
+        return _queue_for_when_idle()
+    return {"ok": False, "thread_id": target_tid, "error": str(err or "delivery failed")}
+
+
+def _post_council_completion_summary(council_obj):
+    """Post a concise completion summary back to the Council's originating thread, if any."""
+    if DEMO_MODE or not isinstance(council_obj, dict):
+        return {"posted": False, "reason": "disabled"}
+    origin_tid = str(council_obj.get("origin_thread_id") or "").strip()
+    if not origin_tid or origin_tid.startswith("antigravity:"):
+        return {"posted": False, "reason": "no_origin"}
+    cid = str(council_obj.get("id") or "").strip()
+    status = str(council_obj.get("status") or "done").strip()
+    topic = _clip(" ".join(str(council_obj.get("topic") or "").split()), 140)
+    parts = [
+        "%s ((at)%s)" % (p.get("name") or p.get("handle"), p.get("handle"))
+        for p in (council_obj.get("participants") or ())
+        if isinstance(p, dict) and p.get("handle")
+    ]
+    turns = [t for t in (council_obj.get("turns") or ()) if isinstance(t, dict)]
+    alpha_turns = [t for t in turns if t.get("speaker_type") == "alpha"]
+    summary_raw = str(council_obj.get("summary") or "").strip()
+    if not summary_raw and alpha_turns:
+        last_t = alpha_turns[-1]
+        summary_raw = str(last_t.get("text") or last_t.get("error") or "").strip()
+    summary_clip = _clip(" ".join(summary_raw.split()), 500) if summary_raw else "(no summary captured)"
+    lines = [
+        "[Council Finished] %s (%s, status: %s)" % (topic or "Council", cid or "council", status),
+        "- Participants: %s" % (", ".join(parts) if parts else "unknown"),
+        "- Turns: %d" % len(alpha_turns),
+        "- Summary: %s" % summary_clip,
+    ]
+    item = {
+        "child_id": "council:%s" % (cid or "unknown"),
+        "parent_id": origin_tid,
+        "turn_seq": len(turns),
+        "finished_at": str(council_obj.get("finished_at") or _iso(_utcnow())),
+        "message": "\n".join(lines),
+        "sender": "council_summary",
+        "callback_kind": "council_summary",
+        "status": status,
+    }
+    res = _enqueue_parent_callback(origin_tid, item, attempt_drain=True)
+    return {"posted": True, "origin_thread_id": origin_tid, "result": res}
 
 
 # --- pricing, roles, smart titles & usage stats ----------------------------------------
@@ -4526,12 +4867,7 @@ def _differentiate_alphas(sessions):
 
 
 def _is_ephemeral_council_prompt(label):
-    txt = str(label or "").strip()
-    if not txt.startswith("You are "):
-        return False
-    if "Traits:" not in txt:
-        return False
-    return ("Council Topic:" in txt) or ("Persona instructions:" in txt)
+    return _agy_store.is_council_internal_prompt(label)
 
 
 def _weekly_limit_for_platform(platform, sg=None, cfg=None):
@@ -4909,9 +5245,23 @@ def _list_sessions_uncached():
             continue
         kept_claude.append(c)
 
+    agy_council_sids = {
+        a.get("session_id")
+        for a in agy_sessions
+        if a.get("session_id")
+        and (a.get("is_council_internal") or _is_ephemeral_council_prompt(a.get("label")))
+    }
+
     kept_agy = []
     for a in agy_sessions:
         asid = a.get("session_id")
+        if a.get("is_council_internal") or _is_ephemeral_council_prompt(a.get("label")):
+            continue
+        if a.get("is_subagent"):
+            if a.get("parent_session_id") in agy_council_sids:
+                continue
+        elif asid and asid in agy_council_sids:
+            continue
         owner = harness_by_sid.get(asid) if (not a.get("is_subagent") and asid) else None
         if owner is not None:
             owner.setdefault("alias_ids", [])
@@ -10465,7 +10815,7 @@ def _deliver_parent_callback_to_thread(parent_id, message_text, *, sender="beta_
             session_id = str(uuid.uuid4())
         _update_harness_meta_atomic(meta_path, {
             "last_turn_sender": sender,
-            "triggered_by_callback": (sender == "beta_callback"),
+            "triggered_by_callback": (sender in ("beta_callback", "council_summary", "mention_consult")),
             "notify_armed": False,
         }, run_id=key)
         if route.get("transport") == "agy_cli":
@@ -10639,6 +10989,18 @@ def _drain_parent_callback_queue(parent_id):
             pid, item.get("message") or "", sender=item.get("sender") or "beta_callback"
         )
         delivered_ok = bool(res_ok)
+        if delivered_ok:
+            waiter_tid = str(item.get("register_idle_waiter_for") or "").strip()
+            if waiter_tid and waiter_tid != pid:
+                try:
+                    _session_ops.register_idle_waiter(
+                        pid,
+                        waiter_tid,
+                        caller_thread_id=str(item.get("caller_thread_id") or "").strip(),
+                        turn_seq=0,
+                    )
+                except Exception:
+                    pass
     except RuntimeError:
         requeue = True
     except Exception:
@@ -13084,6 +13446,13 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 c_payload = dict(payload)
                 if not str(c_payload.get("cwd") or "").strip():
                     c_payload["cwd"] = _get_default_cwd()
+                raw_origin = str(c_payload.get("origin_thread_id") or "").strip()
+                if not raw_origin:
+                    ctx_sids = c_payload.get("context_session_ids")
+                    if isinstance(ctx_sids, (list, tuple)) and ctx_sids:
+                        raw_origin = str(ctx_sids[0] or "").strip()
+                valid_origin = _validate_thread_id(raw_origin) if raw_origin else None
+                c_payload["origin_thread_id"] = valid_origin or ""
                 auto_ctx = c_payload.get("auto_context", True)
                 if c_payload.get("context") is None and auto_ctx is not False and not DEMO_MODE:
                     draft = _draft_council_context(
@@ -13095,7 +13464,12 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                         c_payload["context"] = draft["context"]
                     if draft.get("sources") and not c_payload.get("context_sources"):
                         c_payload["context_sources"] = draft["sources"]
-                c_obj = _council.start_council(c_payload, _invoke_alpha_turn, background=True)
+                c_obj = _council.start_council(
+                    c_payload,
+                    _invoke_alpha_turn,
+                    background=True,
+                    on_complete=_post_council_completion_summary,
+                )
             except ValueError as exc:
                 self._json(400, {"error": str(exc)})
                 return
@@ -13371,7 +13745,13 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             return
         if len(parts) == 4 and parts[:2] == ["api", "councils"] and parts[3] == "message":
             try:
-                c_obj = _council.inject_human_turn(parts[2], payload.get("message"), _invoke_alpha_turn, background=True)
+                c_obj = _council.inject_human_turn(
+                    parts[2],
+                    payload.get("message"),
+                    _invoke_alpha_turn,
+                    background=True,
+                    on_complete=_post_council_completion_summary,
+                )
             except ValueError as exc:
                 self._json(400, {"error": str(exc)})
                 return
@@ -13467,6 +13847,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 ask_ctx = draft.get("context") or ""
                 if not ask_sources:
                     ask_sources = draft.get("sources") or []
+            raw_ask_origin = str(payload.get("origin_thread_id") or caller.get("thread_id") or "").strip()
+            ask_origin = _validate_thread_id(raw_ask_origin) if raw_ask_origin else ""
             if not to_h:
                 self._json(400, {"error": "to_handle is required"})
                 return
@@ -13475,6 +13857,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     from_h, to_h, question, ask_cwd, _invoke_alpha_turn,
                     background=True, max_rounds=rounds,
                     context=ask_ctx or "", context_sources=ask_sources, project_id=ask_pid,
+                    origin_thread_id=ask_origin or "",
+                    on_complete=_post_council_completion_summary,
                 )
             except ValueError as exc:
                 self._json(400, {"error": str(exc)})
@@ -14267,39 +14651,48 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             "error": "External Claude Desktop/CLI sessions cannot be stopped from WolfeDen — stop it in its own window."
         })
 
-    def _trigger_alpha_mentions(self, message, meta, cwd, caller=None):
+    def _trigger_alpha_mentions_detailed(self, message, meta, cwd, caller=None, allow_mention_consult=None):
+        empty = {"consulted": [], "council_ids": [], "live_threads": []}
+        caller_kind = str((caller or {}).get("kind") or "human").strip().lower()
+        if allow_mention_consult is False:
+            return empty
+        if caller_kind == "agent" and allow_mention_consult is not True:
+            return empty
         mentions = _council.extract_alpha_mentions(message)
         if not mentions:
-            return [], []
+            return empty
         caller_tier = str((caller or {}).get("tier") or "").strip().lower()
         if caller_tier == "pup":
-            return [], []
+            return empty
         forced_pid = ""
         if caller_tier == "beta":
             c_pid = str((caller or {}).get("project_id") or "").strip()
             c_proj = _projects.get_project(c_pid) if c_pid else None
             if not c_proj or not bool((c_proj.get("bridge_policy") or {}).get("allow_beta_council_consults", False)):
-                return [], []
+                return empty
             forced_pid = c_pid
             if not _permissions.evaluate_project_path_fence(c_proj, cwd or "", is_write=True)["allowed"]:
                 root_fallback = str(c_proj.get("root_cwd") or "").strip()
                 if not root_fallback:
-                    return [], []
+                    return empty
                 cwd = root_fallback
-        m_low = str(meta.get("resolved_model") or meta.get("model") or "").lower()
-        from_h = "wolfe"
-        if "antigravity" in m_low or "gemini" in m_low:
-            from_h = "neon"
-        elif "codex" in m_low or "gpt-" in m_low:
-            from_h = "codex"
-        title_low = str(meta.get("display_title") or meta.get("label") or "").lower()
-        for a in _council.list_alphas():
-            if a.get("handle") and a["handle"] in title_low:
-                from_h = a["handle"]
-                break
-        consulted = []
-        council_ids = []
-        src_sid = meta.get("id") or ""
+
+        caller_alpha = _resolve_caller_alpha_handle(caller)
+        target_thread_alpha = _resolve_thread_alpha_handle(meta)
+        skip_handles = {h for h in (caller_alpha, target_thread_alpha) if h}
+
+        from_h = caller_alpha or target_thread_alpha
+        if not from_h:
+            m_low = str(meta.get("resolved_model") or meta.get("model") or "").lower()
+            if "antigravity" in m_low or "gemini" in m_low:
+                from_h = "neon"
+            elif "codex" in m_low or "gpt-" in m_low:
+                from_h = "codex"
+            else:
+                from_h = "wolfe"
+
+        src_sid = str(meta.get("id") or "").strip()
+        caller_tid = str((caller or {}).get("thread_id") or "").strip()
         src_pid = forced_pid
         if not src_pid:
             try:
@@ -14312,16 +14705,56 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                         break
             except Exception:
                 src_pid = ""
-        ctx_draft = _draft_council_context(
-            cwd=cwd,
-            project_id=src_pid,
-            session_ids=[src_sid] if src_sid else None,
-            include_git=False,
-            include_peers=False,
-        )
+
+        consulted = []
+        council_ids = []
+        live_threads = []
+        ctx_draft = None
+        origin_title = str(meta.get("display_title") or meta.get("label") or src_sid).strip()
+
         for to_h in mentions:
-            if to_h == from_h and len(mentions) > 1:
+            if to_h in skip_handles:
                 continue
+            try:
+                live_sess = _find_live_alpha_thread(
+                    to_h,
+                    project_id=src_pid,
+                    exclude_thread_id=src_sid,
+                    same_project_only=(caller_tier == "beta"),
+                )
+            except Exception:
+                live_sess = None
+            if live_sess is not None:
+                try:
+                    live_res = _deliver_mention_consult_to_live_thread(
+                        live_sess,
+                        from_handle=from_h,
+                        to_handle=to_h,
+                        message=message,
+                        origin_thread_id=src_sid,
+                        origin_title=origin_title,
+                        caller_thread_id=caller_tid,
+                    )
+                except Exception:
+                    live_res = {"ok": False}
+                if live_res.get("ok"):
+                    consulted.append(to_h)
+                    live_threads.append({
+                        "handle": to_h,
+                        "thread_id": live_res.get("thread_id") or str(live_sess.get("id") or ""),
+                        "queued": bool(live_res.get("queued")),
+                        "notify_target_thread_id": live_res.get("notify_target_thread_id") or "",
+                    })
+                    continue
+
+            if ctx_draft is None:
+                ctx_draft = _draft_council_context(
+                    cwd=cwd,
+                    project_id=src_pid,
+                    session_ids=[src_sid] if src_sid else None,
+                    include_git=False,
+                    include_peers=False,
+                )
             try:
                 res = _council.consult_alpha(
                     from_h, to_h, message, cwd, _invoke_alpha_turn,
@@ -14329,12 +14762,24 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     context=ctx_draft.get("context") or "",
                     context_sources=ctx_draft.get("sources") or [],
                     project_id=src_pid,
+                    origin_thread_id=src_sid,
+                    on_complete=_post_council_completion_summary,
                 )
                 consulted.append(to_h)
                 council_ids.append(res["id"])
             except Exception:
                 pass
-        return consulted, council_ids
+        return {
+            "consulted": consulted,
+            "council_ids": council_ids,
+            "live_threads": live_threads,
+        }
+
+    def _trigger_alpha_mentions(self, message, meta, cwd, caller=None, allow_mention_consult=None):
+        res = self._trigger_alpha_mentions_detailed(
+            message, meta, cwd, caller=caller, allow_mention_consult=allow_mention_consult
+        )
+        return res["consulted"], res["council_ids"]
 
     def _post_compact(self, encoded, payload):
         if not isinstance(payload, dict):
@@ -14801,6 +15246,10 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             self._json(400, {"error": "notify_when_idle must be a boolean"})
             return
         notify_when_idle = bool(raw_notify_idle)
+        raw_allow_mention = payload.get("allow_mention_consult")
+        if raw_allow_mention is not None and not isinstance(raw_allow_mention, bool):
+            self._json(400, {"error": "allow_mention_consult must be a boolean"})
+            return
         raw_notify_target = payload.get("notify_target_thread_id")
         notify_target_id = ""
         if raw_notify_target is not None:
@@ -15045,7 +15494,20 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
 
         warm_on = bool(cfg.get("warm_sessions_enabled", DEFAULT_WARM_SESSIONS_ENABLED))
         _capture_turn_checkpoint_safe(meta.get("id"), cwd, prompt_preview=message)
-        consulted_alphas, consult_council_ids = self._trigger_alpha_mentions(msg_body, meta, cwd, caller=caller)
+
+        def _run_post_reply_mentions(target_meta, target_cwd):
+            m_res = self._trigger_alpha_mentions_detailed(
+                message,
+                target_meta,
+                target_cwd,
+                caller=caller,
+                allow_mention_consult=raw_allow_mention,
+            )
+            return {
+                "consulted_alphas": m_res["consulted"],
+                "consult_council_ids": m_res["council_ids"],
+                "consult_live_threads": m_res["live_threads"],
+            }
 
         idle_extra = (
             {"notify_when_idle": True, "notify_target_thread_id": notify_target_id}
@@ -15231,6 +15693,12 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 if route and route.get("transport") == "agy_cli":
                     mode = effective_mode
                     run_id = key
+                    if _is_session_busy("harness:%s" % run_id, meta):
+                        self._json(409, {
+                            "error": "Session is currently running; wait for the turn to finish",
+                            "code": "session_busy",
+                        })
+                        return
                     if pending_brief:
                         existing_cid = None
                         send_prompt = prompt_to_send
@@ -15275,6 +15743,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     if pending_brief:
                         _clear_pending_compaction_summary(run_id)
                     _register_idle_if_needed("harness:%s" % run_id, next_turn_seq)
+                    mention_extra = _run_post_reply_mentions(meta, cwd)
                     self._json(202, {
                         "ok": True,
                         "run_id": run_id,
@@ -15282,8 +15751,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                         "warm": False,
                         "auto_compacted": auto_compacted,
                         "preflight": route,
-                        "consulted_alphas": consulted_alphas,
-                        "consult_council_ids": consult_council_ids,
+                        **mention_extra,
                         **idle_extra,
                         **rot_payload,
                     })
@@ -15313,6 +15781,12 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                         mode = effective_mode
                         run_id = key
                         if use_new_sid:
+                            if _is_session_busy("harness:%s" % run_id, meta):
+                                self._json(409, {
+                                    "error": "Session is currently running; wait for the turn to finish",
+                                    "code": "session_busy",
+                                })
+                                return
                             _WARM_POOL.stop("harness:%s" % run_id)
                         _WARM_POOL.send_message(
                             session_key="harness:%s" % run_id,
@@ -15339,6 +15813,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                         if pending_brief:
                             _clear_pending_compaction_summary(run_id)
                         _register_idle_if_needed("harness:%s" % run_id, next_turn_seq)
+                        mention_extra = _run_post_reply_mentions(meta, cwd)
                         self._json(202, {
                             "ok": True,
                             "run_id": run_id,
@@ -15346,8 +15821,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                             "warm": bool(warm_on),
                             "auto_compacted": auto_compacted,
                             "preflight": route,
-                            "consulted_alphas": consulted_alphas,
-                            "consult_council_ids": consult_council_ids,
+                            **mention_extra,
                             **idle_extra,
                             **rot_payload,
                         })
@@ -15359,6 +15833,13 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                         if use_new_sid:
                             self._json(500, {"error": "could not start worker: %s" % exc})
                             return
+
+                if _is_session_busy("harness:%s" % key, meta):
+                    self._json(409, {
+                        "error": "Session is currently running; wait for the turn to finish",
+                        "code": "session_busy",
+                    })
+                    return
 
                 task_file = _write_temp_text(prompt_to_send)
                 try:
@@ -15393,6 +15874,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                         with _PARENT_WAKE_LOCK:
                             _OBSERVED_RUNNING_CHILDREN.add(run_id)
                     _register_idle_if_needed("harness:%s" % run_id, next_turn_seq)
+                    mention_extra = _run_post_reply_mentions(meta, cwd)
                     self._json(202, {
                         "ok": True,
                         "run_id": run_id,
@@ -15400,8 +15882,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                         "warm": False,
                         "auto_compacted": auto_compacted,
                         "preflight": route,
-                        "consulted_alphas": consulted_alphas,
-                        "consult_council_ids": consult_council_ids,
+                        **mention_extra,
                         **idle_extra,
                         **rot_payload,
                     })
@@ -15445,11 +15926,11 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     permission_mode=claude_mode,
                 )
                 _register_idle_if_needed(meta["id"], 0)
+                mention_extra = _run_post_reply_mentions(meta, cwd)
                 self._json(202, {
                     "ok": True,
                     "warm": True,
-                    "consulted_alphas": consulted_alphas,
-                    "consult_council_ids": consult_council_ids,
+                    **mention_extra,
                     **idle_extra,
                 })
                 return
@@ -15491,11 +15972,11 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     name="wolfeden-claude-cold-idle",
                     daemon=True,
                 ).start()
+            mention_extra = _run_post_reply_mentions(meta, cwd)
             self._json(202, {
                 "ok": True,
                 "warm": False,
-                "consulted_alphas": consulted_alphas,
-                "consult_council_ids": consult_council_ids,
+                **mention_extra,
                 **idle_extra,
             })
         except OSError as exc:
