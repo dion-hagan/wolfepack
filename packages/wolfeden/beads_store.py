@@ -1,0 +1,1928 @@
+#!/usr/bin/env python3
+"""Beads (`bd`) backend adapter, thread/PR linkage store and Health Cockpit aggregator.
+
+Track 2 of the WolfeDen cockpit: every ``bd`` CLI call is typed, validated and
+bounded (argv list, ``shell=False``, explicit cwd, capped timeout); per-project
+WolfeDen linkage metadata (thread ids, active Beta, PR/CI binding) lives in an
+atomic JSON sidecar store outside the git-committed beads; and
+``build_cockpit_snapshot`` folds the DAG, pack, PR/CI, approvals and workload
+guard into one normalized payload for ``GET /api/cockpit/health``.
+
+Stdlib only. Never imports ``server`` (the server module is injected as the
+optional ``srv`` parameter, matching ``session_ops.py``). Never reads ``.env``
+or credential files.
+"""
+from __future__ import annotations
+
+import copy
+import datetime
+import json
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+from typing import Any, Callable
+
+DEFAULT_BD_TIMEOUT_SEC = 15.0
+MAX_BD_TIMEOUT_SEC = 120.0
+DETECT_BD_TIMEOUT_SEC = 5.0
+
+BEADS_INSTALL_HINT = (
+    "Install Beads (`bd`) from https://github.com/gastownhall/beads "
+    "(e.g. `go install github.com/gastownhall/beads/cmd/bd@latest` or `brew install beads`)."
+)
+
+LINKS_SCHEMA_VERSION = 1
+LINKS_FILENAME = "beads-links.json"
+
+VALID_BEAD_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+VALID_PROJECT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+VALID_STATUSES = frozenset(("open", "in_progress", "blocked", "closed", "deferred", "pinned", "hooked"))
+VALID_DEP_TYPE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$")
+VALID_LABEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,63}$")
+VALID_CI_STATUSES = frozenset(("pass", "fail", "pending", "unknown", ""))
+VALID_REPO_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
+
+MAX_THREAD_ID_LEN = 240
+
+# Session-status buckets used to normalize thread pills (WolfeDen server vocabulary).
+_RUNNING_STATUSES = frozenset(("running", "in_progress", "active"))
+_ERROR_STATUSES = frozenset(("error", "failed", "timed_out"))
+_DONE_STATUSES = frozenset(("done", "completed", "finished", "stopped", "partial"))
+_ROLE_ALPHAS = frozenset(("alpha", "orchestrator"))
+_ROLE_BETAS = frozenset(("beta", "manager"))
+_ROLE_PUPS = frozenset(("pup", "worker", "reviewer", "scout"))
+
+BdRunner = Callable[[list[str], Any, float], tuple[int, str, str]]
+
+
+# --- validation helpers ---------------------------------------------------------
+
+
+def _validate_text(val: Any, field_name: str, *, max_len: int = 4000, allow_empty: bool = False) -> str:
+    """Ensure ``val`` is a NUL-free string within ``max_len``; strip and return it."""
+    if val is None:
+        if allow_empty:
+            return ""
+        raise ValueError(f"{field_name} is required")
+    if not isinstance(val, str):
+        raise ValueError(f"{field_name} must be a string")
+    if "\x00" in val:
+        raise ValueError(f"{field_name} must not contain NUL bytes")
+    text = val.strip()
+    if not text:
+        if allow_empty:
+            return ""
+        raise ValueError(f"{field_name} must not be empty")
+    if len(text) > max_len:
+        raise ValueError(f"{field_name} must be at most {max_len} characters")
+    return text
+
+
+def _clean_token(val: Any, field_name: str, *, max_len: int = 240) -> str:
+    """A single CLI token: no leading '-', no newlines/control chars (flag-injection guard)."""
+    text = _validate_text(val, field_name, max_len=max_len)
+    if text.startswith("-"):
+        raise ValueError(f"{field_name} must not start with '-'")
+    if re.search(r"[\r\n\x00-\x1f\x7f]", text):
+        raise ValueError(f"{field_name} must not contain newlines or control characters")
+    return text
+
+
+def _validate_type_token(val: Any, field_name: str) -> str:
+    """Alphanumeric/hyphen/underscore token that cannot start with '-' (dep/issue types)."""
+    if not isinstance(val, str):
+        raise ValueError(f"{field_name} must be a string")
+    text = val.strip()
+    if not VALID_DEP_TYPE_RE.fullmatch(text):
+        raise ValueError(f"invalid {field_name}: {val!r}")
+    return text
+
+
+def validate_bead_id(bead_id: Any) -> str:
+    """Validate a bead id token; blocks flag injection ('--evil'), '..', paths, control chars."""
+    if not isinstance(bead_id, str):
+        raise ValueError("bead_id must be a string")
+    if "\x00" in bead_id:
+        raise ValueError("bead_id must not contain NUL bytes")
+    text = bead_id.strip()
+    if not text:
+        raise ValueError("bead_id must not be empty")
+    if not VALID_BEAD_ID_RE.fullmatch(text):
+        raise ValueError(f"invalid bead_id: {bead_id!r}")
+    if ".." in text:
+        raise ValueError(f"bead_id must not contain '..': {bead_id!r}")
+    if text.startswith("-"):
+        raise ValueError(f"bead_id must not start with '-': {bead_id!r}")
+    return text
+
+
+def validate_project_id(project_id: Any) -> str:
+    """Validate a project id (same shape as projects.py / permissions.py). Raises ValueError."""
+    if not isinstance(project_id, str):
+        raise ValueError("project_id must be a string")
+    text = project_id.strip()
+    if not text or not VALID_PROJECT_ID_RE.fullmatch(text):
+        raise ValueError("invalid project_id; expected ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+    if ".." in text:
+        raise ValueError(f"project_id must not contain '..': {project_id!r}")
+    return text
+
+
+def _cwd_within_roots(resolved: pathlib.Path, allowed_roots: Any) -> bool:
+    if isinstance(allowed_roots, (str, bytes, os.PathLike)):
+        allowed_roots = [allowed_roots]
+    if not isinstance(allowed_roots, (list, tuple, set, frozenset)):
+        try:
+            allowed_roots = list(allowed_roots)
+        except TypeError:
+            raise ValueError("allowed_roots must be an iterable of paths") from None
+    for raw_root in allowed_roots:
+        if raw_root is None or isinstance(raw_root, bool):
+            continue
+        if isinstance(raw_root, bytes):
+            try:
+                raw_root = raw_root.decode("utf-8")
+            except UnicodeDecodeError:
+                continue
+        if not isinstance(raw_root, (str, os.PathLike)):
+            continue
+        try:
+            root = pathlib.Path(str(raw_root).strip()).expanduser().resolve(strict=False)
+        except (OSError, RuntimeError, ValueError):
+            continue
+        if resolved == root or root in resolved.parents:
+            return True
+    return False
+
+
+def validate_project_cwd(project_cwd: Any, *, allowed_roots: Any = None) -> pathlib.Path:
+    """Resolve ``project_cwd`` to an existing directory; fence it under ``allowed_roots`` when given."""
+    if project_cwd is None or isinstance(project_cwd, bool):
+        raise ValueError("project_cwd is required")
+    if not isinstance(project_cwd, (str, bytes, os.PathLike)):
+        raise ValueError("project_cwd must be a string or path")
+    if isinstance(project_cwd, bytes):
+        try:
+            project_cwd = project_cwd.decode("utf-8")
+        except UnicodeDecodeError:
+            raise ValueError("project_cwd must be valid UTF-8") from None
+    text = str(project_cwd).strip()
+    if not text:
+        raise ValueError("project_cwd must not be empty")
+    if "\x00" in text:
+        raise ValueError("project_cwd must not contain NUL bytes")
+    try:
+        resolved = pathlib.Path(text).expanduser().resolve(strict=False)
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise ValueError(f"project_cwd is not a usable path: {exc}") from exc
+    if not resolved.is_dir():
+        raise ValueError(f"project_cwd is not an existing directory: {resolved}")
+    if allowed_roots is not None and not _cwd_within_roots(resolved, allowed_roots):
+        raise ValueError("project_cwd is outside allowed project roots")
+    return resolved
+
+
+def validate_thread_id(thread_id: Any) -> str:
+    """Validate a session/thread id (same rules as pr_monitor.validate_thread_id)."""
+    if not isinstance(thread_id, str):
+        raise ValueError("thread_id must be a string")
+    thread_id = thread_id.strip()
+    if not thread_id:
+        raise ValueError("thread_id must not be empty")
+    if len(thread_id) > MAX_THREAD_ID_LEN:
+        raise ValueError(f"thread_id must be at most {MAX_THREAD_ID_LEN} characters")
+    if re.search(r"[\s\x00-\x1f\x7f]", thread_id):
+        raise ValueError("thread_id must not contain whitespace or control characters")
+    return thread_id
+
+
+def validate_status(status: Any) -> str:
+    if not isinstance(status, str):
+        raise ValueError("status must be a string")
+    text = status.strip().lower()
+    if text not in VALID_STATUSES:
+        raise ValueError(f"status must be one of {sorted(VALID_STATUSES)}, got {status!r}")
+    return text
+
+
+def validate_priority(priority: Any) -> str:
+    """Normalize an int 0-4 or 'P0'..'P4' string (case-insensitive) to '0'..'4'."""
+    if isinstance(priority, bool):
+        raise ValueError("priority must be an integer 0-4 or a string like 'P2'")
+    if isinstance(priority, int):
+        if 0 <= priority <= 4:
+            return str(priority)
+        raise ValueError("priority must be between 0 and 4")
+    if isinstance(priority, str):
+        text = priority.strip().upper()
+        if text.startswith("P"):
+            text = text[1:]
+        if text in ("0", "1", "2", "3", "4"):
+            return text
+    raise ValueError("priority must be an integer 0-4 or a string like 'P2'/'P4'")
+
+
+def validate_labels(labels: Any) -> list[str]:
+    """Normalize labels (list/tuple or comma-separated string) to an ordered deduped list."""
+    if labels is None:
+        return []
+    if isinstance(labels, str):
+        raw_items: list[Any] = labels.split(",")
+    elif isinstance(labels, (list, tuple, set, frozenset)):
+        raw_items = list(labels)
+    else:
+        try:
+            raw_items = list(labels)
+        except TypeError:
+            raise ValueError("labels must be a list of strings or a comma-separated string") from None
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in raw_items:
+        if not isinstance(item, str):
+            raise ValueError("each label must be a string")
+        token = item.strip()
+        if not token:
+            continue
+        if not VALID_LABEL_RE.fullmatch(token):
+            raise ValueError(f"invalid label: {item!r}")
+        if token not in seen:
+            seen.add(token)
+            out.append(token)
+    return out
+
+
+def validate_dep_type(dep_type: Any) -> str:
+    return _validate_type_token(dep_type, "dep_type")
+
+
+def validate_dep_spec(dep: Any) -> str:
+    """Normalize '<bead_id>' or '<dep_type>:<bead_id>' to a validated spec string."""
+    if not isinstance(dep, str):
+        raise ValueError("dep must be a bead id or '<dep_type>:<bead_id>' spec")
+    text = dep.strip()
+    if not text:
+        raise ValueError("dep must not be empty")
+    if text.count(":") > 1:
+        raise ValueError(f"invalid dep spec: {dep!r}")
+    if ":" in text:
+        dep_type, bead_id = text.split(":", 1)
+        return f"{validate_dep_type(dep_type)}:{validate_bead_id(bead_id)}"
+    return validate_bead_id(text)
+
+
+def validate_timeout(timeout: Any, *, default: float = DEFAULT_BD_TIMEOUT_SEC) -> float:
+    """Coerce/validate a subprocess timeout: finite and > 0, clamped to MAX_BD_TIMEOUT_SEC."""
+    if timeout is None:
+        return float(default)
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
+        raise ValueError("timeout must be a finite positive number of seconds")
+    try:
+        value = float(timeout)
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError("timeout must be a finite positive number of seconds") from None
+    if value != value or value in (float("inf"), float("-inf")) or value <= 0:
+        raise ValueError("timeout must be a finite positive number of seconds")
+    return min(value, MAX_BD_TIMEOUT_SEC)
+
+
+# --- bd binary resolution and subprocess execution ------------------------------
+
+
+def resolve_bd_command(bd_bin: Any = None) -> tuple[list[str] | None, str | None]:
+    """Resolve ``bd_bin`` to ``(argv_prefix, display_path)``, or ``(None, None)`` when absent.
+
+    Priority: explicit ``bd_bin`` (str | Path | sequence of str) -> ``WOLFEPACK_BD_BIN``
+    env -> ``shutil.which("bd")``. A ``.py`` target runs under ``sys.executable``.
+    Raises ValueError only for a malformed explicit spec (never for a missing binary).
+    """
+    if isinstance(bd_bin, (list, tuple)):
+        if not bd_bin:
+            bd_bin = None  # empty spec: fall through to env/PATH
+        else:
+            argv: list[str] = []
+            for part in bd_bin:
+                if not isinstance(part, str) or not part.strip() or "\x00" in part:
+                    raise ValueError("bd_bin sequence entries must be non-empty strings without NUL bytes")
+                argv.append(part)
+            return (argv, argv[0])
+    if bd_bin is None:
+        env_val = os.environ.get("WOLFEPACK_BD_BIN", "").strip()
+        if env_val:
+            return resolve_bd_command(env_val)
+        found = shutil.which("bd")
+        return ([found], found) if found else (None, None)
+    if isinstance(bd_bin, pathlib.PurePath):
+        bd_bin = str(bd_bin)
+    if not isinstance(bd_bin, str):
+        raise ValueError("bd_bin must be a string, Path, or sequence of strings")
+    text = bd_bin.strip()
+    if not text:
+        return (None, None)
+    if "\x00" in text:
+        raise ValueError("bd_bin must not contain NUL bytes")
+    candidate = pathlib.Path(text)
+    if "/" in text or "\\" in text or candidate.exists():
+        if not candidate.is_file():
+            return (None, None)
+        if text.lower().endswith(".py"):
+            return ([sys.executable, str(candidate)], str(candidate))
+        return ([str(candidate)], str(candidate))
+    found = shutil.which(text)
+    return ([found], found) if found else (None, None)
+
+
+def _default_runner(argv: list[str], cwd: Any, timeout: float) -> tuple[int, str, str]:
+    """Run one ``bd`` argv with bounded timeout; never uses shell=True."""
+    proc = subprocess.run(
+        list(argv),
+        cwd=str(cwd) if cwd else None,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout,
+        shell=False,
+    )
+    return (int(proc.returncode), proc.stdout or "", proc.stderr or "")
+
+
+def _detect_unavailable(path: str | None, error: str) -> dict[str, Any]:
+    return {"available": False, "path": path, "version": None, "error": error, "install_hint": BEADS_INSTALL_HINT}
+
+
+def detect_beads_cli(bd_bin: Any = None, *, timeout: float = DETECT_BD_TIMEOUT_SEC, runner: Any = None) -> dict[str, Any]:
+    """Probe ``bd --version`` (fallback ``bd version``). Never raises."""
+    runner = runner or _default_runner
+    try:
+        timeout = validate_timeout(timeout, default=DETECT_BD_TIMEOUT_SEC)
+    except ValueError:
+        timeout = DETECT_BD_TIMEOUT_SEC
+    try:
+        argv, display = resolve_bd_command(bd_bin)
+    except ValueError as exc:
+        return _detect_unavailable(None, str(exc))
+    if not argv:
+        return _detect_unavailable(None, "bd executable not found on PATH")
+    last_error = "bd executable did not report a version"
+    for probe in (["--version"], ["version"]):
+        try:
+            rc, out, err = runner([*argv, *probe], None, timeout)
+        except FileNotFoundError:
+            return _detect_unavailable(display, "bd executable not found on PATH")
+        except subprocess.TimeoutExpired:
+            return _detect_unavailable(display, f"bd {' '.join(probe)} timed out after {timeout:g}s")
+        except OSError as exc:
+            return _detect_unavailable(display, f"bd executable could not be run: {exc}")
+        rc = int(rc)
+        if rc == 0:
+            text = str(out or "").strip() or str(err or "").strip()
+            if text:
+                return {
+                    "available": True,
+                    "path": display,
+                    "version": text.splitlines()[0].strip(),
+                    "error": None,
+                    "install_hint": BEADS_INSTALL_HINT,
+                }
+            last_error = f"bd {' '.join(probe)} exited 0 with empty output"
+        else:
+            snippet = (str(err or "").strip() or str(out or "").strip())[:200]
+            last_error = f"bd {' '.join(probe)} exited {rc}" + (f": {snippet}" if snippet else "")
+    return _detect_unavailable(display, last_error)
+
+
+def _normalize_deps(deps: Any) -> list[str]:
+    if deps is None:
+        return []
+    if isinstance(deps, str):
+        deps = [deps]
+    elif not isinstance(deps, (list, tuple, set, frozenset)):
+        try:
+            deps = list(deps)
+        except TypeError:
+            raise ValueError("deps must be a list of bead ids or '<dep_type>:<bead_id>' specs") from None
+    out: list[str] = []
+    seen: set[str] = set()
+    for dep in deps:
+        spec = validate_dep_spec(dep)
+        if spec not in seen:
+            seen.add(spec)
+            out.append(spec)
+    return out
+
+
+def _bead_result(data: Any) -> dict[str, Any]:
+    """Shape a bd create/update/close payload into ``{"ok": True, "bead": {...}}``."""
+    if isinstance(data, dict) and data:
+        return {"ok": True, "bead": data}
+    if isinstance(data, list):
+        dicts = [item for item in data if isinstance(item, dict) and item]
+        if dicts:
+            return {"ok": True, "bead": dicts[0]}
+    return {"ok": False, "code": "invalid_json", "error": "bd returned an unexpected JSON shape", "returncode": 0}
+
+
+class BeadsClient:
+    """Typed wrapper over the ``bd`` CLI. Every method returns a structured dict."""
+
+    def __init__(
+        self,
+        *,
+        bd_bin: Any = None,
+        timeout: float = DEFAULT_BD_TIMEOUT_SEC,
+        runner: Any = None,
+        allowed_roots: Any = None,
+    ) -> None:
+        if isinstance(bd_bin, (list, tuple)):
+            for part in bd_bin:
+                if not isinstance(part, str) or not part.strip() or "\x00" in part:
+                    raise ValueError("bd_bin sequence entries must be non-empty strings without NUL bytes")
+        self.bd_bin = bd_bin
+        self.timeout = validate_timeout(timeout, default=DEFAULT_BD_TIMEOUT_SEC)
+        self._runner = runner or _default_runner
+        self.allowed_roots = allowed_roots
+
+    def detect(self) -> dict[str, Any]:
+        return detect_beads_cli(self.bd_bin, timeout=DETECT_BD_TIMEOUT_SEC, runner=self._runner)
+
+    def _run_json(self, project_cwd: Any, args: list[str], *, timeout: float | None = None) -> dict[str, Any]:
+        cwd_path = validate_project_cwd(project_cwd, allowed_roots=self.allowed_roots)
+        eff_timeout = validate_timeout(
+            timeout if timeout is not None else self.timeout, default=DEFAULT_BD_TIMEOUT_SEC
+        )
+        argv, _display = resolve_bd_command(self.bd_bin)
+        if not argv:
+            return {
+                "ok": False,
+                "code": "bd_not_found",
+                "error": "bd executable not found on PATH",
+                "install_hint": BEADS_INSTALL_HINT,
+            }
+        try:
+            rc, out, err = self._runner([*argv, *args], cwd_path, eff_timeout)
+        except FileNotFoundError:
+            return {
+                "ok": False,
+                "code": "bd_not_found",
+                "error": "bd executable not found on PATH",
+                "install_hint": BEADS_INSTALL_HINT,
+            }
+        except subprocess.TimeoutExpired:
+            return {
+                "ok": False,
+                "code": "bd_timeout",
+                "error": f"bd {' '.join(args[:2])} timed out after {eff_timeout:g}s",
+            }
+        except OSError as exc:
+            return {"ok": False, "code": "bd_error", "error": f"bd executable could not be run: {exc}"}
+        rc = int(rc)
+        out = str(out or "")
+        err = str(err or "")
+        if rc != 0:
+            message = err.strip() or out.strip() or f"bd exited with code {rc}"
+            return {
+                "ok": False,
+                "code": "bd_error",
+                "error": message[:500],
+                "returncode": rc,
+                "stderr": err[:1000],
+                "stdout": out[:500],
+            }
+        stdout = out.strip()
+        if not stdout:
+            return {"ok": False, "code": "invalid_json", "error": "bd returned empty output", "returncode": 0, "stdout": ""}
+        try:
+            parsed = json.loads(stdout)
+        except ValueError as exc:
+            return {
+                "ok": False,
+                "code": "invalid_json",
+                "error": f"bd output is not valid JSON: {exc}",
+                "returncode": 0,
+                "stdout": stdout[:500],
+            }
+        return {"ok": True, "data": parsed}
+
+    def list_beads(
+        self,
+        project_cwd: Any,
+        *,
+        status: Any = None,
+        ready_only: bool = False,
+        assignee: Any = None,
+        label: Any = None,
+        limit: Any = None,
+    ) -> dict[str, Any]:
+        if status is not None:
+            status = validate_status(status)
+        if assignee is not None:
+            assignee = _clean_token(assignee, "assignee")
+        if label is not None:
+            label = _clean_token(label, "label")
+        if limit is not None:
+            if isinstance(limit, bool) or not isinstance(limit, int):
+                raise ValueError("limit must be a positive integer")
+            if limit <= 0:
+                raise ValueError("limit must be a positive integer")
+        ready_only = bool(ready_only)
+        args = ["ready", "--json"] if ready_only else ["list", "--json"]
+        if not ready_only and status is not None:
+            args += ["--status", status]
+        if assignee is not None:
+            args += ["--assignee", assignee]
+        if label is not None:
+            args += ["--label", label]
+        if limit is not None:
+            args += ["--limit", str(limit)]
+        result = self._run_json(project_cwd, args)
+        if not result.get("ok"):
+            return result
+        data = result.get("data")
+        beads: Any = None
+        if data is None:
+            beads = []
+        elif isinstance(data, list):
+            beads = data
+        elif isinstance(data, dict):
+            for key in ("issues", "beads"):
+                if isinstance(data.get(key), list):
+                    beads = data[key]
+                    break
+        if beads is None:
+            return {
+                "ok": False,
+                "code": "invalid_json",
+                "error": "bd list returned an unexpected JSON shape",
+                "returncode": 0,
+            }
+        clean = [dict(item) for item in beads if isinstance(item, dict)]
+        return {"ok": True, "beads": clean, "count": len(clean), "ready_only": ready_only}
+
+    def get_bead(self, project_cwd: Any, bead_id: Any) -> dict[str, Any]:
+        bead_id = validate_bead_id(bead_id)
+        result = self._run_json(project_cwd, ["show", bead_id, "--json"])
+        if not result.get("ok"):
+            return result
+        data = result.get("data")
+        if isinstance(data, dict) and data:
+            return {"ok": True, "bead": data}
+        if isinstance(data, list):
+            dicts = [item for item in data if isinstance(item, dict) and item]
+            if dicts:
+                return {"ok": True, "bead": dicts[0]}
+        return {"ok": False, "code": "not_found", "error": f"bead not found: {bead_id}", "bead_id": bead_id}
+
+    def create_bead(
+        self,
+        project_cwd: Any,
+        title: Any,
+        *,
+        description: Any = None,
+        priority: Any = None,
+        labels: Any = None,
+        deps: Any = None,
+        issue_type: Any = None,
+        assignee: Any = None,
+    ) -> dict[str, Any]:
+        title = _validate_text(title, "title", max_len=500)
+        args = ["create", "--title", title]
+        if description is not None:
+            args += ["--description", _validate_text(description, "description", max_len=8000)]
+        if priority is not None:
+            args += ["--priority", validate_priority(priority)]
+        label_list = validate_labels(labels)
+        if label_list:
+            args += ["--labels", ",".join(label_list)]
+        dep_list = _normalize_deps(deps)
+        if dep_list:
+            args += ["--deps", ",".join(dep_list)]
+        if issue_type is not None:
+            args += ["--type", _validate_type_token(issue_type, "issue_type")]
+        if assignee is not None:
+            args += ["--assignee", _clean_token(assignee, "assignee")]
+        args.append("--json")
+        result = self._run_json(project_cwd, args)
+        if not result.get("ok"):
+            return result
+        return _bead_result(result.get("data"))
+
+    def update_bead(
+        self,
+        project_cwd: Any,
+        bead_id: Any,
+        *,
+        status: Any = None,
+        assignee: Any = None,
+        notes: Any = None,
+        priority: Any = None,
+        title: Any = None,
+        description: Any = None,
+        add_labels: Any = None,
+        remove_labels: Any = None,
+    ) -> dict[str, Any]:
+        bead_id = validate_bead_id(bead_id)
+        args = ["update", bead_id]
+        updates = 0
+        if status is not None:
+            args += ["--status", validate_status(status)]
+            updates += 1
+        if assignee is not None:
+            args += ["--assignee", _clean_token(assignee, "assignee")]
+            updates += 1
+        if notes is not None:
+            args += ["--notes", _validate_text(notes, "notes", max_len=4000)]
+            updates += 1
+        if priority is not None:
+            args += ["--priority", validate_priority(priority)]
+            updates += 1
+        if title is not None:
+            args += ["--title", _validate_text(title, "title", max_len=500)]
+            updates += 1
+        if description is not None:
+            args += ["--description", _validate_text(description, "description", max_len=8000)]
+            updates += 1
+        if add_labels is not None:
+            for label in validate_labels(add_labels):
+                args += ["--add-label", label]
+                updates += 1
+        if remove_labels is not None:
+            for label in validate_labels(remove_labels):
+                args += ["--remove-label", label]
+                updates += 1
+        if updates == 0:
+            raise ValueError("at least one update field is required")
+        args.append("--json")
+        result = self._run_json(project_cwd, args)
+        if not result.get("ok"):
+            return result
+        return _bead_result(result.get("data"))
+
+    def close_bead(self, project_cwd: Any, bead_id: Any, *, reason: Any = None) -> dict[str, Any]:
+        bead_id = validate_bead_id(bead_id)
+        args = ["close", bead_id]
+        if reason is not None:
+            args += ["--reason", _validate_text(reason, "reason", max_len=1000)]
+        args.append("--json")
+        result = self._run_json(project_cwd, args)
+        if not result.get("ok"):
+            return result
+        return _bead_result(result.get("data"))
+
+    def add_dep(self, project_cwd: Any, bead_id: Any, depends_on_id: Any, *, dep_type: Any = None) -> dict[str, Any]:
+        bead_id = validate_bead_id(bead_id)
+        depends_on_id = validate_bead_id(depends_on_id)
+        if bead_id == depends_on_id:
+            raise ValueError("a bead cannot depend on itself")
+        args = ["dep", "add", bead_id, depends_on_id]
+        resolved_type = None
+        if dep_type is not None:
+            resolved_type = _validate_type_token(dep_type, "dep_type")
+            args += ["--type", resolved_type]
+        args.append("--json")
+        result = self._run_json(project_cwd, args)
+        if not result.get("ok"):
+            return result
+        return {
+            "ok": True,
+            "bead_id": bead_id,
+            "depends_on_id": depends_on_id,
+            "dep_type": resolved_type or "blocks",
+            "result": result.get("data"),
+        }
+
+    def remove_dep(self, project_cwd: Any, bead_id: Any, depends_on_id: Any) -> dict[str, Any]:
+        bead_id = validate_bead_id(bead_id)
+        depends_on_id = validate_bead_id(depends_on_id)
+        result = self._run_json(project_cwd, ["dep", "remove", bead_id, depends_on_id, "--json"])
+        if not result.get("ok"):
+            return result
+        return {"ok": True, "bead_id": bead_id, "depends_on_id": depends_on_id, "result": result.get("data")}
+
+
+# --- module-level convenience wrappers ------------------------------------------
+
+
+def list_beads(
+    project_cwd: Any,
+    *,
+    status: Any = None,
+    ready_only: bool = False,
+    assignee: Any = None,
+    label: Any = None,
+    limit: Any = None,
+    bd_bin: Any = None,
+    timeout: float = DEFAULT_BD_TIMEOUT_SEC,
+    runner: Any = None,
+    allowed_roots: Any = None,
+) -> dict[str, Any]:
+    client = BeadsClient(bd_bin=bd_bin, timeout=timeout, runner=runner, allowed_roots=allowed_roots)
+    return client.list_beads(project_cwd, status=status, ready_only=ready_only, assignee=assignee, label=label, limit=limit)
+
+
+def get_bead(
+    project_cwd: Any,
+    bead_id: Any,
+    *,
+    bd_bin: Any = None,
+    timeout: float = DEFAULT_BD_TIMEOUT_SEC,
+    runner: Any = None,
+    allowed_roots: Any = None,
+) -> dict[str, Any]:
+    client = BeadsClient(bd_bin=bd_bin, timeout=timeout, runner=runner, allowed_roots=allowed_roots)
+    return client.get_bead(project_cwd, bead_id)
+
+
+def create_bead(
+    project_cwd: Any,
+    title: Any,
+    *,
+    description: Any = None,
+    priority: Any = None,
+    labels: Any = None,
+    deps: Any = None,
+    issue_type: Any = None,
+    assignee: Any = None,
+    bd_bin: Any = None,
+    timeout: float = DEFAULT_BD_TIMEOUT_SEC,
+    runner: Any = None,
+    allowed_roots: Any = None,
+) -> dict[str, Any]:
+    client = BeadsClient(bd_bin=bd_bin, timeout=timeout, runner=runner, allowed_roots=allowed_roots)
+    return client.create_bead(
+        project_cwd,
+        title,
+        description=description,
+        priority=priority,
+        labels=labels,
+        deps=deps,
+        issue_type=issue_type,
+        assignee=assignee,
+    )
+
+
+def update_bead(
+    project_cwd: Any,
+    bead_id: Any,
+    *,
+    status: Any = None,
+    assignee: Any = None,
+    notes: Any = None,
+    priority: Any = None,
+    title: Any = None,
+    description: Any = None,
+    add_labels: Any = None,
+    remove_labels: Any = None,
+    bd_bin: Any = None,
+    timeout: float = DEFAULT_BD_TIMEOUT_SEC,
+    runner: Any = None,
+    allowed_roots: Any = None,
+) -> dict[str, Any]:
+    client = BeadsClient(bd_bin=bd_bin, timeout=timeout, runner=runner, allowed_roots=allowed_roots)
+    return client.update_bead(
+        project_cwd,
+        bead_id,
+        status=status,
+        assignee=assignee,
+        notes=notes,
+        priority=priority,
+        title=title,
+        description=description,
+        add_labels=add_labels,
+        remove_labels=remove_labels,
+    )
+
+
+def close_bead(
+    project_cwd: Any,
+    bead_id: Any,
+    *,
+    reason: Any = None,
+    bd_bin: Any = None,
+    timeout: float = DEFAULT_BD_TIMEOUT_SEC,
+    runner: Any = None,
+    allowed_roots: Any = None,
+) -> dict[str, Any]:
+    client = BeadsClient(bd_bin=bd_bin, timeout=timeout, runner=runner, allowed_roots=allowed_roots)
+    return client.close_bead(project_cwd, bead_id, reason=reason)
+
+
+def add_dep(
+    project_cwd: Any,
+    bead_id: Any,
+    depends_on_id: Any,
+    *,
+    dep_type: Any = None,
+    bd_bin: Any = None,
+    timeout: float = DEFAULT_BD_TIMEOUT_SEC,
+    runner: Any = None,
+    allowed_roots: Any = None,
+) -> dict[str, Any]:
+    client = BeadsClient(bd_bin=bd_bin, timeout=timeout, runner=runner, allowed_roots=allowed_roots)
+    return client.add_dep(project_cwd, bead_id, depends_on_id, dep_type=dep_type)
+
+
+def remove_dep(
+    project_cwd: Any,
+    bead_id: Any,
+    depends_on_id: Any,
+    *,
+    bd_bin: Any = None,
+    timeout: float = DEFAULT_BD_TIMEOUT_SEC,
+    runner: Any = None,
+    allowed_roots: Any = None,
+) -> dict[str, Any]:
+    client = BeadsClient(bd_bin=bd_bin, timeout=timeout, runner=runner, allowed_roots=allowed_roots)
+    return client.remove_dep(project_cwd, bead_id, depends_on_id)
+
+
+# --- per-project thread/PR linkage store ----------------------------------------
+
+
+def project_links_path(project_id: Any, *, state_dir: Any = None) -> pathlib.Path:
+    """Resolve ``<state_dir>/<project_id>/beads-links.json``; raise ValueError on a bad id.
+
+    ``state_dir`` defaults to the explicit arg -> ``WOLFEPACK_PROJECTS_DIR`` env ->
+    ``projects._resolve_projects_dir()`` -> ``~/.wolfepack/projects`` (so the storage
+    automatically lands inside the throwaway sandbox under ``tests._isolation``).
+    """
+    pid = validate_project_id(project_id)
+    if state_dir is not None:
+        base = pathlib.Path(state_dir)
+    else:
+        env_dir = os.environ.get("WOLFEPACK_PROJECTS_DIR", "").strip()
+        if env_dir:
+            base = pathlib.Path(env_dir).expanduser()
+        else:
+            base = None
+            try:
+                import projects as _projects  # lazy: avoids a circular import at module load
+
+                base = pathlib.Path(_projects._resolve_projects_dir())
+            except Exception:
+                base = pathlib.Path.home() / ".wolfepack" / "projects"
+    return pathlib.Path(base) / pid / LINKS_FILENAME
+
+
+def _utc_now_iso() -> str:
+    return (
+        datetime.datetime.now(datetime.timezone.utc)
+        .isoformat(timespec="seconds")
+        .replace("+00:00", "Z")
+    )
+
+
+def _atomic_write_json(path: pathlib.Path, data: Any) -> None:
+    """Write JSON via temp file in the target dir + os.replace (UTF-8, LF, no BOM)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp")
+    tmp = pathlib.Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+            json.dump(data, fh, indent=2, ensure_ascii=False)
+            fh.write("\n")
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def _empty_link_record(bead_id: str) -> dict[str, Any]:
+    return {
+        "bead_id": bead_id,
+        "thread_ids": [],
+        "active_beta_id": None,
+        "branch": None,
+        "pr_repo": None,
+        "pr_number": None,
+        "pr_url": None,
+        "ci_status": "",
+        "updated_at": _utc_now_iso(),
+    }
+
+
+def _clean_branch(val: Any) -> str:
+    if not isinstance(val, str):
+        raise ValueError("branch must be a string")
+    text = val.strip()
+    if not text:
+        raise ValueError("branch must not be empty")
+    if "\x00" in text or re.search(r"[\s\x00-\x1f\x7f]", text):
+        raise ValueError("branch must not contain whitespace or control characters")
+    return text
+
+
+def _validate_repo_slug(val: Any) -> str:
+    if not isinstance(val, str):
+        raise ValueError("pr_repo must be a string")
+    text = val.strip()
+    if not text:
+        raise ValueError("pr_repo must not be empty")
+    if not VALID_REPO_RE.fullmatch(text):
+        raise ValueError(f"pr_repo must look like owner/repo, got {val!r}")
+    owner, name = text.split("/", 1)
+    if ".." in owner or ".." in name:
+        raise ValueError(f"pr_repo segments must not contain '..': {val!r}")
+    return text
+
+
+def _validate_pr_url(val: Any) -> str:
+    if not isinstance(val, str):
+        raise ValueError("pr_url must be a string")
+    text = val.strip()
+    if not text:
+        raise ValueError("pr_url must not be empty")
+    if "\x00" in text or re.search(r"[\s\x00-\x1f\x7f]", text):
+        raise ValueError("pr_url must not contain whitespace or control characters")
+    if not re.match(r"^https?://", text, re.IGNORECASE):
+        raise ValueError("pr_url must be an http(s) URL")
+    if len(text) > 2000:
+        raise ValueError("pr_url must be at most 2000 characters")
+    return text
+
+
+def _validate_pr_number(val: Any) -> int:
+    if isinstance(val, bool) or not isinstance(val, int):
+        raise ValueError("pr_number must be a positive integer")
+    if val <= 0:
+        raise ValueError("pr_number must be a positive integer")
+    return val
+
+
+def _normalize_link_record(bead_id: str, raw: Any) -> dict[str, Any] | None:
+    """Coerce a stored record onto the full schema; None when the record is unusable."""
+    if not isinstance(raw, dict):
+        return None
+    rec = _empty_link_record(bead_id)
+    thread_ids: list[str] = []
+    seen: set[str] = set()
+    raw_threads = raw.get("thread_ids")
+    if isinstance(raw_threads, (list, tuple)):
+        for item in raw_threads:
+            if not isinstance(item, str):
+                continue
+            try:
+                tid = validate_thread_id(item)
+            except ValueError:
+                continue
+            if tid not in seen:
+                seen.add(tid)
+                thread_ids.append(tid)
+    rec["thread_ids"] = thread_ids
+    active_beta = raw.get("active_beta_id")
+    if isinstance(active_beta, str) and active_beta.strip():
+        try:
+            rec["active_beta_id"] = validate_thread_id(active_beta)
+        except ValueError:
+            rec["active_beta_id"] = None
+    branch = raw.get("branch")
+    if isinstance(branch, str) and branch.strip():
+        try:
+            rec["branch"] = _clean_branch(branch)
+        except ValueError:
+            rec["branch"] = None
+    pr_repo = raw.get("pr_repo")
+    if isinstance(pr_repo, str) and pr_repo.strip():
+        try:
+            rec["pr_repo"] = _validate_repo_slug(pr_repo)
+        except ValueError:
+            rec["pr_repo"] = None
+    pr_number = raw.get("pr_number")
+    if pr_number is not None:
+        try:
+            rec["pr_number"] = _validate_pr_number(pr_number)
+        except ValueError:
+            rec["pr_number"] = None
+    pr_url = raw.get("pr_url")
+    if isinstance(pr_url, str) and pr_url.strip():
+        try:
+            rec["pr_url"] = _validate_pr_url(pr_url)
+        except ValueError:
+            rec["pr_url"] = None
+    ci_status = raw.get("ci_status")
+    if isinstance(ci_status, str):
+        text = ci_status.strip().lower()
+        rec["ci_status"] = text if text in VALID_CI_STATUSES else ""
+    updated_at = raw.get("updated_at")
+    if isinstance(updated_at, str) and updated_at.strip():
+        rec["updated_at"] = updated_at.strip()[:48]
+    return rec
+
+
+_LINK_LOCKS_GUARD = threading.Lock()
+_LINK_LOCKS: dict[str, threading.RLock] = {}
+
+
+def _link_lock_for(path: pathlib.Path) -> threading.RLock:
+    """Return a shared RLock keyed by resolved store path so per-request stores serialize."""
+    try:
+        key = str(path.resolve())
+    except (OSError, RuntimeError, ValueError):
+        key = str(path)
+    with _LINK_LOCKS_GUARD:
+        lock = _LINK_LOCKS.get(key)
+        if lock is None:
+            lock = threading.RLock()
+            _LINK_LOCKS[key] = lock
+        return lock
+
+
+class TaskLinkStore:
+    """Atomic per-project bead -> WolfeDen thread/PR/CI linkage store.
+
+    Persisted outside the ``bd`` database so thread ids and PR bindings stay
+    cleanly separated from the git-committed beads while surviving restarts.
+    """
+
+    def __init__(self, project_id: Any, *, state_dir: Any = None, store_path: Any = None) -> None:
+        self.project_id = validate_project_id(project_id)
+        if store_path is not None:
+            self.store_path = pathlib.Path(store_path)
+        else:
+            self.store_path = project_links_path(project_id, state_dir=state_dir)
+        self._lock = _link_lock_for(self.store_path)
+
+    # -- persistence -------------------------------------------------------------
+
+    def _load(self) -> dict[str, dict[str, Any]]:
+        try:
+            raw_text = self.store_path.read_text(encoding="utf-8")
+        except (OSError, ValueError):
+            return {}
+        try:
+            data = json.loads(raw_text)
+        except ValueError:
+            return {}
+        if isinstance(data, dict) and isinstance(data.get("links"), dict):
+            data = data["links"]
+        if not isinstance(data, dict):
+            return {}
+        out: dict[str, dict[str, Any]] = {}
+        for raw_key, raw_rec in data.items():
+            if not isinstance(raw_key, str):
+                continue
+            try:
+                bead_id = validate_bead_id(raw_key)
+            except ValueError:
+                continue
+            rec = _normalize_link_record(bead_id, raw_rec)
+            if rec is not None:
+                out[bead_id] = rec
+        return out
+
+    def _save(self, links: dict[str, dict[str, Any]]) -> None:
+        payload = {"version": LINKS_SCHEMA_VERSION, "project_id": self.project_id, "links": links}
+        _atomic_write_json(self.store_path, payload)
+
+    # -- operations ---------------------------------------------------------------
+
+    def link_thread(self, bead_id: Any, thread_id: Any, *, role: Any = None, set_active_beta: Any = None) -> dict[str, Any]:
+        bead_id = validate_bead_id(bead_id)
+        thread_id = validate_thread_id(thread_id)
+        with self._lock:
+            links = self._load()
+            rec = links.get(bead_id) or _empty_link_record(bead_id)
+            if thread_id not in rec["thread_ids"]:
+                rec["thread_ids"].append(thread_id)
+            if set_active_beta is not None:
+                want_beta = bool(set_active_beta)
+            else:
+                want_beta = str(role or "").strip().lower() == "beta"
+            if want_beta:
+                rec["active_beta_id"] = thread_id
+            rec["updated_at"] = _utc_now_iso()
+            links[bead_id] = rec
+            self._save(links)
+            return copy.deepcopy(rec)
+
+    def unlink_thread(self, bead_id: Any, thread_id: Any) -> dict[str, Any] | None:
+        bead_id = validate_bead_id(bead_id)
+        thread_id = validate_thread_id(thread_id)
+        with self._lock:
+            links = self._load()
+            rec = links.get(bead_id)
+            if rec is None:
+                return None
+            rec["thread_ids"] = [tid for tid in rec["thread_ids"] if tid != thread_id]
+            if rec.get("active_beta_id") == thread_id:
+                rec["active_beta_id"] = None
+            rec["updated_at"] = _utc_now_iso()
+            links[bead_id] = rec
+            self._save(links)
+            return copy.deepcopy(rec)
+
+    def link_pr(
+        self,
+        bead_id: Any,
+        *,
+        pr_number: Any = None,
+        pr_url: Any = None,
+        branch: Any = None,
+        pr_repo: Any = None,
+        ci_status: Any = None,
+    ) -> dict[str, Any]:
+        bead_id = validate_bead_id(bead_id)
+        with self._lock:
+            links = self._load()
+            rec = links.get(bead_id) or _empty_link_record(bead_id)
+            if pr_number is not None:
+                rec["pr_number"] = _validate_pr_number(pr_number)
+            if pr_url is not None:
+                if not isinstance(pr_url, str):
+                    raise ValueError("pr_url must be a string")
+                rec["pr_url"] = _validate_pr_url(pr_url) if pr_url.strip() else None
+            if branch is not None:
+                if not isinstance(branch, str):
+                    raise ValueError("branch must be a string")
+                rec["branch"] = _clean_branch(branch) if branch.strip() else None
+            if pr_repo is not None:
+                if not isinstance(pr_repo, str):
+                    raise ValueError("pr_repo must be a string")
+                rec["pr_repo"] = _validate_repo_slug(pr_repo) if pr_repo.strip() else None
+            if ci_status is not None:
+                if not isinstance(ci_status, str):
+                    raise ValueError("ci_status must be a string")
+                text = ci_status.strip().lower()
+                if text not in VALID_CI_STATUSES:
+                    raise ValueError(f"ci_status must be one of 'pass'/'fail'/'pending'/'unknown'/'', got {ci_status!r}")
+                rec["ci_status"] = text
+            rec["updated_at"] = _utc_now_iso()
+            links[bead_id] = rec
+            self._save(links)
+            return copy.deepcopy(rec)
+
+    def get_link(self, bead_id: Any) -> dict[str, Any] | None:
+        bead_id = validate_bead_id(bead_id)
+        with self._lock:
+            rec = self._load().get(bead_id)
+            return copy.deepcopy(rec) if rec else None
+
+    def get_links(self) -> dict[str, dict[str, Any]]:
+        with self._lock:
+            return copy.deepcopy(self._load())
+
+    def delete_link(self, bead_id: Any) -> bool:
+        bead_id = validate_bead_id(bead_id)
+        with self._lock:
+            links = self._load()
+            if bead_id not in links:
+                return False
+            del links[bead_id]
+            self._save(links)
+            return True
+
+    def enrich_beads(self, beads: Any, sessions: Any = None, pr_states: Any = None) -> list[dict[str, Any]]:
+        """Return copies of ``beads`` enriched with a ``wolfeden`` linkage block.
+
+        Never mutates the input list or its bead dicts. ``sessions`` is the
+        WolfeDen session list and ``pr_states`` the PRMonitor bindings (list or
+        thread_id-keyed dict); both are optional.
+        """
+        if not isinstance(beads, (list, tuple)):
+            return []
+        with self._lock:
+            link_map = self._load()
+        session_index = _index_sessions(sessions)
+        bindings = _normalize_bindings(pr_states)
+        out: list[dict[str, Any]] = []
+        for bead in beads:
+            if not isinstance(bead, dict):
+                continue
+            bead_copy = copy.deepcopy(bead)
+            bead_id = _bead_id_of(bead)
+            link = link_map.get(bead_id) if bead_id else None
+            link_out = copy.deepcopy(link) if link else _empty_link_record(bead_id or "")
+            threads = _resolve_linked_threads(link_out, session_index)
+            active_beta = _resolve_active_beta(link_out, threads, session_index)
+            pr_pill = _merge_pr_pill(link_out, bindings)
+            bead_copy["wolfeden"] = {
+                "link": link_out,
+                "threads": threads,
+                "active_beta": active_beta,
+                "pr": pr_pill,
+            }
+            out.append(bead_copy)
+        return out
+
+
+# --- enrichment helpers ----------------------------------------------------------
+
+
+def _bead_id_of(bead: dict[str, Any]) -> str:
+    """Best-effort bead id from a bd payload row ('' when absent or unusable)."""
+    for key in ("id", "bead_id", "issue_id"):
+        val = bead.get(key)
+        if isinstance(val, str) and val.strip():
+            try:
+                return validate_bead_id(val)
+            except ValueError:
+                return ""
+    return ""
+
+
+def _index_sessions(sessions: Any) -> dict[str, dict[str, Any]]:
+    """Index sessions by primary id and alias ids (first registration wins)."""
+    index: dict[str, dict[str, Any]] = {}
+    if not isinstance(sessions, (list, tuple)):
+        return index
+    for sess in sessions:
+        if not isinstance(sess, dict):
+            continue
+        keys: list[str] = []
+        sid = sess.get("id")
+        if isinstance(sid, str) and sid.strip():
+            keys.append(sid.strip())
+        aliases = sess.get("alias_ids")
+        if isinstance(aliases, (list, tuple)):
+            for alias in aliases:
+                if isinstance(alias, str) and alias.strip():
+                    keys.append(alias.strip())
+        for key in keys:
+            index.setdefault(key, sess)
+    return index
+
+
+def _normalize_thread_status(raw_status: Any, preview_kind: Any, blocker_summary: Any) -> str:
+    """Map a session row onto the cockpit pill vocabulary: running/blocked/done/error/idle."""
+    raw = str(raw_status or "").strip().lower()
+    if raw == "blocked" or str(preview_kind or "").strip().lower() == "blocked" or str(blocker_summary or "").strip():
+        return "blocked"
+    if raw in _RUNNING_STATUSES:
+        return "running"
+    if raw in _ERROR_STATUSES:
+        return "error"
+    if raw in _DONE_STATUSES:
+        return "done"
+    return "idle"
+
+
+def _thread_summary(thread_id: str, sess: Any) -> dict[str, Any]:
+    """One normalized thread pill; degrades to an 'idle' stub when the session is gone."""
+    if isinstance(sess, dict):
+        raw_status = str(sess.get("status") or "")
+        preview_kind = str(sess.get("status_preview_kind") or "")
+        blocker = str(sess.get("blocker_summary") or "")
+        status = _normalize_thread_status(raw_status, preview_kind, blocker)
+        return {
+            "id": str(sess.get("id") or "").strip() or thread_id,
+            "role": str(sess.get("role") or "").strip(),
+            "status": status,
+            "raw_status": raw_status,
+            "display_title": str(sess.get("display_title") or sess.get("label") or "").strip() or thread_id,
+            "status_preview": str(sess.get("status_preview") or blocker or ""),
+            "status_preview_kind": preview_kind,
+            "model": str(sess.get("resolved_model") or sess.get("model") or ""),
+            "is_blocked": status == "blocked",
+            "updated_at": str(sess.get("updated_at") or ""),
+        }
+    return {
+        "id": thread_id,
+        "role": "",
+        "status": "idle",
+        "raw_status": "",
+        "display_title": thread_id,
+        "status_preview": "",
+        "status_preview_kind": "",
+        "model": "",
+        "is_blocked": False,
+        "updated_at": "",
+    }
+
+
+def _resolve_linked_threads(link: dict[str, Any], session_index: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    return [_thread_summary(tid, session_index.get(tid)) for tid in link.get("thread_ids") or []]
+
+
+def _resolve_active_beta(
+    link: dict[str, Any], threads: list[dict[str, Any]], session_index: dict[str, dict[str, Any]]
+) -> dict[str, Any] | None:
+    """Prefer the stored active_beta_id, else the first linked thread whose role is 'beta'."""
+    beta_id = link.get("active_beta_id")
+    if isinstance(beta_id, str) and beta_id.strip():
+        beta_id = beta_id.strip()
+        for thread in threads:
+            if thread["id"] == beta_id:
+                return copy.deepcopy(thread)
+        return _thread_summary(beta_id, session_index.get(beta_id))
+    for thread in threads:
+        if thread["role"].strip().lower() == "beta":
+            return copy.deepcopy(thread)
+    return None
+
+
+def _normalize_bindings(pr_states: Any) -> list[dict[str, Any]]:
+    """Accept PRMonitor bindings as a list or a thread_id-keyed dict; always a list of dicts."""
+    if pr_states is None:
+        return []
+    if isinstance(pr_states, dict):
+        items = list(pr_states.values())
+    elif isinstance(pr_states, (list, tuple)):
+        items = list(pr_states)
+    else:
+        return []
+    return [dict(item) for item in items if isinstance(item, dict)]
+
+
+def _merge_pr_pill(link: dict[str, Any], bindings: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Merge the stored link_pr data with a matching live PRMonitor binding.
+
+    Match rules (in order): binding thread_id linked to the bead, stored
+    (pr_repo, pr_number) pair, or binding head_ref equal to the stored branch.
+    Live values win; stored values fill the gaps. None when there is neither.
+    """
+    stored_repo = link.get("pr_repo") if isinstance(link.get("pr_repo"), str) else None
+    raw_number = link.get("pr_number")
+    stored_number = raw_number if isinstance(raw_number, int) and not isinstance(raw_number, bool) else None
+    stored_url = link.get("pr_url") if isinstance(link.get("pr_url"), str) else None
+    stored_branch = link.get("branch") if isinstance(link.get("branch"), str) else None
+    stored_ci = str(link.get("ci_status") or "").strip().lower()
+    if stored_ci not in VALID_CI_STATUSES:
+        stored_ci = ""
+    has_stored = bool(stored_number or stored_url or stored_branch or stored_repo or stored_ci)
+
+    linked_ids = {tid for tid in (link.get("thread_ids") or []) if isinstance(tid, str)}
+    match: dict[str, Any] | None = None
+    for binding in bindings:
+        binding_tid = str(binding.get("thread_id") or "").strip()
+        if binding_tid and binding_tid in linked_ids:
+            match = binding
+            break
+        b_repo = str(binding.get("repo") or "").strip()
+        b_number = binding.get("pr_number")
+        if stored_repo and b_repo and stored_repo == b_repo:
+            if stored_number is not None and b_number == stored_number:
+                match = binding
+                break
+        b_head = str(binding.get("head_ref") or "").strip()
+        if stored_branch and b_head and stored_branch == b_head:
+            match = binding
+            break
+
+    if match is None and not has_stored:
+        return None
+    match = match or {}
+
+    merged_repo = str(match.get("repo") or "").strip() or stored_repo
+    merged_number = match.get("pr_number")
+    if not (isinstance(merged_number, int) and not isinstance(merged_number, bool) and merged_number > 0):
+        merged_number = stored_number
+    merged_url = str(match.get("url") or "").strip() or stored_url
+    merged_branch = str(match.get("head_ref") or "").strip() or stored_branch
+    live_ci = str(match.get("ci_state") or "").strip().lower()
+    if live_ci and live_ci != "unknown":
+        merged_ci = live_ci
+    elif stored_ci:
+        merged_ci = stored_ci
+    else:
+        merged_ci = live_ci
+    raw_failing = match.get("failing_checks")
+    return {
+        "repo": merged_repo,
+        "pr_number": merged_number,
+        "url": merged_url,
+        "branch": merged_branch,
+        "ci_status": merged_ci,
+        "failing_checks": copy.deepcopy(raw_failing) if isinstance(raw_failing, list) else [],
+        "head_sha": str(match.get("head_sha") or ""),
+        "pr_state": str(match.get("pr_state") or ""),
+    }
+
+
+# --- Health Cockpit aggregation ----------------------------------------------------
+
+
+def _safe_call(fn: Callable[[], Any], fallback: Any) -> Any:
+    """Run a ``srv`` hook defensively: any exception degrades to ``fallback``."""
+    try:
+        return fn()
+    except Exception:
+        return fallback
+
+
+def _resolve_dir(text: Any) -> pathlib.Path | None:
+    if not text:
+        return None
+    try:
+        candidate = pathlib.Path(str(text).strip()).expanduser()
+        if candidate.is_dir():
+            return candidate.resolve(strict=False)
+    except (OSError, RuntimeError, ValueError):
+        return None
+    return None
+
+
+def _resolve_project(project: Any) -> tuple[dict[str, Any], str | None, pathlib.Path | None, list[str] | None]:
+    """Normalize the ``project`` argument (dict | path | None) into summary, id, cwd, allowed_roots."""
+    if project is None:
+        return {"id": None, "name": None, "slug": None, "cwd": None}, None, None, None
+    if isinstance(project, (str, pathlib.PurePath)):
+        text = str(project).strip()
+        cwd = _resolve_dir(text)
+        summary = {"id": None, "name": None, "slug": None, "cwd": str(cwd) if cwd else (text or None)}
+        return summary, None, cwd, None
+    if isinstance(project, dict):
+        pid = str(project.get("id") or "").strip() or None
+        if pid:
+            try:
+                pid = validate_project_id(pid)
+            except ValueError:
+                pid = None
+        name = str(project.get("name") or "").strip() or None
+        slug = str(project.get("slug") or "").strip() or None
+        raw_cwd = str(project.get("root_cwd") or project.get("cwd") or "").strip()
+        cwd = _resolve_dir(raw_cwd)
+        summary = {"id": pid, "name": name, "slug": slug, "cwd": str(cwd) if cwd else (raw_cwd or None)}
+        roots: list[str] = []
+        if raw_cwd:
+            roots.append(raw_cwd)
+        extra = project.get("extra_dirs")
+        if isinstance(extra, (list, tuple)):
+            for entry in extra:
+                if isinstance(entry, str) and entry.strip():
+                    roots.append(entry.strip())
+                elif isinstance(entry, dict):
+                    path = entry.get("path") or entry.get("dir")
+                    if isinstance(path, str) and path.strip():
+                        roots.append(path.strip())
+        return summary, pid, cwd, (roots or None)
+    return {"id": None, "name": None, "slug": None, "cwd": None}, None, None, None
+
+
+def _path_within(child_text: str, root: pathlib.Path) -> bool:
+    try:
+        child = pathlib.Path(child_text).expanduser().resolve(strict=False)
+    except (OSError, RuntimeError, ValueError):
+        return False
+    return child == root or root in child.parents
+
+
+def _session_in_project(sess: dict[str, Any], project_id: str | None, project_cwd: pathlib.Path | None, srv: Any) -> bool:
+    """Scope one session row: explicit project_id > srv resolver > cwd containment inside the fence."""
+    if not project_id:
+        return True
+    pid = str(sess.get("project_id") or "").strip()
+    if pid:
+        return pid == project_id
+    if srv is not None:
+        resolved = str(_safe_call(lambda: srv._resolve_session_project_id(sess), "") or "").strip()
+        if resolved:
+            return resolved == project_id
+    if project_cwd is not None:
+        sess_cwd = str(sess.get("cwd") or "").strip()
+        if sess_cwd and _path_within(sess_cwd, project_cwd):
+            return True
+    return False
+
+
+def _scope_bindings(bindings: list[dict[str, Any]], sessions: list[dict[str, Any]], project_id: str | None) -> list[dict[str, Any]]:
+    """Keep only bindings whose thread_id belongs to a session scoped to the project."""
+    if not project_id:
+        return bindings
+    known: set[str] = set()
+    for sess in sessions:
+        sid = str(sess.get("id") or "").strip()
+        if sid:
+            known.add(sid)
+        aliases = sess.get("alias_ids")
+        if isinstance(aliases, (list, tuple)):
+            for alias in aliases:
+                if isinstance(alias, str) and alias.strip():
+                    known.add(alias.strip())
+    return [b for b in bindings if str(b.get("thread_id") or "").strip() in known]
+
+
+def _fallback_workload_guard(sessions: list[dict[str, Any]]) -> dict[str, Any]:
+    """Lightweight guard summary computed from session rows when ``srv`` is unavailable."""
+    running = 0
+    alphas = betas = pups = 0
+    for sess in sessions:
+        raw = str(sess.get("status") or "").strip().lower()
+        if raw not in _RUNNING_STATUSES:
+            continue
+        running += 1
+        role = str(sess.get("role") or "").strip().lower()
+        if role in _ROLE_ALPHAS:
+            alphas += 1
+        elif role in _ROLE_BETAS:
+            betas += 1
+        elif role in _ROLE_PUPS:
+            pups += 1
+    return {
+        "enabled": False,
+        "overloaded": False,
+        "level": "ok",
+        "summary": "",
+        "recommendation": "",
+        "counts": {
+            "running_agents": running,
+            "running_claude": 0,
+            "running_alphas": alphas,
+            "running_betas": betas,
+            "running_pups": pups,
+            "in_progress_tasks": 0,
+            "unattended_wip_tasks": 0,
+            "queued_tasks": 0,
+            "blocked_tasks": 0,
+            "recent_launches_10m": 0,
+            "burn_rate_usd_hr": 0.0,
+            "peak_quota_pct": 0.0,
+        },
+        "limits": {
+            "max_running": None,
+            "configured_max_running": None,
+            "max_wip_tasks": None,
+            "configured_max_wip_tasks": None,
+            "max_queued_tasks": None,
+            "burst_10m": None,
+            "burn_rate_usd_hr": None,
+        },
+        "reasons": [],
+    }
+
+
+def _normalize_workload_guard(raw: Any) -> dict[str, Any]:
+    if not isinstance(raw, dict):
+        raw = {}
+    level = str(raw.get("level") or "ok").strip().lower()
+    if level not in ("ok", "warn", "critical"):
+        level = "ok"
+    counts = raw.get("counts")
+    limits = raw.get("limits")
+    reasons = raw.get("reasons")
+    return {
+        "enabled": bool(raw.get("enabled", False)),
+        "overloaded": bool(raw.get("overloaded", False)),
+        "level": level,
+        "summary": str(raw.get("summary") or ""),
+        "recommendation": str(raw.get("recommendation") or ""),
+        "counts": copy.deepcopy(counts) if isinstance(counts, dict) else {},
+        "limits": copy.deepcopy(limits) if isinstance(limits, dict) else {},
+        "reasons": [copy.deepcopy(r) for r in reasons if isinstance(r, dict)] if isinstance(reasons, list) else [],
+    }
+
+
+def _binding_summary(binding: dict[str, Any]) -> dict[str, Any]:
+    pr_number = binding.get("pr_number")
+    if not (isinstance(pr_number, int) and not isinstance(pr_number, bool) and pr_number > 0):
+        pr_number = None
+    ci = str(binding.get("ci_state") or "").strip().lower()
+    if ci not in VALID_CI_STATUSES or ci == "":
+        ci = "unknown"
+    failing = binding.get("failing_checks")
+    return {
+        "thread_id": str(binding.get("thread_id") or ""),
+        "repo": str(binding.get("repo") or "").strip() or None,
+        "pr_number": pr_number,
+        "url": str(binding.get("url") or "").strip() or None,
+        "branch": str(binding.get("head_ref") or "").strip() or None,
+        "ci_status": ci,
+        "pr_state": str(binding.get("pr_state") or ""),
+        "pr_title": str(binding.get("pr_title") or ""),
+        "head_sha": str(binding.get("head_sha") or ""),
+        "is_draft": bool(binding.get("is_draft")),
+        "active": bool(binding.get("active")),
+        "failing_checks": copy.deepcopy(failing) if isinstance(failing, list) else [],
+        "updated_at": str(binding.get("updated_at") or ""),
+    }
+
+
+def _empty_dag() -> dict[str, Any]:
+    return {
+        "available": False,
+        "error": None,
+        "total_count": 0,
+        "ready_count": 0,
+        "open_count": 0,
+        "in_progress_count": 0,
+        "blocked_count": 0,
+        "closed_count": 0,
+        "ready_tasks": [],
+        "in_progress_tasks": [],
+        "blocked_tasks": [],
+    }
+
+
+def _bead_dep_ids(bead: dict[str, Any]) -> list[str]:
+    """Collect dependency ids listed on a bead row (ids of closed deps are skipped)."""
+    ids: list[str] = []
+    for key in ("dependencies", "depends_on", "deps"):
+        raw = bead.get(key)
+        if not isinstance(raw, list):
+            continue
+        for item in raw:
+            if isinstance(item, str) and item.strip():
+                ids.append(item.strip())
+            elif isinstance(item, dict):
+                item_status = str(item.get("status") or "").strip().lower()
+                if item_status in ("closed", "done", "completed", "finished"):
+                    continue
+                for dep_key in ("depends_on_id", "bead_id", "id", "target"):
+                    val = item.get(dep_key)
+                    if isinstance(val, str) and val.strip():
+                        ids.append(val.strip())
+                        break
+    return ids
+
+
+def _fallback_ready_beads(all_beads: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Best-effort ready list when ``bd ready`` fails: open beads with no open dependencies."""
+    out = []
+    for bead in all_beads:
+        if str(bead.get("status") or "").strip().lower() != "open":
+            continue
+        if _bead_dep_ids(bead):
+            continue
+        out.append(bead)
+    return out
+
+
+def build_cockpit_snapshot(
+    project: Any,
+    srv: Any = None,
+    *,
+    client: BeadsClient | None = None,
+    link_store: TaskLinkStore | None = None,
+    sessions: Any = None,
+    pr_bindings: Any = None,
+    approvals: Any = None,
+    workload_guard: Any = None,
+    bd_bin: Any = None,
+    state_dir: Any = None,
+    timeout: float = DEFAULT_BD_TIMEOUT_SEC,
+) -> dict[str, Any]:
+    """Fold beads DAG, pack, PR/CI, approvals and workload guard into one payload.
+
+    ``project`` is a project manifest dict, a path (str | Path), or None. Live data
+    comes from explicit kwargs first, then defensively from ``srv`` hooks. When the
+    ``bd`` CLI is missing the DAG degrades to zeros while pack/PR-CI/approvals and
+    workload guard stay fully populated.
+    """
+    generated_at = _utc_now_iso()
+    proj_summary, project_id, project_cwd, allowed_roots = _resolve_project(project)
+
+    # -- live data: explicit kwargs first, then defensive srv hooks ----------------
+    all_sessions = sessions if isinstance(sessions, (list, tuple)) else None
+    if all_sessions is None and srv is not None:
+        all_sessions = _safe_call(lambda: srv._list_sessions(), None)
+    if not isinstance(all_sessions, (list, tuple)):
+        all_sessions = []
+    scoped_sessions = [s for s in all_sessions if isinstance(s, dict) and _session_in_project(s, project_id, project_cwd, srv)]
+
+    if pr_bindings is None and srv is not None:
+        def _fetch_bindings() -> Any:
+            monitor = srv._get_pr_monitor()
+            return monitor.list_bindings() if monitor is not None else []
+
+        pr_bindings = _safe_call(_fetch_bindings, None)
+    scoped_bindings = _scope_bindings(_normalize_bindings(pr_bindings), scoped_sessions, project_id)
+
+    if approvals is None and srv is not None:
+        def _fetch_approvals() -> Any:
+            registry = getattr(srv, "_APPROVALS", None)
+            if registry is None:
+                return []
+            if project_id:
+                try:
+                    return registry.list_for_project(project_id)
+                except Exception:
+                    return registry.list_all(project_id=project_id)
+            return registry.list_all()
+
+        approvals = _safe_call(_fetch_approvals, None)
+    if not isinstance(approvals, (list, tuple)):
+        approvals = []
+    scoped_approvals = []
+    for a in approvals:
+        if not isinstance(a, dict):
+            continue
+        a_pid = str(a.get("project_id") or "").strip()
+        if project_id and a_pid and a_pid != project_id:
+            continue
+        scoped_approvals.append(dict(a))
+
+    if workload_guard is None and srv is not None:
+        workload_guard = _safe_call(lambda: srv._compute_workload_guard(sessions=scoped_sessions), None)
+    if workload_guard is None:
+        workload_guard = _fallback_workload_guard(scoped_sessions)
+    guard_out = _normalize_workload_guard(workload_guard)
+
+    # -- beads CLI + DAG -----------------------------------------------------------
+    if client is not None:
+        beads_cli = client.detect()
+    else:
+        beads_cli = detect_beads_cli(bd_bin=bd_bin)
+
+    dag = _empty_dag()
+    if beads_cli.get("available") and project_cwd is not None:
+        eff_client = client if client is not None else BeadsClient(bd_bin=bd_bin, timeout=timeout, allowed_roots=allowed_roots)
+        all_result = eff_client.list_beads(project_cwd)
+        if not all_result.get("ok"):
+            dag["error"] = str(all_result.get("error") or "bd list failed")
+        else:
+            ready_result = eff_client.list_beads(project_cwd, ready_only=True)
+            all_beads = list(all_result.get("beads") or [])
+            if ready_result.get("ok"):
+                ready_beads = list(ready_result.get("beads") or [])
+            else:
+                # ``bd ready`` unavailable/failed: fall back to open, unblocked beads.
+                ready_beads = _fallback_ready_beads(all_beads)
+                dag["error"] = f"bd ready failed, using open-bead fallback: {ready_result.get('error') or 'unknown'}"
+            if link_store is None and project_id:
+                try:
+                    link_store = TaskLinkStore(project_id, state_dir=state_dir)
+                except ValueError:
+                    link_store = None
+            if link_store is not None:
+                ready_beads = link_store.enrich_beads(ready_beads, sessions=scoped_sessions, pr_states=scoped_bindings)
+            in_progress_tasks = [b for b in all_beads if str(b.get("status") or "").strip().lower() == "in_progress"]
+            blocked_tasks = [b for b in all_beads if str(b.get("status") or "").strip().lower() == "blocked"]
+            if link_store is not None:
+                in_progress_tasks = link_store.enrich_beads(in_progress_tasks, sessions=scoped_sessions, pr_states=scoped_bindings)
+                blocked_tasks = link_store.enrich_beads(blocked_tasks, sessions=scoped_sessions, pr_states=scoped_bindings)
+            status_counts = {"open": 0, "in_progress": 0, "blocked": 0, "closed": 0}
+            for bead in all_beads:
+                st = str(bead.get("status") or "").strip().lower()
+                if st in status_counts:
+                    status_counts[st] += 1
+            dag = {
+                "available": True,
+                "error": dag["error"],
+                "total_count": len(all_beads),
+                "ready_count": len(ready_beads),
+                "open_count": status_counts["open"],
+                "in_progress_count": status_counts["in_progress"],
+                "blocked_count": status_counts["blocked"],
+                "closed_count": status_counts["closed"],
+                "ready_tasks": ready_beads,
+                "in_progress_tasks": in_progress_tasks,
+                "blocked_tasks": blocked_tasks,
+            }
+    elif beads_cli.get("available"):
+        dag["error"] = "project_cwd is required to query the beads DAG"
+    else:
+        dag["error"] = str(beads_cli.get("error") or "bd executable not found on PATH")
+
+    # -- pack ----------------------------------------------------------------------
+    running_count = 0
+    active_alphas = active_betas = active_pups = 0
+    blocked_threads: list[dict[str, Any]] = []
+    for sess in scoped_sessions:
+        norm = _normalize_thread_status(
+            sess.get("status"), sess.get("status_preview_kind"), sess.get("blocker_summary")
+        )
+        if norm == "running":
+            running_count += 1
+            role = str(sess.get("role") or "").strip().lower()
+            if role in _ROLE_ALPHAS:
+                active_alphas += 1
+            elif role in _ROLE_BETAS:
+                active_betas += 1
+            elif role in _ROLE_PUPS:
+                active_pups += 1
+        elif norm == "blocked":
+            blocked_threads.append(_thread_summary(str(sess.get("id") or "").strip(), sess))
+    pack = {
+        "total_threads": len(scoped_sessions),
+        "running_count": running_count,
+        "active_alphas": active_alphas,
+        "active_betas": active_betas,
+        "active_pups": active_pups,
+        "blocked_count": len(blocked_threads),
+        "blocked_threads": blocked_threads,
+        "pending_approvals_count": len(scoped_approvals),
+        "pending_approvals": scoped_approvals,
+    }
+
+    # -- PR / CI --------------------------------------------------------------------
+    passing_count = failing_count = pending_count = unknown_count = 0
+    failing_prs: list[dict[str, Any]] = []
+    binding_summaries = [_binding_summary(b) for b in scoped_bindings]
+    for summary in binding_summaries:
+        ci = summary["ci_status"]
+        if ci == "pass":
+            passing_count += 1
+        elif ci == "fail":
+            failing_count += 1
+            failing_prs.append(summary)
+        elif ci == "pending":
+            pending_count += 1
+        else:
+            unknown_count += 1
+    pr_ci = {
+        "total_bound": len(binding_summaries),
+        "active_count": sum(1 for b in binding_summaries if b["active"]),
+        "passing_count": passing_count,
+        "failing_count": failing_count,
+        "pending_count": pending_count,
+        "unknown_count": unknown_count,
+        "failing_prs": failing_prs,
+        "bindings": binding_summaries,
+    }
+
+    # -- health ----------------------------------------------------------------------
+    alerts: list[dict[str, Any]] = []
+    if guard_out["level"] == "critical":
+        alerts.append({
+            "code": "workload_guard",
+            "severity": "critical",
+            "message": guard_out["summary"] or "Workload guard reports a critical overload.",
+        })
+    elif guard_out["level"] == "warn":
+        alerts.append({
+            "code": "workload_guard",
+            "severity": "warn",
+            "message": guard_out["summary"] or "Workload guard reports elevated load.",
+        })
+    if failing_count > 0:
+        alerts.append({
+            "code": "pr_ci_failing",
+            "severity": "warn",
+            "message": f"{failing_count} bound PR(s) have failing CI checks.",
+        })
+    if pack["blocked_count"] > 0:
+        alerts.append({
+            "code": "blocked_threads",
+            "severity": "warn",
+            "message": f"{pack['blocked_count']} thread(s) are blocked or awaiting help.",
+        })
+    if pack["pending_approvals_count"] > 0:
+        alerts.append({
+            "code": "pending_approvals",
+            "severity": "warn",
+            "message": f"{pack['pending_approvals_count']} approval request(s) are waiting on a human.",
+        })
+    if not beads_cli.get("available"):
+        alerts.append({
+            "code": "bd_cli_missing",
+            "severity": "info",
+            "message": f"bd CLI unavailable: {beads_cli.get('error') or 'not found'}. {BEADS_INSTALL_HINT}",
+        })
+    if any(a["severity"] == "critical" for a in alerts):
+        health_status = "critical"
+    elif any(a["severity"] == "warn" for a in alerts):
+        health_status = "attention"
+    elif not beads_cli.get("available"):
+        health_status = "degraded"
+    else:
+        health_status = "healthy"
+
+    return {
+        "ok": True,
+        "generated_at": generated_at,
+        "project": proj_summary,
+        "beads_cli": beads_cli,
+        "dag": dag,
+        "pack": pack,
+        "pr_ci": pr_ci,
+        "workload_guard": guard_out,
+        "health": {"status": health_status, "alerts": alerts},
+    }
+
+
+__all__ = [
+    "DEFAULT_BD_TIMEOUT_SEC",
+    "MAX_BD_TIMEOUT_SEC",
+    "DETECT_BD_TIMEOUT_SEC",
+    "BEADS_INSTALL_HINT",
+    "LINKS_SCHEMA_VERSION",
+    "LINKS_FILENAME",
+    "VALID_BEAD_ID_RE",
+    "VALID_PROJECT_ID_RE",
+    "VALID_STATUSES",
+    "VALID_DEP_TYPE_RE",
+    "VALID_LABEL_RE",
+    "VALID_CI_STATUSES",
+    "VALID_REPO_RE",
+    "MAX_THREAD_ID_LEN",
+    "BdRunner",
+    "BeadsClient",
+    "TaskLinkStore",
+    "validate_bead_id",
+    "validate_project_id",
+    "validate_project_cwd",
+    "validate_thread_id",
+    "validate_status",
+    "validate_priority",
+    "validate_labels",
+    "validate_dep_type",
+    "validate_dep_spec",
+    "validate_timeout",
+    "resolve_bd_command",
+    "detect_beads_cli",
+    "list_beads",
+    "get_bead",
+    "create_bead",
+    "update_bead",
+    "close_bead",
+    "add_dep",
+    "remove_dep",
+    "project_links_path",
+    "build_cockpit_snapshot",
+]
