@@ -134,8 +134,35 @@ Two flags adjust the set:
 
 **`partial` status.** When a Pup hits its `--max-turns` ceiling, `howl` does not just kill it. It runs a tool-free single-turn wrap-up (`--tools "" --max-turns 1`) so the Pup reports what it finished and what remains, accumulates usage accurately, and marks the run `hit_max_turns: true`. If that wrap-up returns a non-empty report, the run is recorded as **`status: "partial"`** — shown in **WolfeDen** as a warm amber **`Partial`** badge. `partial` is deliberately distinct from **`failed`**: a `partial` run produced usable work and a report you can act on (finish the remainder yourself, or resume the Pup); a `failed` run crashed or returned nothing usable.
 
+**`blocked` status.** A Pup briefed with the stop-early guardrail (below) ends its turn with a `STATUS: BLOCKED` block the moment it hits an unexpected error, a missing file/dependency, ambiguous requirements, or **2 failed attempts on the same fix/test**. `howl` (and the `packrun.ps1` fallback) detects that marker, records `status: "blocked"` plus a `blocker_summary` in the run's meta file, and still exits **0** so a wrapping shell pipeline never reads an intentional escalation as a crash. **WolfeDen** shows the run with a warm amber **`Blocked`** badge and wakes the parent Beta/Alpha thread for you.
+
+## Stop-Early `STATUS: BLOCKED` + `--resume` Loop
+
+**For Pups (built into the `howl` and `packrun.ps1` guardrails).** On unexpected errors, missing files/dependencies, ambiguous requirements, or **2 failed attempts on the same fix/test**, **STOP immediately** instead of spinning wheels. Preserve the partial work and end your turn with a concise structured block that starts with `STATUS: BLOCKED` and contains:
+
+1. `Done so far:` — what was completed.
+2. `Blocker:` — the exact error or unexpected finding.
+3. `Question for Beta:` — the concrete 1–2 questions (or options) you need to proceed.
+
+**How `howl` and WolfeDen handle it.** `howl` (and the `packrun.ps1` fallback) matches `STATUS: BLOCKED` / `**STATUS: BLOCKED**` at the start of a line in the run's final report, sets `meta.status = "blocked"` and `meta.blocker_summary` (up to 240 chars) in `packages/packrun/runs/<run_id>.meta.json`, and exits cleanly with code `0` so shell pipelines don't crash. WolfeDen renders a warm amber **`Blocked`** badge for the run, surfaces `blocker_summary` in the sidebar status preview when no explicit preview is set, and triggers an async parent-escalation wake to the parent Beta/Alpha thread.
+
+**For Betas / Alphas (answer and resume instead of discarding context).** Read the `STATUS: BLOCKED` block, answer the Pup's question directly, and resume the **same** Pup conversation rather than starting over from scratch:
+
+```bash
+howl run \
+  --model glm \
+  --cwd "<repo-or-worktree-path>" \
+  --run-id "<existing-run-id>" \
+  --resume "<session-id>" \
+  --task-file "/tmp/answer-brief.md"
+```
+
+`howl run --resume <session-id> --run-id <run-id>` keeps the Pup's whole transcript — every file it read, every edit it made, every error it saw — so the answer costs one short turn instead of a full re-exploration.
+
 ## After the Pup Returns
 
 Always inspect `git status` and `git diff` in Alpha/Beta before accepting or committing the Pup's changes. Keep a hard cap of **2 failed test/fix attempts on `deepseek`** -> **1 retry on `glm`** (`glm-5.3-flash`) -> then escalate directly back to Alpha/Opus.
 
 Read the run's `status` before you decide what to do next. A **`partial`** run (Pup hit `--max-turns` but returned a wrap-up report) is not a failure: read the report, then either finish the remainder yourself or `--resume` the Pup with a tighter follow-up brief. Only a **`failed`** run counts against the retry cap above.
+
+A **`blocked`** run is not a failure either: it is an intentional stop-early escalation. The Pup stopped safely, kept its partial work, and asked a question instead of burning turns. Answer the `Question for Beta:` and `--resume` the **same** Pup session (see the stop-early loop above) instead of discarding its context and starting a fresh run.

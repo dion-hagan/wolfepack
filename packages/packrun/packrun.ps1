@@ -321,10 +321,41 @@ if ($maintenanceActive) {
 # waste several turns retrying. Steer them to native tools up front on any
 # edit-capable run that is not resuming an established conversation.
 if ($PermissionMode -ne "plan" -and -not $ResumeSessionId) {
-    $headlessHint = "[HEADLESS PUP GUARDRAIL: Prefer native Read, Grep, and Glob tools over shell pipelines for searching/inspecting files. If a shell command is denied for approval, never retry it more than once — switch to native tools or report the limitation.]"
+    $headlessHint = "[HEADLESS PUP GUARDRAIL: Prefer native Read, Grep, and Glob tools over shell pipelines for searching/inspecting files. If a shell command is denied for approval, never retry it more than once — switch to native tools or report the limitation. On unexpected errors, missing files/dependencies, ambiguous requirements, or 2 failed attempts on the same fix/test, STOP immediately instead of spinning wheels. Preserve partial work and end your turn with a concise structured block starting with STATUS: BLOCKED containing: 1. Done so far: what was completed 2. Blocker: exact error / unexpected finding 3. Question for Beta: concrete 1-2 questions or options needed to proceed.]"
     if ($promptText -notlike "*HEADLESS PUP GUARDRAIL*") {
         $promptText = "$headlessHint`n`n$promptText"
     }
+}
+
+# Get-BlockedSummary mirrors howl's extractBlockedSummary: pull the escalation
+# block a Pup emitted (the tail of its STATUS: BLOCKED line plus every non-empty
+# line after it) into one short line for the meta file, so a Beta sees the
+# blocker without opening the full transcript. Returns $null when no line matches.
+function Get-BlockedSummary {
+    param([string]$Text)
+    if (-not $Text) { return $null }
+    $lines = $Text -replace "`r`n", "`n" -split "`n"
+    $start = -1
+    $body = New-Object System.Collections.Generic.List[string]
+    for ($i = 0; $i -lt $lines.Count; $i++) {
+        if ($start -lt 0) {
+            $m = [regex]::Match($lines[$i], '^\s*(?:\*\*)?STATUS:\s*BLOCKED(?:\*\*)?\s*:?\s*(.*)$', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+            if (-not $m.Success) { continue }
+            $start = $i
+            $rest = $m.Groups[1].Value.Trim()
+            if ($rest) { $body.Add($rest) }
+            continue
+        }
+        $t = $lines[$i].Trim()
+        if ($t) { $body.Add($t) }
+    }
+    if ($start -lt 0) { return $null }
+    $summary = ($body -join " ")
+    $summary = [regex]::Replace($summary, '\s+', ' ').Trim()
+    $summary = $summary.TrimStart(':', '-', '*', ' ')
+    if (-not $summary) { $summary = "Blocked (see final report)" }
+    if ($summary.Length -gt 240) { $summary = $summary.Substring(0, 237) + "..." }
+    return $summary
 }
 
 # Synthetic user turn so WolfeDen shows the brief before any model output arrives.
@@ -619,13 +650,24 @@ try {
     $endStamp = Get-IsoTimestampUtc
     # A MaxTurns run that still handed back a usable report is "partial": the work
     # is worth reading and resuming, unlike a crash. A failed wrap-up means the
-    # report never arrived, so it stays "failed".
-    if ($runState.hitMaxTurns -and $resolvedOut -and $resolvedOut.Trim() -and (-not $runState.wrapAttempted -or $runState.wrapExitCode -eq 0)) {
+    # report never arrived, so it stays "failed". A clean (or usable wrap-up)
+    # report that carries an explicit STATUS: BLOCKED escalation is "blocked",
+    # with the Pup's own summary copied out for the Beta.
+    $usableWrap = ($runState.hitMaxTurns -and $resolvedOut -and $resolvedOut.Trim() -and (-not $runState.wrapAttempted -or $runState.wrapExitCode -eq 0))
+    $cleanExit = (($null -ne $exitCode -and $exitCode -eq 0) -and $resolvedOut -and $resolvedOut.Trim())
+    $blockedSummary = if (($cleanExit -and -not $runState.hitMaxTurns) -or $usableWrap) { Get-BlockedSummary -Text $resolvedOut } else { $null }
+    if ($null -ne $blockedSummary) {
+        $meta["status"] = "blocked"
+        $meta["blocker_summary"] = $blockedSummary
+    } elseif ($usableWrap) {
         $meta["status"] = "partial"
-    } elseif ($null -ne $exitCode -and $exitCode -eq 0) {
+        $meta.Remove("blocker_summary")
+    } elseif ($cleanExit) {
         $meta["status"] = "done"
+        $meta.Remove("blocker_summary")
     } else {
         $meta["status"] = "failed"
+        $meta.Remove("blocker_summary")
     }
     $meta["hit_max_turns"] = [bool]$runState.hitMaxTurns
     $meta["finished_at"] = $endStamp
@@ -635,7 +677,7 @@ try {
     $meta["usage"] = $runState.usage
     Write-RunMeta -Meta $meta
 
-    Write-Host "[packrun] finished in $([math]::Round($sw.Elapsed.TotalSeconds, 1))s (exit=$exitCode)" -ForegroundColor DarkGray
+    Write-Host "[packrun] finished in $([math]::Round($sw.Elapsed.TotalSeconds, 1))s (status=$($meta['status']), exit=$exitCode)" -ForegroundColor DarkGray
 }
 
 # Clean text output for orchestrators: the final result, or the last assistant text as a fallback.

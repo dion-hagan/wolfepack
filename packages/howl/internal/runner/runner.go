@@ -130,7 +130,7 @@ func ensureAllPlatforms(tools []string) []string {
 
 // headlessGuardrailHint steers headless Pups away from shell pipelines that
 // trip approval denials, and away from denial-retry loops.
-const headlessGuardrailHint = "[HEADLESS PUP GUARDRAIL: Prefer native Read, Grep, and Glob tools over shell pipelines for searching/inspecting files. If a shell command is denied for approval, never retry it more than once — switch to native tools or report the limitation.]"
+const headlessGuardrailHint = "[HEADLESS PUP GUARDRAIL: Prefer native Read, Grep, and Glob tools over shell pipelines for searching/inspecting files. If a shell command is denied for approval, never retry it more than once — switch to native tools or report the limitation. On unexpected errors, missing files/dependencies, ambiguous requirements, or 2 failed attempts on the same fix/test, STOP immediately instead of spinning wheels. Preserve partial work and end your turn with a concise structured block starting with STATUS: BLOCKED containing: 1. Done so far: what was completed 2. Blocker: exact error / unexpected finding 3. Question for Beta: concrete 1-2 questions or options needed to proceed.]"
 
 // applyHeadlessGuardrail prepends the headless guardrail hint once for fresh
 // non-plan runs: plan mode has no tools to deny, and resumed sessions already
@@ -164,13 +164,71 @@ func buildWrapUpArgs(sessionID, effort string) []string {
 // happened, only the turn budget ran out.
 func resolveFinalStatus(exitCode int, hitMaxTurns, wrapAttempted bool, wrapExitCode int, resolvedOut string) string {
 	out := strings.TrimSpace(resolvedOut)
-	if hitMaxTurns && out != "" && (!wrapAttempted || wrapExitCode == 0) {
+	usableWrap := hitMaxTurns && out != "" && (!wrapAttempted || wrapExitCode == 0)
+	cleanExit := exitCode == 0 && out != ""
+	if (cleanExit && !hitMaxTurns) || usableWrap {
+		if _, blocked := extractBlockedSummary(out); blocked {
+			return "blocked"
+		}
+	}
+	if usableWrap {
 		return "partial"
 	}
-	if exitCode == 0 && out != "" {
+	if cleanExit {
 		return "done"
 	}
 	return "failed"
+}
+
+// blockedLineRe matches an explicit escalation marker: a line whose first
+// content is STATUS: BLOCKED (optionally wrapped in markdown bold). Prose that
+// merely mentions the marker mid-sentence is deliberately not a match.
+var blockedLineRe = regexp.MustCompile(`(?i)^\s*(?:\*\*)?STATUS:\s*BLOCKED(?:\*\*)?\s*:?\s*(.*)$`)
+
+// whitespaceRunRe collapses the newlines and indentation the summary inherits
+// from the report it was lifted out of.
+var whitespaceRunRe = regexp.MustCompile(`\s+`)
+
+// extractBlockedSummary pulls the escalation block a PUP emitted out of its
+// final report: the tail of the STATUS: BLOCKED line plus every non-empty line
+// after it, flattened to one short line for the meta file so the Beta sees the
+// blocker without opening the full transcript.
+func extractBlockedSummary(text string) (string, bool) {
+	if text == "" {
+		return "", false
+	}
+	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+	found := false
+	var body []string
+	for _, line := range lines {
+		if !found {
+			m := blockedLineRe.FindStringSubmatch(line)
+			if m == nil {
+				continue
+			}
+			found = true
+			if rest := strings.TrimSpace(m[1]); rest != "" {
+				body = append(body, rest)
+			}
+			continue
+		}
+		if t := strings.TrimSpace(line); t != "" {
+			body = append(body, t)
+		}
+	}
+	if !found {
+		return "", false
+	}
+	summary := strings.Join(body, " ")
+	summary = whitespaceRunRe.ReplaceAllString(summary, " ")
+	summary = strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(summary), ":-* "))
+	if summary == "" {
+		summary = "Blocked (see final report)"
+	}
+	if r := []rune(summary); len(r) > 240 {
+		summary = string(r[:237]) + "..."
+	}
+	return summary, true
 }
 
 const (
@@ -341,6 +399,7 @@ type Meta struct {
 	SessionID         *string                `json:"session_id"`
 	Usage             map[string]interface{} `json:"usage"`
 	HitMaxTurns       bool                   `json:"hit_max_turns,omitempty"`
+	BlockerSummary    string                 `json:"blocker_summary,omitempty"`
 }
 
 // Result captures the final outcome of a Pup run.
@@ -700,6 +759,11 @@ func Run(opts Options) (Result, error) {
 	elapsed := time.Since(startTime)
 	endStamp := isoNow()
 	meta.Status = resolveFinalStatus(exitCode, state.hitMaxTurns, wrapAttempted, wrapExitCode, resolvedOut)
+	if meta.Status == "blocked" {
+		meta.BlockerSummary, _ = extractBlockedSummary(resolvedOut)
+	} else {
+		meta.BlockerSummary = ""
+	}
 	meta.HitMaxTurns = state.hitMaxTurns
 	meta.FinishedAt = &endStamp
 	meta.UpdatedAt = endStamp

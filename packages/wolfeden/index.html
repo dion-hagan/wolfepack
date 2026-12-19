@@ -763,7 +763,7 @@ select option:checked, select option:hover {
 }
 .status-dot.done, .status-dot.idle { background: var(--dim); }
 .status-dot.failed, .status-dot.stopped { background: var(--danger); }
-.status-dot.partial { background: var(--warn); }
+.status-dot.partial, .status-dot.blocked, .status-dot.needs_input { background: var(--warn); }
 
 @keyframes pulse {
   0% { box-shadow: 0 0 0 0 rgba(107, 196, 140, 0.7); }
@@ -1822,7 +1822,7 @@ select option:checked, select option:hover {
   background: var(--surface);
   border: 1px solid var(--border);
 }
-.status-pill.partial {
+.status-pill.partial, .status-pill.blocked, .status-pill.needs_input {
   color: var(--warn);
   background: rgba(232, 184, 92, 0.14);
   border-color: rgba(232, 184, 92, 0.42);
@@ -3116,7 +3116,7 @@ details.work-step > summary:hover {
   color: #f6c48a;
   border: 1px solid rgba(232, 156, 82, 0.35);
 }
-.status-badge-partial {
+.status-badge-partial, .status-badge-blocked {
   font-family: var(--font-mono);
   font-size: 10px;
   padding: 1px 5px;
@@ -9645,9 +9645,11 @@ table.usage-table tr:last-child td { border-bottom: none; }
     const kidsPill = hasKids ? '<span class="kid-count">' + kidCount + '</span>' : "";
     const qLen = ((state.messageQueues || {})["session:" + s.id] || []).length;
     const qPill = qLen > 0 ? '<span class="queue-badge" title="' + qLen + ' queued message(s)">Q:' + qLen + '</span>' : "";
-    const partialPill = s.status === "partial"
-      ? '<span class="status-badge-partial" title="Reached MaxTurns with wrap-up summary">Partial</span>'
-      : "";
+    const statusPill = (s.status === "blocked" || s.status === "needs_input")
+      ? '<span class="status-badge-blocked" title="' + esc(s.blocker_summary || "Blocked — waiting on parent/user input") + '">Blocked</span>'
+      : (s.status === "partial"
+        ? '<span class="status-badge-partial" title="Reached MaxTurns with wrap-up summary">Partial</span>'
+        : "");
     const unreadHtml = isUnread(s) ? '<span class="unread-dot" title="New activity"></span>' : "";
     const isPinned = isThreadPinned(s);
     const menuOpen = state.openMenuForId === s.id;
@@ -9676,7 +9678,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
         '<span class="status-dot ' + esc(s.status || "idle") + '"></span>' +
         unreadHtml +
         '<span class="session-label' + (s.uses_claude_credits ? ' claude-credits' : '') + (reusedAlpha ? '" data-reused-alpha="1' : '') + '" title="' + esc((s.uses_claude_credits ? '[Claude API credits] ' : '') + (s.label || title)) + '">' + esc(title) + '</span>' +
-        partialPill +
+        statusPill +
         qPill +
         kidsPill +
         '<span class="row-actions">' +
@@ -10818,12 +10820,17 @@ table.usage-table tr:last-child td { border-bottom: none; }
     updateHeaderTokRate(meta);
 
     const status = meta.status || "idle";
+    const isBlocked = status === "blocked" || status === "needs_input";
     el.hdrDot.className = "status-dot " + status;
     if (el.hdrStatus) {
-      el.hdrStatus.className = "status-pill" + (status === "partial" ? " partial" : "");
-      el.hdrStatus.title = status === "partial" ? "Reached MaxTurns limit with wrap-up summary" : "";
+      el.hdrStatus.className = "status-pill" + (isBlocked ? " blocked" : (status === "partial" ? " partial" : ""));
+      el.hdrStatus.title = isBlocked
+        ? (meta.blocker_summary || "Blocked — waiting on parent/user input")
+        : (status === "partial" ? "Reached MaxTurns limit with wrap-up summary" : "");
     }
-    el.hdrStatusText.textContent = status === "partial" ? "Partial · Max turns" : status;
+    el.hdrStatusText.textContent = isBlocked
+      ? (status === "needs_input" ? "Blocked · Needs input" : "Blocked")
+      : (status === "partial" ? "Partial · Max turns" : status);
 
     syncComposerControls(meta);
 
@@ -11549,7 +11556,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
     let steps = Array.isArray(state.liveSteps) ? state.liveSteps : [];
     if (!isRunning && steps.length > 0) {
       const stName = state.activeMeta ? String(state.activeMeta.status || "") : "";
-      anchorLiveStepsInline(stName === "done" || stName === "idle" || stName === "partial");
+      anchorLiveStepsInline(stName === "done" || stName === "idle" || stName === "partial" || stName === "blocked" || stName === "needs_input");
       steps = [];
     }
     const hasSteps = isRunning && steps.length > 0;
@@ -13011,9 +13018,11 @@ table.usage-table tr:last-child td { border-bottom: none; }
             if (state.notifyEnabled && typeof Notification !== "undefined" && Notification.permission === "granted" && (document.hidden || s.id !== state.activeId)) {
               try {
                 const title = displayTitleFor(s);
-                const verb = cur === "partial"
-                  ? "reached max turns (partial)"
-                  : (cur === "failed" ? "ended with error" : "finished");
+                const verb = (cur === "blocked" || cur === "needs_input")
+                  ? "is blocked (needs input)"
+                  : (cur === "partial"
+                    ? "reached max turns (partial)"
+                    : (cur === "failed" ? "ended with error" : "finished"));
                 const n = new Notification(title + " " + verb, {
                   body: displayModelLabel(s) + (s.cwd ? " · " + s.cwd : ""),
                   icon: "/assets/wolf-icon-192.png",
@@ -19911,6 +19920,9 @@ table.usage-table tr:last-child td { border-bottom: none; }
           }
         });
       } catch (_) {}
+    });
+    src.addEventListener("escalation", function () {
+      fetchSessions();
     });
   }
 

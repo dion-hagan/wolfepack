@@ -66,3 +66,38 @@ Applies to **ALL Alphas** across Claude Code, Antigravity, and Codex:
 - **Track active pack concurrency:** Alphas MUST track how many active agents (Betas + Pups) are currently running in the pack and stay within the configured concurrency/burn limit (check `GET http://127.0.0.1:4100/api/sessions` and `wolfepack.config.yaml` `AGENT_LIMIT` / WolfeDen burn-guard thresholds).
 - **Do NOT over-spawn:** Never keep spawning additional Betas or Pups far over the configured limit.
 - **Queue + Drain when at/near the limit:** When the pack is at or near the limit and new asks arrive, **queue** the new asks clearly, **begin working on them yourself** (scoping, design, prep, or direct implementation of unblocked work), and **delegate queued items to Betas/Pups as active slots free up**.
+
+## Fast Escalation (No Wheel-Spinning)
+
+A stuck agent that keeps retrying the same failing command burns the whole team's budget and delays every
+downstream thread. Escalate early instead: an answered question is cheap, a spinning Pup is not.
+
+- **Pups.** Stop immediately on unexpected errors, missing files/dependencies, ambiguous requirements, or
+  **2 failed attempts on the same fix/test**. Do not keep retrying. Preserve the partial work, then end your
+  turn with a concise block starting with `STATUS: BLOCKED`, containing:
+
+  1. `Done so far:` — what was completed.
+  2. `Blocker:` — the exact error or unexpected finding.
+  3. `Question for Beta:` — the concrete 1-2 questions (or options) you need to proceed.
+
+  `howl` and `packrun.ps1` detect that marker, record `status: "blocked"` plus a `blocker_summary` in the run's
+  meta file, and still exit `0`, so the escalation shows up in WolfeDen as a warm amber **`Blocked`** badge rather
+  than a crash.
+
+- **Betas.** Answer blocked Pups quickly and resume them **in place** — keep the Pup's transcript instead of
+  discarding its context and starting over:
+
+  ```bash
+  howl run --resume <session_id> --run-id <run_id> --task-file <answer-brief.md>
+  ```
+
+  If a Beta itself hits an unexpected blocker or needs an Alpha decision, escalate immediately rather than
+  spinning wheels — set your sidebar preview so Alpha sees it:
+
+  ```bash
+  python <wolfepack-path>/scripts/set-preview.py --kind blocked "Blocked: <what is blocking progress>"
+  ```
+
+- **Alphas.** Respond to blocked Betas and Pups promptly, or make the architectural call yourself, so
+  downstream threads stay unblocked. A `blocked` run is an intentional stop-early escalation, not a failure:
+  answer the question and resume the same session.

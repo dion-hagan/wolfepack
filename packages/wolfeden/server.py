@@ -1406,7 +1406,215 @@ def _set_thread_preview(thread_id, text, kind=None):
     if raw_tid != canonical_tid:
         payload["alias_id"] = raw_tid
     _SIDEBAR_SSE_HUB.publish("preview", payload)
+    if cleaned_text and norm_kind == "blocked":
+        try:
+            _escalate_blocked_child_to_parent(
+                canonical_tid,
+                cleaned_text,
+                reason="preview_blocked",
+                async_dispatch=True,
+            )
+        except Exception:
+            pass
     return payload
+
+
+# --- Fast Pup <-> Beta Blocked Escalation Hook -------------------------------------------------
+_BLOCKED_ESCALATION_STATUSES = ("blocked", "needs_input")
+_ESCALATION_RECENCY_SECONDS = 300.0
+_ESCALATION_LOCK = threading.Lock()
+_ESCALATION_DEDUPE = {}
+_KNOWN_THREAD_STATUSES = {}
+
+
+def _reset_escalation_state():
+    """Clear dedupe + known-status caches (test isolation hook)."""
+    with _ESCALATION_LOCK:
+        _ESCALATION_DEDUPE.clear()
+        _KNOWN_THREAD_STATUSES.clear()
+
+
+def _resolve_parent_thread_id(child_meta):
+    """Resolve a child thread's canonical parent thread id (or None)."""
+    if not isinstance(child_meta, dict):
+        return None
+    self_ids = set()
+    raw_id = str(child_meta.get("id") or "").strip()
+    if raw_id:
+        self_ids.add(raw_id)
+        self_ids.add(_canonical_id_for_alias(raw_id))
+    raw_run = str(child_meta.get("run_id") or "").strip()
+    if raw_run:
+        self_ids.add(raw_run)
+        self_ids.add("harness:" + raw_run)
+        self_ids.add(_canonical_id_for_alias("harness:" + raw_run))
+    raw_sid = str(child_meta.get("session_id") or "").strip()
+    if raw_sid:
+        self_ids.add(raw_sid)
+        self_ids.add("claude:" + raw_sid)
+        self_ids.add(_canonical_id_for_alias("claude:" + raw_sid))
+    for field in ("parent_id", "parent_session_id"):
+        raw = child_meta.get(field)
+        if not isinstance(raw, str):
+            continue
+        raw = raw.strip()
+        if not raw or raw in self_ids:
+            continue
+        if ":" in raw:
+            canon = _canonical_id_for_alias(raw)
+        else:
+            meta_path, _ = _find_harness_files(raw)
+            if meta_path.is_file():
+                canon = _canonical_id_for_alias("harness:" + raw)
+            else:
+                with _ALIAS_MAP_LOCK:
+                    has_harness_alias = ("harness:" + raw) in _ALIAS_TO_CANONICAL
+                    has_claude_alias = ("claude:" + raw) in _ALIAS_TO_CANONICAL
+                if has_harness_alias:
+                    canon = _canonical_id_for_alias("harness:" + raw)
+                else:
+                    prefixed = _canonical_id_for_alias("claude:" + raw)
+                    if prefixed != ("claude:" + raw) or has_claude_alias:
+                        canon = prefixed
+                    else:
+                        plain = _canonical_id_for_alias(raw)
+                        canon = plain if plain != raw else ("claude:" + raw)
+        if not canon or canon in self_ids:
+            continue
+        return canon
+    return None
+
+
+def _deliver_parent_escalation(parent_tid, message_text, event_payload=None):
+    """Module-level delivery hook so tests can patch it and notify_parent_on_done can reuse it."""
+    if DEMO_MODE:
+        return (False, "demo mode")
+    return _deliver_bridge_message_to_thread(parent_tid, message_text)
+
+
+def _escalate_blocked_child_to_parent(child_id, summary="", *, reason="blocked", child_meta=None, async_dispatch=True):
+    """Escalate a blocked child thread to its parent as a bridge message + SSE event."""
+    canonical_tid = _canonical_id_for_alias(str(child_id or "").strip())
+    if not canonical_tid:
+        return None
+    if child_meta is None:
+        try:
+            source, key = _decode_session_id(canonical_tid)
+            child_meta, _items, _total = _session_items(source, key, 0)
+        except (ValueError, LookupError, OSError):
+            return None
+    if not isinstance(child_meta, dict):
+        return None
+    parent_tid = _resolve_parent_thread_id(child_meta)
+    if not parent_tid:
+        return None
+
+    summary_text = _sanitize_preview_text(
+        summary or child_meta.get("blocker_summary") or child_meta.get("last_assistant_snippet") or ""
+    )
+    norm_reason = str(reason or "blocked").strip().lower()
+    dedupe_key = (canonical_tid, norm_reason, summary_text)
+    now_mono = time.monotonic()
+    with _ESCALATION_LOCK:
+        last_seen = _ESCALATION_DEDUPE.get(dedupe_key)
+        if last_seen is not None and (now_mono - last_seen) < _ESCALATION_RECENCY_SECONDS:
+            return {"escalated": False, "deduped": True, "parent_id": parent_tid}
+        _ESCALATION_DEDUPE[dedupe_key] = now_mono
+        if len(_ESCALATION_DEDUPE) > 500:
+            cutoff = now_mono - _ESCALATION_RECENCY_SECONDS
+            for k in [k for k, v in _ESCALATION_DEDUPE.items() if v < cutoff]:
+                _ESCALATION_DEDUPE.pop(k, None)
+
+    resume_hint = ""
+    if child_meta.get("source") == "harness" and child_meta.get("session_id") and child_meta.get("run_id"):
+        resume_hint = "howl run --resume %s --run-id %s" % (
+            child_meta["session_id"],
+            child_meta["run_id"],
+        )
+
+    event_payload = {
+        "child_id": canonical_tid,
+        "parent_id": parent_tid,
+        "child_role": child_meta.get("role") or "pup",
+        "child_title": child_meta.get("display_title") or child_meta.get("label") or canonical_tid,
+        "reason": norm_reason,
+        "summary": summary_text,
+        "resume_hint": resume_hint,
+        "timestamp": _iso(_utcnow()),
+    }
+    _SIDEBAR_SSE_HUB.publish("escalation", event_payload)
+
+    lines = [
+        "[Blocked Escalation] %s (%s, %s) is %s." % (
+            event_payload["child_title"],
+            event_payload["child_role"],
+            canonical_tid,
+            event_payload["reason"],
+        )
+    ]
+    if summary_text:
+        lines.append("Blocker: " + summary_text)
+    if resume_hint:
+        lines.append("Resume with: " + resume_hint)
+    message_text = "\n".join(lines)
+
+    if async_dispatch:
+        def _run_dispatch():
+            try:
+                _deliver_parent_escalation(parent_tid, message_text, event_payload)
+            except Exception:
+                pass
+
+        threading.Thread(target=_run_dispatch, name="wolfeden-escalate", daemon=True).start()
+        return {"escalated": True, "deduped": False, "parent_id": parent_tid, "event": event_payload, "async": True}
+
+    ok, err = _deliver_parent_escalation(parent_tid, message_text, event_payload)
+    return {
+        "escalated": True,
+        "deduped": False,
+        "parent_id": parent_tid,
+        "event": event_payload,
+        "delivered": bool(ok),
+        "delivery_error": err or "",
+    }
+
+
+def _observe_blocked_status_transition(session_obj, prev_status=None, *, async_dispatch=True):
+    """Escalate when a session object newly enters a blocked/needs_input status."""
+    if not isinstance(session_obj, dict):
+        return None
+    cid = str(session_obj.get("id") or "").strip()
+    if not cid:
+        return None
+    cur_status = str(session_obj.get("status") or "").strip().lower()
+    with _ESCALATION_LOCK:
+        recorded = _KNOWN_THREAD_STATUSES.get(cid)
+        prior = str(prev_status).strip().lower() if prev_status is not None else recorded
+        _KNOWN_THREAD_STATUSES[cid] = cur_status
+        if len(_KNOWN_THREAD_STATUSES) > 2000:
+            for k in list(_KNOWN_THREAD_STATUSES.keys())[:500]:
+                _KNOWN_THREAD_STATUSES.pop(k, None)
+    if cur_status not in _BLOCKED_ESCALATION_STATUSES:
+        return None
+    if prior in _BLOCKED_ESCALATION_STATUSES:
+        return None
+    if prior is None:
+        dt = _parse_ts(session_obj.get("updated_at") or session_obj.get("finished_at"))
+        if dt is None or (_utcnow() - dt).total_seconds() > _ESCALATION_RECENCY_SECONDS:
+            return None
+    summary = (
+        session_obj.get("blocker_summary")
+        or session_obj.get("status_preview")
+        or session_obj.get("last_assistant_snippet")
+        or ""
+    )
+    return _escalate_blocked_child_to_parent(
+        cid,
+        summary=summary,
+        reason=cur_status,
+        child_meta=session_obj,
+        async_dispatch=async_dispatch,
+    )
 
 
 def _set_thread_title(thread_id, title):
@@ -3162,6 +3370,7 @@ def _enrich_harness_entry(meta, key):
         raw_u = last_u if last_u is not None else live_u
         is_sampled = False
     actual_model = str(meta_dict.get("actual_model") or "").strip() or _harness_actual_model(events_path)
+    blocker_summary = _sanitize_preview_text(meta_dict.get("blocker_summary") or "")
     requested_target = resolved_model or model
     model_mismatch = bool(actual_model and not _models_match(requested_target, actual_model, requested_alias=model or ""))
     mismatch_detail = ""
@@ -3244,6 +3453,7 @@ def _enrich_harness_entry(meta, key):
         "alpha_id": meta_dict.get("alpha_id") or None,
         "project_id": meta_dict.get("project_id") or None,
         "last_assistant_snippet": _harness_last_assistant_snippet(events_path),
+        "blocker_summary": blocker_summary,
         "can_reply": bool(cwd and (session_id or status != "running")),
         "can_stop": bool(status == "running"),
     }
@@ -4460,6 +4670,11 @@ def _list_sessions():
             s["status_preview_kind"] = preview_entry["kind"]
             s["status_preview_updated_at"] = preview_entry["updated_at"]
             s["status_preview_is_fallback"] = False
+        elif s.get("blocker_summary"):
+            s["status_preview"] = s["blocker_summary"]
+            s["status_preview_kind"] = "blocked"
+            s["status_preview_updated_at"] = s.get("updated_at")
+            s["status_preview_is_fallback"] = True
         elif s.get("last_assistant_snippet"):
             s["status_preview"] = s["last_assistant_snippet"]
             s["status_preview_kind"] = "snippet"
@@ -4470,6 +4685,10 @@ def _list_sessions():
             s["status_preview_kind"] = ""
             s["status_preview_updated_at"] = None
             s["status_preview_is_fallback"] = False
+        try:
+            _observe_blocked_status_transition(s, async_dispatch=True)
+        except Exception:
+            pass
         if s.get("id"):
             canon_id = str(s["id"])
             for aid in (s.get("alias_ids") or ()):
@@ -6731,6 +6950,11 @@ def _session_items(source, key, after):
         meta["status_preview_kind"] = preview_entry["kind"]
         meta["status_preview_updated_at"] = preview_entry["updated_at"]
         meta["status_preview_is_fallback"] = False
+    elif meta.get("blocker_summary"):
+        meta["status_preview"] = meta["blocker_summary"]
+        meta["status_preview_kind"] = "blocked"
+        meta["status_preview_updated_at"] = meta.get("updated_at")
+        meta["status_preview_is_fallback"] = True
     else:
         fallback_snippet = str(meta.get("last_assistant_snippet") or "").strip()
         if not fallback_snippet:
@@ -11334,6 +11558,11 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 ):
                     send_frame("items", {"meta": meta, "items": new_items, "total": new_total})
                     cursor = new_total
+                    if cur_status != prev_status and str(cur_status or "").strip().lower() in _BLOCKED_ESCALATION_STATUSES:
+                        try:
+                            _observe_blocked_status_transition(meta, prev_status=prev_status, async_dispatch=True)
+                        except Exception:
+                            pass
                     prev_status = cur_status
                     prev_approval_sig = cur_approval_sig
                     prev_preview_sig = cur_preview_sig

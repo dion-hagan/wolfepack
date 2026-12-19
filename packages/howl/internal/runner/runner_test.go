@@ -288,6 +288,24 @@ func TestApplyHeadlessGuardrailInjectsOnceAndSkipsPlanOrResume(t *testing.T) {
 	if got := applyHeadlessGuardrail(already, "acceptEdits", ""); got != already {
 		t.Errorf("expected an already-guarded prompt to be left untouched")
 	}
+
+	// The escalation contract rides along with the guardrail: a headless Pup
+	// that cannot proceed must stop and say so in a parseable block.
+	if !strings.Contains(fresh, "[HEADLESS PUP GUARDRAIL:") {
+		t.Errorf("expected the guardrail prefix to stay intact: %q", fresh)
+	}
+	for _, want := range []string{
+		"2 failed attempts",
+		"STOP immediately",
+		"STATUS: BLOCKED",
+		"Done so far:",
+		"Blocker:",
+		"Question for Beta:",
+	} {
+		if !strings.Contains(fresh, want) {
+			t.Errorf("guardrail hint is missing %q: %q", want, fresh)
+		}
+	}
 }
 
 // --- 4. buildWrapUpArgs --------------------------------------------------
@@ -448,6 +466,12 @@ func TestResolveFinalStatusTable(t *testing.T) {
 		{"clean exit with empty output", 0, false, false, 0, "", "failed"},
 		{"real error with output", 2, false, false, 0, "partial text", "failed"},
 		{"non-zero exit that also hit max turns", 1, true, true, 0, "", "failed"},
+		{"clean exit that escalated", 0, false, false, 0, "STATUS: BLOCKED\nBlocker: no such file", "blocked"},
+		{"clean exit with bold escalation", 0, false, false, 0, "**STATUS: BLOCKED**", "blocked"},
+		{"clean exit whose prose only mentions the marker", 0, false, false, 0, "I avoided STATUS: BLOCKED here.", "done"},
+		{"max turns with a successful wrap-up that escalated", 1, true, true, 0, "STATUS: BLOCKED\nBlocker: blocked on creds", "blocked"},
+		{"failed wrap-up that escalated stays failed", 1, true, true, 1, "STATUS: BLOCKED", "failed"},
+		{"error exit that escalated stays failed", 2, false, false, 0, "STATUS: BLOCKED", "failed"},
 	}
 	for _, tc := range cases {
 		got := resolveFinalStatus(tc.exitCode, tc.hitMaxTurns, tc.wrapAttempted, tc.wrapExitCode, tc.out)
@@ -455,6 +479,125 @@ func TestResolveFinalStatusTable(t *testing.T) {
 			t.Errorf("%s: resolveFinalStatus(%d, %v, %v, %d, %q) = %q, want %q",
 				tc.name, tc.exitCode, tc.hitMaxTurns, tc.wrapAttempted, tc.wrapExitCode, tc.out, got, tc.want)
 		}
+	}
+}
+
+// --- 6b. extractBlockedSummary -------------------------------------------
+
+func TestExtractBlockedSummary(t *testing.T) {
+	cases := []struct {
+		name     string
+		in       string
+		wantOK   bool
+		wantText string
+	}{
+		{
+			name:     "plain marker with a body",
+			in:       "Did some work.\nSTATUS: BLOCKED\nDone so far: scaffold\nBlocker: missing dep\nQuestion for Beta: skip or vendor?",
+			wantOK:   true,
+			wantText: "Done so far: scaffold Blocker: missing dep Question for Beta: skip or vendor?",
+		},
+		{
+			name:     "bold marker with an inline body",
+			in:       "**STATUS: BLOCKED**: cannot resolve import",
+			wantOK:   true,
+			wantText: "cannot resolve import",
+		},
+		{
+			name:     "lowercase marker",
+			in:       "status: blocked - waiting on the API key",
+			wantOK:   true,
+			wantText: "waiting on the API key",
+		},
+		{
+			name:     "marker with nothing after it",
+			in:       "Some prose.\nSTATUS: BLOCKED\n\n   \n",
+			wantOK:   true,
+			wantText: "Blocked (see final report)",
+		},
+		{
+			name:     "no marker at all",
+			in:       "All good, everything finished.",
+			wantOK:   false,
+			wantText: "",
+		},
+		{
+			name:     "marker only mentioned mid-sentence",
+			in:       "The rule says a line like I will emit STATUS: BLOCKED when stuck.",
+			wantOK:   false,
+			wantText: "",
+		},
+		{
+			name:     "empty text",
+			in:       "",
+			wantOK:   false,
+			wantText: "",
+		},
+	}
+	for _, tc := range cases {
+		got, ok := extractBlockedSummary(tc.in)
+		if ok != tc.wantOK {
+			t.Errorf("%s: ok = %v, want %v (summary %q)", tc.name, ok, tc.wantOK, got)
+			continue
+		}
+		if !tc.wantOK {
+			if got != "" {
+				t.Errorf("%s: expected an empty summary on no match, got %q", tc.name, got)
+			}
+			continue
+		}
+		if got != tc.wantText {
+			t.Errorf("%s: summary = %q, want %q", tc.name, got, tc.wantText)
+		}
+	}
+
+	// CRLF endings and collapsed whitespace survive the flattening.
+	crlf, ok := extractBlockedSummary("prose\r\nSTATUS: BLOCKED\r\nBlocker:   line one\r\n   line two   ")
+	if !ok {
+		t.Fatalf("expected a CRLF report to be recognised")
+	}
+	if crlf != "Blocker: line one line two" {
+		t.Errorf("expected CRLF + whitespace runs collapsed, got %q", crlf)
+	}
+
+	// A long report is capped so the meta file stays readable.
+	long, ok := extractBlockedSummary("STATUS: BLOCKED\nBlocker: " + strings.Repeat("x", 400))
+	if !ok {
+		t.Fatalf("expected a long report to be recognised")
+	}
+	if n := len([]rune(long)); n > 240 {
+		t.Errorf("expected the summary capped at 240 runes, got %d", n)
+	}
+	if !strings.HasSuffix(long, "...") {
+		t.Errorf("expected a truncated summary to end in an ellipsis, got %q", long)
+	}
+
+	// Exactly-at-the-limit text is left alone.
+	exact, _ := extractBlockedSummary("STATUS: BLOCKED\n" + strings.Repeat("y", 240-15))
+	if strings.HasSuffix(exact, "...") {
+		t.Errorf("expected a 240-rune summary to be untouched, got %q", exact)
+	}
+}
+
+// --- 6c. Meta JSON shape for the blocker summary -------------------------
+
+func TestMetaBlockerSummaryJSONMarshaling(t *testing.T) {
+	blocked := Meta{RunID: "r1", Label: "blocked run", Status: "blocked", BlockerSummary: "Blocker: missing dep"}
+	raw, err := json.Marshal(&blocked)
+	if err != nil {
+		t.Fatalf("marshal blocked meta: %v", err)
+	}
+	if !strings.Contains(string(raw), `"blocker_summary":"Blocker: missing dep"`) {
+		t.Errorf("expected blocker_summary in the meta JSON, got %s", raw)
+	}
+
+	done := Meta{RunID: "r2", Label: "done run", Status: "done"}
+	raw, err = json.Marshal(&done)
+	if err != nil {
+		t.Fatalf("marshal done meta: %v", err)
+	}
+	if strings.Contains(string(raw), "blocker_summary") {
+		t.Errorf("expected an empty blocker_summary to be omitted, got %s", raw)
 	}
 }
 
