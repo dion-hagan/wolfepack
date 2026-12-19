@@ -279,6 +279,107 @@ def _prepend_alpha_standing_rule(prompt, tier):
     return _ALPHA_STANDING_RULE_NOTICE + "\n\n" + text
 
 
+def _build_project_seat_preamble(proj, alpha_obj):
+    """Frame the Project Lead Alpha Seat for one project-scoped Alpha thread.
+
+    Deliberately contains no "@" character: mention routing must never trigger on
+    this preamble.
+    """
+    proj = proj if isinstance(proj, dict) else {}
+    alpha_obj = alpha_obj if isinstance(alpha_obj, dict) else {}
+    handle = str(alpha_obj.get("handle") or proj.get("lead_alpha_handle") or "").strip().lstrip("@").lower()
+    name = str(alpha_obj.get("name") or handle or "Alpha").strip()
+    lines = ["[Project Lead Alpha Seat]"]
+    lines.append("Alpha persona: %s (handle: %s)" % (name, handle or "unassigned"))
+    gender = str(alpha_obj.get("gender") or "").strip()
+    if gender:
+        lines.append("Gender/pronouns: %s" % gender)
+    traits = alpha_obj.get("traits") or []
+    if isinstance(traits, str):
+        traits = [t.strip() for t in traits.split(",") if t.strip()]
+    if isinstance(traits, (list, tuple)) and traits:
+        lines.append("Traits: %s" % ", ".join(str(t) for t in traits))
+    persona_prompt = str(alpha_obj.get("persona_prompt") or "").strip()
+    if persona_prompt:
+        lines.append("Persona prompt: %s" % persona_prompt)
+    lines.append("Project: %s (id: %s, slug: %s)" % (
+        str(proj.get("name") or ""),
+        str(proj.get("id") or ""),
+        str(proj.get("slug") or ""),
+    ))
+    lines.append("Project root cwd: %s" % str(proj.get("root_cwd") or proj.get("cwd") or ""))
+    lines.append("Isolation mode: %s" % str(proj.get("isolation_mode") or "write_fenced"))
+    lines.append("Model stack id: %s" % str(proj.get("model_stack_id") or "claude"))
+    repo_slug = str(proj.get("repo_slug") or "").strip()
+    if repo_slug:
+        lines.append("Repo slug: %s" % repo_slug)
+    check_cmd = str(proj.get("check_cmd") or "").strip()
+    if check_cmd:
+        lines.append("Check command: %s" % check_cmd)
+    lines.append(
+        "This seat is scoped strictly to this project: coordinate only this project's threads, "
+        "Pups and memory, and never leak memory, threads or context across projects."
+    )
+    return "\n".join(lines).replace("@", "(at)")
+
+
+def _resolve_project_alpha_model(proj, alpha_obj, requested_model=None):
+    """Pick the Alpha-slot model for a project seat launch."""
+    requested = "" if requested_model is None else str(requested_model).strip()
+    if requested and _is_valid_run_model(requested):
+        return requested
+    proj = proj if isinstance(proj, dict) else {}
+    alpha_obj = alpha_obj if isinstance(alpha_obj, dict) else {}
+    stack_id = str(proj.get("model_stack_id") or "claude").strip() or "claude"
+    try:
+        profiles = _providers.load_profiles_state().get("profiles") or []
+    except Exception:
+        profiles = []
+    for profile in profiles:
+        if not isinstance(profile, dict):
+            continue
+        if str(profile.get("id") or "").strip() != stack_id:
+            continue
+        slot_model = (profile.get("slots") or {}).get("alpha")
+        if _is_valid_run_model(slot_model):
+            return str(slot_model).strip()
+        break
+    fallback = alpha_obj.get("model")
+    if _is_valid_run_model(fallback):
+        return str(fallback).strip()
+    return "claude-opus"
+
+
+def _inject_project_memory_preamble(prompt_body, project_id):
+    """Prepend the project's bounded memory preamble to a launch prompt body."""
+    pid = "" if project_id is None else str(project_id).strip()
+    if not pid:
+        return prompt_body
+    body = "" if prompt_body is None else str(prompt_body)
+    try:
+        proj = _projects.get_project(pid)
+    except Exception:
+        return body
+    if proj is None:
+        return body
+    try:
+        preamble = _memory.render_project_memory_preamble(
+            proj["id"],
+            project_name=proj.get("name") or "",
+            root_cwd=proj.get("root_cwd") or proj.get("cwd"),
+            projects_dir=_projects._resolve_projects_dir(),
+        )
+    except Exception:
+        return body
+    if not preamble or preamble in body:
+        return body
+    if body.startswith(_ALPHA_STANDING_RULE_NOTICE):
+        rest = body[len(_ALPHA_STANDING_RULE_NOTICE):].lstrip("\n")
+        tail = ("\n\n" + rest) if rest else ""
+        return _ALPHA_STANDING_RULE_NOTICE + "\n\n" + preamble + tail
+    return preamble + "\n\n" + body
+
+
 def _strip_nul_bytes(text):
     """Remove embedded NUL bytes, which subprocess.Popen rejects on every platform."""
     if text is None:
@@ -8956,6 +9057,12 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             if path == "/api/projects" and len(parts) == 2:
                 self._json(200, {"projects": [], "thread_projects": {}})
                 return
+            if path == "/api/projects/directory" and len(parts) == 3:
+                self._json(200, {"projects": []})
+                return
+            if len(parts) == 4 and parts[:2] == ["api", "projects"] and parts[3] == "memory":
+                self._json(404, {"error": "project not found"})
+                return
             if path == "/api/permissions" and len(parts) == 2:
                 scope_d = str(query.get("scope", ["user"])[0] or "user").strip().lower()
                 if scope_d not in _permissions.VALID_SCOPES:
@@ -9028,6 +9135,21 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 "projects": _projects.enrich_projects(st_proj, _list_sessions()),
                 "thread_projects": st_proj["thread_projects"],
             })
+            return
+        if path == "/api/projects/directory" and len(parts) == 3:
+            self._json(200, {"projects": _projects.list_projects_directory()})
+            return
+        if len(parts) == 4 and parts[:2] == ["api", "projects"] and parts[3] == "memory":
+            proj = _projects.get_project(urllib.parse.unquote(parts[2]))
+            if proj is None:
+                self._json(404, {"error": "project not found"})
+                return
+            mem = _memory.load_project_memory(
+                proj["id"],
+                root_cwd=proj.get("root_cwd") or proj.get("cwd"),
+                projects_dir=_projects._resolve_projects_dir(),
+            )
+            self._json(200, {"ok": True, **mem})
             return
         if len(parts) == 3 and parts[:2] == ["api", "councils"]:
             c_obj = _council.get_council(parts[2])
@@ -9446,6 +9568,59 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             pass
         except Exception as exc:
             self.log_message("PATCH %s failed: %r", self.path, exc)
+            try:
+                self._json(500, {"error": "internal error"})
+            except Exception:
+                pass
+
+    def do_PUT(self):
+        try:
+            path, parts, _query = self._route()
+            if len(parts) == 4 and parts[:2] == ["api", "projects"] and parts[3] == "memory":
+                if DEMO_MODE:
+                    self._json(403, {"error": "read-only in demo mode"})
+                    return
+                try:
+                    payload = self._read_json_body()
+                except (ValueError, UnicodeDecodeError):
+                    self._json(400, {"error": "invalid JSON body"})
+                    return
+                proj = _projects.get_project(urllib.parse.unquote(parts[2]))
+                if proj is None:
+                    self._json(404, {"error": "project not found"})
+                    return
+                content = payload.get("content")
+                if not isinstance(content, str):
+                    self._json(400, {"error": "content must be a string"})
+                    return
+                try:
+                    mem = _memory.save_project_memory(
+                        proj["id"],
+                        content,
+                        budget=payload.get("budget"),
+                        force=bool(payload.get("force", False)),
+                        root_cwd=proj.get("root_cwd") or proj.get("cwd"),
+                        projects_dir=_projects._resolve_projects_dir(),
+                    )
+                except _memory.BudgetExceededError as exc:
+                    self._json(422, {
+                        "error": str(exc),
+                        "code": "BUDGET_EXCEEDED",
+                        "tokens": exc.tokens,
+                        "budget": exc.budget,
+                        "overflow": exc.overflow,
+                    })
+                    return
+                except ValueError as exc:
+                    self._json(400, {"error": str(exc)})
+                    return
+                self._json(200, {"ok": True, **mem})
+                return
+            self._json(404, {"error": "not found"})
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            pass
+        except Exception as exc:
+            self.log_message("PUT %s failed: %r", self.path, exc)
             try:
                 self._json(500, {"error": "internal error"})
             except Exception:
@@ -10039,6 +10214,60 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 "projects": _projects.enrich_projects(st_proj, _list_sessions()),
                 "thread_projects": st_proj["thread_projects"],
             })
+            return
+        if len(parts) == 4 and parts[:2] == ["api", "projects"] and parts[3] == "stack-proposal":
+            if DEMO_MODE:
+                self._json(403, {"error": "read-only in demo mode"})
+                return
+            proposed_stack_id = str(payload.get("proposed_stack_id") or "").strip()
+            if proposed_stack_id:
+                profiles = _providers.load_profiles_state().get("profiles") or []
+                known_ids = {str(p.get("id") or "") for p in profiles if isinstance(p, dict)}
+                if known_ids and proposed_stack_id not in known_ids:
+                    self._json(400, {"error": "unknown model stack: %s" % proposed_stack_id})
+                    return
+            try:
+                proj, st_proj = _projects.propose_model_stack(urllib.parse.unquote(parts[2]), payload)
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)})
+                return
+            except LookupError:
+                self._json(404, {"error": "project not found"})
+                return
+            self._json(201, {
+                "ok": True,
+                "project": proj,
+                "proposal": proj["pending_stack_proposal"],
+                "projects": _projects.enrich_projects(st_proj, _list_sessions()),
+            })
+            return
+        if len(parts) == 5 and parts[:2] == ["api", "projects"] and parts[3:] == ["stack-proposal", "resolve"]:
+            if DEMO_MODE:
+                self._json(403, {"error": "read-only in demo mode"})
+                return
+            try:
+                proj, resolved_prop, st_proj = _projects.resolve_model_stack_proposal(
+                    urllib.parse.unquote(parts[2]), payload.get("decision"), note=str(payload.get("note") or "")
+                )
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)})
+                return
+            except LookupError:
+                self._json(404, {"error": "project not found"})
+                return
+            self._json(200, {
+                "ok": True,
+                "decision": resolved_prop["status"],
+                "project": proj,
+                "proposal": resolved_prop,
+                "projects": _projects.enrich_projects(st_proj, _list_sessions()),
+            })
+            return
+        if len(parts) == 5 and parts[:2] == ["api", "projects"] and parts[3:] == ["seat", "launch"]:
+            if DEMO_MODE:
+                self._json(403, {"error": "read-only in demo mode"})
+                return
+            self._post_project_seat_launch(urllib.parse.unquote(parts[2]), payload)
             return
         if len(parts) == 4 and parts[:2] == ["api", "councils"] and parts[3] == "message":
             try:
@@ -11561,246 +11790,321 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             self._json(500, {"error": "could not start worker: %s" % exc})
 
     def _post_launch(self, payload):
-        model = payload.get("model")
-        cwd = payload.get("cwd")
-        mode = payload.get("permission_mode")
-        effort = str(payload.get("effort") or "").strip()
-        label = payload.get("label")
-        prompt = payload.get("prompt")
-        tier = str(payload.get("tier") or "pup").strip().lower()
-        if tier not in ("pup", "beta", "alpha"):
-            tier = "pup"
-        alpha_profile = payload.get("alpha_profile") if isinstance(payload.get("alpha_profile"), dict) else {}
-        if not _is_valid_run_model(model):
-            self._json(400, {"error": "invalid model"})
-            return
-        if mode not in ALLOWED_PERMISSION_MODES:
-            self._json(400, {"error": "invalid permission_mode"})
-            return
-        if effort not in ALLOWED_EFFORTS:
-            self._json(400, {"error": "invalid effort"})
-            return
-        if not isinstance(prompt, str) or not prompt.strip():
-            self._json(400, {"error": "prompt is required"})
-            return
-        if not isinstance(cwd, str) or not pathlib.Path(cwd).is_dir():
-            self._json(400, {"error": "cwd does not exist"})
-            return
-        if not isinstance(label, str):
-            label = ""
-        try:
-            parent_id = _clean_optional_parent_ref(payload.get("parent_id"), "parent_id")
-            parent_session_id = _clean_optional_parent_ref(payload.get("parent_session_id"), "parent_session_id")
-        except ValueError as exc:
-            self._json(400, {"error": str(exc)})
-            return
-        if tier == "alpha" and (parent_id or parent_session_id):
-            self._json(400, {"error": "alpha sessions cannot have a parent"})
-            return
+        status, resp = _execute_launch(payload)
+        self._json(status, resp)
 
-        run_id = _new_run_id()
-        canonical_self = "harness:%s" % run_id
-        if parent_id == canonical_self:
-            self._json(400, {"error": "invalid parent_id"})
+    def _post_project_seat_launch(self, project_id, payload):
+        proj = _projects.get_project(project_id)
+        if proj is None:
+            self._json(404, {"error": "project not found"})
             return
-        if parent_session_id == canonical_self:
-            self._json(400, {"error": "invalid parent_session_id"})
+        handle = str(payload.get("lead_alpha_handle") or proj.get("lead_alpha_handle") or "").strip().lstrip("@").lower()
+        if not handle:
+            self._json(400, {"error": "project has no lead_alpha_handle configured"})
             return
-        registered_alpha = None
-        if tier == "alpha":
-            self_init = bool(alpha_profile.get("self_init", False))
-            a_name = str(alpha_profile.get("name") or "").strip()
-            a_handle = str(alpha_profile.get("handle") or "").strip()
-            a_gender = str(alpha_profile.get("gender") or "neutral").strip()
-            a_traits = alpha_profile.get("traits") or []
-            if isinstance(a_traits, str):
-                a_traits = [x.strip() for x in a_traits.split(",") if x.strip()]
-            if not self_init and a_name:
-                try:
-                    registered_alpha = _council.upsert_alpha({
-                        "handle": a_handle or None,
-                        "name": a_name,
-                        "gender": a_gender or "neutral",
-                        "traits": a_traits,
-                        "model": model,
-                        "pack_id": _providers.session_pack_id({"model": model}),
-                        "self_init": False,
+        alpha_obj = _council.find_alpha(handle)
+        if alpha_obj is None:
+            self._json(404, {"error": "alpha persona not found: %s" % handle})
+            return
+        if not bool(payload.get("force_new")):
+            existing_tid = str(proj.get("lead_thread_id") or "").strip()
+            cur_handle = str(proj.get("lead_alpha_handle") or "").strip().lower()
+            if existing_tid and (not payload.get("lead_alpha_handle") or handle == cur_handle):
+                st_cur = _projects.load_projects_state()
+                tp_map = st_cur.get("thread_projects") or {}
+                dead_statuses = ("stopped", "failed", "error", "killed", "cancelled", "canceled")
+                for s in _list_sessions():
+                    if s.get("id") != existing_tid and existing_tid not in (s.get("alias_ids") or ()):
+                        continue
+                    if s.get("archived"):
+                        continue
+                    if str(s.get("status") or "").lower() in dead_statuses:
+                        continue
+                    mapped_pid = tp_map.get(s.get("id"))
+                    if mapped_pid and mapped_pid != proj["id"]:
+                        continue
+                    self._json(200, {
+                        "ok": True,
+                        "reused": True,
+                        "id": s["id"],
+                        "thread_id": s["id"],
+                        "project": proj,
+                        "alpha": alpha_obj,
                     })
-                    if not label:
-                        label = registered_alpha["name"]
-                except ValueError as exc:
-                    self._json(400, {"error": str(exc)})
                     return
-            if self_init:
-                if not label:
-                    label = a_name or "Alpha (/init)"
-                taken_handles = ", ".join(("@" + str(a.get("handle"))) for a in _council.list_alphas() if a.get("handle")) or "@wolfe, @neon, @codex"
-                init_note = (
-                    "[Wolfepack /init Onboarding]\n"
-                    "You are a newly created Alpha strategist in WolfeDen. Follow skills/init/SKILL.md: "
-                    "choose (or confirm with the user) your Alpha name, lowercase @handle, gender/pronouns, "
-                    "and 3-5 personality traits, then register yourself via POST http://127.0.0.1:4100/api/alphas "
-                    "(or update ~/.claude/wolfeden-alphas.json preserving existing alphas) using model '" + str(model) + "'. "
-                    "Include \"thread_id\": \"harness:" + run_id + "\" in that POST so WolfeDen renames this thread to your Alpha name. "
-                    "Taken handles currently in roster: " + taken_handles + ".\n\n"
-                )
-                prompt = init_note + prompt
-
-        sg_now = _compute_spend_guard()
-        act_fo = (sg_now.get("failover_policy") or {}).get("active_failover")
-        if not payload.get("force_api") and act_fo:
-            exhausted_stop = bool(act_fo.get("exhausted") and act_fo.get("action") == "handoff_and_stop")
-            claude_blocked = bool(act_fo.get("from_profile_id") == "claude" and str(model).startswith("claude-") and not (act_fo.get("exhausted") and act_fo.get("action") == "continue_api"))
-            if exhausted_stop or claude_blocked:
-                self._json(409, {
-                    "error": "Failover is active (%s); launching a new Claude subscription session is paused to prevent API overage." % (act_fo.get("to_profile_name") or "handed off"),
-                    "failover_blocked": True,
-                    "failover": act_fo,
-                    "can_override": True,
-                })
-                return
-        cfg = _read_wolfeden_config()
-        routing_pol = _providers.sanitize_routing_policy(cfg.get("routing_policy"))
-        route = _providers.resolve_execution_route(model, routing_policy=routing_pol)
-        if route.get("blocked"):
-            self._json(409, {
-                "error": route.get("reason") or "Routing blocked by policy.",
-                "code": "ROUTING_BLOCKED",
-                "preflight": route,
-            })
+        cwd = str(proj.get("root_cwd") or proj.get("cwd") or "").strip()
+        if not cwd or not pathlib.Path(cwd).is_dir():
+            self._json(400, {"error": "project root_cwd does not exist"})
             return
-        if route.get("requires_confirmation") and not payload.get("confirm_api_fallback"):
-            self._json(409, {
-                "error": route.get("warning") or "Confirmation required before using paid OpenRouter API credits.",
-                "code": "API_FALLBACK_CONFIRM_REQUIRED",
-                "preflight": route,
-            })
-            return
-
-        eff_model = route.get("effective_model") or model
-        _capture_turn_checkpoint_safe(canonical_self, cwd, prompt_preview=prompt)
-        resolved_route = route.get("resolved_route") or _HARNESS_MODEL_MAP.get(eff_model, eff_model)
-        prompt_body = _prepend_alpha_standing_rule(prompt, tier)
-        if sg_now.get("effective_low_spend") and sg_now.get("maintenance_mode") and _MAINTENANCE_NOTICE not in prompt_body:
-            prompt_body = _MAINTENANCE_NOTICE + "\n\n" + prompt_body
-        project_id = str(payload.get("project_id") or "").strip()
-        now = _iso(_utcnow())
-        one_line = " ".join(prompt.split())
-        if len(one_line) > 60:
-            one_line = one_line[:60]
-        base_seed_meta = {
-            "run_id": run_id,
-            "label": label or one_line,
-            "role": tier,
-            "model": eff_model,
-            "requested_model": model,
-            "resolved_model": resolved_route,
-            "transport": route.get("transport"),
-            "billing_source": route.get("billing_source"),
-            "billing_label": route.get("billing_label"),
-            "fallback_level": route.get("fallback_level", 0),
-            "fallback_notice": route.get("warning") or "",
+        model = _resolve_project_alpha_model(proj, alpha_obj, requested_model=payload.get("model"))
+        mode = str(payload.get("permission_mode") or "acceptEdits").strip()
+        effort = str(payload.get("effort") or "").strip()
+        label = str(payload.get("label") or "").strip() or ("%s · %s" % (alpha_obj.get("name") or handle, proj["name"]))
+        user_prompt = str(payload.get("prompt") or "").strip() or (
+            "Reporting in as Lead Alpha seat for project %s. Ready to coordinate." % proj["name"]
+        )
+        seat_preamble = _build_project_seat_preamble(proj, alpha_obj)
+        launch_payload = {
+            "model": model,
             "cwd": cwd,
             "permission_mode": mode,
-            "effort": effort or None,
-            "pack_id": _providers.session_pack_id({"model": model}),
-            "parent_id": parent_id,
-            "parent_session_id": parent_session_id,
-            "status": "running",
-            "pid": None,
-            "started_at": now,
-            "updated_at": now,
-            "finished_at": None,
-            "exit_code": None,
-            "duration_s": None,
-            "session_id": None,
-            "usage": None,
+            "effort": effort,
+            "label": label,
+            "prompt": seat_preamble + "\n\n" + user_prompt,
+            "tier": "alpha",
+            "project_id": proj["id"],
+            "force_api": bool(payload.get("force_api", False)),
+            "confirm_api_fallback": bool(payload.get("confirm_api_fallback", False)),
         }
-        if route.get("transport") == "agy_cli":
-            RUNS_DIR.mkdir(parents=True, exist_ok=True)
-            base_seed_meta["actual_model"] = resolved_route
-            (RUNS_DIR / ("%s.meta.json" % run_id)).write_text(json.dumps(base_seed_meta, indent=2) + "\n", encoding="utf-8")
-            try:
-                _spawn_agy_run_thread(
-                    run_id=run_id,
-                    model=model,
-                    cwd=cwd,
-                    prompt_text=prompt_body,
-                    effort=effort,
-                    permission_mode=mode,
-                    meta_updates=base_seed_meta,
-                )
-            except OSError as exc:
-                self._json(500, {"error": "could not start agy CLI: %s" % exc})
-                return
-            _record_launch_event()
-            if project_id:
-                try:
-                    _projects.assign_thread_project("harness:%s" % run_id, project_id)
-                except (ValueError, LookupError):
-                    pass
-            self._json(202, {"ok": True, "run_id": run_id, "id": "harness:%s" % run_id, "alpha": registered_alpha, "preflight": route})
+        status, resp = _execute_launch(launch_payload, skip_alpha_upsert=True)
+        if status != 202:
+            self._json(status, resp)
             return
+        try:
+            updated_proj, _st = _projects.set_project_lead_seat(
+                proj["id"], lead_alpha_handle=alpha_obj["handle"], lead_thread_id=resp["id"]
+            )
+        except (ValueError, LookupError) as exc:
+            self._json(500, {"error": "could not record lead seat: %s" % exc})
+            return
+        self._json(202, {
+            **resp,
+            "reused": False,
+            "thread_id": resp["id"],
+            "project": updated_proj,
+            "alpha": alpha_obj,
+            "model": resp.get("model") or model,
+        })
 
-        warm_on = bool(cfg.get("warm_sessions_enabled", DEFAULT_WARM_SESSIONS_ENABLED))
-        if warm_on and _find_claude_exe() and route.get("transport") in ("claude_cli", "openrouter_ccr", "local_http"):
-            RUNS_DIR.mkdir(parents=True, exist_ok=True)
-            real_sid = str(uuid.uuid4())
-            base_seed_meta["session_id"] = real_sid
-            (RUNS_DIR / ("%s.meta.json" % run_id)).write_text(json.dumps(base_seed_meta, indent=2) + "\n", encoding="utf-8")
-            _WARM_POOL.send_message(
-                session_key="harness:%s" % run_id,
-                source="harness",
-                session_id=real_sid,
+
+def _execute_launch(payload, *, skip_alpha_upsert=False):
+    model = payload.get("model")
+    cwd = payload.get("cwd")
+    mode = payload.get("permission_mode")
+    effort = str(payload.get("effort") or "").strip()
+    label = payload.get("label")
+    prompt = payload.get("prompt")
+    tier = str(payload.get("tier") or "pup").strip().lower()
+    if tier not in ("pup", "beta", "alpha"):
+        tier = "pup"
+    alpha_profile = payload.get("alpha_profile") if isinstance(payload.get("alpha_profile"), dict) else {}
+    if not _is_valid_run_model(model):
+        return 400, {"error": "invalid model"}
+    if mode not in ALLOWED_PERMISSION_MODES:
+        return 400, {"error": "invalid permission_mode"}
+    if effort not in ALLOWED_EFFORTS:
+        return 400, {"error": "invalid effort"}
+    if not isinstance(prompt, str) or not prompt.strip():
+        return 400, {"error": "prompt is required"}
+    if not isinstance(cwd, str) or not pathlib.Path(cwd).is_dir():
+        return 400, {"error": "cwd does not exist"}
+    if not isinstance(label, str):
+        label = ""
+    try:
+        parent_id = _clean_optional_parent_ref(payload.get("parent_id"), "parent_id")
+        parent_session_id = _clean_optional_parent_ref(payload.get("parent_session_id"), "parent_session_id")
+    except ValueError as exc:
+        return 400, {"error": str(exc)}
+    if tier == "alpha" and (parent_id or parent_session_id):
+        return 400, {"error": "alpha sessions cannot have a parent"}
+
+    run_id = _new_run_id()
+    canonical_self = "harness:%s" % run_id
+    if parent_id == canonical_self:
+        return 400, {"error": "invalid parent_id"}
+    if parent_session_id == canonical_self:
+        return 400, {"error": "invalid parent_session_id"}
+    registered_alpha = None
+    if tier == "alpha" and not skip_alpha_upsert:
+        self_init = bool(alpha_profile.get("self_init", False))
+        a_name = str(alpha_profile.get("name") or "").strip()
+        a_handle = str(alpha_profile.get("handle") or "").strip()
+        a_gender = str(alpha_profile.get("gender") or "neutral").strip()
+        a_traits = alpha_profile.get("traits") or []
+        if isinstance(a_traits, str):
+            a_traits = [x.strip() for x in a_traits.split(",") if x.strip()]
+        if not self_init and a_name:
+            try:
+                registered_alpha = _council.upsert_alpha({
+                    "handle": a_handle or None,
+                    "name": a_name,
+                    "gender": a_gender or "neutral",
+                    "traits": a_traits,
+                    "model": model,
+                    "pack_id": _providers.session_pack_id({"model": model}),
+                    "self_init": False,
+                })
+                if not label:
+                    label = registered_alpha["name"]
+            except ValueError as exc:
+                return 400, {"error": str(exc)}
+        if self_init:
+            if not label:
+                label = a_name or "Alpha (/init)"
+            taken_handles = ", ".join(("@" + str(a.get("handle"))) for a in _council.list_alphas() if a.get("handle")) or "@wolfe, @neon, @codex"
+            init_note = (
+                "[Wolfepack /init Onboarding]\n"
+                "You are a newly created Alpha strategist in WolfeDen. Follow skills/init/SKILL.md: "
+                "choose (or confirm with the user) your Alpha name, lowercase @handle, gender/pronouns, "
+                "and 3-5 personality traits, then register yourself via POST http://127.0.0.1:4100/api/alphas "
+                "(or update ~/.claude/wolfeden-alphas.json preserving existing alphas) using model '" + str(model) + "'. "
+                "Include \"thread_id\": \"harness:" + run_id + "\" in that POST so WolfeDen renames this thread to your Alpha name. "
+                "Taken handles currently in roster: " + taken_handles + ".\n\n"
+            )
+            prompt = init_note + prompt
+
+    sg_now = _compute_spend_guard()
+    act_fo = (sg_now.get("failover_policy") or {}).get("active_failover")
+    if not payload.get("force_api") and act_fo:
+        exhausted_stop = bool(act_fo.get("exhausted") and act_fo.get("action") == "handoff_and_stop")
+        claude_blocked = bool(act_fo.get("from_profile_id") == "claude" and str(model).startswith("claude-") and not (act_fo.get("exhausted") and act_fo.get("action") == "continue_api"))
+        if exhausted_stop or claude_blocked:
+            return 409, {
+                "error": "Failover is active (%s); launching a new Claude subscription session is paused to prevent API overage." % (act_fo.get("to_profile_name") or "handed off"),
+                "failover_blocked": True,
+                "failover": act_fo,
+                "can_override": True,
+            }
+    cfg = _read_wolfeden_config()
+    routing_pol = _providers.sanitize_routing_policy(cfg.get("routing_policy"))
+    route = _providers.resolve_execution_route(model, routing_policy=routing_pol)
+    if route.get("blocked"):
+        return 409, {
+            "error": route.get("reason") or "Routing blocked by policy.",
+            "code": "ROUTING_BLOCKED",
+            "preflight": route,
+        }
+    if route.get("requires_confirmation") and not payload.get("confirm_api_fallback"):
+        return 409, {
+            "error": route.get("warning") or "Confirmation required before using paid OpenRouter API credits.",
+            "code": "API_FALLBACK_CONFIRM_REQUIRED",
+            "preflight": route,
+        }
+
+    eff_model = route.get("effective_model") or model
+    _capture_turn_checkpoint_safe(canonical_self, cwd, prompt_preview=prompt)
+    resolved_route = route.get("resolved_route") or _HARNESS_MODEL_MAP.get(eff_model, eff_model)
+    prompt_body = _prepend_alpha_standing_rule(prompt, tier)
+    project_id = str(payload.get("project_id") or "").strip()
+    if project_id:
+        prompt_body = _inject_project_memory_preamble(prompt_body, project_id)
+    if sg_now.get("effective_low_spend") and sg_now.get("maintenance_mode") and _MAINTENANCE_NOTICE not in prompt_body:
+        prompt_body = _MAINTENANCE_NOTICE + "\n\n" + prompt_body
+    now = _iso(_utcnow())
+    one_line = " ".join(prompt.split())
+    if len(one_line) > 60:
+        one_line = one_line[:60]
+    base_seed_meta = {
+        "run_id": run_id,
+        "label": label or one_line,
+        "role": tier,
+        "model": eff_model,
+        "requested_model": model,
+        "resolved_model": resolved_route,
+        "transport": route.get("transport"),
+        "billing_source": route.get("billing_source"),
+        "billing_label": route.get("billing_label"),
+        "fallback_level": route.get("fallback_level", 0),
+        "fallback_notice": route.get("warning") or "",
+        "cwd": cwd,
+        "permission_mode": mode,
+        "effort": effort or None,
+        "pack_id": _providers.session_pack_id({"model": model}),
+        "parent_id": parent_id,
+        "parent_session_id": parent_session_id,
+        "status": "running",
+        "pid": None,
+        "started_at": now,
+        "updated_at": now,
+        "finished_at": None,
+        "exit_code": None,
+        "duration_s": None,
+        "session_id": None,
+        "usage": None,
+    }
+    if project_id:
+        base_seed_meta["project_id"] = project_id
+    if route.get("transport") == "agy_cli":
+        RUNS_DIR.mkdir(parents=True, exist_ok=True)
+        base_seed_meta["actual_model"] = resolved_route
+        (RUNS_DIR / ("%s.meta.json" % run_id)).write_text(json.dumps(base_seed_meta, indent=2) + "\n", encoding="utf-8")
+        try:
+            _spawn_agy_run_thread(
+                run_id=run_id,
+                model=model,
                 cwd=cwd,
                 prompt_text=prompt_body,
-                model=eff_model,
                 effort=effort,
                 permission_mode=mode,
-                run_id=run_id,
-                label=label or one_line,
-                new_session=True,
+                meta_updates=base_seed_meta,
             )
-            _record_launch_event()
-            if project_id:
-                try:
-                    _projects.assign_thread_project("harness:%s" % run_id, project_id)
-                except (ValueError, LookupError):
-                    pass
-            self._json(202, {"ok": True, "run_id": run_id, "id": "harness:%s" % run_id, "alpha": registered_alpha, "preflight": route})
-            return
-        task_file = _write_temp_text(prompt_body)
-        try:
-            proc = _launch_worker(
-                eff_model,
-                cwd,
-                mode,
-                run_id,
-                label,
-                task_file,
-                effort=effort,
-                role=tier,
-                parent_session_id=(parent_id or parent_session_id or ""),
-            )
-            RUNS_DIR.mkdir(parents=True, exist_ok=True)
-            base_seed_meta["pid"] = proc.pid
-            meta_path = RUNS_DIR / ("%s.meta.json" % run_id)
-            if not meta_path.exists():
-                meta_path.write_text(json.dumps(base_seed_meta, indent=2) + "\n", encoding="utf-8")
         except OSError as exc:
-            try:
-                os.unlink(task_file)
-            except OSError:
-                pass
-            self._json(500, {"error": "could not start worker: %s" % exc})
-            return
+            return 500, {"error": "could not start agy CLI: %s" % exc}
         _record_launch_event()
         if project_id:
             try:
                 _projects.assign_thread_project("harness:%s" % run_id, project_id)
             except (ValueError, LookupError):
                 pass
-        self._json(202, {"ok": True, "run_id": run_id, "id": "harness:%s" % run_id, "alpha": registered_alpha, "preflight": route})
+        return 202, {"ok": True, "run_id": run_id, "id": "harness:%s" % run_id, "alpha": registered_alpha, "preflight": route, "model": eff_model}
+
+    warm_on = bool(cfg.get("warm_sessions_enabled", DEFAULT_WARM_SESSIONS_ENABLED))
+    if warm_on and _find_claude_exe() and route.get("transport") in ("claude_cli", "openrouter_ccr", "local_http"):
+        RUNS_DIR.mkdir(parents=True, exist_ok=True)
+        real_sid = str(uuid.uuid4())
+        base_seed_meta["session_id"] = real_sid
+        (RUNS_DIR / ("%s.meta.json" % run_id)).write_text(json.dumps(base_seed_meta, indent=2) + "\n", encoding="utf-8")
+        _WARM_POOL.send_message(
+            session_key="harness:%s" % run_id,
+            source="harness",
+            session_id=real_sid,
+            cwd=cwd,
+            prompt_text=prompt_body,
+            model=eff_model,
+            effort=effort,
+            permission_mode=mode,
+            run_id=run_id,
+            label=label or one_line,
+            new_session=True,
+        )
+        _record_launch_event()
+        if project_id:
+            try:
+                _projects.assign_thread_project("harness:%s" % run_id, project_id)
+            except (ValueError, LookupError):
+                pass
+        return 202, {"ok": True, "run_id": run_id, "id": "harness:%s" % run_id, "alpha": registered_alpha, "preflight": route, "model": eff_model}
+    task_file = _write_temp_text(prompt_body)
+    try:
+        proc = _launch_worker(
+            eff_model,
+            cwd,
+            mode,
+            run_id,
+            label,
+            task_file,
+            effort=effort,
+            role=tier,
+            parent_session_id=(parent_id or parent_session_id or ""),
+        )
+        RUNS_DIR.mkdir(parents=True, exist_ok=True)
+        base_seed_meta["pid"] = proc.pid
+        meta_path = RUNS_DIR / ("%s.meta.json" % run_id)
+        if not meta_path.exists():
+            meta_path.write_text(json.dumps(base_seed_meta, indent=2) + "\n", encoding="utf-8")
+    except OSError as exc:
+        try:
+            os.unlink(task_file)
+        except OSError:
+            pass
+        return 500, {"error": "could not start worker: %s" % exc}
+    _record_launch_event()
+    if project_id:
+        try:
+            _projects.assign_thread_project("harness:%s" % run_id, project_id)
+        except (ValueError, LookupError):
+            pass
+    return 202, {"ok": True, "run_id": run_id, "id": "harness:%s" % run_id, "alpha": registered_alpha, "preflight": route, "model": eff_model}
 
 
 class WolfeDenServer(ThreadingHTTPServer):

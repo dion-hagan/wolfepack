@@ -1,16 +1,42 @@
-"""WolfeDen Projects store: group threads into projects and compute live spend & status."""
+"""WolfeDen Projects store (v2): group threads into projects, compute live spend & status.
+
+Canonical per-project state lives in ``~/.wolfepack/projects/<project-id>/project.json``;
+``~/.claude/wolfeden-projects.json`` stays the lightweight index plus the
+``thread_projects`` mapping. Legacy v1 index records migrate lazily on first load.
+
+An optional, strictly limited in-repo override (``<root_cwd>/.wolfepack/project.json``
+or ``project.yaml``) may supply team-shareable fields only; it can never widen the
+filesystem fence, change the model stack, or move the project root.
+"""
 
 import copy
 import datetime
 import json
 import os
 import pathlib
+import re
 import tempfile
 import threading
 import uuid
 
 PROJECTS_PATH = pathlib.Path.home() / ".claude" / "wolfeden-projects.json"
+PROJECTS_DIR = pathlib.Path.home() / ".wolfepack" / "projects"
+
+_DEFAULT_PROJECTS_PATH = PROJECTS_PATH
+_DEFAULT_PROJECTS_DIR = PROJECTS_DIR
+
+PROJECT_SCHEMA_VERSION = 2
 VALID_PROJECT_STATUSES = ("active", "paused", "completed", "archived")
+VALID_ISOLATION_MODES = ("write_fenced", "strict", "advisory")
+VALID_EXTRA_DIR_MODES = ("ro", "rw")
+DEFAULT_MODEL_STACK_ID = "claude"
+DEFAULT_BRIDGE_POLICY = {
+    "allow_incoming_inbox": True,
+    "allow_incoming_dispatch": True,
+    "max_dispatch_hops": 2,
+    "dispatch_cooldown_sec": 30,
+    "allow_beta_council_consults": False,
+}
 DEFAULT_PROJECT_COLORS = (
     "#e89c52",
     "#5bc0eb",
@@ -19,6 +45,34 @@ DEFAULT_PROJECT_COLORS = (
     "#e87a90",
     "#64bdd6",
 )
+
+#: Fields an in-repo ``.wolfepack/project.{json,yaml}`` may override (never anything else).
+SAFE_IN_REPO_OVERRIDE_FIELDS = ("description", "repo_slug", "check_cmd")
+
+#: Fields that always stay authoritative in the user-home manifest.
+PROTECTED_PROJECT_FIELDS = (
+    "root_cwd",
+    "cwd",
+    "extra_dirs",
+    "isolation_mode",
+    "model_stack_id",
+    "lead_alpha_handle",
+    "lead_thread_id",
+    "bridge_policy",
+    "pending_stack_proposal",
+    "id",
+    "version",
+    "slug",
+)
+
+_OVERRIDE_LIMITS = {"description": 500, "repo_slug": 160, "check_cmd": 300}
+
+_SAFE_PROJECT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+_HANDLE_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,23}$")
+_STACK_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$")
+
+_UNSET = object()
 
 _PROJECTS_LOCK = threading.RLock()
 
@@ -29,11 +83,37 @@ def _now_iso() -> str:
 
 def _resolve_path(path) -> pathlib.Path:
     if path is None:
-        return PROJECTS_PATH
+        return pathlib.Path(PROJECTS_PATH)
     return pathlib.Path(path)
 
 
+def _resolve_projects_dir(projects_dir=None, index_path=None) -> pathlib.Path:
+    """Resolve the per-project manifest directory (explicit arg > env > module global > index sibling)."""
+    if projects_dir is not None:
+        return pathlib.Path(projects_dir)
+    override = os.environ.get("WOLFEPACK_PROJECTS_DIR", "").strip()
+    if override:
+        return pathlib.Path(override).expanduser()
+    if pathlib.Path(PROJECTS_DIR) != pathlib.Path(_DEFAULT_PROJECTS_DIR):
+        return pathlib.Path(PROJECTS_DIR)
+    if index_path is not None:
+        try:
+            resolved_idx = pathlib.Path(index_path).resolve()
+            if resolved_idx != pathlib.Path(_DEFAULT_PROJECTS_PATH).resolve():
+                return pathlib.Path(index_path).parent / "projects"
+        except (OSError, RuntimeError, ValueError):
+            pass
+    # Hermetic-test guard: a caller that only patched ``PROJECTS_PATH`` must not touch real home storage.
+    try:
+        if pathlib.Path(PROJECTS_PATH).resolve() != pathlib.Path(_DEFAULT_PROJECTS_PATH).resolve():
+            return pathlib.Path(PROJECTS_PATH).parent / "projects"
+    except (OSError, RuntimeError, ValueError):
+        pass
+    return pathlib.Path(PROJECTS_DIR)
+
+
 def _atomic_write_json(target: pathlib.Path, data: dict) -> None:
+    target = pathlib.Path(target)
     target.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=target.name + ".", dir=str(target.parent))
     tmp_path = pathlib.Path(tmp_name)
@@ -54,11 +134,48 @@ def _clean_str(val, limit=120) -> str:
     return text[:limit]
 
 
+def _clean_project_id(val) -> str:
+    text = str(val or "").strip()
+    if not text or not _SAFE_PROJECT_ID_RE.match(text):
+        return ""
+    return text
+
+
+def _coerce_bool(val, default: bool) -> bool:
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, (int, float)):
+        return bool(val)
+    text = str(val or "").strip().lower()
+    if text in ("true", "1", "yes", "on"):
+        return True
+    if text in ("false", "0", "no", "off"):
+        return False
+    return default
+
+
+def _coerce_int(val, default: int, low: int, high: int) -> int:
+    try:
+        num = int(val)
+    except (TypeError, ValueError):
+        return default
+    if num < low:
+        return low
+    if num > high:
+        return high
+    return num
+
+
 def _normalize_status(val, default="active") -> str:
     st = str(val or default).strip().lower()
     if st in VALID_PROJECT_STATUSES:
         return st
     raise ValueError(f"Invalid project status '{val}'; expected one of {VALID_PROJECT_STATUSES}")
+
+
+def _coerce_status(val, default="active") -> str:
+    st = str(val or default).strip().lower()
+    return st if st in VALID_PROJECT_STATUSES else default
 
 
 def _normalize_color(val, fallback="#e89c52") -> str:
@@ -68,40 +185,278 @@ def _normalize_color(val, fallback="#e89c52") -> str:
     return fallback
 
 
+def _normalize_isolation_mode(val, *, strict=False) -> str:
+    text = str(val or "write_fenced").strip().lower()
+    if text in VALID_ISOLATION_MODES:
+        return text
+    if strict:
+        raise ValueError(f"Invalid isolation_mode '{val}'; expected one of {VALID_ISOLATION_MODES}")
+    return "write_fenced"
+
+
+def _normalize_handle(val, *, strict=False):
+    if val is None:
+        return None
+    text = str(val).strip()
+    if text.startswith("@"):
+        text = text[1:].strip()
+    text = text.lower()
+    if not text:
+        return None
+    if _HANDLE_RE.match(text):
+        return text
+    if strict:
+        raise ValueError(
+            f"Invalid lead_alpha_handle '{val}'; expected lowercase a-z, 0-9, '-' or '_' (max 24 chars)"
+        )
+    coerced = re.sub(r"[^a-z0-9_-]+", "-", text)[:24].strip("-_")
+    if coerced and _HANDLE_RE.match(coerced):
+        return coerced
+    return None
+
+
+def _normalize_model_stack_id(val, *, strict=False) -> str:
+    text = str(val or "").strip()
+    if not text:
+        return DEFAULT_MODEL_STACK_ID
+    if _STACK_ID_RE.match(text):
+        return text
+    if strict:
+        raise ValueError(
+            f"Invalid model_stack_id '{val}'; expected letters, digits, '-' or '_' (max 64 chars)"
+        )
+    return DEFAULT_MODEL_STACK_ID
+
+
+def _normalize_bridge_policy(val, *, strict=False) -> dict:
+    if val is None:
+        return dict(DEFAULT_BRIDGE_POLICY)
+    if not isinstance(val, dict):
+        if strict:
+            raise ValueError("bridge_policy must be a JSON object")
+        return dict(DEFAULT_BRIDGE_POLICY)
+    out = {}
+    for key, default in DEFAULT_BRIDGE_POLICY.items():
+        raw = val.get(key, default)
+        if isinstance(default, bool):
+            out[key] = _coerce_bool(raw, default)
+        elif key == "max_dispatch_hops":
+            out[key] = _coerce_int(raw, default, 1, 10)
+        else:  # dispatch_cooldown_sec
+            out[key] = _coerce_int(raw, default, 0, 3600)
+    return out
+
+
+def _is_sensitive_extra_dir(path_obj: pathlib.Path) -> bool:
+    """Ask the permissions module (safely) whether a directory is root/home/credentials."""
+    try:
+        import permissions as _permissions  # local import: sibling module, optional in isolation
+    except Exception:
+        _permissions = None
+    if _permissions is not None:
+        checker = getattr(_permissions, "_is_sensitive_directory", None)
+        if callable(checker):
+            try:
+                return bool(checker(path_obj))
+            except Exception:
+                return True
+    # Fail-closed fallback when permissions.py cannot be imported.
+    try:
+        resolved = path_obj.resolve()
+        if resolved == resolved.parent:
+            return True
+        if resolved == pathlib.Path.home().resolve():
+            return True
+    except (OSError, RuntimeError, ValueError):
+        return True
+    return False
+
+
+def _normalize_extra_dirs(val, *, strict=False) -> list:
+    if val is None:
+        return []
+    if not isinstance(val, (list, tuple)):
+        if strict:
+            raise ValueError("extra_dirs must be a list")
+        return []
+    out = []
+    seen = set()
+    for entry in val:
+        if isinstance(entry, str):
+            raw_path, raw_mode = entry, "ro"
+        elif isinstance(entry, dict):
+            raw_path = entry.get("path") or entry.get("dir") or ""
+            raw_mode = entry.get("mode") or "ro"
+        else:
+            if strict:
+                raise ValueError("Each extra_dirs entry must be a path string or an object")
+            continue
+        clean_path = str(raw_path or "").strip()
+        if not clean_path:
+            if strict:
+                raise ValueError("extra_dirs path is required")
+            continue
+        mode = str(raw_mode or "ro").strip().lower()
+        if mode not in VALID_EXTRA_DIR_MODES:
+            if strict:
+                raise ValueError(
+                    f"Invalid extra_dirs mode '{raw_mode}'; expected one of {VALID_EXTRA_DIR_MODES}"
+                )
+            mode = "ro"
+        try:
+            resolved = pathlib.Path(clean_path).expanduser().resolve(strict=False)
+        except (OSError, RuntimeError, ValueError) as exc:
+            if strict:
+                raise ValueError(f"invalid extra_dirs path: {exc}") from exc
+            continue
+        if _is_sensitive_extra_dir(resolved):
+            if strict:
+                raise ValueError(
+                    "extra_dirs path cannot be a filesystem root, home directory, or sensitive credential directory"
+                )
+            continue
+        norm = str(resolved).replace("\\", "/").rstrip("/") or str(resolved).replace("\\", "/")
+        dedupe_key = norm.lower() if os.name == "nt" else norm
+        if dedupe_key in seen:
+            continue
+        seen.add(dedupe_key)
+        out.append({"path": norm, "mode": mode})
+    return out
+
+
+def _slugify(text, fallback="project") -> str:
+    raw = str(text or "").strip().lower()
+    raw = re.sub(r"[^a-z0-9]+", "-", raw).strip("-")[:64].strip("-")
+    if raw:
+        return raw
+    fallback_slug = re.sub(r"[^a-z0-9]+", "-", str(fallback or "").strip().lower()).strip("-")[:64].strip("-")
+    return fallback_slug or "project"
+
+
+def _unique_slug(base: str, used_slugs) -> str:
+    existing = {str(s or "").strip().lower() for s in (used_slugs or []) if str(s or "").strip()}
+    if base not in existing:
+        return base
+    n = 2
+    while f"{base}-{n}" in existing:
+        n += 1
+    return f"{base}-{n}"
+
+
+def _normalize_pending_proposal(val):
+    if not isinstance(val, dict):
+        return None
+    return copy.deepcopy(val)
+
+
+def _normalize_project_record(item, *, idx=0, strict=False, used_slugs=None, palette_default=None):
+    """Coerce a raw project dict into the canonical v2 shape.
+
+    ``strict=True`` raises ``ValueError`` on invalid user input; ``strict=False``
+    coerces whatever is on disk into a usable record.
+    """
+    if not isinstance(item, dict):
+        if strict:
+            raise ValueError("project must be a JSON object")
+        return None
+    pid = _clean_project_id(item.get("id"))
+    if not pid:
+        if strict:
+            raise ValueError("Invalid project id")
+        return None
+
+    name = _clean_str(item.get("name") or item.get("slug") or pid, 80) or pid
+    if strict and not _clean_str(item.get("name"), 80):
+        raise ValueError("Project name is required")
+
+    description = _clean_str(item.get("description") or "", 500)
+    status = _normalize_status(item.get("status"), default="active") if strict else _coerce_status(item.get("status"))
+
+    fallback_color = palette_default or DEFAULT_PROJECT_COLORS[idx % len(DEFAULT_PROJECT_COLORS)]
+    color = _normalize_color(item.get("color"), fallback_color)
+
+    root_raw = item.get("root_cwd")
+    if root_raw is None:
+        root_raw = item.get("cwd")
+    if root_raw is None:
+        root_raw = item.get("path")
+    root_cwd = _clean_str(root_raw or "", 300)
+
+    extra_dirs = _normalize_extra_dirs(item.get("extra_dirs"), strict=strict)
+    isolation_mode = _normalize_isolation_mode(item.get("isolation_mode"), strict=strict)
+    lead_alpha_handle = _normalize_handle(item.get("lead_alpha_handle"), strict=strict)
+    lead_thread_id = _clean_str(item.get("lead_thread_id") or "", 240) or None
+    model_stack_id = _normalize_model_stack_id(item.get("model_stack_id"), strict=strict)
+    pending = _normalize_pending_proposal(item.get("pending_stack_proposal"))
+    repo_slug = _clean_str(item.get("repo_slug") or "", 160)
+    check_cmd = _clean_str(item.get("check_cmd") or "", 300)
+    bridge_policy = _normalize_bridge_policy(item.get("bridge_policy"), strict=strict)
+
+    created_at = _clean_str(item.get("created_at") or _now_iso(), 48)
+    updated_at = _clean_str(item.get("updated_at") or created_at, 48)
+
+    raw_slug = item.get("slug")
+    explicit_slug = None
+    if raw_slug is not None and str(raw_slug).strip():
+        candidate = str(raw_slug).strip().lower()
+        if not _SLUG_RE.match(candidate):
+            if strict:
+                raise ValueError(
+                    f"Invalid project slug '{raw_slug}'; expected lowercase a-z, 0-9, '-' or '_' (max 64 chars)"
+                )
+            candidate = _slugify(candidate, pid.lower())
+        explicit_slug = candidate
+    slug_base = explicit_slug or _slugify(name, pid.lower())
+    if used_slugs is not None:
+        slug = _unique_slug(slug_base, used_slugs)
+        if slug != slug_base and explicit_slug is not None and strict:
+            raise ValueError(f"Project slug already exists: {slug_base}")
+    else:
+        slug = slug_base
+
+    return {
+        "version": PROJECT_SCHEMA_VERSION,
+        "id": pid,
+        "slug": slug,
+        "name": name,
+        "description": description,
+        "status": status,
+        "color": color,
+        "root_cwd": root_cwd,
+        "cwd": root_cwd,
+        "extra_dirs": extra_dirs,
+        "isolation_mode": isolation_mode,
+        "lead_alpha_handle": lead_alpha_handle,
+        "lead_thread_id": lead_thread_id,
+        "model_stack_id": model_stack_id,
+        "pending_stack_proposal": pending,
+        "repo_slug": repo_slug,
+        "check_cmd": check_cmd,
+        "bridge_policy": bridge_policy,
+        "created_at": created_at,
+        "updated_at": updated_at,
+    }
+
+
 def _normalize_state(raw) -> dict:
     data = raw if isinstance(raw, dict) else {}
     raw_projects = data.get("projects") if isinstance(data.get("projects"), list) else []
     raw_map = data.get("thread_projects") if isinstance(data.get("thread_projects"), dict) else {}
     projects = []
     seen_ids = set()
+    used_slugs = []
     for idx, item in enumerate(raw_projects):
         if not isinstance(item, dict):
             continue
-        pid = _clean_str(item.get("id") or "", 64)
-        name = _clean_str(item.get("name") or "", 80)
-        if not pid or not name or pid in seen_ids:
+        pid = _clean_project_id(item.get("id"))
+        if not pid or pid in seen_ids:
+            continue
+        record = _normalize_project_record(item, idx=idx, strict=False, used_slugs=used_slugs)
+        if record is None:
             continue
         seen_ids.add(pid)
-        st = str(item.get("status") or "active").strip().lower()
-        if st not in VALID_PROJECT_STATUSES:
-            st = "active"
-        created = _clean_str(item.get("created_at") or _now_iso(), 48)
-        updated = _clean_str(item.get("updated_at") or created, 48)
-        projects.append(
-            {
-                "id": pid,
-                "name": name,
-                "description": _clean_str(item.get("description") or "", 500),
-                "cwd": _clean_str(item.get("cwd") or "", 300),
-                "status": st,
-                "color": _normalize_color(
-                    item.get("color"),
-                    DEFAULT_PROJECT_COLORS[idx % len(DEFAULT_PROJECT_COLORS)],
-                ),
-                "created_at": created,
-                "updated_at": updated,
-            }
-        )
+        used_slugs.append(record.get("slug") or "")
+        projects.append(record)
     thread_projects = {}
     for tid, pid in raw_map.items():
         clean_tid = _clean_str(tid, 240)
@@ -111,96 +466,216 @@ def _normalize_state(raw) -> dict:
     return {"projects": projects, "thread_projects": thread_projects}
 
 
-def _load_unlocked(target: pathlib.Path) -> dict:
-    if not target.is_file():
-        return {"projects": [], "thread_projects": {}}
+def _read_json_file(target) -> dict:
     try:
-        raw = json.loads(target.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {"projects": [], "thread_projects": {}}
-    return _normalize_state(raw)
+        raw = json.loads(pathlib.Path(target).read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeDecodeError):
+        return {}
+    return raw if isinstance(raw, dict) else {}
 
 
-def load_projects_state(path=None) -> dict:
+def _load_unlocked(index_path: pathlib.Path, pdir: pathlib.Path) -> dict:
+    index_path = pathlib.Path(index_path)
+    pdir = pathlib.Path(pdir)
+    data = _read_json_file(index_path) if index_path.is_file() else {}
+    raw_projects = data.get("projects") if isinstance(data.get("projects"), list) else []
+    raw_map = data.get("thread_projects") if isinstance(data.get("thread_projects"), dict) else {}
+
+    projects = []
+    seen_ids = set()
+    used_slugs = []
+    dirty = False
+
+    for idx, item in enumerate(raw_projects):
+        if not isinstance(item, dict):
+            continue
+        pid = _clean_project_id(item.get("id"))
+        if not pid or pid in seen_ids:
+            continue
+        manifest_path = pdir / pid / "project.json"
+        record = None
+        if manifest_path.is_file():
+            manifest = _read_json_file(manifest_path)
+            if manifest:
+                if not _clean_project_id(manifest.get("id")):
+                    manifest["id"] = pid
+                record = _normalize_project_record(
+                    manifest, idx=idx, strict=False, used_slugs=used_slugs
+                )
+        if record is None:
+            # Legacy v1 index record: lazily migrate to v2 and seed its manifest.
+            record = _normalize_project_record(item, idx=idx, strict=False, used_slugs=used_slugs)
+            if record is not None:
+                _atomic_write_json(manifest_path, record)
+                dirty = True
+        if record is None:
+            continue
+        seen_ids.add(pid)
+        used_slugs.append(record.get("slug") or "")
+        projects.append(record)
+
+    # Include any manifest on disk that the index does not know about yet.
+    try:
+        children = sorted(pdir.iterdir()) if pdir.is_dir() else []
+    except OSError:
+        children = []
+    for child in children:
+        try:
+            if not child.is_dir():
+                continue
+        except OSError:
+            continue
+        pid = child.name
+        if pid in seen_ids or not _SAFE_PROJECT_ID_RE.match(pid):
+            continue
+        manifest_path = child / "project.json"
+        if not manifest_path.is_file():
+            continue
+        manifest = _read_json_file(manifest_path)
+        if not manifest:
+            continue
+        claimed_id = _clean_project_id(manifest.get("id"))
+        if claimed_id and claimed_id != pid:
+            # Skip mismatched manifest directories so a corrupted copy never
+            # registers duplicate project ids under two folders.
+            continue
+        manifest["id"] = pid
+        record = _normalize_project_record(
+            manifest, idx=len(projects), strict=False, used_slugs=used_slugs
+        )
+        if record is None:
+            continue
+        seen_ids.add(pid)
+        used_slugs.append(record.get("slug") or "")
+        projects.append(record)
+        dirty = True
+
+    thread_projects = {}
+    for tid, pid in raw_map.items():
+        clean_tid = _clean_str(tid, 240)
+        clean_pid = _clean_str(pid, 64)
+        if clean_tid and clean_pid in seen_ids:
+            thread_projects[clean_tid] = clean_pid
+
+    state = {"projects": projects, "thread_projects": thread_projects}
+    if dirty:
+        _atomic_write_json(index_path, state)
+    return state
+
+
+def _persist(index_path: pathlib.Path, pdir: pathlib.Path, project: dict, state: dict) -> None:
+    """Write the project manifest (canonical) and then the index."""
+    _atomic_write_json(pathlib.Path(pdir) / project["id"] / "project.json", project)
+    _atomic_write_json(index_path, state)
+
+
+def load_projects_state(path=None, projects_dir=None) -> dict:
     """Return normalized {'projects': [...], 'thread_projects': {...}}."""
     target = _resolve_path(path)
+    pdir = _resolve_projects_dir(projects_dir, target)
     with _PROJECTS_LOCK:
-        return copy.deepcopy(_load_unlocked(target))
+        return copy.deepcopy(_load_unlocked(target, pdir))
 
 
-def create_project(payload, path=None) -> tuple[dict, dict]:
+def create_project(payload, path=None, projects_dir=None) -> tuple[dict, dict]:
     """Create a new project and return (project, full_state)."""
     if not isinstance(payload, dict):
         raise ValueError("payload must be a JSON object")
-    name = _clean_str(payload.get("name"), 80)
-    if not name:
+    if not _clean_str(payload.get("name"), 80):
         raise ValueError("Project name is required")
-    status = _normalize_status(payload.get("status"), default="active")
-    description = _clean_str(payload.get("description") or "", 500)
-    cwd = _clean_str(payload.get("cwd") or "", 300)
 
     target = _resolve_path(path)
+    pdir = _resolve_projects_dir(projects_dir, target)
     now = _now_iso()
     with _PROJECTS_LOCK:
-        state = _load_unlocked(target)
+        state = _load_unlocked(target, pdir)
         palette_default = DEFAULT_PROJECT_COLORS[len(state["projects"]) % len(DEFAULT_PROJECT_COLORS)]
-        project = {
-            "id": "proj_" + uuid.uuid4().hex[:8],
-            "name": name,
-            "description": description,
-            "cwd": cwd,
-            "status": status,
-            "color": _normalize_color(payload.get("color"), palette_default),
-            "created_at": now,
-            "updated_at": now,
-        }
+        used_ids = {p["id"] for p in state["projects"]}
+        pid = "proj_" + uuid.uuid4().hex[:8]
+        while pid in used_ids:
+            pid = "proj_" + uuid.uuid4().hex[:8]
+        record = dict(payload)
+        record["id"] = pid
+        record["created_at"] = now
+        record["updated_at"] = now
+        if not record.get("color"):
+            record["color"] = palette_default
+        used_slugs = [p.get("slug") or "" for p in state["projects"]]
+        project = _normalize_project_record(
+            record,
+            idx=len(state["projects"]),
+            strict=True,
+            used_slugs=used_slugs,
+            palette_default=palette_default,
+        )
         state["projects"].insert(0, project)
-        _atomic_write_json(target, state)
+        if project.get("lead_thread_id"):
+            state["thread_projects"][project["lead_thread_id"]] = pid
+        _persist(target, pdir, project, state)
         return copy.deepcopy(project), copy.deepcopy(state)
 
 
-def update_project(project_id, payload, path=None) -> tuple[dict, dict]:
+def update_project(project_id, payload, path=None, projects_dir=None) -> tuple[dict, dict]:
     """Update fields on an existing project and return (project, full_state)."""
-    pid = _clean_str(project_id, 64)
+    pid = _clean_project_id(project_id)
     if not pid:
         raise LookupError("Project not found")
     if not isinstance(payload, dict):
         raise ValueError("payload must be a JSON object")
 
     target = _resolve_path(path)
+    pdir = _resolve_projects_dir(projects_dir, target)
     now = _now_iso()
     with _PROJECTS_LOCK:
-        state = _load_unlocked(target)
+        state = _load_unlocked(target, pdir)
         proj = next((p for p in state["projects"] if p["id"] == pid), None)
         if proj is None:
             raise LookupError(f"Project not found: {pid}")
-        if "name" in payload:
-            name = _clean_str(payload.get("name"), 80)
-            if not name:
-                raise ValueError("Project name cannot be empty")
-            proj["name"] = name
-        if "description" in payload:
-            proj["description"] = _clean_str(payload.get("description") or "", 500)
-        if "cwd" in payload:
-            proj["cwd"] = _clean_str(payload.get("cwd") or "", 300)
-        if "status" in payload:
-            proj["status"] = _normalize_status(payload.get("status"))
-        if "color" in payload:
-            proj["color"] = _normalize_color(payload.get("color"), proj.get("color") or "#e89c52")
-        proj["updated_at"] = now
-        _atomic_write_json(target, state)
-        return copy.deepcopy(proj), copy.deepcopy(state)
+
+        merged = copy.deepcopy(proj)
+        for key, value in payload.items():
+            if key in ("id", "version", "created_at", "updated_at"):
+                continue
+            merged[key] = value
+        # ``root_cwd`` wins over the legacy ``cwd`` alias when both are supplied.
+        if "root_cwd" in payload:
+            merged["root_cwd"] = payload.get("root_cwd")
+        elif "cwd" in payload:
+            merged["root_cwd"] = payload.get("cwd")
+        if isinstance(merged.get("root_cwd"), str):
+            merged["root_cwd"] = _clean_str(merged.get("root_cwd"), 300)
+        merged["id"] = pid
+        merged["created_at"] = proj.get("created_at") or now
+        merged["updated_at"] = now
+
+        used_slugs = [p.get("slug") or "" for p in state["projects"] if p["id"] != pid]
+        updated = _normalize_project_record(
+            merged,
+            idx=0,
+            strict=True,
+            used_slugs=used_slugs,
+            palette_default=proj.get("color"),
+        )
+
+        new_thread = updated.get("lead_thread_id")
+        if new_thread:
+            state["thread_projects"][new_thread] = pid
+
+        state["projects"][state["projects"].index(proj)] = updated
+        _persist(target, pdir, updated, state)
+        return copy.deepcopy(updated), copy.deepcopy(state)
 
 
-def delete_project(project_id, path=None) -> tuple[dict, dict]:
-    """Delete a project and unassign any threads linked to it."""
-    pid = _clean_str(project_id, 64)
+def delete_project(project_id, path=None, projects_dir=None) -> tuple[dict, dict]:
+    """Delete a project, unassign its threads, and remove its home-dir manifest."""
+    pid = _clean_project_id(project_id)
     if not pid:
         raise LookupError("Project not found")
 
     target = _resolve_path(path)
+    pdir = _resolve_projects_dir(projects_dir, target)
     with _PROJECTS_LOCK:
-        state = _load_unlocked(target)
+        state = _load_unlocked(target, pdir)
         idx = next((i for i, p in enumerate(state["projects"]) if p["id"] == pid), None)
         if idx is None:
             raise LookupError(f"Project not found: {pid}")
@@ -209,20 +684,30 @@ def delete_project(project_id, path=None) -> tuple[dict, dict]:
             tid: mapped for tid, mapped in state["thread_projects"].items() if mapped != pid
         }
         _atomic_write_json(target, state)
+        manifest_path = pdir / pid / "project.json"
+        try:
+            if manifest_path.is_file():
+                manifest_path.unlink()
+            project_dir = pdir / pid
+            if project_dir.is_dir() and not any(project_dir.iterdir()):
+                project_dir.rmdir()
+        except OSError:
+            pass
         return copy.deepcopy(removed), copy.deepcopy(state)
 
 
-def assign_thread_project(thread_id, project_id, path=None) -> dict:
+def assign_thread_project(thread_id, project_id, path=None, projects_dir=None) -> dict:
     """Assign (or clear when project_id is empty/None) a thread's project."""
     tid = _clean_str(thread_id, 240)
     if not tid:
         raise ValueError("thread_id is required")
-    pid = _clean_str(project_id or "", 64)
+    pid = _clean_project_id(project_id or "") if str(project_id or "").strip() else ""
 
     target = _resolve_path(path)
+    pdir = _resolve_projects_dir(projects_dir, target)
     now = _now_iso()
     with _PROJECTS_LOCK:
-        state = _load_unlocked(target)
+        state = _load_unlocked(target, pdir)
         if not pid:
             state["thread_projects"].pop(tid, None)
         else:
@@ -231,12 +716,330 @@ def assign_thread_project(thread_id, project_id, path=None) -> dict:
                 raise LookupError(f"Project not found: {pid}")
             state["thread_projects"][tid] = pid
             proj["updated_at"] = now
+            _persist(target, pdir, proj, state)
+            return copy.deepcopy(state)
         _atomic_write_json(target, state)
         return copy.deepcopy(state)
 
 
-def enrich_projects(state, sessions=None) -> list[dict]:
-    """Return projects enriched with live spend, thread counts, and sorted by recent activity."""
+def get_project(project_id, *, path=None, projects_dir=None, include_overrides=True):
+    """Return one project (with safe in-repo overrides applied) or ``None``."""
+    pid = _clean_project_id(project_id)
+    if not pid:
+        return None
+    state = load_projects_state(path=path, projects_dir=projects_dir)
+    proj = next((p for p in state["projects"] if p["id"] == pid), None)
+    if proj is None:
+        return None
+    if include_overrides:
+        effective, applied = apply_in_repo_overrides(proj)
+        effective["effective_overrides"] = applied
+        return effective
+    return proj
+
+
+def set_project_lead_seat(
+    project_id,
+    *,
+    lead_alpha_handle=_UNSET,
+    lead_thread_id=_UNSET,
+    path=None,
+    projects_dir=None,
+) -> tuple[dict, dict]:
+    """Set or clear a project's Lead Alpha Seat and return (project, full_state)."""
+    pid = _clean_project_id(project_id)
+    if not pid:
+        raise LookupError("Project not found")
+
+    handle_given = lead_alpha_handle is not _UNSET
+    thread_given = lead_thread_id is not _UNSET
+    clean_handle = _normalize_handle(lead_alpha_handle, strict=True) if handle_given else _UNSET
+    clean_thread = _clean_str(lead_thread_id or "", 240) if thread_given else _UNSET
+
+    target = _resolve_path(path)
+    pdir = _resolve_projects_dir(projects_dir, target)
+    now = _now_iso()
+    with _PROJECTS_LOCK:
+        state = _load_unlocked(target, pdir)
+        proj = next((p for p in state["projects"] if p["id"] == pid), None)
+        if proj is None:
+            raise LookupError(f"Project not found: {pid}")
+        if handle_given:
+            proj["lead_alpha_handle"] = clean_handle
+        if thread_given:
+            proj["lead_thread_id"] = clean_thread or None
+            if clean_thread:
+                state["thread_projects"][clean_thread] = pid
+        proj["updated_at"] = now
+        _persist(target, pdir, proj, state)
+        return copy.deepcopy(proj), copy.deepcopy(state)
+
+
+def propose_model_stack(project_id, payload, *, path=None, projects_dir=None) -> tuple[dict, dict]:
+    """Record an Alpha's Model Stack proposal (replacing any pending one)."""
+    pid = _clean_project_id(project_id)
+    if not pid:
+        raise LookupError("Project not found")
+    if not isinstance(payload, dict):
+        raise ValueError("payload must be a JSON object")
+
+    proposed = str(payload.get("proposed_stack_id") or payload.get("model_stack_id") or "").strip()
+    if not proposed:
+        raise ValueError("proposed_stack_id is required")
+    if not _STACK_ID_RE.match(proposed):
+        raise ValueError(f"Invalid proposed_stack_id '{proposed}'")
+    rationale = _clean_str(payload.get("rationale"), 600)
+    if not rationale:
+        raise ValueError("rationale is required")
+
+    target = _resolve_path(path)
+    pdir = _resolve_projects_dir(projects_dir, target)
+    now = _now_iso()
+    with _PROJECTS_LOCK:
+        state = _load_unlocked(target, pdir)
+        proj = next((p for p in state["projects"] if p["id"] == pid), None)
+        if proj is None:
+            raise LookupError(f"Project not found: {pid}")
+        proposal = {
+            "id": "prop_" + uuid.uuid4().hex[:8],
+            "proposed_stack_id": proposed,
+            "proposed_by_alpha": _normalize_handle(payload.get("proposed_by_alpha"), strict=False) or "",
+            "proposed_by_thread_id": _clean_str(payload.get("proposed_by_thread_id") or "", 240),
+            "rationale": rationale,
+            "est_cost_impact": _clean_str(payload.get("est_cost_impact") or "", 200),
+            "status": "pending",
+            "created_at": now,
+        }
+        proj["pending_stack_proposal"] = proposal
+        proj["updated_at"] = now
+        _persist(target, pdir, proj, state)
+        return copy.deepcopy(proj), copy.deepcopy(state)
+
+
+def resolve_model_stack_proposal(
+    project_id, decision, *, note="", path=None, projects_dir=None
+) -> tuple[dict, dict, dict]:
+    """Approve or dismiss a pending Model Stack proposal; returns (project, resolved, state)."""
+    pid = _clean_project_id(project_id)
+    if not pid:
+        raise LookupError("Project not found")
+    decision_clean = str(decision or "").strip().lower()
+    if decision_clean not in ("approve", "dismiss"):
+        raise ValueError("decision must be 'approve' or 'dismiss'")
+
+    target = _resolve_path(path)
+    pdir = _resolve_projects_dir(projects_dir, target)
+    now = _now_iso()
+    with _PROJECTS_LOCK:
+        state = _load_unlocked(target, pdir)
+        proj = next((p for p in state["projects"] if p["id"] == pid), None)
+        if proj is None:
+            raise LookupError(f"Project not found: {pid}")
+        proposal = proj.get("pending_stack_proposal")
+        if not isinstance(proposal, dict):
+            raise ValueError("No pending stack proposal")
+        resolved = copy.deepcopy(proposal)
+        resolved["status"] = "approved" if decision_clean == "approve" else "dismissed"
+        resolved["resolved_at"] = now
+        resolved["note"] = _clean_str(note, 400)
+        if decision_clean == "approve":
+            proj["model_stack_id"] = _normalize_model_stack_id(
+                proposal.get("proposed_stack_id"), strict=False
+            )
+        proj["pending_stack_proposal"] = None
+        proj["updated_at"] = now
+        _persist(target, pdir, proj, state)
+        return copy.deepcopy(proj), copy.deepcopy(resolved), copy.deepcopy(state)
+
+
+def _count_unread_inbox(pdir: pathlib.Path, pid: str) -> int:
+    target = pathlib.Path(pdir) / pid / "inbox.json"
+    try:
+        raw = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeDecodeError):
+        return 0
+    if isinstance(raw, list):
+        items = raw
+    elif isinstance(raw, dict) and isinstance(raw.get("messages"), list):
+        items = raw["messages"]
+    else:
+        return 0
+    return sum(
+        1
+        for item in items
+        if isinstance(item, dict) and str(item.get("status") or "").strip().lower() == "unread"
+    )
+
+
+def _count_fence_warnings(pdir: pathlib.Path, pid: str) -> int:
+    target = pathlib.Path(pdir) / pid / "fence-events.jsonl"
+    try:
+        lines = target.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        return 0
+    count = 0
+    for line in lines:
+        text = line.strip()
+        if not text:
+            continue
+        try:
+            event = json.loads(text)
+        except ValueError:
+            continue
+        if isinstance(event, dict) and not event.get("acked"):
+            count += 1
+    return count
+
+
+def list_projects_directory(state=None, *, path=None, projects_dir=None) -> list:
+    """Lightweight cross-project directory for Alphas (no threads, Pups or spend)."""
+    if isinstance(state, dict):
+        st = _normalize_state(copy.deepcopy(state))
+    else:
+        st = load_projects_state(path=path, projects_dir=projects_dir)
+    out = []
+    for proj in st["projects"]:
+        effective, _applied = apply_in_repo_overrides(proj)
+        out.append(
+            {
+                "id": proj.get("id") or "",
+                "slug": proj.get("slug") or "",
+                "name": proj.get("name") or "",
+                "status": proj.get("status") or "active",
+                "lead_alpha_handle": proj.get("lead_alpha_handle"),
+                "model_stack_id": proj.get("model_stack_id") or DEFAULT_MODEL_STACK_ID,
+                "description": effective.get("description") or "",
+            }
+        )
+    return out
+
+
+def _strip_inline_comment(value: str) -> str:
+    quote = ""
+    for i, ch in enumerate(value):
+        if quote:
+            if ch == quote:
+                quote = ""
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            continue
+        if ch == "#" and (i == 0 or value[i - 1].isspace()):
+            return value[:i].rstrip()
+    return value
+
+
+def _parse_scalar(value: str):
+    text = value.strip()
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in ("'", '"'):
+        return text[1:-1]
+    lowered = text.lower()
+    if lowered in ("true", "yes", "on"):
+        return True
+    if lowered in ("false", "no", "off"):
+        return False
+    if lowered in ("null", "~", "none"):
+        return None
+    if re.fullmatch(r"-?\d+", text):
+        try:
+            return int(text)
+        except ValueError:
+            return text
+    return text
+
+
+def _parse_simple_yaml(text: str) -> dict:
+    """Parse a flat ``key: value`` YAML document with no external dependencies.
+
+    Blank lines, ``#`` comments, quoted scalars and nested blocks are handled;
+    anything that is not a flat top-level scalar mapping is skipped.
+    """
+    result = {}
+    if not isinstance(text, str):
+        return result
+    for raw_line in text.splitlines():
+        line = raw_line.rstrip()
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or stripped in ("---", "..."):
+            continue
+        if line[:1] in (" ", "\t") or stripped.startswith("- "):
+            continue  # nested block / list content: never a top-level override field
+        if ":" not in line:
+            continue
+        key, _, rest = line.partition(":")
+        key = key.strip()
+        if not key or not re.fullmatch(r"[A-Za-z0-9_.-]+", key):
+            continue
+        value = _strip_inline_comment(rest).strip()
+        if not value:
+            continue  # a nested mapping starts here; nothing to store
+        result[key] = _parse_scalar(value)
+    return result
+
+
+def load_in_repo_overrides(root_cwd: str) -> dict:
+    """Read the safe, team-shareable override fields from ``<root_cwd>/.wolfepack/``."""
+    text = str(root_cwd or "").strip()
+    if not text:
+        return {}
+    try:
+        root = pathlib.Path(text).expanduser()
+        if not root.is_dir():
+            return {}
+    except (OSError, RuntimeError, ValueError):
+        return {}
+
+    base = root / ".wolfepack"
+    data = {}
+    json_path = base / "project.json"
+    yaml_path = base / "project.yaml"
+    try:
+        if json_path.is_file():
+            try:
+                parsed = json.loads(json_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError, UnicodeDecodeError):
+                return {}
+            data = parsed if isinstance(parsed, dict) else {}
+        elif yaml_path.is_file():
+            try:
+                raw_yaml = yaml_path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                return {}
+            parsed = _parse_simple_yaml(raw_yaml)
+            data = parsed if isinstance(parsed, dict) else {}
+    except OSError:
+        return {}
+
+    overrides = {}
+    for key in SAFE_IN_REPO_OVERRIDE_FIELDS:
+        if key not in data:
+            continue
+        val = data.get(key)
+        if val is None or isinstance(val, (dict, list, tuple)):
+            continue
+        clean = " ".join(str(val).split())[: _OVERRIDE_LIMITS[key]]
+        if clean:
+            overrides[key] = clean
+    return overrides
+
+
+def apply_in_repo_overrides(project: dict) -> tuple[dict, dict]:
+    """Return ``(effective_copy, applied_overrides)`` without mutating the stored project."""
+    effective = copy.deepcopy(project) if isinstance(project, dict) else {}
+    applied = {}
+    if not effective:
+        return effective, applied
+    overrides = load_in_repo_overrides(effective.get("root_cwd") or effective.get("cwd") or "")
+    for key, value in overrides.items():
+        if key not in SAFE_IN_REPO_OVERRIDE_FIELDS or not value:
+            continue
+        effective[key] = value
+        applied[key] = value
+    return effective, applied
+
+
+def enrich_projects(state, sessions=None, *, alphas=None, projects_dir=None) -> list:
+    """Return projects enriched with live spend, thread counts, seats and bridge badges."""
     st = _normalize_state(state)
     tp = st["thread_projects"]
     sess_list = list(sessions or [])
@@ -247,13 +1050,30 @@ def enrich_projects(state, sessions=None) -> list[dict]:
         sid = str(sess.get("id") or "")
         pid = tp.get(sid)
         if not pid:
-            for aid in (sess.get("alias_ids") or ()):
+            for aid in sess.get("alias_ids") or ():
                 cand = tp.get(str(aid))
                 if cand:
                     pid = cand
                     break
         if pid in by_proj:
             by_proj[pid].append(sess)
+
+    if alphas is None:
+        try:
+            import council as _council
+
+            alphas = _council.list_alphas()
+        except Exception:
+            alphas = []
+    alpha_list = alphas if isinstance(alphas, (list, tuple)) else []
+    alpha_by_handle = {}
+    for alpha in alpha_list:
+        if isinstance(alpha, dict):
+            handle = str(alpha.get("handle") or "").strip().lower()
+            if handle:
+                alpha_by_handle[handle] = alpha
+
+    pdir = _resolve_projects_dir(projects_dir)
 
     enriched = []
     for proj in st["projects"]:
@@ -279,7 +1099,16 @@ def enrich_projects(state, sessions=None) -> list[dict]:
             if s_ts > latest_ts:
                 latest_ts = s_ts
 
-        item = copy.deepcopy(proj)
+        effective, applied = apply_in_repo_overrides(proj)
+        item = copy.deepcopy(effective)
+        handle = str(proj.get("lead_alpha_handle") or "").strip().lower()
+        item["lead_alpha"] = copy.deepcopy(alpha_by_handle.get(handle)) if handle else None
+        item["model_stack_id"] = proj.get("model_stack_id") or DEFAULT_MODEL_STACK_ID
+        item["isolation_mode"] = proj.get("isolation_mode") or "write_fenced"
+        item["pending_stack_proposal"] = copy.deepcopy(proj.get("pending_stack_proposal"))
+        item["unread_inbox_count"] = _count_unread_inbox(pdir, pid)
+        item["fence_warning_count"] = _count_fence_warnings(pdir, pid)
+        item["effective_overrides"] = applied
         item["thread_count"] = len(assigned)
         item["running_count"] = running_count
         item["spend_usd"] = round(total_spend, 2)
@@ -293,13 +1122,28 @@ def enrich_projects(state, sessions=None) -> list[dict]:
 
 
 __all__ = [
+    "DEFAULT_BRIDGE_POLICY",
+    "DEFAULT_MODEL_STACK_ID",
     "DEFAULT_PROJECT_COLORS",
+    "PROJECTS_DIR",
     "PROJECTS_PATH",
+    "PROJECT_SCHEMA_VERSION",
+    "PROTECTED_PROJECT_FIELDS",
+    "SAFE_IN_REPO_OVERRIDE_FIELDS",
+    "VALID_EXTRA_DIR_MODES",
+    "VALID_ISOLATION_MODES",
     "VALID_PROJECT_STATUSES",
+    "apply_in_repo_overrides",
     "assign_thread_project",
     "create_project",
     "delete_project",
     "enrich_projects",
+    "get_project",
+    "list_projects_directory",
+    "load_in_repo_overrides",
     "load_projects_state",
+    "propose_model_stack",
+    "resolve_model_stack_proposal",
+    "set_project_lead_seat",
     "update_project",
 ]

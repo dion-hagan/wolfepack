@@ -7,6 +7,11 @@ Canonical files live in ``~/.wolfepack/memory/``:
   - ``MEMORY.md`` (default cap: 800 tokens) — durable workspace/workflow facts
   - ``config.json``                         — token caps & sync metadata
 
+Per-project bounded memory lives in ``~/.wolfepack/projects/<project-id>/``
+(``MEMORY.md`` + ``memory-config.json``, default cap 1200 tokens). It is strictly
+project-local and is never fanned out to the global provider rules below; an
+optional read-only ``<root_cwd>/.wolfepack/MEMORY.md`` is merged beneath it.
+
 Sync fans out to every active agent runtime without overwriting user files:
   - Claude Code:  ``~/.claude/rules/wolfepack-memory.md``
   - Antigravity:  ``~/.gemini/config/plugins/wolfepack/rules/MEMORY.md``
@@ -31,6 +36,18 @@ DEFAULT_MEMORY_BUDGET = 800
 MIN_BUDGET = 100
 MAX_BUDGET = 4000
 
+# Project-scoped bounded memory (``~/.wolfepack/projects/<project-id>/MEMORY.md``).
+# Scoped strictly to one project and never fanned out to global provider rules.
+DEFAULT_PROJECT_MEMORY_BUDGET = 1200
+MIN_PROJECT_MEMORY_BUDGET = 200
+MAX_PROJECT_MEMORY_BUDGET = 4000
+
+DEFAULT_PROJECT_MEMORY_TEMPLATE = (
+    "# Project Memory (Bounded)\n\n"
+    "- Project-specific architecture, conventions, and decisions live here.\n"
+    "- Scoped strictly to this project and never synced to global provider rules.\n"
+)
+
 MARKER_START = "<!-- WOLFE_MEMORY_START -->"
 MARKER_END = "<!-- WOLFE_MEMORY_END -->"
 
@@ -47,6 +64,7 @@ DEFAULT_MEMORY_TEMPLATE = (
 )
 
 _WORD_RE = re.compile(r"[A-Za-z0-9_]+|[^\sA-Za-z0-9_]")
+_PROJECT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _LOCK = threading.RLock()
 
 
@@ -70,6 +88,78 @@ def default_memory_dir(home_dir: pathlib.Path | None = None) -> pathlib.Path:
         return pathlib.Path(override).expanduser()
     base = pathlib.Path(home_dir) if home_dir is not None else pathlib.Path.home()
     return base / ".wolfepack" / "memory"
+
+
+def _validate_project_id(project_id: str) -> str:
+    """Validate and canonicalize a project id, or raise ``ValueError``."""
+    clean_pid = str(project_id or "").strip()
+    if not clean_pid:
+        raise ValueError("project_id must be a non-empty string")
+    if "/" in clean_pid or "\\" in clean_pid or ".." in clean_pid:
+        raise ValueError(f"Invalid project_id (path separators are not allowed): {project_id!r}")
+    if not _PROJECT_ID_RE.match(clean_pid):
+        raise ValueError(
+            f"Invalid project_id: {project_id!r} (expected 1-64 chars of [A-Za-z0-9._-], "
+            "starting with a letter or digit)"
+        )
+    return clean_pid
+
+
+def default_projects_dir(home_dir: pathlib.Path | None = None) -> pathlib.Path:
+    """Canonical root for per-project stores: ``~/.wolfepack/projects``."""
+    if home_dir is None:
+        override = os.environ.get("WOLFEPACK_PROJECTS_DIR", "").strip()
+        if override:
+            return pathlib.Path(override).expanduser()
+    base = pathlib.Path(home_dir) if home_dir is not None else pathlib.Path.home()
+    return base / ".wolfepack" / "projects"
+
+
+def _clamp_project_budget(val: Any, default: int = DEFAULT_PROJECT_MEMORY_BUDGET) -> int:
+    try:
+        n = int(val)
+    except (TypeError, ValueError):
+        return default
+    return max(MIN_PROJECT_MEMORY_BUDGET, min(MAX_PROJECT_MEMORY_BUDGET, n))
+
+
+def _resolve_project_mem_dir(
+    project_id: str,
+    *,
+    projects_dir: pathlib.Path | None = None,
+    home_dir: pathlib.Path | None = None,
+) -> pathlib.Path:
+    clean_pid = _validate_project_id(project_id)
+    base = pathlib.Path(projects_dir) if projects_dir is not None else default_projects_dir(home_dir)
+    return base / clean_pid
+
+
+def _project_config_path(proj_dir: pathlib.Path) -> pathlib.Path:
+    return proj_dir / "memory-config.json"
+
+
+def _load_project_config(proj_dir: pathlib.Path) -> dict[str, Any]:
+    cfg: dict[str, Any] = {
+        "budget": DEFAULT_PROJECT_MEMORY_BUDGET,
+        "updated_at": None,
+    }
+    cfg_path = _project_config_path(proj_dir)
+    if cfg_path.is_file():
+        try:
+            raw = json.loads(cfg_path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                cfg["budget"] = _clamp_project_budget(
+                    raw.get("budget"), DEFAULT_PROJECT_MEMORY_BUDGET
+                )
+                if raw.get("updated_at"):
+                    cfg["updated_at"] = str(raw["updated_at"])
+        except (OSError, ValueError):
+            pass
+    return cfg
+
+
+def _save_project_config(proj_dir: pathlib.Path, cfg: dict[str, Any]) -> None:
+    _atomic_write_text(_project_config_path(proj_dir), json.dumps(cfg, indent=2) + "\n")
 
 
 def _utc_now_iso() -> str:
@@ -465,3 +555,210 @@ def sync_memory_to_providers(
             "written": written,
             "sync": status,
         }
+
+
+# ---------------------------------------------------------------------------
+# Project-scoped bounded memory
+#
+# Canonical file: ``~/.wolfepack/projects/<project-id>/MEMORY.md`` (default cap
+# 1200 tokens, clamped to 200..4000 and stored next to it in
+# ``memory-config.json``). An optional read-only ``<root_cwd>/.wolfepack/MEMORY.md``
+# is merged *beneath* the user-home project memory when rendering a preamble.
+#
+# This layer is strictly project-local: it is NEVER fanned out to global
+# provider rules (``~/.claude/rules/``, ``~/.gemini/.../rules/``,
+# ``~/.codex/AGENTS.md``) and never touches the global USER.md/MEMORY.md store.
+# ---------------------------------------------------------------------------
+
+_REPO_MEMORY_HEADER = "## In-Repo Project Memory (Read-Only)"
+
+_REPO_TRUNCATION_NOTE = "\n... (truncated to project memory budget)"
+
+
+def _truncate_to_token_budget(text: str, max_tokens: int) -> tuple[str, bool]:
+    """Trim ``text`` to fit within ``max_tokens``, returning ``(trimmed, was_truncated)``."""
+    stripped = text.strip()
+    if not stripped:
+        return "", False
+    if max_tokens <= 0:
+        return "", True
+    if estimate_tokens(stripped) <= max_tokens:
+        return stripped, False
+
+    note_tokens = estimate_tokens(_REPO_TRUNCATION_NOTE)
+    target_tokens = max_tokens - note_tokens
+    if target_tokens <= 0:
+        # Very tight budget: trim raw text directly without adding a longer suffix.
+        lo, hi = 0, len(stripped)
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if estimate_tokens(stripped[:mid]) <= max_tokens:
+                lo = mid
+            else:
+                hi = mid - 1
+        return stripped[:lo].rstrip(), True
+
+    lo, hi = 0, len(stripped)
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        cand = stripped[:mid].rstrip() + _REPO_TRUNCATION_NOTE
+        if estimate_tokens(cand) <= max_tokens:
+            lo = mid
+        else:
+            hi = mid - 1
+    prefix = stripped[:lo].rstrip()
+    # Prefer breaking cleanly on whitespace/newline when close to the cut point.
+    if lo < len(stripped) and stripped[lo : lo + 1] and not stripped[lo].isspace():
+        ws = max(prefix.rfind("\n"), prefix.rfind(" "))
+        if ws > int(len(prefix) * 0.7):
+            prefix = prefix[:ws].rstrip()
+    if not prefix:
+        return "", True
+    return prefix + _REPO_TRUNCATION_NOTE, True
+
+
+def load_project_memory(
+    project_id: str,
+    root_cwd: str | pathlib.Path | None = None,
+    *,
+    projects_dir: pathlib.Path | None = None,
+    home_dir: pathlib.Path | None = None,
+) -> dict[str, Any]:
+    """Read one project's bounded ``MEMORY.md`` plus any read-only in-repo memory.
+
+    Pure read: never creates the project directory when nothing is stored yet.
+    When an optional ``<root_cwd>/.wolfepack/MEMORY.md`` exists, it is merged
+    beneath user-home project memory and capped to the project token budget.
+    """
+    clean_pid = _validate_project_id(project_id)
+    proj_dir = _resolve_project_mem_dir(
+        clean_pid, projects_dir=projects_dir, home_dir=home_dir
+    )
+    mem_path = proj_dir / "MEMORY.md"
+
+    with _LOCK:
+        cfg = _load_project_config(proj_dir)
+        budget = cfg["budget"]
+        content = (
+            _normalize_text(mem_path.read_text(encoding="utf-8")) if mem_path.is_file() else ""
+        )
+
+        repo_content = ""
+        has_repo_memory = False
+        repo_mem_path: pathlib.Path | None = None
+        if root_cwd and str(root_cwd).strip():
+            root = pathlib.Path(root_cwd)
+            if root.is_dir():
+                candidate = root / ".wolfepack" / "MEMORY.md"
+                repo_mem_path = candidate
+                if candidate.is_file():
+                    repo_content = _normalize_text(candidate.read_text(encoding="utf-8"))
+                    has_repo_memory = True
+
+        repo_body = repo_content.strip()
+        repo_truncated = False
+        if repo_body:
+            if content.strip():
+                base_prefix = content.rstrip("\n") + "\n\n" + _REPO_MEMORY_HEADER + "\n\n"
+            else:
+                base_prefix = _REPO_MEMORY_HEADER + "\n\n"
+            remaining_budget = budget - estimate_tokens(base_prefix)
+            if remaining_budget > 0:
+                clipped_repo, repo_truncated = _truncate_to_token_budget(repo_body, remaining_budget)
+                if clipped_repo:
+                    combined_content = base_prefix + clipped_repo + "\n"
+                else:
+                    combined_content = content
+                    repo_truncated = True
+            else:
+                combined_content = content
+                repo_truncated = True
+        else:
+            combined_content = content
+
+        metrics = _budget_metrics(content, budget)
+        repo_tokens = estimate_tokens(repo_content)
+        combined_tokens = estimate_tokens(combined_content)
+
+        return {
+            "project_id": clean_pid,
+            "filename": "MEMORY.md",
+            "path": str(mem_path),
+            "exists": mem_path.is_file(),
+            "content": content,
+            **metrics,
+            "repo_path": str(repo_mem_path) if repo_mem_path else None,
+            "has_repo_memory": has_repo_memory,
+            "repo_readonly": True,
+            "repo_truncated": repo_truncated,
+            "repo_content": repo_content,
+            "repo_tokens": repo_tokens,
+            "combined_content": combined_content,
+            "combined_tokens": combined_tokens,
+            "global_sync": False,
+        }
+
+
+def save_project_memory(
+    project_id: str,
+    content: str,
+    *,
+    budget: int | None = None,
+    force: bool = False,
+    root_cwd: str | pathlib.Path | None = None,
+    projects_dir: pathlib.Path | None = None,
+    home_dir: pathlib.Path | None = None,
+) -> dict[str, Any]:
+    """Write one project's bounded ``MEMORY.md``, enforcing its token budget.
+
+    Project memory never fans out to global provider rules: this function does
+    not call :func:`sync_memory_to_providers` and writes nothing under
+    ``~/.claude``, ``~/.gemini`` or ``~/.codex``.
+    """
+    clean_pid = _validate_project_id(project_id)
+    if not isinstance(content, str):
+        raise ValueError("content must be a string")
+    proj_dir = _resolve_project_mem_dir(
+        clean_pid, projects_dir=projects_dir, home_dir=home_dir
+    )
+    mem_path = proj_dir / "MEMORY.md"
+    norm = _normalize_text(content)
+
+    with _LOCK:
+        cfg = _load_project_config(proj_dir)
+        if budget is not None:
+            cfg["budget"] = _clamp_project_budget(budget)
+        cap = cfg["budget"]
+        tokens = estimate_tokens(norm)
+        if tokens > cap and not force:
+            raise BudgetExceededError("project_memory", tokens, cap)
+        cfg["updated_at"] = _utc_now_iso()
+        proj_dir.mkdir(parents=True, exist_ok=True)
+        _atomic_write_text(mem_path, norm)
+        _save_project_config(proj_dir, cfg)
+
+    return load_project_memory(
+        clean_pid, root_cwd=root_cwd, projects_dir=projects_dir, home_dir=home_dir
+    )
+
+
+def render_project_memory_preamble(
+    project_id: str,
+    *,
+    project_name: str = "",
+    root_cwd: str | pathlib.Path | None = None,
+    projects_dir: pathlib.Path | None = None,
+    home_dir: pathlib.Path | None = None,
+) -> str:
+    """Render the injectable project-memory preamble, or ``""`` when empty."""
+    state = load_project_memory(
+        project_id, root_cwd=root_cwd, projects_dir=projects_dir, home_dir=home_dir
+    )
+    body = state["combined_content"].strip()
+    if not body:
+        return ""
+    if project_name:
+        header = f"[Project Memory — {project_name} ({state['project_id']})]"
+    else:
+        header = f"[Project Memory — {state['project_id']}]"
+    return f"{header}\n{body}"
