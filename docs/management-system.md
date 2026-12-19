@@ -1,6 +1,8 @@
 # The management system
 
-This is the Director level of `docs/levels.md` (**Alpha** + **Beta** + **Pups**).
+This is the Director level (Level 3) of `docs/levels.md` (**Alpha** + **Beta** + **Pups**). For
+multi-project portfolios overseen by a singleton Meta-Alpha across isolated Project Packs (`#bridge`
+and `#den`), see Level 4 (**Den Lead**) in `docs/levels.md`.
 
 How **Alpha** (`Wolfe`), promoted to **Director**, runs a small fleet of **Beta**-led teams and **Pup** builders. It adapts Andrew
 Grove's *High Output Management* (1983) to agents. Grove's three ideas carry over almost unchanged:
@@ -31,8 +33,11 @@ watch**. Run it like a factory.
   waits for work. Work in progress, though, spoils: open PRs drift, conflict, and need rebuilding.
   Keep the first deep and the second shallow. A team with more than 3 PRs open at once is
   over-started.
-- **Work simplification.** A recurring task should get cheaper every time, by putting its steps
-  into a script, a skill or a template.
+- **Work simplification & `/retro` flywheel.** A recurring task should get cheaper every time, by
+  putting its steps into a script, a skill (`scripts/sync-skills.py` across Claude, Antigravity,
+  and Codex), or a template. Run `/retro` (`scripts/retro-audit.py`) after each milestone cohort to
+  audit Pup telemetry, classify friction into concrete harness fixes, and raise team TRM
+  mechanically.
 
 ## 2. Indicators, always in pairs
 

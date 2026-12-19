@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 390" role="img" aria-label="WolfePack 4-Tier Company Org Chart: Human CEO, Den Lead, Project Packs with Alpha VPs, Beta Managers, and Local/Cloud Pups">
+  <rect width="880" height="390" rx="16" fill="#181512"/>
+  <text x="440" y="34" text-anchor="middle" fill="#f3ece4" font-size="18" font-weight="700" font-family="system-ui, -apple-system, sans-serif">How a WolfePack Company Is Organized</text>
+  <text x="440" y="54" text-anchor="middle" fill="#a89d90" font-size="12" font-family="system-ui, -apple-system, sans-serif">Expensive brains steer strategy &amp; review. Cheap or $0 local workers do the heavy lifting in parallel.</text>
+
+  <!-- CEO -->
+  <rect x="315" y="72" width="250" height="54" rx="12" fill="#29221b" stroke="#e89c52" stroke-width="2"/>
+  <text x="440" y="95" text-anchor="middle" fill="#e89c52" font-size="11" font-weight="700" font-family="ui-monospace, monospace">HUMAN CEO (YOU)</text>
+  <text x="440" y="114" text-anchor="middle" fill="#f3ece4" font-size="12.5" font-family="system-ui, sans-serif">Goals, secrets, money, final sign-off</text>
+
+  <line x1="440" y1="126" x2="440" y2="148" stroke="#e89c52" stroke-width="1.8"/>
+
+  <!-- Den Lead -->
+  <rect x="285" y="148" width="310" height="54" rx="12" fill="#2a1f28" stroke="#e879a8" stroke-width="1.8"/>
+  <text x="440" y="170" text-anchor="middle" fill="#e879a8" font-size="11" font-weight="700" font-family="ui-monospace, monospace">LEVEL 4 · DEN LEAD (META-ALPHA · #den)</text>
+  <text x="440" y="189" text-anchor="middle" fill="#f3ece4" font-size="12.5" font-family="system-ui, sans-serif">Portfolio COO · Cross-project visibility &amp; Tier-2 unblock</text>
+
+  <!-- Branches to two Business Units -->
+  <path d="M360,202 L225,228" fill="none" stroke="#64bdd6" stroke-width="1.6"/>
+  <path d="M520,202 L655,228" fill="none" stroke="#6bc48c" stroke-width="1.6"/>
+
+  <!-- Project Pack A -->
+  <rect x="30" y="228" width="390" height="142" rx="14" fill="#1e2226" stroke="#64bdd6" stroke-width="1.5" stroke-dasharray="6 4"/>
+  <text x="48" y="249" fill="#64bdd6" font-size="11.5" font-weight="700" font-family="ui-monospace, monospace">PROJECT PACK A · Stand-Alone Business Unit (#project-a)</text>
+
+  <rect x="48" y="260" width="110" height="94" rx="10" fill="#28221d" stroke="#e89c52" stroke-width="1.5"/>
+  <text x="103" y="282" text-anchor="middle" fill="#e89c52" font-size="10.5" font-weight="700" font-family="ui-monospace, monospace">ALPHA (VP)</text>
+  <text x="103" y="302" text-anchor="middle" fill="#f3ece4" font-size="12" font-weight="600" font-family="system-ui, sans-serif">Lead Seat</text>
+  <text x="103" y="320" text-anchor="middle" fill="#a89d90" font-size="10" font-family="system-ui, sans-serif">Plans, reviews,</text>
+  <text x="103" y="335" text-anchor="middle" fill="#a89d90" font-size="10" font-family="system-ui, sans-serif">never grinds</text>
+
+  <rect x="172" y="260" width="110" height="94" rx="10" fill="#26212d" stroke="#b494ef" stroke-width="1.5"/>
+  <text x="227" y="282" text-anchor="middle" fill="#b494ef" font-size="10.5" font-weight="700" font-family="ui-monospace, monospace">BETAS (MGR)</text>
+  <text x="227" y="302" text-anchor="middle" fill="#f3ece4" font-size="12" font-weight="600" font-family="system-ui, sans-serif">Domain Leads</text>
+  <text x="227" y="320" text-anchor="middle" fill="#a89d90" font-size="10" font-family="system-ui, sans-serif">Own streams,</text>
+  <text x="227" y="335" text-anchor="middle" fill="#a89d90" font-size="10" font-family="system-ui, sans-serif">unblock Pups</text>
+
+  <rect x="296" y="260" width="108" height="94" rx="10" fill="#1d2822" stroke="#6bc48c" stroke-width="1.5"/>
+  <text x="350" y="282" text-anchor="middle" fill="#6bc48c" font-size="10.5" font-weight="700" font-family="ui-monospace, monospace">PUPS (WORK)</text>
+  <text x="350" y="302" text-anchor="middle" fill="#f3ece4" font-size="12" font-weight="600" font-family="system-ui, sans-serif">Builders</text>
+  <text x="350" y="320" text-anchor="middle" fill="#a89d90" font-size="10" font-family="system-ui, sans-serif">1 branch each,</text>
+  <text x="350" y="335" text-anchor="middle" fill="#a89d90" font-size="10" font-family="system-ui, sans-serif">$0 GPU / cheap</text>
+
+  <!-- Project Pack B -->
+  <rect x="460" y="228" width="390" height="142" rx="14" fill="#1d2420" stroke="#6bc48c" stroke-width="1.5" stroke-dasharray="6 4"/>
+  <text x="478" y="249" fill="#6bc48c" font-size="11.5" font-weight="700" font-family="ui-monospace, monospace">PROJECT PACK B · Stand-Alone Business Unit (#project-b)</text>
+
+  <rect x="478" y="260" width="110" height="94" rx="10" fill="#28221d" stroke="#e89c52" stroke-width="1.5"/>
+  <text x="533" y="282" text-anchor="middle" fill="#e89c52" font-size="10.5" font-weight="700" font-family="ui-monospace, monospace">ALPHA (VP)</text>
+  <text x="533" y="302" text-anchor="middle" fill="#f3ece4" font-size="12" font-weight="600" font-family="system-ui, sans-serif">Lead Seat</text>
+  <text x="533" y="320" text-anchor="middle" fill="#a89d90" font-size="10" font-family="system-ui, sans-serif">Own memory,</text>
+  <text x="533" y="335" text-anchor="middle" fill="#a89d90" font-size="10" font-family="system-ui, sans-serif">own budget</text>
+
+  <rect x="602" y="260" width="110" height="94" rx="10" fill="#26212d" stroke="#b494ef" stroke-width="1.5"/>
+  <text x="657" y="282" text-anchor="middle" fill="#b494ef" font-size="10.5" font-weight="700" font-family="ui-monospace, monospace">BETAS (MGR)</text>
+  <text x="657" y="302" text-anchor="middle" fill="#f3ece4" font-size="12" font-weight="600" font-family="system-ui, sans-serif">Domain Leads</text>
+  <text x="657" y="320" text-anchor="middle" fill="#a89d90" font-size="10" font-family="system-ui, sans-serif">Tier-2 trust,</text>
+  <text x="657" y="335" text-anchor="middle" fill="#a89d90" font-size="10" font-family="system-ui, sans-serif">isolated fence</text>
+
+  <rect x="726" y="260" width="108" height="94" rx="10" fill="#1d2822" stroke="#6bc48c" stroke-width="1.5"/>
+  <text x="780" y="282" text-anchor="middle" fill="#6bc48c" font-size="10.5" font-weight="700" font-family="ui-monospace, monospace">PUPS (WORK)</text>
+  <text x="780" y="302" text-anchor="middle" fill="#f3ece4" font-size="12" font-weight="600" font-family="system-ui, sans-serif">Builders</text>
+  <text x="780" y="320" text-anchor="middle" fill="#a89d90" font-size="10" font-family="system-ui, sans-serif">Fast escalate</text>
+  <text x="780" y="335" text-anchor="middle" fill="#a89d90" font-size="10" font-family="system-ui, sans-serif">if blocked</text>
+
+  <!-- Bridge between A and B -->
+  <line x1="420" y1="305" x2="460" y2="305" stroke="#f59e0b" stroke-width="2.2" stroke-dasharray="4 3"/>
+  <rect x="404" y="293" width="72" height="22" rx="6" fill="#2b2114" stroke="#f59e0b" stroke-width="1.2"/>
+  <text x="440" y="308" text-anchor="middle" fill="#f59e0b" font-size="10" font-weight="700" font-family="ui-monospace, monospace">#bridge</text>
+</svg>

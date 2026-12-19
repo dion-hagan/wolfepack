@@ -152,7 +152,24 @@ To move a deploy branch (e.g. `staging`) to main, check it's an ancestor
 (`git merge-base --is-ancestor origin/staging origin/main`) and push without `--force`. Permission
 systems rightly refuse force pushes; a fast-forward needs none.
 
-## Optional: branch protection
+## Optional: branch protection, direct-landing repos & pre-release benchmarks
 
-To make "green before merge" a setting and not just a habit, require the CI check in the main
-branch's protection rules (GitHub, Settings, Branches). Agents still check the list above.
+- To make "green before merge" a setting and not just a habit, require the CI check in the main
+  branch's protection rules (GitHub, Settings, Branches). Agents still check the list above.
+- **Direct-landing repos (`LANDING_MODE: direct`, `CI_MODE: manual`):** Internal tooling repos such
+  as `wolfepack` itself may configure direct landing in `wolfepack.config.yaml` with local full
+  test suites + independent Reviewer Pup approval replacing GitHub PR CI.
+- **Pre-release benchmark gate:** Before cutting a SemVer tag on WolfePack, `scripts/release.py`
+  enforces a passing dual-tier benchmark scorecard (`scripts/benchmark.py` — **CoderEval** +
+  **FrontierHarness** + Standing Rule #7 live-state purity check; see `docs/benchmarks/README.md`).
+
+## Repo Overrides (`LANDING_MODE: direct`) & Pre-Release Benchmark Gate
+
+- Repositories can configure `LANDING_MODE: direct` and `CI_MODE: manual` in `wolfepack.config.yaml`
+  (as `dion-hagan/wolfepack` itself does during local harness iteration), where work lands via clean
+  local checks + independent Reviewer Pup `APPROVE` rather than GitHub Actions PR triggers.
+- Before cutting any tagged SemVer release (`scripts/release.py --tag`), run the **Pre-Release
+  Benchmark Suite** (`python scripts/benchmark.py --suite coder-eval` for every release;
+  `--suite all` including FrontierHarness Eval via Harbor/Docker for minor/major cuts — see
+  [`docs/benchmarks/README.md`](benchmarks/README.md)). `release.py` verifies a passing, non-dry-run
+  scorecard for `HEAD` and records a `### Benchmark Verification` block in `CHANGELOG.md`.

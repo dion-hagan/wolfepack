@@ -17,8 +17,15 @@ Warm, cozy local desktop UI (`http://127.0.0.1:4100`) for watching **Alpha (`Wol
 
 ## Features
 
-- **Nested Pack Tree + Pin & Auto-Archive**: Unifies `packages/packrun/runs/` Pups and native `~/.claude/projects/` sessions (`Alpha -> Beta -> Pup`), with a compact single-row filter bar (`Tier` dropdown + `Source` dropdown + `Archived` toggle), persisted **Pinned** section, and **auto-archive for finished Pups** (`~/.claude/wolfeden.json`).
-- **PR & CI Status Pills**: Automatically detects each thread's git branch / worktree and attaches clickable PR badges (`#42 ✓`, `#43 ●`, `#40 Merged`).
+- **Isolated Project Packs, `#bridge` & Level 4 Den Lead**: Group threads into stand-alone Project Packs (`projects.py`) with per-project Lead Alpha seats, editable `#slug` handles, `write_fenced` workspace boundaries (`root_cwd` + `extra_dirs`), Tier 1/2/3 delegated permissions (`permissions.py`), Human-approved Model Stack proposals, and cross-project `#bridge` Inbox / Direct Dispatch (`bridge.py`) — plus an optional Level 4 Den Lead (`#den`).
+- **Nested Pack Tree, Cascade-Archive & Re-Parenting**: Unifies `howl`/`packrun` Pups, Antigravity (`agy`) sessions, Codex, and native `~/.claude/projects/` sessions (`Alpha -> Beta -> Pup`), with single-flight TTL session caching (~70ms `/api/sessions`), persisted **Pinned** section, **cascade-archive** (preserving running/pinned/pending-approval kids), auto-archive for terminal Pups, and **Move under…** re-parenting (`POST /api/sessions/<id>/parent`).
+- **Zero-Token Session Ops, Warm `notify_when_idle` & SQLite FTS5 Recall**: Check any session's status for `$0` tokens (`GET /api/sessions/<id>/status`), coordinate fire-and-forget with `notify_when_idle`, search project transcripts in milliseconds via FTS5 (`GET /api/sessions/search`), and rotate long threads cleanly with `/clear`.
+- **Live-Thread Councils & `@handle` Mentions**: Stateless read-only second opinions via `@<handle>` and structured multi-Alpha Councils (`council.py`) without ghost-clone token burn or interrupting active turns (`409` busy gates).
+- **Shared Terminal & Background Command Manager (`/api/tasks/*`)**: Run oneshot builds/tests or long-lived daemons with live SSE streaming, regex-debounced match alerts, completion wake-ups, and an interactive **Terminal** drawer (`bg_tasks.py`).
+- **Graceful Self-Restart (`POST /api/server/restart`) & Ngrok Resilience**: Drain active runs safely (or force-restart) with automatic UI reconnect via `/api/health`, `ThreadingHTTPServer` backlog hardening (`request_queue_size=128`), non-deadlocking pipe watchdogs, and live `howl logs -f` streaming.
+- **CLI Live Focus Bar & Readable Tool Summaries**: Antigravity Desktop-parity live status bar translating raw tool calls across Claude, Antigravity (`agy`), and `howl` Pups into crisp human-readable actions.
+- **PR & CI Status Pills + PR Monitor (`pr_monitor.py`)**: Automatically detects each thread's git branch / worktree, attaches clickable PR badges (`#42 ✓`, `#43 ●`, `#40 Merged`), and supports automated CI watching with `auto_fix`.
+- **Beads (`bd`) Task Engine (`beads_store.py`)**: Git-native task DAG adapter, thread-to-bead linkage store, and Health Cockpit snapshot engine (Track 2 Phase 1 backend).
 - **Usage & Claude Cloud API Savings**: Compares actual OpenRouter + local GPU spend against tier-matched Claude Cloud API baselines (`Opus 5.5` / `Sonnet 5.5`), estimates Claude Ultra quota offload %, and lists both **Claude Tier** and **Actual Model** columns.
 - **Claude ↔ CCR Model Mapping (`Settings`)**: Switch pills, pickers, and headers between Claude tier conventions (`Fable` / `Opus` / `Sonnet` / `Haiku`) and raw CCR routes (hover any badge to inspect its counterpart).
 - **Native Desktop Shortcuts & Alerts**: `Ctrl+K` Command Palette, collapsible sidebar (`Ctrl+B`), `Ctrl+J` Diff/Shell drawer, `Alt+Up/Down` thread stepping, `/` quick filter, `Escape` close, unread dots + live tab badge counts, desktop completion notifications, and `/manifest.json` + `/sw.js` PWA app install support.
@@ -41,9 +48,10 @@ To check on running Alpha/Beta/Pup threads from your phone:
 ```bash
 # Preferred cross-platform CLI (Linux, macOS, Windows):
 howl den open
-# Check status / start server only:
+# Check status / start server / tail live logs:
 howl den start
 howl den status
+howl logs -f
 ```
 
 Fallback scripts:

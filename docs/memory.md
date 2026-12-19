@@ -70,7 +70,7 @@ future session needs; quote <MANAGER_NAME> only where their words are the rule.
 
 `MEMORY.md` is loaded into every session, so it stays short:
 
-- one line per note: `- [Title](file.md) - the hook, under about 150 characters`;
+- one line per note: ``- [Title](file.md) - the hook, under about 150 characters``;
 - no front matter, no long text;
 - add the line when you add the note, delete it when you delete the note;
 - group related lines; keep the file under about 200 lines. Past that, merge or delete notes.
@@ -94,3 +94,7 @@ or the note duplicates one in `CLAUDE.md`. Never rewrite something <MANAGER_NAME
 
 Memory is not copied by the installer. The durable rules are already in `CLAUDE.md`. If you want a
 note on the new machine, write it again from its description; keep it short.
+
+## WolfeDen Project Memory & SQLite FTS5 Recall
+
+When running inside **WolfeDen**, each **Project Pack** also carries bounded per-project memory (`~/.wolfepack/projects/<id>/MEMORY.md`, managed via `howl memory` / `scripts/sync-memory.py`) so decisions stay isolated per project. For past transcripts across Claude Code, Antigravity (Neon), Codex, and `howl` Pups, use **SQLite FTS5 Recall** (`GET /api/sessions/search` or `howl recall <query>`) — it searches full session history in milliseconds for **$0 tokens**, automatically fenced to your project.

@@ -7,17 +7,20 @@
 > Most AI coding setups feel like texting one smart contractor—great until you hit a weekly quota wall, lose context, or need more than raw code. **WolfePack** is a cozy, multi-provider AI harness built to run like an actual company, coordinating **Alpha** directors, **Beta** domain managers, and **Pup** builders across cloud subscriptions, cheap APIs, and local GPUs:
 >
 > **The stack**
-> - **WolfePack (root)** — The operating playbook, role briefs, Trello kanban workflow, cost discipline, and safe-to-merge checklists across **Alpha**, **Beta**, and **Pup** tiers.
-> - **[`howl`](packages/howl/)** — The cross-platform Go CLI (`howl setup`, `howl run`, `howl den`, `howl doctor`, `howl update`, `howl glossary`) — one pre-compiled binary for **Linux, macOS, and Windows** with SemVer release channels (`stable`, `beta`, `latest`).
-> - **[`packrun`](packages/packrun/)** — The multi-provider execution layer routing tasks across **Claude**, **Antigravity (Gemini)**, **Codex**, budget cloud models (**DeepSeek**, **GLM-5.4** via OpenRouter/CCR), and your local GPU (**Qwen4** via Basalt / vLLM), cutting flagship API overages by ~70–90%.
-> - **[`WolfeDen`](packages/wolfeden/)** — Your local web command center (`http://127.0.0.1:4100`) to organize work by **Project**, watch every **Alpha**, **Beta**, and **Pup** thread live, and jump straight into any conversation (with optional remote access).
+> - **WolfePack (root)** — The operating playbook, role briefs, Kanban/Beads workflows, cost discipline, token-frugal tools (`source-index` + `codeexec`), `/retro` harness flywheel, pre-release benchmarks, and safe-to-merge checklists across **Den Lead**, **Alpha**, **Beta**, and **Pup** tiers.
+> - **[`howl`](packages/howl/)** — The cross-platform Go CLI (`howl setup`, `howl run`, `howl den`, `howl logs -f`, `howl doctor`, `howl update`, `howl glossary`) — one pre-compiled binary for **Linux, macOS, and Windows** with SemVer release channels (`stable`, `beta`, `latest`).
+> - **[`packrun`](packages/packrun/)** — The multi-provider execution layer routing tasks across **Claude**, **Antigravity (Neon / Gemini)**, **Codex**, budget cloud models (**DeepSeek**, **GLM-5.4** via OpenRouter/CCR), and your local GPU (**Qwen4-35B-A3B** via **Basalt** `:8085` and **vLLM** `:8100`), cutting flagship API overages by ~70–90% (or to **$0/wk** locally).
+> - **[`WolfeDen`](packages/wolfeden/)** — Your local web command center (`http://127.0.0.1:4100`) to run every **Project Pack** like a stand-alone team, watch **Alpha**, **Beta**, and **Pup** threads live, stream background tasks in the **Shared Terminal**, and jump straight into any conversation (with optional remote `ngrok` access).
+> - **[WolfePack Wiki & Engineering Blog](https://github.com/dion-hagan/wolfepack/wiki)** *(in-repo source: [`docs/wiki/`](docs/wiki/))* — Plain-English field guide, deep-dive **Harness Architecture**, and engineering blog posts with real before/after benchmarks.
 >
 > **Built to run like a company**
-> - **Multi-Alpha Councils & `/init` personas** — Forge named Alphas on different model families and convene multi-round Councils with auto-seeded workspace, git, and thread context to debate architecture, UX, and trade-offs.
-> - **Spend guards & automatic quota failover** — Track daily and weekly limits per provider, enable low-spend mode, and automatically shift work across packs before burning surprise API overage.
-> - **Seamless in-place Auto-Compact** — Long-running threads automatically rotate to fresh context at turn boundaries without losing scrollback or spawning messy chat forks.
-> - **Live approval prompts & unified permissions** — Manage allowed tools and folders directly in WolfeDen with interactive mid-turn approval prompts and built-in `.env`/secret deny guardrails.
-> - **24/7 incident watch & cross-functional teams** — Run round-the-clock alert watchers, isolated git worktrees, mandatory read-only security/runtime reviews, and confidential skip-level 1-1s with domain Beta managers (engineering, design, finance, security, legal, ops).
+> - **Isolated Project Packs (Stand-Alone Business Units) & `#bridge`** — Give each project its own Lead Alpha seat, write-fenced workspace (`root_cwd` + `extra_dirs`), Tier 1/2/3 delegated permissions, Model Stack & spend ledger, and async `#project` Bridge Inbox / Direct Dispatch — plus an optional **Level 4 Den Lead (Meta-Alpha)** overseeing the whole portfolio via `#den`.
+> - **Live-Thread Councils & `/init` personas** — Forge named Alphas on different model families and convene read-only multi-round Councils or `@handle` consults without ghost-clone token burn.
+> - **Spend guards, local Qwen4 & automatic Pack Failover** — Pair `$0` local RTX 5090 **Qwen4** Pups (Basalt/vLLM) with frontier Alphas, track daily/weekly limits per provider, and automatically shift packs before hitting quota walls.
+> - **Zero-token coordination, warm threads & clean shift rotation** — Check any session's state for `$0` tokens (`/status`), fire-and-forget with `notify_when_idle`, search history instantaneously via SQLite FTS5 Recall, rotate long threads cleanly at the 45–55% context sweet spot (`/clear`), and keep sidebars tidy with cascade-archive.
+> - **Shared Terminal, graceful self-restart & pre-release benchmarks** — Run builds/tests/daemons in the Background Task Manager (`/api/tasks/*`), upgrade WolfeDen safely with `POST /api/server/restart`, and gate releases on dual-tier **CoderEval + FrontierHarness** benchmarks (`scripts/benchmark.py`) and `/retro` telemetry.
+> - **Cross-provider skill & standing-rule sync** — Author skills once and sync cleanly across **Claude Code**, **Antigravity (Neon)**, and **Codex** (`scripts/sync-skills.py`).
+> - **24/7 incident watch & cross-functional teams** — Run round-the-clock alert watchers, isolated git worktrees, mandatory read-only security/runtime reviews, PR CI monitoring (`pr_monitor.py`), and confidential skip-level 1-1s with domain Beta managers.
 >
 > It is **project-neutral**: point it at any repository and any pair of Trello boards by filling in one config file.
 
@@ -33,6 +36,7 @@ Download the pre-compiled binary from [GitHub Releases](https://github.com/dion-
 howl setup       # Interactive cozy 7-act walkthrough + hardware advisor
 howl doctor      # Check tools, GPU/VRAM, live ports (:4100/:3456/:8085/:8100)
 howl den open    # Launch WolfeDen at http://127.0.0.1:4100
+howl logs -f     # Stream live WolfeDen server & ngrok logs
 howl glossary    # Plain-English Jargon Decoder cards
 ```
 
@@ -179,18 +183,29 @@ wolfepack/
       assets/packrun-cover.jpg
       prompts/               smoke-test-orchestrator.md
     wolfeden/                warm, cozy local dashboard (http://127.0.0.1:4100)
-      server.py              zero-dependency Python 3 stdlib backend (+ --demo-data & /guide)
-      index.html             Claude Desktop-inspired fireside dark UI
+      server.py              zero-dependency Python 3 stdlib backend (+ --demo-data, /guide & self-restart)
+      index.html             Claude Desktop-inspired fireside dark UI + Shared Terminal & Live Focus bar
       guide.html             interactive visual architecture & operations guide (/guide)
-      providers.py           Claude, Neon (Antigravity), Codex, OpenRouter & local adapters
-      council.py             Alpha Roster, @<handle> routing & Alpha-to-Alpha Councils
-      recommender.py         hardware- & budget-aware Pack Advisor across frontier models
+      projects.py            Project Packs v2 (isolated teams, #slugs, write_fenced, Model Stack proposals, Den Lead)
+      bridge.py              cross-project Alpha-to-Alpha #bridge Inbox, Direct Dispatch & #den escalation
+      session_ops.py         zero-token /status, warm messaging, notify_when_idle, FTS5 Recall & fencing
+      permissions.py         Tier 1/2/3 delegated permissions, project presets & secret/prod guards
+      bg_tasks.py            Background Command Manager & Shared Terminal drawer (/api/tasks/*)
+      pr_monitor.py          PR CI monitor with auto_fix & session-start context hooks
+      beads_store.py         Track 2 Beads (bd) git-native DAG adapter & Health Cockpit engine
+      providers.py           Claude, Neon (Antigravity), Codex, OpenRouter & local Basalt/vLLM adapters + Failover
+      ccr_manager.py         CCR config & provider routing manager (OpenRouter, Basalt :8085, vLLM :8100)
+      council.py             Alpha Roster, @<handle> live-thread routing & read-only Alpha Councils
+      antigravity_store.py   Antigravity CLI session reader & Live Focus tool summaries
+      thread_rotation.py     clean shift rotation (/clear) & compaction handoff
+      recommender.py         hardware- & budget-aware Pack Advisor across frontier & local models
       start-wolfeden.ps1     one-command launcher (-OpenBrowser)
       assets/                pixel-art covers, wolf favicon/PWA icons & UI screenshots
   agents/                    wolfe.md, worker-brief.md, reviewer-briefs.md, manager-brief.md
-  skills/                    trello-dispatch, trello-card, incident-watch, delegate-worker, init, thread-preview
-  scripts/                   build-howl.ps1/.sh (6-target Go builds), start-basalt.ps1 (Basalt on :8085), set-preview.py, update.py, release.py
-  docs/                      workflow, trello-board, merging, teams-and-models, assets/guide-*.png
+  benchmarks/                dual-tier pre-release benchmark suite (CoderEval YAML tasks + FrontierHarness Harbor adapter)
+  skills/                    code-execution, source-index, retro, project-bridge, wolfeden-sessions, create-skill, propose-skill, recall, init, thread-preview, delegate-worker, trello-dispatch, trello-card, incident-watch
+  scripts/                   build-howl.ps1/.sh, start-basalt.ps1 (:8085), source-index.py, codeexec/, retro-audit.py, benchmark.py, sync-skills.py, set-preview.py, update.py, release.py
+  docs/                      workflow, levels, teams-and-models, merging, trello-board, benchmarks/, specs/, wiki/, assets/
   knowledge/                 knowledge bank by area (management, operations, agent craft)
   hooks/                     block-python-stdin.py (Windows PreToolUse safety hook)
   templates/                 pull_request_template.md, card.md, status-report.md, acceptance.json
@@ -211,11 +226,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\packages\wolfeden\start-wo
 ```
 
 Open **`http://127.0.0.1:4100`** (or install it as a standalone desktop PWA) — and click **Guide** in the top bar (or open **`http://127.0.0.1:4100/guide`** / [`packages/wolfeden/guide.html`](packages/wolfeden/guide.html)) for an interactive visual walkthrough with hover-tooltipped terminology and architecture diagrams:
-- **Warm Conversations & 1-Click Handoff:** Watch **Alpha, Beta,** and **`packrun` Pup** threads live over persistent warm streams with prompt caching, live **`% ctx` meter**, and 1-click **Compact & Handoff** when context approaches `45-55%`.
-- **Multi-Provider Pack Profiles:** Switch seamlessly between **Claude**, **Neon (Antigravity)**, **Codex (GPT)**, or custom mixed packs with `Isolated` / `All packs` sidebar filtering and automatic Limit Failover.
-- **Alpha Roster, `/init` & Alpha-to-Alpha Councils:** Spawn custom Alphas via `+ New Agent` or [`/init`](skills/init/SKILL.md) (with manual or self-chosen identity), route cross-Alpha checks with `@<handle>`, and convene multi-round **Councils**.
-- **Smart Pack Advisor & Usage Economics:** Auto-detect your GPU/VRAM/RAM/CPU and pick the best frontier models across your entire CCR / OpenRouter catalog + local Basalt / vLLM runtime for your weekly or monthly budget (`python setup.py --recommend`), while comparing live savings vs. raw Cloud API costs in **Usage**.
-- **SemVer Release Channels:** Choose **`stable`**, **`beta`**, or **`latest`** release channels in **Settings** (`v1.0.0`).
+- **Isolated Project Packs, `#bridge` & Den Lead:** Run each repository as a stand-alone business unit with its own Lead Alpha seat, write-fenced workspace, Tier 1/2/3 permissions, Model Stack proposals, and async `#project` Inbox memos — plus an optional Level 4 Den Lead (`#den`).
+- **Warm Conversations, Zero-Token Ops & Clean Shift Rotation:** Watch **Alpha, Beta,** and **`howl`/`packrun` Pup** threads live with readable **Live Focus** tool summaries, check session status for `$0` tokens (`/status`), coordinate with fire-and-forget `notify_when_idle`, keep sidebars tidy with cascade-archive, and rotate long threads cleanly at `45–55%` context (`/clear`).
+- **Shared Terminal & Graceful Self-Restart:** Run builds, test suites, and daemons in the **Background Command Manager** (`/api/tasks/*`) streamed live to the Terminal drawer, and upgrade WolfeDen cleanly via `POST /api/server/restart`.
+- **Multi-Provider Pack Profiles & Automatic Failover:** Switch seamlessly between **Claude**, **Neon (Antigravity)**, **Hybrid**, and **Codex (GPT)** packs with `Isolated` / `All packs` sidebar filtering, **$0 local RTX 5090 Qwen4** Pups (Basalt `:8085` / vLLM `:8100`), and automatic Limit Failover.
+- **Alpha Roster, `/init` & Live-Thread Councils:** Spawn custom Alphas via `+ New Agent` or [`/init`](skills/init/SKILL.md), route read-only `@<handle>` consults cleanly without ghost-clone burn, and convene structured multi-Alpha **Councils**.
+- **Smart Pack Advisor, `/retro` & Pre-Release Benchmarks:** Auto-detect GPU/VRAM/RAM/CPU, audit Pup efficiency via `/retro` (`scripts/retro-audit.py`), and gate SemVer releases (`stable`, `beta`, `latest`) with `scripts/benchmark.py` (**CoderEval + FrontierHarness**).
+- **Full Wiki & Engineering Blog:** Browse the plain-English guide, **Harness Architecture** deep dive, and milestone blog posts in the **[WolfePack GitHub Wiki](https://github.com/dion-hagan/wolfepack/wiki)** (source in [`docs/wiki/`](docs/wiki/)).
 
 ![WolfeDen Threads & Pack Switcher view](docs/assets/guide-threads.png)
 
@@ -248,8 +265,8 @@ Without the remaining full-setup steps:
 3. **Run the setup wizard:** `howl setup` (cross-platform), `.\setup.ps1` (Windows), or `./setup.sh` (macOS/Linux) — or let your agent run `howl setup --agent`.
 4. **Fill in `~/.claude/wolfepack.config.yaml`:** replace `<OWNER>/<REPO>`, `<BOARD_URL>`, `<OPS_BOARD_URL>`, and your repo's check command.
 5. **Make the Trello boards:** agent board + private ops board per `docs/trello-board.md`, and connect **Trello** in `claude.ai` → Settings → Connectors.
-6. **Configure Claude Code Router (CCR) for `packrun` Pups:**
-   - Add your **OpenRouter** provider (`deepseek/deepseek-v4.1-flash`, `z-ai/glm-5.3-flash`, `z-ai/glm-5.4`).
+6. **Configure Claude Code Router (CCR) & optional Local GPU (`Basalt` / `vLLM`) for `howl` / `packrun` Pups:**
+   - Add your **OpenRouter** provider (`deepseek/deepseek-v4.1-flash`, `z-ai/glm-5.3-flash`, `z-ai/glm-5.4`) and/or your local GPU provider (**Basalt** on `127.0.0.1:8085` via `scripts/start-basalt.ps1` serving `qwen4-35b-a3b` with 256k context, or **vLLM** on `127.0.0.1:8100` via `packages/packrun/start-vllm.ps1`).
    - Create an isolated profile named **`Open Router`** — **never** set Effect Scope to `System default` (so vanilla `claude` stays on your Claude subscription).
    - Map Default/Haiku/Sonnet/Opus/Fable slots explicitly and uncheck any `claude-*` models.
 7. **Create the 8 PR labels** from `docs/merging.md` on your target repo.

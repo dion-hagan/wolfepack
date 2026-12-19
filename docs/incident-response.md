@@ -76,8 +76,13 @@ middle tier. The builder and reviewers cost what any card of that size does
 
 ## After a restart
 
-Session crons die with the session and expire after 7 days. When Wolfe's session restarts (or after
-compaction, if the crons are gone), run the `incident-watch` skill again and tell <MANAGER_NAME> the watch is back.
+Claude Code session crons die with the session and expire after 7 days. When Wolfe's session
+restarts (or after compaction, if the crons are gone), run the `incident-watch` skill again and
+tell `<MANAGER_NAME>` the watch is back.
+
+For persistent schedules that survive session rotations, use **WolfeDen's Scheduler**
+(`scheduler.py` / `howl schedule`) or the **Background Command Manager** (`bg_tasks.py`,
+`kind: "daemon"` with debounced `notify_on_match` regex wakes).
 
 ## Scaling during an incident
 

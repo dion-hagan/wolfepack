@@ -14,8 +14,13 @@ Full permissions come with guardrails that earn trust:
 - **Wolfe never routes around a permission refusal.** He says what was refused and lists the allow
   rules that would unblock it.
 - **Reports:** a push notification for sev1 (`incident-response.md`), plus the morning report daily.
-- **The host machine stays awake** (power settings: sleep set to Never), and Remote Control is on
-  for the Wolfe session, so <MANAGER_NAME> can reach it from their phone.
+- **The host machine stays awake** (power settings: sleep set to Never), and Remote Control or
+  WolfeDen remote access (**ngrok** OAuth + `howl logs -f`) is on so <MANAGER_NAME> can reach the
+  pack from their phone.
+- **WolfeDen Tier 1/2/3 & Den Lead:** Inside WolfeDen, routine Tier-2 Pup approvals can be delegated
+  to Betas, Project Alphas, or the Level 4 **Den Lead (`#den`)**, while Tier-3 walls (secrets,
+  out-of-fence writes, destructive/external commands, and Model Stack switches) stay strictly
+  Human-only (`403 human_approval_required`).
 
 ## Optional setup: allow rules
 
@@ -66,4 +71,8 @@ High-risk rules don't relax the guardrails; they tighten them:
 ## Related
 
 - Scaling rules: "Scaling during an incident" in `incident-response.md`.
-- What stays <MANAGER_NAME>'s: `agents/wolfe.md`.
+- What stays `<MANAGER_NAME>`'s: `agents/wolfe.md`.
+- **WolfeDen Remote & Delegated Controls:** For phone-based monitoring and safe delegation while
+  away, pair WolfeDen's **Tier 1/2/3 Permission Delegation** (`permissions.py`), optional **Level 4
+  Den Lead** (`#den`, which resolves cross-project Tier-2 stalls while keeping Tier-3 human-only),
+  `ngrok` OAuth remote access, and live log streaming via `howl logs -f`.

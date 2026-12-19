@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 340" role="img" aria-label="WolfeDen Tier 1, 2, 3 Permission Fence and Project Bridge architecture">
+  <rect width="880" height="340" rx="16" fill="#181512"/>
+  <text x="440" y="34" text-anchor="middle" fill="#f3ece4" font-size="18" font-weight="700" font-family="system-ui, -apple-system, sans-serif">3-Tier Trust Fence &amp; Cross-Project #bridge</text>
+  <text x="440" y="54" text-anchor="middle" fill="#a89d90" font-size="12" font-family="system-ui, -apple-system, sans-serif">Stop babysitting routine tests while keeping secrets, production, and money behind an unbreakable human lock.</text>
+
+  <!-- Tier 1 -->
+  <rect x="28" y="78" width="256" height="146" rx="12" fill="#1b2720" stroke="#6bc48c" stroke-width="1.6"/>
+  <text x="46" y="103" fill="#6bc48c" font-size="12" font-weight="700" font-family="ui-monospace, monospace">TIER 1 · AUTO-APPROVED</text>
+  <text x="46" y="126" fill="#f3ece4" font-size="13" font-weight="700" font-family="system-ui, sans-serif">Everyday Office Access</text>
+  <text x="46" y="148" fill="#c7d8ce" font-size="11" font-family="system-ui, sans-serif">• Read files inside project fence</text>
+  <text x="46" y="167" fill="#c7d8ce" font-size="11" font-family="system-ui, sans-serif">• Run local tests, linters, git status</text>
+  <text x="46" y="186" fill="#c7d8ce" font-size="11" font-family="system-ui, sans-serif">• Safe auto-detected presets</text>
+  <text x="46" y="208" fill="#6bc48c" font-size="10.5" font-weight="600" font-family="ui-monospace, monospace">Zero interruptions · $0 friction</text>
+
+  <!-- Tier 2 -->
+  <rect x="312" y="78" width="256" height="146" rx="12" fill="#29221a" stroke="#f59e0b" stroke-width="1.6"/>
+  <text x="330" y="103" fill="#f59e0b" font-size="12" font-weight="700" font-family="ui-monospace, monospace">TIER 2 · DELEGATED TO LEADS</text>
+  <text x="330" y="126" fill="#f3ece4" font-size="13" font-weight="700" font-family="system-ui, sans-serif">Manager Badge Sign-Off</text>
+  <text x="330" y="148" fill="#dfd2c3" font-size="11" font-family="system-ui, sans-serif">• New test runner or repo build tool</text>
+  <text x="330" y="167" fill="#dfd2c3" font-size="11" font-family="system-ui, sans-serif">• Approved by Beta, Alpha, or Den Lead</text>
+  <text x="330" y="186" fill="#dfd2c3" font-size="11" font-family="system-ui, sans-serif">• Saved per project + 1-click CEO Revoke</text>
+  <text x="330" y="208" fill="#f59e0b" font-size="10.5" font-weight="600" font-family="ui-monospace, monospace">Pups NEVER self-approve (403)</text>
+
+  <!-- Tier 3 -->
+  <rect x="596" y="78" width="256" height="146" rx="12" fill="#2c1b1d" stroke="#ef6461" stroke-width="1.8"/>
+  <text x="614" y="103" fill="#ef6461" font-size="12" font-weight="700" font-family="ui-monospace, monospace">TIER 3 · HUMAN CEO ONLY</text>
+  <text x="614" y="126" fill="#f3ece4" font-size="13" font-weight="700" font-family="system-ui, sans-serif">The Vault Key</text>
+  <text x="614" y="148" fill="#ebd0d0" font-size="11" font-family="system-ui, sans-serif">• .env secrets, SSH/AWS keys</text>
+  <text x="614" y="167" fill="#ebd0d0" font-size="11" font-family="system-ui, sans-serif">• Writes outside project folder fence</text>
+  <text x="614" y="186" fill="#ebd0d0" font-size="11" font-family="system-ui, sans-serif">• Force-push, prod/billing, stack swaps</text>
+  <text x="614" y="208" fill="#ef6461" font-size="10.5" font-weight="600" font-family="ui-monospace, monospace">Hard server 403 for ALL agents</text>
+
+  <!-- Bottom Bridge Bar -->
+  <rect x="28" y="246" width="824" height="72" rx="12" fill="#1e2228" stroke="#64bdd6" stroke-width="1.5"/>
+  <text x="48" y="272" fill="#64bdd6" font-size="12" font-weight="700" font-family="ui-monospace, monospace">CROSS-PROJECT #bridge CIRCUIT BREAKERS (ALPHA &amp; DEN LEAD ONLY)</text>
+  <text x="48" y="294" fill="#e2d9ce" font-size="11.5" font-family="system-ui, sans-serif">Inbox Memo (default, async, $0 wake)  ·  Direct Dispatch (urgent only, max 2 hops, 30s cooldown)  ·  Full CEO audit trail in bridge-log.jsonl</text>
+</svg>

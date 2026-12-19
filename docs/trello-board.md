@@ -132,11 +132,14 @@ it filed are not its cards. After a merge into the main branch:
 3. Finish the rest: a second PR, memory clean-up (`memory.md`), and any ops card in Waiting that
    waits on this merge, moved to To do. Every follow-up for <MANAGER_NAME> is on their board: a manual step on
    their ops board, a question on the card. Nothing for them lives only in a session's chat.
-4. Archive the session (`archive_session` with `self`) once it has no open PR, each of its cards is
-   in Done (or stayed where it was because its PR closed without merging: comment why), and its
-   follow-ups for <MANAGER_NAME> are on their board. A session with several PRs stays open until the last one
-   is done. Outside auto mode the app asks <MANAGER_NAME> to approve the archive: declined or refused, say so
-   and stop; Wolfe or <MANAGER_NAME> archives it.
+4. Archive the session (`archive_session` in Claude Desktop, or `POST /api/sessions/<id>/archive`
+   in WolfeDen — see `skills/wolfeden-sessions`) once it has no open PR, each of its cards is in
+   Done (or stayed where it was because its PR closed without merging: comment why), and its
+   follow-ups for <MANAGER_NAME> are on their board. In WolfeDen, archiving a parent thread
+   automatically **cascade-archives** finished descendants while skipping running, pinned, or
+   pending-approval children, and terminal Pups auto-archive cleanly. A session with several PRs
+   stays open until the last one is done. Outside auto mode the app asks <MANAGER_NAME> to approve
+   the archive: declined or refused, say so and stop; Wolfe or <MANAGER_NAME> archives it.
 
 Only a session <MANAGER_NAME> opened archives itself. A background agent or a reviewer never calls
 `archive_session`.
@@ -173,3 +176,10 @@ or in chat.
   waits on has happened.
 - A card goes to Done when <MANAGER_NAME> says so, or when a session sees the proof its Done when names.
   The same rules as <MANAGER_NAME>'s words: never edit their cards, never archive or delete a card.
+
+## Git-Native Alternative: Beads (`bd`) Track 2
+
+For teams that prefer git-native dependency graphs over external Trello boards, WolfeDen includes
+the Track 2 **Beads (`bd`)** backend adapter and Health Cockpit engine
+(`packages/wolfeden/beads_store.py`; Phase 1 landed on `main`, Phase 2 UI/routes queued for
+`v1.3.0`). See `docs/specs/track2-beads-cockpit-spec.md`.

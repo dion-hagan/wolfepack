@@ -714,12 +714,12 @@ code, pre { font-family: var(--font-mono); }
         <span class="hearth-dot" aria-hidden="true"></span>
         <span>WolfeDen Guide</span>
       </div>
-      <span class="ver-pill">v1.0.0</span>
+      <span class="ver-pill">v1.2.0</span>
     </div>
 
     <div class="rail-actions">
       <a class="btn btn-amber" href="/">&larr; Back to WolfeDen</a>
-      <a class="btn" href="https://github.com/dion-hagan/wolfepack" target="_blank" rel="noopener noreferrer">GitHub</a>
+      <a class="btn" href="https://github.com/dion-hagan/wolfepack/wiki" target="_blank" rel="noopener noreferrer">Full Wiki</a>
     </div>
 
     <nav aria-label="Guide sections">
@@ -732,6 +732,8 @@ code, pre { font-family: var(--font-mono); }
         <li><a class="toc-link" href="#council-roster"><span class="toc-num">04</span>Alphas, /init &amp; Council</a></li>
         <li><a class="toc-link" href="#pack-advisor"><span class="toc-num">05</span>Pack Advisor &amp; Usage</a></li>
         <li><a class="toc-link" href="#releases-updates"><span class="toc-num">06</span>Releases &amp; Updates</a></li>
+        <li><a class="toc-link" href="#project-packs"><span class="toc-num">07</span>Projects, #bridge &amp; Den Lead</a></li>
+        <li><a class="toc-link" href="#harness-flywheel"><span class="toc-num">08</span>Terminal, Tools &amp; Flywheel</a></li>
       </ul>
     </nav>
 
@@ -960,10 +962,10 @@ howl den open    # or fallback: python packages/wolfeden/server.py --port 4100</
         <div class="card">
           <h3><span class="tag tag-amber">Profiles</span> Built-in &amp; Mixed Packs</h3>
           <ul>
-            <li><strong>Claude Pack</strong> &mdash; Opus / Sonnet / Haiku on your subscription.</li>
-            <li><strong>Neon (Antigravity)</strong> &mdash; Gemini Pro / Flash / Flash-Lite lanes.</li>
-            <li><strong>Codex (GPT)</strong> &mdash; OpenAI GPT-5.4 / Mini paired with fast Pups.</li>
-            <li><strong>Custom Mix</strong> &mdash; Route Pups through <span class="term" tabindex="0" data-tip="Claude Code Router: a local proxy on port 3456 that translates Anthropic-style requests to OpenRouter or local vLLM while leaving your main Claude login untouched.">CCR</span>, <span class="term" tabindex="0" data-tip="Unified API gateway giving your Pups access to DeepSeek, GLM, Qwen, and frontier cloud models with per-token billing.">OpenRouter</span>, or local <span class="term" tabindex="0" data-tip="High-throughput local inference server (default port 8100) for running quantized open-weights models like Qwen4 on your own GPU.">vLLM</span>.</li>
+            <li><strong>Wolfe &middot; Claude</strong> &mdash; Opus Alpha/Beta with GLM-5.4 Pups/Reviewers and local vLLM scout.</li>
+            <li><strong>Neon (Antigravity)</strong> &mdash; Antigravity Pro Alpha/Beta/Reviewer paired with <strong>$0 local RTX 5090 Qwen4</strong> Pups (<span class="term" tabindex="0" data-tip="High-speed local inference server on port 8085 serving Qwen4-35B-A3B with 256k context at $0/token.">Basalt</span>) and local <span class="term" tabindex="0" data-tip="High-throughput local inference server (default port 8100) for running quantized open-weights models like Qwen4 on your own GPU.">vLLM</span>.</li>
+            <li><strong>Hybrid Pack</strong> &mdash; Claude Opus Alpha + Neon Beta + DeepSeek / GLM Pups via <span class="term" tabindex="0" data-tip="Claude Code Router: a local proxy on port 3456 that translates Anthropic-style requests to OpenRouter, local Basalt, or local vLLM while leaving your main Claude login untouched.">CCR</span> &amp; <span class="term" tabindex="0" data-tip="Unified API gateway giving your Pups access to DeepSeek, GLM, Qwen, and frontier cloud models with per-token billing.">OpenRouter</span>.</li>
+            <li><strong>Codex (GPT)</strong> &mdash; Codex GPT / Mini paired with local vLLM scouting.</li>
           </ul>
         </div>
         <div class="card">
@@ -1139,10 +1141,77 @@ python scripts/release.py --bump patch --notes "Release summary"</code></pre>
       </div>
     </section>
 
+    <!-- Section 7: Project Packs, #bridge & Level 4 Den Lead -->
+    <section class="guide-section" id="project-packs" data-section="project-packs">
+      <div class="sec-head">
+        <div>
+          <span class="sec-kicker">Section 07</span>
+          <h2>Projects as Business Units, <code>#bridge</code> &amp; Den Lead</h2>
+        </div>
+        <span class="tag tag-sky">Isolated Packs</span>
+      </div>
+      <p class="sec-summary">
+        Every project in WolfeDen runs like a stand-alone team or business unit&mdash;with its own <span class="term" tabindex="0" data-tip="The single authoritative Alpha thread bound to a project (e.g. Torin on WolfePack, Vela on BeatStash) that coordinates Betas, Pups, and cross-project memos.">Lead Alpha Seat</span>, write-fenced folder boundary, delegated permissions, and Model Stack budget.
+      </p>
+
+      <div class="card-grid-3">
+        <div class="card">
+          <h3><span class="tag tag-sky">Fence</span> Tier 1 / 2 / 3 Trust</h3>
+          <p><strong>Tier 1</strong> runs safe read/test presets automatically; <strong>Tier 2</strong> lets Betas and Alphas approve routine Pup tools; <strong>Tier 3</strong> locks secrets (<code>.env</code>), out-of-fence writes, and prod/billing commands strictly to the Human CEO.</p>
+        </div>
+        <div class="card">
+          <h3><span class="tag tag-amber">#bridge</span> Cross-Team Memos</h3>
+          <p>Alphas coordinate across projects without leaking context: async <strong>Inbox memos</strong> (default, zero interruption) or urgent <strong>Direct Dispatch</strong> protected by hop-limit and cooldown circuit breakers.</p>
+        </div>
+        <div class="card">
+          <h3><span class="tag tag-emerald">Level 4</span> Den Lead</h3>
+          <p>An optional portfolio-wide Meta-Alpha (<code>#den</code>) that watches every project, solves cross-project Tier-2 approvals, and queues priorities while respecting each Project Lead Alpha&rsquo;s sovereignty.</p>
+        </div>
+      </div>
+
+      <div class="callout">
+        <strong>Zero ghost-clone Councils:</strong> Mentioning <code>@handle</code> runs a stateless, read-only consultation in your current project without duplicating or interrupting another project&rsquo;s live Alpha seat.
+      </div>
+    </section>
+
+    <!-- Section 8: Zero-Token Ops, Shared Terminal & Harness Flywheel -->
+    <section class="guide-section" id="harness-flywheel" data-section="harness-flywheel">
+      <div class="sec-head">
+        <div>
+          <span class="sec-kicker">Section 08</span>
+          <h2>Zero-Token Ops, Shared Terminal &amp; Harness Flywheel</h2>
+        </div>
+        <span class="tag tag-emerald">Engineering Loop</span>
+      </div>
+      <p class="sec-summary">
+        Coordination and observability shouldn&rsquo;t burn model tokens. WolfeDen pairs instant zero-token primitives with a measurable engineering flywheel that makes both frontier and <code>$0</code> local Qwen4 models faster every release.
+      </p>
+
+      <div class="card-grid-3">
+        <div class="card">
+          <h3><span class="tag tag-emerald">$0 Ops</span> Warm &amp; Instant</h3>
+          <p>Check any thread via <code>/status</code> ($0 tokens), fire-and-forget with <code>notify_when_idle</code>, search transcripts via SQLite FTS5 Recall, and upgrade WolfeDen live via graceful <code>/api/server/restart</code>.</p>
+        </div>
+        <div class="card">
+          <h3><span class="tag tag-sky">Terminal</span> Background Tasks</h3>
+          <p>Run test suites, builds, and local daemons in the <strong>Shared Terminal</strong> drawer (<code>/api/tasks/*</code>) with live SSE output, debounced regex alerts, and live <code>howl logs -f</code> diagnostics.</p>
+        </div>
+        <div class="card">
+          <h3><span class="tag tag-amber">Flywheel</span> Tools &amp; Benchmarks</h3>
+          <p><code>source-index</code> + <code>codeexec</code> cut file-read context bloat by up to ~96%; <code>/retro</code> audits Pup telemetry; and <code>scripts/benchmark.py</code> gates releases with <strong>CoderEval + FrontierHarness</strong>.</p>
+        </div>
+      </div>
+
+      <div class="callout emerald">
+        <strong>Want the deep dive &amp; engineering stories?</strong> Explore the full plain-English field guide, <strong>Harness Architecture</strong> reference, and milestone <strong>Engineering Blog</strong> on the <a href="https://github.com/dion-hagan/wolfepack/wiki" target="_blank" rel="noopener noreferrer" style="color:inherit;text-decoration:underline">WolfePack GitHub Wiki</a>.
+      </div>
+    </section>
+
     <footer class="guide-footer">
       <span>WolfePack &amp; WolfeDen &middot; Open Source MIT</span>
       <div style="display:flex;gap:10px;flex-wrap:wrap">
         <a class="btn btn-amber" href="/">&larr; Back to WolfeDen</a>
+        <a class="btn" href="https://github.com/dion-hagan/wolfepack/wiki" target="_blank" rel="noopener noreferrer">GitHub Wiki &amp; Blog</a>
         <a class="btn" href="https://github.com/dion-hagan/wolfepack" target="_blank" rel="noopener noreferrer">GitHub Repository</a>
       </div>
     </footer>

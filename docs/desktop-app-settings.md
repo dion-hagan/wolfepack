@@ -43,8 +43,8 @@ When the classifier refuses `gh pr merge`, do all the prep (branch current, CI g
 offer <MANAGER_NAME> three ways:
 
 1. switch this session to a mode that asks them (the app's permission-mode picker);
-2. add an allow rule for `gh pr merge` to their Claude Code settings (only if they ask for it; the
-   `update-config` skill does this);
+2. add an allow rule for `gh pr merge` to their settings (or via WolfeDen's Project Permissions UI
+   under `permissions.py` — only if they ask for it);
 3. merge by hand, in the order you give them.
 
 Going away? `absence-mode.md`, "Optional setup: allow rules", lists the allow rules for a
@@ -76,6 +76,7 @@ Run this list on a new computer and after any app update:
 - [ ] Auto-archive is off (section 1).
 - [ ] The Trello tools load (section 4).
 - [ ] `gh auth status` is green (section 5).
-- [ ] `~/.claude/CLAUDE.md` is the wolfepack one (`head -3 ~/.claude/CLAUDE.md`).
+- [ ] `~/.claude/CLAUDE.md` is installed and cross-provider skills/rules are in sync (`python scripts/sync-skills.py --check`, covering Claude Code, Antigravity/Neon, and Codex).
+- [ ] In WolfeDen, PR CI monitoring is also available natively via `pr_monitor.py` (`auto_fix`), alongside Tier 1/2/3 delegated permissions in Project Settings.
 - [ ] `~/.claude/skills/trello-dispatch` and `trello-card` exist.
 - [ ] `~/.claude/wolfepack.config.yaml` has no `<...>` placeholders left in the values you use.

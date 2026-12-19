@@ -98,10 +98,12 @@ State: <green / red, and the smoke check's result>
 Next: <the one next step>
 ```
 
-It is for the next session in the same worktree, or for the agent that takes over after a handoff
-at about 200k tokens of context (`agents/manager-brief.md`, "Handoffs"). Anything others need, such as
-decisions, questions or what's left, goes on the card or the PR as usual. The progress file doesn't
-replace them.
+It is for the next session in the same worktree, or for the agent that takes over after a clean
+shift rotation at the **45–55% context sweet spot** (`POST /api/sessions/<id>/clear` in WolfeDen,
+or `agents/manager-brief.md`, "Handoffs"). Prior shifts stay instantaneously searchable via
+WolfeDen's SQLite FTS5 **Recall** (`GET /api/sessions/search` / `howl recall`). Anything others
+need, such as decisions, questions or what's left, goes on the card or the PR as usual. The
+progress file doesn't replace them.
 
 ## Each builder session
 

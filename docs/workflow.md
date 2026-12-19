@@ -38,12 +38,24 @@ short form of the rules is `CLAUDE.md`; the details are in the other docs here.
 9. **Report.** Wolfe ends the message with the status table and, when new agents started, the cost
    section (`templates/status-report.md`).
 
-## When an agent needs <MANAGER_NAME>
+## When an agent needs <MANAGER_NAME> (Fast Escalation)
 
-The agent stops with `QUESTION` (the question, the options, the one it would pick) or `STUCK`
-(what it tried). Wolfe comments it on the card, asks <MANAGER_NAME> in chat, and blocks the card: moved to
-Blocked before a PR exists, the `blocked: waiting on <MANAGER_NAME>` label after. <MANAGER_NAME> answers in chat or in
-a comment on the card. Wolfe forwards the answer and removes the block.
+For **Pups**, WolfePack uses the automated **Fast Escalation (`STATUS: BLOCKED`)** protocol: after
+2 failed attempts on the same fix/test or on unexpected blockers/ambiguity, a Pup stops immediately
+and emits a `STATUS: BLOCKED` block (`Done so far:`, `Blocker:`, `Question for Beta:`). `howl`
+records `status: "blocked"` (shown as a warm amber badge in WolfeDen) so the Beta or Alpha answers
+and resumes the **same session in place** (`howl run --resume <session_id> --run-id <run_id>`)
+without losing context or burning tokens wheel-spinning.
+
+When a question genuinely requires <MANAGER_NAME> (decisions, secrets, pricing, legal, Tier-3
+permissions), Wolfe comments it on the card, asks <MANAGER_NAME> in chat, and blocks the card: moved
+to Blocked before a PR exists, the `blocked: waiting on <MANAGER_NAME>` label after. <MANAGER_NAME>
+answers in chat or in a comment on the card. Wolfe forwards the answer and removes the block.
+
+Between Alphas, Betas, and Pups, coordination is **event-driven and non-blocking**: check session
+state for `$0` tokens via `GET /api/sessions/<id>/status` and dispatch with `notify_parent_on_done`
+/ `notify_when_idle` instead of polling. Cross-project requests go through `#<slug>` **Project
+Bridge** memos (`skills/project-bridge`), and portfolio escalations go to `#den` (Level 4 Den Lead).
 
 Before bothering <MANAGER_NAME>, Wolfe checks the list in `CLAUDE.md` section 2. Most "waiting on <MANAGER_NAME>"
 items are really "waiting on a review and a merge".

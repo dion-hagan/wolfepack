@@ -50,19 +50,33 @@ For every agent, the report gives:
 
 ### Estimating cost
 
-Cost is tokens times price. The tokens come from the agent's completion notice (input and output
-separately if shown). The price comes from the `claude-api` skill at the time of the report; never
-quote a price from memory, because prices change. Write the arithmetic in one line, say "rough", and
-add a total for the round. The report template is `templates/status-report.md`.
+Cost is tokens times price. The tokens come from the agent's completion notice or WolfeDen's **Usage** tab (input, cache read, and output separately). Pricing comes from WolfeDen's live model catalog (`packages/wolfeden/providers.py` / OpenRouter metadata) at the time of the report; never quote a price from memory, because prices change. Local GPU runs (`local-basalt` / `local-vllm`) cost **$0.00** in API spend (and WolfeDen tracks avoided cloud API spend alongside). Write the arithmetic in one line, say "rough", and add a total for the round. The report template is `templates/status-report.md`.
 
 ### Keeping spend down
 
 - Brief tightly: the card link, the files, the Done when. An agent that is told where to look does
   not re-explore the repository.
-- Short messages between sessions; short reports; no re-reading what the lead already knows.
+- Use `scripts/source-index.py` before reading Python files over ~400 lines, and batch multi-step codebase exploration via `scripts/codeexec` (cutting file-reading context bloat up to ~93–96%).
+- Short messages between sessions; short reports; no re-reading what the lead already knows. Use zero-token `GET /api/sessions/<id>/status` and fire-and-forget `notify_when_idle` instead of polling.
 - One CI wait per head, not a polling loop.
 - Push a round of fixes as one push: each push runs CI again.
 - Do not start a second reviewer for a PR that does not need one.
+
+## Multi-Provider Pack Profiles, Local Qwen4 & Automatic Failover
+
+WolfeDen routes each tier (**Alpha**, **Beta**, **Pup**, **Reviewer**, **Scout**) through configurable **Pack Profiles** (`packages/wolfeden/providers.py`), allowing near-100% AI swarm uptime at minimal cost:
+
+| Profile | Alpha / Beta | Pup | Reviewer | Scout | Default Failover |
+| --- | --- | --- | --- | --- | --- |
+| **Wolfe · Claude** (`claude`) | `claude-opus` / `claude-sonnet` | `deepseek` *(or `glm-pro`)* | `glm-pro` | `local-vllm` | `low_spend` *(configurable: `swap_neon` / `swap_codex` / `pause`)* |
+| **Neon · Antigravity** (`neon`) | `antigravity-pro` / `antigravity-flash` | `antigravity-flash-lite` *(or `$0` `local-basalt`)* | `antigravity-pro` | `local-vllm` | `swap_codex` |
+| **Hybrid Pack** (`hybrid`) | `claude-opus` / `antigravity-pro` | `deepseek` | `glm-pro` | `local-vllm` | `low_spend` |
+| **Codex · GPT** (`codex`) | `codex-gpt` / `codex-mini` | `codex-mini` | `codex-gpt` | `local-vllm` | `swap_neon` |
+
+- **$0 Local GPU Pups (RTX 5090 + Qwen4):** `local-basalt` (`basalt/qwen4-35b-a3b` on `:8085` via `scripts/start-basalt.ps1`, 256k context, spawned with `--effort max`) handles tightly scoped implementation Pups at **$0/token**, while `local-vllm` (`:8100`) handles fast scouting. (Ollama / `local-qwen` has been removed.)
+- **Automatic Limit Failover:** When a provider approaches its configured quota ceiling (default `95%`), WolfeDen triggers its failover policy (`swap_neon`, `low_spend`, or `handoff_and_stop`), shifting work cleanly without losing thread state. Per-project stack changes always require a **Human CEO** approval via Model Stack Proposals.
+- **Fast Escalation (`STATUS: BLOCKED`):** Pups stop immediately after 2 failed attempts or missing info and emit `STATUS: BLOCKED` so the Beta answers and resumes the same session (`howl run --resume`) instead of burning tokens wheel-spinning.
+- **Harness Engineering Flywheel (`/retro`):** Run `/retro` (`scripts/retro-audit.py`) after each milestone cohort to classify Pup friction and tighten harness rules rather than reflexively downgrading local models.
 
 ## Reviews by risk
 

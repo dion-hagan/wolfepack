@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 370" role="img" aria-label="Near-100 Percent AI Swarm Uptime at Low Cost: Frontier Cloud Strategy, $0 Local RTX 5090 Qwen4 Engine, and Automatic Pack Failover">
+  <defs>
+    <marker id="u-amber" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,1 L7,4 L0,7 Z" fill="#e89c52"/></marker>
+    <marker id="u-emerald" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,1 L7,4 L0,7 Z" fill="#6bc48c"/></marker>
+    <marker id="u-sky" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,1 L7,4 L0,7 Z" fill="#38bdf8"/></marker>
+  </defs>
+  <rect width="860" height="370" rx="16" fill="#171412"/>
+
+  <text x="430" y="32" text-anchor="middle" fill="#f5ede4" font-size="16" font-weight="700" font-family="system-ui, -apple-system, sans-serif">Near-100% AI Swarm Uptime at Low Cost (Hybrid Power Grid)</text>
+  <text x="430" y="50" text-anchor="middle" fill="#a89d91" font-size="11.5" font-family="system-ui, -apple-system, sans-serif">Frontier subscriptions handle strategy · Local RTX 5090 Qwen4 absorbs heavy coding at $0/token · Failover prevents stalls</text>
+
+  <!-- Column 1: Strategy Layer -->
+  <rect x="26" y="74" width="250" height="176" rx="13" fill="#231e19" stroke="#e89c52" stroke-width="1.6"/>
+  <text x="44" y="98" fill="#e89c52" font-size="10.5" font-weight="700" font-family="ui-monospace, monospace">1. FRONTIER STRATEGY LANE</text>
+  <text x="44" y="119" fill="#f5ede4" font-size="13.5" font-weight="700" font-family="system-ui, sans-serif">Alphas, Betas &amp; Reviews</text>
+  <text x="44" y="142" fill="#c9bdb0" font-size="11" font-family="system-ui, sans-serif">• Claude Opus / Antigravity Neon</text>
+  <text x="44" y="161" fill="#c9bdb0" font-size="11" font-family="system-ui, sans-serif">• Warm Prompt Cache reuse</text>
+  <text x="44" y="180" fill="#c9bdb0" font-size="11" font-family="system-ui, sans-serif">• Zero-token /status &amp; Recall</text>
+  <text x="44" y="199" fill="#c9bdb0" font-size="11" font-family="system-ui, sans-serif">• 45–55% shift rotation</text>
+  <rect x="44" y="213" width="214" height="24" rx="6" fill="#2f251b"/>
+  <text x="151" y="229" text-anchor="middle" fill="#e89c52" font-size="10.5" font-weight="700" font-family="ui-monospace, monospace">FLAT SUBSCRIPTION · LOW BURN</text>
+
+  <line x1="276" y1="162" x2="300" y2="162" stroke="#6bc48c" stroke-width="1.8" marker-end="url(#u-emerald)"/>
+
+  <!-- Column 2: Local GPU Engine -->
+  <rect x="306" y="74" width="252" height="176" rx="13" fill="#1a241d" stroke="#6bc48c" stroke-width="1.8"/>
+  <text x="324" y="98" fill="#6bc48c" font-size="10.5" font-weight="700" font-family="ui-monospace, monospace">2. $0 LOCAL GPU ENGINE</text>
+  <text x="324" y="119" fill="#f5ede4" font-size="13.5" font-weight="700" font-family="system-ui, sans-serif">RTX 5090 + Qwen4-35B-A3B</text>
+  <text x="324" y="142" fill="#d0dfd4" font-size="11" font-family="system-ui, sans-serif">• Basalt (:8085) — 256k ctx Pups</text>
+  <text x="324" y="161" fill="#d0dfd4" font-size="11" font-family="system-ui, sans-serif">• vLLM (:8100) — 64k fast Scouts</text>
+  <text x="324" y="180" fill="#d0dfd4" font-size="11" font-family="system-ui, sans-serif">• 298 tok/s median · 0% crash rate</text>
+  <text x="324" y="199" fill="#d0dfd4" font-size="11" font-family="system-ui, sans-serif">• 99.75% edit precision (verified)</text>
+  <rect x="324" y="213" width="216" height="24" rx="6" fill="#213427"/>
+  <text x="432" y="229" text-anchor="middle" fill="#6bc48c" font-size="10.5" font-weight="700" font-family="ui-monospace, monospace">$0.00 / TOKEN · ZERO RATE LIMITS</text>
+
+  <line x1="558" y1="162" x2="582" y2="162" stroke="#38bdf8" stroke-width="1.8" marker-end="url(#u-sky)"/>
+
+  <!-- Column 3: Automatic Failover -->
+  <rect x="588" y="74" width="246" height="176" rx="13" fill="#1b2229" stroke="#38bdf8" stroke-width="1.6"/>
+  <text x="606" y="98" fill="#38bdf8" font-size="10.5" font-weight="700" font-family="ui-monospace, monospace">3. PACK FAILOVER &amp; ROUTING</text>
+  <text x="606" y="119" fill="#f5ede4" font-size="13.5" font-weight="700" font-family="system-ui, sans-serif">Automatic Quota Shield</text>
+  <text x="606" y="142" fill="#c7d8e4" font-size="11" font-family="system-ui, sans-serif">• Watches quota ceiling (95%)</text>
+  <text x="606" y="161" fill="#c7d8e4" font-size="11" font-family="system-ui, sans-serif">• Priority pack queue failover:</text>
+  <text x="614" y="179" fill="#38bdf8" font-size="10.5" font-family="ui-monospace, monospace">Claude → Neon → Codex → Local</text>
+  <text x="606" y="199" fill="#c7d8e4" font-size="11" font-family="system-ui, sans-serif">• Budget API fallback (DeepSeek/GLM)</text>
+  <rect x="606" y="213" width="210" height="24" rx="6" fill="#20303d"/>
+  <text x="711" y="229" text-anchor="middle" fill="#38bdf8" font-size="10.5" font-weight="700" font-family="ui-monospace, monospace">NO QUOTA WALLS · 24/7 FLOW</text>
+
+  <!-- Evidence Strip -->
+  <rect x="26" y="272" width="808" height="76" rx="12" fill="#211d1a" stroke="rgba(255,224,194,0.2)"/>
+  <text x="44" y="294" fill="#e89c52" font-size="10.5" font-weight="700" font-family="ui-monospace, monospace">REAL MEASURED TELEMETRY (48H LOCAL-BASALT COHORT VIA scripts/retro-audit.py)</text>
+  <text x="44" y="316" fill="#f5ede4" font-size="12" font-weight="600" font-family="system-ui, sans-serif">63 Local Qwen4 Runs  ·  $0.00 Actual Cost  ·  $231.53 Avoided Cloud API Spend  ·  0 Crashes</text>
+  <text x="44" y="336" fill="#a89d91" font-size="11" font-family="system-ui, sans-serif">Combined with source-index + codeexec (~93–96% fewer file-reading tokens), one workstation sustains a multi-agent engineering swarm around the clock.</text>
+</svg>

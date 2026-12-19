@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 410" role="img" aria-label="WolfePack Harness Architecture: WolfeDen server, Warm Pool, FTS5 Recall, Background Tasks, howl Go CLI, CCR, Basalt/vLLM, and Benchmarks">
+  <rect width="900" height="410" rx="16" fill="#181512"/>
+  <text x="450" y="34" text-anchor="middle" fill="#f3ece4" font-size="18" font-weight="700" font-family="system-ui, -apple-system, sans-serif">WolfePack Harness Architecture (Under the Hood)</text>
+  <text x="450" y="54" text-anchor="middle" fill="#a89d90" font-size="12" font-family="system-ui, -apple-system, sans-serif">Zero-dependency Python 3 stdlib command plane + compiled Go Pup runner + local/cloud inference routing</text>
+
+  <!-- Browser / Mobile UI -->
+  <rect x="28" y="72" width="844" height="52" rx="11" fill="#27211b" stroke="#e89c52" stroke-width="1.6"/>
+  <text x="450" y="94" text-anchor="middle" fill="#e89c52" font-size="12" font-weight="700" font-family="ui-monospace, monospace">WOLFEDEN WEB / PWA UI (index.html + guide.html) · Local :4100 or Remote ngrok OAuth</text>
+  <text x="450" y="113" text-anchor="middle" fill="#d8cec2" font-size="11" font-family="system-ui, sans-serif">Live SSE Sidebar · Shared Terminal Drawer · Live Focus Bar · Project Packs · Councils · Usage &amp; Approvals</text>
+
+  <!-- Core Server Box -->
+  <rect x="28" y="142" width="844" height="132" rx="12" fill="#1d2228" stroke="#64bdd6" stroke-width="1.6"/>
+  <text x="46" y="164" fill="#64bdd6" font-size="12" font-weight="700" font-family="ui-monospace, monospace">WOLFEDEN SERVER (packages/wolfeden/server.py · ThreadingHTTPServer, backlog=128, Bearer Token Auth)</text>
+
+  <rect x="46" y="176" width="192" height="82" rx="9" fill="#25201c" stroke="#e89c52" stroke-width="1.2"/>
+  <text x="142" y="196" text-anchor="middle" fill="#e89c52" font-size="11" font-weight="700" font-family="ui-monospace, monospace">Session Plane</text>
+  <text x="142" y="214" text-anchor="middle" fill="#dfd5ca" font-size="10.5" font-family="system-ui, sans-serif">_WARM_POOL (stream-json)</text>
+  <text x="142" y="230" text-anchor="middle" fill="#dfd5ca" font-size="10.5" font-family="system-ui, sans-serif">session_ops.py ($0 /status)</text>
+  <text x="142" y="246" text-anchor="middle" fill="#dfd5ca" font-size="10.5" font-family="system-ui, sans-serif">thread_rotation.py + Recall</text>
+
+  <rect x="252" y="176" width="192" height="82" rx="9" fill="#251f29" stroke="#b494ef" stroke-width="1.2"/>
+  <text x="348" y="196" text-anchor="middle" fill="#b494ef" font-size="11" font-weight="700" font-family="ui-monospace, monospace">Governance Plane</text>
+  <text x="348" y="214" text-anchor="middle" fill="#dfd5ca" font-size="10.5" font-family="system-ui, sans-serif">projects.py (v2 Packs)</text>
+  <text x="348" y="230" text-anchor="middle" fill="#dfd5ca" font-size="10.5" font-family="system-ui, sans-serif">bridge.py (#slug + #den)</text>
+  <text x="348" y="246" text-anchor="middle" fill="#dfd5ca" font-size="10.5" font-family="system-ui, sans-serif">permissions.py (Tier 1/2/3)</text>
+
+  <rect x="458" y="176" width="192" height="82" rx="9" fill="#1b2621" stroke="#6bc48c" stroke-width="1.2"/>
+  <text x="554" y="196" text-anchor="middle" fill="#6bc48c" font-size="11" font-weight="700" font-family="ui-monospace, monospace">Execution &amp; Ops</text>
+  <text x="554" y="214" text-anchor="middle" fill="#dfd5ca" font-size="10.5" font-family="system-ui, sans-serif">bg_tasks.py (Terminal/SSE)</text>
+  <text x="554" y="230" text-anchor="middle" fill="#dfd5ca" font-size="10.5" font-family="system-ui, sans-serif">pr_monitor.py + scheduler</text>
+  <text x="554" y="246" text-anchor="middle" fill="#dfd5ca" font-size="10.5" font-family="system-ui, sans-serif">beads_store.py (bd DAG)</text>
+
+  <rect x="664" y="176" width="190" height="82" rx="9" fill="#28231c" stroke="#f59e0b" stroke-width="1.2"/>
+  <text x="759" y="196" text-anchor="middle" fill="#f59e0b" font-size="11" font-weight="700" font-family="ui-monospace, monospace">Providers &amp; Councils</text>
+  <text x="759" y="214" text-anchor="middle" fill="#dfd5ca" font-size="10.5" font-family="system-ui, sans-serif">providers.py (Failover)</text>
+  <text x="759" y="230" text-anchor="middle" fill="#dfd5ca" font-size="10.5" font-family="system-ui, sans-serif">council.py (Read-only)</text>
+  <text x="759" y="246" text-anchor="middle" fill="#dfd5ca" font-size="10.5" font-family="system-ui, sans-serif">ccr_manager + antigravity</text>
+
+  <!-- Bottom Layer: Execution + Inference + Flywheel -->
+  <rect x="28" y="294" width="268" height="96" rx="12" fill="#231e19" stroke="#e89c52" stroke-width="1.5"/>
+  <text x="46" y="317" fill="#e89c52" font-size="11.5" font-weight="700" font-family="ui-monospace, monospace">HOWL GO CLI (packages/howl)</text>
+  <text x="46" y="337" fill="#dfd5ca" font-size="11" font-family="system-ui, sans-serif">• howl run / logs -f / recall / doctor</text>
+  <text x="46" y="355" fill="#dfd5ca" font-size="11" font-family="system-ui, sans-serif">• Worktree-to-main transcript linking</text>
+  <text x="46" y="373" fill="#dfd5ca" font-size="11" font-family="system-ui, sans-serif">• safeShellPatterns + STATUS: BLOCKED</text>
+
+  <rect x="316" y="294" width="268" height="96" rx="12" fill="#1a2720" stroke="#6bc48c" stroke-width="1.5"/>
+  <text x="334" y="317" fill="#6bc48c" font-size="11.5" font-weight="700" font-family="ui-monospace, monospace">MODEL RUNTIMES &amp; CCR (:3456)</text>
+  <text x="334" y="337" fill="#dfd5ca" font-size="11" font-family="system-ui, sans-serif">• Native: Claude CLI, agy, Codex CLI</text>
+  <text x="334" y="355" fill="#dfd5ca" font-size="11" font-family="system-ui, sans-serif">• Local GPU: Basalt :8085 / vLLM :8100</text>
+  <text x="334" y="373" fill="#dfd5ca" font-size="11" font-family="system-ui, sans-serif">• Cloud API: OpenRouter (DeepSeek/GLM)</text>
+
+  <rect x="604" y="294" width="268" height="96" rx="12" fill="#26202a" stroke="#b494ef" stroke-width="1.5"/>
+  <text x="622" y="317" fill="#b494ef" font-size="11.5" font-weight="700" font-family="ui-monospace, monospace">HARNESS QUALITY FLYWHEEL</text>
+  <text x="622" y="337" fill="#dfd5ca" font-size="11" font-family="system-ui, sans-serif">• source-index + codeexec (~96% saved)</text>
+  <text x="622" y="355" fill="#dfd5ca" font-size="11" font-family="system-ui, sans-serif">• /retro + retro-audit.py telemetry</text>
+  <text x="622" y="373" fill="#dfd5ca" font-size="11" font-family="system-ui, sans-serif">• benchmark.py + release.py + Rule #7</text>
+</svg>
