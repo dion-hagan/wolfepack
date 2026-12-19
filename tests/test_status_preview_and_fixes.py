@@ -26,6 +26,11 @@ if str(WOLFEDEN_DIR) not in sys.path:
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+# Standalone-run bootstrap: activate the shared sandbox before the backend imports.
+from tests._isolation import install_test_sandbox  # noqa: E402
+
+install_test_sandbox()
+
 import antigravity_store as _agy_store  # noqa: E402
 import demo_data as _demo_data  # noqa: E402
 import projects as _projects  # noqa: E402

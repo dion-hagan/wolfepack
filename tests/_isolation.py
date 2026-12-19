@@ -1,0 +1,169 @@
+"""Test-isolation sandbox for the wolfepack/wolfeden test suite.
+
+Importing this module does two things:
+
+1. Exposes :func:`install_test_sandbox`, which redirects every module-level
+   state path in ``packages/wolfeden`` away from the live ``~/.wolfepack``,
+   ``~/.claude`` and ``~/.gemini`` directories and into a throwaway temp dir.
+2. Records the *real* home directories (before anything is redirected) so tests
+   can assert that live state is never read or mutated.
+
+The sandbox is installed eagerly by ``tests/__init__.py`` and ``tests/conftest.py``
+so that it is in place before any test module is collected.
+"""
+
+from __future__ import annotations
+
+import atexit
+import importlib
+import os
+import pathlib
+import shutil
+import sys
+import tempfile
+
+# --------------------------------------------------------------------------
+# Repo / package layout
+# --------------------------------------------------------------------------
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+WOLFEDEN_DIR = REPO_ROOT / "packages" / "wolfeden"
+
+if str(WOLFEDEN_DIR) not in sys.path:
+    sys.path.insert(0, str(WOLFEDEN_DIR))
+
+# --------------------------------------------------------------------------
+# Real (live) home state, captured once at import time
+# --------------------------------------------------------------------------
+
+REAL_HOME = pathlib.Path.home().resolve()
+REAL_WOLFE_DIR = REAL_HOME / ".wolfepack"
+REAL_CLAUDE_DIR = REAL_HOME / ".claude"
+REAL_GEMINI_DIR = REAL_HOME / ".gemini"
+
+_LIVE_BASES = (REAL_WOLFE_DIR, REAL_CLAUDE_DIR, REAL_GEMINI_DIR)
+
+
+def is_under_live_home_state(path) -> bool:
+    """True when ``path`` is, or lives inside, one of the live home directories."""
+    try:
+        resolved = pathlib.Path(path).expanduser().resolve()
+    except (OSError, RuntimeError, ValueError):
+        return False
+    for base in _LIVE_BASES:
+        if resolved == base or base in resolved.parents:
+            return True
+    return False
+
+
+# --------------------------------------------------------------------------
+# Module attributes redirected into the sandbox
+#   (module_name, attribute_name, path relative to the sandbox root)
+# --------------------------------------------------------------------------
+
+SANDBOXED_ATTRS = (
+    ("server", "RUNTIME_TOKENS_PATH", ".wolfepack/runtime-tokens.json"),
+    ("server", "WOLFEDEN_CONFIG_PATH", ".claude/wolfeden.json"),
+    ("server", "WOLFEDEN_TASKS_PATH", ".claude/wolfeden-tasks.json"),
+    ("server", "WOLFEDEN_OVERAGE_PATH", ".claude/wolfeden-overage.json"),
+    ("server", "WOLFEDEN_CLAUDE_QUOTA_PATH", ".claude/wolfeden-claude-quota.json"),
+    ("server", "_LAST_HANDOFF_PATH", ".claude/wolfeden-last-handoff.md"),
+    ("projects", "PROJECTS_PATH", ".claude/wolfeden-projects.json"),
+    ("projects", "PROJECTS_DIR", ".wolfepack/projects"),
+    ("projects", "_DEFAULT_PROJECTS_PATH", ".claude/wolfeden-projects.json"),
+    ("projects", "_DEFAULT_PROJECTS_DIR", ".wolfepack/projects"),
+    ("bridge", "BRIDGE_LOG_PATH", ".wolfepack/bridge-log.jsonl"),
+    ("bridge", "_DEFAULT_BRIDGE_LOG_PATH", ".wolfepack/bridge-log.jsonl"),
+    ("council", "ALPHAS_PATH", ".claude/wolfeden-alphas.json"),
+    ("council", "COUNCILS_PATH", ".claude/wolfeden-councils.json"),
+    ("permissions", "CLAUDE_USER_SETTINGS_PATH", ".claude/settings.json"),
+    ("permissions", "AGY_USER_SETTINGS_PATH", ".gemini/antigravity-cli/settings.json"),
+    ("providers", "PROFILES_PATH", ".claude/wolfeden-profiles.json"),
+    ("checkpoints", "DEFAULT_CHECKPOINTS_DIR", ".claude/wolfeden-checkpoints"),
+    ("recall", "DEFAULT_RECALL_DB", ".claude/wolfeden-recall.sqlite"),
+    ("scheduler", "DEFAULT_SCHEDULES_PATH", ".claude/wolfeden-schedules.json"),
+    ("recommender", "_DEFAULT_CACHE_PATH", ".claude/wolfeden-openrouter-cache.json"),
+    ("antigravity_store", "ANTIGRAVITY_BRAIN_DIR", ".gemini/antigravity/brain"),
+    ("antigravity_store", "ANTIGRAVITY_CLI_BRAIN_DIR", ".gemini/antigravity-cli/brain"),
+)
+
+# Env vars that, when they point at live home state, must be dropped rather than
+# rewritten: the modules resolve these lazily, so a leftover value would win over
+# a test's own ``mock.patch.object`` on the module-level constant.
+_LIVE_HOME_ENV_VARS = (
+    "WOLFEPACK_RUNTIME_TOKENS_PATH",
+    "WOLFEPACK_PROJECTS_DIR",
+    "WOLFEPACK_BRIDGE_LOG_PATH",
+    "WOLFEPACK_CHECKPOINTS_DIR",
+    "WOLFEPACK_RECALL_DB",
+    "WOLFEPACK_SCHEDULES_FILE",
+)
+
+# Env vars with no module-level constant behind them: safe to point at the sandbox.
+_SANDBOX_ONLY_ENV_VARS = (
+    ("WOLFEPACK_MEMORY_DIR", ".wolfepack/memory"),
+    ("WOLFEPACK_PROPOSALS_DIR", ".wolfepack/skill-proposals"),
+)
+
+_SANDBOX_ROOT: pathlib.Path | None = None
+
+
+def get_sandbox_root() -> pathlib.Path | None:
+    """The active sandbox root, or ``None`` if it was never installed."""
+    return _SANDBOX_ROOT
+
+
+def install_test_sandbox() -> pathlib.Path:
+    """Create (once) and activate the throwaway state directory for tests."""
+    global _SANDBOX_ROOT
+
+    if _SANDBOX_ROOT is not None:
+        return _SANDBOX_ROOT
+
+    root = pathlib.Path(tempfile.mkdtemp(prefix="wolfepack-test-sandbox-")).resolve()
+    atexit.register(shutil.rmtree, str(root), ignore_errors=True)
+
+    for sub in (".wolfepack", ".claude", ".gemini"):
+        (root / sub).mkdir(parents=True, exist_ok=True)
+
+    # --- Environment hygiene -------------------------------------------------
+    for key in _LIVE_HOME_ENV_VARS:
+        value = os.environ.get(key)
+        if value and is_under_live_home_state(value):
+            os.environ.pop(key, None)
+
+    for key, rel in _SANDBOX_ONLY_ENV_VARS:
+        value = os.environ.get(key, "").strip()
+        if not value or is_under_live_home_state(value):
+            os.environ[key] = str(root / rel)
+
+    # --- Redirect module-level constants -------------------------------------
+    loaded: dict[str, object] = {}
+    for mod_name, attr_name, rel in SANDBOXED_ATTRS:
+        mod = loaded.get(mod_name)
+        if mod is None:
+            mod = importlib.import_module(mod_name)
+            loaded[mod_name] = mod
+        if hasattr(mod, attr_name):
+            setattr(mod, attr_name, root / rel)
+
+    server = loaded.get("server")
+    if server is not None and hasattr(server, "_reset_runtime_tokens_cache"):
+        server._reset_runtime_tokens_cache()
+
+    _SANDBOX_ROOT = root
+    return root
+
+
+__all__ = [
+    "REPO_ROOT",
+    "WOLFEDEN_DIR",
+    "REAL_HOME",
+    "REAL_WOLFE_DIR",
+    "REAL_CLAUDE_DIR",
+    "REAL_GEMINI_DIR",
+    "SANDBOXED_ATTRS",
+    "is_under_live_home_state",
+    "get_sandbox_root",
+    "install_test_sandbox",
+]

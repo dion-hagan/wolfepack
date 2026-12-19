@@ -41,6 +41,13 @@ WOLFEDEN_DIR = ROOT / "packages" / "wolfeden"
 if str(WOLFEDEN_DIR) not in sys.path:
     sys.path.insert(0, str(WOLFEDEN_DIR))
 
+# Standalone-run bootstrap: activate the shared sandbox before the backend imports.
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from tests._isolation import install_test_sandbox  # noqa: E402
+
+install_test_sandbox()
+
 import bridge as _bridge  # noqa: E402
 import council as _council  # noqa: E402
 import projects as _projects  # noqa: E402

@@ -28,6 +28,14 @@ def _load_sync_skills():
 
 
 sync_skills_mod = _load_sync_skills()
+
+# Standalone-run bootstrap: activate the shared sandbox before the backend imports.
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+from tests._isolation import install_test_sandbox  # noqa: E402
+
+install_test_sandbox()
+
 import antigravity_store  # noqa: E402
 import memory_store  # noqa: E402
 import server  # noqa: E402
