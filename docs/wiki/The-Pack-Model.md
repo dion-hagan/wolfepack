@@ -77,7 +77,7 @@ sequenceDiagram
     P->>W: Emits STATUS: BLOCKED (warm amber badge)
     W-->>B: Auto-wakes Beta with blocker summary
     B->>P: Answers question & resumes in place (howl run --resume)
-    P->>W: Tests green! STATUS: COMPLETE
+    P->>W: Tests green! Run completes cleanly (status: done)
     W-->>B: Auto-wakes Beta to run Reviewer
 ```
 

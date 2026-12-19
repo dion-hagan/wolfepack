@@ -1,6 +1,6 @@
 # Projects as Stand-Alone Business Units (`Project Packs`, `#bridge` & Den Lead)
 
-Imagine running two very different businesses — say, a live web app serving 2,000 paying users and an experimental Rust hardware-lighting project — and putting both teams in the same crowded room, sharing one filing cabinet, one credit card, and one whiteboard.
+Imagine running two very different businesses — say, a live production web app with paying customers and an experimental Rust hardware-lighting project — and putting both teams in the same crowded room, sharing one filing cabinet, one credit card, and one whiteboard.
 
 Sooner or later, someone from the hardware team would accidentally wipe the web app's production notes, or a heavy research sprint on the side project would max out the credit card needed for customer uptime.
 

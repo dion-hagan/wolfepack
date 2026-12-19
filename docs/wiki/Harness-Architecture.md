@@ -1,6 +1,6 @@
 # Under the Hood: Real Harness Architecture
 
-> **Heads-up for newcomers:** Everything you need to *use* WolfePack and WolfeDen is covered in plain English in Parts I–VIII of the Guide. This page is the **advanced systems architecture deep dive** for senior engineers, harness builders, and contributors who want to see how the actual machinery works under the hood.
+> **Heads-up for newcomers:** Everything you need to *use* WolfePack and WolfeDen is covered in plain English in Part I of the Guide (Pages 1–8). This page is the **advanced systems architecture deep dive** for senior engineers, harness builders, and contributors who want to see how the actual machinery works under the hood.
 
 ![Under the Hood: WolfePack & WolfeDen Harness Architecture](assets/harness-architecture.svg)
 
@@ -63,7 +63,7 @@ Every launched agent receives environment-injected identity:
 ## 4. Multi-Provider Execution: `howl` Go CLI, CCR & Local GPU Serving
 
 ### `howl` Cross-Platform Go Binary (`packages/howl/`)
-- Commands: `setup`, `run`, `den` (`open`/`stop`/`status`/`logs`), `logs`, `doctor`, `update`, `recall`, `memory`, `schedule`, `undo`, `glossary`, `install`, `version`, `completion`.
+- Commands: `setup`, `run`, `den` (`start`/`open`/`stop`/`status`/`logs`), `logs`, `doctor`, `update`, `recall`, `memory`, `schedule`, `undo`, `glossary`, `install`, `version`, `completion`.
 - **Worktree-Aware Telemetry (`internal/config/config.go` + `internal/runner/runner.go`):** `resolveMainRepoRoot()` parses `.git` `gitdir:` pointers so Pups launched inside isolated worktrees still write `.meta.json` and `.events.jsonl` to the canonical main repo's `packages/packrun/runs/` (also discovered dynamically by `server.py`'s `_discover_worktree_runs_dirs()`).
 - **Headless Guardrails & Fast Escalation:** Pre-approved `safeShellPatterns` allow standard read/test/lint commands (including `python .wolfepack-tmp/*` and `gofmt`/`mypy`), bump `DefaultMaxTurnsEffortMax = 50` on `--effort max`, detect `STATUS: BLOCKED` markers (writing `status: "blocked"` + `blocker_summary` while exiting `0`), and accumulate `num_turns` + token usage accurately across `--resume` runs.
 - **`howl logs -f` (`internal/den/logs.go`):** 200ms Windows-safe polling tailer with log-rotation/truncation recovery across `server`, `err`, `out`, `ngrok`, and `bridge` logs.
@@ -87,7 +87,7 @@ Every launched agent receives environment-injected identity:
 | **Pre-Release Benchmarks** | `scripts/benchmark.py`, `scripts/release.py` | Tier 1 `coder-eval` (6 deterministic YAML tasks) + Tier 2 `frontier-harness` (8 pinned Harbor tasks), regression gates (`min_pass_rate: 0.80`, `max_pass_rate_drop: 0.05`, `max_token_inflation_ratio: 1.25`), and **Standing Rule #7** pre/post live-state purity assertion. |
 | **Beads (`bd`) & Cockpit** | `packages/wolfeden/beads_store.py` (1,928 LOC) | Phase 1 landed: `BeadsClient` (`shell=False` argv wrapper + strict ID/cwd/injection validators + graceful missing-`bd` detection), atomic `TaskLinkStore` sidecar (`beads-links.json`), `build_cockpit_snapshot()` health aggregator. Phase 2 HTTP routes & UI queued for `v1.3.0`. |
 | **Cross-Provider Skill Sync** | `scripts/sync-skills.py` | Canonical source in `skills/<name>/SKILL.md` + `templates/antigravity-plugin-AGENTS.md` fanned out atomically to Claude (`~/.claude/`), Antigravity (`~/.gemini/config/plugins/wolfepack/`), and Codex (`~/.codex/`), resolving canonical repo root via `git rev-parse --git-common-dir` so worktree paths never leak. |
-| **Hermetic Test Isolation** | `tests/_isolation.py` | Eagerly installed via `tests/conftest.py` & `tests/__init__.py`; sandboxes **25** module-level paths across 12 modules and resets all server caches so **947/947** pytest tests run with zero live-state mutation. |
+| **Hermetic Test Isolation** | `tests/_isolation.py` | Eagerly installed via `tests/conftest.py` & `tests/__init__.py`; sandboxes **25** module-level paths across 12 modules and resets all server caches so **`1,014/1,014`** pytest tests (+ `10/10` Go packages) run with zero live-state mutation. |
 
 ---
 

@@ -26,7 +26,7 @@ WolfePack + Local RTX 5090   : $0                        $0 / week (electricity 
 
 Three habits drain budgets unnecessarily:
 1. **Using a VP's brain to do intern work:** Running a flagship model through 40 turns of reading files, tweaking tests, and re-running linters.
-2. **Re-reading giant files over and over:** Reading a 16,000-line Python server file raw burns ~176,000 tokens *in one read* — when an AST symbol index (`scripts/source-index.py`) shows every function and line number in ~6,700 tokens (**96.2% fewer tokens**).
+2. **Re-reading giant files over and over:** Reading an 18,500-line Python server file raw burns ~176,000+ tokens *in one read* — when an AST symbol index (`scripts/source-index.py`) shows every function and line number in ~6,700 tokens (**96.2% fewer tokens**).
 3. **Cold-starting sessions & polling in loops:** Spinning up fresh processes drops your **Prompt Cache**, and polling *"are you done yet?"* burns turns for nothing.
 
 WolfeDen attacks **every single one** of those leaks at the harness level.
@@ -55,8 +55,9 @@ Here is an actual live 48-hour snapshot pulled directly from `scripts/retro-audi
 | **Actual money spent** | **`$0.00`** | Pure local GPU compute |
 | **Cloud API spend avoided** | **`$231.53`** | What those exact tokens would have cost on cloud APIs in just 48 hours |
 | **Crash / fatal error rate** | **`0.0%` (0 of 63)** | Zero crashes across 63 autonomous runs |
-| **Median generation speed** | **`298.3 tok/s`** *(p90 `448.9`, peak `573.6`)* | Faster than almost any cloud API on earth |
-| **Code-edit precision** | **`99.75%`** *(399/400 `Edit` calls clean)* | Local Qwen4 wasn't sloppy — harness guardrails unlocked its accuracy |
+| **Median generation speed** | **`298.3 tok/s`** *(p90 `448.9`, peak `573.6`)* | Faster than most frontier cloud APIs — with zero rate limits |
+
+And in our earlier **8-run Retro #01 baseline audit (~400 tool calls)**, local Qwen4 achieved **`99.75%` edit precision** (`399/400` `Edit` calls clean) — proving local Qwen4 wasn't sloppy; harness guardrails were what unlocked its accuracy.
 
 > **The secret ingredient isn't just the GPU — it's the `/retro` flywheel.** When a local Pup hits friction (like a headless shell permission block or a too-tight turn cap), we don't panic and abandon local models. We run `/retro` (`scripts/retro-audit.py`), fix the harness guardrail once, and every future `$0` Pup gets smarter and faster forever. (Read the full war story in **[Blog 06: Teaching a $0 RTX 5090 Qwen4 to Punch Above Its Weight](Blog-06-Local-Qwen4-Harness-Flywheel)**.)
 

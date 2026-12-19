@@ -962,8 +962,8 @@ howl den open    # or fallback: python packages/wolfeden/server.py --port 4100</
         <div class="card">
           <h3><span class="tag tag-amber">Profiles</span> Built-in &amp; Mixed Packs</h3>
           <ul>
-            <li><strong>Wolfe &middot; Claude</strong> &mdash; Opus Alpha/Beta with GLM-5.4 Pups/Reviewers and local vLLM scout.</li>
-            <li><strong>Neon (Antigravity)</strong> &mdash; Antigravity Pro Alpha/Beta/Reviewer paired with <strong>$0 local RTX 5090 Qwen4</strong> Pups (<span class="term" tabindex="0" data-tip="High-speed local inference server on port 8085 serving Qwen4-35B-A3B with 256k context at $0/token.">Basalt</span>) and local <span class="term" tabindex="0" data-tip="High-throughput local inference server (default port 8100) for running quantized open-weights models like Qwen4 on your own GPU.">vLLM</span>.</li>
+            <li><strong>Wolfe &middot; Claude</strong> &mdash; Opus Alpha, Sonnet Beta, DeepSeek Pups (<code>glm</code> fallback), GLM-5.4 Reviewer, and local vLLM scout.</li>
+            <li><strong>Neon (Antigravity)</strong> &mdash; Antigravity Pro Alpha, Flash Beta, Flash-Lite Pups (with optional <strong>$0 local RTX 5090 Qwen4</strong> Pups via <span class="term" tabindex="0" data-tip="High-speed local inference server on port 8085 serving Qwen4-35B-A3B with 256k context at $0/token.">Basalt</span>), and local <span class="term" tabindex="0" data-tip="High-throughput local inference server (default port 8100) for running quantized open-weights models like Qwen4 on your own GPU.">vLLM</span> scout.</li>
             <li><strong>Hybrid Pack</strong> &mdash; Claude Opus Alpha + Neon Beta + DeepSeek / GLM Pups via <span class="term" tabindex="0" data-tip="Claude Code Router: a local proxy on port 3456 that translates Anthropic-style requests to OpenRouter, local Basalt, or local vLLM while leaving your main Claude login untouched.">CCR</span> &amp; <span class="term" tabindex="0" data-tip="Unified API gateway giving your Pups access to DeepSeek, GLM, Qwen, and frontier cloud models with per-token billing.">OpenRouter</span>.</li>
             <li><strong>Codex (GPT)</strong> &mdash; Codex GPT / Mini paired with local vLLM scouting.</li>
           </ul>
@@ -1170,7 +1170,7 @@ python scripts/release.py --bump patch --notes "Release summary"</code></pre>
       </div>
 
       <div class="callout">
-        <strong>Zero ghost-clone Councils:</strong> Mentioning <code>@handle</code> runs a stateless, read-only consultation in your current project without duplicating or interrupting another project&rsquo;s live Alpha seat.
+        <strong>Zero ghost-clone Councils:</strong> Mentioning <code>@handle</code> routes a read-only consultation into that Alpha&rsquo;s existing live thread when available (or runs a bounded read-only consult in your current project without cloning another project&rsquo;s seat).
       </div>
     </section>
 

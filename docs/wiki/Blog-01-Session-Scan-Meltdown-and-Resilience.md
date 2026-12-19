@@ -6,7 +6,7 @@
 
 ## 1. The Problem & Motivation
 
-When you run a handful of agents on localhost, almost any naive dashboard feels snappy. Once our pack started running dozens of parallel Alpha, Beta, and `howl` Pup threads — and Dion started checking WolfeDen remotely from his phone over `ngrok` — three ugly failure modes collided at once:
+When you run a handful of agents on localhost, almost any naive dashboard feels snappy. Once our pack started running dozens of parallel Alpha, Beta, and `howl` Pup threads — and the human owner started checking WolfeDen remotely from a phone over `ngrok` — three ugly failure modes collided at once:
 
 1. **A 13-second sidebar freeze:** Every refresh of `GET /api/sessions` triggered `_list_harness_sessions()`, which re-read multi-megabyte `.events.jsonl` transcripts from disk to compute live token usage, context fill, and model names. Latency snowballed to **13.09 seconds**.
 2. **Mysterious intermittent `502 Bad Gateway` errors over `ngrok`:** Even when WolfeDen was completely healthy (9 other requests in the exact same second returning `200 OK`), browser page loads over HTTP/2 through `ngrok` randomly threw `ERR_NGROK_8012` 502s.

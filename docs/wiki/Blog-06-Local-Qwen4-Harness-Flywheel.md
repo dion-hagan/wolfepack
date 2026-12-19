@@ -10,7 +10,7 @@ Every developer who owns a strong workstation GPU (like an NVIDIA RTX 5090 with 
 
 When we first tried running local Qwen4 Pups, two things tripped us up:
 1. **Fragile local serving glue:** Legacy Ollama (`local-qwen` / `ollama/*`) paths didn't deliver the context length, concurrency, or throughput we needed, and Claude Code Router (CCR) kept dropping required provider schema fields (`type`, `capabilities`, `modelMetadata`) — forcing tedious manual edits in CCR Desktop.
-2. **Blaming the model for harness bugs:** Early local Qwen4 Pup runs occasionally finished `partial` or hit shell errors. The lazy reaction would have been to say *"local models aren't ready"* and crawl back to expensive cloud APIs. Instead, Dion set our north star: **treat every local Qwen4 slip as a harness engineering signal, measure it rigorously, and fix the harness.**
+2. **Blaming the model for harness bugs:** Early local Qwen4 Pup runs occasionally finished `partial` or hit shell errors. The lazy reaction would have been to say *"local models aren't ready"* and crawl back to expensive cloud APIs. Instead, our Human CEO set a clear north star: **treat every local Qwen4 slip as a harness engineering signal, measure it rigorously, and fix the harness.**
 
 ---
 
@@ -27,7 +27,7 @@ We built a complete local-GPU serving stack plus a data-driven `/retro` improvem
 - **Retiring Ollama (`feb8ebf`):** Removed `local-qwen` / `ollama/*` across **33 files** (and hard-blocked legacy Ollama strings in `providers.py`), standardizing local inference cleanly on **Basalt (`:8085`, 256k Pups)** + **vLLM (`:8100`, 64k Scouts)**.
 - **Permanent CCR Schema Fix (`ccr_manager.py`):** `_ensure_provider_schema()` now idempotently writes CCR Desktop's full provider schema (`type: "openai_chat_completions"`, both `openai_chat_completions` and `anthropic_messages` capabilities, `modelMetadata.contextWindow`, and `supportedReasoningLevels` `low`/`medium`/`high`/`max`), eliminating manual CCR restarts forever.
 
-### B. Retro #01 Diagnosis & Pup Harness Hardening (`retro-01-qwen4-baseline.md`, `d65c973`)
+### B. Retro #01 Baseline Audit & Pup Harness Hardening (`d65c973`)
 When we audited our first **8 `local-basalt --effort max` Pups (~400 tool calls)**, the data blew our minds:
 - **Edit accuracy was `99.75%`** — only **1** `Edit` mismatch across 400 calls!
 - **90% of all tool errors (`27/30`)** were NOT model mistakes — they were **our own headless Bash/PowerShell allowlist** rejecting completely valid commands (`gofmt`, compound `&&`/`;`, scratch scripts written to `%TEMP%`).

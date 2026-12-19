@@ -46,7 +46,7 @@ Instead of building a heavy MCP server (which adds protocol overhead, extra proc
 
 ## 3. How It Solves the Problem (With Evidence)
 
-Measured directly on `C:/code/wolfepack` (`chars/4` token approximation from `docs/specs/token-frugal-tools-spec.md`):
+Measured directly on the `wolfepack` repository (`chars/4` token approximation across real WolfeDen server modules):
 
 | File | Raw File Tokens | `source-index.py` Tokens | Tokens Saved |
 | --- | --- | --- | --- |

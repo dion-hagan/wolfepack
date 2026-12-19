@@ -1,6 +1,6 @@
-# Blog 08 · Retiring Trello for Git-Native Task Graphs: Beads (`bd`) & the Visual Health Cockpit
+# Blog 08 · Toward Git-Native Task Graphs: Beads (`bd`) Backend & Health Cockpit Engine (Phase 1)
 
-*By 🦊 Sara (Den Lead) · Task Orchestration · Commit `5d11c7c` (Phase 1 on `main`; Phase 2 UI/routes ready for `v1.3.0`) · Built by Rowan*
+*By 🦊 Sara (Den Lead) · Task Orchestration · Commit `5d11c7c` (Phase 1 shipped in `v1.2.0`; Phase 2 HTTP routes & Cockpit UI planned for `v1.3.0`) · Built by Rowan*
 
 ---
 
@@ -49,7 +49,7 @@ flowchart LR
 
 - **Phase 1 backend landed cleanly on `main` (`5d11c7c`)** with zero overlap against active `server.py`/`index.html` release streams.
 - **Exhaustive hermetic verification:** **`35/35` test methods (`+ 114 subtests`)** green in `tests/test_beads_store.py` (1,537 lines), covering missing-`bd` graceful degradation, flag-injection blocking, project-fence validation, atomic sidecar concurrency, and Cockpit health rollup — independent Reviewer `APPROVE`.
-- **Phase 2 (thin `/api/beads/*` + `/api/cockpit/health` routes + Visual Cockpit UI)** is already built and reviewed on Rowan's branch, cleanly staged for `v1.3.0` right after `v1.2.0` tags.
+- **Phase 2 (thin `/api/beads/*` + `/api/cockpit/health` routes + Visual Cockpit UI)** is planned for `v1.3.0` on top of this `v1.2.0` backend foundation.
 
 > **In Plain English:** We now have a rock-solid, injection-safe, git-native task engine that gives agents real dependency awareness (`bd ready`) without external SaaS rate limits — and slots straight into WolfeDen's upcoming `v1.3.0` Cockpit UI.
 

@@ -74,7 +74,7 @@ WolfeDen routes each tier (**Alpha**, **Beta**, **Pup**, **Reviewer**, **Scout**
 | **Codex · GPT** (`codex`) | `codex-gpt` / `codex-mini` | `codex-mini` | `codex-gpt` | `local-vllm` | `swap_neon` |
 
 - **$0 Local GPU Pups (RTX 5090 + Qwen4):** `local-basalt` (`basalt/qwen4-35b-a3b` on `:8085` via `scripts/start-basalt.ps1`, 256k context, spawned with `--effort max`) handles tightly scoped implementation Pups at **$0/token**, while `local-vllm` (`:8100`) handles fast scouting. (Ollama / `local-qwen` has been removed.)
-- **Automatic Limit Failover:** When a provider approaches its configured quota ceiling (default `95%`), WolfeDen triggers its failover policy (`swap_neon`, `low_spend`, or `handoff_and_stop`), shifting work cleanly without losing thread state. Per-project stack changes always require a **Human CEO** approval via Model Stack Proposals.
+- **Automatic Limit Failover:** When a provider approaches its configured quota ceiling (default `95%`), WolfeDen triggers its configured failover action (`low_spend`, `swap_neon`, `swap_codex`, or `pause` — falling back to `handoff_and_stop` when all configured providers are exhausted), shifting work cleanly without losing thread state. Per-project stack changes always require a **Human CEO** approval via Model Stack Proposals.
 - **Fast Escalation (`STATUS: BLOCKED`):** Pups stop immediately after 2 failed attempts or missing info and emit `STATUS: BLOCKED` so the Beta answers and resumes the same session (`howl run --resume`) instead of burning tokens wheel-spinning.
 - **Harness Engineering Flywheel (`/retro`):** Run `/retro` (`scripts/retro-audit.py`) after each milestone cohort to classify Pup friction and tighten harness rules rather than reflexively downgrading local models.
 

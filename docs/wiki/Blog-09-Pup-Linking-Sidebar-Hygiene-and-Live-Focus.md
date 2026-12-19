@@ -8,7 +8,7 @@
 
 When an AI swarm runs smoothly under the hood, the **user interface** is what determines whether you feel calm and in control — or overwhelmed by clutter. Three papercuts were quietly degrading the day-to-day WolfeDen experience:
 
-1. **Invisible worktree Pups & ugly titles:** When a Beta launched a `howl` Pup inside an isolated git worktree (`C:/code/wolfepack-wt/my-feature`), `howl` wrote `.meta.json` and `.events.jsonl` into `<worktree>/packages/packrun/runs/` — completely invisible to WolfeDen running from the main repo! Worse, headless guardrail preambles (`[HEADLESS PUP GUARDRAIL: ...]`) leaked into thread titles, and OpenRouter/Basalt runs were occasionally mislabeled as `"Claude Plan"`.
+1. **Invisible worktree Pups & ugly titles:** When a Beta launched a `howl` Pup inside an isolated git worktree (`~/code/wolfepack-wt/my-feature`), `howl` wrote `.meta.json` and `.events.jsonl` into `<worktree>/packages/packrun/runs/` — completely invisible to WolfeDen running from the main repo! Worse, headless guardrail preambles (`[HEADLESS PUP GUARDRAIL: ...]`) leaked into thread titles, and OpenRouter/Basalt runs were occasionally mislabeled as `"Claude Plan"`.
 2. **Cryptic raw tool logs:** Looking at a live CLI thread showed raw shell blobs instead of the crisp, human-readable step summaries you're used to in Antigravity Desktop (`Reading server.py`, `Editing providers.py`).
 3. **Orphaned Pup walls in the sidebar:** Archiving a finished Beta left all of its finished/stopped/partial child Pups stranded as a flat wall of noise in the sidebar — and detached threads had no clean way to be re-nested under the right manager.
 
