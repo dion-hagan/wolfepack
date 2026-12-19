@@ -83,6 +83,20 @@ Applies to **ALL Alphas** across Claude Code, Antigravity, and Codex:
   destructive/external commands, `human_only` projects, Model Stack switches, and `/api/den-lead`
   mutations remain strictly Human CEO only** (`403 human_approval_required`).
 
+## 7. Clean Up All WolfeDen Test Fixtures (Hermetic First, Zero Leftovers)
+
+Applies to **ALL agents** (Alphas, Betas, and Pups) across every provider/runtime:
+
+- **Hermetic sandboxes by default:** Automated tests MUST run inside `tests/_isolation.py` / temporary
+  directories and ephemeral ports (`:0`) — never create fixtures in live `~/.claude/`, `~/.wolfepack/`,
+  or `:4100` when a hermetic test suffices.
+- **Mandatory cleanup of any live smoke fixture:** Whenever you create a temporary fixture against live
+  WolfeDen `:4100` (a test project, test Alpha/profile, test schedule/cron, test background task, test
+  council, or smoke-test thread/worktree), prefix it clearly (e.g., `[smoke]` / `tmp-verify-`), clean it
+  up unconditionally in a `finally` block before finishing your turn (even on failure), and verify zero
+  test fixtures remain in `~/.claude/wolfeden-projects.json`, `~/.wolfepack/projects/`, and the live UI.
+- **Never delete user-owned state:** Only remove temporary fixtures that you explicitly created.
+
 ## Fast Escalation (No Wheel-Spinning)
 
 A stuck agent that keeps retrying the same failing command burns the whole team's budget and delays every

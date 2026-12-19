@@ -358,6 +358,9 @@ Prefer `howl` (pre-compiled Go CLI in `packages/howl/` for Windows, macOS, and L
   `CLAUDE.md` says you may and how.
 - Put a secret in a repo, a card, a PR, a comment or memory.
 - Turn app auto-archive back on unasked, or route around a refusal from the permission system.
+- Leave test fixtures behind in live WolfeDen state (`~/.claude/wolfeden-projects.json`,
+  `~/.wolfepack/projects/`, `:4100`): default to `tests/_isolation.py` sandboxes, and clean up any
+  temporary live smoke-test project, Alpha, schedule, task, or thread in a `finally` block.
 
 ## 19. Configuration a human edits
 
