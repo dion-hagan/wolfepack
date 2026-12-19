@@ -30,7 +30,7 @@ func newRunCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "run",
-		Short: "Dispatch a bounded Pup task (Qwen4, DeepSeek, GLM-5.4, Codex, Gemini)",
+		Short: "Dispatch a bounded Pup task (Qwen4, DeepSeek, GLM-5.4, Claude, Codex, Gemini)",
 		Long:  "Cross-platform replacement for packrun.ps1. Streams live events into packages/packrun/runs/ for WolfeDen and prints clean assistant output to stdout.",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			opts.RepoRoot = flagRepo
@@ -64,7 +64,7 @@ func newRunCmd() *cobra.Command {
 		},
 	}
 
-	cmd.Flags().StringVarP(&opts.Model, "model", "m", "qwen4", "Pup model (qwen4, deepseek, glm, glm-pro, local-basalt, local-vllm, antigravity-pro/carbon/flash/flash-lite, codex-astra/gpt/mini, or OpenRouter/...)")
+	cmd.Flags().StringVarP(&opts.Model, "model", "m", "qwen4", "Pup model (qwen4, deepseek, glm, glm-pro, claude-opus, claude-sonnet, claude-haiku, local-basalt, local-vllm, antigravity-pro/carbon/flash/flash-lite, codex-astra/gpt/mini, or OpenRouter/...)")
 	cmd.Flags().StringVarP(&opts.Task, "task", "t", "", "Task brief text")
 	cmd.Flags().StringVarP(&opts.TaskFile, "task-file", "f", "", "Path to markdown/text file containing the Pup brief")
 	cmd.Flags().BoolVar(&readStdin, "stdin", false, "Read task brief from standard input")

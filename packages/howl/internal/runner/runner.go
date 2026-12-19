@@ -425,11 +425,12 @@ type Options struct {
 	ExtraAllowedTools []string
 
 	// Paths overrides (auto-resolved if empty).
-	RepoRoot    string
-	ClaudeHome  string
-	RunsDir     string
-	WolfedenCfg string
-	CCRBinary   string
+	RepoRoot     string
+	ClaudeHome   string
+	RunsDir      string
+	WolfedenCfg  string
+	CCRBinary    string
+	ClaudeBinary string
 }
 
 // Meta mirrors <RunId>.meta.json expected by WolfeDen server.py.
@@ -438,6 +439,9 @@ type Meta struct {
 	Label             string                 `json:"label"`
 	Model             string                 `json:"model"`
 	ResolvedModel     string                 `json:"resolved_model"`
+	Transport         string                 `json:"transport,omitempty"`
+	BillingSource     string                 `json:"billing_source,omitempty"`
+	BillingLabel      string                 `json:"billing_label,omitempty"`
 	Cwd               string                 `json:"cwd"`
 	PermissionMode    string                 `json:"permission_mode"`
 	Sender            string                 `json:"sender"`
@@ -492,6 +496,30 @@ func ResolveModel(model string) string {
 		return "basalt/Qwen4-35B-A3B-NVFP4"
 	}
 	return model
+}
+
+// IsNativeClaudeModel reports whether model names one of the native Claude
+// aliases (claude-opus, claude-sonnet, claude-haiku, or their Anthropic/
+// route spellings): those run the native `claude` CLI directly, bypassing CCR.
+func IsNativeClaudeModel(model string) bool {
+	return NativeClaudeCLIModel(model) != ""
+}
+
+// NativeClaudeCLIModel maps a native Claude alias to the --model value the
+// native `claude` CLI accepts ("opus", "sonnet", "haiku"), or "" when model
+// is not a native Claude alias. Matching trims whitespace and ignores case,
+// and accepts both the short alias and the Anthropic/ route spelling.
+func NativeClaudeCLIModel(model string) string {
+	m := strings.ToLower(strings.TrimSpace(model))
+	if cliModel, ok := config.NativeClaudeCLIModels[m]; ok {
+		return cliModel
+	}
+	if rest, found := strings.CutPrefix(m, "anthropic/"); found {
+		if cliModel, ok := config.NativeClaudeCLIModels[rest]; ok {
+			return cliModel
+		}
+	}
+	return ""
 }
 
 // RouteDecision holds the post-guardrail model, permission mode, and prompt contracts.
@@ -586,7 +614,7 @@ func Run(opts Options) (Result, error) {
 		opts.Model = "qwen4"
 	}
 	if !IsValidModel(opts.Model) {
-		return res, fmt.Errorf("invalid --model %q: expected qwen4|deepseek|glm|glm-pro|local-vllm|local-basalt|antigravity-*|codex-* or OpenRouter/<org>/<model>", opts.Model)
+		return res, fmt.Errorf("invalid --model %q: expected qwen4|deepseek|glm|glm-pro|claude-opus|claude-sonnet|claude-haiku|local-vllm|local-basalt|antigravity-*|codex-* or OpenRouter/<org>/<model>", opts.Model)
 	}
 	if opts.PermissionMode == "" {
 		opts.PermissionMode = "acceptEdits"
@@ -641,6 +669,9 @@ func Run(opts Options) (Result, error) {
 	}
 	if opts.CCRBinary != "" {
 		paths.CCRCmd = opts.CCRBinary
+	}
+	if opts.ClaudeBinary != "" {
+		paths.ClaudeCmd = opts.ClaudeBinary
 	}
 
 	if opts.RunID == "" {
@@ -744,6 +775,20 @@ func Run(opts Options) (Result, error) {
 		MaintenanceMode:   dec.Maintenance,
 		ReviewerScopeGate: dec.LowSpendActive,
 		SessionID:         strPtrOrNil(opts.ResumeSessionID),
+	}
+	// Native Claude runs bypass CCR entirely: stamp the transport and billing
+	// source so WolfeDen's billing card matches what actually ran. Checked
+	// after the guardrails, so a Low-Spend redirect (claude-* -> glm-pro /
+	// qwen4) is never stamped as claude_cli.
+	if IsNativeClaudeModel(opts.Model) {
+		meta.Transport = "claude_cli"
+		if strings.TrimSpace(os.Getenv("ANTHROPIC_API_KEY")) != "" {
+			meta.BillingSource = "claude_api"
+			meta.BillingLabel = "Claude API"
+		} else {
+			meta.BillingSource = "plan"
+			meta.BillingLabel = "Claude Plan"
+		}
 	}
 	if dec.LowSpendActive {
 		two := 2
@@ -945,19 +990,88 @@ func newStreamState() *streamState {
 	}
 }
 
-func invokeWorkerCLI(paths config.Paths, opts Options, resolvedModel, promptBody string, cliArgs []string, metaPath, eventsPath string, meta *Meta, state *streamState) int {
-	if paths.CCRCmd == "" {
-		errMsg := "CCR wrapper not found. Install Claude Code Router (`npm install -g @musistudio/claude-code-router`) and configure your OpenRouter profile first."
-		_ = appendStderrEvent(eventsPath, errMsg)
-		fmt.Fprintln(os.Stderr, errMsg)
-		return 2
+// buildNativeClaudeEnv returns a copy of environ with the CCR-injected proxy
+// variables removed, so a native `claude` CLI run signs in with the user's own
+// plan (or ANTHROPIC_API_KEY) instead of being silently routed through a
+// local CCR/Basalt proxy. ANTHROPIC_AUTH_TOKEN is stripped only when the base
+// URL pointed at a local host: that keeps CCR's dummy token from interfering
+// with native plan OAuth, while a remote proxy's credentials stay untouched.
+// Key matching is case-insensitive, as Windows environment keys are.
+func buildNativeClaudeEnv(environ []string) []string {
+	baseURL := ""
+	hadBaseURL := false
+	for _, kv := range environ {
+		if i := strings.Index(kv, "="); i > 0 && strings.EqualFold(kv[:i], "ANTHROPIC_BASE_URL") {
+			baseURL = kv[i+1:]
+			hadBaseURL = true
+		}
 	}
-	fullArgs := append([]string{"--model", resolvedModel}, cliArgs...)
-	var cmd *exec.Cmd
-	if runtime.GOOS == "windows" && strings.HasSuffix(strings.ToLower(paths.CCRCmd), ".cmd") {
-		cmd = exec.Command("cmd.exe", append([]string{"/c", paths.CCRCmd}, fullArgs...)...)
+	stripAuthToken := false
+	if hadBaseURL {
+		lower := strings.ToLower(baseURL)
+		if strings.Contains(lower, "127.0.0.1") || strings.Contains(lower, "localhost") {
+			stripAuthToken = true
+		}
+	}
+	out := make([]string, 0, len(environ))
+	for _, kv := range environ {
+		if i := strings.Index(kv, "="); i > 0 {
+			key := kv[:i]
+			if strings.EqualFold(key, "ANTHROPIC_BASE_URL") || strings.EqualFold(key, "CLAUDECODE") {
+				continue
+			}
+			if stripAuthToken && strings.EqualFold(key, "ANTHROPIC_AUTH_TOKEN") {
+				continue
+			}
+		}
+		out = append(out, kv)
+	}
+	return out
+}
+
+func invokeWorkerCLI(paths config.Paths, opts Options, resolvedModel, promptBody string, cliArgs []string, metaPath, eventsPath string, meta *Meta, state *streamState) int {
+	// Native Claude aliases run the real `claude` CLI directly: never the CCR
+	// wrapper, and never with CCR's proxy environment inherited.
+	nativeClaude := IsNativeClaudeModel(opts.Model) || IsNativeClaudeModel(resolvedModel)
+	var binPath, cliModel string
+	if nativeClaude {
+		binPath = paths.ClaudeCmd
+		if binPath == "" {
+			errMsg := "claude CLI not found on PATH or in ~/.local/bin. Install Claude Code before using --model claude-opus|claude-sonnet|claude-haiku."
+			_ = appendStderrEvent(eventsPath, errMsg)
+			fmt.Fprintln(os.Stderr, errMsg)
+			return 2
+		}
+		cliModel = NativeClaudeCLIModel(opts.Model)
+		if cliModel == "" {
+			cliModel = NativeClaudeCLIModel(resolvedModel)
+		}
 	} else {
-		cmd = exec.Command(paths.CCRCmd, fullArgs...)
+		binPath = paths.CCRCmd
+		if binPath == "" {
+			errMsg := "CCR wrapper not found. Install Claude Code Router (`npm install -g @musistudio/claude-code-router`) and configure your OpenRouter profile first."
+			_ = appendStderrEvent(eventsPath, errMsg)
+			fmt.Fprintln(os.Stderr, errMsg)
+			return 2
+		}
+		cliModel = resolvedModel
+	}
+	fullArgs := append([]string{"--model", cliModel}, cliArgs...)
+	var cmd *exec.Cmd
+	if runtime.GOOS == "windows" {
+		lower := strings.ToLower(binPath)
+		// CCR ships as .cmd; a native claude install may be .cmd or .bat,
+		// both of which need cmd.exe to launch.
+		if strings.HasSuffix(lower, ".cmd") || (nativeClaude && strings.HasSuffix(lower, ".bat")) {
+			cmd = exec.Command("cmd.exe", append([]string{"/c", binPath}, fullArgs...)...)
+		} else {
+			cmd = exec.Command(binPath, fullArgs...)
+		}
+	} else {
+		cmd = exec.Command(binPath, fullArgs...)
+	}
+	if nativeClaude {
+		cmd.Env = buildNativeClaudeEnv(os.Environ())
 	}
 	// The worker CLI is a console program: never let it flash a window when
 	// howl itself runs headless (no-op outside Windows).

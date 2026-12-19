@@ -22,6 +22,9 @@ var BuiltinRouteKeys = map[string]string{
 	"deepseek":               "OpenRouter/deepseek/deepseek-v4.1-flash[1m]",
 	"glm":                    "OpenRouter/z-ai/glm-5.3-flash[1m]",
 	"glm-pro":                "OpenRouter/z-ai/glm-5.4",
+	"claude-opus":            "Anthropic/claude-opus",
+	"claude-sonnet":          "Anthropic/claude-sonnet",
+	"claude-haiku":           "Anthropic/claude-haiku",
 	"antigravity-pro":        "OpenRouter/google/gemini-4-neon",
 	"antigravity-carbon":     "OpenRouter/google/gemini-4-carbon",
 	"antigravity-flash":      "OpenRouter/google/gemini-4-argon",
@@ -31,6 +34,14 @@ var BuiltinRouteKeys = map[string]string{
 	"codex-mini":             "OpenRouter/openai/gpt-6-luna",
 	"local-vllm":             "vLLM/qwen4-35b-a3b",
 	"local-basalt":           "basalt/qwen4-35b-a3b",
+}
+
+// NativeClaudeCLIModels maps native Claude aliases to the --model flag value
+// accepted directly by the native `claude` CLI (bypassing CCR).
+var NativeClaudeCLIModels = map[string]string{
+	"claude-opus":   "opus",
+	"claude-sonnet": "sonnet",
+	"claude-haiku":  "haiku",
 }
 
 // DefaultCloudFallbackChain is the escalation order for cloud Pup builders:
@@ -93,6 +104,7 @@ type Paths struct {
 	ProfilesCfg    string
 	HowlInstallBin string
 	CCRCmd         string
+	ClaudeCmd      string
 }
 
 // ResolvePaths locates directories cleanly across Windows, macOS, and Linux.
@@ -141,6 +153,7 @@ func ResolvePaths(repoOverride, claudeHomeOverride string) (Paths, error) {
 		ProfilesCfg:    filepath.Join(claudeHome, "wolfeden-profiles.json"),
 		HowlInstallBin: filepath.Join(installDir, binName),
 		CCRCmd:         FindCCRBinary(),
+		ClaudeCmd:      FindClaudeBinary(),
 	}, nil
 }
 
@@ -279,6 +292,30 @@ func FindCCRBinary() string {
 	for _, name := range []string{"ccr-claude-code-wrapper-claude-code", "ccr"} {
 		if p := LookPathSimple(name); p != "" {
 			return p
+		}
+	}
+	return ""
+}
+
+// FindClaudeBinary locates the native Claude Code CLI across Windows, macOS,
+// and Linux: PATH first, then the ~/.local/bin location the native installer
+// uses. Returns "" when no claude binary exists.
+func FindClaudeBinary() string {
+	if p := LookPathSimple("claude"); p != "" {
+		return p
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return ""
+	}
+	var candidates []string
+	if runtime.GOOS == "windows" {
+		candidates = append(candidates, filepath.Join(home, ".local", "bin", "claude.exe"))
+	}
+	candidates = append(candidates, filepath.Join(home, ".local", "bin", "claude"))
+	for _, cand := range candidates {
+		if info, err := os.Stat(cand); err == nil && !info.IsDir() {
+			return cand
 		}
 	}
 	return ""

@@ -18524,6 +18524,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 if not str(launch_payload.get("cwd") or "").strip() and proj and proj.get("root_cwd"):
                     launch_payload["cwd"] = proj["root_cwd"]
         den_direct_wake_launch_proj = None
+        den_readonly_review_proj = None
+        den_readonly_review_role = ""
         if caller["tier"] == "den_lead":
             if req_tier == "den_lead":
                 self._json(403, {
@@ -18532,10 +18534,20 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 })
                 return
             req_pid = str(launch_payload.get("project_id") or "").strip()
-            if req_tier in ("beta", "pup"):
-                target_proj = _projects.get_project(req_pid) if req_pid else None
-                if target_proj is None and not req_pid:
-                    # Guard even when project_id is omitted if cwd lands inside an active project's root_cwd.
+            req_role = str(launch_payload.get("role") or "").strip().lower()
+            is_den_scoped = (not req_pid) or (req_pid.lower() == "den")
+            if req_tier != "alpha":
+                if req_tier in ("reviewer", "worker") and not req_role:
+                    req_role = req_tier
+                    launch_payload["role"] = req_role
+                eff_tier = "beta" if req_tier == "beta" else "pup"
+                eff_role = req_role or (req_tier if req_tier in ("beta", "pup", "reviewer", "worker") else "pup")
+                target_proj = None
+                if not is_den_scoped:
+                    target_proj = _projects.get_project(req_pid)
+                else:
+                    # Guard even when project_id is omitted (or the reserved '#den' virtual slug
+                    # is passed) if cwd lands inside an active project's root_cwd.
                     req_cwd_l = str(launch_payload.get("cwd") or "").strip()
                     if req_cwd_l:
                         for cand_p in (_projects.load_projects_state() or {}).get("projects") or []:
@@ -18544,36 +18556,87 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                             if _permissions.evaluate_project_path_fence(cand_p, req_cwd_l, is_write=True)["allowed"]:
                                 target_proj = cand_p
                                 break
+                if is_den_scoped and req_pid.lower() == "den":
+                    # The reserved '#den' virtual slug is never written as a real project_id.
+                    launch_payload["project_id"] = ""
                 if target_proj is not None:
-                    dl_cfg = _projects.load_den_lead()
-                    dw_policy = str(dl_cfg.get("direct_wake_policy") or "only_when_no_live_lead").strip().lower()
+                    proj_deleg_mode = str((target_proj.get("permission_delegation") or {}).get("mode") or "").strip().lower()
+                    is_human_only_proj = (proj_deleg_mode == "human_only")
                     proj_slug = str(target_proj.get("slug") or target_proj.get("id") or req_pid).strip()
                     proj_name = str(target_proj.get("name") or target_proj.get("id") or req_pid).strip()
-                    if dw_policy == "never":
+                    if is_human_only_proj:
                         self._json(403, {
-                            "error": (
-                                "Den Lead direct_wake_policy is set to 'never'; coordinate with '%s' via #%s Bridge instead."
-                            ) % (proj_name, proj_slug),
-                            "code": "direct_wake_disabled",
+                            "error": "Project '%s' is configured as human_only; Den Lead cannot launch sessions inside it." % proj_name,
+                            "code": "human_approval_required",
                             "project_slug": proj_slug,
                         })
                         return
-                    live_seat = _find_live_project_lead_seat(target_proj)
-                    if live_seat is not None:
-                        lead_handle = str(target_proj.get("lead_alpha_handle") or "alpha").strip()
-                        self._json(403, {
-                            "error": (
-                                "Project '%s' has a live Lead Alpha seat (@%s); coordinate via #%s Bridge "
-                                "instead of launching %s sessions directly inside it."
-                            ) % (proj_name, lead_handle, proj_slug, req_tier),
-                            "code": "live_lead_seat_exists",
-                            "lead_thread_id": str(live_seat.get("id") or ""),
-                            "project_slug": proj_slug,
-                        })
-                        return
-                    den_direct_wake_launch_proj = target_proj
+                    den_thread_id = str(caller.get("thread_id") or "").strip()
+                    parent_refs = [
+                        p
+                        for p in (
+                            str(launch_payload.get("parent_id") or "").strip(),
+                            str(launch_payload.get("parent_session_id") or "").strip(),
+                        )
+                        if p
+                    ]
+                    nested_under_den = all(bool(den_thread_id) and p == den_thread_id for p in parent_refs)
+                    is_den_readonly_review = (
+                        req_mode == "plan"
+                        and req_tier in ("pup", "reviewer", "worker")
+                        and eff_tier == "pup"
+                        and eff_role in ("reviewer", "pup", "worker")
+                        and nested_under_den
+                        and is_den_scoped
+                    )
+                    if is_den_readonly_review:
+                        # Read-only exception: a plan-mode reviewer/pup/worker nested under #den
+                        # may overlap a live-lead project's cwd. It cannot write, so neither the
+                        # direct-wake policy nor the live Lead Alpha seat guard applies.
+                        if not parent_refs and den_thread_id:
+                            launch_payload["parent_id"] = den_thread_id
+                        den_readonly_review_proj = target_proj
+                        den_readonly_review_role = eff_role
+                    else:
+                        dl_cfg = _projects.load_den_lead()
+                        dw_policy = str(dl_cfg.get("direct_wake_policy") or "only_when_no_live_lead").strip().lower()
+                        if dw_policy == "never":
+                            self._json(403, {
+                                "error": (
+                                    "Den Lead direct_wake_policy is set to 'never'; coordinate with '%s' via #%s Bridge instead."
+                                ) % (proj_name, proj_slug),
+                                "code": "direct_wake_disabled",
+                                "project_slug": proj_slug,
+                            })
+                            return
+                        live_seat = _find_live_project_lead_seat(target_proj)
+                        if live_seat is not None:
+                            lead_handle = str(target_proj.get("lead_alpha_handle") or "alpha").strip()
+                            self._json(403, {
+                                "error": (
+                                    "Project '%s' has a live Lead Alpha seat (@%s); coordinate via #%s Bridge "
+                                    "instead of launching %s sessions directly inside it."
+                                ) % (proj_name, lead_handle, proj_slug, req_tier),
+                                "code": "live_lead_seat_exists",
+                                "lead_thread_id": str(live_seat.get("id") or ""),
+                                "project_slug": proj_slug,
+                            })
+                            return
+                        den_direct_wake_launch_proj = target_proj
         status, resp = _execute_launch(launch_payload)
-        if status == 202 and den_direct_wake_launch_proj is not None:
+        if status == 202 and den_readonly_review_proj is not None:
+            try:
+                _record_den_readonly_review(
+                    to_project_id=den_readonly_review_proj["id"],
+                    to_project_name=den_readonly_review_proj.get("name") or den_readonly_review_proj["id"],
+                    to_thread_id=str(resp.get("id") or ""),
+                    from_alpha_handle=caller.get("alpha_handle") or "",
+                    from_thread_id=caller.get("thread_id") or "",
+                    detail="Read-only plan %s launched under #den overlapping project cwd" % den_readonly_review_role,
+                )
+            except (OSError, ValueError):
+                pass
+        elif status == 202 and den_direct_wake_launch_proj is not None:
             try:
                 _bridge.record_den_direct_wake(
                     to_project_id=den_direct_wake_launch_proj["id"],
@@ -18835,6 +18898,40 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         })
 
 
+def _record_den_readonly_review(
+    *,
+    to_project_id,
+    to_project_name="",
+    to_thread_id="",
+    from_alpha_handle="",
+    from_thread_id="",
+    detail="",
+):
+    """Append a ``mode: "den_readonly_review"`` audit entry to ``bridge-log.jsonl``.
+
+    Mirrors ``_bridge.record_den_direct_wake`` for the read-only exception: a Den Lead
+    plan-mode reviewer/pup/worker nested under ``#den`` may overlap a live-lead project
+    cwd without tripping the direct-wake guardrail, and the launch is still audited.
+    """
+    entry = {
+        "event": "den_readonly_review",
+        "mode": "den_readonly_review",
+        "id": "brg_" + uuid.uuid4().hex[:10],
+        "from_project_id": _bridge.DEN_PROJECT_ID,
+        "from_project_name": _bridge.DEN_PROJECT_NAME,
+        "from_alpha_handle": str(from_alpha_handle or "").strip(),
+        "from_thread_id": str(from_thread_id or "").strip(),
+        "to_project_id": str(to_project_id or "").strip(),
+        "to_project_name": str(to_project_name or to_project_id or "").strip(),
+        "to_thread_id": str(to_thread_id or "").strip(),
+        "detail": str(detail or "").strip()[:400],
+        "created_at": _bridge._now_iso(),
+    }
+    with _bridge._BRIDGE_LOCK:
+        _bridge._append_log_unlocked(entry)
+    return entry
+
+
 def _execute_launch(payload, *, skip_alpha_upsert=False):
     model = payload.get("model")
     cwd = payload.get("cwd")
@@ -18845,6 +18942,8 @@ def _execute_launch(payload, *, skip_alpha_upsert=False):
     tier = str(payload.get("tier") or "pup").strip().lower()
     if tier not in ("pup", "beta", "alpha", "den_lead"):
         tier = "pup"
+    raw_role = str(payload.get("role") or "").strip().lower()
+    meta_role = raw_role if (tier == "pup" and raw_role in ("reviewer", "pup", "worker")) else tier
     raw_notify = payload.get("notify_parent_on_done")
     if raw_notify is not None and not isinstance(raw_notify, bool):
         return 400, {"error": "notify_parent_on_done must be a boolean"}
@@ -18966,7 +19065,7 @@ def _execute_launch(payload, *, skip_alpha_upsert=False):
     base_seed_meta = {
         "run_id": run_id,
         "label": label or one_line,
-        "role": tier,
+        "role": meta_role,
         "model": eff_model,
         "requested_model": model,
         "resolved_model": resolved_route,
@@ -19064,7 +19163,7 @@ def _execute_launch(payload, *, skip_alpha_upsert=False):
             label,
             task_file,
             effort=effort,
-            role=tier,
+            role=meta_role,
             parent_session_id=(parent_id or parent_session_id or ""),
         )
         RUNS_DIR.mkdir(parents=True, exist_ok=True)

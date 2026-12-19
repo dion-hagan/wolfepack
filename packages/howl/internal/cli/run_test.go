@@ -247,6 +247,80 @@ func TestRunModelDefaultsToQwen4(t *testing.T) {
 	}
 }
 
+func TestHelpModelsListsNativeClaudeAliases(t *testing.T) {
+	var out bytes.Buffer
+	cmd := newRunCmd()
+	cmd.SetOut(&out)
+	cmd.SetErr(&bytes.Buffer{})
+	cmd.SetArgs([]string{"--help-models"})
+
+	err := cmd.Execute()
+	var exitErr *ExitError
+	if !errors.As(err, &exitErr) || exitErr.Code != 0 {
+		t.Fatalf("--help-models must exit 0, got %v", err)
+	}
+
+	printed := out.String()
+	for _, line := range []string{
+		"claude-opus", "Anthropic/claude-opus",
+		"claude-sonnet", "Anthropic/claude-sonnet",
+		"claude-haiku", "Anthropic/claude-haiku",
+	} {
+		if !strings.Contains(printed, line) {
+			t.Errorf("--help-models output is missing %q:\n%s", line, printed)
+		}
+	}
+
+	// The --model flag help must also advertise the native Claude aliases.
+	flag := cmd.Flags().Lookup("model")
+	if flag == nil {
+		t.Fatal("expected a --model flag")
+	}
+	for _, alias := range []string{"claude-opus", "claude-sonnet", "claude-haiku"} {
+		if !strings.Contains(flag.Usage, alias) {
+			t.Errorf("--model flag help is missing %q: %q", alias, flag.Usage)
+		}
+	}
+}
+
+func TestRunNativeClaudeFlagsForward(t *testing.T) {
+	captured := captureRunOpts(t)
+	cmd := newRunCmd()
+	cmd.SetArgs([]string{
+		"--model", "claude-opus",
+		"--parent", "harness:parent-123",
+		"--role", "reviewer",
+		"--permission-mode", "plan",
+		"--task", "Review diff",
+	})
+	cmd.SetOut(&bytes.Buffer{})
+	cmd.SetErr(&bytes.Buffer{})
+	if err := cmd.Execute(); err != nil {
+		var exitErr *ExitError
+		if !errors.As(err, &exitErr) {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	}
+	if captured.Model != "claude-opus" {
+		t.Errorf("Model = %q, want %q", captured.Model, "claude-opus")
+	}
+	if !captured.ModelExplicit {
+		t.Errorf("ModelExplicit = false, want true when --model is passed")
+	}
+	if captured.ParentSessionID != "harness:parent-123" {
+		t.Errorf("ParentSessionID = %q, want %q", captured.ParentSessionID, "harness:parent-123")
+	}
+	if captured.Role != "reviewer" {
+		t.Errorf("Role = %q, want %q", captured.Role, "reviewer")
+	}
+	if captured.PermissionMode != "plan" {
+		t.Errorf("PermissionMode = %q, want %q", captured.PermissionMode, "plan")
+	}
+	if captured.Task != "Review diff" {
+		t.Errorf("Task = %q, want %q", captured.Task, "Review diff")
+	}
+}
+
 func TestRunCommandExposesExtraAllowedToolsFlag(t *testing.T) {
 	cmd := newRunCmd()
 	flag := cmd.Flags().Lookup("extra-allowed-tools")

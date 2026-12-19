@@ -545,7 +545,26 @@ class TestDenLeadGovernanceGuardrailsAndBridge(_HermeticDenLeadMixin, unittest.T
         )
         self.assertEqual(st, 202, body)
 
-        # Even when project_id is omitted, launching a Pup whose cwd is inside Project A (live lead) is refused!
+        # Even when project_id is omitted, a write-capable launch whose cwd is inside Project A
+        # (live lead) is refused!
+        st, body = self._req(
+            "POST",
+            "/api/runs/launch",
+            {
+                "model": "deepseek",
+                "cwd": str(self.repo_a),
+                "permission_mode": "acceptEdits",
+                "tier": "pup",
+                "prompt": "Write into repo A without project_id",
+            },
+            headers=self._auth(self.tok_den),
+        )
+        self.assertEqual(st, 403, body)
+        self.assertEqual(body["code"], "live_lead_seat_exists")
+
+        # Read-only exception: a plan-mode reviewer nested under #den MAY overlap the live-lead
+        # project cwd -> 202, auto-nested under the Den Lead thread, and audited as
+        # den_readonly_review (never den_direct_wake).
         st, body = self._req(
             "POST",
             "/api/runs/launch",
@@ -554,12 +573,18 @@ class TestDenLeadGovernanceGuardrailsAndBridge(_HermeticDenLeadMixin, unittest.T
                 "cwd": str(self.repo_a),
                 "permission_mode": "plan",
                 "tier": "pup",
-                "prompt": "Sneak into repo A without project_id",
+                "role": "reviewer",
+                "prompt": "Read-only review of repo A",
             },
             headers=self._auth(self.tok_den),
         )
-        self.assertEqual(st, 403, body)
-        self.assertEqual(body["code"], "live_lead_seat_exists")
+        self.assertEqual(st, 202, body)
+        self.assertEqual(self.launched_workers[-1]["kwargs"].get("parent_session_id"), self.den_tid)
+        ro = [e for e in _bridge.list_bridge_log(limit=20) if e.get("mode") == "den_readonly_review"]
+        self.assertEqual(len(ro), 1)
+        self.assertEqual(ro[0]["to_project_id"], self.proj_a["id"])
+        self.assertEqual(ro[0]["from_alpha_handle"], "sara")
+        self.assertEqual(ro[0]["from_thread_id"], self.den_tid)
 
         # direct_wake_policy='never' returns 403 direct_wake_disabled even when no live lead exists.
         _projects.update_den_lead({"direct_wake_policy": "never"})

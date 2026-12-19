@@ -1421,3 +1421,436 @@ func TestRunProjectIDStampingAndResumePrecedence(t *testing.T) {
 		}
 	})
 }
+
+// --- Native Claude aliases (claude-opus / claude-sonnet / claude-haiku) ----
+
+func TestNativeClaudeModelAliases(t *testing.T) {
+	// Built-in aliases: valid, resolve to the Anthropic route, and are
+	// recognised as native-Claude models mapped to the native CLI's --model.
+	cases := map[string]struct{ cliModel, resolved string }{
+		"claude-opus":   {"opus", "Anthropic/claude-opus"},
+		"claude-sonnet": {"sonnet", "Anthropic/claude-sonnet"},
+		"claude-haiku":  {"haiku", "Anthropic/claude-haiku"},
+	}
+	for model, want := range cases {
+		if !IsValidModel(model) {
+			t.Errorf("expected IsValidModel(%q) = true", model)
+		}
+		if got := ResolveModel(model); got != want.resolved {
+			t.Errorf("ResolveModel(%q) = %q, want %q", model, got, want.resolved)
+		}
+		if !IsNativeClaudeModel(model) {
+			t.Errorf("expected IsNativeClaudeModel(%q) = true", model)
+		}
+		if got := NativeClaudeCLIModel(model); got != want.cliModel {
+			t.Errorf("NativeClaudeCLIModel(%q) = %q, want %q", model, got, want.cliModel)
+		}
+		// Alias matching trims whitespace and ignores case.
+		padded := "  " + strings.ToUpper(model) + " "
+		if !IsNativeClaudeModel(padded) {
+			t.Errorf("expected IsNativeClaudeModel(%q) = true", padded)
+		}
+		if got := NativeClaudeCLIModel(padded); got != want.cliModel {
+			t.Errorf("NativeClaudeCLIModel(%q) = %q, want %q", padded, got, want.cliModel)
+		}
+	}
+
+	// The Anthropic/ route spelling is a native-Claude model too (it is what
+	// ResolveModel produces for the alias), and passes through untouched. The
+	// CLI-facing spelling stays the short alias: the route string itself is
+	// not a built-in key, so --model points the user at the aliases.
+	if !IsNativeClaudeModel("Anthropic/claude-opus") {
+		t.Errorf("expected IsNativeClaudeModel(%q) = true", "Anthropic/claude-opus")
+	}
+	if got := NativeClaudeCLIModel("Anthropic/claude-opus"); got != "opus" {
+		t.Errorf("NativeClaudeCLIModel(%q) = %q, want %q", "Anthropic/claude-opus", got, "opus")
+	}
+	if got := ResolveModel("Anthropic/claude-opus"); got != "Anthropic/claude-opus" {
+		t.Errorf("expected the Anthropic route to pass through ResolveModel, got %q", got)
+	}
+	if IsValidModel("Anthropic/claude-opus") {
+		t.Errorf("expected the route spelling not to be a built-in alias key")
+	}
+
+	// Non-Claude models — and near-misses — are never native-Claude.
+	for _, model := range []string{
+		"qwen4", "deepseek", "glm-pro", "local-basalt", "local-vllm",
+		"OpenRouter/qwen/qwen4-35b-a3b", "basalt/qwen4-35b-a3b",
+		"claude", "claude-opus-4", "anthropic/claude", "opus", "", "   ",
+	} {
+		if IsNativeClaudeModel(model) {
+			t.Errorf("expected IsNativeClaudeModel(%q) = false", model)
+		}
+		if got := NativeClaudeCLIModel(model); got != "" {
+			t.Errorf("expected NativeClaudeCLIModel(%q) = %q, want empty", model, got)
+		}
+	}
+}
+
+func TestBuildNativeClaudeEnvStripsCCRProxyVars(t *testing.T) {
+	t.Run("strips the proxy env and the local dummy token, keeps the rest", func(t *testing.T) {
+		environ := []string{
+			"PATH=C:\\Windows\\system32",
+			"HOME=C:\\Users\\test",
+			"ANTHROPIC_BASE_URL=http://127.0.0.1:3456",
+			"ANTHROPIC_AUTH_TOKEN=ccr-dummy",
+			"CLAUDECODE=1",
+			"MY_APP_VALUE=keep-me",
+		}
+		got := buildNativeClaudeEnv(environ)
+		for _, kv := range got {
+			i := strings.Index(kv, "=")
+			if i <= 0 {
+				continue
+			}
+			switch strings.ToUpper(kv[:i]) {
+			case "ANTHROPIC_BASE_URL", "CLAUDECODE", "ANTHROPIC_AUTH_TOKEN":
+				t.Errorf("%s must be stripped for a native Claude run, got %q", kv[:i], kv)
+			}
+		}
+		for _, want := range []string{"PATH=C:\\Windows\\system32", "HOME=C:\\Users\\test", "MY_APP_VALUE=keep-me"} {
+			if !contains(got, want) {
+				t.Errorf("expected %q to survive, got %v", want, got)
+			}
+		}
+		// The input slice must never be mutated.
+		if !contains(environ, "ANTHROPIC_BASE_URL=http://127.0.0.1:3456") ||
+			!contains(environ, "ANTHROPIC_AUTH_TOKEN=ccr-dummy") ||
+			!contains(environ, "CLAUDECODE=1") {
+			t.Errorf("buildNativeClaudeEnv must not mutate its input: %v", environ)
+		}
+	})
+
+	t.Run("matches Windows mixed-case keys", func(t *testing.T) {
+		environ := []string{
+			"Anthropic_Base_Url=HTTP://LocalHost:3456",
+			"ClaudeCode=1",
+			"anthropic_auth_token=ccr-dummy",
+			"Path=C:\\Windows",
+		}
+		got := buildNativeClaudeEnv(environ)
+		if !sameStrings(got, []string{"Path=C:\\Windows"}) {
+			t.Errorf("expected only Path to survive, got %v", got)
+		}
+	})
+
+	t.Run("keeps the auth token when the base URL is not local", func(t *testing.T) {
+		environ := []string{
+			"ANTHROPIC_BASE_URL=https://proxy.example.com",
+			"ANTHROPIC_AUTH_TOKEN=remote-token",
+			"CLAUDECODE=1",
+		}
+		got := buildNativeClaudeEnv(environ)
+		if !sameStrings(got, []string{"ANTHROPIC_AUTH_TOKEN=remote-token"}) {
+			t.Errorf("expected only the auth token to survive, got %v", got)
+		}
+	})
+
+	t.Run("leaves a clean environment untouched", func(t *testing.T) {
+		environ := []string{"PATH=/usr/bin", "HOME=/root"}
+		got := buildNativeClaudeEnv(environ)
+		if !sameStrings(got, environ) {
+			t.Errorf("expected the env untouched, got %v", got)
+		}
+	})
+}
+
+// writeFakeClaudeCLI writes a fake native `claude` CLI that records the argv
+// and the proxy environment variables it observed into a file, then emits one
+// stream-json result line. It returns the script path and the record path.
+func writeFakeClaudeCLI(t *testing.T, dir string) (string, string) {
+	t.Helper()
+	recordPath := filepath.Join(dir, "fake-claude-observed.txt")
+	line := `{"type":"result","subtype":"success","session_id":"sess-native-test","result":"ok","num_turns":1,"duration_ms":10,"usage":{"input_tokens":1,"output_tokens":1}}`
+	if runtime.GOOS == "windows" {
+		p := filepath.Join(dir, "fake-claude.cmd")
+		body := "@echo off\r\n" +
+			"echo ARGV:%* >> \"" + recordPath + "\"\r\n" +
+			"echo ENVBASE:[%ANTHROPIC_BASE_URL%] >> \"" + recordPath + "\"\r\n" +
+			"echo ENVCODE:[%CLAUDECODE%] >> \"" + recordPath + "\"\r\n" +
+			"echo ENVTOKEN:[%ANTHROPIC_AUTH_TOKEN%] >> \"" + recordPath + "\"\r\n" +
+			"echo " + line + "\r\n"
+		if err := os.WriteFile(p, []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return p, recordPath
+	}
+	p := filepath.Join(dir, "fake-claude.sh")
+	body := "#!/bin/sh\n" +
+		"{\n" +
+		"printf 'ARGV:%s\\n' \"$*\"\n" +
+		"printf 'ENVBASE:[%s]\\n' \"$ANTHROPIC_BASE_URL\"\n" +
+		"printf 'ENVCODE:[%s]\\n' \"$CLAUDECODE\"\n" +
+		"printf 'ENVTOKEN:[%s]\\n' \"$ANTHROPIC_AUTH_TOKEN\"\n" +
+		"} >> \"" + recordPath + "\"\n" +
+		"printf '%s\\n' '" + line + "'\n"
+	if err := os.WriteFile(p, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return p, recordPath
+}
+
+// writePoisonCCR writes a fake CCR wrapper that records its own invocation and
+// exits non-zero, so a test can prove a native Claude run never touches CCR.
+// It returns the wrapper path and the marker path.
+func writePoisonCCR(t *testing.T, dir string) (string, string) {
+	t.Helper()
+	marker := filepath.Join(dir, "poison-ccr-was-called.txt")
+	if runtime.GOOS == "windows" {
+		p := filepath.Join(dir, "poison-ccr.cmd")
+		body := "@echo off\r\necho CCR was called >> \"" + marker + "\"\r\nexit /b 1\r\n"
+		if err := os.WriteFile(p, []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return p, marker
+	}
+	p := filepath.Join(dir, "poison-ccr.sh")
+	body := "#!/bin/sh\necho CCR was called >> \"" + marker + "\"\nexit 1\n"
+	if err := os.WriteFile(p, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return p, marker
+}
+
+// newNativeClaudeRunEnv lays down an isolated runs dir and a guardrail-free
+// wolfeden.json. It returns (tmp, runsDir, cfgPath).
+func newNativeClaudeRunEnv(t *testing.T) (string, string, string) {
+	t.Helper()
+	tmp := t.TempDir()
+	runsDir := filepath.Join(tmp, "runs")
+	claudeHome := filepath.Join(tmp, "claude")
+	cfgPath := filepath.Join(claudeHome, "wolfeden.json")
+	if err := os.MkdirAll(claudeHome, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfgPath, []byte(`{"low_spend_mode":false,"maintenance_mode":false}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return tmp, runsDir, cfgPath
+}
+
+func TestRunNativeClaudeCLI(t *testing.T) {
+	t.Run("claude-opus runs the native CLI with a clean env and plan billing", func(t *testing.T) {
+		// Simulate dispatching from inside a CCR / Claude Code session: the
+		// proxy env must never reach the native claude CLI.
+		t.Setenv("ANTHROPIC_BASE_URL", "http://127.0.0.1:3456")
+		t.Setenv("ANTHROPIC_AUTH_TOKEN", "ccr-dummy")
+		t.Setenv("CLAUDECODE", "1")
+		t.Setenv("ANTHROPIC_API_KEY", "")
+
+		tmp, runsDir, cfgPath := newNativeClaudeRunEnv(t)
+		fakeClaude, recordPath := writeFakeClaudeCLI(t, tmp)
+		poisonCCR, ccrMarker := writePoisonCCR(t, tmp)
+
+		res, err := Run(Options{
+			Model:           "claude-opus",
+			Task:            "Review diff",
+			Cwd:             tmp,
+			RunID:           "run-native-opus",
+			Role:            "reviewer",
+			PermissionMode:  "plan",
+			ParentSessionID: "harness:parent-1",
+			RunsDir:         runsDir,
+			WolfedenCfg:     cfgPath,
+			ClaudeBinary:    fakeClaude,
+			CCRBinary:       poisonCCR,
+		})
+		if err != nil {
+			t.Fatalf("Run failed: %v", err)
+		}
+		if res.ExitCode != 0 {
+			t.Fatalf("expected exit code 0, got %d", res.ExitCode)
+		}
+		if res.OutputText != "ok" {
+			t.Errorf("OutputText = %q, want %q", res.OutputText, "ok")
+		}
+
+		raw, err := os.ReadFile(recordPath)
+		if err != nil {
+			t.Fatalf("the fake claude CLI never recorded its observation: %v", err)
+		}
+		observed := string(raw)
+
+		// The native CLI must receive the short --model value and the run
+		// flags, never the CCR route spelling.
+		var argv []string
+		for _, line := range strings.Split(observed, "\n") {
+			if rest, ok := strings.CutPrefix(strings.TrimSpace(line), "ARGV:"); ok {
+				argv = strings.Fields(rest)
+			}
+		}
+		if len(argv) == 0 {
+			t.Fatalf("the fake claude CLI recorded no ARGV line: %s", observed)
+		}
+		if !argValueEquals(argv, "--model", "opus") {
+			t.Errorf("expected --model opus to reach the native CLI: %v", argv)
+		}
+		if !argValueEquals(argv, "--permission-mode", "plan") {
+			t.Errorf("expected --permission-mode plan: %v", argv)
+		}
+		if !argValueEquals(argv, "--output-format", "stream-json") {
+			t.Errorf("expected --output-format stream-json: %v", argv)
+		}
+		if !contains(argv, "-p") || !contains(argv, "--verbose") {
+			t.Errorf("expected -p and --verbose: %v", argv)
+		}
+		if strings.Contains(strings.Join(argv, " "), "Anthropic/claude-opus") {
+			t.Errorf("the CCR route spelling must never reach the native CLI: %v", argv)
+		}
+
+		// The CCR proxy env must be stripped: each recorded var is empty.
+		for _, key := range []string{"ENVBASE", "ENVCODE", "ENVTOKEN"} {
+			found := false
+			for _, line := range strings.Split(observed, "\n") {
+				if rest, ok := strings.CutPrefix(strings.TrimSpace(line), key+":"); ok {
+					found = true
+					if strings.TrimSpace(rest) != "[]" {
+						t.Errorf("%s must reach the native CLI empty (CCR env stripped), got %q", key, strings.TrimSpace(rest))
+					}
+				}
+			}
+			if !found {
+				t.Errorf("the fake claude CLI never recorded %s: %s", key, observed)
+			}
+		}
+
+		// CCR must never be invoked for a native Claude model.
+		if _, err := os.Stat(ccrMarker); err == nil {
+			t.Fatal("the CCR wrapper was invoked for a native Claude model")
+		}
+
+		// meta.json must stamp the transport and billing accurately.
+		loaded := readMeta(t, res.MetaPath)
+		if loaded.Model != "claude-opus" {
+			t.Errorf("model = %q, want %q", loaded.Model, "claude-opus")
+		}
+		if loaded.ResolvedModel != "Anthropic/claude-opus" {
+			t.Errorf("resolved_model = %q, want %q", loaded.ResolvedModel, "Anthropic/claude-opus")
+		}
+		if loaded.Transport != "claude_cli" {
+			t.Errorf("transport = %q, want %q", loaded.Transport, "claude_cli")
+		}
+		if loaded.BillingSource != "plan" {
+			t.Errorf("billing_source = %q, want %q", loaded.BillingSource, "plan")
+		}
+		if loaded.BillingLabel != "Claude Plan" {
+			t.Errorf("billing_label = %q, want %q", loaded.BillingLabel, "Claude Plan")
+		}
+		if loaded.ParentSessionID == nil || *loaded.ParentSessionID != "harness:parent-1" {
+			t.Errorf("parent_session_id = %v, want %q", loaded.ParentSessionID, "harness:parent-1")
+		}
+		if loaded.Role == nil || *loaded.Role != "reviewer" {
+			t.Errorf("role = %v, want %q", loaded.Role, "reviewer")
+		}
+		if loaded.PermissionMode != "plan" {
+			t.Errorf("permission_mode = %q, want %q", loaded.PermissionMode, "plan")
+		}
+		if loaded.Status != "done" {
+			t.Errorf("status = %q, want %q", loaded.Status, "done")
+		}
+	})
+
+	t.Run("claude-sonnet with ANTHROPIC_API_KEY bills as Claude API", func(t *testing.T) {
+		t.Setenv("ANTHROPIC_BASE_URL", "http://127.0.0.1:3456")
+		t.Setenv("ANTHROPIC_AUTH_TOKEN", "ccr-dummy")
+		t.Setenv("CLAUDECODE", "1")
+		t.Setenv("ANTHROPIC_API_KEY", "sk-test")
+
+		tmp, runsDir, cfgPath := newNativeClaudeRunEnv(t)
+		fakeClaude, recordPath := writeFakeClaudeCLI(t, tmp)
+		poisonCCR, ccrMarker := writePoisonCCR(t, tmp)
+
+		res, err := Run(Options{
+			Model:          "claude-sonnet",
+			Task:           "Fix the bug",
+			Cwd:            tmp,
+			RunID:          "run-native-sonnet",
+			Role:           "pup",
+			PermissionMode: "acceptEdits",
+			RunsDir:        runsDir,
+			WolfedenCfg:    cfgPath,
+			ClaudeBinary:   fakeClaude,
+			CCRBinary:      poisonCCR,
+		})
+		if err != nil {
+			t.Fatalf("Run failed: %v", err)
+		}
+
+		raw, err := os.ReadFile(recordPath)
+		if err != nil {
+			t.Fatalf("the fake claude CLI never recorded its observation: %v", err)
+		}
+		var argv []string
+		for _, line := range strings.Split(string(raw), "\n") {
+			if rest, ok := strings.CutPrefix(strings.TrimSpace(line), "ARGV:"); ok {
+				argv = strings.Fields(rest)
+			}
+		}
+		if !argValueEquals(argv, "--model", "sonnet") {
+			t.Errorf("expected --model sonnet to reach the native CLI: %v", argv)
+		}
+		if _, err := os.Stat(ccrMarker); err == nil {
+			t.Fatal("the CCR wrapper was invoked for a native Claude model")
+		}
+
+		loaded := readMeta(t, res.MetaPath)
+		if loaded.Model != "claude-sonnet" {
+			t.Errorf("model = %q, want %q", loaded.Model, "claude-sonnet")
+		}
+		if loaded.ResolvedModel != "Anthropic/claude-sonnet" {
+			t.Errorf("resolved_model = %q, want %q", loaded.ResolvedModel, "Anthropic/claude-sonnet")
+		}
+		if loaded.Transport != "claude_cli" {
+			t.Errorf("transport = %q, want %q", loaded.Transport, "claude_cli")
+		}
+		if loaded.BillingSource != "claude_api" {
+			t.Errorf("billing_source = %q, want %q", loaded.BillingSource, "claude_api")
+		}
+		if loaded.BillingLabel != "Claude API" {
+			t.Errorf("billing_label = %q, want %q", loaded.BillingLabel, "Claude API")
+		}
+	})
+
+	t.Run("missing claude CLI fails cleanly with exit code 2", func(t *testing.T) {
+		tmp, runsDir, cfgPath := newNativeClaudeRunEnv(t)
+		// Make the claude binary unfindable: empty PATH, and a home with no
+		// ~/.local/bin install.
+		t.Setenv("PATH", "")
+		missingHome := filepath.Join(tmp, "no-home")
+		if runtime.GOOS == "windows" {
+			t.Setenv("USERPROFILE", missingHome)
+		} else {
+			t.Setenv("HOME", missingHome)
+		}
+
+		res, err := Run(Options{
+			Model:          "claude-opus",
+			Task:           "Review diff",
+			Cwd:            tmp,
+			RunID:          "run-native-missing",
+			Role:           "reviewer",
+			PermissionMode: "plan",
+			RunsDir:        runsDir,
+			WolfedenCfg:    cfgPath,
+			// No ClaudeBinary: ResolvePaths must find nothing. The nonexistent
+			// CCR path keeps the test hermetic if the branch were ever wrong.
+			CCRBinary: filepath.Join(tmp, "no-such-ccr.cmd"),
+		})
+		if err == nil {
+			t.Fatal("expected Run to fail when the claude CLI is missing")
+		}
+		if res.ExitCode != 2 {
+			t.Errorf("expected exit code 2, got %d", res.ExitCode)
+		}
+		events, err := os.ReadFile(res.EventsPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(events), "claude CLI not found") {
+			t.Errorf("events must record the claude-not-found error: %s", events)
+		}
+		if strings.Contains(string(events), "CCR wrapper not found") {
+			t.Errorf("the CCR branch must not run for a native Claude model: %s", events)
+		}
+	})
+}
