@@ -5992,6 +5992,208 @@ def _weekly_limit_for_platform(platform, sg=None, cfg=None):
     return DEFAULT_CLAUDE_WEEKLY_LIMIT_USD, False
 
 
+CLOUD_PLAN_PLATFORMS = ("claude", "antigravity", "codex")
+
+
+def _compute_platform_cloud_usage(
+    usage_24h=None,
+    usage_7d=None,
+    quota=None,
+    cfg=None,
+    now_epoch=None,
+    extra_sessions=None,
+):
+    """Per-platform (claude/antigravity/codex) cloud spend and 100%-of-weekly-cap burn-date projection."""
+    now = time.time() if now_epoch is None else float(now_epoch)
+    now_dt = datetime.datetime.fromtimestamp(now, datetime.timezone.utc)
+    now_iso = _iso(now_dt)
+    cfg_d = cfg if isinstance(cfg, dict) else {}
+    quota_d = quota if isinstance(quota, dict) else {}
+
+    def _report_platform_usd(report, plat):
+        if not isinstance(report, dict):
+            return 0.0
+        summary = report.get("summary") or {}
+        by_model = report.get("by_model") or []
+        bm_sum = 0.0
+        for row in by_model:
+            if not isinstance(row, dict):
+                continue
+            if row.get("is_local"):
+                continue
+            fam = str(row.get("family") or _model_family(row.get("model") or "")).strip().lower()
+            if fam != plat:
+                continue
+            if plat == "claude" and row.get("is_subscription") is False:
+                continue
+            bm_sum += max(0.0, float(row.get("est_cost_usd") or 0.0))
+        if plat == "claude":
+            sum_val = max(0.0, float(summary.get("claude_api_equiv_usd") or 0.0))
+        else:
+            sum_val = max(0.0, float(summary.get("%s_api_equiv_usd" % plat) or 0.0))
+        return max(sum_val, bm_sum)
+
+    report_24h_usd = {plat: _report_platform_usd(usage_24h, plat) for plat in CLOUD_PLAN_PLATFORMS}
+    report_7d_usd = {plat: _report_platform_usd(usage_7d, plat) for plat in CLOUD_PLAN_PLATFORMS}
+
+    sess_7d_usd = {plat: 0.0 for plat in CLOUD_PLAN_PLATFORMS}
+    sess_24h_usd = {plat: 0.0 for plat in CLOUD_PLAN_PLATFORMS}
+    if extra_sessions is not None:
+        try:
+            session_list = list(extra_sessions)
+        except TypeError:
+            session_list = []
+        for s in session_list:
+            if not isinstance(s, dict):
+                continue
+            st = s.get("stats") if isinstance(s.get("stats"), dict) else {}
+            b_src = str(s.get("billing_source") or "").strip().lower()
+            if not b_src:
+                b_src, _ = _session_billing_info(s)
+            if b_src != "plan" or st.get("is_local") or s.get("has_fallback_credit"):
+                continue
+            hint = " ".join(
+                str(s.get(k) or "")
+                for k in ("provider_id", "billing_label", "model", "resolved_model", "actual_model", "source")
+            ).lower()
+            if "antigravity" in hint or "gemini" in hint:
+                plat = "antigravity"
+            elif "codex" in hint or "gpt-" in hint or "openai" in hint:
+                plat = "codex"
+            else:
+                plat = "claude"
+            est_usd = float(st.get("est_cost_usd") or 0.0)
+            if s.get("source") == "antigravity" and est_usd == 0 and int(st.get("total_tokens") or 0) > 0:
+                calc = _compute_usage_stats(
+                    s.get("model") or "antigravity-pro",
+                    s.get("resolved_model"),
+                    {
+                        "input_tokens": int(st.get("input_tokens") or 0),
+                        "cache_read_input_tokens": int(st.get("cache_read_tokens") or 0),
+                        "cache_creation_input_tokens": int(st.get("cache_write_tokens") or 0),
+                        "output_tokens": int(st.get("output_tokens") or 0),
+                    },
+                )
+                est_usd = float(calc.get("est_cost_usd") or 0.0)
+            if est_usd <= 0:
+                continue
+            ts = _parse_ts(s.get("updated_at")) or _parse_ts(s.get("started_at"))
+            if ts is None:
+                continue
+            age_s = now - ts.timestamp()
+            if age_s <= 7 * 86400.0:
+                sess_7d_usd[plat] += est_usd
+            if age_s <= 86400.0:
+                sess_24h_usd[plat] += est_usd
+
+    out = {}
+    for plat in CLOUD_PLAN_PLATFORMS:
+        usd_7d = max(report_7d_usd[plat], sess_7d_usd[plat])
+        usd_24h = max(report_24h_usd[plat], sess_24h_usd[plat])
+        if plat == "claude":
+            live_avail = bool(quota_d.get("live_available")) and quota_d.get("seven_day_pct") is not None
+            sg_hint = {
+                "quota_live": live_avail,
+                "seven_day_pct": quota_d.get("seven_day_pct"),
+                "weekly_claude_usd": usd_7d,
+            }
+            limit_usd, is_calibrated = _weekly_limit_for_platform("claude", sg=sg_hint, cfg=cfg_d)
+            resets_at = str(quota_d.get("seven_day_resets_at") or "").strip() or None
+            if live_avail:
+                total_weekly_pct = round(max(0.0, float(quota_d["seven_day_pct"])), 1)
+                is_live = True
+                q_src = str(quota_d.get("source") or "claude_oauth").strip()
+                source = q_src
+                if q_src == "claude_oauth":
+                    source_label = "live OAuth"
+                elif q_src == "claude_statusline":
+                    source_label = "live status hook"
+                elif q_src == "claude_desktop":
+                    source_label = "Claude Desktop live"
+                else:
+                    source_label = str(quota_d.get("source_label") or "live")
+            else:
+                total_weekly_pct = round((usd_7d / limit_usd) * 100.0, 1) if limit_usd > 0 else 0.0
+                is_live = False
+                source = "estimated"
+                source_label = "est. $%.0f/wk cap" % limit_usd
+        else:
+            limit_usd, is_calibrated = _weekly_limit_for_platform(plat, sg=None, cfg=cfg_d)
+            total_weekly_pct = round((usd_7d / limit_usd) * 100.0, 1) if limit_usd > 0 else 0.0
+            resets_at = None
+            is_live = False
+            source = "estimated"
+            source_label = "est. $%.0f/wk cap" % limit_usd
+
+        if limit_usd > 0 and usd_24h > 0:
+            pace_24h = (usd_24h / limit_usd) * 100.0
+        else:
+            pace_24h = 0.0
+        if total_weekly_pct > 0:
+            pace_7d = total_weekly_pct / 7.0
+        elif limit_usd > 0 and usd_7d > 0:
+            pace_7d = (usd_7d / limit_usd) * 100.0 / 7.0
+        else:
+            pace_7d = 0.0
+
+        if pace_24h >= 0.01:
+            burn_rate = round(pace_24h, 2)
+            burn_rate_source = "24h"
+        elif pace_7d >= 0.01:
+            burn_rate = round(pace_7d, 2)
+            burn_rate_source = "7d"
+        else:
+            burn_rate = 0.0
+            burn_rate_source = "none"
+
+        if total_weekly_pct >= 100.0:
+            est_burn_100_status = "reached"
+            est_burn_100_at = now_iso
+            days_to_100 = 0.0
+        elif burn_rate > 0.0:
+            days_left = (100.0 - total_weekly_pct) / burn_rate
+            if days_left > 3650.0 or not math.isfinite(days_left):
+                est_burn_100_status = "idle"
+                est_burn_100_at = None
+                days_to_100 = None
+            else:
+                est_dt = now_dt + datetime.timedelta(days=days_left)
+                est_burn_100_status = "projected"
+                est_burn_100_at = _iso(est_dt)
+                days_to_100 = round(days_left, 2)
+        else:
+            est_burn_100_status = "idle"
+            est_burn_100_at = None
+            days_to_100 = None
+
+        hits_before_reset = None
+        if resets_at and est_burn_100_at:
+            r_dt = _parse_ts(resets_at)
+            e_dt = _parse_ts(est_burn_100_at)
+            if r_dt is not None and e_dt is not None:
+                hits_before_reset = bool(e_dt < r_dt)
+
+        out[plat] = {
+            "platform": plat,
+            "total_weekly_pct": total_weekly_pct,
+            "weekly_usd": round(usd_7d, 2),
+            "daily_usd": round(usd_24h, 2),
+            "weekly_limit_usd": round(limit_usd, 2),
+            "weekly_limit_calibrated": bool(is_calibrated),
+            "resets_at": resets_at,
+            "burn_rate_pct_per_day": burn_rate,
+            "burn_rate_source": burn_rate_source,
+            "est_burn_100_at": est_burn_100_at,
+            "est_burn_100_status": est_burn_100_status,
+            "days_to_100": days_to_100,
+            "hits_before_reset": hits_before_reset,
+            "source": source,
+            "source_label": source_label,
+            "is_live": is_live,
+        }
+    return out
+
+
 def _attach_plan_quota_stats(session, sg=None, cfg=None):
     """Attach canonical cost_mode ('plan'|'api'|'local'), plan_platform, and weekly_limit_pct to session['stats']."""
     if not isinstance(session, dict):
@@ -6040,6 +6242,79 @@ def _attach_plan_quota_stats(session, sg=None, cfg=None):
     st["weekly_limit_usd"] = round(limit_usd, 2)
     st["weekly_limit_calibrated"] = bool(calibrated)
     st["weekly_limit_pct"] = round((est_usd / limit_usd) * 100.0, 2) if (cost_mode == "plan" and limit_usd > 0) else None
+
+    if cost_mode == "plan":
+        sg_d = sg if isinstance(sg, dict) else {}
+        cu_map = sg_d.get("cloud_usage") if isinstance(sg_d.get("cloud_usage"), dict) else {}
+        plat_cu_raw = cu_map.get(plan_platform)
+        plat_cu = plat_cu_raw if isinstance(plat_cu_raw, dict) else None
+        chat_pct_raw = float(st.get("weekly_limit_pct") or 0.0)
+        current_pct = round(max(0.0, min(100.0, chat_pct_raw)), 2)
+        if plat_cu is not None and plat_cu.get("total_weekly_pct") is not None:
+            raw_total = float(plat_cu["total_weekly_pct"])
+        elif plan_platform == "claude" and sg_d.get("weekly_pct") is not None:
+            raw_total = float(sg_d["weekly_pct"])
+        else:
+            raw_total = current_pct
+        effective_total = round(max(current_pct, min(100.0, max(0.0, raw_total))), 2)
+        other_pct = round(max(0.0, effective_total - current_pct), 2)
+        remaining_pct = round(max(0.0, 100.0 - effective_total), 2)
+
+        if plat_cu:
+            burn_rate = round(float(plat_cu.get("burn_rate_pct_per_day") or 0.0), 2)
+            est_status = str(plat_cu.get("est_burn_100_status") or "idle")
+            est_at = plat_cu.get("est_burn_100_at")
+            resets_at = plat_cu.get("resets_at")
+            hits_before_reset = plat_cu.get("hits_before_reset")
+            src = str(plat_cu.get("source") or "estimated")
+            src_label = str(plat_cu.get("source_label") or ("est. $%.0f/wk cap" % limit_usd))
+            is_live = bool(plat_cu.get("is_live"))
+        else:
+            burn_rate = 0.0
+            est_status = "idle"
+            est_at = None
+            resets_at = sg_d.get("seven_day_resets_at") if plan_platform == "claude" else None
+            hits_before_reset = None
+            src = "estimated"
+            src_label = "est. $%.0f/wk cap" % limit_usd
+            is_live = False
+
+        if effective_total >= 100.0 and est_status != "reached":
+            est_status = "reached"
+            if not est_at:
+                est_at = _iso(_utcnow())
+            if resets_at and hits_before_reset is None:
+                r_dt = _parse_ts(resets_at)
+                e_dt = _parse_ts(est_at)
+                if r_dt is not None and e_dt is not None:
+                    hits_before_reset = bool(e_dt < r_dt)
+
+        st["cloud_total_weekly_pct"] = effective_total
+        st["cloud_other_weekly_pct"] = other_pct
+        st["cloud_remaining_pct"] = remaining_pct
+        st["cloud_burn_rate_pct_per_day"] = burn_rate
+        st["cloud_est_burn_100_at"] = est_at
+        st["cloud_est_burn_100_status"] = est_status
+        st["cloud_resets_at"] = resets_at
+        st["cloud_hits_before_reset"] = hits_before_reset
+        st["cloud_usage_source"] = src
+        st["cloud_usage_source_label"] = src_label
+        st["cloud_usage_is_live"] = is_live
+    else:
+        for stale_key in (
+            "cloud_total_weekly_pct",
+            "cloud_other_weekly_pct",
+            "cloud_remaining_pct",
+            "cloud_burn_rate_pct_per_day",
+            "cloud_est_burn_100_at",
+            "cloud_est_burn_100_status",
+            "cloud_resets_at",
+            "cloud_hits_before_reset",
+            "cloud_usage_source",
+            "cloud_usage_source_label",
+            "cloud_usage_is_live",
+        ):
+            st.pop(stale_key, None)
     return session
 
 
@@ -8021,6 +8296,27 @@ def _compute_spend_guard(cfg=None, usage_24h=None, usage_7d=None, now_epoch=None
     fh_pct = quota.get("five_hour_pct")
     sd_pct = quota.get("seven_day_pct")
 
+    extra_sessions = None
+    if usage_24h is None and usage_7d is None:
+        extra_sessions = []
+        try:
+            extra_sessions.extend(_agy_store.list_antigravity_sessions())
+        except Exception:
+            pass
+        try:
+            extra_sessions.extend(_list_harness_sessions())
+        except Exception:
+            pass
+
+    cloud_usage = _compute_platform_cloud_usage(
+        usage_24h=u24,
+        usage_7d=u7,
+        quota=quota,
+        cfg=cfg,
+        now_epoch=now,
+        extra_sessions=extra_sessions,
+    )
+
     if live_quota:
         daily_pct = round(float(fh_pct), 1) if fh_pct is not None else 0.0
         weekly_pct = round(float(sd_pct), 1) if sd_pct is not None else 0.0
@@ -8095,6 +8391,7 @@ def _compute_spend_guard(cfg=None, usage_24h=None, usage_7d=None, now_epoch=None
         "quota_source": quota.get("source"),
         "quota_source_label": quota.get("source_label"),
         "quota_live": live_quota,
+        "cloud_usage": cloud_usage,
         "quota_is_stale": bool(quota.get("is_stale")),
         "quota_updated_at": quota.get("updated_at"),
         "quota_hint": quota.get("hint") or "",

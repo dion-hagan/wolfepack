@@ -2090,6 +2090,125 @@ select option:checked, select option:hover {
   background: rgba(232, 156, 82, 0.10);
   font-weight: 600;
 }
+/* Cloud-plan usage meter in #hdrCost: 3-segment pill (other chats / this chat / remaining).
+   Dark-default tokens live on :root so per-platform, severity and light-theme element rules
+   (which set the same custom properties on the chip itself) always take precedence. */
+:root {
+  --cloud-meter-track: rgba(255, 255, 255, 0.08);
+  --cloud-meter-border: rgba(255, 255, 255, 0.14);
+  --cloud-seg-other: #7a8aa6;
+  --cloud-seg-current: #f0a452;
+  --cloud-seg-sep: rgba(22, 19, 17, 0.88);
+}
+.metric-chip.cost.cloud-meter-chip {
+  gap: 6px;
+  padding: 3px 9px;
+  max-width: 100%;
+  align-items: center;
+}
+.cloud-meter-chip.plat-claude { --cloud-seg-current: #f0a452; }
+.cloud-meter-chip.plat-antigravity {
+  --cloud-seg-current: #59c3e8;
+  color: #7cd4f0;
+  border-color: rgba(89, 195, 232, 0.36);
+  background: rgba(89, 195, 232, 0.10);
+}
+.cloud-meter-chip.plat-codex {
+  --cloud-seg-current: #68d391;
+  color: #7fdba1;
+  border-color: rgba(104, 211, 145, 0.36);
+  background: rgba(104, 211, 145, 0.10);
+}
+.cloud-meter-chip.is-warn {
+  --cloud-seg-current: #f5b841;
+  color: var(--warn);
+  border-color: rgba(245, 184, 65, 0.48);
+  background: rgba(245, 184, 65, 0.13);
+}
+.cloud-meter-chip.is-danger {
+  --cloud-seg-current: #f06a65;
+  color: #f6b3af;
+  border-color: rgba(240, 106, 101, 0.56);
+  background: rgba(240, 106, 101, 0.16);
+}
+:root[data-theme="light"] .cloud-meter-chip,
+body.theme-light .cloud-meter-chip,
+body.light .cloud-meter-chip {
+  --cloud-meter-track: rgba(15, 23, 42, 0.10);
+  --cloud-meter-border: rgba(15, 23, 42, 0.18);
+  --cloud-seg-other: #64748b;
+  --cloud-seg-current: #d97706;
+  --cloud-seg-sep: rgba(255, 255, 255, 0.92);
+}
+:root[data-theme="light"] .cloud-meter-chip.plat-antigravity,
+body.theme-light .cloud-meter-chip.plat-antigravity,
+body.light .cloud-meter-chip.plat-antigravity {
+  --cloud-seg-current: #0284c7;
+  color: #0369a1;
+}
+:root[data-theme="light"] .cloud-meter-chip.plat-codex,
+body.theme-light .cloud-meter-chip.plat-codex,
+body.light .cloud-meter-chip.plat-codex {
+  --cloud-seg-current: #059669;
+  color: #047857;
+}
+:root[data-theme="light"] .cloud-meter-chip.is-warn,
+body.theme-light .cloud-meter-chip.is-warn,
+body.light .cloud-meter-chip.is-warn {
+  --cloud-seg-current: #d97706;
+  color: #b45309;
+}
+:root[data-theme="light"] .cloud-meter-chip.is-danger,
+body.theme-light .cloud-meter-chip.is-danger,
+body.light .cloud-meter-chip.is-danger {
+  --cloud-seg-current: #dc2626;
+  color: #b91c1c;
+}
+.cloud-meter-bar {
+  display: inline-flex;
+  align-items: stretch;
+  width: 64px;
+  height: 7px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--cloud-meter-track);
+  border: 1px solid var(--cloud-meter-border);
+  flex: 0 0 auto;
+}
+.cloud-seg-other {
+  height: 100%;
+  background: var(--cloud-seg-other);
+  flex: 0 0 auto;
+  transition: width 0.2s ease;
+}
+.cloud-seg-current {
+  height: 100%;
+  background: var(--cloud-seg-current);
+  flex: 0 0 auto;
+  transition: width 0.2s ease;
+}
+.cloud-seg-current.has-sep {
+  box-shadow: inset 1px 0 0 var(--cloud-seg-sep);
+}
+.cloud-seg-remaining {
+  height: 100%;
+  background: transparent;
+  flex: 0 0 auto;
+}
+.cloud-meter-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cloud-meter-total { font-weight: 600; }
+.cloud-meter-chat { color: var(--muted); font-weight: 500; }
+.cloud-meter-burn { color: var(--muted); font-weight: 500; }
+.cloud-meter-chip.is-warn .cloud-meter-burn { color: var(--warn); }
+.cloud-meter-chip.is-danger .cloud-meter-burn { color: #f6b3af; }
 .metric-chip.cache {
   color: var(--glm);
   border-color: rgba(107, 196, 140, 0.30);
@@ -5461,6 +5580,8 @@ table.usage-table tr:last-child td { border-bottom: none; }
   .header #hdrContext,
   .header #hdrTokRate,
   .header #hdrPr { white-space: nowrap; }
+  .header #hdrCost.cloud-meter-chip { max-width: 100%; padding: 3px 7px; font-size: 11px; gap: 5px; }
+  .header #hdrCost.cloud-meter-chip .cloud-meter-bar { width: 56px; height: 6px; }
   .thread-scroll { padding: 12px 10px; }
   .composer-wrap { padding: 8px 10px calc(10px + env(safe-area-inset-bottom, 0px)); }
   .den-hero-art { max-height: 150px; object-fit: cover; object-position: center 60%; }
@@ -5511,6 +5632,10 @@ table.usage-table tr:last-child td { border-bottom: none; }
     max-height: none;
     overflow: visible;
   }
+}
+@media (max-width: 480px) {
+  /* Phone: drop the per-chat segment from the cloud meter label so it stays on one line. */
+  .header #hdrCost.cloud-meter-chip .cloud-meter-chat { display: none; }
 }
 /* ===== Hermes-inspired Harness Upgrades: Recall, Schedules, Memory, Skills, Checkpoints ===== */
 .nav-tabs { flex-wrap: wrap; }
@@ -9293,6 +9418,192 @@ table.usage-table tr:last-child td { border-bottom: none; }
     }
   }
 
+  // Cloud-plan usage meter helpers. The four pure functions below (fmtCloudPct ->
+  // computeCloudMeterModel) never touch the DOM and run standalone under Node for unit
+  // tests; they are exported on window._wolfedenCloudMeterHelpers. renderHeaderCloudMeter
+  // after the export is the DOM-facing renderer for #hdrCost.
+
+  function fmtCloudPct(pct, sampled) {
+    let n = Number(pct);
+    if (!Number.isFinite(n) || n < 0) n = 0;
+    if (n === 0) return "0%";
+    if (n < 0.05) return "<0.1%";
+    const prefix = sampled ? "~" : "";
+    if (n >= 10) return prefix + Math.round(n) + "%";
+    return prefix + n.toFixed(1) + "%";
+  }
+
+  function fmtCloudBurnShort(status, estIso, nowMs) {
+    if (status === "reached") return "100% reached";
+    if (status === "projected" && estIso) {
+      const d = new Date(estIso);
+      const now = new Date(Number.isFinite(nowMs) ? nowMs : Date.now());
+      if (!Number.isFinite(d.getTime())) return "low burn";
+      if (d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate()) {
+        const h = d.getHours();
+        const ampm = h >= 12 ? "p" : "a";
+        const h12 = h % 12 || 12;
+        return "100% ~Today " + h12 + ampm;
+      }
+      if ((d.getTime() - now.getTime()) > 180 * 86400000) return "100% >6mo";
+      const WDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+      const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+      return "100% ~" + WDAYS[d.getDay()] + " " + MONTHS[d.getMonth()] + " " + d.getDate();
+    }
+    return "low burn";
+  }
+
+  function fmtCloudLocalDateTime(iso) {
+    const d = new Date(iso);
+    if (!Number.isFinite(d.getTime())) return "";
+    try {
+      return d.toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+    } catch (_) {
+      return d.toString();
+    }
+  }
+
+  function computeCloudMeterModel(meta, spendGuard, nowMs) {
+    const mode = (typeof sessionCostMode === "function")
+      ? sessionCostMode(meta)
+      : ((meta && meta.stats && meta.stats.cost_mode) || "api");
+    if (mode !== "plan") return null;
+    const st = (meta && meta.stats) || {};
+    const plat = String(st.plan_platform || "claude").toLowerCase();
+    const platCu = (spendGuard && spendGuard.cloud_usage && spendGuard.cloud_usage[plat]) || null;
+
+    const rawCurrent = Number(st.weekly_limit_pct || 0);
+    const currentPct = Number.isFinite(rawCurrent) ? Math.max(0, Math.min(100, rawCurrent)) : 0;
+    const rawTotalCandidate = st.cloud_total_weekly_pct != null
+      ? Number(st.cloud_total_weekly_pct)
+      : (platCu && platCu.total_weekly_pct != null ? Number(platCu.total_weekly_pct) : currentPct);
+    const rawTotal = Number.isFinite(rawTotalCandidate) ? Math.max(0, rawTotalCandidate) : currentPct;
+    const effectiveTotal = Math.max(currentPct, Math.min(100, rawTotal));
+    const otherPct = Math.max(0, effectiveTotal - currentPct);
+    const remainingPct = Math.max(0, 100 - effectiveTotal);
+
+    const burnRate = st.cloud_burn_rate_pct_per_day != null
+      ? Number(st.cloud_burn_rate_pct_per_day)
+      : (platCu && platCu.burn_rate_pct_per_day != null ? Number(platCu.burn_rate_pct_per_day) : 0);
+    let estStatus = st.cloud_est_burn_100_status
+      || (platCu && platCu.est_burn_100_status)
+      || (effectiveTotal >= 100 ? "reached" : "idle");
+    if (effectiveTotal >= 100) estStatus = "reached";
+    const estAt = st.cloud_est_burn_100_at || (platCu && platCu.est_burn_100_at) || null;
+    const resetsAt = st.cloud_resets_at || (platCu && platCu.resets_at) || null;
+    const hitsBeforeReset = st.cloud_hits_before_reset !== undefined
+      ? st.cloud_hits_before_reset
+      : (platCu ? platCu.hits_before_reset : null);
+    const sourceLabel = st.cloud_usage_source_label
+      || (platCu && platCu.source_label)
+      || (st.weekly_limit_calibrated
+        ? "live OAuth"
+        : (Number(st.weekly_limit_usd || 0) > 0 ? ("est. $" + Number(st.weekly_limit_usd).toFixed(0) + "/wk cap") : "estimated"));
+    const isLive = Boolean(st.cloud_usage_is_live != null ? st.cloud_usage_is_live : (platCu && platCu.is_live));
+
+    const severity = effectiveTotal >= 95 ? "danger" : (effectiveTotal >= 80 ? "warn" : "ok");
+
+    const platLabel = (typeof planPlatformLabel === "function")
+      ? planPlatformLabel(plat)
+      : (plat === "antigravity" ? "Antigravity" : (plat === "codex" ? "Codex" : "Claude"));
+    const totalLabel = fmtCloudPct(effectiveTotal, false) + " cloud";
+    const chatLabel = fmtCloudPct(currentPct, Boolean(st.cost_is_sampled)) + " chat";
+    const burnLabel = fmtCloudBurnShort(estStatus, estAt, nowMs);
+
+    const lines = [];
+    lines.push(platLabel + " weekly (" + sourceLabel + ")");
+    lines.push("Total " + effectiveTotal.toFixed(1) + "% = Other chats " + otherPct.toFixed(1) + "% + This chat " + currentPct.toFixed(1) + "% · Remaining " + remainingPct.toFixed(1) + "%");
+    const paceStr = (Number.isFinite(burnRate) && burnRate > 0)
+      ? ("~" + burnRate.toFixed(1) + "%/day")
+      : "0%/day (idle)";
+    let resetHint = "";
+    if (resetsAt) {
+      const resetStr = fmtCloudLocalDateTime(resetsAt);
+      if (hitsBeforeReset === true) {
+        resetHint = "before reset" + (resetStr ? (" · resets " + resetStr) : "");
+      } else if (hitsBeforeReset === false) {
+        resetHint = "after reset" + (resetStr ? (" · resets " + resetStr) : "");
+      } else if (resetStr) {
+        resetHint = "resets " + resetStr;
+      }
+    }
+    if (estStatus === "reached") {
+      lines.push("Burn pace: " + paceStr + " · Est. 100%: reached" + (resetHint ? (" (" + resetHint + ")") : ""));
+    } else if (estStatus === "projected" && estAt) {
+      lines.push("Burn pace: " + paceStr + " · Est. 100%: " + fmtCloudLocalDateTime(estAt) + (resetHint ? (" (" + resetHint + ")") : ""));
+    } else {
+      lines.push("Burn pace: " + paceStr + " · Est. 100%: low burn" + (resetHint ? (" (" + resetHint + ")") : ""));
+    }
+
+    return {
+      platform: plat,
+      platLabel: platLabel,
+      sourceLabel: sourceLabel,
+      isLive: isLive,
+      totalPct: effectiveTotal,
+      otherPct: otherPct,
+      currentPct: currentPct,
+      remainingPct: remainingPct,
+      hasSeparator: otherPct > 0 && currentPct > 0,
+      severity: severity,
+      burnRate: Number.isFinite(burnRate) ? burnRate : 0,
+      estStatus: estStatus,
+      estAt: estAt,
+      resetsAt: resetsAt,
+      hitsBeforeReset: hitsBeforeReset,
+      totalLabel: totalLabel,
+      chatLabel: chatLabel,
+      burnLabel: burnLabel,
+      title: lines.join("\n"),
+    };
+  }
+
+  window._wolfedenCloudMeterHelpers = { fmtCloudPct: fmtCloudPct, fmtCloudBurnShort: fmtCloudBurnShort, fmtCloudLocalDateTime: fmtCloudLocalDateTime, computeCloudMeterModel: computeCloudMeterModel };
+
+  function renderHeaderCloudMeter(meta) {
+    if (!el.hdrCost) return;
+    const model = computeCloudMeterModel(meta, state.spendGuard, Date.now());
+    if (!model) return;
+    el.hdrCost.style.display = "inline-flex";
+    el.hdrCost.className = "metric-chip cost cloud-meter-chip plat-" + model.platform
+      + (model.severity === "danger" ? " is-danger" : (model.severity === "warn" ? " is-warn" : ""));
+    el.hdrCost.title = model.title;
+    el.hdrCost.dataset.cloudPlatform = model.platform;
+    el.hdrCost.dataset.cloudSeverity = model.severity;
+    el.hdrCost.textContent = "";
+    const bar = document.createElement("span");
+    bar.className = "cloud-meter-bar";
+    bar.setAttribute("aria-hidden", "true");
+    const segOther = document.createElement("span");
+    segOther.className = "cloud-seg-other";
+    segOther.style.width = model.otherPct + "%";
+    const segCurrent = document.createElement("span");
+    segCurrent.className = "cloud-seg-current" + (model.hasSeparator ? " has-sep" : "");
+    segCurrent.style.width = model.currentPct + "%";
+    const segRemaining = document.createElement("span");
+    segRemaining.className = "cloud-seg-remaining";
+    segRemaining.style.width = model.remainingPct + "%";
+    bar.appendChild(segOther);
+    bar.appendChild(segCurrent);
+    bar.appendChild(segRemaining);
+    const label = document.createElement("span");
+    label.className = "cloud-meter-label";
+    const totalEl = document.createElement("span");
+    totalEl.className = "cloud-meter-total";
+    totalEl.textContent = model.totalLabel;
+    const chatEl = document.createElement("span");
+    chatEl.className = "cloud-meter-chat";
+    chatEl.textContent = "· " + model.chatLabel;
+    const burnEl = document.createElement("span");
+    burnEl.className = "cloud-meter-burn";
+    burnEl.textContent = "· " + model.burnLabel;
+    label.appendChild(totalEl);
+    label.appendChild(chatEl);
+    label.appendChild(burnEl);
+    el.hdrCost.appendChild(bar);
+    el.hdrCost.appendChild(label);
+  }
+
   function relTime(iso) {
     if (!iso) return "";
     const t = Date.parse(iso);
@@ -11553,28 +11864,29 @@ table.usage-table tr:last-child td { border-bottom: none; }
       }
     }
     const cMode = sessionCostMode(meta);
-    if (st.total_tokens > 0 || st.est_cost_usd > 0 || cMode === "local") {
-      if (tagVisible("cost")) {
-        el.hdrCost.style.display = "inline-flex";
-        if (cMode === "local") {
-          el.hdrCost.textContent = "$0.00 local";
-          el.hdrCost.title = "Running on local GPU ($0/token)";
-        } else if (cMode === "plan") {
-          const platName = planPlatformLabel(st.plan_platform);
-          const wkCap = Number(st.weekly_limit_usd || 0);
-          el.hdrCost.textContent = fmtWeeklyPct(st.weekly_limit_pct, st.cost_is_sampled, "weekly");
-          el.hdrCost.title =
-            (st.cost_is_sampled ? "Sampled ~" : "") +
-            fmtWeeklyPct(st.weekly_limit_pct, false, "of " + platName + " weekly limit") +
-            (st.weekly_limit_calibrated ? " (calibrated to live OAuth)" : (wkCap > 0 ? (" (est. $" + wkCap.toFixed(0) + "/wk cap)") : "")) +
-            " · covered by plan";
-        } else {
-          el.hdrCost.textContent = fmtMoney(st.est_cost_usd, st.cost_is_sampled) + " API";
-          el.hdrCost.title = fmtMoney(st.est_cost_usd, st.cost_is_sampled) + " spent in " + (meta.billing_label || "API") + " credits";
-        }
+    const showCacheTokens = st.total_tokens > 0 || st.est_cost_usd > 0 || cMode === "local";
+    const showCost = showCacheTokens || (cMode === "plan" && Number(st.cloud_total_weekly_pct || 0) > 0);
+    if (showCost && tagVisible("cost")) {
+      el.hdrCost.style.display = "inline-flex";
+      if (cMode === "local") {
+        el.hdrCost.className = "metric-chip cost";
+        delete el.hdrCost.dataset.cloudPlatform;
+        delete el.hdrCost.dataset.cloudSeverity;
+        el.hdrCost.textContent = "$0.00 local";
+        el.hdrCost.title = "Running on local GPU ($0/token)";
+      } else if (cMode === "plan") {
+        renderHeaderCloudMeter(meta);
       } else {
-        el.hdrCost.style.display = "none";
+        el.hdrCost.className = "metric-chip cost";
+        delete el.hdrCost.dataset.cloudPlatform;
+        delete el.hdrCost.dataset.cloudSeverity;
+        el.hdrCost.textContent = fmtMoney(st.est_cost_usd, st.cost_is_sampled) + " API";
+        el.hdrCost.title = fmtMoney(st.est_cost_usd, st.cost_is_sampled) + " spent in " + (meta.billing_label || "API") + " credits";
       }
+    } else {
+      el.hdrCost.style.display = "none";
+    }
+    if (showCacheTokens) {
       el.hdrCache.style.display = "inline-flex";
       el.hdrCache.textContent = (st.cache_hit_pct || 0) + "% cache";
       el.hdrTokens.style.display = "inline-flex";
@@ -11583,7 +11895,6 @@ table.usage-table tr:last-child td { border-bottom: none; }
       if (meta.duration_s != null) tokBits.push(meta.duration_s + "s");
       el.hdrTokens.textContent = tokBits.join(" · ");
     } else {
-      el.hdrCost.style.display = "none";
       el.hdrCache.style.display = "none";
       el.hdrTokens.style.display = "none";
     }
@@ -14098,6 +14409,11 @@ table.usage-table tr:last-child td { border-bottom: none; }
   function renderSpendGuard(sg) {
     if (!sg || typeof sg !== "object") return;
     state.spendGuard = sg;
+    // Live spend-guard refresh: repaint the header cloud meter right away so quota
+    // updates land in the chip without any extra polling round-trip.
+    if (state.activeMeta && sessionCostMode(state.activeMeta) === "plan" && tagVisible("cost") && el.hdrCost && el.hdrCost.style.display !== "none") {
+      renderHeaderCloudMeter(state.activeMeta);
+    }
     if (sg.failover_policy && state.packProfiles) {
       state.packProfiles.failover_policy = sg.failover_policy;
       if (typeof renderFailoverPolicy === "function") renderFailoverPolicy();
