@@ -700,9 +700,14 @@ class TestCloudMeterFrontendStaticAndJSUnits(unittest.TestCase):
             ".plat-codex",
             ".is-warn",
             ".is-danger",
+            ".cloud-meter-chip.is-estimated",
         )
         for sel in selectors:
             self.assertIn(sel, text, f"missing CSS selector: {sel}")
+        # Settings -> Usage / Limits exposes the estimated weekly caps for the
+        # non-live cloud platforms alongside the Claude fallback caps.
+        self.assertIn('id="antigravityWeeklyLimitInput"', text)
+        self.assertIn('id="codexWeeklyLimitInput"', text)
         # Light theme overrides the meter tokens on the chip itself.
         self.assertIn(':root[data-theme="light"] .cloud-meter-chip', text)
         # Mobile @media rules shrink/drop parts of the #hdrCost cloud meter chip.
@@ -818,6 +823,7 @@ assert.strictEqual(m.otherPct + m.currentPct + m.remainingPct, 100);
 assert.strictEqual(m.hasSeparator, true);
 assert.strictEqual(m.severity, "ok");
 assert.strictEqual(m.totalLabel, "48% cloud");
+assert.ok(!m.totalLabel.includes("est."), "live OAuth meter must not carry est.: " + m.totalLabel);
 assert.strictEqual(m.chatLabel, "4.2% chat");
 assert.ok(m.title.includes("Claude weekly"));
 assert.ok(m.title.includes("live OAuth"));
@@ -860,12 +866,17 @@ const agy = computeCloudMeterModel(
 );
 assert.strictEqual(agy.platLabel, "Antigravity");
 assert.ok(agy.title.startsWith("Antigravity weekly"), agy.title);
+// Estimated platforms (no live OAuth signal) carry the "est." cue in the label.
+assert.strictEqual(agy.isLive, false);
+assert.strictEqual(agy.totalLabel, "30% est. cloud");
 const codex = computeCloudMeterModel(
   { stats: { cost_mode: "plan", plan_platform: "codex", weekly_limit_pct: 5, cloud_total_weekly_pct: 30 } },
   null, nowMs
 );
 assert.strictEqual(codex.platLabel, "Codex");
 assert.ok(codex.title.startsWith("Codex weekly"), codex.title);
+assert.strictEqual(codex.isLive, false);
+assert.strictEqual(codex.totalLabel, "30% est. cloud");
 
 // 5. Falls back to spendGuard.cloud_usage[plat] when stats carry no cloud_* keys.
 const sg = {
@@ -892,6 +903,9 @@ assert.strictEqual(fb.otherPct, 50);
 assert.strictEqual(fb.sourceLabel, "est. $200/wk cap");
 assert.strictEqual(fb.burnRate, 6);
 assert.strictEqual(fb.estStatus, "projected");
+// Offline fallback Claude (spendGuard is_live: false) also carries the "est." cue.
+assert.strictEqual(fb.isLive, false);
+assert.strictEqual(fb.totalLabel, "60% est. cloud");
 
 // 6. Local and API sessions produce no meter model.
 assert.strictEqual(computeCloudMeterModel({ stats: { cost_mode: "local" } }, null, nowMs), null);

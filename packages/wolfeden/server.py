@@ -249,8 +249,8 @@ _OVERAGE_LOCK = threading.Lock()
 
 DEFAULT_CLAUDE_DAILY_LIMIT_USD = 40.0
 DEFAULT_CLAUDE_WEEKLY_LIMIT_USD = 200.0
-DEFAULT_ANTIGRAVITY_WEEKLY_LIMIT_USD = 150.0
-DEFAULT_CODEX_WEEKLY_LIMIT_USD = 150.0
+DEFAULT_ANTIGRAVITY_WEEKLY_LIMIT_USD = 500.0
+DEFAULT_CODEX_WEEKLY_LIMIT_USD = 250.0
 _SESSION_NAME_MAP = {}
 SPEND_WARNING_THRESHOLD_PCT = 95.0
 RATE_LIMIT_RECENT_SECONDS = 2 * 3600
@@ -3279,6 +3279,8 @@ def _get_ui_config():
         "low_spend_auto_switch": bool(cfg.get("low_spend_auto_switch", True)),
         "claude_daily_limit_usd": sg["daily_limit_usd"],
         "claude_weekly_limit_usd": sg["weekly_limit_usd"],
+        "antigravity_weekly_limit_usd": sg.get("antigravity_weekly_limit_usd", _weekly_limit_for_platform("antigravity", cfg=cfg)[0]),
+        "codex_weekly_limit_usd": sg.get("codex_weekly_limit_usd", _weekly_limit_for_platform("codex", cfg=cfg)[0]),
         "maintenance_mode": maint_on,
         "spend_guard": sg,
         "overload_guard_enabled": bool(cfg.get("overload_guard_enabled", DEFAULT_OVERLOAD_GUARD_ENABLED)),
@@ -4424,6 +4426,13 @@ def _new_harness_usage_state():
         "ev_api_s": 0.0,
         "ev_dur_s": 0.0,
         "ev_result_count": 0,
+        # Cumulative-result transports (agy_cli): every `result` event restates the whole
+        # conversation total for its session_id, so summing them inflates multi-turn threads.
+        # Track the per-session max instead, and which session_id each assistant record saw.
+        "cumulative_results": False,
+        "res_by_sid": {},
+        "dur_by_sid": {},
+        "records_sid": {},
     }
 
 
@@ -4442,6 +4451,10 @@ def _clone_harness_usage_state(st):
         "ev_api_s": st["ev_api_s"],
         "ev_dur_s": st["ev_dur_s"],
         "ev_result_count": st.get("ev_result_count", 0),
+        "cumulative_results": bool(st.get("cumulative_results", False)),
+        "res_by_sid": {k: dict(v) for k, v in (st.get("res_by_sid") or {}).items()},
+        "dur_by_sid": dict(st.get("dur_by_sid") or {}),
+        "records_sid": dict(st.get("records_sid") or {}),
     }
 
 
@@ -4449,7 +4462,32 @@ def _accumulate_harness_usage_lines(raw, st):
     records = st["records"]
     res_acc = st["res_acc"]
     for obj in _iter_json_lines(raw):
+        _pre_recs = len(records)
         _record_message_usage(records, obj)
+        if (
+            obj.get("type") == "assistant"
+            and isinstance(obj.get("message"), dict)
+            and isinstance(obj["message"].get("usage"), dict)
+        ):
+            # Mirror _record_message_usage's id choice so every assistant record can be
+            # attributed to the session_id it was seen on (agy compaction resets that id).
+            _amsg = obj["message"]
+            _amid = _amsg.get("id") or obj.get("uuid") or ("_%d" % _pre_recs)
+            st["records_sid"][_amid] = str(obj.get("session_id") or "").strip() or "_default"
+            if str(_amsg.get("id") or "").startswith("agy_"):
+                st["cumulative_results"] = True
+        if obj.get("type") == "system" and obj.get("subtype") == "init":
+            # agy emits a bare init event carrying its model; Claude Code CLI (including a
+            # CCR-fronted OpenRouter Gemini) always carries tools/claude_code_version, so
+            # those transports must never be mistaken for a cumulative agy stream.
+            _init_mod = str(obj.get("model") or "").lower()
+            if (
+                ("gemini" in _init_mod or "antigravity" in _init_mod)
+                and "openrouter" not in _init_mod
+                and "claude_code_version" not in obj
+                and "tools" not in obj
+            ):
+                st["cumulative_results"] = True
         _ev_dicts = [obj]
         for _key in ("usage", "timings"):
             _sub = obj.get(_key)
@@ -4507,6 +4545,9 @@ def _accumulate_harness_usage_lines(raw, st):
                     break
         if obj.get("type") == "result":
             st["ev_result_count"] = st.get("ev_result_count", 0) + 1
+            if obj.get("usage_cumulative") is True:
+                st["cumulative_results"] = True
+            res_sid = str(obj.get("session_id") or "").strip() or "_default"
             _api_ms = None
             for _d in _ev_dicts:
                 _api_ms = _finite_pos_float(_d.get("duration_api_ms"))
@@ -4521,12 +4562,26 @@ def _accumulate_harness_usage_lines(raw, st):
                     break
             if _dur_ms is not None:
                 st["ev_dur_s"] += _dur_ms / 1000.0
+                # Cumulative transports restate the whole conversation duration on every
+                # result event: keep the per-session max so summing sids stays exact.
+                st["dur_by_sid"][res_sid] = max(
+                    float(st["dur_by_sid"].get(res_sid) or 0.0), _dur_ms / 1000.0
+                )
         if obj.get("type") == "result" and isinstance(obj.get("usage"), dict):
             ru = obj["usage"]
             res_acc["input_tokens"] += int(ru.get("input_tokens") or 0)
             res_acc["cache_creation_input_tokens"] += int(ru.get("cache_creation_input_tokens") or 0)
             res_acc["cache_read_input_tokens"] += int(ru.get("cache_read_input_tokens") or 0)
             res_acc["output_tokens"] += int(ru.get("output_tokens") or 0)
+            # res_acc sums every result event (exact for per-turn Claude/Basalt/CCR/Codex
+            # streams). Cumulative agy_cli events restate the conversation total, so the
+            # per-session max is tracked alongside for _finalize_harness_usage_state.
+            _sid_u = st["res_by_sid"].setdefault(
+                res_sid,
+                {"input_tokens": 0, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0, "output_tokens": 0},
+            )
+            for _tk in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens"):
+                _sid_u[_tk] = max(int(_sid_u.get(_tk) or 0), int(ru.get(_tk) or 0))
         elif obj.get("type") == "system" and obj.get("subtype") == "thinking_tokens":
             st["has_assistant"] = True
             st["est_thinking"] += max(0, int(obj.get("estimated_tokens_delta") or 0))
@@ -4554,14 +4609,35 @@ def _accumulate_harness_usage_lines(raw, st):
 def _finalize_harness_usage_state(st):
     acc, _first_ts = _sum_usage_records(st["records"])
     res_acc = st["res_acc"]
-    # Per-field max merge: assistant events may report input_tokens with output_tokens == 0
-    # (Basalt / CCR streaming pattern), so the `result` usage must never be dropped wholesale.
-    if sum(res_acc.values()) > 0:
-        acc = {
-            k: max(int(acc.get(k) or 0), int(res_acc.get(k) or 0))
-            for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")
+    _tk = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")
+    if st.get("cumulative_results"):
+        # Cumulative transports (agy_cli) restate the whole conversation total on every
+        # result event, so res_acc's sum would inflate multi-turn threads 4-7x. Use the
+        # per-session max instead, plus assistant records for sessions that have not
+        # emitted a result yet (an in-flight turn, or a post-compaction session before
+        # its first result) so live turns still show their tokens.
+        res_sids = set((st.get("res_by_sid") or {}).keys())
+        rec_sids = st.get("records_sid") or {}
+        uncovered_records = {
+            mid: rec for mid, rec in st["records"].items()
+            if rec_sids.get(mid, "_default") not in res_sids
         }
-    elif sum(acc.values()) == 0 and st["has_assistant"] and (st["est_in_chars"] > 0 or st["est_out_chars"] > 0 or st["est_thinking"] > 0):
+        uncovered_acc, _ = _sum_usage_records(uncovered_records)
+        cum_res = {k: sum(int(v.get(k) or 0) for v in (st.get("res_by_sid") or {}).values()) for k in _tk}
+        if sum(cum_res.values()) > 0:
+            acc = {k: int(cum_res.get(k) or 0) + int(uncovered_acc.get(k) or 0) for k in _tk}
+        elif sum(uncovered_acc.values()) > 0:
+            acc = uncovered_acc
+        else:
+            acc = {k: 0 for k in _tk}
+        _est_ok = sum(acc.values()) == 0
+    else:
+        # Per-field max merge: assistant events may report input_tokens with output_tokens == 0
+        # (Basalt / CCR streaming pattern), so the `result` usage must never be dropped wholesale.
+        if sum(res_acc.values()) > 0:
+            acc = {k: max(int(acc.get(k) or 0), int(res_acc.get(k) or 0)) for k in _tk}
+        _est_ok = sum(res_acc.values()) == 0 and sum(acc.values()) == 0
+    if _est_ok and st["has_assistant"] and (st["est_in_chars"] > 0 or st["est_out_chars"] > 0 or st["est_thinking"] > 0):
         acc = {
             "input_tokens": max(1, st["est_in_chars"] // 4) if st["est_in_chars"] > 0 else 0,
             "cache_creation_input_tokens": 0,
@@ -4578,8 +4654,15 @@ def _finalize_harness_usage_state(st):
         timing["eval_count"] = st["ev_eval_count"]
     if st["ev_api_s"] > 0:
         timing["api_duration_s"] = st["ev_api_s"]
-    if st["ev_dur_s"] > 0:
-        timing["duration_s"] = st["ev_dur_s"]
+    _dur_s = st["ev_dur_s"]
+    if st.get("cumulative_results") and st.get("dur_by_sid"):
+        # ev_dur_s summed the restated cumulative durations; the per-session max total
+        # is the true active time across conversations.
+        _sid_dur = sum(float(v or 0.0) for v in st["dur_by_sid"].values())
+        if _sid_dur > 0:
+            _dur_s = _sid_dur
+    if _dur_s > 0:
+        timing["duration_s"] = _dur_s
     if st.get("ev_result_count", 0) > 0:
         timing["result_count"] = st["ev_result_count"]
     if timing:
@@ -4594,25 +4677,38 @@ def _copy_usage_result(acc):
     return out
 
 
-def _harness_live_usage(events_path):
-    """Aggregate assistant message usage from a harness .events.jsonl (incrementally cached by byte offset)."""
+def _harness_live_usage(events_path, cumulative_results=None):
+    """Aggregate assistant message usage from a harness .events.jsonl (incrementally cached by byte offset).
+
+    ``cumulative_results`` seeds a transport whose `result` events restate the whole
+    conversation total (agy_cli) before any line is read; ``None`` keeps the purely
+    event-driven detection, so every existing caller is unaffected.
+    """
     try:
         stat = events_path.stat()
     except OSError:
         return {}
-    key = (stat.st_mtime_ns, stat.st_size)
+    seed_cum = bool(cumulative_results)
+    key = (stat.st_mtime_ns, stat.st_size, seed_cum)
     path_key = str(events_path)
     with _HARNESS_USAGE_LOCK:
         cached = _harness_usage_cache.get(path_key)
         if cached and cached[0] == key:
             return _copy_usage_result(cached[1])
         inc = _harness_usage_inc_cache.get(path_key) if cached is not None else None
-        if inc is not None and stat.st_size >= inc["offset"] and stat.st_size > inc["size"]:
+        if (
+            inc is not None
+            and inc.get("seed_cumulative") == seed_cum
+            and stat.st_size >= inc["offset"]
+            and stat.st_size > inc["size"]
+        ):
             base_state = _clone_harness_usage_state(inc)
             start_offset = inc["offset"]
         else:
             base_state = _new_harness_usage_state()
             start_offset = 0
+            if seed_cum:
+                base_state["cumulative_results"] = True
     try:
         with events_path.open("rb") as handle:
             if start_offset > 0:
@@ -4636,6 +4732,7 @@ def _harness_live_usage(events_path):
         acc = _finalize_harness_usage_state(base_state)
     base_state["mtime_ns"] = stat.st_mtime_ns
     base_state["size"] = stat.st_size
+    base_state["seed_cumulative"] = seed_cum
     with _HARNESS_USAGE_LOCK:
         _harness_usage_inc_cache[path_key] = base_state
         _harness_usage_cache[path_key] = (key, acc)
@@ -5023,7 +5120,10 @@ def _enrich_harness_entry(meta, key):
     last_u = usage_wrap.get("usage") if isinstance(usage_wrap.get("usage"), dict) else None
     cost_override = usage_wrap.get("total_cost_usd")
     _, events_path = _find_harness_files(run_id)
-    live_u = _harness_live_usage(events_path)
+    live_u = _harness_live_usage(
+        events_path,
+        cumulative_results=(str(meta_dict.get("transport") or "").strip().lower() == "agy_cli"),
+    )
     # Priority: exact live usage, then the exact `result`-event usage, then the estimated
     # fallback for stopped runs, then whatever is available.
     if _usage_has_tokens(live_u) and not (isinstance(live_u, dict) and live_u.get("_estimated")):
@@ -6044,9 +6144,29 @@ def _compute_platform_cloud_usage(
             session_list = list(extra_sessions)
         except TypeError:
             session_list = []
+        # A harness agy_cli run owns the native Antigravity transcript(s) it drove:
+        # _compute_spend_guard passes both stores, so the same conversation would be
+        # counted twice. Collect every session id the harness entries own (including
+        # prior/compacted conversations and the local_ alias form) first.
+        owned_sids = set()
+        for s in session_list:
+            if isinstance(s, dict) and s.get("source") == "harness":
+                for cand in (s.get("session_id"), s.get("agy_conversation_id"), *(s.get("prior_session_ids") or ())):
+                    if isinstance(cand, str) and cand.strip():
+                        val = cand.strip()
+                        owned_sids.add(val)
+                        if val.startswith("local_") and len(val) > 6:
+                            owned_sids.add(val[6:])
         for s in session_list:
             if not isinstance(s, dict):
                 continue
+            if s.get("source") in ("antigravity", "claude") and not s.get("is_subagent"):
+                raw_sid = str(s.get("session_id") or "").strip()
+                if raw_sid and (
+                    raw_sid in owned_sids
+                    or (raw_sid.startswith("local_") and raw_sid[6:] in owned_sids)
+                ):
+                    continue
             st = s.get("stats") if isinstance(s.get("stats"), dict) else {}
             b_src = str(s.get("billing_source") or "").strip().lower()
             if not b_src:
@@ -8263,22 +8383,6 @@ def _compute_spend_guard(cfg=None, usage_24h=None, usage_7d=None, now_epoch=None
     if cfg is None:
         cfg = _read_wolfeden_config()
     now = time.time() if now_epoch is None else float(now_epoch)
-    if not force and usage_24h is None and usage_7d is None:
-        with _SPEND_GUARD_LOCK:
-            cached_ts = _SPEND_GUARD_CACHE["ts"]
-            cached_data = _SPEND_GUARD_CACHE["data"]
-        if cached_data is not None and (now - cached_ts) < 15.0:
-            if (
-                bool(cached_data.get("manual_low_spend")) == bool(cfg.get("low_spend_mode", False))
-                and bool(cached_data.get("maintenance_cfg")) == bool(cfg.get("maintenance_mode", False))
-                and bool(cached_data.get("auto_switch")) == bool(cfg.get("low_spend_auto_switch", True))
-            ):
-                return dict(cached_data)
-
-    u24 = usage_24h if usage_24h is not None else _compute_usage_report("24h")
-    u7 = usage_7d if usage_7d is not None else _compute_usage_report("7d")
-    daily_usd = float((u24.get("summary") or {}).get("claude_api_equiv_usd") or 0.0)
-    weekly_usd = float((u7.get("summary") or {}).get("claude_api_equiv_usd") or 0.0)
 
     def _safe_limit(raw_val, default_val):
         try:
@@ -8289,6 +8393,30 @@ def _compute_spend_guard(cfg=None, usage_24h=None, usage_7d=None, now_epoch=None
 
     daily_limit = _safe_limit(cfg.get("claude_daily_limit_usd", DEFAULT_CLAUDE_DAILY_LIMIT_USD), DEFAULT_CLAUDE_DAILY_LIMIT_USD)
     weekly_limit = _safe_limit(cfg.get("claude_weekly_limit_usd", DEFAULT_CLAUDE_WEEKLY_LIMIT_USD), DEFAULT_CLAUDE_WEEKLY_LIMIT_USD)
+    agy_weekly_limit, _ = _weekly_limit_for_platform("antigravity", cfg=cfg)
+    codex_weekly_limit, _ = _weekly_limit_for_platform("codex", cfg=cfg)
+    if not force and usage_24h is None and usage_7d is None:
+        with _SPEND_GUARD_LOCK:
+            cached_ts = _SPEND_GUARD_CACHE["ts"]
+            cached_data = _SPEND_GUARD_CACHE["data"]
+        if cached_data is not None and (now - cached_ts) < 15.0:
+            if (
+                bool(cached_data.get("manual_low_spend")) == bool(cfg.get("low_spend_mode", False))
+                and bool(cached_data.get("maintenance_cfg")) == bool(cfg.get("maintenance_mode", False))
+                and bool(cached_data.get("auto_switch")) == bool(cfg.get("low_spend_auto_switch", True))
+                # A cap edited in cfg must never be masked by a cached guard from before the edit.
+                and round(float(cached_data.get("daily_limit_usd") or 0.0), 2) == round(daily_limit, 2)
+                and round(float(cached_data.get("weekly_limit_usd") or 0.0), 2) == round(weekly_limit, 2)
+                and round(float(cached_data.get("antigravity_weekly_limit_usd") or 0.0), 2) == round(agy_weekly_limit, 2)
+                and round(float(cached_data.get("codex_weekly_limit_usd") or 0.0), 2) == round(codex_weekly_limit, 2)
+            ):
+                return dict(cached_data)
+
+    u24 = usage_24h if usage_24h is not None else _compute_usage_report("24h")
+    u7 = usage_7d if usage_7d is not None else _compute_usage_report("7d")
+    daily_usd = float((u24.get("summary") or {}).get("claude_api_equiv_usd") or 0.0)
+    weekly_usd = float((u7.get("summary") or {}).get("claude_api_equiv_usd") or 0.0)
+
     fallback_daily_pct = round((daily_usd / daily_limit) * 100.0, 1) if daily_limit > 0 else 0.0
     fallback_weekly_pct = round((weekly_usd / weekly_limit) * 100.0, 1) if weekly_limit > 0 else 0.0
 
@@ -8409,6 +8537,8 @@ def _compute_spend_guard(cfg=None, usage_24h=None, usage_7d=None, now_epoch=None
         "daily_pct": daily_pct,
         "weekly_claude_usd": round(weekly_usd, 2),
         "weekly_limit_usd": round(weekly_limit, 2),
+        "antigravity_weekly_limit_usd": round(agy_weekly_limit, 2),
+        "codex_weekly_limit_usd": round(codex_weekly_limit, 2),
         "weekly_pct": weekly_pct,
         "fallback_daily_pct": fallback_daily_pct,
         "fallback_weekly_pct": fallback_weekly_pct,
@@ -10102,7 +10232,9 @@ def _spawn_agy_run_thread(
                                         "id": "agy_%s" % uuid.uuid4().hex[:8],
                                         "model": agy_model,
                                         "content": [{"type": "text", "text": emit_txt}],
-                                        "usage": r_usage,
+                                        # Never stamp the cumulative r_usage here: an assistant
+                                        # event must carry that message's own (per-step) usage.
+                                        "usage": last_usage or {"input_tokens": 0, "output_tokens": 0},
                                     },
                                 })
                             text_buf = ""
@@ -10121,6 +10253,7 @@ def _spawn_agy_run_thread(
                             "duration_ms": dur_ms,
                             "num_turns": int(res_obj.get("num_turns") or 1),
                             "usage": r_usage,
+                            "usage_cumulative": True,
                             "result": r_text or r_err,
                         })
                         res_meta = {
@@ -13427,12 +13560,16 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     "low_spend_auto_switch": True,
                     "claude_daily_limit_usd": 40.0,
                     "claude_weekly_limit_usd": 200.0,
+                    "antigravity_weekly_limit_usd": DEFAULT_ANTIGRAVITY_WEEKLY_LIMIT_USD,
+                    "codex_weekly_limit_usd": DEFAULT_CODEX_WEEKLY_LIMIT_USD,
                     "maintenance_mode": False,
                     "spend_guard": {
                         "effective_low_spend": False,
                         "auto_switch": True,
                         "daily_limit_usd": 40.0,
                         "weekly_limit_usd": 200.0,
+                        "antigravity_weekly_limit_usd": DEFAULT_ANTIGRAVITY_WEEKLY_LIMIT_USD,
+                        "codex_weekly_limit_usd": DEFAULT_CODEX_WEEKLY_LIMIT_USD,
                         "daily_pct": 18.0,
                         "weekly_pct": 24.0,
                         "maintenance_mode": False,
@@ -14533,6 +14670,17 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
     def do_PATCH(self):
         try:
             path, parts, query = self._route()
+            if path == "/api/config" and len(parts) == 2:
+                if DEMO_MODE:
+                    self._json(403, {"error": "read-only in demo mode"})
+                    return
+                try:
+                    payload = self._read_json_body()
+                except (ValueError, UnicodeDecodeError):
+                    self._json(400, {"error": "invalid JSON body"})
+                    return
+                self._post_config(payload)
+                return
             if len(parts) == 3 and parts[:2] == ["api", "tasks"]:
                 try:
                     payload = self._read_json_body()
@@ -16805,14 +16953,24 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self._json(400, {"error": "low_spend_auto_switch must be a boolean"})
                 return
             updates["low_spend_auto_switch"] = payload["low_spend_auto_switch"]
-        for limit_key in ("claude_daily_limit_usd", "claude_weekly_limit_usd"):
+        for limit_key in ("claude_daily_limit_usd", "claude_weekly_limit_usd", "antigravity_weekly_limit_usd", "codex_weekly_limit_usd"):
             if limit_key in payload:
+                if isinstance(payload[limit_key], bool):
+                    self._json(400, {"error": "%s must be a number" % limit_key})
+                    return
                 try:
                     val = float(payload[limit_key])
                 except (TypeError, ValueError):
                     self._json(400, {"error": "%s must be a number" % limit_key})
                     return
-                if val < 0 or val > 100000:
+                if not math.isfinite(val):
+                    self._json(400, {"error": "%s must be a finite number" % limit_key})
+                    return
+                if limit_key in ("antigravity_weekly_limit_usd", "codex_weekly_limit_usd"):
+                    if val <= 0 or val > 100000:
+                        self._json(400, {"error": "%s must be greater than 0 and at most 100000" % limit_key})
+                        return
+                elif val < 0 or val > 100000:
                     self._json(400, {"error": "%s must be between 0 and 100000" % limit_key})
                     return
                 updates[limit_key] = round(val, 2)
@@ -16915,6 +17073,11 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 else:
                     _write_wolfeden_config(updates)
                 _invalidate_spend_guard_cache()
+                if any(
+                    k in updates
+                    for k in ("claude_daily_limit_usd", "claude_weekly_limit_usd", "antigravity_weekly_limit_usd", "codex_weekly_limit_usd")
+                ):
+                    _invalidate_sessions_cache()
             except OSError as exc:
                 self._json(500, {"error": "could not save config: %s" % exc})
                 return

@@ -2131,6 +2131,9 @@ select option:checked, select option:hover {
   border-color: rgba(240, 106, 101, 0.56);
   background: rgba(240, 106, 101, 0.16);
 }
+.cloud-meter-chip.is-estimated {
+  border-style: dashed;
+}
 :root[data-theme="light"] .cloud-meter-chip,
 body.theme-light .cloud-meter-chip,
 body.light .cloud-meter-chip {
@@ -7637,6 +7640,16 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
             </div>
             <button class="btn-ghost" id="saveSpendLimitsBtn" type="button" style="font-size:12px;padding:6px 12px;height:33px">Save Fallback</button>
           </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;align-items:end">
+            <div class="field">
+              <label for="antigravityWeeklyLimitInput">Antigravity Est. 7d Cap ($ equiv)</label>
+              <input id="antigravityWeeklyLimitInput" type="number" min="1" max="100000" step="25">
+            </div>
+            <div class="field">
+              <label for="codexWeeklyLimitInput">Codex Est. 7d Cap ($ equiv)</label>
+              <input id="codexWeeklyLimitInput" type="number" min="1" max="100000" step="25">
+            </div>
+          </div>
           <div class="overload-settings-box">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
               <label style="display:inline-flex;align-items:center;gap:7px;cursor:pointer;font-size:12.5px;color:var(--text);font-weight:600">
@@ -9294,6 +9307,8 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
     dailyLimitInput: document.getElementById("dailyLimitInput"),
     weeklyLimitInput: document.getElementById("weeklyLimitInput"),
     saveSpendLimitsBtn: document.getElementById("saveSpendLimitsBtn"),
+    antigravityWeeklyLimitInput: document.getElementById("antigravityWeeklyLimitInput"),
+    codexWeeklyLimitInput: document.getElementById("codexWeeklyLimitInput"),
     maintenanceModeBox: document.getElementById("maintenanceModeBox"),
     maintenanceModeToggle: document.getElementById("maintenanceModeToggle"),
     notifyPackScope: document.getElementById("notifyPackScope"),
@@ -9899,7 +9914,7 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
     const platLabel = (typeof planPlatformLabel === "function")
       ? planPlatformLabel(plat)
       : (plat === "antigravity" ? "Antigravity" : (plat === "codex" ? "Codex" : "Claude"));
-    const totalLabel = fmtCloudPct(effectiveTotal, false) + " cloud";
+    const totalLabel = fmtCloudPct(effectiveTotal, false) + (isLive ? " cloud" : " est. cloud");
     const chatLabel = fmtCloudPct(currentPct, Boolean(st.cost_is_sampled)) + " chat";
     const burnLabel = fmtCloudBurnShort(estStatus, estAt, nowMs);
 
@@ -9959,10 +9974,12 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
     if (!model) return;
     el.hdrCost.style.display = "inline-flex";
     el.hdrCost.className = "metric-chip cost cloud-meter-chip plat-" + model.platform
+      + (model.isLive ? "" : " is-estimated")
       + (model.severity === "danger" ? " is-danger" : (model.severity === "warn" ? " is-warn" : ""));
     el.hdrCost.title = model.title;
     el.hdrCost.dataset.cloudPlatform = model.platform;
     el.hdrCost.dataset.cloudSeverity = model.severity;
+    el.hdrCost.dataset.cloudLive = model.isLive ? "true" : "false";
     el.hdrCost.textContent = "";
     const bar = document.createElement("span");
     bar.className = "cloud-meter-bar";
@@ -14820,6 +14837,20 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
     const wUsd = Number(sg.weekly_claude_usd || 0);
     const wLim = Number(sg.weekly_limit_usd || 0);
     const wPct = sg.seven_day_pct != null ? Number(sg.seven_day_pct) : Number(sg.weekly_pct || 0);
+    const agyLim = Number(
+      sg.antigravity_weekly_limit_usd != null
+        ? sg.antigravity_weekly_limit_usd
+        : (sg.cloud_usage && sg.cloud_usage.antigravity && sg.cloud_usage.antigravity.weekly_limit_usd != null
+            ? sg.cloud_usage.antigravity.weekly_limit_usd
+            : 500)
+    );
+    const codexLim = Number(
+      sg.codex_weekly_limit_usd != null
+        ? sg.codex_weekly_limit_usd
+        : (sg.cloud_usage && sg.cloud_usage.codex && sg.cloud_usage.codex.weekly_limit_usd != null
+            ? sg.cloud_usage.codex.weekly_limit_usd
+            : 250)
+    );
 
     if (el.quotaSourcePill) {
       el.quotaSourcePill.textContent = sg.quota_source_label || (isLiveQuota ? "Claude Code Live" : "Local Fallback");
@@ -14883,6 +14914,12 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
     if (el.lowSpendAutoToggle && sg.auto_switch != null) el.lowSpendAutoToggle.checked = Boolean(sg.auto_switch);
     if (el.dailyLimitInput && document.activeElement !== el.dailyLimitInput) el.dailyLimitInput.value = String(dLim);
     if (el.weeklyLimitInput && document.activeElement !== el.weeklyLimitInput) el.weeklyLimitInput.value = String(wLim);
+    if (el.antigravityWeeklyLimitInput && document.activeElement !== el.antigravityWeeklyLimitInput) {
+      el.antigravityWeeklyLimitInput.value = String(agyLim);
+    }
+    if (el.codexWeeklyLimitInput && document.activeElement !== el.codexWeeklyLimitInput) {
+      el.codexWeeklyLimitInput.value = String(codexLim);
+    }
     if (el.maintenanceModeBox) el.maintenanceModeBox.classList.toggle("show", lowOn);
     if (el.maintenanceModeToggle) el.maintenanceModeToggle.checked = maintOn;
 
@@ -15188,6 +15225,8 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
       auto_switch: data.low_spend_auto_switch !== false,
       daily_limit_usd: data.claude_daily_limit_usd != null ? data.claude_daily_limit_usd : 40,
       weekly_limit_usd: data.claude_weekly_limit_usd != null ? data.claude_weekly_limit_usd : 200,
+      antigravity_weekly_limit_usd: data.antigravity_weekly_limit_usd != null ? data.antigravity_weekly_limit_usd : 500,
+      codex_weekly_limit_usd: data.codex_weekly_limit_usd != null ? data.codex_weekly_limit_usd : 250,
       maintenance_mode: Boolean(data.maintenance_mode),
     });
     if (data.spend_guard && data.spend_guard.failover_policy && state.packProfiles) {
@@ -22063,10 +22102,19 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
   if (el.saveSpendLimitsBtn) {
     el.saveSpendLimitsBtn.addEventListener("click", async function () {
       el.saveSpendLimitsBtn.disabled = true;
-      await postSpendConfig({
+      const body = {
         claude_daily_limit_usd: Number(el.dailyLimitInput.value || 0),
         claude_weekly_limit_usd: Number(el.weeklyLimitInput.value || 0),
-      });
+      };
+      if (el.antigravityWeeklyLimitInput) {
+        const agyVal = Number(el.antigravityWeeklyLimitInput.value);
+        if (Number.isFinite(agyVal) && agyVal > 0) body.antigravity_weekly_limit_usd = agyVal;
+      }
+      if (el.codexWeeklyLimitInput) {
+        const codexVal = Number(el.codexWeeklyLimitInput.value);
+        if (Number.isFinite(codexVal) && codexVal > 0) body.codex_weekly_limit_usd = codexVal;
+      }
+      await postSpendConfig(body);
       el.saveSpendLimitsBtn.textContent = "Saved!";
       setTimeout(function () {
         el.saveSpendLimitsBtn.textContent = "Save Fallback";
