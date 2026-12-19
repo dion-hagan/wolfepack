@@ -270,12 +270,21 @@ func usageInt(m map[string]interface{}, key string) int64 {
 func mergeResultUsage(prev, ev map[string]interface{}, hitMaxTurns bool) map[string]interface{} {
 	if prev == nil {
 		out := map[string]interface{}{
-			"usage":          ev["usage"],
 			"total_cost_usd": ev["total_cost_usd"],
 			"num_turns":      ev["num_turns"],
 			"duration_ms":    ev["duration_ms"],
 			"is_error":       ev["is_error"],
 			"subtype":        ev["subtype"],
+		}
+		// Clone the event's usage map: the accumulator must never share a
+		// pointer with the parsed event (or with the live counters a later
+		// incremental flush writes), so later merges cannot alias-mutate it.
+		if rawUsage, ok := ev["usage"].(map[string]interface{}); ok {
+			usage := make(map[string]interface{}, len(rawUsage)+1)
+			for k, v := range rawUsage {
+				usage[k] = v
+			}
+			out["usage"] = usage
 		}
 		if hitMaxTurns {
 			out["hit_max_turns"] = true
@@ -337,10 +346,22 @@ func mergeResultUsage(prev, ev map[string]interface{}, hitMaxTurns bool) map[str
 	return out
 }
 
-// numVal coerces a JSON number (float64) or nil into float64 for summing.
+// numVal coerces a JSON number (float64), a counter this package accumulated
+// (int / int64), a json.Number, or nil into float64 for summing. The int and
+// int64 cases matter: flushIncrementalMeta writes live turn counts as plain
+// ints, and a merge that read them as 0 would collapse 46+1 down to 1.
 func numVal(v interface{}) float64 {
-	if f, ok := v.(float64); ok {
-		return f
+	switch n := v.(type) {
+	case float64:
+		return n
+	case int:
+		return float64(n)
+	case int64:
+		return float64(n)
+	case json.Number:
+		if f, err := n.Float64(); err == nil {
+			return f
+		}
 	}
 	return 0
 }
@@ -640,6 +661,10 @@ func Run(opts Options) (Result, error) {
 	res.MetaPath = metaPath
 	res.EventsPath = eventsPath
 
+	// prevUsage carries the previous invocation's accumulated usage into a
+	// --resume run so num_turns, tokens, duration and cost add up across
+	// invocations instead of being overwritten by the resume call's result.
+	var prevUsage map[string]interface{}
 	startStamp := isoNow()
 	if opts.ResumeSessionID != "" {
 		if prevBytes, err := os.ReadFile(metaPath); err == nil {
@@ -659,6 +684,12 @@ func Run(opts Options) (Result, error) {
 				}
 				if opts.Effort == "" && prev.Effort != nil {
 					opts.Effort = *prev.Effort
+				}
+				// Only a meta that recorded a real result event may seed the
+				// accumulator (checked again below): an interrupted run's live
+				// counters must not double-count into the resumed run's result.
+				if prev.Usage != nil && (prev.Usage["subtype"] != nil || prev.Usage["usage"] != nil) {
+					prevUsage = prev.Usage
 				}
 			}
 		}
@@ -756,6 +787,16 @@ func Run(opts Options) (Result, error) {
 	startTime := time.Now()
 	state := newStreamState()
 	state.startTime = startTime
+	if prevUsage != nil {
+		meta.Usage = prevUsage
+		state.usage = prevUsage
+		// Seed the accumulator only when the previous invocation actually
+		// produced a result: its num_turns/usage then sum on top instead of
+		// a resumed run's live tokens double-counting into the new result.
+		if prevUsage["subtype"] != nil {
+			state.accumulatedUsage = prevUsage
+		}
+	}
 	exitCode := invokeWorkerCLI(paths, opts, dec.ResolvedModel, promptText, claudeArgs, metaPath, eventsPath, &meta, state)
 
 	wrapAttempted := false
@@ -807,7 +848,14 @@ func Run(opts Options) (Result, error) {
 	meta.ExitCode = &exitCode
 	durSec := float64(int(elapsed.Seconds()*10+0.5)) / 10.0
 	meta.DurationS = &durSec
-	meta.Usage = state.usage
+	if state.usage != nil {
+		meta.Usage = state.usage
+	} else {
+		// The run ended (or crashed) before any result event: flush the live
+		// counters so the stopped run keeps its usage instead of having it
+		// overwritten with nil.
+		state.flushIncrementalMeta(metaPath, &meta, true)
+	}
 	_ = writeMeta(metaPath, &meta)
 
 	fmt.Fprintf(os.Stderr, "%s\n", t.Muted.Render(fmt.Sprintf("[howl] finished in %.1fs (status=%s, exit=%d)", durSec, meta.Status, exitCode)))
@@ -856,6 +904,12 @@ type streamState struct {
 	progressWriter    io.Writer
 	progressInterval  time.Duration
 	heartbeatInterval time.Duration
+
+	// Live output-token estimation for providers that stream
+	// output_tokens: 0 on intermediate assistant events (Basalt/CCR):
+	// characters seen in thinking, text and tool_use content blocks.
+	thinkingBlockChars int64
+	estTextToolChars   int64
 }
 
 // tokenCounts holds the per-message usage maxima WolfeDen also tracks
@@ -987,6 +1041,19 @@ func handleStreamLine(line, metaPath, eventsPath string, meta *Meta, state *stre
 					state.finalResultText = resStr
 				}
 				state.accumulatedUsage = mergeResultUsage(state.accumulatedUsage, ev, state.hitMaxTurns)
+				// The streamed assistant messages are the ground truth for
+				// turns: a result that undercounts (a wrap-up reporting 1 turn
+				// for a 46-turn session) must never collapse the accumulated
+				// total below the messages actually seen.
+				if floor := float64(len(state.seenMessageIDs)); numVal(state.accumulatedUsage["num_turns"]) < floor {
+					state.accumulatedUsage["num_turns"] = floor
+				}
+				// The result carries the authoritative output_tokens: clear any
+				// live estimation flag, and keep the thinking estimate visible.
+				state.accumulatedUsage["output_tokens_estimated"] = false
+				if state.thinkingTokens > 0 && state.accumulatedUsage["estimated_thinking_tokens"] == nil {
+					state.accumulatedUsage["estimated_thinking_tokens"] = state.thinkingTokens
+				}
 				state.usage = state.accumulatedUsage
 				meta.Usage = state.usage
 				meta.HitMaxTurns = state.hitMaxTurns
@@ -1043,13 +1110,26 @@ func (s *streamState) trackAssistantEvent(ev map[string]interface{}) {
 				continue
 			}
 			switch blk["type"] {
+			case "thinking":
+				if th, ok := blk["thinking"].(string); ok {
+					s.thinkingBlockChars += int64(len(th))
+				}
 			case "text":
 				if txt, ok := blk["text"].(string); ok {
 					sb.WriteString(txt)
+					s.estTextToolChars += int64(len(txt))
 				}
 			case "tool_use":
-				if name, ok := blk["name"].(string); ok && name != "" {
-					s.lastTool = name
+				if name, ok := blk["name"].(string); ok {
+					s.estTextToolChars += int64(len(name))
+					if name != "" {
+						s.lastTool = name
+					}
+				}
+				if inp := blk["input"]; inp != nil {
+					if b, err := json.Marshal(inp); err == nil {
+						s.estTextToolChars += int64(len(b))
+					}
 				}
 			}
 		}
@@ -1069,6 +1149,16 @@ func (s *streamState) liveTokenTotals() tokenCounts {
 		tot.outputTokens += c.outputTokens
 	}
 	return tot
+}
+
+// estimatedLiveOutputTokens approximates output tokens while streaming:
+// Basalt/CCR report output_tokens: 0 on intermediate assistant events and
+// only reveal the real count in the final result, so fall back to a chars/4
+// estimate of the thinking, text and tool_use content seen so far.
+func (s *streamState) estimatedLiveOutputTokens() int64 {
+	thinkingEst := maxInt64(s.thinkingTokens, (s.thinkingBlockChars+3)/4)
+	textToolEst := (s.estTextToolChars + 3) / 4
+	return thinkingEst + textToolEst
 }
 
 // emitProgress writes a throttled stderr progress line for the current turn.
@@ -1106,10 +1196,20 @@ func (s *streamState) progressLabel() string {
 }
 
 // flushIncrementalMeta writes live turns/duration/token counts into meta.json
-// so stopped runs keep their usage. It never zeroes accumulated `result`
-// usage: existing usage keys are only raised, and a full flush only happens
-// when there is live data (or force is set and nothing was written yet).
+// so stopped runs keep their usage. It only applies to runs that have not
+// produced a `result` event yet: once authoritative usage has arrived it is
+// final and the live counters must never inflate or overwrite it (a
+// wrap-up turn flushing after the main result would otherwise raise
+// input_tokens to the summed live total while keeping cache reads,
+// double-counting both). Live values only ever raise existing keys, and a
+// full flush only happens when there is live data (or force is set and
+// nothing was written yet).
 func (s *streamState) flushIncrementalMeta(metaPath string, meta *Meta, force bool) {
+	// Authoritative result usage is final: leave it untouched.
+	if s.accumulatedUsage != nil {
+		return
+	}
+
 	now := time.Now()
 	if !force && !s.lastMetaFlush.IsZero() && now.Sub(s.lastMetaFlush) < 10*time.Second {
 		return
@@ -1120,7 +1220,12 @@ func (s *streamState) flushIncrementalMeta(metaPath string, meta *Meta, force bo
 		meta.Usage = map[string]interface{}{}
 	}
 	tot := s.liveTokenTotals()
-	if tot.inputTokens == 0 && tot.cacheCreation == 0 && tot.cacheRead == 0 && tot.outputTokens == 0 && s.thinkingTokens == 0 {
+	// Output tokens: the real per-message maxima when the worker reports
+	// them; while Basalt/CCR stream output_tokens: 0 on intermediate
+	// assistant events, a chars/4 estimate of the thinking and text/tool_use
+	// content keeps the live counter moving, flagged as estimated.
+	estOut := s.estimatedLiveOutputTokens()
+	if tot.inputTokens == 0 && tot.cacheCreation == 0 && tot.cacheRead == 0 && tot.outputTokens == 0 && s.thinkingTokens == 0 && estOut == 0 {
 		if !force || meta.Usage["num_turns"] != nil {
 			return
 		}
@@ -1133,13 +1238,29 @@ func (s *streamState) flushIncrementalMeta(metaPath string, meta *Meta, force bo
 	if wrap, ok := meta.Usage["usage"].(map[string]interface{}); ok {
 		// Never overwrite accumulated result usage with zeros.
 		mergeLiveTokens(wrap, tot)
-	} else if tot.inputTokens > 0 || tot.cacheCreation > 0 || tot.cacheRead > 0 || tot.outputTokens > 0 {
+		switch {
+		case tot.outputTokens > 0:
+			meta.Usage["output_tokens_estimated"] = false
+		case estOut > 0:
+			if intFromJSON(wrap[usageOutput]) < estOut {
+				wrap[usageOutput] = estOut
+			}
+			meta.Usage["output_tokens_estimated"] = true
+		}
+	} else if tot.inputTokens > 0 || tot.cacheCreation > 0 || tot.cacheRead > 0 || tot.outputTokens > 0 || estOut > 0 {
+		liveOutput := tot.outputTokens
+		estimated := false
+		if liveOutput == 0 && estOut > 0 {
+			liveOutput = estOut
+			estimated = true
+		}
 		meta.Usage["usage"] = map[string]interface{}{
 			usageTokens:        tot.inputTokens,
 			usageCacheCreation: tot.cacheCreation,
 			usageCacheRead:     tot.cacheRead,
-			usageOutput:        tot.outputTokens,
+			usageOutput:        liveOutput,
 		}
+		meta.Usage["output_tokens_estimated"] = estimated
 	}
 	meta.UpdatedAt = isoNow()
 	_ = writeMeta(metaPath, meta)
@@ -1204,8 +1325,17 @@ func maxInt64(a, b int64) int64 {
 }
 
 func intFromJSON(v interface{}) int64 {
-	if f, ok := v.(float64); ok {
-		return int64(f)
+	switch n := v.(type) {
+	case float64:
+		return int64(n)
+	case int:
+		return int64(n)
+	case int64:
+		return n
+	case json.Number:
+		if f, err := n.Float64(); err == nil {
+			return int64(f)
+		}
 	}
 	return 0
 }

@@ -906,6 +906,201 @@ func TestHandleStreamLineEmitsProgressAndFlushesIncrementalMeta(t *testing.T) {
 	}
 }
 
+// --- 7b. Telemetry accuracy: authoritative result usage, multi-result turns,
+// --- and live output-token estimation -------------------------------------
+
+// Basalt/CCR stream cumulative context tokens on every assistant event and
+// report output_tokens: 0 until the final result. The authoritative result
+// usage must survive later wrap-up turns and incremental flushes untouched:
+// merging the summed live totals on top would raise input_tokens past the
+// real figure while keeping cache reads, double-counting both.
+func TestResultUsageNotInflatedByLiveTokens(t *testing.T) {
+	dir := t.TempDir()
+	metaPath := filepath.Join(dir, "basalt.meta.json")
+	eventsPath := filepath.Join(dir, "basalt.events.jsonl")
+	meta := &Meta{RunID: "basalt", Label: "Basalt stream", Status: "running", StartedAt: isoNow()}
+	if err := writeMeta(metaPath, meta); err != nil {
+		t.Fatal(err)
+	}
+	state := newStreamState()
+	state.progressWriter = &safeBuffer{}
+	state.startTime = time.Now()
+
+	handleStreamLine(`{"type":"assistant","session_id":"sess-basalt","message":{"id":"msg_b1","usage":{"input_tokens":50000,"output_tokens":0}}}`, metaPath, eventsPath, meta, state)
+	handleStreamLine(`{"type":"assistant","session_id":"sess-basalt","message":{"id":"msg_b2","usage":{"input_tokens":52000,"output_tokens":0}}}`, metaPath, eventsPath, meta, state)
+	handleStreamLine(`{"type":"assistant","session_id":"sess-basalt","message":{"id":"msg_b3","usage":{"input_tokens":55000,"output_tokens":0}}}`, metaPath, eventsPath, meta, state)
+	if got := state.liveTokenTotals().inputTokens; got != 157000 {
+		t.Fatalf("expected the summed live input tokens 157000, got %d", got)
+	}
+	state.flushIncrementalMeta(metaPath, meta, true)
+
+	// The authoritative result carries the real counters.
+	handleStreamLine(`{"type":"result","subtype":"success","session_id":"sess-basalt","result":"done","num_turns":3,"duration_ms":90000,"total_cost_usd":0.05,"usage":{"input_tokens":15000,"cache_read_input_tokens":140000,"output_tokens":1200}}`, metaPath, eventsPath, meta, state)
+
+	// A wrap-up turn streams after the result; its incremental flush must
+	// leave the authoritative usage alone.
+	handleStreamLine(`{"type":"assistant","session_id":"sess-basalt","message":{"id":"msg_wrap","usage":{"input_tokens":60000,"output_tokens":0}}}`, metaPath, eventsPath, meta, state)
+	state.flushIncrementalMeta(metaPath, meta, true)
+
+	loaded := readMeta(t, metaPath)
+	if got := usageInt(loaded.Usage, usageTokens); got != 15000 {
+		t.Errorf("expected the authoritative input_tokens 15000 to survive (never the summed live 157000+), got %d", got)
+	}
+	if got := usageInt(loaded.Usage, usageCacheRead); got != 140000 {
+		t.Errorf("expected cache_read_input_tokens 140000, got %d", got)
+	}
+	if got := usageInt(loaded.Usage, usageOutput); got != 1200 {
+		t.Errorf("expected output_tokens 1200, got %d", got)
+	}
+	if got, ok := loaded.Usage["output_tokens_estimated"].(bool); !ok || got {
+		t.Errorf("expected output_tokens_estimated == false once the authoritative result arrived, got %v", loaded.Usage["output_tokens_estimated"])
+	}
+	if got := numVal(loaded.Usage["num_turns"]); got != 3 {
+		t.Errorf("expected num_turns 3 from the result event, got %v", got)
+	}
+}
+
+// A MaxTurns run produces two result events: the main run's error_max_turns
+// and the wrap-up call's success. The wrap-up must add to the main run's
+// turns/tokens instead of overwriting them — and the streamed assistant
+// messages floor num_turns so an undercounting result can never collapse it.
+func TestMultiResultAccumulatesNumTurnsAndUsesSeenMessageFloor(t *testing.T) {
+	t.Run("wrap-up result adds to the main run", func(t *testing.T) {
+		dir := t.TempDir()
+		metaPath := filepath.Join(dir, "multi.meta.json")
+		eventsPath := filepath.Join(dir, "multi.events.jsonl")
+		meta := &Meta{RunID: "multi", Label: "Multi-result", Status: "running", StartedAt: isoNow()}
+		if err := writeMeta(metaPath, meta); err != nil {
+			t.Fatal(err)
+		}
+		state := newStreamState()
+		state.progressWriter = &safeBuffer{}
+		state.startTime = time.Now()
+
+		handleStreamLine(`{"type":"assistant","session_id":"sess-multi","message":{"id":"msg_a","content":[{"type":"text","text":"a"}]}}`, metaPath, eventsPath, meta, state)
+		handleStreamLine(`{"type":"assistant","session_id":"sess-multi","message":{"id":"msg_b","content":[{"type":"text","text":"b"}]}}`, metaPath, eventsPath, meta, state)
+		handleStreamLine(`{"type":"assistant","session_id":"sess-multi","message":{"id":"msg_c","content":[{"type":"text","text":"c"}]}}`, metaPath, eventsPath, meta, state)
+		handleStreamLine(`{"type":"result","subtype":"error_max_turns","session_id":"sess-multi","num_turns":46,"duration_ms":600000,"total_cost_usd":0.5,"usage":{"input_tokens":149735,"cache_read_input_tokens":3849075,"output_tokens":54014}}`, metaPath, eventsPath, meta, state)
+
+		// The wrap-up turn streams, then an incremental flush runs: with the
+		// authoritative result already in, it must not touch num_turns.
+		handleStreamLine(`{"type":"assistant","session_id":"sess-multi","message":{"id":"msg_d","content":[{"type":"text","text":"wrap"}]}}`, metaPath, eventsPath, meta, state)
+		state.flushIncrementalMeta(metaPath, meta, true)
+
+		// The wrap-up call reports its own single-turn result: it must sum on
+		// top of the main run (46+1), never replace it (which collapsed to 1).
+		handleStreamLine(`{"type":"result","subtype":"success","session_id":"sess-multi","result":"final report","num_turns":1,"duration_ms":4000,"total_cost_usd":0.6,"usage":{"input_tokens":60691,"cache_read_input_tokens":0,"output_tokens":1814}}`, metaPath, eventsPath, meta, state)
+
+		loaded := readMeta(t, metaPath)
+		if got := numVal(loaded.Usage["num_turns"]); got != 47 {
+			t.Errorf("expected num_turns 46+1 = 47, got %v", got)
+		}
+		if got := usageInt(loaded.Usage, usageTokens); got != 210426 {
+			t.Errorf("expected input_tokens 149735+60691 = 210426, got %d", got)
+		}
+		if got := usageInt(loaded.Usage, usageCacheRead); got != 3849075 {
+			t.Errorf("expected cache_read_input_tokens 3849075, got %d", got)
+		}
+		if got := usageInt(loaded.Usage, usageOutput); got != 55828 {
+			t.Errorf("expected output_tokens 54014+1814 = 55828, got %d", got)
+		}
+	})
+
+	t.Run("seen message ids floor the reported num_turns", func(t *testing.T) {
+		dir := t.TempDir()
+		metaPath := filepath.Join(dir, "floor.meta.json")
+		eventsPath := filepath.Join(dir, "floor.events.jsonl")
+		meta := &Meta{RunID: "floor", Label: "Floor", Status: "running", StartedAt: isoNow()}
+		if err := writeMeta(metaPath, meta); err != nil {
+			t.Fatal(err)
+		}
+		state := newStreamState()
+		state.progressWriter = &safeBuffer{}
+		state.startTime = time.Now()
+
+		for _, id := range []string{"msg_1", "msg_2", "msg_3", "msg_4"} {
+			handleStreamLine(`{"type":"assistant","session_id":"sess-floor","message":{"id":"`+id+`","content":[{"type":"text","text":"x"}]}}`, metaPath, eventsPath, meta, state)
+		}
+		handleStreamLine(`{"type":"result","subtype":"success","session_id":"sess-floor","result":"ok","num_turns":1,"duration_ms":1000,"usage":{"input_tokens":10,"output_tokens":5}}`, metaPath, eventsPath, meta, state)
+
+		loaded := readMeta(t, metaPath)
+		if got := numVal(loaded.Usage["num_turns"]); got != 4 {
+			t.Errorf("expected the 4 seen message ids to floor num_turns at 4, got %v", got)
+		}
+	})
+
+	t.Run("numVal coerces every counter type", func(t *testing.T) {
+		cases := []struct {
+			in   interface{}
+			want float64
+		}{
+			{float64(3.5), 3.5},
+			{int(46), 46},
+			{int64(7), 7},
+			{json.Number("12"), 12},
+			{nil, 0},
+			{"not a number", 0},
+		}
+		for _, tc := range cases {
+			if got := numVal(tc.in); got != tc.want {
+				t.Errorf("numVal(%#v) = %v, want %v", tc.in, got, tc.want)
+			}
+		}
+	})
+}
+
+// While a local-basalt Pup streams, intermediate assistant events carry
+// output_tokens: 0; the real count only appears in the final result. The live
+// meta must show a chars/4 estimate of the thinking/text/tool_use content
+// (flagged as estimated) instead of a flat zero, and the result must replace
+// it with the authoritative figure.
+func TestLiveOutputTokensEstimatedWhenStreamingZeroThenAuthoritativeOnResult(t *testing.T) {
+	dir := t.TempDir()
+	metaPath := filepath.Join(dir, "live-out.meta.json")
+	eventsPath := filepath.Join(dir, "live-out.events.jsonl")
+	meta := &Meta{RunID: "live-out", Label: "Live output", Status: "running", StartedAt: isoNow()}
+	if err := writeMeta(metaPath, meta); err != nil {
+		t.Fatal(err)
+	}
+	state := newStreamState()
+	state.progressWriter = &safeBuffer{}
+	state.startTime = time.Now()
+
+	handleStreamLine(`{"type":"system","subtype":"thinking_tokens","estimated_tokens_delta":250}`, metaPath, eventsPath, meta, state)
+
+	longThinking := strings.Repeat("t", 400)
+	longText := strings.Repeat("e", 800)
+	longPath := strings.Repeat("p", 50)
+	for _, id := range []string{"msg_c1", "msg_c2"} {
+		line := `{"type":"assistant","session_id":"sess-live","message":{"id":"` + id + `","usage":{"input_tokens":34076,"output_tokens":0},"content":[` +
+			`{"type":"thinking","thinking":"` + longThinking + `"},` +
+			`{"type":"text","text":"` + longText + `"},` +
+			`{"type":"tool_use","name":"Read","input":{"file_path":"` + longPath + `"}}]}}`
+		handleStreamLine(line, metaPath, eventsPath, meta, state)
+	}
+	state.flushIncrementalMeta(metaPath, meta, true)
+
+	loaded := readMeta(t, metaPath)
+	if got, ok := loaded.Usage["output_tokens_estimated"].(bool); !ok || !got {
+		t.Errorf("expected output_tokens_estimated true while streaming output_tokens: 0, got %v", loaded.Usage["output_tokens_estimated"])
+	}
+	if got := usageInt(loaded.Usage, usageOutput); got <= 250 {
+		t.Errorf("expected an estimated output_tokens above the 250 thinking delta (thinking + text/tool_use), got %d", got)
+	}
+
+	// The final result carries the authoritative count: it replaces the
+	// estimate and clears the flag.
+	handleStreamLine(`{"type":"result","subtype":"success","session_id":"sess-live","result":"ok","num_turns":2,"duration_ms":30000,"usage":{"input_tokens":68152,"output_tokens":912}}`, metaPath, eventsPath, meta, state)
+
+	loaded = readMeta(t, metaPath)
+	if got, ok := loaded.Usage["output_tokens_estimated"].(bool); !ok || got {
+		t.Errorf("expected output_tokens_estimated false once the authoritative result arrived, got %v", loaded.Usage["output_tokens_estimated"])
+	}
+	if got := usageInt(loaded.Usage, usageOutput); got != 912 {
+		t.Errorf("expected the authoritative output_tokens 912, got %d", got)
+	}
+}
+
 func TestRunHeartbeatEmitsWhenIdleThenStops(t *testing.T) {
 	var buf safeBuffer
 	state := newStreamState()
