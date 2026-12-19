@@ -1,6 +1,6 @@
 # Levels of investment
 
-wolfepack can run at three levels. Each adds structure, coordination cost and token spend, and
+wolfepack can run at four levels. Each adds structure, coordination cost and token spend, and
 each buys more parallel output. Start at the lowest level that fits the work, and move up when the
 signals in "When to move up" appear. Moving back down is fine too.
 
@@ -13,17 +13,17 @@ twice. Alphas also check idle Betas first and have **full authority to spawn add
 whenever parallel streams or splitting the workload speeds delivery — no need to ask the human owner
 first.
 
-| | **Individual Contributor** | **Pack Lead (Alpha + Pups)** | **Director (Alpha + Beta + Pups)** |
-| --- | --- | --- | --- |
-| Shape | Wolfe (Alpha) coordinates and reviews, with short-lived Pup helpers doing the builds | Alpha as team lead over Pup builders and reviewers | Alpha as Director over named teams, each led by a **Beta** agent |
-| Parallel streams | 1 (plus a Pup helper at a time) | 2–4 cards at once | 3–8 teams, each with 1–4 cards |
-| Board | One board | One board, the full workflow | A company board plus one board per team |
-| Who merges | Alpha (Wolfe) | Alpha (Wolfe) | Beta agents; Alpha merges cross-team and production changes |
-| Reviews | Alpha reviews the diff; a top-tier reviewer for risky changes | By risk (CLAUDE.md §6) | One dual-lens top-tier reviewer per risky PR, run by the team's Beta (experiment v1) |
-| Planning | A to-do list | Ready list order, the night queue | OKRs per team per cycle, the weekly operation review |
-| Reporting to the human owner | The answer, in chat | A status table at checkpoints | Morning report, team health, weekly OKR review |
-| Rough cost | Lowest: one context, few spawns | Moderate: Pups and reviewers per card | Highest: Beta contexts on top of Pups and reviewers |
-| Main limit | Your own time | Alpha's context and review queue | Coordination: shared files, conflicts, the Alpha's attention |
+| | **Individual Contributor** | **Pack Lead (Alpha + Pups)** | **Director (Alpha + Beta + Pups)** | **Den Lead (Meta-Alpha over Project Alphas)** |
+| --- | --- | --- | --- | --- |
+| Shape | Wolfe (Alpha) coordinates and reviews, with short-lived Pup helpers doing the builds | Alpha as team lead over Pup builders and reviewers | Alpha as Director over named teams, each led by a **Beta** agent | One **Den Lead** (`WOLFEDEN_SCOPE=den`) coordinating multiple isolated **Project Lead Alphas** across WolfeDen |
+| Parallel streams | 1 (plus a Pup helper at a time) | 2–4 cards at once | 3–8 teams, each with 1–4 cards | Multiple independent repos / Project Packs in parallel |
+| Board | One board | One board, the full workflow | A company board plus one board per team | Per-project boards plus cross-project queue & global `#bridge` log |
+| Who merges | Alpha (Wolfe) | Alpha (Wolfe) | Beta agents; Alpha merges cross-team and production changes | Project Betas/Alphas merge within each repo; Den Lead coordinates cross-repo order & escalates CEO-only decisions |
+| Reviews | Alpha reviews the diff; a top-tier reviewer for risky changes | By risk (CLAUDE.md §6) | One dual-lens top-tier reviewer per risky PR, run by the team's Beta (experiment v1) | Each Project Pack runs its own reviews; Den Lead resolves cross-project contract & Tier-2 permission blockers |
+| Planning | A to-do list | Ready list order, the night queue | OKRs per team per cycle, the weekly operation review | Cross-project master queue, shared dependency sequencing, and global burn/quota balancing |
+| Reporting to the human owner | The answer, in chat | A status table at checkpoints | Morning report, team health, weekly OKR review | Single unified cross-project status, burn/health rollup, and Tier-3 escalations to the Human CEO |
+| Rough cost | Lowest: one context, few spawns | Moderate: Pups and reviewers per card | High: Beta contexts on top of Pups and reviewers | Scales across repos; saves CEO attention and prevents cross-repo deadlock |
+| Main limit | Your own time | Alpha's context and review queue | Coordination: shared files, conflicts, the Alpha's attention | Cross-project coupling and CEO-only Tier-3/billing gates |
 
 ## Individual Contributor
 
@@ -106,6 +106,49 @@ failed twice; in Low-Spend Mode Betas stay parked and Alpha still delegates to P
 - the weekly operation review with OKR scores and paired indicators;
 - team reviews at each cycle's end, with lessons added to `knowledge/`.
 
+## Den Lead (Meta-Alpha over Project Alphas)
+
+**What it is.** Above individual Project Lead Alphas sits a single **Den Lead (Meta-Alpha)** operating
+at WolfeDen's **All Projects** level (`WOLFEDEN_SCOPE=den`, stored in `~/.wolfepack/den-lead.json`)
+rather than inside any one repository. The Den Lead has global read visibility across every project's
+health, sessions, spend/burn, fence warnings, pending approvals, and Bridge Log, and delivers a single
+unified status report to the Human CEO.
+
+**Project Alpha sovereignty.** The Den Lead coordinates other projects **through their Project Lead
+Alphas via `#<slug>` Bridge** — never bypassing a live Project Alpha to micromanage its Betas or Pups.
+Direct cross-project replies or Beta/Pup launches are guarded by `only_when_no_live_lead`: if a project
+has a live Lead Alpha seat, WolfeDen returns `403 live_lead_seat_exists`; direct wake is permitted only
+when that project's Lead Alpha seat is offline (and is audited in `bridge-log.jsonl` as
+`den_direct_wake`). Project Alphas escalate cross-project blockers or Tier-2 permission prompts upward
+via the reserved **`#den`** Bridge target.
+
+**Cross-project Tier-2 permission solver.** When a Project Alpha (or its Betas/Pups) hits a routine
+**Tier-2** permission prompt, rule gap, or safe extra-directory need on a non-`human_only` project, the
+Den Lead can inspect `GET /api/approvals` and resolve it without interrupting the Human CEO — while
+**Tier-3 Human-Only guardrails** (secrets/credentials, safety checks, destructive/external commands,
+`human_only` projects, and Model Stack switches) stay strictly CEO-only (`403 human_approval_required`).
+
+**Skip-level privacy.** Just as Alphas never peek into private Human ↔ Beta skip-levels, the Den Lead
+never peeks into private Human ↔ Project Alpha skip-levels unless invited.
+
+**Use it when:**
+- two or more independent repositories / Project Packs are active in parallel;
+- cross-project dependencies or Tier-2 Alpha permission deadlocks keep pulling the Human CEO back in;
+- you want a dedicated Project Lead Alpha for each repo (including `wolfepack` itself) without one
+  Alpha dual-hatting repo execution and portfolio coordination.
+
+**Setup:**
+1. Configure Den Lead in WolfeDen **Settings → Den Lead** (or `PATCH /api/den-lead`) with an Alpha
+   persona, live thread or auto-launch seat, and model stack;
+2. Ensure each active repo has its own Project Pack and Lead Alpha seat;
+3. Use `#<slug>` for Den Lead → Project Alpha steering and `#den` for Project Alpha → Den Lead
+   escalations (`skills/project-bridge/SKILL.md`).
+
+**Rituals:**
+- unified cross-project status & burn/health rollup for the Human CEO;
+- clearing cross-project Tier-2 approval queues (`GET /api/approvals`) so Project Alphas stay unblocked;
+- sequencing cross-repo contract changes through `#<slug>` Bridge memos and dispatches.
+
 ## When to move up, and down
 
 - **Individual Contributor to Pack Lead:** the Ready list grows faster than one stream can drain it,
@@ -115,6 +158,10 @@ failed twice; in Low-Spend Mode Betas stay parked and Alpha still delegates to P
   - more than about 4 cards are in flight at once;
   - two streams keep touching the same files;
   - the human asks for per-team visibility.
+- **Director to Den Lead:**
+  - multiple independent Project Packs are active in parallel;
+  - cross-project dependencies, quota balancing, or Tier-2 Alpha permission blocks need a portfolio-level
+    coordinator above individual Project Alphas.
 - **Moving back down:** a team's work is finished (hold its wrap party, below, then archive its Beta and keep its
   board for history); the budget tightens; or most remaining work touches one area (merge the teams).
   Structure should follow the work.

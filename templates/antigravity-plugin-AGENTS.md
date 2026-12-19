@@ -67,6 +67,22 @@ Applies to **ALL Alphas** across Claude Code, Antigravity, and Codex:
 - **Do NOT over-spawn:** Never keep spawning additional Betas or Pups far over the configured limit.
 - **Queue + Drain when at/near the limit:** When the pack is at or near the limit and new asks arrive, **queue** the new asks clearly, **begin working on them yourself** (scoping, design, prep, or direct implementation of unblocked work), and **delegate queued items to Betas/Pups as active slots free up**.
 
+## 6. Level 4 Den Lead & `#den` Escalation
+
+- **Project Alphas -> Den Lead (`#den`):** Escalate cross-project dependencies, portfolio blockers, or
+  Tier-2 permission deadlocks to the Den Lead via the reserved `#den` Bridge target
+  (`POST /api/projects/den/bridge/inbox` by default; `/dispatch` only when blocked right now).
+- **Den Lead sovereignty (`only_when_no_live_lead`):** The Den Lead (`WOLFEDEN_SCOPE=den`) has global
+  read visibility across projects but steers projects through their Lead Alphas via `#<slug>` Bridge.
+  Direct cross-project replies or Beta/Pup launches are refused (`403 live_lead_seat_exists`) whenever
+  a project has a live Lead Alpha seat; offline direct wakes are audited in `bridge-log.jsonl` as
+  `den_direct_wake`.
+- **Cross-project Tier-2 permission solver:** The Den Lead may resolve cross-project Tier-2 permission
+  approvals (`GET /api/approvals`, `POST /api/sessions/<id>/approvals/<req_id>`) and manage safe
+  project rules/presets/`extra_dirs` on non-`human_only` projects. **Tier-3 secrets, safety checks,
+  destructive/external commands, `human_only` projects, Model Stack switches, and `/api/den-lead`
+  mutations remain strictly Human CEO only** (`403 human_approval_required`).
+
 ## Fast Escalation (No Wheel-Spinning)
 
 A stuck agent that keeps retrying the same failing command burns the whole team's budget and delays every

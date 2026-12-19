@@ -31,6 +31,10 @@ import projects as _projects
 BRIDGE_LOG_PATH = pathlib.Path.home() / ".wolfepack" / "bridge-log.jsonl"
 _DEFAULT_BRIDGE_LOG_PATH = BRIDGE_LOG_PATH
 
+DEN_PROJECT_ID = "den"
+DEN_PROJECT_SLUG = "den"
+DEN_PROJECT_NAME = "WolfeDen (Den Lead)"
+
 VALID_MODES = ("inbox", "dispatch")
 VALID_KINDS = ("question", "bug_report", "request", "handoff", "fyi")
 VALID_PRIORITIES = ("low", "normal", "high", "urgent")
@@ -210,13 +214,31 @@ def reset_cooldown_cache() -> None:
 # ---------------------------------------------------------------------------
 
 
-def resolve_project_target(target, *, path=None, projects_dir=None):
-    """Resolve ``"#wolfepack"`` / ``"wolfepack"`` / ``"proj_a1b2c3d4"`` to a project dict."""
+def build_den_virtual_project(*, path=None, projects_dir=None, den_lead_path=None) -> dict:
+    """Return the synthetic project record backing the reserved ``#den`` bridge target."""
+    dl = _projects.load_den_lead(path=path, projects_dir=projects_dir, den_lead_path=den_lead_path)
+    return {
+        "id": DEN_PROJECT_ID,
+        "slug": DEN_PROJECT_SLUG,
+        "name": DEN_PROJECT_NAME,
+        "is_den_virtual": True,
+        "status": "active",
+        "lead_alpha_handle": dl.get("alpha_handle"),
+        "lead_thread_id": dl.get("thread_id"),
+        "model_stack_id": dl.get("model_stack_id") or _projects.DEFAULT_MODEL_STACK_ID,
+        "bridge_policy": dict(_projects.DEFAULT_BRIDGE_POLICY),
+    }
+
+
+def resolve_project_target(target, *, path=None, projects_dir=None, den_lead_path=None):
+    """Resolve ``"#den"`` / ``"#wolfepack"`` / ``"wolfepack"`` / ``"proj_a1b2c3d4"`` to a project dict."""
     raw = str(target or "").strip()
     while raw.startswith("#"):
         raw = raw[1:].strip()
     if not raw:
         return None
+    if raw.lower() == DEN_PROJECT_SLUG:
+        return build_den_virtual_project(path=path, projects_dir=projects_dir, den_lead_path=den_lead_path)
     state = _projects.load_projects_state(path=path, projects_dir=projects_dir)
     projects = state.get("projects") or []
     match = next((p for p in projects if str(p.get("id") or "") == raw), None)
@@ -603,6 +625,37 @@ def reply_bridge_message(
 # ---------------------------------------------------------------------------
 
 
+def record_den_direct_wake(
+    *,
+    to_project_id,
+    to_project_name="",
+    to_thread_id="",
+    from_alpha_handle="",
+    from_thread_id="",
+    detail="",
+    projects_dir=None,
+    log_path=None,
+) -> dict:
+    """Append a ``mode: "den_direct_wake"`` audit entry to ``bridge-log.jsonl``."""
+    entry = {
+        "event": "den_direct_wake",
+        "mode": "den_direct_wake",
+        "id": "brg_" + uuid.uuid4().hex[:10],
+        "from_project_id": DEN_PROJECT_ID,
+        "from_project_name": DEN_PROJECT_NAME,
+        "from_alpha_handle": str(from_alpha_handle or "").strip(),
+        "from_thread_id": str(from_thread_id or "").strip(),
+        "to_project_id": str(to_project_id or "").strip(),
+        "to_project_name": str(to_project_name or to_project_id or "").strip(),
+        "to_thread_id": str(to_thread_id or "").strip(),
+        "detail": str(detail or "").strip()[:400],
+        "created_at": _now_iso(),
+    }
+    with _BRIDGE_LOCK:
+        _append_log_unlocked(entry, log_path=log_path, projects_dir=projects_dir)
+    return copy.deepcopy(entry)
+
+
 def list_bridge_log(*, limit=100, project_id=None, log_path=None, projects_dir=None) -> list:
     """Return the global bridge audit feed newest-first, optionally scoped to one project."""
     cap = _limit_of(limit)
@@ -688,6 +741,9 @@ __all__ = [
     "BridgeError",
     "BridgeLimitError",
     "BridgePolicyError",
+    "DEN_PROJECT_ID",
+    "DEN_PROJECT_NAME",
+    "DEN_PROJECT_SLUG",
     "INBOX_SCHEMA_VERSION",
     "MAX_BODY_LEN",
     "MAX_INBOX_MESSAGES",
@@ -699,6 +755,7 @@ __all__ = [
     "VALID_PRIORITIES",
     "VALID_REPLY_STATUSES",
     "VALID_STATUSES",
+    "build_den_virtual_project",
     "check_bridge_policy",
     "create_bridge_message",
     "format_dispatch_envelope",
@@ -708,6 +765,7 @@ __all__ = [
     "list_bridge_log",
     "list_inbox",
     "normalize_bridge_payload",
+    "record_den_direct_wake",
     "reply_bridge_message",
     "reset_cooldown_cache",
     "resolve_project_target",

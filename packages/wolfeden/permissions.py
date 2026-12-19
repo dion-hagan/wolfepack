@@ -2158,8 +2158,10 @@ def add_project_permission_rule(
                         "matched_preset": "",
                         "actor_thread_id": rule_rec["added_by_thread_id"],
                         "actor_tier": rule_rec["added_by_tier"],
+                        "actor_handle": rule_rec["added_by_handle"],
                         "rule_id": rule_rec["id"],
                         "rule": clean_rule,
+                        "reason": rule_rec["reason"],
                         "detail": rule_rec["reason"],
                     }
                 )
@@ -2176,6 +2178,7 @@ def revoke_project_permission_rule(
     *,
     actor_thread_id=None,
     actor_tier="human",
+    actor_handle="",
     projects_dir=None,
 ) -> dict:
     """Remove one delegated rule by id, with an audit entry. Raises LookupError when absent."""
@@ -2199,6 +2202,7 @@ def revoke_project_permission_rule(
                     "matched_rule_id": target_id,
                     "actor_thread_id": str(actor_thread_id or "").strip(),
                     "actor_tier": str(actor_tier or "human").strip().lower(),
+                    "actor_handle": str(actor_handle or "").strip().lower(),
                     "rule_id": target_id,
                     "rule": str(removed.get("rule") or ""),
                 }
@@ -2224,9 +2228,11 @@ def _normalize_project_audit_entry(entry) -> dict:
         "session_key": str(src.get("session_key") or ""),
         "actor_thread_id": str(src.get("actor_thread_id") or ""),
         "actor_tier": str(src.get("actor_tier") or ""),
+        "actor_handle": str(src.get("actor_handle") or "").strip().lower(),
         "rule_id": str(src.get("rule_id") or ""),
         "rule": str(src.get("rule") or ""),
-        "detail": str(src.get("detail") or "")[:300],
+        "reason": str(src.get("reason") or src.get("detail") or "")[:300],
+        "detail": str(src.get("detail") or src.get("reason") or "")[:300],
     }
 
 
@@ -3267,6 +3273,22 @@ def can_agent_approve_project_request(project, caller, pending_entry, *, action=
             "human_approval_required",
             "Tier 3 safety/secret/out-of-fence requests require Human/CEO approval",
         )
+
+    if tier == "den_lead":
+        if caller_d.get("can_solve_alpha_permissions") is False:
+            return (
+                False,
+                "den_lead_permission_solver_disabled",
+                "Den Lead cross-project permission solving is disabled",
+            )
+        if isinstance(project, dict):
+            delegation = project.get("permission_delegation")
+            if not isinstance(delegation, dict):
+                delegation = {}
+            mode = str(delegation.get("mode") or "beta_delegated").strip().lower()
+            if mode == "human_only":
+                return (False, "human_approval_required", "Project permission delegation is set to human_only")
+        return (True, "ok", "")
 
     if not isinstance(project, dict) or str(caller_d.get("project_id") or "") != str(project.get("id") or ""):
         return (False, "cross_project_denied", "Approver does not belong to the target thread's project")

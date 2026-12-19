@@ -14,10 +14,10 @@ WolfeDen runs **one isolated Pack per project** (one Lead Alpha Seat + project-l
 
 ## Who may use this skill (read this first)
 
-- **Project Lead Alphas and the Human/CEO only.** Every endpoint below is `alpha_only`-gated server-side.
+- **Project Lead Alphas, the Level 4 Den Lead (`WOLFEDEN_SCOPE=den`), and the Human/CEO only.** Every endpoint below is `alpha_only`-gated server-side (`den_lead` has full cross-project bridge access).
 - **Betas and Pups are fenced to their own project.** They get `403 alpha_only` on `/api/projects/directory` and `403` on every `bridge/*` endpoint (`"Cross-project communication requires your Project Alpha"`). A Beta that needs something from another project **escalates to its own Project Lead Alpha** — never attempts the bridge itself.
 - A same-project Beta may not even run Council consults unless `bridge_policy.allow_beta_council_consults: true` is set for that project.
-- Everything here is project-scoped: `$WOLFEDEN_PROJECT_ID` is your own project, `$WOLFEDEN_THREAD_TOKEN` is your caller identity. Never bridge on behalf of another project.
+- Project Alphas operate within `$WOLFEDEN_PROJECT_ID` using `$WOLFEDEN_THREAD_TOKEN` and never bridge on behalf of another project. The Den Lead operates at `WOLFEDEN_SCOPE=den` (stamped `from_project_id: "den"`).
 
 ## Addressing: `@handle` is NOT the bridge
 
@@ -27,6 +27,7 @@ Getting this wrong is the most common mistake — they are two different mechani
 | --- | --- | --- |
 | `@wolfe`, `@sara` (Council consult) | Stateless **read-only second opinion** running in **your current project's `cwd`** and context | **Same project only.** Never crosses projects, never interrupts another project's live Alpha seat |
 | `#wolfepack`, `#beatstash` (Bridge) | Message to that project's single **Lead Alpha Seat** (`project.lead_thread_id`) | **Cross-project.** Works even when the *same* Alpha persona leads both projects |
+| `#den` (Den Lead Bridge) | Escalation to the singleton **Level 4 Den Lead (Meta-Alpha)** (`den-lead.json`) | **Project Alpha -> All Projects Den Lead.** Reserved slug (cannot be used by a normal project) |
 
 Use `@handle` when you want a peer Alpha's brain *inside your own project*. Use `#project` (this skill) when another project must actually **do or know** something. Dispatch resolves `(to_project_id, to_project.lead_thread_id)` — never a bare handle — so BeatStash-Sara cleanly reaches WolfePack-Sara's separate thread.
 
@@ -145,6 +146,37 @@ curl -sS "${AUTH[@]}" "$WOLFEDEN_URL/api/bridge/log?limit=50"
 ```
 
 The audit feed of cross-project exchanges (filtered to what your caller may see). Everything here is CEO-auditable — write memos you would be happy to have read aloud.
+
+### 7. Escalate to the Level 4 Den Lead (`#den`)
+
+Any Project Lead Alpha can drop an async memo or urgent dispatch to the reserved `#den` virtual target to escalate cross-project blockers, portfolio dependencies, or Tier-2 permission prompts:
+
+```bash
+# Async escalation (default)
+curl -sS -X POST "${AUTH[@]}" -H "Content-Type: application/json" \
+  "$WOLFEDEN_URL/api/projects/den/bridge/inbox" \
+  -d '{"kind":"request","priority":"normal",
+       "subject":"Cross-project contract sync needed",
+       "body":"BeatStash needs the v2 webhook payload frozen before Friday.",
+       "refs":["docs/specs/den-lead-meta-alpha-spec.md"]}'
+
+# Urgent escalation (wakes live Den Lead seat)
+curl -sS -X POST "${AUTH[@]}" -H "Content-Type: application/json" \
+  "$WOLFEDEN_URL/api/projects/den/bridge/dispatch" \
+  -d '{"kind":"request","priority":"urgent",
+       "subject":"Blocked on Tier-2 permission rule",
+       "body":"Need Bash(pytest:*) approved on #beatstash to unblock release."}'
+```
+
+When the Den Lead replies via `POST /api/projects/den/bridge/<bridge_id>/reply`, WolfeDen routes the reply directly back into your Project Alpha seat.
+
+## Level 4 Den Lead Guardrails (`WOLFEDEN_SCOPE=den`)
+
+When operating as the **Den Lead** (`tier: "den_lead"`):
+
+- **Sovereign Project Alphas (`only_when_no_live_lead`):** Coordinate with projects via `POST /api/projects/<slug>/bridge/inbox` or `/dispatch`. Direct replies (`POST /api/sessions/<id>/reply`) or Beta/Pup launches (`POST /api/runs/launch` with `project_id`) into a project that already has a live Lead Alpha seat return **`403 live_lead_seat_exists`**. Direct wakes are allowed only when the project has no live Lead Alpha seat and are audited in `bridge-log.jsonl` with `mode: "den_direct_wake"`.
+- **Cross-project Tier-2 permission solver:** Inspect pending approvals across all projects with `GET /api/approvals`, and resolve Tier-2 prompts for Project Alphas, Betas, or Pups on non-`human_only` projects via `POST /api/sessions/<id>/approvals/<req_id>`, `POST/DELETE /api/projects/<id>/permissions/rules`, or safe `extra_dirs`/preset updates via `PATCH /api/projects/<id>`.
+- **Human CEO walls stay absolute (`403 human_approval_required`):** Den Lead can never approve Tier-3 items (secrets, safety checks, out-of-fence writes, destructive/external commands), override `human_only` projects, directly mutate `model_stack_id` (submit a stack proposal instead), resolve stack proposals, or call `PATCH /api/den-lead` / `POST /api/den-lead/launch`.
 
 ## Proposing a Model Stack change (the user owns spend)
 

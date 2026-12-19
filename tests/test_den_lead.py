@@ -1,0 +1,982 @@
+"""Hermetic unit and HTTP API tests for Level 4: Den Lead (Meta-Alpha).
+
+Covers M1 requirements from docs/specs/den-lead-meta-alpha-spec.md:
+- den-lead.json atomic store, promotion unbinding, and reserved '#den' slug
+- tier='den_lead' caller resolution, token persistence, WOLFEDEN_SCOPE=den,
+  and auto-rotation rebinding
+- Global read-all endpoints + GET /api/approvals
+- Direct-wake guardrail (only_when_no_live_lead) on /reply and /runs/launch
+  plus den_direct_wake audit log entries
+- Cross-project Tier-2 permission solver (preserving Tier-3 & human_only)
+- '#den' virtual bridge target round-trip & /api/den-lead endpoints
+"""
+
+import http.client
+import json
+import os
+import pathlib
+import sys
+import tempfile
+import threading
+import unittest
+from unittest import mock
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+if str(ROOT / "packages" / "wolfeden") not in sys.path:
+    sys.path.insert(0, str(ROOT / "packages" / "wolfeden"))
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from tests._isolation import install_test_sandbox  # noqa: E402
+
+install_test_sandbox()
+
+import bridge as _bridge  # noqa: E402
+import council as _council
+import permissions as _permissions
+import projects as _projects
+import providers as _providers
+import server as _server
+
+
+class _FakeWarmWorker:
+    """Minimal live worker stub for testing mid-turn approval resolution."""
+
+    def __init__(self, worker_id="w-den-1"):
+        self.worker_id = worker_id
+        self.responses = []
+        self._alive = True
+
+    def is_alive(self):
+        return self._alive
+
+    def send_control_response(
+        self,
+        request_id,
+        *,
+        allow,
+        raw_input=None,
+        updated_permissions=None,
+        deny_message="",
+    ):
+        self.responses.append({
+            "request_id": request_id,
+            "allow": allow,
+            "raw_input": raw_input,
+            "updated_permissions": updated_permissions,
+            "deny_message": deny_message,
+        })
+
+
+class _HermeticDenLeadMixin:
+    """Isolated temp WolfeDen HTTP server with stubbed launches and sessions."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = pathlib.Path(self._tmp.name)
+        self.projects_path = self.tmp / "wolfeden-projects.json"
+        self.projects_dir = self.tmp / "projects"
+        self.den_lead_path = self.tmp / "den-lead.json"
+        self.bridge_log_path = self.tmp / "bridge-log.jsonl"
+        self.tokens_path = self.tmp / "runtime-tokens.json"
+        self.config_path = self.tmp / "wolfeden.json"
+        self.alphas_path = self.tmp / "wolfeden-alphas.json"
+        self.profiles_path = self.tmp / "wolfeden-profiles.json"
+        self.runs_dir = self.tmp / "runs"
+        self.runs_dir.mkdir(parents=True, exist_ok=True)
+        self.repo_a = self.tmp / "repo-alpha"
+        self.repo_b = self.tmp / "repo-beta"
+        self.extra_ok = self.tmp / "extra-shared"
+        for d in (self.repo_a, self.repo_b, self.extra_ok):
+            d.mkdir(parents=True, exist_ok=True)
+        (self.repo_a / ".git").mkdir()
+
+        self.config_path.write_text(
+            json.dumps({
+                "default_cwd": str(self.repo_a),
+                "warm_sessions_enabled": False,
+                "auto_rotate_enabled": True,
+                "auto_rotate_max_compactions": 2,
+                "archived_ids": [],
+                "pinned_ids": [],
+            }, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        self.alphas_path.write_text(
+            json.dumps({
+                "alphas": [
+                    {"handle": "sara", "name": "Sara", "model": "claude-opus", "pack_id": "claude"},
+                    {"handle": "torin", "name": "Torin", "model": "antigravity-pro", "pack_id": "neon"},
+                    {"handle": "wolfe", "name": "Wolfe", "model": "claude-opus", "pack_id": "claude"},
+                ]
+            }, indent=2) + "\n",
+            encoding="utf-8",
+        )
+
+        self._saved = {
+            "PROJECTS_PATH": _projects.PROJECTS_PATH,
+            "PROJECTS_DIR": _projects.PROJECTS_DIR,
+            "DEN_LEAD_PATH": _projects.DEN_LEAD_PATH,
+            "BRIDGE_LOG_PATH": _bridge.BRIDGE_LOG_PATH,
+            "RUNTIME_TOKENS_PATH": _server.RUNTIME_TOKENS_PATH,
+            "WOLFEDEN_CONFIG_PATH": _server.WOLFEDEN_CONFIG_PATH,
+            "RUNS_DIR": _server.RUNS_DIR,
+            "ALPHAS_PATH": _council.ALPHAS_PATH,
+            "PROFILES_PATH": _providers.PROFILES_PATH,
+            "DEMO_MODE": _server.DEMO_MODE,
+        }
+        _projects.PROJECTS_PATH = self.projects_path
+        _projects.PROJECTS_DIR = self.projects_dir
+        _projects.DEN_LEAD_PATH = self.den_lead_path
+        _bridge.BRIDGE_LOG_PATH = self.bridge_log_path
+        _server.RUNTIME_TOKENS_PATH = self.tokens_path
+        _server.WOLFEDEN_CONFIG_PATH = self.config_path
+        _server.RUNS_DIR = self.runs_dir
+        _council.ALPHAS_PATH = self.alphas_path
+        _providers.PROFILES_PATH = self.profiles_path
+        _server.DEMO_MODE = False
+        _server._reset_runtime_tokens_cache()
+        _bridge.reset_cooldown_cache()
+
+        self._env_backup = {
+            k: os.environ.pop(k, None)
+            for k in (
+                "WOLFEPACK_PROJECTS_DIR",
+                "WOLFEPACK_DEN_LEAD_PATH",
+                "WOLFEPACK_BRIDGE_LOG_PATH",
+                "WOLFEPACK_RUNTIME_TOKENS_PATH",
+            )
+        }
+
+        self.delivered_bridge_msgs = []
+        self.launched_workers = []
+        self._workers_by_session = {}
+
+        def _fake_launch_worker(model, cwd, mode, run_id, label, task_file, **kwargs):
+            self.launched_workers.append({
+                "model": model,
+                "cwd": cwd,
+                "mode": mode,
+                "run_id": run_id,
+                "label": label,
+                "kwargs": kwargs,
+            })
+            meta_p = self.runs_dir / f"{run_id}.meta.json"
+            if not meta_p.exists():
+                meta_p.write_text(
+                    json.dumps({
+                        "run_id": run_id,
+                        "label": label or run_id,
+                        "role": kwargs.get("role") or "pup",
+                        "model": model,
+                        "cwd": cwd,
+                        "permission_mode": mode,
+                        "status": "done",
+                        "started_at": "2026-12-19T00:00:00Z",
+                        "updated_at": "2026-12-19T00:00:01Z",
+                    }, indent=2) + "\n",
+                    encoding="utf-8",
+                )
+            proc = mock.MagicMock()
+            proc.pid = 42424
+            return proc
+
+        def _fake_deliver(thread_id, message_text, *, is_bridge_reply=False):
+            self.delivered_bridge_msgs.append({
+                "thread_id": thread_id,
+                "message_text": message_text,
+                "is_bridge_reply": is_bridge_reply,
+            })
+            return True, ""
+
+        self._patches = [
+            mock.patch.object(_server, "_launch_worker", side_effect=_fake_launch_worker),
+            mock.patch.object(_server, "_deliver_bridge_message_to_thread", side_effect=_fake_deliver),
+            mock.patch.object(_server, "_capture_turn_checkpoint_safe", return_value=None),
+            mock.patch.object(_server, "_find_claude_exe", return_value=None),
+            mock.patch.object(_server, "_list_claude_sessions", return_value=[]),
+            mock.patch.object(
+                _server._WARM_POOL,
+                "get_worker",
+                side_effect=lambda sk: self._workers_by_session.get(sk),
+            ),
+            mock.patch.object(_server._WARM_POOL, "is_busy", return_value=False),
+            mock.patch.object(_server._WARM_POOL, "stop", return_value=None),
+            mock.patch.object(
+                _providers,
+                "resolve_execution_route",
+                side_effect=lambda model, routing_policy=None: {
+                    "effective_model": model,
+                    "resolved_route": model,
+                    "transport": "openrouter_ccr",
+                    "billing_source": "test",
+                    "billing_label": "test",
+                    "fallback_level": 0,
+                    "blocked": False,
+                    "requires_confirmation": False,
+                },
+            ),
+        ]
+        for p in self._patches:
+            p.start()
+
+        self.httpd = _server.WolfeDenServer(("127.0.0.1", 0), _server.WolfeDenHandler)
+        self.port = self.httpd.server_address[1]
+        self._thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self._thread.start()
+
+    def tearDown(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        self._thread.join(timeout=3)
+        for p in reversed(self._patches):
+            p.stop()
+        with _server._APPROVALS._lock:
+            _server._APPROVALS._by_session.clear()
+            _server._APPROVALS._in_flight.clear()
+        for k, v in self._saved.items():
+            if k in ("PROJECTS_PATH", "PROJECTS_DIR", "DEN_LEAD_PATH"):
+                setattr(_projects, k, v)
+            elif k == "BRIDGE_LOG_PATH":
+                _bridge.BRIDGE_LOG_PATH = v
+            elif k == "ALPHAS_PATH":
+                _council.ALPHAS_PATH = v
+            elif k == "PROFILES_PATH":
+                _providers.PROFILES_PATH = v
+            else:
+                setattr(_server, k, v)
+        for k, v in self._env_backup.items():
+            if v is not None:
+                os.environ[k] = v
+        _server._reset_runtime_tokens_cache()
+        _bridge.reset_cooldown_cache()
+        self._tmp.cleanup()
+
+    def _req(self, method, path, body=None, headers=None):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        hdrs = dict(headers or {})
+        raw = None
+        if body is not None:
+            raw = json.dumps(body).encode("utf-8")
+            hdrs.setdefault("Content-Type", "application/json")
+        conn.request(method, path, body=raw, headers=hdrs)
+        resp = conn.getresponse()
+        data = resp.read().decode("utf-8", errors="replace")
+        conn.close()
+        try:
+            parsed = json.loads(data) if data else {}
+        except ValueError:
+            parsed = {"_raw": data}
+        return resp.status, parsed
+
+    def _auth(self, token):
+        return {"Authorization": f"Bearer {token}"}
+
+    def _seed_harness(self, run_id, *, role="pup", status="done", cwd=None, project_id="", label="", compaction_count=0):
+        meta = {
+            "run_id": run_id,
+            "label": label or run_id,
+            "role": role,
+            "model": "deepseek",
+            "cwd": str(cwd or self.repo_a),
+            "permission_mode": "acceptEdits",
+            "status": status,
+            "pid": None,
+            "started_at": "2026-12-19T00:00:00Z",
+            "updated_at": "2026-12-19T00:01:00Z",
+            "finished_at": "2026-12-19T00:01:00Z" if status != "running" else None,
+            "compaction_count": compaction_count,
+            "session_id": "11111111-1111-4111-8111-111111111111",
+        }
+        if project_id:
+            meta["project_id"] = project_id
+        (self.runs_dir / f"{run_id}.meta.json").write_text(
+            json.dumps(meta, indent=2) + "\n", encoding="utf-8"
+        )
+        (self.runs_dir / f"{run_id}.events.jsonl").write_text(
+            json.dumps({"type": "user", "text": "hello", "timestamp": "2026-12-19T00:00:00Z"}) + "\n",
+            encoding="utf-8",
+        )
+        tid = f"harness:{run_id}"
+        if project_id:
+            _projects.assign_thread_project(tid, project_id)
+        return tid
+
+
+class TestDenLeadStoreAndIdentity(_HermeticDenLeadMixin, unittest.TestCase):
+    def test_den_lead_store_unassigns_legacy_project_and_reserved_slug(self):
+        # Reserved '#den' slug cannot be explicitly created or edited onto a project.
+        st, body = self._req("POST", "/api/projects", {"name": "Den Control", "slug": "den", "root_cwd": str(self.repo_a)})
+        self.assertEqual(st, 400, body)
+        self.assertIn("reserved", body.get("error", "").lower())
+
+        # Auto-slugifying a project named "Den" deduplicates cleanly to "den-2".
+        st, body = self._req("POST", "/api/projects", {"name": "Den", "root_cwd": str(self.repo_a)})
+        self.assertEqual(st, 201, body)
+        proj = body["project"]
+        self.assertEqual(proj["slug"], "den-2")
+
+        # Updating explicit slug to "#den" is also rejected.
+        st, body = self._req("PATCH", f"/api/projects/{proj['id']}", {"slug": "#den"})
+        self.assertEqual(st, 400, body)
+        self.assertIn("reserved", body.get("error", "").lower())
+
+        # Promote a thread previously assigned to proj -> clears both thread_projects and lead_thread_id.
+        tid = self._seed_harness("sara-den", role="alpha", project_id=proj["id"])
+        _projects.set_project_lead_seat(proj["id"], lead_alpha_handle="sara", lead_thread_id=tid)
+        old_tok = _server._issue_thread_token(tid, project_id=proj["id"], tier="alpha", alpha_handle="sara")
+
+        st, body = self._req("PATCH", "/api/den-lead", {
+            "alpha_handle": "@sara",
+            "thread_id": tid,
+            "model_stack_id": "neon",
+        })
+        self.assertEqual(st, 200, body)
+        dl = body["den_lead"]
+        self.assertEqual(dl["alpha_handle"], "sara")
+        self.assertEqual(dl["thread_id"], tid)
+        self.assertEqual(dl["model_stack_id"], "neon")
+        self.assertEqual(dl["scope"], "den")
+        self.assertEqual(dl["seat_status"], "idle")
+
+        # Legacy single-project binding was cleared cleanly.
+        proj_after = _projects.get_project(proj["id"])
+        self.assertIsNone(proj_after["lead_thread_id"])
+        tp = _projects.load_projects_state()["thread_projects"]
+        self.assertNotIn(tid, tp)
+
+        # Caller resolution & _thread_env reflect den_lead + WOLFEDEN_SCOPE=den.
+        caller = _server._resolve_caller_from_headers({"Authorization": f"Bearer {old_tok}"})
+        self.assertEqual(caller["tier"], "den_lead")
+        self.assertEqual(caller["project_id"], "")
+        self.assertEqual(caller["scope"], "den")
+        self.assertEqual(caller["alpha_handle"], "sara")
+
+        env = _server._thread_env(tid)
+        self.assertEqual(env.get("WOLFEDEN_SCOPE"), "den")
+        self.assertNotIn("WOLFEDEN_PROJECT_ID", env)
+        self.assertTrue(env.get("WOLFEDEN_THREAD_TOKEN"))
+
+        # Unbinding Den Lead demotes the previous thread's runtime token cleanly.
+        st, body = self._req("PATCH", "/api/den-lead", {"thread_id": None})
+        self.assertEqual(st, 200, body)
+        self.assertIsNone(body["den_lead"]["thread_id"])
+        caller_after = _server._resolve_caller_from_headers({"Authorization": f"Bearer {old_tok}"})
+        self.assertNotEqual(caller_after["tier"], "den_lead")
+
+        # Bind -> rebind -> unbind: neither stale token may still act as den_lead.
+        tid2 = self._seed_harness("sara-den-2", role="alpha")
+        tok2 = _server._issue_thread_token(tid2, project_id="", tier="den_lead", alpha_handle="sara")
+        st, _ = self._req("PATCH", "/api/den-lead", {"thread_id": tid})
+        self.assertEqual(st, 200)
+        st, _ = self._req("PATCH", "/api/den-lead", {"thread_id": tid2})
+        self.assertEqual(st, 200)
+        st, _ = self._req("PATCH", "/api/den-lead", {"thread_id": None})
+        self.assertEqual(st, 200)
+        self.assertNotEqual(_server._resolve_caller_from_headers({"Authorization": f"Bearer {old_tok}"})["tier"], "den_lead")
+        self.assertNotEqual(_server._resolve_caller_from_headers({"Authorization": f"Bearer {tok2}"})["tier"], "den_lead")
+
+        # Unauthenticated X-WolfeDen-Thread-Id naming the Den Lead thread must be rejected (401).
+        st, _ = self._req("PATCH", "/api/den-lead", {"thread_id": tid})
+        self.assertEqual(st, 200)
+        for method, path, payload in (
+            ("GET", "/api/approvals", None),
+            ("GET", "/api/den-lead", None),
+            ("POST", "/api/projects", {"name": "Spoof", "root_cwd": str(self.repo_a)}),
+            ("PATCH", f"/api/projects/{proj['id']}", {"description": "spoofed"}),
+        ):
+            st_u, body_u = self._req(method, path, payload, headers={"X-WolfeDen-Thread-Id": tid})
+            self.assertEqual(st_u, 401, (method, path, body_u))
+            self.assertEqual(body_u["code"], "invalid_thread_token")
+
+    def test_auto_rotation_rebinds_den_lead_and_issues_new_token(self):
+        old_tid = self._seed_harness("den-shift-1", role="den_lead", status="done", compaction_count=2)
+        st, body = self._req("PATCH", "/api/den-lead", {"alpha_handle": "sara", "thread_id": old_tid})
+        self.assertEqual(st, 200, body)
+
+        res = _server._rotate_harness_thread("den-shift-1", reason="compaction_limit", trigger_recall=False)
+        self.assertTrue(res["ok"], res)
+        self.assertTrue(res["rotated"], res)
+        new_tid = res["new_id"]
+        self.assertNotEqual(new_tid, old_tid)
+
+        dl = _projects.load_den_lead()
+        self.assertEqual(dl["thread_id"], new_tid)
+        self.assertNotIn(new_tid, _projects.load_projects_state()["thread_projects"])
+
+        # New shift receives a tier='den_lead' token and WOLFEDEN_SCOPE=den.
+        env_new = _server._thread_env(new_tid)
+        self.assertEqual(env_new.get("WOLFEDEN_SCOPE"), "den")
+        self.assertNotIn("WOLFEDEN_PROJECT_ID", env_new)
+        caller_new = _server._resolve_caller_from_headers({"Authorization": f"Bearer {env_new['WOLFEDEN_THREAD_TOKEN']}"})
+        self.assertEqual(caller_new["tier"], "den_lead")
+        self.assertEqual(caller_new["alpha_handle"], "sara")
+
+    def test_den_lead_launch_endpoint_human_only_and_reuse(self):
+        st, body = self._req("PATCH", "/api/den-lead", {"alpha_handle": "sara", "model_stack_id": "claude"})
+        self.assertEqual(st, 200, body)
+
+        # Fresh launch boots a new Den Lead seat (202).
+        st, body = self._req("POST", "/api/den-lead/launch", {})
+        self.assertEqual(st, 202, body)
+        self.assertFalse(body["reused"])
+        launched_tid = body["thread_id"]
+        self.assertEqual(_projects.load_den_lead()["thread_id"], launched_tid)
+
+        # Second launch reuses the live seat (200).
+        st, body = self._req("POST", "/api/den-lead/launch", {})
+        self.assertEqual(st, 200, body)
+        self.assertTrue(body["reused"])
+        self.assertEqual(body["thread_id"], launched_tid)
+
+        # Non-human callers (even Den Lead itself!) get 403 human_approval_required on PATCH & /launch.
+        dl_tok = _server._issue_thread_token(launched_tid, project_id="", tier="den_lead", alpha_handle="sara")
+        st, body = self._req("PATCH", "/api/den-lead", {"alpha_handle": "wolfe"}, headers=self._auth(dl_tok))
+        self.assertEqual(st, 403, body)
+        self.assertEqual(body["code"], "human_approval_required")
+
+        st, body = self._req("POST", "/api/den-lead/launch", {}, headers=self._auth(dl_tok))
+        self.assertEqual(st, 403, body)
+        self.assertEqual(body["code"], "human_approval_required")
+
+
+class TestDenLeadGovernanceGuardrailsAndBridge(_HermeticDenLeadMixin, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        # Create Project A (live Lead Alpha Torin) and Project B (offline Lead Alpha Wolfe).
+        self.proj_a, _ = _projects.create_project({
+            "name": "WolfePack",
+            "slug": "wolfepack",
+            "root_cwd": str(self.repo_a),
+            "lead_alpha_handle": "torin",
+        })
+        self.proj_b, _ = _projects.create_project({
+            "name": "BeatStash",
+            "slug": "beatstash",
+            "root_cwd": str(self.repo_b),
+            "lead_alpha_handle": "wolfe",
+        })
+        self.alpha_a = self._seed_harness("alpha-a", role="alpha", status="done", cwd=self.repo_a, project_id=self.proj_a["id"])
+        self.beta_a = self._seed_harness("beta-a", role="beta", status="done", cwd=self.repo_a, project_id=self.proj_a["id"])
+        self.beta_b = self._seed_harness("beta-b", role="beta", status="done", cwd=self.repo_b, project_id=self.proj_b["id"])
+        self.den_tid = self._seed_harness("sara-den-main", role="den_lead", status="done", cwd=self.repo_a)
+
+        _projects.set_project_lead_seat(self.proj_a["id"], lead_alpha_handle="torin", lead_thread_id=self.alpha_a)
+        # Project B has no live Lead Alpha seat (lead_thread_id=None).
+        _projects.update_den_lead({"alpha_handle": "sara", "thread_id": self.den_tid, "model_stack_id": "neon"})
+
+        self.tok_den = _server._issue_thread_token(self.den_tid, project_id="", tier="den_lead", alpha_handle="sara")
+        self.tok_alpha_a = _server._issue_thread_token(self.alpha_a, project_id=self.proj_a["id"], tier="alpha", alpha_handle="torin")
+        self.tok_beta_a = _server._issue_thread_token(self.beta_a, project_id=self.proj_a["id"], tier="beta")
+
+    def test_den_lead_global_read_visibility(self):
+        # Sessions: Den Lead sees both projects and can filter by ?project_id=.
+        st, body = self._req("GET", "/api/sessions", headers=self._auth(self.tok_den))
+        self.assertEqual(st, 200, body)
+        ids = {s["id"] for s in body["sessions"]}
+        self.assertIn(self.alpha_a, ids)
+        self.assertIn(self.beta_b, ids)
+
+        st, body = self._req("GET", f"/api/sessions?project_id={self.proj_b['id']}", headers=self._auth(self.tok_den))
+        self.assertEqual(st, 200, body)
+        self.assertEqual({s["id"] for s in body["sessions"]}, {self.beta_b})
+
+        # Single project detail, memory, fence-events, permissions across both projects.
+        for pid in (self.proj_a["id"], self.proj_b["id"]):
+            st, body = self._req("GET", f"/api/projects/{pid}", headers=self._auth(self.tok_den))
+            self.assertEqual(st, 200, body)
+            self.assertEqual(body["project"]["id"], pid)
+            st, _ = self._req("GET", f"/api/projects/{pid}/memory", headers=self._auth(self.tok_den))
+            self.assertEqual(st, 200)
+            st, _ = self._req("GET", f"/api/projects/{pid}/fence-events", headers=self._auth(self.tok_den))
+            self.assertEqual(st, 200)
+            st, _ = self._req("GET", f"/api/projects/{pid}/permissions", headers=self._auth(self.tok_den))
+            self.assertEqual(st, 200)
+
+        # Project Alpha A cannot read Project B's private endpoints.
+        st, body = self._req("GET", f"/api/projects/{self.proj_b['id']}", headers=self._auth(self.tok_alpha_a))
+        self.assertEqual(st, 403, body)
+        st, body = self._req("GET", f"/api/projects/{self.proj_b['id']}/memory", headers=self._auth(self.tok_alpha_a))
+        self.assertEqual(st, 403, body)
+        st, body = self._req("GET", f"/api/projects/{self.proj_b['id']}/permissions", headers=self._auth(self.tok_alpha_a))
+        self.assertEqual(st, 403, body)
+
+    def test_direct_wake_guardrail_on_reply_and_launch(self):
+        # Project A has a LIVE Lead Alpha -> direct reply to Beta A returns 403 live_lead_seat_exists.
+        st, body = self._req(
+            "POST",
+            f"/api/sessions/{self.beta_a.replace(':', '%3A')}/reply",
+            {"message": "Hey beta"},
+            headers=self._auth(self.tok_den),
+        )
+        self.assertEqual(st, 403, body)
+        self.assertEqual(body["code"], "live_lead_seat_exists")
+        self.assertEqual(body["lead_thread_id"], self.alpha_a)
+        self.assertEqual(body["project_slug"], "wolfepack")
+
+        # Project A has a LIVE Lead Alpha -> launching a Beta/Pup inside Project A returns 403 live_lead_seat_exists.
+        st, body = self._req(
+            "POST",
+            "/api/runs/launch",
+            {
+                "model": "deepseek",
+                "cwd": str(self.repo_a),
+                "permission_mode": "acceptEdits",
+                "tier": "pup",
+                "project_id": self.proj_a["id"],
+                "prompt": "Run scout",
+            },
+            headers=self._auth(self.tok_den),
+        )
+        self.assertEqual(st, 403, body)
+        self.assertEqual(body["code"], "live_lead_seat_exists")
+
+        # Den Lead CAN launch a Den-level scout (project_id="" and cwd outside any live-lead project).
+        st, body = self._req(
+            "POST",
+            "/api/runs/launch",
+            {
+                "model": "deepseek",
+                "cwd": str(self.extra_ok),
+                "permission_mode": "plan",
+                "tier": "pup",
+                "prompt": "Global scout",
+            },
+            headers=self._auth(self.tok_den),
+        )
+        self.assertEqual(st, 202, body)
+
+        # Even when project_id is omitted, launching a Pup whose cwd is inside Project A (live lead) is refused!
+        st, body = self._req(
+            "POST",
+            "/api/runs/launch",
+            {
+                "model": "deepseek",
+                "cwd": str(self.repo_a),
+                "permission_mode": "plan",
+                "tier": "pup",
+                "prompt": "Sneak into repo A without project_id",
+            },
+            headers=self._auth(self.tok_den),
+        )
+        self.assertEqual(st, 403, body)
+        self.assertEqual(body["code"], "live_lead_seat_exists")
+
+        # direct_wake_policy='never' returns 403 direct_wake_disabled even when no live lead exists.
+        _projects.update_den_lead({"direct_wake_policy": "never"})
+        st, body = self._req(
+            "POST",
+            f"/api/sessions/{self.beta_b.replace(':', '%3A')}/reply",
+            {"message": "Blocked by never policy"},
+            headers=self._auth(self.tok_den),
+        )
+        self.assertEqual(st, 403, body)
+        self.assertEqual(body["code"], "direct_wake_disabled")
+        _projects.update_den_lead({"direct_wake_policy": "only_when_no_live_lead"})
+
+        # Project B has NO live Lead Alpha -> direct reply to Beta B succeeds (202) AND logs den_direct_wake!
+        st, body = self._req(
+            "POST",
+            f"/api/sessions/{self.beta_b.replace(':', '%3A')}/reply",
+            {"message": "Emergency unblock while lead is offline"},
+            headers=self._auth(self.tok_den),
+        )
+        self.assertEqual(st, 202, body)
+
+        log_entries = _bridge.list_bridge_log(limit=20)
+        dw = [e for e in log_entries if e.get("mode") == "den_direct_wake"]
+        self.assertEqual(len(dw), 1, log_entries)
+        self.assertEqual(dw[0]["to_project_id"], self.proj_b["id"])
+        self.assertEqual(dw[0]["to_thread_id"], self.beta_b)
+        self.assertEqual(dw[0]["from_alpha_handle"], "sara")
+
+        # Project B has NO live Lead Alpha -> direct Pup launch succeeds (202) AND logs den_direct_wake.
+        st, body = self._req(
+            "POST",
+            "/api/runs/launch",
+            {
+                "model": "deepseek",
+                "cwd": str(self.repo_b),
+                "permission_mode": "acceptEdits",
+                "tier": "pup",
+                "project_id": self.proj_b["id"],
+                "prompt": "Check repo B status",
+            },
+            headers=self._auth(self.tok_den),
+        )
+        self.assertEqual(st, 202, body)
+        dw2 = [e for e in _bridge.list_bridge_log(limit=20) if e.get("mode") == "den_direct_wake"]
+        self.assertEqual(len(dw2), 2)
+
+    def test_cross_project_tier2_permission_solver_and_tier3_human_only_walls(self):
+        worker_a = _FakeWarmWorker("w-alpha-a")
+        worker_b = _FakeWarmWorker("w-beta-b")
+        self._workers_by_session[self.alpha_a] = worker_a
+        self._workers_by_session[self.beta_b] = worker_b
+
+        # Seed a Tier-2 pending approval on Project A's Alpha thread + a Tier-3 approval + a Project B Beta approval.
+        _server._APPROVALS.add(
+            self.alpha_a,
+            "req-alpha-t2",
+            {
+                "request_id": "req-alpha-t2",
+                "session_key": self.alpha_a,
+                "tool_name": "Bash",
+                "target_summary": "python -m unittest tests/test_foo.py",
+                "suggested_rule": "Bash(python -m unittest:*)",
+                "permission_tier": 2,
+                "human_only": False,
+                "protected_blocked": False,
+                "is_safety_check": False,
+                "project_id": self.proj_a["id"],
+            },
+            {"_worker_id": "w-alpha-a", "_project_id": self.proj_a["id"], "_permission_tier": 2},
+        )
+        _server._APPROVALS.add(
+            self.alpha_a,
+            "req-alpha-t3",
+            {
+                "request_id": "req-alpha-t3",
+                "session_key": self.alpha_a,
+                "tool_name": "Read",
+                "target_summary": ".env",
+                "permission_tier": 3,
+                "human_only": True,
+                "protected_blocked": True,
+                "is_safety_check": False,
+                "project_id": self.proj_a["id"],
+            },
+            {"_worker_id": "w-alpha-a", "_project_id": self.proj_a["id"], "_permission_tier": 3},
+        )
+        _server._APPROVALS.add(
+            self.beta_b,
+            "req-beta-b-t2",
+            {
+                "request_id": "req-beta-b-t2",
+                "session_key": self.beta_b,
+                "tool_name": "Bash",
+                "target_summary": "go test ./...",
+                "suggested_rule": "Bash(go test:*)",
+                "permission_tier": 2,
+                "human_only": False,
+                "protected_blocked": False,
+                "is_safety_check": False,
+                "project_id": self.proj_b["id"],
+            },
+            {"_worker_id": "w-beta-b", "_project_id": self.proj_b["id"], "_permission_tier": 2},
+        )
+
+        # GET /api/approvals: Den Lead sees all 3 across projects; Alpha A sees only Project A's 2.
+        st, body = self._req("GET", "/api/approvals", headers=self._auth(self.tok_den))
+        self.assertEqual(st, 200, body)
+        self.assertEqual(body["count"], 3)
+        by_id = {a["request_id"]: a for a in body["approvals"]}
+        self.assertEqual(by_id["req-alpha-t2"]["project_name"], "WolfePack")
+        self.assertEqual(by_id["req-alpha-t2"]["thread_role"], "alpha")
+
+        st, body = self._req("GET", "/api/approvals", headers=self._auth(self.tok_alpha_a))
+        self.assertEqual(st, 200, body)
+        self.assertEqual({a["request_id"] for a in body["approvals"]}, {"req-alpha-t2", "req-alpha-t3"})
+
+        # Den Lead resolves Project Alpha's Tier-2 approval with allow_for_project!
+        st, body = self._req(
+            "POST",
+            f"/api/sessions/{self.alpha_a.replace(':', '%3A')}/approvals/req-alpha-t2",
+            {"action": "allow_for_project", "reason": "Routine test runner for WolfePack"},
+            headers=self._auth(self.tok_den),
+        )
+        self.assertEqual(st, 200, body)
+        self.assertTrue(body["saved"])
+        self.assertEqual(worker_a.responses[-1]["allow"], True)
+
+        # Audit log records actor_tier='den_lead', actor_handle='sara', actor_thread_id, reason.
+        perms_a = _permissions.load_project_permissions(self.proj_a["id"], projects_dir=self.projects_dir)
+        self.assertTrue(any(r["added_by_tier"] == "den_lead" and r["added_by_handle"] == "sara" for r in perms_a["rules"]))
+        self.assertTrue(any(a["actor_tier"] == "den_lead" and a["actor_handle"] == "sara" for a in perms_a["audit"]))
+
+        # Tier-3 secret approval: Den Lead gets 403 human_approval_required on allow_once / allow_for_project!
+        for act in ("allow_once", "allow_for_project", "allow_save"):
+            st, body = self._req(
+                "POST",
+                f"/api/sessions/{self.alpha_a.replace(':', '%3A')}/approvals/req-alpha-t3",
+                {"action": act},
+                headers=self._auth(self.tok_den),
+            )
+            self.assertEqual(st, 403, (act, body))
+            self.assertEqual(body["code"], "human_approval_required")
+
+        # Den Lead CAN still deny or escalate Tier-3 with context.
+        st, body = self._req(
+            "POST",
+            f"/api/sessions/{self.alpha_a.replace(':', '%3A')}/approvals/req-alpha-t3",
+            {"action": "escalate_to_human", "reason": "Needs CEO decision on .env"},
+            headers=self._auth(self.tok_den),
+        )
+        self.assertEqual(st, 200, body)
+        self.assertTrue(body["escalated"])
+
+        # human_only project mode blocks Den Lead from approving or adding rules.
+        _projects.update_project(self.proj_b["id"], {"permission_delegation": {"mode": "human_only"}})
+        st, body = self._req(
+            "POST",
+            f"/api/sessions/{self.beta_b.replace(':', '%3A')}/approvals/req-beta-b-t2",
+            {"action": "allow_once"},
+            headers=self._auth(self.tok_den),
+        )
+        self.assertEqual(st, 403, body)
+        self.assertEqual(body["code"], "human_approval_required")
+
+        st, body = self._req(
+            "POST",
+            f"/api/projects/{self.proj_b['id']}/permissions/rules",
+            {"rule": "Bash(go test:*)"},
+            headers=self._auth(self.tok_den),
+        )
+        self.assertEqual(st, 403, body)
+        self.assertEqual(body["code"], "human_approval_required")
+
+        # Den Lead cannot relax a human_only project or mutate model_stack_id directly.
+        st, body = self._req(
+            "PATCH",
+            f"/api/projects/{self.proj_b['id']}",
+            {"permission_delegation": {"mode": "beta_delegated"}},
+            headers=self._auth(self.tok_den),
+        )
+        self.assertEqual(st, 403, body)
+        self.assertEqual(body["code"], "human_approval_required")
+
+        st, body = self._req(
+            "PATCH",
+            f"/api/projects/{self.proj_a['id']}",
+            {"model_stack_id": "neon"},
+            headers=self._auth(self.tok_den),
+        )
+        self.assertEqual(st, 403, body)
+        self.assertEqual(body["code"], "human_approval_required")
+
+        # Den Lead CAN patch safe project config (extra_dirs non-sensitive, presets, description) and propose a stack switch.
+        st, body = self._req(
+            "PATCH",
+            f"/api/projects/{self.proj_a['id']}",
+            {
+                "description": "Updated by Den Lead",
+                "extra_dirs": [{"path": str(self.extra_ok), "mode": "ro"}],
+                "permission_delegation": {"mode": "beta_delegated", "presets": ["git-local", "python-dev"]},
+            },
+            headers=self._auth(self.tok_den),
+        )
+        self.assertEqual(st, 200, body)
+        self.assertEqual(body["project"]["description"], "Updated by Den Lead")
+
+        st, body = self._req(
+            "POST",
+            f"/api/projects/{self.proj_a['id']}/stack-proposal",
+            {"proposed_stack_id": "neon", "rationale": "Claude quota at 92%"},
+            headers=self._auth(self.tok_den),
+        )
+        self.assertEqual(st, 201, body)
+        self.assertEqual(body["proposal"]["proposed_by_alpha"], "sara")
+
+        # Den Lead CANNOT resolve a stack proposal (403 human_approval_required).
+        st, body = self._req(
+            "POST",
+            f"/api/projects/{self.proj_a['id']}/stack-proposal/resolve",
+            {"decision": "approve"},
+            headers=self._auth(self.tok_den),
+        )
+        self.assertEqual(st, 403, body)
+        self.assertEqual(body["code"], "human_approval_required")
+
+    def test_den_virtual_bridge_round_trip(self):
+        # Project Alpha A dispatches urgently to #den -> delivers to Den Lead thread!
+        st, body = self._req(
+            "POST",
+            "/api/projects/den/bridge/dispatch",
+            {
+                "kind": "request",
+                "priority": "urgent",
+                "subject": "Need Tier-2 rule for pytest",
+                "body": "Please approve Bash(pytest:*) for WolfePack.",
+            },
+            headers=self._auth(self.tok_alpha_a),
+        )
+        self.assertEqual(st, 202, body)
+        brg_id = body["bridge"]["id"]
+        self.assertEqual(body["to_thread_id"], self.den_tid)
+        self.assertTrue(body["delivered"])
+        self.assertEqual(self.delivered_bridge_msgs[-1]["thread_id"], self.den_tid)
+
+        # Den Lead reads #den inbox and replies -> routed back to Alpha A!
+        st, body = self._req("GET", "/api/projects/den/bridge/inbox?status=unread", headers=self._auth(self.tok_den))
+        self.assertEqual(st, 200, body)
+        self.assertEqual(body["unread_count"], 1)
+
+        st, body = self._req(
+            "POST",
+            f"/api/projects/den/bridge/{brg_id}/reply",
+            {"status": "replied", "reply": "Approved and added rule."},
+            headers=self._auth(self.tok_den),
+        )
+        self.assertEqual(st, 200, body)
+        self.assertTrue(body["reply_delivered"])
+        self.assertEqual(self.delivered_bridge_msgs[-1]["thread_id"], self.alpha_a)
+
+        # Den Lead sends an inbox memo to #wolfepack -> stamped from_project_id='den'.
+        st, body = self._req(
+            "POST",
+            "/api/projects/wolfepack/bridge/inbox",
+            {
+                "kind": "fyi",
+                "priority": "normal",
+                "subject": "Cross-project priority shift",
+                "body": "Queue #1 is ready for review.",
+            },
+            headers=self._auth(self.tok_den),
+        )
+        self.assertEqual(st, 201, body)
+        self.assertEqual(body["bridge"]["from_project_id"], "den")
+        self.assertEqual(body["bridge"]["from_project_name"], "WolfeDen (Den Lead)")
+        self.assertEqual(body["bridge"]["from_alpha_handle"], "sara")
+
+
+try:
+    from playwright.sync_api import sync_playwright
+except Exception:
+    sync_playwright = None
+
+
+@unittest.skipIf(sync_playwright is None, "playwright not installed")
+class TestDenLeadPlaywrightE2E(_HermeticDenLeadMixin, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        self.proj_a, _ = _projects.create_project({
+            "name": "WolfePack",
+            "slug": "wolfepack",
+            "root_cwd": str(self.repo_a),
+            "lead_alpha_handle": "torin",
+        })
+        self.alpha_a = self._seed_harness(
+            "e2e-alpha-a", role="alpha", status="done", cwd=self.repo_a, project_id=self.proj_a["id"], label="Torin"
+        )
+        self.den_tid = self._seed_harness(
+            "e2e-sara-den", role="den_lead", status="done", cwd=self.repo_a, label="Sara · Den Lead"
+        )
+        _projects.set_project_lead_seat(self.proj_a["id"], lead_alpha_handle="torin", lead_thread_id=self.alpha_a)
+        self.pw = sync_playwright().start()
+        self.browser = self.pw.chromium.launch(headless=True)
+        self.context = self.browser.new_context(viewport={"width": 1366, "height": 900})
+        self.page = self.context.new_page()
+        self.console_errors = []
+        self.page.on(
+            "pageerror",
+            lambda exc: self.console_errors.append(str(exc)),
+        )
+
+    def tearDown(self):
+        try:
+            self.context.close()
+            self.browser.close()
+            self.pw.stop()
+        finally:
+            super().tearDown()
+
+    def _goto(self):
+        self.page.goto(f"http://127.0.0.1:{self.port}/", wait_until="domcontentloaded")
+        self.page.wait_for_selector("#denLeadCard", state="visible", timeout=10000)
+
+    def test_den_lead_settings_binding_card_approvals_and_den_autocomplete(self):
+        # Seed a pending Tier-2 approval on Project A's Alpha thread so Global Approvals pill renders.
+        _server._APPROVALS.add(
+            self.alpha_a,
+            "req-e2e-t2",
+            {
+                "request_id": "req-e2e-t2",
+                "session_key": self.alpha_a,
+                "tool_name": "Bash",
+                "target_summary": "python -m unittest tests/test_den_lead.py",
+                "suggested_rule": "Bash(python -m unittest:*)",
+                "permission_tier": 2,
+                "human_only": False,
+                "protected_blocked": False,
+                "is_safety_check": False,
+                "project_id": self.proj_a["id"],
+            },
+            {"_worker_id": "w-e2e", "_project_id": self.proj_a["id"], "_permission_tier": 2},
+        )
+        self._goto()
+
+        # 1. Open Settings -> Den Lead card, bind @sara + live Den Lead thread, and save.
+        self.page.click('.nav-tab[data-view="settings"]')
+        self.page.wait_for_selector("#sec-den-lead", state="visible", timeout=10000)
+        self.page.select_option("#dlAlphaSelect", "sara")
+        self.page.select_option("#dlThreadSelect", self.den_tid)
+        self.page.click("#dlSaveBtn")
+        self.page.wait_for_function(
+            "() => (document.getElementById('dlStatusText')?.textContent || '').includes('Saved')",
+            timeout=10000,
+        )
+        dl_disk = _projects.load_den_lead()
+        self.assertEqual(dl_disk["alpha_handle"], "sara")
+        self.assertEqual(dl_disk["thread_id"], self.den_tid)
+
+        # 2. Switch back to Threads (All Projects): pinned Den Lead card shows Sara + Approvals badge.
+        self.page.click('.nav-tab[data-view="threads"]')
+        self.page.wait_for_selector("#denLeadCardJumpBtn", state="visible", timeout=10000)
+        self.assertIn("Sara", self.page.locator("#denLeadCard").inner_text())
+        self.assertTrue(self.page.locator("#railApprovalsBadge").is_visible())
+        self.assertEqual(self.page.locator("#railApprovalsBadge").inner_text().strip(), "1")
+
+        # Clicking Den Lead card focuses Sara's thread while keeping All Projects active!
+        self.page.click("#denLeadCardJumpBtn")
+        self.page.wait_for_function(
+            "() => document.getElementById('railAllProjectsBtn')?.classList.contains('active')",
+            timeout=5000,
+        )
+        self.assertTrue(self.page.locator("#denLeadCard").is_visible())
+
+        # Clicking Approvals pill opens the Global Approvals drawer showing the Project Alpha Tier-2 item.
+        self.page.click("#denApprovalsPillBtn")
+        self.page.wait_for_selector("#globalApprovalsDrawer.open", state="visible", timeout=10000)
+        ga_text = self.page.locator("#globalApprovalsBody").inner_text()
+        self.assertIn("WolfePack", ga_text)
+        self.assertIn("Tier 2", ga_text)
+        self.page.click("#closeGlobalApprovalsBtn")
+        self.page.wait_for_selector("#globalApprovalsDrawer.open", state="detached", timeout=5000)
+
+        # 3. Composer '#den' autocomplete shows #den at the top and sends a real memo to #den inbox.
+        reply_input = self.page.locator("#replyInput")
+        reply_input.wait_for(state="visible", timeout=10000)
+        reply_input.click()
+        reply_input.fill("#")
+        ac = self.page.locator("#composerAutocomplete")
+        ac.wait_for(state="visible", timeout=10000)
+        first_item = ac.locator(".composer-ac-item").first
+        self.assertIn("#den", first_item.inner_text())
+        self.assertIn("Sara", first_item.inner_text())
+        first_item.dispatch_event("mousedown")
+        self.page.wait_for_selector("#composerBridgeStrip.open", state="visible", timeout=10000)
+        self.assertIn("#den", self.page.locator("#composerBridgeStrip").inner_text())
+
+        reply_input.fill("E2E Escalation\nNeed cross-project signoff.")
+        self.page.click("#replySend")
+        self.page.wait_for_selector("#composerBridgeStrip.open", state="detached", timeout=10000)
+        self.page.wait_for_function(
+            "() => (document.getElementById('composerStatus')?.textContent || '').includes('#den')",
+            timeout=10000,
+        )
+        self.assertEqual(_bridge.unread_inbox_count("den"), 1)
+
+        # 4. Offline saved Den Lead thread preserves '(saved)' option in Settings selector.
+        ghost_tid = "harness:e2e-offline-den-lead"
+        _projects.update_den_lead({"thread_id": ghost_tid})
+        self._goto()
+        self.page.click('.nav-tab[data-view="settings"]')
+        self.page.wait_for_selector("#sec-den-lead", state="visible", timeout=10000)
+        self.assertEqual(self.page.locator("#dlThreadSelect").input_value(), ghost_tid)
+        opt_text = self.page.locator(f'#dlThreadSelect option[value="{ghost_tid}"]').inner_text()
+        self.assertIn("(saved)", opt_text)
+
+        self.assertEqual(self.console_errors, [], f"Unexpected page errors: {self.console_errors}")
+
+
+if __name__ == "__main__":
+    unittest.main()

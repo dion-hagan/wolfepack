@@ -42,7 +42,7 @@ MAX_AUTO_ROTATE_MAX_CHILDREN = 50
 
 # Roles that may be rotated. Pups, reviewers and workers are deliberately excluded:
 # they are short-lived by design and their parent owns the nesting relationship.
-ROTATABLE_ROLES = ("alpha", "beta", "wolfe", "manager", "")
+ROTATABLE_ROLES = ("alpha", "den_lead", "beta", "wolfe", "manager", "")
 NEVER_ROTATABLE_ROLES = ("pup", "reviewer", "worker")
 
 RECALL_CHILD_INDEX_LIMIT = 20
@@ -1085,7 +1085,17 @@ def rotate_harness_thread(
             reason_code, compaction_count=comp_count, children_count=archived_children_count
         )
         # Resolved before the brief so the injected context can name the project.
-        project_id = _resolve_project_id(srv, old_canonical_id, old_aliases, meta_dict)
+        den_lead_cfg = {}
+        is_den_lead_thread = False
+        try:
+            den_lead_cfg = srv._projects.load_den_lead() or {}
+            dl_tid = str(den_lead_cfg.get("thread_id") or "").strip()
+            if dl_tid and dl_tid in ({old_canonical_id} | _valid_ids(old_aliases)):
+                is_den_lead_thread = True
+        except Exception:
+            den_lead_cfg = {}
+            is_den_lead_thread = False
+        project_id = "" if is_den_lead_thread else _resolve_project_id(srv, old_canonical_id, old_aliases, meta_dict)
         base_brief = srv._build_compaction_brief("harness", run_id, note=note)
         handoff_brief = build_rotation_handoff_brief(base_brief, old_canonical_id, old_shift_num)
         handoff_brief = inject_session_start_context(
@@ -1221,8 +1231,20 @@ def rotate_harness_thread(
         except OSError:
             pass
 
-        # --- project carry-over ----------------------------------------------
-        if project_id:
+        # --- project / Den Lead carry-over -----------------------------------
+        if is_den_lead_thread:
+            try:
+                updated_dl = srv._projects.update_den_lead({"thread_id": new_canonical_id})
+                sync_fn = getattr(srv, "_sync_den_lead_tokens", None)
+                if callable(sync_fn):
+                    sync_fn(
+                        old_canonical_id,
+                        new_canonical_id,
+                        alpha_handle=str((updated_dl or {}).get("alpha_handle") or den_lead_cfg.get("alpha_handle") or ""),
+                    )
+            except (ValueError, LookupError, OSError):
+                pass
+        elif project_id:
             try:
                 srv._projects.assign_thread_project(new_canonical_id, project_id)
             except (ValueError, LookupError, OSError):

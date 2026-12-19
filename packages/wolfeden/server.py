@@ -20,6 +20,7 @@ import argparse
 import atexit
 import base64
 import collections
+import copy
 import ctypes
 import datetime
 import hashlib
@@ -277,9 +278,9 @@ _ALPHA_STANDING_RULE_NOTICE = (
 
 
 def _prepend_alpha_standing_rule(prompt, tier):
-    """Prefix the Alpha delegation rule for Alpha-tier launches only, at most once."""
+    """Prefix the Alpha delegation rule for Alpha/Den-Lead launches only, at most once."""
     text = "" if prompt is None else str(prompt)
-    if str(tier or "").strip().lower() != "alpha":
+    if str(tier or "").strip().lower() not in ("alpha", "den_lead"):
         return text
     if _ALPHA_STANDING_RULE_NOTICE in text:
         return text
@@ -461,6 +462,141 @@ def _boot_project_lead_seat(proj, *, prompt_text="", payload=None):
     }
 
 
+def _build_den_lead_seat_preamble(den_lead, alpha_obj):
+    """Short scoping preamble prepended when WolfeDen boots the Den Lead (Meta-Alpha) seat."""
+    dl = den_lead if isinstance(den_lead, dict) else {}
+    alpha_obj = alpha_obj if isinstance(alpha_obj, dict) else {}
+    name = str(alpha_obj.get("name") or dl.get("alpha_handle") or "Den Lead").strip()
+    handle = str(alpha_obj.get("handle") or dl.get("alpha_handle") or "").strip()
+    lines = [
+        "[WolfeDen Den Lead Seat | Level 4 Meta-Alpha]",
+        "You are %s (%s), the Den Lead operating at All Projects scope (WOLFEDEN_SCOPE=den)."
+        % (name, ("(at)" + handle) if handle else "den_lead"),
+        "Model stack: %s | Direct-wake policy: %s | Alpha Tier-2 solver: %s"
+        % (
+            dl.get("model_stack_id") or "claude",
+            dl.get("direct_wake_policy") or "only_when_no_live_lead",
+            "enabled" if dl.get("can_solve_alpha_permissions", True) else "disabled",
+        ),
+        "Rules: coordinate with other projects through their Project Lead Alphas via #<slug> Bridge; "
+        "direct cross-project replies are only allowed when a project has no live Lead Alpha seat; "
+        "resolve Tier-2 Alpha/Beta/Pup permission prompts across non-human_only projects without touching Tier-3 human-only guardrails.",
+    ]
+    return "\n".join(lines).replace("@", "(at)")
+
+
+def _find_live_den_lead_seat(den_lead=None):
+    """Return ``(session_dict_or_None, status_str)`` for the configured Den Lead seat."""
+    dl = den_lead if isinstance(den_lead, dict) else _projects.load_den_lead()
+    existing_tid = str(dl.get("thread_id") or "").strip()
+    if not existing_tid:
+        return None, "offline"
+    try:
+        archived_ids = set(_clean_id_list(_read_wolfeden_config().get("archived_ids")))
+    except (OSError, ValueError):
+        archived_ids = set()
+    for s in _list_sessions():
+        sid = str(s.get("id") or "").strip()
+        aliases = [str(a).strip() for a in (s.get("alias_ids") or ()) if a]
+        if sid != existing_tid and existing_tid not in aliases:
+            continue
+        if s.get("archived") or sid in archived_ids or any(a in archived_ids for a in aliases):
+            continue
+        if str(s.get("status") or "").lower() in _DEAD_SEAT_STATUSES:
+            continue
+        if str(s.get("source") or "").lower() == "antigravity" or sid.startswith("antigravity:"):
+            continue
+        cwd = str(s.get("cwd") or "").strip()
+        if cwd and not pathlib.Path(cwd).is_dir():
+            continue
+        is_claude = (
+            str(s.get("source") or "").lower() == "claude"
+            or sid.startswith("claude:")
+        )
+        if is_claude and not _ID_RE.match(str(s.get("session_id") or "")):
+            continue
+        is_running = (
+            str(s.get("status") or "").lower() == "running"
+            or _WARM_POOL.is_busy(sid)
+        )
+        return s, ("running" if is_running else "idle")
+    return None, "offline"
+
+
+def _enrich_den_lead(den_lead=None):
+    """Return enriched Den Lead payload with Alpha persona, live seat_status, and #den inbox count."""
+    dl = copy.deepcopy(den_lead) if isinstance(den_lead, dict) else _projects.load_den_lead()
+    handle = str(dl.get("alpha_handle") or "").strip().lower()
+    alpha_obj = _council.find_alpha(handle) if handle else None
+    live_sess, seat_status = _find_live_den_lead_seat(dl)
+    dl["alpha"] = copy.deepcopy(alpha_obj) if isinstance(alpha_obj, dict) else None
+    dl["seat_status"] = seat_status
+    dl["unread_inbox_count"] = _bridge.unread_inbox_count(_bridge.DEN_PROJECT_ID)
+    if live_sess is not None:
+        dl["live_session_title"] = str(live_sess.get("display_title") or live_sess.get("label") or live_sess.get("id") or "")
+    else:
+        dl["live_session_title"] = ""
+    return dl
+
+
+def _boot_den_lead_seat(den_lead, *, prompt_text="", payload=None):
+    """Launch a fresh Den Lead (Meta-Alpha) seat; return ``(status, body)``."""
+    dl = den_lead if isinstance(den_lead, dict) else _projects.load_den_lead()
+    payload = payload if isinstance(payload, dict) else {}
+    handle = str(payload.get("alpha_handle") or dl.get("alpha_handle") or "").strip().lstrip("@").lower()
+    if not handle:
+        return 400, {"error": "Den Lead has no alpha_handle configured"}
+    alpha_obj = _council.find_alpha(handle)
+    if alpha_obj is None:
+        return 404, {"error": "alpha persona not found: %s" % handle}
+    cwd = str(payload.get("cwd") or _get_default_cwd() or "").strip()
+    if not cwd or not pathlib.Path(cwd).is_dir():
+        return 400, {"error": "working directory does not exist"}
+    model = _resolve_project_alpha_model(
+        {"model_stack_id": payload.get("model_stack_id") or dl.get("model_stack_id") or "claude"},
+        alpha_obj,
+        requested_model=payload.get("model"),
+    )
+    mode = str(payload.get("permission_mode") or "acceptEdits").strip()
+    effort = str(payload.get("effort") or "").strip()
+    label = str(payload.get("label") or "").strip() or ("%s · Den Lead" % (alpha_obj.get("name") or handle))
+    default_prompt = "Reporting in as Den Lead (Meta-Alpha) for WolfeDen across all projects. Ready to coordinate."
+    seat_preamble = _build_den_lead_seat_preamble(dl, alpha_obj)
+    launch_payload = {
+        "model": model,
+        "cwd": cwd,
+        "permission_mode": mode,
+        "effort": effort,
+        "label": label,
+        "prompt": seat_preamble + "\n\n" + (str(prompt_text or "").strip() or default_prompt),
+        "tier": "den_lead",
+        "project_id": "",
+        "alpha_handle": alpha_obj["handle"],
+        "force_api": bool(payload.get("force_api", False)),
+        "confirm_api_fallback": bool(payload.get("confirm_api_fallback", False)),
+    }
+    old_tid = str(dl.get("thread_id") or "").strip()
+    status, resp = _execute_launch(launch_payload, skip_alpha_upsert=True)
+    if status != 202:
+        return status, resp
+    updates = {"alpha_handle": alpha_obj["handle"], "thread_id": resp["id"]}
+    if payload.get("model_stack_id"):
+        updates["model_stack_id"] = payload.get("model_stack_id")
+    try:
+        updated_dl = _projects.update_den_lead(updates)
+        _sync_den_lead_tokens(old_tid, resp["id"], alpha_handle=alpha_obj["handle"])
+    except (ValueError, LookupError, OSError) as exc:
+        return 500, {"error": "could not record Den Lead seat: %s" % exc}
+    return 202, {
+        **resp,
+        "reused": False,
+        "thread_id": resp["id"],
+        "den_lead": _enrich_den_lead(updated_dl),
+        "alpha": alpha_obj,
+        "model": resp.get("model") or model,
+    }
+
+
 def _deliver_bridge_message_to_thread(thread_id, message_text, *, is_bridge_reply=False):
     """Deliver one bridge envelope into a live thread. Returns ``(ok, error_text)``.
 
@@ -588,10 +724,18 @@ def _deliver_bridge_message_to_thread(thread_id, message_text, *, is_bridge_repl
 
 
 def _resolve_bridge_sender(caller, payload):
-    """Derive the bridge sender fields from the caller (Alpha) or the request body (Human)."""
+    """Derive the bridge sender fields from the caller (Alpha / Den Lead) or the request body (Human)."""
     caller = caller if isinstance(caller, dict) else {}
     payload = payload if isinstance(payload, dict) else {}
     if caller.get("kind") == "agent":
+        if str(caller.get("tier") or "").strip().lower() == "den_lead":
+            dl = _projects.load_den_lead()
+            return {
+                "from_project_id": _bridge.DEN_PROJECT_ID,
+                "from_project_name": _bridge.DEN_PROJECT_NAME,
+                "from_alpha_handle": str(caller.get("alpha_handle") or dl.get("alpha_handle") or "").strip(),
+                "from_thread_id": str(caller.get("thread_id") or "").strip(),
+            }
         from_pid = str(caller.get("project_id") or "").strip()
         from_proj = _projects.get_project(from_pid) if from_pid else None
         return {
@@ -1025,11 +1169,60 @@ def _lookup_thread_token(token):
         return dict(_THREAD_TOKENS[matched])
 
 
+def _sync_den_lead_tokens(old_tid, new_tid, alpha_handle=""):
+    """Demote a previous Den Lead thread's runtime token (if any) and upgrade/issue the new one."""
+    old_clean = _validate_thread_id(str(old_tid or ""))
+    new_clean = _validate_thread_id(str(new_tid or ""))
+    if old_clean and old_clean != new_clean:
+        with _THREAD_TOKENS_LOCK:
+            _load_runtime_tokens_unlocked(_runtime_tokens_path())
+            existing_tok = _THREAD_TO_TOKEN.get(old_clean)
+            if existing_tok and existing_tok in _THREAD_TOKENS:
+                rec = _THREAD_TOKENS[existing_tok]
+                if rec.get("tier") == "den_lead":
+                    fallback_tier = "alpha"
+                    if old_clean.startswith("harness:"):
+                        run_id = old_clean.split(":", 1)[1]
+                        mp, _ = _find_harness_files(run_id)
+                        try:
+                            if mp.is_file():
+                                meta = json.loads(mp.read_text(encoding="utf-8"))
+                                if isinstance(meta, dict):
+                                    m_role = str(meta.get("role") or "").strip().lower()
+                                    if m_role in ("alpha", "beta", "pup"):
+                                        fallback_tier = m_role
+                        except (OSError, ValueError):
+                            pass
+                    rec["tier"] = fallback_tier
+                    rec["updated_at"] = _iso(_utcnow())
+                    try:
+                        _persist_runtime_tokens_unlocked(_runtime_tokens_path())
+                    except OSError:
+                        pass
+    if new_clean:
+        try:
+            return _issue_thread_token(
+                new_clean,
+                project_id="",
+                tier="den_lead",
+                alpha_handle=str(alpha_handle or "").strip(),
+            )
+        except (OSError, ValueError):
+            return None
+    return None
+
+
 def _resolve_thread_authoritative_identity(tid):
-    """Resolve (tier, project_id, alpha_handle) for a thread id from projects state and harness meta.
+    """Resolve (tier, project_id, alpha_handle) for a thread id from den-lead, projects state and harness meta.
 
     Fails closed: an unknown thread defaults to tier "pup", never to "human".
     """
+    try:
+        dl = _projects.load_den_lead()
+        if tid and str(dl.get("thread_id") or "").strip() == tid:
+            return "den_lead", "", str(dl.get("alpha_handle") or "").strip()
+    except (OSError, ValueError):
+        pass
     tier = ""
     project_id = ""
     alpha_handle = ""
@@ -2268,6 +2461,7 @@ def _get_ui_config():
         "alphas": _council.list_alphas(),
         "projects": enriched_projects,
         "thread_projects": st_proj["thread_projects"],
+        "den_lead": _enrich_den_lead(),
         "ngrok_enabled": bool(cfg.get("ngrok_enabled", False)),
         "ngrok_domain": ngrok_domain,
         "ngrok_oauth_provider": oauth_prov,
@@ -3239,6 +3433,7 @@ _ROLE_ALIASES = {
     "alpha": "alpha",
     "wolfe": "alpha",
     "orchestrator": "alpha",
+    "den_lead": "alpha",
     "beta": "beta",
     "manager": "beta",
     "pup": "pup",
@@ -8195,42 +8390,57 @@ def _thread_env(thread_id, project_id=None, tier=None, alpha_handle=None):
     resolved_pid = str(project_id or "").strip()
     resolved_tier = str(tier or "").strip().lower()
     resolved_handle = str(alpha_handle or "").strip()
+    is_den_lead = False
     if tid:
         try:
-            st_proj = _projects.load_projects_state()
-            t_proj = st_proj.get("thread_projects") or {}
-            if not resolved_pid:
-                resolved_pid = str(t_proj.get(tid) or "").strip()
-            lead = next(
-                (p for p in (st_proj.get("projects") or []) if isinstance(p, dict)
-                 and str(p.get("lead_thread_id") or "").strip() == tid),
-                None,
-            )
-            if lead is not None:
-                resolved_tier = "alpha"
-                resolved_handle = str(lead.get("lead_alpha_handle") or "").strip()
-                if not resolved_pid:
-                    resolved_pid = str(lead.get("id") or "").strip()
-        except (OSError, ValueError, LookupError):
+            dl = _projects.load_den_lead()
+            if (str(dl.get("thread_id") or "").strip() == tid) or resolved_tier == "den_lead":
+                is_den_lead = True
+                resolved_tier = "den_lead"
+                resolved_pid = ""
+                if not resolved_handle:
+                    resolved_handle = str(dl.get("alpha_handle") or "").strip()
+        except (OSError, ValueError):
             pass
-        if (not resolved_tier or not resolved_pid) and tid.startswith("harness:"):
-            run_id = tid.split(":", 1)[1]
+        if not is_den_lead:
             try:
-                meta_path, _ = _find_harness_files(run_id)
-                if meta_path.is_file():
-                    meta = json.loads(meta_path.read_text(encoding="utf-8"))
-                    if isinstance(meta, dict):
-                        if not resolved_tier:
-                            resolved_tier = str(meta.get("role") or "").strip().lower()
-                        if not resolved_pid:
-                            resolved_pid = str(meta.get("project_id") or "").strip()
-            except (OSError, ValueError):
+                st_proj = _projects.load_projects_state()
+                t_proj = st_proj.get("thread_projects") or {}
+                if not resolved_pid:
+                    resolved_pid = str(t_proj.get(tid) or "").strip()
+                lead = next(
+                    (p for p in (st_proj.get("projects") or []) if isinstance(p, dict)
+                     and str(p.get("lead_thread_id") or "").strip() == tid),
+                    None,
+                )
+                if lead is not None:
+                    resolved_tier = "alpha"
+                    resolved_handle = str(lead.get("lead_alpha_handle") or "").strip()
+                    if not resolved_pid:
+                        resolved_pid = str(lead.get("id") or "").strip()
+            except (OSError, ValueError, LookupError):
                 pass
+            if (not resolved_tier or not resolved_pid) and tid.startswith("harness:"):
+                run_id = tid.split(":", 1)[1]
+                try:
+                    meta_path, _ = _find_harness_files(run_id)
+                    if meta_path.is_file():
+                        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                        if isinstance(meta, dict):
+                            if not resolved_tier:
+                                resolved_tier = str(meta.get("role") or "").strip().lower()
+                            if resolved_tier == "den_lead":
+                                is_den_lead = True
+                                resolved_pid = ""
+                            elif not resolved_pid:
+                                resolved_pid = str(meta.get("project_id") or "").strip()
+                except (OSError, ValueError):
+                    pass
         env["WOLFEDEN_THREAD_ID"] = tid
         try:
             env["WOLFEDEN_THREAD_TOKEN"] = _issue_thread_token(
                 tid,
-                project_id=resolved_pid or None,
+                project_id="" if is_den_lead else (resolved_pid or None),
                 tier=resolved_tier or None,
                 alpha_handle=resolved_handle or None,
             )
@@ -8239,10 +8449,15 @@ def _thread_env(thread_id, project_id=None, tier=None, alpha_handle=None):
     else:
         env.pop("WOLFEDEN_THREAD_ID", None)
         env.pop("WOLFEDEN_THREAD_TOKEN", None)
-    if resolved_pid:
-        env["WOLFEDEN_PROJECT_ID"] = resolved_pid
-    else:
+    if is_den_lead:
+        env["WOLFEDEN_SCOPE"] = "den"
         env.pop("WOLFEDEN_PROJECT_ID", None)
+    else:
+        env.pop("WOLFEDEN_SCOPE", None)
+        if resolved_pid:
+            env["WOLFEDEN_PROJECT_ID"] = resolved_pid
+        else:
+            env.pop("WOLFEDEN_PROJECT_ID", None)
     env["WOLFEDEN_URL"] = _current_wolfeden_url()
     return env
 
@@ -8251,7 +8466,7 @@ def _resolve_caller_from_headers(headers):
     """Resolve who is calling from Authorization / X-WolfeDen-Thread-Id headers.
 
     Returns a caller dict:
-      {"kind": "agent", "authenticated": bool, "thread_id", "tier", "project_id", "alpha_handle"}
+      {"kind": "agent", "authenticated": bool, "thread_id", "tier", "project_id", "alpha_handle", "scope", ...}
       {"kind": "invalid_token", ...} when a bearer token is presented but unknown.
       {"kind": "human", "authenticated": True, "thread_id": "", "tier": "human", ...}
     """
@@ -8280,7 +8495,16 @@ def _resolve_caller_from_headers(headers):
             "tier": "",
             "project_id": "",
             "alpha_handle": "",
+            "scope": "",
         }
+
+    try:
+        dl_cfg = _projects.load_den_lead()
+    except (OSError, ValueError):
+        dl_cfg = {}
+    dl_tid = str(dl_cfg.get("thread_id") or "").strip()
+    dl_handle = str(dl_cfg.get("alpha_handle") or "").strip()
+    dl_can_solve = bool(dl_cfg.get("can_solve_alpha_permissions", True))
 
     if auth_raw.strip():
         parts_a = auth_raw.strip().split(None, 1)
@@ -8292,7 +8516,18 @@ def _resolve_caller_from_headers(headers):
             tid = str(rec.get("thread_id") or "").strip()
             tier = str(rec.get("tier") or "pup").strip().lower()
             eff_pid = str(rec.get("project_id") or "").strip()
-            if tid:
+            eff_handle = str(rec.get("alpha_handle") or "").strip()
+            if tid and dl_tid and tid == dl_tid:
+                tier = "den_lead"
+                eff_pid = ""
+                eff_handle = dl_handle or eff_handle
+            elif tier == "den_lead":
+                # Fail closed: never honor a stale den_lead token once unbound or rebound.
+                tier, eff_pid, eff_handle = _resolve_thread_authoritative_identity(tid)
+                if tier == "den_lead":
+                    tier = "pup"
+                    eff_pid = ""
+            elif tid:
                 try:
                     t_proj = (_projects.load_projects_state() or {}).get("thread_projects") or {}
                     mapped_pid = str(t_proj.get(tid) or "").strip()
@@ -8300,14 +8535,18 @@ def _resolve_caller_from_headers(headers):
                         eff_pid = mapped_pid
                 except (OSError, ValueError, LookupError):
                     pass
-            return {
+            res = {
                 "kind": "agent",
                 "authenticated": True,
                 "thread_id": tid,
                 "tier": tier or "pup",
                 "project_id": eff_pid,
-                "alpha_handle": str(rec.get("alpha_handle") or ""),
+                "alpha_handle": eff_handle,
+                "scope": "den" if tier == "den_lead" else ("project" if eff_pid else ""),
             }
+            if tier == "den_lead":
+                res["can_solve_alpha_permissions"] = dl_can_solve
+            return res
         return _blank("invalid_token", False)
 
     if thread_raw.strip():
@@ -8315,6 +8554,9 @@ def _resolve_caller_from_headers(headers):
         if not tid:
             return _blank("invalid_token", False)
         tier, project_id, alpha_handle = _resolve_thread_authoritative_identity(tid)
+        if tier == "den_lead":
+            # Den Lead capabilities always require an authenticated Bearer token.
+            return _blank("invalid_token", False)
         return {
             "kind": "agent",
             "authenticated": False,
@@ -8322,6 +8564,7 @@ def _resolve_caller_from_headers(headers):
             "tier": tier or "pup",
             "project_id": project_id,
             "alpha_handle": alpha_handle,
+            "scope": "project" if project_id else "",
         }
 
     return {
@@ -8331,6 +8574,7 @@ def _resolve_caller_from_headers(headers):
         "tier": "human",
         "project_id": "",
         "alpha_handle": "",
+        "scope": "den",
     }
 
 
@@ -8393,7 +8637,7 @@ def _cold_worker_permission_mode(mode):
 
 
 def _launch_worker(model, cwd, permission_mode, run_id, label, task_file, resume_session_id="", effort="", role="", parent_session_id="", sender="user"):
-    env = _thread_env("harness:%s" % run_id)
+    env = _thread_env("harness:%s" % run_id, tier=role or None)
     cold_mode = _cold_worker_permission_mode(permission_mode)
     parent_ref = _safe_optional_parent_ref(parent_session_id) or ""
     howl_bin = _find_howl_bin()
@@ -8706,6 +8950,41 @@ class _ApprovalRegistry:
                     entry_pid = str(pub.get("project_id") or "").strip() or str(tp.get(sk) or "").strip()
                     if entry_pid == pid:
                         out.append(dict(pub))
+        return out
+
+    def list_all(self, *, thread_projects=None, projects_by_id=None, sessions_by_id=None, project_id=None):
+        """Return all pending approvals across sessions, enriched with project and thread role metadata."""
+        tp = thread_projects if isinstance(thread_projects, dict) else {}
+        p_map = projects_by_id if isinstance(projects_by_id, dict) else {}
+        s_map = sessions_by_id if isinstance(sessions_by_id, dict) else {}
+        filter_pid = str(project_id or "").strip() if project_id is not None else None
+        snapshot = []
+        with self._lock:
+            for sk, od in self._by_session.items():
+                for rec in od.values():
+                    snapshot.append((sk, dict(rec["public"])))
+        out = []
+        for sk, pub in snapshot:
+            sess = s_map.get(sk) if isinstance(s_map.get(sk), dict) else {}
+            entry_pid = str(pub.get("project_id") or "").strip() or str(tp.get(sk) or "").strip()
+            if filter_pid is not None and entry_pid != filter_pid:
+                continue
+            proj = p_map.get(entry_pid) if isinstance(p_map.get(entry_pid), dict) else {}
+            role = str(sess.get("role") or "").strip().lower()
+            if not role and entry_pid and str(proj.get("lead_thread_id") or "").strip() == sk:
+                role = "alpha"
+            if not role:
+                try:
+                    resolved_tier, _rp, _rh = _resolve_thread_authoritative_identity(sk)
+                    role = resolved_tier
+                except Exception:
+                    role = "pup"
+            pub["session_key"] = str(pub.get("session_key") or sk)
+            pub["project_id"] = entry_pid
+            pub["project_name"] = str(proj.get("name") or "") if entry_pid else ""
+            pub["thread_role"] = role
+            pub["escalated_to_human"] = bool(pub.get("escalated_to_human", False))
+            out.append(pub)
         return out
 
     def mark_escalated(self, session_key, request_id, escalated_by=""):
@@ -11122,6 +11401,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     "alphas": _demo_data.DEMO_ALPHAS,
                     "projects": [],
                     "thread_projects": {},
+                    "den_lead": {**_projects.default_den_lead(), "alpha": None, "seat_status": "offline", "unread_inbox_count": 0},
                     "ngrok_enabled": False,
                     "ngrok_domain": "",
                     "ngrok_oauth_provider": "google",
@@ -11144,6 +11424,15 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/projects/directory" and len(parts) == 3:
                 self._json(200, {"projects": []})
+                return
+            if path == "/api/den-lead" and len(parts) == 2:
+                self._json(200, {
+                    "ok": True,
+                    "den_lead": {**_projects.default_den_lead(), "alpha": None, "seat_status": "offline", "unread_inbox_count": 0},
+                })
+                return
+            if path == "/api/approvals" and len(parts) == 2:
+                self._json(200, {"ok": True, "approvals": [], "count": 0})
                 return
             if len(parts) == 4 and parts[:2] == ["api", "projects"] and parts[3] in (
                 "memory", "fence-events", "permissions", "approvals"
@@ -11236,6 +11525,44 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if path == "/api/councils" and len(parts) == 2:
             self._json(200, {"councils": _council.list_councils()})
             return
+        if path == "/api/den-lead" and len(parts) == 2:
+            caller = self._require_valid_caller()
+            if caller is None:
+                return
+            self._json(200, {"ok": True, "den_lead": _enrich_den_lead()})
+            return
+        if path == "/api/approvals" and len(parts) == 2:
+            caller = self._require_valid_caller()
+            if caller is None:
+                return
+            st_proj = _projects.load_projects_state() or {}
+            tp = st_proj.get("thread_projects") or {}
+            p_map = {str(p.get("id") or ""): p for p in (st_proj.get("projects") or []) if isinstance(p, dict)}
+            sessions_list = _list_sessions()
+            s_map = {str(s.get("id") or ""): s for s in sessions_list if isinstance(s, dict)}
+            if caller["tier"] in ("human", "den_lead"):
+                q_pid = str(query.get("project_id", [""])[0] or "").strip()
+                filter_pid = q_pid if q_pid else None
+            else:
+                c_pid = str(caller.get("project_id") or "").strip()
+                if c_pid:
+                    filter_pid = c_pid
+                else:
+                    c_tid = str(caller.get("thread_id") or "").strip()
+                    items = [
+                        it for it in _APPROVALS.list_all(thread_projects=tp, projects_by_id=p_map, sessions_by_id=s_map)
+                        if c_tid and it.get("session_key") == c_tid
+                    ]
+                    self._json(200, {"ok": True, "approvals": items, "count": len(items)})
+                    return
+            items = _APPROVALS.list_all(
+                thread_projects=tp,
+                projects_by_id=p_map,
+                sessions_by_id=s_map,
+                project_id=filter_pid,
+            )
+            self._json(200, {"ok": True, "approvals": items, "count": len(items)})
+            return
         if path == "/api/projects" and len(parts) == 2:
             st_proj = _projects.load_projects_state()
             self._json(200, {
@@ -11255,8 +11582,35 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 return
             self._json(200, {"projects": _projects.list_projects_directory()})
             return
+        if len(parts) == 3 and parts[:2] == ["api", "projects"]:
+            caller = self._require_valid_caller()
+            if caller is None:
+                return
+            pid_raw = urllib.parse.unquote(parts[2])
+            st_proj = _projects.load_projects_state()
+            enriched_all = _projects.enrich_projects(st_proj, _list_sessions())
+            proj_obj = next(
+                (p for p in enriched_all if str(p.get("id") or "") == pid_raw or str(p.get("slug") or "").lower() == pid_raw.lower()),
+                None,
+            )
+            if proj_obj is None:
+                self._json(404, {"error": "project not found"})
+                return
+            if caller["tier"] in ("alpha", "beta", "pup"):
+                if not caller.get("project_id") or caller["project_id"] != proj_obj["id"]:
+                    self._json(403, {"error": "cross_project_denied", "code": "cross_project_denied"})
+                    return
+            self._json(200, {"ok": True, "project": proj_obj})
+            return
         if len(parts) == 4 and parts[:2] == ["api", "projects"] and parts[3] == "memory":
-            proj = _projects.get_project(urllib.parse.unquote(parts[2]))
+            caller = self._require_valid_caller()
+            if caller is None:
+                return
+            pid = urllib.parse.unquote(parts[2])
+            if caller["tier"] in ("alpha", "beta", "pup") and caller.get("project_id") != pid:
+                self._json(403, {"error": "cross_project_denied", "code": "cross_project_denied"})
+                return
+            proj = _projects.get_project(pid)
             if proj is None:
                 self._json(404, {"error": "project not found"})
                 return
@@ -11272,7 +11626,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             if caller is None:
                 return
             pid = urllib.parse.unquote(parts[2])
-            if caller["tier"] in ("beta", "pup") and caller["project_id"] != pid:
+            if caller["tier"] in ("alpha", "beta", "pup") and caller.get("project_id") != pid:
                 self._json(403, {"error": "cross_project_denied", "code": "cross_project_denied"})
                 return
             limit_raw = query.get("limit", ["50"])[0]
@@ -11338,7 +11692,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             if caller is None:
                 return
             pid = urllib.parse.unquote(parts[2])
-            if caller["tier"] in ("beta", "pup") and caller["project_id"] != pid:
+            if caller["tier"] in ("alpha", "beta", "pup") and caller.get("project_id") != pid:
                 self._json(403, {"error": "cross_project_denied", "code": "cross_project_denied"})
                 return
             proj = _projects.get_project(pid)
@@ -11838,11 +12192,42 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 st_p, body_p = _session_ops.patch_session(parts[2], payload, caller=caller, srv=sys.modules[__name__])
                 self._json(st_p, body_p)
                 return
-            if len(parts) == 3 and parts[:2] == ["api", "projects"]:
+            if path == "/api/den-lead" and len(parts) == 2:
+                if DEMO_MODE:
+                    self._json(403, {"error": "read-only in demo mode"})
+                    return
                 caller = self._require_valid_caller()
                 if caller is None:
                     return
                 if caller["kind"] != "human":
+                    self._json(403, {
+                        "error": "Updating Den Lead configuration is restricted to Human/CEO",
+                        "code": "human_approval_required",
+                    })
+                    return
+                try:
+                    payload = self._read_json_body()
+                except (ValueError, UnicodeDecodeError):
+                    self._json(400, {"error": "invalid JSON body"})
+                    return
+                old_tid = str((_projects.load_den_lead() or {}).get("thread_id") or "").strip()
+                try:
+                    updated_dl = _projects.update_den_lead(payload)
+                except ValueError as exc:
+                    self._json(400, {"error": str(exc)})
+                    return
+                _sync_den_lead_tokens(
+                    old_tid,
+                    updated_dl.get("thread_id") or "",
+                    alpha_handle=updated_dl.get("alpha_handle") or "",
+                )
+                self._json(200, {"ok": True, "den_lead": _enrich_den_lead(updated_dl)})
+                return
+            if len(parts) == 3 and parts[:2] == ["api", "projects"]:
+                caller = self._require_valid_caller()
+                if caller is None:
+                    return
+                if caller["kind"] != "human" and caller["tier"] != "den_lead":
                     self._json(403, {
                         "error": "Project configuration updates are restricted to Human/CEO",
                         "code": "human_only",
@@ -11853,6 +12238,29 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 except (ValueError, UnicodeDecodeError):
                     self._json(400, {"error": "invalid JSON body"})
                     return
+                if caller["tier"] == "den_lead":
+                    if "model_stack_id" in payload:
+                        self._json(403, {
+                            "error": "Den Lead cannot mutate model_stack_id directly; submit a stack proposal instead",
+                            "code": "human_approval_required",
+                        })
+                        return
+                    if "isolation_mode" in payload and str(payload.get("isolation_mode") or "").strip().lower() == "advisory":
+                        self._json(403, {
+                            "error": "Relaxing project isolation_mode to advisory requires Human/CEO approval",
+                            "code": "human_approval_required",
+                        })
+                        return
+                    existing_proj = _projects.get_project(parts[2])
+                    if existing_proj is not None and isinstance(payload.get("permission_delegation"), dict):
+                        cur_mode = str(((existing_proj.get("permission_delegation") or {}).get("mode") or "beta_delegated")).strip().lower()
+                        req_mode = str(payload["permission_delegation"].get("mode") or cur_mode).strip().lower()
+                        if cur_mode == "human_only" and req_mode != "human_only":
+                            self._json(403, {
+                                "error": "Relaxing a human_only project's permission delegation requires Human/CEO approval",
+                                "code": "human_approval_required",
+                            })
+                            return
                 try:
                     proj, st_proj = _projects.update_project(parts[2], payload)
                 except ValueError as exc:
@@ -12010,15 +12418,24 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 if caller["tier"] == "alpha" and caller["project_id"] and caller["project_id"] != pid:
                     self._json(403, {"error": "cross_project_denied", "code": "cross_project_denied"})
                     return
-                if _projects.get_project(pid) is None:
+                proj_del = _projects.get_project(pid)
+                if proj_del is None:
                     self._json(404, {"error": "project not found"})
                     return
+                if caller["tier"] == "den_lead":
+                    ok_auth, err_code, err_msg = _permissions.can_agent_approve_project_request(
+                        proj_del, caller, {"permission_tier": 2, "human_only": False}, action="allow_for_project"
+                    )
+                    if not ok_auth:
+                        self._json(403, {"error": err_msg, "code": err_code})
+                        return
                 try:
                     res = _permissions.revoke_project_permission_rule(
                         pid,
                         rule_id,
                         actor_thread_id=caller.get("thread_id") or "",
                         actor_tier=caller.get("tier") or "human",
+                        actor_handle=caller.get("alpha_handle") or "",
                         projects_dir=_projects._resolve_projects_dir(),
                     )
                 except LookupError:
@@ -12034,9 +12451,10 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 if caller is None:
                     return
                 if caller["kind"] != "human":
+                    code_del = "human_approval_required" if caller["tier"] == "den_lead" else "human_only"
                     self._json(403, {
                         "error": "Deleting projects is restricted to Human/CEO",
-                        "code": "human_only",
+                        "code": code_del,
                     })
                     return
                 try:
@@ -12595,16 +13013,63 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 return
             self._json(201, {"ok": True, "council": c_obj, "id": c_obj["id"]})
             return
-        if path == "/api/projects" and len(parts) == 2:
+        if path == "/api/den-lead/launch" and len(parts) == 3:
+            if DEMO_MODE:
+                self._json(403, {"error": "read-only in demo mode"})
+                return
             caller = self._require_valid_caller()
             if caller is None:
                 return
             if caller["kind"] != "human":
                 self._json(403, {
+                    "error": "Launching the Den Lead seat is restricted to Human/CEO",
+                    "code": "human_approval_required",
+                })
+                return
+            dl = _projects.load_den_lead()
+            req_handle = str(payload.get("alpha_handle") or dl.get("alpha_handle") or "").strip().lstrip("@").lower()
+            if not req_handle:
+                self._json(400, {"error": "Den Lead has no alpha_handle configured"})
+                return
+            alpha_obj = _council.find_alpha(req_handle)
+            if alpha_obj is None:
+                self._json(404, {"error": "alpha persona not found: %s" % req_handle})
+                return
+            if not bool(payload.get("force_new")):
+                cur_handle = str(dl.get("alpha_handle") or "").strip().lower()
+                if not payload.get("alpha_handle") or req_handle == cur_handle:
+                    live_seat, _seat_st = _find_live_den_lead_seat(dl)
+                    if live_seat is not None:
+                        self._json(200, {
+                            "ok": True,
+                            "reused": True,
+                            "id": live_seat["id"],
+                            "thread_id": live_seat["id"],
+                            "den_lead": _enrich_den_lead(dl),
+                            "alpha": alpha_obj,
+                        })
+                        return
+            status, resp = _boot_den_lead_seat(dl, prompt_text=str(payload.get("prompt") or "").strip(), payload=payload)
+            self._json(status, resp)
+            return
+        if path == "/api/projects" and len(parts) == 2:
+            caller = self._require_valid_caller()
+            if caller is None:
+                return
+            if caller["kind"] != "human" and caller["tier"] != "den_lead":
+                self._json(403, {
                     "error": "Creating projects is restricted to Human/CEO",
                     "code": "human_only",
                 })
                 return
+            if caller["tier"] == "den_lead":
+                req_stack = str(payload.get("model_stack_id") or "").strip()
+                if req_stack and req_stack != _projects.DEFAULT_MODEL_STACK_ID:
+                    self._json(403, {
+                        "error": "Den Lead cannot assign a non-default model_stack_id directly; submit a stack proposal instead",
+                        "code": "human_approval_required",
+                    })
+                    return
             try:
                 proj, st_proj = _projects.create_project(payload)
             except ValueError as exc:
@@ -12665,6 +13130,11 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                         "code": "cross_project_denied",
                     })
                     return
+                if caller.get("thread_id"):
+                    prop_payload["proposed_by_thread_id"] = caller["thread_id"]
+                if caller.get("alpha_handle"):
+                    prop_payload["proposed_by_alpha"] = caller["alpha_handle"]
+            elif caller["tier"] == "den_lead":
                 if caller.get("thread_id"):
                     prop_payload["proposed_by_thread_id"] = caller["thread_id"]
                 if caller.get("alpha_handle"):
@@ -12756,9 +13226,10 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             if caller is None:
                 return
             if caller["kind"] != "human":
+                err_code = "human_approval_required" if caller["tier"] == "den_lead" else "human_only"
                 self._json(403, {
                     "error": "Resolving model stack proposals is restricted to Human/CEO",
-                    "code": "human_only",
+                    "code": err_code,
                 })
                 return
             try:
@@ -12792,7 +13263,14 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     "code": "alpha_only",
                 })
                 return
-            self._post_project_seat_launch(urllib.parse.unquote(parts[2]), payload)
+            seat_pid = urllib.parse.unquote(parts[2])
+            if caller["tier"] == "alpha" and caller.get("project_id") and caller["project_id"] != seat_pid:
+                self._json(403, {
+                    "error": "cross_project_denied: Alpha can only launch its own project's Lead Alpha seat",
+                    "code": "cross_project_denied",
+                })
+                return
+            self._post_project_seat_launch(seat_pid, payload)
             return
         if len(parts) == 5 and parts[:2] == ["api", "projects"] and parts[3:] == ["bridge", "inbox"]:
             self._post_project_bridge_inbox(parts[2], payload)
@@ -13950,6 +14428,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                             "session_key": session_key,
                             "actor_thread_id": caller.get("thread_id") or "",
                             "actor_tier": caller.get("tier") or "human",
+                            "actor_handle": caller.get("alpha_handle") or "",
+                            "reason": str(payload.get("reason") or deny_msg or ""),
                             "detail": str(payload.get("reason") or deny_msg or ""),
                         },
                         projects_dir=_projects._resolve_projects_dir(),
@@ -14124,7 +14604,9 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                         "session_key": session_key,
                         "actor_thread_id": caller.get("thread_id") or "",
                         "actor_tier": caller.get("tier") or "human",
-                        "detail": deny_msg if decision == "deny" else "",
+                        "actor_handle": caller.get("alpha_handle") or "",
+                        "reason": str(payload.get("reason") or (deny_msg if decision == "deny" else "")),
+                        "detail": str(payload.get("reason") or (deny_msg if decision == "deny" else "")),
                     },
                     projects_dir=_projects._resolve_projects_dir(),
                 )
@@ -14283,6 +14765,37 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     "code": "cross_project_denied",
                 })
                 return
+        den_direct_wake_proj = None
+        if caller["tier"] == "den_lead" and target_pid:
+            target_proj_dw = _projects.get_project(target_pid)
+            if target_proj_dw is not None:
+                dl_cfg = _projects.load_den_lead()
+                dw_policy = str(dl_cfg.get("direct_wake_policy") or "only_when_no_live_lead").strip().lower()
+                proj_slug = str(target_proj_dw.get("slug") or target_pid).strip()
+                proj_name = str(target_proj_dw.get("name") or target_pid).strip()
+                if dw_policy == "never":
+                    self._json(403, {
+                        "error": (
+                            "Den Lead direct_wake_policy is set to 'never'; coordinate with '%s' via #%s Bridge instead."
+                        ) % (proj_name, proj_slug),
+                        "code": "direct_wake_disabled",
+                        "project_slug": proj_slug,
+                    })
+                    return
+                live_seat = _find_live_project_lead_seat(target_proj_dw)
+                if live_seat is not None:
+                    lead_handle = str(target_proj_dw.get("lead_alpha_handle") or "alpha").strip()
+                    self._json(403, {
+                        "error": (
+                            "Project '%s' has a live Lead Alpha seat (@%s); coordinate via #%s Bridge "
+                            "instead of waking its sessions directly."
+                        ) % (proj_name, lead_handle, proj_slug),
+                        "code": "live_lead_seat_exists",
+                        "lead_thread_id": str(live_seat.get("id") or ""),
+                        "project_slug": proj_slug,
+                    })
+                    return
+                den_direct_wake_proj = target_proj_dw
         if notify_when_idle:
             if not notify_target_id:
                 notify_target_id = str(caller.get("thread_id") or "").strip()
@@ -14404,8 +14917,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if sg_now.get("effective_low_spend") and sg_now.get("maintenance_mode") and _MAINTENANCE_NOTICE not in msg_body:
             msg_body = _MAINTENANCE_NOTICE + "\n\n" + msg_body
 
-        # Only a project's Lead Alpha pays for the cross-project inbox hint: Betas and
-        # Pups never see it, and an Alpha with an empty inbox gets no extra tokens.
+        # Only a project's Lead Alpha (or Den Lead for #den) pays for the cross-project inbox hint.
         if target_pid:
             proj_hint = _projects.get_project(target_pid)
             is_lead_alpha = bool(proj_hint and (
@@ -14419,6 +14931,28 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 unread_cnt = _bridge.unread_inbox_count(target_pid)
                 if unread_cnt > 0:
                     msg_body = _bridge.format_unread_inbox_hint(target_pid, unread_cnt) + "\n\n" + msg_body
+        else:
+            dl_hint = _projects.load_den_lead()
+            if (
+                str(dl_hint.get("thread_id") or "").strip() == str(meta.get("id") or "").strip()
+                and "[Project Inbox:" not in msg_body
+            ):
+                unread_den = _bridge.unread_inbox_count(_bridge.DEN_PROJECT_ID)
+                if unread_den > 0:
+                    msg_body = _bridge.format_unread_inbox_hint(_bridge.DEN_PROJECT_ID, unread_den) + "\n\n" + msg_body
+
+        if den_direct_wake_proj is not None:
+            try:
+                _bridge.record_den_direct_wake(
+                    to_project_id=den_direct_wake_proj["id"],
+                    to_project_name=den_direct_wake_proj.get("name") or den_direct_wake_proj["id"],
+                    to_thread_id=str(meta.get("id") or ""),
+                    from_alpha_handle=caller.get("alpha_handle") or "",
+                    from_thread_id=caller.get("thread_id") or "",
+                    detail="Direct reply to session while project has no live Lead Alpha seat",
+                )
+            except (OSError, ValueError):
+                pass
 
         warm_on = bool(cfg.get("warm_sessions_enabled", DEFAULT_WARM_SESSIONS_ENABLED))
         _capture_turn_checkpoint_safe(meta.get("id"), cwd, prompt_preview=message)
@@ -14531,7 +15065,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
 
                 next_turn_seq = int(raw_meta_disk.get("turn_seq") or 0) + 1
                 eff_notify = raw_notify if raw_notify is not None else raw_meta_disk.get("notify_parent_on_done")
-                is_alpha_role = str(raw_meta_disk.get("role") or meta.get("role") or "").strip().lower() == "alpha"
+                is_alpha_role = str(raw_meta_disk.get("role") or meta.get("role") or "").strip().lower() in ("alpha", "den_lead")
                 turn_start_meta = {
                     "turn_seq": next_turn_seq,
                     "notify_armed": (eff_notify is not False) and (not is_alpha_role),
@@ -14953,7 +15487,68 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 proj = _projects.get_project(c_pid)
                 if not str(launch_payload.get("cwd") or "").strip() and proj and proj.get("root_cwd"):
                     launch_payload["cwd"] = proj["root_cwd"]
+        den_direct_wake_launch_proj = None
+        if caller["tier"] == "den_lead":
+            if req_tier == "den_lead":
+                self._json(403, {
+                    "error": "Launching a Den Lead seat is restricted to Human/CEO",
+                    "code": "human_approval_required",
+                })
+                return
+            req_pid = str(launch_payload.get("project_id") or "").strip()
+            if req_tier in ("beta", "pup"):
+                target_proj = _projects.get_project(req_pid) if req_pid else None
+                if target_proj is None and not req_pid:
+                    # Guard even when project_id is omitted if cwd lands inside an active project's root_cwd.
+                    req_cwd_l = str(launch_payload.get("cwd") or "").strip()
+                    if req_cwd_l:
+                        for cand_p in (_projects.load_projects_state() or {}).get("projects") or []:
+                            if not isinstance(cand_p, dict) or not str(cand_p.get("root_cwd") or "").strip():
+                                continue
+                            if _permissions.evaluate_project_path_fence(cand_p, req_cwd_l, is_write=True)["allowed"]:
+                                target_proj = cand_p
+                                break
+                if target_proj is not None:
+                    dl_cfg = _projects.load_den_lead()
+                    dw_policy = str(dl_cfg.get("direct_wake_policy") or "only_when_no_live_lead").strip().lower()
+                    proj_slug = str(target_proj.get("slug") or target_proj.get("id") or req_pid).strip()
+                    proj_name = str(target_proj.get("name") or target_proj.get("id") or req_pid).strip()
+                    if dw_policy == "never":
+                        self._json(403, {
+                            "error": (
+                                "Den Lead direct_wake_policy is set to 'never'; coordinate with '%s' via #%s Bridge instead."
+                            ) % (proj_name, proj_slug),
+                            "code": "direct_wake_disabled",
+                            "project_slug": proj_slug,
+                        })
+                        return
+                    live_seat = _find_live_project_lead_seat(target_proj)
+                    if live_seat is not None:
+                        lead_handle = str(target_proj.get("lead_alpha_handle") or "alpha").strip()
+                        self._json(403, {
+                            "error": (
+                                "Project '%s' has a live Lead Alpha seat (@%s); coordinate via #%s Bridge "
+                                "instead of launching %s sessions directly inside it."
+                            ) % (proj_name, lead_handle, proj_slug, req_tier),
+                            "code": "live_lead_seat_exists",
+                            "lead_thread_id": str(live_seat.get("id") or ""),
+                            "project_slug": proj_slug,
+                        })
+                        return
+                    den_direct_wake_launch_proj = target_proj
         status, resp = _execute_launch(launch_payload)
+        if status == 202 and den_direct_wake_launch_proj is not None:
+            try:
+                _bridge.record_den_direct_wake(
+                    to_project_id=den_direct_wake_launch_proj["id"],
+                    to_project_name=den_direct_wake_launch_proj.get("name") or den_direct_wake_launch_proj["id"],
+                    to_thread_id=str(resp.get("id") or ""),
+                    from_alpha_handle=caller.get("alpha_handle") or "",
+                    from_thread_id=caller.get("thread_id") or "",
+                    detail="Direct %s launch while project has no live Lead Alpha seat" % req_tier,
+                )
+            except (OSError, ValueError):
+                pass
         self._json(status, resp)
 
     def _post_project_seat_launch(self, project_id, payload):
@@ -15079,7 +15674,11 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
 
         policy = target_proj.get("bridge_policy") or _projects.DEFAULT_BRIDGE_POLICY
         max_hops = int(policy.get("max_dispatch_hops", 2))
-        live_seat = _find_live_project_lead_seat(target_proj)
+        is_den_target = bool(target_proj.get("is_den_virtual") or target_proj.get("id") == _bridge.DEN_PROJECT_ID)
+        if is_den_target:
+            live_seat, _seat_st = _find_live_den_lead_seat()
+        else:
+            live_seat = _find_live_project_lead_seat(target_proj)
         bridge_id = None
         if live_seat is not None:
             target_tid = live_seat["id"]
@@ -15098,7 +15697,12 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 **clean,
             }
             envelope = _bridge.format_dispatch_envelope(preview_rec, max_dispatch_hops=max_hops)
-            boot_status, boot_resp = _boot_project_lead_seat(target_proj, prompt_text=envelope, payload=payload)
+            if is_den_target:
+                boot_status, boot_resp = _boot_den_lead_seat(
+                    _projects.load_den_lead(), prompt_text=envelope, payload=payload
+                )
+            else:
+                boot_status, boot_resp = _boot_project_lead_seat(target_proj, prompt_text=envelope, payload=payload)
             if boot_status != 202:
                 self._json(boot_status, boot_resp)
                 return
@@ -15203,7 +15807,7 @@ def _execute_launch(payload, *, skip_alpha_upsert=False):
     label = payload.get("label")
     prompt = payload.get("prompt")
     tier = str(payload.get("tier") or "pup").strip().lower()
-    if tier not in ("pup", "beta", "alpha"):
+    if tier not in ("pup", "beta", "alpha", "den_lead"):
         tier = "pup"
     raw_notify = payload.get("notify_parent_on_done")
     if raw_notify is not None and not isinstance(raw_notify, bool):
@@ -15226,7 +15830,7 @@ def _execute_launch(payload, *, skip_alpha_upsert=False):
         parent_session_id = _clean_optional_parent_ref(payload.get("parent_session_id"), "parent_session_id")
     except ValueError as exc:
         return 400, {"error": str(exc)}
-    if tier == "alpha" and (parent_id or parent_session_id):
+    if tier in ("alpha", "den_lead") and (parent_id or parent_session_id):
         return 400, {"error": "alpha sessions cannot have a parent"}
 
     run_id = _new_run_id()
@@ -15352,7 +15956,7 @@ def _execute_launch(payload, *, skip_alpha_upsert=False):
         "usage": None,
         "notify_parent_on_done": raw_notify,
         "turn_seq": 1,
-        "notify_armed": (raw_notify is not False) and (tier != "alpha"),
+        "notify_armed": (raw_notify is not False) and (tier not in ("alpha", "den_lead")),
         "last_turn_sender": "user",
         "triggered_by_callback": False,
         "notified_turn_seq": None,

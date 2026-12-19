@@ -21,11 +21,16 @@ import uuid
 
 PROJECTS_PATH = pathlib.Path.home() / ".claude" / "wolfeden-projects.json"
 PROJECTS_DIR = pathlib.Path.home() / ".wolfepack" / "projects"
+DEN_LEAD_PATH = pathlib.Path.home() / ".wolfepack" / "den-lead.json"
 
 _DEFAULT_PROJECTS_PATH = PROJECTS_PATH
 _DEFAULT_PROJECTS_DIR = PROJECTS_DIR
+_DEFAULT_DEN_LEAD_PATH = DEN_LEAD_PATH
 
 PROJECT_SCHEMA_VERSION = 2
+DEN_LEAD_SCHEMA_VERSION = 1
+VALID_DIRECT_WAKE_POLICIES = ("only_when_no_live_lead", "never")
+RESERVED_PROJECT_SLUGS = frozenset({"den"})
 VALID_PROJECT_STATUSES = ("active", "paused", "completed", "archived")
 VALID_ISOLATION_MODES = ("write_fenced", "strict", "advisory")
 VALID_EXTRA_DIR_MODES = ("ro", "rw")
@@ -127,6 +132,136 @@ def _resolve_projects_dir(projects_dir=None, index_path=None) -> pathlib.Path:
     except (OSError, RuntimeError, ValueError):
         pass
     return pathlib.Path(PROJECTS_DIR)
+
+
+def _resolve_den_lead_path(den_lead_path=None, projects_dir=None, index_path=None) -> pathlib.Path:
+    """Resolve the Den Lead config path (explicit arg > env > module global > projects_dir sibling)."""
+    if den_lead_path is not None:
+        return pathlib.Path(den_lead_path)
+    override = os.environ.get("WOLFEPACK_DEN_LEAD_PATH", "").strip()
+    if override:
+        return pathlib.Path(override).expanduser()
+    if pathlib.Path(DEN_LEAD_PATH) != pathlib.Path(_DEFAULT_DEN_LEAD_PATH):
+        return pathlib.Path(DEN_LEAD_PATH)
+    # Hermetic-test guard: when projects storage is patched to a temp dir, keep den-lead.json beside it.
+    try:
+        resolved_pdir = _resolve_projects_dir(projects_dir, index_path)
+        if resolved_pdir.resolve() != pathlib.Path(_DEFAULT_PROJECTS_DIR).resolve():
+            return resolved_pdir.parent / "den-lead.json"
+    except (OSError, RuntimeError, ValueError):
+        pass
+    return pathlib.Path(DEN_LEAD_PATH)
+
+
+def default_den_lead() -> dict:
+    """Return a clean default Den Lead config record."""
+    return {
+        "version": DEN_LEAD_SCHEMA_VERSION,
+        "alpha_handle": None,
+        "thread_id": None,
+        "model_stack_id": DEFAULT_MODEL_STACK_ID,
+        "scope": "den",
+        "direct_wake_policy": "only_when_no_live_lead",
+        "can_solve_alpha_permissions": True,
+        "updated_at": "",
+    }
+
+
+def _normalize_direct_wake_policy(val, *, strict=False) -> str:
+    text = str(val or "only_when_no_live_lead").strip().lower()
+    if text in VALID_DIRECT_WAKE_POLICIES:
+        return text
+    if strict:
+        raise ValueError(
+            f"Invalid direct_wake_policy '{val}'; expected one of {VALID_DIRECT_WAKE_POLICIES}"
+        )
+    return "only_when_no_live_lead"
+
+
+def _normalize_den_lead_record(raw, *, strict=False) -> dict:
+    data = raw if isinstance(raw, dict) else {}
+    alpha_handle = _normalize_handle(data.get("alpha_handle"), strict=strict)
+    raw_tid = data.get("thread_id")
+    if raw_tid is None:
+        thread_id = None
+    else:
+        if strict and not isinstance(raw_tid, str):
+            raise ValueError("thread_id must be a string or null")
+        thread_id = _clean_str(raw_tid, 240) or None
+    model_stack_id = _normalize_model_stack_id(data.get("model_stack_id"), strict=strict)
+    policy = _normalize_direct_wake_policy(data.get("direct_wake_policy"), strict=strict)
+    raw_solve = data.get("can_solve_alpha_permissions", True)
+    if strict and not isinstance(raw_solve, bool):
+        raise ValueError("can_solve_alpha_permissions must be a boolean")
+    can_solve = _coerce_bool(raw_solve, True)
+    updated_at = _clean_str(data.get("updated_at") or "", 48)
+    return {
+        "version": DEN_LEAD_SCHEMA_VERSION,
+        "alpha_handle": alpha_handle,
+        "thread_id": thread_id,
+        "model_stack_id": model_stack_id,
+        "scope": "den",
+        "direct_wake_policy": policy,
+        "can_solve_alpha_permissions": can_solve,
+        "updated_at": updated_at,
+    }
+
+
+def load_den_lead(*, path=None, projects_dir=None, den_lead_path=None) -> dict:
+    """Load and normalize the singleton Den Lead config from ``den-lead.json``."""
+    dl_path = _resolve_den_lead_path(den_lead_path=den_lead_path, projects_dir=projects_dir, index_path=path)
+    with _PROJECTS_LOCK:
+        raw = _read_json_file(dl_path) if dl_path.is_file() else {}
+        return copy.deepcopy(_normalize_den_lead_record(raw, strict=False))
+
+
+def update_den_lead(payload, *, path=None, projects_dir=None, den_lead_path=None) -> dict:
+    """Atomically update ``den-lead.json`` and clear any legacy single-project thread binding."""
+    if not isinstance(payload, dict):
+        raise ValueError("payload must be a JSON object")
+    target = _resolve_path(path)
+    pdir = _resolve_projects_dir(projects_dir, target)
+    dl_path = _resolve_den_lead_path(den_lead_path=den_lead_path, projects_dir=pdir, index_path=target)
+    now = _now_iso()
+    with _PROJECTS_LOCK:
+        current_raw = _read_json_file(dl_path) if dl_path.is_file() else {}
+        merged = _normalize_den_lead_record(current_raw, strict=False)
+        for key in (
+            "alpha_handle",
+            "thread_id",
+            "model_stack_id",
+            "direct_wake_policy",
+            "can_solve_alpha_permissions",
+        ):
+            if key in payload:
+                merged[key] = payload[key]
+        merged["updated_at"] = now
+        updated = _normalize_den_lead_record(merged, strict=True)
+        updated["updated_at"] = now
+
+        # Promoting a thread to Den Lead clears any legacy single-project assignment
+        # (both thread_projects and any project's lead_thread_id pointing at it).
+        new_tid = updated.get("thread_id")
+        if new_tid:
+            state = _load_unlocked(target, pdir)
+            changed_projects = []
+            state_dirty = False
+            if new_tid in state["thread_projects"]:
+                state["thread_projects"].pop(new_tid, None)
+                state_dirty = True
+            for proj in state["projects"]:
+                if str(proj.get("lead_thread_id") or "").strip() == new_tid:
+                    proj["lead_thread_id"] = None
+                    proj["updated_at"] = now
+                    changed_projects.append(proj)
+                    state_dirty = True
+            if state_dirty:
+                for proj in changed_projects:
+                    _atomic_write_json(pathlib.Path(pdir) / proj["id"] / "project.json", proj)
+                _atomic_write_json(target, state)
+
+        _atomic_write_json(dl_path, updated)
+        return copy.deepcopy(updated)
 
 
 def _atomic_write_json(target: pathlib.Path, data: dict) -> None:
@@ -485,6 +620,7 @@ def _slugify(text, fallback="project") -> str:
 
 def _unique_slug(base: str, used_slugs) -> str:
     existing = {str(s or "").strip().lower() for s in (used_slugs or []) if str(s or "").strip()}
+    existing.update(RESERVED_PROJECT_SLUGS)
     base = str(base or "")[:64].rstrip("-_") or "project"
     if base not in existing:
         return base
@@ -586,6 +722,8 @@ def _normalize_project_record(
                     f"Invalid project slug '{raw_slug}'; expected lowercase a-z, 0-9, '-' or '_' (max 64 chars)"
                 )
             candidate = _slugify(candidate, pid.lower())
+        if strict and candidate in RESERVED_PROJECT_SLUGS:
+            raise ValueError(f"Project slug '{candidate}' is reserved for Den Lead")
         explicit_slug = candidate
     slug_base = explicit_slug or _slugify(name, pid.lower())
     if used_slugs is not None:
@@ -708,7 +846,7 @@ def _load_unlocked(index_path: pathlib.Path, pdir: pathlib.Path) -> dict:
         except OSError:
             continue
         pid = child.name
-        if pid in seen_ids or not _SAFE_PROJECT_ID_RE.match(pid):
+        if pid in seen_ids or pid in RESERVED_PROJECT_SLUGS or not _SAFE_PROJECT_ID_RE.match(pid):
             continue
         manifest_path = child / "project.json"
         if not manifest_path.is_file():
@@ -856,6 +994,8 @@ def update_project(project_id, payload, path=None, projects_dir=None) -> tuple[d
         def _target_slug_base():
             if "slug" in payload:
                 norm_payload_slug = _normalize_explicit_slug(payload.get("slug"))
+                if norm_payload_slug in RESERVED_PROJECT_SLUGS:
+                    raise ValueError(f"Project slug '{norm_payload_slug}' is reserved for Den Lead")
                 if not norm_payload_slug:
                     # Caller cleared/blanked the slug -> regenerate from the name.
                     return _slugify(new_name or old_name, pid.lower())
@@ -1485,11 +1625,15 @@ __all__ = [
     "DEFAULT_MODEL_STACK_ID",
     "DEFAULT_PERMISSION_DELEGATION",
     "DEFAULT_PROJECT_COLORS",
+    "DEN_LEAD_PATH",
+    "DEN_LEAD_SCHEMA_VERSION",
     "PROJECTS_DIR",
     "PROJECTS_PATH",
     "PROJECT_SCHEMA_VERSION",
     "PROTECTED_PROJECT_FIELDS",
+    "RESERVED_PROJECT_SLUGS",
     "SAFE_IN_REPO_OVERRIDE_FIELDS",
+    "VALID_DIRECT_WAKE_POLICIES",
     "VALID_EXTRA_DIR_MODES",
     "VALID_ISOLATION_MODES",
     "VALID_PERMISSION_DELEGATION_MODES",
@@ -1500,16 +1644,19 @@ __all__ = [
     "apply_in_repo_overrides",
     "assign_thread_project",
     "create_project",
+    "default_den_lead",
     "delete_project",
     "detect_project_presets",
     "enrich_projects",
     "get_project",
     "list_fence_events",
     "list_projects_directory",
+    "load_den_lead",
     "load_in_repo_overrides",
     "load_projects_state",
     "propose_model_stack",
     "resolve_model_stack_proposal",
     "set_project_lead_seat",
+    "update_den_lead",
     "update_project",
 ]

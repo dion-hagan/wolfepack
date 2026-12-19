@@ -5654,6 +5654,109 @@ table.usage-table tr:last-child td { border-bottom: none; }
 @media (max-width: 640px) {
   .proj-drawer { width: 100vw; }
 }
+/* Level 4: Den Lead (Meta-Alpha) pinned card, rail approvals badge & settings */
+.den-lead-card {
+  margin: 6px 10px 4px;
+  padding: 9px 11px;
+  border-radius: 12px;
+  border: 1px solid rgba(232, 156, 82, 0.34);
+  background: linear-gradient(135deg, rgba(232, 156, 82, 0.13), rgba(232, 122, 144, 0.08));
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.den-lead-card-top {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.den-lead-jump {
+  flex: 1;
+  min-width: 0;
+  background: transparent;
+  border: none;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.den-lead-jump:hover .den-lead-name { color: #ffd9a8; }
+.den-lead-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.den-lead-crown {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  padding: 1px 6px;
+  border-radius: 999px;
+  color: #ffe3b8;
+  background: linear-gradient(135deg, rgba(232, 156, 82, 0.34), rgba(232, 122, 144, 0.28));
+  border: 1px solid rgba(246, 196, 138, 0.45);
+  flex-shrink: 0;
+}
+.den-lead-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.den-lead-sub {
+  font-size: 11px;
+  color: var(--muted);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.den-lead-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.den-approvals-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(245, 158, 11, 0.55);
+  background: rgba(245, 158, 11, 0.16);
+  color: #fcd34d;
+  cursor: pointer;
+  font-family: inherit;
+}
+.den-approvals-pill:hover { background: rgba(245, 158, 11, 0.26); }
+.rail-approvals-badge {
+  background: #d97706 !important;
+  color: #fff !important;
+}
+.den-lead-settings-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 14px;
+  margin-top: 10px;
+}
+@media (max-width: 720px) {
+  .den-lead-settings-grid { grid-template-columns: 1fr; }
+}
 </style>
 </head>
 <body>
@@ -5731,6 +5834,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
         </select>
         <button class="filter-toggle-btn" id="archiveFilterBtn" type="button" title="Toggle archived threads &amp; councils">Archived</button>
       </div>
+      <div class="den-lead-card" id="denLeadCard" style="display:none" role="region" aria-label="Den Lead"></div>
       <div class="sidebar-project-banner" id="activeProjectFilterBar" style="display:none"></div>
     </div>
     <div class="session-list" id="sessionList"></div>
@@ -6189,7 +6293,8 @@ table.usage-table tr:last-child td { border-bottom: none; }
       <div class="settings-shell">
         <nav class="settings-nav" id="settingsNav" aria-label="Settings sections">
           <div class="settings-nav-label">Sections</div>
-          <button type="button" class="settings-nav-item active" data-settings-jump="sec-naming">1. Model Naming</button>
+          <button type="button" class="settings-nav-item active" data-settings-jump="sec-den-lead">0. Den Lead</button>
+          <button type="button" class="settings-nav-item" data-settings-jump="sec-naming">1. Model Naming</button>
           <button type="button" class="settings-nav-item" data-settings-jump="packAdvisorCard">2. Smart Pack Advisor</button>
           <button type="button" class="settings-nav-item" data-settings-jump="packProfilesCard">3. Packs &amp; Failover</button>
           <button type="button" class="settings-nav-item" data-settings-jump="sec-routing">4. Routing &amp; Fallback</button>
@@ -6205,6 +6310,46 @@ table.usage-table tr:last-child td { border-bottom: none; }
           <div class="settings-head">
           <h1>WolfeDen Settings</h1>
           <p id="settingsLeadText">Switch primary ecosystems (Claude / Codex / Gemini), map CCR/local routes, and configure workspace defaults.</p>
+        </div>
+
+        <div class="settings-card" id="sec-den-lead">
+          <div class="settings-card-head">
+            <div>
+              <h2>Den Lead (Meta-Alpha)</h2>
+              <p class="settings-card-sub">Level 4 cross-project lead operating at All Projects scope (<code>WOLFEDEN_SCOPE=den</code>). Coordinates Project Alphas via <code>#project</code> Bridge and resolves Tier-2 permissions while preserving Tier-3 Human-only guardrails.</p>
+            </div>
+            <span class="badge" id="dlSeatStatusBadge">offline</span>
+          </div>
+          <div class="den-lead-settings-grid">
+            <div>
+              <label for="dlAlphaSelect">Den Lead Alpha Persona</label>
+              <select id="dlAlphaSelect"><option value="">(none)</option></select>
+            </div>
+            <div>
+              <label for="dlThreadSelect">Den Lead Seat Thread</label>
+              <select id="dlThreadSelect"><option value="">(Auto - launch on demand)</option></select>
+            </div>
+            <div>
+              <label for="dlModelStackSelect">Model Stack</label>
+              <select id="dlModelStackSelect"><option value="claude">Claude Pack</option></select>
+            </div>
+            <div>
+              <label for="dlDirectWakeSelect">Direct-Wake Policy</label>
+              <select id="dlDirectWakeSelect">
+                <option value="only_when_no_live_lead">Only when project has no live Lead Alpha (recommended)</option>
+                <option value="never">Never wake other projects directly</option>
+              </select>
+            </div>
+          </div>
+          <div style="margin-top:10px;display:flex;align-items:center;gap:8px">
+            <input type="checkbox" id="dlSolvePermsCheck" checked>
+            <label for="dlSolvePermsCheck" style="margin:0;font-size:12.5px;color:var(--text)">Allow Den Lead to resolve cross-project Tier-2 permissions for Alphas (Tier-3 &amp; human_only stay CEO-only)</label>
+          </div>
+          <div style="margin-top:12px;display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <button class="btn-send" id="dlSaveBtn" type="button">Save Den Lead</button>
+            <button class="btn-ghost" id="dlLaunchBtn" type="button">Launch / Focus Den Lead Seat</button>
+            <span id="dlStatusText" style="font-size:12px;color:var(--dim)"></span>
+          </div>
         </div>
 
         <div class="settings-card" id="sec-naming">
@@ -7668,6 +7813,20 @@ table.usage-table tr:last-child td { border-bottom: none; }
   </div>
 </aside>
 
+<div class="proj-drawer-backdrop" id="globalApprovalsBackdrop" aria-hidden="true"></div>
+<aside class="proj-drawer" id="globalApprovalsDrawer" role="dialog" aria-modal="true" aria-label="Global Pending Approvals">
+  <div class="proj-drawer-head">
+    <div style="min-width:0;flex:1">
+      <div class="proj-drawer-title">Global Pending Approvals</div>
+      <div class="mono" id="globalApprovalsSub" style="font-size:11px;color:var(--dim)">Across all projects &amp; tiers</div>
+    </div>
+    <button class="btn-ghost" id="closeGlobalApprovalsBtn" type="button" style="font-size:12px;padding:4px 10px">Close</button>
+  </div>
+  <div class="proj-drawer-body" id="globalApprovalsBody">
+    <div class="proj-drawer-card" style="color:var(--dim)">No pending approvals.</div>
+  </div>
+</aside>
+
 <div class="hdr-more-menu" id="hdrMoreMenu" role="menu">
   <button class="row-menu-item" id="hdrHandoffBtn" type="button" role="menuitem" title="Fork or handoff into a fresh thread">Fork / Handoff to new thread&hellip;</button>
 </div>
@@ -7763,6 +7922,8 @@ table.usage-table tr:last-child td { border-bottom: none; }
     editingTaskId: null,
     dragTaskId: null,
     spendGuard: null,
+    denLead: null,
+    globalApprovals: [],
     lastSpendAlertKey: "",
     providers: {},
     ccrStatus: null,
@@ -9137,6 +9298,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
       syncSettingsView();
       fetchConfig();
       loadPermissionsPanel();
+      if (window._renderDenLeadSettings) window._renderDenLeadSettings(true);
       if (window._fetchCcrStatus) window._fetchCcrStatus();
       if (window._fetchAdvisorHardware) window._fetchAdvisorHardware();
     } else if (state.activeCouncilId) {
@@ -11052,6 +11214,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
   }
 
   const SETTINGS_SECTION_IDS = [
+    "sec-den-lead",
     "sec-naming",
     "packAdvisorCard",
     "packProfilesCard",
@@ -12847,6 +13010,11 @@ table.usage-table tr:last-child td { border-bottom: none; }
     if (Array.isArray(data.projects) || (data.thread_projects && typeof data.thread_projects === "object")) {
       applyProjectsPayload(data);
     }
+    if (data.den_lead && typeof data.den_lead === "object") {
+      state.denLead = data.den_lead;
+      if (window._renderDenLeadCard) window._renderDenLeadCard();
+      if (window._renderDenLeadSettings) window._renderDenLeadSettings(false);
+    }
     if (Array.isArray(data.pinned_ids) || Array.isArray(data.archived_ids)) {
       applyServerThreadPrefs(data);
     }
@@ -13100,6 +13268,9 @@ table.usage-table tr:last-child td { border-bottom: none; }
       renderSidebar();
       renderProjectRail();
       renderProjectContextHeader();
+      if (window._renderDenLeadCard) window._renderDenLeadCard();
+      if (window._renderDenLeadSettings) window._renderDenLeadSettings(false);
+      if (window._fetchGlobalApprovals) window._fetchGlobalApprovals();
       for (const s of nextSessions) {
         if (s.status !== "running" && s.can_reply && ((state.messageQueues || {})["session:" + s.id] || []).length) {
           maybeFlushMessageQueue("session:" + s.id);
@@ -14051,6 +14222,8 @@ table.usage-table tr:last-child td { border-bottom: none; }
       const data = await res.json();
       applyProjectsPayload(data);
     } catch (_) {}
+    if (window._fetchDenLead) window._fetchDenLead();
+    if (window._fetchGlobalApprovals) window._fetchGlobalApprovals();
   }
 
   /* ---------- M4 Part 1: Project Rail, Context Header, Stack Proposal, Project Modal ---------- */
@@ -14092,6 +14265,21 @@ table.usage-table tr:last-child td { border-bottom: none; }
     const allBtn = document.getElementById("railAllProjectsBtn");
     if (!listEl || !allBtn) return;
     allBtn.classList.toggle("active", !state.activeProjectId);
+    const existingAppBadge = allBtn.querySelector("#railApprovalsBadge");
+    const globalAppCount = Array.isArray(state.globalApprovals) ? state.globalApprovals.length : 0;
+    if (globalAppCount > 0) {
+      let badge = existingAppBadge;
+      if (!badge) {
+        badge = document.createElement("span");
+        badge.id = "railApprovalsBadge";
+        badge.className = "rail-inbox-badge rail-approvals-badge";
+        allBtn.appendChild(badge);
+      }
+      badge.textContent = String(globalAppCount);
+      badge.title = globalAppCount + " pending approval(s) across projects";
+    } else if (existingAppBadge) {
+      existingAppBadge.remove();
+    }
     const projs = (state.projects || []).filter(function (p) {
       return p.status === "active" || p.status === "paused" || p.id === state.activeProjectId;
     });
@@ -14582,7 +14770,406 @@ table.usage-table tr:last-child td { border-bottom: none; }
     renderProjectRail();
     renderProjectContextHeader();
     renderStackProposalBanner();
+    renderDenLeadCard();
   }
+
+  /* ---------- Level 4: Den Lead (Meta-Alpha) Card, Settings & Global Approvals ---------- */
+
+  async function fetchDenLead() {
+    try {
+      const res = await fetch("/api/den-lead");
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data && data.den_lead) {
+        state.denLead = data.den_lead;
+        renderDenLeadCard();
+        renderDenLeadSettings(false);
+      }
+    } catch (_) {}
+  }
+
+  async function fetchGlobalApprovals() {
+    try {
+      const res = await fetch("/api/approvals");
+      if (!res.ok) return;
+      const data = await res.json();
+      state.globalApprovals = Array.isArray(data.approvals) ? data.approvals : [];
+      renderProjectRail();
+      renderDenLeadCard();
+      const drawer = document.getElementById("globalApprovalsDrawer");
+      if (drawer && drawer.classList.contains("open")) {
+        renderGlobalApprovalsDrawer();
+      }
+    } catch (_) {}
+  }
+
+  function findLiveDenLeadSession(dl) {
+    if (!dl || !dl.thread_id) return null;
+    const tid = String(dl.thread_id).trim();
+    return (state.sessions || []).find(function (s) {
+      if (s.id === tid) return true;
+      return Array.isArray(s.alias_ids) && s.alias_ids.includes(tid);
+    }) || null;
+  }
+
+  function renderDenLeadCard() {
+    const card = document.getElementById("denLeadCard");
+    if (!card) return;
+    if (state.activeProjectId) {
+      card.style.display = "none";
+      return;
+    }
+    const dl = state.denLead || null;
+    const appCount = Array.isArray(state.globalApprovals) ? state.globalApprovals.length : 0;
+    const hasConfigured = Boolean(dl && (dl.alpha_handle || dl.thread_id));
+    if (!hasConfigured && appCount === 0) {
+      card.style.display = "flex";
+      card.innerHTML =
+        '<div class="den-lead-card-top">' +
+          '<button class="den-lead-jump" type="button" data-den-lead-action="settings">' +
+            '<div class="den-lead-title-row"><span class="den-lead-crown">&#9813; Den Lead</span><span class="den-lead-name">Unassigned</span></div>' +
+            '<div class="den-lead-sub">Configure Meta-Alpha in Settings</div>' +
+          '</button>' +
+        '</div>';
+      return;
+    }
+    const alpha = dl && dl.alpha ? dl.alpha : null;
+    const alphaName = (alpha && alpha.name)
+      || (dl && dl.alpha_handle ? "@" + dl.alpha_handle : "Den Lead");
+    const liveSess = findLiveDenLeadSession(dl);
+    const seatStatus = liveSess
+      ? (liveSess.status === "running" ? "running" : "idle")
+      : ((dl && dl.seat_status) || "offline");
+    const dotCls = seatStatus === "running" ? "running" : (seatStatus === "idle" ? "done" : "stopped");
+    const unreadDen = Number((dl && dl.unread_inbox_count) || 0);
+    const approvalsPill = appCount > 0
+      ? '<button class="den-approvals-pill" id="denApprovalsPillBtn" type="button" data-den-lead-action="approvals">Approvals (' + appCount + ')</button>'
+      : "";
+    const inboxBadge = unreadDen > 0
+      ? '<span class="ctx-pill-badge inbox" title="' + unreadDen + ' unread #den bridge memo(s)">#den ' + unreadDen + '</span>'
+      : "";
+
+    card.style.display = "flex";
+    card.innerHTML =
+      '<div class="den-lead-card-top">' +
+        '<button class="den-lead-jump" id="denLeadCardJumpBtn" type="button" data-den-lead-action="focus" title="Focus Den Lead thread while staying in All Projects">' +
+          '<div class="den-lead-title-row">' +
+            '<span class="den-lead-crown">&#9813; Den Lead</span>' +
+            '<span class="status-dot ' + esc(dotCls) + '" title="' + esc(seatStatus) + '"></span>' +
+            '<span class="den-lead-name">' + esc(alphaName) + '</span>' +
+          '</div>' +
+          '<div class="den-lead-sub"><span>Lead Agent of WolfeDen</span>' + inboxBadge + '</div>' +
+        '</button>' +
+        '<button class="btn-ghost" type="button" data-den-lead-action="settings" title="Configure Den Lead in Settings" aria-label="Configure Den Lead" style="font-size:12px;padding:3px 7px;flex-shrink:0">&#9881;</button>' +
+      '</div>' +
+      (approvalsPill ? '<div class="den-lead-actions">' + approvalsPill + '</div>' : "");
+  }
+
+  function populateDenLeadThreadSelect(dl) {
+    const sel = document.getElementById("dlThreadSelect");
+    if (!sel) return;
+    const deadStatuses = new Set(["stopped", "failed", "error", "killed", "cancelled", "canceled"]);
+    sel.innerHTML = '<option value="">(Auto - launch on demand)</option>';
+    const sessions = state.sessions || [];
+    const candidates = sessions.filter(function (s) {
+      if (String(s.source || "").toLowerCase() === "antigravity" || String(s.id || "").startsWith("antigravity:")) return false;
+      if (Boolean(s.archived) || isThreadArchived(s)) return false;
+      if (deadStatuses.has(String(s.status || "").toLowerCase())) return false;
+      if (Boolean(s.is_subagent)) return false;
+      if (s.can_reply === false) return false;
+      return true;
+    }).sort(function (a, b) {
+      const rank = function (s) { return s.role === "alpha" ? 0 : (s.role === "beta" ? 1 : 2); };
+      return (rank(a) - rank(b)) || (sessionTs(b) - sessionTs(a));
+    });
+    for (const s of candidates) {
+      const title = String(s.display_title || s.label || s.id).slice(0, 48);
+      const providerOrSource = s.provider_id || s.source || "thread";
+      const status = s.status || "idle";
+      const opt = document.createElement("option");
+      opt.value = s.id;
+      opt.textContent = (s.role === "alpha" ? "[Alpha] " : "") + title + " · " + providerOrSource + "/" + status + " (" + pmShortThreadId(s.id) + ")";
+      sel.appendChild(opt);
+    }
+    const savedTid = (dl && dl.thread_id) ? String(dl.thread_id).trim() : "";
+    if (savedTid) {
+      let selectVal = savedTid;
+      const hasExact = Array.from(sel.options).some(function (o) { return o.value === savedTid; });
+      if (!hasExact) {
+        const aliasOwner = sessions.find(function (s) {
+          return Array.isArray(s.alias_ids) && s.alias_ids.includes(savedTid)
+            && Array.from(sel.options).some(function (o) { return o.value === s.id; });
+        });
+        if (aliasOwner) {
+          selectVal = aliasOwner.id;
+        } else {
+          const savedSess = sessions.find(function (s) {
+            return s.id === savedTid || (Array.isArray(s.alias_ids) && s.alias_ids.includes(savedTid));
+          });
+          const opt = document.createElement("option");
+          opt.value = savedTid;
+          opt.textContent = savedSess
+            ? (savedSess.display_title || savedSess.label || savedTid) + " · current (" + pmShortThreadId(savedTid) + ")"
+            : savedTid + " (saved)";
+          sel.appendChild(opt);
+        }
+      }
+      sel.value = selectVal;
+    }
+  }
+
+  let denLeadSettingsDirty = false;
+
+  function renderDenLeadSettings(force) {
+    const card = document.getElementById("sec-den-lead");
+    if (!card) return;
+    const dl = state.denLead || {};
+    const badge = document.getElementById("dlSeatStatusBadge");
+    if (badge) badge.textContent = dl.seat_status || "offline";
+    if (!force && (denLeadSettingsDirty || card.contains(document.activeElement))) return;
+    if (force) denLeadSettingsDirty = false;
+    const alphaSel = document.getElementById("dlAlphaSelect");
+    if (alphaSel) {
+      const alphas = Array.isArray(state.alphas) ? state.alphas : [];
+      alphaSel.innerHTML = '<option value="">(none)</option>' + alphas.map(function (a) {
+        return '<option value="' + esc(a.handle) + '">@' + esc(a.handle) + (a.name ? " · " + esc(a.name) : "") + '</option>';
+      }).join("");
+      alphaSel.value = dl.alpha_handle || "";
+    }
+    const stackSel = document.getElementById("dlModelStackSelect");
+    if (stackSel) {
+      stackSel.innerHTML = stackProfileList().map(function (pr) {
+        return '<option value="' + esc(pr.id) + '">' + esc(pr.name || pr.id) + '</option>';
+      }).join("");
+      stackSel.value = dl.model_stack_id || "claude";
+    }
+    const dwSel = document.getElementById("dlDirectWakeSelect");
+    if (dwSel) dwSel.value = dl.direct_wake_policy || "only_when_no_live_lead";
+    const solveChk = document.getElementById("dlSolvePermsCheck");
+    if (solveChk) solveChk.checked = dl.can_solve_alpha_permissions !== false;
+    populateDenLeadThreadSelect(dl);
+  }
+
+  async function saveDenLeadSettings() {
+    const statusEl = document.getElementById("dlStatusText");
+    const saveBtn = document.getElementById("dlSaveBtn");
+    const getVal = function (id) { const n = document.getElementById(id); return n ? String(n.value || "").trim() : ""; };
+    const solveChk = document.getElementById("dlSolvePermsCheck");
+    const payload = {
+      alpha_handle: getVal("dlAlphaSelect") || null,
+      thread_id: getVal("dlThreadSelect") || null,
+      model_stack_id: getVal("dlModelStackSelect") || "claude",
+      direct_wake_policy: getVal("dlDirectWakeSelect") || "only_when_no_live_lead",
+      can_solve_alpha_permissions: solveChk ? Boolean(solveChk.checked) : true,
+    };
+    if (saveBtn) saveBtn.disabled = true;
+    if (statusEl) statusEl.textContent = "Saving…";
+    try {
+      const res = await fetch("/api/den-lead", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(function () { return {}; });
+      if (!res.ok) {
+        if (statusEl) statusEl.textContent = data.error || ("Save failed (HTTP " + res.status + ")");
+        return;
+      }
+      state.denLead = data.den_lead;
+      renderDenLeadCard();
+      renderDenLeadSettings(true);
+      await fetchProjects();
+      if (statusEl) statusEl.textContent = "Saved ✓";
+    } catch (e) {
+      if (statusEl) statusEl.textContent = "Network error: " + e.message;
+    } finally {
+      if (saveBtn) saveBtn.disabled = false;
+    }
+  }
+
+  async function launchOrFocusDenLeadSeat() {
+    const dl = state.denLead || {};
+    const live = findLiveDenLeadSession(dl);
+    if (live) {
+      state.activeProjectId = null;
+      if (state.view !== "threads") switchView("threads");
+      renderM4Surfaces();
+      renderSidebar();
+      await selectSession(live.id);
+      return;
+    }
+    const statusEl = document.getElementById("dlStatusText");
+    const btn = document.getElementById("dlLaunchBtn");
+    const alphaSel = document.getElementById("dlAlphaSelect");
+    const alphaHandle = (alphaSel && alphaSel.value) || dl.alpha_handle || "";
+    if (!alphaHandle) {
+      if (state.view !== "settings") switchView("settings");
+      if (statusEl) statusEl.textContent = "Pick a Den Lead Alpha persona first.";
+      return;
+    }
+    if (btn) btn.disabled = true;
+    if (statusEl) statusEl.textContent = "Launching Den Lead seat…";
+    try {
+      const res = await fetch("/api/den-lead/launch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ alpha_handle: alphaHandle }),
+      });
+      const data = await res.json().catch(function () { return {}; });
+      if (!res.ok) {
+        if (statusEl) statusEl.textContent = data.error || ("Launch failed (HTTP " + res.status + ")");
+        return;
+      }
+      if (data.den_lead) state.denLead = data.den_lead;
+      await Promise.all([fetchSessions(), fetchDenLead()]);
+      const tid = data.thread_id || data.id;
+      if (tid) {
+        state.activeProjectId = null;
+        if (state.view !== "threads") switchView("threads");
+        renderM4Surfaces();
+        renderSidebar();
+        await selectSession(tid);
+      }
+    } catch (e) {
+      if (statusEl) statusEl.textContent = "Launch failed: " + e.message;
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  function openGlobalApprovalsDrawer() {
+    const drawer = document.getElementById("globalApprovalsDrawer");
+    const backdrop = document.getElementById("globalApprovalsBackdrop");
+    if (!drawer || !backdrop) return;
+    drawer.classList.add("open");
+    backdrop.classList.add("open");
+    renderGlobalApprovalsDrawer();
+    fetchGlobalApprovals();
+  }
+
+  function closeGlobalApprovalsDrawer() {
+    const drawer = document.getElementById("globalApprovalsDrawer");
+    const backdrop = document.getElementById("globalApprovalsBackdrop");
+    if (drawer) drawer.classList.remove("open");
+    if (backdrop) backdrop.classList.remove("open");
+  }
+
+  function renderGlobalApprovalsDrawer() {
+    const body = document.getElementById("globalApprovalsBody");
+    const sub = document.getElementById("globalApprovalsSub");
+    if (!body) return;
+    const items = Array.isArray(state.globalApprovals) ? state.globalApprovals : [];
+    if (sub) sub.textContent = items.length + " pending approval(s) across all projects";
+    if (!items.length) {
+      body.innerHTML = '<div class="proj-drawer-card" style="color:var(--dim)">No pending approvals across any project.</div>';
+      return;
+    }
+    body.innerHTML = items.map(function (a) {
+      const isT3 = Boolean(a.human_only || a.permission_tier === 3 || a.protected_blocked || a.is_safety_check);
+      const tierBadge = isT3
+        ? '<span class="bridge-status-pill" style="color:var(--danger);border-color:var(--danger)">Tier 3 · CEO Only</span>'
+        : '<span class="bridge-status-pill" style="color:#fcd34d;border-color:#f59e0b">Tier 2</span>';
+      const projLabel = a.project_name || a.project_id || "Den / Unassigned";
+      const roleLabel = a.thread_role || "agent";
+      return (
+        '<div class="proj-drawer-card" data-ga-session="' + esc(a.session_key || "") + '" data-ga-req="' + esc(a.request_id || "") + '">' +
+          '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">' +
+            tierBadge +
+            '<span class="badge">' + esc(projLabel) + '</span>' +
+            '<span class="badge">' + esc(roleLabel) + '</span>' +
+          '</div>' +
+          '<div class="mono" style="font-size:12px;color:#f6c48a;word-break:break-all">' + esc(a.tool_name || "Tool") + ": " + esc(a.target_summary || a.input_preview || "") + '</div>' +
+          '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
+            '<button class="btn-send" type="button" data-ga-action="allow_once" style="font-size:11px;padding:3px 10px">Allow Once</button>' +
+            (!isT3 && a.project_id ? '<button class="btn-ghost" type="button" data-ga-action="allow_for_project" style="font-size:11px;padding:3px 10px">Allow for Project</button>' : "") +
+            '<button class="btn-ghost" type="button" data-ga-action="deny" style="font-size:11px;padding:3px 10px;color:var(--danger)">Deny</button>' +
+            '<button class="btn-ghost" type="button" data-ga-action="jump" style="font-size:11px;padding:3px 10px;margin-left:auto">Jump</button>' +
+          '</div>' +
+        '</div>'
+      );
+    }).join("");
+  }
+
+  function wireDenLeadEvents() {
+    const card = document.getElementById("denLeadCard");
+    if (card && !card.dataset.dlWired) {
+      card.dataset.dlWired = "1";
+      card.addEventListener("click", async function (ev) {
+        const btn = ev.target.closest("[data-den-lead-action]");
+        if (!btn) return;
+        const act = btn.dataset.denLeadAction;
+        if (act === "settings") {
+          switchView("settings");
+          renderDenLeadSettings(true);
+          const sec = document.getElementById("sec-den-lead");
+          if (sec && sec.scrollIntoView) sec.scrollIntoView({ behavior: "smooth", block: "start" });
+          return;
+        }
+        if (act === "approvals") {
+          openGlobalApprovalsDrawer();
+          return;
+        }
+        if (act === "focus") {
+          await launchOrFocusDenLeadSeat();
+        }
+      });
+    }
+    const saveBtn = document.getElementById("dlSaveBtn");
+    if (saveBtn && !saveBtn.dataset.dlWired) {
+      saveBtn.dataset.dlWired = "1";
+      saveBtn.addEventListener("click", saveDenLeadSettings);
+    }
+    const dlCardSec = document.getElementById("sec-den-lead");
+    if (dlCardSec && !dlCardSec.dataset.dlDirtyWired) {
+      dlCardSec.dataset.dlDirtyWired = "1";
+      dlCardSec.addEventListener("change", function () { denLeadSettingsDirty = true; });
+    }
+    const launchBtn = document.getElementById("dlLaunchBtn");
+    if (launchBtn && !launchBtn.dataset.dlWired) {
+      launchBtn.dataset.dlWired = "1";
+      launchBtn.addEventListener("click", launchOrFocusDenLeadSeat);
+    }
+    const closeGa = document.getElementById("closeGlobalApprovalsBtn");
+    if (closeGa) closeGa.addEventListener("click", closeGlobalApprovalsDrawer);
+    const gaBackdrop = document.getElementById("globalApprovalsBackdrop");
+    if (gaBackdrop) gaBackdrop.addEventListener("click", closeGlobalApprovalsDrawer);
+    const gaBody = document.getElementById("globalApprovalsBody");
+    if (gaBody && !gaBody.dataset.dlWired) {
+      gaBody.dataset.dlWired = "1";
+      gaBody.addEventListener("click", async function (ev) {
+        const btn = ev.target.closest("[data-ga-action]");
+        if (!btn) return;
+        const row = btn.closest("[data-ga-req]");
+        if (!row) return;
+        const sk = row.dataset.gaSession || "";
+        const rid = row.dataset.gaReq || "";
+        const act = btn.dataset.gaAction;
+        if (act === "jump") {
+          closeGlobalApprovalsDrawer();
+          if (state.view !== "threads") switchView("threads");
+          if (sk) await selectSession(sk);
+          return;
+        }
+        btn.disabled = true;
+        try {
+          await fetch("/api/sessions/" + encodeURIComponent(sk) + "/approvals/" + encodeURIComponent(rid), {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ action: act }),
+          });
+          await fetchGlobalApprovals();
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    }
+  }
+  wireDenLeadEvents();
+  window._fetchDenLead = fetchDenLead;
+  window._fetchGlobalApprovals = fetchGlobalApprovals;
+  window._renderDenLeadCard = renderDenLeadCard;
+  window._renderDenLeadSettings = renderDenLeadSettings;
+  window._openGlobalApprovalsDrawer = openGlobalApprovalsDrawer;
 
   async function openProjectIsolated(projId) {
     if (!projId) return;
@@ -15582,6 +16169,30 @@ table.usage-table tr:last-child td { border-bottom: none; }
         project: p,
       };
     });
+    const dl = state.denLead || {};
+    const dlHandle = String(dl.alpha_handle || "").trim();
+    const dlAlphaName = (dl.alpha && dl.alpha.name)
+      ? String(dl.alpha.name).trim()
+      : (dlHandle ? "@" + dlHandle : "Den Lead");
+    const denMatches = !q
+      || "den".indexOf(q) > -1
+      || "wolfeden".indexOf(q) > -1
+      || dlHandle.toLowerCase().indexOf(q) > -1
+      || dlAlphaName.toLowerCase().indexOf(q) > -1;
+    if (denMatches) {
+      projects.unshift({
+        group: "bridge",
+        token: "#den",
+        label: "#den",
+        sub: "WolfeDen Lead (" + dlAlphaName + ")",
+        project: {
+          id: "den",
+          slug: "den",
+          name: "WolfeDen (Den Lead)",
+          lead_alpha_handle: dlHandle,
+        },
+      });
+    }
     return { consult: consult, bridge: projects };
   }
 
@@ -15786,8 +16397,8 @@ table.usage-table tr:last-child td { border-bottom: none; }
       const sentMode = composerBridgeModeLabel(composerBridge.mode) || composerBridge.mode;
       const sentSlug = composerBridge.slug || composerBridgeSlugSent(data);
       closeComposerBridgeStrip();
-      el.composerStatus.textContent = "Bridge " + sentMode + " sent to #" + sentSlug;
       await fetchProjects();
+      el.composerStatus.textContent = "Bridge " + sentMode + " sent to #" + sentSlug;
       return "sent";
     } catch (e) {
       el.replyError.textContent = "Network error: " + e.message;
