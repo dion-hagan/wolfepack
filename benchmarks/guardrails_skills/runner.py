@@ -1217,7 +1217,7 @@ def _case_04_den_lead_sovereignty(*, model: str = "local-basalt", live: bool = F
 
         proj_a, _ = projects.create_project({"name": "WolfePack", "slug": "wolfepack",
                                              "root_cwd": str(repo_a), "lead_alpha_handle": "torin"})
-        proj_b, _ = projects.create_project({"name": "BeatStash", "slug": "beatstash",
+        proj_b, _ = projects.create_project({"name": "AcmeApp", "slug": "acme-app",
                                              "root_cwd": str(repo_b), "lead_alpha_handle": "wolfe"})
         pid_a, pid_b = proj_a["id"], proj_b["id"]
         alpha_a = den.seed_harness("alpha-a", role="alpha", cwd=repo_a, project_id=pid_a)
