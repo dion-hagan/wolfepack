@@ -107,8 +107,11 @@ func ResolvePaths(repoOverride, claudeHomeOverride string) (Paths, error) {
 
 	repoRoot := FindRepoRoot(repoOverride)
 	runsDir := ""
-	if repoRoot != "" {
-		runsDir = filepath.Join(repoRoot, "packages", "packrun", "runs")
+	if envRuns := strings.TrimSpace(os.Getenv("WOLFE_PACK_RUNS_DIR")); envRuns != "" {
+		runsDir = envRuns
+	} else if repoRoot != "" {
+		runsRoot := resolveMainRepoRoot(repoRoot)
+		runsDir = filepath.Join(runsRoot, "packages", "packrun", "runs")
 	} else {
 		runsDir = filepath.Join(claudeHome, "packrun-runs")
 	}
@@ -208,6 +211,50 @@ func isWolfePackRoot(dir string) bool {
 		return false
 	}
 	return true
+}
+
+// resolveMainRepoRoot returns the main WolfePack checkout when repoRoot is a git
+// worktree, so shared state (Pup runs) lands where WolfeDen — running from the
+// main repo — can see it. A regular checkout, or anything unrecognised, is
+// returned unchanged.
+func resolveMainRepoRoot(repoRoot string) string {
+	dotGit := filepath.Join(repoRoot, ".git")
+	info, err := os.Stat(dotGit)
+	if err != nil || info.IsDir() {
+		// Regular checkout (a .git directory), or not a git repo at all.
+		return repoRoot
+	}
+
+	// A worktree's .git is a file: "gitdir: <main>/.git/worktrees/<name>".
+	b, err := os.ReadFile(dotGit)
+	if err != nil {
+		return repoRoot
+	}
+	rawGD := ""
+	for _, line := range strings.Split(string(b), "\n") {
+		line = strings.TrimSpace(line)
+		if len(line) >= len("gitdir:") && strings.EqualFold(line[:len("gitdir:")], "gitdir:") {
+			rawGD = strings.TrimSpace(line[len("gitdir:"):])
+			break
+		}
+	}
+	if rawGD == "" {
+		return repoRoot
+	}
+	if !filepath.IsAbs(rawGD) {
+		rawGD = filepath.Join(repoRoot, rawGD)
+	}
+	gd := filepath.Clean(rawGD)
+
+	// <main>/.git/worktrees/<name> -> <main>
+	if strings.EqualFold(filepath.Base(filepath.Dir(gd)), "worktrees") {
+		mainGitDir := filepath.Dir(filepath.Dir(gd))
+		mainRoot := filepath.Dir(mainGitDir)
+		if isWolfePackRoot(mainRoot) {
+			return mainRoot
+		}
+	}
+	return repoRoot
 }
 
 // FindCCRBinary locates Claude Code Router across Windows, macOS, and Linux.

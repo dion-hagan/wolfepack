@@ -918,11 +918,129 @@ def _write_temp_text(text, suffix=".md"):
     return name
 
 
+_WORKTREE_RUNS_CACHE_LOCK = threading.Lock()
+_WORKTREE_RUNS_CACHE = {"ts": 0.0, "key": None, "wt_dir": None, "wt_mtime": 0, "dirs": ()}
+_ALL_RUNS_DIRS_CACHE = {"ts": 0.0, "key": None, "dirs": ()}
+_WORKTREE_RUNS_TTL_SECONDS = 30.0
+
+
+def _invalidate_worktree_runs_cache():
+    with _WORKTREE_RUNS_CACHE_LOCK:
+        _WORKTREE_RUNS_CACHE.update({"ts": 0.0, "key": None, "wt_dir": None, "wt_mtime": 0, "dirs": ()})
+        _ALL_RUNS_DIRS_CACHE.update({"ts": 0.0, "key": None, "dirs": ()})
+
+
+def _dir_mtime_ns(path_obj):
+    if path_obj is None:
+        return 0
+    try:
+        return os.stat(path_obj).st_mtime_ns
+    except OSError:
+        return 0
+
+
+def _discover_worktree_runs_dirs(runs_dir):
+    """Worktree runs dirs sharing this repo's git common dir (derived from runs_dir, never ROOT)."""
+    key = str(runs_dir)
+    now = time.monotonic()
+    with _WORKTREE_RUNS_CACHE_LOCK:
+        if (
+            _WORKTREE_RUNS_CACHE["key"] == key
+            and (now - _WORKTREE_RUNS_CACHE["ts"]) < _WORKTREE_RUNS_TTL_SECONDS
+        ):
+            wt_dir = _WORKTREE_RUNS_CACHE["wt_dir"]
+            if wt_dir is None or _dir_mtime_ns(wt_dir) == _WORKTREE_RUNS_CACHE["wt_mtime"]:
+                return list(_WORKTREE_RUNS_CACHE["dirs"])
+    found = []
+    try:
+        runs_dir = pathlib.Path(runs_dir)
+        if runs_dir.name != "runs" or runs_dir.parent.name != "packrun" or runs_dir.parent.parent.name != "packages":
+            return found
+        repo_dir = runs_dir.parent.parent.parent
+        dotgit = repo_dir / ".git"
+        common_git = None
+        if dotgit.is_dir():
+            common_git = dotgit
+        elif dotgit.is_file():
+            try:
+                raw = dotgit.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                raw = ""
+            for line in raw.splitlines():
+                if line.lower().startswith("gitdir:"):
+                    gd = pathlib.Path(line.split(":", 1)[1].strip())
+                    if not gd.is_absolute():
+                        gd = repo_dir / gd
+                    gd = pathlib.Path(os.path.normpath(str(gd)))
+                    if gd.parent.name.lower() == "worktrees":
+                        common_git = gd.parent.parent
+                        if (common_git.parent / "packages" / "packrun" / "runs").is_dir():
+                            found.append(common_git.parent / "packages" / "packrun" / "runs")
+                    break
+        # Track the worktrees dir even when it does not exist yet: its mtime changing
+        # (or flipping 0 -> non-zero on creation) is what invalidates this cached result.
+        wt_dir = (common_git if common_git is not None else repo_dir / ".git") / "worktrees"
+        if wt_dir.is_dir():
+            for gitdir_file in wt_dir.glob("*/gitdir"):
+                try:
+                    raw = gitdir_file.read_text(encoding="utf-8", errors="replace").strip()
+                except OSError:
+                    continue
+                if not raw:
+                    continue
+                wt_path = pathlib.Path(raw)
+                if not wt_path.is_absolute():
+                    wt_path = gitdir_file.parent / wt_path
+                wt_root = pathlib.Path(os.path.normpath(str(wt_path))).parent
+                candidate = wt_root / "packages" / "packrun" / "runs"
+                if candidate.is_dir():
+                    found.append(candidate)
+    except OSError:
+        return found
+    with _WORKTREE_RUNS_CACHE_LOCK:
+        _WORKTREE_RUNS_CACHE.update({
+            "ts": now,
+            "key": key,
+            "wt_dir": wt_dir,
+            "wt_mtime": _dir_mtime_ns(wt_dir),
+            "dirs": tuple(found),
+        })
+    return found
+
+
 def _all_runs_dirs():
-    dirs = [RUNS_DIR]
-    for extra in EXTRA_RUNS_DIRS:
-        if extra not in dirs:
-            dirs.append(extra)
+    wt_dirs = _discover_worktree_runs_dirs(RUNS_DIR)
+    legacy = pathlib.Path(PROJECTS_DIR).parent / "packrun-runs"
+    legacy_exists = legacy.is_dir()
+    key = (
+        str(RUNS_DIR),
+        tuple(str(d) for d in EXTRA_RUNS_DIRS),
+        str(PROJECTS_DIR),
+        tuple(str(d) for d in wt_dirs),
+        legacy_exists,
+    )
+    with _WORKTREE_RUNS_CACHE_LOCK:
+        if (
+            _ALL_RUNS_DIRS_CACHE["key"] == key
+            and (time.monotonic() - _ALL_RUNS_DIRS_CACHE["ts"]) < _WORKTREE_RUNS_TTL_SECONDS
+        ):
+            return list(_ALL_RUNS_DIRS_CACHE["dirs"])
+    candidates = [RUNS_DIR, *EXTRA_RUNS_DIRS, *wt_dirs, *([legacy] if legacy_exists else [])]
+    dirs = []
+    seen = set()
+    for cand in candidates:
+        if cand is None:
+            continue
+        try:
+            norm = os.path.normcase(os.path.normpath(str(pathlib.Path(cand).resolve())))
+        except OSError:
+            norm = os.path.normcase(os.path.normpath(str(cand)))
+        if norm in seen:
+            continue
+        seen.add(norm)
+        dirs.append(cand)
+    with _WORKTREE_RUNS_CACHE_LOCK:
+        _ALL_RUNS_DIRS_CACHE.update({"ts": time.monotonic(), "key": key, "dirs": tuple(dirs)})
     return dirs
 
 
@@ -3449,7 +3567,7 @@ _MODEL_RATES = [
     ("glm", (1.40, 0.26, 1.40, 4.40), "OpenRouter", False, False),
     ("basalt", (0.0, 0.0, 0.0, 0.0), "Local Basalt", True, False),
     ("qwen4-35b-a3b-nvfp4", (0.0, 0.0, 0.0, 0.0), "Local Basalt", True, False),
-    ("qwen", (0.0, 0.0, 0.0, 0.0), "Local GPU", True, False),
+    ("qwen4", (0.0, 0.0, 0.0, 0.0), "Local GPU", True, False),
     ("vllm", (0.0, 0.0, 0.0, 0.0), "Local GPU", True, False),
     ("local-", (0.0, 0.0, 0.0, 0.0), "Local GPU", True, False),
     ("opus", (4.0, 0.20, 5.0, 20.0), "Claude Sub", False, True),
@@ -3970,6 +4088,42 @@ def _models_match(requested_or_resolved, actual_model, requested_alias=""):
     return False
 
 
+def _is_non_anthropic_ccr_model(model_str):
+    """True when a model id is an OpenRouter/local CCR target rather than a native Claude model."""
+    low = str(model_str or "").strip().lower()
+    if not low:
+        return False
+    if low.startswith("openrouter/"):
+        return True
+    if low in ("deepseek", "glm", "glm-pro"):
+        return True
+    if low.startswith(("deepseek/", "deepseek-", "z-ai/", "glm-", "glm/")):
+        return True
+    if "/" in low and not low.startswith(("anthropic/", "vllm/", "basalt/")):
+        return True
+    return False
+
+
+def _provider_for_session(session):
+    """Canonical provider id for a session dict, with stats-based repairs for CCR/local runs."""
+    if not isinstance(session, dict):
+        return "claude"
+    prov = _providers.provider_for_model(
+        session.get("actual_model") or session.get("model"),
+        session.get("resolved_model") or session.get("model"),
+    )
+    if prov == "claude":
+        stats = session.get("stats") if isinstance(session.get("stats"), dict) else {}
+        sp = str(stats.get("provider") or "").strip().lower()
+        if "openrouter" in sp:
+            return "openrouter"
+        if "basalt" in sp:
+            return "local-basalt"
+        if sp in ("local gpu", "local", "vllm", "local vllm") or stats.get("is_local"):
+            return "local-vllm"
+    return prov
+
+
 def _session_billing_info(entry, meta_dict=None):
     """Return canonical (billing_source, billing_label) for any session card."""
     md = meta_dict if isinstance(meta_dict, dict) else {}
@@ -3984,25 +4138,39 @@ def _session_billing_info(entry, meta_dict=None):
         or explicit_src == "claude_api"
         or bool(os.environ.get("ANTHROPIC_API_KEY"))
     )
+    stats = entry.get("stats") if isinstance(entry.get("stats"), dict) else {}
+    stats_provider = str(stats.get("provider") or "").strip().lower()
 
     # Runtime ground-truth check overrides stale static metadata if actual_model reveals OpenRouter or Local.
     eff_low = (actual or resolved or model).lower()
-    if "basalt" in eff_low or "qwen4-35b-a3b-nvfp4" in eff_low or model.lower() == "local-basalt" or "basalt" in resolved.lower():
+    if eff_low.startswith("openrouter/"):
+        return "openrouter_api", "OpenRouter API"
+    if (
+        "basalt" in eff_low
+        or "qwen4-35b-a3b-nvfp4" in eff_low
+        or model.lower() == "local-basalt"
+        or "basalt" in resolved.lower()
+        or "basalt" in stats_provider
+    ):
         return "local", "Local Basalt ($0)"
-    if any(tok in eff_low for tok in ("qwen", "vllm", "local-")) or transport == "local_http":
+    if (
+        any(tok in eff_low for tok in ("vllm", "local-"))
+        or ("qwen" in eff_low and "/" not in eff_low)
+        or transport == "local_http"
+        or bool(stats.get("is_local"))
+        or stats_provider in ("local gpu", "local", "vllm", "local vllm")
+    ):
         return "local", "Local · $0"
-    if actual:
-        act_low = actual.lower()
-        if any(ns in act_low for ns in ("deepseek/", "z-ai/", "openai/", "openrouter/")) or (
-            "/" in act_low and not act_low.startswith("anthropic/")
-        ):
-            return "openrouter_api", "OpenRouter API"
+    if actual and _is_non_anthropic_ccr_model(actual):
+        return "openrouter_api", "OpenRouter API"
 
     if src == "antigravity" or transport in ("agy_cli", "sdk"):
         return "plan", "Antigravity Plan"
     if transport == "codex_cli":
         return "plan", "Codex Plan"
     if src == "claude" or transport == "claude_cli":
+        if _is_non_anthropic_ccr_model(eff_low) or stats_provider in ("openrouter", "antigravity / or", "codex / or"):
+            return "openrouter_api", "OpenRouter API"
         return ("claude_api", "Claude API") if uses_claude_credits else ("plan", "Claude Plan")
     if explicit_src == "openrouter_api":
         return "openrouter_api", "OpenRouter API"
@@ -4355,8 +4523,37 @@ def _parse_named_agent(text):
     return name, team
 
 
+_GUARDRAIL_PREFIX_RE = re.compile(
+    r"^(?:\s*\[[^\]\n]{0,600}(?:GUARDRAIL|INCIDENT-WATCH\s+ONLY)[^\]\n]{0,600}\]\s*)+",
+    re.I,
+)
+_GUARDRAIL_TRUNCATED_PREFIX_RE = re.compile(
+    r"^\s*\[(?:HEADLESS\s+PUP\s+GUARDRAIL|LOW-SPEND\s+(?:BUILDER|REVIEWER)\s+GUARDRAIL|INCIDENT-WATCH\s+ONLY)\b[^\]\n]*$",
+    re.I,
+)
+
+
+def _strip_guardrail_prefixes(text):
+    cleaned = _GUARDRAIL_PREFIX_RE.sub("", str(text or "")).strip()
+    if cleaned and _GUARDRAIL_TRUNCATED_PREFIX_RE.match(cleaned):
+        cleaned = ""
+    return cleaned
+
+
+def _guardrail_role_hint(text):
+    s = str(text or "").lstrip()
+    if not s.startswith("["):
+        return None
+    low = s[:120].lower()
+    if low.startswith("[low-spend reviewer guardrail"):
+        return "reviewer"
+    if low.startswith(("[headless pup guardrail", "[low-spend builder guardrail")):
+        return "pup"
+    return None
+
+
 def _clean_custom_title(title):
-    text = " ".join(str(title or "").split()).strip()
+    text = " ".join(_strip_guardrail_prefixes(title).split()).strip()
     if not text or _UUID_RE.match(text):
         return ""
     name, team = _parse_named_agent(text)
@@ -4499,7 +4696,7 @@ def _smart_title(custom_title, raw_label, role, fallback_id="", git_branch=""):
             return "Review · %s" % _short_branch_label(git_branch)
         return ct[0].upper() + ct[1:] if len(ct) > 1 else ct.upper()
 
-    raw = " ".join(str(raw_label or "").split()).strip()
+    raw = " ".join(_strip_guardrail_prefixes(raw_label).split()).strip()
     if raw and not _UUID_RE.match(raw):
         low = raw.lower()
         is_brief = (
@@ -4795,6 +4992,9 @@ def _first_user_prompt(obj):
     text = _user_text_of(message).strip()
     if not text or text.startswith("<"):
         return None
+    text = _strip_guardrail_prefixes(text)
+    if not text:
+        return None
     one_line = " ".join(text.split())
     if len(one_line) > 100:
         one_line = one_line[:100]
@@ -5009,6 +5209,7 @@ def _scan_claude_file_with_events(path):
     compaction_count = 0
     last_compacted_at = None
     count_head_compactions = stat.st_size >= (HEAD_BYTES + TAIL_BYTES)
+    guardrail_role = None
 
     for obj in _iter_json_lines(head):
         if session_id is None and isinstance(obj.get("sessionId"), str):
@@ -5020,6 +5221,14 @@ def _scan_claude_file_with_events(path):
         elif custom_title is None and obj.get("type") == "agent-name" and isinstance(obj.get("agentName"), str):
             custom_title = obj["agentName"]
         if label is None:
+            if (
+                guardrail_role is None
+                and obj.get("type") == "user"
+                and not obj.get("isMeta")
+                and not obj.get("isCompactSummary")
+                and isinstance(obj.get("message"), dict)
+            ):
+                guardrail_role = _guardrail_role_hint(_user_text_of(obj["message"]))
             candidate = _first_user_prompt(obj)
             if candidate:
                 label = candidate
@@ -5112,9 +5321,18 @@ def _scan_claude_file_with_events(path):
     encoded = encode_transcript_id(rel, root_tag)
     is_subagent = "subagents" in path.parts
     parent_session_id = path.parent.parent.name if is_subagent and len(path.parts) >= 3 else None
+    if session_id is None and not is_subagent and _UUID_RE.match(path.stem):
+        session_id = path.stem
     raw_label = custom_title or label or path.stem
     _, git_branch = _git_branch_for(cwd)
-    role = _detect_role("claude", label or "", custom_title=custom_title or "", is_subagent=is_subagent, git_branch=git_branch)
+    role = _detect_role(
+        "claude",
+        label or "",
+        custom_title=custom_title or "",
+        explicit_role=(guardrail_role if not custom_title else None),
+        is_subagent=is_subagent,
+        git_branch=git_branch,
+    )
     display_title = _smart_title(custom_title or "", label or "", role, fallback_id=path.stem, git_branch=git_branch)
     sampled = stat.st_size > (HEAD_BYTES + TAIL_BYTES)
     acc_usage, _first_ev_ts = _sum_usage_records(usage_records)
@@ -5155,7 +5373,10 @@ def _scan_claude_file_with_events(path):
         "exit_code": None,
         "usage": None,
         "stats": stats,
-        "uses_claude_model": bool(stats.get("is_subscription") or ("claude" in str(model or "").lower())),
+        "uses_claude_model": bool(
+            (stats.get("is_subscription") or ("claude" in str(model or "").lower()))
+            and not str(model or "").lower().startswith("openrouter/")
+        ),
         "has_fallback_credit": has_fallback_credit,
         "rate_limit_hit": rate_limit_hit,
         "rate_limit_mtime": stat.st_mtime if rate_limit_hit else None,
@@ -5728,6 +5949,7 @@ def _invalidate_sessions_cache():
         _SESSIONS_CACHE["ts"] = 0.0
         _SESSIONS_CACHE["key"] = None
         _SESSIONS_CACHE["data"] = None
+        _invalidate_worktree_runs_cache()
 
 
 def _safe_mtime_ns(path_obj):
@@ -5861,6 +6083,8 @@ def _list_sessions_uncached():
                 owner["alias_ids"].append(c["id"])
             if not owner.get("last_assistant_snippet") and c.get("last_assistant_snippet"):
                 owner["last_assistant_snippet"] = c["last_assistant_snippet"]
+            if not owner.get("actual_model") and c.get("model"):
+                owner["actual_model"] = c["model"]
             continue
         kept_claude.append(c)
 
@@ -5935,7 +6159,7 @@ def _list_sessions_uncached():
     thread_projects = (_projects.load_projects_state() or {}).get("thread_projects") or {}
     for s in sessions:
         if not s.get("provider_id"):
-            s["provider_id"] = _providers.provider_for_model(s.get("model"), s.get("resolved_model"))
+            s["provider_id"] = _provider_for_session(s)
         if not s.get("pack_id"):
             s["pack_id"] = _providers.session_pack_id(s, state=profiles_state)
 
@@ -8356,7 +8580,7 @@ def _session_items(source, key, after):
             meta["status_preview_is_fallback"] = False
     sg = _compute_spend_guard(cfg=cfg)
     if not meta.get("provider_id"):
-        meta["provider_id"] = _providers.provider_for_model(meta.get("model"), meta.get("resolved_model"))
+        meta["provider_id"] = _provider_for_session(meta)
     meta["uses_claude_credits"] = bool(
         meta.get("has_fallback_credit")
         or (

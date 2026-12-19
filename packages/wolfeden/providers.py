@@ -1185,17 +1185,29 @@ def provider_for_model(model, resolved_model=None):
             return None
         if tok in PROVIDER_MODELS:
             return PROVIDER_MODELS[tok]["provider_id"]
+        if tok.startswith("openrouter/"):
+            if tok.startswith("openrouter/google/"):
+                return "antigravity"
+            if tok.startswith("openrouter/openai/"):
+                return "codex"
+            return "openrouter"
         if tok.startswith("basalt/") or tok == "local-basalt" or tok == "qwen4-35b-a3b-nvfp4":
             return "local-basalt"
         if tok.startswith("vllm/") or tok == "local-vllm":
             return "local-vllm"
-        if tok.startswith("openrouter/google/") or tok.startswith("antigravity") or any(w in tok for w in ("gemini", "neon", "carbon", "argon", "hydrogen")):
+        if tok.startswith("qwen") and "/" not in tok:
+            return "local-vllm"
+        if tok.startswith("antigravity") or any(w in tok for w in ("gemini", "neon", "carbon", "argon", "hydrogen")):
             return "antigravity"
-        if tok.startswith("openrouter/openai/") or tok.startswith("codex") or tok.startswith("gpt-") or any(w in tok for w in ("astra", "sol", "terra", "luna")):
+        if tok.startswith("codex") or tok.startswith("gpt-") or tok.startswith("openai/") or any(w in tok for w in ("astra", "sol", "terra", "luna")):
             return "codex"
-        if tok.startswith("openrouter/") or tok in ("deepseek", "glm", "glm-pro"):
+        if (
+            tok in ("deepseek", "glm", "glm-pro")
+            or tok.startswith(("deepseek/", "deepseek-", "z-ai/", "glm-", "glm/"))
+            or ("/" in tok and not tok.startswith("anthropic/"))
+        ):
             return "openrouter"
-        if tok in ("opus", "sonnet", "haiku", "fable") or tok.startswith("claude"):
+        if tok in ("opus", "sonnet", "haiku", "fable") or tok.startswith(("claude", "anthropic/")):
             return "claude"
         return None
 
