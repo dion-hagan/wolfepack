@@ -1,0 +1,715 @@
+"""Alpha-to-Alpha Bridge: cross-project inbox memos, dispatches, replies and audit log.
+
+Only Project Alphas may bridge projects. Two modes exist:
+
+* ``inbox``    — an async memo dropped into the target project's ``inbox.json`` (no wake).
+* ``dispatch`` — the same record plus a live wake of the target Lead Alpha Seat.
+
+Loop safety is enforced in three layers: per-project ``bridge_policy`` toggles, a
+``max_dispatch_hops`` ceiling, and a persisted per-``(from, to)`` dispatch cooldown.
+Every write is audited to ``~/.wolfepack/bridge-log.jsonl``.
+
+Stdlib only. Storage layout:
+
+* ``<projects_dir>/<project_id>/inbox.json`` — ``{"version": 1, "messages": [...]}``
+* ``~/.wolfepack/bridge-log.jsonl``          — one audit event per line
+"""
+
+import copy
+import datetime
+import json
+import math
+import os
+import pathlib
+import tempfile
+import threading
+import time
+import uuid
+
+import projects as _projects
+
+BRIDGE_LOG_PATH = pathlib.Path.home() / ".wolfepack" / "bridge-log.jsonl"
+_DEFAULT_BRIDGE_LOG_PATH = BRIDGE_LOG_PATH
+
+VALID_MODES = ("inbox", "dispatch")
+VALID_KINDS = ("question", "bug_report", "request", "handoff", "fyi")
+VALID_PRIORITIES = ("low", "normal", "high", "urgent")
+VALID_STATUSES = ("unread", "acknowledged", "replied", "dismissed")
+VALID_REPLY_STATUSES = ("replied", "acknowledged", "dismissed")
+
+MAX_SUBJECT_LEN = 120
+MAX_BODY_LEN = 1200
+MAX_REPLY_LEN = 1200
+MAX_REFS = 20
+MAX_INBOX_MESSAGES = 500
+
+INBOX_SCHEMA_VERSION = 1
+
+#: Guards every inbox read/write, the cooldown map and every JSONL append.
+_BRIDGE_LOCK = threading.RLock()
+
+#: ``(str(pdir.resolve()), from_key, to_project_id) -> epoch seconds`` of the last dispatch.
+_LAST_DISPATCH_TS = {}
+
+
+class BridgeError(Exception):
+    """Base bridge failure carrying an HTTP status, a machine code and extra detail."""
+
+    status_code = 400
+
+    def __init__(self, status_code=None, code="bridge_error", message="", extra=None):
+        super().__init__(message or code)
+        if status_code is not None:
+            self.status_code = int(status_code)
+        self.code = code
+        self.extra = dict(extra or {})
+
+
+class BridgePolicyError(BridgeError):
+    """The target project's ``bridge_policy`` refuses this mode."""
+
+    status_code = 403
+
+    def __init__(self, status_code=403, code="bridge_policy_denied", message="", extra=None):
+        super().__init__(status_code, code, message, extra)
+
+
+class BridgeLimitError(BridgeError):
+    """A hop ceiling or a cooldown window stopped the dispatch."""
+
+    status_code = 429
+
+    def __init__(self, status_code=429, code="bridge_limit_exceeded", message="", extra=None):
+        super().__init__(status_code, code, message, extra)
+
+
+def _now_iso() -> str:
+    return datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def _parse_iso_epoch(value):
+    """Parse an ISO-8601 timestamp into epoch seconds, or ``None`` when unusable."""
+    text = str(value or "").strip()
+    if not text:
+        return None
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=datetime.timezone.utc)
+    try:
+        return parsed.timestamp()
+    except (OSError, OverflowError, ValueError):
+        return None
+
+
+def _pdir(projects_dir=None) -> pathlib.Path:
+    return pathlib.Path(_projects._resolve_projects_dir(projects_dir))
+
+
+def _pdir_key(pdir: pathlib.Path) -> str:
+    try:
+        return str(pathlib.Path(pdir).resolve())
+    except (OSError, RuntimeError, ValueError):
+        return str(pdir)
+
+
+def _resolve_bridge_log_path(log_path=None, projects_dir=None) -> pathlib.Path:
+    """Resolve the audit-log path: explicit arg > env > module global > hermetic-test guard."""
+    if log_path is not None:
+        return pathlib.Path(log_path).expanduser()
+    override = os.environ.get("WOLFEPACK_BRIDGE_LOG_PATH", "").strip()
+    if override:
+        return pathlib.Path(override).expanduser()
+    if pathlib.Path(BRIDGE_LOG_PATH) != pathlib.Path(_DEFAULT_BRIDGE_LOG_PATH):
+        return pathlib.Path(BRIDGE_LOG_PATH)
+    # Hermetic-test guard: a caller that only patched ``projects.PROJECTS_DIR`` must not
+    # write into the real home log.
+    try:
+        resolved_pdir = pathlib.Path(_projects._resolve_projects_dir(projects_dir))
+        if resolved_pdir.resolve() != pathlib.Path(_projects._DEFAULT_PROJECTS_DIR).resolve():
+            return resolved_pdir.parent / "bridge-log.jsonl"
+    except (OSError, RuntimeError, ValueError):
+        pass
+    return pathlib.Path(BRIDGE_LOG_PATH)
+
+
+def _inbox_path(project_id, projects_dir=None) -> pathlib.Path:
+    return _pdir(projects_dir) / str(project_id) / "inbox.json"
+
+
+def _read_inbox_unlocked(project_id, projects_dir=None) -> dict:
+    """Read one project's inbox; tolerate a legacy bare-list file and missing/corrupt ones."""
+    target = _inbox_path(project_id, projects_dir)
+    try:
+        raw = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeDecodeError):
+        return {"version": INBOX_SCHEMA_VERSION, "messages": []}
+    if isinstance(raw, list):
+        items = raw
+    elif isinstance(raw, dict) and isinstance(raw.get("messages"), list):
+        items = raw["messages"]
+    else:
+        items = []
+    messages = [m for m in items if isinstance(m, dict)]
+    return {"version": INBOX_SCHEMA_VERSION, "messages": messages}
+
+
+def _atomic_write_inbox_unlocked(project_id, messages, projects_dir=None) -> None:
+    target = _inbox_path(project_id, projects_dir)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    data = {"version": INBOX_SCHEMA_VERSION, "messages": list(messages)}
+    fd, tmp_name = tempfile.mkstemp(prefix=target.name + ".", dir=str(target.parent))
+    tmp_path = pathlib.Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+        os.replace(tmp_path, target)
+    except Exception:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def _append_log_unlocked(entry: dict, *, log_path=None, projects_dir=None) -> None:
+    target = _resolve_bridge_log_path(log_path, projects_dir)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with open(target, "a", encoding="utf-8", newline="\n") as fh:
+        fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+
+def _evict_to_cap_unlocked(messages: list) -> list:
+    """Trim to ``MAX_INBOX_MESSAGES``: oldest resolved first, then oldest overall."""
+    if len(messages) <= MAX_INBOX_MESSAGES:
+        return messages
+    kept = list(messages)
+    while len(kept) > MAX_INBOX_MESSAGES:
+        idx = next(
+            (i for i, m in enumerate(kept) if str(m.get("status") or "").strip().lower() != "unread"),
+            None,
+        )
+        if idx is None:
+            idx = 0
+        kept.pop(idx)
+    return kept
+
+
+def reset_cooldown_cache() -> None:
+    """Drop the in-memory dispatch cooldown map (tests and restart simulation)."""
+    with _BRIDGE_LOCK:
+        _LAST_DISPATCH_TS.clear()
+
+
+# ---------------------------------------------------------------------------
+# Target resolution
+# ---------------------------------------------------------------------------
+
+
+def resolve_project_target(target, *, path=None, projects_dir=None):
+    """Resolve ``"#wolfepack"`` / ``"wolfepack"`` / ``"proj_a1b2c3d4"`` to a project dict."""
+    raw = str(target or "").strip()
+    while raw.startswith("#"):
+        raw = raw[1:].strip()
+    if not raw:
+        return None
+    state = _projects.load_projects_state(path=path, projects_dir=projects_dir)
+    projects = state.get("projects") or []
+    match = next((p for p in projects if str(p.get("id") or "") == raw), None)
+    if match is None:
+        lowered = raw.lower()
+        match = next(
+            (p for p in projects if str(p.get("slug") or "").lower() == lowered),
+            None,
+        )
+    if match is None:
+        return None
+    return _projects.get_project(match.get("id"), path=path, projects_dir=projects_dir)
+
+
+# ---------------------------------------------------------------------------
+# Payload validation
+# ---------------------------------------------------------------------------
+
+
+def _clean_refs(value) -> list:
+    if value is None:
+        return []
+    if isinstance(value, (str, bytes)) or not isinstance(value, (list, tuple)):
+        raise ValueError("refs must be a list of strings")
+    refs = []
+    for entry in value:
+        if len(refs) >= MAX_REFS:
+            break
+        text = str(entry or "").strip()
+        if not text:
+            continue
+        refs.append(text[:240])
+    return refs
+
+
+def normalize_bridge_payload(payload, *, mode) -> dict:
+    """Validate and normalize a bridge request body into clean record fields."""
+    if mode not in VALID_MODES:
+        raise ValueError(f"Invalid bridge mode '{mode}'; expected one of {VALID_MODES}")
+    if not isinstance(payload, dict):
+        raise ValueError("payload must be a JSON object")
+
+    subject = str(payload.get("subject") or "").strip()
+    if not subject:
+        raise ValueError("subject is required")
+    if len(subject) > MAX_SUBJECT_LEN:
+        raise ValueError(f"subject must be {MAX_SUBJECT_LEN} characters or fewer")
+
+    body = str(payload.get("body") or "").strip()
+    if not body:
+        raise ValueError("body is required")
+    if len(body) > MAX_BODY_LEN:
+        raise ValueError(f"body must be {MAX_BODY_LEN} characters or fewer")
+
+    kind = str(payload.get("kind") or "").strip() or "fyi"
+    if kind not in VALID_KINDS:
+        raise ValueError(f"Invalid kind '{kind}'; expected one of {VALID_KINDS}")
+
+    priority = str(payload.get("priority") or "").strip() or "normal"
+    if priority not in VALID_PRIORITIES:
+        raise ValueError(f"Invalid priority '{priority}'; expected one of {VALID_PRIORITIES}")
+
+    refs = _clean_refs(payload.get("refs"))
+
+    raw_hop = payload.get("hop_count", 1)
+    if isinstance(raw_hop, bool) or not isinstance(raw_hop, int):
+        raise ValueError("hop_count must be an integer")
+    if raw_hop < 1:
+        raise ValueError("hop_count must be 1 or greater")
+
+    return {
+        "kind": kind,
+        "priority": priority,
+        "subject": subject,
+        "body": body,
+        "refs": refs,
+        "hop_count": raw_hop,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Policy, hop limit and cooldown
+# ---------------------------------------------------------------------------
+
+
+def _policy(target_project) -> dict:
+    policy = target_project.get("bridge_policy") if isinstance(target_project, dict) else None
+    if not isinstance(policy, dict):
+        return dict(_projects.DEFAULT_BRIDGE_POLICY)
+    merged = dict(_projects.DEFAULT_BRIDGE_POLICY)
+    merged.update(policy)
+    return merged
+
+
+def _last_dispatch_ts_unlocked(pid, from_key, projects_dir) -> float:
+    """Latest recorded dispatch epoch for this (from, to) pair, read back from disk."""
+    latest = None
+    for message in _read_inbox_unlocked(pid, projects_dir)["messages"]:
+        if str(message.get("mode") or "") != "dispatch":
+            continue
+        if str(message.get("from_project_id") or "_human_") != from_key:
+            continue
+        ts = _parse_iso_epoch(message.get("created_at"))
+        if ts is not None and (latest is None or ts > latest):
+            latest = ts
+    return latest
+
+
+def check_bridge_policy(to_project, mode, *, from_project_id="", hop_count=1, projects_dir=None, now=None) -> None:
+    """Raise :class:`BridgePolicyError` / :class:`BridgeLimitError` when a bridge is refused."""
+    if mode not in VALID_MODES:
+        raise ValueError(f"Invalid bridge mode '{mode}'; expected one of {VALID_MODES}")
+    target_label = str(to_project.get("name") or to_project.get("id") or "").strip()
+    policy = _policy(to_project)
+
+    if mode == "inbox":
+        if not policy.get("allow_incoming_inbox", True):
+            raise BridgePolicyError(
+                403,
+                "bridge_inbox_disabled",
+                f"Project '{target_label}' does not allow incoming bridge inbox memos",
+            )
+        return
+
+    if not policy.get("allow_incoming_dispatch", True):
+        raise BridgePolicyError(
+            403,
+            "bridge_dispatch_disabled",
+            f"Project '{target_label}' does not allow incoming bridge dispatches",
+        )
+
+    max_hops = int(policy.get("max_dispatch_hops", 2))
+    if hop_count > max_hops:
+        raise BridgeLimitError(
+            429,
+            "bridge_hop_limit_exceeded",
+            f"Dispatch hop_count {hop_count} exceeds max_dispatch_hops ({max_hops})",
+            extra={"hop_count": hop_count, "max_dispatch_hops": max_hops},
+        )
+
+    cooldown_sec = int(policy.get("dispatch_cooldown_sec", 30))
+    if cooldown_sec <= 0:
+        return
+
+    now_ts = float(time.time() if now is None else now)
+    from_key = str(from_project_id or "").strip() or "_human_"
+    pdir = _pdir(projects_dir)
+    to_pid = to_project["id"]
+
+    with _BRIDGE_LOCK:
+        mem_ts = _LAST_DISPATCH_TS.get((_pdir_key(pdir), from_key, to_pid))
+        disk_ts = _last_dispatch_ts_unlocked(to_pid, from_key, projects_dir)
+
+    candidates = [ts for ts in (mem_ts, disk_ts) if ts is not None]
+    if not candidates:
+        return
+    last_ts = max(candidates)
+    elapsed = now_ts - last_ts
+    if 0 <= elapsed < cooldown_sec:
+        retry_after = max(1, int(math.ceil(cooldown_sec - elapsed)))
+        raise BridgeLimitError(
+            429,
+            "bridge_cooldown_active",
+            f"Dispatch cooldown active ({cooldown_sec}s between dispatches from {from_key} to {to_pid})",
+            extra={"retry_after_sec": retry_after, "dispatch_cooldown_sec": cooldown_sec},
+        )
+
+
+# ---------------------------------------------------------------------------
+# Create
+# ---------------------------------------------------------------------------
+
+
+def create_bridge_message(
+    to_project,
+    payload,
+    *,
+    mode,
+    from_project_id="",
+    from_project_name="",
+    from_alpha_handle="",
+    from_thread_id="",
+    to_alpha_handle=None,
+    to_thread_id="",
+    bridge_id=None,
+    policy_checked=False,
+    projects_dir=None,
+    log_path=None,
+    now=None,
+) -> dict:
+    """Record one inbox memo or dispatch, append the audit line, and return the record.
+
+    ``bridge_id`` lets a caller pin the record id (dispatch pre-generates one so the
+    live-wake envelope and the persisted record share an id); otherwise one is minted.
+    ``policy_checked=True`` skips the inner policy check when the caller already
+    validated policy and completed an irreversible seat boot carrying the envelope.
+    """
+    pinned_id = str(bridge_id or "").strip()
+    if pinned_id and not pinned_id.startswith("brg_"):
+        pinned_id = ""
+    clean = normalize_bridge_payload(payload, mode=mode)
+    with _BRIDGE_LOCK:
+        if not policy_checked:
+            check_bridge_policy(
+                to_project,
+                mode,
+                from_project_id=from_project_id,
+                hop_count=clean["hop_count"],
+                projects_dir=projects_dir,
+                now=now,
+            )
+        to_pid = to_project["id"]
+        record = {
+            "id": pinned_id or ("brg_" + uuid.uuid4().hex[:10]),
+            "mode": mode,
+            "from_project_id": from_project_id,
+            "from_project_name": from_project_name,
+            "from_alpha_handle": from_alpha_handle,
+            "from_thread_id": from_thread_id,
+            "to_project_id": to_pid,
+            "to_project_name": to_project.get("name") or to_pid,
+            "to_alpha_handle": to_alpha_handle if to_alpha_handle is not None else (to_project.get("lead_alpha_handle") or ""),
+            "to_thread_id": to_thread_id,
+            "kind": clean["kind"],
+            "priority": clean["priority"],
+            "subject": clean["subject"],
+            "body": clean["body"],
+            "refs": list(clean["refs"]),
+            "hop_count": clean["hop_count"],
+            "status": "unread",
+            "reply": None,
+            "created_at": _now_iso(),
+            "resolved_at": None,
+        }
+
+        inbox = _read_inbox_unlocked(to_pid, projects_dir)
+        messages = list(inbox["messages"])
+        messages.append(record)
+        messages = _evict_to_cap_unlocked(messages)
+        _atomic_write_inbox_unlocked(to_pid, messages, projects_dir)
+
+        if mode == "dispatch":
+            now_ts = float(time.time() if now is None else now)
+            from_key = str(from_project_id or "").strip() or "_human_"
+            _LAST_DISPATCH_TS[(_pdir_key(_pdir(projects_dir)), from_key, to_pid)] = now_ts
+
+        _append_log_unlocked({"event": mode, **record}, log_path=log_path, projects_dir=projects_dir)
+    return copy.deepcopy(record)
+
+
+# ---------------------------------------------------------------------------
+# Read
+# ---------------------------------------------------------------------------
+
+
+def unread_inbox_count(project_id, *, projects_dir=None) -> int:
+    """Count ``status == "unread"`` messages in one project's inbox (0 when absent)."""
+    pid = str(project_id or "").strip()
+    if not pid:
+        return 0
+    with _BRIDGE_LOCK:
+        inbox = _read_inbox_unlocked(pid, projects_dir)
+    return sum(1 for m in inbox["messages"] if str(m.get("status") or "").strip().lower() == "unread")
+
+
+def _normalize_status_filter(status) -> str:
+    text = str(status or "").strip().lower() or "all"
+    if text == "all":
+        return "all"
+    if text in VALID_STATUSES:
+        return text
+    raise ValueError(f"Invalid status '{status}'; expected one of {VALID_STATUSES} or 'all'")
+
+
+def _limit_of(limit, default=100) -> int:
+    try:
+        value = int(limit)
+    except (TypeError, ValueError):
+        value = default
+    return max(1, min(500, value))
+
+
+def list_inbox(project_id, *, status="unread", limit=100, projects_dir=None) -> list:
+    """Return one project's inbox newest-first, optionally filtered by status."""
+    pid = str(project_id or "").strip()
+    if not pid:
+        raise ValueError("Invalid project id")
+    wanted = _normalize_status_filter(status)
+    cap = _limit_of(limit)
+    with _BRIDGE_LOCK:
+        messages = list(_read_inbox_unlocked(pid, projects_dir)["messages"])
+    if wanted != "all":
+        messages = [m for m in messages if str(m.get("status") or "").strip().lower() == wanted]
+    messages.reverse()
+    return copy.deepcopy(messages[:cap])
+
+
+def get_bridge_message(project_id, bridge_id, *, projects_dir=None):
+    """Return one message by id, or ``None``."""
+    pid = str(project_id or "").strip()
+    bid = str(bridge_id or "").strip()
+    if not pid or not bid:
+        return None
+    with _BRIDGE_LOCK:
+        for message in _read_inbox_unlocked(pid, projects_dir)["messages"]:
+            if str(message.get("id") or "") == bid:
+                return copy.deepcopy(message)
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Reply
+# ---------------------------------------------------------------------------
+
+
+def reply_bridge_message(
+    project_id,
+    bridge_id,
+    *,
+    status=None,
+    reply=None,
+    replied_by_handle="",
+    replied_by_thread_id="",
+    projects_dir=None,
+    log_path=None,
+) -> dict:
+    """Mark one inbox message replied/acknowledged/dismissed and route the answer back."""
+    pid = str(project_id or "").strip()
+    bid = str(bridge_id or "").strip()
+    if not pid or not bid:
+        raise ValueError("Invalid project id or bridge id")
+
+    reply_text = None
+    if reply is not None:
+        if not isinstance(reply, str):
+            raise ValueError("reply must be a string")
+        reply_text = reply.strip()
+        if len(reply_text) > MAX_REPLY_LEN:
+            raise ValueError(f"reply must be {MAX_REPLY_LEN} characters or fewer")
+
+    requested = str(status or "").strip().lower()
+    if requested:
+        if requested not in VALID_REPLY_STATUSES:
+            raise ValueError(f"Invalid status '{status}'; expected one of {VALID_REPLY_STATUSES}")
+        next_status = requested
+    else:
+        next_status = "replied" if reply_text else "acknowledged"
+
+    with _BRIDGE_LOCK:
+        inbox = _read_inbox_unlocked(pid, projects_dir)
+        messages = list(inbox["messages"])
+        rec = next((m for m in messages if str(m.get("id") or "") == bid), None)
+        if rec is None:
+            raise LookupError(f"Bridge message not found: {bid}")
+        rec["status"] = next_status
+        rec["resolved_at"] = _now_iso()
+        if reply_text:
+            rec["reply"] = reply_text
+        _atomic_write_inbox_unlocked(pid, messages, projects_dir)
+        _append_log_unlocked(
+            {
+                "event": "reply",
+                "bridge_id": rec["id"],
+                "id": rec["id"],
+                "from_project_id": rec["from_project_id"],
+                "to_project_id": rec["to_project_id"],
+                "from_alpha_handle": rec["from_alpha_handle"],
+                "to_alpha_handle": rec["to_alpha_handle"],
+                "replied_by_handle": replied_by_handle,
+                "replied_by_thread_id": replied_by_thread_id,
+                "status": next_status,
+                "subject": rec["subject"],
+                "reply": rec["reply"],
+                "created_at": rec["resolved_at"],
+            },
+            log_path=log_path,
+            projects_dir=projects_dir,
+        )
+        return copy.deepcopy(rec)
+
+
+# ---------------------------------------------------------------------------
+# Audit log
+# ---------------------------------------------------------------------------
+
+
+def list_bridge_log(*, limit=100, project_id=None, log_path=None, projects_dir=None) -> list:
+    """Return the global bridge audit feed newest-first, optionally scoped to one project."""
+    cap = _limit_of(limit)
+    target = _resolve_bridge_log_path(log_path, projects_dir)
+    try:
+        lines = target.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        return []
+    pid = str(project_id or "").strip()
+    events = []
+    for line in lines:
+        text = line.strip()
+        if not text:
+            continue
+        try:
+            entry = json.loads(text)
+        except ValueError:
+            continue
+        if not isinstance(entry, dict):
+            continue
+        if pid and str(entry.get("from_project_id") or "") != pid and str(entry.get("to_project_id") or "") != pid:
+            continue
+        events.append(entry)
+    events.reverse()
+    return copy.deepcopy(events[:cap])
+
+
+# ---------------------------------------------------------------------------
+# Envelope formatting
+# ---------------------------------------------------------------------------
+
+
+def format_dispatch_envelope(record, *, max_dispatch_hops=2) -> str:
+    """Compact live-wake envelope for a dispatched bridge message."""
+    refs = ", ".join(str(r) for r in (record.get("refs") or [])) or "-"
+    handle = str(record.get("from_alpha_handle") or "").strip()
+    sender = str(record.get("from_project_name") or record.get("from_project_id") or "")
+    if handle:
+        sender = f"{sender} (@{handle})"
+    reply_endpoint = f"POST /api/projects/{record.get('to_project_id')}/bridge/{record.get('id')}/reply"
+    lines = [
+        "[Cross-Project Bridge Dispatch | Alpha-to-Alpha]",
+        f"id: {record.get('id')}",
+        f"from: {sender}",
+        f"kind: {record.get('kind')} | priority: {record.get('priority')}",
+        f"hops: {record.get('hop_count')}/{max_dispatch_hops}",
+        f"subject: {record.get('subject')}",
+        f"body: {record.get('body')}",
+        f"refs: {refs}",
+        f"reply: {reply_endpoint}",
+        "Note: reply asynchronously via the endpoint above; do not loop-dispatch back to the sender.",
+    ]
+    return "\n".join(lines)
+
+
+def format_reply_note(record) -> str:
+    """Compact note posted back into the sending Alpha's thread."""
+    handle = str(record.get("to_alpha_handle") or "").strip()
+    receiver = str(record.get("to_project_name") or record.get("to_project_id") or "")
+    if handle:
+        receiver = f"{receiver} (@{handle})"
+    lines = [
+        "[Cross-Project Bridge Reply | do not loop-dispatch]",
+        f"id: {record.get('id')}",
+        f"to: {receiver}",
+        f"subject: {record.get('subject')}",
+        f"status: {record.get('status')}",
+        f"reply: {record.get('reply') or '-'}",
+    ]
+    return "\n".join(lines)
+
+
+def format_unread_inbox_hint(project_id, count) -> str:
+    """One-line header hint injected when a project Alpha has unread memos."""
+    return (
+        f"[Project Inbox: {count} unread cross-project memo(s) — "
+        f"check GET /api/projects/{project_id}/bridge/inbox]"
+    )
+
+
+__all__ = [
+    "BRIDGE_LOG_PATH",
+    "BridgeError",
+    "BridgeLimitError",
+    "BridgePolicyError",
+    "INBOX_SCHEMA_VERSION",
+    "MAX_BODY_LEN",
+    "MAX_INBOX_MESSAGES",
+    "MAX_REFS",
+    "MAX_REPLY_LEN",
+    "MAX_SUBJECT_LEN",
+    "VALID_KINDS",
+    "VALID_MODES",
+    "VALID_PRIORITIES",
+    "VALID_REPLY_STATUSES",
+    "VALID_STATUSES",
+    "check_bridge_policy",
+    "create_bridge_message",
+    "format_dispatch_envelope",
+    "format_reply_note",
+    "format_unread_inbox_hint",
+    "get_bridge_message",
+    "list_bridge_log",
+    "list_inbox",
+    "normalize_bridge_payload",
+    "reply_bridge_message",
+    "reset_cooldown_cache",
+    "resolve_project_target",
+    "unread_inbox_count",
+]

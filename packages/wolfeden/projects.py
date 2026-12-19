@@ -1007,6 +1007,13 @@ def resolve_model_stack_proposal(
 
 
 def _count_unread_inbox(pdir: pathlib.Path, pid: str) -> int:
+    """Unread bridge memos for one project, delegating to :mod:`bridge` when importable."""
+    try:
+        import bridge as _bridge
+
+        return _bridge.unread_inbox_count(pid, projects_dir=pdir)
+    except ImportError:
+        pass
     target = pathlib.Path(pdir) / pid / "inbox.json"
     try:
         raw = json.loads(target.read_text(encoding="utf-8"))

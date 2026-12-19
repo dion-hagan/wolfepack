@@ -50,6 +50,7 @@ if str(HERE) not in sys.path:
 import providers as _providers  # noqa: E402
 import council as _council  # noqa: E402
 import projects as _projects  # noqa: E402
+import bridge as _bridge  # noqa: E402
 import recommender as _recommender  # noqa: E402
 import demo_data as _demo_data  # noqa: E402
 import antigravity_store as _agy_store  # noqa: E402
@@ -349,6 +350,223 @@ def _resolve_project_alpha_model(proj, alpha_obj, requested_model=None):
     if _is_valid_run_model(fallback):
         return str(fallback).strip()
     return "claude-opus"
+
+
+_DEAD_SEAT_STATUSES = ("stopped", "failed", "error", "killed", "cancelled", "canceled")
+
+
+def _find_live_project_lead_seat(proj):
+    """Return the project's live, replyable Lead Alpha Seat session, or ``None``.
+
+    The ``thread_projects`` map is consulted so two seats of the same persona in
+    different projects (e.g. ``Sara@BeatStash`` vs ``Sara@WolfePack``) never cross.
+    """
+    proj = proj if isinstance(proj, dict) else {}
+    existing_tid = str(proj.get("lead_thread_id") or "").strip()
+    if not existing_tid:
+        return None
+    try:
+        tp_map = (_projects.load_projects_state() or {}).get("thread_projects") or {}
+    except (OSError, ValueError, LookupError):
+        tp_map = {}
+    for s in _list_sessions():
+        if s.get("id") != existing_tid and existing_tid not in (s.get("alias_ids") or ()):
+            continue
+        if s.get("archived"):
+            continue
+        if str(s.get("status") or "").lower() in _DEAD_SEAT_STATUSES:
+            continue
+        mapped_pid = tp_map.get(s.get("id"))
+        if mapped_pid and mapped_pid != proj.get("id"):
+            continue
+        if str(s.get("source") or "").lower() == "antigravity" or str(s.get("id") or "").startswith("antigravity:"):
+            continue
+        cwd = str(s.get("cwd") or "").strip()
+        if cwd and not pathlib.Path(cwd).is_dir():
+            continue
+        if str(s.get("source") or "").lower() == "claude" and not _ID_RE.match(str(s.get("session_id") or "")):
+            continue
+        return s
+    return None
+
+
+def _boot_project_lead_seat(proj, *, prompt_text="", payload=None):
+    """Launch a fresh Lead Alpha Seat for ``proj``; return ``(status, body)``."""
+    proj = proj if isinstance(proj, dict) else {}
+    payload = payload if isinstance(payload, dict) else {}
+    handle = str(payload.get("lead_alpha_handle") or proj.get("lead_alpha_handle") or "").strip().lstrip("@").lower()
+    if not handle:
+        return 400, {"error": "project has no lead_alpha_handle configured"}
+    alpha_obj = _council.find_alpha(handle)
+    if alpha_obj is None:
+        return 404, {"error": "alpha persona not found: %s" % handle}
+    cwd = str(proj.get("root_cwd") or proj.get("cwd") or "").strip()
+    if not cwd or not pathlib.Path(cwd).is_dir():
+        return 400, {"error": "project root_cwd does not exist"}
+    model = _resolve_project_alpha_model(proj, alpha_obj, requested_model=payload.get("model"))
+    mode = str(payload.get("permission_mode") or "acceptEdits").strip()
+    effort = str(payload.get("effort") or "").strip()
+    label = str(payload.get("label") or "").strip() or ("%s · %s" % (alpha_obj.get("name") or handle, proj.get("name") or ""))
+    default_prompt = "Reporting in as Lead Alpha seat for project %s. Ready to coordinate." % (proj.get("name") or "")
+    seat_preamble = _build_project_seat_preamble(proj, alpha_obj)
+    launch_payload = {
+        "model": model,
+        "cwd": cwd,
+        "permission_mode": mode,
+        "effort": effort,
+        "label": label,
+        "prompt": seat_preamble + "\n\n" + (str(prompt_text or "").strip() or default_prompt),
+        "tier": "alpha",
+        "project_id": proj["id"],
+        "force_api": bool(payload.get("force_api", False)),
+        "confirm_api_fallback": bool(payload.get("confirm_api_fallback", False)),
+    }
+    status, resp = _execute_launch(launch_payload, skip_alpha_upsert=True)
+    if status != 202:
+        return status, resp
+    try:
+        updated_proj, _st = _projects.set_project_lead_seat(
+            proj["id"], lead_alpha_handle=alpha_obj["handle"], lead_thread_id=resp["id"]
+        )
+    except (ValueError, LookupError) as exc:
+        return 500, {"error": "could not record lead seat: %s" % exc}
+    return 202, {
+        **resp,
+        "reused": False,
+        "thread_id": resp["id"],
+        "project": updated_proj,
+        "alpha": alpha_obj,
+        "model": resp.get("model") or model,
+    }
+
+
+def _deliver_bridge_message_to_thread(thread_id, message_text, *, is_bridge_reply=False):
+    """Deliver one bridge envelope into a live thread. Returns ``(ok, error_text)``.
+
+    Module-level so tests can exercise or patch internal delivery without a live server.
+    """
+    try:
+        source, key = _decode_session_id(thread_id)
+    except ValueError:
+        return False, "invalid thread_id"
+    if source == "antigravity":
+        return False, "antigravity IDE transcripts are read-only"
+    try:
+        meta, _items, _total = _session_items(source, key, 0)
+    except LookupError:
+        return False, "session not found"
+    cwd = str(meta.get("cwd") or "").strip()
+    if not cwd or not pathlib.Path(cwd).is_dir():
+        return False, "working directory no longer exists"
+    if meta.get("archived") or str(meta.get("status") or "").lower() in _DEAD_SEAT_STATUSES:
+        return False, "thread is not live/resumable"
+
+    cfg = _read_wolfeden_config()
+    warm_on = bool(cfg.get("warm_sessions_enabled", DEFAULT_WARM_SESSIONS_ENABLED))
+    try:
+        if source == "harness":
+            model = meta.get("model")
+            if not _is_valid_run_model(model):
+                model = "deepseek"
+            routing_pol = _providers.sanitize_routing_policy(cfg.get("routing_policy"))
+            route = _providers.resolve_execution_route(model, routing_policy=routing_pol)
+            eff_model = route.get("effective_model") or model
+            effective_mode = meta.get("permission_mode") if meta.get("permission_mode") in ALLOWED_PERMISSION_MODES else "acceptEdits"
+            session_id = meta.get("session_id")
+            use_new_sid = not (session_id and _providers.is_valid_uuid(session_id))
+            if use_new_sid:
+                session_id = str(uuid.uuid4())
+            if route.get("transport") == "agy_cli":
+                _spawn_agy_run_thread(
+                    run_id=key,
+                    model=model,
+                    cwd=cwd,
+                    prompt_text=message_text,
+                    effort="",
+                    permission_mode=effective_mode,
+                    existing_conversation_id=meta.get("agy_conversation_id"),
+                )
+                return True, ""
+            if warm_on or use_new_sid:
+                try:
+                    _WARM_POOL.send_message(
+                        session_key="harness:%s" % key,
+                        source="harness",
+                        session_id=session_id,
+                        cwd=cwd,
+                        prompt_text=message_text,
+                        model=eff_model,
+                        effort="",
+                        permission_mode=effective_mode,
+                        run_id=key,
+                        label=meta.get("label") or "",
+                        new_session=use_new_sid,
+                        auto_close_after_turn=(not warm_on),
+                    )
+                    return True, ""
+                except (RuntimeError, OSError):
+                    pass
+            _launch_worker(
+                eff_model,
+                cwd,
+                effective_mode,
+                key,
+                meta.get("label") or "",
+                _write_temp_text(message_text),
+                resume_session_id=session_id,
+            )
+            return True, ""
+
+        session_id = meta.get("session_id")
+        if not session_id or not _ID_RE.match(str(session_id)):
+            return False, "no session id"
+        claude_mode = meta.get("permission_mode") if meta.get("permission_mode") in ALLOWED_PERMISSION_MODES else "acceptEdits"
+        if warm_on:
+            try:
+                _WARM_POOL.send_message(
+                    session_key=meta["id"],
+                    source="claude",
+                    session_id=session_id,
+                    cwd=cwd,
+                    prompt_text=message_text,
+                    model="",
+                    effort="",
+                    permission_mode=claude_mode,
+                )
+                return True, ""
+            except (RuntimeError, OSError):
+                pass
+        task_file = _write_temp_text(message_text)
+        proc = _spawn_claude_reply(session_id, cwd, task_file, permission_mode=claude_mode, thread_id=meta["id"])
+        _ACTIVE_CLAUDE_PROCS[meta["id"]] = proc.pid
+        return True, ""
+    except (OSError, RuntimeError) as exc:
+        return False, str(exc)
+
+
+def _resolve_bridge_sender(caller, payload):
+    """Derive the bridge sender fields from the caller (Alpha) or the request body (Human)."""
+    caller = caller if isinstance(caller, dict) else {}
+    payload = payload if isinstance(payload, dict) else {}
+    if caller.get("kind") == "agent":
+        from_pid = str(caller.get("project_id") or "").strip()
+        from_proj = _projects.get_project(from_pid) if from_pid else None
+        return {
+            "from_project_id": from_pid,
+            "from_project_name": (from_proj or {}).get("name") or from_pid,
+            "from_alpha_handle": str(caller.get("alpha_handle") or (from_proj or {}).get("lead_alpha_handle") or "").strip(),
+            "from_thread_id": str(caller.get("thread_id") or "").strip(),
+        }
+    req_pid = str(payload.get("from_project_id") or "").strip()
+    if req_pid:
+        req_proj = _bridge.resolve_project_target(req_pid)
+        req_pid = req_proj["id"] if req_proj else req_pid
+    return {
+        "from_project_id": req_pid,
+        "from_project_name": str(payload.get("from_project_name") or "").strip(),
+        "from_alpha_handle": str(payload.get("from_alpha_handle") or "human").strip(),
+        "from_thread_id": str(payload.get("from_thread_id") or "").strip(),
+    }
 
 
 def _inject_project_memory_preamble(prompt_body, project_id):
@@ -9593,6 +9811,12 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             ):
                 self._json(404, {"error": "project not found"})
                 return
+            if len(parts) == 5 and parts[:2] == ["api", "projects"] and parts[3:] == ["bridge", "inbox"]:
+                self._json(404, {"error": "project not found"})
+                return
+            if path == "/api/bridge/log" and len(parts) == 3:
+                self._json(200, {"ok": True, "entries": [], "count": 0})
+                return
             if path == "/api/permissions" and len(parts) == 2:
                 scope_d = str(query.get("scope", ["user"])[0] or "user").strip().lower()
                 if scope_d not in _permissions.VALID_SCOPES:
@@ -9706,6 +9930,55 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self._json(404, {"error": "project not found"})
                 return
             self._json(200, {"ok": True, **res})
+            return
+        if len(parts) == 5 and parts[:2] == ["api", "projects"] and parts[3:] == ["bridge", "inbox"]:
+            caller = self._bridge_caller_or_denied(
+                alpha_only_message="Project bridge inbox is restricted to Project Alphas and Human callers"
+            )
+            if caller is None:
+                return
+            proj = _bridge.resolve_project_target(urllib.parse.unquote(parts[2]))
+            if proj is None:
+                self._json(404, {"error": "project not found"})
+                return
+            if caller["tier"] == "alpha" and caller.get("project_id") != proj["id"]:
+                self._json(403, {
+                    "error": "cross_project_denied: Alpha cannot read another project's bridge inbox",
+                    "code": "cross_project_denied",
+                })
+                return
+            status_f = query.get("status", ["unread"])[0]
+            limit_raw = query.get("limit", ["100"])[0]
+            try:
+                msgs = _bridge.list_inbox(proj["id"], status=status_f, limit=limit_raw)
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)})
+                return
+            self._json(200, {
+                "ok": True,
+                "project_id": proj["id"],
+                "status": status_f,
+                "messages": msgs,
+                "unread_count": _bridge.unread_inbox_count(proj["id"]),
+            })
+            return
+        if path == "/api/bridge/log" and len(parts) == 3:
+            caller = self._bridge_caller_or_denied(
+                alpha_only_message="Bridge audit log is restricted to Alphas and Human callers"
+            )
+            if caller is None:
+                return
+            limit_raw = query.get("limit", ["100"])[0]
+            if caller["tier"] == "alpha":
+                caller_pid = str(caller.get("project_id") or "").strip()
+                entries = _bridge.list_bridge_log(limit=limit_raw, project_id=caller_pid) if caller_pid else []
+            else:
+                filter_pid = str(query.get("project_id", [""])[0] or "").strip()
+                if filter_pid:
+                    filter_proj = _bridge.resolve_project_target(filter_pid)
+                    filter_pid = filter_proj["id"] if filter_proj else filter_pid
+                entries = _bridge.list_bridge_log(limit=limit_raw, project_id=filter_pid or None)
+            self._json(200, {"ok": True, "entries": entries, "count": len(entries)})
             return
         if len(parts) == 4 and parts[:2] == ["api", "projects"] and parts[3] == "permissions":
             caller = self._require_valid_caller()
@@ -11060,6 +11333,15 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 })
                 return
             self._post_project_seat_launch(urllib.parse.unquote(parts[2]), payload)
+            return
+        if len(parts) == 5 and parts[:2] == ["api", "projects"] and parts[3:] == ["bridge", "inbox"]:
+            self._post_project_bridge_inbox(parts[2], payload)
+            return
+        if len(parts) == 5 and parts[:2] == ["api", "projects"] and parts[3:] == ["bridge", "dispatch"]:
+            self._post_project_bridge_dispatch(parts[2], payload)
+            return
+        if len(parts) == 6 and parts[:2] == ["api", "projects"] and parts[3] == "bridge" and parts[5] == "reply":
+            self._post_project_bridge_reply(parts[2], parts[4], payload)
             return
         if len(parts) == 4 and parts[:2] == ["api", "councils"] and parts[3] == "message":
             try:
@@ -12458,6 +12740,22 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if sg_now.get("effective_low_spend") and sg_now.get("maintenance_mode") and _MAINTENANCE_NOTICE not in msg_body:
             msg_body = _MAINTENANCE_NOTICE + "\n\n" + msg_body
 
+        # Only a project's Lead Alpha pays for the cross-project inbox hint: Betas and
+        # Pups never see it, and an Alpha with an empty inbox gets no extra tokens.
+        if target_pid:
+            proj_hint = _projects.get_project(target_pid)
+            is_lead_alpha = bool(proj_hint and (
+                proj_hint.get("lead_thread_id") == meta.get("id")
+                or (
+                    not proj_hint.get("lead_thread_id")
+                    and str(meta.get("role") or "").strip().lower() == "alpha"
+                )
+            ))
+            if is_lead_alpha and "[Project Inbox:" not in msg_body:
+                unread_cnt = _bridge.unread_inbox_count(target_pid)
+                if unread_cnt > 0:
+                    msg_body = _bridge.format_unread_inbox_hint(target_pid, unread_cnt) + "\n\n" + msg_body
+
         warm_on = bool(cfg.get("warm_sessions_enabled", DEFAULT_WARM_SESSIONS_ENABLED))
         _capture_turn_checkpoint_safe(meta.get("id"), cwd, prompt_preview=message)
         consulted_alphas, consult_council_ids = self._trigger_alpha_mentions(msg_body, meta, cwd, caller=caller)
@@ -12880,73 +13178,228 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             self._json(404, {"error": "alpha persona not found: %s" % handle})
             return
         if not bool(payload.get("force_new")):
-            existing_tid = str(proj.get("lead_thread_id") or "").strip()
             cur_handle = str(proj.get("lead_alpha_handle") or "").strip().lower()
-            if existing_tid and (not payload.get("lead_alpha_handle") or handle == cur_handle):
-                st_cur = _projects.load_projects_state()
-                tp_map = st_cur.get("thread_projects") or {}
-                dead_statuses = ("stopped", "failed", "error", "killed", "cancelled", "canceled")
-                for s in _list_sessions():
-                    if s.get("id") != existing_tid and existing_tid not in (s.get("alias_ids") or ()):
-                        continue
-                    if s.get("archived"):
-                        continue
-                    if str(s.get("status") or "").lower() in dead_statuses:
-                        continue
-                    mapped_pid = tp_map.get(s.get("id"))
-                    if mapped_pid and mapped_pid != proj["id"]:
-                        continue
+            if not payload.get("lead_alpha_handle") or handle == cur_handle:
+                live_seat = _find_live_project_lead_seat(proj)
+                if live_seat is not None:
                     self._json(200, {
                         "ok": True,
                         "reused": True,
-                        "id": s["id"],
-                        "thread_id": s["id"],
+                        "id": live_seat["id"],
+                        "thread_id": live_seat["id"],
                         "project": proj,
                         "alpha": alpha_obj,
                     })
                     return
-        cwd = str(proj.get("root_cwd") or proj.get("cwd") or "").strip()
-        if not cwd or not pathlib.Path(cwd).is_dir():
-            self._json(400, {"error": "project root_cwd does not exist"})
+        status, resp = _boot_project_lead_seat(proj, prompt_text=str(payload.get("prompt") or "").strip(), payload=payload)
+        self._json(status, resp)
+
+    def _bridge_caller_or_denied(self, *, alpha_only_message):
+        """Resolve caller, requiring Bearer auth for agents and refusing Beta/Pup tiers."""
+        caller = self._require_valid_caller()
+        if caller is None:
+            return None
+        if caller["kind"] != "human" and not caller.get("authenticated"):
+            self._json(401, {
+                "error": "Bridge endpoints require an authenticated Bearer token (WOLFEDEN_THREAD_TOKEN)",
+                "code": "bridge_auth_required",
+            })
+            return None
+        if caller["tier"] in ("beta", "pup"):
+            self._json(403, {"error": alpha_only_message, "code": "alpha_only"})
+            return None
+        return caller
+
+    def _post_project_bridge_inbox(self, raw_target, payload):
+        if DEMO_MODE:
+            self._json(403, {"error": "read-only in demo mode"})
             return
-        model = _resolve_project_alpha_model(proj, alpha_obj, requested_model=payload.get("model"))
-        mode = str(payload.get("permission_mode") or "acceptEdits").strip()
-        effort = str(payload.get("effort") or "").strip()
-        label = str(payload.get("label") or "").strip() or ("%s · %s" % (alpha_obj.get("name") or handle, proj["name"]))
-        user_prompt = str(payload.get("prompt") or "").strip() or (
-            "Reporting in as Lead Alpha seat for project %s. Ready to coordinate." % proj["name"]
+        caller = self._bridge_caller_or_denied(
+            alpha_only_message="Cross-project communication requires your Project Alpha"
         )
-        seat_preamble = _build_project_seat_preamble(proj, alpha_obj)
-        launch_payload = {
-            "model": model,
-            "cwd": cwd,
-            "permission_mode": mode,
-            "effort": effort,
-            "label": label,
-            "prompt": seat_preamble + "\n\n" + user_prompt,
-            "tier": "alpha",
-            "project_id": proj["id"],
-            "force_api": bool(payload.get("force_api", False)),
-            "confirm_api_fallback": bool(payload.get("confirm_api_fallback", False)),
-        }
-        status, resp = _execute_launch(launch_payload, skip_alpha_upsert=True)
-        if status != 202:
-            self._json(status, resp)
+        if caller is None:
+            return
+        target_proj = _bridge.resolve_project_target(urllib.parse.unquote(raw_target))
+        if target_proj is None:
+            self._json(404, {"error": "project not found"})
+            return
+        sender = _resolve_bridge_sender(caller, payload)
+        try:
+            rec = _bridge.create_bridge_message(
+                target_proj,
+                payload,
+                mode="inbox",
+                from_project_id=sender["from_project_id"],
+                from_project_name=sender["from_project_name"],
+                from_alpha_handle=sender["from_alpha_handle"],
+                from_thread_id=sender["from_thread_id"],
+                to_thread_id=str(target_proj.get("lead_thread_id") or ""),
+            )
+        except _bridge.BridgeError as exc:
+            self._json(exc.status_code, {"error": str(exc), "code": exc.code, **exc.extra})
+            return
+        except ValueError as exc:
+            self._json(400, {"error": str(exc)})
+            return
+        # An inbox memo is async by design: it never wakes or boots the target Alpha.
+        self._json(201, {
+            "ok": True,
+            "bridge": rec,
+            "unread_inbox_count": _bridge.unread_inbox_count(target_proj["id"]),
+        })
+
+    def _post_project_bridge_dispatch(self, raw_target, payload):
+        if DEMO_MODE:
+            self._json(403, {"error": "read-only in demo mode"})
+            return
+        caller = self._bridge_caller_or_denied(
+            alpha_only_message="Cross-project communication requires your Project Alpha"
+        )
+        if caller is None:
+            return
+        target_proj = _bridge.resolve_project_target(urllib.parse.unquote(raw_target))
+        if target_proj is None:
+            self._json(404, {"error": "project not found"})
+            return
+        sender = _resolve_bridge_sender(caller, payload)
+        from_pid = sender["from_project_id"]
+        if caller["kind"] == "agent" and not from_pid:
+            self._json(403, {
+                "error": "Agent caller must belong to a project to dispatch across projects",
+                "code": "cross_project_denied",
+            })
+            return
+        if from_pid and from_pid == target_proj["id"]:
+            self._json(400, {"error": "Cannot bridge-dispatch to your own project"})
+            return
+        # Validate the payload and the target's policy/hops/cooldown BEFORE waking or
+        # booting any seat, so a refused dispatch never spends a launch.
+        try:
+            clean = _bridge.normalize_bridge_payload(payload, mode="dispatch")
+        except ValueError as exc:
+            self._json(400, {"error": str(exc)})
             return
         try:
-            updated_proj, _st = _projects.set_project_lead_seat(
-                proj["id"], lead_alpha_handle=alpha_obj["handle"], lead_thread_id=resp["id"]
-            )
-        except (ValueError, LookupError) as exc:
-            self._json(500, {"error": "could not record lead seat: %s" % exc})
+            _bridge.check_bridge_policy(target_proj, "dispatch", from_project_id=from_pid, hop_count=clean["hop_count"])
+        except _bridge.BridgeError as exc:
+            self._json(exc.status_code, {"error": str(exc), "code": exc.code, **exc.extra})
             return
+
+        policy = target_proj.get("bridge_policy") or _projects.DEFAULT_BRIDGE_POLICY
+        max_hops = int(policy.get("max_dispatch_hops", 2))
+        live_seat = _find_live_project_lead_seat(target_proj)
+        bridge_id = None
+        if live_seat is not None:
+            target_tid = live_seat["id"]
+            seat_booted = False
+        else:
+            # The envelope must be built before the seat exists, so pin the record id.
+            bridge_id = "brg_" + uuid.uuid4().hex[:10]
+            target_tid = ""
+            seat_booted = True
+            preview_rec = {
+                "id": bridge_id,
+                "from_project_name": sender["from_project_name"],
+                "from_project_id": from_pid,
+                "from_alpha_handle": sender["from_alpha_handle"],
+                "to_project_id": target_proj["id"],
+                **clean,
+            }
+            envelope = _bridge.format_dispatch_envelope(preview_rec, max_dispatch_hops=max_hops)
+            boot_status, boot_resp = _boot_project_lead_seat(target_proj, prompt_text=envelope, payload=payload)
+            if boot_status != 202:
+                self._json(boot_status, boot_resp)
+                return
+            target_tid = boot_resp["id"]
+
+        try:
+            rec = _bridge.create_bridge_message(
+                target_proj,
+                payload,
+                mode="dispatch",
+                from_project_id=from_pid,
+                from_project_name=sender["from_project_name"],
+                from_alpha_handle=sender["from_alpha_handle"],
+                from_thread_id=sender["from_thread_id"],
+                to_thread_id=target_tid,
+                bridge_id=bridge_id,
+                policy_checked=seat_booted,
+            )
+        except _bridge.BridgeError as exc:
+            self._json(exc.status_code, {"error": str(exc), "code": exc.code, **exc.extra})
+            return
+        except ValueError as exc:
+            self._json(400, {"error": str(exc)})
+            return
+
+        if seat_booted:
+            # The boot prompt already carried the envelope.
+            delivered, delivery_err = True, ""
+        else:
+            envelope = _bridge.format_dispatch_envelope(rec, max_dispatch_hops=max_hops)
+            delivered, delivery_err = _deliver_bridge_message_to_thread(target_tid, envelope, is_bridge_reply=False)
+
         self._json(202, {
-            **resp,
-            "reused": False,
-            "thread_id": resp["id"],
-            "project": updated_proj,
-            "alpha": alpha_obj,
-            "model": resp.get("model") or model,
+            "ok": True,
+            "bridge": rec,
+            "to_thread_id": target_tid,
+            "seat_booted": seat_booted,
+            "delivered": delivered,
+            "delivery_error": delivery_err,
+            "unread_inbox_count": _bridge.unread_inbox_count(target_proj["id"]),
+        })
+
+    def _post_project_bridge_reply(self, raw_target, raw_bridge_id, payload):
+        if DEMO_MODE:
+            self._json(403, {"error": "read-only in demo mode"})
+            return
+        caller = self._bridge_caller_or_denied(
+            alpha_only_message="Project bridge replies are restricted to Project Alphas and Human callers"
+        )
+        if caller is None:
+            return
+        target_proj = _bridge.resolve_project_target(urllib.parse.unquote(raw_target))
+        if target_proj is None:
+            self._json(404, {"error": "project not found"})
+            return
+        if caller["tier"] == "alpha" and caller.get("project_id") != target_proj["id"]:
+            self._json(403, {
+                "error": "cross_project_denied: Alpha can only reply to its own project's bridge memos",
+                "code": "cross_project_denied",
+            })
+            return
+        bridge_id = urllib.parse.unquote(raw_bridge_id)
+        sender = _resolve_bridge_sender(caller, payload)
+        try:
+            rec = _bridge.reply_bridge_message(
+                target_proj["id"],
+                bridge_id,
+                status=payload.get("status"),
+                reply=payload.get("reply"),
+                replied_by_handle=sender["from_alpha_handle"],
+                replied_by_thread_id=sender["from_thread_id"],
+            )
+        except LookupError as exc:
+            self._json(404, {"error": str(exc)})
+            return
+        except ValueError as exc:
+            self._json(400, {"error": str(exc)})
+            return
+
+        reply_supplied = isinstance(payload.get("reply"), str) and bool(payload.get("reply").strip())
+        reply_delivered = False
+        delivery_err = ""
+        if reply_supplied and rec.get("from_thread_id"):
+            note = _bridge.format_reply_note(rec)
+            reply_delivered, delivery_err = _deliver_bridge_message_to_thread(
+                rec["from_thread_id"], note, is_bridge_reply=True
+            )
+        self._json(200, {
+            "ok": True,
+            "bridge": rec,
+            "reply_delivered": reply_delivered,
+            "delivery_error": delivery_err,
+            "unread_inbox_count": _bridge.unread_inbox_count(target_proj["id"]),
         })
 
 
