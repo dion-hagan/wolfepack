@@ -24,6 +24,7 @@ import ctypes
 import datetime
 import hashlib
 import json
+import math
 import os
 import pathlib
 import queue
@@ -2307,6 +2308,140 @@ def _attach_context_stats(stats, model, resolved_model, ctx_used):
     return stats
 
 
+def _finite_pos_float(val):
+    """Return val as a positive finite float, else None (bool is not a number here)."""
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        f = float(val)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(f) or f <= 0:
+        return None
+    return f
+
+
+def _attach_tok_rate_stats(stats, meta_dict=None, event_timing=None):
+    """Attach tok_per_sec to stats, preferring true generation timing over effective wall-clock.
+
+    Never emits 0, NaN or Infinity: when no reliable timing signal exists, no key is set.
+    """
+    meta = meta_dict if isinstance(meta_dict, dict) else {}
+    usage_wrap = meta.get("usage") if isinstance(meta.get("usage"), dict) else {}
+    sources = (
+        meta,
+        usage_wrap,
+        usage_wrap.get("usage") if isinstance(usage_wrap.get("usage"), dict) else None,
+        meta.get("timings") if isinstance(meta.get("timings"), dict) else None,
+        usage_wrap.get("timings") if isinstance(usage_wrap.get("timings"), dict) else None,
+        event_timing if isinstance(event_timing, dict) else None,
+    )
+
+    def first_positive(keys):
+        for src in sources:
+            if not isinstance(src, dict):
+                continue
+            for key in keys:
+                val = _finite_pos_float(src.get(key))
+                if val is not None:
+                    return val
+        return None
+
+    def first_true_duration_s():
+        for src in sources:
+            if not isinstance(src, dict):
+                continue
+            for key in ("gen_duration_s", "generation_s", "eval_duration_s"):
+                val = _finite_pos_float(src.get(key))
+                if val is not None:
+                    return val
+            for key in ("gen_duration_ms", "generation_ms", "predicted_ms"):
+                val = _finite_pos_float(src.get(key))
+                if val is not None:
+                    return val / 1000.0
+            val = _finite_pos_float(src.get("eval_duration"))
+            if val is not None:
+                return val / 1e9
+        return None
+
+    def gen_token_count():
+        for src in sources:
+            if not isinstance(src, dict):
+                continue
+            for key in ("eval_count", "predicted_n"):
+                raw = src.get(key)
+                if raw is None or isinstance(raw, bool):
+                    continue
+                try:
+                    n = int(raw)
+                except (TypeError, ValueError):
+                    continue
+                if n > 0:
+                    return n
+        return int(stats.get("output_tokens") or 0)
+
+    # 1. Explicit generation rate reported by the provider.
+    rate = first_positive(("tok_per_sec", "tokens_per_second", "predicted_per_second"))
+    if rate is not None and rate >= 0.05:
+        rounded = round(rate, 2)
+        if rounded >= 0.05:
+            stats["tok_per_sec"] = rounded
+            stats["tok_per_sec_source"] = "generation"
+            gen_s = first_true_duration_s()
+            if gen_s is not None:
+                stats["gen_duration_s"] = round(gen_s, 3)
+            return stats
+
+    output_tokens = int(stats.get("output_tokens") or 0)
+
+    # 2. True generation duration (eval/prediction time only).
+    gen_s = first_true_duration_s()
+    if gen_s is not None:
+        tokens = gen_token_count()
+        if tokens > 0 and gen_s >= 0.2:
+            gen_rate = tokens / gen_s
+            if math.isfinite(gen_rate) and gen_rate >= 0.05:
+                rounded = round(gen_rate, 2)
+                if rounded >= 0.05:
+                    stats["gen_duration_s"] = round(gen_s, 3)
+                    stats["tok_per_sec"] = rounded
+                    stats["tok_per_sec_source"] = "generation"
+                    return stats
+
+    # 3. API-reported generation duration (excludes local queueing/transport).
+    api_ms = first_positive(("duration_api_ms",))
+    api_s = api_ms / 1000.0 if api_ms is not None else first_positive(("api_duration_s",))
+    if api_s is not None and output_tokens > 0 and api_s >= 0.2:
+        api_rate = output_tokens / api_s
+        if math.isfinite(api_rate) and api_rate >= 0.05:
+            rounded = round(api_rate, 2)
+            if rounded >= 0.05:
+                stats["gen_duration_s"] = round(api_s, 3)
+                stats["tok_per_sec"] = rounded
+                stats["tok_per_sec_source"] = "api_generation"
+                return stats
+
+    # 4. Effective wall-clock fallback across the whole call.
+    dur_s = _finite_pos_float(meta.get("duration_s"))
+    if dur_s is None:
+        dur_ms = _finite_pos_float(usage_wrap.get("duration_ms"))
+        if dur_ms is not None:
+            dur_s = dur_ms / 1000.0
+    if dur_s is None and isinstance(event_timing, dict):
+        dur_s = _finite_pos_float(event_timing.get("duration_s"))
+    if dur_s is not None and output_tokens > 0 and dur_s >= 0.2:
+        eff_rate = output_tokens / dur_s
+        if math.isfinite(eff_rate) and eff_rate >= 0.05:
+            rounded = round(eff_rate, 2)
+            if rounded >= 0.05:
+                stats["effective_duration_s"] = round(dur_s, 3)
+                stats["tok_per_sec"] = rounded
+                stats["tok_per_sec_source"] = "effective"
+                return stats
+
+    return stats
+
+
 def _harness_context_tokens(events_path):
     """Read tail of a harness .events.jsonl in chronological file order to estimate current turn context size."""
     try:
@@ -2523,8 +2658,85 @@ def _harness_live_usage(events_path):
     est_thinking = 0
     est_out_chars = 0
     est_in_chars = 0
+    # Optional timing signals for tok/s; kept out of `acc` until after the token accounting below
+    # so `sum(acc.values())` stays a sum of the four integer token counts.
+    ev_tok_per_sec = None
+    ev_gen_s = 0.0
+    ev_eval_count = 0
+    ev_api_s = 0.0
+    ev_dur_s = 0.0
     for obj in _iter_json_lines(raw):
         _record_message_usage(records, obj)
+        _ev_dicts = [obj]
+        for _key in ("usage", "timings"):
+            _sub = obj.get(_key)
+            if isinstance(_sub, dict):
+                _ev_dicts.append(_sub)
+        _msg = obj.get("message")
+        if isinstance(_msg, dict) and isinstance(_msg.get("usage"), dict):
+            _ev_dicts.append(_msg["usage"])
+        for _d in _ev_dicts:
+            _rate = None
+            for _rk in ("tok_per_sec", "tokens_per_second", "predicted_per_second"):
+                _rate = _finite_pos_float(_d.get(_rk))
+                if _rate is not None:
+                    break
+            if _rate is not None and _rate > (ev_tok_per_sec or 0.0):
+                ev_tok_per_sec = _rate
+        if obj.get("type") in ("result", "assistant", "system"):
+            # Once per event, in priority order, so nested dicts of the same event do not double-count.
+            _gen_s = None
+            for _d in _ev_dicts:
+                _gen_s = _finite_pos_float(_d.get("eval_duration"))
+                if _gen_s is not None:
+                    _gen_s = _gen_s / 1e9
+                    break
+                for _dk in ("gen_duration_s", "generation_s", "eval_duration_s"):
+                    _gen_s = _finite_pos_float(_d.get(_dk))
+                    if _gen_s is not None:
+                        break
+                if _gen_s is not None:
+                    break
+                for _dk in ("gen_duration_ms", "generation_ms", "predicted_ms"):
+                    _gen_s = _finite_pos_float(_d.get(_dk))
+                    if _gen_s is not None:
+                        _gen_s = _gen_s / 1000.0
+                        break
+                if _gen_s is not None:
+                    break
+            if _gen_s is not None:
+                ev_gen_s += _gen_s
+            for _d in _ev_dicts:
+                _cnt = None
+                for _ck in ("eval_count", "predicted_n"):
+                    _raw_cnt = _d.get(_ck)
+                    if _raw_cnt is None or isinstance(_raw_cnt, bool):
+                        continue
+                    try:
+                        _n = int(_raw_cnt)
+                    except (TypeError, ValueError):
+                        continue
+                    if _n > 0:
+                        _cnt = _n
+                        break
+                if _cnt is not None:
+                    ev_eval_count += _cnt
+                    break
+        if obj.get("type") == "result":
+            _api_ms = None
+            for _d in _ev_dicts:
+                _api_ms = _finite_pos_float(_d.get("duration_api_ms"))
+                if _api_ms is not None:
+                    break
+            if _api_ms is not None:
+                ev_api_s += _api_ms / 1000.0
+            _dur_ms = None
+            for _d in _ev_dicts:
+                _dur_ms = _finite_pos_float(_d.get("duration_ms"))
+                if _dur_ms is not None:
+                    break
+            if _dur_ms is not None:
+                ev_dur_s += _dur_ms / 1000.0
         if obj.get("type") == "result" and isinstance(obj.get("usage"), dict):
             ru = obj["usage"]
             res_acc["input_tokens"] += int(ru.get("input_tokens") or 0)
@@ -2564,6 +2776,19 @@ def _harness_live_usage(events_path):
             "output_tokens": est_thinking + (max(1, est_out_chars // 4) if est_out_chars > 0 else 0),
             "_estimated": True,
         }
+    timing = {}
+    if ev_tok_per_sec:
+        timing["tok_per_sec"] = ev_tok_per_sec
+    if ev_gen_s > 0:
+        timing["gen_duration_s"] = ev_gen_s
+    if ev_eval_count > 0:
+        timing["eval_count"] = ev_eval_count
+    if ev_api_s > 0:
+        timing["api_duration_s"] = ev_api_s
+    if ev_dur_s > 0:
+        timing["duration_s"] = ev_dur_s
+    if timing:
+        acc["_timing"] = timing
     _harness_usage_cache[str(events_path)] = (key, acc)
     return acc
 
@@ -2959,6 +3184,8 @@ def _enrich_harness_entry(meta, key):
         if ctx_used is None:
             ctx_used = 0
     _attach_context_stats(stats, pricing_model, pricing_resolved, ctx_used)
+    event_timing = live_u.get("_timing") if isinstance(live_u, dict) else None
+    _attach_tok_rate_stats(stats, meta_dict=meta_dict, event_timing=event_timing)
     _, git_branch = _git_branch_for(cwd)
     role = _detect_role("harness", label, explicit_role=meta_dict.get("role"), git_branch=git_branch)
     display_title = _smart_title("", label, role, fallback_id=run_id, git_branch=git_branch)
@@ -10316,6 +10543,11 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 meta.get("status_preview_kind") or "",
                 meta.get("status_preview_updated_at"),
             )
+            prev_stats_sig = (
+                (meta.get("stats") or {}).get("output_tokens"),
+                meta.get("duration_s"),
+                (meta.get("stats") or {}).get("tok_per_sec"),
+            )
             last_ping = time.monotonic()
             while not _SHUTDOWN_EVENT.is_set():
                 time.sleep(0.4)
@@ -10333,18 +10565,25 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     meta.get("status_preview_kind") or "",
                     meta.get("status_preview_updated_at"),
                 )
+                cur_stats_sig = (
+                    (meta.get("stats") or {}).get("output_tokens"),
+                    meta.get("duration_s"),
+                    (meta.get("stats") or {}).get("tok_per_sec"),
+                )
                 if (
                     new_items
                     or cur_status != prev_status
                     or new_total != cursor
                     or cur_approval_sig != prev_approval_sig
                     or cur_preview_sig != prev_preview_sig
+                    or cur_stats_sig != prev_stats_sig
                 ):
                     send_frame("items", {"meta": meta, "items": new_items, "total": new_total})
                     cursor = new_total
                     prev_status = cur_status
                     prev_approval_sig = cur_approval_sig
                     prev_preview_sig = cur_preview_sig
+                    prev_stats_sig = cur_stats_sig
                     last_ping = time.monotonic()
                 elif time.monotonic() - last_ping >= 10.0:
                     write_bytes(b": ping\n\n")
