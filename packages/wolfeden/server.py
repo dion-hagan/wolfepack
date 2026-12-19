@@ -3383,12 +3383,28 @@ def _attach_tok_rate_stats(stats, meta_dict=None, event_timing=None):
     return stats
 
 
+_HARNESS_FILE_CACHE_LOCK = threading.Lock()
+_harness_context_cache = {}
+_harness_actual_model_cache = {}
+_harness_snippet_cache = {}
+_HARNESS_ACTUAL_MODEL_TAIL_BYTES = 262144
+HARNESS_SNIPPET_TAIL_BYTES = 65536
+
+
 def _harness_context_tokens(events_path):
     """Read tail of a harness .events.jsonl in chronological file order to estimate current turn context size."""
     try:
-        file_size = pathlib.Path(events_path).stat().st_size
+        stat = pathlib.Path(events_path).stat()
     except OSError:
         return None
+    key = (stat.st_mtime_ns, stat.st_size)
+    path_key = str(events_path)
+    with _HARNESS_FILE_CACHE_LOCK:
+        cached = _harness_context_cache.get(path_key)
+        if cached is not None and cached[0] == key:
+            return cached[1]
+    file_size = stat.st_size
+    result = None
     for max_bytes in (65536, 524288):
         try:
             tail = _tail_bytes(events_path, max_bytes)
@@ -3408,17 +3424,16 @@ def _harness_context_tokens(events_path):
             _record_message_usage(records, obj)
         if records:
             last = next(reversed(records.values()))
-            return int(last[1]) + int(last[2]) + int(last[3]) + int(last[4])
+            result = int(last[1]) + int(last[2]) + int(last[3]) + int(last[4])
+            break
         if saw_compaction:
-            return 0
+            result = 0
+            break
         if file_size <= max_bytes:
             break
-    return None
-
-
-_harness_actual_model_cache = {}
-_harness_snippet_cache = {}
-HARNESS_SNIPPET_TAIL_BYTES = 65536
+    with _HARNESS_FILE_CACHE_LOCK:
+        _harness_context_cache[path_key] = (key, result)
+    return result
 
 
 def _assistant_text_of(message):
@@ -3469,21 +3484,8 @@ def _harness_last_assistant_snippet(events_path):
     return snippet
 
 
-def _harness_actual_model(events_path):
-    """Return the latest real backend message.model recorded in a harness .events.jsonl."""
-    try:
-        stat = events_path.stat()
-    except OSError:
-        return None
-    key = (stat.st_mtime, stat.st_size)
-    cached = _harness_actual_model_cache.get(str(events_path))
-    if cached and cached[0] == key:
-        return cached[1]
+def _scan_actual_model_bytes(raw):
     actual = None
-    try:
-        raw = events_path.read_bytes()
-    except OSError:
-        return None
     for obj in _iter_json_lines(raw):
         if obj.get("type") == "assistant":
             msg = obj.get("message")
@@ -3491,7 +3493,35 @@ def _harness_actual_model(events_path):
                 m = str(msg.get("model") or "").strip()
                 if m and m != "<synthetic>":
                     actual = m
-    _harness_actual_model_cache[str(events_path)] = (key, actual)
+    return actual
+
+
+def _harness_actual_model(events_path):
+    """Return the latest real backend message.model recorded in a harness .events.jsonl."""
+    try:
+        stat = events_path.stat()
+    except OSError:
+        return None
+    key = (stat.st_mtime_ns, stat.st_size)
+    path_key = str(events_path)
+    with _HARNESS_FILE_CACHE_LOCK:
+        cached = _harness_actual_model_cache.get(path_key)
+        if cached is not None and cached[0] == key:
+            return cached[1]
+    actual = None
+    try:
+        tail = _tail_bytes(events_path, _HARNESS_ACTUAL_MODEL_TAIL_BYTES)
+    except OSError:
+        return None
+    actual = _scan_actual_model_bytes(tail)
+    if actual is None and stat.st_size > _HARNESS_ACTUAL_MODEL_TAIL_BYTES:
+        try:
+            raw = events_path.read_bytes()
+        except OSError:
+            return None
+        actual = _scan_actual_model_bytes(raw)
+    with _HARNESS_FILE_CACHE_LOCK:
+        _harness_actual_model_cache[path_key] = (key, actual)
     return actual
 
 
@@ -3580,36 +3610,47 @@ def _session_billing_info(entry, meta_dict=None):
     return "openrouter_api", "OpenRouter API"
 
 
-def _harness_live_usage(events_path):
-    """Aggregate assistant message usage from a harness .events.jsonl (cached by mtime/size)."""
-    try:
-        stat = events_path.stat()
-    except OSError:
-        return {}
-    key = (stat.st_mtime, stat.st_size)
-    cached = _harness_usage_cache.get(str(events_path))
-    if cached and cached[0] == key:
-        return cached[1]
-    records = {}
-    try:
-        raw = events_path.read_bytes()
-    except OSError:
-        return {"input_tokens": 0, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0, "output_tokens": 0}
-    res_acc = {"input_tokens": 0, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0, "output_tokens": 0}
-    # Fallback signals for killed CCR/OpenRouter runs: their assistant chunks report {0, 0}
-    # usage and the process is stopped before a `result` event is written, so neither the
-    # exact records nor res_acc hold anything. Estimate from thinking deltas and text volume.
-    has_assistant = False
-    est_thinking = 0
-    est_out_chars = 0
-    est_in_chars = 0
-    # Optional timing signals for tok/s; kept out of `acc` until after the token accounting below
-    # so `sum(acc.values())` stays a sum of the four integer token counts.
-    ev_tok_per_sec = None
-    ev_gen_s = 0.0
-    ev_eval_count = 0
-    ev_api_s = 0.0
-    ev_dur_s = 0.0
+_HARNESS_USAGE_LOCK = threading.Lock()
+_harness_usage_inc_cache = {}
+
+
+def _new_harness_usage_state():
+    return {
+        "offset": 0,
+        "records": {},
+        "res_acc": {"input_tokens": 0, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0, "output_tokens": 0},
+        "has_assistant": False,
+        "est_thinking": 0,
+        "est_out_chars": 0,
+        "est_in_chars": 0,
+        "ev_tok_per_sec": None,
+        "ev_gen_s": 0.0,
+        "ev_eval_count": 0,
+        "ev_api_s": 0.0,
+        "ev_dur_s": 0.0,
+    }
+
+
+def _clone_harness_usage_state(st):
+    return {
+        "offset": st["offset"],
+        "records": dict(st["records"]),
+        "res_acc": dict(st["res_acc"]),
+        "has_assistant": st["has_assistant"],
+        "est_thinking": st["est_thinking"],
+        "est_out_chars": st["est_out_chars"],
+        "est_in_chars": st["est_in_chars"],
+        "ev_tok_per_sec": st["ev_tok_per_sec"],
+        "ev_gen_s": st["ev_gen_s"],
+        "ev_eval_count": st["ev_eval_count"],
+        "ev_api_s": st["ev_api_s"],
+        "ev_dur_s": st["ev_dur_s"],
+    }
+
+
+def _accumulate_harness_usage_lines(raw, st):
+    records = st["records"]
+    res_acc = st["res_acc"]
     for obj in _iter_json_lines(raw):
         _record_message_usage(records, obj)
         _ev_dicts = [obj]
@@ -3626,8 +3667,8 @@ def _harness_live_usage(events_path):
                 _rate = _finite_pos_float(_d.get(_rk))
                 if _rate is not None:
                     break
-            if _rate is not None and _rate > (ev_tok_per_sec or 0.0):
-                ev_tok_per_sec = _rate
+            if _rate is not None and _rate > (st["ev_tok_per_sec"] or 0.0):
+                st["ev_tok_per_sec"] = _rate
         if obj.get("type") in ("result", "assistant", "system"):
             # Once per event, in priority order, so nested dicts of the same event do not double-count.
             _gen_s = None
@@ -3650,7 +3691,7 @@ def _harness_live_usage(events_path):
                 if _gen_s is not None:
                     break
             if _gen_s is not None:
-                ev_gen_s += _gen_s
+                st["ev_gen_s"] += _gen_s
             for _d in _ev_dicts:
                 _cnt = None
                 for _ck in ("eval_count", "predicted_n"):
@@ -3665,7 +3706,7 @@ def _harness_live_usage(events_path):
                         _cnt = _n
                         break
                 if _cnt is not None:
-                    ev_eval_count += _cnt
+                    st["ev_eval_count"] += _cnt
                     break
         if obj.get("type") == "result":
             _api_ms = None
@@ -3674,14 +3715,14 @@ def _harness_live_usage(events_path):
                 if _api_ms is not None:
                     break
             if _api_ms is not None:
-                ev_api_s += _api_ms / 1000.0
+                st["ev_api_s"] += _api_ms / 1000.0
             _dur_ms = None
             for _d in _ev_dicts:
                 _dur_ms = _finite_pos_float(_d.get("duration_ms"))
                 if _dur_ms is not None:
                     break
             if _dur_ms is not None:
-                ev_dur_s += _dur_ms / 1000.0
+                st["ev_dur_s"] += _dur_ms / 1000.0
         if obj.get("type") == "result" and isinstance(obj.get("usage"), dict):
             ru = obj["usage"]
             res_acc["input_tokens"] += int(ru.get("input_tokens") or 0)
@@ -3689,53 +3730,111 @@ def _harness_live_usage(events_path):
             res_acc["cache_read_input_tokens"] += int(ru.get("cache_read_input_tokens") or 0)
             res_acc["output_tokens"] += int(ru.get("output_tokens") or 0)
         elif obj.get("type") == "system" and obj.get("subtype") == "thinking_tokens":
-            has_assistant = True
-            est_thinking += max(0, int(obj.get("estimated_tokens_delta") or 0))
+            st["has_assistant"] = True
+            st["est_thinking"] += max(0, int(obj.get("estimated_tokens_delta") or 0))
         elif obj.get("type") == "harness_user":
             txt = obj.get("text")
             if isinstance(txt, str):
-                est_in_chars += len(txt)
+                st["est_in_chars"] += len(txt)
         elif obj.get("type") == "user" and isinstance(obj.get("message"), dict):
             for block in obj["message"].get("content") or []:
                 if isinstance(block, dict) and block.get("type") == "tool_result":
-                    est_in_chars += len(_result_text(block.get("content")))
+                    st["est_in_chars"] += len(_result_text(block.get("content")))
         elif obj.get("type") == "assistant" and isinstance(obj.get("message"), dict):
-            has_assistant = True
+            st["has_assistant"] = True
             for block in obj["message"].get("content") or []:
                 if not isinstance(block, dict):
                     continue
                 if block.get("text"):
-                    est_out_chars += len(str(block["text"]))
+                    st["est_out_chars"] += len(str(block["text"]))
                 if block.get("thinking"):
-                    est_out_chars += len(str(block["thinking"]))
+                    st["est_out_chars"] += len(str(block["thinking"]))
                 if block.get("type") == "tool_use":
-                    est_out_chars += len(json.dumps(block.get("input") or {}, ensure_ascii=False))
-    acc, _first_ts = _sum_usage_records(records)
+                    st["est_out_chars"] += len(json.dumps(block.get("input") or {}, ensure_ascii=False))
+
+
+def _finalize_harness_usage_state(st):
+    acc, _first_ts = _sum_usage_records(st["records"])
+    res_acc = st["res_acc"]
     if sum(acc.values()) == 0 and sum(res_acc.values()) > 0:
-        acc = res_acc
-    elif sum(acc.values()) == 0 and has_assistant and (est_in_chars > 0 or est_out_chars > 0 or est_thinking > 0):
+        acc = dict(res_acc)
+    elif sum(acc.values()) == 0 and st["has_assistant"] and (st["est_in_chars"] > 0 or st["est_out_chars"] > 0 or st["est_thinking"] > 0):
         acc = {
-            "input_tokens": max(1, est_in_chars // 4) if est_in_chars > 0 else 0,
+            "input_tokens": max(1, st["est_in_chars"] // 4) if st["est_in_chars"] > 0 else 0,
             "cache_creation_input_tokens": 0,
             "cache_read_input_tokens": 0,
-            "output_tokens": est_thinking + (max(1, est_out_chars // 4) if est_out_chars > 0 else 0),
+            "output_tokens": st["est_thinking"] + (max(1, st["est_out_chars"] // 4) if st["est_out_chars"] > 0 else 0),
             "_estimated": True,
         }
     timing = {}
-    if ev_tok_per_sec:
-        timing["tok_per_sec"] = ev_tok_per_sec
-    if ev_gen_s > 0:
-        timing["gen_duration_s"] = ev_gen_s
-    if ev_eval_count > 0:
-        timing["eval_count"] = ev_eval_count
-    if ev_api_s > 0:
-        timing["api_duration_s"] = ev_api_s
-    if ev_dur_s > 0:
-        timing["duration_s"] = ev_dur_s
+    if st["ev_tok_per_sec"]:
+        timing["tok_per_sec"] = st["ev_tok_per_sec"]
+    if st["ev_gen_s"] > 0:
+        timing["gen_duration_s"] = st["ev_gen_s"]
+    if st["ev_eval_count"] > 0:
+        timing["eval_count"] = st["ev_eval_count"]
+    if st["ev_api_s"] > 0:
+        timing["api_duration_s"] = st["ev_api_s"]
+    if st["ev_dur_s"] > 0:
+        timing["duration_s"] = st["ev_dur_s"]
     if timing:
         acc["_timing"] = timing
-    _harness_usage_cache[str(events_path)] = (key, acc)
     return acc
+
+
+def _copy_usage_result(acc):
+    out = dict(acc)
+    if isinstance(out.get("_timing"), dict):
+        out["_timing"] = dict(out["_timing"])
+    return out
+
+
+def _harness_live_usage(events_path):
+    """Aggregate assistant message usage from a harness .events.jsonl (incrementally cached by byte offset)."""
+    try:
+        stat = events_path.stat()
+    except OSError:
+        return {}
+    key = (stat.st_mtime_ns, stat.st_size)
+    path_key = str(events_path)
+    with _HARNESS_USAGE_LOCK:
+        cached = _harness_usage_cache.get(path_key)
+        if cached and cached[0] == key:
+            return _copy_usage_result(cached[1])
+        inc = _harness_usage_inc_cache.get(path_key) if cached is not None else None
+        if inc is not None and stat.st_size >= inc["offset"] and stat.st_size > inc["size"]:
+            base_state = _clone_harness_usage_state(inc)
+            start_offset = inc["offset"]
+        else:
+            base_state = _new_harness_usage_state()
+            start_offset = 0
+    try:
+        with events_path.open("rb") as handle:
+            if start_offset > 0:
+                handle.seek(start_offset)
+            chunk = handle.read()
+    except OSError:
+        return {"input_tokens": 0, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0, "output_tokens": 0}
+    last_nl = chunk.rfind(b"\n")
+    if last_nl >= 0:
+        complete_bytes = chunk[:last_nl + 1]
+        trailing_bytes = chunk[last_nl + 1:]
+        _accumulate_harness_usage_lines(complete_bytes, base_state)
+        base_state["offset"] = start_offset + last_nl + 1
+    else:
+        trailing_bytes = chunk
+    if trailing_bytes.strip():
+        temp_state = _clone_harness_usage_state(base_state)
+        _accumulate_harness_usage_lines(trailing_bytes, temp_state)
+        acc = _finalize_harness_usage_state(temp_state)
+    else:
+        acc = _finalize_harness_usage_state(base_state)
+    base_state["mtime_ns"] = stat.st_mtime_ns
+    base_state["size"] = stat.st_size
+    with _HARNESS_USAGE_LOCK:
+        _harness_usage_inc_cache[path_key] = base_state
+        _harness_usage_cache[path_key] = (key, acc)
+    return _copy_usage_result(acc)
 
 
 _UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
@@ -5208,7 +5307,8 @@ def _pick_fallback_alpha(sess, candidates, alpha_proj, alpha_root, s_proj, s_pac
 
 
 _SESSIONS_CACHE_LOCK = threading.RLock()
-_SESSIONS_CACHE_TTL_SECONDS = 1.5
+_SESSIONS_SCAN_LOCK = threading.Lock()
+_SESSIONS_CACHE_TTL_SECONDS = 3.0
 _SESSIONS_CACHE_GENERATION = 0
 _SESSIONS_CACHE = {"ts": 0.0, "key": None, "data": None}
 
@@ -5273,7 +5373,20 @@ def _sessions_cache_key():
 
 
 def _list_sessions(use_cache=True):
-    if use_cache and _SESSIONS_CACHE_TTL_SECONDS > 0:
+    if not use_cache or _SESSIONS_CACHE_TTL_SECONDS <= 0:
+        return _list_sessions_uncached()
+
+    with _SESSIONS_CACHE_LOCK:
+        key_now = _sessions_cache_key()
+        cached = _SESSIONS_CACHE["data"]
+        if (
+            cached is not None
+            and _SESSIONS_CACHE["key"] == key_now
+            and (time.monotonic() - _SESSIONS_CACHE["ts"]) < _SESSIONS_CACHE_TTL_SECONDS
+        ):
+            return copy.deepcopy(cached)
+
+    with _SESSIONS_SCAN_LOCK:
         with _SESSIONS_CACHE_LOCK:
             key_now = _sessions_cache_key()
             cached = _SESSIONS_CACHE["data"]
@@ -5284,18 +5397,15 @@ def _list_sessions(use_cache=True):
             ):
                 return copy.deepcopy(cached)
             gen_before = _SESSIONS_CACHE_GENERATION
-    else:
-        gen_before = None
 
-    sessions = _list_sessions_uncached()
+        sessions = _list_sessions_uncached()
 
-    if use_cache and _SESSIONS_CACHE_TTL_SECONDS > 0:
         with _SESSIONS_CACHE_LOCK:
             if _SESSIONS_CACHE_GENERATION == gen_before:
                 _SESSIONS_CACHE["data"] = copy.deepcopy(sessions)
                 _SESSIONS_CACHE["key"] = _sessions_cache_key()
                 _SESSIONS_CACHE["ts"] = time.monotonic()
-    return sessions
+        return sessions
 
 
 def _list_sessions_uncached():
@@ -7702,6 +7812,67 @@ def _resolve_parent_sender_name(meta, name_map):
     return None
 
 
+_SESSION_ITEMS_CACHE_LOCK = threading.Lock()
+_SESSION_ITEMS_CACHE = collections.OrderedDict()
+_SESSION_ITEMS_CACHE_MAX = 24
+
+
+def _load_harness_items_cached(events_path):
+    """Return normalized harness items from an incremental byte-offset LRU cache."""
+    try:
+        stat = events_path.stat()
+    except OSError:
+        return []
+    path_key = str(events_path)
+    mtime_ns = stat.st_mtime_ns
+    size = stat.st_size
+    with _SESSION_ITEMS_CACHE_LOCK:
+        entry = _SESSION_ITEMS_CACHE.get(path_key)
+        if entry is not None and entry["mtime_ns"] == mtime_ns and entry["size"] == size:
+            _SESSION_ITEMS_CACHE.move_to_end(path_key)
+            return list(entry["items"])
+        if entry is not None and size >= entry["offset"] and size > entry["size"] and entry["offset"] > 0:
+            base_items = list(entry["items"])
+            start_offset = entry["offset"]
+        else:
+            base_items = []
+            start_offset = 0
+    try:
+        with events_path.open("rb") as handle:
+            if start_offset > 0:
+                handle.seek(start_offset)
+            chunk = handle.read()
+    except OSError:
+        return []
+    last_nl = chunk.rfind(b"\n")
+    if last_nl >= 0:
+        complete_bytes = chunk[:last_nl + 1]
+        trailing_bytes = chunk[last_nl + 1:]
+        for obj in _iter_json_lines(complete_bytes):
+            base_items.extend(_normalize_harness_event(obj))
+        new_offset = start_offset + last_nl + 1
+    else:
+        trailing_bytes = chunk
+        new_offset = start_offset
+    if trailing_bytes.strip():
+        result_items = list(base_items)
+        for obj in _iter_json_lines(trailing_bytes):
+            result_items.extend(_normalize_harness_event(obj))
+    else:
+        result_items = base_items
+    with _SESSION_ITEMS_CACHE_LOCK:
+        _SESSION_ITEMS_CACHE[path_key] = {
+            "mtime_ns": mtime_ns,
+            "size": size,
+            "offset": new_offset,
+            "items": base_items,
+        }
+        _SESSION_ITEMS_CACHE.move_to_end(path_key)
+        while len(_SESSION_ITEMS_CACHE) > _SESSION_ITEMS_CACHE_MAX:
+            _SESSION_ITEMS_CACHE.popitem(last=False)
+    return list(result_items)
+
+
 def _session_items(source, key, after):
     """Return (meta, items[after:], total) for a session."""
     if not _SESSION_NAME_MAP:
@@ -7718,13 +7889,7 @@ def _session_items(source, key, after):
         if not isinstance(meta, dict):
             raise LookupError("run not found")
         meta = _enrich_harness_entry(meta, key)
-        raw_items = []
-        try:
-            raw = events_path.read_bytes()
-        except OSError:
-            raw = b""
-        for obj in _iter_json_lines(raw):
-            raw_items.extend(_normalize_harness_event(obj))
+        raw_items = _load_harness_items_cached(events_path)
     elif source == "antigravity":
         meta, raw_items, _ag_total = _agy_store.read_antigravity_items(key, after=0)
     else:

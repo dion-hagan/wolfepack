@@ -798,6 +798,84 @@ select option:checked, select option:hover {
   100% { box-shadow: 0 0 0 0 rgba(107, 196, 140, 0); }
 }
 
+@keyframes wd-spin {
+  to { transform: rotate(360deg); }
+}
+@keyframes wd-pulse {
+  0%, 100% { opacity: 0.45; }
+  50% { opacity: 0.9; }
+}
+.wd-spinner {
+  width: 14px;
+  height: 14px;
+  border: 2px solid rgba(255, 255, 255, 0.14);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: wd-spin 0.7s linear infinite;
+  display: inline-block;
+  flex-shrink: 0;
+  vertical-align: middle;
+}
+.wd-spinner-sm {
+  width: 11px;
+  height: 11px;
+  border-width: 1.7px;
+}
+.wd-spinner-lg {
+  width: 22px;
+  height: 22px;
+  border-width: 2.4px;
+}
+.sidebar-loading-state {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 28px 12px;
+  color: var(--dim);
+  font-size: 12.5px;
+}
+.thread-loading-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 48px 20px;
+  color: var(--dim);
+  font-size: 13px;
+}
+.thread-loading-state .thread-loading-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.thread-loading-skeleton {
+  width: min(520px, 90%);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 4px;
+}
+.thread-loading-skeleton .skel-line {
+  height: 10px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.08);
+  animation: wd-pulse 1.3s ease-in-out infinite;
+}
+.thread-loading-skeleton .skel-line.short { width: 62%; }
+.session-item.is-loading .session-load-spin { margin-left: 2px; }
+.thread-load-error {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 40px 20px;
+  color: var(--dim);
+  font-size: 13px;
+  text-align: center;
+}
+
 .session-label {
   font-size: 12.5px;
   font-weight: 550;
@@ -7920,6 +7998,12 @@ table.usage-table tr:last-child td { border-bottom: none; }
     collapsedNodes: new Set(),
     pollTimer: null,
     usagePollTick: 0,
+    configInFlight: false,
+    sessionsInFlight: false,
+    pollActiveInFlight: false,
+    activeFetchAbort: null,
+    loadingSessionId: null,
+    sessionCache: new Map(),
     replyInFlight: false,
     stopInFlight: false,
     controlsSyncedFor: null,
@@ -9958,7 +10042,8 @@ table.usage-table tr:last-child td { border-bottom: none; }
 
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.className = "session-item" + (s.id === state.activeId && state.view === "threads" ? " active" : "");
+    const isLoadingRow = Boolean(state.loadingSessionId && state.loadingSessionId === s.id);
+    btn.className = "session-item" + (s.id === state.activeId && state.view === "threads" ? " active" : "") + (isLoadingRow ? " is-loading" : "");
     btn.dataset.id = s.id;
 
     const fam = badgeFamily(s.resolved_model || s.model);
@@ -10042,7 +10127,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
 
     btn.innerHTML =
       '<div class="session-row-1">' +
-        '<span class="status-dot ' + esc(s.status || "idle") + '"></span>' +
+        (isLoadingRow ? '<span class="wd-spinner wd-spinner-sm session-load-spin" aria-label="Loading"></span>' : '<span class="status-dot ' + esc(s.status || "idle") + '"></span>') +
         unreadHtml +
         '<span class="session-label' + (s.uses_claude_credits ? ' claude-credits' : '') + (reusedAlpha ? '" data-reused-alpha="1' : '') + '" title="' + esc((s.uses_claude_credits ? '[Claude API credits] ' : '') + (s.label || title)) + '">' + esc(title) + '</span>' +
         statusPill +
@@ -10392,6 +10477,10 @@ table.usage-table tr:last-child td { border-bottom: none; }
       return !c.archived && (!activeProj || (c.project_id || "") === activeProj.id);
     });
     if (!visibleSessions.length && !visibleProjCouncils.length) {
+      if (!state.seededSessions && (!state.sessions || state.sessions.length === 0)) {
+        el.sessionList.innerHTML = '<div class="sidebar-loading-state"><span class="wd-spinner" aria-hidden="true"></span><span>Loading threads\u2026</span></div>';
+        return;
+      }
       el.sessionList.innerHTML = activeProj
         ? '<div style="padding:24px 12px;text-align:center;color:var(--dim);font-size:12.5px">No threads or councils assigned to <strong>' + esc(activeProj.name) + '</strong> yet.<br><span style="font-size:11px">Assign via thread ⋯ menu or launch + New above.</span></div>'
         : '<div style="padding:24px 12px;text-align:center;color:var(--dim);font-size:12.5px">No active threads (check Archived)</div>';
@@ -13553,6 +13642,8 @@ table.usage-table tr:last-child td { border-bottom: none; }
   }
 
   async function fetchConfig() {
+    if (state.configInFlight) return;
+    state.configInFlight = true;
     try {
       const res = await fetch("/api/config");
       if (!res.ok) {
@@ -13565,10 +13656,14 @@ table.usage-table tr:last-child td { border-bottom: none; }
       applyConfigPayload(data);
     } catch (err) {
       showSidebarReconnectError("config", (err && err.name === "AbortError") ? "timeout" : "offline");
+    } finally {
+      state.configInFlight = false;
     }
   }
 
   async function fetchSessions() {
+    if (state.sessionsInFlight) return;
+    state.sessionsInFlight = true;
     try {
       const res = await fetch("/api/sessions");
       if (!res.ok) {
@@ -13638,6 +13733,8 @@ table.usage-table tr:last-child td { border-bottom: none; }
       }
     } catch (err) {
       showSidebarReconnectError("sessions", (err && err.name === "AbortError") ? "timeout" : "offline");
+    } finally {
+      state.sessionsInFlight = false;
     }
   }
 
@@ -13841,9 +13938,45 @@ table.usage-table tr:last-child td { border-bottom: none; }
     if (el.streamHintText) el.streamHintText.textContent = "Polling every 1.2s";
   }
 
-  function consumeSessionPayload(data, forceScroll) {
+  const SESSION_CACHE_MAX = 12;
+  const SESSION_CACHE_MAX_ITEMS = 2500;
+
+  function _cacheSetSession(id, entry) {
+    if (!id || !entry || !Array.isArray(entry.items)) return;
+    if (entry.items.length > SESSION_CACHE_MAX_ITEMS || (typeof entry.total === "number" && entry.total !== entry.items.length)) {
+      state.sessionCache.delete(id);
+      return;
+    }
+    if (state.sessionCache.has(id)) state.sessionCache.delete(id);
+    state.sessionCache.set(id, entry);
+    while (state.sessionCache.size > SESSION_CACHE_MAX) {
+      const oldestKey = state.sessionCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      state.sessionCache.delete(oldestKey);
+    }
+  }
+
+  function _renderThreadLoadingState() {
+    el.threadInner.innerHTML =
+      '<div class="thread-loading-state">' +
+        '<div class="thread-loading-row"><span class="wd-spinner wd-spinner-lg" aria-hidden="true"></span><span>Loading thread\u2026</span></div>' +
+        '<div class="thread-loading-skeleton" aria-hidden="true">' +
+          '<div class="skel-line"></div>' +
+          '<div class="skel-line short"></div>' +
+        '</div>' +
+      '</div>';
+  }
+
+  function consumeSessionPayload(data, forceScroll, opts) {
+    const isFromCache = Boolean(opts && opts.fromCache);
+    const loadingEl = el.threadInner.querySelector(".thread-loading-state, .thread-load-error");
+    if (loadingEl) loadingEl.remove();
     const stick = forceScroll || isNearBottom();
     state.activeMeta = data.meta || null;
+    if (!isFromCache && state.activeId && state.loadingSessionId === state.activeId) {
+      state.loadingSessionId = null;
+      renderSidebar();
+    }
     if (state.activeMeta && state.activeMeta.id) {
       const matchedSession = (state.sessions || []).find(function (s) { return s && s.id === state.activeMeta.id; });
       if (matchedSession) {
@@ -13889,6 +14022,27 @@ table.usage-table tr:last-child td { border-bottom: none; }
     }
     if (typeof data.total === "number") {
       state.totalItems = Math.max(state.totalItems, data.total);
+    }
+    if (!isFromCache && state.activeId && state.activeMeta) {
+      const prevCache = state.sessionCache.get(state.activeId);
+      let nextCachedItems;
+      if (startIdx === 0) {
+        nextCachedItems = items.slice();
+      } else if (prevCache && Array.isArray(prevCache.items) && prevCache.items.length === startIdx) {
+        nextCachedItems = prevCache.items.concat(items);
+      } else if (prevCache && Array.isArray(prevCache.items) && prevCache.items.length >= startIdx && prevCache.items.length + freshItems.length === state.totalItems) {
+        nextCachedItems = prevCache.items.concat(freshItems);
+      } else {
+        nextCachedItems = null;
+      }
+      if (nextCachedItems) {
+        _cacheSetSession(state.activeId, {
+          meta: state.activeMeta,
+          items: nextCachedItems,
+          total: state.totalItems,
+          cachedAt: Date.now(),
+        });
+      }
     }
     updateHeader(state.activeMeta);
     applyWorkingPreviewFocus(state.activeMeta, false);
@@ -13936,6 +14090,10 @@ table.usage-table tr:last-child td { border-bottom: none; }
     closeQuickAddDirBar();
     renderApprovalBanner(null);
     disconnectStream();
+    if (state.activeFetchAbort) {
+      try { state.activeFetchAbort.abort(); } catch (_) {}
+      state.activeFetchAbort = null;
+    }
     state.activeCouncilId = null;
     state.activeCouncil = null;
     state.userClearedActive = false;
@@ -13957,26 +14115,89 @@ table.usage-table tr:last-child td { border-bottom: none; }
     if (isMobileLayout()) {
       setSidebarCollapsed(true, false);
     }
-    renderSidebar();
-    await pollActive(true);
+    if (matched) {
+      updateHeader(matched);
+    }
+    const cached = state.sessionCache.get(id);
+    if (cached && Array.isArray(cached.items) && cached.meta) {
+      state.sessionCache.delete(id);
+      state.sessionCache.set(id, cached);
+      state.loadingSessionId = null;
+      renderSidebar();
+      consumeSessionPayload(cached, true, { fromCache: true });
+      if (el.streamHintText) {
+        el.streamHintText.innerHTML = '<span class="wd-spinner wd-spinner-sm" aria-hidden="true"></span> Syncing\u2026';
+      }
+      await pollActive(false, { fromSelect: true });
+    } else {
+      state.loadingSessionId = id;
+      _renderThreadLoadingState();
+      renderSidebar();
+      const ok = await pollActive(true, { fromSelect: true });
+      if (state.activeId === id && state.loadingSessionId === id) {
+        state.loadingSessionId = null;
+        renderSidebar();
+        if (!ok) {
+          el.threadInner.innerHTML =
+            '<div class="thread-load-error">' +
+              '<span>Could not load thread.</span>' +
+              '<button type="button" class="btn-ghost" data-retry-session="' + esc(id) + '">Retry</button>' +
+            '</div>';
+          const retryBtn = el.threadInner.querySelector("[data-retry-session]");
+          if (retryBtn) retryBtn.addEventListener("click", function () { selectSession(id); });
+        }
+      }
+    }
     if (state.activeId !== id || state.activeCouncilId) return;
+    if (el.streamHintText && !state.sseConnected) {
+      el.streamHintText.textContent = "Polling every 1.2s";
+    }
     if (state.drawerOpen && state.drawerTab === "changes") {
       fetchSessionDiff();
     }
     connectStream(id);
   }
 
-  async function pollActive(forceScroll) {
+  async function pollActive(forceScroll, opts) {
     const reqId = state.activeId;
-    if (!reqId || state.activeCouncilId || state.view !== "threads") return;
+    if (!reqId || state.activeCouncilId || state.view !== "threads") return false;
+    const fromSelect = Boolean(opts && opts.fromSelect);
+    if (!fromSelect && state.pollActiveInFlight) return false;
+    let controller = null;
+    if (fromSelect && typeof AbortController !== "undefined") {
+      if (state.activeFetchAbort) {
+        try { state.activeFetchAbort.abort(); } catch (_) {}
+      }
+      controller = new AbortController();
+      state.activeFetchAbort = controller;
+    }
+    state.pollActiveInFlight = true;
     try {
       const url = "/api/sessions/" + encodeURIComponent(reqId) + "?after=" + state.totalItems;
-      const res = await fetch(url);
-      if (!res.ok) return;
+      const fetchOpts = controller ? { signal: controller.signal } : undefined;
+      const res = await fetch(url, fetchOpts);
+      if (!res.ok) return false;
       const data = await res.json();
-      if (state.activeId !== reqId || state.activeCouncilId || state.view !== "threads") return;
+      if (state.activeId !== reqId || state.activeCouncilId || state.view !== "threads") return false;
+      if (typeof data.total === "number" && data.total < state.totalItems) {
+        state.totalItems = 0;
+        state.toolCards.clear();
+        state.activeWorkGroup = null;
+        state.sessionCache.delete(reqId);
+        el.threadInner.innerHTML = "";
+        return await pollActive(true, { fromSelect: true });
+      }
       consumeSessionPayload(data, forceScroll);
-    } catch (_) {}
+      return true;
+    } catch (err) {
+      if (err && err.name === "AbortError") return false;
+      return false;
+    } finally {
+      if (!controller || state.activeFetchAbort === controller) {
+        state.activeFetchAbort = null;
+        state.pollActiveInFlight = false;
+      }
+    }
   }
 
   function activeQueueKey() {
