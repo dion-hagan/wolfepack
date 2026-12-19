@@ -6375,6 +6375,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
                   <option value="glm-pro">GLM-5.4 Pro</option>
                   <option value="OpenRouter/deepseek/deepseek-v4-pro">DeepSeek V4 Pro</option>
                   <option value="deepseek">DeepSeek V4.1 Flash</option>
+                  <option value="local-basalt">Local Qwen4 (Basalt, $0)</option>
                 </select>
               </div>
               <div>
@@ -6389,6 +6390,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
                   <option value="OpenRouter/openai/gpt-6.1-terra">GPT-6.1 Terra</option>
                   <option value="local-vllm">Local Qwen4 (vLLM)</option>
                   <option value="local-qwen">Local Qwen4 (Ollama)</option>
+                  <option value="local-basalt">Local Qwen4 (Basalt, $0)</option>
                 </select>
               </div>
               <div>
@@ -6408,6 +6410,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
                 <select id="customPackScout">
                   <option value="local-vllm">Local Qwen4 (vLLM, $0)</option>
                   <option value="local-qwen">Local Qwen4 (Ollama, $0)</option>
+                  <option value="local-basalt">Local Qwen4 (Basalt, $0)</option>
                   <option value="deepseek">DeepSeek V4.1 Flash</option>
                   <option value="glm">GLM-5.3 Flash</option>
                   <option value="antigravity-flash-lite">Gemini 4 Hydrogen</option>
@@ -6559,6 +6562,11 @@ table.usage-table tr:last-child td { border-bottom: none; }
                 <td class="mono">local-vllm</td>
                 <td class="mono" style="color:var(--qwen)">vLLM/qwen4-35b-a3b (RTX 5090 64k)</td>
                 <td><select class="alias-select" data-alias-key="local-vllm"><option value="Fable">Fable</option><option value="Opus">Opus</option><option value="Sonnet">Sonnet</option><option value="Haiku">Haiku</option></select></td>
+              </tr>
+              <tr>
+                <td class="mono">local-basalt</td>
+                <td class="mono" style="color:var(--qwen)">Basalt/qwen4-35b-a3b (RTX 5090 256k)</td>
+                <td><select class="alias-select" data-alias-key="local-basalt"><option value="Fable">Fable</option><option value="Opus">Opus</option><option value="Sonnet">Sonnet</option><option value="Haiku">Haiku</option></select></td>
               </tr>
               <tr>
                 <td class="mono">local-qwen</td>
@@ -6838,6 +6846,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
                   <option value="openai">OpenAI Direct (GPT-5)</option>
                   <option value="ollama">Ollama (Local GPU)</option>
                   <option value="vllm">vLLM (Local GPU)</option>
+                  <option value="basalt">Basalt (Local GPU :8085)</option>
                   <option value="custom">Custom OpenAI-Compatible</option>
                 </select>
               </div>
@@ -6993,6 +7002,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
                 <option value="glm">glm (budget)</option>
                 <option value="local-vllm">local-vllm ($0 GPU)</option>
                 <option value="local-qwen">local-qwen ($0 Ollama)</option>
+                <option value="local-basalt">local-basalt ($0 Basalt)</option>
                 <option value="claude-sonnet">claude-sonnet</option>
                 <option value="antigravity-flash">antigravity-flash</option>
               </select>
@@ -7239,6 +7249,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
           <option value="glm-pro">glm-pro (5.4)</option>
           <option value="local-vllm">local-vllm (Qwen4 parallel)</option>
           <option value="local-qwen">local-qwen (Ollama 5090)</option>
+          <option value="local-basalt">local-basalt (Basalt 5090)</option>
         </select>
       </div>
       <div class="field" style="justify-content:flex-end">
@@ -7329,6 +7340,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
           <option value="codex-mini">codex-mini (GPT-6 Luna)</option>
           <option value="local-qwen">local-qwen (Ollama 5090)</option>
           <option value="local-vllm">local-vllm (vLLM 5090)</option>
+          <option value="local-basalt">local-basalt (Basalt 5090)</option>
         </select>
       </div>
       <div class="field">
@@ -7743,6 +7755,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
         "OpenRouter/z-ai/glm-5.4",
         "OpenRouter/deepseek/deepseek-v4-pro",
         "OpenRouter/deepseek/deepseek-v4.1-flash",
+        "Basalt/qwen4-35b-a3b",
         "vLLM/qwen4-35b-a3b",
         "ollama/qwen4:35b-a3b",
       ],
@@ -7754,6 +7767,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
       "deepseek": "Sonnet",
       "glm": "Sonnet",
       "local-vllm": "Haiku",
+      "local-basalt": "Haiku",
       "local-qwen": "Haiku",
       "antigravity-pro": "Opus",
       "antigravity-flash": "Sonnet",
@@ -8215,7 +8229,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
     if (m.includes("codex") || m.includes("openai") || m.includes("gpt-") || m.includes("astra") || m.includes("sol") || m.includes("terra") || m.includes("luna")) return "codex";
     if (m.includes("deepseek")) return "deepseek";
     if (m.includes("glm")) return "glm";
-    if (m.includes("qwen") || m.includes("vllm") || m.includes("ollama")) return "qwen";
+    if (m.includes("qwen") || m.includes("vllm") || m.includes("ollama") || m.includes("basalt")) return "qwen";
     if (m.includes("claude") || m.includes("opus") || m.includes("sonnet") || m.includes("haiku") || m.includes("fable")) return "claude";
     return "unknown";
   }
@@ -8225,6 +8239,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
     "deepseek": "Sonnet",
     "glm": "Sonnet",
     "local-vllm": "Haiku",
+    "local-basalt": "Haiku",
     "local-qwen": "Haiku",
     "claude-fable": "Fable",
     "claude-opus": "Opus",
@@ -8253,6 +8268,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
     { key: "codex-mini", actual: "gpt-6-luna", full: "OpenRouter/openai/gpt-6-luna" },
     { key: "local-qwen", actual: "local-qwen (Ollama)", full: "ollama/qwen4:35b-a3b" },
     { key: "local-vllm", actual: "local-vllm (vLLM 64k)", full: "vLLM/qwen4-35b-a3b" },
+    { key: "local-basalt", actual: "local-basalt (Basalt 256k)", full: "Basalt/qwen4-35b-a3b" },
   ];
 
   const ECOSYSTEM_TIERS = {
@@ -8336,6 +8352,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
     if (m.includes("glm-pro") || m.includes("glm-5.4")) return "glm-pro";
     if (m.includes("glm-5.3") || m.includes("glm-flash") || m === "glm" || m.endsWith("/glm")) return "glm";
     if (m.includes("deepseek")) return "deepseek";
+    if (m.includes("local-basalt") || m.includes("basalt") || m.includes("qwen4-35b-a3b-nvfp4")) return "local-basalt";
     if (m.includes("local-vllm") || m.includes("vllm") || m.includes("qwen4-35b-a3b")) return "local-vllm";
     if (m.includes("local-qwen") || m.includes("ollama") || m.includes("qwen4:35b-a3b")) return "local-qwen";
     return null;
@@ -9604,13 +9621,14 @@ table.usage-table tr:last-child td { border-bottom: none; }
     if (!el.sourceFilter) return;
     const prev = state.filter || el.sourceFilter.value || "all";
     const provs = state.providers || {};
-    const order = ["claude", "antigravity", "codex", "openrouter", "local-vllm", "local-qwen"];
+    const order = ["claude", "antigravity", "codex", "openrouter", "local-vllm", "local-basalt", "local-qwen"];
     const fallbackLabels = {
       claude: "Claude Code",
       antigravity: "Antigravity (Gemini)",
       codex: "Codex (OpenAI)",
       openrouter: "OpenRouter",
       "local-vllm": "Local vLLM (Qwen4)",
+      "local-basalt": "Local Basalt (Qwen4)",
       "local-qwen": "Local Ollama (Qwen4)",
     };
     const seenKeys = new Set();
@@ -9650,7 +9668,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
         || rawMod.toLowerCase().includes("openrouter")
         || ["deepseek", "glm", "glm-pro"].includes(String(s.model || ""));
     }
-    if (filterVal === "local-vllm" || filterVal === "local-qwen") {
+    if (filterVal === "local-vllm" || filterVal === "local-basalt" || filterVal === "local-qwen") {
       return s.provider_id === filterVal || s.model === filterVal || fam === "qwen";
     }
     return s.source === filterVal || s.provider_id === filterVal;
@@ -17108,7 +17126,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
         const hw = d.hardware || {};
         const cat = d.catalog_stats || {};
         const rt = hw.local_runtimes || {};
-        const runtimes = ["vllm", "ollama"].filter(function (k) { return rt[k] && rt[k].available; }).join(", ") || "none running";
+        const runtimes = ["basalt", "vllm", "ollama"].filter(function (k) { return rt[k] && rt[k].available; }).join(", ") || "none running";
         el.advisorHardwareText.textContent = (hw.gpu_name || "CPU-only") + " (" + (hw.vram_gb || 0) + " GB VRAM · " + (hw.ram_gb || 0) + " GB RAM · " + (hw.cpu_cores || "?") + " cores · local: " + runtimes + ") · " + (cat.total_models || 0) + " frontier models loaded";
       } catch (_) {}
     }

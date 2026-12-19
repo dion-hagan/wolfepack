@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/dion-hagan/wolfepack/packages/howl/internal/config"
 )
 
 func TestResolveModel2026Frontier(t *testing.T) {
@@ -22,6 +24,7 @@ func TestResolveModel2026Frontier(t *testing.T) {
 		"codex-gpt":                "OpenRouter/openai/gpt-6.2-sol",
 		"codex-mini":               "OpenRouter/openai/gpt-6-luna",
 		"local-vllm":               "vLLM/qwen4-35b-a3b",
+		"local-basalt":             "basalt/qwen4-35b-a3b",
 		"local-qwen":               "ollama/qwen4:35b-a3b",
 		"OpenRouter/x-ai/grok-4.7": "OpenRouter/x-ai/grok-4.7",
 	}
@@ -35,6 +38,114 @@ func TestResolveModel2026Frontier(t *testing.T) {
 	}
 	if IsValidModel("invalid model space") {
 		t.Errorf("expected invalid model string to be rejected")
+	}
+}
+
+// --- Basalt (local Qwen4) routes -----------------------------------------
+
+func TestBasaltModelAliasesValidateAndResolve(t *testing.T) {
+	cases := map[string]string{
+		// The short key resolves through BuiltinRouteKeys.
+		"local-basalt": "basalt/qwen4-35b-a3b",
+		// Fully-qualified routes pass through untouched, in either case spelling.
+		"basalt/qwen4-35b-a3b":       "basalt/qwen4-35b-a3b",
+		"Basalt/Qwen4-35B-A3B-NVFP4": "Basalt/Qwen4-35B-A3B-NVFP4",
+		// A bare NVFP4 model name is accepted and gains the provider prefix.
+		"Qwen4-35B-A3B-NVFP4": "basalt/Qwen4-35B-A3B-NVFP4",
+		"qwen4-35b-a3b-nvfp4": "basalt/Qwen4-35B-A3B-NVFP4",
+	}
+	for in, want := range cases {
+		if !IsValidModel(in) {
+			t.Errorf("expected IsValidModel(%q) = true", in)
+		}
+		if got := ResolveModel(in); got != want {
+			t.Errorf("ResolveModel(%q) = %q, want %q", in, got, want)
+		}
+	}
+
+	// A bare model name that is not the NVFP4 quant stays a bare name: the
+	// prefix is added only for the route the Basalt server actually serves.
+	if got := ResolveModel("qwen4-35b-a3b"); got != "qwen4-35b-a3b" {
+		t.Errorf("expected a bare non-NVFP4 name to pass through, got %q", got)
+	}
+	if IsValidModel("basalt/") || IsValidModel("basalt") {
+		t.Errorf("expected a bare basalt prefix with no model name to be rejected")
+	}
+}
+
+func TestApplyGuardrailsLowSpendBasalt(t *testing.T) {
+	// Plan mode is read-only, so the local Basalt route is kept as-is.
+	dec, err := ApplyGuardrails("local-basalt", "plan", "pup", "Explore the parser", true, false, true, false)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if dec.Model != "local-basalt" || dec.PermissionMode != "plan" {
+		t.Fatalf("expected local-basalt/plan kept in low-spend plan mode, got %s/%s", dec.Model, dec.PermissionMode)
+	}
+	if dec.ResolvedModel != "basalt/qwen4-35b-a3b" {
+		t.Errorf("expected the resolved Basalt route, got %q", dec.ResolvedModel)
+	}
+
+	// A build in acceptEdits is redirected to deepseek with a warning.
+	dec, err = ApplyGuardrails("local-basalt", "acceptEdits", "pup", "Build parser", true, false, true, false)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if dec.Model != "deepseek" {
+		t.Fatalf("expected the local-basalt build redirect to deepseek, got %s", dec.Model)
+	}
+	if !strings.Contains(strings.Join(dec.Warnings, "\n"), "local-basalt") {
+		t.Errorf("expected a warning naming local-basalt, got %v", dec.Warnings)
+	}
+	if !strings.Contains(dec.PromptPrefix, "LOW-SPEND BUILDER GUARDRAIL") {
+		t.Errorf("missing builder guardrail: %q", dec.PromptPrefix)
+	}
+
+	// forceModel bypasses the redirect entirely.
+	dec, err = ApplyGuardrails("local-basalt", "acceptEdits", "pup", "Build parser", true, true, true, false)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if dec.Model != "local-basalt" || dec.PermissionMode != "acceptEdits" {
+		t.Fatalf("expected --force-model to keep local-basalt/acceptEdits, got %s/%s", dec.Model, dec.PermissionMode)
+	}
+	if dec.ResolvedModel != "basalt/qwen4-35b-a3b" {
+		t.Errorf("expected the resolved Basalt route, got %q", dec.ResolvedModel)
+	}
+}
+
+func TestBasaltModelsURLDefaultsAndEnvOverrides(t *testing.T) {
+	// t.Setenv to "" clears any real value so the default is exercised.
+	t.Setenv("WOLFEPACK_BASALT_URL", "")
+	t.Setenv("BASALT_URL", "")
+	if got := config.BasaltBaseURL(); got != config.DefaultBasaltURL {
+		t.Errorf("expected default base %q, got %q", config.DefaultBasaltURL, got)
+	}
+	if got := config.BasaltModelsURL(); got != "http://127.0.0.1:8085/v1/models" {
+		t.Errorf("expected the default models URL, got %q", got)
+	}
+
+	// WOLFEPACK_BASALT_URL wins over BASALT_URL, and trailing / and /v1 are stripped.
+	t.Setenv("BASALT_URL", "http://127.0.0.1:9999")
+	t.Setenv("WOLFEPACK_BASALT_URL", "  http://192.168.1.50:8085/v1/  ")
+	if got := config.BasaltBaseURL(); got != "http://192.168.1.50:8085" {
+		t.Errorf("expected the env override with /v1 and slashes stripped, got %q", got)
+	}
+	if got := config.BasaltModelsURL(); got != "http://192.168.1.50:8085/v1/models" {
+		t.Errorf("expected the overridden models URL, got %q", got)
+	}
+
+	// BASALT_URL alone is honoured, and a case-varied /V1 is stripped too.
+	t.Setenv("WOLFEPACK_BASALT_URL", "")
+	t.Setenv("BASALT_URL", "http://10.0.0.7:8085/V1")
+	if got := config.BasaltModelsURL(); got != "http://10.0.0.7:8085/v1/models" {
+		t.Errorf("expected BASALT_URL to be honoured with /V1 stripped, got %q", got)
+	}
+
+	// A whitespace-only override falls back to the default rather than an empty base.
+	t.Setenv("BASALT_URL", "   ")
+	if got := config.BasaltModelsURL(); got != "http://127.0.0.1:8085/v1/models" {
+		t.Errorf("expected a blank override to fall back to the default, got %q", got)
 	}
 }
 

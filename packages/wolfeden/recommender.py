@@ -31,6 +31,21 @@ _CREATE_NO_WINDOW = 0x08000000
 
 _VLLM_MODELS_URL = "http://127.0.0.1:8100/v1/models"
 _OLLAMA_TAGS_URL = "http://127.0.0.1:11434/api/tags"
+_BASALT_DEFAULT_URL = "http://127.0.0.1:8085"
+_BASALT_MODELS_URL = f"{_BASALT_DEFAULT_URL}/v1/models"
+
+
+def _get_basalt_models_url():
+    """Return the Basalt models endpoint (env override wins over the default)."""
+    base = (
+        os.environ.get("WOLFEPACK_BASALT_URL")
+        or os.environ.get("BASALT_URL")
+        or _BASALT_DEFAULT_URL
+    ).strip()
+    base = base.rstrip("/")
+    if base.lower().endswith("/v1"):
+        base = base[:-3]
+    return f"{base or _BASALT_DEFAULT_URL}/v1/models"
 _OPENROUTER_MODELS_URL = "https://openrouter.ai/api/v1/models"
 _DEFAULT_CACHE_PATH = pathlib.Path.home() / ".claude" / "wolfeden-openrouter-cache.json"
 
@@ -69,6 +84,7 @@ _WOLFEPACK_ROUTE_ALIASES = {
     "z-ai/glm-5.4": "glm-pro",
     "vllm/qwen4-35b-a3b": "local-vllm",
     "ollama/qwen4:35b-a3b": "local-qwen",
+    "basalt/qwen4-35b-a3b": "local-basalt",
 }
 
 # Weekly M-token usage estimates per role: (input_m, output_m, cache_read_m).
@@ -140,6 +156,8 @@ def _resolve_route_key(model_id, is_local=False, local_runtime=None):
     if is_local:
         if local_runtime == "vllm":
             return f"vLLM/{model_id.split('/', 1)[-1]}"
+        if local_runtime == "basalt":
+            return f"basalt/{model_id.split('/', 1)[-1]}"
         return f"ollama/{model_id.split('/', 1)[-1]}"
     return f"OpenRouter/{model_id}"
 
@@ -207,6 +225,7 @@ def _build_curated_records():
         ("meta-llama/llama-4-maverick", "Llama 4 Maverick", "meta-llama", 1_048_576, 0.35, 1.0, 0.17, False, True, 0, None, 85, ["beta", "pup", "reviewer"], "1M-context open-weights MoE general coder"),
         ("meta-llama/llama-4-scout", "Llama 4 Scout", "meta-llama", 1_310_720, 0.10, 0.30, 0.05, False, True, 0, None, 80, ["scout", "pup"], "1.3M-context ultra-wide repo exploration & search"),
         # Local Open-Weights
+        ("basalt/qwen4-35b-a3b", "Local Basalt (Qwen4 35B-A3B)", "qwen", 262_144, 0.0, 0.0, 0.0, True, True, 24, "basalt", 88, ["scout", "pup", "beta"], "Zero-cost Blackwell Basalt NVFP4 MoE with DFlash2 speculative decoding and 262k context"),
         ("vllm/qwen4-35b-a3b", "Local vLLM (Qwen4 35B-A3B)", "qwen", 65_536, 0.0, 0.0, 0.0, True, True, 24, "vllm", 86, ["scout", "pup", "beta"], "Zero-cost workstation vLLM MoE for fast local scout/pup runs"),
         ("ollama/qwen4:35b-a3b", "Local Ollama (Qwen4 35B-A3B)", "qwen", 65_536, 0.0, 0.0, 0.0, True, True, 24, "ollama", 85, ["scout", "pup", "beta"], "Zero-cost workstation Ollama MoE model"),
         ("ollama/qwen3-coder:30b-a3b", "Local Qwen3 Coder 30B-A3B", "qwen", 32_768, 0.0, 0.0, 0.0, True, True, 20, "ollama", 78, ["scout", "pup"], "High-speed local coding MoE fitting 20GB+ VRAM"),
@@ -524,17 +543,20 @@ def detect_hardware(hardware_override=None):
         local_runtimes = {
             "vllm": _normalize_runtime_entry(lr_in.get("vllm"), _VLLM_MODELS_URL),
             "ollama": _normalize_runtime_entry(lr_in.get("ollama"), _OLLAMA_TAGS_URL),
+            "basalt": _normalize_runtime_entry(lr_in.get("basalt"), _get_basalt_models_url()),
         }
     elif override.get("probe_local") is False or (hardware_override is not None and "vram_gb" in override):
         # Skip live local probes when hardware is explicitly mocked for deterministic testing.
         local_runtimes = {
             "vllm": {"available": False, "url": _VLLM_MODELS_URL, "models": [], "detail": "Local probe skipped"},
             "ollama": {"available": False, "url": _OLLAMA_TAGS_URL, "models": [], "detail": "Local probe skipped"},
+            "basalt": {"available": False, "url": _get_basalt_models_url(), "models": [], "detail": "Local probe skipped"},
         }
     else:
         local_runtimes = {
             "vllm": _probe_local_runtime(_VLLM_MODELS_URL),
             "ollama": _probe_local_runtime(_OLLAMA_TAGS_URL),
+            "basalt": _probe_local_runtime(_get_basalt_models_url()),
         }
 
     tier = override.get("tier") or _classify_hardware_tier(vram_gb, ram_gb, unified_memory=unified_memory)
@@ -1025,10 +1047,13 @@ def _suggest_vllm_ctx(effective_vram_gb):
 
 def _choose_local_runtime(hardware, preferred_cloud):
     lr = hardware.get("local_runtimes") or {}
+    basalt_up = bool((lr.get("basalt") or {}).get("available"))
     vllm_up = bool((lr.get("vllm") or {}).get("available"))
     ollama_up = bool((lr.get("ollama") or {}).get("available"))
     eff_vram = float(hardware.get("effective_vram_gb") or 0.0)
 
+    if basalt_up:
+        return "basalt"
     if vllm_up:
         return "vllm"
     if ollama_up:
@@ -1435,7 +1460,11 @@ def recommend_pack_config(
     lr = hw.get("local_runtimes") or {}
     if hw["effective_vram_gb"] >= 8 and preferred_runtime != "none":
         if not (lr.get(preferred_runtime) or {}).get("available"):
-            if preferred_runtime == "vllm":
+            if preferred_runtime == "basalt":
+                setup_tips.append(
+                    "Start local Basalt on :8085 (scripts/start-basalt.ps1) to offload scout/pup tasks at $0."
+                )
+            elif preferred_runtime == "vllm":
                 setup_tips.append(
                     f"Start local vLLM on :8100 with --max-model-len {suggested_ctx} to offload scout tasks at $0."
                 )

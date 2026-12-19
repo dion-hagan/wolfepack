@@ -180,6 +180,7 @@ func Run(paths config.Paths) Report {
 		{"WolfeDen UI", "http://127.0.0.1:4100/api/config"},
 		{"CCR Router", "http://127.0.0.1:3456/"},
 		{"vLLM Server", "http://127.0.0.1:8100/v1/models"},
+		{"Basalt Server", config.BasaltModelsURL()},
 		{"Ollama Server", "http://127.0.0.1:11434/api/tags"},
 	}
 	for _, s := range svcSpecs {

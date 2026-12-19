@@ -18,7 +18,7 @@ func newDoctorCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "doctor",
-		Short: "Check tools, GPU/VRAM, live ports (:4100/:3456/:8100/:11434), and configs",
+		Short: "Check tools, GPU/VRAM, live ports (:4100/:3456/:8085/:8100/:11434), and configs",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if jsonOut {
 				theme.DisableColor()

@@ -11,6 +11,11 @@ import (
 // DefaultPort is the default WolfeDen HTTP server port.
 const DefaultPort = 4100
 
+// DefaultBasaltURL is the default root of the local Basalt server, which serves
+// the Qwen4 35B-A3B models over OpenAI-compatible (/v1/models) and Anthropic
+// (/v1/messages) endpoints on the same port.
+const DefaultBasaltURL = "http://127.0.0.1:8085"
+
 // BuiltinRouteKeys lists all short model keys accepted by `howl run`.
 var BuiltinRouteKeys = map[string]string{
 	"deepseek":               "OpenRouter/deepseek/deepseek-v4.1-flash[1m]",
@@ -24,7 +29,33 @@ var BuiltinRouteKeys = map[string]string{
 	"codex-gpt":              "OpenRouter/openai/gpt-6.2-sol",
 	"codex-mini":             "OpenRouter/openai/gpt-6-luna",
 	"local-vllm":             "vLLM/qwen4-35b-a3b",
+	"local-basalt":           "basalt/qwen4-35b-a3b",
 	"local-qwen":             "ollama/qwen4:35b-a3b",
+}
+
+// BasaltBaseURL resolves the Basalt server root: WOLFEPACK_BASALT_URL, then
+// BASALT_URL, then DefaultBasaltURL. Trailing whitespace, "/" and "/v1" are
+// stripped so callers can append their own path (mirrors providers.py's
+// get_basalt_base_url, so the Go CLI and WolfeDen probe the same endpoint).
+func BasaltBaseURL() string {
+	base := strings.TrimSpace(os.Getenv("WOLFEPACK_BASALT_URL"))
+	if base == "" {
+		base = strings.TrimSpace(os.Getenv("BASALT_URL"))
+	}
+	base = strings.TrimRight(base, "/")
+	if strings.HasSuffix(strings.ToLower(base), "/v1") {
+		base = base[:len(base)-3]
+	}
+	if base == "" {
+		return DefaultBasaltURL
+	}
+	return base
+}
+
+// BasaltModelsURL is the Basalt OpenAI-compatible models endpoint used as the
+// `howl doctor` health probe.
+func BasaltModelsURL() string {
+	return BasaltBaseURL() + "/v1/models"
 }
 
 // SupportedProviders matches setup.py's primary ecosystems.

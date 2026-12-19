@@ -72,6 +72,14 @@ PROVIDER_PRESETS: dict[str, dict] = {
         "default_models": ["qwen4-35b-a3b"],
         "requires_key": False,
     },
+    # Basalt v0.9.0 exposes OpenAI-compatible (/v1/chat/completions, /v1/models)
+    # and native Anthropic (/v1/messages, /v1/messages/count_tokens) APIs.
+    "basalt": {
+        "name": "Basalt",
+        "api_base_url": "http://127.0.0.1:8085/v1",
+        "default_models": ["qwen4-35b-a3b", "Qwen4-35B-A3B-NVFP4"],
+        "requires_key": False,
+    },
     "custom": {
         "name": "Custom",
         "api_base_url": "",
@@ -89,9 +97,26 @@ _SHORTHAND_ROUTES: dict[str, tuple[str, str]] = {
     "deepseek": ("OpenRouter", "deepseek/deepseek-v4.1-flash"),
     "glm": ("OpenRouter", "z-ai/glm-5.3-flash"),
     "glm-pro": ("OpenRouter", "z-ai/glm-5.4"),
+    "local-basalt": ("Basalt", "qwen4-35b-a3b"),
     "local-vllm": ("vLLM", "qwen4-35b-a3b"),
     "local-qwen": ("Ollama", "qwen4:35b-a3b"),
+    "qwen4-35b-a3b-nvfp4": ("Basalt", "Qwen4-35B-A3B-NVFP4"),
 }
+
+_BASALT_DEFAULT_URL = "http://127.0.0.1:8085"
+
+
+def get_basalt_api_base_url() -> str:
+    """Return the Basalt OpenAI-compatible API base (env override, /v1 appended)."""
+    base = (
+        os.environ.get("WOLFEPACK_BASALT_URL")
+        or os.environ.get("BASALT_URL")
+        or _BASALT_DEFAULT_URL
+    ).strip()
+    base = base.rstrip("/")
+    if base.lower().endswith("/v1"):
+        base = base[:-3]
+    return f"{base or _BASALT_DEFAULT_URL}/v1"
 
 _VALID_SLOT_KEYS = frozenset({"alpha", "beta", "pup", "reviewer", "scout"})
 _BRACKET_SUFFIX_RE = re.compile(r"\[[^\]]+\]$")
@@ -326,6 +351,8 @@ def normalize_route_to_provider_model(route_key: str) -> tuple[str, str] | None:
             return ("Ollama", rest_clean)
         if prefix_l == "vllm":
             return ("vLLM", rest_clean)
+        if prefix_l == "basalt":
+            return ("Basalt", rest_clean)
         if prefix.strip():
             return ("OpenRouter", raw)
 
@@ -660,7 +687,16 @@ def upsert_ccr_provider(
     if not name or len(name) > 64:
         raise ValueError("Provider name must be between 1 and 64 characters.")
 
-    api_base_url = _validate_api_base_url(payload.get("api_base_url"))
+    raw_api_base_url = str(payload.get("api_base_url") or "").strip()
+    has_basalt_env = bool(
+        (os.environ.get("WOLFEPACK_BASALT_URL") or os.environ.get("BASALT_URL") or "").strip()
+    )
+    is_default_basalt_url = raw_api_base_url.rstrip("/").lower() == f"{_BASALT_DEFAULT_URL}/v1"
+    if name.lower() == "basalt" and (not raw_api_base_url or (has_basalt_env and is_default_basalt_url)):
+        # Let WOLFEPACK_BASALT_URL / BASALT_URL override the Basalt endpoint dynamically.
+        api_base_url = _validate_api_base_url(get_basalt_api_base_url())
+    else:
+        api_base_url = _validate_api_base_url(raw_api_base_url)
     parsed_models = _parse_models_input(payload.get("models"))
     raw_api_key = (
         str(payload.get("api_key")).strip()
