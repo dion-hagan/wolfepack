@@ -5,6 +5,27 @@ All notable changes to WolfePack are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-12-19
+
+### Changed
+
+- **Project Packs (Track 1 M1–M4) & Level 4 Den Lead (Meta-Alpha):** Isolated per-project workspaces, Alpha seats, Project Rail, scoped sidebar/memory, 3-tier delegated permissions, Alpha-to-Alpha Project Bridge (`#slug` Inbox & Dispatch + `project-bridge` skill), and the singleton Level 4 Den Lead (`#den`) with sovereign-Alpha and human-only walls.
+- **Wolfe Harness Tracks A, B & C:** Zero-token session status, warm live messaging with `notify_when_idle` (`wolfeden-sessions` skill), background task manager (`bg_tasks.py`), interactive/agent-callable Shared Terminal panel, graceful WolfeDen Self-Restart (`POST /api/server/restart`), PR Monitor with `auto_fix`, and Session-Start Context Hook.
+- **Live Councils, Fresh Shift & Sidebar Hygiene:** Read-only live-thread councils killing ghost-clone token burn, automated Fresh Shift thread rotation, backend cascade-archive, terminal Pup auto-archive, thread re-parenting (`POST /api/sessions/<id>/parent`), CLI Live Focus bar & readable tool summaries, and non-blocking async parent auto-wake (`notify_parent_on_done`).
+- **Local RTX 5090 Qwen4 (`local-basalt`) & Harness Engineering Flywheel:** Added `local-basalt` provider and RTX 5090 launcher, removed Ollama completely (Basalt + vLLM only), hardened Pup harness allowlists/max-turns/Bash discipline, shipped Token-Frugal Tooling (`scripts/source-index.py` + `scripts/codeexec/__init__.py` + synced skills), `/retro` skill + `scripts/retro-audit.py`, and the Fast Pup-Beta Escalation protocol (`STATUS: BLOCKED`).
+- **Pre-Release Benchmark Suite & Release Gate:** Added dual-tier `scripts/benchmark.py` (`coder-eval` Tier 1 + FrontierHarness/Harbor Tier 2), Standing Rule #7 live-state purity verification (including `--no-session-persistence` benchmark isolation), and the `scripts/release.py` pre-tag benchmark gate.
+- **WolfeDen Perf, Resilience & Polish:** Eliminated `/api/sessions` scan slowdown (70ms warm path), added `/api/health`, ngrok/502 stability & `howl logs -f`, accurate per-field & cumulative `tok/s` + Antigravity active-turn timing, Windows no-flash (`CREATE_NO_WINDOW` / `procutil.HideWindow`, dropped `DETACHED_PROCESS`), Pup `project_id` inheritance & transcript linking, and 100% green full-suite `pytest` (1,014/1,014 + 10/10 Go packages).
+- **Track 2 Beads Backend Preview:** Landed stdlib-only `packages/wolfeden/beads_store.py` (`bd` CLI wrapper, atomic linkage store, Health Cockpit snapshot engine; HTTP routes & Visual Cockpit UI queued for `v1.3.0`).
+
+### Benchmark Verification
+
+- Suite: coder-eval
+- Model: local-basalt (basalt/qwen4-35b-a3b)
+- Tasks passed: 100.0% (6/6)
+- Weighted score: 1.000
+- Cost per pass: $0.00
+- Median duration: 11.2s
+
 ## [1.1.3] - 2026-12-18
 
 ### Changed
