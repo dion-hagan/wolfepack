@@ -2480,7 +2480,7 @@ def _session_billing_info(entry, meta_dict=None):
 
     # Runtime ground-truth check overrides stale static metadata if actual_model reveals OpenRouter or Local.
     eff_low = (actual or resolved or model).lower()
-    if "basalt" in eff_low or "qwen4-35b-a3b-nvfp4" in eff_low or model.lower() == "local-basalt":
+    if "basalt" in eff_low or "qwen4-35b-a3b-nvfp4" in eff_low or model.lower() == "local-basalt" or "basalt" in resolved.lower():
         return "local", "Local Basalt ($0)"
     if any(tok in eff_low for tok in ("qwen", "vllm", "ollama", "local-")) or transport in ("local_http", "ollama"):
         return "local", "Local · $0"

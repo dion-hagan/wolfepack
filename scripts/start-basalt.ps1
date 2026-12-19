@@ -13,8 +13,8 @@
     --kv int8        8-bit KV cache (default here). Use -KvFormat nvfp4 to run
                      KV in NVFP4 with all experts resident in VRAM, which allows
                      up to 1M context; fp16 is the plain fallback.
-    --max-context    Default 131072 tokens. Raise to 262144 (the value WolfeDen
-                     advertises) or 1048576 when running nvfp4 KV.
+    --max-context    Default 262144 tokens (the value WolfeDen advertises).
+                     Raise to 1048576 when running nvfp4 KV.
     --ple-io ram     Locks the 10.7 GiB prompt-lookup n-gram table in system RAM
                      for peak speculative speed. Use -PleIo direct to read the
                      table from the NVMe SSD instead (zero RAM locked).
@@ -30,7 +30,7 @@
 
 .EXAMPLE
   .\scripts\start-basalt.ps1 -DryRun          # print command, launch nothing
-  .\scripts\start-basalt.ps1                  # defaults: 127.0.0.1:8085, int8 KV, 128k ctx
+  .\scripts\start-basalt.ps1                  # defaults: 127.0.0.1:8085, int8 KV, 256k ctx
   .\scripts\start-basalt.ps1 -KvFormat nvfp4 -MaxContext 1048576
   .\scripts\start-basalt.ps1 -Host 0.0.0.0 -Port 8085
 
@@ -46,7 +46,7 @@ param(
 
     [int]$Port = 8085,
 
-    # Context window in tokens (131072 default; up to 1048576 with nvfp4 KV).
+    # Context window in tokens (262144 default; up to 1048576 with nvfp4 KV).
     [int]$MaxContext = 262144,
 
     [string]$ModelPath = "E:\Basalt\models\Qwen4-35B-A3B-NVFP4.basalt",
@@ -112,8 +112,9 @@ if (-not $SkipPreflight) {
         $prevEap = $ErrorActionPreference
         $ErrorActionPreference = "Continue"
         try {
-            $vramLine = & nvidia-smi --query-gpu=memory.free,memory.total --format=csv,noheader,nounits 2>$null | Select-Object -First 1
+            $vramLines = @(& nvidia-smi "--query-gpu=memory.free,memory.total" "--format=csv,noheader,nounits" 2>$null)
             $smiExit = $LASTEXITCODE
+            $vramLine = if ($vramLines.Count -gt 0) { $vramLines[0] } else { "" }
         } finally {
             $ErrorActionPreference = $prevEap
         }
