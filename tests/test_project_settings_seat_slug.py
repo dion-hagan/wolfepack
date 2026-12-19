@@ -664,6 +664,25 @@ class TestProjectSlugRenameAndEdit(_HermeticSeatSlugMixin, unittest.TestCase):
         self.assertEqual(res["project"]["slug"], "neon-lab-2")
         self.assertEqual(self._slug_of(a["id"]), "neon-lab")
 
+    def test_64_char_colliding_slug_truncates_cleanly_on_dedup(self):
+        max_slug = "a" * 64
+        a = self._create_project("Long One", slug=max_slug, root_cwd=str(self.repo_bs))
+        b = self._create_project("Long Two", root_cwd=str(self.repo_wp))
+        c = self._create_project("Long Three", root_cwd=str(self.repo_gm))
+
+        # Explicit 64-char colliding slug must dedupe within 64 chars (not HTTP 400).
+        code, res = self._req("PATCH", f"/api/projects/{b['id']}", {"slug": max_slug})
+        self.assertEqual(code, 200, res)
+        self.assertEqual(res["project"]["slug"], ("a" * 62) + "-2")
+        self.assertLessEqual(len(res["project"]["slug"]), 64)
+
+        # Long-name rename colliding with the same 64-char base also dedupes cleanly.
+        code, res = self._req("PATCH", f"/api/projects/{c['id']}", {"name": "a" * 70})
+        self.assertEqual(code, 200, res)
+        self.assertEqual(res["project"]["slug"], ("a" * 62) + "-3")
+        self.assertLessEqual(len(res["project"]["slug"]), 64)
+        self.assertEqual(self._slug_of(a["id"]), max_slug)
+
     def test_slug_rename_updates_bridge_target(self):
         p = self._create_project("Mars Base", root_cwd=str(self.repo_bs))
         code, res = self._req("PATCH", f"/api/projects/{p['id']}", {"slug": "#red-planet"})
@@ -916,15 +935,35 @@ class TestSeatSlugPlaywrightE2E(_HermeticSeatSlugMixin, unittest.TestCase):
         ac.wait_for(state="visible", timeout=10000)
         self.assertIn("#seat-slug-pack", ac.inner_text())
 
-        # Reopen: saved seat stays selected; an unrelated description edit with
-        # the seat absent from the live list must not clear the binding.
+        # Reopen: saved live seat stays selected across an unrelated description edit.
         self._open_edit_modal(pid)
         self.assertEqual(self.page.locator("#pmLeadThreadSelect").input_value(), alpha_tid)
         self.page.fill("#pmDescInput", "desc touch")
         self.page.click("#saveProjectModalBtn")
         self.page.wait_for_selector("#projectModal.open", state="detached", timeout=10000)
         after = self._project_by_slug("seat-slug-pack")
-        self.assertEqual(after["lead_thread_id"], alpha_tid, "unrelated edit must not clear the seat")
+        self.assertEqual(after["lead_thread_id"], alpha_tid, "unrelated edit must not clear live seat")
+
+        # Saved seat absent from the live session list: modal must synthesize a
+        # preserved "(saved)" option and keep it across an unrelated edit.
+        ghost_tid = "harness:e2e-missing-seat"
+        _projects.update_project(pid, {"lead_thread_id": ghost_tid})
+        self._goto()
+        self._open_edit_modal(pid)
+        self.assertEqual(self.page.locator("#pmLeadThreadSelect").input_value(), ghost_tid)
+        ghost_opt_text = self.page.locator(
+            f'#pmLeadThreadSelect option[value="{ghost_tid}"]'
+        ).inner_text()
+        self.assertIn("(saved)", ghost_opt_text)
+        self.page.fill("#pmDescInput", "desc touch with offline seat")
+        self.page.click("#saveProjectModalBtn")
+        self.page.wait_for_selector("#projectModal.open", state="detached", timeout=10000)
+        after_ghost = self._project_by_slug("seat-slug-pack")
+        self.assertEqual(
+            after_ghost["lead_thread_id"],
+            ghost_tid,
+            "unrelated edit must not clear a saved seat absent from the live list",
+        )
         self._drain_ui_errors(self)
 
 

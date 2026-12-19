@@ -477,12 +477,17 @@ def _slugify(text, fallback="project") -> str:
 
 def _unique_slug(base: str, used_slugs) -> str:
     existing = {str(s or "").strip().lower() for s in (used_slugs or []) if str(s or "").strip()}
+    base = str(base or "")[:64].rstrip("-_") or "project"
     if base not in existing:
         return base
     n = 2
-    while f"{base}-{n}" in existing:
+    while True:
+        suffix = f"-{n}"
+        stem = base[: max(1, 64 - len(suffix))].rstrip("-_") or "p"
+        cand = f"{stem}{suffix}"
+        if cand not in existing:
+            return cand
         n += 1
-    return f"{base}-{n}"
 
 
 def _normalize_explicit_slug(raw) -> str:
