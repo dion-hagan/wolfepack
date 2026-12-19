@@ -171,14 +171,68 @@ def detect_skill_invocation(name, tool_input):
     return None
 
 
-def _tool_summary(name, tool_input):
-    """Concise one-line description of a tool call, e.g. `read_file server.py`."""
+_SHELL_TOOLS = frozenset({
+    "run_command", "bash", "powershell", "shell", "cmd", "command_execution",
+    "execute_command", "run_shell_command", "terminal",
+})
+_READ_TOOLS = frozenset({
+    "read", "read_file", "view_file", "view_file_outline", "view_code_item",
+    "read_resource", "read_notebook", "notebookread",
+})
+_EDIT_TOOLS = frozenset({
+    "edit", "edit_file", "multiedit", "multi_edit",
+    "replace_file_content", "multi_replace_file_content",
+    "notebookedit", "notebook_edit", "apply_patch", "str_replace_editor",
+})
+_WRITE_TOOLS = frozenset({
+    "write", "write_file", "write_to_file", "create_file", "file_change",
+})
+_SEARCH_TOOLS = frozenset({
+    "grep", "grep_search", "ripgrep", "search", "search_files", "codebase_search",
+    "find_in_files", "glob", "find_by_name", "find_files", "search_web",
+    "websearch", "web_search",
+})
+_FETCH_TOOLS = frozenset({
+    "webfetch", "web_fetch", "read_url_content", "fetch_url",
+})
+_LIST_TOOLS = frozenset({
+    "list_dir", "list_directory", "ls",
+})
+_AGENT_TOOLS = frozenset({
+    "agent", "task", "invoke_subagent",
+})
+
+_PATH_ARG_KEYS = ("file_path", "path", "Path", "TargetFile", "AbsolutePath", "notebook_path")
+
+
+def _clip_one_line(text, limit):
+    one = " ".join(str(text or "").split())
+    if len(one) <= limit:
+        return one
+    return one[: max(1, limit - 3)].rstrip() + "..."
+
+
+def _basename(path_val):
+    norm = path_val.replace("\\", "/").rstrip("/")
+    return norm.rsplit("/", 1)[-1] or path_val
+
+
+def format_tool_summary(name, tool_input, max_len=90):
+    """Concise human-readable one-line description of a tool call.
+
+    Shared by ``antigravity_store._tool_summary``, ``server._tool_summary``, and
+    ``providers._summarize_tool_use`` so live focus bars and work-step rows show
+    consistent Desktop-parity phrasing across ``agy`` CLI, Claude Code, and Codex.
+    """
     skill_name = detect_skill_invocation(name, tool_input)
     if skill_name:
         return "Skill %s" % skill_name
-    name = str(name or "Tool")
+
+    raw_name = str(name or "Tool").strip() or "Tool"
     if not isinstance(tool_input, dict):
-        return name
+        return _clip_one_line(raw_name, max_len)
+
+    tool_norm = re.sub(r"^default_api:", "", raw_name, flags=re.IGNORECASE).strip().lower()
 
     def pick(*keys):
         for key in keys:
@@ -187,22 +241,92 @@ def _tool_summary(name, tool_input):
                 return val.strip()
         return None
 
-    path = pick("file_path", "path", "Path", "TargetFile", "AbsolutePath", "notebook_path")
+    # Shell / command tools: prefer human-readable toolSummary / description over raw CommandLine.
+    if tool_norm in _SHELL_TOOLS:
+        desc = pick("toolSummary", "tool_summary", "description", "Description")
+        if desc is not None:
+            return _clip_one_line(desc, max_len)
+        cmd = pick("command", "cmd", "CommandLine")
+        if cmd is not None:
+            return "Running %s" % _clip_one_line(cmd, max(20, max_len - 8))
+        return "Running command"
+
+    # Explicit toolSummary on any other tool takes priority.
+    ts = pick("toolSummary", "tool_summary")
+    if ts is not None:
+        return _clip_one_line(ts, max_len)
+
+    if tool_norm in _READ_TOOLS:
+        path = pick(*_PATH_ARG_KEYS)
+        if path is not None:
+            return "Reading %s" % _clip_one_line(_basename(path), max(20, max_len - 8))
+        uri = pick("Uri", "uri")
+        if uri is not None:
+            return "Reading %s" % _clip_one_line(uri, max(20, max_len - 8))
+        return "Reading file"
+
+    if tool_norm in _EDIT_TOOLS:
+        path = pick(*_PATH_ARG_KEYS)
+        if path is not None:
+            return "Editing %s" % _clip_one_line(_basename(path), max(20, max_len - 8))
+        return "Editing file"
+
+    if tool_norm in _WRITE_TOOLS:
+        path = pick(*_PATH_ARG_KEYS)
+        if path is not None:
+            return "Writing %s" % _clip_one_line(_basename(path), max(20, max_len - 8))
+        return "Writing file"
+
+    if tool_norm in _SEARCH_TOOLS:
+        pat = pick("pattern", "Pattern", "query", "Query")
+        if pat is not None:
+            return "Searching %s" % _clip_one_line(pat, max(20, max_len - 10))
+        sp = pick("SearchPath", "DirectoryPath", "path", "Path")
+        if sp is not None:
+            return "Searching %s" % _clip_one_line(_basename(sp), max(20, max_len - 10))
+        return "Searching"
+
+    if tool_norm in _FETCH_TOOLS:
+        url = pick("url", "Url")
+        if url is not None:
+            return "Fetching %s" % _clip_one_line(url, max(20, max_len - 9))
+        return "Fetching URL"
+
+    if tool_norm in _LIST_TOOLS:
+        dp = pick("DirectoryPath", "path", "Path", "SearchPath")
+        if dp is not None:
+            return "Listing %s" % _clip_one_line(_basename(dp), max(20, max_len - 8))
+        return "Listing files"
+
+    if tool_norm in _AGENT_TOOLS:
+        desc = pick("description", "Description")
+        if desc is not None:
+            return _clip_one_line(desc, max_len)
+        role = pick("Role", "role")
+        if role is not None:
+            return _clip_one_line("Delegating to %s" % role, max_len)
+        return _clip_one_line(raw_name, max_len)
+
+    # Generic fallback for other / MCP tools.
+    path = pick(*_PATH_ARG_KEYS)
     if path is not None:
-        return "%s %s" % (name, path.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1] or path)
-    command = pick("command", "cmd", "CommandLine")
-    if command is not None:
-        one_line = " ".join(command.split())
-        return "%s %s" % (name, one_line if len(one_line) <= 60 else one_line[:57] + "...")
-    pattern = pick("pattern", "Pattern", "query", "Query")
-    if pattern is not None:
-        one_line = " ".join(pattern.split())
-        return "%s %s" % (name, one_line if len(one_line) <= 60 else one_line[:57] + "...")
-    detail = pick("Role", "role", "url", "Url", "description", "Description", "prompt", "Prompt", "focus", "skill")
+        return "%s %s" % (raw_name, _basename(path))
+    cmd = pick("command", "cmd", "CommandLine")
+    if cmd is not None:
+        return "%s %s" % (raw_name, _clip_one_line(cmd, max(20, max_len - len(raw_name) - 1)))
+    pat = pick("pattern", "Pattern", "query", "Query")
+    if pat is not None:
+        return "%s %s" % (raw_name, _clip_one_line(pat, max(20, max_len - len(raw_name) - 1)))
+    detail = pick("description", "Description", "Role", "role", "url", "Url",
+                  "prompt", "Prompt", "focus", "skill", "SearchPath", "DirectoryPath")
     if detail is not None:
-        one_line = " ".join(detail.split())
-        return "%s %s" % (name, one_line if len(one_line) <= 60 else one_line[:57] + "...")
-    return name
+        return "%s %s" % (raw_name, _clip_one_line(detail, max(20, max_len - len(raw_name) - 1)))
+    return _clip_one_line(raw_name, max_len)
+
+
+def _tool_summary(name, tool_input):
+    """Concise one-line description of a tool call, e.g. `Reading server.py`."""
+    return format_tool_summary(name, tool_input, max_len=90)
 
 
 def _is_antigravity_internal_path(path_str):

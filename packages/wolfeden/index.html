@@ -7861,7 +7861,9 @@ table.usage-table tr:last-child td { border-bottom: none; }
     liveStepsAnchorEl: null,
     liveFocus: "",
     liveFocusExplicit: false,
+    liveFocusSource: "",
     liveFocusSince: null,
+    liveFocusTs: 0,
     liveTaskMap: new Map(),
     liveTaskSeq: 0,
     liveFocusTimer: null,
@@ -11694,7 +11696,9 @@ table.usage-table tr:last-child td { border-bottom: none; }
     state.liveStepsAnchorEl = null;
     state.liveFocus = "";
     state.liveFocusExplicit = false;
+    state.liveFocusSource = "";
     state.liveFocusSince = null;
+    state.liveFocusTs = 0;
     state.liveTaskMap.clear();
     state.liveTaskSeq = 0;
     if (state.liveFocusTimer) {
@@ -11705,6 +11709,100 @@ table.usage-table tr:last-child td { border-bottom: none; }
       el.threadProgressDock.innerHTML = "";
       el.threadProgressDock.style.display = "none";
     }
+  }
+
+  function stripWorkingPreviewPrefix(raw) {
+    const s = String(raw || "").replace(/\s+/g, " ").trim();
+    if (!s) return "";
+    const stripped = s.replace(/^working\s*(?:[:\u2014\u2013-]\s*)+/i, "").trim();
+    return stripped || s;
+  }
+
+  function extractThinkingHeadline(rawText) {
+    const text = toText(rawText);
+    if (!text) return "";
+    const lines = text.split(/\r?\n/);
+    let firstLine = "";
+    for (let i = 0; i < lines.length; i++) {
+      const cleaned = lines[i]
+        .replace(/^\s*(?:#{1,6}\s+|[-*+]\s+|>\s+)+/, "")
+        .replace(/\*\*([^*]+)\*\*/g, "$1")
+        .replace(/__([^_]+)__/g, "$1")
+        .replace(/`([^`]+)`/g, "$1")
+        .replace(/^\*+|\*+$/g, "")
+        .replace(/\s+/g, " ")
+        .trim();
+      if (cleaned) {
+        firstLine = cleaned;
+        break;
+      }
+    }
+    if (!firstLine) return "";
+    if (firstLine.length > 90) {
+      const sentMatch = firstLine.match(/^(.{15,90}?[.!?])(?:\s|$)/);
+      if (sentMatch) return sentMatch[1].trim();
+      return firstLine.slice(0, 87).trimEnd() + "...";
+    }
+    return firstLine;
+  }
+
+  function setLiveFocus(nextText, tsMs, explicit, source) {
+    const clean = String(nextText || "").replace(/\s+/g, " ").trim();
+    if (!clean) return;
+    const effTs = (typeof tsMs === "number" && isFinite(tsMs) && tsMs > 0) ? tsMs : Date.now();
+    const changed = clean !== state.liveFocus;
+    state.liveFocus = clean;
+    if (typeof explicit === "boolean") state.liveFocusExplicit = explicit;
+    if (typeof source === "string") state.liveFocusSource = source;
+    if (changed || !state.liveFocusSince) {
+      state.liveFocusSince = effTs;
+    }
+    if (effTs >= (state.liveFocusTs || 0) || changed) {
+      state.liveFocusTs = effTs;
+    }
+  }
+
+  function applyWorkingPreviewFocus(meta, forceLive) {
+    if (!meta || meta.status !== "running") return;
+    if (state.liveFocusExplicit) return;
+    const kind = String(meta.status_preview_kind || "").trim().toLowerCase();
+    const isFallback = Boolean(meta.status_preview_is_fallback);
+    const rawPreview = String(meta.status_preview || "").trim();
+    if (kind !== "working" || isFallback || !rawPreview) {
+      if (state.liveFocusSource === "preview") {
+        state.liveFocus = "";
+        state.liveFocusSource = "";
+        state.liveFocusSince = null;
+        state.liveFocusTs = 0;
+      }
+      return;
+    }
+    const clean = stripWorkingPreviewPrefix(rawPreview);
+    if (!clean) return;
+    const prevTs = parseItemTs(meta.status_preview_updated_at);
+    const curTs = state.liveFocusTs || 0;
+    const hasCurrent = Boolean(String(state.liveFocus || "").trim());
+    const previewIsFresh = prevTs == null || prevTs >= curTs;
+    if (
+      forceLive
+      || (!hasCurrent && previewIsFresh)
+      || (state.liveFocusSource === "preview" && previewIsFresh)
+      || (prevTs != null && prevTs >= curTs)
+    ) {
+      setLiveFocus(clean, prevTs || Date.now(), false, "preview");
+    }
+  }
+
+  function ingestProgressThinkingItem(item) {
+    if (!item || item.kind !== "thinking") return;
+    if (state.liveFocusExplicit) return;
+    const headline = extractThinkingHeadline(item.text);
+    if (!headline) return;
+    const parsedTs = parseItemTs(item.timestamp);
+    if (state.liveFocusSource === "preview" && parsedTs != null && parsedTs < (state.liveFocusTs || 0)) {
+      return;
+    }
+    setLiveFocus(headline, parsedTs || Date.now(), false, "thinking");
   }
 
   function areStepsAllTerminal(steps) {
@@ -11779,6 +11877,9 @@ table.usage-table tr:last-child td { border-bottom: none; }
       steps = [];
     }
     const hasSteps = isRunning && steps.length > 0;
+    if (isRunning && !state.liveFocusExplicit && !String(state.liveFocus || "").trim()) {
+      applyWorkingPreviewFocus(state.activeMeta, false);
+    }
     const focusTxt = String(state.liveFocus || "").trim();
     const showFocus = isRunning && Boolean(focusTxt || hasSteps);
 
@@ -11864,17 +11965,28 @@ table.usage-table tr:last-child td { border-bottom: none; }
         state.liveSteps = rawSteps.map(function (st) {
           return {
             title: String((st && (st.title || st.name)) || ""),
+            activeForm: String((st && st.activeForm) || ""),
             status: normalizeStepStatus(st && st.status),
           };
         });
         if (workGroupRootEl) state.liveStepsAnchorEl = workGroupRootEl;
+        const active = state.liveSteps.find(function (x) { return x.status === "in_progress"; });
+        if (active && (active.activeForm || active.title).trim()) {
+          setLiveFocus(active.activeForm || active.title, tsMs, true, "step");
+        } else {
+          state.liveFocusExplicit = false;
+          if (state.liveFocusSource === "step") {
+            state.liveFocus = "";
+            state.liveFocusSource = "";
+            state.liveFocusSince = null;
+            state.liveFocusTs = Math.max(state.liveFocusTs || 0, tsMs);
+          }
+        }
       }
       return;
     }
     if (toolNorm === "update_focus" && inp.focus) {
-      state.liveFocus = String(inp.focus).trim();
-      state.liveFocusExplicit = true;
-      state.liveFocusSince = tsMs;
+      setLiveFocus(inp.focus, tsMs, true, "explicit");
       return;
     }
     if (toolNorm === "todowrite") {
@@ -11892,10 +12004,16 @@ table.usage-table tr:last-child td { border-bottom: none; }
         });
         if (workGroupRootEl) state.liveStepsAnchorEl = workGroupRootEl;
         const active = state.liveSteps.find(function (x) { return x.status === "in_progress"; });
-        if (active && (active.activeForm || active.title)) {
-          state.liveFocus = active.activeForm || active.title;
-          state.liveFocusExplicit = true;
-          state.liveFocusSince = tsMs;
+        if (active && (active.activeForm || active.title).trim()) {
+          setLiveFocus(active.activeForm || active.title, tsMs, true, "step");
+        } else {
+          state.liveFocusExplicit = false;
+          if (state.liveFocusSource === "step") {
+            state.liveFocus = "";
+            state.liveFocusSource = "";
+            state.liveFocusSince = null;
+            state.liveFocusTs = Math.max(state.liveFocusTs || 0, tsMs);
+          }
         }
       }
       return;
@@ -11927,9 +12045,20 @@ table.usage-table tr:last-child td { border-bottom: none; }
         syncTaskMapToSteps();
         if (workGroupRootEl) state.liveStepsAnchorEl = workGroupRootEl;
         if (cur.status === "in_progress" && (cur.activeForm || cur.subject)) {
-          state.liveFocus = cur.activeForm || cur.subject;
-          state.liveFocusExplicit = true;
-          state.liveFocusSince = tsMs;
+          setLiveFocus(cur.activeForm || cur.subject, tsMs, true, "step");
+        } else {
+          const active = state.liveSteps.find(function (x) { return x.status === "in_progress"; });
+          if (active && (active.activeForm || active.title).trim()) {
+            setLiveFocus(active.activeForm || active.title, tsMs, true, "step");
+          } else {
+            state.liveFocusExplicit = false;
+            if (state.liveFocusSource === "step") {
+              state.liveFocus = "";
+              state.liveFocusSource = "";
+              state.liveFocusSince = null;
+              state.liveFocusTs = 0;
+            }
+          }
         }
       }
       return;
@@ -11937,8 +12066,11 @@ table.usage-table tr:last-child td { border-bottom: none; }
     if (!state.liveFocusExplicit) {
       const summ = String(item.summary || item.name || "").trim();
       if (summ) {
-        state.liveFocus = summ;
-        if (!state.liveFocusSince) state.liveFocusSince = tsMs;
+        const parsedTs = parseItemTs(item.timestamp);
+        if (state.liveFocusSource === "preview" && parsedTs != null && parsedTs < (state.liveFocusTs || 0)) {
+          return;
+        }
+        setLiveFocus(summ, parsedTs || Date.now(), false, "tool");
       }
     }
   }
@@ -11993,6 +12125,11 @@ table.usage-table tr:last-child td { border-bottom: none; }
       if (state.liveSteps.length > 0) {
         anchorLiveStepsInline(true);
       }
+      state.liveFocus = "";
+      state.liveFocusExplicit = false;
+      state.liveFocusSource = "";
+      state.liveFocusSince = null;
+      state.liveFocusTs = 0;
       const senderLabel = item.sender || "You";
       const isAgent = item.sender_type === "agent" || (senderLabel !== "You" && senderLabel.toLowerCase() !== "user");
       const agentTag = isAgent ? '<span class="msg-agent-tag">Agent</span>' : "";
@@ -12025,6 +12162,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
     }
 
     if (item.kind === "thinking") {
+      ingestProgressThinkingItem(item);
       const text = toText(item.text);
       const lines = text ? text.split("\n").length : 0;
       const snippet = text.replace(/\s+/g, " ").trim().slice(0, 96);
@@ -13533,6 +13671,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
       state.totalItems = Math.max(state.totalItems, data.total);
     }
     updateHeader(state.activeMeta);
+    applyWorkingPreviewFocus(state.activeMeta, false);
     renderThreadProgressDock();
     if (stick && (forceScroll || freshItems.length > 0)) {
       el.threadScroll.scrollTop = el.threadScroll.scrollHeight;
@@ -20681,10 +20820,16 @@ table.usage-table tr:last-child td { border-bottom: none; }
             matchedAny = true;
           }
         }
-        if (state.activeMeta && targetIds.has(state.activeMeta.id)) {
+        if (state.activeMeta && (
+          targetIds.has(state.activeMeta.id)
+          || (Array.isArray(state.activeMeta.alias_ids) && state.activeMeta.alias_ids.some(function (a) { return targetIds.has(a); }))
+        )) {
           state.activeMeta.status_preview = typeof data.status_preview === "string" ? data.status_preview : "";
           state.activeMeta.status_preview_kind = typeof data.status_preview_kind === "string" ? data.status_preview_kind : "";
           state.activeMeta.status_preview_updated_at = data.status_preview_updated_at || null;
+          state.activeMeta.status_preview_is_fallback = false;
+          applyWorkingPreviewFocus(state.activeMeta, true);
+          renderThreadProgressDock();
         }
         if (matchedAny) renderSidebar();
         if (!matchedAny || !data.status_preview) fetchSessions();

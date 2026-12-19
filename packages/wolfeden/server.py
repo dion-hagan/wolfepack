@@ -6724,36 +6724,8 @@ def _detect_skill_invocation(name, tool_input):
 
 
 def _tool_summary(name, tool_input):
-    """Concise one-line description of a tool call, e.g. `Read server.py`."""
-    skill_name = _detect_skill_invocation(name, tool_input)
-    if skill_name:
-        return "Skill %s" % skill_name
-    name = name or "Tool"
-    if not isinstance(tool_input, dict):
-        return name
-
-    def pick(*keys):
-        for key in keys:
-            value = tool_input.get(key)
-            if isinstance(value, str) and value.strip():
-                return value.strip()
-        return None
-
-    # Capitalised keys are Antigravity (agy) tool parameters.
-    path = pick("file_path", "path", "notebook_path", "Path", "TargetFile", "AbsolutePath")
-    if path is not None:
-        return "%s %s" % (name, path.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1] or path)
-    command = pick("command", "cmd", "CommandLine")
-    if command is not None:
-        one_line = " ".join(command.split())
-        return "%s %s" % (name, one_line if len(one_line) <= 60 else one_line[:57] + "...")
-    pattern = pick("pattern", "Pattern")
-    if pattern is not None:
-        return "%s %r" % (name, _clip(pattern, 60))
-    query = pick("query", "url", "description", "prompt", "skill", "Query", "Url", "SearchPath", "DirectoryPath")
-    if query is not None:
-        return "%s %s" % (name, _clip(" ".join(query.split()), 60))
-    return name
+    """Concise human-readable one-line description of a tool call."""
+    return _agy_store.format_tool_summary(name, tool_input, max_len=90)
 
 
 def _decode_session_id(raw_segment):

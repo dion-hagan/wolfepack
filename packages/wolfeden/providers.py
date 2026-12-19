@@ -1414,22 +1414,8 @@ def _kill_proc_tree(proc):
 
 
 def _summarize_tool_use(name, inp):
-    """Return a concise one-line description for a tool_use event."""
-    skill_name = _agy_store.detect_skill_invocation(name, inp)
-    if skill_name:
-        return "Skill %s" % skill_name
-    if isinstance(inp, dict):
-        for key in (
-            "file_path", "path", "Path", "TargetFile", "AbsolutePath",
-            "command", "CommandLine", "cmd",
-            "pattern", "Pattern", "Query", "query",
-            "SearchPath", "DirectoryPath", "description", "url", "Url", "Prompt",
-        ):
-            val = inp.get(key)
-            if isinstance(val, str) and val.strip():
-                one = " ".join(val.strip().split())
-                return one[:87] + "..." if len(one) > 90 else one
-    return str(name or "Tool")[:90]
+    """Return a concise human-readable one-line description for a tool_use event."""
+    return _agy_store.format_tool_summary(name, inp, max_len=90)
 
 
 def _run_subprocess(cmd, cwd, env, timeout, input_text=None):
