@@ -111,6 +111,6 @@ func newDenCmd() *cobra.Command {
 	}
 	statusCmd.Flags().BoolVar(&jsonOut, "json", false, "Output JSON status")
 
-	denCmd.AddCommand(startCmd, openCmd, stopCmd, statusCmd)
+	denCmd.AddCommand(startCmd, openCmd, stopCmd, statusCmd, newLogsCmd())
 	return denCmd
 }

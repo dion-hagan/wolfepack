@@ -68,6 +68,8 @@ SANDBOXED_ATTRS = (
     ("server", "WOLFEDEN_OVERAGE_PATH", ".claude/wolfeden-overage.json"),
     ("server", "WOLFEDEN_CLAUDE_QUOTA_PATH", ".claude/wolfeden-claude-quota.json"),
     ("server", "_LAST_HANDOFF_PATH", ".claude/wolfeden-last-handoff.md"),
+    ("server", "WOLFEDEN_NGROK_LOG_PATH", ".claude/wolfeden-ngrok.log"),
+    ("server", "WOLFEDEN_NGROK_PID_PATH", ".claude/wolfeden-ngrok.pid"),
     ("projects", "PROJECTS_PATH", ".claude/wolfeden-projects.json"),
     ("projects", "PROJECTS_DIR", ".wolfepack/projects"),
     ("projects", "_DEFAULT_PROJECTS_PATH", ".claude/wolfeden-projects.json"),
@@ -155,6 +157,10 @@ def install_test_sandbox() -> pathlib.Path:
             server._reset_runtime_tokens_cache()
         if hasattr(server, "_invalidate_sessions_cache"):
             server._invalidate_sessions_cache()
+        if hasattr(server, "_invalidate_providers_cache"):
+            server._invalidate_providers_cache()
+        if hasattr(server, "_invalidate_skills_audit_cache"):
+            server._invalidate_skills_audit_cache()
 
     _SANDBOX_ROOT = root
     return root

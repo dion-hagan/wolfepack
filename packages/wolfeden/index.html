@@ -8052,6 +8052,10 @@ table.usage-table tr:last-child td { border-bottom: none; }
     denLead: null,
     globalApprovals: [],
     reconnectBanner: { visible: false, failures: 0, reason: "", endpoints: {} },
+    reconnectRetry: {
+      config: { timer: null, attempt: 0 },
+      sessions: { timer: null, attempt: 0 },
+    },
     lastSpendAlertKey: "",
     providers: {},
     ccrStatus: null,
@@ -13628,12 +13632,48 @@ table.usage-table tr:last-child td { border-bottom: none; }
     renderSidebarReconnectBanner();
   }
 
+  // Transient-failure backoff for the sidebar's critical endpoints: a 502/503/504
+  // from a cold or wedged server (or a dropped connection) retries at
+  // 1s / 2.5s / 5s instead of waiting for the next 1.2s poll cycle to notice.
+  const sidebarReconnectRetryDelays = [1000, 2500, 5000];
+
+  function scheduleSidebarReconnectRetry(endpoint, fn) {
+    const ep = String(endpoint || "");
+    if (!state.reconnectRetry) {
+      state.reconnectRetry = {
+        config: { timer: null, attempt: 0 },
+        sessions: { timer: null, attempt: 0 },
+      };
+    }
+    const slot = state.reconnectRetry[ep];
+    if (!slot || slot.timer) return; // one pending timer per endpoint (dedup)
+    const delay = sidebarReconnectRetryDelays[Math.min(slot.attempt, sidebarReconnectRetryDelays.length - 1)];
+    slot.attempt += 1;
+    slot.timer = setTimeout(function () {
+      slot.timer = null;
+      try { if (typeof fn === "function") fn(); } catch (_) {}
+    }, delay);
+  }
+
+  function clearSidebarReconnectRetry(endpoint) {
+    if (!state.reconnectRetry) return;
+    const slot = state.reconnectRetry[String(endpoint || "")];
+    if (!slot) return;
+    if (slot.timer) {
+      clearTimeout(slot.timer);
+      slot.timer = null;
+    }
+    slot.attempt = 0;
+  }
+
   const sidebarReconnectRetryBtnEl = document.getElementById("sidebarReconnectRetryBtn");
   if (sidebarReconnectRetryBtnEl && !sidebarReconnectRetryBtnEl.dataset.wired) {
     sidebarReconnectRetryBtnEl.dataset.wired = "1";
     sidebarReconnectRetryBtnEl.addEventListener("click", async function () {
       sidebarReconnectRetryBtnEl.disabled = true;
       try {
+        clearSidebarReconnectRetry("config");
+        clearSidebarReconnectRetry("sessions");
         await Promise.all([fetchConfig(), fetchSessions()]);
       } finally {
         sidebarReconnectRetryBtnEl.disabled = false;
@@ -13648,14 +13688,19 @@ table.usage-table tr:last-child td { border-bottom: none; }
       const res = await fetch("/api/config");
       if (!res.ok) {
         showSidebarReconnectError("config", "HTTP " + res.status);
+        if (res.status === 502 || res.status === 503 || res.status === 504) {
+          scheduleSidebarReconnectRetry("config", fetchConfig);
+        }
         return;
       }
       const data = await res.json();
       state.configLoaded = true;
+      clearSidebarReconnectRetry("config");
       clearSidebarReconnectError("config");
       applyConfigPayload(data);
     } catch (err) {
       showSidebarReconnectError("config", (err && err.name === "AbortError") ? "timeout" : "offline");
+      scheduleSidebarReconnectRetry("config", fetchConfig);
     } finally {
       state.configInFlight = false;
     }
@@ -13668,9 +13713,13 @@ table.usage-table tr:last-child td { border-bottom: none; }
       const res = await fetch("/api/sessions");
       if (!res.ok) {
         showSidebarReconnectError("sessions", "HTTP " + res.status);
+        if (res.status === 502 || res.status === 503 || res.status === 504) {
+          scheduleSidebarReconnectRetry("sessions", fetchSessions);
+        }
         return;
       }
       const data = await res.json();
+      clearSidebarReconnectRetry("sessions");
       clearSidebarReconnectError("sessions");
       const nextSessions = Array.isArray(data.sessions) ? data.sessions : [];
       if (!state.seededSessions) {
@@ -13733,6 +13782,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
       }
     } catch (err) {
       showSidebarReconnectError("sessions", (err && err.name === "AbortError") ? "timeout" : "offline");
+      scheduleSidebarReconnectRetry("sessions", fetchSessions);
     } finally {
       state.sessionsInFlight = false;
     }
@@ -22075,18 +22125,26 @@ table.usage-table tr:last-child td { border-bottom: none; }
       });
     }
 
-    // Light background badge refresh on startup
-    fetchSchedules();
-    fetchMemoryAndSkills();
+    // Light background badge refresh on startup, staggered behind the critical
+    // boot fetches so the first paint does not fan out extra connections.
+    setTimeout(function () {
+      fetchSchedules();
+      fetchMemoryAndSkills();
+    }, 350);
   })();
 
   updateNotifyButton();
-  fetchRoutingStatus(false);
-  fetchProviders();
-  fetchCcrStatus();
-  fetchCouncils();
-  fetchTasks();
   connectSidebarEvents();
+  // Staggered non-critical boot fetches: firing everything at once opens ~13
+  // simultaneous connections against a cold server, which surfaced as
+  // intermittent 502 ERR_NGROK_8012 through the tunnel.
+  setTimeout(function () {
+    fetchProviders();
+    fetchRoutingStatus(false);
+    fetchCcrStatus();
+    fetchCouncils();
+    fetchTasks();
+  }, 200);
   fetchConfig().then(function () {
     fetchSessions();
     state.pollTimer = setInterval(function () {

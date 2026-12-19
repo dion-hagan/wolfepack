@@ -175,6 +175,21 @@ _NGROK_LOCK = threading.Lock()
 _NGROK_PROC = None
 _NGROK_PORT = 4100
 _NGROK_STATUS = {"state": "stopped", "url": None, "detail": "Off"}
+# Module-level paths so tests/_isolation.py can sandbox them away from live ~/.claude.
+WOLFEDEN_NGROK_LOG_PATH = pathlib.Path.home() / ".claude" / "wolfeden-ngrok.log"
+WOLFEDEN_NGROK_PID_PATH = pathlib.Path.home() / ".claude" / "wolfeden-ngrok.pid"
+_NGROK_LOG_MAX_BYTES = 5 * 1024 * 1024
+_NGROK_RECENT_LINES = collections.deque(maxlen=30)
+_NGROK_GENERATION = 0
+_NGROK_BACKOFF_SCHEDULE = (2.0, 5.0, 15.0, 30.0)
+_NGROK_MAX_FAST_FAILURES = 5
+_NGROK_HEALTHY_RESET_SECONDS = 60.0
+_NGROK_PERMANENT_ERROR_MARKERS = (
+    "ERR_NGROK_105",
+    "ERR_NGROK_108",
+    "invalid authtoken",
+    "authentication failed",
+)
 
 # Maps canonical "claude:..." session id -> PID spawned by WolfeDen.
 _ACTIVE_CLAUDE_PROCS = {}
@@ -2311,47 +2326,345 @@ def _clean_ngrok_domain(raw):
     return val
 
 
+def _rotate_log_if_oversized(path, max_bytes=_NGROK_LOG_MAX_BYTES):
+    """Rename an oversized log file to ``<name>.1`` so a long-lived ngrok log
+    cannot grow without bound. Best-effort: never raises."""
+    try:
+        p = pathlib.Path(path)
+        if p.exists() and p.stat().st_size > max_bytes:
+            os.replace(str(p), str(p.with_name(p.name + ".1")))
+    except OSError:
+        pass
+
+
+def _write_ngrok_pid(pid):
+    """Record the ngrok PID so a later server run can clean up an orphan."""
+    try:
+        p = pathlib.Path(WOLFEDEN_NGROK_PID_PATH)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("%d" % int(pid), encoding="utf-8")
+    except (OSError, TypeError, ValueError):
+        pass
+
+
+def _clear_ngrok_pid():
+    try:
+        p = pathlib.Path(WOLFEDEN_NGROK_PID_PATH)
+        if p.exists():
+            p.unlink()
+    except OSError:
+        pass
+
+
+def _read_ngrok_pid_file():
+    """The PID recorded at the last ngrok spawn, or None when absent/invalid."""
+    try:
+        raw = pathlib.Path(WOLFEDEN_NGROK_PID_PATH).read_text(encoding="utf-8").strip()
+    except (OSError, ValueError):
+        return None
+    try:
+        pid = int(raw)
+    except ValueError:
+        return None
+    return pid if pid > 0 else None
+
+
+def _process_is_ngrok(pid):
+    """True/False when process inspection positively identifies the image;
+    None when inspection is unavailable (the caller then decides)."""
+    try:
+        if os.name == "nt":
+            script = (
+                "Get-CimInstance Win32_Process -Filter \"ProcessId = %d\" | "
+                "Select-Object -ExpandProperty Name" % int(pid)
+            )
+            res = subprocess.run(
+                ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=8,
+            )
+            name = (res.stdout or "").strip().lower()
+            if not name:
+                return None
+            return name.startswith("ngrok")
+        try:
+            with open("/proc/%d/cmdline" % int(pid), "rb") as fh:
+                raw = fh.read().decode("utf-8", "replace")
+        except OSError:
+            raw = ""
+        if raw:
+            parts = [p for p in raw.split("\x00") if p]
+            if parts:
+                return "ngrok" in os.path.basename(parts[0]).lower()
+        res = subprocess.run(
+            ["ps", "-p", str(int(pid)), "-o", "comm="],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=5,
+        )
+        name = (res.stdout or "").strip().lower()
+        if not name:
+            return None
+        return "ngrok" in os.path.basename(name)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+
+
+def _list_ngrok_processes():
+    """[(pid, cmdline)] for every running ngrok process; [] when inspection is
+    unavailable or fails (fail-soft: orphans are simply not found)."""
+    out = []
+    try:
+        if os.name == "nt":
+            script = (
+                "Get-CimInstance Win32_Process -Filter \"Name LIKE 'ngrok%'\" | "
+                "ForEach-Object { \"$($_.ProcessId)|$($_.CommandLine)\" }"
+            )
+            res = subprocess.run(
+                ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=8,
+            )
+            for line in (res.stdout or "").splitlines():
+                line = line.strip()
+                if "|" not in line:
+                    continue
+                pid_s, cmdline = line.split("|", 1)
+                try:
+                    pid = int(pid_s.strip())
+                except ValueError:
+                    continue
+                out.append((pid, cmdline.strip()))
+        else:
+            for entry in os.listdir("/proc"):
+                if not entry.isdigit():
+                    continue
+                pid = int(entry)
+                if pid == os.getpid():
+                    continue
+                try:
+                    with open("/proc/%s/cmdline" % entry, "rb") as fh:
+                        raw = fh.read().decode("utf-8", "replace")
+                except OSError:
+                    continue
+                parts = [p for p in raw.split("\x00") if p]
+                if not parts or "ngrok" not in os.path.basename(parts[0]).lower():
+                    continue
+                out.append((pid, " ".join(parts)))
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return []
+    return out
+
+
+def _find_orphaned_ngrok_pids(port, domain=""):
+    """PIDs to terminate as orphans of previous server runs for this port/domain.
+
+    Combines the PID saved at the last spawn (kept when alive unless inspection
+    positively identifies a non-ngrok process, so a recycled PID is never
+    harmed) with any running ngrok whose command line references our local port
+    or reserved domain. Fails soft: inspection errors yield an empty set.
+    """
+    found = set()
+    port_token = "127.0.0.1:%d" % int(port)
+    domain_token = ("--url=https://" + str(domain)) if domain else ""
+
+    saved = _read_ngrok_pid_file()
+    if saved is not None and saved != os.getpid() and _pid_alive(saved):
+        if _process_is_ngrok(saved) is not False:
+            found.add(saved)
+
+    for pid, cmdline in _list_ngrok_processes():
+        if pid == os.getpid() or not cmdline:
+            continue
+        if port_token in cmdline or (domain_token and domain_token in cmdline):
+            found.add(pid)
+    return found
+
+
+def _terminate_ngrok_pid(pid, timeout=2.0):
+    """Terminate a PID (process tree on Windows), waiting up to ``timeout``
+    seconds for exit. Never raises, even for a missing or already-dead PID."""
+    if not isinstance(pid, int) or pid <= 0 or pid == os.getpid():
+        return
+    try:
+        if not _pid_alive(pid):
+            return
+        if os.name == "nt":
+            subprocess.run(
+                ["taskkill", "/PID", str(pid), "/T", "/F"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=10,
+                check=False,
+            )
+        else:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except OSError:
+                return
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        while time.monotonic() < deadline:
+            if not _pid_alive(pid):
+                break
+            time.sleep(0.1)
+        else:
+            if os.name != "nt" and _pid_alive(pid):
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except OSError:
+                    pass
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError):
+        pass
+
+
+def _cleanup_orphaned_ngrok(port, domain=""):
+    """Terminate orphaned ngrok tunnels for this port/domain and drop a stale
+    PID file. Every step fails soft, so server startup never dies in here."""
+    for pid in sorted(_find_orphaned_ngrok_pids(port, domain)):
+        if pid != os.getpid():
+            _terminate_ngrok_pid(pid)
+    _clear_ngrok_pid()
+
+
+def _drain_ngrok_stdout(proc, log_path):
+    """Copy ngrok's merged stdout/stderr to the log file line by line.
+
+    Reading the pipe here (instead of letting it fill up unread) is what keeps
+    a chatty ngrok from deadlocking the whole tunnel on Windows' 4KB pipe
+    buffer. Recent lines are mirrored into ``_NGROK_RECENT_LINES`` so error
+    extraction never has to touch ``proc.stdout``.
+    """
+    fh = None
+    try:
+        _rotate_log_if_oversized(log_path)
+        p = pathlib.Path(log_path)
+        try:
+            p.parent.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass
+        fh = open(str(p), "a", encoding="utf-8", errors="replace")
+        stdout = getattr(proc, "stdout", None)
+        if stdout is None:
+            return
+        for line in iter(stdout.readline, ""):
+            try:
+                fh.write(line)
+                fh.flush()
+            except (OSError, ValueError):
+                break
+            with _NGROK_LOCK:
+                _NGROK_RECENT_LINES.append(line.rstrip("\r\n"))
+    except (OSError, ValueError):
+        pass
+    finally:
+        if fh is not None:
+            try:
+                fh.close()
+            except (OSError, ValueError):
+                pass
+        try:
+            if getattr(proc, "stdout", None) is not None:
+                proc.stdout.close()
+        except (OSError, ValueError):
+            pass
+
+
+def _extract_ngrok_error(returncode, recent_lines=None):
+    """Best human-readable failure line from the recent ngrok output."""
+    if recent_lines is None:
+        with _NGROK_LOCK:
+            recent_lines = list(_NGROK_RECENT_LINES)
+    err_lines = [
+        ln for ln in recent_lines
+        if "ERROR:" in ln or "lvl=eror" in ln or "lvl=crit" in ln or "ERR_NGROK" in ln
+    ]
+    if err_lines:
+        return err_lines[-1][:180]
+    non_empty = [ln for ln in recent_lines if ln.strip()]
+    if non_empty:
+        return non_empty[-1][:180]
+    return "ngrok exited with code %s" % returncode
+
+
+def _is_permanent_ngrok_error(detail):
+    """True when retrying cannot fix this failure (bad auth/domain/licence)."""
+    low = str(detail or "").lower()
+    return any(marker.lower() in low for marker in _NGROK_PERMANENT_ERROR_MARKERS)
+
+
+def _spawn_ngrok_process(cmd, log_path=None):
+    """Launch ngrok with a piped stdout drained to the log file, record its
+    PID, and start the drain thread. Returns the Popen handle."""
+    kwargs = {
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.STDOUT,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+    }
+    if sys.platform == "win32":
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", CREATE_NO_WINDOW)
+    proc = subprocess.Popen(cmd, **kwargs)
+    _write_ngrok_pid(proc.pid)
+    threading.Thread(
+        target=_drain_ngrok_stdout,
+        args=(proc, log_path or WOLFEDEN_NGROK_LOG_PATH),
+        name="wolfeden-ngrok-drain",
+        daemon=True,
+    ).start()
+    return proc
+
+
 def _stop_ngrok():
-    global _NGROK_PROC, _NGROK_STATUS
+    global _NGROK_PROC, _NGROK_STATUS, _NGROK_GENERATION
     with _NGROK_LOCK:
+        # Bump the generation so any active watchdog loop retires itself.
+        _NGROK_GENERATION += 1
         proc = _NGROK_PROC
         _NGROK_PROC = None
-        if proc is not None:
-            try:
-                if proc.poll() is None:
-                    proc.terminate()
-                    try:
-                        proc.wait(timeout=3)
-                    except subprocess.TimeoutExpired:
-                        proc.kill()
-            except OSError:
-                pass
         _NGROK_STATUS = {"state": "stopped", "url": None, "detail": "Off"}
+    if proc is not None:
+        try:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+        except OSError:
+            pass
+    _clear_ngrok_pid()
 
 
 atexit.register(_stop_ngrok)
 
 
 def _poll_ngrok_tunnel(proc, port, expected_url):
+    """Poll the ngrok inspect API for up to 12s waiting for the tunnel.
+
+    Returns True when the tunnel became active (or the process is still alive
+    with no error surfaced), False when ``proc`` exited first or was superseded.
+    Never reads ``proc.stdout``: the drain thread owns the pipe and mirrors the
+    recent lines into ``_NGROK_RECENT_LINES``.
+    """
     global _NGROK_STATUS
     deadline = time.time() + 12.0
     while time.time() < deadline:
         with _NGROK_LOCK:
             if _NGROK_PROC is not proc:
-                return
+                return False
         if proc.poll() is not None:
-            err = ""
-            try:
-                out_pipe = proc.stdout or proc.stderr
-                err = (out_pipe.read() or "").strip() if out_pipe else ""
-            except Exception:
-                err = ""
-            err_lines = [ln for ln in err.splitlines() if "ERROR:" in ln or "lvl=eror" in ln or "lvl=crit" in ln] or err.splitlines()
-            msg = err_lines[-1][:180] if err_lines else ("ngrok exited with code %s" % proc.returncode)
+            msg = _extract_ngrok_error(proc.returncode)
             with _NGROK_LOCK:
                 if _NGROK_PROC is proc:
                     _NGROK_STATUS = {"state": "error", "url": None, "detail": msg}
-            return
+            return False
         try:
             with urllib.request.urlopen("http://127.0.0.1:4040/api/tunnels", timeout=1.2) as resp:
                 data = json.loads(resp.read().decode("utf-8", "replace"))
@@ -2362,10 +2675,10 @@ def _poll_ngrok_tunnel(proc, port, expected_url):
                     with _NGROK_LOCK:
                         if _NGROK_PROC is proc:
                             _NGROK_STATUS = {"state": "running", "url": pub, "detail": "Tunnel active"}
-                    return
+                    return True
         except Exception:
             pass
-        time.sleep(0.5)
+        _SHUTDOWN_EVENT.wait(0.5)
     with _NGROK_LOCK:
         if _NGROK_PROC is proc and _NGROK_STATUS.get("state") == "starting":
             _NGROK_STATUS = {
@@ -2373,10 +2686,107 @@ def _poll_ngrok_tunnel(proc, port, expected_url):
                 "url": expected_url,
                 "detail": "Tunnel active" if expected_url else "Starting tunnel (check ngrok auth if unreachable)",
             }
+    return True
+
+
+def _watch_ngrok_loop(proc, cmd, port, expected_url, domain, generation):
+    """Resilient watchdog for one ngrok process.
+
+    Restarts with a backoff schedule on transient exits, stops retrying on a
+    permanent error (bad authtoken/domain) or after ``_NGROK_MAX_FAST_FAILURES``
+    fast failures, and retires quietly when a newer generation supersedes it or
+    the server shuts down.
+    """
+    global _NGROK_PROC, _NGROK_STATUS
+    consecutive_failures = 0
+    started_at = time.monotonic()
+    _poll_ngrok_tunnel(proc, port, expected_url)
+    while not _SHUTDOWN_EVENT.is_set():
+        with _NGROK_LOCK:
+            if _NGROK_GENERATION != generation or _NGROK_PROC is not proc:
+                return
+        if _SHUTDOWN_EVENT.wait(1.0):
+            return
+        with _NGROK_LOCK:
+            if _NGROK_GENERATION != generation or _NGROK_PROC is not proc:
+                return
+        if proc.poll() is None:
+            if time.monotonic() - started_at >= _NGROK_HEALTHY_RESET_SECONDS:
+                consecutive_failures = 0
+            continue
+        # ngrok exited: give the drain thread a beat to capture the final log
+        # lines, then decide between a backed-off restart and giving up.
+        _SHUTDOWN_EVENT.wait(0.1)
+        msg = _extract_ngrok_error(proc.returncode)
+        _clear_ngrok_pid()
+        if _is_permanent_ngrok_error(msg):
+            with _NGROK_LOCK:
+                if _NGROK_PROC is proc:
+                    _NGROK_STATUS = {"state": "error", "url": None, "detail": msg}
+            return
+        consecutive_failures += 1
+        if consecutive_failures > _NGROK_MAX_FAST_FAILURES:
+            with _NGROK_LOCK:
+                if _NGROK_PROC is proc:
+                    _NGROK_STATUS = {
+                        "state": "error",
+                        "url": None,
+                        "detail": "%s (stopped after %d retries)" % (msg, _NGROK_MAX_FAST_FAILURES),
+                    }
+            return
+        delay = _NGROK_BACKOFF_SCHEDULE[min(consecutive_failures - 1, len(_NGROK_BACKOFF_SCHEDULE) - 1)]
+        with _NGROK_LOCK:
+            if _NGROK_PROC is proc:
+                _NGROK_STATUS = {
+                    "state": "starting",
+                    "url": expected_url,
+                    "detail": "ngrok exited (%s); restarting in %.0fs..." % (msg[:120], delay),
+                }
+        if _SHUTDOWN_EVENT.wait(delay):
+            return
+        with _NGROK_LOCK:
+            if _NGROK_GENERATION != generation or _NGROK_PROC is not proc:
+                return
+        _cleanup_orphaned_ngrok(port, domain)
+        with _NGROK_LOCK:
+            if _SHUTDOWN_EVENT.is_set() or _NGROK_GENERATION != generation or _NGROK_PROC is not proc:
+                return
+            _NGROK_RECENT_LINES.clear()
+        try:
+            new_proc = _spawn_ngrok_process(cmd)
+        except OSError as exc:
+            with _NGROK_LOCK:
+                if _NGROK_GENERATION == generation and _NGROK_PROC is proc:
+                    _NGROK_STATUS = {"state": "error", "url": None, "detail": "Failed to launch ngrok: %s" % exc}
+            return
+        with _NGROK_LOCK:
+            if _SHUTDOWN_EVENT.is_set() or _NGROK_GENERATION != generation or _NGROK_PROC is not proc:
+                abandoned = new_proc
+            else:
+                abandoned = None
+                proc = new_proc
+                _NGROK_PROC = proc
+                _NGROK_STATUS = {"state": "starting", "url": expected_url, "detail": "Restarting ngrok tunnel..."}
+        if abandoned is not None:
+            try:
+                if abandoned.poll() is None:
+                    abandoned.terminate()
+                    try:
+                        abandoned.wait(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        abandoned.kill()
+            except OSError:
+                pass
+            if getattr(abandoned, "pid", None):
+                _terminate_ngrok_pid(abandoned.pid, timeout=1.0)
+            _clear_ngrok_pid()
+            return
+        started_at = time.monotonic()
+        _poll_ngrok_tunnel(proc, port, expected_url)
 
 
 def _start_ngrok(port, cfg):
-    global _NGROK_PROC, _NGROK_STATUS
+    global _NGROK_PROC, _NGROK_STATUS, _NGROK_GENERATION
     _stop_ngrok()
     bin_path = _ngrok_binary()
     if not bin_path:
@@ -2392,6 +2802,9 @@ def _start_ngrok(port, cfg):
         domain = _clean_ngrok_domain(cfg.get("ngrok_domain") or "")
     except ValueError:
         domain = ""
+    # Kill tunnels left behind by previous server runs before opening a new
+    # one, otherwise a stale ngrok still holds the public URL and the local port.
+    _cleanup_orphaned_ngrok(int(port), domain)
     oauth_prov = str(cfg.get("ngrok_oauth_provider") if cfg.get("ngrok_oauth_provider") is not None else "google").strip().lower()
     if oauth_prov not in ALLOWED_NGROK_OAUTH_PROVIDERS:
         oauth_prov = "google"
@@ -2415,19 +2828,13 @@ def _start_ngrok(port, cfg):
     if oauth_prov and oauth_email:
         cmd.extend(["--oauth=" + oauth_prov, "--oauth-allow-email=" + oauth_email])
 
-    kwargs = {
-        "stdin": subprocess.DEVNULL,
-        "stdout": subprocess.PIPE,
-        "stderr": subprocess.STDOUT,
-        "text": True,
-        "encoding": "utf-8",
-        "errors": "replace",
-    }
-    if sys.platform == "win32":
-        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+    with _NGROK_LOCK:
+        _NGROK_GENERATION += 1
+        generation = _NGROK_GENERATION
+        _NGROK_RECENT_LINES.clear()
 
     try:
-        proc = subprocess.Popen(cmd, **kwargs)
+        proc = _spawn_ngrok_process(cmd)
     except OSError as exc:
         with _NGROK_LOCK:
             _NGROK_STATUS = {"state": "error", "url": None, "detail": "Failed to launch ngrok: %s" % exc}
@@ -2437,8 +2844,8 @@ def _start_ngrok(port, cfg):
         _NGROK_PROC = proc
         _NGROK_STATUS = {"state": "starting", "url": expected_url, "detail": "Starting ngrok tunnel..."}
     threading.Thread(
-        target=_poll_ngrok_tunnel,
-        args=(proc, int(port), expected_url),
+        target=_watch_ngrok_loop,
+        args=(proc, cmd, int(port), expected_url, domain, generation),
         name="wolfeden-ngrok-watch",
         daemon=True,
     ).start()
@@ -11893,6 +12300,65 @@ def _execute_handoff(source, key, payload):
     return result
 
 
+# --- Heavy boot endpoint caches ---------------------------------------------------------
+
+_PROVIDERS_CACHE_LOCK = threading.Lock()
+_PROVIDERS_CACHE = {"ts": 0.0, "data": None}
+_PROVIDERS_CACHE_TTL_S = 15.0
+
+_SKILLS_AUDIT_CACHE_LOCK = threading.Lock()
+_SKILLS_AUDIT_CACHE = {"ts": 0.0, "data": None}
+_SKILLS_AUDIT_CACHE_TTL_S = 30.0
+
+
+def _invalidate_providers_cache():
+    """Drop the /api/providers TTL cache."""
+    with _PROVIDERS_CACHE_LOCK:
+        _PROVIDERS_CACHE["ts"] = 0.0
+        _PROVIDERS_CACHE["data"] = None
+
+
+def _get_providers_cached(refresh=False):
+    """/api/providers payload behind a short TTL cache: provider detection
+    probes local CLIs and is far too heavy to rerun on every page load."""
+    if not refresh:
+        with _PROVIDERS_CACHE_LOCK:
+            cached = _PROVIDERS_CACHE["data"]
+            if cached is not None and (time.monotonic() - _PROVIDERS_CACHE["ts"]) < _PROVIDERS_CACHE_TTL_S:
+                return copy.deepcopy(cached)
+    payload = {
+        "providers": _providers.detect_providers(probe_local=True),
+        "models": list(_providers.PROVIDER_MODELS.values()),
+    }
+    with _PROVIDERS_CACHE_LOCK:
+        _PROVIDERS_CACHE["data"] = payload
+        _PROVIDERS_CACHE["ts"] = time.monotonic()
+    return copy.deepcopy(payload)
+
+
+def _invalidate_skills_audit_cache():
+    """Drop the /api/skills/audit TTL cache right after proposal mutations."""
+    with _SKILLS_AUDIT_CACHE_LOCK:
+        _SKILLS_AUDIT_CACHE["ts"] = 0.0
+        _SKILLS_AUDIT_CACHE["data"] = None
+
+
+def _get_skills_audit_cached(refresh=False):
+    """/api/skills/audit payload behind a short TTL cache: the audit walks the
+    skill tree and the recall index, which the sidebar boot fetch should not
+    trigger more than once per TTL."""
+    if not refresh:
+        with _SKILLS_AUDIT_CACHE_LOCK:
+            cached = _SKILLS_AUDIT_CACHE["data"]
+            if cached is not None and (time.monotonic() - _SKILLS_AUDIT_CACHE["ts"]) < _SKILLS_AUDIT_CACHE_TTL_S:
+                return copy.deepcopy(cached)
+    payload = _curator.audit_skills(repo_dir=ROOT, recall_index=_get_recall_index())
+    with _SKILLS_AUDIT_CACHE_LOCK:
+        _SKILLS_AUDIT_CACHE["data"] = payload
+        _SKILLS_AUDIT_CACHE["ts"] = time.monotonic()
+    return copy.deepcopy(payload)
+
+
 # --- HTTP handler ---------------------------------------------------------------------
 
 
@@ -11904,7 +12370,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
     server_version = "WolfeDen/1.0"
 
     def log_message(self, fmt, *args):
-        sys.stderr.write("%s - %s\n" % (self.address_string(), fmt % args))
+        ts = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime())
+        sys.stderr.write("[%s] %s - %s\n" % (ts, self.address_string(), fmt % args))
 
     def _send(self, status, body, content_type="application/json; charset=utf-8", cache_control="no-store"):
         self.send_response(status)
@@ -12208,10 +12675,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self._json(200, {"meta": meta, "items": items, "total": total})
                 return
         if path == "/api/providers" and len(parts) == 2:
-            self._json(200, {
-                "providers": _providers.detect_providers(probe_local=True),
-                "models": list(_providers.PROVIDER_MODELS.values()),
-            })
+            refresh = query.get("refresh", [""])[0].strip().lower() in ("1", "true", "yes")
+            self._json(200, _get_providers_cached(refresh=refresh))
             return
         if path == "/api/profiles" and len(parts) == 2:
             self._json(200, _providers.load_profiles_state())
@@ -12543,7 +13008,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             self._json(200, _memory.get_memory_state())
             return
         if path == "/api/skills/audit" and len(parts) == 3:
-            self._json(200, _curator.audit_skills(repo_dir=ROOT, recall_index=_get_recall_index()))
+            refresh = query.get("refresh", [""])[0].strip().lower() in ("1", "true", "yes")
+            self._json(200, _get_skills_audit_cached(refresh=refresh))
             return
         if path == "/api/skills/proposals" and len(parts) == 3:
             st_f = query.get("status", ["pending"])[0]
@@ -13435,6 +13901,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             except ValueError as exc:
                 self._json(400, {"error": str(exc)})
                 return
+            _invalidate_skills_audit_cache()
             self._json(200, {"ok": True, "proposal": prop})
             return
         if len(parts) == 5 and parts[:3] == ["api", "skills", "proposals"] and parts[4] == "reject":
@@ -13443,6 +13910,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             except LookupError as exc:
                 self._json(404, {"error": str(exc)})
                 return
+            _invalidate_skills_audit_cache()
             self._json(200, {"ok": True, "proposal": prop})
             return
         if path == "/api/schedules" and len(parts) == 2:
@@ -17065,6 +17533,20 @@ def _execute_launch(payload, *, skip_alpha_upsert=False):
 class WolfeDenServer(ThreadingHTTPServer):
     allow_reuse_address = False
     daemon_threads = True
+    # ngrok plus the sidebar's burst of boot fetches can queue many connections
+    # at once; the default backlog of 5 drops the excess, which surfaces as
+    # intermittent 502 ERR_NGROK_8012 through the tunnel.
+    request_queue_size = 128
+
+    def handle_error(self, request, client_address):
+        # A client hanging up mid-request (browser navigation, ngrok retrying
+        # a dropped connection) is routine: do not flood stderr with tracebacks.
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)):
+            return
+        if isinstance(exc, OSError) and getattr(exc, "winerror", None) in (10053, 10054):
+            return
+        super().handle_error(request, client_address)
 
 
 def main(argv=None):
@@ -17098,9 +17580,6 @@ def main(argv=None):
         _get_pr_monitor().start()
     global _NGROK_PORT
     _NGROK_PORT = args.port
-    init_cfg = _read_wolfeden_config()
-    if not DEMO_MODE and init_cfg.get("ngrok_enabled"):
-        _start_ngrok(args.port, init_cfg)
     server = WolfeDenServer((args.host, args.port), WolfeDenHandler)
     global _SERVER_HOST, _SERVER_PORT
     try:
@@ -17110,6 +17589,11 @@ def main(argv=None):
     except (TypeError, ValueError):
         _SERVER_HOST = str(args.host or "127.0.0.1")
         _SERVER_PORT = int(args.port or 4100)
+    # Start ngrok only after the port is bound: a failed bind must not leave a
+    # public tunnel (or an orphan) pointing at a server that never listens.
+    init_cfg = _read_wolfeden_config()
+    if not DEMO_MODE and init_cfg.get("ngrok_enabled"):
+        _start_ngrok(_SERVER_PORT, init_cfg)
     print("WolfeDen listening on http://%s:%d" % (args.host, _SERVER_PORT), flush=True)
     try:
         server.serve_forever()

@@ -8,10 +8,39 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/dion-hagan/wolfepack/packages/howl/internal/config"
 )
+
+// maxServerLogBytes is the size at which `howl den start` rotates a server log.
+const maxServerLogBytes = 10 * 1024 * 1024 // 10 MB
+
+// rotateLogIfOversized moves an oversized log to path+".1" so a fresh server
+// run starts from an empty log. Best-effort: rotation problems never block start.
+func rotateLogIfOversized(path string, maxBytes int64) {
+	info, err := os.Stat(path)
+	if err != nil || info.Size() <= maxBytes {
+		return
+	}
+	_ = os.Remove(path + ".1")
+	_ = os.Rename(path, path+".1")
+}
+
+// ngrokPIDPath is where WolfeDen records the PID of its ngrok tunnel process
+// (~/.claude/wolfeden-ngrok.pid, honouring CLAUDE_HOME like config.ResolvePaths).
+func ngrokPIDPath() string {
+	home := strings.TrimSpace(os.Getenv("CLAUDE_HOME"))
+	if home == "" {
+		h, err := os.UserHomeDir()
+		if err != nil || h == "" {
+			h = "."
+		}
+		home = filepath.Join(h, ".claude")
+	}
+	return filepath.Join(home, "wolfeden-ngrok.pid")
+}
 
 // Status describes live WolfeDen health & config.
 type Status struct {
@@ -126,8 +155,12 @@ func Start(paths config.Paths, listenHost string, port int, defaultCwd string, e
 	}
 
 	_ = os.MkdirAll(paths.ClaudeHome, 0o755)
-	stdoutLog, _ := os.OpenFile(filepath.Join(paths.ClaudeHome, "wolfeden-server.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
-	stderrLog, _ := os.OpenFile(filepath.Join(paths.ClaudeHome, "wolfeden-server.err.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	stdoutPath := filepath.Join(paths.ClaudeHome, "wolfeden-server.log")
+	stderrPath := filepath.Join(paths.ClaudeHome, "wolfeden-server.err.log")
+	rotateLogIfOversized(stdoutPath, maxServerLogBytes)
+	rotateLogIfOversized(stderrPath, maxServerLogBytes)
+	stdoutLog, _ := os.OpenFile(stdoutPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	stderrLog, _ := os.OpenFile(stderrPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
 
 	cmd := exec.Command(pyBin, args...)
 	cmd.Dir = filepath.Dir(serverPy)

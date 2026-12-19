@@ -21,7 +21,7 @@ function Test-WolfeDenUp {
         [string]$FallbackUrl = ""
     )
     try {
-        $resp = Invoke-WebRequest -Uri $Url -UseBasicParsing -TimeoutSec 3 -ErrorAction Stop
+        $resp = Invoke-WebRequest -Uri $Url -UseBasicParsing -TimeoutSec 4 -ErrorAction Stop
         return ($resp.StatusCode -ge 200 -and $resp.StatusCode -lt 400)
     } catch {
         $statusCode = $null
@@ -32,7 +32,7 @@ function Test-WolfeDenUp {
         } catch { }
         if ($statusCode -eq 404 -and $FallbackUrl) {
             try {
-                $fb = Invoke-WebRequest -Uri $FallbackUrl -UseBasicParsing -TimeoutSec 3 -ErrorAction Stop
+                $fb = Invoke-WebRequest -Uri $FallbackUrl -UseBasicParsing -TimeoutSec 4 -ErrorAction Stop
                 return ($fb.StatusCode -ge 200 -and $fb.StatusCode -lt 400)
             } catch {
                 return $false
@@ -40,6 +40,45 @@ function Test-WolfeDenUp {
         }
         return $false
     }
+}
+
+function Test-WolfeDenUpWithRetry {
+    param(
+        [string]$Url,
+        [string]$FallbackUrl = ""
+    )
+    # Two attempts before treating server.py as wedged: a cold Python boot can
+    # legitimately take longer than a single probe window.
+    for ($attempt = 1; $attempt -le 2; $attempt++) {
+        if (Test-WolfeDenUp -Url $Url -FallbackUrl $FallbackUrl) {
+            return $true
+        }
+        if ($attempt -lt 2) {
+            Start-Sleep -Milliseconds 500
+        }
+    }
+    return $false
+}
+
+function Rotate-LogIfOversized {
+    param(
+        [string]$Path,
+        [int]$MaxBytes = 10485760
+    )
+    # Start-Process -RedirectStandard* truncates its target; rotating an
+    # oversized log first keeps the previous run's diagnostics on disk.
+    try {
+        if (Test-Path -LiteralPath $Path) {
+            $len = (Get-Item -LiteralPath $Path -ErrorAction Stop).Length
+            if ($len -gt $MaxBytes) {
+                $rotated = "$Path.1"
+                if (Test-Path -LiteralPath $rotated) {
+                    Remove-Item -LiteralPath $rotated -Force -ErrorAction SilentlyContinue
+                }
+                Move-Item -LiteralPath $Path -Destination $rotated -Force -ErrorAction Stop
+            }
+        }
+    } catch { }
 }
 
 function Format-ProcessArg {
@@ -55,7 +94,7 @@ $healthHost = if ($ListenHost -eq "0.0.0.0" -or -not $ListenHost) { "127.0.0.1" 
 $healthUrl = "http://${healthHost}:${Port}/api/health"
 $fallbackHealthUrl = "http://${healthHost}:${Port}/api/config"
 
-if (-not (Test-WolfeDenUp -Url $healthUrl -FallbackUrl $fallbackHealthUrl)) {
+if (-not (Test-WolfeDenUpWithRetry -Url $healthUrl -FallbackUrl $fallbackHealthUrl)) {
     $py = Get-Command python -ErrorAction SilentlyContinue
     if (-not $py) {
         $py = Get-Command py -ErrorAction SilentlyContinue
@@ -79,12 +118,34 @@ if (-not (Test-WolfeDenUp -Url $healthUrl -FallbackUrl $fallbackHealthUrl)) {
         }
     } catch { }
 
+    # An ngrok tunnel orphaned by the wedged server would keep holding the
+    # public URL. Stop it via the PID file WolfeDen wrote, but only when the
+    # PID is still an ngrok process, so a recycled PID is never harmed.
+    try {
+        $ngrokPidFile = Join-Path $env:USERPROFILE ".claude\wolfeden-ngrok.pid"
+        if (Test-Path -LiteralPath $ngrokPidFile) {
+            $ngrokPidRaw = Get-Content -LiteralPath $ngrokPidFile -ErrorAction SilentlyContinue | Select-Object -First 1
+            $ngrokPid = 0
+            if ($ngrokPidRaw -and [int]::TryParse($ngrokPidRaw.Trim(), [ref]$ngrokPid) -and $ngrokPid -gt 0) {
+                $ngrokProc = Get-CimInstance Win32_Process -Filter "ProcessId = $ngrokPid" -ErrorAction SilentlyContinue
+                if ($ngrokProc -and $ngrokProc.Name -like "ngrok*") {
+                    Stop-Process -Id $ngrokPid -Force -ErrorAction SilentlyContinue
+                }
+                if (-not $ngrokProc -or $ngrokProc.Name -like "ngrok*") {
+                    Remove-Item -LiteralPath $ngrokPidFile -Force -ErrorAction SilentlyContinue
+                }
+            }
+        }
+    } catch { }
+
     $stateDir = Join-Path $env:USERPROFILE ".claude"
     if (-not (Test-Path -LiteralPath $stateDir)) {
         New-Item -ItemType Directory -Path $stateDir -Force | Out-Null
     }
     $stdoutLog = Join-Path $stateDir "wolfeden-server.log"
     $stderrLog = Join-Path $stateDir "wolfeden-server.err.log"
+    Rotate-LogIfOversized -Path $stderrLog
+    Rotate-LogIfOversized -Path $stdoutLog
 
     $serverScript = Join-Path $PSScriptRoot "server.py"
     $rawArgs = @()
