@@ -6268,6 +6268,279 @@ table.usage-table tr:last-child td { border-bottom: none; }
 }
 .sidebar-reconnect-retry:hover { background: rgba(245, 158, 11, 0.36); }
 .sidebar-reconnect-retry:disabled { opacity: 0.6; cursor: default; }
+/* Queue #3: Track 2 — Health Cockpit strip + Beads DAG board */
+.cockpit-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+  font-size: 12px;
+}
+.cockpit-badge {
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  padding: 3px 10px;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-family: inherit;
+  flex-shrink: 0;
+}
+.cockpit-badge.healthy { color: var(--ok); border-color: rgba(107, 196, 140, 0.45); background: rgba(107, 196, 140, 0.12); }
+.cockpit-badge.attention { color: var(--warn); border-color: rgba(232, 184, 92, 0.45); background: rgba(232, 184, 92, 0.12); }
+.cockpit-badge.degraded { color: var(--claude); border-color: rgba(232, 156, 82, 0.5); background: rgba(232, 156, 82, 0.14); }
+.cockpit-badge.critical { color: #f5b9b6; border-color: rgba(228, 116, 112, 0.55); background: rgba(228, 116, 112, 0.16); }
+.cockpit-counters { color: var(--muted); font-size: 11.5px; white-space: nowrap; }
+.cockpit-pill {
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 3px 9px;
+  font-size: 11px;
+  background: var(--surface-2);
+  color: var(--muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+button.cockpit-pill { cursor: pointer; font-family: inherit; }
+button.cockpit-pill:hover { border-color: var(--border-strong); color: var(--text); }
+.cockpit-pill.blocked { color: #f5b9b6; border-color: rgba(228, 116, 112, 0.5); background: rgba(228, 116, 112, 0.13); }
+.cockpit-pill.approvals { color: var(--warn); border-color: rgba(232, 184, 92, 0.5); background: rgba(232, 184, 92, 0.12); }
+.cockpit-pill.pr-ci.warn { color: var(--warn); border-color: rgba(232, 184, 92, 0.5); }
+.cockpit-pill.guard.warn { color: var(--warn); border-color: rgba(232, 184, 92, 0.5); }
+.cockpit-pill.guard.critical { color: #f5b9b6; border-color: rgba(228, 116, 112, 0.55); }
+.cockpit-pill.beads-jump {
+  color: var(--deepseek);
+  border-color: rgba(100, 189, 214, 0.45);
+  background: rgba(100, 189, 214, 0.1);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.cockpit-bd-banner {
+  display: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 12px;
+  border-bottom: 1px solid rgba(245, 158, 11, 0.4);
+  background: rgba(245, 158, 11, 0.12);
+  color: #fde68a;
+  font-size: 11.5px;
+}
+.cockpit-bd-banner-text { flex: 1; min-width: 0; line-height: 1.45; }
+.cockpit-bd-banner-text code {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  background: rgba(0, 0, 0, 0.3);
+  border: 1px solid rgba(245, 158, 11, 0.3);
+  border-radius: 5px;
+  padding: 1px 5px;
+}
+.tasks-mode-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  flex-shrink: 0;
+}
+.tasks-mode-tab {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  border-radius: 7px;
+  padding: 4px 10px;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  font-family: inherit;
+  white-space: nowrap;
+}
+.tasks-mode-tab:hover { color: var(--text); }
+.tasks-mode-tab.active { background: var(--surface-2); color: var(--claude); }
+/* Beads mode hides the kanban via the view class: renderTasks() owns inline
+   display on #kanbanBoard, so a class rule with !important is the safe toggle. */
+.tasks-view.beads-mode #kanbanBoard { display: none !important; }
+.tasks-view.beads-mode #tasksArchivedList { display: none !important; }
+.beads-board-panel { display: none; flex: 1; min-height: 0; flex-direction: column; gap: 10px; }
+.tasks-view.beads-mode .beads-board-panel { display: flex; }
+.beads-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.beads-toolbar .filter-select { flex: 0 1 200px; }
+.beads-filter-tabs { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.beads-filter-tab {
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--muted);
+  border-radius: 8px;
+  padding: 4px 10px;
+  font-size: 11.5px;
+  cursor: pointer;
+  font-family: inherit;
+  white-space: nowrap;
+}
+.beads-filter-tab:hover { color: var(--text); border-color: var(--border-strong); }
+.beads-filter-tab.active {
+  color: var(--claude);
+  border-color: rgba(232, 156, 82, 0.55);
+  background: rgba(232, 156, 82, 0.12);
+  font-weight: 600;
+}
+#beadsBoardNotice { display: none; }
+#beadsBoardNotice.show { display: block; }
+.beads-notice-card {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(245, 158, 11, 0.4);
+  background: rgba(245, 158, 11, 0.1);
+  color: #fde68a;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.beads-notice-card code { font-family: var(--mono); font-size: 11px; }
+.beads-notice-card.error { border-color: rgba(228, 116, 112, 0.45); background: rgba(228, 116, 112, 0.1); color: #f5b9b6; }
+.beads-cards-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow-y: auto;
+  flex: 1;
+  min-height: 0;
+  padding-right: 2px;
+}
+.beads-empty {
+  padding: 26px;
+  text-align: center;
+  color: var(--dim);
+  font-size: 12.5px;
+  border: 1px dashed var(--border);
+  border-radius: 10px;
+}
+.bead-card {
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  background: var(--surface);
+  padding: 9px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.bead-card:hover { border-color: var(--border-strong); }
+.bead-card-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.bead-id { font-family: var(--mono); font-size: 11px; color: var(--dim); flex-shrink: 0; }
+.bead-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+}
+.bead-priority {
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 700;
+  border-radius: 6px;
+  padding: 1px 6px;
+  border: 1px solid var(--border-strong);
+  color: var(--muted);
+  background: var(--surface-2);
+  flex-shrink: 0;
+}
+.bead-priority.p0 { color: #f5b9b6; border-color: rgba(228, 116, 112, 0.6); background: rgba(228, 116, 112, 0.16); }
+.bead-priority.p1 { color: var(--claude); border-color: rgba(232, 156, 82, 0.55); background: rgba(232, 156, 82, 0.14); }
+.bead-priority.p2 { color: var(--warn); border-color: rgba(232, 184, 92, 0.5); background: rgba(232, 184, 92, 0.12); }
+.bead-priority.p3 { color: var(--deepseek); border-color: rgba(100, 189, 214, 0.45); background: rgba(100, 189, 214, 0.1); }
+.bead-priority.p4 { color: var(--dim); }
+.bead-status {
+  font-size: 10.5px;
+  border-radius: 999px;
+  padding: 1px 8px;
+  border: 1px solid var(--border);
+  color: var(--muted);
+  background: var(--surface-2);
+  flex-shrink: 0;
+}
+.bead-status.in-progress { color: var(--deepseek); border-color: rgba(100, 189, 214, 0.45); }
+.bead-status.blocked { color: #f5b9b6; border-color: rgba(228, 116, 112, 0.5); }
+.bead-status.closed { color: var(--dim); opacity: 0.8; }
+.bead-deps-row { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; font-size: 11px; color: var(--dim); }
+.bead-dep-chip {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 0 6px;
+  color: var(--muted);
+  background: var(--surface-2);
+}
+.bead-threads-row { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.bead-thread-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 1px 8px;
+  font-size: 10.5px;
+  cursor: pointer;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-family: inherit;
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bead-thread-pill:hover { border-color: var(--border-strong); color: var(--text); }
+.bead-thread-role { color: var(--dim); font-size: 9.5px; text-transform: uppercase; letter-spacing: 0.03em; }
+.bead-thread-pill.running { color: var(--ok); border-color: rgba(107, 196, 140, 0.45); }
+.bead-thread-pill.blocked { color: #f5b9b6; border-color: rgba(228, 116, 112, 0.5); }
+.bead-thread-pill.done { color: var(--dim); }
+.bead-thread-pill.error { color: var(--claude); border-color: rgba(232, 156, 82, 0.5); }
+.bead-thread-pill.idle { color: var(--muted); }
+.bead-pr-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 1px 9px;
+  font-size: 10.5px;
+  background: var(--surface-2);
+  color: var(--muted);
+  text-decoration: none;
+  font-family: var(--mono);
+}
+a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
+.bead-pr-pill.pass { color: var(--ok); border-color: rgba(107, 196, 140, 0.45); }
+.bead-pr-pill.fail { color: #f5b9b6; border-color: rgba(228, 116, 112, 0.5); }
+.bead-pr-pill.pending { color: var(--warn); border-color: rgba(232, 184, 92, 0.5); }
+.bead-actions-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.bead-action {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 11px;
+  padding: 3px 9px;
+  cursor: pointer;
+  font-family: inherit;
+}
+.bead-action:hover { color: var(--text); border-color: var(--border-strong); }
+.bead-action:disabled { opacity: 0.55; cursor: default; }
+.bead-action.dispatch { color: var(--claude); border-color: rgba(232, 156, 82, 0.45); }
+.bead-action.close { margin-left: auto; }
 </style>
 </head>
 <body>
@@ -6390,6 +6663,19 @@ table.usage-table tr:last-child td { border-bottom: none; }
     </button>
     <div class="project-ctx-bar" id="projectContextHeader" style="display:none" role="region" aria-label="Active Project Context"></div>
     <div class="stack-proposal-banner" id="stackProposalBanner" style="display:none" role="region" aria-label="Model Stack Proposal"></div>
+    <div class="cockpit-strip" id="cockpitHealthStrip" role="region" aria-label="Pack Health Cockpit">
+      <button class="cockpit-badge healthy" id="cockpitHealthBadge" type="button" title="Overall Pack Health — click to refresh">Healthy</button>
+      <span class="cockpit-counters" id="cockpitPackCounters">0 Alphas &middot; 0 Betas &middot; 0 Pups running</span>
+      <button class="cockpit-pill blocked" id="cockpitBlockedPill" type="button" style="display:none" title="Jump to blocked thread">0 Blocked</button>
+      <button class="cockpit-pill approvals" id="cockpitApprovalsPill" type="button" style="display:none" title="Open pending approvals">0 Approvals</button>
+      <span class="cockpit-pill pr-ci" id="cockpitPrCiPill" title="PR / CI status">PR/CI: 0</span>
+      <span class="cockpit-pill guard" id="cockpitGuardPill" title="Workload Guard status">Guard: OK</span>
+      <button class="cockpit-pill beads-jump" id="cockpitOpenBeadsBtn" type="button" title="Open Beads DAG board">Beads DAG <span class="count-pill" id="cockpitReadyCountPill" style="display:none">0</span></button>
+    </div>
+    <div class="cockpit-bd-banner" id="cockpitBdBanner" role="status" style="display:none">
+      <span class="cockpit-bd-banner-text" id="cockpitBdBannerText">Beads (<code>bd</code>) CLI not detected on PATH. Install with <code>go install github.com/gastownhall/beads/cmd/bd@latest</code> — live pack, PR/CI &amp; approval telemetry remain active.</span>
+      <button class="btn-ghost" id="cockpitBdBannerDismiss" type="button" style="font-size:11px;padding:2px 8px">Dismiss</button>
+    </div>
     <header class="header" id="threadHeader" style="display:none">
       <div class="header-left">
         <div class="header-title" id="hdrTitle"></div>
@@ -6617,6 +6903,10 @@ table.usage-table tr:last-child td { border-bottom: none; }
           <h1>Pack Tasks</h1>
           <p>Blocked &middot; Queued &middot; In-Progress &middot; Ready (to merge) &middot; Done (stays in Done 24h before archiving)</p>
         </div>
+        <div class="tasks-mode-tabs" id="tasksModeTabs" role="tablist" aria-label="Tasks View Mode">
+          <button class="tasks-mode-tab active" type="button" data-tasks-mode="beads" role="tab" aria-selected="true">Beads DAG</button>
+          <button class="tasks-mode-tab" type="button" data-tasks-mode="kanban" role="tab" aria-selected="false">Pack Kanban</button>
+        </div>
         <div class="tasks-actions">
           <input class="search-input" id="taskSearchInput" type="search" placeholder="Filter tasks..." style="width:180px">
           <button class="btn-ghost" id="syncTasksBtn" type="button" title="Pull open and recently merged PRs from GitHub" style="font-size:12px;padding:5px 10px">Sync PRs</button>
@@ -6626,6 +6916,23 @@ table.usage-table tr:last-child td { border-bottom: none; }
       </div>
 
       <div class="tasks-overload-banner" id="tasksOverloadBanner" style="display:none"></div>
+
+      <div class="beads-board-panel" id="beadsBoardPanel">
+        <div class="beads-toolbar" id="beadsToolbar">
+          <select class="filter-select" id="beadsProjectSelect" aria-label="Beads project"></select>
+          <div class="beads-filter-tabs" id="beadsFilterTabs" role="tablist" aria-label="Beads filter">
+            <button class="beads-filter-tab active" type="button" data-beads-filter="ready" role="tab" aria-selected="true">Ready</button>
+            <button class="beads-filter-tab" type="button" data-beads-filter="in_progress" role="tab" aria-selected="false">In Progress</button>
+            <button class="beads-filter-tab" type="button" data-beads-filter="blocked" role="tab" aria-selected="false">Blocked</button>
+            <button class="beads-filter-tab" type="button" data-beads-filter="all" role="tab" aria-selected="false">All</button>
+            <button class="beads-filter-tab" type="button" data-beads-filter="closed" role="tab" aria-selected="false">Closed</button>
+          </div>
+          <button class="btn-ghost" id="refreshBeadsBtn" type="button" title="Refresh the beads board" style="font-size:12px;padding:5px 10px">Refresh</button>
+          <button class="btn-new" id="openNewBeadModalBtn" type="button" style="margin-left:auto">+ New Bead</button>
+        </div>
+        <div id="beadsBoardNotice" role="status"></div>
+        <div class="beads-cards-grid" id="beadsCardList"></div>
+      </div>
 
       <div class="kanban-board" id="kanbanBoard">
         <div class="kanban-col" data-status="blocked">
@@ -8355,6 +8662,92 @@ table.usage-table tr:last-child td { border-bottom: none; }
   <button class="row-menu-item" id="hdrHandoffBtn" type="button" role="menuitem" title="Fork or handoff into a fresh thread">Fork / Handoff to new thread&hellip;</button>
 </div>
 
+<div class="modal-backdrop" id="newBeadModal">
+  <div class="modal" style="max-width:520px">
+    <div class="modal-head">
+      <h3>New Bead</h3>
+      <button class="btn-ghost" id="closeNewBeadModalBtn" type="button">Close</button>
+    </div>
+    <div class="error-banner" id="newBeadError"></div>
+    <div class="field">
+      <label for="newBeadTitle">Title</label>
+      <input id="newBeadTitle" type="text" maxlength="140" placeholder="Short summary of the work item...">
+    </div>
+    <div class="field">
+      <label for="newBeadDesc">Description</label>
+      <textarea id="newBeadDesc" rows="3" placeholder="Context, acceptance criteria, links..."></textarea>
+    </div>
+    <div class="field-grid">
+      <div class="field">
+        <label for="newBeadPriority">Priority</label>
+        <select id="newBeadPriority">
+          <option value="0">P0 — critical</option>
+          <option value="1">P1 — high</option>
+          <option value="2" selected>P2 — normal</option>
+          <option value="3">P3 — low</option>
+          <option value="4">P4 — backlog</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="newBeadLabels">Labels (comma-separated)</label>
+        <input id="newBeadLabels" type="text" placeholder="ui, track2...">
+      </div>
+    </div>
+    <div class="field">
+      <label for="newBeadDeps">Depends on (comma-separated bead ids)</label>
+      <input id="newBeadDeps" type="text" placeholder="bd-0001, bd-0002...">
+    </div>
+    <div class="modal-actions">
+      <button class="btn-ghost" id="cancelNewBeadBtn" type="button">Cancel</button>
+      <button class="btn-send" id="submitNewBeadBtn" type="button">Create Bead</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="linkBeadPrModal">
+  <div class="modal" style="max-width:480px">
+    <div class="modal-head">
+      <h3>Link PR to Bead</h3>
+      <button class="btn-ghost" id="closeLinkBeadPrModalBtn" type="button">Close</button>
+    </div>
+    <input id="linkBeadPrId" type="hidden" value="">
+    <div class="error-banner" id="linkBeadPrError"></div>
+    <div class="field-grid">
+      <div class="field">
+        <label for="linkBeadPrNumber">PR number</label>
+        <input id="linkBeadPrNumber" type="number" min="1" placeholder="42">
+      </div>
+      <div class="field">
+        <label for="linkBeadPrCi">CI status</label>
+        <select id="linkBeadPrCi">
+          <option value="pass">pass</option>
+          <option value="fail">fail</option>
+          <option value="pending" selected>pending</option>
+          <option value="unknown">unknown</option>
+        </select>
+      </div>
+    </div>
+    <div class="field">
+      <label for="linkBeadPrUrl">PR URL</label>
+      <input id="linkBeadPrUrl" type="text" placeholder="https://github.com/o/r/pull/42">
+    </div>
+    <div class="field-grid">
+      <div class="field">
+        <label for="linkBeadPrRepo">Repo (owner/name)</label>
+        <input id="linkBeadPrRepo" type="text" placeholder="o/r">
+      </div>
+      <div class="field">
+        <label for="linkBeadPrBranch">Branch</label>
+        <input id="linkBeadPrBranch" type="text" placeholder="rowan/my-branch">
+      </div>
+    </div>
+    <div class="modal-actions">
+      <button class="btn-ghost" id="cancelLinkBeadPrBtn" type="button">Cancel</button>
+      <button class="btn-send" id="submitLinkBeadPrBtn" type="button">Link PR</button>
+    </div>
+  </div>
+</div>
+
 <script>
 (function () {
   const QUEUE_LS_KEY = "wolfeden_msg_queues_v1";
@@ -10032,6 +10425,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
     }
     if (isTasks) {
       fetchTasks();
+      if (window._onTasksViewOpened) window._onTasksViewOpened();
     } else if (isProjects) {
       fetchProjects();
     } else if (isSchedules) {
@@ -15093,6 +15487,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
       state.restartPollTimer = null;
     }
     state.serverRestarting = false;
+    if (el.hdrRestartBtn) el.hdrRestartBtn.disabled = false;
     clearSidebarReconnectError("restart");
     reconnectSidebarEvents();
     Promise.resolve()
@@ -15101,6 +15496,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
       .then(function () { return fetchBgTasks(); })
       .then(function () {
         if (state.drawerOpen && state.drawerTab === "terminal") renderDrawerTerminalLiveList();
+        if (window._fetchCockpitHealth) window._fetchCockpitHealth();
       })
       .catch(function () {});
   }
@@ -23693,11 +24089,707 @@ table.usage-table tr:last-child td { border-bottom: none; }
 
     // Light background badge refresh on startup, staggered behind the critical
     // boot fetches so the first paint does not fan out extra connections.
+    // This block's exact shape is pinned by the staggered-boot contract regex in
+    // tests/test_wolfeden_502_ngrok.py, so the cockpit strip refresh gets its
+    // own one-shot timer below instead of a line appended inside here.
     setTimeout(function () {
       fetchSchedules();
       fetchMemoryAndSkills();
     }, 350);
   })();
+
+  // Cockpit strip boot refresh: one-shot and staggered behind the light badges
+  // above so the first paint never fans out extra connections. Not recurring;
+  // the existing usage poll and switchView("tasks") keep it fresh afterwards.
+  setTimeout(function () {
+    if (window._fetchCockpitHealth) window._fetchCockpitHealth();
+  }, 550);
+
+  // -- Queue #3 / Track 2: Health Cockpit strip + Beads DAG board controller --------
+  // Self-contained: reads /api/cockpit/health and /api/beads, renders the top
+  // health strip and the beads board inside #tasksView, and wires the quick
+  // actions (jump-to-blocked, approvals drawer, dispatch-to-beta, link PR,
+  // close bead, new bead). Every server-supplied value is escaped with esc().
+  const COCKPIT_BD_BANNER_LS_KEY = "wolfeden_cockpit_bd_banner_v1";
+  const cockpit = {
+    snapshot: null,
+    bdBannerDismissed: (function () {
+      try { return localStorage.getItem(COCKPIT_BD_BANNER_LS_KEY) === "1"; } catch (_) { return false; }
+    })(),
+    tasksMode: "beads",
+    beadsFilter: "ready",
+    beadsItems: [],
+    beadsProjectId: "",
+  };
+
+  function $cid(id) { return document.getElementById(id); }
+
+  function beadFieldVal(id) {
+    const f = $cid(id);
+    return f && typeof f.value === "string" ? f.value.trim() : "";
+  }
+
+  function beadFieldShowError(id, msg) {
+    const e = $cid(id);
+    if (!e) return;
+    e.textContent = msg;
+    e.classList.add("show");
+  }
+
+  function beadNotice(msg, kind) {
+    const notice = $cid("beadsBoardNotice");
+    if (!notice) return;
+    if (!msg) {
+      notice.classList.remove("show");
+      notice.innerHTML = "";
+      return;
+    }
+    notice.innerHTML = '<div class="beads-notice-card' + (kind === "error" ? " error" : "") + '">' + msg + "</div>";
+    notice.classList.add("show");
+  }
+
+  function resolveBeadsProjectId() {
+    if (state.activeProjectId) return String(state.activeProjectId);
+    const sel = $cid("beadsProjectSelect");
+    if (sel && sel.value) return String(sel.value);
+    const projs = Array.isArray(state.projects) ? state.projects : [];
+    for (const p of projs) {
+      if (p && p.id) return String(p.id);
+    }
+    return "";
+  }
+
+  function syncBeadsProjectSelect() {
+    const sel = $cid("beadsProjectSelect");
+    if (!sel) return;
+    const projs = (Array.isArray(state.projects) ? state.projects : []).filter(function (p) { return p && p.id; });
+    const sig = projs.map(function (p) { return String(p.id); }).join("|");
+    if (sel.dataset.sig !== sig) {
+      sel.replaceChildren();
+      for (const p of projs) {
+        const opt = document.createElement("option");
+        opt.value = String(p.id);
+        opt.textContent = String(p.name || p.slug || p.id);
+        sel.appendChild(opt);
+      }
+      sel.dataset.sig = sig;
+    }
+    const desired = resolveBeadsProjectId();
+    const wanted = projs.some(function (p) { return String(p.id) === desired; }) ? desired : "";
+    if (wanted) {
+      if (sel.value !== wanted) sel.value = wanted;
+    } else if (!sel.value && projs.length) {
+      sel.value = projs.some(function (p) { return String(p.id) === cockpit.beadsProjectId; })
+        ? cockpit.beadsProjectId
+        : String(projs[0].id);
+    }
+  }
+
+  function renderCockpitStrip(snap) {
+    const health = (snap && snap.health) || {};
+    const known = ["healthy", "attention", "degraded", "critical"];
+    let status = String(health.status || "").toLowerCase();
+    if (known.indexOf(status) < 0) status = "healthy";
+    const labels = { healthy: "Healthy", attention: "Attention", degraded: "Degraded", critical: "Critical" };
+    const badge = $cid("cockpitHealthBadge");
+    if (badge) {
+      badge.className = "cockpit-badge " + status;
+      badge.textContent = labels[status];
+      const alerts = Array.isArray(health.alerts) ? health.alerts : [];
+      badge.title = alerts.length
+        ? alerts.map(function (a) { return (a && a.message) || ""; }).filter(Boolean).join("\n")
+        : "Overall Pack Health — click to refresh";
+    }
+    const pack = (snap && snap.pack) || {};
+    const counters = $cid("cockpitPackCounters");
+    if (counters) {
+      counters.textContent = (pack.active_alphas || 0) + " Alphas · "
+        + (pack.active_betas || 0) + " Betas · "
+        + (pack.active_pups || 0) + " Pups running";
+    }
+    const blockedPill = $cid("cockpitBlockedPill");
+    if (blockedPill) {
+      const blockedThreads = Array.isArray(pack.blocked_threads) ? pack.blocked_threads : [];
+      const first = blockedThreads.length && blockedThreads[0] ? String(blockedThreads[0].id || "") : "";
+      if ((pack.blocked_count || 0) > 0) {
+        blockedPill.style.display = "";
+        blockedPill.textContent = pack.blocked_count + " Blocked";
+        blockedPill.dataset.threadId = first;
+      } else {
+        blockedPill.style.display = "none";
+        blockedPill.dataset.threadId = "";
+      }
+    }
+    const approvalsPill = $cid("cockpitApprovalsPill");
+    if (approvalsPill) {
+      if ((pack.pending_approvals_count || 0) > 0) {
+        approvalsPill.style.display = "";
+        approvalsPill.textContent = pack.pending_approvals_count + " Approvals";
+      } else {
+        approvalsPill.style.display = "none";
+      }
+    }
+    const prCi = (snap && snap.pr_ci) || {};
+    const prPill = $cid("cockpitPrCiPill");
+    if (prPill) {
+      const total = prCi.total_bound || 0;
+      let text;
+      if (!total) {
+        text = "PR/CI: 0";
+      } else {
+        const bits = [];
+        if (prCi.passing_count) bits.push(prCi.passing_count + " pass");
+        if (prCi.failing_count) bits.push(prCi.failing_count + " fail");
+        if (prCi.pending_count) bits.push(prCi.pending_count + " pending");
+        if (prCi.unknown_count) bits.push(prCi.unknown_count + " unknown");
+        text = "PR/CI: " + (bits.length ? bits.join(" · ") : total + " bound");
+      }
+      prPill.textContent = text;
+      prPill.classList.toggle("warn", (prCi.failing_count || 0) > 0);
+      prPill.title = total
+        ? total + " bound PR" + (total === 1 ? "" : "s") + " · " + (prCi.active_count || 0) + " active"
+        : "No PRs bound to threads yet";
+    }
+    const guard = (snap && snap.workload_guard) || {};
+    const guardPill = $cid("cockpitGuardPill");
+    if (guardPill) {
+      const level = String(guard.level || "ok").toLowerCase();
+      const gLabel = level === "critical" ? "Critical" : (level === "warn" ? "Warn" : "OK");
+      guardPill.textContent = "Guard: " + gLabel;
+      guardPill.classList.toggle("warn", level === "warn");
+      guardPill.classList.toggle("critical", level === "critical");
+      const tip = String(guard.summary || "") + (guard.recommendation ? "\n" + String(guard.recommendation) : "");
+      guardPill.title = tip || "Workload Guard status";
+    }
+    const dag = (snap && snap.dag) || {};
+    const readyPill = $cid("cockpitReadyCountPill");
+    if (readyPill) {
+      if (dag.available && (dag.ready_count || 0) > 0) {
+        readyPill.style.display = "";
+        readyPill.textContent = String(dag.ready_count);
+      } else {
+        readyPill.style.display = "none";
+      }
+    }
+    const banner = $cid("cockpitBdBanner");
+    const cli = (snap && snap.beads_cli) || {};
+    if (banner) {
+      banner.style.display = (cli.available === false && !cockpit.bdBannerDismissed) ? "flex" : "none";
+    }
+  }
+
+  async function fetchCockpitHealth() {
+    try {
+      const params = new URLSearchParams();
+      if (state.activeProjectId) params.set("project_id", String(state.activeProjectId));
+      const qs = params.toString();
+      const res = await fetch("/api/cockpit/health" + (qs ? "?" + qs : ""), { cache: "no-store" });
+      const data = await res.json().catch(function () { return null; });
+      if (!res.ok || !data || data.ok !== true) return;
+      cockpit.snapshot = data;
+      renderCockpitStrip(data);
+    } catch (_) { /* server unreachable: keep the last rendered strip */ }
+  }
+
+  function beadPriorityDigit(bead) {
+    const raw = String(bead && bead.priority != null ? bead.priority : "").trim();
+    const m = raw.match(/\d/);
+    return m ? m[0] : "";
+  }
+
+  function beadDepIds(bead) {
+    const out = [];
+    const seen = {};
+    for (const key of ["deps", "dependencies", "blocked_by"]) {
+      const raw = bead ? bead[key] : null;
+      if (!Array.isArray(raw)) continue;
+      for (const item of raw) {
+        let val = "";
+        if (typeof item === "string") val = item.trim();
+        else if (item && typeof item === "object") {
+          val = String(item.depends_on_id || item.bead_id || item.id || item.target || "").trim();
+        }
+        if (val && !seen[val]) { seen[val] = true; out.push(val); }
+      }
+    }
+    return out;
+  }
+
+  function threadPillClass(status) {
+    const s = String(status || "").toLowerCase();
+    return ["running", "blocked", "done", "error"].indexOf(s) >= 0 ? s : "idle";
+  }
+
+  function prPillClass(ci) {
+    const s = String(ci || "").toLowerCase();
+    return ["pass", "fail", "pending"].indexOf(s) >= 0 ? s : "";
+  }
+
+  function buildBeadCard(bead) {
+    const card = document.createElement("div");
+    card.className = "bead-card";
+    card.dataset.beadId = String(bead.id || "");
+    const we = (bead.wolfeden && typeof bead.wolfeden === "object") ? bead.wolfeden : {};
+    const threads = Array.isArray(we.threads) ? we.threads : [];
+    const pr = (we.pr && typeof we.pr === "object") ? we.pr : null;
+    const st = String(bead.status || "open").toLowerCase();
+    const closed = st === "closed";
+    const stClass = st === "in_progress" ? "in-progress" : (closed ? "closed" : (st === "blocked" ? "blocked" : "open"));
+    const priDigit = beadPriorityDigit(bead);
+
+    const priHtml = '<span class="bead-priority' + (priDigit ? " p" + priDigit : "") + '">'
+      + esc(priDigit ? "P" + priDigit : "P–") + "</span>";
+    const deps = beadDepIds(bead);
+    const depsHtml = deps.length
+      ? '<div class="bead-deps-row"><span>blocked by</span> ' + deps.map(function (d) {
+          return '<span class="bead-dep-chip">' + esc(d) + "</span>";
+        }).join("") + "</div>"
+      : "";
+    const threadsHtml = threads.length
+      ? '<div class="bead-threads-row">' + threads.map(function (t) {
+          if (!t || typeof t !== "object") return "";
+          const tid = String(t.id || "");
+          const role = t.role ? ' <span class="bead-thread-role">' + esc(t.role) + "</span>" : "";
+          return '<button class="bead-thread-pill ' + threadPillClass(t.status) + '" type="button"'
+            + ' data-beads-thread="' + esc(tid) + '" title="Open thread ' + esc(tid) + '">'
+            + esc(t.display_title || tid) + role + "</button>";
+        }).join("") + "</div>"
+      : "";
+    let prHtml = "";
+    if (pr) {
+      const ciCls = prPillClass(pr.ci_status);
+      const num = pr.pr_number ? "#" + esc(String(pr.pr_number)) : "";
+      const repo = pr.repo ? " " + esc(String(pr.repo)) : "";
+      const ci = pr.ci_status ? ' <span class="bead-pr-ci">CI ' + esc(String(pr.ci_status).toLowerCase()) + "</span>" : "";
+      const inner = num + repo + ci;
+      const url = (typeof pr.url === "string" && /^https?:\/\//i.test(pr.url.trim())) ? pr.url.trim() : "";
+      const branchTip = pr.branch ? ' title="' + esc(String(pr.branch)) + '"' : "";
+      prHtml = url
+        ? '<a class="bead-pr-pill ' + ciCls + '" href="' + esc(url) + '" target="_blank" rel="noopener noreferrer"' + branchTip + ">" + inner + "</a>"
+        : '<span class="bead-pr-pill ' + ciCls + '"' + branchTip + ">" + inner + "</span>";
+    }
+    const actionsHtml =
+      '<div class="bead-actions-row">'
+      + (closed ? "" : '<button class="bead-action dispatch" type="button" data-beads-action="dispatch" title="Dispatch this bead to a Beta">Dispatch to Beta</button>')
+      + '<button class="bead-action link-pr" type="button" data-beads-action="link-pr" title="Link a pull request to this bead">Link PR</button>'
+      + (closed ? "" : '<button class="bead-action close" type="button" data-beads-action="close" title="Close this bead">Close</button>')
+      + "</div>";
+    card.innerHTML =
+      '<div class="bead-card-head">' + priHtml
+      + '<span class="bead-id">' + esc(bead.id || "") + "</span>"
+      + '<span class="bead-title">' + esc(bead.title || "(untitled)") + "</span>"
+      + '<span class="bead-status ' + stClass + '">' + esc(st || "open") + "</span>"
+      + "</div>" + depsHtml + threadsHtml + prHtml + actionsHtml;
+    card.addEventListener("click", function (ev) {
+      const tgt = ev.target;
+      if (!tgt || typeof tgt.closest !== "function") return;
+      const threadBtn = tgt.closest("[data-beads-thread]");
+      if (threadBtn && card.contains(threadBtn)) {
+        jumpToThread(threadBtn.getAttribute("data-beads-thread"));
+        return;
+      }
+      const actionBtn = tgt.closest("[data-beads-action]");
+      if (!actionBtn || !card.contains(actionBtn)) return;
+      const action = actionBtn.getAttribute("data-beads-action");
+      if (action === "dispatch") dispatchBeadToBeta(bead, actionBtn);
+      else if (action === "link-pr") openLinkBeadPrModal(bead);
+      else if (action === "close") closeBeadById(bead, actionBtn);
+    });
+    return card;
+  }
+
+  function renderBeadsBoard() {
+    const list = $cid("beadsCardList");
+    if (!list) return;
+    const items = cockpit.beadsItems;
+    if (!items.length) {
+      const empty = document.createElement("div");
+      empty.className = "beads-empty";
+      empty.textContent = cockpit.beadsFilter === "ready"
+        ? "No ready beads — everything open is blocked or in progress."
+        : "No beads in this view.";
+      list.replaceChildren(empty);
+      return;
+    }
+    const frag = document.createDocumentFragment();
+    for (const bead of items) {
+      if (!bead || typeof bead !== "object") continue;
+      frag.appendChild(buildBeadCard(bead));
+    }
+    list.replaceChildren(frag);
+  }
+
+  async function fetchBeadsList() {
+    syncBeadsProjectSelect();
+    const pid = resolveBeadsProjectId();
+    cockpit.beadsProjectId = pid;
+    if (!pid) {
+      cockpit.beadsItems = [];
+      renderBeadsBoard();
+      beadNotice("Select a project to load its beads DAG.");
+      return;
+    }
+    const params = new URLSearchParams();
+    params.set("project_id", pid);
+    params.set("enriched", "1");
+    if (cockpit.beadsFilter === "ready") params.set("ready", "1");
+    else if (["in_progress", "blocked", "closed"].indexOf(cockpit.beadsFilter) >= 0) params.set("status", cockpit.beadsFilter);
+    try {
+      const res = await fetch("/api/beads?" + params.toString(), { cache: "no-store" });
+      const data = await res.json().catch(function () { return null; });
+      if (res.status === 503 && data && data.code === "bd_not_found") {
+        cockpit.beadsItems = [];
+        renderBeadsBoard();
+        beadNotice("<strong>Beads CLI (<code>bd</code>) not detected on the server.</strong> "
+          + esc(data.install_hint || "Install the bd CLI to enable the DAG board.")
+          + " Live pack, PR/CI &amp; approval telemetry stay active in the health strip.");
+        return;
+      }
+      if (!res.ok || !data || data.ok !== true) {
+        cockpit.beadsItems = [];
+        renderBeadsBoard();
+        beadNotice("Could not load beads: " + esc((data && data.error) || ("HTTP " + res.status)), "error");
+        return;
+      }
+      cockpit.beadsItems = Array.isArray(data.beads) ? data.beads : [];
+      beadNotice("");
+      renderBeadsBoard();
+    } catch (err) {
+      cockpit.beadsItems = [];
+      renderBeadsBoard();
+      beadNotice("Network error loading beads: " + esc(err && err.message ? err.message : String(err)), "error");
+    }
+  }
+
+  function jumpToThread(tid) {
+    if (!tid) return;
+    try { switchView("threads"); } catch (_) {}
+    try { selectSession(tid); } catch (_) {}
+  }
+
+  async function dispatchBeadToBeta(bead, btn) {
+    const pid = resolveBeadsProjectId();
+    if (!pid) { beadNotice("Pick a project before dispatching.", "error"); return; }
+    const beadId = String(bead.id || "");
+    const title = String(bead.title || "");
+    if (btn) btn.disabled = true;
+    try {
+      const label = "Bead " + beadId + ": " + title;
+      const prompt = "WolfeDen beads dispatch — you are staffed on card " + beadId + " (" + title
+        + "). Work the card in this project's worktree, follow the project CLAUDE.md workflow,"
+        + " open a PR when the work is done, and report status back when finished.";
+      // Prefer waking an idle Beta that already belongs to this project.
+      let threadId = "";
+      for (const s of (state.sessions || [])) {
+        if (!s || String(s.role || "").toLowerCase() !== "beta") continue;
+        const sp = directProjectIdFor(s);
+        if (sp && sp !== pid) continue;
+        const st = String(s.status || "").toLowerCase();
+        if (st === "running" || st === "blocked") continue;
+        const res = await fetch("/api/sessions/" + encodeURIComponent(String(s.id || "")) + "/reply", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ message: prompt }),
+        });
+        if (res.ok) { threadId = String(s.id || ""); break; }
+      }
+      if (!threadId) {
+        const proj = (state.projects || []).find(function (p) { return p && String(p.id) === pid; }) || null;
+        const cwd = proj ? String(proj.root_cwd || proj.cwd || "") : "";
+        if (!cwd) throw new Error("project has no working directory configured");
+        const model = (el.newModel && el.newModel.value) || "deepseek";
+        const res = await fetch("/api/runs/launch", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            tier: "beta",
+            role: "beta",
+            project_id: pid,
+            model: model,
+            permission_mode: "acceptEdits",
+            cwd: cwd,
+            label: label,
+            prompt: prompt,
+          }),
+        });
+        const data = await res.json().catch(function () { return {}; });
+        if (!res.ok) throw new Error((data && data.error) || ("launch HTTP " + res.status));
+        threadId = String(data.thread_id || data.id || (data.run_id ? "harness:" + data.run_id : ""));
+      }
+      if (threadId) {
+        const linkRes = await fetch("/api/beads/" + encodeURIComponent(beadId) + "/links", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ project_id: pid, thread_id: threadId, role: "beta", set_active_beta: true }),
+        });
+        if (!linkRes.ok) {
+          const ld = await linkRes.json().catch(function () { return {}; });
+          throw new Error((ld && ld.error) || ("link HTTP " + linkRes.status));
+        }
+      }
+      beadNotice("");
+      await fetchBeadsList();
+      await fetchCockpitHealth();
+      fetchSessions();
+    } catch (err) {
+      beadNotice("Dispatch failed: " + esc(err && err.message ? err.message : String(err)), "error");
+    } finally {
+      if (btn && btn.isConnected) btn.disabled = false;
+    }
+  }
+
+  let linkBeadPrTargetId = "";
+
+  function openLinkBeadPrModal(bead) {
+    const modal = $cid("linkBeadPrModal");
+    if (!modal) return;
+    linkBeadPrTargetId = String((bead && bead.id) || "");
+    const idEl = $cid("linkBeadPrId");
+    if (idEl) idEl.value = linkBeadPrTargetId;
+    const err = $cid("linkBeadPrError");
+    if (err) { err.textContent = ""; err.classList.remove("show"); }
+    for (const fid of ["linkBeadPrNumber", "linkBeadPrUrl", "linkBeadPrRepo", "linkBeadPrBranch"]) {
+      const f = $cid(fid);
+      if (f) f.value = "";
+    }
+    const ciEl = $cid("linkBeadPrCi");
+    if (ciEl) ciEl.value = "pending";
+    const we = (bead && bead.wolfeden && typeof bead.wolfeden === "object") ? bead.wolfeden : null;
+    const pr = we && we.pr && typeof we.pr === "object" ? we.pr : null;
+    if (pr) {
+      const numEl = $cid("linkBeadPrNumber");
+      if (numEl && pr.pr_number) numEl.value = String(pr.pr_number);
+      const urlEl = $cid("linkBeadPrUrl");
+      if (urlEl && typeof pr.url === "string") urlEl.value = pr.url;
+      const repoEl = $cid("linkBeadPrRepo");
+      if (repoEl && pr.repo) repoEl.value = String(pr.repo);
+      const brEl = $cid("linkBeadPrBranch");
+      if (brEl && pr.branch) brEl.value = String(pr.branch);
+      if (ciEl && ["pass", "fail", "pending", "unknown"].indexOf(String(pr.ci_status || "").toLowerCase()) >= 0) {
+        ciEl.value = String(pr.ci_status).toLowerCase();
+      }
+    }
+    modal.classList.add("open");
+  }
+
+  async function submitLinkBeadPr() {
+    const modal = $cid("linkBeadPrModal");
+    const beadId = beadFieldVal("linkBeadPrId") || linkBeadPrTargetId;
+    if (!beadId) { beadFieldShowError("linkBeadPrError", "No bead selected."); return; }
+    const numRaw = beadFieldVal("linkBeadPrNumber");
+    const url = beadFieldVal("linkBeadPrUrl");
+    if (!numRaw && !url) { beadFieldShowError("linkBeadPrError", "A PR number or PR URL is required."); return; }
+    const pid = resolveBeadsProjectId();
+    const body = {};
+    if (pid) body.project_id = pid;
+    if (numRaw) {
+      const n = parseInt(numRaw, 10);
+      if (!Number.isFinite(n) || n <= 0) { beadFieldShowError("linkBeadPrError", "PR number must be a positive integer."); return; }
+      body.pr_number = n;
+    }
+    if (url) body.pr_url = url;
+    const repo = beadFieldVal("linkBeadPrRepo");
+    if (repo) body.pr_repo = repo;
+    const branch = beadFieldVal("linkBeadPrBranch");
+    if (branch) body.branch = branch;
+    const ci = beadFieldVal("linkBeadPrCi");
+    if (ci) body.ci_status = ci;
+    const btn = $cid("submitLinkBeadPrBtn");
+    if (btn) btn.disabled = true;
+    try {
+      const res = await fetch("/api/beads/" + encodeURIComponent(beadId) + "/links", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const data = await res.json().catch(function () { return {}; });
+      if (!res.ok) throw new Error((data && data.error) || ("HTTP " + res.status));
+      if (modal) modal.classList.remove("open");
+      beadNotice("");
+      await fetchBeadsList();
+      await fetchCockpitHealth();
+    } catch (err) {
+      beadFieldShowError("linkBeadPrError", err && err.message ? err.message : String(err));
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function closeBeadById(bead, btn) {
+    const pid = resolveBeadsProjectId();
+    const beadId = String((bead && bead.id) || "");
+    if (!pid || !beadId) return;
+    if (btn) btn.disabled = true;
+    try {
+      const res = await fetch("/api/beads/" + encodeURIComponent(beadId) + "/close", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ project_id: pid }),
+      });
+      const data = await res.json().catch(function () { return {}; });
+      if (!res.ok) throw new Error((data && data.error) || ("HTTP " + res.status));
+      beadNotice("");
+      await fetchBeadsList();
+      await fetchCockpitHealth();
+    } catch (err) {
+      beadNotice("Close failed: " + esc(err && err.message ? err.message : String(err)), "error");
+      if (btn && btn.isConnected) btn.disabled = false;
+    }
+  }
+
+  async function submitNewBead() {
+    const modal = $cid("newBeadModal");
+    const pid = resolveBeadsProjectId();
+    if (!pid) { beadFieldShowError("newBeadError", "Pick a project first."); return; }
+    const title = beadFieldVal("newBeadTitle");
+    if (!title) { beadFieldShowError("newBeadError", "A title is required."); return; }
+    const body = { project_id: pid, title: title };
+    const priority = beadFieldVal("newBeadPriority");
+    if (priority) body.priority = priority;
+    const desc = beadFieldVal("newBeadDesc");
+    if (desc) body.description = desc;
+    const labels = beadFieldVal("newBeadLabels");
+    if (labels) body.labels = labels.split(",").map(function (s) { return s.trim(); }).filter(Boolean);
+    const deps = beadFieldVal("newBeadDeps");
+    if (deps) body.deps = deps.split(",").map(function (s) { return s.trim(); }).filter(Boolean);
+    const btn = $cid("submitNewBeadBtn");
+    if (btn) btn.disabled = true;
+    try {
+      const res = await fetch("/api/beads", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const data = await res.json().catch(function () { return {}; });
+      if (!res.ok) throw new Error((data && data.error) || ("HTTP " + res.status));
+      if (modal) modal.classList.remove("open");
+      beadNotice("");
+      await fetchBeadsList();
+      await fetchCockpitHealth();
+    } catch (err) {
+      beadFieldShowError("newBeadError", err && err.message ? err.message : String(err));
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  function applyTasksMode() {
+    const view = $cid("tasksView");
+    if (view) view.classList.toggle("beads-mode", cockpit.tasksMode === "beads");
+    const tabs = $cid("tasksModeTabs");
+    if (!tabs) return;
+    for (const tab of tabs.querySelectorAll(".tasks-mode-tab")) {
+      const on = tab.getAttribute("data-tasks-mode") === cockpit.tasksMode;
+      tab.classList.toggle("active", on);
+      tab.setAttribute("aria-selected", on ? "true" : "false");
+    }
+  }
+
+  function wireCockpitAndBeads() {
+    const badge = $cid("cockpitHealthBadge");
+    if (badge) badge.addEventListener("click", function () {
+      fetchCockpitHealth();
+      if (state.view === "tasks" && cockpit.tasksMode === "beads") fetchBeadsList();
+    });
+    const blockedPill = $cid("cockpitBlockedPill");
+    if (blockedPill) blockedPill.addEventListener("click", function () {
+      jumpToThread(blockedPill.getAttribute("data-thread-id") || "");
+    });
+    const approvalsPill = $cid("cockpitApprovalsPill");
+    if (approvalsPill) approvalsPill.addEventListener("click", function () {
+      if (typeof openGlobalApprovalsDrawer === "function") openGlobalApprovalsDrawer();
+    });
+    const openBeadsBtn = $cid("cockpitOpenBeadsBtn");
+    if (openBeadsBtn) openBeadsBtn.addEventListener("click", function () {
+      cockpit.tasksMode = "beads";
+      applyTasksMode();
+      switchView("tasks");
+    });
+    const dismissBtn = $cid("cockpitBdBannerDismiss");
+    if (dismissBtn) dismissBtn.addEventListener("click", function () {
+      cockpit.bdBannerDismissed = true;
+      try { localStorage.setItem(COCKPIT_BD_BANNER_LS_KEY, "1"); } catch (_) {}
+      const banner = $cid("cockpitBdBanner");
+      if (banner) banner.style.display = "none";
+    });
+    const modeTabs = $cid("tasksModeTabs");
+    if (modeTabs) modeTabs.addEventListener("click", function (ev) {
+      const btn = ev.target && typeof ev.target.closest === "function" ? ev.target.closest(".tasks-mode-tab") : null;
+      if (!btn) return;
+      const mode = btn.getAttribute("data-tasks-mode");
+      if (mode !== "beads" && mode !== "kanban") return;
+      cockpit.tasksMode = mode;
+      applyTasksMode();
+      if (mode === "beads") fetchBeadsList();
+    });
+    const filterTabs = $cid("beadsFilterTabs");
+    if (filterTabs) filterTabs.addEventListener("click", function (ev) {
+      const btn = ev.target && typeof ev.target.closest === "function" ? ev.target.closest(".beads-filter-tab") : null;
+      if (!btn) return;
+      const filter = btn.getAttribute("data-beads-filter");
+      if (!filter) return;
+      cockpit.beadsFilter = filter;
+      for (const tab of filterTabs.querySelectorAll(".beads-filter-tab")) {
+        const on = tab === btn;
+        tab.classList.toggle("active", on);
+        tab.setAttribute("aria-selected", on ? "true" : "false");
+      }
+      fetchBeadsList();
+    });
+    const projSel = $cid("beadsProjectSelect");
+    if (projSel) projSel.addEventListener("change", function () {
+      cockpit.beadsProjectId = String(projSel.value || "");
+      fetchBeadsList();
+    });
+    const refreshBtn = $cid("refreshBeadsBtn");
+    if (refreshBtn) refreshBtn.addEventListener("click", function () {
+      fetchBeadsList();
+      fetchCockpitHealth();
+    });
+    const newBeadModal = $cid("newBeadModal");
+    const openNewBeadBtn = $cid("openNewBeadModalBtn");
+    if (openNewBeadBtn && newBeadModal) openNewBeadBtn.addEventListener("click", function () {
+      const err = $cid("newBeadError");
+      if (err) { err.textContent = ""; err.classList.remove("show"); }
+      const t = $cid("newBeadTitle"); if (t) t.value = "";
+      const d = $cid("newBeadDesc"); if (d) d.value = "";
+      const p = $cid("newBeadPriority"); if (p) p.value = "2";
+      const l = $cid("newBeadLabels"); if (l) l.value = "";
+      const dp = $cid("newBeadDeps"); if (dp) dp.value = "";
+      newBeadModal.classList.add("open");
+      if (t) t.focus();
+    });
+    const submitNewBeadBtn = $cid("submitNewBeadBtn");
+    if (submitNewBeadBtn) submitNewBeadBtn.addEventListener("click", function () { submitNewBead(); });
+    for (const cid of ["cancelNewBeadBtn", "closeNewBeadModalBtn"]) {
+      const b = $cid(cid);
+      if (b && newBeadModal) b.addEventListener("click", function () { newBeadModal.classList.remove("open"); });
+    }
+    if (newBeadModal) newBeadModal.addEventListener("click", function (ev) {
+      if (ev.target === newBeadModal) newBeadModal.classList.remove("open");
+    });
+    const linkModal = $cid("linkBeadPrModal");
+    const submitLinkBtn = $cid("submitLinkBeadPrBtn");
+    if (submitLinkBtn) submitLinkBtn.addEventListener("click", function () { submitLinkBeadPr(); });
+    for (const cid of ["cancelLinkBeadPrBtn", "closeLinkBeadPrModalBtn"]) {
+      const b = $cid(cid);
+      if (b && linkModal) b.addEventListener("click", function () { linkModal.classList.remove("open"); });
+    }
+    if (linkModal) linkModal.addEventListener("click", function (ev) {
+      if (ev.target === linkModal) linkModal.classList.remove("open");
+    });
+  }
+
+  window._fetchCockpitHealth = fetchCockpitHealth;
+  window._fetchBeadsList = fetchBeadsList;
+  window._onTasksViewOpened = function () {
+    applyTasksMode();
+    fetchCockpitHealth();
+    if (cockpit.tasksMode === "beads") fetchBeadsList();
+  };
+
+  wireCockpitAndBeads();
+  applyTasksMode();
 
   updateNotifyButton();
   connectSidebarEvents();
@@ -23729,6 +24821,8 @@ table.usage-table tr:last-child td { border-bottom: none; }
         if (state.view === "usage") fetchUsage();
         if (state.view === "tasks") fetchTasks();
         if (state.view === "projects") fetchProjects();
+        if (window._fetchCockpitHealth) window._fetchCockpitHealth();
+        if (state.view === "tasks" && cockpit.tasksMode === "beads" && window._fetchBeadsList) window._fetchBeadsList();
       }
     }, 1200);
   });
