@@ -97,6 +97,22 @@ Applies to **ALL agents** (Alphas, Betas, and Pups) across every provider/runtim
   test fixtures remain in `~/.claude/wolfeden-projects.json`, `~/.wolfepack/projects/`, and the live UI.
 - **Never delete user-owned state:** Only remove temporary fixtures that you explicitly created.
 
+## 8. Never Spawn Invisible Raw CLI Subprocesses (Always Track in WolfeDen)
+
+Applies to **ALL agents** (Den Lead, Alphas, and Betas) across every provider/runtime:
+
+- **Never invoke raw agent CLIs (`claude -p`, `agy`, `codex`) directly in a shell subprocess** for
+  real work, research, or reviews (and never pass `--no-session-persistence` outside automated
+  benchmarks/hermetic tests). Unmanaged raw PIDs are invisible in WolfeDen's sidebar and impossible
+  for the human owner to inspect or cancel live.
+- **Always launch workers and reviewers through WolfeDen's tracked runners** so every child streams
+  live and nests cleanly beneath your thread in the sidebar:
+  - `howl run --parent "$WOLFEDEN_THREAD_ID" --role pup|reviewer ...`
+  - or `POST http://127.0.0.1:4100/api/runs/launch` with `"parent_id": "$WOLFEDEN_THREAD_ID"` and
+    `"tier": "beta"|"pup"` (including native Claude Opus/Sonnet reviews).
+- **Exception:** Hermetic automated tests (`tests/_isolation.py`) and `scripts/benchmark.py` harness
+  isolation (Standing Rule #7).
+
 ## Fast Escalation (No Wheel-Spinning)
 
 A stuck agent that keeps retrying the same failing command burns the whole team's budget and delays every
