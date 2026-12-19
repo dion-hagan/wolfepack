@@ -74,17 +74,17 @@ STALE_SHA = "fedcba0987654321fedcba0987654321fedcba09"
 RELEASE_BASE_VERSION = "1.2.3"
 RELEASE_NEXT_VERSION = "1.2.4"
 
-DATASET = "frontier-harness-eval/frontier-harness-eval@v1.1.0"
+DATASET = "frontier-harness-eval/frontier-harness-eval"
 AGENT_IMPORT_PATH = "benchmarks.frontier_harness.howl_harbor_agent:HowlHarborAgent"
 PINNED_IDS = [
-    "fhe-py-ast-refactor-001",
-    "fhe-py-async-race-002",
-    "fhe-go-cli-subcommand-003",
-    "fhe-git-patch-conflict-004",
-    "fhe-log-parser-perf-005",
-    "fhe-sqlite-migration-006",
-    "fhe-http-retry-backoff-007",
-    "fhe-shell-quoting-audit-008",
+    "terminal-bench/distributed-dedup",
+    "terminal-bench/rs-archive-clone",
+    "terminal-bench/telecom-entity-resolution",
+    "terminal-bench/ontology-kg-querying",
+    "terminal-bench/batched-eval-parity",
+    "terminal-bench/ks-solver-cpp",
+    "terminal-bench/data-anonymization",
+    "terminal-bench/retro-console-soc",
 ]
 STARTER_TASK_IDS = [
     "01-bugfix-python",
@@ -650,7 +650,7 @@ class TestDryRunValidation(unittest.TestCase):
         self.assertIn("pinned subset OK (8 tasks, default_limit=5)", text)
         self.assertIn(DATASET, text)
         # The sample command pins exactly default_limit (5) tasks.
-        self.assertEqual(text.count("--task-id"), 5)
+        self.assertEqual(text.count("--include-task-name"), 5)
         self.assertNotIn("task(s) loaded", text)
 
     def test_dry_run_all_suites_reports_both_tiers(self):
@@ -658,7 +658,7 @@ class TestDryRunValidation(unittest.TestCase):
         self.assertEqual(rc, 0, text)
         self.assertIn("6 task(s) loaded, all schemas valid", text)
         self.assertIn("pinned subset OK (8 tasks, default_limit=5)", text)
-        self.assertEqual(text.count("--task-id"), 5)
+        self.assertEqual(text.count("--include-task-name"), 5)
         # A dev box without harbor/docker must not fail the dry run.
         self.assertIn("preflight: NOT READY (informational", text)
 
@@ -1717,15 +1717,15 @@ class TestHarborCommandConstruction(unittest.TestCase):
             "run",
             "-d",
             DATASET,
-            "--agent-import-path",
+            "--agent",
             AGENT_IMPORT_PATH,
             "--model",
             "local-basalt",
         ]
         for task_id in PINNED_IDS[:5]:
-            expected += ["--task-id", task_id]
+            expected += ["--include-task-name", task_id]
         self.assertEqual(cmd, expected)
-        self.assertEqual(cmd.count("--task-id"), 5)
+        self.assertEqual(cmd.count("--include-task-name"), 5)
 
     def test_pinned_subset_without_limit_uses_all_eight_ids(self):
         cmd = HARBOR_AGENT.build_harbor_command(
@@ -1735,7 +1735,7 @@ class TestHarborCommandConstruction(unittest.TestCase):
             limit=None,
             full=False,
         )
-        self.assertEqual(cmd.count("--task-id"), 8)
+        self.assertEqual(cmd.count("--include-task-name"), 8)
         for task_id in PINNED_IDS:
             self.assertIn(task_id, cmd)
         self.assertNotIn("--n-tasks", cmd)
@@ -1748,7 +1748,7 @@ class TestHarborCommandConstruction(unittest.TestCase):
             limit=3,
             full=True,
         )
-        self.assertNotIn("--task-id", cmd)
+        self.assertNotIn("--include-task-name", cmd)
         self.assertEqual(cmd[-2:], ["--n-tasks", "3"])
 
     def test_full_mode_without_limit_runs_whole_dataset(self):
@@ -1759,7 +1759,7 @@ class TestHarborCommandConstruction(unittest.TestCase):
             limit=None,
             full=True,
         )
-        self.assertNotIn("--task-id", cmd)
+        self.assertNotIn("--include-task-name", cmd)
         self.assertNotIn("--n-tasks", cmd)
         self.assertEqual(
             cmd,
@@ -1768,7 +1768,7 @@ class TestHarborCommandConstruction(unittest.TestCase):
                 "run",
                 "-d",
                 DATASET,
-                "--agent-import-path",
+                "--agent",
                 AGENT_IMPORT_PATH,
                 "--model",
                 "local-basalt",
@@ -1800,7 +1800,7 @@ class TestHarborCommandConstruction(unittest.TestCase):
         self.assertEqual(cmd[0], "harbor-x")
         self.assertIn("pkg.mod:Agent", cmd)
         self.assertIn("other/dataset@v9", cmd)
-        self.assertEqual(cmd[cmd.index("--task-id") + 1], "t1")
+        self.assertEqual(cmd[cmd.index("--include-task-name") + 1], "t1")
 
     def test_load_pinned_subset_reads_the_real_file(self):
         task_ids, default_limit = HARBOR_AGENT.load_pinned_subset(PINNED_SUBSET_PATH)

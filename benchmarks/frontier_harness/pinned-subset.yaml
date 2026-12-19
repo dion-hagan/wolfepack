@@ -1,30 +1,64 @@
-# Curated deterministic subset of FrontierHarness Eval v1.1.0 task IDs for
+# Curated deterministic subset of FrontierHarness Eval task IDs for
 # reproducible minor/major release comparisons.
-dataset: frontier-harness-eval/frontier-harness-eval@v1.1.0
+#
+# The eight task IDs below were verified live against Harbor Hub's
+# frontier-harness-eval/frontier-harness-eval dataset (see
+# docs/benchmarks/v1.2.0-tb21-2026-12-19.md). The tb21 subset under
+# `subsets:` is the Terminal-Bench 2.1 slice verified 5/5 in v1.2.0.
+dataset: frontier-harness-eval/frontier-harness-eval
 description: Curated deterministic subset for WolfePack minor/major pre-release regression gates.
 default_limit: 5
 tasks:
-  - id: fhe-py-ast-refactor-001
-    category: refactor
-    description: Multi-file Python AST refactor with unit test verification
-  - id: fhe-py-async-race-002
-    category: debug
-    description: Diagnose and fix an asyncio concurrency race condition
-  - id: fhe-go-cli-subcommand-003
-    category: feature
-    description: Add a Go CLI flag with JSON output and unit tests
-  - id: fhe-git-patch-conflict-004
-    category: tooling
-    description: Resolve a structured config merge without breaking schema tests
-  - id: fhe-log-parser-perf-005
-    category: bugfix
-    description: Fix streaming JSONL log parser memory and edge-case bugs
-  - id: fhe-sqlite-migration-006
-    category: database
-    description: Write an idempotent SQLite schema migration and verification test
-  - id: fhe-http-retry-backoff-007
-    category: networking
-    description: Implement deterministic retry/backoff handling in an HTTP client
-  - id: fhe-shell-quoting-audit-008
+  - id: terminal-bench/distributed-dedup
+    category: systems
+    description: Deduplicate records across distributed shards with consistency verification
+  - id: terminal-bench/rs-archive-clone
+    category: systems
+    description: Clone a file archive and verify its integrity after transfer
+  - id: terminal-bench/telecom-entity-resolution
+    category: data
+    description: Resolve telecom subscriber entities across heterogeneous record sources
+  - id: terminal-bench/ontology-kg-querying
+    category: reasoning
+    description: Answer multi-hop queries against an ontology-backed knowledge graph
+  - id: terminal-bench/batched-eval-parity
+    category: ml
+    description: Bring batched inference evaluation to parity with the reference implementation
+  - id: terminal-bench/ks-solver-cpp
+    category: algorithms
+    description: Implement and verify a C++ knapsack solver against the test harness
+  - id: terminal-bench/data-anonymization
     category: security
-    description: Fix cross-platform command quoting and path sanitization bugs
+    description: Anonymize a sensitive dataset while preserving analytical utility
+  - id: terminal-bench/retro-console-soc
+    category: hardware
+    description: Debug and validate a retro console SoC emulator against golden traces
+
+# Named subsets for alternative Harbor datasets. `tb21` is the curated
+# Terminal-Bench 2.1 coding/debugging slice (verified 5/5 in v1.2.0).
+subsets:
+  tb21:
+    dataset: NovitaAI/tb21-code-debug
+    description: Curated Terminal-Bench 2.1 coding and debugging subset (verified 5/5 in v1.2.0).
+    default_limit: 5
+    tasks:
+      - id: terminal-bench/fix-git
+        category: software-engineering
+        difficulty: easy
+        description: Repair broken Git repository history and branch state
+      - id: terminal-bench/kv-store-grpc
+        category: software-engineering
+        difficulty: medium
+        description: Implement and verify a gRPC key-value store service
+      - id: terminal-bench/build-cython-ext
+        category: debugging
+        difficulty: medium
+        description: Diagnose and fix Cython extension build and runtime issues
+      - id: terminal-bench/cancel-async-tasks
+        category: software-engineering
+        difficulty: hard
+        description: Fix structured async task cancellation and resource cleanup
+      - id: terminal-bench/cobol-modernization
+        category: software-engineering
+        difficulty: easy
+        description: Modernize legacy COBOL processing logic with parity tests

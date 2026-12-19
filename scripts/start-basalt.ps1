@@ -71,6 +71,12 @@ param(
     # Model alias Basalt reports under /v1/models.
     [string]$Alias = "qwen4-35b-a3b",
 
+    # Extra Host-header values Basalt must accept (--allowed-host, one flag per
+    # entry). Default "host.docker.internal" lets Dockerized Harbor containers
+    # reach local Basalt directly without an ephemeral Host-rewriting relay.
+    # Empty/whitespace entries are skipped.
+    [string[]]$AllowedHosts = @("host.docker.internal"),
+
     # Enable multimodal input (--vision dynamic).
     [switch]$Vision,
 
@@ -198,6 +204,11 @@ if ($Drafter -eq "off") {
 }
 if ($Vision) {
     $basaltArgs += @("--vision", "dynamic")
+}
+foreach ($allowedHost in $AllowedHosts) {
+    if (-not [string]::IsNullOrWhiteSpace($allowedHost)) {
+        $basaltArgs += @("--allowed-host", $allowedHost.Trim())
+    }
 }
 
 $baseUrl = "http://${BindHost}:${Port}"
