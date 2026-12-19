@@ -176,7 +176,8 @@ class AtomicArchivePinTests(unittest.TestCase):
             except Exception as exc:
                 errors.append(exc)
 
-        with mock.patch.object(_server, "WOLFEDEN_CONFIG_PATH", self.cfg_path):
+        with mock.patch.object(_server, "WOLFEDEN_CONFIG_PATH", self.cfg_path), \
+             mock.patch.object(_server, "_list_sessions", return_value=[]):
             threads = [threading.Thread(target=_worker, args=(i,)) for i in range(20)]
             for t in threads:
                 t.start()
@@ -197,12 +198,16 @@ class AtomicArchivePinTests(unittest.TestCase):
 
     def test_archive_at_500_cap_retains_newly_archived_thread(self):
         initial = ["harness:old-%04d" % i for i in range(500)]
-        with mock.patch.object(_server, "WOLFEDEN_CONFIG_PATH", self.cfg_path):
+        with mock.patch.object(_server, "WOLFEDEN_CONFIG_PATH", self.cfg_path), \
+             mock.patch.object(_server, "_list_sessions", return_value=[]):
             _server._write_wolfeden_config({"archived_ids": initial})
             res = _server._set_thread_archived("harness:brand-new-501", True)
-            self.assertEqual(len(res["archived_ids"]), 500)
+            # archived_ids carries no FIFO cap: staleness is garbage-collected against
+            # live sessions (an empty scan is a no-op), so the 501st archive evicts
+            # nothing and keeps every previous entry.
+            self.assertEqual(len(res["archived_ids"]), 501)
             self.assertIn("harness:brand-new-501", res["archived_ids"])
-            self.assertNotIn("harness:old-0000", res["archived_ids"])
+            self.assertIn("harness:old-0000", res["archived_ids"])
 
 
 class AntigravityCliBrainDiscoveryTests(unittest.TestCase):

@@ -397,7 +397,7 @@ def _find_live_project_lead_seat(proj):
     except (OSError, ValueError, LookupError):
         tp_map = {}
     try:
-        archived_ids = set(_clean_id_list(_read_wolfeden_config().get("archived_ids")))
+        archived_ids = set(_clean_archived_ids(_read_wolfeden_config().get("archived_ids")))
     except (OSError, ValueError):
         archived_ids = set()
     for s in _list_sessions():
@@ -509,7 +509,7 @@ def _find_live_den_lead_seat(den_lead=None, *, sessions=None):
     if not existing_tid:
         return None, "offline"
     try:
-        archived_ids = set(_clean_id_list(_read_wolfeden_config().get("archived_ids")))
+        archived_ids = set(_clean_archived_ids(_read_wolfeden_config().get("archived_ids")))
     except (OSError, ValueError):
         archived_ids = set()
     session_list = _list_sessions() if sessions is None else sessions
@@ -1464,14 +1464,186 @@ class _SidebarSseHub:
 
 _SIDEBAR_SSE_HUB = _SidebarSseHub()
 
+# --- archived-ids policy ---------------------------------------------------------------
+# archived_ids keeps every entry: staleness is garbage-collected against the live
+# session scan (_gc_archived_ids) instead of a FIFO cap, so a long-lived install never
+# loses archive state to the old 500-entry limit. pinned_ids keeps the historic cap.
+ARCHIVED_IDS_LIMIT = None
+ARCHIVED_GC_GRACE_SECONDS = 300.0
+_HARNESS_RUN_TS_RE = re.compile(r"^harness:(\d{8})-(\d{6})(?:-|$)")
+
 
 def _append_id_capped(id_list, tid, limit=500):
-    """Append tid to id_list if absent, evicting oldest entries from the front if over limit."""
+    """Append tid to id_list if absent, evicting oldest entries from the front if over limit.
+
+    ``limit=None`` disables eviction entirely (archived_ids), whose staleness is
+    garbage-collected against live sessions instead of a FIFO cap.
+    """
     if tid in id_list:
         return
     id_list.append(tid)
-    if len(id_list) > limit:
+    if limit is not None and len(id_list) > limit:
         del id_list[:-limit]
+
+
+def _clean_archived_ids(raw):
+    """Sanitize archived_ids with no length cap: staleness is GC'd, not FIFO-evicted."""
+    return _clean_id_list(raw, limit=ARCHIVED_IDS_LIMIT)
+
+
+def _snapshot_sessions_for_gc(sessions=None):
+    """Session rows for the archived-ids GC: caller-supplied, else a cache-preserving live scan.
+
+    A live scan rebuilds the global alias map; preserve any mapping it drops
+    (setdefault keeps fresh live entries winning) so this snapshot carries no
+    alias-map side effects. Callers must invoke this OUTSIDE _WOLFEDEN_CONFIG_LOCK.
+    """
+    if sessions is not None:
+        return list(sessions)
+    with _ALIAS_MAP_LOCK:
+        prev_aliases = dict(_ALIAS_TO_CANONICAL)
+    try:
+        return list(_list_sessions())
+    finally:
+        if prev_aliases:
+            with _ALIAS_MAP_LOCK:
+                for k_a, v_a in prev_aliases.items():
+                    _ALIAS_TO_CANONICAL.setdefault(k_a, v_a)
+
+
+def _is_recent_harness_id(tid, ref_now_ts=None):
+    """True when a harness: id embeds a UTC run timestamp inside the GC grace window."""
+    m = _HARNESS_RUN_TS_RE.match(str(tid or ""))
+    if not m:
+        return False
+    try:
+        run_dt = datetime.datetime.strptime(m.group(1) + m.group(2), "%Y%m%d%H%M%S")
+    except ValueError:
+        return False
+    run_ts = run_dt.replace(tzinfo=datetime.timezone.utc).timestamp()
+    ref = time.time() if ref_now_ts is None else float(ref_now_ts)
+    return (ref - run_ts) <= ARCHIVED_GC_GRACE_SECONDS
+
+
+def _gc_archived_ids(archived_ids, sessions=None, *, preserve_ids=None, now_ts=None):
+    """Drop archived ids that no longer point at anything real before the list is written.
+
+    An id is kept when it (or its canonical form) belongs to a scanned session, is
+    explicitly protected, maps through the global alias table to a live id, or names
+    a harness run that exists on disk or was created inside the grace window.
+    Prefixed ids (harness:/claude:/antigravity:) are only dropped when their source
+    scanner actually produced rows, so an empty or partial scan can never wipe the
+    archive. ``sessions`` is an already-taken snapshot (``None`` takes a fresh one);
+    an empty scan is a no-op (fail-safe), never a wipe.
+    """
+    cleaned = _clean_archived_ids(archived_ids)
+    if sessions is None:
+        sessions = _snapshot_sessions_for_gc()
+    else:
+        sessions = list(sessions)
+    if not sessions:
+        # Fail-safe: an empty scan says nothing about liveness - keep everything.
+        return cleaned
+    known_ids = set()
+    alias_to_canon = {}
+    present_sources = set()
+    for s in sessions:
+        if not isinstance(s, dict):
+            continue
+        sid = str(s.get("id") or "").strip()
+        src = str(s.get("source") or "").strip().lower()
+        if sid:
+            known_ids.add(sid)
+            canon = _canonical_id_for_alias(sid)
+            if canon:
+                known_ids.add(canon)
+            if src:
+                present_sources.add(src)
+            elif sid.startswith("harness:"):
+                present_sources.add("harness")
+            elif sid.startswith("claude:"):
+                present_sources.add("claude")
+            elif sid.startswith("antigravity:"):
+                present_sources.add("antigravity")
+        for aid in (s.get("alias_ids") or ()):
+            aid_s = str(aid or "").strip()
+            if not aid_s:
+                continue
+            known_ids.add(aid_s)
+            if sid and aid_s != sid:
+                alias_to_canon.setdefault(aid_s, _canonical_id_for_alias(sid))
+        is_sub = bool(s.get("is_subagent"))
+        canon_sid = _canonical_id_for_alias(sid) if sid else ""
+        for field in ("session_id", "agy_conversation_id"):
+            val = str(s.get(field) or "").strip()
+            if val:
+                for pref in ("claude:", "antigravity:"):
+                    akey = pref + val
+                    known_ids.add(akey)
+                    if not is_sub and canon_sid and akey != canon_sid:
+                        alias_to_canon.setdefault(akey, canon_sid)
+        for val in (s.get("prior_session_ids") or ()):
+            val_s = str(val or "").strip()
+            if val_s:
+                for pref in ("claude:", "antigravity:"):
+                    akey = pref + val_s
+                    known_ids.add(akey)
+                    if not is_sub and canon_sid and akey != canon_sid:
+                        alias_to_canon.setdefault(akey, canon_sid)
+    with _ALIAS_MAP_LOCK:
+        global_alias = dict(_ALIAS_TO_CANONICAL)
+    protected = set()
+    for p in (preserve_ids or ()):
+        p_s = str(p or "").strip()
+        if not p_s:
+            continue
+        protected.add(p_s)
+        canon_p = _canonical_id_for_alias(p_s)
+        if canon_p:
+            protected.add(canon_p)
+    kept = []
+    seen_kept = set()
+    for raw_id in cleaned:
+        rid = str(raw_id or "").strip()
+        if not rid:
+            continue
+        decision = None
+        if rid in protected or rid in known_ids:
+            decision = alias_to_canon.get(rid, rid)
+        else:
+            mapped = global_alias.get(rid)
+            mapped = str(mapped).strip() if isinstance(mapped, str) else ""
+            if mapped and (mapped in known_ids or mapped in protected):
+                decision = alias_to_canon.get(mapped, mapped)
+        if decision is None:
+            if rid.startswith("harness:"):
+                run_key = rid.split(":", 1)[1].strip()
+                on_disk = False
+                disk_check_failed = False
+                if run_key:
+                    try:
+                        meta_path_h, _ev = _find_harness_files(run_key)
+                        on_disk = bool(meta_path_h and meta_path_h.is_file())
+                    except Exception:
+                        disk_check_failed = True
+                if disk_check_failed or on_disk or _is_recent_harness_id(rid, now_ts):
+                    decision = rid
+                elif "harness" not in present_sources:
+                    # The scan saw no harness rows at all - fail-safe, keep the id.
+                    decision = rid
+            elif decision is None and rid.startswith("claude:"):
+                if "claude" not in present_sources:
+                    decision = rid
+            elif decision is None and rid.startswith("antigravity:"):
+                if "antigravity" not in present_sources:
+                    decision = rid
+        if decision is None:
+            continue
+        if decision in seen_kept:
+            continue
+        seen_kept.add(decision)
+        kept.append(decision)
+    return kept
 
 
 def _canonical_pref_keys(tid, alias_ids=None):
@@ -1518,25 +1690,15 @@ def _set_thread_archived(thread_id, archived, alias_ids=None, cascade=True, *, c
     skipped_pinned_ids = []
     skipped_approval_ids = []
     descendants = []
-    if archived and cascade:
+    session_list = None
+    if archived:
         # Snapshot the session graph before taking the config lock: _list_sessions()
         # may need _SESSIONS_CACHE_LOCK and _WOLFEDEN_CONFIG_LOCK, and holding the
         # config lock across that call could deadlock against a concurrent scan.
-        if sessions is not None:
-            session_list = list(sessions)
-        else:
-            # A live scan rebuilds the global alias map; preserve any mapping it
-            # drops (setdefault keeps fresh live entries winning) so this prefs
-            # mutation carries no alias-map side effects.
-            with _ALIAS_MAP_LOCK:
-                prev_aliases = dict(_ALIAS_TO_CANONICAL)
-            try:
-                session_list = list(_list_sessions())
-            finally:
-                if prev_aliases:
-                    with _ALIAS_MAP_LOCK:
-                        for k_a, v_a in prev_aliases.items():
-                            _ALIAS_TO_CANONICAL.setdefault(k_a, v_a)
+        # The same snapshot feeds the archived-ids GC below (an empty scan is a
+        # no-op there, never a wipe).
+        session_list = _snapshot_sessions_for_gc(sessions)
+    if archived and cascade:
         parent_index = collections.defaultdict(list)
         for s in session_list:
             if not isinstance(s, dict):
@@ -1580,13 +1742,13 @@ def _set_thread_archived(thread_id, archived, alias_ids=None, cascade=True, *, c
                 queue.extend(child_keys)
     with _WOLFEDEN_CONFIG_LOCK:
         cfg = _read_wolfeden_config()
-        archived_ids = _clean_id_list(cfg.get("archived_ids"))
+        archived_ids = _clean_archived_ids(cfg.get("archived_ids"))
         pinned_ids = _clean_id_list(cfg.get("pinned_ids"))
         pinned_set = set(pinned_ids)
         if archived:
-            # Drop stale alias entries first so the canonical id counts once toward the cap.
+            # Drop stale alias entries first so the canonical id counts once.
             archived_ids = [x for x in archived_ids if x not in extra_keys]
-            _append_id_capped(archived_ids, tid)
+            _append_id_capped(archived_ids, tid, limit=ARCHIVED_IDS_LIMIT)
             remove_pins = {tid} | extra_keys
             pinned_ids = [x for x in pinned_ids if x not in remove_pins]
             for child in descendants:
@@ -1611,9 +1773,15 @@ def _set_thread_archived(thread_id, archived, alias_ids=None, cascade=True, *, c
                         skipped_pinned_ids.append(cid)
                     continue
                 archived_ids = [x for x in archived_ids if x not in c_extra]
-                _append_id_capped(archived_ids, cid)
+                _append_id_capped(archived_ids, cid, limit=ARCHIVED_IDS_LIMIT)
                 if cid not in cascaded_ids:
                     cascaded_ids.append(cid)
+            # Garbage-collect ids that no longer point at anything live before the
+            # write: the just-archived id and cascaded children are protected, and
+            # an empty session scan is a no-op.
+            archived_ids = _gc_archived_ids(
+                archived_ids, sessions=session_list,
+                preserve_ids={tid, *cascaded_ids})
         else:
             remove_arch = {tid} | extra_keys
             archived_ids = [x for x in archived_ids if x not in remove_arch]
@@ -1634,8 +1802,12 @@ def _set_thread_archived(thread_id, archived, alias_ids=None, cascade=True, *, c
     }
 
 
-def _set_threads_archived(thread_ids, archived):
-    """Atomically archive or unarchive a batch of threads under a single _WOLFEDEN_CONFIG_LOCK."""
+def _set_threads_archived(thread_ids, archived, *, sessions=None):
+    """Atomically archive or unarchive a batch of threads under a single _WOLFEDEN_CONFIG_LOCK.
+
+    ``sessions`` optionally supplies an already-resolved session list for the
+    archived-ids garbage collection; ``None`` takes a fresh snapshot.
+    """
     if not isinstance(thread_ids, list) or not thread_ids:
         raise ValueError("ids must be a non-empty list of strings")
     if len(thread_ids) > 500:
@@ -1651,17 +1823,24 @@ def _set_threads_archived(thread_ids, archived):
             seen.add(tid)
             valid_ids.append(tid)
         alias_keys.update(extra)
+    # Snapshot the session graph before the config lock (same deadlock guard as
+    # _set_thread_archived); the snapshot feeds the archived-ids GC below.
+    session_list = _snapshot_sessions_for_gc(sessions) if archived else None
     with _WOLFEDEN_CONFIG_LOCK:
         cfg = _read_wolfeden_config()
-        archived_ids = _clean_id_list(cfg.get("archived_ids"))
+        archived_ids = _clean_archived_ids(cfg.get("archived_ids"))
         pinned_ids = _clean_id_list(cfg.get("pinned_ids"))
         if archived:
-            # Drop stale alias entries first so each canonical id counts once toward the cap.
+            # Drop stale alias entries first so each canonical id counts once.
             archived_ids = [x for x in archived_ids if x not in alias_keys]
             for tid in valid_ids:
-                _append_id_capped(archived_ids, tid)
+                _append_id_capped(archived_ids, tid, limit=ARCHIVED_IDS_LIMIT)
             remove_pins = seen | alias_keys
             pinned_ids = [x for x in pinned_ids if x not in remove_pins]
+            # Garbage-collect stale ids before the write: the archived batch is
+            # protected and an empty session scan is a no-op.
+            archived_ids = _gc_archived_ids(
+                archived_ids, sessions=session_list, preserve_ids=seen)
         else:
             remove_arch = seen | alias_keys
             archived_ids = [x for x in archived_ids if x not in remove_arch]
@@ -1685,7 +1864,7 @@ def _set_thread_pinned(thread_id, pinned, alias_ids=None):
     with _WOLFEDEN_CONFIG_LOCK:
         cfg = _read_wolfeden_config()
         pinned_ids = _clean_id_list(cfg.get("pinned_ids"))
-        archived_ids = _clean_id_list(cfg.get("archived_ids"))
+        archived_ids = _clean_archived_ids(cfg.get("archived_ids"))
         if pinned:
             # Drop stale alias entries first so the canonical id counts once toward the cap.
             pinned_ids = [x for x in pinned_ids if x not in extra_keys]
@@ -2563,7 +2742,10 @@ def _get_default_cwd():
 
 
 def _clean_id_list(raw, limit=500):
-    """Sanitize a list of session id strings, preserving order without duplicates."""
+    """Sanitize a list of session id strings, preserving order without duplicates.
+
+    ``limit=None`` keeps every entry (archived_ids); a numeric limit truncates.
+    """
     if not isinstance(raw, list):
         return []
     out = []
@@ -2576,7 +2758,7 @@ def _clean_id_list(raw, limit=500):
             continue
         seen.add(val)
         out.append(val)
-        if len(out) >= limit:
+        if limit is not None and len(out) >= limit:
             break
     return out
 
@@ -3261,7 +3443,7 @@ def _get_ui_config():
         "auto_update": bool(cfg.get("auto_update", False)),
         "update_status": dict(_UPDATE_STATUS),
         "pinned_ids": _clean_id_list(cfg.get("pinned_ids")),
-        "archived_ids": _clean_id_list(cfg.get("archived_ids")),
+        "archived_ids": _clean_archived_ids(cfg.get("archived_ids")),
         "prefs_version": _read_prefs_version(cfg),
         "custom_titles": _clean_custom_titles(cfg.get("custom_titles")),
         "status_previews": _clean_status_previews(cfg.get("status_previews")),
@@ -3552,7 +3734,7 @@ def _find_live_alpha_thread(handle, *, project_id="", exclude_thread_id="", same
     excl = {str(exclude_thread_id or "").strip()}
     excl.discard("")
     try:
-        archived_ids = set(_clean_id_list(_read_wolfeden_config().get("archived_ids")))
+        archived_ids = set(_clean_archived_ids(_read_wolfeden_config().get("archived_ids")))
     except (OSError, ValueError):
         archived_ids = set()
 
@@ -4136,6 +4318,52 @@ _harness_actual_model_cache = {}
 _harness_snippet_cache = {}
 _HARNESS_ACTUAL_MODEL_TAIL_BYTES = 262144
 HARNESS_SNIPPET_TAIL_BYTES = 65536
+_harness_last_result_cache = {}
+
+
+def _harness_last_turn_result(events_path):
+    """Return ``(last_result_event, has_open_turn, events_mtime)`` for a run's .events.jsonl tail.
+
+    ``last_result_event`` is the most recent ``result`` event (or None when the newest
+    turn has not produced one yet, or no events file exists). ``has_open_turn`` is True
+    when the tail ends with a user prompt / init event, meaning a turn is in flight.
+    Cached by (mtime_ns, size) like the other harness tail readers.
+    """
+    if events_path is None:
+        return (None, False, None)
+    try:
+        stat = pathlib.Path(events_path).stat()
+    except OSError:
+        return (None, False, None)
+    if stat.st_size == 0:
+        return (None, False, None)
+    key = (stat.st_mtime_ns, stat.st_size)
+    path_key = str(events_path)
+    with _HARNESS_FILE_CACHE_LOCK:
+        cached = _harness_last_result_cache.get(path_key)
+        if cached is not None and cached[0] == key:
+            return cached[1]
+    try:
+        tail = _tail_bytes(events_path, HARNESS_SNIPPET_TAIL_BYTES)
+    except OSError:
+        return (None, False, None)
+    last_result = None
+    has_open_turn = False
+    for obj in _iter_json_lines(tail):
+        if not isinstance(obj, dict):
+            continue
+        etype = str(obj.get("type") or "")
+        if etype == "harness_user" or (etype == "system" and str(obj.get("subtype") or "") == "init"):
+            last_result = None
+            has_open_turn = True
+        elif etype == "result":
+            subtype = str(obj.get("subtype") or "").strip().lower()
+            last_result = {"subtype": subtype, "is_error": bool(obj.get("is_error"))}
+            has_open_turn = False
+    result = (dict(last_result) if last_result else None, has_open_turn, stat.st_mtime)
+    with _HARNESS_FILE_CACHE_LOCK:
+        _harness_last_result_cache[path_key] = (key, result)
+    return result
 
 
 def _harness_context_tokens(events_path):
@@ -5101,16 +5329,162 @@ def _usage_has_tokens(usage):
     return any(int(usage.get(k) or 0) > 0 for k in _USAGE_TOKEN_KEYS)
 
 
+# --- ghost-running reconciliation -------------------------------------------------------
+# A run whose meta still says "running" after the turn actually finished is a ghost: the
+# sidebar shows it busy, the Workload Guard counts it, and reply endpoints 409 on it.
+# The reconciler infers the true status from the evidence on disk (exit_code, terminal
+# usage, the last result event, process liveness) before anything trusts the stored label.
+_TERMINAL_USAGE_SUBTYPES = frozenset({
+    "success", "error", "error_max_turns", "error_during_execution",
+    "failed", "cancelled", "canceled",
+})
+_HARNESS_RESULT_ERROR_SUBTYPES = frozenset({"error", "error_during_execution", "failed"})
+
+
+def _harness_usage_wrap(meta_dict):
+    meta = meta_dict if isinstance(meta_dict, dict) else {}
+    wrap = meta.get("usage")
+    return wrap if isinstance(wrap, dict) else {}
+
+
+def _harness_usage_subtype(meta_dict):
+    """Lowercased usage subtype from the meta usage wrapper (or its inner usage dict)."""
+    usage = _harness_usage_wrap(meta_dict)
+    inner = usage.get("usage") if isinstance(usage.get("usage"), dict) else {}
+    for src in (usage, inner):
+        st = str(src.get("subtype") or "").strip().lower()
+        if st:
+            return st
+    return ""
+
+
+def _harness_usage_is_error(meta_dict):
+    """True/False from the usage wrapper's is_error flag, or None when absent."""
+    usage = _harness_usage_wrap(meta_dict)
+    inner = usage.get("usage") if isinstance(usage.get("usage"), dict) else {}
+    for src in (usage, inner):
+        if "is_error" in src:
+            return bool(src.get("is_error"))
+    return None
+
+
+def _harness_has_exit_code(meta_dict):
+    ec = (meta_dict if isinstance(meta_dict, dict) else {}).get("exit_code")
+    return isinstance(ec, int) and not isinstance(ec, bool)
+
+
+def _harness_raw_exit_code(meta_dict):
+    ec = (meta_dict if isinstance(meta_dict, dict) else {}).get("exit_code")
+    if isinstance(ec, int) and not isinstance(ec, bool):
+        return ec
+    return None
+
+
+def _harness_has_terminal_usage(meta_dict):
+    return (
+        _harness_usage_subtype(meta_dict) in _TERMINAL_USAGE_SUBTYPES
+        or _harness_usage_is_error(meta_dict) is not None
+    )
+
+
+def _harness_has_finished_at(meta_dict):
+    meta = meta_dict if isinstance(meta_dict, dict) else {}
+    return bool(str(meta.get("finished_at") or "").strip())
+
+
+def _infer_terminal_status(meta_dict, last_result_ev):
+    """Map terminal evidence (usage wrapper, exit_code, last result event) to a final status."""
+    meta = meta_dict if isinstance(meta_dict, dict) else {}
+    usage_wrap = _harness_usage_wrap(meta)
+    usage_inner = usage_wrap.get("usage") if isinstance(usage_wrap.get("usage"), dict) else {}
+    hit_max_turns = bool(
+        meta.get("hit_max_turns")
+        or usage_wrap.get("hit_max_turns")
+        or usage_inner.get("hit_max_turns")
+    )
+    usage_subtype = _harness_usage_subtype(meta)
+    ev_subtype = str((last_result_ev or {}).get("subtype") or "").strip().lower()
+    if hit_max_turns or usage_subtype == "error_max_turns" or ev_subtype == "error_max_turns":
+        return "partial" if hit_max_turns else "error"
+    has_exit = _harness_has_exit_code(meta)
+    raw_exit = _harness_raw_exit_code(meta)
+    if last_result_ev is not None:
+        if last_result_ev.get("is_error") or ev_subtype in _HARNESS_RESULT_ERROR_SUBTYPES:
+            return "error"
+        if has_exit and raw_exit != 0:
+            return "error"
+        return "done"
+    if has_exit or _harness_has_terminal_usage(meta):
+        usage_is_error = _harness_usage_is_error(meta)
+        if usage_is_error is True or usage_subtype in _HARNESS_RESULT_ERROR_SUBTYPES:
+            return "error"
+        if has_exit and raw_exit != 0:
+            return "error"
+        if usage_subtype in ("cancelled", "canceled"):
+            return "stopped"
+        return "done"
+    return "stopped"
+
+
+def _reconcile_harness_status(meta_dict, events_path=None, *, canonical_id=None, warm_info=None, now_ts=None):
+    """True status for a run whose meta may lag reality (the ghost-running fix).
+
+    Returns ``"running"`` only when live evidence supports it; otherwise the inferred
+    terminal status. ``warm_info`` is the warm-pool entry for the run (or None);
+    ``canonical_id`` (``harness:<run_id>``) gates the in-flight provider check.
+    """
+    meta = meta_dict if isinstance(meta_dict, dict) else {}
+    raw_status = str(meta.get("status") or "").strip().lower()
+    if warm_info and warm_info.get("busy"):
+        return "running"
+    if raw_status != "running":
+        return meta.get("status") or ("done" if warm_info else meta.get("status"))
+    if canonical_id:
+        with _PARENT_WAKE_LOCK:
+            if canonical_id in _ACTIVE_PROVIDER_RUNS:
+                return "running"
+    last_result_ev, has_open_turn, ev_mtime = _harness_last_turn_result(events_path)
+    has_exit = _harness_has_exit_code(meta)
+    has_term_usage = _harness_has_terminal_usage(meta)
+    if warm_info and not warm_info.get("busy"):
+        # Warm worker idle: the turn it ran is finished whatever the label says.
+        if last_result_ev is not None or has_exit or has_term_usage:
+            return _infer_terminal_status(meta, last_result_ev)
+        return "done"
+    if not _pid_alive(meta.get("pid")):
+        return _infer_terminal_status(meta, last_result_ev)
+    ref_now = time.time() if now_ts is None else float(now_ts)
+    if _harness_has_finished_at(meta):
+        return _infer_terminal_status(meta, last_result_ev)
+    if last_result_ev is not None:
+        # On a cold re-dispatch (_launch_worker), meta is stamped running before the
+        # worker appends its new harness_user line; ignore a prior turn's result event
+        # whose file mtime is no newer than this turn's dispatch stamp while no
+        # exit_code has been recorded yet.
+        dispatch_dt = _parse_ts(meta.get("turn_started_at") or meta.get("updated_at") or meta.get("started_at"))
+        stale_prior_result = (
+            not has_exit
+            and dispatch_dt is not None
+            and ev_mtime is not None
+            and float(ev_mtime) <= dispatch_dt.timestamp()
+        )
+        if not stale_prior_result and (
+            has_exit or has_term_usage
+            or (ev_mtime is not None and (ref_now - float(ev_mtime)) >= 5.0)
+        ):
+            return _infer_terminal_status(meta, last_result_ev)
+    if has_exit and has_term_usage and not has_open_turn:
+        return _infer_terminal_status(meta, last_result_ev)
+    return "running"
+
+
 def _enrich_harness_entry(meta, key):
     meta_dict = dict(meta)
     run_id = meta_dict.get("run_id") or key
     canonical_id = "harness:%s" % run_id
     warm_info = _WARM_POOL.info(canonical_id)
-    status = meta_dict.get("status")
-    if warm_info:
-        status = "running" if warm_info.get("busy") else ("done" if status == "running" else (status or "done"))
-    elif status == "running" and not _pid_alive(meta_dict.get("pid")):
-        status = "stopped"
+    _, events_path = _find_harness_files(run_id)
+    status = _reconcile_harness_status(meta_dict, events_path, canonical_id=canonical_id, warm_info=warm_info)
     session_id = meta_dict.get("session_id") or None
     cwd = meta_dict.get("cwd") or None
     model = meta_dict.get("model")
@@ -5119,7 +5493,6 @@ def _enrich_harness_entry(meta, key):
     usage_wrap = meta_dict.get("usage") if isinstance(meta_dict.get("usage"), dict) else {}
     last_u = usage_wrap.get("usage") if isinstance(usage_wrap.get("usage"), dict) else None
     cost_override = usage_wrap.get("total_cost_usd")
-    _, events_path = _find_harness_files(run_id)
     live_u = _harness_live_usage(
         events_path,
         cumulative_results=(str(meta_dict.get("transport") or "").strip().lower() == "agy_cli"),
@@ -8115,7 +8488,7 @@ def _find_best_source_session(preferred_id=None):
         except Exception:
             pass
     cfg = _read_wolfeden_config()
-    archived = set(_clean_id_list(cfg.get("archived_ids")))
+    archived = set(_clean_archived_ids(cfg.get("archived_ids")))
     sessions = [s for s in _list_sessions() if s.get("id") not in archived and s.get("source") in ("claude", "harness")]
     if not sessions:
         return None, None, None
@@ -8578,6 +8951,43 @@ def _compute_spend_guard(cfg=None, usage_24h=None, usage_7d=None, now_epoch=None
     return data
 
 
+def _is_session_actively_running(s):
+    """True when a session row's "running" label carries no terminal evidence behind it.
+
+    Ghosts — status still "running" while the run already recorded an exit code with
+    terminal usage, or a finished_at — must not count toward the Workload Guard.
+    """
+    if not isinstance(s, dict):
+        return False
+    if str(s.get("status") or "").strip().lower() != "running":
+        return False
+    if _harness_has_finished_at(s):
+        return False
+    if _harness_has_exit_code(s) and _harness_has_terminal_usage(s):
+        return False
+    return True
+
+
+def _is_claude_session(s):
+    """True when a session row is a Claude session (credits, model name or provider)."""
+    if not isinstance(s, dict):
+        return False
+    m_name = str(s.get("resolved_model") or s.get("model") or "").lower()
+    if m_name.startswith("claude"):
+        return True
+    if s.get("uses_claude_credits") or s.get("uses_claude_model"):
+        return True
+    return str(s.get("provider_id") or "").strip().lower() == "claude"
+
+
+def _is_paid_api_session(s):
+    """True when a session row bills through a paid API ("api", "claude_api", "openrouter_api", ...)."""
+    if not isinstance(s, dict):
+        return False
+    b_src = str(s.get("billing_source") or "").strip().lower()
+    return b_src == "api" or b_src.endswith("_api")
+
+
 def _compute_workload_guard(cfg=None, sessions=None, tasks_payload=None, spend_guard=None, now_epoch=None):
     """Detect task over-leverage, dropped/unattended WIP tasks, launch bursts, and accelerating burn rate."""
     if cfg is None:
@@ -8616,15 +9026,14 @@ def _compute_workload_guard(cfg=None, sessions=None, tasks_payload=None, spend_g
     eff_max_running = min(max_running, 3) if low_spend_on else max_running
     eff_max_wip = min(max_wip_tasks, 3) if low_spend_on else max_wip_tasks
 
-    running_sessions = [s for s in sessions if s.get("status") == "running"]
+    running_sessions = [s for s in sessions if _is_session_actively_running(s)]
     running_agents = len(running_sessions)
     running_claude = 0
     running_pups = 0
     running_betas = 0
     running_alphas = 0
     for s in running_sessions:
-        m_name = str(s.get("resolved_model") or s.get("model") or "").lower()
-        if m_name.startswith("claude") or s.get("uses_claude_credits"):
+        if _is_claude_session(s):
             running_claude += 1
         role_tok = str(s.get("role") or "").strip().lower()
         if role_tok in ("alpha", "orchestrator"):
@@ -8633,6 +9042,13 @@ def _compute_workload_guard(cfg=None, sessions=None, tasks_payload=None, spend_g
             running_betas += 1
         elif role_tok in ("pup", "worker", "reviewer", "scout"):
             running_pups += 1
+
+    running_paid_api = [s for s in running_sessions if not _is_claude_session(s) and _is_paid_api_session(s)]
+    active_non_claude_providers = set()
+    for s in running_paid_api:
+        prov_tok = str(_provider_for_session(s) or "").strip().lower()
+        if prov_tok:
+            active_non_claude_providers.add(prov_tok)
 
     tasks = list((tasks_payload or {}).get("tasks") or [])
     in_progress_tasks = 0
@@ -8662,7 +9078,8 @@ def _compute_workload_guard(cfg=None, sessions=None, tasks_payload=None, spend_g
         in_mem_10m = len(_RECENT_LAUNCH_TS)
 
     harness_started_10m = 0
-    recent_1h_usd = 0.0
+    recent_1h_claude_usd = 0.0
+    recent_1h_active_api_usd = 0.0
     for s in sessions:
         sid = str(s.get("id") or "")
         if sid.startswith("harness:"):
@@ -8673,12 +9090,21 @@ def _compute_workload_guard(cfg=None, sessions=None, tasks_payload=None, spend_g
         if upd_dt is not None and upd_dt.timestamp() >= cutoff_1h:
             cost_val = float((s.get("stats") or {}).get("est_cost_usd") or 0.0)
             if cost_val > 0.0:
-                recent_1h_usd += cost_val
+                if _is_claude_session(s):
+                    recent_1h_claude_usd += cost_val
+                elif _is_paid_api_session(s):
+                    prov_tok = str(_provider_for_session(s) or "").strip().lower()
+                    if prov_tok and prov_tok in active_non_claude_providers:
+                        recent_1h_active_api_usd += cost_val
 
     recent_launches_10m = max(in_mem_10m, harness_started_10m)
     daily_usd = float(spend_guard.get("daily_claude_usd") or 0.0)
     daily_pace_usd_hr = round(daily_usd / 24.0, 2) if daily_usd > 0 else 0.0
-    burn_rate_usd_hr = round(max(recent_1h_usd, daily_pace_usd_hr), 2)
+    # Burn rates only count while something is actually running: idle history and the
+    # daily pace of a day with no live Claude threads must not trip fast_burn.
+    claude_burn_rate_usd_hr = round(max(recent_1h_claude_usd, daily_pace_usd_hr), 2) if running_claude > 0 else 0.0
+    api_burn_rate_usd_hr = round(recent_1h_active_api_usd, 2) if running_paid_api else 0.0
+    burn_rate_usd_hr = round(claude_burn_rate_usd_hr + api_burn_rate_usd_hr, 2)
     peak_pct = float(spend_guard.get("peak_pct") or 0.0)
 
     reasons = []
@@ -8714,12 +9140,24 @@ def _compute_workload_guard(cfg=None, sessions=None, tasks_payload=None, spend_g
             "severity": "warn",
             "message": f"{recent_launches_10m} tasks/agents fired in the last 10 minutes — rapid bursts can outpace Alpha/Beta triage.",
         })
-    if (burn_rate_limit > 0 and burn_rate_usd_hr >= burn_rate_limit) or (running_claude >= 3 and peak_pct >= 75.0):
-        sev = "critical" if (peak_pct >= 85.0 or (burn_rate_limit > 0 and burn_rate_usd_hr >= burn_rate_limit * 1.5)) else "warn"
+    claude_fast_burn = running_claude > 0 and (
+        (burn_rate_limit > 0 and claude_burn_rate_usd_hr >= burn_rate_limit)
+        or (running_claude >= 3 and peak_pct >= 75.0)
+    )
+    api_fast_burn = bool(running_paid_api) and burn_rate_limit > 0 and api_burn_rate_usd_hr >= burn_rate_limit
+    if claude_fast_burn:
+        sev = "critical" if (peak_pct >= 85.0 or (burn_rate_limit > 0 and claude_burn_rate_usd_hr >= burn_rate_limit * 1.5)) else "warn"
         reasons.append({
             "code": "fast_burn",
             "severity": sev,
-            "message": f"Usage accelerating (~${burn_rate_usd_hr:.2f}/hr, {running_claude} concurrent Claude threads at {peak_pct:.0f}% quota) — risk of burning through limits early.",
+            "message": f"Usage accelerating (~${claude_burn_rate_usd_hr:.2f}/hr, {running_claude} concurrent Claude threads at {peak_pct:.0f}% quota) — risk of burning through limits early.",
+        })
+    elif api_fast_burn:
+        sev = "critical" if (burn_rate_limit > 0 and api_burn_rate_usd_hr >= burn_rate_limit * 1.5) else "warn"
+        reasons.append({
+            "code": "fast_burn",
+            "severity": sev,
+            "message": f"Usage accelerating (~${api_burn_rate_usd_hr:.2f}/hr, {len(running_paid_api)} concurrent paid API threads) — risk of burning through the API budget early.",
         })
 
     overloaded = bool(enabled and reasons)
@@ -10048,6 +10486,8 @@ def _spawn_agy_run_thread(
         "transport": "agy_cli",
         "updated_at": now,
         "finished_at": None,
+        # Clear stale turn-end evidence so a follow-up turn is never read as a ghost.
+        "exit_code": None,
         # A follow-up turn must not show the previous turn's duration while running.
         "turn_started_at": now,
         "duration_s": None,
@@ -11739,6 +12179,8 @@ class _WarmWorker:
                     "warm": not self.auto_close_after_turn,
                     "updated_at": now,
                     "finished_at": None,
+                    # Clear stale turn-end evidence so a follow-up turn is never read as a ghost.
+                    "exit_code": None,
                     "last_turn_sender": sender,
                     "triggered_by_callback": (sender == "beta_callback"),
                 }
@@ -12305,7 +12747,7 @@ def _is_parent_archived(parent_meta, *, cfg=None):
     if not isinstance(parent_meta, dict):
         return True
     cfg_obj = cfg if cfg is not None else _read_wolfeden_config()
-    archived_set = set(_clean_id_list((cfg_obj or {}).get("archived_ids")))
+    archived_set = set(_clean_archived_ids((cfg_obj or {}).get("archived_ids")))
     if bool(parent_meta.get("archived")):
         return True
     pid = str(parent_meta.get("id") or "").strip()
@@ -12422,22 +12864,28 @@ def _is_session_busy(session_id, session_meta=None):
     if sid.startswith("harness:"):
         rid = sid.split(":", 1)[1]
         try:
-            meta_path, _ = _find_harness_files(rid)
+            meta_path, events_path = _find_harness_files(rid)
             if meta_path.is_file():
                 try:
                     raw = json.loads(meta_path.read_text(encoding="utf-8"))
                 except (OSError, ValueError):
                     raw = {}
-                if isinstance(raw, dict) and raw.get("status") == "running":
-                    if _pid_alive(raw.get("pid")):
+                if isinstance(raw, dict):
+                    if _reconcile_harness_status(raw, events_path, canonical_id=sid) == "running":
                         return True
-                    if raw.get("pid") is None:
-                        upd_dt = _parse_ts(raw.get("updated_at") or raw.get("started_at"))
-                        if upd_dt is not None and (_utcnow() - upd_dt).total_seconds() < 15.0:
-                            return True
+                    if str(raw.get("status") or "").strip().lower() == "running" and raw.get("pid") is None:
+                        # Spawn grace for brand-new runs with no pid yet, but only while
+                        # there is no terminal evidence anywhere (ghost-safe).
+                        if (not _harness_has_finished_at(raw)
+                                and not _harness_has_exit_code(raw)
+                                and not _harness_has_terminal_usage(raw)
+                                and _harness_last_turn_result(events_path)[0] is None):
+                            upd_dt = _parse_ts(raw.get("updated_at") or raw.get("started_at"))
+                            if upd_dt is not None and (_utcnow() - upd_dt).total_seconds() < 15.0:
+                                return True
         except Exception:
             pass
-        if isinstance(session_meta, dict) and session_meta.get("status") == "running" and _pid_alive(session_meta.get("pid")):
+        if isinstance(session_meta, dict) and _reconcile_harness_status(session_meta, canonical_id=sid) == "running":
             return True
     if sid.startswith("claude:"):
         try:
@@ -12581,11 +13029,16 @@ def _deliver_parent_callback_to_thread(parent_id, message_text, *, sender="beta_
             raise
         raw_proc_pid = getattr(proc, "pid", None)
         safe_proc_pid = raw_proc_pid if isinstance(raw_proc_pid, int) and not isinstance(raw_proc_pid, bool) else None
+        now_cb = _iso(_utcnow())
         _update_harness_meta_atomic(meta_path, {
             "status": "running",
             "pid": safe_proc_pid,
             "finished_at": None,
-            "updated_at": _iso(_utcnow()),
+            # Clear stale turn-end evidence and stamp turn_started_at so a cold
+            # follow-up turn is never read as a ghost before its first event lands.
+            "exit_code": None,
+            "turn_started_at": now_cb,
+            "updated_at": now_cb,
         }, run_id=key)
         return True, ""
     if source == "claude":
@@ -12878,35 +13331,42 @@ def _scan_child_completions_and_drain_once():
             status = str(raw.get("status") or "").strip().lower()
             cid = "harness:%s" % run_id
             if status == "running":
-                with _PARENT_WAKE_LOCK:
-                    in_flight = cid in _ACTIVE_PROVIDER_RUNS
                 try:
-                    warm_busy = _WARM_POOL.is_busy(cid)
+                    warm_info = _WARM_POOL.info(cid)
                 except Exception:
-                    warm_busy = False
-                is_live = in_flight or warm_busy or _pid_alive(raw.get("pid"))
-                if is_live:
+                    warm_info = None
+                try:
+                    _mp, events_path = _find_harness_files(run_id)
+                except Exception:
+                    events_path = None
+                reconciled = _reconcile_harness_status(raw, events_path, canonical_id=cid, warm_info=warm_info)
+                if reconciled == "running":
                     with _PARENT_WAKE_LOCK:
                         _OBSERVED_RUNNING_CHILDREN.add(run_id)
                     continue
                 with _PARENT_WAKE_LOCK:
                     was_observed = run_id in _OBSERVED_RUNNING_CHILDREN
                     _OBSERVED_RUNNING_CHILDREN.discard(run_id)
-                if not was_observed and not raw.get("notify_armed"):
+                # Heal ghosts to their inferred terminal status even when nobody watched
+                # them start; a bare "stopped" (no evidence at all) keeps the old
+                # watch-or-armed rule so unwatched dead runs are not rewritten silently.
+                if not (was_observed or raw.get("notify_armed") or reconciled in ("done", "error", "partial")):
                     continue
                 now_iso = _iso(_utcnow())
+                finished_iso = str(raw.get("finished_at") or "").strip() or now_iso
                 try:
                     _update_harness_meta_atomic(meta_path, {
-                        "status": "stopped",
-                        "finished_at": now_iso,
+                        "status": reconciled,
+                        "finished_at": finished_iso,
                         "updated_at": now_iso,
                     }, run_id=run_id)
                 except OSError:
                     pass
-                try:
-                    _maybe_notify_parent_on_child_done(run_id, observed_running=True)
-                except Exception:
-                    pass
+                if was_observed or raw.get("notify_armed"):
+                    try:
+                        _maybe_notify_parent_on_child_done(run_id, observed_running=True)
+                    except Exception:
+                        pass
             elif status in _CHILD_NOTIFY_TERMINAL_STATUSES:
                 with _PARENT_WAKE_LOCK:
                     was_running = run_id in _OBSERVED_RUNNING_CHILDREN
@@ -13089,7 +13549,7 @@ def _draft_council_context(cwd="", project_id="", session_ids=None, max_chars=80
     if include_peers:
         try:
             cfg = _read_wolfeden_config()
-            archived = set(_clean_id_list(cfg.get("archived_ids")))
+            archived = set(_clean_archived_ids(cfg.get("archived_ids")))
             if st_proj is None:
                 st_proj = _projects.load_projects_state()
             thread_proj = (st_proj or {}).get("thread_projects") or {}
@@ -13133,8 +13593,12 @@ def _draft_council_context(cwd="", project_id="", session_ids=None, max_chars=80
     }
 
 
-def _execute_handoff(source, key, payload):
-    """Spawn a fresh managed harness session seeded with an edited handoff brief and optionally archive old."""
+def _execute_handoff(source, key, payload, *, sessions=None):
+    """Spawn a fresh managed harness session seeded with an edited handoff brief and optionally archive old.
+
+    ``sessions`` optionally supplies an already-resolved session list; when non-empty
+    it drives the archived-ids garbage collection for the archive-old write.
+    """
     if not isinstance(payload, dict):
         raise ValueError("JSON object expected")
     meta, _items, _total = _session_items(source, key, 0)
@@ -13297,7 +13761,7 @@ def _execute_handoff(source, key, payload):
                 cfg_updates["status_previews"] = status_previews
                 moved_preview = dict(src_preview)
             pinned_ids = _clean_id_list(cur_cfg.get("pinned_ids"))
-            archived_ids = _clean_id_list(cur_cfg.get("archived_ids"))
+            archived_ids = _clean_archived_ids(cur_cfg.get("archived_ids"))
             prefs_changed = False
             if src_id in pinned_ids and canonical_new not in pinned_ids:
                 _append_id_capped(pinned_ids, canonical_new)
@@ -13305,7 +13769,12 @@ def _execute_handoff(source, key, payload):
                 prefs_changed = True
             if archive_old:
                 if src_id not in archived_ids:
-                    _append_id_capped(archived_ids, src_id)
+                    _append_id_capped(archived_ids, src_id, limit=ARCHIVED_IDS_LIMIT)
+                    if sessions:
+                        # The source id was just archived; keep it plus anything the
+                        # caller's snapshot still sees as live.
+                        archived_ids = _gc_archived_ids(
+                            archived_ids, sessions=sessions, preserve_ids={src_id})
                     cfg_updates["archived_ids"] = archived_ids
                     prefs_changed = True
                 if src_id in pinned_ids:
@@ -16837,7 +17306,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         def _stale_prefs_response(cur_cfg, cur_ver):
             self._json(409, {
                 "error": "stale or missing expected_prefs_version; use /api/sessions/<id>/archive or /api/sessions/<id>/pin",
-                "archived_ids": _clean_id_list(cur_cfg.get("archived_ids")),
+                "archived_ids": _clean_archived_ids(cur_cfg.get("archived_ids")),
                 "pinned_ids": _clean_id_list(cur_cfg.get("pinned_ids")),
                 "prefs_version": cur_ver,
             })
@@ -16862,7 +17331,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             if not isinstance(payload["archived_ids"], list) or not all(isinstance(x, str) for x in payload["archived_ids"]):
                 self._json(400, {"error": "archived_ids must be a list of strings"})
                 return
-            updates["archived_ids"] = _clean_id_list(payload["archived_ids"])
+            updates["archived_ids"] = _clean_archived_ids(payload["archived_ids"])
         if "custom_titles" in payload:
             if not isinstance(payload["custom_titles"], dict):
                 self._json(400, {"error": "custom_titles must be an object"})
@@ -17066,7 +17535,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                         _stale_prefs_response(stale_cfg, _read_prefs_version(stale_cfg))
                         return
                     prefs_broadcast = {
-                        "archived_ids": _clean_id_list(saved.get("archived_ids")),
+                        "archived_ids": _clean_archived_ids(saved.get("archived_ids")),
                         "pinned_ids": _clean_id_list(saved.get("pinned_ids")),
                         "prefs_version": _read_prefs_version(saved),
                     }
@@ -17148,7 +17617,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 msg = "[WolfeDen Broadcast] Low-Spend / Maintenance Mode cleared; normal routing resumed."
 
         cfg = _read_wolfeden_config()
-        archived = set(_clean_id_list(cfg.get("archived_ids")))
+        archived = set(_clean_archived_ids(cfg.get("archived_ids")))
         allowed_roles = {"alpha"} if scope == "alpha" else {"alpha", "beta"}
         notified = []
         skipped = []
@@ -18506,12 +18975,17 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     if mp_cw.is_file():
                         raw_cw_pid = getattr(proc, "pid", None)
                         safe_cw_pid = raw_cw_pid if isinstance(raw_cw_pid, int) and not isinstance(raw_cw_pid, bool) else None
+                        now_cw = _iso(_utcnow())
                         _update_harness_meta_atomic(mp_cw, {
                             **turn_start_meta,
                             "status": "running",
                             "pid": safe_cw_pid,
                             "finished_at": None,
-                            "updated_at": _iso(_utcnow()),
+                            # Clear stale turn-end evidence and stamp turn_started_at so a cold
+                            # follow-up turn is never read as a ghost before its first event lands.
+                            "exit_code": None,
+                            "turn_started_at": now_cw,
+                            "updated_at": now_cw,
                         }, run_id=run_id)
                     if turn_start_meta["notify_armed"]:
                         with _PARENT_WAKE_LOCK:

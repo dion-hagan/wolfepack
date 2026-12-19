@@ -10948,7 +10948,7 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
       const nr = normalizeRole(s.role);
       if (nr !== "pup" && nr !== "reviewer") continue;
       const st = String(s.status || "").toLowerCase();
-      const isTerminalPup = st === "done" || st === "idle" || st === "stopped" || st === "partial";
+      const isTerminalPup = st === "done" || st === "idle" || st === "stopped" || st === "partial" || st === "failed" || st === "error";
       let isStaleBlocked = false;
       if (st === "blocked" && s.parent_id) {
         const parent = byId.get(s.parent_id) || null;
