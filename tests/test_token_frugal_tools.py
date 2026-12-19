@@ -639,10 +639,13 @@ class TestTokenFrugalSkills(unittest.TestCase):
                         status = report["results"][target]["skills"][name]["status"]
                         self.assertEqual(status, "installed")
 
-            # The synced copy renders the placeholder away to the real repo path.
+            # The synced copy renders the placeholder away to the canonical repo
+            # root: in a linked git worktree that is the main checkout, not this
+            # worktree, so resolve it the same way sync-skills does.
             rendered = (skill_roots["codex"] / "source-index" / "SKILL.md").read_text(encoding="utf-8")
             self.assertNotIn("<wolfepack-path>", rendered)
-            self.assertIn(REPO_ROOT.as_posix(), rendered)
+            canonical_root = SYNC_SKILLS.resolve_canonical_repo_root(REPO_ROOT).as_posix()
+            self.assertIn(canonical_root, rendered)
 
             # Re-running in check-only mode must report everything up to date.
             check = SYNC_SKILLS.sync_skills(

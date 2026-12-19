@@ -897,27 +897,42 @@ class ReviewHardeningRegressionTests(unittest.TestCase):
             except Exception as exc:
                 errors.append(exc)
 
-        with mock.patch.object(_server, "WOLFEDEN_CONFIG_PATH", self.cfg_path):
+        # _list_sessions is stubbed to [] so the 40 archive calls exercise the
+        # config lock, the readers' unlocked reads and the atomic os.replace
+        # under real concurrency, instead of triggering 40 real-disk session
+        # scans that dominate runtime and read unrelated project state.
+        with mock.patch.object(_server, "WOLFEDEN_CONFIG_PATH", self.cfg_path), \
+             mock.patch.object(_server, "_list_sessions", return_value=[]):
             readers = [threading.Thread(target=reader) for _ in range(4)]
             writers = [threading.Thread(target=writer, args=(w,)) for w in range(4)]
-            for r in readers:
-                r.start()
-            for w in writers:
-                w.start()
-            for w in writers:
-                w.join(timeout=15.0)
-            stop.set()
-            for r in readers:
-                r.join(timeout=5.0)
+            try:
+                for r in readers:
+                    r.start()
+                for w in writers:
+                    w.start()
+                for w in writers:
+                    w.join(timeout=15.0)
+            finally:
+                # Always stop and join every thread before the patches come
+                # off: a writer outliving the test could leak a stray SSE
+                # publish or config write into the next test.
+                stop.set()
+                for r in readers:
+                    r.join(timeout=5.0)
+                for w in writers:
+                    w.join(timeout=30.0)
 
         self.assertEqual(errors, [])
+        for w in writers:
+            self.assertFalse(w.is_alive(), "writer thread did not finish before teardown")
         saved = json.loads(self.cfg_path.read_text(encoding="utf-8"))
         self.assertEqual(len(saved["archived_ids"]), 40)
         self.assertGreaterEqual(saved["prefs_version"], 40)
 
     def test_prefs_version_pin_alias_batch_cap_and_sse_subscriber_cap(self):
         with mock.patch.object(_server, "WOLFEDEN_CONFIG_PATH", self.cfg_path), \
-             mock.patch.object(_server, "DEMO_MODE", False):
+             mock.patch.object(_server, "DEMO_MODE", False), \
+             mock.patch.object(_server, "_list_sessions", return_value=[]):
             r1 = _server._set_thread_archived("harness:pv-1", True)
             r2 = _server._set_thread_pinned("harness:pv-1", True)
             self.assertGreater(r2["prefs_version"], r1["prefs_version"])

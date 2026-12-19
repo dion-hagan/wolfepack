@@ -46,7 +46,7 @@ if str(WOLFEDEN_DIR) not in sys.path:
 
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-from tests._isolation import install_test_sandbox  # noqa: E402
+from tests._isolation import install_test_sandbox, reset_server_caches  # noqa: E402
 
 install_test_sandbox()
 
@@ -229,6 +229,10 @@ class _ParentWakeTestBase(unittest.TestCase):
         _server._walk_cache["at"] = 0.0
         _server._scan_cache.clear()
         _server._harness_snippet_cache.clear()
+        # The _list_sessions() TTL cache and the worktree-runs cache are
+        # module-global: clear them in setUp AND tearDown so neither this
+        # class's sandbox state nor an earlier test's scan leaks across.
+        reset_server_caches()
 
     # ------------------------------------------------------------------ helpers
 

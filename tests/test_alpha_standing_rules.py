@@ -334,7 +334,10 @@ class NulByteHardeningTests(unittest.TestCase):
             with mock.patch.object(_server, "RUNS_DIR", runs_dir), \
                  mock.patch.object(_server._providers, "_find_agy_bin", return_value="agy"), \
                  mock.patch.object(_server._permissions, "get_effective_additional_dirs", return_value=[]), \
-                 mock.patch.object(_server.subprocess, "Popen", side_effect=_fake_popen):
+                 mock.patch.object(_server.subprocess, "Popen", side_effect=_fake_popen), \
+                 mock.patch.object(_server, "_schedule_post_turn_auto_rotate", return_value=None), \
+                 mock.patch.object(_server, "_maybe_notify_parent_on_child_done", return_value=None), \
+                 mock.patch.object(_server, "_drain_parent_callback_queue", return_value=None):
                 _server._spawn_agy_run_thread(
                     run_id="nul-agy",
                     model="antigravity-pro",
@@ -342,11 +345,17 @@ class NulByteHardeningTests(unittest.TestCase):
                     prompt_text="hello%s world" % NUL,
                     fallback_prompt_text="fallback%s text" % NUL,
                 )
+                # Wait for the pump thread to reach a terminal status AND drop
+                # its _ACTIVE_PROVIDER_RUNS entry before the patches come off:
+                # a thread that outlives the with block would run against the
+                # real RUNS_DIR/Popen globals and leak into later tests.
+                cid = "harness:nul-agy"
                 deadline = time.time() + 10.0
                 meta_path = runs_dir / "nul-agy.meta.json"
                 while time.time() < deadline:
                     try:
-                        if json.loads(meta_path.read_text(encoding="utf-8")).get("status") in ("done", "failed"):
+                        status = json.loads(meta_path.read_text(encoding="utf-8")).get("status")
+                        if status in ("done", "failed") and cid not in _server._ACTIVE_PROVIDER_RUNS:
                             break
                     except (OSError, ValueError):
                         pass

@@ -117,6 +117,33 @@ def get_sandbox_root() -> pathlib.Path | None:
     return _SANDBOX_ROOT
 
 
+# Server-side in-process caches a test's setup/teardown may need to drop so
+# state from one test (or one sandbox generation) never leaks into the next.
+_SERVER_CACHE_RESETS = (
+    "_reset_runtime_tokens_cache",
+    "_invalidate_sessions_cache",
+    "_invalidate_providers_cache",
+    "_invalidate_skills_audit_cache",
+)
+
+
+def reset_server_caches() -> None:
+    """Invalidate every in-process cache the ``server`` module keeps.
+
+    Fetches ``server`` from ``sys.modules`` (importing it when needed) and
+    calls each reset hook that exists: the runtime-tokens cache, the
+    ``_list_sessions()`` TTL cache (which also drops the worktree-runs cache),
+    the providers cache and the skills-audit cache. Missing hooks are skipped.
+    """
+    mod = sys.modules.get("server")
+    if mod is None:
+        mod = importlib.import_module("server")
+    for name in _SERVER_CACHE_RESETS:
+        hook = getattr(mod, name, None)
+        if callable(hook):
+            hook()
+
+
 def install_test_sandbox() -> pathlib.Path:
     """Create (once) and activate the throwaway state directory for tests."""
     global _SANDBOX_ROOT
@@ -151,16 +178,7 @@ def install_test_sandbox() -> pathlib.Path:
         if hasattr(mod, attr_name):
             setattr(mod, attr_name, root / rel)
 
-    server = loaded.get("server")
-    if server is not None:
-        if hasattr(server, "_reset_runtime_tokens_cache"):
-            server._reset_runtime_tokens_cache()
-        if hasattr(server, "_invalidate_sessions_cache"):
-            server._invalidate_sessions_cache()
-        if hasattr(server, "_invalidate_providers_cache"):
-            server._invalidate_providers_cache()
-        if hasattr(server, "_invalidate_skills_audit_cache"):
-            server._invalidate_skills_audit_cache()
+    reset_server_caches()
 
     _SANDBOX_ROOT = root
     return root
@@ -177,4 +195,5 @@ __all__ = [
     "is_under_live_home_state",
     "get_sandbox_root",
     "install_test_sandbox",
+    "reset_server_caches",
 ]

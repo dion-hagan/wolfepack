@@ -6215,13 +6215,18 @@ def _list_sessions(use_cache=True):
             ):
                 return copy.deepcopy(cached)
             gen_before = _SESSIONS_CACHE_GENERATION
+            key_before = key_now
 
         sessions = _list_sessions_uncached()
 
         with _SESSIONS_CACHE_LOCK:
-            if _SESSIONS_CACHE_GENERATION == gen_before:
+            # The scan reflects the environment as it was under key_before, so
+            # only cache it when neither the generation nor the key moved
+            # mid-scan. Stamping a post-scan key onto pre-scan data would
+            # serve stale sessions for a changed environment.
+            if _SESSIONS_CACHE_GENERATION == gen_before and _sessions_cache_key() == key_before:
                 _SESSIONS_CACHE["data"] = copy.deepcopy(sessions)
-                _SESSIONS_CACHE["key"] = _sessions_cache_key()
+                _SESSIONS_CACHE["key"] = key_before
                 _SESSIONS_CACHE["ts"] = time.monotonic()
         return sessions
 
