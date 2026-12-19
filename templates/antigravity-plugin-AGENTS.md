@@ -135,6 +135,11 @@ Applies to **ALL Alphas and Betas** across every provider/runtime (Claude Code, 
   `GET /api/cockpit/health`.
 - **Load the `beads-tasks` skill** (`skills/beads-tasks/SKILL.md`) for full CLI and HTTP API
   usage. Tiny 1-line fixes or read-only Q&A do not need a Bead.
+- **Drain before going idle (Alphas):** Before marking yourself `Done` or going idle after any
+  task, **always check BOTH** your unread project inbox
+  (`GET /api/projects/<project-slug-or-id>/bridge/inbox?status=unread`) **AND** `bd ready --json`.
+  Keep draining ready Beads in priority order (reusing idle named Betas via `/clear` with `cwd`)
+  until both your unread inbox and ready Beads queue are cleared.
 
 ## Fast Escalation (No Wheel-Spinning)
 
