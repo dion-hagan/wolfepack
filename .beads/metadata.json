@@ -1,0 +1,7 @@
+{
+  "database": "dolt",
+  "backend": "dolt",
+  "dolt_mode": "embedded",
+  "dolt_database": "wp",
+  "project_id": "3561bec9-eb1a-4ea8-9e25-75ae0872f8c8"
+}
