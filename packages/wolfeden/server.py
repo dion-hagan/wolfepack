@@ -16050,12 +16050,27 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             )
             if ctx is None:
                 return
+            force = True
+            force_raw = payload.get("force")
+            if force_raw is not None:
+                if not isinstance(force_raw, bool):
+                    self._json(400, {"error": "force must be a boolean"})
+                    return
+                force = force_raw
             client = _beads_store.BeadsClient(allowed_roots=ctx["allowed_roots"])
             try:
-                res = client.close_bead(ctx["project_cwd"], bead_id, reason=payload.get("reason"))
+                res = client.close_bead(ctx["project_cwd"], bead_id, reason=payload.get("reason"), force=force)
             except ValueError as exc:
                 self._json(400, {"error": str(exc)})
                 return
+            if res.get("ok"):
+                try:
+                    store = _beads_store.TaskLinkStore(
+                        ctx["project_id"], state_dir=_projects._resolve_projects_dir()
+                    )
+                    store.clear_active_beta(bead_id)
+                except (OSError, ValueError):
+                    pass
             self._send_beads_result(res, extra={"project_id": ctx["project_id"]})
             return
         if len(parts) == 4 and parts[:2] == ["api", "beads"] and parts[3] == "deps":

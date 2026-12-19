@@ -10,15 +10,20 @@ cross-platform ``bd`` CLI stub from ``tests/test_beads_store.py``:
 2. Full bead lifecycle over HTTP: create (201) -> deps -> ready filters ->
    enrichment (WolfeDen thread/PR/CI pills) -> patch -> link/unlink threads ->
    close, plus query filters (status/assignee/label/limit) and validation error
-   mapping (400/404/503, flag-injection ids never reach a subprocess).
+   mapping (400/404/503, flag-injection ids never reach a subprocess). The
+   close route's ``force`` flag is boolean-validated, ``bd 1.4.0`` refuses
+   assigned closes without ``--force``, and a successful close autoclears
+   ``active_beta_id`` while keeping thread and PR links.
 3. ``GET /api/cockpit/health`` aggregation: seeded DAG/pack/PR-CI counts,
-   project scoping of sessions and bindings, and the all-projects view.
+   project scoping of sessions and bindings, closed-bead counts, archived-
+   session exclusion (flag, config id and alias), and the all-projects view.
 4. Fencing & auth invariants: invalid bearer -> 401; DEMO_MODE -> 403 on every
    mutation while reads stay 200; pup read-only; alpha/beta project fences;
    untrusted request-supplied cwd fence + extra_dirs extension; den_lead
    read-all / never mutates.
 5. Non-collision: the new /api/beads* and /api/cockpit* namespaces leave the
    existing /api/tasks routes untouched.
+6. The smoke-test orchestrator prompt stays scrubbed of Trello mentions.
 
 Hermeticity: the ``tests._isolation`` sandbox is installed at module import;
 every temp dir, fake ``bd`` script, project manifest, link store, token file and
@@ -533,6 +538,63 @@ class TestBeadsCrudLifecycle(_BeadsRoutesHarness):
         status, body = self._req("GET", "/api/beads?" + self._q(project_id=pid_a, status="nonsense"))
         self.assertEqual(status, 400, body)
 
+    def test_close_force_flag_and_active_beta_autoclear(self):
+        pid_a = self._pid(self.proj_a)
+        q = self._q(project_id=pid_a)
+        # an assigned, in-progress bead with a beta, a pup and a PR linked to it
+        self._seed_beads([_fake_bead("bd-0001", status="in_progress", assignee="rowan")])
+        status, body = self._req("POST", "/api/beads/bd-0001/links",
+                                 {"project_id": pid_a, "thread_id": "harness:beta-a",
+                                  "set_active_beta": True})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["link"]["active_beta_id"], "harness:beta-a")
+        status, body = self._req("POST", "/api/beads/bd-0001/links",
+                                 {"project_id": pid_a, "thread_id": "harness:pup-x", "role": "pup"})
+        self.assertEqual(status, 200, body)
+        status, body = self._req("POST", "/api/beads/bd-0001/links", {
+            "project_id": pid_a, "pr_number": 42, "pr_url": "https://github.com/o/r/pull/42",
+            "branch": "rowan/close-force", "pr_repo": "o/r", "ci_status": "pending",
+        })
+        self.assertEqual(status, 200, body)
+        self._set_sessions([
+            _sess("harness:beta-a", role="beta", status="running", project_id=pid_a),
+            _sess("harness:pup-x", role="pup", status="running", project_id=pid_a),
+        ])
+
+        # a non-boolean force is a 400 before any subprocess runs
+        status, body = self._req("POST", "/api/beads/bd-0001/close",
+                                 {"project_id": pid_a, "force": "yes"})
+        self.assertEqual(status, 400, body)
+        self.assertEqual(body["error"], "force must be a boolean")
+
+        # force=False on an assigned bead: bd 1.4.0 refuses; nothing is cleared
+        status, body = self._req("POST", "/api/beads/bd-0001/close",
+                                 {"project_id": pid_a, "force": False})
+        self.assertNotEqual(status, 200)
+        self.assertEqual(body["code"], "bd_error")
+        self.assertIn("--force", body.get("stderr", ""))
+        status, body = self._req("GET", "/api/beads/bd-0001?" + q)
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["bead"]["status"], "in_progress")
+        link = body["bead"]["wolfeden"]["link"]
+        self.assertEqual(link["active_beta_id"], "harness:beta-a")  # failed close clears nothing
+        self.assertEqual(sorted(link["thread_ids"]), ["harness:beta-a", "harness:pup-x"])
+        self.assertEqual(link["pr_number"], 42)
+
+        # the default force=True closes the assigned bead and clears only the beta
+        status, body = self._req("POST", "/api/beads/bd-0001/close",
+                                 {"project_id": pid_a, "reason": "done"})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["bead"]["status"], "closed")
+        self.assertEqual(body["bead"]["closed_reason"], "done")
+        status, body = self._req("GET", "/api/beads/bd-0001?" + q)
+        self.assertEqual(status, 200, body)
+        link = body["bead"]["wolfeden"]["link"]
+        self.assertIsNone(link["active_beta_id"])  # autocleared on close
+        self.assertEqual(sorted(link["thread_ids"]), ["harness:beta-a", "harness:pup-x"])
+        self.assertEqual(link["pr_number"], 42)
+        self.assertEqual(link["branch"], "rowan/close-force")
+
 
 class TestCockpitHealthEndpoint(_BeadsRoutesHarness):
     def _seed_cockpit_state(self):
@@ -592,6 +654,59 @@ class TestCockpitHealthEndpoint(_BeadsRoutesHarness):
         self.assertEqual(pr_ci["failing_count"], 0)
 
         self.assertEqual(body["workload_guard"]["level"], "ok")
+        self.assertEqual(body["health"]["status"], "healthy")
+        self.assertEqual(body["health"]["alerts"], [])
+
+    def test_closed_beads_listed_and_counted(self):
+        pid_a = self._pid(self.proj_a)
+        self._seed_beads([
+            _fake_bead("bd-0001", status="open"),
+            _fake_bead("bd-0002", status="open"),
+            _fake_bead("bd-0003", status="closed"),
+            _fake_bead("bd-0004", status="closed"),
+            _fake_bead("bd-0005", status="closed"),
+        ])
+        # the unfiltered list passes --all (bd 1.4.0), so closed beads come back too
+        status, body = self._req("GET", "/api/beads?" + self._q(project_id=pid_a))
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["count"], 5)
+        self.assertEqual(
+            {b["id"] for b in body["beads"]},
+            {"bd-0001", "bd-0002", "bd-0003", "bd-0004", "bd-0005"},
+        )
+        # the cockpit reports the exact closed count from the same --all listing
+        status, body = self._req("GET", "/api/cockpit/health?" + self._q(project_id=pid_a))
+        self.assertEqual(status, 200, body)
+        dag = body["dag"]
+        self.assertTrue(dag["available"])
+        self.assertEqual(dag["total_count"], 5)
+        self.assertEqual(dag["open_count"], 2)
+        self.assertEqual(dag["closed_count"], 3)
+
+    def test_cockpit_excludes_archived_sessions(self):
+        pid_a = self._pid(self.proj_a)
+        self._seed_beads([_fake_bead("bd-0001", status="open")])
+        # persisted config archives one session by id and one by alias id
+        (self.tmp / "wolfeden.json").write_text(
+            json.dumps({"archived_ids": ["harness:arch-cfg", "harness:arch-alias-old"]}),
+            encoding="utf-8", newline="\n",
+        )
+        self._set_sessions([
+            _sess("harness:live-pup", role="pup", status="running", project_id=pid_a),
+            _sess("harness:arch-flag", role="pup", status="blocked", archived=True,
+                  blocker_summary="stale", project_id=pid_a),
+            _sess("harness:arch-cfg", role="pup", status="blocked", project_id=pid_a),
+            _sess("harness:arch-new", role="beta", alias_ids=["harness:arch-alias-old"],
+                  status_preview_kind="blocked", project_id=pid_a),
+        ])
+        status, body = self._req("GET", "/api/cockpit/health?" + self._q(project_id=pid_a))
+        self.assertEqual(status, 200, body)
+        pack = body["pack"]
+        self.assertEqual(pack["total_threads"], 1)  # only the live pup counts
+        self.assertEqual(pack["running_count"], 1)
+        self.assertEqual(pack["active_pups"], 1)
+        self.assertEqual(pack["blocked_count"], 0)  # archived blocked threads never count
+        self.assertEqual(pack["blocked_threads"], [])
         self.assertEqual(body["health"]["status"], "healthy")
         self.assertEqual(body["health"]["alerts"], [])
 
@@ -988,6 +1103,16 @@ class TestCockpitAndBeadsUI(unittest.TestCase):
                 )
             finally:
                 path.unlink(missing_ok=True)
+
+
+class TestSmokeTestPromptScrub(unittest.TestCase):
+    """The smoke-test orchestrator prompt must stay scrubbed of the retired Trello workflow."""
+
+    def test_no_trello_mentions_in_smoke_test_prompt(self):
+        prompt_path = ROOT / "packages" / "packrun" / "prompts" / "smoke-test-orchestrator.md"
+        self.assertTrue(prompt_path.is_file(), prompt_path)
+        text = prompt_path.read_text(encoding="utf-8").lower()
+        self.assertNotIn("trello", text)
 
 
 if __name__ == "__main__":

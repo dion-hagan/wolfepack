@@ -533,9 +533,13 @@ class BeadsClient:
             if limit <= 0:
                 raise ValueError("limit must be a positive integer")
         ready_only = bool(ready_only)
-        args = ["ready", "--json"] if ready_only else ["list", "--json"]
-        if not ready_only and status is not None:
-            args += ["--status", status]
+        if ready_only:
+            args = ["ready", "--json"]
+        elif status is not None:
+            args = ["list", "--json", "--status", status]
+        else:
+            # ``bd list`` hides closed beads from its default output (bd 1.4.0).
+            args = ["list", "--json", "--all"]
         if assignee is not None:
             args += ["--assignee", assignee]
         if label is not None:
@@ -665,11 +669,14 @@ class BeadsClient:
             return result
         return _bead_result(result.get("data"))
 
-    def close_bead(self, project_cwd: Any, bead_id: Any, *, reason: Any = None) -> dict[str, Any]:
+    def close_bead(self, project_cwd: Any, bead_id: Any, *, reason: Any = None, force: bool = True) -> dict[str, Any]:
         bead_id = validate_bead_id(bead_id)
         args = ["close", bead_id]
         if reason is not None:
             args += ["--reason", _validate_text(reason, "reason", max_len=1000)]
+        # ``bd close`` refuses assigned beads without ``--force`` (bd 1.4.0).
+        if bool(force):
+            args.append("--force")
         args.append("--json")
         result = self._run_json(project_cwd, args)
         if not result.get("ok"):
@@ -805,13 +812,14 @@ def close_bead(
     bead_id: Any,
     *,
     reason: Any = None,
+    force: bool = True,
     bd_bin: Any = None,
     timeout: float = DEFAULT_BD_TIMEOUT_SEC,
     runner: Any = None,
     allowed_roots: Any = None,
 ) -> dict[str, Any]:
     client = BeadsClient(bd_bin=bd_bin, timeout=timeout, runner=runner, allowed_roots=allowed_roots)
-    return client.close_bead(project_cwd, bead_id, reason=reason)
+    return client.close_bead(project_cwd, bead_id, reason=reason, force=force)
 
 
 def add_dep(
@@ -1119,6 +1127,21 @@ class TaskLinkStore:
             rec["updated_at"] = _utc_now_iso()
             links[bead_id] = rec
             self._save(links)
+            return copy.deepcopy(rec)
+
+    def clear_active_beta(self, bead_id: Any) -> dict[str, Any] | None:
+        """Clear ``active_beta_id`` on close, keeping thread ids and PR linkage."""
+        bead_id = validate_bead_id(bead_id)
+        with self._lock:
+            links = self._load()
+            rec = links.get(bead_id)
+            if rec is None:
+                return None
+            if rec.get("active_beta_id") is not None:
+                rec["active_beta_id"] = None
+                rec["updated_at"] = _utc_now_iso()
+                links[bead_id] = rec
+                self._save(links)
             return copy.deepcopy(rec)
 
     def link_pr(
@@ -1646,6 +1669,35 @@ def _fallback_ready_beads(all_beads: list[dict[str, Any]]) -> list[dict[str, Any
     return out
 
 
+def _read_archived_ids(srv: Any) -> set[str]:
+    """Session ids recorded as archived in the persisted WolfeDen config."""
+    if srv is None:
+        return set()
+    cfg = _safe_call(lambda: srv._read_wolfeden_config(), None)
+    if not isinstance(cfg, dict):
+        return set()
+    ids = cfg.get("archived_ids")
+    if not isinstance(ids, (list, tuple, set)):
+        return set()
+    return {item.strip() for item in ids if isinstance(item, str) and item.strip()}
+
+
+def _is_archived_session(sess: dict[str, Any], archived_ids: set[str]) -> bool:
+    """True when a session is archived by flag, id or alias id."""
+    if bool(sess.get("archived")):
+        return True
+    if archived_ids:
+        sid = str(sess.get("id") or "").strip()
+        if sid and sid in archived_ids:
+            return True
+        aliases = sess.get("alias_ids")
+        if isinstance(aliases, (list, tuple)) and any(
+            isinstance(alias, str) and alias.strip() in archived_ids for alias in aliases
+        ):
+            return True
+    return False
+
+
 def build_cockpit_snapshot(
     project: Any,
     srv: Any = None,
@@ -1677,6 +1729,10 @@ def build_cockpit_snapshot(
     if not isinstance(all_sessions, (list, tuple)):
         all_sessions = []
     scoped_sessions = [s for s in all_sessions if isinstance(s, dict) and _session_in_project(s, project_id, project_cwd, srv)]
+    # Archived threads stay visible to bead linkage (historical sessions on a bead
+    # still resolve) but never count toward pack/workload health.
+    archived_ids = _read_archived_ids(srv)
+    active_sessions = [s for s in scoped_sessions if not _is_archived_session(s, archived_ids)]
 
     if pr_bindings is None and srv is not None:
         def _fetch_bindings() -> Any:
@@ -1711,9 +1767,9 @@ def build_cockpit_snapshot(
         scoped_approvals.append(dict(a))
 
     if workload_guard is None and srv is not None:
-        workload_guard = _safe_call(lambda: srv._compute_workload_guard(sessions=scoped_sessions), None)
+        workload_guard = _safe_call(lambda: srv._compute_workload_guard(sessions=active_sessions), None)
     if workload_guard is None:
-        workload_guard = _fallback_workload_guard(scoped_sessions)
+        workload_guard = _fallback_workload_guard(active_sessions)
     guard_out = _normalize_workload_guard(workload_guard)
 
     # -- beads CLI + DAG -----------------------------------------------------------
@@ -1776,7 +1832,7 @@ def build_cockpit_snapshot(
     running_count = 0
     active_alphas = active_betas = active_pups = 0
     blocked_threads: list[dict[str, Any]] = []
-    for sess in scoped_sessions:
+    for sess in active_sessions:
         norm = _normalize_thread_status(
             sess.get("status"), sess.get("status_preview_kind"), sess.get("blocker_summary")
         )
@@ -1792,7 +1848,7 @@ def build_cockpit_snapshot(
         elif norm == "blocked":
             blocked_threads.append(_thread_summary(str(sess.get("id") or "").strip(), sess))
     pack = {
-        "total_threads": len(scoped_sessions),
+        "total_threads": len(active_sessions),
         "running_count": running_count,
         "active_alphas": active_alphas,
         "active_betas": active_betas,

@@ -7,16 +7,19 @@ Covers, 100% in-process or against a fake cross-platform ``bd`` CLI stub:
    fallback, runner timeouts/OSError, ``bd_not_found`` client results).
 2. Typed ``bd --json`` DAG wrapper: full create -> dep -> ready -> update ->
    close -> unblock lifecycle through a real subprocess fake ``bd``, module-level
-   convenience wrappers, and runtime error codes (``invalid_json``, ``bd_error``,
-   ``bd_timeout``, ``not_found``).
+   convenience wrappers, runtime error codes (``invalid_json``, ``bd_error``,
+   ``bd_timeout``, ``not_found``) and the ``bd 1.4.0`` flag semantics (``--all``
+   lists closed beads, ``--force`` closes assigned beads).
 3. Security & validation: flag-injection beads ids raise ``ValueError`` *before*
    any subprocess runs; project-cwd fencing; status/priority/label/timeout
    validators.
 4. Atomic ``TaskLinkStore`` persistence (UTF-8 LF, no BOM, no temp leftovers,
-   corrupt-file recovery) and ``enrich_beads`` thread/PR/CI pill merging.
+   corrupt-file recovery), ``clear_active_beta`` on close, and ``enrich_beads``
+   thread/PR/CI pill merging.
 5. ``build_cockpit_snapshot`` Health Cockpit aggregation: DAG/pack/PR-CI/approvals/
    workload-guard counts, project scoping, ``srv``-injection, raising-``srv``
-   degradation, and the ``bd ready`` open-bead fallback.
+   degradation, archived-session exclusion, and the ``bd ready`` open-bead
+   fallback.
 
 Hermeticity: the ``tests._isolation`` sandbox is installed at module import (so
 ``python tests/test_beads_store.py`` standalone is as hermetic as pytest); every
@@ -78,6 +81,9 @@ KNOWN_FLAGS = {
     "add-label", "remove-label", "reason", "type", "labels", "deps",
     "label", "limit",
 }
+# Boolean flags take no value: --json, --all (list closed beads too, bd 1.4.0)
+# and --force (close an assigned bead, bd 1.4.0).
+BOOL_FLAGS = {"json", "all", "force"}
 
 
 def _now():
@@ -111,13 +117,18 @@ def _emit(payload):
 
 
 def _parse(argv):
-    """Split argv into (positional, {flag: [values]}); --json is ignored."""
+    """Split argv into (positional, {flag: [values]}).
+
+    Boolean flags (BOOL_FLAGS) record "1" with no value; value flags consume
+    the next argv token; unknown -/-- flags fail like the real CLI.
+    """
     positional = []
     parsed = {}
     i = 0
     while i < len(argv):
         token = argv[i]
-        if token == "--json":
+        if token.startswith("--") and token[2:] in BOOL_FLAGS:
+            parsed.setdefault(token[2:], []).append("1")
             i += 1
         elif token.startswith("--") and token[2:] in KNOWN_FLAGS:
             name = token[2:]
@@ -180,6 +191,7 @@ def cmd_list(beads, argv, ready_only):
     assignee = _one(parsed, "assignee")
     label = _one(parsed, "label")
     limit_raw = _one(parsed, "limit")
+    show_all = bool(_one(parsed, "all"))
     by_id = {str(b.get("id")): b for b in beads}
     out = []
     for bead in beads:
@@ -187,6 +199,9 @@ def cmd_list(beads, argv, ready_only):
             if not _is_ready(bead, by_id):
                 continue
         elif status and _status_of(bead) != status.strip().lower():
+            continue
+        elif not status and not show_all and _status_of(bead) == "closed":
+            # bd 1.4.0 hides closed beads unless --all (or --status closed) is passed.
             continue
         if assignee and str(bead.get("assignee") or "") != assignee:
             continue
@@ -292,6 +307,10 @@ def cmd_close(beads, argv):
     if not positional:
         _fail("close requires <id>")
     bead = _find(beads, positional[0])
+    assignee = str(bead.get("assignee") or "").strip()
+    if assignee and not _one(parsed, "force"):
+        # bd 1.4.0 refuses to close an assigned bead without --force.
+        _fail("assignee is " + assignee + ", actor is unknown; use --force", code=1)
     bead["status"] = "closed"
     reason = _one(parsed, "reason")
     if reason:
@@ -632,6 +651,96 @@ class TestFakeBdSubprocess(BeadsStoreTestBase):
         self.assertEqual(limited["count"], 1)
         self.assertFalse(limited["ready_only"])
 
+    def test_bd_140_list_all_and_close_force_semantics(self):
+        # -- argv spy: the client emits the bd 1.4.0 flags verbatim -----------
+        calls = []
+
+        def spy(argv, cwd, timeout):
+            calls.append(list(argv))
+            return (0, "[]", "")
+
+        spy_client = beads_store.BeadsClient(bd_bin=["bd-stub"], runner=spy)
+        cwd = self.project_cwd
+
+        spy_client.list_beads(cwd)
+        self.assertIn("--all", calls[-1])
+        self.assertNotIn("--status", calls[-1])
+        spy_client.list_beads(cwd, status="open")
+        self.assertIn("--status", calls[-1])
+        self.assertEqual(calls[-1][calls[-1].index("--status") + 1], "open")
+        self.assertNotIn("--all", calls[-1])
+        spy_client.list_beads(cwd, ready_only=True)
+        self.assertEqual(calls[-1][1], "ready")  # [0] is the bd binary
+        self.assertNotIn("--all", calls[-1])
+        spy_client.close_bead(cwd, "bd-0001")
+        self.assertIn("--force", calls[-1])
+        spy_client.close_bead(cwd, "bd-0001", force=False)
+        self.assertNotIn("--force", calls[-1])
+        # truthy/falsy non-bool force values forward the same way bool() sees them
+        spy_client.close_bead(cwd, "bd-0001", force=1)
+        self.assertIn("--force", calls[-1])
+        spy_client.close_bead(cwd, "bd-0001", force=0)
+        self.assertNotIn("--force", calls[-1])
+
+        # module-level wrappers forward force (and default to True) accurately
+        module_calls = []
+
+        def module_spy(argv, cwd_, timeout):
+            module_calls.append(list(argv))
+            return (0, "{}", "")
+
+        beads_store.close_bead(cwd, "bd-0001", force=False, bd_bin=["bd-stub"], runner=module_spy)
+        self.assertNotIn("--force", module_calls[-1])
+        beads_store.close_bead(cwd, "bd-0001", force=True, bd_bin=["bd-stub"], runner=module_spy)
+        self.assertIn("--force", module_calls[-1])
+        beads_store.close_bead(cwd, "bd-0001", bd_bin=["bd-stub"], runner=module_spy)
+        self.assertIn("--force", module_calls[-1])  # default force=True
+
+        # -- real fake-bd subprocess: closed-bead hiding and assigned closes --
+        script, db = self.write_fake_bd()
+        client = self.fake_client(script)
+        self.seed_db(db, [
+            _fake_bead("bd-0001", status="in_progress", assignee="rowan"),
+            _fake_bead("bd-0002", status="open"),
+            _fake_bead("bd-0003", status="closed"),
+        ])
+
+        # the bare CLI hides closed beads; --all mixes them back in (bd 1.4.0)
+        bare = subprocess.run(
+            [sys.executable, str(script), "list", "--json"],
+            capture_output=True, text=True, cwd=str(cwd),
+        )
+        self.assertEqual(bare.returncode, 0, bare.stderr)
+        self.assertEqual({b["id"] for b in json.loads(bare.stdout)}, {"bd-0001", "bd-0002"})
+        listed = client.list_beads(cwd)
+        self.assertTrue(listed["ok"])
+        self.assertEqual(
+            {b["id"] for b in listed["beads"]}, {"bd-0001", "bd-0002", "bd-0003"},
+        )
+
+        # closing an assigned bead without --force fails and changes nothing
+        blocked = client.close_bead(cwd, "bd-0001", force=False)
+        self.assertFalse(blocked["ok"])
+        self.assertEqual(blocked["code"], "bd_error")
+        self.assertIn("--force", blocked["stderr"])
+        self.assertIn("rowan", blocked["stderr"])
+        still = client.get_bead(cwd, "bd-0001")
+        self.assertEqual(still["bead"]["status"], "in_progress")
+
+        # the default force=True closes it; an unassigned bead needs no force
+        forced = client.close_bead(cwd, "bd-0001")
+        self.assertTrue(forced["ok"])
+        self.assertEqual(forced["bead"]["status"], "closed")
+        unassigned = client.close_bead(cwd, "bd-0002", force=False)
+        self.assertTrue(unassigned["ok"])
+        self.assertEqual(unassigned["bead"]["status"], "closed")
+
+        # an explicit --status closed filter sees closed beads without --all
+        closed_only = client.list_beads(cwd, status="closed")
+        self.assertEqual(
+            [b["id"] for b in closed_only["beads"]], ["bd-0001", "bd-0002", "bd-0003"],
+        )
+
     def test_module_wrappers_end_to_end(self):
         script, _db = self.write_fake_bd()
         bin_arg = [sys.executable, str(script)]
@@ -955,6 +1064,34 @@ class TestTaskLinkStore(BeadsStoreTestBase):
         self.assertIsNone(self.store.get_link("bd-0001"))
         self.assertEqual(self.store.get_links(), {})
 
+    def test_clear_active_beta(self):
+        # unknown bead: None, and no record is created
+        self.assertIsNone(self.store.clear_active_beta("bd-missing"))
+        self.assertIsNone(self.store.get_link("bd-missing"))
+        self.assertEqual(self.store.get_links(), {})
+
+        self.store.link_thread("bd-1", "th-beta", role="beta")
+        self.store.link_thread("bd-1", "th-pup")
+        self.store.link_pr("bd-1", pr_number=42, branch="rowan/x", pr_repo="wolfe/wolfepack")
+        rec = self.store.clear_active_beta("bd-1")
+        self.assertIsNone(rec["active_beta_id"])
+        self.assertEqual(rec["thread_ids"], ["th-beta", "th-pup"])  # threads survive
+        self.assertEqual(rec["pr_number"], 42)  # PR metadata survives
+        self.assertEqual(rec["branch"], "rowan/x")
+        self.assertEqual(rec["pr_repo"], "wolfe/wolfepack")
+        # persisted: a fresh store reloads with the beta cleared but links intact
+        reloaded = beads_store.TaskLinkStore("proj_x", state_dir=self.state_dir)
+        rec2 = reloaded.get_link("bd-1")
+        self.assertIsNone(rec2["active_beta_id"])
+        self.assertEqual(rec2["thread_ids"], ["th-beta", "th-pup"])
+        self.assertEqual(rec2["pr_number"], 42)
+        # a second call when already cleared is a clean no-op returning the record
+        rec3 = self.store.clear_active_beta("bd-1")
+        self.assertIsNone(rec3["active_beta_id"])
+        self.assertEqual(rec3["thread_ids"], ["th-beta", "th-pup"])
+        with self.assertRaises(ValueError):
+            self.store.clear_active_beta("--bad")
+
     def test_link_pr_persists_and_validates(self):
         rec = self.store.link_pr(
             "bd-0001", pr_number=7, pr_url="https://github.com/o/r/pull/7",
@@ -1173,12 +1310,13 @@ class _FakeApprovals:
 class _FakeSrv:
     """Minimal stand-in for the WolfeDen server namespace injected as ``srv``."""
 
-    def __init__(self, sessions, monitor, approvals, guard=None, resolver=None):
+    def __init__(self, sessions, monitor, approvals, guard=None, resolver=None, config=None):
         self._sessions = sessions
         self._monitor = monitor
         self._APPROVALS = approvals
         self._guard = guard
         self._resolver = resolver
+        self._config = config if config is not None else {}
 
     def _list_sessions(self):
         return list(self._sessions)
@@ -1191,6 +1329,9 @@ class _FakeSrv:
 
     def _resolve_session_project_id(self, sess):
         return self._resolver(sess) if self._resolver else ""
+
+    def _read_wolfeden_config(self):
+        return self._config
 
 
 class TestCockpitSnapshot(BeadsStoreTestBase):
@@ -1302,6 +1443,91 @@ class TestCockpitSnapshot(BeadsStoreTestBase):
         self.assertEqual(snap["health"]["status"], "attention")
         codes = {a["code"] for a in snap["health"]["alerts"]}
         self.assertEqual(codes, {"pr_ci_failing", "blocked_threads", "pending_approvals"})
+
+    def test_snapshot_excludes_archived_sessions(self):
+        script, db = self.write_fake_bd()
+        self.seed_db(db, [
+            _fake_bead("bd-4001"),                                     # open, ready
+            _fake_bead("bd-4002", depends_on=["bd-4001"]),             # blocked by open dep
+            _fake_bead("bd-4003", status="in_progress"),
+            _fake_bead("bd-4004", status="closed"),
+            _fake_bead("bd-4005", status="closed"),
+            _fake_bead("bd-4006", status="closed"),
+        ])
+        client = self.fake_client(script)
+        store = beads_store.TaskLinkStore("proj_x", state_dir=self.state_dir)
+        # a historical (archived) thread stays visible on the bead it is linked to
+        store.link_thread("bd-4001", "harness:arch-flag", role="pup")
+        sessions = [
+            _sess("harness:live-pup", role="pup", status="running"),
+            _sess("harness:live-beta", role="beta", status="running"),
+            # archived by the session flag (blocked by its stale summary, plus a running one)
+            _sess("harness:arch-flag", role="pup", status="running",
+                  archived=True, blocker_summary="old error"),
+            _sess("harness:arch-flag-run", role="pup", status="running", archived=True),
+            # archived via the persisted config: primary id match
+            _sess("harness:arch-cfg", role="pup", status="blocked", blocker_summary="waiting"),
+            # archived via the persisted config: alias id match
+            _sess("harness:arch-new", role="beta", alias_ids=["harness:arch-alias-old"],
+                  status_preview_kind="blocked"),
+        ]
+        srv = _FakeSrv(
+            sessions=sessions,
+            monitor=_FakeMonitor([]),
+            approvals=_FakeApprovals([]),
+            config={"archived_ids": ["harness:arch-cfg", "harness:arch-alias-old"]},
+        )
+        snap = beads_store.build_cockpit_snapshot(
+            {"id": "proj_x", "root_cwd": str(self.project_cwd)}, srv, client=client, link_store=store,
+        )
+        self.assertTrue(snap["ok"])
+
+        pack = snap["pack"]
+        self.assertEqual(pack["total_threads"], 2)  # only the two live sessions count
+        self.assertEqual(pack["running_count"], 2)
+        self.assertEqual(pack["active_alphas"], 0)
+        self.assertEqual(pack["active_betas"], 1)
+        self.assertEqual(pack["active_pups"], 1)
+        self.assertEqual(pack["blocked_count"], 0)  # archived blocked threads never count
+        self.assertEqual(pack["blocked_threads"], [])
+
+        # the DAG still lists everything (the fake bd enforces --all for closed beads)
+        dag = snap["dag"]
+        self.assertTrue(dag["available"])
+        self.assertEqual(dag["total_count"], 6)
+        self.assertEqual(dag["open_count"], 2)
+        self.assertEqual(dag["in_progress_count"], 1)
+        self.assertEqual(dag["closed_count"], 3)
+        self.assertEqual([b["id"] for b in dag["ready_tasks"]], ["bd-4001"])
+        we = dag["ready_tasks"][0]["wolfeden"]
+        self.assertEqual([t["id"] for t in we["threads"]], ["harness:arch-flag"])
+        self.assertEqual(we["threads"][0]["role"], "pup")  # resolved, not a missing-session stub
+        self.assertIsNone(we["active_beta"])
+
+        self.assertEqual(snap["health"]["status"], "healthy")
+        self.assertEqual(snap["health"]["alerts"], [])
+
+        # a raising config hook degrades safely: only the config-based archived
+        # ids are lost; the archived=True flag sessions stay excluded
+        class RaisingConfigSrv(_FakeSrv):
+            def _read_wolfeden_config(self):
+                raise RuntimeError("config boom")
+
+        srv2 = RaisingConfigSrv(sessions=sessions, monitor=_FakeMonitor([]), approvals=_FakeApprovals([]))
+        snap2 = beads_store.build_cockpit_snapshot(
+            {"id": "proj_x", "root_cwd": str(self.project_cwd)}, srv2, client=client, link_store=store,
+        )
+        self.assertTrue(snap2["ok"])  # never crashes
+        pack2 = snap2["pack"]
+        self.assertEqual(pack2["total_threads"], 4)  # live pup+beta, arch-cfg, arch-new
+        self.assertEqual(pack2["running_count"], 2)
+        self.assertEqual(pack2["active_pups"], 1)
+        self.assertEqual(pack2["active_betas"], 1)
+        # the config-archived blocked threads are back in the blocked set
+        self.assertEqual(pack2["blocked_count"], 2)
+        self.assertEqual({t["id"] for t in pack2["blocked_threads"]}, {"harness:arch-cfg", "harness:arch-new"})
+        self.assertIn("blocked_threads", {a["code"] for a in snap2["health"]["alerts"]})
+        self.assertEqual(snap2["health"]["status"], "attention")
 
     def test_snapshot_project_scoping(self):
         missing = str(self.root / "no-such-bd.exe")

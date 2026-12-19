@@ -12,13 +12,13 @@ We're running a controlled test of our hybrid Pup harness (`delegate-worker` ski
 Do NOT use the built-in Claude `Agent` tool for this test — invoke `howl run` directly via the terminal (or `packages\packrun\packrun.ps1` on Windows if `howl` isn't installed) so the Pup runs on `deepseek` (`deepseek-v4.1-flash` via CCR/OpenRouter) instead of Anthropic.
 
 Here is the test protocol:
-1. Pick one small, low-risk, well-scoped task (either a tiny Ready card with clear scope, or a small bounded test/docs improvement) that touches 1-2 files.
+1. Pick one small, low-risk, well-scoped task (either a tiny ready bead with clear scope, or a small bounded test/docs improvement) that touches 1-2 files.
 2. Create an isolated git worktree off `origin/main` for the Pup (do not touch the main checkout).
 3. Write a tight Pup brief to `/tmp/pup-brief.md` (or `$env:TEMP\pup-brief.md` on Windows) with:
    - Exact goal and acceptance criteria
    - Exact files in scope (and remind it never to read `.env`)
    - Exact verification command it must run before finishing
-   - Note that the Pup does NOT have external connectors (e.g. Trello) — you (the Alpha) will handle any board updates
+   - Note that the Pup does NOT mutate Beads (`bd`) or WolfeDen Tasks links directly — you (the Alpha) will handle any bead status/link updates
    - Tell it NOT to push or open a PR yet (just make the edits and run the verification command so we can inspect first)
 4. Run the Pup (pass `--label` and `--role pup` so it shows cleanly in WolfeDen):
    howl run --model deepseek --role pup --cwd "<worktree-path>" --permission-mode acceptEdits --label "packrun smoke test" --max-turns 25 --task-file "/tmp/pup-brief.md"
