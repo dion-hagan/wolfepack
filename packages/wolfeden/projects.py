@@ -30,7 +30,15 @@ VALID_PROJECT_STATUSES = ("active", "paused", "completed", "archived")
 VALID_ISOLATION_MODES = ("write_fenced", "strict", "advisory")
 VALID_EXTRA_DIR_MODES = ("ro", "rw")
 VALID_PERMISSION_DELEGATION_MODES = ("beta_delegated", "alpha_auto", "human_only")
-VALID_PERMISSION_PRESETS = ("git-local", "python-dev", "web-deno-node", "go-dev", "shell-inspect")
+VALID_PERMISSION_PRESETS = (
+    "git-local",
+    "python-dev",
+    "web-deno-node",
+    "go-dev",
+    "shell-inspect",
+    # Opt-in only: never auto-detected (see ``_PRESET_MARKERS``).
+    "beatstash-ops",
+)
 DEFAULT_PERMISSION_DELEGATION = {
     "mode": "beta_delegated",
     "presets": ["shell-inspect"],

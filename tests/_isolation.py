@@ -82,6 +82,7 @@ SANDBOXED_ATTRS = (
     ("checkpoints", "DEFAULT_CHECKPOINTS_DIR", ".claude/wolfeden-checkpoints"),
     ("recall", "DEFAULT_RECALL_DB", ".claude/wolfeden-recall.sqlite"),
     ("scheduler", "DEFAULT_SCHEDULES_PATH", ".claude/wolfeden-schedules.json"),
+    ("pr_monitor", "DEFAULT_PR_BINDINGS_PATH", ".claude/wolfeden-pr-bindings.json"),
     ("recommender", "_DEFAULT_CACHE_PATH", ".claude/wolfeden-openrouter-cache.json"),
     ("antigravity_store", "ANTIGRAVITY_BRAIN_DIR", ".gemini/antigravity/brain"),
     ("antigravity_store", "ANTIGRAVITY_CLI_BRAIN_DIR", ".gemini/antigravity-cli/brain"),
@@ -97,6 +98,7 @@ _LIVE_HOME_ENV_VARS = (
     "WOLFEPACK_CHECKPOINTS_DIR",
     "WOLFEPACK_RECALL_DB",
     "WOLFEPACK_SCHEDULES_FILE",
+    "WOLFEPACK_PR_BINDINGS_FILE",
 )
 
 # Env vars with no module-level constant behind them: safe to point at the sandbox.

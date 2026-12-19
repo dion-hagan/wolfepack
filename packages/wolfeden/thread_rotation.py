@@ -26,6 +26,7 @@ import datetime
 import json
 import os
 import pathlib
+import re
 import tempfile
 import threading
 
@@ -45,6 +46,10 @@ ROTATABLE_ROLES = ("alpha", "beta", "wolfe", "manager", "")
 NEVER_ROTATABLE_ROLES = ("pup", "reviewer", "worker")
 
 RECALL_CHILD_INDEX_LIMIT = 20
+
+# Hard character budget for the session-start context block injected into a fresh
+# shift's first prompt. Small on purpose: it rides on every rotation.
+SESSION_CONTEXT_MAX_CHARS = 1500
 
 
 def get_auto_rotate_config(cfg=None):
@@ -376,6 +381,422 @@ def build_rotation_handoff_brief(base_brief, old_id, old_shift_number=1):
     return text
 
 
+# --- session-start context injection ------------------------------------------
+
+# Well-known relative locations of the per-repo context files, tried only when the
+# project config does not name one. All probes end in ``_is_safe_context_file``.
+BROADCAST_LOG_CANDIDATES = (
+    "broadcast.log",
+    "docs/broadcast.log",
+    ".wolfepack/broadcast.log",
+    ".claude/broadcast.log",
+)
+MERGE_QUEUE_CANDIDATES = (
+    "merge-queue.md",
+    "merge_queue.md",
+    "merge-queue.txt",
+    "docs/merge-queue.md",
+    ".wolfepack/merge-queue.md",
+)
+
+_CONTEXT_TAIL_LINES = 5
+_CONTEXT_TAIL_MAX_CHARS = 350
+_CONTEXT_ROLE_MAX_CHARS = 450
+_CONTEXT_READ_MAX_BYTES = 16384
+
+# Fallback secret-file guard, used when ``permissions`` cannot be imported. Matches
+# ``.env``, ``staging.env``, ``*.env``, ``.env.local``, ``credentials``,
+# ``secrets.json``, ``.netrc``, ``.npmrc``, ``id_rsa``, ``id_ed25519`` and
+# ``*.pem`` / ``*.p12`` / ``*.pfx`` when they appear as a whole path segment.
+_FALLBACK_SECRET_FILE_RE = re.compile(
+    r"(?:^|[/\\])"
+    r"(?:[^/\\]*\.env(?:\.[A-Za-z0-9_.-]+)?|\.?credentials(?:\.json)?|secrets\.json|"
+    r"\.netrc|\.npmrc|id_rsa|id_ed25519|[^/\\]+\.(?:pem|p12|pfx))"
+    r"(?:$|[/\\])",
+    re.IGNORECASE,
+)
+
+
+def _clip(text, limit):
+    """Trim ``text`` to at most ``limit`` characters, marking the cut with ``...``."""
+    raw = "" if text is None else str(text)
+    try:
+        limit = int(limit)
+    except (TypeError, ValueError):
+        return raw
+    if limit <= 0:
+        return ""
+    if len(raw) <= limit:
+        return raw
+    if limit <= 3:
+        return raw[:limit]
+    return raw[: limit - 3].rstrip() + "..."
+
+
+def _is_secret_target(text) -> bool:
+    """True when a path (or any part of it) names a protected secret file."""
+    if not isinstance(text, str) or not text.strip():
+        return False
+    if _FALLBACK_SECRET_FILE_RE.search(text):
+        return True
+    try:
+        # Lazy: server.py imports this module, so we must not import it back at load.
+        import permissions
+    except Exception:
+        return False
+    try:
+        return bool(permissions.is_protected_secret_target(text))
+    except Exception:
+        return False
+
+
+def _is_safe_context_file(path) -> bool:
+    """True when ``path`` is a regular file that may be read into a prompt.
+
+    Both the raw string and its resolved target are checked, so a symlink that
+    points at ``.env`` (or any other protected secret) is refused rather than
+    followed. Callers pass this guard's result straight to :func:`_read_text_bounded`.
+    """
+    try:
+        raw = str(path)
+        resolved = pathlib.Path(path).resolve()
+    except (OSError, RuntimeError, ValueError, TypeError):
+        return False
+    if not raw.strip():
+        return False
+    if _is_secret_target(raw) or _is_secret_target(str(resolved)):
+        return False
+    try:
+        return resolved.is_file()
+    except OSError:
+        return False
+
+
+def _read_text_bounded(path, max_bytes=_CONTEXT_READ_MAX_BYTES) -> str:
+    """Read at most ``max_bytes`` of UTF-8 text from a guarded, non-secret file.
+
+    Returns ``""`` for anything the secret guard rejects, for an unreadable file,
+    and for a decode that fails outright. NUL bytes are stripped: they are legal in
+    files but rejected by the subprocess layer when the text reaches a prompt.
+    """
+    if not _is_safe_context_file(path):
+        return ""
+    try:
+        target = pathlib.Path(path).resolve()
+        with open(target, "rb") as handle:
+            raw = handle.read(max(0, int(max_bytes)))
+    except (OSError, RuntimeError, ValueError, TypeError):
+        return ""
+    try:
+        return raw.decode("utf-8", errors="replace").replace("\x00", "")
+    except Exception:
+        return ""
+
+
+def _read_role_summary(cwd_path):
+    """One compact line from ``role.local.md`` at the repo root or under ``.claude``."""
+    if cwd_path is None:
+        return ""
+    for relative in ("role.local.md", os.path.join(".claude", "role.local.md")):
+        try:
+            text = _read_text_bounded(cwd_path / relative)
+        except (OSError, ValueError, TypeError):
+            continue
+        if not text.strip():
+            continue
+        lines = [line.strip() for line in text.splitlines() if line.strip()]
+        if lines:
+            return _clip(" ".join(lines), _CONTEXT_ROLE_MAX_CHARS)
+    return ""
+
+
+def _probe_unread_inbox_count(srv, project_id):
+    """Best-effort unread Project Inbox count, or ``None`` when it cannot be read."""
+    bridge_module = getattr(srv, "_bridge", None) if srv is not None else None
+    if bridge_module is None:
+        try:
+            import bridge as bridge_module  # lazy, same reason as _is_secret_target
+        except Exception:
+            return None
+    try:
+        return int(bridge_module.unread_inbox_count(project_id))
+    except Exception:
+        return None
+
+
+def _format_pr_summary_safe(binding):
+    """``pr_monitor.format_pr_summary`` when importable, else a minimal inline form."""
+    try:
+        import pr_monitor  # lazy: pr_monitor is an optional sibling module
+
+        summary = pr_monitor.format_pr_summary(binding)
+        if summary:
+            return str(summary)
+    except Exception:
+        pass
+    repo = str(binding.get("repo") or "").strip()
+    if not repo:
+        return ""
+    return "%s#%s [CI: %s]" % (repo, binding.get("pr_number"), str(binding.get("ci_state") or "unknown"))
+
+
+def _probe_pr_binding(srv, thread_id):
+    """Ask the server's PR monitor for this thread's binding; never raises."""
+    if srv is None or not thread_id:
+        return None
+    try:
+        get_pr_monitor = getattr(srv, "_get_pr_monitor", None)
+        if not callable(get_pr_monitor):
+            return None
+        return get_pr_monitor().get_binding(thread_id)
+    except Exception:
+        return None
+
+
+def _probe_project_dict(srv, project_id):
+    """The project record for ``project_id``, or ``{}`` when unavailable."""
+    if srv is None or not project_id:
+        return {}
+    try:
+        projects_module = getattr(srv, "_projects", None)
+        if projects_module is None:
+            return {}
+        project = projects_module.get_project(project_id)
+        return project if isinstance(project, dict) else {}
+    except Exception:
+        return {}
+
+
+def _is_within_context_fence(path, roots, project=None, cwd_path=None) -> bool:
+    """True when ``path`` resolves inside ``roots`` or the project's read fence."""
+    try:
+        resolved = pathlib.Path(path).resolve()
+    except (OSError, RuntimeError, ValueError, TypeError):
+        return False
+    for root in roots or ():
+        try:
+            resolved.relative_to(pathlib.Path(root).resolve())
+            return True
+        except (OSError, RuntimeError, ValueError, TypeError):
+            continue
+    if isinstance(project, dict) and (project.get("root_cwd") or project.get("cwd")):
+        try:
+            import permissions
+            fence = permissions.evaluate_project_path_fence(
+                project,
+                str(resolved),
+                is_write=False,
+                cwd=str(cwd_path) if cwd_path is not None else None,
+            )
+            return bool(fence.get("allowed"))
+        except Exception:
+            return False
+    return False
+
+
+def _pick_context_file(cwd_path, project, cfg_key, candidates):
+    """First safe file: configured path first, then the well-known candidates.
+
+    A configured relative path is resolved against the thread's cwd and the
+    project root; both configured and candidate paths must resolve inside the
+    cwd / project read fence and pass the secret-file guard.
+    """
+    roots = []
+    if cwd_path is not None:
+        roots.append(cwd_path)
+    root_cwd = str((project or {}).get("root_cwd") or "").strip()
+    if root_cwd:
+        try:
+            roots.append(pathlib.Path(root_cwd))
+        except (OSError, ValueError, TypeError):
+            pass
+
+    configured = str((project or {}).get(cfg_key) or "").strip()
+    if configured:
+        try:
+            configured_path = pathlib.Path(configured)
+            if configured_path.is_absolute():
+                if _is_safe_context_file(configured_path) and _is_within_context_fence(
+                    configured_path, roots, project=project, cwd_path=cwd_path
+                ):
+                    return configured_path
+            else:
+                for root in roots:
+                    cand = root / configured_path
+                    if _is_safe_context_file(cand) and _is_within_context_fence(
+                        cand, roots, project=project, cwd_path=cwd_path
+                    ):
+                        return cand
+        except (OSError, ValueError, TypeError):
+            pass
+
+    for root in roots:
+        for relative in candidates or ():
+            try:
+                candidate = root / relative
+            except (OSError, ValueError, TypeError):
+                continue
+            if _is_safe_context_file(candidate) and _is_within_context_fence(
+                candidate, roots, project=project, cwd_path=cwd_path
+            ):
+                return candidate
+    return None
+
+
+def _tail_lines(path, *, max_chars=_CONTEXT_TAIL_MAX_CHARS, lines=_CONTEXT_TAIL_LINES):
+    """Last few non-empty lines of a guarded file, clipped to ``max_chars``."""
+    if path is None:
+        return ""
+    text = _read_text_bounded(path)
+    if not text.strip():
+        return ""
+    tail = [line.rstrip() for line in text.splitlines() if line.strip()]
+    if not tail:
+        return ""
+    try:
+        count = max(1, int(lines))
+    except (TypeError, ValueError):
+        count = _CONTEXT_TAIL_LINES
+    return _clip("\n".join(tail[-count:]), max_chars)
+
+
+def build_session_start_context(
+    *,
+    cwd=None,
+    project_id=None,
+    thread_id=None,
+    srv=None,
+    pr_binding=None,
+    unread_inbox_count=None,
+    max_chars=SESSION_CONTEXT_MAX_CHARS,
+    enabled=True,
+) -> str:
+    """Small read-only snapshot of a shift's situation, for its first prompt.
+
+    A fresh shift starts from a zero-token handoff brief, so a few facts are
+    re-injected: the repo's role summary, how much Project Inbox mail is waiting,
+    the PR bound to the retired shift, and the tail of the broadcast log and merge
+    queue. Every probe is wrapped, so this is fail-open: a missing file, an
+    unreadable config or a broken optional module simply drops that section.
+
+    Returns ``""`` when injection is disabled or nothing could be gathered, and the
+    body never exceeds ``max_chars`` (clamped to at least 120).
+    """
+    if not enabled:
+        return ""
+    try:
+        limit = max(120, int(max_chars))
+    except (TypeError, ValueError):
+        limit = SESSION_CONTEXT_MAX_CHARS
+
+    if srv is not None:
+        try:
+            cfg = srv._read_wolfeden_config()
+            if isinstance(cfg, dict) and cfg.get("session_context_injection_enabled", True) is False:
+                return ""
+        except Exception:
+            pass
+
+    cwd_path = None
+    try:
+        if cwd and str(cwd).strip():
+            candidate = pathlib.Path(str(cwd))
+            if candidate.is_dir():
+                cwd_path = candidate
+    except (OSError, ValueError, TypeError):
+        cwd_path = None
+
+    sections = []
+
+    try:
+        role_summary = _read_role_summary(cwd_path)
+    except Exception:
+        role_summary = ""
+    if role_summary:
+        sections.append("Role (role.local.md): %s" % role_summary)
+
+    count = None
+    if unread_inbox_count is not None:
+        try:
+            count = int(unread_inbox_count)
+        except (TypeError, ValueError):
+            count = None
+    elif project_id:
+        count = _probe_unread_inbox_count(srv, project_id)
+    if count is not None and count > 0:
+        sections.append("Project Inbox (%s): %d unread memo(s)" % (project_id, count))
+
+    binding = pr_binding
+    if binding is None:
+        binding = _probe_pr_binding(srv, thread_id)
+    if (
+        isinstance(binding, dict)
+        and binding.get("repo")
+        and binding.get("pr_number")
+        and binding.get("active", True)
+    ):
+        summary = _format_pr_summary_safe(binding)
+        if summary:
+            sections.append("Bound PR: %s" % summary)
+
+    project = {}
+    if project_id:
+        project = _probe_project_dict(srv, project_id)
+    try:
+        broadcast_tail = _tail_lines(
+            _pick_context_file(cwd_path, project, "broadcast_log_path", BROADCAST_LOG_CANDIDATES)
+        )
+    except Exception:
+        broadcast_tail = ""
+    if broadcast_tail:
+        sections.append("Broadcast log (tail):\n%s" % broadcast_tail)
+    try:
+        merge_queue_tail = _tail_lines(
+            _pick_context_file(cwd_path, project, "merge_queue_path", MERGE_QUEUE_CANDIDATES)
+        )
+    except Exception:
+        merge_queue_tail = ""
+    if merge_queue_tail:
+        sections.append("Merge queue (tail):\n%s" % merge_queue_tail)
+
+    if not sections:
+        return ""
+
+    prefix = "[Session Context]\n"
+    suffix = "\n[/Session Context]"
+    body = "\n".join(sections)
+    out = prefix + body + suffix
+    if len(out) <= limit:
+        return out
+
+    # Over budget: clip the inner body only, keeping the frame intact so a caller
+    # (and ``inject_session_start_context``) can always recognise the block.
+    room = limit - len(prefix) - len(suffix)
+    if room < 3:
+        out = prefix + suffix
+        return out[:limit]
+    trimmed = body[: room - 3].rstrip() + "..."
+    if len(trimmed) > room:
+        trimmed = trimmed[:room]
+    return prefix + trimmed + suffix
+
+
+def inject_session_start_context(prompt_text, **kwargs) -> str:
+    """Prefix a prompt with the session-start context block, at most once."""
+    base = "" if prompt_text is None else str(prompt_text)
+    if "[Session Context]" in base:
+        return base
+    try:
+        header = build_session_start_context(**kwargs)
+    except Exception:
+        header = ""
+    if not header:
+        return base
+    if not base:
+        return header
+    return "%s\n\n%s" % (header, base)
+
+
 # --- alpha roster link maintenance --------------------------------------------
 
 
@@ -663,8 +1084,18 @@ def rotate_harness_thread(
         final_reason_text = requested_reason_text or format_reason_text(
             reason_code, compaction_count=comp_count, children_count=archived_children_count
         )
+        # Resolved before the brief so the injected context can name the project.
+        project_id = _resolve_project_id(srv, old_canonical_id, old_aliases, meta_dict)
         base_brief = srv._build_compaction_brief("harness", run_id, note=note)
-        handoff_brief = srv._strip_nul_bytes(build_rotation_handoff_brief(base_brief, old_canonical_id, old_shift_num))
+        handoff_brief = build_rotation_handoff_brief(base_brief, old_canonical_id, old_shift_num)
+        handoff_brief = inject_session_start_context(
+            handoff_brief,
+            cwd=meta_dict.get("cwd"),
+            project_id=project_id,
+            thread_id=old_canonical_id,
+            srv=srv,
+        )
+        handoff_brief = srv._strip_nul_bytes(handoff_brief)
 
         # --- retire old worker, create the fresh shift ------------------------
         try:
@@ -681,7 +1112,6 @@ def rotate_harness_thread(
         new_canonical_id = "harness:%s" % new_run_id
 
         now = srv._iso(srv._utcnow())
-        project_id = _resolve_project_id(srv, old_canonical_id, old_aliases, meta_dict)
 
         entry_source = old_entry if isinstance(old_entry, dict) else {}
         new_meta = {}
@@ -797,6 +1227,16 @@ def rotate_harness_thread(
                 srv._projects.assign_thread_project(new_canonical_id, project_id)
             except (ValueError, LookupError, OSError):
                 pass
+
+        # --- bound-PR carry-over ---------------------------------------------
+        # Without this the monitor would keep polling for a retired thread and the
+        # fresh shift would start with no PR bound.
+        try:
+            get_pr_monitor = getattr(srv, "_get_pr_monitor", None)
+            if callable(get_pr_monitor):
+                get_pr_monitor().transfer_binding(old_canonical_id, new_canonical_id)
+        except Exception:
+            pass
 
         # --- cascade-archive, title and pin transfer --------------------------
         archive_ids = _collect_archive_ids(srv, old_canonical_id, old_aliases, non_running_kids)
@@ -1147,6 +1587,8 @@ __all__ = [
     "MAX_AUTO_ROTATE_MAX_CHILDREN",
     "ROTATABLE_ROLES",
     "NEVER_ROTATABLE_ROLES",
+    "RECALL_CHILD_INDEX_LIMIT",
+    "SESSION_CONTEXT_MAX_CHARS",
     "get_auto_rotate_config",
     "validate_auto_rotate_config_updates",
     "is_rotatable_role",
@@ -1154,6 +1596,8 @@ __all__ = [
     "format_reason_text",
     "should_auto_rotate",
     "build_rotation_handoff_brief",
+    "build_session_start_context",
+    "inject_session_start_context",
     "update_alpha_roster_thread_link",
     "rotate_harness_thread",
     "resolve_active_shift_target",

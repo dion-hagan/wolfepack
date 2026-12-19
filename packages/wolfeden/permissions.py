@@ -164,7 +164,8 @@ MAX_PROJECT_PERMISSION_AUDIT = 500
 
 _SAFE_PROJECT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
-#: Human-readable catalog of the auto-detectable Tier 1 project presets.
+#: Human-readable catalog of the Tier 1 project presets. All but ``beatstash-ops``
+#: are auto-detectable; ``beatstash-ops`` is opt-in only (never auto-detected).
 PROJECT_PERMISSION_PRESETS = {
     "git-local": {
         "label": "Git (local)",
@@ -229,9 +230,36 @@ PROJECT_PERMISSION_PRESETS = {
         ],
         "detect": [],
     },
+    "beatstash-ops": {
+        "label": "BeatStash / WolfePack Ops",
+        "description": (
+            "Headless ops allow-list: gh pr checks/view/list/merge (--match-head-commit only), "
+            "safe git commands (no push to main, --force, or reset --hard), "
+            "python scripts/{check,trainmerge,broadcast,opsapi}.py, read-only doctl apps commands, "
+            "and curl GET to beatstash.io/api/version or Better Stack API."
+        ),
+        "samples": [
+            "Bash(gh pr checks:*)",
+            "Bash(gh pr view:*)",
+            "Bash(gh pr list:*)",
+            "Bash(gh pr merge --match-head-commit:*)",
+            "Bash(python scripts/check.py:*)",
+            "Bash(python scripts/trainmerge.py:*)",
+            "Bash(python scripts/broadcast.py:*)",
+            "Bash(python scripts/opsapi.py:*)",
+            "Bash(doctl apps get:*)",
+            "Bash(doctl apps list-deployments:*)",
+            "Bash(doctl apps logs:*)",
+            "Bash(curl https://beatstash.io/api/version:*)",
+        ],
+        "detect": [],
+    },
 }
 
 _VALID_PROJECT_PRESETS = frozenset(PROJECT_PERMISSION_PRESETS)
+
+#: Presets that are never auto-detected from a project root; opt-in only.
+OPT_IN_PROJECT_PRESETS = frozenset({"beatstash-ops"})
 
 #: Safe WolfeDen scratch / temp basenames and prefixes exempt from the project write fence.
 _SCRATCH_DIR_NAMES = ("wolfeden-scratch", "wolfepack-scratch", "wolfepack-handoff")
@@ -1802,6 +1830,177 @@ def _shell_file_mutation_targets(command: str) -> list[str]:
     return out
 
 
+def _project_has_preset(project, preset_name: str) -> bool:
+    """Return True when ``project`` has ``preset_name`` enabled in its permission delegation."""
+    if not isinstance(project, dict):
+        return False
+    delegation = project.get("permission_delegation")
+    if not isinstance(delegation, dict):
+        return False
+    presets = delegation.get("presets")
+    if not isinstance(presets, (list, tuple)):
+        return False
+    want = str(preset_name or "").strip()
+    return any(str(p).strip() == want for p in presets)
+
+
+_GH_PR_MERGE_SHA_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
+_GH_PR_MERGE_FORBIDDEN = ("--admin", "--auto")
+
+
+def _is_safe_gh_pr_merge_segment(tokens: list[str]) -> bool:
+    """Return True for ``gh pr merge ... --match-head-commit <sha>`` with no --admin/--auto."""
+    toks = [str(t) for t in (tokens or [])]
+    if len(toks) < 4:
+        return False
+    exe_stem = _EXE_SUFFIX_RE.sub("", pathlib.PurePath(toks[0].replace("\\", "/")).name.lower())
+    if exe_stem != "gh":
+        return False
+    if toks[1].lower() != "pr" or toks[2].lower() != "merge":
+        return False
+    for tok in toks:
+        low = tok.lower()
+        if low in _GH_PR_MERGE_FORBIDDEN:
+            return False
+        if any(low.startswith(flag + "=") for flag in _GH_PR_MERGE_FORBIDDEN):
+            return False
+    for idx, tok in enumerate(toks):
+        low = tok.lower()
+        if low == "--match-head-commit":
+            if idx + 1 < len(toks) and _GH_PR_MERGE_SHA_RE.match(toks[idx + 1].strip()):
+                return True
+            return False
+        if low.startswith("--match-head-commit="):
+            sha = tok.split("=", 1)[1].strip()
+            return bool(_GH_PR_MERGE_SHA_RE.match(sha))
+    return False
+
+
+#: Git long global options that consume the following token as their value.
+_GIT_GLOBAL_LONG_VALUE_FLAGS = ("--git-dir", "--work-tree", "--namespace", "--exec-path")
+#: Git global boolean options.
+_GIT_GLOBAL_BOOL_FLAGS = ("-p", "--paginate", "--no-pager", "--bare", "--no-replace-objects", "--literal-pathspecs")
+
+
+def _parse_git_subcommand(tokens: list[str]) -> tuple[str, list[str], list[str]]:
+    """Parse ``git [global opts] <subcommand> [args]`` -> (sub, sub_args, global_dirs).
+
+    ``global_dirs`` records directory targets from ``-C <dir>`` / ``--work-tree <dir>``
+    (and their ``=`` / attached forms) so callers can fence them.
+    """
+    toks = [str(t) for t in (tokens or [])]
+    if not toks:
+        return "", [], []
+    idx = 1
+    global_dirs = []
+    while idx < len(toks):
+        tok = toks[idx]
+        low = tok.lower()
+        if not tok.startswith("-"):
+            break
+        if tok == "-C":
+            if idx + 1 < len(toks):
+                global_dirs.append(toks[idx + 1])
+                idx += 2
+            else:
+                idx += 1
+            continue
+        if tok.startswith("-C") and len(tok) > 2:
+            global_dirs.append(tok[2:].lstrip("="))
+            idx += 1
+            continue
+        if tok == "-c":
+            idx += 2 if idx + 1 < len(toks) else 1
+            continue
+        if tok.startswith("-c") and len(tok) > 2:
+            idx += 1
+            continue
+        matched = False
+        for flag in _GIT_GLOBAL_LONG_VALUE_FLAGS:
+            if low == flag:
+                if idx + 1 < len(toks):
+                    if flag == "--work-tree":
+                        global_dirs.append(toks[idx + 1])
+                    idx += 2
+                else:
+                    idx += 1
+                matched = True
+                break
+            if low.startswith(flag + "="):
+                if flag == "--work-tree":
+                    global_dirs.append(tok.split("=", 1)[1])
+                idx += 1
+                matched = True
+                break
+        if matched:
+            continue
+        if low in _GIT_GLOBAL_BOOL_FLAGS:
+            idx += 1
+            continue
+        # Unknown global flag: stop here and let the caller treat it as the subcommand.
+        break
+    if idx >= len(toks):
+        return "", [], global_dirs
+    sub = toks[idx].strip().lower()
+    return sub, toks[idx + 1:], global_dirs
+
+
+#: Git push flags that consume the following token as their value.
+_GIT_PUSH_VALUE_FLAGS = ("--repo", "-o", "--push-option", "--receive-pack", "--exec", "--signed")
+
+
+def _git_push_positional_args(sub_args: list[str]) -> list[str]:
+    """Return the positional (non-flag) args of a ``git push`` invocation."""
+    args = [str(a) for a in (sub_args or [])]
+    out = []
+    idx = 0
+    while idx < len(args):
+        tok = args[idx]
+        low = tok.lower()
+        if tok.startswith("-"):
+            if low in _GIT_PUSH_VALUE_FLAGS and idx + 1 < len(args):
+                idx += 2
+                continue
+            idx += 1
+            continue
+        out.append(tok)
+        idx += 1
+    return out
+
+
+def _normalize_ref_destination(ref: str) -> str:
+    """Normalize a push refspec's destination to a bare branch name (lowercased)."""
+    text = str(ref or "").strip()
+    if text.startswith("+"):
+        text = text[1:]
+    if ":" in text:
+        text = text.split(":", 1)[1]
+    text = text.strip()
+    for prefix in ("refs/heads/", "refs/remotes/", "origin/"):
+        if text.lower().startswith(prefix):
+            text = text[len(prefix):]
+    return text.strip().lower()
+
+
+def _is_git_push_to_protected_branch(tokens: list[str]) -> bool:
+    """Return True when a ``git push`` targets main/master (including a delete refspec)."""
+    sub, sub_args, _gdirs = _parse_git_subcommand(tokens)
+    if sub != "push":
+        return False
+    positional = _git_push_positional_args(sub_args)
+    if not positional:
+        return False
+    protected = ("main", "master")
+    # positional[0] may be a remote name (origin) or a bare branch/refspec.
+    first = _normalize_ref_destination(positional[0])
+    if first in protected:
+        return True
+    for ref in positional[1:]:
+        if _normalize_ref_destination(ref) in protected:
+            return True
+    return False
+
+
 def _is_tier3_rule_string(rule: str) -> str:
     """Return a human reason when ``rule`` is Tier 3 / destructive / unsafe, else ''."""
     cleaned = str(rule or "").strip()
@@ -1888,6 +2087,8 @@ def _tier3_shell_reasons(command: str) -> str:
             return "raw shells and eval/iex are Tier 3"
         if exe_stem in _DESTRUCTIVE_CHAIN_EXES:
             return "destructive commands are Tier 3"
+        if exe_stem == "git" and _is_git_push_to_protected_branch(_tokens):
+            return "git push to main/master is Tier 3"
     return ""
 
 
@@ -2136,6 +2337,7 @@ def _tier3_shell_escalation_reasons(
         return reasons
 
     # 1. Destructive executables anywhere in the chain (including across \n, &, and wrapper exes like timeout/env/xargs).
+    parsed_segments = []
     for segment in _split_tier3_shell_segments(cmd):
         cleaned_seg = _BENIGN_REDIRECT_RE.sub(" ", segment).strip()
         try:
@@ -2145,6 +2347,7 @@ def _tier3_shell_escalation_reasons(
         if not raw_tokens:
             continue
         exe_stem, eff_tokens = _unwrap_wrapper_tokens(raw_tokens)
+        parsed_segments.append((segment, exe_stem, eff_tokens))
         if exe_stem in _DESTRUCTIVE_CHAIN_EXES:
             reasons.append(f"destructive command '{exe_stem}' requires human approval")
         elif exe_stem in _RAW_SHELL_EXES:
@@ -2155,7 +2358,38 @@ def _tier3_shell_escalation_reasons(
             if re.search(r"\b(?:os\.system|subprocess|shutil\.rmtree|open\s*\()", segment, re.IGNORECASE):
                 reasons.append("python -c with filesystem or subprocess execution requires human approval")
 
-    # 2. Force-push / hard reset / forced clean.
+        # 1b. Git / gh hard guardrails, evaluated per segment (never relaxed by any preset).
+        if exe_stem == "git":
+            sub, sub_args, _gdirs = _parse_git_subcommand(eff_tokens)
+            if sub == "push":
+                if _is_git_push_to_protected_branch(eff_tokens):
+                    reasons.append("git push to main/master requires human approval")
+                if any(
+                    str(a).strip().lower() in ("-f", "--force", "--force-with-lease")
+                    or str(a).strip().lower().startswith("--force-with-lease=")
+                    for a in sub_args
+                ):
+                    reasons.append("git push --force requires human approval")
+            elif sub == "reset" and any(str(a).strip().lower() == "--hard" for a in sub_args):
+                reasons.append("git reset --hard requires human approval")
+            elif sub == "clean" and any(
+                str(a).strip().lower() == "--force" or re.match(r"^-[A-Za-z]*f", str(a).strip())
+                for a in sub_args
+            ):
+                reasons.append("git clean -f requires human approval")
+        elif exe_stem == "gh" and len(eff_tokens) >= 3 and eff_tokens[1].lower() == "pr" and eff_tokens[2].lower() == "merge":
+            lows = [str(t).strip().lower() for t in eff_tokens]
+            if any(
+                low in ("--admin", "--auto") or low.startswith("--admin=") or low.startswith("--auto=")
+                for low in lows
+            ):
+                reasons.append("gh pr merge --admin/--auto requires human approval")
+            elif not _is_safe_gh_pr_merge_segment(eff_tokens):
+                reasons.append("gh pr merge without --match-head-commit requires human approval")
+            elif not _project_has_preset(project, "beatstash-ops"):
+                reasons.append("cloud or production mutation requires human approval")
+
+    # 2. Force-push / hard reset / forced clean (whole-command sweep, including wrapped chains).
     low = cmd.lower()
     if re.search(r"\bgit\s+push\b[^\n]*?(?:--force-with-lease|--force|(?:^|\s)-f(?:\s|$))", low):
         reasons.append("git push --force requires human approval")
@@ -2164,11 +2398,17 @@ def _tier3_shell_escalation_reasons(
     if re.search(r"\bgit\s+clean\b[^\n]*?(?:-\w*f|--force)", low):
         reasons.append("git clean -f requires human approval")
 
-    # 3. Cloud / production / billing / account mutations.
-    for pattern in _CLOUD_MUTATION_PATTERNS:
-        if pattern.search(cmd):
-            reasons.append("cloud or production mutation requires human approval")
-            break
+    # 3. Cloud / production / billing / account mutations, per segment so a single
+    #    allow-listed `gh pr merge --match-head-commit <sha>` under the `beatstash-ops`
+    #    preset does not blanket-exempt the rest of the chain.
+    ops_merge_ok = _project_has_preset(project, "beatstash-ops")
+    for segment, exe_stem, eff_tokens in parsed_segments:
+        if not any(pattern.search(segment) for pattern in _CLOUD_MUTATION_PATTERNS):
+            continue
+        if exe_stem == "gh" and ops_merge_ok and _is_safe_gh_pr_merge_segment(eff_tokens):
+            continue
+        reasons.append("cloud or production mutation requires human approval")
+        break
 
     # 4. Raw shells, command substitution, eval/iex.
     if _RAW_SHELL_WRAPPER_RE.search(cmd):
@@ -2316,6 +2556,34 @@ def _shell_prelude_ok(parsed_segments, project, cwd) -> bool:
     return True
 
 
+_GIT_WORKTREE_ADD_VALUE_FLAGS = frozenset({"-b", "-B", "--orphan", "--reason"})
+
+
+def _git_worktree_add_path(args: list[str]) -> str:
+    """Extract the target directory path of ``git worktree add``, skipping option values."""
+    toks = [str(t).strip() for t in (args or []) if str(t).strip()]
+    idx = 0
+    while idx < len(toks):
+        tok = toks[idx]
+        low = tok.lower()
+        if tok == "--":
+            idx += 1
+            return toks[idx] if idx < len(toks) else ""
+        if tok in ("-b", "-B") or low in ("--orphan", "--reason"):
+            idx += 2
+            continue
+        if low.startswith(("--orphan=", "--reason=")) or (
+            len(tok) > 2 and tok[:2] in ("-b", "-B")
+        ):
+            idx += 1
+            continue
+        if tok.startswith("-"):
+            idx += 1
+            continue
+        return tok
+    return ""
+
+
 def _preset_match_git_local(parsed_segments, *, project=None, cwd=None) -> bool:
     effective = [p for _i, p in _iter_effective_segments(parsed_segments)]
     if not effective:
@@ -2333,15 +2601,21 @@ def _preset_match_git_local(parsed_segments, *, project=None, cwd=None) -> bool:
             if wt_action == "list":
                 pass
             elif wt_action == "add":
-                wt_paths = [str(t).strip() for t in tokens[3:] if str(t).strip() and not str(t).strip().startswith("-")]
-                if not wt_paths or project is None:
+                wt_path = _git_worktree_add_path(tokens[3:])
+                if not wt_path or project is None:
                     return False
-                if not evaluate_project_path_fence(project, wt_paths[0], is_write=True, cwd=cwd)["allowed"]:
+                if not evaluate_project_path_fence(project, wt_path, is_write=True, cwd=cwd)["allowed"]:
                     return False
             else:
                 return False
         if _GIT_DANGEROUS_FLAGS_RE.search(" ".join(str(t) for t in tokens[1:])):
             return False
+        for raw_arg in tokens[2:]:
+            low_arg = str(raw_arg).strip().lower()
+            if low_arg in _OPS_GIT_FORBIDDEN_SUB_FLAGS or any(
+                low_arg.startswith(f + "=") for f in _OPS_GIT_FORBIDDEN_SUB_FLAGS
+            ):
+                return False
     return True
 
 
@@ -2423,12 +2697,285 @@ def _preset_match_shell_inspect(parsed_segments, *, project=None, cwd=None) -> b
     return True
 
 
+#: ``git`` subcommands the ``beatstash-ops`` preset may run (still subject to the guards below).
+_OPS_GIT_SUBCOMMANDS = frozenset({
+    "status", "diff", "log", "branch", "show", "rev-parse", "rev-list", "add", "commit",
+    "checkout", "switch", "fetch", "pull", "merge", "rebase", "cherry-pick", "tag",
+    "ls-files", "grep", "describe", "check-ignore", "symbolic-ref", "restore", "reset",
+    "worktree", "push", "stash", "remote",
+})
+
+#: ``git remote`` subcommands that mutate configuration.
+_OPS_GIT_REMOTE_MUTATIONS = frozenset({
+    "add", "remove", "rm", "set-url", "rename", "prune", "set-head", "set-branches",
+})
+
+#: ``git push`` flags that delete or force-update refs.
+_OPS_GIT_PUSH_DANGEROUS_FLAGS = frozenset({"-d", "--delete", "--prune", "--tags"})
+
+#: ``curl`` flags that mutate, write files, or load config; never allowed in the ops preset.
+_OPS_CURL_FORBIDDEN_SHORT_FLAGS = frozenset({
+    "-d", "-F", "-T", "-o", "-O", "-K", "-:", "-D", "-c", "-b",
+})
+_OPS_CURL_FORBIDDEN_LONG_FLAGS = frozenset({
+    "--data", "--data-raw", "--data-binary", "--data-urlencode", "--data-ascii",
+    "--json", "--form", "--form-string", "--upload-file",
+    "--output", "--remote-name", "--config", "--next",
+    "--dump-header", "--cookie-jar", "--cookie",
+})
+
+#: Short ``curl`` flags whose letters are safe to cluster (e.g. ``-fsSL``).
+_OPS_CURL_SAFE_SHORT_LETTERS = frozenset("sSfLiv")
+#: Short ``curl`` flags that take a value (case-sensitive; ``-X`` is handled explicitly).
+_OPS_CURL_VALUE_SHORT_FLAGS = frozenset({"-H", "-m", "-A", "-w"})
+_OPS_CURL_VALUE_LONG_FLAGS = frozenset({
+    "--header", "--max-time", "--connect-timeout", "--user-agent", "--write-out",
+    "--retry", "--retry-delay",
+})
+_OPS_CURL_SAFE_LONG_FLAGS = frozenset({
+    "--silent", "--show-error", "--fail", "--location", "--include", "--compressed",
+    "--http1.1", "--http2",
+})
+
+_OPS_CURL_HOSTS_VERSION = ("beatstash.io", "www.beatstash.io", "staging.beatstash.io")
+_OPS_CURL_HOSTS_BETTERSTACK = (
+    "uptime.betterstack.com",
+    "telemetry.betterstack.com",
+    "betteruptime.com",
+    "logs.betterstack.com",
+)
+
+_OPS_SCRIPT_RE = re.compile(
+    r"(?:\.[/\\])?scripts[/\\](?:check|trainmerge|broadcast|opsapi)\.py", re.IGNORECASE
+)
+
+
+def _preset_match_ops_gh(tokens: list[str]) -> bool:
+    if len(tokens) < 3 or str(tokens[1]).strip().lower() != "pr":
+        return False
+    sub = str(tokens[2]).strip().lower()
+    if sub in ("checks", "view", "list"):
+        return True
+    if sub == "merge":
+        return _is_safe_gh_pr_merge_segment(tokens)
+    return False
+
+
+_OPS_GIT_SAFE_GLOBAL_BOOL_FLAGS = frozenset({"-p", "--paginate", "--no-pager"})
+_OPS_GIT_FORBIDDEN_SUB_FLAGS = frozenset({"--exec", "--upload-pack", "--receive-pack"})
+
+
+def _ops_git_has_unsafe_global_flags(tokens: list[str]) -> bool:
+    """Return True if ``git`` carries global options (like ``-c``, ``--exec-path``, ``--git-dir``)
+    that can execute arbitrary code or escape the repository."""
+    toks = [str(t) for t in (tokens or [])]
+    idx = 1
+    while idx < len(toks):
+        tok = toks[idx]
+        low = tok.lower()
+        if not tok.startswith("-"):
+            return False
+        if tok == "-C":
+            idx += 2 if idx + 1 < len(toks) else 1
+            continue
+        if tok.startswith("-C") and len(tok) > 2:
+            idx += 1
+            continue
+        if low == "--work-tree":
+            idx += 2 if idx + 1 < len(toks) else 1
+            continue
+        if low.startswith("--work-tree="):
+            idx += 1
+            continue
+        if low in _OPS_GIT_SAFE_GLOBAL_BOOL_FLAGS:
+            idx += 1
+            continue
+        # Reject -c, --exec-path, --git-dir, --namespace, --config-env, and any unknown global flag.
+        return True
+    return False
+
+
+def _preset_match_ops_git(tokens: list[str], *, project, cwd) -> bool:
+    if _ops_git_has_unsafe_global_flags(tokens):
+        return False
+    sub, sub_args, global_dirs = _parse_git_subcommand(tokens)
+    if not sub or sub not in _OPS_GIT_SUBCOMMANDS:
+        return False
+    if project is None:
+        return False
+    for gdir in global_dirs:
+        if not evaluate_project_path_fence(project, gdir, is_write=True, cwd=cwd)["allowed"]:
+            return False
+    joined = " ".join(str(t) for t in sub_args)
+    if _GIT_DANGEROUS_FLAGS_RE.search(joined):
+        return False
+    if any(str(t).strip().lower().startswith("--force-with-lease=") for t in sub_args):
+        return False
+    lows = [str(t).strip().lower() for t in sub_args]
+    for low in lows:
+        if low in _OPS_GIT_FORBIDDEN_SUB_FLAGS or any(low.startswith(f + "=") for f in _OPS_GIT_FORBIDDEN_SUB_FLAGS):
+            return False
+    if sub == "push":
+        if _is_git_push_to_protected_branch(tokens):
+            return False
+        positional = _git_push_positional_args(sub_args)
+        # Require an explicit remote AND an explicit branch/refspec.
+        if len(positional) < 2:
+            return False
+        if any(low in _OPS_GIT_PUSH_DANGEROUS_FLAGS for low in lows):
+            return False
+        if any(str(t).strip().startswith("+") for t in positional):
+            return False
+    elif sub == "reset":
+        if any(low in ("--hard", "--merge") for low in lows):
+            return False
+    elif sub == "stash":
+        if len(sub_args) != 1 or str(sub_args[0]).strip().lower() != "list":
+            return False
+    elif sub == "worktree":
+        action = str(sub_args[0]).strip().lower() if sub_args else ""
+        if action == "list":
+            return True
+        if action == "add":
+            wt_path = _git_worktree_add_path(sub_args[1:])
+            if not wt_path:
+                return False
+            return evaluate_project_path_fence(project, wt_path, is_write=True, cwd=cwd)["allowed"]
+        return False
+    elif sub == "remote":
+        if sub_args and str(sub_args[0]).strip().lower() in _OPS_GIT_REMOTE_MUTATIONS:
+            return False
+    return True
+
+
+def _preset_match_ops_curl(tokens: list[str]) -> bool:
+    args = [str(t) for t in tokens[1:]]
+    urls = []
+    idx = 0
+    while idx < len(args):
+        tok = args[idx]
+        low = tok.lower()
+        if tok == "--":
+            idx += 1
+            continue
+        if not tok.startswith("-") or tok == "-":
+            urls.append(tok)
+            idx += 1
+            continue
+        if tok in _OPS_CURL_FORBIDDEN_SHORT_FLAGS or low in _OPS_CURL_FORBIDDEN_LONG_FLAGS:
+            return False
+        if any(low.startswith(flag + "=") for flag in _OPS_CURL_FORBIDDEN_LONG_FLAGS):
+            return False
+        if tok == "-X" or low == "--request":
+            if idx + 1 >= len(args) or args[idx + 1].strip().upper() != "GET":
+                return False
+            idx += 2
+            continue
+        if tok.startswith("-X") and len(tok) > 2:
+            if tok[2:].strip().upper() != "GET":
+                return False
+            idx += 1
+            continue
+        if low.startswith("--request="):
+            if tok.split("=", 1)[1].strip().upper() != "GET":
+                return False
+            idx += 1
+            continue
+        if tok in _OPS_CURL_VALUE_SHORT_FLAGS or low in _OPS_CURL_VALUE_LONG_FLAGS:
+            if idx + 1 >= len(args):
+                return False
+            val = args[idx + 1].strip()
+            if tok in ("-H", "-w") or low in ("--header", "--write-out"):
+                if val.startswith("@"):
+                    return False
+                if (tok == "-H" or low == "--header") and val.lower().startswith("host:"):
+                    return False
+            idx += 2
+            continue
+        if any(low.startswith(flag + "=") for flag in _OPS_CURL_VALUE_LONG_FLAGS):
+            val = tok.split("=", 1)[1].strip()
+            if low.startswith(("--header=", "--write-out=")):
+                if val.startswith("@"):
+                    return False
+                if low.startswith("--header=") and val.lower().startswith("host:"):
+                    return False
+            idx += 1
+            continue
+        if low in _OPS_CURL_SAFE_LONG_FLAGS:
+            idx += 1
+            continue
+        if tok.startswith("--"):
+            return False
+        # Short flag cluster: every letter must be safe, and none may take a value.
+        letters = tok[1:]
+        if not letters:
+            return False
+        if any(ch not in _OPS_CURL_SAFE_SHORT_LETTERS for ch in letters):
+            return False
+        idx += 1
+    if not urls:
+        return False
+    for url in urls:
+        try:
+            parsed = urllib.parse.urlsplit(url)
+            port = parsed.port
+        except ValueError:
+            return False
+        if parsed.scheme != "https" or parsed.username or parsed.password:
+            return False
+        if port not in (None, 443):
+            return False
+        host = (parsed.hostname or "").lower()
+        path = parsed.path or ""
+        decoded_path = urllib.parse.unquote(path).replace("\\", "/")
+        if ".." in decoded_path.split("/"):
+            return False
+        version_ok = host in _OPS_CURL_HOSTS_VERSION and path.rstrip("/") == "/api/version"
+        betterstack_ok = host in _OPS_CURL_HOSTS_BETTERSTACK and path.startswith("/api/")
+        if not (version_ok or betterstack_ok):
+            return False
+    return True
+
+
+def _preset_match_beatstash_ops(parsed_segments, *, project=None, cwd=None) -> bool:
+    """Match the opt-in ``beatstash-ops`` headless allow-list; every segment must qualify."""
+    effective = [p for _i, p in _iter_effective_segments(parsed_segments)]
+    if not effective:
+        return False
+    for _exe_base, exe_stem, tokens in effective:
+        toks = [str(t) for t in tokens]
+        for tok in toks:
+            if "$(" in tok or "`" in tok or is_protected_secret_target(tok):
+                return False
+        if exe_stem == "gh":
+            if not _preset_match_ops_gh(toks):
+                return False
+        elif exe_stem == "git":
+            if not _preset_match_ops_git(toks, project=project, cwd=cwd):
+                return False
+        elif exe_stem in _PYTHON_EXES:
+            if len(toks) < 2 or not _OPS_SCRIPT_RE.fullmatch(toks[1].strip()):
+                return False
+        elif exe_stem == "doctl":
+            if len(toks) < 3 or toks[1].strip().lower() != "apps":
+                return False
+            if toks[2].strip().lower() not in ("get", "list-deployments", "logs"):
+                return False
+        elif exe_stem == "curl":
+            if not _preset_match_ops_curl(toks):
+                return False
+        else:
+            return False
+    return True
+
+
 _PRESET_MATCHERS = {
     "git-local": _preset_match_git_local,
     "python-dev": _preset_match_python_dev,
     "web-deno-node": _preset_match_web_deno_node,
     "go-dev": _preset_match_go_dev,
     "shell-inspect": _preset_match_shell_inspect,
+    "beatstash-ops": _preset_match_beatstash_ops,
 }
 
 
@@ -2436,7 +2983,7 @@ def _match_enabled_preset(parsed_segments, presets, *, project=None, cwd=None) -
     """Return the first enabled preset that matches every segment, else ''."""
     if not parsed_segments:
         return ""
-    for name in ("git-local", "python-dev", "web-deno-node", "go-dev", "shell-inspect"):
+    for name in ("git-local", "python-dev", "web-deno-node", "go-dev", "shell-inspect", "beatstash-ops"):
         if name not in presets:
             continue
         matcher = _PRESET_MATCHERS.get(name)

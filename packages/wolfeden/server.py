@@ -64,6 +64,7 @@ import scheduler as _scheduler  # noqa: E402
 import checkpoints as _checkpoints  # noqa: E402
 import thread_rotation as _thread_rotation  # noqa: E402
 import session_ops as _session_ops  # noqa: E402
+import pr_monitor as _pr_monitor  # noqa: E402
 ROOT = HERE.parent.parent
 PACKRUN_DIR = ROOT / "packages" / "packrun"
 RUNS_DIR = PACKRUN_DIR / "runs"
@@ -1721,6 +1722,8 @@ _RECALL_LOCK = threading.Lock()
 _RECALL_INDEX = None
 _CRON_LOCK = threading.Lock()
 _CRON_SCHEDULER = None
+_PR_MONITOR_LOCK = threading.RLock()
+_PR_MONITOR = None
 RECALL_REINDEX_INTERVAL_SECONDS = 300
 
 
@@ -1853,6 +1856,51 @@ def _get_cron_scheduler():
                 on_event=_on_schedule_event,
             )
         return _CRON_SCHEDULER
+
+
+def _wake_thread_for_pr_monitor(thread_id, message, meta=None):
+    """Non-blocking PR-monitor wake: queue it for the thread instead of driving a turn inline."""
+    meta = meta or {}
+    event = str(meta.get("event") or "pr_update")
+    repo = str(meta.get("repo") or "")
+    pr_num = meta.get("pr_number") or 0
+    head_sha = str(meta.get("head_sha") or "")
+    item = {
+        "child_id": "pr_monitor:%s#%s" % (repo, pr_num),
+        "parent_id": thread_id,
+        "turn_seq": 0,
+        "finished_at": "%s:%s" % (event, head_sha or _iso(_utcnow())),
+        "message": message,
+        "sender": "pr_monitor",
+        "status": meta.get("ci_state"),
+    }
+    return _enqueue_parent_callback(thread_id, item, attempt_drain=True)
+
+
+def _on_pr_monitor_event(event_type, payload):
+    try:
+        _SIDEBAR_SSE_HUB.publish(event_type, payload)
+    except Exception:
+        pass
+
+
+def _get_pr_monitor():
+    global _PR_MONITOR
+    with _PR_MONITOR_LOCK:
+        target = _pr_monitor.default_pr_bindings_path()
+        if _PR_MONITOR is None or _PR_MONITOR.store_path != target:
+            old_monitor = _PR_MONITOR
+            if old_monitor is not None:
+                try:
+                    old_monitor.stop(timeout=0.5)
+                except Exception:
+                    pass
+            _PR_MONITOR = _pr_monitor.PRMonitor(
+                target,
+                wake_fn=_wake_thread_for_pr_monitor,
+                on_event=_on_pr_monitor_event,
+            )
+        return _PR_MONITOR
 
 
 def _capture_turn_checkpoint_safe(session_id, cwd, prompt_preview=""):
@@ -10044,6 +10092,13 @@ def _deliver_parent_callback_to_thread(parent_id, message_text, *, sender="beta_
                 "Continue from here with the message below.\n\n" % pend
             )
             send_text = intro + message_text
+            send_text = _thread_rotation.inject_session_start_context(
+                send_text,
+                cwd=cwd,
+                project_id=str(raw_disk.get("project_id") or meta.get("project_id") or ""),
+                thread_id="harness:%s" % key,
+                srv=sys.modules[__name__],
+            )
             display_to_record = message_text
             use_new_sid = True
             session_id = str(uuid.uuid4())
@@ -11459,6 +11514,31 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             sid = "%s:%s" % (source, key)
             self._json(200, {"session_id": sid, "checkpoints": _checkpoints.list_checkpoints(sid)})
             return
+        if len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "pr":
+            tid = _validate_thread_id(urllib.parse.unquote(parts[2]))
+            if not tid:
+                self._json(400, {"error": "invalid session id"})
+                return
+            if not self._authorize_pr_route(tid, mutate=False):
+                return
+            binding = _get_pr_monitor().get_binding(tid)
+            if not binding:
+                self._json(200, {"ok": True, "bound": False, "thread_id": tid, "binding": None})
+                return
+            self._json(200, {
+                "ok": True,
+                "bound": True,
+                "thread_id": tid,
+                "binding": binding,
+                "repo": binding.get("repo"),
+                "pr_number": binding.get("pr_number"),
+                "auto_fix": bool(binding.get("auto_fix")),
+                "ci_state": binding.get("ci_state"),
+                "failing_checks": list(binding.get("failing_checks") or []),
+                "head_sha": binding.get("head_sha") or "",
+                "url": binding.get("url") or "",
+            })
+            return
         if len(parts) == 6 and parts[:2] == ["api", "sessions"] and parts[3] == "checkpoints" and parts[5] == "diff":
             try:
                 source, key = _decode_session_id(parts[2])
@@ -11986,6 +12066,26 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     self._json(404, {"error": "overage entry not found"})
                     return
                 self._json(200, {"ok": True, "id": parts[3]})
+                return
+            if len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "pr":
+                if DEMO_MODE:
+                    self._json(403, {"error": "PR bindings cannot be modified in demo mode"})
+                    return
+                tid = _validate_thread_id(urllib.parse.unquote(parts[2]))
+                if not tid:
+                    self._json(400, {"error": "invalid session id"})
+                    return
+                if not self._authorize_pr_route(tid, mutate=True):
+                    return
+                try:
+                    removed = _get_pr_monitor().unbind(tid)
+                except LookupError:
+                    self._json(404, {"error": "no PR bound to session"})
+                    return
+                except ValueError as exc:
+                    self._json(400, {"error": str(exc)})
+                    return
+                self._json(200, {"ok": True, "unbound": True, "thread_id": tid, "binding": removed})
                 return
             self._json(404, {"error": "not found"})
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
@@ -12885,10 +12985,70 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "reply":
             self._post_reply(parts[2], payload)
             return
+        if len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "pr":
+            if DEMO_MODE:
+                self._json(403, {"error": "PR bindings cannot be modified in demo mode"})
+                return
+            tid = _validate_thread_id(urllib.parse.unquote(parts[2]))
+            if not tid:
+                self._json(400, {"error": "invalid session id"})
+                return
+            if not self._authorize_pr_route(tid, mutate=True):
+                return
+            try:
+                binding = _get_pr_monitor().bind(tid, payload)
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)})
+                return
+            except OSError as exc:
+                self._json(500, {"error": "could not save PR binding: %s" % exc})
+                return
+            self._json(200, {"ok": True, "bound": True, "thread_id": tid, "binding": binding})
+            return
         if path == "/api/runs/launch":
             self._post_launch(payload)
             return
         self._json(404, {"error": "not found"})
+
+    def _authorize_pr_route(self, tid, *, mutate=False):
+        """Enforce caller/project isolation on /api/sessions/<id>/pr routes."""
+        caller = self._require_valid_caller()
+        if caller is None:
+            return False
+        if caller["kind"] == "human":
+            return True
+        tier = str(caller.get("tier") or "").strip().lower()
+        caller_tid = str(caller.get("thread_id") or "").strip()
+        if tier == "pup":
+            if mutate:
+                self._json(403, {"error": "Pups cannot bind or unbind PR monitors", "code": "pup_forbidden"})
+                return False
+            if tid != caller_tid:
+                self._json(403, {"error": "Pups can only inspect their own PR binding", "code": "cross_thread_denied"})
+                return False
+            return True
+        if tid == caller_tid:
+            return True
+        caller_pid = str(caller.get("project_id") or "").strip()
+        if not caller_pid and tier == "beta":
+            self._json(403, {"error": "cross_thread_denied", "code": "cross_thread_denied"})
+            return False
+        if caller_pid:
+            tp = (_projects.load_projects_state() or {}).get("thread_projects") or {}
+            target_pid = str(tp.get(tid) or "").strip()
+            if not target_pid and tid.startswith("harness:"):
+                try:
+                    mp, _ = _find_harness_files(tid.split(":", 1)[1])
+                    if mp.is_file():
+                        raw = json.loads(mp.read_text(encoding="utf-8"))
+                        if isinstance(raw, dict):
+                            target_pid = str(raw.get("project_id") or "").strip()
+                except (OSError, ValueError):
+                    target_pid = ""
+            if target_pid != caller_pid:
+                self._json(403, {"error": "cross_project_denied", "code": "cross_project_denied"})
+                return False
+        return True
 
     def _post_session_archive(self, encoded, payload):
         if DEMO_MODE:
@@ -14409,6 +14569,13 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     display_to_record = msg_body
                     use_new_sid = True
                     session_id = str(uuid.uuid4())
+                    prompt_to_send = _thread_rotation.inject_session_start_context(
+                        prompt_to_send,
+                        cwd=cwd,
+                        project_id=target_pid or raw_meta_disk.get("project_id") or "",
+                        thread_id="harness:%s" % key,
+                        srv=sys.modules[__name__],
+                    )
                 elif not session_id or not _providers.is_valid_uuid(session_id):
                     use_new_sid = True
                     session_id = str(uuid.uuid4())
@@ -15142,6 +15309,14 @@ def _execute_launch(payload, *, skip_alpha_upsert=False):
     project_id = str(payload.get("project_id") or "").strip()
     if project_id:
         prompt_body = _inject_project_memory_preamble(prompt_body, project_id)
+    if payload.get("inject_session_context", True) is not False:
+        prompt_body = _thread_rotation.inject_session_start_context(
+            prompt_body,
+            cwd=cwd,
+            project_id=project_id,
+            thread_id=canonical_self,
+            srv=sys.modules[__name__],
+        )
     if sg_now.get("effective_low_spend") and sg_now.get("maintenance_mode") and _MAINTENANCE_NOTICE not in prompt_body:
         prompt_body = _MAINTENANCE_NOTICE + "\n\n" + prompt_body
     now = _iso(_utcnow())
@@ -15303,6 +15478,7 @@ def main(argv=None):
         _start_recall_indexer_thread()
         _start_parent_wake_watcher_thread()
         _get_cron_scheduler().start()
+        _get_pr_monitor().start()
     global _NGROK_PORT
     _NGROK_PORT = args.port
     init_cfg = _read_wolfeden_config()
@@ -15326,6 +15502,8 @@ def main(argv=None):
         _SHUTDOWN_EVENT.set()
         if _CRON_SCHEDULER is not None:
             _CRON_SCHEDULER.stop()
+        if _PR_MONITOR is not None:
+            _PR_MONITOR.stop()
         _SIDEBAR_SSE_HUB.shutdown()
         _WARM_POOL.shutdown_all()
         _stop_ngrok()
