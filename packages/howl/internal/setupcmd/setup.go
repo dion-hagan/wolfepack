@@ -58,8 +58,9 @@ func RenderGlossary(t *theme.Theme) string {
 		"",
 		t.Bold.Render("Beta:") + " Domain manager holding a feature area's backlog cleanly.",
 		"",
-		t.Bold.Render("Pup:") + " Fast bounded builder running via `howl run` on DeepSeek,",
-		"  GLM-5.4, Codex, Gemini, or $0 local Qwen4 (no Alpha quota burn!).",
+		t.Bold.Render("Pup:") + " Fast bounded builder running via `howl run` on Qwen4",
+		"  (OpenRouter Qwen4-35B-A3B), DeepSeek, GLM-5.4, Codex, Gemini, or",
+		"  $0 local Qwen4 (no Alpha quota burn!).",
 		"",
 		t.Bold.Render("Worktree:") + " Parallel folder of the same git repo so 3 Pups edit",
 		"  3 branches at once without touching each other's files.",
@@ -76,7 +77,8 @@ func RenderGlossary(t *theme.Theme) string {
 		"  while leaving your native Claude subscription completely untouched.",
 		"",
 		t.Bold.Render("Low-Spend Mode:") + " Quota guard at 95%/100% — Alpha stays sole Opus gate,",
-		"  Builders use DeepSeek (2-try cap), Reviewers use GLM-5.4 plan mode.",
+		"  Builders use Qwen4 -> DeepSeek -> GLM (2-try cap), Reviewers use",
+		"  GLM-5.4 plan mode.",
 	}, theme.ColorEmerald)
 
 	return card1 + "\n\n" + card2 + "\n"
@@ -211,7 +213,7 @@ func runCozyWalkthrough(t *theme.Theme, paths config.Paths, opts Options, hw har
 	fmt.Println(t.Box("ACT 2 // HOW THE PACK FITS TOGETHER", []string{
 		"  [YOU] --> Alpha (Wolfe / Opus) -- plans, reviews, merges",
 		"               |--> Betas (Domain leads)",
-		"               +--> Pups (`howl run` -> DeepSeek / GLM-5.4 / Qwen4)",
+		"               +--> Pups (`howl run` -> Qwen4 (OpenRouter) / DeepSeek / GLM-5.4)",
 		"                      \\-> Live threads in WolfeDen (http://127.0.0.1:4100)",
 	}, theme.ColorCyan))
 	fmt.Println()

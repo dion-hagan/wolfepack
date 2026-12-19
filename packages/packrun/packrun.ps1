@@ -23,8 +23,8 @@
 #>
 [CmdletBinding()]
 param(
-    [ValidatePattern('^(deepseek|glm|glm-pro|local-vllm|local-basalt|antigravity-pro|antigravity-carbon|antigravity-flash|antigravity-flash-lite|codex-astra|codex-gpt|codex-mini|OpenRouter/[A-Za-z0-9._-]+/[A-Za-z0-9._:-]+(\[1m\])?|vLLM/[A-Za-z0-9._:-]+|basalt/[A-Za-z0-9._:-]+|Basalt/[A-Za-z0-9._:-]+|Qwen4-35B-A3B-NVFP4|qwen4-35b-a3b-nvfp4)$')]
-    [string]$Model = "deepseek",
+    [ValidatePattern('^(qwen4|deepseek|glm|glm-pro|local-vllm|local-basalt|antigravity-pro|antigravity-carbon|antigravity-flash|antigravity-flash-lite|codex-astra|codex-gpt|codex-mini|OpenRouter/[A-Za-z0-9._-]+/[A-Za-z0-9._:-]+(\[1m\])?|vLLM/[A-Za-z0-9._:-]+|basalt/[A-Za-z0-9._:-]+|Basalt/[A-Za-z0-9._:-]+|Qwen4-35B-A3B-NVFP4|qwen4-35b-a3b-nvfp4)$')]
+    [string]$Model = "qwen4",
 
     [string]$Task = "",
 
@@ -225,12 +225,12 @@ if ($lowSpendActive -and -not $ForceModel) {
         }
     } else {
         if ($Model -in @("local-vllm", "local-basalt")) {
-            $qWarn = "[low-spend] Qwen4 ($Model) is read-only/tests only in Low-Spend Mode; routing build -> deepseek (pass -ForceModel to bypass)."
+            $qWarn = "[low-spend] Local Qwen4 ($Model) is read-only/tests only in Low-Spend Mode; routing build -> qwen4 (cloud fallback chain: qwen4 -> deepseek -> glm; pass -ForceModel to bypass)."
             Write-Warning $qWarn
             Write-StderrEvent -Text $qWarn
-            $Model = "deepseek"
-        } elseif ($Model -notin @("deepseek", "glm")) {
-            $Model = "deepseek"
+            $Model = "qwen4"
+        } elseif ($Model -notin @("qwen4", "deepseek", "glm")) {
+            $Model = "qwen4"
         }
     }
     if ($modelExplicitlySet -and ($origModel -ne $Model -or $origPerm -ne $PermissionMode)) {
@@ -241,6 +241,7 @@ if ($lowSpendActive -and -not $ForceModel) {
 }
 
 $modelMap = @{
+    "qwen4"                  = "OpenRouter/qwen/qwen4-35b-a3b"
     "deepseek"               = "OpenRouter/deepseek/deepseek-v4.1-flash[1m]"
     "glm"                    = "OpenRouter/z-ai/glm-5.3-flash[1m]"
     "glm-pro"                = "OpenRouter/z-ai/glm-5.4"
@@ -325,7 +326,7 @@ $meta = [ordered]@{
 Write-RunMeta -Meta $meta
 
 if ($lowSpendActive) {
-    $lsWarn = "[low-spend] Alpha-gated Low-Spend Mode active (Builders->deepseek/glm max 2 retries, Reviewers->glm-pro plan git-status gate, Qwen4->read-only/tests; running $Model/$PermissionMode)."
+    $lsWarn = "[low-spend] Alpha-gated Low-Spend Mode active (Builders->qwen4/deepseek/glm max 2 retries, Reviewers->glm-pro plan git-status gate, Qwen4->read-only/tests; running $Model/$PermissionMode)."
     Write-Warning $lsWarn
     Write-StderrEvent -Text $lsWarn
 
@@ -336,7 +337,7 @@ if ($lowSpendActive) {
             $promptText = "$revContract`n`n$promptText"
         }
     } elseif ($activeRoleLow -notin @("beta", "manager") -and $PermissionMode -ne "plan") {
-        $bldContract = "[LOW-SPEND BUILDER GUARDRAIL: Never run git fetch/commit/merge/push. Cap retries at 2 failed attempts on the same error, then stop and report the blocker cleanly for escalation (deepseek -> glm -> Alpha).]"
+        $bldContract = "[LOW-SPEND BUILDER GUARDRAIL: Never run git fetch/commit/merge/push. Cap retries at 2 failed attempts on the same error, then stop and report the blocker cleanly for escalation (qwen4 -> deepseek -> glm -> Alpha).]"
         if ($promptText -notlike "*LOW-SPEND BUILDER GUARDRAIL*") {
             $promptText = "$bldContract`n`n$promptText"
         }

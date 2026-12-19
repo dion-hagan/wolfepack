@@ -15,14 +15,14 @@ import (
 
 // Specs captures detected workstation CPU, RAM, and GPU/VRAM capability.
 type Specs struct {
-	OS          string `json:"os"`
-	Arch        string `json:"arch"`
-	CPUCores    int    `json:"cpu_cores"`
-	RAMGB       int    `json:"ram_gb"`
-	GPUName     string `json:"gpu_name"`
-	VRAMGB      int    `json:"vram_gb"`
-	UnifiedMem  bool   `json:"unified_memory"`
-	LocalTier   string `json:"local_tier"` // e.g. "workstation-32gb", "mid-16gb", "cpu-only"
+	OS         string `json:"os"`
+	Arch       string `json:"arch"`
+	CPUCores   int    `json:"cpu_cores"`
+	RAMGB      int    `json:"ram_gb"`
+	GPUName    string `json:"gpu_name"`
+	VRAMGB     int    `json:"vram_gb"`
+	UnifiedMem bool   `json:"unified_memory"`
+	LocalTier  string `json:"local_tier"` // e.g. "workstation-32gb", "mid-16gb", "cpu-only"
 }
 
 // PackRecommendation describes a recommended 5-role frontier model assignment.
@@ -107,7 +107,7 @@ func Recommend(specs Specs, workload, preferred string, weeklyBudgetUSD float64)
 		pref = "claude"
 	}
 
-	scoutModel := "deepseek (DeepSeek-V4.1-Flash, ~$0.05/M)"
+	scoutModel := "qwen4 (Qwen4-35B-A3B via OpenRouter, $0.02/$0.15 per 1M; fallback: deepseek -> glm)"
 	if specs.VRAMGB >= 20 {
 		scoutModel = "local-basalt (Qwen4-35B-A3B, $0)"
 	}
@@ -131,7 +131,7 @@ func Recommend(specs Specs, workload, preferred string, weeklyBudgetUSD float64)
 			rec.Slots["pup"] = "local-basalt (Qwen4-35B-A3B)"
 			rec.Slots["reviewer"] = "local-vllm (Qwen4-35B-A3B)"
 		} else {
-			rec.Summary = "Local-only requested with <24 GB VRAM; Qwen4-35B-A3B requires 24+ GB VRAM (consider OpenRouter low-cost models if it does not fit)."
+			rec.Summary = "Local-only requested with <24 GB VRAM; Qwen4-35B-A3B requires 24+ GB VRAM (low-cost fallback: qwen4 via OpenRouter/qwen/qwen4-35b-a3b, $0.02/$0.15 per 1M)."
 			rec.Slots["alpha"] = "local-basalt (Qwen4-35B-A3B)"
 			rec.Slots["beta"] = "local-basalt (Qwen4-35B-A3B)"
 			rec.Slots["pup"] = "local-vllm (Qwen4-35B-A3B)"
@@ -155,11 +155,11 @@ func Recommend(specs Specs, workload, preferred string, weeklyBudgetUSD float64)
 		rec.Slots["reviewer"] = "glm-pro (GLM-5.4)"
 		rec.EstimatedCost = "$15-35/wk"
 	default:
-		rec.Headline = "Claude Hybrid Pack (Fable/Opus Alpha + DeepSeek/GLM Pups + Local Qwen4)"
+		rec.Headline = "Claude Hybrid Pack (Fable/Opus Alpha + Qwen4/DeepSeek/GLM Pups + Local Qwen4)"
 		rec.Summary = "Keeps Claude Opus/Fable fresh for architecture & merges while offloading loops ~80-90%."
 		rec.Slots["alpha"] = "Claude Opus 5.5 (Pro/Max subscription)"
 		rec.Slots["beta"] = "Claude Opus 5.5 or Sonnet 5.5 (Pro/Max)"
-		rec.Slots["pup"] = "deepseek (DeepSeek-V4.1-Flash) / glm (GLM-5.3-Flash)"
+		rec.Slots["pup"] = "qwen4 (Qwen4-35B-A3B OpenRouter) -> deepseek -> glm"
 		rec.Slots["reviewer"] = "glm-pro (GLM-5.4)"
 		rec.EstimatedCost = "$5-25/wk OpenRouter + $0 subscription overflow"
 	}

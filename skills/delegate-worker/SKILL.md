@@ -1,6 +1,6 @@
 ---
 name: delegate-worker
-description: Delegate bounded implementation, test-writing, refactoring, or codebase exploration tasks as Pups on low-cost OpenRouter (DeepSeek-V4.1-Flash / GLM-5.3-Flash / GLM-5.4 / Codex / Gemini) or local RTX 5090 (Qwen4-35B-A3B via Basalt or vLLM) via `howl run` (cross-platform Go CLI; falls back to packrun.ps1). Use this in Alpha/Beta sessions to offload heavy token loops from Opus quota.
+description: Delegate bounded implementation, test-writing, refactoring, or codebase exploration tasks as Pups on low-cost OpenRouter (Qwen4-35B-A3B `qwen4` / DeepSeek-V4.1-Flash / GLM-5.3-Flash / GLM-5.4 / Codex / Gemini) or local RTX 5090 (Qwen4-35B-A3B via Basalt or vLLM) via `howl run` (cross-platform Go CLI; falls back to packrun.ps1). Use this in Alpha/Beta sessions to offload heavy token loops from Opus quota.
 ---
 
 # Delegate to Low-Cost & Local Pups (`howl run` / `packrun`)
@@ -22,7 +22,8 @@ Use **`howl run`** (our cross-platform Go CLI for Linux, macOS, and Windows; fal
 ## Choosing a Pup Model (`--model`)
 
 - `local-basalt` (`basalt/qwen4-35b-a3b`, local GPU on `:8085`, $0, **always run with `--effort max`**) — **Default zero-cost explorer & mechanical Pup.** Use first for all read-only codebase exploration (`--permission-mode plan`: call-site tracing, module summaries, log scans, diff pre-reads) and mechanical/boilerplate edits (docs, copy, type annotations, `ruff`/Biome lint fixes, renames, checklist audits). 256k context; sized for parallel Pups on the RTX 5090.
-- `glm` (`glm-5.3-flash`, OpenRouter) — **Default cloud builder Pup.** Steadiest on multi-file features, bug fixes, and test suites; follows tool rules cleanly and catches brief contradictions.
+- `qwen4` (`OpenRouter/qwen/qwen4-35b-a3b`, OpenRouter, ~$0.02/1M input / $0.15/1M output) — **Default cloud fallback Pup (`qwen4 -> deepseek -> glm`).** Exact same Qwen4-35B-A3B MoE model without needing a local RTX 5090; automatically falls through to `deepseek` (`deepseek-v4.1-flash`) and `glm` (`glm-5.3-flash`) if Qwen4 fails.
+- `glm` (`glm-5.3-flash`, OpenRouter) — **Steady cloud builder Pup.** Steadiest on multi-file features, bug fixes, and test suites; follows tool rules cleanly and catches brief contradictions.
 - `deepseek` (`deepseek-v4.1-flash`, OpenRouter) — **Fast cloud builder Pup.** Fastest turnaround when tests can run; always inspect `git status` afterward for stray scratch files.
 - `glm-pro` (`glm-5.4`, OpenRouter) — **First-pass reviewer & failure debugger Pup.** Strong bug-catching and root-cause recovery; pair with Opus for final review on privacy/blocks, auth, payments, or migrations.
 - `antigravity-pro` / `antigravity-flash` / `antigravity-flash-lite` — Gemini 4 Neon / Argon / Hydrogen via OpenRouter/CCR.
@@ -37,9 +38,9 @@ Run `howl run --help-models` (or `howl doctor --json`) anytime to verify model r
 - **Alpha-Gated Low-Spend Routing:** While Low-Spend Mode is active (`--force-model` overrides if needed):
   1. **Alpha (Opus) is the sole gate:** Alpha plans each card, writes Pup briefs, handles every `git` fetch/commit/merge/push, runs the final diff review, and merges. Keep one Opus session rather than waking 10+ Betas; **write a handoff file and refresh Alpha context around 45–50%** rather than waiting for auto-compact.
   2. **Betas go idle until reset:** Message only Betas with work already in flight (requesting a `<=10`-line handoff). Send idle Betas a single broadcast-log line at most rather than waking them.
-  3. **Builder Pups (hard 2-try cap):** `deepseek` (`deepseek-v4.1-flash`) by default (`--role pup --permission-mode acceptEdits`). **Cap at 2 failed fix/test attempts on the same error**, then escalate once to `glm` (`glm-5.3-flash`); if `glm` stalls once, hand straight back to Alpha instead of burning OpenRouter loops. Pups never fetch, merge, commit, or push.
+  3. **Builder Pups (hard 2-try cap):** `qwen4` (`OpenRouter/qwen/qwen4-35b-a3b`, ~$0.02/$0.15 per 1M) by default (`--role pup --permission-mode acceptEdits`). **Cap at 2 failed fix/test attempts on the same error**, then escalate `qwen4 -> deepseek -> glm -> Alpha`: one retry on `deepseek` (`deepseek-v4.1-flash`), one retry on `glm` (`glm-5.3-flash`); if `glm` stalls once, hand straight back to Alpha instead of burning OpenRouter loops. Pups never fetch, merge, commit, or push.
   4. **Reviewer Pups:** `glm-pro` (`GLM-5.4`) with `--role reviewer --permission-mode plan` (read-only first pass before Alpha reads the diff). Must run `git status` to catch stray scratch files and out-of-scope edits, and return a concise **Must-fix / Scope-check / Verified** report.
-  5. **Qwen4 (`local-basalt` 256k / `local-vllm` 64k):** Read-only exploration, summaries, and running tests only (`--permission-mode plan`). No builds (`howl run` and `packrun.ps1` redirect non-`plan` Qwen4 builds to `deepseek`).
+  5. **Qwen4 (`local-basalt` 256k / `local-vllm` 64k):** Read-only exploration, summaries, and running tests only (`--permission-mode plan`). No builds (`howl run` and `packrun.ps1` redirect non-`plan` local Qwen4 builds to `qwen4`, the default cloud fallback: `qwen4 -> deepseek -> glm`).
   6. **Concurrency & Thread Tagging:** Keep at most **2–3 cards** in flight, always passing `--parent <Alpha-session-id>` and `--role pup|reviewer`.
 - **Maintenance Mode (only when Low-Spend is enabled):** When `maintenance_mode: true`, **all Alphas, Betas, and Pups must pause feature/task work and only run incident-watch** until Maintenance Mode is turned off (`howl run` refuses non-incident runs automatically with exit code 2).
 
@@ -171,7 +172,7 @@ howl run \
 
 ## After the Pup Returns
 
-Always inspect `git status` and `git diff` in Alpha/Beta before accepting or committing the Pup's changes. Keep a hard cap of **2 failed test/fix attempts on `deepseek`** -> **1 retry on `glm`** (`glm-5.3-flash`) -> then escalate directly back to Alpha/Opus.
+Always inspect `git status` and `git diff` in Alpha/Beta before accepting or committing the Pup's changes. Keep a hard cap of **2 failed test/fix attempts on `qwen4`** -> **1 retry on `deepseek`** -> **1 retry on `glm`** (`glm-5.3-flash`) -> then escalate directly back to Alpha/Opus.
 
 Read the run's `status` before you decide what to do next. A **`partial`** run (Pup hit `--max-turns` but returned a wrap-up report) is not a failure: read the report, then either finish the remainder yourself or `--resume` the Pup with a tighter follow-up brief. Only a **`failed`** run counts against the retry cap above.
 

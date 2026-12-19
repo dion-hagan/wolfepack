@@ -33,18 +33,23 @@ VALID_NATIVE_UNAVAILABLE_ACTIONS = ("confirm_openrouter", "warn_and_openrouter",
 VALID_OPENROUTER_FAILURE_ACTIONS = ("fallback_closest_or", "fallback_local", "fail_stop")
 SLOT_ROLES = ("alpha", "beta", "pup", "reviewer", "scout")
 
+# Default cloud fallback chain, highest priority first.
+DEFAULT_CLOUD_FALLBACK_CHAIN = ("qwen4", "deepseek", "glm")
+
 DEFAULT_ROUTING_POLICY = {
     "on_native_unavailable": "confirm_openrouter",
     "on_openrouter_failure": "fallback_closest_or",
     "warn_on_api_credits": True,
     "warn_on_model_mismatch": True,
     "closest_model_order": [
+        "OpenRouter/qwen/qwen4-35b-a3b",
+        "OpenRouter/deepseek/deepseek-v4.1-flash",
+        "OpenRouter/z-ai/glm-5.3-flash",
+        "OpenRouter/z-ai/glm-5.4",
         "OpenRouter/google/gemini-4-neon",
         "OpenRouter/google/gemini-4-carbon",
         "OpenRouter/openai/gpt-6.2-sol",
-        "OpenRouter/z-ai/glm-5.4",
         "OpenRouter/deepseek/deepseek-v4-pro",
-        "OpenRouter/deepseek/deepseek-v4.1-flash",
         "basalt/qwen4-35b-a3b",
         "vLLM/qwen4-35b-a3b",
     ],
@@ -61,7 +66,8 @@ DEFAULT_FAILOVER_POLICY = {
     "enabled": True,
     "threshold_pct": 95,
     "exhaustion_action": "handoff_and_stop",
-    "api_fallback_model": "antigravity-pro",
+    "api_fallback_model": "qwen4",
+    "cloud_fallback_chain": list(DEFAULT_CLOUD_FALLBACK_CHAIN),
     "active_failover": None,
 }
 
@@ -184,6 +190,18 @@ PROVIDER_MODELS = {
         "is_local": False,
         "is_subscription": False,
     },
+    "qwen4": {
+        "id": "qwen4",
+        "label": "Qwen4 35B-A3B (OpenRouter)",
+        "provider_id": "openrouter",
+        "family": "qwen",
+        "openrouter_model": "OpenRouter/qwen/qwen4-35b-a3b",
+        "context_window": 262_144,
+        "input_per_m": 0.02,
+        "output_per_m": 0.15,
+        "is_local": False,
+        "is_subscription": False,
+    },
     "deepseek": {
         "id": "deepseek",
         "label": "DeepSeek V4.1 Flash",
@@ -248,7 +266,7 @@ DEFAULT_PROFILES = [
         "slots": {
             "alpha": "claude-opus",
             "beta": "claude-sonnet",
-            "pup": "deepseek",
+            "pup": "qwen4",
             "reviewer": "glm-pro",
             "scout": "local-vllm",
         },
@@ -299,7 +317,7 @@ DEFAULT_PROFILES = [
         "slots": {
             "alpha": "claude-opus",
             "beta": "antigravity-pro",
-            "pup": "deepseek",
+            "pup": "qwen4",
             "reviewer": "glm-pro",
             "scout": "local-vllm",
         },
@@ -313,7 +331,7 @@ DEFAULT_PROFILES = [
 _FAILOVER_MODEL_MAP = {
     "swap_neon": "antigravity-pro",
     "swap_codex": "codex-gpt",
-    "low_spend": "glm-pro",
+    "low_spend": "qwen4",
     "pause": None,
 }
 
@@ -806,6 +824,23 @@ def _normalize_failover_policy(raw):
     fb_model = raw.get("api_fallback_model")
     if isinstance(fb_model, str) and is_supported_model_id(fb_model.strip()):
         pol["api_fallback_model"] = fb_model.strip()
+    chain = raw.get("cloud_fallback_chain")
+    if isinstance(chain, list):
+        cleaned_chain = []
+        seen_chain = set()
+        for item in chain:
+            if not isinstance(item, str):
+                continue
+            mid = item.strip()
+            if mid and is_supported_model_id(mid) and mid not in seen_chain:
+                cleaned_chain.append(mid)
+                seen_chain.add(mid)
+        if cleaned_chain:
+            pol["cloud_fallback_chain"] = cleaned_chain
+        else:
+            pol["cloud_fallback_chain"] = list(DEFAULT_CLOUD_FALLBACK_CHAIN)
+    else:
+        pol["cloud_fallback_chain"] = list(DEFAULT_CLOUD_FALLBACK_CHAIN)
     act_fo = raw.get("active_failover")
     if isinstance(act_fo, dict):
         pol["active_failover"] = dict(act_fo)
@@ -1125,6 +1160,24 @@ def update_failover_policy(payload, path=None):
             if not is_supported_model_id(fbm):
                 raise ValueError(f"Unknown api_fallback_model '{fbm}'")
             pol["api_fallback_model"] = fbm
+        if "cloud_fallback_chain" in payload and payload["cloud_fallback_chain"] is not None:
+            chain = payload["cloud_fallback_chain"]
+            if not isinstance(chain, list):
+                raise ValueError("cloud_fallback_chain must be a list of model IDs")
+            cleaned_chain = []
+            seen_chain = set()
+            for item in chain:
+                if not isinstance(item, str):
+                    raise ValueError("cloud_fallback_chain entries must be model ID strings")
+                mid = item.strip()
+                if not is_supported_model_id(mid):
+                    raise ValueError(f"Unknown cloud_fallback_chain model '{mid}'")
+                if mid not in seen_chain:
+                    cleaned_chain.append(mid)
+                    seen_chain.add(mid)
+            if not cleaned_chain:
+                raise ValueError("cloud_fallback_chain must contain at least one model ID")
+            pol["cloud_fallback_chain"] = cleaned_chain
         if "active_failover" in payload:
             af = payload["active_failover"]
             if af is not None and not isinstance(af, dict):
@@ -1175,6 +1228,28 @@ def resolve_failover_model(profile_id, state=None):
     return _FAILOVER_MODEL_MAP.get(profile.get("failover"))
 
 
+def get_cloud_fallback_chain(failover_policy=None):
+    """Return a fresh list of cloud fallback model IDs, highest priority first.
+
+    Uses ``failover_policy["cloud_fallback_chain"]`` when present and falls back
+    to ``DEFAULT_CLOUD_FALLBACK_CHAIN`` (qwen4 -> deepseek -> glm) otherwise.
+    """
+    pol = failover_policy if isinstance(failover_policy, dict) else DEFAULT_FAILOVER_POLICY
+    chain = pol.get("cloud_fallback_chain")
+    if not isinstance(chain, list):
+        return list(DEFAULT_CLOUD_FALLBACK_CHAIN)
+    cleaned = []
+    seen = set()
+    for item in chain:
+        if not isinstance(item, str):
+            continue
+        mid = item.strip()
+        if mid and is_supported_model_id(mid) and mid not in seen:
+            cleaned.append(mid)
+            seen.add(mid)
+    return cleaned or list(DEFAULT_CLOUD_FALLBACK_CHAIN)
+
+
 def provider_for_model(model, resolved_model=None):
     """Return canonical provider id for a model or resolved OpenRouter/local identifier."""
     m = str(model or "").strip().lower()
@@ -1202,7 +1277,7 @@ def provider_for_model(model, resolved_model=None):
         if tok.startswith("codex") or tok.startswith("gpt-") or tok.startswith("openai/") or any(w in tok for w in ("astra", "sol", "terra", "luna")):
             return "codex"
         if (
-            tok in ("deepseek", "glm", "glm-pro")
+            tok in ("qwen4", "deepseek", "glm", "glm-pro")
             or tok.startswith(("deepseek/", "deepseek-", "z-ai/", "glm-", "glm/"))
             or ("/" in tok and not tok.startswith("anthropic/"))
         ):
@@ -1877,7 +1952,7 @@ def resolve_execution_route(
     native_status=None,
 ):
     """Evaluate the 3-stage routing state machine for a requested WolfeDen model."""
-    req = str(model or "deepseek").strip()
+    req = str(model or "qwen4").strip()
     pol = sanitize_routing_policy(routing_policy)
     cli = native_status if isinstance(native_status, dict) else probe_native_cli_status(force=False)
     ccr = ccr_status if isinstance(ccr_status, dict) else _load_ccr_status_safe()
@@ -2448,7 +2523,7 @@ def run_provider_prompt(
             return _result(ok, text=text, transport="native", error=err, sid=sid)
 
         if (
-            model in ("deepseek", "glm", "glm-pro", "local-vllm", "local-basalt")
+            model in ("qwen4", "deepseek", "glm", "glm-pro", "local-vllm", "local-basalt")
             or model.startswith(("OpenRouter/", "vLLM/"))
             or model.lower().startswith("basalt/")
             or model.lower() == "qwen4-35b-a3b-nvfp4"
@@ -2479,6 +2554,7 @@ def run_provider_prompt(
 
 __all__ = [
     "AGY_MODEL_MAP",
+    "DEFAULT_CLOUD_FALLBACK_CHAIN",
     "DEFAULT_FAILOVER_POLICY",
     "DEFAULT_PROFILES",
     "DEFAULT_ROUTING_POLICY",
@@ -2494,6 +2570,7 @@ __all__ = [
     "first_enabled_pack",
     "get_basalt_base_url",
     "get_basalt_models_url",
+    "get_cloud_fallback_chain",
     "invalidate_cli_probe_cache",
     "is_valid_uuid",
     "load_profiles_state",

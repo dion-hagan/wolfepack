@@ -547,10 +547,10 @@ func ApplyGuardrails(model, perm, role, label string, explicitModel, forceModel,
 		default:
 			if dec.Model == "local-vllm" || dec.Model == "local-basalt" {
 				dec.Warnings = append(dec.Warnings,
-					fmt.Sprintf("[low-spend] Qwen4 (%s) is read-only/tests only in Low-Spend Mode; routing build -> deepseek (pass --force-model to bypass).", dec.Model))
-				dec.Model = "deepseek"
-			} else if dec.Model != "deepseek" && dec.Model != "glm" {
-				dec.Model = "deepseek"
+					fmt.Sprintf("[low-spend] Local Qwen4 (%s) is read-only/tests only in Low-Spend Mode; routing build -> qwen4 (OpenRouter fallback: qwen4 -> deepseek -> glm; pass --force-model to bypass).", dec.Model))
+				dec.Model = "qwen4"
+			} else if dec.Model != "qwen4" && dec.Model != "deepseek" && dec.Model != "glm" {
+				dec.Model = "qwen4"
 			}
 		}
 
@@ -559,13 +559,13 @@ func ApplyGuardrails(model, perm, role, label string, explicitModel, forceModel,
 				fmt.Sprintf("[low-spend] Routed %s (%s) -> %s (%s) (pass --force-model to bypass).", origModel, origPerm, dec.Model, dec.PermissionMode))
 		}
 		dec.Warnings = append(dec.Warnings,
-			fmt.Sprintf("[low-spend] Alpha-gated Low-Spend Mode active (Builders->deepseek/glm max 2 retries, Reviewers->glm-pro plan git-status gate, Qwen4->read-only/tests; running %s/%s).", dec.Model, dec.PermissionMode))
+			fmt.Sprintf("[low-spend] Alpha-gated Low-Spend Mode active (Builders->qwen4/deepseek/glm max 2 retries, Reviewers->glm-pro plan git-status gate, Qwen4->read-only/tests; running %s/%s).", dec.Model, dec.PermissionMode))
 
 		var contracts []string
 		if roleLow == "reviewer" {
 			contracts = append(contracts, "[LOW-SPEND REVIEWER CONTRACT: Read-only first pass. Run 'git status' to flag any stray scratch files or out-of-scope edits, then end with ONLY: Must-fix / Scope-check / Verified.]")
 		} else if roleLow != "beta" && roleLow != "manager" && dec.PermissionMode != "plan" {
-			contracts = append(contracts, "[LOW-SPEND BUILDER GUARDRAIL: Never run git fetch/commit/merge/push. Cap retries at 2 failed attempts on the same error, then stop and report the blocker cleanly for escalation (deepseek -> glm -> Alpha).]")
+			contracts = append(contracts, "[LOW-SPEND BUILDER GUARDRAIL: Never run git fetch/commit/merge/push. Cap retries at 2 failed attempts on the same error, then stop and report the blocker cleanly for escalation (qwen4 -> deepseek -> glm -> Alpha).]")
 		}
 		if dec.PromptPrefix != "" {
 			contracts = append([]string{dec.PromptPrefix}, contracts...)
@@ -583,10 +583,10 @@ func Run(opts Options) (Result, error) {
 	res := Result{ExitCode: 1}
 
 	if opts.Model == "" {
-		opts.Model = "deepseek"
+		opts.Model = "qwen4"
 	}
 	if !IsValidModel(opts.Model) {
-		return res, fmt.Errorf("invalid --model %q: expected deepseek|glm|glm-pro|local-vllm|local-basalt|antigravity-*|codex-* or OpenRouter/<org>/<model>", opts.Model)
+		return res, fmt.Errorf("invalid --model %q: expected qwen4|deepseek|glm|glm-pro|local-vllm|local-basalt|antigravity-*|codex-* or OpenRouter/<org>/<model>", opts.Model)
 	}
 	if opts.PermissionMode == "" {
 		opts.PermissionMode = "acceptEdits"

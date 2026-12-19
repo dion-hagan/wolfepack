@@ -18,6 +18,7 @@ const DefaultBasaltURL = "http://127.0.0.1:8085"
 
 // BuiltinRouteKeys lists all short model keys accepted by `howl run`.
 var BuiltinRouteKeys = map[string]string{
+	"qwen4":                  "OpenRouter/qwen/qwen4-35b-a3b",
 	"deepseek":               "OpenRouter/deepseek/deepseek-v4.1-flash[1m]",
 	"glm":                    "OpenRouter/z-ai/glm-5.3-flash[1m]",
 	"glm-pro":                "OpenRouter/z-ai/glm-5.4",
@@ -31,6 +32,10 @@ var BuiltinRouteKeys = map[string]string{
 	"local-vllm":             "vLLM/qwen4-35b-a3b",
 	"local-basalt":           "basalt/qwen4-35b-a3b",
 }
+
+// DefaultCloudFallbackChain is the escalation order for cloud Pup builders:
+// qwen4 (OpenRouter Qwen4-35B-A3B) first, then deepseek, then glm.
+var DefaultCloudFallbackChain = []string{"qwen4", "deepseek", "glm"}
 
 // BasaltBaseURL resolves the Basalt server root: WOLFEPACK_BASALT_URL, then
 // BASALT_URL, then DefaultBasaltURL. Trailing whitespace, "/" and "/v1" are

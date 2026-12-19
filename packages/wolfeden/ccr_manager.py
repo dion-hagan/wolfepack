@@ -20,7 +20,12 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+# OpenRouter default model pack. The first three entries are the default cloud
+# fallback chain (qwen4 -> deepseek -> glm); the rest are frontier models.
 FRONTIER_GEMINI_PACK: list[str] = [
+    "qwen/qwen4-35b-a3b",
+    "deepseek/deepseek-v4.1-flash",
+    "z-ai/glm-5.3-flash",
     "google/gemini-4-neon",
     "google/gemini-4-carbon",
     "google/gemini-4-argon",
@@ -100,6 +105,7 @@ _SHORTHAND_ROUTES: dict[str, tuple[str, str]] = {
     "antigravity-flash-lite": ("OpenRouter", "google/gemini-4-hydrogen"),
     "codex-gpt": ("OpenRouter", "openai/gpt-6.2-sol"),
     "codex-mini": ("OpenRouter", "openai/gpt-6-luna"),
+    "qwen4": ("OpenRouter", "qwen/qwen4-35b-a3b"),
     "deepseek": ("OpenRouter", "deepseek/deepseek-v4.1-flash"),
     "glm": ("OpenRouter", "z-ai/glm-5.3-flash"),
     "glm-pro": ("OpenRouter", "z-ai/glm-5.4"),

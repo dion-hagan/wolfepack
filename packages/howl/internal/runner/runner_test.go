@@ -16,6 +16,7 @@ import (
 
 func TestResolveModel2026Frontier(t *testing.T) {
 	cases := map[string]string{
+		"qwen4":                    "OpenRouter/qwen/qwen4-35b-a3b",
 		"deepseek":                 "OpenRouter/deepseek/deepseek-v4.1-flash[1m]",
 		"glm":                      "OpenRouter/z-ai/glm-5.3-flash[1m]",
 		"glm-pro":                  "OpenRouter/z-ai/glm-5.4",
@@ -118,13 +119,16 @@ func TestApplyGuardrailsLowSpendBasalt(t *testing.T) {
 		t.Errorf("expected the resolved Basalt route, got %q", dec.ResolvedModel)
 	}
 
-	// A build in acceptEdits is redirected to deepseek with a warning.
+	// A build in acceptEdits is redirected to qwen4 (OpenRouter) with a warning.
 	dec, err = ApplyGuardrails("local-basalt", "acceptEdits", "pup", "Build parser", true, false, true, false)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if dec.Model != "deepseek" {
-		t.Fatalf("expected the local-basalt build redirect to deepseek, got %s", dec.Model)
+	if dec.Model != "qwen4" {
+		t.Fatalf("expected the local-basalt build redirect to qwen4, got %s", dec.Model)
+	}
+	if dec.ResolvedModel != "OpenRouter/qwen/qwen4-35b-a3b" {
+		t.Errorf("expected the resolved qwen4 route, got %q", dec.ResolvedModel)
 	}
 	if !strings.Contains(strings.Join(dec.Warnings, "\n"), "local-basalt") {
 		t.Errorf("expected a warning naming local-basalt, got %v", dec.Warnings)
@@ -194,16 +198,35 @@ func TestApplyGuardrailsLowSpendAndMaintenance(t *testing.T) {
 		t.Fatalf("missing reviewer contract: %q", dec.PromptPrefix)
 	}
 
-	// Non-plan Qwen4 build in low-spend redirects to deepseek.
+	// Non-plan Qwen4 build in low-spend redirects to qwen4 (OpenRouter).
 	dec, err = ApplyGuardrails("local-vllm", "acceptEdits", "pup", "Build parser", true, false, true, false)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if dec.Model != "deepseek" {
-		t.Fatalf("expected qwen4 build redirect to deepseek, got %s", dec.Model)
+	if dec.Model != "qwen4" {
+		t.Fatalf("expected local-vllm build redirect to qwen4, got %s", dec.Model)
 	}
 	if !strings.Contains(dec.PromptPrefix, "LOW-SPEND BUILDER GUARDRAIL") {
 		t.Fatalf("missing builder guardrail: %q", dec.PromptPrefix)
+	}
+
+	// Every model in the cloud fallback chain is preserved in low-spend
+	// acceptEdits builds; anything else redirects to the qwen4 default.
+	for _, keep := range []string{"qwen4", "deepseek", "glm"} {
+		dec, err = ApplyGuardrails(keep, "acceptEdits", "pup", "Build parser", true, false, true, false)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if dec.Model != keep {
+			t.Errorf("expected low-spend acceptEdits to keep %s, got %s", keep, dec.Model)
+		}
+	}
+	dec, err = ApplyGuardrails("antigravity-pro", "acceptEdits", "pup", "Build parser", true, false, true, false)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if dec.Model != "qwen4" {
+		t.Errorf("expected antigravity-pro build redirect to qwen4, got %s", dec.Model)
 	}
 
 	// Maintenance mode blocks normal task runs unless ForceModel is set or role/label is incident-watch.

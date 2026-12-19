@@ -6,7 +6,7 @@ If you run every agent on raw cloud API tokens from one provider, that myth is c
 
 - **Your local GPU is your rooftop solar panel:** It generates free (`$0.00/token`) power all day with zero utility rate limits, absorbing the heavy, repetitive lifting.
 - **Your flat-rate frontier subscriptions (Claude, Antigravity/Neon, Codex) are your high-voltage precision lines:** Reserved strictly for the moments where top-tier architectural judgment actually matters.
-- **Automatic Pack Failover & budget cloud APIs (DeepSeek / GLM) are your automatic transfer switch and backup generator:** The instant one provider approaches its ceiling, power shifts smoothly to the next healthy lane — so your engineering swarm stays online **near 100% of the time** without manual babysitting.
+- **Automatic Pack Failover & budget cloud APIs (`qwen4` = `OpenRouter/qwen/qwen4-35b-a3b`, then DeepSeek / GLM — the `qwen4 -> deepseek -> glm` chain) are your automatic transfer switch and backup generator:** The instant one provider approaches its ceiling, power shifts smoothly to the next healthy lane — so your engineering swarm stays online **near 100% of the time** without manual babysitting.
 
 ![Near-100% AI Swarm Uptime at Low Cost](assets/uptime-cost-engine.svg)
 
@@ -69,9 +69,9 @@ WolfeDen separates every pack into **5 distinct slots** — `alpha`, `beta`, `pu
 
 | Pack Profile | Alpha | Beta | Pup | Reviewer | Scout | Default Failover |
 | --- | --- | --- | --- | --- | --- | --- |
-| **Wolfe · Claude** (`claude`) | `claude-opus` | `claude-sonnet` | `deepseek` *(or `glm-pro`)* | `glm-pro` | `local-vllm` | `low_spend` |
+| **Wolfe · Claude** (`claude`) | `claude-opus` | `claude-sonnet` | `qwen4` *(fallback: `deepseek` / `glm`)* | `glm-pro` | `local-vllm` | `low_spend` |
 | **Neon · Antigravity** (`neon`) | `antigravity-pro` *(Gemini 4 Neon)* | `antigravity-flash` *(or Pro)* | `antigravity-flash-lite` *(or `$0` `local-basalt`)* | `antigravity-pro` | `local-vllm` | `swap_codex` |
-| **Hybrid Pack** (`hybrid`) | `claude-opus` | `antigravity-pro` | `deepseek` | `glm-pro` | `local-vllm` | `low_spend` |
+| **Hybrid Pack** (`hybrid`) | `claude-opus` | `antigravity-pro` | `qwen4` *(fallback: `deepseek` / `glm`)* | `glm-pro` | `local-vllm` | `low_spend` |
 | **Codex · GPT** (`codex`) | `codex-gpt` *(GPT-6.2 Sol)* | `codex-mini` *(GPT-6 Luna)* | `codex-mini` | `codex-gpt` | `local-vllm` | `swap_neon` |
 
 You can customize any slot per profile in **Settings → Pack Profiles**, and each **Project Pack** picks its own Model Stack independently (protected by Human CEO approval via **Model Stack Proposals** so no agent can secretly raise your spend).
@@ -90,7 +90,7 @@ flowchart TD
   Q -- "No" --> S
   Q -- "Yes" --> F{"Configured Failover Action"}
   F -- "Priority Pack Queue" --> N["Swap to next enabled pack<br/>(Claude -> Neon -> Codex)"]
-  F -- "low_spend" --> L["Park Betas · Shift Pups to<br/>$0 local-basalt / DeepSeek / GLM"]
+  F -- "low_spend" --> L["Park Betas · Shift Pups to<br/>$0 local-basalt / qwen4 (OpenRouter) -> DeepSeek -> GLM"]
   F -- "handoff_and_stop" --> H["Write clean handoff brief<br/>& pause safely (zero runaway spend)"]
   F -- "continue_api" --> A["Fallback via OpenRouter<br/>closest_model_order -> local GPU"]
 ```
@@ -102,7 +102,7 @@ flowchart TD
    - If *every* subscription is exhausted, `exhaustion_action` chooses cleanly between **`handoff_and_stop`** (safe default — saves a handoff note and pauses with zero surprise billing) or **`continue_api`** (explicit opt-in to continue on pay-per-token API credits).
 2. **3-Stage Execution Routing (`DEFAULT_ROUTING_POLICY`):**
    - **Native CLI unavailable?** Configurable (`confirm_openrouter`, `warn_and_openrouter`, or `block_api_fallback`) so you never accidentally spill onto paid API credits without knowing.
-   - **OpenRouter hiccup?** Automatically walks `closest_model_order` (Neon → Carbon → GPT-6.2 Sol → GLM-5.4 → DeepSeek → local Basalt → local vLLM) or falls back straight to local GPU.
+   - **OpenRouter hiccup?** Automatically walks `closest_model_order` — `qwen4` (`OpenRouter/qwen/qwen4-35b-a3b`, ~$0.02/1M in, $0.15/1M out) first, then **DeepSeek V4.1 Flash** (`deepseek`), **GLM-5.3 Flash / GLM-5.4** (`glm` / `glm-pro`), frontier OpenRouter models (Neon / Carbon / GPT-6.2 Sol), and local Basalt / local vLLM — or falls back straight to local GPU.
 3. **Smart Pack Advisor (`howl setup --recommend`):**
    - Scans your actual GPU/VRAM, RAM, CPU cores, and running local servers (`:8085` / `:8100`), asks your coding volume (`light`, `medium`, `heavy`, `swarm`) and weekly budget, and recommends the exact 5-slot lineup that maximizes uptime for your wallet.
 
@@ -111,8 +111,9 @@ flowchart TD
 ## Don't Have an RTX 5090 Yet? No Problem
 
 Even on a laptop with zero local GPU, the exact same architecture saves 70–90%:
+- **Run the exact same `Qwen4-35B-A3B` MoE model through OpenRouter** — no local GPU needed. The `qwen4` alias (`OpenRouter/qwen/qwen4-35b-a3b`, live pricing **~$0.02/1M input, $0.15/1M output**) is the **default cloud fallback Pup**, and it automatically falls through to **DeepSeek V4.1 Flash** (`deepseek`) or **GLM-5.3 Flash / GLM-5.4** (`glm` / `glm-pro`) if Qwen4 fails.
 - Put your flat-rate **Claude** or **Antigravity (Neon)** subscription on the **Alpha** and **Beta** slots.
-- Route **Pups** through **OpenRouter** on **DeepSeek V4.1 Flash** or **GLM-5.3 Flash** (pennies per task), and **Reviewers** on **GLM-5.4 Pro**.
+- Route **Pups** through **OpenRouter** along `qwen4 -> deepseek -> glm` (pennies per task), and **Reviewers** on **GLM-5.4 Pro**.
 - Turn on **`source-index` + `codeexec`** and **Warm Prompt Caching** so every session reads 90%+ fewer tokens.
 
 ---

@@ -207,11 +207,43 @@ func TestHelpModelsListsEveryBuiltinRoute(t *testing.T) {
 		}
 	}
 
+	// The default Pup alias, its OpenRouter route, and the cloud fallback chain
+	// must all be visible in --help-models output.
+	for _, line := range []string{"qwen4", "OpenRouter/qwen/qwen4-35b-a3b", "qwen4 -> deepseek -> glm"} {
+		if !strings.Contains(printed, line) {
+			t.Errorf("--help-models output is missing %q:\n%s", line, printed)
+		}
+	}
+
 	// Every alias the run command advertises must actually resolve.
 	for key := range config.BuiltinRouteKeys {
 		if !runner.IsValidModel(key) {
 			t.Errorf("alias %q is undocumented to the runner: IsValidModel returned false", key)
 		}
+	}
+}
+
+func TestRunModelDefaultsToQwen4(t *testing.T) {
+	cmd := newRunCmd()
+	flag := cmd.Flags().Lookup("model")
+	if flag == nil {
+		t.Fatal("expected a --model flag")
+	}
+	if flag.DefValue != "qwen4" {
+		t.Errorf("--model flag default = %q, want %q", flag.DefValue, "qwen4")
+	}
+
+	// With no --model flag, qwen4 must be the model that reaches the runner.
+	captured := captureRunOpts(t)
+	cmd = newRunCmd()
+	cmd.SetArgs([]string{"--task", "t"})
+	cmd.SetOut(&bytes.Buffer{})
+	cmd.SetErr(&bytes.Buffer{})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if captured.Model != "qwen4" {
+		t.Errorf("default model reaching the runner = %q, want %q", captured.Model, "qwen4")
 	}
 }
 

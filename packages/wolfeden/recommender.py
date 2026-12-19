@@ -78,6 +78,7 @@ _WOLFEPACK_ROUTE_ALIASES = {
     "google/gemini-4-hydrogen": "antigravity-flash-lite",
     "openai/gpt-6.2-sol": "codex-gpt",
     "openai/gpt-6-luna": "codex-mini",
+    "qwen/qwen4-35b-a3b": "qwen4",
     "deepseek/deepseek-v4.1-flash": "deepseek",
     "z-ai/glm-5.3-flash": "glm",
     "z-ai/glm-5.4": "glm-pro",
@@ -199,6 +200,7 @@ def _build_curated_records():
         ("z-ai/glm-5.3", "GLM-5.3", "z-ai", 1_310_720, 0.0699, 1.4, 0.0689, True, True, 0, None, 89, ["beta", "reviewer", "pup"], "1.3M-context high-value coding & review model"),
         ("z-ai/glm-5.3-flash", "GLM-5.3 Flash", "z-ai", 1_310_720, 0.0399, 0.0784, 0.03, True, True, 0, None, 86, ["pup", "scout", "reviewer"], "1.3M-context ultra-low-cost GLM fallback & scout"),
         # Alibaba (Qwen)
+        ("qwen/qwen4-35b-a3b", "Qwen4 35B-A3B (OpenRouter)", "qwen", 262_144, 0.02, 0.15, 0.005, True, True, 0, None, 92, ["pup", "scout", "beta"], "Same Qwen4-35B-A3B MoE via OpenRouter ($0.02/$0.15 per 1M) — default cloud fallback before DeepSeek/GLM"),
         ("qwen/qwen4-max", "Qwen4 Max", "qwen", 1_000_000, 1.425, 4.275, 0.07125, True, False, 0, None, 93, ["alpha", "beta", "reviewer"], "1M-context flagship Qwen4 with strong code reasoning"),
         ("qwen/qwen3-coder-next", "Qwen3 Coder Next (Legacy)", "qwen", 262_144, 0.12, 0.80, 0.07, True, True, 0, None, 77, ["pup", "scout"], "Legacy Qwen3 agentic coder for tight budget fallback"),
         ("qwen/qwen3-coder-flash", "Qwen3 Coder Flash (Legacy)", "qwen", 1_000_000, 0.195, 0.975, 0.039, True, False, 0, None, 74, ["pup", "scout"], "Legacy Qwen3 fast coder"),
@@ -1102,10 +1104,23 @@ def _score_candidate(model, role, workload_tokens, preferred_cloud, hardware, pr
         if fam == "openai":
             score += 28.0 if role in ("alpha", "beta", "reviewer", "pup") else 10.0
     elif preferred_cloud == "openrouter":
-        if rk.startswith("OpenRouter/") or rk in ("deepseek", "glm", "glm-pro"):
+        if rk.startswith("OpenRouter/") or rk in ("qwen4", "deepseek", "glm", "glm-pro"):
             score += 10.0
         elif rk in ("claude-opus", "claude-sonnet"):
             score -= 10.0
+
+    # Default cloud fallback preference: without a 24GB+ local GPU, qwen4 fronts
+    # the high-volume worker roles ahead of deepseek/glm.
+    if (
+        rk == "qwen4"
+        and not model["is_local"]
+        and preferred_cloud in ("auto", "claude", "openrouter")
+        and eff_vram < 20
+    ):
+        if role == "scout":
+            score += 4.0
+        elif role == "pup":
+            score += 2.0
 
     # Local runtime bonus for scout when hardware comfortably fits it; keep pup cloud-first unless budget forces local.
     if model["is_local"]:
@@ -1298,6 +1313,13 @@ def recommend_pack_config(
                         cand_cost = _weekly_role_cost(cand, workload_tokens[role])
                         if cand_cost >= cur_cost - 1e-6:
                             continue
+                        if (
+                            weekly_budget >= 2.0
+                            and cand.get("is_free")
+                            and not cand.get("is_local")
+                            and active_roles != stage_groups[-1]
+                        ):
+                            continue
                         savings = cur_cost - cand_cost
                         # Prefer stepping down gracefully one tier rather than jumping to $0 unless needed.
                         useful_savings = min(savings, gap)
@@ -1308,6 +1330,13 @@ def recommend_pack_config(
                             and cur_m["provider_family"] != cand["provider_family"]
                         ):
                             penalty += 14.0
+                        if (
+                            weekly_budget >= 2.0
+                            and c_key != "local_only"
+                            and cand.get("is_free")
+                            and not cand.get("is_local")
+                        ):
+                            penalty += 30.0
                         metric = penalty / max(0.05, useful_savings)
                         if best_metric is None or metric < best_metric:
                             best_metric = metric
@@ -1322,7 +1351,7 @@ def recommend_pack_config(
     if weekly_budget > 0.0 and preferred_cloud != "local_only":
         for _ in range(2):
             improved = False
-            for role in ("alpha", "beta", "reviewer", "pup"):
+            for role in ("pup", "scout", "alpha", "beta", "reviewer"):
                 cur_m = picks[role]
                 cur_sc = next(
                     (s for s, m in ranked_by_role[role] if m["id"] == cur_m["id"]),
@@ -1435,7 +1464,11 @@ def recommend_pack_config(
         warnings.append(
             "CPU-only hardware limits local execution to small models (e.g. qwen3:4b); expect slower responses and 8k context."
         )
-        setup_tips.append("Consider OpenRouter free-tier models (gemma-4-31b-it:free) if you have internet access.")
+        setup_tips.append(
+            "Consider OpenRouter free-tier models (gemma-4-31b-it:free) if you have internet access, "
+            "or qwen4 (OpenRouter/qwen/qwen4-35b-a3b, $0.02/$0.15 per 1M) as the default cloud "
+            "fallback before deepseek / glm."
+        )
     if c_key == "claude" and any(picks[r]["provider_family"] == "anthropic" for r in ("alpha", "beta")):
         setup_tips.append("If using a Claude Pro/Max subscription, native claude-opus/claude-sonnet usage avoids per-token API fees.")
 
@@ -1454,7 +1487,16 @@ def recommend_pack_config(
                 setup_tips.append(
                     f"Start Basalt on :8085 or vLLM on :8100 (context {suggested_ctx}) to run local scout/pup models at $0."
                 )
-    if any(role_breakdown[r]["route_key"].startswith("OpenRouter/") for r in SLOT_ROLES):
+    if hw["effective_vram_gb"] < 20 and c_key != "local_only":
+        setup_tips.append(
+            "Without a 24GB+ local GPU, Pups/Scouts default to qwen4 "
+            "(OpenRouter/qwen/qwen4-35b-a3b, ~$0.02/$0.15 per 1M), falling back to deepseek and glm."
+        )
+    if any(
+        role_breakdown[r]["route_key"].startswith("OpenRouter/")
+        or role_breakdown[r]["route_key"] in ("qwen4", "deepseek", "glm", "glm-pro")
+        for r in SLOT_ROLES
+    ):
         setup_tips.append("Ensure OPENROUTER_API_KEY is configured in your CCR config for OpenRouter/* routes.")
 
     return {
@@ -1472,6 +1514,7 @@ def recommend_pack_config(
         "preferred_cloud": c_key,
         "suggested_vllm_ctx": suggested_ctx,
         "local_runtime": preferred_runtime,
+        "cloud_fallback_chain": ["qwen4", "deepseek", "glm"],
         "recommended_profile": recommended_profile,
         "role_breakdown": role_breakdown,
         "estimated_cost": {
