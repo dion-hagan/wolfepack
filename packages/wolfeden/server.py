@@ -14674,6 +14674,32 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             proc = _spawn_claude_reply(session_id, cwd, task_file, model=req_model, effort=effort, permission_mode=claude_mode, thread_id=meta["id"])
             _ACTIVE_CLAUDE_PROCS[meta["id"]] = proc.pid
             _register_idle_if_needed(meta["id"], 0)
+            if notify_when_idle and isinstance(proc, subprocess.Popen):
+                _cid_watch = meta["id"]
+                _pid_watch = proc.pid
+
+                def _watch_cold_claude_exit():
+                    try:
+                        proc.wait()
+                    except Exception:
+                        pass
+                    try:
+                        if _ACTIVE_CLAUDE_PROCS.get(_cid_watch) == _pid_watch:
+                            _ACTIVE_CLAUDE_PROCS.pop(_cid_watch, None)
+                    except Exception:
+                        pass
+                    try:
+                        _session_ops.fire_idle_waiters(
+                            _cid_watch, status_override="idle", srv=sys.modules[__name__]
+                        )
+                    except Exception:
+                        pass
+
+                threading.Thread(
+                    target=_watch_cold_claude_exit,
+                    name="wolfeden-claude-cold-idle",
+                    daemon=True,
+                ).start()
             self._json(202, {
                 "ok": True,
                 "warm": False,

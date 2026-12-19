@@ -1304,28 +1304,6 @@ class TestNotifyWhenIdle(_SessionOpsBase):
             self.assertEqual(b_a.get("code"), "cross_project_denied")
 
     def test_unauthenticated_thread_id_header_cannot_mutate_sessions(self):
-        cid_beta = self._seed_harness("beta-spoof-t", role="beta", project_id=self.pid_a)
-        cid_pup = self._seed_harness("pup-spoof-t", role="pup", project_id=self.pid_a)
-        hdrs = {"X-WolfeDen-Thread-Id": cid_beta}
-        enc_pup = urllib.parse.quote(cid_pup, safe="")
-
-        # Read-only status works with X-WolfeDen-Thread-Id fallback inside same project.
-        st_r, _ = self._req("GET", f"/api/sessions/{enc_pup}/status", headers=hdrs)
-        self.assertEqual(st_r, 200)
-
-        # All mutating routes reject unauthenticated X-WolfeDen-Thread-Id with 401 auth_token_required.
-        for method, path, payload in (
-            ("PATCH", f"/api/sessions/{enc_pup}", {"title": "Spoofed"}),
-            ("POST", f"/api/sessions/{enc_pup}/clear", {}),
-            ("POST", f"/api/sessions/{enc_pup}/archive", {"archived": True}),
-            ("POST", f"/api/sessions/{enc_pup}/pin", {"pinned": True}),
-            ("POST", "/api/sessions/archive", {"ids": [cid_pup], "archived": True}),
-        ):
-            st, body = self._req(method, path, payload, headers=hdrs)
-            self.assertEqual(st, 401, f"{method} {path} returned {st}: {body}")
-            self.assertEqual(body.get("code"), "auth_token_required")
-
-    def test_unauthenticated_thread_id_header_cannot_mutate_sessions(self):
         cid_beta = self._seed_harness("beta-hdr-1", role="beta", project_id=self.pid_a)
         cid_pup = self._seed_harness("pup-hdr-1", role="pup", project_id=self.pid_a)
         spoof_headers = {"X-WolfeDen-Thread-Id": cid_beta}
@@ -1345,6 +1323,48 @@ class TestNotifyWhenIdle(_SessionOpsBase):
             st, body = self._req(method, path, payload, headers=spoof_headers)
             self.assertEqual(st, 401, f"{method} {path} should require Bearer token, got {st}: {body}")
             self.assertEqual(body.get("code"), "auth_token_required")
+
+    def test_cold_claude_reply_fires_idle_callback_promptly_on_popen_exit(self):
+        cid_alpha = self._seed_harness("alpha-cold-waiter", role="alpha", project_id=self.pid_a)
+        cid_claude = self._seed_claude(
+            "proj_a",
+            "cold-watch.jsonl",
+            session_id="cccccccc-1111-2222-3333-444444444444",
+            project_id=self.pid_a,
+        )
+        tok_alpha = self._tok(cid_alpha, "alpha", self.pid_a)
+        _write_json(self.config_path, {"warm_sessions_enabled": False})
+
+        delivered = []
+        done_ev = threading.Event()
+
+        def _fake_deliver(parent_id, message_text, *, sender="beta_callback"):
+            delivered.append((parent_id, message_text, sender))
+            done_ev.set()
+            return True, ""
+
+        def _fake_spawn(*_args, **_kwargs):
+            return subprocess.Popen([sys.executable, "-c", "pass"])
+
+        with (
+            mock.patch.object(_server, "_spawn_claude_reply", side_effect=_fake_spawn),
+            mock.patch.object(_server, "_deliver_parent_callback_to_thread", side_effect=_fake_deliver),
+        ):
+            enc = urllib.parse.quote(cid_claude, safe="")
+            st, body = self._req(
+                "POST",
+                f"/api/sessions/{enc}/reply",
+                {"message": "ping cold claude", "notify_when_idle": True},
+                token=tok_alpha,
+            )
+            self.assertEqual(st, 202, body)
+            self.assertTrue(body.get("notify_when_idle"))
+            self.assertEqual(body.get("notify_target_thread_id"), cid_alpha)
+            self.assertTrue(done_ev.wait(timeout=5.0), "cold claude exit watcher did not fire [Session Idle]")
+            self.assertEqual(len(delivered), 1)
+            self.assertEqual(delivered[0][0], cid_alpha)
+            self.assertIn("[Session Idle]", delivered[0][1])
+            self.assertFalse(_session_ops.has_idle_waiters(cid_claude))
 
 
 class TestWolfedenSessionsSkill(unittest.TestCase):
