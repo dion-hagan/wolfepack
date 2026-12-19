@@ -218,7 +218,7 @@ class _HermeticM4Mixin:
         self.alphas_path = self.root / "wolfeden-alphas.json"
         self.profiles_path = self.root / "wolfeden-profiles.json"
 
-        self.repo_bs = self.root / "repo_beatstash"
+        self.repo_bs = self.root / "repo_acme-app"
         self.repo_bs.mkdir(parents=True, exist_ok=True)
         self.repo_wp = self.root / "repo_wolfepack"
         self.repo_wp.mkdir(parents=True, exist_ok=True)
@@ -229,7 +229,7 @@ class _HermeticM4Mixin:
         (self.external_dir / "notes.md").write_text("external leak target\n", encoding="utf-8", newline="\n")
         (self.repo_bs / ".wolfepack").mkdir(parents=True, exist_ok=True)
         (self.repo_bs / ".wolfepack" / "MEMORY.md").write_text(
-            "# BeatStash in-repo memory\nSample read-only project memory seeded by tests.\n",
+            "# AcmeApp in-repo memory\nSample read-only project memory seeded by tests.\n",
             encoding="utf-8",
             newline="\n",
         )
@@ -289,8 +289,8 @@ class _HermeticM4Mixin:
         _bridge.reset_cooldown_cache()
 
         self.bs, _ = _projects.create_project({
-            "name": "BeatStash",
-            "slug": "beatstash",
+            "name": "AcmeApp",
+            "slug": "acme-app",
             "root_cwd": str(self.repo_bs),
             "lead_alpha_handle": "sara",
             "model_stack_id": "claude",
@@ -505,10 +505,10 @@ class TestProjectsUIPlaywrightE2E(_HermeticM4Mixin, unittest.TestCase):
 
     def test_project_rail_scoping_reused_alpha_badging_and_archive_persistence(self) -> None:
         self._goto()
-        # All tile + both project tiles with unread badge and alert dot on BeatStash.
+        # All tile + both project tiles with unread badge and alert dot on AcmeApp.
         tiles = self.page.locator("#projectRailList .rail-tile")
         tiles.first.wait_for(timeout=10000)
-        self.assertEqual(tiles.count(), 2, "expected BeatStash + WolfePack rail tiles")
+        self.assertEqual(tiles.count(), 2, "expected AcmeApp + WolfePack rail tiles")
         bs_tile = self.page.locator(f'[data-rail-project="{self.bs["id"]}"]')
         self.assertEqual(bs_tile.locator(".rail-inbox-badge").inner_text().strip(), "1")
         self.assertEqual(bs_tile.locator(".rail-alert-dot").count(), 1)
@@ -518,22 +518,22 @@ class TestProjectsUIPlaywrightE2E(_HermeticM4Mixin, unittest.TestCase):
         # All-Projects view shows BOTH Sara seats with " · Project" badging.
         self.page.wait_for_selector('.session-label[data-reused-alpha="1"]', timeout=10000)
         sidebar_all = self._sidebar_text()
-        self.assertIn("Sara · BeatStash", sidebar_all)
+        self.assertIn("Sara · AcmeApp", sidebar_all)
         self.assertIn("Sara · WolfePack", sidebar_all)
 
-        # Click BeatStash -> sidebar scopes strictly; Sara label is clean.
+        # Click AcmeApp -> sidebar scopes strictly; Sara label is clean.
         bs_tile.click()
         self.page.wait_for_selector("#projectContextHeader .ctx-name", timeout=10000)
         sidebar_bs = self._sidebar_text()
         self.assertIn("Beta BS", sidebar_bs)
         self.assertNotIn("Pup WP", sidebar_bs)
-        self.assertNotIn("Sara · BeatStash", sidebar_bs)
+        self.assertNotIn("Sara · AcmeApp", sidebar_bs)
         self.assertRegex(sidebar_bs, r"(^|\s)Sara(\s|$|·)")
 
         # Context header: name, cwd, stack select, isolation badge, drawer pills.
         self.assertTrue(self.page.is_visible("#projectContextHeader"))
         header_txt = self.page.inner_text("#projectContextHeader")
-        self.assertIn("BeatStash", header_txt)
+        self.assertIn("AcmeApp", header_txt)
         self.assertIn(str(self.repo_bs), header_txt)
         self.assertEqual(
             self.page.locator("#projStackSelect").input_value(), "claude"
@@ -542,7 +542,7 @@ class TestProjectsUIPlaywrightE2E(_HermeticM4Mixin, unittest.TestCase):
         for pill in ("projDrawerMemoryBtn", "projDrawerPermsBtn", "projDrawerFenceBtn", "projDrawerBridgeBtn"):
             self.assertTrue(self.page.is_visible(f"#{pill}"), f"#{pill} not visible")
 
-        # Back to All, then BeatStash again: archive + pin survive the rail switch.
+        # Back to All, then AcmeApp again: archive + pin survive the rail switch.
         self._back_to_all_projects()
         self._click_rail_project(self.bs["id"])
         sidebar_bs2 = self._sidebar_text()
@@ -572,7 +572,7 @@ class TestProjectsUIPlaywrightE2E(_HermeticM4Mixin, unittest.TestCase):
             timeout=10000,
         )
         self.assertEqual(self.page.locator("#projStackSelect").input_value(), "neon")
-        proj = self._project_by_slug("beatstash")
+        proj = self._project_by_slug("acme-app")
         self.assertEqual(proj["model_stack_id"], "neon")
         self.assertIsNone(proj.get("pending_stack_proposal"))
 
@@ -611,7 +611,7 @@ class TestProjectsUIPlaywrightE2E(_HermeticM4Mixin, unittest.TestCase):
         self.assertEqual(os.path.normpath(gamma["extra_dirs"][0]["path"]), os.path.normpath(str(self.external_dir)))
         self.assertEqual(gamma["extra_dirs"][0]["mode"], "ro")
 
-        # Memory drawer on BeatStash: in-repo preview + live tokens + save.
+        # Memory drawer on AcmeApp: in-repo preview + live tokens + save.
         self._click_rail_project(self.bs["id"])
         self._open_drawer("projDrawerMemoryBtn", "#projDrawerPaneMemory #projMemEditor")
         drawer_txt = self.page.inner_text("#projDrawerPaneMemory")
@@ -650,7 +650,7 @@ class TestProjectsUIPlaywrightE2E(_HermeticM4Mixin, unittest.TestCase):
             " return b && b.textContent.includes('Added as RO extra dir'); }",
             timeout=10000,
         )
-        proj = self._project_by_slug("beatstash")
+        proj = self._project_by_slug("acme-app")
         ro_dirs = [d for d in proj["extra_dirs"] if d["mode"] == "ro"]
         self.assertTrue(ro_dirs, "RO extra dir not persisted")
         self.assertEqual(os.path.normpath(ro_dirs[0]["path"]), os.path.normpath(str(self.external_dir)))
@@ -677,7 +677,7 @@ class TestProjectsUIPlaywrightE2E(_HermeticM4Mixin, unittest.TestCase):
 
         self.page.select_option("#projPermModeSelect", "alpha_auto")
         self.page.wait_for_selector("#projPermModeStatus:has-text('Saved')", timeout=10000)
-        proj = self._project_by_slug("beatstash")
+        proj = self._project_by_slug("acme-app")
         self.assertEqual(proj["permission_delegation"]["mode"], "alpha_auto")
 
         self.page.click("[data-perm-revoke-id]")
@@ -777,7 +777,7 @@ class TestProjectsUIPlaywrightE2E(_HermeticM4Mixin, unittest.TestCase):
         self.assertIn("@wolfe", ac_txt)
         self.assertIn("bridge to project (lead alpha seat)", ac_txt.lower())
         self.assertIn("#wolfepack", ac_txt)
-        self.assertIn("#beatstash", ac_txt)
+        self.assertIn("#acme-app", ac_txt)
 
         reply.fill("")
         reply.type("#wolf")

@@ -383,7 +383,7 @@ def _find_live_project_lead_seat(proj):
     """Return the project's live, replyable Lead Alpha Seat session, or ``None``.
 
     The ``thread_projects`` map is consulted so two seats of the same persona in
-    different projects (e.g. ``Sara@BeatStash`` vs ``Sara@WolfePack``) never cross.
+    different projects (e.g. ``Sara@AcmeApp`` vs ``Sara@WolfePack``) never cross.
     Archived seats (session flag or the persisted ``archived_ids`` config list)
     are never reused; Bridge Dispatch boots a fresh seat instead.
     """

@@ -42,7 +42,7 @@ VALID_PERMISSION_PRESETS = (
     "go-dev",
     "shell-inspect",
     # Opt-in only: never auto-detected (see ``_PRESET_MARKERS``).
-    "beatstash-ops",
+    "app-ops",
 )
 DEFAULT_PERMISSION_DELEGATION = {
     "mode": "beta_delegated",
@@ -701,6 +701,18 @@ def _normalize_project_record(
     pending = _normalize_pending_proposal(item.get("pending_stack_proposal"))
     repo_slug = _clean_str(item.get("repo_slug") or "", 160)
     check_cmd = _clean_str(item.get("check_cmd") or "", 300)
+    raw_ops_hosts = item.get("ops_health_hosts")
+    ops_health_hosts: list[str] = []
+    if isinstance(raw_ops_hosts, (list, tuple, set)):
+        for h in raw_ops_hosts:
+            hs = _clean_str(str(h or "").strip().lower().rstrip("."), 253)
+            if hs and hs not in ops_health_hosts:
+                ops_health_hosts.append(hs)
+    elif isinstance(raw_ops_hosts, str) and raw_ops_hosts.strip():
+        for h in raw_ops_hosts.split(","):
+            hs = _clean_str(h.strip().lower().rstrip("."), 253)
+            if hs and hs not in ops_health_hosts:
+                ops_health_hosts.append(hs)
     bridge_policy = _normalize_bridge_policy(item.get("bridge_policy"), strict=strict)
     permission_delegation = _normalize_permission_delegation(
         item.get("permission_delegation"),
@@ -751,6 +763,7 @@ def _normalize_project_record(
         "pending_stack_proposal": pending,
         "repo_slug": repo_slug,
         "check_cmd": check_cmd,
+        "ops_health_hosts": ops_health_hosts,
         "bridge_policy": bridge_policy,
         "permission_delegation": permission_delegation,
         "created_at": created_at,

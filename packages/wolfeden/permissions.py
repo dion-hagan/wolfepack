@@ -164,8 +164,8 @@ MAX_PROJECT_PERMISSION_AUDIT = 500
 
 _SAFE_PROJECT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
-#: Human-readable catalog of the Tier 1 project presets. All but ``beatstash-ops``
-#: are auto-detectable; ``beatstash-ops`` is opt-in only (never auto-detected).
+#: Human-readable catalog of the Tier 1 project presets. All but ``app-ops``
+#: are auto-detectable; ``app-ops`` is opt-in only (never auto-detected).
 PROJECT_PERMISSION_PRESETS = {
     "git-local": {
         "label": "Git (local)",
@@ -230,13 +230,13 @@ PROJECT_PERMISSION_PRESETS = {
         ],
         "detect": [],
     },
-    "beatstash-ops": {
-        "label": "BeatStash / WolfePack Ops",
+    "app-ops": {
+        "label": "App / Ops Automation",
         "description": (
             "Headless ops allow-list: gh pr checks/view/list/merge (--match-head-commit only), "
             "safe git commands (no push to main, --force, or reset --hard), "
             "python scripts/{check,trainmerge,broadcast,opsapi}.py, read-only doctl apps commands, "
-            "and curl GET to beatstash.io/api/version or Better Stack API."
+            "and curl GET to configured ops_health_hosts (/api/version) or Better Stack API."
         ),
         "samples": [
             "Bash(gh pr checks:*)",
@@ -250,7 +250,7 @@ PROJECT_PERMISSION_PRESETS = {
             "Bash(doctl apps get:*)",
             "Bash(doctl apps list-deployments:*)",
             "Bash(doctl apps logs:*)",
-            "Bash(curl https://beatstash.io/api/version:*)",
+            "Bash(curl https://acmeapp.example/api/version:*)",
         ],
         "detect": [],
     },
@@ -259,7 +259,7 @@ PROJECT_PERMISSION_PRESETS = {
 _VALID_PROJECT_PRESETS = frozenset(PROJECT_PERMISSION_PRESETS)
 
 #: Presets that are never auto-detected from a project root; opt-in only.
-OPT_IN_PROJECT_PRESETS = frozenset({"beatstash-ops"})
+OPT_IN_PROJECT_PRESETS = frozenset({"app-ops"})
 
 #: Safe WolfeDen scratch / temp basenames and prefixes exempt from the project write fence.
 _SCRATCH_DIR_NAMES = ("wolfeden-scratch", "wolfepack-scratch", "wolfepack-handoff")
@@ -2392,7 +2392,7 @@ def _tier3_shell_escalation_reasons(
                 reasons.append("gh pr merge --admin/--auto requires human approval")
             elif not _is_safe_gh_pr_merge_segment(eff_tokens):
                 reasons.append("gh pr merge without --match-head-commit requires human approval")
-            elif not _project_has_preset(project, "beatstash-ops"):
+            elif not _project_has_preset(project, "app-ops"):
                 reasons.append("cloud or production mutation requires human approval")
 
     # 2. Force-push / hard reset / forced clean (whole-command sweep, including wrapped chains).
@@ -2405,9 +2405,9 @@ def _tier3_shell_escalation_reasons(
         reasons.append("git clean -f requires human approval")
 
     # 3. Cloud / production / billing / account mutations, per segment so a single
-    #    allow-listed `gh pr merge --match-head-commit <sha>` under the `beatstash-ops`
+    #    allow-listed `gh pr merge --match-head-commit <sha>` under the `app-ops`
     #    preset does not blanket-exempt the rest of the chain.
-    ops_merge_ok = _project_has_preset(project, "beatstash-ops")
+    ops_merge_ok = _project_has_preset(project, "app-ops")
     for segment, exe_stem, eff_tokens in parsed_segments:
         if not any(pattern.search(segment) for pattern in _CLOUD_MUTATION_PATTERNS):
             continue
@@ -2703,7 +2703,7 @@ def _preset_match_shell_inspect(parsed_segments, *, project=None, cwd=None) -> b
     return True
 
 
-#: ``git`` subcommands the ``beatstash-ops`` preset may run (still subject to the guards below).
+#: ``git`` subcommands the ``app-ops`` preset may run (still subject to the guards below).
 _OPS_GIT_SUBCOMMANDS = frozenset({
     "status", "diff", "log", "branch", "show", "rev-parse", "rev-list", "add", "commit",
     "checkout", "switch", "fetch", "pull", "merge", "rebase", "cherry-pick", "tag",
@@ -2743,7 +2743,36 @@ _OPS_CURL_SAFE_LONG_FLAGS = frozenset({
     "--http1.1", "--http2",
 })
 
-_OPS_CURL_HOSTS_VERSION = ("beatstash.io", "www.beatstash.io", "staging.beatstash.io")
+_OPS_HEALTH_HOST_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$")
+
+
+def _resolve_ops_health_hosts(project=None) -> tuple[str, ...]:
+    """Return allowed ``/api/version`` health-check hostnames from project config or env.
+
+    Reads ``project.get("ops_health_hosts")`` (list of hostnames) and/or the
+    comma-separated ``WOLFEPACK_OPS_HEALTH_HOSTS`` env var. Returns ``()`` when
+    neither is configured so no private domains are ever hardcoded.
+    """
+    candidates: list[str] = []
+    if isinstance(project, dict):
+        raw_hosts = project.get("ops_health_hosts")
+        if isinstance(raw_hosts, (list, tuple, set)):
+            candidates.extend(str(h) for h in raw_hosts if h is not None)
+        elif isinstance(raw_hosts, str) and raw_hosts.strip():
+            candidates.extend(raw_hosts.split(","))
+    env_hosts = os.environ.get("WOLFEPACK_OPS_HEALTH_HOSTS", "")
+    if env_hosts.strip():
+        candidates.extend(env_hosts.split(","))
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for raw in candidates:
+        host = str(raw or "").strip().lower().rstrip(".")
+        if not host or host in seen:
+            continue
+        if _OPS_HEALTH_HOST_RE.fullmatch(host):
+            seen.add(host)
+            cleaned.append(host)
+    return tuple(cleaned)
 _OPS_CURL_HOSTS_BETTERSTACK = (
     "uptime.betterstack.com",
     "telemetry.betterstack.com",
@@ -2854,7 +2883,7 @@ def _preset_match_ops_git(tokens: list[str], *, project, cwd) -> bool:
     return True
 
 
-def _preset_match_ops_curl(tokens: list[str]) -> bool:
+def _preset_match_ops_curl(tokens: list[str], *, project=None) -> bool:
     args = [str(t) for t in tokens[1:]]
     urls = []
     idx = 0
@@ -2936,15 +2965,16 @@ def _preset_match_ops_curl(tokens: list[str]) -> bool:
         decoded_path = urllib.parse.unquote(path).replace("\\", "/")
         if ".." in decoded_path.split("/"):
             return False
-        version_ok = host in _OPS_CURL_HOSTS_VERSION and path.rstrip("/") == "/api/version"
+        allowed_health_hosts = _resolve_ops_health_hosts(project)
+        version_ok = host in allowed_health_hosts and path.rstrip("/") == "/api/version"
         betterstack_ok = host in _OPS_CURL_HOSTS_BETTERSTACK and path.startswith("/api/")
         if not (version_ok or betterstack_ok):
             return False
     return True
 
 
-def _preset_match_beatstash_ops(parsed_segments, *, project=None, cwd=None) -> bool:
-    """Match the opt-in ``beatstash-ops`` headless allow-list; every segment must qualify."""
+def _preset_match_app_ops(parsed_segments, *, project=None, cwd=None) -> bool:
+    """Match the opt-in ``app-ops`` headless allow-list; every segment must qualify."""
     effective = [p for _i, p in _iter_effective_segments(parsed_segments)]
     if not effective:
         return False
@@ -2968,7 +2998,7 @@ def _preset_match_beatstash_ops(parsed_segments, *, project=None, cwd=None) -> b
             if toks[2].strip().lower() not in ("get", "list-deployments", "logs"):
                 return False
         elif exe_stem == "curl":
-            if not _preset_match_ops_curl(toks):
+            if not _preset_match_ops_curl(toks, project=project):
                 return False
         else:
             return False
@@ -2981,7 +3011,7 @@ _PRESET_MATCHERS = {
     "web-deno-node": _preset_match_web_deno_node,
     "go-dev": _preset_match_go_dev,
     "shell-inspect": _preset_match_shell_inspect,
-    "beatstash-ops": _preset_match_beatstash_ops,
+    "app-ops": _preset_match_app_ops,
 }
 
 
@@ -2989,7 +3019,7 @@ def _match_enabled_preset(parsed_segments, presets, *, project=None, cwd=None) -
     """Return the first enabled preset that matches every segment, else ''."""
     if not parsed_segments:
         return ""
-    for name in ("git-local", "python-dev", "web-deno-node", "go-dev", "shell-inspect", "beatstash-ops"):
+    for name in ("git-local", "python-dev", "web-deno-node", "go-dev", "shell-inspect", "app-ops"):
         if name not in presets:
             continue
         matcher = _PRESET_MATCHERS.get(name)

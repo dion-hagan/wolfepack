@@ -9,7 +9,7 @@ Covers every M3 deliverable end-to-end (stdlib-only, 100% hermetic):
 2. Bridge HTTP endpoints (`packages/wolfeden/server.py`):
    - `POST /api/projects/<target>/bridge/inbox` (no wake)
    - `POST /api/projects/<target>/bridge/dispatch` (live seat wake + fresh seat boot +
-     same-persona cross-project `Sara@BeatStash -> Sara@WolfePack`)
+     same-persona cross-project `Sara@AcmeApp -> Sara@WolfePack`)
    - Hop-limit `429`, cooldown `429` (`retry_after_sec`), policy-disabled `403`
    - `GET /api/projects/<target>/bridge/inbox` (`?status=unread|all`, auth matrix)
    - `POST /api/projects/<target>/bridge/<bridge_id>/reply` (status updates + reply routing)
@@ -115,7 +115,7 @@ class _HermeticM3Mixin:
             },
         )
 
-        self.repo_bs = self.root / "repo_beatstash"
+        self.repo_bs = self.root / "repo_acme-app"
         self.repo_bs.mkdir(parents=True, exist_ok=True)
         self.repo_wp = self.root / "repo_wolfepack"
         self.repo_wp.mkdir(parents=True, exist_ok=True)
@@ -230,8 +230,8 @@ class TestBridgeStoreUnit(_HermeticM3Mixin, unittest.TestCase):
         self._setup_hermetic(start_http=False)
         self.bs, _ = _projects.create_project(
             {
-                "name": "BeatStash",
-                "slug": "beatstash",
+                "name": "AcmeApp",
+                "slug": "acme-app",
                 "root_cwd": str(self.repo_bs),
                 "lead_alpha_handle": "wolfe",
             }
@@ -285,7 +285,7 @@ class TestBridgeStoreUnit(_HermeticM3Mixin, unittest.TestCase):
             },
             mode="inbox",
             from_project_id=self.bs["id"],
-            from_project_name="BeatStash",
+            from_project_name="AcmeApp",
             from_alpha_handle="wolfe",
             from_thread_id="harness:wolfe-bs",
             to_thread_id="harness:sara-wp",
@@ -293,7 +293,7 @@ class TestBridgeStoreUnit(_HermeticM3Mixin, unittest.TestCase):
         self.assertRegex(rec["id"], r"^brg_[0-9a-f]+$")
         self.assertEqual(rec["mode"], "inbox")
         self.assertEqual(rec["from_project_id"], self.bs["id"])
-        self.assertEqual(rec["from_project_name"], "BeatStash")
+        self.assertEqual(rec["from_project_name"], "AcmeApp")
         self.assertEqual(rec["from_alpha_handle"], "wolfe")
         self.assertEqual(rec["from_thread_id"], "harness:wolfe-bs")
         self.assertEqual(rec["to_project_id"], self.wp["id"])
@@ -398,17 +398,17 @@ class TestBridgeStoreUnit(_HermeticM3Mixin, unittest.TestCase):
             _bridge.check_bridge_policy(wp_ok, "dispatch", from_project_id=self.bs["id"], now=t0 + 5)
         self.assertEqual(ctx_cd_disk.exception.code, "bridge_cooldown_active")
 
-        # Different sender project is NOT blocked by BeatStash's cooldown.
+        # Different sender project is NOT blocked by AcmeApp's cooldown.
         _bridge.check_bridge_policy(wp_ok, "dispatch", from_project_id="proj_other", now=t0 + 5)
 
-        # After cooldown elapses, BeatStash can dispatch again.
+        # After cooldown elapses, AcmeApp can dispatch again.
         _bridge.check_bridge_policy(wp_ok, "dispatch", from_project_id=self.bs["id"], now=t0 + 35)
 
     def test_formatters(self):
         rec = {
             "id": "brg_abc1234567",
             "from_project_id": self.bs["id"],
-            "from_project_name": "BeatStash",
+            "from_project_name": "AcmeApp",
             "from_alpha_handle": "wolfe",
             "to_project_id": self.wp["id"],
             "to_project_name": "WolfePack",
@@ -447,11 +447,11 @@ class TestBridgeStoreUnit(_HermeticM3Mixin, unittest.TestCase):
 class TestAlphaBridgeHTTP(_HermeticM3Mixin, unittest.TestCase):
     def setUp(self):
         self._setup_hermetic(start_http=True)
-        # Same persona (`sara`) leads BOTH BeatStash and WolfePack!
+        # Same persona (`sara`) leads BOTH AcmeApp and WolfePack!
         self.bs, _ = _projects.create_project(
             {
-                "name": "BeatStash",
-                "slug": "beatstash",
+                "name": "AcmeApp",
+                "slug": "acme-app",
                 "root_cwd": str(self.repo_bs),
                 "lead_alpha_handle": "sara",
             }
@@ -473,9 +473,9 @@ class TestAlphaBridgeHTTP(_HermeticM3Mixin, unittest.TestCase):
             }
         )
 
-        # Seed distinct live seats for Sara@BeatStash and Sara@WolfePack.
+        # Seed distinct live seats for Sara@AcmeApp and Sara@WolfePack.
         self.tid_sara_bs = self._seed_harness_session(
-            "sara-bs-seat", cwd=self.repo_bs, role="alpha", project_id=self.bs["id"], label="Sara · BeatStash"
+            "sara-bs-seat", cwd=self.repo_bs, role="alpha", project_id=self.bs["id"], label="Sara · AcmeApp"
         )
         self.tid_sara_wp = self._seed_harness_session(
             "sara-wp-seat", cwd=self.repo_wp, role="alpha", project_id=self.wp["id"], label="Sara · WolfePack"
@@ -555,7 +555,7 @@ class TestAlphaBridgeHTTP(_HermeticM3Mixin, unittest.TestCase):
 
         with mock.patch.object(_server, "_deliver_bridge_message_to_thread", side_effect=_fake_deliver), \
              mock.patch.object(_server, "_execute_launch") as m_launch:
-            # Sara@BeatStash dispatches to Sara@WolfePack by slug.
+            # Sara@AcmeApp dispatches to Sara@WolfePack by slug.
             code, res = self._req(
                 "POST",
                 "/api/projects/wolfepack/bridge/dispatch",
@@ -706,7 +706,7 @@ class TestAlphaBridgeHTTP(_HermeticM3Mixin, unittest.TestCase):
             self.assertEqual(m_del.call_count, 1)
 
     def test_reply_routes_back_to_sender_and_ack_does_not_wake(self):
-        # Drop two memos from BeatStash -> WolfePack.
+        # Drop two memos from AcmeApp -> WolfePack.
         _, m1 = self._req(
             "POST",
             "/api/projects/wolfepack/bridge/inbox",
@@ -794,18 +794,18 @@ class TestAlphaBridgeHTTP(_HermeticM3Mixin, unittest.TestCase):
         for method, path, body in (
             ("POST", "/api/projects/wolfepack/bridge/inbox", {"subject": "s", "body": "b"}),
             ("POST", "/api/projects/wolfepack/bridge/dispatch", {"subject": "s", "body": "b"}),
-            ("GET", "/api/projects/beatstash/bridge/inbox", None),
-            ("POST", "/api/projects/beatstash/bridge/brg_1234567890/reply", {"status": "acknowledged"}),
+            ("GET", "/api/projects/acme-app/bridge/inbox", None),
+            ("POST", "/api/projects/acme-app/bridge/brg_1234567890/reply", {"status": "acknowledged"}),
             ("GET", "/api/bridge/log", None),
         ):
             code, res = self._req(method, path, body, headers=spoof_hdr)
             self.assertEqual(code, 401, f"Expected 401 for unauthenticated header on {method} {path}: {res}")
             self.assertEqual(res.get("code"), "bridge_auth_required")
 
-        # Self-dispatch (BeatStash -> BeatStash) is rejected with 400.
+        # Self-dispatch (AcmeApp -> AcmeApp) is rejected with 400.
         c_self, r_self = self._req(
             "POST",
-            "/api/projects/beatstash/bridge/dispatch",
+            "/api/projects/acme-app/bridge/dispatch",
             {"subject": "Self ping", "body": "Should fail"},
             headers=self.hdr_sara_bs,
         )
@@ -867,7 +867,7 @@ class TestAlphaBridgeHTTP(_HermeticM3Mixin, unittest.TestCase):
             self.assertEqual(stored["to_thread_id"], "harness:boot-racy-seat")
 
     def test_beta_and_pup_403_and_audit_log_scoping(self):
-        # Seed one BeatStash->WolfePack memo and one Human->Gamma memo.
+        # Seed one AcmeApp->WolfePack memo and one Human->Gamma memo.
         _, m_bs = self._req(
             "POST",
             "/api/projects/wolfepack/bridge/inbox",
@@ -886,7 +886,7 @@ class TestAlphaBridgeHTTP(_HermeticM3Mixin, unittest.TestCase):
             for method, path, body in (
                 ("POST", "/api/projects/wolfepack/bridge/inbox", {"subject": "x", "body": "y"}),
                 ("POST", "/api/projects/wolfepack/bridge/dispatch", {"subject": "x", "body": "y"}),
-                ("GET", "/api/projects/beatstash/bridge/inbox", None),
+                ("GET", "/api/projects/acme-app/bridge/inbox", None),
                 ("POST", f"/api/projects/wolfepack/bridge/{bid}/reply", {"status": "acknowledged"}),
                 ("GET", "/api/bridge/log", None),
             ):
@@ -894,7 +894,7 @@ class TestAlphaBridgeHTTP(_HermeticM3Mixin, unittest.TestCase):
                 self.assertEqual(code, 403, f"Expected 403 for {method} {path}: {res}")
                 self.assertEqual(res.get("code"), "alpha_only")
 
-        # Audit log scoping: Human sees all (2), BeatStash Alpha sees only BS<->WP (1, Gamma hidden).
+        # Audit log scoping: Human sees all (2), AcmeApp Alpha sees only BS<->WP (1, Gamma hidden).
         c_h, r_h = self._req("GET", "/api/bridge/log?limit=50")
         self.assertEqual(c_h, 200)
         self.assertEqual(r_h["count"], 2)

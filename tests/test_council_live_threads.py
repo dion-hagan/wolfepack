@@ -130,7 +130,7 @@ class _CouncilLiveHarnessMixin:
             "lead_alpha_handle": "torin",
         })
         self.proj_b, _ = _projects.create_project({
-            "name": "BeatStash",
+            "name": "AcmeApp",
             "root_cwd": str(self.repo_b),
             "lead_alpha_handle": "wolfe",
         })
@@ -167,7 +167,7 @@ class _CouncilLiveHarnessMixin:
             model="claude-opus",
             cwd=self.repo_b,
             role="alpha",
-            label="Wolfe · BeatStash",
+            label="Wolfe · AcmeApp",
             project_id=self.proj_b["id"],
             alpha_handle="wolfe",
         )
@@ -470,7 +470,7 @@ class MentionSafeguardsAndLiveRoutingTests(_CouncilLiveHarnessMixin, unittest.Te
             st, body = self._req(
                 "POST",
                 f"/api/sessions/{enc_torin}/reply",
-                {"message": "Ask @sara (Den Lead) and @wolfe (BeatStash lead) for sign-off."},
+                {"message": "Ask @sara (Den Lead) and @wolfe (AcmeApp lead) for sign-off."},
             )
 
         self.assertEqual(st, 202)

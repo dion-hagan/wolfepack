@@ -140,7 +140,7 @@ class _HermeticSeatSlugMixin:
             },
         )
 
-        self.repo_bs = self.root / "repo_beatstash"
+        self.repo_bs = self.root / "repo_acme-app"
         self.repo_bs.mkdir(parents=True, exist_ok=True)
         self.repo_wp = self.root / "repo_wolfepack"
         self.repo_wp.mkdir(parents=True, exist_ok=True)
@@ -299,8 +299,8 @@ class TestLeadSeatBindingAndDispatch(_HermeticSeatSlugMixin, unittest.TestCase):
         self._setup_hermetic(start_http=True)
         self.bs, _ = _projects.create_project(
             {
-                "name": "BeatStash",
-                "slug": "beatstash",
+                "name": "AcmeApp",
+                "slug": "acme-app",
                 "root_cwd": str(self.repo_bs),
                 "lead_alpha_handle": "sara",
             }
@@ -573,8 +573,8 @@ class TestProjectSlugRenameAndEdit(_HermeticSeatSlugMixin, unittest.TestCase):
     # --- 2a. Auto-update default-derived slugs on rename ---------------------
 
     def test_rename_auto_updates_default_derived_slug(self):
-        p = self._create_project("Beat Stash (Neon)", root_cwd=str(self.repo_bs))
-        self.assertEqual(self._slug_of(p["id"]), "beat-stash-neon")
+        p = self._create_project("AcmeApp (Neon)", root_cwd=str(self.repo_bs))
+        self.assertEqual(self._slug_of(p["id"]), "acmeapp-neon")
 
         # Rename without a slug -> slug follows the name.
         code, res = self._req("PATCH", f"/api/projects/{p['id']}", {"name": "WolfePack - Neon"})
@@ -760,8 +760,8 @@ class TestSeatSlugPlaywrightE2E(_HermeticSeatSlugMixin, unittest.TestCase):
         # Two projects so the rail has tiles and the edit target exists.
         self.bs, _ = _projects.create_project(
             {
-                "name": "BeatStash",
-                "slug": "beatstash",
+                "name": "AcmeApp",
+                "slug": "acme-app",
                 "root_cwd": str(self.repo_bs),
                 "lead_alpha_handle": "sara",
             }

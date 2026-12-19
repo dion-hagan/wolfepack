@@ -450,8 +450,8 @@ class TestDenLeadGovernanceGuardrailsAndBridge(_HermeticDenLeadMixin, unittest.T
             "lead_alpha_handle": "torin",
         })
         self.proj_b, _ = _projects.create_project({
-            "name": "BeatStash",
-            "slug": "beatstash",
+            "name": "AcmeApp",
+            "slug": "acme-app",
             "root_cwd": str(self.repo_b),
             "lead_alpha_handle": "wolfe",
         })

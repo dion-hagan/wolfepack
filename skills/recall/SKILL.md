@@ -22,7 +22,7 @@ Useful flags:
 python C:/code/wolfepack/scripts/recall.py "vLLM timeout" --provider claude
 
 # Filter by project or role (user, assistant, tool)
-python C:/code/wolfepack/scripts/recall.py "Bunny CDN" --project dual-video-wall --limit 10
+python C:/code/wolfepack/scripts/recall.py "CDN signed URLs" --project acme-app --limit 10
 
 # Refresh the incremental FTS5 index first if searching very recent threads
 python C:/code/wolfepack/scripts/recall.py --reindex "recent fix"

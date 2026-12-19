@@ -87,7 +87,7 @@ class TestProjectsV2Store(unittest.TestCase):
             "projects": [
                 {
                     "id": "proj_legacy1",
-                    "name": "BeatStash",
+                    "name": "AcmeApp",
                     "description": "Old desc",
                     "cwd": str(self.repo),
                     "status": "active",
@@ -118,7 +118,7 @@ class TestProjectsV2Store(unittest.TestCase):
         self.assertEqual(manifest["bridge_policy"], _projects.DEFAULT_BRIDGE_POLICY)
         self.assertEqual(manifest["model_stack_id"], "claude")
         self.assertRegex(manifest["slug"], r"^[a-z0-9][a-z0-9_-]{0,63}$")
-        self.assertEqual(manifest["slug"], "beatstash")
+        self.assertEqual(manifest["slug"], "acmeapp")
 
         # Legacy thread -> project mapping survives the migration.
         self.assertEqual(state["thread_projects"], {"claude:abc": "proj_legacy1"})

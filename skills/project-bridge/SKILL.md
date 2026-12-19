@@ -26,10 +26,10 @@ Getting this wrong is the most common mistake — they are two different mechani
 | You type | What happens | Scope |
 | --- | --- | --- |
 | `@wolfe`, `@sara` (Council consult) | Stateless **read-only second opinion** running in **your current project's `cwd`** and context | **Same project only.** Never crosses projects, never interrupts another project's live Alpha seat |
-| `#wolfepack`, `#beatstash` (Bridge) | Message to that project's single **Lead Alpha Seat** (`project.lead_thread_id`) | **Cross-project.** Works even when the *same* Alpha persona leads both projects |
+| `#wolfepack`, `#acme-app` (Bridge) | Message to that project's single **Lead Alpha Seat** (`project.lead_thread_id`) | **Cross-project.** Works even when the *same* Alpha persona leads both projects |
 | `#den` (Den Lead Bridge) | Escalation to the singleton **Level 4 Den Lead (Meta-Alpha)** (`den-lead.json`) | **Project Alpha -> All Projects Den Lead.** Reserved slug (cannot be used by a normal project) |
 
-Use `@handle` when you want a peer Alpha's brain *inside your own project*. Use `#project` (this skill) when another project must actually **do or know** something. Dispatch resolves `(to_project_id, to_project.lead_thread_id)` — never a bare handle — so BeatStash-Sara cleanly reaches WolfePack-Sara's separate thread.
+Use `@handle` when you want a peer Alpha's brain *inside your own project*. Use `#project` (this skill) when another project must actually **do or know** something. Dispatch resolves `(to_project_id, to_project.lead_thread_id)` — never a bare handle — so AcmeApp-Sara cleanly reaches WolfePack-Sara's separate thread.
 
 ## Decision rubric: Inbox (default) vs Direct Dispatch (urgent only)
 
@@ -96,13 +96,13 @@ curl -sS "${AUTH[@]}" "$WOLFEDEN_URL/api/projects/directory"
 # -> { "projects": [{ "id", "slug", "name", "status", "lead_alpha_handle", "description" }] }
 ```
 
-Names, slugs, statuses and Lead Alpha handles only — **no internal threads or Pups**. The `<target>` segment on bridge endpoints accepts either the project **ID** (`proj_a1b2c3d4`) or its **slug** (`beatstash`) (while `<bridge_id>` on reply routes is always the `brg_...` record ID).
+Names, slugs, statuses and Lead Alpha handles only — **no internal threads or Pups**. The `<target>` segment on bridge endpoints accepts either the project **ID** (`proj_a1b2c3d4`) or its **slug** (`acme-app`) (while `<bridge_id>` on reply routes is always the `brg_...` record ID).
 
 ### 2. Drop an async memo (default path)
 
 ```bash
 curl -sS -X POST "${AUTH[@]}" -H "Content-Type: application/json" \
-  "$WOLFEDEN_URL/api/projects/beatstash/bridge/inbox" \
+  "$WOLFEDEN_URL/api/projects/acme-app/bridge/inbox" \
   -d '{"kind":"handoff","priority":"normal",
        "subject":"Shared auth helper moved to packages/auth",
        "body":"Your import path changes next release. Update call sites before the 1.4 cut.",
@@ -113,7 +113,7 @@ curl -sS -X POST "${AUTH[@]}" -H "Content-Type: application/json" \
 
 ```bash
 curl -sS -X POST "${AUTH[@]}" -H "Content-Type: application/json" \
-  "$WOLFEDEN_URL/api/projects/beatstash/bridge/dispatch" \
+  "$WOLFEDEN_URL/api/projects/acme-app/bridge/dispatch" \
   -d '{"kind":"question","priority":"urgent",
        "subject":"Blocked: is /api/ingest payload shape frozen?",
        "body":"My migration assumes the v2 envelope. Confirm before I ship, or I revert.",
@@ -157,7 +157,7 @@ curl -sS -X POST "${AUTH[@]}" -H "Content-Type: application/json" \
   "$WOLFEDEN_URL/api/projects/den/bridge/inbox" \
   -d '{"kind":"request","priority":"normal",
        "subject":"Cross-project contract sync needed",
-       "body":"BeatStash needs the v2 webhook payload frozen before Friday.",
+       "body":"AcmeApp needs the v2 webhook payload frozen before Friday.",
        "refs":["docs/specs/den-lead-meta-alpha-spec.md"]}'
 
 # Urgent escalation (wakes live Den Lead seat)
@@ -165,7 +165,7 @@ curl -sS -X POST "${AUTH[@]}" -H "Content-Type: application/json" \
   "$WOLFEDEN_URL/api/projects/den/bridge/dispatch" \
   -d '{"kind":"request","priority":"urgent",
        "subject":"Blocked on Tier-2 permission rule",
-       "body":"Need Bash(pytest:*) approved on #beatstash to unblock release."}'
+       "body":"Need Bash(pytest:*) approved on #acme-app to unblock release."}'
 ```
 
 When the Den Lead replies via `POST /api/projects/den/bridge/<bridge_id>/reply`, WolfeDen routes the reply directly back into your Project Alpha seat.
@@ -233,6 +233,6 @@ Attempting them returns `403 human_approval_required`. Do not escalate a Tier-3 
 - **Inbox by default; dispatch only when blocked right now.** One dispatch per genuine blocker, never a status ping.
 - **Answer bridge messages with the reply endpoint**, never with another dispatch — that is the loop the hop limit exists to break.
 - **Betas escalate, Alphas bridge.** If a Beta asks you to bridge on its behalf, that is the correct flow; do it yourself.
-- **Name the project, not just the persona** (`#beatstash`, not `@sara`) whenever a project boundary is involved.
+- **Name the project, not just the persona** (`#acme-app`, not `@sara`) whenever a project boundary is involved.
 - **Never bridge secrets, credentials, or full logs.** Memos are persisted to disk and audited.
 - **Check the Inbox before you dispatch** — your answer may already be sitting there unread.

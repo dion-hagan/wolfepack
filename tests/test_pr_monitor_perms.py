@@ -1,4 +1,4 @@
-"""Hermetic tests for the PR monitor, the beatstash-ops permission preset and
+"""Hermetic tests for the PR monitor, the app-ops permission preset and
 session-start context injection.
 
 Three areas, each of which shipped together in the "PR monitor + ops preset"
@@ -7,7 +7,7 @@ work:
 * ``pr_monitor`` -- validation, the persistent binding store, ``gh`` check
   parsing, per-head-SHA wake de-duplication, the daemon loop and the
   ``/api/sessions/<id>/pr`` HTTP surface.
-* ``permissions`` / ``projects`` -- the opt-in ``beatstash-ops`` preset: what it
+* ``permissions`` / ``projects`` -- the opt-in ``app-ops`` preset: what it
   auto-approves, and the hard Tier 3 guardrails no preset may relax.
 * ``thread_rotation`` -- the bounded, secret-guarded ``[Session Context]`` block
   injected into a fresh shift's first prompt, plus its rotation/launch wiring.
@@ -60,7 +60,7 @@ except Exception as exc:  # pragma: no cover - only on a broken checkout
 
 SHA_1 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 SHA_2 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-REPO = "Beat-Stash/beatstash"
+REPO = "acme-org/acme-app"
 THREAD_ID = "harness:pr-test-1"
 SUCCESSOR_ID = "harness:pr-test-2"
 
@@ -146,7 +146,7 @@ class TestPRMonitorCoreAndHttp(_PRTestBase):
                 with self.assertRaises(ValueError):
                     _pr_monitor.validate_repo(bad)
         # "a/b/c" is rejected because the name segment may not contain a slash.
-        self.assertEqual(_pr_monitor.validate_repo("  Beat-Stash/beatstash  "), REPO)
+        self.assertEqual(_pr_monitor.validate_repo("  acme-org/acme-app  "), REPO)
 
     def test_validate_pr_number_requires_a_positive_int(self):
         for bad in (0, -1, True, False, "42", None, 1.5):
@@ -849,11 +849,11 @@ class TestPRMonitorHttp(_PRTestBase):
 
 
 # ---------------------------------------------------------------------------
-# 2. beatstash-ops permission preset
+# 2. app-ops permission preset
 # ---------------------------------------------------------------------------
 
 
-class TestBeatStashOpsPermissionPreset(unittest.TestCase):
+class TestAppOpsPermissionPreset(unittest.TestCase):
     REPO_DIR = None
 
     def setUp(self):
@@ -867,10 +867,11 @@ class TestBeatStashOpsPermissionPreset(unittest.TestCase):
         self.outside_file = self.outside_dir / "escape.txt"
 
         self.ops_project = {
-            "id": "proj_beatstash",
-            "name": "BeatStash Ops",
+            "id": "proj_acmeapp",
+            "name": "AcmeApp Ops",
             "root_cwd": str(self.repo_dir),
-            "permission_delegation": {"mode": "beta_delegated", "presets": ["beatstash-ops"]},
+            "ops_health_hosts": ["acmeapp.example", "www.acmeapp.example", "staging.acmeapp.example"],
+            "permission_delegation": {"mode": "beta_delegated", "presets": ["app-ops"]},
         }
         self.plain_project = {
             "id": "proj_plain",
@@ -885,21 +886,21 @@ class TestBeatStashOpsPermissionPreset(unittest.TestCase):
     # --- catalog / opt-in ---------------------------------------------------
 
     def test_preset_is_registered_in_both_catalogs(self):
-        self.assertIn("beatstash-ops", _permissions.PROJECT_PERMISSION_PRESETS)
-        self.assertIn("beatstash-ops", _projects.VALID_PERMISSION_PRESETS)
-        self.assertIn("beatstash-ops", _permissions.OPT_IN_PROJECT_PRESETS)
-        meta = _permissions.PROJECT_PERMISSION_PRESETS["beatstash-ops"]
+        self.assertIn("app-ops", _permissions.PROJECT_PERMISSION_PRESETS)
+        self.assertIn("app-ops", _projects.VALID_PERMISSION_PRESETS)
+        self.assertIn("app-ops", _permissions.OPT_IN_PROJECT_PRESETS)
+        meta = _permissions.PROJECT_PERMISSION_PRESETS["app-ops"]
         self.assertTrue(meta["samples"])
         self.assertEqual(meta["detect"], [])
 
     def test_preset_is_never_auto_detected(self):
         detected = _projects.detect_project_presets(str(self.repo_dir))
-        self.assertNotIn("beatstash-ops", detected)
+        self.assertNotIn("app-ops", detected)
         self.assertIn("shell-inspect", detected)
         self.assertIn("git-local", detected)
         for marker in ("package.json", "go.mod", "pyproject.toml", "requirements.txt", "deno.json"):
             (self.repo_dir / marker).write_text("{}", encoding="utf-8")
-        self.assertNotIn("beatstash-ops", _projects.detect_project_presets(str(self.repo_dir)))
+        self.assertNotIn("app-ops", _projects.detect_project_presets(str(self.repo_dir)))
 
     def test_preset_is_accepted_when_created_explicitly(self):
         index = self.root / "projects.json"
@@ -908,14 +909,30 @@ class TestBeatStashOpsPermissionPreset(unittest.TestCase):
             {
                 "name": "Ops Probe",
                 "root_cwd": str(self.repo_dir),
-                "permission_delegation": {"mode": "beta_delegated", "presets": ["beatstash-ops"]},
+                "permission_delegation": {"mode": "beta_delegated", "presets": ["app-ops"]},
             },
             path=index,
             projects_dir=projects_dir,
         )
-        self.assertEqual(project["permission_delegation"]["presets"], ["beatstash-ops"])
+        self.assertEqual(project["permission_delegation"]["presets"], ["app-ops"])
         fetched = _projects.get_project(project["id"], path=index, projects_dir=projects_dir)
-        self.assertEqual(fetched["permission_delegation"]["presets"], ["beatstash-ops"])
+        self.assertEqual(fetched["permission_delegation"]["presets"], ["app-ops"])
+
+    def test_ops_health_hosts_dynamic_config_and_empty_default(self):
+        unconfigured = {
+            "id": "proj_no_hosts",
+            "name": "No Health Hosts",
+            "root_cwd": str(self.repo_dir),
+            "permission_delegation": {"mode": "beta_delegated", "presets": ["app-ops"]},
+        }
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("WOLFEPACK_OPS_HEALTH_HOSTS", None)
+            res = self._eval("curl -sS https://acmeapp.example/api/version", project=unconfigured)
+            self.assertNotEqual(res["tier"], 1, "unconfigured ops_health_hosts must not auto-allow curl /api/version")
+        with mock.patch.dict(os.environ, {"WOLFEPACK_OPS_HEALTH_HOSTS": "env-health.example, staging.env-health.example"}):
+            res_env = self._eval("curl -sS https://env-health.example/api/version", project=unconfigured)
+            self.assertEqual(res_env["tier"], 1, res_env)
+            self.assertEqual(res_env["matched_preset"], "app-ops")
 
     # --- helpers ------------------------------------------------------------
 
@@ -931,7 +948,7 @@ class TestBeatStashOpsPermissionPreset(unittest.TestCase):
         result = self._eval(command, tool=tool)
         self.assertEqual(result["tier"], 1, "%s -> %r" % (command, result))
         self.assertEqual(result["decision"], "auto_approve", command)
-        self.assertEqual(result["matched_preset"], "beatstash-ops", command)
+        self.assertEqual(result["matched_preset"], "app-ops", command)
         self.assertEqual(result["tier3_reasons"], [], command)
 
     def _assert_tier3(self, command, *, tool="Bash"):
@@ -944,9 +961,9 @@ class TestBeatStashOpsPermissionPreset(unittest.TestCase):
 
     def test_tier1_gh_read_only_and_safe_merge(self):
         for command in (
-            "gh pr checks 42 --repo Beat-Stash/beatstash",
+            "gh pr checks 42 --repo acme-org/acme-app",
             "gh pr view 42 --json headRefOid",
-            "gh pr list --repo Beat-Stash/beatstash",
+            "gh pr list --repo acme-org/acme-app",
             "gh pr merge 42 --squash --match-head-commit deadbeef1234",
             "gh pr merge 42 --match-head-commit=abcdef0123456789",
         ):
@@ -992,8 +1009,8 @@ class TestBeatStashOpsPermissionPreset(unittest.TestCase):
 
     def test_tier1_get_curl_to_allow_listed_hosts(self):
         for command in (
-            "curl -sS https://beatstash.io/api/version",
-            "curl -fsSL https://staging.beatstash.io/api/version",
+            "curl -sS https://acmeapp.example/api/version",
+            "curl -fsSL https://staging.acmeapp.example/api/version",
             'curl -H "Authorization: Bearer tok" https://uptime.betterstack.com/api/v2/monitors',
             "curl -X GET https://telemetry.betterstack.com/api/v1/sources",
         ):
@@ -1058,9 +1075,9 @@ class TestBeatStashOpsPermissionPreset(unittest.TestCase):
 
     def test_tier3_guardrails_hold_across_a_chain(self):
         """A safe head segment must not launder a destructive tail segment."""
-        self._assert_tier3("gh pr checks 42 --repo Beat-Stash/beatstash && git push origin main")
+        self._assert_tier3("gh pr checks 42 --repo acme-org/acme-app && git push origin main")
         self._assert_tier3("git status && git reset --hard HEAD~1")
-        self._assert_tier3("curl -sS https://beatstash.io/api/version && doctl apps update 123")
+        self._assert_tier3("curl -sS https://acmeapp.example/api/version && doctl apps update 123")
 
     # --- not auto-approved --------------------------------------------------
 
@@ -1079,11 +1096,11 @@ class TestBeatStashOpsPermissionPreset(unittest.TestCase):
 
     def test_not_auto_approved_mutating_or_off_host_curl(self):
         for command in (
-            "curl -X POST https://beatstash.io/api/version",
+            "curl -X POST https://acmeapp.example/api/version",
             "curl -d foo https://uptime.betterstack.com/api/v2/monitors",
-            "curl -o out.txt https://beatstash.io/api/version",
+            "curl -o out.txt https://acmeapp.example/api/version",
             "curl https://evil.com/api/version",
-            "curl https://beatstash.io.evil.com/api/version",
+            "curl https://acmeapp.example.evil.com/api/version",
         ):
             with self.subTest(command=command):
                 self.assertNotEqual(self._eval(command)["tier"], 1, command)
@@ -1859,7 +1876,8 @@ class AuditSecurityHardeningTests(unittest.TestCase):
         self.proj = {
             "id": "proj-audit",
             "root_cwd": str(self.repo),
-            "permission_delegation": {"mode": "beta_delegated", "presets": ["beatstash-ops", "git-local"]},
+            "ops_health_hosts": ["acmeapp.example", "www.acmeapp.example", "staging.acmeapp.example"],
+            "permission_delegation": {"mode": "beta_delegated", "presets": ["app-ops", "git-local"]},
         }
 
     def tearDown(self):
@@ -1904,13 +1922,13 @@ class AuditSecurityHardeningTests(unittest.TestCase):
 
     def test_curl_at_file_host_header_port_and_traversal_rejected(self):
         for cmd in (
-            "curl -H @/etc/passwd https://beatstash.io/api/version",
-            "curl --header=@/etc/passwd https://beatstash.io/api/version",
-            "curl -w @/etc/passwd https://beatstash.io/api/version",
-            "curl --write-out=@/etc/passwd https://beatstash.io/api/version",
-            'curl -H "Host: evil.com" https://beatstash.io/api/version',
-            "curl --header=Host:evil.com https://beatstash.io/api/version",
-            "curl https://beatstash.io:8443/api/version",
+            "curl -H @/etc/passwd https://acmeapp.example/api/version",
+            "curl --header=@/etc/passwd https://acmeapp.example/api/version",
+            "curl -w @/etc/passwd https://acmeapp.example/api/version",
+            "curl --write-out=@/etc/passwd https://acmeapp.example/api/version",
+            'curl -H "Host: evil.com" https://acmeapp.example/api/version',
+            "curl --header=Host:evil.com https://acmeapp.example/api/version",
+            "curl https://acmeapp.example:8443/api/version",
             "curl https://uptime.betterstack.com/api/../secrets",
             "curl https://uptime.betterstack.com/api/%2e%2e/secrets",
         ):

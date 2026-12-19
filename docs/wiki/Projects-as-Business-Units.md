@@ -12,9 +12,9 @@ That is why **every project in WolfeDen functions like a stand-alone team or bus
 
 ## What Lives Inside a Project Pack
 
-When you create a project in WolfeDen (for example, `#beatstash-neon` or `#halo-neon`), WolfeDen wraps it in a clean boundary called a **Project Pack**:
+When you create a project in WolfeDen (for example, `#acme-app-neon` or `#halo-neon`), WolfeDen wraps it in a clean boundary called a **Project Pack**:
 
-1. **Its Own Lead Alpha Seat:** One dedicated, authoritative Alpha thread (e.g., `@vela` for BeatStash, `@lux` for Halo, `@torin` for WolfePack). Even if the same Alpha persona leads two different projects, each project has its own separate seat and conversation history — context never leaks across.
+1. **Its Own Lead Alpha Seat:** One dedicated, authoritative Alpha thread (e.g., `@vela` for AcmeApp, `@lux` for Halo, `@torin` for WolfePack). Even if the same Alpha persona leads two different projects, each project has its own separate seat and conversation history — context never leaks across.
 2. **Its Own Locked Workspace Fence (`write_fenced`):** Every Beta and Pup inside the project can only write files inside that project's `root_cwd` (and any explicitly approved worktree directories in `extra_dirs`). Trying to edit a file in another project is rejected automatically.
 3. **Its Own Model Stack & Budget:** Your flagship production app can run on a frontier stack while a side project runs on Neon + `$0` local GPU Pups. Switching a project's paid Model Stack is **always a Human CEO decision** — an Alpha can submit a one-click *Stack Proposal* explaining the cost/benefit, and you approve or dismiss it in WolfeDen.
 4. **Its Own Memory & Searchable Archive:** Project-scoped `MEMORY.md` files and SQLite FTS5 transcript search stay strictly fenced to that project. An agent in Project A cannot search or read Project B's threads (`403 cross_project_denied`).
@@ -38,7 +38,7 @@ WolfeDen replaces one-size-fits-all nagging with a **3-Tier Trust Model**, just 
 
 ## Cross-Department Coordination: `@handle` vs. `#project` Bridge
 
-As your portfolio grows, teams occasionally need to talk to each other — for example, your **BeatStash** team finds a bug in **WolfeDen** and needs the **WolfePack** team to fix it.
+As your portfolio grows, teams occasionally need to talk to each other — for example, your **AcmeApp** team finds a bug in **WolfeDen** and needs the **WolfePack** team to fix it.
 
 WolfeDen gives you two distinct tools so teams never step on each other's toes:
 

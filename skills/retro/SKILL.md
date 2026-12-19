@@ -4,7 +4,7 @@ description: >-
   Run the WolfePack harness engineering retrospective (`/retro`): audit local-basalt /
   Pup / Reviewer harness telemetry with `scripts/retro-audit.py`, inspect the qualitative
   evidence for every failed or high-friction run, classify each slip into the 5-bucket
-  failure taxonomy, score BeatStash pack readiness across 5 task classes, and convert the
+  failure taxonomy, score production app pack readiness across 5 task classes, and convert the
   top systemic findings into concrete harness engineering fixes with verification criteria.
   Invoke after a milestone, a release round, or a cohort of Pup runs; the Alpha (Wolfe) or a
   Den Lead runs it and files the dated report under `docs/retros/`.
@@ -21,7 +21,7 @@ default; override with `--runs-dir`).
 
 Iteratively engineer the WolfePack harness **bit by bit** until `local-basalt`
 (`basalt/qwen4-35b-a3b`, local RTX GPU, $0) reliably executes tightly-scoped Pup tasks at
-high quality for the upcoming **BeatStash packs** — and keep cloud Pups lean and efficient.
+high quality for the upcoming **AcmeApp packs** — and keep cloud Pups lean and efficient.
 Every retro must end in at least one concrete harness change that moves `local-basalt` up
 a readiness class or cuts cloud Pup spend.
 
@@ -29,7 +29,7 @@ a readiness class or cuts cloud Pup spend.
 
 - After a milestone, a release round, or a cohort of ~5+ Pup/Reviewer runs.
 - Right after a `local-basalt` run fails, blocks, or burns its turn budget unexpectedly.
-- Before opening a new BeatStash pack task class to local Pups.
+- Before opening a new AcmeApp pack task class to local Pups.
 
 ## Step 1 — Collect quantitative telemetry
 
@@ -113,7 +113,7 @@ the evidence from Step 2:
    with a clean brief, lean context, and clean tools. *(Audit hint:
    `turn_budget_exhaustion`, or `brief_or_capability` after ruling out buckets 1–4.)*
 
-## Step 4 — Score BeatStash pack readiness
+## Step 4 — Score AcmeApp pack readiness
 
 Rate `local-basalt` (`basalt/qwen4-35b-a3b`) per task class:
 
@@ -185,7 +185,7 @@ Keep every retro in this exact shape so reports stay diffable across cohorts:
 | 4. Test / verification loop friction | | |
 | 5. Model capability boundary | | |
 
-## BeatStash readiness scorecard
+## AcmeApp readiness scorecard
 | # | Task class | Rating | Trend | Evidence |
 | --- | --- | --- | --- | --- |
 | 1 | Targeted mechanical refactor (1–3 files) | | | |

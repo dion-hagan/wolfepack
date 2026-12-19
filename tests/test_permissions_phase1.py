@@ -161,7 +161,7 @@ class PermissionsStoreAndValidationTests(unittest.TestCase):
             for bad_rule in (
                 "Read(//**/.env)",
                 "Read(//**/staging.env)",
-                "Read(C:/code/dual-video-wall/.env)",
+                "Read(C:/code/acme-app/.env)",
                 "Read(C:/code/app/staging.env)",
                 "Read(C:/code/app/*.env)",
                 "Read(C:/code/app/.env.local)",

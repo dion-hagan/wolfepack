@@ -39,7 +39,7 @@ def _make_session(
     *,
     source="harness",
     role="pup",
-    cwd="C:/code/beatstash",
+    cwd="C:/code/acme-app",
     updated_at="2026-12-18T05:00:00Z",
     parent_id=None,
     parent_session_id=None,
@@ -503,14 +503,14 @@ class ListSessionsParentNestingTests(unittest.TestCase):
         alpha_new = _make_session(
             "harness:alpha-kestrel",
             role="alpha",
-            cwd="C:/code/beatstash",
+            cwd="C:/code/acme-app",
             updated_at="2026-12-18T06:00:00Z",
             pack_id="claude",
         )
         pup = _make_session(
             "harness:pup-1",
             role="pup",
-            cwd="C:/code/beatstash",
+            cwd="C:/code/acme-app",
             updated_at="2026-12-18T05:00:00Z",
             pack_id="claude",
             parent_id="harness:alpha-bram",
@@ -627,7 +627,7 @@ class ListSessionsParentNestingTests(unittest.TestCase):
         alpha_newer = _make_session(
             "harness:alpha-2",
             role="alpha",
-            cwd="C:/code/beatstash",
+            cwd="C:/code/acme-app",
             updated_at="2026-12-18T06:00:00Z",
         )
         claude_dup = _make_session(
@@ -640,14 +640,14 @@ class ListSessionsParentNestingTests(unittest.TestCase):
         pup_by_pid = _make_session(
             "harness:pup-pid",
             role="pup",
-            cwd="C:/code/beatstash",
+            cwd="C:/code/acme-app",
             parent_id="claude:aaaa1111-1111-1111-1111-111111111111",
             updated_at="2026-12-18T05:00:00Z",
         )
         pup_by_psid = _make_session(
             "harness:pup-psid",
             role="pup",
-            cwd="C:/code/beatstash",
+            cwd="C:/code/acme-app",
             parent_session_id="claude:aaaa1111-1111-1111-1111-111111111111",
             updated_at="2026-12-18T04:00:00Z",
         )
@@ -694,14 +694,14 @@ class ListSessionsParentNestingTests(unittest.TestCase):
         pup_race_claude = _make_session(
             "harness:pup-race-c",
             role="pup",
-            cwd="C:/code/beatstash",
+            cwd="C:/code/acme-app",
             parent_id="claude:aaaa1111-1111-1111-1111-111111111111",
             updated_at="2026-12-18T05:00:00Z",
         )
         pup_race_agy = _make_session(
             "harness:pup-race-a",
             role="pup",
-            cwd="C:/code/beatstash",
+            cwd="C:/code/acme-app",
             parent_session_id="antigravity:dddd4444-4444-4444-4444-444444444444",
             updated_at="2026-12-18T04:00:00Z",
         )
@@ -812,7 +812,7 @@ class ListSessionsParentNestingTests(unittest.TestCase):
             thread_projects={
                 "harness:alpha-sara": "proj_hearthworks",
                 "harness:beta-bram": "proj_hearthworks",
-                "harness:alpha-kestrel": "proj_beatstash",
+                "harness:alpha-kestrel": "proj_acmeapp",
             },
         )
         by_id = {s["id"]: s for s in sessions}
@@ -941,21 +941,21 @@ class ListSessionsParentNestingTests(unittest.TestCase):
         alpha_claude = _make_session(
             "harness:alpha-claude",
             role="alpha",
-            cwd="C:/code/beatstash",
+            cwd="C:/code/acme-app",
             pack_id="claude",
             updated_at="2026-12-18T02:00:00Z",
         )
         alpha_codex = _make_session(
             "harness:alpha-codex",
             role="alpha",
-            cwd="C:/code/beatstash",
+            cwd="C:/code/acme-app",
             pack_id="codex",
             updated_at="2026-12-18T06:00:00Z",
         )
         pup = _make_session(
             "harness:pup-claude",
             role="pup",
-            cwd="C:/code/beatstash",
+            cwd="C:/code/acme-app",
             pack_id="claude",
             updated_at="2026-12-18T05:00:00Z",
         )
@@ -1112,7 +1112,7 @@ class ListSessionsParentNestingTests(unittest.TestCase):
         alpha_claude = _make_session(
             "harness:alpha-claude",
             role="alpha",
-            cwd="C:/code/beatstash",
+            cwd="C:/code/acme-app",
             pack_id="claude",
             updated_at="2026-12-18T06:00:00Z",
         )
@@ -1127,7 +1127,7 @@ class ListSessionsParentNestingTests(unittest.TestCase):
         user_same_repo = _make_session(
             "harness:pup-user-same-repo",
             role="pup",
-            cwd="C:/code/beatstash/.claude/worktrees/feat",
+            cwd="C:/code/acme-app/.claude/worktrees/feat",
             pack_id="claude",
             sender="user",
             updated_at="2026-12-18T04:00:00Z",

@@ -32,12 +32,12 @@
 {
   "version": 2,
   "id": "proj_a1b2c3d4",
-  "slug": "beatstash",
-  "name": "BeatStash",
+  "slug": "acme-app",
+  "name": "AcmeApp",
   "description": "Two-pane video wall fed from X bookmarks",
   "status": "active",
   "color": "#e89c52",
-  "root_cwd": "C:/code/dual-video-wall",
+  "root_cwd": "C:/code/acme-app",
   "extra_dirs": [
     { "path": "C:/code/shared-assets", "mode": "ro" }
   ],
@@ -46,7 +46,7 @@
   "lead_thread_id": "claude:9f2a...",
   "model_stack_id": "claude",
   "pending_stack_proposal": null,
-  "repo_slug": "Beat-Stash/beatstash",
+  "repo_slug": "acme-org/acme-app",
   "check_cmd": "python scripts/check.py",
   "bridge_policy": {
     "allow_incoming_inbox": true,
@@ -105,8 +105,8 @@ Stored in `~/.wolfepack/projects/<project-id>/inbox.json` and global audit log `
 {
   "id": "brg_7a4e10",
   "mode": "inbox",
-  "from_project_id": "proj_beatstash",
-  "from_project_name": "BeatStash",
+  "from_project_id": "proj_acmeapp",
+  "from_project_name": "AcmeApp",
   "from_alpha_handle": "wolfe",
   "from_thread_id": "claude:9f2a...",
   "to_project_id": "proj_wolfepack",
@@ -116,7 +116,7 @@ Stored in `~/.wolfepack/projects/<project-id>/inbox.json` and global audit log `
   "kind": "bug_report",
   "priority": "normal",
   "subject": "Archive state resets on page reload",
-  "body": "Users in BeatStash hit archive resets after refresh. Repro: archive 2 threads, F5.",
+  "body": "Users in AcmeApp hit archive resets after refresh. Repro: archive 2 threads, F5.",
   "refs": ["PR#41", "packages/wolfeden/server.py"],
   "hop_count": 1,
   "status": "unread",
@@ -151,7 +151,7 @@ Two complementary layers cover every runtime (Claude Code, CCR Pups, Antigravity
    - Resolves target path(s) against `project.root_cwd`, `<root_cwd>/.claude/worktrees/`, and `project.extra_dirs`.
    - Always exempts safe WolfeDen scratch/handoff temp paths and `set-preview.py`.
    - **Write tools** (`Edit`, `Write`, `MultiEdit`, `NotebookEdit`, plus shell redirection/file-mutation targeting explicit external paths):
-     - `strict` or `write_fenced`: **hard block (exit 2)** with clear error: `"Blocked by project fence (BeatStash): write outside C:/code/dual-video-wall. Escalate to your Project Alpha."`
+     - `strict` or `write_fenced`: **hard block (exit 2)** with clear error: `"Blocked by project fence (AcmeApp): write outside C:/code/acme-app. Escalate to your Project Alpha."`
      - `advisory`: allow + append warning to `fence-events.jsonl`.
    - **Read tools** (`Read`, `Glob`, `Grep`):
      - `strict`: **hard block (exit 2)**.
@@ -197,7 +197,7 @@ Eliminates human babysitting of routine Pup utility commands while enforcing har
 
 #### Unambiguous Addressing (`@handle` vs `#project`)
 - **`@<handle>` (e.g., `@wolfe`, `@sara`)** = **Same-Project Council Consult** ("borrow another Alpha's brain inside my current project"). Runs as a stateless read-only Council turn in the current project's `cwd` & context; never crosses projects or interrupts another project's live Alpha seat.
-- **`#<project>` (e.g., `#wolfepack`, `#beatstash`)** = **Cross-Project Bridge** to that Project's single **Lead Alpha Seat** (`project.lead_thread_id`). Eliminates ambiguity even when one Alpha persona leads multiple projects.
+- **`#<project>` (e.g., `#wolfepack`, `#acme-app`)** = **Cross-Project Bridge** to that Project's single **Lead Alpha Seat** (`project.lead_thread_id`). Eliminates ambiguity even when one Alpha persona leads multiple projects.
 - **Alphas call explicit tools** (`council_ask` vs `bridge_inbox` vs `bridge_dispatch`) and decide the optimal mode; in the UI composer, typing `@` or `#` surfaces a grouped autocomplete (*Consult here* vs *Bridge to Project*) with an inline `Inbox` *(default)* / `Dispatch` pill.
 
 #### Beta Escalation & Council Consult Policy
@@ -265,7 +265,7 @@ Synced across Claude Code, Antigravity, and Codex via `scripts/sync-skills.py`:
    - Bottom `+` button to create a new Project.
 2. **Scoped Sidebar & Reused Alpha Badging:**
    - Inside a selected Project: sidebar shows **only** that Project's Lead Alpha seat (e.g., `🦊 Sara`), Betas, and Pups, plus a compact Project header showing `root_cwd`, active **Model Stack pill** (1-click switcher!), and **Isolation Mode pill** (`Write-Fenced`).
-   - In **All Projects** view: reused Alphas automatically display project-qualified badges (`🦊 Sara · BeatStash`, `🦊 Sara · WolfePack`) so you never confuse two seats wearing the same persona.
+   - In **All Projects** view: reused Alphas automatically display project-qualified badges (`🦊 Sara · AcmeApp`, `🦊 Sara · WolfePack`) so you never confuse two seats wearing the same persona.
 3. **Inline CEO Controls:**
    - **Stack Proposal Banner:** Appears cleanly at top of Project view when an Alpha proposes a stack switch, showing rationale + estimated impact + **Approve / Dismiss** buttons.
    - **Fence Warning Drawer:** Clicking the read-warning indicator shows which agent read what external path, with 1-click **"Add as Read-Only Extra Dir"** or **"Dismiss"**.
@@ -288,5 +288,5 @@ Each milestone is independently testable, mergeable to `main`, and sized for a B
 
 ## 8. Open Edge Cases (Already Handled in Spec)
 - **What if a thread isn't assigned to any Project?** It appears under **All Projects** (and an "Unassigned" filter) with a 1-click "Assign to Project" menu; legacy workflows don't break.
-- **What if an Alpha persona leads 2 projects and gets dispatched from Project A to Project B?** Dispatch targets `(to_project_id, to_project.lead_thread_id)`—never just `@handle`—so even if Sara leads *both* BeatStash and WolfePack, BeatStash-Sara cleanly dispatches to WolfePack-Sara's separate thread!
+- **What if an Alpha persona leads 2 projects and gets dispatched from Project A to Project B?** Dispatch targets `(to_project_id, to_project.lead_thread_id)`—never just `@handle`—so even if Sara leads *both* AcmeApp and WolfePack, AcmeApp-Sara cleanly dispatches to WolfePack-Sara's separate thread!
 - **What if the server restarts mid-bridge?** `inbox.json`, `bridge-log.jsonl`, and `runtime-tokens.json` are persisted on disk via atomic writes, so no memos or active thread tokens are lost.

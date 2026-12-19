@@ -599,7 +599,7 @@ class TestPreToolUseHookAndFenceEvents(_HermeticM2Mixin, unittest.TestCase):
     def setUp(self):
         self._setup_hermetic(start_http=True)
         self.proj, _ = _projects.create_project({
-            "name": "BeatStash",
+            "name": "AcmeApp",
             "root_cwd": str(self.repo_a),
             "isolation_mode": "write_fenced",
             "extra_dirs": [
@@ -643,7 +643,7 @@ class TestPreToolUseHookAndFenceEvents(_HermeticM2Mixin, unittest.TestCase):
         for bad_write in (self.extra_ro / "nope.txt", self.outside_dir / "escape.py"):
             res = self._run_hook({"tool_name": "Write", "tool_input": {"file_path": str(bad_write)}, "cwd": str(self.repo_a)})
             self.assertEqual(res.returncode, 2)
-            self.assertIn("Blocked by project fence (BeatStash)", res.stderr)
+            self.assertIn("Blocked by project fence (AcmeApp)", res.stderr)
 
         # Bash shell redirection outside write fence -> exit 2 in write_fenced.
         res = self._run_hook({
