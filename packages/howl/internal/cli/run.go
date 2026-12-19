@@ -75,6 +75,7 @@ func newRunCmd() *cobra.Command {
 	cmd.Flags().StringVar(&opts.ResumeSessionID, "resume", "", "Resume an existing Pup Claude session ID")
 	cmd.Flags().StringVar(&opts.Sender, "sender", "orchestrator", "Recorded sender on first turn (orchestrator or user)")
 	cmd.Flags().StringVar(&opts.ParentSessionID, "parent", "", "Parent Alpha/Beta session ID for WolfeDen tree nesting")
+	cmd.Flags().StringVar(&opts.ProjectID, "project-id", "", "WolfeDen project ID (defaults to $WOLFEDEN_PROJECT_ID)")
 	cmd.Flags().StringVar(&opts.Role, "role", "", "Pack role: alpha, beta, pup, reviewer, wolfe, manager, worker")
 	cmd.Flags().StringVar(&opts.Effort, "effort", "", "Reasoning effort: low, medium, high, xhigh, max")
 	cmd.Flags().BoolVar(&opts.ForceModel, "force-model", false, "Bypass Low-Spend / Maintenance routing guardrails")

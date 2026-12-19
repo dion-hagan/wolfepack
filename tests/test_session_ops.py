@@ -1367,6 +1367,161 @@ class TestNotifyWhenIdle(_SessionOpsBase):
             self.assertFalse(_session_ops.has_idle_waiters(cid_claude))
 
 
+class TestPupProjectInheritanceAndFencing(_SessionOpsBase):
+    """8. Inheriting project_id from explicit parent links without weakening fencing."""
+
+    def _write_raw_meta(self, run_id: str, meta: dict) -> str:
+        cid = f"harness:{run_id}"
+        payload = {
+            "run_id": run_id,
+            "label": run_id,
+            "role": "pup",
+            "model": "deepseek",
+            "status": "blocked",
+            "cwd": str(self.repo_a),
+            "started_at": OLD_TS,
+            "updated_at": OLD_TS,
+            "finished_at": OLD_TS,
+        }
+        payload.update(meta)
+        _write_json(self.runs_dir / f"{run_id}.meta.json", payload)
+        (self.runs_dir / f"{run_id}.events.jsonl").write_text(
+            json.dumps({"type": "result", "timestamp": OLD_TS, "result": "blocked on scope"}) + "\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        return cid
+
+    def test_beta_archives_and_inspects_legacy_pup_via_parent_session_id(self):
+        cid_beta_a = self._seed_harness("beta-inh-a", role="beta", project_id=self.pid_a)
+        cid_beta_b = self._seed_harness("beta-inh-b", role="beta", project_id=self.pid_b)
+        cid_pup = self._write_raw_meta(
+            "pup-legacy-no-pid",
+            {"parent_session_id": cid_beta_a},
+        )
+
+        tok_a = self._tok(cid_beta_a, "beta", self.pid_a)
+        tok_b = self._tok(cid_beta_b, "beta", self.pid_b)
+        enc_pup = urllib.parse.quote(cid_pup, safe="")
+
+        # Same-project Beta can inspect status, PR binding, and archive its legacy Pup.
+        st_s, body_s = self._req("GET", f"/api/sessions/{enc_pup}/status", token=tok_a)
+        self.assertEqual(st_s, 200, body_s)
+        self.assertEqual(body_s.get("project_id"), self.pid_a)
+
+        st_pr, body_pr = self._req("GET", f"/api/sessions/{enc_pup}/pr", token=tok_a)
+        self.assertEqual(st_pr, 200, body_pr)
+
+        st_a, body_a = self._req(
+            "POST", f"/api/sessions/{enc_pup}/archive", {"archived": True}, token=tok_a
+        )
+        self.assertEqual(st_a, 200, body_a)
+        self.assertTrue(body_a.get("archived"))
+
+        # Cross-project Beta is still denied on status, PR binding, and archive.
+        for method, path, payload in (
+            ("GET", f"/api/sessions/{enc_pup}/status", None),
+            ("GET", f"/api/sessions/{enc_pup}/pr", None),
+            ("POST", f"/api/sessions/{enc_pup}/archive", {"archived": False}),
+        ):
+            st_x, body_x = self._req(method, path, payload, token=tok_b)
+            self.assertEqual(st_x, 403, f"{method} {path}: {body_x}")
+            self.assertEqual(body_x.get("code"), "cross_project_denied")
+
+    def test_multihop_parent_inheritance_and_bare_or_local_refs(self):
+        # Only the root Alpha has a thread_projects entry; Beta and Pup have none.
+        cid_alpha = self._write_raw_meta("alpha-root-a", {"role": "alpha"})
+        _projects.assign_thread_project(cid_alpha, self.pid_a)
+        cid_beta = self._write_raw_meta(
+            "beta-mid-a", {"role": "beta", "parent_id": "local_alpha-root-a"}
+        )
+        cid_pup = self._write_raw_meta(
+            "pup-leaf-a", {"role": "pup", "parent_session_id": "beta-mid-a"}
+        )
+        # Rotated shift inherits via rotated_from when thread_projects lacks direct entry.
+        cid_rot = self._write_raw_meta(
+            "beta-rot-child", {"role": "beta", "rotated_from": cid_alpha}
+        )
+
+        self.assertEqual(_server._resolve_session_project_id(cid_beta), self.pid_a)
+        self.assertEqual(_server._resolve_session_project_id(cid_pup), self.pid_a)
+        self.assertEqual(_server._resolve_session_project_id(cid_rot), self.pid_a)
+
+        # Authoritative identity also resolves inherited project_id for legacy Pups.
+        tier, resolved_pid, _ = _server._resolve_thread_authoritative_identity(cid_pup)
+        self.assertEqual(tier, "pup")
+        self.assertEqual(resolved_pid, self.pid_a)
+
+        tok_beta = self._tok(cid_beta, "beta", self.pid_a)
+        enc_pup = urllib.parse.quote(cid_pup, safe="")
+        st, body = self._req(
+            "POST", f"/api/sessions/{enc_pup}/archive", {"archived": True}, token=tok_beta
+        )
+        self.assertEqual(st, 200, body)
+        self.assertTrue(body.get("archived"))
+
+    def test_explicit_project_id_detached_fallback_and_cycles_enforced(self):
+        cid_beta_a = self._seed_harness("beta-guard-a", role="beta", project_id=self.pid_a)
+        tok_a = self._tok(cid_beta_a, "beta", self.pid_a)
+
+        # 1. Explicit project_id beats parent inheritance.
+        cid_cross = self._write_raw_meta(
+            "pup-explicit-b", {"project_id": self.pid_b, "parent_session_id": cid_beta_a}
+        )
+        self.assertEqual(_server._resolve_session_project_id(cid_cross), self.pid_b)
+        st_c, body_c = self._req(
+            "POST",
+            f"/api/sessions/{urllib.parse.quote(cid_cross, safe='')}/archive",
+            {"archived": True},
+            token=tok_a,
+        )
+        self.assertEqual(st_c, 403, body_c)
+        self.assertEqual(body_c.get("code"), "cross_project_denied")
+
+        # 2. Detached session NEVER inherits parent project_id.
+        cid_detached = self._write_raw_meta(
+            "pup-detached", {"parent_detached": True, "parent_session_id": cid_beta_a}
+        )
+        self.assertEqual(_server._resolve_session_project_id(cid_detached), "")
+        st_d, body_d = self._req(
+            "POST",
+            f"/api/sessions/{urllib.parse.quote(cid_detached, safe='')}/archive",
+            {"archived": True},
+            token=tok_a,
+        )
+        self.assertEqual(st_d, 403, body_d)
+        self.assertEqual(body_d.get("code"), "cross_project_denied")
+
+        # 3. Visual fallback parent_id NEVER grants inheritance.
+        fallback_sess = {
+            "id": "harness:pup-visual-fallback",
+            "parent_id": cid_beta_a,
+            "parent_is_fallback": True,
+        }
+        self.assertEqual(_server._resolve_session_project_id(fallback_sess), "")
+        allowed, st_fb, body_fb = _session_ops.check_session_access(
+            {"kind": "agent", "authenticated": True, "tier": "beta", "project_id": self.pid_a, "thread_id": cid_beta_a},
+            fallback_sess,
+            action="mutate",
+            srv=_server,
+        )
+        self.assertFalse(allowed)
+        self.assertEqual(st_fb, 403)
+        self.assertEqual((body_fb or {}).get("code"), "cross_project_denied")
+
+        # 4. Cyclic parent chains (A -> B -> A and self-loop) resolve cleanly to "".
+        cid_cyc_a = self._write_raw_meta("pup-cyc-a", {"parent_session_id": "harness:pup-cyc-b"})
+        cid_cyc_b = self._write_raw_meta("pup-cyc-b", {"parent_session_id": "harness:pup-cyc-a"})
+        cid_self = self._write_raw_meta("pup-cyc-self", {"parent_session_id": "pup-cyc-self"})
+        self.assertEqual(_server._resolve_session_project_id(cid_cyc_a), "")
+        self.assertEqual(_server._resolve_session_project_id(cid_cyc_b), "")
+        self.assertEqual(_server._resolve_session_project_id(cid_self), "")
+
+        # 5. Malformed/traversal parent refs are ignored cleanly.
+        cid_trav = self._write_raw_meta("pup-trav", {"parent_session_id": "../beta-guard-a"})
+        self.assertEqual(_server._resolve_session_project_id(cid_trav), "")
+
+
 class TestWolfedenSessionsSkill(unittest.TestCase):
     """7. Cross-provider validation for skills/wolfeden-sessions/SKILL.md."""
 

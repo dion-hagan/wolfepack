@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -1225,4 +1226,175 @@ func argValueEquals(args []string, name, value string) bool {
 		}
 	}
 	return false
+}
+
+func writeFakeWorkerCLI(t *testing.T, dir string) string {
+	t.Helper()
+	line := `{"type":"result","subtype":"success","session_id":"sess-proj-test","result":"ok","num_turns":1,"duration_ms":10,"usage":{"input_tokens":1,"output_tokens":1}}`
+	if runtime.GOOS == "windows" {
+		p := filepath.Join(dir, "fake-ccr.cmd")
+		body := "@echo off\r\necho " + line + "\r\n"
+		if err := os.WriteFile(p, []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	p := filepath.Join(dir, "fake-ccr.sh")
+	body := "#!/bin/sh\nprintf '%s\\n' '" + line + "'\n"
+	if err := os.WriteFile(p, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestRunProjectIDStampingAndResumePrecedence(t *testing.T) {
+	newEnv := func(t *testing.T) (string, string, string, string) {
+		t.Helper()
+		tmp := t.TempDir()
+		runsDir := filepath.Join(tmp, "runs")
+		claudeHome := filepath.Join(tmp, "claude")
+		cfgPath := filepath.Join(claudeHome, "wolfeden.json")
+		if err := os.MkdirAll(claudeHome, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(cfgPath, []byte(`{"low_spend_mode":false,"maintenance_mode":false}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		fakeCLI := writeFakeWorkerCLI(t, tmp)
+		return tmp, runsDir, cfgPath, fakeCLI
+	}
+
+	t.Run("stamps project_id from WOLFEDEN_PROJECT_ID env", func(t *testing.T) {
+		tmp, runsDir, cfgPath, fakeCLI := newEnv(t)
+		t.Setenv("WOLFEDEN_PROJECT_ID", "proj_env_123")
+
+		res, err := Run(Options{
+			Model:       "deepseek",
+			Task:        "smoke task",
+			Cwd:         tmp,
+			RunID:       "run-env-proj",
+			RunsDir:     runsDir,
+			WolfedenCfg: cfgPath,
+			CCRBinary:   fakeCLI,
+		})
+		if err != nil {
+			t.Fatalf("Run failed: %v", err)
+		}
+		loaded := readMeta(t, res.MetaPath)
+		if loaded.ProjectID == nil || *loaded.ProjectID != "proj_env_123" {
+			t.Fatalf("expected project_id=proj_env_123, got %v", loaded.ProjectID)
+		}
+	})
+
+	t.Run("explicit ProjectID overrides WOLFEDEN_PROJECT_ID env", func(t *testing.T) {
+		tmp, runsDir, cfgPath, fakeCLI := newEnv(t)
+		t.Setenv("WOLFEDEN_PROJECT_ID", "proj_env_123")
+
+		res, err := Run(Options{
+			Model:       "deepseek",
+			Task:        "smoke task",
+			Cwd:         tmp,
+			RunID:       "run-explicit-proj",
+			ProjectID:   "proj_explicit_999",
+			RunsDir:     runsDir,
+			WolfedenCfg: cfgPath,
+			CCRBinary:   fakeCLI,
+		})
+		if err != nil {
+			t.Fatalf("Run failed: %v", err)
+		}
+		loaded := readMeta(t, res.MetaPath)
+		if loaded.ProjectID == nil || *loaded.ProjectID != "proj_explicit_999" {
+			t.Fatalf("expected project_id=proj_explicit_999, got %v", loaded.ProjectID)
+		}
+	})
+
+	t.Run("resume preserves prev ProjectID over env and backfills legacy meta from env", func(t *testing.T) {
+		tmp, runsDir, cfgPath, fakeCLI := newEnv(t)
+		if err := os.MkdirAll(runsDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		// Case A: existing meta already has project_id -> preserved over different env.
+		prevPID := "proj_prev_abc"
+		metaPathA := filepath.Join(runsDir, "run-res-keep.meta.json")
+		if err := writeMeta(metaPathA, &Meta{
+			RunID:     "run-res-keep",
+			Label:     "Keep proj",
+			ProjectID: &prevPID,
+			StartedAt: isoNow(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("WOLFEDEN_PROJECT_ID", "proj_env_other")
+		resA, err := Run(Options{
+			Model:           "deepseek",
+			Task:            "resume task",
+			Cwd:             tmp,
+			RunID:           "run-res-keep",
+			ResumeSessionID: "sess-prev-1",
+			RunsDir:         runsDir,
+			WolfedenCfg:     cfgPath,
+			CCRBinary:       fakeCLI,
+		})
+		if err != nil {
+			t.Fatalf("Run resume A failed: %v", err)
+		}
+		loadedA := readMeta(t, resA.MetaPath)
+		if loadedA.ProjectID == nil || *loadedA.ProjectID != "proj_prev_abc" {
+			t.Fatalf("expected preserved project_id=proj_prev_abc, got %v", loadedA.ProjectID)
+		}
+
+		// Case B: legacy meta has no project_id -> backfilled from WOLFEDEN_PROJECT_ID env on resume.
+		metaPathB := filepath.Join(runsDir, "run-res-backfill.meta.json")
+		if err := writeMeta(metaPathB, &Meta{
+			RunID:     "run-res-backfill",
+			Label:     "Legacy pup",
+			StartedAt: isoNow(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		resB, err := Run(Options{
+			Model:           "deepseek",
+			Task:            "resume legacy task",
+			Cwd:             tmp,
+			RunID:           "run-res-backfill",
+			ResumeSessionID: "sess-prev-2",
+			RunsDir:         runsDir,
+			WolfedenCfg:     cfgPath,
+			CCRBinary:       fakeCLI,
+		})
+		if err != nil {
+			t.Fatalf("Run resume B failed: %v", err)
+		}
+		loadedB := readMeta(t, resB.MetaPath)
+		if loadedB.ProjectID == nil || *loadedB.ProjectID != "proj_env_other" {
+			t.Fatalf("expected backfilled project_id=proj_env_other, got %v", loadedB.ProjectID)
+		}
+	})
+
+	t.Run("omits project_id when both option and env are empty", func(t *testing.T) {
+		tmp, runsDir, cfgPath, fakeCLI := newEnv(t)
+		t.Setenv("WOLFEDEN_PROJECT_ID", "")
+
+		res, err := Run(Options{
+			Model:       "deepseek",
+			Task:        "smoke task",
+			Cwd:         tmp,
+			RunID:       "run-no-proj",
+			RunsDir:     runsDir,
+			WolfedenCfg: cfgPath,
+			CCRBinary:   fakeCLI,
+		})
+		if err != nil {
+			t.Fatalf("Run failed: %v", err)
+		}
+		raw, err := os.ReadFile(res.MetaPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(raw), `"project_id"`) {
+			t.Fatalf("expected project_id to be omitted when unset, got: %s", string(raw))
+		}
+	})
 }

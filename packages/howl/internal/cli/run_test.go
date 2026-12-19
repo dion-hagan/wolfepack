@@ -118,6 +118,23 @@ func TestRunFlagAllowedToolsReplacesDefaults(t *testing.T) {
 	}
 }
 
+func TestRunFlagProjectIDForwarding(t *testing.T) {
+	captured := captureRunOpts(t)
+	cmd := newRunCmd()
+	cmd.SetArgs([]string{"--task", "t", "--project-id", "proj_flag_42"})
+	cmd.SetOut(&bytes.Buffer{})
+	cmd.SetErr(&bytes.Buffer{})
+	if err := cmd.Execute(); err != nil {
+		var exitErr *ExitError
+		if !errors.As(err, &exitErr) {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	}
+	if captured.ProjectID != "proj_flag_42" {
+		t.Errorf("ProjectID = %q, want %q", captured.ProjectID, "proj_flag_42")
+	}
+}
+
 func TestRunFlagMaxTurnsEffortMaxDefaultAndOverride(t *testing.T) {
 	cases := []struct {
 		name         string

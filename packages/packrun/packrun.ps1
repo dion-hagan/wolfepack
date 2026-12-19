@@ -47,8 +47,10 @@ param(
     # Recorded on the synthetic user turn ("orchestrator" or "user").
     [string]$Sender = "orchestrator",
 
-    # Optional parent Claude session_id & explicit role for WolfeDen tree nesting.
+    # Optional parent Claude session_id, project_id & explicit role for WolfeDen tree nesting.
     [string]$ParentSessionId = "",
+
+    [string]$ProjectId = "",
 
     [ValidateSet("", "alpha", "beta", "pup", "reviewer", "wolfe", "manager", "worker")]
     [string]$Role = "",
@@ -273,6 +275,9 @@ if ($ResumeSessionId -and (Test-Path -LiteralPath $metaPath)) {
         if (-not $PSBoundParameters.ContainsKey("ParentSessionId") -and $prevMeta.parent_session_id) {
             $ParentSessionId = [string]$prevMeta.parent_session_id
         }
+        if (-not $PSBoundParameters.ContainsKey("ProjectId") -and $prevMeta.project_id) {
+            $ProjectId = [string]$prevMeta.project_id
+        }
         if (-not $PSBoundParameters.ContainsKey("Role") -and $prevMeta.role) {
             $Role = [string]$prevMeta.role
         }
@@ -286,6 +291,10 @@ if ($ResumeSessionId -and (Test-Path -LiteralPath $metaPath)) {
 if (-not $maxTurnsExplicitlySet -and $Effort -eq "max") {
     $MaxTurns = 50
 }
+$ProjectId = if ($ProjectId) { $ProjectId.Trim() } else { "" }
+if (-not $ProjectId -and $env:WOLFEDEN_PROJECT_ID) {
+    $ProjectId = $env:WOLFEDEN_PROJECT_ID.Trim()
+}
 $nowStamp = Get-IsoTimestampUtc
 $meta = [ordered]@{
     run_id            = $RunId
@@ -296,6 +305,7 @@ $meta = [ordered]@{
     permission_mode   = $PermissionMode
     sender            = $Sender.ToString()
     parent_session_id = $(if ($ParentSessionId) { $ParentSessionId } else { $null })
+    project_id        = $(if ($ProjectId) { $ProjectId } else { $null })
     role              = $(if ($Role) { $Role } else { $null })
     effort            = $(if ($Effort) { $Effort } else { $null })
     status            = "running"

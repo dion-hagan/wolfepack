@@ -415,6 +415,7 @@ type Options struct {
 	ResumeSessionID   string
 	Sender            string
 	ParentSessionID   string
+	ProjectID         string
 	Role              string
 	Effort            string
 	ForceModel        bool
@@ -441,6 +442,7 @@ type Meta struct {
 	PermissionMode    string                 `json:"permission_mode"`
 	Sender            string                 `json:"sender"`
 	ParentSessionID   *string                `json:"parent_session_id"`
+	ProjectID         *string                `json:"project_id,omitempty"`
 	Role              *string                `json:"role"`
 	Effort            *string                `json:"effort"`
 	Status            string                 `json:"status"`
@@ -680,6 +682,9 @@ func Run(opts Options) (Result, error) {
 				if opts.ParentSessionID == "" && prev.ParentSessionID != nil {
 					opts.ParentSessionID = *prev.ParentSessionID
 				}
+				if opts.ProjectID == "" && prev.ProjectID != nil {
+					opts.ProjectID = *prev.ProjectID
+				}
 				if opts.Role == "" && prev.Role != nil {
 					opts.Role = *prev.Role
 				}
@@ -713,6 +718,11 @@ func Run(opts Options) (Result, error) {
 	}
 	promptText = applyHeadlessGuardrail(promptText, opts.PermissionMode, opts.ResumeSessionID)
 
+	opts.ProjectID = strings.TrimSpace(opts.ProjectID)
+	if opts.ProjectID == "" {
+		opts.ProjectID = strings.TrimSpace(os.Getenv("WOLFEDEN_PROJECT_ID"))
+	}
+
 	nowStamp := isoNow()
 	meta := Meta{
 		RunID:             opts.RunID,
@@ -723,6 +733,7 @@ func Run(opts Options) (Result, error) {
 		PermissionMode:    opts.PermissionMode,
 		Sender:            opts.Sender,
 		ParentSessionID:   strPtrOrNil(opts.ParentSessionID),
+		ProjectID:         strPtrOrNil(opts.ProjectID),
 		Role:              strPtrOrNil(opts.Role),
 		Effort:            strPtrOrNil(opts.Effort),
 		Status:            "running",

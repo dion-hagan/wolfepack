@@ -1399,6 +1399,8 @@ def _resolve_thread_authoritative_identity(tid):
                             project_id = str(meta.get("project_id") or "").strip()
             except (OSError, ValueError):
                 pass
+    if not project_id:
+        project_id = _resolve_session_project_id(tid, thread_projects=t_proj)
     if not tier:
         tier = "pup"
     return tier, project_id, alpha_handle
@@ -6087,16 +6089,40 @@ def _session_project_id(sess, thread_projects):
     return None
 
 
-def _resolve_session_project_id(session_or_id, thread_projects=None):
-    """Resolve which project a session belongs to (thread_projects map > session.project_id > harness meta)."""
+def _resolve_session_project_id(session_or_id, thread_projects=None, *, _visited=None, _depth=0):
+    """Resolve which project a session belongs to.
+
+    Precedence:
+    1. Explicit ``thread_projects`` mapping (``id`` and ``alias_ids``)
+    2. Explicit ``project_id`` on the session dict
+    3. Explicit ``project_id`` in the harness ``.meta.json`` on disk
+    4. Inherited from explicit parent links (``parent_id`` when not a visual
+       fallback, ``parent_session_id``, or ``rotated_from``) unless
+       ``parent_detached`` is true, cycle-guarded and depth-bounded.
+    """
+    max_depth = 8
+    if _depth > max_depth:
+        return ""
+    if _visited is None:
+        _visited = set()
+
+    sess = None
+    tid = ""
     if isinstance(session_or_id, dict):
         sess = session_or_id
         tid = str(sess.get("id") or "").strip()
-        if thread_projects is None:
-            try:
-                thread_projects = (_projects.load_projects_state() or {}).get("thread_projects") or {}
-            except (OSError, ValueError, LookupError):
-                thread_projects = {}
+    else:
+        tid = str(session_or_id or "").strip()
+        if not tid:
+            return ""
+
+    if thread_projects is None:
+        try:
+            thread_projects = (_projects.load_projects_state() or {}).get("thread_projects") or {}
+        except (OSError, ValueError, LookupError):
+            thread_projects = {}
+
+    if sess is not None:
         if isinstance(thread_projects, dict) and thread_projects:
             pid = _session_project_id(sess, thread_projects)
             if pid:
@@ -6105,28 +6131,107 @@ def _resolve_session_project_id(session_or_id, thread_projects=None):
         if pid:
             return pid
     else:
-        tid = str(session_or_id or "").strip()
-        if not tid:
-            return ""
-        if thread_projects is None:
-            try:
-                thread_projects = (_projects.load_projects_state() or {}).get("thread_projects") or {}
-            except (OSError, ValueError, LookupError):
-                thread_projects = {}
         if isinstance(thread_projects, dict) and thread_projects:
             pid = str(thread_projects.get(tid) or "").strip()
             if pid:
                 return pid
-    if tid.startswith("harness:"):
-        run_id = tid.split(":", 1)[1]
+
+    lookup_tid = tid
+    if lookup_tid.startswith("local_") and ":" not in lookup_tid:
+        lookup_tid = "harness:%s" % lookup_tid[6:]
+        if isinstance(thread_projects, dict) and thread_projects:
+            pid = str(thread_projects.get(lookup_tid) or "").strip()
+            if pid:
+                return pid
+
+    disk_meta = None
+    if lookup_tid.startswith("harness:"):
+        run_id = lookup_tid.split(":", 1)[1]
+        if run_id and "/" not in run_id and "\\" not in run_id and ".." not in run_id:
+            try:
+                meta_path, _ = _find_harness_files(run_id)
+                if meta_path.is_file():
+                    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                    if isinstance(meta, dict):
+                        disk_meta = meta
+                        pid = str(meta.get("project_id") or "").strip()
+                        if pid:
+                            return pid
+            except (OSError, ValueError):
+                pass
+
+    if tid:
+        _visited.add(tid)
+    if lookup_tid and lookup_tid != tid:
+        _visited.add(lookup_tid)
+
+    # Never inherit across an explicit detach.
+    if (sess is not None and sess.get("parent_detached")) or (
+        isinstance(disk_meta, dict) and disk_meta.get("parent_detached")
+    ):
+        return ""
+
+    # Collect explicit parent refs (never follow visual fallback parents).
+    is_fallback = bool(sess is not None and sess.get("parent_is_fallback"))
+    parent_refs = []
+
+    def _add_ref(val):
+        cleaned = _safe_optional_parent_ref(val, self_id=tid)
+        if cleaned and ".." not in cleaned and cleaned not in parent_refs:
+            parent_refs.append(cleaned)
+
+    if sess is not None:
+        if not is_fallback:
+            _add_ref(sess.get("parent_id"))
+        _add_ref(sess.get("parent_session_id"))
+        _add_ref(sess.get("rotated_from"))
+    if isinstance(disk_meta, dict):
+        if not is_fallback:
+            _add_ref(disk_meta.get("parent_id"))
+        _add_ref(disk_meta.get("parent_session_id"))
+        _add_ref(disk_meta.get("rotated_from"))
+
+    for pref in parent_refs:
+        if pref in _visited:
+            continue
+        has_prefix = (
+            pref.startswith("harness:")
+            or pref.startswith("claude:")
+            or pref.startswith("antigravity:")
+            or pref.startswith("local_")
+        )
+        if has_prefix:
+            pid = _resolve_session_project_id(
+                pref,
+                thread_projects=thread_projects,
+                _visited=_visited,
+                _depth=_depth + 1,
+            )
+            if pid:
+                return pid
+            continue
+        _visited.add(pref)
+        if isinstance(thread_projects, dict) and thread_projects:
+            for cand in (pref, "harness:%s" % pref, "claude:%s" % pref, "antigravity:%s" % pref):
+                pid = str(thread_projects.get(cand) or "").strip()
+                if pid:
+                    return pid
         try:
-            meta_path, _ = _find_harness_files(run_id)
-            if meta_path.is_file():
-                meta = json.loads(meta_path.read_text(encoding="utf-8"))
-                if isinstance(meta, dict):
-                    return str(meta.get("project_id") or "").strip()
+            mp, _ = _find_harness_files(pref)
+            if mp.is_file():
+                cand = "harness:%s" % pref
+                if cand not in _visited:
+                    pid = _resolve_session_project_id(
+                        cand,
+                        thread_projects=thread_projects,
+                        _visited=_visited,
+                        _depth=_depth + 1,
+                    )
+                    if pid:
+                        return pid
         except (OSError, ValueError):
             pass
+
     return ""
 
 
@@ -15486,16 +15591,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             return False
         if caller_pid:
             tp = (_projects.load_projects_state() or {}).get("thread_projects") or {}
-            target_pid = str(tp.get(tid) or "").strip()
-            if not target_pid and tid.startswith("harness:"):
-                try:
-                    mp, _ = _find_harness_files(tid.split(":", 1)[1])
-                    if mp.is_file():
-                        raw = json.loads(mp.read_text(encoding="utf-8"))
-                        if isinstance(raw, dict):
-                            target_pid = str(raw.get("project_id") or "").strip()
-                except (OSError, ValueError):
-                    target_pid = ""
+            target_pid = _resolve_session_project_id(tid, thread_projects=tp)
             if target_pid != caller_pid:
                 self._json(403, {"error": "cross_project_denied", "code": "cross_project_denied"})
                 return False
