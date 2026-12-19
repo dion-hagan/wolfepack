@@ -16,7 +16,7 @@ WolfePack runs agents across multiple runtimes at once, and **each runtime disco
 
 | Runtime | Global Skill Location | Always-On Rules Location |
 |---|---|---|
-| **Claude Code** (incl. CCR / Ollama via Claude CLI) | `~/.claude/skills/<name>/SKILL.md` | `~/.claude/rules/wolfepack-standing-rules.md` (plus `~/.claude/CLAUDE.md`) |
+| **Claude Code** (incl. CCR / Basalt / vLLM via Claude CLI) | `~/.claude/skills/<name>/SKILL.md` | `~/.claude/rules/wolfepack-standing-rules.md` (plus `~/.claude/CLAUDE.md`) |
 | **Antigravity** (`agy` / Neon / Gemini) | `~/.gemini/config/plugins/wolfepack/skills/<name>/SKILL.md` | `~/.gemini/config/plugins/wolfepack/rules/AGENTS.md` |
 | **Codex CLI** (`codex` / OpenAI) | `~/.codex/skills/<name>/SKILL.md` | `~/.codex/AGENTS.md` (managed block) |
 | **Repo / Workspace Discovery** | `<wolfepack>/.agents/skills.json` -> `skills/` | `CLAUDE.md`, `agents/*.md` |
@@ -90,6 +90,6 @@ python -B -m unittest discover -s <wolfepack-path>/tests
 
 1. Run `python <wolfepack-path>/scripts/sync-skills.py --check`. If any target shows `missing` or `drifted`, run `python <wolfepack-path>/scripts/sync-skills.py`.
 2. **Antigravity (`agy`):** Verify `~/.gemini/config/plugins/wolfepack/plugin.json` exists and that `~/.gemini/config/config.json` does **not** have `"wolfepack": {"enabled": false}` under `"plugins"`. Remember: an already-open conversation loads its skill index at session start — start a new turn/session or restart if you need a newly added plugin skill in the system prompt.
-3. **Claude Code / CCR / Ollama:** Verify `~/.claude/skills/<name>/SKILL.md` exists (and check `$CLAUDE_HOME` if overridden).
+3. **Claude Code / CCR / Basalt / vLLM:** Verify `~/.claude/skills/<name>/SKILL.md` exists (and check `$CLAUDE_HOME` if overridden).
 4. **Codex CLI:** Verify `~/.codex/skills/<name>/SKILL.md` exists.
 5. **Frontmatter / encoding errors:** Windows PowerShell `Set-Content` writes a UTF-8 BOM + CRLF that breaks strict parsers. Always write `SKILL.md` in UTF-8 without BOM and LF line endings (`sync-skills.py --check` catches both automatically).

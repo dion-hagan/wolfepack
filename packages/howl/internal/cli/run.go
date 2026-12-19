@@ -62,7 +62,7 @@ func newRunCmd() *cobra.Command {
 		},
 	}
 
-	cmd.Flags().StringVarP(&opts.Model, "model", "m", "deepseek", "Pup model (deepseek, glm, glm-pro, local-vllm, local-basalt, local-qwen, antigravity-pro/flash/flash-lite, codex-gpt/mini, or OpenRouter/...)")
+	cmd.Flags().StringVarP(&opts.Model, "model", "m", "deepseek", "Pup model (deepseek, glm, glm-pro, local-basalt, local-vllm, antigravity-pro/flash/flash-lite, codex-gpt/mini, or OpenRouter/...)")
 	cmd.Flags().StringVarP(&opts.Task, "task", "t", "", "Task brief text")
 	cmd.Flags().StringVarP(&opts.TaskFile, "task-file", "f", "", "Path to markdown/text file containing the Pup brief")
 	cmd.Flags().BoolVar(&readStdin, "stdin", false, "Read task brief from standard input")

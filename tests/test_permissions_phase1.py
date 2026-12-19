@@ -327,7 +327,7 @@ class PermissionsStoreAndValidationTests(unittest.TestCase):
 
 
 class ProviderAndWorkerPlumbingTests(unittest.TestCase):
-    def test_merged_settings_for_ccr_and_ollama_excludes_user_env_and_includes_add_dirs(self):
+    def test_merged_settings_for_ccr_and_local_routes_exclude_user_env_and_include_add_dirs(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = pathlib.Path(tmp)
             user_cfg = tmp_path / "user-settings.json"
@@ -385,6 +385,23 @@ class ProviderAndWorkerPlumbingTests(unittest.TestCase):
                 finally:
                     os.unlink(ccr_path)
 
+                # The same merge applies to local Basalt routes (the CCR harness path).
+                basalt_path = _providers.build_ccr_settings_override(
+                    "basalt/qwen4-35b-a3b", env={}, cwd=str(proj_cwd)
+                )
+                self.assertIsNotNone(basalt_path)
+                try:
+                    bdata = json.loads(pathlib.Path(basalt_path).read_text(encoding="utf-8"))
+                    self.assertNotIn("SECRET_API_KEY", json.dumps(bdata))
+                    self.assertEqual(bdata["env"]["ANTHROPIC_MODEL"], "basalt/qwen4-35b-a3b")
+                    self.assertIn("Bash(git status:*)", bdata["permissions"]["allow"])
+                    self.assertIn("Bash(python -m unittest:*)", bdata["permissions"]["allow"])
+                    for pat in _permissions.PROTECTED_DENY_PATTERNS:
+                        self.assertIn(pat, bdata["permissions"]["deny"])
+                    self.assertIn("Read(//**/custom-secret.txt)", bdata["permissions"]["deny"])
+                finally:
+                    os.unlink(basalt_path)
+
     def test_run_provider_prompt_plumbs_add_dir_settings_and_default_mode_mapping(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = pathlib.Path(tmp)
@@ -423,28 +440,29 @@ class ProviderAndWorkerPlumbingTests(unittest.TestCase):
                 self.assertIn("--add-dir", c_cmd)
                 self.assertEqual(c_cmd[c_cmd.index("--add-dir") + 1], norm_extra)
 
-                # 2. Ollama (local-qwen): passes --settings with merged perms & cleans up temp file + --add-dir
-                captured_ollama = []
+                # 2. Local Basalt (CCR route): passes --settings with merged perms & cleans up temp file + --add-dir
+                captured_basalt = []
 
-                def fake_stream_ollama(cmd, cwd, env, timeout, input_text=None, on_event=None, stop_event=None):
+                def fake_stream_basalt(cmd, cwd, env, timeout, input_text=None, on_event=None, stop_event=None):
                     settings_path = cmd[cmd.index("--settings") + 1]
                     settings_json = json.loads(pathlib.Path(settings_path).read_text(encoding="utf-8"))
-                    captured_ollama.append((list(cmd), settings_path, settings_json))
+                    captured_basalt.append((list(cmd), settings_path, settings_json))
                     return True, "ok", None, None
 
-                with mock.patch.object(pathlib.Path, "home", return_value=tmp_path), \
-                     mock.patch.object(_providers, "_find_claude_bin", return_value="claude"), \
-                     mock.patch.object(_providers, "_run_streaming_subprocess", side_effect=fake_stream_ollama):
+                with mock.patch.object(_providers, "_find_ccr_wrapper", return_value="/fake/ccr"), \
+                     mock.patch.object(_providers, "_run_streaming_subprocess", side_effect=fake_stream_basalt):
                     _providers.run_provider_prompt(
-                        "local-qwen", "hi", str(cwd_dir), permission_mode="auto", on_event=lambda _e: None
+                        "local-basalt", "hi", str(cwd_dir), permission_mode="auto", on_event=lambda _e: None
                     )
-                o_cmd, o_settings_path, o_settings_json = captured_ollama[0]
+                o_cmd, o_settings_path, o_settings_json = captured_basalt[0]
+                self.assertEqual(o_cmd[o_cmd.index("--model") + 1], "basalt/qwen4-35b-a3b")
                 self.assertEqual(o_cmd[o_cmd.index("--permission-mode") + 1], "auto")
                 self.assertIn("--add-dir", o_cmd)
                 self.assertEqual(o_cmd[o_cmd.index("--add-dir") + 1], norm_extra)
                 self.assertIn("Bash(git diff:*)", o_settings_json["permissions"]["allow"])
                 self.assertIn("Read(//**/.env)", o_settings_json["permissions"]["deny"])
-                self.assertNotIn("env", o_settings_json)
+                self.assertNotIn("LEAK_CHECK", json.dumps(o_settings_json))
+                self.assertEqual(o_settings_json["env"]["ANTHROPIC_MODEL"], "basalt/qwen4-35b-a3b")
                 self.assertFalse(pathlib.Path(o_settings_path).exists())
 
                 # 3. CCR (deepseek): passes --settings + --add-dir + cleans up temp file
@@ -486,7 +504,7 @@ class ProviderAndWorkerPlumbingTests(unittest.TestCase):
                 self.assertIn("--add-dir", a_cmd)
                 self.assertEqual(a_cmd[a_cmd.index("--add-dir") + 1], norm_extra)
 
-    def test_warm_worker_and_agy_spawn_plumb_add_dir_and_ollama_settings(self):
+    def test_warm_worker_and_agy_spawn_plumb_add_dir_and_basalt_settings(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = pathlib.Path(tmp)
             user_cfg = tmp_path / "settings.json"
@@ -521,6 +539,7 @@ class ProviderAndWorkerPlumbingTests(unittest.TestCase):
             with mock.patch.object(pathlib.Path, "home", return_value=tmp_path), \
                  mock.patch.object(_permissions, "CLAUDE_USER_SETTINGS_PATH", user_cfg), \
                  mock.patch.object(_server, "RUNS_DIR", runs_dir), \
+                 mock.patch.object(_server, "_find_ccr_wrapper", return_value=str(tmp_path / "ccr-wrapper.cmd")), \
                  mock.patch.object(_server, "_find_claude_exe", return_value="claude"):
                 seen_cmds = []
 
@@ -528,14 +547,14 @@ class ProviderAndWorkerPlumbingTests(unittest.TestCase):
                     seen_cmds.append(list(cmd))
                     return _DummyProc()
 
-                # WarmWorker for Ollama (local-qwen) with default -> acceptEdits + --settings + --add-dir
+                # WarmWorker for local Basalt with default -> acceptEdits + --settings + --add-dir
                 with mock.patch("subprocess.Popen", side_effect=fake_popen):
                     w = _server._WarmWorker(
                         session_key="harness:r1",
                         source="harness",
                         session_id="11111111-2222-3333-4444-555555555555",
                         cwd=str(cwd_dir),
-                        model="local-qwen",
+                        model="local-basalt",
                         permission_mode="default",
                         run_id="r1",
                     )
@@ -547,6 +566,7 @@ class ProviderAndWorkerPlumbingTests(unittest.TestCase):
                         time.sleep(0.02)
 
                 cmd0 = seen_cmds[0]
+                self.assertEqual(cmd0[cmd0.index("--model") + 1], "basalt/qwen4-35b-a3b")
                 self.assertEqual(cmd0[cmd0.index("--permission-mode") + 1], "acceptEdits")
                 self.assertIn("--settings", cmd0)
                 self.assertIn("--add-dir", cmd0)
@@ -1217,7 +1237,7 @@ class SecurityAndRuntimeHardeningTests(unittest.TestCase):
                 source="harness",
                 session_id="11111111-2222-3333-4444-555555555555",
                 cwd=str(tmp_path),
-                model="local-qwen",
+                model="local-basalt",
                 add_dirs=(),
                 permissions_fingerprint="fp",
             )

@@ -6,7 +6,7 @@ Solves the multi-provider skill discovery gap once and for all by treating
 syncing validated skills (plus the Antigravity plugin manifest & standing
 rules) to every active agent runtime on the machine:
 
-- Claude Code (and CCR / Ollama via Claude CLI): ``~/.claude/skills/<name>/``
+- Claude Code (and CCR / Basalt / vLLM via Claude CLI): ``~/.claude/skills/<name>/``
 - Antigravity (``agy`` / Neon / Gemini):         ``~/.gemini/config/plugins/wolfepack/``
 - Codex CLI (``codex`` / OpenAI):                ``~/.codex/skills/<name>/`` (auto when ``~/.codex`` exists)
 

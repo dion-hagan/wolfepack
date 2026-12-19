@@ -29,7 +29,7 @@ Because long previews fade cleanly on the right edge, **front-load the status cu
 
 ## How to set a preview
 
-WolfeDen automatically exports `WOLFEDEN_THREAD_ID` and `WOLFEDEN_URL` into every launched agent environment (Claude, CCR, Ollama, Antigravity `agy`, Codex, Gemini, `howl run`).
+WolfeDen automatically exports `WOLFEDEN_THREAD_ID` and `WOLFEDEN_URL` into every launched agent environment (Claude, CCR, Basalt / vLLM, Antigravity `agy`, Codex, Gemini, `howl run`).
 
 ### Recommended: cross-platform Python helper (`scripts/set-preview.py`)
 

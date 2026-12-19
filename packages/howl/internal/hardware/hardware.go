@@ -104,11 +104,9 @@ func Recommend(specs Specs, workload, preferred string, weeklyBudgetUSD float64)
 		pref = "claude"
 	}
 
-	scoutModel := "local-vllm (Qwen4-35B-A3B, $0)"
-	if specs.VRAMGB < 20 && specs.VRAMGB >= 10 {
-		scoutModel = "ollama/qwen3:14b ($0)"
-	} else if specs.VRAMGB < 10 {
-		scoutModel = "deepseek (DeepSeek-V4.1-Flash, ~$0.05/M)"
+	scoutModel := "deepseek (DeepSeek-V4.1-Flash, ~$0.05/M)"
+	if specs.VRAMGB >= 20 {
+		scoutModel = "local-basalt (Qwen4-35B-A3B, $0)"
 	}
 
 	rec := PackRecommendation{
@@ -123,17 +121,18 @@ func Recommend(specs Specs, workload, preferred string, weeklyBudgetUSD float64)
 	switch pref {
 	case "local_only":
 		rec.Headline = "Zero-Spend Local Pack"
-		rec.Summary = "100% local open-weights execution using your workstation GPU."
+		rec.Summary = "100% local open-weights execution using Basalt (:8085) and vLLM (:8100)."
 		if specs.VRAMGB >= 24 {
-			rec.Slots["alpha"] = "local-vllm (Qwen4-35B-A3B)"
-			rec.Slots["beta"] = "local-vllm (Qwen4-35B-A3B)"
-			rec.Slots["pup"] = "local-vllm (Qwen4-35B-A3B)"
-			rec.Slots["reviewer"] = "local-qwen (Qwen4-35B-A3B)"
+			rec.Slots["alpha"] = "local-basalt (Qwen4-35B-A3B)"
+			rec.Slots["beta"] = "local-basalt (Qwen4-35B-A3B)"
+			rec.Slots["pup"] = "local-basalt (Qwen4-35B-A3B)"
+			rec.Slots["reviewer"] = "local-vllm (Qwen4-35B-A3B)"
 		} else {
-			rec.Slots["alpha"] = "ollama/qwen3:14b"
-			rec.Slots["beta"] = "ollama/qwen3:14b"
-			rec.Slots["pup"] = "ollama/qwen3:8b"
-			rec.Slots["reviewer"] = "ollama/qwen3:14b"
+			rec.Summary = "Local-only requested with <24 GB VRAM; Qwen4-35B-A3B requires 24+ GB VRAM (consider OpenRouter low-cost models if it does not fit)."
+			rec.Slots["alpha"] = "local-basalt (Qwen4-35B-A3B)"
+			rec.Slots["beta"] = "local-basalt (Qwen4-35B-A3B)"
+			rec.Slots["pup"] = "local-vllm (Qwen4-35B-A3B)"
+			rec.Slots["reviewer"] = "local-vllm (Qwen4-35B-A3B)"
 		}
 		rec.EstimatedCost = "$0/wk (local electricity only)"
 	case "codex":

@@ -338,7 +338,7 @@ func numVal(v interface{}) float64 {
 }
 
 var (
-	validCustomModelRe = regexp.MustCompile(`^(OpenRouter/[A-Za-z0-9._-]+/[A-Za-z0-9._:-]+(\[1m\])?|ollama/[A-Za-z0-9._:-]+|vLLM/[A-Za-z0-9._:-]+|basalt/[A-Za-z0-9._:-]+|Basalt/[A-Za-z0-9._:-]+|Qwen4-35B-A3B-NVFP4|qwen4-35b-a3b-nvfp4)$`)
+	validCustomModelRe = regexp.MustCompile(`^(OpenRouter/[A-Za-z0-9._-]+/[A-Za-z0-9._:-]+(\[1m\])?|vLLM/[A-Za-z0-9._:-]+|basalt/[A-Za-z0-9._:-]+|Basalt/[A-Za-z0-9._:-]+|Qwen4-35B-A3B-NVFP4|qwen4-35b-a3b-nvfp4)$`)
 	validPerms         = map[string]bool{"acceptEdits": true, "plan": true, "default": true}
 	validRoles         = map[string]bool{"": true, "alpha": true, "beta": true, "pup": true, "reviewer": true, "wolfe": true, "manager": true, "worker": true}
 	validEfforts       = map[string]bool{"": true, "low": true, "medium": true, "high": true, "xhigh": true, "max": true}
@@ -365,12 +365,11 @@ type Options struct {
 	ExtraAllowedTools []string
 
 	// Paths overrides (auto-resolved if empty).
-	RepoRoot     string
-	ClaudeHome   string
-	RunsDir      string
-	WolfedenCfg  string
-	LocalQwenDir string
-	CCRBinary    string
+	RepoRoot    string
+	ClaudeHome  string
+	RunsDir     string
+	WolfedenCfg string
+	CCRBinary   string
 }
 
 // Meta mirrors <RunId>.meta.json expected by WolfeDen server.py.
@@ -413,7 +412,7 @@ type Result struct {
 	Duration   time.Duration
 }
 
-// IsValidModel checks whether model is a built-in alias or valid OpenRouter/ollama/vLLM route.
+// IsValidModel checks whether model is a built-in alias or valid OpenRouter/basalt/vLLM route.
 func IsValidModel(model string) bool {
 	if _, ok := config.BuiltinRouteKeys[model]; ok {
 		return true
@@ -476,16 +475,16 @@ func ApplyGuardrails(model, perm, role, label string, explicitModel, forceModel,
 		case roleLow == "beta" || roleLow == "manager":
 			dec.Warnings = append(dec.Warnings,
 				fmt.Sprintf("[low-spend] Betas should remain idle in Alpha-gated Low-Spend Mode (only <=10-line handoffs for WIP). Routing %s -> glm-pro (plan).", origModel))
-			if dec.Model != "local-vllm" && dec.Model != "local-basalt" && dec.Model != "local-qwen" {
+			if dec.Model != "local-vllm" && dec.Model != "local-basalt" {
 				dec.Model = "glm-pro"
 			}
 			dec.PermissionMode = "plan"
 		case dec.PermissionMode == "plan":
-			if dec.Model != "local-vllm" && dec.Model != "local-basalt" && dec.Model != "local-qwen" && dec.Model != "glm-pro" {
+			if dec.Model != "local-vllm" && dec.Model != "local-basalt" && dec.Model != "glm-pro" {
 				dec.Model = "local-vllm"
 			}
 		default:
-			if dec.Model == "local-vllm" || dec.Model == "local-basalt" || dec.Model == "local-qwen" {
+			if dec.Model == "local-vllm" || dec.Model == "local-basalt" {
 				dec.Warnings = append(dec.Warnings,
 					fmt.Sprintf("[low-spend] Qwen4 (%s) is read-only/tests only in Low-Spend Mode; routing build -> deepseek (pass --force-model to bypass).", dec.Model))
 				dec.Model = "deepseek"
@@ -526,7 +525,7 @@ func Run(opts Options) (Result, error) {
 		opts.Model = "deepseek"
 	}
 	if !IsValidModel(opts.Model) {
-		return res, fmt.Errorf("invalid --model %q: expected deepseek|glm|glm-pro|local-vllm|local-basalt|local-qwen|antigravity-*|codex-* or OpenRouter/<org>/<model>", opts.Model)
+		return res, fmt.Errorf("invalid --model %q: expected deepseek|glm|glm-pro|local-vllm|local-basalt|antigravity-*|codex-* or OpenRouter/<org>/<model>", opts.Model)
 	}
 	if opts.PermissionMode == "" {
 		opts.PermissionMode = "acceptEdits"
@@ -581,9 +580,6 @@ func Run(opts Options) (Result, error) {
 	}
 	if opts.WolfedenCfg != "" {
 		paths.WolfedenCfg = opts.WolfedenCfg
-	}
-	if opts.LocalQwenDir != "" {
-		paths.LocalQwenDir = opts.LocalQwenDir
 	}
 	if opts.CCRBinary != "" {
 		paths.CCRCmd = opts.CCRBinary
@@ -716,9 +712,6 @@ func Run(opts Options) (Result, error) {
 	}
 
 	tag := dec.ResolvedModel
-	if opts.Model == "local-qwen" {
-		tag = dec.ResolvedModel + " (local-qwen)"
-	}
 	fmt.Fprintf(os.Stderr, "%s\n", t.Cyan.Render(fmt.Sprintf("[howl] model=%s mode=%s cwd=%s", tag, opts.PermissionMode, opts.Cwd)))
 
 	startTime := time.Now()
@@ -846,46 +839,18 @@ func newStreamState() *streamState {
 }
 
 func invokeWorkerCLI(paths config.Paths, opts Options, resolvedModel, promptBody string, cliArgs []string, metaPath, eventsPath string, meta *Meta, state *streamState) int {
+	if paths.CCRCmd == "" {
+		errMsg := "CCR wrapper not found. Install Claude Code Router (`npm install -g @musistudio/claude-code-router`) and configure your OpenRouter profile first."
+		_ = appendStderrEvent(eventsPath, errMsg)
+		fmt.Fprintln(os.Stderr, errMsg)
+		return 2
+	}
+	fullArgs := append([]string{"--model", resolvedModel}, cliArgs...)
 	var cmd *exec.Cmd
-	isOllama := opts.Model == "local-qwen" || strings.HasPrefix(opts.Model, "ollama/")
-
-	if isOllama {
-		_ = os.MkdirAll(paths.LocalQwenDir, 0o755)
-		claudeBin := config.LookPathSimple("claude")
-		if claudeBin == "" {
-			errMsg := "claude CLI not found on PATH; install @anthropic-ai/claude-code first"
-			_ = appendStderrEvent(eventsPath, errMsg)
-			fmt.Fprintln(os.Stderr, errMsg)
-			return 2
-		}
-		ollamaTag := strings.TrimPrefix(resolvedModel, "ollama/")
-		if ollamaTag == "" {
-			ollamaTag = "qwen4:35b-a3b"
-		}
-		fullArgs := append([]string{"--model", ollamaTag}, cliArgs...)
-		cmd = exec.Command(claudeBin, fullArgs...)
-		env := filterEnv(os.Environ(), "ANTHROPIC_API_KEY")
-		env = append(env,
-			"ANTHROPIC_BASE_URL=http://127.0.0.1:11434",
-			"ANTHROPIC_AUTH_TOKEN=ollama",
-			"ANTHROPIC_API_KEY=",
-			"CLAUDE_CONFIG_DIR="+paths.LocalQwenDir,
-			"CLAUDE_CODE_MAX_CONTEXT_TOKENS=60000",
-		)
-		cmd.Env = env
+	if runtime.GOOS == "windows" && strings.HasSuffix(strings.ToLower(paths.CCRCmd), ".cmd") {
+		cmd = exec.Command("cmd.exe", append([]string{"/c", paths.CCRCmd}, fullArgs...)...)
 	} else {
-		if paths.CCRCmd == "" {
-			errMsg := "CCR wrapper not found. Install Claude Code Router (`npm install -g @musistudio/claude-code-router`) and configure your OpenRouter profile first."
-			_ = appendStderrEvent(eventsPath, errMsg)
-			fmt.Fprintln(os.Stderr, errMsg)
-			return 2
-		}
-		fullArgs := append([]string{"--model", resolvedModel}, cliArgs...)
-		if runtime.GOOS == "windows" && strings.HasSuffix(strings.ToLower(paths.CCRCmd), ".cmd") {
-			cmd = exec.Command("cmd.exe", append([]string{"/c", paths.CCRCmd}, fullArgs...)...)
-		} else {
-			cmd = exec.Command(paths.CCRCmd, fullArgs...)
-		}
+		cmd = exec.Command(paths.CCRCmd, fullArgs...)
 	}
 
 	cmd.Dir = opts.Cwd
@@ -1241,17 +1206,6 @@ func gitShortStatus(cwd string) string {
 		return ""
 	}
 	return strings.TrimSpace(out.String())
-}
-
-func filterEnv(env []string, dropKey string) []string {
-	prefix := dropKey + "="
-	out := make([]string, 0, len(env))
-	for _, kv := range env {
-		if !strings.HasPrefix(strings.ToUpper(kv), strings.ToUpper(prefix)) {
-			out = append(out, kv)
-		}
-	}
-	return out
 }
 
 func isoNow() string {

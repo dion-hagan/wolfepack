@@ -9,7 +9,7 @@
 > **The stack**
 > - **WolfePack (root)** — The operating playbook, role briefs, Trello kanban workflow, cost discipline, and safe-to-merge checklists across **Alpha**, **Beta**, and **Pup** tiers.
 > - **[`howl`](packages/howl/)** — The cross-platform Go CLI (`howl setup`, `howl run`, `howl den`, `howl doctor`, `howl update`, `howl glossary`) — one pre-compiled binary for **Linux, macOS, and Windows** with SemVer release channels (`stable`, `beta`, `latest`).
-> - **[`packrun`](packages/packrun/)** — The multi-provider execution layer routing tasks across **Claude**, **Antigravity (Gemini)**, **Codex**, budget cloud models (**DeepSeek**, **GLM-5.4** via OpenRouter/CCR), and your local GPU (**Qwen4** via Ollama / vLLM), cutting flagship API overages by ~70–90%.
+> - **[`packrun`](packages/packrun/)** — The multi-provider execution layer routing tasks across **Claude**, **Antigravity (Gemini)**, **Codex**, budget cloud models (**DeepSeek**, **GLM-5.4** via OpenRouter/CCR), and your local GPU (**Qwen4** via Basalt / vLLM), cutting flagship API overages by ~70–90%.
 > - **[`WolfeDen`](packages/wolfeden/)** — Your local web command center (`http://127.0.0.1:4100`) to organize work by **Project**, watch every **Alpha**, **Beta**, and **Pup** thread live, and jump straight into any conversation (with optional remote access).
 >
 > **Built to run like a company**
@@ -31,7 +31,7 @@ Download the pre-compiled binary from [GitHub Releases](https://github.com/dion-
 
 ```bash
 howl setup       # Interactive cozy 7-act walkthrough + hardware advisor
-howl doctor      # Check tools, GPU/VRAM, live ports (:4100/:3456/:8100/:11434)
+howl doctor      # Check tools, GPU/VRAM, live ports (:4100/:3456/:8085/:8100)
 howl den open    # Launch WolfeDen at http://127.0.0.1:4100
 howl glossary    # Plain-English Jargon Decoder cards
 ```
@@ -88,7 +88,7 @@ Useful agent flags: `--agent --dry-run` (inspect without modifying files), `--ag
      domain teams   |                                |  bounded tasks
                     v                                v  (packrun)
   +-------------------------+    +-----------------------------------+
-  | Beta Agents             |    | packrun Pups (CCR / Ollama / vLLM)|
+  | Beta Agents             |    | packrun Pups (CCR / Basalt / vLLM)|
   | (Domain Managers)       |    | DeepSeek / GLM-5.4 / Local Qwen4  |
   +-------------------------+    +--+----------------+---------------+
                                     |                |
@@ -125,7 +125,7 @@ Useful agent flags: `--agent --dry-run` (inspect without modifying files), `--ag
   ```
 - **CCR (Claude Code Router):** A local translator on port `3456`. Claude Code speaks Anthropic's API; CCR translates that so `packrun` Pups can run on **OpenRouter** (DeepSeek / GLM) or local **vLLM** — while leaving your vanilla `claude` command untouched on your Claude Pro/Max subscription.
 - **Context / Quantization / MoE (for local GPUs):**
-  - **Context Window:** Working memory size (agents need `64k–131k+` tokens; Ollama defaults to `4k–8k` unless configured via `packages/packrun/start-ollama-64k.ps1`).
+  - **Context Window:** Working memory size (agents need `64k–131k+` tokens; `packages/packrun/start-vllm.ps1` runs 64k and Basalt defaults to 256k).
   - **Quantization (`4-bit` / `NVFP4`):** Shrinks model weights ~4× so smart models fit in `32 GB` VRAM with minimal quality loss.
   - **MoE (Mixture-of-Experts):** E.g. `Qwen4-35B-A3B` stores `35B` parameters of knowledge, but only activates `~3.8B` per token — big-model smarts at small-model speed.
 
@@ -172,9 +172,8 @@ wolfepack/
   LICENSE                    MIT
   packages/
     howl/                    cross-platform Go CLI (`howl run`, `setup`, `den`, `doctor`, `update`)
-    packrun/                 Pup execution harness (OpenRouter + Ollama + vLLM)
+    packrun/                 Pup execution harness (OpenRouter + Basalt + vLLM)
       packrun.ps1            PowerShell Pup fallback (also driven via `howl run`)
-      start-ollama-64k.ps1   sets 64k context + q8_0 KV cache for Ollama
       start-vllm.ps1         runs Qwen4-35B-A3B-NVFP4 on :8100 w/ 64k context
       docker-compose.vllm.yml
       assets/packrun-cover.jpg
@@ -190,7 +189,7 @@ wolfepack/
       assets/                pixel-art covers, wolf favicon/PWA icons & UI screenshots
   agents/                    wolfe.md, worker-brief.md, reviewer-briefs.md, manager-brief.md
   skills/                    trello-dispatch, trello-card, incident-watch, delegate-worker, init, thread-preview
-  scripts/                   build-howl.ps1/.sh (6-target Go builds), set-preview.py, update.py, release.py
+  scripts/                   build-howl.ps1/.sh (6-target Go builds), start-basalt.ps1 (Basalt on :8085), set-preview.py, update.py, release.py
   docs/                      workflow, trello-board, merging, teams-and-models, assets/guide-*.png
   knowledge/                 knowledge bank by area (management, operations, agent craft)
   hooks/                     block-python-stdin.py (Windows PreToolUse safety hook)
@@ -215,7 +214,7 @@ Open **`http://127.0.0.1:4100`** (or install it as a standalone desktop PWA) —
 - **Warm Conversations & 1-Click Handoff:** Watch **Alpha, Beta,** and **`packrun` Pup** threads live over persistent warm streams with prompt caching, live **`% ctx` meter**, and 1-click **Compact & Handoff** when context approaches `45-55%`.
 - **Multi-Provider Pack Profiles:** Switch seamlessly between **Claude**, **Neon (Antigravity)**, **Codex (GPT)**, or custom mixed packs with `Isolated` / `All packs` sidebar filtering and automatic Limit Failover.
 - **Alpha Roster, `/init` & Alpha-to-Alpha Councils:** Spawn custom Alphas via `+ New Agent` or [`/init`](skills/init/SKILL.md) (with manual or self-chosen identity), route cross-Alpha checks with `@<handle>`, and convene multi-round **Councils**.
-- **Smart Pack Advisor & Usage Economics:** Auto-detect your GPU/VRAM/RAM/CPU and pick the best frontier models across your entire CCR / OpenRouter catalog + local Ollama / vLLM runtime for your weekly or monthly budget (`python setup.py --recommend`), while comparing live savings vs. raw Cloud API costs in **Usage**.
+- **Smart Pack Advisor & Usage Economics:** Auto-detect your GPU/VRAM/RAM/CPU and pick the best frontier models across your entire CCR / OpenRouter catalog + local Basalt / vLLM runtime for your weekly or monthly budget (`python setup.py --recommend`), while comparing live savings vs. raw Cloud API costs in **Usage**.
 - **SemVer Release Channels:** Choose **`stable`**, **`beta`**, or **`latest`** release channels in **Settings** (`v1.0.0`).
 
 ![WolfeDen Threads & Pack Switcher view](docs/assets/guide-threads.png)

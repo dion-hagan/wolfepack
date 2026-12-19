@@ -25,7 +25,6 @@ func TestResolveModel2026Frontier(t *testing.T) {
 		"codex-mini":               "OpenRouter/openai/gpt-6-luna",
 		"local-vllm":               "vLLM/qwen4-35b-a3b",
 		"local-basalt":             "basalt/qwen4-35b-a3b",
-		"local-qwen":               "ollama/qwen4:35b-a3b",
 		"OpenRouter/x-ai/grok-4.7": "OpenRouter/x-ai/grok-4.7",
 	}
 	for in, want := range cases {
@@ -38,6 +37,38 @@ func TestResolveModel2026Frontier(t *testing.T) {
 	}
 	if IsValidModel("invalid model space") {
 		t.Errorf("expected invalid model string to be rejected")
+	}
+}
+
+// Ollama support is gone: the local-qwen alias and every ollama/* route must
+// fail validation, and Run must reject them at the --model gate before any
+// worker CLI is spawned.
+func TestOllamaRoutesRejected(t *testing.T) {
+	for _, model := range []string{"local-qwen", "ollama/qwen4:35b-a3b", "ollama/qwen3:14b", "ollama/qwen3:8b"} {
+		if IsValidModel(model) {
+			t.Errorf("expected IsValidModel(%q) = false after Ollama removal", model)
+		}
+	}
+	for _, model := range []string{"local-qwen", "ollama/qwen4:35b-a3b"} {
+		res, err := Run(Options{Model: model, Task: "never executed"})
+		if err == nil {
+			t.Fatalf("expected Run to reject --model %q", model)
+		}
+		if res.ExitCode != 1 {
+			t.Errorf("expected exit code 1 for %q, got %d", model, res.ExitCode)
+		}
+		if !strings.Contains(err.Error(), "invalid --model") {
+			t.Errorf("expected an invalid --model error for %q, got %v", model, err)
+		}
+		// Only the hint list matters here: the message echoes the rejected
+		// model name itself, so inspect the part after "expected ".
+		hint := err.Error()
+		if idx := strings.Index(hint, "expected "); idx >= 0 {
+			hint = hint[idx:]
+		}
+		if strings.Contains(hint, "local-qwen") || strings.Contains(hint, "ollama") {
+			t.Errorf("the invalid --model hint must not advertise Ollama routes: %v", err)
+		}
 	}
 }
 

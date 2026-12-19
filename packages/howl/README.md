@@ -12,11 +12,11 @@ Historically, WolfePack relied on separate PowerShell (`packrun.ps1`, `install.p
 | Command | Purpose |
 | --- | --- |
 | `howl` | Warm cozy wolf banner + quick command guide |
-| `howl run` | Dispatch a bounded Pup task (`deepseek`, `glm`, `glm-pro`, `local-vllm`, `local-qwen`, `codex-gpt`, `antigravity-pro`, etc.), stream live NDJSON logs for WolfeDen, and enforce Low-Spend & Maintenance guardrails |
+| `howl run` | Dispatch a bounded Pup task (`deepseek`, `glm`, `glm-pro`, `local-basalt`, `local-vllm`, `codex-gpt`, `antigravity-pro`, etc.), stream live NDJSON logs for WolfeDen, and enforce Low-Spend & Maintenance guardrails |
 | `howl setup` | Cozy interactive setup wizard (or `--agent` structured JSON mode, `--demo`, `--check`, `--recommend`) |
 | `howl install` | SHA-256 safe installer for `CLAUDE.md`, `skills/*`, `wolfepack.config.yaml` (never overwritten), and the `howl` binary itself |
 | `howl den [start\|open\|stop\|status]` | Manage the local WolfeDen web UI (`http://127.0.0.1:4100`) and Edge/Chrome app window |
-| `howl doctor [--json]` | Inspect OS/CPU/GPU/VRAM hardware, installed tools (`git`, `gh`, `claude`, `ccr`, `ollama`), and live ports (`:4100`, `:3456`, `:8100`, `:11434`) |
+| `howl doctor [--json]` | Inspect OS/CPU/GPU/VRAM hardware, installed tools (`git`, `gh`, `claude`, `ccr`), and live ports (`:4100`, `:3456`, `:8085`, `:8100`) |
 | `howl update [--channel stable\|beta\|latest] [--apply]` | Check or safely apply SemVer updates and re-sync installed skills |
 | `howl glossary` | Print plain-English Jargon Decoder cards |
 | `howl version [--json]` | Show version, git commit, build date, OS, and arch |

@@ -865,7 +865,7 @@ def get_effective_additional_dirs(cwd=None, extra_dirs=None, user_path=None, max
 
 
 def build_merged_permissions_settings(base_env=None, cwd=None, user_path=None) -> dict:
-    """Build merged permissions settings payload for CCR/Ollama without leaking user env secrets."""
+    """Build merged permissions settings payload for CCR/local without leaking user env secrets."""
     u_path = pathlib.Path(user_path) if user_path is not None else CLAUDE_USER_SETTINGS_PATH
     u_data, _ = _read_json_dict_safe(u_path)
     u_allow, u_deny, _ = _extract_permissions_lists(u_data)

@@ -30,7 +30,6 @@ var BuiltinRouteKeys = map[string]string{
 	"codex-mini":             "OpenRouter/openai/gpt-6-luna",
 	"local-vllm":             "vLLM/qwen4-35b-a3b",
 	"local-basalt":           "basalt/qwen4-35b-a3b",
-	"local-qwen":             "ollama/qwen4:35b-a3b",
 }
 
 // BasaltBaseURL resolves the Basalt server root: WOLFEPACK_BASALT_URL, then
@@ -87,7 +86,6 @@ type Paths struct {
 	RunsDir        string
 	WolfedenCfg    string
 	ProfilesCfg    string
-	LocalQwenDir   string
 	HowlInstallBin string
 	CCRCmd         string
 }
@@ -133,7 +131,6 @@ func ResolvePaths(repoOverride, claudeHomeOverride string) (Paths, error) {
 		RunsDir:        runsDir,
 		WolfedenCfg:    filepath.Join(claudeHome, "wolfeden.json"),
 		ProfilesCfg:    filepath.Join(claudeHome, "wolfeden-profiles.json"),
-		LocalQwenDir:   filepath.Join(claudeHome, "worker-profiles", "local-qwen"),
 		HowlInstallBin: filepath.Join(installDir, binName),
 		CCRCmd:         FindCCRBinary(),
 	}, nil

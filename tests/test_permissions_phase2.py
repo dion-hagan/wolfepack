@@ -362,7 +362,7 @@ class ApprovalRegistryAndReaperTests(unittest.TestCase):
 
 
 class LaunchFlagScopeTests(unittest.TestCase):
-    def test_warm_worker_passes_stdio_prompt_tool_for_claude_ollama_ccr_and_not_bypass(self):
+    def test_warm_worker_passes_stdio_prompt_tool_for_claude_basalt_ccr_and_not_bypass(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = pathlib.Path(tmp)
             cwd = tmp_path / "repo"
@@ -403,12 +403,12 @@ class LaunchFlagScopeTests(unittest.TestCase):
                 self.assertIn("--permission-prompt-tool=stdio", captured[-1])
                 w2.stop()
 
-                # 3. Ollama (local-qwen) warm worker
-                with mock.patch.object(pathlib.Path, "home", return_value=tmp_path):
-                    w3 = _server._WarmWorker("harness:r2", "harness", "11111111-2222-3333-4444-555555555555", str(cwd), model="local-qwen", permission_mode="acceptEdits")
-                    w3.start()
-                    self.assertIn("--permission-prompt-tool=stdio", captured[-1])
-                    w3.stop()
+                # 3. Local Basalt (harness CCR route) warm worker
+                w3 = _server._WarmWorker("harness:r2", "harness", "11111111-2222-3333-4444-555555555555", str(cwd), model="local-basalt", permission_mode="acceptEdits")
+                w3.start()
+                self.assertIn("--permission-prompt-tool=stdio", captured[-1])
+                self.assertIn("basalt/qwen4-35b-a3b", captured[-1])
+                w3.stop()
 
                 # 4. CCR (deepseek) warm worker
                 w4 = _server._WarmWorker("harness:r3", "harness", "11111111-2222-3333-4444-555555555555", str(cwd), model="deepseek", permission_mode="acceptEdits")

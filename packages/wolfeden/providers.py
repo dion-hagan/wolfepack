@@ -47,7 +47,6 @@ DEFAULT_ROUTING_POLICY = {
         "OpenRouter/deepseek/deepseek-v4.1-flash",
         "basalt/qwen4-35b-a3b",
         "vLLM/qwen4-35b-a3b",
-        "ollama/qwen4:35b-a3b",
     ],
 }
 
@@ -73,7 +72,6 @@ PROVIDER_ORDER = (
     "openrouter",
     "local-basalt",
     "local-vllm",
-    "local-qwen",
 )
 
 PROVIDER_LABELS = {
@@ -83,7 +81,6 @@ PROVIDER_LABELS = {
     "openrouter": "OpenRouter (CCR)",
     "local-basalt": "Local Basalt",
     "local-vllm": "Local vLLM",
-    "local-qwen": "Local Ollama",
 }
 
 PROVIDER_MODELS = {
@@ -240,16 +237,6 @@ PROVIDER_MODELS = {
         "is_local": True,
         "is_subscription": False,
     },
-    "local-qwen": {
-        "id": "local-qwen",
-        "label": "Local Ollama (Qwen4 35B-A3B)",
-        "provider_id": "local-qwen",
-        "family": "qwen",
-        "openrouter_model": "ollama/qwen4:35b-a3b",
-        "context_window": 65_536,
-        "is_local": True,
-        "is_subscription": False,
-    },
 }
 
 DEFAULT_PROFILES = [
@@ -333,7 +320,7 @@ _FAILOVER_MODEL_MAP = {
 _BUILTIN_BY_ID = {p["id"]: p for p in DEFAULT_PROFILES}
 _PROFILE_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$")
 _DYNAMIC_MODEL_RE = re.compile(
-    r"^(?:OpenRouter/[A-Za-z0-9._-]+/[A-Za-z0-9._:-]+(?:\[1m\])?|ollama/[A-Za-z0-9._:-]+|vLLM/[A-Za-z0-9._:-]+|basalt/[A-Za-z0-9._:-]+|Basalt/[A-Za-z0-9._:-]+|Qwen4-35B-A3B-NVFP4|qwen4-35b-a3b-nvfp4)$"
+    r"^(?:OpenRouter/[A-Za-z0-9._-]+/[A-Za-z0-9._:-]+(?:\[1m\])?|vLLM/[A-Za-z0-9._:-]+|basalt/[A-Za-z0-9._:-]+|Basalt/[A-Za-z0-9._:-]+|Qwen4-35B-A3B-NVFP4|qwen4-35b-a3b-nvfp4)$"
 )
 
 
@@ -347,7 +334,6 @@ _PROFILES_LOCK = threading.Lock()
 _CREATE_NO_WINDOW = 0x08000000
 _LOCAL_PROBE_TIMEOUT_S = 0.4
 _VLLM_MODELS_URL = "http://127.0.0.1:8100/v1/models"
-_OLLAMA_TAGS_URL = "http://127.0.0.1:11434/api/tags"
 _BASALT_DEFAULT_URL = "http://127.0.0.1:8085"
 _BASALT_MODELS_URL = f"{_BASALT_DEFAULT_URL}/v1/models"
 # Basalt v0.9.0 serves both OpenAI-compatible endpoints (/v1/chat/completions,
@@ -671,12 +657,10 @@ def detect_providers(probe_local=True):
 
     if probe_local:
         vllm_ok, vllm_detail = _probe_http_json(_VLLM_MODELS_URL)
-        qwen_ok, qwen_detail = _probe_http_json(_OLLAMA_TAGS_URL)
         basalt_url = get_basalt_models_url()
         basalt_ok, basalt_detail = _probe_http_json(basalt_url)
     else:
         vllm_ok, vllm_detail = False, "Local probe skipped"
-        qwen_ok, qwen_detail = False, "Local probe skipped"
         basalt_url = get_basalt_models_url()
         basalt_ok, basalt_detail = False, "Local probe skipped"
 
@@ -725,15 +709,6 @@ def detect_providers(probe_local=True):
             "fallback_available": False,
             "transport": "http" if vllm_ok else "unavailable",
             "detail": vllm_detail,
-        },
-        "local-qwen": {
-            "id": "local-qwen",
-            "name": PROVIDER_LABELS["local-qwen"],
-            "available": qwen_ok,
-            "native_available": qwen_ok,
-            "fallback_available": False,
-            "transport": "http" if qwen_ok else "unavailable",
-            "detail": qwen_detail,
         },
         "local-basalt": {
             "id": "local-basalt",
@@ -1214,8 +1189,6 @@ def provider_for_model(model, resolved_model=None):
             return "local-basalt"
         if tok.startswith("vllm/") or tok == "local-vllm":
             return "local-vllm"
-        if tok.startswith("ollama/") or tok == "local-qwen" or tok.startswith("qwen4:"):
-            return "local-qwen"
         if tok.startswith("openrouter/google/") or tok.startswith("antigravity") or any(w in tok for w in ("gemini", "neon", "carbon", "argon", "hydrogen")):
             return "antigravity"
         if tok.startswith("openrouter/openai/") or tok.startswith("codex") or tok.startswith("gpt-") or any(w in tok for w in ("astra", "sol", "terra", "luna")):
@@ -1227,7 +1200,7 @@ def provider_for_model(model, resolved_model=None):
         return None
 
     # Prefer explicit routed targets when a generic Claude alias wraps OpenRouter/local models.
-    if r and (r.startswith("openrouter/") or r.startswith("vllm/") or r.startswith("ollama/") or r.startswith("basalt/")):
+    if r and (r.startswith("openrouter/") or r.startswith("vllm/") or r.startswith("basalt/")):
         routed = _from_token(r)
         if routed:
             return routed
@@ -1844,8 +1817,6 @@ def _strip_route_slug(route):
         text = text[len("OpenRouter/"):]
     elif text.startswith("vLLM/"):
         text = text[len("vLLM/"):]
-    elif text.startswith("ollama/"):
-        text = text[len("ollama/"):]
     if text.endswith("[1m]"):
         text = text[:-4]
     return text
@@ -1883,9 +1854,6 @@ def _local_health(route, local_status):
     if low == "local-vllm" or low.startswith("vllm/"):
         info = (local_status or {}).get("local-vllm") or {}
         return bool(info.get("available")), str(info.get("detail") or "vLLM unavailable")
-    if low == "local-qwen" or low.startswith("ollama/"):
-        info = (local_status or {}).get("local-qwen") or {}
-        return bool(info.get("available")), str(info.get("detail") or "Ollama unavailable")
     return False, "Not a local route"
 
 
@@ -1938,10 +1906,24 @@ def resolve_execution_route(
         }
 
     low_req = req.lower()
+    if low_req == "local-qwen" or low_req.startswith("ollama/"):
+        return _finish(
+            req, req, "blocked", "blocked", "Blocked", 2,
+            blocked=True,
+            reason="Ollama (local-qwen) is no longer supported; use local-basalt or local-vllm.",
+            steps=[
+                {
+                    "stage": 1,
+                    "name": "Ollama Route",
+                    "status": "blocked",
+                    "detail": "Ollama is no longer supported; use local-basalt or local-vllm.",
+                }
+            ],
+        )
     if (
-        req in ("local-vllm", "local-qwen", "local-basalt")
+        req in ("local-vllm", "local-basalt")
         or low_req == "qwen4-35b-a3b-nvfp4"
-        or req.startswith(("vLLM/", "ollama/"))
+        or req.startswith("vLLM/")
         or low_req.startswith("basalt/")
     ):
         ok_loc, loc_detail = _local_health(req, loc)
@@ -1952,12 +1934,7 @@ def resolve_execution_route(
                 req, req, "local_http", "local", req_label, 0,
                 steps=[{"stage": 1, "name": "Local GPU Endpoint", "status": "selected", "detail": loc_detail}],
             )
-        if is_basalt_req:
-            alts = ("local-vllm", "local-qwen")
-        elif "vllm" in low_req:
-            alts = ("local-basalt", "local-qwen")
-        else:
-            alts = ("local-basalt", "local-vllm")
+        alts = ("local-vllm",) if is_basalt_req else ("local-basalt",)
         for alt in alts:
             ok_alt, alt_detail = _local_health(alt, loc)
             if ok_alt:
@@ -2088,8 +2065,8 @@ def resolve_execution_route(
     candidates = list(pol["closest_model_order"])
     if fail_action == "fallback_local":
         candidates = (
-            [c for c in candidates if str(c).lower().startswith(("basalt/", "vllm/", "ollama/"))]
-            + ["basalt/qwen4-35b-a3b", "vLLM/qwen4-35b-a3b", "ollama/qwen4:35b-a3b"]
+            [c for c in candidates if str(c).lower().startswith(("basalt/", "vllm/"))]
+            + ["basalt/qwen4-35b-a3b", "vLLM/qwen4-35b-a3b"]
         )
     else:
         for p in (ccr or {}).get("providers") or []:
@@ -2116,7 +2093,7 @@ def resolve_execution_route(
                 picked_label = "OpenRouter API"
                 picked_detail = det_c
                 break
-        elif cand.lower().startswith(("basalt/", "vllm/", "ollama/")):
+        elif cand.lower().startswith(("basalt/", "vllm/")):
             ok_c, det_c = _local_health(cand, loc)
             if ok_c:
                 picked_route = cand
@@ -2457,58 +2434,6 @@ def run_provider_prompt(
                 cmd += ["--allowedTools", ",".join(eff_tools)]
             ok, text, err, sid = _run_claude_like(cmd, prompt)
             return _result(ok, text=text, transport="native", error=err, sid=sid)
-
-        if model == "local-qwen" or model.startswith("ollama/"):
-            claude_exe = _find_claude_bin()
-            if not claude_exe:
-                return _result(False, error="claude CLI not found for local-qwen adapter")
-            ollama_tag = model[len("ollama/"):] if model.startswith("ollama/") else "qwen4:35b-a3b"
-            local_cfg = pathlib.Path.home() / ".claude" / "worker-profiles" / "local-qwen"
-            local_cfg.mkdir(parents=True, exist_ok=True)
-            env["ANTHROPIC_BASE_URL"] = "http://127.0.0.1:11434"
-            env["ANTHROPIC_AUTH_TOKEN"] = "ollama"
-            env["ANTHROPIC_API_KEY"] = ""
-            env["CLAUDE_CONFIG_DIR"] = str(local_cfg)
-            env["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] = "60000"
-            cli_mode = _permissions.normalize_claude_cli_permission_mode(mode)
-            override_path = None
-            try:
-                override_path = _permissions.write_temp_permissions_settings(cwd=cwd)
-            except OSError:
-                override_path = None
-            try:
-                cmd = [
-                    claude_exe,
-                    "--model",
-                    ollama_tag,
-                    "-p",
-                    "--permission-mode",
-                    cli_mode,
-                    "--output-format",
-                    "stream-json" if streaming else "json",
-                ]
-                if override_path:
-                    cmd += ["--settings", override_path]
-                for extra_dir in _permissions.get_effective_additional_dirs(cwd=cwd):
-                    cmd += ["--add-dir", extra_dir]
-                if streaming:
-                    cmd.append("--verbose")
-                if is_valid_uuid(session_id):
-                    cmd += ["--session-id" if new_session else "--resume", session_id.strip()]
-                elif ephemeral:
-                    cmd.append("--no-session-persistence")
-                if effort:
-                    cmd += ["--effort", effort]
-                if cli_mode != "plan" and eff_tools:
-                    cmd += ["--allowedTools", ",".join(eff_tools)]
-                ok, text, err, sid = _run_claude_like(cmd, prompt)
-            finally:
-                if override_path:
-                    try:
-                        os.unlink(override_path)
-                    except OSError:
-                        pass
-            return _result(ok, text=text, transport="ollama", error=err, sid=sid)
 
         if (
             model in ("deepseek", "glm", "glm-pro", "local-vllm", "local-basalt")

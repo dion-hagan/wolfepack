@@ -110,7 +110,6 @@ func Run(paths config.Paths) Report {
 		{"python", "Python 3", pyCmd, []string{"--version"}, true},
 		{"claude", "Claude Code CLI", "claude", []string{"--version"}, true},
 		{"node", "Node.js (CCR)", "node", []string{"--version"}, false},
-		{"ollama", "Ollama (Local GPU)", "ollama", []string{"--version"}, false},
 		{"ngrok", "ngrok (Remote Mobile)", "ngrok", []string{"version"}, false},
 		{"go", "Go Toolchain", "go", []string{"version"}, false},
 	}
@@ -182,7 +181,6 @@ func Run(paths config.Paths) Report {
 		{"CCR Router", "http://127.0.0.1:3456/", ""},
 		{"vLLM Server", "http://127.0.0.1:8100/v1/models", ""},
 		{"Basalt Server", config.BasaltModelsURL(), ""},
-		{"Ollama Server", "http://127.0.0.1:11434/api/tags", ""},
 	}
 	for _, s := range svcSpecs {
 		up, code := probeHTTPWithFallback(s.url, s.fallbackURL)

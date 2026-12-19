@@ -1,7 +1,7 @@
 ﻿<#
 .SYNOPSIS
     packrun: Dispatches a bounded coding or research task as a Pup (worker) on
-    a low-cost CCR (OpenRouter) or local (Ollama / vLLM) model without touching
+    a low-cost CCR (OpenRouter) or local (Basalt / vLLM) model without touching
     your main Alpha (Wolfe) Claude Max subscription session.
 
     Every run streams JSON events under runs\ (<RunId>.meta.json +
@@ -14,7 +14,7 @@
 
 .EXAMPLE
     powershell -NoProfile -ExecutionPolicy Bypass -File .\packrun.ps1 `
-        -Model local-qwen -PermissionMode plan -Cwd C:\code\my-repo -TaskFile C:\Temp\brief.md
+        -Model local-basalt -Effort max -PermissionMode plan -Cwd C:\code\my-repo -TaskFile C:\Temp\brief.md
 
 .EXAMPLE
     powershell -NoProfile -ExecutionPolicy Bypass -File .\packrun.ps1 `
@@ -23,7 +23,7 @@
 #>
 [CmdletBinding()]
 param(
-    [ValidatePattern('^(deepseek|glm|glm-pro|local-qwen|local-vllm|local-basalt|antigravity-pro|antigravity-carbon|antigravity-flash|antigravity-flash-lite|codex-astra|codex-gpt|codex-mini|OpenRouter/[A-Za-z0-9._-]+/[A-Za-z0-9._:-]+(\[1m\])?|ollama/[A-Za-z0-9._:-]+|vLLM/[A-Za-z0-9._:-]+|basalt/[A-Za-z0-9._:-]+|Basalt/[A-Za-z0-9._:-]+|Qwen4-35B-A3B-NVFP4|qwen4-35b-a3b-nvfp4)$')]
+    [ValidatePattern('^(deepseek|glm|glm-pro|local-vllm|local-basalt|antigravity-pro|antigravity-carbon|antigravity-flash|antigravity-flash-lite|codex-astra|codex-gpt|codex-mini|OpenRouter/[A-Za-z0-9._-]+/[A-Za-z0-9._:-]+(\[1m\])?|vLLM/[A-Za-z0-9._:-]+|basalt/[A-Za-z0-9._:-]+|Basalt/[A-Za-z0-9._:-]+|Qwen4-35B-A3B-NVFP4|qwen4-35b-a3b-nvfp4)$')]
     [string]$Model = "deepseek",
 
     [string]$Task = "",
@@ -173,7 +173,6 @@ function Write-StderrEvent {
 }
 
 $ccrWrapper = Join-Path $env:APPDATA "claude-code-router\bin\ccr-claude-code-wrapper-claude-code.cmd"
-$localConfigDir = Join-Path $env:USERPROFILE ".claude\worker-profiles\local-qwen"
 
 $modelExplicitlySet = $PSBoundParameters.ContainsKey("Model")
 $wolfedenCfgPath = Join-Path $env:USERPROFILE ".claude\wolfeden.json"
@@ -197,16 +196,16 @@ if ($lowSpendActive -and -not $ForceModel) {
         $bWarn = "[low-spend] Betas should remain idle in Alpha-gated Low-Spend Mode (only <=10-line handoffs for WIP). Routing $origModel -> glm-pro (plan)."
         Write-Warning $bWarn
         Write-StderrEvent -Text $bWarn
-        if ($Model -notin @("local-vllm", "local-qwen", "local-basalt")) {
+        if ($Model -notin @("local-vllm", "local-basalt")) {
             $Model = "glm-pro"
         }
         $PermissionMode = "plan"
     } elseif ($PermissionMode -eq "plan") {
-        if ($Model -notin @("local-vllm", "local-qwen", "local-basalt", "glm-pro")) {
+        if ($Model -notin @("local-vllm", "local-basalt", "glm-pro")) {
             $Model = "local-vllm"
         }
     } else {
-        if ($Model -in @("local-vllm", "local-qwen", "local-basalt")) {
+        if ($Model -in @("local-vllm", "local-basalt")) {
             $qWarn = "[low-spend] Qwen4 ($Model) is read-only/tests only in Low-Spend Mode; routing build -> deepseek (pass -ForceModel to bypass)."
             Write-Warning $qWarn
             Write-StderrEvent -Text $qWarn
@@ -242,8 +241,6 @@ $modelMap = @{
 
 $resolvedModel = if ($modelMap.ContainsKey($Model)) {
     $modelMap[$Model]
-} elseif ($Model -eq "local-qwen") {
-    "ollama/qwen4:35b-a3b"
 } else {
     $Model
 }
@@ -505,52 +502,20 @@ function Invoke-WorkerCli {
         [Parameter(Mandatory = $true)][string]$PromptBody,
         [Parameter(Mandatory = $true)][string[]]$CliArgs
     )
-    if ($Model -eq "local-qwen" -or $Model -like "ollama/*") {
-        if (-not (Test-Path -LiteralPath $localConfigDir)) {
-            New-Item -ItemType Directory -Path $localConfigDir -Force | Out-Null
-        }
-        $prevBaseUrl = $env:ANTHROPIC_BASE_URL
-        $prevAuthToken = $env:ANTHROPIC_AUTH_TOKEN
-        $prevApiKey = $env:ANTHROPIC_API_KEY
-        $prevConfigDir = $env:CLAUDE_CONFIG_DIR
-        $prevMaxCtx = $env:CLAUDE_CODE_MAX_CONTEXT_TOKENS
-        $prevEap = $ErrorActionPreference
-        try {
-            $env:ANTHROPIC_BASE_URL = "http://127.0.0.1:11434"
-            $env:ANTHROPIC_AUTH_TOKEN = "ollama"
-            $env:ANTHROPIC_API_KEY = ""
-            $env:CLAUDE_CONFIG_DIR = $localConfigDir
-            $env:CLAUDE_CODE_MAX_CONTEXT_TOKENS = "60000"
-            $ErrorActionPreference = "Continue"
-
-            $ollamaTag = ($resolvedModel -replace '^ollama/', '')
-            if (-not $ollamaTag) { $ollamaTag = "qwen4:35b-a3b" }
-            $PromptBody | & claude --model $ollamaTag @CliArgs 2>&1 | & $processStream
-            $runState.lastExitCode = $LASTEXITCODE
-        } finally {
-            $ErrorActionPreference = $prevEap
-            $env:ANTHROPIC_BASE_URL = $prevBaseUrl
-            $env:ANTHROPIC_AUTH_TOKEN = $prevAuthToken
-            $env:ANTHROPIC_API_KEY = $prevApiKey
-            $env:CLAUDE_CONFIG_DIR = $prevConfigDir
-            $env:CLAUDE_CODE_MAX_CONTEXT_TOKENS = $prevMaxCtx
-        }
-    } else {
-        if (-not (Test-Path -LiteralPath $ccrWrapper)) {
-            $errMsg = "CCR wrapper not found at $ccrWrapper. Open Claude Code Router and save your Open Router profile first."
-            Write-StderrEvent -Text $errMsg
-            $runState.lastExitCode = 2
-            Write-Error $errMsg
-            return
-        }
-        $prevEap = $ErrorActionPreference
-        try {
-            $ErrorActionPreference = "Continue"
-            $PromptBody | & $ccrWrapper --model $resolvedModel @CliArgs 2>&1 | & $processStream
-            $runState.lastExitCode = $LASTEXITCODE
-        } finally {
-            $ErrorActionPreference = $prevEap
-        }
+    if (-not (Test-Path -LiteralPath $ccrWrapper)) {
+        $errMsg = "CCR wrapper not found at $ccrWrapper. Open Claude Code Router and save your Open Router profile first."
+        Write-StderrEvent -Text $errMsg
+        $runState.lastExitCode = 2
+        Write-Error $errMsg
+        return
+    }
+    $prevEap = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = "Continue"
+        $PromptBody | & $ccrWrapper --model $resolvedModel @CliArgs 2>&1 | & $processStream
+        $runState.lastExitCode = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $prevEap
     }
 }
 
@@ -582,7 +547,7 @@ try {
         $claudeArgs += @("--allowedTools", ($effectiveTools -join ","))
     }
 
-    $tag = $(if ($Model -eq "local-qwen") { "$resolvedModel (local-qwen)" } else { $resolvedModel })
+    $tag = $resolvedModel
     Write-Host "[packrun] model=$tag mode=$PermissionMode cwd=$Cwd" -ForegroundColor Cyan
     Invoke-WorkerCli -PromptBody $promptText -CliArgs $claudeArgs
     $exitCode = $runState.lastExitCode

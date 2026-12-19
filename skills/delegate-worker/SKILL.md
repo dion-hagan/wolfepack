@@ -1,6 +1,6 @@
 ---
 name: delegate-worker
-description: Delegate bounded implementation, test-writing, refactoring, or codebase exploration tasks as Pups on low-cost OpenRouter (DeepSeek-V4.1-Flash / GLM-5.3-Flash / GLM-5.4 / Codex / Gemini) or local RTX 5090 (Qwen4-35B-A3B via Ollama or vLLM) via `howl run` (cross-platform Go CLI; falls back to packrun.ps1). Use this in Alpha/Beta sessions to offload heavy token loops from Opus quota.
+description: Delegate bounded implementation, test-writing, refactoring, or codebase exploration tasks as Pups on low-cost OpenRouter (DeepSeek-V4.1-Flash / GLM-5.3-Flash / GLM-5.4 / Codex / Gemini) or local RTX 5090 (Qwen4-35B-A3B via Basalt or vLLM) via `howl run` (cross-platform Go CLI; falls back to packrun.ps1). Use this in Alpha/Beta sessions to offload heavy token loops from Opus quota.
 ---
 
 # Delegate to Low-Cost & Local Pups (`howl run` / `packrun`)
@@ -21,13 +21,13 @@ Use **`howl run`** (our cross-platform Go CLI for Linux, macOS, and Windows; fal
 
 ## Choosing a Pup Model (`--model`)
 
-- `local-vllm` (`vLLM/qwen4-35b-a3b`, local GPU on `:8100`, $0) — **Default zero-cost explorer & mechanical Pup.** Use first for all read-only codebase exploration (`--permission-mode plan`: call-site tracing, module summaries, log scans, diff pre-reads) and mechanical/boilerplate edits (docs, copy, type annotations, `ruff`/Biome lint fixes, renames, checklist audits). Supports parallel Pups on RTX 5090 with continuous batching.
+- `local-basalt` (`basalt/qwen4-35b-a3b`, local GPU on `:8085`, $0, **always run with `--effort max`**) — **Default zero-cost explorer & mechanical Pup.** Use first for all read-only codebase exploration (`--permission-mode plan`: call-site tracing, module summaries, log scans, diff pre-reads) and mechanical/boilerplate edits (docs, copy, type annotations, `ruff`/Biome lint fixes, renames, checklist audits). 256k context; sized for parallel Pups on the RTX 5090.
 - `glm` (`glm-5.3-flash`, OpenRouter) — **Default cloud builder Pup.** Steadiest on multi-file features, bug fixes, and test suites; follows tool rules cleanly and catches brief contradictions.
 - `deepseek` (`deepseek-v4.1-flash`, OpenRouter) — **Fast cloud builder Pup.** Fastest turnaround when tests can run; always inspect `git status` afterward for stray scratch files.
 - `glm-pro` (`glm-5.4`, OpenRouter) — **First-pass reviewer & failure debugger Pup.** Strong bug-catching and root-cause recovery; pair with Opus for final review on privacy/blocks, auth, payments, or migrations.
 - `antigravity-pro` / `antigravity-flash` / `antigravity-flash-lite` — Gemini 4 Neon / Argon / Hydrogen via OpenRouter/CCR.
 - `codex-gpt` / `codex-mini` — GPT-6.2 Sol / GPT-6 Luna via OpenRouter/CCR.
-- `local-qwen` (`qwen4:35b-a3b`, local GPU via Ollama, $0) — **Single-Pup local fallback** when vLLM isn't running.
+- `local-vllm` (`vLLM/qwen4-35b-a3b`, local GPU on `:8100`, $0) — **Local fallback** when Basalt isn't running: same read-only/mechanical scope, with continuous batching for parallel Pups.
 
 Run `howl run --help-models` (or `howl doctor --json`) anytime to verify model routes and live local runtimes.
 
@@ -39,7 +39,7 @@ Run `howl run --help-models` (or `howl doctor --json`) anytime to verify model r
   2. **Betas go idle until reset:** Message only Betas with work already in flight (requesting a `<=10`-line handoff). Send idle Betas a single broadcast-log line at most rather than waking them.
   3. **Builder Pups (hard 2-try cap):** `deepseek` (`deepseek-v4.1-flash`) by default (`--role pup --permission-mode acceptEdits`). **Cap at 2 failed fix/test attempts on the same error**, then escalate once to `glm` (`glm-5.3-flash`); if `glm` stalls once, hand straight back to Alpha instead of burning OpenRouter loops. Pups never fetch, merge, commit, or push.
   4. **Reviewer Pups:** `glm-pro` (`GLM-5.4`) with `--role reviewer --permission-mode plan` (read-only first pass before Alpha reads the diff). Must run `git status` to catch stray scratch files and out-of-scope edits, and return a concise **Must-fix / Scope-check / Verified** report.
-  5. **Qwen4 (`local-vllm`, 64k context):** Read-only exploration, summaries, and running tests only (`--permission-mode plan`). No builds (`howl run` and `packrun.ps1` redirect non-`plan` Qwen4 builds to `deepseek`).
+  5. **Qwen4 (`local-basalt` 256k / `local-vllm` 64k):** Read-only exploration, summaries, and running tests only (`--permission-mode plan`). No builds (`howl run` and `packrun.ps1` redirect non-`plan` Qwen4 builds to `deepseek`).
   6. **Concurrency & Thread Tagging:** Keep at most **2–3 cards** in flight, always passing `--parent <Alpha-session-id>` and `--role pup|reviewer`.
 - **Maintenance Mode (only when Low-Spend is enabled):** When `maintenance_mode: true`, **all Alphas, Betas, and Pups must pause feature/task work and only run incident-watch** until Maintenance Mode is turned off (`howl run` refuses non-incident runs automatically with exit code 2).
 

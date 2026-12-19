@@ -37,6 +37,8 @@ PROVIDER_PRESETS: dict[str, dict] = {
         "api_base_url": "https://openrouter.ai/api/v1",
         "default_models": list(FRONTIER_GEMINI_PACK),
         "requires_key": True,
+        "type": "openai_chat_completions",
+        "supports_anthropic_messages": True,
     },
     "google_gemini": {
         "name": "Google Gemini",
@@ -48,6 +50,8 @@ PROVIDER_PRESETS: dict[str, dict] = {
             "gemini-4-hydrogen",
         ],
         "requires_key": True,
+        "type": "openai_chat_completions",
+        "supports_anthropic_messages": False,
     },
     "openai": {
         "name": "OpenAI",
@@ -59,18 +63,16 @@ PROVIDER_PRESETS: dict[str, dict] = {
             "gpt-6-luna",
         ],
         "requires_key": True,
-    },
-    "ollama": {
-        "name": "Ollama",
-        "api_base_url": "http://127.0.0.1:11434",
-        "default_models": ["qwen4:35b-a3b"],
-        "requires_key": False,
+        "type": "openai_chat_completions",
+        "supports_anthropic_messages": False,
     },
     "vllm": {
         "name": "vLLM",
         "api_base_url": "http://127.0.0.1:8100/v1",
         "default_models": ["qwen4-35b-a3b"],
         "requires_key": False,
+        "type": "openai_chat_completions",
+        "supports_anthropic_messages": True,
     },
     # Basalt v0.9.0 exposes OpenAI-compatible (/v1/chat/completions, /v1/models)
     # and native Anthropic (/v1/messages, /v1/messages/count_tokens) APIs.
@@ -79,12 +81,16 @@ PROVIDER_PRESETS: dict[str, dict] = {
         "api_base_url": "http://127.0.0.1:8085/v1",
         "default_models": ["qwen4-35b-a3b", "Qwen4-35B-A3B-NVFP4"],
         "requires_key": False,
+        "type": "openai_chat_completions",
+        "supports_anthropic_messages": True,
     },
     "custom": {
         "name": "Custom",
         "api_base_url": "",
         "default_models": [],
         "requires_key": True,
+        "type": "openai_chat_completions",
+        "supports_anthropic_messages": False,
     },
 }
 
@@ -99,7 +105,6 @@ _SHORTHAND_ROUTES: dict[str, tuple[str, str]] = {
     "glm-pro": ("OpenRouter", "z-ai/glm-5.4"),
     "local-basalt": ("Basalt", "qwen4-35b-a3b"),
     "local-vllm": ("vLLM", "qwen4-35b-a3b"),
-    "local-qwen": ("Ollama", "qwen4:35b-a3b"),
     "qwen4-35b-a3b-nvfp4": ("Basalt", "Qwen4-35B-A3B-NVFP4"),
 }
 
@@ -150,6 +155,176 @@ def find_ccr_config_db(override_path: str | os.PathLike | None = None) -> pathli
     return None
 
 
+_DEFAULT_REASONING_LEVELS: list[dict] = [
+    {"description": "Low", "effort": "low"},
+    {"description": "Medium", "effort": "medium"},
+    {"description": "High", "effort": "high"},
+    {"description": "Max", "effort": "max"},
+]
+
+_ANTHROPIC_MESSAGES_PROVIDERS = frozenset({"basalt", "vllm", "openrouter"})
+
+
+def _strip_v1_suffix(url: str) -> str:
+    """Strip trailing slashes and a trailing ``/v1`` segment to reach the provider root URL."""
+    text = str(url or "").strip().rstrip("/")
+    if text.lower().endswith("/v1"):
+        text = text[:-3]
+    return text
+
+
+def _build_default_capabilities(provider_name: str, api_base_url: str) -> list[dict]:
+    """Default CCR Desktop capability entries for a provider's detected endpoints."""
+    base = str(api_base_url or "").strip().rstrip("/")
+    caps: list[dict] = [
+        {
+            "baseUrl": base,
+            "endpoint": f"{base}/chat/completions",
+            "source": "detected",
+            "type": "openai_chat_completions",
+        }
+    ]
+    if str(provider_name or "").strip().lower() in _ANTHROPIC_MESSAGES_PROVIDERS:
+        root_base = _strip_v1_suffix(base)
+        caps.append(
+            {
+                "baseUrl": root_base,
+                "endpoint": f"{root_base}/v1/messages",
+                "source": "detected",
+                "type": "anthropic_messages",
+            }
+        )
+    return caps
+
+
+def _default_provider_type(provider_name: str) -> str:
+    """Default CCR provider transport type; every provider speaks OpenAI chat completions."""
+    return "openai_chat_completions"
+
+
+def _default_model_metadata_for(provider_name: str, model_id: str) -> dict | None:
+    """Default CCR Desktop ``modelMetadata`` for known local runtimes, else ``None``."""
+    name = str(provider_name or "").strip().lower()
+    if name == "basalt":
+        return {
+            "contextWindow": 262144,
+            "contextWindowPinned": True,
+            "maxContextWindow": 262144,
+            "supportedReasoningLevels": copy.deepcopy(_DEFAULT_REASONING_LEVELS),
+            "supportsReasoningSummaries": True,
+        }
+    if name == "vllm":
+        return {
+            "contextWindow": 65536,
+            "contextWindowPinned": True,
+            "maxContextWindow": 65536,
+            "supportedReasoningLevels": copy.deepcopy(_DEFAULT_REASONING_LEVELS),
+            "supportsReasoningSummaries": True,
+        }
+    return None
+
+
+_VALID_PROVIDER_TYPES = frozenset(
+    {"openai_chat_completions", "openai_responses", "anthropic_messages"}
+)
+
+
+def _ensure_provider_schema(
+    provider: dict,
+    *,
+    api_base_url: str | None = None,
+    explicit_type: str | None = None,
+    explicit_capabilities: list | None = None,
+    explicit_model_metadata: dict | None = None,
+    explicit_enabled: bool | None = None,
+    url_changed: bool = False,
+) -> None:
+    """Backfill CCR Desktop's required provider fields in place.
+
+    CCR Desktop skips providers that lack ``type``, ``capabilities`` or
+    ``modelMetadata`` until they are patched by hand and CCR is restarted, so
+    every automated provider write runs this first. Existing non-empty values
+    are preserved unless the caller passes an explicit override.
+    """
+    if not isinstance(provider, dict):
+        raise ValueError("provider must be a dict.")
+
+    name = str(provider.get("name") or "")
+    if api_base_url is not None:
+        effective_url = str(api_base_url).strip().rstrip("/")
+    else:
+        effective_url = str(provider.get("api_base_url") or "").strip().rstrip("/")
+
+    existing_type = provider.get("type")
+    if explicit_type is not None:
+        if not isinstance(explicit_type, str) or not explicit_type.strip():
+            raise ValueError("type must be a non-empty string.")
+        cleaned_type = explicit_type.strip()
+        if cleaned_type not in _VALID_PROVIDER_TYPES:
+            raise ValueError(
+                f"Invalid provider type {cleaned_type!r}; expected one of {sorted(_VALID_PROVIDER_TYPES)}."
+            )
+        provider["type"] = cleaned_type
+    elif isinstance(existing_type, str) and existing_type.strip():
+        provider["type"] = existing_type.strip()
+    else:
+        provider["type"] = _default_provider_type(name)
+
+    if explicit_enabled is not None:
+        if not isinstance(explicit_enabled, bool):
+            raise ValueError("enabled must be a boolean.")
+        provider["enabled"] = explicit_enabled
+    elif "enabled" in provider:
+        provider["enabled"] = bool(provider.get("enabled"))
+    else:
+        provider["enabled"] = True
+
+    if explicit_capabilities is not None:
+        if (
+            not isinstance(explicit_capabilities, list)
+            or len(explicit_capabilities) == 0
+            or not all(isinstance(item, dict) for item in explicit_capabilities)
+        ):
+            raise ValueError("capabilities must be a non-empty list of dicts.")
+        provider["capabilities"] = copy.deepcopy(explicit_capabilities)
+    else:
+        existing_caps = provider.get("capabilities")
+        defaults = _build_default_capabilities(name, effective_url)
+        if (
+            url_changed
+            or not isinstance(existing_caps, list)
+            or len(existing_caps) == 0
+        ):
+            provider["capabilities"] = defaults
+        else:
+            # Merge any missing required default capability types (e.g. a legacy
+            # entry that only had anthropic_messages or only openai_chat_completions).
+            merged_caps = [copy.deepcopy(c) for c in existing_caps if isinstance(c, dict)]
+            present_types = {str(c.get("type") or "").strip() for c in merged_caps}
+            for default_cap in defaults:
+                if default_cap["type"] not in present_types:
+                    merged_caps.append(default_cap)
+                    present_types.add(default_cap["type"])
+            provider["capabilities"] = merged_caps
+
+    meta = provider.get("modelMetadata")
+    meta = dict(meta) if isinstance(meta, dict) else {}
+    for model in provider.get("models") or []:
+        if not isinstance(model, str) or not model.strip():
+            continue
+        if model in meta:
+            continue
+        default_meta = _default_model_metadata_for(name, model)
+        if default_meta is not None:
+            meta[model] = default_meta
+    if explicit_model_metadata is not None:
+        if not isinstance(explicit_model_metadata, dict):
+            raise ValueError("modelMetadata must be a dict.")
+        for key, value in explicit_model_metadata.items():
+            meta[str(key)] = copy.deepcopy(value)
+    provider["modelMetadata"] = meta
+
+
 def _sanitize_provider(provider: dict) -> dict:
     """Return a public provider summary without ever exposing ``api_key``."""
     raw_models = provider.get("models")
@@ -158,10 +333,16 @@ def _sanitize_provider(provider: dict) -> dict:
         if isinstance(raw_models, list)
         else []
     )
+    caps = provider.get("capabilities")
+    model_meta = provider.get("modelMetadata")
     return {
         "name": str(provider.get("name") or ""),
         "api_base_url": str(provider.get("api_base_url") or ""),
         "models": models,
+        "type": str(provider.get("type") or ""),
+        "enabled": bool(provider.get("enabled", True)),
+        "capabilities": copy.deepcopy(caps) if isinstance(caps, list) else [],
+        "modelMetadata": copy.deepcopy(model_meta) if isinstance(model_meta, dict) else {},
         "has_key": bool(str(provider.get("api_key") or "").strip()),
         "has_transformer": bool(provider.get("transformer")),
     }
@@ -348,7 +529,9 @@ def normalize_route_to_provider_model(route_key: str) -> tuple[str, str] | None:
         if prefix_l == "openrouter":
             return ("OpenRouter", rest_clean)
         if prefix_l == "ollama":
-            return ("Ollama", rest_clean)
+            # Ollama is no longer a supported CCR provider; reject explicitly so
+            # the route is not silently caught by the generic OpenRouter fallback.
+            return None
         if prefix_l == "vllm":
             return ("vLLM", rest_clean)
         if prefix_l == "basalt":
@@ -610,6 +793,9 @@ def sync_models_to_ccr(
             if model_id not in existing_models:
                 existing_models.append(model_id)
                 added_models.append(f"{matched['name']}/{model_id}")
+            # Backfill CCR Desktop's required schema fields so legacy providers
+            # (written before type/capabilities/modelMetadata existed) load cleanly.
+            _ensure_provider_schema(matched)
 
         updated_profile: str | None = None
         if profile_slots is not None:
@@ -716,9 +902,13 @@ def upsert_ccr_provider(
 
         existing = _find_provider(providers, name)
         created = existing is None
+        url_changed = False
 
         if existing is not None:
-            existing["api_base_url"] = api_base_url
+            old_url = str(existing.get("api_base_url") or "").strip().rstrip("/")
+            norm_url = api_base_url.rstrip("/")
+            url_changed = old_url != norm_url
+            existing["api_base_url"] = norm_url
             current_models = existing.get("models")
             merged_models = (
                 [str(m) for m in current_models if m is not None and str(m).strip()]
@@ -740,12 +930,22 @@ def upsert_ccr_provider(
             target_provider = {
                 "id": _slugify(name) or "custom-provider",
                 "name": name,
-                "api_base_url": api_base_url,
+                "api_base_url": api_base_url.rstrip("/"),
                 "api_key": raw_api_key,
                 "models": list(parsed_models),
                 "transformer": payload.get("transformer") if "transformer" in payload else None,
             }
             providers.append(target_provider)
+
+        _ensure_provider_schema(
+            target_provider,
+            api_base_url=api_base_url,
+            explicit_type=payload.get("type"),
+            explicit_capabilities=payload.get("capabilities"),
+            explicit_model_metadata=payload.get("modelMetadata"),
+            explicit_enabled=payload.get("enabled"),
+            url_changed=url_changed,
+        )
 
         profile_models = target_provider.get("models") or []
         if create_profile and profile_models:

@@ -109,7 +109,7 @@ ASSET_CONTENT_TYPES = {
 EXTRA_RUNS_DIRS = []
 
 ALLOWED_MODELS = (
-    "deepseek", "glm", "glm-pro", "local-qwen", "local-vllm", "local-basalt",
+    "deepseek", "glm", "glm-pro", "local-vllm", "local-basalt",
     "claude-fable", "claude-opus", "claude-sonnet",
     "antigravity-pro", "antigravity-carbon", "antigravity-flash", "antigravity-flash-lite",
     "codex-astra", "codex-gpt", "codex-mini",
@@ -130,7 +130,6 @@ DEFAULT_MODEL_ALIASES = {
     "glm": "Sonnet",
     "local-vllm": "Haiku",
     "local-basalt": "Haiku",
-    "local-qwen": "Haiku",
     "claude-fable": "Fable",
     "claude-opus": "Opus",
     "claude-sonnet": "Sonnet",
@@ -192,7 +191,6 @@ _HARNESS_MODEL_MAP = {
     "glm-pro": "OpenRouter/z-ai/glm-5.4",
     "local-vllm": "vLLM/qwen4-35b-a3b",
     "local-basalt": "basalt/qwen4-35b-a3b",
-    "local-qwen": "ollama/qwen4:35b-a3b",
     "claude-fable": "Anthropic/claude-fable",
     "claude-opus": "Anthropic/claude-opus",
     "claude-sonnet": "Anthropic/claude-sonnet",
@@ -2942,7 +2940,6 @@ _MODEL_RATES = [
     ("qwen4-35b-a3b-nvfp4", (0.0, 0.0, 0.0, 0.0), "Local Basalt", True, False),
     ("qwen", (0.0, 0.0, 0.0, 0.0), "Local GPU", True, False),
     ("vllm", (0.0, 0.0, 0.0, 0.0), "Local GPU", True, False),
-    ("ollama", (0.0, 0.0, 0.0, 0.0), "Local GPU", True, False),
     ("local-", (0.0, 0.0, 0.0, 0.0), "Local GPU", True, False),
     ("opus", (4.0, 0.20, 5.0, 20.0), "Claude Sub", False, True),
     ("fable", (8.0, 0.20, 10.0, 40.0), "Claude Sub", False, True),
@@ -2962,7 +2959,7 @@ def _rate_for_model(model, resolved_model=None):
 def _short_model_label(model, resolved_model=None):
     raw = resolved_model or model or "unknown"
     text = str(raw)
-    for prefix in ("OpenRouter/", "ollama/", "vLLM/", "vllm/", "basalt/", "Basalt/"):
+    for prefix in ("OpenRouter/", "vLLM/", "vllm/", "basalt/", "Basalt/"):
         if text.startswith(prefix):
             text = text[len(prefix):]
             break
@@ -3114,7 +3111,7 @@ def _context_window_for(model, resolved_model=None):
     text = ("%s %s" % (resolved_model or "", model or "")).lower()
     if "basalt" in text or "qwen4-35b-a3b-nvfp4" in text:
         return 262_144
-    if "qwen" in text or "vllm" in text or "ollama" in text:
+    if "qwen" in text or "vllm" in text:
         return 65_536
     if "[1m]" in text or "opus-5" in text or "sonnet-5" in text or "deepseek" in text or "glm-5.3" in text or text.strip() == "glm":
         return 1_000_000
@@ -3396,7 +3393,7 @@ def _harness_actual_model(events_path):
 
 def _normalize_model_slug(raw):
     text = str(raw or "").strip().lower()
-    for prefix in ("openrouter/", "ollama/", "vllm/", "anthropic/", "basalt/"):
+    for prefix in ("openrouter/", "vllm/", "anthropic/", "basalt/"):
         if text.startswith(prefix):
             text = text[len(prefix):]
     if "/" in text:
@@ -3451,7 +3448,7 @@ def _session_billing_info(entry, meta_dict=None):
     eff_low = (actual or resolved or model).lower()
     if "basalt" in eff_low or "qwen4-35b-a3b-nvfp4" in eff_low or model.lower() == "local-basalt" or "basalt" in resolved.lower():
         return "local", "Local Basalt ($0)"
-    if any(tok in eff_low for tok in ("qwen", "vllm", "ollama", "local-")) or transport in ("local_http", "ollama"):
+    if any(tok in eff_low for tok in ("qwen", "vllm", "local-")) or transport == "local_http":
         return "local", "Local · $0"
     if actual:
         act_low = actual.lower()
@@ -5719,7 +5716,7 @@ def _model_family(model_label):
         return "deepseek"
     if "glm" in ml:
         return "glm"
-    if "qwen" in ml or "vllm" in ml or "ollama" in ml or "basalt" in ml:
+    if "qwen" in ml or "vllm" in ml or "basalt" in ml:
         return "qwen"
     if "claude" in ml or "opus" in ml or "sonnet" in ml or "haiku" in ml or "fable" in ml:
         return "claude"
@@ -9593,28 +9590,11 @@ class _WarmWorker:
                 claude_alias_map = {"claude-fable": "fable", "claude-opus": "opus", "claude-sonnet": "sonnet"}
                 cli_model = claude_alias_map.get(self.model, "opus")
                 cmd = [claude_exe, "--model", cli_model] + cli_args
-            elif self.model == "local-qwen" or self.model.startswith("ollama/"):
-                ollama_tag = self.model[len("ollama/"):] if self.model.startswith("ollama/") else "qwen4:35b-a3b"
-                local_cfg = pathlib.Path.home() / ".claude" / "worker-profiles" / "local-qwen"
-                local_cfg.mkdir(parents=True, exist_ok=True)
-                env["ANTHROPIC_BASE_URL"] = "http://127.0.0.1:11434"
-                env["ANTHROPIC_AUTH_TOKEN"] = "ollama"
-                env["ANTHROPIC_API_KEY"] = ""
-                env["CLAUDE_CONFIG_DIR"] = str(local_cfg)
-                env["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] = "60000"
-                override_path = None
-                try:
-                    override_path = _permissions.write_temp_permissions_settings(cwd=self.cwd)
-                except OSError:
-                    override_path = None
-                self._settings_override_path = override_path
-                extra_settings = ["--settings", override_path] if override_path else []
-                cmd = [claude_exe, "--model", ollama_tag] + extra_settings + cli_args
             else:
                 wrapper = _find_ccr_wrapper()
                 if wrapper is None:
                     raise OSError("CCR wrapper not found")
-                if self.model.startswith(("OpenRouter/", "vLLM/", "ollama/", "basalt/", "Basalt/")):
+                if self.model.startswith(("OpenRouter/", "vLLM/", "basalt/", "Basalt/")):
                     resolved = self.model
                 elif self.model.lower() == "qwen4-35b-a3b-nvfp4":
                     resolved = f"basalt/{self.model}"
@@ -11750,7 +11730,6 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                         "openrouter": {"label": "OpenRouter (CCR)", "available": True, "detail": "52+ curated / 400+ CCR frontier models"},
                         "local-vllm": {"label": "Local vLLM", "available": True, "detail": "Listening on :8100"},
                         "local-basalt": {"label": "Local Basalt", "available": True, "detail": "Listening on :8085"},
-                        "local-qwen": {"label": "Local Ollama", "available": True, "detail": "Listening on :11434"},
                     },
                     "models": list(_providers.PROVIDER_MODELS.values()),
                 })
@@ -11926,9 +11905,10 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     "gateway": {"enabled": True, "host": "127.0.0.1", "port": 3456, "running": True},
                     "providers": [
                         {"name": "OpenRouter", "api_base_url": "https://openrouter.ai/api/v1", "models": list(_ccr_mgr.FRONTIER_GEMINI_PACK), "has_key": True, "has_transformer": False},
-                        {"name": "Ollama", "api_base_url": "http://127.0.0.1:11434", "models": ["qwen4:35b-a3b"], "has_key": False, "has_transformer": False},
+                        {"name": "Basalt", "api_base_url": "http://127.0.0.1:8085/v1", "models": ["qwen4-35b-a3b", "Qwen4-35B-A3B-NVFP4"], "has_key": False, "has_transformer": False},
+                        {"name": "vLLM", "api_base_url": "http://127.0.0.1:8100/v1", "models": ["qwen4-35b-a3b"], "has_key": False, "has_transformer": False},
                     ],
-                    "profiles": [{"id": "open-router", "name": "Open Router", "agent": "claude-code", "scope": "ccr", "enabled": True, "opusModel": "OpenRouter,google/gemini-3.1-pro-preview", "sonnetModel": "OpenRouter,deepseek/deepseek-v4.1-flash", "haikuModel": "Ollama,qwen4:35b-a3b"}],
+                    "profiles": [{"id": "open-router", "name": "Open Router", "agent": "claude-code", "scope": "ccr", "enabled": True, "opusModel": "OpenRouter,google/gemini-3.1-pro-preview", "sonnetModel": "OpenRouter,deepseek/deepseek-v4.1-flash", "haikuModel": "Basalt,qwen4-35b-a3b"}],
                     "presets": _ccr_mgr.PROVIDER_PRESETS,
                     "frontier_pack": list(_ccr_mgr.FRONTIER_GEMINI_PACK),
                 })

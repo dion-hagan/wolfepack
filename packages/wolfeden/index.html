@@ -6612,9 +6612,8 @@ table.usage-table tr:last-child td { border-bottom: none; }
                   <option value="antigravity-flash-lite">Gemini 4 Hydrogen</option>
                   <option value="codex-mini">GPT-6 Luna</option>
                   <option value="OpenRouter/openai/gpt-6.1-terra">GPT-6.1 Terra</option>
-                  <option value="local-vllm">Local Qwen4 (vLLM)</option>
-                  <option value="local-qwen">Local Qwen4 (Ollama)</option>
                   <option value="local-basalt">Local Qwen4 (Basalt, $0)</option>
+                  <option value="local-vllm">Local Qwen4 (vLLM)</option>
                 </select>
               </div>
               <div>
@@ -6632,9 +6631,8 @@ table.usage-table tr:last-child td { border-bottom: none; }
               <div>
                 <label for="customPackScout">Scout Model</label>
                 <select id="customPackScout">
-                  <option value="local-vllm">Local Qwen4 (vLLM, $0)</option>
-                  <option value="local-qwen">Local Qwen4 (Ollama, $0)</option>
                   <option value="local-basalt">Local Qwen4 (Basalt, $0)</option>
+                  <option value="local-vllm">Local Qwen4 (vLLM, $0)</option>
                   <option value="deepseek">DeepSeek V4.1 Flash</option>
                   <option value="glm">GLM-5.3 Flash</option>
                   <option value="antigravity-flash-lite">Gemini 4 Hydrogen</option>
@@ -6791,11 +6789,6 @@ table.usage-table tr:last-child td { border-bottom: none; }
                 <td class="mono">local-basalt</td>
                 <td class="mono" style="color:var(--qwen)">Basalt/qwen4-35b-a3b (RTX 5090 256k)</td>
                 <td><select class="alias-select" data-alias-key="local-basalt"><option value="Fable">Fable</option><option value="Opus">Opus</option><option value="Sonnet">Sonnet</option><option value="Haiku">Haiku</option></select></td>
-              </tr>
-              <tr>
-                <td class="mono">local-qwen</td>
-                <td class="mono" style="color:var(--qwen)">ollama/qwen4:35b-a3b</td>
-                <td><select class="alias-select" data-alias-key="local-qwen"><option value="Fable">Fable</option><option value="Opus">Opus</option><option value="Sonnet">Sonnet</option><option value="Haiku">Haiku</option></select></td>
               </tr>
             </tbody>
           </table>
@@ -6978,7 +6971,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
           <div class="settings-card-head">
             <div>
               <h2>Permissions &amp; Allowed Folders</h2>
-              <p class="settings-card-sub">Manage tool allow rules and extra directories shared across Claude, CCR/OpenRouter, Ollama, and Antigravity runs.</p>
+              <p class="settings-card-sub">Manage tool allow rules and extra directories shared across Claude, CCR/OpenRouter, Local GPU, and Antigravity runs.</p>
             </div>
           </div>
           <div class="perm-scope-bar">
@@ -6996,7 +6989,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
             <div class="perm-subsection-head">
               <span class="perm-subsection-title">Allowed Folders <span class="perm-count-pill" id="permDirCount">0</span></span>
             </div>
-            <p class="perm-helper">Passed via --add-dir to Claude, CCR/OpenRouter, Ollama, and Antigravity sessions.</p>
+            <p class="perm-helper">Passed via --add-dir to Claude, CCR/OpenRouter, Local GPU, and Antigravity sessions.</p>
             <div class="perm-list" id="permDirList"></div>
             <div class="perm-add-row">
               <input id="permAddDirInput" type="text" list="recentCwds" placeholder="e.g. C:\code\other-repo">
@@ -7006,7 +6999,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
 
           <div class="perm-subsection">
             <div class="perm-subsection-head">
-              <span class="perm-subsection-title">Claude / CCR / Ollama Allow Rules <span class="perm-count-pill" id="permRuleCount">0</span></span>
+              <span class="perm-subsection-title">Claude / CCR / Local Allow Rules <span class="perm-count-pill" id="permRuleCount">0</span></span>
               <input class="perm-filter-input" id="permRuleFilter" type="search" placeholder="Filter rules...">
             </div>
             <div class="perm-list" id="permRuleList"></div>
@@ -7043,7 +7036,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
           <div class="settings-card-head">
             <div>
               <h2>CCR Gateway &amp; Providers</h2>
-              <p class="settings-card-sub">Connect OpenRouter, Google Gemini, OpenAI, or local vLLM/Ollama routes to Claude Code Router and manage isolated provider profiles.</p>
+              <p class="settings-card-sub">Connect OpenRouter, Google Gemini, OpenAI, or local Basalt/vLLM routes to Claude Code Router and manage isolated provider profiles.</p>
               <div class="mono" id="ccrDbText" style="color:var(--dim);margin-top:4px">Checking local Claude Code Router configuration...</div>
             </div>
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
@@ -7068,7 +7061,6 @@ table.usage-table tr:last-child td { border-bottom: none; }
                   <option value="google_gemini">Google Gemini Direct (AI Studio)</option>
                   <option value="openrouter">OpenRouter (Gemini / GPT / DeepSeek)</option>
                   <option value="openai">OpenAI Direct (GPT-5)</option>
-                  <option value="ollama">Ollama (Local GPU)</option>
                   <option value="vllm">vLLM (Local GPU)</option>
                   <option value="basalt">Basalt (Local GPU :8085)</option>
                   <option value="custom">Custom OpenAI-Compatible</option>
@@ -7225,7 +7217,6 @@ table.usage-table tr:last-child td { border-bottom: none; }
                 <option value="deepseek">deepseek (budget)</option>
                 <option value="glm">glm (budget)</option>
                 <option value="local-vllm">local-vllm ($0 GPU)</option>
-                <option value="local-qwen">local-qwen ($0 Ollama)</option>
                 <option value="local-basalt">local-basalt ($0 Basalt)</option>
                 <option value="claude-sonnet">claude-sonnet</option>
                 <option value="antigravity-flash">antigravity-flash</option>
@@ -7472,7 +7463,6 @@ table.usage-table tr:last-child td { border-bottom: none; }
           <option value="glm">glm (5.3-flash)</option>
           <option value="glm-pro">glm-pro (5.4)</option>
           <option value="local-vllm">local-vllm (Qwen4 parallel)</option>
-          <option value="local-qwen">local-qwen (Ollama 5090)</option>
           <option value="local-basalt">local-basalt (Basalt 5090)</option>
         </select>
       </div>
@@ -7562,7 +7552,6 @@ table.usage-table tr:last-child td { border-bottom: none; }
           <option value="codex-astra">codex-astra (GPT-6.2 Astra · Orchestrator)</option>
           <option value="codex-gpt">codex-gpt (GPT-6.2 Sol)</option>
           <option value="codex-mini">codex-mini (GPT-6 Luna)</option>
-          <option value="local-qwen">local-qwen (Ollama 5090)</option>
           <option value="local-vllm">local-vllm (vLLM 5090)</option>
           <option value="local-basalt">local-basalt (Basalt 5090)</option>
         </select>
@@ -8011,7 +8000,6 @@ table.usage-table tr:last-child td { border-bottom: none; }
         "OpenRouter/deepseek/deepseek-v4.1-flash",
         "Basalt/qwen4-35b-a3b",
         "vLLM/qwen4-35b-a3b",
-        "ollama/qwen4:35b-a3b",
       ],
     },
     nativeCliStatus: null,
@@ -8022,7 +8010,6 @@ table.usage-table tr:last-child td { border-bottom: none; }
       "glm": "Sonnet",
       "local-vllm": "Haiku",
       "local-basalt": "Haiku",
-      "local-qwen": "Haiku",
       "antigravity-pro": "Opus",
       "antigravity-flash": "Sonnet",
       "antigravity-flash-lite": "Haiku",
@@ -8484,7 +8471,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
     if (m.includes("codex") || m.includes("openai") || m.includes("gpt-") || m.includes("astra") || m.includes("sol") || m.includes("terra") || m.includes("luna")) return "codex";
     if (m.includes("deepseek")) return "deepseek";
     if (m.includes("glm")) return "glm";
-    if (m.includes("qwen") || m.includes("vllm") || m.includes("ollama") || m.includes("basalt")) return "qwen";
+    if (m.includes("qwen") || m.includes("vllm") || m.includes("basalt")) return "qwen";
     if (m.includes("claude") || m.includes("opus") || m.includes("sonnet") || m.includes("haiku") || m.includes("fable")) return "claude";
     return "unknown";
   }
@@ -8495,7 +8482,6 @@ table.usage-table tr:last-child td { border-bottom: none; }
     "glm": "Sonnet",
     "local-vllm": "Haiku",
     "local-basalt": "Haiku",
-    "local-qwen": "Haiku",
     "claude-fable": "Fable",
     "claude-opus": "Opus",
     "claude-sonnet": "Sonnet",
@@ -8521,7 +8507,6 @@ table.usage-table tr:last-child td { border-bottom: none; }
     { key: "codex-astra", actual: "gpt-6.2-astra (Orchestrator)", full: "OpenRouter/openai/gpt-6.2-astra" },
     { key: "codex-gpt", actual: "gpt-6.2-sol", full: "OpenRouter/openai/gpt-6.2-sol" },
     { key: "codex-mini", actual: "gpt-6-luna", full: "OpenRouter/openai/gpt-6-luna" },
-    { key: "local-qwen", actual: "local-qwen (Ollama)", full: "ollama/qwen4:35b-a3b" },
     { key: "local-vllm", actual: "local-vllm (vLLM 64k)", full: "vLLM/qwen4-35b-a3b" },
     { key: "local-basalt", actual: "local-basalt (Basalt 256k)", full: "Basalt/qwen4-35b-a3b" },
   ];
@@ -8609,7 +8594,6 @@ table.usage-table tr:last-child td { border-bottom: none; }
     if (m.includes("deepseek")) return "deepseek";
     if (m.includes("local-basalt") || m.includes("basalt") || m.includes("qwen4-35b-a3b-nvfp4")) return "local-basalt";
     if (m.includes("local-vllm") || m.includes("vllm") || m.includes("qwen4-35b-a3b")) return "local-vllm";
-    if (m.includes("local-qwen") || m.includes("ollama") || m.includes("qwen4:35b-a3b")) return "local-qwen";
     return null;
   }
 
@@ -10075,7 +10059,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
     if (!el.sourceFilter) return;
     const prev = state.filter || el.sourceFilter.value || "all";
     const provs = state.providers || {};
-    const order = ["claude", "antigravity", "codex", "openrouter", "local-vllm", "local-basalt", "local-qwen"];
+    const order = ["claude", "antigravity", "codex", "openrouter", "local-basalt", "local-vllm"];
     const fallbackLabels = {
       claude: "Claude Code",
       antigravity: "Antigravity (Gemini)",
@@ -10083,7 +10067,6 @@ table.usage-table tr:last-child td { border-bottom: none; }
       openrouter: "OpenRouter",
       "local-vllm": "Local vLLM (Qwen4)",
       "local-basalt": "Local Basalt (Qwen4)",
-      "local-qwen": "Local Ollama (Qwen4)",
     };
     const seenKeys = new Set();
     const opts = [
@@ -10122,7 +10105,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
         || rawMod.toLowerCase().includes("openrouter")
         || ["deepseek", "glm", "glm-pro"].includes(String(s.model || ""));
     }
-    if (filterVal === "local-vllm" || filterVal === "local-basalt" || filterVal === "local-qwen") {
+    if (filterVal === "local-vllm" || filterVal === "local-basalt") {
       return s.provider_id === filterVal || s.model === filterVal || fam === "qwen";
     }
     return s.source === filterVal || s.provider_id === filterVal;
@@ -18409,7 +18392,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
         const hw = d.hardware || {};
         const cat = d.catalog_stats || {};
         const rt = hw.local_runtimes || {};
-        const runtimes = ["basalt", "vllm", "ollama"].filter(function (k) { return rt[k] && rt[k].available; }).join(", ") || "none running";
+        const runtimes = ["basalt", "vllm"].filter(function (k) { return rt[k] && rt[k].available; }).join(", ") || "none running";
         el.advisorHardwareText.textContent = (hw.gpu_name || "CPU-only") + " (" + (hw.vram_gb || 0) + " GB VRAM · " + (hw.ram_gb || 0) + " GB RAM · " + (hw.cpu_cores || "?") + " cores · local: " + runtimes + ") · " + (cat.total_models || 0) + " frontier models loaded";
       } catch (_) {}
     }
@@ -20510,7 +20493,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
       }
     }
 
-    // 2. Claude / CCR / Ollama Allow Rules
+    // 2. Claude / CCR / Local Allow Rules
     const allRules = Array.isArray(snap.allow) ? snap.allow : [];
     const filterQ = (el.permRuleFilter ? el.permRuleFilter.value : "").trim().toLowerCase();
     const filteredRules = filterQ

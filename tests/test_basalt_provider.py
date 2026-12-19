@@ -61,11 +61,10 @@ _BASALT_MODELS = ("local-basalt", "basalt/qwen4-35b-a3b", "Basalt/Qwen4-35B-A3B-
 _NATIVE_STATUS_STUB = {"claude": {}, "agy": {}, "codex": {}}
 
 
-def _local_status(basalt=False, vllm=False, qwen=False, detail="stub"):
+def _local_status(basalt=False, vllm=False, detail="stub"):
     return {
         "local-basalt": {"available": basalt, "detail": detail if basalt else f"{detail} (down)"},
         "local-vllm": {"available": vllm, "detail": detail if vllm else f"{detail} (down)"},
-        "local-qwen": {"available": qwen, "detail": detail if qwen else f"{detail} (down)"},
     }
 
 
@@ -432,8 +431,10 @@ class TestBasaltUrlsAndDetection(BasaltIsolationCase):
                 mock.patch.object(_providers, "_find_claude_bin", return_value=None):
             result = _providers.detect_providers(probe_local=True)
 
-        self.assertEqual(
-            calls, [_providers._VLLM_MODELS_URL, _providers._OLLAMA_TAGS_URL, expected_url]
+        self.assertEqual(calls, [_providers._VLLM_MODELS_URL, expected_url])
+        self.assertFalse(
+            hasattr(_providers, "_OLLAMA_TAGS_URL"),
+            "Ollama tags probe URL must be gone with the provider",
         )
         basalt = result["local-basalt"]
         self.assertTrue(basalt["available"])
@@ -621,7 +622,11 @@ class TestRecommenderAndSurface(BasaltIsolationCase):
         self.assertTrue(hw["local_runtimes"]["basalt"]["available"])
         self.assertEqual(hw["local_runtimes"]["basalt"]["models"], ["qwen4-35b-a3b"])
         self.assertFalse(hw["local_runtimes"]["vllm"]["available"])
-        self.assertFalse(hw["local_runtimes"]["ollama"]["available"])
+        self.assertEqual(
+            sorted(hw["local_runtimes"]),
+            ["basalt", "vllm"],
+            "local runtimes are Basalt + vLLM only; no ollama key",
+        )
         self.assertEqual(_recommender._choose_local_runtime(hw, "auto"), "basalt")
 
     def test_choose_local_runtime_prefers_basalt_then_vllm(self):

@@ -51,7 +51,7 @@ BUILTIN_PROVIDER_PROFILES: dict[str, dict[str, object]] = {
         "name": "Claude (Wolfe · Opus)",
         "provider": "claude",
         "alpha_model": "claude-opus-4-6",
-        "pup_models": ["deepseek", "glm", "glm-pro", "local-qwen", "local-vllm"],
+        "pup_models": ["deepseek", "glm", "glm-pro", "local-basalt", "local-vllm"],
         "description": "Wolfe (Alpha / Opus) with packrun Pups via CCR or local GPU",
     },
     "neon": {
@@ -79,7 +79,7 @@ BUILTIN_PROVIDER_PROFILES: dict[str, dict[str, object]] = {
             "deepseek", "glm", "glm-pro",
             "antigravity-pro", "antigravity-flash", "antigravity-flash-lite",
             "codex-gpt", "codex-mini",
-            "local-qwen", "local-vllm",
+            "local-basalt", "local-vllm",
         ],
         "description": "Multi-provider pack combining Claude, Neon (Gemini), Codex (GPT), and local GPUs",
     },
@@ -294,7 +294,7 @@ def print_glossary_cards(t: Theme, interactive: bool = False, demo: bool = False
         "     domain teams   |                                |  bounded tasks",
         "                    v                                v  (packrun)",
         "  +-------------------------+    +-----------------------------------+",
-        "  | Beta Agents             |    | packrun Pups (CCR / Ollama / vLLM)|",
+        "  | Beta Agents             |    | packrun Pups (CCR / Basalt / vLLM)|",
         "  | (Domain Managers)       |    | DeepSeek / GLM-5.4 / Local Qwen4  |",
         "  +-------------------------+    +--+----------------+---------------+",
         "                                    |                |",
@@ -677,7 +677,6 @@ def detect_environment() -> dict[str, object]:
         "claude": ["claude", "--version"],
         "node": ["node", "--version"],
         "docker": ["docker", "--version"],
-        "ollama": ["ollama", "--version"],
         "ngrok": ["ngrok", "version"],
     }
     tools: dict[str, tuple[bool, str]] = {}
@@ -747,7 +746,6 @@ def print_preflight(t: Theme, env: dict[str, object]) -> None:
         ("claude", "Claude Code CLI"),
         ("node", "Node.js (for CCR)"),
         ("docker", "Docker (for vLLM)"),
-        ("ollama", "Ollama (optional GPU)"),
         ("ngrok", "ngrok (optional mobile)"),
     ]:
         ok, detail = tools[key]
@@ -1286,7 +1284,7 @@ def run_act4_ccr(
 
     print("  Pick your Pup routing strategy:")
     print(f"    {t.bold('1.')} {t.emerald('Cloud Flash via OpenRouter')} (Recommended start: fast, ~$15-45/wk, any laptop)")
-    print(f"    {t.bold('2.')} {t.violet('Local GPU Only')} ($0/token via Ollama or vLLM; needs 24-32GB+ VRAM / Unified RAM)")
+    print(f"    {t.bold('2.')} {t.violet('Local GPU Only')} ($0/token via Basalt or vLLM; needs 24-32GB+ VRAM / Unified RAM)")
     print(f"    {t.bold('3.')} {t.cyan('Hybrid: OpenRouter + Local GPU')} (Best of both worlds!)")
     choice = ask(t, "Choose 1, 2, or 3", default="3", demo=demo)
 
@@ -1364,7 +1362,7 @@ def run_act5_install_skill(t: Theme, demo: bool) -> None:
 
 def run_act6_local_gpu(t: Theme, env: dict[str, object], strategy: str) -> None:
     print_act_header(
-        t, 6, 7, "Local GPU Bonus (Ollama / vLLM + AI Jargon)",
+        t, 6, 7, "Local GPU Bonus (Basalt / vLLM + AI Jargon)",
         "Run $0/token local models on your own GPU or Mac Studio."
     )
     print(
@@ -1373,8 +1371,8 @@ def run_act6_local_gpu(t: Theme, env: dict[str, object], strategy: str) -> None:
             "JARGON DECODER #3: Context, Quantization & MoE",
             [
                 f"{t.bold('Context Window:')} How much code + chat history fits in working",
-                "  memory at once. Agents need 64k-131k+ tokens (Ollama defaults to",
-                "  tiny 4k-8k unless you configure it!).",
+                "  memory at once. Agents need 64k-131k+ tokens (start-vllm.ps1",
+                "  runs 64k; Basalt defaults to 256k).",
                 "",
                 f"{t.bold('Quantization (4-bit / NVFP4):')} Compresses model weights from 16-bit",
                 "  to 4-bit so big smart models fit in 32GB VRAM with minimal quality",
@@ -1392,7 +1390,7 @@ def run_act6_local_gpu(t: Theme, env: dict[str, object], strategy: str) -> None:
     print()
     if strategy == "1":
         print(t.dim("  Since you picked Cloud Flash, you can skip local GPU setup for now!"))
-    print(f"  * {t.bold('Quick local start (Ollama):')}  powershell -File {PACKRUN_DIR / 'start-ollama-64k.ps1'}")
+    print(f"  * {t.bold('Quick local start (Basalt):')}  powershell -File {REPO_DIR / 'scripts' / 'start-basalt.ps1'}  (port 8085)")
     print(f"  * {t.bold('Parallel Pups (vLLM):')}        powershell -File {PACKRUN_DIR / 'start-vllm.ps1'}  (port 8100)")
     print(f"  * {t.dim('Detected GPU:')} {t.cyan(str(env['gpu']))}")
 
@@ -1644,7 +1642,6 @@ def run_agent_mode(
         "claude": "npm install -g @anthropic-ai/claude-code",
         "node": "winget install --id OpenJS.NodeJS.LTS -e" if is_win else "brew install node",
         "docker": "winget install --id Docker.DockerDesktop -e" if is_win else "brew install --cask docker",
-        "ollama": "winget install --id Ollama.Ollama -e" if is_win else "brew install ollama",
     }
 
     preflight: dict[str, object] = {}

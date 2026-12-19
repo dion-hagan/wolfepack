@@ -2,7 +2,7 @@
 
 Paste the prompt below into your **Alpha** agent (**Wolfe** / Claude Code Opus) to run a controlled, low-risk end-to-end test of `howl run` (with `packrun.ps1` as fallback) as a Pup and watch it live in **WolfeDen** (`http://127.0.0.1:4100`) without burning Anthropic API quota on the Pup leg.
 
-Swap `--model deepseek` to `--model glm`, `--model glm-pro`, `--model local-qwen`, or `--model local-vllm` in step 4 to compare Pup models head-to-head.
+Swap `--model deepseek` to `--model glm`, `--model glm-pro`, `--model local-basalt` (always add `--effort max`), or `--model local-vllm` in step 4 to compare Pup models head-to-head.
 
 ---
 

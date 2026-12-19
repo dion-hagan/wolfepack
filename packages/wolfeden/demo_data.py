@@ -527,6 +527,6 @@ DEMO_HARDWARE = {
     "tier": "workstation",
     "local_runtimes": {
         "vllm": {"available": True, "url": "http://127.0.0.1:8100/v1/models", "models": ["qwen4-35b-a3b"], "detail": "Listening (1 models)"},
-        "ollama": {"available": True, "url": "http://127.0.0.1:11434/api/tags", "models": ["qwen4:35b-a3b"], "detail": "Listening (1 models)"},
+        "basalt": {"available": True, "url": "http://127.0.0.1:8085/v1/models", "models": ["qwen4-35b-a3b"], "detail": "Listening (1 models)"},
     },
 }

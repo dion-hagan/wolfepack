@@ -341,7 +341,7 @@ conventions: `docs/memory.md`.
 Prefer `howl` (pre-compiled Go CLI in `packages/howl/` for Windows, macOS, and Linux) over OS-specific `.ps1`/`.sh`/`.py` wrapper scripts whenever it is installed:
 
 - **Dispatch a Pup:** `howl run --model <alias> --cwd <worktree> --permission-mode acceptEdits|plan --label "<title>" --parent <session-id> --role pup|reviewer --task-file <brief.md>` (writes WolfeDen logs cleanly across all OSes and enforces Low-Spend / Maintenance guardrails). Falls back to `packages/packrun/packrun.ps1` on Windows if `howl` is unavailable.
-- **System diagnostics:** `howl doctor --json` checks installed CLIs, live ports (`:4100` WolfeDen, `:3456` CCR, `:8100` vLLM, `:11434` Ollama), GPU/VRAM, and guardrails in one command.
+- **System diagnostics:** `howl doctor --json` checks installed CLIs, live ports (`:4100` WolfeDen, `:3456` CCR, `:8085` Basalt, `:8100` vLLM), GPU/VRAM, and guardrails in one command.
 - **WolfeDen UI:** `howl den start` / `howl den open` / `howl den status --json`.
 - **Setup, sync & updates:** `howl setup --agent`, `howl install --only skills`, `howl update --channel stable|beta|latest`.
 - **Live sidebar preview (`thread-preview` skill):** Whenever `WOLFEDEN_THREAD_ID` is set, keep your WolfeDen sidebar preview current on milestones, completions, blockers, or asks to `<MANAGER_NAME>` via `python <wolfepack-path>/scripts/set-preview.py --kind working|action|blocked|done "<front-loaded 1-sentence cue>"`.
