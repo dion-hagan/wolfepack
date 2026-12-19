@@ -23,7 +23,7 @@
 #>
 [CmdletBinding()]
 param(
-    [ValidatePattern('^(deepseek|glm|glm-pro|local-qwen|local-vllm|antigravity-pro|antigravity-carbon|antigravity-flash|antigravity-flash-lite|codex-astra|codex-gpt|codex-mini|OpenRouter/[A-Za-z0-9._-]+/[A-Za-z0-9._:-]+(\[1m\])?|ollama/[A-Za-z0-9._:-]+|vLLM/[A-Za-z0-9._:-]+)$')]
+    [ValidatePattern('^(deepseek|glm|glm-pro|local-qwen|local-vllm|local-basalt|antigravity-pro|antigravity-carbon|antigravity-flash|antigravity-flash-lite|codex-astra|codex-gpt|codex-mini|OpenRouter/[A-Za-z0-9._-]+/[A-Za-z0-9._:-]+(\[1m\])?|ollama/[A-Za-z0-9._:-]+|vLLM/[A-Za-z0-9._:-]+|basalt/[A-Za-z0-9._:-]+|Basalt/[A-Za-z0-9._:-]+|Qwen4-35B-A3B-NVFP4|qwen4-35b-a3b-nvfp4)$')]
     [string]$Model = "deepseek",
 
     [string]$Task = "",
@@ -197,16 +197,16 @@ if ($lowSpendActive -and -not $ForceModel) {
         $bWarn = "[low-spend] Betas should remain idle in Alpha-gated Low-Spend Mode (only <=10-line handoffs for WIP). Routing $origModel -> glm-pro (plan)."
         Write-Warning $bWarn
         Write-StderrEvent -Text $bWarn
-        if ($Model -notin @("local-vllm", "local-qwen")) {
+        if ($Model -notin @("local-vllm", "local-qwen", "local-basalt")) {
             $Model = "glm-pro"
         }
         $PermissionMode = "plan"
     } elseif ($PermissionMode -eq "plan") {
-        if ($Model -notin @("local-vllm", "local-qwen", "glm-pro")) {
+        if ($Model -notin @("local-vllm", "local-qwen", "local-basalt", "glm-pro")) {
             $Model = "local-vllm"
         }
     } else {
-        if ($Model -in @("local-vllm", "local-qwen")) {
+        if ($Model -in @("local-vllm", "local-qwen", "local-basalt")) {
             $qWarn = "[low-spend] Qwen4 ($Model) is read-only/tests only in Low-Spend Mode; routing build -> deepseek (pass -ForceModel to bypass)."
             Write-Warning $qWarn
             Write-StderrEvent -Text $qWarn
@@ -234,6 +234,10 @@ $modelMap = @{
     "codex-gpt"              = "OpenRouter/openai/gpt-6.2-sol"
     "codex-mini"             = "OpenRouter/openai/gpt-6-luna"
     "local-vllm"             = "vLLM/qwen4-35b-a3b"
+    "local-basalt"           = "basalt/qwen4-35b-a3b"
+    # Hashtable keys are case-insensitive, so this also resolves the lowercase
+    # spelling the ValidatePattern accepts.
+    "Qwen4-35B-A3B-NVFP4"    = "basalt/Qwen4-35B-A3B-NVFP4"
 }
 
 $resolvedModel = if ($modelMap.ContainsKey($Model)) {

@@ -106,7 +106,7 @@ ASSET_CONTENT_TYPES = {
 EXTRA_RUNS_DIRS = []
 
 ALLOWED_MODELS = (
-    "deepseek", "glm", "glm-pro", "local-qwen", "local-vllm",
+    "deepseek", "glm", "glm-pro", "local-qwen", "local-vllm", "local-basalt",
     "claude-fable", "claude-opus", "claude-sonnet",
     "antigravity-pro", "antigravity-carbon", "antigravity-flash", "antigravity-flash-lite",
     "codex-astra", "codex-gpt", "codex-mini",
@@ -126,6 +126,7 @@ DEFAULT_MODEL_ALIASES = {
     "deepseek": "Sonnet",
     "glm": "Sonnet",
     "local-vllm": "Haiku",
+    "local-basalt": "Haiku",
     "local-qwen": "Haiku",
     "claude-fable": "Fable",
     "claude-opus": "Opus",
@@ -187,6 +188,7 @@ _HARNESS_MODEL_MAP = {
     "glm": "OpenRouter/z-ai/glm-5.3-flash[1m]",
     "glm-pro": "OpenRouter/z-ai/glm-5.4",
     "local-vllm": "vLLM/qwen4-35b-a3b",
+    "local-basalt": "basalt/qwen4-35b-a3b",
     "local-qwen": "ollama/qwen4:35b-a3b",
     "claude-fable": "Anthropic/claude-fable",
     "claude-opus": "Anthropic/claude-opus",
@@ -2312,6 +2314,8 @@ _MODEL_RATES = [
     ("glm-5.4", (1.40, 0.26, 1.40, 4.40), "OpenRouter", False, False),
     ("glm-pro", (1.40, 0.26, 1.40, 4.40), "OpenRouter", False, False),
     ("glm", (1.40, 0.26, 1.40, 4.40), "OpenRouter", False, False),
+    ("basalt", (0.0, 0.0, 0.0, 0.0), "Local Basalt", True, False),
+    ("qwen4-35b-a3b-nvfp4", (0.0, 0.0, 0.0, 0.0), "Local Basalt", True, False),
     ("qwen", (0.0, 0.0, 0.0, 0.0), "Local GPU", True, False),
     ("vllm", (0.0, 0.0, 0.0, 0.0), "Local GPU", True, False),
     ("ollama", (0.0, 0.0, 0.0, 0.0), "Local GPU", True, False),
@@ -2334,7 +2338,7 @@ def _rate_for_model(model, resolved_model=None):
 def _short_model_label(model, resolved_model=None):
     raw = resolved_model or model or "unknown"
     text = str(raw)
-    for prefix in ("OpenRouter/", "ollama/", "vLLM/", "vllm/"):
+    for prefix in ("OpenRouter/", "ollama/", "vLLM/", "vllm/", "basalt/", "Basalt/"):
         if text.startswith(prefix):
             text = text[len(prefix):]
             break
@@ -2484,6 +2488,8 @@ _harness_usage_cache = {}
 def _context_window_for(model, resolved_model=None):
     """Return nominal context window size in tokens for a model identifier."""
     text = ("%s %s" % (resolved_model or "", model or "")).lower()
+    if "basalt" in text or "qwen4-35b-a3b-nvfp4" in text:
+        return 262_144
     if "qwen" in text or "vllm" in text or "ollama" in text:
         return 65_536
     if "[1m]" in text or "opus-5" in text or "sonnet-5" in text or "deepseek" in text or "glm-5.3" in text or text.strip() == "glm":
@@ -2766,7 +2772,7 @@ def _harness_actual_model(events_path):
 
 def _normalize_model_slug(raw):
     text = str(raw or "").strip().lower()
-    for prefix in ("openrouter/", "ollama/", "vllm/", "anthropic/"):
+    for prefix in ("openrouter/", "ollama/", "vllm/", "anthropic/", "basalt/"):
         if text.startswith(prefix):
             text = text[len(prefix):]
     if "/" in text:
@@ -2797,6 +2803,8 @@ def _models_match(requested_or_resolved, actual_model, requested_alias=""):
         return True
     if alias in ("antigravity-flash", "antigravity-flash-lite") and ("gemini-4-hydrogen" in act or "gemini-4-argon" in act):
         return True
+    if alias == "local-basalt" and ("qwen4-35b-a3b" in act or "basalt" in act):
+        return True
     return False
 
 
@@ -2817,6 +2825,8 @@ def _session_billing_info(entry, meta_dict=None):
 
     # Runtime ground-truth check overrides stale static metadata if actual_model reveals OpenRouter or Local.
     eff_low = (actual or resolved or model).lower()
+    if "basalt" in eff_low or "qwen4-35b-a3b-nvfp4" in eff_low or model.lower() == "local-basalt" or "basalt" in resolved.lower():
+        return "local", "Local Basalt ($0)"
     if any(tok in eff_low for tok in ("qwen", "vllm", "ollama", "local-")) or transport in ("local_http", "ollama"):
         return "local", "Local · $0"
     if actual:
@@ -4984,7 +4994,7 @@ def _model_family(model_label):
         return "deepseek"
     if "glm" in ml:
         return "glm"
-    if "qwen" in ml or "vllm" in ml or "ollama" in ml:
+    if "qwen" in ml or "vllm" in ml or "ollama" in ml or "basalt" in ml:
         return "qwen"
     if "claude" in ml or "opus" in ml or "sonnet" in ml or "haiku" in ml or "fable" in ml:
         return "claude"
@@ -8802,8 +8812,10 @@ class _WarmWorker:
                 wrapper = _find_ccr_wrapper()
                 if wrapper is None:
                     raise OSError("CCR wrapper not found")
-                if self.model.startswith(("OpenRouter/", "vLLM/", "ollama/")):
+                if self.model.startswith(("OpenRouter/", "vLLM/", "ollama/", "basalt/", "Basalt/")):
                     resolved = self.model
+                elif self.model.lower() == "qwen4-35b-a3b-nvfp4":
+                    resolved = f"basalt/{self.model}"
                 else:
                     resolved = _HARNESS_MODEL_MAP.get(self.model, _HARNESS_MODEL_MAP["deepseek"])
                 override_path = _providers.build_ccr_settings_override(resolved, env, cwd=self.cwd)
@@ -10890,6 +10902,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                         "codex": {"label": "Codex (OpenAI)", "available": True, "detail": "GPT-5 via OpenRouter/CLI"},
                         "openrouter": {"label": "OpenRouter (CCR)", "available": True, "detail": "52+ curated / 400+ CCR frontier models"},
                         "local-vllm": {"label": "Local vLLM", "available": True, "detail": "Listening on :8100"},
+                        "local-basalt": {"label": "Local Basalt", "available": True, "detail": "Listening on :8085"},
                         "local-qwen": {"label": "Local Ollama", "available": True, "detail": "Listening on :11434"},
                     },
                     "models": list(_providers.PROVIDER_MODELS.values()),

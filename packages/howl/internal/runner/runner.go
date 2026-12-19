@@ -338,7 +338,7 @@ func numVal(v interface{}) float64 {
 }
 
 var (
-	validCustomModelRe = regexp.MustCompile(`^(OpenRouter/[A-Za-z0-9._-]+/[A-Za-z0-9._:-]+(\[1m\])?|ollama/[A-Za-z0-9._:-]+|vLLM/[A-Za-z0-9._:-]+)$`)
+	validCustomModelRe = regexp.MustCompile(`^(OpenRouter/[A-Za-z0-9._-]+/[A-Za-z0-9._:-]+(\[1m\])?|ollama/[A-Za-z0-9._:-]+|vLLM/[A-Za-z0-9._:-]+|basalt/[A-Za-z0-9._:-]+|Basalt/[A-Za-z0-9._:-]+|Qwen4-35B-A3B-NVFP4|qwen4-35b-a3b-nvfp4)$`)
 	validPerms         = map[string]bool{"acceptEdits": true, "plan": true, "default": true}
 	validRoles         = map[string]bool{"": true, "alpha": true, "beta": true, "pup": true, "reviewer": true, "wolfe": true, "manager": true, "worker": true}
 	validEfforts       = map[string]bool{"": true, "low": true, "medium": true, "high": true, "xhigh": true, "max": true}
@@ -426,6 +426,11 @@ func ResolveModel(model string) string {
 	if mapped, ok := config.BuiltinRouteKeys[model]; ok {
 		return mapped
 	}
+	// The NVFP4 quant is a bare Basalt model name, so it needs the provider
+	// prefix the other local routes get from BuiltinRouteKeys.
+	if strings.EqualFold(model, "Qwen4-35B-A3B-NVFP4") {
+		return "basalt/Qwen4-35B-A3B-NVFP4"
+	}
 	return model
 }
 
@@ -471,16 +476,16 @@ func ApplyGuardrails(model, perm, role, label string, explicitModel, forceModel,
 		case roleLow == "beta" || roleLow == "manager":
 			dec.Warnings = append(dec.Warnings,
 				fmt.Sprintf("[low-spend] Betas should remain idle in Alpha-gated Low-Spend Mode (only <=10-line handoffs for WIP). Routing %s -> glm-pro (plan).", origModel))
-			if dec.Model != "local-vllm" && dec.Model != "local-qwen" {
+			if dec.Model != "local-vllm" && dec.Model != "local-basalt" && dec.Model != "local-qwen" {
 				dec.Model = "glm-pro"
 			}
 			dec.PermissionMode = "plan"
 		case dec.PermissionMode == "plan":
-			if dec.Model != "local-vllm" && dec.Model != "local-qwen" && dec.Model != "glm-pro" {
+			if dec.Model != "local-vllm" && dec.Model != "local-basalt" && dec.Model != "local-qwen" && dec.Model != "glm-pro" {
 				dec.Model = "local-vllm"
 			}
 		default:
-			if dec.Model == "local-vllm" || dec.Model == "local-qwen" {
+			if dec.Model == "local-vllm" || dec.Model == "local-basalt" || dec.Model == "local-qwen" {
 				dec.Warnings = append(dec.Warnings,
 					fmt.Sprintf("[low-spend] Qwen4 (%s) is read-only/tests only in Low-Spend Mode; routing build -> deepseek (pass --force-model to bypass).", dec.Model))
 				dec.Model = "deepseek"
@@ -521,7 +526,7 @@ func Run(opts Options) (Result, error) {
 		opts.Model = "deepseek"
 	}
 	if !IsValidModel(opts.Model) {
-		return res, fmt.Errorf("invalid --model %q: expected deepseek|glm|glm-pro|local-vllm|local-qwen|antigravity-*|codex-* or OpenRouter/<org>/<model>", opts.Model)
+		return res, fmt.Errorf("invalid --model %q: expected deepseek|glm|glm-pro|local-vllm|local-basalt|local-qwen|antigravity-*|codex-* or OpenRouter/<org>/<model>", opts.Model)
 	}
 	if opts.PermissionMode == "" {
 		opts.PermissionMode = "acceptEdits"

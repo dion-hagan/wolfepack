@@ -45,6 +45,7 @@ DEFAULT_ROUTING_POLICY = {
         "OpenRouter/z-ai/glm-5.4",
         "OpenRouter/deepseek/deepseek-v4-pro",
         "OpenRouter/deepseek/deepseek-v4.1-flash",
+        "basalt/qwen4-35b-a3b",
         "vLLM/qwen4-35b-a3b",
         "ollama/qwen4:35b-a3b",
     ],
@@ -70,6 +71,7 @@ PROVIDER_ORDER = (
     "antigravity",
     "codex",
     "openrouter",
+    "local-basalt",
     "local-vllm",
     "local-qwen",
 )
@@ -79,6 +81,7 @@ PROVIDER_LABELS = {
     "antigravity": "Antigravity (Gemini)",
     "codex": "Codex (OpenAI)",
     "openrouter": "OpenRouter (CCR)",
+    "local-basalt": "Local Basalt",
     "local-vllm": "Local vLLM",
     "local-qwen": "Local Ollama",
 }
@@ -214,6 +217,19 @@ PROVIDER_MODELS = {
         "is_local": False,
         "is_subscription": False,
     },
+    "local-basalt": {
+        "id": "local-basalt",
+        "label": "Local Basalt (Qwen4 35B-A3B)",
+        "provider_id": "local-basalt",
+        "family": "qwen",
+        "openrouter_model": "basalt/qwen4-35b-a3b",
+        "context_window": 262_144,
+        "is_local": True,
+        "is_subscription": False,
+        "billing_source": "local",
+        "billing_label": "Local Basalt ($0)",
+        "supports_anthropic_api": True,
+    },
     "local-vllm": {
         "id": "local-vllm",
         "label": "Local vLLM (Qwen4 35B-A3B)",
@@ -317,7 +333,7 @@ _FAILOVER_MODEL_MAP = {
 _BUILTIN_BY_ID = {p["id"]: p for p in DEFAULT_PROFILES}
 _PROFILE_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$")
 _DYNAMIC_MODEL_RE = re.compile(
-    r"^(?:OpenRouter/[A-Za-z0-9._-]+/[A-Za-z0-9._:-]+(?:\[1m\])?|ollama/[A-Za-z0-9._:-]+|vLLM/[A-Za-z0-9._:-]+)$"
+    r"^(?:OpenRouter/[A-Za-z0-9._-]+/[A-Za-z0-9._:-]+(?:\[1m\])?|ollama/[A-Za-z0-9._:-]+|vLLM/[A-Za-z0-9._:-]+|basalt/[A-Za-z0-9._:-]+|Basalt/[A-Za-z0-9._:-]+|Qwen4-35B-A3B-NVFP4|qwen4-35b-a3b-nvfp4)$"
 )
 
 
@@ -332,6 +348,31 @@ _CREATE_NO_WINDOW = 0x08000000
 _LOCAL_PROBE_TIMEOUT_S = 0.4
 _VLLM_MODELS_URL = "http://127.0.0.1:8100/v1/models"
 _OLLAMA_TAGS_URL = "http://127.0.0.1:11434/api/tags"
+_BASALT_DEFAULT_URL = "http://127.0.0.1:8085"
+_BASALT_MODELS_URL = f"{_BASALT_DEFAULT_URL}/v1/models"
+# Basalt v0.9.0 serves both OpenAI-compatible endpoints (/v1/chat/completions,
+# /v1/models) and native Anthropic endpoints (/v1/messages,
+# /v1/messages/count_tokens) on the same port.
+
+
+def get_basalt_base_url():
+    """Return the Basalt server root URL (env override, trailing / and /v1 stripped)."""
+    base = (
+        os.environ.get("WOLFEPACK_BASALT_URL")
+        or os.environ.get("BASALT_URL")
+        or _BASALT_DEFAULT_URL
+    ).strip()
+    base = base.rstrip("/")
+    if base.lower().endswith("/v1"):
+        base = base[:-3]
+    return base or _BASALT_DEFAULT_URL
+
+
+def get_basalt_models_url():
+    """Return the Basalt models endpoint; env override wins over the module default."""
+    if os.environ.get("WOLFEPACK_BASALT_URL") or os.environ.get("BASALT_URL"):
+        return f"{get_basalt_base_url()}/v1/models"
+    return _BASALT_MODELS_URL
 
 
 def _find_claude_bin():
@@ -631,9 +672,13 @@ def detect_providers(probe_local=True):
     if probe_local:
         vllm_ok, vllm_detail = _probe_http_json(_VLLM_MODELS_URL)
         qwen_ok, qwen_detail = _probe_http_json(_OLLAMA_TAGS_URL)
+        basalt_url = get_basalt_models_url()
+        basalt_ok, basalt_detail = _probe_http_json(basalt_url)
     else:
         vllm_ok, vllm_detail = False, "Local probe skipped"
         qwen_ok, qwen_detail = False, "Local probe skipped"
+        basalt_url = get_basalt_models_url()
+        basalt_ok, basalt_detail = False, "Local probe skipped"
 
     return {
         "claude": {
@@ -689,6 +734,17 @@ def detect_providers(probe_local=True):
             "fallback_available": False,
             "transport": "http" if qwen_ok else "unavailable",
             "detail": qwen_detail,
+        },
+        "local-basalt": {
+            "id": "local-basalt",
+            "name": PROVIDER_LABELS["local-basalt"],
+            "url": basalt_url,
+            "available": basalt_ok,
+            "native_available": basalt_ok,
+            "fallback_available": False,
+            "supports_anthropic_api": True,
+            "transport": "http" if basalt_ok else "unavailable",
+            "detail": basalt_detail,
         },
     }
 
@@ -1154,6 +1210,8 @@ def provider_for_model(model, resolved_model=None):
             return None
         if tok in PROVIDER_MODELS:
             return PROVIDER_MODELS[tok]["provider_id"]
+        if tok.startswith("basalt/") or tok == "local-basalt" or tok == "qwen4-35b-a3b-nvfp4":
+            return "local-basalt"
         if tok.startswith("vllm/") or tok == "local-vllm":
             return "local-vllm"
         if tok.startswith("ollama/") or tok == "local-qwen" or tok.startswith("qwen4:"):
@@ -1169,7 +1227,7 @@ def provider_for_model(model, resolved_model=None):
         return None
 
     # Prefer explicit routed targets when a generic Claude alias wraps OpenRouter/local models.
-    if r and (r.startswith("openrouter/") or r.startswith("vllm/") or r.startswith("ollama/")):
+    if r and (r.startswith("openrouter/") or r.startswith("vllm/") or r.startswith("ollama/") or r.startswith("basalt/")):
         routed = _from_token(r)
         if routed:
             return routed
@@ -1833,6 +1891,9 @@ def _openrouter_health(ccr_status, target_route):
 
 def _local_health(route, local_status):
     low = str(route or "").lower()
+    if low == "local-basalt" or low.startswith("basalt/") or low == "qwen4-35b-a3b-nvfp4":
+        info = (local_status or {}).get("local-basalt") or {}
+        return bool(info.get("available")), str(info.get("detail") or "Basalt unavailable")
     if low == "local-vllm" or low.startswith("vllm/"):
         info = (local_status or {}).get("local-vllm") or {}
         return bool(info.get("available")), str(info.get("detail") or "vLLM unavailable")
@@ -1890,24 +1951,39 @@ def resolve_execution_route(
             },
         }
 
-    if req in ("local-vllm", "local-qwen") or req.startswith(("vLLM/", "ollama/")):
+    low_req = req.lower()
+    if (
+        req in ("local-vllm", "local-qwen", "local-basalt")
+        or low_req == "qwen4-35b-a3b-nvfp4"
+        or req.startswith(("vLLM/", "ollama/"))
+        or low_req.startswith("basalt/")
+    ):
         ok_loc, loc_detail = _local_health(req, loc)
+        is_basalt_req = req == "local-basalt" or low_req == "qwen4-35b-a3b-nvfp4" or low_req.startswith("basalt/")
+        req_label = "Local Basalt ($0)" if is_basalt_req else "Local · $0"
         if ok_loc:
             return _finish(
-                req, req, "local_http", "local", "Local · $0", 0,
+                req, req, "local_http", "local", req_label, 0,
                 steps=[{"stage": 1, "name": "Local GPU Endpoint", "status": "selected", "detail": loc_detail}],
             )
-        alt = "local-qwen" if "vllm" in req.lower() else "local-vllm"
-        ok_alt, alt_detail = _local_health(alt, loc)
-        if ok_alt:
-            return _finish(
-                alt, alt, "local_http", "local", "Local · $0", 2,
-                warning=f"Requested {req} was unavailable ({loc_detail}); fell back to {alt} ($0).",
-                steps=[
-                    {"stage": 1, "name": "Requested Local GPU", "status": "failed", "detail": loc_detail},
-                    {"stage": 3, "name": "Alternate Local GPU", "status": "selected", "detail": alt_detail},
-                ],
-            )
+        if is_basalt_req:
+            alts = ("local-vllm", "local-qwen")
+        elif "vllm" in low_req:
+            alts = ("local-basalt", "local-qwen")
+        else:
+            alts = ("local-basalt", "local-vllm")
+        for alt in alts:
+            ok_alt, alt_detail = _local_health(alt, loc)
+            if ok_alt:
+                alt_label = "Local Basalt ($0)" if alt == "local-basalt" else "Local · $0"
+                return _finish(
+                    alt, alt, "local_http", "local", alt_label, 2,
+                    warning=f"Requested {req} was unavailable ({loc_detail}); fell back to {alt} ($0).",
+                    steps=[
+                        {"stage": 1, "name": "Requested Local GPU", "status": "failed", "detail": loc_detail},
+                        {"stage": 3, "name": "Alternate Local GPU", "status": "selected", "detail": alt_detail},
+                    ],
+                )
         return _finish(
             req, req, "blocked", "blocked", "Blocked", 2,
             blocked=True,
@@ -2025,7 +2101,10 @@ def resolve_execution_route(
 
     candidates = list(pol["closest_model_order"])
     if fail_action == "fallback_local":
-        candidates = [c for c in candidates if str(c).startswith(("vLLM/", "ollama/"))] + ["vLLM/qwen4-35b-a3b", "ollama/qwen4:35b-a3b"]
+        candidates = (
+            [c for c in candidates if str(c).lower().startswith(("basalt/", "vllm/", "ollama/"))]
+            + ["basalt/qwen4-35b-a3b", "vLLM/qwen4-35b-a3b", "ollama/qwen4:35b-a3b"]
+        )
     else:
         for p in (ccr or {}).get("providers") or []:
             if str(p.get("name") or "").strip().lower() == "openrouter" and p.get("has_key"):
@@ -2051,13 +2130,13 @@ def resolve_execution_route(
                 picked_label = "OpenRouter API"
                 picked_detail = det_c
                 break
-        elif cand.startswith(("vLLM/", "ollama/")):
+        elif cand.lower().startswith(("basalt/", "vllm/", "ollama/")):
             ok_c, det_c = _local_health(cand, loc)
             if ok_c:
                 picked_route = cand
                 picked_transport = "local_http"
                 picked_billing = "local"
-                picked_label = "Local · $0"
+                picked_label = "Local Basalt ($0)" if cand.lower().startswith("basalt/") else "Local · $0"
                 picked_detail = det_c
                 break
 
@@ -2445,8 +2524,16 @@ def run_provider_prompt(
                         pass
             return _result(ok, text=text, transport="ollama", error=err, sid=sid)
 
-        if model in ("deepseek", "glm", "glm-pro", "local-vllm") or model.startswith(("OpenRouter/", "vLLM/")):
+        if (
+            model in ("deepseek", "glm", "glm-pro", "local-vllm", "local-basalt")
+            or model.startswith(("OpenRouter/", "vLLM/"))
+            or model.lower().startswith("basalt/")
+            or model.lower() == "qwen4-35b-a3b-nvfp4"
+        ):
             resolved = meta["openrouter_model"] if meta else model
+            if resolved == model and model.lower() == "qwen4-35b-a3b-nvfp4":
+                # Normalize the NVFP4 alias onto its Basalt route when not a built-in model.
+                resolved = f"basalt/{model}"
             out_obj, wrap_err = _run_ccr_turn(
                 resolved, prompt, cwd, effort, mode, sub_timeout, env,
                 session_id=session_id, new_session=new_session, ephemeral=ephemeral,
@@ -2482,6 +2569,8 @@ __all__ = [
     "delete_profile",
     "detect_providers",
     "first_enabled_pack",
+    "get_basalt_base_url",
+    "get_basalt_models_url",
     "invalidate_cli_probe_cache",
     "is_valid_uuid",
     "load_profiles_state",
