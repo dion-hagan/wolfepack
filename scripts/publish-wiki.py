@@ -102,7 +102,15 @@ def validate_wiki_tree(wiki_src: Path) -> list[str]:
     return errors
 
 
-def mirror_tree(src: Path, dst: Path) -> None:
+def derive_raw_wiki_base(wiki_url: str) -> str:
+    """Turn https://github.com/<owner>/<repo>.wiki.git into raw wiki asset base URL."""
+    m = re.match(r"https?://github\.com/([^/]+)/([^/]+?)(?:\.wiki)?(?:\.git)?/?$", wiki_url.strip())
+    if not m:
+        return ""
+    return f"https://raw.githubusercontent.com/wiki/{m.group(1)}/{m.group(2)}"
+
+
+def mirror_tree(src: Path, dst: Path, raw_wiki_base: str = "") -> None:
     # Remove tracked markdown & assets in dst (preserve .git)
     for item in list(dst.iterdir()):
         if item.name == ".git":
@@ -116,6 +124,16 @@ def mirror_tree(src: Path, dst: Path) -> None:
         target = dst / item.name
         if item.is_dir():
             shutil.copytree(item, target)
+        elif item.suffix == ".md" and raw_wiki_base:
+            # Rewrite relative assets/... image links to absolute raw wiki URLs so
+            # images render on /wiki (no trailing slash) as well as /wiki/<Page>.
+            text = item.read_text(encoding="utf-8")
+            rewritten = re.sub(
+                r"!\[([^\]]*)\]\(assets/([^)]+)\)",
+                lambda m: f"![{m.group(1)}]({raw_wiki_base}/assets/{m.group(2)})",
+                text,
+            )
+            target.write_bytes(rewritten.encode("utf-8"))
         else:
             shutil.copy2(item, target)
 
@@ -171,7 +189,7 @@ def main() -> int:
             )
             return 1
 
-        mirror_tree(wiki_src, clone_dir)
+        mirror_tree(wiki_src, clone_dir, raw_wiki_base=derive_raw_wiki_base(wiki_url))
         run_git(clone_dir, "add", "-A")
         status = run_git(clone_dir, "status", "--short").stdout.strip()
         if not status:
