@@ -369,6 +369,7 @@ def build_status_snapshot(meta):
         "model": str(meta.get("model") or ""),
         "effort": str(meta.get("effort") or ""),
         "project_id": meta.get("project_id") or None,
+        "cwd": str(meta.get("cwd") or ""),
         "is_warm": bool(meta.get("is_warm")),
         "archived": bool(meta.get("archived")),
         "last_assistant_snippet": snippet,
@@ -417,7 +418,7 @@ def _demo_session_match(srv, encoded_id):
 
 # --- 5. PATCH session -----------------------------------------------------------------------
 
-_PATCH_ALLOWED_KEYS = ("title", "display_title", "custom_title", "model", "effort", "archived")
+_PATCH_ALLOWED_KEYS = ("title", "display_title", "custom_title", "model", "effort", "archived", "cwd")
 _TITLE_KEYS = ("display_title", "custom_title", "title")
 
 
@@ -433,6 +434,49 @@ def _clean_patch_title(val):
     if not stripped:
         return "", True, None
     return stripped, False, None
+
+
+def _validate_rebind_cwd(raw_cwd, meta, *, caller, srv):
+    """Validate one cwd rebind target against the project write fence.
+
+    Returns ``(cwd, 200, None)`` on success, else ``(None, status, body)``.
+    The fence check runs before the existence check so an out-of-fence path
+    never leaks whether a directory exists.
+    """
+    if not isinstance(raw_cwd, str) or not raw_cwd.strip() or "\x00" in raw_cwd:
+        return None, 400, {"error": "cwd must be a non-empty string", "code": "invalid_cwd"}
+    cleaned = raw_cwd.strip()
+    p = pathlib.Path(cleaned)
+    if not p.is_absolute():
+        return None, 400, {"error": "cwd must be an absolute directory path", "code": "invalid_cwd"}
+    try:
+        resolved = p.resolve(strict=False)
+    except (OSError, RuntimeError, ValueError):
+        return None, 400, {"error": "cwd path could not be resolved", "code": "invalid_cwd"}
+    target_pid = str(srv._resolve_session_project_id(meta) or "").strip()
+    caller_pid = (
+        str((caller or {}).get("project_id") or "").strip()
+        if (caller or {}).get("kind") == "agent"
+        else ""
+    )
+    proj_id = target_pid or caller_pid
+    if proj_id:
+        proj = srv._projects.get_project(proj_id)
+        if proj is None:
+            caller_tier = str((caller or {}).get("tier") or "").strip().lower()
+            if (caller or {}).get("kind") == "agent" and caller_tier in ("beta", "pup", "alpha"):
+                return None, 403, {"error": "cwd is outside project write fence", "code": "outside_project_fence"}
+        else:
+            fence = srv._permissions.evaluate_project_path_fence(proj, str(resolved), is_write=True)
+            if not fence.get("allowed") or fence.get("exempt"):
+                return None, 403, {"error": "cwd is outside project write fence", "code": "outside_project_fence"}
+    try:
+        is_dir = resolved.is_dir()
+    except OSError:
+        is_dir = False
+    if not is_dir:
+        return None, 400, {"error": "cwd directory does not exist", "code": "invalid_cwd"}
+    return str(resolved), 200, None
 
 
 def patch_session(encoded_id, payload, *, caller, srv):
@@ -495,6 +539,34 @@ def patch_session(encoded_id, payload, *, caller, srv):
     if archived is not None and not isinstance(archived, bool):
         return 400, {"error": "archived must be a boolean"}
 
+    validated_cwd = None
+    if "cwd" in payload:
+        if source != "harness":
+            return 409, {"error": "cwd cannot be changed on a %s session" % source, "code": "immutable_field"}
+        is_warm = bool(meta.get("is_warm"))
+        if not is_warm:
+            try:
+                is_warm = bool(srv._WARM_POOL.is_warm(canonical_id))
+            except Exception:
+                is_warm = False
+        if (
+            str(meta.get("status") or "").strip().lower() == "running"
+            or is_warm
+            or srv._is_session_busy(canonical_id, meta)
+        ):
+            return (
+                409,
+                {
+                    "error": "Cannot update cwd while session is running or warm; wait until idle or use /clear",
+                    "code": "session_busy",
+                },
+            )
+        validated_cwd, cwd_status, cwd_err = _validate_rebind_cwd(
+            payload.get("cwd"), meta, caller=caller, srv=srv
+        )
+        if cwd_err is not None:
+            return cwd_status, cwd_err
+
     # --- apply mutations ------------------------------------------------------
     updated_fields = []
     if title_key_present:
@@ -515,14 +587,18 @@ def patch_session(encoded_id, payload, *, caller, srv):
         updated_fields.append("model")
     if effort is not None:
         updated_fields.append("effort")
+    if validated_cwd is not None:
+        updated_fields.append("cwd")
 
-    if source == "harness" and (model is not None or effort is not None):
+    if source == "harness" and (model is not None or effort is not None or validated_cwd is not None):
         meta_path, _events_path = srv._find_harness_files(key)
         updates = {}
         if model is not None:
             updates["model"] = model
         if effort is not None:
             updates["effort"] = effort
+        if validated_cwd is not None:
+            updates["cwd"] = validated_cwd
         updates["updated_at"] = _utc_now_iso()
         try:
             srv._update_harness_meta_atomic(meta_path, updates, run_id=key)
@@ -565,6 +641,7 @@ def patch_session(encoded_id, payload, *, caller, srv):
             "display_title": snap.get("display_title") or "",
             "model": snap.get("model") or "",
             "effort": snap.get("effort") or "",
+            "cwd": snap.get("cwd") or "",
             "archived": bool(snap.get("archived")),
             "status": snap,
         },
@@ -601,6 +678,18 @@ def clear_session(encoded_id, payload, *, caller, srv):
         mode = ""
     if not isinstance(mode, str) or mode not in _CLEAR_MODES:
         return 400, {"error": "mode must be one of: '', 'auto', 'rotate', 'in_place'"}
+    clean_display_title = None
+    if "display_title" in payload and payload.get("display_title") is not None:
+        val = payload.get("display_title")
+        if not isinstance(val, str) or not val.strip() or len(val.strip()) > _CUSTOM_TITLE_MAX:
+            return 400, {"error": "display_title must be a non-empty string of at most %d characters" % _CUSTOM_TITLE_MAX}
+        clean_display_title = val.strip()
+    clean_label = None
+    if "label" in payload and payload.get("label") is not None:
+        val = payload.get("label")
+        if not isinstance(val, str) or not val.strip() or len(val.strip()) > _CUSTOM_TITLE_MAX:
+            return 400, {"error": "label must be a non-empty string of at most %d characters" % _CUSTOM_TITLE_MAX}
+        clean_label = val.strip()
     try:
         source, key = srv._decode_session_id(encoded_id)
     except ValueError:
@@ -624,12 +713,44 @@ def clear_session(encoded_id, payload, *, caller, srv):
             },
         )
 
+    validated_cwd = None
+    if "cwd" in payload and payload.get("cwd") is not None:
+        if source == "claude":
+            return 409, {"error": "cwd cannot be changed on a native claude session", "code": "immutable_field"}
+        validated_cwd, cwd_status, cwd_err = _validate_rebind_cwd(
+            payload.get("cwd"), meta, caller=caller, srv=srv
+        )
+        if cwd_err is not None:
+            return cwd_status, cwd_err
+
     if source == "harness":
-        return _clear_harness_session(source, key, meta, canonical_id, note, mode, srv)
+        return _clear_harness_session(
+            source,
+            key,
+            meta,
+            canonical_id,
+            note,
+            mode,
+            srv,
+            validated_cwd=validated_cwd,
+            clean_display_title=clean_display_title,
+            clean_label=clean_label,
+        )
     return _clear_claude_session(source, key, meta, canonical_id, note, mode, srv)
 
 
-def _clear_harness_session(source, key, meta, canonical_id, note, mode, srv):
+def _clear_harness_session(
+    source,
+    key,
+    meta,
+    canonical_id,
+    note,
+    mode,
+    srv,
+    validated_cwd=None,
+    clean_display_title=None,
+    clean_label=None,
+):
     """Clear a harness session: Fresh Shift rotation when eligible, else in-place reset."""
     meta_path, events_path = srv._find_harness_files(key)
     rotatable = False
@@ -638,10 +759,15 @@ def _clear_harness_session(source, key, meta, canonical_id, note, mode, srv):
     except Exception:
         rotatable = False
     if mode != "in_place" and rotatable:
+        rot_kwargs = {"reason": "manual_clear", "reason_text": "Cleared via session clear", "note": note or ""}
+        if validated_cwd is not None:
+            rot_kwargs["new_cwd"] = validated_cwd
+        if clean_display_title is not None:
+            rot_kwargs["display_title"] = clean_display_title
+        if clean_label is not None:
+            rot_kwargs["label"] = clean_label
         try:
-            res = srv._rotate_harness_thread(
-                key, reason="manual_clear", reason_text="Cleared via session clear", note=note or ""
-            )
+            res = srv._rotate_harness_thread(key, **rot_kwargs)
         except Exception as exc:
             return 409, {"error": "Cannot rotate session: %s" % exc, "skipped": None}
         if isinstance(res, dict) and res.get("ok"):
@@ -675,10 +801,19 @@ def _clear_harness_session(source, key, meta, canonical_id, note, mode, srv):
             "pending_compaction_summary": None,
             "updated_at": now,
         }
+        if validated_cwd is not None:
+            updates["cwd"] = validated_cwd
+        if clean_label is not None:
+            updates["label"] = clean_label
+        if clean_display_title is not None:
+            updates["display_title"] = clean_display_title
+            updates["is_renamed"] = True
         try:
             srv._update_harness_meta_atomic(meta_path, updates, run_id=key)
         except (OSError, ValueError):
             return 500, {"error": "could not reset harness meta"}
+        if clean_display_title is not None:
+            srv._set_thread_title(canonical_id, clean_display_title)
         event = {
             "type": "harness_clear",
             "timestamp": now,
@@ -703,6 +838,7 @@ def _clear_harness_session(source, key, meta, canonical_id, note, mode, srv):
             "id": canonical_id,
             "run_id": key,
             "cleared": True,
+            "cwd": validated_cwd or str(cur.get("cwd") or ""),
         },
     )
 

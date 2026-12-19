@@ -10,12 +10,21 @@ Applies to **ALL Alphas** on every provider/runtime (Claude Code, Antigravity/Ne
 OpenRouter, and local packs). Alphas coordinate, design, review, and verify — they never build
 multi-file features or full subsystems directly in Alpha.
 
-- **Check idle Betas first** (`GET http://127.0.0.1:4100/api/sessions`) and wake/assign one via
-  `POST http://127.0.0.1:4100/api/sessions/<url-encoded-id>/reply`.
-- **Spawn additional Betas freely within the pack concurrency/burn limit**
-  (`POST http://127.0.0.1:4100/api/runs/launch` with `"tier": "beta"` and
-  `"parent_id": "<your-thread-id>"`) whenever parallel streams or workload splitting speeds up
-  delivery — no need to ask the human owner first, while respecting Rule #5's active-agent cap.
+- **Reuse idle named Betas across worktrees first** (`GET http://127.0.0.1:4100/api/sessions`):
+  when assigning work in a new isolated git worktree, rebind the idle named Beta with
+  `POST http://127.0.0.1:4100/api/sessions/<url-encoded-id>/clear` passing
+  `{"cwd": "<worktree-path>"}` (or `PATCH http://127.0.0.1:4100/api/sessions/<url-encoded-id>`
+  with `{"cwd": "<worktree-path>"}` when it is idle and cold) instead of spawning throwaway
+  ad-hoc Betas per worktree — the fresh `0%`-context shift lands in the new worktree while the
+  old shift plus its finished Pups are auto-archived, then assign via
+  `POST http://127.0.0.1:4100/api/sessions/<new-id>/reply`.
+- **Spawn additional Betas when all named Betas are busy** (within Rule #5's pack
+  concurrency/burn limit, via `POST http://127.0.0.1:4100/api/runs/launch` with `"tier": "beta"`
+  and `"parent_id": "<your-thread-id>"`) whenever parallel streams or workload splitting speeds up
+  delivery — no need to ask the human owner first — and **archive any temporary/ad-hoc worktree
+  Beta immediately on merge** (`PATCH /api/sessions/<id>` or
+  `POST /api/sessions/<id>/archive` with `{"archived": true}`) so the sidebar stays tidy with
+  one live thread per named Beta.
 - **Delegate bounded tasks and discovery to Pups** via `howl run` / `delegate-worker` (or let
   Betas staff their own Pups).
 - **Direct-Alpha exceptions:** 1-2 line fixes, tiny doc/rule/memory tweaks, an emergency unblock

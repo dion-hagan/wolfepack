@@ -979,6 +979,9 @@ def rotate_harness_thread(
     note="",
     sessions=None,
     trigger_recall=True,
+    new_cwd=None,
+    display_title=None,
+    label=None,
 ):
     """Retire ``harness:<run_id>`` and start a fresh shift that inherits its identity.
 
@@ -1058,6 +1061,14 @@ def rotate_harness_thread(
             old_entry = None
         old_aliases = (old_entry or {}).get("alias_ids") or meta_dict.get("alias_ids") or []
 
+        # A manual clear may rebind the fresh shift to a different worktree.
+        override_cwd = str(new_cwd).strip() if isinstance(new_cwd, str) and new_cwd.strip() else None
+        override_display_title = (
+            str(display_title).strip() if isinstance(display_title, str) and display_title.strip() else None
+        )
+        override_label = str(label).strip() if isinstance(label, str) and label.strip() else None
+        target_cwd = override_cwd or meta_dict.get("cwd")
+
         running_kids, non_running_kids = inspect_direct_children(
             old_canonical_id,
             all_sessions,
@@ -1100,7 +1111,7 @@ def rotate_harness_thread(
         handoff_brief = build_rotation_handoff_brief(base_brief, old_canonical_id, old_shift_num)
         handoff_brief = inject_session_start_context(
             handoff_brief,
-            cwd=meta_dict.get("cwd"),
+            cwd=target_cwd,
             project_id=project_id,
             thread_id=old_canonical_id,
             srv=srv,
@@ -1158,6 +1169,13 @@ def rotate_harness_thread(
                 new_meta[key] = meta_dict.get(key)
             elif entry_source.get(key) is not None:
                 new_meta[key] = entry_source.get(key)
+        if override_cwd is not None:
+            new_meta["cwd"] = override_cwd
+        if override_label is not None:
+            new_meta["label"] = override_label
+        if override_display_title is not None:
+            new_meta["display_title"] = override_display_title
+            new_meta["is_renamed"] = True
         if project_id:
             new_meta["project_id"] = project_id
 
@@ -1185,21 +1203,22 @@ def rotate_harness_thread(
         new_meta_path = runs_dir / ("%s.meta.json" % new_run_id)
         new_events_path = runs_dir / ("%s.events.jsonl" % new_run_id)
         _write_json_atomic(new_meta_path, new_meta)
-        _append_event(
-            new_events_path,
-            {
-                "type": "harness_rotation",
-                "direction": "started",
-                "timestamp": now,
-                "from_id": old_canonical_id,
-                "to_id": new_canonical_id,
-                "shift_number": new_shift_num,
-                "reason": reason_code,
-                "reason_text": final_reason_text,
-                "archived_children_count": archived_children_count,
-                "summary": handoff_brief,
-            },
-        )
+        started_event = {
+            "type": "harness_rotation",
+            "direction": "started",
+            "timestamp": now,
+            "from_id": old_canonical_id,
+            "to_id": new_canonical_id,
+            "shift_number": new_shift_num,
+            "reason": reason_code,
+            "reason_text": final_reason_text,
+            "archived_children_count": archived_children_count,
+            "cwd": new_meta.get("cwd") or "",
+            "summary": handoff_brief,
+        }
+        if override_cwd and override_cwd != str(meta_dict.get("cwd") or ""):
+            started_event["previous_cwd"] = meta_dict.get("cwd") or ""
+        _append_event(new_events_path, started_event)
 
         _append_event(
             events_path,
@@ -1265,6 +1284,7 @@ def rotate_harness_thread(
         fallback_title = str(
             entry_source.get("display_title")
             or enriched.get("display_title")
+            or override_label
             or meta_dict.get("label")
             or old_canonical_id
         )
@@ -1275,6 +1295,7 @@ def rotate_harness_thread(
             new_canonical_id,
             archive_ids,
             fallback_title=fallback_title,
+            override_display_title=override_display_title,
         )
 
         # --- alpha roster link ------------------------------------------------
@@ -1301,6 +1322,7 @@ def rotate_harness_thread(
                     "reason": reason_code,
                     "reason_text": final_reason_text,
                     "archived_children_count": archived_children_count,
+                    "cwd": new_meta.get("cwd") or "",
                     "timestamp": now,
                 },
             )
@@ -1326,6 +1348,7 @@ def rotate_harness_thread(
             "reason_text": final_reason_text,
             "archived_children_count": archived_children_count,
             "archived_ids": archive_ids,
+            "cwd": new_meta.get("cwd") or "",
             "summary": handoff_brief,
             "timestamp": now,
             "meta": new_meta_enriched,
@@ -1357,7 +1380,13 @@ def _collect_archive_ids(srv, old_canonical_id, old_aliases, non_running_kids):
 
 
 def _transfer_thread_prefs(
-    srv, old_canonical_id, old_aliases, new_canonical_id, archive_ids, fallback_title=""
+    srv,
+    old_canonical_id,
+    old_aliases,
+    new_canonical_id,
+    archive_ids,
+    fallback_title="",
+    override_display_title=None,
 ):
     """Archive the retired ids, move pin and custom title onto the fresh shift."""
     old_keys = {old_canonical_id} | _valid_ids(old_aliases)
@@ -1373,12 +1402,17 @@ def _transfer_thread_prefs(
             srv._append_id_capped(pinned_ids, new_canonical_id)
         custom_titles = srv._clean_custom_titles(cfg.get("custom_titles"))
         moved_title = ""
-        for key in [old_canonical_id] + sorted(_valid_ids(old_aliases)):
-            if key in custom_titles:
-                moved_title = custom_titles[key]
-                break
-        if moved_title:
+        override_title = override_display_title.strip() if isinstance(override_display_title, str) else ""
+        if override_title:
+            moved_title = override_title
             custom_titles[new_canonical_id] = moved_title
+        else:
+            for key in [old_canonical_id] + sorted(_valid_ids(old_aliases)):
+                if key in custom_titles:
+                    moved_title = custom_titles[key]
+                    break
+            if moved_title:
+                custom_titles[new_canonical_id] = moved_title
         prefs_ver = srv._next_prefs_version(cfg)
         updates = {
             "archived_ids": archived_ids,

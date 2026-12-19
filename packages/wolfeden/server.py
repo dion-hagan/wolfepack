@@ -283,7 +283,7 @@ _MAINTENANCE_NOTICE = (
 _ALPHA_STANDING_RULE_NOTICE = (
     "[ALPHA STANDING RULE — DELEGATE, DON'T BUILD DIRECTLY]\n"
     "You are an Alpha strategist. Coordinate, design, review, and verify; never build multi-file features or full subsystems directly when pack capacity is open.\n"
-    "- Check idle Betas first (GET http://127.0.0.1:4100/api/sessions) and assign via POST http://127.0.0.1:4100/api/sessions/<url-encoded-id>/reply.\n"
+    "- Check idle Betas first (GET http://127.0.0.1:4100/api/sessions): reuse an idle named Beta across worktrees via POST http://127.0.0.1:4100/api/sessions/<url-encoded-id>/clear with {\"cwd\": \"<worktree-path>\"} (fresh 0%-context shift, auto-archiving the old shift) or assign via POST http://127.0.0.1:4100/api/sessions/<url-encoded-id>/reply; archive any temporary worktree Betas immediately on merge.\n"
     "- Full authority to spawn additional Betas (POST http://127.0.0.1:4100/api/runs/launch with tier='beta' and parent_id set to your thread id) whenever parallel streams or workload splitting helps — no need to ask first — while staying within the configured concurrency/burn limit.\n"
     "- Delegate bounded implementation, tests, and exploration to Pups via howl run / delegate-worker (or let Betas staff their own Pups).\n"
     "- Direct-Alpha edits are limited to 1-2 line fixes, tiny doc/rule/memory tweaks, emergency unblock after a Beta/Pup fails twice, or starting queued unblocked work yourself while the pack is at/near its concurrency limit until active slots free up.\n"
@@ -12041,7 +12041,17 @@ def _compact_harness_session(run_id, trigger="manual", note=""):
         }
 
 
-def _rotate_harness_thread(run_id, reason="compaction_limit", reason_text="", note="", sessions=None, trigger_recall=True):
+def _rotate_harness_thread(
+    run_id,
+    reason="compaction_limit",
+    reason_text="",
+    note="",
+    sessions=None,
+    trigger_recall=True,
+    new_cwd=None,
+    display_title=None,
+    label=None,
+):
     """Rotate a harness thread to a brand-new 0%-context Fresh Shift thread."""
     return _thread_rotation.rotate_harness_thread(
         run_id,
@@ -12051,6 +12061,9 @@ def _rotate_harness_thread(run_id, reason="compaction_limit", reason_text="", no
         note=note,
         sessions=sessions,
         trigger_recall=trigger_recall,
+        new_cwd=new_cwd,
+        display_title=display_title,
+        label=label,
     )
 
 
@@ -14944,6 +14957,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             else:
                 payload = {}
             st_c, body_c = _session_ops.clear_session(parts[2], payload, caller=caller, srv=sys.modules[__name__])
+            if st_c in (200, 202):
+                _invalidate_sessions_cache()
             self._json(st_c, body_c)
             return
         # Background-task and restart routes sit before the generic body read so

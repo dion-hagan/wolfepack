@@ -47,6 +47,7 @@ Reads the session's metadata and a **bounded tail** of its transcript from disk.
 | `model` | Resolved model id |
 | `effort` | Reasoning effort, when the harness reports one |
 | `project_id` | Owning project (`null` when unassigned) |
+| `cwd` | Working directory currently bound to the thread — rebind it while idle (`PATCH`, §2) or onto a fresh shift (`/clear`, §3) |
 | `is_warm` | `true` when a live warm process is holding this thread |
 | `archived` | Whether the thread is archived in the sidebar |
 | `last_assistant_snippet` | Bounded tail of the last assistant message |
@@ -73,6 +74,7 @@ Updatable fields:
 | `title` / `display_title` | Sets a custom title (marks the thread as renamed, so auto-titling stops overwriting it) |
 | `model` | Requested model for subsequent turns |
 | `effort` | Reasoning effort for subsequent turns |
+| `cwd` | Rebinds the session's working directory to a different git worktree. **Idle harness sessions only** (`status != "running"` and not `is_warm`). Validated against the project write fence: **`403 outside_project_fence`** when outside it, **`400`** for missing/invalid/null paths, **`409 session_busy`** when running or warm |
 | `archived` | `true` / `false` — sidebar archive state |
 
 ### Archiving yourself when your work is Done
@@ -119,6 +121,21 @@ curl -sS -X POST "${AUTH[@]}" -H "Content-Type: application/json" \
 - **Claude threads** receive a native `/clear`; other providers get the equivalent fresh-shift handoff.
 - **Refuses with `409 session_busy` when a turn is in flight.** Rotation never interrupts live work — wait for the turn to finish, or use `notify_when_idle` (§5) to be told when it does.
 - Rotation is normally **automatic**: WolfeDen rotates an eligible idle thread once it crosses the configured compaction or child-thread limit. Manual `/clear` is for "rotate now, deliberately" — for example starting a genuinely new phase of work.
+
+### Reusing a named Beta in a new git worktree
+
+Pass `"cwd"` (plus optionally `"display_title"` / `"label"`) to rebind the fresh shift to a different working directory — the pattern for rotating an idle named Beta onto a new worktree instead of spawning a throwaway Beta:
+
+```bash
+curl -sS -X POST "${AUTH[@]}" -H "Content-Type: application/json" \
+  "$WOLFEDEN_URL/api/sessions/<url-encoded-id>/clear" \
+  -d '{"cwd": "C:/code/myrepo-wt/feature-branch"}'
+```
+
+- **`cwd` is validated before anything rotates:** it must be an absolute, existing directory inside the project write fence — **`403 outside_project_fence`** when it is not (read-only `extra_dirs` and other projects' roots count as outside), **`400`** for a missing, relative or non-string path.
+- The **fresh 0%-context shift is bound to the new `cwd`** and inherits its persona: `display_title` (unless overridden), `role`, `project_id`, `parent_id` and `model`; an optional `"label"` renames the sidebar entry.
+- The **previous shift is automatically archived**, cascading cleanly to its finished direct Pups, so the sidebar keeps exactly **one live thread per named Beta**.
+- **Refuses with `409 session_busy` when a turn is in flight** — the same guard as the rotation above.
 
 ## 4. Project-scoped transcript and session search
 
