@@ -38,6 +38,12 @@ SERVER_PY = WOLFEDEN_DIR / "server.py"
 if str(WOLFEDEN_DIR) not in sys.path:
     sys.path.insert(0, str(WOLFEDEN_DIR))
 
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from tests._isolation import install_test_sandbox  # noqa: E402
+
+install_test_sandbox()
+
 import bridge as _bridge  # noqa: E402
 import council as _council  # noqa: E402
 import projects as _projects  # noqa: E402
