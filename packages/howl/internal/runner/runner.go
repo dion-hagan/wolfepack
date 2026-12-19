@@ -785,6 +785,8 @@ func Run(opts Options) (Result, error) {
 	}
 	if opts.ResumeSessionID != "" {
 		claudeArgs = append(claudeArgs, "--resume", opts.ResumeSessionID)
+	} else if os.Getenv("WOLFEPACK_BENCHMARK_MODE") == "1" {
+		claudeArgs = append(claudeArgs, "--no-session-persistence")
 	}
 	if opts.Effort != "" {
 		claudeArgs = append(claudeArgs, "--effort", opts.Effort)

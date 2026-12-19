@@ -88,8 +88,9 @@ def build_isolated_env(
     env["WOLFEPACK_PROJECTS_DIR"] = str(wolfepack_dir / "projects")
     env["WOLFEPACK_MEMORY_DIR"] = str(wolfepack_dir / "memory")
     env["WOLFEPACK_BENCHMARK_MODE"] = "1"
-    # Never update live WolfeDen sidebar previews or wake parent sessions.
-    env.pop("WOLFEDEN_THREAD_ID", None)
+    # Never update live WolfeDen sidebar previews, wake parents, or hit live APIs.
+    for _key in ("WOLFEDEN_THREAD_ID", "WOLFEDEN_THREAD_TOKEN", "WOLFEDEN_PROJECT_ID", "WOLFEDEN_URL"):
+        env.pop(_key, None)
     # Pin howl's repo-root discovery at the sandbox (see module docstring).
     env["WOLFE_PACK_REPO"] = str(root)
 
