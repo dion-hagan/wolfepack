@@ -1360,21 +1360,121 @@ def _canonical_pref_keys(tid, alias_ids=None):
     return tid, extra_keys
 
 
-def _set_thread_archived(thread_id, archived, alias_ids=None):
-    """Atomically archive or unarchive one thread under _WOLFEDEN_CONFIG_LOCK."""
+def _set_thread_archived(thread_id, archived, alias_ids=None, cascade=True, *, caller=None, sessions=None):
+    """Atomically archive or unarchive one thread under _WOLFEDEN_CONFIG_LOCK.
+
+    When ``archived`` and ``cascade`` are both true, every eligible descendant of the
+    thread is archived in the same atomic write. Descendants that are running/queued,
+    carry a pending approval, or are pinned are skipped and reported back instead.
+    ``caller`` enables per-child project fencing for agent callers; ``sessions`` lets
+    the caller pass an already-resolved session list for the descendant walk.
+    """
     tid, extra_keys = _canonical_pref_keys(thread_id, alias_ids)
     if not isinstance(archived, bool):
         raise ValueError("archived must be a boolean")
+    if not isinstance(cascade, bool):
+        raise ValueError("cascade must be a boolean")
+    cascaded_ids = []
+    skipped_running_ids = []
+    skipped_pinned_ids = []
+    skipped_approval_ids = []
+    descendants = []
+    if archived and cascade:
+        # Snapshot the session graph before taking the config lock: _list_sessions()
+        # may need _SESSIONS_CACHE_LOCK and _WOLFEDEN_CONFIG_LOCK, and holding the
+        # config lock across that call could deadlock against a concurrent scan.
+        if sessions is not None:
+            session_list = list(sessions)
+        else:
+            # A live scan rebuilds the global alias map; preserve any mapping it
+            # drops (setdefault keeps fresh live entries winning) so this prefs
+            # mutation carries no alias-map side effects.
+            with _ALIAS_MAP_LOCK:
+                prev_aliases = dict(_ALIAS_TO_CANONICAL)
+            try:
+                session_list = list(_list_sessions())
+            finally:
+                if prev_aliases:
+                    with _ALIAS_MAP_LOCK:
+                        for k_a, v_a in prev_aliases.items():
+                            _ALIAS_TO_CANONICAL.setdefault(k_a, v_a)
+        parent_index = collections.defaultdict(list)
+        for s in session_list:
+            if not isinstance(s, dict):
+                continue
+            raw_pid = s.get("parent_id")
+            if not (isinstance(raw_pid, str) and raw_pid.strip()):
+                continue
+            pid = raw_pid.strip()
+            parent_index[pid].append(s)
+            canon_pid = _canonical_id_for_alias(pid)
+            if canon_pid != pid:
+                parent_index[canon_pid].append(s)
+        is_agent_caller = isinstance(caller, dict) and caller.get("kind") == "agent"
+        visited = {tid} | set(extra_keys)
+        queue = collections.deque([tid])
+        queue.extend(sorted(extra_keys))
+        while queue:
+            pkey = queue.popleft()
+            for child in parent_index.get(pkey, ()):
+                child_raw = str(child.get("id") or "").strip()
+                if not child_raw:
+                    continue
+                child_keys = {_canonical_id_for_alias(child_raw), child_raw}
+                for aid in (child.get("alias_ids") or ()):
+                    aid_str = str(aid or "").strip()
+                    if aid_str:
+                        child_keys.add(aid_str)
+                if child_keys & visited:
+                    continue
+                if is_agent_caller:
+                    # Fence the walk: a child outside the caller's project (or a
+                    # sibling for a Pup) is skipped entirely - never archived and
+                    # never listed in the result.
+                    allowed_c, _, _ = _session_ops.check_session_access(
+                        caller, child, action="mutate", srv=sys.modules[__name__]
+                    )
+                    if not allowed_c:
+                        continue
+                visited.update(child_keys)
+                descendants.append(child)
+                queue.extend(child_keys)
     with _WOLFEDEN_CONFIG_LOCK:
         cfg = _read_wolfeden_config()
         archived_ids = _clean_id_list(cfg.get("archived_ids"))
         pinned_ids = _clean_id_list(cfg.get("pinned_ids"))
+        pinned_set = set(pinned_ids)
         if archived:
             # Drop stale alias entries first so the canonical id counts once toward the cap.
             archived_ids = [x for x in archived_ids if x not in extra_keys]
             _append_id_capped(archived_ids, tid)
             remove_pins = {tid} | extra_keys
             pinned_ids = [x for x in pinned_ids if x not in remove_pins]
+            for child in descendants:
+                try:
+                    cid, c_extra = _canonical_pref_keys(child.get("id"), child.get("alias_ids"))
+                except ValueError:
+                    continue
+                if cid == tid:
+                    continue
+                st = str(child.get("status") or "").strip().lower()
+                if st in ("running", "queued") or _WARM_POOL.is_busy(cid):
+                    if cid not in skipped_running_ids:
+                        skipped_running_ids.append(cid)
+                    continue
+                if (child.get("pending_approval_count") or 0) > 0 or bool(child.get("pending_approvals")) or bool(_APPROVALS.list_for_session(cid)):
+                    if cid not in skipped_approval_ids:
+                        skipped_approval_ids.append(cid)
+                    continue
+                c_keys = {cid} | set(c_extra)
+                if c_keys & pinned_set:
+                    if cid not in skipped_pinned_ids:
+                        skipped_pinned_ids.append(cid)
+                    continue
+                archived_ids = [x for x in archived_ids if x not in c_extra]
+                _append_id_capped(archived_ids, cid)
+                if cid not in cascaded_ids:
+                    cascaded_ids.append(cid)
         else:
             remove_arch = {tid} | extra_keys
             archived_ids = [x for x in archived_ids if x not in remove_arch]
@@ -1388,6 +1488,10 @@ def _set_thread_archived(thread_id, archived, alias_ids=None):
         "archived_ids": archived_ids,
         "pinned_ids": pinned_ids,
         "prefs_version": prefs_ver,
+        "cascaded_ids": cascaded_ids,
+        "skipped_running_ids": skipped_running_ids,
+        "skipped_pinned_ids": skipped_pinned_ids,
+        "skipped_approval_ids": skipped_approval_ids,
     }
 
 
@@ -4045,6 +4149,7 @@ def _enrich_harness_entry(meta, key):
         "prior_session_ids": [str(x) for x in (meta_dict.get("prior_session_ids") or []) if x],
         "parent_session_id": parent_session_id,
         "parent_id": parent_id,
+        "parent_detached": bool(meta_dict.get("parent_detached")),
         "pack_id": pack_id,
         "sender": meta_dict.get("sender") or "orchestrator",
         "role": role,
@@ -5336,7 +5441,7 @@ def _list_sessions_uncached():
             if target is not None and target["id"] != s["id"]:
                 parent_id = target["id"]
         used_fallback_parent = False
-        if parent_id is None and s.get("source") == "harness" and s.get("role") != "alpha":
+        if parent_id is None and s.get("source") == "harness" and s.get("role") != "alpha" and not s.get("parent_detached"):
             candidates = [w for w in alpha_sessions if w["id"] != s["id"]]
             if candidates:
                 s_proj = _session_project_id(s, thread_projects)
@@ -13906,6 +14011,9 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "archive":
             self._post_session_archive(parts[2], payload)
             return
+        if len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "parent":
+            self._post_session_parent(parts[2], payload)
+            return
         if len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "pin":
             self._post_session_pin(parts[2], payload)
             return
@@ -14002,6 +14110,14 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if not isinstance(archived, bool):
             self._json(400, {"error": "archived must be a boolean"})
             return
+        if "cascade" in payload and payload.get("cascade") is not None:
+            if not isinstance(payload.get("cascade"), bool):
+                self._json(400, {"error": "cascade must be a boolean"})
+                return
+            cascade = payload.get("cascade")
+        else:
+            # Archiving cascades to eligible descendants by default; unarchiving never does.
+            cascade = bool(archived)
         alias_ids = payload.get("alias_ids")
         if alias_ids is not None and (not isinstance(alias_ids, list) or not all(isinstance(x, str) for x in alias_ids)):
             self._json(400, {"error": "alias_ids must be a list of strings"})
@@ -14021,7 +14137,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     self._json(st_a, body_a)
                     return
         try:
-            res = _set_thread_archived(tid, archived, alias_ids=alias_ids)
+            res = _set_thread_archived(tid, archived, alias_ids=alias_ids, cascade=cascade, caller=caller)
         except ValueError as exc:
             self._json(400, {"error": str(exc)})
             return
@@ -14116,6 +14232,187 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             self._json(500, {"error": "could not update pin state: %s" % exc})
             return
         self._json(200, {"ok": True, **res})
+
+    def _post_session_parent(self, encoded, payload):
+        if DEMO_MODE:
+            self._json(403, {"error": "Thread parent cannot be modified in demo mode"})
+            return
+        caller = self._require_valid_caller()
+        if caller is None:
+            return
+        # Reject unauthenticated/unauthorized/pup callers before probing meta files or payload.
+        if caller["kind"] == "human":
+            tier = "human"
+        elif caller["kind"] == "agent":
+            if not caller.get("authenticated"):
+                self._json(401, {
+                    "error": "Mutating session operations require an authenticated Bearer token (Authorization: Bearer $WOLFEDEN_THREAD_TOKEN)",
+                    "code": "auth_token_required",
+                })
+                return
+            tier = str(caller.get("tier") or "").strip().lower()
+            if tier == "pup":
+                self._json(403, {"error": "Pups cannot re-parent threads", "code": "pup_forbidden"})
+                return
+            if tier not in ("den_lead", "alpha", "beta"):
+                self._json(403, {"error": "Only Human, Den Lead, Alpha, or Beta callers can re-parent threads", "code": "tier_forbidden"})
+                return
+        else:
+            self._json(403, {"error": "unauthorized caller", "code": "unauthorized"})
+            return
+        tid = _validate_thread_id(urllib.parse.unquote(encoded))
+        if not tid:
+            self._json(400, {"error": "invalid session id"})
+            return
+        if not tid.startswith("harness:"):
+            self._json(400, {"error": "Only harness threads can be re-parented"})
+            return
+        run_id = tid.split(":", 1)[1]
+        meta_path, _ = _find_harness_files(run_id)
+        if not meta_path.is_file():
+            self._json(404, {"error": "session not found"})
+            return
+        try:
+            raw_meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            self._json(404, {"error": "session not found"})
+            return
+        if not isinstance(raw_meta, dict):
+            self._json(404, {"error": "session not found"})
+            return
+        target_meta = _enrich_harness_entry(raw_meta, run_id)
+        target_meta["id"] = tid
+        if "parent_id" not in payload:
+            self._json(400, {"error": "parent_id is required (string or null)"})
+            return
+        raw_pid = payload.get("parent_id")
+        if raw_pid is None or (isinstance(raw_pid, str) and not raw_pid.strip()):
+            new_pid = None
+        elif isinstance(raw_pid, str):
+            new_pid = _validate_thread_id(raw_pid)
+            if not new_pid:
+                self._json(400, {"error": "invalid parent_id"})
+                return
+            if new_pid == tid:
+                self._json(400, {"error": "cannot parent a thread to itself"})
+                return
+        else:
+            self._json(400, {"error": "parent_id must be a string or null"})
+            return
+
+        # Enforce project fencing on target before scanning sessions or probing parent_id.
+        if caller["kind"] == "agent":
+            if tier == "den_lead":
+                p_id = str(_resolve_session_project_id(target_meta) or "").strip()
+                if p_id:
+                    proj_obj = _projects.get_project(p_id)
+                    if proj_obj is not None:
+                        del_mode = str(((proj_obj.get("permission_delegation") or {}).get("mode") or "beta_delegated")).strip().lower()
+                        if del_mode == "human_only":
+                            self._json(403, {
+                                "error": "Re-parenting threads in a human_only project requires Human/CEO approval",
+                                "code": "human_approval_required",
+                            })
+                            return
+            else:
+                allowed_t, st_t, body_t = _session_ops.check_session_access(
+                    caller, target_meta, action="mutate", srv=sys.modules[__name__]
+                )
+                if not allowed_t:
+                    self._json(st_t, body_t)
+                    return
+
+        new_parent_meta = None
+        if new_pid is not None:
+            def _index_sessions(session_rows):
+                idx = {}
+                for s in session_rows:
+                    if not isinstance(s, dict):
+                        continue
+                    sid = str(s.get("id") or "").strip()
+                    if sid:
+                        idx[sid] = s
+                    for aid in (s.get("alias_ids") or ()):
+                        aid_str = str(aid or "").strip()
+                        if aid_str and aid_str not in idx:
+                            idx[aid_str] = s
+                return idx
+
+            sessions = _list_sessions()
+            by_id = _index_sessions(sessions)
+            new_parent_meta = by_id.get(new_pid)
+            if new_parent_meta is None:
+                # The TTL cache may predate the target thread's creation: rescan once
+                # before reporting the parent missing.
+                sessions = _list_sessions(use_cache=False)
+                by_id = _index_sessions(sessions)
+                new_parent_meta = by_id.get(new_pid)
+            if new_parent_meta is None:
+                self._json(404, {"error": "parent session not found"})
+                return
+            new_pid = str(new_parent_meta.get("id") or new_pid).strip()
+            if new_pid == tid:
+                self._json(400, {"error": "cannot parent a thread to itself"})
+                return
+            if caller["kind"] == "agent":
+                tier = str(caller.get("tier") or "").strip().lower()
+                if tier == "den_lead":
+                    p_id = str(_resolve_session_project_id(new_parent_meta) or "").strip()
+                    if p_id:
+                        proj_obj = _projects.get_project(p_id)
+                        if proj_obj is not None:
+                            del_mode = str(((proj_obj.get("permission_delegation") or {}).get("mode") or "beta_delegated")).strip().lower()
+                            if del_mode == "human_only":
+                                self._json(403, {
+                                    "error": "Re-parenting threads in a human_only project requires Human/CEO approval",
+                                    "code": "human_approval_required",
+                                })
+                                return
+                else:
+                    allowed_p, st_p, body_p = _session_ops.check_session_access(
+                        caller, new_parent_meta, action="read", srv=sys.modules[__name__]
+                    )
+                    if not allowed_p:
+                        self._json(st_p, body_p)
+                        return
+            # Walk the candidate parent's ancestors: the thread must not already sit
+            # above it, or the sidebar tree would gain a cycle.
+            cur = new_pid
+            visited_anc = set()
+            while cur and cur not in visited_anc:
+                if cur == tid:
+                    self._json(400, {"error": "cycle detected"})
+                    return
+                visited_anc.add(cur)
+                node = by_id.get(cur)
+                if not isinstance(node, dict):
+                    break
+                nxt = node.get("parent_id")
+                if isinstance(nxt, str) and nxt.strip():
+                    nxt_node = by_id.get(nxt.strip())
+                    cur = nxt_node["id"] if isinstance(nxt_node, dict) else nxt.strip()
+                else:
+                    cur = None
+
+        def _apply_parent(cur):
+            upd = {"parent_id": new_pid}
+            if new_pid is None:
+                upd["parent_session_id"] = None
+                upd["parent_detached"] = True
+            else:
+                upd["parent_detached"] = False
+                old_psid = str(cur.get("parent_session_id") or "").strip()
+                if old_psid and old_psid != new_pid:
+                    upd["parent_session_id"] = None
+            return upd
+
+        try:
+            _update_harness_meta_atomic(meta_path, _apply_parent, run_id=run_id)
+        except OSError as exc:
+            self._json(500, {"error": "could not update thread parent: %s" % exc})
+            return
+        _SIDEBAR_SSE_HUB.publish("sessions", {"reason": "reparent", "id": tid, "parent_id": new_pid})
+        self._json(200, {"ok": True, "id": tid, "parent_id": new_pid})
 
     def _post_session_preview(self, encoded, payload):
         if DEMO_MODE:

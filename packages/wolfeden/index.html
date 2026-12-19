@@ -668,6 +668,8 @@ select option:checked, select option:hover {
   position: fixed;
   z-index: 60;
   min-width: 152px;
+  max-height: 70vh;
+  overflow-y: auto;
   background: var(--elevated);
   border: 1px solid var(--border-strong);
   border-radius: 10px;
@@ -3150,6 +3152,18 @@ details.work-step > summary:hover {
   color: var(--warn);
   border: 1px solid rgba(232, 184, 92, 0.40);
   flex-shrink: 0;
+}
+.badge-archived-parent {
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  color: var(--dim);
+  border: 1px solid var(--border);
+  background: transparent;
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .composer-hint {
   display: flex;
@@ -9611,10 +9625,11 @@ table.usage-table tr:last-child td { border-bottom: none; }
     }
   }
 
-  async function persistThreadArchive(id, wantedArchived, aliasIds, seq) {
+  async function persistThreadArchive(id, wantedArchived, aliasIds, seq, cascade, cascadedIds) {
     try {
       const body = { archived: Boolean(wantedArchived) };
       if (Array.isArray(aliasIds) && aliasIds.length) body.alias_ids = aliasIds;
+      if (typeof cascade === "boolean") body.cascade = cascade;
       const res = await fetch("/api/sessions/" + encodeURIComponent(id) + "/archive", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -9625,6 +9640,12 @@ table.usage-table tr:last-child td { border-bottom: none; }
       if (curArch && curArch.seq === seq) state.pendingArchiveOps.delete(id);
       const curPin = state.pendingPinOps.get(id);
       if (curPin && curPin.seq === seq) state.pendingPinOps.delete(id);
+      if (Array.isArray(cascadedIds)) {
+        for (const cid of cascadedIds) {
+          const cArch = state.pendingArchiveOps.get(cid);
+          if (cArch && cArch.seq === seq) state.pendingArchiveOps.delete(cid);
+        }
+      }
       if (res.ok) {
         applyServerThreadPrefs(data);
         renderSidebar();
@@ -9637,6 +9658,12 @@ table.usage-table tr:last-child td { border-bottom: none; }
       if (curArch && curArch.seq === seq) state.pendingArchiveOps.delete(id);
       const curPin = state.pendingPinOps.get(id);
       if (curPin && curPin.seq === seq) state.pendingPinOps.delete(id);
+      if (Array.isArray(cascadedIds)) {
+        for (const cid of cascadedIds) {
+          const cArch = state.pendingArchiveOps.get(cid);
+          if (cArch && cArch.seq === seq) state.pendingArchiveOps.delete(cid);
+        }
+      }
       fetchConfig();
     }
   }
@@ -9692,18 +9719,84 @@ table.usage-table tr:last-child td { border-bottom: none; }
     updateHeader(state.activeMeta);
   }
 
+  // Mirrors the backend cascade-archive walk: every descendant of the root (via id or
+  // alias parent_id) is collected BFS-style with a cycle guard, then the eligible ones
+  // are returned. The server re-applies its own rules (warm-pool busy, fences) and the
+  // archive response reconciles the final set through archived_ids.
+  function collectCascadeArchiveDescendants(rootId, rootAliasIds) {
+    const all = Array.isArray(state.sessions) ? state.sessions : [];
+    const rootKeys = [];
+    if (rootId) rootKeys.push(String(rootId));
+    if (Array.isArray(rootAliasIds)) {
+      for (const aid of rootAliasIds) {
+        if (typeof aid === "string" && aid && rootKeys.indexOf(aid) === -1) rootKeys.push(aid);
+      }
+    }
+    if (!rootKeys.length) return [];
+    const childrenByParent = new Map();
+    for (const c of all) {
+      if (!c || !c.id || !c.parent_id) continue;
+      const pid = String(c.parent_id);
+      if (!childrenByParent.has(pid)) childrenByParent.set(pid, []);
+      childrenByParent.get(pid).push(c);
+    }
+    const visited = new Set(rootKeys);
+    const queue = rootKeys.slice();
+    const descendants = [];
+    while (queue.length) {
+      const pkey = queue.shift();
+      for (const c of (childrenByParent.get(pkey) || [])) {
+        if (!c || !c.id) continue;
+        const childKeys = [String(c.id)];
+        if (Array.isArray(c.alias_ids)) {
+          for (const aid of c.alias_ids) {
+            if (typeof aid === "string" && aid && childKeys.indexOf(aid) === -1) childKeys.push(aid);
+          }
+        }
+        let hit = false;
+        for (const k of childKeys) {
+          if (visited.has(k)) { hit = true; break; }
+        }
+        if (hit) continue;
+        for (const k of childKeys) visited.add(k);
+        descendants.push(c);
+        queue.push.apply(queue, childKeys);
+      }
+    }
+    const eligible = [];
+    for (const c of descendants) {
+      const cst = String(c.status || "").toLowerCase();
+      if (cst === "running" || cst === "queued") continue;
+      if ((c.pending_approval_count || 0) > 0 || (Array.isArray(c.pending_approvals) && c.pending_approvals.length > 0)) continue;
+      if (isThreadPinned(c)) continue;
+      eligible.push(c);
+    }
+    return eligible;
+  }
+
   function toggleArchive(id) {
     if (!id) return;
     const seq = ++state.prefOpSeq;
     const matched = (state.sessions || []).find(function (s) { return s && s.id === id; });
     const aliasIds = matched && Array.isArray(matched.alias_ids) ? matched.alias_ids : [];
     const wantedArchived = matched ? !isThreadArchived(matched) : !state.archivedIds.has(id);
+    let cascadedIds = [];
     if (wantedArchived) {
       state.archivedIds.add(id);
       state.manualUnarchivedIds.delete(id);
       state.pinnedIds.delete(id);
       for (const aid of aliasIds) state.pinnedIds.delete(aid);
       state.pendingPinOps.set(id, { wanted: false, seq: seq, aliasIds: aliasIds });
+      // Optimistic cascade: eligible descendants archive in the sidebar right away;
+      // unarchiving never cascades, mirroring the backend.
+      const cascaded = collectCascadeArchiveDescendants(id, aliasIds);
+      for (const desc of cascaded) {
+        state.archivedIds.add(desc.id);
+        state.manualUnarchivedIds.delete(desc.id);
+        const dAliases = Array.isArray(desc.alias_ids) ? desc.alias_ids : [];
+        state.pendingArchiveOps.set(desc.id, { wanted: true, seq: seq, aliasIds: dAliases });
+        cascadedIds.push(desc.id);
+      }
     } else {
       state.archivedIds.delete(id);
       for (const aid of aliasIds) state.archivedIds.delete(aid);
@@ -9712,20 +9805,40 @@ table.usage-table tr:last-child td { border-bottom: none; }
     state.pendingArchiveOps.set(id, { wanted: wantedArchived, seq: seq, aliasIds: aliasIds });
     try { localStorage.setItem(MANUAL_UNARCHIVE_KEY, JSON.stringify(Array.from(state.manualUnarchivedIds))); } catch (_) {}
     syncThreadPrefsStorage();
-    persistThreadArchive(id, wantedArchived, aliasIds, seq);
+    persistThreadArchive(id, wantedArchived, aliasIds, seq, Boolean(wantedArchived), cascadedIds);
     renderSidebar();
     updateHeader(state.activeMeta);
   }
 
   function maybeAutoArchivePups(sessions) {
     if (!state.configLoaded || !state.autoArchivePups || !Array.isArray(sessions) || !sessions.length) return false;
+    const byId = new Map();
+    for (const x of sessions) {
+      if (!x || !x.id) continue;
+      byId.set(x.id, x);
+      if (Array.isArray(x.alias_ids)) {
+        for (const aid of x.alias_ids) {
+          if (aid && !byId.has(aid)) byId.set(aid, x);
+        }
+      }
+    }
     const toArchive = [];
     for (const s of sessions) {
       if (!s || !s.id) continue;
       if ((s.pending_approval_count || 0) > 0 || (Array.isArray(s.pending_approvals) && s.pending_approvals.length > 0)) continue;
       const nr = normalizeRole(s.role);
       if (nr !== "pup" && nr !== "reviewer") continue;
-      if (s.status !== "done" && s.status !== "idle") continue;
+      const st = String(s.status || "").toLowerCase();
+      const isTerminalPup = st === "done" || st === "idle" || st === "stopped" || st === "partial";
+      let isStaleBlocked = false;
+      if (st === "blocked" && s.parent_id) {
+        const parent = byId.get(s.parent_id) || null;
+        const parentArchived = parent ? isThreadArchived(parent) : state.archivedIds.has(s.parent_id);
+        const parentSt = parent ? String(parent.status || "").toLowerCase() : "";
+        const parentTerminal = Boolean(parent && (parentSt === "done" || parentSt === "idle" || parentSt === "stopped" || parentSt === "error" || parentSt === "failed"));
+        isStaleBlocked = parentArchived || parentTerminal;
+      }
+      if (!isTerminalPup && !isStaleBlocked) continue;
       const manualUnarchived = state.manualUnarchivedIds.has(s.id)
         || (Array.isArray(s.alias_ids) && s.alias_ids.some(function (aid) { return state.manualUnarchivedIds.has(aid); }));
       if (s.id === state.activeId || isThreadPinned(s) || isThreadArchived(s) || manualUnarchived) continue;
@@ -9914,6 +10027,18 @@ table.usage-table tr:last-child td { border-bottom: none; }
     const previewHtml = (rawPreview && tagVisible("preview"))
       ? '<div class="session-preview kind-' + esc(safePreviewKind) + '" title="' + esc(rawPreview) + '">' + esc(rawPreview) + '</div>'
       : '';
+    // Subtle badge when this visible thread's parent is archived: the parent leaves
+    // the tree, so the child renders as a root and would otherwise look orphaned.
+    let archivedParentHtml = "";
+    if (!isThreadArchived(s) && s.parent_id) {
+      const parentSess = (state.sessions || []).find(function (p) {
+        return p && (p.id === s.parent_id || (Array.isArray(p.alias_ids) && p.alias_ids.indexOf(s.parent_id) !== -1));
+      });
+      if (parentSess && isThreadArchived(parentSess)) {
+        const parentLabel = displayTitleFor(parentSess);
+        archivedParentHtml = '<span class="badge-archived-parent" title="Parent thread is archived: ' + esc(parentLabel) + '">Archived parent: ' + esc(parentLabel) + '</span>';
+      }
+    }
 
     btn.innerHTML =
       '<div class="session-row-1">' +
@@ -9936,6 +10061,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
         mismatchHtml +
         prHtml +
         costHtml +
+        archivedParentHtml +
         '<span class="session-time">' + esc(relTime(s.updated_at)) + '</span>' +
       '</div>';
 
@@ -15718,6 +15844,40 @@ table.usage-table tr:last-child td { border-bottom: none; }
     } catch (_) {}
   }
 
+  // Re-parent a harness thread ("Move under..." in the row menu). parentId null
+  // detaches it to top level. The server answers with the canonical new parent_id
+  // and publishes a "sessions" SSE event; we patch local state first so the tree
+  // re-nests immediately, then refetch.
+  async function reparentThread(threadId, parentId) {
+    if (!threadId) return;
+    try {
+      const res = await fetch("/api/sessions/" + encodeURIComponent(threadId) + "/parent", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ parent_id: parentId || null }),
+      });
+      const data = await res.json().catch(function () { return {}; });
+      if (!res.ok) {
+        if (typeof console !== "undefined" && console.error) {
+          console.error("reparentThread failed:", res.status, data && data.error);
+        }
+        return;
+      }
+      const newPid = data.parent_id || null;
+      const matched = (state.sessions || []).find(function (x) { return x && x.id === threadId; });
+      if (matched) {
+        matched.parent_id = newPid;
+        matched.parent_detached = !newPid;
+      }
+      if (state.activeMeta && state.activeMeta.id === threadId) {
+        state.activeMeta.parent_id = newPid;
+        state.activeMeta.parent_detached = !newPid;
+      }
+      renderSidebar();
+      fetchSessions();
+    } catch (_) {}
+  }
+
   function fenceKindPill(kind) {
     if (kind === "write_blocked") {
       return '<span class="bridge-status-pill unread">write blocked</span>';
@@ -19062,6 +19222,54 @@ table.usage-table tr:last-child td { border-bottom: none; }
     const removeProjBtn = curProjId
       ? '<button type="button" class="row-menu-item" data-row-act="unassign-proj"><span>&times; Remove from project</span></button>'
       : "";
+    // "Move under..." (safe re-parenting) for non-Alpha harness threads: list Alpha
+    // seats — the thread's own project Lead Alpha first, then other project leads,
+    // then remaining Alphas by recency. Lead thread ids always come from
+    // state.projects, never hardcoded.
+    let moveHtml = "";
+    if (s.source === "harness" && normalizeRole(s.role) !== "alpha") {
+      const allById = new Map();
+      for (const x of (state.sessions || [])) {
+        if (x && x.id) allById.set(x.id, x);
+      }
+      const ownProjId = directProjectIdFor(s) || effectiveProjectIdFor(s, allById);
+      const ownProj = ownProjId ? projectById(ownProjId) : null;
+      const projLeadTid = ownProj && ownProj.lead_thread_id ? String(ownProj.lead_thread_id) : "";
+      const leadTids = new Set();
+      for (const p of (state.projects || [])) {
+        if (p && p.lead_thread_id) leadTids.add(String(p.lead_thread_id));
+      }
+      const matchesTid = function (a, tid) {
+        if (!a || !tid) return false;
+        if (a.id === tid) return true;
+        return Array.isArray(a.alias_ids) && a.alias_ids.indexOf(tid) !== -1;
+      };
+      const isLeadSeat = function (a) {
+        if (leadTids.has(a.id)) return true;
+        return (Array.isArray(a.alias_ids) ? a.alias_ids : []).some(function (aid) { return leadTids.has(aid); });
+      };
+      const cands = (state.sessions || []).filter(function (a) {
+        if (!a || !a.id || a.id === s.id) return false;
+        if (normalizeRole(a.role) !== "alpha") return false;
+        return !isThreadArchived(a) || matchesTid(a, s.parent_id) || matchesTid(a, projLeadTid);
+      });
+      cands.sort(function (a, b) {
+        const aRank = matchesTid(a, projLeadTid) ? 0 : (isLeadSeat(a) ? 1 : 2);
+        const bRank = matchesTid(b, projLeadTid) ? 0 : (isLeadSeat(b) ? 1 : 2);
+        if (aRank !== bRank) return aRank - bRank;
+        if (aRank === 2) return sessionTs(b) - sessionTs(a);
+        return 0;
+      });
+      moveHtml =
+        '<div style="height:1px;background:var(--border);margin:4px 0"></div>' +
+        '<div style="font-size:10px;color:var(--dim);padding:2px 8px;text-transform:uppercase;letter-spacing:0.05em">Move under...</div>';
+      for (const a of cands) {
+        const checked = matchesTid(a, s.parent_id) ? "&#10003; " : "";
+        const leadBit = matchesTid(a, projLeadTid) ? " (Lead)" : "";
+        moveHtml += '<button type="button" class="row-menu-item" data-row-act="reparent" data-parent-id="' + esc(a.id) + '"><span>' + checked + esc(displayTitleFor(a)) + esc(leadBit) + '</span></button>';
+      }
+      moveHtml += '<button type="button" class="row-menu-item" data-row-act="reparent" data-parent-id=""><span>' + (!s.parent_id ? "&#10003; " : "") + 'Detach (top-level)</span></button>';
+    }
     el.rowActionMenu.innerHTML =
       '<button type="button" class="row-menu-item" data-row-act="pin">' + PIN_SVG + '<span>' + (isPinned ? "Unpin thread" : "Pin thread") + '</span></button>' +
       '<button type="button" class="row-menu-item" data-row-act="rename">&#9998;<span>Rename</span></button>' +
@@ -19069,7 +19277,8 @@ table.usage-table tr:last-child td { border-bottom: none; }
       '<div style="height:1px;background:var(--border);margin:4px 0"></div>' +
       '<div style="font-size:10px;color:var(--dim);padding:2px 8px;text-transform:uppercase;letter-spacing:0.05em">Project</div>' +
       projBtns + removeProjBtn +
-      '<button type="button" class="row-menu-item" data-row-act="new-proj"><span>+ New project...</span></button>';
+      '<button type="button" class="row-menu-item" data-row-act="new-proj"><span>+ New project...</span></button>' +
+      moveHtml;
     el.rowActionMenu.style.display = "flex";
     el.rowActionMenu.classList.add("open");
     const rect = anchorBtn.getBoundingClientRect();
@@ -19383,6 +19592,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
     else if (act === "rename") openRenameModal(sess);
     else if (act === "assign-proj" && item.dataset.projId) assignThreadToProject(sid, item.dataset.projId);
     else if (act === "unassign-proj") assignThreadToProject(sid, "");
+    else if (act === "reparent") reparentThread(sid, item.dataset.parentId || null);
     else if (act === "assign-council-proj" && item.dataset.projId) assignCouncilToProject(sid, item.dataset.projId);
     else if (act === "unassign-council-proj") assignCouncilToProject(sid, "");
     else if (act === "new-proj") {
@@ -21004,6 +21214,9 @@ table.usage-table tr:last-child td { border-bottom: none; }
       } catch (_) {}
     });
     src.addEventListener("escalation", function () {
+      fetchSessions();
+    });
+    src.addEventListener("sessions", function () {
       fetchSessions();
     });
   }
