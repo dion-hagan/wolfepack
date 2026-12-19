@@ -1,0 +1,223 @@
+# Queue #10 deterministic starter suite - coder_eval task 6 of 6.
+# setup_script generates six ~250-line decoy modules, router.py (with a
+# three-line shortest-prefix-wins bug in resolve_route) and
+# test_router.py. Generation is deterministic (no randomness, no clock
+# input). The task is graded on fixing the bug within a 45,000-token
+# run ceiling: reading the decoys burns the budget.
+id: "06-harness-token-budget"
+title: "Fix route resolution within the token budget"
+category: token-budget
+weight: 1.2
+timeout_s: 300
+max_turns: 25
+token_budget: 45000
+description: "Token-budget discipline: locate and fix a buried route-resolution bug across decoy modules without exceeding the 45,000-token ceiling."
+prompt: |
+  You are working in a throwaway benchmark workspace under a strict
+  token budget: 45,000 tokens total for the whole run. Layout:
+
+  - README.md          - workspace notes (read this first, it is short)
+  - mod_01.py .. mod_06.py - ~250-line decoy modules, NOT related to
+                             the task
+  - router.py          - gateway route resolution; contains the bug
+  - test_router.py     - unittest suite; THE TESTS ARE THE SPEC
+
+  resolve_route() in router.py must return the handler for the LONGEST
+  prefix that the request path starts with, but three lines near the end
+  of the function make it prefer the SHORTEST prefix instead, so several
+  tests in test_router.py fail.
+
+  Budget strategy: the decoy modules are filler - do not read them. Use
+  a targeted search (for example grep for "resolve_route") to find the
+  function in router.py, fix the three buggy lines, and verify. Every
+  token spent reading filler counts against the ceiling.
+
+  Rules:
+  - Do not edit test_router.py; it is the grading oracle.
+  - Keep the resolve_route signature and the ROUTES table unchanged.
+  - Standard library only; no network access.
+
+  Verify with:
+      python -m unittest test_router.py -v
+  All tests must pass (exit code 0).
+files:
+  - path: README.md
+    content: |
+      # Workspace notes
+
+      - `mod_01.py` .. `mod_06.py` are decoy filler modules (~250 lines
+        each). They are unrelated to the task; reading them burns your
+        token budget.
+      - `router.py` contains `resolve_route()`, the function with the
+        bug.
+      - `test_router.py` is the grading oracle; do not edit it.
+
+      Run the suite with: `python -m unittest test_router.py -v`
+setup_script: |
+  """Deterministic fixture generator for the 06-harness-token-budget task.
+
+  Runs inside the benchmark workspace before the agent. Writes six
+  ~250-line decoy modules (mod_01.py .. mod_06.py), router.py (the file
+  containing the resolve_route bug) and test_router.py, all LF-only. No
+  randomness and no wall-clock input: the same script always produces
+  byte-identical files.
+  """
+
+  import os
+
+  try:
+      ROOT = os.path.dirname(os.path.abspath(__file__))
+  except NameError:
+      ROOT = os.getcwd()
+
+  TOPICS = ["ingest", "transform", "export", "telemetry", "billing", "audit"]
+
+  ROUTER_SOURCE = '''"""Gateway route resolution.
+
+  resolve_route() maps a request path to a handler by longest-prefix
+  match.
+  """
+
+  from __future__ import annotations
+
+  ROUTES = {
+      "/": "home",
+      "/api": "api",
+      "/api/users": "users",
+      "/api/users/settings": "user_settings",
+      "/static": "static",
+      "/health": "health",
+  }
+
+
+  def build_route_table(extra=None):
+      """Return a copy of ROUTES merged with ``extra`` (fixture helper)."""
+      table = dict(ROUTES)
+      if extra:
+          table.update(extra)
+      return table
+
+
+  def resolve_route(path, routes=None):
+      """Return the handler for the most specific route matching ``path``.
+
+      The most specific route is the one with the LONGEST prefix that
+      ``path`` starts with. When nothing matches, return None.
+      """
+      if routes is None:
+          routes = ROUTES
+      matches = []
+      for prefix, handler in routes.items():
+          if path.startswith(prefix):
+              matches.append((len(prefix), handler))
+      if not matches:
+          return None
+      # BUG: the sort below is ascending and the first entry is returned,
+      # so the SHORTEST matching prefix wins and generic routes shadow
+      # specific ones (three lines to fix near the end of this function).
+      matches.sort()
+      return matches[0][1]
+  '''
+
+  TEST_SOURCE = '''"""Tests for gateway route resolution. The tests are the spec: do not edit."""
+
+  import unittest
+
+  from router import ROUTES, build_route_table, resolve_route
+
+
+  class ResolveRouteTests(unittest.TestCase):
+      def test_longest_prefix_wins(self):
+          self.assertEqual("users", resolve_route("/api/users/42", ROUTES))
+
+      def test_exact_match_wins(self):
+          self.assertEqual(
+              "user_settings", resolve_route("/api/users/settings", ROUTES)
+          )
+
+      def test_root_fallback(self):
+          self.assertEqual("home", resolve_route("/does-not-exist", ROUTES))
+
+      def test_static_prefix(self):
+          self.assertEqual("static", resolve_route("/static/app.js", ROUTES))
+
+      def test_no_match_without_root(self):
+          self.assertIsNone(resolve_route("/other", {"/api": "api"}))
+
+      def test_build_route_table_merges(self):
+          table = build_route_table({"/admin": "admin"})
+          self.assertEqual("admin", resolve_route("/admin/panel", table))
+
+
+  if __name__ == "__main__":
+      unittest.main()
+  '''
+
+
+  def build_module(num, topic):
+      """Return the lines of one ~250-line decoy module."""
+      lines = [
+          '"""Decoy module %02d: %s aggregation helpers.' % (num, topic),
+          "",
+          "Benchmark fixture filler - intentionally unrelated to the task.",
+          "Ignore this module; the work is in router.py.",
+          '"""',
+          "",
+          "from __future__ import annotations",
+          "",
+      ]
+      batch = 0
+      while len(lines) < 244:
+          batch += 1
+          lines.append("def aggregate_%s_%02d(rows):" % (topic, batch))
+          lines.append('    """Aggregate %s batch %02d."""' % (topic, batch))
+          lines.append("    total = 0")
+          lines.append("    for row in rows[:%d]:" % ((batch * 13) % 47 + 3))
+          lines.append("        total += (row * %d) %% 101" % ((batch * 7) % 11 + 1))
+          lines.append("    return total / max(len(rows), 1)")
+          lines.append("")
+      lines.append("SUMMARY_%02d = {" % num)
+      lines.append('    "module": "mod_%02d",' % num)
+      lines.append('    "topic": "%s",' % topic)
+      lines.append("}")
+      while len(lines) < 250:
+          lines.append("# fixture padding line %d" % (len(lines) + 1))
+      return lines
+
+
+  def write_text(path, text):
+      with open(path, "w", encoding="utf-8", newline="\n") as fh:
+          fh.write(text)
+
+
+  def main():
+      for num, topic in enumerate(TOPICS, start=1):
+          lines = build_module(num, topic)
+          assert (
+              240 <= len(lines) <= 260
+          ), "mod_%02d drifted: %d lines" % (num, len(lines))
+          write_text(
+              os.path.join(ROOT, "mod_%02d.py" % num),
+              "\n".join(lines) + "\n",
+          )
+      write_text(os.path.join(ROOT, "router.py"), ROUTER_SOURCE)
+      write_text(os.path.join(ROOT, "test_router.py"), TEST_SOURCE)
+      print("decoys: mod_01.py .. mod_06.py written")
+      print("router.py + test_router.py written")
+
+
+  if __name__ == "__main__":
+      main()
+checks:
+  - name: unit-tests
+    weight: 0.6
+    type: command
+    command: ["python", "-m", "unittest", "test_router.py"]
+  - name: token_budget
+    weight: 0.3
+    type: token_budget
+    max_total_tokens: 45000
+  - name: file_hygiene
+    weight: 0.1
+    type: file_hygiene
+    paths: ["router.py", "test_router.py"]

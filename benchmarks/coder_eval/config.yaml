@@ -1,0 +1,12 @@
+# coder-eval suite configuration (UiPath coder_eval CLI & built-in fallback executor).
+suite: coder-eval
+version: "1.0"
+adapter: benchmarks/coder_eval/howl_adapter.py
+tasks_dir: benchmarks/coder_eval/tasks
+default_model: local-basalt
+default_effort: max
+permission_mode: acceptEdits
+default_timeout_s: 300
+scoring:
+  mode: weighted
+  pass_threshold: 0.80

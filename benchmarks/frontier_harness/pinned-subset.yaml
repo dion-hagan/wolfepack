@@ -1,0 +1,30 @@
+# Curated deterministic subset of FrontierHarness Eval v1.1.0 task IDs for
+# reproducible minor/major release comparisons.
+dataset: frontier-harness-eval/frontier-harness-eval@v1.1.0
+description: Curated deterministic subset for WolfePack minor/major pre-release regression gates.
+default_limit: 5
+tasks:
+  - id: fhe-py-ast-refactor-001
+    category: refactor
+    description: Multi-file Python AST refactor with unit test verification
+  - id: fhe-py-async-race-002
+    category: debug
+    description: Diagnose and fix an asyncio concurrency race condition
+  - id: fhe-go-cli-subcommand-003
+    category: feature
+    description: Add a Go CLI flag with JSON output and unit tests
+  - id: fhe-git-patch-conflict-004
+    category: tooling
+    description: Resolve a structured config merge without breaking schema tests
+  - id: fhe-log-parser-perf-005
+    category: bugfix
+    description: Fix streaming JSONL log parser memory and edge-case bugs
+  - id: fhe-sqlite-migration-006
+    category: database
+    description: Write an idempotent SQLite schema migration and verification test
+  - id: fhe-http-retry-backoff-007
+    category: networking
+    description: Implement deterministic retry/backoff handling in an HTTP client
+  - id: fhe-shell-quoting-audit-008
+    category: security
+    description: Fix cross-platform command quoting and path sanitization bugs

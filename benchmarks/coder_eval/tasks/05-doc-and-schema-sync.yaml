@@ -1,0 +1,186 @@
+# Queue #10 deterministic starter suite - coder_eval task 5 of 6.
+# The product spec gained a required "priority" field but schema.json and
+# FIELDS.md were never updated, so test_schema_sync.py fails before the
+# fix. The suite also enforces LF-only, BOM-free hygiene on all three
+# fixture files.
+id: "05-doc-and-schema-sync"
+title: "Sync the task schema and field docs"
+category: doc-schema-sync
+weight: 1.0
+timeout_s: 240
+max_turns: 20
+description: "Doc/schema sync: add a new required schema field and its documentation row while keeping the sync tests and file hygiene green."
+prompt: |
+  You are working in a throwaway benchmark workspace:
+
+  - schema.json          - JSON Schema for a benchmark task descriptor
+  - FIELDS.md            - Markdown table documenting every schema field
+  - test_schema_sync.py  - unittest suite; THE TESTS ARE THE SPEC
+
+  The product team added a new required field `priority` (a string with
+  enum values "p0", "p1", "p2") to the descriptor format, but nobody
+  updated the schema or the field docs, so the sync tests fail. Your job:
+
+  1. Add `priority` to schema.json: type "string", enum exactly
+     ["p0", "p1", "p2"], listed in the top-level "required" array, with a
+     short description.
+  2. Add a matching row to the FIELDS.md table: Field=priority,
+     Type=string, Required=yes, plus a short description.
+  3. Keep all three files LF-only with no UTF-8 BOM (the suite checks
+     this too).
+
+  Rules:
+  - Do not edit test_schema_sync.py; it is the grading oracle.
+  - Do not reformat unrelated parts of either file.
+  - Standard library only; no network access.
+
+  Verify with:
+      python -m unittest test_schema_sync.py -v
+  All tests must pass (exit code 0).
+files:
+  - path: schema.json
+    content: |
+      {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "title": "Benchmark task descriptor",
+        "type": "object",
+        "required": ["id", "title", "weight"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Unique task identifier, kebab-case."
+          },
+          "title": {
+            "type": "string",
+            "description": "Human-readable one-line title."
+          },
+          "weight": {
+            "type": "number",
+            "description": "Relative scoring weight for the task."
+          }
+        },
+        "additionalProperties": false
+      }
+  - path: FIELDS.md
+    content: |
+      # Task descriptor fields
+
+      Every field in `schema.json` must have exactly one row in the table
+      below, and every row must name a field that exists in `schema.json`.
+      The sync tests enforce both directions. Keep this file LF-only with
+      no UTF-8 BOM.
+
+      | Field | Type | Required | Description |
+      | --- | --- | --- | --- |
+      | id | string | yes | Unique task identifier, kebab-case. |
+      | title | string | yes | Human-readable one-line title. |
+      | weight | number | yes | Relative scoring weight for the task. |
+  - path: test_schema_sync.py
+    content: |
+      """Schema/documentation sync tests. The tests are the spec: do not edit.
+
+      These tests enforce that schema.json and FIELDS.md stay in sync, and
+      that the fixture files stay LF-only with no UTF-8 BOM.
+      """
+
+      import json
+      import pathlib
+      import unittest
+
+      ROOT = pathlib.Path(__file__).resolve().parent
+      SCHEMA_PATH = ROOT / "schema.json"
+      FIELDS_PATH = ROOT / "FIELDS.md"
+
+
+      def table_rows():
+          """Cell lists from the Markdown table in FIELDS.md.
+
+          The header and separator rows are skipped.
+          """
+          text = FIELDS_PATH.read_text(encoding="utf-8")
+          rows = []
+          for line in text.splitlines():
+              line = line.strip()
+              if not line.startswith("|"):
+                  continue
+              cells = [cell.strip() for cell in line.strip("|").split("|")]
+              if not cells or cells[0] in ("Field", "---", ""):
+                  continue
+              rows.append(cells)
+          return rows
+
+
+      def documented_fields():
+          """Field names (first column) documented in FIELDS.md."""
+          return [cells[0] for cells in table_rows()]
+
+
+      def load_schema():
+          with open(SCHEMA_PATH, encoding="utf-8") as fh:
+              return json.load(fh)
+
+
+      class SchemaTests(unittest.TestCase):
+          def test_schema_is_valid_json_object(self):
+              schema = load_schema()
+              self.assertIsInstance(schema, dict)
+
+          def test_priority_field_is_required_with_enum(self):
+              schema = load_schema()
+              self.assertIn("priority", schema.get("required", []))
+              props = schema.get("properties", {})
+              self.assertIn("priority", props)
+              self.assertEqual("string", props["priority"].get("type"))
+              self.assertEqual(["p0", "p1", "p2"], props["priority"].get("enum"))
+
+
+      class SyncTests(unittest.TestCase):
+          def test_every_schema_field_is_documented(self):
+              schema = load_schema()
+              documented = documented_fields()
+              for field in schema.get("properties", {}):
+                  self.assertIn(field, documented, "%s missing from FIELDS.md" % field)
+
+          def test_every_documented_field_exists_in_schema(self):
+              schema = load_schema()
+              documented = documented_fields()
+              for field in documented:
+                  self.assertIn(
+                      field,
+                      schema.get("properties", {}),
+                      "%s missing from schema.json" % field,
+                  )
+
+          def test_priority_row_is_marked_required(self):
+              for cells in table_rows():
+                  if cells[0] == "priority":
+                      self.assertEqual(
+                          "yes", cells[2], "priority row must be marked Required=yes"
+                      )
+                      return
+              self.fail("no priority row in FIELDS.md")
+
+
+      class HygieneTests(unittest.TestCase):
+          def test_fixture_files_are_lf_and_bom_free(self):
+              paths = (SCHEMA_PATH, FIELDS_PATH, ROOT / "test_schema_sync.py")
+              for path in paths:
+                  raw = path.read_bytes()
+                  self.assertFalse(
+                      raw.startswith(b"\xef\xbb\xbf"),
+                      "%s has a UTF-8 BOM" % path.name,
+                  )
+                  self.assertNotIn(b"\r", raw, "%s must be LF-only" % path.name)
+
+
+      if __name__ == "__main__":
+          unittest.main()
+checks:
+  - name: sync-tests
+    weight: 0.7
+    type: command
+    command: ["python", "-m", "unittest", "test_schema_sync.py"]
+  - name: file_hygiene
+    weight: 0.3
+    type: file_hygiene
+    paths: ["schema.json", "FIELDS.md", "test_schema_sync.py"]

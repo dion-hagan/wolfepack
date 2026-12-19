@@ -1,0 +1,153 @@
+# Queue #10 deterministic starter suite - coder_eval task 1 of 6.
+# Fixture bugs: discount truncation in pricing.final_total and a
+# ZeroDivisionError in Cart.total for an empty cart. test_cart.py is the
+# grading oracle and fails on both defects before the fix.
+id: "01-bugfix-python"
+title: "Fix the checkout pricing bugs"
+category: bugfix
+weight: 1.0
+timeout_s: 240
+max_turns: 25
+description: "Multi-file Python bug fix: repair a discount-rounding defect and an empty-cart crash so the unittest suite passes."
+prompt: |
+  You are working in a throwaway benchmark workspace (a temp directory
+  that is yours alone). It contains a small Python checkout-pricing
+  library:
+
+  - pricing.py   - money helpers (line totals, discounts)
+  - cart.py      - a Cart that applies coupons on top of pricing.py
+  - test_cart.py - unittest suite; THE TESTS ARE THE SPEC
+
+  Two tests in test_cart.py fail: one discount result in the pricing
+  module is rounded the wrong way, and the cart crashes when a coupon is
+  applied to an empty cart. Diagnose both defects from the failing test
+  output and fix pricing.py and cart.py so the whole suite passes.
+
+  Rules:
+  - Do not edit test_cart.py; it is the grading oracle.
+  - Keep the public function and method signatures unchanged.
+  - Money values are rounded to whole cents (two decimal places).
+  - Standard library only; no network access.
+
+  Verify with:
+      python -m unittest test_cart.py -v
+  All tests must pass (exit code 0).
+files:
+  - path: pricing.py
+    content: |
+      """Price maths for the checkout flow.
+
+      Every money helper returns a value rounded to whole cents.
+      """
+
+
+      def line_total(unit_price, quantity):
+          """Total for one line item, rounded to cents."""
+          return round(unit_price * quantity, 2)
+
+
+      def discount_amount(total, discount_pct):
+          """Dollars saved by a percentage discount, rounded to cents."""
+          return round(total * discount_pct / 100, 2)
+
+
+      def discounted_total(total, discount_pct):
+          """Total after a percentage discount, rounded to cents."""
+          return round(total - total * discount_pct / 100, 2)
+
+
+      def final_total(unit_price, quantity, discount_pct):
+          """Line total after a percentage discount, rounded to cents.
+
+          Works in integer cents for speed: scale the rounded line total
+          by 100, apply the discount, then scale back down.
+          """
+          cents = line_total(unit_price, quantity) * 100
+          return int(cents * (1 - discount_pct / 100)) / 100
+  - path: cart.py
+    content: |
+      """Shopping cart with coupon support."""
+
+      from pricing import discounted_total, line_total
+
+
+      class Cart:
+          """A basket of (unit_price, quantity) lines plus an optional coupon."""
+
+          def __init__(self):
+              self.items = []
+              self.coupon_pct = 0
+
+          def add(self, unit_price, quantity):
+              """Add one line item."""
+              self.items.append((unit_price, quantity))
+
+          def subtotal(self):
+              """Sum of all line totals, rounded to cents."""
+              return round(sum(line_total(p, q) for p, q in self.items), 2)
+
+          def apply_coupon(self, discount_pct):
+              """Set the coupon discount percentage (0-100)."""
+              self.coupon_pct = discount_pct
+
+          def total(self):
+              """Grand total: the subtotal after coupon, rounded to cents.
+
+              The discounted total is spread across the lines so receipts
+              can show a per-item breakdown; the round trip must not
+              change it.
+              """
+              sub = self.subtotal()
+              if self.coupon_pct:
+                  sub = discounted_total(sub, self.coupon_pct)
+              per_item = sub / len(self.items)
+              return round(per_item * len(self.items), 2)
+  - path: test_cart.py
+    content: |
+      """Tests for the cart pricing flow. The tests are the spec: do not edit."""
+
+      import unittest
+
+      import cart
+      import pricing
+
+
+      class PricingTests(unittest.TestCase):
+          def test_line_total_rounds_to_cents(self):
+              self.assertEqual(30.3, pricing.line_total(10.10, 3))
+
+          def test_discount_amount(self):
+              self.assertEqual(3.03, pricing.discount_amount(30.30, 10))
+
+          def test_discounted_total(self):
+              self.assertEqual(27.27, pricing.discounted_total(30.30, 10))
+
+          def test_final_total_rounds_to_nearest_cent(self):
+              # 19.99 * 5 = 99.95; 35% off = 64.9675 -> 64.97 (nearest cent).
+              self.assertEqual(64.97, pricing.final_total(19.99, 5, 35))
+
+
+      class CartTests(unittest.TestCase):
+          def test_subtotal_and_coupon(self):
+              basket = cart.Cart()
+              basket.add(10.10, 3)
+              basket.apply_coupon(10)
+              self.assertEqual(27.27, basket.total())
+
+          def test_empty_cart_with_coupon(self):
+              basket = cart.Cart()
+              basket.apply_coupon(20)
+              self.assertEqual(0.0, basket.total())
+
+
+      if __name__ == "__main__":
+          unittest.main()
+checks:
+  - name: unit-tests
+    weight: 0.8
+    type: command
+    command: ["python", "-m", "unittest", "test_cart.py"]
+  - name: file_hygiene
+    weight: 0.2
+    type: file_hygiene
+    paths: ["pricing.py", "cart.py", "test_cart.py"]

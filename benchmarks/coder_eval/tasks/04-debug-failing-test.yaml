@@ -1,0 +1,213 @@
+# Queue #10 deterministic starter suite - coder_eval task 4 of 6.
+# Two defects in path_index.py: normalize() ignores the documented
+# canonical form (backslashes, repeated slashes, leading "./"), and
+# PathIndex.record() releases its lock before incrementing, losing
+# updates under concurrent writers. Determinism strategy: the
+# normalisation tests fail on the fixture as-is, and the concurrency
+# suite forces the read-modify-write interleaving with sys.settrace
+# (test_unsynchronised_write_loses_updates fails every baseline round;
+# once the buggy "current + 1" pattern is gone the forcing test skips
+# and the exact-count assertions carry the signal).
+id: "04-debug-failing-test"
+title: "Debug the path index test failures"
+category: debug
+weight: 1.0
+timeout_s: 240
+max_turns: 30
+description: "Debugging: diagnose and fix path normalisation and a threading race so the concurrent unittest suite passes."
+prompt: |
+  You are working in a throwaway benchmark workspace:
+
+  - path_index.py      - build path index used by the log scraper
+  - test_path_index.py - unittest suite; THE TESTS ARE THE SPEC
+
+  Several tests fail. Two distinct defects are involved:
+
+  1. normalize() does not honour the canonical form documented in its
+     own docstring: Windows backslash separators, repeated slashes and a
+     leading "./" must all map to the same key as the POSIX equivalent.
+  2. PathIndex.record() is documented as thread-safe but loses
+     increments under concurrent writers. The concurrency tests force
+     the read-modify-write interleaving deterministically and also
+     hammer record() from 16 threads.
+
+  Diagnose both from the test output and fix path_index.py so the whole
+  suite passes.
+
+  Rules:
+  - Do not edit test_path_index.py; it is the grading oracle.
+  - Keep the public API (normalize, PathIndex.record/count/total)
+    unchanged.
+  - Standard library only; no network access.
+
+  Verify with:
+      python -m unittest test_path_index.py -v
+  All tests must pass (exit code 0).
+files:
+  - path: path_index.py
+    content: |
+      """Build path index: per-file hit counts with Windows path normalisation.
+
+      Used by the log scraper to bucket build events by source path. Paths
+      may arrive in Windows or POSIX form and must be normalised before
+      counting.
+      """
+
+      import threading
+
+
+      def normalize(path):
+          """Return the canonical key for ``path``.
+
+          Canonical form: forward slashes, no repeated slashes, no leading
+          "./", lower-cased. Windows backslash separators must map to the
+          same key as their POSIX equivalents.
+          """
+          # Only plain lower-casing is applied today.
+          return path.lower()
+
+
+      class PathIndex:
+          """Thread-safe counter of recorded paths."""
+
+          def __init__(self):
+              self._lock = threading.Lock()
+              self._counts = {}
+              self._total = 0
+
+          def record(self, path):
+              """Record one hit for ``path`` (safe under concurrent writers)."""
+              key = normalize(path)
+              self._lock.acquire()
+              current = self._counts.get(key, 0)
+              self._lock.release()
+              self._counts[key] = current + 1
+              self._total += 1
+
+          def count(self, path):
+              """Hits recorded for ``path`` (normalised lookup)."""
+              return self._counts.get(normalize(path), 0)
+
+          def total(self):
+              """Total hits recorded across all paths."""
+              return self._total
+  - path: test_path_index.py
+    content: |
+      """Tests for the build path index. The tests are the spec: do not edit."""
+
+      import inspect
+      import sys
+      import threading
+      import unittest
+
+      from path_index import PathIndex, normalize
+
+
+      class NormalizeTests(unittest.TestCase):
+          def test_windows_path_matches_posix_key(self):
+              self.assertEqual("src/utils/app.py", normalize(r"Src\Utils\APP.py"))
+              index = PathIndex()
+              index.record(r"Src\Utils\App.py")
+              self.assertEqual(1, index.count("src/utils/app.py"))
+              self.assertEqual(1, index.total())
+
+          def test_repeated_separators_and_dot_prefix(self):
+              self.assertEqual("src/utils/app.py", normalize("./src//utils///app.py"))
+
+
+      class ConcurrencyTests(unittest.TestCase):
+          def _find_unsynchronised_write(self):
+              """Line number of the buggy read-modify-write inside record().
+
+              Returns None once the ``current + 1`` write-back pattern is
+              gone, i.e. once the implementation has been fixed.
+              """
+              source, start = inspect.getsourcelines(PathIndex.record)
+              for offset, line in enumerate(source):
+                  if "current + 1" in line:
+                      return start + offset
+              return None
+
+          def test_unsynchronised_write_loses_updates(self):
+              write_line = self._find_unsynchronised_write()
+              if write_line is None:
+                  self.skipTest("unsynchronised write-back pattern not present")
+
+              index = PathIndex()
+              key = "src/race/target.py"
+              a_paused = threading.Event()
+              b_has_read = threading.Event()
+
+              def trace_a(frame, event, arg):
+                  if (event == "line" and frame.f_code.co_name == "record"
+                          and frame.f_lineno == write_line):
+                      a_paused.set()
+                      b_has_read.wait(timeout=3)
+                  return trace_a
+
+              def trace_b(frame, event, arg):
+                  if (event == "line" and frame.f_code.co_name == "record"
+                          and frame.f_lineno == write_line):
+                      b_has_read.set()
+                  return trace_b
+
+              def worker_a():
+                  sys.settrace(trace_a)
+                  index.record(key)
+
+              def worker_b():
+                  sys.settrace(trace_b)
+                  index.record(key)
+
+              thread_a = threading.Thread(target=worker_a)
+              thread_b = threading.Thread(target=worker_b)
+              thread_a.start()
+              self.assertTrue(
+                  a_paused.wait(timeout=10),
+                  "writer A never reached the unsynchronised window",
+              )
+              thread_b.start()
+              thread_b.join(timeout=20)
+              thread_a.join(timeout=20)
+
+              # A and B both read 0 before either wrote, so the buggy
+              # implementation loses one update: the count is 1, not 2.
+              self.assertEqual(2, index.count(key))
+              self.assertEqual(2, index.total())
+
+          def test_high_pressure_counts_are_exact(self):
+              old_interval = sys.getswitchinterval()
+              sys.setswitchinterval(1e-6)
+              self.addCleanup(sys.setswitchinterval, old_interval)
+
+              index = PathIndex()
+
+              def worker(tid):
+                  for i in range(250):
+                      index.record("src/mod_%d/file_%d.py" % (tid % 4, i))
+
+              threads = []
+              for tid in range(16):
+                  thread = threading.Thread(target=worker, args=(tid,))
+                  threads.append(thread)
+                  thread.start()
+              for thread in threads:
+                  thread.join()
+
+              self.assertEqual(16 * 250, index.total())
+              # mod_0 is written by the 4 workers with tid % 4 == 0, once
+              # per i, so this exact file has exactly 4 hits.
+              self.assertEqual(4, index.count("src/mod_0/file_0.py"))
+
+
+      if __name__ == "__main__":
+          unittest.main()
+checks:
+  - name: unit-tests
+    weight: 0.8
+    type: command
+    command: ["python", "-m", "unittest", "test_path_index.py"]
+  - name: file_hygiene
+    weight: 0.2
+    type: file_hygiene
+    paths: ["path_index.py", "test_path_index.py"]

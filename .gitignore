@@ -13,3 +13,5 @@ packages/howl/bin/
 __pycache__/
 *.pyc
 .wolfepack-tmp/
+# Transient benchmark runs stay untracked; committed baselines live in benchmarks/baselines/*.json.
+benchmarks/results/*.json

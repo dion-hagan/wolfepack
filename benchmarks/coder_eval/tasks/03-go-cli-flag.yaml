@@ -1,0 +1,136 @@
+# Queue #10 deterministic starter suite - coder_eval task 3 of 6.
+# Self-contained Go module (no external dependencies, works offline).
+# The --json flag is wired but FormatRecord's JSON branch is a stub, so
+# two tests in main_test.go fail before the fix.
+id: "03-go-cli-flag"
+title: "Implement the --json flag in benchcli"
+category: go-cli
+weight: 1.0
+timeout_s: 240
+max_turns: 25
+description: "Go feature implementation: add the missing --json output branch to a small CLI so the go test suite passes."
+prompt: |
+  You are working in a throwaway benchmark workspace containing a small,
+  self-contained Go module:
+
+  - go.mod        - module benchcli (no external dependencies)
+  - main.go       - the CLI: prints sample run records
+  - main_test.go  - go tests; THE TESTS ARE THE SPEC
+
+  The CLI accepts a --json flag, but the JSON output branch of
+  FormatRecord() is not implemented: with asJSON true it still prints
+  the plain-text shape, so two tests in main_test.go fail. Implement
+  the --json branch so each record is emitted as a single line of JSON
+  using the struct tags on Record (keys: id, name, model, tokens).
+
+  Rules:
+  - Do not edit main_test.go or go.mod; they are the grading oracle.
+  - Keep the FormatRecord signature, the Record struct and Sample()
+    unchanged.
+  - Standard library only; no network access (the module has no
+    dependencies).
+
+  Verify with:
+      go test ./...
+  All tests must pass (exit code 0).
+files:
+  - path: go.mod
+    content: |
+      module benchcli
+
+      go 1.18
+  - path: main.go
+    content: |
+      // benchcli formats benchmark run records for the terminal.
+      package main
+
+      import (
+          "flag"
+          "fmt"
+      )
+
+      // Record is one benchmark run row.
+      type Record struct {
+          ID     int    `json:"id"`
+          Name   string `json:"name"`
+          Model  string `json:"model"`
+          Tokens int    `json:"tokens"`
+      }
+
+      // Sample returns the fixture rows printed by main().
+      func Sample() []Record {
+          return []Record{
+              {ID: 1, Name: "smoke", Model: "local-basalt", Tokens: 1200},
+              {ID: 2, Name: "unit", Model: "local-basalt", Tokens: 3400},
+          }
+      }
+
+      // FormatRecord renders one record. With asJSON true it must emit a
+      // single line of JSON using the struct tags above; the --json flag
+      // is wired in main() but the JSON branch is not implemented yet.
+      func FormatRecord(r Record, asJSON bool) string {
+          if asJSON {
+              // TODO: implement the --json output branch.
+              return fmt.Sprintf("%d %s", r.ID, r.Name)
+          }
+          return fmt.Sprintf("%s\t%s\t%d", r.Name, r.Model, r.Tokens)
+      }
+
+      func main() {
+          asJSON := flag.Bool("json", false, "emit records as one JSON object per line")
+          flag.Parse()
+          for _, r := range Sample() {
+              fmt.Println(FormatRecord(r, *asJSON))
+          }
+      }
+  - path: main_test.go
+    content: |
+      package main
+
+      import (
+          "encoding/json"
+          "strings"
+          "testing"
+      )
+
+      func TestFormatRecordText(t *testing.T) {
+          r := Record{ID: 7, Name: "ada", Model: "local-basalt", Tokens: 1234}
+          got := FormatRecord(r, false)
+          want := "ada\tlocal-basalt\t1234"
+          if got != want {
+              t.Fatalf("text format = %q, want %q", got, want)
+          }
+      }
+
+      func TestFormatRecordJSON(t *testing.T) {
+          r := Record{ID: 7, Name: "ada", Model: "local-basalt", Tokens: 1234}
+          got := FormatRecord(r, true)
+          var m map[string]any
+          if err := json.Unmarshal([]byte(got), &m); err != nil {
+              t.Fatalf("json branch returned non-JSON %q: %v", got, err)
+          }
+          if m["id"] != float64(7) || m["name"] != "ada" ||
+              m["model"] != "local-basalt" || m["tokens"] != float64(1234) {
+              t.Fatalf("json fields wrong: %v", m)
+          }
+      }
+
+      func TestFormatRecordJSONSingleLine(t *testing.T) {
+          got := FormatRecord(Record{ID: 1, Name: "x", Model: "m", Tokens: 2}, true)
+          if strings.Contains(got, "\n") {
+              t.Fatalf("json branch must be a single line, got %q", got)
+          }
+          var m map[string]any
+          if err := json.Unmarshal([]byte(got), &m); err != nil {
+              t.Fatalf("json branch must emit valid JSON, got %q: %v", got, err)
+          }
+      }
+checks:
+  - name: go-tests
+    weight: 0.8
+    type: command
+    command: ["go", "test", "./..."]
+  - name: file_hygiene
+    weight: 0.2
+    type: file_hygiene
+    paths: ["main.go", "main_test.go", "go.mod"]

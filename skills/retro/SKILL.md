@@ -57,6 +57,12 @@ python <wolfepack-path>/scripts/retro-audit.py --since 7d --json
 Time specs accept relative values (`30m`, `6h`, `24h`, `7d`, `2w`) or ISO-8601 timestamps;
 `--since` / `--until` are inclusive.
 
+**Benchmark deltas.** Milestone and release-round retros should ingest the pre-release
+benchmark gate alongside the Pup telemetry: see `docs/benchmarks/README.md` and run
+`python <wolfepack-path>/scripts/benchmark.py --suite coder-eval` (scorecards land in
+`benchmarks/results/`, baselines in `benchmarks/baselines/`) to compare capability trends
+against the stored baseline.
+
 **Metrics to read, in order:**
 
 1. **Status mix** — completion / partial / blocked / stopped / error rates.

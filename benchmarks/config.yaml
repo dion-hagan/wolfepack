@@ -1,0 +1,30 @@
+# WolfePack Dual-Tier Pre-Release Benchmark Suite - top-level configuration.
+# Consumed by scripts/benchmark.py.
+default_model: local-basalt
+default_suite: coder-eval
+results_dir: benchmarks/results
+baselines_dir: benchmarks/baselines
+reports_dir: docs/benchmarks
+
+# Release gates: a candidate build must clear these against the stored baseline.
+gate:
+  min_pass_rate: 0.80
+  max_pass_rate_drop: 0.05
+  max_token_inflation_ratio: 1.25
+
+# Paths a benchmark run must never touch (Standing Rule #7); the harness
+# snapshots them before and after every run.
+live_state_watch_paths:
+  - ~/.claude/wolfeden-projects.json
+  - ~/.wolfepack/projects
+  - ~/.claude/wolfeden.json
+
+suites:
+  coder_eval:
+    config: benchmarks/coder_eval/config.yaml
+    tasks_dir: benchmarks/coder_eval/tasks
+    adapter: benchmarks/coder_eval/howl_adapter.py
+  frontier_harness:
+    dataset: frontier-harness-eval/frontier-harness-eval@v1.1.0
+    pinned_subset: benchmarks/frontier_harness/pinned-subset.yaml
+    agent: benchmarks/frontier_harness/howl_harbor_agent.py
