@@ -281,6 +281,14 @@ func TestDefaultAllowedToolsIncludesSafeExcludesDestructive(t *testing.T) {
 		"git show*",
 		"git -C * log*",
 		"git -C * show*",
+		"gofmt -l *",
+		"gofmt -d *",
+		"go fmt *",
+		"python -m mypy*",
+		"mypy *",
+		"git rev-parse *",
+		"git branch --show-current",
+		"python .wolfepack-tmp/*",
 	}
 	for _, prefix := range []string{"Bash(", "PowerShell("} {
 		for _, cmd := range safeCommands {
@@ -338,6 +346,10 @@ func TestDefaultAllowedToolsIncludesSafeExcludesDestructive(t *testing.T) {
 		}
 		if strings.HasPrefix(inner, "rm ") || inner == "rm" {
 			t.Errorf("rm found in allowed rule %q", tool)
+		}
+		// python -c runs arbitrary code and must never be pre-approved.
+		if strings.HasPrefix(inner, "python -c") {
+			t.Errorf("python -c found in allowed rule %q", tool)
 		}
 	}
 }
@@ -447,6 +459,52 @@ func TestApplyHeadlessGuardrailInjectsOnceAndSkipsPlanOrResume(t *testing.T) {
 		if !strings.Contains(fresh, want) {
 			t.Errorf("guardrail hint is missing %q: %q", want, fresh)
 		}
+	}
+
+	// The Bash discipline rides along too: one command per call, scratch in
+	// .wolfepack-tmp/, and the source index before reading big Python files.
+	for _, want := range []string{
+		"Bash discipline:",
+		"one command per Bash call",
+		".wolfepack-tmp/",
+		"When scripts/source-index.py exists",
+		"scripts/source-index.py",
+	} {
+		if !strings.Contains(fresh, want) {
+			t.Errorf("guardrail hint is missing the Bash discipline %q: %q", want, fresh)
+		}
+	}
+}
+
+// --- 3b. ResolveMaxTurns ---------------------------------------------------
+
+func TestResolveMaxTurns(t *testing.T) {
+	cases := []struct {
+		name     string
+		maxTurns int
+		explicit bool
+		effort   string
+		want     int
+	}{
+		{"no value and no effort falls back to the default", 0, false, "", DefaultMaxTurns},
+		{"the default value without the flag stays the default", DefaultMaxTurns, false, "", DefaultMaxTurns},
+		{"a non-max effort keeps the default", 0, false, "high", DefaultMaxTurns},
+		{"max effort raises the budget", 0, false, "max", DefaultMaxTurnsEffortMax},
+		{"max effort raises a default-valued budget", DefaultMaxTurns, false, "max", DefaultMaxTurnsEffortMax},
+		{"effort matching is case-insensitive", 0, false, "MAX", DefaultMaxTurnsEffortMax},
+		{"surrounding whitespace on the effort still matches", 0, false, " max ", DefaultMaxTurnsEffortMax},
+		{"an explicit default beats max effort", DefaultMaxTurns, true, "max", DefaultMaxTurns},
+		{"an explicit lower value beats max effort", 15, true, "max", 15},
+		{"an explicit higher value is kept", 80, true, "max", 80},
+		{"a non-default struct value survives without the flag", 25, false, "max", 25},
+		{"an explicit non-positive value falls back to the default", 0, true, "max", DefaultMaxTurns},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ResolveMaxTurns(tc.maxTurns, tc.explicit, tc.effort); got != tc.want {
+				t.Errorf("ResolveMaxTurns(%d, %v, %q) = %d, want %d", tc.maxTurns, tc.explicit, tc.effort, got, tc.want)
+			}
+		})
 	}
 }
 

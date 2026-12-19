@@ -7,9 +7,11 @@ from __future__ import annotations
 import importlib.util
 import json
 import pathlib
+import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 WOLFEDEN_DIR = REPO_ROOT / "packages" / "wolfeden"
@@ -377,6 +379,206 @@ class TestSyncSkills(unittest.TestCase):
                 check_only=True,
             )
             self.assertTrue(post["ok"])
+
+    def test_sync_from_git_worktree_reads_worktree_sources_and_renders_canonical_main_root(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = pathlib.Path(td)
+            main_repo = tmp / "main"
+            wt_repo = tmp / "wt"
+            claude_home = tmp / "claude"
+            gemini_cfg = tmp / "gemini-config"
+            codex_home = tmp / "codex"
+
+            main_repo.mkdir()
+            (main_repo / "templates").mkdir()
+            (main_repo / "skills" / "sample-skill").mkdir(parents=True)
+            (main_repo / "VERSION").write_bytes(b"9.9.9\n")
+            template_body = (
+                "# Standing Rules\n\n"
+                "- Sync skills via `<wolfepack-path>/scripts/sync-skills.py`.\n"
+                "- Preview via `C:/code/wolfepack/scripts/set-preview.py`.\n"
+            )
+            (main_repo / "templates" / "antigravity-plugin-AGENTS.md").write_bytes(
+                template_body.encode("utf-8")
+            )
+            skill_body = (
+                "---\n"
+                "name: sample-skill\n"
+                "description: Sample skill fixture for canonical-root resolution tests.\n"
+                "---\n\n"
+                "Run `python <wolfepack-path>/scripts/set-preview.py`.\n"
+                "main-version-marker\n"
+            )
+            (main_repo / "skills" / "sample-skill" / "SKILL.md").write_bytes(
+                skill_body.encode("utf-8")
+            )
+
+            def _git(*args: str, cwd: pathlib.Path) -> None:
+                proc = subprocess.run(
+                    ["git", "-C", str(cwd), *args],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                if proc.returncode != 0:
+                    raise AssertionError(
+                        f"git {' '.join(args)} failed (rc={proc.returncode}): {proc.stderr}"
+                    )
+
+            _git("init", cwd=main_repo)
+            _git("config", "user.email", "test@example.com", cwd=main_repo)
+            _git("config", "user.name", "Test", cwd=main_repo)
+            _git("add", "-A", cwd=main_repo)
+            _git("-c", "commit.gpgsign=false", "commit", "-m", "seed", cwd=main_repo)
+
+            try:
+                _git("worktree", "add", str(wt_repo), "-b", "feat-wt", cwd=main_repo)
+
+                # Worktree-local edits prove sync reads source files from the worktree.
+                (wt_repo / "skills" / "sample-skill" / "SKILL.md").write_bytes(
+                    (skill_body + "worktree-only-edit\n").encode("utf-8")
+                )
+                (wt_repo / "templates" / "antigravity-plugin-AGENTS.md").write_bytes(
+                    (template_body + "worktree-only-edit\n").encode("utf-8")
+                )
+
+                # A linked worktree resolves to the canonical main checkout; the
+                # main checkout itself resolves to itself.
+                self.assertEqual(
+                    sync_skills_mod.resolve_canonical_repo_root(wt_repo),
+                    main_repo.resolve(),
+                )
+                self.assertEqual(
+                    sync_skills_mod.resolve_canonical_repo_root(main_repo),
+                    main_repo.resolve(),
+                )
+
+                rep = sync_skills_mod.sync_skills(
+                    repo_dir=wt_repo,
+                    claude_home=claude_home,
+                    gemini_config=gemini_cfg,
+                    codex_home=codex_home,
+                    targets=["claude", "antigravity", "codex"],
+                )
+                self.assertTrue(rep["ok"], rep.get("validation_errors"))
+                self.assertEqual(rep["repo_dir"], str(wt_repo.resolve()))
+                self.assertEqual(rep["canonical_repo_dir"], str(main_repo.resolve()))
+
+                main_posix = main_repo.resolve().as_posix()
+                wt_posix = wt_repo.resolve().as_posix()
+                agy_plugin = gemini_cfg / "plugins" / "wolfepack"
+                synced_texts = [
+                    (claude_home / "skills" / "sample-skill" / "SKILL.md").read_text(encoding="utf-8"),
+                    (agy_plugin / "skills" / "sample-skill" / "SKILL.md").read_text(encoding="utf-8"),
+                    (codex_home / "skills" / "sample-skill" / "SKILL.md").read_text(encoding="utf-8"),
+                    (claude_home / "rules" / "wolfepack-standing-rules.md").read_text(encoding="utf-8"),
+                    (agy_plugin / "rules" / "AGENTS.md").read_text(encoding="utf-8"),
+                    (codex_home / "AGENTS.md").read_text(encoding="utf-8"),
+                ]
+                for text in synced_texts:
+                    # Source content came from the worktree...
+                    self.assertIn("worktree-only-edit", text)
+                    # ...but rendered paths point at the canonical main checkout.
+                    self.assertIn(main_posix, text)
+                    self.assertNotIn(wt_posix, text)
+                    self.assertNotIn("<wolfepack-path>", text)
+
+                rc = sync_skills_mod.main(
+                    [
+                        "--repo", str(wt_repo),
+                        "--claude-home", str(claude_home),
+                        "--gemini-config", str(gemini_cfg),
+                        "--codex-home", str(codex_home),
+                        "--targets", "claude,antigravity,codex",
+                        "--check",
+                    ]
+                )
+                self.assertEqual(rc, 0)
+            finally:
+                # Remove the linked worktree so Windows temp cleanup never fails.
+                subprocess.run(
+                    ["git", "-C", str(main_repo), "worktree", "remove", "--force", str(wt_repo)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+
+    def test_sync_from_non_git_temp_dir_falls_back_to_explicit_repo_dir(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = pathlib.Path(td)
+            plain_repo = tmp / "plain"
+            (plain_repo / "templates").mkdir(parents=True)
+            (plain_repo / "skills" / "temp-skill").mkdir(parents=True)
+            (plain_repo / "VERSION").write_bytes(b"8.8.8\n")
+            (plain_repo / "templates" / "antigravity-plugin-AGENTS.md").write_bytes(
+                b"# Standing Rules\n\n- Sync via `<wolfepack-path>/scripts/sync-skills.py`.\n"
+            )
+            (plain_repo / "skills" / "temp-skill" / "SKILL.md").write_bytes(
+                b"---\nname: temp-skill\ndescription: Temp-dir skill fixture.\n---\n\n"
+                b"Preview via `<wolfepack-path>/scripts/set-preview.py`.\n"
+            )
+
+            # A plain non-git directory (no `.git` entry) resolves to itself.
+            self.assertEqual(
+                sync_skills_mod.resolve_canonical_repo_root(plain_repo),
+                plain_repo.resolve(),
+            )
+
+            claude_home = tmp / "claude"
+            gemini_cfg = tmp / "gemini-config"
+            codex_home = tmp / "codex"
+            rc = sync_skills_mod.main(
+                [
+                    "--repo", str(plain_repo),
+                    "--claude-home", str(claude_home),
+                    "--gemini-config", str(gemini_cfg),
+                    "--codex-home", str(codex_home),
+                    "--targets", "claude,antigravity,codex",
+                ]
+            )
+            self.assertEqual(rc, 0)
+
+            plain_posix = plain_repo.resolve().as_posix()
+            agy_plugin = gemini_cfg / "plugins" / "wolfepack"
+            synced_texts = [
+                (claude_home / "skills" / "temp-skill" / "SKILL.md").read_text(encoding="utf-8"),
+                (claude_home / "rules" / "wolfepack-standing-rules.md").read_text(encoding="utf-8"),
+                (agy_plugin / "rules" / "AGENTS.md").read_text(encoding="utf-8"),
+                (codex_home / "AGENTS.md").read_text(encoding="utf-8"),
+            ]
+            for text in synced_texts:
+                self.assertIn(plain_posix, text)
+                self.assertNotIn("<wolfepack-path>", text)
+
+            # Fallbacks when git cannot run (OSError) or exits non-zero: a
+            # directory that does carry a `.git` entry must still resolve safely.
+            fake_dir = tmp / "fake-git"
+            (fake_dir / ".git").mkdir(parents=True)
+
+            class _BrokenSubprocess:
+                SubprocessError = subprocess.SubprocessError
+
+                @staticmethod
+                def run(*args, **kwargs):
+                    raise OSError("git unavailable")
+
+            class _FailingSubprocess:
+                SubprocessError = subprocess.SubprocessError
+
+                @staticmethod
+                def run(*args, **kwargs):
+                    return subprocess.CompletedProcess(args, 1, "", "fatal: not a git repository")
+
+            with mock.patch.object(sync_skills_mod, "subprocess", _BrokenSubprocess):
+                self.assertEqual(
+                    sync_skills_mod.resolve_canonical_repo_root(fake_dir),
+                    fake_dir.resolve(),
+                )
+            with mock.patch.object(sync_skills_mod, "subprocess", _FailingSubprocess):
+                self.assertEqual(
+                    sync_skills_mod.resolve_canonical_repo_root(fake_dir),
+                    fake_dir.resolve(),
+                )
 
 
 class TestAssistantSnippetFallback(unittest.TestCase):

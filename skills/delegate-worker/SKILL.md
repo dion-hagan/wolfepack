@@ -114,16 +114,26 @@ howl run \
 | Builder Pup (edits code, runs tests) | `acceptEdits` | **40–45** |
 | Reviewer Pup (read-only, reports) | `plan` | **20–25** |
 
-A Builder Pup under 40 turns tends to stop mid-edit on a multi-file change; a Reviewer Pup over 25 is usually re-reading what it already read. Raise the budget only when a brief legitimately needs it, and prefer splitting the brief instead.
+A Builder Pup under 40 turns tends to stop mid-edit on a multi-file change; a Reviewer Pup over 25 is usually re-reading what it already read. Raise the budget only when a brief legitimately needs it, and prefer splitting the brief instead. The harness default is **30 turns**, and `--max-turns` automatically bumps to **50** when `--effort max` is set — unless you pass `--max-turns` explicitly on the CLI, in which case that value always wins.
 
 **Default allowed tools.** `howl run` (and the `packrun.ps1` fallback) pre-approve safe read/test/lint/build/git-read commands so a Pup never stalls on a permission prompt mid-task:
 
 - `python -m *`, `python scripts/*`
 - `go test *`, `go vet *`, `go build *`
+- `gofmt -l *`, `gofmt -d *`, `go fmt *`
+- `python -m mypy*`, `mypy *`
 - `ruff *`, `deno task *`
 - `git status *`, `git diff *`, `git log *`, `git show *`
+- `git rev-parse *`, `git branch --show-current`
+- `python .wolfepack-tmp/*` (workspace-local scratch scripts; `.wolfepack-tmp/` is git-ignored)
 
-Destructive and remote commands stay **blocked**: `git push`, `git reset`, `git clean`, `rm`. Pups never fetch, merge, commit, or push — the Alpha/Beta does that.
+Destructive and remote commands stay **blocked**: `git push`, `git reset`, `git clean`, `rm`, and `python -c` one-liners. Pups never fetch, merge, commit, or push — the Alpha/Beta does that.
+
+**Pup Bash discipline.**
+
+1. One command per Bash call — never chain with `&&` or `;`.
+2. Write scratch scripts in `.wolfepack-tmp/` inside the worktree (never `%TEMP%` or `/tmp`) and run via `python .wolfepack-tmp/<script>.py`.
+3. When `scripts/source-index.py` exists in the repo, run `python scripts/source-index.py <file>` before reading any Python file >400 lines.
 
 Two flags adjust the set:
 

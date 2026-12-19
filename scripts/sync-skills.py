@@ -33,6 +33,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import threading
 from datetime import datetime, timezone
@@ -161,8 +162,57 @@ def _render_text(text: str, repo_dir: Path) -> str:
     return out
 
 
-def render_skill_files(skill_dir: Path, repo_dir: Path) -> dict[str, bytes]:
-    """Return `{rel_posix_path: rendered_bytes}` for all files in a skill directory."""
+def resolve_canonical_repo_root(repo_dir: Path) -> Path:
+    """Return the canonical main checkout root for ``repo_dir``.
+
+    Rendered skill and rules paths must point at one stable checkout. When
+    ``repo_dir`` is a linked git worktree, ``git rev-parse --git-common-dir``
+    resolves to the main checkout's ``.git`` directory and its parent is the
+    canonical root. Outside git (plain directories, temp dirs, separate
+    git-dir layouts) ``repo_dir`` itself is returned unchanged.
+    """
+    resolved = Path(repo_dir).resolve()
+    # In a main checkout ``.git`` is a directory; in a linked worktree it is a
+    # file containing ``gitdir: ...``. ``.exists()`` is True for both, while a
+    # non-git directory (including a temp dir nested inside an enclosing repo)
+    # has no ``.git`` entry at all and is returned as-is.
+    if not (resolved / ".git").exists():
+        return resolved
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(resolved), "rev-parse", "--git-common-dir"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return resolved
+    if proc.returncode == 0:
+        raw = proc.stdout.strip()
+        if raw:
+            common = Path(raw)
+            if not common.is_absolute():
+                common = (resolved / common).resolve()
+            else:
+                common = common.resolve()
+            if common.name == ".git" and common.parent.is_dir():
+                return common.parent
+    return resolved
+
+
+def render_skill_files(skill_dir: Path, repo_dir: Path, *, render_repo_dir: Path | None = None) -> dict[str, bytes]:
+    """Return `{rel_posix_path: rendered_bytes}` for all files in a skill directory.
+
+    Source files are read from ``repo_dir``; rendered ``<wolfepack-path>``
+    substitutions point at ``render_repo_dir`` when given, else at the
+    canonical main checkout root (see :func:`resolve_canonical_repo_root`).
+    """
+    target_repo = (
+        Path(render_repo_dir).resolve()
+        if render_repo_dir is not None
+        else resolve_canonical_repo_root(repo_dir)
+    )
     rendered: dict[str, bytes] = {}
     for item in sorted(skill_dir.rglob("*")):
         if not item.is_file():
@@ -175,7 +225,7 @@ def render_skill_files(skill_dir: Path, repo_dir: Path) -> dict[str, bytes]:
         if item.suffix.lower() in TEXT_EXTS:
             try:
                 txt = raw.decode("utf-8")
-                raw = _render_text(txt, repo_dir).encode("utf-8")
+                raw = _render_text(txt, target_repo).encode("utf-8")
             except UnicodeDecodeError:
                 pass
         rendered[rel] = raw
@@ -422,23 +472,28 @@ def _build_antigravity_plugin_manifest(repo_dir: Path) -> bytes:
     return (json.dumps(payload, indent=2) + "\n").encode("utf-8")
 
 
-def _build_antigravity_rules(repo_dir: Path) -> bytes:
+def _build_antigravity_rules(repo_dir: Path, *, render_repo_dir: Path | None = None) -> bytes:
     tpl = repo_dir / "templates" / "antigravity-plugin-AGENTS.md"
+    target_repo = (
+        Path(render_repo_dir).resolve()
+        if render_repo_dir is not None
+        else resolve_canonical_repo_root(repo_dir)
+    )
     if tpl.is_file():
-        text = _render_text(tpl.read_text(encoding="utf-8"), repo_dir)
+        text = _render_text(tpl.read_text(encoding="utf-8"), target_repo)
         return text.encode("utf-8")
     fallback = _render_text(
         "# WolfePack Global Rules\n\n"
         "- Update your WolfeDen preview via `python <wolfepack-path>/scripts/set-preview.py`.\n"
         "- Sync skills across providers via `python <wolfepack-path>/scripts/sync-skills.py`.\n",
-        repo_dir,
+        target_repo,
     )
     return fallback.encode("utf-8")
 
 
-def _build_standing_rules_text(repo_dir: Path) -> str:
+def _build_standing_rules_text(repo_dir: Path, *, render_repo_dir: Path | None = None) -> str:
     """Return the canonical rendered standing rules as text (shared by all providers)."""
-    return _build_antigravity_rules(repo_dir).decode("utf-8")
+    return _build_antigravity_rules(repo_dir, render_repo_dir=render_repo_dir).decode("utf-8")
 
 
 def sync_skills(
@@ -455,6 +510,11 @@ def sync_skills(
 ) -> dict[str, Any]:
     """Validate canonical skills and sync (or check) across all configured provider targets."""
     repo_dir = Path(repo_dir).resolve()
+    # Sources (skills, VERSION, templates) are read from ``repo_dir`` itself
+    # (honouring an explicit ``--repo``), but rendered paths resolve to the
+    # canonical main checkout so a worktree run does not scatter paths across
+    # every checkout on the machine.
+    canonical_repo_dir = resolve_canonical_repo_root(repo_dir)
     skills_root = repo_dir / "skills"
     if not skills_root.is_dir():
         raise FileNotFoundError(f"Canonical skills directory not found: {skills_root}")
@@ -484,12 +544,15 @@ def sync_skills(
         errs = validate_skill_dir(sdir)
         validation_errors.extend(errs)
         if not errs:
-            rendered_by_skill[sdir.name] = render_skill_files(sdir, repo_dir)
+            rendered_by_skill[sdir.name] = render_skill_files(
+                sdir, repo_dir, render_repo_dir=canonical_repo_dir
+            )
 
     if validation_errors:
         return {
             "ok": False,
             "repo_dir": str(repo_dir),
+            "canonical_repo_dir": str(canonical_repo_dir),
             "targets": active_targets,
             "skills": [p.name for p in skill_dirs],
             "validation_errors": validation_errors,
@@ -506,7 +569,7 @@ def sync_skills(
             target_root = resolved_claude / "skills"
             backup_root = resolved_claude
             standing_res = _sync_single_file(
-                _build_antigravity_rules(repo_dir),
+                _build_antigravity_rules(repo_dir, render_repo_dir=canonical_repo_dir),
                 resolved_claude / "rules" / "wolfepack-standing-rules.md",
                 dry_run=dry_run,
                 check_only=check_only,
@@ -525,7 +588,7 @@ def sync_skills(
                 check_only=check_only,
             )
             rules_res = _sync_single_file(
-                _build_antigravity_rules(repo_dir),
+                _build_antigravity_rules(repo_dir, render_repo_dir=canonical_repo_dir),
                 plugin_root / "rules" / "AGENTS.md",
                 dry_run=dry_run,
                 check_only=check_only,
@@ -538,7 +601,7 @@ def sync_skills(
             target_root = resolved_codex / "skills"
             backup_root = resolved_codex
             codex_rules_res = _sync_managed_block_file(
-                _build_standing_rules_text(repo_dir),
+                _build_standing_rules_text(repo_dir, render_repo_dir=canonical_repo_dir),
                 resolved_codex / "AGENTS.md",
                 start_marker=STANDING_RULES_MARKER_START,
                 end_marker=STANDING_RULES_MARKER_END,
@@ -570,6 +633,7 @@ def sync_skills(
     return {
         "ok": not has_drift,
         "repo_dir": str(repo_dir),
+        "canonical_repo_dir": str(canonical_repo_dir),
         "targets": active_targets,
         "skills": sorted(rendered_by_skill.keys()),
         "validation_errors": [],

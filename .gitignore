@@ -12,3 +12,4 @@ packages/howl/bin/
 *.exe
 __pycache__/
 *.pyc
+.wolfepack-tmp/

@@ -50,6 +50,14 @@ var safeShellPatterns = []string{
 	"git show*",
 	"git -C * log*",
 	"git -C * show*",
+	"gofmt -l *",
+	"gofmt -d *",
+	"go fmt *",
+	"python -m mypy*",
+	"mypy *",
+	"git rev-parse *",
+	"git branch --show-current",
+	"python .wolfepack-tmp/*",
 }
 
 // DefaultAllowedTools mirrors packrun.ps1's pre-approved read/edit/test/git tools.
@@ -130,7 +138,7 @@ func ensureAllPlatforms(tools []string) []string {
 
 // headlessGuardrailHint steers headless Pups away from shell pipelines that
 // trip approval denials, and away from denial-retry loops.
-const headlessGuardrailHint = "[HEADLESS PUP GUARDRAIL: Prefer native Read, Grep, and Glob tools over shell pipelines for searching/inspecting files. If a shell command is denied for approval, never retry it more than once — switch to native tools or report the limitation. On unexpected errors, missing files/dependencies, ambiguous requirements, or 2 failed attempts on the same fix/test, STOP immediately instead of spinning wheels. Preserve partial work and end your turn with a concise structured block starting with STATUS: BLOCKED containing: 1. Done so far: what was completed 2. Blocker: exact error / unexpected finding 3. Question for Beta: concrete 1-2 questions or options needed to proceed.]"
+const headlessGuardrailHint = "[HEADLESS PUP GUARDRAIL: Prefer native Read, Grep, and Glob tools over shell pipelines for searching/inspecting files. If a shell command is denied for approval, never retry it more than once — switch to native tools or report the limitation. On unexpected errors, missing files/dependencies, ambiguous requirements, or 2 failed attempts on the same fix/test, STOP immediately instead of spinning wheels. Preserve partial work and end your turn with a concise structured block starting with STATUS: BLOCKED containing: 1. Done so far: what was completed 2. Blocker: exact error / unexpected finding 3. Question for Beta: concrete 1-2 questions or options needed to proceed. Bash discipline:\n1) Run one command per Bash call (never chain with && or ;).\n2) Write scratch scripts in .wolfepack-tmp/ inside the worktree (never %TEMP% or /tmp) and run via python .wolfepack-tmp/<script>.py.\n3) When scripts/source-index.py exists in the repo, run python scripts/source-index.py <file> before Reading any Python file >400 lines.]"
 
 // applyHeadlessGuardrail prepends the headless guardrail hint once for fresh
 // non-plan runs: plan mode has no tools to deny, and resumed sessions already
@@ -344,6 +352,34 @@ var (
 	validEfforts       = map[string]bool{"": true, "low": true, "medium": true, "high": true, "xhigh": true, "max": true}
 )
 
+// Turn-budget defaults. Max-effort Pup runs get a larger budget because they
+// spend more turns per tool call; an explicit --max-turns always wins.
+const (
+	DefaultMaxTurns          = 30
+	DefaultMaxTurnsEffortMax = 50
+)
+
+// ResolveMaxTurns picks the turn budget for one run. An explicit value (the
+// CLI flag was passed, or a direct caller set MaxTurnsExplicit) always wins,
+// including an explicit default. Without one, a non-default struct value from
+// a direct Go caller is preserved, --effort max raises the budget to
+// DefaultMaxTurnsEffortMax, and everything else gets DefaultMaxTurns.
+func ResolveMaxTurns(maxTurns int, maxTurnsExplicit bool, effort string) int {
+	if maxTurnsExplicit {
+		if maxTurns <= 0 {
+			return DefaultMaxTurns
+		}
+		return maxTurns
+	}
+	if maxTurns > 0 && maxTurns != DefaultMaxTurns {
+		return maxTurns
+	}
+	if strings.EqualFold(strings.TrimSpace(effort), "max") {
+		return DefaultMaxTurnsEffortMax
+	}
+	return DefaultMaxTurns
+}
+
 // Options configures one `howl run` Pup execution.
 type Options struct {
 	Model             string
@@ -361,6 +397,7 @@ type Options struct {
 	Effort            string
 	ForceModel        bool
 	MaxTurns          int
+	MaxTurnsExplicit  bool
 	AllowedTools      []string
 	ExtraAllowedTools []string
 
@@ -542,9 +579,6 @@ func Run(opts Options) (Result, error) {
 	if opts.Sender == "" {
 		opts.Sender = "orchestrator"
 	}
-	if opts.MaxTurns <= 0 {
-		opts.MaxTurns = 30
-	}
 	opts.AllowedTools = ResolveAllowedTools(opts.AllowedTools, opts.ExtraAllowedTools)
 	if opts.Cwd == "" {
 		wd, err := os.Getwd()
@@ -629,6 +663,11 @@ func Run(opts Options) (Result, error) {
 			}
 		}
 	}
+
+	// Resolved after resume restores the inherited effort, so a resumed
+	// max-effort session gets the larger budget too unless --max-turns was
+	// passed explicitly.
+	opts.MaxTurns = ResolveMaxTurns(opts.MaxTurns, opts.MaxTurnsExplicit, opts.Effort)
 
 	lowSpend, maintenance := config.ReadLowSpendFlags(paths.WolfedenCfg)
 	dec, err := ApplyGuardrails(opts.Model, opts.PermissionMode, opts.Role, opts.Label, opts.ModelExplicit, opts.ForceModel, lowSpend, maintenance)

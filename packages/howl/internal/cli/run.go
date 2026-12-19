@@ -22,7 +22,7 @@ func newRunCmd() *cobra.Command {
 		Model:          "deepseek",
 		PermissionMode: "acceptEdits",
 		Sender:         "orchestrator",
-		MaxTurns:       30,
+		MaxTurns:       runner.DefaultMaxTurns,
 	}
 	var allowedTools []string
 	var extraAllowedTools []string
@@ -35,6 +35,8 @@ func newRunCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			opts.RepoRoot = flagRepo
 			opts.ModelExplicit = cmd.Flags().Changed("model")
+			opts.MaxTurnsExplicit = cmd.Flags().Changed("max-turns")
+			opts.MaxTurns = runner.ResolveMaxTurns(opts.MaxTurns, opts.MaxTurnsExplicit, opts.Effort)
 			if len(allowedTools) > 0 {
 				opts.AllowedTools = allowedTools
 			}
@@ -76,7 +78,7 @@ func newRunCmd() *cobra.Command {
 	cmd.Flags().StringVar(&opts.Role, "role", "", "Pack role: alpha, beta, pup, reviewer, wolfe, manager, worker")
 	cmd.Flags().StringVar(&opts.Effort, "effort", "", "Reasoning effort: low, medium, high, xhigh, max")
 	cmd.Flags().BoolVar(&opts.ForceModel, "force-model", false, "Bypass Low-Spend / Maintenance routing guardrails")
-	cmd.Flags().IntVar(&opts.MaxTurns, "max-turns", 30, "Maximum tool-use turns before wrap-up summary")
+	cmd.Flags().IntVar(&opts.MaxTurns, "max-turns", runner.DefaultMaxTurns, "Maximum tool-use turns before wrap-up summary (defaults to 50 when --effort max)")
 	cmd.Flags().StringSliceVar(&allowedTools, "allowed-tools", nil, "Override default allowed tools list")
 	cmd.Flags().StringSliceVar(&extraAllowedTools, "extra-allowed-tools", nil, "Additional allowed tools appended to defaults (unlike --allowed-tools which replaces defaults)")
 	cmd.Flags().Bool("help-models", false, "List built-in Pup model aliases")

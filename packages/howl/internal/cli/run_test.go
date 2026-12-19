@@ -118,6 +118,43 @@ func TestRunFlagAllowedToolsReplacesDefaults(t *testing.T) {
 	}
 }
 
+func TestRunFlagMaxTurnsEffortMaxDefaultAndOverride(t *testing.T) {
+	cases := []struct {
+		name         string
+		args         []string
+		wantTurns    int
+		wantExplicit bool
+	}{
+		{"no flags keeps the default budget", []string{"--task", "t"}, 30, false},
+		{"a non-max effort keeps the default budget", []string{"--task", "t", "--effort", "high"}, 30, false},
+		{"max effort raises the budget", []string{"--task", "t", "--effort", "max"}, 50, false},
+		{"an explicit default beats max effort", []string{"--task", "t", "--effort", "max", "--max-turns", "30"}, 30, true},
+		{"an explicit lower value is kept", []string{"--task", "t", "--effort", "max", "--max-turns", "20"}, 20, true},
+		{"an explicit higher value is kept", []string{"--task", "t", "--effort", "max", "--max-turns", "75"}, 75, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			captured := captureRunOpts(t)
+			cmd := newRunCmd()
+			cmd.SetArgs(tc.args)
+			cmd.SetOut(&bytes.Buffer{})
+			cmd.SetErr(&bytes.Buffer{})
+			if err := cmd.Execute(); err != nil {
+				var exitErr *ExitError
+				if !errors.As(err, &exitErr) {
+					t.Fatalf("unexpected error: %v", err)
+				}
+			}
+			if captured.MaxTurns != tc.wantTurns {
+				t.Errorf("MaxTurns = %d, want %d", captured.MaxTurns, tc.wantTurns)
+			}
+			if captured.MaxTurnsExplicit != tc.wantExplicit {
+				t.Errorf("MaxTurnsExplicit = %v, want %v", captured.MaxTurnsExplicit, tc.wantExplicit)
+			}
+		})
+	}
+}
+
 func TestHelpModelsListsEveryBuiltinRoute(t *testing.T) {
 	var out bytes.Buffer
 	cmd := newRunCmd()

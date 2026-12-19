@@ -83,6 +83,14 @@ param(
         "Bash(git -C * show*)",
         "Bash(git --no-pager status*)",
         "Bash(git --no-pager diff*)",
+        "Bash(gofmt -l *)",
+        "Bash(gofmt -d *)",
+        "Bash(go fmt *)",
+        "Bash(python -m mypy*)",
+        "Bash(mypy *)",
+        "Bash(git rev-parse *)",
+        "Bash(git branch --show-current)",
+        "Bash(python .wolfepack-tmp/*)",
         "PowerShell(python -m unittest *)",
         "PowerShell(python -m pytest *)",
         "PowerShell(pytest *)",
@@ -103,7 +111,15 @@ param(
         "PowerShell(git -C * log*)",
         "PowerShell(git -C * show*)",
         "PowerShell(git --no-pager status*)",
-        "PowerShell(git --no-pager diff*)"
+        "PowerShell(git --no-pager diff*)",
+        "PowerShell(gofmt -l *)",
+        "PowerShell(gofmt -d *)",
+        "PowerShell(go fmt *)",
+        "PowerShell(python -m mypy*)",
+        "PowerShell(mypy *)",
+        "PowerShell(git rev-parse *)",
+        "PowerShell(git branch --show-current)",
+        "PowerShell(python .wolfepack-tmp/*)"
     ),
 
     # Extra safe commands appended to $AllowedTools (merged + deduplicated).
@@ -175,6 +191,7 @@ function Write-StderrEvent {
 $ccrWrapper = Join-Path $env:APPDATA "claude-code-router\bin\ccr-claude-code-wrapper-claude-code.cmd"
 
 $modelExplicitlySet = $PSBoundParameters.ContainsKey("Model")
+$maxTurnsExplicitlySet = $PSBoundParameters.ContainsKey("MaxTurns")
 $wolfedenCfgPath = Join-Path $env:USERPROFILE ".claude\wolfeden.json"
 $lowSpendActive = $false
 $maintenanceActive = $false
@@ -264,6 +281,11 @@ if ($ResumeSessionId -and (Test-Path -LiteralPath $metaPath)) {
         }
     } catch { }
 }
+# Resolved after resume restores the inherited effort: --effort max raises the
+# default turn budget to 50, unless -MaxTurns was passed explicitly.
+if (-not $maxTurnsExplicitlySet -and $Effort -eq "max") {
+    $MaxTurns = 50
+}
 $nowStamp = Get-IsoTimestampUtc
 $meta = [ordered]@{
     run_id            = $RunId
@@ -322,7 +344,7 @@ if ($maintenanceActive) {
 # waste several turns retrying. Steer them to native tools up front on any
 # edit-capable run that is not resuming an established conversation.
 if ($PermissionMode -ne "plan" -and -not $ResumeSessionId) {
-    $headlessHint = "[HEADLESS PUP GUARDRAIL: Prefer native Read, Grep, and Glob tools over shell pipelines for searching/inspecting files. If a shell command is denied for approval, never retry it more than once — switch to native tools or report the limitation. On unexpected errors, missing files/dependencies, ambiguous requirements, or 2 failed attempts on the same fix/test, STOP immediately instead of spinning wheels. Preserve partial work and end your turn with a concise structured block starting with STATUS: BLOCKED containing: 1. Done so far: what was completed 2. Blocker: exact error / unexpected finding 3. Question for Beta: concrete 1-2 questions or options needed to proceed.]"
+    $headlessHint = "[HEADLESS PUP GUARDRAIL: Prefer native Read, Grep, and Glob tools over shell pipelines for searching/inspecting files. If a shell command is denied for approval, never retry it more than once — switch to native tools or report the limitation. On unexpected errors, missing files/dependencies, ambiguous requirements, or 2 failed attempts on the same fix/test, STOP immediately instead of spinning wheels. Preserve partial work and end your turn with a concise structured block starting with STATUS: BLOCKED containing: 1. Done so far: what was completed 2. Blocker: exact error / unexpected finding 3. Question for Beta: concrete 1-2 questions or options needed to proceed. Bash discipline: 1) Run one command per Bash call (never chain with && or ;). 2) Write scratch scripts in .wolfepack-tmp/ inside the worktree (never %TEMP% or /tmp) and run via python .wolfepack-tmp/<script>.py. 3) When scripts/source-index.py exists in the repo, run python scripts/source-index.py <file> before Reading any Python file >400 lines.]"
     if ($promptText -notlike "*HEADLESS PUP GUARDRAIL*") {
         $promptText = "$headlessHint`n`n$promptText"
     }
