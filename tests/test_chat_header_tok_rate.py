@@ -1,13 +1,18 @@
 #!/usr/bin/env python3
 """Hermetic unit, static, and Playwright E2E tests for chat header `tok/s` display.
 
-Three test classes:
+Test classes:
 1. `TestTokRateBackend` — unit tests for `_attach_tok_rate_stats` priority & guards,
-   plus live HTTP `/api/sessions` and `/api/sessions/<id>` checks against a hermetic server.
+   per-field assistant/result usage merge, multi-turn cumulative timing, `agy_cli`
+   live-turn timing, plus live HTTP `/api/sessions` and `/api/sessions/<id>` checks
+   against a hermetic server.
 2. `TestTokRateStaticAndJSUnits` — UTF-8/LF hygiene, `node --check`, and Node-executed
    unit tests of the real `fmtTokRate` & `computeSessionTokRate` helpers extracted from
    `packages/wolfeden/index.html`.
-3. `TestTokRatePlaywrightUI` — live-server Playwright E2E verifying `#hdrTokRate`
+3. `TestAntigravityActiveTurnTiming` — native Antigravity transcript timing: idle gaps
+   between turns excluded from duration, live in-flight turn duration, and active-only
+   tok/s.
+4. `TestTokRatePlaywrightUI` — live-server Playwright E2E verifying `#hdrTokRate`
    alongside `#hdrTokens`, generation vs effective tooltips, zero/tiny guards,
    live streaming -> completed settlement, and narrow/mobile responsive layout
    with zero horizontal overflow and zero console/page errors.
@@ -26,6 +31,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.parse
 import urllib.request
@@ -44,6 +50,7 @@ from tests._isolation import install_test_sandbox  # noqa: E402
 
 install_test_sandbox()
 
+import antigravity_store as _agy_store  # noqa: E402
 import bridge as _bridge  # noqa: E402
 import council as _council  # noqa: E402
 import projects as _projects  # noqa: E402
@@ -376,6 +383,164 @@ class TestTokRateBackend(_HermeticTokRateMixin, unittest.TestCase):
         self.assertEqual(detail["meta"]["stats"]["tok_per_sec"], 1200.0)
         self.assertEqual(detail["meta"]["stats"]["tok_per_sec_source"], "generation")
 
+    def test_finalize_merges_assistant_and_result_usage_per_field(self) -> None:
+        # Basalt / CCR pattern: assistant events carry input_tokens but output_tokens == 0,
+        # while the result event carries the true output count. Neither side may be dropped.
+        st = _server._new_harness_usage_state()
+        raw = "\n".join(json.dumps(ev) for ev in [
+            {"type": "assistant", "timestamp": "2026-12-19T10:00:00Z",
+             "message": {"id": "m1", "content": [{"type": "text", "text": "hi"}],
+                         "usage": {"input_tokens": 4000, "cache_read_input_tokens": 1500, "output_tokens": 0}}},
+            {"type": "result", "timestamp": "2026-12-19T10:00:10Z", "subtype": "success",
+             "duration_ms": 10000, "duration_api_ms": 8000,
+             "usage": {"input_tokens": 4000, "output_tokens": 1200}},
+        ]).encode("utf-8")
+        _server._accumulate_harness_usage_lines(raw, st)
+        acc = _server._finalize_harness_usage_state(st)
+        self.assertEqual(acc["input_tokens"], 4000)
+        self.assertEqual(acc["cache_read_input_tokens"], 1500)  # assistant side kept via max
+        self.assertEqual(acc["output_tokens"], 1200)            # result side kept via max
+        self.assertEqual(acc["_timing"]["result_count"], 1)
+        self.assertEqual(acc["_timing"]["api_duration_s"], 8.0)
+        self.assertEqual(acc["_timing"]["duration_s"], 10.0)
+
+        # Result-only usage still counts when no assistant records exist.
+        st2 = _server._new_harness_usage_state()
+        _server._accumulate_harness_usage_lines(raw.split(b"\n")[-1], st2)
+        acc2 = _server._finalize_harness_usage_state(st2)
+        self.assertEqual(acc2["output_tokens"], 1200)
+        self.assertEqual(acc2["_timing"]["result_count"], 1)
+
+        # Multi-turn: cumulative result usage across turns merges per field.
+        st3 = _server._new_harness_usage_state()
+        _server._accumulate_harness_usage_lines("\n".join(json.dumps(ev) for ev in [
+            {"type": "assistant", "timestamp": "2026-12-19T10:00:00Z",
+             "message": {"id": "mt1", "content": [{"type": "text", "text": "a"}],
+                         "usage": {"input_tokens": 2000, "output_tokens": 0}}},
+            {"type": "assistant", "timestamp": "2026-12-19T10:01:00Z",
+             "message": {"id": "mt2", "content": [{"type": "text", "text": "b"}],
+                         "usage": {"input_tokens": 2500, "output_tokens": 0}}},
+            {"type": "result", "timestamp": "2026-12-19T10:00:30Z",
+             "usage": {"input_tokens": 2000, "output_tokens": 800}},
+            {"type": "result", "timestamp": "2026-12-19T10:01:30Z",
+             "usage": {"input_tokens": 2500, "output_tokens": 700}},
+        ]).encode("utf-8"), st3)
+        acc3 = _server._finalize_harness_usage_state(st3)
+        self.assertEqual(acc3["input_tokens"], 4500)
+        self.assertEqual(acc3["output_tokens"], 1500)
+        self.assertEqual(acc3["_timing"]["result_count"], 2)
+
+    def test_multi_turn_prefers_cumulative_event_timing(self) -> None:
+        # Multi-turn session: cumulative api_duration_s must beat the stale single-turn
+        # duration_api_ms (which would inflate to 2400 / 1s = 2400 tok/s).
+        st = {"output_tokens": 2400}
+        _server._attach_tok_rate_stats(
+            st,
+            meta_dict={"duration_s": 300.0, "usage": {"duration_api_ms": 1000}},
+            event_timing={"api_duration_s": 24.0, "duration_s": 120.0, "result_count": 3},
+        )
+        self.assertEqual(st["tok_per_sec"], 100.0)
+        self.assertEqual(st["tok_per_sec_source"], "api_generation")
+        self.assertEqual(st["api_duration_s"], 24.0)
+        self.assertEqual(st["gen_duration_s"], 24.0)
+
+        # Single turn keeps the legacy duration_api_ms fallback.
+        st2 = {"output_tokens": 840}
+        _server._attach_tok_rate_stats(
+            st2,
+            meta_dict={"usage": {"duration_api_ms": 10000}},
+            event_timing={"result_count": 1},
+        )
+        self.assertEqual(st2["tok_per_sec"], 84.0)
+        self.assertEqual(st2["tok_per_sec_source"], "api_generation")
+
+        # Active in-flight turn: skip the stale duration_api_ms, use cumulative duration_s.
+        st3 = {"output_tokens": 840}
+        _server._attach_tok_rate_stats(
+            st3,
+            meta_dict={"usage": {"duration_api_ms": 10000}},
+            event_timing={"active_turn": True, "duration_s": 42.0},
+        )
+        self.assertEqual(st3["tok_per_sec"], 20.0)
+        self.assertEqual(st3["tok_per_sec_source"], "effective")
+        self.assertEqual(st3["effective_duration_s"], 42.0)
+
+        # Multi-turn without api_duration_s falls back to cumulative duration_s,
+        # not the stale single-turn meta duration.
+        st4 = {"output_tokens": 2400}
+        _server._attach_tok_rate_stats(
+            st4,
+            meta_dict={"duration_s": 300.0, "usage": {"duration_api_ms": 1000}},
+            event_timing={"duration_s": 120.0, "result_count": 3},
+        )
+        self.assertEqual(st4["tok_per_sec"], 20.0)
+        self.assertEqual(st4["tok_per_sec_source"], "effective")
+        self.assertEqual(st4["effective_duration_s"], 120.0)
+
+    def test_http_multi_turn_harness_uses_cumulative_api_timing(self) -> None:
+        self._seed_run(
+            "run-multi-turn",
+            label="Multi Turn Cumulative",
+            status="done",
+            duration_s=300.0,
+            usage={"usage": {"input_tokens": 4500, "output_tokens": 1500}, "num_turns": 2,
+                   "duration_ms": 300000, "duration_api_ms": 1000},
+            events=[
+                {"type": "assistant", "timestamp": "2026-12-19T10:00:00Z",
+                 "message": {"id": "mt1", "content": [{"type": "text", "text": "a"}],
+                             "usage": {"input_tokens": 2000, "output_tokens": 0}}},
+                {"type": "assistant", "timestamp": "2026-12-19T10:01:00Z",
+                 "message": {"id": "mt2", "content": [{"type": "text", "text": "b"}],
+                             "usage": {"input_tokens": 2500, "output_tokens": 0}}},
+                {"type": "result", "timestamp": "2026-12-19T10:00:30Z", "subtype": "success",
+                 "duration_ms": 30000, "duration_api_ms": 2000,
+                 "usage": {"input_tokens": 2000, "output_tokens": 800}},
+                {"type": "result", "timestamp": "2026-12-19T10:01:30Z", "subtype": "success",
+                 "duration_ms": 30000, "duration_api_ms": 2000,
+                 "usage": {"input_tokens": 2500, "output_tokens": 700}},
+            ],
+        )
+        listing = self._http_get_json("/api/sessions")
+        by_id = {s["id"]: s for s in listing.get("sessions", [])}
+        stats = by_id["harness:run-multi-turn"]["stats"]
+        # Cumulative: 1500 out tok / 4 s cumulative api time = 375 tok/s. The stale
+        # single-turn duration_api_ms (1 s) would inflate this to 1500 tok/s.
+        self.assertEqual(stats["output_tokens"], 1500)
+        self.assertEqual(stats["tok_per_sec"], 375.0)
+        self.assertEqual(stats["tok_per_sec_source"], "api_generation")
+        self.assertEqual(stats["api_duration_s"], 4.0)
+
+    def test_http_agy_cli_running_turn_live_timing(self) -> None:
+        now_utc = datetime.datetime.now(datetime.timezone.utc)
+        turn_start = _iso_utc(now_utc - datetime.timedelta(seconds=10))
+        self._seed_run(
+            "run-agy-live",
+            label="Agy Live Turn",
+            status="running",
+            duration_s=None,
+            extra_meta={"transport": "agy_cli", "turn_started_at": turn_start, "pid": os.getpid()},
+            usage={"usage": {"input_tokens": 1500, "output_tokens": 900}},
+            events=[
+                {"type": "result", "timestamp": _iso_utc(now_utc - datetime.timedelta(seconds=30)),
+                 "subtype": "success", "duration_ms": 5000,
+                 "usage": {"input_tokens": 1500, "output_tokens": 900}},
+            ],
+        )
+        listing = self._http_get_json("/api/sessions")
+        by_id = {s["id"]: s for s in listing.get("sessions", [])}
+        s = by_id["harness:run-agy-live"]
+        self.assertEqual(s["status"], "running")
+        self.assertEqual(s["turn_started_at"], turn_start)
+        self.assertAlmostEqual(s["completed_duration_s"], 5.0, delta=0.2)
+        # Live duration = completed 5 s + ~10 s in flight this turn.
+        self.assertGreaterEqual(s["duration_s"], 14.0)
+        self.assertLessEqual(s["duration_s"], 20.0)
+        stats = s["stats"]
+        # ~900 tok over ~15 s of active time. Not 900/60s-since-session-start (=15),
+        # and not missing while the turn streams.
+        self.assertAlmostEqual(stats["tok_per_sec"], 60.0, delta=10.0)
+        self.assertEqual(stats["tok_per_sec_source"], "effective")
+
 
 # ---------------------------------------------------------------------------
 # 2. Static hygiene & Node-executed JS unit tests
@@ -531,9 +696,172 @@ console.log("JS_UNITS_OK");
             self.assertEqual(res.returncode, 0, f"JS unit test failed:\n{res.stdout}\n{res.stderr}")
             self.assertIn("JS_UNITS_OK", res.stdout)
 
+    def test_js_multi_turn_and_active_turn_units(self) -> None:
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not available on PATH")
+        start = self.inline_js.index("function fmtTokRate(")
+        end = self.inline_js.index("window._wolfedenTokRateHelpers", start)
+        helper_src = self.inline_js[start:end]
+
+        test_script = helper_src + r"""
+const assert = require("assert");
+
+// 1. Cumulative api_duration_s beats a stale single-turn duration_api_ms.
+const cumApi = computeSessionTokRate({
+  status: "done",
+  duration_s: 300,
+  usage: { duration_api_ms: 1000 },
+  stats: { output_tokens: 2400, api_duration_s: 24 }
+});
+assert.ok(cumApi);
+assert.strictEqual(cumApi.mode, "api_generation");
+assert.strictEqual(cumApi.text, "100 tok/s");
+
+// 2. Server-settled effective rate: JS must not re-inflate with a stale duration_api_ms.
+const serverEff = computeSessionTokRate({
+  status: "done",
+  duration_s: 300,
+  usage: { duration_api_ms: 4000 },
+  stats: { output_tokens: 2400, tok_per_sec: 20, tok_per_sec_source: "effective", effective_duration_s: 120 }
+});
+assert.ok(serverEff);
+assert.strictEqual(serverEff.mode, "effective");
+assert.strictEqual(serverEff.text, "20 tok/s");
+assert.strictEqual(serverEff.durationS, 120);
+
+// 3. Running multi-turn: elapsed since turn_started_at plus completed turns.
+const nowMs = Date.parse("2026-12-19T12:01:00Z");
+const liveMulti = computeSessionTokRate({
+  status: "running",
+  started_at: "2026-12-19T10:00:00Z",
+  turn_started_at: "2026-12-19T12:00:30Z",
+  completed_duration_s: 30,
+  duration_s: null,
+  stats: { output_tokens: 800 }
+}, nowMs);
+assert.ok(liveMulti);
+assert.strictEqual(liveMulti.mode, "effective");
+assert.strictEqual(liveMulti.live, true);
+// 30 s in flight + 30 s completed = 60 s -> 800/60 = 13.33
+assert.strictEqual(liveMulti.text, "13 tok/s");
+
+// 4. Running session without turn_started_at still falls back to started_at.
+const livePlain = computeSessionTokRate({
+  status: "running",
+  started_at: "2026-12-19T12:00:50Z",
+  duration_s: null,
+  stats: { output_tokens: 500 }
+}, nowMs);
+assert.ok(livePlain);
+assert.strictEqual(livePlain.text, "50 tok/s");
+
+// 5. Native Antigravity idle session: server-computed active-only rate is kept.
+const agyIdle = computeSessionTokRate({
+  status: "idle",
+  duration_s: 60,
+  stats: { output_tokens: 1000, tok_per_sec: 16.67, tok_per_sec_source: "effective", effective_duration_s: 60 }
+});
+assert.ok(agyIdle);
+assert.strictEqual(agyIdle.mode, "effective");
+assert.strictEqual(agyIdle.live, false);
+assert.strictEqual(agyIdle.text, "17 tok/s");
+
+console.log("JS_MULTI_TURN_OK");
+"""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            runner = pathlib.Path(tmpdir) / "run_tok_rate_multi_turn.js"
+            runner.write_text(test_script, encoding="utf-8", newline="\n")
+            res = subprocess.run([node, str(runner)], capture_output=True, text=True, timeout=30)
+            self.assertEqual(res.returncode, 0, f"JS unit test failed:\n{res.stdout}\n{res.stderr}")
+            self.assertIn("JS_MULTI_TURN_OK", res.stdout)
+
 
 # ---------------------------------------------------------------------------
-# 3. Playwright live-server UI E2E tests
+# 3. Native Antigravity active-turn timing
+# ---------------------------------------------------------------------------
+
+
+class TestAntigravityActiveTurnTiming(unittest.TestCase):
+    """Active duration for native Antigravity transcripts: idle gaps excluded, live turns tracked."""
+
+    def _write_transcript(self, tmp: pathlib.Path, conv_id: str, events: list[dict]) -> pathlib.Path:
+        conv_dir = tmp / conv_id / ".system_generated" / "logs"
+        conv_dir.mkdir(parents=True, exist_ok=True)
+        tpath = conv_dir / "transcript.jsonl"
+        _write_jsonl(tpath, events)
+        return tpath
+
+    def test_idle_gap_between_turns_excluded(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            brain = pathlib.Path(tmpdir) / "brain"
+            tpath = self._write_transcript(brain, "conv-agy-gap-0001", [
+                {"type": "USER_INPUT", "created_at": "2026-12-19T10:00:00Z", "source": "USER_EXPLICIT", "content": "first task"},
+                {"type": "PLANNER_RESPONSE", "created_at": "2026-12-19T10:00:10Z", "model": "antigravity-pro",
+                 "input_tokens": 1000, "output_tokens": 500, "content": "working"},
+                {"type": "GENERIC", "created_at": "2026-12-19T10:00:20Z", "status": "DONE", "content": "tool result"},
+                {"type": "PLANNER_RESPONSE", "created_at": "2026-12-19T10:00:30Z", "model": "antigravity-pro",
+                 "input_tokens": 1000, "output_tokens": 300, "content": "done"},
+                # Two-hour idle gap, then turn two.
+                {"type": "USER_INPUT", "created_at": "2026-12-19T12:00:30Z", "source": "USER_EXPLICIT", "content": "second task"},
+                {"type": "PLANNER_RESPONSE", "created_at": "2026-12-19T12:01:00Z", "model": "antigravity-pro",
+                 "input_tokens": 1000, "output_tokens": 200, "content": "finished"},
+            ])
+            # Old mtime so the recent-mtime rule does not mark the session running.
+            old = time.time() - 3600
+            os.utime(tpath, (old, old))
+            sessions = _agy_store.list_antigravity_sessions(brain_dir=brain)
+            self.assertEqual(len(sessions), 1)
+            s = sessions[0]
+            self.assertEqual(s["status"], "idle")
+            self.assertIsNone(s["turn_started_at"])
+            # Active time only: turn 1 = 30 s + turn 2 = 30 s; the 2 h gap is excluded.
+            self.assertAlmostEqual(s["duration_s"], 60.0, delta=0.1)
+            self.assertAlmostEqual(s["completed_duration_s"], 30.0, delta=0.01)
+            self.assertEqual(s["stats"]["tok_per_sec_source"], "effective")
+            self.assertAlmostEqual(s["stats"]["effective_duration_s"], 60.0, delta=0.01)
+            # 1000 out tok / 60 s active = 16.67 tok/s (a naive full span would give 0.14).
+            self.assertAlmostEqual(s["stats"]["tok_per_sec"], 16.67, delta=0.01)
+
+    def test_running_turn_reports_live_active_duration(self) -> None:
+        now_real = time.time()
+
+        def _iso_at(offset_s):
+            return datetime.datetime.fromtimestamp(
+                now_real + offset_s, datetime.timezone.utc
+            ).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            brain = pathlib.Path(tmpdir) / "brain"
+            self._write_transcript(brain, "conv-agy-live-0002", [
+                {"type": "USER_INPUT", "created_at": _iso_at(-300), "source": "USER_EXPLICIT", "content": "first task"},
+                {"type": "PLANNER_RESPONSE", "created_at": _iso_at(-270), "model": "antigravity-pro",
+                 "input_tokens": 1000, "output_tokens": 500, "content": "done"},
+                # Turn two started 60 s ago and is still streaming.
+                {"type": "USER_INPUT", "created_at": _iso_at(-60), "source": "USER_EXPLICIT", "content": "second task"},
+                {"type": "PLANNER_RESPONSE", "created_at": _iso_at(-20), "model": "antigravity-pro",
+                 "input_tokens": 1000, "output_tokens": 300, "content": "streaming"},
+            ])
+            sessions = _agy_store.list_antigravity_sessions(brain_dir=brain)
+            self.assertEqual(len(sessions), 1)
+            s = sessions[0]
+            self.assertEqual(s["status"], "running")
+            self.assertIsNotNone(s["turn_started_at"])
+            self.assertAlmostEqual(
+                _agy_store._ts_epoch(s["turn_started_at"]), _agy_store._ts_epoch(_iso_at(-60)), delta=1.0
+            )
+            # Completed turn 1 (30 s) + in-flight turn 2 (~60 s since its start).
+            self.assertAlmostEqual(s["completed_duration_s"], 30.0, delta=0.01)
+            self.assertGreaterEqual(s["duration_s"], 85.0)
+            self.assertLessEqual(s["duration_s"], 95.0)
+            stats = s["stats"]
+            self.assertEqual(stats["tok_per_sec_source"], "effective")
+            expected = round(800 / stats["effective_duration_s"], 2)
+            self.assertAlmostEqual(stats["tok_per_sec"], expected, delta=0.01)
+
+
+# ---------------------------------------------------------------------------
+# 4. Playwright live-server UI E2E tests
 # ---------------------------------------------------------------------------
 
 

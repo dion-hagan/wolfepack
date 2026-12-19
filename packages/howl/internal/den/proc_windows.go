@@ -10,15 +10,19 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+
+	"github.com/dion-hagan/wolfepack/packages/howl/internal/procutil"
 )
 
 const createNewProcessGroup = 0x00000200
-const detachedProcess = 0x00000008
 const createNoWindow = 0x08000000
 
 func detachCmd(cmd *exec.Cmd) {
+	// No DETACHED_PROCESS here: Windows rejects it combined with
+	// CREATE_NO_WINDOW, and the detached flag is what makes console children
+	// flash a window. HideWindow + a fresh process group is enough.
 	cmd.SysProcAttr = &syscall.SysProcAttr{
-		CreationFlags: detachedProcess | createNewProcessGroup | createNoWindow,
+		CreationFlags: createNewProcessGroup | createNoWindow,
 		HideWindow:    true,
 	}
 }
@@ -67,7 +71,11 @@ func openAppBrowser(url string, port int) error {
 		}
 	}
 
-	return exec.Command("cmd.exe", "/c", "start", "", url).Start()
+	// Console fallback: hide the cmd.exe window; `start` hands the URL to the
+	// GUI browser, which never flashes on its own.
+	cmd := exec.Command("cmd.exe", "/c", "start", "", url)
+	procutil.HideWindow(cmd)
+	return cmd.Start()
 }
 
 // Stop cleanly shuts down any local WolfeDen server listening on port and
@@ -80,7 +88,9 @@ func Stop(port int) error {
 			"if ($p -and $p.CommandLine -like '*wolfeden*server.py*') { Stop-Process -Id $_ -Force -ErrorAction SilentlyContinue } }",
 		port,
 	)
-	err := exec.Command("powershell.exe", "-NoProfile", "-Command", script).Run()
+	psCmd := exec.Command("powershell.exe", "-NoProfile", "-Command", script)
+	procutil.HideWindow(psCmd)
+	err := psCmd.Run()
 	stopNgrokFromPIDFile()
 	return err
 }
@@ -104,6 +114,8 @@ func stopNgrokFromPIDFile() {
 			"if ($p -and $p.Name -like 'ngrok*') { Stop-Process -Id %d -Force -ErrorAction SilentlyContinue }",
 		pid, pid,
 	)
-	_ = exec.Command("powershell.exe", "-NoProfile", "-Command", script).Run()
+	psCmd := exec.Command("powershell.exe", "-NoProfile", "-Command", script)
+	procutil.HideWindow(psCmd)
+	_ = psCmd.Run()
 	_ = os.Remove(pidPath)
 }

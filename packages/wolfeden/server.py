@@ -893,6 +893,7 @@ def _kill_pid_tree(pid):
             stderr=subprocess.DEVNULL,
             timeout=10,
             check=False,
+            creationflags=CREATE_NO_WINDOW,
         )
         return
     try:
@@ -2118,8 +2119,12 @@ def _run_repo_update(apply=True, only_if_enabled=False, channel=None):
         cmd = [sys.executable, str(UPDATE_SCRIPT), "--json", "--channel", ch, "--apply" if apply else "--check"]
         if only_if_enabled:
             cmd.append("--if-enabled")
+        run_kw = {"capture_output": True, "text": True, "encoding": "utf-8", "errors": "replace", "timeout": 30}
+        if os.name == "nt":
+            # update.py is a console program: never let it flash a window.
+            run_kw["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", CREATE_NO_WINDOW)
         try:
-            proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
+            proc = subprocess.run(cmd, **run_kw)
             parsed = json.loads(proc.stdout.strip()) if proc.stdout and proc.stdout.strip() else None
             if isinstance(parsed, dict):
                 _UPDATE_STATUS = parsed
@@ -2456,8 +2461,13 @@ def _execute_server_restart(*, drain_timeout_s=15.0, active_run_ids=None, force=
         except Exception:
             pass
     if os.name == "nt":
+        # CREATE_NO_WINDOW must not be combined with DETACHED_PROCESS (Windows
+        # rejects the pair, and the detached flag is what flashes a console
+        # window); the fresh process group plus piped stdio already let the
+        # replacement server outlive this one.
         popen_kwargs = {
-            "creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS,
+            "creationflags": subprocess.CREATE_NEW_PROCESS_GROUP
+            | getattr(subprocess, "CREATE_NO_WINDOW", CREATE_NO_WINDOW),
         }
     else:
         popen_kwargs = {"start_new_session": True}
@@ -2691,6 +2701,7 @@ def _process_is_ngrok(pid):
                 stderr=subprocess.DEVNULL,
                 text=True,
                 timeout=8,
+                creationflags=CREATE_NO_WINDOW,
             )
             name = (res.stdout or "").strip().lower()
             if not name:
@@ -2736,6 +2747,7 @@ def _list_ngrok_processes():
                 stderr=subprocess.DEVNULL,
                 text=True,
                 timeout=8,
+                creationflags=CREATE_NO_WINDOW,
             )
             for line in (res.stdout or "").splitlines():
                 line = line.strip()
@@ -2808,6 +2820,7 @@ def _terminate_ngrok_pid(pid, timeout=2.0):
                 stderr=subprocess.DEVNULL,
                 timeout=10,
                 check=False,
+                creationflags=CREATE_NO_WINDOW,
             )
         else:
             try:
@@ -4064,26 +4077,41 @@ def _attach_tok_rate_stats(stats, meta_dict=None, event_timing=None):
                     return stats
 
     # 3. API-reported generation duration (excludes local queueing/transport).
-    api_ms = first_positive(("duration_api_ms",))
-    api_s = api_ms / 1000.0 if api_ms is not None else first_positive(("api_duration_s",))
+    # Prefer cumulative event_timing api_duration_s. A single-turn
+    # meta.usage.duration_api_ms wildly inflates tok/s on multi-turn sessions and
+    # in-flight turns, so it is only consulted for single-turn runs.
+    api_s = None
+    _active_turn = isinstance(event_timing, dict) and bool(event_timing.get("active_turn"))
+    if not _active_turn:
+        if isinstance(event_timing, dict):
+            api_s = _finite_pos_float(event_timing.get("api_duration_s"))
+        if api_s is None:
+            _multi_turn = isinstance(event_timing, dict) and int(event_timing.get("result_count") or 0) > 1
+            if not _multi_turn:
+                api_ms = first_positive(("duration_api_ms",))
+                api_s = api_ms / 1000.0 if api_ms is not None else first_positive(("api_duration_s",))
     if api_s is not None and output_tokens > 0 and api_s >= 0.2:
         api_rate = output_tokens / api_s
         if math.isfinite(api_rate) and api_rate >= 0.05:
             rounded = round(api_rate, 2)
             if rounded >= 0.05:
                 stats["gen_duration_s"] = round(api_s, 3)
+                stats["api_duration_s"] = round(api_s, 3)
                 stats["tok_per_sec"] = rounded
                 stats["tok_per_sec_source"] = "api_generation"
                 return stats
 
     # 4. Effective wall-clock fallback across the whole call.
-    dur_s = _finite_pos_float(meta.get("duration_s"))
+    # Prefer cumulative event_timing duration_s over single-turn meta/usage durations.
+    dur_s = None
+    if isinstance(event_timing, dict):
+        dur_s = _finite_pos_float(event_timing.get("duration_s"))
+    if dur_s is None:
+        dur_s = _finite_pos_float(meta.get("duration_s"))
     if dur_s is None:
         dur_ms = _finite_pos_float(usage_wrap.get("duration_ms"))
         if dur_ms is not None:
             dur_s = dur_ms / 1000.0
-    if dur_s is None and isinstance(event_timing, dict):
-        dur_s = _finite_pos_float(event_timing.get("duration_s"))
     if dur_s is not None and output_tokens > 0 and dur_s >= 0.2:
         eff_rate = output_tokens / dur_s
         if math.isfinite(eff_rate) and eff_rate >= 0.05:
@@ -4392,6 +4420,7 @@ def _new_harness_usage_state():
         "ev_eval_count": 0,
         "ev_api_s": 0.0,
         "ev_dur_s": 0.0,
+        "ev_result_count": 0,
     }
 
 
@@ -4409,6 +4438,7 @@ def _clone_harness_usage_state(st):
         "ev_eval_count": st["ev_eval_count"],
         "ev_api_s": st["ev_api_s"],
         "ev_dur_s": st["ev_dur_s"],
+        "ev_result_count": st.get("ev_result_count", 0),
     }
 
 
@@ -4473,6 +4503,7 @@ def _accumulate_harness_usage_lines(raw, st):
                     st["ev_eval_count"] += _cnt
                     break
         if obj.get("type") == "result":
+            st["ev_result_count"] = st.get("ev_result_count", 0) + 1
             _api_ms = None
             for _d in _ev_dicts:
                 _api_ms = _finite_pos_float(_d.get("duration_api_ms"))
@@ -4520,8 +4551,13 @@ def _accumulate_harness_usage_lines(raw, st):
 def _finalize_harness_usage_state(st):
     acc, _first_ts = _sum_usage_records(st["records"])
     res_acc = st["res_acc"]
-    if sum(acc.values()) == 0 and sum(res_acc.values()) > 0:
-        acc = dict(res_acc)
+    # Per-field max merge: assistant events may report input_tokens with output_tokens == 0
+    # (Basalt / CCR streaming pattern), so the `result` usage must never be dropped wholesale.
+    if sum(res_acc.values()) > 0:
+        acc = {
+            k: max(int(acc.get(k) or 0), int(res_acc.get(k) or 0))
+            for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")
+        }
     elif sum(acc.values()) == 0 and st["has_assistant"] and (st["est_in_chars"] > 0 or st["est_out_chars"] > 0 or st["est_thinking"] > 0):
         acc = {
             "input_tokens": max(1, st["est_in_chars"] // 4) if st["est_in_chars"] > 0 else 0,
@@ -4541,6 +4577,8 @@ def _finalize_harness_usage_state(st):
         timing["api_duration_s"] = st["ev_api_s"]
     if st["ev_dur_s"] > 0:
         timing["duration_s"] = st["ev_dur_s"]
+    if st.get("ev_result_count", 0) > 0:
+        timing["result_count"] = st["ev_result_count"]
     if timing:
         acc["_timing"] = timing
     return acc
@@ -5024,6 +5062,25 @@ def _enrich_harness_entry(meta, key):
             ctx_used = 0
     _attach_context_stats(stats, pricing_model, pricing_resolved, ctx_used)
     event_timing = live_u.get("_timing") if isinstance(live_u, dict) else None
+    if isinstance(event_timing, dict):
+        event_timing = dict(event_timing)  # never mutate the cached _timing dict in place
+    turn_started_at = meta_dict.get("turn_started_at")
+    completed_dur_s = _finite_pos_float(event_timing.get("duration_s")) if isinstance(event_timing, dict) else None
+    live_dur_s = None
+    if status == "running":
+        active_start_iso = turn_started_at
+        if not active_start_iso and str(meta_dict.get("transport") or "") == "agy_cli":
+            active_start_iso = meta_dict.get("updated_at") or meta_dict.get("started_at")
+        if active_start_iso:
+            start_dt = _parse_ts(active_start_iso)
+            if start_dt is not None:
+                in_flight_s = max(0.0, (_utcnow() - start_dt).total_seconds())
+                live_dur_s = (completed_dur_s or 0.0) + in_flight_s
+                eff_timing = dict(event_timing) if isinstance(event_timing, dict) else {}
+                eff_timing["active_turn"] = True
+                if live_dur_s >= 0.1:
+                    eff_timing["duration_s"] = live_dur_s
+                event_timing = eff_timing
     _attach_tok_rate_stats(stats, meta_dict=meta_dict, event_timing=event_timing)
     _, git_branch = _git_branch_for(cwd)
     role = _detect_role("harness", label, explicit_role=meta_dict.get("role"), git_branch=git_branch)
@@ -5065,7 +5122,9 @@ def _enrich_harness_entry(meta, key):
         "started_at": meta_dict.get("started_at"),
         "updated_at": meta_dict.get("updated_at") or meta_dict.get("started_at"),
         "finished_at": meta_dict.get("finished_at"),
-        "duration_s": meta_dict.get("duration_s"),
+        "duration_s": (round(live_dur_s, 1) if live_dur_s is not None and live_dur_s >= 0.1 else meta_dict.get("duration_s")),
+        "turn_started_at": turn_started_at if status == "running" else None,
+        "completed_duration_s": round(completed_dur_s, 3) if completed_dur_s else None,
         "exit_code": meta_dict.get("exit_code"),
         "usage": meta_dict.get("usage"),
         "stats": stats,
@@ -9435,6 +9494,7 @@ def _spawn_agy_run_thread(
         return subprocess.Popen(cmd_args, **kw)
 
     first_conv = str(existing_conversation_id).strip() if _providers.is_valid_uuid(existing_conversation_id) else None
+    turn_t0 = time.monotonic()
     proc = _popen(_build_cmd(prompt_text, first_conv))
 
     def _write_meta(updates):
@@ -9455,6 +9515,9 @@ def _spawn_agy_run_thread(
         "transport": "agy_cli",
         "updated_at": now,
         "finished_at": None,
+        # A follow-up turn must not show the previous turn's duration while running.
+        "turn_started_at": now,
+        "duration_s": None,
     })
     _write_meta(init_meta)
 
@@ -9642,7 +9705,10 @@ def _spawn_agy_run_thread(
                             text_buf = ""
                         if is_err and r_err:
                             _append_evt({"type": "harness_stderr", "timestamp": ts, "text": r_err})
-                        dur_ms = int(round(float(res_obj.get("duration_seconds") or 0.0) * 1000))
+                        res_dur_s = float(res_obj.get("duration_seconds") or 0.0)
+                        if res_dur_s <= 0.0:
+                            res_dur_s = max(0.0, time.monotonic() - turn_t0)
+                        dur_ms = int(round(res_dur_s * 1000))
                         _append_evt({
                             "type": "result",
                             "timestamp": ts,
@@ -9659,7 +9725,8 @@ def _spawn_agy_run_thread(
                             "exit_code": 1 if is_err else 0,
                             "updated_at": ts,
                             "finished_at": ts,
-                            "duration_s": round(float(res_obj.get("duration_seconds") or 0.0), 1),
+                            "duration_s": round(res_dur_s, 1),
+                            "turn_started_at": None,
                             "billing_source": "plan",
                             "billing_label": "Antigravity Plan",
                             "actual_model": agy_model,
@@ -9717,6 +9784,9 @@ def _spawn_agy_run_thread(
                     "exit_code": rc,
                     "updated_at": fin,
                     "finished_at": fin,
+                    # Process exited without a result event: still record the turn's wall time.
+                    "duration_s": round(max(0.0, time.monotonic() - turn_t0), 1),
+                    "turn_started_at": None,
                 }
                 if conv_id and got_init:
                     upd["session_id"] = conv_id
@@ -11335,10 +11405,17 @@ def _draft_handoff_brief(source, key):
     git_short = ""
     if cwd and pathlib.Path(cwd).is_dir():
         try:
-            res = subprocess.run(
-                ["git", "status", "--short"],
-                cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=4,
-            )
+            sub_kw = {
+                "cwd": cwd,
+                "capture_output": True,
+                "text": True,
+                "encoding": "utf-8",
+                "errors": "replace",
+                "timeout": 4,
+            }
+            if os.name == "nt":
+                sub_kw["creationflags"] = CREATE_NO_WINDOW
+            res = subprocess.run(["git", "status", "--short"], **sub_kw)
             if res.returncode == 0 and res.stdout.strip():
                 lines = res.stdout.strip().splitlines()[:12]
                 git_short = "\n".join(lines)

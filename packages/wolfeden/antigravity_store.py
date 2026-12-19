@@ -7,6 +7,7 @@ plus optional ConversationService client when environment variables are configur
 from collections import deque
 import datetime
 import json
+import math
 import os
 import pathlib
 import re
@@ -89,6 +90,17 @@ def _normalize_ts(value):
 
 def _epoch_iso(epoch_sec):
     return _iso(datetime.datetime.fromtimestamp(epoch_sec, datetime.timezone.utc))
+
+
+def _ts_epoch(iso_str):
+    """Parse a normalized UTC ISO-8601 string to epoch seconds (float), or None."""
+    norm = _normalize_ts(iso_str)
+    if norm is None:
+        return None
+    try:
+        return datetime.datetime.fromisoformat(norm[:-1] + "+00:00").timestamp()
+    except ValueError:
+        return None
 
 
 def _clean_user_text(content):
@@ -585,6 +597,14 @@ def _parse_transcript_full(path, conv_id):
     last_status = ""
     last_assistant_text = ""
 
+    # Per-turn active timing: completed_turn_s sums closed turns (user input -> last
+    # event) so idle gaps between turns never count; the open turn is tracked by
+    # turn_start_epoch / turn_last_epoch for live duration.
+    completed_turn_s = 0.0
+    turn_start_epoch = None
+    turn_start_iso = None
+    turn_last_epoch = None
+
     total_inp = 0
     total_cr = 0
     total_out = 0
@@ -611,6 +631,16 @@ def _parse_transcript_full(path, conv_id):
                 started_at = ts
             updated_at = ts
 
+        if ev_type != "USER_INPUT" and ts:
+            # Non-user events extend the active turn window (or seed it when a
+            # transcript opens without an explicit user message).
+            _ts_e = _ts_epoch(ts)
+            if _ts_e is not None:
+                if turn_start_epoch is None:
+                    turn_start_epoch = _ts_e
+                    turn_start_iso = ts
+                turn_last_epoch = _ts_e if turn_last_epoch is None else max(turn_last_epoch, _ts_e)
+
         if ev_type == "USER_INPUT":
             source = obj.get("source")
             if source not in (None, "", "USER_EXPLICIT"):
@@ -618,6 +648,18 @@ def _parse_transcript_full(path, conv_id):
             cleaned = _clean_user_text(obj.get("content"))
             if not cleaned:
                 continue
+            if ts:
+                _ts_e = _ts_epoch(ts)
+                if _ts_e is not None:
+                    if (
+                        turn_start_epoch is not None
+                        and turn_last_epoch is not None
+                        and turn_last_epoch > turn_start_epoch
+                    ):
+                        completed_turn_s += (turn_last_epoch - turn_start_epoch)
+                    turn_start_epoch = _ts_e
+                    turn_start_iso = ts
+                    turn_last_epoch = _ts_e
             if first_label is None:
                 first_label = _clip(" ".join(cleaned.split()), 100)
                 is_council_internal = is_council_internal_prompt(cleaned)
@@ -774,6 +816,10 @@ def _parse_transcript_full(path, conv_id):
         "children": children,
         "inferred_parent_id": inferred_parent_id,
         "last_assistant_snippet": _extract_assistant_snippet(last_assistant_text),
+        "completed_turn_s": completed_turn_s,
+        "active_turn_started_at": turn_start_iso,
+        "active_turn_start_epoch": turn_start_epoch,
+        "active_turn_last_epoch": turn_last_epoch,
     }
     return summary, items
 
@@ -830,6 +876,28 @@ def _build_session_dict(summary, stat, parent_conv_id=None, role_hint="", now_ts
     started_at = summary["started_at"] or _epoch_iso(stat.st_ctime)
     updated_at = summary["updated_at"] or _epoch_iso(stat.st_mtime)
 
+    # Active duration = completed turns + the open turn, excluding idle gaps between
+    # turns; a running session adds elapsed time of the in-flight turn so far.
+    completed_s = float(summary.get("completed_turn_s") or 0.0)
+    t_start = summary.get("active_turn_start_epoch")
+    t_last = summary.get("active_turn_last_epoch")
+    t_start = float(t_start) if isinstance(t_start, (int, float)) and not isinstance(t_start, bool) else None
+    t_last = float(t_last) if isinstance(t_last, (int, float)) and not isinstance(t_last, bool) else None
+    cur_turn_s = max(0.0, t_last - t_start) if (t_start is not None and t_last is not None) else 0.0
+    if is_running and t_start is not None:
+        active_dur_s = completed_s + max(cur_turn_s, max(0.0, now - t_start))
+    else:
+        active_dur_s = completed_s + cur_turn_s
+
+    stats = dict(summary["stats"])
+    out_tokens = int(stats.get("output_tokens") or 0)
+    if active_dur_s >= 0.2 and out_tokens > 0:
+        rate = out_tokens / active_dur_s
+        if math.isfinite(rate) and round(rate, 2) >= 0.05:
+            stats["effective_duration_s"] = round(active_dur_s, 3)
+            stats["tok_per_sec"] = round(rate, 2)
+            stats["tok_per_sec_source"] = "effective"
+
     return {
         "id": "antigravity:" + conv_id,
         "source": "antigravity",
@@ -850,7 +918,9 @@ def _build_session_dict(summary, stat, parent_conv_id=None, role_hint="", now_ts
         "started_at": started_at,
         "updated_at": updated_at,
         "finished_at": None,
-        "duration_s": None,
+        "duration_s": round(active_dur_s, 1) if active_dur_s >= 0.1 else None,
+        "turn_started_at": summary.get("active_turn_started_at") if is_running else None,
+        "completed_duration_s": round(completed_s, 3) if completed_s > 0 else None,
         "exit_code": None,
         "permission_mode": None,
         "effort": None,
@@ -861,7 +931,7 @@ def _build_session_dict(summary, stat, parent_conv_id=None, role_hint="", now_ts
         "has_fallback_credit": False,
         "rate_limit_hit": False,
         "rate_limit_mtime": None,
-        "stats": dict(summary["stats"]),
+        "stats": stats,
         "compaction_count": 0,
         "last_compacted_at": None,
         "has_pending_compaction": False,

@@ -235,13 +235,16 @@ def _run_sync_skills(repo_dir: pathlib.Path, *, check_only: bool = False) -> dic
     if check_only:
         cmd.append("--check")
     try:
-        proc = subprocess.run(
-            cmd,
-            cwd=str(repo_dir),
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
+        run_kw: dict[str, Any] = {
+            "cwd": str(repo_dir),
+            "capture_output": True,
+            "text": True,
+            "timeout": 30,
+        }
+        if os.name == "nt":
+            # python is a console program: never let it flash a window.
+            run_kw["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+        proc = subprocess.run(cmd, **run_kw)
         return {
             "ok": proc.returncode == 0,
             "returncode": proc.returncode,

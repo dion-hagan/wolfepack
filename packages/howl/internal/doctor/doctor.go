@@ -14,6 +14,7 @@ import (
 
 	"github.com/dion-hagan/wolfepack/packages/howl/internal/config"
 	"github.com/dion-hagan/wolfepack/packages/howl/internal/hardware"
+	"github.com/dion-hagan/wolfepack/packages/howl/internal/procutil"
 	"github.com/dion-hagan/wolfepack/packages/howl/internal/theme"
 )
 
@@ -269,6 +270,7 @@ func runQuick(bin string, args ...string) (bool, string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, args...)
+	procutil.HideWindow(cmd) // CLI probes must not flash console windows
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &out

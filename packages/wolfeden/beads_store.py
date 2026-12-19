@@ -338,16 +338,19 @@ def resolve_bd_command(bd_bin: Any = None) -> tuple[list[str] | None, str | None
 
 def _default_runner(argv: list[str], cwd: Any, timeout: float) -> tuple[int, str, str]:
     """Run one ``bd`` argv with bounded timeout; never uses shell=True."""
-    proc = subprocess.run(
-        list(argv),
-        cwd=str(cwd) if cwd else None,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=timeout,
-        shell=False,
-    )
+    run_kw: dict[str, Any] = {
+        "cwd": str(cwd) if cwd else None,
+        "capture_output": True,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+        "timeout": timeout,
+        "shell": False,
+    }
+    if os.name == "nt":
+        # bd is a console program: never let it flash a window on Windows.
+        run_kw["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+    proc = subprocess.run(list(argv), **run_kw)
     return (int(proc.returncode), proc.stdout or "", proc.stderr or "")
 
 

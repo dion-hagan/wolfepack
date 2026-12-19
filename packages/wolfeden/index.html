@@ -9189,33 +9189,43 @@ table.usage-table tr:last-child td { border-bottom: none; }
 
     // 3. API generation duration (excludes tool wait but includes prefill).
     if (rate == null) {
-      const apiMs = pickField(["duration_api_ms"]);
-      const apiS = apiMs != null ? apiMs / 1000 : null;
-      if (outputTokens > 0 && apiS != null && apiS >= 0.2) {
-        rate = outputTokens / apiS;
-        mode = "api_generation";
-        durationS = apiS;
-        usedTokens = outputTokens;
+      // When the server already settled on an effective rate with its own duration, a
+      // stale single-turn duration_api_ms would re-inflate tok/s on multi-turn sessions.
+      const serverEffective = st.tok_per_sec_source === "effective" && posFinite(st.effective_duration_s) != null;
+      if (!serverEffective) {
+        let apiS = pickField(["api_duration_s"]);
+        if (apiS == null) {
+          const apiMs = pickField(["duration_api_ms"]);
+          apiS = apiMs != null ? apiMs / 1000 : null;
+        }
+        if (outputTokens > 0 && apiS != null && apiS >= 0.2) {
+          rate = outputTokens / apiS;
+          mode = "api_generation";
+          durationS = apiS;
+          usedTokens = outputTokens;
+        }
       }
     }
 
     // 4. Effective wall-clock rate. For a running session with no duration yet, fall
-    // back to elapsed-since-start so the chip stays live while streaming.
+    // back to elapsed-since-turn-start (plus completed turns) so the chip stays live
+    // while streaming without counting idle gaps between turns.
     if (rate == null && outputTokens > 0) {
-      let effS = posFinite(meta.duration_s);
-      if (effS != null && effS < 0.2) effS = null;
+      let effS = null;
+      const stEff = posFinite(st.effective_duration_s);
+      if (stEff != null && stEff >= 0.2) effS = stEff;
       if (effS == null) {
-        const stEff = posFinite(st.effective_duration_s);
-        if (stEff != null && stEff >= 0.2) effS = stEff;
+        effS = posFinite(meta.duration_s);
+        if (effS != null && effS < 0.2) effS = null;
       }
       if (effS == null) {
         const uMs = posFinite(u.duration_ms);
         if (uMs != null && uMs / 1000 >= 0.2) effS = uMs / 1000;
       }
-      if (effS == null && isRunning && meta.started_at) {
-        const startedMs = Date.parse(meta.started_at);
+      if (effS == null && isRunning && (meta.turn_started_at || meta.started_at)) {
+        const startedMs = Date.parse(meta.turn_started_at || meta.started_at);
         if (Number.isFinite(startedMs)) {
-          const elapsed = (now - startedMs) / 1000;
+          const elapsed = Math.max(0, (now - startedMs) / 1000) + (posFinite(meta.completed_duration_s) || 0);
           if (elapsed >= 0.2) {
             effS = elapsed;
             live = true;

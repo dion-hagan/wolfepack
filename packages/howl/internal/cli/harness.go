@@ -17,6 +17,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/dion-hagan/wolfepack/packages/howl/internal/config"
+	"github.com/dion-hagan/wolfepack/packages/howl/internal/procutil"
 )
 
 func wolfedenBaseURL() string {
@@ -49,6 +50,7 @@ func runRepoPythonScript(scriptRel string, args []string) error {
 	}
 	cmdArgs := append([]string{scriptPath}, args...)
 	cmd := exec.Command(findPythonBin(), cmdArgs...)
+	procutil.HideWindow(cmd) // python child must not flash a console window
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	cmd.Stdin = os.Stdin

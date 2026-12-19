@@ -69,13 +69,16 @@ def _run_git(args: list[str], cwd: pathlib.Path, *, env_extra: dict[str, str] | 
     env = os.environ.copy()
     if env_extra:
         env.update(env_extra)
-    return subprocess.run(
-        ["git", *args],
-        cwd=str(cwd),
-        env=env,
-        capture_output=True,
-        timeout=timeout,
-    )
+    kwargs: dict[str, Any] = {
+        "cwd": str(cwd),
+        "env": env,
+        "capture_output": True,
+        "timeout": timeout,
+    }
+    if os.name == "nt":
+        # git is a console program: never let it flash a window on Windows.
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+    return subprocess.run(["git", *args], **kwargs)
 
 
 def resolve_git_root(cwd: str | pathlib.Path | None) -> pathlib.Path | None:

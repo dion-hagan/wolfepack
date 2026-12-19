@@ -212,14 +212,16 @@ def _run_shell_cmd(cmd: str, cwd: str, timeout_sec: int = 30) -> dict[str, Any]:
     started = time.monotonic()
     work_dir = cwd if (cwd and pathlib.Path(cwd).is_dir()) else None
     try:
-        proc = subprocess.run(
-            cmd,
-            shell=True,
-            cwd=work_dir,
-            capture_output=True,
-            text=True,
-            timeout=max(1, min(int(timeout_sec or 30), 600)),
-        )
+        run_kw: dict[str, Any] = {
+            "cwd": work_dir,
+            "capture_output": True,
+            "text": True,
+            "timeout": max(1, min(int(timeout_sec or 30), 600)),
+        }
+        if os.name == "nt":
+            # shell=True spawns cmd.exe: never let it flash a window.
+            run_kw["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+        proc = subprocess.run(cmd, shell=True, **run_kw)
         out = (proc.stdout or "").strip()
         err = (proc.stderr or "").strip()
         combined = "\n".join(p for p in (out, err) if p).strip()

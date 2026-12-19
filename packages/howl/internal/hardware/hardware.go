@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/dion-hagan/wolfepack/packages/howl/internal/procutil"
 )
 
 // Specs captures detected workstation CPU, RAM, and GPU/VRAM capability.
@@ -47,6 +49,7 @@ func Detect() Specs {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	if cmd := exec.CommandContext(ctx, "nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"); cmd != nil {
+		procutil.HideWindow(cmd) // console probe: no window flash on Windows
 		var out bytes.Buffer
 		cmd.Stdout = &out
 		if err := cmd.Run(); err == nil {

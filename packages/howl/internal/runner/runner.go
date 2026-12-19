@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/dion-hagan/wolfepack/packages/howl/internal/config"
+	"github.com/dion-hagan/wolfepack/packages/howl/internal/procutil"
 	"github.com/dion-hagan/wolfepack/packages/howl/internal/theme"
 )
 
@@ -945,6 +946,9 @@ func invokeWorkerCLI(paths config.Paths, opts Options, resolvedModel, promptBody
 	} else {
 		cmd = exec.Command(paths.CCRCmd, fullArgs...)
 	}
+	// The worker CLI is a console program: never let it flash a window when
+	// howl itself runs headless (no-op outside Windows).
+	procutil.HideWindow(cmd)
 
 	cmd.Dir = opts.Cwd
 	cmd.Stdin = strings.NewReader(promptBody)
@@ -1369,6 +1373,7 @@ func appendLine(path, line string) error {
 
 func gitShortStatus(cwd string) string {
 	cmd := exec.Command("git", "-C", cwd, "status", "--short")
+	procutil.HideWindow(cmd)
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	if err := cmd.Run(); err != nil {

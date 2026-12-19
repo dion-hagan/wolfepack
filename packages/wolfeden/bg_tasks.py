@@ -502,6 +502,7 @@ def _terminate_process_tree(proc: subprocess.Popen | None) -> None:
                     stderr=subprocess.DEVNULL,
                     timeout=5,
                     check=False,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
                 )
             except Exception:
                 pass
@@ -554,10 +555,16 @@ def _spawn_process(
     """Spawn the task process with merged stdout/stderr and group isolation."""
     kwargs: dict[str, Any] = {}
     if os.name == "nt":
-        creationflags = subprocess.CREATE_NEW_PROCESS_GROUP
-        if keep_on_server_restart:
-            creationflags |= subprocess.DETACHED_PROCESS
-        kwargs["creationflags"] = creationflags
+        # CREATE_NO_WINDOW keeps the task from flashing a console window. It
+        # must never be combined with DETACHED_PROCESS (Windows rejects the
+        # pair, and the detached flag is what makes console children flash).
+        # CREATE_NEW_PROCESS_GROUP already shields the task from the server's
+        # console Ctrl events, and a console-less child outlives a server
+        # restart, so keep_on_server_restart needs no extra flag here.
+        kwargs["creationflags"] = (
+            subprocess.CREATE_NEW_PROCESS_GROUP
+            | getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+        )
     else:
         kwargs["start_new_session"] = True
     return subprocess.Popen(

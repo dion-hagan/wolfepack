@@ -141,12 +141,15 @@ def _validate_bool(val: Any, field_name: str, *, default: bool = False) -> bool:
 def _default_gh_runner(args: list[str], timeout: float = 20.0) -> tuple[int, str, str]:
     """Run a read-only ``gh`` subcommand. Never raises: failures come back as (-1, ...)."""
     try:
-        proc = subprocess.run(
-            ["gh", *args],
-            capture_output=True,
-            text=True,
-            timeout=max(1.0, float(timeout)),
-        )
+        kwargs: dict[str, Any] = {
+            "capture_output": True,
+            "text": True,
+            "timeout": max(1.0, float(timeout)),
+        }
+        if os.name == "nt":
+            # gh is a console program: never let it flash a window on Windows.
+            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+        proc = subprocess.run(["gh", *args], **kwargs)
         return proc.returncode, proc.stdout or "", proc.stderr or ""
     except (FileNotFoundError, subprocess.TimeoutExpired, OSError) as exc:
         return -1, "", str(exc)

@@ -12,6 +12,7 @@ import (
 
 	"github.com/dion-hagan/wolfepack/packages/howl/internal/config"
 	"github.com/dion-hagan/wolfepack/packages/howl/internal/installer"
+	"github.com/dion-hagan/wolfepack/packages/howl/internal/procutil"
 )
 
 // SemVer captures X.Y.Z[-beta.N].
@@ -289,6 +290,7 @@ func highestTag(repoRoot string, includePre bool) (string, SemVer, bool) {
 func git(repoRoot string, args ...string) (int, string, string) {
 	full := append([]string{"-C", repoRoot}, args...)
 	cmd := exec.Command("git", full...)
+	procutil.HideWindow(cmd) // git is a console program: no window flash
 	var out, errB bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &errB
