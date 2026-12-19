@@ -55,6 +55,12 @@
     "dispatch_cooldown_sec": 30,
     "allow_beta_council_consults": false
   },
+  "permission_delegation": {
+    "mode": "beta_delegated",
+    "presets": ["git-local", "python-dev", "shell-inspect"],
+    "delegated_betas": "all_project_betas",
+    "scope_cap": "project_safe"
+  },
   "created_at": "2026-12-18T23:50:00Z",
   "updated_at": "2026-12-18T23:50:00Z"
 }
@@ -164,6 +170,29 @@ Enforced in [server.py](file:///C:/code/wolfepack/packages/wolfeden/server.py):
 | `GET /api/projects/directory` | Full directory | Allowed (names, statuses, Lead Alpha handles, stack IDs — *no* internal threads/Pups) | `403` (Alphas only) |
 | `POST /api/projects/<target>/bridge/*` | Allowed (impersonate/test) | **Allowed** (with loop/hop & policy checks) | `403` (`"Cross-project communication requires your Project Alpha"`) |
 
+### 3.3A 3-Tier Delegated Permission Engine (Zero Pup Babysitting)
+Eliminates human babysitting of routine Pup utility commands while enforcing hard guardrails inside `~/.wolfepack/projects/<id>/permissions.json`:
+
+1. **Tier 1 — Project Baseline Allowlist & Auto-Detected Presets (0ms, 0 tokens):**
+   - On project creation, auto-detect safe dev utility presets from `root_cwd` files:
+     - `.git` → `git-local` (`git status`, `diff`, `log`, `branch`, `show`, `rev-parse`, `add`, `commit`, `worktree` — never `push --force` or `reset --hard`)
+     - `requirements.txt` / `pyproject.toml` / `setup.py` → `python-dev` (`python -m unittest`, `pytest`, `ruff`, `mypy`)
+     - `deno.json` / `package.json` → `web-deno-node` (`deno task`, `deno test`, `npm test`, `vitest`, `tsc`, `biome`)
+     - `go.mod` → `go-dev` (`go test`, `go vet`, `go build`)
+     - Always enabled: `shell-inspect` (read-only local inspection constrained to `root_cwd` + worktrees)
+   - `_WarmWorker._handle_control_request` checks Tier 1 rules before queuing in `_APPROVALS`; matching non-dangerous commands inside `project.root_cwd` / worktrees auto-approve at 0ms and log an audit entry.
+2. **Tier 2 — Delegated Live Approver (`beta_delegated` Default):**
+   - `permission_delegation.mode`: `"beta_delegated"` *(default)* | `"alpha_auto"` | `"human_only"`.
+   - Novel non-dangerous Pup requests route to the Pup's parent Beta (when `beta_delegated` and authorized) or the Project Lead Alpha — never interrupting the human CEO.
+   - Alpha or authorized Beta responds via `POST /api/sessions/<pup_id>/approvals/<req_id>` with `allow_once`, `allow_for_project` (persists normalized safe rule to project `permissions.json` so no future Pup asks again!), `deny`, or `escalate_to_human`.
+   - **Pups can never approve permissions** (`403` enforced server-side via `WOLFEDEN_THREAD_TOKEN`).
+   - All Alpha/Beta-added rules are logged in `permissions.json` audit history with 1-click CEO **Revoke**.
+3. **Tier 3 — Hard Human-Only Guardrails (NEVER Auto-Approvable):**
+   - Secrets / credentials (`protected_blocked == True`: `.env`, `staging.env`, `.ssh`, `.aws`, keys)
+   - Safety-check escalations (`is_safety_check == True`)
+   - Writes outside the Project Fence (`root_cwd` / worktrees / `rw` `extra_dirs`)
+   - Destructive / external-impact commands (`_DESTRUCTIVE_CHAIN_EXES`, `git push --force`, `git reset --hard`, `sudo`, cloud/prod writes, billing/account mutations)
+
 ### 3.4 Addressing Rules, Beta Consults & Alpha-to-Alpha Bridge Safeguards
 
 #### Unambiguous Addressing (`@handle` vs `#project`)
@@ -251,7 +280,7 @@ Each milestone is independently testable, mergeable to `main`, and sized for a B
 | Milestone | Scope | Key Files | Acceptance Tests |
 | --- | --- | --- | --- |
 | **M1: Project v2 Store, Seats & Scoped Memory** | Upgrade `projects.py` to v2 home-dir storage + optional in-repo override (with security precedence), add project-scoped `MEMORY.md` in `memory_store.py`, add `/api/projects/*` CRUD + `/seat/launch` + `/memory` + stack proposal endpoints. | `projects.py`, `memory_store.py`, `server.py` | Unit + API tests for v1→v2 migration, in-repo override security rules, seat reuse across 2 projects, stack proposal approve/dismiss. |
-| **M2: Isolation Fences (FS Hook + API Scoping)** | Add `WOLFEDEN_PROJECT_ID` + `WOLFEDEN_THREAD_TOKEN` to `_thread_env`, build `hooks/project-fence-hook.py` (`write_fenced`/`strict`/`advisory`), enforce Beta/Pup project scoping on `/api/sessions`, `/api/runs/launch`, `/api/sessions/*/reply`, add post-turn fence scanner + `/fence-events`. | `server.py`, `permissions.py`, `hooks/project-fence-hook.py` | Unit + integration tests verifying Beta/Pup `403` on cross-project reply/launch, write block outside `root_cwd`, read warning logged in `write_fenced` & blocked in `strict`. |
+| **M2: Isolation Fences & Delegated Permissions** | Add `WOLFEDEN_PROJECT_ID` + `WOLFEDEN_THREAD_TOKEN` to `_thread_env`, build `hooks/project-fence-hook.py` (`write_fenced`/`strict`/`advisory`), enforce Beta/Pup project scoping on `/api/sessions`, `/api/runs/launch`, `/api/sessions/*/reply`, add post-turn fence scanner + `/fence-events`, AND implement the 3-Tier Delegated Permission Engine (`permissions.json`, auto-detected repo presets, `beta_delegated` default auto-approval + `allow_for_project` + hard Tier-3 human-only guardrails + audit/revoke API). | `server.py`, `permissions.py`, `projects.py`, `hooks/project-fence-hook.py` | Unit + integration tests verifying Beta/Pup `403` on cross-project reply/launch, write block outside `root_cwd`, read warning logged in `write_fenced` & blocked in `strict`, repo preset auto-detection, 0ms Tier-1 auto-approve, Beta/Alpha `allow_for_project` vs Pup `403`, and Tier-3 hard escalation to human. |
 | **M3: Alpha-to-Alpha Bridge + Skill** | Implement `bridge.py` (`inbox` + `dispatch` + `reply` + loop breaker + cooldown + `bridge-log.jsonl`), `/api/projects/directory`, live Lead Alpha seat wake/boot, and `skills/project-bridge/SKILL.md` synced to all providers. | `bridge.py`, `server.py`, `skills/project-bridge/SKILL.md` | Tests for inbox delivery without wake, dispatch waking live seat, hop-limit loop breaker, Beta/Pup `403` on bridge endpoints, `sync-skills.py --check`. |
 | **M4: WolfeDen UI (Project Rail, Stack Switcher, Bridge & Fence UX)** | Add far-left Project Rail, project-scoped sidebar + `🦊 Sara · Project` All-Projects badging, 1-click Model Stack switcher + proposal approval banner, Fence Warning drawer, and Bridge Inbox/Log view. | `packages/wolfeden/index.html` | Playwright + API UI tests: switching projects isolates sidebar, reused Alpha badges properly in All Projects, stack proposal approve updates pill, bridge inbox badge clears on reply. |
 

@@ -10,6 +10,7 @@ unrelated or corrupted settings JSON files, and enforces protected `.env` / `sta
 deny guardrails.
 """
 
+import datetime
 import hashlib
 import json
 import os
@@ -20,6 +21,7 @@ import tempfile
 import threading
 import unicodedata
 import urllib.parse
+import uuid
 
 CLAUDE_USER_SETTINGS_PATH = pathlib.Path.home() / ".claude" / "settings.json"
 AGY_USER_SETTINGS_PATH = pathlib.Path.home() / ".gemini" / "antigravity-cli" / "settings.json"
@@ -154,6 +156,151 @@ _CHAIN_PRELUDE_EXES = {"cd", "pushd"}
 _WIN_PATH_RE = re.compile(r"(?:[A-Za-z]:[/\\][^\s\"'`<>|*?,\)]+)")
 _POSIX_PATH_RE = re.compile(r"(?:(?<=[\s\"'`(])|^)(/(?:[A-Za-z0-9._-]+/)+[A-Za-z0-9._-]+)")
 _BACKTICK_CMD_RE = re.compile(r"`([^`\r\n]{2,200})`")
+
+# --- Track 1 M2: 3-Tier Delegated Permission Engine -------------------------------
+
+PROJECT_PERMISSIONS_SCHEMA_VERSION = 1
+MAX_PROJECT_PERMISSION_AUDIT = 500
+
+_SAFE_PROJECT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
+#: Human-readable catalog of the auto-detectable Tier 1 project presets.
+PROJECT_PERMISSION_PRESETS = {
+    "git-local": {
+        "label": "Git (local)",
+        "description": "Read-only and local-commit git subcommands inside the project fence.",
+        "samples": [
+            "Bash(git status:*)",
+            "Bash(git diff:*)",
+            "Bash(git log:*)",
+            "Bash(git add:*)",
+            "Bash(git commit:*)",
+            "Bash(git worktree:*)",
+        ],
+        "detect": [".git"],
+    },
+    "python-dev": {
+        "label": "Python dev",
+        "description": "Test, lint and type-check Python inside the project fence.",
+        "samples": [
+            "Bash(python -m unittest:*)",
+            "Bash(python -m pytest:*)",
+            "Bash(python -m ruff:*)",
+            "Bash(pytest:*)",
+            "Bash(ruff:*)",
+            "Bash(mypy:*)",
+        ],
+        "detect": ["requirements.txt", "pyproject.toml", "setup.py", "setup.cfg", "tox.ini"],
+    },
+    "web-deno-node": {
+        "label": "Web / Deno / Node",
+        "description": "Deno, npm, vitest, tsc and biome test/build/lint tasks inside the project fence.",
+        "samples": [
+            "Bash(deno task:*)",
+            "Bash(deno test:*)",
+            "Bash(npm test:*)",
+            "Bash(npx vitest:*)",
+            "Bash(tsc:*)",
+            "Bash(biome:*)",
+        ],
+        "detect": ["deno.json", "deno.jsonc", "package.json", "tsconfig.json"],
+    },
+    "go-dev": {
+        "label": "Go dev",
+        "description": "Go test, vet, build and list inside the project fence.",
+        "samples": [
+            "Bash(go test:*)",
+            "Bash(go vet:*)",
+            "Bash(go build:*)",
+            "Bash(go list:*)",
+        ],
+        "detect": ["go.mod"],
+    },
+    "shell-inspect": {
+        "label": "Shell inspect (read-only)",
+        "description": "Read-only local inspection whose explicit paths resolve inside the project read fence.",
+        "samples": [
+            "Bash(ls:*)",
+            "Bash(cat:*)",
+            "Bash(grep:*)",
+            "Bash(rg:*)",
+            "Bash(find:*)",
+            "Bash(where:*)",
+        ],
+        "detect": [],
+    },
+}
+
+_VALID_PROJECT_PRESETS = frozenset(PROJECT_PERMISSION_PRESETS)
+
+#: Safe WolfeDen scratch / temp basenames and prefixes exempt from the project write fence.
+_SCRATCH_DIR_NAMES = ("wolfeden-scratch", "wolfepack-scratch", "wolfepack-handoff")
+_SCRATCH_FILE_PREFIXES = ("wolfeden-", "wolfepack-", "pup-brief")
+_ANTIGRAVITY_SCRATCH_PARENT = (".gemini", "antigravity-cli", "brain")
+
+_WRITE_FILE_TOOLS = frozenset(
+    {"edit", "write", "multiedit", "notebookedit", "write_file", "edit_file"}
+)
+_READ_FILE_TOOLS = frozenset(
+    {"read", "glob", "grep", "read_file", "list_dir", "find_by_name", "grep_search"}
+)
+_SHELL_WRITE_REDIRECT_RE = re.compile(r"(?:^|\s)(?:>>?|2>>?)\s*(?P<path>[^\s&|;<>]+)")
+_SHELL_WRITE_CMDLET_RE = re.compile(
+    r"(?:^|[\s|;&])(?:set-content|add-content|out-file|tee-object|tee)\s+(?:-\w+\s+)*(?P<path>[^\s|;&]+)",
+    re.IGNORECASE,
+)
+_SHELL_SUBSTITUTION_RE = re.compile(r"\$\(|`")
+_RAW_SHELL_WRAPPER_RE = re.compile(
+    r"(?:^|[\s|;&])(?:bash|sh|zsh|dash|ksh|csh|tcsh|cmd|powershell|pwsh|wsl|iex|invoke-expression|eval|exec)\s+(?:-[A-Za-z]+\s+)*",
+    re.IGNORECASE,
+)
+_EVAL_TOKENS_RE = re.compile(r"(?:^|[\s|;&])(?:eval|iex|invoke-expression)\b", re.IGNORECASE)
+
+_CLOUD_MUTATION_PATTERNS = (
+    re.compile(r"(?:^|[\s|;&])doctl\s+\S*\s*(?:create|delete|destroy|update|deploy|apply|apps\s+update|rebuild)", re.IGNORECASE),
+    re.compile(r"(?:^|[\s|;&])doctl\s+(?:apps|databases|droplets|kubernetes|k8s|load-balancers|volumes|domains)\s+(?:create|delete|destroy|update|deploy)", re.IGNORECASE),
+    re.compile(r"(?:^|[\s|;&])aws\s+(?:s3\s+(?:rm|sync|cp|mv|mb|rb)|ec2\s+(?:terminate|stop|start|delete)|iam\s+\S|rds\s+(?:delete|modify)|cloudformation\s+(?:delete|update)|billing|ce\s+\S|organizations\s+\S)", re.IGNORECASE),
+    re.compile(r"(?:^|[\s|;&])gcloud\s+\S*\s*(?:delete|deploy|create|update|set-iam-policy|add-iam-policy-binding|remove-iam-policy-binding|destroy)", re.IGNORECASE),
+    re.compile(r"(?:^|[\s|;&])az\s+\S*\s*(?:delete|deployment|role\s+assignment|create|update)", re.IGNORECASE),
+    re.compile(r"(?:^|[\s|;&])kubectl\s+(?:apply|delete|patch|scale|exec|replace|drain|cordon|edit|create)", re.IGNORECASE),
+    re.compile(r"(?:^|[\s|;&])terraform\s+(?:apply|destroy|import|taint)", re.IGNORECASE),
+    re.compile(r"(?:^|[\s|;&])(?:fly|flyctl)\s+(?:deploy|destroy|secrets|scale|vm\s+\S)", re.IGNORECASE),
+    re.compile(r"(?:^|[\s|;&])heroku\s+\S*\s*(?:create|destroy|delete|ps:|config:|addons:|pipelines:|apps:)", re.IGNORECASE),
+    re.compile(r"(?:^|[\s|;&])stripe\s+\S*\s*(?:create|delete|update|post|refund|capture|cancel)", re.IGNORECASE),
+    re.compile(r"(?:^|[\s|;&])gh\s+(?:repo\s+delete|secret\s+(?:set|delete|remove)|pr\s+merge|release\s+(?:create|delete|edit)|api\s+[^\s]*\s*(?:-X|--method)\s*(?:POST|PUT|PATCH|DELETE))", re.IGNORECASE),
+)
+
+_GIT_SAFE_SUBCOMMANDS = frozenset(
+    {
+        "status", "diff", "log", "branch", "show", "rev-parse", "add", "commit",
+        "worktree", "ls-files", "grep", "describe", "tag", "check-ignore",
+        "symbolic-ref", "fetch", "stash",
+    }
+)
+_GIT_DANGEROUS_FLAGS_RE = re.compile(
+    r"(?:^|\s)(?:-f|--force|--force-with-lease|--hard|-D|--delete|--all|--mirror)(?=\s|$)",
+)
+_GIT_DANGEROUS_SUBCOMMANDS = frozenset({"push", "reset", "clean", "rebase", "filter-branch", "gc"})
+
+_PYTHON_MODULES = frozenset({"unittest", "pytest", "ruff", "mypy", "py_compile"})
+_PYTHON_EXES = frozenset({"python", "python3", "py"})
+_DIRECT_PYTHON_TOOLS = frozenset({"pytest", "ruff", "mypy"})
+
+_DENO_SUBCOMMANDS = frozenset({"task", "test", "check", "lint", "fmt"})
+_DENO_EXES = frozenset({"deno"})
+_NODE_TEST_EXES = frozenset({"vitest", "tsc", "biome"})
+_NPX_TEST_EXES = frozenset({"vitest", "tsc", "biome"})
+
+_GO_SUBCOMMANDS = frozenset({"test", "vet", "build", "list", "version"})
+
+_INSPECT_EXES = frozenset(
+    {
+        "ls", "dir", "pwd", "cat", "head", "tail", "wc", "grep", "rg", "find",
+        "which", "where", "stat", "file", "tree", "echo",
+        "get-childitem", "get-content", "select-string", "test-path",
+        "resolve-path", "get-location",
+    }
+)
 
 # ANSI escape sequences (7-bit/8-bit OSC & CSI, 3-byte intermediate ESC, and residual ESC/C1).
 _ANSI_OSC_RE = re.compile(r"(?:\x1b\]|\x9d)[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c)", re.DOTALL)
@@ -914,6 +1061,10 @@ def _parse_shell_segment(segment: str, *, posix_mode: bool = True):
     # Reject command substitution, remaining redirections, lone background '&', or newlines.
     if _UNSAFE_SHELL_META_RE.search(cleaned) or "&" in cleaned:
         return None
+    # POSIX shlex would eat Windows separators (C:\code\x -> C:codex), silently moving a path
+    # inside the fence; tokenize those segments with backslashes preserved.
+    if re.search(r"[A-Za-z]:\\", cleaned):
+        posix_mode = False
     raw_first = cleaned.split(None, 1)[0].strip("\"'")
     if "\\" in raw_first and not _WIN_EXPLICIT_PATH_RE.match(raw_first):
         return None
@@ -1209,25 +1360,1425 @@ def suggest_denial_fix(tool_name, tool_input, message="", cwd=None) -> dict:
     }
 
 
+# --- Track 1 M2: shared project fence + 3-Tier Delegated Permission Engine ---------
+
+
+def _now_iso() -> str:
+    return datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def _resolve_fence_path(target_path, *, cwd=None, project=None) -> pathlib.Path:
+    """Resolve a fence target against cwd, then the project root, using a non-strict resolve."""
+    raw = str(target_path or "").strip()
+    if not raw:
+        base = str(cwd or "").strip()
+        raw = base or "."
+    candidate = pathlib.Path(raw).expanduser()
+    if not candidate.is_absolute():
+        base = str(cwd or "").strip()
+        if not base and isinstance(project, dict):
+            base = str(project.get("root_cwd") or project.get("cwd") or "").strip()
+        if base:
+            candidate = pathlib.Path(base).expanduser() / candidate
+    try:
+        return candidate.resolve(strict=False)
+    except (OSError, RuntimeError, ValueError):
+        return pathlib.Path(os.path.abspath(str(candidate)))
+
+
+def _normalize_path_key(path_str) -> str:
+    norm = str(path_str or "").replace("\\", "/").rstrip("/")
+    return norm.lower() if os.name == "nt" else norm
+
+
+def _path_within(child, parent_str) -> bool:
+    """Prefix-safe containment check that tolerates non-existent targets."""
+    if not parent_str:
+        return False
+    try:
+        return _is_within_dir(pathlib.Path(child), parent_str)
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+def _scratch_dir_roots() -> list[str]:
+    roots = []
+    tmp = ""
+    try:
+        tmp = str(pathlib.Path(tempfile.gettempdir()).resolve(strict=False))
+    except (OSError, RuntimeError, ValueError):
+        tmp = ""
+    if tmp:
+        for name in _SCRATCH_DIR_NAMES:
+            roots.append(str(pathlib.Path(tmp) / name))
+    env_scratch = str(os.environ.get("WOLFEDEN_SCRATCH_DIR") or "").strip()
+    if env_scratch:
+        roots.append(env_scratch)
+    return roots
+
+
+def _is_wolfeden_scratch_target(resolved: pathlib.Path) -> bool:
+    """True only for known WolfeDen scratch/handoff locations, never arbitrary temp subdirs."""
+    for root in _scratch_dir_roots():
+        if _path_within(resolved, root):
+            return True
+    try:
+        tmp = pathlib.Path(tempfile.gettempdir()).resolve(strict=False)
+    except (OSError, RuntimeError, ValueError):
+        tmp = None
+    if tmp is not None:
+        try:
+            if resolved.parent == tmp:
+                name = resolved.name.lower()
+                if any(name.startswith(prefix) for prefix in _SCRATCH_FILE_PREFIXES):
+                    return True
+        except (OSError, RuntimeError, ValueError):
+            pass
+    parts = [p.lower() for p in resolved.parts]
+    for i in range(len(parts) - 3):
+        if tuple(parts[i : i + 3]) != _ANTIGRAVITY_SCRATCH_PARENT:
+            continue
+        if parts[i + 3] and i + 4 < len(parts) and parts[i + 4] == "scratch":
+            return True
+    return False
+
+
+def _is_set_preview_script(resolved: pathlib.Path) -> bool:
+    try:
+        if resolved.name.lower() != "set-preview.py":
+            return False
+        return resolved.parent.name.lower() == "scripts"
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+def evaluate_project_path_fence(project, target_path, *, is_write=False, cwd=None) -> dict:
+    """Evaluate one target path against a project's write/read fence (stdlib-only, never raises)."""
+    resolved = _resolve_fence_path(target_path, cwd=cwd, project=project)
+    resolved_str = str(resolved)
+    proj = project if isinstance(project, dict) else {}
+
+    result = {
+        "allowed": False,
+        "in_root": False,
+        "in_extra_dir": False,
+        "extra_dir_mode": None,
+        "exempt": False,
+        "resolved_path": resolved_str,
+        "reason": "",
+    }
+
+    if is_protected_secret_target(resolved_str):
+        result["reason"] = "protected secret target is never fenced-exempt"
+        return result
+
+    if _is_set_preview_script(resolved) or _is_wolfeden_scratch_target(resolved):
+        result.update(
+            allowed=True,
+            exempt=True,
+            reason="safe WolfeDen scratch/utility path",
+        )
+        return result
+
+    root = str(proj.get("root_cwd") or proj.get("cwd") or "").strip()
+    if root and _path_within(resolved, root):
+        result.update(allowed=True, in_root=True, reason="inside project root")
+        return result
+
+    extra_dirs = proj.get("extra_dirs")
+    if isinstance(extra_dirs, (list, tuple)):
+        for entry in extra_dirs:
+            if isinstance(entry, str):
+                path_val, mode = entry, "ro"
+            elif isinstance(entry, dict):
+                path_val = entry.get("path") or entry.get("dir") or ""
+                mode = str(entry.get("mode") or "ro").strip().lower()
+            else:
+                continue
+            clean_path = str(path_val or "").strip()
+            if not clean_path:
+                continue
+            if mode not in ("ro", "rw"):
+                mode = "ro"
+            if not _path_within(resolved, clean_path):
+                continue
+            result["in_extra_dir"] = True
+            result["extra_dir_mode"] = mode
+            if mode == "rw":
+                result.update(allowed=True, reason="inside read/write extra dir")
+                return result
+            if not is_write:
+                result.update(allowed=True, reason="inside read-only extra dir")
+                return result
+            result["reason"] = "read-only extra dir cannot be written"
+            return result
+
+    if not root:
+        result["reason"] = "project has no root_cwd; no fence to match"
+    elif is_write:
+        result["reason"] = "write outside the project fence"
+    else:
+        result["reason"] = "read outside the project fence"
+    return result
+
+
+def project_permissions_path(project_id, *, projects_dir=None) -> pathlib.Path:
+    """Resolve ``<projects_dir>/<project_id>/permissions.json``; raise ValueError on a bad id."""
+    pid = str(project_id or "").strip()
+    if not pid or not _SAFE_PROJECT_ID_RE.match(pid):
+        raise ValueError("invalid project_id; expected ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+    if projects_dir is not None:
+        base = pathlib.Path(projects_dir)
+    else:
+        env_dir = str(os.environ.get("WOLFEPACK_PROJECTS_DIR") or "").strip()
+        if env_dir:
+            base = pathlib.Path(env_dir).expanduser()
+        else:
+            base = None
+    if base is None:
+        try:
+            import projects as _projects  # lazy: avoids a circular import at module load
+
+            base = pathlib.Path(_projects._resolve_projects_dir())
+        except Exception:
+            base = pathlib.Path.home() / ".wolfepack" / "projects"
+    return pathlib.Path(base) / pid / "permissions.json"
+
+
+def _empty_project_permissions(project_id: str) -> dict:
+    return {
+        "version": PROJECT_PERMISSIONS_SCHEMA_VERSION,
+        "project_id": project_id,
+        "rules": [],
+        "audit": [],
+    }
+
+
+def _normalize_project_permissions(data, project_id: str) -> dict:
+    out = _empty_project_permissions(project_id)
+    if not isinstance(data, dict):
+        return out
+    try:
+        out["version"] = int(data.get("version") or PROJECT_PERMISSIONS_SCHEMA_VERSION)
+    except (TypeError, ValueError):
+        out["version"] = PROJECT_PERMISSIONS_SCHEMA_VERSION
+    stored_pid = str(data.get("project_id") or "").strip()
+    if stored_pid:
+        out["project_id"] = stored_pid
+    rules = data.get("rules")
+    if isinstance(rules, (list, tuple)):
+        out["rules"] = [dict(r) for r in rules if isinstance(r, dict)]
+    audit = data.get("audit")
+    if isinstance(audit, (list, tuple)):
+        out["audit"] = [dict(a) for a in audit if isinstance(a, dict)]
+    return out
+
+
+def _load_project_permissions_unlocked(path: pathlib.Path, project_id: str) -> dict:
+    if not path.exists() or path.is_dir():
+        return _empty_project_permissions(project_id)
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except OSError:
+        return _empty_project_permissions(project_id)
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        return _empty_project_permissions(project_id)
+    return _normalize_project_permissions(parsed, project_id)
+
+
+def load_project_permissions(project_id, *, projects_dir=None) -> dict:
+    """Load a project's delegated permission store, normalized and never raising on corrupt JSON."""
+    path = project_permissions_path(project_id, projects_dir=projects_dir)
+    pid = str(project_id or "").strip()
+    with _PERMISSIONS_LOCK:
+        return _load_project_permissions_unlocked(path, pid)
+
+
+def _extract_tool_name_from_rule(rule: str) -> str:
+    m = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)", str(rule or "").strip())
+    return m.group(1) if m else ""
+
+
+_BROAD_INTERPRETER_OR_WRAPPER_EXES = frozenset({
+    "python", "python3", "py", "node", "nodejs", "deno", "bun", "perl", "ruby", "php", "lua",
+    "git", "find", "xargs", "docker", "kubectl", "terraform", "aws", "gcloud", "az", "doctl",
+    "gh", "curl", "wget", "ssh", "scp", "rsync", "tar", "sed", "awk", "make",
+}) | frozenset(_CHAIN_WRAPPER_EXES)
+
+_FIND_DANGEROUS_FLAGS = frozenset({
+    "-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprintf", "-fls", "-fprint0",
+})
+
+
+def _split_tier3_shell_segments(command: str) -> list[str]:
+    """Split a command aggressively across newlines, &&, ||, ;, |, and lone & for Tier-3 scanning."""
+    raw = str(command or "")
+    if not raw.strip():
+        return []
+    out = []
+    for line in re.split(r"[\r\n]+", raw):
+        line_s = line.strip()
+        if not line_s:
+            continue
+        # Split on ;, &&, ||, |, and lone & (outside simple quotes).
+        buf = []
+        quote = None
+        i = 0
+        n = len(line_s)
+        while i < n:
+            ch = line_s[i]
+            if quote:
+                buf.append(ch)
+                if ch == quote:
+                    quote = None
+                elif ch == "\\" and quote == '"' and i + 1 < n:
+                    i += 1
+                    buf.append(line_s[i])
+                i += 1
+                continue
+            if ch in ("'", '"'):
+                quote = ch
+                buf.append(ch)
+                i += 1
+                continue
+            if ch in (";", "|", "&"):
+                seg = "".join(buf).strip()
+                if seg:
+                    out.append(seg)
+                buf = []
+                if ch in ("|", "&") and i + 1 < n and line_s[i + 1] == ch:
+                    i += 2
+                else:
+                    i += 1
+                continue
+            buf.append(ch)
+            i += 1
+        tail = "".join(buf).strip()
+        if tail:
+            out.append(tail)
+    return out
+
+
+def _unwrap_wrapper_tokens(tokens: list[str]) -> tuple[str, list[str]]:
+    """Peel off wrapper executables (env, timeout, nohup, nice, xargs, etc.) to expose the real command."""
+    cur = list(tokens or [])
+    while cur:
+        exe_base = pathlib.PurePath(str(cur[0]).replace("\\", "/")).name
+        exe_stem = _EXE_SUFFIX_RE.sub("", exe_base.lower())
+        if exe_stem not in _CHAIN_WRAPPER_EXES:
+            return exe_stem, cur
+        rest = cur[1:]
+        if exe_stem == "env":
+            # Skip flags and KEY=VAL assignments.
+            idx = 0
+            while idx < len(rest) and (rest[idx].startswith("-") or "=" in rest[idx]):
+                idx += 1
+            cur = rest[idx:]
+        elif exe_stem == "timeout":
+            # Skip flags and the duration argument (e.g. `timeout -k 2 5 sudo id`).
+            idx = 0
+            while idx < len(rest) and rest[idx].startswith("-"):
+                flag = rest[idx]
+                idx += 2 if flag in ("-k", "-s", "--kill-after", "--signal") else 1
+            if idx < len(rest):
+                idx += 1  # duration
+            cur = rest[idx:]
+        elif exe_stem == "nice":
+            idx = 0
+            while idx < len(rest) and rest[idx].startswith("-"):
+                flag = rest[idx]
+                idx += 2 if flag in ("-n", "--adjustment") else 1
+            cur = rest[idx:]
+        elif exe_stem == "stdbuf":
+            idx = 0
+            while idx < len(rest) and rest[idx].startswith("-"):
+                flag = rest[idx]
+                idx += 2 if flag in ("-i", "-o", "-e") else 1
+            cur = rest[idx:]
+        elif exe_stem == "xargs":
+            idx = 0
+            while idx < len(rest) and rest[idx].startswith("-"):
+                flag = rest[idx]
+                idx += 2 if flag in ("-I", "-n", "-P", "-L", "-d", "-E", "-s") else 1
+            cur = rest[idx:]
+        else:
+            idx = 0
+            while idx < len(rest) and rest[idx].startswith("-"):
+                idx += 1
+            cur = rest[idx:]
+    return "", []
+
+
+def _shell_file_mutation_targets(command: str) -> list[str]:
+    """Extract target file/directory paths from shell write commands (cp, mv, touch, sed -i, tar -C, rsync, Copy-Item, Move-Item, Tee-Object)."""
+    targets = list(_shell_redirect_targets(command))
+    for seg in _split_tier3_shell_segments(command):
+        cleaned = _BENIGN_REDIRECT_RE.sub(" ", seg).strip()
+        if not cleaned:
+            continue
+        try:
+            tokens = [t.strip("\"'") for t in shlex.split(cleaned, posix=(os.name != "nt")) if t.strip("\"'")]
+        except ValueError:
+            tokens = [t.strip("\"'") for t in cleaned.split() if t.strip("\"'")]
+        if not tokens:
+            continue
+        exe_stem, eff_tokens = _unwrap_wrapper_tokens(tokens)
+        if not exe_stem or not eff_tokens:
+            continue
+        args = eff_tokens[1:]
+        if exe_stem in ("tee", "tee-object", "set-content", "out-file", "add-content"):
+            j = 0
+            while j < len(args):
+                low_a = args[j].lower()
+                if low_a in ("-filepath", "-path", "-literalpath") and j + 1 < len(args):
+                    targets.append(args[j + 1])
+                    j += 2
+                    continue
+                if args[j].startswith("-"):
+                    j += 1
+                    continue
+                targets.append(args[j])
+                j += 1
+        elif exe_stem in ("cp", "mv", "rsync", "copy-item", "move-item"):
+            dest_flag = None
+            non_flags = []
+            j = 0
+            while j < len(args):
+                low_a = args[j].lower()
+                if low_a in ("-destination", "-t", "--target-directory") and j + 1 < len(args):
+                    dest_flag = args[j + 1]
+                    j += 2
+                    continue
+                if args[j].startswith("-"):
+                    j += 1
+                    continue
+                non_flags.append(args[j])
+                j += 1
+            if dest_flag:
+                targets.append(dest_flag)
+            elif len(non_flags) >= 2:
+                targets.append(non_flags[-1])
+        elif exe_stem in ("touch", "mkdir", "new-item"):
+            j = 0
+            while j < len(args):
+                low_a = args[j].lower()
+                if low_a in ("-path", "-itemtype", "-name", "-m", "-mode") and j + 1 < len(args):
+                    if low_a == "-path":
+                        targets.append(args[j + 1])
+                    j += 2
+                    continue
+                if args[j].startswith("-"):
+                    j += 1
+                    continue
+                targets.append(args[j])
+                j += 1
+        elif exe_stem == "sed":
+            has_inplace = any(a == "-i" or a.startswith("-i") or a.startswith("--in-place") for a in args)
+            if has_inplace:
+                non_flags = [a for a in args if not a.startswith("-")]
+                # Skip the sed expression (first non-flag if -e not used).
+                has_expr_flag = any(a in ("-e", "-f") for a in args)
+                file_args = non_flags if has_expr_flag else non_flags[1:]
+                targets.extend(file_args)
+        elif exe_stem == "tar":
+            j = 0
+            while j < len(args):
+                if args[j] in ("-C", "--directory") and j + 1 < len(args):
+                    targets.append(args[j + 1])
+                    j += 2
+                    continue
+                if args[j].startswith("--directory="):
+                    targets.append(args[j].split("=", 1)[1])
+                j += 1
+    out = []
+    for raw in targets:
+        cleaned = str(raw or "").strip().strip("\"'")
+        if not cleaned or cleaned.replace("\\", "/").lower() in ("/dev/null", "nul", "/dev/stdout", "/dev/stderr"):
+            continue
+        if cleaned not in out:
+            out.append(cleaned)
+    return out
+
+
+def _is_tier3_rule_string(rule: str) -> str:
+    """Return a human reason when ``rule`` is Tier 3 / destructive / unsafe, else ''."""
+    cleaned = str(rule or "").strip()
+    if not cleaned:
+        return ""
+    if is_protected_secret_target(cleaned):
+        return "rules targeting protected secret files are Tier 3"
+    if _is_blanket_or_root_rule(cleaned):
+        return "blanket wildcard or root rules are Tier 3"
+
+    m_file = _FILE_TOOL_CALL_RE.match(cleaned)
+    if m_file:
+        inner = m_file.group(1).strip().replace("\\", "/")
+        if ".." in inner.split("/"):
+            return "rules escaping their directory are Tier 3"
+        return ""
+
+    m_skill = _SKILL_TOOL_CALL_RE.match(cleaned)
+    if m_skill:
+        inner = m_skill.group(1).strip()
+        if not inner or ".." in inner or not _SAFE_SKILL_NAME_RE.match(inner):
+            return "unsafe Skill rules are Tier 3"
+        return ""
+
+    if cleaned.lower().startswith("mcp__"):
+        return ""
+
+    m_shell = re.match(r"^(Bash|PowerShell|run_command)\s*\((.*)\)$", cleaned, re.IGNORECASE)
+    if m_shell:
+        inner = m_shell.group(2).strip()
+        prefix = inner[:-2].strip() if inner.endswith(":*") else inner
+        reason = _tier3_shell_reasons(prefix)
+        if reason:
+            return reason
+        # Reject overly broad single-token interpreter/wrapper/multi-tool rules (e.g. Bash(python:*), Bash(git:*), Bash(find:*)).
+        try:
+            toks = [t.strip("\"'") for t in shlex.split(prefix, posix=True) if t.strip("\"'")]
+        except ValueError:
+            return "unparseable shell rule prefix"
+        if not toks:
+            return "empty shell rule prefix"
+        exe_base = pathlib.PurePath(toks[0].replace("\\", "/")).name
+        exe_stem = _EXE_SUFFIX_RE.sub("", exe_base.lower())
+        if exe_stem in _CHAIN_WRAPPER_EXES:
+            return f"wrapper executable '{exe_stem}' cannot be delegated as a project rule"
+        if len(toks) == 1 and exe_stem in _BROAD_INTERPRETER_OR_WRAPPER_EXES:
+            return f"broad rule for '{exe_stem}' requires a specific safe subcommand"
+        if exe_stem in ("python", "python3", "py") and any(t == "-c" for t in toks[1:]):
+            return "inline python -c rules cannot be delegated"
+        if exe_stem in ("node", "nodejs", "perl", "ruby") and any(t in ("-e", "--eval") for t in toks[1:]):
+            return f"inline {exe_stem} eval rules cannot be delegated"
+        if exe_stem == "deno" and len(toks) >= 2 and toks[1].lower() == "eval":
+            return "deno eval rules cannot be delegated"
+        if exe_stem == "find" and any(t.lower() in _FIND_DANGEROUS_FLAGS for t in toks[1:]):
+            return "find with -delete/-exec cannot be delegated"
+        return ""
+
+    if cleaned.lower().startswith(("webfetch", "skill", "read", "edit", "write", "glob", "grep")):
+        return ""
+    return _tier3_shell_reasons(cleaned)
+
+
+def _tier3_shell_reasons(command: str) -> str:
+    """Return a human reason when a shell command string is destructive/unsafe, else ''."""
+    cmd = str(command or "").strip()
+    if not cmd:
+        return ""
+    low = cmd.lower()
+    if re.search(r"\bgit\s+push\b[^\n]*?(?:--force|--force-with-lease|(?:^|\s)-f(?:\s|$))", low):
+        return "git push --force is Tier 3"
+    if re.search(r"\bgit\s+reset\s+--hard\b", low):
+        return "git reset --hard is Tier 3"
+    if re.search(r"\bgit\s+clean\b[^\n]*?(?:-\w*f|--force)", low):
+        return "git clean -f is Tier 3"
+    for pattern in _CLOUD_MUTATION_PATTERNS:
+        if pattern.search(cmd):
+            return "cloud/production mutation commands are Tier 3"
+    for segment in _split_shell_chain(cmd) or [cmd]:
+        parsed = _parse_shell_segment(segment)
+        if parsed is None:
+            continue
+        _exe_base, exe_stem, _tokens = parsed
+        if exe_stem in _RAW_SHELL_EXES:
+            return "raw shells and eval/iex are Tier 3"
+        if exe_stem in _DESTRUCTIVE_CHAIN_EXES:
+            return "destructive commands are Tier 3"
+    return ""
+
+
+def _project_permission_rule_record(rule_rec: dict) -> dict:
+    return {
+        "id": str(rule_rec.get("id") or ""),
+        "rule": str(rule_rec.get("rule") or ""),
+        "tool_name": str(rule_rec.get("tool_name") or ""),
+        "added_by_thread_id": str(rule_rec.get("added_by_thread_id") or ""),
+        "added_by_tier": str(rule_rec.get("added_by_tier") or ""),
+        "added_by_handle": str(rule_rec.get("added_by_handle") or ""),
+        "reason": str(rule_rec.get("reason") or ""),
+        "created_at": str(rule_rec.get("created_at") or ""),
+    }
+
+
+def add_project_permission_rule(
+    project_id,
+    rule,
+    *,
+    actor_thread_id=None,
+    actor_tier="human",
+    actor_handle="",
+    reason="",
+    projects_dir=None,
+) -> dict:
+    """Add one validated, non-Tier-3 rule to a project's store, with an audit entry."""
+    path = project_permissions_path(project_id, projects_dir=projects_dir)
+    pid = str(project_id or "").strip()
+    clean_rule = validate_rule(rule)
+    tier3_reason = _is_tier3_rule_string(clean_rule)
+    if tier3_reason:
+        raise ValueError(f"Tier 3 rules cannot be delegated to a project: {tier3_reason}")
+
+    now_iso = _now_iso()
+    with _PERMISSIONS_LOCK:
+        data = _load_project_permissions_unlocked(path, pid)
+        existing = next(
+            (r for r in data["rules"] if str(r.get("rule") or "") == clean_rule),
+            None,
+        )
+        if existing is not None:
+            rule_rec = _project_permission_rule_record(existing)
+            duplicate = True
+        else:
+            rule_rec = {
+                "id": "prule_" + uuid.uuid4().hex[:8],
+                "rule": clean_rule,
+                "tool_name": _extract_tool_name_from_rule(clean_rule),
+                "added_by_thread_id": str(actor_thread_id or "").strip(),
+                "added_by_tier": str(actor_tier or "human").strip().lower(),
+                "added_by_handle": str(actor_handle or "").strip().lower(),
+                "reason": str(reason or "").strip()[:300],
+                "created_at": now_iso,
+            }
+            data["rules"].append(rule_rec)
+            duplicate = False
+            data["audit"].append(
+                _normalize_project_audit_entry(
+                    {
+                        "ts": now_iso,
+                        "tier": rule_rec["added_by_tier"] or "human",
+                        "decision": "rule_added",
+                        "tool_name": rule_rec["tool_name"],
+                        "target_summary": clean_rule,
+                        "matched_rule_id": rule_rec["id"],
+                        "matched_preset": "",
+                        "actor_thread_id": rule_rec["added_by_thread_id"],
+                        "actor_tier": rule_rec["added_by_tier"],
+                        "rule_id": rule_rec["id"],
+                        "rule": clean_rule,
+                        "detail": rule_rec["reason"],
+                    }
+                )
+            )
+            data["audit"] = data["audit"][-MAX_PROJECT_PERMISSION_AUDIT:]
+            _atomic_write_json(path, data)
+
+    return {"ok": True, "rule": rule_rec, "duplicate": duplicate, "permissions": data}
+
+
+def revoke_project_permission_rule(
+    project_id,
+    rule_id,
+    *,
+    actor_thread_id=None,
+    actor_tier="human",
+    projects_dir=None,
+) -> dict:
+    """Remove one delegated rule by id, with an audit entry. Raises LookupError when absent."""
+    path = project_permissions_path(project_id, projects_dir=projects_dir)
+    pid = str(project_id or "").strip()
+    target_id = str(rule_id or "").strip()
+    with _PERMISSIONS_LOCK:
+        data = _load_project_permissions_unlocked(path, pid)
+        removed = next((r for r in data["rules"] if str(r.get("id") or "") == target_id), None)
+        if removed is None:
+            raise LookupError("Permission rule not found")
+        data["rules"] = [r for r in data["rules"] if str(r.get("id") or "") != target_id]
+        data["audit"].append(
+            _normalize_project_audit_entry(
+                {
+                    "ts": _now_iso(),
+                    "tier": str(actor_tier or "human").strip().lower(),
+                    "decision": "rule_revoked",
+                    "tool_name": str(removed.get("tool_name") or ""),
+                    "target_summary": str(removed.get("rule") or ""),
+                    "matched_rule_id": target_id,
+                    "actor_thread_id": str(actor_thread_id or "").strip(),
+                    "actor_tier": str(actor_tier or "human").strip().lower(),
+                    "rule_id": target_id,
+                    "rule": str(removed.get("rule") or ""),
+                }
+            )
+        )
+        data["audit"] = data["audit"][-MAX_PROJECT_PERMISSION_AUDIT:]
+        _atomic_write_json(path, data)
+
+    return {"ok": True, "revoked": _project_permission_rule_record(removed), "permissions": data}
+
+
+def _normalize_project_audit_entry(entry) -> dict:
+    src = entry if isinstance(entry, dict) else {}
+    return {
+        "id": str(src.get("id") or ("paud_" + uuid.uuid4().hex[:8])),
+        "ts": str(src.get("ts") or _now_iso()),
+        "tier": str(src.get("tier") or ""),
+        "decision": str(src.get("decision") or ""),
+        "tool_name": str(src.get("tool_name") or ""),
+        "target_summary": str(src.get("target_summary") or "")[:200],
+        "matched_preset": str(src.get("matched_preset") or ""),
+        "matched_rule_id": str(src.get("matched_rule_id") or ""),
+        "session_key": str(src.get("session_key") or ""),
+        "actor_thread_id": str(src.get("actor_thread_id") or ""),
+        "actor_tier": str(src.get("actor_tier") or ""),
+        "rule_id": str(src.get("rule_id") or ""),
+        "rule": str(src.get("rule") or ""),
+        "detail": str(src.get("detail") or "")[:300],
+    }
+
+
+def record_project_permission_audit(project_id, entry, *, projects_dir=None, max_entries=500) -> dict:
+    """Append one normalized audit entry to a project's store (retaining the last ``max_entries``)."""
+    path = project_permissions_path(project_id, projects_dir=projects_dir)
+    pid = str(project_id or "").strip()
+    try:
+        limit = max(1, int(max_entries))
+    except (TypeError, ValueError):
+        limit = MAX_PROJECT_PERMISSION_AUDIT
+    rec = _normalize_project_audit_entry(entry)
+    with _PERMISSIONS_LOCK:
+        data = _load_project_permissions_unlocked(path, pid)
+        data["audit"].append(rec)
+        data["audit"] = data["audit"][-limit:]
+        _atomic_write_json(path, data)
+    return rec
+
+
+_SHELL_COMMAND_KEYS = ("command", "CommandLine", "cmd", "script", "command_line")
+_PATH_INPUT_KEYS = (
+    "file_path", "path", "Path", "TargetFile", "AbsolutePath", "SearchPath",
+    "directory", "notebook_path", "target_path", "output_path",
+)
+
+
+def _extract_shell_command(tool_input) -> str:
+    if isinstance(tool_input, dict):
+        for key in _SHELL_COMMAND_KEYS:
+            val = tool_input.get(key)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+    elif isinstance(tool_input, str):
+        return tool_input.strip()
+    return ""
+
+
+def _extract_primary_path(tool_input) -> str:
+    if isinstance(tool_input, dict):
+        for key in _PATH_INPUT_KEYS:
+            val = tool_input.get(key)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+    elif isinstance(tool_input, str):
+        return tool_input.strip()
+    return ""
+
+
+def _is_shell_tool(tool_name) -> bool:
+    return str(tool_name or "").strip().lower() in _SHELL_TOOLS
+
+
+def _canonical_tool(tool_name) -> str:
+    low = str(tool_name or "").strip().lower()
+    if low in _FILE_TOOL_CANONICAL:
+        return _FILE_TOOL_CANONICAL[low]
+    if low in _WRITE_FILE_TOOLS:
+        return "Write"
+    if low in _READ_FILE_TOOLS:
+        return "Read"
+    if low in _SHELL_TOOLS:
+        return "Bash" if low != "powershell" else "PowerShell"
+    return str(tool_name or "").strip()
+
+
+_SUBSTITUTION_RE = re.compile(r"\$\(([^()]*)\)|`([^`]*)`")
+
+
+def _extract_substitution_contents(command: str) -> list[str]:
+    """Return the raw inner text of every ``$(...)`` / backtick substitution, outermost first."""
+    out = []
+    for match in _SUBSTITUTION_RE.finditer(str(command or "")):
+        inner = match.group(1) or match.group(2) or ""
+        inner = inner.strip()
+        if inner:
+            out.append(inner)
+    return out
+
+
+def _shell_redirect_targets(command: str) -> list[str]:
+    targets = []
+    for match in _SHELL_WRITE_REDIRECT_RE.finditer(command or ""):
+        targets.append(match.group("path"))
+    for match in _SHELL_WRITE_CMDLET_RE.finditer(command or ""):
+        targets.append(match.group("path"))
+    out = []
+    for raw in targets:
+        cleaned = raw.strip().strip("\"'")
+        if not cleaned:
+            continue
+        if cleaned.replace("\\", "/").lower() in ("/dev/null", "nul", "/dev/stdout", "/dev/stderr"):
+            continue
+        out.append(cleaned)
+    return out
+
+
+def _tier3_shell_escalation_reasons(
+    command: str,
+    *,
+    project=None,
+    cwd=None,
+    blocked_path="",
+) -> list[str]:
+    reasons = []
+    cmd = str(command or "").strip()
+    if not cmd:
+        return reasons
+
+    # 1. Destructive executables anywhere in the chain (including across \n, &, and wrapper exes like timeout/env/xargs).
+    for segment in _split_tier3_shell_segments(cmd):
+        cleaned_seg = _BENIGN_REDIRECT_RE.sub(" ", segment).strip()
+        try:
+            raw_tokens = [t.strip("\"'") for t in shlex.split(cleaned_seg, posix=(os.name != "nt")) if t.strip("\"'")]
+        except ValueError:
+            raw_tokens = [t.strip("\"'") for t in cleaned_seg.split() if t.strip("\"'")]
+        if not raw_tokens:
+            continue
+        exe_stem, eff_tokens = _unwrap_wrapper_tokens(raw_tokens)
+        if exe_stem in _DESTRUCTIVE_CHAIN_EXES:
+            reasons.append(f"destructive command '{exe_stem}' requires human approval")
+        elif exe_stem in _RAW_SHELL_EXES:
+            reasons.append(f"raw shell '{exe_stem}' requires human approval")
+        elif exe_stem == "find" and any(str(t).strip().lower() in _FIND_DANGEROUS_FLAGS for t in eff_tokens[1:]):
+            reasons.append("find with -delete/-exec requires human approval")
+        elif exe_stem in ("python", "python3", "py") and any(t == "-c" for t in eff_tokens[1:]):
+            if re.search(r"\b(?:os\.system|subprocess|shutil\.rmtree|open\s*\()", segment, re.IGNORECASE):
+                reasons.append("python -c with filesystem or subprocess execution requires human approval")
+
+    # 2. Force-push / hard reset / forced clean.
+    low = cmd.lower()
+    if re.search(r"\bgit\s+push\b[^\n]*?(?:--force-with-lease|--force|(?:^|\s)-f(?:\s|$))", low):
+        reasons.append("git push --force requires human approval")
+    if re.search(r"\bgit\s+reset\s+--hard\b", low):
+        reasons.append("git reset --hard requires human approval")
+    if re.search(r"\bgit\s+clean\b[^\n]*?(?:-\w*f|--force)", low):
+        reasons.append("git clean -f requires human approval")
+
+    # 3. Cloud / production / billing / account mutations.
+    for pattern in _CLOUD_MUTATION_PATTERNS:
+        if pattern.search(cmd):
+            reasons.append("cloud or production mutation requires human approval")
+            break
+
+    # 4. Raw shells, command substitution, eval/iex.
+    if _RAW_SHELL_WRAPPER_RE.search(cmd):
+        reasons.append("raw shell wrapper (bash -c / sh -c / powershell -c / cmd /c) requires human approval")
+    if _EVAL_TOKENS_RE.search(cmd):
+        reasons.append("eval/iex execution requires human approval")
+    if _SHELL_SUBSTITUTION_RE.search(cmd):
+        for inner in _extract_substitution_contents(cmd):
+            for segment in _split_tier3_shell_segments(inner):
+                cleaned_inner = _BENIGN_REDIRECT_RE.sub(" ", segment).strip()
+                try:
+                    itoks = [t.strip("\"'") for t in shlex.split(cleaned_inner, posix=(os.name != "nt")) if t.strip("\"'")]
+                except ValueError:
+                    itoks = [t.strip("\"'") for t in cleaned_inner.split() if t.strip("\"'")]
+                if not itoks:
+                    continue
+                exe_stem, _ = _unwrap_wrapper_tokens(itoks)
+                if exe_stem in _DESTRUCTIVE_CHAIN_EXES or exe_stem in _RAW_SHELL_EXES:
+                    reasons.append("command substitution running destructive commands requires human approval")
+                    break
+            else:
+                continue
+            break
+
+    # 5. Output redirection or shell file mutation (cp/mv/touch/sed -i/tar -C/rsync/Tee-Object) outside the project write fence.
+    if project is not None:
+        for target in _shell_file_mutation_targets(cmd):
+            if not evaluate_project_path_fence(project, target, is_write=True, cwd=cwd)["allowed"]:
+                reasons.append(f"shell write outside the project fence ('{target}') requires human approval")
+                break
+
+    # 6. Explicit blocked_path / decision_reason carrying an out-of-fence write.
+    for extra in (blocked_path,):
+        text = str(extra or "").strip()
+        if not text or project is None:
+            continue
+        if evaluate_project_path_fence(project, text, is_write=True, cwd=cwd)["allowed"]:
+            continue
+        reasons.append(f"target '{text}' is outside the project write fence")
+        break
+
+    # Deduplicate while preserving order.
+    out = []
+    for reason in reasons:
+        if reason not in out:
+            out.append(reason)
+    return out
+
+
+def is_tier3_escalation(
+    tool_name,
+    tool_input,
+    *,
+    project=None,
+    cwd=None,
+    blocked_path="",
+    decision_reason="",
+    is_safety_check=False,
+    protected_blocked=False,
+) -> list[str]:
+    """Return human-readable Tier 3 reasons; an empty list means the request is not Tier 3."""
+    reasons = []
+    raw_tool = str(tool_name or "").strip()
+    low_tool = raw_tool.lower()
+
+    nested = []
+    if isinstance(tool_input, (dict, list, tuple, set)):
+        _collect_nested_strings(tool_input, nested)
+    elif isinstance(tool_input, str) and tool_input.strip():
+        nested = [tool_input.strip()]
+
+    # (a) Protected secrets, anywhere.
+    if protected_blocked:
+        reasons.append("protected secret target requires human approval")
+    else:
+        for text in [blocked_path, decision_reason, _extract_primary_path(tool_input)] + nested:
+            if isinstance(text, str) and is_protected_secret_target(text):
+                reasons.append("protected secret target requires human approval")
+                break
+
+    # (b) Safety-check escalations are always human-only.
+    if is_safety_check:
+        reasons.append("safety-check escalation requires human approval")
+
+    # (c) Writes outside the project write fence.
+    if project is not None and low_tool in _WRITE_FILE_TOOLS:
+        target = _extract_primary_path(tool_input) or str(blocked_path or "").strip()
+        if target:
+            fence = evaluate_project_path_fence(project, target, is_write=True, cwd=cwd)
+            if not fence["allowed"]:
+                reasons.append(f"write outside the project fence ('{target}') requires human approval")
+
+    # (d) Shell tools with destructive / external-impact commands.
+    if low_tool in _SHELL_TOOLS or (not raw_tool and isinstance(tool_input, dict) and _extract_shell_command(tool_input)):
+        command = _extract_shell_command(tool_input)
+        reasons.extend(_tier3_shell_escalation_reasons(command, project=project, cwd=cwd))
+
+    # Shell redirection in a non-shell tool_input is still an external-impact write.
+    if project is not None and low_tool not in _SHELL_TOOLS:
+        for text in nested:
+            if not isinstance(text, str) or not text.strip():
+                continue
+            if _SHELL_WRITE_REDIRECT_RE.search(text):
+                reasons.extend(_tier3_shell_escalation_reasons(text, project=project, cwd=cwd))
+                break
+
+    out = []
+    for reason in reasons:
+        if reason and reason not in out:
+            out.append(reason)
+    return out
+
+
+def _iter_effective_segments(parsed_segments):
+    """Yield ``(index, parsed)`` skipping ``cd``/``pushd`` preludes that precede another segment."""
+    for idx, parsed in enumerate(parsed_segments):
+        if parsed[1] in _CHAIN_PRELUDE_EXES and idx + 1 < len(parsed_segments):
+            continue
+        yield idx, parsed
+
+
+def _parse_preset_segments(command: str, *, posix_mode: bool = True):
+    segments = _split_shell_chain(str(command or ""))
+    if not segments:
+        return None
+    out = []
+    for segment in segments:
+        parsed = _parse_shell_segment(segment, posix_mode=posix_mode)
+        if parsed is None:
+            return None
+        out.append(parsed)
+    return out
+
+
+def _shell_prelude_ok(parsed_segments, project, cwd) -> bool:
+    """Every ``cd``/``pushd`` prelude must target an existing in-fence directory."""
+    for idx, (_exe_base, exe_stem, tokens) in enumerate(parsed_segments):
+        if idx + 1 >= len(parsed_segments) or exe_stem not in _CHAIN_PRELUDE_EXES:
+            continue
+        target = str(tokens[1]).strip() if len(tokens) > 1 else ""
+        if not target:
+            return False
+        if not evaluate_project_path_fence(project, target, is_write=True, cwd=cwd)["allowed"]:
+            return False
+    return True
+
+
+def _preset_match_git_local(parsed_segments, *, project=None, cwd=None) -> bool:
+    effective = [p for _i, p in _iter_effective_segments(parsed_segments)]
+    if not effective:
+        return False
+    for _exe_base, exe_stem, tokens in effective:
+        if exe_stem != "git":
+            return False
+        sub = str(tokens[1]).strip().lower() if len(tokens) > 1 else ""
+        if not sub or sub in _GIT_DANGEROUS_SUBCOMMANDS or sub not in _GIT_SAFE_SUBCOMMANDS:
+            return False
+        if sub == "stash" and (len(tokens) < 3 or str(tokens[2]).strip().lower() != "list"):
+            return False
+        if sub == "worktree":
+            wt_action = str(tokens[2]).strip().lower() if len(tokens) > 2 else ""
+            if wt_action == "list":
+                pass
+            elif wt_action == "add":
+                wt_paths = [str(t).strip() for t in tokens[3:] if str(t).strip() and not str(t).strip().startswith("-")]
+                if not wt_paths or project is None:
+                    return False
+                if not evaluate_project_path_fence(project, wt_paths[0], is_write=True, cwd=cwd)["allowed"]:
+                    return False
+            else:
+                return False
+        if _GIT_DANGEROUS_FLAGS_RE.search(" ".join(str(t) for t in tokens[1:])):
+            return False
+    return True
+
+
+def _preset_match_python_dev(parsed_segments, *, project=None, cwd=None) -> bool:
+    effective = [p for _i, p in _iter_effective_segments(parsed_segments)]
+    if not effective:
+        return False
+    for _exe_base, exe_stem, tokens in effective:
+        if exe_stem in _DIRECT_PYTHON_TOOLS:
+            continue
+        if exe_stem not in _PYTHON_EXES:
+            return False
+        if len(tokens) >= 3 and str(tokens[1]).strip() == "-m" and str(tokens[2]).strip() in _PYTHON_MODULES:
+            continue
+        if len(tokens) >= 2 and re.fullmatch(r"(?:\.[/\\])?scripts[/\\]check\.py", str(tokens[1]).strip(), re.IGNORECASE):
+            continue
+        return False
+    return True
+
+
+def _preset_match_web_deno_node(parsed_segments, *, project=None, cwd=None) -> bool:
+    effective = [p for _i, p in _iter_effective_segments(parsed_segments)]
+    if not effective:
+        return False
+    for _exe_base, exe_stem, tokens in effective:
+        sub = str(tokens[1]).strip().lower() if len(tokens) > 1 else ""
+        if exe_stem in _DENO_EXES:
+            if sub not in _DENO_SUBCOMMANDS:
+                return False
+            if sub == "fmt" and not any(str(t).strip() == "--check" for t in tokens[2:]):
+                return False
+        elif exe_stem == "npm":
+            if sub == "test":
+                continue
+            if sub == "run" and len(tokens) >= 3 and str(tokens[2]).strip().lower() == "test":
+                continue
+            return False
+        elif exe_stem == "npx":
+            if sub not in _NPX_TEST_EXES:
+                return False
+        elif exe_stem in _NODE_TEST_EXES:
+            continue
+        else:
+            return False
+    return True
+
+
+def _preset_match_go_dev(parsed_segments, *, project=None, cwd=None) -> bool:
+    effective = [p for _i, p in _iter_effective_segments(parsed_segments)]
+    if not effective:
+        return False
+    for _exe_base, exe_stem, tokens in effective:
+        if exe_stem != "go":
+            return False
+        sub = str(tokens[1]).strip().lower() if len(tokens) > 1 else ""
+        if sub not in _GO_SUBCOMMANDS:
+            return False
+    return True
+
+
+def _preset_match_shell_inspect(parsed_segments, *, project=None, cwd=None) -> bool:
+    effective = [p for _i, p in _iter_effective_segments(parsed_segments)]
+    if not effective:
+        return False
+    for _exe_base, exe_stem, tokens in effective:
+        if exe_stem not in _INSPECT_EXES:
+            return False
+        if exe_stem == "find":
+            if any(str(t).strip().lower() in _FIND_DANGEROUS_FLAGS for t in tokens[1:]):
+                return False
+        if project is None:
+            continue
+        for tok in tokens[1:]:
+            text = str(tok).strip().strip("\"'")
+            if not text or text.startswith("-"):
+                continue
+            if not evaluate_project_path_fence(project, text, is_write=False, cwd=cwd)["allowed"]:
+                return False
+    return True
+
+
+_PRESET_MATCHERS = {
+    "git-local": _preset_match_git_local,
+    "python-dev": _preset_match_python_dev,
+    "web-deno-node": _preset_match_web_deno_node,
+    "go-dev": _preset_match_go_dev,
+    "shell-inspect": _preset_match_shell_inspect,
+}
+
+
+def _match_enabled_preset(parsed_segments, presets, *, project=None, cwd=None) -> str:
+    """Return the first enabled preset that matches every segment, else ''."""
+    if not parsed_segments:
+        return ""
+    for name in ("git-local", "python-dev", "web-deno-node", "go-dev", "shell-inspect"):
+        if name not in presets:
+            continue
+        matcher = _PRESET_MATCHERS.get(name)
+        if matcher is not None and matcher(parsed_segments, project=project, cwd=cwd):
+            return name
+    return ""
+
+
+def _norm_shell_token(tok) -> str:
+    text = str(tok or "").strip().strip("\"'").replace("\\", "/")
+    for suffix in (".exe", ".cmd", ".bat", ".com", ".ps1"):
+        if text.lower().endswith(suffix):
+            text = text[: -len(suffix)]
+            break
+    return text.lower() if os.name == "nt" else text
+
+
+def _segment_matches_shell_prefix(tokens, prefix_tokens) -> bool:
+    """Match a segment against a ``Bash(prefix:*)`` rule using exact token equality."""
+    if not prefix_tokens or len(tokens) < len(prefix_tokens):
+        return False
+    for i, prefix_tok in enumerate(prefix_tokens):
+        seg_tok = _norm_shell_token(tokens[i])
+        want = _norm_shell_token(prefix_tok)
+        if seg_tok != want:
+            return False
+    return True
+
+
+def _shell_rule_prefix(rule: str):
+    """Parse ``Bash(git status:*)`` into (tool_name, prefix_tokens); None when not a shell rule."""
+    m = re.match(r"^(Bash|PowerShell|run_command)\s*\((.*)\)$", str(rule or "").strip(), re.IGNORECASE)
+    if not m:
+        return None
+    inner = m.group(2).strip()
+    if inner.endswith(":*"):
+        inner = inner[:-2].strip()
+    if not inner:
+        return None
+    try:
+        prefix_tokens = [t for t in shlex.split(inner, posix=True) if str(t).strip()]
+    except ValueError:
+        return None
+    if not prefix_tokens:
+        return None
+    return m.group(1), prefix_tokens
+
+
+def _file_rule_dir(rule: str):
+    """Parse ``Read(dir/**)`` into (tool_name, dir_path); None when not a file rule."""
+    text = str(rule or "").strip()
+    m = _FILE_TOOL_CALL_RE.match(text)
+    if not m:
+        return None
+    tool_head = text.split("(", 1)[0].strip()
+    rule_tool = _FILE_TOOL_CANONICAL.get(tool_head.lower(), tool_head)
+    inner = m.group(1).strip().replace("\\", "/")
+    for suffix in ("/**", "/*"):
+        if inner.endswith(suffix):
+            inner = inner[: -len(suffix)]
+            break
+    if not inner or not rule_tool:
+        return None
+    return rule_tool, inner
+
+
+def _file_rule_matches(rule: str, canonical_tool: str, target: str, project, cwd, *, is_write: bool) -> bool:
+    parsed = _file_rule_dir(rule)
+    if parsed is None or not target:
+        return False
+    rule_tool, rule_dir = parsed
+    if rule_tool.lower() != canonical_tool.lower():
+        return False
+    resolved = _resolve_fence_path(target, cwd=cwd, project=project)
+    if not _path_within(resolved, rule_dir):
+        return False
+    return evaluate_project_path_fence(project, str(resolved), is_write=is_write, cwd=cwd)["allowed"]
+
+
+def _skill_rule_matches(rule: str, tool_input) -> bool:
+    m = _SKILL_TOOL_CALL_RE.match(str(rule or "").strip())
+    if not m:
+        return False
+    rule_name = m.group(1).strip().lstrip("/")
+    name = ""
+    if isinstance(tool_input, dict):
+        for key in ("skill", "skill_name", "name"):
+            val = tool_input.get(key)
+            if isinstance(val, str) and val.strip():
+                name = val.strip().lstrip("/")
+                break
+    elif isinstance(tool_input, str):
+        name = tool_input.strip().lstrip("/")
+    if not name:
+        return False
+    if rule_name.endswith(":*"):
+        return name == rule_name[:-2] or name.startswith(rule_name[:-1])
+    return name == rule_name
+
+
+def _shell_rules_for_tool(rules, canonical_tool: str):
+    out = []
+    for rule in rules:
+        parsed = _shell_rule_prefix(rule.get("rule"))
+        if parsed is None:
+            continue
+        rule_tool, prefix_tokens = parsed
+        if rule_tool.lower() != canonical_tool.lower():
+            continue
+        out.append((rule, prefix_tokens))
+    return out
+
+
+def evaluate_project_permission(
+    project,
+    tool_name,
+    tool_input,
+    *,
+    cwd=None,
+    blocked_path="",
+    decision_reason="",
+    is_safety_check=False,
+    protected_blocked=False,
+    projects_dir=None,
+) -> dict:
+    """Classify a request as Tier 1 (auto-approve), Tier 2 (delegated) or Tier 3 (human-only)."""
+    proj = project if isinstance(project, dict) and project else None
+    raw_tool = str(tool_name or "").strip()
+    canonical = _canonical_tool(raw_tool)
+
+    def _result(tier, decision, reason, preset=None, rule_rec=None, tier3=None):
+        return {
+            "tier": tier,
+            "decision": decision,
+            "reason": reason,
+            "matched_preset": preset,
+            "matched_rule_id": str(rule_rec.get("id") or "") if rule_rec else None,
+            "matched_rule": str(rule_rec.get("rule") or "") if rule_rec else None,
+            "tier3_reasons": list(tier3 or []),
+        }
+
+    tier3_reasons = is_tier3_escalation(
+        raw_tool,
+        tool_input,
+        project=proj,
+        cwd=cwd,
+        blocked_path=blocked_path,
+        decision_reason=decision_reason,
+        is_safety_check=is_safety_check,
+        protected_blocked=protected_blocked,
+    )
+    if tier3_reasons:
+        return _result(3, "human_only", "; ".join(tier3_reasons), tier3=tier3_reasons)
+
+    tier2 = _result(2, "delegate", "Novel non-dangerous request requires delegated approval")
+    if proj is None or not str(proj.get("root_cwd") or proj.get("cwd") or "").strip():
+        return tier2
+    if cwd and not evaluate_project_path_fence(proj, cwd, is_write=True, cwd=cwd)["allowed"]:
+        return tier2
+
+    rules = []
+    pid = str(proj.get("id") or "").strip()
+    if pid:
+        try:
+            rules = [r for r in (load_project_permissions(pid, projects_dir=projects_dir).get("rules") or []) if isinstance(r, dict)]
+        except (ValueError, OSError):
+            rules = []
+
+    presets = set()
+    delegation = proj.get("permission_delegation")
+    if isinstance(delegation, dict):
+        raw_presets = delegation.get("presets")
+        if isinstance(raw_presets, (list, tuple)):
+            presets = {str(p).strip() for p in raw_presets if str(p).strip() in _VALID_PROJECT_PRESETS}
+
+    # --- Shell tools ---------------------------------------------------------
+    if raw_tool.lower() in _SHELL_TOOLS:
+        command = _extract_shell_command(tool_input)
+        posix_mode = raw_tool.lower() != "powershell"
+        parsed_segments = _parse_preset_segments(command, posix_mode=posix_mode)
+        if not parsed_segments or not _shell_prelude_ok(parsed_segments, proj, cwd):
+            return tier2
+
+        shell_rules = _shell_rules_for_tool(rules, canonical)
+        effective = [p for _i, p in _iter_effective_segments(parsed_segments)]
+        if not effective:
+            return tier2
+        first_rule = None
+        first_preset = ""
+        for _exe_base, _exe_stem, tokens in effective:
+            segment_rule = None
+            for rule, prefix_tokens in shell_rules:
+                if _segment_matches_shell_prefix(tokens, prefix_tokens):
+                    segment_rule = rule
+                    break
+            if segment_rule is None:
+                seg_preset = _match_enabled_preset([(_exe_base, _exe_stem, tokens)], presets, project=proj, cwd=cwd)
+                if not seg_preset:
+                    return tier2
+                if not first_preset:
+                    first_preset = seg_preset
+                continue
+            if first_rule is None:
+                first_rule = segment_rule
+        if first_rule is not None:
+            return _result(
+                1,
+                "auto_approve",
+                f"matches project rule {first_rule.get('rule')}",
+                rule_rec=first_rule,
+            )
+        if first_preset:
+            return _result(1, "auto_approve", f"matches enabled project preset '{first_preset}'", preset=first_preset)
+        return tier2
+
+    # --- File tools ----------------------------------------------------------
+    if canonical in ("Read", "Glob", "Grep", "Edit", "Write"):
+        is_write = canonical in ("Edit", "Write")
+        target = _extract_primary_path(tool_input) or str(blocked_path or "").strip()
+        if target:
+            for rule in rules:
+                if _file_rule_matches(rule.get("rule"), canonical, target, proj, cwd, is_write=is_write):
+                    return _result(
+                        1,
+                        "auto_approve",
+                        f"matches project rule {rule.get('rule')}",
+                        rule_rec=rule,
+                    )
+        if canonical in ("Read", "Glob", "Grep") and "shell-inspect" in presets and target:
+            if evaluate_project_path_fence(proj, target, is_write=False, cwd=cwd)["allowed"]:
+                return _result(
+                    1,
+                    "auto_approve",
+                    "read inside the project fence via 'shell-inspect'",
+                    preset="shell-inspect",
+                )
+        return tier2
+
+    # --- Skill / MCP tools ---------------------------------------------------
+    if canonical.lower() == "skill":
+        for rule in rules:
+            if _skill_rule_matches(rule.get("rule"), tool_input):
+                return _result(1, "auto_approve", f"matches project rule {rule.get('rule')}", rule_rec=rule)
+        return tier2
+
+    if raw_tool.lower().startswith("mcp__"):
+        for rule in rules:
+            if str(rule.get("rule") or "").strip().lower() == raw_tool.lower():
+                return _result(1, "auto_approve", f"matches project rule {rule.get('rule')}", rule_rec=rule)
+        return tier2
+
+    return tier2
+
+
+def can_agent_approve_project_request(project, caller, pending_entry, *, action="allow_once") -> tuple:
+    """Decide whether ``caller`` may answer an approval request; returns (ok, code, message)."""
+    caller_d = caller if isinstance(caller, dict) else {}
+    entry = pending_entry if isinstance(pending_entry, dict) else {}
+    tier = str(caller_d.get("tier") or "").strip().lower()
+    kind = str(caller_d.get("kind") or "").strip().lower()
+
+    if tier == "pup":
+        return (False, "pup_approval_denied", "Pups cannot approve or deny permission requests")
+    if kind == "human" or tier == "human":
+        return (True, "ok", "")
+
+    entry_tier = entry.get("permission_tier")
+    try:
+        entry_tier = int(entry_tier)
+    except (TypeError, ValueError):
+        entry_tier = None
+    is_tier3 = bool(
+        entry.get("human_only")
+        or entry_tier == 3
+        or entry.get("protected_blocked")
+        or entry.get("is_safety_check")
+    )
+    if is_tier3 and str(action or "").strip().lower() in ("allow_once", "allow_for_project", "allow_save"):
+        return (
+            False,
+            "human_approval_required",
+            "Tier 3 safety/secret/out-of-fence requests require Human/CEO approval",
+        )
+
+    if not isinstance(project, dict) or str(caller_d.get("project_id") or "") != str(project.get("id") or ""):
+        return (False, "cross_project_denied", "Approver does not belong to the target thread's project")
+
+    delegation = project.get("permission_delegation")
+    if not isinstance(delegation, dict):
+        delegation = {}
+    mode = str(delegation.get("mode") or "beta_delegated").strip().lower()
+    if mode == "human_only":
+        return (False, "human_approval_required", "Project permission delegation is set to human_only")
+    if mode == "alpha_auto" and tier != "alpha":
+        return (False, "alpha_approval_required", "Only Project Alpha or Human may approve in alpha_auto mode")
+    if mode == "beta_delegated" and tier == "beta":
+        delegated = delegation.get("delegated_betas", "all_project_betas")
+        if delegated != "all_project_betas":
+            if isinstance(delegated, (list, tuple, set)):
+                allowed = {str(a).strip() for a in delegated if str(a).strip()}
+            else:
+                allowed = {str(delegated).strip()} if str(delegated).strip() else set()
+            if str(caller_d.get("thread_id") or "").strip() not in allowed:
+                return (
+                    False,
+                    "beta_not_delegated",
+                    "This Beta thread is not in project.permission_delegation.delegated_betas",
+                )
+    return (True, "ok", "")
+
+
 __all__ = [
     "AGY_USER_SETTINGS_PATH",
     "ALLOWED_PERMISSION_MODES",
     "CLAUDE_CLI_PERMISSION_MODES",
     "CLAUDE_USER_SETTINGS_PATH",
     "MAX_DIR_LEN",
+    "MAX_PROJECT_PERMISSION_AUDIT",
     "MAX_RULE_LEN",
+    "PROJECT_PERMISSIONS_SCHEMA_VERSION",
+    "PROJECT_PERMISSION_PRESETS",
     "PROTECTED_DENY_PATTERNS",
     "VALID_SCOPES",
     "VALID_TARGETS",
     "add_permission",
+    "add_project_permission_rule",
     "build_merged_permissions_settings",
+    "can_agent_approve_project_request",
+    "evaluate_project_path_fence",
+    "evaluate_project_permission",
     "get_effective_additional_dirs",
     "get_permissions_fingerprint",
     "get_permissions_snapshot",
     "is_permission_denial_text",
     "is_protected_secret_target",
+    "is_tier3_escalation",
+    "load_project_permissions",
     "normalize_claude_cli_permission_mode",
+    "project_permissions_path",
+    "record_project_permission_audit",
     "remove_permission",
+    "revoke_project_permission_rule",
     "strip_ansi",
     "suggest_denial_fix",
     "validate_directory",

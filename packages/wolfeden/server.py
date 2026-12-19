@@ -28,6 +28,7 @@ import os
 import pathlib
 import queue
 import re
+import secrets
 import shutil
 import signal
 import sqlite3
@@ -608,6 +609,208 @@ def _aliases_for_canonical(canonical_tid):
     """Return all known alias thread ids currently mapped to canonical_tid."""
     with _ALIAS_MAP_LOCK:
         return [alias for alias, canon in _ALIAS_TO_CANONICAL.items() if canon == canonical_tid and alias != canonical_tid]
+
+
+# --- runtime thread tokens (bearer auth for agent callers) ------------------------------------
+
+RUNTIME_TOKENS_PATH = pathlib.Path.home() / ".wolfepack" / "runtime-tokens.json"
+_THREAD_TOKENS_LOCK = threading.RLock()
+_THREAD_TOKENS = {}  # token -> {thread_id, tier, project_id, alpha_handle, created_at, updated_at}
+_THREAD_TO_TOKEN = {}  # thread_id -> token
+_THREAD_TOKENS_LOADED_PATH = None
+
+
+def _runtime_tokens_path():
+    """Resolve the runtime-token store path (WOLFEPACK_RUNTIME_TOKENS_PATH env > default)."""
+    override = str(os.environ.get("WOLFEPACK_RUNTIME_TOKENS_PATH") or "").strip()
+    if override:
+        return pathlib.Path(override)
+    return pathlib.Path(RUNTIME_TOKENS_PATH)
+
+
+def _reset_runtime_tokens_cache():
+    """Drop the in-memory token caches (hermetic tests / path switches)."""
+    global _THREAD_TOKENS_LOADED_PATH
+    with _THREAD_TOKENS_LOCK:
+        _THREAD_TOKENS.clear()
+        _THREAD_TO_TOKEN.clear()
+        _THREAD_TOKENS_LOADED_PATH = None
+
+
+def _load_runtime_tokens_unlocked(target_path):
+    global _THREAD_TOKENS_LOADED_PATH
+    path_str = str(pathlib.Path(target_path).resolve())
+    if _THREAD_TOKENS_LOADED_PATH == path_str:
+        return
+    _THREAD_TOKENS.clear()
+    _THREAD_TO_TOKEN.clear()
+    _THREAD_TOKENS_LOADED_PATH = path_str
+    try:
+        raw = pathlib.Path(target_path).read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        return
+    if not isinstance(parsed, dict):
+        return
+    tokens = parsed.get("tokens")
+    if not isinstance(tokens, dict):
+        return
+    for token, rec in tokens.items():
+        if not isinstance(token, str) or not token or not isinstance(rec, dict):
+            continue
+        tid = _validate_thread_id(str(rec.get("thread_id") or ""))
+        if not tid:
+            continue
+        rec_copy = {
+            "thread_id": tid,
+            "tier": str(rec.get("tier") or "pup").strip().lower(),
+            "project_id": str(rec.get("project_id") or "").strip(),
+            "alpha_handle": str(rec.get("alpha_handle") or "").strip(),
+            "created_at": str(rec.get("created_at") or ""),
+            "updated_at": str(rec.get("updated_at") or ""),
+        }
+        _THREAD_TOKENS[token] = rec_copy
+        _THREAD_TO_TOKEN[tid] = token
+
+
+def _persist_runtime_tokens_unlocked(target_path):
+    """Atomically write the token store (temp file + os.replace, UTF-8 LF, 0600 on POSIX)."""
+    target = pathlib.Path(target_path)
+    payload = {
+        "version": 1,
+        "tokens": {
+            token: dict(rec)
+            for token, rec in _THREAD_TOKENS.items()
+            if isinstance(token, str) and token
+        },
+    }
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=target.name + ".", suffix=".tmp", dir=str(target.parent))
+    tmp_path = pathlib.Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
+        if os.name != "nt":
+            try:
+                os.chmod(tmp_path, 0o600)
+            except OSError:
+                pass
+        os.replace(str(tmp_path), str(target))
+    except BaseException:
+        try:
+            tmp_path.unlink()
+        except OSError:
+            pass
+        raise
+
+
+def _issue_thread_token(thread_id, *, project_id=None, tier=None, alpha_handle=None):
+    """Issue (or reuse) the runtime bearer token for a thread id and persist it."""
+    tid = _validate_thread_id(str(thread_id or ""))
+    if not tid:
+        raise ValueError("invalid thread_id")
+    now_iso = _iso(_utcnow())
+    with _THREAD_TOKENS_LOCK:
+        _load_runtime_tokens_unlocked(_runtime_tokens_path())
+        existing_token = _THREAD_TO_TOKEN.get(tid)
+        if existing_token:
+            token = existing_token
+            rec = _THREAD_TOKENS[token]
+        else:
+            token = secrets.token_hex(32)
+            rec = {
+                "thread_id": tid,
+                "tier": "pup",
+                "project_id": "",
+                "alpha_handle": "",
+                "created_at": now_iso,
+                "updated_at": now_iso,
+            }
+            _THREAD_TOKENS[token] = rec
+            _THREAD_TO_TOKEN[tid] = token
+        if project_id is not None and str(project_id).strip() != rec["project_id"]:
+            rec["project_id"] = str(project_id).strip()
+            rec["updated_at"] = now_iso
+        if tier is not None and str(tier).strip().lower() != rec["tier"]:
+            rec["tier"] = str(tier).strip().lower()
+            rec["updated_at"] = now_iso
+        if alpha_handle is not None and str(alpha_handle).strip() != rec["alpha_handle"]:
+            rec["alpha_handle"] = str(alpha_handle).strip()
+            rec["updated_at"] = now_iso
+        try:
+            _persist_runtime_tokens_unlocked(_runtime_tokens_path())
+        except OSError:
+            pass
+        return token
+
+
+def _lookup_thread_token(token):
+    """Return a shallow copy of a token record, or None when unknown."""
+    clean = str(token or "").strip()
+    if not clean:
+        return None
+    with _THREAD_TOKENS_LOCK:
+        _load_runtime_tokens_unlocked(_runtime_tokens_path())
+        matched = None
+        for known in _THREAD_TOKENS:
+            if secrets.compare_digest(known, clean):
+                matched = known
+                break
+        if matched is None:
+            return None
+        return dict(_THREAD_TOKENS[matched])
+
+
+def _resolve_thread_authoritative_identity(tid):
+    """Resolve (tier, project_id, alpha_handle) for a thread id from projects state and harness meta.
+
+    Fails closed: an unknown thread defaults to tier "pup", never to "human".
+    """
+    tier = ""
+    project_id = ""
+    alpha_handle = ""
+    with _THREAD_TOKENS_LOCK:
+        _load_runtime_tokens_unlocked(_runtime_tokens_path())
+        tok = _THREAD_TO_TOKEN.get(tid)
+        if tok:
+            rec = _THREAD_TOKENS[tok]
+            tier = rec["tier"]
+            project_id = rec["project_id"]
+            alpha_handle = rec["alpha_handle"]
+    st = _projects.load_projects_state()
+    t_proj = st.get("thread_projects") or {}
+    mapped_pid = str(t_proj.get(tid) or "").strip()
+    for proj in st.get("projects") or []:
+        if not isinstance(proj, dict):
+            continue
+        if str(proj.get("lead_thread_id") or "").strip() == tid:
+            tier = "alpha"
+            alpha_handle = str(proj.get("lead_alpha_handle") or "").strip()
+            if not mapped_pid:
+                mapped_pid = str(proj.get("id") or "").strip()
+            break
+    if mapped_pid:
+        project_id = mapped_pid
+    if not tier or not project_id:
+        run_id = tid.split(":", 1)[1] if ":" in tid else ""
+        if tid.startswith("harness:") and run_id:
+            meta_path, _ = _find_harness_files(run_id)
+            try:
+                if meta_path.is_file():
+                    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                    if isinstance(meta, dict):
+                        if not tier:
+                            tier = str(meta.get("role") or "").strip().lower()
+                        if not project_id:
+                            project_id = str(meta.get("project_id") or "").strip()
+            except (OSError, ValueError):
+                pass
+    if not tier:
+        tier = "pup"
+    return tier, project_id, alpha_handle
 
 
 class _SidebarSseHub:
@@ -3518,6 +3721,49 @@ def _session_project_id(sess, thread_projects):
             if pid:
                 return pid
     return None
+
+
+def _resolve_session_project_id(session_or_id, thread_projects=None):
+    """Resolve which project a session belongs to (thread_projects map > session.project_id > harness meta)."""
+    if isinstance(session_or_id, dict):
+        sess = session_or_id
+        tid = str(sess.get("id") or "").strip()
+        if thread_projects is None:
+            try:
+                thread_projects = (_projects.load_projects_state() or {}).get("thread_projects") or {}
+            except (OSError, ValueError, LookupError):
+                thread_projects = {}
+        if isinstance(thread_projects, dict) and thread_projects:
+            pid = _session_project_id(sess, thread_projects)
+            if pid:
+                return str(pid).strip()
+        pid = str(sess.get("project_id") or "").strip()
+        if pid:
+            return pid
+    else:
+        tid = str(session_or_id or "").strip()
+        if not tid:
+            return ""
+        if thread_projects is None:
+            try:
+                thread_projects = (_projects.load_projects_state() or {}).get("thread_projects") or {}
+            except (OSError, ValueError, LookupError):
+                thread_projects = {}
+        if isinstance(thread_projects, dict) and thread_projects:
+            pid = str(thread_projects.get(tid) or "").strip()
+            if pid:
+                return pid
+    if tid.startswith("harness:"):
+        run_id = tid.split(":", 1)[1]
+        try:
+            meta_path, _ = _find_harness_files(run_id)
+            if meta_path.is_file():
+                meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                if isinstance(meta, dict):
+                    return str(meta.get("project_id") or "").strip()
+        except (OSError, ValueError):
+            pass
+    return ""
 
 
 def _pick_fallback_alpha(sess, candidates, alpha_proj, alpha_root, s_proj, s_pack, s_root):
@@ -6829,6 +7075,7 @@ def _spawn_agy_run_thread(
                                     params = su.get("args") if isinstance(su.get("args"), dict) else {}
                                 params = {k: (_clip(v, _AGY_TOOL_INPUT_CAP) + "… (truncated)" if isinstance(v, str) and len(v) > _AGY_TOOL_INPUT_CAP else v)
                                           for k, v in params.items()}
+                                agy_tool_name = str(su.get("tool_name") or info.get("name") or su.get("name") or "tool")
                                 _append_evt({
                                     "type": "assistant",
                                     "timestamp": ts,
@@ -6839,12 +7086,22 @@ def _spawn_agy_run_thread(
                                         "content": [{
                                             "type": "tool_use",
                                             "id": tool_id,
-                                            "name": str(su.get("tool_name") or info.get("name") or su.get("name") or "tool"),
+                                            "name": agy_tool_name,
                                             "input": params,
                                         }],
                                         "usage": {"input_tokens": 0, "output_tokens": 0},
                                     },
                                 })
+                                try:
+                                    _scan_tool_use_for_fence(
+                                        _resolve_session_project_id("harness:%s" % run_id),
+                                        "harness:%s" % run_id,
+                                        agy_tool_name,
+                                        params,
+                                        cwd=cwd,
+                                    )
+                                except Exception:
+                                    pass
                             if st_state in ("DONE", "ERROR") and step_key not in tool_done:
                                 tool_done.add(step_key)
                                 err = info.get("error") if isinstance(info.get("error"), dict) else {}
@@ -7122,16 +7379,198 @@ def _current_wolfeden_url():
     return "http://%s:%d" % (host, port)
 
 
-def _thread_env(thread_id):
+def _thread_env(thread_id, project_id=None, tier=None, alpha_handle=None):
     """Child-process environment that tells the agent which WolfeDen thread and server it is running in."""
     env = dict(os.environ)
     tid = _validate_thread_id(str(thread_id or ""))
+    resolved_pid = str(project_id or "").strip()
+    resolved_tier = str(tier or "").strip().lower()
+    resolved_handle = str(alpha_handle or "").strip()
     if tid:
+        try:
+            st_proj = _projects.load_projects_state()
+            t_proj = st_proj.get("thread_projects") or {}
+            if not resolved_pid:
+                resolved_pid = str(t_proj.get(tid) or "").strip()
+            lead = next(
+                (p for p in (st_proj.get("projects") or []) if isinstance(p, dict)
+                 and str(p.get("lead_thread_id") or "").strip() == tid),
+                None,
+            )
+            if lead is not None:
+                resolved_tier = "alpha"
+                resolved_handle = str(lead.get("lead_alpha_handle") or "").strip()
+                if not resolved_pid:
+                    resolved_pid = str(lead.get("id") or "").strip()
+        except (OSError, ValueError, LookupError):
+            pass
+        if (not resolved_tier or not resolved_pid) and tid.startswith("harness:"):
+            run_id = tid.split(":", 1)[1]
+            try:
+                meta_path, _ = _find_harness_files(run_id)
+                if meta_path.is_file():
+                    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                    if isinstance(meta, dict):
+                        if not resolved_tier:
+                            resolved_tier = str(meta.get("role") or "").strip().lower()
+                        if not resolved_pid:
+                            resolved_pid = str(meta.get("project_id") or "").strip()
+            except (OSError, ValueError):
+                pass
         env["WOLFEDEN_THREAD_ID"] = tid
+        try:
+            env["WOLFEDEN_THREAD_TOKEN"] = _issue_thread_token(
+                tid,
+                project_id=resolved_pid or None,
+                tier=resolved_tier or None,
+                alpha_handle=resolved_handle or None,
+            )
+        except (OSError, ValueError):
+            env.pop("WOLFEDEN_THREAD_TOKEN", None)
     else:
         env.pop("WOLFEDEN_THREAD_ID", None)
+        env.pop("WOLFEDEN_THREAD_TOKEN", None)
+    if resolved_pid:
+        env["WOLFEDEN_PROJECT_ID"] = resolved_pid
+    else:
+        env.pop("WOLFEDEN_PROJECT_ID", None)
     env["WOLFEDEN_URL"] = _current_wolfeden_url()
     return env
+
+
+def _resolve_caller_from_headers(headers):
+    """Resolve who is calling from Authorization / X-WolfeDen-Thread-Id headers.
+
+    Returns a caller dict:
+      {"kind": "agent", "authenticated": bool, "thread_id", "tier", "project_id", "alpha_handle"}
+      {"kind": "invalid_token", ...} when a bearer token is presented but unknown.
+      {"kind": "human", "authenticated": True, "thread_id": "", "tier": "human", ...}
+    """
+    auth_raw = ""
+    thread_raw = ""
+    if headers is not None:
+        if isinstance(headers, dict):
+            for hk, hv in headers.items():
+                low_k = str(hk or "").strip().lower()
+                if low_k == "authorization" and not auth_raw:
+                    auth_raw = str(hv or "")
+                elif low_k == "x-wolfeden-thread-id" and not thread_raw:
+                    thread_raw = str(hv or "")
+        else:
+            try:
+                auth_raw = str(headers.get("Authorization") or "")
+                thread_raw = str(headers.get("X-WolfeDen-Thread-Id") or "")
+            except AttributeError:
+                pass
+
+    def _blank(kind, authenticated):
+        return {
+            "kind": kind,
+            "authenticated": bool(authenticated),
+            "thread_id": "",
+            "tier": "",
+            "project_id": "",
+            "alpha_handle": "",
+        }
+
+    if auth_raw.strip():
+        parts_a = auth_raw.strip().split(None, 1)
+        if len(parts_a) == 2 and parts_a[0].lower() == "bearer" and parts_a[1].strip():
+            token = parts_a[1].strip()
+            rec = _lookup_thread_token(token)
+            if rec is None:
+                return _blank("invalid_token", False)
+            tid = str(rec.get("thread_id") or "").strip()
+            tier = str(rec.get("tier") or "pup").strip().lower()
+            eff_pid = str(rec.get("project_id") or "").strip()
+            if tid:
+                try:
+                    t_proj = (_projects.load_projects_state() or {}).get("thread_projects") or {}
+                    mapped_pid = str(t_proj.get(tid) or "").strip()
+                    if mapped_pid:
+                        eff_pid = mapped_pid
+                except (OSError, ValueError, LookupError):
+                    pass
+            return {
+                "kind": "agent",
+                "authenticated": True,
+                "thread_id": tid,
+                "tier": tier or "pup",
+                "project_id": eff_pid,
+                "alpha_handle": str(rec.get("alpha_handle") or ""),
+            }
+        return _blank("invalid_token", False)
+
+    if thread_raw.strip():
+        tid = _validate_thread_id(thread_raw.strip())
+        if not tid:
+            return _blank("invalid_token", False)
+        tier, project_id, alpha_handle = _resolve_thread_authoritative_identity(tid)
+        return {
+            "kind": "agent",
+            "authenticated": False,
+            "thread_id": tid,
+            "tier": tier or "pup",
+            "project_id": project_id,
+            "alpha_handle": alpha_handle,
+        }
+
+    return {
+        "kind": "human",
+        "authenticated": True,
+        "thread_id": "",
+        "tier": "human",
+        "project_id": "",
+        "alpha_handle": "",
+    }
+
+
+_FENCE_SCAN_WRITE_TOOLS = frozenset({"edit", "write", "multiedit", "notebookedit", "write_file", "edit_file"})
+_FENCE_SCAN_READ_TOOLS = frozenset({"read", "glob", "grep", "read_file", "list_dir", "find_by_name", "grep_search"})
+_FENCE_SCAN_PATH_KEYS = (
+    "file_path", "path", "notebook_path", "TargetFile", "Path", "AbsolutePath", "SearchPath", "directory",
+)
+
+
+def _scan_tool_use_for_fence(project_id, thread_id, tool_name, tool_input, *, cwd=None):
+    """Server-side post-turn / stream tool_use scanner logging outside-fence accesses."""
+    pid = str(project_id or "").strip()
+    if not pid:
+        return None
+    proj = _projects.get_project(pid)
+    if not proj or not str(proj.get("root_cwd") or proj.get("cwd") or "").strip():
+        return None
+    low = str(tool_name or "").strip().lower()
+    if low in _FENCE_SCAN_WRITE_TOOLS:
+        is_write = True
+    elif low in _FENCE_SCAN_READ_TOOLS:
+        is_write = False
+    else:
+        return None
+    target = ""
+    if isinstance(tool_input, dict):
+        for key in _FENCE_SCAN_PATH_KEYS:
+            val = tool_input.get(key)
+            if isinstance(val, str) and val.strip():
+                target = val.strip()
+                break
+    if not target:
+        return None
+    fence = _permissions.evaluate_project_path_fence(proj, target, is_write=is_write, cwd=cwd)
+    if fence.get("allowed"):
+        return None
+    return _projects.append_fence_event(
+        pid,
+        {
+            "thread_id": str(thread_id or ""),
+            "tool": str(tool_name or ""),
+            "target_path": fence.get("resolved_path") or target,
+            "kind": "write_outside_fence" if is_write else "read_outside_fence",
+            "mode": str(proj.get("isolation_mode") or "write_fenced"),
+            "detail": fence.get("reason") or "",
+        },
+        projects_dir=_projects._resolve_projects_dir(),
+    )
 
 
 def _cold_worker_permission_mode(mode):
@@ -7444,6 +7883,40 @@ class _ApprovalRegistry:
             if not od:
                 return []
             return [dict(rec["public"]) for rec in od.values()]
+
+    def list_for_project(self, project_id, thread_projects=None):
+        pid = str(project_id or "").strip()
+        if not pid:
+            return []
+        tp = thread_projects if isinstance(thread_projects, dict) else {}
+        out = []
+        with self._lock:
+            for sk, od in self._by_session.items():
+                for rec in od.values():
+                    pub = rec["public"]
+                    entry_pid = str(pub.get("project_id") or "").strip() or str(tp.get(sk) or "").strip()
+                    if entry_pid == pid:
+                        out.append(dict(pub))
+        return out
+
+    def mark_escalated(self, session_key, request_id, escalated_by=""):
+        sk = str(session_key or "").strip()
+        rid = str(request_id or "").strip()
+        if not sk or not rid:
+            return None
+        with self._lock:
+            self._in_flight.discard((sk, rid))
+            od = self._by_session.get(sk)
+            if not od or rid not in od:
+                return None
+            pub = od[rid]["public"]
+            pub["escalated_to_human"] = True
+            pub["human_only"] = True
+            pub["permission_tier"] = 3
+            pub["escalated_by"] = str(escalated_by or "")
+            pub["escalated_at"] = _iso(_utcnow())
+            od[rid]["internal"]["_permission_tier"] = 3
+            return dict(pub)
 
     def count_for_session(self, session_key):
         sk = str(session_key or "").strip()
@@ -7798,6 +8271,45 @@ class _WarmWorker:
             str(sugg.get("target_summary") or blocked_path or tool_name or "")
         ).strip()[:160]
 
+        proj_id = _resolve_session_project_id(self.session_key)
+        proj = _projects.get_project(proj_id) if proj_id else None
+        eval_res = _permissions.evaluate_project_permission(
+            proj,
+            tool_name,
+            tool_input,
+            cwd=self.cwd,
+            blocked_path=blocked_path,
+            decision_reason=decision_reason,
+            is_safety_check=is_safety_check,
+            protected_blocked=protected_blocked,
+            projects_dir=_projects._resolve_projects_dir(),
+        )
+        if proj is not None and eval_res.get("decision") == "auto_approve":
+            try:
+                self.send_control_response(request_id, allow=True, raw_input=tool_input)
+                try:
+                    _permissions.record_project_permission_audit(
+                        proj["id"],
+                        {
+                            "tier": "1",
+                            "decision": "auto_approved",
+                            "tool_name": tool_name,
+                            "target_summary": target_summary,
+                            "matched_preset": eval_res.get("matched_preset") or "",
+                            "matched_rule_id": eval_res.get("matched_rule_id") or "",
+                            "rule": eval_res.get("matched_rule") or "",
+                            "session_key": self.session_key,
+                            "actor_tier": "system",
+                            "detail": eval_res.get("reason") or "",
+                        },
+                        projects_dir=_projects._resolve_projects_dir(),
+                    )
+                except (OSError, ValueError):
+                    pass
+                return
+            except (OSError, ValueError):
+                pass
+
         public_entry = {
             "request_id": request_id,
             "session_key": self.session_key,
@@ -7813,12 +8325,18 @@ class _WarmWorker:
             "protected_blocked": protected_blocked,
             "suggested_rule": suggested_rule,
             "suggested_directory": suggested_directory,
+            "permission_tier": eval_res["tier"],
+            "human_only": bool(eval_res["tier"] == 3),
+            "tier3_reasons": list(eval_res.get("tier3_reasons") or []),
+            "project_id": proj["id"] if proj else "",
             "created_at": _iso(_utcnow()),
         }
         internal_data = {
             "_raw_input": tool_input,
             "_cwd": self.cwd or "",
             "_worker_id": self.worker_id,
+            "_project_id": proj["id"] if proj else "",
+            "_permission_tier": eval_res["tier"],
         }
         _APPROVALS.add(self.session_key, request_id, public_entry, internal_data)
 
@@ -8894,6 +9412,16 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         path = urllib.parse.unquote(parsed.path)
         return path, raw_parts, query
 
+    def _resolve_caller(self):
+        return _resolve_caller_from_headers(getattr(self, "headers", None))
+
+    def _require_valid_caller(self):
+        caller = self._resolve_caller()
+        if caller.get("kind") == "invalid_token":
+            self._json(401, {"error": "invalid_thread_token", "code": "invalid_thread_token"})
+            return None
+        return caller
+
     def do_GET(self):
         try:
             self._handle_get()
@@ -9060,7 +9588,9 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             if path == "/api/projects/directory" and len(parts) == 3:
                 self._json(200, {"projects": []})
                 return
-            if len(parts) == 4 and parts[:2] == ["api", "projects"] and parts[3] == "memory":
+            if len(parts) == 4 and parts[:2] == ["api", "projects"] and parts[3] in (
+                "memory", "fence-events", "permissions", "approvals"
+            ):
                 self._json(404, {"error": "project not found"})
                 return
             if path == "/api/permissions" and len(parts) == 2:
@@ -9137,6 +9667,15 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             })
             return
         if path == "/api/projects/directory" and len(parts) == 3:
+            caller = self._require_valid_caller()
+            if caller is None:
+                return
+            if caller["tier"] in ("beta", "pup"):
+                self._json(403, {
+                    "error": "Project directory is restricted to Alphas and Human callers",
+                    "code": "alpha_only",
+                })
+                return
             self._json(200, {"projects": _projects.list_projects_directory()})
             return
         if len(parts) == 4 and parts[:2] == ["api", "projects"] and parts[3] == "memory":
@@ -9150,6 +9689,67 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 projects_dir=_projects._resolve_projects_dir(),
             )
             self._json(200, {"ok": True, **mem})
+            return
+        if len(parts) == 4 and parts[:2] == ["api", "projects"] and parts[3] == "fence-events":
+            caller = self._require_valid_caller()
+            if caller is None:
+                return
+            pid = urllib.parse.unquote(parts[2])
+            if caller["tier"] in ("beta", "pup") and caller["project_id"] != pid:
+                self._json(403, {"error": "cross_project_denied", "code": "cross_project_denied"})
+                return
+            limit_raw = query.get("limit", ["50"])[0]
+            unacked_only = str(query.get("unacked_only", ["0"])[0]).strip().lower() in ("1", "true", "yes")
+            try:
+                res = _projects.list_fence_events(pid, limit=limit_raw, unacked_only=unacked_only)
+            except LookupError:
+                self._json(404, {"error": "project not found"})
+                return
+            self._json(200, {"ok": True, **res})
+            return
+        if len(parts) == 4 and parts[:2] == ["api", "projects"] and parts[3] == "permissions":
+            caller = self._require_valid_caller()
+            if caller is None:
+                return
+            pid = urllib.parse.unquote(parts[2])
+            if caller["tier"] in ("beta", "pup") and caller["project_id"] != pid:
+                self._json(403, {"error": "cross_project_denied", "code": "cross_project_denied"})
+                return
+            proj = _projects.get_project(pid)
+            if proj is None:
+                self._json(404, {"error": "project not found"})
+                return
+            perms = _permissions.load_project_permissions(pid, projects_dir=_projects._resolve_projects_dir())
+            self._json(200, {
+                "ok": True,
+                "project_id": pid,
+                "permission_delegation": proj.get("permission_delegation"),
+                "rules": perms["rules"],
+                "audit": perms["audit"],
+                "presets_catalog": _permissions.PROJECT_PERMISSION_PRESETS,
+            })
+            return
+        if len(parts) == 4 and parts[:2] == ["api", "projects"] and parts[3] == "approvals":
+            caller = self._require_valid_caller()
+            if caller is None:
+                return
+            if caller["tier"] == "pup":
+                self._json(403, {
+                    "error": "Pups cannot view or manage project approval queues",
+                    "code": "pup_approval_denied",
+                })
+                return
+            pid = urllib.parse.unquote(parts[2])
+            if caller["tier"] in ("beta", "alpha") and caller["project_id"] and caller["project_id"] != pid:
+                self._json(403, {"error": "cross_project_denied", "code": "cross_project_denied"})
+                return
+            proj = _projects.get_project(pid)
+            if proj is None:
+                self._json(404, {"error": "project not found"})
+                return
+            tp = (_projects.load_projects_state() or {}).get("thread_projects") or {}
+            items = _APPROVALS.list_for_project(pid, thread_projects=tp)
+            self._json(200, {"ok": True, "project_id": pid, "approvals": items, "count": len(items)})
             return
         if len(parts) == 3 and parts[:2] == ["api", "councils"]:
             c_obj = _council.get_council(parts[2])
@@ -9211,7 +9811,25 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             })
             return
         if path == "/api/sessions" and len(parts) == 2:
+            caller = self._require_valid_caller()
+            if caller is None:
+                return
             sessions = _list_sessions()
+            tp = (_projects.load_projects_state() or {}).get("thread_projects") or {}
+            if caller["tier"] in ("beta", "pup"):
+                c_pid = caller.get("project_id") or ""
+                if c_pid:
+                    sessions = [s for s in sessions if _resolve_session_project_id(s, tp) == c_pid]
+                else:
+                    c_tid = caller.get("thread_id") or ""
+                    sessions = [s for s in sessions if c_tid and s.get("id") == c_tid]
+            elif caller["tier"] == "alpha" and caller.get("project_id"):
+                c_pid = caller["project_id"]
+                sessions = [s for s in sessions if _resolve_session_project_id(s, tp) == c_pid]
+            else:
+                q_pid = str(query.get("project_id", [""])[0] or "").strip()
+                if q_pid:
+                    sessions = [s for s in sessions if _resolve_session_project_id(s, tp) == q_pid]
             self._json(200, {"sessions": sessions, "workload_guard": _compute_workload_guard(sessions=sessions)})
             return
         if path == "/api/usage" and len(parts) == 2:
@@ -9527,6 +10145,15 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self._json(200, {"ok": True, "task": task})
                 return
             if len(parts) == 3 and parts[:2] == ["api", "projects"]:
+                caller = self._require_valid_caller()
+                if caller is None:
+                    return
+                if caller["kind"] != "human":
+                    self._json(403, {
+                        "error": "Project configuration updates are restricted to Human/CEO",
+                        "code": "human_only",
+                    })
+                    return
                 try:
                     payload = self._read_json_body()
                 except (ValueError, UnicodeDecodeError):
@@ -9667,7 +10294,57 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     return
                 self._json(200, {"ok": True, "deleted": removed, "alphas": _council.list_alphas()})
                 return
+            if (
+                len(parts) == 6
+                and parts[:2] == ["api", "projects"]
+                and parts[3:5] == ["permissions", "rules"]
+            ):
+                if DEMO_MODE:
+                    self._json(403, {"error": "read-only in demo mode"})
+                    return
+                caller = self._require_valid_caller()
+                if caller is None:
+                    return
+                if caller["tier"] in ("beta", "pup"):
+                    self._json(403, {
+                        "error": "Only Human/CEO or Project Alpha may revoke project permission rules",
+                        "code": "alpha_only",
+                    })
+                    return
+                pid = urllib.parse.unquote(parts[2])
+                rule_id = urllib.parse.unquote(parts[5])
+                if caller["tier"] == "alpha" and caller["project_id"] and caller["project_id"] != pid:
+                    self._json(403, {"error": "cross_project_denied", "code": "cross_project_denied"})
+                    return
+                if _projects.get_project(pid) is None:
+                    self._json(404, {"error": "project not found"})
+                    return
+                try:
+                    res = _permissions.revoke_project_permission_rule(
+                        pid,
+                        rule_id,
+                        actor_thread_id=caller.get("thread_id") or "",
+                        actor_tier=caller.get("tier") or "human",
+                        projects_dir=_projects._resolve_projects_dir(),
+                    )
+                except LookupError:
+                    self._json(404, {"error": "permission rule not found"})
+                    return
+                except ValueError as exc:
+                    self._json(400, {"error": str(exc)})
+                    return
+                self._json(200, res)
+                return
             if len(parts) == 3 and parts[:2] == ["api", "projects"]:
+                caller = self._require_valid_caller()
+                if caller is None:
+                    return
+                if caller["kind"] != "human":
+                    self._json(403, {
+                        "error": "Deleting projects is restricted to Human/CEO",
+                        "code": "human_only",
+                    })
+                    return
                 try:
                     removed, st_proj = _projects.delete_project(parts[2])
                 except LookupError:
@@ -10186,6 +10863,15 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             self._json(201, {"ok": True, "council": c_obj, "id": c_obj["id"]})
             return
         if path == "/api/projects" and len(parts) == 2:
+            caller = self._require_valid_caller()
+            if caller is None:
+                return
+            if caller["kind"] != "human":
+                self._json(403, {
+                    "error": "Creating projects is restricted to Human/CEO",
+                    "code": "human_only",
+                })
+                return
             try:
                 proj, st_proj = _projects.create_project(payload)
             except ValueError as exc:
@@ -10199,6 +10885,15 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             })
             return
         if path == "/api/projects/assign":
+            caller = self._require_valid_caller()
+            if caller is None:
+                return
+            if caller["kind"] != "human":
+                self._json(403, {
+                    "error": "Reassigning thread project membership is restricted to Human/CEO",
+                    "code": "human_only",
+                })
+                return
             tid = str(payload.get("thread_id") or "").strip()
             pid = str(payload.get("project_id") or "").strip()
             try:
@@ -10219,7 +10914,29 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             if DEMO_MODE:
                 self._json(403, {"error": "read-only in demo mode"})
                 return
-            proposed_stack_id = str(payload.get("proposed_stack_id") or "").strip()
+            caller = self._require_valid_caller()
+            if caller is None:
+                return
+            if caller["tier"] in ("beta", "pup"):
+                self._json(403, {
+                    "error": "Only Project Alphas or Human callers may propose model stack changes",
+                    "code": "alpha_only",
+                })
+                return
+            target_pid = urllib.parse.unquote(parts[2])
+            prop_payload = dict(payload)
+            if caller["tier"] == "alpha":
+                if caller["project_id"] and caller["project_id"] != target_pid:
+                    self._json(403, {
+                        "error": "cross_project_denied: Alpha cannot propose stack changes for another project",
+                        "code": "cross_project_denied",
+                    })
+                    return
+                if caller.get("thread_id"):
+                    prop_payload["proposed_by_thread_id"] = caller["thread_id"]
+                if caller.get("alpha_handle"):
+                    prop_payload["proposed_by_alpha"] = caller["alpha_handle"]
+            proposed_stack_id = str(prop_payload.get("proposed_stack_id") or "").strip()
             if proposed_stack_id:
                 profiles = _providers.load_profiles_state().get("profiles") or []
                 known_ids = {str(p.get("id") or "") for p in profiles if isinstance(p, dict)}
@@ -10227,7 +10944,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     self._json(400, {"error": "unknown model stack: %s" % proposed_stack_id})
                     return
             try:
-                proj, st_proj = _projects.propose_model_stack(urllib.parse.unquote(parts[2]), payload)
+                proj, st_proj = _projects.propose_model_stack(target_pid, prop_payload)
             except ValueError as exc:
                 self._json(400, {"error": str(exc)})
                 return
@@ -10241,9 +10958,75 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 "projects": _projects.enrich_projects(st_proj, _list_sessions()),
             })
             return
+        if len(parts) == 5 and parts[:2] == ["api", "projects"] and parts[3:] == ["fence-events", "ack"]:
+            if DEMO_MODE:
+                self._json(403, {"error": "read-only in demo mode"})
+                return
+            caller = self._require_valid_caller()
+            if caller is None:
+                return
+            if caller["tier"] in ("beta", "pup"):
+                self._json(403, {
+                    "error": "Only Project Alphas or Human callers may acknowledge fence warnings",
+                    "code": "alpha_only",
+                })
+                return
+            pid = urllib.parse.unquote(parts[2])
+            if caller["tier"] == "alpha" and caller["project_id"] and caller["project_id"] != pid:
+                self._json(403, {"error": "cross_project_denied", "code": "cross_project_denied"})
+                return
+            try:
+                res = _projects.ack_fence_events(pid, event_ids=payload.get("event_ids"))
+            except LookupError:
+                self._json(404, {"error": "project not found"})
+                return
+            self._json(200, res)
+            return
+        if len(parts) == 5 and parts[:2] == ["api", "projects"] and parts[3:] == ["permissions", "rules"]:
+            if DEMO_MODE:
+                self._json(403, {"error": "read-only in demo mode"})
+                return
+            caller = self._require_valid_caller()
+            if caller is None:
+                return
+            pid = urllib.parse.unquote(parts[2])
+            proj = _projects.get_project(pid)
+            if proj is None:
+                self._json(404, {"error": "project not found"})
+                return
+            ok_auth, err_code, err_msg = _permissions.can_agent_approve_project_request(
+                proj, caller, {"permission_tier": 2, "human_only": False}, action="allow_for_project"
+            )
+            if not ok_auth:
+                self._json(403, {"error": err_msg, "code": err_code})
+                return
+            try:
+                res = _permissions.add_project_permission_rule(
+                    pid,
+                    payload.get("rule"),
+                    actor_thread_id=caller.get("thread_id") or "",
+                    actor_tier=caller.get("tier") or "human",
+                    actor_handle=caller.get("alpha_handle") or "",
+                    reason=str(payload.get("reason") or ""),
+                    projects_dir=_projects._resolve_projects_dir(),
+                )
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)})
+                return
+            self._json(201, res)
+            return
         if len(parts) == 5 and parts[:2] == ["api", "projects"] and parts[3:] == ["stack-proposal", "resolve"]:
             if DEMO_MODE:
                 self._json(403, {"error": "read-only in demo mode"})
+                return
+            caller = self._require_valid_caller()
+            if caller is None:
+                return
+            if caller["kind"] != "human":
+                self._json(403, {
+                    "error": "Resolving model stack proposals is restricted to Human/CEO",
+                    "code": "human_only",
+                })
                 return
             try:
                 proj, resolved_prop, st_proj = _projects.resolve_model_stack_proposal(
@@ -10266,6 +11049,15 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if len(parts) == 5 and parts[:2] == ["api", "projects"] and parts[3:] == ["seat", "launch"]:
             if DEMO_MODE:
                 self._json(403, {"error": "read-only in demo mode"})
+                return
+            caller = self._require_valid_caller()
+            if caller is None:
+                return
+            if caller["tier"] in ("beta", "pup"):
+                self._json(403, {
+                    "error": "Only Project Alphas or Human/CEO may launch a Lead Alpha seat",
+                    "code": "alpha_only",
+                })
                 return
             self._post_project_seat_launch(urllib.parse.unquote(parts[2]), payload)
             return
@@ -10315,12 +11107,47 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             self._json(200, {"ok": True, "council": c_obj, "councils": _council.list_councils()})
             return
         if path == "/api/council/ask":
+            caller = self._require_valid_caller()
+            if caller is None:
+                return
+            if caller["tier"] == "pup":
+                self._json(403, {
+                    "error": "Pups cannot invoke council consults",
+                    "code": "pup_council_consult_denied",
+                })
+                return
             from_h = str(payload.get("from_handle") or "wolfe").strip()
             to_h = str(payload.get("to_handle") or "").strip()
             question = payload.get("question") or payload.get("message") or ""
             ask_cwd = str(payload.get("cwd") or _get_default_cwd()).strip()
             rounds = payload.get("max_rounds", 1)
             ask_pid = str(payload.get("project_id") or "").strip()
+            if caller["tier"] == "beta":
+                c_pid = caller.get("project_id") or ""
+                c_proj = _projects.get_project(c_pid) if c_pid else None
+                beta_ok = bool((c_proj.get("bridge_policy") or {}).get("allow_beta_council_consults", False)) if c_proj else False
+                if not beta_ok:
+                    self._json(403, {
+                        "error": "Beta council consults are disabled for this project; escalate to your Project's Lead Alpha.",
+                        "code": "beta_council_consult_disabled",
+                    })
+                    return
+                if ask_pid and ask_pid != c_pid:
+                    self._json(403, {
+                        "error": "cross_project_denied: Beta council consults must stay within your project",
+                        "code": "cross_project_denied",
+                    })
+                    return
+                ask_pid = c_pid
+                if "cwd" in payload and str(payload.get("cwd") or "").strip():
+                    if not _permissions.evaluate_project_path_fence(c_proj, payload["cwd"], is_write=True)["allowed"]:
+                        self._json(403, {
+                            "error": "cwd is outside project fence",
+                            "code": "outside_project_fence",
+                        })
+                        return
+                elif c_proj.get("root_cwd"):
+                    ask_cwd = c_proj["root_cwd"]
             ask_ctx = payload.get("context")
             ask_sources = payload.get("context_sources")
             if ask_ctx is None and payload.get("auto_context", True) is not False and not DEMO_MODE:
@@ -10993,10 +11820,25 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             "error": "External Claude Desktop/CLI sessions cannot be stopped from WolfeDen — stop it in its own window."
         })
 
-    def _trigger_alpha_mentions(self, message, meta, cwd):
+    def _trigger_alpha_mentions(self, message, meta, cwd, caller=None):
         mentions = _council.extract_alpha_mentions(message)
         if not mentions:
             return [], []
+        caller_tier = str((caller or {}).get("tier") or "").strip().lower()
+        if caller_tier == "pup":
+            return [], []
+        forced_pid = ""
+        if caller_tier == "beta":
+            c_pid = str((caller or {}).get("project_id") or "").strip()
+            c_proj = _projects.get_project(c_pid) if c_pid else None
+            if not c_proj or not bool((c_proj.get("bridge_policy") or {}).get("allow_beta_council_consults", False)):
+                return [], []
+            forced_pid = c_pid
+            if not _permissions.evaluate_project_path_fence(c_proj, cwd or "", is_write=True)["allowed"]:
+                root_fallback = str(c_proj.get("root_cwd") or "").strip()
+                if not root_fallback:
+                    return [], []
+                cwd = root_fallback
         m_low = str(meta.get("resolved_model") or meta.get("model") or "").lower()
         from_h = "wolfe"
         if "antigravity" in m_low or "gemini" in m_low:
@@ -11011,17 +11853,18 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         consulted = []
         council_ids = []
         src_sid = meta.get("id") or ""
-        src_pid = ""
-        try:
-            st_proj = _projects.load_projects_state()
-            t_proj = st_proj.get("thread_projects") or {}
-            cand_ids = [src_sid] + list(meta.get("alias_ids") or [])
-            for cid_cand in cand_ids:
-                if cid_cand and t_proj.get(cid_cand):
-                    src_pid = str(t_proj[cid_cand]).strip()
-                    break
-        except Exception:
-            src_pid = ""
+        src_pid = forced_pid
+        if not src_pid:
+            try:
+                st_proj = _projects.load_projects_state()
+                t_proj = st_proj.get("thread_projects") or {}
+                cand_ids = [src_sid] + list(meta.get("alias_ids") or [])
+                for cid_cand in cand_ids:
+                    if cid_cand and t_proj.get(cid_cand):
+                        src_pid = str(t_proj[cid_cand]).strip()
+                        break
+            except Exception:
+                src_pid = ""
         ctx_draft = _draft_council_context(
             cwd=cwd,
             project_id=src_pid,
@@ -11140,6 +11983,15 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if DEMO_MODE:
             self._json(403, {"error": "Approvals cannot be answered in demo mode"})
             return
+        caller = self._require_valid_caller()
+        if caller is None:
+            return
+        if caller["tier"] == "pup":
+            self._json(403, {
+                "error": "Pups cannot approve or deny permission requests",
+                "code": "pup_approval_denied",
+            })
+            return
         try:
             source, key = _decode_session_id(encoded_session)
         except ValueError:
@@ -11156,8 +12008,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             self._json(400, {"error": "body must be a JSON object"})
             return
 
-        decision = str(payload.get("decision") or "").strip()
-        if decision not in ("allow_once", "allow_save", "deny"):
+        decision = str(payload.get("action") or payload.get("decision") or "").strip()
+        if decision not in ("allow_once", "allow_save", "allow_for_project", "deny", "escalate_to_human"):
             self._json(400, {"error": "invalid decision"})
             return
 
@@ -11189,6 +12041,51 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         internal = entry["internal"]
         entry_worker_id = internal.get("_worker_id")
 
+        target_pid = str(internal.get("_project_id") or pending.get("project_id") or _resolve_session_project_id(session_key) or "").strip()
+        target_proj = _projects.get_project(target_pid) if target_pid else None
+
+        ok_auth, err_code, err_msg = _permissions.can_agent_approve_project_request(
+            target_proj, caller, pending, action=decision
+        )
+        if not ok_auth:
+            _APPROVALS.abort_send(session_key, request_id)
+            self._json(403, {"error": err_msg, "code": err_code})
+            return
+
+        if decision == "escalate_to_human":
+            _APPROVALS.mark_escalated(
+                session_key,
+                request_id,
+                escalated_by=caller.get("thread_id") or caller.get("tier") or "",
+            )
+            if target_proj is not None:
+                try:
+                    _permissions.record_project_permission_audit(
+                        target_proj["id"],
+                        {
+                            "tier": str(pending.get("permission_tier") or "2"),
+                            "decision": "escalated_to_human",
+                            "tool_name": str(pending.get("tool_name") or ""),
+                            "target_summary": str(pending.get("target_summary") or ""),
+                            "session_key": session_key,
+                            "actor_thread_id": caller.get("thread_id") or "",
+                            "actor_tier": caller.get("tier") or "human",
+                            "detail": str(payload.get("reason") or deny_msg or ""),
+                        },
+                        projects_dir=_projects._resolve_projects_dir(),
+                    )
+                except (OSError, ValueError):
+                    pass
+            self._json(200, {
+                "ok": True,
+                "request_id": request_id,
+                "action": "escalate_to_human",
+                "decision": "escalate_to_human",
+                "escalated": True,
+                "remaining": _APPROVALS.count_for_session(session_key),
+            })
+            return
+
         if decision == "allow_save":
             if pending.get("protected_blocked"):
                 _APPROVALS.abort_send(session_key, request_id)
@@ -11197,6 +12094,26 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             if pending.get("is_safety_check"):
                 _APPROVALS.abort_send(session_key, request_id)
                 self._json(400, {"error": "Safety check escalations cannot be saved as permanent allow rules"})
+                return
+
+        if decision == "allow_for_project":
+            is_tier3_item = bool(
+                pending.get("human_only")
+                or pending.get("permission_tier") == 3
+                or pending.get("protected_blocked")
+                or pending.get("is_safety_check")
+            )
+            if is_tier3_item:
+                _APPROVALS.abort_send(session_key, request_id)
+                status_t3 = 403 if caller.get("kind") == "agent" else 400
+                self._json(status_t3, {
+                    "error": "Tier 3 safety/secret/out-of-fence requests cannot be saved as project rules",
+                    "code": "human_approval_required",
+                })
+                return
+            if target_proj is None:
+                _APPROVALS.abort_send(session_key, request_id)
+                self._json(400, {"error": "target session is not assigned to a project"})
                 return
 
         worker = _WARM_POOL.get_worker(session_key)
@@ -11211,7 +12128,43 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
 
         saved = False
         updated_perms = None
-        if decision == "allow_save":
+        project_rule = None
+        if decision == "allow_for_project":
+            rule_to_save = (
+                payload.get("rule")
+                if "rule" in payload and payload.get("rule") is not None
+                else pending.get("suggested_rule")
+            )
+            if not rule_to_save:
+                _APPROVALS.abort_send(session_key, request_id)
+                self._json(400, {"error": "no safe rule available to save for project"})
+                return
+            try:
+                add_res = _permissions.add_project_permission_rule(
+                    target_proj["id"],
+                    rule_to_save,
+                    actor_thread_id=caller.get("thread_id") or "",
+                    actor_tier=caller.get("tier") or "human",
+                    actor_handle=caller.get("alpha_handle") or "",
+                    reason=str(payload.get("reason") or "Approved via allow_for_project"),
+                    projects_dir=_projects._resolve_projects_dir(),
+                )
+                saved = True
+                project_rule = add_res.get("rule")
+                built_updates = _build_session_updated_permissions(
+                    rule=(project_rule or {}).get("rule") or rule_to_save,
+                )
+                if built_updates:
+                    updated_perms = built_updates
+            except ValueError as exc:
+                _APPROVALS.abort_send(session_key, request_id)
+                self._json(400, {"error": str(exc)})
+                return
+            except OSError as exc:
+                _APPROVALS.abort_send(session_key, request_id)
+                self._json(500, {"error": str(exc)})
+                return
+        elif decision == "allow_save":
             rule_to_save = None
             dir_to_save = None
             if save_kind == "directory":
@@ -11267,7 +12220,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         try:
             worker.send_control_response(
                 request_id,
-                allow=(decision in ("allow_once", "allow_save")),
+                allow=(decision in ("allow_once", "allow_save", "allow_for_project")),
                 raw_input=internal.get("_raw_input"),
                 updated_permissions=updated_perms,
                 deny_message=deny_msg,
@@ -11279,13 +12232,35 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
 
         _APPROVALS.pop(session_key, request_id)
         remaining = _APPROVALS.count_for_session(session_key)
-        self._json(200, {
+        if target_proj is not None and decision != "allow_for_project":
+            try:
+                _permissions.record_project_permission_audit(
+                    target_proj["id"],
+                    {
+                        "tier": str(pending.get("permission_tier") or "2"),
+                        "decision": decision,
+                        "tool_name": str(pending.get("tool_name") or ""),
+                        "target_summary": str(pending.get("target_summary") or ""),
+                        "session_key": session_key,
+                        "actor_thread_id": caller.get("thread_id") or "",
+                        "actor_tier": caller.get("tier") or "human",
+                        "detail": deny_msg if decision == "deny" else "",
+                    },
+                    projects_dir=_projects._resolve_projects_dir(),
+                )
+            except (OSError, ValueError):
+                pass
+        resp_body = {
             "ok": True,
             "request_id": request_id,
             "decision": decision,
             "saved": saved,
             "remaining": remaining,
-        })
+        }
+        if decision == "allow_for_project":
+            resp_body["action"] = "allow_for_project"
+            resp_body["project_rule"] = project_rule
+        self._json(200, resp_body)
 
     def _get_permissions(self, query):
         scope = query.get("scope", ["user"])[0]
@@ -11347,6 +12322,9 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         self._json(200, res)
 
     def _post_reply(self, encoded, payload):
+        caller = self._require_valid_caller()
+        if caller is None:
+            return
         message = payload.get("message")
         if not isinstance(message, str) or not message.strip():
             self._json(400, {"error": "message is required"})
@@ -11378,9 +12356,33 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         except LookupError:
             self._json(404, {"error": "session not found"})
             return
+        target_pid = _resolve_session_project_id(meta)
+        req_cwd = str(payload.get("cwd") or "").strip()
+        if caller["tier"] in ("beta", "pup"):
+            c_pid = caller.get("project_id") or ""
+            if not c_pid or target_pid != c_pid:
+                self._json(403, {
+                    "error": "cross_project_denied: cannot reply to a thread in another project",
+                    "code": "cross_project_denied",
+                })
+                return
+            if req_cwd:
+                c_proj = _projects.get_project(c_pid)
+                if c_proj is None or not _permissions.evaluate_project_path_fence(c_proj, req_cwd, is_write=True)["allowed"]:
+                    self._json(403, {
+                        "error": "cwd is outside project write fence",
+                        "code": "outside_project_fence",
+                    })
+                    return
+        elif caller["tier"] == "alpha" and caller.get("project_id"):
+            if target_pid != caller["project_id"]:
+                self._json(403, {
+                    "error": "cross_project_denied: cannot reply to a thread in another project",
+                    "code": "cross_project_denied",
+                })
+                return
         session_id = meta.get("session_id")
         cwd = meta.get("cwd")
-        req_cwd = str(payload.get("cwd") or "").strip()
         if req_cwd and cwd and os.path.normcase(os.path.normpath(req_cwd)) != os.path.normcase(os.path.normpath(str(cwd))):
             if not pathlib.Path(req_cwd).is_dir():
                 self._json(400, {"error": "cwd does not exist"})
@@ -11458,7 +12460,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
 
         warm_on = bool(cfg.get("warm_sessions_enabled", DEFAULT_WARM_SESSIONS_ENABLED))
         _capture_turn_checkpoint_safe(meta.get("id"), cwd, prompt_preview=message)
-        consulted_alphas, consult_council_ids = self._trigger_alpha_mentions(msg_body, meta, cwd)
+        consulted_alphas, consult_council_ids = self._trigger_alpha_mentions(msg_body, meta, cwd, caller=caller)
 
         if source == "harness":
             key, rot_info = _thread_rotation.prepare_reply_rotation(key, srv=sys.modules[__name__], cfg=cfg)
@@ -11790,7 +12792,78 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             self._json(500, {"error": "could not start worker: %s" % exc})
 
     def _post_launch(self, payload):
-        status, resp = _execute_launch(payload)
+        caller = self._require_valid_caller()
+        if caller is None:
+            return
+        launch_payload = dict(payload)
+        req_tier = str(launch_payload.get("tier") or "pup").strip().lower()
+        req_mode = str(launch_payload.get("permission_mode") or "acceptEdits").strip()
+        if caller["tier"] == "pup":
+            if req_tier != "pup":
+                self._json(403, {
+                    "error": "Pups may only launch pup sub-workers",
+                    "code": "tier_escalation_denied",
+                })
+                return
+        elif caller["tier"] == "beta":
+            if req_tier == "alpha":
+                self._json(403, {
+                    "error": "Betas cannot launch Alpha sessions",
+                    "code": "tier_escalation_denied",
+                })
+                return
+        if caller["tier"] in ("beta", "pup"):
+            if req_mode not in ("acceptEdits", "plan", "manual", "default"):
+                self._json(403, {
+                    "error": "permission_mode '%s' is not allowed for agent callers" % req_mode,
+                    "code": "permission_mode_denied",
+                })
+                return
+            c_pid = caller.get("project_id") or ""
+            if not c_pid:
+                self._json(403, {
+                    "error": "cross_project_denied: caller has no assigned project",
+                    "code": "cross_project_denied",
+                })
+                return
+            req_pid = str(launch_payload.get("project_id") or "").strip()
+            if req_pid and req_pid != c_pid:
+                self._json(403, {
+                    "error": "cross_project_denied: cannot launch outside your project",
+                    "code": "cross_project_denied",
+                })
+                return
+            proj = _projects.get_project(c_pid)
+            if proj is None:
+                self._json(403, {
+                    "error": "cross_project_denied: project not found",
+                    "code": "cross_project_denied",
+                })
+                return
+            launch_payload["project_id"] = c_pid
+            if not str(launch_payload.get("cwd") or "").strip() and proj.get("root_cwd"):
+                launch_payload["cwd"] = proj["root_cwd"]
+            if not _permissions.evaluate_project_path_fence(proj, launch_payload.get("cwd") or "", is_write=True)["allowed"]:
+                self._json(403, {
+                    "error": "cwd is outside project write fence",
+                    "code": "outside_project_fence",
+                })
+                return
+        elif caller["tier"] == "alpha":
+            c_pid = caller.get("project_id") or ""
+            req_pid = str(launch_payload.get("project_id") or "").strip()
+            if c_pid:
+                if req_pid and req_pid != c_pid:
+                    self._json(403, {
+                        "error": "cross_project_denied: cannot launch outside your project",
+                        "code": "cross_project_denied",
+                    })
+                    return
+                launch_payload["project_id"] = c_pid
+                proj = _projects.get_project(c_pid)
+                if not str(launch_payload.get("cwd") or "").strip() and proj and proj.get("root_cwd"):
+                    launch_payload["cwd"] = proj["root_cwd"]
+        status, resp = _execute_launch(launch_payload)
         self._json(status, resp)
 
     def _post_project_seat_launch(self, project_id, payload):
@@ -12024,6 +13097,14 @@ def _execute_launch(payload, *, skip_alpha_upsert=False):
     }
     if project_id:
         base_seed_meta["project_id"] = project_id
+    # Assign the new thread to its project BEFORE spawning the child process so the
+    # child env immediately carries WOLFEDEN_PROJECT_ID and its issued token records
+    # the right project_id / tier.
+    if project_id:
+        try:
+            _projects.assign_thread_project(canonical_self, project_id)
+        except (ValueError, LookupError):
+            pass
     if route.get("transport") == "agy_cli":
         RUNS_DIR.mkdir(parents=True, exist_ok=True)
         base_seed_meta["actual_model"] = resolved_route
@@ -12041,11 +13122,6 @@ def _execute_launch(payload, *, skip_alpha_upsert=False):
         except OSError as exc:
             return 500, {"error": "could not start agy CLI: %s" % exc}
         _record_launch_event()
-        if project_id:
-            try:
-                _projects.assign_thread_project("harness:%s" % run_id, project_id)
-            except (ValueError, LookupError):
-                pass
         return 202, {"ok": True, "run_id": run_id, "id": "harness:%s" % run_id, "alpha": registered_alpha, "preflight": route, "model": eff_model}
 
     warm_on = bool(cfg.get("warm_sessions_enabled", DEFAULT_WARM_SESSIONS_ENABLED))
@@ -12068,11 +13144,6 @@ def _execute_launch(payload, *, skip_alpha_upsert=False):
             new_session=True,
         )
         _record_launch_event()
-        if project_id:
-            try:
-                _projects.assign_thread_project("harness:%s" % run_id, project_id)
-            except (ValueError, LookupError):
-                pass
         return 202, {"ok": True, "run_id": run_id, "id": "harness:%s" % run_id, "alpha": registered_alpha, "preflight": route, "model": eff_model}
     task_file = _write_temp_text(prompt_body)
     try:
@@ -12099,11 +13170,6 @@ def _execute_launch(payload, *, skip_alpha_upsert=False):
             pass
         return 500, {"error": "could not start worker: %s" % exc}
     _record_launch_event()
-    if project_id:
-        try:
-            _projects.assign_thread_project("harness:%s" % run_id, project_id)
-        except (ValueError, LookupError):
-            pass
     return 202, {"ok": True, "run_id": run_id, "id": "harness:%s" % run_id, "alpha": registered_alpha, "preflight": route, "model": eff_model}
 
 

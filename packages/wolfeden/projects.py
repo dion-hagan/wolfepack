@@ -29,6 +29,14 @@ PROJECT_SCHEMA_VERSION = 2
 VALID_PROJECT_STATUSES = ("active", "paused", "completed", "archived")
 VALID_ISOLATION_MODES = ("write_fenced", "strict", "advisory")
 VALID_EXTRA_DIR_MODES = ("ro", "rw")
+VALID_PERMISSION_DELEGATION_MODES = ("beta_delegated", "alpha_auto", "human_only")
+VALID_PERMISSION_PRESETS = ("git-local", "python-dev", "web-deno-node", "go-dev", "shell-inspect")
+DEFAULT_PERMISSION_DELEGATION = {
+    "mode": "beta_delegated",
+    "presets": ["shell-inspect"],
+    "delegated_betas": "all_project_betas",
+    "scope_cap": "project_safe",
+}
 DEFAULT_MODEL_STACK_ID = "claude"
 DEFAULT_BRIDGE_POLICY = {
     "allow_incoming_inbox": True,
@@ -60,6 +68,7 @@ PROTECTED_PROJECT_FIELDS = (
     "lead_thread_id",
     "bridge_policy",
     "pending_stack_proposal",
+    "permission_delegation",
     "id",
     "version",
     "slug",
@@ -247,6 +256,139 @@ def _normalize_bridge_policy(val, *, strict=False) -> dict:
     return out
 
 
+#: Canonical ordering for detected permission presets.
+_PRESET_ORDER = {name: i for i, name in enumerate(VALID_PERMISSION_PRESETS)}
+
+#: Top-level repo markers that map to a permission preset.
+_PRESET_MARKERS = {
+    "git-local": (".git",),  # a directory (normal checkout) or a file (git worktree)
+    "python-dev": ("requirements.txt", "pyproject.toml", "setup.py"),
+    "web-deno-node": ("deno.json", "deno.jsonc", "package.json"),
+    "go-dev": ("go.mod",),
+}
+
+
+def detect_project_presets(root_cwd) -> list:
+    """Detect safe permission presets from a project root's top-level entries.
+
+    ``git-local`` matches ``.git`` whether it is a directory (normal checkout) or a
+    file (git worktree). ``shell-inspect`` is always included, last.
+    """
+    matched = set()
+    try:
+        root = pathlib.Path(str(root_cwd or "")).expanduser()
+        if root.is_dir():
+            try:
+                entries = {entry.name for entry in root.iterdir()}
+            except OSError:
+                entries = set()
+            for preset, markers in _PRESET_MARKERS.items():
+                if any(marker in entries for marker in markers):
+                    matched.add(preset)
+    except (OSError, RuntimeError, ValueError):
+        pass
+    matched.add("shell-inspect")
+    return sorted(matched, key=_PRESET_ORDER.get)
+
+
+def _normalize_permission_delegation(val, *, root_cwd="", auto_detect=False, strict=False) -> dict:
+    """Coerce ``permission_delegation`` into its canonical shape.
+
+    ``strict=True`` raises ``ValueError`` on invalid user input (create/update);
+    ``strict=False`` coerces whatever is on disk into a usable default.
+    """
+    default = dict(DEFAULT_PERMISSION_DELEGATION)
+    if val is None:
+        if auto_detect:
+            default["presets"] = detect_project_presets(root_cwd)
+        return default
+    if not isinstance(val, dict):
+        if strict:
+            raise ValueError("permission_delegation must be a JSON object")
+        return default
+
+    raw_mode = val.get("mode")
+    if raw_mode is None or not str(raw_mode).strip():
+        mode = "beta_delegated"
+    else:
+        mode = str(raw_mode).strip().lower()
+        if mode not in VALID_PERMISSION_DELEGATION_MODES:
+            if strict:
+                raise ValueError(
+                    f"Invalid permission_delegation mode '{raw_mode}'; "
+                    f"expected one of {VALID_PERMISSION_DELEGATION_MODES}"
+                )
+            mode = "beta_delegated"
+
+    raw_presets = val.get("presets")
+    if raw_presets is None:
+        presets = detect_project_presets(root_cwd) if auto_detect else ["shell-inspect"]
+    elif isinstance(raw_presets, (list, tuple)):
+        presets = []
+        seen_presets = set()
+        for entry in raw_presets:
+            name = str(entry or "").strip()
+            if not name:
+                if strict:
+                    raise ValueError("permission_delegation presets must be non-empty strings")
+                continue
+            if name not in VALID_PERMISSION_PRESETS:
+                if strict:
+                    raise ValueError(
+                        f"Unknown permission preset '{name}'; expected one of {VALID_PERMISSION_PRESETS}"
+                    )
+                continue
+            dedupe_key = name.lower() if os.name == "nt" else name
+            if dedupe_key in seen_presets:
+                continue
+            seen_presets.add(dedupe_key)
+            presets.append(name)
+        if not presets:
+            presets = ["shell-inspect"]
+    else:
+        if strict:
+            raise ValueError("permission_delegation presets must be a list")
+        presets = ["shell-inspect"]
+
+    raw_betas = val.get("delegated_betas")
+    if raw_betas is None or str(raw_betas).strip() in ("", "all_project_betas"):
+        delegated_betas = "all_project_betas"
+    elif isinstance(raw_betas, (list, tuple)):
+        delegated_betas = []
+        seen_betas = set()
+        for entry in raw_betas:
+            tid = str(entry or "").strip()[:240]
+            if not tid:
+                if strict:
+                    raise ValueError("delegated_betas entries must be non-empty thread ids")
+                continue
+            if tid in seen_betas:
+                continue
+            seen_betas.add(tid)
+            delegated_betas.append(tid)
+    else:
+        if strict:
+            raise ValueError("delegated_betas must be 'all_project_betas' or a list of thread ids")
+        delegated_betas = "all_project_betas"
+
+    raw_cap = val.get("scope_cap")
+    if raw_cap is None or not str(raw_cap).strip():
+        scope_cap = "project_safe"
+    else:
+        scope_cap = str(raw_cap).strip()
+        if scope_cap != "project_safe":
+            if strict:
+                raise ValueError("permission_delegation scope_cap must be 'project_safe'")
+            scope_cap = "project_safe"
+
+    return {
+        "mode": mode,
+        "presets": presets,
+        "delegated_betas": delegated_betas,
+        "scope_cap": scope_cap,
+    }
+
+
 def _is_sensitive_extra_dir(path_obj: pathlib.Path) -> bool:
     """Ask the permissions module (safely) whether a directory is root/home/credentials."""
     try:
@@ -349,11 +491,15 @@ def _normalize_pending_proposal(val):
     return copy.deepcopy(val)
 
 
-def _normalize_project_record(item, *, idx=0, strict=False, used_slugs=None, palette_default=None):
+def _normalize_project_record(
+    item, *, idx=0, strict=False, used_slugs=None, palette_default=None, auto_detect_presets=False
+):
     """Coerce a raw project dict into the canonical v2 shape.
 
     ``strict=True`` raises ``ValueError`` on invalid user input; ``strict=False``
-    coerces whatever is on disk into a usable record.
+    coerces whatever is on disk into a usable record. ``auto_detect_presets=True``
+    seeds ``permission_delegation.presets`` from ``root_cwd`` when the caller did
+    not supply presets explicitly (used by ``create_project``).
     """
     if not isinstance(item, dict):
         if strict:
@@ -391,6 +537,12 @@ def _normalize_project_record(item, *, idx=0, strict=False, used_slugs=None, pal
     repo_slug = _clean_str(item.get("repo_slug") or "", 160)
     check_cmd = _clean_str(item.get("check_cmd") or "", 300)
     bridge_policy = _normalize_bridge_policy(item.get("bridge_policy"), strict=strict)
+    permission_delegation = _normalize_permission_delegation(
+        item.get("permission_delegation"),
+        root_cwd=root_cwd,
+        auto_detect=auto_detect_presets,
+        strict=strict,
+    )
 
     created_at = _clean_str(item.get("created_at") or _now_iso(), 48)
     updated_at = _clean_str(item.get("updated_at") or created_at, 48)
@@ -433,6 +585,7 @@ def _normalize_project_record(item, *, idx=0, strict=False, used_slugs=None, pal
         "repo_slug": repo_slug,
         "check_cmd": check_cmd,
         "bridge_policy": bridge_policy,
+        "permission_delegation": permission_delegation,
         "created_at": created_at,
         "updated_at": updated_at,
     }
@@ -607,6 +760,7 @@ def create_project(payload, path=None, projects_dir=None) -> tuple[dict, dict]:
             strict=True,
             used_slugs=used_slugs,
             palette_default=palette_default,
+            auto_detect_presets=True,
         )
         state["projects"].insert(0, project)
         if project.get("lead_thread_id"):
@@ -891,6 +1045,135 @@ def _count_fence_warnings(pdir: pathlib.Path, pid: str) -> int:
     return count
 
 
+def _fence_events_path(pdir, pid) -> pathlib.Path:
+    return pathlib.Path(pdir) / pid / "fence-events.jsonl"
+
+
+def append_fence_event(project_id, event, *, path=None, projects_dir=None) -> dict:
+    """Append one fence audit event to ``<pdir>/<pid>/fence-events.jsonl`` (UTF-8 LF)."""
+    pid = _clean_project_id(project_id)
+    if not pid:
+        raise ValueError("Invalid project id")
+    if not isinstance(event, dict):
+        event = {}
+    normalized = {
+        "id": "fev_" + uuid.uuid4().hex[:10],
+        "ts": _clean_str(event.get("ts") or _now_iso(), 48),
+        "thread_id": _clean_str(event.get("thread_id") or "", 240),
+        "tool": _clean_str(event.get("tool") or "", 64),
+        "target_path": _clean_str(event.get("target_path") or "", 500),
+        "kind": _clean_str(event.get("kind") or "read_outside_fence", 64),
+        "mode": _clean_str(event.get("mode") or "write_fenced", 32),
+        "detail": _clean_str(event.get("detail") or "", 400),
+        "acked": bool(event.get("acked", False)),
+    }
+    pdir = _resolve_projects_dir(projects_dir, _resolve_path(path))
+    target = _fence_events_path(pdir, pid)
+    with _PROJECTS_LOCK:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with open(target, "a", encoding="utf-8", newline="\n") as fh:
+            fh.write(json.dumps(normalized, ensure_ascii=False) + "\n")
+    return normalized
+
+
+def _read_fence_events_unlocked(target: pathlib.Path) -> list:
+    try:
+        lines = target.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        return []
+    events = []
+    for line in lines:
+        text = line.strip()
+        if not text:
+            continue
+        try:
+            parsed = json.loads(text)
+        except ValueError:
+            continue
+        if isinstance(parsed, dict):
+            events.append(parsed)
+    return events
+
+
+def list_fence_events(project_id, *, limit=50, unacked_only=False, path=None, projects_dir=None) -> dict:
+    """List a project's fence events newest-first with an unacked warning count."""
+    pid = _clean_project_id(project_id)
+    if not pid:
+        raise LookupError("Project not found")
+    pdir = _resolve_projects_dir(projects_dir, _resolve_path(path))
+    target = _fence_events_path(pdir, pid)
+    with _PROJECTS_LOCK:
+        state = load_projects_state(path=path, projects_dir=pdir)
+        if not any(p["id"] == pid for p in state["projects"]):
+            raise LookupError(f"Project not found: {pid}")
+        events = _read_fence_events_unlocked(target)
+    unacked_count = sum(1 for e in events if not e.get("acked"))
+    total = len(events)
+    if unacked_only:
+        events = [e for e in events if not e.get("acked")]
+    limit = _coerce_int(limit, 50, 1, 500)
+    return {
+        "project_id": pid,
+        "events": list(reversed(events))[:limit],
+        "unacked_count": unacked_count,
+        "total": total,
+    }
+
+
+def ack_fence_events(project_id, *, event_ids=None, path=None, projects_dir=None) -> dict:
+    """Ack fence events (all unacked, or the given ids) and rewrite the log atomically."""
+    pid = _clean_project_id(project_id)
+    if not pid:
+        raise LookupError("Project not found")
+    pdir = _resolve_projects_dir(projects_dir, _resolve_path(path))
+    target = _fence_events_path(pdir, pid)
+    wanted = None
+    if event_ids is not None:
+        wanted = {str(e).strip() for e in (event_ids if isinstance(event_ids, (list, tuple, set)) else [event_ids]) if str(e).strip()}
+    now = _now_iso()
+    acked_count = 0
+    with _PROJECTS_LOCK:
+        state = load_projects_state(path=path, projects_dir=pdir)
+        if not any(p["id"] == pid for p in state["projects"]):
+            raise LookupError(f"Project not found: {pid}")
+        events = _read_fence_events_unlocked(target)
+        updated = []
+        for event in events:
+            if event.get("acked"):
+                updated.append(event)
+                continue
+            if wanted is not None and str(event.get("id") or "") not in wanted:
+                updated.append(event)
+                continue
+            event["acked"] = True
+            event["acked_at"] = now
+            acked_count += 1
+            updated.append(event)
+        if acked_count:
+            _atomic_write_jsonl(target, updated)
+    remaining = sum(1 for e in updated if not e.get("acked"))
+    return {"ok": True, "project_id": pid, "acked_count": acked_count, "fence_warning_count": remaining}
+
+
+def _atomic_write_jsonl(target: pathlib.Path, events: list) -> None:
+    """Atomically rewrite a JSONL file (temp file + os.replace, UTF-8 LF)."""
+    target = pathlib.Path(target)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=target.name + ".", dir=str(target.parent))
+    tmp_path = pathlib.Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+            for event in events:
+                fh.write(json.dumps(event, ensure_ascii=False) + "\n")
+        os.replace(tmp_path, target)
+    except Exception:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
 def list_projects_directory(state=None, *, path=None, projects_dir=None) -> list:
     """Lightweight cross-project directory for Alphas (no threads, Pups or spend)."""
     if isinstance(state, dict):
@@ -1124,6 +1407,7 @@ def enrich_projects(state, sessions=None, *, alphas=None, projects_dir=None) -> 
 __all__ = [
     "DEFAULT_BRIDGE_POLICY",
     "DEFAULT_MODEL_STACK_ID",
+    "DEFAULT_PERMISSION_DELEGATION",
     "DEFAULT_PROJECT_COLORS",
     "PROJECTS_DIR",
     "PROJECTS_PATH",
@@ -1132,13 +1416,19 @@ __all__ = [
     "SAFE_IN_REPO_OVERRIDE_FIELDS",
     "VALID_EXTRA_DIR_MODES",
     "VALID_ISOLATION_MODES",
+    "VALID_PERMISSION_DELEGATION_MODES",
+    "VALID_PERMISSION_PRESETS",
     "VALID_PROJECT_STATUSES",
+    "ack_fence_events",
+    "append_fence_event",
     "apply_in_repo_overrides",
     "assign_thread_project",
     "create_project",
     "delete_project",
+    "detect_project_presets",
     "enrich_projects",
     "get_project",
+    "list_fence_events",
     "list_projects_directory",
     "load_in_repo_overrides",
     "load_projects_state",
