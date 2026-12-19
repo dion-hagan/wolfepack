@@ -63,6 +63,7 @@ import skill_curator as _curator  # noqa: E402
 import scheduler as _scheduler  # noqa: E402
 import checkpoints as _checkpoints  # noqa: E402
 import thread_rotation as _thread_rotation  # noqa: E402
+import session_ops as _session_ops  # noqa: E402
 ROOT = HERE.parent.parent
 PACKRUN_DIR = ROOT / "packages" / "packrun"
 RUNS_DIR = PACKRUN_DIR / "runs"
@@ -506,6 +507,12 @@ def _deliver_bridge_message_to_thread(thread_id, message_text, *, is_bridge_repl
                     existing_conversation_id=meta.get("agy_conversation_id"),
                 )
                 return True, ""
+            if route.get("transport") == "claude_cli" and not _WARM_POOL.is_warm("harness:%s" % key):
+                auth_res = _session_ops.check_claude_cli_auth(srv=sys.modules[__name__])
+                if not auth_res.get("ok"):
+                    return False, "auth_required: %s" % (
+                        auth_res.get("error") or "Claude CLI is not authenticated"
+                    )
             if warm_on or use_new_sid:
                 try:
                     _WARM_POOL.send_message(
@@ -523,8 +530,14 @@ def _deliver_bridge_message_to_thread(thread_id, message_text, *, is_bridge_repl
                         auto_close_after_turn=(not warm_on),
                     )
                     return True, ""
-                except (RuntimeError, OSError):
+                except RuntimeError as exc:
+                    return False, str(exc)
+                except OSError:
                     pass
+            # Cold-spawn busy race: never stack a second worker on a session that
+            # already has a turn in flight (harness meta may lag the warm pool).
+            if _is_session_busy("harness:%s" % key, meta):
+                return False, "session is already busy"
             _launch_worker(
                 eff_model,
                 cwd,
@@ -540,6 +553,12 @@ def _deliver_bridge_message_to_thread(thread_id, message_text, *, is_bridge_repl
         if not session_id or not _ID_RE.match(str(session_id)):
             return False, "no session id"
         claude_mode = meta.get("permission_mode") if meta.get("permission_mode") in ALLOWED_PERMISSION_MODES else "acceptEdits"
+        if not _WARM_POOL.is_warm(meta["id"]):
+            auth_res = _session_ops.check_claude_cli_auth(srv=sys.modules[__name__])
+            if not auth_res.get("ok"):
+                return False, "auth_required: %s" % (
+                    auth_res.get("error") or "Claude CLI is not authenticated"
+                )
         if warm_on:
             try:
                 _WARM_POOL.send_message(
@@ -553,8 +572,12 @@ def _deliver_bridge_message_to_thread(thread_id, message_text, *, is_bridge_repl
                     permission_mode=claude_mode,
                 )
                 return True, ""
-            except (RuntimeError, OSError):
+            except RuntimeError as exc:
+                return False, str(exc)
+            except OSError:
                 pass
+        if _claude_active_pid(meta["id"]):
+            return False, "session is already busy"
         task_file = _write_temp_text(message_text)
         proc = _spawn_claude_reply(session_id, cwd, task_file, permission_mode=claude_mode, thread_id=meta["id"])
         _ACTIVE_CLAUDE_PROCS[meta["id"]] = proc.pid
@@ -7957,6 +7980,10 @@ def _spawn_agy_run_thread(
             except Exception:
                 pass
             try:
+                _session_ops.fire_idle_waiters(cid, srv=sys.modules[__name__])
+            except Exception:
+                pass
+            try:
                 _drain_parent_callback_queue(cid)
             except Exception:
                 pass
@@ -8066,6 +8093,10 @@ def _spawn_provider_run_thread(
                 _ACTIVE_PROVIDER_RUNS.discard(cid)
             try:
                 _maybe_notify_parent_on_child_done(run_id, observed_running=True)
+            except Exception:
+                pass
+            try:
+                _session_ops.fire_idle_waiters(cid, srv=sys.modules[__name__])
             except Exception:
                 pass
             try:
@@ -9152,6 +9183,8 @@ class _WarmWorker:
                             if self.source == "harness":
                                 self._update_harness_meta({"session_id": ev_sid, "updated_at": _iso(_utcnow())})
                         if ev.get("type") == "result":
+                            if ev.get("is_error") and _session_ops.is_auth_error_text(str(ev.get("result") or "")):
+                                _session_ops.reset_claude_auth_cache()
                             _APPROVALS.clear_session(self.session_key, worker_id=self.worker_id)
                             with self._lock:
                                 self.busy = False
@@ -9175,6 +9208,15 @@ class _WarmWorker:
                                     _schedule_post_turn_auto_rotate(self.run_id)
                             if self.source == "harness":
                                 _schedule_child_done_notification(self.run_id, observed_running=True)
+                            if self.source in ("harness", "claude"):
+                                _session_ops.schedule_idle_notifications(
+                                    self.session_key,
+                                    status_override=(
+                                        "error" if ev.get("is_error")
+                                        else ("done" if self.source == "harness" else "idle")
+                                    ),
+                                    srv=sys.modules[__name__],
+                                )
                             _schedule_parent_queue_drain(self.session_key)
                             if self.auto_close_after_turn:
                                 self._closing = True
@@ -9208,6 +9250,12 @@ class _WarmWorker:
                 self._update_harness_meta({"status": "done", "updated_at": now, "finished_at": now})
                 _schedule_post_turn_auto_rotate(self.run_id)
                 _schedule_child_done_notification(self.run_id, observed_running=True)
+            if self.source in ("harness", "claude") and was_busy and not self._closing:
+                _session_ops.schedule_idle_notifications(
+                    self.session_key,
+                    status_override=("done" if self.source == "harness" else "idle"),
+                    srv=sys.modules[__name__],
+                )
             if was_busy:
                 _schedule_parent_queue_drain(self.session_key)
             if self.auto_close_after_turn and proc is not None:
@@ -10389,6 +10437,10 @@ def _scan_child_completions_and_drain_once():
                         _maybe_notify_parent_on_child_done(run_id, observed_running=was_running)
                     except Exception:
                         pass
+    try:
+        _session_ops.poll_idle_waiters(srv=sys.modules[__name__])
+    except Exception:
+        pass
     with _PARENT_WAKE_LOCK:
         parent_keys = list(_PARENT_WAKE_QUEUES.keys())
     for pid in parent_keys:
@@ -11090,6 +11142,20 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     "frontier_pack": list(_ccr_mgr.FRONTIER_GEMINI_PACK),
                 })
                 return
+            if path == "/api/sessions/search" and len(parts) == 3:
+                caller = self._require_valid_caller()
+                if caller is None:
+                    return
+                st_s, body_s = _session_ops.search_sessions(query, caller=caller, srv=sys.modules[__name__])
+                self._json(st_s, body_s)
+                return
+            if len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "status":
+                caller = self._require_valid_caller()
+                if caller is None:
+                    return
+                st_s, body_s = _session_ops.get_session_status(parts[2], caller=caller, srv=sys.modules[__name__])
+                self._json(st_s, body_s)
+                return
             if len(parts) == 3 and parts[:2] == ["api", "sessions"]:
                 sid = urllib.parse.unquote(parts[2])
                 meta = next((s for s in _demo_data.DEMO_SESSIONS if s["id"] == sid), _demo_data.DEMO_SESSIONS[0])
@@ -11416,6 +11482,20 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "stream":
             self._stream_session(parts[2], query.get("after", ["0"])[0])
             return
+        if path == "/api/sessions/search" and len(parts) == 3:
+            caller = self._require_valid_caller()
+            if caller is None:
+                return
+            st_s, body_s = _session_ops.search_sessions(query, caller=caller, srv=sys.modules[__name__])
+            self._json(st_s, body_s)
+            return
+        if len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "status":
+            caller = self._require_valid_caller()
+            if caller is None:
+                return
+            st_s, body_s = _session_ops.get_session_status(parts[2], caller=caller, srv=sys.modules[__name__])
+            self._json(st_s, body_s)
+            return
         if len(parts) == 3 and parts[0] == "api" and parts[1] == "sessions":
             self._get_session(parts[2], query.get("after", ["0"])[0])
             return
@@ -11665,6 +11745,18 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     self._json(404, {"error": "task not found"})
                     return
                 self._json(200, {"ok": True, "task": task})
+                return
+            if len(parts) == 3 and parts[:2] == ["api", "sessions"]:
+                caller = self._require_valid_caller()
+                if caller is None:
+                    return
+                try:
+                    payload = self._read_json_body()
+                except (ValueError, UnicodeDecodeError):
+                    self._json(400, {"error": "invalid JSON body"})
+                    return
+                st_p, body_p = _session_ops.patch_session(parts[2], payload, caller=caller, srv=sys.modules[__name__])
+                self._json(st_p, body_p)
                 return
             if len(parts) == 3 and parts[:2] == ["api", "projects"]:
                 caller = self._require_valid_caller()
@@ -12029,6 +12121,25 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             else:
                 payload = {}
             self._post_compact(parts[2], payload)
+            return
+        if len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "clear":
+            caller = self._require_valid_caller()
+            if caller is None:
+                return
+            try:
+                content_len = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                content_len = 0
+            if content_len > 0:
+                try:
+                    payload = self._read_json_body(max_bytes=1_000_000)
+                except (ValueError, UnicodeDecodeError):
+                    self._json(400, {"error": "invalid or oversized JSON body"})
+                    return
+            else:
+                payload = {}
+            st_c, body_c = _session_ops.clear_session(parts[2], payload, caller=caller, srv=sys.modules[__name__])
+            self._json(st_c, body_c)
             return
         max_body = 12_000_000 if path == "/api/uploads" else 1_000_000
         try:
@@ -12783,10 +12894,20 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if DEMO_MODE:
             self._json(403, {"error": "Thread archive state cannot be modified in demo mode"})
             return
+        caller = self._require_valid_caller()
+        if caller is None:
+            return
         tid = _validate_thread_id(urllib.parse.unquote(encoded))
         if not tid:
             self._json(400, {"error": "invalid session id"})
             return
+        if caller["kind"] == "agent":
+            allowed, st_a, body_a = _session_ops.check_session_access(
+                caller, {"id": tid}, action="mutate", srv=sys.modules[__name__]
+            )
+            if not allowed:
+                self._json(st_a, body_a)
+                return
         archived = payload.get("archived")
         if not isinstance(archived, bool):
             self._json(400, {"error": "archived must be a boolean"})
@@ -12795,6 +12916,20 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if alias_ids is not None and (not isinstance(alias_ids, list) or not all(isinstance(x, str) for x in alias_ids)):
             self._json(400, {"error": "alias_ids must be a list of strings"})
             return
+        if caller["kind"] == "agent" and alias_ids:
+            # Agents may only alias threads they could mutate themselves: an alias
+            # must not smuggle a sibling's id (Pups) or another project's id past the fence.
+            for raw_aid in alias_ids:
+                aid = _validate_thread_id(raw_aid)
+                if not aid:
+                    self._json(400, {"error": "invalid alias_id"})
+                    return
+                allowed_a, st_a, body_a = _session_ops.check_session_access(
+                    caller, {"id": aid}, action="mutate", srv=sys.modules[__name__]
+                )
+                if not allowed_a:
+                    self._json(st_a, body_a)
+                    return
         try:
             res = _set_thread_archived(tid, archived, alias_ids=alias_ids)
         except ValueError as exc:
@@ -12809,6 +12944,9 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if DEMO_MODE:
             self._json(403, {"error": "Thread archive state cannot be modified in demo mode"})
             return
+        caller = self._require_valid_caller()
+        if caller is None:
+            return
         ids = payload.get("ids")
         archived = payload.get("archived", True)
         if not isinstance(ids, list) or not ids or not all(isinstance(x, str) for x in ids):
@@ -12817,6 +12955,20 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if not isinstance(archived, bool):
             self._json(400, {"error": "archived must be a boolean"})
             return
+        if caller["kind"] == "agent":
+            # The batch route bypassed per-session fencing entirely: an agent could
+            # archive (or unarchive) any sibling's or any other project's session.
+            for raw_id in ids:
+                tid_b = _validate_thread_id(raw_id)
+                if not tid_b:
+                    self._json(400, {"error": "invalid session id"})
+                    return
+                allowed_b, st_b, body_b = _session_ops.check_session_access(
+                    caller, {"id": tid_b}, action="mutate", srv=sys.modules[__name__]
+                )
+                if not allowed_b:
+                    self._json(st_b, body_b)
+                    return
         try:
             res = _set_threads_archived(ids, archived)
         except ValueError as exc:
@@ -12831,6 +12983,9 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if DEMO_MODE:
             self._json(403, {"error": "Thread pin state cannot be modified in demo mode"})
             return
+        caller = self._require_valid_caller()
+        if caller is None:
+            return
         tid = _validate_thread_id(urllib.parse.unquote(encoded))
         if not tid:
             self._json(400, {"error": "invalid session id"})
@@ -12843,6 +12998,25 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if alias_ids is not None and (not isinstance(alias_ids, list) or not all(isinstance(x, str) for x in alias_ids)):
             self._json(400, {"error": "alias_ids must be a list of strings"})
             return
+        if caller["kind"] == "agent":
+            # Pinning mutates session prefs, so it rides the same fences as archive.
+            allowed_p, st_p, body_p = _session_ops.check_session_access(
+                caller, {"id": tid}, action="mutate", srv=sys.modules[__name__]
+            )
+            if not allowed_p:
+                self._json(st_p, body_p)
+                return
+            for raw_aid in alias_ids or ():
+                aid = _validate_thread_id(raw_aid)
+                if not aid:
+                    self._json(400, {"error": "invalid alias_id"})
+                    return
+                allowed_pa, st_pa, body_pa = _session_ops.check_session_access(
+                    caller, {"id": aid}, action="mutate", srv=sys.modules[__name__]
+                )
+                if not allowed_pa:
+                    self._json(st_pa, body_pa)
+                    return
         try:
             res = _set_thread_pinned(tid, pinned, alias_ids=alias_ids)
         except ValueError as exc:
@@ -13329,6 +13503,9 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     pass
             if was_alive:
                 _schedule_child_done_notification(key, observed_running=True)
+                _session_ops.schedule_idle_notifications(
+                    "harness:%s" % key, status_override="stopped", srv=sys.modules[__name__]
+                )
             _schedule_parent_queue_drain("harness:%s" % key)
             self._json(200, {"ok": True, "stopped": bool(was_alive), "status": "stopped"})
             return
@@ -13342,6 +13519,9 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         sid_key = urllib.parse.unquote(encoded)
         if _WARM_POOL.stop(sid_key):
             _APPROVALS.clear_session(sid_key)
+            _session_ops.schedule_idle_notifications(
+                sid_key, status_override="idle", srv=sys.modules[__name__]
+            )
             _schedule_parent_queue_drain(sid_key)
             self._json(200, {"ok": True, "stopped": True, "status": "idle"})
             return
@@ -13350,6 +13530,9 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             _kill_pid_tree(pid)
             _ACTIVE_CLAUDE_PROCS.pop(sid_key, None)
             _APPROVALS.clear_session(sid_key)
+            _session_ops.schedule_idle_notifications(
+                sid_key, status_override="idle", srv=sys.modules[__name__]
+            )
             _schedule_parent_queue_drain(sid_key)
             self._json(200, {"ok": True, "stopped": True, "status": "idle"})
             return
@@ -13882,6 +14065,21 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if raw_notify is not None and not isinstance(raw_notify, bool):
             self._json(400, {"error": "notify_parent_on_done must be a boolean"})
             return
+        raw_notify_idle = payload.get("notify_when_idle")
+        if raw_notify_idle is not None and not isinstance(raw_notify_idle, bool):
+            self._json(400, {"error": "notify_when_idle must be a boolean"})
+            return
+        notify_when_idle = bool(raw_notify_idle)
+        raw_notify_target = payload.get("notify_target_thread_id")
+        notify_target_id = ""
+        if raw_notify_target is not None:
+            if not isinstance(raw_notify_target, str):
+                self._json(400, {"error": "invalid notify_target_thread_id"})
+                return
+            notify_target_id = _validate_thread_id(raw_notify_target) or ""
+            if not notify_target_id:
+                self._json(400, {"error": "invalid notify_target_thread_id"})
+                return
         try:
             source, key = _decode_session_id(encoded)
         except ValueError:
@@ -13915,13 +14113,45 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                         "code": "outside_project_fence",
                     })
                     return
-        elif caller["tier"] == "alpha" and caller.get("project_id"):
-            if target_pid != caller["project_id"]:
+        elif caller["tier"] == "alpha":
+            # A project-scoped alpha replies only inside its own project; an
+            # unassigned alpha (project_id="") may only reply to project-less threads.
+            c_pid_a = str(caller.get("project_id") or "").strip()
+            if (c_pid_a and target_pid != c_pid_a) or (not c_pid_a and target_pid):
                 self._json(403, {
                     "error": "cross_project_denied: cannot reply to a thread in another project",
                     "code": "cross_project_denied",
                 })
                 return
+        if notify_when_idle:
+            if not notify_target_id:
+                notify_target_id = str(caller.get("thread_id") or "").strip()
+            if not notify_target_id:
+                self._json(400, {"error": "notify_target_thread_id is required when caller has no thread_id"})
+                return
+            if notify_target_id == str(meta.get("id") or "").strip():
+                self._json(400, {"error": "notify_target_thread_id cannot be the same as the target session"})
+                return
+            if caller["kind"] == "agent" and notify_target_id != str(caller.get("thread_id") or "").strip():
+                nt_pid = _resolve_session_project_id(notify_target_id) or ""
+                c_pid_nt = str(caller.get("project_id") or "").strip()
+                if caller["tier"] in ("beta", "pup"):
+                    if not c_pid_nt or nt_pid != c_pid_nt:
+                        self._json(403, {
+                            "error": "cross_project_denied: notify_target_thread_id is in another project",
+                            "code": "cross_project_denied",
+                        })
+                        return
+                elif caller["tier"] == "alpha":
+                    # A project-scoped alpha wakes only threads in its own project; an
+                    # unassigned alpha (project_id="") may only wake project-less threads.
+                    c_pid_nt = caller.get("project_id") or ""
+                    if (c_pid_nt and nt_pid != c_pid_nt) or (not c_pid_nt and nt_pid):
+                        self._json(403, {
+                            "error": "cross_project_denied: notify_target_thread_id is in another project",
+                            "code": "cross_project_denied",
+                        })
+                        return
         session_id = meta.get("session_id")
         cwd = meta.get("cwd")
         if req_cwd and cwd and os.path.normcase(os.path.normpath(req_cwd)) != os.path.normcase(os.path.normpath(str(cwd))):
@@ -13978,6 +14208,12 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             return
 
         cfg = _read_wolfeden_config()
+        if source == "claude":
+            ov = _session_ops.get_session_override(meta["id"], cfg=cfg)
+            if not req_model and ov.get("model"):
+                req_model = ov["model"]
+            if not effort and ov.get("effort"):
+                effort = ov["effort"]
         routing_pol = _providers.sanitize_routing_policy(cfg.get("routing_policy"))
         route = None
         eff_model = model
@@ -13994,6 +14230,15 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 })
                 return
             eff_model = route.get("effective_model") or model
+            if route.get("transport") == "claude_cli" and not _WARM_POOL.is_warm("harness:%s" % key):
+                auth_res = _session_ops.check_claude_cli_auth(srv=sys.modules[__name__])
+                if not auth_res.get("ok"):
+                    self._json(401, {
+                        "error": auth_res.get("error") or "Claude CLI is not authenticated",
+                        "code": auth_res.get("code") or "auth_required",
+                        "action": auth_res.get("action") or "Run `claude auth login`",
+                    })
+                    return
 
         msg_body = message
         if sg_now.get("effective_low_spend") and sg_now.get("maintenance_mode") and _MAINTENANCE_NOTICE not in msg_body:
@@ -14018,6 +14263,21 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         warm_on = bool(cfg.get("warm_sessions_enabled", DEFAULT_WARM_SESSIONS_ENABLED))
         _capture_turn_checkpoint_safe(meta.get("id"), cwd, prompt_preview=message)
         consulted_alphas, consult_council_ids = self._trigger_alpha_mentions(msg_body, meta, cwd, caller=caller)
+
+        idle_extra = (
+            {"notify_when_idle": True, "notify_target_thread_id": notify_target_id}
+            if notify_when_idle
+            else {}
+        )
+
+        def _register_idle_if_needed(target_sid, turn_seq_val=0):
+            if notify_when_idle:
+                _session_ops.register_idle_waiter(
+                    target_sid,
+                    notify_target_id,
+                    caller_thread_id=str(caller.get("thread_id") or "").strip(),
+                    turn_seq=turn_seq_val,
+                )
 
         if source == "harness":
             key, rot_info = _thread_rotation.prepare_reply_rotation(key, srv=sys.modules[__name__], cfg=cfg)
@@ -14120,6 +14380,15 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 }
                 if raw_notify is not None:
                     turn_start_meta["notify_parent_on_done"] = raw_notify
+                if notify_when_idle and raw_notify is None:
+                    parent_refs = {
+                        str(meta.get("parent_id") or "").strip(),
+                        str(meta.get("parent_session_id") or "").strip(),
+                        str(raw_meta_disk.get("parent_id") or "").strip(),
+                        str(raw_meta_disk.get("parent_session_id") or "").strip(),
+                    }
+                    if notify_target_id in parent_refs:
+                        turn_start_meta["notify_armed"] = False
 
                 use_new_sid = False
                 prompt_to_send = msg_body
@@ -14215,6 +14484,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                             _OBSERVED_RUNNING_CHILDREN.add(run_id)
                     if pending_brief:
                         _clear_pending_compaction_summary(run_id)
+                    _register_idle_if_needed("harness:%s" % run_id, next_turn_seq)
                     self._json(202, {
                         "ok": True,
                         "run_id": run_id,
@@ -14224,6 +14494,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                         "preflight": route,
                         "consulted_alphas": consulted_alphas,
                         "consult_council_ids": consult_council_ids,
+                        **idle_extra,
                         **rot_payload,
                     })
                     return
@@ -14277,6 +14548,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                                 _OBSERVED_RUNNING_CHILDREN.add(run_id)
                         if pending_brief:
                             _clear_pending_compaction_summary(run_id)
+                        _register_idle_if_needed("harness:%s" % run_id, next_turn_seq)
                         self._json(202, {
                             "ok": True,
                             "run_id": run_id,
@@ -14286,6 +14558,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                             "preflight": route,
                             "consulted_alphas": consulted_alphas,
                             "consult_council_ids": consult_council_ids,
+                            **idle_extra,
                             **rot_payload,
                         })
                         return
@@ -14329,6 +14602,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     if turn_start_meta["notify_armed"]:
                         with _PARENT_WAKE_LOCK:
                             _OBSERVED_RUNNING_CHILDREN.add(run_id)
+                    _register_idle_if_needed("harness:%s" % run_id, next_turn_seq)
                     self._json(202, {
                         "ok": True,
                         "run_id": run_id,
@@ -14338,6 +14612,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                         "preflight": route,
                         "consulted_alphas": consulted_alphas,
                         "consult_council_ids": consult_council_ids,
+                        **idle_extra,
                         **rot_payload,
                     })
                 except OSError as exc:
@@ -14352,6 +14627,21 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if claude_mode not in ALLOWED_PERMISSION_MODES:
             claude_mode = "acceptEdits"
 
+        if not _WARM_POOL.is_warm(meta["id"]):
+            if _claude_active_pid(meta["id"]):
+                self._json(409, {
+                    "error": "Session is currently running; wait for the turn to finish",
+                    "code": "session_busy",
+                })
+                return
+            auth_res = _session_ops.check_claude_cli_auth(srv=sys.modules[__name__])
+            if not auth_res.get("ok"):
+                self._json(401, {
+                    "error": auth_res.get("error") or "Claude CLI is not authenticated",
+                    "code": auth_res.get("code") or "auth_required",
+                    "action": auth_res.get("action") or "Run `claude auth login`",
+                })
+                return
         if warm_on:
             try:
                 _WARM_POOL.send_message(
@@ -14364,7 +14654,14 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     effort=effort,
                     permission_mode=claude_mode,
                 )
-                self._json(202, {"ok": True, "warm": True, "consulted_alphas": consulted_alphas, "consult_council_ids": consult_council_ids})
+                _register_idle_if_needed(meta["id"], 0)
+                self._json(202, {
+                    "ok": True,
+                    "warm": True,
+                    "consulted_alphas": consulted_alphas,
+                    "consult_council_ids": consult_council_ids,
+                    **idle_extra,
+                })
                 return
             except RuntimeError as exc:
                 self._json(409, {"error": str(exc)})
@@ -14376,7 +14673,14 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         try:
             proc = _spawn_claude_reply(session_id, cwd, task_file, model=req_model, effort=effort, permission_mode=claude_mode, thread_id=meta["id"])
             _ACTIVE_CLAUDE_PROCS[meta["id"]] = proc.pid
-            self._json(202, {"ok": True, "warm": False, "consulted_alphas": consulted_alphas, "consult_council_ids": consult_council_ids})
+            _register_idle_if_needed(meta["id"], 0)
+            self._json(202, {
+                "ok": True,
+                "warm": False,
+                "consulted_alphas": consulted_alphas,
+                "consult_council_ids": consult_council_ids,
+                **idle_extra,
+            })
         except OSError as exc:
             try:
                 os.unlink(task_file)

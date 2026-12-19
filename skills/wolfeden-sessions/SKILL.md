@@ -1,0 +1,191 @@
+---
+name: wolfeden-sessions
+description: >-
+  WolfeDen session status, management and messaging from any agent provider. Use to
+  check another session's state for zero tokens, rename or re-model a thread, archive
+  yourself when your work is Done, rotate a long Alpha/Beta thread onto a fresh shift,
+  search transcripts across your project, or send a warm reply that tells you when the
+  target goes idle instead of blocking your turn.
+---
+
+# WolfeDen Sessions (`wolfeden-sessions`)
+
+WolfeDen tracks every harness thread across every provider (Claude, CCR, Codex, Antigravity `agy`, OpenRouter/packrun, local GPU). This skill is how you **look at** and **manage** those sessions without burning tokens and without blocking your own turn.
+
+The theme throughout: **status and coordination are free**. Asking "is Beta-3 done yet?" must never cost a model call, and waiting for an answer must never cost you a turn.
+
+## Caller identity (read this first)
+
+Every example below authenticates as *you*. WolfeDen exports these into every launched agent environment:
+
+```bash
+# Exported into every launched agent session
+: "${WOLFEDEN_URL:=http://127.0.0.1:4100}"
+AUTH=(-H "Authorization: Bearer $WOLFEDEN_THREAD_TOKEN")
+# Fallback when no bearer token is present (same-project only):
+#   -H "X-WolfeDen-Thread-Id: $WOLFEDEN_THREAD_ID"
+```
+
+- `WOLFEDEN_THREAD_TOKEN` is your bearer identity: it carries your `thread_id`, `tier` and `project_id`. Prefer it.
+- `X-WolfeDen-Thread-Id` identifies you by thread id alone. Use it only as a **read-only fallback** (`GET /status`, `GET /search`); it carries no tier. Every mutating route (`PATCH`, `/clear`, `/archive`, `/pin`, `/reply`) requires `Authorization: Bearer $WOLFEDEN_THREAD_TOKEN` — a thread-id header alone returns `401 auth_token_required`.
+- A **human** caller (no headers, or the human UI) has full access across projects. An **agent** caller is fenced to its own project.
+
+## 1. Zero-token session status
+
+```bash
+curl -sS "${AUTH[@]}" "$WOLFEDEN_URL/api/sessions/<url-encoded-id>/status"
+```
+
+Reads the session's metadata and a **bounded tail** of its transcript from disk. **It calls no LLM — the cost is $0 tokens.** This is the correct way to ask "what is that session doing?" — never send a reply just to find out.
+
+| Field | Meaning |
+| --- | --- |
+| `id` | Canonical thread id (`harness:run-1`, `claude:<uuid>`, ...) |
+| `display_title` | Human-facing title (custom name if set, else auto title) |
+| `role` | `alpha` \| `beta` \| `pup` \| `reviewer` \| `worker` \| `manager` \| `""` |
+| `status` | `running` \| `done` \| `error` \| `blocked` \| ... |
+| `model` | Resolved model id |
+| `effort` | Reasoning effort, when the harness reports one |
+| `project_id` | Owning project (`null` when unassigned) |
+| `is_warm` | `true` when a live warm process is holding this thread |
+| `archived` | Whether the thread is archived in the sidebar |
+| `last_assistant_snippet` | Bounded tail of the last assistant message |
+| `status_preview` | The sidebar status line (see the `thread-preview` skill) |
+| `status_preview_kind` | `working` \| `action` \| `blocked` \| `done` \| `idle` \| `snippet` \| `""` |
+| `pending_approval_count` | Permission prompts waiting on a human or Beta |
+| `pr` | Linked PR, when the session opened one |
+| `updated_at` | Last activity timestamp |
+
+**Read `status_preview` + `status_preview_kind` first.** A `blocked` or `action` kind means a human decision is outstanding; `is_warm` tells you whether a reply will reach a live process or spin one up.
+
+## 2. Session management and self-archiving
+
+```bash
+curl -sS -X PATCH "${AUTH[@]}" -H "Content-Type: application/json" \
+  "$WOLFEDEN_URL/api/sessions/<url-encoded-id>" \
+  -d '{"display_title":"Wolfe — session messaging","model":"claude-opus","effort":"high"}'
+```
+
+Updatable fields:
+
+| Field | Notes |
+| --- | --- |
+| `title` / `display_title` | Sets a custom title (marks the thread as renamed, so auto-titling stops overwriting it) |
+| `model` | Requested model for subsequent turns |
+| `effort` | Reasoning effort for subsequent turns |
+| `archived` | `true` / `false` — sidebar archive state |
+
+### Archiving yourself when your work is Done
+
+A Manager or Beta that has finished **all** its cards can retire itself cleanly instead of lingering as a stale sidebar entry:
+
+```bash
+# PATCH form
+curl -sS -X PATCH "${AUTH[@]}" -H "Content-Type: application/json" \
+  "$WOLFEDEN_URL/api/sessions/<your-own-id>" -d '{"archived": true}'
+
+# Equivalent convenience route
+curl -sS -X POST "${AUTH[@]}" -H "Content-Type: application/json" \
+  "$WOLFEDEN_URL/api/sessions/<your-own-id>/archive" -d '{"archived": true}'
+```
+
+Archive yourself only when every card is Done, every PR is merged or closed, and nothing is waiting on you. **Never archive a sibling or a parent** — that is the parent's call, and archiving a parent stops every agent inside it.
+
+### Project fencing
+
+| Caller | Scope |
+| --- | --- |
+| **Human** | Full access to every project and every session |
+| **Alpha / Beta (agent)** | Own project only |
+| **Pup** | Own project, read-mostly; may not mutate siblings |
+
+- Inspecting or mutating a session in another project returns **`403 cross_project_denied`**.
+- A Pup attempting to mutate a sibling session returns **`403 pup_mutation_denied`**.
+- A Pup may still read status, and may archive itself.
+
+Do not attempt to work around a fence. If a Pup needs a sibling changed, it asks its Beta; if a Beta needs another project, it asks its Project Lead Alpha (see the `project-bridge` skill).
+
+## 3. Clean shift rotation (`/clear`)
+
+Long Alpha/Beta threads accumulate two kinds of baggage: repeated in-place compactions that keep re-summarising an ever-larger transcript, and finished children nested underneath. Rotating gives the thread a **fresh 0%-context shift** that inherits its identity (title, role, project, pins) while the old shift stays fully searchable through Recall.
+
+```bash
+curl -sS -X POST "${AUTH[@]}" -H "Content-Type: application/json" \
+  "$WOLFEDEN_URL/api/sessions/<url-encoded-id>/clear" \
+  -d '{}'
+```
+
+- **Rotatable roles:** `alpha`, `beta`, `wolfe`, `manager`. **Pups, reviewers and workers are never rotated** — their lifetime is bounded by the card they were spawned for. For a non-rotatable role, or when you pass `{"mode": "in_place"}`, the session resets in place instead of being replaced.
+- **Claude threads** receive a native `/clear`; other providers get the equivalent fresh-shift handoff.
+- **Refuses with `409 session_busy` when a turn is in flight.** Rotation never interrupts live work — wait for the turn to finish, or use `notify_when_idle` (§5) to be told when it does.
+- Rotation is normally **automatic**: WolfeDen rotates an eligible idle thread once it crosses the configured compaction or child-thread limit. Manual `/clear` is for "rotate now, deliberately" — for example starting a genuinely new phase of work.
+
+## 4. Project-scoped transcript and session search
+
+```bash
+curl -sS "${AUTH[@]}" "$WOLFEDEN_URL/api/sessions/search?q=flaky+auth+test&limit=20"
+```
+
+Backed by a local **SQLite FTS5** index plus metadata matching, so it returns in milliseconds without a model call.
+
+| Param | Meaning |
+| --- | --- |
+| `q` | Query text (required). Punctuation is escaped for you — a query like `side-by-side` never raises an FTS5 syntax error |
+| `limit` | Max results (optional) |
+| `provider` | Filter to one provider (optional) |
+| `role` | Filter by role, e.g. `beta` (optional) |
+| `project_id` | **Human callers only.** Agents are scoped automatically to their own project |
+
+Results are **automatically scoped to your project** — an agent cannot search another project's transcripts, and passing a different `project_id` returns `403 cross_project_denied`. Use this to find *why* a decision was made ("did we already rule out Redis TTL 60s?") without re-reading a whole transcript into your context.
+
+## 5. Warm live replies and `notify_when_idle`
+
+```bash
+curl -sS -X POST "${AUTH[@]}" -H "Content-Type: application/json" \
+  "$WOLFEDEN_URL/api/sessions/<url-encoded-id>/reply" \
+  -d '{"message":"Blocked on the flaky auth test — is it yours or mine?"}'
+```
+
+### Warm pool
+
+When `warm_sessions_enabled` is on, WolfeDen keeps a pool of live processes (`_WARM_POOL`) and **reuses** them:
+
+- A reply to a warm session lands in the existing process, keeping the **prompt cache warm** — materially cheaper and faster than a cold start.
+- WolfeDen **never cold-spawns on top of a busy session**. If the target is mid-turn, `is_warm` plus the busy check tell you to wait rather than stack a second process.
+
+### Preflight auth check
+
+Before dispatching, WolfeDen verifies the standalone CLI is logged in. If it is not, the reply returns **`401`** with:
+
+```json
+{ "code": "auth_required", "error": "..." }
+```
+
+That is a **human** action, not a retry: the human owner must run `claude auth login` (or the provider's equivalent). Do not retry in a loop; surface it to the human and end your turn.
+
+### `notify_when_idle` — wait without blocking
+
+The single most useful field here. Adding it turns a reply into **fire-and-forget**:
+
+```bash
+curl -sS -X POST "${AUTH[@]}" -H "Content-Type: application/json" \
+  "$WOLFEDEN_URL/api/sessions/<beta-id>/reply" \
+  -d '{"message":"Ready for your review pass on the export fix.",
+       "notify_when_idle": true,
+       "notify_target_thread_id": "'"$WOLFEDEN_THREAD_ID"'"}'
+```
+
+- **End your turn immediately after sending.** Never poll, never `sleep`, never loop on `/status` waiting for the target. Polling burns tokens and blocks the human from talking to you.
+- `notify_target_thread_id` defaults to **your own `thread_id`**, so you can omit it when you want the callback to come back to you.
+- When the target finishes its turn, WolfeDen delivers **one** structured `[Session Idle]` callback to your thread via the **non-blocking callback queue**. One notification per subscription — not a stream.
+
+This is the correct pattern for Alpha → Beta and Beta → Pup delegation: dispatch, end your turn, and let the callback wake you.
+
+## Rules of thumb
+
+- **Check status before you reply.** `/status` is free; a reply costs tokens and interrupts someone's work.
+- **Never block your turn waiting on another session.** Send with `notify_when_idle: true` and end your turn. Server-side auto-wake delivers the callback when the target goes idle.
+- **Read `status_preview_kind` first** when sweeping the sidebar: `blocked` and `action` need a human; `working` and `done` do not.
+- **Archive yourself, never a peer.** Archiving a parent stops every agent inside it.
+- **Stay inside your project fence.** Cross-project needs go through your Alpha (see `project-bridge`), not through an endpoint you are not allowed to call.
+- **Treat `401 auth_required` and `409 session_busy` as signals, not errors to retry** — the first needs the human to log in, the second needs the target to finish its turn.
