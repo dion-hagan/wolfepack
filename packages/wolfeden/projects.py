@@ -485,6 +485,22 @@ def _unique_slug(base: str, used_slugs) -> str:
     return f"{base}-{n}"
 
 
+def _normalize_explicit_slug(raw) -> str:
+    """Normalize a user-supplied slug string, tolerating a leading ``#``.
+
+    Returns ``""`` when the value is blank or contains no alphanumeric
+    characters (so the caller falls back to regenerating from the project name).
+    Values that already match ``_SLUG_RE`` pass through unchanged (preserving
+    underscores); anything else is slugified without a fallback id.
+    """
+    stripped = str(raw or "").strip().lstrip("#").strip().lower()
+    if not stripped:
+        return ""
+    if _SLUG_RE.match(stripped):
+        return stripped
+    return re.sub(r"[^a-z0-9]+", "-", stripped).strip("-")[:64].strip("-")
+
+
 def _normalize_pending_proposal(val):
     if not isinstance(val, dict):
         return None
@@ -802,7 +818,47 @@ def update_project(project_id, payload, path=None, projects_dir=None) -> tuple[d
         merged["created_at"] = proj.get("created_at") or now
         merged["updated_at"] = now
 
+        # A ``lead_thread_id`` of ``None`` or blank explicitly clears the seat
+        # binding; when the key is omitted the old binding is preserved.
+        if "lead_thread_id" in payload and not _clean_str(payload.get("lead_thread_id"), 240):
+            merged["lead_thread_id"] = None
+
+        # Slug handling: capture the old name/slug BEFORE merging payload so a
+        # rename can auto-regenerate a default-derived slug while a custom slug
+        # survives renames untouched. An explicit slug edit is normalized here
+        # (stripping ``#``, lowercasing, slugifying) and deduped against the
+        # other projects below, so ``_normalize_project_record`` never has to
+        # raise on a colliding or ``#``-prefixed value.
+        old_name = _clean_str(proj.get("name") or "", 80) or pid
+        old_slug = str(proj.get("slug") or "").strip().lower()
+        old_auto_slug = _slugify(old_name, pid.lower())
+        old_slug_was_default = (
+            (not old_slug)
+            or (old_slug == old_auto_slug)
+            or bool(re.match(r"^" + re.escape(old_auto_slug) + r"-\d+$", old_slug))
+        )
+        new_name = _clean_str(merged.get("name") or "", 80)
+        name_changed = bool(new_name) and new_name != old_name
+
+        def _target_slug_base():
+            if "slug" in payload:
+                norm_payload_slug = _normalize_explicit_slug(payload.get("slug"))
+                if not norm_payload_slug:
+                    # Caller cleared/blanked the slug -> regenerate from the name.
+                    return _slugify(new_name or old_name, pid.lower())
+                if norm_payload_slug != old_slug:
+                    return norm_payload_slug
+                # Unchanged from old slug: still auto-regenerate on rename when
+                # the old slug was default-derived.
+                if name_changed and old_slug_was_default:
+                    return _slugify(new_name, pid.lower())
+                return old_slug
+            if name_changed and old_slug_was_default:
+                return _slugify(new_name, pid.lower())
+            return old_slug or _slugify(new_name or old_name, pid.lower())
+
         used_slugs = [p.get("slug") or "" for p in state["projects"] if p["id"] != pid]
+        merged["slug"] = _unique_slug(_target_slug_base(), used_slugs)
         updated = _normalize_project_record(
             merged,
             idx=0,

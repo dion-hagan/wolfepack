@@ -347,6 +347,31 @@ select option:checked, select option:hover {
   flex-shrink: 0;
   line-height: 1;
 }
+.pm-slug-wrap {
+  display: flex;
+  align-items: center;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+}
+.pm-slug-wrap:focus-within { border-color: var(--accent); }
+.pm-slug-prefix {
+  padding: 0 2px 0 10px;
+  color: var(--dim);
+  font-family: var(--mono);
+  font-size: 13px;
+  user-select: none;
+}
+.pm-slug-wrap input {
+  border: 0 !important;
+  background: transparent !important;
+  padding-left: 3px !important;
+  font-family: var(--mono);
+  flex: 1;
+  min-width: 0;
+}
+.pm-slug-wrap input:focus { outline: none; box-shadow: none; }
 .app.sidebar-collapsed .project-ctx-bar { padding-left: 56px; }
 
 /* Warm walnut sidebar */
@@ -4113,6 +4138,8 @@ table.usage-table tr:last-child td { border-bottom: none; }
 .modal {
   width: 100%;
   max-width: 540px;
+  max-height: calc(100vh - 32px);
+  overflow-y: auto;
   background: var(--sidebar);
   border: 1px solid var(--border-strong);
   border-radius: 16px;
@@ -4124,7 +4151,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
 }
 .modal-head { display: flex; align-items: center; justify-content: space-between; }
 .modal-head h3 { margin: 0; font-size: 15.5px; }
-.field-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.field-grid, .field-grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .field-grid-3 { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr) minmax(0, 0.85fr); gap: 10px; }
 @media (max-width: 600px) { .field-grid-3 { grid-template-columns: 1fr; } }
 .field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
@@ -7533,6 +7560,13 @@ table.usage-table tr:last-child td { border-bottom: none; }
         <input id="pmNameInput" type="text" maxlength="80" placeholder="e.g. API v2 Launch">
       </div>
       <div class="field">
+        <label for="pmSlugInput">Bridge Handle</label>
+        <div class="pm-slug-wrap">
+          <span class="pm-slug-prefix" aria-hidden="true">#</span>
+          <input id="pmSlugInput" type="text" maxlength="64" placeholder="auto-from-name" autocomplete="off" spellcheck="false">
+        </div>
+      </div>
+      <div class="field">
         <label for="pmRootCwdInput">Workspace Path</label>
         <input id="pmRootCwdInput" type="text" list="recentCwds" placeholder="e.g. C:\code\my-app">
       </div>
@@ -7558,12 +7592,16 @@ table.usage-table tr:last-child td { border-bottom: none; }
         </select>
       </div>
       <div class="field">
+        <label for="pmModelStackSelect">Model Stack</label>
+        <select id="pmModelStackSelect"><option value="">(default)</option></select>
+      </div>
+      <div class="field">
         <label for="pmLeadAlphaSelect">Lead Alpha</label>
         <select id="pmLeadAlphaSelect"><option value="">(none)</option></select>
       </div>
       <div class="field">
-        <label for="pmModelStackSelect">Model Stack</label>
-        <select id="pmModelStackSelect"><option value="">(default)</option></select>
+        <label for="pmLeadThreadSelect">Lead Alpha Seat Thread</label>
+        <select id="pmLeadThreadSelect"><option value="">(Auto - boot fresh seat on demand)</option></select>
       </div>
       <div class="field">
         <label for="pmIsolationSelect">Isolation Mode</label>
@@ -14002,6 +14040,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
     renderProjectsView();
     renderSidebar();
     renderM4Surfaces();
+    syncComposerAfterProjectsUpdate();
     if (state.activeMeta) updateHeader(state.activeMeta);
   }
 
@@ -14062,8 +14101,9 @@ table.usage-table tr:last-child td { border-bottom: none; }
       tile.type = "button";
       tile.className = "rail-tile" + (state.activeProjectId === p.id ? " active" : "");
       tile.dataset.railProject = p.id;
+      tile.dataset.projectSlug = p.slug || "";
       tile.style.setProperty("--rail-color", p.color || "#e89c52");
-      tile.title = p.name + (p.root_cwd || p.cwd ? " · " + (p.root_cwd || p.cwd) : "");
+      tile.title = p.name + (p.slug ? " · #" + p.slug : "") + (p.root_cwd || p.cwd ? " · " + (p.root_cwd || p.cwd) : "");
       tile.setAttribute("aria-label", "Project " + p.name);
       tile.textContent = projectMonogram(p.name);
       if ((p.running_count || 0) > 0) {
@@ -14279,6 +14319,82 @@ table.usage-table tr:last-child td { border-bottom: none; }
   }
 
   let projectModalEditingId = null;
+  let projectModalSlugAuto = true;
+
+  function slugifyProjectName(text) {
+    let raw = String(text || "").trim().replace(/^#+/, "").toLowerCase();
+    raw = raw.replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 64).replace(/-+$/, "");
+    return raw;
+  }
+
+  function pmShortThreadId(tid) {
+    const t = String(tid || "");
+    if (t.length <= 22) return t;
+    const colon = t.indexOf(":");
+    if (colon > -1) {
+      const prefix = t.slice(0, colon);
+      return prefix + ":…" + t.slice(-8);
+    }
+    return "…" + t.slice(-10);
+  }
+
+  function populateLeadThreadSelect(projOrNull) {
+    const sel = document.getElementById("pmLeadThreadSelect");
+    if (!sel) return;
+    const deadStatuses = new Set(["stopped", "failed", "error", "killed", "cancelled", "canceled"]);
+    sel.innerHTML = '<option value="">(Auto - boot fresh seat on demand)</option>';
+    const sessions = state.sessions || [];
+    if (projOrNull && projOrNull.id) {
+      const allById = new Map();
+      for (const s of sessions) allById.set(s.id, s);
+      const candidates = sessions.filter(function (s) {
+        if (directProjectIdFor(s) !== projOrNull.id && effectiveProjectIdFor(s, allById) !== projOrNull.id) return false;
+        if (String(s.source || "").toLowerCase() === "antigravity" || String(s.id || "").startsWith("antigravity:")) return false;
+        if (Boolean(s.archived) || isThreadArchived(s)) return false;
+        if (deadStatuses.has(String(s.status || "").toLowerCase())) return false;
+        if (Boolean(s.is_subagent)) return false;
+        if (s.can_reply === false) return false;
+        return true;
+      }).sort(function (a, b) {
+        const rank = function (s) { return s.role === "alpha" ? 0 : (s.role === "beta" ? 1 : 2); };
+        return (rank(a) - rank(b)) || (sessionTs(b) - sessionTs(a));
+      });
+      for (const s of candidates) {
+        const title = String(s.display_title || s.label || s.id).slice(0, 48);
+        const providerOrSource = s.provider_id || s.source || "thread";
+        const status = s.status || "idle";
+        const opt = document.createElement("option");
+        opt.value = s.id;
+        opt.textContent = (s.role === "alpha" ? "[Alpha] " : "") + title + " · " + providerOrSource + "/" + status + " (" + pmShortThreadId(s.id) + ")";
+        sel.appendChild(opt);
+      }
+    }
+    const savedTid = (projOrNull && projOrNull.lead_thread_id) ? String(projOrNull.lead_thread_id).trim() : "";
+    if (savedTid) {
+      let selectVal = savedTid;
+      const hasExact = Array.from(sel.options).some(function (o) { return o.value === savedTid; });
+      if (!hasExact) {
+        const aliasOwner = sessions.find(function (s) {
+          return Array.isArray(s.alias_ids) && s.alias_ids.includes(savedTid)
+            && Array.from(sel.options).some(function (o) { return o.value === s.id; });
+        });
+        if (aliasOwner) {
+          selectVal = aliasOwner.id;
+        } else {
+          const savedSess = sessions.find(function (s) {
+            return s.id === savedTid || (Array.isArray(s.alias_ids) && s.alias_ids.includes(savedTid));
+          });
+          const opt = document.createElement("option");
+          opt.value = savedTid;
+          opt.textContent = savedSess
+            ? (savedSess.display_title || savedSess.label || savedTid) + " · current (" + pmShortThreadId(savedTid) + ")"
+            : savedTid + " (saved)";
+          sel.appendChild(opt);
+        }
+      }
+      sel.value = selectVal;
+    }
+  }
 
   function pmAddExtraDirRow(pathVal, modeVal) {
     const list = document.getElementById("pmExtraDirsList");
@@ -14329,6 +14445,16 @@ table.usage-table tr:last-child td { border-bottom: none; }
     setVal("pmPermModeSelect", pd.mode || "beta_delegated");
     setVal("pmRepoSlugInput", p.repo_slug || "");
     setVal("pmCheckCmdInput", p.check_cmd || "");
+    setVal("pmSlugInput", p.slug || "");
+    populateLeadThreadSelect(projOrNull);
+    if (!projOrNull) {
+      projectModalSlugAuto = true;
+    } else {
+      const curSlug = String(p.slug || "").trim().toLowerCase();
+      const autoSlug = slugifyProjectName(p.name || "");
+      const autoRe = autoSlug ? new RegExp("^" + autoSlug.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "-\\d+$") : null;
+      projectModalSlugAuto = !curSlug || curSlug === autoSlug || Boolean(autoRe && autoRe.test(curSlug));
+    }
     const list = document.getElementById("pmExtraDirsList");
     if (list) {
       list.innerHTML = "";
@@ -14367,6 +14493,8 @@ table.usage-table tr:last-child td { border-bottom: none; }
       if (path) extraDirs.push({ path: path, mode: mode });
     }
     const editing = projectModalEditingId ? projectById(projectModalEditingId) : null;
+    const leadThreadId = getVal("pmLeadThreadSelect");
+    const rawSlug = getVal("pmSlugInput").replace(/^#+/, "").trim();
     const payload = {
       name: name,
       root_cwd: getVal("pmRootCwdInput"),
@@ -14379,10 +14507,21 @@ table.usage-table tr:last-child td { border-bottom: none; }
       repo_slug: getVal("pmRepoSlugInput"),
       check_cmd: getVal("pmCheckCmdInput"),
       extra_dirs: extraDirs,
+      lead_thread_id: leadThreadId || null,
       permission_delegation: Object.assign({}, (editing && editing.permission_delegation) || {}, {
         mode: getVal("pmPermModeSelect") || "beta_delegated",
       }),
     };
+    if (projectModalEditingId) {
+      // Always send slug on edit: the backend normalizes it, auto-regenerates a
+      // default-derived slug on rename, and dedupes against other projects.
+      payload.slug = rawSlug;
+    } else if (rawSlug && !projectModalSlugAuto) {
+      payload.slug = /^[a-z0-9][a-z0-9_-]{0,63}$/i.test(rawSlug)
+        ? rawSlug.toLowerCase()
+        : slugifyProjectName(rawSlug);
+    }
+    // Auto-synced on create: omit slug so create_project auto-slugifies & dedupes.
     const saveBtn = document.getElementById("saveProjectModalBtn");
     if (saveBtn) saveBtn.disabled = true;
     try {
@@ -14417,6 +14556,18 @@ table.usage-table tr:last-child td { border-bottom: none; }
     if (saveBtn) saveBtn.addEventListener("click", saveProjectModal);
     const addBtn = document.getElementById("pmAddExtraDirBtn");
     if (addBtn) addBtn.addEventListener("click", function () { pmAddExtraDirRow("", "ro"); });
+    const nameInput = document.getElementById("pmNameInput");
+    const slugInput = document.getElementById("pmSlugInput");
+    if (nameInput && slugInput) {
+      nameInput.addEventListener("input", function () {
+        if (projectModalSlugAuto) slugInput.value = slugifyProjectName(nameInput.value);
+      });
+      slugInput.addEventListener("input", function () {
+        const typed = String(slugInput.value || "").trim().replace(/^#+/, "").toLowerCase();
+        const expected = slugifyProjectName(nameInput.value);
+        projectModalSlugAuto = !typed || typed === expected;
+      });
+    }
     modal.addEventListener("click", function (ev) {
       if (ev.target === modal) { closeProjectModal(); return; }
       const rm = ev.target.closest(".pm-extra-remove");
@@ -15361,6 +15512,26 @@ table.usage-table tr:last-child td { border-bottom: none; }
 
   const composerAc = { open: false, trigger: "", query: "", startIdx: 0, endIdx: 0, items: [], activeIdx: 0 };
   const composerBridge = { active: false, projectId: "", slug: "", projectName: "", alphaName: "", mode: "inbox", kind: "fyi" };
+
+  // Refresh composer surfaces that read project data (bridge strip, # autocomplete)
+  // whenever the projects payload changes. Hoisted function: safe to call from
+  // applyProjectsPayload() defined earlier in the same script scope.
+  function syncComposerAfterProjectsUpdate() {
+    try {
+      const bridgeProj = composerBridge.active && composerBridge.projectId
+        ? projectById(composerBridge.projectId)
+        : null;
+      if (bridgeProj) {
+        composerBridge.slug = bridgeProj.slug || bridgeProj.id || "";
+        composerBridge.projectName = bridgeProj.name || "";
+        composerBridge.alphaName = bridgeProj.lead_alpha_handle ? "@" + bridgeProj.lead_alpha_handle : "";
+        renderComposerBridgeStrip();
+      }
+      if (composerAc.open) {
+        openComposerAc(composerAc.trigger, composerAc.query, composerAc.startIdx, composerAc.endIdx);
+      }
+    } catch (_) {}
+  }
 
   function closeComposerAc() {
     composerAc.open = false;

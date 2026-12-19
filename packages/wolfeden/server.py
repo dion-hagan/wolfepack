@@ -365,6 +365,8 @@ def _find_live_project_lead_seat(proj):
 
     The ``thread_projects`` map is consulted so two seats of the same persona in
     different projects (e.g. ``Sara@BeatStash`` vs ``Sara@WolfePack``) never cross.
+    Archived seats (session flag or the persisted ``archived_ids`` config list)
+    are never reused; Bridge Dispatch boots a fresh seat instead.
     """
     proj = proj if isinstance(proj, dict) else {}
     existing_tid = str(proj.get("lead_thread_id") or "").strip()
@@ -374,22 +376,34 @@ def _find_live_project_lead_seat(proj):
         tp_map = (_projects.load_projects_state() or {}).get("thread_projects") or {}
     except (OSError, ValueError, LookupError):
         tp_map = {}
+    try:
+        archived_ids = set(_clean_id_list(_read_wolfeden_config().get("archived_ids")))
+    except (OSError, ValueError):
+        archived_ids = set()
     for s in _list_sessions():
-        if s.get("id") != existing_tid and existing_tid not in (s.get("alias_ids") or ()):
+        sid = str(s.get("id") or "").strip()
+        aliases = [str(a).strip() for a in (s.get("alias_ids") or ()) if a]
+        if sid != existing_tid and existing_tid not in aliases:
             continue
-        if s.get("archived"):
+        if s.get("archived") or sid in archived_ids or any(a in archived_ids for a in aliases):
             continue
         if str(s.get("status") or "").lower() in _DEAD_SEAT_STATUSES:
             continue
-        mapped_pid = tp_map.get(s.get("id"))
+        mapped_pid = tp_map.get(sid)
         if mapped_pid and mapped_pid != proj.get("id"):
             continue
-        if str(s.get("source") or "").lower() == "antigravity" or str(s.get("id") or "").startswith("antigravity:"):
+        if str(s.get("source") or "").lower() == "antigravity" or sid.startswith("antigravity:"):
             continue
         cwd = str(s.get("cwd") or "").strip()
         if cwd and not pathlib.Path(cwd).is_dir():
             continue
-        if str(s.get("source") or "").lower() == "claude" and not _ID_RE.match(str(s.get("session_id") or "")):
+        # ``claude:...`` ids are always Claude Code seats even when the session
+        # dict omits ``source``; their ``session_id`` must look like a real id.
+        is_claude = (
+            str(s.get("source") or "").lower() == "claude"
+            or sid.startswith("claude:")
+        )
+        if is_claude and not _ID_RE.match(str(s.get("session_id") or "")):
             continue
         return s
     return None
