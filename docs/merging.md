@@ -86,12 +86,12 @@ Then say in chat that it merged and what to try on a device. <MANAGER_NAME> watc
 
 - Merge only your own PRs. Wolfe also merges PRs of agents he started, and a safe PR from an idle or
   gone session when <MANAGER_NAME> has told him to drive merges. Never anyone else's.
-- **Warn the PRs you will hit**, on their Trello cards, before the merge (`trello-board.md`, "Fewer
-  rebuilds and CI runs").
+- **Warn the PRs you will hit**, on their linked Beads (or owning threads), before the merge
+  (`CLAUDE.md` §8; `beads-tasks.md`, "Filing, claiming, linking PRs and dependencies").
 - A merged PR takes no more pushes: `gh pr view <n> --json state` before every push; if MERGED,
   cut a new branch from the remote main branch for the follow-up.
 - A change that needs <MANAGER_NAME>: leave the PR open with `blocked: waiting on <MANAGER_NAME>` and one line saying
-  why, tell them, and file any manual step on their ops board.
+  why, tell them, and file any manual step as an `ops`-labelled Bead.
 - Order: merge the PR that others are waiting behind first, then the ones that touch shared files,
   then the rest. Update each remaining branch from main once. A shared index doc that nearly every
   PR edits (a module map, a changelog) turns each merge into an update plus a fresh CI and staging

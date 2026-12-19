@@ -41,7 +41,7 @@ unblock after a Pup has failed twice. No Beta agents and no team boards.
 **Setup:**
 1. `CLAUDE.md` (the global rules) and `wolfepack.config.yaml`;
 2. the board, optional;
-3. skills: `trello-card` for taking and filing cards.
+3. skills: `beads-tasks` for creating, claiming, and closing Beads.
 
 **Rituals:** a PR per change, merged when green; memory kept current; a short answer per question.
 
@@ -57,8 +57,8 @@ This is the setup `agents/wolfe.md` describes.
 - incidents need a responder while building continues.
 
 **Setup:** everything in Individual Contributor, plus:
-1. the full board workflow (`docs/trello-board.md`) and the PR labels (`docs/merging.md`);
-2. skills: `trello-dispatch`, `incident-watch`;
+1. the full Beads & WolfeDen Tasks workflow (`docs/beads-tasks.md`) and the PR labels (`docs/merging.md`);
+2. skills: `beads-tasks`, `incident-watch`;
 3. agents: `worker-brief.md` (Pup brief), `reviewer-briefs.md`, `incident-responder-brief.md`;
 4. docs: `teams-and-models.md`, `incident-response.md`, and `absence-mode.md` if the human travels.
 
@@ -95,7 +95,7 @@ failed twice; in Low-Spend Mode Betas stay parked and Alpha still delegates to P
 4. a Beta agent briefed from the Beta brief (`agents/manager-brief.md`), with the team's
    OKRs for the cycle;
 5. a human name for the Beta that matches the team's theme (a night-watch team's Beta might
-   be a raven-themed name), used to sign reports and card comments.
+   be a raven-themed name), used to sign reports and Bead notes.
 6. the Beta then chooses its own personality and speaks in it (voice only: the facts and the
    PR text stay plain).
 

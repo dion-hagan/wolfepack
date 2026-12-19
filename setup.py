@@ -357,7 +357,7 @@ def print_glossary_cards(t: Theme, interactive: bool = False, demo: bool = False
             "JARGON DECODER #2: WolfePack, packrun, WolfeDen & CCR",
             [
                 f"{t.bold('WolfePack:')} The team playbook & rules (Alpha, Beta, Pups,",
-                "  Reviewers, Trello kanban flow, and safe-to-merge checklists).",
+                "  Reviewers, Beads task graphs, and safe-to-merge checklists).",
                 "",
                 f"{t.bold('packrun (packages/packrun):')} The Pup harness that dispatches",
                 "  tasks to cheap cloud models or local GPUs and logs every event.",
@@ -1171,7 +1171,7 @@ def install_desktop_app_shortcuts(
 def run_act3_wolfepack(t: Theme, env: dict[str, object], demo: bool) -> None:
     print_act_header(
         t, 3, 7, "WolfePack: Your Team Playbook",
-        "Install Wolfe's global rules, skills, and Trello workflow into ~/.claude."
+        "Install Wolfe's global rules, skills, and Beads task workflow into ~/.claude."
     )
     kanban = [
         "  +--------------+--------------+--------------+--------------+",
@@ -1189,7 +1189,7 @@ def run_act3_wolfepack(t: Theme, env: dict[str, object], demo: bool) -> None:
     if env["wolfepack_installed"]:
         print(t.emerald("  [OK] ~/.claude/wolfepack.config.yaml is already present!"))
     else:
-        print("  Running this repo's installer copies CLAUDE.md, Trello skills,")
+        print("  Running this repo's installer copies CLAUDE.md, Beads & Pack skills,")
         print("  and a starter wolfepack.config.yaml into ~/.claude/ (safely backing up any diffs).\n")
 
     installer_name = "install.ps1" if env["os"] == "Windows" else "install.sh"
@@ -1210,8 +1210,8 @@ def run_act3_wolfepack(t: Theme, env: dict[str, object], demo: bool) -> None:
                 "Finish WolfePack Config Anytime",
                 [
                     f"1. Run ./{installer_name} in {REPO_DIR}",
-                    "2. Fill in ~/.claude/wolfepack.config.yaml (<OWNER>/<REPO> + Trello URLs)",
-                    "3. Connect Trello in claude.ai -> Settings -> Connectors",
+                    "2. Fill in ~/.claude/wolfepack.config.yaml (<OWNER>/<REPO> + CI command)",
+                    "3. Optional: install Beads (`bd`) and run `bd init` in your project repo",
                 ],
                 color_fn=t.gold,
             )
@@ -1700,14 +1700,14 @@ def run_agent_mode(
     placeholders: list[str] = env["config_placeholders"]  # type: ignore[assignment]
     if not env["wolfepack_installed"] or placeholders:
         user_actions.append({
-            "id": "configure_wolfepack_trello",
+            "id": "configure_wolfepack_config",
             "priority": "recommended",
-            "title": "Fill in ~/.claude/wolfepack.config.yaml & connect Trello",
-            "why_human_needed": "Requires the user's GitHub <OWNER>/<REPO> and private Trello board URLs.",
+            "title": "Fill in ~/.claude/wolfepack.config.yaml & optional Beads (`bd init`)",
+            "why_human_needed": "Requires the user's GitHub <OWNER>/<REPO> and project CI command.",
             "instructions": (
                 f"Edit {Path.home() / '.claude' / 'wolfepack.config.yaml'} to replace placeholders "
-                f"({', '.join(placeholders) if placeholders else '<OWNER>/<REPO>, <BOARD_URL>, <OPS_BOARD_URL>'}), "
-                "and connect Trello in claude.ai -> Settings -> Connectors."
+                f"({', '.join(placeholders) if placeholders else '<OWNER>/<REPO>, <CI_COMMAND>'}), "
+                "and optionally install Beads (`bd`) + run `bd init` in your repo for WolfeDen Tasks."
             ),
             "verify_cmd": "python setup.py --check",
         })

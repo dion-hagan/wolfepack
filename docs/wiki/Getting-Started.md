@@ -51,7 +51,7 @@ howl den open
 
 ## Bare Minimum (5 Minutes) vs. Full Setup (15 Minutes)
 
-You don't need a GPU, multiple subscriptions, or Trello boards to try WolfePack today. Start small and layer capabilities on as you grow:
+You don't need a GPU, multiple subscriptions, or external Kanban boards to try WolfePack today. Start small and layer capabilities on as you grow:
 
 ```mermaid
 flowchart LR
@@ -71,6 +71,7 @@ flowchart LR
 2. Add **OpenRouter** (DeepSeek / GLM) and/or a **local GPU server** (**Basalt** on `:8085` or **vLLM** on `:8100`) to your isolated CCR profile — keeping your main Claude/Antigravity/Codex subscription untouched.
 3. Open **WolfeDen Settings → Smart Pack Advisor** to let WolfeDen detect your GPU/VRAM/RAM and recommend the best model mix for your exact budget.
 4. Configure **Automatic Limit Failover** so your pack smoothly shifts to a backup provider if you approach a weekly cap.
+5. (Optional) Track work git-natively with **Beads**: run `bd init` in your repo, then watch the **Visual Tasks & Health Cockpit** in WolfeDen — dependency-aware ready lists and live PR/CI badges, with no external board to maintain.
 
 ---
 

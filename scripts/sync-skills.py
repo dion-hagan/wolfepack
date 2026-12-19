@@ -52,6 +52,9 @@ STANDING_RULES_MARKER_START = "<!-- WOLFE_STANDING_RULES_START -->"
 STANDING_RULES_MARKER_END = "<!-- WOLFE_STANDING_RULES_END -->"
 
 VALID_TARGETS = ("claude", "antigravity", "codex")
+# Skills retired from the canonical repo: a full sync prunes their stale copies
+# from every provider target (see the pruning block in ``sync_skills``).
+RETIRED_SKILLS: tuple[str, ...] = ("trello-card", "trello-dispatch")
 KEBAB_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 FRONTMATTER_RE = re.compile(r"\A---\n(.*?)\n---(?:\n|\Z)", re.DOTALL)
 TEXT_EXTS = {
@@ -628,6 +631,28 @@ def sync_skills(
             if res["status"] in ("missing", "drifted"):
                 has_drift = True
 
+        # Prune retired skills from this provider target. Skipped for --skill runs
+        # and when the repo intentionally redefines one of the names.
+        if skill_filter is None:
+            for rname in RETIRED_SKILLS:
+                if rname in rendered_by_skill:
+                    continue
+                retired_path = target_root / rname
+                if not (retired_path.exists() or retired_path.is_symlink()):
+                    continue
+                target_report.setdefault("retired_skills", {})
+                if check_only:
+                    target_report["retired_skills"][rname] = {"status": "stale", "path": str(retired_path)}
+                    has_drift = True
+                elif dry_run:
+                    target_report["retired_skills"][rname] = {"status": "would_remove", "path": str(retired_path)}
+                else:
+                    if retired_path.is_symlink() or retired_path.is_file():
+                        retired_path.unlink()
+                    else:
+                        shutil.rmtree(retired_path)
+                    target_report["retired_skills"][rname] = {"status": "removed", "path": str(retired_path)}
+
         results[target] = target_report
 
     return {
@@ -661,6 +686,9 @@ def _print_human_report(report: dict[str, Any], *, check_only: bool, dry_run: bo
         for sname, sres in trep["skills"].items():
             extra = f" (backup: {sres['backup']})" if sres.get("backup") else ""
             print(f"    {sname:<18}: {sres['status']}{extra}")
+        if trep.get("retired_skills"):
+            for rname, rres in trep["retired_skills"].items():
+                print(f"    {rname:<18}: {rres['status']} (retired)")
     if check_only:
         if report["ok"]:
             print("[sync-skills] OK: all providers are in sync.")

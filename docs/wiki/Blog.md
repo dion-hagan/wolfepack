@@ -48,7 +48,7 @@ Unit tests prove the bolts don't snap; they don't tell you how the car handles o
 ### 08 · [Git-Native Task Graphs & the Health Cockpit](Blog-08-Beads-DAG-and-Health-Cockpit)
 *Task Orchestration · 4 min read*
 
-Why keeping your order ticket rail across the street slows down a fast kitchen. Pairing git-native **Beads (`bd`)** dependency graphs with a clean local sidecar overlay keeps version control spotless while powering a unified Health Cockpit engine (Phase 1 shipped in `v1.2.0`; visual dashboard up next in `v1.3.0`).
+Why keeping your order ticket rail across the street slows down a fast kitchen. Pairing git-native **Beads (`bd`)** dependency graphs with a clean local sidecar overlay keeps version control spotless while powering a unified Health Cockpit engine (Phase 1 backend shipped in `v1.2.0`; Phase 2 Visual Tasks & Health Cockpit now live on `main`).
 
 ### 09 · [Making Pups First-Class Citizens: Clean Rooms, Calm Focus & Fearless Archiving](Blog-09-Pup-Linking-Sidebar-Hygiene-and-Live-Focus)
 *Observability & UX · 5 min read*

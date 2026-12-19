@@ -24,5 +24,5 @@
   - [05 · Zero-Token Coordination, Shared Terminal & Self-Restart](Blog-05-Zero-Token-Coordination-and-Terminal)
   - [06 · Teaching a $0 RTX 5090 Qwen4 to Punch Above Its Weight](Blog-06-Local-Qwen4-Harness-Flywheel)
   - [07 · Gating Releases with Evidence: Benchmarks & Sandbox Purity](Blog-07-Pre-Release-Benchmarks-and-Sandbox-Purity)
-  - [08 · Toward Git-Native Task Graphs: Beads & Cockpit (Phase 1)](Blog-08-Beads-DAG-and-Health-Cockpit)
+  - [08 · Git-Native Task Graphs: Beads & Health Cockpit](Blog-08-Beads-DAG-and-Health-Cockpit)
   - [09 · First-Class Workers: Pup Linking, Hygiene & Live Focus](Blog-09-Pup-Linking-Sidebar-Hygiene-and-Live-Focus)

@@ -1,6 +1,6 @@
 <!-- Title: the effect in plain words ("The report page loads in half the time"), not the code. -->
 
-Trello: <!-- the card's link, or "none". This PR's status label moves the card. -->
+Bead: <!-- the Bead ID (e.g. wp-a1b2), or "none". Link this PR in WolfeDen Tasks via POST /api/beads/<id>/links. -->
 
 ## What changes
 

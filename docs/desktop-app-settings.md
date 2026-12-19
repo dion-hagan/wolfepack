@@ -9,8 +9,8 @@ Claude account, not in this repo, and the installer never writes them.
 `auto_archive_on_pr_close`). Turn it **off**.
 
 **Why:** with it on, the app archives each session the moment its PR merges. The session is gone
-before it can move its Trello card to Done, so cards sit in In review for sessions that no longer
-exist. A session finishes its cards first (`trello-board.md`, "Finishing a session").
+before it can close its linked Bead, so Beads sit in review for sessions that no longer
+exist. A session finishes its Beads first (`beads-tasks.md`, "Finishing a session").
 
 Turning the account setting off also turns off each bound PR's `auto_archive_on_close`. Check
 anyway, per PR, after opening one: `mcp__ccd_pr__get_status`; if `auto_archive_on_close` is on,
@@ -36,8 +36,8 @@ The app runs each session in a permission mode. Know what each does to this work
 
 | Mode | What happens | What to do |
 | --- | --- | --- |
-| **Prompting** (asks before risky actions) | <MANAGER_NAME> sees an approval prompt for each merge, card move or archive. They work once they approve. | Fine for merging. Expect prompts. |
-| **Auto mode** | A classifier decides. It may refuse a `gh pr merge`, a Trello card move (treated as an external write), an order sent to another session (for example "go merge your PRs") or an archive. | Do not retry or route around a refusal. Say so, with the link or exact command, and let <MANAGER_NAME> confirm. |
+| **Prompting** (asks before risky actions) | <MANAGER_NAME> sees an approval prompt for each merge, Bead update or archive. They work once they approve. | Fine for merging. Expect prompts. |
+| **Auto mode** | A classifier decides. It may refuse a `gh pr merge`, a Bead update or external write, an order sent to another session (for example "go merge your PRs") or an archive. | Do not retry or route around a refusal. Say so, with the link or exact command, and let <MANAGER_NAME> confirm. |
 
 When the classifier refuses `gh pr merge`, do all the prep (branch current, CI green, labels), then
 offer <MANAGER_NAME> three ways:
@@ -50,12 +50,17 @@ offer <MANAGER_NAME> three ways:
 Going away? `absence-mode.md`, "Optional setup: allow rules", lists the allow rules for a
 remote-only stretch: a standard tier, and an opt-in high-risk tier.
 
-## 4. The Trello connector
+## 4. Beads CLI (`bd`) & WolfeDen Tasks
 
-claude.ai, Settings, Connectors, connect **Trello**. Sessions use it to read and move cards.
-Check it from a session: ask it to run one ToolSearch for "trello"; the Trello tools should appear.
-If none do, reconnect it. The connector signs in as <MANAGER_NAME>, so every change shows as theirs: that is why
-cards and comments name the agent that wrote them (`CLAUDE.md` section 10).
+Task tracking is git-native: no external third-party board connector is required. Install the
+`bd` CLI once per machine (`go install github.com/gastownhall/beads/cmd/bd@latest`, or
+`brew install beads`) and verify with `bd --version` and
+`GET http://127.0.0.1:4100/api/beads/status` (it reports `available: true` with the path and
+version). Then initialize the graph once per repository with `bd init` (`docs/beads-tasks.md`,
+`skills/beads-tasks/SKILL.md`). Until `bd` is installed, WolfeDen degrades gracefully: the
+status route answers with an install hint, and the Visual Tasks & Health Cockpit still shows
+live pack, PR and CI activity. Beads and notes name the agent that wrote them
+(`CLAUDE.md` section 10).
 
 ## 5. GitHub CLI
 
@@ -67,16 +72,16 @@ gh auth status         # must say "Logged in" and list the "repo" scope
 ```
 
 If `repo` is missing: `gh auth refresh -s repo`. Use `gh ... --repo <GITHUB_REPO>` in commands so
-they work from any folder. Never paste a token into a session, a card or a file.
+they work from any folder. Never paste a token into a session, a Bead or a file.
 
 ## 6. Checks before you start
 
 Run this list on a new computer and after any app update:
 
 - [ ] Auto-archive is off (section 1).
-- [ ] The Trello tools load (section 4).
+- [ ] Beads CLI (`bd --version`) and WolfeDen Tasks (`GET /api/beads/status`) are ready (section 4), or optional fallback noted.
 - [ ] `gh auth status` is green (section 5).
 - [ ] `~/.claude/CLAUDE.md` is installed and cross-provider skills/rules are in sync (`python scripts/sync-skills.py --check`, covering Claude Code, Antigravity/Neon, and Codex).
 - [ ] In WolfeDen, PR CI monitoring is also available natively via `pr_monitor.py` (`auto_fix`), alongside Tier 1/2/3 delegated permissions in Project Settings.
-- [ ] `~/.claude/skills/trello-dispatch` and `trello-card` exist.
+- [ ] `~/.claude/skills/beads-tasks` exists across synced providers (`python scripts/sync-skills.py --check`).
 - [ ] `~/.claude/wolfepack.config.yaml` has no `<...>` placeholders left in the values you use.

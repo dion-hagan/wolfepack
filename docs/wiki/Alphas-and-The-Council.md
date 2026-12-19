@@ -54,7 +54,7 @@ WolfeDen fixes that completely:
 
 ## 3. Multi-Alpha Councils: Structured Architecture Debates
 
-When you're weighing a big decision — say, *"Should we replace Trello with a git-native DAG, or build our own task store?"* — click **Convene Council** and invite two or three Alphas from different model families (for example, `@wolfe` on Claude Opus + `@sara` on Gemini Neon + `@codex` on GPT-6.2):
+When you're weighing a big decision — say, *"Should we adopt a git-native Beads DAG with a local sidecar overlay, or build a custom task database?"* — click **Convene Council** and invite two or three Alphas from different model families (for example, `@wolfe` on Claude Opus + `@sara` on Gemini Neon + `@codex` on GPT-6.2):
 
 - **Bounded rounds (e.g., 2–3 rounds):** Each Alpha speaks in turn, critiques blind spots, and converges on a crisp recommendation.
 - **Strictly read-only:** A Council never edits code or spawns rogue Pups while debating.

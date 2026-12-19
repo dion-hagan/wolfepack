@@ -55,7 +55,7 @@ Every brief must include:
 2. **Scope:** Exact file paths / directories to read or edit (and what NOT to touch). Keep it to **1–3 files** with a line anchor each; say explicitly which files are out of scope.
 3. **Conventions:** Relevant rules (e.g. LF line endings, never read `.env`, specific test command).
 4. **Verification:** Exact command the Pup must run before finishing (safe test/lint commands like `python -m unittest`, `pytest`, `python scripts/check.py`, `ruff`, `deno task`, `git status`, `git diff` are pre-allowed in `acceptEdits` — see [Turn budgets, allowed tools & live progress](#turn-budgets-allowed-tools--live-progress)).
-5. **Connectors note:** Isolated Pups do NOT have external connectors (like Trello/Linear) — the Alpha/Beta session handles board moves/comments.
+5. **Beads / Tasks note:** Isolated Pups focus on code and tests and do NOT mutate Beads status or WolfeDen task links directly unless scoped — the Alpha/Beta session owns `bd` status transitions and `/api/beads/<id>/links` updates.
 6. **Unicode / special characters:** If a task involves Unicode escapes or invisible characters (e.g. zero-width spaces), instruct the Pup to construct them with `chr(0x200B)` / explicit helper expressions rather than raw `\uXXXX` string literals so JSON tool-call decoding never writes literal invisible characters into files.
 7. **Output:** Ask for a concise summary of files changed, verification results, and any blockers.
 

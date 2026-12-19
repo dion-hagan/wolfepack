@@ -22,7 +22,7 @@
 > - **Cross-provider skill & standing-rule sync** — Author skills once and sync cleanly across **Claude Code**, **Antigravity (Neon)**, and **Codex** (`scripts/sync-skills.py`).
 > - **24/7 incident watch & cross-functional teams** — Run round-the-clock alert watchers, isolated git worktrees, mandatory read-only security/runtime reviews, PR CI monitoring (`pr_monitor.py`), and confidential skip-level 1-1s with domain Beta managers.
 >
-> It is **project-neutral**: point it at any repository and any pair of Trello boards by filling in one config file.
+> It is **project-neutral**: point it at any repository by filling in one config file and running `bd init` for git-native Beads task tracking.
 
 ---
 
@@ -62,13 +62,13 @@ Handy flags: `howl setup --check` (`python setup.py --check`), `--glossary`, `--
 
 ### 3. For AI Agents — Agent-Native Setup
 
-Already using Claude Code or another coding agent? Paste this straight to your agent and let it install everything automatically, pausing only when your login, API key, or Trello URL is required:
+Already using Claude Code or another coding agent? Paste this straight to your agent and let it install everything automatically, pausing only when your login, API key, or `bd` CLI setup is required:
 
 ```text
 Clone https://github.com/dion-hagan/wolfepack.git and run `howl setup --agent`
 (or `python setup.py --agent` if `howl` isn't installed yet). It installs the base rules
 and skills automatically and outputs JSON. Read `user_actions_required` in the JSON, help
-me complete any human-only steps (GitHub login, OpenRouter key in CCR, Trello board links),
+me complete any human-only steps (GitHub login, OpenRouter key in CCR, optional `bd init`),
 then re-run `howl setup --agent --dry-run` (or `howl doctor --json`) to verify.
 ```
 
@@ -141,24 +141,24 @@ Useful agent flags: `--agent --dry-run` (inspect without modifying files), `--ag
   +--------------+--------------+--------------+--------------+
   |    Ready     | In Progress  |  In Review   |     Done     |
   +--------------+--------------+--------------+--------------+
-  | [Card #12]   | [Card #11]   | [PR #44]     | [PR #43]     |
+  | [Bead #12]   | [Bead #11]   | [PR #44]     | [PR #43]     |
   | Add tests    | Fix auth     | DeepSeek ->  | Merged by    |
   |              | (GLM-5.4)    | GLM reviewed | Wolfe!       |
   +--------------+--------------+--------------+--------------+
 ```
 
 - **You (<MANAGER_NAME>) are the human owner.** You set goals, report bugs in plain words, and answer the few questions only you can (money, accounts, secrets, pricing, legal).
-- **Alpha (Wolfe)** is the top-level lead (`agents/wolfe.md`) that staffs the pack, runs the Trello board, coordinates reviews, drives merges, and reports back with a status table.
-- **Beta agents** (`agents/manager-brief.md`) lead domain teams at Director level, staffing Pups and managing team boards.
-- **Pups** (`agents/worker-brief.md` or `packrun`) each take one card or bounded task in an isolated git worktree, open a PR, and finish cleanly.
+- **Alpha (Wolfe)** is the top-level lead (`agents/wolfe.md`) that staffs the pack, runs the Beads task graph & WolfeDen Tasks cockpit, coordinates reviews, drives merges, and reports back with a status table.
+- **Beta agents** (`agents/manager-brief.md`) lead domain teams at Director level, staffing Pups and managing their team's Beads.
+- **Pups** (`agents/worker-brief.md` or `packrun`) each take one Bead or bounded task in an isolated git worktree, open a PR, and finish cleanly.
 - **Reviewers** are read-only agents. Risky changes (migrations, billing, auth, security) get two reviewers plus a top-tier security reviewer.
 
 | Tier / Role | Who | Reads | Writes |
 | --- | --- | --- | --- |
-| Human Owner | `<MANAGER_NAME>` | status tables, the boards | their list on the board, answers in chat |
-| Alpha | Wolfe (`agents/wolfe.md`) | everything | board moves, comments, reviews, merges, reports. No feature code |
-| Beta | Domain lead (`agents/manager-brief.md`) | team board, team diffs | team coordination, team PRs & merges |
-| Pup | One task/card runner (`agents/worker-brief.md` or `packrun`) | its card/brief, the repo | one branch, one PR |
+| Human Owner | `<MANAGER_NAME>` | status tables, the Beads board | their own Beads, answers in chat |
+| Alpha | Wolfe (`agents/wolfe.md`) | everything | Bead updates, notes, reviews, merges, reports. No feature code |
+| Beta | Domain lead (`agents/manager-brief.md`) | team Beads, team diffs | team coordination, team PRs & merges |
+| Pup | One task/Bead runner (`agents/worker-brief.md` or `packrun`) | its Bead/brief, the repo | one branch, one PR |
 | Reviewer | Read-only agents (`agents/reviewer-briefs.md`) | one diff | one report |
 | Docs reviewer | Sonnet / Flash reviewer | a docs-only diff | one short report |
 
@@ -203,12 +203,12 @@ wolfepack/
       assets/                pixel-art covers, wolf favicon/PWA icons & UI screenshots
   agents/                    wolfe.md, worker-brief.md, reviewer-briefs.md, manager-brief.md
   benchmarks/                dual-tier pre-release benchmark suite (CoderEval YAML tasks + FrontierHarness Harbor adapter)
-  skills/                    code-execution, source-index, retro, project-bridge, wolfeden-sessions, create-skill, propose-skill, recall, init, thread-preview, delegate-worker, trello-dispatch, trello-card, incident-watch
+  skills/                    code-execution, source-index, retro, project-bridge, wolfeden-sessions, create-skill, propose-skill, recall, init, thread-preview, delegate-worker, beads-tasks, incident-watch
   scripts/                   build-howl.ps1/.sh, start-basalt.ps1 (:8085), source-index.py, codeexec/, retro-audit.py, benchmark.py, sync-skills.py, set-preview.py, update.py, release.py
-  docs/                      workflow, levels, teams-and-models, merging, trello-board, benchmarks/, specs/, wiki/, assets/
+  docs/                      workflow, levels, teams-and-models, merging, beads-tasks, benchmarks/, specs/, wiki/, assets/
   knowledge/                 knowledge bank by area (management, operations, agent craft)
   hooks/                     block-python-stdin.py (Windows PreToolUse safety hook)
-  templates/                 pull_request_template.md, card.md, status-report.md, acceptance.json
+  templates/                 pull_request_template.md, status-report.md, acceptance.json
 ```
 
 ---
@@ -251,10 +251,10 @@ See [`packages/packrun/README.md`](packages/packrun/README.md) ([cover art](pack
 Clone the repo, run `howl setup` (or `.\setup.ps1` / `./setup.sh` / `./install.sh`), open Claude Code in your project folder, paste `agents/wolfe.md` below its line, and rename the session **Wolfe**.
 
 Without the remaining full-setup steps:
-- **No board, so no queue** (`/trello-dispatch` and `/trello-card` require Trello boards + connector).
+- **No task graph, so no queue** (the `beads-tasks` skill and WolfeDen's `/api/beads` routes need `bd` installed and `bd init` run in your repo).
 - **No self-merging** (requires CI + the eight PR labels in `docs/merging.md`).
 - **Placeholders stay placeholders** in `~/.claude/wolfepack.config.yaml`.
-- **No ops board** for manual steps only you can do.
+- **No ops queue** for manual steps only you can do (`ops`-labelled Beads need the same `bd` setup).
 - **Default app settings** (check `docs/desktop-app-settings.md` for auto-archive & permission modes).
 - **No GitHub CLI login** (`gh auth login` is required for PRs and merges).
 
@@ -263,8 +263,8 @@ Without the remaining full-setup steps:
 1. **Install tools:** `git`, `gh`, `python` (3.10+), and Claude Code (`claude.ai/download` or `npm install -g @anthropic-ai/claude-code`).
 2. **Sign in to GitHub:** `gh auth login` (`gh auth status` must show `repo` scope).
 3. **Run the setup wizard:** `howl setup` (cross-platform), `.\setup.ps1` (Windows), or `./setup.sh` (macOS/Linux) — or let your agent run `howl setup --agent`.
-4. **Fill in `~/.claude/wolfepack.config.yaml`:** replace `<OWNER>/<REPO>`, `<BOARD_URL>`, `<OPS_BOARD_URL>`, and your repo's check command.
-5. **Make the Trello boards:** agent board + private ops board per `docs/trello-board.md`, and connect **Trello** in `claude.ai` → Settings → Connectors.
+4. **Fill in `~/.claude/wolfepack.config.yaml`:** replace `<OWNER>/<REPO>` and your repo's check command (the Beads defaults work as-is).
+5. **Install Beads and start the task graph:** `go install github.com/gastownhall/beads/cmd/bd@latest` (or `brew install beads`), run `bd init` in your repo, and watch tasks live in WolfeDen's **Visual Tasks & Health Cockpit** (`docs/beads-tasks.md`).
 6. **Configure Claude Code Router (CCR) & optional Local GPU (`Basalt` / `vLLM`) for `howl` / `packrun` Pups:**
    - Add your **OpenRouter** provider (`deepseek/deepseek-v4.1-flash`, `z-ai/glm-5.3-flash`, `z-ai/glm-5.4`) and/or your local GPU provider (**Basalt** on `127.0.0.1:8085` via `scripts/start-basalt.ps1` serving `qwen4-35b-a3b` with 256k context, or **vLLM** on `127.0.0.1:8100` via `packages/packrun/start-vllm.ps1`).
    - Create an isolated profile named **`Open Router`** — **never** set Effect Scope to `System default` (so vanilla `claude` stays on your Claude subscription).
@@ -286,7 +286,7 @@ The global rules are generic. Each project still needs its own `CLAUDE.md` with 
 
 - **No secrets live in this repo**, in `wolfepack.config.yaml`, or in memory. Neither `install.*` nor `setup.py` ever writes `settings.json` or reads `.env` files.
 - Agents never touch production, push to `main`, force-push, or merge a PR that fails the checklist. Merges use `--squash --match-head-commit`, never `--admin` or `--auto`.
-- `<MANAGER_NAME>`'s own cards and notes are never rewritten; agents comment beside them.
+- `<MANAGER_NAME>`'s own Beads and notes are never rewritten; agents add notes beside them.
 
 ## License
 

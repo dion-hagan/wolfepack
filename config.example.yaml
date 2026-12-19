@@ -1,7 +1,7 @@
 # wolfepack config
 #
 # The one file you fill in. The docs, skills and agent prompts write these values as <KEY>
-# (for example <MANAGER_NAME>, <BOARD_URL>); agents read them from here whenever they need one.
+# (for example <MANAGER_NAME>, <GITHUB_REPO>); agents read them from here whenever they need one.
 #
 # Where it lives: `howl install` (or install.sh / install.ps1) copies this file to ~/.claude/wolfepack.config.yaml if you
 # don't have one yet (they never overwrite it). A project can override it with its own
@@ -10,14 +10,13 @@
 # Never put a secret here: no keys, tokens or passwords. Paths to secret files are fine.
 # wolfepack.config.yaml is git-ignored in this repo, so a filled-in copy is not published by accident.
 #
-# Forking this setup? Set MANAGER_NAME to your own name. List and label names that use it
-# ("<MANAGER_NAME>'s reports", "From <MANAGER_NAME>", "blocked: waiting on <MANAGER_NAME>")
-# follow automatically; name them that way on your boards. No doc needs editing.
+# Forking this setup? Set MANAGER_NAME to your own name. Label names that use it
+# ("from-<manager>", "blocked: waiting on <MANAGER_NAME>") follow automatically;
+# no doc needs editing.
 
 # --- People ------------------------------------------------------------------------------------
 
-# The person the team reports to: approves what only a human may, owns the ops board and their
-# own report list.
+# The person the team reports to: approves what only a human may and owns ops Beads.
 MANAGER_NAME: Dion
 
 # The team lead session's title.
@@ -31,7 +30,7 @@ GITHUB_REPO: <OWNER>/<REPO>
 # The branch that merges deploy from.
 MAIN_BRANCH: main
 
-# Branches are <BRANCH_PREFIX>/<slug>, one per card.
+# Branches are <BRANCH_PREFIX>/<slug>, one per Bead.
 BRANCH_PREFIX: agent
 
 # The one command that runs everything CI runs. Run before every PR (e.g. "make check").
@@ -43,17 +42,15 @@ PR_TEMPLATE_PATH: .github/pull_request_template.md
 # Optional: a command that lists schema migrations held by open PRs. "n/a" if the project has none.
 MIGRATION_LIST_COMMAND: n/a
 
-# --- Boards ------------------------------------------------------------------------------------
+# --- Beads & WolfeDen Tasks --------------------------------------------------------------------
 
-# The agent kanban board (Trello).
-BOARD_URL: <BOARD_URL>
-
-# The manager's own board for manual ops steps.
-OPS_BOARD_URL: <OPS_BOARD_URL>
+# Local WolfeDen server URL for Visual Tasks & Health Cockpit (/api/beads, /api/cockpit/health).
+# Beads (`bd`) is auto-detected from PATH or the WOLFEPACK_BD_BIN environment variable (see docs/beads-tasks.md).
+WOLFEDEN_URL: http://127.0.0.1:4100
 
 # --- Team size and review --------------------------------------------------------------------
 
-# How many card agents run at once.
+# How many task agents run at once.
 AGENT_LIMIT: 3
 
 # A diff this long or longer counts as "big" for review by risk.
@@ -76,40 +73,29 @@ ALERTS_READ_NOTES: |
 # Local time of the daily morning report.
 MORNING_REPORT_TIME: "07:47"
 
-# --- Board lists (exact names, left to right) -----------------------------------------------
+# --- Beads statuses (git-native DAG lifecycle) -------------------------------------------------
 
-BOARD_LISTS:
-  - name: <MANAGER_NAME>'s reports
-    meaning: The manager's own bugs and ideas, in their words.
-  - name: Inbox
-    meaning: Found by an agent, not yet agreed.
-  - name: Ready
-    meaning: Agreed and clear. The top card is next.
-  - name: In progress
-    meaning: An agent has it.
-  - name: Blocked
-    meaning: Waits on the manager.
-  - name: In review
-    meaning: A PR is open.
-  - name: Needs testing
-    meaning: The manager tries it on a device.
-  - name: Ready to merge
-    meaning: Labelled "ready to merge".
-  - name: Done
-    meaning: Merged.
-
-OPS_BOARD_LISTS: [To do, Waiting, Done]
+BEADS_STATUSES:
+  - name: open
+    meaning: Filed and ready to claim (when all dependencies are closed).
+  - name: in_progress
+    meaning: Claimed by an Alpha, Beta, or Pup; work is underway.
+  - name: blocked
+    meaning: Waits on a dependency, third party, or <MANAGER_NAME> decision.
+  - name: closed
+    meaning: Merged or verified done; close reason records the PR or outcome.
 
 # --- Labels ------------------------------------------------------------------------------------
 
-# Board labels: name them by hand; agents also match them by colour.
-BOARD_LABELS:
-  Bug: red
-  Feature: green
-  Tech debt: purple
-  Docs: blue
-  Needs decision: orange
-  From <MANAGER_NAME>: yellow
+# Standard Beads labels (passed via `--labels` or `/api/beads`).
+BEADS_LABELS:
+  - bug
+  - feature
+  - tech-debt
+  - docs
+  - needs-decision
+  - ops
+  - "from-<manager>"
 
 # GitHub PR labels. Create them once with the commands in docs/merging.md, "Create the labels".
 PR_LABELS:

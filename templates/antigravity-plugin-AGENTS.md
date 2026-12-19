@@ -122,6 +122,20 @@ Applies to **ALL agents** (Den Lead, Alphas, and Betas) across every provider/ru
 - **Exception:** Hermetic automated tests (`tests/_isolation.py`) and `scripts/benchmark.py` harness
   isolation (Standing Rule #7).
 
+## 9. Track Work in Beads / WolfeDen Tasks (`beads-tasks`)
+
+Applies to **ALL Alphas and Betas** across every provider/runtime (Claude Code, Antigravity, Codex):
+
+- **Create or claim a Bead on every multi-step task, feature, or bugfix** (`bd ready --json`
+  to find unblocked work, `bd create` or `POST http://127.0.0.1:4100/api/beads` to file one),
+  then link your active thread, branch, and PR (`POST /api/beads/<id>/links`).
+- **Move it cleanly through `open -> in_progress -> blocked -> closed`** (`bd update` /
+  `PATCH /api/beads/<id>`, `bd close` / `POST /api/beads/<id>/close`), encode real task
+  dependencies with `bd dep add`, and monitor pack/PR/approval health via
+  `GET /api/cockpit/health`.
+- **Load the `beads-tasks` skill** (`skills/beads-tasks/SKILL.md`) for full CLI and HTTP API
+  usage. Tiny 1-line fixes or read-only Q&A do not need a Bead.
+
 ## Fast Escalation (No Wheel-Spinning)
 
 A stuck agent that keeps retrying the same failing command burns the whole team's budget and delays every

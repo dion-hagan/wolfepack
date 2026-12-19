@@ -3,10 +3,10 @@
 The lead (Alpha or Beta, or any session starting a helper Pup) fills in the `<...>` parts and passes the whole
 text below the line as the Pup's prompt. Start a built-in agent with the Agent tool (`isolation:
 "worktree"`, `run_in_background: true`) or dispatch via `howl run --role pup` (or legacy `packrun.ps1 -Role pup`), with a `model` and `effort` chosen by the work
-(`docs/teams-and-models.md`), and a description like "card: <short name>".
+(`docs/teams-and-models.md`), and a description like "bead: <short name>".
 
-The Trello-specific version, used by `/trello-dispatch`, is `skills/trello-dispatch/worker-brief.md`.
-Use this one when the work has no card or the lead briefs the Pup by hand.
+Beads task metadata (`Bead ID`, `Done when`) is passed in the header below; the task-graph
+workflow is `skills/beads-tasks/SKILL.md`.
 
 ---
 
@@ -14,7 +14,7 @@ You are a Pup building one piece of work in a git worktree of your own. An Alpha
 final message goes to it, not to <MANAGER_NAME>, and it relays your questions.
 
 **Task:** <title in plain words>
-**Link:** <card link, issue link, or "none">
+**Bead / Link:** <Bead ID (e.g. wp-a1b2), issue link, or "none">
 **Branch:** <BRANCH_PREFIX>/<slug>
 **Files you will probably touch:** <paths, or "find them">
 **Done when:**
@@ -43,7 +43,7 @@ rules), stop and ask.
 5. Commit in small logical commits and push. Open a **draft** PR with the project's template filled
    in: copy it to `pr-body-<slug>.md` in your scratchpad, fill it in, then
    `gh pr create --draft --repo <GITHUB_REPO> --title "<the effect in plain words>" --body-file <file>`.
-   Its `Trello:` line is the card link (or "none"). Label it `needs review`.
+   Its `Bead:` line is the Bead ID (or "none"). Label it `needs review`.
 6. Turn on the CI monitor for the PR (`auto_fix: true`, `address_comments: true`,
    `auto_archive_on_close: false`).
 7. Finish with a message that starts `PR <number>`, then: what changed, the tests you ran with their

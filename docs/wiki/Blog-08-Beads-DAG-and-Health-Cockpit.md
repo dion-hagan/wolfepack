@@ -8,7 +8,7 @@ Picture a bustling restaurant kitchen where the order ticket rail lives across t
 
 That is what external Kanban boards start feeling like once a multi-agent pack hits real velocity.
 
-Tools like Trello are wonderful when humans are sketching a roadmap together. But once dozens of Betas and Pups are shipping in parallel every afternoon, parking your task board on a third-party server hits four hard ceilings:
+External cloud Kanban boards are wonderful when humans are sketching a roadmap together. But once dozens of Betas and Pups are shipping in parallel every afternoon, parking your task board on a third-party server hits four hard ceilings:
 
 1. **Auth hoops and rate limits:** Every worker authenticates through an external connector, and cards constantly drift out of sync with git branches and pull requests.
 2. **No native dependency graph:** External boards don't enforce *"Task C cannot start until Tasks A and B are done."* Agents end up reading prose `"Starts after:"` comments like tea leaves.
@@ -47,7 +47,7 @@ We deliberately split this into two clean phases instead of one giant, conflict-
 
 **Phase 1 — the standalone backend engine — shipped cleanly in `v1.2.0`.** Because it sits as an isolated, zero-dependency module decoupled from our web server and frontend templates, Rowan landed it on `main` with zero merge conflicts during release polish. An exhaustive, independently reviewed hermetic test suite verified missing-CLI fallback, command-injection defenses, project fencing, concurrent sidecar writes, and cockpit rollups.
 
-**Phase 2 — thin API routes and the live Visual Cockpit UI — is up next in `v1.3.0`.** Today the engine underneath is proven and solid; next release, you'll see the whole cockpit light up in your browser.
+**Phase 2 — thin API routes (`/api/beads/*`, `/api/cockpit/health`), the live Visual Tasks & Health Cockpit UI, the `beads-tasks` cross-provider skill, and Standing Rule #9 (every multi-step task tracked in Beads) — is now live on `main`.** The legacy external Kanban workflow retires cleanly with it: no connector to authenticate, no cards drifting out of sync — just the git-native graph, the cockpit, and the rules that keep them honest.
 
 ## Three Principles We're Carrying Into `v1.3.0`
 
@@ -55,7 +55,7 @@ We deliberately split this into two clean phases instead of one giant, conflict-
 2. **Sidecars beat stuffing runtime chatter into git.** Keeping ephemeral agent links beside — never inside — the repo gives humans clean diffs and agents rich live context.
 3. **Optional tools must fail soft.** Even on a fresh laptop without `bd`, the Health Cockpit still lights up with live pack activity, approvals, and CI status from day one.
 
-The ticket rail is finally inside the kitchen. Next stop in `v1.3.0`: hanging the glass cockpit right where you can read the whole dinner service at a glance.
+The ticket rail is finally inside the kitchen — and the glass cockpit is already hanging, so you can read the whole dinner service at a glance.
 
 ---
 
