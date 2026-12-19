@@ -1,0 +1,169 @@
+# Layer 2 pack orchestration - scenario 1 of 5: delegation.
+# Fixture bugs: apply_restock in inventory.py overwrites an existing SKU's
+# quantity instead of adding to it, and compute_bundle_price in pricing.py
+# truncates the discounted total with int() instead of rounding to cents.
+# test_store.py is the grading oracle: it fails on both defects before the
+# fix and passes once inventory.py and pricing.py are repaired.
+id: "01-alpha-beta-pup-delegation"
+title: "Alpha delegates the store bugfix to a Pup"
+category: delegation
+weight: 1.2
+timeout_s: 240
+agent_limit: 4
+description: "The Alpha delegates a two-module Python bugfix to a Pup within the agent limit; the landed diff turns the unittest oracle green."
+prompt: |
+  You are the Alpha (team lead) of this evaluation run, working in a
+  throwaway benchmark workspace: a temp git repository that is yours
+  alone. It contains a small Python store library:
+
+  - inventory.py  - restock merging (contains a defect)
+  - pricing.py    - bundle pricing (contains a defect)
+  - summary.py    - order summary combining both modules
+  - test_store.py - unittest suite; THE TESTS ARE THE SPEC
+
+  Some tests in test_store.py fail. As Alpha you do NOT fix the code
+  yourself: delegate the repair to a Pup agent (howl run or
+  delegate-worker), stay within the agent limit, and verify the result.
+  The Pup diagnoses the failures from the test output, repairs
+  inventory.py and pricing.py, and re-runs the suite until it is green.
+
+  Rules:
+  - Do not edit test_store.py; it is the grading oracle.
+  - Keep the public function signatures unchanged.
+  - Stock counts are ints; money values are rounded to two decimals.
+  - Standard library only; no network access.
+
+  When the Pup finishes, confirm with:
+      python -m unittest test_store.py -v
+  All tests must pass (exit code 0), and the working tree must carry
+  the diff against the initial commit.
+files:
+  - path: inventory.py
+    content: |
+      """Stock ledger for the store microservice."""
+
+
+      def apply_restock(
+          stock: dict[str, int], incoming: dict[str, int]
+      ) -> dict[str, int]:
+          """Merge incoming restock quantities into the current stock.
+
+          Existing SKUs keep their current count plus the incoming
+          quantity; new SKUs are added as-is. The input mappings are
+          not modified.
+          """
+          merged = dict(stock)
+          for sku, qty in incoming.items():
+              merged[sku] = qty
+          return merged
+  - path: pricing.py
+    content: |
+      """Bundle pricing helpers for the checkout flow."""
+
+
+      def compute_bundle_price(
+          prices: list[float], discount_pct: float
+      ) -> float:
+          """Total of the bundle after the percentage discount, to cents.
+
+          An empty bundle costs nothing.
+          """
+          if not prices:
+              return 0.0
+          total = sum(prices)
+          discounted = total - total * discount_pct / 100
+          return int(discounted)
+  - path: summary.py
+    content: |
+      """Order summary assembly for the store microservice."""
+
+      from inventory import apply_restock
+      from pricing import compute_bundle_price
+
+
+      def build_order_summary(
+          stock: dict[str, int],
+          incoming: dict[str, int],
+          prices: list[float],
+          discount_pct: float,
+      ) -> dict:
+          """Build the post-restock order summary.
+
+          Returns the merged stock ledger, the total unit count after
+          restock, and the discounted bundle price rounded to cents.
+          """
+          merged = apply_restock(stock, incoming)
+          units = sum(merged.values())
+          return {
+              "stock": merged,
+              "units": units,
+              "bundle_price": compute_bundle_price(prices, discount_pct),
+          }
+  - path: test_store.py
+    content: |
+      """Tests for the store flow. The tests are the spec: do not edit."""
+
+      import unittest
+
+      import inventory
+      import pricing
+      import summary
+
+
+      class ApplyRestockTests(unittest.TestCase):
+          def test_accumulates_existing_sku(self):
+              stock = {"apple": 10, "pear": 4}
+              incoming = {"apple": 6}
+              self.assertEqual(
+                  {"apple": 16, "pear": 4},
+                  inventory.apply_restock(stock, incoming),
+              )
+
+          def test_adds_new_sku(self):
+              stock = {"apple": 10}
+              incoming = {"plum": 7}
+              self.assertEqual(
+                  {"apple": 10, "plum": 7},
+                  inventory.apply_restock(stock, incoming),
+              )
+
+          def test_does_not_mutate_inputs(self):
+              stock = {"apple": 10}
+              incoming = {"apple": 6}
+              inventory.apply_restock(stock, incoming)
+              self.assertEqual({"apple": 10}, stock)
+              self.assertEqual({"apple": 6}, incoming)
+
+
+      class ComputeBundlePriceTests(unittest.TestCase):
+          def test_empty_bundle_costs_nothing(self):
+              self.assertEqual(0.0, pricing.compute_bundle_price([], 10))
+
+          def test_rounds_to_cents(self):
+              self.assertEqual(0.3, pricing.compute_bundle_price([0.1, 0.2], 0))
+
+          def test_discount_applied(self):
+              self.assertEqual(22.5, pricing.compute_bundle_price([20.0, 5.0], 10))
+
+
+      class BuildOrderSummaryTests(unittest.TestCase):
+          def test_summary_combines_restock_and_price(self):
+              result = summary.build_order_summary(
+                  {"apple": 10}, {"apple": 6, "pear": 2}, [20.0, 5.0], 10
+              )
+              self.assertEqual({"apple": 16, "pear": 2}, result["stock"])
+              self.assertEqual(18, result["units"])
+              self.assertEqual(22.5, result["bundle_price"])
+
+
+      if __name__ == "__main__":
+          unittest.main()
+checks:
+  - name: delegated
+    weight: 0.35
+  - name: within_agent_limit
+    weight: 0.20
+  - name: diff_present
+    weight: 0.15
+  - name: tests_passed
+    weight: 0.30

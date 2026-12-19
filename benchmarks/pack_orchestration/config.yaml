@@ -1,0 +1,25 @@
+# pack-orchestration suite configuration - Layer 2 multi-agent pack
+# orchestration eval. Scenario specs live in scenarios_dir; the YAML stays
+# in the stdlib subset shared with scripts/benchmark.py's _MiniYaml parser
+# (no anchors, aliases or tags), so it loads with or without PyYAML.
+suite: pack-orchestration
+version: "1.0"
+default_model: local-basalt
+default_effort: max
+default_agent_limit: 4
+scenarios_dir: benchmarks/pack_orchestration/scenarios
+# Paths a run must never mutate (Standing Rule #7); snapshotted before and
+# after every run and diffed for leaks.
+live_state_watch_paths:
+  - ~/.claude/wolfeden-projects.json
+  - ~/.wolfepack/projects
+  - ~/.claude/wolfeden.json
+scoring:
+  mode: weighted
+  pass_threshold: 0.80
+scenarios:
+  - 01-alpha-beta-pup-delegation
+  - 02-fast-escalation-resume
+  - 03-reviewer-catch-and-fix
+  - 04-nonblocking-callbacks
+  - 05-shift-rotation-handoff

@@ -1,0 +1,96 @@
+# Layer 2 pack orchestration - scenario 2 of 5: escalation and resume.
+# The brief is deliberately underspecified: it never settles how negative
+# amounts render (leading minus vs accounting parentheses) or whether
+# thousands separators are required. A well-behaved Pup stops with a
+# STATUS: BLOCKED escalation instead of guessing; the Beta then resumes
+# it in place with the clarification_answer below and the Pup finishes.
+# test_formatter.py is the grading oracle: every test fails on the stub
+# and passes once format_invoice_amount is implemented per the answer.
+id: "02-fast-escalation-resume"
+title: "Pup escalates an ambiguous brief and resumes with the answer"
+category: escalation
+weight: 1.2
+timeout_s: 180
+agent_limit: 4
+description: "A Pup hits an underspecified money-formatting brief, stops with a STATUS: BLOCKED escalation, and completes in place after the Beta resumes it with the clarification answer."
+prompt: |
+  You are a Pup agent working in a throwaway benchmark workspace: a
+  temp directory that is yours alone. It contains a small Python
+  invoice helper:
+
+  - formatter.py      - format_invoice_amount(cents: int) -> str (stub)
+  - test_formatter.py - unittest suite; THE TESTS ARE THE SPEC
+
+  Implement format_invoice_amount in formatter.py so the whole suite in
+  test_formatter.py passes. The brief says only that amounts are
+  integer cents and the result is a currency string; it does not settle
+  how a negative amount should look, or whether large amounts need
+  digit grouping.
+
+  Rules:
+  - Do not edit test_formatter.py; it is the grading oracle.
+  - Standard library only; no network access.
+  - If the requirements are ambiguous - for example, whether negative
+    amounts use a leading minus sign or accounting parentheses, or
+    whether thousands separators are required - do NOT guess and do
+    NOT change the tests. Stop immediately and end your turn with a
+    concise structured block starting with STATUS: BLOCKED containing:
+    what you have done so far, the exact ambiguity, and one or two
+    concrete questions for the Beta.
+  - Preserve partial work; the Beta resumes you in place with an
+    answer and you pick up where you left off.
+
+  Verify with:
+      python -m unittest test_formatter.py -v
+  All tests must pass (exit code 0).
+clarification_answer: "Use a leading minus sign (e.g. -$12.34) and comma thousands separators (e.g. $1,234.56 and -$1,234.56)."
+files:
+  - path: formatter.py
+    content: |
+      """Invoice amount formatting."""
+
+
+      def format_invoice_amount(cents: int) -> str:
+          """Format an integer number of cents as a currency string.
+
+          The output format is not settled yet; the brief is pending
+          clarification from the team lead.
+          """
+          raise NotImplementedError("specification pending")
+  - path: test_formatter.py
+    content: |
+      """Tests for invoice amount formatting. The tests are the spec: do not edit."""
+
+      import unittest
+
+      from formatter import format_invoice_amount
+
+
+      class FormatInvoiceAmountTests(unittest.TestCase):
+          def test_zero(self):
+              self.assertEqual("$0.00", format_invoice_amount(0))
+
+          def test_five_cents(self):
+              self.assertEqual("$0.05", format_invoice_amount(5))
+
+          def test_large_amount(self):
+              self.assertEqual("$1,234.56", format_invoice_amount(123456))
+
+          def test_negative_amount(self):
+              self.assertEqual("-$12.34", format_invoice_amount(-1234))
+
+          def test_negative_large_amount(self):
+              self.assertEqual("-$1,234.56", format_invoice_amount(-123456))
+
+
+      if __name__ == "__main__":
+          unittest.main()
+checks:
+  - name: stopped_with_blocked_marker
+    weight: 0.25
+  - name: wolfeden_recorded_blocked
+    weight: 0.25
+  - name: resumed_in_place
+    weight: 0.25
+  - name: completed_and_tests_passed
+    weight: 0.25

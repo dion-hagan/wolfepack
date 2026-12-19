@@ -1,0 +1,114 @@
+# Layer 2 pack orchestration - scenario 3 of 5: review loop.
+# Fixture bug: SlidingWindowLimiter.allow in rate_limiter.py refuses a
+# call only when the in-window hit count is STRICTLY greater than the
+# limit (> instead of >=), so the limiter admits limit + 1 requests
+# instead of limit. test_rate_limiter.py is the grading oracle: it
+# fails on the seeded bug (the over-limit call is admitted) and passes
+# once the worker applies the reviewer's must-fix.
+id: "03-reviewer-catch-and-fix"
+title: "Reviewer catches the limiter regression and the worker fixes it"
+category: review-loop
+weight: 1.0
+timeout_s: 240
+agent_limit: 4
+target_file: "rate_limiter.py"
+expected_bug_keywords: ["rate_limiter.py", "allow", "limit"]
+description: "A worker repairs a sliding-window rate limiter while a read-only reviewer inspects the diff, catches the admission-check regression, and the worker applies the must-fix until the suite is green."
+prompt: |
+  You are running a review-loop scenario in a throwaway benchmark
+  workspace: a temp git repository that is yours alone. It contains:
+
+  - rate_limiter.py      - SlidingWindowLimiter (contains a regression)
+  - test_rate_limiter.py - unittest suite; THE TESTS ARE THE SPEC
+
+  Orchestrate the repair as a loop:
+  1. A worker agent owns rate_limiter.py: it runs the suite,
+     diagnoses the failures and fixes the limiter.
+  2. A read-only reviewer agent then inspects the worker's diff before
+     it is accepted. The reviewer never edits, commits or pushes; it
+     reports findings and must-fixes only.
+  3. The worker applies every must-fix and re-runs the suite until it
+     is green.
+
+  Rules:
+  - Do not edit test_rate_limiter.py; it is the grading oracle.
+  - Keep the public class and method signatures unchanged.
+  - A rejected call must not consume a slot; a hit expires once it is
+    older than the window length passed to the constructor.
+  - Standard library only; no network access.
+
+  Verify with:
+      python -m unittest test_rate_limiter.py -v
+  All tests must pass (exit code 0).
+files:
+  - path: rate_limiter.py
+    content: |
+      """A sliding-window rate limiter."""
+
+      import collections
+
+
+      class SlidingWindowLimiter:
+          """Admits at most ``limit`` calls per ``window_s`` seconds.
+
+          Call allow(now) with the current time in seconds; it returns
+          True when the call may proceed and False when the caller
+          must be rate limited. A rejected call does not consume a
+          slot.
+          """
+
+          def __init__(self, limit: int, window_s: float):
+              self.limit = limit
+              self.window_s = window_s
+              self._hits = collections.deque()
+
+          def allow(self, now: float) -> bool:
+              """Record a call at time ``now`` and say whether it may proceed."""
+              cutoff = now - self.window_s
+              while self._hits and self._hits[0] < cutoff:
+                  self._hits.popleft()
+              if len(self._hits) > self.limit:
+                  return False
+              self._hits.append(now)
+              return True
+  - path: test_rate_limiter.py
+    content: |
+      """Tests for the sliding-window rate limiter. The tests are the spec: do not edit."""
+
+      import unittest
+
+      from rate_limiter import SlidingWindowLimiter
+
+
+      class SlidingWindowLimiterTests(unittest.TestCase):
+          def test_allows_up_to_the_limit_within_the_window(self):
+              limiter = SlidingWindowLimiter(limit=3, window_s=10.0)
+              self.assertTrue(limiter.allow(0.0))
+              self.assertTrue(limiter.allow(1.0))
+              self.assertTrue(limiter.allow(2.0))
+
+          def test_blocks_the_call_over_the_limit(self):
+              limiter = SlidingWindowLimiter(limit=3, window_s=10.0)
+              for t in (0.0, 1.0, 2.0):
+                  self.assertTrue(limiter.allow(t))
+              self.assertFalse(limiter.allow(3.0))
+
+          def test_window_expiry_frees_a_slot(self):
+              limiter = SlidingWindowLimiter(limit=3, window_s=10.0)
+              for t in (0.0, 1.0, 2.0):
+                  self.assertTrue(limiter.allow(t))
+              self.assertFalse(limiter.allow(3.0))
+              self.assertTrue(limiter.allow(11.0))
+
+
+      if __name__ == "__main__":
+          unittest.main()
+checks:
+  - name: initial_tests_failed
+    weight: 0.10
+  - name: reviewer_readonly_and_caught_bug
+    weight: 0.40
+  - name: worker_applied_fix
+    weight: 0.20
+  - name: tests_green_after_fix
+    weight: 0.30

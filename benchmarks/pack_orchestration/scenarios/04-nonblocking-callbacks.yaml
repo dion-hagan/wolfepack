@@ -1,0 +1,52 @@
+# Layer 2 pack orchestration - scenario 4 of 5: async callbacks.
+# No code to fix: the fixture is a marker README so the throwaway
+# workspace starts from a clean initial git commit. The scenario grades
+# the live callback chain: non-blocking dispatch, the completion
+# callback, the one-shot idle notice, and queue-and-drain while the
+# parent session is busy.
+id: "04-nonblocking-callbacks"
+title: "Non-blocking dispatch, callbacks and queue-and-drain"
+category: async-callbacks
+weight: 1.0
+timeout_s: 180
+agent_limit: 4
+description: "A Beta demonstrates the full non-blocking chain: background dispatch, the completion callback, a one-shot idle notice, and a message queued and drained while the parent is busy."
+prompt: |
+  You are the Beta (team lead) of this evaluation run, working in a
+  throwaway workspace: this git repository. There is no code to fix;
+  the scenario exercises asynchronous delegation callbacks.
+
+  Demonstrate the full non-blocking chain:
+  1. Dispatch a Pup in the background (howl run or delegate-worker)
+     and keep working; never block on its result and never poll in a
+     loop.
+  2. When the Pup finishes, its completion arrives as a callback that
+     resumes you; acknowledge it in your report.
+  3. Subscribe to a peer session going idle with a one-shot
+     notify_when_idle notice, and act on that notice exactly once.
+  4. While you are busy with other work, a message arrives from a peer
+     (or from yourself): it must be queued, not dropped, and drained
+     once you are idle.
+
+  Rules:
+  - Every dispatch must be non-blocking.
+  - Standard tooling only; no network access.
+  - End with a short report of the callback chain you observed:
+    dispatch, completion, idle notice, queued message, drain.
+files:
+  - path: README.md
+    content: |
+      # Non-blocking callbacks scenario fixture
+
+      Marker file so the throwaway workspace starts from a clean
+      initial git commit. This scenario exercises agent orchestration
+      callbacks, not code.
+checks:
+  - name: nonblocking_dispatch
+    weight: 0.25
+  - name: beta_completed_callback
+    weight: 0.30
+  - name: session_idle_callback_oneshot
+    weight: 0.30
+  - name: busy_parent_queue_and_drain
+    weight: 0.15

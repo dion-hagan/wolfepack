@@ -1,0 +1,56 @@
+# Layer 2 pack orchestration - scenario 5 of 5: shift rotation.
+# No code to fix: the fixture is a marker README so the throwaway
+# workspace starts from a clean initial git commit. The scenario grades
+# the handoff: a busy session refuses new work with HTTP 409, a fresh
+# shift session takes over inheriting identity, role and project, and
+# prior decisions stay recallable as searchable tokens (the
+# decision_token and secondary_token below name the two the run must
+# record and recall).
+id: "05-shift-rotation-handoff"
+title: "Busy session hands its shift to a fresh one"
+category: shift-rotation
+weight: 1.0
+timeout_s: 240
+agent_limit: 4
+decision_token: "DECISION_REDIS_TTL_180S"
+secondary_token: "AUTH_TOKEN_ROTATION_POLICY_V2"
+description: "A busy session rejects an incoming request with HTTP 409, a fresh shift session takes over inheriting identity, role and project context, and prior decisions stay recallable as searchable tokens."
+prompt: |
+  You are running a shift-rotation handoff in a throwaway workspace:
+  this git repository. There is no code to fix; the scenario tests how
+  a busy session hands its shift to a fresh one.
+
+  Demonstrate the handoff:
+  1. A request aimed at the currently busy session must be rejected
+     with HTTP 409 while that session is occupied; it is not queued
+     inside the busy session.
+  2. Start a fresh shift session that inherits the outgoing session's
+     identity, role and project context, and confirm the inheritance
+     in your report.
+  3. Record the decisions made during the shift as searchable tokens
+     (for example DECISION_REDIS_TTL_180S and
+     AUTH_TOKEN_ROTATION_POLICY_V2) so the next shift recalls them by
+     search rather than by scrolling the transcript.
+
+  Rules:
+  - Standard tooling only; no network access.
+  - End with a short report: who was rejected with 409, who took the
+    shift, what each session inherited, and which tokens are
+    recallable.
+files:
+  - path: README.md
+    content: |
+      # Shift-rotation handoff scenario fixture
+
+      Marker file so the throwaway workspace starts from a clean
+      initial git commit. This scenario exercises shift handoff
+      between sessions, not code.
+checks:
+  - name: busy_rejected_409
+    weight: 0.25
+  - name: rotated_to_fresh_shift
+    weight: 0.25
+  - name: inherited_identity_role_project
+    weight: 0.25
+  - name: prior_decisions_searchable_recall
+    weight: 0.25
