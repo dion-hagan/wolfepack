@@ -1717,6 +1717,7 @@ select option:checked, select option:hover {
   background: var(--surface);
   border: 1px solid var(--border);
   color: var(--muted);
+  white-space: nowrap;
 }
 .metric-chip.cost {
   color: var(--claude);
@@ -1734,6 +1735,17 @@ select option:checked, select option:hover {
   border-color: rgba(107, 196, 140, 0.36);
   background: rgba(107, 196, 140, 0.12);
   font-weight: 600;
+}
+.metric-chip.speed {
+  color: #e9c48a;
+  border-color: rgba(233, 196, 138, 0.34);
+  background: rgba(233, 196, 138, 0.10);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.metric-chip.speed.is-live {
+  border-color: rgba(232, 156, 82, 0.48);
+  background: rgba(232, 156, 82, 0.14);
 }
 .metric-chip.ctx {
   color: var(--muted);
@@ -5068,6 +5080,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
   .header #hdrBilling,
   .header #hdrCost,
   .header #hdrContext,
+  .header #hdrTokRate,
   .header #hdrPr { white-space: nowrap; }
   .thread-scroll { padding: 12px 10px; }
   .composer-wrap { padding: 8px 10px calc(10px + env(safe-area-inset-bottom, 0px)); }
@@ -5759,6 +5772,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
           <a class="pr-pill" id="hdrPr" target="_blank" rel="noopener noreferrer" style="display:none"></a>
           <span class="metric-chip cache" id="hdrCache" style="display:none"></span>
           <span class="metric-chip" id="hdrTokens" style="display:none"></span>
+          <span class="metric-chip speed" id="hdrTokRate" style="display:none"></span>
           <span class="metric-chip warm" id="hdrWarm" style="display:none"></span>
         </div>
       </div>
@@ -7869,6 +7883,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
     hdrCost: document.getElementById("hdrCost"),
     hdrCache: document.getElementById("hdrCache"),
     hdrTokens: document.getElementById("hdrTokens"),
+    hdrTokRate: document.getElementById("hdrTokRate"),
     hdrWarm: document.getElementById("hdrWarm"),
     hdrContext: document.getElementById("hdrContext"),
     hdrCompactBtn: document.getElementById("hdrCompactBtn"),
@@ -8428,6 +8443,202 @@ table.usage-table tr:last-child td { border-bottom: none; }
     if (v >= 1_000_000) return (v / 1_000_000).toFixed(1) + "M";
     if (v >= 1_000) return (v / 1_000).toFixed(1) + "k";
     return String(v);
+  }
+
+  // Token-rate formatting. Never emits "0 tok/s", "NaN" or "Infinity": anything
+  // below a meaningful rate (or non-finite) formats to "" so callers hide the chip.
+  function fmtTokRate(rate) {
+    const v = Number(rate);
+    if (!Number.isFinite(v) || v < 0.05) return "";
+    if (v >= 999.5) return (v / 1000).toFixed(1) + "k tok/s";
+    if (v >= 9.95) return Math.round(v) + " tok/s";
+    return v.toFixed(1).replace(/\.0$/, "") + " tok/s";
+  }
+
+  // Resolve a session's tokens-per-second from whatever timing shape its meta carries,
+  // in order of trustworthiness: provider-reported generation rate, true generation
+  // duration, API generation duration, wall-clock effective rate, then the server's
+  // precomputed effective rate. Returns null when no sane rate can be derived.
+  function computeSessionTokRate(meta, nowMs) {
+    if (!meta || typeof meta !== "object") return null;
+
+    function posFinite(v) {
+      if (typeof v === "boolean" || v == null || v === "") return null;
+      const n = Number(v);
+      return Number.isFinite(n) && n > 0 ? n : null;
+    }
+
+    const st = (meta.stats && typeof meta.stats === "object") ? meta.stats : {};
+    const u = (meta.usage && typeof meta.usage === "object") ? meta.usage : {};
+    const uu = (u.usage && typeof u.usage === "object") ? u.usage : {};
+    const timings = [meta.timings, u.timings, uu.timings, st.timings].filter(function (x) {
+      return x && typeof x === "object";
+    });
+    const sources = [st, meta, u, uu].concat(timings);
+    const outputTokens = posFinite(st.output_tokens) || posFinite(u.output_tokens) || posFinite(uu.output_tokens) || 0;
+    let evalCount = null;
+    for (let i = 0; i < sources.length && evalCount == null; i++) {
+      const src = sources[i];
+      evalCount = posFinite(src.eval_count) || posFinite(src.predicted_n);
+    }
+    const isRunning = meta.status === "running";
+    const now = Number.isFinite(nowMs) ? nowMs : Date.now();
+
+    function pickField(keys) {
+      for (let i = 0; i < sources.length; i++) {
+        const src = sources[i];
+        for (let k = 0; k < keys.length; k++) {
+          const hit = posFinite(src[keys[k]]);
+          if (hit != null) return hit;
+        }
+      }
+      return null;
+    }
+
+    let rate = null;
+    let mode = null;
+    let durationS = null;
+    let usedTokens = 0;
+    let live = false;
+
+    // 1. The server (or a provider) already told us the true generation rate.
+    if ((st.tok_per_sec_source === "generation" || st.tok_per_sec_source === "api_generation") && posFinite(st.tok_per_sec)) {
+      rate = posFinite(st.tok_per_sec);
+      mode = st.tok_per_sec_source;
+      durationS = posFinite(st.gen_duration_s) || null;
+      usedTokens = evalCount || outputTokens;
+    } else {
+      // A rate field on the envelope or a timings block. st is skipped when its own
+      // rate is flagged "effective", so a wall-clock rate is never relabelled generation.
+      const rateSources = [meta, u, uu].concat(timings);
+      let explicit = null;
+      for (let i = 0; i < rateSources.length && explicit == null; i++) {
+        const src = rateSources[i];
+        if (!src || typeof src !== "object") continue;
+        explicit = posFinite(src.tok_per_sec) || posFinite(src.tokens_per_second) || posFinite(src.predicted_per_second);
+      }
+      if (explicit != null) {
+        rate = explicit;
+        mode = "generation";
+        durationS = posFinite(st.gen_duration_s) || pickField(["gen_duration_s", "generation_s", "eval_duration_s"]) || null;
+        usedTokens = evalCount || outputTokens;
+      }
+    }
+
+    // 2. True generation duration: tokens divided by time actually spent decoding.
+    if (rate == null) {
+      let genS = pickField(["gen_duration_s", "generation_s", "eval_duration_s"]);
+      if (genS == null) {
+        const genMs = pickField(["gen_duration_ms", "generation_ms", "predicted_ms"]);
+        genS = genMs != null ? genMs / 1000 : null;
+      }
+      if (genS == null) {
+        const evalNs = pickField(["eval_duration"]);
+        genS = evalNs != null ? evalNs / 1e9 : null;
+      }
+      const genTokens = evalCount || outputTokens;
+      if (genTokens > 0 && genS != null && genS >= 0.2) {
+        rate = genTokens / genS;
+        mode = "generation";
+        durationS = genS;
+        usedTokens = genTokens;
+      }
+    }
+
+    // 3. API generation duration (excludes tool wait but includes prefill).
+    if (rate == null) {
+      const apiMs = pickField(["duration_api_ms"]);
+      const apiS = apiMs != null ? apiMs / 1000 : null;
+      if (outputTokens > 0 && apiS != null && apiS >= 0.2) {
+        rate = outputTokens / apiS;
+        mode = "api_generation";
+        durationS = apiS;
+        usedTokens = outputTokens;
+      }
+    }
+
+    // 4. Effective wall-clock rate. For a running session with no duration yet, fall
+    // back to elapsed-since-start so the chip stays live while streaming.
+    if (rate == null && outputTokens > 0) {
+      let effS = posFinite(meta.duration_s);
+      if (effS != null && effS < 0.2) effS = null;
+      if (effS == null) {
+        const stEff = posFinite(st.effective_duration_s);
+        if (stEff != null && stEff >= 0.2) effS = stEff;
+      }
+      if (effS == null) {
+        const uMs = posFinite(u.duration_ms);
+        if (uMs != null && uMs / 1000 >= 0.2) effS = uMs / 1000;
+      }
+      if (effS == null && isRunning && meta.started_at) {
+        const startedMs = Date.parse(meta.started_at);
+        if (Number.isFinite(startedMs)) {
+          const elapsed = (now - startedMs) / 1000;
+          if (elapsed >= 0.2) {
+            effS = elapsed;
+            live = true;
+          }
+        }
+      }
+      if (effS != null && effS >= 0.2) {
+        rate = outputTokens / effS;
+        mode = "effective";
+        durationS = effS;
+        usedTokens = outputTokens;
+        live = Boolean(isRunning);
+      }
+    }
+
+    // 5. Last resort: the server's own effective rate, when there is no window to recompute.
+    if (rate == null && st.tok_per_sec_source === "effective" && posFinite(st.tok_per_sec)) {
+      rate = posFinite(st.tok_per_sec);
+      mode = "effective";
+      durationS = posFinite(st.effective_duration_s) || posFinite(meta.duration_s) || null;
+      usedTokens = outputTokens;
+      live = Boolean(isRunning);
+    }
+
+    if (isRunning) live = true;
+    const text = fmtTokRate(rate);
+    if (!text) return null;
+
+    const tokPart = usedTokens > 0 ? (usedTokens.toLocaleString("en-US") + " out tok") : "";
+    const durPart = (durationS != null && durationS > 0) ? (durationS.toFixed(1) + "s") : "";
+    const detail = (tokPart && durPart) ? (tokPart + " / " + durPart) : (tokPart || durPart);
+
+    let title;
+    if (mode === "generation") {
+      const genDetail = (tokPart && durPart)
+        ? (" (" + tokPart + " / " + durPart + " decode)")
+        : (durPart ? (" (" + durPart + " decode)") : (tokPart ? (" (" + tokPart + " · provider reported)") : " (provider reported)"));
+      title = text + " · Generation speed" + genDetail + (live ? " · live" : "");
+    } else if (mode === "api_generation") {
+      title = text + " · API generation speed" + (detail ? (" (" + detail + " API time, excluding tool wait)") : "") + (live ? " · live" : "");
+    } else {
+      title = text + " · Effective wall-clock rate" + (detail ? (" (" + detail + " total — includes tool & wait time)") : " (wall-clock)") + (live ? " · live" : "");
+    }
+
+    return { rate: rate, text: text, mode: mode, outputTokens: usedTokens, durationS: durationS, live: Boolean(live), title: title };
+  }
+
+  window._wolfedenTokRateHelpers = { fmtTokRate: fmtTokRate, computeSessionTokRate: computeSessionTokRate };
+
+  function updateHeaderTokRate(meta) {
+    if (!el.hdrTokRate) return;
+    const info = computeSessionTokRate(meta);
+    if (info && info.text) {
+      el.hdrTokRate.style.display = "inline-flex";
+      el.hdrTokRate.textContent = info.text;
+      el.hdrTokRate.title = info.title;
+      el.hdrTokRate.dataset.tokRateMode = info.mode;
+      el.hdrTokRate.classList.toggle("is-live", Boolean(info.live));
+    } else {
+      el.hdrTokRate.style.display = "none";
+      el.hdrTokRate.textContent = "";
+      el.hdrTokRate.title = "";
+      delete el.hdrTokRate.dataset.tokRateMode;
+      el.hdrTokRate.classList.remove("is-live");
+    }
   }
 
   function relTime(iso) {
@@ -10370,6 +10581,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
       if (el.threadRoutingBanner) el.threadRoutingBanner.classList.remove("show");
       syncComposerFailoverBanner(null);
       renderApprovalBanner(null);
+      updateHeaderTokRate(null);
       return;
     }
     syncComposerFailoverBanner(meta);
@@ -10603,6 +10815,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
       el.hdrCache.style.display = "none";
       el.hdrTokens.style.display = "none";
     }
+    updateHeaderTokRate(meta);
 
     const status = meta.status || "idle";
     el.hdrDot.className = "status-dot " + status;
@@ -18705,6 +18918,7 @@ table.usage-table tr:last-child td { border-bottom: none; }
     el.hdrCost.style.display = "none";
     el.hdrCache.style.display = "none";
     el.hdrTokens.style.display = "none";
+    if (el.hdrTokRate) el.hdrTokRate.style.display = "none";
     const running = c.status === "running";
     el.hdrDot.className = "status-dot " + (c.status === "done" ? "completed" : (c.status || "idle"));
     el.hdrStatusText.textContent = c.status || "done";
@@ -20352,6 +20566,9 @@ table.usage-table tr:last-child td { border-bottom: none; }
       fetchSessions();
       if (state.activeCouncilId) pollActiveCouncil();
       else if (!state.sseConnected) pollActive(false);
+      if (state.view === "threads" && !state.activeCouncilId && state.activeMeta && state.activeMeta.status === "running") {
+        updateHeaderTokRate(state.activeMeta);
+      }
       state.usagePollTick = (state.usagePollTick + 1) % 10;
       if (state.usagePollTick === 0) {
         fetchConfig();
