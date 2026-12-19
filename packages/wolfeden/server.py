@@ -108,6 +108,19 @@ ASSET_CONTENT_TYPES = {
     ".svg": "image/svg+xml",
 }
 
+# Local inline-image endpoint (/api/local-image): strict extension allowlist, a
+# 25 MB cap, and a sandboxed CSP for SVG so a hostile image cannot run script.
+LOCAL_IMAGE_CONTENT_TYPES = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+    ".svg": "image/svg+xml",
+}
+MAX_LOCAL_IMAGE_BYTES = 25 * 1024 * 1024
+_LOCAL_IMAGE_SVG_CSP = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox"
+
 # Optional extra run directories passed via --extra-runs-dir (read-only fallback for legacy runs).
 EXTRA_RUNS_DIRS = []
 
@@ -13879,6 +13892,134 @@ def _json_bytes(payload):
     return json.dumps(payload, ensure_ascii=False).encode("utf-8")
 
 
+def _parse_local_image_path(raw_path):
+    """Validate a /api/local-image path parameter and return an absolute local path.
+
+    Raises ValueError (HTTP 400) for malformed input and PermissionError
+    (HTTP 403) for anything that must never be served (remote hosts, UNC
+    shares, relative paths, NUL bytes).
+    """
+    if not isinstance(raw_path, str):
+        raise ValueError("invalid image path")
+    p = raw_path.strip()
+    if not p or "\x00" in p or "%00" in p.lower():
+        raise ValueError("invalid image path")
+    if p.lower().startswith("file://"):
+        parsed = urllib.parse.urlparse(p)
+        netloc = parsed.netloc or ""
+        is_drive = len(netloc) == 2 and netloc[0].isalpha() and netloc[1] == ":"
+        if netloc and netloc.lower() != "localhost" and not is_drive:
+            raise PermissionError("remote file URIs are not allowed")
+        p = urllib.parse.unquote(parsed.path)
+        if "\x00" in p:
+            raise ValueError("invalid image path")
+        if is_drive:
+            p = netloc + p
+    else:
+        if p.startswith("\\\\") or p.startswith("//"):
+            raise PermissionError("network paths are not allowed")
+        if "%" in p and not os.path.exists(p):
+            unquoted = urllib.parse.unquote(p)
+            if "\x00" in unquoted:
+                raise ValueError("invalid image path")
+            p = unquoted
+    # file:///C:/... and /C:/... both mean C:/...
+    p = re.sub(r"^/+([A-Za-z]:[\\/])", r"\1", p)
+    # Re-check for UNC/network paths after unquoting and drive-prefix stripping:
+    # blocks double-encoded %2F%2F... and file://localhost//evil/share/... while
+    # still letting file:///C:/... (parsed.path "/C:/...") become C:/...
+    if p.startswith("\\\\") or p.startswith("//"):
+        raise PermissionError("network paths are not allowed")
+    if not (os.path.isabs(p) or re.match(r"^[A-Za-z]:[\\/]", p)):
+        raise PermissionError("path must be absolute")
+    return p
+
+
+def _local_image_extra_dir_candidates(val):
+    """Yield path strings from an extra_dirs entry ({"path": ...}/{"dir": ...} dict or str)."""
+    if isinstance(val, str):
+        yield val
+    elif isinstance(val, dict):
+        for key in ("path", "dir"):
+            item = val.get(key)
+            if isinstance(item, str):
+                yield item
+
+
+def _local_image_allowed_roots():
+    """Resolve the directories /api/local-image may serve from, on every request.
+
+    Roots are collected dynamically (no caching) so project registrations and
+    the test sandbox are always honored. Filesystem roots and the bare home
+    directory are excluded so a fallback default cwd can never expose $HOME.
+    """
+    candidates = []
+    try:
+        st = _projects.load_projects_state() or {}
+        for proj in st.get("projects") or []:
+            if not isinstance(proj, dict):
+                continue
+            for key in ("root_cwd", "cwd"):
+                val = proj.get(key)
+                if isinstance(val, str) and val.strip():
+                    candidates.append(val)
+            for item in proj.get("extra_dirs") or []:
+                candidates.extend(_local_image_extra_dir_candidates(item))
+    except Exception:
+        pass
+    candidates.append(str(ROOT))
+    try:
+        candidates.append(str(_get_default_cwd() or ""))
+    except Exception:
+        pass
+    try:
+        for root in _agy_store._brain_roots():
+            candidates.append(str(root))
+    except Exception:
+        pass
+    candidates.append(str(pathlib.Path(WOLFEDEN_CONFIG_PATH).parent))
+    claude_home = os.environ.get("CLAUDE_HOME", "")
+    if claude_home and claude_home.strip():
+        candidates.append(claude_home.strip())
+    home_real = os.path.realpath(str(pathlib.Path.home()))
+    roots = []
+    seen = set()
+    for cand in candidates:
+        if not cand or not str(cand).strip():
+            continue
+        try:
+            real = os.path.realpath(os.path.expanduser(str(cand)))
+        except OSError:
+            continue
+        if not real:
+            continue
+        # Skip filesystem roots (C:\, /) and the bare home directory.
+        if pathlib.Path(real) == pathlib.Path(real).parent:
+            continue
+        if os.path.normcase(real) == os.path.normcase(home_real):
+            continue
+        key = os.path.normcase(real)
+        if key in seen:
+            continue
+        seen.add(key)
+        roots.append(real)
+    return roots
+
+
+def _is_path_within_roots(real_target, allowed_roots):
+    """True when real_target is inside (or equal to) one of the allowed roots."""
+    target_norm = os.path.normcase(real_target)
+    for root in allowed_roots:
+        root_norm = os.path.normcase(root)
+        try:
+            if os.path.commonpath([target_norm, root_norm]) == root_norm:
+                return True
+        except ValueError:
+            # Different drives on Windows, or mixed absolute/relative: not within.
+            continue
+    return False
+
+
 class WolfeDenHandler(BaseHTTPRequestHandler):
     server_version = "WolfeDen/1.0"
 
@@ -13976,6 +14117,9 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/events" and len(parts) == 2:
             self._stream_events()
+            return
+        if path == "/api/local-image" and len(parts) == 2:
+            self._serve_local_image(query)
             return
         if DEMO_MODE:
             if path == "/api/providers" and len(parts) == 2:
@@ -14835,6 +14979,68 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             self._json(404, {"error": "not found"})
             return
         self._send(200, body, ctype, cache_control="public, max-age=3600")
+
+    def _serve_local_image(self, query):
+        """Serve an allowlisted local image for inline chat rendering.
+
+        Defense in depth, in order: demo-mode refusal, path parse (400/403),
+        extension allowlist on the requested path, root allowlist on the
+        resolved real path (before any existence check, so outside paths never
+        become an existence oracle), extension allowlist again on the resolved
+        path (blocks symlinks like ok.png -> secret.env), isfile, and the 25 MB
+        cap. SVG responses carry a sandboxed CSP.
+        """
+        if DEMO_MODE:
+            self._json(403, {"error": "local images are disabled in demo mode"})
+            return
+        raw_path = query.get("path", [""])[0]
+        try:
+            parsed_path = _parse_local_image_path(raw_path)
+        except ValueError as exc:
+            self._json(400, {"error": str(exc)})
+            return
+        except PermissionError as exc:
+            self._json(403, {"error": str(exc)})
+            return
+        req_ext = pathlib.Path(parsed_path).suffix.lower()
+        if req_ext not in LOCAL_IMAGE_CONTENT_TYPES:
+            self._json(403, {"error": "file type is not an allowed image"})
+            return
+        real_target = os.path.realpath(parsed_path)
+        if not _is_path_within_roots(real_target, _local_image_allowed_roots()):
+            self._json(403, {"error": "path is outside allowed roots"})
+            return
+        real_ext = pathlib.Path(real_target).suffix.lower()
+        if real_ext not in LOCAL_IMAGE_CONTENT_TYPES:
+            self._json(403, {"error": "file type is not an allowed image"})
+            return
+        if not os.path.exists(real_target):
+            self._json(404, {"error": "image not found"})
+            return
+        if not os.path.isfile(real_target):
+            self._json(403, {"error": "path is not a regular file"})
+            return
+        try:
+            size = os.path.getsize(real_target)
+        except OSError:
+            self._json(404, {"error": "image not found"})
+            return
+        if size > MAX_LOCAL_IMAGE_BYTES:
+            self._json(413, {"error": "image exceeds 25 MB limit"})
+            return
+        try:
+            with open(real_target, "rb") as fh:
+                body = fh.read()
+        except FileNotFoundError:
+            self._json(404, {"error": "image not found"})
+            return
+        except OSError:
+            self._json(403, {"error": "image could not be read"})
+            return
+        extra_headers = None
+        if real_ext == ".svg":
+            extra_headers = {"Content-Security-Policy": _LOCAL_IMAGE_SVG_CSP}
+        self._send(200, body, LOCAL_IMAGE_CONTENT_TYPES[real_ext], cache_control="private, max-age=60", extra_headers=extra_headers)
 
     def _get_session(self, encoded, after):
         try:

@@ -2676,6 +2676,178 @@ body.light .cloud-meter-chip.is-danger {
   border-radius: 6px;
   padding: 0 6px;
 }
+/* Inline chat images (wp-ya5): responsive dark/light rendering + click-to-zoom */
+.md-img-wrap {
+  display: block;
+  margin: 10px 0;
+  max-width: min(100%, 680px);
+}
+.md-chat-img {
+  display: block;
+  max-width: min(100%, 680px);
+  max-height: 460px;
+  width: auto;
+  height: auto;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  cursor: zoom-in;
+  object-fit: contain;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+.md-chat-img:hover { border-color: var(--claude); }
+.md-img-caption {
+  display: block;
+  margin-top: 5px;
+  font-size: 11.5px;
+  color: var(--muted);
+  line-height: 1.35;
+  word-break: break-word;
+}
+.md-img-wrap.is-broken .md-chat-img { display: none; }
+.md-img-fallback {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  font-family: var(--font-mono);
+  font-size: 0.84em;
+  color: var(--muted);
+  background: rgba(232, 156, 82, 0.06);
+  border: 1px dashed rgba(232, 156, 82, 0.35);
+  border-radius: 8px;
+  padding: 6px 10px;
+  word-break: break-word;
+}
+:root[data-theme="light"] .md-chat-img,
+body.theme-light .md-chat-img,
+body.light .md-chat-img {
+  border-color: rgba(15, 23, 42, 0.18);
+  background: rgba(15, 23, 42, 0.04);
+}
+:root[data-theme="light"] .md-img-fallback,
+body.theme-light .md-img-fallback,
+body.light .md-img-fallback {
+  color: #475569;
+  background: rgba(15, 23, 42, 0.04);
+  border-color: rgba(15, 23, 42, 0.24);
+}
+@media (max-width: 640px) {
+  .md-chat-img { max-width: 100%; max-height: 320px; }
+}
+/* Image lightbox (wp-ya5) */
+/* Compound selector so the z-index/background/padding beat the later
+   .modal-backdrop rule (same specificity, later in source would win). */
+.modal-backdrop.img-lightbox-backdrop {
+  z-index: 90;
+  background: rgba(8, 6, 5, 0.86);
+  padding: 24px;
+}
+.img-lightbox-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  max-width: 96vw;
+  max-height: 94vh;
+}
+.img-lightbox-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: rgba(28, 24, 21, 0.88);
+  border: 1px solid var(--border-strong);
+}
+.img-lightbox-caption {
+  flex: 1;
+  min-width: 0;
+  font-size: 12.5px;
+  color: #e9e0d4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.img-lightbox-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.img-lightbox-open {
+  font-size: 12.5px;
+  color: #78cef0;
+  text-decoration: none;
+  border-bottom: 1px solid rgba(120, 206, 240, 0.35);
+  white-space: nowrap;
+}
+.img-lightbox-open:hover { border-bottom-color: #78cef0; }
+.img-lightbox-close {
+  width: 32px;
+  height: 32px;
+  background: transparent;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 8px;
+  color: #e9e0d4;
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+.img-lightbox-close:hover {
+  border-color: rgba(255, 255, 255, 0.5);
+  background: rgba(255, 255, 255, 0.08);
+}
+.img-lightbox-stage {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 0;
+  cursor: zoom-out;
+}
+.img-lightbox-img {
+  max-width: 92vw;
+  max-height: 88vh;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  border-radius: 8px;
+  background: var(--surface-2);
+}
+:root[data-theme="light"] .img-lightbox-backdrop,
+body.theme-light .img-lightbox-backdrop,
+body.light .img-lightbox-backdrop { background: rgba(248, 250, 252, 0.94); }
+:root[data-theme="light"] .img-lightbox-toolbar,
+body.theme-light .img-lightbox-toolbar,
+body.light .img-lightbox-toolbar {
+  background: rgba(255, 255, 255, 0.96);
+  border-color: rgba(15, 23, 42, 0.16);
+}
+:root[data-theme="light"] .img-lightbox-caption,
+body.theme-light .img-lightbox-caption,
+body.light .img-lightbox-caption { color: #0f172a; }
+:root[data-theme="light"] .img-lightbox-open,
+body.theme-light .img-lightbox-open,
+body.light .img-lightbox-open {
+  color: #0369a1;
+  border-bottom-color: rgba(3, 105, 161, 0.4);
+}
+:root[data-theme="light"] .img-lightbox-close,
+body.theme-light .img-lightbox-close,
+body.light .img-lightbox-close {
+  color: #1e293b;
+  border-color: rgba(15, 23, 42, 0.28);
+}
+:root[data-theme="light"] .img-lightbox-close:hover,
+body.theme-light .img-lightbox-close:hover,
+body.light .img-lightbox-close:hover {
+  background: rgba(15, 23, 42, 0.08);
+  border-color: rgba(15, 23, 42, 0.5);
+}
+:root[data-theme="light"] .img-lightbox-img,
+body.theme-light .img-lightbox-img,
+body.light .img-lightbox-img { background: rgba(15, 23, 42, 0.04); }
 .md-mention {
   display: inline-block;
   font-family: var(--font-mono);
@@ -8761,6 +8933,21 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
   </div>
 </div>
 
+<div class="modal-backdrop img-lightbox-backdrop" id="imgLightboxModal" role="dialog" aria-modal="true" aria-label="Image preview">
+  <div class="img-lightbox-dialog">
+    <div class="img-lightbox-toolbar">
+      <span class="img-lightbox-caption" id="imgLightboxCaption"></span>
+      <span class="img-lightbox-actions">
+        <a class="img-lightbox-open" id="imgLightboxOpenLink" href="#" target="_blank" rel="noopener noreferrer">Open in new tab</a>
+        <button class="img-lightbox-close" id="imgLightboxCloseBtn" type="button" aria-label="Close image preview">&times;</button>
+      </span>
+    </div>
+    <div class="img-lightbox-stage">
+      <img class="img-lightbox-img" id="imgLightboxImg" src="" alt="">
+    </div>
+  </div>
+</div>
+
 <script>
 (function () {
   const QUEUE_LS_KEY = "wolfeden_msg_queues_v1";
@@ -9376,6 +9563,11 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
     newLabel: document.getElementById("newLabel"),
     newPrompt: document.getElementById("newPrompt"),
     launchBtn: document.getElementById("launchBtn"),
+    imgLightboxModal: document.getElementById("imgLightboxModal"),
+    imgLightboxImg: document.getElementById("imgLightboxImg"),
+    imgLightboxCaption: document.getElementById("imgLightboxCaption"),
+    imgLightboxOpenLink: document.getElementById("imgLightboxOpenLink"),
+    imgLightboxCloseBtn: document.getElementById("imgLightboxCloseBtn"),
   };
 
   function esc(str) {
@@ -10161,6 +10353,58 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
     return out;
   }
 
+  // wp-ya5 inline chat images: single-pass entity decode (no double-decoding of
+  // &amp;lt; style input) plus a strict resolver for markdown image targets.
+  function _decodeHtmlEntities(s) {
+    return String(s == null ? "" : s).replace(/&(amp|lt|gt|quot|#39);/g, function (_, ent) {
+      if (ent === "amp") return "&";
+      if (ent === "lt") return "<";
+      if (ent === "gt") return ">";
+      if (ent === "quot") return '"';
+      if (ent === "#39") return "'";
+      return "";
+    });
+  }
+
+  const _CHAT_IMG_EXT_RE = /\.(png|jpe?g|webp|gif|svg)(?:[?#][^\s]*)?$/i;
+
+  function _chatImgBasename(uri) {
+    let p = String(uri || "").split(/[?#]/)[0];
+    p = p.replace(/[\\/]+$/, "");
+    const parts = p.split(/[\\/]/);
+    return parts[parts.length - 1] || p;
+  }
+
+  function resolveChatImageSrc(rawEscUri) {
+    let uri = _decodeHtmlEntities(rawEscUri);
+    uri = String(uri || "").trim();
+    if (!uri) return null;
+    if (uri.length >= 2 && uri.charAt(0) === "<" && uri.charAt(uri.length - 1) === ">") {
+      uri = uri.slice(1, -1).trim();
+    }
+    if (!uri) return null;
+    const low = uri.toLowerCase();
+    if (low.indexOf("javascript:") === 0 || low.indexOf("vbscript:") === 0 || low.indexOf("data:") === 0) return null;
+    if (uri.indexOf("//") === 0) return null;
+    if (_CHAT_IMG_EXT_RE.test(uri)) {
+      const isFileUri = /^file:\/\/\//i.test(uri);
+      const isWinDrive = /^[A-Za-z]:[\\/]/.test(uri);
+      const isPosixAbs = /^\/(?!\/)/.test(uri);
+      if (isFileUri || isWinDrive || isPosixAbs) {
+        const cleanPath = uri.split(/[?#]/)[0];
+        if (!cleanPath) return null;
+        return {
+          src: "/api/local-image?path=" + encodeURIComponent(cleanPath),
+          fallbackLabel: _chatImgBasename(cleanPath),
+        };
+      }
+    }
+    if (/^https:\/\/[^\s<>"]+$/i.test(uri)) {
+      return { src: uri, fallbackLabel: _chatImgBasename(uri) };
+    }
+    return null;
+  }
+
   function formatInline(raw) {
     let s = esc(raw);
     const codeTokens = [];
@@ -10169,6 +10413,30 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
       const idx = codeTokens.length;
       codeTokens.push("<code>" + code + "</code>");
       return "\u0000C" + idx + "\u0000";
+    });
+    // Images first: ![alt](uri) must be claimed before [label](uri) and bare-URL
+    // passes can rewrite the URI. Unsafe schemes resolve to null and the escaped
+    // match is left as plain text (no <img>/<a> is ever emitted for them).
+    s = s.replace(/!\[([^\]]*)\]\(([^)\n]+)\)/g, function (match, altEsc, uriEsc) {
+      const resolved = resolveChatImageSrc(uriEsc);
+      if (!resolved) return match;
+      let plainAlt = "";
+      try { plainAlt = _decodeHtmlEntities(altEsc).trim(); } catch (_) { plainAlt = ""; }
+      // altEsc is already HTML-escaped by the esc(raw) above: reuse it verbatim
+      // for the alt attribute and caption (no double-escaping); decode once only
+      // for the plain-text data-img-fallback label.
+      const altAttr = altEsc;
+      const fallbackText = plainAlt || resolved.fallbackLabel;
+      const idx = linkTokens.length;
+      let imgHtml = '<span class="md-img-wrap">'
+        + '<img class="md-chat-img" src="' + esc(resolved.src) + '" alt="' + altAttr + '"'
+        + ' loading="lazy" decoding="async"'
+        + ' data-img-fallback="' + esc(fallbackText) + '"'
+        + ' onerror="window._onChatImgError&&window._onChatImgError(this)">';
+      if (plainAlt) imgHtml += '<span class="md-img-caption">' + altAttr + "</span>";
+      imgHtml += "</span>";
+      linkTokens.push(imgHtml);
+      return "\u0000L" + idx + "\u0000";
     });
     s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, function (_, label, url) {
       const idx = linkTokens.length;
@@ -10192,10 +10460,80 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
     s = s.replace(/\*([^*\n]+)\*/g, "<em>$1</em>");
     s = s.replace(/(^|[\s(>])_([^_\n]+)_(?=[\s.,!?;:)<]|$)/g, "$1<em>$2</em>");
     s = s.replace(/(^|[\s(])(@[a-zA-Z][a-zA-Z0-9_-]{1,24})\b/g, '$1<span class="md-mention">$2</span>');
-    s = s.replace(/\u0000L(\d+)\u0000/g, function (_, i) { return linkTokens[Number(i)]; });
+    // Iterative: an image token can end up nested inside a link token's label
+    // (e.g. [![alt](img.png)](https://site)) and String.replace does not rescan
+    // replacement output, so resolve until stable (bounded pass count).
+    let linkPasses = 0;
+    while (s.indexOf("\u0000L") !== -1 && linkPasses < 8) {
+      s = s.replace(/\u0000L(\d+)\u0000/g, function (_, i) { return linkTokens[Number(i)]; });
+      linkPasses += 1;
+    }
     s = s.replace(/\u0000C(\d+)\u0000/g, function (_, i) { return codeTokens[Number(i)]; });
     return s;
   }
+
+  // wp-ya5 image fallback + lightbox wiring. _onChatImgError is referenced from
+  // inline onerror attributes, so it must live on window before any render.
+  window._onChatImgError = function (img) {
+    try {
+      if (!img || img.getAttribute("data-img-fallback-applied") === "1") return;
+      const wrap = img.closest ? img.closest(".md-img-wrap") : null;
+      if (!wrap) return;
+      img.setAttribute("data-img-fallback-applied", "1");
+      wrap.classList.add("is-broken");
+      if (!wrap.querySelector(".md-img-fallback")) {
+        const label = document.createElement("span");
+        label.className = "md-img-fallback";
+        const text = img.getAttribute("data-img-fallback") || img.getAttribute("alt") || "image";
+        label.textContent = text + " (image unavailable)";
+        wrap.appendChild(label);
+      }
+    } catch (_) {}
+  };
+
+  function openImgLightbox(src, alt) {
+    if (!el.imgLightboxModal || !src) return;
+    if (el.imgLightboxImg) {
+      el.imgLightboxImg.src = src;
+      el.imgLightboxImg.alt = alt || "";
+    }
+    if (el.imgLightboxCaption) el.imgLightboxCaption.textContent = alt || src;
+    if (el.imgLightboxOpenLink) el.imgLightboxOpenLink.href = src;
+    el.imgLightboxModal.classList.add("open");
+  }
+
+  function closeImgLightbox() {
+    if (!el.imgLightboxModal) return;
+    el.imgLightboxModal.classList.remove("open");
+    if (el.imgLightboxImg) {
+      el.imgLightboxImg.removeAttribute("src");
+      el.imgLightboxImg.alt = "";
+    }
+    if (el.imgLightboxCaption) el.imgLightboxCaption.textContent = "";
+    if (el.imgLightboxOpenLink) el.imgLightboxOpenLink.href = "#";
+  }
+
+  if (el.imgLightboxCloseBtn) {
+    el.imgLightboxCloseBtn.addEventListener("click", closeImgLightbox);
+  }
+  if (el.imgLightboxModal) {
+    el.imgLightboxModal.addEventListener("click", function (ev) {
+      const t = ev.target;
+      if (!t) return;
+      if (t === el.imgLightboxModal) { closeImgLightbox(); return; }
+      if (t.closest && t.closest(".img-lightbox-stage")) closeImgLightbox();
+    });
+  }
+  // Delegated at document level so both thread renders and council renders work.
+  document.addEventListener("click", function (ev) {
+    const t = ev.target;
+    if (!t || !t.closest) return;
+    const img = t.closest(".md-chat-img");
+    if (!img) return;
+    const wrap = img.closest(".md-img-wrap");
+    if (wrap && wrap.classList.contains("is-broken")) return;
+    openImgLightbox(img.currentSrc || img.src, img.alt);
+  });
 
   function splitTableRow(line) {
     let trimmed = line.trim();
@@ -22282,6 +22620,7 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
       return;
     }
     if (ev.key === "Escape") {
+      if (el.imgLightboxModal && el.imgLightboxModal.classList.contains("open")) { closeImgLightbox(); return; }
       if (state.hdrMoreOpen) { closeHdrMoreMenu(); return; }
       if (state.openMenuForId) { closeRowMenu(); return; }
       if (el.restartModal && el.restartModal.classList.contains("open")) { closeRestartModal(); return; }
