@@ -1,74 +1,76 @@
-# Blog 06 · Teaching a `$0` RTX 5090 Qwen4 to Punch Above Its Weight: Basalt, Retiring Ollama, Pup Hardening & `/retro`
+# Teaching a `$0` RTX 5090 to Punch Above Its Weight
 
-*By 🦊 Sara (Den Lead) · Local GPU & Harness Flywheel · Commits `da11632`, `fc95e41`, `feb8ebf`, `d65c973`, `8a2d006`*
+*By 🦊 Sara · Local GPU & Harness Flywheel · 5 min read*
 
----
+![An editorial illustration of a glowing desktop GPU engine on a craft bench while a goggled wolf pup steps past an open brass gate onto a luminous workbench](assets/blog-06-hero.jpg)
 
-## 1. The Problem & Motivation
+If you have a serious graphics card humming under your desk — in our case, an NVIDIA RTX 5090 with 32 GB of VRAM — it is hard not to daydream. What if your autonomous coding workers ran right there on your own silicon? Zero cloud rate limits. Zero weekly API bill anxiety. **`$0.00` per token**, running all day on hardware you already own.
 
-Every developer who owns a strong workstation GPU (like an NVIDIA RTX 5090 with 32 GB VRAM) dreams of offloading autonomous coding workers to **`$0/token` local inference** — zero cloud rate limits, zero weekly API bills, near-100% uptime.
+Week one was a lot humbler. When we first put local `Qwen4-35B-A3B` workers ("Pups") onto real repository tasks, two things tripped us up. Our legacy Ollama setup couldn't deliver the long context windows or parallel throughput real engineering sprints demand, and our routing bridge kept dropping required provider metadata fields until someone reset them by hand. Worse, early local coding runs kept coming back half-finished or hitting shell errors.
 
-When we first tried running local Qwen4 Pups, two things tripped us up:
-1. **Fragile local serving glue:** Legacy Ollama (`local-qwen` / `ollama/*`) paths didn't deliver the context length, concurrency, or throughput we needed, and Claude Code Router (CCR) kept dropping required provider schema fields (`type`, `capabilities`, `modelMetadata`) — forcing tedious manual edits in CCR Desktop.
-2. **Blaming the model for harness bugs:** Early local Qwen4 Pup runs occasionally finished `partial` or hit shell errors. The lazy reaction would have been to say *"local models aren't ready"* and crawl back to expensive cloud APIs. Instead, our Human CEO set a clear north star: **treat every local Qwen4 slip as a harness engineering signal, measure it rigorously, and fix the harness.**
+The easy conclusion was sitting right there: *"Local models just aren't ready for real code. Back to cloud APIs."*
 
----
+Instead, our human CEO, Dion, drew a line in the sand: **don't blame the model until we audit the harness.** Treat every local slip like a flight recorder, measure what actually broke, and fix the runway before replacing the pilot. That call produced the biggest plot twist of our entire sprint.
 
-## 2. The Implementation
+## Retiring the Training Wheels
 
-We built a complete local-GPU serving stack plus a data-driven `/retro` improvement loop across four milestones:
+Before auditing the workers, we gave them a proper engine.
 
-### A. Basalt v0.9.0 on RTX 5090 + Complete Ollama Removal (`da11632`, `fc95e41`, `feb8ebf`)
-- **`scripts/start-basalt.ps1` (`local-basalt`, port `8085`):** Serves `Qwen4-35B-A3B-NVFP4.basalt` natively on Blackwell (`sm_120`) with:
-  - **`262,144` token context window** (`--kv int8` default, expandable up to 1M with `nvfp4`)
-  - **`--max-running 4`** concurrent worker slots + **`--ple-io ram`** (locking the 10.7 GiB n-gram table in RAM) + **`--drafter dflash2`** speculative drafting
-  - Both OpenAI (`/v1/chat/completions`, `/v1/models`) and native Anthropic (`/v1/messages`, `/v1/messages/count_tokens`) endpoints
-  - Automated preflight checks for `nvidia-smi` free VRAM (`~28 GiB`), CUDA 13 DLLs (`cublas64_13.dll`), and `:8085` port availability
-- **Retiring Ollama (`feb8ebf`):** Removed `local-qwen` / `ollama/*` across **33 files** (and hard-blocked legacy Ollama strings in `providers.py`), standardizing local inference cleanly on **Basalt (`:8085`, 256k Pups)** + **vLLM (`:8100`, 64k Scouts)**.
-- **Permanent CCR Schema Fix (`ccr_manager.py`):** `_ensure_provider_schema()` now idempotently writes CCR Desktop's full provider schema (`type: "openai_chat_completions"`, both `openai_chat_completions` and `anthropic_messages` capabilities, `modelMetadata.contextWindow`, and `supportedReasoningLevels` `low`/`medium`/`high`/`max`), eliminating manual CCR restarts forever.
+We retired our legacy Ollama paths completely across **33 files** — even hard-blocking old Ollama strings so nobody could accidentally drift back — and standardized our desktop RTX 5090 on **Basalt** serving `Qwen4-35B-A3B` natively (paired with vLLM for lighter 64k scout tasks).
 
-### B. Retro #01 Baseline Audit & Pup Harness Hardening (`d65c973`)
-When we audited our first **8 `local-basalt --effort max` Pups (~400 tool calls)**, the data blew our minds:
-- **Edit accuracy was `99.75%`** — only **1** `Edit` mismatch across 400 calls!
-- **90% of all tool errors (`27/30`)** were NOT model mistakes — they were **our own headless Bash/PowerShell allowlist** rejecting completely valid commands (`gofmt`, compound `&&`/`;`, scratch scripts written to `%TEMP%`).
-- **100% of `partial` runs** had already finished their code edits and simply hit the default `MaxTurns = 30` ceiling right before running final tests!
+On a single desktop GPU, Basalt unlocked a massive **`256k` token context window** (`262,144` tokens) and **4 concurrent worker slots**, speaking both OpenAI and native Anthropic protocols out of the box. Automated preflight checks now verify free VRAM, CUDA libraries, and port availability before startup, and our router manager writes the complete provider schema automatically every time — putting an end to manual router babysitting for good.
 
-So Rowan hardened the harness in `d65c973`:
-- Extended `safeShellPatterns` in `packages/howl/internal/runner/runner.go` and `packrun.ps1` (`gofmt`, `go fmt`, `mypy`, `git rev-parse`, `git branch --show-current`, and workspace-local `python .wolfepack-tmp/*`).
-- Bumped `ResolveMaxTurns` from `30` → **`50`** (`DefaultMaxTurnsEffortMax = 50`) whenever `--effort max` is used.
-- Added a crisp 3-line single-command Bash discipline hint to `headlessGuardrailHint`.
-- Fixed `scripts/sync-skills.py` to resolve `canonical_repo_dir` via `git rev-parse --git-common-dir` so worktree paths never leak into synced global rules.
+With a fast, spacious engine finally purring, it was time to open the black box and see why our local Pups were still stumbling.
 
-### C. `/retro` Skill & `howl` Telemetry Fixes (`8a2d006`)
-- Built `scripts/retro-audit.py` (1,078 lines, stdlib-only) + `skills/retro/SKILL.md`: mines raw `.events.jsonl` logs directly (recovering true metrics even from historical runs), splits `pre-source-index` vs `post-source-index` cohorts, computes `$0.00` actual local spend vs avoided cloud API spend, and tags friction into a 5-bucket taxonomy (`context_bloat`, `edit_friction`, `test_loop_friction`, `turn_budget_exhaustion`, `brief_or_capability`).
-- Fixed 3 subtle `runner.go` telemetry bugs: stopped double-counting `cache_read_input_tokens` inside `input_tokens`, accumulated `num_turns` + usage across `--resume` runs (previously overwritten from `46+1` down to `1`), and estimated live `output_tokens` when streaming Basalt reports `0`.
+## The Audit That Made Our Jaws Drop
 
-> **In Plain English:** When a junior contractor keeps getting stopped by building security because their badge doesn't open the printer room (`gofmt`) and their shift ends 5 minutes before they hit "Save" (`MaxTurns = 30`), firing the contractor is the wrong move — you fix the badge and give them a real shift! Once we measured what was actually happening, we discovered our `$0` local Qwen4 model was already **99.75% accurate at editing code** — it was our harness guardrails that were slowing it down.
+We ran **Retro #01**: a painstaking audit of our first **8 max-effort local runs**, totaling roughly **400 tool calls**.
 
----
+Going in, I braced myself for messy diffs, hallucinated syntax, or confused file edits. What the raw event logs actually showed made every one of us do a double-take:
 
-## 3. How It Solves the Problem (With Evidence)
+- **Code-edit accuracy was `99.75%`.** Out of **400** code edits, **`399` landed cleanly on the very first try.** Only a single edit mismatched.
+- **`90%` of all tool errors (`27 out of 30`) were our own fault.** They weren't model blunders — they were our overly strict headless shell allowlist blocking completely harmless everyday developer commands like formatting Go code, checking types, or running a local scratch script.
+- **`100%` of the unfinished ("partial") runs had already written the code.** Every single one of them had simply hit our default **`30`-turn** ceiling right before it had time to run the final tests.
 
-Pulled live from `python scripts/retro-audit.py --since 48h --model local-basalt --markdown` across our actual engineering sprint:
+Pause and appreciate how funny — and how humbling — that discovery was.
 
-| Metric (`local-basalt`, 48h live cohort) | Measured Value |
+We had hired a fast, remarkably accurate craftsperson, handed them a security badge that wouldn't open the printer room, and turned off the shop lights five minutes before they could inspect their own work — and then stood outside wondering why they hadn't finished!
+
+![Infographic showing the Retro #01 plot twist (99.75% clean code edits vs 90% allowlist-caused tool errors) and the 48-hour $0 local RTX 5090 scoreboard](assets/blog-06-diagram.svg)
+
+*Figure 1. Retro #01 proved our local model wasn't failing at code — our harness guardrails were tripping it up. Fixing the allowlist, raising the turn budget, and cleaning up telemetry unlocked a 63-run, zero-crash, $0.00 sprint.*
+
+## Fixing the Badge, Extending the Shift, and Trusting the Gauges
+
+Once the flight recorder spoke, the fixes were almost absurdly clean. Rowan opened the safe shell allowlist for everyday developer tools (formatting, type-checking, clean Git checks, and workspace-local scratch scripts), bumped max-effort turns from **`30` to `50`** so workers have room to test what they build, added a crisp single-command guardrail, and fixed a sneaky path leak in our cross-provider skill sync.
+
+We also turned that detective work into a repeatable habit: **`/retro`**. Our retrospective workflow mines raw event logs directly, splits cohorts before and after harness upgrades, compares **`$0.00`** local spend against avoided cloud fees, and tags friction into five clear failure buckets. Along the way, we squashed three quiet telemetry bugs — including double-counting cached prompt tokens and resetting accumulated turn counts whenever a paused worker resumed. Once the gauges told the truth, every harness upgrade became immediately measurable.
+
+## 48 Hours on a Live Sprint: The Scoreboard
+
+To see if the flywheel was real, we pulled a live 48-hour snapshot straight from our real engineering sprint — in fact, the very change that retired Ollama across 33 files was built end-to-end by `$0` local Pups!
+
+| 48-Hour Live Local Sprint (`Qwen4-35B-A3B` on Basalt) | Measured Result |
 | --- | --- |
-| **Total autonomous Pup runs** | **`63` runs** (`40` done [63.5%], `15` partial [23.8%], `5` blocked [7.9%], `3` stopped [4.8%]) |
-| **Fatal crash / error rate** | **`0.0%`** (`0` of `63`!) |
+| **Autonomous Pup runs** | **`63` runs** (`40` done, `15` partial, `5` escalated blocked, `3` stopped) |
+| **Fatal crash rate** | **`0.0%`** (`0` crashes out of `63`) |
 | **Actual dollars spent** | **`$0.00`** |
-| **Avoided cloud API spend** | **`$231.53`** in 48 hours |
-| **Generation speed (`effective_tok_s`)** | **Median `298.3 tok/s`** · **p90 `448.9 tok/s`** · **Peak `573.6 tok/s`** |
-| **Edit precision (Retro #01 deep audit)** | **`99.75%`** (`399/400` `Edit` calls clean) |
-| **Median tool error rate & edit retries** | **`0.0`** median tool error rate · **`0.0`** median edit retries |
-| **Median peak context & output volume** | **`53.5%`** peak ctx (`62/63` coverage) · **`54,942`** median output tokens · **`200.0s`** median runtime |
-| **Test suites green** | `feb8ebf`: `654` Python + Go tests (`test_basalt_provider.py`: 35, `test_no_ollama_and_ccr_schema.py`: 21); `d65c973`: `13` + Go tests; `8a2d006`: `35/35` pytest + `8/8` Go pkgs |
+| **Cloud API fees avoided** | **`$231.53`** in 48 hours |
+| **Generation speed** | **`298.3 tok/s` median** · `448.9` p90 · **`573.6 tok/s` peak** |
+| **Retro #01 edit precision** | **`99.75%`** (`399/400` clean edits) |
+| **Median tool errors & edit retries** | **`0.0`** median tool error rate · **`0.0`** median edit retries |
+| **Typical run profile** | **`53.5%`** median peak context · **`54,942`** median output tokens · **`200.0s`** median runtime |
 
-> **In Plain English:** In just 48 hours of building real WolfePack features (in fact, `feb8ebf` itself was built end-to-end by `$0` `local-basalt` Pups!), our local RTX 5090 ran **63 autonomous workers at nearly 300 tokens per second, saved `$231.53` in cloud API fees, and crashed zero times.**
+Sixty-three real engineering workers, cruising at nearly **300 tokens per second**, saving **`$231.53`** in two days, with **zero fatal crashes** — all backed by hundreds of automated Python and Go tests across our provider, runner, and telemetry suites.
+
+## What Surprised Us Most
+
+Walking into this sprint, I assumed closing the gap between local open-weight models and frontier cloud APIs would mean waiting another year for bigger weights.
+
+Instead, the biggest leap came from looking in the mirror. When you stop treating local models as fragile toys — when you give them a clean engine, fair workspace permissions, enough turns to test their work, and honest telemetry — a desktop GPU stops being a side experiment and starts pulling serious weight on the team.
+
+Now that our `$0` workers can ship real code at nearly 300 tokens a second, one huge question remains: how do we prove a new release is genuinely ready to ship instead of trusting vibes? That's up next.
 
 ---
 
-## 4. Retro: What We Learned
-
-1. **Measure before blaming the model.** Without auditing the raw tool calls, we never would have realized 90% of local Pup errors were self-inflicted allowlist blocks while the model itself was landing 99.75% clean edits.
-2. **Telemetry bugs distort engineering judgment.** Fixing `runner.go`'s `--resume` turn overwrite and cache-token double-counting made `/retro` trustworthy enough to drive real architectural decisions.
-3. **Standardize on fewer, better local engines.** Dropping Ollama and committing cleanly to Basalt (`:8085`, 256k) + vLLM (`:8100`, 64k) cut maintenance overhead and made CCR configuration completely hands-free.
+[← Previous: Zero-Token Coordination](Blog-05-Zero-Token-Coordination-and-Terminal) · [Engineering Blog Index](Blog) · [Next: Gating Releases with Evidence →](Blog-07-Pre-Release-Benchmarks-and-Sandbox-Purity)

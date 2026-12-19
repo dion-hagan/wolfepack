@@ -1,0 +1,90 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 410" role="img" aria-label="Comparison between token-burning polling loops and WolfeDen's event-driven kitchen with zero-token status checks, auto-wake bells, a shared live terminal, and graceful self-restart">
+  <defs>
+    <marker id="arrow-red" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#e87979"/>
+    </marker>
+    <marker id="arrow-purple" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#b494ef"/>
+    </marker>
+  </defs>
+
+  <rect width="900" height="410" rx="16" fill="#181512"/>
+  <text x="450" y="34" text-anchor="middle" fill="#f3ece4" font-size="18" font-weight="700" font-family="system-ui, -apple-system, sans-serif">From Polling Loops to an Event-Driven Kitchen</text>
+  <text x="450" y="54" text-anchor="middle" fill="#a89d90" font-size="12" font-family="system-ui, -apple-system, sans-serif">Zero-token status peeks, automatic idle bells, a shared live terminal, and safe breaker-swap restarts</text>
+
+  <!-- LEFT: BEFORE -->
+  <rect x="28" y="72" width="272" height="316" rx="12" fill="#241919" stroke="#e87979" stroke-width="1.5"/>
+  <text x="46" y="96" fill="#e87979" font-size="11.5" font-weight="700" font-family="ui-monospace, monospace">BEFORE · WATCHING THE OVEN</text>
+
+  <rect x="46" y="112" width="236" height="62" rx="9" fill="#2d1f1f" stroke="#e87979" stroke-width="1.1"/>
+  <text x="164" y="135" text-anchor="middle" fill="#f3ece4" font-size="11.5" font-weight="700" font-family="system-ui, sans-serif">Frozen Polling Loops</text>
+  <text x="164" y="152" text-anchor="middle" fill="#cbb9b9" font-size="10.5" font-family="system-ui, sans-serif">Alpha waits &amp; burns tokens</text>
+  <text x="164" y="166" text-anchor="middle" fill="#a89393" font-size="10" font-family="system-ui, sans-serif">Human can't chat mid-wait</text>
+
+  <line x1="164" y1="174" x2="164" y2="192" stroke="#e87979" stroke-width="1.6" marker-end="url(#arrow-red)"/>
+
+  <rect x="46" y="196" width="236" height="62" rx="9" fill="#2d1f1f" stroke="#e87979" stroke-width="1.1"/>
+  <text x="164" y="219" text-anchor="middle" fill="#f3ece4" font-size="11.5" font-weight="700" font-family="system-ui, sans-serif">Foreground Shell Lockups</text>
+  <text x="164" y="236" text-anchor="middle" fill="#cbb9b9" font-size="10.5" font-family="system-ui, sans-serif">3-min test suite freezes chat</text>
+  <text x="164" y="250" text-anchor="middle" fill="#a89393" font-size="10" font-family="system-ui, sans-serif">Hidden logs &amp; orphan processes</text>
+
+  <line x1="164" y1="258" x2="164" y2="276" stroke="#e87979" stroke-width="1.6" marker-end="url(#arrow-red)"/>
+
+  <rect x="46" y="280" width="236" height="62" rx="9" fill="#2d1f1f" stroke="#e87979" stroke-width="1.1"/>
+  <text x="164" y="303" text-anchor="middle" fill="#f3ece4" font-size="11.5" font-weight="700" font-family="system-ui, sans-serif">Scary Manual Restarts</text>
+  <text x="164" y="320" text-anchor="middle" fill="#cbb9b9" font-size="10.5" font-family="system-ui, sans-serif">Hunt PIDs in Task Manager</text>
+  <text x="164" y="334" text-anchor="middle" fill="#a89393" font-size="10" font-family="system-ui, sans-serif">Risk mid-write crashes &amp; port errors</text>
+
+  <rect x="46" y="352" width="236" height="24" rx="6" fill="#3a2020"/>
+  <text x="164" y="368" text-anchor="middle" fill="#f0a0a0" font-size="10.5" font-weight="600" font-family="system-ui, sans-serif">Blocked turns · High coordination drag</text>
+
+  <!-- RIGHT: AFTER -->
+  <rect x="318" y="72" width="554" height="316" rx="12" fill="#18221d" stroke="#6bc48c" stroke-width="1.5"/>
+  <text x="336" y="96" fill="#6bc48c" font-size="11.5" font-weight="700" font-family="ui-monospace, monospace">AFTER · THE EVENT-DRIVEN KITCHEN</text>
+
+  <!-- Card 1: Zero-Token Status + Bells -->
+  <rect x="336" y="110" width="252" height="122" rx="10" fill="#25201b" stroke="#e89c52" stroke-width="1.3"/>
+  <text x="352" y="132" fill="#e89c52" font-size="12" font-weight="700" font-family="ui-monospace, monospace">1. $0 Status &amp; Idle Bells</text>
+  <text x="352" y="154" fill="#f3ece4" font-size="11" font-family="system-ui, sans-serif">• Peek teammate state from disk: $0</text>
+  <text x="352" y="174" fill="#f3ece4" font-size="11" font-family="system-ui, sans-serif">• Fire &amp; forget: 0s Alpha wait time</text>
+  <text x="352" y="194" fill="#f3ece4" font-size="11" font-family="system-ui, sans-serif">• Server rings 1 bell when Beta settles</text>
+  <text x="352" y="216" fill="#a89d90" font-size="10" font-family="system-ui, sans-serif">Human can chat freely the entire time</text>
+
+  <!-- Card 2: Shared Live Terminal -->
+  <rect x="602" y="110" width="252" height="122" rx="10" fill="#1c2329" stroke="#64bdd6" stroke-width="1.3"/>
+  <text x="618" y="132" fill="#64bdd6" font-size="12" font-weight="700" font-family="ui-monospace, monospace">2. Shared Live Terminal</text>
+  <text x="618" y="154" fill="#f3ece4" font-size="11" font-family="system-ui, sans-serif">• Tests &amp; servers run off-turn</text>
+  <text x="618" y="174" fill="#f3ece4" font-size="11" font-family="system-ui, sans-serif">• Live UI drawer for human + agent</text>
+  <text x="618" y="194" fill="#f3ece4" font-size="11" font-family="system-ui, sans-serif">• 10s error debounce (50 lines -&gt; 1 wake)</text>
+  <text x="618" y="216" fill="#a89d90" font-size="10" font-family="system-ui, sans-serif">Clean full-tree teardown on Stop</text>
+
+  <!-- Card 3: Safe Breaker-Swap Restart -->
+  <rect x="336" y="246" width="518" height="126" rx="10" fill="#231d29" stroke="#b494ef" stroke-width="1.3"/>
+  <text x="352" y="268" fill="#b494ef" font-size="12" font-weight="700" font-family="ui-monospace, monospace">3. Safe Breaker-Swap Restart (One-Call Zero-Drama Upgrades)</text>
+
+  <rect x="352" y="282" width="110" height="76" rx="8" fill="#2b2333" stroke="#b494ef" stroke-width="1"/>
+  <text x="407" y="302" text-anchor="middle" fill="#f3ece4" font-size="11" font-weight="700" font-family="system-ui, sans-serif">Safety Gate</text>
+  <text x="407" y="320" text-anchor="middle" fill="#dfd5ca" font-size="10" font-family="system-ui, sans-serif">Refuses (409) if</text>
+  <text x="407" y="335" text-anchor="middle" fill="#dfd5ca" font-size="10" font-family="system-ui, sans-serif">work is mid-flight</text>
+
+  <line x1="462" y1="320" x2="476" y2="320" stroke="#b494ef" stroke-width="1.6" marker-end="url(#arrow-purple)"/>
+
+  <rect x="480" y="282" width="110" height="76" rx="8" fill="#2b2333" stroke="#b494ef" stroke-width="1"/>
+  <text x="535" y="302" text-anchor="middle" fill="#f3ece4" font-size="11" font-weight="700" font-family="system-ui, sans-serif">Warn &amp; Drain</text>
+  <text x="535" y="320" text-anchor="middle" fill="#dfd5ca" font-size="10" font-family="system-ui, sans-serif">Alerts UI live &amp;</text>
+  <text x="535" y="335" text-anchor="middle" fill="#dfd5ca" font-size="10" font-family="system-ui, sans-serif">drains in 15s</text>
+
+  <line x1="590" y1="320" x2="604" y2="320" stroke="#b494ef" stroke-width="1.6" marker-end="url(#arrow-purple)"/>
+
+  <rect x="608" y="282" width="110" height="76" rx="8" fill="#2b2333" stroke="#b494ef" stroke-width="1"/>
+  <text x="663" y="302" text-anchor="middle" fill="#f3ece4" font-size="11" font-weight="700" font-family="system-ui, sans-serif">Clean Swap</text>
+  <text x="663" y="320" text-anchor="middle" fill="#dfd5ca" font-size="10" font-family="system-ui, sans-serif">Spawns detached</text>
+  <text x="663" y="335" text-anchor="middle" fill="#dfd5ca" font-size="10" font-family="system-ui, sans-serif">replacement</text>
+
+  <line x1="718" y1="320" x2="732" y2="320" stroke="#b494ef" stroke-width="1.6" marker-end="url(#arrow-purple)"/>
+
+  <rect x="736" y="282" width="104" height="76" rx="8" fill="#1d2822" stroke="#6bc48c" stroke-width="1.1"/>
+  <text x="788" y="302" text-anchor="middle" fill="#6bc48c" font-size="11" font-weight="700" font-family="system-ui, sans-serif">Back Online</text>
+  <text x="788" y="320" text-anchor="middle" fill="#dfd5ca" font-size="10" font-family="system-ui, sans-serif">Gentle bind retry</text>
+  <text x="788" y="335" text-anchor="middle" fill="#dfd5ca" font-size="10" font-family="system-ui, sans-serif">Zero port drama</text>
+</svg>

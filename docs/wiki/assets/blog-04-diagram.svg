@@ -1,0 +1,94 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 400" role="img" aria-label="Before and after comparison of WolfeDen @mention routing: cold ghost clones with edit access replaced by live-thread delivery and a 3-minute read-only fallback">
+  <defs>
+    <marker id="arrow-red" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#e87979"/>
+    </marker>
+    <marker id="arrow-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#e89c52"/>
+    </marker>
+    <marker id="arrow-purple" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#b494ef"/>
+    </marker>
+    <marker id="arrow-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#6bc48c"/>
+    </marker>
+  </defs>
+
+  <rect width="900" height="400" rx="16" fill="#181512"/>
+  <text x="450" y="34" text-anchor="middle" fill="#f3ece4" font-size="18" font-weight="700" font-family="system-ui, -apple-system, sans-serif">Live-Thread @mention Routing &amp; Read-Only Councils</text>
+  <text x="450" y="54" text-anchor="middle" fill="#a89d90" font-size="12" font-family="system-ui, -apple-system, sans-serif">Knock on the real Alpha's door first; bring a timed, read-only consultant only when they're out</text>
+
+  <!-- BEFORE BAND -->
+  <rect x="28" y="70" width="844" height="102" rx="12" fill="#241919" stroke="#e87979" stroke-width="1.5"/>
+  <text x="46" y="92" fill="#e87979" font-size="11.5" font-weight="700" font-family="ui-monospace, monospace">BEFORE · GHOST-CLONE TOKEN BURN</text>
+
+  <rect x="46" y="104" width="168" height="52" rx="9" fill="#2d1f1f" stroke="#e87979" stroke-width="1.1"/>
+  <text x="130" y="126" text-anchor="middle" fill="#f3ece4" font-size="11.5" font-weight="700" font-family="system-ui, sans-serif">@torin "quick check?"</text>
+  <text x="130" y="143" text-anchor="middle" fill="#cbb9b9" font-size="10.5" font-family="system-ui, sans-serif">Casual inline mention</text>
+
+  <line x1="214" y1="130" x2="238" y2="130" stroke="#e87979" stroke-width="1.8" marker-end="url(#arrow-red)"/>
+
+  <rect x="242" y="104" width="186" height="52" rx="9" fill="#2d1f1f" stroke="#e87979" stroke-width="1.1"/>
+  <text x="335" y="126" text-anchor="middle" fill="#f3ece4" font-size="11.5" font-weight="700" font-family="system-ui, sans-serif">Cold Ghost Clone</text>
+  <text x="335" y="143" text-anchor="middle" fill="#cbb9b9" font-size="10.5" font-family="system-ui, sans-serif">Reloads full context cold</text>
+
+  <line x1="428" y1="130" x2="452" y2="130" stroke="#e87979" stroke-width="1.8" marker-end="url(#arrow-red)"/>
+
+  <rect x="456" y="104" width="186" height="52" rx="9" fill="#2d1f1f" stroke="#e87979" stroke-width="1.1"/>
+  <text x="549" y="126" text-anchor="middle" fill="#f3ece4" font-size="11.5" font-weight="700" font-family="system-ui, sans-serif">Full Write Tools</text>
+  <text x="549" y="143" text-anchor="middle" fill="#cbb9b9" font-size="10.5" font-family="system-ui, sans-serif">Can edit files · No timer</text>
+
+  <line x1="642" y1="130" x2="666" y2="130" stroke="#e87979" stroke-width="1.8" marker-end="url(#arrow-red)"/>
+
+  <rect x="670" y="104" width="184" height="52" rx="9" fill="#2d1f1f" stroke="#e87979" stroke-width="1.1"/>
+  <text x="762" y="126" text-anchor="middle" fill="#f3ece4" font-size="11.5" font-weight="700" font-family="system-ui, sans-serif">Cluttered Sidebar</text>
+  <text x="762" y="143" text-anchor="middle" fill="#cbb9b9" font-size="10.5" font-family="system-ui, sans-serif">Collisions &amp; wasted tokens</text>
+
+  <!-- AFTER BAND -->
+  <rect x="28" y="188" width="844" height="192" rx="12" fill="#18221d" stroke="#6bc48c" stroke-width="1.5"/>
+  <text x="46" y="210" fill="#6bc48c" font-size="11.5" font-weight="700" font-family="ui-monospace, monospace">AFTER · LIVE-THREAD-FIRST ROUTING &amp; READ-ONLY FALLBACK</text>
+
+  <!-- Entry -->
+  <rect x="46" y="264" width="142" height="60" rx="9" fill="#231f1b" stroke="#6bc48c" stroke-width="1.2"/>
+  <text x="117" y="288" text-anchor="middle" fill="#f3ece4" font-size="11.5" font-weight="700" font-family="system-ui, sans-serif">@torin mentioned</text>
+  <text x="117" y="306" text-anchor="middle" fill="#dfd5ca" font-size="10.5" font-family="system-ui, sans-serif">Guards stop loops</text>
+
+  <line x1="188" y1="294" x2="212" y2="294" stroke="#6bc48c" stroke-width="1.8" marker-end="url(#arrow-green)"/>
+
+  <!-- Decision -->
+  <rect x="216" y="264" width="146" height="60" rx="9" fill="#1d2228" stroke="#64bdd6" stroke-width="1.3"/>
+  <text x="289" y="288" text-anchor="middle" fill="#64bdd6" font-size="11.5" font-weight="700" font-family="system-ui, sans-serif">Live Alpha Door?</text>
+  <text x="289" y="306" text-anchor="middle" fill="#dfd5ca" font-size="10.5" font-family="system-ui, sans-serif">Check active thread</text>
+
+  <!-- Upper Branch: YES -->
+  <path d="M 362 280 L 392 252 L 414 252" fill="none" stroke="#e89c52" stroke-width="1.8" marker-end="url(#arrow-amber)"/>
+  <text x="382" y="246" text-anchor="middle" fill="#e89c52" font-size="10" font-weight="700" font-family="ui-monospace, monospace">ONLINE</text>
+
+  <rect x="418" y="222" width="206" height="62" rx="9" fill="#26201a" stroke="#e89c52" stroke-width="1.3"/>
+  <text x="521" y="244" text-anchor="middle" fill="#e89c52" font-size="11.5" font-weight="700" font-family="system-ui, sans-serif">Warm Live Thread</text>
+  <text x="521" y="261" text-anchor="middle" fill="#dfd5ca" font-size="10.5" font-family="system-ui, sans-serif">Prompt Cache stays hot</text>
+  <text x="521" y="275" text-anchor="middle" fill="#a89d90" font-size="10" font-family="system-ui, sans-serif">Politely queues if mid-sentence</text>
+
+  <line x1="624" y1="253" x2="648" y2="253" stroke="#e89c52" stroke-width="1.8" marker-end="url(#arrow-amber)"/>
+
+  <rect x="652" y="222" width="202" height="62" rx="9" fill="#1d2228" stroke="#64bdd6" stroke-width="1.2"/>
+  <text x="753" y="244" text-anchor="middle" fill="#f3ece4" font-size="11.5" font-weight="700" font-family="system-ui, sans-serif">Fast, Informed Reply</text>
+  <text x="753" y="261" text-anchor="middle" fill="#dfd5ca" font-size="10.5" font-family="system-ui, sans-serif">409 busy guard stops clashes</text>
+  <text x="753" y="275" text-anchor="middle" fill="#6bc48c" font-size="10" font-family="system-ui, sans-serif">Zero ghost clones spawned</text>
+
+  <!-- Lower Branch: NO -->
+  <path d="M 362 308 L 392 332 L 414 332" fill="none" stroke="#b494ef" stroke-width="1.8" marker-end="url(#arrow-purple)"/>
+  <text x="380" y="348" text-anchor="middle" fill="#b494ef" font-size="10" font-weight="700" font-family="ui-monospace, monospace">OFFLINE</text>
+
+  <rect x="418" y="300" width="206" height="62" rx="9" fill="#241e29" stroke="#b494ef" stroke-width="1.3"/>
+  <text x="521" y="322" text-anchor="middle" fill="#b494ef" font-size="11.5" font-weight="700" font-family="system-ui, sans-serif">Read-Only Consultant</text>
+  <text x="521" y="339" text-anchor="middle" fill="#dfd5ca" font-size="10.5" font-family="system-ui, sans-serif">Inspect &amp; search only · Plan mode</text>
+  <text x="521" y="353" text-anchor="middle" fill="#a89d90" font-size="10" font-family="system-ui, sans-serif">Hard 3-minute (180s) hourglass</text>
+
+  <line x1="624" y1="331" x2="648" y2="331" stroke="#b494ef" stroke-width="1.8" marker-end="url(#arrow-purple)"/>
+
+  <rect x="652" y="300" width="202" height="62" rx="9" fill="#1d2228" stroke="#64bdd6" stroke-width="1.2"/>
+  <text x="753" y="322" text-anchor="middle" fill="#f3ece4" font-size="11.5" font-weight="700" font-family="system-ui, sans-serif">Clean Council Summary</text>
+  <text x="753" y="339" text-anchor="middle" fill="#dfd5ca" font-size="10.5" font-family="system-ui, sans-serif">Internal plumbing hidden</text>
+  <text x="753" y="353" text-anchor="middle" fill="#6bc48c" font-size="10" font-family="system-ui, sans-serif">Spotless sidebar + 1-click Stop</text>
+</svg>

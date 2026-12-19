@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 410" role="img" aria-label="Horizontal bar chart comparing raw file token counts against source-index token counts across five WolfeDen Python modules, showing 90.4 to 96.2 percent token savings, plus 1000x batch compression with codeexec">
+  <rect width="900" height="410" rx="16" fill="#181512"/>
+  <text x="450" y="34" text-anchor="middle" fill="#f3ece4" font-size="18" font-weight="700" font-family="system-ui, -apple-system, sans-serif">Context Diet: Raw File Reads vs. Table-of-Contents Index</text>
+  <text x="450" y="54" text-anchor="middle" fill="#a89d90" font-size="12" font-family="system-ui, -apple-system, sans-serif">Measured across real WolfeDen modules (92.9% saved across the 6 other core modules: 101,589 -&gt; 7,219 tokens)</text>
+
+  <!-- Legend -->
+  <rect x="260" y="68" width="12" height="12" rx="3" fill="#e06c65"/>
+  <text x="278" y="78" fill="#dfd5ca" font-size="11" font-family="system-ui, -apple-system, sans-serif">Raw file tokens</text>
+  <rect x="396" y="68" width="12" height="12" rx="3" fill="#64bdd6"/>
+  <text x="414" y="78" fill="#dfd5ca" font-size="11" font-family="system-ui, -apple-system, sans-serif">source-index tokens</text>
+  <rect x="556" y="68" width="12" height="12" rx="3" fill="#6bc48c"/>
+  <text x="574" y="78" fill="#dfd5ca" font-size="11" font-family="system-ui, -apple-system, sans-serif">Context saved</text>
+
+  <!-- Chart Container -->
+  <rect x="28" y="92" width="844" height="214" rx="12" fill="#201c18" stroke="#3a332b" stroke-width="1.2"/>
+
+  <!-- Row 1: server.py -->
+  <text x="166" y="119" text-anchor="end" fill="#f3ece4" font-size="12" font-weight="700" font-family="ui-monospace, monospace">server.py</text>
+  <rect x="182" y="105" width="440" height="14" rx="4" fill="#e06c65"/>
+  <text x="630" y="116" fill="#f29b95" font-size="10.5" font-weight="600" font-family="ui-monospace, monospace">175,874 tok</text>
+  <rect x="182" y="122" width="17" height="11" rx="3" fill="#64bdd6"/>
+  <text x="206" y="131" fill="#89d4ea" font-size="10.5" font-weight="600" font-family="ui-monospace, monospace">6,740 tok</text>
+  <rect x="752" y="109" width="102" height="22" rx="11" fill="#192c23" stroke="#6bc48c" stroke-width="1"/>
+  <text x="803" y="124" text-anchor="middle" fill="#8ce0ab" font-size="11" font-weight="700" font-family="ui-monospace, monospace">96.2% saved</text>
+
+  <!-- Row 2: permissions.py -->
+  <line x1="44" y1="142" x2="856" y2="142" stroke="#2d2721" stroke-width="1"/>
+  <text x="166" y="163" text-anchor="end" fill="#f3ece4" font-size="12" font-weight="700" font-family="ui-monospace, monospace">permissions.py</text>
+  <rect x="182" y="149" width="82" height="13" rx="4" fill="#e06c65"/>
+  <text x="272" y="160" fill="#f29b95" font-size="10.5" font-weight="600" font-family="ui-monospace, monospace">32,776 tok</text>
+  <rect x="182" y="165" width="8" height="10" rx="3" fill="#64bdd6"/>
+  <text x="198" y="174" fill="#89d4ea" font-size="10.5" font-weight="600" font-family="ui-monospace, monospace">3,151 tok</text>
+  <rect x="752" y="152" width="102" height="22" rx="11" fill="#192c23" stroke="#6bc48c" stroke-width="1"/>
+  <text x="803" y="167" text-anchor="middle" fill="#8ce0ab" font-size="11" font-weight="700" font-family="ui-monospace, monospace">90.4% saved</text>
+
+  <!-- Row 3: providers.py -->
+  <line x1="44" y1="184" x2="856" y2="184" stroke="#2d2721" stroke-width="1"/>
+  <text x="166" y="205" text-anchor="end" fill="#f3ece4" font-size="12" font-weight="700" font-family="ui-monospace, monospace">providers.py</text>
+  <rect x="182" y="191" width="62" height="13" rx="4" fill="#e06c65"/>
+  <text x="252" y="202" fill="#f29b95" font-size="10.5" font-weight="600" font-family="ui-monospace, monospace">24,828 tok</text>
+  <rect x="182" y="207" width="5" height="10" rx="2.5" fill="#64bdd6"/>
+  <text x="195" y="216" fill="#89d4ea" font-size="10.5" font-weight="600" font-family="ui-monospace, monospace">1,233 tok</text>
+  <rect x="752" y="194" width="102" height="22" rx="11" fill="#192c23" stroke="#6bc48c" stroke-width="1"/>
+  <text x="803" y="209" text-anchor="middle" fill="#8ce0ab" font-size="11" font-weight="700" font-family="ui-monospace, monospace">95.0% saved</text>
+
+  <!-- Row 4: projects.py -->
+  <line x1="44" y1="226" x2="856" y2="226" stroke="#2d2721" stroke-width="1"/>
+  <text x="166" y="247" text-anchor="end" fill="#f3ece4" font-size="12" font-weight="700" font-family="ui-monospace, monospace">projects.py</text>
+  <rect x="182" y="233" width="40" height="13" rx="4" fill="#e06c65"/>
+  <text x="230" y="244" fill="#f29b95" font-size="10.5" font-weight="600" font-family="ui-monospace, monospace">15,797 tok</text>
+  <rect x="182" y="249" width="5" height="10" rx="2.5" fill="#64bdd6"/>
+  <text x="195" y="258" fill="#89d4ea" font-size="10.5" font-weight="600" font-family="ui-monospace, monospace">1,264 tok</text>
+  <rect x="752" y="236" width="102" height="22" rx="11" fill="#192c23" stroke="#6bc48c" stroke-width="1"/>
+  <text x="803" y="251" text-anchor="middle" fill="#8ce0ab" font-size="11" font-weight="700" font-family="ui-monospace, monospace">92.0% saved</text>
+
+  <!-- Row 5: session_ops.py -->
+  <line x1="44" y1="268" x2="856" y2="268" stroke="#2d2721" stroke-width="1"/>
+  <text x="166" y="289" text-anchor="end" fill="#f3ece4" font-size="12" font-weight="700" font-family="ui-monospace, monospace">session_ops.py</text>
+  <rect x="182" y="275" width="34" height="13" rx="4" fill="#e06c65"/>
+  <text x="224" y="286" fill="#f29b95" font-size="10.5" font-weight="600" font-family="ui-monospace, monospace">13,448 tok</text>
+  <rect x="182" y="291" width="4" height="10" rx="2" fill="#64bdd6"/>
+  <text x="194" y="300" fill="#89d4ea" font-size="10.5" font-weight="600" font-family="ui-monospace, monospace">635 tok</text>
+  <rect x="752" y="278" width="102" height="22" rx="11" fill="#192c23" stroke="#6bc48c" stroke-width="1"/>
+  <text x="803" y="293" text-anchor="middle" fill="#8ce0ab" font-size="11" font-weight="700" font-family="ui-monospace, monospace">95.3% saved</text>
+
+  <!-- Bottom Callout Banner: codeexec ~1,000x -->
+  <rect x="28" y="320" width="844" height="72" rx="12" fill="#1a2621" stroke="#e89c52" stroke-width="1.5"/>
+  <rect x="44" y="335" width="164" height="42" rx="9" fill="#2e2318" stroke="#e89c52" stroke-width="1.2"/>
+  <text x="126" y="355" text-anchor="middle" fill="#e89c52" font-size="15" font-weight="700" font-family="ui-monospace, monospace">~1,000x SMALLER</text>
+  <text x="126" y="370" text-anchor="middle" fill="#d8cec2" font-size="9.5" font-family="system-ui, -apple-system, sans-serif">via codeexec batching</text>
+
+  <text x="226" y="346" fill="#f3ece4" font-size="12.5" font-weight="700" font-family="system-ui, -apple-system, sans-serif">Multi-step codebase questions collapse from ~176,000 tokens to ~176 tokens</text>
+  <text x="226" y="366" fill="#d2c8bc" font-size="11" font-family="system-ui, -apple-system, sans-serif">One short Python script searches, indexes, and filters in memory — returning only the crisp answer.</text>
+  <text x="226" y="382" fill="#89d4ea" font-size="10.5" font-family="ui-monospace, monospace">Zero external dependencies · No MCP server · Auto-synced to Claude, Antigravity &amp; Codex</text>
+</svg>

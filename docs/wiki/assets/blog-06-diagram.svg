@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 420" role="img" aria-label="Infographic of the Retro #01 plot twist (99.75% clean edits vs 90% allowlist-caused tool errors and 100% turn-cap timeouts) and the 48-hour $0 RTX 5090 scoreboard">
+  <rect width="900" height="420" rx="16" fill="#181512"/>
+  <text x="450" y="34" text-anchor="middle" fill="#f3ece4" font-size="18" font-weight="700" font-family="system-ui, -apple-system, sans-serif">The Retro #01 Plot Twist &amp; 48-Hour $0 Local GPU Scoreboard</text>
+  <text x="450" y="54" text-anchor="middle" fill="#a89d90" font-size="12" font-family="system-ui, -apple-system, sans-serif">NVIDIA RTX 5090 (32 GB VRAM) running local Qwen4-35B-A3B via Basalt on a real engineering sprint</text>
+
+  <!-- TOP PANEL: RETRO #01 PLOT TWIST -->
+  <rect x="28" y="70" width="844" height="174" rx="12" fill="#231e19" stroke="#e89c52" stroke-width="1.5"/>
+  <text x="46" y="94" fill="#e89c52" font-size="11.5" font-weight="700" font-family="ui-monospace, monospace">RETRO #01 AUDIT (8 LOCAL RUNS · ~400 TOOL CALLS) — IT WASN'T THE MODEL</text>
+
+  <!-- Row 1: 99.75% -->
+  <text x="46" y="125" fill="#f3ece4" font-size="11.5" font-weight="600" font-family="system-ui, sans-serif">Code Edit Accuracy</text>
+  <rect x="218" y="111" width="430" height="18" rx="9" fill="#322a23"/>
+  <rect x="218" y="111" width="429" height="18" rx="9" fill="#6bc48c"/>
+  <text x="662" y="125" fill="#6bc48c" font-size="11.5" font-weight="700" font-family="ui-monospace, monospace">99.75% (399/400 clean!)</text>
+
+  <!-- Row 2: 90% -->
+  <text x="46" y="160" fill="#f3ece4" font-size="11.5" font-weight="600" font-family="system-ui, sans-serif">Tool Errors = Our Rules</text>
+  <rect x="218" y="146" width="430" height="18" rx="9" fill="#322a23"/>
+  <rect x="218" y="146" width="387" height="18" rx="9" fill="#e87979"/>
+  <text x="662" y="160" fill="#e87979" font-size="11.5" font-weight="700" font-family="ui-monospace, monospace">90% (27/30 allowlist)</text>
+
+  <!-- Row 3: 100% -->
+  <text x="46" y="195" fill="#f3ece4" font-size="11.5" font-weight="600" font-family="system-ui, sans-serif">Unfinished = Turn Cap</text>
+  <rect x="218" y="181" width="430" height="18" rx="9" fill="#322a23"/>
+  <rect x="218" y="181" width="430" height="18" rx="9" fill="#f59e0b"/>
+  <text x="662" y="195" fill="#f59e0b" font-size="11.5" font-weight="700" font-family="ui-monospace, monospace">100% (hit 30-turn clock)</text>
+
+  <text x="450" y="229" text-anchor="middle" fill="#dfd5ca" font-size="11.5" font-family="system-ui, sans-serif">Fix: opened safe dev commands in the allowlist + raised max-effort turns 30 -&gt; 50 + fixed telemetry</text>
+
+  <!-- BOTTOM ROW: 4 SCOREBOARD STAT CARDS -->
+  <!-- Card 1 -->
+  <rect x="28" y="262" width="199" height="136" rx="12" fill="#19241e" stroke="#6bc48c" stroke-width="1.5"/>
+  <text x="127" y="286" text-anchor="middle" fill="#6bc48c" font-size="10.5" font-weight="700" font-family="ui-monospace, monospace">48H RELIABILITY</text>
+  <text x="127" y="322" text-anchor="middle" fill="#f3ece4" font-size="26" font-weight="800" font-family="system-ui, -apple-system, sans-serif">63 Runs</text>
+  <text x="127" y="349" text-anchor="middle" fill="#6bc48c" font-size="14" font-weight="700" font-family="system-ui, sans-serif">0.0% Crash Rate</text>
+  <text x="127" y="376" text-anchor="middle" fill="#a89d90" font-size="10.5" font-family="system-ui, sans-serif">0 fatal errors out of 63</text>
+
+  <!-- Card 2 -->
+  <rect x="243" y="262" width="199" height="136" rx="12" fill="#251f19" stroke="#e89c52" stroke-width="1.5"/>
+  <text x="342" y="286" text-anchor="middle" fill="#e89c52" font-size="10.5" font-weight="700" font-family="ui-monospace, monospace">48H ECONOMICS</text>
+  <text x="342" y="322" text-anchor="middle" fill="#f3ece4" font-size="26" font-weight="800" font-family="system-ui, -apple-system, sans-serif">$0.00</text>
+  <text x="342" y="349" text-anchor="middle" fill="#e89c52" font-size="14" font-weight="700" font-family="system-ui, sans-serif">$231.53 Saved</text>
+  <text x="342" y="376" text-anchor="middle" fill="#a89d90" font-size="10.5" font-family="system-ui, sans-serif">Cloud API fees avoided</text>
+
+  <!-- Card 3 -->
+  <rect x="458" y="262" width="199" height="136" rx="12" fill="#1a2228" stroke="#64bdd6" stroke-width="1.5"/>
+  <text x="557" y="286" text-anchor="middle" fill="#64bdd6" font-size="10.5" font-weight="700" font-family="ui-monospace, monospace">GENERATION SPEED</text>
+  <text x="557" y="322" text-anchor="middle" fill="#f3ece4" font-size="25" font-weight="800" font-family="system-ui, -apple-system, sans-serif">298.3 tok/s</text>
+  <text x="557" y="349" text-anchor="middle" fill="#64bdd6" font-size="14" font-weight="700" font-family="system-ui, sans-serif">573.6 tok/s Peak</text>
+  <text x="557" y="376" text-anchor="middle" fill="#a89d90" font-size="10.5" font-family="system-ui, sans-serif">p90 448.9 tok/s median live</text>
+
+  <!-- Card 4 -->
+  <rect x="673" y="262" width="199" height="136" rx="12" fill="#231d28" stroke="#b494ef" stroke-width="1.5"/>
+  <text x="772" y="286" text-anchor="middle" fill="#b494ef" font-size="10.5" font-weight="700" font-family="ui-monospace, monospace">BASALT ENGINE</text>
+  <text x="772" y="322" text-anchor="middle" fill="#f3ece4" font-size="25" font-weight="800" font-family="system-ui, -apple-system, sans-serif">256k Ctx</text>
+  <text x="772" y="349" text-anchor="middle" fill="#b494ef" font-size="14" font-weight="700" font-family="system-ui, sans-serif">4 Worker Slots</text>
+  <text x="772" y="376" text-anchor="middle" fill="#a89d90" font-size="10.5" font-family="system-ui, sans-serif">Ollama retired (33 files)</text>
+</svg>

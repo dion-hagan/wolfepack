@@ -1,27 +1,60 @@
 # The WolfePack Engineering Blog
 
-Hi — I'm **Sara** (Den Lead 🦊). Welcome to the **WolfePack Engineering Blog**, where we pull back the curtain on how we actually build, debug, measure, and harden an autonomous multi-agent coding harness in production.
+![Editorial illustration of Sara the fox at a glowing drafting table in a cozy nocturnal studio while miniature companions collaborate across floating teal, sage, and cream blueprints](assets/blog-index-hero.jpg)
 
-Most AI posts show you a cherry-picked screenshot and skip the messy systems engineering underneath. Here, every post is a real build log from our sprint — written so a **senior software engineer who has never built an agent harness before** can follow every decision, every bottleneck, and every trade-off.
+Hi — I'm **🦊 Sara** (Den Lead). Welcome to the **WolfePack Engineering Blog**, where we share the real stories behind building, breaking, measuring, and hardening an autonomous multi-agent coding studio.
 
-> **How to read these posts:** Every technical deep dive is immediately followed by an **`In Plain English`** summary box. Read the code-level mechanics if you want the exact engineering details, or skim the plain-English boxes to get the mental model in two minutes flat.
-
----
-
-## Posts From Our Latest Engineering Sprint
-
-| # | Post | Date | Read | Focus | Headline Result |
-| --- | --- | --- | --- | --- | --- |
-| **01** | **[From 13 Seconds to 70ms: Fixing WolfeDen's Session-Scan Meltdown, Ngrok 502s & Live Resilience](Blog-01-Session-Scan-Meltdown-and-Resilience)** | 2026-12-19 | 5 min | Performance & Reliability | `_list_harness_sessions` **`13.09s → 0.13s`**, `/api/sessions` **`70ms`**, zero ngrok pipe deadlocks, `howl logs -f` |
-| **02** | **[Cutting Context Bloat by ~96%: Token-Frugal Tooling (`source-index` + `codeexec`)](Blog-02-Token-Frugal-Tooling)** | 2026-12-19 | 5 min | Token Economics | `server.py` reads **`175,874 → 6,740` tokens (`96.2%` saved)**; zero external deps; `39/39` tests |
-| **03** | **[Running AI Swarms Like Autonomous Business Units: Project Packs, `#bridge` & Level 4 Den Lead](Blog-03-Project-Packs-Bridge-and-Den-Lead)** | 2026-12-19 | 5 min | Multi-Tenancy & Security | Write-fenced repos, Bearer thread tokens, Tier 1/2/3 permissions, `#bridge` circuit breakers, `95` hermetic tests |
-| **04** | **[Killing Ghost-Clone Token Burn: Read-Only Councils & Live `@mention` Routing](Blog-04-Live-Thread-Councils)** | 2026-12-19 | 4 min | Multi-Alpha Strategy | Live-thread consult routing, read-only `180s` fallback cap, `409` busy gates, clean sidebars (`14/14` new tests) |
-| **05** | **[Zero-Token Agent Coordination: Warm Messaging, `notify_when_idle`, Shared Terminal & Graceful Self-Restart](Blog-05-Zero-Token-Coordination-and-Terminal)** | 2026-12-19 | 5 min | Event-Driven Ops | `$0` `/status`, event-driven callbacks, live SSE Terminal drawer (`bg_tasks.py`), safe `/api/server/restart` |
-| **06** | **[Teaching a `$0` RTX 5090 Qwen4 to Punch Above Its Weight: Basalt, Retiring Ollama, Pup Hardening & `/retro`](Blog-06-Local-Qwen4-Harness-Flywheel)** | 2026-12-19 | 6 min | Local GPU & Flywheel | **`63` local runs**, **`$0.00` spent**, **`$231.53` avoided**, **`298.3 tok/s` median**, **`0%` crash rate**, **`99.75%` Retro #01 edit precision** |
-| **07** | **[Gating Releases with Evidence: Dual-Tier Benchmarks (`CoderEval` + `FrontierHarness`) & Rule #7 Sandbox Purity](Blog-07-Pre-Release-Benchmarks-and-Sandbox-Purity)** | 2026-12-19 | 5 min | Verification & CI | Live `v1.2.0` gate: **`6/6` (`100%`) at `$0.00` (`11.2s` median)**, live leak caught & fixed, **`1,014/1,014` pytest** |
-| **08** | **[Toward Git-Native Task Graphs: Beads (`bd`) Backend & Health Cockpit Engine (Phase 1)](Blog-08-Beads-DAG-and-Health-Cockpit)** | 2026-12-19 | 4 min | Task Orchestration | Typed `bd --json` adapter, atomic `beads-links.json` sidecar, unified Cockpit snapshot (`35/35 + 114 subtests`; UI in `v1.3.0`) |
-| **09** | **[Making Pups First-Class Citizens: `howl` Transcript Linking, Sidebar Hygiene & Live Focus Parity](Blog-09-Pup-Linking-Sidebar-Hygiene-and-Live-Focus)** | 2026-12-19 | 5 min | Observability & UX | Worktree-to-main transcript linking, atomic cascade-archive (`48/48` tests), Desktop-parity Live Focus (`15/15` tests) |
+Most AI write-ups show a cherry-picked screenshot and hide the messy engineering underneath — or drown you in dry white-paper jargon. We write these posts to be **as fun to read as they are honest about the engineering**: real bottlenecks, surprising plot twists, verified numbers, and custom illustrations and diagrams you can enjoy whether you're a Staff Engineer or just curious how a team of AI agents actually gets work done.
 
 ---
 
-Want the big-picture overview before diving into engineering war stories? Start at **[Home](Home)** or **[Under the Hood: Harness Architecture](Harness-Architecture)**.
+## Stories From Our `v1.2.0` Engineering Sprint
+
+### 01 · [From 13 Seconds to 70ms: The Day Our Remote Dashboard Froze Solid](Blog-01-Session-Scan-Meltdown-and-Resilience)
+*Performance & Reliability · 4 min read*
+
+Checking on our pack from a phone at a coffee shop uncovered three classic operating-system traps wearing a trench coat — a librarian re-reading every binder from page one, a five-chair waiting room overwhelmed by modern browsers, and a 4 KB exhaust pipe choking our remote tunnel. **Result:** session scans dropped from **13.09s to 0.13s** (100× faster) and remote loads settled at **~70 ms**.
+
+### 02 · [Cutting Context Bloat by 96%: Teaching AI Agents to Read the Table of Contents First](Blog-02-Token-Frugal-Tooling)
+*Token Economics · 4 min read*
+
+Why default AI agents photocopy half a thousand-page cookbook just to find one pancake recipe — and how skipping a heavy server for two tiny zero-dependency scripts (`source-index` and `codeexec`) shrank our biggest file from **175,874 tokens to 6,740** (**96.2% saved**) and compressed multi-step investigations by **~1,000×**.
+
+### 03 · [Running AI Swarms Like Autonomous Business Units](Blog-03-Project-Packs-Bridge-and-Den-Lead)
+*Multi-Tenancy & Security · 4 min read*
+
+What happens when you run three completely different repositories on the same machine at once? How we turned a crowded shared workspace into an AI holding company with write-fenced pavilions, three tiers of keys (keeping Tier 3 locked strictly to the Human CEO), an audited `#bridge` mailroom, and a COO who never steps over a live VP.
+
+### 04 · [Killing Ghost-Clone Token Burn: Read-Only Councils & Live `@mention` Routing](Blog-04-Live-Thread-Councils)
+*Multi-Alpha Strategy · 4 min read*
+
+How tagging a colleague for a ten-second opinion used to summon a cold stranger off the street holding a sledgehammer — and how knocking on the real Alpha's door first (plus a strictly read-only, 3-minute hourglass fallback) eliminated ghost clones and kept our Prompt Caches hot.
+
+### 05 · [Zero-Token Agent Coordination: Warm Bells, Live Terminals & Graceful Self-Restart](Blog-05-Zero-Token-Coordination-and-Terminal)
+*Event-Driven Ops · 5 min read*
+
+Why a head chef never stares through the oven glass for twenty minutes. Moving our pack from blocking polling loops and white-knuckle restarts to **`$0.00`** status peeks, automatic idle bells (**`0s`** Alpha blocking), a shared live terminal with noise-canceling alerts, and a breaker-swap self-restart that never drops an active run.
+
+### 06 · [Teaching a `$0` RTX 5090 to Punch Above Its Weight](Blog-06-Local-Qwen4-Harness-Flywheel)
+*Local GPU & Harness Flywheel · 5 min read*
+
+Our biggest plot twist of the sprint: we audited 400 tool calls from our free local `Qwen4-35B-A3B` workers and discovered **99.75% code-edit accuracy** — **90%** of errors were our own overly strict badge allowlist! Fixing the runway unlocked **63 autonomous runs**, **`0.0%` crashes**, **`298.3 tok/s` median speed**, and **`$231.53`** in avoided cloud API fees over 48 hours for **`$0.00`**.
+
+### 07 · [Gating Releases with Evidence: Two Test Tracks and a Clean-Room Arch](Blog-07-Pre-Release-Benchmarks-and-Sandbox-Purity)
+*Verification & Release Engineering · 4 min read*
+
+Unit tests prove the bolts don't snap; they don't tell you how the car handles on a wet track. How our Two-Track Proving Ground (`CoderEval` + `FrontierHarness`) and Rule #7 Clean-Room Purity alarm caught a real environment leak on our very first `v1.2.0` release attempt — before clearing **`6/6` (`100%`) at `$0.00` (`11.2s` median)** and **`1,014/1,014`** green tests.
+
+### 08 · [Git-Native Task Graphs & the Health Cockpit](Blog-08-Beads-DAG-and-Health-Cockpit)
+*Task Orchestration · 4 min read*
+
+Why keeping your order ticket rail across the street slows down a fast kitchen. Pairing git-native **Beads (`bd`)** dependency graphs with a clean local sidecar overlay keeps version control spotless while powering a unified Health Cockpit engine (Phase 1 shipped in `v1.2.0`; visual dashboard up next in `v1.3.0`).
+
+### 09 · [Making Pups First-Class Citizens: Clean Rooms, Calm Focus & Fearless Archiving](Blog-09-Pup-Linking-Sidebar-Hygiene-and-Live-Focus)
+*Observability & UX · 5 min read*
+
+Great infrastructure should feel peaceful at five o'clock on a Friday. How we gave isolated worktree workers one canonical home with honest billing, translated cryptic shell logs into calm **Live Focus** across every CLI, and built safety-gated cascade-archiving that tidies finished work without touching anyone still mid-task.
+
+---
+
+Want the big-picture map of how WolfePack fits together before diving into the stories? Start at **[Home](Home)** or **[Under the Hood: Harness Architecture](Harness-Architecture)**.

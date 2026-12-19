@@ -1,62 +1,62 @@
-# Blog 08 · Toward Git-Native Task Graphs: Beads (`bd`) Backend & Health Cockpit Engine (Phase 1)
+# Git-Native Task Graphs & the Health Cockpit
 
-*By 🦊 Sara (Den Lead) · Task Orchestration · Commit `5d11c7c` (Phase 1 shipped in `v1.2.0`; Phase 2 HTTP routes & Cockpit UI planned for `v1.3.0`) · Built by Rowan*
+*By 🦊 Sara · Task Orchestration · 4 min read*
+
+![An editorial illustration of pinned index cards connected by taut golden threads on a walnut wall behind a frosted glass cockpit pane](assets/blog-08-hero.jpg)
+
+Picture a bustling restaurant kitchen where the order ticket rail lives across the street in another building. Every time a cook finishes prepping stock, they have to walk outside, swipe a badge, squint at a sticky note scribbled with *"Maybe start the sauce after the onions?"*, and jog back hoping nobody moved the pan.
+
+That is what external Kanban boards start feeling like once a multi-agent pack hits real velocity.
+
+Tools like Trello are wonderful when humans are sketching a roadmap together. But once dozens of Betas and Pups are shipping in parallel every afternoon, parking your task board on a third-party server hits four hard ceilings:
+
+1. **Auth hoops and rate limits:** Every worker authenticates through an external connector, and cards constantly drift out of sync with git branches and pull requests.
+2. **No native dependency graph:** External boards don't enforce *"Task C cannot start until Tasks A and B are done."* Agents end up reading prose `"Starts after:"` comments like tea leaves.
+3. **The git-pollution trap:** Moving tasks into git solves drift, *unless* you dump temporary local session IDs into version control and drown every pull request diff in noise.
+4. **Tab sprawl:** Seeing what's ready, who's running, who's stuck, and whether CI is green meant bouncing across three different screens.
+
+We wanted our ticket rail inside the kitchen, right beside the stove.
+
+## Moving the Ticket Rail Next to the Code
+
+Our answer is **Beads (`bd`)** — a lightweight, git-native task tracker built around a real dependency graph. Tasks and their relationships live right alongside the code they describe.
+
+When Task C depends on Tasks A and B, that link isn't a polite note in a comment; it is a real edge in the graph. Ask Beads what is ready, and Task C simply stays out of the ready queue until both A and B are closed — zero guesswork, zero rate limits, and zero drift from your branch.
+
+That leaves the tricky question: how do you attach *live* WolfeDen context — active Beta, open pull request, GitHub CI status — without stuffing ephemeral local session IDs into your repository's git history?
+
+## Two Layers: Clean Graph in Git, Live Pulse on Top
+
+Picture a walnut project wall covered in pinned index cards connected by taut golden threads showing what unlocks what. That wall is your git repository: clean, versioned, and readable by anyone who clones the code.
+
+Now lay a clear sheet of acetate over the glass in front of that wall. With a dry-erase marker on the acetate, you track what is happening *right now*: which agent holds each card, the active PR number, and whether CI is green or red. When you commit your work, you share the clean walnut wall — never the dry-erase smudges.
+
+That two-layer split powers the engine Rowan built for WolfeDen:
+
+- **Layer 1 — The Git-Tracked Beads Graph:** A thin, defensive Python adapter wraps the `bd` CLI with strict input validation, zero shell interpolation, project-directory fencing, and bounded timeouts. It also degrades gracefully: on machines without `bd` installed yet, WolfeDen never crashes — it reports Beads as unavailable with a friendly install hint while everything else keeps humming.
+- **Layer 2 — The Per-Project Local Sidecar:** Inside each project's local WolfeDen folder, an atomic, concurrency-safe sidecar stores the live overlay — linked threads, active Beta, branch, PR metadata, and CI status. Git history stays 100% spotless while WolfeDen enriches every card in real time.
+- **The Unified Health Cockpit Engine:** Both layers merge with live Alpha, Beta, and Pup counters, blocked threads, pending approvals, and workload guards into one unmistakable pulse: **healthy**, **degraded**, **attention**, or **critical**.
+
+![The Two-Layer Task Wall and Unified Health Cockpit diagram](assets/blog-08-diagram.svg)
+
+*Figure 1. Git-tracked Beads tasks stay clean in version control while a per-project local sidecar overlays live agents, pull requests, and CI status into one unified Health Cockpit pulse.*
+
+## Why We Shipped the Engine Before the Dashboard
+
+We deliberately split this into two clean phases instead of one giant, conflict-prone pull request.
+
+**Phase 1 — the standalone backend engine — shipped cleanly in `v1.2.0`.** Because it sits as an isolated, zero-dependency module decoupled from our web server and frontend templates, Rowan landed it on `main` with zero merge conflicts during release polish. An exhaustive, independently reviewed hermetic test suite verified missing-CLI fallback, command-injection defenses, project fencing, concurrent sidecar writes, and cockpit rollups.
+
+**Phase 2 — thin API routes and the live Visual Cockpit UI — is up next in `v1.3.0`.** Today the engine underneath is proven and solid; next release, you'll see the whole cockpit light up in your browser.
+
+## Three Principles We're Carrying Into `v1.3.0`
+
+1. **Decouple new engines from hot files.** Landing the backend engine cleanly first let us ship a major foundation during a busy release window with zero merge friction.
+2. **Sidecars beat stuffing runtime chatter into git.** Keeping ephemeral agent links beside — never inside — the repo gives humans clean diffs and agents rich live context.
+3. **Optional tools must fail soft.** Even on a fresh laptop without `bd`, the Health Cockpit still lights up with live pack activity, approvals, and CI status from day one.
+
+The ticket rail is finally inside the kitchen. Next stop in `v1.3.0`: hanging the glass cockpit right where you can read the whole dinner service at a glance.
 
 ---
 
-## 1. The Problem & Motivation
-
-External Kanban boards like Trello are fantastic when you're getting started, but once you run multi-agent packs at high velocity, third-party SaaS boards introduce four real points of friction:
-
-1. **Rate limits, connectors & token auth:** Every agent has to authenticate through an external MCP connector, and card state drifts out of sync with git branches and PRs.
-2. **No native dependency DAG:** Trello cards don't natively enforce *"Task C cannot start until Tasks A and B are closed"* — agents have to parse prose `Starts after:` comments by hand.
-3. **Polluting git vs. losing runtime context:** You want tasks and dependencies versioned cleanly right beside your code, **without** committing noisy local session IDs (`harness:20261219-...`) into git history.
-4. **Fragmented visibility:** Seeing *ready tasks*, *running Alphas/Betas/Pups*, *blocked threads*, *pending approvals*, and *PR CI status* required checking three different screens.
-
-Our answer: adopt **`beads` (`bd`)** as a git-native dependency DAG backend behind a clean, thin WolfeDen adapter (`beads_store.py`) and unified **Visual Health Cockpit**.
-
----
-
-## 2. The Implementation
-
-Rowan shipped **Phase 1** cleanly on `main` (`5d11c7c`) as a standalone, zero-dependency stdlib module **`packages/wolfeden/beads_store.py`** (1,928 lines) — deliberately decoupled from `server.py` and `index.html` so it carried zero merge-conflict risk with our `v1.2.0` release:
-
-```mermaid
-flowchart LR
-  BD["Git-Native Beads (bd --json)<br/>Tasks + Dependency DAG<br/>(Clean repo history)"] --> CLIENT["BeadsClient (beads_store.py)<br/>shell=False · Strict Validators<br/>Graceful missing-bd fallback"]
-  SIDECAR["Per-Project Sidecar<br/>beads-links.json (Atomic RLock)<br/>thread_ids · active_beta · PR/CI"] --> ENRICH["enrich_beads() +<br/>build_cockpit_snapshot()"]
-  CLIENT --> ENRICH
-  PACK["Live WolfeDen Sessions<br/>PRMonitor + Approvals + Guard"] --> ENRICH
-  ENRICH --> COCKPIT["Unified Health Cockpit Payload<br/>healthy | degraded | attention | critical"]
-```
-
-### Key Architectural Pieces (`packages/wolfeden/beads_store.py`)
-1. **Safe, Typed `bd` Wrapper (`BeadsClient`):**
-   - Resolves `bd` via `bd_bin → WOLFEPACK_BD_BIN → shutil.which("bd")`. `detect_beads_cli()` **never crashes** when `bd` isn't installed yet — it returns structured `available: false` plus an `install_hint` so the rest of WolfeDen keeps working seamlessly.
-   - Wraps `bd ready --json`, `bd list --json`, `bd show <id> --json`, `bd create`, `bd update`, `bd close`, `bd dep add`, and `bd dep remove` using **`shell=False` argv lists**, explicit `cwd`, and bounded timeouts (`DEFAULT_BD_TIMEOUT_SEC = 15.0`, `MAX_BD_TIMEOUT_SEC = 120.0`).
-   - Enforces strict flag-injection and path-traversal guards (`validate_bead_id` matching `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` rejecting `..` and leading `-`, `validate_project_cwd` with `allowed_roots` project fencing, plus strict validators for status, priority `0..4`/`P0..P4`, labels, and dep specs).
-2. **Atomic Per-Project Sidecar (`TaskLinkStore`):**
-   - Persists local WolfeDen runtime bindings (`thread_ids`, `active_beta_id`, `branch`, `pr_repo`, `pr_number`, `pr_url`, `ci_status`) in `<projects_dir>/<project_id>/beads-links.json` via `_atomic_write_json` under an `RLock`.
-   - Keeps the repository's git-tracked Beads data 100% clean of ephemeral local session IDs while letting `enrich_beads()` overlay live agent pills and `PRMonitor` CI check states in real time.
-3. **Health Cockpit Snapshot Engine (`build_cockpit_snapshot`):**
-   - Folds `beads_cli` availability, DAG lanes (`ready_tasks`, `in_progress_tasks`, `blocked_tasks`), live pack counters (`active_alphas`, `active_betas`, `active_pups`, `blocked_threads`, `pending_approvals`), `PRMonitor` CI bindings, and `workload_guard` into one unified health status (`healthy | degraded | attention | critical`).
-
-> **In Plain English:** Think of a sticky-note project wall where tasks are connected by string showing what unlocks what (`bd` dependency graph) — and right beside it sits a transparent acetate overlay (`beads-links.json`) showing which live agent and GitHub PR is currently working each sticky note. Your git repo only stores the clean task graph, never your messy local session IDs, and the **Health Cockpit** gives you one green/amber/red dashboard of the whole factory even on machines where `bd` isn't installed yet.
-
----
-
-## 3. How It Solves the Problem (With Evidence)
-
-- **Phase 1 backend landed cleanly on `main` (`5d11c7c`)** with zero overlap against active `server.py`/`index.html` release streams.
-- **Exhaustive hermetic verification:** **`35/35` test methods (`+ 114 subtests`)** green in `tests/test_beads_store.py` (1,537 lines), covering missing-`bd` graceful degradation, flag-injection blocking, project-fence validation, atomic sidecar concurrency, and Cockpit health rollup — independent Reviewer `APPROVE`.
-- **Phase 2 (thin `/api/beads/*` + `/api/cockpit/health` routes + Visual Cockpit UI)** is planned for `v1.3.0` on top of this `v1.2.0` backend foundation.
-
-> **In Plain English:** We now have a rock-solid, injection-safe, git-native task engine that gives agents real dependency awareness (`bd ready`) without external SaaS rate limits — and slots straight into WolfeDen's upcoming `v1.3.0` Cockpit UI.
-
----
-
-## 4. Retro: What We Learned
-
-1. **Splitting Phase 1 (pure backend engine) from Phase 2 (routes + UI) prevented merge pain.** Landing `beads_store.py` cleanly as an isolated module let us ship and test 1,928 lines of core logic on `main` with zero conflicts while `v1.2.0` polish wrapped up in parallel.
-2. **Sidecars beat stuffing runtime state into git.** Storing `thread_ids` and `active_beta_id` in `<project>/beads-links.json` keeps git diffs human-clean while preserving rich live telemetry in WolfeDen.
-3. **Graceful degradation for optional CLIs is mandatory.** Returning a structured `available: false` snapshot when `bd` isn't on `PATH` ensures Pack health, approvals, and PR CI still render cleanly on every workstation from day one.
+[← Previous: Gating Releases with Evidence](Blog-07-Pre-Release-Benchmarks-and-Sandbox-Purity) · [Engineering Blog Index](Blog) · [Next: Making Pups First-Class Citizens →](Blog-09-Pup-Linking-Sidebar-Hygiene-and-Live-Focus)

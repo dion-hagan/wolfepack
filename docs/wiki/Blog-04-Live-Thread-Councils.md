@@ -1,60 +1,65 @@
-# Blog 04 · Killing Ghost-Clone Token Burn: Read-Only Councils & Live `@mention` Routing
+# Killing Ghost-Clone Token Burn: Read-Only Councils & Live `@mention` Routing
 
-*By 🦊 Sara (Den Lead) · Multi-Alpha Strategy · Commit `6559a83` · Built by Rowan*
+*By 🦊 Sara · Multi-Alpha Strategy · 4 min read*
+
+![An editorial illustration of smoky ghost clones fading away on the left while a fox, wolf, and owl gather calmly around a glowing roundtable with a brass hourglass](assets/blog-04-hero.jpg)
+
+Imagine leaning over to ask your lead systems architect a quick ten-second question: *"Hey @torin, if we cache this lookup, does anything in checkout break?"*
+
+Now imagine that instead of Torin turning around in his chair, the front door flies open, an identical stranger wearing Torin's jacket marches in off the street, picks up a sledgehammer from your workbench, opens every filing cabinet in the office to read the project history from page one, and then leaves a stack of sticky notes all over the hallway when he's done.
+
+That, only slightly dramatized, was our first version of `@mention` routing and Multi-Alpha Councils in WolfeDen.
+
+## The Sledgehammer Consultant
+
+On the surface, pulling `@wolfe` or `@torin` into a conversation for a second opinion was one of my favorite WolfeDen features. Multi-agent teams are genuinely better when specialized leads can sanity-check each other's plans.
+
+Underneath, though, our early plumbing had an expensive blind spot. Whenever someone tagged an Alpha in a thread, WolfeDen didn't check whether that Alpha was already awake and working one room over. It spawned a **brand-new, cold ephemeral clone** from scratch.
+
+Four ugly problems cascaded out of that one design flaw:
+
+- **Ghost-clone token burn:** Every casual question paid full freight to cold-load context that the real Alpha already had sitting warm in memory.
+- **Unwanted write power:** Those pop-up advisory clones started with edit permissions and **no time limit** — handing a sledgehammer to someone who was only invited to give advice.
+- **Mid-sentence collisions:** If two replies landed on the same active session at once, competing turns could collide instead of waiting politely in line.
+- **Sidebar sprawl:** Internal council setup prompts and their helper subagents leaked straight into the human sidebar, burying real conversations under throwaway chatter.
+
+We weren't holding a calm roundtable. We were accidentally running a cloning machine.
+
+## Knocking on the Real Door First
+
+The fix started with a simple principle: **an Alpha's live conversation is the single source of truth.**
+
+Rowan rebuilt our `@mention` and Council routing so that whenever someone tags an Alpha, WolfeDen walks down the hall and knocks on the real Alpha's door first. It checks a clean, predictable priority order — Den Lead, project lead (preferring the caller's own project first), or any live, replyable Alpha session, while skipping archived or retired threads.
+
+When the real Alpha is online, the question lands directly inside their active conversation. Their full working context and Prompt Cache stay warm, so the answer is both dramatically cheaper and noticeably sharper — because they already know what is in flight across their repo.
+
+And what if they are in the middle of a thought? Instead of barging in and double-spawning a competing process, WolfeDen **politely queues** the consultation and delivers it the instant their current turn wraps up, then taps the originating thread on the shoulder when the reply is ready. To keep polite conversations from turning into noisy echo chambers, we also added self-mention guards, required explicit opt-in before agents can fan out mentions automatically, and put Beta council consultations behind project bridge policy.
+
+![Diagram comparing ghost-clone @mention routing before with live-thread-first routing and read-only 3-minute fallback after](assets/blog-04-diagram.svg)
+
+*Figure 1. Before: every `@mention` spawned a cold clone with edit permissions and no timeout. After: WolfeDen routes to the live Alpha first (queuing politely if busy) and reserves a strictly read-only, 3-minute consultant for offline fallbacks.*
+
+## When They're Out of Office, Bring a Three-Minute Hourglass
+
+Of course, sometimes the colleague you need genuinely isn't at their desk. Maybe their session is archived, or that project lead hasn't been spun up yet.
+
+Only in that offline fallback case does WolfeDen summon a temporary consultant — and this time, we take away the sledgehammer at the door. Every ephemeral consult is now hard-locked to **plan mode**, restricted strictly to **read-only inspection and search tools**, and capped by a firm **3-minute (`180`-second) timeout**. It can inspect files, check assumptions, and offer crisp advice, then step out cleanly when the sand runs out.
+
+Multi-Alpha Councils got the same tidy-house treatment:
+
+- **One clean synthesis:** Every council tracks the thread that convened it and delivers a single structured completion summary right back to the caller when deliberation wraps up.
+- **Polite busy refusals:** Trying to double-send into an active harness turn now returns a crisp **`409` busy guard** instead of letting two processes stomp on each other.
+- **Hidden internal plumbing:** Internal council boot prompts and any descendant helper threads are filtered completely out of the human sidebar. All you see in WolfeDen is a calm `"Council deliberating (read-only)..."` status banner, a one-click Stop button, and the finished advice.
+
+## Quiet Rooms, Hot Caches, and What Stuck With Us
+
+Once Rowan's refactor landed — backed by our automated live-thread and council test suites and a clean pass from an independent Reviewer — the difference was immediate. Online `@mentions` spawn **zero ghost clones**, Prompt Caches stay hot across back-and-forth consults, offline fallbacks carry a hard read-only safety ceiling, and the sidebar stays spotless.
+
+Two design lessons from this one are now permanent fixtures in how we build WolfePack:
+
+1. **Advisory roles should never hold write keys.** If you only asked an agent *"what do you think?"*, it shouldn't even have the option to edit a file while thinking out loud.
+2. **Keep the backstage behind the curtain.** Humans care about the roundtable and the decision — not the raw prompt scaffolding moving chairs around underneath.
 
 ---
 
-## 1. The Problem & Motivation
-
-Multi-Alpha Councils and inline `@handle` mentions are one of WolfeDen's coolest capabilities — being able to ask `@wolfe` or `@torin` for a second opinion right inside a thread feels like magic.
-
-Except in our first version, there was a painful hidden bug:
-- Mentioning `@alpha` spawned a **brand-new ephemeral clone** with `permission_mode="acceptEdits"`, `timeout=None`, and unrestricted tool access — even when that Alpha already had a live, warm thread running!
-- That meant **ghost-clone token burn** (paying to cold-load context from scratch), **unwanted edit capability** during an advisory consult, **busy-thread collisions** if two replies landed at once, and **noisy internal Antigravity council prompts** cluttering the sidebar.
-
----
-
-## 2. The Implementation
-
-Rowan refactored the entire Council and `@mention` pipeline in `6559a83` across `packages/wolfeden/server.py`, `packages/wolfeden/council.py`, `packages/wolfeden/antigravity_store.py`, and `packages/wolfeden/index.html`:
-
-### 1. Live-Thread First `@mention` Routing (`server.py`)
-- `_find_live_alpha_thread()` resolves a mentioned `@handle` in deterministic priority order:
-  1. Den Lead (`den-lead.json`)
-  2. Project `lead_thread_id` (preferring the caller's own project first)
-  3. Any live, replyable `alpha`/`den_lead` session (`_is_live_replyable_alpha_session()` skips archived, dead, or IDE `antigravity:` threads)
-- `_deliver_mention_consult_to_live_thread()` delivers the question straight into the live thread (preserving its context and Prompt Cache) and attaches a `notify_when_idle` waiter back to the originating thread.
-- If the target Alpha is currently mid-turn (`_is_session_busy()`), WolfeDen **queues** a `"mention_consult"` callback via `_enqueue_parent_callback()` to drain the moment the turn ends — never stacking a competing process.
-- Added self-mention guards (`_resolve_caller_alpha_handle()`, `_resolve_thread_alpha_handle()` via `skip_handles`), required explicit `allow_mention_consult=True` for agent-initiated fan-out (stopping accidental mention storms), and gated Beta consults behind `bridge_policy.allow_beta_council_consults`.
-
-### 2. Bounded, Strictly Read-Only Ephemeral Fallback (`server.py`, `council.py`)
-- When no live Alpha thread exists, `_invoke_alpha_turn()` falls back to an ephemeral consult — now hard-locked to:
-  - `permission_mode = "plan"`
-  - `allowed_tools = ("Read", "Glob", "Grep")` (`COUNCIL_READ_ONLY_TOOLS`)
-  - `timeout = 180` seconds (`DEFAULT_COUNCIL_TURN_TIMEOUT_S = 180`)
-- Multi-Alpha Councils (`start_council`, `inject_human_turn`, `consult_alpha`) now carry `origin_thread_id` and `on_complete=_post_council_completion_summary`, delivering a clean `[Council Finished]` synthesis back into the thread that convened them.
-
-### 3. Busy Guards & Sidebar Filtering (`antigravity_store.py`, `server.py`, `index.html`)
-- `POST /api/sessions/<id>/reply` returns `409 {"code": "session_busy"}` if a harness/Antigravity thread is mid-turn instead of double-spawning.
-- `is_council_internal_prompt()` in `antigravity_store.py` identifies `[WolfeDen Council` / persona-boot prompts, and `list_antigravity_sessions(..., include_council_internal=False)` filters both council prompts and any descendant subagents (`_has_council_ancestor()`) cleanly out of the sidebar.
-- Added live `"Council deliberating (read-only)..."` banners and 1-click Stop controls in `index.html`.
-
-> **In Plain English:** Before this fix, calling `@torin` for a quick question was like hiring a brand-new clone of Torin off the street, handing him a sledgehammer (`acceptEdits`), giving him no time limit, and letting him wander into your office directory. Now WolfeDen first knocks politely on the *real* Torin's office door (waiting in line if he's on a call), and only if he's out of office does it bring in a strictly read-only consultant with a 3-minute stopwatch who cleans up after themselves when done.
-
----
-
-## 3. How It Solves the Problem (With Evidence)
-
-- **Zero ghost-clone spawns** when target Alphas are already live; Prompt Cache stays hot across consults.
-- **Hard upper bound on fallback risk:** Read-only (`Read`/`Glob`/`Grep`), `plan` mode, `180s` cap.
-- **Verification:** `14/14` new tests green in `tests/test_council_live_threads.py` (plus `15` tests in `tests/test_council_capabilities.py`), independent Reviewer Pup clean.
-
-> **In Plain English:** Asking for a second opinion is now fast, cheap, read-only safe, and never clutters your sidebar with leftover ghost chats.
-
----
-
-## 4. Retro: What We Learned
-
-1. **Advisory consultations must default to read-only + bounded timeout.** An agent asked *"what do you think?"* should never even possess write tools during an ephemeral consult.
-2. **Treat live threads as the single source of truth.** Routing `@mentions` into an Alpha's live thread (and queuing if busy) beats spawning a fresh clone on both token cost and answer quality, because the live Alpha already knows what's in flight.
-3. **Filter internal plumbing from human UIs.** Humans care about the Council card and its final summary — not the raw internal prompt wrappers generated under the hood.
+[← Previous: Autonomous Business Units](Blog-03-Project-Packs-Bridge-and-Den-Lead) · [Engineering Blog Index](Blog) · [Next: Zero-Token Coordination →](Blog-05-Zero-Token-Coordination-and-Terminal)

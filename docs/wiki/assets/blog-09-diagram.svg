@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 400" role="img" aria-label="From Scattered Side-Rooms to One Calm Command Board: Worktree rooms flow through Canonical Telemetry Linking and Live Focus translation into a Calm Sidebar with Safety-Gated Cascade-Archive">
+  <defs>
+    <marker id="arrow-step-1" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#e89c52"/>
+    </marker>
+    <marker id="arrow-step-2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#64bdd6"/>
+    </marker>
+    <marker id="arrow-step-3" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#b494ef"/>
+    </marker>
+  </defs>
+
+  <rect width="900" height="400" rx="16" fill="#181512"/>
+  <text x="450" y="34" text-anchor="middle" fill="#f3ece4" font-size="18" font-weight="700" font-family="system-ui, -apple-system, sans-serif">From Scattered Side-Rooms to One Calm Command Board</text>
+  <text x="450" y="54" text-anchor="middle" fill="#a89d90" font-size="12" font-family="system-ui, -apple-system, sans-serif">Unified worktree telemetry, human-readable Live Focus, and defensive sidebar hygiene</text>
+
+  <!-- Step 1: Worktree Rooms -->
+  <rect x="24" y="76" width="184" height="184" rx="12" fill="#27211b" stroke="#e89c52" stroke-width="1.6"/>
+  <text x="116" y="99" text-anchor="middle" fill="#e89c52" font-size="11" font-weight="700" font-family="ui-monospace, monospace">1. WORKTREE ROOMS</text>
+  <rect x="42" y="112" width="148" height="24" rx="6" fill="#1e1915" stroke="#5c4631" stroke-width="1"/>
+  <text x="116" y="128" text-anchor="middle" fill="#dfd5ca" font-size="10.5" font-family="ui-monospace, monospace">wt/feature-branch</text>
+  <rect x="42" y="143" width="148" height="24" rx="6" fill="#1e1915" stroke="#5c4631" stroke-width="1"/>
+  <text x="116" y="159" text-anchor="middle" fill="#dfd5ca" font-size="10.5" font-family="ui-monospace, monospace">wt/bugfix-branch</text>
+  <text x="116" y="191" text-anchor="middle" fill="#dfd5ca" font-size="10.5" font-family="system-ui, sans-serif">Isolated git branches</text>
+  <text x="116" y="209" text-anchor="middle" fill="#dfd5ca" font-size="10.5" font-family="system-ui, sans-serif">Silent background launch</text>
+  <text x="116" y="227" text-anchor="middle" fill="#a89d90" font-size="10" font-family="system-ui, sans-serif">(Zero Windows flash)</text>
+
+  <path d="M 208 168 L 232 168" stroke="#e89c52" stroke-width="1.8" fill="none" marker-end="url(#arrow-step-1)"/>
+
+  <!-- Step 2: Canonical Telemetry Linking -->
+  <rect x="240" y="76" width="204" height="184" rx="12" fill="#1d2228" stroke="#64bdd6" stroke-width="1.6"/>
+  <text x="342" y="99" text-anchor="middle" fill="#64bdd6" font-size="11" font-weight="700" font-family="ui-monospace, monospace">2. CANONICAL LINKING</text>
+  <text x="256" y="124" fill="#dfd5ca" font-size="11" font-family="system-ui, sans-serif">• Writes to main repo home</text>
+  <text x="256" y="146" fill="#dfd5ca" font-size="11" font-family="system-ui, sans-serif">• Strips boilerplate headers</text>
+  <text x="256" y="168" fill="#dfd5ca" font-size="11" font-family="system-ui, sans-serif">• Keeps project scope intact</text>
+  <text x="256" y="190" fill="#dfd5ca" font-size="11" font-family="system-ui, sans-serif">• True $0 / cloud billing</text>
+  <text x="256" y="212" fill="#dfd5ca" font-size="11" font-family="system-ui, sans-serif">• Live per-turn tok/s rate</text>
+  <text x="256" y="242" fill="#9fd9ea" font-size="10" font-weight="600" font-family="system-ui, sans-serif">Go runner + server agree</text>
+
+  <path d="M 444 168 L 468 168" stroke="#64bdd6" stroke-width="1.8" fill="none" marker-end="url(#arrow-step-2)"/>
+
+  <!-- Step 3: Live Focus Translator -->
+  <rect x="476" y="76" width="194" height="184" rx="12" fill="#251f29" stroke="#b494ef" stroke-width="1.6"/>
+  <text x="573" y="99" text-anchor="middle" fill="#b494ef" font-size="11" font-weight="700" font-family="ui-monospace, monospace">3. LIVE FOCUS</text>
+  <text x="573" y="121" text-anchor="middle" fill="#a89d90" font-size="10" font-family="system-ui, sans-serif">Translates raw CLI tool logs</text>
+  <rect x="494" y="133" width="158" height="28" rx="7" fill="#1d1822" stroke="#7d65aa" stroke-width="1.1"/>
+  <text x="573" y="151" text-anchor="middle" fill="#e5d7fc" font-size="10.5" font-weight="600" font-family="ui-monospace, monospace">Reading server.py</text>
+  <rect x="494" y="169" width="158" height="28" rx="7" fill="#1d1822" stroke="#7d65aa" stroke-width="1.1"/>
+  <text x="573" y="187" text-anchor="middle" fill="#e5d7fc" font-size="10.5" font-weight="600" font-family="ui-monospace, monospace">Editing providers.py</text>
+  <text x="573" y="220" text-anchor="middle" fill="#dfd5ca" font-size="10.5" font-family="system-ui, sans-serif">Shared across agy,</text>
+  <text x="573" y="236" text-anchor="middle" fill="#dfd5ca" font-size="10.5" font-family="system-ui, sans-serif">Claude Code &amp; Codex</text>
+
+  <path d="M 670 168 L 694 168" stroke="#b494ef" stroke-width="1.8" fill="none" marker-end="url(#arrow-step-3)"/>
+
+  <!-- Step 4: Calm Sidebar -->
+  <rect x="702" y="76" width="174" height="184" rx="12" fill="#1a2720" stroke="#6bc48c" stroke-width="1.6"/>
+  <text x="789" y="99" text-anchor="middle" fill="#6bc48c" font-size="11" font-weight="700" font-family="ui-monospace, monospace">4. CALM BOARD</text>
+  <text x="718" y="126" fill="#dfd5ca" font-size="11" font-family="system-ui, sans-serif">• Nested under Beta</text>
+  <text x="718" y="149" fill="#dfd5ca" font-size="11" font-family="system-ui, sans-serif">• Move under... menu</text>
+  <text x="718" y="172" fill="#dfd5ca" font-size="11" font-family="system-ui, sans-serif">• Detach stays put</text>
+  <text x="718" y="195" fill="#dfd5ca" font-size="11" font-family="system-ui, sans-serif">• Active blocks glow</text>
+  <text x="718" y="218" fill="#dfd5ca" font-size="11" font-family="system-ui, sans-serif">• Instant live refresh</text>
+  <text x="718" y="242" fill="#8ee0ac" font-size="10" font-weight="600" font-family="system-ui, sans-serif">Scannable at 20+ Pups</text>
+
+  <!-- Bottom Card: Safety-Gated Cascade-Archive -->
+  <rect x="24" y="278" width="852" height="100" rx="12" fill="#221e1a" stroke="#e89c52" stroke-width="1.5"/>
+  <text x="450" y="300" text-anchor="middle" fill="#f3ece4" font-size="11.5" font-weight="700" font-family="ui-monospace, monospace">SAFETY-GATED CASCADE-ARCHIVE · ONE CLICK TIDIES FINISHED CHILDREN WITHOUT INTERRUPTING LIVE WORK</text>
+
+  <!-- Left sub-card: Tidied -->
+  <rect x="44" y="314" width="396" height="50" rx="9" fill="#1b2621" stroke="#6bc48c" stroke-width="1.2"/>
+  <text x="60" y="334" fill="#6bc48c" font-size="10.5" font-weight="700" font-family="ui-monospace, monospace">AUTOMATICALLY TIDIED</text>
+  <text x="60" y="352" fill="#dfd5ca" font-size="11" font-family="system-ui, sans-serif">Done  ·  Idle  ·  Stopped  ·  Partial  ·  Orphaned Blocked</text>
+
+  <!-- Right sub-card: Protected -->
+  <rect x="460" y="314" width="396" height="50" rx="9" fill="#28231c" stroke="#f59e0b" stroke-width="1.2"/>
+  <text x="476" y="334" fill="#f59e0b" font-size="10.5" font-weight="700" font-family="ui-monospace, monospace">AUTOMATICALLY PROTECTED (SKIPPED &amp; REPORTED)</text>
+  <text x="476" y="352" fill="#dfd5ca" font-size="11" font-family="system-ui, sans-serif">Running or Queued  ·  Pinned Threads  ·  Pending Approvals</text>
+</svg>

@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 400" role="img" aria-label="Before and after comparison of WolfeDen's three hidden bottlenecks: session scan time from 13.09s to 0.13s, socket queue from 5 to 128, and 4 KB ngrok pipe deadlock fixed with continuous log drain">
+  <rect width="900" height="400" rx="16" fill="#181512"/>
+  <text x="450" y="34" text-anchor="middle" fill="#f3ece4" font-size="18" font-weight="700" font-family="system-ui, -apple-system, sans-serif">Three Hidden Bottlenecks — Before vs. After</text>
+  <text x="450" y="54" text-anchor="middle" fill="#a89d90" font-size="12" font-family="system-ui, -apple-system, sans-serif">How WolfeDen went from 13-second stalls and mystery 502s to a 70 ms remote dashboard</text>
+
+  <!-- Column Headers -->
+  <rect x="28" y="68" width="398" height="26" rx="7" fill="#321e1d" stroke="#e06c65" stroke-width="1"/>
+  <text x="227" y="85" text-anchor="middle" fill="#f29b95" font-size="11.5" font-weight="700" font-family="ui-monospace, monospace">BEFORE · THREE STACKED TRAPS</text>
+
+  <rect x="474" y="68" width="398" height="26" rx="7" fill="#192c23" stroke="#6bc48c" stroke-width="1"/>
+  <text x="673" y="85" text-anchor="middle" fill="#8ce0ab" font-size="11.5" font-weight="700" font-family="ui-monospace, monospace">AFTER · BUILT FOR REMOTE SCALE</text>
+
+  <!-- ROW 1: Session Scan -->
+  <rect x="28" y="106" width="398" height="84" rx="11" fill="#261c1b" stroke="#e06c65" stroke-width="1.4"/>
+  <text x="46" y="128" fill="#f29b95" font-size="12" font-weight="700" font-family="system-ui, -apple-system, sans-serif">1. The Cover-to-Cover Re-Read</text>
+  <text x="46" y="148" fill="#dfd5ca" font-size="11" font-family="system-ui, -apple-system, sans-serif">Every sidebar poll re-parsed multi-MB transcripts from line 1.</text>
+  <text x="46" y="168" fill="#e89c52" font-size="11.5" font-weight="700" font-family="ui-monospace, monospace">13.09 s scan · concurrent tabs stampede disk</text>
+
+  <polygon points="438,148 456,148 456,141 466,148 456,155 456,148" fill="#e89c52" stroke="#e89c52" stroke-width="1.5"/>
+  <line x1="435" y1="148" x2="458" y2="148" stroke="#e89c52" stroke-width="2.2"/>
+
+  <rect x="474" y="106" width="398" height="84" rx="11" fill="#192522" stroke="#6bc48c" stroke-width="1.4"/>
+  <text x="492" y="128" fill="#8ce0ab" font-size="12" font-weight="700" font-family="system-ui, -apple-system, sans-serif">1. Bookmarked Reads &amp; Shared Cache</text>
+  <text x="492" y="148" fill="#dfd5ca" font-size="11" font-family="system-ui, -apple-system, sans-serif">Seek to last byte offset, tail-read models, share a 3 s scan.</text>
+  <text x="492" y="168" fill="#64bdd6" font-size="11.5" font-weight="700" font-family="ui-monospace, monospace">0.13 s scan (100x faster) · ~70 ms dashboard API</text>
+
+  <!-- ROW 2: Five-Chair Doorway -->
+  <rect x="28" y="202" width="398" height="84" rx="11" fill="#261c1b" stroke="#e06c65" stroke-width="1.4"/>
+  <text x="46" y="224" fill="#f29b95" font-size="12" font-weight="700" font-family="system-ui, -apple-system, sans-serif">2. The Five-Chair Waiting Room</text>
+  <text x="46" y="244" fill="#dfd5ca" font-size="11" font-family="system-ui, -apple-system, sans-serif">Browser fires 13+ HTTP/2 requests; Python's listen(5) overflows.</text>
+  <text x="46" y="264" fill="#e89c52" font-size="11.5" font-weight="700" font-family="ui-monospace, monospace">Guests 6–13 get slammed -&gt; random 502 Bad Gateway</text>
+
+  <polygon points="438,244 456,244 456,237 466,244 456,251 456,244" fill="#e89c52" stroke="#e89c52" stroke-width="1.5"/>
+  <line x1="435" y1="244" x2="458" y2="244" stroke="#e89c52" stroke-width="2.2"/>
+
+  <rect x="474" y="202" width="398" height="84" rx="11" fill="#192522" stroke="#6bc48c" stroke-width="1.4"/>
+  <text x="492" y="224" fill="#8ce0ab" font-size="12" font-weight="700" font-family="system-ui, -apple-system, sans-serif">2. Wide Doorway &amp; Staggered Boot</text>
+  <text x="492" y="244" fill="#dfd5ca" font-size="11" font-family="system-ui, -apple-system, sans-serif">128 waiting chairs, staggered UI fetches, gentle retry banner.</text>
+  <text x="492" y="264" fill="#64bdd6" font-size="11.5" font-weight="700" font-family="ui-monospace, monospace">Zero burst drops · cached threads survive hiccups</text>
+
+  <!-- ROW 3: Clogged Pipe & Logs -->
+  <rect x="28" y="298" width="398" height="84" rx="11" fill="#261c1b" stroke="#e06c65" stroke-width="1.4"/>
+  <text x="46" y="320" fill="#f29b95" font-size="12" font-weight="700" font-family="system-ui, -apple-system, sans-serif">3. The Clogged 4 KB Exhaust Pipe</text>
+  <text x="46" y="340" fill="#dfd5ca" font-size="11" font-family="system-ui, -apple-system, sans-serif">Unread Windows pipe freezes ngrok; force-kills spawn zombies.</text>
+  <text x="46" y="360" fill="#e89c52" font-size="11.5" font-weight="700" font-family="ui-monospace, monospace">8.3 MB (~143,000 lines) of untimestamped error spam</text>
+
+  <polygon points="438,340 456,340 456,333 466,340 456,347 456,340" fill="#e89c52" stroke="#e89c52" stroke-width="1.5"/>
+  <line x1="435" y1="340" x2="458" y2="340" stroke="#e89c52" stroke-width="2.2"/>
+
+  <rect x="474" y="298" width="398" height="84" rx="11" fill="#192522" stroke="#6bc48c" stroke-width="1.4"/>
+  <text x="492" y="320" fill="#8ce0ab" font-size="12" font-weight="700" font-family="system-ui, -apple-system, sans-serif">3. Drained Rotating Tunnel &amp; Live Logs</text>
+  <text x="492" y="340" fill="#dfd5ca" font-size="11" font-family="system-ui, -apple-system, sans-serif">Daemon pipe drain, 5 MB rotation, self-healing watchdog.</text>
+  <text x="492" y="360" fill="#64bdd6" font-size="11.5" font-weight="700" font-family="ui-monospace, monospace">Clean timestamps + live howl logs -f diagnostics</text>
+</svg>

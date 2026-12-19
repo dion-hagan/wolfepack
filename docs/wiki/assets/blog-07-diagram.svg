@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 390" role="img" aria-label="WolfePack Release Proving Ground and Clean-Room Gate: Candidate commit flows through CoderEval and FrontierHarness tracks, Rule 7 Clean-Room Purity check, and Regression Thresholds to unlock a tagged release">
+  <defs>
+    <marker id="arrow-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#e89c52"/>
+    </marker>
+    <marker id="arrow-teal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#64bdd6"/>
+    </marker>
+    <marker id="arrow-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#6bc48c"/>
+    </marker>
+  </defs>
+
+  <rect width="900" height="390" rx="16" fill="#181512"/>
+  <text x="450" y="34" text-anchor="middle" fill="#f3ece4" font-size="18" font-weight="700" font-family="system-ui, -apple-system, sans-serif">Release Proving Ground &amp; Clean-Room Gate</text>
+  <text x="450" y="54" text-anchor="middle" fill="#a89d90" font-size="12" font-family="system-ui, -apple-system, sans-serif">Every tagged release drives two test tracks, passes a clean-room workspace diff, and clears hard regression limits</text>
+
+  <!-- Stage 1: Candidate Change -->
+  <rect x="26" y="132" width="124" height="114" rx="12" fill="#241f1a" stroke="#a89d90" stroke-width="1.5"/>
+  <text x="88" y="158" text-anchor="middle" fill="#f3ece4" font-size="11.5" font-weight="700" font-family="ui-monospace, monospace">CANDIDATE</text>
+  <text x="88" y="174" text-anchor="middle" fill="#f3ece4" font-size="11.5" font-weight="700" font-family="ui-monospace, monospace">RELEASE</text>
+  <line x1="44" y1="186" x2="132" y2="186" stroke="#3a322a" stroke-width="1"/>
+  <text x="88" y="205" text-anchor="middle" fill="#dfd5ca" font-size="10.5" font-family="system-ui, sans-serif">Prompt, runner,</text>
+  <text x="88" y="221" text-anchor="middle" fill="#dfd5ca" font-size="10.5" font-family="system-ui, sans-serif">or harness edit</text>
+
+  <!-- Arrows: Stage 1 -> Stage 2 -->
+  <path d="M 150 170 L 182 132" stroke="#e89c52" stroke-width="1.8" fill="none" marker-end="url(#arrow-amber)"/>
+  <path d="M 150 208 L 182 246" stroke="#64bdd6" stroke-width="1.8" fill="none" marker-end="url(#arrow-teal)"/>
+
+  <!-- Stage 2A: Track 1 CoderEval -->
+  <rect x="190" y="78" width="234" height="104" rx="12" fill="#27211b" stroke="#e89c52" stroke-width="1.6"/>
+  <text x="206" y="100" fill="#e89c52" font-size="11.5" font-weight="700" font-family="ui-monospace, monospace">TRACK 1 · CODEREVAL</text>
+  <text x="206" y="120" fill="#dfd5ca" font-size="11" font-family="system-ui, sans-serif">6 fast deterministic coding tasks</text>
+  <text x="206" y="138" fill="#a89d90" font-size="10.5" font-family="system-ui, sans-serif">Exit codes, LF hygiene &amp; token caps</text>
+  <rect x="206" y="149" width="202" height="22" rx="6" fill="#1d2b22" stroke="#6bc48c" stroke-width="1"/>
+  <text x="307" y="164" text-anchor="middle" fill="#8ee0ac" font-size="10.5" font-weight="700" font-family="ui-monospace, monospace">v1.2.0: 6/6 · 100% · $0.00 · 11.2s</text>
+
+  <!-- Stage 2B: Track 2 FrontierHarness -->
+  <rect x="190" y="198" width="234" height="104" rx="12" fill="#1d2228" stroke="#64bdd6" stroke-width="1.6"/>
+  <text x="206" y="220" fill="#64bdd6" font-size="11.5" font-weight="700" font-family="ui-monospace, monospace">TRACK 2 · FRONTIERHARNESS</text>
+  <text x="206" y="240" fill="#dfd5ca" font-size="11" font-family="system-ui, sans-serif">Real-world containerized SWE tasks</text>
+  <text x="206" y="258" fill="#a89d90" font-size="10.5" font-family="system-ui, sans-serif">End-to-end engineering obstacles</text>
+  <rect x="206" y="269" width="202" height="22" rx="6" fill="#182730" stroke="#64bdd6" stroke-width="1"/>
+  <text x="307" y="284" text-anchor="middle" fill="#9fd9ea" font-size="10.5" font-weight="600" font-family="ui-monospace, monospace">Docker preflight + dry-run CI</text>
+
+  <!-- Arrows: Stage 2 -> Stage 3 -->
+  <path d="M 424 130 L 456 130" stroke="#e89c52" stroke-width="1.8" fill="none" marker-end="url(#arrow-amber)"/>
+  <path d="M 424 250 L 456 250" stroke="#64bdd6" stroke-width="1.8" fill="none" marker-end="url(#arrow-teal)"/>
+
+  <!-- Stage 3A: Rule #7 Clean-Room Purity -->
+  <rect x="464" y="78" width="224" height="104" rx="12" fill="#251f29" stroke="#b494ef" stroke-width="1.6"/>
+  <text x="480" y="100" fill="#b494ef" font-size="11.5" font-weight="700" font-family="ui-monospace, monospace">RULE #7 · CLEAN-ROOM</text>
+  <text x="480" y="120" fill="#dfd5ca" font-size="11" font-family="system-ui, sans-serif">Before / After state snapshot</text>
+  <text x="480" y="138" fill="#dfd5ca" font-size="11" font-family="system-ui, sans-serif">Diffs live WolfeDen config files</text>
+  <text x="480" y="158" fill="#d0b7f8" font-size="10.5" font-weight="600" font-family="system-ui, sans-serif">Blocks release on any state leak</text>
+
+  <!-- Stage 3B: Regression Thresholds -->
+  <rect x="464" y="198" width="224" height="104" rx="12" fill="#28231c" stroke="#f59e0b" stroke-width="1.6"/>
+  <text x="480" y="220" fill="#f59e0b" font-size="11.5" font-weight="700" font-family="ui-monospace, monospace">REGRESSION LIMITS</text>
+  <text x="480" y="241" fill="#dfd5ca" font-size="11" font-family="system-ui, sans-serif">• Pass rate &gt;= 80% minimum</text>
+  <text x="480" y="260" fill="#dfd5ca" font-size="11" font-family="system-ui, sans-serif">• Drop &lt;= 5% vs prior baseline</text>
+  <text x="480" y="279" fill="#dfd5ca" font-size="11" font-family="system-ui, sans-serif">• Token spend &lt;= 1.25x baseline</text>
+
+  <!-- Arrows: Stage 3 -> Stage 4 -->
+  <path d="M 688 130 L 722 170" stroke="#6bc48c" stroke-width="1.8" fill="none" marker-end="url(#arrow-green)"/>
+  <path d="M 688 250 L 722 210" stroke="#6bc48c" stroke-width="1.8" fill="none" marker-end="url(#arrow-green)"/>
+
+  <!-- Stage 4: Tagged Release -->
+  <rect x="730" y="114" width="144" height="150" rx="12" fill="#1a2720" stroke="#6bc48c" stroke-width="2"/>
+  <circle cx="802" cy="144" r="14" fill="#23422f" stroke="#6bc48c" stroke-width="1.6"/>
+  <path d="M 795 144 L 800 149 L 810 138" stroke="#8ee0ac" stroke-width="2.4" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="802" y="178" text-anchor="middle" fill="#6bc48c" font-size="12" font-weight="700" font-family="ui-monospace, monospace">v1.2.0 GREEN</text>
+  <text x="802" y="198" text-anchor="middle" fill="#dfd5ca" font-size="11" font-family="system-ui, sans-serif">Release tag</text>
+  <text x="802" y="214" text-anchor="middle" fill="#dfd5ca" font-size="11" font-family="system-ui, sans-serif">unlocked</text>
+  <line x1="748" y1="227" x2="856" y2="227" stroke="#2d4737" stroke-width="1"/>
+  <text x="802" y="246" text-anchor="middle" fill="#a8d8ba" font-size="10" font-family="system-ui, sans-serif">Scorecard logged</text>
+  <text x="802" y="259" text-anchor="middle" fill="#a8d8ba" font-size="10" font-family="system-ui, sans-serif">in CHANGELOG</text>
+
+  <!-- Bottom Evidence Strip -->
+  <rect x="26" y="322" width="848" height="46" rx="10" fill="#221e1a" stroke="#3a322a" stroke-width="1.2"/>
+  <text x="450" y="341" text-anchor="middle" fill="#e89c52" font-size="11" font-weight="700" font-family="ui-monospace, monospace">v1.2.0 LIVE GATE EVIDENCE · LOCAL RTX 5090 (QWEN4-35B-A3B)</text>
+  <text x="450" y="358" text-anchor="middle" fill="#dfd5ca" font-size="11" font-family="system-ui, sans-serif">6/6 CoderEval Passed (100%)  ·  $0.00 / Pass  ·  11.2s Median  ·  1,014/1,014 Tests Green  ·  Clean-Room Verified</text>
+</svg>
