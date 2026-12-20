@@ -7525,14 +7525,7 @@ table.pack-analytics-table th.pack-sortable-th.sort-active { color: var(--text);
     white-space: nowrap;
   }
   .header .cwd-pill,
-  .header .copy-sid,
-  .header #hdrCache,
-  .header #hdrTokens,
-  .header #hdrWarm,
-  .header #hdrPinBtn,
-  .header #hdrArchiveBtn,
-  .header #hdrEffort,
-  .header #hdrMismatch { display: none !important; }
+  .header #hdrEffort { display: none !important; }
   .header #hdrCompactBtn,
   .header #hdrUndoBtn,
   .header #hdrDrawerBtn,
@@ -10465,6 +10458,769 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
   .fleet-whatif-btn { width: 100%; }
 }
 /* End Fleet Capacity Phase 2 UI (wp-4yc.3) */
+
+/* --- UX Slim Chrome & Sidebar Tonal Polish (wp-m74) --- */
+:root {
+  /* 3-zone warm tonal stepping (dark mode) */
+  --zone-rail: #100d0b;
+  --zone-controls: #211c18;
+  --zone-list: #191512;
+  --zone-canvas: #14110f;
+  /* Whisper 4-6% tier tinting & subtle vertical guides (dark mode) */
+  --tier-alpha-bg: rgba(232, 156, 82, 0.055);
+  --tier-alpha-guide: rgba(232, 156, 82, 0.34);
+  --tier-beta-bg: rgba(141, 162, 184, 0.05);
+  --tier-beta-guide: rgba(141, 162, 184, 0.32);
+  --tier-pup-bg: rgba(120, 184, 146, 0.045);
+  --tier-pup-guide: rgba(120, 184, 146, 0.28);
+  --tier-reviewer-bg: rgba(180, 148, 239, 0.055);
+  --tier-reviewer-guide: rgba(180, 148, 239, 0.34);
+}
+
+:root[data-theme="light"],
+body.theme-light,
+body.light {
+  /* Matching warm-stone tonal stepping (light mode) */
+  --zone-rail: #eae3d9;
+  --zone-controls: #f9f6f1;
+  --zone-list: #f2ece3;
+  --zone-canvas: #fcfaf7;
+  /* Whisper 4-6% tier tinting & subtle vertical guides (light mode) */
+  --tier-alpha-bg: rgba(194, 106, 27, 0.055);
+  --tier-alpha-guide: rgba(194, 106, 27, 0.36);
+  --tier-beta-bg: rgba(71, 85, 105, 0.05);
+  --tier-beta-guide: rgba(71, 85, 105, 0.32);
+  --tier-pup-bg: rgba(45, 122, 82, 0.05);
+  --tier-pup-guide: rgba(45, 122, 82, 0.30);
+  --tier-reviewer-bg: rgba(124, 58, 237, 0.05);
+  --tier-reviewer-guide: rgba(124, 58, 237, 0.32);
+}
+
+/* 3-zone surface application */
+.app {
+  background: radial-gradient(circle at 78% 12%, rgba(232, 156, 82, 0.045), transparent 46%), var(--zone-canvas);
+}
+.project-rail {
+  background: var(--zone-rail);
+}
+.rail-running-dot {
+  box-shadow: 0 0 0 2px var(--zone-rail);
+}
+.sidebar {
+  background: var(--zone-list);
+}
+.sidebar-top,
+.sidebar-hearth {
+  background: var(--zone-controls);
+}
+.session-list {
+  background: var(--zone-list);
+}
+.main,
+.thread-scroll {
+  background: var(--zone-canvas);
+}
+
+/* Whisper tier tinting & tree guides */
+.session-item.tier-alpha {
+  background: var(--tier-alpha-bg);
+  box-shadow: inset 2px 0 0 var(--tier-alpha-guide);
+}
+.session-item.tier-beta {
+  background: var(--tier-beta-bg);
+  box-shadow: inset 2px 0 0 var(--tier-beta-guide);
+}
+.session-item.tier-pup {
+  background: var(--tier-pup-bg);
+  box-shadow: inset 2px 0 0 var(--tier-pup-guide);
+}
+.session-item.tier-reviewer {
+  background: var(--tier-reviewer-bg);
+  box-shadow: inset 2px 0 0 var(--tier-reviewer-guide);
+}
+.session-item.tier-alpha:hover,
+.session-item.tier-beta:hover,
+.session-item.tier-pup:hover,
+.session-item.tier-reviewer:hover {
+  background: var(--surface);
+}
+.session-item.tier-alpha.active {
+  background: var(--elevated);
+  border-color: rgba(232, 156, 82, 0.40);
+  box-shadow: inset 2.5px 0 0 var(--claude);
+}
+.session-item.tier-beta.active {
+  background: var(--elevated);
+  border-color: rgba(141, 162, 184, 0.42);
+  box-shadow: inset 2.5px 0 0 #9bb2c9;
+}
+.session-item.tier-pup.active {
+  background: var(--elevated);
+  border-color: rgba(120, 184, 146, 0.40);
+  box-shadow: inset 2.5px 0 0 #7cc499;
+}
+.session-item.tier-reviewer.active {
+  background: var(--elevated);
+  border-color: rgba(180, 148, 239, 0.42);
+  box-shadow: inset 2.5px 0 0 var(--qwen);
+}
+.tree-children.tier-guide-alpha { border-left-color: var(--tier-alpha-guide); }
+.tree-children.tier-guide-beta { border-left-color: var(--tier-beta-guide); }
+.tree-children.tier-guide-pup { border-left-color: var(--tier-pup-guide); }
+.tree-children.tier-guide-reviewer { border-left-color: var(--tier-reviewer-guide); }
+
+/* Harmonized tier role pills */
+.role-alpha, .role-wolfe {
+  color: var(--claude);
+  border-color: rgba(232, 156, 82, 0.34);
+  background: rgba(232, 156, 82, 0.10);
+}
+.role-beta, .role-manager {
+  color: #b4c6d9;
+  border-color: rgba(141, 162, 184, 0.34);
+  background: rgba(141, 162, 184, 0.11);
+}
+.role-pup {
+  color: #93cca8;
+  border-color: rgba(120, 184, 146, 0.30);
+  background: rgba(120, 184, 146, 0.10);
+}
+.role-reviewer {
+  color: var(--qwen);
+  border-color: rgba(180, 148, 239, 0.34);
+  background: rgba(180, 148, 239, 0.10);
+}
+
+/* Slim ~48px Chat Header */
+.header {
+  min-height: 48px;
+  padding: 7px 18px;
+  flex-wrap: nowrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  background: rgba(20, 17, 15, 0.92);
+}
+.header-left {
+  flex: 1 1 auto;
+  min-width: 0;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  overflow: hidden;
+}
+.header-title {
+  flex: 0 1 auto;
+  width: auto;
+  max-width: 100%;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.25;
+}
+.hdr-crumb-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  min-width: 0;
+}
+.hdr-crumb-group .cwd-pill {
+  padding: 1px 7px;
+  font-size: 10.5px;
+  max-width: 150px;
+}
+.hdr-model-pill-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  padding: 1px 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+}
+.header-right {
+  flex: 0 0 auto;
+  min-width: 0;
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.hdr-ctx-inline {
+  padding: 2px 8px;
+  font-size: 11px;
+}
+.hdr-drawer-btn {
+  font-size: 11.5px;
+  padding: 4px 9px;
+  white-space: nowrap;
+}
+.hdr-status-wrap,
+.hdr-more-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.hdr-telemetry-trigger {
+  cursor: pointer;
+  font-family: inherit;
+  color: var(--text);
+  transition: border-color 0.14s, background 0.14s;
+}
+.hdr-telemetry-trigger:hover,
+.hdr-telemetry-trigger[aria-expanded="true"] {
+  border-color: var(--border-strong);
+  background: var(--elevated);
+}
+.hdr-telemetry-caret {
+  font-size: 9.5px;
+  color: var(--dim);
+  margin-left: 1px;
+  transition: transform 0.16s ease;
+}
+.hdr-telemetry-trigger[aria-expanded="true"] .hdr-telemetry-caret {
+  transform: rotate(180deg);
+}
+.hdr-telemetry-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 65;
+  min-width: 280px;
+  max-width: min(390px, 92vw);
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--elevated);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.48);
+  display: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.hdr-telemetry-popover.open {
+  display: flex;
+}
+.hdr-telemetry-popover .copy-sid {
+  margin-left: auto;
+}
+.hdr-more-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  left: auto;
+  z-index: 65;
+  min-width: 218px;
+  background: var(--elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  padding: 4px;
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.48);
+}
+.hdr-more-menu .row-menu-item svg {
+  flex-shrink: 0;
+}
+.hdr-more-menu .btn-icon.hdr-autohide-btn {
+  width: 100%;
+  height: auto;
+  justify-content: flex-start;
+  border: none;
+  border-radius: 7px;
+  padding: 6px 9px;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--text);
+  background: transparent;
+}
+.hdr-more-menu .btn-icon.hdr-autohide-btn:hover {
+  background: var(--surface);
+  color: var(--claude);
+}
+.hdr-more-menu .btn-icon.hdr-autohide-btn.is-pinned {
+  color: var(--claude);
+  background: rgba(232, 156, 82, 0.12);
+}
+
+/* Collapsible Health Cockpit Strip */
+.cockpit-strip {
+  transition: padding 180ms ease, background 180ms ease;
+}
+.cockpit-strip.is-collapsed {
+  padding: 3px 18px;
+  min-height: 28px;
+  background: transparent;
+  gap: 6px;
+}
+.cockpit-strip.is-collapsed .cockpit-badge {
+  padding: 1px 8px;
+  font-size: 10.5px;
+}
+.cockpit-strip.is-collapsed .cockpit-counters {
+  font-size: 11px;
+  color: var(--dim);
+}
+.cockpit-strip.is-collapsed #cockpitPrCiPill,
+.cockpit-strip.is-collapsed #cockpitGuardPill,
+.cockpit-strip.is-collapsed #cockpitOpenBeadsBtn {
+  display: none;
+}
+.cockpit-expand-btn {
+  margin-left: auto;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--dim);
+  font-size: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: transform 0.16s ease, color 0.14s, background 0.14s, border-color 0.14s;
+}
+.cockpit-expand-btn:hover {
+  color: var(--text);
+  background: var(--surface);
+  border-color: var(--border);
+}
+.cockpit-expand-btn[aria-expanded="true"] {
+  transform: rotate(180deg);
+}
+
+/* Unified Floating Composer Card */
+.composer-wrap {
+  background: transparent;
+  border-top: none;
+  padding: 6px 26px 14px;
+}
+.composer-inner {
+  max-width: 820px;
+  width: 100%;
+  margin: 0 auto;
+  gap: 7px;
+}
+.composer-box {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 16px;
+  padding: 11px 12px 9px 14px;
+  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.28);
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+.composer-box:focus-within {
+  border-color: rgba(232, 156, 82, 0.52);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.34), 0 0 0 1px rgba(232, 156, 82, 0.18);
+}
+.composer-box textarea {
+  width: 100%;
+  min-height: 26px;
+  max-height: 180px;
+  padding: 0;
+}
+.composer-controls.composer-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 6px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+.composer-bar-left,
+.composer-bar-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.composer-attach-wrap,
+.composer-cwd-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.composer-attach-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--muted);
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: color 0.14s, border-color 0.14s, background 0.14s;
+}
+.composer-attach-btn:hover,
+.composer-attach-btn[aria-expanded="true"] {
+  color: var(--claude);
+  border-color: rgba(232, 156, 82, 0.45);
+  background: rgba(232, 156, 82, 0.10);
+}
+.composer-pill-select {
+  gap: 4px;
+  font-size: 11px;
+}
+.composer-pill-select > span {
+  font-size: 10.5px;
+  color: var(--dim);
+}
+.composer-pill-select .ctrl-select {
+  background-color: var(--bg);
+  border-color: var(--border);
+  border-radius: 999px;
+  padding: 3px 9px;
+  font-size: 11.5px;
+  max-width: 170px;
+}
+.composer-cwd-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 190px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  cursor: pointer;
+  transition: color 0.14s, border-color 0.14s, background 0.14s;
+}
+.composer-cwd-chip:hover,
+.composer-cwd-chip[aria-expanded="true"] {
+  color: var(--text);
+  border-color: var(--border-strong);
+  background: var(--elevated);
+}
+#composerCwdChipLabel {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.composer-attach-popover,
+.composer-cwd-popover {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 0;
+  z-index: 65;
+  background: var(--elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: 11px;
+  padding: 5px;
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.48);
+  display: none;
+  flex-direction: column;
+  gap: 4px;
+}
+.composer-attach-popover {
+  min-width: 168px;
+}
+.composer-cwd-popover {
+  min-width: 320px;
+  max-width: min(460px, calc(100vw - 32px));
+  padding: 10px 11px;
+  gap: 8px;
+}
+.composer-attach-popover.open,
+.composer-cwd-popover.open {
+  display: flex;
+}
+.composer-cwd-popover .ctrl-cwd-group {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  width: 100%;
+}
+.composer-cwd-popover .quick-add-dir-bar {
+  margin-top: 2px;
+}
+.composer-sse-badge {
+  display: none;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 550;
+  color: var(--warn);
+  background: rgba(232, 184, 92, 0.12);
+  border: 1px solid rgba(232, 184, 92, 0.36);
+  white-space: nowrap;
+}
+.composer-sse-badge.is-visible {
+  display: inline-flex;
+}
+.composer-sse-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--warn);
+  animation: wd-pulse 1.3s ease-in-out infinite;
+  flex-shrink: 0;
+}
+.composer-action-morph {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.composer-action-morph .btn-send,
+.composer-action-morph .btn-stop {
+  transition: opacity 180ms cubic-bezier(0.22, 1, 0.36, 1), transform 180ms cubic-bezier(0.22, 1, 0.36, 1), background 150ms ease;
+}
+.composer-action-morph.is-streaming-stop .btn-stop {
+  transform: scale(1);
+  opacity: 1;
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* Light-theme parity across all three selectors */
+:root[data-theme="light"] .app,
+body.theme-light .app,
+body.light .app {
+  background: var(--zone-canvas);
+}
+:root[data-theme="light"] .project-rail,
+body.theme-light .project-rail,
+body.light .project-rail {
+  background: var(--zone-rail);
+  border-right-color: rgba(15, 23, 42, 0.10);
+}
+:root[data-theme="light"] .sidebar,
+body.theme-light .sidebar,
+body.light .sidebar {
+  background: var(--zone-list);
+  border-right-color: rgba(15, 23, 42, 0.10);
+}
+:root[data-theme="light"] .sidebar-top,
+body.theme-light .sidebar-top,
+body.light .sidebar-top,
+:root[data-theme="light"] .sidebar-hearth,
+body.theme-light .sidebar-hearth,
+body.light .sidebar-hearth {
+  background: var(--zone-controls);
+  border-color: rgba(15, 23, 42, 0.10);
+}
+:root[data-theme="light"] .session-list,
+body.theme-light .session-list,
+body.light .session-list {
+  background: var(--zone-list);
+}
+:root[data-theme="light"] .main,
+body.theme-light .main,
+body.light .main,
+:root[data-theme="light"] .thread-scroll,
+body.theme-light .thread-scroll,
+body.light .thread-scroll {
+  background: var(--zone-canvas);
+}
+:root[data-theme="light"] .session-item.tier-alpha:hover,
+body.theme-light .session-item.tier-alpha:hover,
+body.light .session-item.tier-alpha:hover,
+:root[data-theme="light"] .session-item.tier-beta:hover,
+body.theme-light .session-item.tier-beta:hover,
+body.light .session-item.tier-beta:hover,
+:root[data-theme="light"] .session-item.tier-pup:hover,
+body.theme-light .session-item.tier-pup:hover,
+body.light .session-item.tier-pup:hover,
+:root[data-theme="light"] .session-item.tier-reviewer:hover,
+body.theme-light .session-item.tier-reviewer:hover,
+body.light .session-item.tier-reviewer:hover {
+  background: rgba(15, 23, 42, 0.05);
+}
+:root[data-theme="light"] .session-item.tier-alpha.active,
+body.theme-light .session-item.tier-alpha.active,
+body.light .session-item.tier-alpha.active,
+:root[data-theme="light"] .session-item.tier-beta.active,
+body.theme-light .session-item.tier-beta.active,
+body.light .session-item.tier-beta.active,
+:root[data-theme="light"] .session-item.tier-pup.active,
+body.theme-light .session-item.tier-pup.active,
+body.light .session-item.tier-pup.active,
+:root[data-theme="light"] .session-item.tier-reviewer.active,
+body.theme-light .session-item.tier-reviewer.active,
+body.light .session-item.tier-reviewer.active {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.16);
+}
+:root[data-theme="light"] .role-alpha,
+body.theme-light .role-alpha,
+body.light .role-alpha,
+:root[data-theme="light"] .role-wolfe,
+body.theme-light .role-wolfe,
+body.light .role-wolfe {
+  color: #b45309;
+  border-color: rgba(194, 106, 27, 0.34);
+  background: rgba(194, 106, 27, 0.10);
+}
+:root[data-theme="light"] .role-beta,
+body.theme-light .role-beta,
+body.light .role-beta,
+:root[data-theme="light"] .role-manager,
+body.theme-light .role-manager,
+body.light .role-manager {
+  color: #334155;
+  border-color: rgba(71, 85, 105, 0.32);
+  background: rgba(71, 85, 105, 0.10);
+}
+:root[data-theme="light"] .role-pup,
+body.theme-light .role-pup,
+body.light .role-pup {
+  color: #166534;
+  border-color: rgba(45, 122, 82, 0.30);
+  background: rgba(45, 122, 82, 0.10);
+}
+:root[data-theme="light"] .role-reviewer,
+body.theme-light .role-reviewer,
+body.light .role-reviewer {
+  color: #6d28d9;
+  border-color: rgba(124, 58, 237, 0.30);
+  background: rgba(124, 58, 237, 0.10);
+}
+:root[data-theme="light"] .header,
+body.theme-light .header,
+body.light .header {
+  background: rgba(252, 250, 247, 0.94);
+  border-bottom-color: rgba(15, 23, 42, 0.10);
+}
+:root[data-theme="light"] .hdr-model-pill-group,
+body.theme-light .hdr-model-pill-group,
+body.light .hdr-model-pill-group {
+  background: rgba(15, 23, 42, 0.04);
+  border-color: rgba(15, 23, 42, 0.10);
+}
+:root[data-theme="light"] .hdr-telemetry-popover,
+body.theme-light .hdr-telemetry-popover,
+body.light .hdr-telemetry-popover,
+:root[data-theme="light"] .hdr-more-menu,
+body.theme-light .hdr-more-menu,
+body.light .hdr-more-menu,
+:root[data-theme="light"] .composer-attach-popover,
+body.theme-light .composer-attach-popover,
+body.light .composer-attach-popover,
+:root[data-theme="light"] .composer-cwd-popover,
+body.theme-light .composer-cwd-popover,
+body.light .composer-cwd-popover {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.15);
+  box-shadow: 0 12px 30px rgba(15, 23, 42, 0.14);
+  color: #0f172a;
+}
+:root[data-theme="light"] .cockpit-strip,
+body.theme-light .cockpit-strip,
+body.light .cockpit-strip {
+  background: #f5f0e8;
+  border-bottom-color: rgba(15, 23, 42, 0.10);
+}
+:root[data-theme="light"] .cockpit-strip.is-collapsed,
+body.theme-light .cockpit-strip.is-collapsed,
+body.light .cockpit-strip.is-collapsed {
+  background: transparent;
+}
+:root[data-theme="light"] .composer-box,
+body.theme-light .composer-box,
+body.light .composer-box {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.16);
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.08);
+}
+:root[data-theme="light"] .composer-controls.composer-toolbar,
+body.theme-light .composer-controls.composer-toolbar,
+body.light .composer-controls.composer-toolbar {
+  border-top-color: rgba(15, 23, 42, 0.08);
+}
+:root[data-theme="light"] .composer-attach-btn,
+body.theme-light .composer-attach-btn,
+body.light .composer-attach-btn,
+:root[data-theme="light"] .composer-cwd-chip,
+body.theme-light .composer-cwd-chip,
+body.light .composer-cwd-chip,
+:root[data-theme="light"] .composer-pill-select .ctrl-select,
+body.theme-light .composer-pill-select .ctrl-select,
+body.light .composer-pill-select .ctrl-select {
+  background-color: #f6f2eb;
+  border-color: rgba(15, 23, 42, 0.14);
+  color: #334155;
+}
+:root[data-theme="light"] .composer-sse-badge,
+body.theme-light .composer-sse-badge,
+body.light .composer-sse-badge {
+  color: #b45309;
+  background: rgba(217, 119, 6, 0.10);
+  border-color: rgba(217, 119, 6, 0.34);
+}
+
+/* Responsive adjustments */
+@media (max-width: 820px) {
+  .header,
+  .app.sidebar-collapsed .header {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    min-height: 48px;
+    gap: 6px;
+  }
+  .header-left {
+    flex: 1 1 200px;
+    padding-left: 44px;
+    flex-wrap: wrap;
+  }
+  .header-right {
+    flex: 0 1 auto;
+    width: auto;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+  .hdr-telemetry-popover {
+    right: 0;
+    max-width: calc(100vw - 24px);
+  }
+}
+@media (max-width: 640px) {
+  .composer-box .composer-controls.composer-toolbar {
+    display: flex;
+  }
+  .composer-cwd-popover {
+    min-width: 260px;
+    max-width: calc(100vw - 28px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .composer-action-morph .btn-send,
+  .composer-action-morph .btn-stop,
+  .cockpit-strip,
+  .cockpit-expand-btn,
+  .hdr-telemetry-caret,
+  .composer-sse-dot {
+    transition-duration: 0.01ms !important;
+    animation: none !important;
+  }
+}
+/* --- End UX Slim Chrome & Sidebar Tonal Polish (wp-m74) --- */
 </style>
 </head>
 <body>
@@ -10590,7 +11346,7 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
     <div class="proj-pack-bar" id="projectPackBar" style="display:none" role="region" aria-label="Project Pack Switcher and Policy"></div>
     <div class="proj-failover-banner" id="projectFailoverBanner" style="display:none" role="region" aria-label="Pack Quota Failover Alert"></div>
     <div class="stack-proposal-banner" id="stackProposalBanner" style="display:none" role="region" aria-label="Model Stack Proposal"></div>
-    <div class="cockpit-strip" id="cockpitHealthStrip" role="region" aria-label="Pack Health Cockpit">
+    <div class="cockpit-strip is-collapsed" id="cockpitHealthStrip" role="region" aria-label="Pack Health Cockpit">
       <button class="cockpit-badge healthy" id="cockpitHealthBadge" type="button" title="Overall Pack Health — click to refresh">Healthy</button>
       <span class="cockpit-counters" id="cockpitPackCounters">0 Alphas &middot; 0 Betas &middot; 0 Pups running</span>
       <button class="cockpit-pill blocked" id="cockpitBlockedPill" type="button" style="display:none" title="Jump to blocked thread">0 Blocked</button>
@@ -10598,6 +11354,7 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
       <span class="cockpit-pill pr-ci" id="cockpitPrCiPill" title="PR / CI status">PR/CI: 0</span>
       <span class="cockpit-pill guard" id="cockpitGuardPill" title="Workload Guard status">Guard: OK</span>
       <button class="cockpit-pill beads-jump" id="cockpitOpenBeadsBtn" type="button" title="Open Beads DAG board">Beads DAG <span class="count-pill" id="cockpitReadyCountPill" style="display:none">0</span></button>
+      <button class="cockpit-expand-btn" id="cockpitExpandBtn" type="button" aria-expanded="false" title="Expand pack health details">&#9662;</button>
     </div>
     <div class="cockpit-bd-banner" id="cockpitBdBanner" role="status" style="display:none">
       <span class="cockpit-bd-banner-text" id="cockpitBdBannerText">Beads (<code>bd</code>) CLI not detected on PATH. Install with <code>go install github.com/gastownhall/beads/cmd/bd@latest</code> — live pack, PR/CI &amp; approval telemetry remain active.</span>
@@ -10606,46 +11363,51 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
     <header class="header" id="threadHeader" style="display:none">
       <div class="header-left">
         <div class="header-title" id="hdrTitle"></div>
-        <div class="header-proj-row">
+        <div class="hdr-crumb-group">
           <button class="cwd-pill project-picker-pill" id="hdrProjectBtn" type="button" style="display:none" title="Assign or change thread project"></button>
-          <button class="copy-sid" id="hdrSid" title="Copy session ID"></button>
-        </div>
-        <div class="header-sub">
           <span class="role-tag" id="hdrRole" style="display:none"></span>
+        </div>
+        <div class="hdr-model-pill-group">
           <span class="badge" id="hdrModel"></span>
           <span class="effort-pill" id="hdrEffort" style="display:none"></span>
         </div>
       </div>
       <div class="header-right">
-        <div class="header-actions">
-          <button class="btn-ghost hdr-compact-btn" id="hdrCompactBtn" type="button" title="Compact context in place — keeps this same thread" style="display:none;font-size:11.5px;padding:3px 10px">Compact</button>
-          <div class="hdr-more-wrap" id="hdrMoreWrap" style="display:none">
-            <button class="btn-icon hdr-more-btn" id="hdrMoreBtn" type="button" title="More thread actions" aria-label="More thread actions" aria-haspopup="menu" aria-expanded="false">&#8943;</button>
+        <span class="metric-chip ctx hdr-ctx-inline" id="hdrContextInline" style="display:none"></span>
+        <a class="pr-pill" id="hdrPr" target="_blank" rel="noopener noreferrer" style="display:none"></a>
+        <div class="hdr-status-wrap" id="hdrStatusWrap">
+          <button class="status-pill hdr-telemetry-trigger" id="hdrStatus" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="hdrTelemetryPopover"><span class="status-dot" id="hdrDot"></span><span id="hdrStatusText"></span><span class="hdr-telemetry-caret" aria-hidden="true">&#9662;</span></button>
+          <div class="hdr-telemetry-popover" id="hdrTelemetryPopover" role="dialog" aria-label="Thread telemetry">
+            <span class="billing-pill" id="hdrBilling" style="display:none"></span>
+            <span class="mismatch-pill" id="hdrMismatch" style="display:none"></span>
+            <span class="metric-chip cost" id="hdrCost" style="display:none"></span>
+            <span class="metric-chip ctx" id="hdrContext" style="display:none"></span>
+            <span class="metric-chip cache" id="hdrCache" style="display:none"></span>
+            <span class="metric-chip" id="hdrTokens" style="display:none"></span>
+            <span class="metric-chip speed" id="hdrTokRate" style="display:none"></span>
+            <span class="metric-chip warm" id="hdrWarm" style="display:none"></span>
+            <button class="copy-sid" id="hdrSid" title="Copy session ID"></button>
           </div>
-          <button class="btn-ghost" id="hdrUndoBtn" type="button" title="Turn Checkpoints &amp; /undo rollback" style="display:none;font-size:11.5px;padding:3px 9px">Undo <span class="count-pill" id="hdrUndoCount" style="display:none;margin-left:4px">0</span></button>
-          <button class="btn-ghost" id="hdrDrawerBtn" type="button" title="Toggle Diff &amp; Terminal drawer (Ctrl+J)" style="display:none;font-size:11.5px;padding:3px 9px">Diff / Shell</button>
-          <button class="btn-icon hdr-autohide-btn is-autohide-on" id="hdrChromeAutoHideBtn" type="button" title="Auto-hide header &amp; composer on scroll: ON (click to pin open)" aria-label="Toggle auto-hide header and composer on scroll" aria-pressed="true">
-            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <rect x="2" y="2.5" width="12" height="11" rx="2"/>
-              <line x1="2" y1="5.5" x2="14" y2="5.5"/>
-              <line x1="2" y1="10.5" x2="14" y2="10.5"/>
-            </svg>
-          </button>
-          <button class="btn-icon" id="hdrPinBtn" type="button" title="Pin thread" aria-label="Pin thread" style="display:none"></button>
-          <button class="btn-icon" id="hdrArchiveBtn" type="button" title="Archive thread" aria-label="Archive thread" style="display:none"></button>
-          <span class="status-pill" id="hdrStatus"><span class="status-dot" id="hdrDot"></span><span id="hdrStatusText"></span></span>
-          <button class="btn-stop" id="hdrStopBtn" type="button" style="display:none">&#9632; Stop</button>
         </div>
-        <div class="header-meta-right">
-          <span class="billing-pill" id="hdrBilling" style="display:none"></span>
-          <span class="mismatch-pill" id="hdrMismatch" style="display:none"></span>
-          <span class="metric-chip cost" id="hdrCost" style="display:none"></span>
-          <span class="metric-chip ctx" id="hdrContext" style="display:none"></span>
-          <a class="pr-pill" id="hdrPr" target="_blank" rel="noopener noreferrer" style="display:none"></a>
-          <span class="metric-chip cache" id="hdrCache" style="display:none"></span>
-          <span class="metric-chip" id="hdrTokens" style="display:none"></span>
-          <span class="metric-chip speed" id="hdrTokRate" style="display:none"></span>
-          <span class="metric-chip warm" id="hdrWarm" style="display:none"></span>
+        <button class="btn-ghost hdr-drawer-btn" id="hdrDrawerBtn" type="button" title="Toggle Diff &amp; Terminal drawer (Ctrl+J)" style="display:none">Diff / Shell</button>
+        <button class="btn-stop" id="hdrStopBtn" type="button" style="display:none">&#9632; Stop</button>
+        <div class="hdr-more-wrap" id="hdrMoreWrap" style="display:none">
+          <button class="btn-icon hdr-more-btn" id="hdrMoreBtn" type="button" title="More thread actions" aria-label="More thread actions" aria-haspopup="menu" aria-expanded="false">&#8943;</button>
+          <div class="hdr-more-menu" id="hdrMoreMenu" role="menu">
+            <button class="row-menu-item" id="hdrCompactBtn" type="button" role="menuitem" title="Compact context in place — keeps this same thread" style="display:none">Compact</button>
+            <button class="row-menu-item" id="hdrUndoBtn" type="button" role="menuitem" title="Turn Checkpoints &amp; /undo rollback" style="display:none">Undo <span class="count-pill" id="hdrUndoCount" style="display:none;margin-left:4px">0</span></button>
+            <button class="btn-icon hdr-autohide-btn is-autohide-on row-menu-item" id="hdrChromeAutoHideBtn" type="button" role="menuitemcheckbox" title="Auto-hide header &amp; composer on scroll: ON (click to pin open)" aria-label="Toggle auto-hide header and composer on scroll" aria-pressed="true">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="2" y="2.5" width="12" height="11" rx="2"/>
+                <line x1="2" y1="5.5" x2="14" y2="5.5"/>
+                <line x1="2" y1="10.5" x2="14" y2="10.5"/>
+              </svg>
+              <span id="hdrChromeAutoHideLabel">Auto-hide chrome: ON</span>
+            </button>
+            <button class="row-menu-item" id="hdrPinBtn" type="button" role="menuitem" title="Pin thread" style="display:none">Pin thread</button>
+            <button class="row-menu-item" id="hdrArchiveBtn" type="button" role="menuitem" title="Archive thread" style="display:none">Archive thread</button>
+            <button class="row-menu-item" id="hdrHandoffBtn" type="button" role="menuitem" title="Fork or handoff into a fresh thread">Fork / Handoff to new thread&hellip;</button>
+          </div>
         </div>
       </div>
     </header>
@@ -10687,50 +11449,6 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
           <button class="btn-ghost composer-mobile-img-btn" id="composerMobileImgBtn" type="button" title="Attach image">+ Image</button>
         </div>
         <input type="file" id="attachImgInput" accept="image/png,image/jpeg,image/webp,image/gif" style="display:none">
-        <div class="composer-controls" id="composerControls">
-          <label class="ctrl-group" for="replyModel">
-            <span>Model</span>
-            <select class="ctrl-select" id="replyModel" disabled></select>
-          </label>
-          <label class="ctrl-group" for="replyEffort">
-            <span>Effort</span>
-            <select class="ctrl-select" id="replyEffort" disabled>
-              <option value="">Default</option>
-              <option value="low">low</option>
-              <option value="medium">medium</option>
-              <option value="high">high</option>
-              <option value="xhigh">xhigh</option>
-              <option value="max">max</option>
-            </select>
-          </label>
-          <label class="ctrl-group" for="replyPermMode">
-            <span>Mode</span>
-            <select class="ctrl-select" id="replyPermMode" disabled>
-              <option value="acceptEdits">Accept edits</option>
-              <option value="auto">Auto</option>
-              <option value="plan">Plan (read-only)</option>
-              <option value="manual">Manual (ask)</option>
-              <option value="dontAsk">Don't ask</option>
-            </select>
-          </label>
-          <label class="ctrl-group ctrl-cwd-group" for="replyCwd">
-            <span>Path</span>
-            <input class="ctrl-select ctrl-cwd-input" id="replyCwd" type="text" list="recentCwds" placeholder="Working directory..." disabled>
-          </label>
-          <button class="btn-ghost" id="replyAddDirBtn" type="button" title="Add an allowed folder to permissions settings" style="font-size:11.5px;padding:3px 9px">+ Folder</button>
-          <button class="btn-ghost" id="attachImgBtn" type="button" title="Attach image (or Ctrl+V paste / drag &amp; drop)" style="font-size:11.5px;padding:3px 9px">+ Image</button>
-        </div>
-        <div class="quick-add-dir-bar" id="quickAddDirBar" role="region" aria-label="Quick add allowed folder">
-          <span class="perm-denial-label">Allow folder</span>
-          <input id="quickAddDirInput" type="text" list="recentCwds" placeholder="Paste folder path (e.g. C:\code\other-repo)...">
-          <select class="ctrl-select" id="quickAddDirScope" aria-label="Permission scope">
-            <option value="user">User</option>
-            <option value="project">Project</option>
-          </select>
-          <button class="btn-send" id="quickAddDirSubmit" type="button" style="font-size:11.5px;padding:4px 10px">Add to Settings</button>
-          <button class="btn-ghost" id="quickAddDirClose" type="button" title="Close (Escape)" style="font-size:11px;padding:3px 7px">&times;</button>
-          <span class="perm-status" id="quickAddDirStatus" style="flex-basis:100%;min-height:0"></span>
-        </div>
         <div class="mention-chips" id="mentionChipsRow" style="display:none"></div>
         <div class="attach-bar" id="attachmentBar"></div>
         <div class="queued-bar" id="queuedMessagesBar" style="display:none"></div>
@@ -10738,13 +11456,71 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
         <div class="composer-bridge-strip" id="composerBridgeStrip" role="region" aria-label="Cross-Project Bridge"></div>
         <div class="composer-box">
           <textarea id="replyInput" rows="1" placeholder="Select a session to message this agent directly..." disabled></textarea>
-          <button class="btn-stop" id="composerStopBtn" type="button" style="display:none">&#9632; Stop</button>
-          <button class="btn-send" id="replySend" disabled>Send</button>
+          <div class="composer-controls composer-toolbar" id="composerControls">
+            <div class="composer-bar-left">
+              <div class="composer-attach-wrap" id="composerAttachWrap">
+                <button class="btn-ghost composer-attach-btn" id="composerAttachBtn" type="button" title="Attach or add folder" aria-haspopup="menu" aria-expanded="false" aria-controls="composerAttachPopover">+</button>
+                <div class="composer-attach-popover" id="composerAttachPopover" role="menu">
+                  <button class="row-menu-item" id="attachImgBtn" type="button" role="menuitem" title="Attach image (or Ctrl+V paste / drag &amp; drop)">+ Image</button>
+                  <button class="row-menu-item" id="replyAddDirBtn" type="button" role="menuitem" title="Add an allowed folder to permissions settings">+ Folder</button>
+                </div>
+              </div>
+              <label class="ctrl-group composer-pill-select" for="replyModel">
+                <span>Model</span>
+                <select class="ctrl-select" id="replyModel" disabled></select>
+              </label>
+              <label class="ctrl-group composer-pill-select" for="replyEffort">
+                <span>Effort</span>
+                <select class="ctrl-select" id="replyEffort" disabled>
+                  <option value="">Default</option>
+                  <option value="low">low</option>
+                  <option value="medium">medium</option>
+                  <option value="high">high</option>
+                  <option value="xhigh">xhigh</option>
+                  <option value="max">max</option>
+                </select>
+              </label>
+              <label class="ctrl-group composer-pill-select" for="replyPermMode">
+                <span>Mode</span>
+                <select class="ctrl-select" id="replyPermMode" disabled>
+                  <option value="acceptEdits">Accept edits</option>
+                  <option value="auto">Auto</option>
+                  <option value="plan">Plan (read-only)</option>
+                  <option value="manual">Manual (ask)</option>
+                  <option value="dontAsk">Don't ask</option>
+                </select>
+              </label>
+              <div class="composer-cwd-wrap" id="composerCwdWrap">
+                <button class="composer-cwd-chip" id="composerCwdChip" type="button" title="Working directory" aria-haspopup="dialog" aria-expanded="false" aria-controls="composerCwdPopover"><span id="composerCwdChipLabel">cwd</span></button>
+                <div class="composer-cwd-popover" id="composerCwdPopover" role="dialog" aria-label="Working directory">
+                  <label class="ctrl-group ctrl-cwd-group" for="replyCwd">
+                    <span>Path</span>
+                    <input class="ctrl-select ctrl-cwd-input" id="replyCwd" type="text" list="recentCwds" placeholder="Working directory..." disabled>
+                  </label>
+                  <div class="quick-add-dir-bar" id="quickAddDirBar" role="region" aria-label="Quick add allowed folder">
+                    <span class="perm-denial-label">Allow folder</span>
+                    <input id="quickAddDirInput" type="text" list="recentCwds" placeholder="Paste folder path (e.g. C:\code\other-repo)...">
+                    <select class="ctrl-select" id="quickAddDirScope" aria-label="Permission scope">
+                      <option value="user">User</option>
+                      <option value="project">Project</option>
+                    </select>
+                    <button class="btn-send" id="quickAddDirSubmit" type="button" style="font-size:11.5px;padding:4px 10px">Add to Settings</button>
+                    <button class="btn-ghost" id="quickAddDirClose" type="button" title="Close (Escape)" style="font-size:11px;padding:3px 7px">&times;</button>
+                    <span class="perm-status" id="quickAddDirStatus" style="flex-basis:100%;min-height:0"></span>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="composer-bar-right">
+              <span class="composer-sse-badge" id="composerSseBadge" role="status" aria-live="polite" style="display:none"><span class="composer-sse-dot" aria-hidden="true"></span><span id="streamHintText">Live SSE stream</span></span>
+              <div class="composer-action-morph" id="composerActionMorph">
+                <button class="btn-stop" id="composerStopBtn" type="button" style="display:none">&#9632; Stop</button>
+                <button class="btn-send" id="replySend" disabled>Send</button>
+              </div>
+            </div>
+          </div>
         </div>
-        <div class="composer-hint">
-          <span id="composerStatus">Enter to send · Shift+Enter for newline · Paste or drop screenshots</span>
-          <span id="streamHintText">Live SSE stream</span>
-        </div>
+        <span id="composerStatus" class="sr-only" aria-live="polite"></span>
       </div>
     </div>
       <div class="chat-chrome-hover-strip chat-chrome-hover-bottom" id="chatChromeHoverBottom" aria-hidden="true" title="Hover to reveal composer"></div>
@@ -12802,10 +13578,6 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
   </div>
 </aside>
 
-<div class="hdr-more-menu" id="hdrMoreMenu" role="menu">
-  <button class="row-menu-item" id="hdrHandoffBtn" type="button" role="menuitem" title="Fork or handoff into a fresh thread">Fork / Handoff to new thread&hellip;</button>
-</div>
-
 <div class="modal-backdrop" id="newBeadModal">
   <div class="modal" style="max-width:520px">
     <div class="modal-head">
@@ -13834,6 +14606,20 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
     localFileCloseBtn: document.getElementById("localFileCloseBtn"),
     localFileModalStage: document.getElementById("localFileModalStage"),
     localFileModalBody: document.getElementById("localFileModalBody"),
+    // UX Slim Chrome & Popovers (wp-m74)
+    hdrContextInline: document.getElementById("hdrContextInline"),
+    hdrStatusWrap: document.getElementById("hdrStatusWrap"),
+    hdrTelemetryPopover: document.getElementById("hdrTelemetryPopover"),
+    composerAttachWrap: document.getElementById("composerAttachWrap"),
+    composerAttachBtn: document.getElementById("composerAttachBtn"),
+    composerAttachPopover: document.getElementById("composerAttachPopover"),
+    composerCwdWrap: document.getElementById("composerCwdWrap"),
+    composerCwdChip: document.getElementById("composerCwdChip"),
+    composerCwdChipLabel: document.getElementById("composerCwdChipLabel"),
+    composerCwdPopover: document.getElementById("composerCwdPopover"),
+    composerSseBadge: document.getElementById("composerSseBadge"),
+    composerActionMorph: document.getElementById("composerActionMorph"),
+    cockpitExpandBtn: document.getElementById("cockpitExpandBtn"),
   };
 
   function esc(str) {
@@ -16999,9 +17785,12 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
         hasDraftText: Boolean(el.replyInput && String(el.replyInput.value || "").trim().length > 0),
         hasAttachments: Boolean(Array.isArray(state.attachments) && state.attachments.length > 0),
         overlayOpen:
-          Boolean(document.querySelector(".modal-backdrop.open, .composer-ac-popover.open, .hdr-more-menu.open, .row-menu.open, .quick-add-dir-bar.open, .proj-drawer.open, .fleet-whatif-drawer.open, [role='menu'].open, [role='listbox'].open, [role='dialog'].open")) ||
+          Boolean(document.querySelector(".modal-backdrop.open, .composer-ac-popover.open, .hdr-more-menu.open, .hdr-telemetry-popover.open, .composer-attach-popover.open, .composer-cwd-popover.open, .row-menu.open, .quick-add-dir-bar.open, .proj-drawer.open, .fleet-whatif-drawer.open, [role='menu'].open, [role='listbox'].open, [role='dialog'].open")) ||
           Boolean(el.composerWrap && el.composerWrap.classList.contains("controls-open")) ||
-          Boolean(el.hdrMoreBtn && el.hdrMoreBtn.getAttribute("aria-expanded") === "true"),
+          Boolean(el.hdrMoreBtn && el.hdrMoreBtn.getAttribute("aria-expanded") === "true") ||
+          Boolean(el.hdrStatus && el.hdrStatus.getAttribute("aria-expanded") === "true") ||
+          Boolean(el.composerAttachBtn && el.composerAttachBtn.getAttribute("aria-expanded") === "true") ||
+          Boolean(el.composerCwdChip && el.composerCwdChip.getAttribute("aria-expanded") === "true"),
         headerHovered: threadHeaderHovered || routingBannerHovered,
         footerHovered: footerHovered,
       };
@@ -17164,6 +17953,10 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
       btn.title = on
         ? "Auto-hide header & composer on scroll: ON (click to pin open)"
         : "Auto-hide header & composer on scroll: OFF (click to re-enable auto-hide)";
+      const lbl = (typeof document !== "undefined" && typeof document.getElementById === "function")
+        ? document.getElementById("hdrChromeAutoHideLabel")
+        : null;
+      if (lbl) lbl.textContent = on ? "Auto-hide chrome: ON" : "Chrome pinned open";
     }
 
     function stepGuardEvent() {
@@ -17299,10 +18092,334 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
       isEnabled: function () { return Boolean(autoState.enabled); },
       isHidden: function () { return Boolean(autoState.hidden); },
       getState: function () { return autoState; },
+      notifyGuard: stepGuardEvent,
     };
     return api;
   })();
   // --- End Chat Chrome Auto-Hide Controller (wp-obl) ---
+
+  // --- UX Slim Chrome Pure Helpers (wp-m74) ---
+  const UX_SLIM_CHROME_CTX_INLINE_THRESHOLD_PCT = 60;
+
+  function shouldShowInlineContextPct(ctxPct, thresholdPct) {
+    const pct = Number(ctxPct);
+    const limit = Number.isFinite(Number(thresholdPct))
+      ? Number(thresholdPct)
+      : UX_SLIM_CHROME_CTX_INLINE_THRESHOLD_PCT;
+    return Number.isFinite(pct) && pct > limit;
+  }
+
+  function shouldShowInlinePrPill(meta, prTagVisible) {
+    if (prTagVisible === false) return false;
+    if (!meta || !meta.pr || typeof meta.pr !== "object") return false;
+    const url = typeof meta.pr.url === "string" ? meta.pr.url.trim() : "";
+    const num = meta.pr.number;
+    return Boolean(url || (Number.isFinite(Number(num)) && Number(num) > 0));
+  }
+
+  function classifyCockpitStripState(snap) {
+    const s = snap && typeof snap === "object" ? snap : {};
+    const health = s.health && typeof s.health === "object" ? s.health : {};
+    const pack = s.pack && typeof s.pack === "object" ? s.pack : {};
+    const prCi = s.pr_ci && typeof s.pr_ci === "object" ? s.pr_ci : {};
+    const guard = s.workload_guard && typeof s.workload_guard === "object" ? s.workload_guard : {};
+    const rawStatus = String(health.status || "healthy").toLowerCase();
+    const known = ["healthy", "attention", "degraded", "critical"];
+    const status = known.indexOf(rawStatus) >= 0 ? rawStatus : "healthy";
+    const reasons = [];
+    if (status !== "healthy") reasons.push("status:" + status);
+    const alerts = Array.isArray(health.alerts) ? health.alerts.filter(Boolean) : [];
+    if (alerts.length > 0) reasons.push("alerts:" + alerts.length);
+    if (Number(pack.blocked_count || 0) > 0) reasons.push("blocked:" + Number(pack.blocked_count));
+    if (Number(pack.pending_approvals_count || 0) > 0) reasons.push("approvals:" + Number(pack.pending_approvals_count));
+    if (Number(prCi.failing_count || 0) > 0) reasons.push("pr_failing:" + Number(prCi.failing_count));
+    const gLevel = String(guard.level || "ok").toLowerCase();
+    if (gLevel === "warn" || gLevel === "critical") reasons.push("guard:" + gLevel);
+    const hasAlerts = reasons.length > 0;
+    return {
+      collapsed: !hasAlerts,
+      hasAlerts: hasAlerts,
+      status: status,
+      reasons: reasons,
+    };
+  }
+
+  function classifySseBadgeState(sseConnected, hintText) {
+    if (sseConnected === true) {
+      return { visible: false, tone: "healthy", text: "" };
+    }
+    const raw = typeof hintText === "string" ? hintText.trim() : "";
+    const lower = raw.toLowerCase();
+    const normalized = (!raw || lower === "live sse stream") ? "Reconnecting\u2026" : raw;
+    return { visible: true, tone: "reconnecting", text: normalized };
+  }
+
+  function computeComposerActionState(opts) {
+    const o = opts && typeof opts === "object" ? opts : {};
+    const isStreaming = Boolean(o.isStreaming);
+    const canStop = Boolean(o.canStop);
+    const canReply = Boolean(o.canReply);
+    const hasDraft = Boolean(o.hasDraft);
+    const bridgeActive = Boolean(o.bridgeActive);
+    const bridgeMode = String(o.bridgeMode || "inbox");
+    if (bridgeActive) {
+      return {
+        mode: "bridge",
+        showStop: Boolean(isStreaming && canStop),
+        showSend: true,
+        sendLabel: bridgeMode === "dispatch" ? "Dispatch" : "Send Memo",
+        isQueueMode: false,
+        morphToStop: false,
+      };
+    }
+    if (isStreaming && canStop && !hasDraft) {
+      return {
+        mode: "stop",
+        showStop: true,
+        showSend: false,
+        sendLabel: "Queue",
+        isQueueMode: true,
+        morphToStop: true,
+      };
+    }
+    if (isStreaming && canStop && hasDraft) {
+      return {
+        mode: "queue-and-stop",
+        showStop: true,
+        showSend: true,
+        sendLabel: "Queue",
+        isQueueMode: true,
+        morphToStop: false,
+      };
+    }
+    if (isStreaming && !canStop) {
+      return {
+        mode: "queue",
+        showStop: false,
+        showSend: true,
+        sendLabel: canReply ? "Queue" : "Send",
+        isQueueMode: canReply,
+        morphToStop: false,
+      };
+    }
+    return {
+      mode: "send",
+      showStop: false,
+      showSend: true,
+      sendLabel: "Send",
+      isQueueMode: false,
+      morphToStop: false,
+    };
+  }
+
+  function formatCwdChipLabel(cwd) {
+    const raw = typeof cwd === "string" ? cwd.trim() : "";
+    if (!raw) return "No folder";
+    const trimmed = raw.replace(/[\\/]+$/, "");
+    if (!trimmed) return raw.indexOf("\\") >= 0 ? "\\" : "/";
+    if (/^[a-zA-Z]:$/.test(trimmed)) return trimmed + "\\";
+    const parts = trimmed.split(/[\\/]+/).filter(Boolean);
+    const base = parts.length ? parts[parts.length - 1] : trimmed;
+    return base.length > 26 ? base.slice(0, 25) + "\u2026" : base;
+  }
+
+  function normalizeSidebarTier(role) {
+    const r = String(role || "").trim().toLowerCase();
+    if (r === "alpha" || r === "wolfe" || r === "den_lead" || r === "lead") return "alpha";
+    if (r === "beta" || r === "manager") return "beta";
+    if (r === "reviewer" || r === "review") return "reviewer";
+    return "pup";
+  }
+  // --- End UX Slim Chrome Pure Helpers (wp-m74) ---
+
+  // --- UX Slim Chrome Popovers & Wiring (wp-m74) ---
+  const slimPopovers = {
+    telemetryOpen: false,
+    attachOpen: false,
+    cwdOpen: false,
+  };
+
+  function closeTelemetryPopover() {
+    slimPopovers.telemetryOpen = false;
+    if (el.hdrTelemetryPopover) el.hdrTelemetryPopover.classList.remove("open");
+    if (el.hdrStatus) el.hdrStatus.setAttribute("aria-expanded", "false");
+  }
+
+  function closeAttachPopover() {
+    slimPopovers.attachOpen = false;
+    if (el.composerAttachPopover) el.composerAttachPopover.classList.remove("open");
+    if (el.composerAttachBtn) el.composerAttachBtn.setAttribute("aria-expanded", "false");
+  }
+
+  function closeCwdPopover() {
+    slimPopovers.cwdOpen = false;
+    if (el.composerCwdPopover) el.composerCwdPopover.classList.remove("open");
+    if (el.composerCwdChip) el.composerCwdChip.setAttribute("aria-expanded", "false");
+  }
+
+  function closeAllSlimPopovers(except) {
+    if (except !== "telemetry") closeTelemetryPopover();
+    if (except !== "more" && typeof closeHdrMoreMenu === "function") closeHdrMoreMenu();
+    if (except !== "attach") closeAttachPopover();
+    if (except !== "cwd") closeCwdPopover();
+  }
+
+  function toggleTelemetryPopover() {
+    if (!el.hdrTelemetryPopover || !el.hdrStatus) return;
+    if (slimPopovers.telemetryOpen) {
+      closeTelemetryPopover();
+      return;
+    }
+    closeAllSlimPopovers("telemetry");
+    slimPopovers.telemetryOpen = true;
+    el.hdrTelemetryPopover.classList.add("open");
+    el.hdrStatus.setAttribute("aria-expanded", "true");
+    if (chatChromeAutoHide && chatChromeAutoHide.notifyGuard) chatChromeAutoHide.notifyGuard();
+  }
+
+  function toggleAttachPopover() {
+    if (!el.composerAttachPopover || !el.composerAttachBtn) return;
+    if (slimPopovers.attachOpen) {
+      closeAttachPopover();
+      return;
+    }
+    closeAllSlimPopovers("attach");
+    slimPopovers.attachOpen = true;
+    el.composerAttachPopover.classList.add("open");
+    el.composerAttachBtn.setAttribute("aria-expanded", "true");
+    if (chatChromeAutoHide && chatChromeAutoHide.notifyGuard) chatChromeAutoHide.notifyGuard();
+  }
+
+  function openCwdPopover() {
+    if (!el.composerCwdPopover || !el.composerCwdChip) return;
+    closeAllSlimPopovers("cwd");
+    slimPopovers.cwdOpen = true;
+    el.composerCwdPopover.classList.add("open");
+    el.composerCwdChip.setAttribute("aria-expanded", "true");
+    if (chatChromeAutoHide && chatChromeAutoHide.notifyGuard) chatChromeAutoHide.notifyGuard();
+  }
+
+  function toggleCwdPopover() {
+    if (slimPopovers.cwdOpen) {
+      closeCwdPopover();
+      return;
+    }
+    openCwdPopover();
+  }
+
+  function syncComposerSseBadge(sseConnected, hintText, htmlOverride) {
+    const info = classifySseBadgeState(sseConnected, hintText);
+    if (el.streamHintText) {
+      if (htmlOverride) {
+        el.streamHintText.innerHTML = htmlOverride;
+      } else {
+        el.streamHintText.textContent = info.visible ? info.text : "Live SSE stream";
+      }
+    }
+    if (el.composerSseBadge) {
+      el.composerSseBadge.classList.toggle("is-visible", info.visible);
+      el.composerSseBadge.style.display = info.visible ? "inline-flex" : "none";
+      el.composerSseBadge.dataset.sseTone = info.tone;
+    }
+  }
+
+  function syncCwdChipUi(cwd) {
+    const val = typeof cwd === "string" ? cwd : (el.replyCwd ? String(el.replyCwd.value || "") : "");
+    if (el.composerCwdChipLabel) {
+      el.composerCwdChipLabel.textContent = formatCwdChipLabel(val);
+    }
+    if (el.composerCwdChip) {
+      el.composerCwdChip.title = val ? ("Working directory: " + val) : "Set working directory & allowed folders";
+    }
+  }
+
+  function syncComposerActionMorph(opts) {
+    const hasDraft = Boolean(el.replyInput && String(el.replyInput.value || "").trim().length > 0);
+    const merged = Object.assign({ hasDraft: hasDraft }, opts || {});
+    const act = computeComposerActionState(merged);
+    if (el.composerActionMorph) {
+      el.composerActionMorph.classList.toggle("is-streaming-stop", act.morphToStop);
+      el.composerActionMorph.dataset.actionMode = act.mode;
+    }
+    if (el.composerStopBtn) {
+      el.composerStopBtn.style.display = act.showStop ? "inline-flex" : "none";
+      if (act.showStop) {
+        el.composerStopBtn.disabled = Boolean(merged.stopInFlight);
+        el.composerStopBtn.innerHTML = merged.stopInFlight ? "Stopping..." : "&#9632; Stop";
+      }
+    }
+    if (el.replySend) {
+      el.replySend.style.display = act.showSend ? "inline-flex" : "none";
+      el.replySend.textContent = act.sendLabel;
+      el.replySend.classList.toggle("queue-mode", act.isQueueMode);
+    }
+    return act;
+  }
+
+  if (typeof document !== "undefined") {
+    if (el.hdrStatus) {
+      el.hdrStatus.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        toggleTelemetryPopover();
+      });
+    }
+    if (el.composerAttachBtn) {
+      el.composerAttachBtn.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        toggleAttachPopover();
+      });
+    }
+    if (el.composerCwdChip) {
+      el.composerCwdChip.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        toggleCwdPopover();
+      });
+    }
+    if (el.replyCwd) {
+      el.replyCwd.addEventListener("input", function () { syncCwdChipUi(el.replyCwd.value); });
+      el.replyCwd.addEventListener("change", function () { syncCwdChipUi(el.replyCwd.value); });
+    }
+    if (el.attachImgBtn) {
+      el.attachImgBtn.addEventListener("click", function () { closeAttachPopover(); });
+    }
+    if (el.replyAddDirBtn) {
+      el.replyAddDirBtn.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        closeAttachPopover();
+        openCwdPopover();
+        if (typeof openQuickAddDirBar === "function") openQuickAddDirBar();
+      });
+    }
+    for (const menuItem of [el.hdrCompactBtn, el.hdrUndoBtn, el.hdrPinBtn, el.hdrArchiveBtn, el.hdrHandoffBtn]) {
+      if (menuItem) {
+        menuItem.addEventListener("click", function () {
+          if (typeof closeHdrMoreMenu === "function") closeHdrMoreMenu();
+        });
+      }
+    }
+    document.addEventListener("click", function (ev) {
+      if (slimPopovers.telemetryOpen) {
+        if (!(el.hdrStatusWrap && el.hdrStatusWrap.contains(ev.target))) closeTelemetryPopover();
+      }
+      if (slimPopovers.attachOpen) {
+        if (!(el.composerAttachWrap && el.composerAttachWrap.contains(ev.target))) closeAttachPopover();
+      }
+      if (slimPopovers.cwdOpen) {
+        if (!(el.composerCwdWrap && el.composerCwdWrap.contains(ev.target))) closeCwdPopover();
+      }
+    });
+    document.addEventListener("keydown", function (ev) {
+      if (ev.key === "Escape" && (slimPopovers.telemetryOpen || slimPopovers.attachOpen || slimPopovers.cwdOpen)) {
+        closeAllSlimPopovers();
+      }
+    });
+    window.addEventListener("resize", function () {
+      if (slimPopovers.telemetryOpen || slimPopovers.attachOpen || slimPopovers.cwdOpen) {
+        closeAllSlimPopovers();
+      }
+    });
+  }
+  // --- End UX Slim Chrome Popovers & Wiring (wp-m74) ---
 
   // --- Browser wiring for Interactive Dispatch/Queue Action Cards (wp-p64) ---
   if (typeof window !== "undefined" && typeof document !== "undefined") {
@@ -17363,6 +18480,7 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
   function switchView(view) {
     state.view = view;
     if (chatChromeAutoHide) chatChromeAutoHide.reset("view-switch");
+    closeAllSlimPopovers();
     for (const b of el.navTabs.querySelectorAll(".nav-tab")) {
       b.classList.toggle("active", b.dataset.view === view);
     }
@@ -18029,8 +19147,12 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
     const btn = document.createElement("button");
     btn.type = "button";
     const isLoadingRow = Boolean(state.loadingSessionId && state.loadingSessionId === s.id);
-    btn.className = "session-item" + (s.id === state.activeId && state.view === "threads" ? " active" : "") + (isLoadingRow ? " is-loading" : "");
+    const tierNorm = normalizeSidebarTier(s.role);
+    row.classList.add("tier-" + tierNorm);
+    row.dataset.tier = tierNorm;
+    btn.className = "session-item tier-" + tierNorm + (s.id === state.activeId && state.view === "threads" ? " active" : "") + (isLoadingRow ? " is-loading" : "");
     btn.dataset.id = s.id;
+    btn.dataset.tier = tierNorm;
 
     const fam = badgeFamily(s.resolved_model || s.model);
     let title = displayTitleFor(s);
@@ -18532,7 +19654,9 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
       wrap.appendChild(buildSessionButton(s, hasKids, isCollapsed, kids.length));
       if (hasKids && !isCollapsed && depth < 4) {
         const childBox = document.createElement("div");
-        childBox.className = "tree-children";
+        const parentTier = normalizeSidebarTier(s.role);
+        childBox.className = "tree-children tier-guide-" + parentTier;
+        childBox.dataset.parentTier = parentTier;
         for (const c of kids) {
           childBox.appendChild(renderNode(c, depth + 1));
         }
@@ -19027,7 +20151,7 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
 
   function updateHeader(meta) {
     if (!meta || state.view !== "threads") {
-      closeHdrMoreMenu();
+      closeAllSlimPopovers();
       el.threadHeader.style.display = "none";
       if (el.threadRoutingBanner) el.threadRoutingBanner.classList.remove("show");
       syncComposerFailoverBanner(null);
@@ -19124,7 +20248,7 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
     }
 
     const prInfo = prPillData(meta.pr);
-    if (prInfo && meta.pr && meta.pr.url && tagVisible("pr")) {
+    if (prInfo && shouldShowInlinePrPill(meta, tagVisible("pr"))) {
       el.hdrPr.style.display = "inline-flex";
       el.hdrPr.className = "pr-pill " + prInfo.cls;
       el.hdrPr.href = meta.pr.url;
@@ -19177,16 +20301,18 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
       }
     }
     if (el.hdrMoreWrap) {
-      el.hdrMoreWrap.style.display = meta.cwd ? "inline-flex" : "none";
-      if (!meta.cwd) closeHdrMoreMenu();
+      el.hdrMoreWrap.style.display = "inline-flex";
+    }
+    if (el.hdrHandoffBtn) {
+      el.hdrHandoffBtn.style.display = meta.cwd ? "" : "none";
     }
     el.hdrPinBtn.style.display = "inline-flex";
     el.hdrPinBtn.classList.toggle("active", isPinned);
-    el.hdrPinBtn.innerHTML = PIN_SVG;
+    el.hdrPinBtn.innerHTML = PIN_SVG + "<span>" + (isPinned ? "Unpin thread" : "Pin thread") + "</span>";
     el.hdrPinBtn.title = isPinned ? "Unpin thread" : "Pin thread";
     el.hdrArchiveBtn.style.display = "inline-flex";
     el.hdrArchiveBtn.classList.toggle("active", isArchived);
-    el.hdrArchiveBtn.innerHTML = ARCHIVE_SVG;
+    el.hdrArchiveBtn.innerHTML = ARCHIVE_SVG + "<span>" + (isArchived ? "Unarchive thread" : "Archive thread") + "</span>";
     el.hdrArchiveBtn.title = isArchived ? "Unarchive thread" : "Archive thread";
 
     if (meta.session_id) {
@@ -19233,6 +20359,17 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
         el.hdrContext.style.display = "none";
       }
     }
+    if (el.hdrContextInline) {
+      if (ctxUsed > 0 && ctxWin > 0 && shouldShowInlineContextPct(ctxPct)) {
+        const compactAt = Math.max(50, Math.min(95, Number(state.autoCompactThresholdPct || 75)));
+        el.hdrContextInline.style.display = "inline-flex";
+        el.hdrContextInline.textContent = ctxPct.toFixed(ctxPct >= 10 ? 0 : 1) + "% ctx";
+        el.hdrContextInline.className = "metric-chip ctx hdr-ctx-inline" + (ctxPct >= compactAt ? " danger" : " warn");
+        el.hdrContextInline.title = el.hdrContext ? el.hdrContext.title : (ctxPct.toFixed(0) + "% context used");
+      } else {
+        el.hdrContextInline.style.display = "none";
+      }
+    }
     const cMode = sessionCostMode(meta);
     const showCacheTokens = st.total_tokens > 0 || st.est_cost_usd > 0 || cMode === "local";
     const showCost = showCacheTokens || (cMode === "plan" && Number(st.cloud_total_weekly_pct || 0) > 0);
@@ -19274,10 +20411,10 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
     const isBlocked = status === "blocked" || status === "needs_input";
     el.hdrDot.className = "status-dot " + status;
     if (el.hdrStatus) {
-      el.hdrStatus.className = "status-pill" + (isBlocked ? " blocked" : (status === "partial" ? " partial" : ""));
+      el.hdrStatus.className = "status-pill hdr-telemetry-trigger" + (isBlocked ? " blocked" : (status === "partial" ? " partial" : ""));
       el.hdrStatus.title = isBlocked
         ? (meta.blocker_summary || "Blocked — waiting on parent/user input")
-        : (status === "partial" ? "Reached MaxTurns limit with wrap-up summary" : "");
+        : (status === "partial" ? "Reached MaxTurns limit with wrap-up summary" : "Click for thread telemetry");
     }
     el.hdrStatusText.textContent = isBlocked
       ? (status === "needs_input" ? "Blocked · Needs input" : "Blocked")
@@ -19291,18 +20428,13 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
         el.hdrStopBtn.disabled = state.stopInFlight;
         el.hdrStopBtn.innerHTML = state.stopInFlight ? "Stopping..." : "&#9632; Stop";
         el.hdrStopBtn.title = "Stop running agent process";
-        el.composerStopBtn.style.display = "inline-flex";
-        el.composerStopBtn.disabled = state.stopInFlight;
-        el.composerStopBtn.innerHTML = state.stopInFlight ? "Stopping..." : "&#9632; Stop";
       } else {
         el.hdrStopBtn.disabled = true;
         el.hdrStopBtn.innerHTML = "&#9632; Stop";
         el.hdrStopBtn.title = "External Claude Desktop/CLI session — stop it in its own window";
-        el.composerStopBtn.style.display = "none";
       }
     } else {
       el.hdrStopBtn.style.display = "none";
-      el.composerStopBtn.style.display = "none";
     }
 
     const busy = status === "running" || state.replyInFlight;
@@ -19313,7 +20445,6 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
       // Bridge strip owns the composer right now — keep it usable regardless of thread state.
       el.replyInput.disabled = false;
       el.replySend.disabled = false;
-      el.replySend.textContent = composerBridge.mode === "dispatch" ? "Dispatch" : "Send Memo";
     }
     el.replyModel.disabled = busy || !canReply;
     el.replyEffort.disabled = busy || !canReply;
@@ -19326,13 +20457,14 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
     }
     if (el.attachImgBtn) el.attachImgBtn.disabled = !canReply;
     if (el.composerMobileImgBtn) el.composerMobileImgBtn.disabled = !canReply;
-    if (composerBridge.active) {
-      el.replySend.textContent = composerBridge.mode === "dispatch" ? "Dispatch" : "Send Memo";
-      el.replySend.classList.remove("queue-mode");
-    } else {
-      el.replySend.textContent = (busy && canReply) ? "Queue" : "Send";
-      el.replySend.classList.toggle("queue-mode", Boolean(busy && canReply));
-    }
+    syncComposerActionMorph({
+      isStreaming: busy,
+      canStop: Boolean(status === "running" && meta.can_stop),
+      canReply: canReply,
+      bridgeActive: Boolean(composerBridge.active),
+      bridgeMode: composerBridge.mode,
+      stopInFlight: Boolean(state.stopInFlight),
+    });
     if (!canReply) {
       if (meta.source === "antigravity") {
         el.replyInput.placeholder = "Live Antigravity IDE transcript (read-only) — reply in Antigravity IDE or spawn a Neon agent via + New Agent.";
@@ -19554,6 +20686,7 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
         el.replyCwd.value = "";
         el.replyCwd.disabled = true;
       }
+      syncCwdChipUi("");
       updateComposerOptsSummary();
       return;
     }
@@ -19561,6 +20694,7 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
       el.replyCwd.value = meta.cwd || "";
       state.lastCwdSyncId = meta.id + "|" + (meta.cwd || "");
     }
+    syncCwdChipUi(el.replyCwd ? el.replyCwd.value : (meta.cwd || ""));
     if (el.replyPermMode && document.activeElement !== el.replyPermMode) {
       const permKey = meta.id + "|" + (meta.permission_mode || "");
       if (state.lastPermModeSyncId !== permKey) {
@@ -23719,7 +24853,8 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
     }
     state.sseForId = null;
     state.sseConnected = false;
-    if (el.streamHintText) el.streamHintText.textContent = "Polling every 1.2s";
+    // Quiet when intentionally disconnected (no active stream); badge appears on reconnect errors.
+    syncComposerSseBadge(true, "");
   }
 
   const SESSION_CACHE_MAX = 12;
@@ -23851,12 +24986,12 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
     src.onopen = function () {
       if (state.sseSource !== src) return;
       state.sseConnected = true;
-      if (el.streamHintText) el.streamHintText.textContent = "Live SSE stream";
+      syncComposerSseBadge(true, "Live SSE stream");
     };
     src.addEventListener("items", function (ev) {
       if (state.sseSource !== src || state.activeId !== id) return;
       state.sseConnected = true;
-      if (el.streamHintText) el.streamHintText.textContent = "Live SSE stream";
+      syncComposerSseBadge(true, "Live SSE stream");
       try {
         const data = JSON.parse(ev.data);
         consumeSessionPayload(data, false);
@@ -23865,14 +25000,14 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
     src.onerror = function () {
       if (state.sseSource !== src) return;
       state.sseConnected = false;
-      if (el.streamHintText) el.streamHintText.textContent = "Polling fallback";
+      syncComposerSseBadge(false, "Reconnecting\u2026");
     };
   }
 
   async function selectSession(id) {
     if (!id) return;
     if (chatChromeAutoHide) chatChromeAutoHide.reset("thread-switch");
-    closeHdrMoreMenu();
+    closeAllSlimPopovers();
     closeQuickAddDirBar();
     renderApprovalBanner(null);
     disconnectStream();
@@ -23911,9 +25046,7 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
       state.loadingSessionId = null;
       renderSidebar();
       consumeSessionPayload(cached, true, { fromCache: true });
-      if (el.streamHintText) {
-        el.streamHintText.innerHTML = '<span class="wd-spinner wd-spinner-sm" aria-hidden="true"></span> Syncing\u2026';
-      }
+      syncComposerSseBadge(false, "Syncing\u2026", '<span class="wd-spinner wd-spinner-sm" aria-hidden="true"></span> Syncing\u2026');
       await pollActive(false, { fromSelect: true });
     } else {
       state.loadingSessionId = id;
@@ -23935,8 +25068,8 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
       }
     }
     if (state.activeId !== id || state.activeCouncilId) return;
-    if (el.streamHintText && !state.sseConnected) {
-      el.streamHintText.textContent = "Polling every 1.2s";
+    if (!state.sseConnected) {
+      syncComposerSseBadge(false, "Reconnecting\u2026");
     }
     if (state.drawerOpen && state.drawerTab === "changes") {
       fetchSessionDiff();
@@ -28241,6 +29374,28 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
     el.replyInput.style.height = "auto";
     el.replyInput.style.height = Math.min(el.replyInput.scrollHeight, 160) + "px";
     updateComposerAcOnInput();
+    if (state.activeCouncil) {
+      const cRun = state.activeCouncil.status === "running";
+      syncComposerActionMorph({
+        isStreaming: cRun || Boolean(state.replyInFlight),
+        canStop: cRun,
+        canReply: true,
+        bridgeActive: Boolean(composerBridge.active),
+        bridgeMode: composerBridge.mode,
+        stopInFlight: Boolean(state.stopInFlight),
+      });
+    } else if (state.activeMeta) {
+      const m = state.activeMeta;
+      const busy = m.status === "running" || Boolean(state.replyInFlight);
+      syncComposerActionMorph({
+        isStreaming: busy,
+        canStop: Boolean(m.status === "running" && m.can_stop),
+        canReply: Boolean(m.can_reply),
+        bridgeActive: Boolean(composerBridge.active),
+        bridgeMode: composerBridge.mode,
+        stopInFlight: Boolean(state.stopInFlight),
+      });
+    }
   });
 
   el.replyInput.addEventListener("click", function () {
@@ -28651,16 +29806,14 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
       closeHdrMoreMenu();
       return;
     }
+    closeAllSlimPopovers("more");
     state.hdrMoreOpen = true;
+    el.hdrMoreMenu.style.left = "";
+    el.hdrMoreMenu.style.top = "";
     el.hdrMoreMenu.classList.add("open");
     el.hdrMoreBtn.classList.add("active");
     el.hdrMoreBtn.setAttribute("aria-expanded", "true");
-    const rect = el.hdrMoreBtn.getBoundingClientRect();
-    const menuWidth = el.hdrMoreMenu.offsetWidth || 204;
-    const left = Math.max(8, Math.min(window.innerWidth - menuWidth - 8, rect.right - menuWidth));
-    const top = Math.min(window.innerHeight - 60, rect.bottom + 5);
-    el.hdrMoreMenu.style.left = left + "px";
-    el.hdrMoreMenu.style.top = top + "px";
+    if (chatChromeAutoHide && chatChromeAutoHide.notifyGuard) chatChromeAutoHide.notifyGuard();
   }
 
   if (el.hdrMoreBtn) {
@@ -31014,6 +32167,7 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
       el.replyCwd.value = c.cwd || state.defaultCwd || "";
       el.replyCwd.disabled = true;
     }
+    syncCwdChipUi(c.cwd || state.defaultCwd || "");
     if (el.hdrProjectBtn) {
       const cProj = c.project_id ? (state.projects || []).find(function (p) { return p.id === c.project_id; }) : null;
       el.hdrProjectBtn.style.display = "inline-flex";
@@ -31030,33 +32184,39 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
     el.hdrDrawerBtn.style.display = "none";
     if (el.hdrUndoBtn) el.hdrUndoBtn.style.display = "none";
     if (el.hdrCompactBtn) el.hdrCompactBtn.style.display = "none";
-    if (el.hdrMoreWrap) el.hdrMoreWrap.style.display = "none";
-    closeHdrMoreMenu();
+    if (el.hdrMoreWrap) el.hdrMoreWrap.style.display = "inline-flex";
+    if (el.hdrHandoffBtn) el.hdrHandoffBtn.style.display = "none";
     el.hdrPinBtn.style.display = "none";
     el.hdrArchiveBtn.style.display = "inline-flex";
     el.hdrArchiveBtn.classList.toggle("active", Boolean(c.archived));
-    el.hdrArchiveBtn.innerHTML = ARCHIVE_SVG;
+    el.hdrArchiveBtn.innerHTML = ARCHIVE_SVG + "<span>" + (c.archived ? "Unarchive council" : "Archive council") + "</span>";
     el.hdrArchiveBtn.title = c.archived ? "Unarchive council" : "Archive council";
     el.hdrWarm.style.display = "none";
     if (el.hdrContext) el.hdrContext.style.display = "none";
+    if (el.hdrContextInline) el.hdrContextInline.style.display = "none";
     el.hdrCost.style.display = "none";
     el.hdrCache.style.display = "none";
     el.hdrTokens.style.display = "none";
     if (el.hdrTokRate) el.hdrTokRate.style.display = "none";
     const running = c.status === "running";
     el.hdrDot.className = "status-dot " + (c.status === "done" ? "completed" : (c.status || "idle"));
+    if (el.hdrStatus) el.hdrStatus.className = "status-pill hdr-telemetry-trigger";
     el.hdrStatusText.textContent = c.status || "done";
     el.hdrStopBtn.style.display = running ? "inline-flex" : "none";
     el.hdrStopBtn.disabled = Boolean(state.stopInFlight);
-    el.composerStopBtn.style.display = running ? "inline-flex" : "none";
-    el.composerStopBtn.disabled = Boolean(state.stopInFlight);
     el.replyModel.disabled = true;
     el.replyEffort.disabled = true;
     if (el.replyPermMode) el.replyPermMode.disabled = true;
     el.replyInput.disabled = false;
     el.replySend.disabled = false;
-    el.replySend.textContent = running ? "Queue" : "Send";
-    el.replySend.classList.toggle("queue-mode", running);
+    syncComposerActionMorph({
+      isStreaming: running || Boolean(state.replyInFlight),
+      canStop: running,
+      canReply: true,
+      bridgeActive: Boolean(composerBridge.active),
+      bridgeMode: composerBridge.mode,
+      stopInFlight: Boolean(state.stopInFlight),
+    });
     el.replyInput.placeholder = running
       ? "Alphas are deliberating — type to queue a follow-up..."
       : "Guide the Council or target an Alpha with @handle...";
@@ -31162,6 +32322,7 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
   async function selectCouncil(cid) {
     if (!cid) return;
     if (chatChromeAutoHide) chatChromeAutoHide.reset("council-switch");
+    closeAllSlimPopovers();
     closeQuickAddDirBar();
     renderApprovalBanner(null);
     disconnectStream();
@@ -31912,15 +33073,6 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
     }
   }
 
-  if (el.replyAddDirBtn) {
-    el.replyAddDirBtn.addEventListener("click", function () {
-      if (el.quickAddDirBar && el.quickAddDirBar.classList.contains("open")) {
-        closeQuickAddDirBar();
-      } else {
-        openQuickAddDirBar();
-      }
-    });
-  }
   if (el.quickAddDirClose) el.quickAddDirClose.addEventListener("click", closeQuickAddDirBar);
   if (el.quickAddDirSubmit) el.quickAddDirSubmit.addEventListener("click", submitQuickAddDir);
   if (el.quickAddDirInput) {
@@ -33170,6 +34322,7 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
     groupByInitiative: false,
     closedCollapsed: false,
     legacyExpanded: false,
+    manualExpanded: false,
     beadsItems: [],
     beadsProjectId: "",
     projectOverride: "",
@@ -33340,6 +34493,19 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
     const cli = (snap && snap.beads_cli) || {};
     if (banner) {
       banner.style.display = (cli.available === false && !cockpit.bdBannerDismissed) ? "flex" : "none";
+    }
+    const stripState = classifyCockpitStripState(snap);
+    const strip = $cid("cockpitHealthStrip");
+    const collapsed = Boolean(stripState.collapsed && !cockpit.manualExpanded);
+    if (strip) {
+      strip.classList.toggle("is-collapsed", collapsed);
+      strip.dataset.hasAlerts = stripState.hasAlerts ? "1" : "0";
+    }
+    const expandBtn = $cid("cockpitExpandBtn");
+    if (expandBtn) {
+      expandBtn.setAttribute("aria-expanded", collapsed ? "false" : "true");
+      expandBtn.title = collapsed ? "Expand pack health details" : "Collapse pack health strip";
+      expandBtn.style.display = stripState.hasAlerts ? "none" : "inline-flex";
     }
   }
 
@@ -35398,8 +36564,18 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
   function wireCockpitAndBeads() {
     const badge = $cid("cockpitHealthBadge");
     if (badge) badge.addEventListener("click", function () {
+      const strip = $cid("cockpitHealthStrip");
+      if (strip && strip.classList.contains("is-collapsed")) {
+        cockpit.manualExpanded = true;
+        renderCockpitStrip(cockpit.snapshot);
+      }
       fetchCockpitHealth();
       if (state.view === "tasks") fetchBeadsList();
+    });
+    const expandBtn = $cid("cockpitExpandBtn");
+    if (expandBtn) expandBtn.addEventListener("click", function () {
+      cockpit.manualExpanded = !cockpit.manualExpanded;
+      renderCockpitStrip(cockpit.snapshot);
     });
     const blockedPill = $cid("cockpitBlockedPill");
     if (blockedPill) blockedPill.addEventListener("click", function () {
