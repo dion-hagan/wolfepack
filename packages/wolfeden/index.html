@@ -12521,7 +12521,9 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
     el.hdrDrawerBtn.style.display = "inline-flex";
     if (el.hdrUndoBtn) {
       el.hdrUndoBtn.style.display = "inline-flex";
-      if (window._refreshUndoCount && meta && meta.id) window._refreshUndoCount(meta.id);
+      if (window._refreshUndoCount && meta && meta.id) {
+        window._refreshUndoCount(meta.id, { status: meta.status });
+      }
     }
     el.hdrDrawerBtn.classList.toggle("active", state.drawerOpen);
     const canCompact = Boolean(meta.cwd && meta.source !== "antigravity" && (meta.source !== "claude" || meta.session_id));
@@ -24363,17 +24365,48 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
     const undoDiffPane = document.getElementById("undoDiffPane");
     const undoErr = document.getElementById("undoError");
     let undoSessionId = null;
+    const UNDO_COUNT_TTL_MS = 15000;
+    let undoCountState = { sid: null, at: 0, count: 0, inFlightSid: null, lastStatus: null };
 
-    window._refreshUndoCount = async function (sid) {
+    function _renderUndoCount(cnt) {
+      if (!el.hdrUndoCount) return;
+      el.hdrUndoCount.textContent = String(cnt);
+      el.hdrUndoCount.style.display = cnt > 0 ? "inline-flex" : "none";
+    }
+
+    window._refreshUndoCount = async function (sid, opts) {
       if (!sid || !el.hdrUndoCount) return;
+      const force = Boolean(opts && opts.force);
+      const status = (opts && typeof opts.status === "string") ? opts.status : null;
+      const nowMs = Date.now();
+      const sameSid = undoCountState.sid === sid;
+      const finishedRun = Boolean(
+        sameSid && undoCountState.lastStatus === "running" && status && status !== "running"
+      );
+      if (!sameSid) {
+        undoCountState = { sid: sid, at: 0, count: 0, inFlightSid: null, lastStatus: status };
+        _renderUndoCount(0);
+      } else {
+        if (status !== null) undoCountState.lastStatus = status;
+        if (!force && !finishedRun) {
+          if (undoCountState.inFlightSid === sid) return;
+          if (undoCountState.at > 0 && (nowMs - undoCountState.at) < UNDO_COUNT_TTL_MS) return;
+        }
+      }
+      undoCountState.inFlightSid = sid;
       try {
         const res = await fetch("/api/sessions/" + encodeURIComponent(sid) + "/checkpoints");
         if (!res.ok) return;
         const data = await res.json();
         const cnt = (data.checkpoints || []).length;
-        el.hdrUndoCount.textContent = String(cnt);
-        el.hdrUndoCount.style.display = cnt > 0 ? "inline-flex" : "none";
-      } catch (_) {}
+        if (undoCountState.sid !== sid) return;
+        undoCountState.at = Date.now();
+        undoCountState.count = cnt;
+        _renderUndoCount(cnt);
+      } catch (_) {
+      } finally {
+        if (undoCountState.inFlightSid === sid) undoCountState.inFlightSid = null;
+      }
     };
 
     async function loadCheckpointDiff(sid, cpId) {
@@ -24424,10 +24457,14 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
       const res = await fetch("/api/sessions/" + encodeURIComponent(sid) + "/checkpoints");
       const data = await res.json().catch(function () { return {}; });
       const cps = Array.isArray(data.checkpoints) ? data.checkpoints : [];
-      if (el.hdrUndoCount) {
-        el.hdrUndoCount.textContent = String(cps.length);
-        el.hdrUndoCount.style.display = cps.length > 0 ? "inline-flex" : "none";
-      }
+      undoCountState = {
+        sid: sid,
+        at: Date.now(),
+        count: cps.length,
+        inFlightSid: null,
+        lastStatus: undoCountState.sid === sid ? undoCountState.lastStatus : null,
+      };
+      _renderUndoCount(cps.length);
       if (!cps.length) {
         undoList.innerHTML = '<div style="font-size:12px;color:var(--muted)">No checkpoints yet for this thread. Checkpoints are captured automatically before every turn in Git workspaces, or click <strong>+ Save Checkpoint</strong>.</div>';
         undoDiffPane.innerHTML = '<div style="font-size:12.5px;color:var(--muted)">Nothing to roll back yet.</div>';

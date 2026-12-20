@@ -249,6 +249,178 @@ class TestListSessionsSingleflight(unittest.TestCase):
             self.assertEqual(r[0]["id"], "harness:one")
 
 
+class TestHarnessEntryCache(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = pathlib.Path(self._tmp.name)
+        self.runs_dir = self.tmp / "runs"
+        self.runs_dir.mkdir(parents=True, exist_ok=True)
+        self._orig_all_runs = _server._all_runs_dirs
+        _server._all_runs_dirs = lambda: [self.runs_dir]
+        with _server._HARNESS_ENTRY_CACHE_LOCK:
+            _server._HARNESS_ENTRY_CACHE.clear()
+
+    def tearDown(self):
+        _server._all_runs_dirs = self._orig_all_runs
+        with _server._HARNESS_ENTRY_CACHE_LOCK:
+            _server._HARNESS_ENTRY_CACHE.clear()
+        self._tmp.cleanup()
+
+    def _write_run(self, run_id, *, status="done", label="task", text="hello"):
+        meta_path = self.runs_dir / f"{run_id}.meta.json"
+        ev_path = self.runs_dir / f"{run_id}.events.jsonl"
+        meta = {
+            "run_id": run_id,
+            "status": status,
+            "label": label,
+            "model": "deepseek",
+            "cwd": str(self.tmp),
+            "started_at": "2026-12-19T00:00:00Z",
+            "updated_at": "2026-12-19T00:01:00Z",
+            "exit_code": 0 if status != "running" else None,
+        }
+        meta_path.write_text(json.dumps(meta), encoding="utf-8")
+        ev_path.write_text(_jsonl([_assistant_event("m1", "deepseek/deepseek-v4.1-flash", text=text)]), encoding="utf-8")
+        return meta_path, ev_path
+
+    def test_terminal_entry_cached_invalidated_and_isolated(self):
+        meta_path, ev_path = self._write_run("run-cache-1", status="done", label="initial")
+        with mock.patch.object(_server, "_enrich_harness_entry", wraps=_server._enrich_harness_entry) as enrich_spy, \
+                mock.patch.object(_server, "_find_harness_files", wraps=_server._find_harness_files) as find_spy:
+            first = _server._list_harness_sessions()
+            second = _server._list_harness_sessions()
+            self.assertEqual(len(first), 1)
+            self.assertEqual(len(second), 1)
+            self.assertEqual(enrich_spy.call_count, 1)
+            self.assertEqual(find_spy.call_count, 0)
+
+            # Mutating returned dict (and nested containers) must not corrupt cached copy.
+            second[0]["label"] = "MUTATED"
+            second[0]["stats"]["input_tokens"] = 999999
+            second[0]["prior_session_ids"].append("bogus-sid")
+            third = _server._list_harness_sessions()
+            self.assertEqual(third[0]["label"], "initial")
+            self.assertNotEqual(third[0]["stats"]["input_tokens"], 999999)
+            self.assertEqual(third[0]["prior_session_ids"], [])
+            self.assertEqual(enrich_spy.call_count, 1)
+
+            # Modifying events file invalidates the cached entry.
+            with ev_path.open("ab") as fh:
+                fh.write((json.dumps(_assistant_event("m2", "deepseek/deepseek-v4.1-flash", inp=50, out=10, text="updated")) + "\n").encode("utf-8"))
+            fourth = _server._list_harness_sessions()
+            self.assertEqual(enrich_spy.call_count, 2)
+            self.assertEqual(fourth[0]["last_assistant_snippet"], "updated")
+
+            # Modifying meta file also invalidates the cached entry.
+            meta_obj = json.loads(meta_path.read_text(encoding="utf-8"))
+            meta_obj["label"] = "renamed-label-longer"
+            meta_path.write_text(json.dumps(meta_obj), encoding="utf-8")
+            fifth = _server._list_harness_sessions()
+            self.assertEqual(enrich_spy.call_count, 3)
+            self.assertEqual(fifth[0]["label"], "renamed-label-longer")
+
+    def test_running_entry_never_cached(self):
+        self._write_run("run-live-1", status="running", label="still going")
+        with mock.patch.object(_server, "_enrich_harness_entry", wraps=_server._enrich_harness_entry) as enrich_spy:
+            _server._list_harness_sessions()
+            _server._list_harness_sessions()
+            self.assertEqual(enrich_spy.call_count, 2)
+
+
+class TestSpendGuardSingleflightAndReuse(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = pathlib.Path(self._tmp.name)
+        self._saved_cfg = _server.WOLFEDEN_CONFIG_PATH
+        _server.WOLFEDEN_CONFIG_PATH = self.tmp / "wolfeden.json"
+        _server.WOLFEDEN_CONFIG_PATH.write_text(json.dumps({
+            "claude_daily_limit_usd": 40.0,
+            "claude_weekly_limit_usd": 200.0,
+            "antigravity_weekly_limit_usd": 500.0,
+            "codex_weekly_limit_usd": 250.0,
+        }), encoding="utf-8")
+        _server._invalidate_spend_guard_cache()
+
+    def tearDown(self):
+        _server.WOLFEDEN_CONFIG_PATH = self._saved_cfg
+        _server._invalidate_spend_guard_cache()
+        self._tmp.cleanup()
+
+    def test_concurrent_expired_cache_coalesces_to_single_compute(self):
+        calls = 0
+        calls_lock = threading.Lock()
+        barrier = threading.Barrier(8)
+
+        def fake_compute(**kwargs):
+            nonlocal calls
+            with calls_lock:
+                calls += 1
+            time.sleep(0.12)
+            out = {
+                "manual_low_spend": False,
+                "maintenance_cfg": False,
+                "auto_switch": True,
+                "daily_limit_usd": 40.0,
+                "weekly_limit_usd": 200.0,
+                "antigravity_weekly_limit_usd": 500.0,
+                "codex_weekly_limit_usd": 250.0,
+            }
+            with _server._SPEND_GUARD_LOCK:
+                _server._SPEND_GUARD_CACHE["ts"] = kwargs["now"]
+                _server._SPEND_GUARD_CACHE["data"] = dict(out)
+            return out
+
+        results = []
+        res_lock = threading.Lock()
+
+        def worker():
+            barrier.wait()
+            res = _server._compute_spend_guard()
+            with res_lock:
+                results.append(res)
+
+        with mock.patch.object(_server, "_compute_spend_guard_unlocked", side_effect=fake_compute):
+            threads = [threading.Thread(target=worker) for _ in range(8)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=5)
+
+        self.assertEqual(len(results), 8)
+        self.assertEqual(calls, 1)
+
+    def test_reuses_passed_sessions_without_rescanning(self):
+        fake_h = [{"id": "harness:r1", "run_id": "r1", "source": "harness", "status": "done", "updated_at": "2026-12-19T00:00:00Z"}]
+        fake_agy = [{"id": "agy:a1", "source": "antigravity", "status": "idle", "updated_at": "2026-12-19T00:00:00Z"}]
+        with mock.patch.object(_server, "_list_harness_sessions", side_effect=AssertionError("should not rescan harness")), \
+                mock.patch.object(_server._agy_store, "list_antigravity_sessions", side_effect=AssertionError("should not rescan agy")), \
+                mock.patch.object(_server, "_fetch_claude_code_quota", return_value={"live_available": False}), \
+                mock.patch.object(_server, "_list_claude_sessions", return_value=[]):
+            sg = _server._compute_spend_guard(
+                force=True,
+                harness_sessions=fake_h,
+                agy_sessions=fake_agy,
+            )
+        self.assertEqual(sg["daily_limit_usd"], 40.0)
+        self.assertEqual(sg["weekly_limit_usd"], 200.0)
+
+    def test_cap_change_bypasses_cache(self):
+        fake_h = []
+        fake_agy = []
+        with mock.patch.object(_server, "_fetch_claude_code_quota", return_value={"live_available": False}), \
+                mock.patch.object(_server, "_list_claude_sessions", return_value=[]):
+            sg1 = _server._compute_spend_guard(harness_sessions=fake_h, agy_sessions=fake_agy)
+            self.assertEqual(sg1["antigravity_weekly_limit_usd"], 500.0)
+            _server.WOLFEDEN_CONFIG_PATH.write_text(json.dumps({
+                "claude_daily_limit_usd": 40.0,
+                "claude_weekly_limit_usd": 200.0,
+                "antigravity_weekly_limit_usd": 777.0,
+                "codex_weekly_limit_usd": 250.0,
+            }), encoding="utf-8")
+            sg2 = _server._compute_spend_guard(harness_sessions=fake_h, agy_sessions=fake_agy)
+            self.assertEqual(sg2["antigravity_weekly_limit_usd"], 777.0)
+
+
 class TestFrontendLoadingAndCacheHooks(unittest.TestCase):
     def test_index_html_contains_spinners_cache_abort_and_poll_guards(self):
         html = (WOLFEDEN_DIR / "index.html").read_text(encoding="utf-8")
@@ -264,6 +436,9 @@ class TestFrontendLoadingAndCacheHooks(unittest.TestCase):
             "loadingSessionId",
             "data-retry-session",
             "fromCache: true",
+            "UNDO_COUNT_TTL_MS",
+            "undoCountState",
+            "inFlightSid",
         ):
             self.assertIn(needle, html, f"missing expected UI perf/loading hook: {needle}")
 

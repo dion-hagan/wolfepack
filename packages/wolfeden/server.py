@@ -825,6 +825,7 @@ def _strip_nul_bytes(text):
 
 
 _SPEND_GUARD_LOCK = threading.Lock()
+_SPEND_GUARD_COMPUTE_LOCK = threading.Lock()
 _SPEND_GUARD_CACHE = {"ts": 0.0, "data": None}
 WOLFEDEN_CLAUDE_QUOTA_PATH = pathlib.Path.home() / ".claude" / "wolfeden-claude-quota.json"
 CLAUDE_DESKTOP_USAGE_MAX_AGE_SECONDS = 6 * 3600
@@ -5491,12 +5492,13 @@ def _reconcile_harness_status(meta_dict, events_path=None, *, canonical_id=None,
     return "running"
 
 
-def _enrich_harness_entry(meta, key):
+def _enrich_harness_entry(meta, key, events_path=None):
     meta_dict = dict(meta)
     run_id = meta_dict.get("run_id") or key
     canonical_id = "harness:%s" % run_id
     warm_info = _WARM_POOL.info(canonical_id)
-    _, events_path = _find_harness_files(run_id)
+    if events_path is None:
+        _, events_path = _find_harness_files(run_id)
     status = _reconcile_harness_status(meta_dict, events_path, canonical_id=canonical_id, warm_info=warm_info)
     session_id = meta_dict.get("session_id") or None
     cwd = meta_dict.get("cwd") or None
@@ -5640,24 +5642,85 @@ def _enrich_harness_entry(meta, key):
     return out
 
 
+_HARNESS_ENTRY_CACHE_LOCK = threading.Lock()
+_HARNESS_ENTRY_CACHE = {}  # meta_path_str -> (sig_tuple, git_branch, cached_entry_dict)
+_HARNESS_ENTRY_CACHE_MAX = 2048
+
+
+def _clone_harness_entry(entry):
+    out = dict(entry)
+    if isinstance(entry.get("stats"), dict):
+        out["stats"] = dict(entry["stats"])
+    if isinstance(entry.get("prior_session_ids"), list):
+        out["prior_session_ids"] = list(entry["prior_session_ids"])
+    if isinstance(entry.get("usage"), dict):
+        out["usage"] = copy.deepcopy(entry["usage"])
+    return out
+
+
 def _list_harness_sessions():
     sessions = []
     seen = set()
+    has_api_key = bool(os.environ.get("ANTHROPIC_API_KEY"))
     for rdir in _all_runs_dirs():
         if not rdir.is_dir():
             continue
         for path in rdir.glob("*.meta.json"):
+            path_key = str(path)
+            try:
+                meta_st = path.stat()
+            except OSError:
+                continue
+            meta_sig = (meta_st.st_mtime_ns, meta_st.st_size)
+            stem_run_id = path.name[: -len(".meta.json")]
+            ev_path = rdir / (stem_run_id + ".events.jsonl")
+            try:
+                ev_st = ev_path.stat()
+                ev_path_resolved = ev_path
+                ev_sig = (ev_st.st_mtime_ns, ev_st.st_size)
+            except OSError:
+                ev_path_resolved = None
+                ev_sig = (0, 0)
+            sig = (meta_sig, ev_sig, has_api_key)
+            with _HARNESS_ENTRY_CACHE_LOCK:
+                cached = _HARNESS_ENTRY_CACHE.get(path_key)
+            if cached is not None and cached[0] == sig:
+                _cached_sig, cached_branch, cached_entry = cached
+                cached_run_id = cached_entry["run_id"]
+                if (
+                    cached_run_id not in seen
+                    and _WARM_POOL.info(cached_entry["id"]) is None
+                    and _git_branch_for(cached_entry.get("cwd"))[1] == cached_branch
+                ):
+                    seen.add(cached_run_id)
+                    sessions.append(_clone_harness_entry(cached_entry))
+                    continue
+                if cached_run_id in seen:
+                    continue
             try:
                 meta = json.loads(path.read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 continue
             if not isinstance(meta, dict):
                 continue
-            run_id = meta.get("run_id") or path.name[: -len(".meta.json")]
+            run_id = meta.get("run_id") or stem_run_id
             if run_id in seen:
                 continue
             seen.add(run_id)
-            sessions.append(_enrich_harness_entry(meta, run_id))
+            ev_for_run = ev_path_resolved if run_id == stem_run_id else None
+            entry = _enrich_harness_entry(meta, run_id, events_path=ev_for_run)
+            if (
+                run_id == stem_run_id
+                and str(meta.get("status") or "").strip().lower() != "running"
+                and entry.get("status") != "running"
+                and not entry.get("is_warm")
+            ):
+                branch_val = _git_branch_for(entry.get("cwd"))[1]
+                with _HARNESS_ENTRY_CACHE_LOCK:
+                    if len(_HARNESS_ENTRY_CACHE) >= _HARNESS_ENTRY_CACHE_MAX:
+                        _HARNESS_ENTRY_CACHE.pop(next(iter(_HARNESS_ENTRY_CACHE)))
+                    _HARNESS_ENTRY_CACHE[path_key] = (sig, branch_val, _clone_harness_entry(entry))
+            sessions.append(entry)
     return sessions
 
 
@@ -7363,7 +7426,7 @@ def _list_sessions_uncached():
     for s in sessions:
         _attach_git_pr(s)
 
-    sg = _compute_spend_guard()
+    sg = _compute_spend_guard(harness_sessions=harness_sessions, agy_sessions=agy_sessions)
     _differentiate_alphas(sessions)
     cfg = _read_wolfeden_config()
     custom_titles = _clean_custom_titles(cfg.get("custom_titles"))
@@ -7709,7 +7772,7 @@ def _model_family(model_label):
     return "unknown"
 
 
-def _compute_usage_report(window="7d"):
+def _compute_usage_report(window="7d", harness_sessions=None):
     """Aggregate cost, tokens, cache hits, actual API overage, daily trends, and active threads."""
     now = _utcnow()
     now_epoch = now.timestamp()
@@ -7790,7 +7853,7 @@ def _compute_usage_report(window="7d"):
     direct_api_events = 0
 
     # 1) Harness / packrun thread counts + optional CCR ground-truth OpenRouter/local totals
-    harness_sessions = _list_harness_sessions()
+    harness_sessions = list(harness_sessions) if harness_sessions is not None else _list_harness_sessions()
     harness_filtered = []
     harness_threads_by_model = {}
     for s in harness_sessions:
@@ -8764,7 +8827,15 @@ def _return_from_failover(handoff_back=False):
         return {"ok": True, "handoff_session_id": handoff_sid, **new_state}
 
 
-def _compute_spend_guard(cfg=None, usage_24h=None, usage_7d=None, now_epoch=None, force=False):
+def _compute_spend_guard(
+    cfg=None,
+    usage_24h=None,
+    usage_7d=None,
+    now_epoch=None,
+    force=False,
+    harness_sessions=None,
+    agy_sessions=None,
+):
     """Compute Claude quota %, 95% warning, auto Alpha-gated Low-Spend switch, and maintenance flag."""
     if cfg is None:
         cfg = _read_wolfeden_config()
@@ -8781,7 +8852,8 @@ def _compute_spend_guard(cfg=None, usage_24h=None, usage_7d=None, now_epoch=None
     weekly_limit = _safe_limit(cfg.get("claude_weekly_limit_usd", DEFAULT_CLAUDE_WEEKLY_LIMIT_USD), DEFAULT_CLAUDE_WEEKLY_LIMIT_USD)
     agy_weekly_limit, _ = _weekly_limit_for_platform("antigravity", cfg=cfg)
     codex_weekly_limit, _ = _weekly_limit_for_platform("codex", cfg=cfg)
-    if not force and usage_24h is None and usage_7d is None:
+
+    def _cached_guard_if_valid():
         with _SPEND_GUARD_LOCK:
             cached_ts = _SPEND_GUARD_CACHE["ts"]
             cached_data = _SPEND_GUARD_CACHE["data"]
@@ -8797,9 +8869,75 @@ def _compute_spend_guard(cfg=None, usage_24h=None, usage_7d=None, now_epoch=None
                 and round(float(cached_data.get("codex_weekly_limit_usd") or 0.0), 2) == round(codex_weekly_limit, 2)
             ):
                 return dict(cached_data)
+        return None
 
-    u24 = usage_24h if usage_24h is not None else _compute_usage_report("24h")
-    u7 = usage_7d if usage_7d is not None else _compute_usage_report("7d")
+    use_cache = usage_24h is None and usage_7d is None
+    if not force and use_cache:
+        hit = _cached_guard_if_valid()
+        if hit is not None:
+            return hit
+
+    compute_lock = _SPEND_GUARD_COMPUTE_LOCK if use_cache else None
+    if compute_lock is not None:
+        compute_lock.acquire()
+    try:
+        if not force and use_cache:
+            hit = _cached_guard_if_valid()
+            if hit is not None:
+                return hit
+
+        return _compute_spend_guard_unlocked(
+            cfg=cfg,
+            usage_24h=usage_24h,
+            usage_7d=usage_7d,
+            now=now,
+            now_epoch=now_epoch,
+            force=force,
+            daily_limit=daily_limit,
+            weekly_limit=weekly_limit,
+            agy_weekly_limit=agy_weekly_limit,
+            codex_weekly_limit=codex_weekly_limit,
+            harness_sessions=harness_sessions,
+            agy_sessions=agy_sessions,
+        )
+    finally:
+        if compute_lock is not None:
+            compute_lock.release()
+
+
+def _compute_spend_guard_unlocked(
+    *,
+    cfg,
+    usage_24h,
+    usage_7d,
+    now,
+    now_epoch,
+    force,
+    daily_limit,
+    weekly_limit,
+    agy_weekly_limit,
+    codex_weekly_limit,
+    harness_sessions=None,
+    agy_sessions=None,
+):
+    h_sessions = None
+    if usage_24h is None or usage_7d is None:
+        if harness_sessions is not None:
+            h_sessions = list(harness_sessions)
+        else:
+            try:
+                h_sessions = _list_harness_sessions()
+            except Exception:
+                h_sessions = []
+
+    def _call_usage(win):
+        try:
+            return _compute_usage_report(win, harness_sessions=h_sessions)
+        except TypeError:
+            return _compute_usage_report(win)
+
+    u24 = usage_24h if usage_24h is not None else _call_usage("24h")
+    u7 = usage_7d if usage_7d is not None else _call_usage("7d")
     daily_usd = float((u24.get("summary") or {}).get("claude_api_equiv_usd") or 0.0)
     weekly_usd = float((u7.get("summary") or {}).get("claude_api_equiv_usd") or 0.0)
 
@@ -8814,14 +8952,22 @@ def _compute_spend_guard(cfg=None, usage_24h=None, usage_7d=None, now_epoch=None
     extra_sessions = None
     if usage_24h is None and usage_7d is None:
         extra_sessions = []
-        try:
-            extra_sessions.extend(_agy_store.list_antigravity_sessions())
-        except Exception:
-            pass
-        try:
-            extra_sessions.extend(_list_harness_sessions())
-        except Exception:
-            pass
+        if agy_sessions is not None:
+            extra_sessions.extend(agy_sessions)
+        else:
+            try:
+                extra_sessions.extend(_agy_store.list_antigravity_sessions())
+            except Exception:
+                pass
+        if h_sessions is not None:
+            extra_sessions.extend(h_sessions)
+        elif harness_sessions is not None:
+            extra_sessions.extend(harness_sessions)
+        else:
+            try:
+                extra_sessions.extend(_list_harness_sessions())
+            except Exception:
+                pass
 
     cloud_usage = _compute_platform_cloud_usage(
         usage_24h=u24,
