@@ -91,6 +91,7 @@ SAFE_BASALT_BUILDERS_CAP = 2
 SAFE_BASALT_REVIEWERS_CAP = 2
 DEFAULT_MAX_TOTAL_ACTIVE_AGENTS = 10
 MAX_UNSAFE_BASALT_PUP_CAP = 12
+MAX_WHAT_IF_BETAS = 12
 
 DEFAULT_SPILLOVER_CHAIN = ("helium", "qwen4", "deepseek", "glm")
 DEFAULT_OPENROUTER_SPILLOVER_CHAIN = ("qwen4", "deepseek", "glm")
@@ -1858,6 +1859,42 @@ _PUP_ROLES = ("pup", "worker", "scout")
 _REVIEWER_ROLES = ("reviewer",)
 
 
+def normalize_what_if_betas(
+    what_if_betas: Any,
+    current_betas: int,
+    *,
+    max_betas: int = MAX_WHAT_IF_BETAS,
+) -> int:
+    """Validate and clamp a what-if Beta count to ``[1, max_betas]``.
+
+    When ``what_if_betas`` is None or a blank string, defaults to
+    ``min(max_betas, max(1, int(current_betas)) + 1)``.
+    """
+    cur = max(1, int(current_betas))
+    cap = max(1, int(max_betas))
+    if what_if_betas is None or (isinstance(what_if_betas, str) and not what_if_betas.strip()):
+        return min(cap, cur + 1)
+    if isinstance(what_if_betas, bool):
+        raise ValueError("what_if_betas must be a positive integer")
+    if isinstance(what_if_betas, int):
+        val = what_if_betas
+    elif isinstance(what_if_betas, float):
+        if not _is_finite(what_if_betas) or what_if_betas != int(what_if_betas):
+            raise ValueError("what_if_betas must be a positive integer")
+        val = int(what_if_betas)
+    elif isinstance(what_if_betas, str):
+        text = what_if_betas.strip()
+        try:
+            val = int(text)
+        except ValueError:
+            raise ValueError("what_if_betas must be a positive integer") from None
+    else:
+        raise ValueError("what_if_betas must be a positive integer")
+    if val < 1:
+        raise ValueError("what_if_betas must be a positive integer")
+    return min(cap, val)
+
+
 def compute_fleet_eta_context(
     *,
     sessions: Sequence[dict[str, Any]] | None = None,
@@ -1967,6 +2004,7 @@ def compute_fleet_eta_context(
     )
     if pace.get("effective_low_spend"):
         beta_parallelism = 1
+        current_betas = max(1, len(active_betas))
     else:
         beta_parallelism = max(
             1,
@@ -1976,6 +2014,7 @@ def compute_fleet_eta_context(
                 or 2
             ),
         )
+        current_betas = max(1, beta_parallelism, len(active_betas))
 
     return {
         "speed_factor": speed_factor,
@@ -1992,6 +2031,9 @@ def compute_fleet_eta_context(
         "basalt_online": bool(basalt_online),
         "allow_openrouter_spillover": allow_spillover,
         "beta_parallelism": beta_parallelism,
+        "current_betas": current_betas,
+        "default_what_if_betas": min(MAX_WHAT_IF_BETAS, current_betas + 1),
+        "max_what_if_betas": MAX_WHAT_IF_BETAS,
         "computed_at": _utc_now_iso(now),
     }
 
@@ -4135,6 +4177,7 @@ __all__ = [
     "SAFE_BASALT_REVIEWERS_CAP",
     "DEFAULT_MAX_TOTAL_ACTIVE_AGENTS",
     "MAX_UNSAFE_BASALT_PUP_CAP",
+    "MAX_WHAT_IF_BETAS",
     "DEFAULT_SPILLOVER_CHAIN",
     "ALLOWED_SPILLOVER_MODELS",
     "ALLOWED_BUILDER_SPILLOVER_POLICIES",
@@ -4156,6 +4199,7 @@ __all__ = [
     "read_fleet_audit_entries",
     "compute_worker_split",
     "compute_fleet_pace",
+    "normalize_what_if_betas",
     "compute_fleet_eta_context",
     "build_fleet_snapshot",
     "simulate_fleet_scenario",

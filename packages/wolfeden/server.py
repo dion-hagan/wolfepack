@@ -20359,6 +20359,13 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     self._json(400, {"error": "limit must be a positive integer"})
                     return
             enriched = str(query.get("enriched", [""])[0]).strip().lower() in ("1", "true", "yes")
+            try:
+                what_if_betas = _beads_store.validate_what_if_betas(
+                    query.get("what_if_betas", [None])[0]
+                )
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)})
+                return
             client = _beads_store.BeadsClient(allowed_roots=ctx["allowed_roots"])
             try:
                 res = client.list_beads(
@@ -20370,9 +20377,10 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 return
             if res.get("ok"):
                 beads_list = res.get("beads") or []
+                history_beads = None
+                fleet_ctx = None
                 if enriched or pack_id:
                     epic_titles = None
-                    history_beads = None
                     is_filtered_list = bool(ready_only or status or assignee or label)
                     if is_filtered_list:
                         # A filtered subset can drop parent epics and closed
@@ -20400,11 +20408,17 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                                 }
                     else:
                         history_beads = beads_list
+                    try:
+                        fleet_ctx = _get_fleet_planner().get_eta_context(demo_mode=DEMO_MODE)
+                    except Exception:
+                        fleet_ctx = None
                     beads_list = self._enrich_beads(
                         beads_list,
                         ctx["project_id"],
                         epic_titles=epic_titles,
                         history_beads=history_beads,
+                        what_if_betas=what_if_betas,
+                        fleet_ctx=fleet_ctx,
                     )
                 elif epic_id or initiative:
                     # Resolve epic/parent chains and initiative labels so the
@@ -20414,7 +20428,38 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     beads_list = _beads_store.filter_beads(
                         beads_list, epic_id=epic_id, initiative=initiative, pack_id=pack_id
                     )
-                res = dict(res, beads=beads_list, count=len(beads_list))
+                res_extra = {"beads": beads_list, "count": len(beads_list)}
+                if enriched:
+                    link_map = {}
+                    sessions_for_summary = []
+                    pr_states_for_summary = []
+                    if ctx["project_id"]:
+                        try:
+                            t_store = _beads_store.TaskLinkStore(
+                                ctx["project_id"], state_dir=_projects._resolve_projects_dir()
+                            )
+                            link_map = t_store.get_links()
+                        except Exception:
+                            link_map = {}
+                        try:
+                            sessions_for_summary = _list_sessions()
+                        except Exception:
+                            sessions_for_summary = []
+                        try:
+                            pr_states_for_summary = _get_pr_monitor().list_bindings()
+                        except Exception:
+                            pr_states_for_summary = []
+                    res_extra["timeline_summary"] = _beads_store.build_timeline_summary(
+                        beads_list,
+                        all_beads=history_beads,
+                        link_map=link_map,
+                        sessions=sessions_for_summary,
+                        pr_states=pr_states_for_summary,
+                        fleet_ctx=fleet_ctx,
+                        project_id=ctx["project_id"],
+                        what_if_betas=what_if_betas,
+                    )
+                res = dict(res, **res_extra)
             self._send_beads_result(res, extra={"project_id": ctx["project_id"]})
             return
         if len(parts) == 3 and parts[:2] == ["api", "beads"]:
@@ -23705,7 +23750,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             ordered.extend(other_without_beads)
         return ordered
 
-    def _enrich_single_bead_response(self, res, ctx, client):
+    def _enrich_single_bead_response(self, res, ctx, client, *, what_if_betas=None):
         """Attach best-effort sibling list, epic titles, logstat and embedded dep labels."""
         if not (res.get("ok") and isinstance(res.get("bead"), dict)):
             return res
@@ -23728,6 +23773,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             epic_titles=epic_titles,
             include_logstat=True,
             all_beads=all_beads,
+            what_if_betas=what_if_betas,
         )[0]
         deps = bead_out.get("dependencies")
         if isinstance(deps, list):
@@ -23762,6 +23808,13 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         caller = self._require_valid_caller()
         if caller is None:
             return
+        try:
+            what_if_betas = _beads_store.validate_what_if_betas(
+                query.get("what_if_betas", [None])[0]
+            )
+        except ValueError as exc:
+            self._json(400, {"error": str(exc)})
+            return
         tier = str(caller.get("tier") or "").strip().lower()
         allow_cross_project = (caller["kind"] == "human" or tier == "den_lead")
         raw_pid = str(query.get("project_id", [""])[0] or "").strip()
@@ -23777,7 +23830,9 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             except ValueError as exc:
                 self._json(400, {"error": str(exc)})
                 return
-            res = self._enrich_single_bead_response(res, ctx, client)
+            res = self._enrich_single_bead_response(
+                res, ctx, client, what_if_betas=what_if_betas
+            )
             self._send_beads_result(res, extra={"project_id": ctx["project_id"]})
             return
 
@@ -23816,7 +23871,9 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             client = _beads_store.BeadsClient(allowed_roots=cand_ctx["allowed_roots"])
             res = client.get_bead(cand_ctx["project_cwd"], bead_id)
             if res.get("ok") and isinstance(res.get("bead"), dict):
-                res = self._enrich_single_bead_response(res, cand_ctx, client)
+                res = self._enrich_single_bead_response(
+                    res, cand_ctx, client, what_if_betas=what_if_betas
+                )
                 self._send_beads_result(res, extra={"project_id": cand_ctx["project_id"]})
                 return
             code = str(res.get("code") or "")
@@ -23870,6 +23927,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         include_logstat=False,
         all_beads=None,
         history_beads=None,
+        what_if_betas=None,
+        fleet_ctx=None,
     ):
         """Attach WolfeDen thread/PR linkage, self-calibrating ETAs, plus multi-pack routing & worktree hints.
 
@@ -23878,10 +23937,11 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         ``dependents`` rollup; ``history_beads`` supplies closed-bead cycle
         history for rolling 60d winsorized p35 ETA calibration.
         """
-        try:
-            fleet_ctx = _get_fleet_planner().get_eta_context(demo_mode=DEMO_MODE)
-        except Exception:
-            fleet_ctx = None
+        if fleet_ctx is None:
+            try:
+                fleet_ctx = _get_fleet_planner().get_eta_context(demo_mode=DEMO_MODE)
+            except Exception:
+                fleet_ctx = None
         if not project_id:
             # No project fence: no link store or sessions to read. Still honour
             # the pure requests -- dependents from the sibling list, ETA, and a
@@ -23894,6 +23954,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 beads,
                 all_beads=eta_pool,
                 fleet_ctx=fleet_ctx,
+                what_if_betas=what_if_betas,
             )
             for bead in beads:
                 if not isinstance(bead, dict):
@@ -23939,6 +24000,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             all_beads=all_beads,
             fleet_ctx=fleet_ctx,
             history_beads=history_beads,
+            what_if_betas=what_if_betas,
         )
         try:
             proj = _projects.get_project(project_id)

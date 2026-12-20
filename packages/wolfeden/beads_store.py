@@ -1902,6 +1902,7 @@ class TaskLinkStore:
         include_eta: bool = True,
         fleet_ctx: dict[str, Any] | None = None,
         history_beads: Any = None,
+        what_if_betas: int | None = None,
     ) -> list[dict[str, Any]]:
         """Return copies of ``beads`` enriched with a ``wolfeden`` linkage block.
 
@@ -1970,9 +1971,11 @@ class TaskLinkStore:
                 all_beads=eta_pool,
                 link_map=link_map,
                 sessions=sessions,
+                pr_states=bindings,
                 fleet_ctx=fleet_ctx,
                 project_id=self.project_id,
                 now=now,
+                what_if_betas=what_if_betas,
             )
             for bead_copy in out:
                 bid = _bead_id_of(bead_copy)
@@ -3071,6 +3074,7 @@ ETA_REVIEW_TAIL_MINUTES = 4.0
 ETA_RUNNING_FLOOR_MINUTES = 2.0
 ETA_SAMPLE_MIN_MINUTES = 1.0
 ETA_SAMPLE_MAX_MINUTES = 240.0
+ETA_MAX_WHAT_IF_BETAS = 12
 
 _ETA_QUICK_LABELS = frozenset(
     ("trivial", "quick", "typo", "tiny", "xs", "small", "one-liner", "config", "docs")
@@ -3089,6 +3093,418 @@ def _eta_now(now: datetime.datetime | None) -> datetime.datetime:
     if now.tzinfo is None:
         return now.replace(tzinfo=datetime.timezone.utc)
     return now.astimezone(datetime.timezone.utc)
+
+
+def validate_what_if_betas(val: Any) -> int | None:
+    """Validate optional ``what_if_betas`` query/argument value.
+
+    Returns ``None`` when omitted or blank. Positive integers are clamped to
+    ``ETA_MAX_WHAT_IF_BETAS``. Rejects booleans, fractional floats, non-integer
+    strings, and values ``< 1`` with ``ValueError``.
+    """
+    if val is None or (isinstance(val, str) and not val.strip()):
+        return None
+    if isinstance(val, bool):
+        raise ValueError("what_if_betas must be a positive integer")
+    if isinstance(val, int):
+        num = val
+    elif isinstance(val, float):
+        if not math.isfinite(val) or val != int(val):
+            raise ValueError("what_if_betas must be a positive integer")
+        num = int(val)
+    elif isinstance(val, str):
+        text = val.strip()
+        try:
+            num = int(text)
+        except ValueError:
+            raise ValueError("what_if_betas must be a positive integer") from None
+    else:
+        raise ValueError("what_if_betas must be a positive integer")
+    if num < 1:
+        raise ValueError("what_if_betas must be a positive integer")
+    return min(ETA_MAX_WHAT_IF_BETAS, num)
+
+
+def compute_calibration_stats(
+    all_beads: Any,
+    *,
+    project_key: str = "",
+    baselines: dict[tuple[str, str], dict[str, Any]] | None = None,
+    link_map: dict[str, dict[str, Any]] | None = None,
+    fleet_ctx: dict[str, Any] | None = None,
+    now: datetime.datetime | None = None,
+    window_days: int = ETA_WINDOW_DAYS,
+) -> dict[str, Any]:
+    """Rolling calibration ratio (median ``actual / est``) over closed non-epic beads.
+
+    Pure: never mutates its inputs. Uses manual ``estimated_minutes`` overrides
+    when present; otherwise multiplies the per-type baseline (from ``baselines``
+    or built from ``all_beads``) by ``compute_bead_complexity_multiplier`` with
+    a 2.0m floor.
+    """
+    _ = fleet_ctx
+    now_utc = _eta_now(now)
+    cutoff = now_utc - datetime.timedelta(days=max(1, int(window_days)))
+    future_cap = now_utc + datetime.timedelta(minutes=5)
+    rows = [b for b in (all_beads if isinstance(all_beads, (list, tuple)) else []) if isinstance(b, dict)]
+    if baselines is None:
+        baselines = build_eta_baselines(
+            rows, project_key=project_key, now=now_utc, window_days=window_days
+        )
+    links = link_map if isinstance(link_map, dict) else {}
+
+    blocking_deps: dict[str, list[str]] = {}
+    dependents_count: dict[str, int] = {}
+    for row in rows:
+        rid = _bead_id_of(row)
+        if not rid:
+            continue
+        deps = [dep for dep in _bead_dep_ids(row) if dep and dep != rid]
+        blocking_deps[rid] = deps
+        for dep in deps:
+            dependents_count[dep] = dependents_count.get(dep, 0) + 1
+
+    ratios: list[float] = []
+    for bead in rows:
+        if str(bead.get("status") or "").strip().lower() not in ("closed", "done"):
+            continue
+        issue_type = extract_issue_type(bead)
+        if issue_type == "epic":
+            continue
+        started_dt = _parse_iso_utc(bead.get("started_at"))
+        closed_dt = _parse_iso_utc(bead.get("closed_at"))
+        if started_dt is None or closed_dt is None or closed_dt <= started_dt:
+            continue
+        if not (cutoff <= closed_dt <= future_cap):
+            continue
+        actual_minutes = (closed_dt - started_dt).total_seconds() / 60.0
+        if not math.isfinite(actual_minutes) or actual_minutes <= 0.0:
+            continue
+
+        bid = _bead_id_of(bead)
+        link = links.get(bid) if bid else None
+        if not isinstance(link, dict):
+            wolfeden = bead.get("wolfeden")
+            link = wolfeden.get("link") if isinstance(wolfeden, dict) else None
+        manual_est: float | None = None
+        candidates: list[Any] = []
+        if isinstance(link, dict):
+            candidates.append(link.get("estimated_minutes"))
+        candidates.append(bead.get("estimated_minutes"))
+        for raw in candidates:
+            try:
+                manual_est = validate_estimated_minutes(raw)
+            except ValueError:
+                manual_est = None
+            if manual_est is not None:
+                break
+
+        if manual_est is not None:
+            est_minutes = manual_est
+        else:
+            proj_k = str(
+                bead.get("_project_id") or bead.get("project_id") or project_key or ""
+            ).strip().lower()
+            found = baselines.get((proj_k, issue_type)) or baselines.get(("", issue_type))
+            base_min = (
+                float(found["baseline_minutes"])
+                if isinstance(found, dict) and found.get("baseline_minutes") is not None
+                else ETA_PRIORS_MINUTES.get(issue_type, ETA_DEFAULT_PRIOR_MINUTES)
+            )
+            mult, _factors = compute_bead_complexity_multiplier(
+                bead,
+                blockers_count=len(blocking_deps.get(bid, [])) if bid else 0,
+                dependents_count=dependents_count.get(bid, 0) if bid else 0,
+            )
+            est_minutes = max(2.0, base_min * mult)
+        ratios.append(actual_minutes / max(0.1, est_minutes))
+
+    if not ratios:
+        return {
+            "calibration_ratio": None,
+            "calibration_samples": 0,
+            "sample_count": 0,
+        }
+    ratios.sort()
+    mid = len(ratios) // 2
+    if len(ratios) % 2:
+        median_ratio = ratios[mid]
+    else:
+        median_ratio = (ratios[mid - 1] + ratios[mid]) / 2.0
+    return {
+        "calibration_ratio": round(median_ratio, 2),
+        "calibration_samples": len(ratios),
+        "sample_count": len(ratios),
+    }
+
+
+def _compute_dag_critical_path(
+    active_ids: list[str],
+    durations: dict[str, float],
+    active_blockers: dict[str, list[str]],
+    sort_keys: dict[str, tuple[int, str, str]],
+) -> tuple[set[str], list[str], dict[str, float]]:
+    """Cycle-safe forward/backward DAG critical-path analysis.
+
+    Returns ``(critical_set, critical_path_ids_ordered, downstream_weight)``.
+    Cycle back-edges are dropped deterministically via iterative DFS ordered
+    by ``sort_keys``.
+    """
+    active_set = set(active_ids)
+    ordered_ids = sorted(active_ids, key=lambda b: sort_keys[b])
+    raw_succs: dict[str, list[str]] = {bid: [] for bid in active_ids}
+    for bid in ordered_ids:
+        seen_dep: set[str] = set()
+        for dep in active_blockers.get(bid, ()):
+            if dep in active_set and dep != bid and dep not in seen_dep:
+                seen_dep.add(dep)
+                raw_succs[dep].append(bid)
+    for bid in raw_succs:
+        raw_succs[bid].sort(key=lambda b: sort_keys[b])
+
+    # Iterative 3-color DFS to drop back-edges deterministically.
+    color: dict[str, int] = {}  # 0/absent=unvisited, 1=visiting, 2=done
+    dag_preds: dict[str, list[str]] = {bid: [] for bid in active_ids}
+    dag_succs: dict[str, list[str]] = {bid: [] for bid in active_ids}
+    for root in ordered_ids:
+        if color.get(root, 0) != 0:
+            continue
+        color[root] = 1
+        stack: list[tuple[str, int]] = [(root, 0)]
+        while stack:
+            u, idx = stack[-1]
+            children = raw_succs[u]
+            if idx >= len(children):
+                color[u] = 2
+                stack.pop()
+                continue
+            stack[-1] = (u, idx + 1)
+            v = children[idx]
+            v_color = color.get(v, 0)
+            if v_color == 1:
+                # Cycle back-edge: drop deterministically.
+                continue
+            dag_succs[u].append(v)
+            dag_preds[v].append(u)
+            if v_color == 0:
+                color[v] = 1
+                stack.append((v, 0))
+
+    # Deterministic Kahn topological sort.
+    in_deg = {bid: len(dag_preds[bid]) for bid in active_ids}
+    heap: list[tuple[tuple[int, str, str], str]] = [
+        (sort_keys[bid], bid) for bid in active_ids if in_deg[bid] == 0
+    ]
+    heapq.heapify(heap)
+    topo: list[str] = []
+    while heap:
+        _k, u = heapq.heappop(heap)
+        topo.append(u)
+        for v in dag_succs[u]:
+            in_deg[v] -= 1
+            if in_deg[v] == 0:
+                heapq.heappush(heap, (sort_keys[v], v))
+
+    # Forward pass.
+    es: dict[str, float] = {}
+    ee: dict[str, float] = {}
+    for bid in topo:
+        start = max((ee[p] for p in dag_preds[bid]), default=0.0)
+        dur = max(0.0, float(durations.get(bid, 0.0)))
+        es[bid] = start
+        ee[bid] = start + dur
+    dag_makespan = max(ee.values(), default=0.0)
+
+    # Backward pass + downstream longest-chain weight.
+    ls: dict[str, float] = {}
+    le: dict[str, float] = {}
+    slack: dict[str, float] = {}
+    downstream_weight: dict[str, float] = {}
+    for bid in reversed(topo):
+        end = min((ls[s] for s in dag_succs[bid]), default=dag_makespan)
+        dur = max(0.0, float(durations.get(bid, 0.0)))
+        le[bid] = end
+        ls[bid] = end - dur
+        slack[bid] = ls[bid] - es[bid]
+        downstream_weight[bid] = dur + max(
+            (downstream_weight[s] for s in dag_succs[bid]), default=0.0
+        )
+
+    if dag_makespan > 0.0:
+        critical_set = {bid for bid in active_ids if abs(slack.get(bid, 0.0)) <= 1e-6}
+    else:
+        critical_set = set()
+    critical_path_ids_ordered = sorted(
+        critical_set, key=lambda b: (es.get(b, 0.0), sort_keys[b])
+    )
+    return critical_set, critical_path_ids_ordered, downstream_weight
+
+
+def _trace_schedule_critical_path(
+    scheduled: dict[str, tuple[float, float]],
+    tight_pred: dict[str, tuple[str | None, bool]],
+    sort_keys: dict[str, tuple[int, str, str]],
+) -> tuple[set[str], list[str]]:
+    """Trace one deterministic makespan-defining critical path from the live schedule.
+
+    Walks ``tight_pred`` backward from the canonical finisher at ``makespan``.
+    When multiple lanes tie at exact ``makespan``, prefers the lane with more
+    tight DAG-dependency steps, then deterministic ``sort_keys``. Cycle-safe.
+    """
+    if not scheduled:
+        return set(), []
+    makespan = max((end for _s, end in scheduled.values()), default=0.0)
+    if makespan <= 0.0:
+        return set(), []
+
+    finishers = [
+        bid for bid, (_s, end) in scheduled.items() if abs(end - makespan) <= 1e-6
+    ]
+    if not finishers:
+        return set(), []
+
+    def _walk(tail: str) -> tuple[list[str], int]:
+        chain: list[str] = []
+        dag_edges = 0
+        seen: set[str] = set()
+        cur: str | None = tail
+        while cur is not None and cur not in seen and cur in scheduled:
+            seen.add(cur)
+            chain.append(cur)
+            pred, is_dag = tight_pred.get(cur, (None, False))
+            if pred is not None and is_dag:
+                dag_edges += 1
+            cur = pred
+        chain.reverse()
+        return chain, dag_edges
+
+    best_chain: list[str] = []
+    best_rank: tuple[int, int, tuple[int, str, str]] | None = None
+    for tail in finishers:
+        chain, dag_edges = _walk(tail)
+        rank = (-dag_edges, -len(chain), sort_keys[tail])
+        if best_rank is None or rank < best_rank:
+            best_rank = rank
+            best_chain = chain
+    return set(best_chain), best_chain
+
+
+def _schedule_multi_worker_dag(
+    active_ids: list[str],
+    durations: dict[str, float],
+    active_blockers: dict[str, list[str]],
+    in_flight_ids: set[str],
+    sort_keys: dict[str, tuple[int, str, str]],
+    downstream_weight: dict[str, float],
+    num_workers: int,
+) -> tuple[dict[str, tuple[float, float]], dict[str, tuple[str | None, bool]]]:
+    """Event-driven deterministic priority list scheduler over ``num_workers`` slots.
+
+    In-flight beads start at ``0.0`` and occupy initial slots; queued and
+    blocked beads are scheduled as soon as their DAG blockers complete,
+    preferring earliest feasible start, then priority, longest remaining
+    critical chain, creation time, and id.
+
+    Returns ``(scheduled, tight_pred)`` where ``tight_pred[bid]`` records
+    ``(predecessor_id, is_dag_blocker)`` for the bottleneck that determined
+    ``bid``'s start offset.
+    """
+    n_workers = max(1, int(num_workers))
+    active_set = set(active_ids)
+    scheduled: dict[str, tuple[float, float]] = {}
+    tight_pred: dict[str, tuple[str | None, bool]] = {}
+    in_flight_pairs: list[tuple[float, tuple[int, str, str], str]] = []
+    for bid in sorted(in_flight_ids, key=lambda b: sort_keys[b]):
+        if bid not in active_set:
+            continue
+        dur = round(max(0.0, float(durations.get(bid, 0.0))), 1)
+        scheduled[bid] = (0.0, dur)
+        tight_pred[bid] = (None, False)
+        in_flight_pairs.append((dur, sort_keys[bid], bid))
+    in_flight_pairs.sort()
+    idle_slots = max(0, n_workers - len(in_flight_pairs))
+    workers: list[float] = [0.0] * idle_slots + [
+        dur for dur, _sk, _bid in in_flight_pairs[:n_workers]
+    ]
+    worker_last_bead: list[str | None] = [None] * idle_slots + [
+        bid for _dur, _sk, bid in in_flight_pairs[:n_workers]
+    ]
+
+    unscheduled = [bid for bid in active_ids if bid not in scheduled]
+    while unscheduled:
+        ready_now = [
+            bid
+            for bid in unscheduled
+            if all(
+                dep in scheduled
+                for dep in active_blockers.get(bid, ())
+                if dep in active_set and dep != bid
+            )
+        ]
+        if not ready_now:
+            # Cycle fallback: pick highest-priority unscheduled bead.
+            ready_now = [min(unscheduled, key=lambda b: sort_keys[b])]
+        min_free = min(workers)
+        best_bid: str | None = None
+        best_key: tuple[float, int, float, str, str] | None = None
+        best_dep_ready = 0.0
+        best_est_start = 0.0
+        for bid in ready_now:
+            dep_ready = max(
+                (scheduled[dep][1] for dep in active_blockers.get(bid, ()) if dep in scheduled),
+                default=0.0,
+            )
+            est_start = max(min_free, dep_ready)
+            sk = sort_keys[bid]
+            cand_key = (est_start, sk[0], -downstream_weight.get(bid, 0.0), sk[1], sk[2])
+            if best_key is None or cand_key < best_key:
+                best_key = cand_key
+                best_bid = bid
+                best_dep_ready = dep_ready
+                best_est_start = est_start
+        assert best_bid is not None
+
+        # Tight packing: among slots achieving best_est_start, pick largest workers[idx].
+        best_idx: int | None = None
+        best_free = -1.0
+        for idx, free_at in enumerate(workers):
+            if abs(max(free_at, best_dep_ready) - best_est_start) <= 1e-9:
+                if best_idx is None or free_at > best_free:
+                    best_idx = idx
+                    best_free = free_at
+        if best_idx is None:
+            best_idx = min(
+                range(len(workers)),
+                key=lambda i: (max(workers[i], best_dep_ready), workers[i]),
+            )
+
+        slot_free = workers[best_idx]
+        start = round(max(slot_free, best_dep_ready), 1)
+        end = round(start + max(0.0, float(durations.get(best_bid, 0.0))), 1)
+        if start <= 1e-9:
+            tight_pred[best_bid] = (None, False)
+        else:
+            tight_deps = [
+                dep
+                for dep in active_blockers.get(best_bid, ())
+                if dep in scheduled and abs(scheduled[dep][1] - start) <= 1e-6
+            ]
+            if tight_deps:
+                chosen_dep = min(
+                    tight_deps,
+                    key=lambda d: (-downstream_weight.get(d, 0.0), sort_keys[d]),
+                )
+                tight_pred[best_bid] = (chosen_dep, True)
+            elif worker_last_bead[best_idx] is not None and abs(slot_free - start) <= 1e-6:
+                tight_pred[best_bid] = (worker_last_bead[best_idx], False)
+            else:
+                tight_pred[best_bid] = (None, False)
+        workers[best_idx] = end
+        worker_last_bead[best_idx] = best_bid
+        scheduled[best_bid] = (start, end)
+        unscheduled.remove(best_bid)
+
+    return scheduled, tight_pred
 
 
 def winsorized_percentile(values: Any, pct: float = ETA_PERCENTILE) -> float | None:
@@ -3349,9 +3765,11 @@ def compute_beads_eta(
     all_beads: Any = None,
     link_map: dict[str, dict[str, Any]] | None = None,
     sessions: Any = None,
+    pr_states: Any = None,
     fleet_ctx: dict[str, Any] | None = None,
     project_id: str = "",
     now: datetime.datetime | None = None,
+    what_if_betas: int | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Self-calibrating ETA per bead: active minutes, queue wait, blockers and rollups.
 
@@ -3374,6 +3792,22 @@ def compute_beads_eta(
         beta_parallelism = max(1, int(fleet.get("beta_parallelism") or 2))
     except (TypeError, ValueError):
         beta_parallelism = 2
+    raw_current_betas = fleet.get("current_betas")
+    if isinstance(raw_current_betas, bool) or raw_current_betas is None:
+        raw_current_betas = fleet.get("beta_parallelism")
+    if isinstance(raw_current_betas, bool) or raw_current_betas is None:
+        current_betas = 2
+    else:
+        try:
+            current_betas = max(1, int(raw_current_betas))
+        except (TypeError, ValueError):
+            current_betas = 2
+    validated_wi = validate_what_if_betas(what_if_betas)
+    resolved_what_if_betas = (
+        validated_wi
+        if validated_wi is not None
+        else min(ETA_MAX_WHAT_IF_BETAS, current_betas + 1)
+    )
     raw_basalt_used = (
         fleet.get("active_basalt_pups")
         if fleet.get("active_basalt_pups") is not None
@@ -3393,6 +3827,7 @@ def compute_beads_eta(
         [s for s in sessions if isinstance(s, dict)] if isinstance(sessions, (list, tuple)) else []
     )
     session_index = _index_sessions(session_list)
+    bindings = _normalize_bindings(pr_states)
 
     requested: list[tuple[str, dict[str, Any]]] = []
     for bead in beads if isinstance(beads, (list, tuple)) else []:
@@ -3429,7 +3864,9 @@ def compute_beads_eta(
         return _pool_status(bid) in ("closed", "done")
 
     def _open_deps(bid: str) -> list[str]:
-        return [dep for dep in blocking_deps.get(bid, []) if not _is_closed(dep)]
+        return list(
+            dict.fromkeys(dep for dep in blocking_deps.get(bid, []) if not _is_closed(dep))
+        )
 
     def _baseline_for(bid: str, row: dict[str, Any], issue_type: str) -> dict[str, Any]:
         proj_k = str(
@@ -3509,6 +3946,19 @@ def compute_beads_eta(
             return earliest
         return _parse_iso_utc(row.get("updated_at"))
 
+    def _resolve_bead_review_context(
+        bid: str, row: dict[str, Any]
+    ) -> tuple[dict[str, Any] | None, Any, Any]:
+        wolf = row.get("wolfeden") if isinstance(row.get("wolfeden"), dict) else {}
+        link = wolf.get("link") if isinstance(wolf.get("link"), dict) else link_map.get(bid)
+        pr_pill = wolf.get("pr")
+        if pr_pill is None and isinstance(link, dict):
+            pr_pill = _merge_pr_pill(link, bindings)
+        threads = wolf.get("threads")
+        if threads is None and isinstance(link, dict):
+            threads = _resolve_linked_threads(link, session_index)
+        return (link if isinstance(link, dict) else None), pr_pill, threads
+
     epics: list[tuple[str, dict[str, Any]]] = []
     eta_map: dict[str, dict[str, Any]] = {}
     open_ready: list[dict[str, Any]] = []
@@ -3521,7 +3971,7 @@ def compute_beads_eta(
             continue
         estimate, mult, baseline, factors, manual_override, manual_est = _estimate_active(bid, bead)
         status = _pool_status(bid) or str(bead.get("status") or "").strip().lower()
-        wolfeden = bead.get("wolfeden") if isinstance(bead.get("wolfeden"), dict) else {}
+        b_link, b_pr, b_threads = _resolve_bead_review_context(bid, bead)
         phase = "open"
         active_minutes = estimate
         queue_wait_minutes = 0.0
@@ -3532,14 +3982,14 @@ def compute_beads_eta(
             phase = "closed"
             active_minutes = 0.0
             total_eta_minutes = 0.0
-        elif _is_bead_in_review(bead, wolfeden.get("pr"), wolfeden.get("threads")):
+        elif _is_bead_in_review(bead, b_pr, b_threads):
             phase = "in_review"
             active_minutes = ETA_REVIEW_TAIL_MINUTES
             queue_wait_minutes = 0.0
             total_eta_minutes = ETA_REVIEW_TAIL_MINUTES
         elif status == "in_progress":
             phase = "in_progress"
-            started_dt = _started_at(bead, wolfeden.get("link"))
+            started_dt = _started_at(bead, b_link)
             if started_dt is not None:
                 elapsed_minutes = max(0.0, (now_utc - started_dt).total_seconds() / 60.0)
             raw_remaining = estimate - elapsed_minutes
@@ -3648,16 +4098,117 @@ def compute_beads_eta(
         entry["queue_wait_minutes"] = blocker_wait
         entry["total_eta_minutes"] = round(entry["active_minutes"] + blocker_wait, 1)
 
-    # Stamp label + landing time for every non-epic entry.
-    for entry in eta_map.values():
+    # Build pool-wide DAG schedule so single-bead and filtered GETs match the full list.
+    pool_active_ids: list[str] = []
+    pool_durations: dict[str, float] = {}
+    pool_in_flight_ids: set[str] = set()
+    pool_open_deps: dict[str, list[str]] = {}
+    pool_sort_keys: dict[str, tuple[int, str, str]] = {}
+    for pid, prow in pool_by_id.items():
+        if extract_issue_type(prow) == "epic":
+            continue
+        pstatus = _pool_status(pid) or str(prow.get("status") or "").strip().lower()
+        if pstatus in ("closed", "done"):
+            continue
+        pool_active_ids.append(pid)
+        pool_open_deps[pid] = _open_deps(pid)
+        pool_sort_keys[pid] = (_eta_priority_int(prow), _eta_text(prow.get("created_at")), pid)
+        if pid in eta_map:
+            p_entry = eta_map[pid]
+            pool_durations[pid] = round(float(p_entry["active_minutes"]), 1)
+            if p_entry["phase"] in ("in_progress", "in_review"):
+                pool_in_flight_ids.add(pid)
+        else:
+            p_est, _pm, _pb, _pf, _pman, _pman_est = _estimate_active(pid, prow)
+            p_link, p_pr, p_threads = _resolve_bead_review_context(pid, prow)
+            if _is_bead_in_review(prow, p_pr, p_threads):
+                pool_durations[pid] = round(ETA_REVIEW_TAIL_MINUTES, 1)
+                pool_in_flight_ids.add(pid)
+            elif pstatus == "in_progress":
+                p_started = _started_at(prow, p_link)
+                p_elapsed = (
+                    max(0.0, (now_utc - p_started).total_seconds() / 60.0)
+                    if p_started is not None
+                    else 0.0
+                )
+                pool_durations[pid] = round(max(ETA_RUNNING_FLOOR_MINUTES, p_est - p_elapsed), 1)
+                pool_in_flight_ids.add(pid)
+            else:
+                pool_durations[pid] = round(p_est, 1)
+
+    _dag_cp_set, _dag_cp_order, downstream_weight = _compute_dag_critical_path(
+        pool_active_ids, pool_durations, pool_open_deps, pool_sort_keys
+    )
+    cur_sched, cur_tight_pred = _schedule_multi_worker_dag(
+        pool_active_ids,
+        pool_durations,
+        pool_open_deps,
+        pool_in_flight_ids,
+        pool_sort_keys,
+        downstream_weight,
+        current_betas,
+    )
+    critical_set, _critical_path_order = _trace_schedule_critical_path(
+        cur_sched, cur_tight_pred, pool_sort_keys
+    )
+    wi_sched, _wi_tight_pred = _schedule_multi_worker_dag(
+        pool_active_ids,
+        pool_durations,
+        pool_open_deps,
+        pool_in_flight_ids,
+        pool_sort_keys,
+        downstream_weight,
+        resolved_what_if_betas,
+    )
+
+    # Stamp label + landing time + timeline/what-if fields for every non-epic entry.
+    for bid, entry in eta_map.items():
         phase = entry["phase"]
         entry["label"] = _format_eta_label(entry["total_eta_minutes"], phase)
         if phase == "closed":
             entry["estimated_landing_at"] = None
+            entry["duration_min"] = 0.0
+            entry["current_start_offset_min"] = 0.0
+            entry["current_end_offset_min"] = 0.0
+            entry["current_finish_utc"] = None
+            entry["what_if_start_offset_min"] = 0.0
+            entry["what_if_end_offset_min"] = 0.0
+            entry["what_if_finish_utc"] = None
+            entry["pull_forward_min"] = 0.0
+            entry["is_critical_path"] = False
+            entry["blocked_by_ids"] = []
+            entry["schedule_state"] = "closed"
         else:
             entry["estimated_landing_at"] = _iso_utc(
                 now_utc + datetime.timedelta(minutes=entry["total_eta_minutes"])
             )
+            cur_start, cur_end = cur_sched.get(bid, (0.0, round(float(entry["active_minutes"]), 1)))
+            wi_start, wi_end = wi_sched.get(bid, (0.0, round(float(entry["active_minutes"]), 1)))
+            open_deps_deduped = pool_open_deps.get(bid, [])
+            bstatus = _pool_status(bid)
+            if phase in ("in_progress", "in_review"):
+                schedule_state = "in_flight"
+            elif open_deps_deduped or bstatus == "blocked":
+                schedule_state = "blocked"
+            else:
+                schedule_state = "queued"
+            entry["duration_min"] = round(float(entry["active_minutes"]), 1)
+            entry["current_start_offset_min"] = cur_start
+            entry["current_end_offset_min"] = cur_end
+            entry["current_finish_utc"] = _iso_utc(
+                now_utc + datetime.timedelta(minutes=cur_end)
+            )
+            entry["what_if_start_offset_min"] = wi_start
+            entry["what_if_end_offset_min"] = wi_end
+            entry["what_if_finish_utc"] = _iso_utc(
+                now_utc + datetime.timedelta(minutes=wi_end)
+            )
+            entry["pull_forward_min"] = round(max(0.0, cur_end - wi_end), 1)
+            entry["is_critical_path"] = bid in critical_set
+            entry["blocked_by_ids"] = list(open_deps_deduped)
+            entry["schedule_state"] = schedule_state
+        entry["current_betas"] = current_betas
+        entry["what_if_betas"] = resolved_what_if_betas
 
     # Pass 4: epic rollup over open children (parallel list schedule + critical path).
     def _child_eta(cid: str) -> dict[str, Any]:
@@ -3713,6 +4264,19 @@ def compute_beads_eta(
                 "is_rollup": True,
                 "label": "Done",
                 "estimated_landing_at": None,
+                "duration_min": 0.0,
+                "current_start_offset_min": 0.0,
+                "current_end_offset_min": 0.0,
+                "current_finish_utc": None,
+                "what_if_start_offset_min": 0.0,
+                "what_if_end_offset_min": 0.0,
+                "what_if_finish_utc": None,
+                "pull_forward_min": 0.0,
+                "is_critical_path": False,
+                "blocked_by_ids": [],
+                "schedule_state": "closed",
+                "current_betas": current_betas,
+                "what_if_betas": resolved_what_if_betas,
                 **fleet_params,
                 "fleet": dict(fleet_params),
             }
@@ -3803,6 +4367,20 @@ def compute_beads_eta(
         active_minutes = round(min(wall_clock, critical_path), 1)
         queue_wait = round(max(0.0, wall_clock - active_minutes), 1)
         total_eta = round(active_minutes + queue_wait, 1)
+        cur_starts = [cur_sched[c][0] for c in open_cids if c in cur_sched]
+        cur_ends = [cur_sched[c][1] for c in open_cids if c in cur_sched]
+        wi_starts = [wi_sched[c][0] for c in open_cids if c in wi_sched]
+        wi_ends = [wi_sched[c][1] for c in open_cids if c in wi_sched]
+        epic_cur_start = min(cur_starts) if cur_starts else 0.0
+        epic_cur_end = max(cur_ends) if cur_ends else total_eta
+        epic_wi_start = min(wi_starts) if wi_starts else 0.0
+        epic_wi_end = max(wi_ends) if wi_ends else total_eta
+        if any(c in pool_in_flight_ids for c in open_cids):
+            epic_schedule_state = "in_flight"
+        elif all(bool(pool_open_deps.get(c)) or _pool_status(c) == "blocked" for c in open_cids):
+            epic_schedule_state = "blocked"
+        else:
+            epic_schedule_state = "queued"
         eta_map[epic_id] = {
             "computed_at": computed_at,
             "phase": "rollup",
@@ -3826,11 +4404,200 @@ def compute_beads_eta(
             "is_rollup": True,
             "label": _format_eta_label(total_eta, "rollup"),
             "estimated_landing_at": _iso_utc(now_utc + datetime.timedelta(minutes=total_eta)),
+            "duration_min": round(max(0.0, epic_cur_end - epic_cur_start), 1),
+            "current_start_offset_min": epic_cur_start,
+            "current_end_offset_min": epic_cur_end,
+            "current_finish_utc": _iso_utc(now_utc + datetime.timedelta(minutes=epic_cur_end)),
+            "what_if_start_offset_min": epic_wi_start,
+            "what_if_end_offset_min": epic_wi_end,
+            "what_if_finish_utc": _iso_utc(now_utc + datetime.timedelta(minutes=epic_wi_end)),
+            "pull_forward_min": round(max(0.0, epic_cur_end - epic_wi_end), 1),
+            "is_critical_path": any(c in critical_set for c in open_cids),
+            "blocked_by_ids": _open_deps(epic_id),
+            "schedule_state": epic_schedule_state,
+            "current_betas": current_betas,
+            "what_if_betas": resolved_what_if_betas,
             **fleet_params,
             "fleet": dict(fleet_params),
         }
 
     return eta_map
+
+
+def build_timeline_summary(
+    enriched_beads: Any,
+    *,
+    all_beads: Any = None,
+    link_map: dict[str, dict[str, Any]] | None = None,
+    sessions: Any = None,
+    pr_states: Any = None,
+    fleet_ctx: dict[str, Any] | None = None,
+    project_id: str = "",
+    now: datetime.datetime | None = None,
+    what_if_betas: int | None = None,
+) -> dict[str, Any]:
+    """Aggregate pool-wide timeline summary and calibration stats across beads.
+
+    When ``all_beads`` contains active non-epic beads omitted from a filtered
+    ``enriched_beads`` view (e.g. ``?ready=1`` or ``?status=open``), computes
+    the summary over the full pool so ``current_finish_utc``, ``horizon_min``,
+    ``total_pull_forward_min``, and ``critical_path_ids`` stay 100% consistent
+    with the pool-wide per-bead schedule offsets.
+    """
+    rows = [b for b in (enriched_beads if isinstance(enriched_beads, (list, tuple)) else []) if isinstance(b, dict)]
+    base_dt: datetime.datetime | None = _eta_now(now) if now is not None else None
+    if base_dt is None:
+        for b in rows:
+            we = b.get("wolfeden")
+            eta = we.get("eta") if isinstance(we, dict) else None
+            if isinstance(eta, dict):
+                parsed = _parse_iso_utc(eta.get("computed_at"))
+                if parsed is not None:
+                    base_dt = parsed
+                    break
+    if base_dt is None:
+        base_dt = _eta_now(None)
+
+    fleet = fleet_ctx if isinstance(fleet_ctx, dict) else {}
+    raw_cur = fleet.get("current_betas")
+    if isinstance(raw_cur, bool) or raw_cur is None:
+        raw_cur = fleet.get("beta_parallelism")
+    if isinstance(raw_cur, bool) or raw_cur is None:
+        current_betas: int | None = None
+        for b in rows:
+            we = b.get("wolfeden")
+            eta = we.get("eta") if isinstance(we, dict) else None
+            if isinstance(eta, dict) and eta.get("current_betas") is not None:
+                raw_b = eta.get("current_betas")
+                if not isinstance(raw_b, bool):
+                    try:
+                        current_betas = max(1, int(raw_b))
+                        break
+                    except (TypeError, ValueError):
+                        pass
+        if current_betas is None:
+            current_betas = 2
+    else:
+        try:
+            current_betas = max(1, int(raw_cur))
+        except (TypeError, ValueError):
+            current_betas = 2
+
+    validated_wi = validate_what_if_betas(what_if_betas)
+    resolved_what_if_betas = (
+        validated_wi
+        if validated_wi is not None
+        else min(ETA_MAX_WHAT_IF_BETAS, current_betas + 1)
+    )
+
+    # Check if all_beads has active non-epic beads missing from enriched_beads
+    # (filtered views like ?ready=1 / ?status=open / ?epic_id=...).
+    enriched_by_id = {_bead_id_of(b): b for b in rows if _bead_id_of(b)}
+    pool_rows = [b for b in (all_beads if isinstance(all_beads, (list, tuple)) else []) if isinstance(b, dict)]
+    missing_active_in_pool = False
+    if pool_rows:
+        for pb in pool_rows:
+            pid = _bead_id_of(pb)
+            if not pid or pid in enriched_by_id:
+                continue
+            if extract_issue_type(pb) == "epic":
+                continue
+            pstatus = str(pb.get("status") or "").strip().lower()
+            if pstatus not in ("closed", "done"):
+                missing_active_in_pool = True
+                break
+
+    active_items: list[tuple[dict[str, Any], dict[str, Any]]] = []
+    if missing_active_in_pool:
+        merged_pool: dict[str, dict[str, Any]] = {}
+        for pb in pool_rows:
+            pid = _bead_id_of(pb)
+            if pid:
+                merged_pool[pid] = pb
+        for rid, rb in enriched_by_id.items():
+            merged_pool[rid] = rb
+        pool_list = list(merged_pool.values())
+        pool_eta_map = compute_beads_eta(
+            pool_list,
+            all_beads=pool_list,
+            link_map=link_map,
+            sessions=sessions,
+            pr_states=pr_states,
+            fleet_ctx=fleet_ctx,
+            project_id=project_id,
+            now=base_dt,
+            what_if_betas=what_if_betas,
+        )
+        for pb in pool_list:
+            pid = _bead_id_of(pb)
+            eta = pool_eta_map.get(pid) if pid else None
+            if not isinstance(eta, dict):
+                continue
+            if eta.get("is_rollup") or eta.get("schedule_state") == "closed":
+                continue
+            active_items.append((pb, eta))
+    else:
+        for b in rows:
+            we = b.get("wolfeden")
+            eta = we.get("eta") if isinstance(we, dict) else None
+            if not isinstance(eta, dict):
+                continue
+            if eta.get("is_rollup") or eta.get("schedule_state") == "closed":
+                continue
+            active_items.append((b, eta))
+
+    if active_items:
+        current_makespan = max(
+            (float(eta.get("current_end_offset_min") or 0.0) for _, eta in active_items),
+            default=0.0,
+        )
+        what_if_makespan = max(
+            (float(eta.get("what_if_end_offset_min") or 0.0) for _, eta in active_items),
+            default=0.0,
+        )
+        current_finish_utc = _iso_utc(base_dt + datetime.timedelta(minutes=current_makespan))
+        what_if_finish_utc = _iso_utc(base_dt + datetime.timedelta(minutes=what_if_makespan))
+    else:
+        current_makespan = 0.0
+        what_if_makespan = 0.0
+        current_finish_utc = None
+        what_if_finish_utc = None
+
+    cp_items = [
+        (b, eta)
+        for b, eta in active_items
+        if eta.get("is_critical_path") is True and _bead_id_of(b)
+    ]
+    cp_items.sort(
+        key=lambda pair: (
+            float(pair[1].get("current_start_offset_min") or 0.0),
+            float(pair[1].get("current_end_offset_min") or 0.0),
+            _eta_priority_int(pair[0]),
+            _bead_id_of(pair[0]),
+        )
+    )
+    critical_path_ids = [_bead_id_of(b) for b, _ in cp_items]
+
+    pool_for_cal = all_beads if all_beads is not None else rows
+    cal = compute_calibration_stats(
+        pool_for_cal,
+        project_key=project_id,
+        link_map=link_map,
+        fleet_ctx=fleet_ctx,
+        now=base_dt,
+    )
+    return {
+        "generated_at_utc": _iso_utc(base_dt),
+        "current_betas": current_betas,
+        "what_if_betas": resolved_what_if_betas,
+        "current_finish_utc": current_finish_utc,
+        "what_if_finish_utc": what_if_finish_utc,
+        "total_pull_forward_min": round(max(0.0, current_makespan - what_if_makespan), 1),
+        "horizon_min": round(max(current_makespan, what_if_makespan), 1),
+        "calibration_ratio": cal["calibration_ratio"],
+        "calibration_samples": cal["calibration_samples"],
+        "critical_path_ids": critical_path_ids,
+    }
 
 
 def _normalize_bindings(pr_states: Any) -> list[dict[str, Any]]:
@@ -4513,10 +5280,14 @@ __all__ = [
     "ETA_RUNNING_FLOOR_MINUTES",
     "ETA_SAMPLE_MIN_MINUTES",
     "ETA_SAMPLE_MAX_MINUTES",
+    "ETA_MAX_WHAT_IF_BETAS",
+    "validate_what_if_betas",
     "winsorized_percentile",
     "build_eta_baselines",
+    "compute_calibration_stats",
     "compute_bead_complexity_multiplier",
     "compute_est_vs_actual",
     "compute_beads_eta",
+    "build_timeline_summary",
     "build_cockpit_snapshot",
 ]
