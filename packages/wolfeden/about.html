@@ -9,12 +9,15 @@
 <link rel="icon" type="image/svg+xml" href="/assets/wolf-favicon.svg">
 <link rel="apple-touch-icon" href="/assets/wolf-icon-192.png">
 <script>
-/* Apply the saved theme before first paint so the page never flashes dark. */
+/* Apply the saved theme before first paint so the page never flashes wrong theme. */
 (function () {
   try {
-    if (localStorage.getItem("wolfeden_about_theme") === "light") {
-      document.documentElement.setAttribute("data-theme", "light");
-    }
+    var stored = localStorage.getItem("wolfeden_theme") || localStorage.getItem("wolfeden_about_theme");
+    var theme = (stored === "light" || stored === "dark") ? stored : "dark";
+    document.documentElement.setAttribute("data-theme", theme);
+    if (theme === "light") document.documentElement.classList.add("theme-light");
+    var meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute("content", theme === "light" ? "#f4eee3" : "#161311");
   } catch (e) { /* private mode: stay dark */ }
 })();
 </script>
@@ -1243,47 +1246,66 @@ body.light .conveyor-card { box-shadow: 0 8px 20px rgba(96, 66, 34, 0.16); }
 (function () {
   "use strict";
 
-  var THEME_KEY = "wolfeden_about_theme";
+  var THEME_KEY = "wolfeden_theme";
+  var LEGACY_THEME_KEY = "wolfeden_about_theme";
   var reducedMotion = !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
 
   /* ---------------------------------------------------------------- theme */
   var themeToggle = document.getElementById("aboutThemeToggle");
+
+  function readSavedTheme() {
+    try {
+      var stored = localStorage.getItem(THEME_KEY) || localStorage.getItem(LEGACY_THEME_KEY);
+      if (stored === "light" || stored === "dark") return stored;
+    } catch (e) { /* storage unavailable: default dark */ }
+    return "dark";
+  }
 
   function currentTheme() {
     return document.documentElement.getAttribute("data-theme") === "light" ? "light" : "dark";
   }
 
   function applyTheme(theme) {
+    var isLight = theme === "light";
+    var norm = isLight ? "light" : "dark";
     var root = document.documentElement;
-    if (theme === "light") {
-      root.setAttribute("data-theme", "light");
-      document.body.classList.add("theme-light", "light");
-    } else {
-      root.removeAttribute("data-theme");
-      document.body.classList.remove("theme-light", "light");
+    root.setAttribute("data-theme", norm);
+    root.classList.toggle("theme-light", isLight);
+    if (document.body) {
+      document.body.classList.toggle("theme-light", isLight);
+      document.body.classList.toggle("light", isLight);
     }
     if (themeToggle) {
-      themeToggle.textContent = theme === "light" ? "Dark" : "Light";
-      themeToggle.setAttribute("aria-label", theme === "light" ? "Dark theme" : "Light theme");
+      themeToggle.textContent = isLight ? "Dark" : "Light";
+      themeToggle.setAttribute("aria-label", isLight ? "Switch to dark theme" : "Switch to light theme");
+      themeToggle.setAttribute("aria-pressed", isLight ? "true" : "false");
     }
     var meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute("content", theme === "light" ? "#f4eee3" : "#161311");
+    if (meta) meta.setAttribute("content", isLight ? "#f4eee3" : "#161311");
   }
 
-  var savedTheme = "dark";
-  try {
-    var stored = localStorage.getItem(THEME_KEY);
-    if (stored === "light" || stored === "dark") savedTheme = stored;
-  } catch (e) { /* storage unavailable: default dark */ }
-  applyTheme(savedTheme);
+  function persistTheme(theme) {
+    try {
+      localStorage.setItem(THEME_KEY, theme);
+      localStorage.setItem(LEGACY_THEME_KEY, theme);
+    } catch (e) { /* ignore */ }
+  }
+
+  applyTheme(readSavedTheme());
 
   if (themeToggle) {
     themeToggle.addEventListener("click", function () {
       var next = currentTheme() === "light" ? "dark" : "light";
       applyTheme(next);
-      try { localStorage.setItem(THEME_KEY, next); } catch (e) { /* ignore */ }
+      persistTheme(next);
     });
   }
+
+  window.addEventListener("storage", function (ev) {
+    if (ev && (ev.key === THEME_KEY || ev.key === LEGACY_THEME_KEY)) {
+      applyTheme(readSavedTheme());
+    }
+  });
 
   /* ------------------------------------------------------- time formatting */
   /* Envelope timestamps are stored as ISO-8601 UTC (...Z) and always shown in

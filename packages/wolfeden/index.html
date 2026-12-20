@@ -8,6 +8,19 @@
 <meta name="theme-color" content="#161311">
 <link rel="icon" type="image/svg+xml" href="/assets/wolf-favicon.svg">
 <link rel="apple-touch-icon" href="/assets/wolf-icon-192.png">
+<script>
+/* Apply saved theme before first paint so WolfeDen never flashes the wrong theme. */
+(function () {
+  try {
+    var stored = localStorage.getItem("wolfeden_theme") || localStorage.getItem("wolfeden_about_theme");
+    var theme = (stored === "light" || stored === "dark") ? stored : "dark";
+    document.documentElement.setAttribute("data-theme", theme);
+    if (theme === "light") document.documentElement.classList.add("theme-light");
+    var meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute("content", theme === "light" ? "#f4eee3" : "#161311");
+  } catch (e) { /* private mode: stay dark */ }
+})();
+</script>
 <style>
 :root {
   color-scheme: dark;
@@ -1650,8 +1663,8 @@ body.light .pq-pill.pq-status.stale {
 :root[data-theme="light"] .pq-pill.pq-status.unavail,
 body.theme-light .pq-pill.pq-status.unavail,
 body.light .pq-pill.pq-status.unavail {
-  color: #64748b;
-  border-color: rgba(15, 23, 42, 0.18);
+  color: #475569;
+  border-color: rgba(15, 23, 42, 0.22);
   background: rgba(15, 23, 42, 0.05);
 }
 :root[data-theme="light"] .pq-meta,
@@ -2154,8 +2167,8 @@ body.light .readonly-guard-banner.is-unlocked {
 :root[data-theme="light"] .readonly-guard-icon,
 body.theme-light .readonly-guard-icon,
 body.light .readonly-guard-icon {
-  background: rgba(196, 114, 34, 0.15);
-  color: #9a520c;
+  background: rgba(196, 114, 34, 0.12);
+  color: #7c3f05;
 }
 :root[data-theme="light"] .readonly-guard-role-pill,
 body.theme-light .readonly-guard-role-pill,
@@ -3312,6 +3325,50 @@ body.light .cloud-meter-chip.is-danger {
 }
 .empty-state h2 { color: var(--text); font-size: 18px; margin: 14px 0 8px; }
 .empty-state p { margin: 0; font-size: 13.5px; }
+.empty-state-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 16px;
+}
+.sidebar-empty-state {
+  padding: 20px 12px;
+  text-align: center;
+  color: var(--muted);
+  font-size: 12.5px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+.sidebar-empty-state .btn-send {
+  font-size: 12px;
+  padding: 5px 12px;
+}
+.empty-state-card {
+  grid-column: 1 / -1;
+  padding: 24px 20px;
+  text-align: center;
+  color: var(--muted);
+  font-size: 13px;
+  background: var(--surface);
+  border: 1px dashed var(--border-strong);
+  border-radius: 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+.empty-state-card strong { color: var(--text); }
+.empty-state-card .empty-state-cta-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
 .den-hero-art {
   width: 100%;
   display: block;
@@ -3386,6 +3443,44 @@ body.light .cloud-meter-chip.is-danger {
   background: rgba(35, 30, 26, 0.94);
   border-color: rgba(232, 156, 82, 0.55);
   color: #f6c48a;
+}
+.hearth-theme-btn {
+  padding: 3px 7px;
+  min-width: 26px;
+  justify-content: center;
+}
+.hearth-theme-btn svg,
+.settings-theme-toggle svg {
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+}
+.settings-head-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.settings-theme-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: border-color 0.15s, background 0.15s, color 0.15s;
+}
+.settings-theme-toggle:hover {
+  border-color: var(--claude);
+  background: var(--hover);
 }
 .council-row-wrap {
   display: flex;
@@ -5684,7 +5779,7 @@ body.theme-light .bead-deck-bar-title,
 body.light .bead-deck-bar-title { color: #6f6252; }
 :root[data-theme="light"] .bead-deck-bar-hint,
 body.theme-light .bead-deck-bar-hint,
-body.light .bead-deck-bar-hint { color: #8c7f6e; }
+body.light .bead-deck-bar-hint { color: #5c4f42; }
 :root[data-theme="light"] .bead-deck-tab,
 body.theme-light .bead-deck-tab,
 body.light .bead-deck-tab { color: #6f6252; border-color: #e3d9c8; }
@@ -5879,7 +5974,7 @@ body.theme-light .bead-pretty-fallback-hint,
 body.light .bead-pretty-fallback-hint { border-top-color: #e3d9c8; }
 :root[data-theme="light"] .bead-pretty-empty,
 body.theme-light .bead-pretty-empty,
-body.light .bead-pretty-empty { color: #8c7f6e; }
+body.light .bead-pretty-empty { color: #5c4f42; }
 :root[data-theme="light"] .bead-pretty-loading,
 body.theme-light .bead-pretty-loading,
 body.light .bead-pretty-loading { color: #6f6252; }
@@ -6860,6 +6955,8 @@ details.work-step > summary:hover {
 .header,
 .thread-routing-banner,
 .composer-wrap {
+  visibility: visible;
+  pointer-events: auto;
   transition:
     max-height 260ms cubic-bezier(0.22, 1, 0.36, 1),
     padding-top 260ms cubic-bezier(0.22, 1, 0.36, 1),
@@ -6877,6 +6974,7 @@ details.work-step > summary:hover {
   border-bottom-width: 0 !important;
   opacity: 0;
   transform: translateY(-100%);
+  visibility: hidden;
   pointer-events: none;
   overflow: hidden;
 }
@@ -7437,6 +7535,40 @@ body.light .chat-chrome-pill-sep { background: rgba(15, 23, 42, 0.18); }
   border: 1px solid rgba(228, 116, 112, 0.35);
   color: #f6c2c0;
 }
+:root[data-theme="light"] .overage-hero.winning .overage-title,
+body.theme-light .overage-hero.winning .overage-title,
+body.light .overage-hero.winning .overage-title { color: #12592c; }
+:root[data-theme="light"] .overage-hero.alert .overage-title,
+body.theme-light .overage-hero.alert .overage-title,
+body.light .overage-hero.alert .overage-title { color: #9e241f; }
+:root[data-theme="light"] .overage-pill,
+body.theme-light .overage-pill,
+body.light .overage-pill {
+  background: rgba(96, 66, 34, 0.08);
+  border-color: rgba(96, 66, 34, 0.22);
+  color: #2b2118;
+}
+:root[data-theme="light"] .overage-pill.cli-ok,
+body.theme-light .overage-pill.cli-ok,
+body.light .overage-pill.cli-ok {
+  background: rgba(22, 94, 46, 0.09);
+  border-color: rgba(22, 94, 46, 0.34);
+  color: #12592c;
+}
+:root[data-theme="light"] .overage-pill.cli-missing,
+body.theme-light .overage-pill.cli-missing,
+body.light .overage-pill.cli-missing {
+  background: rgba(158, 36, 31, 0.08);
+  border-color: rgba(158, 36, 31, 0.34);
+  color: #9e241f;
+}
+:root[data-theme="light"] .overage-entry-chip,
+body.theme-light .overage-entry-chip,
+body.light .overage-entry-chip {
+  background: rgba(158, 36, 31, 0.09);
+  border-color: rgba(158, 36, 31, 0.34);
+  color: #9e241f;
+}
 .overage-entry-chip button {
   background: transparent;
   border: 0;
@@ -7885,6 +8017,13 @@ body.light .chat-chrome-pill-sep { background: rgba(15, 23, 42, 0.18); }
   width: fit-content;
   margin-top: 1px;
 }
+:root[data-theme="light"] .mode-toggle-models,
+body.theme-light .mode-toggle-models,
+body.light .mode-toggle-models {
+  background: rgba(22, 94, 46, 0.09);
+  border-color: rgba(22, 94, 46, 0.34);
+  color: #12592c;
+}
 .mode-toggle-desc { font-size: 11.5px; color: var(--muted); }
 .alias-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
 .alias-table th {
@@ -8275,6 +8414,18 @@ table.pack-analytics-table th.pack-sortable-th.sort-active { color: var(--text);
 .pack-role-badge.role-beta { color: var(--glm); background: rgba(107, 196, 140, 0.13); border-color: rgba(107, 196, 140, 0.28); }
 .pack-role-badge.role-pup { color: var(--deepseek); background: rgba(100, 189, 214, 0.13); border-color: rgba(100, 189, 214, 0.28); }
 .pack-role-badge.role-reviewer { color: var(--warn); background: rgba(232, 184, 92, 0.13); border-color: rgba(232, 184, 92, 0.28); }
+:root[data-theme="light"] .pack-role-badge.role-alpha,
+body.theme-light .pack-role-badge.role-alpha,
+body.light .pack-role-badge.role-alpha { color: #8f4104; background: rgba(194, 106, 27, 0.09); border-color: rgba(143, 65, 4, 0.34); }
+:root[data-theme="light"] .pack-role-badge.role-beta,
+body.theme-light .pack-role-badge.role-beta,
+body.light .pack-role-badge.role-beta { color: #12592c; background: rgba(22, 94, 46, 0.09); border-color: rgba(22, 94, 46, 0.34); }
+:root[data-theme="light"] .pack-role-badge.role-pup,
+body.theme-light .pack-role-badge.role-pup,
+body.light .pack-role-badge.role-pup { color: #0e586e; background: rgba(14, 88, 110, 0.09); border-color: rgba(14, 88, 110, 0.34); }
+:root[data-theme="light"] .pack-role-badge.role-reviewer,
+body.theme-light .pack-role-badge.role-reviewer,
+body.light .pack-role-badge.role-reviewer { color: #7c4600; background: rgba(180, 106, 30, 0.10); border-color: rgba(124, 70, 0, 0.36); }
 .pack-model-label { font-weight: 600; }
 .pack-local-chip {
   margin-left: 6px;
@@ -9398,12 +9549,14 @@ table.pack-analytics-table th.pack-sortable-th.sort-active { color: var(--text);
 }
 .janitor-status-stale { color: #f07b6e; font-weight: 500; }
 :root[data-theme="light"] .janitor-btn-primary,
+body.theme-light .janitor-btn-primary,
 body.light .janitor-btn-primary {
-  background: linear-gradient(180deg, #2b8a57, #216e45);
+  background: linear-gradient(180deg, #1d6f44, #165a36);
   color: #ffffff;
 }
 :root[data-theme="light"] .janitor-btn-caution,
-body.light .janitor-btn-caution { color: #9a5b00; border-color: rgba(180, 106, 0, .45); background: rgba(217, 130, 15, .10); }
+body.theme-light .janitor-btn-caution,
+body.light .janitor-btn-caution { color: #7c4600; border-color: rgba(124, 70, 0, .45); background: rgba(217, 130, 15, .10); }
 :root[data-theme="light"] .janitor-btn-caution:hover,
 body.light .janitor-btn-caution:hover { background: rgba(217, 130, 15, .18); }
 :root[data-theme="light"] .janitor-status-stale,
@@ -11584,6 +11737,19 @@ body.light #beadShowView {
   }
 }
 .bead-show-pill.pri { background: var(--tk-burnt-soft); border-color: var(--tk-burnt-border); color: var(--tk-burnt); }
+:root[data-theme="light"] .bead-show-pill.pri,
+:root[data-theme="light"] .bead-show-pill.in-progress,
+:root[data-theme="light"] .bead-show-pill.in-review,
+body.theme-light .bead-show-pill.pri,
+body.theme-light .bead-show-pill.in-progress,
+body.theme-light .bead-show-pill.in-review,
+body.light .bead-show-pill.pri,
+body.light .bead-show-pill.in-progress,
+body.light .bead-show-pill.in-review {
+  background: rgba(166, 70, 12, 0.09);
+  border-color: rgba(138, 54, 6, 0.44);
+  color: #8a3606;
+}
 /* Dossier cards */
 .bead-show-card {
   background: var(--tk-card);
@@ -12558,10 +12724,10 @@ body.theme-light .fleet-chip,
 body.light .fleet-chip { background: rgba(180, 106, 30, 0.08); border-color: rgba(180, 106, 30, 0.28); }
 :root[data-theme="light"] .fleet-chip-k,
 body.theme-light .fleet-chip-k,
-body.light .fleet-chip-k { color: #7a6754; }
+body.light .fleet-chip-k { color: #57483a; }
 :root[data-theme="light"] .fleet-chip-v,
 body.theme-light .fleet-chip-v,
-body.light .fleet-chip-v { color: #9a5210; }
+body.light .fleet-chip-v { color: #8a4208; }
 :root[data-theme="light"] .fleet-whatif-btn,
 body.theme-light .fleet-whatif-btn,
 body.light .fleet-whatif-btn {
@@ -12574,16 +12740,16 @@ body.theme-light .fleet-whatif-btn:hover,
 body.light .fleet-whatif-btn:hover { background: rgba(180, 106, 30, 0.22); color: #6d3a09; }
 :root[data-theme="light"] .fleet-pace-pill.tone-green,
 body.theme-light .fleet-pace-pill.tone-green,
-body.light .fleet-pace-pill.tone-green { color: #1f7a3d; border-color: rgba(31, 122, 61, 0.42); background: rgba(31, 122, 61, 0.10); }
+body.light .fleet-pace-pill.tone-green { color: #12592c; border-color: rgba(18, 89, 44, 0.42); background: rgba(18, 89, 44, 0.09); }
 :root[data-theme="light"] .fleet-pace-pill.tone-amber,
 body.theme-light .fleet-pace-pill.tone-amber,
-body.light .fleet-pace-pill.tone-amber { color: #8a4a0e; border-color: rgba(180, 106, 30, 0.45); background: rgba(180, 106, 30, 0.12); }
+body.light .fleet-pace-pill.tone-amber { color: #7c3f05; border-color: rgba(124, 63, 5, 0.45); background: rgba(180, 106, 30, 0.10); }
 :root[data-theme="light"] .fleet-pace-pill.tone-red,
 body.theme-light .fleet-pace-pill.tone-red,
-body.light .fleet-pace-pill.tone-red { color: #b3352a; border-color: rgba(179, 53, 42, 0.42); background: rgba(179, 53, 42, 0.10); }
+body.light .fleet-pace-pill.tone-red { color: #9e241f; border-color: rgba(158, 36, 31, 0.42); background: rgba(158, 36, 31, 0.09); }
 :root[data-theme="light"] .fleet-pace-pill.tone-muted,
 body.theme-light .fleet-pace-pill.tone-muted,
-body.light .fleet-pace-pill.tone-muted { color: #6b5c4d; border-color: rgba(107, 92, 77, 0.38); background: rgba(107, 92, 77, 0.10); }
+body.light .fleet-pace-pill.tone-muted { color: #54473a; border-color: rgba(84, 71, 58, 0.38); background: rgba(84, 71, 58, 0.09); }
 :root[data-theme="light"] .fleet-spillover-badge,
 body.theme-light .fleet-spillover-badge,
 body.light .fleet-spillover-badge { color: #8a4a0e; border-color: rgba(180, 106, 30, 0.5); background: rgba(180, 106, 30, 0.14); }
@@ -13481,9 +13647,9 @@ body.light .role-alpha,
 :root[data-theme="light"] .role-wolfe,
 body.theme-light .role-wolfe,
 body.light .role-wolfe {
-  color: #b45309;
-  border-color: rgba(194, 106, 27, 0.34);
-  background: rgba(194, 106, 27, 0.10);
+  color: #8f4104;
+  border-color: rgba(143, 65, 4, 0.34);
+  background: rgba(194, 106, 27, 0.09);
 }
 :root[data-theme="light"] .role-beta,
 body.theme-light .role-beta,
@@ -15297,6 +15463,7 @@ body.light .pulse-popover {
           <a class="hearth-pill-btn" href="/guide" target="_blank" rel="noopener" title="Interactive Visual Architecture &amp; Usage Guide">Guide</a>
           <a class="hearth-pill-btn" href="/about" target="_blank" rel="noopener" title="About WolfeDen &mdash; Vision &amp; Animated Agent Assembly Line">About</a>
           <button class="hearth-pill-btn" id="openCouncilBtn" type="button" title="Start an Alpha-to-Alpha Council strategy session">Council</button>
+          <button class="hearth-pill-btn hearth-theme-btn" id="sidebarThemeToggle" data-wolfeden-theme-toggle type="button" aria-label="Switch to light theme" aria-pressed="false" title="Switch to Light theme"></button>
         </div>
       </div>
       <div class="hearth-caption">
@@ -15308,6 +15475,7 @@ body.light .pulse-popover {
       <a class="hearth-pill-btn" href="/guide" target="_blank" rel="noopener">Guide</a>
       <a class="hearth-pill-btn" href="/about" target="_blank" rel="noopener">About</a>
       <button class="hearth-pill-btn" id="mobileOpenCouncilBtn" type="button">Council</button>
+      <button class="hearth-pill-btn" id="mobileThemeToggle" data-wolfeden-theme-toggle type="button" aria-label="Switch to light theme" aria-pressed="false" title="Switch to Light theme"></button>
     </div>
   </aside>
   <div class="sidebar-backdrop" id="sidebarBackdrop" aria-hidden="true"></div>
@@ -15431,7 +15599,11 @@ body.light .pulse-popover {
         <div class="empty-state">
           <img class="den-hero-art" src="/assets/wolf-fireplace.jpg" alt="Pixel-art wolf sleeping by a cozy fireplace">
           <h2>Welcome back to the Den</h2>
-          <p>Pull up a chair by the fire. Pick any packrun Pup, Beta manager, or Alpha session on the left to watch live tool calls, read thinking blocks, or message an agent directly.</p>
+          <p>Pull up a chair by the fire. Pick any thread on the left, or launch a fresh Alpha, Beta, or Pup right from here.</p>
+          <div class="empty-state-actions">
+            <button class="btn-send" id="emptyNewAgentBtn" data-empty-action="new-agent" type="button">+ New Agent</button>
+            <button class="btn-ghost" id="emptyOpenTasksBtn" data-empty-action="open-tasks" type="button">Open Tasks</button>
+          </div>
         </div>
       </div>
       <div class="thread-progress-dock" id="threadProgressDock" style="display:none"></div>
@@ -16014,8 +16186,13 @@ body.light .pulse-popover {
         </nav>
         <div class="settings-inner">
           <div class="settings-head">
-          <h1>WolfeDen Settings</h1>
-          <p id="settingsLeadText">Switch primary ecosystems (Claude / Codex / Gemini), map CCR/local routes, and configure workspace defaults.</p>
+          <div class="settings-head-row">
+            <div>
+              <h1>WolfeDen Settings</h1>
+              <p id="settingsLeadText">Switch primary ecosystems (Claude / Codex / Gemini), map CCR/local routes, and configure workspace defaults.</p>
+            </div>
+            <button class="settings-theme-toggle" id="settingsThemeToggle" data-wolfeden-theme-toggle type="button" aria-label="Switch to light theme" aria-pressed="false" title="Switch to Light theme"></button>
+          </div>
         </div>
 
         <div class="settings-search-sticky" id="settingsSearchBar">
@@ -26723,7 +26900,11 @@ body.light .pulse-popover {
       '<div class="empty-state">' +
         '<img class="den-hero-art" src="/assets/wolf-fireplace.jpg" alt="Pixel-art wolf sleeping by a fireplace">' +
         '<h2>Welcome back to the Den</h2>' +
-        '<p>Pull up a chair by the fire. Pick any packrun Pup, Beta manager, or Alpha session on the left to watch live tool calls, read thinking blocks, or message an agent directly.</p>' +
+        '<p>Pull up a chair by the fire. Pick any thread on the left, or launch a fresh Alpha, Beta, or Pup right from here.</p>' +
+        '<div class="empty-state-actions">' +
+          '<button class="btn-send" id="emptyNewAgentBtn" data-empty-action="new-agent" type="button">+ New Agent</button>' +
+          '<button class="btn-ghost" id="emptyOpenTasksBtn" data-empty-action="open-tasks" type="button">Open Tasks</button>' +
+        '</div>' +
       '</div>';
     el.replyError.classList.remove("show");
   }
@@ -28214,8 +28395,8 @@ body.light .pulse-popover {
         return;
       }
       el.sessionList.innerHTML = activeProj
-        ? '<div style="padding:24px 12px;text-align:center;color:var(--dim);font-size:12.5px">No threads or councils assigned to <strong>' + esc(activeProj.name) + '</strong> yet.<br><span style="font-size:11px">Assign via thread ⋯ menu or launch + New above.</span></div>'
-        : '<div style="padding:24px 12px;text-align:center;color:var(--dim);font-size:12.5px">No active threads (check Archived)</div>';
+        ? '<div class="sidebar-empty-state"><div>No active threads in <strong>' + esc(activeProj.name) + '</strong> yet.</div><button class="btn-send" id="sidebarEmptyNewAgentBtn" data-empty-action="new-agent" type="button">+ New Agent</button></div>'
+        : '<div class="sidebar-empty-state"><div>No active threads yet. Launch an Alpha, Beta, or Pup to get started.</div><button class="btn-send" id="sidebarEmptyNewAgentBtn" data-empty-action="new-agent" type="button">+ New Agent</button></div>';
       state.lastSidebarRenderSig = emptySig;
       return;
     }
@@ -40769,9 +40950,9 @@ body.light .pulse-popover {
     });
 
     if (!list.length) {
-      el.projectsList.innerHTML = '<div style="grid-column:1 / -1;padding:28px;text-align:center;color:var(--dim);font-size:13px;border:1px dashed var(--border);border-radius:12px">'
-        + (allProjs.length ? "No projects match this filter." : "No projects yet — use the Create Project form above to group your Threads.")
-        + '</div>';
+      el.projectsList.innerHTML = allProjs.length
+        ? '<div class="empty-state-card"><div>No projects match this filter.</div><div class="empty-state-cta-row"><button class="btn-ghost" id="emptyShowAllProjectsBtn" data-empty-action="show-all-projects" type="button">Show All Projects</button></div></div>'
+        : '<div class="empty-state-card"><div><strong>No projects yet.</strong> Group your repositories, Beads, and threads into dedicated Project Packs.</div><div class="empty-state-cta-row"><button class="btn-send" id="emptyNewProjectBtn" data-empty-action="new-project" type="button">+ New Project</button></div></div>';
       return;
     }
 
@@ -45769,7 +45950,7 @@ body.light .pulse-popover {
           ? '<div class="sched-janitor-crosslink" id="schedJanitorCrosslink"><span>Built-in <strong>Safe Janitor Hygiene</strong> is configured in <strong>Built-in Workspace Hygiene (Safe Janitor)</strong> above.</span><button class="btn-ghost sched-jump-janitor-btn" type="button" style="font-size:11.5px;padding:3px 9px">Jump to Safe Janitor &uarr;</button></div>'
           : "";
         if (!customSchedules.length) {
-          schedList.innerHTML = '<div class="hermes-card"><div style="font-size:13px;color:var(--muted)">No schedules yet. Click a Quick Preset above or <strong>+ New Schedule</strong> to set up an always-on watcher.</div></div>' + crosslinkHtml;
+          schedList.innerHTML = '<div class="empty-state-card"><div><strong>No schedules yet.</strong> Pick a Quick Preset above or create an always-on zero-token watcher.</div><div class="empty-state-cta-row"><button class="btn-send" id="emptyNewScheduleBtn" data-empty-action="new-schedule" type="button">+ New Schedule</button></div></div>' + crosslinkHtml;
         } else {
           schedList.innerHTML = customSchedules.map(function (s) {
             const runs = Array.isArray(s.runs) ? s.runs.slice(0, 5) : [];
@@ -52538,6 +52719,115 @@ body.light .pulse-popover {
   // --- End Browser wiring for Fleet Capacity Phase 2 UI (wp-4yc.3) ---
 
   wireCockpitAndBeads();
+
+  // --- Synchronized Dark / Light Theme Controller (wp-e3l.4) ---
+  (function initWolfeDenThemeController() {
+    const THEME_KEY = "wolfeden_theme";
+    const LEGACY_THEME_KEY = "wolfeden_about_theme";
+    const SUN_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>';
+    const MOON_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>';
+
+    function readSavedTheme() {
+      try {
+        const stored = localStorage.getItem(THEME_KEY) || localStorage.getItem(LEGACY_THEME_KEY);
+        if (stored === "light" || stored === "dark") return stored;
+      } catch (_) {}
+      return getActiveWolfeDenTheme();
+    }
+
+    function applyWolfeDenTheme(theme, persist) {
+      const isLight = theme === "light";
+      const norm = isLight ? "light" : "dark";
+      const root = document.documentElement;
+      if (root) {
+        root.setAttribute("data-theme", norm);
+        root.classList.toggle("theme-light", isLight);
+      }
+      if (document.body) {
+        document.body.classList.toggle("theme-light", isLight);
+        document.body.classList.toggle("light", isLight);
+      }
+      const meta = document.querySelector('meta[name="theme-color"]');
+      if (meta) meta.setAttribute("content", isLight ? "#f4eee3" : "#161311");
+      const btns = document.querySelectorAll("[data-wolfeden-theme-toggle]");
+      for (let i = 0; i < btns.length; i++) {
+        const btn = btns[i];
+        const nextLabel = isLight ? "Switch to dark theme" : "Switch to light theme";
+        const nextTitle = isLight ? "Switch to Dark theme" : "Switch to Light theme";
+        if (btn.id === "sidebarThemeToggle") {
+          btn.innerHTML = isLight ? MOON_SVG : SUN_SVG;
+        } else if (btn.id === "settingsThemeToggle") {
+          btn.innerHTML = (isLight ? MOON_SVG : SUN_SVG) + "<span>" + (isLight ? "Dark Mode" : "Light Mode") + "</span>";
+        } else {
+          btn.innerHTML = (isLight ? MOON_SVG : SUN_SVG) + "<span>" + (isLight ? "Dark" : "Light") + "</span>";
+        }
+        btn.setAttribute("aria-label", nextLabel);
+        btn.setAttribute("aria-pressed", isLight ? "true" : "false");
+        btn.setAttribute("title", nextTitle);
+      }
+      if (persist) {
+        try {
+          localStorage.setItem(THEME_KEY, norm);
+          localStorage.setItem(LEGACY_THEME_KEY, norm);
+        } catch (_) {}
+      }
+      if (typeof syncHtmlReportCardThemes === "function") {
+        syncHtmlReportCardThemes();
+      }
+    }
+
+    applyWolfeDenTheme(readSavedTheme(), false);
+
+    const toggles = document.querySelectorAll("[data-wolfeden-theme-toggle]");
+    for (let i = 0; i < toggles.length; i++) {
+      toggles[i].addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        const next = getActiveWolfeDenTheme() === "light" ? "dark" : "light";
+        applyWolfeDenTheme(next, true);
+      });
+    }
+
+    window.addEventListener("storage", function (ev) {
+      if (ev && (ev.key === THEME_KEY || ev.key === LEGACY_THEME_KEY)) {
+        applyWolfeDenTheme(readSavedTheme(), false);
+      }
+    });
+    window._applyWolfeDenTheme = applyWolfeDenTheme;
+  })();
+
+  // --- Empty-State Onboarding CTA Delegation (wp-e3l.5) ---
+  document.addEventListener("click", function (ev) {
+    const btn = ev.target && ev.target.closest ? ev.target.closest("[data-empty-action]") : null;
+    if (!btn) return;
+    const action = btn.getAttribute("data-empty-action");
+    if (action === "new-agent" && el.openNewModal) {
+      el.openNewModal.click();
+    } else if (action === "open-tasks") {
+      switchView("tasks");
+    } else if (action === "new-schedule") {
+      const formCard = document.getElementById("newScheduleFormCard");
+      const toggleBtn = document.getElementById("toggleNewScheduleBtn");
+      if (formCard && formCard.style.display === "none" && toggleBtn) {
+        toggleBtn.click();
+      } else if (formCard) {
+        formCard.style.display = "flex";
+      }
+      const nameInput = document.getElementById("schedName");
+      if (nameInput) {
+        try { nameInput.scrollIntoView({ behavior: "smooth", block: "center" }); } catch (_) {}
+        nameInput.focus();
+      }
+    } else if (action === "new-project") {
+      if (typeof openProjectModal === "function") {
+        openProjectModal(null);
+      } else if (el.toggleCreateProjectBtn) {
+        el.toggleCreateProjectBtn.click();
+      }
+    } else if (action === "show-all-projects") {
+      state.projectsStatusFilter = "all";
+      renderProjectsView();
+    }
+  });
 
   updateNotifyButton();
   connectSidebarEvents();

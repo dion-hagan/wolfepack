@@ -7,6 +7,19 @@
 <meta name="theme-color" content="#161311">
 <link rel="icon" type="image/svg+xml" href="/assets/wolf-favicon.svg">
 <link rel="apple-touch-icon" href="/assets/wolf-icon-192.png">
+<script>
+/* Apply the saved theme before first paint so /guide never flashes wrong theme. */
+(function () {
+  try {
+    var stored = localStorage.getItem("wolfeden_theme") || localStorage.getItem("wolfeden_about_theme");
+    var theme = (stored === "light" || stored === "dark") ? stored : "dark";
+    document.documentElement.setAttribute("data-theme", theme);
+    if (theme === "light") document.documentElement.classList.add("theme-light");
+    var meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute("content", theme === "light" ? "#f4eee3" : "#161311");
+  } catch (e) { /* private mode: stay dark */ }
+})();
+</script>
 <style>
 :root {
   --bg: #161311;
@@ -111,6 +124,27 @@ body.theme-light .code-head,
 body.light .code-head {
   background: #ece3d4;
   color: #57493a;
+}
+:root[data-theme="light"] .diagram-box .diagram-caption,
+body.theme-light .diagram-box .diagram-caption,
+body.light .diagram-box .diagram-caption {
+  color: #c2b6a8;
+}
+:root[data-theme="light"] .diagram-box .diagram-caption code,
+body.theme-light .diagram-box .diagram-caption code,
+body.light .diagram-box .diagram-caption code {
+  color: #f3ece4;
+}
+.theme-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+.theme-toggle-btn svg {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
 }
 
 * { box-sizing: border-box; }
@@ -789,6 +823,7 @@ code, pre { font-family: var(--font-mono); }
   <div class="mobile-bar-actions">
     <a class="btn btn-amber" href="/">&larr; <span class="hide-xs">Back to </span>WolfeDen</a>
     <a class="btn" href="/about">About</a>
+    <button class="btn theme-toggle-btn" id="guideMobileThemeToggle" data-wolfeden-theme-toggle type="button" aria-label="Switch to light theme" aria-pressed="false" title="Toggle Dark / Light theme"></button>
     <a class="btn hide-xs" href="https://github.com/dion-hagan/wolfepack" target="_blank" rel="noopener noreferrer">GitHub</a>
     <button class="btn" id="tocToggleBtn" type="button" aria-expanded="false" aria-controls="tocRail">Contents &#9662;</button>
   </div>
@@ -808,6 +843,7 @@ code, pre { font-family: var(--font-mono); }
       <a class="btn btn-amber" href="/" style="grid-column: 1 / -1;">&larr; Back to WolfeDen</a>
       <a class="btn" href="/about">About</a>
       <a class="btn" href="https://github.com/dion-hagan/wolfepack/wiki" target="_blank" rel="noopener noreferrer">Full Wiki</a>
+      <button class="btn theme-toggle-btn" id="guideThemeToggle" data-wolfeden-theme-toggle type="button" style="grid-column: 1 / -1;" aria-label="Switch to light theme" aria-pressed="false" title="Toggle Dark / Light theme"></button>
     </div>
 
     <nav aria-label="Guide sections">
@@ -1345,6 +1381,68 @@ python scripts/release.py --bump patch --notes "Release summary"</code></pre>
 
 <script>
 (function () {
+  var THEME_KEY = "wolfeden_theme";
+  var LEGACY_THEME_KEY = "wolfeden_about_theme";
+  var SUN_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>';
+  var MOON_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>';
+
+  function readSavedTheme() {
+    try {
+      var stored = localStorage.getItem(THEME_KEY) || localStorage.getItem(LEGACY_THEME_KEY);
+      if (stored === "light" || stored === "dark") return stored;
+    } catch (e) { /* storage unavailable: default dark */ }
+    return "dark";
+  }
+
+  function currentTheme() {
+    return document.documentElement.getAttribute("data-theme") === "light" ? "light" : "dark";
+  }
+
+  function applyTheme(theme) {
+    var isLight = theme === "light";
+    var norm = isLight ? "light" : "dark";
+    var root = document.documentElement;
+    root.setAttribute("data-theme", norm);
+    root.classList.toggle("theme-light", isLight);
+    if (document.body) {
+      document.body.classList.toggle("theme-light", isLight);
+      document.body.classList.toggle("light", isLight);
+    }
+    var meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute("content", isLight ? "#f4eee3" : "#161311");
+    var btns = document.querySelectorAll("[data-wolfeden-theme-toggle]");
+    Array.prototype.forEach.call(btns, function (btn) {
+      var isCompact = btn.id === "guideMobileThemeToggle";
+      btn.innerHTML = (isLight ? MOON_SVG : SUN_SVG) + (isCompact
+        ? '<span class="hide-xs">' + (isLight ? "Dark" : "Light") + "</span>"
+        : "<span>" + (isLight ? "Dark Theme" : "Light Theme") + "</span>");
+      btn.setAttribute("aria-label", isLight ? "Switch to dark theme" : "Switch to light theme");
+      btn.setAttribute("aria-pressed", isLight ? "true" : "false");
+      btn.setAttribute("title", isLight ? "Switch to Dark theme" : "Switch to Light theme");
+    });
+  }
+
+  function persistTheme(theme) {
+    try {
+      localStorage.setItem(THEME_KEY, theme);
+      localStorage.setItem(LEGACY_THEME_KEY, theme);
+    } catch (e) { /* ignore */ }
+  }
+
+  applyTheme(readSavedTheme());
+  Array.prototype.forEach.call(document.querySelectorAll("[data-wolfeden-theme-toggle]"), function (btn) {
+    btn.addEventListener("click", function () {
+      var next = currentTheme() === "light" ? "dark" : "light";
+      applyTheme(next);
+      persistTheme(next);
+    });
+  });
+  window.addEventListener("storage", function (ev) {
+    if (ev && (ev.key === THEME_KEY || ev.key === LEGACY_THEME_KEY)) {
+      applyTheme(readSavedTheme());
+    }
+  });
+
   var tocRail = document.getElementById("tocRail");
   var tocToggleBtn = document.getElementById("tocToggleBtn");
   var tocLinks = Array.prototype.slice.call(document.querySelectorAll(".toc-link"));
