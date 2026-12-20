@@ -1,0 +1,1804 @@
+/* WolfeDen 13-Page Living Product Guide Controller
+ *
+ * Powers hash routing (#home, #feature/<slug>, #glossary[/<slug>], #faq[/<slug>]),
+ * legacy anchor redirects, live hydration from GET /api/guide/content (with full
+ * embedded offline fallback), interactive Glossary hover/focus tooltips + click
+ * deep-links, Glossary & FAQ filtering/rendering, safe markdown rendering,
+ * global Ctrl+K / "/" instant search modal, Prev/Next chapter navigation,
+ * theme toggle synchronization, and copy buttons.
+ *
+ * Zero external dependencies. Served at /js/guide-app.js by routes_static.py.
+ */
+(function (global) {
+  "use strict";
+
+  var THEME_KEY = "wolfeden_theme";
+  var LEGACY_THEME_KEY = "wolfeden_about_theme";
+  var SUN_SVG =
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<circle cx="12" cy="12" r="4"/>' +
+    '<path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>' +
+    "</svg>";
+  var MOON_SVG =
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>' +
+    "</svg>";
+
+  var PAGES = [
+    { route: "home", group: "Start", num: "00", shortTitle: "Start Here", title: "Start Here: What WolfeDen Empowers You To Do" },
+    { route: "feature/pack-hierarchy", group: "Core Features", num: "01", shortTitle: "The Pack & Councils", title: "The Pack: Alphas, Betas, Pups & Councils" },
+    { route: "feature/threads-workspace", group: "Core Features", num: "02", shortTitle: "Threads & Shifts", title: "Threads, Warm Shifts & Workspace Panel" },
+    { route: "feature/projects-bridge", group: "Core Features", num: "03", shortTitle: "Projects & #bridge", title: "Projects as Business Units, #bridge & Den Lead" },
+    { route: "feature/tasks-beads", group: "Core Features", num: "04", shortTitle: "Tasks & Beads", title: "Tasks & Beads Cockpit" },
+    { route: "feature/usage-fleet", group: "Core Features", num: "05", shortTitle: "Usage & Fleet", title: "Usage, Spend Guard & Fleet Planner" },
+    { route: "feature/packs-failover", group: "Core Features", num: "06", shortTitle: "Stacks & Failover", title: "Model Stacks, Pack Failover & CCR" },
+    { route: "feature/permissions", group: "Core Features", num: "07", shortTitle: "Permissions Fence", title: "Permissions & Tier 1 / 2 / 3 Safety Fence" },
+    { route: "feature/cron-absence", group: "Core Features", num: "08", shortTitle: "Cron & Absence", title: "Cron Watchers & Absence Mode" },
+    { route: "feature/memory-skills", group: "Core Features", num: "09", shortTitle: "Memory & Skills", title: "Memory, Recall (FTS5), Checkpoints & Skills" },
+    { route: "feature/remote-updates", group: "Core Features", num: "10", shortTitle: "Remote & Updates", title: "Remote Access (ngrok), Mobile & Auto-Updates" },
+    { route: "glossary", group: "Living Reference", num: "AZ", shortTitle: "Glossary", title: "Glossary (CEO ↔ Den Vocabulary)" },
+    { route: "faq", group: "Living Reference", num: "QA", shortTitle: "FAQ", title: "FAQ (Common Moments of Friction)" }
+  ];
+
+  var PAGE_BY_ROUTE = {};
+  PAGES.forEach(function (p, i) {
+    p.index = i;
+    PAGE_BY_ROUTE[p.route] = p;
+  });
+
+  var LEGACY_ROUTES = {
+    "quickstart": "home",
+    "pack-tiers": "feature/pack-hierarchy",
+    "context-warm": "feature/threads-workspace",
+    "pack-profiles": "feature/packs-failover",
+    "council-roster": "feature/pack-hierarchy",
+    "pack-advisor": "feature/usage-fleet",
+    "releases-updates": "feature/remote-updates",
+    "project-packs": "feature/projects-bridge",
+    "harness-flywheel": "feature/memory-skills",
+    "lan-hub": "feature/remote-updates"
+  };
+
+  /* Embedded offline fallback snapshot of docs/glossary.md (all 43 canonical terms).
+   * When served from WolfeDen, GET /api/guide/content hydrates fresh data live.
+   */
+  var FALLBACK_GLOSSARY = [
+    {
+      slug: "kv-cache",
+      term: "KV Cache",
+      aliases: ["KV"],
+      category: "Inference & GPU Metrics",
+      short_def: "Short-term working memory stored in GPU VRAM (or provider memory) holding intermediate attention math so the model does not re-read the entire prompt on every new token.",
+      where_seen: "Usage & Fleet Planner, Basalt local-slot diagnostics, and Pack Analytics (Cache Hit %).",
+      why_matters: "A warm KV cache makes replies start in milliseconds and keeps token costs tiny. Evicting it forces slow, expensive re-computation.",
+      see_also: ["kv-thrash-risk", "cache-hit", "ttft"]
+    },
+    {
+      slug: "kv-thrash-risk",
+      term: "KV Thrash Risk",
+      aliases: ["Slot 2 KV Thrash", "basalt_kv_thrash"],
+      category: "Inference & GPU Metrics",
+      short_def: "When too many parallel local workers fight over the same GPU VRAM KV-cache pool, evicting each other's context and causing constant prompt re-reads across every running worker.",
+      where_seen: "Usage -> What-If Fleet Playground (fleet_planner.py), Basalt local Pup cap warnings.",
+      rule_of_thumb: "On a 32 GB RTX 5090 running Qwen4 via Basalt, the safe cap is 4 concurrent local Pups (SAFE_BASALT_PUP_CAP = 4). Spill overflow to OpenRouter instead.",
+      see_also: ["kv-cache", "slot-cap", "spillover"]
+    },
+    {
+      slug: "tps",
+      term: "TPS",
+      aliases: ["tok/s", "Tokens per Second"],
+      category: "Inference & GPU Metrics",
+      short_def: "How fast a model generates output, measured in tokens per second (~1 token is roughly 3/4 of an English word, so 80 tok/s is ~60 words/second).",
+      where_seen: "Usage -> Pack Analytics table (tok/s column), live turn decode footers.",
+      rule_of_thumb: "Above 40-60 tok/s feels snappy for interactive Alpha chat; 25-50 tok/s is plenty for background Pups writing code and running tests.",
+      see_also: ["prefill-vs-decode", "ttft"]
+    },
+    {
+      slug: "prefill-vs-decode",
+      term: "Prefill vs. Decode",
+      aliases: ["Prefill", "Decode"],
+      category: "Inference & GPU Metrics",
+      short_def: "Prefill reads your prompt, files, and history once before the first token (compute-bound). Decode generates the reply one token at a time (memory-bandwidth-bound, drives tok/s).",
+      where_seen: "Live turn metrics (decode duration) and local GPU latency tuning.",
+      why_matters: "Huge unindexed file reads blow up prefill latency and context usage—which is why WolfePack uses source-index and codeexec to read only needed lines.",
+      see_also: ["tps", "ttft", "context-window"]
+    },
+    {
+      slug: "ttft",
+      term: "TTFT",
+      aliases: ["Time to First Token"],
+      category: "Inference & GPU Metrics",
+      short_def: "How long you wait after hitting Enter (or dispatching a worker) before the first word starts streaming back.",
+      where_seen: "Warm-thread responsiveness and provider benchmarks.",
+      why_matters: "Cold starts and KV cache misses spike TTFT; warm threads and prompt caching keep TTFT near-instant.",
+      see_also: ["kv-cache", "warm-thread", "prefill-vs-decode"]
+    },
+    {
+      slug: "cache-hit",
+      term: "Cache Hit %",
+      aliases: ["Prompt Cache Hit"],
+      category: "Inference & GPU Metrics",
+      short_def: "Percentage of input tokens served straight from the provider's or local GPU's cached prefix instead of being re-processed at full price and latency.",
+      where_seen: "Usage -> Pack Analytics (cache hit %).",
+      why_matters: "High cache hit % (often 70-95% on warm threads) slashes cloud token spend by up to 5-10x and keeps multi-turn Alpha sessions responsive.",
+      see_also: ["kv-cache", "warm-thread"]
+    },
+    {
+      slug: "context-window",
+      term: "Context Window",
+      aliases: ["ctx", "Context %"],
+      category: "Inference & GPU Metrics",
+      short_def: "The total working memory budget (in tokens) a single thread can hold at once—system instructions, tool results, code snippets, and chat history combined.",
+      where_seen: "Thread header meter (Context %), Settings -> Thread Rotation, and Basalt slot configs.",
+      rule_of_thumb: "Quality peaks around 45-55% context and degrades as threads bloat past 70-80%. Rotate shifts cleanly before a thread gets sluggish.",
+      see_also: ["context-compaction-vs-shift-handoff-vs-clear", "warm-thread"]
+    },
+    {
+      slug: "quantization",
+      term: "Quantization",
+      aliases: ["NVFP4", "FP8", "GGUF", "Q4_K_M"],
+      category: "Inference & GPU Metrics",
+      short_def: "Compressing model weights from 16-bit numbers into smaller 4-bit or 8-bit formats so a large model fits in local GPU VRAM and runs much faster with minimal quality loss.",
+      where_seen: "Local Basalt/vLLM model names (e.g., qwen4-35b-a3b-nvfp4).",
+      why_matters: "NVFP4 on Blackwell GPUs (RTX 5090) lets a 35B model run fast with room left over for 4 parallel KV-cache slots.",
+      see_also: ["moe-active-parameters", "vram-oom", "basalt-vllm"]
+    },
+    {
+      slug: "moe-active-parameters",
+      term: "MoE / Active Parameters",
+      aliases: ["35B-A3B", "Mixture of Experts"],
+      category: "Inference & GPU Metrics",
+      short_def: "Mixture of Experts: a model with many total parameters (e.g., 35B) that only activates a tiny slice (e.g., A3B = 3B active parameters) per token—big-model knowledge at small-model speed.",
+      where_seen: "Default local & OpenRouter Pup model (qwen4-35b-a3b).",
+      see_also: ["quantization", "tps"]
+    },
+    {
+      slug: "vram-oom",
+      term: "VRAM & OOM",
+      aliases: ["VRAM", "OOM", "Out of Memory"],
+      category: "Inference & GPU Metrics",
+      short_def: "VRAM is your GPU's dedicated memory (e.g., 32 GB on an RTX 5090) holding model weights + KV cache. OOM means it ran out of VRAM, causing a crash or forced CPU offload that tanks tok/s.",
+      where_seen: "Hardware Scan in Smart Pack Advisor, local Basalt/vLLM logs.",
+      see_also: ["kv-cache", "slot-cap", "quantization"]
+    },
+    {
+      slug: "slot-cap",
+      term: "Slot Cap",
+      aliases: ["Local Pup Cap"],
+      category: "Inference & GPU Metrics",
+      short_def: "The maximum number of concurrent local GPU requests (slots) WolfeDen schedules onto Basalt before spilling extra work to cloud APIs.",
+      where_seen: "Usage -> Fleet Policy & What-If Playground (SAFE_BASALT_PUP_CAP = 4).",
+      see_also: ["kv-thrash-risk", "spillover", "basalt-vllm"]
+    },
+    {
+      slug: "agent-operations-harness",
+      term: "Agent Operations Harness",
+      aliases: ["Harness"],
+      category: "Pack Hierarchy & Roles",
+      short_def: "The runtime, UI, guardrails, memory, routing, and telemetry layer wrapped around raw AI models that turns solitary chatbots into a coordinated, budget-aware, multi-project engineering org.",
+      dont_confuse: "A single Model (like Claude Opus or Qwen4) or a single Agent CLI (like claude or agy). WolfePack is the harness; WolfeDen is its live command post UI.",
+      see_also: ["alpha", "beta", "pup"]
+    },
+    {
+      slug: "den-lead",
+      term: "Den Lead",
+      aliases: ["Level 4 Meta-Alpha", "#den"],
+      category: "Pack Hierarchy & Roles",
+      short_def: "An optional portfolio-wide chief-of-staff Alpha (WOLFEDEN_SCOPE=den) with read visibility across all projects that queues priorities and resolves cross-project Tier-2 permissions without bypassing live Project Leads.",
+      where_seen: "Settings -> 0. Den Lead, top of sidebar, #den Bridge target.",
+      see_also: ["alpha", "project-bridge", "project-pack"]
+    },
+    {
+      slug: "alpha",
+      term: "Alpha",
+      aliases: ["Lead Alpha", "Strategist & Gate"],
+      category: "Pack Hierarchy & Roles",
+      short_def: "A project's VP / technical lead. Designs architecture, scopes work, delegates implementation to Betas and Pups, reviews diffs, and guards main. Alphas never build large multi-file features directly.",
+      where_seen: "Project Lead Seat (@torin, @sara, @wolfe), sidebar root threads.",
+      see_also: ["beta", "pup", "den-lead"]
+    },
+    {
+      slug: "beta",
+      term: "Beta",
+      aliases: ["Domain Manager", "Worktree Lead"],
+      category: "Pack Hierarchy & Roles",
+      short_def: "An engineering manager owning a feature branch or isolated git worktree. Breaks work into bounded Pup tasks, answers blocked Pups, runs verification, and wakes Alpha automatically when done.",
+      where_seen: "Nested child threads under an Alpha; reused across worktrees via /clear with cwd.",
+      see_also: ["alpha", "pup", "worktree", "warm-bell"]
+    },
+    {
+      slug: "pup",
+      term: "Pup",
+      aliases: ["Bounded Worker", "Specialist Contractor"],
+      category: "Pack Hierarchy & Roles",
+      short_def: "A fast, inexpensive single-task worker (often $0 local Qwen4 or cheap OpenRouter via howl run) that executes a tight brief and stops immediately with STATUS: BLOCKED if stuck twice.",
+      where_seen: "Nested under Betas/Alphas in the sidebar; tracked in howl logs -f and /retro.",
+      see_also: ["beta", "howl", "fast-escalation"]
+    },
+    {
+      slug: "reviewer-scout",
+      term: "Reviewer & Scout",
+      aliases: ["Reviewer", "Scout"],
+      category: "Pack Hierarchy & Roles",
+      short_def: "Specialized bounded roles: a Reviewer audits a PR/diff against specs and tests; a Scout does cheap, read-only codebase research and returns a compact summary to protect Alpha context.",
+      see_also: ["pup", "alpha", "model-stack-pack-profile"]
+    },
+    {
+      slug: "project-pack",
+      term: "Project Pack",
+      aliases: ["Isolated Business Unit"],
+      category: "Multi-Agent Coordination",
+      short_def: "A self-contained project workspace in WolfeDen with its own Lead Alpha Seat, write-fenced directory (root_cwd + extra_dirs), Model Stack, permission rules, Beads backlog, and Bridge inbox.",
+      where_seen: "Projects tab (#wolfepack, #acme-api, etc.).",
+      dont_confuse: "Model Stack / Pack Profile (the model/provider preset assigned to a project—controlling which AI brains power the team).",
+      see_also: ["model-stack-pack-profile", "project-bridge", "tier-1-tier-2-tier-3-permissions"]
+    },
+    {
+      slug: "model-stack-pack-profile",
+      term: "Model Stack / Pack Profile",
+      aliases: ["Model Stack", "Pack Profile"],
+      category: "Multi-Agent Coordination",
+      short_def: "A reusable recipe mapping each role (Alpha, Beta, Pup, Reviewer, Scout) to specific providers/models, ordered in a failover priority list.",
+      where_seen: "Settings -> 3. Packs & Failover, Project settings (model_stack_id), Stack Proposals.",
+      dont_confuse: "Project Pack (the isolated repository/business unit workspace).",
+      see_also: ["project-pack", "pack-failover", "model-stack-proposal"]
+    },
+    {
+      slug: "project-bridge",
+      term: "Project Bridge",
+      aliases: ["#project", "Bridge Inbox", "Direct Dispatch"],
+      category: "Multi-Agent Coordination",
+      short_def: "Audited cross-project channel Alphas use to coordinate across isolated projects. Inbox (default) drops an async ~50-token memo; Direct Dispatch wakes the target Alpha immediately with hop-limit (2) and cooldown (30s) breakers.",
+      where_seen: "/api/projects/<slug>/bridge/inbox|dispatch, unread badge on project rail, bridge-log.jsonl.",
+      dont_confuse: "Council (@handle), which is a read-only second opinion inside your current project.",
+      see_also: ["council", "den-lead", "project-pack"]
+    },
+    {
+      slug: "council",
+      term: "Council",
+      aliases: ["@handle Consult"],
+      category: "Multi-Agent Coordination",
+      short_def: "Summoning one or more peer Alphas for a bounded, read-only second opinion or multi-round debate inside your current project without cloning live threads (zero ghost-clone burn).",
+      where_seen: "Typing @handle in chat, or the Council modal in WolfeDen.",
+      dont_confuse: "Project Bridge (#project), which sends actionable requests between isolated projects.",
+      see_also: ["project-bridge", "alpha"]
+    },
+    {
+      slug: "bead",
+      term: "Bead",
+      aliases: ["bd"],
+      category: "Multi-Agent Coordination",
+      short_def: "A git-native, dependency-aware task ticket (open -> in_progress -> blocked -> closed) linked to threads, git branches, and PRs. Replaces external boards for engineering execution.",
+      where_seen: "Tasks tab (Tasks & Beads Cockpit), bd ready --json, /api/beads.",
+      see_also: ["worktree", "sidebar-preview"]
+    },
+    {
+      slug: "worktree",
+      term: "Worktree",
+      aliases: ["Git Worktree"],
+      category: "Multi-Agent Coordination",
+      short_def: "A separate checkout folder of the same git repository on its own branch so multiple Betas/Pups can edit, build, and test in parallel without stomping on each other's files.",
+      where_seen: "Rebinding an idle Beta via /clear with cwd, project extra_dirs.",
+      see_also: ["beta", "context-compaction-vs-shift-handoff-vs-clear"]
+    },
+    {
+      slug: "fast-escalation",
+      term: "Fast Escalation",
+      aliases: ["STATUS: BLOCKED"],
+      category: "Multi-Agent Coordination",
+      short_def: "Standing rule telling Pups to stop immediately after 2 failed attempts (or ambiguity) and report Done so far / Blocker / Question instead of spinning in circles. Resumed in place by Beta.",
+      where_seen: "Warm amber Blocked badge in WolfeDen thread list and Pup run meta.",
+      see_also: ["pup", "beta"]
+    },
+    {
+      slug: "warm-bell",
+      term: "Warm Bell",
+      aliases: ["notify_when_idle", "notify_parent_on_done"],
+      category: "Multi-Agent Coordination",
+      short_def: "Zero-token server-side notifications: Alphas dispatch Betas fire-and-forget and end their turn immediately; WolfeDen wakes Alpha automatically with a structured [Beta Completed] callback when done.",
+      see_also: ["alpha", "beta", "warm-thread"]
+    },
+    {
+      slug: "sidebar-preview",
+      term: "Sidebar Preview",
+      aliases: ["thread-preview"],
+      category: "Multi-Agent Coordination",
+      short_def: "Live single-line iMessage-style status subtitle under every thread in WolfeDen (Working:, Action needed:, Blocked:, Done:) so you can scan the entire Den in 2 seconds.",
+      see_also: ["warm-bell", "fast-escalation"]
+    },
+    {
+      slug: "burn-rate",
+      term: "Burn Rate",
+      aliases: ["%/day", "$/hr"],
+      category: "Spend, Quotas & Safety",
+      short_def: "How fast your pack consumes either a subscription quota window (%/day of weekly plan credits) or pay-as-you-go API spend ($/hr).",
+      where_seen: "Usage tab, header quota pill, Settings -> 6. Quota & Low-Spend.",
+      see_also: ["runway", "over-leverage-guard", "low-spend-mode-quota-guard"]
+    },
+    {
+      slug: "runway",
+      term: "Runway",
+      aliases: ["Days to 100%", "Days to Reset"],
+      category: "Spend, Quotas & Safety",
+      short_def: "At your current burn rate, how many days until you hit 100% of plan quota compared to when the quota window resets. If Days to 100% > Days to Reset, you're on a safe pace.",
+      where_seen: "Usage -> Fleet Runway & Pace summary.",
+      see_also: ["burn-rate", "pack-failover"]
+    },
+    {
+      slug: "pack-failover",
+      term: "Pack Failover",
+      aliases: ["Automatic Failover"],
+      category: "Spend, Quotas & Safety",
+      short_def: "Automatically switching your active Model Stack down your priority list (e.g., #1 Claude -> #2 Neon -> #3 Local/OpenRouter) when a provider approaches its quota trigger (default 95%).",
+      where_seen: "Settings -> 3. Packs & Failover.",
+      see_also: ["model-stack-pack-profile", "spillover", "low-spend-mode-quota-guard"]
+    },
+    {
+      slug: "spillover",
+      term: "Spillover",
+      aliases: ["Spillover Chain"],
+      category: "Spend, Quotas & Safety",
+      short_def: "Routing overflow Pup tasks to low-cost cloud APIs (qwen4 -> deepseek -> glm via OpenRouter) once your local GPU hits its safe Pup slot cap (4), avoiding KV thrash.",
+      where_seen: "Usage -> Fleet Policy (DEFAULT_SPILLOVER_CHAIN).",
+      see_also: ["slot-cap", "kv-thrash-risk", "pack-failover"]
+    },
+    {
+      slug: "low-spend-mode-quota-guard",
+      term: "Low-Spend Mode & Quota Guard",
+      aliases: ["Spend Guard"],
+      category: "Spend, Quotas & Safety",
+      short_def: "Automatic or manual throttle that parks Betas and routes only the Alpha gate + cheap/local Pups whenever cloud quotas are nearly exhausted, preventing surprise overage bills.",
+      where_seen: "Top warning banner, Settings -> 6. Quota & Low-Spend.",
+      see_also: ["burn-rate", "pack-failover", "over-leverage-guard"]
+    },
+    {
+      slug: "over-leverage-guard",
+      term: "Over-Leverage Guard",
+      aliases: ["Burn-Rate Guard"],
+      category: "Spend, Quotas & Safety",
+      short_def: "A safety warning firing if parallel agents (WIP), bursts, dropped tasks, or hourly API spend exceed your configured thresholds (Burn Alert $/hr, default $8/hr).",
+      where_seen: "Settings -> 6. Quota & Low-Spend (overloadBurnRateInput).",
+      see_also: ["burn-rate", "low-spend-mode-quota-guard"]
+    },
+    {
+      slug: "tier-1-tier-2-tier-3-permissions",
+      term: "Tier 1 / Tier 2 / Tier 3 Permissions",
+      aliases: ["Delegated Trust Fence"],
+      category: "Spend, Quotas & Safety",
+      short_def: "Three-ring security model: Tier 1 auto-allows safe read/test presets; Tier 2 delegates routine project-safe approvals to Beta/Alpha/Den Lead; Tier 3 hard-walls secrets, out-of-fence writes, destructive/external commands, and Model Stack changes to Human CEO only.",
+      where_seen: "Projects -> Permissions, Settings -> 8. Permissions & Folders, Approval banners.",
+      see_also: ["project-pack", "model-stack-proposal"]
+    },
+    {
+      slug: "model-stack-proposal",
+      term: "Model Stack Proposal",
+      aliases: ["Stack Proposal"],
+      category: "Spend, Quotas & Safety",
+      short_def: "A formal recommendation from an Alpha asking the Human CEO to switch a project's Model Stack (with rationale and cost impact). Alphas may propose; only the Human CEO approves spend.",
+      see_also: ["model-stack-pack-profile", "tier-1-tier-2-tier-3-permissions"]
+    },
+    {
+      slug: "warm-thread",
+      term: "Warm Thread",
+      aliases: ["Persistent Stream Pool"],
+      category: "Harness & Workflow Primitives",
+      short_def: "Keeping an active agent process alive between turns so follow-up messages skip cold startup and keep hot prompt caches.",
+      see_also: ["ttft", "cache-hit", "context-compaction-vs-shift-handoff-vs-clear"]
+    },
+    {
+      slug: "context-compaction-vs-shift-handoff-vs-clear",
+      term: "Context Compaction vs. Shift Handoff vs. /clear",
+      aliases: ["Thread Rotation", "Shift Handoff", "/clear"],
+      category: "Harness & Workflow Primitives",
+      short_def: "Compaction summarizes older messages inside the same thread. Shift Handoff (Thread Rotation) spins up a fresh 0%-context continuation thread (default after 2 compactions or 12 child runs). /clear retires an idle Beta's shift and opens a clean one in a new git worktree cwd.",
+      dont_confuse: "Compaction compresses in place; Rotation starts a new shift automatically; /clear cleanly re-assigns an idle Beta to new work.",
+      see_also: ["context-window", "worktree", "recall"]
+    },
+    {
+      slug: "recall",
+      term: "Recall",
+      aliases: ["FTS5 Cross-Session Search"],
+      category: "Harness & Workflow Primitives",
+      short_def: "Instant, zero-token full-text search (SQLite FTS5) across past conversations from Claude Code, Antigravity, Codex, and Pups so agents check prior decisions before asking you to repeat yourself.",
+      where_seen: "Memory tab -> Cross-Session Transcript Recall, /recall skill.",
+      see_also: ["context-compaction-vs-shift-handoff-vs-clear", "turn-checkpoint"]
+    },
+    {
+      slug: "basalt-vllm",
+      term: "Basalt & vLLM",
+      aliases: ["Basalt", "vLLM", "Local GPU Runners"],
+      category: "Harness & Workflow Primitives",
+      short_def: "Local OpenAI-compatible inference servers running open-weight models like qwen4-35b-a3b on your GPU for $0/token. Basalt (:8085) is the primary multi-slot runner; vLLM (:8100) serves high-throughput scouting.",
+      see_also: ["slot-cap", "kv-thrash-risk", "quantization"]
+    },
+    {
+      slug: "ccr",
+      term: "CCR",
+      aliases: ["Claude Code Router"],
+      category: "Harness & Workflow Primitives",
+      short_def: "A local API gateway (:3456) managed by WolfeDen that lets Claude-compatible CLI runners talk seamlessly to OpenRouter, local Basalt/vLLM, or custom providers using isolated profiles.",
+      where_seen: "Settings -> 5. Model Mapping and 9. CCR & Providers.",
+      see_also: ["model-stack-pack-profile", "basalt-vllm"]
+    },
+    {
+      slug: "howl",
+      term: "howl",
+      aliases: ["Pup Runner CLI"],
+      category: "Harness & Workflow Primitives",
+      short_def: "WolfePack's lightweight cross-platform Go CLI (howl run, howl logs -f, howl setup, howl den open) that launches bounded Pups and Reviewers, enforces sandboxes, captures telemetry, and links transcripts in WolfeDen.",
+      see_also: ["pup", "fast-escalation"]
+    },
+    {
+      slug: "skill-skill-curator",
+      term: "Skill & Skill Curator",
+      aliases: ["SKILL.md", "/propose-skill"],
+      category: "Harness & Workflow Primitives",
+      short_def: "A Skill (SKILL.md) is a reusable playbook synced across Claude Code, Antigravity, and Codex via scripts/sync-skills.py. The Skill Curator (/propose-skill) queues new workflows in Memory for 1-click CEO approval.",
+      see_also: ["recall"]
+    },
+    {
+      slug: "absence-mode-cron-watchers",
+      term: "Absence Mode & Cron Watchers",
+      aliases: ["Absence Mode", "Cron Watchers"],
+      category: "Harness & Workflow Primitives",
+      short_def: "Zero-token scheduled watchers (Cron tab) and unattended safety guardrails (auto-failover, Low-Spend protection, Tier-3 walls, ngrok remote access) that let your Den keep shipping safely while you're away.",
+      see_also: ["low-spend-mode-quota-guard", "tier-1-tier-2-tier-3-permissions"]
+    },
+    {
+      slug: "turn-checkpoint",
+      term: "Turn Checkpoint",
+      aliases: ["/undo"],
+      category: "Harness & Workflow Primitives",
+      short_def: "Automatic snapshots of thread/workspace state before risky turns so you can roll back cleanly from the Memory tab if an experiment goes sideways.",
+      see_also: ["recall"]
+    }
+  ];
+
+  var FALLBACK_FAQ = [
+    {
+      slug: "where-do-i-start-in-wolfeden",
+      category: "Getting Started",
+      question: "I've used ChatGPT and Claude before—where do I even start in WolfeDen?",
+      quick_fix: "Open **Settings → 2. Smart Pack Advisor**, click **Scan Hardware**, enter your monthly budget, and apply the recommended starter Pack. Then open **Projects**, point one project at a repo folder, and chat with its **Lead Alpha** instead of launching raw workers yourself.",
+      answer_md: "**Why this happens:** WolfeDen has powerful knobs (failover, local GPU slots, cron, Beads), which can look overwhelming if you try to configure everything on day one. The Smart Pack Advisor picks safe defaults for your exact machine and budget.\n\n**How to avoid it next time:** Start with **1 Project + 1 Lead Alpha + 1 reusable Beta**. Add local GPU Pups, Cron watchers, and a Den Lead only after your first feature ships cleanly.",
+      tags: ["onboarding", "quickstart", "advisor"]
+    },
+    {
+      slug: "why-didnt-my-alpha-edit-files-itself",
+      category: "Getting Started",
+      question: "Why didn't my Alpha just edit the files itself?",
+      quick_fix: "That's intentional! Let your Alpha delegate multi-file work to a Beta or Pup—you'll get faster parallel progress and preserve your Alpha's frontier context for architecture and code review.",
+      answer_md: "**Why this happens:** Standing Rule #1 (*Alphas Delegate*) keeps expensive frontier brains focused on high-leverage decisions while cheaper/local Pups absorb heavy edit-and-test loops (often offloading ~85–91% of token volume).\n\n**How to avoid it next time:** For a tiny 1–2 line tweak, tell your Alpha *\"go ahead and make this quick edit directly\"*—small fixes are an explicit exception.",
+      tags: ["alpha", "delegation", "cost"]
+    },
+    {
+      slug: "local-rtx-5090-pups-crawled-to-a-halt",
+      category: "Speed, Local GPU & Performance",
+      question: "Why did my local RTX 5090 Pups suddenly crawl to a halt?",
+      quick_fix: "Check how many local Basalt Pups are running simultaneously and drop your **Local Pup Cap** back to **4** in **Usage → Fleet Policy / What-If Playground**. Let overflow tasks spill to OpenRouter (`qwen4` / `deepseek` / `glm`).",
+      answer_md: "**Why this happens:** **Slot 2 KV Thrash** (see [Glossary: KV Thrash Risk](glossary.md#kv-thrash-risk)). More than 4 concurrent Pups on a 32 GB GPU fight over the same KV-cache VRAM pool, evicting each other's context and forcing constant prompt re-reads across *all* workers.\n\n**How to avoid it next time:** Keep `allow_unsafe_basalt_cap` **off** and configure a low-cost OpenRouter spillover chain (`qwen4 → deepseek → glm`, ~$0.03/task) for bursts above 4 parallel workers.",
+      tags: ["gpu", "basalt", "kv-thrash"]
+    },
+    {
+      slug: "long-chat-thread-slow-or-forgetful",
+      category: "Speed, Local GPU & Performance",
+      question: "Why does a long chat thread start getting slow or forgetful?",
+      quick_fix: "Click **Compact & Handoff to Fresh Thread** (or let **Auto-Rotate** trigger) once context crosses **50–60%**, or use `/clear` when reassigning an idle Beta to a new task.",
+      answer_md: "**Why this happens:** Every turn sends the accumulated conversation through prefill, raising TTFT and diluting model attention. WolfeDen's sweet spot is **45–55% context**; auto-rotation rotates automatically after `2` compactions or `12` child runs.\n\n**How to avoid it next time:** Keep Auto-Rotation enabled in Settings and use **Recall** (Memory tab / `/recall`) when you need facts from an older shift.",
+      tags: ["context", "rotation", "ttft"]
+    },
+    {
+      slug: "low-spend-or-over-leverage-warnings-still-firing",
+      category: "Spend, Quotas & Warnings",
+      question: "Why are Low-Spend Mode or Over-Leverage warnings still firing when my pace is totally safe?",
+      quick_fix: "1. Open **Usage** and check your **active pack's** weekly `% used` vs. `days to reset` (don't confuse a parked standby provider's stale OAuth snapshot with your active pack).\n2. Open **Settings → 6. Quota & Low-Spend**: toggle **Low-Spend Mode** off if it stayed latched after switching packs, and adjust **Burn Alert ($/hr)** thresholds to match your sprint budget.",
+      answer_md: "**Why this happens:** Two common causes: (a) **Low-Spend Mode** can remain latched after an earlier pack hit its limit even after you switch to a fresh pack with plenty of runway; (b) a standby provider (like a parked Claude subscription) may display an older OAuth snapshot until it resets.\n\n**How to avoid it next time:** Keep **Auto-enable Low-Spend Mode** set to trigger only when *both* the active pack and failover packs hit their limit, and review your **Runway** (`days to 100%` vs `days to reset`) on the Usage tab before changing thresholds.",
+      tags: ["spend-guard", "quota", "warnings"]
+    },
+    {
+      slug: "paid-api-fallback-warning-plan-credits",
+      category: "Spend, Quotas & Warnings",
+      question: "Why did a paid API fallback warning pop up when I thought I was using plan credits?",
+      quick_fix: "Open **Settings → 4. Routing & Fallback** and inspect **When Native CLI (Plan Credits) Unavailable**. Switch it to pause/failover to another subscription pack instead of falling back to pay-as-you-go API if you want strict `$0` overage.",
+      answer_md: "**Why this happens:** When your primary CLI hits a rate limit or auth expiry, WolfeDen warns you before routing onto a metered API key so you never get surprised by API charges.\n\n**How to avoid it next time:** Configure a priority chain in **Settings → 3. Packs & Failover** (e.g., `#1 Neon → #2 Claude → #3 Local Qwen4`) with automatic failover at `90–95%`.",
+      tags: ["failover", "billing", "api"]
+    },
+    {
+      slug: "blocked-with-403-human-approval-required",
+      category: "Permissions, Safety & Fencing",
+      question: "Why did an agent get blocked with `403 human_approval_required`?",
+      quick_fix: "Approve or deny the pending card directly in WolfeDen's approval banner—agents intentionally cannot self-approve **Tier-3** actions.",
+      answer_md: "**Why this happens:** The action touched a **Tier-3 Hard Wall**: secrets (`.env`, `.ssh`, API keys), a file write outside the project's `root_cwd` / `extra_dirs` fence, a destructive/external command (`git push --force`, production/billing mutations), or a Model Stack change.\n\n**How to avoid it next time:** If a project legitimately needs write access to a sibling folder (like a worktree parent directory), add it once under **Projects → Extra Dirs (`rw`)**. For routine test/build commands inside the repo, approve them with **Allow for Project (Tier 2)** so Betas and Alphas handle future runs automatically.",
+      tags: ["permissions", "tier-3", "security"]
+    },
+    {
+      slug: "den-lead-got-403-live-lead-seat-exists",
+      category: "Permissions, Safety & Fencing",
+      question: "Why did the Den Lead get `403 live_lead_seat_exists` when trying to talk to a project's Beta?",
+      quick_fix: "Let the Den Lead route the request through that project's **Lead Alpha** via `#<project-slug>` **Bridge Inbox** (or **Direct Dispatch** if urgent).",
+      answer_md: "**Why this happens:** **Project Sovereignty** prevents two bosses from giving conflicting orders to the same project's Betas and Pups. When a project has a live Lead Alpha Seat, the Den Lead steers through that Alpha rather than reaching around them.\n\n**How to avoid it next time:** Always coordinate cross-project work through `#project` Bridge memos; reserve direct wakes for projects that currently have no live Lead Alpha.",
+      tags: ["den-lead", "bridge", "sovereignty"]
+    },
+    {
+      slug: "pup-stopped-early-blocked-badge",
+      category: "Permissions, Safety & Fencing",
+      question: "Why did a Pup stop early with a warm amber `Blocked` badge?",
+      quick_fix: "Open the Pup's `STATUS: BLOCKED` summary, answer its 1–2 concrete questions, and resume it **in place** (`howl run --resume <session_id> --run-id <run_id>`)—or let its parent Beta handle it.",
+      answer_md: "**Why this happens:** **Fast Escalation** stops Pups after 2 failed attempts on the same fix/test so they preserve partial work instead of burning tokens spinning in circles.\n\n**How to avoid it next time:** Give Pups tight, concrete briefs (exact files, test command, acceptance criteria) so they rarely hit ambiguity.",
+      tags: ["pup", "blocked", "escalation"]
+    },
+    {
+      slug: "bridge-cooldown-or-hop-limit-429",
+      category: "Projects, Worktrees & Git",
+      question: "Why did I get `429 bridge_cooldown_active` or `429 bridge_hop_limit_exceeded`?",
+      quick_fix: "Wait for `retry_after_sec` (default `30s`)—and if you're answering an incoming Bridge message, use the **Reply** endpoint instead of sending a new Dispatch.",
+      answer_md: "**Why this happens:** Bridge Direct Dispatch has built-in circuit breakers (max `2` hops, `30s` cooldown) to stop two Alphas from triggering an expensive infinite ping-pong loop.\n\n**How to avoid it next time:** Default to **Bridge Inbox** (async, zero cooldown interruption) for FYIs, feature requests, and handoffs; use **Direct Dispatch** only when genuinely blocked right now.",
+      tags: ["bridge", "rate-limit", "projects"]
+    },
+    {
+      slug: "beta-archived-and-opened-new-thread",
+      category: "Projects, Worktrees & Git",
+      question: "Why did my Beta thread archive and open a new one when I gave it work in another branch?",
+      quick_fix: "Nothing was lost! Look for the fresh `0%`-context shift under the same Beta name—its previous transcript is safely archived and searchable in **Memory → Recall**.",
+      answer_md: "**Why this happens:** WolfeDen reuses idle named Betas across git worktrees via `/clear` with `cwd`, automatically archiving the completed shift and its finished Pups so the sidebar stays clean and the new branch starts with fresh context.",
+      tags: ["beta", "worktree", "clear"]
+    },
+    {
+      slug: "skill-visible-in-claude-not-neon-or-codex",
+      category: "Skills, Providers & Remote Access",
+      question: "I created a new skill, so why can Claude Code see it while Antigravity (Neon) or Codex can't?",
+      quick_fix: "Run:\n```bash\npython C:/code/wolfepack/scripts/sync-skills.py\npython C:/code/wolfepack/scripts/sync-skills.py --check\n```\nThen start a fresh session (already-open sessions load their skill index at startup).",
+      answer_md: "**Why this happens:** Each runtime reads skills from a different global directory (`~/.claude/skills/`, `~/.gemini/config/plugins/wolfepack/skills/`, `~/.codex/skills/`). Writing to only one directory leaves the other runtimes blind.\n\n**How to avoid it next time:** Always author skills in `C:/code/wolfepack/skills/<name>/SKILL.md` and run `sync-skills.py` (see `/create-skill`).",
+      tags: ["skills", "sync", "providers"]
+    },
+    {
+      slug: "ngrok-502-or-auth-errors-on-phone",
+      category: "Skills, Providers & Remote Access",
+      question: "Why am I seeing `502` or auth errors when opening WolfeDen from my phone via ngrok?",
+      quick_fix: "Check **Settings → 10. Remote Access**: confirm **Start ngrok with server** is enabled, your **Allowed Email** matches the exact Google/GitHub account signed in on your phone, and restart WolfeDen cleanly if the server just upgraded.",
+      answer_md: "**Why this happens:** WolfeDen gates public ngrok tunnels behind OAuth by default so strangers can't touch your local agents, and brief 502s can occur if your phone hits the tunnel mid-restart.\n\n**How to avoid it next time:** Use a static ngrok domain with OAuth enabled and never check *Allow unauthenticated public tunnel* unless you're behind a private VPN/Tailscale mesh.",
+      tags: ["ngrok", "mobile", "oauth"]
+    }
+  ];
+
+  var GLOSSARY_ALIAS_SLUGS = {};
+  function registerGlossaryAlias(from, to) {
+    if (from && to) GLOSSARY_ALIAS_SLUGS[String(from).toLowerCase()] = to;
+  }
+
+  function slugify(str) {
+    return String(str || "")
+      .toLowerCase()
+      .replace(/[`'"]/g, "")
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "");
+  }
+
+  function escHtml(str) {
+    return String(str == null ? "" : str)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function firstSentence(txt) {
+    var clean = String(txt || "").replace(/\s+/g, " ").trim();
+    if (!clean) return "";
+    var m = clean.match(/^(.+?[.!?])(\s|$)/);
+    var out = m ? m[1] : clean;
+    return out.length > 220 ? out.slice(0, 217) + "…" : out;
+  }
+
+  function normalizeGlossaryItem(raw) {
+    if (!raw || typeof raw !== "object") return null;
+    var term = String(raw.term || raw.title || raw.name || "").trim();
+    if (!term) return null;
+    var slug = String(raw.slug || raw.id || slugify(term)).trim().toLowerCase();
+    var fullDef = String(raw.full_def || raw.definition || raw.plain_english || raw.description || "").trim();
+    var shortDef = String(raw.short_def || raw.summary || firstSentence(fullDef)).trim();
+    var aliases = Array.isArray(raw.aliases) ? raw.aliases.map(String).filter(Boolean) : [];
+    var fields = raw.fields || raw.details || {};
+    var whereSeen = String(raw.where_seen || raw.where_you_see_it || fields.where_you_see_it || fields["Where you see it"] || "").trim();
+    var whyMatters = String(raw.why_matters || raw.why_it_matters || fields.why_it_matters || fields["Why it matters"] || "").trim();
+    var ruleOfThumb = String(raw.rule_of_thumb || fields.rule_of_thumb || fields["Rule of thumb"] || "").trim();
+    var dontConfuse = String(raw.dont_confuse || raw.dont_confuse_with || fields.dont_confuse_with || fields["Don't confuse with"] || fields["Don't confuse them"] || "").trim();
+    var seeAlso = Array.isArray(raw.see_also)
+      ? raw.see_also.map(function (ref) {
+          return typeof ref === "string" ? ref : (ref && ref.slug ? String(ref.slug) : "");
+        }).filter(Boolean)
+      : [];
+    var category = String(raw.category || "General").replace(/^\d+\.\s*/, "").trim();
+
+    registerGlossaryAlias(slug, slug);
+    registerGlossaryAlias(slugify(term), slug);
+    aliases.forEach(function (a) {
+      registerGlossaryAlias(slugify(a), slug);
+    });
+    if (raw.anchor) registerGlossaryAlias(String(raw.anchor).toLowerCase(), slug);
+
+    return {
+      slug: slug,
+      term: term,
+      aliases: aliases,
+      category: category,
+      short_def: shortDef || fullDef,
+      full_def: fullDef || shortDef,
+      where_seen: whereSeen,
+      why_matters: whyMatters,
+      rule_of_thumb: ruleOfThumb,
+      dont_confuse: dontConfuse,
+      see_also: seeAlso
+    };
+  }
+
+  function normalizeFaqItem(raw) {
+    if (!raw || typeof raw !== "object") return null;
+    var question = String(raw.question || raw.title || raw.q || "").trim();
+    if (!question) return null;
+    var slug = String(raw.slug || raw.id || slugify(question)).trim().toLowerCase();
+    var category = String(raw.category || "General").replace(/^\d+\.\s*/, "").trim();
+    var quickFix = String(raw.quick_fix || "").trim();
+    var answerMd = String(raw.answer_md || raw.answer || raw.body_md || "").trim();
+    var whyTxt = raw.why_it_happens || raw.why_happens || "";
+    var avoidTxt = raw.how_to_avoid || "";
+    if (whyTxt || avoidTxt) {
+      var structuredParts = [];
+      if (whyTxt) structuredParts.push("**Why this happens:** " + whyTxt);
+      if (avoidTxt) structuredParts.push("**How to avoid it next time:** " + avoidTxt);
+      answerMd = structuredParts.join("\n\n");
+    } else if (quickFix && answerMd) {
+      // Strip duplicate leading Quick fix bullet if answer_md is the full body
+      answerMd = answerMd.replace(/^\s*-\s+\*\*Quick fix:\*\*[\s\S]*?(?=\n-\s+\*\*|$)/i, "").trim();
+    }
+    var tags = Array.isArray(raw.tags) ? raw.tags.map(String).filter(Boolean) : [];
+    return {
+      slug: slug,
+      category: category,
+      question: question,
+      quick_fix: quickFix,
+      answer_md: answerMd,
+      tags: tags
+    };
+  }
+
+  var state = {
+    glossary: [],
+    glossaryBySlug: {},
+    faq: [],
+    faqBySlug: {},
+    glossaryCategory: "All",
+    glossaryQuery: "",
+    faqCategory: "All",
+    faqQuery: "",
+    faqAllExpanded: false,
+    hydratedFromApi: false,
+    activeRoute: "home",
+    searchIndex: [],
+    searchSelectedIdx: 0,
+    searchResults: []
+  };
+
+  function setGlossaryData(items) {
+    var list = [];
+    var bySlug = {};
+    (items || []).forEach(function (raw) {
+      var norm = normalizeGlossaryItem(raw);
+      if (norm && !bySlug[norm.slug]) {
+        bySlug[norm.slug] = norm;
+        list.push(norm);
+      }
+    });
+    if (list.length) {
+      state.glossary = list;
+      state.glossaryBySlug = bySlug;
+    }
+  }
+
+  function setFaqData(items) {
+    var list = [];
+    var bySlug = {};
+    (items || []).forEach(function (raw) {
+      var norm = normalizeFaqItem(raw);
+      if (norm && !bySlug[norm.slug]) {
+        bySlug[norm.slug] = norm;
+        list.push(norm);
+      }
+    });
+    if (list.length) {
+      state.faq = list;
+      state.faqBySlug = bySlug;
+    }
+  }
+
+  function resolveGlossarySlug(rawSlug) {
+    var s = String(rawSlug || "").trim().toLowerCase();
+    if (!s) return "";
+    if (state.glossaryBySlug[s]) return s;
+    if (GLOSSARY_ALIAS_SLUGS[s] && state.glossaryBySlug[GLOSSARY_ALIAS_SLUGS[s]]) {
+      return GLOSSARY_ALIAS_SLUGS[s];
+    }
+    var keys = Object.keys(state.glossaryBySlug);
+    for (var i = 0; i < keys.length; i++) {
+      if (s.indexOf(keys[i]) === 0 || keys[i].indexOf(s) === 0) {
+        return keys[i];
+      }
+    }
+    if (s.indexOf("kv-thrash") !== -1) return "kv-thrash-risk";
+    if (s.indexOf("tier-1") !== -1) return "tier-1-tier-2-tier-3-permissions";
+    if (s.indexOf("compaction") !== -1 || s.indexOf("shift-handoff") !== -1) {
+      return "context-compaction-vs-shift-handoff-vs-clear";
+    }
+    if (s.indexOf("low-spend") !== -1) return "low-spend-mode-quota-guard";
+    if (s.indexOf("model-stack") !== -1 && s.indexOf("proposal") === -1) {
+      return "model-stack-pack-profile";
+    }
+    if (s.indexOf("absence-mode") !== -1) return "absence-mode-cron-watchers";
+    if (s.indexOf("skill-curator") !== -1) return "skill-skill-curator";
+    if (s.indexOf("basalt") !== -1 || s.indexOf("vllm") !== -1) return "basalt-vllm";
+    if (s.indexOf("moe") !== -1) return "moe-active-parameters";
+    if (s.indexOf("vram") !== -1 || s.indexOf("oom") !== -1) return "vram-oom";
+    if (s.indexOf("reviewer") !== -1) return "reviewer-scout";
+    return s;
+  }
+
+  /* Safe escaped markdown renderer (no raw HTML injection). */
+  function renderInlineMd(text) {
+    var s = escHtml(text);
+    // Inline code first via placeholders
+    var codeSlots = [];
+    s = s.replace(/`([^`]+)`/g, function (_m, code) {
+      var idx = codeSlots.length;
+      codeSlots.push("<code>" + code + "</code>");
+      return "\u0000CODE" + idx + "\u0000";
+    });
+    // Markdown links [label](url)
+    s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, function (_m, label, url) {
+      var rawUrl = url.replace(/&amp;/g, "&");
+      if (/glossary\.md#([a-zA-Z0-9._-]+)/i.test(rawUrl)) {
+        var frag = rawUrl.split("#")[1] || "";
+        var resolved = resolveGlossarySlug(frag);
+        return '<a class="md-inline-link" href="#glossary/' + escHtml(resolved) + '">' + label + "</a>";
+      }
+      if (/^#(glossary|faq|feature|home)(\/|$)/i.test(rawUrl)) {
+        return '<a class="md-inline-link" href="' + escHtml(rawUrl) + '">' + label + "</a>";
+      }
+      if (/^https?:\/\//i.test(rawUrl)) {
+        return '<a class="md-inline-link" href="' + escHtml(rawUrl) + '" target="_blank" rel="noopener noreferrer">' + label + "</a>";
+      }
+      return label;
+    });
+    // Bold & italic
+    s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+    s = s.replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>");
+    // Restore inline code
+    s = s.replace(/\u0000CODE(\d+)\u0000/g, function (_m, idx) {
+      return codeSlots[Number(idx)] || "";
+    });
+    return s;
+  }
+
+  function renderSafeMarkdown(md) {
+    var src = String(md || "").replace(/\r\n/g, "\n").trim();
+    if (!src) return "";
+    var blocks = [];
+    var fenced = [];
+    // Extract fenced code blocks first
+    src = src.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, function (_m, lang, code) {
+      var idx = fenced.length;
+      var trimmed = code.replace(/\n$/, "");
+      var label = lang ? lang : "shell";
+      fenced.push(
+        '<div class="code-card md-code-card">' +
+          '<div class="code-head">' +
+            "<span>" + escHtml(label) + "</span>" +
+            '<button class="copy-btn" type="button" data-copy="' + escHtml(trimmed) + '">Copy</button>' +
+          "</div>" +
+          "<pre><code>" + escHtml(trimmed) + "</code></pre>" +
+        "</div>"
+      );
+      return "\n\u0000FENCE" + idx + "\u0000\n";
+    });
+
+    var lines = src.split("\n");
+    var i = 0;
+    while (i < lines.length) {
+      var line = lines[i].trim();
+      if (!line) {
+        i++;
+        continue;
+      }
+      var fm = line.match(/^\u0000FENCE(\d+)\u0000$/);
+      if (fm) {
+        blocks.push(fenced[Number(fm[1])] || "");
+        i++;
+        continue;
+      }
+      // Ordered list
+      if (/^\d+\.\s+/.test(line)) {
+        var oItems = [];
+        while (i < lines.length && /^\d+\.\s+/.test(lines[i].trim())) {
+          oItems.push("<li>" + renderInlineMd(lines[i].trim().replace(/^\d+\.\s+/, "")) + "</li>");
+          i++;
+        }
+        blocks.push("<ol>" + oItems.join("") + "</ol>");
+        continue;
+      }
+      // Bullet list
+      if (/^[-*]\s+/.test(line)) {
+        var uItems = [];
+        while (i < lines.length && /^[-*]\s+/.test(lines[i].trim())) {
+          uItems.push("<li>" + renderInlineMd(lines[i].trim().replace(/^[-*]\s+/, "")) + "</li>");
+          i++;
+        }
+        blocks.push("<ul>" + uItems.join("") + "</ul>");
+        continue;
+      }
+      // Paragraph
+      var pLines = [line];
+      i++;
+      while (i < lines.length) {
+        var next = lines[i].trim();
+        if (!next || /^\u0000FENCE\d+\u0000$/.test(next) || /^\d+\.\s+/.test(next) || /^[-*]\s+/.test(next)) {
+          break;
+        }
+        pLines.push(next);
+        i++;
+      }
+      blocks.push("<p>" + renderInlineMd(pLines.join(" ")) + "</p>");
+    }
+    return blocks.join("");
+  }
+
+  /* ---------- Theme Toggle ---------- */
+  function readSavedTheme() {
+    try {
+      var stored = localStorage.getItem(THEME_KEY) || localStorage.getItem(LEGACY_THEME_KEY);
+      if (stored === "light" || stored === "dark") return stored;
+    } catch (e) { /* default dark */ }
+    return "dark";
+  }
+
+  function currentTheme() {
+    return document.documentElement.getAttribute("data-theme") === "light" ? "light" : "dark";
+  }
+
+  function applyTheme(theme) {
+    var isLight = theme === "light";
+    var norm = isLight ? "light" : "dark";
+    var root = document.documentElement;
+    root.setAttribute("data-theme", norm);
+    root.classList.toggle("theme-light", isLight);
+    if (document.body) {
+      document.body.classList.toggle("theme-light", isLight);
+      document.body.classList.toggle("light", isLight);
+    }
+    var meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute("content", isLight ? "#f4eee3" : "#161311");
+    Array.prototype.forEach.call(document.querySelectorAll("[data-wolfeden-theme-toggle]"), function (btn) {
+      var isCompact = btn.id === "guideMobileThemeToggle";
+      btn.innerHTML =
+        (isLight ? MOON_SVG : SUN_SVG) +
+        (isCompact
+          ? '<span class="hide-xs">' + (isLight ? "Dark" : "Light") + "</span>"
+          : "<span>" + (isLight ? "Dark Theme" : "Light Theme") + "</span>");
+      btn.setAttribute("aria-label", isLight ? "Switch to dark theme" : "Switch to light theme");
+      btn.setAttribute("aria-pressed", isLight ? "true" : "false");
+      btn.setAttribute("title", isLight ? "Switch to Dark theme" : "Switch to Light theme");
+    });
+  }
+
+  function persistTheme(theme) {
+    try {
+      localStorage.setItem(THEME_KEY, theme);
+      localStorage.setItem(LEGACY_THEME_KEY, theme);
+    } catch (e) { /* ignore */ }
+  }
+
+  /* ---------- Copy Buttons ---------- */
+  function handleCopyClick(btn) {
+    var raw = btn.getAttribute("data-copy") || "";
+    var finish = function () {
+      var prev = btn.textContent;
+      btn.textContent = "Copied";
+      btn.classList.add("copied");
+      setTimeout(function () {
+        btn.textContent = prev;
+        btn.classList.remove("copied");
+      }, 1500);
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(raw).then(finish).catch(function () {
+        fallbackCopy(raw, finish);
+      });
+    } else {
+      fallbackCopy(raw, finish);
+    }
+  }
+
+  function fallbackCopy(text, onDone) {
+    try {
+      var ta = document.createElement("textarea");
+      ta.value = text;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.left = "-9999px";
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      document.body.removeChild(ta);
+      if (onDone) onDone();
+    } catch (e) { /* ignore */ }
+  }
+
+  /* ---------- Routing & Navigation ---------- */
+  function parseHash(rawHash) {
+    var h = String(rawHash || "").replace(/^#/, "").trim();
+    if (!h) return { route: "home", subSlug: "" };
+    if (LEGACY_ROUTES[h]) return { route: LEGACY_ROUTES[h], subSlug: "" };
+    if (h === "home") return { route: "home", subSlug: "" };
+    if (h === "glossary") return { route: "glossary", subSlug: "" };
+    if (h.indexOf("glossary/") === 0) {
+      return { route: "glossary", subSlug: decodeURIComponent(h.slice(9)).trim().toLowerCase() };
+    }
+    if (h === "faq") return { route: "faq", subSlug: "" };
+    if (h.indexOf("faq/") === 0) {
+      return { route: "faq", subSlug: decodeURIComponent(h.slice(4)).trim().toLowerCase() };
+    }
+    if (PAGE_BY_ROUTE[h]) return { route: h, subSlug: "" };
+    return { route: "home", subSlug: "" };
+  }
+
+  function updateRailCounts() {
+    var gBadge = document.getElementById("glossaryCountBadge");
+    var fBadge = document.getElementById("faqCountBadge");
+    if (gBadge) gBadge.textContent = String(state.glossary.length);
+    if (fBadge) fBadge.textContent = String(state.faq.length);
+  }
+
+  function updateBreadcrumb(page) {
+    var bcGroup = document.getElementById("bcGroup");
+    var bcTitle = document.getElementById("bcTitle");
+    var bcStep = document.getElementById("bcStep");
+    if (bcGroup) bcGroup.textContent = page.group;
+    if (bcTitle) bcTitle.textContent = page.shortTitle;
+    if (bcStep) bcStep.textContent = (page.index + 1) + " / " + PAGES.length;
+  }
+
+  function renderChapterNav(page) {
+    var nav = document.getElementById("chapterNav");
+    if (!nav) return;
+    var prev = page.index > 0 ? PAGES[page.index - 1] : null;
+    var next = page.index < PAGES.length - 1 ? PAGES[page.index + 1] : null;
+    var html = "";
+    if (prev) {
+      html +=
+        '<a class="chapter-card prev" href="#' + escHtml(prev.route) + '">' +
+          '<span class="chapter-dir">&larr; Previous</span>' +
+          '<span class="chapter-name">' + escHtml(prev.shortTitle) + "</span>" +
+        "</a>";
+    } else {
+      html += "<div></div>";
+    }
+    if (next) {
+      html +=
+        '<a class="chapter-card next" href="#' + escHtml(next.route) + '">' +
+          '<span class="chapter-dir">Next &rarr;</span>' +
+          '<span class="chapter-name">' + escHtml(next.shortTitle) + "</span>" +
+        "</a>";
+    } else {
+      html += "<div></div>";
+    }
+    nav.innerHTML = html;
+  }
+
+  function closeMobileToc() {
+    var tocRail = document.getElementById("tocRail");
+    var tocToggleBtn = document.getElementById("tocToggleBtn");
+    if (!tocRail || !tocToggleBtn) return;
+    tocRail.classList.remove("is-open");
+    tocToggleBtn.setAttribute("aria-expanded", "false");
+  }
+
+  function highlightCard(el) {
+    if (!el) return;
+    Array.prototype.forEach.call(document.querySelectorAll(".is-highlighted"), function (node) {
+      node.classList.remove("is-highlighted");
+    });
+    el.classList.add("is-highlighted");
+    if (typeof el.scrollIntoView === "function") {
+      try {
+        el.scrollIntoView({ behavior: "smooth", block: "center" });
+      } catch (e) {
+        el.scrollIntoView();
+      }
+    }
+  }
+
+  function navigateToHash(rawHash, options) {
+    var opts = options || {};
+    var parsed = parseHash(rawHash);
+    var route = parsed.route;
+    var subSlug = parsed.subSlug;
+    var page = PAGE_BY_ROUTE[route] || PAGE_BY_ROUTE.home;
+    state.activeRoute = page.route;
+
+    // Toggle visible page
+    Array.prototype.forEach.call(document.querySelectorAll(".guide-page[data-page]"), function (sec) {
+      var active = sec.getAttribute("data-page") === page.route;
+      sec.classList.toggle("is-active", active);
+      sec.setAttribute("aria-hidden", active ? "false" : "true");
+    });
+
+    // Update active rail link
+    Array.prototype.forEach.call(document.querySelectorAll(".toc-link[data-route]"), function (link) {
+      var active = link.getAttribute("data-route") === page.route;
+      link.classList.toggle("is-active", active);
+      if (active) link.setAttribute("aria-current", "page");
+      else link.removeAttribute("aria-current");
+    });
+
+    updateBreadcrumb(page);
+    renderChapterNav(page);
+    hideTip();
+    if (window.innerWidth <= 960) closeMobileToc();
+
+    if (page.route === "glossary") {
+      if (subSlug) {
+        var resolved = resolveGlossarySlug(subSlug);
+        state.glossaryCategory = "All";
+        state.glossaryQuery = "";
+        var gInput = document.getElementById("glossarySearchInput");
+        if (gInput) gInput.value = "";
+        renderGlossary();
+        var gCard = document.getElementById("glossary-term-" + resolved);
+        if (gCard) {
+          requestAnimationFrame(function () { highlightCard(gCard); });
+          return;
+        }
+      } else {
+        renderGlossary();
+      }
+    } else if (page.route === "faq") {
+      if (subSlug) {
+        state.faqCategory = "All";
+        state.faqQuery = "";
+        var fInput = document.getElementById("faqSearchInput");
+        if (fInput) fInput.value = "";
+        renderFaq(subSlug);
+        var fCard = document.getElementById("faq-entry-" + subSlug);
+        if (fCard) {
+          fCard.open = true;
+          requestAnimationFrame(function () { highlightCard(fCard); });
+          return;
+        }
+      } else {
+        renderFaq("");
+      }
+    }
+
+    if (!opts.preserveScroll) {
+      window.scrollTo({ top: 0, behavior: "auto" });
+    }
+  }
+
+  /* ---------- Glossary Rendering ---------- */
+  function countByCategory(items) {
+    var counts = { All: items.length };
+    var order = ["All"];
+    items.forEach(function (it) {
+      var cat = it.category || "General";
+      if (counts[cat] == null) {
+        counts[cat] = 0;
+        order.push(cat);
+      }
+      counts[cat]++;
+    });
+    return { counts: counts, order: order };
+  }
+
+  function renderCategoryChips(container, items, activeCat, onPick) {
+    if (!container) return;
+    var info = countByCategory(items);
+    container.innerHTML = info.order.map(function (cat) {
+      var isAct = cat === activeCat;
+      return (
+        '<button type="button" class="filter-chip' + (isAct ? " is-active" : "") + '" ' +
+          'data-cat="' + escHtml(cat) + '" aria-pressed="' + (isAct ? "true" : "false") + '">' +
+          '<span>' + escHtml(cat) + '</span>' +
+          '<span class="chip-count">' + info.counts[cat] + "</span>" +
+        "</button>"
+      );
+    }).join("");
+    Array.prototype.forEach.call(container.querySelectorAll(".filter-chip"), function (btn) {
+      btn.addEventListener("click", function () {
+        onPick(btn.getAttribute("data-cat") || "All");
+      });
+    });
+  }
+
+  function renderGlossary() {
+    var chipsEl = document.getElementById("glossaryCategoryChips");
+    var listEl = document.getElementById("glossaryResults");
+    var statusEl = document.getElementById("glossaryStatus");
+    if (!listEl) return;
+
+    renderCategoryChips(chipsEl, state.glossary, state.glossaryCategory, function (cat) {
+      state.glossaryCategory = cat;
+      renderGlossary();
+    });
+
+    var q = state.glossaryQuery.trim().toLowerCase();
+    var filtered = state.glossary.filter(function (it) {
+      if (state.glossaryCategory !== "All" && it.category !== state.glossaryCategory) return false;
+      if (!q) return true;
+      var hay = [
+        it.term, it.aliases.join(" "), it.category, it.short_def, it.full_def,
+        it.where_seen, it.why_matters, it.rule_of_thumb, it.dont_confuse
+      ].join(" ").toLowerCase();
+      return hay.indexOf(q) !== -1;
+    });
+
+    if (statusEl) {
+      var srcNote = state.hydratedFromApi ? "Live from docs/glossary.md" : "Offline snapshot";
+      statusEl.textContent = "Showing " + filtered.length + " of " + state.glossary.length + " terms · " + srcNote;
+    }
+
+    if (!filtered.length) {
+      listEl.innerHTML =
+        '<div class="empty-state">' +
+          "<p><strong>No glossary terms match \"" + escHtml(state.glossaryQuery) + "\".</strong></p>" +
+          '<button type="button" class="btn btn-amber" id="clearGlossaryFilterBtn">Clear filters</button>' +
+        "</div>";
+      var clearBtn = document.getElementById("clearGlossaryFilterBtn");
+      if (clearBtn) {
+        clearBtn.addEventListener("click", function () {
+          state.glossaryQuery = "";
+          state.glossaryCategory = "All";
+          var gInput = document.getElementById("glossarySearchInput");
+          if (gInput) gInput.value = "";
+          renderGlossary();
+        });
+      }
+      return;
+    }
+
+    listEl.innerHTML = filtered.map(function (it) {
+      var aliasHtml = it.aliases.map(function (a) {
+        return '<span class="alias-pill">' + escHtml(a) + "</span>";
+      }).join("");
+      var details = [];
+      if (it.where_seen) {
+        details.push('<div class="g-detail"><span class="g-detail-k">Where you see it</span><span class="g-detail-v">' + renderInlineMd(it.where_seen) + "</span></div>");
+      }
+      if (it.why_matters) {
+        details.push('<div class="g-detail"><span class="g-detail-k">Why it matters</span><span class="g-detail-v">' + renderInlineMd(it.why_matters) + "</span></div>");
+      }
+      if (it.rule_of_thumb) {
+        details.push('<div class="g-detail"><span class="g-detail-k">Rule of thumb</span><span class="g-detail-v">' + renderInlineMd(it.rule_of_thumb) + "</span></div>");
+      }
+      if (it.dont_confuse) {
+        details.push('<div class="g-detail is-warn"><span class="g-detail-k">Don\'t confuse with</span><span class="g-detail-v">' + renderInlineMd(it.dont_confuse) + "</span></div>");
+      }
+      var seeAlsoHtml = "";
+      var validRefs = (it.see_also || []).map(resolveGlossarySlug).filter(function (s) {
+        return s && s !== it.slug && state.glossaryBySlug[s];
+      });
+      if (validRefs.length) {
+        seeAlsoHtml =
+          '<div class="g-see-also">' +
+            '<span class="g-detail-k">See also:</span>' +
+            validRefs.map(function (rs) {
+              return '<a class="see-chip" href="#glossary/' + escHtml(rs) + '">' + escHtml(state.glossaryBySlug[rs].term) + "</a>";
+            }).join("") +
+          "</div>";
+      }
+      return (
+        '<article class="glossary-card" id="glossary-term-' + escHtml(it.slug) + '" data-term-slug="' + escHtml(it.slug) + '">' +
+          '<div class="glossary-card-head">' +
+            '<div class="glossary-card-title-wrap">' +
+              "<h3>" + escHtml(it.term) + "</h3>" +
+              (aliasHtml ? '<div class="alias-row">' + aliasHtml + "</div>" : "") +
+            "</div>" +
+            '<div class="glossary-card-meta">' +
+              '<span class="tag tag-sky">' + escHtml(it.category) + "</span>" +
+              '<a class="anchor-link" href="#glossary/' + escHtml(it.slug) + '" aria-label="Link to ' + escHtml(it.term) + '">#</a>' +
+            "</div>" +
+          "</div>" +
+          '<div class="glossary-def">' + renderSafeMarkdown(it.full_def || it.short_def) + "</div>" +
+          (details.length ? '<div class="g-details">' + details.join("") + "</div>" : "") +
+          seeAlsoHtml +
+        "</article>"
+      );
+    }).join("");
+  }
+
+  /* ---------- FAQ Rendering ---------- */
+  function renderFaq(forceOpenSlug) {
+    var chipsEl = document.getElementById("faqCategoryChips");
+    var listEl = document.getElementById("faqResults");
+    var statusEl = document.getElementById("faqStatus");
+    if (!listEl) return;
+
+    renderCategoryChips(chipsEl, state.faq, state.faqCategory, function (cat) {
+      state.faqCategory = cat;
+      renderFaq("");
+    });
+
+    var q = state.faqQuery.trim().toLowerCase();
+    var filtered = state.faq.filter(function (it) {
+      if (state.faqCategory !== "All" && it.category !== state.faqCategory) return false;
+      if (!q) return true;
+      var hay = [it.question, it.category, it.quick_fix, it.answer_md, it.tags.join(" ")].join(" ").toLowerCase();
+      return hay.indexOf(q) !== -1;
+    });
+
+    if (statusEl) {
+      var srcNote = state.hydratedFromApi ? "Live from docs/faq.md" : "Offline snapshot";
+      statusEl.textContent = "Showing " + filtered.length + " of " + state.faq.length + " questions · " + srcNote;
+    }
+
+    if (!filtered.length) {
+      listEl.innerHTML =
+        '<div class="empty-state">' +
+          "<p><strong>No FAQ entries match \"" + escHtml(state.faqQuery) + "\".</strong></p>" +
+          '<button type="button" class="btn btn-amber" id="clearFaqFilterBtn">Clear filters</button>' +
+        "</div>";
+      var clearBtn = document.getElementById("clearFaqFilterBtn");
+      if (clearBtn) {
+        clearBtn.addEventListener("click", function () {
+          state.faqQuery = "";
+          state.faqCategory = "All";
+          var fInput = document.getElementById("faqSearchInput");
+          if (fInput) fInput.value = "";
+          renderFaq("");
+        });
+      }
+      return;
+    }
+
+    listEl.innerHTML = filtered.map(function (it, idx) {
+      var shouldOpen = state.faqAllExpanded || Boolean(q) || (forceOpenSlug && it.slug === forceOpenSlug) || (!forceOpenSlug && idx === 0 && state.faqCategory === "All");
+      var tagsHtml = (it.tags || []).map(function (t) {
+        return '<span class="faq-tag">' + escHtml(t) + "</span>";
+      }).join("");
+      return (
+        '<details class="faq-card" id="faq-entry-' + escHtml(it.slug) + '" data-faq-slug="' + escHtml(it.slug) + '"' + (shouldOpen ? " open" : "") + ">" +
+          '<summary class="faq-summary">' +
+            '<span class="faq-q-wrap">' +
+              '<span class="tag tag-amber">' + escHtml(it.category) + "</span>" +
+              '<span class="faq-q">' + escHtml(it.question) + "</span>" +
+            "</span>" +
+            '<span class="faq-chevron" aria-hidden="true">&#9662;</span>' +
+          "</summary>" +
+          '<div class="faq-body">' +
+            (it.quick_fix
+              ? '<div class="faq-quick-fix"><span class="faq-qf-label">Quick Fix</span>' + renderSafeMarkdown(it.quick_fix) + "</div>"
+              : "") +
+            '<div class="faq-md">' + renderSafeMarkdown(it.answer_md) + "</div>" +
+            '<div class="faq-foot">' +
+              '<div class="faq-tags">' + tagsHtml + "</div>" +
+              '<a class="anchor-link-text" href="#faq/' + escHtml(it.slug) + '">Copy link &rarr;</a>' +
+            "</div>" +
+          "</div>" +
+        "</details>"
+      );
+    }).join("");
+
+    Array.prototype.forEach.call(listEl.querySelectorAll(".copy-btn[data-copy]"), function (btn) {
+      btn.addEventListener("click", function (ev) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        handleCopyClick(btn);
+      });
+    });
+  }
+
+  /* ---------- Interactive Glossary Hover/Focus Tooltip ---------- */
+  var popover = null;
+  var activeTermEl = null;
+  var hideTimer = null;
+
+  function clearHideTimer() {
+    if (hideTimer) {
+      clearTimeout(hideTimer);
+      hideTimer = null;
+    }
+  }
+
+  function scheduleHideTip() {
+    clearHideTimer();
+    hideTimer = setTimeout(hideTip, 150);
+  }
+
+  function hideTip() {
+    clearHideTimer();
+    if (!popover) return;
+    popover.classList.remove("is-open");
+    popover.setAttribute("aria-hidden", "true");
+    activeTermEl = null;
+  }
+
+  function positionTip(el) {
+    if (!popover || !el) return;
+    var rect = el.getBoundingClientRect();
+    var pad = 12;
+    var tipW = popover.offsetWidth || 300;
+    var tipH = popover.offsetHeight || 96;
+    var left = rect.left + rect.width / 2 - tipW / 2;
+    left = Math.max(pad, Math.min(left, window.innerWidth - tipW - pad));
+    var top = rect.top - tipH - 10;
+    if (top < pad) top = rect.bottom + 10;
+    if (top + tipH > window.innerHeight - pad) {
+      top = Math.max(pad, window.innerHeight - tipH - pad);
+    }
+    popover.style.left = Math.round(left) + "px";
+    popover.style.top = Math.round(top) + "px";
+  }
+
+  function showTip(el) {
+    if (!popover || !el) return;
+    clearHideTimer();
+    var rawTerm = el.getAttribute("data-term") || "";
+    var slug = resolveGlossarySlug(rawTerm);
+    var entry = slug ? state.glossaryBySlug[slug] : null;
+    var fallbackTip = el.getAttribute("data-tip") || "";
+    if (!entry && !fallbackTip) return;
+
+    activeTermEl = el;
+    var title = entry ? entry.term : el.textContent.trim();
+    var cat = entry ? entry.category : "Glossary";
+    var body = entry ? entry.short_def : fallbackTip;
+
+    popover.innerHTML =
+      '<div class="term-popover-head">' +
+        '<span class="term-popover-title">' + escHtml(title) + "</span>" +
+        '<span class="term-popover-cat">' + escHtml(cat) + "</span>" +
+      "</div>" +
+      '<p class="term-popover-body">' + escHtml(body) + "</p>" +
+      (entry
+        ? '<a class="term-popover-link" href="#glossary/' + escHtml(entry.slug) + '">Open in Glossary &rarr;</a>'
+        : "");
+    var link = popover.querySelector(".term-popover-link");
+    if (link) {
+      link.addEventListener("click", function () {
+        hideTip();
+      });
+    }
+    popover.classList.add("is-open");
+    popover.setAttribute("aria-hidden", "false");
+    positionTip(el);
+  }
+
+  function bindTermTooltips() {
+    popover = document.getElementById("termTooltip");
+    if (!popover) return;
+    popover.addEventListener("mouseenter", clearHideTimer);
+    popover.addEventListener("mouseleave", scheduleHideTip);
+
+    Array.prototype.forEach.call(document.querySelectorAll(".term[data-term], .term[data-tip]"), function (el) {
+      el.addEventListener("mouseenter", function () { showTip(el); });
+      el.addEventListener("mouseleave", scheduleHideTip);
+      el.addEventListener("focus", function () { showTip(el); });
+      el.addEventListener("blur", scheduleHideTip);
+      el.addEventListener("click", function (ev) {
+        var rawTerm = el.getAttribute("data-term");
+        if (rawTerm) {
+          ev.preventDefault();
+          var slug = resolveGlossarySlug(rawTerm);
+          hideTip();
+          if (slug && state.glossaryBySlug[slug]) {
+            window.location.hash = "#glossary/" + slug;
+          }
+          return;
+        }
+        ev.stopPropagation();
+        if (activeTermEl === el && popover.classList.contains("is-open")) hideTip();
+        else showTip(el);
+      });
+      el.addEventListener("keydown", function (ev) {
+        if ((ev.key === "Enter" || ev.key === " ") && el.getAttribute("data-term")) {
+          ev.preventDefault();
+          var slug = resolveGlossarySlug(el.getAttribute("data-term"));
+          hideTip();
+          if (slug && state.glossaryBySlug[slug]) {
+            window.location.hash = "#glossary/" + slug;
+          }
+        }
+      });
+    });
+  }
+
+  /* ---------- Global Instant Search (Ctrl+K / "/") ---------- */
+  function buildSearchIndex() {
+    var items = [];
+    PAGES.forEach(function (p) {
+      var sec = document.querySelector('.guide-page[data-page="' + p.route + '"]');
+      var isDynamicRef = p.route === "glossary" || p.route === "faq";
+      var text = "";
+      var headings = "";
+      if (sec) {
+        if (isDynamicRef) {
+          var headNode = sec.querySelector(".sec-head");
+          var sumNode = sec.querySelector(".sec-summary");
+          headings = headNode ? headNode.textContent.replace(/\s+/g, " ").trim() : "";
+          text = sumNode ? sumNode.textContent.replace(/\s+/g, " ").trim() : "";
+        } else {
+          text = sec.textContent.replace(/\s+/g, " ").trim();
+          headings = Array.prototype.map.call(sec.querySelectorAll("h1, h2, h3"), function (h) { return h.textContent.trim(); }).join(" ");
+        }
+      }
+      items.push({
+        kind: "Page",
+        href: "#" + p.route,
+        title: p.title,
+        subtitle: p.group,
+        searchText: (p.title + " " + p.group + " " + headings + " " + text).toLowerCase(),
+        snippet: firstSentence(sec && sec.querySelector(".hero-lead, .sec-summary") ? sec.querySelector(".hero-lead, .sec-summary").textContent : p.title)
+      });
+    });
+    state.glossary.forEach(function (g) {
+      items.push({
+        kind: "Glossary",
+        href: "#glossary/" + g.slug,
+        title: g.term,
+        subtitle: g.category + (g.aliases.length ? " · " + g.aliases.join(", ") : ""),
+        searchText: (g.term + " " + g.aliases.join(" ") + " " + g.category + " " + g.short_def + " " + g.full_def + " " + g.where_seen + " " + g.rule_of_thumb).toLowerCase(),
+        snippet: g.short_def
+      });
+    });
+    state.faq.forEach(function (f) {
+      items.push({
+        kind: "FAQ",
+        href: "#faq/" + f.slug,
+        title: f.question,
+        subtitle: f.category,
+        searchText: (f.question + " " + f.category + " " + f.quick_fix + " " + f.answer_md + " " + f.tags.join(" ")).toLowerCase(),
+        snippet: firstSentence(f.quick_fix.replace(/\*\*/g, "").replace(/`/g, "")) || firstSentence(f.answer_md)
+      });
+    });
+    state.searchIndex = items;
+  }
+
+  function makeSnippet(item, q) {
+    if (!q || !item.snippet) return item.snippet || "";
+    var low = item.searchText;
+    var pos = low.indexOf(q);
+    if (item.snippet.toLowerCase().indexOf(q) !== -1 || pos === -1) return item.snippet;
+    var start = Math.max(0, pos - 42);
+    var end = Math.min(item.searchText.length, pos + q.length + 78);
+    var raw = item.searchText.slice(start, end);
+    return (start > 0 ? "…" : "") + raw + (end < item.searchText.length ? "…" : "");
+  }
+
+  function runGlobalSearch(query) {
+    var resultsEl = document.getElementById("guideSearchResults");
+    if (!resultsEl) return;
+    var q = String(query || "").trim().toLowerCase();
+    var scored = [];
+    state.searchIndex.forEach(function (item) {
+      if (!q) {
+        if (item.kind === "Page") scored.push({ score: 1, item: item });
+        return;
+      }
+      var titleLow = item.title.toLowerCase();
+      var idx = item.searchText.indexOf(q);
+      if (idx === -1) return;
+      var score = 10;
+      if (titleLow === q) score = 100;
+      else if (titleLow.indexOf(q) === 0) score = 80;
+      else if (titleLow.indexOf(q) !== -1) score = 60;
+      else if (item.kind === "Glossary") score = 35;
+      else if (item.kind === "FAQ") score = 25;
+      scored.push({ score: score, item: item });
+    });
+    scored.sort(function (a, b) { return b.score - a.score; });
+    var topScored = scored.slice(0, 18);
+    state.searchResults = topScored.map(function (s) { return s.item; });
+    state.searchSelectedIdx = 0;
+
+    if (!state.searchResults.length) {
+      resultsEl.innerHTML = '<div class="search-empty">No results for "' + escHtml(query) + '". Try "kv thrash", "failover", "tier 3", or "ngrok".</div>';
+      return;
+    }
+
+    var groupMaxScore = { Page: -1, Glossary: -1, FAQ: -1 };
+    topScored.forEach(function (s) {
+      if (s.score > (groupMaxScore[s.item.kind] || -1)) {
+        groupMaxScore[s.item.kind] = s.score;
+      }
+    });
+    var groups = ["Page", "Glossary", "FAQ"].sort(function (a, b) {
+      return (groupMaxScore[b] || -1) - (groupMaxScore[a] || -1);
+    });
+    var html = "";
+    var globalIdx = 0;
+    groups.forEach(function (kind) {
+      var subset = state.searchResults.filter(function (r) { return r.kind === kind; });
+      if (!subset.length) return;
+      html += '<div class="search-group-label">' + escHtml(kind === "Page" ? "Pages" : kind) + "</div>";
+      subset.forEach(function (r) {
+        var myIdx = globalIdx++;
+        var badgeCls = kind === "Glossary" ? "tag-sky" : kind === "FAQ" ? "tag-amber" : "tag-emerald";
+        html +=
+          '<a class="search-result' + (myIdx === 0 ? " is-selected" : "") + '" href="' + escHtml(r.href) + '" data-idx="' + myIdx + '" role="option">' +
+            '<div class="search-result-head">' +
+              '<span class="tag ' + badgeCls + '">' + escHtml(r.kind) + "</span>" +
+              '<span class="search-result-title">' + escHtml(r.title) + "</span>" +
+            "</div>" +
+            '<div class="search-result-snippet">' + escHtml(makeSnippet(r, q)) + "</div>" +
+          "</a>";
+      });
+    });
+    // Recompute DOM order array so ArrowDown/ArrowUp matches visual order
+    resultsEl.innerHTML = html;
+    state.searchResultsDom = Array.prototype.slice.call(resultsEl.querySelectorAll(".search-result"));
+    state.searchResultsDom.forEach(function (el, idx) {
+      el.addEventListener("mouseenter", function () { setSearchSelection(idx); });
+      el.addEventListener("click", function () { closeSearchModal(); });
+    });
+  }
+
+  function setSearchSelection(idx) {
+    var nodes = state.searchResultsDom || [];
+    if (!nodes.length) return;
+    state.searchSelectedIdx = (idx + nodes.length) % nodes.length;
+    nodes.forEach(function (n, i) {
+      n.classList.toggle("is-selected", i === state.searchSelectedIdx);
+    });
+    var active = nodes[state.searchSelectedIdx];
+    if (active && typeof active.scrollIntoView === "function") {
+      active.scrollIntoView({ block: "nearest" });
+    }
+  }
+
+  function openSearchModal() {
+    var modal = document.getElementById("guideSearchModal");
+    var input = document.getElementById("guideSearchInput");
+    if (!modal || !input) return;
+    hideTip();
+    modal.classList.add("is-open");
+    modal.setAttribute("aria-hidden", "false");
+    runGlobalSearch(input.value);
+    setTimeout(function () { input.focus(); input.select(); }, 20);
+  }
+
+  function closeSearchModal() {
+    var modal = document.getElementById("guideSearchModal");
+    if (!modal) return;
+    modal.classList.remove("is-open");
+    modal.setAttribute("aria-hidden", "true");
+  }
+
+  function isSearchOpen() {
+    var modal = document.getElementById("guideSearchModal");
+    return Boolean(modal && modal.classList.contains("is-open"));
+  }
+
+  /* ---------- Live API Hydration ---------- */
+  function hydrateFromServer() {
+    if (!global.fetch || !/^https?:$/i.test(window.location.protocol)) return;
+    global.fetch("/api/guide/content", { headers: { Accept: "application/json" } })
+      .then(function (res) {
+        if (!res.ok) return null;
+        return res.json();
+      })
+      .then(function (data) {
+        if (!data || typeof data !== "object") return;
+        var changed = false;
+        var glossaryItems = Array.isArray(data.glossary)
+          ? data.glossary
+          : (data.glossary && Array.isArray(data.glossary.terms) ? data.glossary.terms : null);
+        var faqItems = Array.isArray(data.faq)
+          ? data.faq
+          : (data.faq && Array.isArray(data.faq.entries) ? data.faq.entries : null);
+        if (glossaryItems && glossaryItems.length) {
+          setGlossaryData(glossaryItems);
+          changed = true;
+        }
+        if (faqItems && faqItems.length) {
+          setFaqData(faqItems);
+          changed = true;
+        }
+        if (changed) {
+          state.hydratedFromApi = true;
+          updateRailCounts();
+          buildSearchIndex();
+          if (state.activeRoute === "glossary") {
+            var parsedG = parseHash(window.location.hash);
+            renderGlossary();
+            if (parsedG.subSlug) {
+              var gCard = document.getElementById("glossary-term-" + resolveGlossarySlug(parsedG.subSlug));
+              if (gCard) highlightCard(gCard);
+            }
+          } else if (state.activeRoute === "faq") {
+            var parsedF = parseHash(window.location.hash);
+            renderFaq(parsedF.subSlug);
+            if (parsedF.subSlug) {
+              var fCard = document.getElementById("faq-entry-" + parsedF.subSlug);
+              if (fCard) { fCard.open = true; highlightCard(fCard); }
+            }
+          }
+          if (isSearchOpen()) {
+            var sInput = document.getElementById("guideSearchInput");
+            runGlobalSearch(sInput ? sInput.value : "");
+          }
+        }
+      })
+      .catch(function () { /* keep offline fallback snapshot silently */ });
+  }
+
+  /* ---------- Boot ---------- */
+  function init() {
+    // 1. Seed embedded offline fallback first so UI works instantaneously
+    setGlossaryData(FALLBACK_GLOSSARY);
+    setFaqData(FALLBACK_FAQ);
+    updateRailCounts();
+
+    // 2. Theme toggle wiring
+    applyTheme(readSavedTheme());
+    Array.prototype.forEach.call(document.querySelectorAll("[data-wolfeden-theme-toggle]"), function (btn) {
+      btn.addEventListener("click", function () {
+        var next = currentTheme() === "light" ? "dark" : "light";
+        applyTheme(next);
+        persistTheme(next);
+      });
+    });
+    window.addEventListener("storage", function (ev) {
+      if (ev && (ev.key === THEME_KEY || ev.key === LEGACY_THEME_KEY)) {
+        applyTheme(readSavedTheme());
+      }
+    });
+
+    // 3. Mobile TOC drawer
+    var tocRail = document.getElementById("tocRail");
+    var tocToggleBtn = document.getElementById("tocToggleBtn");
+    if (tocToggleBtn && tocRail) {
+      tocToggleBtn.addEventListener("click", function () {
+        var open = !tocRail.classList.contains("is-open");
+        tocRail.classList.toggle("is-open", open);
+        tocToggleBtn.setAttribute("aria-expanded", open ? "true" : "false");
+      });
+    }
+
+    // 4. Filter inputs & FAQ expand/collapse
+    var gInput = document.getElementById("glossarySearchInput");
+    if (gInput) {
+      gInput.addEventListener("input", function () {
+        state.glossaryQuery = gInput.value;
+        renderGlossary();
+      });
+    }
+    var fInput = document.getElementById("faqSearchInput");
+    if (fInput) {
+      fInput.addEventListener("input", function () {
+        state.faqQuery = fInput.value;
+        renderFaq("");
+      });
+    }
+    var expandBtn = document.getElementById("faqExpandAllBtn");
+    if (expandBtn) {
+      expandBtn.addEventListener("click", function () {
+        state.faqAllExpanded = true;
+        renderFaq("");
+      });
+    }
+    var collapseBtn = document.getElementById("faqCollapseAllBtn");
+    if (collapseBtn) {
+      collapseBtn.addEventListener("click", function () {
+        state.faqAllExpanded = false;
+        Array.prototype.forEach.call(document.querySelectorAll("#faqResults details.faq-card"), function (d) {
+          d.open = false;
+        });
+      });
+    }
+
+    // 5. Global search modal wiring
+    var openSearchBtn = document.getElementById("openSearchBtn");
+    var mobileSearchBtn = document.getElementById("mobileSearchBtn");
+    var closeSearchBtn = document.getElementById("closeSearchBtn");
+    var searchModal = document.getElementById("guideSearchModal");
+    var searchInput = document.getElementById("guideSearchInput");
+    if (openSearchBtn) openSearchBtn.addEventListener("click", openSearchModal);
+    if (mobileSearchBtn) mobileSearchBtn.addEventListener("click", openSearchModal);
+    if (closeSearchBtn) closeSearchBtn.addEventListener("click", closeSearchModal);
+    if (searchModal) {
+      searchModal.addEventListener("click", function (ev) {
+        if (ev.target === searchModal) closeSearchModal();
+      });
+    }
+    if (searchInput) {
+      searchInput.addEventListener("input", function () {
+        runGlobalSearch(searchInput.value);
+      });
+      searchInput.addEventListener("keydown", function (ev) {
+        if (ev.key === "ArrowDown") {
+          ev.preventDefault();
+          setSearchSelection(state.searchSelectedIdx + 1);
+        } else if (ev.key === "ArrowUp") {
+          ev.preventDefault();
+          setSearchSelection(state.searchSelectedIdx - 1);
+        } else if (ev.key === "Enter") {
+          var nodes = state.searchResultsDom || [];
+          var target = nodes[state.searchSelectedIdx];
+          if (target) {
+            ev.preventDefault();
+            var href = target.getAttribute("href");
+            closeSearchModal();
+            if (href) window.location.hash = href;
+          }
+        }
+      });
+    }
+
+    // 6. Copy buttons on static pages
+    Array.prototype.forEach.call(document.querySelectorAll(".copy-btn[data-copy]"), function (btn) {
+      btn.addEventListener("click", function () { handleCopyClick(btn); });
+    });
+
+    // 7. Interactive Glossary tooltips & click deep-links
+    bindTermTooltips();
+
+    // 8. Global keyboard shortcuts & outside clicks
+    document.addEventListener("keydown", function (ev) {
+      if ((ev.ctrlKey || ev.metaKey) && String(ev.key).toLowerCase() === "k") {
+        ev.preventDefault();
+        if (isSearchOpen()) closeSearchModal();
+        else openSearchModal();
+        return;
+      }
+      if (ev.key === "/" && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+        var tag = (document.activeElement && document.activeElement.tagName) || "";
+        if (tag !== "INPUT" && tag !== "TEXTAREA" && tag !== "SELECT" && !isSearchOpen()) {
+          ev.preventDefault();
+          openSearchModal();
+          return;
+        }
+      }
+      if (ev.key === "Escape") {
+        if (isSearchOpen()) closeSearchModal();
+        hideTip();
+        closeMobileToc();
+      }
+    });
+
+    document.addEventListener("click", function (ev) {
+      if (activeTermEl && !ev.target.closest(".term") && !ev.target.closest("#termTooltip")) {
+        hideTip();
+      }
+      if (tocRail && tocRail.classList.contains("is-open") && !ev.target.closest("#tocRail") && !ev.target.closest("#tocToggleBtn")) {
+        closeMobileToc();
+      }
+    });
+
+    window.addEventListener("resize", function () {
+      if (activeTermEl && popover && popover.classList.contains("is-open")) {
+        positionTip(activeTermEl);
+      }
+    });
+
+    window.addEventListener("hashchange", function () {
+      navigateToHash(window.location.hash);
+    });
+
+    // 9. Build search index, navigate to initial route, then hydrate live
+    buildSearchIndex();
+    navigateToHash(window.location.hash, { preserveScroll: !window.location.hash });
+    hydrateFromServer();
+  }
+
+  global.WolfeDenGuideApp = {
+    init: init,
+    navigateToHash: navigateToHash,
+    openSearchModal: openSearchModal,
+    closeSearchModal: closeSearchModal,
+    resolveGlossarySlug: resolveGlossarySlug
+  };
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", init);
+  } else {
+    init();
+  }
+})(window);

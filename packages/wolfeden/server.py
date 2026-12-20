@@ -79,6 +79,7 @@ import lan_hub as _lan_hub  # noqa: E402
 import quota_calibration as _quota_cal  # noqa: E402
 import pulse as _pulse  # noqa: E402
 import scaling_telemetry as _scaling_telemetry  # noqa: E402
+import guide_content as _guide_content  # noqa: E402
 ROOT = HERE.parent.parent
 PACKRUN_DIR = ROOT / "packages" / "packrun"
 RUNS_DIR = PACKRUN_DIR / "runs"
@@ -89,6 +90,7 @@ ABOUT_HTML = HERE / "about.html"
 ASSETS_DIR = HERE / "assets"
 JS_DIR = HERE / "js"
 DOCS_ASSETS_DIR = ROOT / "docs" / "assets"
+DOCS_DIR = ROOT / "docs"
 DEMO_MODE = False
 PROJECTS_DIR = pathlib.Path.home() / ".claude" / "projects"
 WOLFEDEN_CONFIG_PATH = pathlib.Path.home() / ".claude" / "wolfeden.json"
@@ -19266,6 +19268,13 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self._json(200, _pulse.demo_pulse_status())
                 return
             self._json(200, _get_pulse_service().get_status())
+            return
+        if path == "/api/guide/content" and len(parts) == 3:
+            payload = _guide_content.get_guide_content(
+                glossary_path=DOCS_DIR / "glossary.md",
+                faq_path=DOCS_DIR / "faq.md",
+            )
+            self._json(200, payload)
             return
         if _routes_static.handle_static_get(self, path, parts, srv=sys.modules[__name__]):
             return
