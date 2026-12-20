@@ -27,11 +27,15 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from typing import Any, Callable
 
 DEFAULT_BD_TIMEOUT_SEC = 15.0
 MAX_BD_TIMEOUT_SEC = 120.0
 DETECT_BD_TIMEOUT_SEC = 5.0
+BEAD_READ_CACHE_TTL_SEC = 15.0
+BEAD_READ_CACHE_MAX_ENTRIES = 512
+_PREFIX_CACHE_TTL_SEC = 30.0
 
 BEADS_INSTALL_HINT = (
     "Install Beads (`bd`) from https://github.com/gastownhall/beads "
@@ -444,6 +448,268 @@ def _bead_result(data: Any) -> dict[str, Any]:
     return {"ok": False, "code": "invalid_json", "error": "bd returned an unexpected JSON shape", "returncode": 0}
 
 
+# --- not-found classification, prefix detection & read TTL/single-flight cache --
+
+_NOT_FOUND_EXCLUDE_RE = re.compile(
+    r"(?:executable|command|binary|program|module|file)\s+not\s+found",
+    re.IGNORECASE,
+)
+_NOT_FOUND_MATCH_RE = re.compile(
+    r"(?:"
+    r"no\s+issues?\s+found"
+    r"|(?:issue|bead|item|record)\s+\S+\s+not\s+found"
+    r"|\b(?:issue|bead|item|record)\s+not\s+found\b"
+    r"|no\s+beads\s+database\s+found"
+    r"|beads\s+database\s+not\s+found"
+    r"|not\s+initialized"
+    r"|prefix\s+mismatch"
+    r"|(?:wrong|unknown|invalid|mismatched)\s+prefix"
+    r"|does\s+not\s+match(?:\s+\w+){0,3}\s+prefix"
+    r"|unknown\s+(?:issue|bead)"
+    r"|(?:issue|bead)\s+\S+\s+does\s+not\s+exist"
+    r")",
+    re.IGNORECASE,
+)
+_CONFIG_PREFIX_RE = re.compile(
+    r"^\s*issue[-_]prefix\s*:\s*['\"]?([A-Za-z0-9][A-Za-z0-9._-]{0,31})['\"]?\s*(?:#.*)?$",
+    re.IGNORECASE,
+)
+_GENERIC_DB_NAMES = frozenset(("dolt", "sqlite", "jsonl", "memory", "default"))
+
+
+def is_bead_not_found_error(*texts: Any) -> bool:
+    """Return True when ``bd`` output signals a missing bead, prefix mismatch, or absent DB.
+
+    Excludes CLI-missing messages (``executable/command not found``) and real
+    infrastructure failures (lock timeouts, crashes, simulated failures).
+    """
+    combined = "\n".join(str(t) for t in texts if isinstance(t, str) and t.strip())
+    if not combined:
+        return False
+    if _NOT_FOUND_EXCLUDE_RE.search(combined):
+        return False
+    return bool(_NOT_FOUND_MATCH_RE.search(combined))
+
+
+def _bead_not_found_result(bead_id: str) -> dict[str, Any]:
+    return {
+        "ok": False,
+        "code": "not_found",
+        "error": "bead_not_found",
+        "message": f"bead not found: {bead_id}",
+        "bead_id": bead_id,
+    }
+
+
+def extract_bead_prefix(bead_id: Any) -> str:
+    """Return the lowercase prefix before the first hyphen in ``bead_id`` (or ``""``)."""
+    if not isinstance(bead_id, str):
+        return ""
+    text = bead_id.strip()
+    if "-" not in text:
+        return ""
+    return text.split("-", 1)[0].strip().lower()
+
+
+def bead_matches_prefix(bead_id: Any, prefix: Any) -> bool:
+    """True when ``bead_id`` starts with ``<prefix>-`` (case-insensitive)."""
+    if not isinstance(bead_id, str) or not isinstance(prefix, str):
+        return False
+    bid = bead_id.strip().lower()
+    pfx = prefix.strip().lower().rstrip("-")
+    if not bid or not pfx:
+        return False
+    return bid.startswith(pfx + "-")
+
+
+def has_beads_dir(project_cwd: Any) -> bool:
+    """True when ``project_cwd`` contains a ``.beads`` directory or marker."""
+    if not project_cwd:
+        return False
+    try:
+        return (pathlib.Path(str(project_cwd).strip()).expanduser() / ".beads").exists()
+    except (OSError, ValueError):
+        return False
+
+
+def _norm_cwd_key(project_cwd: Any) -> str:
+    try:
+        resolved = pathlib.Path(str(project_cwd).strip()).expanduser().resolve(strict=False)
+        return os.path.normcase(str(resolved))
+    except (OSError, RuntimeError, ValueError):
+        return os.path.normcase(str(project_cwd or "").strip())
+
+
+class _InFlightCall:
+    __slots__ = ("event", "result", "error")
+
+    def __init__(self) -> None:
+        self.event = threading.Event()
+        self.result: dict[str, Any] | None = None
+        self.error: BaseException | None = None
+
+
+_CACHE_LOCK = threading.Lock()
+_READ_CACHE: dict[tuple[Any, ...], tuple[float, dict[str, Any]]] = {}
+_INFLIGHT: dict[tuple[Any, ...], _InFlightCall] = {}
+_CWD_EXEC_LOCKS: dict[str, threading.RLock] = {}
+_CWD_GENERATIONS: dict[str, int] = {}
+_GLOBAL_CACHE_GEN: int = 0
+_PREFIX_CACHE: dict[str, tuple[float, str | None]] = {}
+
+
+def _cwd_exec_lock(cwd_norm: str) -> threading.RLock:
+    with _CACHE_LOCK:
+        lock = _CWD_EXEC_LOCKS.get(cwd_norm)
+        if lock is None:
+            lock = threading.RLock()
+            _CWD_EXEC_LOCKS[cwd_norm] = lock
+        return lock
+
+
+def _evict_expired_or_oldest_locked(now: float) -> None:
+    expired = [k for k, (exp, _val) in _READ_CACHE.items() if exp <= now]
+    for k in expired:
+        _READ_CACHE.pop(k, None)
+    if len(_READ_CACHE) >= BEAD_READ_CACHE_MAX_ENTRIES:
+        oldest_key = min(_READ_CACHE.items(), key=lambda kv: kv[1][0])[0]
+        _READ_CACHE.pop(oldest_key, None)
+
+
+def invalidate_beads_cache(project_cwd: Any = None) -> int:
+    """Invalidate cached ``list_beads`` / ``get_bead`` entries and bump generations.
+
+    When ``project_cwd`` is provided, only entries for that directory are evicted;
+    when ``None``, the entire read cache and prefix cache are cleared.
+    Returns the number of read-cache entries evicted.
+    """
+    global _GLOBAL_CACHE_GEN
+    with _CACHE_LOCK:
+        if project_cwd is None:
+            count = len(_READ_CACHE)
+            _READ_CACHE.clear()
+            _PREFIX_CACHE.clear()
+            _GLOBAL_CACHE_GEN += 1
+            return count
+        cwd_norm = _norm_cwd_key(project_cwd)
+        drop_keys = [k for k in _READ_CACHE if len(k) > 1 and k[1] == cwd_norm]
+        for k in drop_keys:
+            _READ_CACHE.pop(k, None)
+        _PREFIX_CACHE.pop(cwd_norm, None)
+        _CWD_GENERATIONS[cwd_norm] = _CWD_GENERATIONS.get(cwd_norm, 0) + 1
+        return len(drop_keys)
+
+
+def clear_beads_read_cache() -> int:
+    """Clear all in-process Beads read/prefix cache entries (for test isolation)."""
+    return invalidate_beads_cache(None)
+
+
+def _prefix_from_cached_lists_locked(cwd_norm: str, now: float) -> str | None:
+    for key, (exp, payload) in _READ_CACHE.items():
+        if exp <= now or len(key) < 2 or key[0] != "list" or key[1] != cwd_norm:
+            continue
+        beads = payload.get("beads") if isinstance(payload, dict) else None
+        if not isinstance(beads, list):
+            continue
+        for item in beads:
+            if isinstance(item, dict):
+                pfx = extract_bead_prefix(item.get("id"))
+                if pfx:
+                    return pfx
+    return None
+
+
+def detect_project_bead_prefix(project_cwd: Any) -> str | None:
+    """Detect a project's Beads ID prefix from ``.beads/`` metadata or cached lists.
+
+    Never spawns ``bd``. Reads ``.beads/config.yaml`` (``issue-prefix``),
+    ``.beads/metadata.json`` (``issue_prefix``/``prefix``/``dolt_database``),
+    and ``.beads/issues.jsonl`` (first bead's prefix), cached briefly per cwd.
+    """
+    if not project_cwd:
+        return None
+    try:
+        cwd_path = pathlib.Path(str(project_cwd).strip()).expanduser().resolve(strict=False)
+    except (OSError, RuntimeError, ValueError):
+        return None
+    cwd_norm = os.path.normcase(str(cwd_path))
+    now = time.monotonic()
+    with _CACHE_LOCK:
+        cached = _PREFIX_CACHE.get(cwd_norm)
+        if cached is not None:
+            exp, pfx = cached
+            if exp > now:
+                if pfx:
+                    return pfx
+                inferred = _prefix_from_cached_lists_locked(cwd_norm, now)
+                if inferred:
+                    _PREFIX_CACHE[cwd_norm] = (now + _PREFIX_CACHE_TTL_SEC, inferred)
+                    return inferred
+                return None
+            _PREFIX_CACHE.pop(cwd_norm, None)
+
+    detected: str | None = None
+    beads_dir = cwd_path / ".beads"
+    if beads_dir.is_dir():
+        cfg_path = beads_dir / "config.yaml"
+        if cfg_path.is_file():
+            try:
+                for line in cfg_path.read_text(encoding="utf-8", errors="replace").splitlines():
+                    stripped = line.lstrip()
+                    if stripped.startswith("#"):
+                        continue
+                    m = _CONFIG_PREFIX_RE.match(line)
+                    if m:
+                        cand = m.group(1).strip().lower()
+                        if cand:
+                            detected = cand
+                            break
+            except OSError:
+                pass
+        if not detected:
+            meta_path = beads_dir / "metadata.json"
+            if meta_path.is_file():
+                try:
+                    meta = json.loads(meta_path.read_text(encoding="utf-8", errors="replace"))
+                    if isinstance(meta, dict):
+                        for key in ("issue_prefix", "issue-prefix", "prefix", "dolt_database"):
+                            val = meta.get(key)
+                            if isinstance(val, str):
+                                cand = val.strip().lower().rstrip("-")
+                                if cand and (key != "dolt_database" or cand not in _GENERIC_DB_NAMES):
+                                    detected = cand
+                                    break
+                except (OSError, ValueError):
+                    pass
+        if not detected:
+            jsonl_path = beads_dir / "issues.jsonl"
+            if jsonl_path.is_file():
+                try:
+                    with jsonl_path.open("r", encoding="utf-8", errors="replace") as fh:
+                        for _ in range(25):
+                            line = fh.readline()
+                            if not line:
+                                break
+                            line = line.strip()
+                            if not line:
+                                continue
+                            row = json.loads(line)
+                            if isinstance(row, dict):
+                                pfx = extract_bead_prefix(row.get("id"))
+                                if pfx:
+                                    detected = pfx
+                                    break
+                except (OSError, ValueError):
+                    pass
+
+    with _CACHE_LOCK:
+        if not detected:
+            detected = _prefix_from_cached_lists_locked(cwd_norm, time.monotonic())
+        _PREFIX_CACHE[cwd_norm] = (time.monotonic() + _PREFIX_CACHE_TTL_SEC, detected)
+    return detected
+
+
 class BeadsClient:
     """Typed wrapper over the ``bd`` CLI. Every method returns a structured dict."""
 
@@ -467,6 +733,71 @@ class BeadsClient:
     def detect(self) -> dict[str, Any]:
         return detect_beads_cli(self.bd_bin, timeout=DETECT_BD_TIMEOUT_SEC, runner=self._runner)
 
+    def _bin_cache_key(self, argv: list[str]) -> tuple[Any, ...]:
+        runner_key: Any = "default" if self._runner is _default_runner else ("runner", id(self._runner))
+        return (tuple(argv), runner_key)
+
+    def _cached_read(
+        self,
+        cache_key: tuple[Any, ...],
+        cwd_norm: str,
+        fetch_fn: Callable[[], dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Thread-safe TTL cache + per-key single-flight coalescing + per-cwd serialization."""
+        ttl = float(BEAD_READ_CACHE_TTL_SEC)
+        if ttl <= 0:
+            with _cwd_exec_lock(cwd_norm):
+                return fetch_fn()
+
+        while True:
+            now = time.monotonic()
+            with _CACHE_LOCK:
+                cached = _READ_CACHE.get(cache_key)
+                if cached is not None:
+                    expires_at, payload = cached
+                    if expires_at > now:
+                        return copy.deepcopy(payload)
+                    _READ_CACHE.pop(cache_key, None)
+
+                inflight = _INFLIGHT.get(cache_key)
+                if inflight is None:
+                    inflight = _InFlightCall()
+                    _INFLIGHT[cache_key] = inflight
+                    start_gen = (_GLOBAL_CACHE_GEN, _CWD_GENERATIONS.get(cwd_norm, 0))
+                    is_leader = True
+                else:
+                    is_leader = False
+
+            if not is_leader:
+                inflight.event.wait()
+                if inflight.error is not None:
+                    raise inflight.error
+                if inflight.result is not None:
+                    return copy.deepcopy(inflight.result)
+                continue
+
+            try:
+                with _cwd_exec_lock(cwd_norm):
+                    result = fetch_fn()
+                inflight.result = result
+                if isinstance(result, dict) and result.get("ok"):
+                    now_done = time.monotonic()
+                    with _CACHE_LOCK:
+                        cur_gen = (_GLOBAL_CACHE_GEN, _CWD_GENERATIONS.get(cwd_norm, 0))
+                        if cur_gen == start_gen:
+                            if len(_READ_CACHE) >= BEAD_READ_CACHE_MAX_ENTRIES:
+                                _evict_expired_or_oldest_locked(now_done)
+                            _READ_CACHE[cache_key] = (now_done + ttl, copy.deepcopy(result))
+                return copy.deepcopy(result)
+            except BaseException as exc:
+                inflight.error = exc
+                raise
+            finally:
+                with _CACHE_LOCK:
+                    if _INFLIGHT.get(cache_key) is inflight:
+                        _INFLIGHT.pop(cache_key, None)
+                inflight.event.set()
+
     def _run_json(self, project_cwd: Any, args: list[str], *, timeout: float | None = None) -> dict[str, Any]:
         cwd_path = validate_project_cwd(project_cwd, allowed_roots=self.allowed_roots)
         eff_timeout = validate_timeout(
@@ -480,8 +811,10 @@ class BeadsClient:
                 "error": "bd executable not found on PATH",
                 "install_hint": BEADS_INSTALL_HINT,
             }
+        cwd_norm = os.path.normcase(str(cwd_path))
         try:
-            rc, out, err = self._runner([*argv, *args], cwd_path, eff_timeout)
+            with _cwd_exec_lock(cwd_norm):
+                rc, out, err = self._runner([*argv, *args], cwd_path, eff_timeout)
         except FileNotFoundError:
             return {
                 "ok": False,
@@ -547,6 +880,15 @@ class BeadsClient:
             if limit <= 0:
                 raise ValueError("limit must be a positive integer")
         ready_only = bool(ready_only)
+        cwd_path = validate_project_cwd(project_cwd, allowed_roots=self.allowed_roots)
+        argv, _display = resolve_bd_command(self.bd_bin)
+        if not argv:
+            return {
+                "ok": False,
+                "code": "bd_not_found",
+                "error": "bd executable not found on PATH",
+                "install_hint": BEADS_INSTALL_HINT,
+            }
         if ready_only:
             args = ["ready", "--json"]
         elif status is not None:
@@ -560,43 +902,69 @@ class BeadsClient:
             args += ["--label", label]
         if limit is not None:
             args += ["--limit", str(limit)]
-        result = self._run_json(project_cwd, args)
-        if not result.get("ok"):
-            return result
-        data = result.get("data")
-        beads: Any = None
-        if data is None:
-            beads = []
-        elif isinstance(data, list):
-            beads = data
-        elif isinstance(data, dict):
-            for key in ("issues", "beads"):
-                if isinstance(data.get(key), list):
-                    beads = data[key]
-                    break
-        if beads is None:
-            return {
-                "ok": False,
-                "code": "invalid_json",
-                "error": "bd list returned an unexpected JSON shape",
-                "returncode": 0,
-            }
-        clean = [dict(item) for item in beads if isinstance(item, dict)]
-        return {"ok": True, "beads": clean, "count": len(clean), "ready_only": ready_only}
+
+        cwd_norm = os.path.normcase(str(cwd_path))
+        cache_key = ("list", cwd_norm, self._bin_cache_key(argv), status, ready_only, assignee, label, limit)
+
+        def _fetch() -> dict[str, Any]:
+            result = self._run_json(cwd_path, args)
+            if not result.get("ok"):
+                return result
+            data = result.get("data")
+            beads: Any = None
+            if data is None:
+                beads = []
+            elif isinstance(data, list):
+                beads = data
+            elif isinstance(data, dict):
+                for key in ("issues", "beads"):
+                    if isinstance(data.get(key), list):
+                        beads = data[key]
+                        break
+            if beads is None:
+                return {
+                    "ok": False,
+                    "code": "invalid_json",
+                    "error": "bd list returned an unexpected JSON shape",
+                    "returncode": 0,
+                }
+            clean = [dict(item) for item in beads if isinstance(item, dict)]
+            return {"ok": True, "beads": clean, "count": len(clean), "ready_only": ready_only}
+
+        return self._cached_read(cache_key, cwd_norm, _fetch)
 
     def get_bead(self, project_cwd: Any, bead_id: Any) -> dict[str, Any]:
         bead_id = validate_bead_id(bead_id)
-        result = self._run_json(project_cwd, ["show", bead_id, "--json"])
-        if not result.get("ok"):
-            return result
-        data = result.get("data")
-        if isinstance(data, dict) and data:
-            return {"ok": True, "bead": data}
-        if isinstance(data, list):
-            dicts = [item for item in data if isinstance(item, dict) and item]
-            if dicts:
-                return {"ok": True, "bead": dicts[0]}
-        return {"ok": False, "code": "not_found", "error": f"bead not found: {bead_id}", "bead_id": bead_id}
+        cwd_path = validate_project_cwd(project_cwd, allowed_roots=self.allowed_roots)
+        argv, _display = resolve_bd_command(self.bd_bin)
+        if not argv:
+            return {
+                "ok": False,
+                "code": "bd_not_found",
+                "error": "bd executable not found on PATH",
+                "install_hint": BEADS_INSTALL_HINT,
+            }
+        cwd_norm = os.path.normcase(str(cwd_path))
+        cache_key = ("get", cwd_norm, self._bin_cache_key(argv), bead_id)
+
+        def _fetch() -> dict[str, Any]:
+            result = self._run_json(cwd_path, ["show", bead_id, "--json"])
+            if not result.get("ok"):
+                if result.get("code") == "bd_error" and is_bead_not_found_error(
+                    result.get("error"), result.get("stderr"), result.get("stdout")
+                ):
+                    return _bead_not_found_result(bead_id)
+                return result
+            data = result.get("data")
+            if isinstance(data, dict) and data:
+                return {"ok": True, "bead": data}
+            if isinstance(data, list):
+                dicts = [item for item in data if isinstance(item, dict) and item]
+                if dicts:
+                    return {"ok": True, "bead": dicts[0]}
+            return _bead_not_found_result(bead_id)
+
+        return self._cached_read(cache_key, cwd_norm, _fetch)
 
     def create_bead(
         self,
@@ -634,6 +1002,7 @@ class BeadsClient:
         result = self._run_json(project_cwd, args)
         if not result.get("ok"):
             return result
+        invalidate_beads_cache(project_cwd)
         return _bead_result(result.get("data"))
 
     def update_bead(
@@ -699,6 +1068,7 @@ class BeadsClient:
             result = self._run_json(project_cwd, args)
             if not result.get("ok"):
                 return result
+            invalidate_beads_cache(project_cwd)
         if parent_id is not None:
             dep_res = self.add_dep(project_cwd, bead_id, parent_id, dep_type="parent-child")
             if not dep_res.get("ok"):
@@ -726,6 +1096,7 @@ class BeadsClient:
         result = self._run_json(project_cwd, args)
         if not result.get("ok"):
             return result
+        invalidate_beads_cache(project_cwd)
         return _bead_result(result.get("data"))
 
     def add_dep(self, project_cwd: Any, bead_id: Any, depends_on_id: Any, *, dep_type: Any = None) -> dict[str, Any]:
@@ -742,6 +1113,7 @@ class BeadsClient:
         result = self._run_json(project_cwd, args)
         if not result.get("ok"):
             return result
+        invalidate_beads_cache(project_cwd)
         return {
             "ok": True,
             "bead_id": bead_id,
@@ -756,6 +1128,7 @@ class BeadsClient:
         result = self._run_json(project_cwd, ["dep", "remove", bead_id, depends_on_id, "--json"])
         if not result.get("ok"):
             return result
+        invalidate_beads_cache(project_cwd)
         return {"ok": True, "bead_id": bead_id, "depends_on_id": depends_on_id, "result": result.get("data")}
 
 
@@ -4068,6 +4441,14 @@ __all__ = [
     "validate_estimated_minutes",
     "resolve_bd_command",
     "detect_beads_cli",
+    "BEAD_READ_CACHE_TTL_SEC",
+    "is_bead_not_found_error",
+    "extract_bead_prefix",
+    "bead_matches_prefix",
+    "has_beads_dir",
+    "detect_project_bead_prefix",
+    "invalidate_beads_cache",
+    "clear_beads_read_cache",
     "list_beads",
     "get_bead",
     "create_bead",

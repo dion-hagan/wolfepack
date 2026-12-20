@@ -3081,6 +3081,17 @@ def _invalidate_fleet_caches():
         _FLEET_SESSIONS_CACHE["data"] = None
 
 
+def _invalidate_beads_cache(project_cwd=None):
+    """Invalidate in-process Beads read/prefix caches (per cwd or globally)."""
+    _beads_store.invalidate_beads_cache(project_cwd)
+    with _FLEET_ADAPTER_CACHE_LOCK:
+        if project_cwd is None:
+            _FLEET_BEADS_CACHE.clear()
+        else:
+            norm = os.path.normcase(os.path.abspath(str(project_cwd)))
+            _FLEET_BEADS_CACHE.pop(norm, None)
+
+
 def _list_beads_for_fleet(project_cwd):
     """Fleet adapter: open beads for one project cwd, or None when unavailable.
 
@@ -18741,6 +18752,13 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if path == "/api/projects" and len(parts) == 2:
             st_proj = _projects.load_projects_state()
             enriched_projs = _enrich_projects_with_quotas(st_proj, auto_eval=True)
+            for proj in enriched_projs:
+                if isinstance(proj, dict) and not proj.get("bead_prefix"):
+                    cwd_val = str(proj.get("root_cwd") or proj.get("cwd") or "").strip()
+                    if cwd_val:
+                        pfx = _beads_store.detect_project_bead_prefix(cwd_val)
+                        if pfx:
+                            proj["bead_prefix"] = pfx
             st_fresh = _projects.load_projects_state()
             self._json(200, {
                 "projects": enriched_projs,
@@ -19521,72 +19539,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             self._send_beads_result(res, extra={"project_id": ctx["project_id"]})
             return
         if len(parts) == 3 and parts[:2] == ["api", "beads"]:
-            ctx = self._resolve_beads_context(
-                query.get("project_id", [""])[0],
-                untrusted_cwd=query.get("project_cwd", [""])[0] or query.get("cwd", [""])[0],
-            )
-            if ctx is None:
-                return
             bead_id = urllib.parse.unquote(parts[2])
-            client = _beads_store.BeadsClient(allowed_roots=ctx["allowed_roots"])
-            try:
-                res = client.get_bead(ctx["project_cwd"], bead_id)
-            except ValueError as exc:
-                self._json(400, {"error": str(exc)})
-                return
-            if res.get("ok") and isinstance(res.get("bead"), dict):
-                # Best-effort sibling list: powers the downstream ``dependents``
-                # rollup and the epic titles. A failing list never fails the GET.
-                try:
-                    all_res = client.list_beads(ctx["project_cwd"], limit=500)
-                except Exception:
-                    all_res = None
-                all_beads = all_res.get("beads") if isinstance(all_res, dict) and all_res.get("ok") else []
-                if not isinstance(all_beads, list):
-                    all_beads = []
-                epic_titles = {
-                    str(row.get("id")): str(row.get("title") or "")
-                    for row in all_beads
-                    if isinstance(row, dict) and row.get("id")
-                    and _beads_store.extract_issue_type(row) == "epic"
-                }
-                bead_out = self._enrich_beads(
-                    [res["bead"]],
-                    ctx["project_id"],
-                    epic_titles=epic_titles,
-                    include_logstat=True,
-                    all_beads=all_beads,
-                )[0]
-                # Stamp display fields onto bd's embedded dependency rows
-                # (keys bd already supplied are never clobbered).
-                deps = bead_out.get("dependencies")
-                if isinstance(deps, list):
-                    rows_by_id = {
-                        str(row.get("id")): row
-                        for row in all_beads
-                        if isinstance(row, dict) and row.get("id")
-                    }
-                    for item in deps:
-                        if not isinstance(item, dict):
-                            continue
-                        dep_id = ""
-                        for dep_key in ("depends_on_id", "bead_id", "id", "target"):
-                            val = item.get(dep_key)
-                            if isinstance(val, str) and val.strip():
-                                dep_id = val.strip()
-                                break
-                        if not dep_id:
-                            continue
-                        row = rows_by_id.get(dep_id)
-                        title = str(
-                            item.get("title") or (row.get("title") if isinstance(row, dict) else "") or ""
-                        )
-                        if "short_uuid" not in item:
-                            item["short_uuid"] = _beads_store.extract_short_uuid(dep_id)
-                        if "display_name" not in item:
-                            item["display_name"] = _beads_store.format_bead_display_name(title, dep_id)
-                res = dict(res, bead=bead_out)
-            self._send_beads_result(res, extra={"project_id": ctx["project_id"]})
+            self._handle_get_single_bead(bead_id, query)
             return
         if path == "/api/cockpit/health" and len(parts) == 3:
             ctx = self._resolve_beads_context(
@@ -20441,6 +20395,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     except ValueError as exc:
                         self._json(400, {"error": str(exc)})
                         return
+                    _invalidate_beads_cache(ctx["project_cwd"])
                     self._json(200, {
                         "ok": True, "project_id": ctx["project_id"],
                         "bead_id": bead_id, "link": link,
@@ -20474,6 +20429,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     except ValueError as exc:
                         self._json(400, {"error": str(exc)})
                         return
+                if res.get("ok"):
+                    _invalidate_beads_cache(ctx["project_cwd"])
                 self._send_beads_result(res, extra={"project_id": ctx["project_id"]})
                 return
             self._json(404, {"error": "not found"})
@@ -20776,6 +20733,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 except ValueError as exc:
                     self._json(400, {"error": str(exc)})
                     return
+                if res.get("ok"):
+                    _invalidate_beads_cache(ctx["project_cwd"])
                 self._send_beads_result(res, extra={"project_id": ctx["project_id"]})
                 return
             if len(parts) == 6 and parts[:2] == ["api", "beads"] and parts[3] == "links" and parts[4] == "threads":
@@ -20794,6 +20753,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 except ValueError as exc:
                     self._json(400, {"error": str(exc)})
                     return
+                _invalidate_beads_cache(ctx["project_cwd"])
                 self._json(200, {
                     "ok": True,
                     "project_id": ctx["project_id"],
@@ -22393,6 +22353,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     except ValueError as exc:
                         self._json(400, {"error": str(exc)})
                         return
+            if res.get("ok"):
+                _invalidate_beads_cache(ctx["project_cwd"])
             self._send_beads_result(res, success_status=201, extra={"project_id": ctx["project_id"]})
             return
         if path == "/api/beads/sync-prs" and len(parts) == 3:
@@ -22443,6 +22405,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 known_ids = None
             store = _beads_store.TaskLinkStore(ctx["project_id"], state_dir=_projects._resolve_projects_dir())
             summary = _beads_store.sync_prs_to_beads(store, prs, known_ids=known_ids)
+            _invalidate_beads_cache(ctx["project_cwd"])
             self._json(200, {"ok": True, "project_id": ctx["project_id"], **summary})
             return
         if len(parts) == 4 and parts[:2] == ["api", "beads"] and parts[3] == "close":
@@ -22476,6 +22439,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     store.clear_active_beta(bead_id)
                 except (OSError, ValueError):
                     pass
+                _invalidate_beads_cache(ctx["project_cwd"])
             self._send_beads_result(res, extra={"project_id": ctx["project_id"]})
             return
         if len(parts) == 4 and parts[:2] == ["api", "beads"] and parts[3] == "claim":
@@ -22561,6 +22525,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self._send_beads_result(upd_res, extra={"project_id": ctx["project_id"]})
                 return
             claimed_pack = _projects.get_project_pack(ctx["project"], link.get("pack_id")) if link.get("pack_id") else None
+            _invalidate_beads_cache(ctx["project_cwd"])
             worktree_name = _projects.pack_worktree_name(
                 (claimed_pack or {}).get("slug") or "",
                 assignee or "",
@@ -22598,6 +22563,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             except ValueError as exc:
                 self._json(400, {"error": str(exc)})
                 return
+            if res.get("ok"):
+                _invalidate_beads_cache(ctx["project_cwd"])
             self._send_beads_result(res, extra={"project_id": ctx["project_id"]})
             return
         if len(parts) == 4 and parts[:2] == ["api", "beads"] and parts[3] == "links":
@@ -22636,6 +22603,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             except ValueError as exc:
                 self._json(400, {"error": str(exc)})
                 return
+            _invalidate_beads_cache(ctx["project_cwd"])
             self._json(200, {"ok": True, "project_id": ctx["project_id"], "bead_id": bead_id, "link": link})
             return
         if path == "/api/runs/launch":
@@ -22767,6 +22735,232 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             "allowed_roots": allowed_roots,
         }
 
+    def _project_to_beads_ctx(self, proj, caller):
+        """Build a validated beads context dict from a registered project manifest, or None."""
+        if not isinstance(proj, dict):
+            return None
+        pid_raw = str(proj.get("id") or "").strip()
+        if not pid_raw:
+            return None
+        try:
+            pid = _beads_store.validate_project_id(pid_raw)
+        except ValueError:
+            return None
+        project_cwd = str(proj.get("root_cwd") or proj.get("cwd") or "").strip()
+        if not project_cwd:
+            return None
+        allowed_roots = [project_cwd]
+        for entry in (proj.get("extra_dirs") or []):
+            if isinstance(entry, dict):
+                text = str(entry.get("path") or entry.get("dir") or "").strip()
+            else:
+                text = str(entry or "").strip()
+            if text:
+                allowed_roots.append(text)
+        try:
+            validated_cwd = str(_beads_store.validate_project_cwd(project_cwd, allowed_roots=allowed_roots))
+        except ValueError:
+            return None
+        return {
+            "caller": caller,
+            "project": proj,
+            "project_id": pid,
+            "project_cwd": validated_cwd,
+            "allowed_roots": allowed_roots,
+        }
+
+    def _build_single_bead_candidates(self, bead_id, hinted_ctx, caller):
+        """Order registered project candidates for cross-project single-Bead lookup.
+
+        Priority:
+        1. Prefix-matched projects (from ``bead_prefix`` / ``.beads/`` metadata / cache),
+           with ``hinted_ctx`` first when it matches the prefix.
+        2. ``hinted_ctx`` if provided and not already in tier 1.
+        3. Other registered projects that contain a ``.beads`` directory.
+        4. Fallback to remaining registered projects ONLY when no project has ``.beads/``
+           and none matched by prefix (e.g. test harnesses using fake ``bd`` without ``.beads/``).
+        """
+        st_proj = _projects.load_projects_state() or {}
+        registered = st_proj.get("projects") or []
+        all_ctxs = []
+        seen_pids = set()
+        if hinted_ctx and hinted_ctx.get("project_id") and hinted_ctx.get("project_cwd"):
+            all_ctxs.append(hinted_ctx)
+            seen_pids.add(hinted_ctx["project_id"])
+        for proj in registered:
+            cand = self._project_to_beads_ctx(proj, caller)
+            if cand and cand["project_id"] not in seen_pids:
+                all_ctxs.append(cand)
+                seen_pids.add(cand["project_id"])
+
+        hinted_pid = hinted_ctx["project_id"] if hinted_ctx else ""
+        prefix_matched = []
+        hinted_other = []
+        other_with_beads = []
+        other_without_beads = []
+        any_has_beads = False
+
+        for cand in all_ctxs:
+            proj = cand["project"] or {}
+            cwd = cand["project_cwd"]
+            pfx = str(proj.get("bead_prefix") or "").strip() or _beads_store.detect_project_bead_prefix(cwd)
+            has_dir = _beads_store.has_beads_dir(cwd)
+            if has_dir:
+                any_has_beads = True
+            if pfx and _beads_store.bead_matches_prefix(bead_id, pfx):
+                if cand["project_id"] == hinted_pid:
+                    prefix_matched.insert(0, cand)
+                else:
+                    prefix_matched.append(cand)
+            elif cand["project_id"] == hinted_pid:
+                hinted_other.append(cand)
+            elif has_dir:
+                other_with_beads.append(cand)
+            else:
+                other_without_beads.append(cand)
+
+        ordered = list(prefix_matched) + list(hinted_other) + list(other_with_beads)
+        if not any_has_beads and not prefix_matched:
+            ordered.extend(other_without_beads)
+        return ordered
+
+    def _enrich_single_bead_response(self, res, ctx, client):
+        """Attach best-effort sibling list, epic titles, logstat and embedded dep labels."""
+        if not (res.get("ok") and isinstance(res.get("bead"), dict)):
+            return res
+        try:
+            all_res = client.list_beads(ctx["project_cwd"], limit=500)
+        except Exception:
+            all_res = None
+        all_beads = all_res.get("beads") if isinstance(all_res, dict) and all_res.get("ok") else []
+        if not isinstance(all_beads, list):
+            all_beads = []
+        epic_titles = {
+            str(row.get("id")): str(row.get("title") or "")
+            for row in all_beads
+            if isinstance(row, dict) and row.get("id")
+            and _beads_store.extract_issue_type(row) == "epic"
+        }
+        bead_out = self._enrich_beads(
+            [res["bead"]],
+            ctx["project_id"],
+            epic_titles=epic_titles,
+            include_logstat=True,
+            all_beads=all_beads,
+        )[0]
+        deps = bead_out.get("dependencies")
+        if isinstance(deps, list):
+            rows_by_id = {
+                str(row.get("id")): row
+                for row in all_beads
+                if isinstance(row, dict) and row.get("id")
+            }
+            for item in deps:
+                if not isinstance(item, dict):
+                    continue
+                dep_id = ""
+                for dep_key in ("depends_on_id", "bead_id", "id", "target"):
+                    val = item.get(dep_key)
+                    if isinstance(val, str) and val.strip():
+                        dep_id = val.strip()
+                        break
+                if not dep_id:
+                    continue
+                row = rows_by_id.get(dep_id)
+                title = str(
+                    item.get("title") or (row.get("title") if isinstance(row, dict) else "") or ""
+                )
+                if "short_uuid" not in item:
+                    item["short_uuid"] = _beads_store.extract_short_uuid(dep_id)
+                if "display_name" not in item:
+                    item["display_name"] = _beads_store.format_bead_display_name(title, dep_id)
+        return dict(res, bead=bead_out)
+
+    def _handle_get_single_bead(self, bead_id_raw, query):
+        """Handle ``GET /api/beads/<id>`` with Human / Den Lead cross-project resolution."""
+        caller = self._require_valid_caller()
+        if caller is None:
+            return
+        tier = str(caller.get("tier") or "").strip().lower()
+        allow_cross_project = (caller["kind"] == "human" or tier == "den_lead")
+        raw_pid = str(query.get("project_id", [""])[0] or "").strip()
+        untrusted_cwd = query.get("project_cwd", [""])[0] or query.get("cwd", [""])[0]
+
+        if not allow_cross_project:
+            ctx = self._resolve_beads_context(raw_pid, untrusted_cwd=untrusted_cwd)
+            if ctx is None:
+                return
+            client = _beads_store.BeadsClient(allowed_roots=ctx["allowed_roots"])
+            try:
+                res = client.get_bead(ctx["project_cwd"], bead_id_raw)
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)})
+                return
+            res = self._enrich_single_bead_response(res, ctx, client)
+            self._send_beads_result(res, extra={"project_id": ctx["project_id"]})
+            return
+
+        # Human / Den Lead caller: validate explicit project_id / cwd fence when supplied.
+        hinted_ctx = None
+        if raw_pid:
+            hinted_ctx = self._resolve_beads_context(raw_pid, untrusted_cwd=untrusted_cwd)
+            if hinted_ctx is None:
+                return
+        elif untrusted_cwd and str(untrusted_cwd).strip():
+            # Reject an explicit cwd without a valid project fence.
+            self._json(400, {"error": "project_id is required when cwd is provided", "code": "missing_project_id"})
+            return
+
+        try:
+            bead_id = _beads_store.validate_bead_id(bead_id_raw)
+        except ValueError as exc:
+            self._json(400, {"error": str(exc)})
+            return
+
+        candidates = self._build_single_bead_candidates(bead_id, hinted_ctx, caller)
+        if not candidates:
+            self._json(404, {
+                "ok": False,
+                "code": "not_found",
+                "error": "bead_not_found",
+                "message": f"bead not found: {bead_id}",
+                "bead_id": bead_id,
+            })
+            return
+
+        saw_not_found = False
+        infra_error = None
+        infra_pid = ""
+        for cand_ctx in candidates:
+            client = _beads_store.BeadsClient(allowed_roots=cand_ctx["allowed_roots"])
+            res = client.get_bead(cand_ctx["project_cwd"], bead_id)
+            if res.get("ok") and isinstance(res.get("bead"), dict):
+                res = self._enrich_single_bead_response(res, cand_ctx, client)
+                self._send_beads_result(res, extra={"project_id": cand_ctx["project_id"]})
+                return
+            code = str(res.get("code") or "")
+            if code == "bd_not_found":
+                self._send_beads_result(res, extra={"project_id": cand_ctx["project_id"]})
+                return
+            if code == "not_found":
+                saw_not_found = True
+                continue
+            if infra_error is None:
+                infra_error = res
+                infra_pid = cand_ctx["project_id"]
+
+        if not saw_not_found and infra_error is not None:
+            self._send_beads_result(infra_error, extra={"project_id": infra_pid})
+            return
+
+        self._json(404, {
+            "ok": False,
+            "code": "not_found",
+            "error": "bead_not_found",
+            "message": f"bead not found: {bead_id}",
+            "bead_id": bead_id,
+        })
+
     def _send_beads_result(self, res, *, success_status=200, extra=None):
         """Map a BeadsClient/TaskLinkStore result dict onto an HTTP response."""
         if res.get("ok"):
@@ -22780,6 +22974,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             "bd_not_found": 503,
             "bd_timeout": 504,
             "not_found": 404,
+            "bead_not_found": 404,
             "bd_error": 502,
             "invalid_json": 502,
         }.get(code, 400)

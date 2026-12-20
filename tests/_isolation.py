@@ -154,6 +154,7 @@ _SERVER_CACHE_RESETS = (
     "_invalidate_spend_guard_cache",
     "_invalidate_basalt_online_cache",
     "_invalidate_fleet_caches",
+    "_invalidate_beads_cache",
     "_invalidate_harness_usage_disk_index",
     "_reset_restart_drain_state",
     "_reset_pulse_state",
@@ -176,6 +177,11 @@ def reset_server_caches() -> None:
         hook = getattr(mod, name, None)
         if callable(hook):
             hook()
+    bs_mod = sys.modules.get("beads_store")
+    if bs_mod is not None:
+        clear_fn = getattr(bs_mod, "clear_beads_read_cache", None)
+        if callable(clear_fn):
+            clear_fn()
 
 
 def install_test_sandbox() -> pathlib.Path:

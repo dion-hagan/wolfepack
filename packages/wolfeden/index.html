@@ -22234,7 +22234,8 @@ body.light .pulse-popover {
           try { data = await res.json(); } catch (_) { data = null; }
         }
         if (statusCode === 404) {
-          const entry = { status: "not_found", bead: null, error: String((data && data.error) || "Bead not found"), fetchedAt: Date.now() };
+          const nfRaw = data && (data.message || (data.error === "bead_not_found" ? "Bead not found" : data.error));
+          const entry = { status: "not_found", bead: null, error: String(nfRaw || "Bead not found"), fetchedAt: Date.now() };
           beadPreviewCache.set(key, entry);
           return entry;
         }
@@ -22243,7 +22244,8 @@ body.light .pulse-popover {
           return { status: "error", bead: null, error: "HTTP " + String(statusCode || 0), fetchedAt: Date.now() };
         }
         if (data && typeof data === "object" && data.bead && typeof data.bead === "object") {
-          const entry = { status: "ok", bead: data.bead, error: "", fetchedAt: Date.now() };
+          const resolvedPid = String((data && data.project_id) || pid || "").trim();
+          const entry = { status: "ok", bead: data.bead, projectId: resolvedPid, error: "", fetchedAt: Date.now() };
           beadPreviewCache.set(key, entry);
           return entry;
         }
@@ -25021,15 +25023,55 @@ body.light .pulse-popover {
   const beadDeckControllers = new WeakMap();
   let beadDeckHydrateQueued = false;
 
-  function beadDeckCurrentProjectId() {
+  function beadDeckIsDenLeadThread() {
     try {
-      if (typeof state !== "undefined" && state && state.activeProjectId) {
-        const active = String(state.activeProjectId).trim();
-        if (active) return active;
+      if (typeof state === "undefined" || !state) return false;
+      const meta = state.activeMeta;
+      if (meta && typeof meta === "object") {
+        const tier = String(meta.tier || meta.role || "").trim().toLowerCase();
+        const scope = String(meta.scope || "").trim().toLowerCase();
+        if (tier === "den_lead" || scope === "den") return true;
       }
+      const dl = state.denLead;
+      const activeId = String(state.activeId || "").trim();
+      if (dl && activeId) {
+        const dlTid = String(dl.thread_id || "").trim();
+        if (dlTid && dlTid === activeId) return true;
+        if (meta && Array.isArray(meta.alias_ids) && dlTid && meta.alias_ids.indexOf(dlTid) !== -1) return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  function beadDeckProjectConflictsWithBead(projectId, beadId) {
+    try {
+      const pid = String(projectId == null ? "" : projectId).trim();
+      const bid = String(beadId == null ? "" : beadId).trim().toLowerCase();
+      if (!pid || !bid || bid.indexOf("-") <= 0) return false;
+      if (typeof state === "undefined" || !state || !Array.isArray(state.projects)) return false;
+      const proj = state.projects.find(function (p) { return p && String(p.id) === pid; }) || null;
+      if (!proj) return false;
+      const pfx = String(proj.bead_prefix || "").trim().toLowerCase().replace(/-+$/, "");
+      if (!pfx) return false;
+      return bid.indexOf(pfx + "-") !== 0;
+    } catch (_) {}
+    return false;
+  }
+
+  function beadDeckCurrentProjectId(beadId) {
+    try {
+      const bid = String(beadId == null ? "" : beadId).trim();
       if (typeof projectIdForBead === "function") {
-        const pid = String(projectIdForBead(null) || "").trim();
-        if (pid) return pid;
+        const pid = String(projectIdForBead(bid || null) || "").trim();
+        if (pid) {
+          if (bid && beadDeckProjectConflictsWithBead(pid, bid)) return "";
+          return pid;
+        }
+        if (bid || beadDeckIsDenLeadThread()) return "";
+      }
+      if (!beadDeckIsDenLeadThread() && typeof state !== "undefined" && state && state.activeProjectId) {
+        const active = String(state.activeProjectId).trim();
+        if (active && (!bid || !beadDeckProjectConflictsWithBead(active, bid))) return active;
       }
     } catch (_) {}
     return "";
@@ -25122,7 +25164,7 @@ body.light .pulse-popover {
 
   function ensureBeadPreviewFetch(ctrl, beadId) {
     if (!ctrl || !beadId || ctrl.fetched[beadId]) return;
-    fetchBeadPreviewDetail(beadId, { projectId: beadDeckCurrentProjectId() }).then(function (entry) {
+    fetchBeadPreviewDetail(beadId, { projectId: beadDeckCurrentProjectId(beadId) }).then(function (entry) {
       if (!ctrl || !ctrl.deckEl || !ctrl.root || !ctrl.root.contains(ctrl.deckEl)) return;
       ctrl.fetched[beadId] = entry;
       renderBeadDeckController(ctrl);
@@ -25209,7 +25251,6 @@ body.light .pulse-popover {
       deckEl.setAttribute("data-bead-preview-deck", "1");
       msgEl.appendChild(deckEl);
     }
-    const projectId = beadDeckCurrentProjectId();
     const ctrl = {
       root: msgEl,
       deckEl: deckEl,
@@ -25222,7 +25263,7 @@ body.light .pulse-popover {
     // Warm tab title snippets from the TTL cache without any network call.
     for (const rid of refs) {
       if (!ctrl.fetched[rid]) {
-        const cachedEntry = getBeadPreviewCachedEntry(rid, { projectId: projectId });
+        const cachedEntry = getBeadPreviewCachedEntry(rid, { projectId: beadDeckCurrentProjectId(rid) });
         if (cachedEntry) ctrl.fetched[rid] = cachedEntry;
       }
     }
@@ -25301,7 +25342,7 @@ body.light .pulse-popover {
     const msgEl = beadDeckFindMsgRoot(hostEl);
     if (!msgEl) {
       if (typeof openBeadShowPage === "function") {
-        try { openBeadShowPage(id, { projectId: beadDeckCurrentProjectId() }); } catch (_) {}
+        try { openBeadShowPage(id, { projectId: beadDeckCurrentProjectId(id) }); } catch (_) {}
       }
       return;
     }
@@ -25341,7 +25382,12 @@ body.light .pulse-popover {
         ev.preventDefault();
         const oid = String(openBtn.getAttribute("data-bead-deck-open") || "").trim();
         if (oid && typeof openBeadShowPage === "function") {
-          try { openBeadShowPage(oid, { projectId: beadDeckCurrentProjectId() }); } catch (_) {}
+          const openMsgEl = beadDeckFindMsgRoot(openBtn);
+          const openCtrl = openMsgEl ? beadDeckControllers.get(openMsgEl) : null;
+          const fetchedPid = openCtrl && openCtrl.fetched && openCtrl.fetched[oid] && openCtrl.fetched[oid].projectId
+            ? String(openCtrl.fetched[oid].projectId).trim()
+            : "";
+          try { openBeadShowPage(oid, { projectId: fetchedPid || beadDeckCurrentProjectId(oid) }); } catch (_) {}
         }
         return;
       }
@@ -25353,7 +25399,7 @@ body.light .pulse-popover {
         const msgEl = beadDeckFindMsgRoot(retryBtn);
         const ctrl = msgEl ? beadDeckControllers.get(msgEl) : null;
         if (!ctrl) return;
-        fetchBeadPreviewDetail(rid, { projectId: beadDeckCurrentProjectId(), forceRefresh: true }).then(function (entry) {
+        fetchBeadPreviewDetail(rid, { projectId: beadDeckCurrentProjectId(rid), forceRefresh: true }).then(function (entry) {
           if (!ctrl.deckEl || !ctrl.root || !ctrl.root.contains(ctrl.deckEl)) return;
           ctrl.fetched[rid] = entry;
           renderBeadDeckController(ctrl);
@@ -44663,8 +44709,112 @@ body.light .pulse-popover {
     return BEADS_ALL_PROJECTS;
   }
 
+  function extractBeadIdPrefix(beadId) {
+    const s = String(beadId == null ? "" : beadId).trim().toLowerCase();
+    const dash = s.indexOf("-");
+    if (dash <= 0) return "";
+    return s.slice(0, dash);
+  }
+
+  function matchProjectIdByBeadId(beadId) {
+    const id = String(beadId == null ? "" : beadId).trim();
+    if (!id) return "";
+    const items = (typeof cockpit !== "undefined" && cockpit && Array.isArray(cockpit.beadsItems))
+      ? cockpit.beadsItems
+      : [];
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      if (item && String(item.id || "") === id && item._project_id) {
+        return String(item._project_id);
+      }
+    }
+    const idLower = id.toLowerCase();
+    const prefix = extractBeadIdPrefix(id);
+    const projs = (typeof state !== "undefined" && state && Array.isArray(state.projects))
+      ? state.projects.filter(function (p) { return p && p.id; })
+      : [];
+    let bestMatch = "";
+    let bestLen = -1;
+    for (let i = 0; i < projs.length; i++) {
+      const p = projs[i];
+      const pfx = String(p.bead_prefix || "").trim().toLowerCase().replace(/-+$/, "");
+      if (!pfx) continue;
+      if (idLower.indexOf(pfx + "-") === 0 && pfx.length > bestLen) {
+        bestMatch = String(p.id);
+        bestLen = pfx.length;
+      }
+    }
+    if (bestMatch) return bestMatch;
+    if (prefix) {
+      let inferredPid = "";
+      let ambiguous = false;
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i];
+        if (!item || !item.id || !item._project_id) continue;
+        if (extractBeadIdPrefix(item.id) === prefix) {
+          const itemPid = String(item._project_id);
+          if (!inferredPid) inferredPid = itemPid;
+          else if (inferredPid !== itemPid) { ambiguous = true; break; }
+        }
+      }
+      if (inferredPid && !ambiguous) return inferredPid;
+    }
+    if (prefix && projs.length > 0) {
+      const matches = [];
+      for (let i = 0; i < projs.length; i++) {
+        const p = projs[i];
+        const slug = String(p.slug || "").trim().toLowerCase();
+        if (slug === prefix) {
+          matches.push(String(p.id));
+          continue;
+        }
+        const rawWords = String(p.name || p.slug || "")
+          .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+          .split(/[^A-Za-z0-9]+/)
+          .filter(Boolean);
+        const initials = rawWords.map(function (w) { return w[0].toLowerCase(); }).join("");
+        if (initials && initials === prefix) {
+          matches.push(String(p.id));
+        }
+      }
+      if (matches.length === 1) return matches[0];
+    }
+    return "";
+  }
+
   function projectIdForBead(bead) {
-    if (bead && bead._project_id) return String(bead._project_id);
+    let bid = "";
+    if (bead && typeof bead === "object") {
+      if (bead._project_id) return String(bead._project_id);
+      bid = String(bead.id || "").trim();
+    } else if (typeof bead === "string") {
+      bid = bead.trim();
+    }
+    if (bid) {
+      const matched = matchProjectIdByBeadId(bid);
+      if (matched) return matched;
+      if (typeof beadDeckIsDenLeadThread === "function" && beadDeckIsDenLeadThread()) {
+        return "";
+      }
+      const activePid = (typeof state !== "undefined" && state && state.activeProjectId)
+        ? String(state.activeProjectId).trim()
+        : "";
+      if (activePid) {
+        if (typeof beadDeckProjectConflictsWithBead === "function" && beadDeckProjectConflictsWithBead(activePid, bid)) {
+          return "";
+        }
+        return activePid;
+      }
+      const boardPid = resolveBeadsProjectId();
+      if (boardPid && boardPid !== BEADS_ALL_PROJECTS) {
+        if (typeof beadDeckProjectConflictsWithBead === "function" && beadDeckProjectConflictsWithBead(boardPid, bid)) {
+          return "";
+        }
+        return boardPid;
+      }
+      // Omit project_id when a specific bead id could not be matched in All-Projects / Den Lead scope.
+      return "";
+    }
     const pid = resolveBeadsProjectId();
     if (pid && pid !== BEADS_ALL_PROJECTS) return pid;
     const projs = (Array.isArray(state.projects) ? state.projects : []).filter(function (p) { return p && p.id; });
@@ -47537,11 +47687,20 @@ body.light .pulse-popover {
   function beadShowResolveProjectId(beadId, opts) {
     const options = opts || {};
     if (options.projectId) return String(options.projectId);
-    const bid = String(beadId == null ? "" : beadId);
-    const cached = (cockpit.beadsItems || []).find(function (b) { return b && String(b.id) === bid; }) || null;
-    if (cached && cached._project_id) return String(cached._project_id);
+    const bid = String(beadId == null ? "" : beadId).trim();
+    if (bid) {
+      const matched = matchProjectIdByBeadId(bid);
+      if (matched) return matched;
+      if (typeof beadDeckIsDenLeadThread === "function" && beadDeckIsDenLeadThread()) return "";
+    }
     const pid = resolveBeadsProjectId();
-    if (pid && pid !== BEADS_ALL_PROJECTS) return pid;
+    if (pid && pid !== BEADS_ALL_PROJECTS) {
+      if (bid && typeof beadDeckProjectConflictsWithBead === "function" && beadDeckProjectConflictsWithBead(pid, bid)) {
+        return "";
+      }
+      return pid;
+    }
+    if (bid) return "";
     const projs = (Array.isArray(state.projects) ? state.projects : []).filter(function (p) { return p && p.id; });
     return projs.length ? String(projs[0].id) : "";
   }
@@ -47999,7 +48158,11 @@ body.light .pulse-popover {
       }
       const live = data.bead;
       if (!live.id) live.id = bid;
-      if (pid && !live._project_id) live._project_id = pid;
+      const resolvedPid = String((data && data.project_id) || pid || "").trim();
+      if (resolvedPid) {
+        cockpit.activeShowProjectId = resolvedPid;
+        if (!live._project_id) live._project_id = resolvedPid;
+      }
       cockpit.activeShowBead = live;
       cockpit.showLoading = false;
     } catch (err) {
