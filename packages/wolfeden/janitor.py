@@ -1,0 +1,1973 @@
+#!/usr/bin/env python3
+"""Safe janitor cron agent for WolfeDen (wp-63t).
+
+Bounded, auditable hygiene passes over stale threads, dead surfaces, orphaned
+artifacts, stale bead links and merged worktrees. Runs on the ``builtin-janitor``
+cron schedule or on demand from the UI.
+
+Safety model
+------------
+- Dry-run by default (``dry_run_default``); nothing changes on disk until that
+  is explicitly turned off.
+- Every tick is bounded by ``max_items_per_tick`` via a :class:`TickBudget`;
+  work past the budget is recorded as ``budget_exhausted`` skips.
+- A :class:`SafetyContext` collects every guardrail reason (active threads,
+  live PIDs, warm sessions, pinned / manual-unarchived threads, lead-alpha and
+  den-lead seats, threads linked to open beads, bound worktree CWDs) so the
+  janitor never archives, prunes or removes anything a session still needs.
+- Destructive file work is fenced: protected names are never touched, every
+  unlink is verified to sit inside its root, ``.beads/`` is never written, and
+  ``git worktree remove`` is never run with ``--force``.
+- Every tick appends one JSONL audit line (append-only, never truncated) and
+  keeps the last run in memory for the status endpoint.
+
+Stdlib-only. Never reads ``.env`` or credential files.
+"""
+from __future__ import annotations
+
+import datetime
+import json
+import os
+import pathlib
+import re
+import subprocess
+import sys
+import threading
+import time
+import uuid
+from typing import Any, Callable, Iterator
+
+# --- safe import of the sibling scheduler module ------------------------------
+# janitor.py lives next to scheduler.py inside packages/wolfeden/. Depending on
+# how the server imports the package, either a flat ``import scheduler`` or a
+# package-relative import works. Both are optional: if the module is unavailable
+# we fall back to a minimal built-in cron validator so config handling works.
+_scheduler = None
+try:  # pragma: no cover - import shape depends on the host
+    import scheduler as _scheduler  # type: ignore
+except ImportError:  # pragma: no cover
+    try:
+        from . import scheduler as _scheduler  # type: ignore
+    except ImportError:
+        _scheduler = None
+
+parse_cron: Callable[[str], Any] | None = getattr(_scheduler, "parse_cron", None)
+CRON_ALIASES: dict[str, str] = dict(getattr(_scheduler, "CRON_ALIASES", {}) or {})
+
+DEFAULT_JANITOR_CONFIG_PATH = pathlib.Path.home() / ".claude" / "wolfeden-janitor.json"
+DEFAULT_JANITOR_AUDIT_PATH = pathlib.Path.home() / ".claude" / "wolfeden-janitor-audit.jsonl"
+JANITOR_SCHEDULE_ID = "builtin-janitor"
+
+
+def default_janitor_config_path() -> pathlib.Path:
+    """Janitor config path, overridable via ``WOLFEPACK_JANITOR_CONFIG_FILE``."""
+    env = os.environ.get("WOLFEPACK_JANITOR_CONFIG_FILE", "").strip()
+    if env:
+        return pathlib.Path(env)
+    return DEFAULT_JANITOR_CONFIG_PATH
+
+
+def default_janitor_audit_path() -> pathlib.Path:
+    """Audit log path, overridable via ``WOLFEPACK_JANITOR_AUDIT_FILE``."""
+    env = os.environ.get("WOLFEPACK_JANITOR_AUDIT_FILE", "").strip()
+    if env:
+        return pathlib.Path(env)
+    return DEFAULT_JANITOR_AUDIT_PATH
+
+
+# --- config --------------------------------------------------------------------
+
+DEFAULT_JANITOR_CONFIG: dict[str, Any] = {
+    "enabled": False,
+    "cron": "15 */6 * * *",
+    "dry_run_default": True,
+    "min_idle_hours": 24.0,
+    "min_closed_bead_days": 14.0,
+    "min_surface_age_hours": 24.0,
+    "min_artifact_age_hours": 24.0,
+    "min_worktree_age_hours": 24.0,
+    "max_items_per_tick": 50,
+    "prune_merged_worktrees": False,
+}
+
+_BOOL_KEYS = ("enabled", "dry_run_default", "prune_merged_worktrees")
+_FLOAT_HOUR_KEYS = (
+    "min_idle_hours",
+    "min_surface_age_hours",
+    "min_artifact_age_hours",
+    "min_worktree_age_hours",
+)
+_MAX_HOURS = 8760.0
+_MAX_BEAD_DAYS = 3650.0
+_MIN_ITEMS = 1
+_MAX_ITEMS = 500
+
+_CRON_FIELD_RE = re.compile(r"^(\*|\d+)(-\d+)?(/\d+)?$")
+
+
+def _is_finite(value: float) -> bool:
+    return value == value and value not in (float("inf"), float("-inf"))
+
+
+def _fallback_parse_cron(expr: str) -> None:
+    """Minimal 5-field cron shape check, used only when scheduler is absent."""
+    parts = expr.split()
+    if len(parts) != 5:
+        raise ValueError(f"cron must have 5 fields: {expr!r}")
+    for part in parts:
+        for seg in part.split(","):
+            if not _CRON_FIELD_RE.match(seg):
+                raise ValueError(f"invalid cron field {part!r} in {expr!r}")
+
+
+def _validate_cron(value: Any) -> str:
+    if not isinstance(value, str):
+        raise ValueError("cron must be a string")
+    raw = value.strip()
+    if not raw:
+        raise ValueError("cron must be a non-empty string")
+    expanded = CRON_ALIASES.get(raw, raw)
+    if parse_cron is not None:
+        try:
+            result = parse_cron(expanded)
+        except Exception as exc:
+            raise ValueError(f"invalid cron expression {value!r}: {exc}") from exc
+        if result is None:
+            raise ValueError(f"invalid cron expression {value!r}")
+    else:
+        _fallback_parse_cron(expanded)
+    return expanded
+
+
+def _validate_bool(value: Any, key: str) -> bool:
+    if not isinstance(value, bool):
+        raise ValueError(f"{key} must be a boolean")
+    return value
+
+
+def _validate_float_range(value: Any, key: str, lo: float, hi: float) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{key} must be a number")
+    num = float(value)
+    if not _is_finite(num):
+        raise ValueError(f"{key} must be a finite number")
+    if not (lo <= num <= hi):
+        raise ValueError(f"{key} must be between {lo} and {hi}")
+    return num
+
+
+def _validate_int_range(value: Any, key: str, lo: int, hi: int) -> int:
+    if isinstance(value, bool):
+        raise ValueError(f"{key} must be an integer")
+    if isinstance(value, int):
+        num = value
+    elif isinstance(value, float) and value.is_integer():
+        num = int(value)
+    else:
+        raise ValueError(f"{key} must be an integer")
+    if not (lo <= num <= hi):
+        raise ValueError(f"{key} must be between {lo} and {hi}")
+    return num
+
+
+def validate_config_patch(patch: Any) -> dict[str, Any]:
+    """Validate a user-supplied config patch; returns cleaned known keys only.
+
+    Raises ``ValueError`` for unknown keys or malformed values.
+    """
+    if not isinstance(patch, dict):
+        raise ValueError("config patch must be a dict")
+    unknown = [str(k) for k in patch if k not in DEFAULT_JANITOR_CONFIG]
+    if unknown:
+        raise ValueError(f"unknown config keys: {', '.join(sorted(unknown))}")
+    out: dict[str, Any] = {}
+    for key in _BOOL_KEYS:
+        if key in patch:
+            out[key] = _validate_bool(patch[key], key)
+    if "cron" in patch:
+        out["cron"] = _validate_cron(patch["cron"])
+    for key in _FLOAT_HOUR_KEYS:
+        if key in patch:
+            out[key] = _validate_float_range(patch[key], key, 0.0, _MAX_HOURS)
+    if "min_closed_bead_days" in patch:
+        out["min_closed_bead_days"] = _validate_float_range(
+            patch["min_closed_bead_days"], "min_closed_bead_days", 0.0, _MAX_BEAD_DAYS
+        )
+    if "max_items_per_tick" in patch:
+        out["max_items_per_tick"] = _validate_int_range(
+            patch["max_items_per_tick"], "max_items_per_tick", _MIN_ITEMS, _MAX_ITEMS
+        )
+    return out
+
+
+def normalize_config(raw: Any) -> dict[str, Any]:
+    """Merge ``raw`` over the defaults, falling back per-key on invalid values."""
+    cfg = dict(DEFAULT_JANITOR_CONFIG)
+    if not isinstance(raw, dict):
+        return cfg
+    for key in _BOOL_KEYS:
+        try:
+            if key in raw:
+                cfg[key] = _validate_bool(raw[key], key)
+        except ValueError:
+            pass
+    try:
+        if raw.get("cron") is not None:
+            cfg["cron"] = _validate_cron(raw["cron"])
+    except ValueError:
+        pass
+    for key in _FLOAT_HOUR_KEYS:
+        try:
+            if key in raw:
+                cfg[key] = _validate_float_range(raw[key], key, 0.0, _MAX_HOURS)
+        except ValueError:
+            pass
+    try:
+        if "min_closed_bead_days" in raw:
+            cfg["min_closed_bead_days"] = _validate_float_range(
+                raw["min_closed_bead_days"], "min_closed_bead_days", 0.0, _MAX_BEAD_DAYS
+            )
+    except ValueError:
+        pass
+    try:
+        if "max_items_per_tick" in raw:
+            cfg["max_items_per_tick"] = _validate_int_range(
+                raw["max_items_per_tick"], "max_items_per_tick", _MIN_ITEMS, _MAX_ITEMS
+            )
+    except ValueError:
+        pass
+    return cfg
+
+
+# --- scheduler integration -------------------------------------------------------
+
+def ensure_janitor_schedule(sched: Any, config: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    """Ensure the built-in janitor schedule exists on ``sched``."""
+    if sched is None:
+        return None
+    cfg = normalize_config(config) if config is not None else dict(DEFAULT_JANITOR_CONFIG)
+    ensure = getattr(sched, "ensure_builtin_schedule", None)
+    if not callable(ensure):
+        return None
+    return ensure(
+        JANITOR_SCHEDULE_ID,
+        {
+            "name": "Safe Janitor Hygiene",
+            "cron": cfg["cron"],
+            "enabled": bool(cfg["enabled"]),
+            "action_type": "janitor",
+            "trigger_on": "always",
+            "check_cmd": "",
+            "builtin": True,
+        },
+    )
+
+
+def sync_janitor_schedule(sched: Any, config: dict[str, Any]) -> dict[str, Any] | None:
+    """Create-if-needed, then align the built-in schedule with ``config``."""
+    if sched is None:
+        return None
+    cfg = normalize_config(config)
+    ensure_janitor_schedule(sched, cfg)
+    update = getattr(sched, "update_schedule", None)
+    if callable(update):
+        return update(JANITOR_SCHEDULE_ID, {"enabled": bool(cfg["enabled"]), "cron": str(cfg["cron"])})
+    return None
+
+
+# --- path & safety helpers --------------------------------------------------------
+
+PROTECTED_FILENAMES = frozenset({
+    "user.md",
+    "memory.md",
+    "claude.md",
+    "agents.md",
+    ".env",
+    "inbox.json",
+    "bridge-log.jsonl",
+    "wolfeden.json",
+    "wolfeden-projects.json",
+    "wolfeden-alphas.json",
+    "wolfeden-profiles.json",
+    "wolfeden-schedules.json",
+    "wolfeden-janitor.json",
+    "wolfeden-janitor-audit.jsonl",
+    "settings.json",
+    "auth.json",
+    "runtime-tokens.json",
+    "wolfeden-councils.json",
+    "wolfeden-tasks.json",
+})
+PROTECTED_DIR_NAMES = frozenset({".beads", ".git", "skills"})
+
+
+def is_protected_path(path: pathlib.Path | str) -> bool:
+    """True when ``path`` names a file or directory the janitor must never touch."""
+    try:
+        p = path if isinstance(path, pathlib.Path) else pathlib.Path(str(path))
+    except (TypeError, ValueError):
+        return True
+    name = p.name.lower()
+    if name in PROTECTED_FILENAMES:
+        return True
+    if name.startswith(".env."):
+        return True
+    for part in p.parts:
+        if part.lower() in PROTECTED_DIR_NAMES:
+            return True
+    return False
+
+
+def _is_within_root(path: pathlib.Path, root: pathlib.Path) -> bool:
+    """True when ``path`` resolves to ``root`` or inside it."""
+    try:
+        resolved = pathlib.Path(path).resolve()
+        root_resolved = pathlib.Path(root).resolve()
+    except (OSError, ValueError):
+        return False
+    return resolved == root_resolved or root_resolved in resolved.parents
+
+
+def _norm_cwd_key(raw: Any) -> str:
+    """Case-insensitive, resolved key for comparing CWDs across platforms."""
+    if raw is None:
+        return ""
+    text = str(raw).strip()
+    if not text:
+        return ""
+    try:
+        resolved = pathlib.Path(text).resolve()
+    except (OSError, ValueError):
+        resolved = pathlib.Path(text)
+    try:
+        return os.path.normcase(os.path.normpath(str(resolved)))
+    except (OSError, ValueError):
+        return text.lower()
+
+
+def _parse_ts_epoch(raw: Any) -> float | None:
+    """Parse an ISO-8601 string (``Z`` or offset) or numeric epoch to a float."""
+    if raw is None or isinstance(raw, bool):
+        return None
+    if isinstance(raw, (int, float)):
+        try:
+            val = float(raw)
+        except (OverflowError, ValueError):
+            return None
+        return val if _is_finite(val) else None
+    text = str(raw).strip()
+    if not text:
+        return None
+    try:
+        val = float(text)
+        if _is_finite(val):
+            return val
+    except ValueError:
+        pass
+    iso = text
+    if iso.endswith("Z") or iso.endswith("z"):
+        iso = iso[:-1] + "+00:00"
+    try:
+        dt = datetime.datetime.fromisoformat(iso)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=datetime.timezone.utc)
+    try:
+        return dt.timestamp()
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def _utc_now_iso(ts: float | None = None) -> str:
+    if ts is None:
+        ts = time.time()
+    return datetime.datetime.fromtimestamp(ts, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _read_json_file(path: pathlib.Path) -> Any:
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return None
+
+
+def _atomic_write_json(path: pathlib.Path, data: Any) -> bool:
+    """Write JSON atomically; the temp name matches the artifact cleaner pattern."""
+    tmp: pathlib.Path | None = None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}.{threading.get_ident()}")
+        with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+            json.dump(data, fh, indent=2, ensure_ascii=False, default=str)
+            fh.write("\n")
+        os.replace(tmp, path)
+        return True
+    except (OSError, ValueError):
+        if tmp is not None:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+        return False
+
+
+def _is_atomic_temp_name(name: str) -> bool:
+    """Dotfile temp names: ``.foo.tmp`` or ``.foo.tmp.<pid>.<tid>`` variants."""
+    if not name.startswith(".") or len(name) < 2:
+        return False
+    return name.endswith(".tmp") or ".tmp." in name
+
+
+def _iter_files_depth(root: pathlib.Path, depth: int) -> Iterator[pathlib.Path]:
+    """Yield files at the top of ``root`` plus one level into subdirectories."""
+    try:
+        entries = sorted(root.iterdir())
+    except (OSError, ValueError):
+        return
+    for entry in entries:
+        if is_protected_path(entry):
+            continue
+        try:
+            if entry.is_file():
+                yield entry
+            elif depth > 0 and entry.is_dir():
+                for sub in sorted(entry.iterdir()):
+                    if is_protected_path(sub):
+                        continue
+                    if sub.is_file():
+                        yield sub
+        except OSError:
+            continue
+
+
+# --- session helpers -----------------------------------------------------------------
+
+def _session_role(sess: dict) -> str:
+    for key in ("role", "tier", "type", "kind", "agent_type", "thread_type"):
+        val = sess.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip().lower()
+    return ""
+
+
+def _role_is_pup_or_reviewer(role: str) -> bool:
+    return ("pup" in role) or ("reviewer" in role)
+
+
+def _session_id_forms(sess: dict) -> list[str]:
+    """Every identifier form a session can be addressed by."""
+    forms: list[str] = []
+
+    def add(val: Any) -> None:
+        text = str(val or "").strip()
+        if text and text not in forms:
+            forms.append(text)
+
+    add(sess.get("id"))
+    for alias in sess.get("alias_ids") or []:
+        add(alias)
+    for key in ("claude_session_id", "claude_id", "session_id"):
+        val = sess.get(key)
+        if val:
+            add(f"claude:{val}")
+    for key in ("agy_conversation_id", "antigravity_conversation_id", "agy_id"):
+        val = sess.get(key)
+        if val:
+            add(f"antigravity:{val}")
+    return forms
+
+
+def _session_last_activity(sess: dict) -> float | None:
+    """Newest parseable activity timestamp on a session record, if any."""
+    newest: float | None = None
+    for key in (
+        "last_activity",
+        "last_activity_ts",
+        "last_activity_iso",
+        "last_message_at",
+        "updated_at",
+        "finished_at",
+        "ended_at",
+        "created_at",
+    ):
+        val = _parse_ts_epoch(sess.get(key))
+        if val is not None and (newest is None or val > newest):
+            newest = val
+    return newest
+
+
+def _harness_run_id(sess: dict, sid: str) -> str | None:
+    for key in ("run_id", "harness_run_id"):
+        val = sess.get(key)
+        if val:
+            return str(val).strip()
+    for prefix in ("harness:", "harness-", "harness_"):
+        if sid.startswith(prefix):
+            rest = sid[len(prefix):].strip()
+            if rest:
+                return rest
+    return None
+
+
+def _extract_projects(state: Any) -> list[tuple[str, dict]]:
+    """Normalize loaded project state into ``(project_id, record)`` pairs."""
+    if isinstance(state, dict) and isinstance(state.get("projects"), (dict, list)):
+        state = state["projects"]
+    out: list[tuple[str, dict]] = []
+    if isinstance(state, dict):
+        for pid, rec in state.items():
+            if isinstance(rec, dict):
+                out.append((str(pid), rec))
+    elif isinstance(state, list):
+        for rec in state:
+            if isinstance(rec, dict):
+                out.append((str(rec.get("id") or rec.get("project_id") or ""), rec))
+    return out
+
+
+def _iter_surface_records(data: Any, _depth: int = 0) -> Iterator[tuple[str, dict]]:
+    """Yield ``(record_id, record)`` for council/task records in a JSON surface."""
+    if _depth > 3:
+        return
+    if isinstance(data, list):
+        for rec in data:
+            if isinstance(rec, dict):
+                rid = str(rec.get("id") or rec.get("task_id") or rec.get("council_id") or "").strip()
+                yield (rid, rec)
+    elif isinstance(data, dict):
+        for outer in ("councils", "tasks", "items"):
+            inner = data.get(outer)
+            if isinstance(inner, (dict, list)):
+                yield from _iter_surface_records(inner, _depth + 1)
+                return
+        for key, rec in data.items():
+            if isinstance(rec, dict):
+                yield (str(key), rec)
+
+
+def _record_age_ts(rec: dict) -> float | None:
+    """Newest parseable timestamp on a surface record (for age checks)."""
+    newest: float | None = None
+    for key in ("updated_at", "closed_at", "finished_at", "archived_at", "created_at"):
+        val = _parse_ts_epoch(rec.get(key))
+        if val is not None and (newest is None or val > newest):
+            newest = val
+    return newest
+
+
+# --- budget, statuses, guardrail registry ----------------------------------------------
+
+ACTIVE_THREAD_STATUSES = frozenset({"running", "queued", "starting", "pending", "waiting_approval"})
+TERMINAL_THREAD_STATUSES = frozenset({
+    "done",
+    "failed",
+    "error",
+    "stopped",
+    "partial",
+    "killed",
+    "cancelled",
+    "canceled",
+})
+
+_REASON_PRIORITY: dict[str, int] = {
+    "active_thread": 6,
+    "live_process": 6,
+    "warm_session": 6,
+    "den_lead": 6,
+    "lead_alpha": 6,
+    "unread_inbox_lead": 5,
+    "harness_provider_active": 5,
+    "linked_open_bead": 4,
+    "bead_status_unknown": 4,
+    "pinned": 3,
+    "manual_unarchived": 3,
+    "idle_session": 2,
+    "archived_session": 0,
+}
+
+
+def _reason_priority(reason: str) -> int:
+    return _REASON_PRIORITY.get(reason, 2)
+
+
+class TickBudget:
+    """Bounds how many mutating actions a single janitor tick may perform."""
+
+    def __init__(self, limit: int) -> None:
+        try:
+            self.limit = max(0, int(limit))
+        except (TypeError, ValueError):
+            self.limit = 0
+        self.used = 0
+        self.truncated = False
+
+    def try_consume(self) -> bool:
+        if self.used < self.limit:
+            self.used += 1
+            return True
+        self.truncated = True
+        return False
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "limit": self.limit,
+            "used": self.used,
+            "remaining": max(0, self.limit - self.used),
+            "truncated": self.truncated,
+        }
+
+
+class SafetyContext:
+    """Guardrail registry built once per tick, consulted by every phase."""
+
+    def __init__(self, now_ts: float) -> None:
+        self.now_ts = now_ts
+        self.reasons: dict[str, str] = {}
+        self.active_thread_ids: set[str] = set()
+        self.protected_thread_ids: set[str] = set()
+        self.bound_cwds: set[str] = set()
+        self.projects_with_unread_inbox: set[str] = set()
+        self.beads_by_project: dict[str, dict[str, dict[str, Any]] | None] = {}
+
+    def protect(self, tid: str, reason: str, *, active: bool = False) -> None:
+        text = str(tid or "").strip()
+        if not text:
+            return
+        self.protected_thread_ids.add(text)
+        if active:
+            self.active_thread_ids.add(text)
+        prev = self.reasons.get(text)
+        if prev is None or _reason_priority(reason) > _reason_priority(prev):
+            self.reasons[text] = reason
+
+    def protect_session(self, sess: dict, reason: str, *, active: bool = False) -> None:
+        if not isinstance(sess, dict):
+            return
+        for form in _session_id_forms(sess):
+            self.protect(form, reason, active=active)
+
+    def protect_reason(self, tid: str) -> str | None:
+        return self.reasons.get(str(tid or "").strip())
+
+    def bind_cwd(self, raw: Any) -> None:
+        key = _norm_cwd_key(raw)
+        if key:
+            self.bound_cwds.add(key)
+
+
+# --- the service ------------------------------------------------------------------------
+
+class _Tick:
+    """Mutable state shared by the five janitor phases of one tick."""
+
+    def __init__(
+        self,
+        *,
+        run_id: str,
+        cfg: dict[str, Any],
+        trigger: str,
+        dry_run: bool,
+        now: float,
+        budget: TickBudget,
+        safety: SafetyContext,
+    ) -> None:
+        self.run_id = run_id
+        self.cfg = cfg
+        self.trigger = trigger
+        self.dry_run = dry_run
+        self.now = now
+        self.budget = budget
+        self.safety = safety
+        self.sessions: list[dict[str, Any]] = []
+        self.actions: list[dict[str, Any]] = []
+        self.skipped: list[dict[str, Any]] = []
+        self.worktrees_report: list[dict[str, Any]] = []
+
+
+class JanitorService:
+    """Bounded janitor passes over WolfeDen state, with dry-run and audit."""
+
+    def __init__(
+        self,
+        *,
+        config_path: pathlib.Path | str | None = None,
+        audit_path: pathlib.Path | str | None = None,
+        adapters: dict[str, Any] | None = None,
+    ) -> None:
+        self._config_path_override = pathlib.Path(config_path) if config_path else None
+        self._audit_path_override = pathlib.Path(audit_path) if audit_path else None
+        self._adapters: dict[str, Any] = dict(adapters) if isinstance(adapters, dict) else {}
+        self._run_lock = threading.Lock()
+        self._last_run: dict[str, Any] | None = None
+
+    # -- paths & adapters ----------------------------------------------------------
+
+    def _config_path(self) -> pathlib.Path:
+        return self._config_path_override or default_janitor_config_path()
+
+    def _audit_path(self) -> pathlib.Path:
+        return self._audit_path_override or default_janitor_audit_path()
+
+    def _adapter(self, name: str) -> Callable[..., Any] | None:
+        fn = self._adapters.get(name)
+        return fn if callable(fn) else None
+
+    def _safe_call(self, fn: Callable[..., Any] | None, default: Any, *args: Any, **kwargs: Any) -> Any:
+        if fn is None:
+            return default
+        try:
+            return fn(*args, **kwargs)
+        except Exception:
+            return default
+
+    def _get_scheduler(self) -> Any:
+        return self._safe_call(self._adapter("get_scheduler"), None)
+
+    def _git(self, args: list[str], cwd: pathlib.Path, timeout: int = 15) -> subprocess.CompletedProcess | None:
+        """Run git via the adapter hook, or a plain subprocess default."""
+        fn = self._adapter("git_runner")
+        if fn is not None:
+            try:
+                return fn(list(args), cwd, timeout)
+            except Exception:
+                return None
+        kwargs: dict[str, Any] = {
+            "cwd": str(cwd),
+            "capture_output": True,
+            "text": True,
+            "timeout": timeout,
+        }
+        if sys.platform == "win32":
+            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+        try:
+            return subprocess.run(["git", *args], **kwargs)
+        except Exception:
+            return None
+
+    def _id_on_disk(self, tid: str, runs_dirs: Any) -> bool:
+        """True when a thread id still has a directory in any runs dir."""
+        text = str(tid or "").strip()
+        if not text:
+            return False
+        try:
+            variants = {text, text.replace(":", "_"), text.replace(":", "-")}
+        except (TypeError, ValueError):
+            return False
+        if not isinstance(runs_dirs, (list, tuple)):
+            return False
+        for rd_raw in runs_dirs:
+            if rd_raw is None:
+                continue
+            try:
+                rd = pathlib.Path(rd_raw)
+            except (TypeError, ValueError):
+                continue
+            for variant in variants:
+                try:
+                    if (rd / variant).exists():
+                        return True
+                except (OSError, ValueError):
+                    continue
+        return False
+
+    def _thread_is_active(self, sess: dict, sid: str, safety: SafetyContext, pid_alive_fn: Any, warm_fn: Any) -> bool:
+        forms = _session_id_forms(sess) or ([sid] if sid else [])
+        if any(form in safety.active_thread_ids for form in forms):
+            return True
+        pid = sess.get("pid")
+        if pid and pid_alive_fn is not None:
+            try:
+                if pid_alive_fn(pid):
+                    return True
+            except Exception:
+                pass
+        if warm_fn is not None and sid:
+            try:
+                if warm_fn(sid):
+                    return True
+            except Exception:
+                pass
+        return False
+
+    # -- config -----------------------------------------------------------------------
+
+    def _read_config_file(self) -> dict[str, Any]:
+        data = _read_json_file(self._config_path())
+        return data if isinstance(data, dict) else {}
+
+    def get_config(self) -> dict[str, Any]:
+        return normalize_config(self._read_config_file())
+
+    def update_config(self, patch: dict[str, Any]) -> dict[str, Any]:
+        clean = validate_config_patch(patch)
+        current = self.get_config()
+        current.update(clean)
+        if not self._write_config_file(current):
+            raise RuntimeError(f"could not write janitor config to {self._config_path()}")
+        sched = self._get_scheduler()
+        if sched is not None:
+            try:
+                sync_janitor_schedule(sched, current)
+            except Exception:
+                pass  # Config is saved; schedule sync is best-effort.
+        return current
+
+    def _write_config_file(self, data: dict[str, Any]) -> bool:
+        return _atomic_write_json(self._config_path(), data)
+
+    # -- audit --------------------------------------------------------------------------
+
+    def append_audit(self, entry: dict[str, Any]) -> None:
+        """Append one JSONL line. Never truncates; never raises into callers."""
+        path = self._audit_path()
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            record = dict(entry)
+            record.setdefault("ts", _utc_now_iso())
+            with open(path, "a", encoding="utf-8", newline="\n") as fh:
+                fh.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")
+        except (OSError, ValueError):
+            pass
+
+    def read_recent_audit(self, limit: int = 25) -> list[dict[str, Any]]:
+        """Newest-first audit entries; malformed lines are ignored."""
+        try:
+            limit = int(limit)
+        except (TypeError, ValueError):
+            limit = 25
+        if limit <= 0:
+            return []
+        try:
+            with open(self._audit_path(), "r", encoding="utf-8") as fh:
+                lines = fh.readlines()
+        except OSError:
+            return []
+        entries: list[dict[str, Any]] = []
+        for line in lines:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                rec = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(rec, dict):
+                entries.append(rec)
+        return entries[-limit:][::-1]
+
+    # -- status ---------------------------------------------------------------------------
+
+    def get_status(self, *, audit_limit: int = 20) -> dict[str, Any]:
+        cfg = self.get_config()
+        sched = self._get_scheduler()
+        schedule_rec: Any = None
+        if sched is not None:
+            getter = getattr(sched, "get_schedule", None)
+            if callable(getter):
+                schedule_rec = self._safe_call(getter, None, JANITOR_SCHEDULE_ID)
+        return {
+            "ok": True,
+            "config": cfg,
+            "enabled": cfg["enabled"],
+            "cron": cfg["cron"],
+            "dry_run_default": cfg["dry_run_default"],
+            "running": self._run_lock.locked(),
+            "last_run": self._last_run,
+            "recent_audit": self.read_recent_audit(limit=audit_limit),
+            "config_path": str(self._config_path()),
+            "audit_path": str(self._audit_path()),
+            "schedule_id": JANITOR_SCHEDULE_ID,
+            "schedule": schedule_rec,
+        }
+
+    # -- safety context ----------------------------------------------------------------------
+
+    def _build_safety_context(self, sessions: list[dict[str, Any]], now_ts: float) -> SafetyContext:
+        safety = SafetyContext(now_ts)
+        # Config-stored pinned_ids and manual_unarchived_ids (authoritative in wolfeden.json).
+        cfg_snap = self._safe_call(self._adapter("read_config"), {})
+        if isinstance(cfg_snap, dict):
+            for raw_pid in (cfg_snap.get("pinned_ids") or ()):
+                ptid = str(raw_pid or "").strip()
+                if ptid:
+                    safety.protect(ptid, "pinned")
+            for raw_mid in (cfg_snap.get("manual_unarchived_ids") or ()):
+                mtid = str(raw_mid or "").strip()
+                if mtid:
+                    safety.protect(mtid, "manual_unarchived")
+        # In-flight provider runs (active in server memory).
+        provider_raw = self._safe_call(self._adapter("active_provider_run_ids"), set())
+        provider_runs = {
+            str(x).strip()
+            for x in (provider_raw if isinstance(provider_raw, (set, list, tuple, frozenset)) else [])
+            if str(x or "").strip()
+        }
+        for prid in provider_runs:
+            safety.protect(prid, "active_thread", active=True)
+        # Den lead seat: never archived, never pruned around.
+        den = self._safe_call(self._adapter("load_den_lead"), {})
+        if isinstance(den, dict) and den:
+            den_tid = str(den.get("thread_id") or den.get("id") or "").strip()
+            den_cwd = den.get("cwd") or den.get("root_cwd")
+            if den_cwd:
+                safety.bind_cwd(den_cwd)
+            if den_tid:
+                safety.protect(den_tid, "den_lead", active=True)
+        # Projects: bind CWDs, protect every Lead Alpha seat, and note unread inboxes.
+        projects = _extract_projects(self._safe_call(self._adapter("load_projects_state"), {}))
+        unread_roots: set[str] = set()
+        lead_ids: set[str] = set()
+        unread_lead_ids: set[str] = set()
+        for pid, rec in projects:
+            cwd = rec.get("root_cwd") or rec.get("cwd")
+            if cwd:
+                safety.bind_cwd(cwd)
+            proj_leads: list[str] = []
+            for lead_key in ("lead_thread_id", "lead_id", "alpha_id", "lead_session_id", "manager_id", "manager_session_id"):
+                val = rec.get(lead_key)
+                if val and str(val).strip():
+                    tid = str(val).strip()
+                    lead_ids.add(tid)
+                    proj_leads.append(tid)
+                    break
+            # Multi-Pack Projects v3: protect every Pack's lead seat (not just the primary mirror)
+            # and bind any Pack-specific CWD/worktree.
+            packs = rec.get("packs")
+            if isinstance(packs, list):
+                for pack in packs:
+                    if not isinstance(pack, dict):
+                        continue
+                    pack_cwd = pack.get("root_cwd") or pack.get("cwd") or pack.get("worktree") or pack.get("worktree_path")
+                    if pack_cwd:
+                        safety.bind_cwd(pack_cwd)
+                    for lead_key in ("lead_thread_id", "lead_id", "alpha_id", "lead_session_id"):
+                        val = pack.get(lead_key)
+                        if val and str(val).strip():
+                            tid = str(val).strip()
+                            lead_ids.add(tid)
+                            proj_leads.append(tid)
+                            break
+            if not pid:
+                continue
+            inbox = self._safe_call(self._adapter("unread_inbox_count"), 0, pid)
+            try:
+                inbox_n = int(inbox)
+            except (TypeError, ValueError):
+                inbox_n = 0
+            if inbox_n > 0:
+                safety.projects_with_unread_inbox.add(pid)
+                if cwd:
+                    key = _norm_cwd_key(cwd)
+                    if key:
+                        unread_roots.add(key)
+                for tid in proj_leads:
+                    unread_lead_ids.add(tid)
+        for lead_id in lead_ids:
+            safety.protect(lead_id, "lead_alpha", active=True)
+        for lead_id in unread_lead_ids:
+            safety.protect(lead_id, "unread_inbox_lead", active=True)
+        # Sessions: active / live / lead seats are protected; everyone binds CWD.
+        pid_alive_fn = self._adapter("pid_alive")
+        warm_fn = self._adapter("is_warm_busy")
+        for sess in sessions:
+            sid = str(sess.get("id") or "").strip()
+            if not sid:
+                continue
+            forms = _session_id_forms(sess)
+            archived = bool(sess.get("archived"))
+            cwd = sess.get("root_cwd") or sess.get("cwd") or sess.get("worktree") or sess.get("worktree_path")
+            if not archived and cwd:
+                safety.bind_cwd(cwd)
+            if bool(sess.get("pinned")) or any(f in safety.protected_thread_ids and safety.protect_reason(f) == "pinned" for f in forms):
+                safety.protect_session(sess, "pinned")
+            if bool(sess.get("manual_unarchived")) or any(f in safety.protected_thread_ids and safety.protect_reason(f) == "manual_unarchived" for f in forms):
+                safety.protect_session(sess, "manual_unarchived")
+            if any(f in lead_ids for f in forms):
+                safety.protect_session(sess, "lead_alpha", active=True)
+            if any(f in unread_lead_ids for f in forms):
+                safety.protect_session(sess, "unread_inbox_lead", active=True)
+            if archived:
+                continue
+            status = str(sess.get("status") or "").strip().lower()
+            role = _session_role(sess)
+            is_lead = role in ("alpha", "lead", "manager", "main") or bool(sess.get("is_lead"))
+            has_pending_approval = int(sess.get("pending_approval_count") or 0) > 0
+            is_active = status in ACTIVE_THREAD_STATUSES or has_pending_approval or any(f in provider_runs for f in forms)
+            if not is_active:
+                pid = sess.get("pid")
+                if pid and pid_alive_fn is not None:
+                    try:
+                        is_active = bool(pid_alive_fn(pid))
+                    except Exception:
+                        is_active = False
+            if not is_active and warm_fn is not None:
+                try:
+                    is_active = bool(warm_fn(sid))
+                except Exception:
+                    is_active = False
+            if is_active or is_lead:
+                reason = "lead_alpha" if is_lead and not is_active else "active_thread"
+                safety.protect_session(sess, reason, active=True)
+            if cwd and unread_roots and is_lead:
+                key = _norm_cwd_key(cwd)
+                if key and key in unread_roots:
+                    safety.protect_session(sess, "unread_inbox_lead", active=True)
+        # Threads linked to beads that are not closed stay protected. When bead
+        # statuses are unavailable every linked thread is protected (fail-safe).
+        for pid, links_path, cwd in self._find_beads_links_files():
+            data = _read_json_file(links_path)
+            if not isinstance(data, dict):
+                continue
+            links = data.get("links")
+            if not isinstance(links, dict):
+                continue
+            beads = self._beads_for_project(safety, pid, cwd)
+            for bid, link_rec in links.items():
+                if not isinstance(link_rec, dict):
+                    continue
+                if beads is not None:
+                    bead = beads.get(str(bid))
+                    if isinstance(bead, dict) and str(bead.get("status") or "").strip().lower() == "closed":
+                        continue
+                tids = [str(t).strip() for t in (link_rec.get("thread_ids") or []) if str(t).strip()]
+                beta = link_rec.get("active_beta_id")
+                if beta and str(beta).strip():
+                    tids.append(str(beta).strip())
+                reason = "bead_status_unknown" if beads is None else "linked_open_bead"
+                for tid in tids:
+                    safety.protect(tid, reason)
+        return safety
+
+    def _find_beads_links_files(self) -> list[tuple[str, pathlib.Path, str | None]]:
+        """``(project_id, beads-links.json path, cwd or None)`` per project."""
+        out: list[tuple[str, pathlib.Path, str | None]] = []
+        seen: set[str] = set()
+        projects_dir_raw = self._safe_call(self._adapter("projects_dir"), None)
+        try:
+            projects_dir = pathlib.Path(projects_dir_raw) if projects_dir_raw else None
+        except (TypeError, ValueError):
+            projects_dir = None
+        projects = _extract_projects(self._safe_call(self._adapter("load_projects_state"), {}))
+        cwd_by_pid: dict[str, str] = {}
+        for pid, rec in projects:
+            cwd = rec.get("root_cwd") or rec.get("cwd")
+            if pid and cwd:
+                cwd_by_pid[pid] = str(cwd)
+        if projects_dir is not None:
+            try:
+                children = sorted(projects_dir.iterdir())
+            except (OSError, ValueError):
+                children = []
+            for child in children:
+                try:
+                    if not child.is_dir():
+                        continue
+                except OSError:
+                    continue
+                pid = child.name
+                if not pid or pid in seen or is_protected_path(child):
+                    continue
+                links_path = child / "beads-links.json"
+                try:
+                    if links_path.is_file():
+                        out.append((pid, links_path, cwd_by_pid.get(pid)))
+                        seen.add(pid)
+                except OSError:
+                    continue
+        for pid, rec in projects:
+            if not pid or pid in seen or projects_dir is None:
+                continue
+            cwd = rec.get("root_cwd") or rec.get("cwd")
+            links_path = projects_dir / pid / "beads-links.json"
+            try:
+                if links_path.is_file():
+                    out.append((pid, links_path, str(cwd) if cwd else None))
+                    seen.add(pid)
+            except (OSError, ValueError):
+                continue
+        return out
+
+    def _beads_for_project(self, safety: SafetyContext, pid: str, cwd: Any) -> dict[str, dict[str, Any]] | None:
+        """Cached ``bd`` lookup for a project; ``None`` means unavailable."""
+        if not pid:
+            return None
+        if pid in safety.beads_by_project:
+            return safety.beads_by_project[pid]
+        result: dict[str, dict[str, Any]] | None = None
+        fn = self._adapter("list_beads_for_project")
+        if fn is not None and cwd:
+            raw = self._safe_call(fn, None, cwd)
+            if isinstance(raw, list):
+                result = {}
+                for rec in raw:
+                    if isinstance(rec, dict):
+                        bid = str(rec.get("id") or rec.get("bead_id") or "").strip()
+                        if bid:
+                            result[bid] = rec
+            elif isinstance(raw, dict):
+                result = {}
+                for key, rec in raw.items():
+                    if isinstance(rec, dict):
+                        result[str(key)] = rec
+        safety.beads_by_project[pid] = result
+        return result
+
+    # -- tick -------------------------------------------------------------------------------
+
+    def run_tick(
+        self,
+        *,
+        dry_run: bool | None = None,
+        trigger: str = "manual",
+        now_ts: float | None = None,
+        overrides: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Run one bounded janitor pass. Non-blocking: a second call while busy
+        returns ``{"ok": False, "status": "already_running"}``."""
+        cfg = self.get_config()
+        if overrides:
+            if not isinstance(overrides, dict):
+                raise ValueError("overrides must be a dict")
+            cfg.update(validate_config_patch(overrides))
+        if dry_run is None:
+            effective_dry_run = bool(cfg["dry_run_default"])
+        else:
+            effective_dry_run = bool(dry_run)
+        if not self._run_lock.acquire(blocking=False):
+            return {"ok": False, "status": "already_running", "dry_run": effective_dry_run}
+        try:
+            started = time.time()
+            now = float(now_ts) if now_ts is not None else started
+            started_iso = _utc_now_iso(started)
+            run_id = f"janitor-{uuid.uuid4().hex[:12]}"
+            sessions_raw = self._safe_call(self._adapter("list_sessions"), [])
+            sessions = [s for s in sessions_raw if isinstance(s, dict)] if isinstance(sessions_raw, list) else []
+            try:
+                safety = self._build_safety_context(sessions, now)
+            except Exception as exc:
+                # Guardrails could not be built: abort rather than act blind.
+                return {
+                    "ok": False,
+                    "run_id": run_id,
+                    "trigger": str(trigger or "manual"),
+                    "dry_run": effective_dry_run,
+                    "status": "safety_build_failed",
+                    "error": f"{type(exc).__name__}: {exc}",
+                }
+            tick = _Tick(
+                run_id=run_id,
+                cfg=cfg,
+                trigger=str(trigger or "manual"),
+                dry_run=effective_dry_run,
+                now=now,
+                budget=TickBudget(int(cfg["max_items_per_tick"])),
+                safety=safety,
+            )
+            tick.sessions = sessions
+            phase_errors: list[dict[str, Any]] = []
+            for name, phase in (
+                ("threads", self._phase_threads),
+                ("surfaces", self._phase_surfaces),
+                ("artifacts", self._phase_artifacts),
+                ("beads_links", self._phase_beads_links),
+                ("worktrees", self._phase_worktrees),
+            ):
+                try:
+                    phase(tick)
+                except Exception as exc:  # A crashed phase must not lose the audit.
+                    phase_errors.append({"phase": name, "error": f"{type(exc).__name__}: {exc}"})
+            finished = time.time()
+            elapsed_ms = round((finished - started) * 1000.0, 1)
+            finished_iso = _utc_now_iso(finished)
+            summary: dict[str, Any] = {
+                "actions": len(tick.actions),
+                "skipped": len(tick.skipped),
+                "worktrees_reported": len(tick.worktrees_report),
+                "budget_used": tick.budget.used,
+                "truncated": tick.budget.truncated,
+                "dry_run": effective_dry_run,
+                "phase_errors": phase_errors,
+            }
+            skipped_by_reason: dict[str, int] = {}
+            for item in tick.skipped:
+                reason = str(item.get("reason") or "unknown")
+                skipped_by_reason[reason] = skipped_by_reason.get(reason, 0) + 1
+            self.append_audit({
+                "run_id": run_id,
+                "ts": finished_iso,
+                "trigger": tick.trigger,
+                "dry_run": effective_dry_run,
+                "elapsed_ms": elapsed_ms,
+                "summary": summary,
+                "budget": tick.budget.to_dict(),
+                "actions": tick.actions[:50],
+                "skipped_by_reason": skipped_by_reason,
+            })
+            self._last_run = {
+                "run_id": run_id,
+                "trigger": tick.trigger,
+                "dry_run": effective_dry_run,
+                "started_at": started_iso,
+                "finished_at": finished_iso,
+                "elapsed_ms": elapsed_ms,
+                "summary": summary,
+                "budget": tick.budget.to_dict(),
+                "action_count": len(tick.actions),
+                "skipped_count": len(tick.skipped),
+                "actions_sample": tick.actions[:10],
+            }
+            return {
+                "ok": True,
+                "run_id": run_id,
+                "trigger": tick.trigger,
+                "dry_run": effective_dry_run,
+                "started_at": started_iso,
+                "finished_at": finished_iso,
+                "elapsed_ms": elapsed_ms,
+                "summary": summary,
+                "actions": tick.actions,
+                "skipped": tick.skipped,
+                "worktrees_report": tick.worktrees_report,
+                "budget": tick.budget.to_dict(),
+                "audit_logged": True,
+            }
+        finally:
+            self._run_lock.release()
+
+    # -- phase 1: threads --------------------------------------------------------------------
+
+    def _phase_threads(self, tick: _Tick) -> None:
+        cfg = tick.cfg
+        now = tick.now
+        budget = tick.budget
+        dry_run = tick.dry_run
+        safety = tick.safety
+        sessions = tick.sessions
+        min_idle_s = float(cfg["min_idle_hours"]) * 3600.0
+
+        read_config_fn = self._adapter("read_config")
+        write_config_fn = self._adapter("write_config")
+        if read_config_fn is None or write_config_fn is None:
+            tick.skipped.append({"phase": "threads", "reason": "config_adapters_unavailable"})
+            return
+        conf = self._safe_call(read_config_fn, None)
+        if not isinstance(conf, dict):
+            tick.skipped.append({"phase": "threads", "reason": "read_config_failed"})
+            return
+
+        # -- 1a. Reconcile zombie harness threads (meta stuck on "running"). --
+        reconciled_ids: set[str] = set()
+        find_harness = self._adapter("find_harness_files")
+        reconcile_fn = self._adapter("reconcile_harness_status")
+        update_meta_fn = self._adapter("update_harness_meta_atomic")
+        harness_sessions = [s for s in sessions if str(s.get("id") or "").startswith("harness")]
+        if harness_sessions:
+            if find_harness is None or reconcile_fn is None or update_meta_fn is None:
+                tick.skipped.append({"phase": "threads", "reason": "harness_adapters_unavailable", "count": len(harness_sessions)})
+            else:
+                provider_raw = self._safe_call(self._adapter("active_provider_run_ids"), set())
+                provider_runs = {str(x).strip() for x in (provider_raw if isinstance(provider_raw, (set, list, tuple, frozenset)) else []) if str(x or "").strip()}
+                pid_alive_fn = self._adapter("pid_alive")
+                warm_fn = self._adapter("is_warm_busy")
+                for sess in harness_sessions:
+                    sid = str(sess.get("id") or "").strip()
+                    if not sid:
+                        continue
+                    run_id = _harness_run_id(sess, sid)
+                    if not run_id:
+                        continue
+                    if sid in provider_runs or run_id in provider_runs:
+                        tick.skipped.append({"phase": "threads", "thread_id": sid, "reason": "harness_provider_active"})
+                        continue
+                    if self._thread_is_active(sess, sid, safety, pid_alive_fn, warm_fn):
+                        tick.skipped.append({"phase": "threads", "thread_id": sid, "reason": safety.protect_reason(sid) or "thread_active"})
+                        continue
+                    try:
+                        found = find_harness(run_id)
+                    except Exception:
+                        found = None
+                    if not isinstance(found, tuple) or len(found) != 2:
+                        continue
+                    meta_path, events_path = found
+                    if meta_path is None:
+                        continue
+                    meta = _read_json_file(pathlib.Path(meta_path))
+                    if not isinstance(meta, dict):
+                        continue
+                    if str(meta.get("status") or "").strip().lower() != "running":
+                        continue
+                    try:
+                        reconciled = reconcile_fn(meta, events_path, canonical_id=sid, now_ts=now)
+                    except Exception as exc:
+                        tick.skipped.append({"phase": "threads", "thread_id": sid, "reason": "reconcile_failed", "error": str(exc)[:200]})
+                        continue
+                    reconciled_status = str(reconciled or "").strip().lower()
+                    if reconciled_status not in TERMINAL_THREAD_STATUSES:
+                        tick.skipped.append({"phase": "threads", "thread_id": sid, "reason": "reconciled_not_terminal"})
+                        continue
+                    if not budget.try_consume():
+                        tick.skipped.append({"phase": "threads", "thread_id": sid, "reason": "budget_exhausted"})
+                        continue
+                    if dry_run:
+                        tick.actions.append({"phase": "threads", "action": "would_reconcile_zombie_harness", "thread_id": sid, "run_id": run_id, "status": reconciled_status})
+                    else:
+                        updates = {"status": reconciled_status, "finished_at": _utc_now_iso(now), "reconciled_by_janitor": True}
+                        try:
+                            update_meta_fn(pathlib.Path(meta_path), updates, run_id=run_id)
+                        except Exception as exc:
+                            tick.skipped.append({"phase": "threads", "thread_id": sid, "reason": "meta_update_failed", "error": str(exc)[:200]})
+                            continue
+                        tick.actions.append({"phase": "threads", "action": "reconciled_zombie_harness", "thread_id": sid, "run_id": run_id, "status": reconciled_status})
+                    reconciled_ids.add(sid)
+
+        # -- 1b. Archive stale terminal pup/reviewer threads. --
+        set_archived_fn = self._adapter("set_threads_archived")
+        existing_archived_set = {
+            str(x).strip()
+            for x in (conf.get("archived_ids") if isinstance(conf.get("archived_ids"), list) else ())
+            if str(x or "").strip()
+        }
+        newly_archived: set[str] = set()
+        fallback_new_ids: set[str] = set()
+        for sess in sessions:
+            sid = str(sess.get("id") or "").strip()
+            forms = _session_id_forms(sess)
+            if not sid or bool(sess.get("archived")) or any(f in existing_archived_set for f in forms):
+                continue
+            role = _session_role(sess)
+            is_pup_reviewer = _role_is_pup_or_reviewer(role)
+            if not (is_pup_reviewer or sid in reconciled_ids):
+                continue
+            status = str(sess.get("status") or "").strip().lower()
+            if status not in TERMINAL_THREAD_STATUSES and sid not in reconciled_ids:
+                continue
+            last_ts = _session_last_activity(sess)
+            if last_ts is None:
+                tick.skipped.append({"phase": "threads", "thread_id": sid, "reason": "unknown_last_activity"})
+                continue
+            if now - last_ts < min_idle_s:
+                tick.skipped.append({"phase": "threads", "thread_id": sid, "reason": "below_idle_threshold"})
+                continue
+            guard_reason = None
+            for form in forms:
+                if form in safety.protected_thread_ids:
+                    guard_reason = safety.protect_reason(form) or "protected_thread"
+                    break
+            if guard_reason is not None:
+                tick.skipped.append({"phase": "threads", "thread_id": sid, "reason": guard_reason})
+                continue
+            if not budget.try_consume():
+                tick.skipped.append({"phase": "threads", "thread_id": sid, "reason": "budget_exhausted"})
+                continue
+            if dry_run:
+                tick.actions.append({"phase": "threads", "action": "would_archive_thread", "thread_id": sid, "role": role or None, "ids": forms})
+                newly_archived.update(forms)
+                continue
+            if set_archived_fn is not None:
+                try:
+                    set_archived_fn(forms, True, sessions=sessions)
+                except Exception as exc:
+                    tick.skipped.append({"phase": "threads", "thread_id": sid, "reason": "set_archived_failed", "error": str(exc)[:200]})
+                    continue
+                tick.actions.append({"phase": "threads", "action": "archived_thread", "thread_id": sid, "role": role or None, "ids": forms})
+            else:
+                fallback_new_ids.update(forms)
+                tick.actions.append({"phase": "threads", "action": "archived_thread", "thread_id": sid, "role": role or None, "ids": forms, "via": "write_config"})
+            newly_archived.update(forms)
+
+        # -- 1b'. Consolidated archived_ids write when no set_threads_archived hook. --
+        if fallback_new_ids:
+            existing = conf.get("archived_ids")
+            existing_ids = {str(x).strip() for x in existing if str(x or "").strip()} if isinstance(existing, list) else set()
+            merged = sorted(existing_ids | fallback_new_ids)
+            if budget.try_consume():
+                try:
+                    write_config_fn({"archived_ids": merged})
+                    tick.actions.append({"phase": "threads", "action": "wrote_archived_ids", "added": sorted(fallback_new_ids), "count": len(merged)})
+                except Exception as exc:
+                    tick.skipped.append({"phase": "threads", "reason": "write_config_failed", "error": str(exc)[:200]})
+            else:
+                tick.skipped.append({"phase": "threads", "reason": "budget_exhausted", "detail": "archived_ids"})
+
+        # -- 1c. Compact archived_ids (prune dangling ids, canonicalize aliases). --
+        if newly_archived and not dry_run:
+            fresh_conf = self._safe_call(read_config_fn, None)
+            if isinstance(fresh_conf, dict):
+                conf = fresh_conf
+        gc_fn = self._adapter("gc_archived_ids")
+        archived_ids_raw = conf.get("archived_ids")
+        if gc_fn is not None and isinstance(archived_ids_raw, list) and archived_ids_raw:
+            runs_dirs = self._safe_call(self._adapter("runs_dirs"), []) or []
+            preserve = set(newly_archived)
+            for aid in archived_ids_raw:
+                text = str(aid or "").strip()
+                if text and self._id_on_disk(text, runs_dirs):
+                    preserve.add(text)
+            try:
+                result = gc_fn(list(archived_ids_raw), sessions=sessions, preserve_ids=preserve, now_ts=now)
+            except Exception as exc:
+                tick.skipped.append({"phase": "threads", "reason": "gc_archived_failed", "error": str(exc)[:200]})
+                result = None
+            if isinstance(result, list) and result != list(archived_ids_raw):
+                if not budget.try_consume():
+                    tick.skipped.append({"phase": "threads", "reason": "budget_exhausted", "detail": "gc_archived_ids"})
+                elif dry_run:
+                    tick.actions.append({"phase": "threads", "action": "would_compact_archived_ids", "before": len(archived_ids_raw), "after": len(result)})
+                else:
+                    try:
+                        write_config_fn({"archived_ids": result})
+                        tick.actions.append({"phase": "threads", "action": "compacted_archived_ids", "before": len(archived_ids_raw), "after": len(result)})
+                    except Exception as exc:
+                        tick.skipped.append({"phase": "threads", "reason": "write_config_failed", "detail": "gc_archived_ids", "error": str(exc)[:200]})
+
+        # -- 1d. Compact orphan status previews / custom titles. --
+        live_forms: set[str] = set()
+        for sess in sessions:
+            live_forms.update(_session_id_forms(sess))
+        runs_dirs_for_ids = self._safe_call(self._adapter("runs_dirs"), []) or []
+        for key in ("status_previews", "custom_titles"):
+            table = conf.get(key)
+            if not isinstance(table, dict) or not table:
+                continue
+            dead: list[str] = []
+            for tid in table:
+                text = str(tid)
+                if text in live_forms or text in safety.protected_thread_ids:
+                    continue
+                if self._id_on_disk(text, runs_dirs_for_ids):
+                    continue
+                dead.append(text)
+            if not dead:
+                continue
+            new_table = dict(table)
+            removed = 0
+            for tid in dead:
+                if not budget.try_consume():
+                    tick.skipped.append({"phase": "threads", "reason": "budget_exhausted", "detail": key})
+                    break
+                new_table.pop(tid, None)
+                removed += 1
+            if removed:
+                if dry_run:
+                    tick.actions.append({"phase": "threads", "action": f"would_compact_{key}", "removed": removed, "ids": dead[:removed]})
+                else:
+                    try:
+                        write_config_fn({key: new_table})
+                        tick.actions.append({"phase": "threads", "action": f"compacted_{key}", "removed": removed, "ids": dead[:removed]})
+                    except Exception as exc:
+                        tick.skipped.append({"phase": "threads", "reason": "write_config_failed", "detail": key, "error": str(exc)[:200]})
+
+        # -- 1e. Purge dead entries from in-memory caches (real runs only). --
+        prune_fn = self._adapter("prune_memory_caches")
+        if prune_fn is not None and not dry_run:
+            count = self._safe_call(prune_fn, 0)
+            try:
+                count = int(count)
+            except (TypeError, ValueError):
+                count = 0
+            if count > 0:
+                tick.actions.append({"phase": "threads", "action": "pruned_memory_caches", "count": count})
+
+    # -- phase 2: surfaces -------------------------------------------------------------------
+
+    def _phase_surfaces(self, tick: _Tick) -> None:
+        min_age_s = float(tick.cfg["min_surface_age_hours"]) * 3600.0
+        # 2a. Councils: terminal + stale get archived; live ones are skipped.
+        self._archive_surface_file(
+            tick,
+            "councils_path",
+            "council",
+            ("completed", "done", "stopped", "error", "failed"),
+            ("running", "active", "in_progress", "pending", "queued", "starting"),
+            "active_surface",
+            min_age_s,
+        )
+        # 2b. Tasks: only done tasks get archived.
+        self._archive_surface_file(
+            tick,
+            "tasks_path",
+            "task",
+            ("done",),
+            ("open", "in_progress", "blocked", "todo"),
+            "active_task",
+            min_age_s,
+        )
+        # 2c. Finished background-task logs.
+        self._prune_task_logs(tick, min_age_s)
+        # 2d. Orphaned checkpoint files.
+        self._prune_checkpoints(tick, min_age_s)
+
+    def _archive_surface_file(
+        self,
+        tick: _Tick,
+        path_key: str,
+        label: str,
+        archivable: tuple[str, ...],
+        active_statuses: tuple[str, ...],
+        active_skip_reason: str,
+        min_age_s: float,
+    ) -> None:
+        raw_path = self._safe_call(self._adapter(path_key), None)
+        if raw_path is None:
+            return
+        try:
+            path = pathlib.Path(raw_path)
+            if not path.is_file():
+                return
+        except (OSError, TypeError, ValueError):
+            return
+        data = _read_json_file(path)
+        if data is None:
+            tick.skipped.append({"phase": "surfaces", "reason": f"{label}_file_read_failed", "file": path.name})
+            return
+        records = list(_iter_surface_records(data))
+        if not records:
+            return
+        changed = False
+        for rid, rec in records:
+            status = str(rec.get("status") or "").strip().lower()
+            if bool(rec.get("archived")):
+                continue
+            if status in active_statuses:
+                tick.skipped.append({"phase": "surfaces", "detail": label, "id": rid, "reason": active_skip_reason})
+                continue
+            if status not in archivable:
+                continue
+            ts = _record_age_ts(rec)
+            if ts is None:
+                tick.skipped.append({"phase": "surfaces", "detail": label, "id": rid, "reason": "unknown_age"})
+                continue
+            if tick.now - ts < min_age_s:
+                tick.skipped.append({"phase": "surfaces", "detail": label, "id": rid, "reason": "below_age_threshold"})
+                continue
+            if not tick.budget.try_consume():
+                tick.skipped.append({"phase": "surfaces", "detail": label, "id": rid, "reason": "budget_exhausted"})
+                continue
+            if tick.dry_run:
+                tick.actions.append({"phase": "surfaces", "action": f"would_archive_{label}", "id": rid})
+                continue
+            rec["archived"] = True
+            rec["archived_at"] = _utc_now_iso(tick.now)
+            changed = True
+            tick.actions.append({"phase": "surfaces", "action": f"archived_{label}", "id": rid})
+        if changed:
+            if not _atomic_write_json(path, data):
+                tick.skipped.append({"phase": "surfaces", "reason": f"{label}_file_write_failed", "file": path.name})
+
+    def _prune_task_logs(self, tick: _Tick, min_age_s: float) -> None:
+        raw_dir = self._safe_call(self._adapter("tasks_log_dir"), None)
+        if raw_dir is None:
+            return
+        try:
+            log_dir = pathlib.Path(raw_dir)
+            if not log_dir.is_dir():
+                return
+            entries = sorted(log_dir.iterdir())
+        except (OSError, TypeError, ValueError):
+            return
+        active_raw = self._safe_call(self._adapter("active_bg_task_ids"), set())
+        if isinstance(active_raw, (set, frozenset, list, tuple)):
+            active_ids = {str(x).strip() for x in active_raw if str(x or "").strip()}
+        else:
+            active_ids = set()
+        for path in entries:
+            try:
+                if not path.name.endswith(".log") or not path.is_file() or path.is_symlink():
+                    continue
+            except OSError:
+                continue
+            if is_protected_path(path) or not _is_within_root(path, log_dir):
+                continue
+            if path.stem in active_ids:
+                tick.skipped.append({"phase": "surfaces", "reason": "active_bg_task", "file": path.name})
+                continue
+            try:
+                mtime = path.stat().st_mtime
+            except OSError:
+                continue
+            if tick.now - mtime < min_age_s:
+                tick.skipped.append({"phase": "surfaces", "reason": "below_age_threshold", "file": path.name})
+                continue
+            if not tick.budget.try_consume():
+                tick.skipped.append({"phase": "surfaces", "reason": "budget_exhausted", "file": path.name})
+                continue
+            if tick.dry_run:
+                tick.actions.append({"phase": "surfaces", "action": "would_prune_task_log", "file": path.name})
+                continue
+            try:
+                path.unlink()
+                tick.actions.append({"phase": "surfaces", "action": "pruned_task_log", "file": path.name})
+            except OSError as exc:
+                tick.skipped.append({"phase": "surfaces", "reason": "unlink_failed", "file": path.name, "error": str(exc)[:200]})
+
+    def _prune_checkpoints(self, tick: _Tick, min_age_s: float) -> None:
+        raw_dir = self._safe_call(self._adapter("checkpoints_dir"), None)
+        if raw_dir is None:
+            return
+        try:
+            ck_dir = pathlib.Path(raw_dir)
+            if not ck_dir.is_dir():
+                return
+            entries = sorted(ck_dir.iterdir())
+        except (OSError, TypeError, ValueError):
+            return
+        keep: set[str] = set()
+        for sess in tick.sessions:
+            if not bool(sess.get("archived")):
+                keep.update(_session_id_forms(sess))
+        keep.update(tick.safety.protected_thread_ids)
+        runs_dirs = self._safe_call(self._adapter("runs_dirs"), []) or []
+        for path in entries:
+            try:
+                if not path.name.endswith(".json") or not path.is_file() or path.is_symlink():
+                    continue
+            except OSError:
+                continue
+            if is_protected_path(path) or not _is_within_root(path, ck_dir):
+                continue
+            stem = path.stem
+            candidates = {stem, stem.replace("_", ":"), stem.replace("-", ":")}
+            if candidates & keep:
+                continue
+            if self._id_on_disk(stem, runs_dirs):
+                continue
+            try:
+                mtime = path.stat().st_mtime
+            except OSError:
+                continue
+            if tick.now - mtime < min_age_s:
+                tick.skipped.append({"phase": "surfaces", "reason": "below_age_threshold", "file": path.name})
+                continue
+            if not tick.budget.try_consume():
+                tick.skipped.append({"phase": "surfaces", "reason": "budget_exhausted", "file": path.name})
+                continue
+            if tick.dry_run:
+                tick.actions.append({"phase": "surfaces", "action": "would_prune_checkpoint", "file": path.name})
+                continue
+            try:
+                path.unlink()
+                tick.actions.append({"phase": "surfaces", "action": "pruned_checkpoint", "file": path.name})
+            except OSError as exc:
+                tick.skipped.append({"phase": "surfaces", "reason": "unlink_failed", "file": path.name, "error": str(exc)[:200]})
+
+    # -- phase 3: artifacts ------------------------------------------------------------------
+
+    def _phase_artifacts(self, tick: _Tick) -> None:
+        min_age_s = float(tick.cfg["min_artifact_age_hours"]) * 3600.0
+        now = tick.now
+        budget = tick.budget
+
+        def consider(path: pathlib.Path, root: pathlib.Path, do_action: str, would_action: str) -> None:
+            try:
+                if path.is_symlink() or not path.is_file():
+                    return
+                mtime = path.stat().st_mtime
+            except OSError:
+                return
+            if is_protected_path(path):
+                return
+            if not _is_within_root(path, root):
+                return
+            if now - mtime < min_age_s:
+                return
+            if not budget.try_consume():
+                tick.skipped.append({"phase": "artifacts", "reason": "budget_exhausted", "file": path.name})
+                return
+            if tick.dry_run:
+                tick.actions.append({"phase": "artifacts", "action": would_action, "file": str(path)})
+                return
+            try:
+                path.unlink()
+                tick.actions.append({"phase": "artifacts", "action": do_action, "file": str(path)})
+            except OSError as exc:
+                tick.skipped.append({"phase": "artifacts", "reason": "unlink_failed", "file": path.name, "error": str(exc)[:200]})
+
+        # 3a. Orphaned atomic temp files near the config / run / project stores.
+        roots: list[pathlib.Path] = []
+        config_dir = self._safe_call(self._adapter("config_dir"), None)
+        if config_dir is not None:
+            try:
+                roots.append(pathlib.Path(config_dir))
+            except (TypeError, ValueError):
+                pass
+        runs_dirs: list[pathlib.Path] = []
+        for rd in (self._safe_call(self._adapter("runs_dirs"), []) or []):
+            if rd is None:
+                continue
+            try:
+                runs_dirs.append(pathlib.Path(rd))
+            except (TypeError, ValueError):
+                continue
+        roots.extend(runs_dirs)
+        projects_dir = self._safe_call(self._adapter("projects_dir"), None)
+        if projects_dir is not None:
+            try:
+                roots.append(pathlib.Path(projects_dir))
+            except (TypeError, ValueError):
+                pass
+        for root in roots:
+            for path in _iter_files_depth(root, 1):
+                if _is_atomic_temp_name(path.name):
+                    consider(path, root, "pruned_temp_file", "would_prune_temp_file")
+
+        # 3b. Orphaned prompt files whose run meta is gone.
+        for rd in runs_dirs:
+            for path in _iter_files_depth(rd, 1):
+                if not path.name.endswith(".prompt.txt"):
+                    continue
+                stem = path.name[: -len(".prompt.txt")]
+                try:
+                    if (path.parent / f"{stem}.meta.json").exists():
+                        continue
+                except OSError:
+                    continue
+                consider(path, rd, "pruned_orphan_prompt", "would_prune_orphan_prompt")
+
+        # 3c. Scratch files inside registered project workspaces.
+        projects = _extract_projects(self._safe_call(self._adapter("load_projects_state"), {}))
+        for pid, rec in projects:
+            cwd = rec.get("root_cwd") or rec.get("cwd")
+            if not cwd:
+                continue
+            try:
+                tmp_dir = pathlib.Path(str(cwd)) / ".wolfepack-tmp"
+            except (TypeError, ValueError):
+                continue
+            try:
+                if not tmp_dir.is_dir():
+                    continue
+                candidates = list(tmp_dir.rglob("*"))
+            except OSError:
+                continue
+            for path in candidates:
+                consider(path, tmp_dir, "pruned_workspace_tmp", "would_prune_workspace_tmp")
+
+    # -- phase 4: bead links ------------------------------------------------------------------
+
+    def _phase_beads_links(self, tick: _Tick) -> None:
+        min_age_s = float(tick.cfg["min_closed_bead_days"]) * 86400.0
+        now = tick.now
+        budget = tick.budget
+        safety = tick.safety
+        links_files = self._find_beads_links_files()
+        if not links_files:
+            return
+        cwd_by_pid: dict[str, str] = {}
+        for pid, rec in _extract_projects(self._safe_call(self._adapter("load_projects_state"), {})):
+            cwd = rec.get("root_cwd") or rec.get("cwd")
+            if pid and cwd:
+                cwd_by_pid[pid] = str(cwd)
+        for pid, links_path, cwd in links_files:
+            data = _read_json_file(links_path)
+            if not isinstance(data, dict):
+                tick.skipped.append({"phase": "beads_links", "project_id": pid, "reason": "links_file_read_failed"})
+                continue
+            links = data.get("links")
+            if not isinstance(links, dict) or not links:
+                continue
+            beads = self._beads_for_project(safety, pid, cwd or cwd_by_pid.get(pid))
+            if beads is None:
+                # Fail-safe: without bead statuses we cannot prove a link is stale.
+                tick.skipped.append({"phase": "beads_links", "project_id": pid, "reason": "beads_cli_unavailable"})
+                continue
+            new_links = dict(links)
+            changed = False
+            for bead_id, link_rec in list(links.items()):
+                bid = str(bead_id)
+                if not isinstance(link_rec, dict):
+                    continue
+                bead = beads.get(bid)
+                if not isinstance(bead, dict) or str(bead.get("status") or "").strip().lower() != "closed":
+                    tick.skipped.append({"phase": "beads_links", "project_id": pid, "bead_id": bid, "reason": "bead_not_closed"})
+                    continue
+                tids = [str(t).strip() for t in (link_rec.get("thread_ids") or []) if str(t).strip()]
+                beta = link_rec.get("active_beta_id")
+                if beta and str(beta).strip():
+                    tids.append(str(beta).strip())
+                if any(t in safety.active_thread_ids or t in safety.protected_thread_ids for t in tids):
+                    tick.skipped.append({"phase": "beads_links", "project_id": pid, "bead_id": bid, "reason": "active_thread_linked"})
+                    continue
+                newest: float | None = None
+                for source in (bead, link_rec):
+                    for key in ("closed_at", "updated_at"):
+                        val = _parse_ts_epoch(source.get(key))
+                        if val is not None and (newest is None or val > newest):
+                            newest = val
+                if newest is None:
+                    tick.skipped.append({"phase": "beads_links", "project_id": pid, "bead_id": bid, "reason": "unknown_age"})
+                    continue
+                if now - newest < min_age_s:
+                    tick.skipped.append({"phase": "beads_links", "project_id": pid, "bead_id": bid, "reason": "below_age_threshold"})
+                    continue
+                if not budget.try_consume():
+                    tick.skipped.append({"phase": "beads_links", "project_id": pid, "bead_id": bid, "reason": "budget_exhausted"})
+                    continue
+                if tick.dry_run:
+                    tick.actions.append({"phase": "beads_links", "action": "would_remove_stale_bead_link", "project_id": pid, "bead_id": bid})
+                    continue
+                new_links.pop(bid, None)
+                changed = True
+                tick.actions.append({"phase": "beads_links", "action": "removed_stale_bead_link", "project_id": pid, "bead_id": bid})
+            if changed:
+                out = dict(data)
+                out["links"] = new_links
+                out.setdefault("project_id", pid)
+                if not _atomic_write_json(links_path, out):
+                    tick.skipped.append({"phase": "beads_links", "project_id": pid, "reason": "links_file_write_failed"})
+
+    # -- phase 5: worktrees --------------------------------------------------------------------
+
+    def _phase_worktrees(self, tick: _Tick) -> None:
+        cfg = tick.cfg
+        now = tick.now
+        budget = tick.budget
+        safety = tick.safety
+        min_age_s = float(cfg["min_worktree_age_hours"]) * 3600.0
+        roots: dict[str, pathlib.Path] = {}
+        for pid, rec in _extract_projects(self._safe_call(self._adapter("load_projects_state"), {})):
+            cwd = rec.get("root_cwd") or rec.get("cwd")
+            if not cwd:
+                continue
+            try:
+                path = pathlib.Path(str(cwd))
+            except (TypeError, ValueError):
+                continue
+            key = _norm_cwd_key(path)
+            if key:
+                roots.setdefault(key, path)
+        for root_key, root in roots.items():
+            try:
+                if not root.is_dir():
+                    continue
+            except OSError:
+                continue
+            listing = self._git(["worktree", "list", "--porcelain"], root)
+            if listing is None or getattr(listing, "returncode", 1) != 0:
+                continue
+            entries = _parse_worktree_porcelain(getattr(listing, "stdout", "") or "")
+            for index, entry in enumerate(entries):
+                wt_raw = entry.get("path") or ""
+                if not wt_raw:
+                    continue
+                try:
+                    wt_path = pathlib.Path(str(wt_raw))
+                except (TypeError, ValueError):
+                    continue
+                if index == 0 or _norm_cwd_key(wt_path) == root_key:
+                    continue  # Primary worktree.
+                if entry.get("bare"):
+                    continue
+                branch = str(entry.get("branch") or "")
+                if entry.get("detached") and not branch:
+                    continue
+                head = entry.get("head")
+                report = {"path": str(wt_path), "branch": branch or None}
+
+                def skip(reason: str, **extra: Any) -> None:
+                    tick.skipped.append({"phase": "worktrees", "reason": reason, **report, **extra})
+
+                cp = self._git(["status", "--porcelain"], wt_path)
+                if cp is None or getattr(cp, "returncode", 1) != 0:
+                    skip("dirty_check_failed")
+                    continue
+                if (getattr(cp, "stdout", "") or "").strip():
+                    skip("worktree_dirty")
+                    continue
+                if _norm_cwd_key(wt_path) in safety.bound_cwds:
+                    skip("worktree_bound_to_session")
+                    continue
+                if not head:
+                    skip("unknown_head")
+                    continue
+                merged = False
+                for ref in _MAIN_REFS:
+                    check = self._git(["merge-base", "--is-ancestor", str(head), ref], wt_path)
+                    if check is not None and getattr(check, "returncode", 1) == 0:
+                        merged = True
+                        break
+                if not merged:
+                    skip("worktree_unmerged")
+                    continue
+                commit_ts: float | None = None
+                log = self._git(["log", "-1", "--format=%ct", str(head)], wt_path)
+                if log is not None and getattr(log, "returncode", 1) == 0:
+                    try:
+                        commit_ts = float((getattr(log, "stdout", "") or "").strip())
+                    except ValueError:
+                        commit_ts = None
+                dir_ts: float | None = None
+                try:
+                    dir_ts = wt_path.stat().st_mtime
+                except OSError:
+                    dir_ts = None
+                ts = commit_ts if commit_ts is not None else dir_ts
+                if ts is None:
+                    skip("unknown_age")
+                    continue
+                age_s = now - ts
+                if age_s < min_age_s:
+                    skip("below_age_threshold")
+                    continue
+                tick.worktrees_report.append({**report, "head": head, "merged": True, "dirty": False, "age_hours": round(age_s / 3600.0, 1)})
+                if not cfg["prune_merged_worktrees"]:
+                    skip("report_only_default")
+                    continue
+                if not budget.try_consume():
+                    skip("budget_exhausted")
+                    continue
+                if tick.dry_run:
+                    tick.actions.append({"phase": "worktrees", "action": "would_remove_worktree", **report})
+                    continue
+                removed = self._git(["worktree", "remove", str(wt_path)], root)
+                if removed is not None and getattr(removed, "returncode", 1) == 0:
+                    tick.actions.append({"phase": "worktrees", "action": "removed_worktree", **report})
+                else:
+                    err = ""
+                    if removed is not None:
+                        err = (getattr(removed, "stderr", "") or "").strip()[:200]
+                    tick.actions.append({"phase": "worktrees", "action": "worktree_remove_failed", "error": err or "git_runner_failed", **report})
+
+
+# Module-level helpers used by the worktrees phase (defined after the class so
+# the class body stays readable; resolved at call time).
+
+_MAIN_REFS = ("main", "master", "origin/main", "origin/master")
+
+
+def _parse_worktree_porcelain(output: str) -> list[dict[str, Any]]:
+    """Parse ``git worktree list --porcelain`` into entry dicts."""
+    entries: list[dict[str, Any]] = []
+    current: dict[str, Any] | None = None
+    for line in (output or "").splitlines():
+        line = line.rstrip()
+        if not line.strip():
+            if current is not None:
+                entries.append(current)
+                current = None
+            continue
+        if line.startswith("worktree "):
+            if current is not None:
+                entries.append(current)
+            current = {
+                "path": line[len("worktree "):].strip(),
+                "head": None,
+                "branch": None,
+                "detached": False,
+                "bare": False,
+            }
+        elif current is None:
+            continue
+        elif line.startswith("HEAD "):
+            current["head"] = line[len("HEAD "):].strip()
+        elif line.startswith("branch "):
+            ref = line[len("branch "):].strip()
+            current["branch"] = ref[len("refs/heads/"):] if ref.startswith("refs/heads/") else ref
+        elif line.startswith("detached"):
+            current["detached"] = True
+        elif line.startswith("bare"):
+            current["bare"] = True
+    if current is not None:
+        entries.append(current)
+    return entries

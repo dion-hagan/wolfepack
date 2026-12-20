@@ -69,6 +69,7 @@ import session_ops as _session_ops  # noqa: E402
 import pr_monitor as _pr_monitor  # noqa: E402
 import bg_tasks as _bg_tasks  # noqa: E402
 import beads_store as _beads_store  # noqa: E402
+import janitor as _janitor  # noqa: E402
 ROOT = HERE.parent.parent
 PACKRUN_DIR = ROOT / "packages" / "packrun"
 RUNS_DIR = PACKRUN_DIR / "runs"
@@ -2398,6 +2399,8 @@ _RECALL_LOCK = threading.Lock()
 _RECALL_INDEX = None
 _CRON_LOCK = threading.Lock()
 _CRON_SCHEDULER = None
+_JANITOR_LOCK = threading.RLock()
+_JANITOR_SERVICE = None
 _PR_MONITOR_LOCK = threading.RLock()
 _PR_MONITOR = None
 RECALL_REINDEX_INTERVAL_SECONDS = 300
@@ -2521,6 +2524,149 @@ def _on_schedule_event(event_type, payload):
         pass
 
 
+def _prune_janitor_memory_caches(dead_paths=None):
+    """Janitor adapter: drop dead entries from the in-memory harness/session caches."""
+    dead = {str(p) for p in (dead_paths or ()) if p}
+    removed = 0
+    with _HARNESS_FILE_CACHE_LOCK:
+        for path_key in list(_harness_last_result_cache):
+            if path_key in dead:
+                del _harness_last_result_cache[path_key]
+                removed += 1
+                continue
+            try:
+                exists = pathlib.Path(path_key).is_file()
+            except (OSError, ValueError):
+                exists = False
+            if not exists:
+                del _harness_last_result_cache[path_key]
+                removed += 1
+    _invalidate_sessions_cache()
+    return removed
+
+
+def _list_beads_for_janitor(project_cwd):
+    """Janitor adapter: open+closed beads for one project cwd, or None when unavailable."""
+    try:
+        client = _beads_store.BeadsClient(allowed_roots=[str(project_cwd)])
+        res = client.list_beads(project_cwd)
+        if isinstance(res, dict) and res.get("ok"):
+            return res.get("beads")
+        return None
+    except Exception:
+        return None
+
+
+def _active_bg_task_ids_for_janitor():
+    """Janitor adapter: ids of background tasks that are still running or starting."""
+    if _BG_TASKS is None:
+        return set()
+    try:
+        tasks = _BG_TASKS.list_tasks(caller={"kind": "human"})
+        return {
+            str(t.get("id") or "")
+            for t in tasks
+            if str(t.get("status") or "").lower() in ("running", "starting")
+        }
+    except Exception:
+        return set()
+
+
+def _active_provider_run_ids_for_janitor():
+    """Janitor adapter: snapshot of the provider run ids currently in flight."""
+    with _PARENT_WAKE_LOCK:
+        return set(_ACTIVE_PROVIDER_RUNS)
+
+
+def _get_janitor_service():
+    """Lazily build the shared JanitorService, recreating it when the paths change."""
+    global _JANITOR_SERVICE
+    with _JANITOR_LOCK:
+        cfg_target = _janitor.default_janitor_config_path()
+        audit_target = _janitor.default_janitor_audit_path()
+        if (
+            _JANITOR_SERVICE is None
+            or getattr(_JANITOR_SERVICE, "_config_path_override", None) != cfg_target
+            or getattr(_JANITOR_SERVICE, "_audit_path_override", None) != audit_target
+        ):
+            _JANITOR_SERVICE = _janitor.JanitorService(
+                config_path=cfg_target,
+                audit_path=audit_target,
+                adapters={
+                    "list_sessions": _list_sessions,
+                    "read_config": _read_wolfeden_config,
+                    "write_config": _write_wolfeden_config,
+                    "gc_archived_ids": _gc_archived_ids,
+                    "set_threads_archived": _set_threads_archived,
+                    "reconcile_harness_status": _reconcile_harness_status,
+                    "find_harness_files": _find_harness_files,
+                    "update_harness_meta_atomic": _update_harness_meta_atomic,
+                    "pid_alive": _pid_alive,
+                    "is_warm_busy": _WARM_POOL.is_busy,
+                    "active_provider_run_ids": _active_provider_run_ids_for_janitor,
+                    "prune_memory_caches": _prune_janitor_memory_caches,
+                    "runs_dirs": _all_runs_dirs,
+                    "config_dir": lambda: WOLFEDEN_CONFIG_PATH.parent,
+                    "tasks_path": lambda: WOLFEDEN_TASKS_PATH,
+                    "tasks_log_dir": _bg_tasks.default_tasks_log_dir,
+                    "active_bg_task_ids": _active_bg_task_ids_for_janitor,
+                    "councils_path": lambda: _council.COUNCILS_PATH,
+                    "checkpoints_dir": _checkpoints.default_checkpoints_dir,
+                    "load_projects_state": _projects.load_projects_state,
+                    "load_den_lead": _projects.load_den_lead,
+                    "projects_dir": lambda: _projects.PROJECTS_DIR,
+                    "unread_inbox_count": _bridge.unread_inbox_count,
+                    "list_beads_for_project": _list_beads_for_janitor,
+                    "get_scheduler": _get_cron_scheduler,
+                },
+            )
+        return _JANITOR_SERVICE
+
+
+def _run_scheduled_janitor(sched):
+    """Cron hook: one janitor tick, a human-readable summary and an SSE event."""
+    try:
+        res = _get_janitor_service().run_tick(dry_run=None, trigger="cron")
+    except Exception as exc:
+        res = {"ok": False, "error": "%s: %s" % (type(exc).__name__, exc)}
+    if not isinstance(res, dict):
+        res = {"ok": False, "error": "janitor returned an unexpected result"}
+    err = res.get("error")
+    if str(res.get("status") or "") == "already_running":
+        summary_str = "Janitor: a tick is already running"
+    elif err and not isinstance(res.get("summary"), dict):
+        summary_str = "Janitor failed: %s" % str(err)[:200]
+    else:
+        tally = res.get("summary") if isinstance(res.get("summary"), dict) else {}
+        try:
+            actions = int(tally.get("actions") or 0)
+            skipped = int(tally.get("skipped") or 0)
+        except (TypeError, ValueError):
+            actions, skipped = 0, 0
+        if res.get("dry_run"):
+            summary_str = "Janitor (dry_run): %d actions, %d skipped" % (actions, skipped)
+        else:
+            summary_str = "Janitor: %d cleaned, %d skipped" % (actions, skipped)
+        if err:
+            summary_str = "%s (%s)" % (summary_str, str(err)[:120])
+    try:
+        _SIDEBAR_SSE_HUB.publish("janitor_run", {
+            "run_id": res.get("run_id"),
+            "dry_run": res.get("dry_run"),
+            "summary": summary_str,
+            "trigger": "cron",
+        })
+    except Exception:
+        pass
+    return {
+        "ok": bool(res.get("ok")),
+        "run_id": res.get("run_id"),
+        "dry_run": res.get("dry_run"),
+        "summary": summary_str,
+        "error": err,
+    }
+
+
 def _get_cron_scheduler():
     global _CRON_SCHEDULER
     with _CRON_LOCK:
@@ -2529,8 +2675,13 @@ def _get_cron_scheduler():
             _CRON_SCHEDULER = _scheduler.CronScheduler(
                 target,
                 action_runner=_run_scheduled_action,
+                janitor_runner=_run_scheduled_janitor,
                 on_event=_on_schedule_event,
             )
+            try:
+                _janitor.ensure_janitor_schedule(_CRON_SCHEDULER, _get_janitor_service().get_config())
+            except Exception:
+                pass  # A bad janitor config must not brick the whole scheduler.
         return _CRON_SCHEDULER
 
 
@@ -16676,6 +16827,15 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 "presets": _scheduler.SCHEDULE_PRESETS,
             })
             return
+        if path == "/api/janitor/status" and len(parts) == 3:
+            try:
+                audit_limit = max(1, min(int(query.get("limit", ["20"])[0] or 20), 100))
+            except (TypeError, ValueError):
+                audit_limit = 20
+            if not DEMO_MODE:
+                _get_cron_scheduler()  # ensures the built-in schedule exists
+            self._json(200, _get_janitor_service().get_status(audit_limit=audit_limit))
+            return
         if len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "checkpoints":
             try:
                 source, key = _decode_session_id(parts[2])
@@ -17443,6 +17603,27 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     return
                 self._json(200, {"ok": True, "schedule": sched_obj})
                 return
+            if path == "/api/janitor/config" and len(parts) == 3:
+                if DEMO_MODE:
+                    self._json(403, {"error": "Janitor config cannot be changed in demo mode"})
+                    return
+                try:
+                    payload = self._read_json_body()
+                except (ValueError, UnicodeDecodeError):
+                    self._json(400, {"error": "invalid JSON body"})
+                    return
+                try:
+                    _get_cron_scheduler()
+                    cfg_obj = _get_janitor_service().update_config(payload)
+                except ValueError as exc:
+                    self._json(400, {"error": str(exc)})
+                    return
+                except RuntimeError as exc:
+                    self._json(500, {"error": str(exc)})
+                    return
+                status_obj = _get_janitor_service().get_status(audit_limit=10)
+                self._json(200, {"ok": True, "config": cfg_obj, "schedule": status_obj.get("schedule")})
+                return
             if len(parts) == 3 and parts[:2] == ["api", "beads"]:
                 try:
                     payload = self._read_json_body()
@@ -17745,6 +17926,9 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             if len(parts) == 3 and parts[:2] == ["api", "schedules"]:
                 try:
                     _get_cron_scheduler().delete_schedule(parts[2])
+                except ValueError as exc:
+                    self._json(400, {"error": str(exc)})
+                    return
                 except LookupError:
                     self._json(404, {"error": "schedule not found"})
                     return
@@ -17880,6 +18064,52 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self._json(500, {"error": str(exc)})
                 return
             self._json(200, res)
+            return
+        if path == "/api/janitor/run" and len(parts) == 3:
+            if DEMO_MODE:
+                self._json(403, {"error": "Janitor cannot be executed in demo mode"})
+                return
+            body_j = {}
+            try:
+                clen = int(self.headers.get("Content-Length", "0") or 0)
+            except (TypeError, ValueError):
+                clen = 0
+            if clen > 0:
+                try:
+                    body_j = self._read_json_body(max_bytes=100_000)
+                except (ValueError, UnicodeDecodeError):
+                    self._json(400, {"error": "invalid JSON body"})
+                    return
+            if not isinstance(body_j, dict):
+                self._json(400, {"error": "JSON object body required"})
+                return
+            dry_run_arg = body_j.get("dry_run")
+            if dry_run_arg is not None and not isinstance(dry_run_arg, bool):
+                self._json(400, {"error": "dry_run must be a boolean"})
+                return
+            overrides = body_j.get("overrides")
+            try:
+                res = _get_janitor_service().run_tick(
+                    dry_run=dry_run_arg,
+                    trigger="manual",
+                    overrides=overrides,
+                )
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)})
+                return
+            except Exception as exc:
+                self._json(500, {"error": str(exc)})
+                return
+            try:
+                _SIDEBAR_SSE_HUB.publish("janitor_run", {
+                    "run_id": res.get("run_id"),
+                    "dry_run": res.get("dry_run"),
+                    "summary": res.get("summary"),
+                })
+            except Exception:
+                pass
+            status_code = 409 if res.get("status") == "already_running" else 200
+            self._json(status_code, res)
             return
         if len(parts) == 6 and parts[:2] == ["api", "sessions"] and parts[3] == "checkpoints" and parts[5] == "restore":
             if DEMO_MODE:

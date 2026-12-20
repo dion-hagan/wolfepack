@@ -8301,6 +8301,36 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
             <button class="btn-send" id="toggleNewScheduleBtn" type="button">+ New Schedule</button>
           </div>
         </div>
+        <div class="hermes-card" id="janitorCard" style="margin-bottom:14px">
+          <div class="hermes-card-head">
+            <div class="hermes-card-title">
+              <span>Safe Janitor</span>
+              <span class="hermes-pill warn" id="janitorEnabledPill">Paused</span>
+              <span class="hermes-pill" id="janitorModePill">Dry-Run Default</span>
+            </div>
+            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+              <button class="btn-ghost" id="janitorDryRunBtn" type="button" style="font-size:12px;padding:4px 10px">Dry Run</button>
+              <button class="btn-send" id="janitorRunNowBtn" type="button" style="font-size:12px;padding:4px 10px">Run Now</button>
+              <button class="btn-ghost" id="janitorToggleBtn" type="button" style="font-size:12px;padding:4px 10px">Enable</button>
+            </div>
+          </div>
+          <div style="font-size:12px;color:var(--muted);margin-bottom:10px">Cleans stale threads, closed surfaces, orphaned artifacts, and old closed bead overlays. Never touches active threads, unread inbox, open/in_progress/blocked beads, dirty worktrees, Lead Alpha seats, .beads/, or user memory/config.</div>
+          <div class="error-banner" id="janitorError"></div>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:8px;align-items:end;margin-bottom:10px">
+            <label class="field"><span>Cron</span><input id="janitorCronInput" type="text" placeholder="15 */6 * * *"></label>
+            <label class="field"><span>Min Idle Hours</span><input id="janitorMinIdleInput" type="number" min="0" max="8760" step="1"></label>
+            <label class="field"><span>Closed Bead Days</span><input id="janitorMinBeadDaysInput" type="number" min="0" max="3650" step="1"></label>
+            <label class="field"><span>Max Items / Tick</span><input id="janitorMaxItemsInput" type="number" min="1" max="500" step="1"></label>
+          </div>
+          <div style="display:flex;gap:14px;align-items:center;justify-content:space-between;flex-wrap:wrap;font-size:12px;margin-bottom:10px">
+            <label style="display:flex;align-items:center;gap:6px;color:var(--muted)"><input type="checkbox" id="janitorDryRunDefaultChk"> Scheduled ticks dry-run only</label>
+            <label style="display:flex;align-items:center;gap:6px;color:var(--muted)"><input type="checkbox" id="janitorPruneWorktreesChk"> Prune clean &amp; merged worktrees (off = report only)</label>
+            <button class="btn-ghost" id="janitorSaveConfigBtn" type="button" style="font-size:12px;padding:4px 10px">Save Settings</button>
+          </div>
+          <div id="janitorLastRunBox" style="font-size:12px;color:var(--muted)">Loading janitor status...</div>
+          <div id="janitorPreviewBox" style="display:none;font-size:11.5px;background:var(--bg);border:1px solid var(--border);border-radius:6px;padding:8px;margin-top:8px"></div>
+          <div id="janitorAuditList" style="display:flex;flex-direction:column;gap:4px;margin-top:8px"></div>
+        </div>
         <div class="hermes-card" id="schedulePresetsBar" style="margin-bottom:14px">
           <div class="hermes-card-head">
             <div class="hermes-card-title">Quick Presets</div>
@@ -10957,6 +10987,7 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
       fetchProjects();
     } else if (isSchedules) {
       if (window._fetchSchedules) window._fetchSchedules();
+      if (window._fetchJanitorStatus) window._fetchJanitorStatus();
     } else if (isMemory) {
       if (window._fetchMemoryAndSkills) window._fetchMemoryAndSkills();
     } else if (isUsage) {
@@ -24738,13 +24769,14 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
             + '<div class="hermes-card-title">'
             + '<span>' + esc(s.name) + '</span>'
             + '<span class="hermes-pill">' + esc(s.cron) + '</span>'
+            + (s.builtin ? '<span class="hermes-pill">Built-in</span>' : '')
             + (s.has_zero_token_check ? '<span class="hermes-pill ok">Zero-Token Watcher</span>' : '')
             + '<span class="hermes-pill ' + (s.enabled ? "ok" : "warn") + '">' + (s.enabled ? "Enabled" : "Paused") + '</span>'
             + '</div>'
             + '<div style="display:flex;gap:6px;align-items:center">'
             + '<button class="btn-ghost sched-run-btn" type="button" style="font-size:11.5px;padding:3px 9px">Run Now</button>'
             + '<button class="btn-ghost sched-toggle-btn" type="button" style="font-size:11.5px;padding:3px 9px">' + (s.enabled ? "Pause" : "Enable") + '</button>'
-            + '<button class="btn-ghost sched-del-btn" type="button" style="font-size:11.5px;padding:3px 9px;color:#f07b6e">Delete</button>'
+            + (s.builtin ? '' : '<button class="btn-ghost sched-del-btn" type="button" style="font-size:11.5px;padding:3px 9px;color:#f07b6e">Delete</button>')
             + '</div></div>'
             + '<div style="display:flex;gap:12px;flex-wrap:wrap;font-size:12px;color:var(--muted)">'
             + '<span>Action: <strong style="color:var(--text)">' + esc(s.action_type) + (s.action_type === "run_pup" ? " (" + esc(s.model) + ")" : "") + '</strong></span>'
@@ -24780,7 +24812,8 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
             });
             await fetchSchedules();
           });
-          card.querySelector(".sched-del-btn").addEventListener("click", async function () {
+          const delBtn = card.querySelector(".sched-del-btn");
+          if (delBtn) delBtn.addEventListener("click", async function () {
             if (!confirm("Delete schedule '" + (obj ? obj.name : sid) + "'?")) return;
             await fetch("/api/schedules/" + encodeURIComponent(sid), { method: "DELETE" });
             await fetchSchedules();
@@ -24822,6 +24855,265 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
     const refreshSchedBtn = document.getElementById("refreshSchedulesBtn");
     if (refreshSchedBtn) refreshSchedBtn.addEventListener("click", fetchSchedules);
     window._fetchSchedules = fetchSchedules;
+
+    /* --- 2b. Safe Janitor (wp-63t): status card, dry-run/live controls, config --- */
+    const janitorEnabledPill = document.getElementById("janitorEnabledPill");
+    const janitorModePill = document.getElementById("janitorModePill");
+    const janitorDryRunBtn = document.getElementById("janitorDryRunBtn");
+    const janitorRunNowBtn = document.getElementById("janitorRunNowBtn");
+    const janitorToggleBtn = document.getElementById("janitorToggleBtn");
+    const janitorSaveConfigBtn = document.getElementById("janitorSaveConfigBtn");
+    const janitorErrorBox = document.getElementById("janitorError");
+    const janitorCronInput = document.getElementById("janitorCronInput");
+    const janitorMinIdleInput = document.getElementById("janitorMinIdleInput");
+    const janitorMinBeadDaysInput = document.getElementById("janitorMinBeadDaysInput");
+    const janitorMaxItemsInput = document.getElementById("janitorMaxItemsInput");
+    const janitorDryRunDefaultChk = document.getElementById("janitorDryRunDefaultChk");
+    const janitorPruneWorktreesChk = document.getElementById("janitorPruneWorktreesChk");
+    const janitorLastRunBox = document.getElementById("janitorLastRunBox");
+    const janitorPreviewBox = document.getElementById("janitorPreviewBox");
+    const janitorAuditList = document.getElementById("janitorAuditList");
+    let janitorEnabled = false;
+
+    function janitorShowError(msg) {
+      if (!janitorErrorBox) return;
+      if (msg) {
+        janitorErrorBox.textContent = typeof msg === "string" ? msg : String(msg);
+        janitorErrorBox.classList.add("show");
+      } else {
+        janitorErrorBox.textContent = "";
+        janitorErrorBox.classList.remove("show");
+      }
+    }
+    function janitorErrMsg(data, fallback) {
+      return (data && typeof data.error === "string" && data.error) ? data.error : fallback;
+    }
+    function janitorSetInput(el, val) {
+      if (el && document.activeElement !== el && val !== undefined && val !== null) el.value = val;
+    }
+    function janitorCounts(o) {
+      o = o || {};
+      const src = (o.summary && typeof o.summary === "object") ? o.summary : o;
+      const pick = function (obj, keys) {
+        for (let i = 0; i < keys.length; i++) {
+          const v = obj[keys[i]];
+          if (Array.isArray(v)) return v.length;
+          if (v !== undefined && v !== null && v !== "") return Number(v) || 0;
+        }
+        return null;
+      };
+      const actions = pick(src, ["actions", "action_count", "actions_count"]);
+      const skipped = pick(src, ["skipped", "skipped_count", "skips"]);
+      return {
+        actions: actions !== null ? actions : (pick(o, ["actions", "action_count", "actions_count"]) || 0),
+        skipped: skipped !== null ? skipped : (pick(o, ["skipped", "skipped_count", "skips"]) || 0),
+      };
+    }
+
+    function renderJanitorStatus(data) {
+      data = data || {};
+      const cfg = data.config || data;
+      const enabled = !!(data.enabled !== undefined ? data.enabled : cfg.enabled);
+      const dryDefault = cfg.dry_run_default !== undefined ? !!cfg.dry_run_default : true;
+      janitorEnabled = enabled;
+      if (janitorEnabledPill) {
+        janitorEnabledPill.textContent = enabled ? "Enabled" : "Paused";
+        janitorEnabledPill.className = "hermes-pill " + (enabled ? "ok" : "warn");
+      }
+      if (janitorModePill) janitorModePill.textContent = dryDefault ? "Dry-Run Default" : "Live Cleanup";
+      if (janitorToggleBtn) janitorToggleBtn.textContent = enabled ? "Pause" : "Enable";
+      janitorSetInput(janitorCronInput, cfg.cron);
+      janitorSetInput(janitorMinIdleInput, cfg.min_idle_hours);
+      janitorSetInput(janitorMinBeadDaysInput, cfg.min_closed_bead_days);
+      janitorSetInput(janitorMaxItemsInput, cfg.max_items_per_tick);
+      if (janitorDryRunDefaultChk && document.activeElement !== janitorDryRunDefaultChk) janitorDryRunDefaultChk.checked = dryDefault;
+      if (janitorPruneWorktreesChk && document.activeElement !== janitorPruneWorktreesChk) janitorPruneWorktreesChk.checked = !!cfg.prune_merged_worktrees;
+      const nextRun = (data.schedule && data.schedule.next_run_at) || data.next_run_at || "paused";
+      let lastHtml = 'Next scheduled run: <strong style="color:var(--text)">' + esc(String(nextRun)) + '</strong>';
+      const lr = data.last_run;
+      if (lr) {
+        const c = janitorCounts(lr);
+        lastHtml += ' &middot; Last run <strong style="color:var(--text)">' + esc(String(lr.run_id || lr.id || "?")) + '</strong>'
+          + ' <span class="hermes-pill' + (lr.dry_run ? '' : ' ok') + '">' + (lr.dry_run ? 'Dry Run' : 'Live') + '</span>'
+          + ' &middot; ' + c.actions + ' action(s), ' + c.skipped + ' skipped'
+          + (lr.finished_at ? ' &middot; ' + esc(String(lr.finished_at)) : '');
+      } else {
+        lastHtml += ' &middot; No janitor runs recorded yet.';
+      }
+      if (janitorLastRunBox) janitorLastRunBox.innerHTML = lastHtml;
+      const audit = Array.isArray(data.recent_audit) ? data.recent_audit : (Array.isArray(data.audit) ? data.audit : []);
+      if (janitorAuditList) {
+        janitorAuditList.innerHTML = audit.slice(0, 5).map(function (e) {
+          const c = janitorCounts(e);
+          const ts = e.ts || e.timestamp || e.at || "";
+          return '<div style="font-size:11.5px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">'
+            + '<span class="hermes-pill' + (e.dry_run ? '' : ' ok') + '">' + (e.dry_run ? 'Dry Run' : 'Live') + '</span>'
+            + '<span style="color:var(--muted)">' + c.actions + ' action(s), ' + c.skipped + ' skipped'
+            + (e.elapsed_ms !== undefined && e.elapsed_ms !== null ? ' &middot; ' + esc(String(e.elapsed_ms)) + ' ms' : '')
+            + (ts ? ' &middot; ' + esc(String(ts)) : '') + '</span></div>';
+        }).join("") || '<div style="font-size:11.5px;color:var(--muted)">No janitor audit entries yet.</div>';
+      }
+    }
+
+    function renderJanitorRunResult(res) {
+      res = res || {};
+      if (!janitorPreviewBox) return;
+      const c = janitorCounts(res);
+      let html = '<div style="font-weight:600;margin-bottom:4px">' + (res.dry_run ? 'Dry Run Preview' : 'Live Run Result') + '</div>';
+      let meta = c.actions + ' action(s), ' + c.skipped + ' skipped';
+      const wtRaw = res.worktrees_report !== undefined ? res.worktrees_report : (res.summary && res.summary.worktrees_reported);
+      if (wtRaw !== undefined) meta += ' &middot; ' + (Array.isArray(wtRaw) ? wtRaw.length : Number(wtRaw) || 0) + ' worktree(s) reported';
+      const budget = res.budget || {};
+      const bUsed = budget.used !== undefined ? budget.used : res.budget_used;
+      const bLimit = budget.limit !== undefined ? budget.limit : res.budget_limit;
+      if (bUsed !== undefined || bLimit !== undefined) meta += ' &middot; budget ' + esc(String(bUsed !== undefined ? bUsed : '?')) + '/' + esc(String(bLimit !== undefined ? bLimit : '?'));
+      html += '<div style="color:var(--muted)">' + meta + '</div>';
+      const samples = Array.isArray(res.actions) ? res.actions : [];
+      if (samples.length) {
+        html += '<div style="margin-top:4px;font-family:var(--mono);font-size:11px">'
+          + samples.slice(0, 8).map(function (it) {
+            if (typeof it === 'string') return '<div>' + esc(it) + '</div>';
+            if (it && typeof it === 'object') {
+              const kind = it.action || it.kind || it.phase || '';
+              const target = it.thread_id || it.bead_id || it.path || it.id || it.surface_id || '';
+              return '<div>' + esc(String(kind)) + (target ? ' &mdash; ' + esc(String(target)) : '') + '</div>';
+            }
+            return '<div>' + esc(String(it)) + '</div>';
+          }).join("") + '</div>';
+      }
+      let reasons = res.skipped_by_reason;
+      if (!reasons && Array.isArray(res.skipped) && res.skipped.length) {
+        reasons = {};
+        res.skipped.forEach(function (item) {
+          const r = (item && item.reason) ? String(item.reason) : 'unknown';
+          reasons[r] = (reasons[r] || 0) + 1;
+        });
+      }
+      if (reasons && typeof reasons === 'object') {
+        const entries = Object.keys(reasons).map(function (k) { return [k, reasons[k]]; });
+        if (entries.length) {
+          html += '<div style="margin-top:4px;color:var(--muted);font-size:11px">Skipped: '
+            + entries.map(function (e) { return esc(String(e[0])) + ' (' + esc(String(e[1])) + ')'; }).join(', ') + '</div>';
+        }
+      }
+      janitorPreviewBox.innerHTML = html;
+      janitorPreviewBox.style.display = 'block';
+    }
+
+    async function fetchJanitorStatus() {
+      try {
+        const res = await fetch("/api/janitor/status?limit=10");
+        if (!res.ok) return;
+        const data = await res.json().catch(function () { return {}; });
+        renderJanitorStatus(data);
+      } catch (_) {}
+    }
+
+    if (janitorDryRunBtn) {
+      janitorDryRunBtn.addEventListener("click", async function () {
+        janitorDryRunBtn.disabled = true;
+        try {
+          const res = await fetch("/api/janitor/run", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ dry_run: true }),
+          });
+          const data = await res.json().catch(function () { return {}; });
+          if (!res.ok) janitorShowError(janitorErrMsg(data, "Janitor dry run failed"));
+          else { janitorShowError(""); renderJanitorRunResult(data); }
+          await fetchJanitorStatus();
+          await fetchSchedules();
+        } catch (_) {
+          janitorShowError("Janitor dry run request failed");
+        } finally {
+          janitorDryRunBtn.disabled = false;
+        }
+      });
+    }
+
+    if (janitorRunNowBtn) {
+      janitorRunNowBtn.addEventListener("click", async function () {
+        if (!confirm("Run the Safe Janitor now? This performs a live cleanup pass using the current settings.")) return;
+        janitorRunNowBtn.disabled = true;
+        try {
+          const res = await fetch("/api/janitor/run", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ dry_run: false }),
+          });
+          const data = await res.json().catch(function () { return {}; });
+          if (!res.ok) janitorShowError(janitorErrMsg(data, "Janitor run failed"));
+          else { janitorShowError(""); renderJanitorRunResult(data); }
+          await fetchJanitorStatus();
+          await fetchSchedules();
+        } catch (_) {
+          janitorShowError("Janitor run request failed");
+        } finally {
+          janitorRunNowBtn.disabled = false;
+        }
+      });
+    }
+
+    if (janitorToggleBtn) {
+      janitorToggleBtn.addEventListener("click", async function () {
+        janitorToggleBtn.disabled = true;
+        try {
+          const res = await fetch("/api/janitor/config", {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ enabled: !janitorEnabled }),
+          });
+          const data = await res.json().catch(function () { return {}; });
+          if (!res.ok) janitorShowError(janitorErrMsg(data, "Could not change the janitor schedule state"));
+          else janitorShowError("");
+          await fetchJanitorStatus();
+          await fetchSchedules();
+        } catch (_) {
+          janitorShowError("Janitor toggle request failed");
+        } finally {
+          janitorToggleBtn.disabled = false;
+        }
+      });
+    }
+
+    if (janitorSaveConfigBtn) {
+      janitorSaveConfigBtn.addEventListener("click", async function () {
+        janitorShowError("");
+        const body = {};
+        const cronVal = janitorCronInput ? janitorCronInput.value.trim() : "";
+        if (cronVal) body.cron = cronVal;
+        const idleVal = janitorMinIdleInput ? janitorMinIdleInput.value.trim() : "";
+        if (idleVal !== "" && isFinite(Number(idleVal))) body.min_idle_hours = Number(idleVal);
+        const beadVal = janitorMinBeadDaysInput ? janitorMinBeadDaysInput.value.trim() : "";
+        if (beadVal !== "" && isFinite(Number(beadVal))) body.min_closed_bead_days = Number(beadVal);
+        const maxVal = janitorMaxItemsInput ? janitorMaxItemsInput.value.trim() : "";
+        if (maxVal !== "" && isFinite(Number(maxVal))) body.max_items_per_tick = Number(maxVal);
+        if (janitorDryRunDefaultChk) body.dry_run_default = !!janitorDryRunDefaultChk.checked;
+        if (janitorPruneWorktreesChk) body.prune_merged_worktrees = !!janitorPruneWorktreesChk.checked;
+        janitorSaveConfigBtn.disabled = true;
+        try {
+          const res = await fetch("/api/janitor/config", {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+          });
+          const data = await res.json().catch(function () { return {}; });
+          if (!res.ok) janitorShowError(janitorErrMsg(data, "Could not save janitor settings"));
+          else {
+            await fetchJanitorStatus();
+            await fetchSchedules();
+          }
+        } catch (_) {
+          janitorShowError("Janitor save request failed");
+        } finally {
+          janitorSaveConfigBtn.disabled = false;
+        }
+      });
+    }
+
+    fetchJanitorStatus();
+    if (refreshSchedBtn) refreshSchedBtn.addEventListener("click", function () { fetchJanitorStatus(); });
+    window._fetchJanitorStatus = fetchJanitorStatus;
 
     /* --- 3. Bounded Memory (USER.md + MEMORY.md) & Skill Curator --- */
     const userMemEd = document.getElementById("userMemEditor");

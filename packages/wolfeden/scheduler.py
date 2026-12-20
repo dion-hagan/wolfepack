@@ -24,7 +24,7 @@ from typing import Any, Callable
 DEFAULT_SCHEDULES_PATH = pathlib.Path.home() / ".claude" / "wolfeden-schedules.json"
 MAX_RUN_HISTORY = 25
 ALLOWED_TRIGGER_ON = ("nonzero", "output", "always")
-ALLOWED_ACTION_TYPES = ("run_pup", "command", "reply_thread")
+ALLOWED_ACTION_TYPES = ("run_pup", "command", "reply_thread", "janitor")
 
 CRON_ALIASES = {
     "@hourly": "0 * * * *",
@@ -264,11 +264,13 @@ class CronScheduler:
         store_path: pathlib.Path | str | None = None,
         *,
         action_runner: Callable[[dict[str, Any], str], dict[str, Any]] | None = None,
+        janitor_runner: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
         on_event: Callable[[str, dict[str, Any]], None] | None = None,
         tick_seconds: float = 15.0,
     ):
         self.store_path = pathlib.Path(store_path) if store_path else default_schedules_path()
         self.action_runner = action_runner
+        self.janitor_runner = janitor_runner
         self.on_event = on_event
         self.tick_seconds = max(1.0, float(tick_seconds))
         self._lock = threading.RLock()
@@ -340,6 +342,7 @@ class CronScheduler:
             "name": name[:120],
             "cron": CRON_ALIASES.get(cron_expr.lower(), cron_expr),
             "enabled": bool(payload.get("enabled", True)),
+            "builtin": bool(payload.get("builtin", False)),
             "cwd": str(payload.get("cwd") or "").strip(),
             "check_cmd": str(payload.get("check_cmd") or "").strip(),
             "trigger_on": trigger_on,
@@ -363,6 +366,54 @@ class CronScheduler:
         with self._lock:
             items = self._load_all()
             items.insert(0, rec)
+            self._save_all(items)
+            return self._enrich(rec)
+
+    def ensure_builtin_schedule(self, schedule_id: str, defaults: dict[str, Any]) -> dict[str, Any]:
+        sid = _safe_id(schedule_id)
+        with self._lock:
+            items = self._load_all()
+            for it in items:
+                if it.get("id") == sid:
+                    if not it.get("builtin"):
+                        it["builtin"] = True
+                        self._save_all(items)
+                    return self._enrich(it)
+            cron_expr = str(defaults.get("cron") or "15 */6 * * *").strip()
+            parse_cron(cron_expr)
+            action_type = str(defaults.get("action_type") or "janitor").strip().lower()
+            if action_type not in ALLOWED_ACTION_TYPES:
+                raise ValueError(f"action_type must be one of {ALLOWED_ACTION_TYPES}")
+            trigger_on = str(defaults.get("trigger_on") or "always").strip().lower()
+            if trigger_on not in ALLOWED_TRIGGER_ON:
+                raise ValueError(f"trigger_on must be one of {ALLOWED_TRIGGER_ON}")
+            now = _utc_now_iso()
+            rec: dict[str, Any] = {
+                "id": sid,
+                "name": str(defaults.get("name") or "Built-in Schedule").strip()[:120],
+                "cron": CRON_ALIASES.get(cron_expr.lower(), cron_expr),
+                "enabled": bool(defaults.get("enabled", False)),
+                "builtin": True,
+                "cwd": str(defaults.get("cwd") or "").strip(),
+                "check_cmd": str(defaults.get("check_cmd") or "").strip(),
+                "trigger_on": trigger_on,
+                "action_type": action_type,
+                "model": str(defaults.get("model") or "").strip(),
+                "prompt": str(defaults.get("prompt") or "").strip(),
+                "action_cmd": str(defaults.get("action_cmd") or "").strip(),
+                "target_session_id": str(defaults.get("target_session_id") or "").strip(),
+                "timeout_sec": max(5, min(int(defaults.get("timeout_sec") or 60), 600)),
+                "created_at": now,
+                "updated_at": now,
+                "last_run_at": None,
+                "last_status": None,
+                "last_summary": "",
+                "last_minute_key": "",
+                "zero_token_skips": 0,
+                "triggered_runs": 0,
+                "runs": [],
+            }
+            items.append(rec)
             self._save_all(items)
             return self._enrich(rec)
 
@@ -422,9 +473,16 @@ class CronScheduler:
         sid = _safe_id(schedule_id)
         with self._lock:
             items = self._load_all()
-            kept = [it for it in items if it.get("id") != sid]
-            if len(kept) == len(items):
+            target = None
+            for it in items:
+                if it.get("id") == sid:
+                    target = it
+                    break
+            if target is None:
                 raise LookupError(f"Schedule {sid} not found")
+            if target.get("builtin"):
+                raise ValueError("Built-in schedule cannot be deleted; disable it instead.")
+            kept = [it for it in items if it.get("id") != sid]
             self._save_all(kept)
             return True
 
@@ -500,6 +558,11 @@ class CronScheduler:
                 status = "ok" if res["ok"] else "error"
                 summary = (res["output"] or f"Exit code {res['returncode']}")[:300]
                 extra = {"returncode": res["returncode"], "output": res["output"][-1500:]}
+            elif action_type == "janitor" and self.janitor_runner is not None:
+                res = self.janitor_runner(sched_for_run) or {}
+                status = "ok" if res.get("ok", True) else "error"
+                summary = str(res.get("summary") or res.get("error") or "Janitor tick completed")[:300]
+                extra = {k: v for k, v in res.items() if k in ("run_id", "dry_run", "error")}
             elif self.action_runner is not None:
                 res = self.action_runner(sched_for_run, check_output) or {}
                 status = "ok" if res.get("ok", True) else "error"
