@@ -34,6 +34,11 @@ DEFAULT_TASKS_LOG_DIR = pathlib.Path.home() / ".claude" / "wolfeden-tasks"
 # older output is evicted and the task's ``truncated`` flag flips to True.
 MAX_RING_BYTES = 256 * 1024
 MAX_RING_LINES = 2000
+# Hard cap on child output bytes written to a single task's on-disk log before
+# the task is marked failed/truncated and its process tree is terminated
+# (overrideable via WOLFEPACK_BG_TASK_MAX_LOG_BYTES or manager max_log_bytes).
+MAX_LOG_BYTES = 5 * 1024 * 1024
+MIN_LOG_BYTES = 256
 # Terminal tasks beyond this count are pruned oldest-first from memory.
 MAX_TASKS = 500
 DEFAULT_ONESHOT_TIMEOUT_S = 3600
@@ -60,6 +65,33 @@ def default_tasks_log_dir() -> pathlib.Path:
     if override:
         return pathlib.Path(override).expanduser()
     return DEFAULT_TASKS_LOG_DIR
+
+
+def default_max_log_bytes() -> int:
+    """Max output bytes per task log: ``WOLFEPACK_BG_TASK_MAX_LOG_BYTES`` or ``MAX_LOG_BYTES``."""
+    raw = os.environ.get("WOLFEPACK_BG_TASK_MAX_LOG_BYTES", "").strip()
+    if raw:
+        try:
+            val = int(raw)
+        except ValueError:
+            val = 0
+        if val > 0:
+            return max(MIN_LOG_BYTES, val)
+    return MAX_LOG_BYTES
+
+
+def _validate_max_log_bytes(raw: Any, *, manager_cap: int, is_human: bool) -> int:
+    """Validate an optional per-task ``max_log_bytes`` override."""
+    if raw is None:
+        return manager_cap
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        raise TaskError(400, "bad_request", "max_log_bytes must be a positive integer")
+    if raw <= 0:
+        raise TaskError(400, "bad_request", "max_log_bytes must be > 0")
+    val = max(MIN_LOG_BYTES, int(raw))
+    if not is_human:
+        return min(val, manager_cap)
+    return val
 
 
 def _utc_now_iso() -> str:
@@ -549,10 +581,28 @@ def _terminate_process_tree(proc: subprocess.Popen | None) -> None:
         pass
 
 
+def _build_spawn_env(base_env: dict[str, str] | None = None) -> dict[str, str]:
+    """Build subprocess env for headless tasks without breaking caller overrides.
+
+    Sets ``PYTHON_BASIC_REPL=1`` so Python 3.13+ never initializes
+    ``_pyrepl/windows_console.py`` under ``CREATE_NO_WINDOW`` (which otherwise
+    spins on ``OSError: [WinError 123]``), and defaults ``PYTHONUTF8=1``.
+    """
+    env = dict(os.environ if base_env is None else base_env)
+    env.setdefault("PYTHON_BASIC_REPL", "1")
+    env.setdefault("PYTHONUTF8", "1")
+    return env
+
+
 def _spawn_process(
-    command: Any, is_shell: bool, cwd: str, keep_on_server_restart: bool
+    command: Any,
+    is_shell: bool,
+    cwd: str,
+    keep_on_server_restart: bool,
+    *,
+    env: dict[str, str] | None = None,
 ) -> subprocess.Popen:
-    """Spawn the task process with merged stdout/stderr and group isolation."""
+    """Spawn the task process with merged stdout/stderr, DEVNULL stdin and group isolation."""
     kwargs: dict[str, Any] = {}
     if os.name == "nt":
         # CREATE_NO_WINDOW keeps the task from flashing a console window. It
@@ -574,6 +624,7 @@ def _spawn_process(
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         stdin=subprocess.DEVNULL,
+        env=_build_spawn_env(env),
         bufsize=1,
         text=True,
         encoding="utf-8",
@@ -617,6 +668,9 @@ def _format_done_message(rec: dict[str, Any]) -> str:
     duration = rec.get("duration_s")
     if duration is not None:
         lines.append("- Duration: %ss" % duration)
+    error = str(rec.get("error") or "").strip()
+    if error:
+        lines.append("- Error: %s" % _clip(error, 200))
     ring = rec.get("ring")
     if ring is not None:
         try:
@@ -626,7 +680,10 @@ def _format_done_message(rec: dict[str, Any]) -> str:
         text = str(text or "").strip()
         if text:
             lines.append("- Tail output:")
-            lines.append(_clip(text, _DONE_TAIL_CLIP))
+            if len(text) > _DONE_TAIL_CLIP:
+                lines.append("…" + text[-(_DONE_TAIL_CLIP - 1) :])
+            else:
+                lines.append(text)
     return "\n".join(lines)
 
 
@@ -648,10 +705,17 @@ class BackgroundTaskManager:
         log_dir: pathlib.Path | str | None = None,
         wake_fn: WakeFn | None = None,
         on_event: OnEventFn | None = None,
+        max_log_bytes: int | None = None,
     ) -> None:
         self.log_dir = pathlib.Path(log_dir) if log_dir else default_tasks_log_dir()
         self._wake_fn = wake_fn
         self._on_event = on_event
+        if max_log_bytes is not None:
+            if isinstance(max_log_bytes, bool) or int(max_log_bytes) <= 0:
+                raise ValueError("max_log_bytes must be a positive integer")
+            self._max_log_bytes_override: int | None = max(MIN_LOG_BYTES, int(max_log_bytes))
+        else:
+            self._max_log_bytes_override = None
         self._lock = threading.RLock()
         # task_id -> internal record. Insertion order is creation order, which
         # the prune path relies on ("oldest terminal first").
@@ -660,6 +724,12 @@ class BackgroundTaskManager:
         self._subscribers: dict[str, list[queue.Queue]] = {}
         self._seq_counter = 0
         self._ensure_log_dir()
+
+    @property
+    def max_log_bytes(self) -> int:
+        if self._max_log_bytes_override is not None:
+            return self._max_log_bytes_override
+        return default_max_log_bytes()
 
     # --- internals: infrastructure ------------------------------------------------
 
@@ -676,16 +746,20 @@ class BackgroundTaskManager:
                 if tid not in self._tasks:
                     return tid
 
-    def _write_log(self, rec: dict[str, Any], text: str) -> None:
+    def _write_log(self, rec: dict[str, Any], text: str, *, count_bytes: bool = False) -> int:
         """Best-effort append to ``<log_dir>/<task_id>.log``; never fails a task."""
+        nbytes = len(text.encode("utf-8", errors="replace")) if text else 0
         path = rec.get("log_path")
-        if not path:
-            return
-        try:
-            with open(path, "a", encoding="utf-8", newline="") as fh:
-                fh.write(text)
-        except OSError:
-            pass
+        if path:
+            try:
+                with open(path, "a", encoding="utf-8", newline="") as fh:
+                    fh.write(text)
+            except OSError:
+                pass
+        if count_bytes and nbytes:
+            with self._lock:
+                rec["log_bytes_written"] = int(rec.get("log_bytes_written") or 0) + nbytes
+        return nbytes
 
     def _emit_event(self, event_name: str, payload: dict[str, Any], *, srv: Any = None) -> None:
         """Publish one SSE event via the on_event override or the server hub."""
@@ -779,7 +853,11 @@ class BackgroundTaskManager:
             "match_notify_count": int(rec.get("match_notify_count") or 0),
             "total_bytes": ring.total_bytes if ring is not None else 0,
             "total_lines": ring.total_lines if ring is not None else 0,
-            "truncated": bool(ring.truncated) if ring is not None else False,
+            "truncated": bool((ring is not None and ring.truncated) or rec.get("log_truncated")),
+            "log_truncated": bool(rec.get("log_truncated")),
+            "log_bytes": int(rec.get("log_bytes_written") or 0),
+            "max_log_bytes": int(rec.get("max_log_bytes") or self.max_log_bytes),
+            "error": rec.get("error") or None,
             "log_path": rec.get("log_path") or None,
         }
 
@@ -1068,11 +1146,17 @@ class BackgroundTaskManager:
         label = _validate_label(payload.get("label"))
         health_url = _validate_health_url(payload.get("health_url"))
         ready_regex_src, ready_regex = _validate_regex(payload.get("ready_regex"), "ready_regex")
+        task_max_log_bytes = _validate_max_log_bytes(
+            payload.get("max_log_bytes"),
+            manager_cap=self.max_log_bytes,
+            is_human=(caller_kind == "human"),
+        )
 
         task_id = self._new_task_id()
         now_iso = _utc_now_iso()
         rec: dict[str, Any] = {
             "task_id": task_id,
+            "pid": None,
             "owner_thread_id": owner_thread_id,
             "project_id": project_id,
             "cwd": cwd,
@@ -1098,6 +1182,10 @@ class BackgroundTaskManager:
             "exit_code": None,
             "match_notify_count": 0,
             "last_match_notify_mono": None,
+            "max_log_bytes": task_max_log_bytes,
+            "log_bytes_written": 0,
+            "log_truncated": False,
+            "error": None,
             "ring": _OutputRing(),
             "proc": None,
             "_thread": None,
@@ -1115,11 +1203,13 @@ class BackgroundTaskManager:
             raise TaskError(500, "spawn_failed", str(exc)) from exc
 
         rec["proc"] = proc
+        rec["pid"] = getattr(proc, "pid", None)
         rec["started_at"] = _utc_now_iso()
         self._ensure_log_dir()
         self._write_log(
             rec,
             "[bg_tasks] %s started cwd=%s command=%s\n" % (task_id, cwd, _command_to_string(command)),
+            count_bytes=False,
         )
 
         timer: threading.Timer | None = None
@@ -1160,15 +1250,22 @@ class BackgroundTaskManager:
         if rec is None:
             return
         stream = None
+        cap = int(rec.get("max_log_bytes") or self.max_log_bytes)
+        read_chunk_limit = max(MIN_LOG_BYTES, min(65536, cap))
         try:
             proc = rec.get("proc")
             stream = proc.stdout if proc is not None else None
             if stream is not None:
-                for line in stream:
+                while True:
+                    line = stream.readline(read_chunk_limit)
+                    if not line:
+                        break
                     try:
-                        self._handle_line(rec, line)
+                        exceeded = self._handle_line(rec, line)
                     except Exception:
-                        pass
+                        exceeded = False
+                    if exceeded:
+                        break
         except Exception:
             pass
         finally:
@@ -1189,9 +1286,60 @@ class BackgroundTaskManager:
             except Exception:
                 pass
 
-    def _handle_line(self, rec: dict[str, Any], line: str) -> None:
-        """Capture one output line: ring + subscriber fan-out under the manager lock."""
+    def _handle_runaway_cap(self, rec: dict[str, Any], max_log_bytes: int) -> None:
+        """Append a bounded truncation notice and terminate a runaway child tree."""
         task_id = rec.get("task_id")
+        notice = (
+            "[wolfeden] log output cap exceeded (%d bytes) "
+            + chr(0x2014)
+            + " terminating runaway task\n"
+        ) % max_log_bytes
+        with self._lock:
+            ring = rec.get("ring")
+            if ring is not None:
+                start_off, end_off = ring.append(notice)
+            else:
+                start_off, end_off = 0, 0
+            subs = list(self._subscribers.get(task_id) or ())
+            chunk = {
+                "type": "chunk",
+                "task_id": task_id,
+                "text": notice,
+                "offset": start_off,
+                "next_offset": end_off,
+            }
+            for q in subs:
+                _safe_put(q, chunk)
+        self._write_log(rec, notice, count_bytes=False)
+        _terminate_process_tree(rec.get("proc"))
+
+    def _handle_line(self, rec: dict[str, Any], line: str) -> bool:
+        """Capture one output line; returns True if the runaway log cap tripped."""
+        task_id = rec.get("task_id")
+        line_bytes = len(line.encode("utf-8", errors="replace"))
+        max_log_bytes = int(rec.get("max_log_bytes") or self.max_log_bytes)
+        with self._lock:
+            if rec.get("log_truncated"):
+                return True
+            cur_bytes = int(rec.get("log_bytes_written") or 0)
+            if max_log_bytes > 0 and (cur_bytes + line_bytes) > max_log_bytes:
+                rec["log_truncated"] = True
+                rec["error"] = (
+                    "log_output_cap_exceeded: output exceeded %d bytes" % max_log_bytes
+                )
+                timer = rec.pop("_timer", None)
+                if timer is not None:
+                    try:
+                        timer.cancel()
+                    except Exception:
+                        pass
+                exceeded = True
+            else:
+                exceeded = False
+        if exceeded:
+            self._handle_runaway_cap(rec, max_log_bytes)
+            return True
+
         with self._lock:
             ring = rec.get("ring")
             if ring is not None:
@@ -1215,8 +1363,9 @@ class BackgroundTaskManager:
                         rec["ready"] = True
                 except Exception:
                     pass
-        self._write_log(rec, line)
+        self._write_log(rec, line, count_bytes=True)
         self._maybe_notify_match(rec, line)
+        return False
 
     def _maybe_notify_match(self, rec: dict[str, Any], line: str) -> None:
         """Debounced ``[Background Task Match]`` wake when the regex hits a line."""
@@ -1252,7 +1401,14 @@ class BackgroundTaskManager:
         exit_code: int | None = None
         try:
             if proc is not None:
-                exit_code = proc.wait()
+                if rec.get("log_truncated"):
+                    try:
+                        exit_code = proc.wait(timeout=5.0)
+                    except subprocess.TimeoutExpired:
+                        _terminate_process_tree(proc)
+                        exit_code = proc.poll()
+                else:
+                    exit_code = proc.wait()
         except Exception:
             try:
                 exit_code = proc.poll() if proc is not None else None
@@ -1261,7 +1417,7 @@ class BackgroundTaskManager:
         with self._lock:
             rec["exit_code"] = exit_code
             if rec.get("status") == "running":
-                rec["status"] = "done" if exit_code == 0 else "failed"
+                rec["status"] = "failed" if (rec.get("log_truncated") or exit_code != 0) else "done"
             timer = rec.pop("_timer", None)
             if timer is not None:
                 try:
@@ -1279,6 +1435,7 @@ class BackgroundTaskManager:
             rec,
             "[bg_tasks] %s finished status=%s exit_code=%s duration_s=%s\n"
             % (rec.get("task_id"), status, exit_code, rec.get("duration_s")),
+            count_bytes=False,
         )
         for q in subs:
             _safe_put(q, {"type": "done", "task": snapshot})
@@ -1312,7 +1469,7 @@ class BackgroundTaskManager:
                     pass
         _terminate_process_tree(rec.get("proc"))
         thread = rec.get("_thread")
-        if thread is not None and thread.is_alive():
+        if thread is not None and thread.is_alive() and thread is not threading.current_thread():
             try:
                 thread.join(timeout=2.0)
             except Exception:
@@ -1427,6 +1584,7 @@ class BackgroundTaskManager:
                     text, next_off, truncated = ring.tail_lines(limit)
             else:
                 text, next_off, truncated = "", 0, False
+            truncated = bool(truncated or rec.get("log_truncated"))
         return {
             "task": snapshot,
             "output": text,
@@ -1462,6 +1620,7 @@ class BackgroundTaskManager:
                     initial, next_off, truncated = ring.read_from_offset(0)
             else:
                 initial, next_off, truncated = "", 0, False
+            truncated = bool(truncated or live.get("log_truncated"))
             snapshot = self._snapshot(live)
 
         def _unsubscribe() -> None:
@@ -1516,6 +1675,8 @@ __all__ = [
     "DEFAULT_TASKS_LOG_DIR",
     "MAX_RING_BYTES",
     "MAX_RING_LINES",
+    "MAX_LOG_BYTES",
+    "MIN_LOG_BYTES",
     "MAX_TASKS",
     "DEFAULT_ONESHOT_TIMEOUT_S",
     "MAX_TIMEOUT_S",
@@ -1529,4 +1690,5 @@ __all__ = [
     "TaskNotFound",
     "BackgroundTaskManager",
     "default_tasks_log_dir",
+    "default_max_log_bytes",
 ]

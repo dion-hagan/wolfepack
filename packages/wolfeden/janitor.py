@@ -54,9 +54,22 @@ except ImportError:  # pragma: no cover
 parse_cron: Callable[[str], Any] | None = getattr(_scheduler, "parse_cron", None)
 CRON_ALIASES: dict[str, str] = dict(getattr(_scheduler, "CRON_ALIASES", {}) or {})
 
+# Optional sibling beads_store import used only as a read-only fallback by the
+# initiatives audit phase when no ``list_beads_for_project`` adapter is supplied.
+_beads_store = None
+try:  # pragma: no cover - import shape depends on the host
+    import beads_store as _beads_store  # type: ignore
+except ImportError:  # pragma: no cover
+    try:
+        from . import beads_store as _beads_store  # type: ignore
+    except ImportError:
+        _beads_store = None
+
 DEFAULT_JANITOR_CONFIG_PATH = pathlib.Path.home() / ".claude" / "wolfeden-janitor.json"
 DEFAULT_JANITOR_AUDIT_PATH = pathlib.Path.home() / ".claude" / "wolfeden-janitor-audit.jsonl"
 JANITOR_SCHEDULE_ID = "builtin-janitor"
+MAX_INITIATIVE_AUDIT_SAMPLES = 25
+_ORPHAN_CHECK_STATUSES = frozenset({"open", "in_progress", "blocked"})
 
 
 def default_janitor_config_path() -> pathlib.Path:
@@ -767,7 +780,7 @@ class SafetyContext:
 # --- the service ------------------------------------------------------------------------
 
 class _Tick:
-    """Mutable state shared by the five janitor phases of one tick."""
+    """Mutable state shared by the janitor phases of one tick."""
 
     def __init__(
         self,
@@ -797,6 +810,16 @@ class _Tick:
             "skipped_fast_count": 0,
             "truncated": False,
             "truncated_reason": None,
+        }
+        self.initiatives_report: dict[str, Any] = {
+            "checked_projects": 0,
+            "skipped_projects": 0,
+            "orphaned_beads_count": 0,
+            "drifted_initiatives_count": 0,
+            "orphaned_beads": [],
+            "drifted_initiatives": [],
+            "samples_truncated": False,
+            "read_only": True,
         }
 
 
@@ -1296,6 +1319,7 @@ class JanitorService:
                 ("artifacts", self._phase_artifacts),
                 ("beads_links", self._phase_beads_links),
                 ("worktrees", self._phase_worktrees),
+                ("initiatives", self._phase_initiatives),
             ):
                 try:
                     phase(tick)
@@ -1305,6 +1329,19 @@ class JanitorService:
             elapsed_ms = round((finished - started) * 1000.0, 1)
             finished_iso = _utc_now_iso(finished)
             wt_scan = dict(tick.worktrees_stats)
+            init_audit: dict[str, Any] = {
+                "checked_projects": int(tick.initiatives_report.get("checked_projects", 0)),
+                "skipped_projects": int(tick.initiatives_report.get("skipped_projects", 0)),
+                "orphaned_beads_count": int(tick.initiatives_report.get("orphaned_beads_count", 0)),
+                "drifted_initiatives_count": int(tick.initiatives_report.get("drifted_initiatives_count", 0)),
+                "orphaned_beads": list(tick.initiatives_report.get("orphaned_beads") or ()),
+                "drifted_initiatives": list(tick.initiatives_report.get("drifted_initiatives") or ()),
+                "samples_truncated": bool(tick.initiatives_report.get("samples_truncated", False)),
+                "read_only": True,
+            }
+            phases_payload: dict[str, Any] = {
+                "initiatives": init_audit,
+            }
             any_truncated = bool(tick.budget.truncated or wt_scan["truncated"])
             summary: dict[str, Any] = {
                 "actions": len(tick.actions),
@@ -1314,6 +1351,10 @@ class JanitorService:
                 "worktrees_total": wt_scan["total_worktrees"],
                 "worktrees_truncated": wt_scan["truncated"],
                 "worktrees_scan": wt_scan,
+                "initiatives": init_audit,
+                "initiatives_checked_projects": init_audit["checked_projects"],
+                "orphaned_beads_count": init_audit["orphaned_beads_count"],
+                "drifted_initiatives_count": init_audit["drifted_initiatives_count"],
                 "budget_used": tick.budget.used,
                 "truncated": any_truncated,
                 "dry_run": effective_dry_run,
@@ -1343,6 +1384,8 @@ class JanitorService:
                 "finished_at": finished_iso,
                 "elapsed_ms": elapsed_ms,
                 "summary": summary,
+                "phases": phases_payload,
+                "initiatives": init_audit,
                 "truncated": any_truncated,
                 "budget": tick.budget.to_dict(),
                 "action_count": len(tick.actions),
@@ -1358,6 +1401,8 @@ class JanitorService:
                 "finished_at": finished_iso,
                 "elapsed_ms": elapsed_ms,
                 "summary": summary,
+                "phases": phases_payload,
+                "initiatives": init_audit,
                 "truncated": any_truncated,
                 "actions": tick.actions,
                 "skipped": tick.skipped,
@@ -2223,9 +2268,305 @@ class JanitorService:
             "truncated_reason": truncated_reason,
         }
 
+    # -- phase 6: initiatives hygiene audit (read-only) ----------------------------------------
 
-# Module-level helpers used by the worktrees phase (defined after the class so
-# the class body stays readable; resolved at call time).
+    def _load_beads_for_audit(
+        self, safety: SafetyContext, pid: str, cwd: Any
+    ) -> dict[str, dict[str, Any]] | None:
+        """Load project beads read-only for the initiatives audit; None if unavailable."""
+        if not cwd:
+            return None
+        if self._adapter("list_beads_for_project") is not None:
+            return self._beads_for_project(safety, pid, cwd)
+        custom_loader = self._adapter("beads_loader")
+        if custom_loader is not None:
+            raw = self._safe_call(custom_loader, None, cwd)
+            return _normalize_beads_map(raw)
+        # Fallback to sibling beads_store only when the project actually has a
+        # .beads/ directory so projects without Beads skip cleanly with zero
+        # subprocess overhead.
+        try:
+            beads_dir = pathlib.Path(str(cwd)) / ".beads"
+            if not beads_dir.is_dir():
+                return None
+        except (OSError, TypeError, ValueError):
+            return None
+        if _beads_store is None:
+            return None
+        try:
+            client = _beads_store.BeadsClient(allowed_roots=[str(cwd)])
+            res = client.list_beads(cwd)
+            if isinstance(res, dict) and res.get("ok"):
+                return _normalize_beads_map(res.get("beads"))
+        except Exception:
+            return None
+        return None
+
+    def _phase_initiatives(self, tick: _Tick) -> None:
+        """Read-only hygiene audit over project Beads & Initiatives (wp-4y0.2).
+
+        Runs on every tick (both ``dry_run=True`` and live runs) without
+        mutating Beads or consuming ``tick.budget``. Flags orphaned non-epic
+        Beads and drifted Initiative statuses with bounded sample lists.
+        """
+        projects = _extract_projects(self._safe_call(self._adapter("load_projects_state"), {}))
+        checked_projects = 0
+        skipped_projects = 0
+        orphaned_total = 0
+        drifted_total = 0
+        orphaned_samples: list[dict[str, Any]] = []
+        drifted_samples: list[dict[str, Any]] = []
+        samples_truncated = False
+        seen_cwds: set[str] = set()
+
+        for pid, rec in projects:
+            cwd = rec.get("root_cwd") or rec.get("cwd")
+            if not cwd:
+                skipped_projects += 1
+                continue
+            cwd_key = _norm_cwd_key(cwd)
+            if cwd_key and cwd_key in seen_cwds:
+                continue
+            if cwd_key:
+                seen_cwds.add(cwd_key)
+            pid_key = pid or str(rec.get("slug") or rec.get("name") or cwd_key or "project")
+            beads = self._load_beads_for_audit(tick.safety, pid_key, cwd)
+            if beads is None:
+                skipped_projects += 1
+                continue
+            checked_projects += 1
+            res = audit_project_initiatives(beads, project_id=pid_key)
+            proj_orphans = res["orphaned_beads"]
+            proj_drifted = res["drifted_initiatives"]
+            orphaned_total += len(proj_orphans)
+            drifted_total += len(proj_drifted)
+            rem_orphans = MAX_INITIATIVE_AUDIT_SAMPLES - len(orphaned_samples)
+            if rem_orphans > 0:
+                orphaned_samples.extend(proj_orphans[:rem_orphans])
+            if len(proj_orphans) > max(0, rem_orphans):
+                samples_truncated = True
+            rem_drifted = MAX_INITIATIVE_AUDIT_SAMPLES - len(drifted_samples)
+            if rem_drifted > 0:
+                drifted_samples.extend(proj_drifted[:rem_drifted])
+            if len(proj_drifted) > max(0, rem_drifted):
+                samples_truncated = True
+
+        tick.initiatives_report = {
+            "checked_projects": checked_projects,
+            "skipped_projects": skipped_projects,
+            "orphaned_beads_count": orphaned_total,
+            "drifted_initiatives_count": drifted_total,
+            "orphaned_beads": orphaned_samples,
+            "drifted_initiatives": drifted_samples,
+            "samples_truncated": samples_truncated,
+            "read_only": True,
+        }
+
+
+# Module-level helpers used by the initiatives & worktrees phases (defined
+# after the class so the class body stays readable; resolved at call time).
+
+
+def _normalize_beads_map(raw: Any) -> dict[str, dict[str, Any]] | None:
+    """Normalize a list or dict of Bead records into ``{bead_id: record}``."""
+    if isinstance(raw, list):
+        out: dict[str, dict[str, Any]] = {}
+        for rec in raw:
+            if isinstance(rec, dict):
+                bid = str(rec.get("id") or rec.get("bead_id") or "").strip()
+                if bid:
+                    out[bid] = rec
+        return out
+    if isinstance(raw, dict):
+        out = {}
+        for key, rec in raw.items():
+            if isinstance(rec, dict):
+                bid = str(rec.get("id") or rec.get("bead_id") or key or "").strip()
+                if bid:
+                    out[bid] = rec
+        return out
+    return None
+
+
+def _bead_issue_type(bead: dict[str, Any]) -> str:
+    return str(bead.get("issue_type") or bead.get("type") or "task").strip().lower() or "task"
+
+
+def _bead_labels_lower(bead: dict[str, Any]) -> list[str]:
+    raw = bead.get("labels")
+    if not isinstance(raw, (list, tuple, set, frozenset)):
+        return []
+    out: list[str] = []
+    for item in raw:
+        if isinstance(item, str):
+            tok = item.strip().lower()
+            if tok:
+                out.append(tok)
+    return out
+
+
+def _is_initiative_bead(bead: dict[str, Any]) -> bool:
+    """True when ``bead`` is an Initiative (``issue_type == 'epic'`` or ``initiative`` label)."""
+    if _bead_issue_type(bead) == "epic":
+        return True
+    return "initiative" in _bead_labels_lower(bead)
+
+
+def _extract_initiative_slug(bead: dict[str, Any]) -> str | None:
+    for tok in _bead_labels_lower(bead):
+        if tok.startswith("initiative:"):
+            slug = tok[len("initiative:"):].strip()
+            if slug:
+                return slug
+    return None
+
+
+def _extract_bead_parent_id(bead: dict[str, Any], bid: str) -> str | None:
+    """Best-effort parent/epic id from direct fields or ``parent-child`` dependencies."""
+    for key in ("parent", "parent_id", "epic_id"):
+        val = bead.get(key)
+        if isinstance(val, str) and val.strip():
+            cand = val.strip()
+            if cand != bid:
+                return cand
+    deps = bead.get("dependencies")
+    if isinstance(deps, list):
+        for item in deps:
+            if not isinstance(item, dict):
+                continue
+            kind = str(item.get("type") or item.get("dependency_type") or "").strip().lower()
+            if kind != "parent-child":
+                continue
+            for dep_key in ("depends_on_id", "id", "target"):
+                val = item.get(dep_key)
+                if isinstance(val, str) and val.strip():
+                    cand = val.strip()
+                    if cand != bid:
+                        return cand
+    return None
+
+
+def audit_project_initiatives(
+    beads: dict[str, dict[str, Any]] | list[dict[str, Any]],
+    *,
+    project_id: str = "",
+) -> dict[str, Any]:
+    """Audit one project's Beads for orphaned non-epics and drifted Initiatives.
+
+    Pure read-only helper: returns ``orphaned_beads`` and ``drifted_initiatives``
+    in deterministic bead-id order.
+    """
+    by_id = _normalize_beads_map(beads) or {}
+    sorted_ids = sorted(by_id.keys())
+
+    initiative_ids: set[str] = set()
+    epic_by_slug: dict[str, str] = {}
+    for bid in sorted_ids:
+        bead = by_id[bid]
+        if _is_initiative_bead(bead):
+            initiative_ids.add(bid)
+            slug = _extract_initiative_slug(bead)
+            if slug:
+                epic_by_slug.setdefault(slug, bid)
+
+    direct_parent: dict[str, str | None] = {}
+    for bid in sorted_ids:
+        bead = by_id[bid]
+        parent = _extract_bead_parent_id(bead, bid)
+        if parent is None and bid not in initiative_ids:
+            slug = _extract_initiative_slug(bead)
+            if slug and slug in epic_by_slug:
+                parent = epic_by_slug[slug]
+        direct_parent[bid] = parent
+
+    def _nearest_initiative_ancestor(bid: str) -> str | None:
+        cur = direct_parent.get(bid)
+        visited: set[str] = {bid}
+        depth = 0
+        while cur and cur not in visited and depth < 8:
+            if cur in initiative_ids:
+                return cur
+            visited.add(cur)
+            cur = direct_parent.get(cur)
+            depth += 1
+        return None
+
+    orphaned_beads: list[dict[str, Any]] = []
+    children_by_epic: dict[str, list[tuple[str, dict[str, Any]]]] = {eid: [] for eid in initiative_ids}
+
+    for bid in sorted_ids:
+        bead = by_id[bid]
+        status = str(bead.get("status") or "").strip().lower()
+        is_init = bid in initiative_ids
+        parent = direct_parent.get(bid)
+        epic_anc = _nearest_initiative_ancestor(bid)
+        if epic_anc is not None and epic_anc != bid and epic_anc in children_by_epic:
+            children_by_epic[epic_anc].append((bid, bead))
+        if not is_init and status in _ORPHAN_CHECK_STATUSES and not parent and not epic_anc:
+            orphaned_beads.append({
+                "project_id": project_id,
+                "bead_id": bid,
+                "title": str(bead.get("title") or "")[:160],
+                "status": status,
+                "issue_type": _bead_issue_type(bead),
+                "priority": bead.get("priority"),
+                "reason": "missing_parent_initiative",
+            })
+
+    drifted_initiatives: list[dict[str, Any]] = []
+    for eid in sorted(initiative_ids):
+        epic = by_id[eid]
+        children = children_by_epic.get(eid) or []
+        if not children:
+            continue
+        epic_status = str(epic.get("status") or "").strip().lower()
+        children_total = len(children)
+        children_closed = 0
+        children_in_progress = 0
+        children_blocked = 0
+        children_open = 0
+        for _cid, child in children:
+            cst = str(child.get("status") or "").strip().lower()
+            if cst == "closed":
+                children_closed += 1
+            elif cst == "in_progress":
+                children_in_progress += 1
+            elif cst == "blocked":
+                children_blocked += 1
+            elif cst == "open":
+                children_open += 1
+        children_non_closed = children_total - children_closed
+        drift_reason: str | None = None
+        expected_status: str | None = None
+        if epic_status in ("open", "in_progress") and children_closed == children_total:
+            drift_reason = "all_children_closed"
+            expected_status = "closed"
+        elif epic_status == "closed" and children_non_closed >= 1:
+            drift_reason = "closed_with_open_children"
+            expected_status = "in_progress" if children_in_progress > 0 else "open"
+        elif epic_status == "open" and children_in_progress >= 1:
+            drift_reason = "open_with_in_progress_children"
+            expected_status = "in_progress"
+        if drift_reason is not None:
+            drifted_initiatives.append({
+                "project_id": project_id,
+                "bead_id": eid,
+                "title": str(epic.get("title") or "")[:160],
+                "current_status": epic_status,
+                "expected_status": expected_status,
+                "drift_reason": drift_reason,
+                "children_total": children_total,
+                "children_closed": children_closed,
+                "children_in_progress": children_in_progress,
+                "children_open": children_open,
+                "children_blocked": children_blocked,
+            })
+
+    return {
+        "orphaned_beads": orphaned_beads,
+        "drifted_initiatives": drifted_initiatives,
+    }
+
 
 _MAIN_REFS = ("main", "master", "origin/main", "origin/master")
 
