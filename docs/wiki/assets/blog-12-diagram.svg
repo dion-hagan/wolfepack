@@ -1,0 +1,107 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 472" role="img" aria-label="Comparison matrix contrasting IDE Copilots, Single-Vendor CLIs, DIY Multi-Terminal Swarms, and WolfeDen Command Post across six engineering dimensions: unit of work, model mix, cost control, visibility, safety fences, and setup fit">
+  <rect width="900" height="472" rx="16" fill="#181512"/>
+  <text x="450" y="34" text-anchor="middle" fill="#f3ece4" font-size="18" font-weight="700" font-family="system-ui, -apple-system, sans-serif">Where WolfeDen Sits in the Frontier Harness Landscape</text>
+  <text x="450" y="54" text-anchor="middle" fill="#a89d90" font-size="12" font-family="system-ui, -apple-system, sans-serif">WolfeDen does not replace Claude Code, Antigravity, or Codex — it commands them together as one multi-repo pack</text>
+
+  <!-- Table Frame -->
+  <rect x="24" y="72" width="852" height="332" rx="12" fill="#201c18" stroke="#3a332b" stroke-width="1.2"/>
+
+  <!-- Column Highlights: WolfeDen Column (Rightmost) -->
+  <rect x="658" y="73" width="217" height="330" rx="10" fill="#192522" stroke="#6bc48c" stroke-width="1.5"/>
+
+  <!-- Column Headers (y=72..120) -->
+  <line x1="24" y1="120" x2="876" y2="120" stroke="#3a332b" stroke-width="1.2"/>
+  <!-- Vertical Dividers -->
+  <line x1="166" y1="72" x2="166" y2="404" stroke="#2d2721" stroke-width="1"/>
+  <line x1="330" y1="72" x2="330" y2="404" stroke="#2d2721" stroke-width="1"/>
+  <line x1="494" y1="72" x2="494" y2="404" stroke="#2d2721" stroke-width="1"/>
+
+  <text x="38" y="100" fill="#a89d90" font-size="11" font-weight="700" font-family="ui-monospace, monospace">DIMENSION</text>
+
+  <text x="248" y="94" text-anchor="middle" fill="#f3ece4" font-size="12" font-weight="700" font-family="system-ui, -apple-system, sans-serif">IDE Copilots</text>
+  <text x="248" y="110" text-anchor="middle" fill="#a89d90" font-size="10" font-family="system-ui, -apple-system, sans-serif">Cursor · Windsurf · IDE Agents</text>
+
+  <text x="412" y="94" text-anchor="middle" fill="#f3ece4" font-size="12" font-weight="700" font-family="system-ui, -apple-system, sans-serif">Single-Vendor CLIs</text>
+  <text x="412" y="110" text-anchor="middle" fill="#a89d90" font-size="10" font-family="system-ui, -apple-system, sans-serif">Claude Code · Codex · Agy</text>
+
+  <text x="576" y="94" text-anchor="middle" fill="#f3ece4" font-size="12" font-weight="700" font-family="system-ui, -apple-system, sans-serif">DIY Multi-Terminal</text>
+  <text x="576" y="110" text-anchor="middle" fill="#a89d90" font-size="10" font-family="system-ui, -apple-system, sans-serif">tmux · Ad-hoc Worktrees</text>
+
+  <text x="766" y="94" text-anchor="middle" fill="#8ce0ab" font-size="12.5" font-weight="700" font-family="system-ui, -apple-system, sans-serif">WolfeDen Studio</text>
+  <text x="766" y="110" text-anchor="middle" fill="#64bdd6" font-size="10" font-weight="600" font-family="ui-monospace, monospace">COMMAND POST LAYER</text>
+
+  <!-- Row 1: Best Unit of Work (y=120..167) -->
+  <line x1="24" y1="167" x2="876" y2="167" stroke="#2d2721" stroke-width="1"/>
+  <text x="38" y="148" fill="#e89c52" font-size="11.5" font-weight="700" font-family="system-ui, -apple-system, sans-serif">Sweet Spot</text>
+  <text x="178" y="141" fill="#dfd5ca" font-size="10.5" font-family="system-ui, -apple-system, sans-serif">Interactive edits while</text>
+  <text x="178" y="156" fill="#a89d90" font-size="10" font-family="system-ui, -apple-system, sans-serif">hands stay on keyboard</text>
+  <text x="342" y="141" fill="#dfd5ca" font-size="10.5" font-family="system-ui, -apple-system, sans-serif">Deep solo feature or</text>
+  <text x="342" y="156" fill="#a89d90" font-size="10" font-family="system-ui, -apple-system, sans-serif">PR inside one repo</text>
+  <text x="506" y="141" fill="#dfd5ca" font-size="10.5" font-family="system-ui, -apple-system, sans-serif">2-4 parallel tasks with</text>
+  <text x="506" y="156" fill="#a89d90" font-size="10" font-family="system-ui, -apple-system, sans-serif">manual tab switching</text>
+  <text x="670" y="141" fill="#f3ece4" font-size="10.5" font-weight="600" font-family="system-ui, -apple-system, sans-serif">Parallel squads &amp; multi-repo</text>
+  <text x="670" y="156" fill="#8ce0ab" font-size="10" font-family="system-ui, -apple-system, sans-serif">campaigns + overnight sprints</text>
+
+  <!-- Row 2: Model & Provider Mix (y=167..214) -->
+  <line x1="24" y1="214" x2="876" y2="214" stroke="#2d2721" stroke-width="1"/>
+  <text x="38" y="195" fill="#e89c52" font-size="11.5" font-weight="700" font-family="system-ui, -apple-system, sans-serif">Provider Mix</text>
+  <text x="178" y="188" fill="#dfd5ca" font-size="10.5" font-family="system-ui, -apple-system, sans-serif">IDE model picker</text>
+  <text x="178" y="203" fill="#a89d90" font-size="10" font-family="system-ui, -apple-system, sans-serif">(single active thread)</text>
+  <text x="342" y="188" fill="#dfd5ca" font-size="10.5" font-family="system-ui, -apple-system, sans-serif">Locked to one vendor's</text>
+  <text x="342" y="203" fill="#a89d90" font-size="10" font-family="system-ui, -apple-system, sans-serif">runtime &amp; quota pool</text>
+  <text x="506" y="188" fill="#dfd5ca" font-size="10.5" font-family="system-ui, -apple-system, sans-serif">Any CLI per pane, but</text>
+  <text x="506" y="203" fill="#a89d90" font-size="10" font-family="system-ui, -apple-system, sans-serif">no shared skills or rules</text>
+  <text x="670" y="188" fill="#f3ece4" font-size="10.5" font-weight="600" font-family="system-ui, -apple-system, sans-serif">Claude + Gemini + Codex</text>
+  <text x="670" y="203" fill="#89d4ea" font-size="10" font-family="system-ui, -apple-system, sans-serif">+ OpenRouter + $0 local GPU</text>
+
+  <!-- Row 3: Quota & Cost Routing (y=214..261) -->
+  <line x1="24" y1="261" x2="876" y2="261" stroke="#2d2721" stroke-width="1"/>
+  <text x="38" y="242" fill="#e89c52" font-size="11.5" font-weight="700" font-family="system-ui, -apple-system, sans-serif">Cost &amp; Quotas</text>
+  <text x="178" y="235" fill="#dfd5ca" font-size="10.5" font-family="system-ui, -apple-system, sans-serif">Seat subscription +</text>
+  <text x="178" y="250" fill="#a89d90" font-size="10" font-family="system-ui, -apple-system, sans-serif">overage meters</text>
+  <text x="342" y="235" fill="#dfd5ca" font-size="10.5" font-family="system-ui, -apple-system, sans-serif">Frontier brain used</text>
+  <text x="342" y="250" fill="#a89d90" font-size="10" font-family="system-ui, -apple-system, sans-serif">for every small edit</text>
+  <text x="506" y="235" fill="#f29b95" font-size="10.5" font-family="system-ui, -apple-system, sans-serif">Blind burn &amp; surprise</text>
+  <text x="506" y="250" fill="#c7b5b3" font-size="10" font-family="system-ui, -apple-system, sans-serif">weekly quota cliffs</text>
+  <text x="670" y="235" fill="#f3ece4" font-size="10.5" font-weight="600" font-family="system-ui, -apple-system, sans-serif">Role-matched tiers &amp; caps</text>
+  <text x="670" y="250" fill="#8ce0ab" font-size="10" font-family="system-ui, -apple-system, sans-serif">Low-Spend guard + What-If strip</text>
+
+  <!-- Row 4: Coordination & Memory (y=261..308) -->
+  <line x1="24" y1="308" x2="876" y2="308" stroke="#2d2721" stroke-width="1"/>
+  <text x="38" y="289" fill="#e89c52" font-size="11.5" font-weight="700" font-family="system-ui, -apple-system, sans-serif">Coordination</text>
+  <text x="178" y="282" fill="#dfd5ca" font-size="10.5" font-family="system-ui, -apple-system, sans-serif">Single chat sidebar</text>
+  <text x="178" y="297" fill="#a89d90" font-size="10" font-family="system-ui, -apple-system, sans-serif">per workspace window</text>
+  <text x="342" y="282" fill="#dfd5ca" font-size="10.5" font-family="system-ui, -apple-system, sans-serif">Ephemeral subagents;</text>
+  <text x="342" y="297" fill="#a89d90" font-size="10" font-family="system-ui, -apple-system, sans-serif">lost on compaction</text>
+  <text x="506" y="282" fill="#f29b95" font-size="10.5" font-family="system-ui, -apple-system, sans-serif">Human copy-pastes</text>
+  <text x="506" y="297" fill="#c7b5b3" font-size="10" font-family="system-ui, -apple-system, sans-serif">between raw log panes</text>
+  <text x="670" y="282" fill="#f3ece4" font-size="10.5" font-weight="600" font-family="system-ui, -apple-system, sans-serif">Durable seats &amp; Live Focus</text>
+  <text x="670" y="297" fill="#89d4ea" font-size="10" font-family="system-ui, -apple-system, sans-serif">Beads DAG, #bridge &amp; HTML cards</text>
+
+  <!-- Row 5: Safety & Governance (y=308..355) -->
+  <line x1="24" y1="355" x2="876" y2="355" stroke="#2d2721" stroke-width="1"/>
+  <text x="38" y="336" fill="#e89c52" font-size="11.5" font-weight="700" font-family="system-ui, -apple-system, sans-serif">Safety Fences</text>
+  <text x="178" y="329" fill="#dfd5ca" font-size="10.5" font-family="system-ui, -apple-system, sans-serif">Click-to-approve or</text>
+  <text x="178" y="344" fill="#a89d90" font-size="10" font-family="system-ui, -apple-system, sans-serif">blanket auto-run</text>
+  <text x="342" y="329" fill="#dfd5ca" font-size="10.5" font-family="system-ui, -apple-system, sans-serif">Per-session allowlist</text>
+  <text x="342" y="344" fill="#a89d90" font-size="10" font-family="system-ui, -apple-system, sans-serif">(single repo boundary)</text>
+  <text x="506" y="329" fill="#f29b95" font-size="10.5" font-family="system-ui, -apple-system, sans-serif">Approval fatigue or</text>
+  <text x="506" y="344" fill="#c7b5b3" font-size="10" font-family="system-ui, -apple-system, sans-serif">risky YOLO flags</text>
+  <text x="670" y="329" fill="#f3ece4" font-size="10.5" font-weight="600" font-family="system-ui, -apple-system, sans-serif">3-Tier Keys + Repo Fences</text>
+  <text x="670" y="344" fill="#8ce0ab" font-size="10" font-family="system-ui, -apple-system, sans-serif">Tier-3 secrets/prod strictly Human</text>
+
+  <!-- Row 6: Honest Setup Overhead (y=355..404) -->
+  <text x="38" y="384" fill="#e89c52" font-size="11.5" font-weight="700" font-family="system-ui, -apple-system, sans-serif">Setup Tradeoff</text>
+  <text x="178" y="377" fill="#8ce0ab" font-size="10.5" font-weight="600" font-family="system-ui, -apple-system, sans-serif">Instant (0 min)</text>
+  <text x="178" y="392" fill="#a89d90" font-size="10" font-family="system-ui, -apple-system, sans-serif">Best for solo flow</text>
+  <text x="342" y="377" fill="#8ce0ab" font-size="10.5" font-weight="600" font-family="system-ui, -apple-system, sans-serif">Minimal (1 CLI)</text>
+  <text x="342" y="392" fill="#a89d90" font-size="10" font-family="system-ui, -apple-system, sans-serif">Great for 1-2 streams</text>
+  <text x="506" y="377" fill="#e89c52" font-size="10.5" font-weight="600" font-family="system-ui, -apple-system, sans-serif">Deceptively high</text>
+  <text x="506" y="392" fill="#a89d90" font-size="10" font-family="system-ui, -apple-system, sans-serif">Breaks above ~4 panes</text>
+  <text x="670" y="377" fill="#e89c52" font-size="10.5" font-weight="600" font-family="system-ui, -apple-system, sans-serif">Intentional setup</text>
+  <text x="670" y="392" fill="#dfd5ca" font-size="10" font-family="system-ui, -apple-system, sans-serif">Pays off at 3+ streams / 2+ repos</text>
+
+  <!-- Bottom Callout Banner -->
+  <rect x="24" y="418" width="852" height="38" rx="9" fill="#292119" stroke="#e89c52" stroke-width="1.2"/>
+  <text x="450" y="441" text-anchor="middle" fill="#f3ece4" font-size="11.5" font-weight="600" font-family="system-ui, -apple-system, sans-serif">Rule of thumb: Keep your IDE for hands-on reading; add WolfeDen the day managing agents takes more effort than writing code.</text>
+</svg>

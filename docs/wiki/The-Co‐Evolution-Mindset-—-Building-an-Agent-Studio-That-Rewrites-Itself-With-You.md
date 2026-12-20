@@ -84,4 +84,4 @@ That is the bar we are striving toward next for WolfePack. Working directly on t
 
 ---
 
-[← Previous: Leading the Pack](Leading-the-Pack-—-Why-Multi‐Agent-AI-Needs-a-Command-Post,-Not-Another-Chat-Box) · [Engineering Blog Index](Blog)
+[← Previous: Leading the Pack](Leading-the-Pack-—-Why-Multi‐Agent-AI-Needs-a-Command-Post,-Not-Another-Chat-Box) · [Engineering Blog Index](Blog) · [Next: Why WolfeDen →](Why-WolfeDen-—-How-a-Multi‐Provider-Command-Post-Compares-to-Frontier-Harnesses)

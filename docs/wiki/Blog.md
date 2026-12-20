@@ -20,6 +20,11 @@ When you move from one AI assistant to a team of twelve, the bottleneck stops be
 
 Getting extraordinary leverage out of a multi-agent pack means shifting from passive consumer to **workshop co-author** — treating every paper cut as live telemetry across five layers of self-improvement (from **75.7% → 23.1%** GPU concurrency cliffs and **20/20** max-effort overthinking audits to a **7.4s** zero-force Pulse restart). Plus our next major goal: an **upgrade-proof conversational plugin system** so every user can teach tools new languages, reshape chat windows, and wire complex workflows just by talking to their Lead.
 
+### 12 · [Why WolfeDen: How a Multi‐Provider Command Post Compares to Frontier Harnesses](Why-WolfeDen-—-How-a-Multi‐Provider-Command-Post-Compares-to-Frontier-Harnesses)
+*Vision & Philosophy · 6 min read*
+
+A candid engineering comparison answering *"Why would I use WolfeDen over Claude Code, Codex, Cursor, or tmux panes?"* — why WolfeDen commands frontier harnesses rather than replacing them, who gets massive leverage (and **who should skip it**), and honest evidence-backed answers to the six toughest questions around subagents, token economics, local GPUs, vendor lock-in, and multi-repo safety.
+
 ---
 
 ## Stories From Our `v1.2.0` Engineering Sprint
