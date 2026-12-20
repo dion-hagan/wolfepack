@@ -249,13 +249,19 @@ def resolve_link_url(href: str, route_map: dict[str, str]) -> str:
     cleaned = href.strip()
     if not cleaned:
         return "#"
-    if cleaned.startswith(("#", "/", "mailto:")):
+    if cleaned.startswith(("#", "/")):
         return cleaned
-    if _GITHUB_RAW_ASSET_RE.match(cleaned):
-        return _GITHUB_RAW_ASSET_RE.sub(r"/assets/\1", cleaned)
-    if re.match(r"https?://(?:www\.)?github\.com/dion-hagan/wolfepack", cleaned, re.I):
-        return "/#early-access"
-    if re.match(r"^https?://", cleaned, re.I):
+    scheme_m = re.match(r"^([a-zA-Z][a-zA-Z0-9+.-]*):", cleaned)
+    if scheme_m:
+        scheme = scheme_m.group(1).lower()
+        if scheme == "mailto":
+            return cleaned
+        if scheme not in ("http", "https"):
+            return "#"
+        if _GITHUB_RAW_ASSET_RE.match(cleaned):
+            return _GITHUB_RAW_ASSET_RE.sub(r"/assets/\1", cleaned)
+        if re.match(r"https?://(?:www\.)?github\.com/dion-hagan/wolfepack", cleaned, re.I):
+            return "/#early-access"
         return cleaned
 
     target, sep, frag = cleaned.partition("#")
@@ -339,6 +345,594 @@ def _is_table_sep(line: str) -> bool:
     return bool(cells) and all(bool(re.match(r"^:?-{3,}:?$", c)) for c in cells)
 
 
+def _wrap_svg_lines(text: str, max_chars: int) -> list[str]:
+    """Split explicit `<br/>` breaks and wrap long lines cleanly for SVG labels."""
+    raw_parts = re.split(r"<br\s*/?>", text, flags=re.IGNORECASE)
+    lines: list[str] = []
+    for part in raw_parts:
+        words = part.strip().split()
+        if not words:
+            continue
+        cur = words[0]
+        for w in words[1:]:
+            if len(cur) + 1 + len(w) <= max_chars:
+                cur += " " + w
+            else:
+                lines.append(cur)
+                cur = w
+        lines.append(cur)
+    return lines or [""]
+
+
+def _render_svg_text_block(
+    x: float,
+    y_center: float,
+    lines: list[str],
+    *,
+    font_size: float = 12.5,
+    line_height: float = 16.5,
+    fill: str = "#f3ece4",
+    font_weight: str = "500",
+    anchor: str = "middle",
+    font_family: str = "system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif",
+) -> str:
+    total_h = (len(lines) - 1) * line_height
+    start_y = y_center - total_h / 2.0 + font_size * 0.34
+    tspans = "".join(
+        f'<tspan x="{x:.1f}" y="{start_y + idx * line_height:.1f}">{html.escape(ln)}</tspan>'
+        for idx, ln in enumerate(lines)
+    )
+    return (
+        f'<text text-anchor="{anchor}" fill="{fill}" font-size="{font_size}" '
+        f'font-weight="{font_weight}" font-family="{font_family}">{tspans}</text>'
+    )
+
+
+def _render_mermaid_sequence_svg(lines: list[str], marker_prefix: str) -> str:
+    participants: list[tuple[str, str]] = []
+    part_index: dict[str, int] = {}
+    events: list[dict[str, Any]] = []
+    alt_stack: list[dict[str, Any]] = []
+    completed_alts: list[dict[str, Any]] = []
+
+    def ensure_part(pid: str, label: str | None = None) -> None:
+        if pid not in part_index:
+            part_index[pid] = len(participants)
+            participants.append((pid, label or pid))
+
+    for raw in lines[1:]:
+        s = raw.strip()
+        if not s or s.startswith("%%"):
+            continue
+        pm = re.match(r"^participant\s+([A-Za-z0-9_]+)(?:\s+as\s+(.+))?$", s)
+        if pm:
+            ensure_part(pm.group(1), (pm.group(2) or pm.group(1)).strip())
+            continue
+        if s.lower().startswith("alt "):
+            alt_stack.append({"branches": [{"label": s[4:].strip(), "start_idx": len(events)}]})
+            continue
+        if s.lower().startswith("else"):
+            if alt_stack:
+                lbl = s[4:].strip() or "else"
+                alt_stack[-1]["branches"].append({"label": lbl, "start_idx": len(events)})
+            continue
+        if s.lower() == "end":
+            if alt_stack:
+                blk = alt_stack.pop()
+                blk["end_idx"] = len(events)
+                completed_alts.append(blk)
+            continue
+        nm = re.match(r"^Note\s+over\s+([A-Za-z0-9_]+)\s*:\s*(.+)$", s, re.IGNORECASE)
+        if nm:
+            ensure_part(nm.group(1))
+            events.append({"kind": "note", "target": nm.group(1), "text": nm.group(2).strip()})
+            continue
+        mm = re.match(r"^([A-Za-z0-9_]+)\s*(-->>|->>|-->|->)\s*([A-Za-z0-9_]+)\s*:\s*(.+)$", s)
+        if mm:
+            src, arrow, dst, msg = mm.group(1), mm.group(2), mm.group(3), mm.group(4).strip()
+            ensure_part(src)
+            ensure_part(dst)
+            events.append({
+                "kind": "msg",
+                "src": src,
+                "dst": dst,
+                "dashed": arrow.startswith("--"),
+                "text": msg,
+            })
+
+    if not participants:
+        return ""
+
+    num_p = len(participants)
+    width = 900.0
+    margin_x = 96.0
+    span_x = width - 2 * margin_x
+    col_xs = [
+        margin_x + (span_x * i / max(1, num_p - 1)) if num_p > 1 else width / 2.0
+        for i in range(num_p)
+    ]
+    box_w = min(188.0, (span_x / max(1, num_p - 1)) - 18.0) if num_p > 1 else 210.0
+    header_y = 26.0
+    header_h = 48.0
+
+    # Assign vertical slots to events
+    event_ys: list[float] = []
+    cur_y = header_y + header_h + 36.0
+    branch_starts: dict[int, list[str]] = {}
+    for blk in completed_alts:
+        for b in blk["branches"]:
+            branch_starts.setdefault(b["start_idx"], []).append(b["label"])
+
+    for idx, ev in enumerate(events):
+        if idx in branch_starts:
+            cur_y += 28.0
+        event_ys.append(cur_y)
+        wrapped = _wrap_svg_lines(ev["text"], 46 if ev["kind"] == "msg" else 34)
+        ev["lines"] = wrapped
+        step = 48.0 + max(0, len(wrapped) - 1) * 16.0
+        if ev["kind"] == "msg" and ev["src"] == ev["dst"]:
+            step += 16.0
+        cur_y += step
+
+    footer_y = cur_y + 20.0
+    height = footer_y + header_h + 26.0
+
+    parts: list[str] = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width:.0f} {height:.0f}" '
+        'role="img" aria-label="Architecture sequence diagram">',
+        "<title>WolfePack Architecture Sequence Diagram</title>",
+        "<defs>"
+        f'<marker id="{marker_prefix}-solid" viewBox="0 0 10 10" refX="8.5" refY="5" '
+        'markerWidth="7" markerHeight="7" orient="auto-start-reverse">'
+        '<path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#e89c52"/></marker>'
+        f'<marker id="{marker_prefix}-dashed" viewBox="0 0 10 10" refX="8.5" refY="5" '
+        'markerWidth="7" markerHeight="7" orient="auto-start-reverse">'
+        '<path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#6bc48c"/></marker>'
+        "</defs>",
+        f'<rect width="{width:.0f}" height="{height:.0f}" rx="16" fill="#181512" '
+        'stroke="rgba(243,236,228,0.14)" stroke-width="1"/>',
+    ]
+
+    # Alt/else containers behind lifelines
+    for blk in completed_alts:
+        branches = blk["branches"]
+        end_idx = blk["end_idx"]
+        if not branches or end_idx <= branches[0]["start_idx"]:
+            continue
+        top_y = event_ys[branches[0]["start_idx"]] - 32.0
+        bot_y = (event_ys[end_idx - 1] + 28.0) if end_idx - 1 < len(event_ys) else footer_y - 12.0
+        parts.append(
+            f'<rect x="26" y="{top_y:.1f}" width="{width - 52:.1f}" height="{bot_y - top_y:.1f}" '
+            'rx="10" fill="rgba(100,189,214,0.06)" stroke="rgba(100,189,214,0.45)" '
+            'stroke-width="1.2" stroke-dasharray="5 4"/>'
+        )
+        for b_idx, br in enumerate(branches):
+            if br["start_idx"] >= len(event_ys):
+                continue
+            by = event_ys[br["start_idx"]] - 32.0
+            if b_idx > 0:
+                parts.append(
+                    f'<line x1="26" y1="{by:.1f}" x2="{width - 26:.1f}" y2="{by:.1f}" '
+                    'stroke="rgba(100,189,214,0.42)" stroke-width="1" stroke-dasharray="4 4"/>'
+                )
+            tag = ("ALT · " if b_idx == 0 else "ELSE · ") + br["label"]
+            pill_w = min(width - 80.0, max(120.0, len(tag) * 6.8 + 24.0))
+            parts.append(
+                f'<rect x="34" y="{by + 4:.1f}" width="{pill_w:.1f}" height="20" rx="6" '
+                'fill="#1b2528" stroke="rgba(100,189,214,0.5)" stroke-width="1"/>'
+            )
+            parts.append(
+                _render_svg_text_block(
+                    44.0,
+                    by + 14.0,
+                    [tag],
+                    font_size=10.5,
+                    fill="#64bdd6",
+                    font_weight="600",
+                    anchor="start",
+                    font_family="ui-monospace, Menlo, Consolas, monospace",
+                )
+            )
+
+    # Lifelines & participant header/footer boxes
+    for idx, (_pid, label) in enumerate(participants):
+        cx = col_xs[idx]
+        parts.append(
+            f'<line x1="{cx:.1f}" y1="{header_y + header_h:.1f}" x2="{cx:.1f}" y2="{footer_y:.1f}" '
+            'stroke="rgba(243,236,228,0.22)" stroke-width="1.3" stroke-dasharray="4 4"/>'
+        )
+        p_lines = _wrap_svg_lines(label, 22)
+        for box_y in (header_y, footer_y):
+            parts.append(
+                f'<rect x="{cx - box_w / 2:.1f}" y="{box_y:.1f}" width="{box_w:.1f}" height="{header_h:.1f}" '
+                'rx="10" fill="#241f1a" stroke="#e89c52" stroke-width="1.3"/>'
+            )
+            parts.append(
+                _render_svg_text_block(
+                    cx, box_y + header_h / 2.0, p_lines, font_size=12.0, line_height=15.0, font_weight="600"
+                )
+            )
+
+    # Messages & notes
+    for idx, ev in enumerate(events):
+        y = event_ys[idx]
+        ev_lines = ev["lines"]
+        if ev["kind"] == "note":
+            cx = col_xs[part_index[ev["target"]]]
+            nw = min(310.0, max(190.0, max(len(l) for l in ev_lines) * 6.8 + 26.0))
+            nh = max(30.0, len(ev_lines) * 16.0 + 14.0)
+            nx = max(36.0, min(width - 36.0 - nw, cx - nw / 2.0))
+            parts.append(
+                f'<rect x="{nx:.1f}" y="{y - nh / 2:.1f}" width="{nw:.1f}" height="{nh:.1f}" '
+                'rx="8" fill="#1a261f" stroke="#6bc48c" stroke-width="1.1"/>'
+            )
+            parts.append(
+                _render_svg_text_block(
+                    nx + nw / 2.0, y, ev_lines, font_size=11.5, line_height=15.0, fill="#bfe8ce"
+                )
+            )
+            continue
+
+        x1 = col_xs[part_index[ev["src"]]]
+        x2 = col_xs[part_index[ev["dst"]]]
+        dashed = bool(ev["dashed"])
+        stroke = "#6bc48c" if dashed else "#e89c52"
+        dash_attr = ' stroke-dasharray="6 4"' if dashed else ""
+        marker_id = f"{marker_prefix}-dashed" if dashed else f"{marker_prefix}-solid"
+
+        if x1 == x2:
+            loop_w = 46.0
+            loop_h = 26.0
+            parts.append(
+                f'<path d="M {x1:.1f} {y - 4:.1f} H {x1 + loop_w:.1f} V {y + loop_h:.1f} H {x1 + 6:.1f}" '
+                f'fill="none" stroke="{stroke}" stroke-width="1.8"{dash_attr} marker-end="url(#{marker_id})"/>'
+            )
+            parts.append(
+                _render_svg_text_block(
+                    x1 + loop_w + 10.0,
+                    y + loop_h / 2.0,
+                    ev_lines,
+                    font_size=11.5,
+                    line_height=15.0,
+                    fill="#f3ece4",
+                    anchor="start",
+                )
+            )
+        else:
+            dx = 8.0 if x2 > x1 else -8.0
+            parts.append(
+                f'<line x1="{x1:.1f}" y1="{y + 6:.1f}" x2="{x2 - dx:.1f}" y2="{y + 6:.1f}" '
+                f'stroke="{stroke}" stroke-width="1.8"{dash_attr} marker-end="url(#{marker_id})"/>'
+            )
+            mid_x = (x1 + x2) / 2.0
+            lbl_w = min(abs(x2 - x1) + 180.0, max(120.0, max(len(l) for l in ev_lines) * 6.7 + 18.0))
+            lbl_h = len(ev_lines) * 15.0 + 6.0
+            lx = max(36.0 + lbl_w / 2.0, min(width - 36.0 - lbl_w / 2.0, mid_x))
+            parts.append(
+                f'<rect x="{lx - lbl_w / 2:.1f}" y="{y - lbl_h + 2:.1f}" width="{lbl_w:.1f}" '
+                f'height="{lbl_h:.1f}" rx="5" fill="#181512" fill-opacity="0.92"/>'
+            )
+            parts.append(
+                _render_svg_text_block(
+                    lx,
+                    y - lbl_h / 2.0 + 2.0,
+                    ev_lines,
+                    font_size=11.5,
+                    line_height=15.0,
+                    fill="#f3ece4",
+                )
+            )
+
+    parts.append("</svg>")
+    return "\n".join(parts)
+
+
+def _render_mermaid_flowchart_svg(lines: list[str], marker_prefix: str) -> str:
+    header_m = re.match(r"^(?:flowchart|graph)\s+(LR|RL|TD|TB)\b", lines[0].strip(), re.IGNORECASE)
+    direction = (header_m.group(1).upper() if header_m else "LR")
+    is_lr = direction in ("LR", "RL")
+
+    nodes: dict[str, dict[str, Any]] = {}
+    node_order: list[str] = []
+    edges: list[dict[str, Any]] = []
+
+    def upsert_node(nid: str, label: str | None = None, shape: str | None = None) -> None:
+        if nid not in nodes:
+            nodes[nid] = {"id": nid, "label": label or nid, "shape": shape or "rect"}
+            node_order.append(nid)
+        else:
+            if label:
+                nodes[nid]["label"] = label
+            if shape:
+                nodes[nid]["shape"] = shape
+
+    node_token_re = re.compile(
+        r'^([A-Za-z0-9_]+)(?:\["([^"]*)"\]|\{"([^"]*)"\}|\("([^"]*)"\)|\[([^\]]*)\])?$'
+    )
+    edge_re = re.compile(
+        r"^(.*?)\s+(?:--\s*\"([^\"]+)\"\s*-->|-\.\s*\"([^\"]+)\"\s*\.->|(-->)|(-\.->))\s+(.*)$"
+    )
+
+    def parse_node_token(tok: str) -> str | None:
+        m = node_token_re.match(tok.strip())
+        if not m:
+            return None
+        nid = m.group(1)
+        if m.group(2) is not None:
+            upsert_node(nid, m.group(2), "rect")
+        elif m.group(3) is not None:
+            upsert_node(nid, m.group(3), "diamond")
+        elif m.group(4) is not None:
+            upsert_node(nid, m.group(4), "round")
+        elif m.group(5) is not None:
+            upsert_node(nid, m.group(5), "rect")
+        else:
+            upsert_node(nid)
+        return nid
+
+    for raw in lines[1:]:
+        s = raw.strip()
+        if not s or s.startswith("%%"):
+            continue
+        em = edge_re.match(s)
+        if em:
+            left_raw = em.group(1).strip()
+            lbl_solid = em.group(2)
+            lbl_dash = em.group(3)
+            is_dash = bool(lbl_dash is not None or em.group(5))
+            label = (lbl_solid or lbl_dash or "").strip()
+            right_raw = em.group(6).strip()
+            src_id = parse_node_token(left_raw)
+            dst_id = parse_node_token(right_raw)
+            if src_id and dst_id:
+                edges.append({"src": src_id, "dst": dst_id, "label": label, "dashed": is_dash})
+        else:
+            parse_node_token(s)
+
+    if not node_order:
+        return ""
+
+    # Assign topological rank while ignoring back-edges so loops stay clean
+    adj: dict[str, list[str]] = {nid: [] for nid in node_order}
+    in_deg: dict[str, int] = {nid: 0 for nid in node_order}
+    for e in edges:
+        adj[e["src"]].append(e["dst"])
+        in_deg[e["dst"]] += 1
+
+    ranks: dict[str, int] = {}
+    roots = [nid for nid in node_order if in_deg[nid] == 0] or [node_order[0]]
+    for r in roots:
+        ranks[r] = 0
+
+    # Iterative longest-path relaxation capped by len(node_order) to break cycles safely
+    for _ in range(len(node_order)):
+        changed = False
+        for e in edges:
+            u, v = e["src"], e["dst"]
+            if u not in ranks:
+                continue
+            # Treat edge back to an already-earlier rank ancestor as a back-edge
+            if v in ranks and ranks[v] <= ranks[u] and e["src"] != roots[0] and v in roots:
+                continue
+            cand = ranks[u] + 1
+            if cand < len(node_order) and (v not in ranks or cand > ranks[v]):
+                ranks[v] = cand
+                changed = True
+        if not changed:
+            break
+    for nid in node_order:
+        ranks.setdefault(nid, 0)
+
+    layers_map: dict[int, list[str]] = {}
+    for nid in node_order:
+        layers_map.setdefault(ranks[nid], []).append(nid)
+    ordered_ranks = sorted(layers_map.keys())
+
+    width = 900.0
+    positions: dict[str, tuple[float, float, float, float]] = {}  # nid -> (cx, cy, w, h)
+
+    if is_lr:
+        # Wrap long linear LR chains (> 4 columns) cleanly into 2 rows so every box stays readable
+        if len(ordered_ranks) > 4 and all(len(layers_map[r]) == 1 for r in ordered_ranks):
+            cols = 4
+            box_w = 186.0
+            gap_x = 32.0
+            gap_y = 66.0
+            total_row_w = cols * box_w + (cols - 1) * gap_x
+            start_x = (width - total_row_w) / 2.0
+            cur_y = 38.0
+            row_heights: dict[int, float] = {}
+            for r_idx, r in enumerate(ordered_ranks):
+                nid = layers_map[r][0]
+                n_lines = _wrap_svg_lines(nodes[nid]["label"], 24)
+                nodes[nid]["lines"] = n_lines
+                h = max(62.0, len(n_lines) * 16.5 + 24.0)
+                row = r_idx // cols
+                row_heights[row] = max(row_heights.get(row, 62.0), h)
+            y_offsets: dict[int, float] = {}
+            for row in sorted(row_heights):
+                y_offsets[row] = cur_y + row_heights[row] / 2.0
+                cur_y += row_heights[row] + gap_y
+            for r_idx, r in enumerate(ordered_ranks):
+                nid = layers_map[r][0]
+                row = r_idx // cols
+                col = r_idx % cols
+                cx = start_x + col * (box_w + gap_x) + box_w / 2.0
+                cy = y_offsets[row]
+                positions[nid] = (cx, cy, box_w, row_heights[row])
+            height = cur_y - gap_y + 38.0
+        else:
+            num_cols = len(ordered_ranks)
+            margin_x = 28.0
+            gap_x = 34.0
+            box_w = min(204.0, (width - 2 * margin_x - (num_cols - 1) * gap_x) / max(1, num_cols))
+            total_w = num_cols * box_w + (num_cols - 1) * gap_x
+            start_x = (width - total_w) / 2.0
+            max_rows = max(len(layers_map[r]) for r in ordered_ranks)
+            row_h = 84.0
+            gap_y = 44.0
+            height = max(210.0, 44.0 + max_rows * row_h + (max_rows - 1) * gap_y + 44.0)
+            for col_idx, r in enumerate(ordered_ranks):
+                col_nodes = layers_map[r]
+                cx = start_x + col_idx * (box_w + gap_x) + box_w / 2.0
+                col_total_h = len(col_nodes) * row_h + (len(col_nodes) - 1) * gap_y
+                start_y = (height - col_total_h) / 2.0
+                for row_idx, nid in enumerate(col_nodes):
+                    n_lines = _wrap_svg_lines(nodes[nid]["label"], max(16, int(box_w / 8.2)))
+                    nodes[nid]["lines"] = n_lines
+                    nh = max(62.0, len(n_lines) * 16.0 + 22.0)
+                    cy = start_y + row_idx * (row_h + gap_y) + row_h / 2.0
+                    positions[nid] = (cx, cy, box_w, nh)
+    else:
+        # Top-down layout (TD / TB)
+        margin_x = 28.0
+        gap_x = 20.0
+        gap_y = 54.0
+        cur_y = 32.0
+        for r in ordered_ranks:
+            row_nodes = layers_map[r]
+            k = len(row_nodes)
+            box_w = min(300.0 if k == 1 else 260.0, (width - 2 * margin_x - (k - 1) * gap_x) / max(1, k))
+            total_w = k * box_w + (k - 1) * gap_x
+            start_x = (width - total_w) / 2.0
+            max_h = 56.0
+            for nid in row_nodes:
+                n_lines = _wrap_svg_lines(nodes[nid]["label"], max(18, int(box_w / 7.8)))
+                nodes[nid]["lines"] = n_lines
+                max_h = max(max_h, len(n_lines) * 16.0 + 24.0)
+            for idx, nid in enumerate(row_nodes):
+                cx = start_x + idx * (box_w + gap_x) + box_w / 2.0
+                positions[nid] = (cx, cur_y + max_h / 2.0, box_w, max_h)
+            cur_y += max_h + gap_y
+        height = cur_y - gap_y + 34.0
+
+    parts: list[str] = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width:.0f} {height:.0f}" '
+        'role="img" aria-label="Architecture workflow diagram">',
+        "<title>WolfePack Architecture Diagram</title>",
+        "<defs>"
+        f'<marker id="{marker_prefix}-solid" viewBox="0 0 10 10" refX="8.5" refY="5" '
+        'markerWidth="7" markerHeight="7" orient="auto-start-reverse">'
+        '<path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#e89c52"/></marker>'
+        f'<marker id="{marker_prefix}-dashed" viewBox="0 0 10 10" refX="8.5" refY="5" '
+        'markerWidth="7" markerHeight="7" orient="auto-start-reverse">'
+        '<path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#64bdd6"/></marker>'
+        "</defs>",
+        f'<rect width="{width:.0f}" height="{height:.0f}" rx="16" fill="#181512" '
+        'stroke="rgba(243,236,228,0.14)" stroke-width="1"/>',
+    ]
+
+    # Edges drawn beneath nodes
+    for e in edges:
+        sx, sy, sw, sh = positions[e["src"]]
+        dx, dy, dw, dh = positions[e["dst"]]
+        dashed = bool(e["dashed"])
+        stroke = "#64bdd6" if dashed else "#e89c52"
+        dash_attr = ' stroke-dasharray="6 4"' if dashed else ""
+        marker_id = f"{marker_prefix}-dashed" if dashed else f"{marker_prefix}-solid"
+
+        if not is_lr and dy < sy:
+            # Back-edge in TD layout (e.g. loop back to earlier state) routed cleanly along right side
+            gutter_x = min(width - 28.0, max(sx + sw / 2.0, dx + dw / 2.0) + 46.0)
+            path_d = (
+                f"M {sx + sw / 2:.1f} {sy:.1f} "
+                f"H {gutter_x:.1f} V {dy:.1f} H {dx + dw / 2 + 4:.1f}"
+            )
+            lx, ly = gutter_x - 24.0, (sy + dy) / 2.0
+        elif is_lr and abs(dy - sy) > 40.0 and dx < sx:
+            # Row-wrap elbow from end of row 1 to start of row 2
+            mid_y = (sy + dy) / 2.0
+            path_d = (
+                f"M {sx:.1f} {sy + sh / 2:.1f} V {mid_y:.1f} "
+                f"H {dx:.1f} V {dy - dh / 2 - 3:.1f}"
+            )
+            lx, ly = (sx + dx) / 2.0, mid_y
+        elif is_lr and abs(dy - sy) <= 24.0:
+            x1 = sx + sw / 2.0
+            x2 = dx - dw / 2.0 - 3.0
+            path_d = f"M {x1:.1f} {sy:.1f} L {x2:.1f} {dy:.1f}"
+            lx, ly = (x1 + x2) / 2.0, sy - 14.0
+        elif is_lr:
+            x1 = sx + sw / 2.0 if dx > sx else sx
+            y1 = sy if dx > sx else (sy + sh / 2.0 if dy > sy else sy - sh / 2.0)
+            x2 = dx - dw / 2.0 - 3.0 if dx > sx else dx
+            y2 = dy if dx > sx else (dy - dh / 2.0 - 3.0 if dy > sy else dy + dh / 2.0 + 3.0)
+            cx_mid = (x1 + x2) / 2.0
+            path_d = f"M {x1:.1f} {y1:.1f} C {cx_mid:.1f} {y1:.1f}, {cx_mid:.1f} {y2:.1f}, {x2:.1f} {y2:.1f}"
+            lx, ly = cx_mid, (y1 + y2) / 2.0 - 10.0
+        else:
+            y1 = sy + sh / 2.0
+            y2 = dy - dh / 2.0 - 3.0
+            cy_mid = (y1 + y2) / 2.0
+            path_d = f"M {sx:.1f} {y1:.1f} C {sx:.1f} {cy_mid:.1f}, {dx:.1f} {cy_mid:.1f}, {dx:.1f} {y2:.1f}"
+            lx, ly = (sx + dx) / 2.0, cy_mid
+
+        parts.append(
+            f'<path d="{path_d}" fill="none" stroke="{stroke}" stroke-width="1.8"{dash_attr} '
+            f'marker-end="url(#{marker_id})"/>'
+        )
+        if e["label"]:
+            lbl = e["label"]
+            pw = max(36.0, len(lbl) * 6.5 + 16.0)
+            px = max(24.0 + pw / 2.0, min(width - 24.0 - pw / 2.0, lx))
+            parts.append(
+                f'<rect x="{px - pw / 2:.1f}" y="{ly - 10:.1f}" width="{pw:.1f}" height="20" '
+                'rx="6" fill="#15120f" stroke="rgba(243,236,228,0.2)" stroke-width="1"/>'
+            )
+            parts.append(
+                _render_svg_text_block(
+                    px,
+                    ly,
+                    [lbl],
+                    font_size=10.5,
+                    fill="#d4cabd",
+                    font_weight="600",
+                    font_family="ui-monospace, Menlo, Consolas, monospace",
+                )
+            )
+
+    # Nodes
+    for nid in node_order:
+        cx, cy, bw, bh = positions[nid]
+        node = nodes[nid]
+        is_decision = node["shape"] == "diamond"
+        fill = "#1b2528" if is_decision else "#241f1a"
+        stroke = "#64bdd6" if is_decision else "#e89c52"
+        rx = "22" if is_decision else "10"
+        parts.append(
+            f'<rect x="{cx - bw / 2:.1f}" y="{cy - bh / 2:.1f}" width="{bw:.1f}" height="{bh:.1f}" '
+            f'rx="{rx}" fill="{fill}" stroke="{stroke}" stroke-width="1.5"/>'
+        )
+        parts.append(
+            _render_svg_text_block(
+                cx,
+                cy,
+                node["lines"],
+                font_size=11.8,
+                line_height=15.5,
+                fill="#f3ece4",
+                font_weight="600" if is_decision else "500",
+            )
+        )
+
+    parts.append("</svg>")
+    return "\n".join(parts)
+
+
+def render_mermaid_svg(mermaid_src: str, diagram_index: int = 1) -> str:
+    """Compile a Mermaid `flowchart` or `sequenceDiagram` block into a self-contained SVG."""
+    lines = [ln for ln in mermaid_src.replace("\r\n", "\n").splitlines() if ln.strip()]
+    if not lines:
+        return ""
+    first = lines[0].strip().lower()
+    prefix = f"mmd-{diagram_index}"
+    if first.startswith("sequencediagram"):
+        return _render_mermaid_sequence_svg(lines, prefix)
+    if first.startswith(("flowchart", "graph")):
+        return _render_mermaid_flowchart_svg(lines, prefix)
+    return ""
+
+
 def render_markdown_with_toc(
     md_text: str,
     route_map: dict[str, str],
@@ -356,6 +950,7 @@ def render_markdown_with_toc(
     toc: list[dict[str, Any]] = []
     skipped_h1 = False
     stripped_byline = False
+    diagram_count = 0
     used_ids: dict[str, int] = {}
 
     def heading_id(raw_title: str) -> str:
@@ -383,7 +978,7 @@ def render_markdown_with_toc(
             i += 1
             continue
 
-        # Fenced code block with language badge and copy button
+        # Fenced code block (compile `mermaid` diagrams to native inline SVG; wrap code with Copy)
         fence_match = re.match(r"^```([a-zA-Z0-9_+-]*)\s*$", stripped)
         if fence_match:
             lang = fence_match.group(1).lower()
@@ -394,9 +989,18 @@ def render_markdown_with_toc(
                 i += 1
             if i < n:
                 i += 1
+            raw_code = "\n".join(code_lines)
+            if lang == "mermaid":
+                diagram_count += 1
+                svg_markup = render_mermaid_svg(raw_code, diagram_index=diagram_count)
+                if svg_markup:
+                    out.append(
+                        f'<figure class="diagram-figure mermaid-figure">{svg_markup}</figure>'
+                    )
+                    continue
             cls = f' class="language-{html.escape(lang, quote=True)}"' if lang else ""
             lang_label = html.escape(lang or "text")
-            code_html = html.escape("\n".join(code_lines))
+            code_html = html.escape(raw_code)
             out.append(
                 '<div class="code-block">'
                 '<div class="code-block-bar">'
@@ -814,6 +1418,8 @@ def _render_shell(
     og_type: str = "website",
     published_date: str = "",
     article_section: str = "",
+    include_canonical: bool = True,
+    robots_meta: str = "",
 ) -> str:
     nav_items = [
         ("home", "Overview", "/"),
@@ -836,6 +1442,15 @@ def _render_shell(
     rss_url = html.escape(absolute_url(base_url, "/blog/feed.xml"), quote=True)
     escaped_og_type = html.escape(og_type, quote=True)
 
+    head_extra_lines: list[str] = []
+    if robots_meta:
+        head_extra_lines.append(
+            f'  <meta name="robots" content="{html.escape(robots_meta, quote=True)}">'
+        )
+    if include_canonical:
+        head_extra_lines.append(f'  <link rel="canonical" href="{canonical_url}">')
+    head_extra_html = ("\n" + "\n".join(head_extra_lines)) if head_extra_lines else ""
+
     article_meta_lines: list[str] = []
     if og_type == "article" and published_date:
         article_meta_lines.append(
@@ -853,8 +1468,7 @@ def _render_shell(
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{escaped_title}</title>
-  <meta name="description" content="{escaped_desc}">
-  <link rel="canonical" href="{canonical_url}">
+  <meta name="description" content="{escaped_desc}">{head_extra_html}
   <link rel="alternate" type="application/rss+xml" title="WolfePack Engineering Blog" href="{rss_url}">
   <meta property="og:type" content="{escaped_og_type}">
   <meta property="og:site_name" content="WolfePack">
@@ -1659,8 +2273,10 @@ def _render_404_page(*, base_url: str = DEFAULT_SITE_BASE_URL) -> str:
         description="Requested page was not found on WolfePack.",
         body_html=body,
         active_nav="",
-        canonical_path="/404",
+        canonical_path="/",
         base_url=base_url,
+        include_canonical=False,
+        robots_meta="noindex, nofollow",
     )
 
 

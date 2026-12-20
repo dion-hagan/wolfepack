@@ -1558,6 +1558,12 @@ details[open] > .toc-summary .toc-chevron {
   box-shadow: var(--shadow-md);
 }
 
+.prose figure.mermaid-figure svg {
+  width: 100%;
+  height: auto;
+  border-radius: 10px;
+}
+
 [data-theme="light"] .prose figure.diagram-figure,
 [data-theme="light"] .arch-plate {
   border-color: rgba(29, 23, 18, 0.22);

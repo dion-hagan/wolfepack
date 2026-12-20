@@ -268,6 +268,7 @@ def test_all_pages_assets_seo_links_and_zero_404s(
         # Crawl EVERY single HTML page: /, /blog, /docs, 12 blog posts, 9 docs (24 pages)
         checked_targets: dict[str, int] = {}
         total_code_copy_buttons = 0
+        total_mermaid_svgs = 0
 
         for route in expected_routes:
             st, hdrs, body = _http_get(f"{base}{route}")
@@ -275,9 +276,13 @@ def test_all_pages_assets_seo_links_and_zero_404s(
             assert "text/html" in hdrs.get("content-type", "")
             page_text = body.decode("utf-8")
 
-            # Strict leak gates
+            # Strict leak gates & zero raw Mermaid source code blocks
             assert not FORBIDDEN_GITHUB_RE.search(page_text), f"GitHub URL leak on {route}"
             assert not _FORBIDDEN_PRIVATE_RE.search(page_text), f"Private app leak on {route}"
+            assert 'class="language-mermaid"' not in page_text, (
+                f"Unrendered Mermaid code block on {route}"
+            )
+            total_mermaid_svgs += page_text.count('class="diagram-figure mermaid-figure"')
 
             parser = _PageInspector()
             parser.feed(page_text)
@@ -333,7 +338,20 @@ def test_all_pages_assets_seo_links_and_zero_404s(
                 assert parser.has_article_nav, f"Missing prev/next nav on {route}"
                 total_code_copy_buttons += parser.code_copy_buttons
 
-        assert total_code_copy_buttons >= 6, "Expected copyable code blocks across compiled docs"
+        assert total_mermaid_svgs == 7, (
+            f"Expected all 7 wiki Mermaid blocks compiled to inline SVG, found {total_mermaid_svgs}"
+        )
+        assert total_code_copy_buttons >= 2, (
+            "Expected non-diagram copyable code blocks across compiled docs"
+        )
+
+        # 404 page: returns 404, emits noindex, and omits self-referencing /404 canonical
+        st_404, _, body_404 = _http_get(f"{base}/does-not-exist-anywhere")
+        assert st_404 == 404
+        p404 = _PageInspector()
+        p404.feed(body_404.decode("utf-8"))
+        assert p404.canonical is None
+        assert "noindex" in p404.meta_names.get("robots", "")
     finally:
         srv.shutdown()
         srv.server_close()
@@ -396,6 +414,7 @@ def test_site_base_url_build_and_runtime_overrides(
             "/sitemap.xml",
             "/robots.txt",
             "/blog/feed.xml",
+            "/manifest.json",
         ):
             st, _, body = _http_get(f"{base}{route}")
             assert st == 200
@@ -404,15 +423,26 @@ def test_site_base_url_build_and_runtime_overrides(
             assert DEFAULT_CANONICAL_BASE not in text, (
                 f"Stale default canonical URL remained on {route}"
             )
+
+        # 404 response also reflects runtime SITE_BASE_URL override
+        st_nf, _, body_nf = _http_get(f"{base}/definitely-not-found")
+        assert st_nf == 404
+        nf_text = body_nf.decode("utf-8")
+        assert PREVIEW_BASE in nf_text
+        assert DEFAULT_CANONICAL_BASE not in nf_text
     finally:
         srv.shutdown()
         srv.server_close()
 
-    # C) Invalid URL schemes rejected cleanly
+    # C) Invalid URL schemes & unsafe link schemes rejected cleanly
     with pytest.raises(ValueError):
         site_build.normalize_base_url("javascript:alert(1)")
     with pytest.raises(ValueError):
         site_server.normalize_base_url("ftp://wolfepack.dev")
+    assert site_build.resolve_link_url("javascript:alert(1)", {}) == "#"
+    assert site_build.resolve_link_url("data:text/html,hi", {}) == "#"
+    assert site_build.resolve_link_url("vbscript:msgbox(1)", {}) == "#"
+    assert site_build.resolve_link_url("mailto:hi@wolfepack.dev", {}) == "mailto:hi@wolfepack.dev"
 
 
 # ---------------------------------------------------------------------------
@@ -564,6 +594,15 @@ def test_playwright_blog_docs_e2e_full_matrix(
                         timeout=3000,
                     )
                     assert copy_btn.inner_text().strip() == "Copied!"
+
+                    # Verify Mermaid-compiled inline SVG diagrams render cleanly (flowchart + sequence)
+                    page.goto(f"{base}/docs/the-pack-model", wait_until="networkidle")
+                    _assert_no_broken_images_or_overflow(page, f"{vp_name}-mermaid-light")
+                    mmd_svgs = page.locator("figure.mermaid-figure svg")
+                    assert mmd_svgs.count() == 2
+                    for m_idx in range(2):
+                        box = mmd_svgs.nth(m_idx).bounding_box()
+                        assert box is not None and box["width"] > 200 and box["height"] > 100
 
                     # 3. Interactive client-side instant search & prev/next nav + waitlist (desktop)
                     if vp_name == "desktop":

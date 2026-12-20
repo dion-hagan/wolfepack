@@ -64,7 +64,7 @@ COMPRESSIBLE_EXTS = frozenset({
     ".html", ".css", ".js", ".svg", ".json", ".txt", ".xml", ".csv",
 })
 
-BASE_URL_REWRITE_EXTS = frozenset({".html", ".xml", ".txt"})
+BASE_URL_REWRITE_EXTS = frozenset({".html", ".xml", ".txt", ".json"})
 
 EXTRA_MIME_TYPES = {
     ".svg": "image/svg+xml; charset=utf-8",
@@ -488,12 +488,19 @@ class WolfePackRequestHandler(BaseHTTPRequestHandler):
                 return resolved
         return None
 
+    def _rewrite_base_url(self, data: bytes) -> bytes:
+        if self.server._effective_base_bytes != self.server._built_base_bytes:
+            return data.replace(
+                self.server._built_base_bytes, self.server._effective_base_bytes
+            )
+        return data
+
     def _serve_static(self, url_path: str, *, head_only: bool = False) -> None:
         target = self._resolve_static_file(url_path)
         if target is None:
             not_found = self.server.dist_root / "404.html"
             if not_found.is_file():
-                data = not_found.read_bytes()
+                data = self._rewrite_base_url(not_found.read_bytes())
                 self._send_bytes(
                     HTTPStatus.NOT_FOUND,
                     data,
@@ -526,13 +533,8 @@ class WolfePackRequestHandler(BaseHTTPRequestHandler):
             cache_control = "public, max-age=300"
 
         data = target.read_bytes()
-        if (
-            ext in BASE_URL_REWRITE_EXTS
-            and self.server._effective_base_bytes != self.server._built_base_bytes
-        ):
-            data = data.replace(
-                self.server._built_base_bytes, self.server._effective_base_bytes
-            )
+        if ext in BASE_URL_REWRITE_EXTS:
+            data = self._rewrite_base_url(data)
         self._send_bytes(
             HTTPStatus.OK,
             data,
