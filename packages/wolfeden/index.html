@@ -11606,6 +11606,1072 @@ body.light .composer-sse-badge {
   }
 }
 /* --- End UX Slim Chrome & Sidebar Tonal Polish (wp-m74) --- */
+
+/* --- Right Side Workspace Panel (wp-uu3) --- */
+
+/* Panel shell: a resizable, collapsible right-side workspace panel
+   (Artifacts | Search | Changes | Console). The open width is JS-driven
+   through the --drawer-width custom property; the state classes below
+   cover the resize drag, the 50/50 expand and fullscreen modes. */
+#sideDrawer.side-drawer {
+  position: relative;
+  width: 0;
+  overflow: hidden;
+  flex-shrink: 0;
+  border-left: 0 solid var(--border);
+  background: var(--sidebar);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  transition: width 0.16s ease;
+}
+#sideDrawer.side-drawer.open {
+  width: var(--drawer-width, 440px);
+  min-width: 360px;
+  max-width: 62vw;
+  border-left-width: 1px;
+}
+#sideDrawer.side-drawer.is-resizing {
+  transition: none !important;
+  user-select: none;
+}
+#sideDrawer.side-drawer.is-expanded {
+  width: 50vw !important;
+  max-width: 62vw;
+}
+#sideDrawer.side-drawer.is-fullscreen {
+  position: fixed;
+  inset: 12px;
+  width: auto !important;
+  min-width: 0 !important;
+  max-width: none !important;
+  z-index: 1200;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+}
+
+/* Drag-to-resize handle on the panel's left edge */
+.drawer-resize-handle {
+  position: absolute;
+  left: -3px;
+  top: 0;
+  bottom: 0;
+  width: 7px;
+  cursor: col-resize;
+  z-index: 10;
+  background: transparent;
+}
+.drawer-resize-handle::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 2px;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--border);
+  transition: background 0.14s ease;
+}
+.drawer-resize-handle:hover::after,
+.drawer-resize-handle:focus-visible::after,
+.drawer-resize-handle.dragging::after {
+  background: var(--claude);
+}
+#sideDrawer:not(.open) .drawer-resize-handle { display: none; }
+
+/* Header triggers: compact search + workspace panel buttons that fit
+   the slim ~48px thread header (wp-m74). */
+.hdr-search-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: color 0.14s, background 0.14s, border-color 0.14s;
+}
+.hdr-search-btn:hover {
+  color: var(--text);
+  background: var(--surface);
+  border-color: var(--border);
+}
+.hdr-search-btn.active {
+  color: var(--claude);
+  background: rgba(232, 156, 82, 0.12);
+  border-color: rgba(232, 156, 82, 0.45);
+}
+#hdrDrawerBtn.hdr-drawer-btn {
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 8px;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 600;
+  border-radius: 7px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: color 0.14s, background 0.14s, border-color 0.14s;
+}
+#hdrDrawerBtn.hdr-drawer-btn.active {
+  color: var(--claude);
+  background: rgba(232, 156, 82, 0.14);
+  border-color: rgba(232, 156, 82, 0.45);
+}
+.hdr-drawer-label { line-height: 1; }
+.hdr-drawer-badge {
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(232, 156, 82, 0.22);
+  color: var(--claude);
+}
+.hdr-drawer-badge.has-alert {
+  background: rgba(228, 116, 112, 0.24);
+  color: #f2a4a1;
+  animation: wdDrawerBadgePulse 1.6s ease-in-out infinite;
+}
+@keyframes wdDrawerBadgePulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.55; }
+}
+
+/* Panel head: 4-tab bar + action cluster */
+.drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+  flex-wrap: nowrap;
+  min-height: 44px;
+  flex-shrink: 0;
+}
+.drawer-tabs {
+  display: inline-flex;
+  gap: 2px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 2px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.drawer-tabs::-webkit-scrollbar { display: none; }
+.drawer-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 4px 8px;
+  border-radius: 6px;
+  color: var(--muted);
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  transition: color 0.14s, background 0.14s;
+}
+.drawer-tab:hover { color: var(--text); }
+.drawer-tab.active {
+  background: rgba(232, 156, 82, 0.18);
+  color: var(--claude);
+}
+.drawer-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.drawer-icon-btn {
+  height: 26px;
+  min-width: 26px;
+  padding: 0 6px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 0.14s, background 0.14s, border-color 0.14s;
+}
+.drawer-icon-btn:hover {
+  color: var(--text);
+  background: var(--hover);
+  border-color: var(--border);
+}
+.drawer-icon-btn.active {
+  color: var(--claude);
+  background: rgba(232, 156, 82, 0.14);
+  border-color: rgba(232, 156, 82, 0.4);
+}
+
+/* Artifacts tab: filter bar + quick-flick strip + preview stage */
+#drawerArtifactsBody {
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+  min-height: 0;
+}
+.artifacts-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+.artifacts-filter-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.artifacts-filter-bar::-webkit-scrollbar { display: none; }
+.artifact-filter-pill {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 8px;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 0.14s, background 0.14s, border-color 0.14s;
+}
+.artifact-filter-pill:hover { color: var(--text); border-color: var(--border-strong); }
+.artifact-filter-pill.active {
+  background: rgba(232, 156, 82, 0.18);
+  border-color: rgba(232, 156, 82, 0.48);
+  color: var(--claude);
+}
+.artifacts-stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.artifacts-stepper button {
+  height: 24px;
+  min-width: 24px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.artifacts-stepper button:hover:not(:disabled) { color: var(--text); border-color: var(--border-strong); }
+.artifacts-stepper button:disabled { opacity: 0.45; cursor: not-allowed; }
+#artifactStepCounter {
+  font-size: 11px;
+  color: var(--dim);
+  min-width: 36px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.artifacts-strip {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+  padding: 8px 10px;
+  overflow-x: auto;
+  flex-shrink: 0;
+  border-bottom: 1px solid var(--border);
+}
+.artifact-chip {
+  flex: 0 0 auto;
+  width: 136px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.14s, box-shadow 0.14s;
+}
+.artifact-chip:hover { border-color: var(--border-strong); }
+.artifact-chip.active {
+  border-color: var(--claude);
+  box-shadow: 0 0 0 1px rgba(232, 156, 82, 0.35);
+}
+.artifact-type-badge {
+  align-self: flex-start;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+  text-transform: uppercase;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(232, 156, 82, 0.16);
+  color: var(--claude);
+}
+.artifact-chip-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.artifact-chip-line,
+.artifact-chip-meta {
+  font-size: 10px;
+  color: var(--dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.artifact-stage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.artifact-stage-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+.artifact-stage-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  max-width: 45%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.artifact-stage-time {
+  font-size: 10.5px;
+  color: var(--dim);
+  white-space: nowrap;
+}
+.artifact-mode-seg {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+.artifact-mode-btn {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 9px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.artifact-mode-btn.active {
+  background: rgba(232, 156, 82, 0.18);
+  color: var(--claude);
+}
+.artifact-stage-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+.artifact-stage-actions button {
+  height: 24px;
+  min-width: 24px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+.artifact-stage-actions button:hover { color: var(--text); border-color: var(--border-strong); }
+.artifact-stage-viewport {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+}
+.artifact-preview-iframe {
+  width: 100%;
+  flex: 1;
+  min-height: 360px;
+  border: 0;
+  background: var(--bg);
+}
+.artifact-source-pre {
+  margin: 0;
+  padding: 10px 12px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text);
+  background: var(--surface);
+  white-space: pre;
+  tab-size: 2;
+  overflow: auto;
+  flex: 1;
+}
+.artifact-code-lines {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text);
+  white-space: pre;
+}
+.artifact-image-stage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+  overflow: auto;
+}
+.artifact-image-stage img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  border-radius: 8px;
+}
+.artifact-doc-stage {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px 14px;
+}
+.artifact-empty {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  color: var(--dim);
+  font-size: 12px;
+  padding: 24px 16px;
+}
+
+/* "Open in Panel" action on inline HTML report cards (wp-z20).
+   Shares the .html-report-action-btn base; only the no-wrap nudge here. */
+.html-report-panel-btn { white-space: nowrap; }
+
+/* Search tab: query head, scope pills, result list */
+#drawerSearchBody {
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+  min-height: 0;
+}
+.drawer-search-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+.drawer-search-input-wrap {
+  flex: 1;
+  min-width: 120px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 30px;
+  padding: 0 8px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  transition: border-color 0.14s;
+}
+.drawer-search-input-wrap:focus-within { border-color: var(--claude); }
+#drawerSearchInput {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  outline: none;
+}
+#drawerSearchInput::placeholder { color: var(--dim); }
+#drawerSearchCounter {
+  font-size: 10.5px;
+  color: var(--dim);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+#drawerSearchCaseBtn,
+#drawerSearchPrevBtn,
+#drawerSearchNextBtn,
+#drawerSearchClearBtn {
+  height: 26px;
+  min-width: 26px;
+  padding: 0 6px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+  white-space: nowrap;
+  transition: color 0.14s, background 0.14s, border-color 0.14s;
+}
+#drawerSearchCaseBtn:hover,
+#drawerSearchPrevBtn:hover,
+#drawerSearchNextBtn:hover,
+#drawerSearchClearBtn:hover { color: var(--text); border-color: var(--border-strong); }
+#drawerSearchCaseBtn.active {
+  color: var(--claude);
+  background: rgba(232, 156, 82, 0.14);
+  border-color: rgba(232, 156, 82, 0.4);
+}
+.drawer-search-scopes {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+.search-scope-pill {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 0.14s, background 0.14s, border-color 0.14s;
+}
+.search-scope-pill:hover { color: var(--text); border-color: var(--border-strong); }
+.search-scope-pill.active {
+  background: rgba(232, 156, 82, 0.18);
+  border-color: rgba(232, 156, 82, 0.48);
+  color: var(--claude);
+}
+.drawer-search-results {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.search-result-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.14s, box-shadow 0.14s;
+}
+.search-result-item:hover { border-color: var(--border-strong); }
+.search-result-item.active {
+  border-color: var(--claude);
+  box-shadow: 0 0 0 1px rgba(232, 156, 82, 0.35);
+}
+.search-result-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10px;
+  color: var(--dim);
+  min-width: 0;
+}
+.search-result-role {
+  font-size: 9.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(232, 156, 82, 0.16);
+  color: var(--claude);
+  flex-shrink: 0;
+}
+.search-result-role.role-user { background: rgba(100, 189, 214, 0.16); color: var(--deepseek); }
+.search-result-role.role-tools { background: rgba(107, 196, 140, 0.16); color: var(--glm); }
+.search-result-role.role-code { background: rgba(180, 148, 239, 0.16); color: var(--qwen); }
+.search-result-time { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.search-result-snippet {
+  font-size: 11.5px;
+  color: var(--muted);
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  word-break: break-word;
+}
+.search-empty {
+  color: var(--dim);
+  font-size: 12px;
+  text-align: center;
+  padding: 18px 10px;
+}
+
+/* In-chat search highlight marks + jump-to-message flash */
+mark.chat-search-hit {
+  background: rgba(232, 156, 82, 0.30);
+  color: inherit;
+  border-radius: 3px;
+  padding: 0 1px;
+}
+mark.chat-search-hit.is-current {
+  background: rgba(232, 156, 82, 0.78);
+  color: #14110f;
+  box-shadow: 0 0 0 1.5px var(--claude);
+}
+.chat-jump-flash {
+  animation: wdJumpFlash 1.1s ease-out 1;
+  border-radius: 8px;
+}
+@keyframes wdJumpFlash {
+  0% { box-shadow: 0 0 0 2px rgba(232, 156, 82, 0.75); }
+  70% { box-shadow: 0 0 0 3px rgba(232, 156, 82, 0.30); }
+  100% { box-shadow: 0 0 0 2px rgba(232, 156, 82, 0); }
+}
+
+/* Phone: the panel becomes a full-screen overlay with no drag handle */
+@media (max-width: 768px) {
+  #sideDrawer.side-drawer.open {
+    position: fixed;
+    inset: 0;
+    width: 100vw !important;
+    max-width: 100vw !important;
+    min-width: 0 !important;
+    z-index: 900;
+  }
+  .drawer-resize-handle { display: none; }
+  .hdr-drawer-label { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  #sideDrawer.side-drawer { transition: none; }
+  .chat-jump-flash { animation: none; }
+  .hdr-drawer-badge.has-alert { animation: none; }
+}
+
+/* Light-theme parity: every wp-uu3 surface across all three light selectors */
+:root[data-theme="light"] #sideDrawer,
+body.theme-light #sideDrawer,
+body.light #sideDrawer {
+  background: var(--zone-list);
+  border-left-color: rgba(15, 23, 42, 0.10);
+}
+:root[data-theme="light"] .drawer-resize-handle::after,
+body.theme-light .drawer-resize-handle::after,
+body.light .drawer-resize-handle::after { background: rgba(15, 23, 42, 0.22); }
+:root[data-theme="light"] .drawer-resize-handle:hover::after,
+body.theme-light .drawer-resize-handle:hover::after,
+body.light .drawer-resize-handle:hover::after,
+:root[data-theme="light"] .drawer-resize-handle:focus-visible::after,
+body.theme-light .drawer-resize-handle:focus-visible::after,
+body.light .drawer-resize-handle:focus-visible::after,
+:root[data-theme="light"] .drawer-resize-handle.dragging::after,
+body.theme-light .drawer-resize-handle.dragging::after,
+body.light .drawer-resize-handle.dragging::after { background: #c26a1b; }
+:root[data-theme="light"] .drawer-head,
+body.theme-light .drawer-head,
+body.light .drawer-head,
+:root[data-theme="light"] .artifacts-toolbar,
+body.theme-light .artifacts-toolbar,
+body.light .artifacts-toolbar,
+:root[data-theme="light"] .artifacts-strip,
+body.theme-light .artifacts-strip,
+body.light .artifacts-strip,
+:root[data-theme="light"] .artifact-stage-head,
+body.theme-light .artifact-stage-head,
+body.light .artifact-stage-head,
+:root[data-theme="light"] .drawer-search-head,
+body.theme-light .drawer-search-head,
+body.light .drawer-search-head,
+:root[data-theme="light"] .drawer-search-scopes,
+body.theme-light .drawer-search-scopes,
+body.light .drawer-search-scopes { border-bottom-color: rgba(15, 23, 42, 0.10); }
+:root[data-theme="light"] .drawer-tabs,
+body.theme-light .drawer-tabs,
+body.light .drawer-tabs {
+  background: var(--zone-controls);
+  border-color: rgba(15, 23, 42, 0.12);
+}
+:root[data-theme="light"] .drawer-tab,
+body.theme-light .drawer-tab,
+body.light .drawer-tab { color: #475569; }
+:root[data-theme="light"] .drawer-tab:hover,
+body.theme-light .drawer-tab:hover,
+body.light .drawer-tab:hover { color: #0f172a; }
+:root[data-theme="light"] .drawer-tab.active,
+body.theme-light .drawer-tab.active,
+body.light .drawer-tab.active {
+  background: rgba(194, 106, 27, 0.14);
+  color: #c26a1b;
+}
+:root[data-theme="light"] .drawer-icon-btn,
+body.theme-light .drawer-icon-btn,
+body.light .drawer-icon-btn { color: #475569; }
+:root[data-theme="light"] .drawer-icon-btn:hover,
+body.theme-light .drawer-icon-btn:hover,
+body.light .drawer-icon-btn:hover {
+  color: #0f172a;
+  background: rgba(15, 23, 42, 0.05);
+  border-color: rgba(15, 23, 42, 0.14);
+}
+:root[data-theme="light"] .drawer-icon-btn.active,
+body.theme-light .drawer-icon-btn.active,
+body.light .drawer-icon-btn.active {
+  color: #c26a1b;
+  background: rgba(194, 106, 27, 0.12);
+  border-color: rgba(194, 106, 27, 0.40);
+}
+:root[data-theme="light"] .hdr-search-btn,
+body.theme-light .hdr-search-btn,
+body.light .hdr-search-btn { color: #475569; }
+:root[data-theme="light"] .hdr-search-btn:hover,
+body.theme-light .hdr-search-btn:hover,
+body.light .hdr-search-btn:hover {
+  color: #0f172a;
+  background: rgba(15, 23, 42, 0.05);
+  border-color: rgba(15, 23, 42, 0.14);
+}
+:root[data-theme="light"] .hdr-search-btn.active,
+body.theme-light .hdr-search-btn.active,
+body.light .hdr-search-btn.active {
+  color: #c26a1b;
+  background: rgba(194, 106, 27, 0.12);
+  border-color: rgba(194, 106, 27, 0.40);
+}
+:root[data-theme="light"] #hdrDrawerBtn.hdr-drawer-btn.active,
+body.theme-light #hdrDrawerBtn.hdr-drawer-btn.active,
+body.light #hdrDrawerBtn.hdr-drawer-btn.active {
+  color: #c26a1b;
+  background: rgba(194, 106, 27, 0.12);
+  border-color: rgba(194, 106, 27, 0.40);
+}
+:root[data-theme="light"] .hdr-drawer-badge,
+body.theme-light .hdr-drawer-badge,
+body.light .hdr-drawer-badge {
+  background: rgba(194, 106, 27, 0.16);
+  color: #c26a1b;
+}
+:root[data-theme="light"] .hdr-drawer-badge.has-alert,
+body.theme-light .hdr-drawer-badge.has-alert,
+body.light .hdr-drawer-badge.has-alert {
+  background: rgba(194, 65, 12, 0.16);
+  color: #b45309;
+}
+:root[data-theme="light"] .artifact-filter-pill,
+body.theme-light .artifact-filter-pill,
+body.light .artifact-filter-pill {
+  background: var(--zone-controls);
+  border-color: rgba(15, 23, 42, 0.14);
+  color: #475569;
+}
+:root[data-theme="light"] .artifact-filter-pill:hover,
+body.theme-light .artifact-filter-pill:hover,
+body.light .artifact-filter-pill:hover { color: #0f172a; border-color: rgba(15, 23, 42, 0.30); }
+:root[data-theme="light"] .artifact-filter-pill.active,
+body.theme-light .artifact-filter-pill.active,
+body.light .artifact-filter-pill.active {
+  background: rgba(194, 106, 27, 0.14);
+  border-color: rgba(194, 106, 27, 0.45);
+  color: #c26a1b;
+}
+:root[data-theme="light"] .artifacts-stepper button,
+body.theme-light .artifacts-stepper button,
+body.light .artifacts-stepper button,
+:root[data-theme="light"] .artifact-stage-actions button,
+body.theme-light .artifact-stage-actions button,
+body.light .artifact-stage-actions button {
+  background: var(--zone-controls);
+  border-color: rgba(15, 23, 42, 0.14);
+  color: #475569;
+}
+:root[data-theme="light"] .artifacts-stepper button:hover:not(:disabled),
+body.theme-light .artifacts-stepper button:hover:not(:disabled),
+body.light .artifacts-stepper button:hover:not(:disabled),
+:root[data-theme="light"] .artifact-stage-actions button:hover,
+body.theme-light .artifact-stage-actions button:hover,
+body.light .artifact-stage-actions button:hover { color: #0f172a; border-color: rgba(15, 23, 42, 0.30); }
+:root[data-theme="light"] #artifactStepCounter,
+body.theme-light #artifactStepCounter,
+body.light #artifactStepCounter { color: #64748b; }
+:root[data-theme="light"] .artifact-chip,
+body.theme-light .artifact-chip,
+body.light .artifact-chip {
+  background: var(--zone-controls);
+  border-color: rgba(15, 23, 42, 0.14);
+  color: #0f172a;
+}
+:root[data-theme="light"] .artifact-chip:hover,
+body.theme-light .artifact-chip:hover,
+body.light .artifact-chip:hover { border-color: rgba(15, 23, 42, 0.30); }
+:root[data-theme="light"] .artifact-chip.active,
+body.theme-light .artifact-chip.active,
+body.light .artifact-chip.active {
+  border-color: #c26a1b;
+  box-shadow: 0 0 0 1px rgba(194, 106, 27, 0.30);
+}
+:root[data-theme="light"] .artifact-type-badge,
+body.theme-light .artifact-type-badge,
+body.light .artifact-type-badge {
+  background: rgba(194, 106, 27, 0.14);
+  color: #c26a1b;
+}
+:root[data-theme="light"] .artifact-chip-line,
+body.theme-light .artifact-chip-line,
+body.light .artifact-chip-line,
+:root[data-theme="light"] .artifact-chip-meta,
+body.theme-light .artifact-chip-meta,
+body.light .artifact-chip-meta,
+:root[data-theme="light"] .artifact-stage-time,
+body.theme-light .artifact-stage-time,
+body.light .artifact-stage-time { color: #64748b; }
+:root[data-theme="light"] .artifact-stage-title,
+body.theme-light .artifact-stage-title,
+body.light .artifact-stage-title { color: #0f172a; }
+:root[data-theme="light"] .artifact-stage,
+body.theme-light .artifact-stage,
+body.light .artifact-stage { background: var(--zone-canvas); }
+:root[data-theme="light"] .artifact-mode-seg,
+body.theme-light .artifact-mode-seg,
+body.light .artifact-mode-seg {
+  background: var(--zone-controls);
+  border-color: rgba(15, 23, 42, 0.14);
+}
+:root[data-theme="light"] .artifact-mode-btn,
+body.theme-light .artifact-mode-btn,
+body.light .artifact-mode-btn { color: #475569; }
+:root[data-theme="light"] .artifact-mode-btn.active,
+body.theme-light .artifact-mode-btn.active,
+body.light .artifact-mode-btn.active {
+  background: rgba(194, 106, 27, 0.14);
+  color: #c26a1b;
+}
+:root[data-theme="light"] .artifact-preview-iframe,
+body.theme-light .artifact-preview-iframe,
+body.light .artifact-preview-iframe { background: #ffffff; }
+:root[data-theme="light"] .artifact-source-pre,
+body.theme-light .artifact-source-pre,
+body.light .artifact-source-pre {
+  background: var(--zone-controls);
+  color: #1e293b;
+}
+:root[data-theme="light"] .artifact-code-lines,
+body.theme-light .artifact-code-lines,
+body.light .artifact-code-lines { color: #1e293b; }
+:root[data-theme="light"] .artifact-empty,
+body.theme-light .artifact-empty,
+body.light .artifact-empty,
+:root[data-theme="light"] .search-empty,
+body.theme-light .search-empty,
+body.light .search-empty { color: #64748b; }
+:root[data-theme="light"] .drawer-search-input-wrap,
+body.theme-light .drawer-search-input-wrap,
+body.light .drawer-search-input-wrap {
+  background: var(--zone-controls);
+  border-color: rgba(15, 23, 42, 0.14);
+}
+:root[data-theme="light"] .drawer-search-input-wrap:focus-within,
+body.theme-light .drawer-search-input-wrap:focus-within,
+body.light .drawer-search-input-wrap:focus-within { border-color: #c26a1b; }
+:root[data-theme="light"] #drawerSearchInput,
+body.theme-light #drawerSearchInput,
+body.light #drawerSearchInput { color: #0f172a; }
+:root[data-theme="light"] #drawerSearchInput::placeholder,
+body.theme-light #drawerSearchInput::placeholder,
+body.light #drawerSearchInput::placeholder { color: #94a3b8; }
+:root[data-theme="light"] #drawerSearchCounter,
+body.theme-light #drawerSearchCounter,
+body.light #drawerSearchCounter { color: #64748b; }
+:root[data-theme="light"] #drawerSearchCaseBtn,
+body.theme-light #drawerSearchCaseBtn,
+body.light #drawerSearchCaseBtn,
+:root[data-theme="light"] #drawerSearchPrevBtn,
+body.theme-light #drawerSearchPrevBtn,
+body.light #drawerSearchPrevBtn,
+:root[data-theme="light"] #drawerSearchNextBtn,
+body.theme-light #drawerSearchNextBtn,
+body.light #drawerSearchNextBtn,
+:root[data-theme="light"] #drawerSearchClearBtn,
+body.theme-light #drawerSearchClearBtn,
+body.light #drawerSearchClearBtn {
+  background: var(--zone-controls);
+  border-color: rgba(15, 23, 42, 0.14);
+  color: #475569;
+}
+:root[data-theme="light"] #drawerSearchCaseBtn:hover,
+body.theme-light #drawerSearchCaseBtn:hover,
+body.light #drawerSearchCaseBtn:hover,
+:root[data-theme="light"] #drawerSearchPrevBtn:hover,
+body.theme-light #drawerSearchPrevBtn:hover,
+body.light #drawerSearchPrevBtn:hover,
+:root[data-theme="light"] #drawerSearchNextBtn:hover,
+body.theme-light #drawerSearchNextBtn:hover,
+body.light #drawerSearchNextBtn:hover,
+:root[data-theme="light"] #drawerSearchClearBtn:hover,
+body.theme-light #drawerSearchClearBtn:hover,
+body.light #drawerSearchClearBtn:hover { color: #0f172a; border-color: rgba(15, 23, 42, 0.30); }
+:root[data-theme="light"] #drawerSearchCaseBtn.active,
+body.theme-light #drawerSearchCaseBtn.active,
+body.light #drawerSearchCaseBtn.active {
+  color: #c26a1b;
+  background: rgba(194, 106, 27, 0.12);
+  border-color: rgba(194, 106, 27, 0.40);
+}
+:root[data-theme="light"] .search-scope-pill,
+body.theme-light .search-scope-pill,
+body.light .search-scope-pill {
+  background: var(--zone-controls);
+  border-color: rgba(15, 23, 42, 0.14);
+  color: #475569;
+}
+:root[data-theme="light"] .search-scope-pill:hover,
+body.theme-light .search-scope-pill:hover,
+body.light .search-scope-pill:hover { color: #0f172a; border-color: rgba(15, 23, 42, 0.30); }
+:root[data-theme="light"] .search-scope-pill.active,
+body.theme-light .search-scope-pill.active,
+body.light .search-scope-pill.active {
+  background: rgba(194, 106, 27, 0.14);
+  border-color: rgba(194, 106, 27, 0.45);
+  color: #c26a1b;
+}
+:root[data-theme="light"] .search-result-item,
+body.theme-light .search-result-item,
+body.light .search-result-item {
+  background: var(--zone-controls);
+  border-color: rgba(15, 23, 42, 0.12);
+  color: #0f172a;
+}
+:root[data-theme="light"] .search-result-item:hover,
+body.theme-light .search-result-item:hover,
+body.light .search-result-item:hover { border-color: rgba(15, 23, 42, 0.30); }
+:root[data-theme="light"] .search-result-item.active,
+body.theme-light .search-result-item.active,
+body.light .search-result-item.active {
+  border-color: #c26a1b;
+  box-shadow: 0 0 0 1px rgba(194, 106, 27, 0.30);
+}
+:root[data-theme="light"] .search-result-meta,
+body.theme-light .search-result-meta,
+body.light .search-result-meta { color: #64748b; }
+:root[data-theme="light"] .search-result-snippet,
+body.theme-light .search-result-snippet,
+body.light .search-result-snippet { color: #475569; }
+:root[data-theme="light"] .search-result-role,
+body.theme-light .search-result-role,
+body.light .search-result-role {
+  background: rgba(194, 106, 27, 0.14);
+  color: #c26a1b;
+}
+:root[data-theme="light"] .search-result-role.role-user,
+body.theme-light .search-result-role.role-user,
+body.light .search-result-role.role-user {
+  background: rgba(2, 132, 199, 0.12);
+  color: #0369a1;
+}
+:root[data-theme="light"] .search-result-role.role-tools,
+body.theme-light .search-result-role.role-tools,
+body.light .search-result-role.role-tools {
+  background: rgba(22, 163, 74, 0.12);
+  color: #15803d;
+}
+:root[data-theme="light"] .search-result-role.role-code,
+body.theme-light .search-result-role.role-code,
+body.light .search-result-role.role-code {
+  background: rgba(124, 58, 237, 0.12);
+  color: #6d28d9;
+}
+:root[data-theme="light"] .html-report-panel-btn,
+body.theme-light .html-report-panel-btn,
+body.light .html-report-panel-btn {
+  background: #f8fafc;
+  border-color: #cbd5e1;
+  color: #475569;
+}
+:root[data-theme="light"] .html-report-panel-btn:hover:not(:disabled),
+body.theme-light .html-report-panel-btn:hover:not(:disabled),
+body.light .html-report-panel-btn:hover:not(:disabled) {
+  background: #f1f5f9;
+  color: #0f172a;
+  border-color: #94a3b8;
+}
+:root[data-theme="light"] mark.chat-search-hit,
+body.theme-light mark.chat-search-hit,
+body.light mark.chat-search-hit { background: rgba(194, 106, 27, 0.20); }
+:root[data-theme="light"] mark.chat-search-hit.is-current,
+body.theme-light mark.chat-search-hit.is-current,
+body.light mark.chat-search-hit.is-current {
+  background: rgba(194, 106, 27, 0.60);
+  color: #14110f;
+  box-shadow: 0 0 0 1.5px #c26a1b;
+}
+/* --- End Right Side Workspace Panel (wp-uu3) --- */
 </style>
 </head>
 <body>
@@ -11774,7 +12840,8 @@ body.light .composer-sse-badge {
             <button class="copy-sid" id="hdrSid" title="Copy session ID"></button>
           </div>
         </div>
-        <button class="btn-ghost hdr-drawer-btn" id="hdrDrawerBtn" type="button" title="Toggle Diff &amp; Terminal drawer (Ctrl+J)" style="display:none">Diff / Shell</button>
+        <button class="btn-icon hdr-search-btn" id="hdrSearchBtn" type="button" title="Find in thread (Ctrl+Shift+F)" aria-label="Find in thread" style="display:none"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7" cy="7" r="4.75"/><line x1="10.6" y1="10.6" x2="14" y2="14"/></svg></button>
+        <button class="btn-ghost hdr-drawer-btn" id="hdrDrawerBtn" type="button" title="Toggle Workspace Panel (Ctrl+J)" aria-label="Toggle Workspace Panel" aria-pressed="false" style="display:none"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1.75" y="2.25" width="12.5" height="11.5" rx="2"/><line x1="10" y1="2.25" x2="10" y2="13.75"/></svg><span class="hdr-drawer-label">Panel</span><span class="hdr-drawer-badge" id="hdrDrawerActivityBadge" style="display:none"></span></button>
         <button class="btn-stop" id="hdrStopBtn" type="button" style="display:none">&#9632; Stop</button>
         <div class="hdr-more-wrap" id="hdrMoreWrap" style="display:none">
           <button class="btn-icon hdr-more-btn" id="hdrMoreBtn" type="button" title="More thread actions" aria-label="More thread actions" aria-haspopup="menu" aria-expanded="false">&#8943;</button>
@@ -11916,21 +12983,68 @@ body.light .composer-sse-badge {
       </div>
       </div>
 
-      <aside class="side-drawer" id="sideDrawer" aria-label="Changes and Terminal Drawer">
+      <aside class="side-drawer" id="sideDrawer" aria-label="Workspace Panel">
+        <div class="drawer-resize-handle" id="drawerResizeHandle" role="separator" aria-orientation="vertical" aria-label="Resize workspace panel" title="Drag to resize (double-click to reset)" tabindex="0"></div>
         <div class="drawer-head">
-          <div class="drawer-tabs">
-            <button class="drawer-tab active" id="drawerTabChanges" data-dtab="changes" type="button">Changes</button>
-            <button class="drawer-tab" id="drawerTabTerminal" data-dtab="terminal" type="button">Terminal <span class="count-pill" id="drawerTerminalBadge" style="display:none;margin-left:4px">0</span></button>
+          <div class="drawer-tabs" role="tablist" aria-label="Workspace Panel Tabs">
+            <button class="drawer-tab" id="drawerTabArtifacts" data-dtab="artifacts" type="button" role="tab" aria-selected="false">Artifacts <span class="count-pill" id="drawerArtifactsBadge" style="display:none;margin-left:2px">0</span></button>
+            <button class="drawer-tab" id="drawerTabSearch" data-dtab="search" type="button" role="tab" aria-selected="false">Search <span class="count-pill" id="drawerSearchBadge" style="display:none;margin-left:2px">0</span></button>
+            <button class="drawer-tab active" id="drawerTabChanges" data-dtab="changes" type="button" role="tab" aria-selected="true">Changes <span class="count-pill" id="drawerChangesBadge" style="display:none;margin-left:2px">0</span></button>
+            <button class="drawer-tab" id="drawerTabTerminal" data-dtab="terminal" type="button" role="tab" aria-selected="false">Console <span class="count-pill" id="drawerTerminalBadge" style="display:none;margin-left:2px">0</span></button>
           </div>
-          <div style="display:flex;align-items:center;gap:6px">
-            <button class="btn-ghost" id="refreshDiffBtn" type="button" title="Refresh git diff" style="font-size:11px;padding:3px 8px">Refresh</button>
-            <button class="btn-ghost" id="closeDrawerBtn" type="button" title="Close drawer (Escape)" style="font-size:11px;padding:3px 8px">&times;</button>
+          <div class="drawer-head-actions">
+            <button class="drawer-icon-btn" id="drawerExpandBtn" type="button" title="Toggle 50/50 split width" aria-label="Toggle 50/50 split width" aria-pressed="false"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1.75" y="2.25" width="12.5" height="11.5" rx="2"/><line x1="8" y1="2.25" x2="8" y2="13.75"/></svg></button>
+            <button class="btn-ghost drawer-icon-btn" id="refreshDiffBtn" type="button" title="Refresh git diff">Refresh</button>
+            <button class="btn-ghost drawer-icon-btn" id="closeDrawerBtn" type="button" title="Close panel (Escape)" aria-label="Close panel">&times;</button>
           </div>
         </div>
-        <div class="drawer-body" id="drawerChangesBody">
+        <div class="drawer-body drawer-artifacts-body" id="drawerArtifactsBody" data-dbody="artifacts" role="tabpanel" style="display:none">
+          <div class="artifacts-toolbar">
+            <div class="artifacts-filter-bar" id="artifactsFilterBar" role="group" aria-label="Filter artifacts by type">
+              <button class="artifact-filter-pill active" type="button" data-artifact-filter="all" aria-pressed="true">All</button>
+              <button class="artifact-filter-pill" type="button" data-artifact-filter="html" aria-pressed="false">HTML/SVG</button>
+              <button class="artifact-filter-pill" type="button" data-artifact-filter="code" aria-pressed="false">Code</button>
+              <button class="artifact-filter-pill" type="button" data-artifact-filter="docs" aria-pressed="false">Docs</button>
+              <button class="artifact-filter-pill" type="button" data-artifact-filter="cards" aria-pressed="false">Cards</button>
+              <button class="artifact-filter-pill" type="button" data-artifact-filter="images" aria-pressed="false">Images</button>
+            </div>
+            <div class="artifacts-stepper">
+              <button class="drawer-icon-btn" id="artifactPrevBtn" type="button" title="Previous artifact" aria-label="Previous artifact" disabled>&lsaquo;</button>
+              <span class="mono" id="artifactStepCounter">0 / 0</span>
+              <button class="drawer-icon-btn" id="artifactNextBtn" type="button" title="Next artifact" aria-label="Next artifact" disabled>&rsaquo;</button>
+            </div>
+          </div>
+          <div class="artifacts-strip" id="artifactsStrip" role="listbox" aria-label="Thread artifacts"></div>
+          <div class="artifact-stage" id="artifactStage">
+            <div class="artifact-empty">Artifacts from this conversation (HTML/SVG reports, docs, 10+ line code blocks, dispatch cards, and images) appear here.</div>
+          </div>
+        </div>
+        <div class="drawer-body drawer-search-body" id="drawerSearchBody" data-dbody="search" role="tabpanel" style="display:none">
+          <div class="drawer-search-head">
+            <div class="drawer-search-input-wrap">
+              <input id="drawerSearchInput" type="search" placeholder="Find in conversation..." aria-label="Find in conversation" autocomplete="off">
+              <span class="mono" id="drawerSearchCounter">0 / 0</span>
+              <button class="drawer-icon-btn" id="drawerSearchCaseBtn" type="button" title="Match case (Aa)" aria-label="Match case" aria-pressed="false">Aa</button>
+              <button class="drawer-icon-btn" id="drawerSearchPrevBtn" type="button" title="Previous match (Shift+Enter)" aria-label="Previous match" disabled>&lsaquo;</button>
+              <button class="drawer-icon-btn" id="drawerSearchNextBtn" type="button" title="Next match (Enter)" aria-label="Next match" disabled>&rsaquo;</button>
+              <button class="drawer-icon-btn" id="drawerSearchClearBtn" type="button" title="Clear search" aria-label="Clear search" style="display:none">&times;</button>
+            </div>
+            <div class="drawer-search-scopes" id="drawerSearchScopes" role="group" aria-label="Search scope">
+              <button class="search-scope-pill active" type="button" data-search-scope="all" aria-pressed="true">All</button>
+              <button class="search-scope-pill" type="button" data-search-scope="assistant" aria-pressed="false">Assistant</button>
+              <button class="search-scope-pill" type="button" data-search-scope="user" aria-pressed="false">You</button>
+              <button class="search-scope-pill" type="button" data-search-scope="tools" aria-pressed="false">Tools</button>
+              <button class="search-scope-pill" type="button" data-search-scope="code" aria-pressed="false">Code</button>
+            </div>
+          </div>
+          <div class="drawer-search-results" id="drawerSearchResults">
+            <div class="search-empty">Type to search messages, tool calls, or code in this thread. Press Enter / Shift+Enter to step through matches.</div>
+          </div>
+        </div>
+        <div class="drawer-body" id="drawerChangesBody" data-dbody="changes" role="tabpanel">
           <div class="mono" style="color:var(--dim)">Select a session to inspect uncommitted git changes.</div>
         </div>
-        <div class="drawer-body" id="drawerTerminalBody" style="display:none">
+        <div class="drawer-body" id="drawerTerminalBody" data-dbody="terminal" role="tabpanel" style="display:none">
           <div class="mono" style="color:var(--dim)">Shell commands run by this thread appear here.</div>
         </div>
       </aside>
@@ -14389,6 +15503,21 @@ body.light .composer-sse-badge {
     attachments: [],
     drawerOpen: false,
     drawerTab: "changes",
+    drawerWidth: 440,
+    drawerExpanded: false,
+    drawerSavedWidth: null,
+    drawerFullscreen: false,
+    drawerChangedFilesCount: 0,
+    threadItems: [],
+    panelArtifacts: [],
+    panelArtifactFilter: "all",
+    panelArtifactIdx: 0,
+    panelArtifactMode: "preview",
+    panelSearchQuery: "",
+    panelSearchScope: "all",
+    panelSearchCase: false,
+    panelSearchResults: [],
+    panelSearchIdx: -1,
     terminalSubTab: "live",
     terminalCmdDraft: "",
     terminalCwdDraft: "",
@@ -14623,6 +15752,31 @@ body.light .composer-sse-badge {
     drawerChangesBody: document.getElementById("drawerChangesBody"),
     drawerTerminalBody: document.getElementById("drawerTerminalBody"),
     drawerTerminalBadge: document.getElementById("drawerTerminalBadge"),
+    hdrSearchBtn: document.getElementById("hdrSearchBtn"),
+    hdrDrawerActivityBadge: document.getElementById("hdrDrawerActivityBadge"),
+    drawerResizeHandle: document.getElementById("drawerResizeHandle"),
+    drawerTabArtifacts: document.getElementById("drawerTabArtifacts"),
+    drawerTabSearch: document.getElementById("drawerTabSearch"),
+    drawerArtifactsBadge: document.getElementById("drawerArtifactsBadge"),
+    drawerSearchBadge: document.getElementById("drawerSearchBadge"),
+    drawerChangesBadge: document.getElementById("drawerChangesBadge"),
+    drawerExpandBtn: document.getElementById("drawerExpandBtn"),
+    drawerArtifactsBody: document.getElementById("drawerArtifactsBody"),
+    drawerSearchBody: document.getElementById("drawerSearchBody"),
+    artifactsFilterBar: document.getElementById("artifactsFilterBar"),
+    artifactPrevBtn: document.getElementById("artifactPrevBtn"),
+    artifactStepCounter: document.getElementById("artifactStepCounter"),
+    artifactNextBtn: document.getElementById("artifactNextBtn"),
+    artifactsStrip: document.getElementById("artifactsStrip"),
+    artifactStage: document.getElementById("artifactStage"),
+    drawerSearchInput: document.getElementById("drawerSearchInput"),
+    drawerSearchCounter: document.getElementById("drawerSearchCounter"),
+    drawerSearchCaseBtn: document.getElementById("drawerSearchCaseBtn"),
+    drawerSearchPrevBtn: document.getElementById("drawerSearchPrevBtn"),
+    drawerSearchNextBtn: document.getElementById("drawerSearchNextBtn"),
+    drawerSearchClearBtn: document.getElementById("drawerSearchClearBtn"),
+    drawerSearchScopes: document.getElementById("drawerSearchScopes"),
+    drawerSearchResults: document.getElementById("drawerSearchResults"),
     hdrRestartBtn: document.getElementById("hdrRestartBtn"),
     restartModal: document.getElementById("restartModal"),
     restartActiveRunsList: document.getElementById("restartActiveRunsList"),
@@ -16533,6 +17687,7 @@ body.light .composer-sse-badge {
       + '<button type="button" role="tab" aria-selected="' + (previewActive ? "true" : "false") + '" class="html-report-seg-btn' + (previewActive ? " active" : "") + '" data-report-mode="preview"' + (streaming ? " disabled" : "") + '>Preview</button>'
       + '<button type="button" role="tab" aria-selected="' + (previewActive ? "false" : "true") + '" class="html-report-seg-btn' + (previewActive ? "" : " active") + '" data-report-mode="html">HTML</button>'
       + '</div>';
+    const panelBtn = '<button type="button" class="html-report-action-btn html-report-panel-btn" data-report-open-panel="1" title="Open in Right Side Panel"' + (streaming ? " disabled" : "") + '>Open in Panel</button>';
     const expandBtn = '<button type="button" class="html-report-action-btn" data-report-expand="1" title="Expand report"' + (streaming ? " disabled" : "") + '>Expand</button>';
     const copyBtn = '<button class="code-copy" type="button" data-copy-code="1">' + COPY_ICON_SVG + '<span>Copy</span></button>';
     let previewPane = '<div class="html-report-preview-pane"></div>';
@@ -16550,7 +17705,7 @@ body.light .composer-sse-badge {
       + '<div class="code-head html-report-head"><span class="code-head-left">'
       + '<span class="code-lang-dot" style="background:' + esc(dotColor) + '"></span>'
       + '<span class="code-lang">' + langLabel + "</span>" + linesLabel + streamingPill
-      + '</span><span class="html-report-head-right">' + segHtml + expandBtn + copyBtn + '</span></div>'
+      + '</span><span class="html-report-head-right">' + segHtml + panelBtn + expandBtn + copyBtn + '</span></div>'
       + previewPane
       + '<div class="html-report-code-pane"><pre><code>' + highlightCode(rawCode, normLang) + "</code></pre></div>"
       + "</div>";
@@ -16560,7 +17715,7 @@ body.light .composer-sse-badge {
     if (typeof document === "undefined") return;
     const theme = getActiveWolfeDenTheme();
     const tokens = getWolfeDenReportThemeTokens(theme);
-    const iframes = document.querySelectorAll("iframe.html-report-iframe, #htmlReportModalIframe");
+    const iframes = document.querySelectorAll("iframe.html-report-iframe, #htmlReportModalIframe, iframe.artifact-preview-iframe");
     for (let i = 0; i < iframes.length; i++) {
       const cardId = iframes[i].getAttribute("data-report-card-id");
       if (!cardId) continue;
@@ -17572,6 +18727,22 @@ body.light .composer-sse-badge {
           segBtns[i].setAttribute("aria-selected", active ? "true" : "false");
         }
         if (isPrev) mountHtmlReportIframe(card);
+        return;
+      }
+
+      const openPanelBtn = t.closest("[data-report-open-panel]");
+      if (openPanelBtn && !openPanelBtn.disabled) {
+        const card = openPanelBtn.closest(".html-report-card");
+        if (!card) return;
+        const pre = card.querySelector(".html-report-code-pane pre");
+        const raw = pre ? (pre.textContent || "") : "";
+        const lang = card.getAttribute("data-report-lang") || "html";
+        const cardId = card.getAttribute("data-report-card-id") || card.getAttribute("data-report-key") || "";
+        const msgEl = card.closest("[data-msg-index]");
+        const msgIdx = msgEl ? Number(msgEl.getAttribute("data-msg-index")) : -1;
+        if (typeof openHtmlReportInSidePanel === "function") {
+          openHtmlReportInSidePanel({ rawCode: raw, lang: lang, cardKey: cardId, msgIndex: isFinite(msgIdx) ? msgIdx : -1 });
+        }
         return;
       }
 
@@ -18827,6 +19998,667 @@ body.light .composer-sse-badge {
     });
   }
   // --- End UX Slim Chrome Popovers & Wiring (wp-m74) ---
+
+  // --- Right Side Panel Pure Helpers (wp-uu3) ---
+  // Pure, DOM-free helpers for the redesigned Right Side Workspace Panel.
+  // This block is extracted verbatim by tests/test_right_side_panel.py and run
+  // standalone in Node.js, so every function here must be self-contained: no
+  // document/window usage, and any optional call into outer helpers is guarded
+  // with a typeof check plus a deterministic built-in fallback.
+  const DRAWER_MIN_WIDTH_PX = 360;
+  const DRAWER_MAX_VIEWPORT_RATIO = 0.62;
+  const DRAWER_DEFAULT_WIDTH_PX = 440;
+  const DRAWER_EXPAND_RATIO = 0.5;
+  const DRAWER_CODE_ARTIFACT_MIN_LINES = 10;
+  const DRAWER_TABS = ["artifacts", "search", "changes", "terminal"];
+  const DRAWER_ARTIFACT_FILTERS = ["all", "html", "code", "docs", "cards", "images"];
+  const DRAWER_SEARCH_SCOPES = ["all", "assistant", "user", "tools", "code"];
+
+  function normalizeDrawerTab(tab) {
+    const t = String(tab == null ? "" : tab).toLowerCase().trim();
+    if (t === "search") return "search";
+    if (t === "changes" || t === "diff") return "changes";
+    if (t === "terminal" || t === "console" || t === "shell") return "terminal";
+    return "artifacts";
+  }
+
+  function clampDrawerWidth(widthPx, viewportWidth) {
+    let vp = Number(viewportWidth);
+    if (!isFinite(vp) || vp <= 0) vp = 1280;
+    let minW = DRAWER_MIN_WIDTH_PX;
+    let maxW = Math.max(DRAWER_MIN_WIDTH_PX, Math.floor(vp * DRAWER_MAX_VIEWPORT_RATIO));
+    if (vp < DRAWER_MIN_WIDTH_PX) {
+      // Narrow (mobile) viewport: never wider than the viewport itself, with a
+      // small usable floor so the panel stays reachable on tiny screens.
+      maxW = Math.max(240, Math.floor(vp));
+      minW = Math.min(minW, maxW);
+    }
+    let w = Number(widthPx);
+    if (!isFinite(w) || w <= 0) w = DRAWER_DEFAULT_WIDTH_PX;
+    return Math.round(Math.min(maxW, Math.max(minW, w)));
+  }
+
+  function computeExpandedDrawerWidth(viewportWidth) {
+    return clampDrawerWidth(Math.round((Number(viewportWidth) || 1280) * DRAWER_EXPAND_RATIO), viewportWidth);
+  }
+
+  function toggleDrawerExpandState(prevState, viewportWidth) {
+    const prev = prevState && typeof prevState === "object" ? prevState : {};
+    const curWidth = clampDrawerWidth(prev.width != null ? prev.width : DRAWER_DEFAULT_WIDTH_PX, viewportWidth);
+    if (!prev.expanded) {
+      return {
+        expanded: true,
+        savedWidth: curWidth,
+        width: computeExpandedDrawerWidth(viewportWidth)
+      };
+    }
+    return {
+      expanded: false,
+      savedWidth: null,
+      width: clampDrawerWidth(prev.savedWidth != null ? prev.savedWidth : DRAWER_DEFAULT_WIDTH_PX, viewportWidth)
+    };
+  }
+
+  function formatPanelTimestamp(ts) {
+    if (ts == null || ts === "") return "";
+    let d = null;
+    if (typeof ts === "number") {
+      if (isFinite(ts)) d = new Date(ts < 1e12 ? ts * 1000 : ts);
+    } else if (typeof ts === "string") {
+      const trimmed = ts.trim();
+      if (trimmed === "") return "";
+      if (/^-?\d+(?:\.\d+)?$/.test(trimmed)) {
+        const asNum = Number(trimmed);
+        if (isFinite(asNum)) d = new Date(asNum < 1e12 ? asNum * 1000 : asNum);
+      } else {
+        d = new Date(trimmed);
+      }
+    } else {
+      const asNum = Number(ts);
+      if (isFinite(asNum)) d = new Date(asNum < 1e12 ? asNum * 1000 : asNum);
+    }
+    if (!d || isNaN(d.getTime())) return "";
+    try {
+      // Browser-local time zone only; never hardcode a region.
+      return new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", timeZoneName: "short" }).format(d);
+    } catch (err) {
+      try {
+        return d.toLocaleTimeString();
+      } catch (err2) {
+        return "";
+      }
+    }
+  }
+
+  function computeDrawerActivityBadge(counts) {
+    const c = counts && typeof counts === "object" ? counts : {};
+    const artifacts = Math.max(0, Number(c.artifacts) || 0);
+    const changes = Math.max(0, Number(c.changedFiles) || 0);
+    const consoleRunning = Math.max(0, Number(c.consoleRunning) || 0);
+    const consoleUnread = Boolean(c.consoleUnread);
+    const total = artifacts + changes + consoleRunning;
+    const hasAlert = Boolean(consoleUnread) || consoleRunning > 0;
+    if (consoleUnread && total === 0) {
+      return { visible: true, text: "!", hasAlert: true, title: "Console activity" };
+    }
+    if (total > 0) {
+      const parts = [];
+      if (artifacts > 0) parts.push(artifacts + (artifacts === 1 ? " artifact" : " artifacts"));
+      if (changes > 0) parts.push(changes + (changes === 1 ? " changed file" : " changed files"));
+      if (consoleRunning > 0) parts.push(consoleRunning + " running");
+      return {
+        visible: true,
+        text: total > 99 ? "99+" : String(total),
+        hasAlert: hasAlert,
+        title: parts.join(" · ")
+      };
+    }
+    return { visible: false, text: "", hasAlert: false, title: "" };
+  }
+
+  function _panelNormalizeLang(raw) {
+    let lang = String(raw == null ? "" : raw).toLowerCase().trim();
+    if (!lang) return "";
+    const sp = lang.indexOf(" ");
+    if (sp > 0) lang = lang.slice(0, sp).trim();
+    const aliases = {
+      js: "javascript",
+      ts: "typescript",
+      py: "python",
+      sh: "bash",
+      zsh: "bash",
+      shell: "bash",
+      yml: "yaml",
+      md: "markdown",
+      htm: "html",
+      mmd: "mermaid"
+    };
+    return Object.prototype.hasOwnProperty.call(aliases, lang) ? aliases[lang] : lang;
+  }
+
+  function _panelResolveSafeImageSrc(rawUri) {
+    if (typeof resolveChatImageSrc === "function") {
+      try {
+        const resolved = resolveChatImageSrc(rawUri);
+        return resolved ? resolved.src : null;
+      } catch (err) {
+        // Fall through to the standalone resolver below.
+      }
+    }
+    const raw = String(rawUri == null ? "" : rawUri).trim();
+    if (!raw) return null;
+    // Detect the scheme on a scrubbed copy (browsers ignore embedded control
+    // chars in schemes), but return the original cleaned string when allowed.
+    const scrubbed = raw.replace(/[\u0000-\u001f\u007f]/g, "").toLowerCase();
+    if (scrubbed.startsWith("javascript:") || scrubbed.startsWith("vbscript:")) return null;
+    if (scrubbed.startsWith("data:text/html")) return null;
+    if (scrubbed.startsWith("data:application/")) return null;
+    if (/^https?:\/\//i.test(raw)) return raw;
+    if (/^\/api\//i.test(raw)) return raw;
+    if (/^\/assets\//i.test(raw)) return raw;
+    if (raw.startsWith("./") || raw.startsWith("../")) return raw;
+    if (/^data:image\/(png|jpeg|jpg|webp|gif|svg\+xml);base64,/i.test(raw)) return raw;
+    if (/^file:\/\//i.test(raw)) {
+      let rest = raw.slice("file://".length);
+      try {
+        rest = decodeURIComponent(rest);
+      } catch (err) {
+        // Keep the raw remainder if percent-decoding fails.
+      }
+      rest = rest.replace(/\\/g, "/");
+      const win = /^\/([A-Za-z]:\/)(.*)$/.exec(rest);
+      if (win) return win[1] + win[2];
+      return rest.startsWith("/") ? rest : "/" + rest;
+    }
+    return null;
+  }
+
+  function _panelCountLines(text) {
+    const s = String(text == null ? "" : text);
+    if (!s.trim()) return 0;
+    const lines = s.split(/\r?\n/);
+    if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
+    return lines.length;
+  }
+
+  function _panelClipTitle(text) {
+    const t = String(text == null ? "" : text).replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
+    if (!t) return "";
+    return t.length > 60 ? t.slice(0, 60).trim() : t;
+  }
+
+  function _panelExtractTitle(type, lang, rawContent, fallbackLabel) {
+    const content = String(rawContent == null ? "" : rawContent);
+    const l = String(lang == null ? "" : lang).toLowerCase();
+    const t = String(type == null ? "" : type).toLowerCase();
+    if (t === "svg" || l === "svg") {
+      const m = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(content);
+      const title = m ? _panelClipTitle(m[1]) : "";
+      return title || "SVG Diagram";
+    }
+    if (t === "html" || l === "html") {
+      const mTitle = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(content);
+      if (mTitle) {
+        const title = _panelClipTitle(mTitle[1]);
+        if (title) return title;
+      }
+      const mH1 = /<h1[^>]*>([\s\S]*?)<\/h1>/i.exec(content);
+      if (mH1) {
+        const h1 = _panelClipTitle(mH1[1]);
+        if (h1) return h1;
+      }
+      const mH2 = /<h2[^>]*>([\s\S]*?)<\/h2>/i.exec(content);
+      if (mH2) {
+        const h2 = _panelClipTitle(mH2[1]);
+        if (h2) return h2;
+      }
+      return fallbackLabel || "HTML Report";
+    }
+    if (t === "doc" || l === "markdown" || l === "md" || l === "mdx" || l === "rst" || l === "mermaid") {
+      if (l === "mermaid") {
+        const kwRe = /^\s*(flowchart|graph|sequencediagram|classdiagram|statediagram-v2|statediagram|erdiagram|gantt|journey|pie|mindmap|timeline|sankey|sankey-beta|xychart-beta|block-beta|packet-beta|architecture-beta|radar-beta|treemap-beta|kanban-beta|venn-beta|gitgraph|quadrantchart|requirementdiagram|c4context|c4container|c4component|c4deployment)\b/im;
+        const m = kwRe.exec(content);
+        if (m) return "Mermaid: " + m[1].trim();
+        return fallbackLabel || "Mermaid diagram";
+      }
+      const lines = content.split(/\r?\n/);
+      for (let i = 0; i < lines.length; i++) {
+        const m = /^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$/.exec(lines[i]);
+        if (m) {
+          const heading = _panelClipTitle(m[1]);
+          if (heading) return heading;
+        }
+      }
+      return fallbackLabel || "Document";
+    }
+    if (t === "card" || l === "dispatch-card" || l === "json") {
+      try {
+        const obj = JSON.parse(content);
+        if (obj && typeof obj === "object") {
+          const title = obj.title || obj.subject || obj.summary;
+          if (typeof title === "string" && title.trim()) return _panelClipTitle(title) || title.trim();
+        }
+      } catch (err) {
+        // Not valid JSON: fall back below.
+      }
+      return fallbackLabel || "Dispatch Card";
+    }
+    // Code (and anything else): first declaration line, else first meaningful
+    // non-comment line, else "<lang> snippet (<N> lines)".
+    const declRes = [
+      /^\s*export\s+function\s+\S.*$/,
+      /^\s*(?:async\s+)?function\s+\S.*$/,
+      /^\s*def\s+\S.*$/,
+      /^\s*class\s+\S.*$/,
+      /^\s*func\s+(?:\([^)]*\)\s*)?\S.*$/,
+      /^\s*(?:pub\s+)?fn\s+\S.*$/
+    ];
+    const lines = content.split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      for (let j = 0; j < declRes.length; j++) {
+        if (declRes[j].test(line)) {
+          const clipped = _panelClipTitle(line);
+          if (clipped) return clipped;
+        }
+      }
+    }
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i].trim();
+      if (!line) continue;
+      if (/^(\/\/|\/\*|\*|#|--|;|<!--|%)/.test(line)) continue;
+      const clipped = _panelClipTitle(line);
+      if (clipped) return clipped;
+    }
+    const label = l || "code";
+    return label + " snippet (" + _panelCountLines(content) + " lines)";
+  }
+
+  function _panelMessageKind(msg) {
+    return msg && msg.kind != null ? String(msg.kind).trim().toLowerCase() : "";
+  }
+
+  function _panelMessageText(msg) {
+    if (!msg || typeof msg !== "object") return null;
+    if (typeof msg.text === "string") return msg.text;
+    if (typeof msg.content === "string") return msg.content;
+    return null;
+  }
+
+  function _panelShouldScanMessage(msg) {
+    const text = _panelMessageText(msg);
+    if (text == null) return null;
+    const kind = _panelMessageKind(msg);
+    if (!kind) return { text: text, kind: "" };
+    if (kind === "tool_use" || kind === "tool_result" || kind === "thinking" || kind === "compaction") return null;
+    if (kind === "assistant" || kind === "user" || kind === "system_result" || kind === "council_turn") {
+      return { text: text, kind: kind };
+    }
+    return null;
+  }
+
+  function _panelMessageRole(msg, kind) {
+    if (kind === "user") return "user";
+    if (msg && msg.speaker_type === "user") return "user";
+    if (msg && msg.role === "user") return "user";
+    return "assistant";
+  }
+
+  function _panelScanTextForArtifacts(text) {
+    const lines = String(text == null ? "" : text).split(/\r?\n/);
+    const events = [];
+    let current = null;
+    let occ = 0;
+    const imgRe = /!\[([^\]]*)\]\(([^)]+)\)/g;
+    for (let li = 0; li < lines.length; li++) {
+      const line = lines[li];
+      if (current) {
+        const close = /^ {0,3}(`{3,}|~{3,})\s*$/.exec(line);
+        if (close && close[1][0] === current.fenceChar && close[1].length >= current.fenceLen) {
+          current.isClosed = true;
+          events.push({ kind: "fence", block: current });
+          current = null;
+          continue;
+        }
+        current.codeLines.push(line);
+        continue;
+      }
+      const open = /^ {0,3}(`{3,}|~{3,})[ \t]*([^\s`]*)/.exec(line);
+      if (open) {
+        current = {
+          fenceChar: open[1][0],
+          fenceLen: open[1].length,
+          lang: open[2] || "",
+          codeLines: [],
+          occIdx: occ,
+          isClosed: false
+        };
+        occ++;
+        continue;
+      }
+      imgRe.lastIndex = 0;
+      let m;
+      while ((m = imgRe.exec(line)) !== null) {
+        events.push({ kind: "image", alt: m[1], uriRaw: m[2] });
+      }
+    }
+    if (current) events.push({ kind: "fence", block: current });
+    return events;
+  }
+
+  function extractThreadArtifacts(messages, opts) {
+    const list = Array.isArray(messages) ? messages : [];
+    const o = opts && typeof opts === "object" ? opts : {};
+    const artifacts = [];
+    for (let i = 0; i < list.length; i++) {
+      const msg = list[i];
+      if (!msg || typeof msg !== "object") continue;
+      const scanned = _panelShouldScanMessage(msg);
+      if (!scanned) continue;
+      const msgIndex = typeof msg.msgIndex === "number" ? msg.msgIndex : i;
+      const role = _panelMessageRole(msg, scanned.kind);
+      const sender = msg.sender != null ? msg.sender : (msg.author != null ? msg.author : "");
+      const timestamp = msg.timestamp != null ? msg.timestamp : null;
+      const events = _panelScanTextForArtifacts(scanned.text);
+      let localSeq = 0;
+      for (let e = 0; e < events.length; e++) {
+        const ev = events[e];
+        let type, filterGroup, artLang, title, content, previewSrc, alt, lineCount, cardKey, isClosed;
+        if (ev.kind === "fence") {
+          const block = ev.block;
+          const rawCode = block.codeLines.join("\n");
+          const fenceLang = String(block.lang || "").trim();
+          const normLang = _panelNormalizeLang(fenceLang);
+          lineCount = _panelCountLines(rawCode);
+          isClosed = Boolean(block.isClosed);
+          const langLc = fenceLang.toLowerCase();
+          if (langLc === "dispatch-card") {
+            type = "card";
+            filterGroup = "cards";
+            artLang = "dispatch-card";
+            cardKey = "";
+          } else if (normLang === "html" || normLang === "svg" || normLang === "htm") {
+            if (!isClosed) continue; // Never surface a half-streamed HTML/SVG report.
+            if (typeof _hashHtmlReportKey === "function") {
+              try {
+                cardKey = _hashHtmlReportKey(normLang, rawCode, block.occIdx);
+              } catch (err) {
+                cardKey = "art-" + msgIndex + "-" + block.occIdx;
+              }
+            } else {
+              cardKey = "art-" + msgIndex + "-" + block.occIdx;
+            }
+            type = "html";
+            filterGroup = "html";
+            artLang = normLang;
+          } else if (normLang === "mermaid" || normLang === "markdown" || normLang === "mdx" || normLang === "rst") {
+            if (!rawCode.trim()) continue;
+            type = "doc";
+            filterGroup = "docs";
+            artLang = normLang;
+            cardKey = "";
+          } else if (lineCount >= DRAWER_CODE_ARTIFACT_MIN_LINES) {
+            type = "code";
+            filterGroup = "code";
+            artLang = normLang || "code";
+            cardKey = "";
+          } else {
+            continue; // Short snippets are not artifacts.
+          }
+          if (!isClosed && o.skipUnclosed === true) continue;
+          if (type === "card") {
+            title = _panelExtractTitle(type, artLang, rawCode, "Dispatch Card");
+          } else if (type === "html") {
+            title = _panelExtractTitle(type, artLang, rawCode, "HTML Report");
+          } else if (type === "doc") {
+            title = _panelExtractTitle(type, artLang, rawCode, "Document");
+          } else {
+            title = _panelExtractTitle(type, artLang, rawCode, "");
+          }
+          content = rawCode;
+          previewSrc = "";
+          alt = "";
+        } else {
+          const uriPart = String(ev.uriRaw == null ? "" : ev.uriRaw).trim();
+          const uri = uriPart.replace(/\s+["'][^"']*["']$/, "").trim();
+          const resolvedSrc = _panelResolveSafeImageSrc(uri);
+          if (!resolvedSrc) continue; // Unsafe or unresolvable image: ignore.
+          type = "image";
+          filterGroup = "images";
+          artLang = "image";
+          title = String(ev.alt || "").trim() || "Image";
+          content = resolvedSrc;
+          previewSrc = resolvedSrc;
+          alt = String(ev.alt || "").trim();
+          lineCount = 1;
+          cardKey = "";
+          isClosed = true;
+        }
+        const artifact = {
+          id: "art-" + msgIndex + "-" + localSeq,
+          type: type,
+          filterGroup: filterGroup,
+          lang: artLang,
+          title: title,
+          content: content,
+          previewSrc: previewSrc,
+          alt: alt,
+          lineCount: lineCount,
+          msgIndex: msgIndex,
+          role: role,
+          sender: sender,
+          timestamp: timestamp,
+          cardKey: cardKey,
+          isClosed: isClosed,
+          filename: ""
+        };
+        artifact.filename = buildArtifactDownloadName(artifact, artifacts.length);
+        artifacts.push(artifact);
+        localSeq++;
+      }
+    }
+    return artifacts;
+  }
+
+  function filterThreadArtifacts(artifacts, filterKey) {
+    const list = Array.isArray(artifacts) ? artifacts : [];
+    const f = String(filterKey || "all").toLowerCase();
+    if (f === "all" || DRAWER_ARTIFACT_FILTERS.indexOf(f) < 0) return list.slice();
+    return list.filter(function (item) {
+      return item && item.filterGroup === f;
+    });
+  }
+
+  function stepArtifactIndex(currentIdx, delta, total) {
+    if (!(Number(total) > 0)) return -1;
+    const cur = (typeof currentIdx === "number" && isFinite(currentIdx) && currentIdx >= 0 && currentIdx < total) ? currentIdx : 0;
+    const d = Number(delta);
+    const step = isFinite(d) ? d : 0;
+    return ((cur + step) % total + total) % total;
+  }
+
+  function _panelSlugify(text) {
+    const s = String(text == null ? "" : text).toLowerCase();
+    const slug = s.replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+    if (!slug) return "";
+    return slug.slice(0, 40).replace(/-+$/g, "");
+  }
+
+  function buildArtifactDownloadName(artifact, index) {
+    const a = artifact && typeof artifact === "object" ? artifact : {};
+    const type = String(a.type == null ? "" : a.type).toLowerCase();
+    const lang = String(a.lang == null ? "" : a.lang).toLowerCase();
+    let ext = ".txt";
+    if (type === "image") {
+      const url = String(a.content || a.previewSrc || "");
+      const dm = /^data:image\/([a-zA-Z0-9.+-]+)/.exec(url);
+      if (dm) {
+        const mime = dm[1].toLowerCase();
+        ext = mime === "svg+xml" ? ".svg" : "." + (mime === "jpeg" ? "jpg" : mime);
+      } else {
+        const pathPart = url.split(/[?#]/)[0];
+        const m = /\.([A-Za-z0-9]{2,5})$/.exec(pathPart);
+        ext = m ? "." + m[1].toLowerCase() : ".png";
+      }
+    } else if (lang === "html") {
+      ext = ".html";
+    } else if (lang === "svg") {
+      ext = ".svg";
+    } else if (lang === "mermaid") {
+      ext = ".mmd";
+    } else if (lang === "markdown" || lang === "md" || lang === "mdx") {
+      ext = ".md";
+    } else if (lang === "dispatch-card" || lang === "json") {
+      ext = ".json";
+    } else if (lang === "python") {
+      ext = ".py";
+    } else if (lang === "javascript") {
+      ext = ".js";
+    } else if (lang === "typescript") {
+      ext = ".ts";
+    } else if (lang === "css") {
+      ext = ".css";
+    } else if (lang === "bash") {
+      ext = ".sh";
+    } else if (lang === "go") {
+      ext = ".go";
+    } else if (lang === "rust") {
+      ext = ".rs";
+    } else if (lang === "sql") {
+      ext = ".sql";
+    } else if (lang === "yaml") {
+      ext = ".yml";
+    }
+    let slug = _panelSlugify(a.title);
+    if (!slug) slug = "artifact-" + ((Number(index) || 0) + 1);
+    return slug + ext;
+  }
+
+  function _extractCodeSegments(text) {
+    const src = String(text == null ? "" : text);
+    const segments = [];
+    const lines = src.split(/\r?\n/);
+    let pos = 0;
+    let current = null;
+    for (let li = 0; li < lines.length; li++) {
+      const line = lines[li];
+      if (current) {
+        const close = /^ {0,3}(`{3,}|~{3,})\s*$/.exec(line);
+        if (close && close[1][0] === current.fenceChar && close[1].length >= current.fenceLen) {
+          segments.push({ text: src.slice(current.offset, pos), offset: current.offset });
+          current = null;
+        } else {
+          current.end = pos + line.length;
+        }
+        pos += line.length + 1;
+        continue;
+      }
+      const open = /^ {0,3}(`{3,}|~{3,})[ \t]*[^\n]*/.exec(line);
+      if (open) {
+        current = { offset: pos + line.length + 1, fenceChar: open[1][0], fenceLen: open[1].length, end: pos + line.length + 1 };
+        pos += line.length + 1;
+        continue;
+      }
+      const inlineRe = /`[^`\n]+`/g;
+      let m;
+      while ((m = inlineRe.exec(line)) !== null) {
+        segments.push({ text: m[0].slice(1, -1), offset: pos + m.index + 1 });
+      }
+      pos += line.length + 1;
+    }
+    if (current) {
+      segments.push({ text: src.slice(current.offset, current.end), offset: current.offset });
+    }
+    return segments;
+  }
+
+  function searchThreadMessages(messages, query, opts) {
+    const q = String(query == null ? "" : query);
+    const o = opts && typeof opts === "object" ? opts : {};
+    const scopeRaw = String(o.scope || "all").toLowerCase();
+    const scope = DRAWER_SEARCH_SCOPES.indexOf(scopeRaw) >= 0 ? scopeRaw : "all";
+    const caseSensitive = Boolean(o.caseSensitive);
+    const snippetRadius = Math.max(16, Math.min(120, Number(o.snippetRadius) || 44));
+    const maxMatches = Math.max(1, Number(o.maxMatches) || 500);
+    if (!q.trim()) {
+      return { query: q, scope: scope, caseSensitive: caseSensitive, totalMatches: 0, matches: [] };
+    }
+    const needle = caseSensitive ? q : q.toLowerCase();
+    const list = Array.isArray(messages) ? messages : [];
+    const matches = [];
+    for (let i = 0; i < list.length; i++) {
+      const msg = list[i];
+      if (!msg || typeof msg !== "object") continue;
+      const msgIndex = typeof msg.msgIndex === "number" ? msg.msgIndex : i;
+      const kind = String(msg.kind || "assistant").toLowerCase();
+      let role;
+      if (kind === "user" || msg.speaker_type === "user") role = "user";
+      else if (kind === "tool_use" || kind === "tool_result") role = "tools";
+      else role = "assistant";
+      if (scope !== "all" && scope !== "code" && role !== scope) continue;
+      let rawText;
+      if (kind === "tool_use") {
+        rawText = [msg.name, msg.summary, typeof msg.input === "string" ? msg.input : JSON.stringify(msg.input || {})].filter(Boolean).join("\n");
+      } else if (kind === "tool_result") {
+        rawText = String(msg.content || msg.text || "");
+      } else {
+        rawText = String(msg.text || msg.content || "");
+      }
+      let segments;
+      if (scope === "code") {
+        segments = _extractCodeSegments(rawText);
+        if (!segments.length) continue;
+      } else {
+        segments = [{ text: rawText, offset: 0 }];
+      }
+      let matchInMsg = 0;
+      for (let s = 0; s < segments.length; s++) {
+        const seg = segments[s];
+        const hay = caseSensitive ? seg.text : seg.text.toLowerCase();
+        let from = 0;
+        for (;;) {
+          const idx = hay.indexOf(needle, from);
+          if (idx < 0) break;
+          const start = seg.offset + idx;
+          const end = start + q.length;
+          const snippetBefore = seg.text.slice(Math.max(0, idx - snippetRadius), idx);
+          const snippetMatch = seg.text.slice(idx, idx + q.length);
+          const snippetAfter = seg.text.slice(idx + q.length, idx + q.length + snippetRadius);
+          matches.push({
+            id: "m-" + matches.length,
+            msgIndex: msgIndex,
+            matchInMsg: matchInMsg++,
+            start: start,
+            end: end,
+            length: q.length,
+            matchedText: seg.text.slice(idx, idx + q.length),
+            snippetBefore: snippetBefore,
+            snippetMatch: snippetMatch,
+            snippetAfter: snippetAfter,
+            role: role,
+            sender: msg.sender != null ? msg.sender : (msg.author != null ? msg.author : ""),
+            kind: kind,
+            timestamp: msg.timestamp || null,
+            toolUseId: msg.tool_use_id || ""
+          });
+          if (matches.length >= maxMatches) {
+            return { query: q, scope: scope, caseSensitive: caseSensitive, totalMatches: matches.length, matches: matches };
+          }
+          from = idx + Math.max(1, q.length);
+        }
+      }
+    }
+    return { query: q, scope: scope, caseSensitive: caseSensitive, totalMatches: matches.length, matches: matches };
+  }
+
+  function stepSearchMatchIndex(currentIdx, delta, total) {
+    if (!(Number(total) > 0)) return -1;
+    const cur = (typeof currentIdx === "number" && isFinite(currentIdx) && currentIdx >= 0 && currentIdx < total) ? currentIdx : 0;
+    const d = Number(delta);
+    const step = isFinite(d) ? d : 0;
+    return ((cur + step) % total + total) % total;
+  }
+  // --- End Right Side Panel Pure Helpers (wp-uu3) ---
 
   // --- Browser wiring for Interactive Dispatch/Queue Action Cards (wp-p64) ---
   if (typeof window !== "undefined" && typeof document !== "undefined") {
@@ -20682,6 +22514,7 @@ body.light .composer-sse-badge {
     const isPinned = isThreadPinned(sessForMeta);
     const isArchived = isThreadArchived(sessForMeta);
     el.hdrDrawerBtn.style.display = "inline-flex";
+    if (el.hdrSearchBtn) el.hdrSearchBtn.style.display = "inline-flex";
     if (el.hdrUndoBtn) {
       el.hdrUndoBtn.style.display = "inline-flex";
       if (window._refreshUndoCount && meta && meta.id) {
@@ -20689,6 +22522,8 @@ body.light .composer-sse-badge {
       }
     }
     el.hdrDrawerBtn.classList.toggle("active", state.drawerOpen);
+    el.hdrDrawerBtn.setAttribute("aria-pressed", state.drawerOpen ? "true" : "false");
+    if (typeof updateDrawerActivityBadge === "function") updateDrawerActivityBadge();
     const canCompact = Boolean(meta.cwd && meta.source !== "antigravity" && (meta.source !== "claude" || meta.session_id));
     if (el.hdrCompactBtn) {
       if (canCompact) {
@@ -21203,36 +23038,1059 @@ body.light .composer-sse-badge {
     return sc.scrollHeight - sc.scrollTop - sc.clientHeight < 90;
   }
 
-  const DRAWER_OPEN_KEY = "wolfeden.drawerOpen";
+  // --- Right Side Panel Controller & Wiring (wp-uu3) ---
+  // Controller for the redesigned Claude-Desktop-style right side workspace
+  // panel: four tabs (Artifacts | Search | Changes | Console), drag-resize
+  // with a persisted width, 50/50 expand, fullscreen, the artifacts gallery +
+  // preview stage, and in-thread find-in-conversation search with safe
+  // <mark> highlighting. All DOM-free logic lives in the pure helpers block
+  // above; everything here touches the live DOM.
 
-  function setDrawerTab(tab) {
-    state.drawerTab = tab === "terminal" ? "terminal" : "changes";
-    el.drawerTabChanges.classList.toggle("active", state.drawerTab === "changes");
-    el.drawerTabTerminal.classList.toggle("active", state.drawerTab === "terminal");
-    el.drawerChangesBody.style.display = state.drawerTab === "changes" ? "flex" : "none";
-    el.drawerTerminalBody.style.display = state.drawerTab === "terminal" ? "flex" : "none";
-    if (state.drawerOpen && state.drawerTab === "changes" && state.activeId) {
-      fetchSessionDiff();
+  const DRAWER_OPEN_KEY = "wolfeden.drawerOpen";
+  const DRAWER_WIDTH_KEY = "wolfeden.drawerWidth";
+  const DRAWER_TAB_KEY = "wolfeden.drawerTab";
+  const DRAWER_EXPANDED_KEY = "wolfeden.drawerExpanded";
+
+  function drawerViewportWidth() {
+    const w = typeof window !== "undefined" ? Number(window.innerWidth) : 0;
+    return Number.isFinite(w) && w > 0 ? w : 1280;
+  }
+
+  // --- Width, 50/50 expand & fullscreen ---
+
+  function applyDrawerWidth(widthPx, persist) {
+    const w = clampDrawerWidth(widthPx, drawerViewportWidth());
+    state.drawerWidth = w;
+    if (el.sideDrawer) {
+      el.sideDrawer.style.setProperty("--drawer-width", w + "px");
+      if (state.drawerOpen && !state.drawerExpanded && !state.drawerFullscreen) {
+        el.sideDrawer.style.width = w + "px";
+      } else {
+        // Closed / expanded / fullscreen: let the CSS width rules win.
+        el.sideDrawer.style.width = "";
+      }
     }
-    if (state.drawerTab === "terminal") {
+    if (persist !== false) {
+      try { localStorage.setItem(DRAWER_WIDTH_KEY, String(w)); } catch (_) {}
+    }
+    return w;
+  }
+
+  function setDrawerExpanded(expanded, persist) {
+    const want = Boolean(expanded);
+    if (want === Boolean(state.drawerExpanded)) return;
+    const next = toggleDrawerExpandState(
+      { width: state.drawerWidth, expanded: state.drawerExpanded, savedWidth: state.drawerSavedWidth },
+      drawerViewportWidth()
+    );
+    state.drawerExpanded = Boolean(next.expanded);
+    state.drawerSavedWidth = next.savedWidth != null ? next.savedWidth : null;
+    state.drawerWidth = clampDrawerWidth(next.width, drawerViewportWidth());
+    if (el.sideDrawer) el.sideDrawer.classList.toggle("is-expanded", state.drawerExpanded);
+    if (el.drawerExpandBtn) {
+      el.drawerExpandBtn.classList.toggle("active", state.drawerExpanded);
+      el.drawerExpandBtn.setAttribute("aria-pressed", state.drawerExpanded ? "true" : "false");
+    }
+    try { localStorage.setItem(DRAWER_EXPANDED_KEY, state.drawerExpanded ? "1" : "0"); } catch (_) {}
+    applyDrawerWidth(state.drawerWidth, persist !== false);
+  }
+
+  function setDrawerFullscreen(fs) {
+    state.drawerFullscreen = Boolean(fs);
+    if (el.sideDrawer) el.sideDrawer.classList.toggle("is-fullscreen", state.drawerFullscreen);
+    applyDrawerWidth(state.drawerWidth, false);
+  }
+
+  // --- Tab & open state ---
+
+  function refreshDrawerActiveTab() {
+    if (!state.drawerOpen) return;
+    const tab = normalizeDrawerTab(state.drawerTab);
+    if (tab === "artifacts") {
+      renderArtifactsPanel();
+    } else if (tab === "search") {
+      renderSearchPanel();
+    } else if (tab === "changes") {
+      if (state.activeId) fetchSessionDiff();
+    } else if (tab === "terminal") {
       renderDrawerTerminal();
       fetchBgTasks();
     }
+  }
+
+  function setDrawerTab(tab) {
+    const next = normalizeDrawerTab(tab);
+    state.drawerTab = next;
+    const tabBtns = [
+      [el.drawerTabArtifacts, "artifacts"],
+      [el.drawerTabSearch, "search"],
+      [el.drawerTabChanges, "changes"],
+      [el.drawerTabTerminal, "terminal"],
+    ];
+    for (let i = 0; i < tabBtns.length; i++) {
+      const btn = tabBtns[i][0];
+      if (!btn) continue;
+      const active = next === tabBtns[i][1];
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-selected", active ? "true" : "false");
+    }
+    const bodies = [
+      [el.drawerArtifactsBody, "artifacts"],
+      [el.drawerSearchBody, "search"],
+      [el.drawerChangesBody, "changes"],
+      [el.drawerTerminalBody, "terminal"],
+    ];
+    for (let i = 0; i < bodies.length; i++) {
+      const bodyEl = bodies[i][0];
+      if (!bodyEl) continue;
+      bodyEl.style.display = next === bodies[i][1] ? "flex" : "none";
+    }
+    // The git Refresh button belongs to the Changes tab only.
+    if (el.refreshDiffBtn) el.refreshDiffBtn.style.display = next === "changes" ? "" : "none";
+    if (el.hdrSearchBtn) el.hdrSearchBtn.classList.toggle("active", next === "search" && state.drawerOpen);
+    try { localStorage.setItem(DRAWER_TAB_KEY, next); } catch (_) {}
+    if (next === "artifacts") {
+      renderArtifactsPanel();
+    } else if (next === "search") {
+      renderSearchPanel();
+    } else if (next === "changes") {
+      if (state.drawerOpen && state.activeId) fetchSessionDiff();
+    } else if (next === "terminal") {
+      renderDrawerTerminal();
+      fetchBgTasks();
+    }
+    // In-chat <mark> highlights survive tab switches; they are removed only
+    // when the drawer closes or the search query is cleared.
   }
 
   function setDrawerOpen(open) {
     state.drawerOpen = Boolean(open);
-    el.sideDrawer.classList.toggle("open", state.drawerOpen);
-    if (el.hdrDrawerBtn) el.hdrDrawerBtn.classList.toggle("active", state.drawerOpen);
-    try { localStorage.setItem(DRAWER_OPEN_KEY, state.drawerOpen ? "1" : "0"); } catch (_) {}
-    if (state.drawerOpen && state.activeId && state.drawerTab === "changes") {
-      fetchSessionDiff();
+    if (!state.drawerOpen) {
+      setDrawerFullscreen(false);
+      clearChatSearchHighlights();
     }
-    if (state.drawerOpen && state.drawerTab === "terminal") {
-      renderDrawerTerminal();
-      fetchBgTasks();
+    if (el.sideDrawer) {
+      el.sideDrawer.classList.toggle("open", state.drawerOpen);
+      if (!state.drawerOpen) el.sideDrawer.style.width = "";
+    }
+    if (el.hdrDrawerBtn) {
+      el.hdrDrawerBtn.classList.toggle("active", state.drawerOpen);
+      el.hdrDrawerBtn.setAttribute("aria-pressed", state.drawerOpen ? "true" : "false");
+    }
+    if (el.hdrSearchBtn) el.hdrSearchBtn.classList.toggle("active", state.drawerOpen && state.drawerTab === "search");
+    try { localStorage.setItem(DRAWER_OPEN_KEY, state.drawerOpen ? "1" : "0"); } catch (_) {}
+    if (state.drawerOpen) {
+      applyDrawerWidth(state.drawerWidth, false);
+      refreshDrawerActiveTab();
     }
   }
+
+  // --- Activity badge on the header Panel button + tab pills ---
+
+  function updateDrawerActivityBadge() {
+    const artifacts = Array.isArray(state.panelArtifacts) ? state.panelArtifacts.length : 0;
+    const changedFiles = Math.max(0, Number(state.drawerChangedFilesCount) || 0);
+    const bgList = Array.isArray(state.bgTasks) ? state.bgTasks : [];
+    let consoleRunning = 0;
+    for (let i = 0; i < bgList.length; i++) {
+      if (String((bgList[i] && bgList[i].status) || "").toLowerCase() === "running") consoleRunning += 1;
+    }
+    const info = computeDrawerActivityBadge({
+      artifacts: artifacts,
+      changedFiles: changedFiles,
+      consoleRunning: consoleRunning,
+      consoleUnread: Boolean(state.bgTaskUnread),
+    });
+    if (el.hdrDrawerActivityBadge) {
+      el.hdrDrawerActivityBadge.style.display = info.visible ? "" : "none";
+      el.hdrDrawerActivityBadge.textContent = info.text;
+      el.hdrDrawerActivityBadge.classList.toggle("has-alert", Boolean(info.hasAlert));
+      el.hdrDrawerActivityBadge.title = info.title || "";
+    }
+    if (el.drawerArtifactsBadge) {
+      el.drawerArtifactsBadge.style.display = artifacts > 0 ? "" : "none";
+      el.drawerArtifactsBadge.textContent = String(artifacts);
+    }
+    if (el.drawerChangesBadge) {
+      el.drawerChangesBadge.style.display = changedFiles > 0 ? "" : "none";
+      el.drawerChangesBadge.textContent = String(changedFiles);
+    }
+  }
+
+  // --- Artifacts panel ---
+
+  function artifactTypeBadgeText(art) {
+    if (!art) return "";
+    const t = String(art.type || "").toLowerCase();
+    const lang = String(art.lang || "").toLowerCase();
+    if (t === "html") return lang === "svg" ? "SVG" : "HTML";
+    if (t === "doc") return lang === "mermaid" ? "Mermaid" : "Doc";
+    if (t === "card") return "Card";
+    if (t === "image") return "Image";
+    if (t === "code") {
+      const shortLang = { javascript: "JS", typescript: "TS", python: "PY", bash: "SH", markdown: "MD", json: "JSON", yaml: "YML", css: "CSS", sql: "SQL" };
+      if (shortLang[lang]) return shortLang[lang];
+      return lang ? lang.slice(0, 6).toUpperCase() : "CODE";
+    }
+    return t ? t.toUpperCase() : "ARTIFACT";
+  }
+
+  function artifactChipMetaText(art) {
+    if (!art) return "";
+    const bits = [];
+    if (art.type === "image") {
+      if (art.alt) bits.push(String(art.alt));
+    } else {
+      if (art.lang) bits.push(String(art.lang));
+      if (Number(art.lineCount) > 0) bits.push(art.lineCount + (Number(art.lineCount) === 1 ? " line" : " lines"));
+    }
+    return bits.join(" · ");
+  }
+
+  function currentArtifact() {
+    const filtered = filterThreadArtifacts(state.panelArtifacts, state.panelArtifactFilter);
+    if (!filtered.length) return null;
+    const idx = Math.min(Math.max(0, state.panelArtifactIdx), filtered.length - 1);
+    return filtered[idx] || null;
+  }
+
+  function stepArtifacts(delta) {
+    const filtered = filterThreadArtifacts(state.panelArtifacts, state.panelArtifactFilter);
+    if (!filtered.length) return;
+    state.panelArtifactIdx = stepArtifactIndex(state.panelArtifactIdx, delta, filtered.length);
+    renderArtifactsPanel();
+  }
+
+  function refreshThreadArtifacts(preserveSelection) {
+    const prevList = Array.isArray(state.panelArtifacts) ? state.panelArtifacts : [];
+    let prevSel = null;
+    if (preserveSelection) {
+      const prevFiltered = filterThreadArtifacts(prevList, state.panelArtifactFilter);
+      let cur = prevFiltered[state.panelArtifactIdx];
+      if (!cur) cur = prevList[state.panelArtifactIdx];
+      if (cur && (cur.cardKey || cur.id)) prevSel = { id: cur.id || "", cardKey: cur.cardKey || "" };
+    }
+    state.panelArtifacts = extractThreadArtifacts(Array.isArray(state.threadItems) ? state.threadItems : []);
+    const nextFiltered = filterThreadArtifacts(state.panelArtifacts, state.panelArtifactFilter);
+    let nextIdx = 0;
+    if (prevSel && nextFiltered.length) {
+      let found = -1;
+      for (let i = 0; i < nextFiltered.length; i++) {
+        if (prevSel.cardKey && nextFiltered[i].cardKey && nextFiltered[i].cardKey === prevSel.cardKey) { found = i; break; }
+        if (prevSel.id && nextFiltered[i].id === prevSel.id) { found = i; break; }
+      }
+      if (found >= 0) nextIdx = found;
+      else if (state.panelArtifactIdx >= 0 && state.panelArtifactIdx < nextFiltered.length) nextIdx = state.panelArtifactIdx;
+      else nextIdx = nextFiltered.length - 1;
+    } else if (state.panelArtifactIdx >= 0 && state.panelArtifactIdx < nextFiltered.length) {
+      nextIdx = state.panelArtifactIdx;
+    }
+    state.panelArtifactIdx = nextFiltered.length ? Math.min(Math.max(0, nextIdx), nextFiltered.length - 1) : 0;
+    updateDrawerActivityBadge();
+    if (state.drawerOpen && state.drawerTab === "artifacts") renderArtifactsPanel();
+  }
+
+  function buildArtifactViewportHtml(art, mode, idx) {
+    if (mode === "source") {
+      return '<pre class="artifact-source-pre"><code>'
+        + (typeof highlightCode === "function" ? highlightCode(art.content, art.lang) : esc(art.content))
+        + "</code></pre>";
+    }
+    if (art.type === "html") {
+      const cardId = art.cardKey || ("artifact-" + idx);
+      let srcdoc = "";
+      try {
+        srcdoc = buildHtmlReportSrcdoc(art.content, art.lang, { cardId: cardId, theme: getActiveWolfeDenTheme(), expanded: true });
+      } catch (_) {
+        srcdoc = "<!DOCTYPE html><html><body>" + esc(art.content) + "</body></html>";
+      }
+      // Strictly sandboxed: allow-scripts only, never allow-same-origin.
+      return '<iframe class="artifact-preview-iframe" sandbox="allow-scripts" referrerpolicy="no-referrer" loading="lazy"'
+        + ' title="Artifact preview" data-report-card-id="' + esc(cardId) + '"'
+        + ' srcdoc="' + esc(srcdoc) + '"></iframe>';
+    }
+    if (art.type === "doc") {
+      if (art.lang === "mermaid") {
+        return '<div class="artifact-doc-stage md">'
+          + '<div class="code-wrap"><div class="code-head"><span class="code-head-left">'
+          + '<span class="code-lang-dot" style="background:var(--claude)"></span>'
+          + '<span class="code-lang">mermaid</span></span></div>'
+          + '<pre><code>' + esc(art.content) + "</code></pre></div>"
+          + '<div class="artifact-empty" style="padding:10px">Mermaid source — open it in any Mermaid viewer to see the rendered diagram.</div>'
+          + "</div>";
+      }
+      let rendered = "";
+      try {
+        rendered = typeof renderMarkdown === "function" ? renderMarkdown(art.content) : "<pre>" + esc(art.content) + "</pre>";
+      } catch (_) {
+        rendered = "<pre>" + esc(art.content) + "</pre>";
+      }
+      return '<div class="artifact-doc-stage md">' + rendered + "</div>";
+    }
+    if (art.type === "card") {
+      let cardHtml = "";
+      try {
+        cardHtml = typeof buildDispatchCardHtml === "function"
+          ? buildDispatchCardHtml({ rawCode: art.content, occIdx: 0, isClosed: true })
+          : '<pre class="artifact-source-pre"><code>' + esc(art.content) + "</code></pre>";
+      } catch (_) {
+        cardHtml = '<pre class="artifact-source-pre"><code>' + esc(art.content) + "</code></pre>";
+      }
+      return '<div class="artifact-doc-stage">' + cardHtml + "</div>";
+    }
+    if (art.type === "image") {
+      const src = String(art.previewSrc || art.content || "");
+      if (!src) return '<div class="artifact-empty">This image could not be resolved.</div>';
+      return '<div class="artifact-image-stage"><img class="md-chat-img" src="' + esc(src) + '" alt="'
+        + esc(art.alt || art.title || "Image") + '" loading="lazy"></div>';
+    }
+    // Code artifact: line-numbered, highlighted preview.
+    const lines = String(art.content == null ? "" : art.content).replace(/\r\n/g, "\n").split("\n");
+    const useHl = typeof highlightCode === "function" && !!art.lang && lines.length <= 4000;
+    let body = "";
+    for (let i = 0; i < lines.length; i++) {
+      const text = useHl ? highlightCode(lines[i], art.lang) : esc(lines[i]);
+      body += '<span style="display:inline-block;min-width:2.6em;margin-right:10px;text-align:right;color:var(--dim);user-select:none">'
+        + (i + 1) + "</span>" + text + "\n";
+    }
+    return '<pre class="artifact-source-pre artifact-code-lines"><code>' + body + "</code></pre>";
+  }
+
+  function buildArtifactStageHtml(art, idx) {
+    if (!art) return '<div class="artifact-empty">No artifacts match this filter yet.</div>';
+    const mode = art.type === "image" ? "preview" : state.panelArtifactMode;
+    const showModeSeg = art.type !== "image";
+    const jumpable = Number.isFinite(Number(art.msgIndex)) && Number(art.msgIndex) >= 0;
+    let headHtml = '<div class="artifact-stage-head">'
+      + '<span class="artifact-type-badge">' + esc(artifactTypeBadgeText(art)) + "</span>"
+      + '<span class="artifact-stage-title" title="' + esc(art.title || "") + '">' + esc(art.title || "Artifact") + "</span>"
+      + '<span class="artifact-stage-time">' + esc(formatPanelTimestamp(art.timestamp)) + "</span>";
+    if (showModeSeg) {
+      headHtml += '<span class="artifact-mode-seg" role="tablist" aria-label="View mode">'
+        + '<button type="button" role="tab" class="artifact-mode-btn' + (mode === "preview" ? " active" : "") + '" aria-selected="' + (mode === "preview" ? "true" : "false") + '" data-artifact-mode="preview">Preview</button>'
+        + '<button type="button" role="tab" class="artifact-mode-btn' + (mode === "source" ? " active" : "") + '" aria-selected="' + (mode === "source" ? "true" : "false") + '" data-artifact-mode="source">Source</button>'
+        + "</span>";
+    }
+    headHtml += '<span class="artifact-stage-actions">'
+      + '<button type="button" data-artifact-action="copy" title="Copy artifact content">Copy</button>'
+      + '<button type="button" data-artifact-action="download" title="Download artifact">Download</button>'
+      + '<button type="button" data-artifact-action="fullscreen" title="' + (state.drawerFullscreen ? "Exit fullscreen" : "Fullscreen panel") + '">' + (state.drawerFullscreen ? "Exit" : "Fullscreen") + "</button>"
+      + '<button type="button" data-artifact-action="jump"' + (jumpable ? "" : " disabled") + ' title="Jump to the message this artifact came from">Jump to message</button>'
+      + "</span></div>";
+    return headHtml + '<div class="artifact-stage-viewport">' + buildArtifactViewportHtml(art, mode, idx) + "</div>";
+  }
+
+  function renderArtifactsPanel() {
+    const strip = el.artifactsStrip;
+    const stage = el.artifactStage;
+    if (!strip || !stage) return;
+    const filtered = filterThreadArtifacts(state.panelArtifacts, state.panelArtifactFilter);
+    const total = filtered.length;
+    if (total === 0) {
+      state.panelArtifactIdx = 0;
+    } else if (!(state.panelArtifactIdx >= 0 && state.panelArtifactIdx < total)) {
+      state.panelArtifactIdx = 0;
+    }
+    const idx = total ? state.panelArtifactIdx : 0;
+    if (el.artifactsFilterBar) {
+      const pills = el.artifactsFilterBar.querySelectorAll("[data-artifact-filter]");
+      for (let i = 0; i < pills.length; i++) {
+        const active = pills[i].getAttribute("data-artifact-filter") === state.panelArtifactFilter;
+        pills[i].classList.toggle("active", active);
+        pills[i].setAttribute("aria-pressed", active ? "true" : "false");
+      }
+    }
+    if (el.artifactStepCounter) {
+      el.artifactStepCounter.textContent = total ? (idx + 1) + " / " + total : "0 / 0";
+    }
+    if (el.artifactPrevBtn) el.artifactPrevBtn.disabled = total < 2;
+    if (el.artifactNextBtn) el.artifactNextBtn.disabled = total < 2;
+    if (!total) {
+      strip.innerHTML = "";
+      stage.innerHTML = '<div class="artifact-empty">Artifacts from this conversation (HTML/SVG reports, docs, 10+ line code blocks, dispatch cards, and images) appear here.</div>';
+      return;
+    }
+    let stripHtml = "";
+    for (let i = 0; i < total; i++) {
+      const art = filtered[i] || {};
+      stripHtml += '<button type="button" role="option" class="artifact-chip' + (i === idx ? " active" : "") + '"'
+        + ' aria-selected="' + (i === idx ? "true" : "false") + '" data-artifact-idx="' + i + '"'
+        + ' title="' + esc(art.title || "Artifact") + '">'
+        + '<span class="artifact-type-badge">' + esc(artifactTypeBadgeText(art)) + "</span>"
+        + '<span class="artifact-chip-title">' + esc(art.title || "Artifact") + "</span>"
+        + '<span class="artifact-chip-line">' + esc(artifactChipMetaText(art)) + "</span>"
+        + "</button>";
+    }
+    strip.innerHTML = stripHtml;
+    const activeChip = strip.querySelector(".artifact-chip.active");
+    if (activeChip && activeChip.scrollIntoView) {
+      try { activeChip.scrollIntoView({ block: "nearest", inline: "nearest" }); } catch (_) {}
+    }
+    stage.innerHTML = buildArtifactStageHtml(filtered[idx], idx);
+    if (typeof hydrateDispatchActionCards === "function") {
+      try { hydrateDispatchActionCards(stage); } catch (_) {}
+    }
+  }
+
+  // "Open in Panel" on an inline HTML report card: find (or synthesize) the
+  // matching artifact, then open the panel on the Artifacts tab in preview.
+  function openHtmlReportInSidePanel(opts) {
+    const o = opts && typeof opts === "object" ? opts : {};
+    const raw = String(o.rawCode == null ? "" : o.rawCode);
+    const lang = String(o.lang || "html").trim().toLowerCase() || "html";
+    const cardKey = String(o.cardKey || "").trim();
+    let msgIdx = Number(o.msgIndex);
+    if (!Number.isFinite(msgIdx) || msgIdx < 0) msgIdx = -1;
+    refreshThreadArtifacts(true);
+    const list = Array.isArray(state.panelArtifacts) ? state.panelArtifacts.slice() : [];
+    let found = -1;
+    if (cardKey) {
+      for (let i = 0; i < list.length; i++) {
+        if (list[i].cardKey && list[i].cardKey === cardKey) { found = i; break; }
+      }
+    }
+    if (found < 0) {
+      for (let i = 0; i < list.length; i++) {
+        if (list[i].type === "html" && list[i].content === raw) { found = i; break; }
+      }
+    }
+    if (found < 0) {
+      // Not (yet) part of the thread scan (skipped middle entries, council
+      // context, streaming edge): append a synthetic HTML artifact entry.
+      const lineCount = raw ? raw.split(/\r?\n/).length : 0;
+      const synth = {
+        id: "art-panel-" + Date.now() + "-" + list.length,
+        type: "html",
+        filterGroup: "html",
+        lang: lang,
+        title: (typeof _panelExtractTitle === "function") ? _panelExtractTitle("html", lang, raw, "HTML Report") : "HTML Report",
+        content: raw,
+        previewSrc: "",
+        alt: "",
+        lineCount: lineCount,
+        msgIndex: msgIdx,
+        role: "assistant",
+        sender: "",
+        timestamp: null,
+        cardKey: cardKey,
+        isClosed: true,
+        filename: "",
+      };
+      synth.filename = (typeof buildArtifactDownloadName === "function")
+        ? buildArtifactDownloadName(synth, list.length)
+        : "html-report.html";
+      list.push(synth);
+      found = list.length - 1;
+    }
+    state.panelArtifacts = list;
+    const matchGroup = list[found] && list[found].filterGroup ? list[found].filterGroup : "html";
+    if (state.panelArtifactFilter !== "all" && state.panelArtifactFilter !== matchGroup) {
+      state.panelArtifactFilter = "all";
+    }
+    state.panelArtifactMode = "preview";
+    const filtered = filterThreadArtifacts(list, state.panelArtifactFilter);
+    let fIdx = filtered.indexOf(list[found]);
+    if (fIdx < 0) fIdx = 0;
+    state.panelArtifactIdx = fIdx;
+    updateDrawerActivityBadge();
+    setDrawerTab("artifacts");
+    setDrawerOpen(true);
+    renderArtifactsPanel();
+  }
+
+  function triggerAnchorDownload(href, filename, rawNav) {
+    try {
+      const a = document.createElement("a");
+      a.href = href;
+      if (filename && !rawNav) a.setAttribute("download", filename);
+      if (rawNav) {
+        a.setAttribute("target", "_blank");
+        a.setAttribute("rel", "noopener");
+      }
+      a.style.display = "none";
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+    } catch (_) {}
+  }
+
+  function downloadArtifact(art) {
+    if (!art) return;
+    try {
+      if (art.type === "image") {
+        const src = String(art.previewSrc || art.content || "");
+        if (!src) return;
+        if (/^data:/i.test(src) && typeof fetch === "function") {
+          fetch(src).then(function (r) { return r.blob(); }).then(function (blob) {
+            const url = URL.createObjectURL(blob);
+            triggerAnchorDownload(url, art.filename || "artifact-image");
+            setTimeout(function () { try { URL.revokeObjectURL(url); } catch (_) {} }, 1000);
+          }).catch(function () {
+            triggerAnchorDownload(src, "", true);
+          });
+          return;
+        }
+        triggerAnchorDownload(src, art.filename || "", true);
+        return;
+      }
+      const blob = new Blob([art.content || ""], { type: "text/plain;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      triggerAnchorDownload(url, art.filename || "artifact.txt");
+      setTimeout(function () { try { URL.revokeObjectURL(url); } catch (_) {} }, 1000);
+    } catch (_) {}
+  }
+
+  function jumpToMessageIndex(msgIndex) {
+    const idx = Number(msgIndex);
+    if (!Number.isFinite(idx) || idx < 0) return;
+    const root = el.threadInner;
+    if (!root) return;
+    const target = root.querySelector('[data-msg-index="' + idx + '"]');
+    if (!target) return;
+    let node = target.parentElement;
+    while (node && node !== root) {
+      if (node.tagName === "DETAILS" && !node.open) node.open = true;
+      node = node.parentElement;
+    }
+    if (target.tagName === "DETAILS" && !target.open) target.open = true;
+    try {
+      target.scrollIntoView({ behavior: "smooth", block: "center" });
+    } catch (_) {
+      try { target.scrollIntoView(false); } catch (_fallback) {}
+    }
+    target.classList.add("chat-jump-flash");
+    setTimeout(function () {
+      try { target.classList.remove("chat-jump-flash"); } catch (_) {}
+    }, 1400);
+  }
+
+  // --- In-thread search: safe <mark> highlighting ---
+
+  function clearChatSearchHighlights(rootEl) {
+    if (typeof document === "undefined") return;
+    const root = rootEl && rootEl.querySelectorAll ? rootEl : el.threadInner;
+    if (!root) return;
+    const marks = root.querySelectorAll("mark.chat-search-hit");
+    if (!marks.length) return;
+    const parents = [];
+    for (let i = 0; i < marks.length; i++) {
+      const mark = marks[i];
+      const parent = mark.parentNode;
+      if (!parent) continue;
+      let known = false;
+      for (let j = 0; j < parents.length; j++) {
+        if (parents[j] === parent) { known = true; break; }
+      }
+      if (!known) parents.push(parent);
+      // Restore the original text node, then normalize merges siblings back.
+      parent.replaceChild(document.createTextNode(mark.textContent || ""), mark);
+    }
+    for (let i = 0; i < parents.length; i++) {
+      try { if (parents[i].normalize) parents[i].normalize(); } catch (_) {}
+    }
+  }
+
+  function applyChatSearchHighlights(query, opts, activeMatch) {
+    clearChatSearchHighlights();
+    const q = String(query == null ? "" : query);
+    if (!q.trim()) return [];
+    const root = el.threadInner;
+    if (!root || typeof document === "undefined" || typeof document.createTreeWalker !== "function") return [];
+    const o = opts && typeof opts === "object" ? opts : {};
+    const scope = String(o.scope || "all").toLowerCase();
+    const caseSensitive = Boolean(o.caseSensitive);
+    const scrollTo = o.scrollTo !== false;
+    const needle = caseSensitive ? q : q.toLowerCase();
+    const SCOPE_SELECTORS = {
+      assistant: [".msg-assistant", ".council-turn:not(.user)", ".sys-result"],
+      user: [".msg-user", ".council-turn.user"],
+      tools: [".work-step", ".work-group"],
+      code: ["pre", "code"],
+    };
+    const SKIP_TAGS = { SCRIPT: 1, STYLE: 1, IFRAME: 1, NOSCRIPT: 1 };
+    const SKIP_SELECTORS = [".code-copy", ".html-report-head", ".msg-role", ".work-step-kind", ".compaction-meta"];
+
+    function inScope(parentEl) {
+      const sels = SCOPE_SELECTORS[scope];
+      if (!sels) return true;
+      for (let i = 0; i < sels.length; i++) {
+        try { if (parentEl.closest(sels[i])) return true; } catch (_) {}
+      }
+      return false;
+    }
+
+    function msgIndexOf(elNode) {
+      let cur = elNode;
+      while (cur && cur !== root) {
+        const v = cur.getAttribute ? cur.getAttribute("data-msg-index") : null;
+        if (v != null && v !== "") {
+          const n = Number(v);
+          if (Number.isFinite(n)) return n;
+        }
+        cur = cur.parentElement;
+      }
+      return null;
+    }
+
+    // Pass 1: collect the text nodes to scan. Collecting before mutating keeps
+    // the TreeWalker from ever revisiting the <mark> nodes it creates.
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+      acceptNode: function (node) {
+        const parent = node.parentElement;
+        if (!parent) return NodeFilter.FILTER_REJECT;
+        if (SKIP_TAGS[parent.tagName]) return NodeFilter.FILTER_REJECT;
+        for (let i = 0; i < SKIP_SELECTORS.length; i++) {
+          try { if (parent.closest(SKIP_SELECTORS[i])) return NodeFilter.FILTER_REJECT; } catch (_) {}
+        }
+        if (!inScope(parent)) return NodeFilter.FILTER_REJECT;
+        const txt = node.nodeValue || "";
+        if (!txt.trim()) return NodeFilter.FILTER_REJECT;
+        return NodeFilter.FILTER_ACCEPT;
+      },
+    });
+    const candidates = [];
+    let wNode = null;
+    while ((wNode = walker.nextNode()) !== null) {
+      candidates.push({ node: wNode, msgIndex: msgIndexOf(wNode.parentElement) });
+    }
+
+    // Pass 2: split text nodes and insert <mark> hits (never touches innerHTML).
+    const hits = [];
+    const msgSeqMap = {};
+    let hitIdx = 0;
+    for (let c = 0; c < candidates.length; c++) {
+      const node = candidates[c].node;
+      const nodeMsgIndex = candidates[c].msgIndex;
+      const txt = node.nodeValue || "";
+      if (!txt) continue;
+      const hay = caseSensitive ? txt : txt.toLowerCase();
+      const ranges = [];
+      let from = 0;
+      while ((from = hay.indexOf(needle, from)) !== -1) {
+        ranges.push([from, from + q.length]);
+        from += Math.max(1, q.length);
+      }
+      if (!ranges.length) continue;
+      let scanNode = node;
+      let startOff = 0;
+      for (let r = 0; r < ranges.length; r++) {
+        if (!scanNode || !scanNode.parentNode) break;
+        const s = ranges[r][0];
+        const e = ranges[r][1];
+        const rel = s - startOff;
+        if (rel < 0) continue;
+        if (rel > 0) {
+          scanNode = scanNode.splitText(rel);
+          startOff = s;
+        }
+        const matchLen = e - s;
+        let tail = null;
+        if (scanNode.nodeValue.length > matchLen) {
+          tail = scanNode.splitText(matchLen);
+        }
+        const parent = scanNode.parentNode;
+        if (!parent) break;
+        const mark = document.createElement("mark");
+        mark.className = "chat-search-hit";
+        mark.setAttribute("data-search-hit-idx", String(hitIdx));
+        if (nodeMsgIndex != null) mark.setAttribute("data-msg-index", String(nodeMsgIndex));
+        mark.textContent = scanNode.nodeValue;
+        parent.replaceChild(mark, scanNode);
+        const seqInMsg = nodeMsgIndex != null ? (msgSeqMap[nodeMsgIndex] || 0) : 0;
+        if (nodeMsgIndex != null) msgSeqMap[nodeMsgIndex] = seqInMsg + 1;
+        hits.push({ el: mark, msgIndex: nodeMsgIndex, seqInMsg: seqInMsg });
+        hitIdx++;
+        startOff = e;
+        scanNode = tail;
+      }
+    }
+
+    if (!hits.length) return [];
+
+    // Resolve the active hit: explicit activeMatch first, else the current
+    // search index from state.
+    let activeMsgIndex = null;
+    let activeMatchInMsg = -1;
+    if (activeMatch && typeof activeMatch === "object") {
+      if (activeMatch.msgIndex != null && Number.isFinite(Number(activeMatch.msgIndex))) {
+        activeMsgIndex = Number(activeMatch.msgIndex);
+      }
+      if (activeMatch.matchInMsg != null && Number.isFinite(Number(activeMatch.matchInMsg))) {
+        activeMatchInMsg = Number(activeMatch.matchInMsg);
+      }
+    } else if (Number.isInteger(state.panelSearchIdx) && state.panelSearchIdx >= 0 && state.panelSearchResults[state.panelSearchIdx]) {
+      const m = state.panelSearchResults[state.panelSearchIdx];
+      if (m && m.msgIndex != null && Number.isFinite(Number(m.msgIndex))) activeMsgIndex = Number(m.msgIndex);
+      if (m && m.matchInMsg != null && Number.isFinite(Number(m.matchInMsg))) activeMatchInMsg = Number(m.matchInMsg);
+    }
+    let currentHit = null;
+    if (activeMsgIndex != null) {
+      for (let i = 0; i < hits.length; i++) {
+        if (hits[i].msgIndex === activeMsgIndex && (activeMatchInMsg < 0 || hits[i].seqInMsg === activeMatchInMsg)) {
+          currentHit = hits[i];
+          break;
+        }
+      }
+      if (!currentHit) {
+        for (let i = 0; i < hits.length; i++) {
+          if (hits[i].msgIndex === activeMsgIndex) { currentHit = hits[i]; break; }
+        }
+      }
+    }
+    if (currentHit) currentHit.el.classList.add("is-current");
+    if (currentHit && scrollTo) {
+      // Open ancestor <details> so hidden tool-call matches become visible.
+      let anc = currentHit.el.parentElement;
+      while (anc && anc !== root) {
+        if (anc.tagName === "DETAILS" && !anc.open) anc.open = true;
+        anc = anc.parentElement;
+      }
+      try {
+        currentHit.el.scrollIntoView({ behavior: "smooth", block: "center" });
+      } catch (_) {
+        try { currentHit.el.scrollIntoView(false); } catch (_) {}
+      }
+    }
+    return hits.map(function (h) { return h.el; });
+  }
+
+  // --- Search tab controller ---
+
+  function updateSearchCounterUi(total, idx) {
+    if (el.drawerSearchCounter) {
+      el.drawerSearchCounter.textContent = total > 0 ? ((idx >= 0 ? idx : 0) + 1) + " / " + total : "0 / 0";
+    }
+    if (el.drawerSearchBadge) {
+      el.drawerSearchBadge.style.display = total > 0 ? "" : "none";
+      el.drawerSearchBadge.textContent = total > 99 ? "99+" : String(total);
+    }
+    if (el.drawerSearchPrevBtn) el.drawerSearchPrevBtn.disabled = total < 2;
+    if (el.drawerSearchNextBtn) el.drawerSearchNextBtn.disabled = total < 2;
+  }
+
+  function renderSearchResultsList() {
+    const listEl = el.drawerSearchResults;
+    if (!listEl) return;
+    const results = Array.isArray(state.panelSearchResults) ? state.panelSearchResults : [];
+    const total = results.length;
+    listEl.innerHTML = "";
+    if (!total) {
+      const empty = document.createElement("div");
+      empty.className = "search-empty";
+      const q = String(state.panelSearchQuery || "").trim();
+      empty.textContent = q
+        ? 'No matches for "' + q + '" in this thread.'
+        : "Type to search messages, tool calls, or code in this thread. Press Enter / Shift+Enter to step through matches.";
+      listEl.appendChild(empty);
+      return;
+    }
+    const max = Math.min(total, 200);
+    const idx = state.panelSearchIdx;
+    for (let i = 0; i < max; i++) {
+      const m = results[i] || {};
+      const roleKey = m.role === "user" ? "user" : (m.role === "tools" ? "tools" : "assistant");
+      const roleLabel = m.role === "user" ? "You" : (m.role === "tools" ? "Tool" : "Assistant");
+      const tsText = formatPanelTimestamp(m.timestamp);
+      const item = document.createElement("button");
+      item.type = "button";
+      item.className = "search-result-item" + (i === idx ? " active" : "");
+      item.setAttribute("data-search-result-idx", String(i));
+      const meta = document.createElement("span");
+      meta.className = "search-result-meta";
+      meta.innerHTML = '<span class="search-result-role role-' + roleKey + '">' + esc(roleLabel) + "</span>"
+        + (m.sender ? "<span>" + esc(String(m.sender)) + "</span>" : "")
+        + (tsText ? '<span class="search-result-time">' + esc(tsText) + "</span>" : "");
+      const snippet = document.createElement("span");
+      snippet.className = "search-result-snippet";
+      snippet.innerHTML = esc(m.snippetBefore || "")
+        + '<mark class="chat-search-hit">' + esc(m.snippetMatch || "") + "</mark>"
+        + esc(m.snippetAfter || "");
+      item.appendChild(meta);
+      item.appendChild(snippet);
+      listEl.appendChild(item);
+    }
+  }
+
+  function syncSearchControlsUi() {
+    if (el.drawerSearchCaseBtn) {
+      el.drawerSearchCaseBtn.classList.toggle("active", Boolean(state.panelSearchCase));
+      el.drawerSearchCaseBtn.setAttribute("aria-pressed", state.panelSearchCase ? "true" : "false");
+    }
+    if (el.drawerSearchScopes) {
+      const pills = el.drawerSearchScopes.querySelectorAll("[data-search-scope]");
+      for (let i = 0; i < pills.length; i++) {
+        const active = pills[i].getAttribute("data-search-scope") === state.panelSearchScope;
+        pills[i].classList.toggle("active", active);
+        pills[i].setAttribute("aria-pressed", active ? "true" : "false");
+      }
+    }
+    if (el.drawerSearchClearBtn) {
+      el.drawerSearchClearBtn.style.display = String(state.panelSearchQuery || "") ? "" : "none";
+    }
+  }
+
+  function runDrawerSearch(opts) {
+    const o = opts && typeof opts === "object" ? opts : {};
+    const q = String(state.panelSearchQuery == null ? "" : state.panelSearchQuery);
+    syncSearchControlsUi();
+    if (!q.trim()) {
+      state.panelSearchResults = [];
+      state.panelSearchIdx = -1;
+      updateSearchCounterUi(0, -1);
+      renderSearchResultsList();
+      clearChatSearchHighlights();
+      return;
+    }
+    const res = searchThreadMessages(state.threadItems, q, {
+      scope: state.panelSearchScope,
+      caseSensitive: state.panelSearchCase,
+    });
+    state.panelSearchResults = Array.isArray(res.matches) ? res.matches : [];
+    const total = state.panelSearchResults.length;
+    if (!total) {
+      state.panelSearchIdx = -1;
+    } else {
+      const cur = state.panelSearchIdx;
+      if (!Number.isInteger(cur) || cur < 0 || cur >= total) state.panelSearchIdx = 0;
+    }
+    const idx = state.panelSearchIdx;
+    updateSearchCounterUi(total, idx);
+    renderSearchResultsList();
+    if (!total) {
+      clearChatSearchHighlights();
+      return;
+    }
+    if (state.drawerOpen && state.drawerTab === "search") {
+      const activeMatch = idx >= 0 ? state.panelSearchResults[idx] : null;
+      applyChatSearchHighlights(q, {
+        scope: state.panelSearchScope,
+        caseSensitive: state.panelSearchCase,
+        scrollTo: o.keepScroll ? false : true,
+      }, activeMatch);
+    }
+  }
+
+  function renderSearchPanel() {
+    syncSearchControlsUi();
+    if (String(state.panelSearchQuery || "").trim()) {
+      runDrawerSearch({ keepScroll: true });
+    } else {
+      state.panelSearchResults = [];
+      state.panelSearchIdx = -1;
+      updateSearchCounterUi(0, -1);
+      renderSearchResultsList();
+      clearChatSearchHighlights();
+    }
+  }
+
+  function stepSearch(delta) {
+    const total = Array.isArray(state.panelSearchResults) ? state.panelSearchResults.length : 0;
+    if (!total) return;
+    state.panelSearchIdx = stepSearchMatchIndex(state.panelSearchIdx, delta, total);
+    runDrawerSearch({ keepScroll: false });
+  }
+
+  function clearDrawerSearchQuery() {
+    state.panelSearchQuery = "";
+    state.panelSearchIdx = -1;
+    state.panelSearchResults = [];
+    if (el.drawerSearchInput && el.drawerSearchInput.value !== "") el.drawerSearchInput.value = "";
+    runDrawerSearch({});
+  }
+
+  function openDrawerSearch(focusInput) {
+    setDrawerTab("search");
+    setDrawerOpen(true);
+    if (el.hdrSearchBtn) el.hdrSearchBtn.classList.add("active");
+    if (focusInput && el.drawerSearchInput) {
+      try {
+        el.drawerSearchInput.focus();
+        el.drawerSearchInput.select();
+      } catch (_) {}
+    }
+  }
+
+  // --- Drag-resize handle ---
+
+  function wireDrawerResize() {
+    const handle = el.drawerResizeHandle;
+    const drawer = el.sideDrawer;
+    if (!handle || !drawer || typeof window === "undefined") return;
+    const hasPointer = typeof window.PointerEvent !== "undefined";
+    const downEv = hasPointer ? "pointerdown" : "mousedown";
+    const moveEv = hasPointer ? "pointermove" : "mousemove";
+    const upEv = hasPointer ? "pointerup" : "mouseup";
+    let dragging = false;
+
+    function dragMove(ev) {
+      if (!dragging) return;
+      const clientX = Number(ev.clientX);
+      if (!Number.isFinite(clientX)) return;
+      if (state.drawerExpanded) setDrawerExpanded(false, false);
+      applyDrawerWidth(window.innerWidth - clientX, false);
+    }
+    function dragEnd() {
+      if (!dragging) return;
+      dragging = false;
+      drawer.classList.remove("is-resizing");
+      handle.classList.remove("dragging");
+      document.removeEventListener(moveEv, dragMove);
+      document.removeEventListener(upEv, dragEnd);
+      document.removeEventListener("pointercancel", dragEnd);
+      applyDrawerWidth(state.drawerWidth, true);
+    }
+    handle.addEventListener(downEv, function (ev) {
+      if (dragging) return;
+      if (ev.button != null && ev.button !== 0) return;
+      dragging = true;
+      drawer.classList.add("is-resizing");
+      handle.classList.add("dragging");
+      if (typeof ev.preventDefault === "function") ev.preventDefault();
+      document.addEventListener(moveEv, dragMove);
+      document.addEventListener(upEv, dragEnd);
+      document.addEventListener("pointercancel", dragEnd);
+    });
+    handle.addEventListener("dblclick", function () {
+      if (state.drawerExpanded) setDrawerExpanded(false, false);
+      applyDrawerWidth(DRAWER_DEFAULT_WIDTH_PX, true);
+    });
+    handle.addEventListener("keydown", function (ev) {
+      if (ev.key === "ArrowLeft") {
+        ev.preventDefault();
+        if (state.drawerExpanded) setDrawerExpanded(false, false);
+        applyDrawerWidth(state.drawerWidth + 24, true);
+      } else if (ev.key === "ArrowRight") {
+        ev.preventDefault();
+        if (state.drawerExpanded) setDrawerExpanded(false, false);
+        applyDrawerWidth(state.drawerWidth - 24, true);
+      } else if (ev.key === "Home") {
+        ev.preventDefault();
+        if (state.drawerExpanded) setDrawerExpanded(false, false);
+        applyDrawerWidth(DRAWER_DEFAULT_WIDTH_PX, true);
+      }
+    });
+    window.addEventListener("resize", function () {
+      if (!state.drawerOpen) return;
+      applyDrawerWidth(state.drawerWidth, false);
+    });
+  }
+
+  // --- Panel event wiring (artifacts stage, search controls) ---
+
+  function wireArtifactsPanel() {
+    if (el.artifactsFilterBar) {
+      el.artifactsFilterBar.addEventListener("click", function (ev) {
+        const pill = ev.target.closest("[data-artifact-filter]");
+        if (!pill) return;
+        const f = pill.getAttribute("data-artifact-filter");
+        if (DRAWER_ARTIFACT_FILTERS.indexOf(f) < 0) return;
+        state.panelArtifactFilter = f;
+        state.panelArtifactIdx = 0;
+        renderArtifactsPanel();
+      });
+    }
+    if (el.artifactPrevBtn) el.artifactPrevBtn.addEventListener("click", function () { stepArtifacts(-1); });
+    if (el.artifactNextBtn) el.artifactNextBtn.addEventListener("click", function () { stepArtifacts(1); });
+    if (el.artifactsStrip) {
+      el.artifactsStrip.addEventListener("click", function (ev) {
+        const chip = ev.target.closest("[data-artifact-idx]");
+        if (!chip) return;
+        const idx = Number(chip.getAttribute("data-artifact-idx"));
+        if (!Number.isFinite(idx)) return;
+        state.panelArtifactIdx = idx;
+        renderArtifactsPanel();
+      });
+    }
+    if (el.artifactStage) {
+      el.artifactStage.addEventListener("click", function (ev) {
+        const modeBtn = ev.target.closest("[data-artifact-mode]");
+        if (modeBtn) {
+          const m = modeBtn.getAttribute("data-artifact-mode");
+          if (m === "preview" || m === "source") {
+            state.panelArtifactMode = m;
+            renderArtifactsPanel();
+          }
+          return;
+        }
+        const actBtn = ev.target.closest("[data-artifact-action]");
+        if (!actBtn || actBtn.disabled) return;
+        const action = actBtn.getAttribute("data-artifact-action");
+        const art = currentArtifact();
+        if (!art) return;
+        if (action === "copy") {
+          copyString(art.content || "").then(function () {
+            const orig = actBtn.textContent;
+            actBtn.textContent = "Copied";
+            setTimeout(function () { actBtn.textContent = orig; }, 1200);
+          });
+        } else if (action === "download") {
+          downloadArtifact(art);
+        } else if (action === "fullscreen") {
+          setDrawerFullscreen(!state.drawerFullscreen);
+          renderArtifactsPanel();
+        } else if (action === "jump") {
+          jumpToMessageIndex(art.msgIndex);
+        }
+      });
+    }
+  }
+
+  function wireSearchPanel() {
+    if (el.drawerSearchInput) {
+      el.drawerSearchInput.addEventListener("input", function () {
+        const q = el.drawerSearchInput.value || "";
+        if (q !== state.panelSearchQuery) state.panelSearchIdx = -1;
+        state.panelSearchQuery = q;
+        runDrawerSearch({});
+      });
+      el.drawerSearchInput.addEventListener("keydown", function (ev) {
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          stepSearch(ev.shiftKey ? -1 : 1);
+        } else if (ev.key === "Escape") {
+          if (String(state.panelSearchQuery || "").trim()) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            clearDrawerSearchQuery();
+          }
+          // With no query, let the global Escape handler close the drawer.
+        }
+      });
+    }
+    if (el.drawerSearchCaseBtn) {
+      el.drawerSearchCaseBtn.addEventListener("click", function () {
+        state.panelSearchCase = !state.panelSearchCase;
+        state.panelSearchIdx = -1;
+        runDrawerSearch({});
+      });
+    }
+    if (el.drawerSearchScopes) {
+      el.drawerSearchScopes.addEventListener("click", function (ev) {
+        const pill = ev.target.closest("[data-search-scope]");
+        if (!pill) return;
+        const sc = pill.getAttribute("data-search-scope");
+        if (DRAWER_SEARCH_SCOPES.indexOf(sc) < 0) return;
+        state.panelSearchScope = sc;
+        state.panelSearchIdx = -1;
+        runDrawerSearch({});
+      });
+    }
+    if (el.drawerSearchPrevBtn) el.drawerSearchPrevBtn.addEventListener("click", function () { stepSearch(-1); });
+    if (el.drawerSearchNextBtn) el.drawerSearchNextBtn.addEventListener("click", function () { stepSearch(1); });
+    if (el.drawerSearchClearBtn) el.drawerSearchClearBtn.addEventListener("click", clearDrawerSearchQuery);
+    if (el.drawerSearchResults) {
+      el.drawerSearchResults.addEventListener("click", function (ev) {
+        const item = ev.target.closest("[data-search-result-idx]");
+        if (!item) return;
+        const idx = Number(item.getAttribute("data-search-result-idx"));
+        const total = Array.isArray(state.panelSearchResults) ? state.panelSearchResults.length : 0;
+        if (!Number.isFinite(idx) || idx < 0 || idx >= total) return;
+        state.panelSearchIdx = idx;
+        runDrawerSearch({ keepScroll: false });
+      });
+    }
+  }
+  // --- End Right Side Panel Controller & Wiring (wp-uu3) ---
 
   function renderDiffHtml(diffText) {
     const lines = String(diffText || "").split("\n");
@@ -21255,12 +24113,16 @@ body.light .composer-sse-badge {
       const d = await res.json();
       if (!d.is_repo) {
         el.drawerChangesBody.innerHTML = '<div class="mono" style="color:var(--dim)">Working directory is not a git repository.</div>';
+        state.drawerChangedFilesCount = 0;
+        updateDrawerActivityBadge();
         return;
       }
       if (d.clean) {
         el.drawerChangesBody.innerHTML =
           '<div class="mono" style="color:var(--dim)">Working tree clean' +
           (d.branch ? ' on <span style="color:var(--text)">' + esc(d.branch) + '</span>' : '') + '.</div>';
+        state.drawerChangedFilesCount = 0;
+        updateDrawerActivityBadge();
         return;
       }
       const filesHtml = (d.files || []).map(function (f) {
@@ -21269,6 +24131,8 @@ body.light .composer-sse-badge {
       const diffBlock = d.diff
         ? '<pre class="diff-pre">' + renderDiffHtml(d.diff) + '</pre>'
         : '<div class="mono" style="color:var(--dim)">Untracked files only (no modified tracked diff).</div>';
+      state.drawerChangedFilesCount = (d.files || []).length;
+      updateDrawerActivityBadge();
       el.drawerChangesBody.innerHTML =
         (d.branch ? '<div class="mono" style="color:var(--muted)">Branch: <strong style="color:var(--text)">' + esc(d.branch) + '</strong> · ' + (d.files || []).length + ' changed</div>' : '') +
         filesHtml + diffBlock;
@@ -21373,6 +24237,7 @@ body.light .composer-sse-badge {
       badge.textContent = "0";
       badge.classList.remove("term-badge-dot");
     }
+    updateDrawerActivityBadge();
   }
 
   function formatTermElapsed(secs) {
@@ -22593,6 +25458,8 @@ body.light .composer-sse-badge {
   }
 
   function appendItem(item) {
+    const msgIdx = state.threadItems.length;
+    state.threadItems.push(Object.assign({ msgIndex: msgIdx }, item));
     if (item.kind === "tool_result") {
       const termRec = item.tool_use_id ? state.terminalCards.get(item.tool_use_id) : null;
       if (termRec) {
@@ -22605,6 +25472,7 @@ body.light .composer-sse-badge {
         card.stateEl.className = "tool-state " + (item.is_error ? "err" : "ok");
         card.stateEl.textContent = item.is_error ? "Error" : "Done";
         const outPre = document.createElement("pre");
+        outPre.setAttribute("data-msg-index", String(msgIdx));
         outPre.textContent = item.content || "(empty output)";
         const lbl = document.createElement("div");
         lbl.style.fontWeight = "600";
@@ -22628,6 +25496,7 @@ body.light .composer-sse-badge {
       if (item.is_error) group.errorCount += 1;
       const orphan = document.createElement("details");
       orphan.className = "work-step";
+      orphan.setAttribute("data-msg-index", String(msgIdx));
       orphan.innerHTML =
         '<summary><span class="chev">&#9654;</span><span class="work-step-kind">tool</span><span class="work-step-title">Tool result</span>' +
         '<span class="tool-state ' + (item.is_error ? "err" : "ok") + '">' + (item.is_error ? "Error" : "Done") + '</span></summary>' +
@@ -22652,6 +25521,7 @@ body.light .composer-sse-badge {
       const agentTag = isAgent ? '<span class="msg-agent-tag">Agent</span>' : "";
       const div = document.createElement("div");
       div.className = "msg-user" + (isAgent ? " from-orch" : "");
+      div.setAttribute("data-msg-index", String(msgIdx));
       div.innerHTML =
         '<div class="msg-role"><span class="msg-role-left">' + agentTag + '<span class="msg-sender-name">' + esc(senderLabel) + '</span></span><span class="msg-role-right"><span class="ts">' + esc(fmtClock(item.timestamp)) + '</span></span></div>' +
         renderMarkdown(item.text || "");
@@ -22667,6 +25537,7 @@ body.light .composer-sse-badge {
       }
       const div = document.createElement("div");
       div.className = "msg-assistant";
+      div.setAttribute("data-msg-index", String(msgIdx));
       const rawMod = item.model || "Assistant";
       const fam = badgeFamily(rawMod);
       const famLetter = fam === "claude" ? "C" : (fam === "antigravity" ? "N" : (fam === "codex" ? "G" : (fam === "deepseek" ? "D" : (fam === "glm" ? "Z" : (fam === "qwen" ? "Q" : "A")))));
@@ -22687,6 +25558,7 @@ body.light .composer-sse-badge {
       group.thoughtCount += 1;
       const det = document.createElement("details");
       det.className = "work-step";
+      det.setAttribute("data-msg-index", String(msgIdx));
       const sum = document.createElement("summary");
       sum.innerHTML =
         '<span class="chev">&#9654;</span>' +
@@ -22719,6 +25591,7 @@ body.light .composer-sse-badge {
       group.pendingTools += 1;
       const det = document.createElement("details");
       det.className = "work-step";
+      det.setAttribute("data-msg-index", String(msgIdx));
       const sum = document.createElement("summary");
       sum.innerHTML =
         '<span class="chev">&#9654;</span>' +
@@ -22768,6 +25641,7 @@ body.light .composer-sse-badge {
       }
       const div = document.createElement("div");
       div.className = "sys-result" + (item.is_error ? " err" : "");
+      div.setAttribute("data-msg-index", String(msgIdx));
       const bits = [];
       bits.push(item.is_error ? "Run ended with error" : "Turn complete");
       if (item.num_turns != null) bits.push(item.num_turns + " turns");
@@ -22819,6 +25693,7 @@ body.light .composer-sse-badge {
 
       const det = document.createElement("details");
       det.className = "compaction-divider";
+      det.setAttribute("data-msg-index", String(msgIdx));
 
       const sumEl = document.createElement("summary");
       const pill = document.createElement("span");
@@ -25386,6 +28261,12 @@ body.light .composer-sse-badge {
     updateHeader(state.activeMeta);
     applyWorkingPreviewFocus(state.activeMeta, false);
     renderThreadProgressDock();
+    if (freshItems.length > 0) {
+      refreshThreadArtifacts(true);
+      if (state.panelSearchQuery && state.drawerOpen && state.drawerTab === "search") {
+        runDrawerSearch({ keepScroll: true });
+      }
+    }
     if (stick && (forceScroll || freshItems.length > 0)) {
       if (chatChromeAutoHide) chatChromeAutoHide.markProgrammaticScroll();
       el.threadScroll.scrollTop = el.threadScroll.scrollHeight;
@@ -25445,6 +28326,14 @@ body.light .composer-sse-badge {
     resetProgressDock();
     state.terminalEvents = [];
     state.terminalCards.clear();
+    state.threadItems = [];
+    state.panelArtifacts = [];
+    state.panelArtifactIdx = 0;
+    state.drawerChangedFilesCount = 0;
+    state.panelSearchResults = [];
+    state.panelSearchIdx = -1;
+    clearChatSearchHighlights();
+    refreshThreadArtifacts(false);
     renderDrawerTerminal();
     const matched = state.sessions.find(function (s) { return s.id === id; });
     markSeen(id, matched && matched.updated_at);
@@ -31563,12 +34452,31 @@ body.light .composer-sse-badge {
   el.hdrDrawerBtn.addEventListener("click", function () {
     setDrawerOpen(!state.drawerOpen);
   });
+  if (el.hdrSearchBtn) {
+    el.hdrSearchBtn.addEventListener("click", function () {
+      openDrawerSearch(true);
+    });
+  }
   el.closeDrawerBtn.addEventListener("click", function () {
     setDrawerOpen(false);
   });
+  if (el.drawerTabArtifacts) {
+    el.drawerTabArtifacts.addEventListener("click", function () { setDrawerTab("artifacts"); });
+  }
+  if (el.drawerTabSearch) {
+    el.drawerTabSearch.addEventListener("click", function () { setDrawerTab("search"); });
+  }
   el.drawerTabChanges.addEventListener("click", function () { setDrawerTab("changes"); });
   el.drawerTabTerminal.addEventListener("click", function () { setDrawerTab("terminal"); });
+  if (el.drawerExpandBtn) {
+    el.drawerExpandBtn.addEventListener("click", function () {
+      setDrawerExpanded(!state.drawerExpanded, true);
+    });
+  }
   el.refreshDiffBtn.addEventListener("click", function () { fetchSessionDiff(); });
+  wireDrawerResize();
+  wireArtifactsPanel();
+  wireSearchPanel();
   wireDrawerTerminalPanel();
   if (el.hdrRestartBtn) {
     el.hdrRestartBtn.addEventListener("click", function () { requestServerRestart(false); });
@@ -31633,9 +34541,13 @@ body.light .composer-sse-badge {
   }
 
   try {
+    const savedW = Number(localStorage.getItem(DRAWER_WIDTH_KEY));
+    if (isFinite(savedW) && savedW > 0) applyDrawerWidth(savedW, false);
+    const savedTab = localStorage.getItem(DRAWER_TAB_KEY);
+    if (savedTab) setDrawerTab(savedTab);
+    if (localStorage.getItem(DRAWER_EXPANDED_KEY) === "1") setDrawerExpanded(true, false);
     if (localStorage.getItem(DRAWER_OPEN_KEY) === "1") {
-      state.drawerOpen = true;
-      el.sideDrawer.classList.add("open");
+      setDrawerOpen(true);
     }
   } catch (_) {}
 
@@ -32427,6 +35339,14 @@ body.light .composer-sse-badge {
       if (state.view === "threads") setDrawerOpen(!state.drawerOpen);
       return;
     }
+    if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && !ev.altKey && ev.key.toLowerCase() === "f") {
+      if (state.view === "threads" && (state.activeId || state.activeCouncilId)) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        openDrawerSearch(true);
+        return;
+      }
+    }
     const tag = document.activeElement && document.activeElement.tagName;
     const editing = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
     if (ev.key === "/" && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !editing) {
@@ -32601,7 +35521,10 @@ body.light .composer-sse-badge {
     }
     el.hdrPr.style.display = "none";
     el.hdrSid.style.display = "none";
-    el.hdrDrawerBtn.style.display = "none";
+    el.hdrDrawerBtn.style.display = "inline-flex";
+    el.hdrDrawerBtn.classList.toggle("active", state.drawerOpen);
+    el.hdrDrawerBtn.setAttribute("aria-pressed", state.drawerOpen ? "true" : "false");
+    if (el.hdrSearchBtn) el.hdrSearchBtn.style.display = "inline-flex";
     if (el.hdrUndoBtn) el.hdrUndoBtn.style.display = "none";
     if (el.hdrCompactBtn) el.hdrCompactBtn.style.display = "none";
     if (el.hdrMoreWrap) el.hdrMoreWrap.style.display = "inline-flex";
@@ -32655,7 +35578,7 @@ body.light .composer-sse-badge {
       for (const p of (c.participants || [])) {
         alphaColorMap[p.handle] = p.color || "#e89c52";
       }
-      const turnsHtml = turns.map(function (t) {
+      const turnsHtml = turns.map(function (t, turnIdx) {
         const isUser = t.speaker_type === "user";
         const isStreaming = t.status === "streaming";
         const bg = isUser ? "#e89c52" : (alphaColorMap[t.handle] || "#5bc0eb");
@@ -32689,7 +35612,7 @@ body.light .composer-sse-badge {
         } else if (!hasText && isStreaming) {
           body = '<div style="font-size:12.5px;color:var(--dim);font-style:italic">' + esc(t.activity || "Thinking...") + '</div>';
         }
-        return '<div class="council-turn' + (isUser ? ' user' : '') + (isStreaming ? ' streaming' : '') + '">'
+        return '<div class="council-turn' + (isUser ? ' user' : '') + (isStreaming ? ' streaming' : '') + '" data-msg-index="' + turnIdx + '">'
           + '<div class="council-turn-head"><div class="council-speaker">'
           + '<span class="council-avatar" style="background:' + esc(bg) + '">' + esc(initials) + '</span>'
           + '<span>' + esc(t.speaker || "Alpha") + handleTag + '</span>' + modTag + liveTag
@@ -32728,6 +35651,17 @@ body.light .composer-sse-badge {
           + '</details>';
       }
       el.threadInner.innerHTML = contextHtml + turnsHtml + tailHtml;
+      state.threadItems = turns.map(function (t, turnIdx) {
+        return Object.assign({
+          msgIndex: turnIdx,
+          kind: t.speaker_type === "user" ? "user" : "assistant",
+          sender: t.speaker || "Alpha",
+        }, t);
+      });
+      refreshThreadArtifacts(true);
+      if (state.panelSearchQuery && state.drawerOpen && state.drawerTab === "search") {
+        runDrawerSearch({ keepScroll: true });
+      }
       if (nearBottom && sc) {
         if (chatChromeAutoHide) chatChromeAutoHide.markProgrammaticScroll();
         sc.scrollTop = sc.scrollHeight;
@@ -32752,6 +35686,14 @@ body.light .composer-sse-badge {
     state.activeCouncilId = cid;
     state.lastCouncilSig = "";
     state.userClearedActive = false;
+    state.threadItems = [];
+    state.panelArtifacts = [];
+    state.panelArtifactIdx = 0;
+    state.drawerChangedFilesCount = 0;
+    state.panelSearchResults = [];
+    state.panelSearchIdx = -1;
+    clearChatSearchHighlights();
+    refreshThreadArtifacts(false);
     if (state.view !== "threads") switchView("threads");
     if (isMobileLayout()) setSidebarCollapsed(true, false);
     renderSidebar();
@@ -33801,6 +36743,7 @@ body.light .composer-sse-badge {
       });
     }
     window.addEventListener("keydown", function (ev) {
+      if (ev.defaultPrevented) return;
       if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && ev.key.toLowerCase() === "f") {
         ev.preventDefault();
         window._openRecallModal();
