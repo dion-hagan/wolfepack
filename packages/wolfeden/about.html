@@ -26,8 +26,8 @@
   --border: rgba(255, 224, 194, 0.10);
   --border-strong: rgba(255, 224, 194, 0.22);
   --text: #f3ece4;
-  --muted: #afa395;
-  --dim: #7a7066;
+  --muted: #b5a99b;
+  --dim: #9e9386;
   --amber: #e89c52;
   --emerald: #6bc48c;
   --sky: #64bdd6;
@@ -54,8 +54,8 @@ body.light {
   --border: rgba(96, 66, 34, 0.16);
   --border-strong: rgba(96, 66, 34, 0.30);
   --text: #2b2118;
-  --muted: #6d5c49;
-  --dim: #98876f;
+  --muted: #5f4f3d;
+  --dim: #6b5a47;
   --amber: #a95f14;
   --emerald: #23744a;
   --sky: #146e86;
@@ -217,7 +217,9 @@ body.light .btn-amber:hover {
   flex-direction: column;
   gap: 56px;
 }
-section { scroll-margin-top: 86px; }
+section,
+#trust-stack,
+#war-gaming { scroll-margin-top: 86px; }
 
 /* ---------- Hero ---------- */
 .hero-eyebrow {
@@ -987,7 +989,7 @@ body.light .conveyor-card { box-shadow: 0 8px 20px rgba(96, 66, 34, 0.16); }
   <div class="topbar-actions">
     <a class="btn btn-amber" href="/">&larr; Back to WolfeDen</a>
     <a class="btn" href="/guide">Technical Guide</a>
-    <button class="btn" id="aboutThemeToggle" type="button" aria-pressed="false">Light</button>
+    <button class="btn" id="aboutThemeToggle" type="button">Light</button>
   </div>
 </header>
 
@@ -1042,7 +1044,7 @@ body.light .conveyor-card { box-shadow: 0 8px 20px rgba(96, 66, 34, 0.16); }
           <button type="button" id="scenarioEscalationBtn" data-scenario="escalation" aria-pressed="false">Escalation</button>
         </div>
         <div class="playback">
-          <button type="button" id="assemblyPlayPauseBtn" class="btn" aria-pressed="false">Pause</button>
+          <button type="button" id="assemblyPlayPauseBtn" class="btn">Pause</button>
           <button type="button" id="assemblyStepBtn" class="btn">Step &rarr;</button>
           <button type="button" id="assemblyResetBtn" class="btn">Reset</button>
         </div>
@@ -1128,7 +1130,7 @@ body.light .conveyor-card { box-shadow: 0 8px 20px rgba(96, 66, 34, 0.16); }
       <div class="envelope-inspector" id="envelopeInspector">
         <div class="inspector-head">
           <h3 id="envelopeTitle">Human CEO &mdash; intent &amp; dispatch</h3>
-          <button type="button" class="btn" id="envelopeCopyBtn">Copy JSON</button>
+          <button type="button" class="btn" id="envelopeCopyBtn" aria-live="polite">Copy JSON</button>
         </div>
         <div class="inspector-meta" id="envelopeMeta"></div>
         <p id="envelopeSummary"></p>
@@ -1262,8 +1264,7 @@ body.light .conveyor-card { box-shadow: 0 8px 20px rgba(96, 66, 34, 0.16); }
     }
     if (themeToggle) {
       themeToggle.textContent = theme === "light" ? "Dark" : "Light";
-      themeToggle.setAttribute("aria-pressed", theme === "light" ? "true" : "false");
-      themeToggle.setAttribute("aria-label", theme === "light" ? "Switch to dark theme" : "Switch to light theme");
+      themeToggle.setAttribute("aria-label", theme === "light" ? "Dark theme" : "Light theme");
     }
     var meta = document.querySelector('meta[name="theme-color"]');
     if (meta) meta.setAttribute("content", theme === "light" ? "#f4eee3" : "#161311");
@@ -1738,8 +1739,7 @@ body.light .conveyor-card { box-shadow: 0 8px 20px rgba(96, 66, 34, 0.16); }
     if (assemblyCard) assemblyCard.classList.toggle("is-paused", !state.playing);
     if (!playPauseBtn) return;
     playPauseBtn.textContent = state.playing ? "Pause" : "Play";
-    playPauseBtn.setAttribute("aria-pressed", state.playing ? "false" : "true");
-    playPauseBtn.setAttribute("aria-label", state.playing ? "Pause the assembly line" : "Play the assembly line");
+    playPauseBtn.setAttribute("aria-label", state.playing ? "Pause assembly line" : "Play assembly line");
   }
 
   function setPlaying(playing) {
