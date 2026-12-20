@@ -1790,11 +1790,18 @@ _JS_CTL_SHIFT_PERSISTENCE = _JS_ASSERT + r"""
   assertEq(afterUnpin[lkey], undefined, "unpin removes persisted lineage record");
   assertEq(state.panelArtifacts.some(function (a) { return a.pinned; }), false, "no artifact remains pinned");
 
-  // 6. Explicit Close clears persisted state & closes drawer
+  // 6. Toggling drawer shut (header button / Ctrl+J / Escape) keeps unpinned persisted doc; explicit Close discards it
   const s3Art = state.panelArtifacts.find(function (a) { return a.title === "Shift 3 Rollup"; });
   assertTrue(Boolean(s3Art), "Shift 3 artifact available after unpin");
   openHtmlReportInSidePanel({ rawCode: s3Html, lang: "html", cardKey: s3Art.cardKey, msgIndex: 0 });
-  assertTrue(Boolean(parsePersistedSidePanelStore(storageMap.get(DRAWER_LINEAGE_DOCS_KEY))[lkey]), "re-opened doc persisted");
+  assertTrue(Boolean(parsePersistedSidePanelStore(storageMap.get(DRAWER_LINEAGE_DOCS_KEY))[lkey]), "re-opened unpinned doc persisted");
+  setDrawerOpen(false);
+  const afterToggleShut = parsePersistedSidePanelStore(storageMap.get(DRAWER_LINEAGE_DOCS_KEY))[lkey];
+  assertTrue(Boolean(afterToggleShut && afterToggleShut.doc && afterToggleShut.doc.title === "Shift 3 Rollup"), "toggling drawer shut preserves unpinned doc");
+  assertEq(afterToggleShut.drawerOpen, false, "drawerOpen updated to false while keeping doc");
+  setDrawerOpen(true);
+  const afterToggleOpen = parsePersistedSidePanelStore(storageMap.get(DRAWER_LINEAGE_DOCS_KEY))[lkey];
+  assertEq(afterToggleOpen.drawerOpen, true, "re-opening drawer restores drawerOpen=true");
   closePersistedSidePanelDoc();
   assertEq(state.drawerOpen, false, "closePersistedSidePanelDoc closes drawer");
   assertEq(parsePersistedSidePanelStore(storageMap.get(DRAWER_LINEAGE_DOCS_KEY))[lkey], undefined, "explicit close clears persisted state");
@@ -2175,8 +2182,28 @@ class TestRightSidePanelShiftPersistencePlaywright(unittest.TestCase):
             )
             self.assertEqual(after_unpin, {}, f"{theme}: unpin must clear persisted lineage state")
 
-            # 5. Re-open Shift 3 report, then explicit Close clears persisted state & closes drawer.
+            # 5. Re-open unpinned Shift 3 report, toggle drawer shut via header Panel button (preserves doc),
+            #    re-open it, then click explicit Close (clears persisted state & closes drawer).
             page.locator("[data-report-open-panel='1']").first.click()
+            page.wait_for_function(
+                "() => document.getElementById('sideDrawer')?.classList.contains('open')"
+                " && (document.querySelector('#artifactStage .artifact-stage-title')?.textContent || '').includes('Shift 3 Live Summary')",
+                timeout=10000,
+            )
+            page.locator("#hdrDrawerBtn").click()
+            page.wait_for_function(
+                "() => !document.getElementById('sideDrawer')?.classList.contains('open')",
+                timeout=10000,
+            )
+            after_toggle_shut = page.evaluate(
+                "() => JSON.parse(localStorage.getItem('wolfeden.panelLineageDocs') || '{}')"
+            )
+            self.assertTrue(
+                len(after_toggle_shut) == 1
+                and next(iter(after_toggle_shut.values())).get("drawerOpen") is False,
+                f"{theme}: header Panel toggle must preserve unpinned doc with drawerOpen=False",
+            )
+            page.locator("#hdrDrawerBtn").click()
             page.wait_for_function(
                 "() => document.getElementById('sideDrawer')?.classList.contains('open')"
                 " && (document.querySelector('#artifactStage .artifact-stage-title')?.textContent || '').includes('Shift 3 Live Summary')",

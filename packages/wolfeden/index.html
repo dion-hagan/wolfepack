@@ -29250,13 +29250,22 @@ body.light .pulse-popover {
     }
   }
 
-  function recordLineageAlias(sessionId, lineageKey) {
-    const sid = _panelCleanId(sessionId);
+  function recordLineageAliases(sessionIds, lineageKey) {
     const lkey = _panelCleanId(lineageKey);
-    if (!sid || !lkey) return;
+    const list = Array.isArray(sessionIds) ? sessionIds : [sessionIds];
+    if (!lkey || !list.length) return;
+    const valid = [];
+    for (let i = 0; i < list.length; i++) {
+      const sid = _panelCleanId(list[i]);
+      if (sid) valid.push(sid);
+    }
+    if (!valid.length) return;
     try {
       const map = readLineageAliases();
-      map[sid] = { key: lkey, ts: Date.now() };
+      const now = Date.now();
+      for (let i = 0; i < valid.length; i++) {
+        map[valid[i]] = { key: lkey, ts: now };
+      }
       const keys = Object.keys(map);
       if (keys.length > DRAWER_LINEAGE_ALIAS_MAX) {
         keys.sort(function (a, b) {
@@ -29269,6 +29278,10 @@ body.light .pulse-popover {
       }
       localStorage.setItem(DRAWER_LINEAGE_ALIASES_KEY, JSON.stringify(map));
     } catch (_) {}
+  }
+
+  function recordLineageAlias(sessionId, lineageKey) {
+    recordLineageAliases([sessionId], lineageKey);
   }
 
   function readLineageDocsStore() {
@@ -29556,9 +29569,6 @@ body.light .pulse-popover {
             const pMeta = (payload && payload.meta && typeof payload.meta === "object")
               ? Object.assign({ id: pid }, payload.meta)
               : { id: pid };
-            if (!(Number(pMeta.shift_number) > 0) && curShiftNum && curShiftNum > processed) {
-              pMeta.shift_number = curShiftNum - processed;
-            }
             const pItems = Array.isArray(payload && payload.items) ? payload.items : [];
             _snapshotArtifactsForPriorCache(pid, pMeta, pItems);
             entry = _priorShiftArtifactCache.get(pid) || null;
@@ -29608,10 +29618,7 @@ body.light .pulse-popover {
     const refinedKey = getActiveShiftLineageKey(meta);
     if (refinedKey) {
       state.panelActiveLineageKey = refinedKey;
-      recordLineageAlias(targetSessionId, refinedKey);
-      for (let i = 0; i < hydratedIds.length; i++) {
-        recordLineageAlias(hydratedIds[i], refinedKey);
-      }
+      recordLineageAliases([targetSessionId].concat(hydratedIds), refinedKey);
     }
 
     state.panelPriorShiftArtifacts = collected;
@@ -29836,20 +29843,23 @@ body.light .pulse-popover {
 
   function setDrawerOpen(open) {
     state.drawerOpen = Boolean(open);
+    const lkey = getActiveShiftLineageKey();
+    const rec = lkey ? getPersistedSidePanelRecord(lkey) : null;
     if (!state.drawerOpen) {
       setDrawerFullscreen(false);
       clearChatSearchHighlights();
-      const lkey = getActiveShiftLineageKey();
-      const rec = lkey ? getPersistedSidePanelRecord(lkey) : null;
+      // Toggling the drawer shut (header button, Ctrl+J, Escape) preserves the
+      // persisted document record with drawerOpen: false; only explicit Close
+      // (closePersistedSidePanelDoc) or Unpin discards it.
       if (rec) {
-        if (rec.pinned) {
-          const updated = Object.assign({}, rec, { drawerOpen: false, updatedAt: Date.now() });
-          const nextStore = upsertPersistedSidePanelRecord(readLineageDocsStore(), lkey, updated);
-          writeLineageDocsStore(nextStore, lkey);
-        } else {
-          clearPersistedSidePanelDocument(lkey);
-        }
+        const updated = Object.assign({}, rec, { drawerOpen: false, updatedAt: Date.now() });
+        const nextStore = upsertPersistedSidePanelRecord(readLineageDocsStore(), lkey, updated);
+        writeLineageDocsStore(nextStore, lkey);
       }
+    } else if (rec && !rec.drawerOpen && state.drawerTab === "artifacts") {
+      const updated = Object.assign({}, rec, { drawerOpen: true, updatedAt: Date.now() });
+      const nextStore = upsertPersistedSidePanelRecord(readLineageDocsStore(), lkey, updated);
+      writeLineageDocsStore(nextStore, lkey);
     }
     if (el.sideDrawer) {
       el.sideDrawer.classList.toggle("open", state.drawerOpen);
