@@ -16,14 +16,26 @@ Classes
                                                descendant access, Den Lead.
   4. TestGracefulSelfRestart                 — authorization, validation, 409
                                                guards, 202 flow, SSE broadcast,
-                                               port-bind retry, health headers.
+                                               port-bind retry, health headers,
+                                               Windows spawn flags/breakaway
+                                               fallback and guard release when
+                                               the replacement dies at spawn.
   5. TestTerminalAndRestartUIAndDocs         — index.html markers + node --check
                                                and SKILL.md documentation.
+  6. TestRealSubprocessSelfRestart           — the real thing: a genuine
+                                               replacement process, and (on
+                                               Windows) survival of the Windows
+                                               Job Object the old server sat in.
 
 Safety rails honoured in this file:
-  * A real restart NEVER runs. Both ``_server._schedule_server_restart`` and
-    ``_server._execute_server_restart`` are replaced with recorders, so no
-    stray daemon timer can fire ``os._exit(0)`` inside the test process.
+  * A real restart NEVER runs inside the shared test process. In every hermetic
+    class both ``_server._schedule_server_restart`` and
+    ``_server._execute_server_restart`` are replaced with recorders, so no stray
+    timer can fire ``os._exit(0)`` in this interpreter. ``TestRealSubprocessSelfRestart``
+    runs the restart for real, but only in a spawned child process of its own,
+    on an ephemeral port, with ``USERPROFILE``/``HOME`` pointed at a temp dir:
+    the live ``:4100`` server and the live ``~/.claude/`` are never touched, and
+    every spawned pid is killed in ``finally``.
   * The restart success path deliberately never releases ``_RESTART_LOCK``
     (process-exit design); cleanup releases it and resets
     ``_RESTART_IN_PROGRESS`` after every test.
@@ -42,6 +54,8 @@ import pathlib
 import queue
 import re
 import shutil
+import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -201,6 +215,7 @@ class _BgtasksHermeticMixin:
                 pass
         _server._BG_TASKS = None
         _server._RESTART_IN_PROGRESS = False
+        _server._RESTART_COMPLETE_EVENT.clear()
         try:
             # The success path never releases this lock (process-exit design).
             _server._RESTART_LOCK.release()
@@ -1177,6 +1192,191 @@ class TestGracefulSelfRestart(_BgtasksHermeticMixin, unittest.TestCase):
                 _server._bind_wolfeden_server("127.0.0.1", 0, max_attempts=2, retry_delay_s=0.01)
         self.assertEqual(m.call_count, 2)
 
+    def test_schedule_server_restart_uses_non_daemon_timer(self):
+        """The timer thread must outlive main(), so it can never be a daemon."""
+        timer = None
+        # Unpatch only the scheduler so the real one runs; the executor stays
+        # recorded, so the Timer can fire the recorder but never os._exit(0).
+        sched_patcher = next(
+            p for p in self._patchers
+            if getattr(p, "attribute", None) == "_schedule_server_restart"
+        )
+        sched_patcher.stop()
+        try:
+            timer = _server._schedule_server_restart(delay_s=60.0, drain_timeout_s=5.0)
+            self.assertIsInstance(timer, threading.Timer)
+            self.assertFalse(
+                timer.daemon,
+                "the restart timer must be non-daemon: interpreter teardown would "
+                "otherwise kill _execute_server_restart before it spawns the replacement",
+            )
+            self.assertTrue(_server._RESTART_IN_PROGRESS)
+            self.assertFalse(
+                _server._RESTART_COMPLETE_EVENT.is_set(),
+                "a restart now pending must leave the completion event clear",
+            )
+        finally:
+            # Cancel before re-patching: the long-delay Timer is cancelled, so
+            # the recorder it fired at would never have run anyway.
+            if timer is not None:
+                timer.cancel()
+            sched_patcher.start()
+            _server._RESTART_IN_PROGRESS = False
+            _server._RESTART_COMPLETE_EVENT.clear()
+            try:
+                # The success path deliberately never releases this lock.
+                _server._RESTART_LOCK.release()
+            except RuntimeError:
+                pass
+
+    def test_spawn_restart_replacement_windows_flags_and_breakaway_fallback(self):
+        """Windows spawn flags, the one-shot breakaway fallback, and no blind retries."""
+        detached_process = 0x00000008
+        expected_base = (
+            subprocess.CREATE_NEW_PROCESS_GROUP
+            | _server.CREATE_NO_WINDOW
+            | _server.CREATE_BREAKAWAY_FROM_JOB
+        )
+        sentinel = object()
+        with mock.patch.object(_server.os, "name", "nt"), \
+                mock.patch.object(_server.subprocess, "Popen",
+                                  return_value=sentinel) as popen:
+            proc = _server._spawn_restart_replacement(
+                ["python", "server.py"], cwd="C:/tmp", stdout=None, stderr=None
+            )
+        self.assertIs(proc, sentinel)
+        self.assertEqual(popen.call_count, 1)
+        _args, kwargs = popen.call_args
+        self.assertEqual(kwargs["creationflags"], expected_base)
+        self.assertEqual(
+            kwargs["creationflags"] & detached_process, 0,
+            "DETACHED_PROCESS must never be combined with CREATE_NO_WINDOW",
+        )
+        self.assertTrue(kwargs["close_fds"])
+        self.assertIs(kwargs["stdin"], subprocess.DEVNULL)
+
+        # An outer Job Object that forbids breakaway gives a permission error:
+        # retry exactly once without the flag.
+        denied = PermissionError(13, "Access is denied", None, 5)
+        with mock.patch.object(_server.os, "name", "nt"), \
+                mock.patch.object(_server.subprocess, "Popen",
+                                  side_effect=[denied, sentinel]) as popen:
+            proc = _server._spawn_restart_replacement(
+                ["python", "server.py"], cwd="C:/tmp", stdout=None, stderr=None
+            )
+        self.assertIs(proc, sentinel)
+        self.assertEqual(popen.call_count, 2)
+        first_flags = popen.call_args_list[0][1]["creationflags"]
+        second_flags = popen.call_args_list[1][1]["creationflags"]
+        self.assertEqual(first_flags, expected_base)
+        self.assertEqual(
+            second_flags, subprocess.CREATE_NEW_PROCESS_GROUP | _server.CREATE_NO_WINDOW
+        )
+        self.assertEqual(second_flags & _server.CREATE_BREAKAWAY_FROM_JOB, 0)
+        self.assertTrue(popen.call_args_list[1][1]["close_fds"])
+
+        # Any other OSError is a real failure: surface it, never retry.
+        boom = FileNotFoundError(2, "The system cannot find the file specified")
+        with mock.patch.object(_server.os, "name", "nt"), \
+                mock.patch.object(_server.subprocess, "Popen", side_effect=boom) as popen:
+            with self.assertRaises(FileNotFoundError):
+                _server._spawn_restart_replacement(
+                    ["python", "server.py"], cwd="C:/tmp", stdout=None, stderr=None
+                )
+        self.assertEqual(popen.call_count, 1, "non-permission spawn errors must not be retried")
+
+    def test_execute_server_restart_logs_and_releases_guards_on_failure(self):
+        """A failed/dead replacement releases the guards; a healthy one exits."""
+        class _Proc:
+            def __init__(self, rc, pid=42424):
+                self._rc = rc
+                self.pid = pid
+
+            def poll(self):
+                return self._rc
+
+        fake_home = self.tmp / "fakehome"
+        exec_patcher = next(
+            p for p in self._patchers
+            if getattr(p, "attribute", None) == "_execute_server_restart"
+        )
+        exec_patcher.stop()
+        try:
+            def _trigger_failure(spawn_effect):
+                exits = []
+                _server._RESTART_IN_PROGRESS = True
+                _server._RESTART_COMPLETE_EVENT.clear()
+                _server._RESTART_LOCK.acquire(blocking=False)
+                try:
+                    with mock.patch.object(_server, "_ACTIVE_SERVER", None), \
+                            mock.patch.object(_server, "_RESTART_SPAWN_VERIFY_S", 0.0), \
+                            mock.patch.object(_server.pathlib.Path, "home",
+                                              return_value=fake_home), \
+                            mock.patch.object(_server, "_spawn_restart_replacement",
+                                              side_effect=spawn_effect), \
+                            mock.patch.object(_server.os, "_exit",
+                                              side_effect=lambda code: exits.append(code)):
+                        _server._execute_server_restart()
+                    self.assertEqual(exits, [])
+                    self.assertFalse(_server._RESTART_IN_PROGRESS)
+                    self.assertTrue(
+                        _server._RESTART_COMPLETE_EVENT.is_set(),
+                        "a restart that gave up must wake main() instead of leaving it waiting",
+                    )
+                    self.assertTrue(
+                        _server._RESTART_LOCK.acquire(blocking=False),
+                        "the restart lock must be released so the request can be retried",
+                    )
+                    _server._RESTART_LOCK.release()
+                finally:
+                    _server._RESTART_IN_PROGRESS = False
+                    _server._RESTART_COMPLETE_EVENT.clear()
+                    try:
+                        _server._RESTART_LOCK.release()
+                    except RuntimeError:
+                        pass
+
+            # (1) The spawn itself fails.
+            _trigger_failure(OSError(13, "Access is denied"))
+
+            # (2) The spawn succeeds but the child is already dead.
+            _trigger_failure(lambda *a, **k: _Proc(1))
+
+            # (3) A healthy child: the old process exits and both logs were opened.
+            exits = []
+            _server._RESTART_IN_PROGRESS = True
+            _server._RESTART_COMPLETE_EVENT.clear()
+            _server._RESTART_LOCK.acquire(blocking=False)
+            try:
+                with mock.patch.object(_server, "_ACTIVE_SERVER", None), \
+                        mock.patch.object(_server, "_RESTART_SPAWN_VERIFY_S", 0.0), \
+                        mock.patch.object(_server.pathlib.Path, "home", return_value=fake_home), \
+                        mock.patch.object(_server, "_spawn_restart_replacement",
+                                          return_value=_Proc(None)), \
+                        mock.patch.object(_server.os, "_exit",
+                                          side_effect=lambda code: exits.append(code)):
+                    _server._execute_server_restart()
+            finally:
+                _server._RESTART_IN_PROGRESS = False
+                _server._RESTART_COMPLETE_EVENT.clear()
+                try:
+                    _server._RESTART_LOCK.release()
+                except RuntimeError:
+                    pass
+            self.assertEqual(exits, [0], "a healthy replacement must make the old process exit(0)")
+            log_dir = fake_home / ".claude"
+            self.assertTrue(
+                (log_dir / "wolfeden-server.log").is_file(),
+                "replacement stdout must log to .claude/wolfeden-server.log",
+            )
+            self.assertTrue(
+                (log_dir / "wolfeden-server.err.log").is_file(),
+                "replacement stderr must log to .claude/wolfeden-server.err.log (dot spelling, "
+                "matching launch-wolfeden.ps1 and howl)",
+            )
+        finally:
+            exec_patcher.start()
+
     def test_health_identity_headers(self):
         st, body, headers = self._req("GET", "/api/health")
         self.assertEqual(st, 200)
@@ -1184,6 +1384,375 @@ class TestGracefulSelfRestart(_BgtasksHermeticMixin, unittest.TestCase):
         self.assertEqual(headers.get("x-wolfeden-pid"), str(os.getpid()))
         self.assertEqual(headers.get("x-wolfeden-started-at"), _server._SERVER_STARTED_AT)
         self.assertTrue(headers.get("x-wolfeden-started-at"))
+
+
+# =============================================================================
+# 4b. The real thing: an actual replacement process on an ephemeral port
+# =============================================================================
+
+
+class TestRealSubprocessSelfRestart(unittest.TestCase):
+    """Drive a real self-restart end to end, in spawned child processes only.
+
+    Nothing here touches the live WolfeDen on :4100 or the live ``~/.claude/``:
+    each server child runs on an ephemeral 127.0.0.1 port with ``USERPROFILE``
+    and ``HOME`` pointed at a temp dir, and every pid it spawns is killed in
+    ``finally``.
+    """
+
+    _WRAPPER_TEMPLATE = """\
+import pathlib, sys
+sys.path.insert(0, %(wolfeden_dir)r)
+import server
+server._collect_active_restart_runs = lambda: []
+sys.exit(server.main(["--host", "127.0.0.1", "--port", %(port_str)r]))
+"""
+
+    @staticmethod
+    def _free_port():
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            sock.bind(("127.0.0.1", 0))
+            return int(sock.getsockname()[1])
+        finally:
+            sock.close()
+
+    @staticmethod
+    def _kill(pid):
+        """Best-effort force-kill of a pid this test spawned (never raises)."""
+        if not pid:
+            return
+        try:
+            if os.name == "nt":
+                subprocess.run(
+                    ["taskkill", "/PID", str(pid), "/F"],
+                    capture_output=True, timeout=30,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+            else:
+                os.kill(int(pid), signal.SIGKILL)
+        except Exception:
+            pass
+
+    @staticmethod
+    def _health(port, timeout=2.0):
+        """``(pid, started_at)`` from /api/health, or ``None`` when unreachable."""
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
+        try:
+            conn.request("GET", "/api/health")
+            resp = conn.getresponse()
+            data = resp.read()
+            if resp.status != 200:
+                return None
+            headers = {str(k).lower(): v for k, v in resp.getheaders()}
+            try:
+                parsed = json.loads(data.decode("utf-8", errors="replace"))
+            except ValueError:
+                parsed = {}
+            if not isinstance(parsed, dict) or not parsed.get("ok"):
+                return None
+            pid = headers.get("x-wolfeden-pid")
+            return (int(pid) if pid else None, headers.get("x-wolfeden-started-at"))
+        except (OSError, http.client.HTTPException):
+            return None
+        finally:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    def _wait_for_health(self, port, *, not_pid=None, timeout=15.0):
+        """Poll /api/health until it answers (from a pid other than ``not_pid``)."""
+        deadline = time.monotonic() + timeout
+        last = None
+        while time.monotonic() < deadline:
+            last = self._health(port)
+            if last is not None and (not_pid is None or last[0] != not_pid):
+                return last
+            time.sleep(0.1)
+        raise AssertionError(
+            "no healthy server on :%d within %ss (not_pid=%r, last=%r)"
+            % (port, timeout, not_pid, last)
+        )
+
+    def _make_fake_home(self):
+        """Temp ``USERPROFILE`` with a ngrok-free config, so no tunnel starts."""
+        fake_home = pathlib.Path(tempfile.mkdtemp(prefix="wolfeden-restart-home-"))
+        (fake_home / ".claude").mkdir(parents=True, exist_ok=True)
+        (fake_home / ".wolfepack").mkdir(parents=True, exist_ok=True)
+        (fake_home / ".claude" / "wolfeden.json").write_text(
+            json.dumps({"ngrok_enabled": False}) + "\n", encoding="utf-8", newline="\n"
+        )
+        return fake_home
+
+    def _spawn_server(self, port, fake_home, wrapper_script, stdout_extra=None):
+        """Start a WolfeDen child on ``port`` with its home in ``fake_home``."""
+        log_dir = fake_home / ".claude"
+        env = dict(os.environ)
+        env["USERPROFILE"] = str(fake_home)
+        env["HOME"] = str(fake_home)
+        env["PYTHONPATH"] = os.pathsep.join(
+            p for p in (str(WOLFEDEN_DIR), env.get("PYTHONPATH") or "") if p
+        )
+        env["PYTHONUNBUFFERED"] = "1"
+        creationflags = 0
+        if os.name == "nt":
+            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        with open(str(log_dir / "wolfeden-server.log"), "ab") as out_f, \
+                open(str(log_dir / "wolfeden-server.err.log"), "ab") as err_f:
+            if stdout_extra is not None:
+                out_f.write(stdout_extra)
+                out_f.flush()
+            proc = subprocess.Popen(
+                [sys.executable, "-u", str(wrapper_script)],
+                cwd=str(ROOT),
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=out_f,
+                stderr=err_f,
+                creationflags=creationflags,
+            )
+        return proc
+
+    def test_real_subprocess_self_restart_spawns_and_binds_replacement(self):
+        """Parent exits 0, the replacement takes the same port, and it stays up."""
+        port = self._free_port()
+        fake_home = self._make_fake_home()
+        pids = []
+        tmpdirs = [fake_home]
+        wrapper_dir = pathlib.Path(tempfile.mkdtemp(prefix="wolfeden-restart-wrapper-"))
+        tmpdirs.append(wrapper_dir)
+        wrapper = wrapper_dir / "restart_harness_server.py"
+        wrapper.write_text(
+            self._WRAPPER_TEMPLATE % {"wolfeden_dir": str(WOLFEDEN_DIR), "port_str": str(port)},
+            encoding="utf-8", newline="\n",
+        )
+        try:
+            proc = self._spawn_server(port, fake_home, wrapper)
+            pids.append(proc.pid)
+            pid1, _started1 = self._wait_for_health(port)
+            pids.append(pid1)
+            self.assertNotEqual(pid1, os.getpid())
+
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
+            try:
+                conn.request(
+                    "POST", "/api/server/restart",
+                    body=json.dumps({"force": True, "drain_timeout_s": 5}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                )
+                resp = conn.getresponse()
+                status, raw = resp.status, resp.read()
+            finally:
+                conn.close()
+            body = json.loads(raw.decode("utf-8", errors="replace"))
+            self.assertEqual(status, 202, body)
+            self.assertEqual(body.get("pid"), pid1)
+
+            # The old process drains, hands off, and exits cleanly.
+            self.assertEqual(proc.wait(timeout=10), 0, "the old server must exit 0 after handing off")
+
+            # ...and the replacement binds the very same port as a new pid.
+            pid2, _started2 = self._wait_for_health(port, not_pid=pid1, timeout=15.0)
+            pids.append(pid2)
+            self.assertNotEqual(pid2, pid1, "the replacement must be a new process")
+            self.assertNotEqual(pid2, os.getpid())
+
+            # Still up half a second later: it did not die right after binding.
+            time.sleep(0.5)
+            again = self._health(port)
+            self.assertIsNotNone(again, "the replacement stopped responding after 0.5s")
+            self.assertEqual(again[0], pid2)
+
+            err_text = (fake_home / ".claude" / "wolfeden-server.err.log").read_text(
+                encoding="utf-8", errors="replace"
+            )
+            self.assertIn("WolfeDen self-restart: old pid=", err_text)
+            self.assertIn("WolfeDen self-restart: spawned replacement pid=", err_text)
+            out_text = (fake_home / ".claude" / "wolfeden-server.log").read_text(
+                encoding="utf-8", errors="replace"
+            )
+            self.assertIn("WolfeDen listening on", out_text)
+        finally:
+            for pid in pids:
+                self._kill(pid)
+            for tmpdir in tmpdirs:
+                shutil.rmtree(str(tmpdir), ignore_errors=True)
+
+    @unittest.skipUnless(os.name == "nt", "Windows-only")
+    def test_windows_job_object_breakaway_survival(self):
+        """The replacement escapes a KILL_ON_JOB_CLOSE job object holding the old server."""
+        job_object_limit_kill_on_job_close = 0x2000
+        job_object_limit_breakaway_ok = 0x0800
+        probe_flags = (
+            subprocess.CREATE_NEW_PROCESS_GROUP
+            | _server.CREATE_NO_WINDOW
+            | _server.CREATE_BREAKAWAY_FROM_JOB
+        )
+        try:
+            probe = subprocess.Popen(
+                [sys.executable, "-c", "pass"], creationflags=probe_flags,
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except OSError as exc:
+            if isinstance(exc, PermissionError) or getattr(exc, "winerror", None) == 5:
+                self.skipTest("outer Windows Job Object forbids breakaway")
+            raise
+        probe.wait(timeout=30)
+
+        import ctypes
+
+        class _JobObjectBasicLimitInformation(ctypes.Structure):
+            _fields_ = [
+                ("PerProcessUserTimeLimit", ctypes.c_int64),
+                ("PerJobUserTimeLimit", ctypes.c_int64),
+                ("LimitFlags", ctypes.c_uint32),
+                ("MinimumWorkingSetSize", ctypes.c_size_t),
+                ("MaximumWorkingSetSize", ctypes.c_size_t),
+                ("ActiveProcessLimit", ctypes.c_uint32),
+                ("Affinity", ctypes.c_size_t),
+                ("PriorityClass", ctypes.c_uint32),
+                ("SchedulingClass", ctypes.c_uint32),
+            ]
+
+        class _IoCounters(ctypes.Structure):
+            _fields_ = [
+                ("ReadOperationCount", ctypes.c_uint64),
+                ("WriteOperationCount", ctypes.c_uint64),
+                ("OtherOperationCount", ctypes.c_uint64),
+                ("ReadTransferCount", ctypes.c_uint64),
+                ("WriteTransferCount", ctypes.c_uint64),
+                ("OtherTransferCount", ctypes.c_uint64),
+            ]
+
+        class _JobObjectExtendedLimitInformation(ctypes.Structure):
+            _fields_ = [
+                ("BasicLimitInformation", _JobObjectBasicLimitInformation),
+                ("IoInfo", _IoCounters),
+                ("ProcessMemoryLimit", ctypes.c_size_t),
+                ("JobMemoryLimit", ctypes.c_size_t),
+                ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                ("PeakJobMemoryUsed", ctypes.c_size_t),
+            ]
+
+        job_object_extended_limit_information = 9
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateJobObjectW.restype = ctypes.c_void_p
+        kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p]
+        kernel32.SetInformationJobObject.restype = ctypes.c_int
+        kernel32.SetInformationJobObject.argtypes = [
+            ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32,
+        ]
+        kernel32.OpenProcess.restype = ctypes.c_void_p
+        kernel32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+        kernel32.AssignProcessToJobObject.restype = ctypes.c_int
+        kernel32.AssignProcessToJobObject.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        kernel32.CloseHandle.restype = ctypes.c_int
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+
+        process_set_quotas = 0x0100
+        process_terminate = 0x0001
+        job = kernel32.CreateJobObjectW(None, None)
+        handle = None
+        port = self._free_port()
+        fake_home = self._make_fake_home()
+        pids = []
+        tmpdirs = [fake_home]
+        wrapper_dir = pathlib.Path(tempfile.mkdtemp(prefix="wolfeden-restart-wrapper-"))
+        tmpdirs.append(wrapper_dir)
+        wrapper = wrapper_dir / "restart_harness_server.py"
+        wrapper.write_text(
+            self._WRAPPER_TEMPLATE % {"wolfeden_dir": str(WOLFEDEN_DIR), "port_str": str(port)},
+            encoding="utf-8", newline="\n",
+        )
+        try:
+            if not job:
+                self.skipTest("CreateJobObjectW failed (err=%s)" % ctypes.get_last_error())
+            info = _JobObjectExtendedLimitInformation()
+            info.BasicLimitInformation.LimitFlags = (
+                job_object_limit_kill_on_job_close | job_object_limit_breakaway_ok
+            )
+            if not kernel32.SetInformationJobObject(
+                job, job_object_extended_limit_information,
+                ctypes.byref(info), ctypes.sizeof(info),
+            ):
+                self.skipTest("could not set job limits (err=%s)" % ctypes.get_last_error())
+
+            proc = self._spawn_server(port, fake_home, wrapper)
+            pids.append(proc.pid)
+            handle = kernel32.OpenProcess(
+                process_set_quotas | process_terminate, False, int(proc.pid)
+            )
+            if handle and kernel32.AssignProcessToJobObject(job, handle):
+                try:
+                    kernel32.CloseHandle(handle)
+                except Exception:
+                    pass
+                handle = None
+            else:
+                if handle:
+                    try:
+                        kernel32.CloseHandle(handle)
+                    except Exception:
+                        pass
+                    handle = None
+                self.skipTest(
+                    "could not assign the server to the job object (err=%s)"
+                    % ctypes.get_last_error()
+                )
+
+            pid1, _started1 = self._wait_for_health(port)
+            pids.append(pid1)
+
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
+            try:
+                conn.request(
+                    "POST", "/api/server/restart",
+                    body=json.dumps({"force": True, "drain_timeout_s": 5}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                )
+                resp = conn.getresponse()
+                status = resp.status
+                resp.read()
+            finally:
+                conn.close()
+            self.assertEqual(status, 202)
+
+            # Wait for the old process to be gone, then kill the job object.
+            deadline = time.monotonic() + 15.0
+            while time.monotonic() < deadline and proc.poll() is None:
+                time.sleep(0.1)
+            self.assertIsNotNone(proc.poll(), "the old server never exited")
+            kernel32.CloseHandle(job)
+            job = None
+
+            # The replacement asked for breakaway, so closing the job (which
+            # kills every process still inside it) must not take it down.
+            pid2, _started2 = self._wait_for_health(port, not_pid=pid1, timeout=15.0)
+            pids.append(pid2)
+            self.assertNotEqual(pid2, pid1)
+            time.sleep(0.5)
+            again = self._health(port)
+            self.assertIsNotNone(
+                again, "the replacement died with the job object -- breakaway failed"
+            )
+            self.assertEqual(again[0], pid2)
+        finally:
+            if handle:
+                try:
+                    kernel32.CloseHandle(handle)
+                except Exception:
+                    pass
+            if job:
+                try:
+                    kernel32.CloseHandle(job)
+                except Exception:
+                    pass
+            for pid in pids:
+                self._kill(pid)
+            for tmpdir in tmpdirs:
+                shutil.rmtree(str(tmpdir), ignore_errors=True)
 
 
 # =============================================================================

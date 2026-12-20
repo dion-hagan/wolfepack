@@ -2546,6 +2546,14 @@ _SERVER_ARGV = None
 _SERVER_LAUNCH_CWD = None
 _RESTART_LOCK = threading.Lock()
 _RESTART_IN_PROGRESS = False
+# Signalled by the restart thread once it has either handed off to the
+# replacement process (just before os._exit(0)) or given up. main() waits on it
+# so the interpreter does not tear down mid-restart.
+_RESTART_COMPLETE_EVENT = threading.Event()
+# Grace period after spawning the replacement in which an immediate child crash
+# is detected and the restart guards are released instead of exiting.
+_RESTART_SPAWN_VERIFY_S = 0.25
+CREATE_BREAKAWAY_FROM_JOB = 0x01000000
 
 
 def _get_bg_tasks():
@@ -2598,6 +2606,147 @@ def _collect_active_restart_runs():
     return ids
 
 
+def _resolve_restart_python_executable():
+    """Interpreter used to relaunch the server, tolerant of a missing sys.executable.
+
+    A frozen/bundled build can report a ``sys.executable`` that is not on disk;
+    in that case fall back to whatever ``python3``/``python`` is on PATH.
+    """
+    exe = getattr(sys, "executable", None)
+    if exe and os.path.exists(exe):
+        return exe
+    return shutil.which("python3") or shutil.which("python") or sys.executable
+
+
+def _open_append_log(path):
+    """Open a log file for true kernel-level atomic appends across child inheritance.
+
+    On POSIX ``open(..., "ab")`` sets ``O_APPEND`` on the kernel file
+    description, which survives inheritance. On Windows, CRT ``"ab"`` opens
+    with ``FILE_WRITE_DATA`` and only seeks in user space, so a child that
+    inherits the Win32 handle starts writing at the old EOF offset and can
+    overwrite lines the parent wrote right before exiting. Opening with
+    ``FILE_APPEND_DATA`` alone (without ``FILE_WRITE_DATA``) makes the Windows
+    kernel append every write atomically at the live EOF.
+    """
+    if os.name == "nt":
+        try:
+            import ctypes
+            import msvcrt
+
+            file_append_data = 0x0004
+            synchronize = 0x00100000
+            file_share_all = 0x0001 | 0x0002 | 0x0004
+            open_always = 4
+            file_attribute_normal = 0x80
+            invalid_handle = ctypes.c_void_p(-1).value
+
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel32.CreateFileW.restype = ctypes.c_void_p
+            kernel32.CreateFileW.argtypes = [
+                ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32,
+                ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32,
+                ctypes.c_void_p,
+            ]
+            kernel32.CloseHandle.restype = ctypes.c_int
+            kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+
+            handle = kernel32.CreateFileW(
+                str(path),
+                file_append_data | synchronize,
+                file_share_all,
+                None,
+                open_always,
+                file_attribute_normal,
+                None,
+            )
+            if handle is None or handle == invalid_handle:
+                err = ctypes.get_last_error()
+                raise ctypes.WinError(err)
+            try:
+                fd = msvcrt.open_osfhandle(handle, os.O_WRONLY | os.O_APPEND)
+            except OSError:
+                kernel32.CloseHandle(handle)
+                raise
+            return os.fdopen(fd, "wb")
+        except ImportError:
+            pass
+    return open(str(path), "ab")
+
+
+def _open_restart_log_handles(log_dir=None):
+    """Open the replacement process' stdout/stderr logs under ``~/.claude``.
+
+    Returns ``(out_f, err_f, opened)`` where ``opened`` lists the file objects
+    that must be closed after the spawn. The two handles are opened
+    independently: if only one fails, only that one degrades to DEVNULL. The
+    ``.err.log`` spelling matches ``launch-wolfeden.ps1`` and ``howl``.
+    """
+    target = pathlib.Path(log_dir) if log_dir is not None else (pathlib.Path.home() / ".claude")
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+    opened = []
+    handles = []
+    for name in ("wolfeden-server.log", "wolfeden-server.err.log"):
+        try:
+            fh = _open_append_log(target / name)
+        except OSError:
+            fh = subprocess.DEVNULL
+        else:
+            opened.append(fh)
+        handles.append(fh)
+    return handles[0], handles[1], opened
+
+
+def _spawn_restart_replacement(cmd, *, cwd, stdout, stderr):
+    """Spawn the replacement server in its own process group.
+
+    On Windows the child is put in a new process group with no console window.
+    ``CREATE_BREAKAWAY_FROM_JOB`` is requested so the replacement escapes any
+    Job Object this process was started inside (otherwise closing the job --
+    or this process exiting -- would kill the replacement too). Some outer job
+    objects forbid breakaway; that surfaces as a permission error, in which
+    case we retry once without the flag.
+    """
+    if os.name != "nt":
+        return subprocess.Popen(
+            cmd,
+            start_new_session=True,
+            cwd=cwd,
+            stdin=subprocess.DEVNULL,
+            stdout=stdout,
+            stderr=stderr,
+            close_fds=True,
+        )
+    # CREATE_NO_WINDOW must not be combined with DETACHED_PROCESS (Windows
+    # rejects the pair, and the detached flag is what flashes a console
+    # window); the fresh process group plus redirected stdio already let the
+    # replacement server outlive this one.
+    base_flags = subprocess.CREATE_NEW_PROCESS_GROUP | getattr(
+        subprocess, "CREATE_NO_WINDOW", CREATE_NO_WINDOW
+    )
+    breakaway_flag = getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", CREATE_BREAKAWAY_FROM_JOB)
+    common_kw = {
+        "cwd": cwd,
+        "stdin": subprocess.DEVNULL,
+        "stdout": stdout,
+        "stderr": stderr,
+        "close_fds": True,
+    }
+    try:
+        return subprocess.Popen(cmd, creationflags=(base_flags | breakaway_flag), **common_kw)
+    except OSError as exc:
+        if (
+            isinstance(exc, PermissionError)
+            or getattr(exc, "winerror", None) == 5
+            or getattr(exc, "errno", None) == errno.EACCES
+        ):
+            return subprocess.Popen(cmd, creationflags=base_flags, **common_kw)
+        raise
+
+
 def _execute_server_restart(*, drain_timeout_s=15.0, active_run_ids=None, force=False):
     """Drain the server, spawn a detached replacement process, then exit.
 
@@ -2611,7 +2760,7 @@ def _execute_server_restart(*, drain_timeout_s=15.0, active_run_ids=None, force=
     global _RESTART_IN_PROGRESS
     argv = list(_SERVER_ARGV) if _SERVER_ARGV is not None else list(sys.argv[1:])
     script = str(pathlib.Path(__file__).resolve())
-    cmd = [sys.executable, script, *argv]
+    cmd = [_resolve_restart_python_executable(), script, *argv]
     sys.stderr.write(
         "WolfeDen self-restart: old pid=%s cmd=%r active_runs=%r force=%s\n"
         % (os.getpid(), cmd, list(active_run_ids or []), bool(force))
@@ -2656,43 +2805,14 @@ def _execute_server_restart(*, drain_timeout_s=15.0, active_run_ids=None, force=
             srv.server_close()
         except Exception:
             pass
-    if os.name == "nt":
-        # CREATE_NO_WINDOW must not be combined with DETACHED_PROCESS (Windows
-        # rejects the pair, and the detached flag is what flashes a console
-        # window); the fresh process group plus piped stdio already let the
-        # replacement server outlive this one.
-        popen_kwargs = {
-            "creationflags": subprocess.CREATE_NEW_PROCESS_GROUP
-            | getattr(subprocess, "CREATE_NO_WINDOW", CREATE_NO_WINDOW),
-        }
-    else:
-        popen_kwargs = {"start_new_session": True}
-    popen_kwargs.update({
-        "cwd": _SERVER_LAUNCH_CWD or str(ROOT),
-        "stdin": subprocess.DEVNULL,
-        "close_fds": (os.name != "nt"),
-    })
-    opened = []
-    out_f = subprocess.DEVNULL
-    err_f = subprocess.DEVNULL
+    out_f, err_f, opened = _open_restart_log_handles()
     try:
-        log_dir = pathlib.Path.home() / ".claude"
-        log_dir.mkdir(parents=True, exist_ok=True)
-        out_f = open(str(log_dir / "wolfeden-server.log"), "ab")
-        opened.append(out_f)
-        err_f = open(str(log_dir / "wolfeden-server-err.log"), "ab")
-        opened.append(err_f)
-    except OSError:
-        for fh in opened:
-            try:
-                fh.close()
-            except Exception:
-                pass
-        opened = []
-        out_f = subprocess.DEVNULL
-        err_f = subprocess.DEVNULL
-    try:
-        subprocess.Popen(cmd, stdout=out_f, stderr=err_f, **popen_kwargs)
+        proc = _spawn_restart_replacement(
+            cmd,
+            cwd=(_SERVER_LAUNCH_CWD or str(ROOT)),
+            stdout=out_f,
+            stderr=err_f,
+        )
     except OSError as exc:
         sys.stderr.write("WolfeDen restart failed to spawn replacement: %r\n" % (exc,))
         sys.stderr.flush()
@@ -2701,6 +2821,7 @@ def _execute_server_restart(*, drain_timeout_s=15.0, active_run_ids=None, force=
             _RESTART_LOCK.release()
         except RuntimeError:
             pass
+        _RESTART_COMPLETE_EVENT.set()
         return
     finally:
         for fh in opened:
@@ -2708,13 +2829,38 @@ def _execute_server_restart(*, drain_timeout_s=15.0, active_run_ids=None, force=
                 fh.close()
             except Exception:
                 pass
+    # A replacement that dies within the grace period (bad interpreter, port
+    # already taken, a rejected job object) must not silently exit 0: release
+    # the restart guards and unblock main() so the failure is surfaced.
+    verify_s = max(0.0, float(_RESTART_SPAWN_VERIFY_S))
+    if verify_s > 0:
+        time.sleep(verify_s)
+    rc = proc.poll()
+    if rc is not None:
+        sys.stderr.write(
+            "WolfeDen restart replacement exited immediately: pid=%s code=%r\n"
+            % (getattr(proc, "pid", None), rc)
+        )
+        sys.stderr.flush()
+        _RESTART_IN_PROGRESS = False
+        try:
+            _RESTART_LOCK.release()
+        except RuntimeError:
+            pass
+        _RESTART_COMPLETE_EVENT.set()
+        return
+    sys.stderr.write(
+        "WolfeDen self-restart: spawned replacement pid=%s\n" % (getattr(proc, "pid", None),)
+    )
+    sys.stderr.flush()
     os._exit(0)
 
 
 def _schedule_server_restart(*, delay_s=0.4, drain_timeout_s=15.0, active_run_ids=None, force=False):
-    """Fire ``_execute_server_restart`` on a daemon timer after the SSE broadcast."""
+    """Fire ``_execute_server_restart`` on a timer after the SSE broadcast."""
     global _RESTART_IN_PROGRESS
     _RESTART_IN_PROGRESS = True
+    _RESTART_COMPLETE_EVENT.clear()
     timer = threading.Timer(
         delay_s,
         _execute_server_restart,
@@ -2724,7 +2870,10 @@ def _schedule_server_restart(*, delay_s=0.4, drain_timeout_s=15.0, active_run_id
             "force": bool(force),
         },
     )
-    timer.daemon = True
+    # Deliberately non-daemon: srv.shutdown() makes main() return, and Python's
+    # interpreter teardown only waits for non-daemon threads. A daemon timer
+    # could be killed mid-restart, leaving no replacement process at all.
+    timer.daemon = False
     timer.start()
     return timer
 
@@ -20235,6 +20384,7 @@ def _bind_wolfeden_server(host, port, *, max_attempts=10, retry_delay_s=0.25):
 def main(argv=None):
     global _SERVER_ARGV, _SERVER_LAUNCH_CWD, _SERVER_STARTED_AT, _ACTIVE_SERVER
     _SHUTDOWN_EVENT.clear()
+    _RESTART_COMPLETE_EVENT.clear()
     _SERVER_ARGV = list(argv) if argv is not None else list(sys.argv[1:])
     _SERVER_LAUNCH_CWD = os.getcwd()
     _SERVER_STARTED_AT = _iso(_utcnow())
@@ -20300,6 +20450,11 @@ def main(argv=None):
             _BG_TASKS.shutdown_all()
         _stop_ngrok()
         server.server_close()
+        if _RESTART_IN_PROGRESS:
+            # Keep the interpreter alive on the main thread while the
+            # non-daemon restart thread spawns the replacement and exits
+            # via os._exit(0) (or signals completion on spawn failure).
+            _RESTART_COMPLETE_EVENT.wait(timeout=30.0)
     return 0
 
 
