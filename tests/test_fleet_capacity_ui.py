@@ -1126,6 +1126,172 @@ audit(out, "pass2-json");
 console.log("FLEET_XSS_OK");
 '''
 
+_JS_ERR_PANES = r'''
+const assert = require("assert");
+const STALE = {ok: false, status: 404, errorKind: "stale_server", error: FLEET_STALE_SERVER_MSG};
+const TIMEOUT = {ok: false, status: 0, errorKind: "timeout", error: "Fleet Capacity request timed out."};
+const ERR5XX = {ok: false, status: 500, errorKind: "error", error: "internal boom"};
+
+// 404 stale server across all 4 renderers: actionable restart banner, never raw "not found"
+for (const [label, html, retryKey] of [
+  ["pass1", renderWhatIfPass1Html(STALE, null, {}), "drawer"],
+  ["pass2", renderWhatIfPass2Html(STALE, null, null), "quote"],
+  ["strip", renderBeadsFleetStripHtml(STALE, null, {}), "beads-strip"],
+  ["panel", renderUsageFleetPanelHtml(STALE, null, {}), "usage-panel"],
+  ["strip-opts", renderBeadsFleetStripHtml(null, null, {errorKind: "stale_server", status: 404}), "beads-strip"],
+  ["panel-opts", renderUsageFleetPanelHtml(null, null, {errorKind: "stale_server", status: 404}), "usage-panel"],
+]) {
+  assert.ok(html.includes("Server restart required"), label + ": " + html);
+  assert.ok(!/not found/i.test(html), label + " must not show raw not found: " + html);
+  assert.ok(html.includes('data-fleet-error-kind="stale_server"'), label + ": " + html);
+  assert.ok(html.includes('data-fleet-retry="' + retryKey + '"'), label + ": " + html);
+}
+
+// Timeout UX across all 4 renderers
+for (const [label, html, retryKey] of [
+  ["pass1", renderWhatIfPass1Html(TIMEOUT, null, {}), "drawer"],
+  ["pass2", renderWhatIfPass2Html(TIMEOUT, null, null), "quote"],
+  ["strip", renderBeadsFleetStripHtml(TIMEOUT, null, {}), "beads-strip"],
+  ["panel", renderUsageFleetPanelHtml(TIMEOUT, null, {}), "usage-panel"],
+]) {
+  assert.ok(/timed out/i.test(html), label + ": " + html);
+  assert.ok(html.includes('data-fleet-error-kind="timeout"'), label + ": " + html);
+  assert.ok(html.includes('data-fleet-retry="' + retryKey + '"'), label + ": " + html);
+}
+
+// 5xx / network error UX preserves legacy phrases + adds Retry button
+const p1Err = renderWhatIfPass1Html(ERR5XX, null, {});
+assert.ok(p1Err.includes("Simulation failed"), p1Err);
+assert.ok(p1Err.includes('data-fleet-retry="drawer"'), p1Err);
+const p2Err = renderWhatIfPass2Html(ERR5XX, null, null);
+assert.ok(p2Err.includes("Quote unavailable"), p2Err);
+assert.ok(p2Err.includes('data-fleet-retry="quote"'), p2Err);
+
+// Plain null/empty preserves legacy unavailable fallback without Retry
+assert.ok(!renderBeadsFleetStripHtml(null, null, {}).includes("data-fleet-retry"));
+assert.ok(!renderUsageFleetPanelHtml(null, null, {}).includes("data-fleet-retry"));
+
+// Hostile error text is HTML-escaped
+const xssErr = {ok: false, status: 500, errorKind: "error", error: '<img src=x onerror=alert(1)>'};
+const xssHtml = renderWhatIfPass1Html(xssErr, null, {});
+assert.ok(!xssHtml.includes("<img"), xssHtml);
+assert.ok(xssHtml.includes("&lt;img"), xssHtml);
+
+console.log("FLEET_ERR_PANES_OK");
+'''
+
+_JS_CTRL_TIMEOUT_RECOVERY = r'''
+const assert = require("assert");
+(async function () {
+  let mode = "hang";
+  const calls = [];
+  function timeoutFetch(url, init) {
+    calls.push({url: url, init: init || {}});
+    if (mode === "hang") {
+      return new Promise(function (resolve, reject) {
+        const sig = init && init.signal;
+        if (sig && sig.aborted) {
+          const err = new Error("aborted");
+          err.name = "AbortError";
+          reject(err);
+          return;
+        }
+        if (sig && typeof sig.addEventListener === "function") {
+          sig.addEventListener("abort", function () {
+            const err = new Error("aborted");
+            err.name = "AbortError";
+            reject(err);
+          }, {once: true});
+        }
+      });
+    }
+    if (mode === "404") {
+      return Promise.resolve({
+        ok: false,
+        status: 404,
+        json: function () { return Promise.resolve({error: "not found"}); },
+      });
+    }
+    if (mode === "500") {
+      return Promise.resolve({
+        ok: false,
+        status: 500,
+        json: function () { return Promise.resolve({ok: false, error: "internal boom"}); },
+      });
+    }
+    let body = {ok: true};
+    if (url.startsWith("/api/fleet/snapshot")) body = RICH_SNAPSHOT;
+    else if (url.startsWith("/api/fleet/pace")) body = RICH_PACE;
+    else if (url.startsWith("/api/fleet/policy")) body = RICH_POLICY;
+    else if (url.startsWith("/api/fleet/simulate")) body = RICH_SIM;
+    else if (url.startsWith("/api/fleet/quote")) body = RICH_QUOTE;
+    else if (url.startsWith("/api/fleet/audit")) body = {ok: true, entries: []};
+    return Promise.resolve({
+      ok: true,
+      status: 200,
+      json: function () { return Promise.resolve(JSON.parse(JSON.stringify(body))); },
+    });
+  }
+
+  const ctrl = createFleetWhatIfController({
+    fetchImpl: timeoutFetch,
+    timeoutMs: 25,
+    debounceMs: 0,
+  });
+
+  // 1) Timeout clears loading and never stays stuck on Simulating...
+  await ctrl.openDrawer({source: "manual"});
+  let st = ctrl.getState();
+  assert.strictEqual(st.loading, false);
+  assert.strictEqual(st.errorKind, "timeout");
+  assert.strictEqual(st.snapshot, null);
+  assert.ok(calls.length >= 1 && calls[0].init && calls[0].init.signal, "must pass AbortSignal");
+  const p1Timeout = renderWhatIfPass1Html(st.sim, st.baselineSim, st.form);
+  assert.ok(!p1Timeout.includes("Simulating"), p1Timeout);
+  assert.ok(/timed out/i.test(p1Timeout), p1Timeout);
+  assert.ok(p1Timeout.includes('data-fleet-retry="drawer"'), p1Timeout);
+
+  // 2) 404 renders actionable restart-required banner (never raw "not found")
+  mode = "404";
+  await ctrl.openDrawer({source: "manual"});
+  st = ctrl.getState();
+  assert.strictEqual(st.loading, false);
+  assert.strictEqual(st.errorKind, "stale_server");
+  const p1Stale = renderWhatIfPass1Html(st.sim, st.baselineSim, st.form);
+  assert.ok(p1Stale.includes("Server restart required"), p1Stale);
+  assert.ok(!/not found/i.test(p1Stale), p1Stale);
+
+  // 3) 500 error shows Simulation failed + Retry
+  mode = "500";
+  await ctrl.runSimulate();
+  st = ctrl.getState();
+  assert.strictEqual(st.loading, false);
+  assert.strictEqual(st.sim.status, 500);
+  assert.strictEqual(st.errorKind, "error");
+  const p1Err = renderWhatIfPass1Html(st.sim, st.baselineSim, st.form);
+  assert.ok(p1Err.includes("Simulation failed"), p1Err);
+  assert.ok(p1Err.includes('data-fleet-retry="drawer"'), p1Err);
+
+  // 4) Retry recovers cleanly once server is healthy
+  mode = "ok";
+  await ctrl.retry();
+  st = ctrl.getState();
+  assert.strictEqual(st.loading, false);
+  assert.strictEqual(st.errorKind, "");
+  assert.strictEqual(st.error, "");
+  assert.ok(st.snapshot && st.snapshot.ok === true);
+  assert.ok(st.sim && st.sim.ok === true);
+  assert.ok(st.quote && st.quote.ok === true);
+  const p1Ok = renderWhatIfPass1Html(st.sim, st.baselineSim, st.form);
+  assert.ok(!p1Ok.includes("data-fleet-retry"), p1Ok);
+
+  console.log("FLEET_CTRL_TIMEOUT_RECOVERY_OK");
+})().catch(function (err) {
+  console.error(err);
+  process.exit(1);
+});
+'''
+
 
 class TestFleetUiRendererOutput(unittest.TestCase):
     """Node-executed renderer tests over the extracted helper block."""
@@ -1176,6 +1342,9 @@ class TestFleetUiRendererOutput(unittest.TestCase):
 
     def test_xss_escaping_across_all_renderers(self) -> None:
         self._run_js(_JS_XSS, "FLEET_XSS_OK", "run_fleet_xss.js")
+
+    def test_fleet_error_panes_render_actionable_ux(self) -> None:
+        self._run_js(_JS_ERR_PANES, "FLEET_ERR_PANES_OK", "run_fleet_err_panes.js")
 
 
 # ---------------------------------------------------------------------------
@@ -1508,6 +1677,9 @@ class TestFleetWhatIfControllerStateTransitions(unittest.TestCase):
 
     def test_apply_recommended_to_sim_is_read_only(self) -> None:
         self._run_js(_JS_CTRL_APPLY, "FLEET_CTRL_APPLY_OK", "run_fleet_ctrl_apply.js")
+
+    def test_timeout_aborts_fetch_and_retry_recovers(self) -> None:
+        self._run_js(_JS_CTRL_TIMEOUT_RECOVERY, "FLEET_CTRL_TIMEOUT_RECOVERY_OK", "run_fleet_ctrl_timeout.js")
 
 
 # ---------------------------------------------------------------------------

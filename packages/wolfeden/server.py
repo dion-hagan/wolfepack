@@ -85,6 +85,7 @@ DOCS_ASSETS_DIR = ROOT / "docs" / "assets"
 DEMO_MODE = False
 PROJECTS_DIR = pathlib.Path.home() / ".claude" / "projects"
 WOLFEDEN_CONFIG_PATH = pathlib.Path.home() / ".claude" / "wolfeden.json"
+CLAUDE_CREDENTIALS_PATH = pathlib.Path.home() / ".claude" / ".credentials.json"
 DEFAULT_CWD_OVERRIDE = None
 UPDATE_SCRIPT = ROOT / "scripts" / "update.py"
 VERSION_FILE = ROOT / "VERSION"
@@ -2854,47 +2855,153 @@ def _get_janitor_service():
 _FLEET_PLANNER_LOCK = threading.RLock()
 _FLEET_PLANNER_SERVICE = None
 
+# Basalt liveness fast probe: one 0.25s GET of the models URL behind a 10s cache.
+# The providers payload cache is only consulted while it is warm, so a cold fleet
+# poll never triggers the heavy local provider detection chain.
+_BASALT_ONLINE_LOCK = threading.Lock()
+_BASALT_ONLINE_CACHE = {"ts": 0.0, "url": None, "online": None}
+_BASALT_ONLINE_TTL_S = 10.0
+_BASALT_PROBE_TIMEOUT_S = 0.25
+
+# Fleet adapter short-TTL caches: a planning poll hits the same adapters several
+# times per cycle; a few seconds of dedup keeps each scan to once per round.
+_FLEET_ADAPTER_CACHE_LOCK = threading.Lock()
+_FLEET_ADAPTER_CACHE_TTL_S = 5.0
+_FLEET_BEADS_CACHE = {}  # norm_cwd -> (ts, beads_or_none)
+_FLEET_SESSIONS_CACHE = {"ts": 0.0, "env_key": None, "data": None}
+
+
+def _invalidate_basalt_online_cache():
+    with _BASALT_ONLINE_LOCK:
+        _BASALT_ONLINE_CACHE["ts"] = 0.0
+        _BASALT_ONLINE_CACHE["url"] = None
+        _BASALT_ONLINE_CACHE["online"] = None
+
+
+def _invalidate_fleet_caches():
+    with _FLEET_ADAPTER_CACHE_LOCK:
+        _FLEET_BEADS_CACHE.clear()
+        _FLEET_SESSIONS_CACHE["ts"] = 0.0
+        _FLEET_SESSIONS_CACHE["env_key"] = None
+        _FLEET_SESSIONS_CACHE["data"] = None
+
 
 def _list_beads_for_fleet(project_cwd):
     """Fleet adapter: open beads for one project cwd, or None when unavailable.
 
     Read-only and non-blocking: projects without a ``.beads`` directory never
-    spawn a ``bd`` subprocess, and the call carries a short timeout.
+    spawn a ``bd`` subprocess, and the call carries a short timeout. Results are
+    cached per cwd for a few seconds so one planning round scans each project once.
     """
     if not project_cwd:
         return None
+    norm_cwd = os.path.normcase(os.path.abspath(str(project_cwd)))
+    with _FLEET_ADAPTER_CACHE_LOCK:
+        cached = _FLEET_BEADS_CACHE.get(norm_cwd)
+        if cached is not None and (time.monotonic() - cached[0]) < _FLEET_ADAPTER_CACHE_TTL_S:
+            val = cached[1]
+            return list(val) if isinstance(val, list) else None
     try:
         if not (pathlib.Path(str(project_cwd)) / ".beads").exists():
-            return None
-        client = _beads_store.BeadsClient(allowed_roots=[str(project_cwd)], timeout=2.0)
-        res = client.list_beads(project_cwd)
-        if isinstance(res, dict) and res.get("ok"):
-            return res.get("beads")
-        return None
+            result = None
+        else:
+            client = _beads_store.BeadsClient(allowed_roots=[str(project_cwd)], timeout=2.0)
+            res = client.list_beads(project_cwd)
+            if isinstance(res, dict) and res.get("ok"):
+                result = res.get("beads")
+            else:
+                result = None
     except Exception:
-        return None
+        result = None
+    with _FLEET_ADAPTER_CACHE_LOCK:
+        _FLEET_BEADS_CACHE[norm_cwd] = (time.monotonic(), result)
+    return list(result) if isinstance(result, list) else None
 
 
 def _is_basalt_online_for_fleet():
-    """Fleet adapter: Basalt liveness from the providers TTL cache; never raises."""
+    """Fleet adapter: Basalt liveness; never raises and never starts provider detection.
+
+    Warm providers cache first, then the 10s fast-probe cache, then a single
+    0.25s GET of the Basalt models URL.
+    """
     try:
         with _PROVIDERS_CACHE_LOCK:
             cached = _PROVIDERS_CACHE["data"]
-        if isinstance(cached, dict):
+            cached_ts = _PROVIDERS_CACHE["ts"]
+        if isinstance(cached, dict) and (time.monotonic() - cached_ts) < _PROVIDERS_CACHE_TTL_S:
             providers = cached.get("providers")
             if isinstance(providers, dict):
                 entry = providers.get("local-basalt")
                 if isinstance(entry, dict):
                     return bool(entry.get("available", True))
-        payload = _get_providers_cached(refresh=False)
-        providers = payload.get("providers") if isinstance(payload, dict) else None
-        if isinstance(providers, dict):
-            entry = providers.get("local-basalt")
-            if isinstance(entry, dict):
-                return bool(entry.get("available", True))
+        basalt_url = _providers.get_basalt_models_url()
+        with _BASALT_ONLINE_LOCK:
+            if (
+                _BASALT_ONLINE_CACHE["online"] is not None
+                and _BASALT_ONLINE_CACHE["url"] == basalt_url
+                and (time.monotonic() - _BASALT_ONLINE_CACHE["ts"]) < _BASALT_ONLINE_TTL_S
+            ):
+                return bool(_BASALT_ONLINE_CACHE["online"])
+        online = False
+        try:
+            with urllib.request.urlopen(
+                urllib.request.Request(basalt_url, method="GET"), timeout=_BASALT_PROBE_TIMEOUT_S
+            ) as resp:
+                online = int(getattr(resp, "status", 0) or 0) == 200
+        except Exception:
+            online = False
+        with _BASALT_ONLINE_LOCK:
+            _BASALT_ONLINE_CACHE["ts"] = time.monotonic()
+            _BASALT_ONLINE_CACHE["url"] = basalt_url
+            _BASALT_ONLINE_CACHE["online"] = online
+        return online
     except Exception:
         pass
     return True
+
+
+def _list_sessions_for_fleet():
+    """Fleet adapter: short-TTL snapshot of ``_list_sessions()`` (called with zero
+    kwargs, so a test's zero-arg patch always takes effect). The fleet cache is
+    only read or written while the server sessions TTL cache is warm, which keeps
+    mocked ``_list_sessions`` lambdas authoritative during tests.
+    """
+    if _SESSIONS_CACHE["data"] is None:
+        return _list_sessions()
+    env_key = (_sessions_env_key(), id(_list_sessions))
+    with _FLEET_ADAPTER_CACHE_LOCK:
+        if (
+            _FLEET_SESSIONS_CACHE["data"] is not None
+            and _FLEET_SESSIONS_CACHE["env_key"] == env_key
+            and (time.monotonic() - _FLEET_SESSIONS_CACHE["ts"]) < _FLEET_ADAPTER_CACHE_TTL_S
+        ):
+            return copy.deepcopy(_FLEET_SESSIONS_CACHE["data"])
+    data = _list_sessions()
+    with _FLEET_ADAPTER_CACHE_LOCK:
+        _FLEET_SESSIONS_CACHE["ts"] = time.monotonic()
+        _FLEET_SESSIONS_CACHE["env_key"] = env_key
+        _FLEET_SESSIONS_CACHE["data"] = copy.deepcopy(data)
+    return data
+
+
+def _get_spend_guard_for_fleet():
+    """Fleet adapter: spend-guard state without a second harness scan.
+
+    A warm 15s guard cache is served by ``_compute_spend_guard()`` directly; on a
+    cold guard the session list is collected once and split by source, so
+    ``_list_harness_sessions()`` is never scanned twice within one fleet poll.
+    """
+    with _SPEND_GUARD_LOCK:
+        guard_fresh = (
+            _SPEND_GUARD_CACHE["data"] is not None
+            and (time.time() - _SPEND_GUARD_CACHE["ts"]) < 15.0
+        )
+    if guard_fresh:
+        return _compute_spend_guard()
+    sess = _list_sessions_for_fleet()
+    h_sess = [s for s in sess if isinstance(s, dict) and s.get("source") == "harness"]
+    a_sess = [s for s in sess if isinstance(s, dict) and s.get("source") == "antigravity"]
+    return _compute_spend_guard(harness_sessions=h_sess, agy_sessions=a_sess)
 
 
 def _get_fleet_planner():
@@ -2908,12 +3015,13 @@ def _get_fleet_planner():
             or getattr(_FLEET_PLANNER_SERVICE, "_policy_path_override", None) != policy_target
             or getattr(_FLEET_PLANNER_SERVICE, "_audit_path_override", None) != audit_target
         ):
+            _invalidate_fleet_caches()
             _FLEET_PLANNER_SERVICE = _fleet_planner.FleetPlannerService(
                 policy_path=policy_target,
                 audit_path=audit_target,
                 adapters={
-                    "list_sessions": lambda: _list_sessions(),
-                    "get_spend_guard": lambda: _compute_spend_guard(),
+                    "list_sessions": lambda: _list_sessions_for_fleet(),
+                    "get_spend_guard": lambda: _get_spend_guard_for_fleet(),
                     "load_projects_state": lambda: _projects.load_projects_state(),
                     "list_beads_for_project": lambda cwd: _list_beads_for_fleet(cwd),
                     "is_basalt_online": lambda: _is_basalt_online_for_fleet(),
@@ -4973,8 +5081,29 @@ _harness_context_cache = {}
 _harness_actual_model_cache = {}
 _harness_snippet_cache = {}
 _HARNESS_ACTUAL_MODEL_TAIL_BYTES = 262144
+_HARNESS_ACTUAL_MODEL_HEAD_BYTES = 262144
 HARNESS_SNIPPET_TAIL_BYTES = 65536
 _harness_last_result_cache = {}
+
+
+def _iter_json_lines_matching(raw, markers):
+    """Yield parsed JSON dict lines from bytes that contain at least one marker byte token."""
+    for line in raw.splitlines():
+        if not line:
+            continue
+        matched = False
+        for m in markers:
+            if m in line:
+                matched = True
+                break
+        if not matched:
+            continue
+        try:
+            obj = json.loads(line.decode("utf-8", errors="replace"))
+        except ValueError:
+            continue
+        if isinstance(obj, dict):
+            yield obj
 
 
 def _harness_last_turn_result(events_path):
@@ -5005,9 +5134,7 @@ def _harness_last_turn_result(events_path):
         return (None, False, None)
     last_result = None
     has_open_turn = False
-    for obj in _iter_json_lines(tail):
-        if not isinstance(obj, dict):
-            continue
+    for obj in _iter_json_lines_matching(tail, (b'"result"', b'"harness_user"', b'"init"')):
         etype = str(obj.get("type") or "")
         if etype == "harness_user" or (etype == "system" and str(obj.get("subtype") or "") == "init"):
             last_result = None
@@ -5043,7 +5170,7 @@ def _harness_context_tokens(events_path):
             return None
         records = {}
         saw_compaction = False
-        for obj in _iter_json_lines(tail):
+        for obj in _iter_json_lines_matching(tail, (b'"usage"', b'"harness_compaction"', b'"harness_rotation"')):
             if obj.get("type") == "harness_compaction":
                 records.clear()
                 saw_compaction = True
@@ -5100,7 +5227,7 @@ def _harness_last_assistant_snippet(events_path):
     except OSError:
         return ""
     last_text = ""
-    for obj in _iter_json_lines(raw):
+    for obj in _iter_json_lines_matching(raw, (b'"assistant"', b'"result"')):
         t = obj.get("type")
         if t == "assistant" and isinstance(obj.get("message"), dict):
             msg_txt = _assistant_text_of(obj["message"])
@@ -5117,7 +5244,7 @@ def _harness_last_assistant_snippet(events_path):
 
 def _scan_actual_model_bytes(raw):
     actual = None
-    for obj in _iter_json_lines(raw):
+    for obj in _iter_json_lines_matching(raw, (b'"model"',)):
         if obj.get("type") == "assistant":
             msg = obj.get("message")
             if isinstance(msg, dict):
@@ -5147,7 +5274,8 @@ def _harness_actual_model(events_path):
     actual = _scan_actual_model_bytes(tail)
     if actual is None and stat.st_size > _HARNESS_ACTUAL_MODEL_TAIL_BYTES:
         try:
-            raw = events_path.read_bytes()
+            with events_path.open("rb") as fh:
+                raw = fh.read(_HARNESS_ACTUAL_MODEL_HEAD_BYTES)
         except OSError:
             return None
         actual = _scan_actual_model_bytes(raw)
@@ -5621,6 +5749,151 @@ def _harness_live_usage(events_path, cumulative_results=None):
         _harness_usage_inc_cache[path_key] = base_state
         _harness_usage_cache[path_key] = (key, acc)
     return _copy_usage_result(acc)
+
+
+# --- Terminal-run usage disk index -------------------------------------------------------
+# Finished runs never change again, so their derived usage/model/ctx/snippet values are
+# persisted once per runs dir in a small sidecar JSON index. A warm index turns a cold
+# sidebar boot into stat() calls instead of re-scanning multi-MB .events.jsonl files.
+# The index is a cache only: a missing or corrupt file just means a recompute, and an
+# entry is never trusted across a change of the events-file signature.
+_HARNESS_COLD_SCAN_MAX_BYTES = 512 * 1024
+_HARNESS_TERMINAL_TAIL_BYTES = 262144
+_HARNESS_DISK_INDEX_NAME = ".wolfeden-usage-index.json"
+_HARNESS_DISK_INDEX_LOCK = threading.Lock()
+_HARNESS_DISK_INDEX_MEM = {}  # runs_dir_str -> dict[run_id, entry_dict]
+_HARNESS_DISK_INDEX_DIRTY = set()  # set of runs_dir_str
+
+
+def _invalidate_harness_usage_disk_index():
+    """Drop the in-memory mirror of the terminal-run usage index (never deletes disk files)."""
+    with _HARNESS_DISK_INDEX_LOCK:
+        _HARNESS_DISK_INDEX_MEM.clear()
+        _HARNESS_DISK_INDEX_DIRTY.clear()
+
+
+def _load_harness_disk_index(runs_dir):
+    """Return (lazily loading it once) the in-memory index dict for one runs dir."""
+    dir_str = str(runs_dir)
+    with _HARNESS_DISK_INDEX_LOCK:
+        loaded = _HARNESS_DISK_INDEX_MEM.get(dir_str)
+        if loaded is not None:
+            return loaded
+    index = {}
+    try:
+        raw = (pathlib.Path(runs_dir) / _HARNESS_DISK_INDEX_NAME).read_text(encoding="utf-8")
+        data = json.loads(raw)
+        if isinstance(data, dict):
+            for run_id, entry in data.items():
+                if isinstance(entry, dict):
+                    index[str(run_id)] = entry
+    except (OSError, ValueError):
+        index = {}
+    with _HARNESS_DISK_INDEX_LOCK:
+        existing = _HARNESS_DISK_INDEX_MEM.get(dir_str)
+        if existing is not None:
+            return existing
+        _HARNESS_DISK_INDEX_MEM[dir_str] = index
+        return index
+
+
+def _get_harness_disk_index_entry(events_path, run_id, ev_stat, seed_cum):
+    """Cached terminal record for this exact events-file signature, or None on a miss."""
+    try:
+        ev_sig = [ev_stat.st_mtime_ns, ev_stat.st_size, bool(seed_cum)]
+    except (AttributeError, OSError):
+        return None
+    index = _load_harness_disk_index(pathlib.Path(events_path).parent)
+    with _HARNESS_DISK_INDEX_LOCK:
+        entry = index.get(str(run_id))
+        if isinstance(entry, dict) and entry.get("ev_sig") == ev_sig:
+            return entry
+    return None
+
+
+def _put_harness_disk_index_entry(events_path, run_id, ev_stat, seed_cum, record):
+    """Store a terminal record and mark its runs dir for the next atomic flush."""
+    dir_str = str(pathlib.Path(events_path).parent)
+    index = _load_harness_disk_index(dir_str)
+    entry = dict(record)
+    entry["ev_sig"] = [ev_stat.st_mtime_ns, ev_stat.st_size, bool(seed_cum)]
+    with _HARNESS_DISK_INDEX_LOCK:
+        index[str(run_id)] = entry
+        _HARNESS_DISK_INDEX_DIRTY.add(dir_str)
+
+
+def _flush_harness_disk_index(runs_dir=None):
+    """Persist every dirty runs-dir index with one atomic write per dir.
+
+    A read-only or vanished runs dir is skipped silently: the in-memory mirror
+    still serves this process and the next flush retries.
+    """
+    with _HARNESS_DISK_INDEX_LOCK:
+        if runs_dir is not None:
+            targets = [str(runs_dir)]
+        else:
+            targets = sorted(_HARNESS_DISK_INDEX_DIRTY)
+        snapshots = [
+            (d, json.dumps(_HARNESS_DISK_INDEX_MEM.get(d) or {}, ensure_ascii=False))
+            for d in targets
+        ]
+    for dir_str, payload in snapshots:
+        tmp_path = None
+        try:
+            fd, tmp_path = tempfile.mkstemp(dir=dir_str, prefix=".wolfeden-usage-idx-", suffix=".tmp")
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    fh.write(payload)
+                os.replace(tmp_path, os.path.join(dir_str, _HARNESS_DISK_INDEX_NAME))
+                tmp_path = None
+            finally:
+                if tmp_path is not None:
+                    try:
+                        os.unlink(tmp_path)
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+        with _HARNESS_DISK_INDEX_LOCK:
+            _HARNESS_DISK_INDEX_DIRTY.discard(dir_str)
+
+
+_HARNESS_TAIL_USAGE_MARKERS = (
+    b'"usage"',
+    b'"result"',
+    b'"assistant"',
+    b'"user"',
+    b'"eval_duration"',
+    b'"duration_ms"',
+    b'"duration_api_ms"',
+    b'"tok_per_sec"',
+)
+
+
+def _harness_tail_usage(events_path, max_bytes=_HARNESS_TERMINAL_TAIL_BYTES, cumulative_results=None):
+    """Bounded tail-only usage aggregation for large terminal runs (never scans the whole file)."""
+    probe_sizes = (min(max_bytes, 65536), max_bytes) if max_bytes > 65536 else (max_bytes,)
+    last_acc = {}
+    for size in probe_sizes:
+        try:
+            raw = _tail_bytes(events_path, size)
+        except OSError:
+            return {}
+        kept = [
+            line for line in raw.splitlines()
+            if line and any(m in line for m in _HARNESS_TAIL_USAGE_MARKERS)
+        ]
+        if not kept:
+            continue
+        st = _new_harness_usage_state()
+        if bool(cumulative_results):
+            st["cumulative_results"] = True
+        _accumulate_harness_usage_lines(b"\n".join(kept) + b"\n", st)
+        acc = _finalize_harness_usage_state(st)
+        last_acc = acc
+        if _usage_has_tokens(acc) and not acc.get("_estimated"):
+            return acc
+    return last_acc
 
 
 _UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
@@ -6142,6 +6415,8 @@ def _enrich_harness_entry(meta, key, events_path=None):
     if events_path is None:
         _, events_path = _find_harness_files(run_id)
     status = _reconcile_harness_status(meta_dict, events_path, canonical_id=canonical_id, warm_info=warm_info)
+    is_terminal = (str(status or "").strip().lower() != "running")
+    seed_cum = (str(meta_dict.get("transport") or "").strip().lower() == "agy_cli")
     session_id = meta_dict.get("session_id") or None
     cwd = meta_dict.get("cwd") or None
     model = meta_dict.get("model")
@@ -6150,10 +6425,43 @@ def _enrich_harness_entry(meta, key, events_path=None):
     usage_wrap = meta_dict.get("usage") if isinstance(meta_dict.get("usage"), dict) else {}
     last_u = usage_wrap.get("usage") if isinstance(usage_wrap.get("usage"), dict) else None
     cost_override = usage_wrap.get("total_cost_usd")
-    live_u = _harness_live_usage(
-        events_path,
-        cumulative_results=(str(meta_dict.get("transport") or "").strip().lower() == "agy_cli"),
-    )
+    has_pending_compaction = bool(str(meta_dict.get("pending_compaction_summary") or "").strip())
+    try:
+        ev_stat = events_path.stat() if events_path is not None else None
+    except OSError:
+        ev_stat = None
+    cold_path = is_terminal and events_path is not None and ev_stat is not None
+    disk_hit = _get_harness_disk_index_entry(events_path, run_id, ev_stat, seed_cum) if cold_path else None
+    if disk_hit is not None:
+        # Terminal run already indexed: reuse the record with zero reads of .events.jsonl.
+        live_u = _copy_usage_result(disk_hit.get("usage") or {})
+        actual_model = disk_hit.get("actual_model")
+        cached_snippet = disk_hit.get("snippet")
+        ctx_used_from_events = disk_hit.get("ctx_used")
+    elif cold_path:
+        if (
+            ev_stat.st_size > _HARNESS_COLD_SCAN_MAX_BYTES
+            and _usage_has_tokens(last_u)
+            and not bool(usage_wrap.get("estimated"))
+        ):
+            # Large terminal file whose meta.json already carries exact usage: the
+            # scan is pure overhead, so keep only the duration for the timing stats.
+            live_u = {}
+            if _finite_pos_float(usage_wrap.get("duration_ms")) is not None:
+                live_u = {"_timing": {"duration_s": float(usage_wrap["duration_ms"]) / 1000.0}}
+        elif ev_stat.st_size > _HARNESS_COLD_SCAN_MAX_BYTES:
+            live_u = _harness_tail_usage(
+                events_path, max_bytes=_HARNESS_TERMINAL_TAIL_BYTES, cumulative_results=seed_cum
+            )
+        else:
+            live_u = _harness_live_usage(events_path, cumulative_results=seed_cum)
+        actual_model = str(meta_dict.get("actual_model") or "").strip() or _harness_actual_model(events_path)
+        ctx_used_from_events = 0 if has_pending_compaction else _harness_context_tokens(events_path)
+    else:
+        # Running run (or a terminal one without events evidence): unchanged legacy path.
+        live_u = _harness_live_usage(events_path, cumulative_results=seed_cum)
+        actual_model = str(meta_dict.get("actual_model") or "").strip() or _harness_actual_model(events_path)
+        ctx_used_from_events = None if has_pending_compaction else _harness_context_tokens(events_path)
     # Priority: exact live usage, then the exact `result`-event usage, then the estimated
     # fallback for stopped runs, then whatever is available.
     if _usage_has_tokens(live_u) and not (isinstance(live_u, dict) and live_u.get("_estimated")):
@@ -6168,7 +6476,6 @@ def _enrich_harness_entry(meta, key, events_path=None):
     else:
         raw_u = last_u if last_u is not None else live_u
         is_sampled = False
-    actual_model = str(meta_dict.get("actual_model") or "").strip() or _harness_actual_model(events_path)
     blocker_summary = _sanitize_preview_text(meta_dict.get("blocker_summary") or "")
     requested_target = resolved_model or model
     model_mismatch = bool(actual_model and not _models_match(requested_target, actual_model, requested_alias=model or ""))
@@ -6179,11 +6486,10 @@ def _enrich_harness_entry(meta, key, events_path=None):
     pricing_resolved = actual_model if model_mismatch else resolved_model
     stats = _compute_usage_stats(pricing_model, pricing_resolved, raw_u, total_cost_override=cost_override, sampled=is_sampled)
     compaction_count = int(meta_dict.get("compaction_count") or 0)
-    has_pending_compaction = bool(str(meta_dict.get("pending_compaction_summary") or "").strip())
     if has_pending_compaction:
         ctx_used = 0
     else:
-        ctx_used = _harness_context_tokens(events_path)
+        ctx_used = ctx_used_from_events
         if ctx_used is None and compaction_count == 0 and isinstance(raw_u, dict):
             ctx_used = (
                 int(raw_u.get("input_tokens") or 0)
@@ -6222,6 +6528,23 @@ def _enrich_harness_entry(meta, key, events_path=None):
     parent_session_id = _safe_optional_parent_ref(meta_dict.get("parent_session_id"), self_id=canonical_id)
     raw_pack_id = meta_dict.get("pack_id")
     pack_id = raw_pack_id.strip() if isinstance(raw_pack_id, str) and raw_pack_id.strip() else None
+    if disk_hit is not None:
+        snippet = cached_snippet
+    else:
+        snippet = _harness_last_assistant_snippet(events_path)
+        if cold_path:
+            _put_harness_disk_index_entry(
+                events_path,
+                run_id,
+                ev_stat,
+                seed_cum,
+                {
+                    "usage": live_u,
+                    "actual_model": actual_model,
+                    "ctx_used": ctx_used_from_events,
+                    "snippet": snippet,
+                },
+            )
     out = {
         "id": canonical_id,
         "source": "harness",
@@ -6279,7 +6602,7 @@ def _enrich_harness_entry(meta, key, events_path=None):
         "rotation_reason": meta_dict.get("rotation_reason") or None,
         "alpha_id": meta_dict.get("alpha_id") or None,
         "project_id": meta_dict.get("project_id") or None,
-        "last_assistant_snippet": _harness_last_assistant_snippet(events_path),
+        "last_assistant_snippet": snippet,
         "blocker_summary": blocker_summary,
         "can_reply": bool(cwd and (session_id or status != "running")),
         "can_stop": bool(status == "running"),
@@ -6384,6 +6707,7 @@ def _list_harness_sessions():
                         _HARNESS_ENTRY_CACHE.pop(next(iter(_HARNESS_ENTRY_CACHE)))
                     _HARNESS_ENTRY_CACHE[path_key] = (sig, branch_val, _clone_harness_entry(entry))
             sessions.append(entry)
+    _flush_harness_disk_index()
     return sessions
 
 
@@ -6464,8 +6788,13 @@ def _first_user_prompt(obj):
     return one_line
 
 
+_ROUTER_PROFILES_SCAN_ENABLED = True
+
+
 def _router_profiles_dirs():
     """Candidate claude-code-router `profiles` directories across platforms."""
+    if not _ROUTER_PROFILES_SCAN_ENABLED:
+        return []
     dirs = []
     appdata = os.environ.get("APPDATA", "").strip()
     if appdata:
@@ -7927,6 +8256,10 @@ def _invalidate_sessions_cache():
         _SESSIONS_CACHE["key"] = None
         _SESSIONS_CACHE["data"] = None
         _invalidate_worktree_runs_cache()
+    _invalidate_fleet_caches()
+    _invalidate_harness_usage_disk_index()
+    _roots_cache["roots"] = None
+    _roots_cache["at"] = 0.0
 
 
 def _safe_mtime_ns(path_obj):
@@ -8364,6 +8697,8 @@ def _claude_baseline_for(model_label):
 
 def _find_ccr_usage_db():
     """Return Claude Code Router's usage.sqlite path if present on this machine."""
+    if not _ROUTER_PROFILES_SCAN_ENABLED:
+        return None
     candidates = []
     appdata = os.environ.get("APPDATA")
     if appdata:
@@ -9872,7 +10207,7 @@ def _fetch_claude_code_quota(force=False, now_epoch=None):
     oauth_expired = False
     has_token = False
     access_token = None
-    creds_path = pathlib.Path.home() / ".claude" / ".credentials.json"
+    creds_path = CLAUDE_CREDENTIALS_PATH
     if creds_path.is_file():
         try:
             creds = json.loads(creds_path.read_text(encoding="utf-8"))

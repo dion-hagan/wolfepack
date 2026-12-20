@@ -65,6 +65,9 @@ def is_under_live_home_state(path) -> bool:
 SANDBOXED_ATTRS = (
     ("server", "RUNTIME_TOKENS_PATH", ".wolfepack/runtime-tokens.json"),
     ("server", "WOLFEDEN_CONFIG_PATH", ".claude/wolfeden.json"),
+    ("server", "RUNS_DIR", "runs"),
+    ("server", "PROJECTS_DIR", ".claude/projects"),
+    ("server", "CLAUDE_CREDENTIALS_PATH", ".claude/.credentials.json"),
     ("server", "WOLFEDEN_TASKS_PATH", ".claude/wolfeden-tasks.json"),
     ("server", "WOLFEDEN_OVERAGE_PATH", ".claude/wolfeden-overage.json"),
     ("server", "WOLFEDEN_CLAUDE_QUOTA_PATH", ".claude/wolfeden-claude-quota.json"),
@@ -114,6 +117,8 @@ _LIVE_HOME_ENV_VARS = (
     "WOLFEPACK_JANITOR_AUDIT_FILE",
     "WOLFEPACK_FLEET_POLICY_FILE",
     "WOLFEPACK_FLEET_AUDIT_FILE",
+    "PACKRUN_RUNS_DIR",
+    "WOLFEPACK_RUNS_DIR",
 )
 
 # Env vars with no module-level constant behind them: safe to point at the sandbox.
@@ -138,6 +143,9 @@ _SERVER_CACHE_RESETS = (
     "_invalidate_providers_cache",
     "_invalidate_skills_audit_cache",
     "_invalidate_spend_guard_cache",
+    "_invalidate_basalt_online_cache",
+    "_invalidate_fleet_caches",
+    "_invalidate_harness_usage_disk_index",
 )
 
 
@@ -168,7 +176,7 @@ def install_test_sandbox() -> pathlib.Path:
     root = pathlib.Path(tempfile.mkdtemp(prefix="wolfepack-test-sandbox-")).resolve()
     atexit.register(shutil.rmtree, str(root), ignore_errors=True)
 
-    for sub in (".wolfepack", ".claude", ".gemini", ".codex"):
+    for sub in (".wolfepack", ".claude", ".claude/projects", ".gemini", ".codex", "runs"):
         (root / sub).mkdir(parents=True, exist_ok=True)
 
     # --- Environment hygiene -------------------------------------------------
@@ -195,6 +203,8 @@ def install_test_sandbox() -> pathlib.Path:
     srv_mod = loaded.get("server")
     if srv_mod is not None and hasattr(srv_mod, "_AGY_USAGE_SUBPROCESS_ENABLED"):
         setattr(srv_mod, "_AGY_USAGE_SUBPROCESS_ENABLED", False)
+    if srv_mod is not None and hasattr(srv_mod, "_ROUTER_PROFILES_SCAN_ENABLED"):
+        setattr(srv_mod, "_ROUTER_PROFILES_SCAN_ENABLED", False)
 
     reset_server_caches()
 

@@ -22755,31 +22755,49 @@ body.light mark.chat-search-hit.is-current {
 
   async function persistThreadsArchiveBatch(ids, wantedArchived, seq) {
     if (!Array.isArray(ids) || !ids.length) return;
-    try {
-      const res = await fetch("/api/sessions/archive", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ids: ids, archived: Boolean(wantedArchived) }),
-      });
-      const data = await res.json().catch(function () { return {}; });
-      for (const tid of ids) {
-        const curArch = state.pendingArchiveOps.get(tid);
-        if (curArch && curArch.seq === seq) state.pendingArchiveOps.delete(tid);
+    // The server rejects one archive call over 500 ids with 400, so a fresh boot
+    // with a large terminal-Pup backlog would fail wholesale. Clean the ids and
+    // send them in small sequential chunks instead.
+    const CHUNK_SIZE = 200;
+    const cleanIds = ids
+      .map(function (x) { return String(x || "").trim(); })
+      .filter(function (x) { return Boolean(x); });
+    if (!cleanIds.length) return;
+
+    let anyApplied = false;
+    let needRefetch = false;
+    for (let i = 0; i < cleanIds.length; i += CHUNK_SIZE) {
+      const chunk = cleanIds.slice(i, i + CHUNK_SIZE);
+      try {
+        const res = await fetch("/api/sessions/archive", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ids: chunk, archived: Boolean(wantedArchived) }),
+        });
+        const data = await res.json().catch(function () { return {}; });
+        for (const tid of chunk) {
+          const curArch = state.pendingArchiveOps.get(tid);
+          if (curArch && curArch.seq === seq) state.pendingArchiveOps.delete(tid);
+        }
+        if (res.ok) {
+          anyApplied = true;
+          applyServerThreadPrefs(data);
+        } else if (res.status !== 403) {
+          needRefetch = true;
+        }
+      } catch (_) {
+        for (const tid of chunk) {
+          const curArch = state.pendingArchiveOps.get(tid);
+          if (curArch && curArch.seq === seq) state.pendingArchiveOps.delete(tid);
+        }
+        needRefetch = true;
       }
-      if (res.ok) {
-        applyServerThreadPrefs(data);
-        renderSidebar();
-        updateHeader(state.activeMeta);
-      } else if (res.status !== 403) {
-        fetchConfig();
-      }
-    } catch (_) {
-      for (const tid of ids) {
-        const curArch = state.pendingArchiveOps.get(tid);
-        if (curArch && curArch.seq === seq) state.pendingArchiveOps.delete(tid);
-      }
-      fetchConfig();
     }
+    if (anyApplied) {
+      renderSidebar();
+      updateHeader(state.activeMeta);
+    }
+    if (needRefetch) fetchConfig();
   }
 
   function togglePin(id) {
@@ -37415,9 +37433,11 @@ body.light mark.chat-search-hit.is-current {
     }
   });
 
-  if ("serviceWorker" in navigator) {
-    navigator.serviceWorker.register("/sw.js").catch(function () {});
-  }
+  try {
+    if ("serviceWorker" in navigator && navigator.serviceWorker && typeof navigator.serviceWorker.register === "function") {
+      navigator.serviceWorker.register("/sw.js").catch(function () {});
+    }
+  } catch (_) {}
 
   function renderMentionChips() {
     if (!el.mentionChipsRow) return;
@@ -43725,6 +43745,95 @@ body.light mark.chat-search-hit.is-current {
   const FLEET_DEFAULT_SPILLOVER_MODEL = "qwen4";
   const FLEET_ALLOWED_WORK_SIZES = ["quick_fix", "task", "feature", "epic", "initiative"];
 
+  // Every /api/fleet/* call goes through fleetFetchJson with this default bound,
+  // so a hung server can never leave a pane stuck on "Simulating…".
+  const FLEET_FETCH_TIMEOUT_MS = 12000;
+  const FLEET_STALE_SERVER_MSG =
+    "Server restart required — reload WolfeDen after restarting server.py to enable Fleet Capacity endpoints";
+
+  // True when a failed fleet request means the running server predates the Fleet
+  // Capacity endpoints: an HTTP 404, or a body whose error is literally "not found".
+  function fleetIsNotFoundText(errText) {
+    const t = fleetSafeStr(errText).trim().toLowerCase();
+    return t === "not found" || t === "404 not found";
+  }
+
+  function fleetStaleServerHint(errorKind, status, errText) {
+    if (fleetSafeStr(errorKind) === "stale_server") return true;
+    if (fleetSafeNum(status, 0) === 404) return true;
+    return fleetIsNotFoundText(errText);
+  }
+
+  // True only for fleetFetchJson transport failures (they always carry errorKind);
+  // a logical {ok:false} body from a healthy server is not a transport error.
+  function fleetTransportError(res) {
+    return (res && typeof res === "object" && res.ok === false && fleetSafeStr(res.errorKind)) ? res : null;
+  }
+
+  // Shared fetch wrapper for every /api/fleet/* call: an AbortController timeout
+  // (default FLEET_FETCH_TIMEOUT_MS; injectable via opts.scheduleTimer/clearTimer
+  // so tests can drive it with fake timers) plus one error shape per failure
+  // class: "stale_server" for 404 / raw "not found", "timeout" for an aborted
+  // request, "error" for 5xx and network failures. Never rejects; resolves with
+  // the parsed JSON body on success.
+  async function fleetFetchJson(fetchImpl, url, init, opts) {
+    const o = (opts && typeof opts === "object") ? opts : {};
+    const rawTimeout = fleetSafeNum(o.timeoutMs, FLEET_FETCH_TIMEOUT_MS);
+    const timeoutMs = (isFinite(rawTimeout) && rawTimeout > 0) ? Math.round(rawTimeout) : 0;
+    const schedule = (typeof o.scheduleTimer === "function") ? o.scheduleTimer : setTimeout;
+    const clear = (typeof o.clearTimer === "function") ? o.clearTimer : clearTimeout;
+    const baseInit = (init && typeof init === "object") ? init : {};
+    let timer = null;
+    let timedOut = false;
+    try {
+      let callInit = baseInit;
+      if (typeof AbortController === "function" && timeoutMs > 0) {
+        const ac = new AbortController();
+        timer = schedule(function () {
+          timedOut = true;
+          try { ac.abort(); } catch (_) {}
+        }, timeoutMs);
+        callInit = Object.assign({}, baseInit, { signal: ac.signal });
+      }
+      const res = await fetchImpl(url, callInit);
+      if (!res) {
+        return { ok: false, status: 0, errorKind: "error", error: "Network error — unable to reach WolfeDen server." };
+      }
+      if (res.status === 404) {
+        return { ok: false, status: 404, errorKind: "stale_server", error: FLEET_STALE_SERVER_MSG };
+      }
+      if (!res.ok) {
+        let parsed = null;
+        try { parsed = await res.json(); } catch (_) { parsed = null; }
+        const bodyErr = fleetSafeStr(parsed && parsed.error).trim();
+        const stale = fleetIsNotFoundText(bodyErr);
+        return {
+          ok: false,
+          status: res.status || 0,
+          errorKind: stale ? "stale_server" : "error",
+          error: stale ? FLEET_STALE_SERVER_MSG : (bodyErr || ("Request failed (HTTP " + (res.status || 0) + ").")),
+          code: fleetSafeStr(parsed && parsed.code),
+          expected_quote_hash: fleetSafeStr(parsed && parsed.expected_quote_hash) || undefined,
+        };
+      }
+      let parsed = null;
+      try { parsed = await res.json(); } catch (_) { parsed = null; }
+      if (parsed === null || parsed === undefined) {
+        return { ok: false, status: res.status || 200, errorKind: "error", error: "Invalid JSON response from server." };
+      }
+      return parsed;
+    } catch (e) {
+      if (timedOut || (e && e.name === "AbortError")) {
+        return { ok: false, status: 0, errorKind: "timeout", error: "Fleet Capacity request timed out. Check server health and retry." };
+      }
+      return { ok: false, status: 0, errorKind: "error", error: fleetSafeStr(e && e.message) || "Network error" };
+    } finally {
+      if (timer !== null && timer !== undefined) {
+        try { clear(timer); } catch (_) {}
+      }
+    }
+  }
+
   function fleetSafeStr(val) {
     try {
       if (val === null || val === undefined) return "";
@@ -43996,6 +44105,24 @@ body.light mark.chat-search-hit.is-current {
   function renderBeadsFleetStripHtml(snapshot, pace, opts) {
     const snap = (snapshot && typeof snapshot === "object") ? snapshot : null;
     if (!snap || snap.ok === false) {
+      const src = snap || (opts && typeof opts === "object" ? opts : null);
+      const errKind = src ? fleetSafeStr(src.errorKind) : "";
+      const errStatus = src ? fleetSafeNum(src.status, 0) : 0;
+      const errText = src ? fleetSafeStr(src.error) : "";
+      const retryBtn = '<button type="button" class="btn-ghost" data-fleet-retry="beads-strip">Retry</button>';
+      if (fleetStaleServerHint(errKind, errStatus, errText)) {
+        return '<div class="fleet-strip-metrics"><span class="fleet-strip-muted" data-fleet-error-kind="stale_server">'
+          + esc(FLEET_STALE_SERVER_MSG) + "</span> " + retryBtn + "</div>"
+          + fleetStripButtonHtml();
+      }
+      if (errKind === "timeout" || errKind === "error") {
+        const errMsg = errKind === "timeout"
+          ? "Fleet capacity feed timed out — check WolfeDen server health."
+          : ("Fleet capacity feed failed: " + (errText || "unknown error"));
+        return '<div class="fleet-strip-metrics"><span class="fleet-strip-muted" data-fleet-error-kind="' + esc(errKind) + '">'
+          + esc(errMsg) + "</span> " + retryBtn + "</div>"
+          + fleetStripButtonHtml();
+      }
       return '<div class="fleet-strip-metrics"><span class="fleet-strip-muted">Fleet capacity unavailable — open What-If Playground to simulate</span></div>'
         + fleetStripButtonHtml();
     }
@@ -44122,6 +44249,22 @@ body.light mark.chat-search-hit.is-current {
   function renderUsageFleetPanelHtml(snapshot, pace, opts) {
     const snap = (snapshot && typeof snapshot === "object") ? snapshot : null;
     if (!snap || snap.ok === false) {
+      const src = snap || (opts && typeof opts === "object" ? opts : null);
+      const errKind = src ? fleetSafeStr(src.errorKind) : "";
+      const errStatus = src ? fleetSafeNum(src.status, 0) : 0;
+      const errText = src ? fleetSafeStr(src.error) : "";
+      const retryBtn = '<button type="button" class="btn-ghost" data-fleet-retry="usage-panel">Retry</button>';
+      if (fleetStaleServerHint(errKind, errStatus, errText)) {
+        return '<div class="fleet-empty-state" data-fleet-error-kind="stale_server">'
+          + esc(FLEET_STALE_SERVER_MSG) + " " + retryBtn + "</div>";
+      }
+      if (errKind === "timeout" || errKind === "error") {
+        const errMsg = errKind === "timeout"
+          ? "Fleet capacity telemetry timed out — check WolfeDen server health."
+          : ("Fleet capacity telemetry failed: " + (errText || "unknown error"));
+        return '<div class="fleet-empty-state" data-fleet-error-kind="' + esc(errKind) + '">'
+          + esc(errMsg) + " " + retryBtn + "</div>";
+      }
       return '<div class="fleet-empty-state">Fleet capacity telemetry is unavailable right now. '
         + 'Use <strong>Simulate / What-If</strong> to model Pup concurrency and Epic pacing offline.</div>';
     }
@@ -44266,8 +44409,20 @@ body.light mark.chat-search-hit.is-current {
       return '<div class="fleet-empty-state">Simulating…</div>';
     }
     if (s.ok === false || s.error) {
-      return '<div class="fleet-warning-item sev-critical">'
-        + esc("Simulation failed: " + fleetSafeStr(s.error || "unknown error")) + "</div>";
+      const errKind = fleetSafeStr(s.errorKind);
+      const errStatus = fleetSafeNum(s.status, 0);
+      const errText = fleetSafeStr(s.error);
+      const retryBtn = '<button type="button" class="btn-ghost" data-fleet-retry="drawer">Retry</button>';
+      if (fleetStaleServerHint(errKind, errStatus, errText)) {
+        return '<div class="fleet-warning-item sev-warn" data-fleet-error-kind="stale_server">'
+          + esc(FLEET_STALE_SERVER_MSG) + " " + retryBtn + "</div>";
+      }
+      if (errKind === "timeout") {
+        return '<div class="fleet-warning-item sev-critical" data-fleet-error-kind="timeout">'
+          + esc("Simulation timed out: " + (errText || "the request exceeded the time limit")) + " " + retryBtn + "</div>";
+      }
+      return '<div class="fleet-warning-item sev-critical" data-fleet-error-kind="error">'
+        + esc("Simulation failed: " + (errText || "unknown error")) + " " + retryBtn + "</div>";
     }
 
     const p1 = (s.pass1_capacity && typeof s.pass1_capacity === "object") ? s.pass1_capacity : {};
@@ -44462,8 +44617,20 @@ body.light mark.chat-search-hit.is-current {
       out.push('<details class="fleet-quote-details"><summary>Inspect Structured Quote JSON</summary>'
         + '<pre class="fleet-quote-json-pre"><code>' + esc(jsonText) + "</code></pre></details>");
     } else if (q) {
-      out.push('<div class="fleet-warning-item sev-warn">'
-        + esc("Quote unavailable: " + fleetSafeStr(q.error || "unknown error")) + "</div>");
+      const errKind = fleetSafeStr(q.errorKind);
+      const errStatus = fleetSafeNum(q.status, 0);
+      const errText = fleetSafeStr(q.error);
+      const retryBtn = '<button type="button" class="btn-ghost" data-fleet-retry="quote">Retry</button>';
+      if (fleetStaleServerHint(errKind, errStatus, errText)) {
+        out.push('<div class="fleet-warning-item sev-warn" data-fleet-error-kind="stale_server">'
+          + esc(FLEET_STALE_SERVER_MSG) + " " + retryBtn + "</div>");
+      } else if (errKind === "timeout") {
+        out.push('<div class="fleet-warning-item sev-critical" data-fleet-error-kind="timeout">'
+          + esc("Quote timed out: " + (errText || "the request exceeded the time limit")) + " " + retryBtn + "</div>");
+      } else {
+        out.push('<div class="fleet-warning-item sev-warn" data-fleet-error-kind="error">'
+          + esc("Quote unavailable: " + (errText || "unknown error")) + " " + retryBtn + "</div>");
+      }
     } else {
       out.push('<div class="fleet-empty-state">Loading quote preview…</div>');
     }
@@ -44693,7 +44860,14 @@ body.light mark.chat-search-hit.is-current {
     const scheduleTimer = typeof d.scheduleTimer === "function" ? d.scheduleTimer : setTimeout;
     const clearTimer = typeof d.clearTimer === "function" ? d.clearTimer : clearTimeout;
     const debounceMs = isFinite(fleetSafeNum(d.debounceMs, 180)) ? fleetSafeNum(d.debounceMs, 180) : 180;
+    // wp-atk: every fleet fetch inherits this AbortController timeout bound so a
+    // hung server can never leave the drawer stuck on "Simulating…".
+    const timeoutMs = Math.max(0, Math.round(fleetSafeNum(d.timeoutMs, FLEET_FETCH_TIMEOUT_MS)));
     const onStateChange = typeof d.onStateChange === "function" ? d.onStateChange : function () {};
+
+    function _fetchOpts() {
+      return { timeoutMs: timeoutMs, scheduleTimer: scheduleTimer, clearTimer: clearTimer };
+    }
 
     const st = {
       open: false,
@@ -44709,6 +44883,7 @@ body.light mark.chat-search-hit.is-current {
       quote: null,
       loading: false,
       error: "",
+      errorKind: "",
       simSeq: 0,
       quoteSeq: 0,
       timer: null,
@@ -44731,62 +44906,48 @@ body.light mark.chat-search-hit.is-current {
       );
     }
 
+    // wp-atk: all fleet fetches go through fleetFetchJson, which bounds every
+    // request with the AbortController timeout (_fetchOpts) and never rejects.
+    function _fleetJsonOrNull(res) {
+      if (res === null || res === undefined) return null;
+      return fleetTransportError(res) ? null : res;
+    }
+
     async function _getJson(url) {
       if (!fetchImpl) return null;
-      try {
-        const res = await fetchImpl(url, { method: "GET", cache: "no-store" });
-        if (!res || !res.ok) return null;
-        return await res.json();
-      } catch (_) {
-        return null;
-      }
+      return await fleetFetchJson(fetchImpl, url, { method: "GET", cache: "no-store" }, _fetchOpts());
     }
 
     async function _postJson(url, body) {
       if (!fetchImpl) return null;
-      try {
-        const res = await fetchImpl(url, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body),
-        });
-        if (!res || !res.ok) {
-          let errText = "request failed";
-          try { const e = await res.json(); errText = fleetSafeStr(e && e.error) || errText; } catch (_) {}
-          return { ok: false, error: errText };
-        }
-        return await res.json();
-      } catch (e) {
-        return { ok: false, error: fleetSafeStr(e && e.message) || "network error" };
-      }
+      return await fleetFetchJson(fetchImpl, url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      }, _fetchOpts());
     }
 
     // Phase 3 (wp-4yc.4): like _postJson but preserves the HTTP status and the
     // machine-readable `code` from the error body (e.g. stale_quote_hash).
     async function _postJsonWithStatus(url, body) {
       if (!fetchImpl) return null;
-      try {
-        const res = await fetchImpl(url, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body),
-        });
-        let parsed = null;
-        try { parsed = res ? await res.json() : null; } catch (_) { parsed = null; }
-        if (!res || !res.ok) {
-          return {
-            ok: false,
-            applied: false,
-            error: fleetSafeStr(parsed && parsed.error) || "request failed",
-            code: fleetSafeStr(parsed && parsed.code),
-            expected_quote_hash: fleetSafeStr(parsed && parsed.expected_quote_hash) || undefined,
-            status: (res && typeof res.status === "number") ? res.status : 0,
-          };
-        }
-        return parsed;
-      } catch (e) {
-        return { ok: false, applied: false, error: fleetSafeStr(e && e.message) || "network error", code: "" };
+      const res = await fleetFetchJson(fetchImpl, url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      }, _fetchOpts());
+      const transportErr = fleetTransportError(res);
+      if (transportErr) {
+        return {
+          ok: false,
+          applied: false,
+          error: fleetSafeStr(transportErr.error) || "request failed",
+          code: fleetSafeStr(transportErr.code),
+          expected_quote_hash: transportErr.expected_quote_hash || undefined,
+          status: transportErr.status || 0,
+        };
       }
+      return res;
     }
 
     async function openDrawer(opts) {
@@ -44795,6 +44956,7 @@ body.light mark.chat-search-hit.is-current {
       st.source = fleetSafeStr(o.source) || "manual";
       st.loading = true;
       st.error = "";
+      st.errorKind = "";
       st.applyUi = { confirmOpen: false, unsafeAck: false, reason: "", busy: false, error: "", errorCode: "", lastResult: null };
       notify();
 
@@ -44802,75 +44964,119 @@ body.light mark.chat-search-hit.is-current {
       const projectId = fleetSafeStr(o.projectId).trim();
       const snapUrl = "/api/fleet/snapshot" + (projectId ? "?project_id=" + encodeURIComponent(projectId) : "");
       const fetched = snap ? null : await _getJson(snapUrl);
+      const snapErr = (!snap && fetched && fetched.ok === false && fleetSafeStr(fetched.errorKind)) ? fetched : null;
+      if (snapErr) {
+        // wp-atk: the snapshot endpoint is unreachable (stale-server 404, timeout,
+        // 5xx or network error). Record the actionable error, mirror it into both
+        // pass panes and stop — simulate/quote would fail the same way and would
+        // only stack another timeout each on top of this one. The [Retry] buttons
+        // re-run openDrawer, which works once the server is back.
+        st.errorKind = fleetSafeStr(snapErr.errorKind);
+        st.error = fleetSafeStr(snapErr.error);
+        st.snapshot = null;
+        const epicIdSeed = fleetSafeStr(o.epicId).trim();
+        st.form = {
+          pack_id: fleetSafeStr(o.packId).trim(),
+          project_id: projectId,
+          target_epic_id: epicIdSeed,
+          beta_count: 0,
+          total_pups: 0,
+          basalt_cap: FLEET_SAFE_BASALT_CAP,
+          allow_openrouter_spillover: true,
+          spillover_model: FLEET_DEFAULT_SPILLOVER_MODEL,
+          basalt_online: true,
+          off_peak: false,
+          bead_count: 0,
+          work_size: "task",
+          priority: 2,
+          off_peak_eligible: true,
+        };
+        _recomputeSpillover();
+        st.contextLabel = epicIdSeed
+          ? "Epic " + epicIdSeed
+          : (projectId ? "Project " + projectId : (st.form.pack_id || "live fleet"));
+        st.sim = snapErr;
+        st.quote = snapErr;
+        st.loading = false;
+        notify();
+        return st;
+      }
       st.snapshot = snap || fetched;
 
-      st.pace = (st.snapshot && st.snapshot.pace && typeof st.snapshot.pace === "object")
-        ? st.snapshot.pace : await _getJson("/api/fleet/pace");
+      try {
+        st.pace = (st.snapshot && st.snapshot.pace && typeof st.snapshot.pace === "object")
+          ? st.snapshot.pace : _fleetJsonOrNull(await _getJson("/api/fleet/pace"));
 
-      if (!st.policy) {
-        const pol = await _getJson("/api/fleet/policy");
-        st.policy = (pol && typeof pol === "object") ? (pol.policy && typeof pol.policy === "object" ? pol.policy : pol) : {};
+        if (!st.policy) {
+          const pol = _fleetJsonOrNull(await _getJson("/api/fleet/policy"));
+          st.policy = (pol && typeof pol === "object") ? (pol.policy && typeof pol.policy === "object" ? pol.policy : pol) : {};
+        }
+
+        const pol = st.policy || {};
+        const paceD = st.pace || {};
+        const s = st.snapshot || {};
+        const seats = (s.seats && typeof s.seats === "object") ? s.seats : {};
+        const quota = (s.quota && typeof s.quota === "object") ? s.quota : {};
+        const backlog = (s.backlog && typeof s.backlog === "object") ? s.backlog : {};
+        const epics = collectFleetOpenEpics(s);
+
+        const activeBetas = Math.round(_num(seats.active_betas, 0));
+        const activePups = Math.round(_num(seats.active_pups, 0));
+        const betaCount = activeBetas > 0 ? activeBetas : Math.round(_num(pol.target_beta_cap, 3));
+        let totalPups = activePups > 0 ? activePups : Math.min(4, betaCount * 2);
+
+        const epicId = fleetSafeStr(o.epicId).trim();
+        let beadCount;
+        let workSize;
+        if (epicId) {
+          const found = epics.find(function (e) { return e.id === epicId; });
+          beadCount = found ? found.open_children : Math.max(1, Math.round(_num(backlog.open, 0)));
+          workSize = "epic";
+        } else {
+          beadCount = Math.max(0, Math.round(_num(backlog.open, 0) + _num(backlog.in_progress, 0)));
+          if (!beadCount) beadCount = 6;
+          workSize = beadCount >= 10 ? "initiative" : beadCount >= 5 ? "epic" : beadCount >= 2 ? "feature" : "task";
+        }
+
+        const workers = (s.workers && typeof s.workers === "object") ? s.workers : {};
+        const basaltOnline = typeof workers.basalt_online === "boolean" ? workers.basalt_online : true;
+
+        st.form = {
+          pack_id: fleetSafeStr(o.packId).trim() || fleetSafeStr(quota.pack_id).trim() || fleetSafeStr(paceD.active_pack_id).trim() || "",
+          project_id: projectId || fleetSafeStr(o.projectId).trim() || "",
+          target_epic_id: epicId,
+          beta_count: betaCount,
+          total_pups: totalPups,
+          basalt_cap: Math.round(_num(pol.basalt_pup_cap, FLEET_SAFE_BASALT_CAP)),
+          allow_openrouter_spillover: pol.allow_openrouter_spillover !== false,
+          spillover_model: fleetSafeStr(pol.spillover_model).trim() || FLEET_DEFAULT_SPILLOVER_MODEL,
+          basalt_online: basaltOnline,
+          off_peak: false,
+          bead_count: beadCount,
+          work_size: workSize,
+          priority: 2,
+          off_peak_eligible: true,
+        };
+        _recomputeSpillover();
+
+        const packLabel = fleetSafeStr(st.form.pack_id) || "live fleet";
+        st.contextLabel = epicId
+          ? "Epic " + epicId
+          : (st.form.project_id ? "Project " + st.form.project_id : packLabel);
+
+        notify();
+
+        await runSimulate();
+        await runQuote();
+        await loadAudit();
+        notify();
+        return st;
+      } finally {
+        // wp-atk: loading must always clear — the drawer must never stay stuck on
+        // "Simulating…" no matter how the loads end.
+        st.loading = false;
+        notify();
       }
-
-      const pol = st.policy || {};
-      const paceD = st.pace || {};
-      const s = st.snapshot || {};
-      const seats = (s.seats && typeof s.seats === "object") ? s.seats : {};
-      const quota = (s.quota && typeof s.quota === "object") ? s.quota : {};
-      const backlog = (s.backlog && typeof s.backlog === "object") ? s.backlog : {};
-      const epics = collectFleetOpenEpics(s);
-
-      const activeBetas = Math.round(_num(seats.active_betas, 0));
-      const activePups = Math.round(_num(seats.active_pups, 0));
-      const betaCount = activeBetas > 0 ? activeBetas : Math.round(_num(pol.target_beta_cap, 3));
-      let totalPups = activePups > 0 ? activePups : Math.min(4, betaCount * 2);
-
-      const epicId = fleetSafeStr(o.epicId).trim();
-      let beadCount;
-      let workSize;
-      if (epicId) {
-        const found = epics.find(function (e) { return e.id === epicId; });
-        beadCount = found ? found.open_children : Math.max(1, Math.round(_num(backlog.open, 0)));
-        workSize = "epic";
-      } else {
-        beadCount = Math.max(0, Math.round(_num(backlog.open, 0) + _num(backlog.in_progress, 0)));
-        if (!beadCount) beadCount = 6;
-        workSize = beadCount >= 10 ? "initiative" : beadCount >= 5 ? "epic" : beadCount >= 2 ? "feature" : "task";
-      }
-
-      const workers = (s.workers && typeof s.workers === "object") ? s.workers : {};
-      const basaltOnline = typeof workers.basalt_online === "boolean" ? workers.basalt_online : true;
-
-      st.form = {
-        pack_id: fleetSafeStr(o.packId).trim() || fleetSafeStr(quota.pack_id).trim() || fleetSafeStr(paceD.active_pack_id).trim() || "",
-        project_id: projectId || fleetSafeStr(o.projectId).trim() || "",
-        target_epic_id: epicId,
-        beta_count: betaCount,
-        total_pups: totalPups,
-        basalt_cap: Math.round(_num(pol.basalt_pup_cap, FLEET_SAFE_BASALT_CAP)),
-        allow_openrouter_spillover: pol.allow_openrouter_spillover !== false,
-        spillover_model: fleetSafeStr(pol.spillover_model).trim() || FLEET_DEFAULT_SPILLOVER_MODEL,
-        basalt_online: basaltOnline,
-        off_peak: false,
-        bead_count: beadCount,
-        work_size: workSize,
-        priority: 2,
-        off_peak_eligible: true,
-      };
-      _recomputeSpillover();
-
-      const packLabel = fleetSafeStr(st.form.pack_id) || "live fleet";
-      st.contextLabel = epicId
-        ? "Epic " + epicId
-        : (st.form.project_id ? "Project " + st.form.project_id : packLabel);
-
-      notify();
-
-      await runSimulate();
-      await runQuote();
-      await loadAudit();
-      notify();
-      return st;
     }
 
     function closeDrawer() {
@@ -44908,28 +45114,35 @@ body.light mark.chat-search-hit.is-current {
       const mySeq = ++st.simSeq;
       st.loading = true;
       notify();
+      try {
+        const payload = buildFleetSimulatePayload(st.form);
+        const baselineForm = Object.assign({}, st.form, {
+          beta_count: Math.round(_num(st.snapshot && st.snapshot.seats && st.snapshot.seats.active_betas, st.form.beta_count)),
+          total_pups: Math.round(_num(st.snapshot && st.snapshot.seats && st.snapshot.seats.active_pups, st.form.total_pups)),
+          basalt_cap: Math.round(_num(st.snapshot && st.snapshot.workers && st.snapshot.workers.basalt_slot_cap, st.form.basalt_cap)),
+          off_peak: false,
+        });
 
-      const payload = buildFleetSimulatePayload(st.form);
-      const baselineForm = Object.assign({}, st.form, {
-        beta_count: Math.round(_num(st.snapshot && st.snapshot.seats && st.snapshot.seats.active_betas, st.form.beta_count)),
-        total_pups: Math.round(_num(st.snapshot && st.snapshot.seats && st.snapshot.seats.active_pups, st.form.total_pups)),
-        basalt_cap: Math.round(_num(st.snapshot && st.snapshot.workers && st.snapshot.workers.basalt_slot_cap, st.form.basalt_cap)),
-        off_peak: false,
-      });
+        const [sim, baseline] = await Promise.all([
+          _postJson("/api/fleet/simulate", payload),
+          _postJson("/api/fleet/simulate", buildFleetSimulatePayload(baselineForm)),
+        ]);
 
-      const [sim, baseline] = await Promise.all([
-        _postJson("/api/fleet/simulate", payload),
-        _postJson("/api/fleet/simulate", buildFleetSimulatePayload(baselineForm)),
-      ]);
+        if (mySeq !== st.simSeq) return st.sim;
 
-      if (mySeq !== st.simSeq) return st.sim;
-
-      st.loading = false;
-      st.sim = sim;
-      st.baselineSim = baseline;
-      st.error = (sim && sim.ok === false) ? fleetSafeStr(sim.error) : "";
-      notify();
-      return st.sim;
+        st.sim = sim;
+        st.baselineSim = baseline;
+        st.error = (sim && sim.ok === false) ? fleetSafeStr(sim.error) : "";
+        st.errorKind = (sim && sim.ok === false && fleetSafeStr(sim.errorKind)) ? fleetSafeStr(sim.errorKind) : "";
+        return st.sim;
+      } finally {
+        // wp-atk: clear loading even on timeout/5xx/exception — but only while
+        // this run is still the latest one (a newer run owns the spinner).
+        if (mySeq === st.simSeq) {
+          st.loading = false;
+          notify();
+        }
+      }
     }
 
     async function runQuote() {
@@ -44971,6 +45184,22 @@ body.light mark.chat-search-hit.is-current {
 
     function resetToLive() {
       return openDrawer({ source: st.source, packId: st.form.pack_id, projectId: st.form.project_id });
+    }
+
+    // wp-atk: re-run the loads after a failed fetch (stale server, timeout, 5xx
+    // or network error), backing the [Retry] buttons. When the snapshot itself
+    // never arrived — or the server is stale — a full drawer reload is the only
+    // way back; otherwise re-simulate and re-quote in place.
+    function retry() {
+      if (!st.snapshot || st.errorKind === "stale_server") {
+        return openDrawer({
+          source: st.source,
+          packId: st.form.pack_id,
+          projectId: st.form.project_id,
+          epicId: st.form.target_epic_id,
+        });
+      }
+      return runSimulate().then(function () { return runQuote(); });
     }
 
     // --- Phase 3 (wp-4yc.4): confirmed apply + audit history -----------------------
@@ -45077,6 +45306,7 @@ body.light mark.chat-search-hit.is-current {
       runQuote: runQuote,
       applyRecommendedToSim: applyRecommendedToSim,
       resetToLive: resetToLive,
+      retry: retry,
       loadAudit: loadAudit,
       openApplyConfirm: openApplyConfirm,
       cancelApplyConfirm: cancelApplyConfirm,
@@ -45091,8 +45321,11 @@ body.light mark.chat-search-hit.is-current {
   window._wolfedenFleetUiHelpers = {
     FLEET_SAFE_BASALT_CAP: FLEET_SAFE_BASALT_CAP,
     FLEET_DEFAULT_SPILLOVER_MODEL: FLEET_DEFAULT_SPILLOVER_MODEL,
+    FLEET_FETCH_TIMEOUT_MS: FLEET_FETCH_TIMEOUT_MS,
+    FLEET_STALE_SERVER_MSG: FLEET_STALE_SERVER_MSG,
     fleetSafeStr: fleetSafeStr,
     fleetSafeNum: fleetSafeNum,
+    fleetFetchJson: fleetFetchJson,
     formatFleetDuration: formatFleetDuration,
     formatFleetUsd: formatFleetUsd,
     fleetPaceMeta: fleetPaceMeta,
@@ -45294,18 +45527,19 @@ body.light mark.chat-search-hit.is-current {
     const hasRealProject = pid && pid !== BEADS_ALL_PROJECTS;
     const reqPid = hasRealProject ? String(pid) : "";
     const snapUrl = "/api/fleet/snapshot" + (reqPid ? "?project_id=" + encodeURIComponent(reqPid) : "");
-    const results = await Promise.allSettled([
-      fetch(snapUrl, { cache: "no-store" }),
-      fetch("/api/fleet/pace", { cache: "no-store" }),
+    // wp-atk: every fleet fetch is bounded by the AbortController timeout, so a
+    // hung server can never leave the strip stuck; failures render actionable.
+    const fleetOpts = { timeoutMs: FLEET_FETCH_TIMEOUT_MS };
+    const [snapRes, paceRes] = await Promise.all([
+      fleetFetchJson(window.fetch, snapUrl, { cache: "no-store" }, fleetOpts),
+      fleetFetchJson(window.fetch, "/api/fleet/pace", { cache: "no-store" }, fleetOpts),
     ]);
+    const snapErr = fleetTransportError(snapRes);
     let snap = null;
+    if (!snapErr && snapRes !== null && snapRes !== undefined) snap = snapRes;
+    const paceErr = fleetTransportError(paceRes);
     let pace = null;
-    if (results[0].status === "fulfilled" && results[0].value && results[0].value.ok) {
-      try { snap = await results[0].value.json(); } catch (_) { snap = null; }
-    }
-    if (results[1].status === "fulfilled" && results[1].value && results[1].value.ok) {
-      try { pace = await results[1].value.json(); } catch (_) { pace = null; }
-    }
+    if (!paceErr && paceRes !== null && paceRes !== undefined) pace = paceRes;
     if (snap) {
       fleetSnapshotCache = snap;
       fleetSnapshotCacheProjectId = reqPid;
@@ -45313,26 +45547,27 @@ body.light mark.chat-search-hit.is-current {
     if (pace) fleetPaceCache = pace;
 
     const strip = document.getElementById("beadsFleetStrip");
-    const matchingCachedSnap = (fleetSnapshotCacheProjectId === reqPid) ? fleetSnapshotCache : null;
-    if (strip) strip.innerHTML = renderBeadsFleetStripHtml(snap || matchingCachedSnap, pace || fleetPaceCache, {});
-    return snap;
+    const matchingCachedSnap = (!snapErr && fleetSnapshotCacheProjectId === reqPid) ? fleetSnapshotCache : null;
+    if (strip) strip.innerHTML = renderBeadsFleetStripHtml(snapErr || snap || matchingCachedSnap, pace || fleetPaceCache, {});
+    return snapErr ? null : snap;
   }
 
   async function fetchUsageFleetPanel() {
     const pid = state.packAnalyticsProject ? String(state.packAnalyticsProject) : "";
     const snapUrl = "/api/fleet/snapshot" + (pid ? "?project_id=" + encodeURIComponent(pid) : "");
-    const results = await Promise.allSettled([
-      fetch(snapUrl, { cache: "no-store" }),
-      fetch("/api/fleet/pace", { cache: "no-store" }),
+    // wp-atk: same bounded fetch as the strip; the pill and panel surface the
+    // failure class (stale server / timeout) instead of a bare "unavailable".
+    const fleetOpts = { timeoutMs: FLEET_FETCH_TIMEOUT_MS };
+    const [snapRes, paceRes] = await Promise.all([
+      fleetFetchJson(window.fetch, snapUrl, { cache: "no-store" }, fleetOpts),
+      fleetFetchJson(window.fetch, "/api/fleet/pace", { cache: "no-store" }, fleetOpts),
     ]);
+    const snapErr = fleetTransportError(snapRes);
     let snap = null;
+    if (!snapErr && snapRes !== null && snapRes !== undefined) snap = snapRes;
+    const paceErr = fleetTransportError(paceRes);
     let pace = null;
-    if (results[0].status === "fulfilled" && results[0].value && results[0].value.ok) {
-      try { snap = await results[0].value.json(); } catch (_) { snap = null; }
-    }
-    if (results[1].status === "fulfilled" && results[1].value && results[1].value.ok) {
-      try { pace = await results[1].value.json(); } catch (_) { pace = null; }
-    }
+    if (!paceErr && paceRes !== null && paceRes !== undefined) pace = paceRes;
     if (snap) {
       fleetSnapshotCache = snap;
       fleetSnapshotCacheProjectId = pid;
@@ -45347,15 +45582,17 @@ body.light mark.chat-search-hit.is-current {
       const liveBasalt = Math.max(0, Math.round(fleetSafeNum(workers.active_basalt_pups, 0)));
       const basaltCap = Math.max(0, Math.round(fleetSafeNum(workers.basalt_slot_cap, FLEET_SAFE_BASALT_CAP)));
       const kv = workers.kv_thrash_risk === true || liveBasalt > FLEET_SAFE_BASALT_CAP || liveBasalt > basaltCap;
-      pill.className = "fleet-status-pill tone-" + (kv ? "red" : meta.tone);
+      const errKind = snapErr ? fleetSafeStr(snapErr.errorKind) : "";
+      pill.className = "fleet-status-pill tone-" + (kv ? "red" : (snap ? meta.tone : (errKind === "stale_server" ? "red" : (errKind === "timeout" ? "amber" : "muted"))));
       pill.textContent = snap
         ? (liveBasalt + "/" + basaltCap + " · " + (kv ? "KV thrash" : meta.label))
-        : "unavailable";
+        : (errKind === "stale_server" ? "restart required"
+          : (errKind === "timeout" ? "timed out" : "unavailable"));
     }
 
     const body = document.getElementById("usageFleetBody");
-    if (body) body.innerHTML = renderUsageFleetPanelHtml(snap, pace, {});
-    return snap;
+    if (body) body.innerHTML = renderUsageFleetPanelHtml(snapErr || snap, pace, {});
+    return snapErr ? null : snap;
   }
 
   window._fetchBeadsFleetStrip = fetchBeadsFleetStrip;
@@ -45396,6 +45633,18 @@ body.light mark.chat-search-hit.is-current {
           snapshot: (fleetSnapshotCacheProjectId === reqPid) ? fleetSnapshotCache : null,
         });
       }
+      return;
+    }
+
+    // wp-atk: [Retry] buttons rendered by the fleet error branches. Each pane
+    // re-runs exactly its own loads; the drawer's delegate to the controller.
+    const retryBtn = target.closest("[data-fleet-retry]");
+    if (retryBtn) {
+      const which = retryBtn.getAttribute("data-fleet-retry");
+      if (which === "drawer") fleetWhatIfCtrl.retry();
+      else if (which === "quote") fleetWhatIfCtrl.runQuote();
+      else if (which === "beads-strip") fetchBeadsFleetStrip();
+      else if (which === "usage-panel") fetchUsageFleetPanel();
       return;
     }
 
