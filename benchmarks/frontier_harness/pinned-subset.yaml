@@ -1,38 +1,48 @@
 # Curated deterministic subset of FrontierHarness Eval task IDs for
 # reproducible minor/major release comparisons.
 #
-# The eight task IDs below were verified live against Harbor Hub's
-# frontier-harness-eval/frontier-harness-eval dataset (see
-# docs/benchmarks/v1.2.0-tb21-2026-12-19.md). The tb21 subset under
-# `subsets:` is the Terminal-Bench 2.1 slice verified 5/5 in v1.2.0.
+# All eight task IDs below are verified live against Harbor Hub's
+# frontier-harness-eval/frontier-harness-eval@v1.1.0 dataset (62 published
+# tasks). The first five form the deterministic 5-task validation slice
+# (3 Frontier-original long-horizon + 2 Medium/Hard TB-in-FHE, zero overlap
+# with tb21). The tb21 subset under `subsets:` is the Terminal-Bench 2.1 slice
+# verified 5/5 in v1.2.0.
 dataset: frontier-harness-eval/frontier-harness-eval
 description: Curated deterministic subset for WolfePack minor/major pre-release regression gates.
 default_limit: 5
 tasks:
-  - id: terminal-bench/distributed-dedup
-    category: systems
-    description: Deduplicate records across distributed shards with consistency verification
-  - id: terminal-bench/rs-archive-clone
-    category: systems
-    description: Clone a file archive and verify its integrity after transfer
-  - id: terminal-bench/telecom-entity-resolution
-    category: data
-    description: Resolve telecom subscriber entities across heterogeneous record sources
-  - id: terminal-bench/ontology-kg-querying
-    category: reasoning
-    description: Answer multi-hop queries against an ontology-backed knowledge graph
   - id: terminal-bench/batched-eval-parity
     category: ml
+    difficulty: frontier-long-horizon
     description: Bring batched inference evaluation to parity with the reference implementation
-  - id: terminal-bench/ks-solver-cpp
-    category: algorithms
-    description: Implement and verify a C++ knapsack solver against the test harness
-  - id: terminal-bench/data-anonymization
+  - id: terminal-bench/ontology-kg-querying
+    category: software
+    difficulty: frontier-long-horizon
+    description: Answer multi-hop SPARQL queries against an ontology-backed knowledge graph
+  - id: terminal-bench/wal-recovery-ordering
+    category: software
+    difficulty: frontier-long-horizon
+    description: Fix write-ahead log recovery ordering and durability invariants
+  - id: terminal-bench/sqlite-db-truncate
+    category: debugging
+    difficulty: medium
+    description: Diagnose and repair a truncated SQLite database file cleanly
+  - id: terminal-bench/fix-code-vulnerability
     category: security
-    description: Anonymize a sensitive dataset while preserving analytical utility
-  - id: terminal-bench/retro-console-soc
-    category: hardware
-    description: Debug and validate a retro console SoC emulator against golden traces
+    difficulty: hard
+    description: Identify and patch a security vulnerability while keeping all tests green
+  - id: terminal-bench/mvcc-lsm-compaction
+    category: systems
+    difficulty: frontier-long-horizon
+    description: Fix MVCC snapshot isolation and LSM compaction ordering edge cases
+  - id: terminal-bench/bun-sourcemap-leak
+    category: debugging
+    difficulty: medium
+    description: Diagnose and fix sourcemap path leakage in a Bun build pipeline
+  - id: terminal-bench/session-window-debug
+    category: data
+    difficulty: medium
+    description: Debug and fix streaming session window aggregation boundaries
 
 # Named subsets for alternative Harbor datasets. `tb21` is the curated
 # Terminal-Bench 2.1 coding/debugging slice (verified 5/5 in v1.2.0).

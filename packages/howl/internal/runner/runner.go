@@ -953,7 +953,9 @@ func Run(opts Options) (Result, error) {
 	// Native Claude runs bypass CCR entirely: stamp the transport and billing
 	// source so WolfeDen's billing card matches what actually ran. Checked
 	// after the guardrails, so a Low-Spend redirect (claude-* -> glm-pro /
-	// qwen4) is never stamped as claude_cli.
+	// qwen4) is never stamped as claude_cli. Direct-Anthropic runs (the claude
+	// CLI pointed straight at ANTHROPIC_BASE_URL, no local CCR) stamp their
+	// own transport; a native Claude alias keeps priority over both.
 	if IsNativeClaudeModel(opts.Model) {
 		meta.Transport = "claude_cli"
 		if strings.TrimSpace(os.Getenv("ANTHROPIC_API_KEY")) != "" {
@@ -963,6 +965,8 @@ func Run(opts Options) (Result, error) {
 			meta.BillingSource = "plan"
 			meta.BillingLabel = "Claude Plan"
 		}
+	} else if isDirectAnthropicMode(os.Environ()) {
+		meta.Transport = "direct_anthropic"
 	}
 	if dec.LowSpendActive {
 		two := 2
@@ -1007,7 +1011,11 @@ func Run(opts Options) (Result, error) {
 	}
 	if opts.ResumeSessionID != "" {
 		claudeArgs = append(claudeArgs, "--resume", opts.ResumeSessionID)
-	} else if os.Getenv("WOLFEPACK_BENCHMARK_MODE") == "1" {
+	} else if os.Getenv("WOLFEPACK_BENCHMARK_MODE") == "1" && os.Getenv("HOWL_ALLOW_SESSION_PERSISTENCE") != "1" {
+		// Host benchmark runs skip session persistence. An isolated container
+		// sandbox (HOWL_ALLOW_SESSION_PERSISTENCE=1) keeps it: its
+		// CLAUDE_CONFIG_DIR is a throwaway dir, and the MaxTurns wrap-up's
+		// --resume only works if the session was persisted in that dir.
 		claudeArgs = append(claudeArgs, "--no-session-persistence")
 	}
 	if opts.Effort != "" {
@@ -1251,10 +1259,83 @@ func buildNativeClaudeEnv(environ []string) []string {
 	return out
 }
 
+// isDirectAnthropicMode reports whether the run should invoke the `claude`
+// CLI straight against the endpoint in ANTHROPIC_BASE_URL instead of routing
+// through the local CCR proxy. Both variables must be present: the flag alone
+// leaves the CLI pointing at the default Anthropic endpoint, and a base URL
+// alone is ordinary CCR setup. The flag counts as on only for 1, true or yes
+// (trimmed, case-insensitive). Key matching is case-insensitive, as Windows
+// environment keys are, and the last duplicate entry wins.
+func isDirectAnthropicMode(environ []string) bool {
+	flag, baseURL := "", ""
+	haveFlag, haveBaseURL := false, false
+	for _, kv := range environ {
+		if i := strings.Index(kv, "="); i > 0 {
+			if strings.EqualFold(kv[:i], "HOWL_DIRECT_ANTHROPIC") {
+				flag, haveFlag = kv[i+1:], true
+			} else if strings.EqualFold(kv[:i], "ANTHROPIC_BASE_URL") {
+				baseURL, haveBaseURL = kv[i+1:], true
+			}
+		}
+	}
+	if !haveFlag || !haveBaseURL {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(flag)) {
+	case "1", "true", "yes":
+		return strings.TrimSpace(baseURL) != ""
+	}
+	return false
+}
+
+// buildDirectAnthropicEnv returns a copy of environ for a direct-Anthropic
+// `claude` CLI run. CLAUDECODE is stripped (it marks a nested Claude Code
+// session the CLI must not see); everything else — the endpoint URL, any
+// caller-supplied credential, CLAUDE_CONFIG_DIR — is preserved. When neither
+// ANTHROPIC_API_KEY nor ANTHROPIC_AUTH_TOKEN carries a value, a placeholder
+// ANTHROPIC_API_KEY is injected (replacing any empty one) so the CLI skips its
+// interactive OAuth login against the custom endpoint. Key matching is
+// case-insensitive, and the input slice is never mutated.
+func buildDirectAnthropicEnv(environ []string) []string {
+	hasCredential := false
+	for _, kv := range environ {
+		if i := strings.Index(kv, "="); i > 0 {
+			key := kv[:i]
+			if (strings.EqualFold(key, "ANTHROPIC_API_KEY") || strings.EqualFold(key, "ANTHROPIC_AUTH_TOKEN")) &&
+				strings.TrimSpace(kv[i+1:]) != "" {
+				hasCredential = true
+			}
+		}
+	}
+	injectPlaceholder := !hasCredential
+	out := make([]string, 0, len(environ)+1)
+	for _, kv := range environ {
+		if i := strings.Index(kv, "="); i > 0 {
+			key := kv[:i]
+			if strings.EqualFold(key, "CLAUDECODE") {
+				continue
+			}
+			if injectPlaceholder && strings.EqualFold(key, "ANTHROPIC_API_KEY") {
+				// Drop the empty entry so the placeholder is the only key.
+				continue
+			}
+		}
+		out = append(out, kv)
+	}
+	if injectPlaceholder {
+		out = append(out, "ANTHROPIC_API_KEY=howl-direct-local")
+	}
+	return out
+}
+
 func invokeWorkerCLI(paths config.Paths, opts Options, resolvedModel, promptBody string, cliArgs []string, metaPath, eventsPath string, meta *Meta, state *streamState) int {
 	// Native Claude aliases run the real `claude` CLI directly: never the CCR
 	// wrapper, and never with CCR's proxy environment inherited.
 	nativeClaude := IsNativeClaudeModel(opts.Model) || IsNativeClaudeModel(resolvedModel)
+	// Direct-Anthropic mode runs the same `claude` CLI against the endpoint in
+	// ANTHROPIC_BASE_URL with no local CCR in the path; a native Claude alias
+	// always wins so plan billing keeps its own transport and env.
+	directAnthropic := !nativeClaude && isDirectAnthropicMode(os.Environ())
 	var binPath, cliModel string
 	if nativeClaude {
 		binPath = paths.ClaudeCmd
@@ -1269,6 +1350,15 @@ func invokeWorkerCLI(paths config.Paths, opts Options, resolvedModel, promptBody
 		if cliModel == "" {
 			cliModel = NativeClaudeCLIModel(resolvedModel)
 		}
+	} else if directAnthropic {
+		binPath = paths.ClaudeCmd
+		if binPath == "" {
+			errMsg := "claude CLI not found on PATH or in ~/.local/bin (required when HOWL_DIRECT_ANTHROPIC=1)."
+			_ = appendStderrEvent(eventsPath, errMsg)
+			fmt.Fprintln(os.Stderr, errMsg)
+			return 2
+		}
+		cliModel = resolvedModel
 	} else {
 		binPath = paths.CCRCmd
 		if binPath == "" {
@@ -1284,9 +1374,9 @@ func invokeWorkerCLI(paths config.Paths, opts Options, resolvedModel, promptBody
 	var cmd *exec.Cmd
 	if runtime.GOOS == "windows" {
 		lower := strings.ToLower(binPath)
-		// CCR ships as .cmd; a native claude install may be .cmd or .bat,
-		// both of which need cmd.exe to launch.
-		if strings.HasSuffix(lower, ".cmd") || (nativeClaude && strings.HasSuffix(lower, ".bat")) {
+		// CCR ships as .cmd; a claude install (native or direct-Anthropic)
+		// may be .cmd or .bat, both of which need cmd.exe to launch.
+		if strings.HasSuffix(lower, ".cmd") || ((nativeClaude || directAnthropic) && strings.HasSuffix(lower, ".bat")) {
 			cmd = exec.Command("cmd.exe", append([]string{"/c", binPath}, fullArgs...)...)
 		} else {
 			cmd = exec.Command(binPath, fullArgs...)
@@ -1296,6 +1386,8 @@ func invokeWorkerCLI(paths config.Paths, opts Options, resolvedModel, promptBody
 	}
 	if nativeClaude {
 		cmd.Env = buildNativeClaudeEnv(os.Environ())
+	} else if directAnthropic {
+		cmd.Env = buildDirectAnthropicEnv(os.Environ())
 	}
 	// The worker CLI is a console program: never let it flash a window when
 	// howl itself runs headless (no-op outside Windows).

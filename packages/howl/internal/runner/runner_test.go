@@ -2758,3 +2758,624 @@ func TestRunLocalBasaltSpilloverDisabledInFleetPolicy(t *testing.T) {
 		t.Error("the CCR wrapper must never be invoked when spillover is disabled")
 	}
 }
+
+func TestIsDirectAnthropicMode(t *testing.T) {
+	cases := []struct {
+		name    string
+		environ []string
+		want    bool
+	}{
+		{"the 1 flag with a base URL enables the mode", []string{"HOWL_DIRECT_ANTHROPIC=1", "ANTHROPIC_BASE_URL=http://127.0.0.1:19085"}, true},
+		{"true enables the mode", []string{"HOWL_DIRECT_ANTHROPIC=true", "ANTHROPIC_BASE_URL=http://127.0.0.1:19085"}, true},
+		{"yes enables the mode", []string{"HOWL_DIRECT_ANTHROPIC=yes", "ANTHROPIC_BASE_URL=http://127.0.0.1:19085"}, true},
+		{"the flag value is trimmed and case-insensitive", []string{"HOWL_DIRECT_ANTHROPIC= YES ", "ANTHROPIC_BASE_URL=http://127.0.0.1:19085"}, true},
+		{"mixed-case keys match on Windows", []string{"howl_direct_anthropic=1", "Anthropic_Base_Url=http://127.0.0.1:19085"}, true},
+		{"the last duplicate entry wins (enabled)", []string{"HOWL_DIRECT_ANTHROPIC=0", "HOWL_DIRECT_ANTHROPIC=1", "ANTHROPIC_BASE_URL=http://127.0.0.1:19085"}, true},
+		{"the last duplicate entry wins (disabled)", []string{"HOWL_DIRECT_ANTHROPIC=1", "HOWL_DIRECT_ANTHROPIC=0", "ANTHROPIC_BASE_URL=http://127.0.0.1:19085"}, false},
+		{"0 disables the mode", []string{"HOWL_DIRECT_ANTHROPIC=0", "ANTHROPIC_BASE_URL=http://127.0.0.1:19085"}, false},
+		{"an empty flag disables the mode", []string{"HOWL_DIRECT_ANTHROPIC=", "ANTHROPIC_BASE_URL=http://127.0.0.1:19085"}, false},
+		{"an unrelated flag value disables the mode", []string{"HOWL_DIRECT_ANTHROPIC=maybe", "ANTHROPIC_BASE_URL=http://127.0.0.1:19085"}, false},
+		{"a missing flag disables the mode", []string{"ANTHROPIC_BASE_URL=http://127.0.0.1:19085"}, false},
+		{"a missing base URL disables the mode", []string{"HOWL_DIRECT_ANTHROPIC=1"}, false},
+		{"an empty base URL disables the mode", []string{"HOWL_DIRECT_ANTHROPIC=1", "ANTHROPIC_BASE_URL="}, false},
+		{"a whitespace-only base URL disables the mode", []string{"HOWL_DIRECT_ANTHROPIC=1", "ANTHROPIC_BASE_URL=   "}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isDirectAnthropicMode(tc.environ); got != tc.want {
+				t.Errorf("isDirectAnthropicMode(%v) = %v, want %v", tc.environ, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestBuildDirectAnthropicEnv(t *testing.T) {
+	t.Run("strips CLAUDECODE and keeps the endpoint and credentials", func(t *testing.T) {
+		environ := []string{
+			"PATH=C:\\Windows\\system32",
+			"ANTHROPIC_BASE_URL=http://127.0.0.1:19085",
+			"ANTHROPIC_API_KEY=sk-test",
+			"CLAUDE_CONFIG_DIR=C:\\tmp\\cfg",
+			"CLAUDECODE=1",
+			"MY_APP_VALUE=keep-me",
+		}
+		got := buildDirectAnthropicEnv(environ)
+		for _, kv := range got {
+			if i := strings.Index(kv, "="); i > 0 && strings.EqualFold(kv[:i], "CLAUDECODE") {
+				t.Errorf("CLAUDECODE must be stripped for a direct-Anthropic run, got %q", kv)
+			}
+		}
+		for _, want := range []string{
+			"PATH=C:\\Windows\\system32",
+			"ANTHROPIC_BASE_URL=http://127.0.0.1:19085",
+			"ANTHROPIC_API_KEY=sk-test",
+			"CLAUDE_CONFIG_DIR=C:\\tmp\\cfg",
+			"MY_APP_VALUE=keep-me",
+		} {
+			if !contains(got, want) {
+				t.Errorf("expected %q to survive, got %v", want, got)
+			}
+		}
+		if contains(got, "ANTHROPIC_API_KEY=howl-direct-local") {
+			t.Errorf("the placeholder must not be injected when ANTHROPIC_API_KEY is set: %v", got)
+		}
+		// The input slice must never be mutated.
+		if !contains(environ, "CLAUDECODE=1") || !contains(environ, "ANTHROPIC_API_KEY=sk-test") {
+			t.Errorf("buildDirectAnthropicEnv must not mutate its input: %v", environ)
+		}
+	})
+
+	t.Run("a non-empty ANTHROPIC_AUTH_TOKEN suppresses the placeholder", func(t *testing.T) {
+		environ := []string{
+			"ANTHROPIC_BASE_URL=http://127.0.0.1:19085",
+			"ANTHROPIC_AUTH_TOKEN=endpoint-token",
+			"CLAUDECODE=1",
+		}
+		got := buildDirectAnthropicEnv(environ)
+		if !contains(got, "ANTHROPIC_AUTH_TOKEN=endpoint-token") {
+			t.Errorf("expected the auth token to survive: %v", got)
+		}
+		if contains(got, "ANTHROPIC_API_KEY=howl-direct-local") {
+			t.Errorf("expected no placeholder injection, got %v", got)
+		}
+		if contains(got, "CLAUDECODE=1") {
+			t.Errorf("CLAUDECODE must be stripped, got %v", got)
+		}
+	})
+
+	t.Run("injects the placeholder when no credential is set", func(t *testing.T) {
+		environ := []string{
+			"ANTHROPIC_BASE_URL=http://127.0.0.1:19085",
+			"CLAUDECODE=1",
+		}
+		got := buildDirectAnthropicEnv(environ)
+		if countOf(got, "ANTHROPIC_API_KEY=howl-direct-local") != 1 {
+			t.Errorf("expected exactly one placeholder injection, got %v", got)
+		}
+	})
+
+	t.Run("an empty credential becomes the placeholder without duplicating it", func(t *testing.T) {
+		environ := []string{
+			"ANTHROPIC_API_KEY=",
+			"ANTHROPIC_AUTH_TOKEN=   ",
+			"ANTHROPIC_BASE_URL=http://127.0.0.1:19085",
+		}
+		got := buildDirectAnthropicEnv(environ)
+		keys := 0
+		for _, kv := range got {
+			if i := strings.Index(kv, "="); i > 0 && strings.EqualFold(kv[:i], "ANTHROPIC_API_KEY") {
+				keys++
+				if kv != "ANTHROPIC_API_KEY=howl-direct-local" {
+					t.Errorf("expected the empty key to become the placeholder, got %q", kv)
+				}
+			}
+		}
+		if keys != 1 {
+			t.Errorf("expected exactly one ANTHROPIC_API_KEY entry, got %d: %v", keys, got)
+		}
+	})
+
+	t.Run("matches Windows mixed-case keys", func(t *testing.T) {
+		environ := []string{
+			"ClaudeCode=1",
+			"Anthropic_Base_Url=http://127.0.0.1:19085",
+			"anthropic_api_key=",
+		}
+		got := buildDirectAnthropicEnv(environ)
+		if !sameStrings(got, []string{
+			"Anthropic_Base_Url=http://127.0.0.1:19085",
+			"ANTHROPIC_API_KEY=howl-direct-local",
+		}) {
+			t.Errorf("unexpected env: %v", got)
+		}
+	})
+}
+
+// writeFakeDirectClaudeCLI writes a fake `claude` CLI for direct-Anthropic
+// runs: it records the argv and the Anthropic environment variables it
+// observed, then emits one stream-json result line. It returns the script
+// path and the record path.
+func writeFakeDirectClaudeCLI(t *testing.T, dir, resultLine string) (string, string) {
+	t.Helper()
+	recordPath := filepath.Join(dir, "fake-direct-claude-observed.txt")
+	if runtime.GOOS == "windows" {
+		p := filepath.Join(dir, "fake-direct-claude.cmd")
+		body := "@echo off\r\n" +
+			"echo ARGV:%* >> \"" + recordPath + "\"\r\n" +
+			"echo ENVBASE:[%ANTHROPIC_BASE_URL%] >> \"" + recordPath + "\"\r\n" +
+			"echo ENVCODE:[%CLAUDECODE%] >> \"" + recordPath + "\"\r\n" +
+			"echo ENVKEY:[%ANTHROPIC_API_KEY%] >> \"" + recordPath + "\"\r\n" +
+			"echo " + resultLine + "\r\n"
+		if err := os.WriteFile(p, []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return p, recordPath
+	}
+	p := filepath.Join(dir, "fake-direct-claude.sh")
+	body := "#!/bin/sh\n" +
+		"{\n" +
+		"printf 'ARGV:%s\\n' \"$*\"\n" +
+		"printf 'ENVBASE:[%s]\\n' \"$ANTHROPIC_BASE_URL\"\n" +
+		"printf 'ENVCODE:[%s]\\n' \"$CLAUDECODE\"\n" +
+		"printf 'ENVKEY:[%s]\\n' \"$ANTHROPIC_API_KEY\"\n" +
+		"} >> \"" + recordPath + "\"\n" +
+		"printf '%s\\n' '" + resultLine + "'\n"
+	if err := os.WriteFile(p, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return p, recordPath
+}
+
+// writeFakeTwoPhaseClaudeCLI writes a fake `claude` CLI whose first
+// invocation emits firstLine and every later invocation emits secondLine,
+// recording each invocation's argv. It returns the script path and the
+// record path.
+func writeFakeTwoPhaseClaudeCLI(t *testing.T, dir, firstLine, secondLine string) (string, string) {
+	t.Helper()
+	recordPath := filepath.Join(dir, "fake-twophase-claude-argv.txt")
+	markerPath := filepath.Join(dir, "fake-twophase-claude-first-done")
+	if runtime.GOOS == "windows" {
+		p := filepath.Join(dir, "fake-twophase-claude.cmd")
+		body := "@echo off\r\n" +
+			"echo ARGV:%* >> \"" + recordPath + "\"\r\n" +
+			"if exist \"" + markerPath + "\" goto second\r\n" +
+			"echo done>\"" + markerPath + "\"\r\n" +
+			"echo " + firstLine + "\r\n" +
+			"exit /b 0\r\n" +
+			":second\r\n" +
+			"echo " + secondLine + "\r\n" +
+			"exit /b 0\r\n"
+		if err := os.WriteFile(p, []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return p, recordPath
+	}
+	p := filepath.Join(dir, "fake-twophase-claude.sh")
+	body := "#!/bin/sh\n" +
+		"printf 'ARGV:%s\\n' \"$*\" >> \"" + recordPath + "\"\n" +
+		"if [ ! -f \"" + markerPath + "\" ]; then\n" +
+		"  : > \"" + markerPath + "\"\n" +
+		"  printf '%s\\n' '" + firstLine + "'\n" +
+		"else\n" +
+		"  printf '%s\\n' '" + secondLine + "'\n" +
+		"fi\n"
+	if err := os.WriteFile(p, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return p, recordPath
+}
+
+// writeDirectRecordingCCR writes a fake CCR wrapper that records its own invocation
+// and then emits one successful stream-json result line, so a test can prove
+// the CCR path ran. It returns the wrapper path and the marker path.
+func writeDirectRecordingCCR(t *testing.T, dir string) (string, string) {
+	t.Helper()
+	marker := filepath.Join(dir, "recording-ccr-was-called.txt")
+	line := `{"type":"result","subtype":"success","session_id":"sess-ccr-fallback","result":"ok","num_turns":1,"duration_ms":10,"usage":{"input_tokens":1,"output_tokens":1}}`
+	if runtime.GOOS == "windows" {
+		p := filepath.Join(dir, "recording-ccr.cmd")
+		body := "@echo off\r\necho CCR was called >> \"" + marker + "\"\r\necho " + line + "\r\n"
+		if err := os.WriteFile(p, []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return p, marker
+	}
+	p := filepath.Join(dir, "recording-ccr.sh")
+	body := "#!/bin/sh\necho CCR was called >> \"" + marker + "\"\nprintf '%s\\n' '" + line + "'\n"
+	if err := os.WriteFile(p, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return p, marker
+}
+
+// writePoisonClaude writes a fake `claude` CLI that records its own invocation
+// and exits non-zero, so a test can prove a CCR-mode run never touches claude.
+// It returns the script path and the marker path.
+func writePoisonClaude(t *testing.T, dir string) (string, string) {
+	t.Helper()
+	marker := filepath.Join(dir, "poison-claude-was-called.txt")
+	if runtime.GOOS == "windows" {
+		p := filepath.Join(dir, "poison-claude.cmd")
+		body := "@echo off\r\necho claude was called >> \"" + marker + "\"\r\nexit /b 1\r\n"
+		if err := os.WriteFile(p, []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return p, marker
+	}
+	p := filepath.Join(dir, "poison-claude.sh")
+	body := "#!/bin/sh\necho claude was called >> \"" + marker + "\"\nexit 1\n"
+	if err := os.WriteFile(p, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return p, marker
+}
+
+func TestRunDirectAnthropicMode(t *testing.T) {
+	t.Run("direct_anthropic_runs_claude_against_the_endpoint_and_never_touches_CCR", func(t *testing.T) {
+		// Simulate dispatching from inside a CCR / Claude Code session: the
+		// nested-session marker must not reach claude, and the empty
+		// credentials must become the placeholder key.
+		t.Setenv("HOWL_DIRECT_ANTHROPIC", "1")
+		t.Setenv("ANTHROPIC_BASE_URL", "http://127.0.0.1:19085")
+		t.Setenv("CLAUDECODE", "1")
+		t.Setenv("ANTHROPIC_API_KEY", "")
+		t.Setenv("ANTHROPIC_AUTH_TOKEN", "")
+
+		tmp, runsDir, cfgPath := newNativeClaudeRunEnv(t)
+		fakeClaude, recordPath := writeFakeDirectClaudeCLI(t, tmp, `{"type":"result","subtype":"success","session_id":"sess-direct-test","result":"ok","num_turns":1,"duration_ms":10,"usage":{"input_tokens":1,"output_tokens":1}}`)
+		poisonCCR, ccrMarker := writePoisonCCR(t, tmp)
+
+		res, err := Run(Options{
+			Model:          "local-basalt",
+			Task:           "Summarize the diff",
+			Cwd:            tmp,
+			RunID:          "run-direct-anthropic",
+			Role:           "pup",
+			PermissionMode: "acceptEdits",
+			RunsDir:        runsDir,
+			WolfedenCfg:    cfgPath,
+			ClaudeBinary:   fakeClaude,
+			CCRBinary:      poisonCCR,
+		})
+		if err != nil {
+			t.Fatalf("Run failed: %v", err)
+		}
+		if res.ExitCode != 0 {
+			t.Fatalf("expected exit code 0, got %d", res.ExitCode)
+		}
+		if res.OutputText != "ok" {
+			t.Errorf("OutputText = %q, want %q", res.OutputText, "ok")
+		}
+
+		raw, err := os.ReadFile(recordPath)
+		if err != nil {
+			t.Fatalf("the fake claude CLI never recorded its observation: %v", err)
+		}
+		observed := string(raw)
+		var argv []string
+		envObserved := map[string]string{}
+		for _, line := range strings.Split(observed, "\n") {
+			trimmed := strings.TrimSpace(line)
+			if rest, ok := strings.CutPrefix(trimmed, "ARGV:"); ok {
+				argv = strings.Fields(rest)
+			}
+			for _, key := range []string{"ENVBASE", "ENVCODE", "ENVKEY"} {
+				if rest, ok := strings.CutPrefix(trimmed, key+":"); ok {
+					envObserved[key] = strings.TrimSpace(rest)
+				}
+			}
+		}
+		if len(argv) == 0 {
+			t.Fatalf("the fake claude CLI recorded no ARGV line: %s", observed)
+		}
+		// The resolved route reaches claude as its --model value, alongside
+		// the headless flags and the default allowed-tool list.
+		if !argValueEquals(argv, "--model", "basalt/qwen4-35b-a3b") {
+			t.Errorf("expected --model basalt/qwen4-35b-a3b to reach the claude CLI: %v", argv)
+		}
+		if !contains(argv, "-p") || !contains(argv, "--verbose") || !argValueEquals(argv, "--output-format", "stream-json") {
+			t.Errorf("expected the headless stream flags: %v", argv)
+		}
+		if i := firstIndex(argv, "--allowedTools"); i < 0 || i+1 >= len(argv) || !strings.Contains(argv[i+1], "Read") {
+			t.Errorf("expected --allowedTools with the default tool list: %v", argv)
+		}
+
+		if envObserved["ENVBASE"] != "[http://127.0.0.1:19085]" {
+			t.Errorf("ANTHROPIC_BASE_URL must be forwarded to claude, got %q", envObserved["ENVBASE"])
+		}
+		if envObserved["ENVCODE"] != "[]" {
+			t.Errorf("CLAUDECODE must be stripped, got %q", envObserved["ENVCODE"])
+		}
+		if envObserved["ENVKEY"] != "[howl-direct-local]" {
+			t.Errorf("expected the placeholder ANTHROPIC_API_KEY, got %q", envObserved["ENVKEY"])
+		}
+
+		if _, err := os.Stat(ccrMarker); err == nil {
+			t.Fatal("the CCR wrapper was invoked in direct-Anthropic mode")
+		}
+
+		loaded := readMeta(t, res.MetaPath)
+		if loaded.Transport != "direct_anthropic" {
+			t.Errorf("transport = %q, want %q", loaded.Transport, "direct_anthropic")
+		}
+		if loaded.Status != "done" {
+			t.Errorf("status = %q, want %q", loaded.Status, "done")
+		}
+		if got := usageInt(loaded.Usage, "input_tokens"); got != 1 {
+			t.Errorf("usage input_tokens = %d, want 1", got)
+		}
+		if got := usageInt(loaded.Usage, "output_tokens"); got != 1 {
+			t.Errorf("usage output_tokens = %d, want 1", got)
+		}
+	})
+
+	t.Run("STATUS: BLOCKED in the final report stamps meta.status blocked", func(t *testing.T) {
+		t.Setenv("HOWL_DIRECT_ANTHROPIC", "1")
+		t.Setenv("ANTHROPIC_BASE_URL", "http://127.0.0.1:19085")
+
+		tmp, runsDir, cfgPath := newNativeClaudeRunEnv(t)
+		blockedLine := `{"type":"result","subtype":"success","session_id":"sess-direct-blocked","result":"STATUS: BLOCKED\n1. Done so far: x\n2. Blocker: y","num_turns":3,"duration_ms":100,"usage":{"input_tokens":5,"output_tokens":5}}`
+		fakeClaude, _ := writeFakeDirectClaudeCLI(t, tmp, blockedLine)
+		poisonCCR, ccrMarker := writePoisonCCR(t, tmp)
+
+		res, err := Run(Options{
+			Model:          "local-basalt",
+			Task:           "Investigate the failure",
+			Cwd:            tmp,
+			RunID:          "run-direct-blocked",
+			Role:           "pup",
+			PermissionMode: "acceptEdits",
+			RunsDir:        runsDir,
+			WolfedenCfg:    cfgPath,
+			ClaudeBinary:   fakeClaude,
+			CCRBinary:      poisonCCR,
+		})
+		if err != nil {
+			t.Fatalf("Run failed: %v", err)
+		}
+		if res.ExitCode != 0 {
+			t.Fatalf("expected exit code 0, got %d", res.ExitCode)
+		}
+		if !strings.Contains(res.OutputText, "STATUS: BLOCKED") {
+			t.Errorf("OutputText = %q, want it to carry the blocked report", res.OutputText)
+		}
+
+		loaded := readMeta(t, res.MetaPath)
+		if loaded.Status != "blocked" {
+			t.Errorf("status = %q, want %q", loaded.Status, "blocked")
+		}
+		if loaded.BlockerSummary == "" {
+			t.Errorf("expected a blocker summary lifted from the report, got %q", loaded.BlockerSummary)
+		}
+		if _, err := os.Stat(ccrMarker); err == nil {
+			t.Fatal("the CCR wrapper was invoked in direct-Anthropic mode")
+		}
+	})
+
+	// The subtest name avoids spaces so the fake .cmd path needs no cmd.exe
+	// quoting: the wrap-up's empty --tools argument must tokenize normally.
+	t.Run("max_turns_wrap_up_keeps_session_persistence", func(t *testing.T) {
+		t.Setenv("HOWL_DIRECT_ANTHROPIC", "1")
+		t.Setenv("ANTHROPIC_BASE_URL", "http://127.0.0.1:19085")
+		t.Setenv("WOLFEPACK_BENCHMARK_MODE", "1")
+		t.Setenv("HOWL_ALLOW_SESSION_PERSISTENCE", "1")
+
+		tmp, runsDir, cfgPath := newNativeClaudeRunEnv(t)
+		maxTurnsLine := `{"type":"result","subtype":"error_max_turns","session_id":"sess-direct-maxturns","result":"","num_turns":30,"duration_ms":600000,"usage":{"input_tokens":1000,"output_tokens":100}}`
+		wrapUpLine := `{"type":"result","subtype":"success","session_id":"sess-direct-maxturns","result":"Wrap-up summary: the report is done.","num_turns":1,"duration_ms":5000,"usage":{"input_tokens":50,"output_tokens":20}}`
+		fakeClaude, recordPath := writeFakeTwoPhaseClaudeCLI(t, tmp, maxTurnsLine, wrapUpLine)
+		poisonCCR, ccrMarker := writePoisonCCR(t, tmp)
+
+		res, err := Run(Options{
+			Model:            "local-basalt",
+			Task:             "Long task",
+			Cwd:              tmp,
+			RunID:            "run-direct-maxturns",
+			Role:             "pup",
+			PermissionMode:   "acceptEdits",
+			MaxTurns:         2,
+			MaxTurnsExplicit: true,
+			RunsDir:          runsDir,
+			WolfedenCfg:      cfgPath,
+			ClaudeBinary:     fakeClaude,
+			CCRBinary:        poisonCCR,
+		})
+		if err != nil {
+			t.Fatalf("Run failed: %v", err)
+		}
+		if res.ExitCode != 0 {
+			t.Fatalf("expected exit code 0, got %d", res.ExitCode)
+		}
+
+		raw, err := os.ReadFile(recordPath)
+		if err != nil {
+			t.Fatalf("the fake claude CLI never recorded its argv: %v", err)
+		}
+		var argvs [][]string
+		for _, line := range strings.Split(string(raw), "\n") {
+			if rest, ok := strings.CutPrefix(strings.TrimSpace(line), "ARGV:"); ok {
+				argvs = append(argvs, strings.Fields(rest))
+			}
+		}
+		if len(argvs) != 2 {
+			t.Fatalf("expected two invocations (main + wrap-up), got %d: %s", len(argvs), raw)
+		}
+		// HOWL_ALLOW_SESSION_PERSISTENCE=1 keeps session persistence on in
+		// benchmark mode, so the wrap-up can --resume the session.
+		if contains(argvs[0], "--no-session-persistence") {
+			t.Errorf("HOWL_ALLOW_SESSION_PERSISTENCE=1 must keep session persistence in benchmark mode: %v", argvs[0])
+		}
+		if !argValueEquals(argvs[0], "--max-turns", "2") {
+			t.Errorf("expected the explicit --max-turns 2 on the main invocation: %v", argvs[0])
+		}
+		if !argValueEquals(argvs[1], "--resume", "sess-direct-maxturns") {
+			t.Errorf("expected the wrap-up to resume the session: %v", argvs[1])
+		}
+		if !contains(argvs[1], "--tools") {
+			t.Errorf("expected the wrap-up to disable tools: %v", argvs[1])
+		}
+		if !argValueEquals(argvs[1], "--max-turns", "1") {
+			t.Errorf("expected the wrap-up to spend exactly one turn: %v", argvs[1])
+		}
+
+		loaded := readMeta(t, res.MetaPath)
+		if loaded.Status != "partial" {
+			t.Errorf("status = %q, want %q", loaded.Status, "partial")
+		}
+		if !loaded.HitMaxTurns {
+			t.Errorf("hit_max_turns must be true after a MaxTurns wrap-up")
+		}
+		if _, err := os.Stat(ccrMarker); err == nil {
+			t.Fatal("the CCR wrapper was invoked in direct-Anthropic mode")
+		}
+	})
+
+	t.Run("falls back to CCR when the base URL is missing", func(t *testing.T) {
+		t.Setenv("HOWL_DIRECT_ANTHROPIC", "1")
+		t.Setenv("ANTHROPIC_BASE_URL", "")
+
+		tmp, runsDir, cfgPath := newNativeClaudeRunEnv(t)
+		fakeCCR, ccrMarker := writeDirectRecordingCCR(t, tmp)
+		poisonClaude, claudeMarker := writePoisonClaude(t, tmp)
+
+		res, err := Run(Options{
+			Model:          "local-basalt",
+			Task:           "Smoke task",
+			Cwd:            tmp,
+			RunID:          "run-ccr-fallback",
+			Role:           "pup",
+			PermissionMode: "acceptEdits",
+			RunsDir:        runsDir,
+			WolfedenCfg:    cfgPath,
+			ClaudeBinary:   poisonClaude,
+			CCRBinary:      fakeCCR,
+		})
+		if err != nil {
+			t.Fatalf("Run failed: %v", err)
+		}
+		if res.ExitCode != 0 {
+			t.Fatalf("expected exit code 0, got %d", res.ExitCode)
+		}
+		if res.OutputText != "ok" {
+			t.Errorf("OutputText = %q, want %q", res.OutputText, "ok")
+		}
+		if _, err := os.Stat(ccrMarker); err != nil {
+			t.Errorf("expected the CCR wrapper to run without a base URL: %v", err)
+		}
+		if _, err := os.Stat(claudeMarker); err == nil {
+			t.Error("the claude CLI must not run in CCR mode")
+		}
+	})
+
+	t.Run("a native Claude model keeps the native path in direct mode", func(t *testing.T) {
+		t.Setenv("HOWL_DIRECT_ANTHROPIC", "1")
+		t.Setenv("ANTHROPIC_BASE_URL", "http://127.0.0.1:19085")
+		t.Setenv("CLAUDECODE", "1")
+		t.Setenv("ANTHROPIC_AUTH_TOKEN", "ccr-dummy")
+		t.Setenv("ANTHROPIC_API_KEY", "")
+
+		tmp, runsDir, cfgPath := newNativeClaudeRunEnv(t)
+		fakeClaude, recordPath := writeFakeClaudeCLI(t, tmp)
+		poisonCCR, ccrMarker := writePoisonCCR(t, tmp)
+
+		res, err := Run(Options{
+			Model:          "claude-opus",
+			Task:           "Review diff",
+			Cwd:            tmp,
+			RunID:          "run-direct-native-wins",
+			Role:           "reviewer",
+			PermissionMode: "plan",
+			RunsDir:        runsDir,
+			WolfedenCfg:    cfgPath,
+			ClaudeBinary:   fakeClaude,
+			CCRBinary:      poisonCCR,
+		})
+		if err != nil {
+			t.Fatalf("Run failed: %v", err)
+		}
+
+		raw, err := os.ReadFile(recordPath)
+		if err != nil {
+			t.Fatalf("the fake claude CLI never recorded its observation: %v", err)
+		}
+		observed := string(raw)
+		var argv []string
+		for _, line := range strings.Split(observed, "\n") {
+			if rest, ok := strings.CutPrefix(strings.TrimSpace(line), "ARGV:"); ok {
+				argv = strings.Fields(rest)
+			}
+		}
+		if len(argv) == 0 {
+			t.Fatalf("the fake claude CLI recorded no ARGV line: %s", observed)
+		}
+		if !argValueEquals(argv, "--model", "opus") {
+			t.Errorf("expected --model opus on the native path: %v", argv)
+		}
+		// The native env builder strips the direct endpoint and the
+		// nested-session marker exactly as it strips CCR's proxy vars.
+		for _, key := range []string{"ENVBASE", "ENVCODE", "ENVTOKEN"} {
+			found := false
+			for _, line := range strings.Split(observed, "\n") {
+				if rest, ok := strings.CutPrefix(strings.TrimSpace(line), key+":"); ok {
+					found = true
+					if strings.TrimSpace(rest) != "[]" {
+						t.Errorf("%s must reach the native CLI empty, got %q", key, strings.TrimSpace(rest))
+					}
+				}
+			}
+			if !found {
+				t.Errorf("the fake claude CLI never recorded %s: %s", key, observed)
+			}
+		}
+		if _, err := os.Stat(ccrMarker); err == nil {
+			t.Fatal("the CCR wrapper was invoked for a native Claude model")
+		}
+
+		loaded := readMeta(t, res.MetaPath)
+		if loaded.Transport != "claude_cli" {
+			t.Errorf("transport = %q, want %q (a native Claude alias wins over direct mode)", loaded.Transport, "claude_cli")
+		}
+	})
+
+	t.Run("missing claude CLI fails cleanly with exit code 2", func(t *testing.T) {
+		t.Setenv("HOWL_DIRECT_ANTHROPIC", "1")
+		t.Setenv("ANTHROPIC_BASE_URL", "http://127.0.0.1:19085")
+		// Make the claude binary unfindable: empty PATH, and a home with no
+		// ~/.local/bin install.
+		t.Setenv("PATH", "")
+		tmp, runsDir, cfgPath := newNativeClaudeRunEnv(t)
+		missingHome := filepath.Join(tmp, "no-home")
+		t.Setenv("HOME", missingHome)
+		t.Setenv("USERPROFILE", missingHome)
+
+		res, err := Run(Options{
+			Model:          "local-basalt",
+			Task:           "Smoke task",
+			Cwd:            tmp,
+			RunID:          "run-direct-missing-claude",
+			Role:           "pup",
+			PermissionMode: "acceptEdits",
+			RunsDir:        runsDir,
+			WolfedenCfg:    cfgPath,
+			// No ClaudeBinary: ResolvePaths must find nothing. The nonexistent
+			// CCR path keeps the test hermetic if the branch were ever wrong.
+			CCRBinary: filepath.Join(tmp, "no-such-ccr.cmd"),
+		})
+		if err == nil {
+			t.Fatal("expected Run to fail when the claude CLI is missing in direct-Anthropic mode")
+		}
+		if res.ExitCode != 2 {
+			t.Errorf("expected exit code 2, got %d", res.ExitCode)
+		}
+		events, err := os.ReadFile(res.EventsPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(events), "claude CLI not found on PATH or in ~/.local/bin (required when HOWL_DIRECT_ANTHROPIC=1)") {
+			t.Errorf("events must record the direct-mode claude-not-found error: %s", events)
+		}
+		if strings.Contains(string(events), "CCR wrapper not found") {
+			t.Errorf("the CCR branch must not run in direct-Anthropic mode: %s", events)
+		}
+	})
+}

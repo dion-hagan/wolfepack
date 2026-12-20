@@ -36,7 +36,6 @@ import io
 import json
 import os
 import pathlib
-import re
 import subprocess
 import sys
 import tempfile
@@ -77,14 +76,14 @@ RELEASE_NEXT_VERSION = "1.2.4"
 DATASET = "frontier-harness-eval/frontier-harness-eval"
 AGENT_IMPORT_PATH = "benchmarks.frontier_harness.howl_harbor_agent:HowlHarborAgent"
 PINNED_IDS = [
-    "terminal-bench/distributed-dedup",
-    "terminal-bench/rs-archive-clone",
-    "terminal-bench/telecom-entity-resolution",
-    "terminal-bench/ontology-kg-querying",
     "terminal-bench/batched-eval-parity",
-    "terminal-bench/ks-solver-cpp",
-    "terminal-bench/data-anonymization",
-    "terminal-bench/retro-console-soc",
+    "terminal-bench/ontology-kg-querying",
+    "terminal-bench/wal-recovery-ordering",
+    "terminal-bench/sqlite-db-truncate",
+    "terminal-bench/fix-code-vulnerability",
+    "terminal-bench/mvcc-lsm-compaction",
+    "terminal-bench/bun-sourcemap-leak",
+    "terminal-bench/session-window-debug",
 ]
 STARTER_TASK_IDS = [
     "01-bugfix-python",

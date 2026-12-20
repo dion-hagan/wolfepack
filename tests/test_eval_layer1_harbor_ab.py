@@ -30,7 +30,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import hashlib
 import importlib.util
 import io
 import json
@@ -38,10 +37,15 @@ import math
 import os
 import pathlib
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
+import types
 import unittest
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
 # Standalone-run bootstrap: activate the shared sandbox before importing repo code.
@@ -50,7 +54,6 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 from tests._isolation import (  # noqa: E402
     REAL_HOME,
-    get_sandbox_root,
     install_test_sandbox,
     is_under_live_home_state,
 )
@@ -83,14 +86,14 @@ BENCH = _load_module("layer1_benchmark_under_test", BENCHMARK_SCRIPT_PATH)
 
 EXPECTED_FHE_DATASET = "frontier-harness-eval/frontier-harness-eval"
 EXPECTED_FHE_IDS = [
-    "terminal-bench/distributed-dedup",
-    "terminal-bench/rs-archive-clone",
-    "terminal-bench/telecom-entity-resolution",
-    "terminal-bench/ontology-kg-querying",
     "terminal-bench/batched-eval-parity",
-    "terminal-bench/ks-solver-cpp",
-    "terminal-bench/data-anonymization",
-    "terminal-bench/retro-console-soc",
+    "terminal-bench/ontology-kg-querying",
+    "terminal-bench/wal-recovery-ordering",
+    "terminal-bench/sqlite-db-truncate",
+    "terminal-bench/fix-code-vulnerability",
+    "terminal-bench/mvcc-lsm-compaction",
+    "terminal-bench/bun-sourcemap-leak",
+    "terminal-bench/session-window-debug",
 ]
 EXPECTED_TB21_DATASET = "NovitaAI/tb21-code-debug"
 EXPECTED_TB21_IDS = [
@@ -278,7 +281,7 @@ class TestHarbor030PreflightAndArgv(unittest.TestCase):
         self.assertNotIn("--agent-import-path", fhe_line)
         self.assertNotIn("--task-id", fhe_line)
         self.assertEqual(fhe_line.count("--include-task-name"), 5)
-        self.assertIn("terminal-bench/distributed-dedup", fhe_line)
+        self.assertIn("terminal-bench/batched-eval-parity", fhe_line)
 
         out_tb21 = io.StringIO()
         with contextlib.redirect_stdout(out_tb21):
@@ -1785,6 +1788,1065 @@ class TestAbEndToEndAndRule7(_SpecSchemaAssertions, unittest.TestCase):
         self.assertFalse(result["summary"]["passed"])
         # The seeded file really changed inside the throwaway home.
         self.assertIn("leaked", leaked_file.read_text(encoding="utf-8"))
+
+
+# ---------------------------------------------------------------------------
+# 7. Managed host relay (Basalt + CCR), stdlib-only and ephemeral
+# ---------------------------------------------------------------------------
+
+
+class _RecordingUpstream(BaseHTTPRequestHandler):
+    """Fake Basalt / CCR upstream: records the headers it actually received."""
+
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *args):  # noqa: D102 - silence the access log
+        pass
+
+    def _record(self) -> None:
+        self.server.seen.append(  # type: ignore[attr-defined]
+            {
+                "path": self.path,
+                "method": self.command,
+                "host": self.headers.get("Host"),
+                "x_api_key": self.headers.get("x-api-key"),
+                "authorization": self.headers.get("Authorization"),
+            }
+        )
+
+    def _read_body(self) -> bytes:
+        raw = self.headers.get("Content-Length")
+        if raw is None:
+            return b""
+        try:
+            length = int(str(raw).strip())
+        except (TypeError, ValueError):
+            return b""
+        return self.rfile.read(length) if length > 0 else b""
+
+    def _respond(self) -> None:
+        self._record()
+        self._read_body()
+        sse = getattr(self.server, "sse_body", None)
+        if sse is not None and self.path.startswith("/v1/messages"):
+            payload = sse.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            self.wfile.flush()
+            return
+        payload = json.dumps(getattr(self.server, "json_body", {})).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+        self.wfile.flush()
+
+    do_GET = _respond
+    do_POST = _respond
+
+
+class _FakeUpstreamServer(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def __init__(self, json_body=None, sse_body=None):
+        self.json_body = json_body
+        self.sse_body = sse_body
+        self.seen: list[dict] = []
+        super().__init__(("127.0.0.1", 0), _RecordingUpstream)
+
+
+@contextlib.contextmanager
+def _serve_upstream(**kwargs):
+    server = _FakeUpstreamServer(**kwargs)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield server
+    finally:
+        with contextlib.suppress(Exception):
+            server.shutdown()
+        with contextlib.suppress(Exception):
+            server.server_close()
+        with contextlib.suppress(Exception):
+            thread.join(timeout=5)
+
+
+class TestManagedHostRelay(unittest.TestCase):
+    """The relay rewrites ``Host`` and injects CCR's token on the host side."""
+
+    def test_relay_rewrites_host_injects_secret_and_streams_sse(self):
+        with _serve_upstream(json_body={"models": ["qwen4"]}) as basalt, _serve_upstream(
+            json_body={"models": ["antigravity-pro"]},
+            sse_body=(
+                'data: {"type":"content_block_delta","delta":{"text":"he"}}\n\n'
+                'data: {"type":"content_block_delta","delta":{"text":"llo"}}\n\n'
+                'data: [DONE]\n\n'
+            ),
+        ) as ccr:
+            basalt_port = basalt.server_address[1]
+            relay = HARBOR.ManagedHostRelay(
+                bind_host="127.0.0.1",
+                basalt_upstream=("127.0.0.1", basalt_port),
+                ccr_upstream=("127.0.0.1", ccr.server_address[1]),
+                ccr_auth_token="secret-host-token",
+            )
+            with relay as active:
+                self.assertTrue(active.running)
+
+                # Basalt: the container's bogus Host is replaced by the upstream.
+                request = urllib.request.Request(
+                    active.basalt_local_url + "/v1/models",
+                    headers={"Host": "host.docker.internal:9999"},
+                )
+                with urllib.request.urlopen(request, timeout=10) as response:
+                    self.assertEqual(response.status, 200)
+                    self.assertEqual(
+                        json.loads(response.read().decode("utf-8")),
+                        {"models": ["qwen4"]},
+                    )
+
+                # CCR models: the container's dummy key is swapped for the secret.
+                request = urllib.request.Request(
+                    active.ccr_local_url + "/v1/models",
+                    headers={"x-api-key": "dummy-container-key"},
+                )
+                with urllib.request.urlopen(request, timeout=10) as response:
+                    self.assertEqual(response.status, 200)
+
+                # CCR messages: every SSE chunk arrives intact.
+                request = urllib.request.Request(
+                    active.ccr_local_url + "/v1/messages",
+                    data=json.dumps({"model": "x", "messages": []}).encode("utf-8"),
+                    headers={
+                        "Content-Type": "application/json",
+                        "x-api-key": "dummy-container-key",
+                    },
+                    method="POST",
+                )
+                with urllib.request.urlopen(request, timeout=10) as response:
+                    stream = response.read().decode("utf-8")
+
+                self.assertGreaterEqual(active.basalt_requests, 1)
+                self.assertGreaterEqual(active.ccr_requests, 2)
+            # __exit__ always tears both servers down (Standing Rule #7).
+            self.assertFalse(relay.running)
+            self.assertIsNone(relay.basalt_port)
+            self.assertIsNone(relay.ccr_port)
+
+        self.assertEqual(
+            basalt.seen[0]["host"], f"127.0.0.1:{basalt_port}"
+        )
+        self.assertNotEqual(basalt.seen[0]["host"], "host.docker.internal:9999")
+        # The container's dummy key never reaches CCR; the secret replaces it.
+        self.assertNotIn("dummy-container-key", json.dumps(ccr.seen))
+        for entry in ccr.seen:
+            self.assertEqual(entry["x_api_key"], "secret-host-token")
+            self.assertEqual(entry["authorization"], "Bearer secret-host-token")
+        self.assertIn("data: ", stream)
+        self.assertEqual(stream.count("data:"), 3)
+        self.assertIn('"text":"he"', stream)
+        self.assertIn('"text":"llo"', stream)
+        self.assertIn("[DONE]", stream)
+
+    def test_relay_peer_filter_allows_loopback_and_private_and_rejects_public(self):
+        for allowed in (
+            "127.0.0.1",
+            "::1",
+            "::ffff:127.0.0.1",
+            "172.17.0.2",
+            "192.168.65.2",
+            "10.0.0.5",
+        ):
+            self.assertTrue(
+                HARBOR._is_allowed_relay_peer(allowed), f"should allow {allowed}"
+            )
+        for denied in ("8.8.8.8", "1.1.1.1", "203.0.113.10", "", None, "not-an-ip"):
+            self.assertFalse(
+                HARBOR._is_allowed_relay_peer(denied), f"should reject {denied!r}"
+            )
+
+
+# ---------------------------------------------------------------------------
+# 8. Container ``claude`` CLI bootstrap (Harbor 0.30.0 ExecResult shapes)
+# ---------------------------------------------------------------------------
+
+
+class _Harbor030ExecResult:
+    """Harbor 0.30.0's ``ExecResult``: the field is ``return_code``."""
+
+    def __init__(self, return_code: int = 0, stdout: str = "", stderr: str = ""):
+        self.return_code = return_code
+        self.stdout = stdout
+        self.stderr = stderr
+
+
+class _FakeClaudeEnv:
+    """Sync container env that answers the probe and the installer separately."""
+
+    def __init__(self, probe, install):
+        self.probe = probe
+        self.install = install
+        self.exec_calls: list[str] = []
+
+    def exec(self, command: str):
+        self.exec_calls.append(command)
+        if "bootstrap.sh" in command:
+            return self.install
+        return self.probe
+
+
+class _FakeClaudeAsyncEnv(_FakeClaudeEnv):
+    async def exec(self, command: str):  # type: ignore[override]
+        return super().exec(command)
+
+
+class TestClaudeCliContainerBootstrap(unittest.TestCase):
+    def test_preinstalled_claude_is_reused(self):
+        env = _FakeClaudeEnv(
+            probe=_FakeExecResult(0, "/usr/local/bin/claude\n", ""),
+            install=_FakeExecResult(0, "installed\n", ""),
+        )
+        result = HARBOR.ensure_claude_cli_in_environment(env)
+        self.assertTrue(result["ok"])
+        self.assertFalse(result["installed"])
+        self.assertEqual(result["mode"], "preinstalled")
+        self.assertEqual(result["claude_path"], "/usr/local/bin/claude")
+        self.assertIsNone(result["error"])
+        # The installer must not run when claude is already present.
+        self.assertFalse(any("bootstrap.sh" in c for c in env.exec_calls))
+
+    def test_missing_claude_is_installed_from_anthropic_bootstrap(self):
+        env = _FakeClaudeEnv(
+            probe=_FakeExecResult(1, "", "not found\n"),
+            install=_Harbor030ExecResult(0, "claude --version\n", ""),
+        )
+        result = HARBOR.ensure_claude_cli_in_environment(env)
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["installed"])
+        self.assertEqual(result["mode"], "installed")
+        self.assertEqual(result["claude_path"], "claude")
+        install_calls = [c for c in env.exec_calls if "bootstrap.sh" in c]
+        self.assertEqual(len(install_calls), 1)
+        self.assertIn(
+            "downloads.claude.ai/claude-code-releases/bootstrap.sh", install_calls[0]
+        )
+
+    def test_install_failure_is_reported_never_raised(self):
+        env = _FakeClaudeEnv(
+            probe=_FakeExecResult(1, "", ""),
+            install=_Harbor030ExecResult(1, "", "curl: not found\n"),
+        )
+        try:
+            result = HARBOR.ensure_claude_cli_in_environment(env)
+        except Exception as exc:  # noqa: BLE001 - the contract is "never raises"
+            self.fail(f"ensure_claude_cli_in_environment raised: {exc!r}")
+        self.assertFalse(result["ok"])
+        self.assertFalse(result["installed"])
+        self.assertEqual(result["mode"], "install-failed")
+        self.assertIsNone(result["claude_path"])
+        self.assertIn("exit code 1", result["error"])
+
+    def test_async_variants_mirror_the_sync_behaviour(self):
+        preinstalled = _FakeClaudeAsyncEnv(
+            probe=_FakeExecResult(0, "/usr/local/bin/claude\n", ""),
+            install=_FakeExecResult(0, "", ""),
+        )
+        result = asyncio.run(
+            HARBOR.ensure_claude_cli_in_environment_async(preinstalled)
+        )
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["mode"], "preinstalled")
+
+        installed = _FakeClaudeAsyncEnv(
+            probe=_FakeExecResult(1, "", ""),
+            install=_Harbor030ExecResult(0, "", ""),
+        )
+        result = asyncio.run(HARBOR.ensure_claude_cli_in_environment_async(installed))
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["installed"])
+        self.assertEqual(result["mode"], "installed")
+
+        failed = _FakeClaudeAsyncEnv(
+            probe=_FakeExecResult(1, "", ""),
+            install=_Harbor030ExecResult(1, "", "boom\n"),
+        )
+        result = asyncio.run(HARBOR.ensure_claude_cli_in_environment_async(failed))
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["mode"], "install-failed")
+
+    def test_exec_result_parts_reads_harbor_030_return_code(self):
+        code, stdout, stderr = HARBOR._exec_result_parts(
+            _Harbor030ExecResult(42, "out", "err")
+        )
+        self.assertEqual(code, 42)
+        self.assertEqual(stdout, "out")
+        self.assertEqual(stderr, "err")
+
+
+# ---------------------------------------------------------------------------
+# 9. Local-first -> cloud escalation, live in one container
+# ---------------------------------------------------------------------------
+
+
+def _phase_meta(
+    status,
+    *,
+    model="basalt/qwen4-35b-a3b",
+    turns=5,
+    input_tokens=1000,
+    output_tokens=200,
+    cache_read=100,
+    cache_creation=50,
+    cost=0.0,
+    blocker=None,
+):
+    """A howl ``<run_id>.meta.json`` body, in the shape ``_meta_telemetry`` reads."""
+    meta = {
+        "status": status,
+        "model": model,
+        "resolved_model": model,
+        "usage": {
+            "num_turns": turns,
+            "total_cost_usd": cost,
+            "usage": {
+                "input_tokens": input_tokens,
+                "output_tokens": output_tokens,
+                "cache_read_input_tokens": cache_read,
+                "cache_creation_input_tokens": cache_creation,
+            },
+        },
+    }
+    if blocker is not None:
+        meta["blocker_summary"] = blocker
+    return meta
+
+
+class _FakeEscalationEnv:
+    """Sync container env that serves a distinct meta.json per howl phase."""
+
+    def __init__(self, phase_metas, phase_exit_codes=None, snapshot="?? calc.py\n"):
+        self.phase_metas = phase_metas
+        self.phase_exit_codes = phase_exit_codes or {}
+        self.snapshot = snapshot
+        self.exec_calls: list[str] = []
+        self.uploaded: list[tuple[str, str, str]] = []
+        self.phase_runs: list[str] = []
+        self.sandbox: str | None = None
+        self.cleanup_command: str | None = None
+
+    _RUN_IDS = ("phase2-escalated", "phase1-local", "phase1-run")
+
+    def exec(self, command: str):
+        self.exec_calls.append(command)
+        if command.startswith("rm -rf "):
+            self.cleanup_command = command
+            return _FakeExecResult(0, "", "")
+        if command.startswith("mkdir -p "):
+            self.sandbox = command.split("mkdir -p ", 1)[1].strip()
+            return _FakeExecResult(0, "", "")
+        if "git status" in command:
+            return _FakeExecResult(0, self.snapshot, "")
+        for run_id in self._RUN_IDS:
+            if f"{run_id}.meta.json" in command:
+                meta = self.phase_metas.get(run_id)
+                return _FakeExecResult(0, json.dumps(meta) if meta else "", "")
+        for run_id in self._RUN_IDS:
+            if f"--run-id {run_id}" in command:
+                self.phase_runs.append(run_id)
+                return _FakeExecResult(
+                    self.phase_exit_codes.get(run_id, 0), f"{run_id} finished\n", ""
+                )
+        return _FakeExecResult(0, "", "")
+
+    def upload_file(self, src: str, dst: str) -> None:
+        try:
+            content = pathlib.Path(src).read_text(encoding="utf-8")
+        except OSError:
+            content = ""
+        self.uploaded.append((src, dst, content))
+
+    def script_for(self, run_id: str) -> str:
+        """The container script the relay used for one phase."""
+        matches = [c for c in self.exec_calls if f"--run-id {run_id}" in c]
+        return matches[0] if matches else ""
+
+
+class TestLiveInContainerEscalation(unittest.TestCase):
+    CCR_URL = "http://host.docker.internal:19456"
+
+    def _agent(self, logs_dir):
+        return HARBOR.HowlHarborAgent(
+            model="hybrid",
+            logs_dir=str(logs_dir),
+            enable_escalation=True,
+            escalate_model="antigravity-pro",
+            extra_env={"HOWL_CCR_RELAY_URL": self.CCR_URL},
+            manage_relay=False,
+        )
+
+    def _run(self, env, logs_dir, instruction="Fix the failing test in calc.py"):
+        agent = self._agent(logs_dir)
+        context = _FakeContext()
+        outcome = agent.run(instruction, env, context)
+        return agent, context, outcome
+
+    def test_status_done_does_not_escalate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            logs_dir = pathlib.Path(tmp) / "logs"
+            env = _FakeEscalationEnv(
+                {"phase1-local": _phase_meta("done", cost=0.0)}
+            )
+            _, context, outcome = self._run(env, logs_dir)
+
+            self.assertFalse(outcome["escalated"])
+            self.assertIsNone(outcome["escalation_reason"])
+            self.assertEqual(outcome["final_phase"], "local")
+            self.assertEqual(outcome["cost_usd"], 0.0)
+            self.assertEqual(len(outcome["phases"]), 1)
+            self.assertEqual(outcome["phases"][0]["phase"], "local")
+            self.assertEqual(outcome["phases"][0]["status"], "done")
+            # Phase 2 must never have been invoked.
+            self.assertEqual(env.phase_runs, ["phase1-local"])
+            self.assertFalse(context.metadata["escalated"])
+            self.assertEqual(len(context.metadata["phases"]), 1)
+            # Standing Rule #7: the throwaway sandbox is still removed.
+            self.assertIsNotNone(env.sandbox)
+            self.assertIn(env.sandbox, env.cleanup_command or "")
+
+    def test_blocked_phase1_escalates_in_place_with_full_brief(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            logs_dir = pathlib.Path(tmp) / "logs"
+            instruction = "Fix the failing test in calc.py"
+            env = _FakeEscalationEnv(
+                {
+                    "phase1-local": _phase_meta(
+                        "blocked", cost=0.0, blocker="Missing libfoo"
+                    ),
+                    "phase2-escalated": _phase_meta(
+                        "done",
+                        model="antigravity-pro",
+                        turns=7,
+                        input_tokens=2000,
+                        output_tokens=400,
+                        cache_read=0,
+                        cache_creation=0,
+                        cost=0.25,
+                    ),
+                },
+                phase_exit_codes={"phase1-local": 0, "phase2-escalated": 0},
+            )
+            _, context, outcome = self._run(env, logs_dir, instruction)
+
+            self.assertTrue(outcome["escalated"])
+            self.assertEqual(outcome["escalation_reason"], "blocked")
+            self.assertEqual(outcome["final_phase"], "escalated")
+            self.assertEqual(len(outcome["phases"]), 2)
+            self.assertEqual([p["phase"] for p in outcome["phases"]], ["local", "escalated"])
+            # Turns/tokens/cost are combined across both phases.
+            self.assertEqual(outcome["turns"], 5 + 7)
+            self.assertEqual(outcome["input_tokens"], 1000 + 2000)
+            self.assertEqual(outcome["output_tokens"], 200 + 400)
+            self.assertEqual(outcome["cost_usd"], 0.25)
+            # The same container ran Phase 2 (no fresh sandbox).
+            self.assertEqual(env.phase_runs, ["phase1-local", "phase2-escalated"])
+
+            # The handoff brief carries the blocker, the snapshot and the task.
+            briefs = [c for _, _, c in env.uploaded if "Continuation brief" in c]
+            self.assertEqual(len(briefs), 1)
+            brief = briefs[0]
+            self.assertIn("Missing libfoo", brief)
+            self.assertIn("?? calc.py", brief)
+            self.assertIn(instruction, brief)
+
+            # Phase 2 runs against CCR with the dummy in-container key.
+            phase2_script = env.script_for("phase2-escalated")
+            self.assertIn("export HOWL_DIRECT_ANTHROPIC=1", phase2_script)
+            self.assertIn(f"export ANTHROPIC_BASE_URL={self.CCR_URL}", phase2_script)
+            # The key in the container is a dummy: the relay injects the real
+            # token host-side, so no secret ever reaches the container.
+            self.assertIn("export ANTHROPIC_API_KEY=howl-direct-local", phase2_script)
+            self.assertNotIn("secret-host-token", phase2_script)
+
+            self.assertTrue(context.metadata["escalated"])
+            self.assertEqual(context.metadata["escalation_reason"], "blocked")
+            self.assertEqual(len(context.metadata["phases"]), 2)
+
+            phase_log = logs_dir / "howl_phases.json"
+            self.assertTrue(phase_log.is_file(), "expected howl_phases.json")
+            payload = json.loads(phase_log.read_text(encoding="utf-8"))
+            self.assertTrue(payload["escalated"])
+            self.assertEqual(payload["escalation_reason"], "blocked")
+            self.assertEqual(len(payload["phases"]), 2)
+            self.assertEqual(payload["combined"]["cost_usd"], 0.25)
+
+            # Standing Rule #7 holds even though Phase 2 ran.
+            self.assertIn(env.sandbox, env.cleanup_command or "")
+
+    def test_partial_failed_and_timeout_all_escalate_with_matching_reason(self):
+        cases = [
+            ("partial", _phase_meta("partial"), 0, "partial"),
+            ("failed", _phase_meta("failed"), 1, "failed"),
+            # A local-phase timeout (SIGTERM/timeout(1)) wins over meta.status.
+            ("timeout", _phase_meta("done"), 124, "timeout"),
+        ]
+        for label, phase1_meta, exit_code, expected_reason in cases:
+            with self.subTest(case=label):
+                with tempfile.TemporaryDirectory() as tmp:
+                    env = _FakeEscalationEnv(
+                        {
+                            "phase1-local": phase1_meta,
+                            "phase2-escalated": _phase_meta(
+                                "done", model="antigravity-pro", cost=0.5
+                            ),
+                        },
+                        phase_exit_codes={
+                            "phase1-local": exit_code,
+                            "phase2-escalated": 0,
+                        },
+                    )
+                    _, _, outcome = self._run(env, pathlib.Path(tmp) / "logs")
+
+                    self.assertTrue(outcome["escalated"], label)
+                    self.assertEqual(outcome["escalation_reason"], expected_reason)
+                    self.assertEqual(outcome["final_phase"], "escalated")
+                    self.assertEqual(len(outcome["phases"]), 2)
+                    self.assertEqual(
+                        env.phase_runs, ["phase1-local", "phase2-escalated"]
+                    )
+                    self.assertIn(env.sandbox, env.cleanup_command or "")
+
+
+# ---------------------------------------------------------------------------
+# 10. Exact OpenRouter cost reconciliation from CCR's usage.sqlite
+# ---------------------------------------------------------------------------
+
+_USAGE_EVENTS_SCHEMA = """
+CREATE TABLE usage_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at TEXT NOT NULL,
+    model TEXT,
+    provider TEXT,
+    status_code INTEGER,
+    input_tokens INTEGER,
+    output_tokens INTEGER,
+    cache_read_tokens INTEGER,
+    cache_write_tokens INTEGER,
+    cost_usd REAL
+)
+"""
+
+
+def _make_usage_db(path: pathlib.Path, rows) -> None:
+    connection = sqlite3.connect(str(path))
+    try:
+        connection.execute(_USAGE_EVENTS_SCHEMA)
+        connection.executemany(
+            "INSERT INTO usage_events (created_at, model, provider, status_code,"
+            " input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,"
+            " cost_usd) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            rows,
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+
+class TestCcrOpenRouterCostReconciliation(unittest.TestCase):
+    """CCR's log is the source of truth for the OpenRouter spend."""
+
+    GEMINI = "google/gemini-4-neon"
+    # One row bills its own cost; the other falls back to ($3.00 in / $0.15
+    # cache-read / $15.00 out per million).
+    EXPLICIT_COST = 0.1234
+    FALLBACK_TOKENS = (1_000_000, 100_000, 200_000)
+    FALLBACK_COST = 3.93  # 0.8M*3.00 + 0.2M*0.15 + 0.1M*15.00, all / 1e6
+
+    def _rows(self, cost_for_second=None):
+        input_tokens, output_tokens, cache_read = self.FALLBACK_TOKENS
+        return [
+            # id 1 - Basalt, not OpenRouter: ignored.
+            ("2026-12-19T10:00:00Z", "basalt/qwen4-35b-a3b", "basalt", 200, 10, 5, 0, 0, 0.0),
+            # id 2 - OpenRouter but a 500: ignored.
+            ("2026-12-19T10:00:01Z", self.GEMINI, "openrouter", 500, 10, 5, 0, 0, 9.99),
+            # id 3 - OpenRouter 2xx with its own cost: billed verbatim.
+            (
+                "2026-12-19T10:00:02Z",
+                self.GEMINI,
+                "openrouter",
+                200,
+                111,
+                22,
+                3,
+                4,
+                self.EXPLICIT_COST,
+            ),
+            # id 4 - OpenRouter 2xx with no cost: priced from the fallback table.
+            (
+                "2026-12-19T10:00:03Z",
+                self.GEMINI,
+                "openrouter",
+                200,
+                input_tokens,
+                output_tokens,
+                cache_read,
+                0,
+                cost_for_second,
+            ),
+        ]
+
+    def test_watermark_is_the_max_row_id(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = pathlib.Path(tmp) / "usage.sqlite"
+            _make_usage_db(db, self._rows())
+            self.assertEqual(HARBOR.get_ccr_usage_watermark(db), 4)
+            # A missing DB degrades to 0 rather than raising.
+            self.assertEqual(
+                HARBOR.get_ccr_usage_watermark(pathlib.Path(tmp) / "nope.sqlite"), 0
+            )
+
+    def test_reconcile_sums_only_valid_openrouter_rows_after_watermark(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = pathlib.Path(tmp) / "usage.sqlite"
+            _make_usage_db(db, self._rows())
+
+            result = HARBOR.reconcile_ccr_openrouter_costs(db, since_id=0)
+            self.assertTrue(result["ok"], result["error"])
+            self.assertEqual(result["requests"], 2)
+            self.assertEqual(result["max_id"], 4)
+            self.assertAlmostEqual(
+                result["total_cost_usd"],
+                self.EXPLICIT_COST + self.FALLBACK_COST,
+                places=6,
+            )
+
+            by_id = {event["id"]: event for event in result["events"]}
+            self.assertEqual(set(by_id), {3, 4})
+            self.assertFalse(by_id[3]["cost_estimated"])
+            self.assertEqual(by_id[3]["cost_usd"], self.EXPLICIT_COST)
+            self.assertTrue(by_id[4]["cost_estimated"])
+            self.assertAlmostEqual(by_id[4]["cost_usd"], self.FALLBACK_COST, places=6)
+
+            # The watermark really gates the window: id 2 and below is excluded.
+            gated = HARBOR.reconcile_ccr_openrouter_costs(db, since_id=2)
+            self.assertEqual(gated["requests"], 2)
+            self.assertAlmostEqual(
+                gated["total_cost_usd"],
+                self.EXPLICIT_COST + self.FALLBACK_COST,
+                places=6,
+            )
+            # Nothing new after id 4.
+            empty = HARBOR.reconcile_ccr_openrouter_costs(db, since_id=4)
+            self.assertEqual(empty["requests"], 0)
+            self.assertEqual(empty["total_cost_usd"], 0.0)
+
+    def test_attribution_splits_overlapping_windows_proportionally(self):
+        trials = [
+            {
+                "task_name": "terminal-bench/task-a",
+                "escalated": True,
+                "escalation_started_at_utc": "2026-12-19T10:00:00Z",
+                "escalation_finished_at_utc": "2026-12-19T10:10:00Z",
+                "escalation_tokens": 300,
+            },
+            {
+                "task_name": "terminal-bench/task-b",
+                "escalated": True,
+                "escalation_started_at_utc": "2026-12-19T10:05:00Z",
+                "escalation_finished_at_utc": "2026-12-19T10:15:00Z",
+                "escalation_tokens": 100,
+            },
+        ]
+        events = [
+            # Inside both windows -> split 300:100.
+            {"timestamp": "2026-12-19T10:07:00Z", "cost_usd": 4.0},
+            # Outside every window -> dropped.
+            {"timestamp": "2026-12-19T11:30:00Z", "cost_usd": 99.0},
+        ]
+        attributed = HARBOR.attribute_trial_costs(trials, events)
+        self.assertEqual(set(attributed), {"terminal-bench/task-a", "terminal-bench/task-b"})
+        self.assertAlmostEqual(attributed["terminal-bench/task-a"], 3.0, places=6)
+        self.assertAlmostEqual(attributed["terminal-bench/task-b"], 1.0, places=6)
+        # The attributed shares always add back up to the reconciled total.
+        self.assertAlmostEqual(sum(attributed.values()), 4.0, places=6)
+
+    def test_attribution_matches_the_reconciled_total_exactly(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = pathlib.Path(tmp) / "usage.sqlite"
+            _make_usage_db(db, self._rows())
+            reconciled = HARBOR.reconcile_ccr_openrouter_costs(db, since_id=0)
+
+            trials = [
+                {
+                    "task_name": "terminal-bench/task-a",
+                    "escalated": True,
+                    "escalation_started_at_utc": "2026-12-19T09:59:00Z",
+                    "escalation_finished_at_utc": "2026-12-19T10:00:10Z",
+                    "escalation_tokens": 250,
+                },
+                {
+                    "task_name": "terminal-bench/task-b",
+                    "escalated": True,
+                    "escalation_started_at_utc": "2026-12-19T10:00:00Z",
+                    "escalation_finished_at_utc": "2026-12-19T10:01:00Z",
+                    "escalation_tokens": 750,
+                },
+                # A non-escalated trial never receives a share.
+                {"task_name": "terminal-bench/task-c", "escalated": False},
+            ]
+            attributed = HARBOR.attribute_trial_costs(trials, reconciled["events"])
+            self.assertNotIn("terminal-bench/task-c", attributed)
+            self.assertAlmostEqual(
+                sum(attributed.values()), reconciled["total_cost_usd"], places=6
+            )
+            # 250:750 = 1:3 over the shared events.
+            self.assertAlmostEqual(
+                attributed["terminal-bench/task-a"] * 3,
+                attributed["terminal-bench/task-b"],
+                places=6,
+            )
+
+
+# ---------------------------------------------------------------------------
+# 11. Resumable ``--full`` suite runner (checkpointing + relay + PYTHONPATH)
+# ---------------------------------------------------------------------------
+
+
+class _FakeRelay:
+    """Records relay lifecycle without binding a real socket."""
+
+    def __init__(self, **kwargs):
+        self.kwargs = kwargs
+        self.started = False
+        self.stopped = False
+        self.basalt_docker_url = "http://host.docker.internal:18085"
+        self.ccr_docker_url = "http://host.docker.internal:13456"
+        self.basalt_requests = 0
+        self.ccr_requests = 0
+        self.basalt_port = 18085
+        self.ccr_port = 13456
+        _FakeRelay.instances.append(self)
+
+    instances: list["_FakeRelay"] = []
+
+    def start(self):
+        self.started = True
+        return self
+
+    def stop(self):
+        self.stopped = True
+
+    @property
+    def running(self):
+        return self.started and not self.stopped
+
+
+class _FakeCompleted:
+    def __init__(self, returncode=0, stdout="", stderr=""):
+        self.returncode = returncode
+        self.stdout = stdout
+        self.stderr = stderr
+
+
+class TestResumableHarborSuiteRunner(unittest.TestCase):
+    DATASET = "frontier-harness-eval/frontier-harness-eval"
+    DONE_TASK = "terminal-bench/fix-code-vulnerability"
+    TASK_TWO = "terminal-bench/wal-recovery-ordering"
+    TASK_THREE = "terminal-bench/mvcc-lsm-compaction"
+
+    def setUp(self):
+        _FakeRelay.instances = []
+
+    def _seed_checkpoint(self, jobs_dir):
+        checkpoint = {
+            "completed_tasks": {
+                self.DONE_TASK: {
+                    "passed": True,
+                    "reward": 1.0,
+                    "escalated": False,
+                    "cost_usd": 0.0,
+                    "finished_at_utc": "2026-12-19T09:00:00Z",
+                }
+            },
+            "batches": [],
+        }
+        (jobs_dir / "checkpoint.json").write_text(
+            json.dumps(checkpoint, indent=2, sort_keys=True), encoding="utf-8", newline="\n"
+        )
+
+    def _write_trial_results(self, jobs_dir, task_names):
+        for index, task_name in enumerate(task_names):
+            trial_dir = jobs_dir / f"trial-{index}-{task_name.split('/')[-1]}"
+            trial_dir.mkdir(parents=True, exist_ok=True)
+            payload = {
+                "task_name": task_name,
+                # Harbor 0.30.0 nests the reward under verifier_result.rewards.
+                "verifier_result": {"rewards": {"reward": 1.0}},
+                "duration_s": 1.5,
+                "agent_duration_s": 2.5,
+            }
+            (trial_dir / "result.json").write_text(
+                json.dumps(payload), encoding="utf-8", newline="\n"
+            )
+
+    def test_skips_completed_tasks_and_checkpoints_new_ones(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            jobs_dir = pathlib.Path(tmp) / "jobs"
+            jobs_dir.mkdir()
+            self._seed_checkpoint(jobs_dir)
+            db = pathlib.Path(tmp) / "usage.sqlite"
+            _make_usage_db(db, [])
+
+            calls = []
+
+            def fake_run(cmd, **kwargs):
+                calls.append({"cmd": list(cmd), "env": dict(kwargs.get("env") or {})})
+                # Harbor would have written the trials by now.
+                self._write_trial_results(jobs_dir, [self.TASK_TWO, self.TASK_THREE])
+                return _FakeCompleted(0, "ok\n", "")
+
+            with mock.patch.object(HARBOR, "ManagedHostRelay", _FakeRelay), mock.patch.object(
+                HARBOR.subprocess, "run", side_effect=fake_run
+            ):
+                summary = HARBOR.run_resumable_harbor_suite(
+                    dataset=self.DATASET,
+                    task_ids=[self.DONE_TASK, self.TASK_TWO, self.TASK_THREE],
+                    jobs_dir=jobs_dir,
+                    batch_size=2,
+                    harbor_bin="harbor",
+                    ccr_usage_db=db,
+                )
+
+            # The already-passing task was skipped, the rest ran.
+            self.assertEqual(summary["skipped_tasks"], [self.DONE_TASK])
+            self.assertEqual(summary["pending_tasks"], [self.TASK_TWO, self.TASK_THREE])
+            self.assertEqual(len(calls), 1)
+            cmd = calls[0]["cmd"]
+            self.assertNotIn(self.DONE_TASK, cmd)
+            self.assertIn(self.TASK_TWO, cmd)
+            self.assertIn(self.TASK_THREE, cmd)
+            self.assertEqual(cmd.count("--include-task-name"), 2)
+
+            # The subprocess carries the repo root on PYTHONPATH so Harbor can
+            # import this adapter module.
+            repo_root = str(pathlib.Path(HARBOR.__file__).resolve().parents[2])
+            self.assertTrue(
+                calls[0]["env"]["PYTHONPATH"].startswith(repo_root),
+                calls[0]["env"]["PYTHONPATH"],
+            )
+
+            # The relay wrapped the batch and was always torn down.
+            self.assertEqual(len(_FakeRelay.instances), 1)
+            self.assertTrue(_FakeRelay.instances[0].started)
+            self.assertTrue(_FakeRelay.instances[0].stopped)
+
+            # Both trials were checkpointed as passing, from the reward.
+            checkpoint = json.loads(
+                (jobs_dir / "checkpoint.json").read_text(encoding="utf-8")
+            )
+            completed = checkpoint["completed_tasks"]
+            self.assertIn(self.DONE_TASK, completed)
+            for task_id in (self.TASK_TWO, self.TASK_THREE):
+                self.assertTrue(completed[task_id]["passed"], task_id)
+                self.assertEqual(completed[task_id]["reward"], 1.0)
+                self.assertFalse(completed[task_id]["escalated"])
+                self.assertEqual(completed[task_id]["cost_usd"], 0.0)
+            self.assertEqual(len(checkpoint["batches"]), 1)
+            self.assertEqual(
+                checkpoint["batches"][0]["tasks"], [self.TASK_TWO, self.TASK_THREE]
+            )
+
+            # Re-running immediately skips every task and runs nothing.
+            with mock.patch.object(HARBOR, "ManagedHostRelay", _FakeRelay), mock.patch.object(
+                HARBOR.subprocess, "run", side_effect=AssertionError("must not run")
+            ):
+                second = HARBOR.run_resumable_harbor_suite(
+                    dataset=self.DATASET,
+                    task_ids=[self.DONE_TASK, self.TASK_TWO, self.TASK_THREE],
+                    jobs_dir=jobs_dir,
+                    batch_size=2,
+                    harbor_bin="harbor",
+                    ccr_usage_db=db,
+                )
+            self.assertEqual(
+                second["skipped_tasks"],
+                [self.DONE_TASK, self.TASK_TWO, self.TASK_THREE],
+            )
+            self.assertEqual(second["pending_tasks"], [])
+            self.assertEqual(second["message"], "every requested task is already complete")
+
+    def test_parse_harbor_job_trials_skips_top_level_job_summary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            job_dir = pathlib.Path(tmp) / "2026-12-19__20-11-55"
+            job_dir.mkdir()
+            # Top-level Harbor job summary result.json (not a trial).
+            (job_dir / "result.json").write_text(
+                json.dumps({"stats": {"n_trials": 2}, "n_total_trials": 2}),
+                encoding="utf-8",
+                newline="\n",
+            )
+            self._write_trial_results(job_dir, [self.TASK_TWO, self.TASK_THREE])
+
+            trials = HARBOR.parse_harbor_job_trials(job_dir)
+            self.assertEqual(
+                [t["task_name"] for t in trials], [self.TASK_TWO, self.TASK_THREE]
+            )
+
+    def test_reconcile_model_filter_excludes_concurrent_other_models(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = pathlib.Path(tmp) / "usage.sqlite"
+            _make_usage_db(
+                db,
+                [
+                    ("2026-12-20T04:18:15Z", "google/gemini-4-neon", "OpenRouter", 200, 1000, 200, 0, 0, 1.25),
+                    ("2026-12-20T04:18:20Z", "deepseek/deepseek-v4.1-flash", "OpenRouter", 200, 1000, 200, 0, 0, 0.44),
+                    ("2026-12-20T04:18:25Z", "z-ai/glm-5.3-flash", "OpenRouter", 200, 1000, 200, 0, 0, 0.05),
+                ],
+            )
+            filtered = HARBOR.reconcile_ccr_openrouter_costs(
+                db,
+                since_id=0,
+                model_filter=HARBOR._openrouter_model_filter("antigravity-pro"),
+            )
+            self.assertTrue(filtered["ok"])
+            self.assertEqual(filtered["requests"], 1)
+            self.assertAlmostEqual(filtered["total_cost_usd"], 1.25, places=6)
+
+    def test_escalation_prompt_uses_phase1_record_model_and_turns(self):
+        phase1_record = {
+            "phase": "local",
+            "model": "local-basalt",
+            "status": "timeout",
+            "turns": 13,
+            "duration_s": 300.3,
+            "blocker_summary": "timed out mid-fix",
+        }
+        prompt = HARBOR._build_escalation_prompt(
+            "Fix the bug", phase1_record, "tail output", "/app\nM foo.py"
+        )
+        self.assertIn("Phase 1 model: local-basalt", prompt)
+        self.assertIn("Phase 1 turns: 13", prompt)
+        self.assertIn("Phase 1 blocker summary: timed out mid-fix", prompt)
+
+    def test_headroom_cap_leaves_30s_before_outer_trial_deadline(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            jobs_dir = pathlib.Path(tmp) / "jobs"
+            jobs_dir.mkdir()
+            db = pathlib.Path(tmp) / "usage.sqlite"
+            _make_usage_db(db, [])
+            seen_cmds = []
+
+            def fake_run(cmd, **kwargs):
+                seen_cmds.append(list(cmd))
+                self._write_trial_results(jobs_dir, [self.TASK_TWO])
+                return _FakeCompleted(0, "ok\n", "")
+
+            with mock.patch.object(HARBOR, "ManagedHostRelay", _FakeRelay), mock.patch.object(
+                HARBOR.subprocess, "run", side_effect=fake_run
+            ):
+                HARBOR.run_resumable_harbor_suite(
+                    dataset=self.DATASET,
+                    task_ids=[self.TASK_TWO],
+                    jobs_dir=jobs_dir,
+                    local_timeout_s=300,
+                    escalate_timeout_s=600,
+                    max_timeout_sec=900,
+                    harbor_bin="harbor",
+                    ccr_usage_db=db,
+                )
+
+            self.assertEqual(len(seen_cmds), 1)
+            self.assertIn("HOWL_ESCALATE_TIMEOUT_S=570", seen_cmds[0])
+
+    def test_async_cancellation_mid_phase2_flushes_howl_phases_and_stops_relay(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            logs_dir = pathlib.Path(tmp) / "agent"
+            logs_dir.mkdir()
+
+            class _FakeAsyncEnv:
+                def __init__(self):
+                    self.uploads = []
+                    self.execs = []
+
+                async def exec(self, command, **kwargs):
+                    self.execs.append(command)
+                    return _FakeCompleted(0, "", "")
+
+                async def upload_file(self, src, dst):
+                    self.uploads.append((src, dst))
+
+            agent = HARBOR.HowlHarborAgent(
+                logs_dir=logs_dir,
+                model_name="local-basalt",
+                escalate_model="antigravity-pro",
+                enable_escalation=True,
+                local_timeout_s=300,
+                escalate_timeout_s=570,
+            )
+            agent._bootstrap = {"ok": True}
+
+            async def fake_phase1(*args, **kwargs):
+                return {
+                    "status": "timeout",
+                    "exit_code": 124,
+                    "duration_s": 300.2,
+                    "telemetry": {
+                        "turns": 9,
+                        "input_tokens": 1000,
+                        "output_tokens": 200,
+                        "cost_usd": 0.0,
+                        "resolved_model": "basalt/qwen4-35b-a3b",
+                    },
+                    "cache_tokens": 500,
+                    "meta": {"status": "timeout"},
+                    "blocker_summary": "local phase timed out",
+                    "stdout": "phase1 tail",
+                    "stderr": "",
+                    "started_at_utc": "2026-12-20T04:11:55Z",
+                    "finished_at_utc": "2026-12-20T04:16:55Z",
+                }
+
+            async def fake_escalate(*args, **kwargs):
+                raise asyncio.CancelledError()
+
+            env = _FakeAsyncEnv()
+            context = types.SimpleNamespace(metadata={})
+            _FakeRelay.instances.clear()
+
+            async def _drive():
+                with mock.patch.object(
+                    HARBOR, "ManagedHostRelay", _FakeRelay
+                ), mock.patch.object(
+                    agent, "_should_manage_relay", return_value=True
+                ), mock.patch.object(
+                    agent, "_run_phase_async", side_effect=fake_phase1
+                ), mock.patch.object(
+                    agent, "_escalate_async", side_effect=fake_escalate
+                ):
+                    await agent._run_in_container_async("Solve it", env, context)
+
+            with self.assertRaises(asyncio.CancelledError):
+                asyncio.run(_drive())
+
+            # Relay was stopped even under CancelledError.
+            self.assertEqual(len(_FakeRelay.instances), 1)
+            self.assertTrue(_FakeRelay.instances[0].stopped)
+
+            # Both Phase 1 and interrupted Phase 2 were flushed to howl_phases.json.
+            phase_log = logs_dir / "howl_phases.json"
+            self.assertTrue(phase_log.is_file())
+            payload = json.loads(phase_log.read_text(encoding="utf-8"))
+            self.assertTrue(payload["escalated"])
+            self.assertEqual(len(payload["phases"]), 2)
+            self.assertEqual(payload["phases"][0]["phase"], "local")
+            self.assertEqual(payload["phases"][0]["turns"], 9)
+            self.assertEqual(payload["phases"][1]["phase"], "escalated")
+            self.assertEqual(payload["phases"][1]["status"], "timeout")
+            self.assertIn("cancelled", payload["phases"][1]["blocker_summary"])
 
 
 if __name__ == "__main__":
