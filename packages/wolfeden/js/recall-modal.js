@@ -146,6 +146,11 @@
     }
     global.addEventListener("keydown", function (ev) {
       if (ev.defaultPrevented) return;
+      if (ev.key === "Escape" && recallModal && recallModal.classList.contains("open")) {
+        ev.preventDefault();
+        recallModal.classList.remove("open");
+        return;
+      }
       if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && ev.key.toLowerCase() === "f") {
         ev.preventDefault();
         openRecallModal();

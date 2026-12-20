@@ -477,6 +477,27 @@ _CONFIG_PREFIX_RE = re.compile(
 _GENERIC_DB_NAMES = frozenset(("dolt", "sqlite", "jsonl", "memory", "default"))
 
 
+_NO_BEADS_DB_RE = re.compile(
+    r"(?:"
+    r"no\s+beads\s+database\s+found"
+    r"|beads\s+database\s+not\s+found"
+    r"|no\s+\.beads\s+directory"
+    r"|not\s+initialized"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def is_no_beads_db_error(*texts: Any) -> bool:
+    """Return True when ``bd`` output signals a workspace has no initialized Beads DB."""
+    combined = "\n".join(str(t) for t in texts if isinstance(t, str) and t.strip())
+    if not combined:
+        return False
+    if _NOT_FOUND_EXCLUDE_RE.search(combined):
+        return False
+    return bool(_NO_BEADS_DB_RE.search(combined))
+
+
 def is_bead_not_found_error(*texts: Any) -> bool:
     """Return True when ``bd`` output signals a missing bead, prefix mismatch, or absent DB.
 
@@ -909,6 +930,16 @@ class BeadsClient:
         def _fetch() -> dict[str, Any]:
             result = self._run_json(cwd_path, args)
             if not result.get("ok"):
+                if result.get("code") == "bd_error" and is_no_beads_db_error(
+                    result.get("error"), result.get("stderr"), result.get("stdout")
+                ):
+                    return {
+                        "ok": True,
+                        "beads": [],
+                        "count": 0,
+                        "ready_only": ready_only,
+                        "beads_initialized": False,
+                    }
                 return result
             data = result.get("data")
             beads: Any = None
@@ -4442,6 +4473,7 @@ __all__ = [
     "resolve_bd_command",
     "detect_beads_cli",
     "BEAD_READ_CACHE_TTL_SEC",
+    "is_no_beads_db_error",
     "is_bead_not_found_error",
     "extract_bead_prefix",
     "bead_matches_prefix",

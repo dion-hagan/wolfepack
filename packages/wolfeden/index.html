@@ -20,12 +20,14 @@
   --border: #383029;
   --border-strong: #4a3f35;
   --text: #f3ece2;
-  --muted: #afa395;
-  --dim: #7b7064;
+  --muted: #b5a99b;
+  --dim: #9d9183;
   --claude: #e89c52;
   --deepseek: #64bdd6;
   --glm: #6bc48c;
   --emerald: #6bc48c;
+  --codex: #74d1be;
+  --antigravity: #95baf7;
   --qwen: #b494ef;
   --danger: #e47470;
   --ok: #6bc48c;
@@ -35,9 +37,210 @@
   --mono: var(--font-mono);
 }
 
+/* Warm-parchment light theme root tokens (parity with /about and component overrides). */
+:root[data-theme="light"],
+body.theme-light,
+body.light {
+  color-scheme: light;
+  --bg: #f4eee3;
+  --sidebar: #ece3d4;
+  --surface: #fdfaf3;
+  --surface-2: #efe6d6;
+  --elevated: #fffdf9;
+  --hover: #e7dcc9;
+  --border: #d6c8b4;
+  --border-strong: #bca88e;
+  --text: #241b15;
+  --muted: #57493a;
+  --dim: #665747;
+  --claude: #9a4b0b;
+  --deepseek: #0f647c;
+  --glm: #16653a;
+  --emerald: #16653a;
+  --codex: #116656;
+  --antigravity: #1f4f9e;
+  --qwen: #5e38b0;
+  --danger: #ad2d28;
+  --ok: #16653a;
+  --warn: #855606;
+}
+
 * { box-sizing: border-box; }
 html, body { height: 100%; margin: 0; background: var(--bg); color: var(--text); font-family: var(--font-sans); font-size: 14px; line-height: 1.58; }
 button, input, select, textarea { font: inherit; color: inherit; }
+button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
+  outline: 2px solid var(--claude);
+  outline-offset: 2px;
+}
+:root[data-theme="light"] select,
+body.theme-light select,
+body.light select {
+  color-scheme: light;
+}
+:root[data-theme="light"] select option:checked,
+:root[data-theme="light"] select option:hover,
+body.theme-light select option:checked,
+body.theme-light select option:hover,
+body.light select option:checked,
+body.light select option:hover {
+  color: var(--claude);
+}
+:root[data-theme="light"] .project-rail,
+body.theme-light .project-rail,
+body.light .project-rail {
+  background: #e5dac7;
+}
+:root[data-theme="light"] .rail-tile:hover,
+:root[data-theme="light"] .rail-tile.active,
+:root[data-theme="light"] .seg-btn.active,
+body.theme-light .rail-tile:hover,
+body.theme-light .rail-tile.active,
+body.theme-light .seg-btn.active,
+body.light .rail-tile:hover,
+body.light .rail-tile.active,
+body.light .seg-btn.active {
+  color: #8a4208;
+  border-color: rgba(154, 75, 11, 0.5);
+  background: rgba(154, 75, 11, 0.14);
+}
+:root[data-theme="light"] .rail-running-dot,
+body.theme-light .rail-running-dot,
+body.light .rail-running-dot {
+  background: #16653a;
+  box-shadow: 0 0 0 2px #e5dac7;
+}
+:root[data-theme="light"] .badge-antigravity,
+body.theme-light .badge-antigravity,
+body.light .badge-antigravity {
+  color: #1f4f9e;
+  background: rgba(31, 79, 158, 0.11);
+  border-color: rgba(31, 79, 158, 0.30);
+}
+:root[data-theme="light"] .badge-codex,
+body.theme-light .badge-codex,
+body.light .badge-codex {
+  color: #116656;
+  background: rgba(17, 102, 86, 0.11);
+  border-color: rgba(17, 102, 86, 0.30);
+}
+:root[data-theme="light"] .billing-pill.billing-claude_api,
+body.theme-light .billing-pill.billing-claude_api,
+body.light .billing-pill.billing-claude_api {
+  color: #9c2b26;
+  background: rgba(173, 45, 40, 0.11);
+  border-color: rgba(173, 45, 40, 0.36);
+}
+:root[data-theme="light"] .mismatch-pill,
+:root[data-theme="light"] .thread-routing-banner,
+body.theme-light .mismatch-pill,
+body.theme-light .thread-routing-banner,
+body.light .mismatch-pill,
+body.light .thread-routing-banner {
+  color: #7c4704;
+  background: rgba(180, 106, 30, 0.12);
+  border-color: rgba(180, 106, 30, 0.38);
+}
+:root[data-theme="light"] .cockpit-badge.critical,
+body.theme-light .cockpit-badge.critical,
+body.light .cockpit-badge.critical {
+  color: #9c2b26;
+  background: rgba(173, 45, 40, 0.12);
+  border-color: rgba(173, 45, 40, 0.42);
+}
+:root[data-theme="light"] .md code:not(pre code),
+body.theme-light .md code:not(pre code),
+body.light .md code:not(pre code) {
+  color: #8a4208;
+  background: rgba(154, 75, 11, 0.09);
+  border-color: rgba(154, 75, 11, 0.22);
+}
+:root[data-theme="light"] .btn-send,
+body.theme-light .btn-send,
+body.light .btn-send {
+  color: #fffdf9;
+  background: linear-gradient(180deg, #b55a14, #96460b);
+}
+:root[data-theme="light"] .html-report-seg-btn.active,
+body.theme-light .html-report-seg-btn.active,
+body.light .html-report-seg-btn.active {
+  color: #8a4208;
+  background: rgba(154, 75, 11, 0.14);
+}
+:root[data-theme="light"] .hdr-drawer-badge,
+body.theme-light .hdr-drawer-badge,
+body.light .hdr-drawer-badge {
+  color: #8a4208;
+  background: rgba(154, 75, 11, 0.16);
+}
+:root[data-theme="light"] .count-pill,
+body.theme-light .count-pill,
+body.light .count-pill {
+  color: #165e2e;
+  background: rgba(22, 101, 58, 0.12);
+}
+:root[data-theme="light"] .bead-deck-bar-hint,
+body.theme-light .bead-deck-bar-hint,
+body.light .bead-deck-bar-hint {
+  color: #5c4f42;
+}
+:root[data-theme="light"] .proj-drawer-tab.active,
+body.theme-light .proj-drawer-tab.active,
+body.light .proj-drawer-tab.active {
+  color: #8a4208;
+}
+:root[data-theme="light"] .iso-badge.iso-write_fenced,
+body.theme-light .iso-badge.iso-write_fenced,
+body.light .iso-badge.iso-write_fenced {
+  color: #16653a;
+  border-color: rgba(22, 101, 58, 0.42);
+  background: rgba(22, 101, 58, 0.10);
+}
+:root[data-theme="light"] .hermes-pill.ok,
+body.theme-light .hermes-pill.ok,
+body.light .hermes-pill.ok {
+  color: #16653a;
+  border-color: rgba(22, 101, 58, 0.38);
+  background: rgba(22, 101, 58, 0.10);
+}
+:root[data-theme="light"] .hermes-pill.warn,
+body.theme-light .hermes-pill.warn,
+body.light .hermes-pill.warn {
+  color: #855606;
+  border-color: rgba(133, 86, 6, 0.42);
+  background: rgba(133, 86, 6, 0.11);
+}
+:root[data-theme="light"] .hermes-pill.over,
+:root[data-theme="light"] .hermes-pill.err,
+body.theme-light .hermes-pill.over,
+body.theme-light .hermes-pill.err,
+body.light .hermes-pill.over,
+body.light .hermes-pill.err {
+  color: #ad2d28;
+  border-color: rgba(173, 45, 40, 0.40);
+  background: rgba(173, 45, 40, 0.10);
+}
+:root[data-theme="light"] .fleet-pace-pill.tone-green,
+body.theme-light .fleet-pace-pill.tone-green,
+body.light .fleet-pace-pill.tone-green {
+  color: #165e2e;
+  border-color: rgba(22, 94, 46, 0.42);
+  background: rgba(22, 94, 46, 0.10);
+}
+:root[data-theme="light"] #drawerTerminalBody .term-viewer,
+:root[data-theme="light"] #drawerTerminalBody .term-shell-bar,
+body.theme-light #drawerTerminalBody .term-viewer,
+body.theme-light #drawerTerminalBody .term-shell-bar,
+body.light #drawerTerminalBody .term-viewer,
+body.light #drawerTerminalBody .term-shell-bar {
+  --text: #f3ece2;
+  --muted: #b5a99b;
+  --dim: #9d9183;
+  --claude: #f0a862;
+  --ok: #6bc48c;
+  --danger: #e47470;
+  --warn: #e8b85c;
+  color: #f3ece2;
+}
 select {
   color-scheme: dark;
   background-color: var(--elevated);
@@ -3172,7 +3375,7 @@ body.light .cloud-meter-chip.is-danger {
   background: rgba(18, 15, 13, 0.80);
   backdrop-filter: blur(6px);
   border: 1px solid rgba(243, 236, 226, 0.22);
-  color: var(--text);
+  color: #f3ece2;
   font-size: 11px;
   font-weight: 600;
   text-decoration: none;
@@ -3530,20 +3733,20 @@ body.light .msg-agent-details {
   max-width: 100%;
   font-size: 14.5px;
   line-height: 1.7;
-  color: #f2ebe1;
+  color: var(--text);
   letter-spacing: -0.005em;
   word-break: break-word;
 }
 .msg-user .md { font-size: 14px; line-height: 1.6; }
 .md p { margin: 0 0 11px; }
 .md p:last-child { margin-bottom: 0; }
-.md strong { color: #fff8ef; font-weight: 650; }
+.md strong { color: var(--text); font-weight: 650; }
 .md del { opacity: 0.65; }
 .md h1, .md h2, .md h3, .md h4, .md h5, .md h6 {
   margin: 18px 0 8px;
   line-height: 1.32;
   letter-spacing: -0.015em;
-  color: #fff6ea;
+  color: var(--text);
 }
 .md h1:first-child, .md h2:first-child, .md h3:first-child { margin-top: 2px; }
 .md h1 { font-size: 19px; font-weight: 700; padding-bottom: 6px; border-bottom: 1px solid var(--border); }
@@ -9455,10 +9658,12 @@ body.light #schedulesView .hermes-pill.err { color: #991b1b; border-color: rgba(
   display: flex;
   flex-direction: column;
   transform: translateX(100%);
-  transition: transform 0.2s ease;
+  visibility: hidden;
+  pointer-events: none;
+  transition: transform 0.2s ease, visibility 0.2s ease;
   box-shadow: -12px 0 40px rgba(0, 0, 0, 0.55);
 }
-.proj-drawer.open { transform: translateX(0); }
+.proj-drawer.open { transform: translateX(0); visibility: visible; pointer-events: auto; }
 .proj-drawer-head {
   display: flex;
   align-items: center;
@@ -10595,7 +10800,7 @@ button.bead-dep-chip:hover { color: var(--text); border-color: var(--border-stro
   --tk-cream: #f6efe2;
   --tk-text: #ede4d5;
   --tk-muted: #b3a798;
-  --tk-dim: #867a6d;
+  --tk-dim: #9e9284;
   --tk-burnt: #e87a35;
   --tk-burnt-hover: #f28a47;
   --tk-burnt-ink: #1a120c;
@@ -10621,13 +10826,13 @@ body.light #tasksView {
   --tk-border-strong: #bfa992;
   --tk-cream: #241b15;
   --tk-text: #342820;
-  --tk-muted: #66584b;
-  --tk-dim: #827364;
-  --tk-burnt: #c85b18;
-  --tk-burnt-hover: #b34d10;
+  --tk-muted: #5c4f42;
+  --tk-dim: #5c4f42;
+  --tk-burnt: #a6460c;
+  --tk-burnt-hover: #8f3a08;
   --tk-burnt-ink: #fffdf9;
-  --tk-burnt-soft: rgba(200, 91, 24, 0.12);
-  --tk-burnt-border: rgba(200, 91, 24, 0.48);
+  --tk-burnt-soft: rgba(166, 70, 12, 0.11);
+  --tk-burnt-border: rgba(166, 70, 12, 0.48);
   --tk-forest-bg: #e3f1e8;
   --tk-forest-border: #2d5e47;
   --tk-forest-fg: #1b563c;
@@ -11115,22 +11320,22 @@ body.theme-light #tasksView .bead-status.in-progress,
 body.light #tasksView .bead-status.in-progress,
 :root[data-theme="light"] #tasksView .bead-owner-chip.assigned,
 body.theme-light #tasksView .bead-owner-chip.assigned,
-body.light #tasksView .bead-owner-chip.assigned { color: #1f7ea3; border-color: rgba(31, 126, 163, 0.45); }
+body.light #tasksView .bead-owner-chip.assigned { color: #14617f; border-color: rgba(20, 97, 127, 0.45); }
 :root[data-theme="light"] #tasksView .beads-init-agents,
 body.theme-light #tasksView .beads-init-agents,
-body.light #tasksView .beads-init-agents { color: #1f7ea3; }
+body.light #tasksView .beads-init-agents { color: #14617f; }
 :root[data-theme="light"] #tasksView .beads-kanban-dot.in_progress,
 body.theme-light #tasksView .beads-kanban-dot.in_progress,
-body.light #tasksView .beads-kanban-dot.in_progress { background: #1f7ea3; }
+body.light #tasksView .beads-kanban-dot.in_progress { background: #14617f; }
 :root[data-theme="light"] #tasksView .bead-owner-chip.assigned .bead-owner-dot,
 body.theme-light #tasksView .bead-owner-chip.assigned .bead-owner-dot,
-body.light #tasksView .bead-owner-chip.assigned .bead-owner-dot { background: #1f7ea3; }
+body.light #tasksView .bead-owner-chip.assigned .bead-owner-dot { background: #14617f; }
 :root[data-theme="light"] #tasksView .bead-priority.p3,
 body.theme-light #tasksView .bead-priority.p3,
-body.light #tasksView .bead-priority.p3 { color: #1f7ea3; border-color: rgba(31, 126, 163, 0.45); background: rgba(31, 126, 163, 0.1); }
+body.light #tasksView .bead-priority.p3 { color: #14617f; border-color: rgba(20, 97, 127, 0.45); background: rgba(20, 97, 127, 0.1); }
 :root[data-theme="light"] #tasksView .bead-priority.p2,
 body.theme-light #tasksView .bead-priority.p2,
-body.light #tasksView .bead-priority.p2 { color: #8f6b12; border-color: rgba(143, 107, 18, 0.45); background: rgba(143, 107, 18, 0.1); }
+body.light #tasksView .bead-priority.p2 { color: #7a5908; border-color: rgba(122, 89, 8, 0.45); background: rgba(122, 89, 8, 0.1); }
 :root[data-theme="light"] #tasksView .bead-pr-pill.pending,
 body.theme-light #tasksView .bead-pr-pill.pending,
 body.light #tasksView .bead-pr-pill.pending { color: #8f6b12; border-color: rgba(143, 107, 18, 0.45); }
@@ -11157,7 +11362,7 @@ body.light #tasksView .tasks-overload-banner.critical { color: var(--tk-oxblood-
   --tk-cream: #f6efe2;
   --tk-text: #ede4d5;
   --tk-muted: #b3a798;
-  --tk-dim: #867a6d;
+  --tk-dim: #9e9284;
   --tk-burnt: #e87a35;
   --tk-burnt-hover: #f28a47;
   --tk-burnt-ink: #1a120c;
@@ -11190,13 +11395,13 @@ body.light #beadShowView {
   --tk-border-strong: #bfa992;
   --tk-cream: #241b15;
   --tk-text: #342820;
-  --tk-muted: #66584b;
-  --tk-dim: #827364;
-  --tk-burnt: #c85b18;
-  --tk-burnt-hover: #b34d10;
+  --tk-muted: #5c4f42;
+  --tk-dim: #5c4f42;
+  --tk-burnt: #a6460c;
+  --tk-burnt-hover: #8f3a08;
   --tk-burnt-ink: #fffdf9;
-  --tk-burnt-soft: rgba(200, 91, 24, 0.12);
-  --tk-burnt-border: rgba(200, 91, 24, 0.48);
+  --tk-burnt-soft: rgba(166, 70, 12, 0.11);
+  --tk-burnt-border: rgba(166, 70, 12, 0.48);
   --tk-forest-bg: #e3f1e8;
   --tk-forest-border: #2d5e47;
   --tk-forest-fg: #1b563c;
@@ -11345,6 +11550,39 @@ body.light #beadShowView {
 .bead-show-pill.in-review { background: var(--tk-burnt-soft); border-color: var(--tk-burnt-border); color: var(--tk-burnt); }
 .bead-show-pill.blocked { background: var(--tk-oxblood-bg); border-color: var(--tk-oxblood-border); color: var(--tk-oxblood-fg); }
 .bead-show-pill.closed { color: var(--tk-dim); }
+@media (max-width: 900px) {
+  #tasksView .beads-board-panel {
+    flex: none;
+    min-height: auto;
+  }
+  #tasksView .beads-viewport {
+    overflow: visible;
+    flex: none;
+  }
+  #tasksView .beads-kanban {
+    flex-direction: column;
+    overflow-x: visible;
+    overflow-y: visible;
+    flex: none;
+    gap: 10px;
+  }
+  #tasksView .beads-kanban-col {
+    flex: none;
+    min-width: 0;
+    width: 100%;
+    overflow: visible;
+  }
+  #tasksView .beads-kanban-cards {
+    max-height: none;
+    overflow: visible;
+  }
+  #beadShowView .bead-show-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  #beadShowView .bead-show-rail {
+    position: static;
+  }
+}
 .bead-show-pill.pri { background: var(--tk-burnt-soft); border-color: var(--tk-burnt-border); color: var(--tk-burnt); }
 /* Dossier cards */
 .bead-show-card {
@@ -11541,7 +11779,7 @@ body.light #beadShowView {
   padding: 1px 7px;
   white-space: nowrap;
 }
-.bead-eta-pill.is-running { background: var(--tk-burnt-soft); border-color: var(--tk-burnt-border); color: var(--tk-burnt-ink); }
+.bead-eta-pill.is-running { background: var(--tk-burnt-soft); border-color: var(--tk-burnt-border); color: var(--tk-burnt); }
 .bead-eta-pill.is-review { background: var(--tk-forest-bg); border-color: var(--tk-forest-border); color: var(--tk-forest-fg); }
 .bead-eta-pill.is-manual { border-style: dashed; }
 .bead-eta-pill.is-overrun { background: var(--tk-oxblood-bg); border-color: var(--tk-oxblood-border); color: var(--tk-oxblood-fg); }
@@ -12510,7 +12748,7 @@ body.theme-light .fleet-safety-badge,
 body.light .fleet-safety-badge { color: #6b5c4d; border-color: rgba(107, 92, 77, 0.40); background: rgba(107, 92, 77, 0.10); }
 :root[data-theme="light"] .fleet-safety-badge.tone-green,
 body.theme-light .fleet-safety-badge.tone-green,
-body.light .fleet-safety-badge.tone-green { color: #1f7a3d; border-color: rgba(31, 122, 61, 0.42); background: rgba(31, 122, 61, 0.10); }
+body.light .fleet-safety-badge.tone-green { color: #165e2e; border-color: rgba(22, 94, 46, 0.42); background: rgba(22, 94, 46, 0.10); }
 :root[data-theme="light"] .fleet-safety-badge.tone-amber,
 body.theme-light .fleet-safety-badge.tone-amber,
 body.light .fleet-safety-badge.tone-amber { color: #8a4a0e; border-color: rgba(180, 106, 30, 0.45); background: rgba(180, 106, 30, 0.12); }
@@ -12525,7 +12763,7 @@ body.theme-light .fleet-status-pill,
 body.light .fleet-status-pill { color: #8a4a0e; border-color: rgba(180, 106, 30, 0.42); background: rgba(180, 106, 30, 0.12); }
 :root[data-theme="light"] .fleet-status-pill.tone-green,
 body.theme-light .fleet-status-pill.tone-green,
-body.light .fleet-status-pill.tone-green { color: #1f7a3d; border-color: rgba(31, 122, 61, 0.42); background: rgba(31, 122, 61, 0.10); }
+body.light .fleet-status-pill.tone-green { color: #165e2e; border-color: rgba(22, 94, 46, 0.42); background: rgba(22, 94, 46, 0.10); }
 :root[data-theme="light"] .fleet-status-pill.tone-amber,
 body.theme-light .fleet-status-pill.tone-amber,
 body.light .fleet-status-pill.tone-amber { color: #8a4a0e; border-color: rgba(180, 106, 30, 0.45); background: rgba(180, 106, 30, 0.12); }
@@ -13409,18 +13647,22 @@ body.light .composer-sse-badge {
   position: relative;
   width: 0;
   overflow: hidden;
+  visibility: hidden;
+  pointer-events: none;
   flex-shrink: 0;
   border-left: 0 solid var(--border);
   background: var(--sidebar);
   display: flex;
   flex-direction: column;
   min-height: 0;
-  transition: width 0.16s ease;
+  transition: width 0.16s ease, visibility 0.16s ease;
 }
 #sideDrawer.side-drawer.open {
   width: var(--drawer-width, 440px);
   min-width: 360px;
   max-width: 62vw;
+  visibility: visible;
+  pointer-events: auto;
   border-left-width: 1px;
 }
 #sideDrawer.side-drawer.is-resizing {
@@ -13528,7 +13770,7 @@ body.light .composer-sse-badge {
   align-items: center;
   justify-content: center;
   background: rgba(232, 156, 82, 0.22);
-  color: var(--claude);
+  color: #f6c48a;
 }
 .hdr-drawer-badge.has-alert {
   background: rgba(228, 116, 112, 0.24);
@@ -14206,8 +14448,8 @@ body.light .drawer-tab:hover { color: #0f172a; }
 :root[data-theme="light"] .drawer-tab.active,
 body.theme-light .drawer-tab.active,
 body.light .drawer-tab.active {
-  background: rgba(194, 106, 27, 0.14);
-  color: #c26a1b;
+  background: rgba(154, 75, 11, 0.14);
+  color: #8a4208;
 }
 :root[data-theme="light"] .drawer-icon-btn,
 body.theme-light .drawer-icon-btn,
@@ -16206,22 +16448,22 @@ body.light .pulse-popover {
               </tr>
               <tr data-setting-row="alias-antigravity-pro" data-keywords="model mapping alias antigravity-pro gemini-4-neon google">
                 <td class="mono">antigravity-pro</td>
-                <td class="mono" style="color:#95baf7">OpenRouter/google/gemini-4-neon</td>
+                <td class="mono" style="color:var(--antigravity, #95baf7)">OpenRouter/google/gemini-4-neon</td>
                 <td><select class="alias-select" data-alias-key="antigravity-pro"><option value="Fable">Fable</option><option value="Opus">Opus</option><option value="Sonnet">Sonnet</option><option value="Haiku">Haiku</option></select></td>
               </tr>
               <tr data-setting-row="alias-antigravity-helium" data-keywords="model mapping alias antigravity-helium gemini-helium-high agy cli plan">
                 <td class="mono">antigravity-helium</td>
-                <td class="mono" style="color:#95baf7">gemini-helium-high (agy CLI · Plan)</td>
+                <td class="mono" style="color:var(--antigravity, #95baf7)">gemini-helium-high (agy CLI · Plan)</td>
                 <td><select class="alias-select" data-alias-key="antigravity-helium"><option value="Fable">Fable</option><option value="Opus">Opus</option><option value="Sonnet">Sonnet</option><option value="Haiku">Haiku</option></select></td>
               </tr>
               <tr data-setting-row="alias-antigravity-flash" data-keywords="model mapping alias antigravity-flash gemini-4-argon google">
                 <td class="mono">antigravity-flash</td>
-                <td class="mono" style="color:#95baf7">OpenRouter/google/gemini-4-argon</td>
+                <td class="mono" style="color:var(--antigravity, #95baf7)">OpenRouter/google/gemini-4-argon</td>
                 <td><select class="alias-select" data-alias-key="antigravity-flash"><option value="Fable">Fable</option><option value="Opus">Opus</option><option value="Sonnet">Sonnet</option><option value="Haiku">Haiku</option></select></td>
               </tr>
               <tr data-setting-row="alias-antigravity-flash-lite" data-keywords="model mapping alias antigravity-flash-lite gemini-4-hydrogen google">
                 <td class="mono">antigravity-flash-lite</td>
-                <td class="mono" style="color:#95baf7">OpenRouter/google/gemini-4-hydrogen</td>
+                <td class="mono" style="color:var(--antigravity, #95baf7)">OpenRouter/google/gemini-4-hydrogen</td>
                 <td><select class="alias-select" data-alias-key="antigravity-flash-lite"><option value="Fable">Fable</option><option value="Opus">Opus</option><option value="Sonnet">Sonnet</option><option value="Haiku">Haiku</option></select></td>
               </tr>
               <tr data-setting-row="alias-glm-pro" data-keywords="model mapping alias glm-pro glm-5.4 openrouter reviewer">
@@ -44064,6 +44306,16 @@ body.light .pulse-popover {
       if (el.renameModal && el.renameModal.classList.contains("open")) { closeRenameModal(); return; }
       if (el.handoffModal && el.handoffModal.classList.contains("open")) { closeHandoffModal(); return; }
       if (el.councilModal && el.councilModal.classList.contains("open")) { closeCouncilModal(); return; }
+      const recallM = document.getElementById("recallModal");
+      if (recallM && recallM.classList.contains("open")) { recallM.classList.remove("open"); return; }
+      const undoM = document.getElementById("undoModal");
+      if (undoM && undoM.classList.contains("open")) { undoM.classList.remove("open"); return; }
+      const apiFbM = document.getElementById("apiFallbackModal");
+      if (apiFbM && apiFbM.classList.contains("open")) { apiFbM.classList.remove("open"); return; }
+      const addPackM = document.getElementById("addPackModal");
+      if (addPackM && addPackM.classList.contains("open")) { addPackM.classList.remove("open"); return; }
+      const mergeProjM = document.getElementById("mergeProjectsModal");
+      if (mergeProjM && mergeProjM.classList.contains("open")) { mergeProjM.classList.remove("open"); return; }
       if (el.taskModal && el.taskModal.classList.contains("open")) { closeTaskModal(); return; }
       if (window._closeBeadModals && window._closeBeadModals()) return;
       if (window._closeFleetWhatIfDrawer && window._closeFleetWhatIfDrawer()) return;
@@ -45543,12 +45795,12 @@ body.light .pulse-popover {
               + '<div style="display:flex;gap:6px;align-items:center">'
               + '<button class="btn-ghost sched-run-btn" type="button" style="font-size:11.5px;padding:3px 9px">Run Now</button>'
               + '<button class="btn-ghost sched-toggle-btn" type="button" style="font-size:11.5px;padding:3px 9px">' + (s.enabled ? "Pause" : "Enable") + '</button>'
-              + (s.builtin ? '' : '<button class="btn-ghost sched-del-btn" type="button" style="font-size:11.5px;padding:3px 9px;color:#f07b6e">Delete</button>')
+              + (s.builtin ? '' : '<button class="btn-ghost sched-del-btn" type="button" style="font-size:11.5px;padding:3px 9px;color:var(--danger)">Delete</button>')
               + '</div></div>'
               + '<div style="display:flex;gap:12px;flex-wrap:wrap;font-size:12px;color:var(--muted)">'
               + '<span>Action: <strong style="color:var(--text)">' + esc(s.action_type) + (s.action_type === "run_pup" ? " (" + esc(s.model) + ")" : "") + '</strong></span>'
               + '<span>Next: <strong style="color:var(--text)">' + esc(formatScheduleLocalTime(s.next_run_at)) + '</strong></span>'
-              + '<span>0-Token Skips: <strong style="color:#7fd49a">' + esc(String(s.zero_token_skips || 0)) + '</strong></span>'
+              + '<span>0-Token Skips: <strong style="color:var(--ok)">' + esc(String(s.zero_token_skips || 0)) + '</strong></span>'
               + '<span>Triggered: <strong style="color:var(--text)">' + esc(String(s.triggered_runs || 0)) + '</strong></span>'
               + '</div>'
               + (s.check_cmd ? '<div style="font-size:11.5px;font-family:var(--mono);color:var(--muted);background:var(--bg);padding:5px 8px;border-radius:6px;border:1px solid var(--border)">check (' + esc(s.trigger_on) + '): ' + esc(s.check_cmd) + '</div>' : '')
@@ -48188,7 +48440,11 @@ body.light .pulse-popover {
       cockpit.beadsItems = (Array.isArray(data.beads) ? data.beads : []).map(function (b) {
         return Object.assign({}, b, { _project_id: pid, _project_name: pName });
       });
-      beadNotice("");
+      if (data.beads_initialized === false) {
+        beadNotice("<strong>Beads is not initialized in " + esc(pName) + " yet.</strong> Run <code>bd init</code> in that repository to enable the Beads board here.");
+      } else {
+        beadNotice("");
+      }
       updateTasksCountPillFromBeads(cockpit.beadsItems);
       syncToolbarFilterOptions(cockpit.beadsItems);
       renderUnifiedBeadsCockpit();

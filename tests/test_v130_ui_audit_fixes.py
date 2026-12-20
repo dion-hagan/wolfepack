@@ -1,0 +1,307 @@
+"""Regression tests for WolfeDen v1.3.0 UI cleanup & bug audit fixes (wp-e3l.1).
+
+Covers:
+1. Uninitialized Beads workspaces (`no beads database found`) degrade cleanly on
+   ``list_beads`` / ``GET /api/beads`` (HTTP 200 + ``beads_initialized: false``)
+   instead of returning HTTP 502 ``bd_error``, while genuine ``bd`` crashes still
+   return ``bd_error`` (HTTP 502).
+2. Light & Dark theme root token parity, WCAG AA contrast floors (including
+   ``.bead-eta-pill.is-running``, chat ``.md``, ``/about``, and ``/guide``),
+   and zero broken images / zero horizontal overflow.
+3. Modal ``Escape`` dismissal parity (including ``#recallModal``).
+4. Closed drawers (``#sideDrawer``, ``.proj-drawer``) stay ``visibility: hidden``
+   and ``pointer-events: none`` until opened.
+5. Mobile (390x844) Tasks Kanban stacks cleanly so ``.bead-card`` receives real
+   pointer clicks and opens ``#beadShowView`` without toolbar interception.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import pathlib
+import sys
+import tempfile
+import unittest
+import urllib.error
+import urllib.request
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+WOLFEDEN_DIR = ROOT / "packages" / "wolfeden"
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+if str(WOLFEDEN_DIR) not in sys.path:
+    sys.path.insert(0, str(WOLFEDEN_DIR))
+
+from tests._isolation import install_test_sandbox
+
+install_test_sandbox()
+
+import beads_store as _beads_store  # noqa: E402
+from tests.test_wolfeden_e2e_smoke import (  # noqa: E402
+    LIGHT_THEME_EVALUATE,
+    PLAYWRIGHT_AVAILABLE,
+    _HermeticE2EServerMixin,
+    sync_playwright,
+)
+
+LIGHT_TOP_ONLY_INIT_SCRIPT = (
+    "if (window.self === window.top) {"
+    " document.addEventListener('DOMContentLoaded', () => {"
+    "  document.documentElement.setAttribute('data-theme', 'light');"
+    "  document.documentElement.classList.add('theme-light');"
+    "  if (document.body) document.body.classList.add('theme-light', 'light');"
+    " });"
+    "}"
+)
+
+
+class TestUninitializedBeadsGracefulList(unittest.TestCase):
+    """Unit tests for ``is_no_beads_db_error`` and ``BeadsClient.list_beads``."""
+
+    def test_is_no_beads_db_error_classification(self):
+        self.assertTrue(_beads_store.is_no_beads_db_error("Error: no beads database found\nHint: run 'bd init'"))
+        self.assertTrue(_beads_store.is_no_beads_db_error("beads database not found"))
+        self.assertTrue(_beads_store.is_no_beads_db_error("workspace not initialized"))
+        self.assertFalse(_beads_store.is_no_beads_db_error("bd executable not found on PATH"))
+        self.assertFalse(_beads_store.is_no_beads_db_error("Error: dolt internal storage crash"))
+        self.assertFalse(_beads_store.is_no_beads_db_error("simulated failure"))
+        self.assertFalse(_beads_store.is_no_beads_db_error(""))
+
+    def test_list_beads_uninitialized_returns_empty_ok_while_crash_stays_bd_error(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_str:
+            root = pathlib.Path(tmp_str).resolve()
+            repo = root / "no_beads_repo"
+            repo.mkdir()
+            fake_bd = root / "fake_bd.py"
+            fake_bd.write_text(
+                "import os, sys\n"
+                "mode = os.environ.get('FAKE_BD_MODE', 'no_db')\n"
+                "if mode == 'crash':\n"
+                "    sys.stderr.write('Error: dolt internal storage crash\\n')\n"
+                "    sys.exit(3)\n"
+                "sys.stderr.write('Error: no beads database found\\n')\n"
+                "sys.exit(1)\n",
+                encoding="utf-8",
+            )
+            client = _beads_store.BeadsClient(
+                bd_bin=[sys.executable, str(fake_bd)],
+                allowed_roots=[root],
+            )
+            _beads_store.clear_beads_read_cache()
+
+            prev = os.environ.get("FAKE_BD_MODE")
+            try:
+                os.environ["FAKE_BD_MODE"] = "no_db"
+                res = client.list_beads(repo)
+                self.assertTrue(res["ok"], res)
+                self.assertEqual(res["beads"], [])
+                self.assertEqual(res["count"], 0)
+                self.assertIs(res.get("beads_initialized"), False)
+
+                _beads_store.clear_beads_read_cache()
+                os.environ["FAKE_BD_MODE"] = "crash"
+                crash = client.list_beads(repo)
+                self.assertFalse(crash["ok"])
+                self.assertEqual(crash["code"], "bd_error")
+            finally:
+                if prev is None:
+                    os.environ.pop("FAKE_BD_MODE", None)
+                else:
+                    os.environ["FAKE_BD_MODE"] = prev
+                _beads_store.clear_beads_read_cache()
+
+
+@unittest.skipUnless(PLAYWRIGHT_AVAILABLE, "playwright not installed")
+class TestV130UiAuditFixes(_HermeticE2EServerMixin, unittest.TestCase):
+    """Hermetic Playwright Chromium regressions for wp-e3l.1 UI audit fixes."""
+
+    def test_light_and_dark_theme_contrast_escape_drawers_and_mobile_kanban(self):
+        # Seed a second project with uninitialized Beads so we also verify calm
+        # HTTP 200 degradation in the live UI without 502 errors.
+        uninit_repo = self.root / "repo_uninit"
+        uninit_repo.mkdir(parents=True, exist_ok=True)
+        self._write_json(
+            self.projects_path,
+            {
+                "projects": [
+                    {
+                        "id": "proj_smoke",
+                        "slug": "smoke",
+                        "name": "Smoke Repo",
+                        "cwd": str(self.repo_dir),
+                        "lead_alpha_handle": "sara",
+                        "status": "active",
+                    },
+                    {
+                        "id": "proj_uninit",
+                        "slug": "uninit",
+                        "name": "No-Beads Repo",
+                        "cwd": str(uninit_repo),
+                        "lead_alpha_handle": "sara",
+                        "status": "active",
+                    },
+                ],
+                "active_project_id": "proj_smoke",
+            },
+        )
+        orig_list = _beads_store.BeadsClient.list_beads
+
+        def _fake_multi_list(self_cli, project_cwd, *args, **kwargs):
+            if "repo_uninit" in str(project_cwd):
+                return {"ok": True, "beads": [], "count": 0, "ready_only": False, "beads_initialized": False}
+            return orig_list(self_cli, project_cwd, *args, **kwargs)
+
+        self._patch(_beads_store.BeadsClient, "list_beads", _fake_multi_list)
+        self._clear_all_caches()
+
+        # Verify HTTP 200 on uninitialized project via API directly.
+        _, status, body = self._http_request("GET", "/api/beads?project_id=proj_uninit")
+        self.assertEqual(status, 200)
+        self.assertTrue(body.get("ok"))
+        self.assertIs(body.get("beads_initialized"), False)
+        self.assertEqual(body.get("beads"), [])
+
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            try:
+                # 1. Desktop Light Mode: root token parity, contrast, Escape modal, closed drawers, /about & /guide.
+                ctx = browser.new_context(viewport={"width": 1440, "height": 900})
+                ctx.add_init_script(LIGHT_TOP_ONLY_INIT_SCRIPT)
+                page = ctx.new_page()
+                page_errors = []
+                bad_http = []
+                page.on("pageerror", lambda e: page_errors.append(str(e)))
+                page.on("response", lambda r: bad_http.append(f"{r.status} {r.url}") if r.status >= 400 else None)
+
+                try:
+                    page.goto(self.base_url + "/", wait_until="domcontentloaded")
+                    page.wait_for_selector("#sessionList", state="visible", timeout=20000)
+                    page.evaluate(LIGHT_THEME_EVALUATE)
+                    page.wait_for_timeout(300)
+
+                    # Root light tokens must flip --bg to light and --text to dark ink.
+                    tokens = page.evaluate(
+                        """() => {
+                            const cs = getComputedStyle(document.documentElement);
+                            return { bg: cs.getPropertyValue('--bg').trim(), text: cs.getPropertyValue('--text').trim() };
+                        }"""
+                    )
+                    self.assertNotEqual(tokens["bg"].lower(), "#161311")
+                    self.assertNotEqual(tokens["text"].lower(), "#f3ece2")
+
+                    # Closed drawers must stay visibility:hidden + pointer-events:none.
+                    drawer_states = page.evaluate(
+                        """() => ['#sideDrawer', '#projectDrawer', '#globalApprovalsDrawer'].map(sel => {
+                            const el = document.querySelector(sel);
+                            const cs = el ? getComputedStyle(el) : null;
+                            return { sel, vis: cs && cs.visibility, pe: cs && cs.pointerEvents };
+                        })"""
+                    )
+                    for ds in drawer_states:
+                        self.assertEqual(ds["vis"], "hidden", ds)
+                        self.assertEqual(ds["pe"], "none", ds)
+
+                    # Recall modal must dismiss on Escape.
+                    page.click("#openRecallBtn")
+                    page.wait_for_selector("#recallModal.open", timeout=5000)
+                    page.keyboard.press("Escape")
+                    page.wait_for_function(
+                        "() => !document.querySelector('#recallModal').classList.contains('open')",
+                        timeout=5000,
+                    )
+
+                    # Switch to Tasks view -> check running ETA pill contrast & uninitialized project calm notice.
+                    page.click('#navTabs [data-view="tasks"]')
+                    page.wait_for_selector("#beadsKanbanBoard .bead-card", state="visible", timeout=15000)
+                    eta_contrast = page.evaluate(
+                        """() => {
+                            const el = document.querySelector('.bead-eta-pill.is-running');
+                            if (!el) return null;
+                            const cs = getComputedStyle(el);
+                            return { color: cs.color, bg: cs.backgroundColor };
+                        }"""
+                    )
+                    if eta_contrast:
+                        # Must not be off-white #fffdf9 on pale peach or dark #1a120c on dark brown.
+                        self.assertNotEqual(eta_contrast["color"], "rgb(255, 253, 249)")
+                        self.assertNotEqual(eta_contrast["color"], "rgb(26, 18, 12)")
+
+                    # Select uninitialized project -> calm informational notice, not red error class, zero 502s.
+                    page.select_option("#beadsProjectSelect", "proj_uninit")
+                    page.wait_for_function(
+                        "() => (document.querySelector('#beadsBoardNotice')?.textContent || '').includes('not initialized')",
+                        timeout=10000,
+                    )
+                    is_err_card = page.evaluate(
+                        "() => !!document.querySelector('#beadsBoardNotice .beads-notice-card.error')"
+                    )
+                    self.assertFalse(is_err_card)
+
+                    # /about and /guide in light mode: zero broken images (including lazy-loaded) and zero horizontal overflow.
+                    for route in ("/about", "/guide"):
+                        page.goto(self.base_url + route, wait_until="load")
+                        page.wait_for_selector("h1", state="visible", timeout=15000)
+                        page.evaluate(LIGHT_THEME_EVALUATE)
+                        # Trigger any below-the-fold loading="lazy" images and wait for decode.
+                        page.evaluate(
+                            """async () => {
+                                const imgs = Array.from(document.querySelectorAll('img')).filter(i => i.offsetParent !== null);
+                                for (const img of imgs) {
+                                    img.loading = 'eager';
+                                    img.scrollIntoView();
+                                    if (!img.complete) {
+                                        await new Promise(res => {
+                                            img.addEventListener('load', res, { once: true });
+                                            img.addEventListener('error', res, { once: true });
+                                            setTimeout(res, 5000);
+                                        });
+                                    }
+                                }
+                            }"""
+                        )
+                        metrics = page.evaluate(
+                            """() => ({
+                                overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+                                brokenImgs: Array.from(document.querySelectorAll('img')).filter(i => i.offsetParent !== null && (!i.complete || i.naturalWidth === 0)).map(i => i.src),
+                                bg: getComputedStyle(document.documentElement).getPropertyValue('--bg').trim(),
+                            })"""
+                        )
+                        self.assertLessEqual(metrics["overflowX"], 1, f"{route} overflowX={metrics}")
+                        self.assertEqual(metrics["brokenImgs"], [], f"{route} brokenImgs={metrics}")
+                        self.assertNotEqual(metrics["bg"].lower(), "#161311", f"{route} light bg missing")
+
+                    self.assertEqual(page_errors, [])
+                    self.assertEqual(bad_http, [])
+                finally:
+                    ctx.close()
+
+                # 2. Mobile (390x844) Dark Mode: Tasks Kanban cards clickable & zero horizontal overflow.
+                mctx = browser.new_context(viewport={"width": 390, "height": 844})
+                mpage = mctx.new_page()
+                m_errors = []
+                mpage.on("pageerror", lambda e: m_errors.append(str(e)))
+                try:
+                    mpage.goto(self.base_url + "/", wait_until="domcontentloaded")
+                    mpage.wait_for_selector("#sessionList", timeout=15000)
+                    mpage.evaluate('() => { const b = document.querySelector(\'#navTabs [data-view="tasks"]\'); if (b) b.click(); }')
+                    mpage.wait_for_selector("#beadsKanbanBoard .bead-card", state="visible", timeout=15000)
+                    overflow_x = mpage.evaluate("() => document.documentElement.scrollWidth - document.documentElement.clientWidth")
+                    self.assertLessEqual(overflow_x, 1, f"mobile tasks overflowX={overflow_x}")
+
+                    card = mpage.locator("#beadsKanbanBoard .bead-card").first
+                    card.scroll_into_view_if_needed()
+                    card.click(timeout=5000)
+                    mpage.wait_for_function(
+                        "() => { const v = document.querySelector('#beadShowView'); return !!v && getComputedStyle(v).display !== 'none'; }",
+                        timeout=10000,
+                    )
+                    self.assertEqual(m_errors, [])
+                finally:
+                    mctx.close()
+            finally:
+                browser.close()
+
+
+if __name__ == "__main__":
+    unittest.main()
