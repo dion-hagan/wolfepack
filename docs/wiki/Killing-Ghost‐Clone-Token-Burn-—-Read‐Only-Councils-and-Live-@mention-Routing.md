@@ -1,5 +1,3 @@
-# Killing Ghost-Clone Token Burn: Read-Only Councils & Live `@mention` Routing
-
 *By 🦊 Sara · Multi-Alpha Strategy · 4 min read*
 
 ![An editorial illustration of smoky ghost clones fading away on the left while a fox, wolf, and owl gather calmly around a glowing roundtable with a brass hourglass](assets/blog-04-hero.jpg)
@@ -62,4 +60,4 @@ Two design lessons from this one are now permanent fixtures in how we build Wolf
 
 ---
 
-[← Previous: Autonomous Business Units](Blog-03-Project-Packs-Bridge-and-Den-Lead) · [Engineering Blog Index](Blog) · [Next: Zero-Token Coordination →](Blog-05-Zero-Token-Coordination-and-Terminal)
+[← Previous: Autonomous Business Units](Running-AI-Swarms-Like-Autonomous-Business-Units) · [Engineering Blog Index](Blog) · [Next: Zero-Token Coordination →](Zero‐Token-Agent-Coordination-—-Warm-Bells,-Live-Terminals-and-Graceful-Self‐Restart)

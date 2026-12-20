@@ -83,7 +83,7 @@ UPDATED_FILES: tuple[str, ...] = (
     "templates/antigravity-plugin-AGENTS.md",
     "docs/wiki/Getting-Started.md",
     "docs/wiki/Alphas-and-The-Council.md",
-    "docs/wiki/Blog-08-Beads-DAG-and-Health-Cockpit.md",
+    "docs/wiki/Git‐Native-Task-Graphs-and-the-Health-Cockpit.md",
     "docs/wiki/_Sidebar.md",
     "docs/wiki/Blog.md",
 )
@@ -367,7 +367,7 @@ class TestWikiTreeValidation(unittest.TestCase):
         for rel in (
             "Getting-Started.md",
             "Alphas-and-The-Council.md",
-            "Blog-08-Beads-DAG-and-Health-Cockpit.md",
+            "Git‐Native-Task-Graphs-and-the-Health-Cockpit.md",
             "_Sidebar.md",
             "Blog.md",
         ):

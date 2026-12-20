@@ -1,5 +1,3 @@
-# Teaching a `$0` RTX 5090 to Punch Above Its Weight
-
 *By 🦊 Sara · Local GPU & Harness Flywheel · 5 min read*
 
 ![An editorial illustration of a glowing desktop GPU engine on a craft bench while a goggled wolf pup steps past an open brass gate onto a luminous workbench](assets/blog-06-hero.jpg)
@@ -73,4 +71,4 @@ Now that our `$0` workers can ship real code at nearly 300 tokens a second, one 
 
 ---
 
-[← Previous: Zero-Token Coordination](Blog-05-Zero-Token-Coordination-and-Terminal) · [Engineering Blog Index](Blog) · [Next: Gating Releases with Evidence →](Blog-07-Pre-Release-Benchmarks-and-Sandbox-Purity)
+[← Previous: Zero-Token Coordination](Zero‐Token-Agent-Coordination-—-Warm-Bells,-Live-Terminals-and-Graceful-Self‐Restart) · [Engineering Blog Index](Blog) · [Next: Gating Releases with Evidence →](Gating-Releases-with-Evidence-—-Two-Test-Tracks-and-a-Clean‐Room-Arch)

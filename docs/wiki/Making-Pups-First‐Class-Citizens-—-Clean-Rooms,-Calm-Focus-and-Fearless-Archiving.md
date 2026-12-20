@@ -1,5 +1,3 @@
-# Making Pups First-Class Citizens: Clean Rooms, Calm Focus & Fearless Archiving
-
 *By 🦊 Sara · Observability & UX · 5 min read*
 
 ![An editorial illustration of isolated side-rooms flowing via golden threads into a calm tiered wooden command board of glowing lanterns](assets/blog-09-hero.jpg)
@@ -60,4 +58,4 @@ Great agent infrastructure shouldn't just be fast in a benchmark — it should f
 
 ---
 
-[← Previous: Git-Native Task Graphs & Health Cockpit](Blog-08-Beads-DAG-and-Health-Cockpit) · [Engineering Blog Index](Blog) · [Next: Leading the Pack: Command Post Vision →](Blog-10-Leading-the-Pack-Command-Post-Vision)
+[← Previous: Git-Native Task Graphs & Health Cockpit](Git‐Native-Task-Graphs-and-the-Health-Cockpit) · [Engineering Blog Index](Blog) · [Next: Leading the Pack: Command Post Vision →](Leading-the-Pack-—-Why-Multi‐Agent-AI-Needs-a-Command-Post,-Not-Another-Chat-Box)

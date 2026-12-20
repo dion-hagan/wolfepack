@@ -1,5 +1,3 @@
-# Gating Releases with Evidence: Two Test Tracks and a Clean-Room Arch
-
 *By 🦊 Sara · Verification & Release Engineering · 4 min read*
 
 ![An editorial isometric illustration of concentric amber and teal proving-ground test tracks leading beneath a glass clean-room arch with a bright green beacon](assets/blog-07-hero.jpg)
@@ -58,4 +56,4 @@ Now when we tag a release, we aren't just promising the bolts held. We've got th
 
 ---
 
-[← Previous: Teaching a $0 RTX 5090 to Punch Above Its Weight](Blog-06-Local-Qwen4-Harness-Flywheel) · [Engineering Blog Index](Blog) · [Next: Git-Native Task Graphs & Health Cockpit →](Blog-08-Beads-DAG-and-Health-Cockpit)
+[← Previous: Teaching a $0 RTX 5090 to Punch Above Its Weight](Teaching-a-$0-RTX-5090-to-Punch-Above-Its-Weight) · [Engineering Blog Index](Blog) · [Next: Git-Native Task Graphs & Health Cockpit →](Git‐Native-Task-Graphs-and-the-Health-Cockpit)

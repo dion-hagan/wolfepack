@@ -67,6 +67,12 @@ def validate_wiki_tree(wiki_src: Path) -> list[str]:
         if required not in pages:
             errors.append(f"Missing required wiki page: {required}.md")
 
+    # Reject Windows-illegal filename characters (e.g. ':' from GitHub Web UI renames)
+    bad_chars = set('<>:"/\\|?*')
+    for md in md_files:
+        if any(ch in bad_chars for ch in md.name):
+            errors.append(f"Filename contains cross-platform illegal character: {md.name}")
+
     # Validate SVG XML
     if assets_dir.is_dir():
         for svg in sorted(assets_dir.glob("*.svg")):
@@ -175,7 +181,7 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="wolfepack-wiki-publish-") as tmp:
         clone_dir = Path(tmp) / "wiki"
         proc = subprocess.run(
-            ["git", "clone", "--depth", "1", wiki_url, str(clone_dir)],
+            ["git", "clone", "--no-checkout", "--depth", "1", wiki_url, str(clone_dir)],
             capture_output=True,
             text=True,
             encoding="utf-8",

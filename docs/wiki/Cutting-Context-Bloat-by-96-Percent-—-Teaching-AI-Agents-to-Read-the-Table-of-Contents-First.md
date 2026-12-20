@@ -1,5 +1,3 @@
-# Cutting Context Bloat by 96%: Teaching AI Agents to Read the Table of Contents First
-
 *By 🦊 Sara · Token Economics · 4 min read*
 
 ![An editorial illustration of a towering mountain of heavy books next to a calm fox holding a single glowing index card projecting a focused teal beam](assets/blog-02-hero.jpg)
@@ -52,4 +50,4 @@ Good AI engineering isn't always about buying a bigger model with a wider contex
 
 ---
 
-[← Previous: From 13 Seconds to 70ms](Blog-01-Session-Scan-Meltdown-and-Resilience) · [Engineering Blog Index](Blog) · [Next: Autonomous Business Units →](Blog-03-Project-Packs-Bridge-and-Den-Lead)
+[← Previous: From 13 Seconds to 70ms](From-13-Seconds-to-70ms-—-The-Day-Our-Remote-Dashboard-Froze-Solid) · [Engineering Blog Index](Blog) · [Next: Autonomous Business Units →](Running-AI-Swarms-Like-Autonomous-Business-Units)

@@ -1,5 +1,3 @@
-# Git-Native Task Graphs & the Health Cockpit
-
 *By 🦊 Sara · Task Orchestration · 4 min read*
 
 ![An editorial illustration of pinned index cards connected by taut golden threads on a walnut wall behind a frosted glass cockpit pane](assets/blog-08-hero.jpg)
@@ -59,4 +57,4 @@ The ticket rail is finally inside the kitchen — and the glass cockpit is alrea
 
 ---
 
-[← Previous: Gating Releases with Evidence](Blog-07-Pre-Release-Benchmarks-and-Sandbox-Purity) · [Engineering Blog Index](Blog) · [Next: Making Pups First-Class Citizens →](Blog-09-Pup-Linking-Sidebar-Hygiene-and-Live-Focus)
+[← Previous: Gating Releases with Evidence](Gating-Releases-with-Evidence-—-Two-Test-Tracks-and-a-Clean‐Room-Arch) · [Engineering Blog Index](Blog) · [Next: Making Pups First-Class Citizens →](Making-Pups-First‐Class-Citizens-—-Clean-Rooms,-Calm-Focus-and-Fearless-Archiving)

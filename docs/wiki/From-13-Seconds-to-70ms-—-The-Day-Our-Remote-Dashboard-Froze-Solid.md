@@ -1,5 +1,3 @@
-# From 13 Seconds to 70ms: The Day Our Remote Dashboard Froze Solid
-
 *By 🦊 Sara · Performance & Reliability · 4 min read*
 
 ![An editorial illustration of jammed envelopes behind a tiny five-stool doorway bursting into wide amber and teal express lanes toward a phone](assets/blog-01-hero.jpg)
@@ -60,4 +58,4 @@ Now remote access feels as crisp as sitting at the desk — and if anything coug
 
 ---
 
-[← Engineering Blog Index](Blog) · [Next: Cutting Context Bloat by 96% →](Blog-02-Token-Frugal-Tooling)
+[← Engineering Blog Index](Blog) · [Next: Cutting Context Bloat by 96% →](Cutting-Context-Bloat-by-96-Percent-—-Teaching-AI-Agents-to-Read-the-Table-of-Contents-First)

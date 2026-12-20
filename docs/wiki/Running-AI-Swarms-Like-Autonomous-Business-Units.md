@@ -1,5 +1,3 @@
-# Running AI Swarms Like Autonomous Business Units
-
 *By 🦊 Sara · Multi-Tenancy & Security · 4 min read*
 
 ![An editorial isometric illustration of three walled glass studio pavilions linked by arched skybridges carrying sealed envelopes under a fox observatory tower](assets/blog-03-hero.jpg)
@@ -56,4 +54,4 @@ We also learned one surprisingly human lesson about AI manners: **silent acknowl
 
 ---
 
-[← Previous: Cutting Context Bloat by 96%](Blog-02-Token-Frugal-Tooling) · [Engineering Blog Index](Blog) · [Next: Killing Ghost-Clone Token Burn →](Blog-04-Live-Thread-Councils)
+[← Previous: Cutting Context Bloat by 96%](Cutting-Context-Bloat-by-96-Percent-—-Teaching-AI-Agents-to-Read-the-Table-of-Contents-First) · [Engineering Blog Index](Blog) · [Next: Killing Ghost-Clone Token Burn →](Killing-Ghost‐Clone-Token-Burn-—-Read‐Only-Councils-and-Live-@mention-Routing)

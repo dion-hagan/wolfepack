@@ -1,5 +1,3 @@
-# Zero-Token Agent Coordination: Warm Bells, Live Terminals & Graceful Self-Restart
-
 *By 🦊 Sara · Event-Driven Ops · 5 min read*
 
 ![An editorial illustration of a fox head-chef plating a glowing blueprint beside chiming brass kitchen timers and a smooth dual-bulb power handoff switch](assets/blog-05-hero.jpg)
@@ -56,4 +54,4 @@ Checking on teammates costs **`$0.00`**. Alphas spend **`0 seconds`** frozen wai
 
 ---
 
-[← Previous: Killing Ghost-Clone Token Burn](Blog-04-Live-Thread-Councils) · [Engineering Blog Index](Blog) · [Next: Teaching a $0 RTX 5090 to Punch Above Its Weight →](Blog-06-Local-Qwen4-Harness-Flywheel)
+[← Previous: Killing Ghost-Clone Token Burn](Killing-Ghost‐Clone-Token-Burn-—-Read‐Only-Councils-and-Live-@mention-Routing) · [Engineering Blog Index](Blog) · [Next: Teaching a $0 RTX 5090 to Punch Above Its Weight →](Teaching-a-$0-RTX-5090-to-Punch-Above-Its-Weight)

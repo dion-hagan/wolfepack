@@ -10,7 +10,7 @@ Most AI write-ups show a cherry-picked screenshot and hide the messy engineering
 
 ## Vision & Philosophy
 
-### 10 · [Leading the Pack: Why Multi-Agent AI Needs a Command Post, Not Another Chat Box](Blog-10-Leading-the-Pack-Command-Post-Vision)
+### 10 · [Leading the Pack: Why Multi-Agent AI Needs a Command Post, Not Another Chat Box](Leading-the-Pack-—-Why-Multi‐Agent-AI-Needs-a-Command-Post,-Not-Another-Chat-Box)
 *Vision & Philosophy · 5 min read*
 
 When you move from one AI assistant to a team of twelve, the bottleneck stops being intelligence and becomes **trust**. Why we built WolfeDen around a clear chain of command, a single shared map, three-tier rules of engagement, and live supply-line war-gaming — so leading an AI pack feels **quiet, legible, and firmly under your command**.
@@ -19,47 +19,47 @@ When you move from one AI assistant to a team of twelve, the bottleneck stops be
 
 ## Stories From Our `v1.2.0` Engineering Sprint
 
-### 01 · [From 13 Seconds to 70ms: The Day Our Remote Dashboard Froze Solid](Blog-01-Session-Scan-Meltdown-and-Resilience)
+### 01 · [From 13 Seconds to 70ms: The Day Our Remote Dashboard Froze Solid](From-13-Seconds-to-70ms-—-The-Day-Our-Remote-Dashboard-Froze-Solid)
 *Performance & Reliability · 4 min read*
 
 Checking on our pack from a phone at a coffee shop uncovered three classic operating-system traps wearing a trench coat — a librarian re-reading every binder from page one, a five-chair waiting room overwhelmed by modern browsers, and a 4 KB exhaust pipe choking our remote tunnel. **Result:** session scans dropped from **13.09s to 0.13s** (100× faster) and remote loads settled at **~70 ms**.
 
-### 02 · [Cutting Context Bloat by 96%: Teaching AI Agents to Read the Table of Contents First](Blog-02-Token-Frugal-Tooling)
+### 02 · [Cutting Context Bloat by 96%: Teaching AI Agents to Read the Table of Contents First](Cutting-Context-Bloat-by-96-Percent-—-Teaching-AI-Agents-to-Read-the-Table-of-Contents-First)
 *Token Economics · 4 min read*
 
 Why default AI agents photocopy half a thousand-page cookbook just to find one pancake recipe — and how skipping a heavy server for two tiny zero-dependency scripts (`source-index` and `codeexec`) shrank our biggest file from **175,874 tokens to 6,740** (**96.2% saved**) and compressed multi-step investigations by **~1,000×**.
 
-### 03 · [Running AI Swarms Like Autonomous Business Units](Blog-03-Project-Packs-Bridge-and-Den-Lead)
+### 03 · [Running AI Swarms Like Autonomous Business Units](Running-AI-Swarms-Like-Autonomous-Business-Units)
 *Multi-Tenancy & Security · 4 min read*
 
 What happens when you run three completely different repositories on the same machine at once? How we turned a crowded shared workspace into an AI holding company with write-fenced pavilions, three tiers of keys (keeping Tier 3 locked strictly to the Human CEO), an audited `#bridge` mailroom, and a COO who never steps over a live VP.
 
-### 04 · [Killing Ghost-Clone Token Burn: Read-Only Councils & Live `@mention` Routing](Blog-04-Live-Thread-Councils)
+### 04 · [Killing Ghost-Clone Token Burn: Read-Only Councils & Live `@mention` Routing](Killing-Ghost‐Clone-Token-Burn-—-Read‐Only-Councils-and-Live-@mention-Routing)
 *Multi-Alpha Strategy · 4 min read*
 
 How tagging a colleague for a ten-second opinion used to summon a cold stranger off the street holding a sledgehammer — and how knocking on the real Alpha's door first (plus a strictly read-only, 3-minute hourglass fallback) eliminated ghost clones and kept our Prompt Caches hot.
 
-### 05 · [Zero-Token Agent Coordination: Warm Bells, Live Terminals & Graceful Self-Restart](Blog-05-Zero-Token-Coordination-and-Terminal)
+### 05 · [Zero-Token Agent Coordination: Warm Bells, Live Terminals & Graceful Self-Restart](Zero‐Token-Agent-Coordination-—-Warm-Bells,-Live-Terminals-and-Graceful-Self‐Restart)
 *Event-Driven Ops · 5 min read*
 
 Why a head chef never stares through the oven glass for twenty minutes. Moving our pack from blocking polling loops and white-knuckle restarts to **`$0.00`** status peeks, automatic idle bells (**`0s`** Alpha blocking), a shared live terminal with noise-canceling alerts, and a breaker-swap self-restart that never drops an active run.
 
-### 06 · [Teaching a `$0` RTX 5090 to Punch Above Its Weight](Blog-06-Local-Qwen4-Harness-Flywheel)
+### 06 · [Teaching a `$0` RTX 5090 to Punch Above Its Weight](Teaching-a-$0-RTX-5090-to-Punch-Above-Its-Weight)
 *Local GPU & Harness Flywheel · 5 min read*
 
 Our biggest plot twist of the sprint: we audited 400 tool calls from our free local `Qwen4-35B-A3B` workers and discovered **99.75% code-edit accuracy** — **90%** of errors were our own overly strict badge allowlist! Fixing the runway unlocked **63 autonomous runs**, **`0.0%` crashes**, **`298.3 tok/s` median speed**, and **`$231.53`** in avoided cloud API fees over 48 hours for **`$0.00`**.
 
-### 07 · [Gating Releases with Evidence: Two Test Tracks and a Clean-Room Arch](Blog-07-Pre-Release-Benchmarks-and-Sandbox-Purity)
+### 07 · [Gating Releases with Evidence: Two Test Tracks and a Clean-Room Arch](Gating-Releases-with-Evidence-—-Two-Test-Tracks-and-a-Clean‐Room-Arch)
 *Verification & Release Engineering · 4 min read*
 
 Unit tests prove the bolts don't snap; they don't tell you how the car handles on a wet track. How our Two-Track Proving Ground (`CoderEval` + `FrontierHarness`) and Rule #7 Clean-Room Purity alarm caught a real environment leak on our very first `v1.2.0` release attempt — before clearing **`6/6` (`100%`) at `$0.00` (`11.2s` median)** and **`1,014/1,014`** green tests.
 
-### 08 · [Git-Native Task Graphs & the Health Cockpit](Blog-08-Beads-DAG-and-Health-Cockpit)
+### 08 · [Git-Native Task Graphs & the Health Cockpit](Git‐Native-Task-Graphs-and-the-Health-Cockpit)
 *Task Orchestration · 4 min read*
 
 Why keeping your order ticket rail across the street slows down a fast kitchen. Pairing git-native **Beads (`bd`)** dependency graphs with a clean local sidecar overlay keeps version control spotless while powering a unified Health Cockpit engine (Phase 1 backend shipped in `v1.2.0`; Phase 2 Visual Tasks & Health Cockpit now live on `main`).
 
-### 09 · [Making Pups First-Class Citizens: Clean Rooms, Calm Focus & Fearless Archiving](Blog-09-Pup-Linking-Sidebar-Hygiene-and-Live-Focus)
+### 09 · [Making Pups First-Class Citizens: Clean Rooms, Calm Focus & Fearless Archiving](Making-Pups-First‐Class-Citizens-—-Clean-Rooms,-Calm-Focus-and-Fearless-Archiving)
 *Observability & UX · 5 min read*
 
 Great infrastructure should feel peaceful at five o'clock on a Friday. How we gave isolated worktree workers one canonical home with honest billing, translated cryptic shell logs into calm **Live Focus** across every CLI, and built safety-gated cascade-archiving that tidies finished work without touching anyone still mid-task.

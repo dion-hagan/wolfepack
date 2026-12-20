@@ -59,7 +59,7 @@ Here is an actual live 48-hour snapshot pulled directly from `scripts/retro-audi
 
 And in our earlier **8-run Retro #01 baseline audit (~400 tool calls)**, local Qwen4 achieved **`99.75%` edit precision** (`399/400` `Edit` calls clean) — proving local Qwen4 wasn't sloppy; harness guardrails were what unlocked its accuracy.
 
-> **The secret ingredient isn't just the GPU — it's the `/retro` flywheel.** When a local Pup hits friction (like a headless shell permission block or a too-tight turn cap), we don't panic and abandon local models. We run `/retro` (`scripts/retro-audit.py`), fix the harness guardrail once, and every future `$0` Pup gets smarter and faster forever. (Read the full war story in **[Blog 06: Teaching a $0 RTX 5090 Qwen4 to Punch Above Its Weight](Blog-06-Local-Qwen4-Harness-Flywheel)**.)
+> **The secret ingredient isn't just the GPU — it's the `/retro` flywheel.** When a local Pup hits friction (like a headless shell permission block or a too-tight turn cap), we don't panic and abandon local models. We run `/retro` (`scripts/retro-audit.py`), fix the harness guardrail once, and every future `$0` Pup gets smarter and faster forever. (Read the full war story in **[Blog 06: Teaching a $0 RTX 5090 Qwen4 to Punch Above Its Weight](Teaching-a-$0-RTX-5090-to-Punch-Above-Its-Weight)**.)
 
 ---
 
