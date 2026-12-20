@@ -12,23 +12,23 @@ Use this skill whenever a task references a past conversation, an earlier bug fi
 Run the local FTS5 recall CLI (works online via WolfeDen or offline against `~/.claude/wolfeden-recall.sqlite`):
 
 ```bash
-python C:/code/wolfepack/scripts/recall.py "<keywords or quoted phrase>"
+python <wolfepack-path>/scripts/recall.py "<keywords or quoted phrase>"
 ```
 
 Useful flags:
 
 ```bash
 # Filter by provider (claude, antigravity, codex, openrouter)
-python C:/code/wolfepack/scripts/recall.py "vLLM timeout" --provider claude
+python <wolfepack-path>/scripts/recall.py "vLLM timeout" --provider claude
 
 # Filter by project or role (user, assistant, tool)
-python C:/code/wolfepack/scripts/recall.py "CDN signed URLs" --project acme-app --limit 10
+python <wolfepack-path>/scripts/recall.py "CDN signed URLs" --project acme-app --limit 10
 
 # Refresh the incremental FTS5 index first if searching very recent threads
-python C:/code/wolfepack/scripts/recall.py --reindex "recent fix"
+python <wolfepack-path>/scripts/recall.py --reindex "recent fix"
 
 # JSON output for programmatic use
-python C:/code/wolfepack/scripts/recall.py "auto-compact" --json
+python <wolfepack-path>/scripts/recall.py "auto-compact" --json
 ```
 
 If `howl` is on PATH, you can also run `howl recall "<query>"`.

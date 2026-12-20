@@ -1,0 +1,110 @@
+---
+name: wolfeden-cards-and-fleet
+description: >-
+  Emit interactive WolfeDen dispatch-card and theme-safe inline HTML/SVG report
+  cards, query Fleet Capacity / Sara Quotes / Basalt GPU spillover guardrails
+  (/api/fleet/*), inspect or trigger Janitor runs (/api/janitor/*), and link
+  local files into WolfeDen's fenced file preview modal. Use whenever an Alpha
+  or Den Lead presents rich visual summaries, proposes cross-project dispatches,
+  checks fleet quota/Basalt capacity, or runs workspace hygiene.
+---
+
+# WolfeDen Cards, Fleet Guardrails & Workspace Hygiene (`wolfeden-cards-and-fleet`)
+
+WolfeDen renders interactive cards straight from chat code fences and exposes fleet, janitor, and local-file endpoints. Use this skill when presenting rich visual summaries, proposing cross-project dispatches, checking fleet capacity, or running workspace hygiene.
+
+## 1. Interactive dispatch cards (```dispatch-card```)
+
+Emit a fenced ` ```dispatch-card ` block containing a **single JSON object** when you propose cross-project work or a multi-Bead handoff where the Human/CEO should review live Den capacity (Seats, Betas, Basalt GPU, Pack Quota, Target Alpha status) and decide in one click: **Dispatch Now**, **Queue to Inbox**, or **Dismiss** (the decision persists across reloads).
+
+The exact schema accepted by `parseDispatchCardJson` (in `packages/wolfeden/index.html`):
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `target_project` | string, **required** | Target project slug or ID (e.g. `"wolfepack"`) |
+| `target_alpha` | string, optional | Lead Alpha handle; leading `@`s normalized to one, defaults to `"@alpha"` |
+| `work_size` | string, optional (default `"task"`) | Exactly `"quick_fix"` \| `"task"` \| `"feature"` \| `"epic"` \| `"initiative"` |
+| `title` | string, **required unless `payload.subject` is set** | Concise card title |
+| `summary` | string, optional | 1-2 sentence scope summary; used as default `payload.body` |
+| `bead_count` | integer >= 0, optional | Estimated Beads count |
+| `est_pups` | integer >= 0, optional | Estimated Pup runs |
+| `recommended_action` | string, optional | `"dispatch"` highlights **Dispatch Now**; `"queue"` highlights **Queue to Inbox** |
+| `rationale` | string, optional | Brief reason for the recommendation (capacity/quota/urgency) |
+| `payload` | object, optional | Bridge payload sent on click: `subject` defaults to `title`, `body` defaults to `summary \|\| title`; may include `kind`, `priority`, `refs`, `target_pack_id` |
+
+Example:
+
+```json
+{
+  "target_project": "wolfepack",
+  "target_alpha": "@alpha",
+  "work_size": "task",
+  "title": "Sync the v2 webhook contract with AcmeApp",
+  "summary": "Freeze the v2 payload and update both call sites before the 1.4 cut.",
+  "bead_count": 3,
+  "est_pups": 2,
+  "recommended_action": "dispatch",
+  "rationale": "AcmeApp is blocked; 2 free Basalt slots and healthy quota.",
+  "payload": {
+    "kind": "handoff",
+    "priority": "high",
+    "refs": ["docs/specs/webhook-v2.md", "PR#41"],
+    "target_pack_id": "pack_neon"
+  }
+}
+```
+
+- The block must contain exactly one JSON object — an array, trailing prose, or malformed JSON renders an error instead of a card.
+- Keep `title` and `summary` tight: they become the bridge message subject/body when the Human clicks.
+
+## 2. Dark/Light-safe inline report cards (```html``` / ```svg```)
+
+Fenced ` ```html ` or ` ```svg ` blocks render automatically in a strictly sandboxed iframe (`sandbox="allow-scripts"`, no `allow-same-origin`, strict CSP — external scripts/styles are blocked, only `data:`/`blob:` images allowed), with a Preview | HTML toggle, an Expand modal, auto-resize, and live theme switching.
+
+WolfeDen injects CSS custom properties on `:root` (`buildHtmlReportThemeCss`; the iframe's `<html>` carries `data-theme="dark|light"` plus the matching `theme-dark` / `theme-light` class):
+
+| Group | Tokens |
+| --- | --- |
+| Surfaces | `--bg`, `--surface`, `--surface-2` |
+| Borders | `--border`, `--border-strong` |
+| Text | `--text`, `--muted`, `--dim` |
+| Semantic accents | `--accent` (alias `--claude`), `--ok`, `--warn`, `--danger` |
+| Fonts | `--font-sans`, `--font-mono` |
+
+Rules:
+
+- **Always** style with `var(--...)` tokens — hardcoded hex backgrounds/text look broken in the opposite theme.
+- Never load external CDN scripts or stylesheets (blocked by CSP); inline `<style>`/`<script>` inside the card is fine.
+
+## 3. Fleet capacity, Sara quotes & Basalt guardrails (`/api/fleet/*`)
+
+| Route | Purpose |
+| --- | --- |
+| `GET /api/fleet/snapshot[?project_id=<id>]` | Live active seats, Betas, Basalt GPU slots (`basalt_slot_cap`), Pack quota, and project backlog summary |
+| `GET /api/fleet/pace[?betas=1..12]` | Burn-rate and quota pace projection across Packs |
+| `GET /api/fleet/policy` | Current fleet policy: `basalt_pup_cap`, `allow_openrouter_spillover`, `spillover_model`, `spillover_chain`, `target_beta_cap`, `max_total_seats`, `max_pups_per_beta`, `off_peak_discount_factor`, `tight_headroom_ratio` |
+| `POST /api/fleet/simulate` | Pure read-only what-if simulation (zero disk writes) |
+| `GET` / `POST /api/fleet/quote` | Stateless read-only cost & capacity quote (below) |
+| `GET /api/fleet/audit[?limit=1..200]` | Immutable JSONL audit trail of human-confirmed applies |
+| `PATCH /api/fleet/policy` / `POST /api/fleet/apply` | **Tier-3 Human/CEO only** — agents receive `403 human_approval_required` |
+
+**Sara quote (`fleet_quote.v1`).** `GET` or `POST /api/fleet/quote` returns a stateless read-only quote for Den Lead Sara, Alphas, and Humans. Request keys: `work_size`, `bead_count`, `est_pups`, `target_project`, `pack_id`, `priority`, `off_peak_eligible`, `proposed_policy_patch`, `ttl_seconds` (unknown keys are rejected). The response carries `schema_version: "fleet_quote.v1"`, `quote_id`, `quote_hash`, `policy_fingerprint`, `ttl_seconds` (default `900`), `expires_at`, `recommended_action`, `rationale`, `projected_eta_hours`, `projected_cost_usd`, `projected_quota_delta_pct`, `worker_split`, `before_vs_after`, `warnings`, `guardrails`, `sara_brief`, `dispatch_card`, and `snapshot_summary`.
+
+**Basalt `<= 4` cap & automatic OpenRouter spillover.**
+
+- `SAFE_BASALT_PUP_CAP = 4`: at most 4 concurrent `local-basalt` Pups — more share the RTX 5090 Slot 2 KV cache and thrash it. Caps of `5..12` require an explicit `allow_unsafe_basalt_cap: true` acknowledgement and Human/CEO confirmation.
+- Overflow Pups spill over to OpenRouter automatically when `allow_openrouter_spillover: true`: `spillover_model: "qwen4"`, `spillover_chain: ["qwen4", "deepseek", "glm"]`.
+
+**Tier-3 apply.** `POST /api/fleet/apply` requires `confirm: true` and a `quote_hash` matching a fresh `/api/fleet/quote` (`409 stale_quote_hash` if policy drifted since the quote); `dry_run: true` previews without writing. Every confirmed apply lands in the `/api/fleet/audit` trail. As an agent, never attempt apply or a policy patch — quote, recommend, and let the Human decide.
+
+## 4. Janitor workspace hygiene (`/api/janitor/*`)
+
+- `GET /api/janitor/status[?limit=1..100]` — inspect config, the built-in schedule (`15 */6 * * *`), last-run summary, and the audit log.
+- `PATCH /api/janitor/config` — update thresholds: `enabled`, `cron`, `dry_run_default`, `min_idle_hours`, `min_closed_bead_days`, `min_surface_age_hours`, `min_artifact_age_hours`, `min_worktree_age_hours`, `max_items_per_tick`, `prune_merged_worktrees`. Refused in demo mode (`403`).
+- `POST /api/janitor/run` — trigger a manual tick; defaults to the safe dry-run (`{"dry_run": true}`), supports `{"dry_run": false}` and `overrides`; returns `409` when `already_running`, `403` in demo mode.
+
+Ticks are dry-run by default (`dry_run_default`): nothing changes on disk until a non-dry-run tick runs. Inspect status freely; run a manual tick only when cleanup is actually wanted.
+
+## 5. Local file preview modal (`wp-duh`)
+
+Standard Markdown `file:///` links in chat (e.g. `[report.md](file:///C:/path/to/report.md)`) automatically open WolfeDen's fenced read-only Markdown/file preview modal, fetched via `GET /api/local-file?path=...`. Serving is strictly scoped to allowed workspace roots and blocks `..` traversal plus sensitive files like `.env` and key files. Link reports, specs, and diffs this way instead of pasting their contents into chat.

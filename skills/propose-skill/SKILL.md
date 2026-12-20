@@ -17,7 +17,7 @@ Use this skill after solving a non-trivial, recurring problem (for example, a tr
 Write the draft `SKILL.md` body to a temporary scratch file (UTF-8, LF line endings) and queue it into WolfeDen's Skill Proposal Queue:
 
 ```bash
-python C:/code/wolfepack/scripts/propose-skill.py \
+python <wolfepack-path>/scripts/propose-skill.py \
   --name "<kebab-case-skill-name>" \
   --description "<clear trigger description, >= 10 chars>" \
   --reason "<why this skill is worth keeping>" \

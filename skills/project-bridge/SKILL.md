@@ -10,7 +10,7 @@ description: >-
 
 # Alpha-to-Alpha Project Bridge (`project-bridge`)
 
-WolfeDen runs **one isolated Pack per project** (one Lead Alpha Seat + project-local Betas & Pups, its own memory, Model Stack, and filesystem/API fence). This skill is how a **Project Lead Alpha** talks to another project without either pack leaking context.
+WolfeDen runs projects as **isolated Packs** — each Pack bundles one Lead Alpha Seat, project-local Betas & Pups, its own memory, Model Stack, and filesystem/API fence. A project runs **one or more Packs**: a primary Pack (`primary_pack_id`) plus any additional Packs. This skill is how a **Project Lead Alpha** talks to another project — or to one specific Pack inside it — without any pack leaking context.
 
 ## Who may use this skill (read this first)
 
@@ -26,10 +26,11 @@ Getting this wrong is the most common mistake — they are two different mechani
 | You type | What happens | Scope |
 | --- | --- | --- |
 | `@wolfe`, `@sara` (Council consult) | Stateless **read-only second opinion** running in **your current project's `cwd`** and context | **Same project only.** Never crosses projects, never interrupts another project's live Alpha seat |
-| `#wolfepack`, `#acme-app` (Bridge) | Message to that project's single **Lead Alpha Seat** (`project.lead_thread_id`) | **Cross-project.** Works even when the *same* Alpha persona leads both projects |
+| `#wolfepack`, `#acme-app` (Bridge) | Message to that project's **primary Pack** (`primary_pack_id`) and its **Lead Alpha Seat** | **Cross-project.** Works even when the *same* Alpha persona leads both projects |
+| `#acme-app/neon` (Multi-Pack) | Message to one specific Pack's **Lead Alpha Seat**: inline `/<pack>` suffix, or payload `target_pack_id` / `pack_id` — **the payload field wins over the inline suffix** | **Cross-project, Pack-targeted.** Resolution stamps `resolved_pack_id` / `resolved_pack_slug`; an explicit Pack the project does not have is `404 pack_not_found` |
 | `#den` (Den Lead Bridge) | Escalation to the singleton **Level 4 Den Lead (Meta-Alpha)** (`den-lead.json`) | **Project Alpha -> All Projects Den Lead.** Reserved slug (cannot be used by a normal project) |
 
-Use `@handle` when you want a peer Alpha's brain *inside your own project*. Use `#project` (this skill) when another project must actually **do or know** something. Dispatch resolves `(to_project_id, to_project.lead_thread_id)` — never a bare handle — so AcmeApp-Sara cleanly reaches WolfePack-Sara's separate thread.
+Use `@handle` when you want a peer Alpha's brain *inside your own project*. Use `#project` (this skill) when another project must actually **do or know** something. Dispatch resolves `(to_project_id, to_project.lead_thread_id)` — never a bare handle — so AcmeApp-Sara cleanly reaches WolfePack-Sara's separate thread. With Multi-Pack addressing, `#acme-app/neon` (or `"target_pack_id":"pack_neon"` in the payload) resolves that Pack's seat and mirrors its Lead Alpha onto the target fields, so the memo lands in the Neon Pack's inbox even when the primary Pack runs a different stack.
 
 ## Decision rubric: Inbox (default) vs Direct Dispatch (urgent only)
 
@@ -54,6 +55,16 @@ Use `@handle` when you want a peer Alpha's brain *inside your own project*. Use 
   - Incoming dispatch can be refused wholesale by `bridge_policy.allow_incoming_dispatch: false` (and the Inbox by `allow_incoming_inbox`).
 - **Never dispatch in reply to a dispatch or a bridge message.** Answering a bridge message with another dispatch is exactly the loop the hop limit exists to break — use the reply endpoint instead (below).
 
+## Multi-Pack routing: failover & simultaneous mode
+
+A project's `pack_policy` governs how its Packs are used: `mode` is `single`, `failover`, or `simultaneous`, with `routing` (default `priority_or_label`; also `priority`, `label`, `round_robin` — Beads compete for Packs by priority or label affinity, and the `pack_id` on a Bead link pins one), `auto_failover` (default `false`), and `failover_quota_pct` (default **90**, the primary Pack's quota ceiling that trips failover).
+
+- **`single`** — one Pack; address it as `#<project>` or `#<project>/<pack>`.
+- **`failover`** — when the primary Pack peaks past `failover_quota_pct` (with `auto_failover`), `POST /api/projects/<id>/failover` drains the current primary Pack and promotes the next healthy standby Pack. Restricted to **Human/CEO or the Den Lead**; on `human_only` projects the Den Lead is refused with `403 human_approval_required`. Body: `{"target_pack_id": "...", "reason": "...", "notify_lead": true, "wake_lead": true}` — `notify_lead` / `wake_lead` optionally notify or boot the standby Pack's Lead Alpha.
+- **`simultaneous`** — two or more active Packs compete: each Bead routes by priority/label affinity (`pack_id` on its link) or to an explicit `#<project>/<pack>` seat.
+
+Reading one Pack's inbox: `GET /api/projects/<id>/bridge/inbox?status=unread&pack_id=<pack>`.
+
 ## Payload: keep it tight
 
 Both modes take the same envelope. Cross-project handoffs are billed to someone else's quota, so brevity is a courtesy *and* a policy:
@@ -71,7 +82,7 @@ Both modes take the same envelope. Cross-project handoffs are billed to someone 
 | Field | Allowed | Limit |
 | --- | --- | --- |
 | `subject` | free text | **<= 120 chars** (aim <= 80) |
-| `body` | free text | **<= 1200 chars** (aim <= 600) |
+| `body` | free text | **<= 4000 chars** (keep concise; link via refs instead of pasting logs) |
 | `kind` | `question` \| `bug_report` \| `request` \| `handoff` \| `fyi` | — |
 | `priority` | `low` \| `normal` \| `high` \| `urgent` | — |
 | `refs` | file paths, PR links, commit SHAs | concrete, not "the server code" |
@@ -109,6 +120,19 @@ curl -sS -X POST "${AUTH[@]}" -H "Content-Type: application/json" \
        "refs":["packages/auth/__init__.py","PR#41"]}'
 ```
 
+Multi-Pack: aim the memo at one Pack's seat with a payload `target_pack_id` (it wins over an inline
+`#acme-app/neon` suffix); the response echoes `to_pack_id`:
+
+```bash
+curl -sS -X POST "${AUTH[@]}" -H "Content-Type: application/json" \
+  "$WOLFEDEN_URL/api/projects/acme-app/bridge/inbox" \
+  -d '{"kind":"handoff","subject":"Neon Pack: auth helper moved",
+       "target_pack_id":"pack_neon",
+       "body":"Your import path changes next release. Update call sites before the 1.4 cut.",
+       "refs":["packages/auth/__init__.py"]}'
+# 404 pack_not_found when the project has no such Pack
+```
+
 ### 3. Wake the target Alpha (urgent only)
 
 ```bash
@@ -125,7 +149,7 @@ curl -sS -X POST "${AUTH[@]}" -H "Content-Type: application/json" \
 
 ```bash
 curl -sS "${AUTH[@]}" "$WOLFEDEN_URL/api/projects/$WOLFEDEN_PROJECT_ID/bridge/inbox?status=unread"
-# status=unread | all
+# status=unread | all; optional &pack_id=<pack> filters to one Pack's memos
 ```
 
 ### 5. Reply (this is how you answer a bridge message — never re-dispatch)
@@ -174,7 +198,7 @@ When the Den Lead replies via `POST /api/projects/den/bridge/<bridge_id>/reply`,
 
 When operating as the **Den Lead** (`tier: "den_lead"`):
 
-- **Sovereign Project Alphas (`only_when_no_live_lead`):** Coordinate with projects via `POST /api/projects/<slug>/bridge/inbox` or `/dispatch`. Direct replies (`POST /api/sessions/<id>/reply`) or Beta/Pup launches (`POST /api/runs/launch` with `project_id`) into a project that already has a live Lead Alpha seat return **`403 live_lead_seat_exists`**. Direct wakes are allowed only when the project has no live Lead Alpha seat and are audited in `bridge-log.jsonl` with `mode: "den_direct_wake"`.
+- **Sovereign Project Alphas (`only_when_no_live_lead`), enforced per Pack:** Coordinate with projects via `POST /api/projects/<slug>/bridge/inbox` or `/dispatch`. A direct reply (`POST /api/sessions/<id>/reply`) or Beta/Pup launch (`POST /api/runs/launch` with `project_id`) into a Pack that already has a live Lead Alpha seat returns **`403 live_lead_seat_exists`** carrying that Pack's `pack_id` / `pack_slug`. An explicit `pack_id` whose Pack has no live Lead seat — or the project's primary Pack while offline — may receive a direct wake, audited in `bridge-log.jsonl` with `mode: "den_direct_wake"` and stamped with `to_pack_id`.
 - **Cross-project Tier-2 permission solver:** Inspect pending approvals across all projects with `GET /api/approvals`, and resolve Tier-2 prompts for Project Alphas, Betas, or Pups on non-`human_only` projects via `POST /api/sessions/<id>/approvals/<req_id>`, `POST/DELETE /api/projects/<id>/permissions/rules`, or safe `extra_dirs`/preset updates via `PATCH /api/projects/<id>`.
 - **Human CEO walls stay absolute (`403 human_approval_required`):** Den Lead can never approve Tier-3 items (secrets, safety checks, out-of-fence writes, destructive/external commands), override `human_only` projects, directly mutate `model_stack_id` (submit a stack proposal instead), resolve stack proposals, or call `PATCH /api/den-lead` / `POST /api/den-lead/launch`.
 

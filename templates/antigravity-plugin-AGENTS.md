@@ -81,11 +81,14 @@ Applies to **ALL Alphas** across Claude Code, Antigravity, and Codex:
 - **Project Alphas -> Den Lead (`#den`):** Escalate cross-project dependencies, portfolio blockers, or
   Tier-2 permission deadlocks to the Den Lead via the reserved `#den` Bridge target
   (`POST /api/projects/den/bridge/inbox` by default; `/dispatch` only when blocked right now).
-- **Den Lead sovereignty (`only_when_no_live_lead`):** The Den Lead (`WOLFEDEN_SCOPE=den`) has global
+- **Den Lead sovereignty (`only_when_no_live_lead`), enforced per Pack:** The Den Lead (`WOLFEDEN_SCOPE=den`) has global
   read visibility across projects but steers projects through their Lead Alphas via `#<slug>` Bridge.
-  Direct cross-project replies or Beta/Pup launches are refused (`403 live_lead_seat_exists`) whenever
-  a project has a live Lead Alpha seat; offline direct wakes are audited in `bridge-log.jsonl` as
-  `den_direct_wake`.
+  Direct cross-project replies or Beta/Pup launches are refused (`403 live_lead_seat_exists`, carrying the
+  `pack_id`) whenever that Pack has a live Lead Alpha seat; offline direct wakes are audited in
+  `bridge-log.jsonl` as `den_direct_wake` and stamped with `to_pack_id`.
+- **Multi-Pack addressing (v3):** A project can run one or more Packs; `#<slug>` targets its primary Pack and
+  `#<slug>/<pack>` (or payload `target_pack_id`) targets one Pack's Lead seat — see the `project-bridge`
+  skill (`skills/project-bridge/SKILL.md`).
 - **Cross-project Tier-2 permission solver:** The Den Lead may resolve cross-project Tier-2 permission
   approvals (`GET /api/approvals`, `POST /api/sessions/<id>/approvals/<req_id>`) and manage safe
   project rules/presets/`extra_dirs` on non-`human_only` projects. **Tier-3 secrets, safety checks,
@@ -140,6 +143,24 @@ Applies to **ALL Alphas and Betas** across every provider/runtime (Claude Code, 
   (`GET /api/projects/<project-slug-or-id>/bridge/inbox?status=unread`) **AND** `bd ready --json`.
   Keep draining ready Beads in priority order (reusing idle named Betas via `/clear` with `cwd`)
   until both your unread inbox and ready Beads queue are cleared.
+
+## 10. WolfeDen Cards, Fleet Guardrails, Janitor & File Preview
+
+Applies to **ALL agents** across every provider/runtime — details in the `wolfeden-cards-and-fleet`
+skill (`skills/wolfeden-cards-and-fleet/SKILL.md`):
+
+- **Dispatch cards:** Propose cross-project or multi-Bead handoffs as a ```dispatch-card``` JSON block so the
+  Human reviews live Den capacity and clicks **Dispatch Now** / **Queue to Inbox** / **Dismiss**.
+- **Theme-safe report cards:** Inline ```html``` / ```svg``` blocks render in WolfeDen — style them with the
+  injected CSS variables (`--bg`, `--surface`, `--text`, `--muted`, `--accent`, `--ok`, `--warn`, `--danger`)
+  so they stay dark/light-safe; never load external CDN assets (CSP-blocked).
+- **Fleet guardrails:** Respect the `<= 4` concurrent `local-basalt` Pup cap (overflow spills to OpenRouter
+  `qwen4`); inspect capacity via `/api/fleet/snapshot` and stateless `fleet_quote.v1` quotes from
+  `/api/fleet/quote`. `/api/fleet/apply` and `PATCH /api/fleet/policy` are Tier-3 Human/CEO only — agents
+  get `403 human_approval_required`; never attempt them.
+- **Janitor & file preview:** Run workspace hygiene via `/api/janitor/status` and a dry-run
+  `POST /api/janitor/run` (`{"dry_run": true}`); link local Markdown/code files with `file:///` URLs to open
+  WolfeDen's read-only preview modal.
 
 ## Fast Escalation (No Wheel-Spinning)
 

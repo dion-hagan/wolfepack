@@ -61,6 +61,17 @@ TEXT_EXTS = {
     ".md", ".txt", ".json", ".yaml", ".yml", ".toml", ".py", ".sh", ".ps1", ".js", ".ts",
 }
 
+# Generic ``<wolfepack-path>`` rendering patterns (see ``_render_text``).
+# Order matters: Windows-backslash subpaths first, then the bare /
+# forward-slash placeholder, then legacy hardcoded-checkout fallbacks for
+# older or external templates. The negative lookahead on the legacy-root
+# patterns keeps sibling checkouts such as ``C:/code/wolfepack-wt/<branch>``
+# untouched.
+_WOLFEPACK_BACKSLASH_RE = re.compile(r"<wolfepack-path>\\([^\s\"'`<>|]+)")
+_LEGACY_BACKSLASH_SUBPATH_RE = re.compile(r"(?i)C:\\code\\wolfepack\\([^\s\"'`<>|]+)")
+_LEGACY_BACKSLASH_ROOT_RE = re.compile(r"(?i)C:\\code\\wolfepack(?![A-Za-z0-9_.-])")
+_LEGACY_POSIX_ROOT_RE = re.compile(r"(?i)C:/code/wolfepack(?![A-Za-z0-9_.-])")
+
 
 def _read_version(repo_dir: Path) -> str:
     vpath = repo_dir / "VERSION"
@@ -148,20 +159,36 @@ def validate_skill_dir(skill_dir: Path) -> list[str]:
 
 
 def _render_text(text: str, repo_dir: Path) -> str:
-    """Substitute `<wolfepack-path>` and hardcoded local checkout paths cleanly."""
-    posix_repo = repo_dir.resolve().as_posix()
-    packrun_path = str((repo_dir / "packages" / "packrun" / "packrun.ps1").resolve())
-    preview_script = (repo_dir / "scripts" / "set-preview.py").resolve().as_posix()
-    sync_script = (repo_dir / "scripts" / "sync-skills.py").resolve().as_posix()
+    """Substitute `<wolfepack-path>` placeholders and legacy checkout literals.
+
+    Generic across every skill and template: any ``<wolfepack-path>``
+    occurrence (bare, forward-slash, or Windows-backslash form) resolves
+    against ``repo_dir``, so new skills and tools never need a special case
+    here. Legacy hardcoded ``C:\\code\\wolfepack`` literals (older templates
+    or external packs) fall back to the same checkout. Sibling checkouts
+    such as ``C:/code/wolfepack-wt/<branch>`` are never rewritten: the
+    legacy-root patterns carry a negative lookahead that rejects a following
+    path character, and the backslash pattern only matches the literal
+    ``<wolfepack-path>`` token.
+    """
+    resolved = Path(repo_dir).resolve()
+    posix_repo = resolved.as_posix()
+    native_repo = str(resolved)
 
     out = text.replace("\r\n", "\n")
-    out = out.replace("<wolfepack-path>\\packages\\packrun\\packrun.ps1", packrun_path)
-    out = out.replace(r"C:\code\wolfepack\packages\packrun\packrun.ps1", packrun_path)
-    out = out.replace("<wolfepack-path>/scripts/set-preview.py", preview_script)
-    out = out.replace("C:/code/wolfepack/scripts/set-preview.py", preview_script)
-    out = out.replace("<wolfepack-path>/scripts/sync-skills.py", sync_script)
-    out = out.replace("C:/code/wolfepack/scripts/sync-skills.py", sync_script)
+
+    def _join_native(match: re.Match[str]) -> str:
+        # Function replacements keep backslashes in the rendered path
+        # literal: a plain string replacement would treat ``\1`` / ``\g<...>``
+        # inside the replacement as regex escapes.
+        parts = [part for part in match.group(1).split("\\") if part]
+        return str(resolved.joinpath(*parts))
+
+    out = _WOLFEPACK_BACKSLASH_RE.sub(_join_native, out)
     out = out.replace("<wolfepack-path>", posix_repo)
+    out = _LEGACY_BACKSLASH_SUBPATH_RE.sub(_join_native, out)
+    out = _LEGACY_BACKSLASH_ROOT_RE.sub(lambda _m: native_repo, out)
+    out = _LEGACY_POSIX_ROOT_RE.sub(lambda _m: posix_repo, out)
     return out
 
 
