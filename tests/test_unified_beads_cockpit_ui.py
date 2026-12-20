@@ -232,7 +232,7 @@ class TestCanonicalDisplayNamingUnit(unittest.TestCase):
         child = by["bd-0001"]
         we = child["wolfeden"]
         self.assertEqual(set(we), {"link", "threads", "active_beta", "pr",
-                                   "pack_id", "epic_rollup"})
+                                   "pack_id", "epic_rollup", "eta"})
         self.assertEqual(we["threads"], [])
         self.assertIsNone(we["active_beta"])
         self.assertIsNone(we["pr"])
@@ -457,7 +457,7 @@ class TestBeadsPrAutoLinkingHTTP(_BeadsRoutesHarness):
                          "Auth Epic / Login form " + MID + " 0001")
         self.assertEqual(set(child["wolfeden"]),
                          {"link", "threads", "active_beta", "pr",
-                          "pack_id", "epic_rollup"})
+                          "pack_id", "epic_rollup", "eta"})
 
         epic = self._bead_by_id(body, "bd-0100")
         self.assertIsNone(epic["epic_id"])
