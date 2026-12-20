@@ -16,7 +16,9 @@ from __future__ import annotations
 
 import copy
 import datetime
+import heapq
 import json
+import math
 import os
 import pathlib
 import re
@@ -968,6 +970,7 @@ def _empty_link_record(bead_id: str) -> dict[str, Any]:
         "pr_number": None,
         "pr_url": None,
         "ci_status": "",
+        "estimated_minutes": None,
         "updated_at": _utc_now_iso(),
     }
 
@@ -1018,6 +1021,29 @@ def _validate_pr_number(val: Any) -> int:
     if val <= 0:
         raise ValueError("pr_number must be a positive integer")
     return val
+
+
+def validate_estimated_minutes(val: Any) -> float | None:
+    """Coerce a manual ETA override to minutes in ``[1, 10080]`` (one week).
+
+    ``None`` and blank strings clear the override (``None``). Rejects bools,
+    non-numeric values, NaN/Inf and out-of-range numbers with ``ValueError``.
+    """
+    if val is None:
+        return None
+    if isinstance(val, str) and not val.strip():
+        return None
+    if isinstance(val, bool):
+        raise ValueError("estimated_minutes must be a number")
+    try:
+        num = float(val)
+    except (TypeError, ValueError):
+        raise ValueError("estimated_minutes must be a number") from None
+    if not math.isfinite(num):
+        raise ValueError("estimated_minutes must be finite")
+    if num < 1.0 or num > 10080.0:
+        raise ValueError("estimated_minutes must be between 1 and 10080")
+    return round(num, 1)
 
 
 def _normalize_link_record(bead_id: str, raw: Any) -> dict[str, Any] | None:
@@ -1095,6 +1121,10 @@ def _normalize_link_record(bead_id: str, raw: Any) -> dict[str, Any] | None:
     if isinstance(ci_status, str):
         text = ci_status.strip().lower()
         rec["ci_status"] = text if text in VALID_CI_STATUSES else ""
+    try:
+        rec["estimated_minutes"] = validate_estimated_minutes(raw.get("estimated_minutes"))
+    except ValueError:
+        rec["estimated_minutes"] = None
     updated_at = raw.get("updated_at")
     if isinstance(updated_at, str) and updated_at.strip():
         rec["updated_at"] = updated_at.strip()[:48]
@@ -1218,6 +1248,19 @@ class TaskLinkStore:
                 rec["pack_id"] = None
             else:
                 rec["pack_id"] = validate_pack_id(pack_id)
+            rec["updated_at"] = _utc_now_iso()
+            links[bead_id] = rec
+            self._save(links)
+            return copy.deepcopy(rec)
+
+    def set_estimated_minutes(self, bead_id: Any, estimated_minutes: Any) -> dict[str, Any]:
+        """Atomically set (or clear, when None/blank) the manual ETA override on a bead."""
+        bead_id = validate_bead_id(bead_id)
+        parsed = validate_estimated_minutes(estimated_minutes)
+        with self._lock:
+            links = self._load()
+            rec = links.get(bead_id) or _empty_link_record(bead_id)
+            rec["estimated_minutes"] = parsed
             rec["updated_at"] = _utc_now_iso()
             links[bead_id] = rec
             self._save(links)
@@ -1451,6 +1494,9 @@ class TaskLinkStore:
         include_logstat: bool = False,
         all_beads: Any = None,
         now: datetime.datetime | None = None,
+        include_eta: bool = True,
+        fleet_ctx: dict[str, Any] | None = None,
+        history_beads: Any = None,
     ) -> list[dict[str, Any]]:
         """Return copies of ``beads`` enriched with a ``wolfeden`` linkage block.
 
@@ -1468,6 +1514,12 @@ class TaskLinkStore:
         descendant sessions (``now`` pins the rollup clock). ``all_beads`` --
         the full sibling bead list -- enables the ``dependents`` rollup: every
         bead blocked by this one, parent-child epic links excluded.
+
+        ``include_eta`` (on by default) attaches ``wolfeden.eta``: the
+        self-calibrating ETA from ``compute_beads_eta`` -- history from
+        ``history_beads`` (else ``all_beads``), the fleet context from
+        ``fleet_ctx`` -- and, with ``include_logstat``, folds the closed-bead
+        ``est_vs_actual`` comparison into ``wolfeden.logstat``.
         """
         if not isinstance(beads, (list, tuple)):
             return []
@@ -1506,6 +1558,30 @@ class TaskLinkStore:
                 )
             out.append(bead_copy)
         _apply_epic_hierarchy(out, epic_titles=epic_titles)
+        if include_eta:
+            eta_pool = history_beads if history_beads is not None else all_beads
+            eta_map = compute_beads_eta(
+                out,
+                all_beads=eta_pool,
+                link_map=link_map,
+                sessions=sessions,
+                fleet_ctx=fleet_ctx,
+                project_id=self.project_id,
+                now=now,
+            )
+            for bead_copy in out:
+                bid = _bead_id_of(bead_copy)
+                eta = eta_map.get(bid) if bid else None
+                if eta is None:
+                    continue
+                wolfeden = bead_copy.get("wolfeden")
+                if not isinstance(wolfeden, dict):
+                    continue
+                wolfeden["eta"] = eta
+                if include_logstat and isinstance(wolfeden.get("logstat"), dict):
+                    wolfeden["logstat"]["est_vs_actual"] = compute_est_vs_actual(
+                        eta, wolfeden["logstat"].get("cycle_time_sec")
+                    )
         return out
 
 
@@ -2563,9 +2639,783 @@ def compute_bead_logstat(
         "started_at": _iso_utc(start_dt),
         "ended_at": _iso_utc(end_dt) if cycle_time_sec is not None else None,
         "computed_at": _iso_utc(now_utc),
-        # Reserved for the ETA-engine calibration follow-up (Bead wp-ff2).
+        # Filled in by ``enrich_beads`` (ETA engine) when ``include_eta`` is on.
         "est_vs_actual": None,
     }
+
+
+# --- Self-calibrating bead ETA engine ---------------------------------------------
+
+# Per-issue-type fallback baselines (active minutes) used before history exists.
+ETA_PRIORS_MINUTES: dict[str, float] = {
+    "bug": 6.0,
+    "task": 18.0,
+    "feature": 26.0,
+    "chore": 14.0,
+    "docs": 12.0,
+    "refactor": 20.0,
+    "epic": 26.0,
+}
+ETA_DEFAULT_PRIOR_MINUTES = 18.0
+ETA_WINDOW_DAYS = 60
+ETA_PERCENTILE = 0.35
+ETA_PRIOR_WEIGHT = 5.0
+ETA_COMPLEXITY_MIN = 0.6
+ETA_COMPLEXITY_MAX = 1.8
+ETA_REVIEW_TAIL_MINUTES = 4.0
+ETA_RUNNING_FLOOR_MINUTES = 2.0
+ETA_SAMPLE_MIN_MINUTES = 1.0
+ETA_SAMPLE_MAX_MINUTES = 240.0
+
+_ETA_QUICK_LABELS = frozenset(
+    ("trivial", "quick", "typo", "tiny", "xs", "small", "one-liner", "config", "docs")
+)
+_ETA_HEAVY_LABELS = frozenset(
+    ("complex", "large", "xl", "architecture", "migration", "security", "refactor", "multi-file", "fullstack", "e2e")
+)
+_ETA_CROSS_CUTTING_LABELS = frozenset(("backend", "api", "fleet", "telemetry", "store", "db", "server"))
+_ETA_CHECKLIST_RE = re.compile(r"(?m)^\s*[-*]\s*\[[ xX]\]")
+
+
+def _eta_now(now: datetime.datetime | None) -> datetime.datetime:
+    """Coerce ``now`` to an aware UTC datetime (the wall clock when None)."""
+    if now is None:
+        return datetime.datetime.now(datetime.timezone.utc)
+    if now.tzinfo is None:
+        return now.replace(tzinfo=datetime.timezone.utc)
+    return now.astimezone(datetime.timezone.utc)
+
+
+def winsorized_percentile(values: Any, pct: float = ETA_PERCENTILE) -> float | None:
+    """Interpolated percentile over finite samples, tails winsorized at 10%.
+
+    Samples are clamped to ``[ETA_SAMPLE_MIN_MINUTES, ETA_SAMPLE_MAX_MINUTES]``
+    and sorted; with five or more samples the lowest and highest ``k =
+    max(1, int(len * 0.10))`` entries are pulled in to their neighbours so one
+    pathological bead cannot swing the baseline. None when no usable sample.
+    """
+    try:
+        items = list(values)
+    except TypeError:
+        return None
+    clamped: list[float] = []
+    for raw in items:
+        if isinstance(raw, bool):
+            continue
+        try:
+            num = float(raw)
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(num):
+            continue
+        clamped.append(min(ETA_SAMPLE_MAX_MINUTES, max(ETA_SAMPLE_MIN_MINUTES, num)))
+    if not clamped:
+        return None
+    clamped.sort()
+    count = len(clamped)
+    if count >= 5:
+        k = max(1, int(count * 0.10))
+        low = clamped[k]
+        high = clamped[count - k - 1]
+        for idx in range(k):
+            clamped[idx] = low
+        for idx in range(count - k, count):
+            clamped[idx] = high
+        clamped.sort()
+    pos = pct * (count - 1)
+    lo = int(math.floor(pos))
+    hi = int(math.ceil(pos))
+    if lo == hi:
+        return float(clamped[lo])
+    return float(clamped[lo] + (clamped[hi] - clamped[lo]) * (pos - lo))
+
+
+def build_eta_baselines(
+    all_beads: Any,
+    *,
+    project_key: str = "",
+    now: datetime.datetime | None = None,
+    window_days: int = ETA_WINDOW_DAYS,
+) -> dict[tuple[str, str], dict[str, Any]]:
+    """Calibrated active-minute baselines per ``(project_key, issue_type)``.
+
+    Scans recently closed non-epic beads with a usable start/finish window,
+    takes the winsorized 35th percentile of their durations, and blends it with
+    the issue-type prior by sample count (``n / (n + ETA_PRIOR_WEIGHT)``). Pure.
+    """
+    now_utc = _eta_now(now)
+    cutoff = now_utc - datetime.timedelta(days=max(1, int(window_days)))
+    future_cap = now_utc + datetime.timedelta(minutes=5)
+    buckets: dict[tuple[str, str], list[float]] = {}
+    rows = list(all_beads) if isinstance(all_beads, (list, tuple)) else []
+    for bead in rows:
+        if not isinstance(bead, dict):
+            continue
+        if str(bead.get("status") or "").strip().lower() not in ("closed", "done"):
+            continue
+        issue_type = extract_issue_type(bead)
+        if issue_type == "epic":
+            continue
+        started_dt = _parse_iso_utc(bead.get("started_at"))
+        closed_dt = _parse_iso_utc(bead.get("closed_at"))
+        if started_dt is None or closed_dt is None or closed_dt <= started_dt:
+            continue
+        if not (cutoff <= closed_dt <= future_cap):
+            continue
+        proj_k = str(
+            bead.get("_project_id") or bead.get("project_id") or project_key or ""
+        ).strip().lower()
+        buckets.setdefault((proj_k, issue_type), []).append(
+            (closed_dt - started_dt).total_seconds() / 60.0
+        )
+    out: dict[tuple[str, str], dict[str, Any]] = {}
+    for key, durations in buckets.items():
+        p35 = winsorized_percentile(durations, ETA_PERCENTILE)
+        if p35 is None:
+            continue
+        issue_type = key[1]
+        prior = ETA_PRIORS_MINUTES.get(issue_type, ETA_DEFAULT_PRIOR_MINUTES)
+        sample_count = len(durations)
+        weight = sample_count / (sample_count + ETA_PRIOR_WEIGHT)
+        baseline = round(weight * p35 + (1.0 - weight) * prior, 1)
+        out[key] = {
+            "baseline_minutes": baseline,
+            "p35_minutes": round(p35, 1),
+            "prior_minutes": prior,
+            "sample_count": sample_count,
+            "source": "p35" if sample_count >= 8 else "p35_blended",
+        }
+    return out
+
+
+def compute_bead_complexity_multiplier(
+    bead: dict[str, Any], *, blockers_count: int = 0, dependents_count: int = 0
+) -> tuple[float, dict[str, Any]]:
+    """Scale factor (0.6-1.8) from description size, checklist depth, fan-out and labels."""
+    desc = str(bead.get("description") or "")
+    desc_chars = len(desc.strip())
+    checklist_count = len(_ETA_CHECKLIST_RE.findall(desc))
+    labels_set = {
+        str(item).strip().lower()
+        for item in (bead.get("labels") or [])
+        if isinstance(item, str) and item.strip()
+    }
+    delta = 0.0
+    if desc_chars < 80:
+        delta -= 0.20
+    elif desc_chars < 240:
+        delta -= 0.08
+    elif desc_chars < 700:
+        delta += 0.0
+    elif desc_chars < 1500:
+        delta += 0.15
+    elif desc_chars < 3000:
+        delta += 0.30
+    else:
+        delta += 0.42
+    if checklist_count >= 10:
+        delta += 0.35
+    elif checklist_count >= 6:
+        delta += 0.24
+    elif checklist_count >= 3:
+        delta += 0.12
+    fan = max(0, blockers_count) + max(0, dependents_count)
+    if fan >= 5:
+        delta += 0.24
+    elif fan >= 3:
+        delta += 0.14
+    elif fan >= 1:
+        delta += 0.05
+    if labels_set & _ETA_QUICK_LABELS:
+        delta -= 0.25
+    if labels_set & _ETA_HEAVY_LABELS:
+        delta += 0.22
+    if "ui" in labels_set and labels_set & _ETA_CROSS_CUTTING_LABELS:
+        delta += 0.08
+    mult = min(ETA_COMPLEXITY_MAX, max(ETA_COMPLEXITY_MIN, 1.0 + delta))
+    factors = {
+        "description_chars": desc_chars,
+        "checklist_count": checklist_count,
+        "blockers_count": max(0, blockers_count),
+        "dependents_count": max(0, dependents_count),
+        "labels": sorted(labels_set),
+    }
+    return round(mult, 2), factors
+
+
+def _format_eta_label(minutes: float, phase: str) -> str:
+    """Compact human ETA label for a bead pill ('Done', '~3h 20m left', ...)."""
+    if phase == "closed":
+        return "Done"
+    try:
+        total = float(minutes)
+    except (TypeError, ValueError):
+        total = 0.0
+    if not math.isfinite(total):
+        total = 0.0
+    whole = max(1, int(round(total)))
+    if whole < 60:
+        dur = f"~{whole}m"
+    elif whole < 1440:
+        hours, mins = divmod(whole, 60)
+        dur = f"~{hours}h {mins}m" if mins else f"~{hours}h"
+    else:
+        days, rest = divmod(whole, 1440)
+        hours = rest // 60
+        dur = f"~{days}d {hours}h" if hours else f"~{days}d"
+    if phase == "in_review":
+        return f"{dur} review"
+    if phase == "in_progress":
+        return f"{dur} left"
+    return dur
+
+
+def _is_bead_in_review(bead: dict[str, Any], pr_pill: Any, threads: Any) -> bool:
+    """True when a bead is waiting on review (explicit status, live PR, or active reviewer)."""
+    status = str(bead.get("status") or "").strip().lower()
+    if status == "in_review":
+        return True
+    if status != "in_progress":
+        return False
+    if isinstance(pr_pill, dict) and (pr_pill.get("pr_number") or pr_pill.get("url")):
+        if str(pr_pill.get("pr_state") or "").strip().upper() not in ("MERGED", "CLOSED"):
+            return True
+    if isinstance(threads, (list, tuple)):
+        for thread in threads:
+            if not isinstance(thread, dict):
+                continue
+            if str(thread.get("role") or "").strip().lower() != "reviewer":
+                continue
+            if str(thread.get("status") or "").strip().lower() not in ("done", "error"):
+                return True
+    return False
+
+
+def compute_est_vs_actual(
+    eta: dict[str, Any] | None, cycle_time_sec: int | None
+) -> dict[str, Any] | None:
+    """Compare a closed bead's estimate with its measured cycle time (None otherwise)."""
+    if not isinstance(eta, dict) or cycle_time_sec is None:
+        return None
+    if cycle_time_sec <= 0 or eta.get("phase") != "closed":
+        return None
+    estimate = round(max(0.1, float(eta.get("estimated_active_minutes") or 0.0)), 1)
+    actual = round(float(cycle_time_sec) / 60.0, 1)
+    delta = round(actual - estimate, 1)
+    ratio = round(actual / estimate, 2)
+    accuracy = round(
+        max(0.0, 100.0 * (1.0 - abs(actual - estimate) / max(1.0, estimate))), 1
+    )
+    if ratio <= 0.85:
+        verdict = "faster"
+    elif ratio <= 1.20:
+        verdict = "on_target"
+    elif ratio <= 1.50:
+        verdict = "slightly_over"
+    else:
+        verdict = "overrun"
+    return {
+        "estimated_minutes": estimate,
+        "actual_minutes": actual,
+        "delta_minutes": delta,
+        "ratio": ratio,
+        "accuracy_pct": accuracy,
+        "verdict": verdict,
+        "baseline_source": eta.get("baseline_source"),
+        "sample_count": int(eta.get("sample_count") or 0),
+    }
+
+
+def _eta_priority_int(bead: dict[str, Any]) -> int:
+    """Sortable priority (0-4, 9 when absent or unusable)."""
+    try:
+        return int(validate_priority(bead.get("priority")))
+    except (TypeError, ValueError):
+        return 9
+
+
+def _eta_text(val: Any) -> str:
+    return val.strip() if isinstance(val, str) else ""
+
+
+def compute_beads_eta(
+    beads: Any,
+    *,
+    all_beads: Any = None,
+    link_map: dict[str, dict[str, Any]] | None = None,
+    sessions: Any = None,
+    fleet_ctx: dict[str, Any] | None = None,
+    project_id: str = "",
+    now: datetime.datetime | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Self-calibrating ETA per bead: active minutes, queue wait, blockers and rollups.
+
+    Closed history in ``all_beads`` calibrates the per-type baselines; each bead's
+    estimate is that baseline scaled by a description/label complexity multiplier
+    (or a manual ``estimated_minutes`` override from the link store). Ready work
+    gets a pack-queue wait simulated over ``beta_parallelism`` workers (``heapq``),
+    blocked work gets the wait for its slowest blocker (cycle-safe memoized DFS),
+    and epics roll their open children up into a dependency-aware parallel
+    schedule (serial sum, critical path and wall clock). Every emitted timestamp
+    is ISO-8601 UTC ending in ``Z``. Pure: never mutates its inputs.
+    """
+    now_utc = _eta_now(now)
+    computed_at = _iso_utc(now_utc)
+    fleet = fleet_ctx if isinstance(fleet_ctx, dict) else {}
+    speed_factor = _safe_float(fleet.get("speed_factor"), 1.0)
+    if speed_factor <= 0.0:
+        speed_factor = 1.0
+    try:
+        beta_parallelism = max(1, int(fleet.get("beta_parallelism") or 2))
+    except (TypeError, ValueError):
+        beta_parallelism = 2
+    fleet_params = {
+        "saturation_factor": _safe_float(fleet.get("saturation_factor"), 1.0),
+        "saturation_status": str(fleet.get("saturation_status") or "healthy"),
+        "model_speed_factor": _safe_float(fleet.get("model_speed_factor"), 1.0),
+        "basalt_slots_used": _nonneg_int(fleet.get("basalt_slots_used")),
+        "basalt_slot_cap": _nonneg_int(fleet.get("basalt_slot_cap")) or 4,
+    }
+    link_map = link_map if isinstance(link_map, dict) else {}
+    session_list = (
+        [s for s in sessions if isinstance(s, dict)] if isinstance(sessions, (list, tuple)) else []
+    )
+    session_index = _index_sessions(session_list)
+
+    requested: list[tuple[str, dict[str, Any]]] = []
+    for bead in beads if isinstance(beads, (list, tuple)) else []:
+        if not isinstance(bead, dict):
+            continue
+        bid = _bead_id_of(bead)
+        if bid:
+            requested.append((bid, bead))
+
+    pool_by_id: dict[str, dict[str, Any]] = {}
+    for row in all_beads if isinstance(all_beads, (list, tuple)) else []:
+        if isinstance(row, dict):
+            row_id = _bead_id_of(row)
+            if row_id:
+                pool_by_id[row_id] = row
+    for bid, bead in requested:
+        pool_by_id[bid] = bead
+
+    baselines = build_eta_baselines(list(pool_by_id.values()), project_key=project_id, now=now_utc)
+
+    blocking_deps: dict[str, list[str]] = {}
+    dependents_count: dict[str, int] = {}
+    for bid, row in pool_by_id.items():
+        deps = [dep for dep in _bead_dep_ids(row) if dep and dep != bid]
+        blocking_deps[bid] = deps
+        for dep in deps:
+            dependents_count[dep] = dependents_count.get(dep, 0) + 1
+
+    def _pool_status(bid: str) -> str:
+        row = pool_by_id.get(bid)
+        return str(row.get("status") or "").strip().lower() if isinstance(row, dict) else ""
+
+    def _is_closed(bid: str) -> bool:
+        return _pool_status(bid) in ("closed", "done")
+
+    def _open_deps(bid: str) -> list[str]:
+        return [dep for dep in blocking_deps.get(bid, []) if not _is_closed(dep)]
+
+    def _baseline_for(bid: str, row: dict[str, Any], issue_type: str) -> dict[str, Any]:
+        proj_k = str(
+            row.get("_project_id") or row.get("project_id") or project_id or ""
+        ).strip().lower()
+        found = baselines.get((proj_k, issue_type)) or baselines.get(("", issue_type))
+        if isinstance(found, dict):
+            return found
+        prior = ETA_PRIORS_MINUTES.get(issue_type, ETA_DEFAULT_PRIOR_MINUTES)
+        return {
+            "baseline_minutes": prior,
+            "p35_minutes": prior,
+            "prior_minutes": prior,
+            "sample_count": 0,
+            "source": "prior",
+        }
+
+    def _estimate_active(bid: str, row: dict[str, Any]) -> tuple[float, float, dict[str, Any], dict[str, Any], bool, float | None]:
+        issue_type = extract_issue_type(row)
+        baseline = _baseline_for(bid, row, issue_type)
+        link = link_map.get(bid)
+        if not isinstance(link, dict):
+            wolfeden = row.get("wolfeden")
+            link = wolfeden.get("link") if isinstance(wolfeden, dict) else None
+        manual_est: float | None = None
+        candidates = []
+        if isinstance(link, dict):
+            candidates.append(link.get("estimated_minutes"))
+        candidates.append(row.get("estimated_minutes"))
+        for raw in candidates:
+            try:
+                manual_est = validate_estimated_minutes(raw)
+            except ValueError:
+                manual_est = None
+            if manual_est is not None:
+                break
+        mult, factors = compute_bead_complexity_multiplier(
+            row,
+            blockers_count=len(blocking_deps.get(bid, [])),
+            dependents_count=dependents_count.get(bid, 0),
+        )
+        if manual_est is not None:
+            return (
+                manual_est,
+                manual_est,
+                baseline,
+                factors,
+                True,
+                manual_est,
+            )
+        estimate = round(
+            max(2.0, float(baseline["baseline_minutes"]) * mult * speed_factor), 1
+        )
+        return estimate, mult, baseline, factors, False, None
+
+    def _started_at(row: dict[str, Any], link: Any) -> datetime.datetime | None:
+        started = _parse_iso_utc(row.get("started_at"))
+        if started is not None:
+            return started
+        earliest: datetime.datetime | None = None
+        if isinstance(link, dict):
+            thread_ids = link.get("thread_ids")
+            ids = [t.strip() for t in thread_ids if isinstance(t, str) and t.strip()] if isinstance(
+                thread_ids, (list, tuple)
+            ) else []
+            beta_id = link.get("active_beta_id")
+            if isinstance(beta_id, str) and beta_id.strip():
+                ids.append(beta_id.strip())
+            for tid in ids:
+                sess = session_index.get(tid)
+                if not isinstance(sess, dict):
+                    continue
+                dt = _parse_iso_utc(sess.get("started_at"))
+                if dt is not None and (earliest is None or dt < earliest):
+                    earliest = dt
+        if earliest is not None:
+            return earliest
+        return _parse_iso_utc(row.get("updated_at"))
+
+    epics: list[tuple[str, dict[str, Any]]] = []
+    eta_map: dict[str, dict[str, Any]] = {}
+    open_ready: list[dict[str, Any]] = []
+    open_blocked: list[dict[str, Any]] = []
+
+    # Pass 1: phase, estimate and elapsed per non-epic bead.
+    for bid, bead in requested:
+        if extract_issue_type(bead) == "epic":
+            epics.append((bid, bead))
+            continue
+        estimate, mult, baseline, factors, manual_override, manual_est = _estimate_active(bid, bead)
+        status = _pool_status(bid) or str(bead.get("status") or "").strip().lower()
+        wolfeden = bead.get("wolfeden") if isinstance(bead.get("wolfeden"), dict) else {}
+        phase = "open"
+        active_minutes = estimate
+        queue_wait_minutes = 0.0
+        total_eta_minutes = 0.0
+        elapsed_minutes = 0.0
+        overrun = False
+        if status in ("closed", "done"):
+            phase = "closed"
+            active_minutes = 0.0
+            total_eta_minutes = 0.0
+        elif _is_bead_in_review(bead, wolfeden.get("pr"), wolfeden.get("threads")):
+            phase = "in_review"
+            active_minutes = ETA_REVIEW_TAIL_MINUTES
+            queue_wait_minutes = 0.0
+            total_eta_minutes = ETA_REVIEW_TAIL_MINUTES
+        elif status == "in_progress":
+            phase = "in_progress"
+            started_dt = _started_at(bead, wolfeden.get("link"))
+            if started_dt is not None:
+                elapsed_minutes = max(0.0, (now_utc - started_dt).total_seconds() / 60.0)
+            raw_remaining = estimate - elapsed_minutes
+            overrun = raw_remaining < 0.0
+            active_minutes = round(max(ETA_RUNNING_FLOOR_MINUTES, raw_remaining), 1)
+            queue_wait_minutes = 0.0
+            total_eta_minutes = active_minutes
+        else:
+            if _open_deps(bid):
+                phase = "blocked"
+            else:
+                phase = "open"
+            active_minutes = estimate
+        entry: dict[str, Any] = {
+            "computed_at": computed_at,
+            "phase": phase,
+            "estimated_active_minutes": estimate,
+            "active_minutes": active_minutes,
+            "queue_wait_minutes": queue_wait_minutes,
+            "total_eta_minutes": total_eta_minutes,
+            "elapsed_minutes": round(elapsed_minutes, 1),
+            "overrun": overrun,
+            "complexity_multiplier": mult,
+            "complexity_factors": factors,
+            "issue_type": extract_issue_type(bead),
+            "prior_minutes": float(baseline["prior_minutes"]),
+            "baseline_minutes": float(baseline["baseline_minutes"]),
+            "baseline_source": "manual" if manual_override else baseline["source"],
+            "sample_count": int(baseline["sample_count"]),
+            "manual_override": manual_override,
+            "manual_estimated_minutes": manual_est,
+            "is_rollup": False,
+            "label": "",
+            "estimated_landing_at": None,
+            "fleet": dict(fleet_params),
+        }
+        eta_map[bid] = entry
+        if phase == "open":
+            open_ready.append({"id": bid, "bead": bead, "eta": entry})
+        elif phase == "blocked":
+            open_blocked.append({"id": bid, "bead": bead, "eta": entry})
+
+    # Pass 2: pack queue wait for ready work over M parallel slots.
+    slots_count = beta_parallelism
+    running = sorted(
+        (item for item in eta_map.values() if item.get("phase") in ("in_progress", "in_review")),
+        key=lambda item: item["total_eta_minutes"],
+    )
+    slots: list[float] = [0.0] * max(0, slots_count - len(running)) + [
+        item["total_eta_minutes"] for item in running[:slots_count]
+    ]
+    heapq.heapify(slots)
+    open_ready.sort(
+        key=lambda item: (
+            _eta_priority_int(item["bead"]),
+            _eta_text(item["bead"].get("created_at")),
+            item["id"],
+        )
+    )
+    for item in open_ready:
+        entry = item["eta"]
+        t_free = heapq.heappop(slots)
+        pack_queue_wait = round(t_free, 1)
+        entry["pack_queue_wait_minutes"] = pack_queue_wait
+        entry["blocker_wait_minutes"] = 0.0
+        entry["queue_wait_minutes"] = pack_queue_wait
+        entry["total_eta_minutes"] = round(entry["active_minutes"] + pack_queue_wait, 1)
+        heapq.heappush(slots, t_free + entry["active_minutes"])
+
+    # Pass 3: blocked work waits for its slowest open blocker (memoized, cycle-safe).
+    fallback_eta: dict[str, float] = {}
+
+    def _fallback_total(bid: str) -> float:
+        if bid in fallback_eta:
+            return fallback_eta[bid]
+        row = pool_by_id.get(bid)
+        if not isinstance(row, dict):
+            return 0.0
+        estimate, _mult, _baseline, _factors, _manual, _manual_est = _estimate_active(bid, row)
+        fallback_eta[bid] = estimate
+        return estimate
+
+    def _total_eta_of(dep_id: str, seen: set[str]) -> float:
+        existing = eta_map.get(dep_id)
+        if isinstance(existing, dict):
+            return float(existing.get("total_eta_minutes") or 0.0)
+        if dep_id in seen:
+            return 0.0
+        seen.add(dep_id)
+        own = _fallback_total(dep_id)
+        downstream = [
+            _total_eta_of(dep, seen) for dep in blocking_deps.get(dep_id, []) if not _is_closed(dep)
+        ]
+        return own + max(downstream, default=0.0)
+
+    for item in open_blocked:
+        entry = item["eta"]
+        wait = max(
+            (_total_eta_of(dep, set()) for dep in _open_deps(item["id"])),
+            default=0.0,
+        )
+        blocker_wait = round(wait, 1)
+        entry["blocker_wait_minutes"] = blocker_wait
+        entry["pack_queue_wait_minutes"] = 0.0
+        entry["queue_wait_minutes"] = blocker_wait
+        entry["total_eta_minutes"] = round(entry["active_minutes"] + blocker_wait, 1)
+
+    # Stamp label + landing time for every non-epic entry.
+    for entry in eta_map.values():
+        phase = entry["phase"]
+        entry["label"] = _format_eta_label(entry["total_eta_minutes"], phase)
+        if phase == "closed":
+            entry["estimated_landing_at"] = None
+        else:
+            entry["estimated_landing_at"] = _iso_utc(
+                now_utc + datetime.timedelta(minutes=entry["total_eta_minutes"])
+            )
+
+    # Pass 4: epic rollup over open children (parallel list schedule + critical path).
+    def _child_eta(cid: str) -> dict[str, Any]:
+        existing = eta_map.get(cid)
+        if isinstance(existing, dict):
+            return existing
+        row = pool_by_id.get(cid)
+        if not isinstance(row, dict):
+            return {"active_minutes": 0.0, "phase": "open", "total_eta_minutes": 0.0}
+        estimate, _mult, _baseline, _factors, _manual, _manual_est = _estimate_active(cid, row)
+        return {
+            "active_minutes": estimate,
+            "phase": "open",
+            "total_eta_minutes": estimate,
+        }
+
+    for epic_id, epic in epics:
+        children: list[str] = []
+        for cid, row in pool_by_id.items():
+            if cid == epic_id or extract_issue_type(row) == "epic":
+                continue
+            parent = extract_parent_id(row)
+            if parent == epic_id or _eta_text(row.get("epic_id")) == epic_id:
+                children.append(cid)
+        open_cids = [cid for cid in children if not _is_closed(cid)]
+        open_set = set(open_cids)
+        mult, factors = compute_bead_complexity_multiplier(
+            epic,
+            blockers_count=len(blocking_deps.get(epic_id, [])),
+            dependents_count=dependents_count.get(epic_id, 0),
+        )
+        if not open_cids:
+            eta_map[epic_id] = {
+                "computed_at": computed_at,
+                "phase": "closed",
+                "estimated_active_minutes": 0.0,
+                "active_minutes": 0.0,
+                "queue_wait_minutes": 0.0,
+                "total_eta_minutes": 0.0,
+                "serial_sum_minutes": 0.0,
+                "critical_path_minutes": 0.0,
+                "parallel_workers": 0,
+                "open_children_count": 0,
+                "elapsed_minutes": 0.0,
+                "overrun": False,
+                "complexity_multiplier": mult,
+                "complexity_factors": factors,
+                "baseline_minutes": 0.0,
+                "baseline_source": "rollup",
+                "sample_count": 0,
+                "manual_override": False,
+                "manual_estimated_minutes": None,
+                "is_rollup": True,
+                "label": "Done",
+                "estimated_landing_at": None,
+                "fleet": dict(fleet_params),
+            }
+            continue
+
+        workers = [0.0] * beta_parallelism
+        finish: dict[str, float] = {}
+        scheduled: set[str] = set()
+
+        def _earliest_slot(dep_ready: float = 0.0) -> int:
+            best_idx = 0
+            best_val: float | None = None
+            for idx, free_at in enumerate(workers):
+                candidate = max(free_at, dep_ready)
+                if best_val is None or candidate < best_val - 1e-9:
+                    best_val = candidate
+                    best_idx = idx
+                elif best_val is not None and abs(candidate - best_val) <= 1e-9 and free_at < workers[best_idx]:
+                    best_idx = idx
+            return best_idx
+
+        def _schedule(cid: str, dep_ready: float) -> None:
+            idx = _earliest_slot(dep_ready)
+            start = max(workers[idx], dep_ready)
+            finish[cid] = start + float(_child_eta(cid)["active_minutes"])
+            workers[idx] = finish[cid]
+            scheduled.add(cid)
+
+        def _sort_key(cid: str) -> tuple[int, str, str]:
+            row = pool_by_id.get(cid) or {}
+            return (_eta_priority_int(row), _eta_text(row.get("created_at")), cid)
+
+        # Running children first: they are already on a worker.
+        for cid in sorted(open_cids, key=_sort_key):
+            phase = _child_eta(cid).get("phase")
+            if phase in ("in_progress", "in_review"):
+                _schedule(cid, 0.0)
+
+        remaining = [cid for cid in open_cids if cid not in scheduled]
+        while remaining:
+            ready_now = [
+                cid
+                for cid in remaining
+                if all(dep in scheduled or dep not in open_set for dep in blocking_deps.get(cid, []))
+            ]
+            if not ready_now:
+                # Cycle fallback: take the highest-priority unscheduled child.
+                ready_now = [min(remaining, key=_sort_key)]
+            ready_now.sort(key=_sort_key)
+            cid = ready_now[0]
+            in_epic_blockers = [dep for dep in blocking_deps.get(cid, []) if dep in open_set]
+            external_blockers = [
+                dep
+                for dep in blocking_deps.get(cid, [])
+                if dep not in open_set and dep in eta_map and not _is_closed(dep)
+            ]
+            candidates: list[float] = [float(finish[dep]) for dep in in_epic_blockers if dep in finish]
+            candidates.extend(
+                float(eta_map[dep]["total_eta_minutes"]) for dep in external_blockers
+            )
+            dep_ready = max(candidates + [0.0])
+            _schedule(cid, dep_ready)
+            remaining.remove(cid)
+
+        wall_clock = round(max(finish.values()), 1) if finish else 0.0
+        serial_sum = round(
+            sum(float(_child_eta(cid)["active_minutes"]) for cid in open_cids), 1
+        )
+
+        path_memo: dict[str, float] = {}
+
+        def _critical_path(cid: str, stack: set[str]) -> float:
+            if cid in path_memo:
+                return path_memo[cid]
+            if cid in stack:
+                return 0.0
+            stack.add(cid)
+            best = 0.0
+            for dep in blocking_deps.get(cid, []):
+                if dep in open_set:
+                    best = max(best, _critical_path(dep, stack))
+            stack.discard(cid)
+            value = float(_child_eta(cid)["active_minutes"]) + best
+            path_memo[cid] = value
+            return value
+
+        critical_path = round(max((_critical_path(cid, set()) for cid in open_cids), default=0.0), 1)
+        active_minutes = round(min(wall_clock, critical_path), 1)
+        queue_wait = round(max(0.0, wall_clock - active_minutes), 1)
+        total_eta = round(active_minutes + queue_wait, 1)
+        eta_map[epic_id] = {
+            "computed_at": computed_at,
+            "phase": "rollup",
+            "estimated_active_minutes": active_minutes,
+            "active_minutes": active_minutes,
+            "queue_wait_minutes": queue_wait,
+            "total_eta_minutes": total_eta,
+            "serial_sum_minutes": serial_sum,
+            "critical_path_minutes": critical_path,
+            "parallel_workers": min(beta_parallelism, len(open_cids)),
+            "open_children_count": len(open_cids),
+            "elapsed_minutes": 0.0,
+            "overrun": False,
+            "complexity_multiplier": mult,
+            "complexity_factors": factors,
+            "baseline_minutes": 0.0,
+            "baseline_source": "rollup",
+            "sample_count": 0,
+            "manual_override": False,
+            "manual_estimated_minutes": None,
+            "is_rollup": True,
+            "label": _format_eta_label(total_eta, "rollup"),
+            "estimated_landing_at": _iso_utc(now_utc + datetime.timedelta(minutes=total_eta)),
+            "fleet": dict(fleet_params),
+        }
+
+    return eta_map
 
 
 def _normalize_bindings(pr_states: Any) -> list[dict[str, Any]]:
@@ -3205,6 +4055,7 @@ __all__ = [
     "validate_dep_type",
     "validate_dep_spec",
     "validate_timeout",
+    "validate_estimated_minutes",
     "resolve_bd_command",
     "detect_beads_cli",
     "list_beads",
@@ -3227,5 +4078,21 @@ __all__ = [
     "filter_beads",
     "compute_bead_dependents",
     "compute_bead_logstat",
+    "ETA_PRIORS_MINUTES",
+    "ETA_DEFAULT_PRIOR_MINUTES",
+    "ETA_WINDOW_DAYS",
+    "ETA_PERCENTILE",
+    "ETA_PRIOR_WEIGHT",
+    "ETA_COMPLEXITY_MIN",
+    "ETA_COMPLEXITY_MAX",
+    "ETA_REVIEW_TAIL_MINUTES",
+    "ETA_RUNNING_FLOOR_MINUTES",
+    "ETA_SAMPLE_MIN_MINUTES",
+    "ETA_SAMPLE_MAX_MINUTES",
+    "winsorized_percentile",
+    "build_eta_baselines",
+    "compute_bead_complexity_multiplier",
+    "compute_est_vs_actual",
+    "compute_beads_eta",
     "build_cockpit_snapshot",
 ]

@@ -1568,6 +1568,144 @@ _PUP_ROLES = ("pup", "worker", "scout")
 _REVIEWER_ROLES = ("reviewer",)
 
 
+def compute_fleet_eta_context(
+    *,
+    sessions: Sequence[dict[str, Any]] | None = None,
+    spend_guard: dict[str, Any] | None = None,
+    basalt_online: bool = True,
+    policy: dict[str, Any] | None = None,
+    now_epoch: float | None = None,
+) -> dict[str, Any]:
+    """Deterministic ETA multipliers for the live fleet (wp-ff2).
+
+    Pure: never touches disk or network. All inputs are injected.
+
+    Two independent multipliers are folded into ``speed_factor``:
+
+    * ``saturation_factor`` -- how loaded the local-Basalt pup pool is, from the
+      count of running Basalt workers against ``basalt_pup_cap`` (and whether
+      OpenRouter spillover is allowed when the pool is full or offline).
+    * ``model_speed_factor`` -- how fast the live workers are actually running,
+      from their reported tokens/sec telemetry (median-based, clamped, with a
+      neutral ``1.0`` when there are fewer than three samples).
+    """
+    pol = normalize_policy(policy)
+    now = time.time() if now_epoch is None else float(now_epoch)
+
+    running = _running_sessions(sessions)
+    active_betas = [s for s in running if _session_role(s) in _BETA_ROLES]
+    active_workers = [
+        s
+        for s in running
+        if _session_role(s) in _PUP_ROLES or _session_role(s) in _REVIEWER_ROLES
+    ]
+    active_basalt_pups = sum(1 for w in active_workers if _is_basalt_worker(w))
+    basalt_slot_cap = max(1, int(pol["basalt_pup_cap"]))
+    allow_spillover = bool(pol["allow_openrouter_spillover"])
+
+    # --- Basalt saturation -------------------------------------------------------
+    if not basalt_online:
+        if allow_spillover:
+            saturation_factor = 1.15
+            saturation_status = "spillover_offline"
+        else:
+            saturation_factor = 1.50
+            saturation_status = "basalt_offline_queued"
+    elif active_basalt_pups <= max(1, basalt_slot_cap // 2):
+        saturation_factor = 1.0
+        saturation_status = "healthy"
+    elif active_basalt_pups < basalt_slot_cap:
+        saturation_factor = 1.08
+        saturation_status = "warm"
+    elif active_basalt_pups == basalt_slot_cap:
+        if allow_spillover:
+            saturation_factor = 1.18
+            saturation_status = "saturated_spillover"
+        else:
+            saturation_factor = 1.35
+            saturation_status = "saturated_queued"
+    else:
+        saturation_factor = round(
+            min(1.85, 1.30 + 0.15 * (active_basalt_pups - basalt_slot_cap)), 3
+        )
+        saturation_status = "kv_thrash"
+
+    # --- Live model speed --------------------------------------------------------
+    tps_samples: list[float] = []
+    for sess in sessions or ():
+        if not isinstance(sess, dict):
+            continue
+        stats = sess.get("stats")
+        stats = stats if isinstance(stats, dict) else {}
+        for source in (stats, sess):
+            for key in ("tokens_per_sec", "output_tps", "tps"):
+                val = source.get(key)
+                if isinstance(val, bool) or not isinstance(val, (int, float)):
+                    continue
+                num = float(val)
+                if _is_finite(num) and 0 < num <= 2000:
+                    tps_samples.append(num)
+                    break
+            else:
+                continue
+            break
+
+    if len(tps_samples) >= 3:
+        ordered = sorted(tps_samples)
+        mid = len(ordered) // 2
+        if len(ordered) % 2:
+            median_tps = ordered[mid]
+        else:
+            median_tps = (ordered[mid - 1] + ordered[mid]) / 2.0
+        model_speed_factor = round(max(0.75, min(1.35, 60.0 / median_tps)), 3)
+        speed_source = "telemetry"
+    else:
+        median_tps = None
+        model_speed_factor = 1.0
+        speed_source = "neutral_default"
+
+    speed_factor = round(
+        max(0.70, min(2.0, saturation_factor * model_speed_factor)), 3
+    )
+
+    pace = compute_fleet_pace(
+        spend_guard=spend_guard, sessions=sessions, policy=pol, now_epoch=now
+    )
+    packs = pace.get("packs") or []
+    active_pack = next(
+        (p for p in packs if p.get("is_active")), packs[0] if packs else {}
+    )
+    if pace.get("effective_low_spend"):
+        beta_parallelism = 1
+    else:
+        beta_parallelism = max(
+            1,
+            int(
+                active_pack.get("recommended_beta_cap")
+                or pol.get("target_beta_cap")
+                or 2
+            ),
+        )
+
+    return {
+        "speed_factor": speed_factor,
+        "saturation_factor": saturation_factor,
+        "saturation_status": saturation_status,
+        "model_speed_factor": model_speed_factor,
+        "speed_source": speed_source,
+        "speed_sample_count": len(tps_samples),
+        "median_tps": round(median_tps, 1) if median_tps is not None else None,
+        "active_betas": len(active_betas),
+        "active_basalt_pups": active_basalt_pups,
+        "basalt_slot_cap": basalt_slot_cap,
+        "basalt_slots_available": max(0, basalt_slot_cap - active_basalt_pups),
+        "basalt_online": bool(basalt_online),
+        "allow_openrouter_spillover": allow_spillover,
+        "beta_parallelism": beta_parallelism,
+        "computed_at": _utc_now_iso(now),
+    }
+
+
 def build_fleet_snapshot(
     *,
     sessions: Sequence[dict[str, Any]] | None = None,
@@ -3355,6 +3493,15 @@ class FleetPlannerService:
             current_betas_override=current_betas_override,
         )
 
+    def get_eta_context(self, *, demo_mode: bool = False) -> dict[str, Any]:
+        return compute_fleet_eta_context(
+            sessions=self._sessions(),
+            spend_guard=self._spend_guard(),
+            basalt_online=self._basalt_online(),
+            policy=self._policy(demo_mode=demo_mode),
+            now_epoch=self._now_epoch(),
+        )
+
     def get_snapshot(self, *, project_id: str | None = None, demo_mode: bool = False) -> dict[str, Any]:
         state = self._safe_call(self._adapter("load_projects_state"), {})
         state = state if isinstance(state, dict) else {}
@@ -3490,6 +3637,7 @@ __all__ = [
     "read_fleet_audit_entries",
     "compute_worker_split",
     "compute_fleet_pace",
+    "compute_fleet_eta_context",
     "build_fleet_snapshot",
     "simulate_fleet_scenario",
     "build_fleet_quote",

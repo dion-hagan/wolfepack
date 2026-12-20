@@ -9952,6 +9952,105 @@ body.light #beadShowView {
 #insertSitrepTemplateBtn { font-size: 11px; line-height: 1.4; padding: 3px 9px; white-space: nowrap; }
 /* End Bead Show Page & PACK-SITREP Dossier (wp-p47) */
 
+/* Bead ETA Engine UI (wp-ff2) */
+.bead-eta-wrap { position: relative; display: inline-flex; align-items: center; }
+.bead-eta-wrap:focus { outline: none; }
+.bead-eta-pill {
+  align-items: center;
+  background: var(--tk-card);
+  border: 1px solid var(--tk-border);
+  border-radius: 999px;
+  color: var(--tk-text);
+  cursor: default;
+  display: inline-flex;
+  font-family: var(--mono, monospace);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+  padding: 1px 7px;
+  white-space: nowrap;
+}
+.bead-eta-pill.is-running { background: var(--tk-burnt-soft); border-color: var(--tk-burnt-border); color: var(--tk-burnt-ink); }
+.bead-eta-pill.is-review { background: var(--tk-forest-bg); border-color: var(--tk-forest-border); color: var(--tk-forest-fg); }
+.bead-eta-pill.is-manual { border-style: dashed; }
+.bead-eta-pill.is-overrun { background: var(--tk-oxblood-bg); border-color: var(--tk-oxblood-border); color: var(--tk-oxblood-fg); }
+.bead-eta-pill.is-wait { color: var(--tk-muted); }
+.bead-eta-tooltip {
+  background: var(--tk-card);
+  border: 1px solid var(--tk-border-strong);
+  border-radius: 8px;
+  bottom: calc(100% + 6px);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  color: var(--tk-text);
+  display: none;
+  font-family: inherit;
+  font-size: 11px;
+  left: 50%;
+  line-height: 1.5;
+  min-width: 210px;
+  padding: 8px 10px;
+  pointer-events: none;
+  position: absolute;
+  transform: translateX(-50%);
+  white-space: normal;
+  z-index: 60;
+}
+.bead-eta-wrap:hover .bead-eta-tooltip,
+.bead-eta-wrap:focus-within .bead-eta-tooltip { display: block; }
+.bead-eta-kv { display: flex; gap: 10px; justify-content: space-between; }
+.bead-eta-kv + .bead-eta-kv { border-top: 1px solid var(--tk-border); margin-top: 3px; padding-top: 3px; }
+.bead-eta-k { color: var(--tk-muted); flex-shrink: 0; }
+.bead-eta-v { font-variant-numeric: tabular-nums; text-align: right; }
+.beads-init-eta {
+  background: var(--tk-well);
+  border: 1px solid var(--tk-border);
+  border-radius: 999px;
+  color: var(--tk-text);
+  font-family: var(--mono, monospace);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  padding: 0 6px;
+  white-space: nowrap;
+}
+.logstat-eta-landing { color: var(--tk-text); font-size: 11px; }
+.logstat-eta-override { align-items: center; display: flex; gap: 6px; margin-top: 8px; }
+.logstat-eta-input {
+  background: var(--tk-well);
+  border: 1px solid var(--tk-border);
+  border-radius: 6px;
+  color: var(--tk-text);
+  font-family: var(--mono, monospace);
+  font-size: 11px;
+  padding: 3px 6px;
+  width: 76px;
+}
+.logstat-eta-btn {
+  background: var(--tk-well);
+  border: 1px solid var(--tk-border);
+  border-radius: 6px;
+  color: var(--tk-text);
+  cursor: pointer;
+  font-size: 11px;
+  padding: 3px 9px;
+}
+.logstat-eta-btn:hover { border-color: var(--tk-burnt-border); }
+.logstat-eva-badge {
+  border: 1px solid var(--tk-border);
+  border-radius: 999px;
+  display: inline-block;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  padding: 1px 8px;
+}
+.logstat-eva-badge.is-faster,
+.logstat-eva-badge.is-on_target { background: var(--tk-forest-bg); border-color: var(--tk-forest-border); color: var(--tk-forest-fg); }
+.logstat-eva-badge.is-slightly_over { background: var(--tk-burnt-soft); border-color: var(--tk-burnt-border); color: var(--tk-burnt-ink); }
+.logstat-eva-badge.is-overrun { background: var(--tk-oxblood-bg); border-color: var(--tk-oxblood-border); color: var(--tk-oxblood-fg); }
+/* All ETA tints use semantic --tk-* variables, which already flip per theme
+   (:root[data-theme="light"] / body.theme-light / body.light); no hardcoded colors to override. */
+/* End Bead ETA Engine UI (wp-ff2) */
+
 /* Fleet Capacity Phase 2 UI (wp-4yc.3) */
 /* ---------- 1. Beads Cockpit: fleet capacity strip ---------- */
 .fleet-beads-strip {
@@ -38169,6 +38268,208 @@ body.light mark.chat-search-hit.is-current {
     return list.sort(function (a, b) { return compareBeads(a, b, sortState, byId); });
   }
   // --- End Tasks & Beads Cockpit redesign bead sort engine ---
+
+  // --- Bead ETA Engine pure helpers (wp-ff2) ---
+  // DOM-free formatting helpers for the Bead ETA engine. No document/window/state/cockpit here.
+  function formatEtaDurationShort(minutes) {
+    const n = Number(minutes);
+    if (!isFinite(n) || n < 0) return "";
+    if (n === 0) return "0m";
+    const m = Math.max(1, Math.round(n));
+    if (m < 60) return "~" + m + "m";
+    const h = Math.floor(m / 60);
+    const rem = m % 60;
+    if (m < 1440) return "~" + h + "h" + (rem ? " " + rem + "m" : "");
+    const d = Math.floor(m / 1440);
+    const hh = m % 1440;
+    return "~" + d + "d" + (hh ? " " + Math.round(hh / 60) + "h" : "");
+  }
+
+  function formatEtaClockLocal(isoStr, opts) {
+    if (!isoStr) return "";
+    const d = new Date(isoStr);
+    if (isNaN(d.getTime())) return "";
+    const o = opts || {};
+    const options = { hour: "numeric", minute: "2-digit", timeZoneName: "short" };
+    if (o.includeDate) {
+      options.month = "short";
+      options.day = "numeric";
+    }
+    if (o.nowIso) {
+      const nowD = new Date(o.nowIso);
+      if (!isNaN(nowD.getTime())) {
+        const tz = o.timeZone ? String(o.timeZone) : undefined;
+        const dayOpts = { year: "numeric", month: "2-digit", day: "2-digit" };
+        if (tz) dayOpts.timeZone = tz;
+        const dayA = new Intl.DateTimeFormat("en-CA", dayOpts).format(d);
+        const dayB = new Intl.DateTimeFormat("en-CA", dayOpts).format(nowD);
+        if (dayA !== dayB) {
+          options.month = "short";
+          options.day = "numeric";
+        }
+      }
+    }
+    if (o.timeZone) options.timeZone = String(o.timeZone);
+    return new Intl.DateTimeFormat(o.locale ? String(o.locale) : undefined, options).format(d);
+  }
+
+  function formatEtaBaselineSource(eta) {
+    const e = eta || {};
+    const n = Number(e.sample_count || 0);
+    switch (String(e.baseline_source || "")) {
+      case "manual": return "manual override";
+      case "p35": return "p35 (n=" + n + ")";
+      case "p35_blended": return "p35 blend (n=" + n + ")";
+      case "rollup": return "parallel DAG (" + (Number(e.parallel_workers || 1)) + "B)";
+      default: return "prior (" + String(e.issue_type || "task") + ")";
+    }
+  }
+
+  function formatEtaPillText(eta, colKey) {
+    if (!eta || typeof eta !== "object") return "";
+    const phase = String(eta.phase || "");
+    if (phase === "closed" || colKey === "closed") return "";
+    if (phase === "in_review" || colKey === "in_review") {
+      return "~" + Math.max(1, Math.round(Number(eta.total_eta_minutes || 4))) + "m review";
+    }
+    if (phase === "in_progress" || colKey === "in_progress") {
+      return formatEtaDurationShort(eta.total_eta_minutes) + " left";
+    }
+    return formatEtaDurationShort(eta.total_eta_minutes);
+  }
+
+  function buildEtaBreakdownRows(eta, opts) {
+    const e = eta || {};
+    const rows = [];
+    const o = opts || {};
+    if (e.is_rollup) {
+      rows.push({ key: "Parallel ETA", value: formatEtaDurationShort(e.total_eta_minutes) });
+      rows.push({ key: "Critical path", value: formatEtaDurationShort(e.critical_path_minutes) });
+      rows.push({ key: "Serial sum", value: formatEtaDurationShort(e.serial_sum_minutes) });
+      rows.push({ key: "Parallel workers", value: Number(e.parallel_workers || 1) + " Betas" });
+      const openCount = e.open_children_count != null ? e.open_children_count : (e.open_beads || 0);
+      rows.push({ key: "Open beads", value: String(openCount) });
+      if (e.estimated_landing_at) {
+        rows.push({ key: "Est. landing", value: formatEtaClockLocal(e.estimated_landing_at, o) });
+      }
+    } else {
+      let activeVal = formatEtaDurationShort(e.active_minutes);
+      if (activeVal && Number(e.elapsed_minutes) > 0) {
+        activeVal += " (" + formatEtaDurationShort(e.elapsed_minutes) + " elapsed)";
+      }
+      rows.push({ key: "Active build", value: activeVal });
+      rows.push({
+        key: "Queue / blockers",
+        value: Number(e.queue_wait_minutes) > 0 ? formatEtaDurationShort(e.queue_wait_minutes) : "0m (ready)",
+      });
+      rows.push({
+        key: "Fleet speed",
+        value: Number(e.speed_factor || 1).toFixed(2) + "x (" + String(e.saturation_status || "healthy") + ")",
+      });
+      if (String(e.baseline_source || "") !== "manual") {
+        rows.push({ key: "Complexity", value: Number(e.complexity_multiplier || 1).toFixed(2) + "x" });
+      }
+      rows.push({ key: "Baseline", value: formatEtaBaselineSource(e) });
+      if (e.estimated_landing_at) {
+        rows.push({ key: "Est. landing", value: formatEtaClockLocal(e.estimated_landing_at, o) });
+      }
+    }
+    return rows.filter(function (r) { return r && r.value; });
+  }
+
+  function buildEtaTooltipText(eta, opts) {
+    return buildEtaBreakdownRows(eta, opts)
+      .map(function (r) { return r.key + ": " + r.value; })
+      .join("\n");
+  }
+
+  function formatEstVsActualSummary(eva) {
+    if (!eva || typeof eva !== "object") return null;
+    const est = Number(eva.estimated_minutes);
+    const actual = Number(eva.actual_minutes);
+    if (!isFinite(est) || !isFinite(actual)) return null;
+    const delta = eva.delta_minutes != null && isFinite(Number(eva.delta_minutes))
+      ? Number(eva.delta_minutes)
+      : (actual - est);
+    const ratio = eva.ratio != null && isFinite(Number(eva.ratio))
+      ? Number(eva.ratio)
+      : (est > 0 ? actual / est : (actual > 0 ? Infinity : 1));
+    const allowedVerdicts = { faster: true, on_target: true, slightly_over: true, overrun: true };
+    let verdict = allowedVerdicts[String(eva.verdict || "")] ? String(eva.verdict) : "on_target";
+    if (!allowedVerdicts[String(eva.verdict || "")]) {
+      if (ratio <= 0.85) verdict = "faster";
+      else if (ratio <= 1.20) verdict = "on_target";
+      else if (ratio <= 1.50) verdict = "slightly_over";
+      else verdict = "overrun";
+    }
+    const accuracyPct = eva.accuracy_pct != null && isFinite(Number(eva.accuracy_pct))
+      ? Math.max(0, Math.min(100, Math.round(Number(eva.accuracy_pct))))
+      : (actual > 0 ? Math.max(0, Math.min(100, Math.round(100 * (1 - Math.abs(actual - est) / Math.max(1, est))))) : null);
+    const deltaRounded = Math.round(Math.abs(delta) * 10) / 10;
+    return {
+      verdict: verdict,
+      badgeLabel: verdict === "faster" ? "FASTER" : verdict === "on_target" ? "ON TARGET" : verdict === "slightly_over" ? "SLIGHTLY OVER" : "OVERRUN",
+      badgeClass: "is-" + verdict,
+      estText: formatEtaDurationShort(est),
+      actualText: formatEtaDurationShort(actual),
+      deltaText: deltaRounded < 0.1 ? "on the mark" : (delta < 0 ? "-" : "+") + formatEtaDurationShort(deltaRounded),
+      accuracyText: accuracyPct === null ? "\u2014" : accuracyPct + "%",
+      sourceText: formatEtaBaselineSource(eva),
+    };
+  }
+
+  function resolveInitiativeEta(ep, items) {
+    const bead = ep && ep.bead;
+    const weBead = (bead && bead.wolfeden && typeof bead.wolfeden === "object") ? bead.wolfeden : {};
+    const own = (weBead.eta && typeof weBead.eta === "object") ? weBead.eta : null;
+    if (own) return own;
+    if (!ep || !ep.id) return null;
+    const eid = String(ep.id);
+    const childTotals = [];
+    let sumActive = 0;
+    let maxChildTotal = 0;
+    let latestLanding = null;
+    let maxWorkers = 2;
+    for (const b of (items || [])) {
+      if (!b || String(b.epic_id || "").trim() !== eid) continue;
+      if (String(b.issue_type || b.type || "task").toLowerCase() === "epic") continue;
+      const status = String(b.status || "").toLowerCase();
+      if (status === "closed" || status === "done" || status === "completed") continue;
+      const bWe = (b.wolfeden && typeof b.wolfeden === "object") ? b.wolfeden : {};
+      const bEta = (bWe.eta && typeof bWe.eta === "object") ? bWe.eta : null;
+      if (!bEta) continue;
+      const active = Number(bEta.active_minutes);
+      const tot = Number(bEta.total_eta_minutes);
+      if (isFinite(tot) && tot > 0) {
+        childTotals.push(tot);
+        sumActive += (isFinite(active) && active > 0) ? active : tot;
+        if (tot > maxChildTotal) maxChildTotal = tot;
+        if (bEta.beta_parallelism && Number(bEta.beta_parallelism) >= 1) {
+          maxWorkers = Math.max(1, Math.round(Number(bEta.beta_parallelism)));
+        }
+        if (bEta.estimated_landing_at) {
+          const ts = Date.parse(bEta.estimated_landing_at);
+          if (!isNaN(ts) && (latestLanding === null || ts > latestLanding)) latestLanding = ts;
+        }
+      }
+    }
+    if (!childTotals.length) return null;
+    const workers = Math.max(1, Math.min(maxWorkers, childTotals.length));
+    const parallelEta = Math.round(Math.max(maxChildTotal, sumActive / workers) * 10) / 10;
+    return {
+      is_rollup: true,
+      phase: "rollup",
+      baseline_source: "rollup",
+      total_eta_minutes: parallelEta,
+      serial_sum_minutes: Math.round(sumActive * 10) / 10,
+      critical_path_minutes: Math.round(maxChildTotal * 10) / 10,
+      parallel_workers: workers,
+      open_children_count: childTotals.length,
+      estimated_landing_at: latestLanding !== null ? new Date(latestLanding).toISOString().replace(/\.\d{3}Z$/, "Z") : null,
+    };
+  }
+  // --- End Bead ETA Engine pure helpers (wp-ff2) ---
+
   const cockpit = {
     snapshot: null,
     bdBannerDismissed: (function () {
@@ -38798,10 +39099,17 @@ body.light mark.chat-search-hit.is-current {
       const blockedStr = ep.blocked > 0
         ? '<span class="beads-init-blocked">' + esc(String(ep.blocked)) + " blocked</span>"
         : "";
+      const epEta = resolveInitiativeEta(ep, items);
+      const etaStr = (epEta && Number(epEta.total_eta_minutes) > 0 && epEta.phase !== "closed")
+        ? '<span class="beads-init-eta" title="Estimated time to completion">'
+          + esc(formatEtaDurationShort(epEta.total_eta_minutes))
+          + (epEta.estimated_landing_at ? " " + BEADS_MID_DOT + " " + esc(formatEtaClockLocal(epEta.estimated_landing_at)) : "")
+          + "</span>"
+        : "";
       parts.push(
         '<button type="button" class="beads-init-pill' + (isAct ? " active" : "") + '" data-epic-filter="' + esc(ep.id) + '" title="' + esc(ep.name + " (" + ep.id + ")") + '">'
         + '<span class="beads-init-pill-top"><span class="beads-init-pill-name">' + esc(ep.name) + '</span><span class="beads-init-pill-id">' + esc(ep.shortUuid) + "</span></span>"
-        + '<span class="beads-init-pill-meta"><span>' + esc(ep.closed + "/" + ep.total + " " + BEADS_MID_DOT + " " + ep.pct + "%") + "</span>" + agentsStr + blockedStr + "</span>"
+        + '<span class="beads-init-pill-meta"><span>' + esc(ep.closed + "/" + ep.total + " " + BEADS_MID_DOT + " " + ep.pct + "%") + "</span>" + agentsStr + blockedStr + etaStr + "</span>"
         + '<span class="beads-init-progress"><span class="beads-init-progress-fill" style="width:' + ep.pct + '%"></span></span>'
         + "</button>"
       );
@@ -38830,11 +39138,18 @@ body.light mark.chat-search-hit.is-current {
     const blkHtml = selEp.blocked > 0
       ? '<span class="beads-init-blocked">' + esc(String(selEp.blocked)) + " blocked</span>"
       : "";
+    const selEpEta = resolveInitiativeEta(selEp, items);
+    const selEtaHtml = (selEpEta && Number(selEpEta.total_eta_minutes) > 0 && selEpEta.phase !== "closed")
+      ? '<span class="beads-init-eta" title="Estimated time to completion">'
+        + esc(formatEtaDurationShort(selEpEta.total_eta_minutes))
+        + (selEpEta.estimated_landing_at ? " " + BEADS_MID_DOT + " " + esc(formatEtaClockLocal(selEpEta.estimated_landing_at)) : "")
+        + "</span>"
+      : "";
     summaryEl.innerHTML =
       '<div class="beads-init-summary">'
       + '<span class="beads-init-summary-name">' + esc(selEp.name) + ' <button type="button" class="bead-short-id" data-copy-bead-id="' + esc(selEp.id) + '" title="Copy full ID: ' + esc(selEp.id) + '">' + esc(selEp.shortUuid) + "</button></span>"
       + '<span class="beads-init-progress" style="width:120px;flex-shrink:0"><span class="beads-init-progress-fill" style="width:' + selEp.pct + '%"></span></span>'
-      + '<span class="beads-init-summary-meta">' + esc(selEp.closed + "/" + selEp.total + " closed (" + selEp.pct + "%)") + " " + agentsHtml + " " + blkHtml + "</span>"
+      + '<span class="beads-init-summary-meta">' + esc(selEp.closed + "/" + selEp.total + " closed (" + selEp.pct + "%)") + " " + agentsHtml + " " + blkHtml + " " + selEtaHtml + "</span>"
       + '<button type="button" class="bead-action" data-clear-epic-filter="1" style="margin-left:auto">Clear filter</button>'
       + "</div>";
   }
@@ -39008,6 +39323,31 @@ body.light mark.chat-search-hit.is-current {
     return cls;
   }
 
+  // Bead ETA pill for kanban cards (wp-ff2): compact duration + hover tooltip.
+  function renderBeadEtaPillHtml(bead, colKey) {
+    const we = (bead && bead.wolfeden && typeof bead.wolfeden === "object") ? bead.wolfeden : {};
+    const eta = (we.eta && typeof we.eta === "object") ? we.eta : null;
+    const text = formatEtaPillText(eta, colKey);
+    if (!text) return "";
+    const phase = String((eta && eta.phase) || colKey || "");
+    let variant = "is-wait";
+    if (phase === "in_progress") variant = "is-running";
+    else if (phase === "in_review") variant = "is-review";
+    if (eta && eta.baseline_source === "manual") variant += " is-manual";
+    if (eta && eta.overrun) variant += " is-overrun";
+    const tip = buildEtaTooltipText(eta);
+    return '<span class="bead-eta-wrap" data-bead-eta-pill="1" tabindex="0" title="' + esc(tip || text) + '">'
+      + '<span class="bead-eta-pill ' + variant + '">' + esc(text) + "</span>"
+      + (tip ? '<span class="bead-eta-tooltip" role="tooltip">' + buildEtaTooltipKvHtml(eta) + "</span>" : "")
+      + "</span>";
+  }
+
+  function buildEtaTooltipKvHtml(eta) {
+    return buildEtaBreakdownRows(eta)
+      .map(function (r) { return '<span class="bead-eta-kv"><span class="bead-eta-k">' + esc(r.key) + '</span><span class="bead-eta-v">' + esc(r.value) + "</span></span>"; })
+      .join("");
+  }
+
   function buildBeadCard(bead, byId, opts) {
     const options = opts || {};
     const card = document.createElement("div");
@@ -39069,7 +39409,7 @@ body.light mark.chat-search-hit.is-current {
     const packHtml = '<span class="bead-pack-pill" title="Pack: ' + esc(pack.name) + '">'
       + '<span class="bead-pack-dot" style="background:' + esc(pack.color) + '"></span>'
       + '<span class="bead-pack-pill-name">' + esc(pack.name) + "</span></span>";
-    const contextHtml = '<div class="bead-context-row">' + renderOwnerChipHtml(bead) + packHtml + renderPrPillHtml(bead) + "</div>";
+    const contextHtml = '<div class="bead-context-row">' + renderOwnerChipHtml(bead) + packHtml + renderPrPillHtml(bead) + renderBeadEtaPillHtml(bead, colKey) + "</div>";
     const assignQuickHtml = options.unassignedQuickAssign ? buildQuickAssignSelectHtml(bead) : "";
     // Zone 3 — footer revealed on hover/focus: primary CTA + overflow menu.
     const primaryHtml = closed
@@ -41323,6 +41663,33 @@ body.light mark.chat-search-hit.is-current {
     const timelineCard = '<div class="bead-show-card"><div class="bead-show-card-head">Timeline &amp; Notes</div>' + timelineInner + "</div>";
     // Sticky LOGSTAT fleet rail
     let railHtml = "";
+    // Bead ETA engine card (wp-ff2): big readout, local-TZ landing, breakdown, manual override.
+    const beadEta = (we.eta && typeof we.eta === "object") ? we.eta : null;
+    const beadIsEpic = String(bead.issue_type || bead.type || "task").toLowerCase() === "epic";
+    const beadEtaClosed = (beadEta && beadEta.phase === "closed") || String(bead.status || "").toLowerCase() === "closed";
+    if (beadEta && !beadEtaClosed) {
+      const etaRows = buildEtaBreakdownRows(beadEta);
+      const rawMan = beadEta.manual_estimated_minutes != null ? beadEta.manual_estimated_minutes : beadEta.estimated_minutes;
+      const manMin = Number(rawMan);
+      const manualVal = (beadEta.baseline_source === "manual" && isFinite(manMin) && manMin > 0) ? String(Math.round(manMin)) : "";
+      const bigEtaText = formatEtaPillText(beadEta, colKey) || formatEtaDurationShort(beadEta.total_eta_minutes) || BEAD_SITREP_EM_DASH;
+      railHtml += '<div class="logstat-card" data-logstat-eta-card="1">'
+        + '<div class="logstat-card-head">ETA Engine' + (beadEta.is_rollup ? " " + BEAD_SITREP_MID_DOT + " Parallel Rollup" : "") + "</div>"
+        + '<div class="logstat-big">' + esc(bigEtaText) + "</div>";
+      const landingStr = formatEtaClockLocal(beadEta.estimated_landing_at);
+      if (landingStr) railHtml += '<div class="logstat-eta-landing">Lands ' + esc(landingStr) + "</div>";
+      for (const r of etaRows) {
+        railHtml += '<div class="logstat-kv"><span class="logstat-k">' + esc(r.key) + '</span><span class="logstat-eta-v">' + esc(r.value) + "</span></div>";
+      }
+      if (!beadIsEpic) {
+        railHtml += '<div class="logstat-eta-override">'
+          + '<input id="beadShowEtaOverrideInput" class="logstat-eta-input" type="number" min="1" step="1" inputmode="numeric" placeholder="min" value="' + esc(manualVal) + '" title="Manual ETA override in minutes">'
+          + '<button type="button" class="logstat-eta-btn" data-eta-override-save="1">Set</button>'
+          + '<button type="button" class="logstat-eta-btn" data-eta-override-clear="1">Auto</button>'
+          + "</div>";
+      }
+      railHtml += "</div>";
+    }
     if (logstat) {
       const spend = beadShowNum(logstat, ["total_cost_usd", "total_cost", "cost_usd"]);
       const tokObj = (logstat.tokens && typeof logstat.tokens === "object") ? logstat.tokens : null;
@@ -41382,9 +41749,22 @@ body.light mark.chat-search-hit.is-current {
         railHtml += pips + '<div class="logstat-kv"><span class="logstat-k">Basalt slots</span><span>' + esc(used + "/" + Math.floor(basaltCap)) + "</span></div>";
       }
       const eva = logstat.est_vs_actual;
-      if (eva !== null && eva !== undefined && eva !== "") {
-        const evaText = (eva && typeof eva === "object") ? JSON.stringify(eva) : String(eva);
-        railHtml += '<div class="logstat-kv"><span class="logstat-k">Est vs actual</span><span>' + esc(evaText) + "</span></div>";
+      if (eva && typeof eva === "object") {
+        const evaSum = formatEstVsActualSummary(eva);
+        if (evaSum) {
+          railHtml += '<div class="logstat-kv" data-logstat-eva-card="1"><span class="logstat-k">Est vs actual</span><span>'
+            + '<span class="logstat-eva-badge ' + evaSum.badgeClass + '">' + esc(evaSum.badgeLabel) + "</span>"
+            + " " + esc(evaSum.estText + " est " + BEAD_SITREP_MID_DOT + " " + evaSum.actualText + " actual")
+            + " " + BEAD_SITREP_MID_DOT + " " + esc(evaSum.deltaText)
+            + " " + BEAD_SITREP_MID_DOT + " " + esc(evaSum.accuracyText + " accurate")
+            + " " + BEAD_SITREP_MID_DOT + " " + esc(evaSum.sourceText)
+            + "</span></div>";
+        } else {
+          const evaText = JSON.stringify(eva);
+          railHtml += '<div class="logstat-kv"><span class="logstat-k">Est vs actual</span><span>' + esc(evaText) + "</span></div>";
+        }
+      } else if (eva !== null && eva !== undefined && eva !== "") {
+        railHtml += '<div class="logstat-kv"><span class="logstat-k">Est vs actual</span><span>' + esc(String(eva)) + "</span></div>";
       }
       railHtml += "</div>";
     }
@@ -41525,6 +41905,37 @@ body.light mark.chat-search-hit.is-current {
     if (state.view === "bead-show") closeBeadShowPage({ skipHash: true });
   }
 
+  // Bead ETA engine manual override (wp-ff2): PATCH estimated_minutes (null clears back to auto).
+  async function applyBeadEtaOverride(minutes) {
+    const bid = cockpit.activeShowBeadId;
+    const bead = cockpit.activeShowBead;
+    if (!bid || !bead) return;
+    const pid = cockpit.activeShowProjectId || projectIdForBead(bead);
+    if (!pid) {
+      cockpit.showError = "Cannot save ETA override: no project resolved.";
+      const errEl0 = $cid("beadShowError");
+      if (errEl0) { errEl0.textContent = cockpit.showError; errEl0.classList.add("show"); }
+      return;
+    }
+    try {
+      const res = await fetch("/api/beads/" + encodeURIComponent(bid), {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ project_id: pid, estimated_minutes: minutes }),
+      });
+      const data = await res.json().catch(function () { return {}; });
+      if (!res.ok || (data && data.ok === false)) {
+        throw new Error((data && data.error) || ("HTTP " + res.status));
+      }
+      await fetchBeadsList();
+      await openBeadShowPage(bid, { skipHash: true });
+    } catch (err) {
+      cockpit.showError = "ETA override failed: " + String((err && err.message) || err);
+      const errEl = $cid("beadShowError");
+      if (errEl) { errEl.textContent = cockpit.showError; errEl.classList.add("show"); }
+    }
+  }
+
   function wireBeadShowPageControls() {
     const root = el.beadShowView || $cid("beadShowView");
     if (!root || root.dataset.beadShowWired === "1") return;
@@ -41630,6 +42041,30 @@ body.light mark.chat-search-hit.is-current {
       if (jumpBtn && root.contains(jumpBtn)) {
         ev.stopPropagation();
         jumpToThread(jumpBtn.getAttribute("data-show-jump-thread"));
+        return;
+      }
+      // Bead ETA engine manual override (wp-ff2): PATCH estimated_minutes, then refresh.
+      const etaSave = tgt.closest("[data-eta-override-save]");
+      if (etaSave && root.contains(etaSave)) {
+        ev.stopPropagation();
+        const wrap = etaSave.closest("[data-logstat-eta-card]");
+        const input = wrap ? wrap.querySelector("#beadShowEtaOverrideInput") : null;
+        const rawVal = input ? String(input.value || "").trim() : "";
+        const numVal = Number(rawVal);
+        if (!rawVal || !isFinite(numVal) || numVal <= 0) {
+          cockpit.showError = "Enter a positive number of minutes for the ETA override.";
+          const errEl = $cid("beadShowError");
+          if (errEl) { errEl.textContent = cockpit.showError; errEl.classList.add("show"); }
+          return;
+        }
+        applyBeadEtaOverride(Number(Math.round(numVal)));
+        return;
+      }
+      const etaClear = tgt.closest("[data-eta-override-clear]");
+      if (etaClear && root.contains(etaClear)) {
+        ev.stopPropagation();
+        applyBeadEtaOverride(null);
+        return;
       }
     });
     // Interactive acceptance checklist: optimistic toggle, PATCH persist,

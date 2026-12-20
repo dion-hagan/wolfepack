@@ -18326,30 +18326,40 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 beads_list = res.get("beads") or []
                 if enriched or pack_id:
                     epic_titles = None
-                    if ready_only or status:
-                        # A filtered subset can drop the parent epics its children
-                        # cite; resolve their titles from the full bead list.
-                        present_ids = {b.get("id") for b in beads_list if isinstance(b, dict)}
-                        missing_parent = False
-                        for b in beads_list:
-                            if not isinstance(b, dict):
-                                continue
-                            parent_id = _beads_store.extract_parent_id(b)
-                            if parent_id and parent_id not in present_ids:
-                                missing_parent = True
-                                break
-                        if missing_parent:
-                            try:
-                                all_res = client.list_beads(ctx["project_cwd"])
-                            except Exception:
-                                all_res = None
-                            if isinstance(all_res, dict) and all_res.get("ok"):
+                    history_beads = None
+                    is_filtered_list = bool(ready_only or status or assignee or label)
+                    if is_filtered_list:
+                        # A filtered subset can drop parent epics and closed
+                        # cycle-time history needed for rolling 60d p35 ETAs.
+                        try:
+                            all_res = client.list_beads(ctx["project_cwd"], limit=500)
+                        except Exception:
+                            all_res = None
+                        if isinstance(all_res, dict) and all_res.get("ok"):
+                            history_beads = all_res.get("beads") or []
+                            present_ids = {b.get("id") for b in beads_list if isinstance(b, dict)}
+                            missing_parent = False
+                            for b in beads_list:
+                                if not isinstance(b, dict):
+                                    continue
+                                parent_id = _beads_store.extract_parent_id(b)
+                                if parent_id and parent_id not in present_ids:
+                                    missing_parent = True
+                                    break
+                            if missing_parent:
                                 epic_titles = {
                                     str(x["id"]): str(x.get("title") or "")
-                                    for x in (all_res.get("beads") or [])
+                                    for x in history_beads
                                     if isinstance(x, dict) and x.get("id")
                                 }
-                    beads_list = self._enrich_beads(beads_list, ctx["project_id"], epic_titles=epic_titles)
+                    else:
+                        history_beads = beads_list
+                    beads_list = self._enrich_beads(
+                        beads_list,
+                        ctx["project_id"],
+                        epic_titles=epic_titles,
+                        history_beads=history_beads,
+                    )
                 elif epic_id or initiative:
                     # Resolve epic/parent chains and initiative labels so the
                     # filters below work without the full WolfeDen enrichment.
@@ -19223,11 +19233,16 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     "parent", "parent_id", "epic_id",
                 )
                 has_bd_field = any(key in payload for key in bd_fields)
-                if "pack_id" in payload and not has_bd_field:
-                    # pack_id-only PATCH: a link-store write, no bd call needed.
+                has_link_field = ("pack_id" in payload) or ("estimated_minutes" in payload)
+                if has_link_field and not has_bd_field:
+                    # Link-store-only PATCH (pack_id / estimated_minutes): no bd call needed.
                     store = _beads_store.TaskLinkStore(ctx["project_id"], state_dir=_projects._resolve_projects_dir())
+                    link = None
                     try:
-                        link = store.set_pack(bead_id, payload.get("pack_id"))
+                        if "pack_id" in payload:
+                            link = store.set_pack(bead_id, payload.get("pack_id"))
+                        if "estimated_minutes" in payload:
+                            link = store.set_estimated_minutes(bead_id, payload.get("estimated_minutes"))
                     except ValueError as exc:
                         self._json(400, {"error": str(exc)})
                         return
@@ -19248,10 +19263,13 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 except ValueError as exc:
                     self._json(400, {"error": str(exc)})
                     return
-                if res.get("ok") and "pack_id" in payload:
+                if res.get("ok") and has_link_field:
                     store = _beads_store.TaskLinkStore(ctx["project_id"], state_dir=_projects._resolve_projects_dir())
                     try:
-                        store.set_pack(bead_id, payload.get("pack_id"))
+                        if "pack_id" in payload:
+                            store.set_pack(bead_id, payload.get("pack_id"))
+                        if "estimated_minutes" in payload:
+                            store.set_estimated_minutes(bead_id, payload.get("estimated_minutes"))
                     except ValueError as exc:
                         self._json(400, {"error": str(exc)})
                         return
@@ -21085,12 +21103,18 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             except ValueError as exc:
                 self._json(400, {"error": str(exc)})
                 return
-            if res.get("ok") and payload.get("pack_id"):
+            if res.get("ok") and (
+                payload.get("pack_id")
+                or ("estimated_minutes" in payload and payload.get("estimated_minutes") is not None)
+            ):
                 created_id = (res.get("bead") or {}).get("id")
                 if created_id:
                     store = _beads_store.TaskLinkStore(ctx["project_id"], state_dir=_projects._resolve_projects_dir())
                     try:
-                        store.set_pack(created_id, payload.get("pack_id"))
+                        if payload.get("pack_id"):
+                            store.set_pack(created_id, payload.get("pack_id"))
+                        if "estimated_minutes" in payload and payload.get("estimated_minutes") is not None:
+                            store.set_estimated_minutes(created_id, payload.get("estimated_minutes"))
                     except ValueError as exc:
                         self._json(400, {"error": str(exc)})
                         return
@@ -21486,31 +21510,60 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         }.get(code, 400)
         self._json(status, res)
 
-    def _enrich_beads(self, beads, project_id, *, epic_titles=None, include_logstat=False, all_beads=None):
-        """Attach WolfeDen thread/PR linkage plus multi-pack routing & worktree hints.
+    def _enrich_beads(
+        self,
+        beads,
+        project_id,
+        *,
+        epic_titles=None,
+        include_logstat=False,
+        all_beads=None,
+        history_beads=None,
+    ):
+        """Attach WolfeDen thread/PR linkage, self-calibrating ETAs, plus multi-pack routing & worktree hints.
 
         ``include_logstat`` adds the zero-LLM ``wolfeden.logstat`` telemetry
         rollup; ``all_beads`` (the full sibling bead list) adds the downstream
-        ``dependents`` rollup.
+        ``dependents`` rollup; ``history_beads`` supplies closed-bead cycle
+        history for rolling 60d winsorized p35 ETA calibration.
         """
+        try:
+            fleet_ctx = _get_fleet_planner().get_eta_context(demo_mode=DEMO_MODE)
+        except Exception:
+            fleet_ctx = None
         if not project_id:
             # No project fence: no link store or sessions to read. Still honour
-            # the pure requests -- dependents from the sibling list, a
+            # the pure requests -- dependents from the sibling list, ETA, and a
             # zero-valued logstat -- so single-bead GETs stay self-consistent.
-            if not include_logstat and all_beads is None:
+            if not include_logstat and all_beads is None and history_beads is None:
                 return beads
             fallback = []
+            eta_pool = history_beads if history_beads is not None else all_beads
+            eta_map = _beads_store.compute_beads_eta(
+                beads,
+                all_beads=eta_pool,
+                fleet_ctx=fleet_ctx,
+            )
             for bead in beads:
                 if not isinstance(bead, dict):
                     continue
                 bead_copy = copy.deepcopy(bead)
+                bid = str(bead_copy.get("id") or "")
+                we_block = {}
+                if bid in eta_map:
+                    we_block["eta"] = eta_map[bid]
                 if include_logstat:
-                    bead_copy["wolfeden"] = {
-                        "logstat": _beads_store.compute_bead_logstat(bead_copy, None, [])
-                    }
+                    ls = _beads_store.compute_bead_logstat(bead_copy, None, [])
+                    if bid in eta_map:
+                        ls["est_vs_actual"] = _beads_store.compute_est_vs_actual(
+                            eta_map[bid], ls.get("cycle_time_sec")
+                        )
+                    we_block["logstat"] = ls
+                if we_block:
+                    bead_copy["wolfeden"] = we_block
                 if all_beads is not None:
                     bead_copy["dependents"] = _beads_store.compute_bead_dependents(
-                        str(bead_copy.get("id") or ""),
+                        bid,
                         all_beads,
                         existing=bead_copy.get("dependents"),
                         epic_titles=epic_titles,
@@ -21533,6 +21586,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             epic_titles=epic_titles,
             include_logstat=include_logstat,
             all_beads=all_beads,
+            fleet_ctx=fleet_ctx,
+            history_beads=history_beads,
         )
         try:
             proj = _projects.get_project(project_id)
