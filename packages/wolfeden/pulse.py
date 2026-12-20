@@ -293,7 +293,7 @@ def format_pulse_banner(status: dict[str, Any] | None) -> str:
     sec = max(0, int(status.get("seconds_to_lock") or 0))
     grace = max(0, int(status.get("grace_sec") or DEFAULT_PULSE_GRACE_SEC))
 
-    if phase == "sprint" and drift == 0:
+    if phase in ("sprint", "skipped") and drift == 0:
         return ""
 
     mins = max(1, (sec + 59) // 60) if sec > 0 else 0
