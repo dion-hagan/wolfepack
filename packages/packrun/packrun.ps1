@@ -61,6 +61,8 @@ param(
     [ValidateSet("", "auto", "routine", "deep")]
     [string]$ReviewTier = "",
 
+    [int]$BasaltWaitSeconds = 0,
+
     [switch]$ForceModel,
 
     [int]$MaxTurns = 30,
@@ -245,6 +247,7 @@ function Get-LocalBasaltCapConfig {
         MaxConcurrent = 4
         MaxBuilders = 2
         MaxReviewers = 2
+        WaitSeconds = 0
         AllowOpenRouterSpillover = $true
         BuilderSpilloverPolicy = "queue"
         SpilloverModel = "qwen4"
@@ -425,6 +428,14 @@ function Get-LocalBasaltCapConfig {
             $cfg.MaxReviewers = $capR
         }
     }
+    $envW = [Environment]::GetEnvironmentVariable("WOLFE_LOCAL_BASALT_WAIT_SECONDS")
+    if ($envW) {
+        $waitSec = 0
+        if ([int]::TryParse($envW.Trim(), [ref]$waitSec) -and $waitSec -ge 0) {
+            if ($waitSec -gt 3600) { $waitSec = 3600 }
+            $cfg.WaitSeconds = $waitSec
+        }
+    }
 
     # Build effective spillover chain (spillover model first, then chain entries)
     $effectiveChain = @($cfg.SpilloverModel)
@@ -438,6 +449,45 @@ function Get-LocalBasaltCapConfig {
     return $cfg
 }
 
+function Enter-BasaltClaimLock {
+    param([string]$SlotsDir)
+    $lockPath = Join-Path $SlotsDir ".acquire.lock"
+    $deadline = [DateTime]::UtcNow.AddMilliseconds(500)
+    while ($true) {
+        try {
+            $fs = [System.IO.File]::Open($lockPath, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::Read)
+            $payload = (@{ pid = $PID; acquired_at = (Get-IsoTimestampUtc) } | ConvertTo-Json -Compress) + "`n"
+            $bytes = [System.Text.Encoding]::UTF8.GetBytes($payload)
+            $fs.Write($bytes, 0, $bytes.Length)
+            $fs.Close()
+            return $lockPath
+        } catch [System.IO.IOException] {
+            $stale = $false
+            try {
+                if (Test-Path -LiteralPath $lockPath) {
+                    $info = Get-Item -LiteralPath $lockPath -ErrorAction SilentlyContinue
+                    $raw = Get-Content -LiteralPath $lockPath -Raw -Encoding UTF8 -ErrorAction SilentlyContinue
+                    if ($raw -and $raw.Trim()) {
+                        $p = $raw | ConvertFrom-Json
+                        if ($p.pid -gt 0 -and -not (Test-PidAlive -TargetPid ([int]$p.pid))) { $stale = $true }
+                    }
+                    if (-not $stale -and $info -and ([DateTime]::UtcNow - $info.LastWriteTimeUtc).TotalSeconds -ge 2.0) {
+                        $stale = $true
+                    }
+                }
+            } catch { }
+            if ($stale) {
+                Remove-Item -LiteralPath $lockPath -Force -ErrorAction SilentlyContinue
+                continue
+            }
+            if ([DateTime]::UtcNow -ge $deadline) { return $null }
+            Start-Sleep -Milliseconds 5
+        } catch {
+            return $null
+        }
+    }
+}
+
 function Acquire-LocalBasaltSlot {
     param(
         [string]$RunsDir,
@@ -446,7 +496,8 @@ function Acquire-LocalBasaltSlot {
         [int]$Cap,
         [string]$RoleName = "",
         [int]$BuilderCap = 2,
-        [int]$ReviewerCap = 2
+        [int]$ReviewerCap = 2,
+        [int]$WaitSeconds = 0
     )
 
     $slotsDir = Join-Path $RunsDir ".local-basalt-slots"
@@ -462,168 +513,146 @@ function Acquire-LocalBasaltSlot {
         $roleCap = [Math]::Min([Math]::Max(1, $ReviewerCap), $Cap)
     }
 
-    $lastActive = 0
-    $lastRoleActive = 0
+    $waitDeadline = if ($WaitSeconds -gt 0) { [DateTime]::UtcNow.AddSeconds($WaitSeconds) } else { [DateTime]::MinValue }
+    $notifiedWait = $false
 
-    for ($attempt = 0; $attempt -lt 6; $attempt++) {
-        $liveRunIds = @()
-        $liveCount = 0
-        $liveBuilders = 0
-        $liveReviewers = 0
+    while ($true) {
+        $claimLock = Enter-BasaltClaimLock -SlotsDir $slotsDir
+        $res = $null
+        try {
+            $lastActive = 0
+            $lastRoleActive = 0
+            for ($attempt = 0; $attempt -lt 6; $attempt++) {
+                $liveRunIds = @()
+                $liveCount = 0
+                $liveBuilders = 0
+                $liveReviewers = 0
 
-        # Scan slot-*.lock files
-        $lockFiles = Get-ChildItem -LiteralPath $slotsDir -Filter "slot-*.lock" -ErrorAction SilentlyContinue
-        foreach ($f in $lockFiles) {
-            $entry = $null
-            try {
-                $raw = Get-Content -LiteralPath $f.FullName -Raw -Encoding UTF8
-                if ($raw -and $raw.Trim()) {
-                    $entry = $raw | ConvertFrom-Json
-                }
-            } catch { }
+                $lockFiles = Get-ChildItem -LiteralPath $slotsDir -Filter "slot-*.lock" -ErrorAction SilentlyContinue
+                foreach ($f in $lockFiles) {
+                    $entry = $null
+                    try {
+                        $raw = Get-Content -LiteralPath $f.FullName -Raw -Encoding UTF8
+                        if ($raw -and $raw.Trim()) { $entry = $raw | ConvertFrom-Json }
+                    } catch { }
 
-            if ($entry -and $entry.PSObject.Properties["pid"]) {
-                $ownerPid = 0
-                if ([int]::TryParse([string]$entry.pid, [ref]$ownerPid) -and $ownerPid -gt 0 -and (Test-PidAlive -TargetPid $ownerPid)) {
-                    $liveCount++
-                    if ($entry.PSObject.Properties["role"] -and $entry.role) {
-                        $rb = Get-BasaltSlotRoleBucket -RoleName ([string]$entry.role)
-                        if ($rb -eq "builder") { $liveBuilders++ }
-                        elseif ($rb -eq "reviewer") { $liveReviewers++ }
+                    if ($entry -and $entry.PSObject.Properties["pid"]) {
+                        $ownerPid = 0
+                        if ([int]::TryParse([string]$entry.pid, [ref]$ownerPid) -and $ownerPid -gt 0 -and (Test-PidAlive -TargetPid $ownerPid)) {
+                            $liveCount++
+                            if ($entry.PSObject.Properties["role"] -and $entry.role) {
+                                $rb = Get-BasaltSlotRoleBucket -RoleName ([string]$entry.role)
+                                if ($rb -eq "builder") { $liveBuilders++ }
+                                elseif ($rb -eq "reviewer") { $liveReviewers++ }
+                            }
+                            if ($entry.PSObject.Properties["run_id"] -and $entry.run_id) {
+                                $liveRunIds += [string]$entry.run_id
+                            }
+                            continue
+                        }
                     }
-                    if ($entry.PSObject.Properties["run_id"] -and $entry.run_id) {
-                        $liveRunIds += [string]$entry.run_id
+
+                    if (-not $entry) {
+                        $age = ([DateTime]::UtcNow - $f.LastWriteTimeUtc).TotalSeconds
+                        if ($age -lt 2.0) {
+                            # Mid-write contender: conservatively count toward total and both roles.
+                            $liveCount++
+                            $liveBuilders++
+                            $liveReviewers++
+                            continue
+                        }
                     }
-                    continue
+                    Remove-Item -LiteralPath $f.FullName -Force -ErrorAction SilentlyContinue
                 }
-            }
 
-            # Unparseable or empty: check write grace
-            if (-not $entry) {
-                $age = ([DateTime]::UtcNow - $f.LastWriteTimeUtc).TotalSeconds
-                if ($age -lt 2.0) {
-                    $liveCount++
-                    continue
-                }
-            }
-
-            # Stale lock: reap it
-            Remove-Item -LiteralPath $f.FullName -Force -ErrorAction SilentlyContinue
-        }
-
-        # Scan *.meta.json for external active Basalt runs
-        $externalActive = 0
-        $externalBuilders = 0
-        $externalReviewers = 0
-        $metaFiles = Get-ChildItem -LiteralPath $RunsDir -Filter "*.meta.json" -ErrorAction SilentlyContinue
-        foreach ($mf in $metaFiles) {
-            $m = $null
-            try {
-                $raw = Get-Content -LiteralPath $mf.FullName -Raw -Encoding UTF8
-                if ($raw -and $raw.Trim()) {
-                    $m = $raw | ConvertFrom-Json
-                }
-            } catch { }
-
-            if (-not $m) { continue }
-            if ($m.status -ne "running") { continue }
-
-            $modelMatch = (Test-IsBasaltModel -ModelName $m.model) -or (Test-IsBasaltModel -ModelName $m.resolved_model)
-            if (-not $modelMatch) { continue }
-
-            if (-not $m.PSObject.Properties["run_id"] -or $m.run_id -eq $RunId) { continue }
-            if ($m.run_id -in $liveRunIds) { continue }
-
-            if ($m.PSObject.Properties["pid"]) {
-                $metaPid = 0
-                if ([int]::TryParse([string]$m.pid, [ref]$metaPid) -and $metaPid -gt 0 -and (Test-PidAlive -TargetPid $metaPid)) {
-                    $externalActive++
-                    if ($m.PSObject.Properties["role"] -and $m.role) {
-                        $mrb = Get-BasaltSlotRoleBucket -RoleName ([string]$m.role)
-                        if ($mrb -eq "builder") { $externalBuilders++ }
-                        elseif ($mrb -eq "reviewer") { $externalReviewers++ }
+                $externalActive = 0
+                $externalBuilders = 0
+                $externalReviewers = 0
+                $metaFiles = Get-ChildItem -LiteralPath $RunsDir -Filter "*.meta.json" -ErrorAction SilentlyContinue
+                foreach ($mf in $metaFiles) {
+                    $m = $null
+                    try {
+                        $raw = Get-Content -LiteralPath $mf.FullName -Raw -Encoding UTF8
+                        if ($raw -and $raw.Trim()) { $m = $raw | ConvertFrom-Json }
+                    } catch { }
+                    if (-not $m -or $m.status -ne "running") { continue }
+                    $modelMatch = (Test-IsBasaltModel -ModelName $m.model) -or (Test-IsBasaltModel -ModelName $m.resolved_model)
+                    if (-not $modelMatch) { continue }
+                    if (-not $m.PSObject.Properties["run_id"] -or $m.run_id -eq $RunId) { continue }
+                    if ($m.run_id -in $liveRunIds) { continue }
+                    if ($m.PSObject.Properties["pid"]) {
+                        $metaPid = 0
+                        if ([int]::TryParse([string]$m.pid, [ref]$metaPid) -and $metaPid -gt 0 -and (Test-PidAlive -TargetPid $metaPid)) {
+                            $externalActive++
+                            if ($m.PSObject.Properties["role"] -and $m.role) {
+                                $mrb = Get-BasaltSlotRoleBucket -RoleName ([string]$m.role)
+                                if ($mrb -eq "builder") { $externalBuilders++ }
+                                elseif ($mrb -eq "reviewer") { $externalReviewers++ }
+                            }
+                        }
                     }
                 }
-            }
-        }
 
-        $totalActive = $liveCount + $externalActive
-        $roleActive = $totalActive
-        if ($roleBucket -eq "builder") { $roleActive = $liveBuilders + $externalBuilders }
-        elseif ($roleBucket -eq "reviewer") { $roleActive = $liveReviewers + $externalReviewers }
-        $lastActive = $totalActive
-        $lastRoleActive = $roleActive
+                $totalActive = $liveCount + $externalActive
+                $roleActive = $totalActive
+                if ($roleBucket -eq "builder") { $roleActive = $liveBuilders + $externalBuilders }
+                elseif ($roleBucket -eq "reviewer") { $roleActive = $liveReviewers + $externalReviewers }
+                $lastActive = $totalActive
+                $lastRoleActive = $roleActive
 
-        if ($roleBucket -eq "builder" -and $roleActive -ge $roleCap) {
-            return @{
-                Acquired = $false; LeasePath = $null; Slot = 0
-                ActiveAtLaunch = $roleActive; EffectiveCap = $roleCap
-                DeniedReason = "local_basalt_builder_cap_reached"
-            }
-        }
-        if ($roleBucket -eq "reviewer" -and $roleActive -ge $roleCap) {
-            return @{
-                Acquired = $false; LeasePath = $null; Slot = 0
-                ActiveAtLaunch = $roleActive; EffectiveCap = $roleCap
-                DeniedReason = "local_basalt_reviewer_cap_reached"
-            }
-        }
-        if ($totalActive -ge $Cap) {
-            return @{
-                Acquired = $false; LeasePath = $null; Slot = 0
-                ActiveAtLaunch = $totalActive; EffectiveCap = $Cap
-                DeniedReason = "local_basalt_cap_reached"
-            }
-        }
-
-        # Try to acquire a slot
-        for ($i = 1; $i -le ($Cap - $externalActive); $i++) {
-            $slotPath = Join-Path $slotsDir "slot-$i.lock"
-
-            try {
-                $fs = [System.IO.File]::Open($slotPath, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::Read)
-
-                $payloadObj = [ordered]@{
-                    slot = $i
-                    pid = $PID
-                    run_id = $RunId
-                    model = $ModelName
-                    acquired_at = (Get-IsoTimestampUtc)
+                if ($roleBucket -eq "builder" -and $roleActive -ge $roleCap) {
+                    $res = @{ Acquired = $false; LeasePath = $null; Slot = 0; ActiveAtLaunch = $roleActive; EffectiveCap = $roleCap; DeniedReason = "local_basalt_builder_cap_reached" }
+                    break
                 }
-                if ($roleBucket) { $payloadObj["role"] = $roleBucket }
-                $payload = $payloadObj | ConvertTo-Json -Compress
-
-                $bytes = [System.Text.Encoding]::UTF8.GetBytes($payload + "`n")
-                $fs.Write($bytes, 0, $bytes.Length)
-                $fs.Close()
-
-                return @{
-                    Acquired = $true; LeasePath = $slotPath; Slot = $i
-                    ActiveAtLaunch = $totalActive; EffectiveCap = $Cap
-                    DeniedReason = ""
+                if ($roleBucket -eq "reviewer" -and $roleActive -ge $roleCap) {
+                    $res = @{ Acquired = $false; LeasePath = $null; Slot = 0; ActiveAtLaunch = $roleActive; EffectiveCap = $roleCap; DeniedReason = "local_basalt_reviewer_cap_reached" }
+                    break
                 }
-            } catch [System.IO.IOException] {
-                continue
-            } catch {
-                continue
+                if ($totalActive -ge $Cap) {
+                    $res = @{ Acquired = $false; LeasePath = $null; Slot = 0; ActiveAtLaunch = $totalActive; EffectiveCap = $Cap; DeniedReason = "local_basalt_cap_reached" }
+                    break
+                }
+
+                for ($i = 1; $i -le ($Cap - $externalActive); $i++) {
+                    $slotPath = Join-Path $slotsDir "slot-$i.lock"
+                    try {
+                        $fs = [System.IO.File]::Open($slotPath, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::Read)
+                        $payloadObj = [ordered]@{
+                            slot = $i; pid = $PID; run_id = $RunId; model = $ModelName; acquired_at = (Get-IsoTimestampUtc)
+                        }
+                        if ($roleBucket) { $payloadObj["role"] = $roleBucket }
+                        $payload = $payloadObj | ConvertTo-Json -Compress
+                        $bytes = [System.Text.Encoding]::UTF8.GetBytes($payload + "`n")
+                        $fs.Write($bytes, 0, $bytes.Length)
+                        $fs.Close()
+                        return @{ Acquired = $true; LeasePath = $slotPath; Slot = $i; ActiveAtLaunch = $totalActive; EffectiveCap = $Cap; DeniedReason = "" }
+                    } catch { continue }
+                }
+                Start-Sleep -Milliseconds 10
             }
+            if (-not $res) {
+                $denyReason = "local_basalt_cap_reached"; $repActive = $lastActive; $repCap = $Cap
+                if ($roleBucket -eq "builder" -and $lastRoleActive -ge $roleCap) {
+                    $denyReason = "local_basalt_builder_cap_reached"; $repActive = $lastRoleActive; $repCap = $roleCap
+                } elseif ($roleBucket -eq "reviewer" -and $lastRoleActive -ge $roleCap) {
+                    $denyReason = "local_basalt_reviewer_cap_reached"; $repActive = $lastRoleActive; $repCap = $roleCap
+                }
+                $res = @{ Acquired = $false; LeasePath = $null; Slot = 0; ActiveAtLaunch = $repActive; EffectiveCap = $repCap; DeniedReason = $denyReason }
+            }
+        } finally {
+            if ($claimLock) { Remove-Item -LiteralPath $claimLock -Force -ErrorAction SilentlyContinue }
         }
 
-        Start-Sleep -Milliseconds 10
-    }
-
-    $denyReason = "local_basalt_cap_reached"
-    $repActive = $lastActive
-    $repCap = $Cap
-    if ($roleBucket -eq "builder" -and $lastRoleActive -ge $roleCap) {
-        $denyReason = "local_basalt_builder_cap_reached"; $repActive = $lastRoleActive; $repCap = $roleCap
-    } elseif ($roleBucket -eq "reviewer" -and $lastRoleActive -ge $roleCap) {
-        $denyReason = "local_basalt_reviewer_cap_reached"; $repActive = $lastRoleActive; $repCap = $roleCap
-    }
-    return @{
-        Acquired = $false; LeasePath = $null; Slot = 0
-        ActiveAtLaunch = $repActive; EffectiveCap = $repCap
-        DeniedReason = $denyReason
+        if ($WaitSeconds -le 0 -or [DateTime]::UtcNow -ge $waitDeadline) {
+            return $res
+        }
+        if (-not $notifiedWait) {
+            $notifiedWait = $true
+            $wMsg = "[local-basalt-cap] $($res.ActiveAtLaunch)/$($res.EffectiveCap) slots in use ($($res.DeniedReason)); queueing up to ${WaitSeconds}s for a free `$0 local-basalt slot."
+            Write-Warning $wMsg
+            Write-StderrEvent -Text $wMsg
+        }
+        Start-Sleep -Milliseconds 200
     }
 }
 
@@ -690,8 +719,16 @@ function Select-ReviewerRoute {
         return $out
     }
 
+    # Scan only label and first non-empty line (title/header) of the task brief
+    # so reviewer checklist boilerplate ("Verify no secrets / security") never
+    # false-positives routine docs/copy diffs onto paid glm-pro.
+    $firstLine = ""
+    foreach ($rawLn in (($TaskText -as [string]) -replace "`r`n", "`n" -split "`n")) {
+        $cleanLn = $rawLn.Trim().TrimStart('#', '-', '*', ' ').Trim()
+        if ($cleanLn) { $firstLine = $cleanLn; break }
+    }
     $kwRegex = '(?i)\b(p0|p1|security|auth|oauth|billing|payment|payments|stripe|migration|migrations|escalation|escalate|incident|secret|secrets|credential|credentials|cve|exploit|rbac|tier-?3)\b'
-    foreach ($txt in @($LabelText, $TaskText)) {
+    foreach ($txt in @($LabelText, $firstLine)) {
         $m = [regex]::Match(($txt -as [string]), $kwRegex)
         if ($m.Success) {
             $out.Model = "glm-pro"; $out.ReviewTier = "deep"; $out.ReviewRouteReason = "high_risk_keyword:$($m.Value.ToLower())"
@@ -699,21 +736,19 @@ function Select-ReviewerRoute {
         }
     }
 
-    $diffOut = $null
-    try {
-        $diffOut = (& git -C $WorkDir diff --numstat HEAD 2>$null) -join "`n"
-        if (-not $diffOut.Trim()) {
-            $diffOut = (& git -C $WorkDir diff --numstat main...HEAD 2>$null) -join "`n"
-        }
-    } catch { $diffOut = $null }
-    if (-not $diffOut -or -not $diffOut.Trim()) {
-        $out.Model = "glm-pro"; $out.ReviewTier = "deep"; $out.ReviewRouteReason = "no_git_diff_detected"
+    & git -C $WorkDir rev-parse --is-inside-work-tree 2>$null | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        $out.Model = "glm-pro"; $out.ReviewTier = "deep"; $out.ReviewRouteReason = "git_diff_unavailable"
         return $out
     }
 
     $files = @()
     $loc = 0
     $hasBin = $false
+    $diffOut = (& git -C $WorkDir diff --numstat HEAD 2>$null) -join "`n"
+    if ($LASTEXITCODE -ne 0) {
+        $diffOut = (& git -C $WorkDir diff --numstat --cached 2>$null) -join "`n"
+    }
     foreach ($ln in ($diffOut -split "`n")) {
         $t = $ln.Trim()
         if (-not $t) { continue }
@@ -726,6 +761,49 @@ function Select-ReviewerRoute {
         [void][int]::TryParse($parts[0], [ref]$a)
         [void][int]::TryParse($parts[1], [ref]$d)
         $loc += ($a + $d)
+    }
+    $porcelain = (& git -C $WorkDir status --porcelain 2>$null) -join "`n"
+    foreach ($ln in ($porcelain -split "`n")) {
+        if (-not $ln.StartsWith("?? ")) { continue }
+        $rel = $ln.Substring(3).Trim()
+        if ($rel -and $rel -notin $files) {
+            $files += $rel
+            $full = Join-Path $WorkDir ($rel -replace '/', '\')
+            if (Test-Path -LiteralPath $full -PathType Leaf) {
+                try {
+                    $rawBytes = [System.IO.File]::ReadAllBytes($full)
+                    if ($rawBytes -contains 0) { $hasBin = $true }
+                    elseif ($rawBytes.Length -gt 0) {
+                        $loc += ([System.IO.File]::ReadAllLines($full).Count)
+                    }
+                } catch { }
+            }
+        }
+    }
+    if ($files.Count -eq 0) {
+        foreach ($spec in @("main...HEAD", "origin/main...HEAD", "HEAD~1..HEAD")) {
+            $bOut = (& git -C $WorkDir diff --numstat $spec 2>$null) -join "`n"
+            if ($LASTEXITCODE -eq 0 -and $bOut -and $bOut.Trim()) {
+                foreach ($ln in ($bOut -split "`n")) {
+                    $t = $ln.Trim()
+                    if (-not $t) { continue }
+                    $parts = $t -split "`t", 3
+                    if ($parts.Count -lt 3) { continue }
+                    $p = $parts[2].Trim()
+                    if ($p -and $p -notin $files) { $files += $p }
+                    if ($parts[0] -eq "-" -or $parts[1] -eq "-") { $hasBin = $true; continue }
+                    $a = 0; $d = 0
+                    [void][int]::TryParse($parts[0], [ref]$a)
+                    [void][int]::TryParse($parts[1], [ref]$d)
+                    $loc += ($a + $d)
+                }
+                if ($files.Count -gt 0) { break }
+            }
+        }
+    }
+    if ($files.Count -eq 0) {
+        $out.Model = "glm-pro"; $out.ReviewTier = "deep"; $out.ReviewRouteReason = "no_git_diff_detected"
+        return $out
     }
     if ($hasBin) {
         $out.Model = "glm-pro"; $out.ReviewTier = "deep"; $out.ReviewRouteReason = "binary_diff"; return $out
@@ -863,7 +941,8 @@ $spilloverCap = 0
 $spilloverChainAttempted = @()
 
 if (Test-IsBasaltModel -ModelName $Model) {
-    $slotRes = Acquire-LocalBasaltSlot -RunsDir $runsDir -RunId $RunId -ModelName $Model -Cap $basaltCapCfg.MaxConcurrent -RoleName $Role -BuilderCap $basaltCapCfg.MaxBuilders -ReviewerCap $basaltCapCfg.MaxReviewers
+    $effWaitSec = if ($BasaltWaitSeconds -gt 0) { $BasaltWaitSeconds } else { [int]$basaltCapCfg.WaitSeconds }
+    $slotRes = Acquire-LocalBasaltSlot -RunsDir $runsDir -RunId $RunId -ModelName $Model -Cap $basaltCapCfg.MaxConcurrent -RoleName $Role -BuilderCap $basaltCapCfg.MaxBuilders -ReviewerCap $basaltCapCfg.MaxReviewers -WaitSeconds $effWaitSec
 
     if ($slotRes.Acquired) {
         $basaltLeasePath = $slotRes.LeasePath
@@ -874,13 +953,17 @@ if (Test-IsBasaltModel -ModelName $Model) {
             Write-Error "local-basalt concurrent cap reached ($($slotRes.ActiveAtLaunch)/$effCap active, reason=$spilloverReason) and OpenRouter spillover is disabled in fleet policy."
             exit 2
         }
+        if ($spilloverReason -eq "local_basalt_builder_cap_reached" -and $basaltCapCfg.BuilderSpilloverPolicy -eq "queue" -and -not $ForceModel) {
+            Write-Error "local-basalt builder cap reached ($($slotRes.ActiveAtLaunch)/$effCap active, reason=$spilloverReason): builder_spillover_policy=queue blocks Flash spillover — pass -BasaltWaitSeconds <sec> to queue for a free local-basalt slot, or pass -ForceModel / set builder_spillover_policy=spillover."
+            exit 2
+        }
 
         $spilledOver = $true
         $spilloverFrom = $Model
         if ((($Role -as [string]).Trim().ToLower()) -eq "reviewer") {
             $Model = "glm-pro"
             $reviewTier = "deep"
-            $reviewRouteReason = "routine_diff_basalt_reviewer_slots_full"
+            $reviewRouteReason = if ($spilloverReason -eq "local_basalt_reviewer_cap_reached") { "routine_diff_basalt_reviewer_slots_full" } else { "routine_diff_basalt_slots_full" }
             $spilloverChainAttempted = @("glm-pro")
         } else {
             $Model = $basaltCapCfg.SpilloverModel

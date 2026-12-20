@@ -302,8 +302,22 @@ func SelectReviewerRoute(opts Options, runsDir string, capCfg config.LocalBasalt
 	return res
 }
 
+// matchHighRiskKeyword checks the review label and the first non-empty line
+// (title/header) of the task brief for high-risk priority/domain keywords.
+// Multi-paragraph checklist boilerplate in --task-file briefs (e.g. "Verify no
+// secrets or security regressions") is intentionally not scanned here so
+// routine docs/copy diffs are not false-positived onto glm-pro; actual changed
+// files are inspected authoritatively via isHighRiskReviewPath on git diff.
 func matchHighRiskKeyword(label, taskText string) string {
-	for _, text := range []string{label, taskText} {
+	firstLine := ""
+	for _, raw := range strings.Split(strings.ReplaceAll(taskText, "\r\n", "\n"), "\n") {
+		trimmed := strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(raw), "#-* "))
+		if trimmed != "" {
+			firstLine = trimmed
+			break
+		}
+	}
+	for _, text := range []string{label, firstLine} {
 		if m := highRiskKeywordRe.FindString(text); m != "" {
 			return strings.ToLower(strings.TrimSpace(m))
 		}

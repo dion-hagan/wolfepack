@@ -1581,6 +1581,9 @@ class TestRetro2BasaltSplitCeilingAndTieredReviewers(_FleetTestBase):
         self.assertEqual(snap["workers"]["max_basalt_builders"], 2)
         self.assertEqual(snap["workers"]["max_basalt_reviewers"], 2)
         self.assertEqual(snap["workers"]["builder_spillover_policy"], "queue")
+        # Under queue-first Builder policy, the 3rd live Basalt Builder models as queued, not spilled.
+        self.assertEqual(snap["workers"]["queued_builders"], 1)
+        self.assertEqual(snap["workers"]["spillover_pups"], 0)
 
         codes = _codes(snap["warnings"])
         self.assertIn("basalt_builders_over_cap", codes)

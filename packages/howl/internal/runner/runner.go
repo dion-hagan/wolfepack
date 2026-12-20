@@ -980,13 +980,26 @@ func Run(opts Options) (Result, error) {
 				res.ExitCode = 2
 				return res, fmt.Errorf("%s concurrent cap reached (%d/%d active, reason=%s) and OpenRouter spillover is disabled in fleet policy", slotKind, activeAtLaunch, basaltCap, spilloverReason)
 			}
+			// Queue-first Builder policy (wp-4yc.5): do not silently spill excess
+			// Builders to Flash models (qwen4/deepseek/glm) unless fleet policy
+			// opts into builder_spillover_policy="spillover" or --force-model is passed.
+			if spilloverReason == SpilloverReasonBuilderCapReached &&
+				capCfg.BuilderSpilloverPolicy == "queue" &&
+				!opts.ForceModel {
+				res.ExitCode = 2
+				return res, fmt.Errorf("%s concurrent cap reached (%d/%d active, reason=%s): builder_spillover_policy=queue blocks Flash spillover — pass --basalt-wait <sec> to queue for a free $0 local-basalt slot, or pass --force-model / set builder_spillover_policy=spillover", slotKind, activeAtLaunch, basaltCap, spilloverReason)
+			}
 			spilledOver = true
 			spilloverFrom = opts.Model
 			if strings.EqualFold(strings.TrimSpace(opts.Role), "reviewer") {
 				spilloverChain = []string{"glm-pro"}
 				opts.Model = "glm-pro"
 				reviewTier = "deep"
-				reviewRouteReason = "routine_diff_basalt_reviewer_slots_full"
+				if spilloverReason == SpilloverReasonReviewerCapReached {
+					reviewRouteReason = "routine_diff_basalt_reviewer_slots_full"
+				} else {
+					reviewRouteReason = "routine_diff_basalt_slots_full"
+				}
 				// Re-apply glm-pro reviewer effort/max-turns defaults after fallback.
 				if effortWasEmpty {
 					opts.Effort = ""

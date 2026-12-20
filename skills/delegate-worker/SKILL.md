@@ -21,7 +21,7 @@ Use **`howl run`** (our cross-platform Go CLI for Linux, macOS, and Windows; fal
 
 ## Choosing a Pup Model (`--model`)
 
-- `local-basalt` (`basalt/qwen4-35b-a3b`, local GPU on `:8085`, $0, **always run with `--effort max`**) — **Default zero-cost explorer, routine reviewer & mechanical Pup.** Role-aware GPU slot budget splits the 4-slot cap into **`max_basalt_builders = 2` + `max_basalt_reviewers = 2`** (combined hard cap `<= 4`; queue excess Builders for `$0 local-basalt` rather than spilling big monolith edits to Flash, and stay within the **10-agent** workstation ceiling). 256k context on the RTX 5090.
+- `local-basalt` (`basalt/qwen4-35b-a3b`, local GPU on `:8085`, $0, **always run with `--effort max`**) — **Default zero-cost explorer, routine reviewer & mechanical Pup.** Role-aware GPU slot budget splits the 4-slot cap into **`max_basalt_builders = 2` + `max_basalt_reviewers = 2`** (combined hard cap `<= 4`; stay within the **10-agent** workstation ceiling). Under the default queue-first Builder policy (`builder_spillover_policy: "queue"`), a 3rd Builder refuses Flash spillover instead of burning cloud Flash on monolith edits — pass `--basalt-wait <sec>` (or set `WOLFE_LOCAL_BASALT_WAIT_SECONDS`) to queue cleanly for a free `$0 local-basalt` Builder slot, or pass `--force-model` / `builder_spillover_policy: "spillover"` to opt into OpenRouter spillover. 256k context on the RTX 5090.
 - `qwen4` (`OpenRouter/qwen/qwen4-35b-a3b`, OpenRouter, ~$0.02/1M input / $0.15/1M output) — **Default cloud fallback Pup (`qwen4 -> deepseek -> glm`).** Exact same Qwen4-35B-A3B MoE model without needing a local RTX 5090; automatically falls through to `deepseek` (`deepseek-v4.1-flash`) and `glm` (`glm-5.3-flash`) if Qwen4 fails.
 - `glm` (`glm-5.3-flash`, OpenRouter) — **Steady cloud builder Pup.** Steadiest on multi-file features, bug fixes, and test suites; follows tool rules cleanly and catches brief contradictions.
 - `deepseek` (`deepseek-v4.1-flash`, OpenRouter) — **Fast cloud builder Pup.** Fastest turnaround when tests can run; always inspect `git status` afterward for stray scratch files.
@@ -115,7 +115,7 @@ howl run \
 | --- | --- | --- |
 | Builder Pup (edits code, runs tests) | `acceptEdits` | **40–45** |
 | Reviewer Pup (`glm-pro`, `--effort medium`) | `plan` | **25** (auto-default) |
-| Reviewer Pup (`local-basalt`, `--effort max`) | `plan` | **20–25** (or 50 default) |
+| Reviewer Pup (`local-basalt`, `--effort max`) | `plan` | **50** (auto-default with `--effort max`; pass `--max-turns 25` to tighten) |
 
 A Builder Pup under 40 turns tends to stop mid-edit on a multi-file change; a `glm-pro` Reviewer Pup over 25 turns or at `--effort max` tends to overthink and hit `partial`. For `--role reviewer` on `glm-pro`, `howl run` defaults empty `--effort` to **`medium`**, defaults `--max-turns` to **`25`**, and clamps `--effort max -> medium` (with a stderr warning) unless `--force-model` is passed; explicit `--effort high` is allowed for deep security audits. Elsewhere, the harness default is **30 turns**, and `--max-turns` automatically bumps to **50** when `--effort max` is set — unless you pass `--max-turns` explicitly on the CLI, in which case that value always wins.
 

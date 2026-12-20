@@ -1952,7 +1952,7 @@ def build_fleet_snapshot(
     builder_spillover_policy = str(pol.get("builder_spillover_policy") or "queue")
 
     split = compute_worker_split(
-        len(active_pups),
+        len(basalt_builders),
         basalt_cap=pol["basalt_pup_cap"],
         allow_openrouter_spillover=pol["allow_openrouter_spillover"],
         spillover_model=pol["spillover_model"],
@@ -1960,7 +1960,8 @@ def build_fleet_snapshot(
         basalt_online=basalt_online,
         max_basalt_builders=max_basalt_builders,
         max_basalt_reviewers=max_basalt_reviewers,
-        desired_reviewers=len(active_reviewers),
+        desired_reviewers=len(basalt_reviewers),
+        builder_spillover_policy=builder_spillover_policy,
     )
 
     cap = split["basalt_slot_cap"]

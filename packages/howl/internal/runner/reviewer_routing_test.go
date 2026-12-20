@@ -97,7 +97,7 @@ func TestSelectReviewerRouteTiering(t *testing.T) {
 		t.Cleanup(func() { inspectReviewDiff = orig })
 	}
 
-	t.Run("routine small diff routes to local-basalt when reviewer slot is free", func(t *testing.T) {
+	t.Run("routine small diff routes to local-basalt even with reviewer-brief checklist boilerplate", func(t *testing.T) {
 		_, runsDir, _ := newBasaltRunEnv(t)
 		withMockDiff(t, ReviewDiffStats{
 			Files:        []string{"docs/author-guide.md", "packages/howl/internal/theme/theme.go"},
@@ -106,12 +106,20 @@ func TestSelectReviewerRouteTiering(t *testing.T) {
 			Source:       "working_tree",
 		})
 
+		// Multi-line brief boilerplate routinely mentions secrets/security/migrations
+		// in checklist bullets; only the label & first heading/line plus real git diff
+		// paths should trigger deep routing.
+		briefWithBoilerplate := "# Brief 4: Docs & copy check\n\n" +
+			"Checklist:\n" +
+			"- Verify no secrets or .env leaks.\n" +
+			"- Flag any security or migration regressions.\n"
+
 		got := SelectReviewerRoute(Options{
 			Model:      "auto",
 			Role:       "reviewer",
 			Label:      "P2 docs and theme polish",
 			ReviewTier: "auto",
-		}, runsDir, capCfg, "Review small polish diff")
+		}, runsDir, capCfg, briefWithBoilerplate)
 		if got.Model != "local-basalt" || got.ReviewTier != "routine" {
 			t.Fatalf("got = %+v, want local-basalt / routine", got)
 		}

@@ -877,8 +877,12 @@ def _try_acquire_once(
                     runs_path, run_id_text, claimed, checker
                 )
                 active_total = len(active) + ext_total
-                live_builders = sum(1 for e in active if e.get("role") == "builder")
-                live_reviewers = sum(1 for e in active if e.get("role") == "reviewer")
+                live_builders = sum(
+                    1 for e in active if e.get("role") == "builder" or e.get("pending_write")
+                )
+                live_reviewers = sum(
+                    1 for e in active if e.get("role") == "reviewer" or e.get("pending_write")
+                )
                 if role_bucket == "builder":
                     active_role = live_builders + ext_builders
                 elif role_bucket == "reviewer":

@@ -229,9 +229,53 @@ func TestAcquireLocalBasaltSlotCleanQueueing(t *testing.T) {
 }
 
 func TestRunRoleAwareBuilderAndReviewerCaps(t *testing.T) {
-	t.Run("3rd builder spills with local_basalt_builder_cap_reached", func(t *testing.T) {
+	t.Run("3rd builder blocks Flash spillover under default queue-first policy", func(t *testing.T) {
+		tmp, runsDir, cfgPath := newBasaltRunEnv(t)
+		poisonCCR, ccrMarker := writePoisonCCR(t, tmp)
+
+		for i := 1; i <= 2; i++ {
+			o, err := AcquireLocalBasaltSlotWithRole(BasaltSlotRequest{
+				RunsDir: runsDir, RunID: fmt.Sprintf("held-bq-%d", i), Model: "local-basalt", Role: "pup",
+				TotalCap: 4, BuilderCap: 2, ReviewerCap: 2,
+			})
+			if err != nil || !o.Acquired {
+				t.Fatalf("pre-hold builder %d failed: %+v %v", i, o, err)
+			}
+			t.Cleanup(o.Lease.Release)
+		}
+
+		res, err := Run(Options{
+			Model:       "local-basalt",
+			Role:        "pup",
+			Task:        "third builder queue-first",
+			Cwd:         tmp,
+			RunID:       "run-third-builder-queue",
+			RunsDir:     runsDir,
+			ClaudeHome:  filepath.Dir(cfgPath),
+			WolfedenCfg: cfgPath,
+			CCRBinary:   poisonCCR,
+		})
+		if err == nil {
+			t.Fatal("expected 3rd builder to refuse Flash spillover under default queue-first policy")
+		}
+		if res.ExitCode != 2 {
+			t.Errorf("exit code = %d, want 2", res.ExitCode)
+		}
+		if !strings.Contains(err.Error(), SpilloverReasonBuilderCapReached) || !strings.Contains(err.Error(), "builder_spillover_policy=queue") {
+			t.Errorf("unexpected error: %v", err)
+		}
+		if _, statErr := os.Stat(ccrMarker); statErr == nil {
+			t.Error("CCR must not be invoked when queue-first policy blocks Flash spillover")
+		}
+	})
+
+	t.Run("3rd builder spills with local_basalt_builder_cap_reached when policy opts into spillover", func(t *testing.T) {
 		tmp, runsDir, cfgPath := newBasaltRunEnv(t)
 		fakeCCR, recordPath := writeRecordingCCR(t, tmp)
+		fleetPath := filepath.Join(tmp, "fleet-policy.json")
+		if err := os.WriteFile(fleetPath, []byte(`{"builder_spillover_policy": "spillover"}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
 
 		for i := 1; i <= 2; i++ {
 			o, err := AcquireLocalBasaltSlotWithRole(BasaltSlotRequest{
@@ -245,15 +289,16 @@ func TestRunRoleAwareBuilderAndReviewerCaps(t *testing.T) {
 		}
 
 		res, err := Run(Options{
-			Model:       "local-basalt",
-			Role:        "pup",
-			Task:        "third builder smoke",
-			Cwd:         tmp,
-			RunID:       "run-third-builder",
-			RunsDir:     runsDir,
-			ClaudeHome:  filepath.Dir(cfgPath),
-			WolfedenCfg: cfgPath,
-			CCRBinary:   fakeCCR,
+			Model:          "local-basalt",
+			Role:           "pup",
+			Task:           "third builder smoke",
+			Cwd:            tmp,
+			RunID:          "run-third-builder",
+			RunsDir:        runsDir,
+			ClaudeHome:     filepath.Dir(cfgPath),
+			WolfedenCfg:    cfgPath,
+			FleetPolicyCfg: fleetPath,
+			CCRBinary:      fakeCCR,
 		})
 		if err != nil {
 			t.Fatalf("Run failed: %v", err)

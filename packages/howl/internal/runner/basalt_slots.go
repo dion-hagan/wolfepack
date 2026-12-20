@@ -219,9 +219,13 @@ func scanActiveSlots(slotsDir, runsDir, belongTo string, reapStale bool) slotSca
 				continue
 			}
 			// Unparseable lock: a contender mid-write while fresh, otherwise
-			// stale or corrupt garbage to reap.
+			// stale or corrupt garbage to reap. While mid-write we don't yet
+			// know its role, so count it conservatively against both role
+			// buckets as well as total.
 			if serr == nil && info != nil && time.Since(info.ModTime()) < slotWriteGrace {
 				scan.liveCount++
+				scan.liveBuilders++
+				scan.liveReviewers++
 				continue
 			}
 			if reapStale {

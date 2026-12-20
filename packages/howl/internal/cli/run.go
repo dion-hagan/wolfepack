@@ -38,6 +38,9 @@ func newRunCmd() *cobra.Command {
 			opts.RepoRoot = flagRepo
 			opts.ModelExplicit = cmd.Flags().Changed("model")
 			opts.MaxTurnsExplicit = cmd.Flags().Changed("max-turns")
+			if strings.TrimSpace(opts.ReviewTier) != "" && strings.TrimSpace(opts.Role) == "" {
+				opts.Role = "reviewer"
+			}
 			if basaltWaitSeconds > 0 {
 				opts.BasaltWaitTimeout = time.Duration(basaltWaitSeconds) * time.Second
 			}

@@ -344,6 +344,7 @@ func TestRunFlagReviewerGLMProDefaultsAndTiering(t *testing.T) {
 		wantTier       string
 		wantWaitSecs   int
 		wantModel      string
+		wantRole       string
 		wantExplicitMT bool
 	}{
 		{
@@ -366,12 +367,21 @@ func TestRunFlagReviewerGLMProDefaultsAndTiering(t *testing.T) {
 			wantExplicitMT: true,
 		},
 		{
+			name:      "review-tier auto without --role defaults role to reviewer",
+			args:      []string{"--review-tier", "auto", "--task", "review"},
+			wantTurns: 30,
+			wantTier:  "auto",
+			wantModel: "qwen4",
+			wantRole:  "reviewer",
+		},
+		{
 			name:         "review-tier auto and basalt-wait forward cleanly",
 			args:         []string{"--model", "auto", "--role", "reviewer", "--review-tier", "auto", "--basalt-wait", "15", "--task", "review"},
 			wantTurns:    30,
 			wantTier:     "auto",
 			wantWaitSecs: 15,
 			wantModel:    "auto",
+			wantRole:     "reviewer",
 		},
 	}
 	for _, tc := range cases {
@@ -398,6 +408,9 @@ func TestRunFlagReviewerGLMProDefaultsAndTiering(t *testing.T) {
 			}
 			if captured.Model != tc.wantModel {
 				t.Errorf("Model = %q, want %q", captured.Model, tc.wantModel)
+			}
+			if tc.wantRole != "" && captured.Role != tc.wantRole {
+				t.Errorf("Role = %q, want %q", captured.Role, tc.wantRole)
 			}
 			if int(captured.BasaltWaitTimeout.Seconds()) != tc.wantWaitSecs {
 				t.Errorf("BasaltWaitTimeout = %v, want %ds", captured.BasaltWaitTimeout, tc.wantWaitSecs)
