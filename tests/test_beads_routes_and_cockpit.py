@@ -970,34 +970,51 @@ class TestCockpitAndBeadsUI(unittest.TestCase):
         ])
 
     def test_beads_board_dom_ids_and_filter_tabs_exist(self):
+        # Phase 2 replaced the split tasks-mode board with one unified Beads
+        # cockpit: layout tabs (board/agents/dag) over project/pack/agent/
+        # priority filters, a search box and the initiative rollup bar.
         self._assert_present([
-            'id="tasksModeTabs"',
-            'data-tasks-mode="beads"',
-            'data-tasks-mode="kanban"',
             'id="beadsBoardPanel"',
             'id="beadsToolbar"',
+            'id="beadsLayoutTabs"',
+            'data-beads-layout="board"',
+            'data-beads-layout="agents"',
+            'data-beads-layout="dag"',
             'id="beadsProjectSelect"',
-            'id="beadsFilterTabs"',
-            'data-beads-filter="ready"',
-            'data-beads-filter="in_progress"',
-            'data-beads-filter="blocked"',
-            'data-beads-filter="all"',
-            'data-beads-filter="closed"',
+            'BEADS_ALL_PROJECTS = "__all__"',
+            'id="beadsPackFilter"',
+            'id="beadsAgentFilter"',
+            'id="beadsPriorityFilter"',
+            'id="beadsGroupByInitBtn"',
+            'id="beadsSearchInput"',
             'id="beadsBoardNotice"',
-            'id="beadsCardList"',
+            'id="beadsViewport"',
+            'id="beadsKanbanBoard"',
+            'id="beadsAgentLanes"',
+            'id="beadsDagList"',
+            'id="syncBeadsPrsBtn"',
             'id="refreshBeadsBtn"',
             'id="openNewBeadModalBtn"',
         ])
+        # the split-mode shell is retired
+        for gone in ('id="tasksModeTabs"', 'id="kanbanBoard"'):
+            with self.subTest(gone=gone):
+                self.assertNotIn(gone, self.html)
 
-    def test_mode_toggle_hides_kanban_and_shows_beads_panel(self):
-        # renderTasks() writes an inline display on #kanbanBoard, so the beads
-        # mode toggle must win via a class-based rule with !important.
+    def test_split_mode_retired_and_layout_tabs_present(self):
+        # The old tasks-mode toggle (beads vs kanban) and its kanban DOM are
+        # retired; the unified cockpit switches board/agents/dag layouts inside
+        # the beads panel and refreshes the list when the tasks view opens.
+        for gone in ('id="tasksModeTabs"', 'id="openTaskModalBtn"',
+                     'id="kanbanBoard"', 'id="tasksArchivedList"'):
+            with self.subTest(gone=gone):
+                self.assertNotIn(gone, self.html)
         self._assert_present([
-            ".tasks-view.beads-mode #kanbanBoard",
-            ".tasks-view.beads-mode #tasksArchivedList",
-            ".beads-board-panel { display: none;",
-            ".tasks-view.beads-mode .beads-board-panel { display: flex; }",
-            'classList.toggle("beads-mode", cockpit.tasksMode === "beads")',
+            'id="beadsLayoutTabs"',
+            'data-beads-layout="board"',
+            'data-beads-layout="agents"',
+            'data-beads-layout="dag"',
+            'if (state.view === "tasks" && window._fetchBeadsList) window._fetchBeadsList();',
         ])
 
     def test_bead_modal_dom_ids_exist(self):
@@ -1030,33 +1047,26 @@ class TestCockpitAndBeadsUI(unittest.TestCase):
             '"/api/cockpit/health"',
             '"/api/beads?"',
             '"/api/beads/"',
-            '"/close"',
+            '"/api/beads/sync-prs"',
             '"/links"',
-            '"/api/runs/launch"',
-            '"/api/sessions/"',
-            '"/reply"',
-            "Dispatch to Beta",
-            'data-beads-action="dispatch"',
-            'data-beads-action="link-pr"',
-            'data-beads-action="close"',
-            "data-beads-thread=",
-            "openGlobalApprovalsDrawer",
-            "selectSession",
-            'switchView("threads")',
         ])
 
     def test_controller_hooks_are_exposed_and_wired(self):
         self._assert_present([
             "window._fetchCockpitHealth = fetchCockpitHealth;",
             "window._fetchBeadsList = fetchBeadsList;",
-            "window._onTasksViewOpened = function ()",
-            "if (window._onTasksViewOpened) window._onTasksViewOpened();",
+            # the tasks-view refresh hook replaced the split-mode beads toggle
+            'if (state.view === "tasks" && window._fetchBeadsList) window._fetchBeadsList();',
+            # drag-and-drop status moves, the optimistic-update rollback and
+            # the click-to-copy / focus affordances on the unified board
+            "moveBeadStatusOptimistic",
+            "dataset.dropStatus",
+            "Status update rolled back",
+            "data-copy-bead-id",
+            "copyBeadId",
+            "data-focus-bead",
+            "focusBeadById",
         ])
-        # the boot stagger and the existing usage poll both refresh the strip;
-        # no new setInterval was added for the cockpit
-        self.assertGreaterEqual(
-            self.html.count("if (window._fetchCockpitHealth) window._fetchCockpitHealth();"), 2)
-        self.assertIn('cockpit.tasksMode === "beads" && window._fetchBeadsList', self.html)
 
     def test_finish_restart_reconnect_reenables_button_and_keeps_flow(self):
         body = self._extract_function("finishRestartReconnect")
@@ -1071,15 +1081,21 @@ class TestCockpitAndBeadsUI(unittest.TestCase):
         self.assertIn("_fetchCockpitHealth", body)
 
     def test_track_b_markers_intact(self):
+        # Track B's data paths survive the unified cockpit (drawer terminal
+        # live list, background-task fetch, legacy-task import drawer); its
+        # split-mode kanban shell DOM is retired.
         self._assert_present([
-            'id="kanbanBoard"',
-            'id="tasksArchivedList"',
-            'id="openTaskModalBtn"',
-            'id="syncTasksBtn"',
-            'id="taskArchiveBtn"',
             "renderDrawerTerminalLiveList",
             "fetchBgTasks",
+            'id="legacyTasksBanner"',
+            'id="importLegacyTasksBtn"',
+            'id="archiveLegacyTasksBtn"',
+            "importLegacyTaskToBead",
         ])
+        for gone in ('id="kanbanBoard"', 'id="tasksArchivedList"',
+                     'id="openTaskModalBtn"'):
+            with self.subTest(gone=gone):
+                self.assertNotIn(gone, self.html)
 
     def test_inline_scripts_pass_node_check(self):
         node = shutil.which("node")

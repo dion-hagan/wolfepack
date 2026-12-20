@@ -6641,7 +6641,11 @@ button.cockpit-pill:hover { border-color: var(--border-strong); color: var(--tex
   border-radius: 5px;
   padding: 1px 5px;
 }
-.tasks-mode-tabs {
+/* -- Unified Beads Cockpit (wp-qcu): one panel, three layouts, initiative strip -- */
+.beads-board-panel { display: flex; flex: 1; min-height: 0; flex-direction: column; gap: 10px; }
+.beads-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; flex-shrink: 0; }
+.beads-toolbar .filter-select { flex: 0 1 170px; }
+.beads-layout-tabs {
   display: inline-flex;
   align-items: center;
   gap: 3px;
@@ -6651,7 +6655,7 @@ button.cockpit-pill:hover { border-color: var(--border-strong); color: var(--tex
   border-radius: 9px;
   flex-shrink: 0;
 }
-.tasks-mode-tab {
+.beads-layout-tab {
   border: 0;
   background: transparent;
   color: var(--muted);
@@ -6663,18 +6667,9 @@ button.cockpit-pill:hover { border-color: var(--border-strong); color: var(--tex
   font-family: inherit;
   white-space: nowrap;
 }
-.tasks-mode-tab:hover { color: var(--text); }
-.tasks-mode-tab.active { background: var(--surface-2); color: var(--claude); }
-/* Beads mode hides the kanban via the view class: renderTasks() owns inline
-   display on #kanbanBoard, so a class rule with !important is the safe toggle. */
-.tasks-view.beads-mode #kanbanBoard { display: none !important; }
-.tasks-view.beads-mode #tasksArchivedList { display: none !important; }
-.beads-board-panel { display: none; flex: 1; min-height: 0; flex-direction: column; gap: 10px; }
-.tasks-view.beads-mode .beads-board-panel { display: flex; }
-.beads-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.beads-toolbar .filter-select { flex: 0 1 200px; }
-.beads-filter-tabs { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; }
-.beads-filter-tab {
+.beads-layout-tab:hover { color: var(--text); }
+.beads-layout-tab.active { background: var(--surface-2); color: var(--claude); }
+.beads-toggle-btn {
   border: 1px solid var(--border);
   background: var(--surface-2);
   color: var(--muted);
@@ -6684,15 +6679,71 @@ button.cockpit-pill:hover { border-color: var(--border-strong); color: var(--tex
   cursor: pointer;
   font-family: inherit;
   white-space: nowrap;
+  flex-shrink: 0;
 }
-.beads-filter-tab:hover { color: var(--text); border-color: var(--border-strong); }
-.beads-filter-tab.active {
+.beads-toggle-btn:hover { color: var(--text); border-color: var(--border-strong); }
+.beads-toggle-btn[aria-pressed="true"] {
   color: var(--claude);
   border-color: rgba(232, 156, 82, 0.55);
   background: rgba(232, 156, 82, 0.12);
   font-weight: 600;
 }
-#beadsBoardNotice { display: none; }
+/* Initiative / Epic filter & rollup strip (Spec 5.4) */
+.beads-init-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; flex-shrink: 0; }
+.beads-init-pills { display: flex; align-items: stretch; gap: 7px; flex-wrap: wrap; min-width: 0; flex: 1; }
+.beads-init-pill {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  border-radius: 10px;
+  padding: 6px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  cursor: pointer;
+  font-family: inherit;
+  color: var(--text);
+  min-width: 160px;
+  max-width: 250px;
+  text-align: left;
+  flex: 0 1 auto;
+}
+.beads-init-pill:hover { border-color: var(--border-strong); }
+.beads-init-pill.active { border-color: rgba(232, 156, 82, 0.55); background: rgba(232, 156, 82, 0.08); }
+.beads-init-pill-top { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+.beads-init-pill-name { font-size: 12px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.beads-init-pill-id { font-family: var(--mono); font-size: 10px; color: var(--dim); flex-shrink: 0; }
+.beads-init-pill-meta { display: flex; align-items: center; gap: 6px; font-size: 10.5px; color: var(--muted); flex-wrap: wrap; }
+.beads-init-progress { height: 4px; border-radius: 999px; background: var(--surface-2); overflow: hidden; width: 100%; }
+.beads-init-progress-fill { display: block; height: 100%; border-radius: 999px; background: var(--ok); transition: width 0.25s ease; }
+.beads-init-agents { color: var(--deepseek); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 160px; }
+.beads-init-blocked { color: #f5b9b6; border: 1px solid rgba(228, 116, 112, 0.45); border-radius: 999px; padding: 0 6px; flex-shrink: 0; }
+.beads-new-init-btn { flex-shrink: 0; font-size: 11.5px; padding: 5px 10px; }
+.beads-init-summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  border: 1px solid rgba(232, 156, 82, 0.35);
+  background: rgba(232, 156, 82, 0.07);
+  border-radius: 10px;
+  padding: 7px 12px;
+  font-size: 12px;
+  flex-shrink: 0;
+}
+.beads-init-summary-name { font-weight: 700; }
+.beads-init-summary .beads-init-progress { flex: 1 1 120px; min-width: 90px; max-width: 260px; }
+.beads-init-summary-meta { color: var(--muted); font-size: 11.5px; display: inline-flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+/* Shared viewport + layouts */
+.beads-viewport { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.beads-empty {
+  padding: 26px;
+  text-align: center;
+  color: var(--dim);
+  font-size: 12.5px;
+  border: 1px dashed var(--border);
+  border-radius: 10px;
+}
+#beadsBoardNotice { display: none; flex-shrink: 0; }
 #beadsBoardNotice.show { display: block; }
 .beads-notice-card {
   padding: 10px 12px;
@@ -6705,23 +6756,254 @@ button.cockpit-pill:hover { border-color: var(--border-strong); color: var(--tex
 }
 .beads-notice-card code { font-family: var(--mono); font-size: 11px; }
 .beads-notice-card.error { border-color: rgba(228, 116, 112, 0.45); background: rgba(228, 116, 112, 0.1); color: #f5b9b6; }
-.beads-cards-grid {
+/* Board (Kanban) layout */
+.beads-kanban {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  gap: 10px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding-bottom: 4px;
+  align-items: stretch;
+}
+.beads-kanban-col {
+  background: var(--sidebar);
+  border: 1px solid var(--border);
+  border-radius: 13px;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+  flex: 1 1 220px;
+  min-width: 210px;
+}
+.beads-kanban-col.drag-over { border-color: var(--claude); background: rgba(232, 156, 82, 0.06); }
+.beads-kanban-col.collapsed { flex: 0 0 46px; min-width: 46px; }
+.beads-kanban-col.collapsed .beads-kanban-col-head { padding: 10px 6px; justify-content: center; }
+.beads-kanban-col.collapsed .beads-kanban-col-title span:last-child,
+.beads-kanban-col.collapsed .beads-kanban-count-wrap .beads-kanban-count { display: none; }
+.beads-kanban-col.collapsed .beads-kanban-cards { display: none; }
+.beads-kanban-col-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 10px 11px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+.beads-kanban-col-title { display: inline-flex; align-items: center; gap: 7px; min-width: 0; }
+.beads-kanban-count-wrap { display: inline-flex; align-items: center; gap: 5px; }
+.beads-kanban-count {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--muted);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 0 7px;
+}
+.beads-closed-toggle {
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--muted);
+  border-radius: 6px;
+  font-size: 10px;
+  line-height: 1;
+  padding: 3px 6px;
+  cursor: pointer;
+  font-family: inherit;
+}
+.beads-closed-toggle:hover { color: var(--text); border-color: var(--border-strong); }
+.beads-kanban-dot { width: 8px; height: 8px; border-radius: 999px; flex-shrink: 0; background: var(--dim); }
+.beads-kanban-dot.blocked { background: #e47470; }
+.beads-kanban-dot.ready { background: var(--ok); }
+.beads-kanban-dot.in_progress { background: var(--deepseek); }
+.beads-kanban-dot.in_review { background: #b284f0; }
+.beads-kanban-dot.closed { background: var(--dim); }
+.beads-kanban-cards {
   display: flex;
   flex-direction: column;
   gap: 8px;
   overflow-y: auto;
   flex: 1;
   min-height: 0;
+  padding: 8px;
+}
+/* Group-by-initiative board sections */
+#beadsKanbanBoard.grouped { display: flex; flex-direction: column; gap: 10px; overflow-y: auto; overflow-x: hidden; }
+.beads-init-group {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  padding: 8px;
+  flex-shrink: 0;
+}
+.beads-init-group-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  font-size: 12.5px;
+  font-weight: 700;
+  padding: 2px 4px 8px;
+  list-style: none;
+}
+.beads-init-group-head::-webkit-details-marker { display: none; }
+.beads-init-group-count {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--muted);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 0 7px;
+}
+.beads-kanban-group { flex: none; overflow: visible; }
+.beads-kanban-group .beads-kanban-col { max-height: 420px; }
+/* By-Agent swimlane layout */
+.beads-agent-lanes {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
   padding-right: 2px;
 }
-.beads-empty {
-  padding: 26px;
-  text-align: center;
-  color: var(--dim);
-  font-size: 12.5px;
-  border: 1px dashed var(--border);
-  border-radius: 10px;
+.beads-pack-section {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--sidebar);
+  padding: 9px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex-shrink: 0;
 }
+.beads-pack-head { display: flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 700; flex-wrap: wrap; }
+.beads-pack-dot { width: 9px; height: 9px; border-radius: 999px; flex-shrink: 0; background: var(--dim); }
+.beads-pack-state {
+  font-size: 9.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 1px 7px;
+  background: var(--surface-2);
+}
+.beads-pack-count { font-size: 10.5px; color: var(--dim); font-weight: 500; margin-left: auto; }
+.beads-agent-lane { display: flex; flex-direction: column; gap: 6px; border-top: 1px dashed var(--border); padding-top: 7px; }
+.beads-lane-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 11.5px; }
+.beads-lane-avatar {
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--border-strong);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 9.5px;
+  font-weight: 700;
+  color: var(--claude);
+  flex-shrink: 0;
+  text-transform: uppercase;
+}
+.beads-lane-name {
+  background: none;
+  border: 0;
+  color: var(--text);
+  font-weight: 600;
+  cursor: pointer;
+  font-family: inherit;
+  font-size: 12px;
+  padding: 0;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.beads-lane-name:hover { color: var(--claude); }
+.beads-lane-pack {
+  font-size: 9.5px;
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 0 7px;
+  background: var(--surface-2);
+  white-space: nowrap;
+}
+.beads-lane-model { font-family: var(--mono); font-size: 10px; color: var(--dim); }
+.beads-lane-status { display: inline-flex; align-items: center; gap: 5px; font-size: 10.5px; color: var(--muted); }
+.beads-status-dot { width: 7px; height: 7px; border-radius: 999px; background: var(--dim); flex-shrink: 0; }
+.beads-status-dot.running { background: var(--ok); }
+.beads-status-dot.blocked { background: #e47470; }
+.beads-status-dot.idle { background: var(--dim); }
+.beads-lane-counts { font-size: 10.5px; color: var(--dim); margin-left: auto; white-space: nowrap; }
+.beads-lane-cards { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 4px; }
+.beads-lane-cards .bead-card { min-width: 260px; max-width: 330px; flex-shrink: 0; }
+.beads-lane-assign { display: inline-flex; align-items: center; gap: 5px; margin-left: auto; }
+.beads-lane-assign .filter-select { flex: 0 1 190px; font-size: 11px; padding: 3px 6px; }
+/* DAG / List triage layout */
+.beads-dag-wrap {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+}
+.beads-dag-table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
+.beads-dag-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--surface-2);
+  text-align: left;
+  padding: 7px 9px;
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+}
+.beads-dag-table td { padding: 6px 9px; border-bottom: 1px solid var(--border); vertical-align: top; }
+.beads-dag-row:hover td { background: var(--surface-2); }
+.beads-dag-group-row td { background: var(--sidebar); font-weight: 700; color: var(--text); }
+.beads-dag-bead-cell { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; min-width: 200px; }
+.beads-dag-actions { display: inline-flex; gap: 4px; flex-wrap: wrap; }
+.beads-dag-actions .bead-action { font-size: 10px; padding: 2px 7px; }
+/* Collapsible legacy tasks banner */
+.legacy-tasks-banner {
+  border: 1px dashed var(--border-strong);
+  border-radius: 10px;
+  background: var(--surface);
+  flex-shrink: 0;
+}
+.legacy-banner-head { display: flex; align-items: center; gap: 8px; padding: 7px 11px; flex-wrap: wrap; font-size: 12px; }
+.legacy-banner-title { font-weight: 700; }
+.legacy-banner-sub { color: var(--dim); font-size: 11px; }
+.legacy-banner-toggle { margin-left: auto; }
+.legacy-banner-list {
+  display: none;
+  border-top: 1px dashed var(--border);
+  padding: 7px 11px;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 190px;
+  overflow-y: auto;
+}
+.legacy-tasks-banner.open .legacy-banner-list { display: flex; }
+.legacy-task-row { display: flex; align-items: center; gap: 8px; font-size: 11.5px; flex-wrap: wrap; }
+.legacy-task-title { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 340px; }
+.legacy-task-meta { color: var(--dim); font-size: 10.5px; }
+.legacy-task-actions { display: inline-flex; gap: 4px; margin-left: auto; }
 .bead-card {
   border: 1px solid var(--border);
   border-radius: 11px;
@@ -6841,6 +7123,102 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
 .bead-action:disabled { opacity: 0.55; cursor: default; }
 .bead-action.dispatch { color: var(--claude); border-color: rgba(232, 156, 82, 0.45); }
 .bead-action.close { margin-left: auto; }
+/* Canonical bead display naming + card anatomy (wp-qcu spec 5.3) */
+.bead-card.dragging { opacity: 0.45; }
+.bead-title-row { display: flex; align-items: baseline; gap: 6px; min-width: 0; flex: 1; }
+.bead-epic-prefix {
+  font-size: 10.5px;
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 0 6px;
+  background: var(--surface-2);
+  flex-shrink: 0;
+  max-width: 170px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bead-task-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bead-short-id {
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--dim);
+  border: 1px solid transparent;
+  background: transparent;
+  border-radius: 6px;
+  padding: 0 4px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.bead-short-id:hover { color: var(--claude); border-color: var(--border); background: var(--surface-2); }
+.bead-short-id.copied { color: var(--ok); border-color: rgba(107, 196, 140, 0.5); }
+.bead-pack-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10px;
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 0 7px;
+  background: var(--surface-2);
+  flex-shrink: 0;
+  max-width: 150px;
+}
+.bead-pack-dot { width: 7px; height: 7px; border-radius: 999px; background: var(--dim); flex-shrink: 0; }
+.bead-pack-pill-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bead-status.ready { color: var(--ok); border-color: rgba(107, 196, 140, 0.45); }
+.bead-status.in-review { color: #cdb0f7; border-color: rgba(178, 132, 240, 0.5); background: rgba(178, 132, 240, 0.1); }
+.bead-owner-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 10.5px; color: var(--muted); }
+.bead-owner-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 1px 8px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 10.5px;
+  cursor: pointer;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bead-owner-chip:hover { border-color: var(--border-strong); color: var(--text); }
+.bead-owner-chip.running { color: var(--ok); border-color: rgba(107, 196, 140, 0.45); }
+.bead-owner-chip.blocked { color: #f5b9b6; border-color: rgba(228, 116, 112, 0.5); }
+.bead-owner-chip.assigned { color: var(--deepseek); border-color: rgba(100, 189, 214, 0.45); }
+.bead-owner-chip.unassigned { color: var(--dim); border-style: dashed; }
+.bead-owner-chip.unassigned:hover { color: var(--claude); border-color: rgba(232, 156, 82, 0.45); }
+.bead-owner-dot { width: 7px; height: 7px; border-radius: 999px; background: var(--dim); flex-shrink: 0; }
+.bead-owner-chip.running .bead-owner-dot { background: var(--ok); }
+.bead-owner-chip.blocked .bead-owner-dot { background: #e47470; }
+.bead-owner-chip.assigned .bead-owner-dot { background: var(--deepseek); }
+.bead-pup-count { color: var(--dim); font-size: 10px; }
+button.bead-dep-chip { cursor: pointer; }
+button.bead-dep-chip:hover { color: var(--text); border-color: var(--border-strong); }
+.bead-dep-chip.resolved { opacity: 0.5; text-decoration: line-through; }
+.bead-highlight-flash {
+  animation: beadFlash 1.8s ease-out 1;
+  border-color: rgba(232, 156, 82, 0.85) !important;
+}
+@keyframes beadFlash {
+  0% { box-shadow: 0 0 0 3px rgba(232, 156, 82, 0.55); background: rgba(232, 156, 82, 0.14); }
+  70% { box-shadow: 0 0 0 3px rgba(232, 156, 82, 0.18); background: rgba(232, 156, 82, 0.05); }
+  100% { box-shadow: none; background: var(--surface); }
+}
 </style>
 </head>
 <body>
@@ -7200,94 +7578,52 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
     <section class="tasks-view" id="tasksView">
       <div class="tasks-head">
         <div>
-          <h1>Pack Tasks</h1>
-          <p>Blocked &middot; Queued &middot; In-Progress &middot; Ready (to merge) &middot; Done (stays in Done 24h before archiving)</p>
-        </div>
-        <div class="tasks-mode-tabs" id="tasksModeTabs" role="tablist" aria-label="Tasks View Mode">
-          <button class="tasks-mode-tab active" type="button" data-tasks-mode="beads" role="tab" aria-selected="true">Beads DAG</button>
-          <button class="tasks-mode-tab" type="button" data-tasks-mode="kanban" role="tab" aria-selected="false">Pack Kanban</button>
-        </div>
-        <div class="tasks-actions">
-          <input class="search-input" id="taskSearchInput" type="search" placeholder="Filter tasks..." style="width:180px">
-          <button class="btn-ghost" id="syncTasksBtn" type="button" title="Pull open and recently merged PRs from GitHub" style="font-size:12px;padding:5px 10px">Sync PRs</button>
-          <button class="filter-toggle-btn" id="taskArchiveBtn" type="button" style="font-size:12px;padding:5px 10px">Archived</button>
-          <button class="btn-new" id="openTaskModalBtn" type="button">+ New Task</button>
+          <h1>Tasks &amp; Beads Cockpit</h1>
+          <p>Every bead across your projects: initiatives, Kanban board, per-agent swimlanes and the DAG in one view.</p>
         </div>
       </div>
 
       <div class="tasks-overload-banner" id="tasksOverloadBanner" style="display:none"></div>
 
+      <div class="beads-init-bar" id="beadsInitiativeBar">
+        <div class="beads-init-pills" id="beadsInitPills"></div>
+        <button class="beads-toggle-btn beads-new-init-btn" id="openNewInitiativeBtn" type="button" title="File a new initiative (epic) bead">+ New Initiative</button>
+      </div>
+      <div id="beadsActiveInitSummary"></div>
+
       <div class="beads-board-panel" id="beadsBoardPanel">
         <div class="beads-toolbar" id="beadsToolbar">
-          <select class="filter-select" id="beadsProjectSelect" aria-label="Beads project"></select>
-          <div class="beads-filter-tabs" id="beadsFilterTabs" role="tablist" aria-label="Beads filter">
-            <button class="beads-filter-tab active" type="button" data-beads-filter="ready" role="tab" aria-selected="true">Ready</button>
-            <button class="beads-filter-tab" type="button" data-beads-filter="in_progress" role="tab" aria-selected="false">In Progress</button>
-            <button class="beads-filter-tab" type="button" data-beads-filter="blocked" role="tab" aria-selected="false">Blocked</button>
-            <button class="beads-filter-tab" type="button" data-beads-filter="all" role="tab" aria-selected="false">All</button>
-            <button class="beads-filter-tab" type="button" data-beads-filter="closed" role="tab" aria-selected="false">Closed</button>
+          <div class="beads-layout-tabs" id="beadsLayoutTabs" role="tablist" aria-label="Beads layout">
+            <button class="beads-layout-tab active" type="button" data-beads-layout="board" role="tab" aria-selected="true">Board</button>
+            <button class="beads-layout-tab" type="button" data-beads-layout="agents" role="tab" aria-selected="false">By Agent</button>
+            <button class="beads-layout-tab" type="button" data-beads-layout="dag" role="tab" aria-selected="false">DAG / List</button>
           </div>
+          <select class="filter-select" id="beadsProjectSelect" aria-label="Beads project"></select>
+          <select class="filter-select" id="beadsPackFilter" aria-label="Filter by pack"></select>
+          <select class="filter-select" id="beadsAgentFilter" aria-label="Filter by agent"></select>
+          <select class="filter-select" id="beadsPriorityFilter" aria-label="Filter by priority">
+            <option value="">All priorities</option>
+            <option value="0">P0 critical</option>
+            <option value="1">P1 high</option>
+            <option value="2">P2 medium</option>
+            <option value="3">P3 low</option>
+            <option value="4">P4 backlog</option>
+          </select>
+          <button class="beads-toggle-btn" id="beadsGroupByInitBtn" type="button" aria-pressed="false" title="Group cards by initiative">Group by Initiative</button>
+          <input class="search-input" id="beadsSearchInput" type="search" placeholder="Search beads, epics, agents, IDs..." style="flex:1 1 170px;min-width:140px">
+          <button class="btn-ghost" id="syncBeadsPrsBtn" type="button" title="Sync PR links for beads from GitHub" style="font-size:12px;padding:5px 10px">Sync PRs</button>
           <button class="btn-ghost" id="refreshBeadsBtn" type="button" title="Refresh the beads board" style="font-size:12px;padding:5px 10px">Refresh</button>
           <button class="btn-new" id="openNewBeadModalBtn" type="button" style="margin-left:auto">+ New Bead</button>
         </div>
         <div id="beadsBoardNotice" role="status"></div>
-        <div class="beads-cards-grid" id="beadsCardList"></div>
-      </div>
-
-      <div class="kanban-board" id="kanbanBoard">
-        <div class="kanban-col" data-status="blocked">
-          <div class="kanban-col-head">
-            <span class="kanban-col-title"><span class="kanban-dot blocked"></span><span>Blocked</span></span>
-            <span style="display:inline-flex;align-items:center;gap:5px">
-              <span class="kanban-count" data-count-for="blocked">0</span>
-              <button type="button" class="kanban-add-col" data-add-status="blocked" title="Add Blocked task">+</button>
-            </span>
-          </div>
-          <div class="kanban-cards" data-col-cards="blocked"></div>
-        </div>
-        <div class="kanban-col" data-status="queued">
-          <div class="kanban-col-head">
-            <span class="kanban-col-title"><span class="kanban-dot queued"></span><span>Queued</span></span>
-            <span style="display:inline-flex;align-items:center;gap:5px">
-              <span class="kanban-count" data-count-for="queued">0</span>
-              <button type="button" class="kanban-add-col" data-add-status="queued" title="Add Queued task">+</button>
-            </span>
-          </div>
-          <div class="kanban-cards" data-col-cards="queued"></div>
-        </div>
-        <div class="kanban-col" data-status="in_progress">
-          <div class="kanban-col-head">
-            <span class="kanban-col-title"><span class="kanban-dot in_progress"></span><span>In-Progress</span></span>
-            <span style="display:inline-flex;align-items:center;gap:5px">
-              <span class="kanban-count" data-count-for="in_progress">0</span>
-              <button type="button" class="kanban-add-col" data-add-status="in_progress" title="Add In-Progress task">+</button>
-            </span>
-          </div>
-          <div class="kanban-cards" data-col-cards="in_progress"></div>
-        </div>
-        <div class="kanban-col" data-status="ready">
-          <div class="kanban-col-head">
-            <span class="kanban-col-title"><span class="kanban-dot ready"></span><span>Ready (to merge)</span></span>
-            <span style="display:inline-flex;align-items:center;gap:5px">
-              <span class="kanban-count" data-count-for="ready">0</span>
-              <button type="button" class="kanban-add-col" data-add-status="ready" title="Add Ready task">+</button>
-            </span>
-          </div>
-          <div class="kanban-cards" data-col-cards="ready"></div>
-        </div>
-        <div class="kanban-col" data-status="done">
-          <div class="kanban-col-head">
-            <span class="kanban-col-title"><span class="kanban-dot done"></span><span>Done (24h)</span></span>
-            <span style="display:inline-flex;align-items:center;gap:5px">
-              <span class="kanban-count" data-count-for="done">0</span>
-              <button type="button" class="kanban-add-col" data-add-status="done" title="Add Done task">+</button>
-            </span>
-          </div>
-          <div class="kanban-cards" data-col-cards="done"></div>
+        <div class="beads-viewport" id="beadsViewport">
+          <div class="beads-kanban" id="beadsKanbanBoard"></div>
+          <div class="beads-agent-lanes" id="beadsAgentLanes" style="display:none"></div>
+          <div class="beads-dag-wrap" id="beadsDagList" style="display:none"></div>
         </div>
       </div>
 
-      <div class="tasks-archived-list" id="tasksArchivedList"></div>
+      <div class="legacy-tasks-banner" id="legacyTasksBanner" style="display:none"></div>
     </section>
 
     <section class="usage-view" id="usageView">
@@ -9018,9 +9354,11 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
 <div class="modal-backdrop" id="newBeadModal">
   <div class="modal" style="max-width:520px">
     <div class="modal-head">
-      <h3>New Bead</h3>
+      <h3 id="newBeadModalHeading">New Bead</h3>
       <button class="btn-ghost" id="closeNewBeadModalBtn" type="button">Close</button>
     </div>
+    <div id="newBeadModalSub" style="display:none;font-size:11.5px;color:var(--muted);margin:-2px 0 8px;font-family:var(--mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></div>
+    <input id="editBeadId" type="hidden" value="">
     <div class="error-banner" id="newBeadError"></div>
     <div class="field">
       <label for="newBeadTitle">Title</label>
@@ -9042,11 +9380,38 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
         </select>
       </div>
       <div class="field">
+        <label for="newBeadType">Type</label>
+        <select id="newBeadType">
+          <option value="task" selected>Task (bead)</option>
+          <option value="epic">Initiative (epic)</option>
+        </select>
+      </div>
+    </div>
+    <div class="field-grid">
+      <div class="field">
+        <label for="newBeadParent">Initiative (parent epic)</label>
+        <select id="newBeadParent">
+          <option value="">(Standalone)</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="newBeadPack">Pack</label>
+        <select id="newBeadPack">
+          <option value="">(project default)</option>
+        </select>
+      </div>
+    </div>
+    <div class="field-grid">
+      <div class="field">
+        <label for="newBeadAssignee">Assignee (agent handle)</label>
+        <input id="newBeadAssignee" type="text" placeholder="optional, e.g. rowan">
+      </div>
+      <div class="field">
         <label for="newBeadLabels">Labels (comma-separated)</label>
         <input id="newBeadLabels" type="text" placeholder="ui, track2...">
       </div>
     </div>
-    <div class="field">
+    <div class="field" id="newBeadDepsField">
       <label for="newBeadDeps">Depends on (comma-separated bead ids)</label>
       <input id="newBeadDeps" type="text" placeholder="bd-0001, bd-0002...">
     </div>
@@ -9057,12 +9422,35 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
   </div>
 </div>
 
+<div class="modal-backdrop" id="assignBeadModal">
+  <div class="modal" style="max-width:440px">
+    <div class="modal-head">
+      <h3 id="assignBeadModalHeading">Assign Bead</h3>
+      <button class="btn-ghost" id="closeAssignBeadModalBtn" type="button">Close</button>
+    </div>
+    <div id="assignBeadModalSub" style="display:none;font-size:11.5px;color:var(--muted);margin:-2px 0 8px;font-family:var(--mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></div>
+    <input id="assignBeadId" type="hidden" value="">
+    <div class="error-banner" id="assignBeadError"></div>
+    <div class="field">
+      <label for="assignBeadAgent">Assign to</label>
+      <select id="assignBeadAgent">
+        <option value="">(loading sessions...)</option>
+      </select>
+    </div>
+    <div class="modal-actions">
+      <button class="btn-ghost" id="cancelAssignBeadBtn" type="button">Cancel</button>
+      <button class="btn-send" id="submitAssignBeadBtn" type="button">Assign</button>
+    </div>
+  </div>
+</div>
+
 <div class="modal-backdrop" id="linkBeadPrModal">
   <div class="modal" style="max-width:480px">
     <div class="modal-head">
       <h3>Link PR to Bead</h3>
       <button class="btn-ghost" id="closeLinkBeadPrModalBtn" type="button">Close</button>
     </div>
+    <div id="linkBeadPrSub" style="display:none;font-size:11.5px;color:var(--muted);margin:-2px 0 8px;font-family:var(--mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></div>
     <input id="linkBeadPrId" type="hidden" value="">
     <div class="error-banner" id="linkBeadPrError"></div>
     <div class="field-grid">
@@ -18808,17 +19196,21 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
     if (!projId) return;
     state.activeProjectId = projId;
     state.showArchived = false;
-    switchView("threads");
+    // Stay on the Tasks & Beads cockpit when the user is already there (wp-qcu).
+    if (state.view !== "tasks") switchView("threads");
     renderProjectRail();
     renderProjectContextHeader();
     renderStackProposalBanner();
     renderSidebar();
+    if (window._onActiveProjectChanged) window._onActiveProjectChanged();
     const allById = new Map();
     for (const s of state.sessions) allById.set(s.id, s);
     const matching = state.sessions.filter(function (s) {
       return !isThreadArchived(s) && effectiveProjectIdFor(s, allById) === projId;
     }).sort(function (a, b) { return sessionTs(b) - sessionTs(a); });
     if (matching.length && !matching.some(function (s) { return s.id === state.activeId; })) {
+      // selectSession() would force switchView("threads"); skip it in tasks view.
+      if (state.view === "tasks") return;
       await selectSession(matching[0].id);
     }
   }
@@ -20290,6 +20682,7 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
       if (ev.target.closest("[data-proj-clear-filter]")) {
         state.activeProjectId = null;
         renderSidebar();
+        if (window._onActiveProjectChanged) window._onActiveProjectChanged();
         return;
       }
       if (ev.target.closest("[data-proj-new-thread]") && el.openNewModal) {
@@ -20314,6 +20707,7 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
         state.activeProjectId = null;
         renderM4Surfaces();
         renderSidebar();
+        if (window._onActiveProjectChanged) window._onActiveProjectChanged();
         return;
       }
       const tile = ev.target.closest("[data-rail-project]");
@@ -20439,7 +20833,7 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
     const q = (query || "").trim().toLowerCase();
     const actions = [
       { group: "Actions", label: "Send a Pup (New packrun run)", sub: "New run", run: function () { el.openNewModal.click(); } },
-      { group: "Actions", label: "New Kanban Task", sub: "Tasks", run: function () { openTaskModal(null, "queued"); } },
+      { group: "Actions", label: "New Bead / Task", sub: "Tasks", run: function () { if (window._openNewBeadModal) window._openNewBeadModal(); } },
       { group: "Actions", label: "Cross-Session Recall Search (FTS5)", sub: "Ctrl+Shift+F", run: function () { if (window._openRecallModal) window._openRecallModal(); } },
       { group: "Actions", label: "Switch to Cron Schedules & Watchers", sub: "View", run: function () { switchView("schedules"); } },
       { group: "Actions", label: "Switch to Bounded Memory & Skill Curator", sub: "View", run: function () { switchView("memory"); } },
@@ -22586,118 +22980,19 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
   }
 
   function renderTasks() {
-    if (!el.kanbanBoard || !el.tasksArchivedList) return;
+    // Unified Beads Cockpit (wp-qcu): the tasks view is owned by the beads
+    // controller below. Legacy /api/tasks entries render inside its collapsible
+    // banner; this function only delegates to it, then keeps the nav count pill
+    // in step until the cockpit claims it (window._beadsCockpitOwnsPill).
+    if (window._renderLegacyTasksBanner) {
+      try { window._renderLegacyTasksBanner(); } catch (_) {}
+    }
+    if (window._beadsCockpitOwnsPill) return;
     const allTasks = Array.isArray(state.tasks) ? state.tasks : [];
     const activeTasks = allTasks.filter(function (t) { return !t.archived; });
-    const archivedTasks = allTasks.filter(function (t) { return t.archived; });
     if (el.tasksCountPill) {
       el.tasksCountPill.style.display = activeTasks.length > 0 ? "inline-block" : "none";
       el.tasksCountPill.textContent = String(activeTasks.length);
-    }
-    if (el.taskArchiveBtn) {
-      el.taskArchiveBtn.textContent = archivedTasks.length > 0 ? "Archived (" + archivedTasks.length + ")" : "Archived";
-      el.taskArchiveBtn.classList.toggle("active", state.showArchivedTasks);
-    }
-
-    const q = (state.taskSearch || "").trim().toLowerCase();
-    function matchesTask(t) {
-      if (!q) return true;
-      return [t.title, t.description, t.owner, t.pr_number ? ("#" + t.pr_number) : "", t.pr_url].join(" ").toLowerCase().includes(q);
-    }
-
-    el.kanbanBoard.style.display = state.showArchivedTasks ? "none" : "grid";
-    el.tasksArchivedList.classList.toggle("open", state.showArchivedTasks);
-
-    if (state.showArchivedTasks) {
-      const list = archivedTasks.filter(matchesTask);
-      if (!list.length) {
-        el.tasksArchivedList.innerHTML = '<div style="padding:28px;text-align:center;color:var(--dim);font-size:12.5px">No archived tasks yet (Done cards auto-archive after 24 hours).</div>';
-        return;
-      }
-      const frag = document.createDocumentFragment();
-      for (const t of list) {
-        const card = document.createElement("div");
-        card.className = "task-card";
-        card.style.cursor = "default";
-        card.innerHTML =
-          '<div class="task-card-top">' +
-            '<span class="task-card-title" data-edit-task="' + esc(t.id) + '">' + esc(t.title) + '</span>' +
-            '<span class="prio-pill prio-' + esc(t.priority || "medium") + '">' + esc(t.priority || "medium") + '</span>' +
-          '</div>' +
-          '<div class="task-card-meta">' +
-            (t.owner ? '<span>' + esc(t.owner) + '</span>' : '') +
-            '<span>Archived ' + esc(relTime(t.archived_at || t.updated_at)) + '</span>' +
-            (t.pr_url ? '<a class="task-link-btn" href="' + esc(t.pr_url) + '" target="_blank" rel="noopener">PR #' + esc(t.pr_number || "") + '</a>' : '') +
-          '</div>' +
-          '<div class="task-card-foot">' +
-            '<span class="mono" style="color:var(--dim)">' + esc(t.status || "done") + '</span>' +
-            '<div style="display:flex;gap:6px">' +
-              '<button type="button" class="task-link-btn" data-restore-task="' + esc(t.id) + '">Restore</button>' +
-              '<button type="button" class="task-link-btn" data-del-task="' + esc(t.id) + '" style="color:var(--danger)">Delete</button>' +
-            '</div>' +
-          '</div>';
-        frag.appendChild(card);
-      }
-      el.tasksArchivedList.replaceChildren(frag);
-      return;
-    }
-
-    for (const colMeta of TASK_STATUS_META) {
-      const colEl = el.kanbanBoard.querySelector('[data-col-cards="' + colMeta.key + '"]');
-      const cntEl = el.kanbanBoard.querySelector('[data-count-for="' + colMeta.key + '"]');
-      const colTasks = activeTasks.filter(function (t) { return t.status === colMeta.key && matchesTask(t); });
-      if (cntEl) cntEl.textContent = String(colTasks.length);
-      if (!colEl) continue;
-      if (!colTasks.length) {
-        colEl.innerHTML = '<div style="padding:14px 8px;text-align:center;color:var(--dim);font-size:11.5px">Drop or add tasks</div>';
-        continue;
-      }
-      const frag = document.createDocumentFragment();
-      for (const t of colTasks) {
-        const card = document.createElement("div");
-        card.className = "task-card";
-        card.draggable = true;
-        card.dataset.taskId = t.id;
-        card.addEventListener("dragstart", function (ev) {
-          state.dragTaskId = t.id;
-          card.classList.add("dragging");
-          if (ev.dataTransfer) {
-            ev.dataTransfer.effectAllowed = "move";
-            ev.dataTransfer.setData("text/plain", t.id);
-          }
-        });
-        card.addEventListener("dragend", function () {
-          state.dragTaskId = null;
-          card.classList.remove("dragging");
-        });
-
-        const doneBadge = t.status === "done" ? doneRemainingText(t) : "";
-        const selOpts = TASK_STATUS_META.map(function (m) {
-          return '<option value="' + m.key + '"' + (m.key === t.status ? ' selected' : '') + '>' + esc(m.label) + '</option>';
-        }).join("");
-        const canDispatch = t.status === "queued" || t.status === "blocked";
-        card.innerHTML =
-          '<div class="task-card-top">' +
-            '<span class="task-card-title" data-edit-task="' + esc(t.id) + '">' + esc(t.title) + '</span>' +
-            '<span class="prio-pill prio-' + esc(t.priority || "medium") + '">' + esc(t.priority || "medium") + '</span>' +
-          '</div>' +
-          (t.description ? '<div class="task-card-desc">' + esc(t.description) + '</div>' : '') +
-          '<div class="task-card-meta">' +
-            (t.owner ? '<span class="role-tag">' + esc(t.owner) + '</span>' : '') +
-            (t.pr_url ? '<a class="task-link-btn" href="' + esc(t.pr_url) + '" target="_blank" rel="noopener">#' + esc(t.pr_number || "PR") + '</a>' : '') +
-            (t.thread_id ? '<button type="button" class="task-link-btn" data-jump-thread="' + esc(t.thread_id) + '">Thread</button>' : '') +
-            (doneBadge ? '<span class="mono" style="color:var(--ok)">' + esc(doneBadge) + '</span>' : '') +
-          '</div>' +
-          '<div class="task-card-foot">' +
-            '<select class="task-status-sel" data-move-task="' + esc(t.id) + '" aria-label="Move column">' + selOpts + '</select>' +
-            '<div style="display:flex;gap:4px">' +
-              (canDispatch ? '<button type="button" class="task-link-btn" data-pup-task="' + esc(t.id) + '" title="Dispatch a Pup for this task">Send Pup</button>' : '') +
-              '<button type="button" class="task-link-btn" data-edit-task="' + esc(t.id) + '">Edit</button>' +
-            '</div>' +
-          '</div>';
-        frag.appendChild(card);
-      }
-      colEl.replaceChildren(frag);
     }
   }
 
@@ -23338,6 +23633,7 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
       if (el.handoffModal && el.handoffModal.classList.contains("open")) { closeHandoffModal(); return; }
       if (el.councilModal && el.councilModal.classList.contains("open")) { closeCouncilModal(); return; }
       if (el.taskModal && el.taskModal.classList.contains("open")) { closeTaskModal(); return; }
+      if (window._closeBeadModals && window._closeBeadModals()) return;
       if (el.overageModal && el.overageModal.classList.contains("open")) { closeOverageModal(); return; }
       if (el.projectModal && el.projectModal.classList.contains("open")) { closeProjectModal(); return; }
       if (window._closeProjectDrawer && window._isProjectDrawerOpen && window._isProjectDrawerOpen()) { window._closeProjectDrawer(); return; }
@@ -25498,21 +25794,40 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
     if (window._fetchCockpitHealth) window._fetchCockpitHealth();
   }, 550);
 
-  // -- Queue #3 / Track 2: Health Cockpit strip + Beads DAG board controller --------
-  // Self-contained: reads /api/cockpit/health and /api/beads, renders the top
-  // health strip and the beads board inside #tasksView, and wires the quick
-  // actions (jump-to-blocked, approvals drawer, dispatch-to-beta, link PR,
-  // close bead, new bead). Every server-supplied value is escaped with esc().
+  // -- Phase 2 / Track 2: Health Cockpit strip + Unified Beads Cockpit controller ---
+  // Single source of truth: reads /api/cockpit/health and /api/beads?enriched=1,
+  // renders the top health strip, Initiative/Epic filter & rollup bar, and the
+  // unified 3-layout cockpit (Board, By Agent, DAG/List) + collapsible legacy
+  // tasks import drawer. Every server-supplied string is escaped with esc().
   const COCKPIT_BD_BANNER_LS_KEY = "wolfeden_cockpit_bd_banner_v1";
+  const BEADS_ALL_PROJECTS = "__all__";
+  const BEADS_MID_DOT = "\u00b7";
+  const BEAD_KANBAN_COLS = [
+    { key: "blocked", label: "Blocked", dropStatus: "blocked" },
+    { key: "ready", label: "Ready", dropStatus: "open" },
+    { key: "in_progress", label: "In Progress", dropStatus: "in_progress" },
+    { key: "in_review", label: "In Review", dropStatus: null },
+    { key: "closed", label: "Closed (Recent)", dropStatus: "closed", collapsible: true },
+  ];
   const cockpit = {
     snapshot: null,
     bdBannerDismissed: (function () {
       try { return localStorage.getItem(COCKPIT_BD_BANNER_LS_KEY) === "1"; } catch (_) { return false; }
     })(),
-    tasksMode: "beads",
-    beadsFilter: "ready",
+    layout: "board",
+    epicFilter: "all",
+    packFilter: "",
+    agentFilter: "",
+    priorityFilter: "",
+    search: "",
+    groupByInitiative: false,
+    closedCollapsed: false,
+    legacyExpanded: false,
     beadsItems: [],
     beadsProjectId: "",
+    projectOverride: "",
+    dragBeadId: "",
+    editingBeadOriginalLabels: [],
   };
 
   function $cid(id) { return document.getElementById(id); }
@@ -25542,23 +25857,38 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
   }
 
   function resolveBeadsProjectId() {
+    if (cockpit.projectOverride) return String(cockpit.projectOverride);
     if (state.activeProjectId) return String(state.activeProjectId);
     const sel = $cid("beadsProjectSelect");
     if (sel && sel.value) return String(sel.value);
+    return BEADS_ALL_PROJECTS;
+  }
+
+  function projectIdForBead(bead) {
+    if (bead && bead._project_id) return String(bead._project_id);
+    const pid = resolveBeadsProjectId();
+    if (pid && pid !== BEADS_ALL_PROJECTS) return pid;
+    const projs = (Array.isArray(state.projects) ? state.projects : []).filter(function (p) { return p && p.id; });
+    return projs.length ? String(projs[0].id) : "";
+  }
+
+  function projectObjById(pid) {
+    if (!pid || pid === BEADS_ALL_PROJECTS) return null;
     const projs = Array.isArray(state.projects) ? state.projects : [];
-    for (const p of projs) {
-      if (p && p.id) return String(p.id);
-    }
-    return "";
+    return projs.find(function (p) { return p && String(p.id) === String(pid); }) || null;
   }
 
   function syncBeadsProjectSelect() {
     const sel = $cid("beadsProjectSelect");
     if (!sel) return;
     const projs = (Array.isArray(state.projects) ? state.projects : []).filter(function (p) { return p && p.id; });
-    const sig = projs.map(function (p) { return String(p.id); }).join("|");
+    const sig = BEADS_ALL_PROJECTS + "|" + projs.map(function (p) { return String(p.id) + ":" + String(p.name || p.slug || p.id); }).join("|");
     if (sel.dataset.sig !== sig) {
       sel.replaceChildren();
+      const allOpt = document.createElement("option");
+      allOpt.value = BEADS_ALL_PROJECTS;
+      allOpt.textContent = "All Projects";
+      sel.appendChild(allOpt);
       for (const p of projs) {
         const opt = document.createElement("option");
         opt.value = String(p.id);
@@ -25568,14 +25898,9 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
       sel.dataset.sig = sig;
     }
     const desired = resolveBeadsProjectId();
-    const wanted = projs.some(function (p) { return String(p.id) === desired; }) ? desired : "";
-    if (wanted) {
-      if (sel.value !== wanted) sel.value = wanted;
-    } else if (!sel.value && projs.length) {
-      sel.value = projs.some(function (p) { return String(p.id) === cockpit.beadsProjectId; })
-        ? cockpit.beadsProjectId
-        : String(projs[0].id);
-    }
+    const valid = desired === BEADS_ALL_PROJECTS || projs.some(function (p) { return String(p.id) === desired; });
+    const targetVal = valid ? desired : BEADS_ALL_PROJECTS;
+    if (sel.value !== targetVal) sel.value = targetVal;
   }
 
   function renderCockpitStrip(snap) {
@@ -25690,27 +26015,129 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
     return m ? m[0] : "";
   }
 
-  function beadDepIds(bead) {
+  function beadShortUuid(bead) {
+    if (!bead) return "";
+    if (typeof bead === "string") {
+      const s = bead.trim();
+      const idx = s.indexOf("-");
+      return idx >= 0 ? s.slice(idx + 1) : s;
+    }
+    if (bead.short_uuid) return String(bead.short_uuid).trim();
+    const id = String(bead.id || "").trim();
+    if (!id) return "";
+    const idx = id.indexOf("-");
+    return idx >= 0 ? id.slice(idx + 1) : id;
+  }
+
+  function stripInitiativePrefix(rawTitle) {
+    return String(rawTitle || "").trim().replace(/^\s*initiative\s*:\s*/i, "").trim();
+  }
+
+  function beadCleanEpicName(bead, byId) {
+    if (!bead || typeof bead !== "object") return "";
+    if (bead.epic_name) return stripInitiativePrefix(bead.epic_name);
+    const eid = String(bead.epic_id || bead.parent_id || bead.parent || "").trim();
+    if (!eid) return "";
+    if (byId && byId[eid] && byId[eid].title) return stripInitiativePrefix(byId[eid].title);
+    const deps = Array.isArray(bead.dependencies) ? bead.dependencies : [];
+    for (const d of deps) {
+      if (!d || typeof d !== "object") continue;
+      const dk = String(d.type || d.dependency_type || "").toLowerCase();
+      const did = String(d.id || d.depends_on_id || "").trim();
+      if ((did === eid || dk === "parent-child") && d.title) return stripInitiativePrefix(d.title);
+    }
+    return "";
+  }
+
+  function beadDisplayName(bead, byId) {
+    if (!bead || typeof bead !== "object") return "";
+    if (bead.display_name) return String(bead.display_name);
+    const title = String(bead.title || "(untitled)").trim();
+    const ep = beadCleanEpicName(bead, byId);
+    const su = beadShortUuid(bead);
+    const base = ep ? (ep + " / " + title) : title;
+    return su ? (base + " " + BEADS_MID_DOT + " " + su) : base;
+  }
+
+  function beadBlockingDeps(bead, byId) {
     const out = [];
     const seen = {};
-    for (const key of ["deps", "dependencies", "blocked_by"]) {
+    const parentIds = {};
+    if (bead && bead.parent) parentIds[String(bead.parent).trim()] = true;
+    if (bead && bead.parent_id) parentIds[String(bead.parent_id).trim()] = true;
+    if (bead && bead.epic_id) parentIds[String(bead.epic_id).trim()] = true;
+    for (const key of ["dependencies", "deps", "blocked_by"]) {
       const raw = bead ? bead[key] : null;
       if (!Array.isArray(raw)) continue;
       for (const item of raw) {
-        let val = "";
-        if (typeof item === "string") val = item.trim();
-        else if (item && typeof item === "object") {
-          val = String(item.depends_on_id || item.bead_id || item.id || item.target || "").trim();
+        let depId = "";
+        let depStatus = "";
+        if (typeof item === "string") {
+          depId = item.trim();
+        } else if (item && typeof item === "object") {
+          const kind = String(item.type || item.dependency_type || "").trim().toLowerCase();
+          if (kind === "parent-child") continue;
+          depId = String(item.depends_on_id || item.bead_id || item.id || item.target || "").trim();
+          depStatus = String(item.status || "").trim().toLowerCase();
         }
-        if (val && !seen[val]) { seen[val] = true; out.push(val); }
+        if (!depId || seen[depId] || parentIds[depId]) continue;
+        seen[depId] = true;
+        const target = byId && byId[depId] ? byId[depId] : null;
+        if (!depStatus && target) depStatus = String(target.status || "").trim().toLowerCase();
+        const resolved = depStatus === "closed" || depStatus === "done" || depStatus === "completed" || depStatus === "finished";
+        out.push({
+          id: depId,
+          shortUuid: target ? beadShortUuid(target) : beadShortUuid(depId),
+          displayName: target ? beadDisplayName(target, byId) : depId,
+          resolved: resolved,
+        });
       }
     }
     return out;
   }
 
-  function threadPillClass(status) {
-    const s = String(status || "").toLowerCase();
-    return ["running", "blocked", "done", "error"].indexOf(s) >= 0 ? s : "idle";
+  function isBeadInReview(bead) {
+    if (!bead || String(bead.status || "").toLowerCase() !== "in_progress") return false;
+    const we = (bead.wolfeden && typeof bead.wolfeden === "object") ? bead.wolfeden : {};
+    const pr = (we.pr && typeof we.pr === "object") ? we.pr : null;
+    if (pr && (pr.pr_number || pr.url)) {
+      const prState = String(pr.pr_state || "").trim().toUpperCase();
+      if (prState !== "MERGED" && prState !== "CLOSED") return true;
+    }
+    const threads = Array.isArray(we.threads) ? we.threads : [];
+    for (const t of threads) {
+      if (!t || typeof t !== "object") continue;
+      const role = String(t.role || "").trim().toLowerCase();
+      const ts = String(t.status || "").trim().toLowerCase();
+      if (role === "reviewer" && ts !== "done" && ts !== "error") return true;
+    }
+    return false;
+  }
+
+  function classifyBeadColumn(bead, byId) {
+    const st = String((bead && bead.status) || "open").trim().toLowerCase();
+    if (st === "closed" || st === "done") return "closed";
+    if (st === "blocked") return "blocked";
+    if (st === "in_progress") return isBeadInReview(bead) ? "in_review" : "in_progress";
+    const deps = beadBlockingDeps(bead, byId);
+    if (deps.some(function (d) { return !d.resolved; })) return "blocked";
+    return "ready";
+  }
+
+  function beadStatusLabel(colKey) {
+    if (colKey === "in_progress") return "in progress";
+    if (colKey === "in_review") return "in review";
+    if (colKey === "blocked") return "blocked";
+    if (colKey === "closed") return "closed";
+    return "ready";
+  }
+
+  function beadStatusClass(colKey) {
+    if (colKey === "in_progress") return "in-progress";
+    if (colKey === "in_review") return "in-review";
+    if (colKey === "blocked") return "blocked";
+    if (colKey === "closed") return "closed";
+    return "ready";
   }
 
   function prPillClass(ci) {
@@ -25718,121 +26145,1134 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
     return ["pass", "fail", "pending"].indexOf(s) >= 0 ? s : "";
   }
 
-  function buildBeadCard(bead) {
+  function resolveBeadPack(bead) {
+    const pid = projectIdForBead(bead);
+    const proj = projectObjById(pid);
+    const packs = (proj && Array.isArray(proj.packs)) ? proj.packs : [];
+    const we = (bead && bead.wolfeden && typeof bead.wolfeden === "object") ? bead.wolfeden : {};
+    let packId = String(we.pack_id || (we.link && we.link.pack_id) || "").trim();
+    if (!packId && proj && proj.thread_packs && Array.isArray(we.threads)) {
+      for (const t of we.threads) {
+        if (t && t.id && proj.thread_packs[t.id]) {
+          packId = String(proj.thread_packs[t.id]);
+          break;
+        }
+      }
+    }
+    if (!packId && proj && proj.primary_pack_id) packId = String(proj.primary_pack_id);
+    let pack = null;
+    if (packId) {
+      pack = packs.find(function (pk) { return pk && (String(pk.id) === packId || String(pk.slug) === packId); }) || null;
+    }
+    if (!pack && packs.length) pack = packs[0];
+    if (pack) {
+      return {
+        id: String(pack.id || pack.slug || "default"),
+        name: String(pack.name || pack.slug || pack.id || "Default"),
+        color: String(pack.color || "#e89c52"),
+        state: String(pack.state || "active"),
+      };
+    }
+    const fallbackName = (proj && (proj.model_stack_id || proj.name)) ? String(proj.model_stack_id || proj.name) : "Default";
+    return { id: packId || "default", name: fallbackName, color: "#e89c52", state: "active" };
+  }
+
+  function resolveBeadOwner(bead) {
+    const we = (bead && bead.wolfeden && typeof bead.wolfeden === "object") ? bead.wolfeden : {};
+    const threads = Array.isArray(we.threads) ? we.threads : [];
+    const activeBeta = (we.active_beta && typeof we.active_beta === "object") ? we.active_beta : null;
+    const assignee = String((bead && bead.assignee) || (we.link && we.link.claimed_by_assignee) || "").trim();
+    let primary = activeBeta;
+    if (!primary) {
+      primary = threads.find(function (t) {
+        return t && (t.status === "running" || t.status === "blocked") && String(t.role || "").toLowerCase() !== "pup";
+      }) || threads.find(function (t) {
+        return t && (t.status === "running" || t.status === "blocked");
+      }) || threads[0] || null;
+    }
+    let pupCount = 0;
+    for (const t of threads) {
+      if (!t || typeof t !== "object") continue;
+      if (primary && t.id === primary.id) continue;
+      const role = String(t.role || "").toLowerCase();
+      const ts = String(t.status || "").toLowerCase();
+      if (["pup", "worker", "reviewer", "scout"].indexOf(role) >= 0 && (ts === "running" || ts === "blocked")) {
+        pupCount += 1;
+      }
+    }
+    if (primary && primary.id) {
+      const pStatus = String(primary.status || "idle").toLowerCase();
+      const chipStatus = pStatus === "blocked" ? "blocked" : (pStatus === "running" ? "running" : "assigned");
+      const name = assignee || String(primary.display_title || primary.id);
+      return {
+        label: name,
+        threadTitle: String(primary.display_title || primary.id),
+        status: chipStatus,
+        rawStatus: pStatus,
+        threadId: String(primary.id),
+        pupCount: pupCount,
+        agentKey: (assignee || String(primary.display_title || primary.id)).toLowerCase(),
+      };
+    }
+    if (assignee) {
+      const matchSess = (state.sessions || []).find(function (s) {
+        if (!s || isThreadArchived(s)) return false;
+        const dt = String(displayTitleFor(s) || "").toLowerCase();
+        const ah = String(s.alpha_handle || s.label || "").toLowerCase();
+        const aLow = assignee.toLowerCase();
+        return ah === aLow || dt === aLow || dt.indexOf(aLow) === 0;
+      }) || null;
+      const mStatus = matchSess ? String(matchSess.status || "").toLowerCase() : "";
+      const chipStatus = mStatus === "blocked" ? "blocked" : (mStatus === "running" ? "running" : "assigned");
+      return {
+        label: assignee,
+        threadTitle: matchSess ? String(displayTitleFor(matchSess) || assignee) : assignee,
+        status: chipStatus,
+        rawStatus: mStatus || "idle",
+        threadId: matchSess ? String(matchSess.id || "") : "",
+        pupCount: pupCount,
+        agentKey: assignee.toLowerCase(),
+      };
+    }
+    return {
+      label: "Unassigned",
+      threadTitle: "",
+      status: "unassigned",
+      rawStatus: "idle",
+      threadId: "",
+      pupCount: 0,
+      agentKey: "__unassigned__",
+    };
+  }
+
+  function copyBeadId(fullId, btn) {
+    const id = String(fullId || "").trim();
+    if (!id) return;
+    function flashCopied() {
+      if (!btn || !btn.isConnected) return;
+      const orig = btn.dataset.shortLabel || btn.textContent || id;
+      btn.dataset.shortLabel = orig;
+      btn.textContent = "Copied";
+      btn.classList.add("copied");
+      setTimeout(function () {
+        if (btn && btn.isConnected) {
+          btn.textContent = orig;
+          btn.classList.remove("copied");
+        }
+      }, 1200);
+    }
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      navigator.clipboard.writeText(id).then(flashCopied).catch(function () {
+        fallbackCopyText(id);
+        flashCopied();
+      });
+    } else {
+      fallbackCopyText(id);
+      flashCopied();
+    }
+  }
+
+  function fallbackCopyText(text) {
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      ta.remove();
+    } catch (_) {}
+  }
+
+  function focusBeadById(depId) {
+    const id = String(depId || "").trim();
+    if (!id) return;
+    const viewport = $cid("beadsViewport");
+    if (!viewport) return;
+    let node = null;
+    for (const cand of viewport.querySelectorAll("[data-bead-id]")) {
+      if (cand.getAttribute("data-bead-id") === id) { node = cand; break; }
+    }
+    if (!node && cockpit.closedCollapsed) {
+      cockpit.closedCollapsed = false;
+      renderUnifiedBeadsCockpit();
+      for (const cand of viewport.querySelectorAll("[data-bead-id]")) {
+        if (cand.getAttribute("data-bead-id") === id) { node = cand; break; }
+      }
+    }
+    if (!node) return;
+    const det = node.closest("details");
+    if (det && !det.open) det.open = true;
+    try { node.scrollIntoView({ behavior: "smooth", block: "center" }); } catch (_) {}
+    node.classList.remove("bead-highlight-flash");
+    void node.offsetWidth;
+    node.classList.add("bead-highlight-flash");
+    setTimeout(function () {
+      if (node && node.isConnected) node.classList.remove("bead-highlight-flash");
+    }, 1850);
+  }
+
+  function indexBeadsById(items) {
+    const map = {};
+    for (const b of (items || [])) {
+      if (b && b.id) map[String(b.id)] = b;
+    }
+    return map;
+  }
+
+  function collectInitiatives(items) {
+    const byId = indexBeadsById(items);
+    const epics = [];
+    const seen = {};
+    for (const b of (items || [])) {
+      if (!b || !b.id) continue;
+      if (String(b.issue_type || b.type || "task").toLowerCase() === "epic") {
+        const eid = String(b.id);
+        seen[eid] = true;
+        epics.push({
+          id: eid,
+          shortUuid: beadShortUuid(b),
+          name: stripInitiativePrefix(b.title || eid),
+          bead: b,
+          total: 0,
+          closed: 0,
+          blocked: 0,
+          activeAgents: [],
+        });
+      }
+    }
+    for (const b of (items || [])) {
+      if (!b || String(b.issue_type || b.type || "task").toLowerCase() === "epic") continue;
+      const eid = String(b.epic_id || "").trim();
+      if (!eid || seen[eid]) continue;
+      seen[eid] = true;
+      const cleanName = beadCleanEpicName(b, byId) || eid.replace(/^initiative:/i, "");
+      epics.push({
+        id: eid,
+        shortUuid: beadShortUuid(eid),
+        name: cleanName,
+        bead: null,
+        total: 0,
+        closed: 0,
+        blocked: 0,
+        activeAgents: [],
+      });
+    }
+    const epicMap = {};
+    for (const ep of epics) epicMap[ep.id] = ep;
+    let standaloneCount = 0;
+    let totalTasks = 0;
+    for (const b of (items || [])) {
+      if (!b || String(b.issue_type || b.type || "task").toLowerCase() === "epic") continue;
+      totalTasks += 1;
+      const eid = String(b.epic_id || "").trim();
+      if (!eid || !epicMap[eid]) {
+        standaloneCount += 1;
+        continue;
+      }
+      const ep = epicMap[eid];
+      ep.total += 1;
+      const col = classifyBeadColumn(b, byId);
+      if (col === "closed") {
+        ep.closed += 1;
+      } else {
+        if (col === "blocked") ep.blocked += 1;
+        const owner = resolveBeadOwner(b);
+        if (owner.status !== "unassigned" && ep.activeAgents.indexOf(owner.label) < 0) {
+          ep.activeAgents.push(owner.label);
+        }
+      }
+    }
+    for (const ep of epics) {
+      if (ep.total === 0 && ep.bead) {
+        ep.total = Number(ep.bead.children_total || 0);
+        ep.closed = Number(ep.bead.children_closed || 0);
+        ep.blocked = Number(ep.bead.children_blocked || 0);
+        if (Array.isArray(ep.bead.active_agents)) ep.activeAgents = ep.bead.active_agents.slice();
+      }
+      ep.pct = ep.total > 0 ? Math.round((ep.closed / ep.total) * 100) : 0;
+    }
+    return { epics: epics, standaloneCount: standaloneCount, totalTasks: totalTasks };
+  }
+
+  function renderInitiativeBar(items) {
+    const pillsEl = $cid("beadsInitPills");
+    const summaryEl = $cid("beadsActiveInitSummary");
+    if (!pillsEl) return;
+    const info = collectInitiatives(items);
+    const parts = [];
+    parts.push(
+      '<button type="button" class="beads-init-pill' + (cockpit.epicFilter === "all" ? " active" : "") + '" data-epic-filter="all">'
+      + '<span class="beads-init-pill-top"><span class="beads-init-pill-name">All Initiatives</span></span>'
+      + '<span class="beads-init-pill-meta">' + esc(String(info.totalTasks)) + " beads</span>"
+      + "</button>"
+    );
+    for (const ep of info.epics) {
+      const isAct = cockpit.epicFilter === ep.id;
+      const agentsStr = ep.activeAgents.length
+        ? '<span class="beads-init-agents">\u25cf ' + esc(ep.activeAgents.slice(0, 2).join(", ")) + (ep.activeAgents.length > 2 ? " +" + (ep.activeAgents.length - 2) : "") + "</span>"
+        : "";
+      const blockedStr = ep.blocked > 0
+        ? '<span class="beads-init-blocked">' + esc(String(ep.blocked)) + " blocked</span>"
+        : "";
+      parts.push(
+        '<button type="button" class="beads-init-pill' + (isAct ? " active" : "") + '" data-epic-filter="' + esc(ep.id) + '" title="' + esc(ep.name + " (" + ep.id + ")") + '">'
+        + '<span class="beads-init-pill-top"><span class="beads-init-pill-name">' + esc(ep.name) + '</span><span class="beads-init-pill-id">' + esc(ep.shortUuid) + "</span></span>"
+        + '<span class="beads-init-pill-meta"><span>' + esc(ep.closed + "/" + ep.total + " " + BEADS_MID_DOT + " " + ep.pct + "%") + "</span>" + agentsStr + blockedStr + "</span>"
+        + '<span class="beads-init-progress"><span class="beads-init-progress-fill" style="width:' + ep.pct + '%"></span></span>'
+        + "</button>"
+      );
+    }
+    parts.push(
+      '<button type="button" class="beads-init-pill' + (cockpit.epicFilter === "standalone" ? " active" : "") + '" data-epic-filter="standalone">'
+      + '<span class="beads-init-pill-top"><span class="beads-init-pill-name">Standalone</span></span>'
+      + '<span class="beads-init-pill-meta">' + esc(String(info.standaloneCount)) + " beads</span>"
+      + "</button>"
+    );
+    pillsEl.innerHTML = parts.join("");
+
+    if (!summaryEl) return;
+    if (cockpit.epicFilter === "all" || cockpit.epicFilter === "standalone") {
+      summaryEl.innerHTML = "";
+      return;
+    }
+    const selEp = info.epics.find(function (e) { return e.id === cockpit.epicFilter; }) || null;
+    if (!selEp) {
+      summaryEl.innerHTML = "";
+      return;
+    }
+    const agentsHtml = selEp.activeAgents.length
+      ? '<span class="beads-init-agents">\u25cf Active: ' + esc(selEp.activeAgents.join(", ")) + "</span>"
+      : '<span style="color:var(--dim)">No active agents</span>';
+    const blkHtml = selEp.blocked > 0
+      ? '<span class="beads-init-blocked">' + esc(String(selEp.blocked)) + " blocked</span>"
+      : "";
+    summaryEl.innerHTML =
+      '<div class="beads-init-summary">'
+      + '<span class="beads-init-summary-name">' + esc(selEp.name) + ' <button type="button" class="bead-short-id" data-copy-bead-id="' + esc(selEp.id) + '" title="Copy full ID: ' + esc(selEp.id) + '">' + esc(selEp.shortUuid) + "</button></span>"
+      + '<span class="beads-init-progress" style="width:120px;flex-shrink:0"><span class="beads-init-progress-fill" style="width:' + selEp.pct + '%"></span></span>'
+      + '<span class="beads-init-summary-meta">' + esc(selEp.closed + "/" + selEp.total + " closed (" + selEp.pct + "%)") + " " + agentsHtml + " " + blkHtml + "</span>"
+      + '<button type="button" class="bead-action" data-clear-epic-filter="1" style="margin-left:auto">Clear filter</button>'
+      + "</div>";
+  }
+
+  function syncToolbarFilterOptions(items) {
+    const packSel = $cid("beadsPackFilter");
+    if (packSel) {
+      const packsMap = {};
+      const pid = resolveBeadsProjectId();
+      const targetProjs = pid === BEADS_ALL_PROJECTS
+        ? (Array.isArray(state.projects) ? state.projects : [])
+        : (projectObjById(pid) ? [projectObjById(pid)] : []);
+      for (const p of targetProjs) {
+        if (!p || !Array.isArray(p.packs)) continue;
+        for (const pk of p.packs) {
+          if (pk && pk.id) packsMap[String(pk.id)] = String(pk.name || pk.slug || pk.id);
+        }
+      }
+      for (const b of (items || [])) {
+        const pk = resolveBeadPack(b);
+        if (pk && pk.id && !packsMap[pk.id]) packsMap[pk.id] = pk.name;
+      }
+      const prev = cockpit.packFilter || "";
+      packSel.replaceChildren();
+      const allOpt = document.createElement("option");
+      allOpt.value = "";
+      allOpt.textContent = "All Packs";
+      packSel.appendChild(allOpt);
+      for (const k of Object.keys(packsMap)) {
+        const opt = document.createElement("option");
+        opt.value = k;
+        opt.textContent = packsMap[k];
+        packSel.appendChild(opt);
+      }
+      packSel.value = packsMap[prev] ? prev : "";
+      cockpit.packFilter = packSel.value;
+    }
+
+    const agentSel = $cid("beadsAgentFilter");
+    if (agentSel) {
+      const agentsMap = {};
+      for (const b of (items || [])) {
+        if (!b || String(b.issue_type || b.type || "task").toLowerCase() === "epic") continue;
+        const own = resolveBeadOwner(b);
+        if (own.status !== "unassigned") agentsMap[own.agentKey] = own.label;
+      }
+      for (const s of (state.sessions || [])) {
+        if (!s || isThreadArchived(s)) continue;
+        const role = String(s.role || "").toLowerCase();
+        if (role !== "alpha" && role !== "beta") continue;
+        const label = String(s.alpha_handle || displayTitleFor(s) || "").trim();
+        if (label) agentsMap[label.toLowerCase()] = label;
+      }
+      const prev = cockpit.agentFilter || "";
+      agentSel.replaceChildren();
+      const allOpt = document.createElement("option");
+      allOpt.value = "";
+      allOpt.textContent = "All Agents";
+      agentSel.appendChild(allOpt);
+      const unOpt = document.createElement("option");
+      unOpt.value = "__unassigned__";
+      unOpt.textContent = "Unassigned";
+      agentSel.appendChild(unOpt);
+      for (const k of Object.keys(agentsMap).sort()) {
+        const opt = document.createElement("option");
+        opt.value = k;
+        opt.textContent = agentsMap[k];
+        agentSel.appendChild(opt);
+      }
+      agentSel.value = (prev === "__unassigned__" || agentsMap[prev]) ? prev : "";
+      cockpit.agentFilter = agentSel.value;
+    }
+  }
+
+  function filterCockpitBeads(items, byId) {
+    const q = String(cockpit.search || "").trim().toLowerCase();
+    return (items || []).filter(function (b) {
+      if (!b || typeof b !== "object") return false;
+      const itype = String(b.issue_type || b.type || "task").toLowerCase();
+      if (itype === "epic") return false;
+      const eid = String(b.epic_id || "").trim();
+      if (cockpit.epicFilter === "standalone") {
+        if (eid) return false;
+      } else if (cockpit.epicFilter && cockpit.epicFilter !== "all") {
+        if (eid !== cockpit.epicFilter) return false;
+      }
+      if (cockpit.packFilter) {
+        if (resolveBeadPack(b).id !== cockpit.packFilter) return false;
+      }
+      if (cockpit.agentFilter) {
+        const own = resolveBeadOwner(b);
+        if (cockpit.agentFilter === "__unassigned__") {
+          if (own.status !== "unassigned") return false;
+        } else if (own.agentKey !== cockpit.agentFilter && own.label.toLowerCase() !== cockpit.agentFilter) {
+          return false;
+        }
+      }
+      if (cockpit.priorityFilter !== "") {
+        if (beadPriorityDigit(b) !== String(cockpit.priorityFilter)) return false;
+      }
+      if (q) {
+        const pk = resolveBeadPack(b);
+        const own = resolveBeadOwner(b);
+        const we = (b.wolfeden && typeof b.wolfeden === "object") ? b.wolfeden : {};
+        const pr = we.pr || {};
+        const hay = [
+          b.id,
+          beadShortUuid(b),
+          b.title,
+          beadDisplayName(b, byId),
+          beadCleanEpicName(b, byId),
+          b.description,
+          b.assignee,
+          Array.isArray(b.labels) ? b.labels.join(" ") : "",
+          pk.name,
+          own.label,
+          own.threadTitle,
+          pr.pr_number ? ("#" + pr.pr_number) : "",
+          pr.branch || "",
+          b._project_name || "",
+        ].join(" ").toLowerCase();
+        if (hay.indexOf(q) < 0) return false;
+      }
+      return true;
+    });
+  }
+
+  function renderPrPillHtml(bead) {
+    const we = (bead && bead.wolfeden && typeof bead.wolfeden === "object") ? bead.wolfeden : {};
+    const pr = (we.pr && typeof we.pr === "object") ? we.pr : null;
+    if (!pr || (!pr.pr_number && !pr.url && !pr.branch)) return "";
+    const ciCls = prPillClass(pr.ci_status);
+    const num = pr.pr_number ? "#" + esc(String(pr.pr_number)) : "PR";
+    const repo = pr.repo ? " " + esc(String(pr.repo)) : "";
+    const ci = pr.ci_status ? ' <span class="bead-pr-ci">CI ' + esc(String(pr.ci_status).toLowerCase()) + "</span>" : "";
+    const inner = num + repo + ci;
+    const url = (typeof pr.url === "string" && /^https?:\/\//i.test(pr.url.trim())) ? pr.url.trim() : "";
+    const branchTip = pr.branch ? ' title="' + esc(String(pr.branch)) + '"' : "";
+    return url
+      ? '<a class="bead-pr-pill ' + ciCls + '" href="' + esc(url) + '" target="_blank" rel="noopener noreferrer"' + branchTip + ">" + inner + "</a>"
+      : '<span class="bead-pr-pill ' + ciCls + '"' + branchTip + ">" + inner + "</span>";
+  }
+
+  function renderOwnerChipHtml(bead) {
+    const own = resolveBeadOwner(bead);
+    const pupBadge = own.pupCount > 0
+      ? ' <span class="bead-pup-count">+' + esc(String(own.pupCount)) + (own.pupCount === 1 ? " Pup" : " Pups") + "</span>"
+      : "";
+    if (own.status === "unassigned") {
+      return '<button type="button" class="bead-owner-chip unassigned" data-beads-action="assign" title="Click to assign this bead">'
+        + '<span class="bead-owner-dot"></span><span>Unassigned</span></button>';
+    }
+    const statusText = own.status === "running" ? "running" : (own.status === "blocked" ? "blocked" : "assigned");
+    if (own.threadId) {
+      return '<button type="button" class="bead-owner-chip ' + own.status + '" data-beads-thread="' + esc(own.threadId) + '" title="Open chat: ' + esc(own.threadTitle || own.threadId) + '">'
+        + '<span class="bead-owner-dot"></span><span>' + esc(own.label) + " " + BEADS_MID_DOT + " " + esc(statusText) + "</span>" + pupBadge + "</button>";
+    }
+    return '<button type="button" class="bead-owner-chip ' + own.status + '" data-beads-action="assign" title="Assigned to ' + esc(own.label) + ' — click to reassign">'
+      + '<span class="bead-owner-dot"></span><span>' + esc(own.label) + " " + BEADS_MID_DOT + " " + esc(statusText) + "</span>" + pupBadge + "</button>";
+  }
+
+  function buildBeadCard(bead, byId, opts) {
+    const options = opts || {};
     const card = document.createElement("div");
     card.className = "bead-card";
     card.dataset.beadId = String(bead.id || "");
-    const we = (bead.wolfeden && typeof bead.wolfeden === "object") ? bead.wolfeden : {};
-    const threads = Array.isArray(we.threads) ? we.threads : [];
-    const pr = (we.pr && typeof we.pr === "object") ? we.pr : null;
-    const st = String(bead.status || "open").toLowerCase();
-    const closed = st === "closed";
-    const stClass = st === "in_progress" ? "in-progress" : (closed ? "closed" : (st === "blocked" ? "blocked" : "open"));
+    if (options.draggable) {
+      card.draggable = true;
+      card.addEventListener("dragstart", function (ev) {
+        cockpit.dragBeadId = String(bead.id || "");
+        card.classList.add("dragging");
+        if (ev.dataTransfer) {
+          ev.dataTransfer.effectAllowed = "move";
+          ev.dataTransfer.setData("text/plain", cockpit.dragBeadId);
+        }
+      });
+      card.addEventListener("dragend", function () {
+        cockpit.dragBeadId = "";
+        card.classList.remove("dragging");
+      });
+    }
+    const colKey = classifyBeadColumn(bead, byId);
+    const closed = colKey === "closed";
     const priDigit = beadPriorityDigit(bead);
+    const shortId = beadShortUuid(bead);
+    const epicName = beadCleanEpicName(bead, byId);
+    const pack = resolveBeadPack(bead);
+    const deps = beadBlockingDeps(bead, byId);
 
     const priHtml = '<span class="bead-priority' + (priDigit ? " p" + priDigit : "") + '">'
-      + esc(priDigit ? "P" + priDigit : "P–") + "</span>";
-    const deps = beadDepIds(bead);
+      + esc(priDigit ? "P" + priDigit : "P-") + "</span>";
+    const packHtml = '<span class="bead-pack-pill" title="Pack: ' + esc(pack.name) + '">'
+      + '<span class="bead-pack-dot" style="background:' + esc(pack.color) + '"></span>'
+      + '<span class="bead-pack-pill-name">' + esc(pack.name) + "</span></span>";
+    const projBadge = (resolveBeadsProjectId() === BEADS_ALL_PROJECTS && bead._project_name)
+      ? '<span class="bead-id" title="Project">' + esc(bead._project_name) + "</span>"
+      : "";
+    const statusHtml = '<span class="bead-status ' + beadStatusClass(colKey) + '">' + esc(beadStatusLabel(colKey)) + "</span>";
+    const titleHtml =
+      '<div class="bead-title-row">'
+      + (epicName ? '<span class="bead-epic-prefix">' + esc(epicName) + ' /</span>' : "")
+      + '<span class="bead-task-title" title="' + esc(beadDisplayName(bead, byId)) + '">' + esc(bead.title || "(untitled)") + "</span>"
+      + '<button type="button" class="bead-short-id" data-copy-bead-id="' + esc(bead.id || "") + '" title="Copy full ID: ' + esc(bead.id || "") + '">' + esc(shortId || bead.id || "") + "</button>"
+      + "</div>";
     const depsHtml = deps.length
       ? '<div class="bead-deps-row"><span>blocked by</span> ' + deps.map(function (d) {
-          return '<span class="bead-dep-chip">' + esc(d) + "</span>";
+          return '<button type="button" class="bead-dep-chip' + (d.resolved ? " resolved" : "") + '" data-focus-bead="' + esc(d.id) + '" title="' + esc(d.displayName + (d.resolved ? " (closed)" : " — click to highlight")) + '">'
+            + esc(d.shortUuid || d.id) + "</button>";
         }).join("") + "</div>"
       : "";
-    const threadsHtml = threads.length
-      ? '<div class="bead-threads-row">' + threads.map(function (t) {
-          if (!t || typeof t !== "object") return "";
-          const tid = String(t.id || "");
-          const role = t.role ? ' <span class="bead-thread-role">' + esc(t.role) + "</span>" : "";
-          return '<button class="bead-thread-pill ' + threadPillClass(t.status) + '" type="button"'
-            + ' data-beads-thread="' + esc(tid) + '" title="Open thread ' + esc(tid) + '">'
-            + esc(t.display_title || tid) + role + "</button>";
-        }).join("") + "</div>"
-      : "";
-    let prHtml = "";
-    if (pr) {
-      const ciCls = prPillClass(pr.ci_status);
-      const num = pr.pr_number ? "#" + esc(String(pr.pr_number)) : "";
-      const repo = pr.repo ? " " + esc(String(pr.repo)) : "";
-      const ci = pr.ci_status ? ' <span class="bead-pr-ci">CI ' + esc(String(pr.ci_status).toLowerCase()) + "</span>" : "";
-      const inner = num + repo + ci;
-      const url = (typeof pr.url === "string" && /^https?:\/\//i.test(pr.url.trim())) ? pr.url.trim() : "";
-      const branchTip = pr.branch ? ' title="' + esc(String(pr.branch)) + '"' : "";
-      prHtml = url
-        ? '<a class="bead-pr-pill ' + ciCls + '" href="' + esc(url) + '" target="_blank" rel="noopener noreferrer"' + branchTip + ">" + inner + "</a>"
-        : '<span class="bead-pr-pill ' + ciCls + '"' + branchTip + ">" + inner + "</span>";
-    }
+    const ownerHtml = '<div class="bead-owner-row">' + renderOwnerChipHtml(bead) + "</div>";
+    const prHtml = renderPrPillHtml(bead);
+    const assignQuickHtml = options.unassignedQuickAssign ? buildQuickAssignSelectHtml(bead) : "";
     const actionsHtml =
       '<div class="bead-actions-row">'
-      + (closed ? "" : '<button class="bead-action dispatch" type="button" data-beads-action="dispatch" title="Dispatch this bead to a Beta">Dispatch to Beta</button>')
-      + '<button class="bead-action link-pr" type="button" data-beads-action="link-pr" title="Link a pull request to this bead">Link PR</button>'
+      + (closed ? "" : '<button class="bead-action dispatch" type="button" data-beads-action="dispatch" title="Dispatch this bead to an idle Beta">Dispatch</button>')
+      + '<button class="bead-action" type="button" data-beads-action="assign" title="Assign this bead">Assign</button>'
+      + '<button class="bead-action link-pr" type="button" data-beads-action="link-pr" title="Link a pull request">Link PR</button>'
+      + '<button class="bead-action" type="button" data-beads-action="edit" title="Edit bead details or Initiative">Edit</button>'
       + (closed ? "" : '<button class="bead-action close" type="button" data-beads-action="close" title="Close this bead">Close</button>')
       + "</div>";
+
     card.innerHTML =
-      '<div class="bead-card-head">' + priHtml
-      + '<span class="bead-id">' + esc(bead.id || "") + "</span>"
-      + '<span class="bead-title">' + esc(bead.title || "(untitled)") + "</span>"
-      + '<span class="bead-status ' + stClass + '">' + esc(st || "open") + "</span>"
-      + "</div>" + depsHtml + threadsHtml + prHtml + actionsHtml;
-    card.addEventListener("click", function (ev) {
+      '<div class="bead-card-head">' + priHtml + packHtml + projBadge + statusHtml + "</div>"
+      + titleHtml + depsHtml + ownerHtml + prHtml + assignQuickHtml + actionsHtml;
+    wireBeadElementEvents(card, bead);
+    return card;
+  }
+
+  function buildQuickAssignSelectHtml(bead) {
+    const pid = projectIdForBead(bead);
+    const betas = (state.sessions || []).filter(function (s) {
+      if (!s || isThreadArchived(s)) return false;
+      if (String(s.role || "").toLowerCase() !== "beta") return false;
+      const sp = directProjectIdFor(s);
+      if (pid && sp && sp !== pid) return false;
+      return true;
+    });
+    if (!betas.length) return "";
+    const opts = ['<option value="">Quick assign Beta...</option>'].concat(betas.map(function (b) {
+      const st = String(b.status || "idle").toLowerCase();
+      return '<option value="' + esc(b.id) + '">' + esc(displayTitleFor(b)) + " (" + esc(st) + ")</option>";
+    }));
+    return '<div class="bead-actions-row"><select class="beads-lane-assign" data-quick-assign-bead="' + esc(bead.id || "") + '" aria-label="Quick assign Beta">' + opts.join("") + "</select></div>";
+  }
+
+  function wireBeadElementEvents(rootEl, bead) {
+    rootEl.addEventListener("click", function (ev) {
       const tgt = ev.target;
       if (!tgt || typeof tgt.closest !== "function") return;
+      const copyBtn = tgt.closest("[data-copy-bead-id]");
+      if (copyBtn && rootEl.contains(copyBtn)) {
+        ev.stopPropagation();
+        copyBeadId(copyBtn.getAttribute("data-copy-bead-id"), copyBtn);
+        return;
+      }
+      const focusBtn = tgt.closest("[data-focus-bead]");
+      if (focusBtn && rootEl.contains(focusBtn)) {
+        ev.stopPropagation();
+        focusBeadById(focusBtn.getAttribute("data-focus-bead"));
+        return;
+      }
       const threadBtn = tgt.closest("[data-beads-thread]");
-      if (threadBtn && card.contains(threadBtn)) {
+      if (threadBtn && rootEl.contains(threadBtn)) {
+        ev.stopPropagation();
         jumpToThread(threadBtn.getAttribute("data-beads-thread"));
         return;
       }
       const actionBtn = tgt.closest("[data-beads-action]");
-      if (!actionBtn || !card.contains(actionBtn)) return;
+      if (!actionBtn || !rootEl.contains(actionBtn)) return;
+      ev.stopPropagation();
       const action = actionBtn.getAttribute("data-beads-action");
       if (action === "dispatch") dispatchBeadToBeta(bead, actionBtn);
+      else if (action === "assign") openAssignBeadModal(bead);
       else if (action === "link-pr") openLinkBeadPrModal(bead);
+      else if (action === "edit") openNewBeadModal({ bead: bead });
       else if (action === "close") closeBeadById(bead, actionBtn);
     });
-    return card;
+    rootEl.addEventListener("change", function (ev) {
+      const sel = ev.target && typeof ev.target.closest === "function" ? ev.target.closest("[data-quick-assign-bead]") : null;
+      if (!sel || !sel.value) return;
+      const tid = String(sel.value);
+      const sess = (state.sessions || []).find(function (s) { return s && String(s.id) === tid; }) || null;
+      const handle = sess ? String(sess.alpha_handle || displayTitleFor(sess) || tid) : tid;
+      assignBeadQuick(bead, handle, tid);
+    });
   }
 
-  function renderBeadsBoard() {
-    const list = $cid("beadsCardList");
-    if (!list) return;
-    const items = cockpit.beadsItems;
-    if (!items.length) {
-      const empty = document.createElement("div");
-      empty.className = "beads-empty";
-      empty.textContent = cockpit.beadsFilter === "ready"
-        ? "No ready beads — everything open is blocked or in progress."
-        : "No beads in this view.";
-      list.replaceChildren(empty);
+  async function assignBeadQuick(bead, assignee, threadId) {
+    const pid = projectIdForBead(bead);
+    const beadId = String((bead && bead.id) || "");
+    if (!pid || !beadId) return;
+    try {
+      const res = await fetch("/api/beads/" + encodeURIComponent(beadId), {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ project_id: pid, assignee: assignee }),
+      });
+      const data = await res.json().catch(function () { return {}; });
+      if (!res.ok) throw new Error((data && data.error) || ("HTTP " + res.status));
+      if (threadId) {
+        await fetch("/api/beads/" + encodeURIComponent(beadId) + "/links", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ project_id: pid, thread_id: threadId, role: "beta", set_active_beta: true }),
+        }).catch(function () {});
+      }
+      beadNotice("");
+      await fetchBeadsList();
+      await fetchCockpitHealth();
+    } catch (err) {
+      beadNotice("Assign failed: " + esc(err && err.message ? err.message : String(err)), "error");
+    }
+  }
+
+  async function moveBeadStatusOptimistic(beadId, nextStatus) {
+    const bead = cockpit.beadsItems.find(function (b) { return b && String(b.id) === String(beadId); }) || null;
+    if (!bead || !nextStatus) return;
+    const prevStatus = String(bead.status || "open");
+    if (prevStatus === nextStatus) return;
+    const pid = projectIdForBead(bead);
+    if (!pid) { beadNotice("Cannot update bead: no project resolved.", "error"); return; }
+    bead.status = nextStatus;
+    renderUnifiedBeadsCockpit();
+    try {
+      const res = await fetch("/api/beads/" + encodeURIComponent(beadId), {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ project_id: pid, status: nextStatus }),
+      });
+      const data = await res.json().catch(function () { return {}; });
+      if (!res.ok || (data && data.ok === false)) {
+        throw new Error((data && data.error) || ("HTTP " + res.status));
+      }
+      beadNotice("");
+      await fetchBeadsList();
+      await fetchCockpitHealth();
+    } catch (err) {
+      bead.status = prevStatus;
+      renderUnifiedBeadsCockpit();
+      beadNotice("Status update rolled back: " + esc(err && err.message ? err.message : String(err)), "error");
+    }
+  }
+
+  function buildKanbanColumnsElement(beads, byId) {
+    const wrap = document.createElement("div");
+    wrap.className = "beads-kanban-group";
+    const buckets = { blocked: [], ready: [], in_progress: [], in_review: [], closed: [] };
+    for (const b of beads) {
+      const col = classifyBeadColumn(b, byId);
+      if (buckets[col]) buckets[col].push(b);
+    }
+    buckets.closed.sort(function (a, b) {
+      const ta = Date.parse(a.closed_at || a.updated_at || "") || 0;
+      const tb = Date.parse(b.closed_at || b.updated_at || "") || 0;
+      return tb - ta;
+    });
+    for (const colMeta of BEAD_KANBAN_COLS) {
+      const colEl = document.createElement("div");
+      const isCollapsed = Boolean(colMeta.collapsible && cockpit.closedCollapsed);
+      colEl.className = "beads-kanban-col" + (isCollapsed ? " collapsed" : "");
+      colEl.dataset.beadCol = colMeta.key;
+      if (colMeta.dropStatus) colEl.dataset.dropStatus = colMeta.dropStatus;
+      const colBeads = buckets[colMeta.key] || [];
+
+      const head = document.createElement("div");
+      head.className = "beads-kanban-col-head";
+      head.innerHTML =
+        '<span class="beads-kanban-col-title"><span class="beads-kanban-dot ' + colMeta.key + '"></span><span>' + esc(colMeta.label) + "</span></span>"
+        + '<span class="beads-kanban-count-wrap"><span class="beads-kanban-count">' + esc(String(colBeads.length)) + "</span>"
+        + (colMeta.collapsible
+          ? '<button type="button" class="beads-closed-toggle" data-toggle-closed-col="1" title="' + (isCollapsed ? "Expand closed column" : "Collapse closed column") + '">' + (isCollapsed ? "Show" : "Hide") + "</button>"
+          : "")
+        + "</span>";
+      colEl.appendChild(head);
+
+      const cardsWrap = document.createElement("div");
+      cardsWrap.className = "beads-kanban-cards";
+      if (!isCollapsed) {
+        if (!colBeads.length) {
+          const empty = document.createElement("div");
+          empty.className = "beads-empty";
+          empty.style.padding = "14px 8px";
+          empty.style.fontSize = "11.5px";
+          empty.textContent = colMeta.key === "in_review"
+            ? "Auto-derived from active PRs / reviewers"
+            : "Drop or create beads";
+          cardsWrap.appendChild(empty);
+        } else {
+          for (const b of colBeads) {
+            cardsWrap.appendChild(buildBeadCard(b, byId, { draggable: true }));
+          }
+        }
+      }
+      colEl.appendChild(cardsWrap);
+
+      if (colMeta.dropStatus) {
+        colEl.addEventListener("dragover", function (ev) {
+          if (!cockpit.dragBeadId) return;
+          ev.preventDefault();
+          colEl.classList.add("drag-over");
+        });
+        colEl.addEventListener("dragleave", function () {
+          colEl.classList.remove("drag-over");
+        });
+        colEl.addEventListener("drop", function (ev) {
+          ev.preventDefault();
+          colEl.classList.remove("drag-over");
+          const bid = cockpit.dragBeadId || (ev.dataTransfer && ev.dataTransfer.getData("text/plain"));
+          if (bid) moveBeadStatusOptimistic(bid, colMeta.dropStatus);
+        });
+      }
+      wrap.appendChild(colEl);
+    }
+    return wrap;
+  }
+
+  function groupBeadsByInitiative(filtered, byId) {
+    const groups = [];
+    const byKey = {};
+    for (const b of filtered) {
+      const eid = String(b.epic_id || "").trim() || "__standalone__";
+      if (!byKey[eid]) {
+        const name = eid === "__standalone__"
+          ? "Standalone"
+          : (beadCleanEpicName(b, byId) || eid.replace(/^initiative:/i, ""));
+        byKey[eid] = { key: eid, name: name, shortUuid: eid === "__standalone__" ? "" : beadShortUuid(eid), beads: [] };
+        groups.push(byKey[eid]);
+      }
+      byKey[eid].beads.push(b);
+    }
+    groups.sort(function (a, b) {
+      if (a.key === "__standalone__") return 1;
+      if (b.key === "__standalone__") return -1;
+      return a.name.localeCompare(b.name);
+    });
+    return groups;
+  }
+
+  function renderKanbanLayout(filtered, byId) {
+    const board = $cid("beadsKanbanBoard");
+    if (!board) return;
+    if (!filtered.length) {
+      board.innerHTML = '<div class="beads-empty" style="width:100%">No beads match the active filters.</div>';
       return;
     }
     const frag = document.createDocumentFragment();
-    for (const bead of items) {
-      if (!bead || typeof bead !== "object") continue;
-      frag.appendChild(buildBeadCard(bead));
+    if (cockpit.groupByInitiative) {
+      board.style.flexDirection = "column";
+      const groups = groupBeadsByInitiative(filtered, byId);
+      for (const g of groups) {
+        const det = document.createElement("details");
+        det.className = "beads-init-group";
+        det.open = true;
+        const closedCnt = g.beads.filter(function (b) { return classifyBeadColumn(b, byId) === "closed"; }).length;
+        const pct = g.beads.length ? Math.round((closedCnt / g.beads.length) * 100) : 0;
+        const sum = document.createElement("summary");
+        sum.className = "beads-init-group-head";
+        sum.innerHTML =
+          "<span>" + esc(g.name) + (g.shortUuid ? ' <span class="beads-init-pill-id">' + esc(g.shortUuid) + "</span>" : "") + "</span>"
+          + '<span class="beads-init-group-count">' + esc(closedCnt + "/" + g.beads.length + " " + BEADS_MID_DOT + " " + pct + "%") + "</span>";
+        det.appendChild(sum);
+        det.appendChild(buildKanbanColumnsElement(g.beads, byId));
+        frag.appendChild(det);
+      }
+    } else {
+      board.style.flexDirection = "";
+      const cols = buildKanbanColumnsElement(filtered, byId);
+      while (cols.firstChild) frag.appendChild(cols.firstChild);
     }
-    list.replaceChildren(frag);
+    board.replaceChildren(frag);
   }
 
-  async function fetchBeadsList() {
+  function renderAgentLanesLayout(filtered, byId) {
+    const container = $cid("beadsAgentLanes");
+    if (!container) return;
+    const frag = document.createDocumentFragment();
+
+    const unassigned = filtered.filter(function (b) {
+      return resolveBeadOwner(b).status === "unassigned";
+    });
+    const unLane = document.createElement("div");
+    unLane.className = "beads-agent-lane";
+    unLane.dataset.laneKind = "unassigned";
+    unLane.innerHTML =
+      '<div class="beads-lane-head">'
+      + '<span class="beads-lane-avatar" style="background:rgba(255,255,255,0.08);color:var(--muted)">?</span>'
+      + '<span class="beads-lane-name">Unassigned / Ready</span>'
+      + '<span class="beads-lane-counts">' + esc(String(unassigned.length)) + " unassigned</span>"
+      + "</div>";
+    const unCards = document.createElement("div");
+    unCards.className = "beads-lane-cards";
+    if (!unassigned.length) {
+      unCards.innerHTML = '<div class="beads-empty" style="padding:12px 16px;font-size:11.5px">All visible beads have an owner.</div>';
+    } else {
+      for (const b of unassigned) {
+        unCards.appendChild(buildBeadCard(b, byId, { unassignedQuickAssign: true }));
+      }
+    }
+    unLane.appendChild(unCards);
+    frag.appendChild(unLane);
+
+    const packSections = {};
+    const packOrder = [];
+    function ensurePack(pk) {
+      if (!packSections[pk.id]) {
+        packSections[pk.id] = { pack: pk, agents: {}, agentOrder: [] };
+        packOrder.push(pk.id);
+      }
+      return packSections[pk.id];
+    }
+    function ensureAgent(sec, key, meta) {
+      if (!sec.agents[key]) {
+        sec.agents[key] = {
+          key: key,
+          name: meta.name || key,
+          model: meta.model || "",
+          status: meta.status || "idle",
+          threadId: meta.threadId || "",
+          beads: [],
+        };
+        sec.agentOrder.push(key);
+      } else {
+        if (!sec.agents[key].threadId && meta.threadId) sec.agents[key].threadId = meta.threadId;
+        if (!sec.agents[key].model && meta.model) sec.agents[key].model = meta.model;
+        if (meta.status === "running" || meta.status === "blocked") sec.agents[key].status = meta.status;
+      }
+      return sec.agents[key];
+    }
+
+    const activePid = resolveBeadsProjectId();
+    for (const s of (state.sessions || [])) {
+      if (!s || isThreadArchived(s)) continue;
+      const role = String(s.role || "").toLowerCase();
+      if (role !== "alpha" && role !== "beta") continue;
+      const sp = directProjectIdFor(s);
+      if (activePid !== BEADS_ALL_PROJECTS && sp && sp !== activePid) continue;
+      const proj = projectObjById(sp || activePid);
+      const packId = (proj && proj.thread_packs && proj.thread_packs[s.id]) || (proj && proj.primary_pack_id) || "default";
+      const pkObj = (proj && Array.isArray(proj.packs) && proj.packs.find(function (x) { return x && String(x.id) === String(packId); })) || null;
+      const pk = pkObj
+        ? { id: String(pkObj.id), name: String(pkObj.name || pkObj.slug || pkObj.id), color: String(pkObj.color || "#e89c52"), state: String(pkObj.state || "active") }
+        : { id: "default", name: (proj && (proj.model_stack_id || proj.name)) || "Default", color: "#e89c52", state: "active" };
+      if (cockpit.packFilter && pk.id !== cockpit.packFilter) continue;
+      const sec = ensurePack(pk);
+      const label = String(s.alpha_handle || displayTitleFor(s) || s.id).trim();
+      const rawSt = String(s.status || "idle").toLowerCase();
+      const laneSt = (rawSt === "blocked" || s.status_preview_kind === "blocked") ? "blocked" : (rawSt === "running" ? "running" : "idle");
+      ensureAgent(sec, label.toLowerCase(), {
+        name: label,
+        model: String(s.resolved_model || s.model || ""),
+        status: laneSt,
+        threadId: String(s.id || ""),
+      });
+    }
+
+    for (const b of filtered) {
+      const own = resolveBeadOwner(b);
+      if (own.status === "unassigned") continue;
+      const pk = resolveBeadPack(b);
+      const sec = ensurePack(pk);
+      const ag = ensureAgent(sec, own.agentKey, {
+        name: own.label,
+        status: own.status === "running" ? "running" : (own.status === "blocked" ? "blocked" : "idle"),
+        threadId: own.threadId,
+      });
+      ag.beads.push(b);
+    }
+
+    for (const pkId of packOrder) {
+      const sec = packSections[pkId];
+      const secEl = document.createElement("div");
+      secEl.className = "beads-pack-section";
+      const totalInPack = sec.agentOrder.reduce(function (acc, k) { return acc + sec.agents[k].beads.length; }, 0);
+      secEl.innerHTML =
+        '<div class="beads-pack-head">'
+        + '<span class="beads-pack-dot" style="background:' + esc(sec.pack.color) + '"></span>'
+        + "<span>" + esc(sec.pack.name) + "</span>"
+        + '<span class="beads-pack-state">' + esc(sec.pack.state) + "</span>"
+        + '<span class="beads-pack-count">' + esc(String(totalInPack)) + " beads</span>"
+        + "</div>";
+      for (const agKey of sec.agentOrder) {
+        const ag = sec.agents[agKey];
+        if (cockpit.agentFilter && cockpit.agentFilter !== "__unassigned__" && ag.key !== cockpit.agentFilter) continue;
+        let inProg = 0;
+        let blocked = 0;
+        let ready = 0;
+        for (const b of ag.beads) {
+          const c = classifyBeadColumn(b, byId);
+          if (c === "in_progress" || c === "in_review") inProg += 1;
+          else if (c === "blocked") blocked += 1;
+          else if (c === "ready") ready += 1;
+        }
+        const lane = document.createElement("div");
+        lane.className = "beads-agent-lane";
+        const initial = String(ag.name || "?").trim().charAt(0).toUpperCase() || "?";
+        const nameHtml = ag.threadId
+          ? '<button type="button" class="beads-lane-name" data-beads-thread="' + esc(ag.threadId) + '" style="background:none;border:none;padding:0;cursor:pointer;color:var(--text);font:inherit;font-weight:600" title="Open thread">' + esc(ag.name) + "</button>"
+          : '<span class="beads-lane-name">' + esc(ag.name) + "</span>";
+        const countsText = inProg + " in progress " + BEADS_MID_DOT + " " + blocked + " blocked" + (ready ? (" " + BEADS_MID_DOT + " " + ready + " ready") : "");
+        lane.innerHTML =
+          '<div class="beads-lane-head">'
+          + '<span class="beads-lane-avatar" style="background:' + esc(sec.pack.color) + '26;color:' + esc(sec.pack.color) + '">' + esc(initial) + "</span>"
+          + nameHtml
+          + '<span class="beads-lane-pack">' + esc(sec.pack.name) + "</span>"
+          + (ag.model ? '<span class="beads-lane-model">' + esc(ag.model) + "</span>" : "")
+          + '<span class="beads-lane-status"><span class="beads-status-dot ' + esc(ag.status) + '"></span>' + esc(ag.status) + "</span>"
+          + '<span class="beads-lane-counts">' + esc(countsText) + "</span>"
+          + "</div>";
+        const cardsRow = document.createElement("div");
+        cardsRow.className = "beads-lane-cards";
+        if (!ag.beads.length) {
+          cardsRow.innerHTML = '<div class="beads-empty" style="padding:10px 14px;font-size:11.5px">No beads assigned — spare capacity.</div>';
+        } else {
+          for (const b of ag.beads) cardsRow.appendChild(buildBeadCard(b, byId, {}));
+        }
+        lane.appendChild(cardsRow);
+        lane.addEventListener("click", function (ev) {
+          const btn = ev.target && typeof ev.target.closest === "function" ? ev.target.closest("[data-beads-thread]") : null;
+          if (btn && !btn.closest(".bead-card")) jumpToThread(btn.getAttribute("data-beads-thread"));
+        });
+        secEl.appendChild(lane);
+      }
+      frag.appendChild(secEl);
+    }
+
+    container.replaceChildren(frag);
+  }
+
+  function renderDagListLayout(filtered, byId) {
+    const wrap = $cid("beadsDagList");
+    if (!wrap) return;
+    if (!filtered.length) {
+      wrap.innerHTML = '<div class="beads-empty">No beads match the active filters.</div>';
+      return;
+    }
+    const table = document.createElement("table");
+    table.className = "beads-dag-table";
+    table.innerHTML =
+      "<thead><tr>"
+      + "<th>Pri</th><th>Bead</th><th>Status</th><th>Blocked By</th><th>Pack</th><th>Owner</th><th>PR / CI</th><th>Age</th><th>Actions</th>"
+      + "</tr></thead>";
+    const tbody = document.createElement("tbody");
+
+    function appendBeadRow(b) {
+      const tr = document.createElement("tr");
+      tr.className = "beads-dag-row";
+      tr.dataset.beadId = String(b.id || "");
+      const colKey = classifyBeadColumn(b, byId);
+      const closed = colKey === "closed";
+      const priDigit = beadPriorityDigit(b);
+      const epicName = beadCleanEpicName(b, byId);
+      const shortId = beadShortUuid(b);
+      const deps = beadBlockingDeps(b, byId);
+      const pack = resolveBeadPack(b);
+      const prHtml = renderPrPillHtml(b) || '<span style="color:var(--dim)">—</span>';
+      const age = relTime(b.created_at || b.updated_at || "");
+      const depsHtml = deps.length
+        ? deps.map(function (d) {
+            return '<button type="button" class="bead-dep-chip' + (d.resolved ? " resolved" : "") + '" data-focus-bead="' + esc(d.id) + '" title="' + esc(d.displayName) + '">' + esc(d.shortUuid || d.id) + "</button>";
+          }).join(" ")
+        : '<span style="color:var(--dim)">—</span>';
+
+      tr.innerHTML =
+        '<td><span class="bead-priority' + (priDigit ? " p" + priDigit : "") + '">' + esc(priDigit ? "P" + priDigit : "P-") + "</span></td>"
+        + '<td class="beads-dag-bead-cell">'
+          + (epicName ? '<span class="bead-epic-prefix">' + esc(epicName) + " /</span> " : "")
+          + '<span class="bead-task-title">' + esc(b.title || "(untitled)") + "</span> "
+          + '<button type="button" class="bead-short-id" data-copy-bead-id="' + esc(b.id || "") + '" title="Copy full ID: ' + esc(b.id || "") + '">' + esc(shortId || b.id || "") + "</button>"
+        + "</td>"
+        + '<td><span class="bead-status ' + beadStatusClass(colKey) + '">' + esc(beadStatusLabel(colKey)) + "</span></td>"
+        + "<td>" + depsHtml + "</td>"
+        + '<td><span class="bead-pack-pill"><span class="bead-pack-dot" style="background:' + esc(pack.color) + '"></span><span class="bead-pack-pill-name">' + esc(pack.name) + "</span></span></td>"
+        + "<td>" + renderOwnerChipHtml(b) + "</td>"
+        + "<td>" + prHtml + "</td>"
+        + '<td class="mono" style="color:var(--dim);white-space:nowrap">' + esc(age || "—") + "</td>"
+        + '<td class="beads-dag-actions">'
+          + (closed ? "" : '<button class="bead-action dispatch" type="button" data-beads-action="dispatch">Dispatch</button>')
+          + '<button class="bead-action" type="button" data-beads-action="assign">Assign</button>'
+          + '<button class="bead-action" type="button" data-beads-action="link-pr">Link PR</button>'
+          + '<button class="bead-action" type="button" data-beads-action="edit">Edit</button>'
+          + (closed ? "" : '<button class="bead-action" type="button" data-beads-action="close">Close</button>')
+        + "</td>";
+      wireBeadElementEvents(tr, b);
+      tbody.appendChild(tr);
+    }
+
+    if (cockpit.groupByInitiative) {
+      const groups = groupBeadsByInitiative(filtered, byId);
+      for (const g of groups) {
+        const gRow = document.createElement("tr");
+        gRow.className = "beads-dag-group-row";
+        const closedCnt = g.beads.filter(function (b) { return classifyBeadColumn(b, byId) === "closed"; }).length;
+        const pct = g.beads.length ? Math.round((closedCnt / g.beads.length) * 100) : 0;
+        gRow.innerHTML = '<td colspan="9">' + esc(g.name) + (g.shortUuid ? " " + BEADS_MID_DOT + " " + esc(g.shortUuid) : "") + " (" + esc(closedCnt + "/" + g.beads.length + " " + BEADS_MID_DOT + " " + pct + "%") + ")</td>";
+        tbody.appendChild(gRow);
+        for (const b of g.beads) appendBeadRow(b);
+      }
+    } else {
+      for (const b of filtered) appendBeadRow(b);
+    }
+
+    table.appendChild(tbody);
+    wrap.replaceChildren(table);
+  }
+
+  function renderUnifiedBeadsCockpit() {
+    const items = cockpit.beadsItems || [];
+    const byId = indexBeadsById(items);
+    renderInitiativeBar(items);
+    const filtered = filterCockpitBeads(items, byId);
+
+    const kanbanEl = $cid("beadsKanbanBoard");
+    const lanesEl = $cid("beadsAgentLanes");
+    const dagEl = $cid("beadsDagList");
+    if (kanbanEl) kanbanEl.style.display = cockpit.layout === "board" ? "" : "none";
+    if (lanesEl) lanesEl.style.display = cockpit.layout === "agents" ? "" : "none";
+    if (dagEl) dagEl.style.display = cockpit.layout === "dag" ? "" : "none";
+
+    const grpBtn = $cid("beadsGroupByInitBtn");
+    if (grpBtn) {
+      grpBtn.style.display = cockpit.layout === "agents" ? "none" : "";
+      grpBtn.setAttribute("aria-pressed", cockpit.groupByInitiative ? "true" : "false");
+    }
+
+    if (cockpit.layout === "board") renderKanbanLayout(filtered, byId);
+    else if (cockpit.layout === "agents") renderAgentLanesLayout(filtered, byId);
+    else renderDagListLayout(filtered, byId);
+
+    renderLegacyTasksBanner();
+  }
+
+  function updateTasksCountPillFromBeads(items) {
+    window._beadsCockpitOwnsPill = true;
+    if (!el.tasksCountPill) return;
+    const activeCount = (items || []).filter(function (b) {
+      if (!b || typeof b !== "object") return false;
+      if (String(b.issue_type || b.type || "task").toLowerCase() === "epic") return false;
+      const st = String(b.status || "open").toLowerCase();
+      return st !== "closed" && st !== "done";
+    }).length;
+    el.tasksCountPill.style.display = activeCount > 0 ? "inline-block" : "none";
+    el.tasksCountPill.textContent = String(activeCount);
+  }
+
+  async function fetchBeadsList(opts) {
     syncBeadsProjectSelect();
     const pid = resolveBeadsProjectId();
     cockpit.beadsProjectId = pid;
-    if (!pid) {
-      cockpit.beadsItems = [];
-      renderBeadsBoard();
-      beadNotice("Select a project to load its beads DAG.");
+    const projs = (Array.isArray(state.projects) ? state.projects : []).filter(function (p) { return p && p.id; });
+    const epicParam = opts && opts.epicId ? String(opts.epicId) : "";
+
+    if (pid === BEADS_ALL_PROJECTS) {
+      if (!projs.length) {
+        cockpit.beadsItems = [];
+        updateTasksCountPillFromBeads([]);
+        renderUnifiedBeadsCockpit();
+        beadNotice("Create or select a project to load its beads DAG.");
+        return;
+      }
+      const results = await Promise.all(projs.map(async function (p) {
+        try {
+          const params = new URLSearchParams();
+          params.set("project_id", String(p.id));
+          params.set("enriched", "1");
+          if (epicParam) params.set("epic_id", epicParam);
+          const res = await fetch("/api/beads?" + params.toString(), { cache: "no-store" });
+          const data = await res.json().catch(function () { return null; });
+          if (!res.ok || !data || data.ok !== true) {
+            return { ok: false, status: res.status, data: data, project: p };
+          }
+          const rows = (Array.isArray(data.beads) ? data.beads : []).map(function (b) {
+            return Object.assign({}, b, {
+              _project_id: String(p.id),
+              _project_name: String(p.name || p.slug || p.id),
+            });
+          });
+          return { ok: true, beads: rows, project: p };
+        } catch (err) {
+          return { ok: false, error: err && err.message ? err.message : String(err), project: p };
+        }
+      }));
+      const merged = [];
+      let anyOk = false;
+      let bdMissingHint = "";
+      for (const r of results) {
+        if (r.ok) {
+          anyOk = true;
+          for (const b of r.beads) merged.push(b);
+        } else if (r.status === 503 && r.data && r.data.code === "bd_not_found") {
+          bdMissingHint = r.data.install_hint || "";
+        }
+      }
+      cockpit.beadsItems = merged;
+      updateTasksCountPillFromBeads(merged);
+      syncToolbarFilterOptions(merged);
+      if (!anyOk && bdMissingHint) {
+        beadNotice("<strong>Beads CLI (<code>bd</code>) not detected on the server.</strong> "
+          + esc(bdMissingHint)
+          + " Live pack, PR/CI &amp; approval telemetry stay active in the health strip.");
+      } else if (!anyOk) {
+        beadNotice("Could not load beads for configured projects.", "error");
+      } else {
+        beadNotice("");
+      }
+      renderUnifiedBeadsCockpit();
       return;
     }
+
     const params = new URLSearchParams();
     params.set("project_id", pid);
     params.set("enriched", "1");
-    if (cockpit.beadsFilter === "ready") params.set("ready", "1");
-    else if (["in_progress", "blocked", "closed"].indexOf(cockpit.beadsFilter) >= 0) params.set("status", cockpit.beadsFilter);
+    if (epicParam) params.set("epic_id", epicParam);
     try {
       const res = await fetch("/api/beads?" + params.toString(), { cache: "no-store" });
       const data = await res.json().catch(function () { return null; });
       if (res.status === 503 && data && data.code === "bd_not_found") {
         cockpit.beadsItems = [];
-        renderBeadsBoard();
+        updateTasksCountPillFromBeads([]);
+        renderUnifiedBeadsCockpit();
         beadNotice("<strong>Beads CLI (<code>bd</code>) not detected on the server.</strong> "
           + esc(data.install_hint || "Install the bd CLI to enable the DAG board.")
           + " Live pack, PR/CI &amp; approval telemetry stay active in the health strip.");
@@ -25840,16 +27280,23 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
       }
       if (!res.ok || !data || data.ok !== true) {
         cockpit.beadsItems = [];
-        renderBeadsBoard();
+        updateTasksCountPillFromBeads([]);
+        renderUnifiedBeadsCockpit();
         beadNotice("Could not load beads: " + esc((data && data.error) || ("HTTP " + res.status)), "error");
         return;
       }
-      cockpit.beadsItems = Array.isArray(data.beads) ? data.beads : [];
+      const proj = projectObjById(pid);
+      const pName = proj ? String(proj.name || proj.slug || pid) : pid;
+      cockpit.beadsItems = (Array.isArray(data.beads) ? data.beads : []).map(function (b) {
+        return Object.assign({}, b, { _project_id: pid, _project_name: pName });
+      });
       beadNotice("");
-      renderBeadsBoard();
+      updateTasksCountPillFromBeads(cockpit.beadsItems);
+      syncToolbarFilterOptions(cockpit.beadsItems);
+      renderUnifiedBeadsCockpit();
     } catch (err) {
       cockpit.beadsItems = [];
-      renderBeadsBoard();
+      renderUnifiedBeadsCockpit();
       beadNotice("Network error loading beads: " + esc(err && err.message ? err.message : String(err)), "error");
     }
   }
@@ -25861,20 +27308,19 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
   }
 
   async function dispatchBeadToBeta(bead, btn) {
-    const pid = resolveBeadsProjectId();
+    const pid = projectIdForBead(bead);
     if (!pid) { beadNotice("Pick a project before dispatching.", "error"); return; }
     const beadId = String(bead.id || "");
-    const title = String(bead.title || "");
+    const byId = indexBeadsById(cockpit.beadsItems);
+    const canonicalLabel = beadDisplayName(bead, byId).slice(0, 120);
     if (btn) btn.disabled = true;
     try {
-      const label = "Bead " + beadId + ": " + title;
-      const prompt = "WolfeDen beads dispatch — you are staffed on card " + beadId + " (" + title
+      const prompt = "WolfeDen beads dispatch — you are staffed on bead " + beadId + " (" + canonicalLabel
         + "). Work the card in this project's worktree, follow the project CLAUDE.md workflow,"
-        + " open a PR when the work is done, and report status back when finished.";
-      // Prefer waking an idle Beta that already belongs to this project.
+        + " cite `Bead: " + beadId + "` in your PR when done, and report status back when finished.";
       let threadId = "";
       for (const s of (state.sessions || [])) {
-        if (!s || String(s.role || "").toLowerCase() !== "beta") continue;
+        if (!s || isThreadArchived(s) || String(s.role || "").toLowerCase() !== "beta") continue;
         const sp = directProjectIdFor(s);
         if (sp && sp !== pid) continue;
         const st = String(s.status || "").toLowerCase();
@@ -25887,7 +27333,7 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
         if (res.ok) { threadId = String(s.id || ""); break; }
       }
       if (!threadId) {
-        const proj = (state.projects || []).find(function (p) { return p && String(p.id) === pid; }) || null;
+        const proj = projectObjById(pid);
         const cwd = proj ? String(proj.root_cwd || proj.cwd || "") : "";
         if (!cwd) throw new Error("project has no working directory configured");
         const model = (el.newModel && el.newModel.value) || "deepseek";
@@ -25901,7 +27347,7 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
             model: model,
             permission_mode: "acceptEdits",
             cwd: cwd,
-            label: label,
+            label: canonicalLabel,
             prompt: prompt,
           }),
         });
@@ -25931,14 +27377,21 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
     }
   }
 
-  let linkBeadPrTargetId = "";
+  let linkBeadPrTarget = null;
 
   function openLinkBeadPrModal(bead) {
     const modal = $cid("linkBeadPrModal");
     if (!modal) return;
-    linkBeadPrTargetId = String((bead && bead.id) || "");
+    linkBeadPrTarget = bead || null;
+    const beadId = String((bead && bead.id) || "");
     const idEl = $cid("linkBeadPrId");
-    if (idEl) idEl.value = linkBeadPrTargetId;
+    if (idEl) idEl.value = beadId;
+    const subEl = $cid("linkBeadPrSub");
+    if (subEl) {
+      const dn = beadDisplayName(bead, indexBeadsById(cockpit.beadsItems));
+      subEl.textContent = dn;
+      subEl.style.display = dn ? "block" : "none";
+    }
     const err = $cid("linkBeadPrError");
     if (err) { err.textContent = ""; err.classList.remove("show"); }
     for (const fid of ["linkBeadPrNumber", "linkBeadPrUrl", "linkBeadPrRepo", "linkBeadPrBranch"]) {
@@ -25967,12 +27420,12 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
 
   async function submitLinkBeadPr() {
     const modal = $cid("linkBeadPrModal");
-    const beadId = beadFieldVal("linkBeadPrId") || linkBeadPrTargetId;
+    const beadId = beadFieldVal("linkBeadPrId") || String((linkBeadPrTarget && linkBeadPrTarget.id) || "");
     if (!beadId) { beadFieldShowError("linkBeadPrError", "No bead selected."); return; }
     const numRaw = beadFieldVal("linkBeadPrNumber");
     const url = beadFieldVal("linkBeadPrUrl");
     if (!numRaw && !url) { beadFieldShowError("linkBeadPrError", "A PR number or PR URL is required."); return; }
-    const pid = resolveBeadsProjectId();
+    const pid = projectIdForBead(linkBeadPrTarget);
     const body = {};
     if (pid) body.project_id = pid;
     if (numRaw) {
@@ -26008,8 +27461,105 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
     }
   }
 
+  let assignBeadTarget = null;
+
+  function openAssignBeadModal(bead) {
+    const modal = $cid("assignBeadModal");
+    if (!modal || !bead) return;
+    assignBeadTarget = bead;
+    const idEl = $cid("assignBeadId");
+    if (idEl) idEl.value = String(bead.id || "");
+    const subEl = $cid("assignBeadModalSub");
+    if (subEl) {
+      const dn = beadDisplayName(bead, indexBeadsById(cockpit.beadsItems));
+      subEl.textContent = dn;
+      subEl.style.display = dn ? "block" : "none";
+    }
+    const err = $cid("assignBeadError");
+    if (err) { err.textContent = ""; err.classList.remove("show"); }
+    const sel = $cid("assignBeadAgent");
+    if (sel) {
+      sel.replaceChildren();
+      const unOpt = document.createElement("option");
+      unOpt.value = "";
+      unOpt.textContent = "(Unassigned)";
+      sel.appendChild(unOpt);
+      const pid = projectIdForBead(bead);
+      const sessions = (state.sessions || []).filter(function (s) {
+        if (!s || isThreadArchived(s)) return false;
+        const r = String(s.role || "").toLowerCase();
+        if (r !== "alpha" && r !== "beta") return false;
+        const sp = directProjectIdFor(s);
+        return !pid || !sp || sp === pid;
+      });
+      sessions.sort(function (a, b) {
+        const aIdle = String(a.status || "").toLowerCase() !== "running" ? 0 : 1;
+        const bIdle = String(b.status || "").toLowerCase() !== "running" ? 0 : 1;
+        return aIdle - bIdle;
+      });
+      for (const s of sessions) {
+        const opt = document.createElement("option");
+        const handle = String(s.alpha_handle || displayTitleFor(s) || s.id);
+        opt.value = JSON.stringify({ assignee: handle, thread_id: String(s.id || ""), role: String(s.role || "beta") });
+        opt.textContent = displayTitleFor(s) + " [" + String(s.role || "agent") + " " + BEADS_MID_DOT + " " + String(s.status || "idle") + "]";
+        if (bead.assignee && handle.toLowerCase() === String(bead.assignee).toLowerCase()) opt.selected = true;
+        sel.appendChild(opt);
+      }
+    }
+    modal.classList.add("open");
+  }
+
+  async function submitAssignBead() {
+    const modal = $cid("assignBeadModal");
+    const bead = assignBeadTarget;
+    const beadId = beadFieldVal("assignBeadId") || String((bead && bead.id) || "");
+    if (!beadId) { beadFieldShowError("assignBeadError", "No bead selected."); return; }
+    const pid = projectIdForBead(bead);
+    if (!pid) { beadFieldShowError("assignBeadError", "No project selected."); return; }
+    const rawVal = beadFieldVal("assignBeadAgent");
+    let assignee = "";
+    let threadId = "";
+    let role = "beta";
+    if (rawVal) {
+      try {
+        const parsed = JSON.parse(rawVal);
+        assignee = String(parsed.assignee || "");
+        threadId = String(parsed.thread_id || "");
+        role = String(parsed.role || "beta");
+      } catch (_) {
+        assignee = rawVal;
+      }
+    }
+    const btn = $cid("submitAssignBeadBtn");
+    if (btn) btn.disabled = true;
+    try {
+      const res = await fetch("/api/beads/" + encodeURIComponent(beadId), {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ project_id: pid, assignee: assignee }),
+      });
+      const data = await res.json().catch(function () { return {}; });
+      if (!res.ok) throw new Error((data && data.error) || ("HTTP " + res.status));
+      if (threadId) {
+        await fetch("/api/beads/" + encodeURIComponent(beadId) + "/links", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ project_id: pid, thread_id: threadId, role: role, set_active_beta: role === "beta" }),
+        }).catch(function () {});
+      }
+      if (modal) modal.classList.remove("open");
+      beadNotice("");
+      await fetchBeadsList();
+      await fetchCockpitHealth();
+    } catch (err) {
+      beadFieldShowError("assignBeadError", err && err.message ? err.message : String(err));
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
   async function closeBeadById(bead, btn) {
-    const pid = resolveBeadsProjectId();
+    const pid = projectIdForBead(bead);
     const beadId = String((bead && bead.id) || "");
     if (!pid || !beadId) return;
     if (btn) btn.disabled = true;
@@ -26030,26 +27580,165 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
     }
   }
 
+  function populateNewBeadModalSelects(bead, preselectParent) {
+    const parentSel = $cid("newBeadParent");
+    if (parentSel) {
+      parentSel.replaceChildren();
+      const noneOpt = document.createElement("option");
+      noneOpt.value = "";
+      noneOpt.textContent = "(Standalone)";
+      parentSel.appendChild(noneOpt);
+      const epics = (cockpit.beadsItems || []).filter(function (b) {
+        return b && b.id && String(b.issue_type || b.type || "task").toLowerCase() === "epic"
+          && (!bead || String(b.id) !== String(bead.id));
+      });
+      for (const ep of epics) {
+        const opt = document.createElement("option");
+        opt.value = String(ep.id);
+        opt.textContent = stripInitiativePrefix(ep.title || ep.id) + " " + BEADS_MID_DOT + " " + beadShortUuid(ep);
+        parentSel.appendChild(opt);
+      }
+      const wantedParent = preselectParent != null ? String(preselectParent) : "";
+      parentSel.value = wantedParent;
+    }
+    const packSel = $cid("newBeadPack");
+    if (packSel) {
+      packSel.replaceChildren();
+      const defOpt = document.createElement("option");
+      defOpt.value = "";
+      defOpt.textContent = "(project default)";
+      packSel.appendChild(defOpt);
+      const pid = bead ? projectIdForBead(bead) : projectIdForBead(null);
+      const proj = projectObjById(pid);
+      const packs = (proj && Array.isArray(proj.packs)) ? proj.packs : [];
+      for (const pk of packs) {
+        if (!pk || !pk.id) continue;
+        const opt = document.createElement("option");
+        opt.value = String(pk.id);
+        opt.textContent = String(pk.name || pk.slug || pk.id);
+        packSel.appendChild(opt);
+      }
+      const curPack = bead && bead.wolfeden && bead.wolfeden.pack_id ? String(bead.wolfeden.pack_id) : "";
+      packSel.value = curPack;
+    }
+  }
+
+  function syncNewBeadTypeFields() {
+    const typeSel = $cid("newBeadType");
+    const isEpic = typeSel && typeSel.value === "epic";
+    const parentSel = $cid("newBeadParent");
+    const depsField = $cid("newBeadDepsField");
+    if (parentSel && parentSel.parentElement) parentSel.parentElement.style.display = isEpic ? "none" : "";
+    if (depsField) depsField.style.display = isEpic ? "none" : "";
+  }
+
+  function openNewBeadModal(opts) {
+    const modal = $cid("newBeadModal");
+    if (!modal) return;
+    const options = opts || {};
+    const bead = options.bead || null;
+    const isEdit = Boolean(bead && bead.id);
+    const isEpic = !isEdit && options.issueType === "epic";
+    const err = $cid("newBeadError");
+    if (err) { err.textContent = ""; err.classList.remove("show"); }
+    const heading = $cid("newBeadModalHeading");
+    const subEl = $cid("newBeadModalSub");
+    const editIdEl = $cid("editBeadId");
+    const submitBtn = $cid("submitNewBeadBtn");
+
+    if (editIdEl) editIdEl.value = isEdit ? String(bead.id) : "";
+    if (heading) heading.textContent = isEdit ? "Edit Bead" : (isEpic ? "New Initiative" : "New Bead");
+    if (submitBtn) submitBtn.textContent = isEdit ? "Save Changes" : (isEpic ? "Create Initiative" : "Create Bead");
+    if (subEl) {
+      if (isEdit) {
+        subEl.textContent = beadDisplayName(bead, indexBeadsById(cockpit.beadsItems));
+        subEl.style.display = "block";
+      } else {
+        subEl.textContent = "";
+        subEl.style.display = "none";
+      }
+    }
+
+    const t = $cid("newBeadTitle");
+    const d = $cid("newBeadDesc");
+    const p = $cid("newBeadPriority");
+    const ty = $cid("newBeadType");
+    const a = $cid("newBeadAssignee");
+    const l = $cid("newBeadLabels");
+    const dp = $cid("newBeadDeps");
+
+    if (isEdit) {
+      if (t) t.value = String(bead.title || "");
+      if (d) d.value = String(bead.description || "");
+      if (p) p.value = beadPriorityDigit(bead) || "2";
+      if (ty) ty.value = String(bead.issue_type || bead.type || "task").toLowerCase() === "epic" ? "epic" : "task";
+      if (a) a.value = String(bead.assignee || "");
+      const origLabels = Array.isArray(bead.labels) ? bead.labels.slice() : [];
+      cockpit.editingBeadOriginalLabels = origLabels;
+      if (l) l.value = origLabels.join(", ");
+      if (dp) dp.value = "";
+      populateNewBeadModalSelects(bead, bead.parent_id || bead.epic_id || "");
+    } else {
+      cockpit.editingBeadOriginalLabels = [];
+      if (t) t.value = "";
+      if (d) d.value = "";
+      if (p) p.value = isEpic ? "1" : "2";
+      if (ty) ty.value = isEpic ? "epic" : "task";
+      if (a) a.value = "";
+      if (l) l.value = isEpic ? "initiative" : "";
+      if (dp) dp.value = "";
+      const defaultParent = (!isEpic && cockpit.epicFilter && cockpit.epicFilter !== "all" && cockpit.epicFilter !== "standalone" && cockpit.epicFilter.indexOf("initiative:") !== 0)
+        ? cockpit.epicFilter
+        : "";
+      populateNewBeadModalSelects(null, defaultParent);
+    }
+    syncNewBeadTypeFields();
+    modal.classList.add("open");
+    if (t) t.focus();
+  }
+
   async function submitNewBead() {
     const modal = $cid("newBeadModal");
-    const pid = resolveBeadsProjectId();
+    const editId = beadFieldVal("editBeadId");
+    const existing = editId ? (cockpit.beadsItems.find(function (b) { return b && String(b.id) === editId; }) || null) : null;
+    const pid = existing ? projectIdForBead(existing) : projectIdForBead(null);
     if (!pid) { beadFieldShowError("newBeadError", "Pick a project first."); return; }
     const title = beadFieldVal("newBeadTitle");
     if (!title) { beadFieldShowError("newBeadError", "A title is required."); return; }
-    const body = { project_id: pid, title: title };
+
+    const issueType = beadFieldVal("newBeadType") || "task";
+    const body = { project_id: pid, title: title, issue_type: issueType };
     const priority = beadFieldVal("newBeadPriority");
     if (priority) body.priority = priority;
     const desc = beadFieldVal("newBeadDesc");
-    if (desc) body.description = desc;
-    const labels = beadFieldVal("newBeadLabels");
-    if (labels) body.labels = labels.split(",").map(function (s) { return s.trim(); }).filter(Boolean);
-    const deps = beadFieldVal("newBeadDeps");
-    if (deps) body.deps = deps.split(",").map(function (s) { return s.trim(); }).filter(Boolean);
+    if (desc || editId) body.description = desc;
+    const parentVal = issueType === "epic" ? "" : beadFieldVal("newBeadParent");
+    if (parentVal) body.parent = parentVal;
+    const packVal = beadFieldVal("newBeadPack");
+    if (packVal) body.pack_id = packVal;
+    const assigneeVal = beadFieldVal("newBeadAssignee");
+    if (assigneeVal || editId) body.assignee = assigneeVal;
+
+    const rawLabels = beadFieldVal("newBeadLabels");
+    const nextLabels = rawLabels ? rawLabels.split(",").map(function (s) { return s.trim(); }).filter(Boolean) : [];
+    if (editId) {
+      const orig = cockpit.editingBeadOriginalLabels || [];
+      const addLabels = nextLabels.filter(function (x) { return orig.indexOf(x) < 0; });
+      const remLabels = orig.filter(function (x) { return nextLabels.indexOf(x) < 0; });
+      if (addLabels.length) body.add_labels = addLabels;
+      if (remLabels.length) body.remove_labels = remLabels;
+    } else {
+      if (nextLabels.length) body.labels = nextLabels;
+      const deps = issueType === "epic" ? "" : beadFieldVal("newBeadDeps");
+      if (deps) body.deps = deps.split(",").map(function (s) { return s.trim(); }).filter(Boolean);
+    }
+
     const btn = $cid("submitNewBeadBtn");
     if (btn) btn.disabled = true;
     try {
-      const res = await fetch("/api/beads", {
-        method: "POST",
+      const url = editId ? ("/api/beads/" + encodeURIComponent(editId)) : "/api/beads";
+      const res = await fetch(url, {
+        method: editId ? "PATCH" : "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
@@ -26066,23 +27755,138 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
     }
   }
 
-  function applyTasksMode() {
-    const view = $cid("tasksView");
-    if (view) view.classList.toggle("beads-mode", cockpit.tasksMode === "beads");
-    const tabs = $cid("tasksModeTabs");
-    if (!tabs) return;
-    for (const tab of tabs.querySelectorAll(".tasks-mode-tab")) {
-      const on = tab.getAttribute("data-tasks-mode") === cockpit.tasksMode;
-      tab.classList.toggle("active", on);
-      tab.setAttribute("aria-selected", on ? "true" : "false");
+  async function syncBeadsPrs() {
+    const btn = $cid("syncBeadsPrsBtn");
+    const pid = resolveBeadsProjectId();
+    const targets = pid === BEADS_ALL_PROJECTS
+      ? (Array.isArray(state.projects) ? state.projects : []).filter(function (p) { return p && p.id; }).map(function (p) { return String(p.id); })
+      : (pid ? [pid] : []);
+    if (!targets.length) { beadNotice("Select a project to sync PRs.", "error"); return; }
+    if (btn) { btn.disabled = true; btn.textContent = "Syncing..."; }
+    let totalLinked = 0;
+    let totalScanned = 0;
+    let lastErr = "";
+    try {
+      for (const targetPid of targets) {
+        const res = await fetch("/api/beads/sync-prs", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ project_id: targetPid }),
+        });
+        const data = await res.json().catch(function () { return {}; });
+        if (res.ok && data && data.ok) {
+          totalLinked += Number(data.linked_count || 0);
+          totalScanned += Number(data.prs_scanned || 0);
+        } else {
+          lastErr = (data && data.error) || ("HTTP " + res.status);
+        }
+      }
+      if (lastErr && totalScanned === 0) {
+        beadNotice("PR sync notice: " + esc(lastErr), "error");
+      } else {
+        beadNotice("Synced " + esc(String(totalScanned)) + " PR(s) " + BEADS_MID_DOT + " linked " + esc(String(totalLinked)) + " bead(s).");
+      }
+      await fetchBeadsList();
+      await fetchCockpitHealth();
+    } catch (err) {
+      beadNotice("PR sync failed: " + esc(err && err.message ? err.message : String(err)), "error");
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = "Sync PRs"; }
     }
+  }
+
+  function mapLegacyPriority(prio) {
+    const s = String(prio || "medium").toLowerCase();
+    if (s === "urgent" || s === "critical" || s === "p0") return "0";
+    if (s === "high" || s === "p1") return "1";
+    if (s === "low" || s === "p3") return "3";
+    return "2";
+  }
+
+  async function importLegacyTaskToBead(task) {
+    const pid = projectIdForBead(null);
+    if (!pid) { beadNotice("Pick a project before importing legacy tasks.", "error"); return false; }
+    const createRes = await fetch("/api/beads", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        project_id: pid,
+        title: String(task.title || "Imported task").slice(0, 140),
+        description: String(task.description || ""),
+        priority: mapLegacyPriority(task.priority),
+        assignee: task.owner ? String(task.owner) : undefined,
+        labels: ["imported-legacy"],
+      }),
+    });
+    const created = await createRes.json().catch(function () { return {}; });
+    if (!createRes.ok || !created || !created.ok) {
+      throw new Error((created && created.error) || ("Import HTTP " + createRes.status));
+    }
+    const newId = created.bead && created.bead.id ? String(created.bead.id) : "";
+    if (newId && (task.pr_url || task.pr_number)) {
+      await fetch("/api/beads/" + encodeURIComponent(newId) + "/links", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          project_id: pid,
+          pr_url: task.pr_url || undefined,
+          pr_number: task.pr_number || undefined,
+        }),
+      }).catch(function () {});
+    }
+    await patchTask(task.id, { archived: true });
+    return true;
+  }
+
+  function renderLegacyTasksBanner() {
+    const banner = $cid("legacyTasksBanner");
+    if (!banner) return;
+    const legacy = (Array.isArray(state.tasks) ? state.tasks : []).filter(function (t) { return t && !t.archived; });
+    if (!legacy.length) {
+      banner.style.display = "none";
+      banner.innerHTML = "";
+      return;
+    }
+    banner.style.display = "block";
+    const listHtml = cockpit.legacyExpanded
+      ? '<div class="legacy-banner-list">' + legacy.map(function (t) {
+          return '<div class="legacy-task-row">'
+            + '<span class="legacy-task-title">' + esc(t.title || "(untitled)") + "</span>"
+            + '<span class="legacy-task-meta">' + esc(t.status || "queued") + (t.owner ? (" " + BEADS_MID_DOT + " " + esc(t.owner)) : "") + "</span>"
+            + '<span class="legacy-task-actions">'
+              + '<button type="button" class="bead-action dispatch" data-import-legacy-one="' + esc(t.id) + '">Import</button>'
+              + '<button type="button" class="bead-action" data-archive-legacy-one="' + esc(t.id) + '">Archive</button>'
+            + "</span>"
+            + "</div>";
+        }).join("") + "</div>"
+      : "";
+    banner.innerHTML =
+      '<div class="legacy-banner-head">'
+      + '<span class="legacy-banner-title">Legacy Tasks (' + esc(String(legacy.length)) + ")</span>"
+      + '<span class="legacy-banner-sub">From legacy tasks.json — migrate into Beads or archive.</span>'
+      + '<button type="button" class="bead-action dispatch" id="importLegacyTasksBtn">Import to Beads</button>'
+      + '<button type="button" class="bead-action" id="archiveLegacyTasksBtn">Archive Legacy</button>'
+      + '<button type="button" class="legacy-banner-toggle" data-toggle-legacy-list="1">' + (cockpit.legacyExpanded ? "Collapse" : "Show items") + "</button>"
+      + "</div>" + listHtml;
+  }
+
+  function closeBeadModals() {
+    let closedAny = false;
+    for (const mid of ["newBeadModal", "assignBeadModal", "linkBeadPrModal"]) {
+      const m = $cid(mid);
+      if (m && m.classList.contains("open")) {
+        m.classList.remove("open");
+        closedAny = true;
+      }
+    }
+    return closedAny;
   }
 
   function wireCockpitAndBeads() {
     const badge = $cid("cockpitHealthBadge");
     if (badge) badge.addEventListener("click", function () {
       fetchCockpitHealth();
-      if (state.view === "tasks" && cockpit.tasksMode === "beads") fetchBeadsList();
+      if (state.view === "tasks") fetchBeadsList();
     });
     const blockedPill = $cid("cockpitBlockedPill");
     if (blockedPill) blockedPill.addEventListener("click", function () {
@@ -26094,8 +27898,6 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
     });
     const openBeadsBtn = $cid("cockpitOpenBeadsBtn");
     if (openBeadsBtn) openBeadsBtn.addEventListener("click", function () {
-      cockpit.tasksMode = "beads";
-      applyTasksMode();
       switchView("tasks");
     });
     const dismissBtn = $cid("cockpitBdBannerDismiss");
@@ -26105,53 +27907,150 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
       const banner = $cid("cockpitBdBanner");
       if (banner) banner.style.display = "none";
     });
-    const modeTabs = $cid("tasksModeTabs");
-    if (modeTabs) modeTabs.addEventListener("click", function (ev) {
-      const btn = ev.target && typeof ev.target.closest === "function" ? ev.target.closest(".tasks-mode-tab") : null;
+
+    const layoutTabs = $cid("beadsLayoutTabs");
+    if (layoutTabs) layoutTabs.addEventListener("click", function (ev) {
+      const btn = ev.target && typeof ev.target.closest === "function" ? ev.target.closest(".beads-layout-tab") : null;
       if (!btn) return;
-      const mode = btn.getAttribute("data-tasks-mode");
-      if (mode !== "beads" && mode !== "kanban") return;
-      cockpit.tasksMode = mode;
-      applyTasksMode();
-      if (mode === "beads") fetchBeadsList();
-    });
-    const filterTabs = $cid("beadsFilterTabs");
-    if (filterTabs) filterTabs.addEventListener("click", function (ev) {
-      const btn = ev.target && typeof ev.target.closest === "function" ? ev.target.closest(".beads-filter-tab") : null;
-      if (!btn) return;
-      const filter = btn.getAttribute("data-beads-filter");
-      if (!filter) return;
-      cockpit.beadsFilter = filter;
-      for (const tab of filterTabs.querySelectorAll(".beads-filter-tab")) {
+      const layout = btn.getAttribute("data-beads-layout");
+      if (layout !== "board" && layout !== "agents" && layout !== "dag") return;
+      cockpit.layout = layout;
+      for (const tab of layoutTabs.querySelectorAll(".beads-layout-tab")) {
         const on = tab === btn;
         tab.classList.toggle("active", on);
         tab.setAttribute("aria-selected", on ? "true" : "false");
       }
-      fetchBeadsList();
+      renderUnifiedBeadsCockpit();
     });
+
+    const initBar = $cid("beadsInitiativeBar");
+    if (initBar) initBar.addEventListener("click", function (ev) {
+      const pill = ev.target && typeof ev.target.closest === "function" ? ev.target.closest("[data-epic-filter]") : null;
+      if (!pill) return;
+      cockpit.epicFilter = String(pill.getAttribute("data-epic-filter") || "all");
+      renderUnifiedBeadsCockpit();
+    });
+    const initSummary = $cid("beadsActiveInitSummary");
+    if (initSummary) initSummary.addEventListener("click", function (ev) {
+      const copyBtn = ev.target && typeof ev.target.closest === "function" ? ev.target.closest("[data-copy-bead-id]") : null;
+      if (copyBtn) { copyBeadId(copyBtn.getAttribute("data-copy-bead-id"), copyBtn); return; }
+      const clr = ev.target && typeof ev.target.closest === "function" ? ev.target.closest("[data-clear-epic-filter]") : null;
+      if (clr) {
+        cockpit.epicFilter = "all";
+        renderUnifiedBeadsCockpit();
+      }
+    });
+    const newInitBtn = $cid("openNewInitiativeBtn");
+    if (newInitBtn) newInitBtn.addEventListener("click", function () {
+      openNewBeadModal({ issueType: "epic" });
+    });
+
     const projSel = $cid("beadsProjectSelect");
     if (projSel) projSel.addEventListener("change", function () {
-      cockpit.beadsProjectId = String(projSel.value || "");
+      cockpit.projectOverride = String(projSel.value || BEADS_ALL_PROJECTS);
+      cockpit.beadsProjectId = cockpit.projectOverride;
+      cockpit.epicFilter = "all";
       fetchBeadsList();
     });
+    const packSel = $cid("beadsPackFilter");
+    if (packSel) packSel.addEventListener("change", function () {
+      cockpit.packFilter = String(packSel.value || "");
+      renderUnifiedBeadsCockpit();
+    });
+    const agentSel = $cid("beadsAgentFilter");
+    if (agentSel) agentSel.addEventListener("change", function () {
+      cockpit.agentFilter = String(agentSel.value || "");
+      renderUnifiedBeadsCockpit();
+    });
+    const priSel = $cid("beadsPriorityFilter");
+    if (priSel) priSel.addEventListener("change", function () {
+      cockpit.priorityFilter = String(priSel.value || "");
+      renderUnifiedBeadsCockpit();
+    });
+    const grpBtn = $cid("beadsGroupByInitBtn");
+    if (grpBtn) grpBtn.addEventListener("click", function () {
+      cockpit.groupByInitiative = !cockpit.groupByInitiative;
+      renderUnifiedBeadsCockpit();
+    });
+    const searchInput = $cid("beadsSearchInput");
+    if (searchInput) searchInput.addEventListener("input", function () {
+      cockpit.search = String(searchInput.value || "");
+      renderUnifiedBeadsCockpit();
+    });
+    const syncPrsBtn = $cid("syncBeadsPrsBtn");
+    if (syncPrsBtn) syncPrsBtn.addEventListener("click", function () { syncBeadsPrs(); });
     const refreshBtn = $cid("refreshBeadsBtn");
     if (refreshBtn) refreshBtn.addEventListener("click", function () {
       fetchBeadsList();
       fetchCockpitHealth();
     });
+    const kanbanBoard = $cid("beadsKanbanBoard");
+    if (kanbanBoard) kanbanBoard.addEventListener("click", function (ev) {
+      const tog = ev.target && typeof ev.target.closest === "function" ? ev.target.closest("[data-toggle-closed-col]") : null;
+      if (!tog) return;
+      cockpit.closedCollapsed = !cockpit.closedCollapsed;
+      renderUnifiedBeadsCockpit();
+    });
+
+    const legacyBanner = $cid("legacyTasksBanner");
+    if (legacyBanner) legacyBanner.addEventListener("click", async function (ev) {
+      const tgt = ev.target;
+      if (!tgt || typeof tgt.closest !== "function") return;
+      if (tgt.closest("[data-toggle-legacy-list]")) {
+        cockpit.legacyExpanded = !cockpit.legacyExpanded;
+        renderLegacyTasksBanner();
+        return;
+      }
+      if (tgt.closest("#importLegacyTasksBtn")) {
+        const legacy = (Array.isArray(state.tasks) ? state.tasks : []).filter(function (t) { return t && !t.archived; });
+        let okCount = 0;
+        try {
+          for (const t of legacy) {
+            if (await importLegacyTaskToBead(t)) okCount += 1;
+          }
+          beadNotice("Imported " + esc(String(okCount)) + " legacy task(s) into Beads.");
+          await fetchBeadsList();
+          await fetchTasks();
+        } catch (err) {
+          beadNotice("Legacy import failed: " + esc(err && err.message ? err.message : String(err)), "error");
+        }
+        return;
+      }
+      if (tgt.closest("#archiveLegacyTasksBtn")) {
+        const legacy = (Array.isArray(state.tasks) ? state.tasks : []).filter(function (t) { return t && !t.archived; });
+        for (const t of legacy) await patchTask(t.id, { archived: true });
+        await fetchTasks();
+        renderLegacyTasksBanner();
+        return;
+      }
+      const impOne = tgt.closest("[data-import-legacy-one]");
+      if (impOne) {
+        const tid = impOne.getAttribute("data-import-legacy-one");
+        const found = (state.tasks || []).find(function (t) { return t && t.id === tid; });
+        if (found) {
+          try {
+            await importLegacyTaskToBead(found);
+            await fetchBeadsList();
+            await fetchTasks();
+          } catch (err) {
+            beadNotice("Import failed: " + esc(err && err.message ? err.message : String(err)), "error");
+          }
+        }
+        return;
+      }
+      const archOne = tgt.closest("[data-archive-legacy-one]");
+      if (archOne) {
+        await patchTask(archOne.getAttribute("data-archive-legacy-one"), { archived: true });
+        await fetchTasks();
+        renderLegacyTasksBanner();
+      }
+    });
+
     const newBeadModal = $cid("newBeadModal");
     const openNewBeadBtn = $cid("openNewBeadModalBtn");
-    if (openNewBeadBtn && newBeadModal) openNewBeadBtn.addEventListener("click", function () {
-      const err = $cid("newBeadError");
-      if (err) { err.textContent = ""; err.classList.remove("show"); }
-      const t = $cid("newBeadTitle"); if (t) t.value = "";
-      const d = $cid("newBeadDesc"); if (d) d.value = "";
-      const p = $cid("newBeadPriority"); if (p) p.value = "2";
-      const l = $cid("newBeadLabels"); if (l) l.value = "";
-      const dp = $cid("newBeadDeps"); if (dp) dp.value = "";
-      newBeadModal.classList.add("open");
-      if (t) t.focus();
-    });
+    if (openNewBeadBtn) openNewBeadBtn.addEventListener("click", function () { openNewBeadModal(); });
+    const newBeadType = $cid("newBeadType");
+    if (newBeadType) newBeadType.addEventListener("change", syncNewBeadTypeFields);
     const submitNewBeadBtn = $cid("submitNewBeadBtn");
     if (submitNewBeadBtn) submitNewBeadBtn.addEventListener("click", function () { submitNewBead(); });
     for (const cid of ["cancelNewBeadBtn", "closeNewBeadModalBtn"]) {
@@ -26161,6 +28060,18 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
     if (newBeadModal) newBeadModal.addEventListener("click", function (ev) {
       if (ev.target === newBeadModal) newBeadModal.classList.remove("open");
     });
+
+    const assignModal = $cid("assignBeadModal");
+    const submitAssignBtn = $cid("submitAssignBeadBtn");
+    if (submitAssignBtn) submitAssignBtn.addEventListener("click", function () { submitAssignBead(); });
+    for (const cid of ["cancelAssignBeadBtn", "closeAssignBeadModalBtn"]) {
+      const b = $cid(cid);
+      if (b && assignModal) b.addEventListener("click", function () { assignModal.classList.remove("open"); });
+    }
+    if (assignModal) assignModal.addEventListener("click", function (ev) {
+      if (ev.target === assignModal) assignModal.classList.remove("open");
+    });
+
     const linkModal = $cid("linkBeadPrModal");
     const submitLinkBtn = $cid("submitLinkBeadPrBtn");
     if (submitLinkBtn) submitLinkBtn.addEventListener("click", function () { submitLinkBeadPr(); });
@@ -26175,14 +28086,22 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
 
   window._fetchCockpitHealth = fetchCockpitHealth;
   window._fetchBeadsList = fetchBeadsList;
+  window._openNewBeadModal = openNewBeadModal;
+  window._renderLegacyTasksBanner = renderLegacyTasksBanner;
+  window._closeBeadModals = closeBeadModals;
   window._onTasksViewOpened = function () {
-    applyTasksMode();
     fetchCockpitHealth();
-    if (cockpit.tasksMode === "beads") fetchBeadsList();
+    fetchBeadsList();
+  };
+  window._onActiveProjectChanged = function () {
+    cockpit.projectOverride = "";
+    cockpit.epicFilter = "all";
+    syncBeadsProjectSelect();
+    fetchCockpitHealth();
+    if (state.view === "tasks") fetchBeadsList();
   };
 
   wireCockpitAndBeads();
-  applyTasksMode();
 
   updateNotifyButton();
   connectSidebarEvents();
@@ -26215,7 +28134,7 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
         if (state.view === "tasks") fetchTasks();
         if (state.view === "projects") fetchProjects();
         if (window._fetchCockpitHealth) window._fetchCockpitHealth();
-        if (state.view === "tasks" && cockpit.tasksMode === "beads" && window._fetchBeadsList) window._fetchBeadsList();
+        if (state.view === "tasks" && window._fetchBeadsList) window._fetchBeadsList();
       }
     }, 1200);
   });

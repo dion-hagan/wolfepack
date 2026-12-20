@@ -43,6 +43,22 @@ multi-step task, feature, bugfix, or dependency-ordered backlog item.
 - Never leave a stalled bead silent: set `blocked` with a one-line note naming the
   dependency or the question waiting on a human.
 
+## Canonical Bead Display Naming
+
+The bead `id` (for example `wp-3mv`) stays the canonical machine identifier: use it in
+`bd` CLI commands, API routes, `Bead: <id>` lines in PR bodies, and git branch names.
+WolfeDen never rewrites or replaces it.
+
+Enriched bead rows (`GET /api/beads?...&enriched=1`, `GET /api/beads/<bead_id>`, and
+the epic/cockpit views) also carry display fields for humans:
+
+| Field | Meaning |
+| --- | --- |
+| `short_uuid` | The id suffix after the first hyphen: `wp-3mv` -> `3mv`, `wp-7q0.1` -> `7q0.1` |
+| `epic_id` | Parent Epic id, or `null` when the bead is standalone |
+| `epic_name` | Resolved title of the parent Epic with any leading `Initiative:` prefix stripped (`""` when standalone) |
+| `display_name` | `"<Epic Name> / <Task Name> · <short_uuid>"` when attached to an Epic, else `"<Task Name> · <short_uuid>"` |
+
 ## `bd` CLI quick commands
 
 Run inside the project repo whose `.beads/` DAG you mean:
@@ -69,15 +85,17 @@ Use these from sessions that cannot shell into the repo. Every route takes a
 | Route | Use |
 | --- | --- |
 | `GET /api/beads/status` | `bd` CLI availability, path, version, install hint |
-| `GET /api/beads?project_id=<id>&ready=1&enriched=1` | List beads. Filters: `ready`, `status`, `assignee`, `label`, `limit`; `enriched=1` adds live thread/PR links |
+| `GET /api/beads?project_id=<id>&ready=1&enriched=1` | List beads. Filters: `ready`, `status`, `assignee`, `label`, `epic_id`, `initiative`, `pack_id`, `limit`; `enriched=1` adds live thread/PR links and the canonical display fields |
 | `GET /api/beads/<bead_id>?project_id=<id>` | One bead with its WolfeDen thread & PR links |
-| `POST /api/beads` | Create: `project_id`, `title`, `description`, `priority`, `labels`, `deps`, `issue_type`, `assignee` |
-| `PATCH /api/beads/<bead_id>` | Update: `status`, `assignee`, `notes`, `priority`, `title`, `description`, `add_labels`, `remove_labels` |
+| `POST /api/beads` | Create: `project_id`, `title`, `description`, `priority`, `labels`, `deps`, `issue_type`, `assignee`, `parent` (Epic id; `parent_id`/`epic_id` also accepted) |
+| `PATCH /api/beads/<bead_id>` | Update: `status`, `assignee`, `notes`, `priority`, `title`, `description`, `add_labels`, `remove_labels`, `parent` (re-parent to an Epic) |
+| `POST /api/beads/<bead_id>/claim` | Atomic Pack + assignee claim (`thread_id`, `assignee`, `pack_id`, `force`); moves the bead to `in_progress`; 409 with `claimed_by` on collision |
 | `POST /api/beads/<bead_id>/close` | Close with optional `reason` |
 | `POST /api/beads/<bead_id>/deps` | Add dependency: `depends_on_id`, optional `dep_type` |
 | `DELETE /api/beads/<bead_id>/deps/<depends_on_id>?project_id=<id>` | Remove a dependency |
 | `POST /api/beads/<bead_id>/links` | Link an active Beta/Pup `thread_id` (`role`, `set_active_beta`) and/or a PR (`pr_number`, `pr_url`, `branch`, `pr_repo`, `ci_status`) |
 | `DELETE /api/beads/<bead_id>/links/threads/<thread_id>?project_id=<id>` | Unlink a thread |
+| `POST /api/beads/sync-prs` | Auto-link open/merged PRs citing `Bead: <id>` (plus known-id branch/title/body mentions); returns `prs_scanned`, `linked_count`, `links` |
 | `GET /api/cockpit/health?project_id=<id>` | Unified snapshot: `dag`, `pack`, `pr_ci`, `pending_approvals`, `workload_guard`, `health.status` |
 
 ## Standard Alpha & Beta workflow

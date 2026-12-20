@@ -6743,7 +6743,7 @@ def _fetch_repo_prs_sync(repo_root):
                 "gh", "pr", "list",
                 "--state", "all",
                 "--limit", "40",
-                "--json", "number,title,state,isDraft,headRefName,url,statusCheckRollup,labels,mergedAt,updatedAt",
+                "--json", "number,title,body,state,isDraft,headRefName,url,statusCheckRollup,labels,mergedAt,updatedAt",
             ],
             **kwargs,
         )
@@ -6765,6 +6765,7 @@ def _fetch_repo_prs_sync(repo_root):
                     entry = {
                         "number": pr.get("number"),
                         "title": pr.get("title") or "",
+                        "body": str(pr.get("body") or "")[:4000],
                         "state": str(pr.get("state") or "").upper(),
                         "is_draft": bool(pr.get("isDraft")),
                         "ci": _summarize_pr_ci(pr.get("statusCheckRollup")),
@@ -17045,7 +17046,31 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             if res.get("ok"):
                 beads_list = res.get("beads") or []
                 if enriched or pack_id:
-                    beads_list = self._enrich_beads(beads_list, ctx["project_id"])
+                    epic_titles = None
+                    if ready_only or status:
+                        # A filtered subset can drop the parent epics its children
+                        # cite; resolve their titles from the full bead list.
+                        present_ids = {b.get("id") for b in beads_list if isinstance(b, dict)}
+                        missing_parent = False
+                        for b in beads_list:
+                            if not isinstance(b, dict):
+                                continue
+                            parent_id = _beads_store.extract_parent_id(b)
+                            if parent_id and parent_id not in present_ids:
+                                missing_parent = True
+                                break
+                        if missing_parent:
+                            try:
+                                all_res = client.list_beads(ctx["project_cwd"])
+                            except Exception:
+                                all_res = None
+                            if isinstance(all_res, dict) and all_res.get("ok"):
+                                epic_titles = {
+                                    str(x["id"]): str(x.get("title") or "")
+                                    for x in (all_res.get("beads") or [])
+                                    if isinstance(x, dict) and x.get("id")
+                                }
+                    beads_list = self._enrich_beads(beads_list, ctx["project_id"], epic_titles=epic_titles)
                 elif epic_id or initiative:
                     # Resolve epic/parent chains and initiative labels so the
                     # filters below work without the full WolfeDen enrichment.
@@ -19467,6 +19492,56 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                         return
             self._send_beads_result(res, success_status=201, extra={"project_id": ctx["project_id"]})
             return
+        if path == "/api/beads/sync-prs" and len(parts) == 3:
+            pid = payload.get("project_id") or query.get("project_id", [""])[0]
+            ctx = self._resolve_beads_context(
+                pid,
+                mutate=True,
+                untrusted_cwd=payload.get("project_cwd") or payload.get("cwd"),
+            )
+            if ctx is None:
+                return
+            prs = list(_fetch_repo_prs_sync(ctx["project_cwd"]).values())
+            if not prs:
+                prs = _collect_all_cached_prs(ctx["project_cwd"])
+            # Also merge live PRMonitor bindings so PRs bound to threads are included
+            try:
+                monitor = _get_pr_monitor()
+                if monitor is not None:
+                    seen_urls = {p.get("url") for p in prs if isinstance(p, dict) and p.get("url")}
+                    for b in monitor.list_bindings() or []:
+                        if not isinstance(b, dict):
+                            continue
+                        b_url = str(b.get("url") or "").strip()
+                        if b_url and b_url in seen_urls:
+                            continue
+                        prs.append({
+                            "number": b.get("pr_number"),
+                            "title": b.get("pr_title") or "",
+                            "body": "",
+                            "state": str(b.get("pr_state") or "OPEN").upper(),
+                            "ci": b.get("ci_state") or "unknown",
+                            "url": b_url,
+                            "head_ref": b.get("head_ref") or "",
+                            "repo": b.get("repo") or "",
+                        })
+            except Exception:
+                pass
+            known_ids = None
+            client = _beads_store.BeadsClient(allowed_roots=ctx["allowed_roots"])
+            try:
+                list_res = client.list_beads(ctx["project_cwd"])
+                if list_res.get("ok"):
+                    known_ids = [
+                        str(b["id"]) for b in (list_res.get("beads") or [])
+                        if isinstance(b, dict) and b.get("id")
+                    ]
+            except Exception:
+                known_ids = None
+            store = _beads_store.TaskLinkStore(ctx["project_id"], state_dir=_projects._resolve_projects_dir())
+            summary = _beads_store.sync_prs_to_beads(store, prs, known_ids=known_ids)
+            self._json(200, {"ok": True, "project_id": ctx["project_id"], **summary})
+            return
         if len(parts) == 4 and parts[:2] == ["api", "beads"] and parts[3] == "close":
             bead_id = urllib.parse.unquote(parts[2])
             pid = payload.get("project_id") or query.get("project_id", [""])[0]
@@ -19793,7 +19868,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         }.get(code, 400)
         self._json(status, res)
 
-    def _enrich_beads(self, beads, project_id):
+    def _enrich_beads(self, beads, project_id, *, epic_titles=None):
         """Attach the WolfeDen thread/PR linkage block to bd bead rows."""
         if not project_id:
             return beads
@@ -19806,7 +19881,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             pr_states = _get_pr_monitor().list_bindings()
         except Exception:
             pr_states = []
-        return store.enrich_beads(beads, sessions=sessions, pr_states=pr_states)
+        return store.enrich_beads(beads, sessions=sessions, pr_states=pr_states, epic_titles=epic_titles)
 
     def _post_session_archive(self, encoded, payload):
         if DEMO_MODE:

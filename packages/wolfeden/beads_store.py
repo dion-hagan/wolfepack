@@ -1441,14 +1441,24 @@ class TaskLinkStore:
             self._save(links)
             return True
 
-    def enrich_beads(self, beads: Any, sessions: Any = None, pr_states: Any = None) -> list[dict[str, Any]]:
+    def enrich_beads(
+        self,
+        beads: Any,
+        sessions: Any = None,
+        pr_states: Any = None,
+        *,
+        epic_titles: dict[str, str] | None = None,
+    ) -> list[dict[str, Any]]:
         """Return copies of ``beads`` enriched with a ``wolfeden`` linkage block.
 
         Never mutates the input list or its bead dicts. ``sessions`` is the
         WolfeDen session list and ``pr_states`` the PRMonitor bindings (list or
         thread_id-keyed dict); both are optional. Each copy also carries the
         Section 5.4 hierarchy fields (``issue_type``, ``parent_id``, ``epic_id``,
-        ``initiative``) and uniform child rollups.
+        ``initiative``), the canonical display fields (``short_uuid``,
+        ``epic_name``, ``display_name``) and uniform child rollups.
+        ``epic_titles`` optionally maps bead id -> title for parent epics
+        missing from ``beads`` (filtered views).
         """
         if not isinstance(beads, (list, tuple)):
             return []
@@ -1475,8 +1485,150 @@ class TaskLinkStore:
                 "pack_id": link_out.get("pack_id"),
             }
             out.append(bead_copy)
-        _apply_epic_hierarchy(out)
+        _apply_epic_hierarchy(out, epic_titles=epic_titles)
         return out
+
+
+# --- PR auto-linking ----------------------------------------------------------------
+
+
+_PR_BEAD_CITE_RE = re.compile(r"(?i)\bBead\s*:\s*([A-Za-z0-9][A-Za-z0-9._-]{0,127})")
+_GITHUB_PR_URL_RE = re.compile(r"https://github\.com/([A-Za-z0-9._-]+)/([A-Za-z0-9._-]+)/pull/\d+")
+
+
+def extract_bead_ids_from_pr(pr: dict[str, Any], known_ids: Any = None) -> list[str]:
+    """Bead ids a PR cites, deduped in first-seen order.
+
+    Two sources: explicit ``Bead: <id>`` citations in the body or title, and
+    any id from ``known_ids`` appearing in the head ref, branch, title or body
+    with non-alphanumeric boundaries (matched case-insensitively, reported in
+    ``known_ids``' own casing). Invalid tokens are ignored.
+    """
+    if not isinstance(pr, dict):
+        return []
+    title = str(pr.get("title") or "")
+    body = str(pr.get("body") or "")
+    head_refs = (str(pr.get("head_ref") or ""), str(pr.get("branch") or ""))
+    out: list[str] = []
+    seen: set[str] = set()
+
+    def _add(candidate: Any) -> None:
+        text = str(candidate or "").strip().rstrip(".,)")
+        if not text or text in seen:
+            return
+        try:
+            canonical = validate_bead_id(text)
+        except ValueError:
+            return
+        seen.add(canonical)
+        out.append(canonical)
+
+    for text in (body, title):
+        for match in _PR_BEAD_CITE_RE.finditer(text):
+            _add(match.group(1))
+    if known_ids is not None and not isinstance(known_ids, (str, bytes)):
+        try:
+            candidates = list(known_ids)
+        except TypeError:
+            candidates = []
+        for kid in candidates:
+            if not isinstance(kid, str):
+                continue
+            kid_text = kid.strip()
+            if not kid_text:
+                continue
+            pattern = re.compile(
+                r"(?<![A-Za-z0-9.])" + re.escape(kid_text) + r"(?![A-Za-z0-9.])",
+                re.IGNORECASE,
+            )
+            if any(pattern.search(text) for text in (*head_refs, title, body)):
+                _add(kid_text)
+    return out
+
+
+def _extract_repo_from_pr_url(url: str) -> str | None:
+    """``owner/repo`` slug from a github.com PR url, else None."""
+    if not isinstance(url, str):
+        return None
+    match = _GITHUB_PR_URL_RE.search(url)
+    if not match:
+        return None
+    slug = f"{match.group(1)}/{match.group(2)}"
+    if not VALID_REPO_RE.fullmatch(slug):
+        return None
+    return slug
+
+
+def sync_prs_to_beads(link_store: TaskLinkStore, prs: Any, *, known_ids: Any = None) -> dict[str, Any]:
+    """Link PRs to the beads they cite and return a scan summary.
+
+    Closed PRs are skipped. For every other PR, ``extract_bead_ids_from_pr``
+    finds the cited beads (``Bead: <id>`` lines plus known-id mentions in the
+    branch/title/body) and each hit is written through ``link_store.link_pr``.
+    A field that fails validation is dropped rather than aborting the sweep;
+    a bead whose link write fails is skipped without stopping the rest.
+    """
+    rows = list(prs) if isinstance(prs, (list, tuple)) else []
+    scanned = 0
+    linked: list[dict[str, Any]] = []
+    for pr in rows:
+        if not isinstance(pr, dict):
+            continue
+        state = str(pr.get("state") or "").strip().upper()
+        if state == "CLOSED":
+            continue
+        scanned += 1
+        bead_ids = extract_bead_ids_from_pr(pr, known_ids=known_ids)
+        if not bead_ids:
+            continue
+        ci_raw = str(pr.get("ci") or pr.get("ci_status") or "").strip().lower()
+        if ci_raw not in VALID_CI_STATUSES:
+            ci_raw = ""
+        pr_number = pr.get("number")
+        if pr_number is None:
+            pr_number = pr.get("pr_number")
+        pr_number_val = pr_number if isinstance(pr_number, int) and not isinstance(pr_number, bool) and pr_number > 0 else None
+        pr_url = str(pr.get("url") or pr.get("pr_url") or "").strip()
+        branch = str(pr.get("head_ref") or pr.get("branch") or "").strip()
+        pr_repo = str(pr.get("repo") or pr.get("pr_repo") or "").strip() or _extract_repo_from_pr_url(pr_url) or ""
+        pr_url_val = None
+        if pr_url:
+            try:
+                pr_url_val = _validate_pr_url(pr_url)
+            except ValueError:
+                pr_url_val = None
+        branch_val = None
+        if branch:
+            try:
+                branch_val = _clean_branch(branch)
+            except ValueError:
+                branch_val = None
+        pr_repo_val = None
+        if pr_repo:
+            try:
+                pr_repo_val = _validate_repo_slug(pr_repo)
+            except ValueError:
+                pr_repo_val = None
+        for bid in bead_ids:
+            try:
+                link_store.link_pr(
+                    bid,
+                    pr_number=pr_number_val,
+                    pr_url=pr_url_val,
+                    branch=branch_val,
+                    pr_repo=pr_repo_val,
+                    ci_status=ci_raw or None,
+                )
+            except (ValueError, OSError):
+                continue
+            linked.append({
+                "bead_id": bid,
+                "pr_number": pr_number,
+                "pr_url": pr_url,
+                "branch": branch,
+                "ci_status": ci_raw,
+            })
+    return {"prs_scanned": scanned, "linked_count": len(linked), "links": linked}
 
 
 # --- enrichment helpers ----------------------------------------------------------
@@ -1544,6 +1696,46 @@ def extract_issue_type(bead: dict[str, Any]) -> str:
     return str(bead.get("issue_type") or bead.get("type") or "task").strip().lower() or "task"
 
 
+# --- canonical display naming -------------------------------------------------------
+
+# Separator between a bead's name and its short uuid. ``chr(0x00B7)`` keeps the
+# source ASCII-safe (a raw middle dot would depend on the file encoding).
+MIDDLE_DOT = chr(0x00B7)
+
+
+def extract_short_uuid(bead_id: Any) -> str:
+    """Canonical short display suffix: the part after the first hyphen ('' when none).
+
+    ``wp-3mv -> '3mv'``, ``wp-7q0.1 -> '7q0.1'``, ``bd-0001 -> '0001'``; an id
+    without a hyphen keeps its stripped text.
+    """
+    text = str(bead_id or "").strip()
+    if not text:
+        return ""
+    _head, sep, rest = text.partition("-")
+    return rest if sep else text
+
+
+def clean_epic_title(title: Any) -> str:
+    """Epic title with any leading ``Initiative:`` prefix stripped."""
+    text = str(title or "").strip()
+    if not text:
+        return ""
+    return re.sub(r"^\s*initiative\s*:\s*", "", text, flags=re.IGNORECASE).strip()
+
+
+def format_bead_display_name(title: Any, bead_id: Any, epic_name: Any = "") -> str:
+    """Canonical display name: ``'<Epic> / <Task> · <short_uuid>'``.
+
+    Empty parts drop out: a standalone bead renders ``'<Task> · <short_uuid>'``.
+    """
+    task_name = str(title or "").strip()
+    ep = clean_epic_title(epic_name)
+    su = extract_short_uuid(bead_id)
+    base = f"{ep} / {task_name}" if ep and task_name else (task_name or ep)
+    return f"{base} {MIDDLE_DOT} {su}" if base and su else (base or su)
+
+
 def _child_active_agents(child: dict[str, Any], st: str) -> list[str]:
     """Ordered deduped active-agent names for a non-closed child bead."""
     agents: list[str] = []
@@ -1581,13 +1773,18 @@ def _child_active_agents(child: dict[str, Any], st: str) -> list[str]:
     return agents
 
 
-def _apply_epic_hierarchy(out: list[dict[str, Any]]) -> None:
+def _apply_epic_hierarchy(out: list[dict[str, Any]], *, epic_titles: dict[str, str] | None = None) -> None:
     """Section 5.4 second pass over enriched beads, in place.
 
-    Adds ``issue_type``/``parent_id``/``epic_id``/``initiative`` and uniform
+    Adds ``issue_type``/``parent_id``/``epic_id``/``initiative``, the canonical
+    display fields (``short_uuid``/``epic_name``/``display_name``) and uniform
     child rollups (``children_*`` counts + ``active_agents``). Supports native
     ``bd`` 1.4.0 epics (``issue_type == "epic"`` + parent-child links) and the
     ``initiative:<slug>`` label fallback.
+
+    ``epic_titles`` optionally maps bead id -> title for parent epics that are
+    not in ``out`` (filtered or single-bead views), so ``epic_name`` still
+    resolves; embedded dependency titles are the last fallback.
     """
     by_id: dict[str, dict[str, Any]] = {}
     for b in out:
@@ -1636,6 +1833,34 @@ def _apply_epic_hierarchy(out: list[dict[str, Any]]) -> None:
         b["epic_id"] = epic_id
         if init_slug:
             b["initiative"] = init_slug
+        # Canonical display naming: resolve the parent epic's title (from the
+        # rows in this list, the supplied epic_titles map, or a titled
+        # parent-child dependency embedded in bd), then stamp the display fields.
+        epic_name = ""
+        if epic_id:
+            parent_row = by_id.get(epic_id)
+            if parent_row is not None:
+                epic_name = clean_epic_title(parent_row.get("title"))
+            if not epic_name and epic_titles:
+                epic_name = clean_epic_title(epic_titles.get(epic_id))
+            if not epic_name:
+                deps = b.get("dependencies")
+                if isinstance(deps, list):
+                    for item in deps:
+                        if not isinstance(item, dict):
+                            continue
+                        dep_title = str(item.get("title") or "").strip()
+                        if not dep_title:
+                            continue
+                        dep_id = str(item.get("id") or item.get("depends_on_id") or "").strip()
+                        dep_kind = str(item.get("type") or item.get("dependency_type") or "").strip().lower()
+                        if dep_id == epic_id or dep_kind == "parent-child":
+                            epic_name = clean_epic_title(dep_title)
+                            break
+        bid = _bead_id_of(b)
+        b["short_uuid"] = extract_short_uuid(bid)
+        b["epic_name"] = epic_name
+        b["display_name"] = format_bead_display_name(b.get("title") or "", bid, epic_name)
     # Child rollups: group children by epic_id (and by direct parent_id when it
     # differs); the key set dedupes a bead rolled up under the same parent twice.
     rollups: dict[str, dict[str, Any]] = {}
@@ -1685,11 +1910,14 @@ def _apply_epic_hierarchy(out: list[dict[str, Any]]) -> None:
             }
 
 
-def enrich_epic_hierarchy(beads: Any) -> list[dict[str, Any]]:
+def enrich_epic_hierarchy(beads: Any, *, epic_titles: dict[str, str] | None = None) -> list[dict[str, Any]]:
     """Standalone Section 5.4 hierarchy pass over raw (or enriched) bead rows.
 
     Copies each bead, then adds ``issue_type``/``parent_id``/``epic_id``/
-    ``initiative`` plus uniform child rollups. Never mutates the input.
+    ``initiative``, the canonical display fields (``short_uuid``/``epic_name``/
+    ``display_name``) and uniform child rollups. Never mutates the input.
+    ``epic_titles`` optionally maps bead id -> title for parent epics missing
+    from ``beads``.
     """
     if not isinstance(beads, (list, tuple)):
         return []
@@ -1698,7 +1926,7 @@ def enrich_epic_hierarchy(beads: Any) -> list[dict[str, Any]]:
         if not isinstance(bead, dict):
             continue
         out.append(copy.deepcopy(bead))
-    _apply_epic_hierarchy(out)
+    _apply_epic_hierarchy(out, epic_titles=epic_titles)
     return out
 
 
@@ -2495,6 +2723,11 @@ __all__ = [
     "extract_parent_id",
     "extract_initiative_label",
     "extract_issue_type",
+    "extract_short_uuid",
+    "clean_epic_title",
+    "format_bead_display_name",
+    "extract_bead_ids_from_pr",
+    "sync_prs_to_beads",
     "enrich_epic_hierarchy",
     "filter_beads",
     "build_cockpit_snapshot",
