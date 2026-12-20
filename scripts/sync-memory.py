@@ -1,17 +1,21 @@
 #!/usr/bin/env python3
-"""Inspect, validate token budgets, and sync bounded USER.md + MEMORY.md across providers.
+"""Inspect, validate token budgets, and sync bounded USER.md + MEMORY.md + RULES.md across providers.
 
 Usage:
-    python scripts/sync-memory.py            # Sync USER.md + MEMORY.md to Claude, Antigravity, Codex
+    python scripts/sync-memory.py            # Sync USER.md + MEMORY.md + RULES.md to Claude, Antigravity, Codex
     python scripts/sync-memory.py --status   # Print token budgets & sync status
     python scripts/sync-memory.py --check    # Exit 1 if over budget or out of sync
     python scripts/sync-memory.py --dry-run  # Preview sync without writing files
     python scripts/sync-memory.py --json     # JSON output
     python scripts/sync-memory.py --targets claude,codex --all-targets
+    python scripts/sync-memory.py --list-rules
+    python scripts/sync-memory.py --add-rule "Prefer uv over pip" [--rule-date YYYY-MM-DD] [--rule-match KEY]
+    python scripts/sync-memory.py --remove-rule "Prefer uv"
 
-``--status`` / ``--check`` are pure reads (they never create the canonical
-store); every path accepts an explicit override so the tool runs fully
-isolated against temp directories.
+``--status`` / ``--check`` / ``--list-rules`` are pure reads (they never create
+the canonical store); ``--add-rule`` / ``--remove-rule`` mutate ``RULES.md`` and
+fan out to providers unless ``--no-sync`` is given. Every path accepts an
+explicit override so the tool runs fully isolated against temp directories.
 """
 from __future__ import annotations
 
@@ -35,7 +39,9 @@ def _opt_path(value: str) -> pathlib.Path | None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Manage WolfePack bounded USER.md + MEMORY.md")
+    parser = argparse.ArgumentParser(
+        description="Manage WolfePack bounded USER.md + MEMORY.md + RULES.md"
+    )
     parser.add_argument("--status", action="store_true", help="Show token budgets and sync status")
     parser.add_argument("--check", action="store_true", help="Exit 1 if any file is over budget or drifted")
     parser.add_argument("--dry-run", action="store_true", help="Preview sync without writing files")
@@ -52,6 +58,12 @@ def main(argv: list[str] | None = None) -> int:
         help="Comma-separated provider list (claude,antigravity,codex). Defaults to claude, antigravity, and codex when detected.",
     )
     parser.add_argument("--all-targets", action="store_true", help="Include every provider even if its directory does not exist yet")
+    parser.add_argument("--add-rule", default=None, help="Add or update a dated rule in RULES.md, then fan out to providers")
+    parser.add_argument("--remove-rule", default=None, help="Remove matching rule(s) from RULES.md, then fan out to providers")
+    parser.add_argument("--rule-date", default="", help="Date (YYYY-MM-DD) override for --add-rule (default: today, UTC)")
+    parser.add_argument("--rule-match", default="", help="Match key for in-place replacement with --add-rule")
+    parser.add_argument("--no-sync", action="store_true", help="With --add-rule/--remove-rule: update RULES.md without fanning out to providers")
+    parser.add_argument("--list-rules", action="store_true", help="Print the RULES.md + USER.md rules ledger (pure read)")
     args = parser.parse_args(argv)
 
     overrides: dict = {
@@ -64,6 +76,119 @@ def main(argv: list[str] | None = None) -> int:
         "repo_dir": pathlib.Path(args.repo).expanduser(),
     }
     mem_dir = _opt_path(args.memory_dir)
+
+    def _fail(message: str) -> int:
+        if args.as_json:
+            print(json.dumps({"ok": False, "error": message}, indent=2))
+        else:
+            print(f"[sync-memory] Error: {message}", file=sys.stderr)
+        return 1
+
+    # Rules-ledger commands (--list-rules / --add-rule / --remove-rule) are
+    # handled up front and never fall through to the plain-sync path.
+    chosen_rules = [
+        name
+        for name, on in (
+            ("--list-rules", args.list_rules),
+            ("--add-rule", args.add_rule is not None),
+            ("--remove-rule", args.remove_rule is not None),
+        )
+        if on
+    ]
+    if chosen_rules:
+        if len(chosen_rules) > 1:
+            return _fail(
+                "combine at most one rules-ledger command: " + ", ".join(chosen_rules)
+            )
+        if args.status or args.check:
+            return _fail(f"{chosen_rules[0]} cannot be combined with --status/--check")
+        try:
+            if args.list_rules:
+                # Pure read: never creates the canonical store.
+                ledger = _memory.read_rules_ledger(mem_dir, home_dir=overrides["home_dir"])
+                if args.as_json:
+                    print(json.dumps(ledger, indent=2))
+                else:
+                    state = "exists" if ledger["exists"] else "missing"
+                    print(f"Rules ledger: {ledger['path']} ({state})")
+                    print(
+                        f"  RULES.md:  {ledger['tokens']:4d} / {ledger['budget']} tokens"
+                        f" [{ledger['status']}]"
+                    )
+                    print(f"  Entries ({len(ledger['entries'])}):")
+                    for e in ledger["entries"]:
+                        print(f"    {e['raw']}")
+                    if ledger["user_rules_entries"]:
+                        print(f"  USER.md rules ({len(ledger['user_rules_entries'])}):")
+                        for e in ledger["user_rules_entries"]:
+                            print(f"    {e['raw']}")
+                return 0
+            if args.dry_run:
+                # --add-rule/--remove-rule mutate RULES.md: refuse rather than
+                # write anything under --dry-run.
+                return _fail(
+                    f"{chosen_rules[0]} mutates RULES.md and cannot run with --dry-run;"
+                    " re-run without --dry-run to apply, or use --list-rules to inspect"
+                )
+            if args.add_rule is not None:
+                result = _memory.upsert_rule_entry(
+                    args.add_rule,
+                    date=args.rule_date or None,
+                    match=args.rule_match or None,
+                    mem_dir=mem_dir,
+                    home_dir=overrides["home_dir"],
+                )
+            else:
+                result = _memory.remove_rule_entry(
+                    args.remove_rule,
+                    mem_dir=mem_dir,
+                    home_dir=overrides["home_dir"],
+                )
+            synced = None
+            should_sync = not args.no_sync and (
+                args.add_rule is not None or result.get("removed_count", 0) > 0
+            )
+            if should_sync:
+                synced = _memory.sync_memory_to_providers(
+                    pathlib.Path(result["path"]).parent, **overrides
+                )
+        except (ValueError, OSError) as exc:  # BudgetExceededError is a ValueError
+            return _fail(str(exc))
+        if args.as_json:
+            payload = dict(result)
+            if synced is not None:
+                payload["sync"] = synced
+            print(json.dumps(payload, indent=2))
+        else:
+            if args.add_rule is not None:
+                verb = "Updated" if result["action"] == "updated" else "Added"
+                print(
+                    f"{verb} rule in {result['path']} ({len(result['entries'])} entries,"
+                    f" {result['tokens']} / {result['budget']} tokens [{result['status']}]):"
+                )
+                print(f"  {result['entry']['raw']}")
+                trimmed = result["trimmed_count"]
+                if trimmed:
+                    plural = "y" if trimmed == 1 else "ies"
+                    print(
+                        f"  note: trimmed {trimmed} oldest entr{plural} past the entry cap"
+                    )
+            else:
+                removed = result["removed_count"]
+                if removed:
+                    print(
+                        f"Removed {removed} rule(s) from {result['path']}"
+                        f" ({len(result['entries'])} remaining)."
+                    )
+                else:
+                    print(f"No matching rules in {result['path']}; ledger unchanged.")
+            if synced is not None:
+                print(f"Fanned out to {len(synced['written'])} provider(s):")
+                for w in synced["written"]:
+                    print(f"  - {w['provider']}: {w['path']} ({w['mode']})")
+            elif args.no_sync:
+                print("Providers not updated (--no-sync); re-run sync-memory.py to fan out.")
+        return 0
 
     try:
         if args.status or args.check:
@@ -82,16 +207,22 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     if args.status or args.check:
-        over_budget = st["user"]["status"] == "over" or st["memory"]["status"] == "over"
+        over_budget = (
+            st["user"]["status"] == "over"
+            or st["memory"]["status"] == "over"
+            or st["rules"]["status"] == "over"
+        )
         drifted = not st["sync"]["in_sync"]
         if args.as_json:
             print(json.dumps(st, indent=2))
         else:
             u = st["user"]
             m = st["memory"]
+            r = st["rules"]
             print(f"Memory dir: {st['memory_dir']}")
             print(f"  USER.md:   {u['tokens']:4d} / {u['budget']} tokens ({u['pct']}%) [{u['status']}]")
             print(f"  MEMORY.md: {m['tokens']:4d} / {m['budget']} tokens ({m['pct']}%) [{m['status']}]")
+            print(f"  RULES.md:  {r['tokens']:4d} / {r['budget']} tokens ({r['pct']}%) [{r['status']}]")
             print(f"  Sync:      {'in sync' if st['sync']['in_sync'] else 'DRIFT DETECTED'}")
             for p in st["sync"]["providers"]:
                 if p["active"]:

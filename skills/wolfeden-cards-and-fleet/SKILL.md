@@ -71,10 +71,22 @@ WolfeDen injects CSS custom properties on `:root` (`buildHtmlReportThemeCss`; th
 | Semantic accents | `--accent` (alias `--claude`), `--ok`, `--warn`, `--danger` |
 | Fonts | `--font-sans`, `--font-mono` |
 
+**Default format.** Alphas and Den Lead default to dark/light theme-safe ```html``` report cards for
+structured tables, forecasts, audits, metrics, and status rollups — paired with a ```dispatch-card```
+JSON block (Section 1) whenever the summary proposes cross-project or multi-Bead handoffs.
+
 Rules:
 
 - **Always** style with `var(--...)` tokens — hardcoded hex backgrounds/text look broken in the opposite theme.
 - Never load external CDN scripts or stylesheets (blocked by CSP); inline `<style>`/`<script>` inside the card is fine.
+
+**Global timezone rule** (report cards and every WolfeDen surface):
+
+- Never hardcode PT or any fixed timezone in WolfeDen code, UI, report cards, or global defaults.
+- Keep backend API timestamps strictly ISO-8601 UTC (`Z`).
+- Format every UI timestamp, ETA, and landing time in the viewer's browser local timezone via
+  `Intl.DateTimeFormat` with `timeZoneName: 'short'`, e.g.
+  `new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short', timeZoneName: 'short' }).format(new Date(isoUtc))`.
 
 ## 3. Fleet capacity, Sara quotes & Basalt guardrails (`/api/fleet/*`)
 

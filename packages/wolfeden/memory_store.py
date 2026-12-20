@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Bounded, split USER.md + MEMORY.md store with strict token budgets and
-cross-provider fan-out sync for WolfePack.
+"""Bounded, split USER.md + MEMORY.md + RULES.md store with strict token budgets
+and cross-provider fan-out sync for WolfePack.
 
 Canonical files live in ``~/.wolfepack/memory/``:
   - ``USER.md``   (default cap: 500 tokens) — owner preferences, timezone, style
   - ``MEMORY.md`` (default cap: 800 tokens) — durable workspace/workflow facts
+  - ``RULES.md``  (default cap: 400 tokens) — bounded standing-rules ledger
   - ``config.json``                         — token caps & sync metadata
 
 Per-project bounded memory lives in ``~/.wolfepack/projects/<project-id>/``
@@ -34,6 +35,7 @@ from typing import Any
 
 DEFAULT_USER_BUDGET = 500
 DEFAULT_MEMORY_BUDGET = 800
+DEFAULT_RULES_BUDGET = 400
 MIN_BUDGET = 100
 MAX_BUDGET = 4000
 
@@ -62,6 +64,18 @@ DEFAULT_MEMORY_TEMPLATE = (
     "# Pack Memory (Bounded)\n\n"
     "- Durable cross-project conventions, infrastructure facts, and hard-won lessons go here.\n"
     "- Put verbose logs and history in session transcripts (searchable via `howl recall`).\n"
+)
+
+# Standing-rules ledger (``RULES.md``): a bounded, dated list of the user's
+# standing preferences that survives compaction and shift rotation. Entries are
+# capped in count and characters so the file can never grow into a transcript.
+DEFAULT_RULES_MAX_ENTRIES = 25
+DEFAULT_RULE_MAX_CHARS = 220
+
+DEFAULT_RULES_TEMPLATE = (
+    "# Standing Rules Ledger (User-Local, Bounded)\n\n"
+    "<!-- Managed by WolfePack rules ledger. Edit via standing-rules skill or memory_store helpers. -->\n"
+    "<!-- Format: - [YYYY-MM-DD] <concise standing rule or preference> -->\n"
 )
 
 # Providers bounded memory can fan out to (explicit ``targets`` validation).
@@ -235,6 +249,7 @@ def _load_config(mem_dir: pathlib.Path) -> dict[str, Any]:
     cfg: dict[str, Any] = {
         "user_budget": DEFAULT_USER_BUDGET,
         "memory_budget": DEFAULT_MEMORY_BUDGET,
+        "rules_budget": DEFAULT_RULES_BUDGET,
         "last_synced_at": None,
     }
     if cfg_path.is_file():
@@ -243,6 +258,7 @@ def _load_config(mem_dir: pathlib.Path) -> dict[str, Any]:
             if isinstance(raw, dict):
                 cfg["user_budget"] = _clamp_budget(raw.get("user_budget"), DEFAULT_USER_BUDGET)
                 cfg["memory_budget"] = _clamp_budget(raw.get("memory_budget"), DEFAULT_MEMORY_BUDGET)
+                cfg["rules_budget"] = _clamp_budget(raw.get("rules_budget"), DEFAULT_RULES_BUDGET)
                 if raw.get("last_synced_at"):
                     cfg["last_synced_at"] = str(raw["last_synced_at"])
         except (OSError, ValueError):
@@ -261,7 +277,9 @@ def _doc_path(mem_dir: pathlib.Path, kind: str) -> pathlib.Path:
         return mem_dir / "USER.md"
     if k == "memory":
         return mem_dir / "MEMORY.md"
-    raise ValueError(f"Unknown memory document kind: {kind!r} (expected 'user' or 'memory')")
+    if k == "rules":
+        return mem_dir / "RULES.md"
+    raise ValueError(f"Unknown memory document kind: {kind!r} (expected 'user', 'memory' or 'rules')")
 
 
 def _budget_metrics(text: str, budget: int) -> dict[str, Any]:
@@ -291,10 +309,13 @@ def ensure_initialized(mem_dir: pathlib.Path | None = None, *, home_dir: pathlib
         base.mkdir(parents=True, exist_ok=True)
         user_p = base / "USER.md"
         mem_p = base / "MEMORY.md"
+        rules_p = base / "RULES.md"
         if not user_p.is_file():
             _atomic_write_text(user_p, DEFAULT_USER_TEMPLATE)
         if not mem_p.is_file():
             _atomic_write_text(mem_p, DEFAULT_MEMORY_TEMPLATE)
+        if not rules_p.is_file():
+            _atomic_write_text(rules_p, DEFAULT_RULES_TEMPLATE)
         cfg_p = base / "config.json"
         if not cfg_p.is_file():
             _save_config(base, _load_config(base))
@@ -313,7 +334,7 @@ def get_memory_state(
     all_targets: bool = False,
     repo_dir: pathlib.Path | None = None,
 ) -> dict[str, Any]:
-    """Return both USER.md and MEMORY.md contents, token budgets, and sync drift.
+    """Return USER.md, MEMORY.md and RULES.md contents, token budgets, and sync drift.
 
     ``initialize=False`` makes this a pure read: when the canonical directory
     or its files are missing, metrics are evaluated against the built-in default
@@ -328,8 +349,10 @@ def get_memory_state(
         cfg = _load_config(base)
         user_path = base / "USER.md"
         mem_path = base / "MEMORY.md"
+        rules_path = base / "RULES.md"
         user_fallback = "" if initialize else _normalize_text(DEFAULT_USER_TEMPLATE)
         mem_fallback = "" if initialize else _normalize_text(DEFAULT_MEMORY_TEMPLATE)
+        rules_fallback = "" if initialize else _normalize_text(DEFAULT_RULES_TEMPLATE)
         user_text = (
             _normalize_text(user_path.read_text(encoding="utf-8"))
             if user_path.is_file()
@@ -340,9 +363,15 @@ def get_memory_state(
             if mem_path.is_file()
             else mem_fallback
         )
+        rules_text = (
+            _normalize_text(rules_path.read_text(encoding="utf-8"))
+            if rules_path.is_file()
+            else rules_fallback
+        )
 
         user_m = _budget_metrics(user_text, cfg["user_budget"])
         mem_m = _budget_metrics(mem_text, cfg["memory_budget"])
+        rules_m = _budget_metrics(rules_text, cfg["rules_budget"])
         sync_status = check_sync_status(
             base,
             home_dir=home_dir,
@@ -353,8 +382,8 @@ def get_memory_state(
             all_targets=all_targets,
             repo_dir=repo_dir,
         )
-        total_tokens = user_m["tokens"] + mem_m["tokens"]
-        total_budget = cfg["user_budget"] + cfg["memory_budget"]
+        total_tokens = user_m["tokens"] + mem_m["tokens"] + rules_m["tokens"]
+        total_budget = cfg["user_budget"] + cfg["memory_budget"] + cfg["rules_budget"]
 
         return {
             "memory_dir": str(base),
@@ -373,6 +402,15 @@ def get_memory_state(
                 "content": mem_text,
                 **mem_m,
             },
+            "rules": {
+                "kind": "rules",
+                "filename": "RULES.md",
+                "path": str(rules_path),
+                "exists": rules_path.is_file(),
+                "content": rules_text,
+                "entries": parse_rules_entries(rules_text),
+                **rules_m,
+            },
             "total_tokens": total_tokens,
             "total_budget": total_budget,
             "sync": sync_status,
@@ -389,7 +427,7 @@ def save_memory_doc(
     mem_dir: pathlib.Path | None = None,
     home_dir: pathlib.Path | None = None,
 ) -> dict[str, Any]:
-    """Save USER.md or MEMORY.md enforcing its token budget unless force=True."""
+    """Save USER.md, MEMORY.md or RULES.md enforcing its token budget unless force=True."""
     base = ensure_initialized(mem_dir, home_dir=home_dir)
     k = (kind or "").strip().lower()
     target = _doc_path(base, k)
@@ -397,7 +435,7 @@ def save_memory_doc(
 
     with _LOCK:
         cfg = _load_config(base)
-        budget_key = "user_budget" if k == "user" else "memory_budget"
+        budget_key = {"user": "user_budget", "memory": "memory_budget", "rules": "rules_budget"}[k]
         if budget is not None:
             cfg[budget_key] = _clamp_budget(budget, cfg[budget_key])
             _save_config(base, cfg)
@@ -417,6 +455,7 @@ def update_budgets(
     *,
     user_budget: int | None = None,
     memory_budget: int | None = None,
+    rules_budget: int | None = None,
     mem_dir: pathlib.Path | None = None,
     home_dir: pathlib.Path | None = None,
 ) -> dict[str, Any]:
@@ -427,8 +466,451 @@ def update_budgets(
             cfg["user_budget"] = _clamp_budget(user_budget, cfg["user_budget"])
         if memory_budget is not None:
             cfg["memory_budget"] = _clamp_budget(memory_budget, cfg["memory_budget"])
+        if rules_budget is not None:
+            cfg["rules_budget"] = _clamp_budget(rules_budget, cfg["rules_budget"])
         _save_config(base, cfg)
     return get_memory_state(base, home_dir=home_dir)
+
+
+# ---------------------------------------------------------------------------
+# Standing rules ledger (RULES.md)
+#
+# A bounded, dated list of the user's standing preferences. Parsing and
+# rendering are deterministic and stdlib-only so the ledger can be excerpted
+# for prompt injection, fanned out to providers, and re-rendered on every
+# upsert without ever growing into a transcript.
+# ---------------------------------------------------------------------------
+
+_RULES_BULLET_RE = re.compile(r"^[-*]\s+(.*)$")
+_RULES_DATE_PREFIX_RE = re.compile(r"^\[(\d{4}-\d{2}-\d{2})\]\s*")
+_RULES_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
+_RULES_DATE_STRICT_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_BOLD_TAG_RE = re.compile(r"^\*\*([^*]+)\*\*\s*:")
+_USER_RULES_HEADING_RE = re.compile(
+    r"(?im)^##\s+(?:rules\s+ledger|standing\s+rules|standing\s+preferences|preferences)\b.*$"
+)
+
+
+def _normalize_rule_key(text: str) -> str:
+    """Comparison key: lowercase, single-spaced, trailing punctuation stripped."""
+    key = re.sub(r"\s+", " ", str(text or "").strip().lower())
+    return key.rstrip(".!?;:")
+
+
+def _extract_bold_tag(text: str) -> str:
+    """Lowercased leading ``**Tag**`` of a rule line, or ``""`` when absent."""
+    m = _BOLD_TAG_RE.match(str(text or "").strip())
+    return m.group(1).strip().lower() if m else ""
+
+
+def parse_rules_entries(text: str) -> list[dict[str, str]]:
+    """Parse RULES.md-style bullet lines into ``{"date", "rule", "raw"}`` dicts.
+
+    Headings, blank lines and HTML comments are ignored, as are empty or
+    punctuation-only bullets. ``date`` is ``YYYY-MM-DD`` when the bullet
+    carries a ``[YYYY-MM-DD]`` prefix, else ``""``; ``raw`` is the normalized
+    ``- [date] rule`` / ``- rule`` rendering.
+    """
+    if not isinstance(text, str) or not text.strip():
+        return []
+    cleaned = _RULES_COMMENT_RE.sub(" ", text)
+    entries: list[dict[str, str]] = []
+    for raw_line in cleaned.splitlines():
+        line = raw_line.strip()
+        m = _RULES_BULLET_RE.match(line)
+        if not m:
+            continue
+        body = m.group(1).strip()
+        date = ""
+        dm = _RULES_DATE_PREFIX_RE.match(body)
+        if dm:
+            date = dm.group(1)
+            body = body[dm.end():].strip()
+        if not body or not re.search(r"[A-Za-z0-9]", body):
+            continue
+        raw = f"- [{date}] {body}" if date else f"- {body}"
+        entries.append({"date": date, "rule": body, "raw": raw})
+    return entries
+
+
+_USER_TEMPLATE_PLACEHOLDER_KEYS = frozenset(
+    _normalize_rule_key(e["rule"]) for e in parse_rules_entries(DEFAULT_USER_TEMPLATE)
+)
+
+
+def _user_rules_section(user_text: str) -> str | None:
+    """Text of USER.md's dedicated rules section, or ``None`` when absent.
+
+    The section starts at a ``## Rules Ledger`` / ``## Standing Rules`` /
+    ``## Standing Preferences`` / ``## Preferences`` heading and runs to the
+    next ``##`` heading (or EOF).
+    """
+    m = _USER_RULES_HEADING_RE.search(user_text)
+    if not m:
+        return None
+    rest = user_text[m.end():]
+    stop = re.search(r"(?im)^##\s", rest)
+    if stop:
+        rest = rest[: stop.start()]
+    return rest
+
+
+def extract_user_rules_entries(user_text: str) -> list[dict[str, str]]:
+    """Standing-rule entries already recorded in ``USER.md``, or ``[]``.
+
+    The untouched :data:`DEFAULT_USER_TEMPLATE` yields nothing. A dedicated
+    rules heading is parsed first (bullet lines and non-empty plain lines);
+    with no such heading every non-template bullet in the file is parsed.
+    """
+    if not isinstance(user_text, str):
+        return []
+    norm = _normalize_text(user_text)
+    if not norm.strip() or norm.strip() == _normalize_text(DEFAULT_USER_TEMPLATE).strip():
+        return []
+    section = _user_rules_section(norm)
+    text = section if section is not None else norm
+    cleaned = _RULES_COMMENT_RE.sub(" ", text)
+    entries: list[dict[str, str]] = []
+    for raw_line in cleaned.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if _RULES_BULLET_RE.match(line):
+            entries.extend(parse_rules_entries(line))
+        elif section is not None and re.search(r"[A-Za-z0-9]", line):
+            # A plain prose line inside the dedicated section still reads as
+            # one rule; elsewhere only bullet lines qualify.
+            entries.append({"date": "", "rule": line, "raw": f"- {line}"})
+    return [
+        e for e in entries
+        if _normalize_rule_key(e["rule"]) not in _USER_TEMPLATE_PLACEHOLDER_KEYS
+    ]
+
+
+def _read_optional_text(path: pathlib.Path) -> str:
+    """Normalized text of an existing file, or ``""`` (pure read, never writes)."""
+    try:
+        if path.is_file():
+            return _normalize_text(path.read_text(encoding="utf-8"))
+    except OSError:
+        pass
+    return ""
+
+
+def read_rules_ledger(
+    mem_dir: pathlib.Path | None = None, *, home_dir: pathlib.Path | None = None
+) -> dict[str, Any]:
+    """Pure read of the ``RULES.md`` + ``USER.md`` standing-rules ledger.
+
+    Never creates the canonical directory or any file. ``entries`` are the
+    ``RULES.md`` bullets, ``user_rules_entries`` the standing rules/preferences
+    already recorded in ``USER.md``; ``tokens`` / ``budget`` / ``status``
+    measure ``RULES.md`` against ``rules_budget``.
+    """
+    base = pathlib.Path(mem_dir) if mem_dir is not None else default_memory_dir(home_dir)
+    rules_p = base / "RULES.md"
+    rules_text = _read_optional_text(rules_p)
+    user_text = _read_optional_text(base / "USER.md")
+    cfg = _load_config(base)
+    m = _budget_metrics(rules_text, cfg["rules_budget"])
+    return {
+        "memory_dir": str(base),
+        "path": str(rules_p),
+        "exists": rules_p.is_file(),
+        "content": rules_text,
+        "entries": parse_rules_entries(rules_text),
+        "user_rules_entries": extract_user_rules_entries(user_text),
+        "tokens": m["tokens"],
+        "budget": m["budget"],
+        "status": m["status"],
+    }
+
+
+def _rules_header(text: str) -> str:
+    """Leading heading/comment lines of a rules document (before first bullet).
+
+    Falls back to the :data:`DEFAULT_RULES_TEMPLATE` header when the file
+    carries no header lines of its own, so a rendered ledger always keeps its
+    identifying title.
+    """
+    header: list[str] = []
+    for line in _normalize_text(text).splitlines():
+        if _RULES_BULLET_RE.match(line.strip()):
+            break
+        header.append(line)
+    return "\n".join(header)
+
+
+def _render_rules_doc(header: str, entries: list[dict[str, str]]) -> str:
+    """Header lines followed by one ``- [date] rule`` bullet per entry."""
+    bullets = "\n".join(
+        f"- [{e['date']}] {e['rule']}" if e["date"] else f"- {e['rule']}"
+        for e in entries
+    )
+    header = (header or "").rstrip("\n")
+    if not header:
+        return (bullets + "\n") if bullets else ""
+    return header + "\n" + ((bullets + "\n") if bullets else "")
+
+
+def upsert_rule_entry(
+    rule: str,
+    *,
+    date: str | None = None,
+    match: str | None = None,
+    max_entries: int = DEFAULT_RULES_MAX_ENTRIES,
+    max_rule_chars: int = DEFAULT_RULE_MAX_CHARS,
+    force: bool = False,
+    auto_sync: bool = False,
+    mem_dir: pathlib.Path | None = None,
+    home_dir: pathlib.Path | None = None,
+) -> dict[str, Any]:
+    """Add or update one dated rule in ``RULES.md``, then enforce the budget.
+
+    ``rule`` is normalized to a single line; an accidental leading bullet or
+    ``[YYYY-MM-DD]`` prefix is stripped before it is clipped to
+    ``max_rule_chars``. An existing entry is replaced in place (extras dropped)
+    when ``match`` hits it, when both sides carry the same ``**Tag**:`` prefix,
+    or when the normalized rule text is equal; otherwise the rule is appended.
+    The ledger is capped at ``max_entries`` (oldest dropped from the front).
+    Raises ``ValueError`` on an empty rule or bad date and
+    ``BudgetExceededError`` when the render passes ``rules_budget`` unless
+    ``force=True``.
+    """
+    cleaned = " ".join(str(rule or "").split())
+    bullet = _RULES_BULLET_RE.match(cleaned)
+    if bullet:
+        cleaned = bullet.group(1).strip()
+    date_m = _RULES_DATE_PREFIX_RE.match(cleaned)
+    if date_m:
+        cleaned = cleaned[date_m.end():].strip()
+    if not cleaned:
+        raise ValueError("Rule text is empty after normalization; nothing to record.")
+
+    try:
+        limit = max(20, int(max_rule_chars))
+    except (TypeError, ValueError):
+        limit = DEFAULT_RULE_MAX_CHARS
+    if len(cleaned) > limit:
+        cut = cleaned[: limit - 3]
+        space = cut.rfind(" ")
+        if space > 0:
+            cut = cut[:space]
+        cleaned = cut.rstrip() + "..."
+
+    if date is None:
+        date = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
+    else:
+        date = str(date).strip()
+        if not _RULES_DATE_STRICT_RE.match(date):
+            raise ValueError(f"Invalid rule date: {date!r} (expected YYYY-MM-DD)")
+        try:
+            datetime.date.fromisoformat(date)
+        except ValueError:
+            raise ValueError(f"Invalid rule date: {date!r} (not a real calendar date)")
+
+    try:
+        cap = max(1, int(max_entries))
+    except (TypeError, ValueError):
+        cap = DEFAULT_RULES_MAX_ENTRIES
+
+    base = ensure_initialized(mem_dir, home_dir=home_dir)
+    rules_p = base / "RULES.md"
+    new_entry = {"date": date, "rule": cleaned, "raw": f"- [{date}] {cleaned}"}
+    match_key = str(match or "").strip().lower()
+    new_tag = _extract_bold_tag(cleaned)
+
+    with _LOCK:
+        cfg = _load_config(base)
+        existing_text = _read_optional_text(rules_p)
+        entries = parse_rules_entries(existing_text)
+
+        def _matches(entry: dict[str, str]) -> bool:
+            entry_tag = _extract_bold_tag(entry["rule"])
+            if match_key and (match_key in entry["rule"].lower() or match_key == entry_tag):
+                return True
+            if new_tag and new_tag == entry_tag:
+                return True
+            return _normalize_rule_key(entry["rule"]) == _normalize_rule_key(cleaned)
+
+        hit = [i for i, e in enumerate(entries) if _matches(e)]
+        if hit:
+            action = "updated"
+            drop = set(hit)
+            entries = [e for i, e in enumerate(entries) if i not in drop]
+            entries.insert(hit[0], new_entry)
+        else:
+            action = "added"
+            entries.append(new_entry)
+
+        trimmed_count = 0
+        if len(entries) > cap:
+            trimmed_count = len(entries) - cap
+            entries = entries[trimmed_count:]
+
+        header = _rules_header(existing_text)
+        if not header.strip():
+            header = _rules_header(DEFAULT_RULES_TEMPLATE)
+        rendered = _render_rules_doc(header, entries)
+        budget = cfg["rules_budget"]
+        metrics = _budget_metrics(rendered, budget)
+        if metrics["tokens"] > budget and not force:
+            raise BudgetExceededError("rules", metrics["tokens"], budget)
+        _atomic_write_text(rules_p, rendered)
+
+    if auto_sync:
+        sync_memory_to_providers(base, home_dir=home_dir)
+
+    return {
+        "ok": True,
+        "action": action,
+        "entry": new_entry,
+        "entries": entries,
+        "trimmed_count": trimmed_count,
+        "path": str(rules_p),
+        **metrics,
+    }
+
+
+def remove_rule_entry(
+    match: str,
+    *,
+    auto_sync: bool = False,
+    mem_dir: pathlib.Path | None = None,
+    home_dir: pathlib.Path | None = None,
+) -> dict[str, Any]:
+    """Drop every ``RULES.md`` entry whose tag, key or text hits ``match``.
+
+    Matching: the match equals an entry's bold tag, equals its normalized rule
+    key, or appears (case-insensitively) inside its rule text. A missing
+    ``RULES.md`` is a no-op (``removed_count: 0``); the file is rewritten only
+    when something was removed.
+    """
+    key = str(match or "").strip()
+    if not key:
+        raise ValueError("remove_rule_entry requires a non-empty match string.")
+    base = pathlib.Path(mem_dir) if mem_dir is not None else default_memory_dir(home_dir)
+    rules_p = base / "RULES.md"
+    match_lower = key.lower()
+    match_norm = _normalize_rule_key(key)
+    with _LOCK:
+        if not rules_p.is_file():
+            return {"ok": True, "removed_count": 0, "entries": [], "path": str(rules_p)}
+        existing_text = _read_optional_text(rules_p)
+        kept: list[dict[str, str]] = []
+        removed_count = 0
+        for entry in parse_rules_entries(existing_text):
+            tag = _extract_bold_tag(entry["rule"])
+            if (
+                match_lower == tag
+                or _normalize_rule_key(entry["rule"]) == match_norm
+                or match_lower in entry["rule"].lower()
+            ):
+                removed_count += 1
+                continue
+            kept.append(entry)
+        if removed_count > 0:
+            header = _rules_header(existing_text)
+            if not header.strip():
+                header = _rules_header(DEFAULT_RULES_TEMPLATE)
+            _atomic_write_text(rules_p, _render_rules_doc(header, kept))
+    if auto_sync:
+        sync_memory_to_providers(base, home_dir=home_dir)
+    return {
+        "ok": True,
+        "removed_count": removed_count,
+        "entries": kept,
+        "path": str(rules_p),
+    }
+
+
+def _pack_rule_lines(lines: list[str], limit: int) -> list[str]:
+    """Greedily add whole lines while the joined text fits ``limit``."""
+    out: list[str] = []
+    total = 0
+    for line in lines:
+        need = len(line) + (1 if out else 0)
+        if total + need <= limit:
+            out.append(line)
+            total += need
+        else:
+            break
+    return out
+
+
+def extract_rules_excerpt_from_texts(
+    rules_text: str, user_text: str = "", *, max_chars: int = 550
+) -> str:
+    """Compact, deterministic standing-rules excerpt for prompt injection.
+
+    ``RULES.md`` entries come first, then ``USER.md`` entries not already
+    covered (deduplicated by normalized rule key). Whole bullet lines are
+    packed while they fit ``max_chars`` (clamped to at least 40); when
+    anything is dropped the excerpt ends with ``...`` and never exceeds the
+    cap. ``""`` when the ledger and USER.md carry no rules.
+    """
+    try:
+        limit = max(40, int(max_chars))
+    except (TypeError, ValueError):
+        limit = 550
+    entries = parse_rules_entries(rules_text if isinstance(rules_text, str) else "")
+    seen = {_normalize_rule_key(e["rule"]) for e in entries}
+    for entry in extract_user_rules_entries(user_text if isinstance(user_text, str) else ""):
+        key = _normalize_rule_key(entry["rule"])
+        if key in seen:
+            continue
+        seen.add(key)
+        entries.append(entry)
+    if not entries:
+        return ""
+    lines = [
+        f"- [{e['date']}] {e['rule']}" if e["date"] else f"- {e['rule']}"
+        for e in entries
+    ]
+    picked = _pack_rule_lines(lines, limit)
+    if len(picked) == len(lines):
+        return "\n".join(picked)
+    if not picked:
+        # Even the first rule outruns the whole excerpt budget: hard-clip it.
+        head = lines[0][: limit - 3]
+        space = head.rfind(" ")
+        if space > 0:
+            head = head[:space]
+        return head.rstrip() + "..."
+    # Something was dropped: re-pack with room for the trailing marker.
+    room = limit - 3
+    packed = _pack_rule_lines(lines, room)
+    if not packed:
+        head = lines[0][:room]
+        space = head.rfind(" ")
+        if space > 0:
+            head = head[:space]
+        return head.rstrip() + "..."
+    text = "\n".join(packed)
+    if len(text) > room:
+        cut = text[:room]
+        newline = cut.rfind("\n")
+        if newline > 0:
+            cut = cut[:newline]
+        text = cut.rstrip()
+    return text + "..."
+
+
+def render_rules_ledger_excerpt(
+    mem_dir: pathlib.Path | None = None,
+    *,
+    home_dir: pathlib.Path | None = None,
+    max_chars: int = 550,
+) -> str:
+    """Excerpt of the on-disk ``RULES.md`` + ``USER.md`` ledger, or ``""``.
+
+    Pure read: never creates the canonical directory or any file, so it is
+    safe for prompt-injection paths and status-style inspection.
+    """
+    base = pathlib.Path(mem_dir) if mem_dir is not None else default_memory_dir(home_dir)
+    rules_text = _read_optional_text(base / "RULES.md")
+    user_text = _read_optional_text(base / "USER.md")
+    return extract_rules_excerpt_from_texts(rules_text, user_text, max_chars=max_chars)
 
 
 def resolve_canonical_repo_root(repo_dir: pathlib.Path) -> pathlib.Path:
@@ -510,16 +992,18 @@ def render_memory_paths(text: str, repo_dir: pathlib.Path | None = None) -> str:
 def render_combined_memory(
     mem_dir: pathlib.Path, *, repo_dir: pathlib.Path | None = None
 ) -> str:
-    """Render a deterministic, cache-friendly combined USER + MEMORY markdown block.
+    """Render a deterministic, cache-friendly combined USER + MEMORY + RULES block.
 
-    ``USER.md`` / ``MEMORY.md`` that do not exist on disk yet fall back to the
-    built-in default templates, so ``--dry-run`` and ``--check`` render cleanly
-    on a fresh home without creating any files. When ``repo_dir`` is given (or
-    the rendered text contains a ``<wolfepack-path>`` token), placeholders and
-    legacy checkout literals are substituted via :func:`render_memory_paths`.
+    ``USER.md`` / ``MEMORY.md`` / ``RULES.md`` that do not exist on disk yet fall
+    back to the built-in default templates, so ``--dry-run`` and ``--check``
+    render cleanly on a fresh home without creating any files. When ``repo_dir``
+    is given (or the rendered text contains a ``<wolfepack-path>`` token),
+    placeholders and legacy checkout literals are substituted via
+    :func:`render_memory_paths`.
     """
     user_p = pathlib.Path(mem_dir) / "USER.md"
     mem_p = pathlib.Path(mem_dir) / "MEMORY.md"
+    rules_p = pathlib.Path(mem_dir) / "RULES.md"
     user_text = (
         _normalize_text(user_p.read_text(encoding="utf-8")).strip()
         if user_p.is_file()
@@ -530,10 +1014,15 @@ def render_combined_memory(
         if mem_p.is_file()
         else DEFAULT_MEMORY_TEMPLATE.strip()
     )
+    rules_text = (
+        _normalize_text(rules_p.read_text(encoding="utf-8")).strip()
+        if rules_p.is_file()
+        else DEFAULT_RULES_TEMPLATE.strip()
+    )
     sections = [
         _AUTO_HEADER,
         "",
-        "<!-- Managed by WolfePack memory_store. Edit ~/.wolfepack/memory/USER.md and MEMORY.md -->",
+        "<!-- Managed by WolfePack memory_store. Edit ~/.wolfepack/memory/USER.md, MEMORY.md, and RULES.md -->",
         "",
         "## User Profile (`USER.md`)",
         "",
@@ -542,6 +1031,10 @@ def render_combined_memory(
         "## Durable Memory (`MEMORY.md`)",
         "",
         mem_text or "_(empty)_",
+        "",
+        "## Standing Rules Ledger (`RULES.md`)",
+        "",
+        rules_text or "_(empty)_",
         "",
     ]
     text = "\n".join(sections)

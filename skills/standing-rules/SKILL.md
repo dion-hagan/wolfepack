@@ -1,0 +1,88 @@
+---
+name: standing-rules
+description: >-
+  Record, update, and remove the user's persistent standing rules and preferences in the
+  2-scope ledger: the user-local ~/.wolfepack/memory/RULES.md (default for every user and
+  repo) or repo-global WolfePack defaults in the wolfepack repo (maintainer/CEO opt-in
+  only). Load whenever a user sets, changes, removes, or asks to remember a standing
+  rule, formatting default, or workflow preference.
+---
+
+# Persistent Standing Rules Ledger (`standing-rules`)
+
+Capture the rules a user wants followed across sessions, keep them bounded and deduplicated, and route
+each one to the right scope. Two scopes exist; routing between them is explicit and never silent.
+
+## 1. When to load
+
+Trigger whenever a user **states, updates, removes, or asks you to remember** a standing rule,
+formatting default, or workflow preference — "always…", "never…", "from now on…", "remember that…",
+"stop doing…". Also load before fanning rules out to providers so the ledger stays bounded.
+
+## 2. Scope routing: user-local (default) vs repo-global (opt-in only)
+
+| | User-local (DEFAULT) | Repo-global default (OPT-IN ONLY) |
+| --- | --- | --- |
+| Where | `~/.wolfepack/memory/RULES.md` — git-ignored, never committed | `<wolfepack-path>/templates/antigravity-plugin-AGENTS.md` + any relevant `<wolfepack-path>/skills/` file |
+| Who | Every user, every repository | Only inside the `wolfepack` repo, and only when the maintainer/CEO explicitly opts in to make the rule a global default for every WolfePack user |
+| Reaches agents via | `python <wolfepack-path>/scripts/sync-memory.py` fans it out across Claude Code, Antigravity, and Codex; WolfeDen injects it compactly into the `[Session Context]` on shift rotation (`thread_rotation.py`) | `python <wolfepack-path>/scripts/sync-skills.py` (+ `--check`) fans the template and skills out to all providers |
+| Lifetime | Survives compaction and shift rotation | Versioned with the repo |
+
+- **Default to user-local.** Personal habits, machine facts, private app names, local paths, secrets,
+  and hardcoded timezones (e.g. PT) never go into repo-global defaults.
+- **Repo-global is opt-in.** If the scope is ambiguous while working in the `wolfepack` repo, ask the
+  maintainer/CEO before touching repo-global files.
+
+## 3. Bounded dated entries & deduplication
+
+One line per rule:
+
+```text
+- [YYYY-MM-DD] <concise rule>
+```
+
+Optionally lead with a topic so later edits replace it cleanly in place:
+
+```text
+- [YYYY-MM-DD] **Topic**: <concise rule>
+```
+
+Keep each entry <= 220 chars, keep active entries bounded (<= 25 entries, ~400-token default budget),
+and **deduplicate or replace** superseded rules instead of appending conflicting duplicates.
+
+### User-local: add / update / remove, then sync
+
+```bash
+python <wolfepack-path>/scripts/sync-memory.py --add-rule "**Topic**: Concise standing rule."
+python <wolfepack-path>/scripts/sync-memory.py --check
+```
+
+Replace a rule matched by topic, or remove one by topic:
+
+```bash
+python <wolfepack-path>/scripts/sync-memory.py --add-rule "**Topic**: Updated rule." --rule-match "Topic"
+python <wolfepack-path>/scripts/sync-memory.py --remove-rule "Topic"
+```
+
+Hand-edit `~/.wolfepack/memory/RULES.md`, then fan out to all providers:
+
+```bash
+python <wolfepack-path>/scripts/sync-memory.py
+python <wolfepack-path>/scripts/sync-memory.py --check
+```
+
+### Repo-global (maintainer/CEO opt-in only)
+
+Edit `<wolfepack-path>/templates/antigravity-plugin-AGENTS.md` (and any relevant skill), then fan out:
+
+```bash
+python <wolfepack-path>/scripts/sync-skills.py
+python <wolfepack-path>/scripts/sync-skills.py --check
+```
+
+## 4. Hygiene reminders
+
+- UTF-8 **without BOM**, LF line endings.
+- Use the `<wolfepack-path>` placeholder in committed docs — never a hardcoded checkout path.
+- Never read or write `.env`, secrets, or keys into rules; a path to a secret file is fine, the secret is not.
+- Only generalized, scrubbed rules become repo-global; everything personal stays in the git-ignored user-local store.

@@ -144,16 +144,21 @@ Applies to **ALL Alphas and Betas** across every provider/runtime (Claude Code, 
   Keep draining ready Beads in priority order (reusing idle named Betas via `/clear` with `cwd`)
   until both your unread inbox and ready Beads queue are cleared.
 
-## 10. WolfeDen Cards, Fleet Guardrails, Janitor & File Preview
+## 10. WolfeDen Cards, Global TZ Default, Fleet Guardrails, Janitor & File Preview
 
 Applies to **ALL agents** across every provider/runtime — details in the `wolfeden-cards-and-fleet`
 skill (`skills/wolfeden-cards-and-fleet/SKILL.md`):
 
+- **HTML report cards (default):** Alphas and Den Lead default to dark/light theme-safe ```html``` report
+  cards for structured tables, forecasts, audits, metrics, and status rollups — styled with WolfeDen's
+  injected CSS variables (`--bg`, `--surface`, `--text`, `--muted`, `--accent`, `--ok`, `--warn`, `--danger`)
+  so they stay dark/light-safe; inline ```svg``` blocks work too. Never load external CDN assets (CSP-blocked).
 - **Dispatch cards:** Propose cross-project or multi-Bead handoffs as a ```dispatch-card``` JSON block so the
   Human reviews live Den capacity and clicks **Dispatch Now** / **Queue to Inbox** / **Dismiss**.
-- **Theme-safe report cards:** Inline ```html``` / ```svg``` blocks render in WolfeDen — style them with the
-  injected CSS variables (`--bg`, `--surface`, `--text`, `--muted`, `--accent`, `--ok`, `--warn`, `--danger`)
-  so they stay dark/light-safe; never load external CDN assets (CSP-blocked).
+- **Global timezone default:** Never hardcode PT or any fixed timezone in WolfeDen code, UI, or global
+  defaults. Keep backend API timestamps strictly ISO-8601 UTC (`Z`), and format every UI timestamp, ETA,
+  and landing time in the user's browser local timezone via `Intl.DateTimeFormat` (with
+  `timeZoneName: 'short'`).
 - **Fleet guardrails:** Respect the `<= 4` concurrent `local-basalt` Pup cap (overflow spills to OpenRouter
   `qwen4`); inspect capacity via `/api/fleet/snapshot` and stateless `fleet_quote.v1` quotes from
   `/api/fleet/quote`. `/api/fleet/apply` and `PATCH /api/fleet/policy` are Tier-3 Human/CEO only — agents
@@ -161,6 +166,23 @@ skill (`skills/wolfeden-cards-and-fleet/SKILL.md`):
 - **Janitor & file preview:** Run workspace hygiene via `/api/janitor/status` and a dry-run
   `POST /api/janitor/run` (`{"dry_run": true}`); link local Markdown/code files with `file:///` URLs to open
   WolfeDen's read-only preview modal.
+
+## 11. Persistent Standing Rules Ledger (`standing-rules`)
+
+Applies to **ALL agents** across every provider/runtime — details in the `standing-rules` skill
+(`skills/standing-rules/SKILL.md`). Load that skill whenever a user sets, changes, removes, or asks to
+remember a standing rule or preference. Two scopes, routed explicitly:
+
+- **User-local (default for every user & repo):** personal standing rules and preferences live in the
+  git-ignored `~/.wolfepack/memory/RULES.md` as bounded dated entries (`- [YYYY-MM-DD] <concise rule>`);
+  deduplicate or replace superseded rules instead of appending conflicts, then fan out across Claude
+  Code, Antigravity, and Codex via `python <wolfepack-path>/scripts/sync-memory.py` (WolfeDen injects
+  them compactly into the `[Session Context]` on shift rotation).
+- **Repo-global default (opt-in only):** only when working in the `wolfepack` repo AND the
+  maintainer/CEO explicitly opts in to make a rule a repo-wide default for all users, update
+  `<wolfepack-path>/templates/antigravity-plugin-AGENTS.md` (and any relevant skill), then run
+  `python <wolfepack-path>/scripts/sync-skills.py` and `python <wolfepack-path>/scripts/sync-skills.py --check`.
+- Never commit personal habits, secrets, local paths, or private app references into repo-global defaults.
 
 ## Fast Escalation (No Wheel-Spinning)
 

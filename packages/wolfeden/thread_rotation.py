@@ -402,6 +402,7 @@ MERGE_QUEUE_CANDIDATES = (
 _CONTEXT_TAIL_LINES = 5
 _CONTEXT_TAIL_MAX_CHARS = 350
 _CONTEXT_ROLE_MAX_CHARS = 450
+_CONTEXT_RULES_MAX_CHARS = 550
 _CONTEXT_READ_MAX_BYTES = 16384
 
 # Fallback secret-file guard, used when ``permissions`` cannot be imported. Matches
@@ -508,6 +509,37 @@ def _read_role_summary(cwd_path):
         if lines:
             return _clip(" ".join(lines), _CONTEXT_ROLE_MAX_CHARS)
     return ""
+
+
+def _read_standing_rules_summary(memory_dir=None, *, max_chars=_CONTEXT_RULES_MAX_CHARS) -> str:
+    """Compact excerpt of the user-local standing rules ledger, or ``""``.
+
+    Blends ``RULES.md`` with the standing preferences in ``USER.md`` via
+    :func:`memory_store.extract_rules_excerpt_from_texts`. Both reads go through
+    :func:`_read_text_bounded`, which already refuses secret files (``.env``,
+    credentials, and symlinks to them) and caps the read size. Fail-open: a
+    missing directory, unreadable files or an unavailable module simply drop
+    the section.
+    """
+    try:
+        # Lazy: server.py imports this module, so we must not import it back at load.
+        import memory_store
+        if memory_dir is not None and str(memory_dir).strip():
+            mem_dir = pathlib.Path(str(memory_dir))
+        else:
+            mem_dir = memory_store.default_memory_dir()
+        if not mem_dir.is_dir():
+            return ""
+        rules_text = _read_text_bounded(mem_dir / "RULES.md")
+        user_text = _read_text_bounded(mem_dir / "USER.md")
+        if not rules_text.strip() and not user_text.strip():
+            return ""
+        excerpt = memory_store.extract_rules_excerpt_from_texts(
+            rules_text, user_text, max_chars=max_chars
+        )
+        return str(excerpt or "").strip()
+    except Exception:
+        return ""
 
 
 def _probe_unread_inbox_count(srv, project_id):
@@ -670,14 +702,18 @@ def build_session_start_context(
     unread_inbox_count=None,
     max_chars=SESSION_CONTEXT_MAX_CHARS,
     enabled=True,
+    memory_dir=None,
 ) -> str:
     """Small read-only snapshot of a shift's situation, for its first prompt.
 
     A fresh shift starts from a zero-token handoff brief, so a few facts are
-    re-injected: the repo's role summary, how much Project Inbox mail is waiting,
-    the PR bound to the retired shift, and the tail of the broadcast log and merge
-    queue. Every probe is wrapped, so this is fail-open: a missing file, an
-    unreadable config or a broken optional module simply drops that section.
+    re-injected: the repo's role summary, a compact excerpt of the user-local
+    standing rules ledger (``RULES.md`` plus standing preferences from
+    ``USER.md``, overridable via ``memory_dir``), how much Project Inbox mail is
+    waiting, the PR bound to the retired shift, and the tail of the broadcast log
+    and merge queue. Every probe is wrapped, so this is fail-open: a missing
+    file, an unreadable config or a broken optional module simply drops that
+    section.
 
     Returns ``""`` when injection is disabled or nothing could be gathered, and the
     body never exceeds ``max_chars`` (clamped to at least 120).
@@ -714,6 +750,13 @@ def build_session_start_context(
         role_summary = ""
     if role_summary:
         sections.append("Role (role.local.md): %s" % role_summary)
+
+    try:
+        rules_summary = _read_standing_rules_summary(memory_dir=memory_dir)
+    except Exception:
+        rules_summary = ""
+    if rules_summary:
+        sections.append("Standing Rules (User-Local):\n%s" % rules_summary)
 
     count = None
     if unread_inbox_count is not None:
