@@ -1,8 +1,10 @@
-"""WolfeDen Projects store (v2): group threads into projects, compute live spend & status.
+"""WolfeDen Projects store (v3): group threads into projects and Packs, compute live spend & status.
 
 Canonical per-project state lives in ``~/.wolfepack/projects/<project-id>/project.json``;
 ``~/.claude/wolfeden-projects.json`` stays the lightweight index plus the
-``thread_projects`` mapping. Legacy v1 index records migrate lazily on first load.
+``thread_projects`` mapping. Legacy v1/v2 records migrate lazily on first load:
+every project gains a ``packs`` list (v3) whose primary Pack mirrors the
+top-level seat and model-stack fields.
 
 An optional, strictly limited in-repo override (``<root_cwd>/.wolfepack/project.json``
 or ``project.yaml``) may supply team-shareable fields only; it can never widen the
@@ -15,6 +17,7 @@ import json
 import os
 import pathlib
 import re
+import shutil
 import tempfile
 import threading
 import uuid
@@ -27,13 +30,16 @@ _DEFAULT_PROJECTS_PATH = PROJECTS_PATH
 _DEFAULT_PROJECTS_DIR = PROJECTS_DIR
 _DEFAULT_DEN_LEAD_PATH = DEN_LEAD_PATH
 
-PROJECT_SCHEMA_VERSION = 2
+PROJECT_SCHEMA_VERSION = 3
 DEN_LEAD_SCHEMA_VERSION = 1
 VALID_DIRECT_WAKE_POLICIES = ("only_when_no_live_lead", "never")
 RESERVED_PROJECT_SLUGS = frozenset({"den"})
 VALID_PROJECT_STATUSES = ("active", "paused", "completed", "archived")
 VALID_ISOLATION_MODES = ("write_fenced", "strict", "advisory")
 VALID_EXTRA_DIR_MODES = ("ro", "rw")
+VALID_PACK_STATES = ("active", "standby", "draining", "paused", "quota_exhausted")
+VALID_PACK_MODES = ("single", "failover", "simultaneous")
+VALID_PACK_ROUTING = ("priority_or_label", "priority", "label", "round_robin")
 VALID_PERMISSION_DELEGATION_MODES = ("beta_delegated", "alpha_auto", "human_only")
 VALID_PERMISSION_PRESETS = (
     "git-local",
@@ -57,6 +63,12 @@ DEFAULT_BRIDGE_POLICY = {
     "max_dispatch_hops": 2,
     "dispatch_cooldown_sec": 30,
     "allow_beta_council_consults": False,
+}
+DEFAULT_PACK_POLICY = {
+    "mode": "single",
+    "auto_failover": False,
+    "failover_quota_pct": 90,
+    "routing": "priority_or_label",
 }
 DEFAULT_PROJECT_COLORS = (
     "#e89c52",
@@ -93,10 +105,20 @@ _SAFE_PROJECT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 _HANDLE_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,23}$")
 _STACK_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$")
+_PACK_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
 _UNSET = object()
 
 _PROJECTS_LOCK = threading.RLock()
+
+
+class PackDeleteBlockedError(ValueError):
+    """Raised when a pack cannot be deleted (last pack or has running threads)."""
+
+    def __init__(self, message: str, *, code: str = "pack_delete_blocked", running_thread_ids=None):
+        super().__init__(message)
+        self.code = code
+        self.running_thread_ids = list(running_thread_ids or [])
 
 
 def _now_iso() -> str:
@@ -250,8 +272,20 @@ def update_den_lead(payload, *, path=None, projects_dir=None, den_lead_path=None
                 state["thread_projects"].pop(new_tid, None)
                 state_dirty = True
             for proj in state["projects"]:
+                proj_changed = False
                 if str(proj.get("lead_thread_id") or "").strip() == new_tid:
                     proj["lead_thread_id"] = None
+                    proj_changed = True
+                for pack in proj.get("packs") or []:
+                    if isinstance(pack, dict) and str(pack.get("lead_thread_id") or "").strip() == new_tid:
+                        pack["lead_thread_id"] = None
+                        proj_changed = True
+                tp_packs = proj.get("thread_packs")
+                if isinstance(tp_packs, dict) and new_tid in tp_packs:
+                    tp_packs.pop(new_tid, None)
+                    proj_changed = True
+                if proj_changed:
+                    _sync_project_pack_mirrors(proj)
                     proj["updated_at"] = now
                     changed_projects.append(proj)
                     state_dirty = True
@@ -656,10 +690,225 @@ def _normalize_pending_proposal(val):
     return copy.deepcopy(val)
 
 
+def _clean_pack_id(val) -> str:
+    text = str(val or "").strip()
+    if not text or not _PACK_ID_RE.match(text):
+        return ""
+    return text
+
+
+def _normalize_pack_state(val, *, strict=False) -> str:
+    text = str(val or "active").strip().lower()
+    if text in VALID_PACK_STATES:
+        return text
+    if strict:
+        raise ValueError(f"Invalid pack state '{val}'; expected one of {VALID_PACK_STATES}")
+    return "active"
+
+
+def _normalize_pack_policy(val, *, strict=False, pack_count=1) -> dict:
+    """Coerce a pack routing policy; a single-pack project always runs ``single``."""
+    if val is None:
+        val = {}
+    if not isinstance(val, dict):
+        if strict:
+            raise ValueError("pack_policy must be a JSON object")
+        val = {}
+    mode = str(val.get("mode") or DEFAULT_PACK_POLICY["mode"]).strip().lower()
+    if mode not in VALID_PACK_MODES:
+        if strict:
+            raise ValueError(f"Invalid pack_policy mode '{mode}'; expected one of {VALID_PACK_MODES}")
+        mode = DEFAULT_PACK_POLICY["mode"]
+    if pack_count <= 1:
+        # Failover/simultaneous routing is meaningless with a single Pack.
+        mode = "single"
+    routing = str(val.get("routing") or DEFAULT_PACK_POLICY["routing"]).strip().lower()
+    if routing not in VALID_PACK_ROUTING:
+        if strict:
+            raise ValueError(f"Invalid pack_policy routing '{routing}'; expected one of {VALID_PACK_ROUTING}")
+        routing = DEFAULT_PACK_POLICY["routing"]
+    return {
+        "mode": mode,
+        "auto_failover": _coerce_bool(
+            val.get("auto_failover", DEFAULT_PACK_POLICY["auto_failover"]),
+            DEFAULT_PACK_POLICY["auto_failover"],
+        ),
+        "failover_quota_pct": _coerce_int(
+            val.get("failover_quota_pct", DEFAULT_PACK_POLICY["failover_quota_pct"]),
+            DEFAULT_PACK_POLICY["failover_quota_pct"],
+            50,
+            100,
+        ),
+        "routing": routing,
+    }
+
+
+def _normalize_label_affinity(val, *, strict=False) -> list:
+    """Coerce label-affinity input (list/tuple/comma string) to unique lowercase tokens (max 32)."""
+    if val is None:
+        items = []
+    elif isinstance(val, str):
+        items = val.split(",")
+    elif isinstance(val, (list, tuple, set, frozenset)):
+        items = list(val)
+    else:
+        if strict:
+            raise ValueError("label_affinity must be a list of strings or a comma-separated string")
+        items = []
+    tokens: list = []
+    for item in items:
+        token = str(item or "").strip().lower()
+        if not token or token in tokens:
+            continue
+        tokens.append(token[:64])
+        if len(tokens) >= 32:
+            break
+    return tokens
+
+
+def _normalize_legacy_slugs(val, *, exclude_slug="") -> list:
+    """Coerce legacy slug aliases (list/tuple/comma string) to unique normalized slugs."""
+    if val is None:
+        items = []
+    elif isinstance(val, str):
+        items = val.split(",")
+    elif isinstance(val, (list, tuple, set, frozenset)):
+        items = list(val)
+    else:
+        items = []
+    exclude = str(exclude_slug or "").strip().lower()
+    slugs: list = []
+    for item in items:
+        slug = _normalize_explicit_slug(item)
+        if not slug or slug in RESERVED_PROJECT_SLUGS or slug == exclude or slug in slugs:
+            continue
+        slugs.append(slug)
+        if len(slugs) >= 32:
+            break
+    return slugs
+
+
+def _normalize_pack_record(
+    raw, *, idx=0, strict=False, used_pack_ids=None, used_pack_slugs=None, fallback_color=None
+):
+    """Coerce a raw Pack dict into the canonical v3 shape.
+
+    ``used_pack_ids`` (a mutable set) and ``used_pack_slugs`` (a mutable list)
+    receive the resolved id/slug so sibling Packs are deduped against them.
+    """
+    if not isinstance(raw, dict):
+        if strict:
+            raise ValueError("pack must be a JSON object")
+        return None
+
+    name = _clean_str(raw.get("name") or "", 80)
+    stack_id = _normalize_model_stack_id(raw.get("model_stack_id"), strict=strict)
+    raw_slug = raw.get("slug")
+    explicit_slug = ""
+    if raw_slug is not None and str(raw_slug).strip():
+        explicit_slug = _normalize_explicit_slug(raw_slug)
+        if not explicit_slug and strict:
+            raise ValueError(f"Invalid pack slug '{raw_slug}'")
+    slug_base = explicit_slug or _slugify(name or stack_id, f"pack-{idx + 1}")
+    if used_pack_slugs is not None:
+        slug = _unique_slug(slug_base, used_pack_slugs)
+        used_pack_slugs.append(slug)
+    else:
+        slug = slug_base
+
+    pack_id = _clean_pack_id(raw.get("id"))
+    if pack_id and strict and used_pack_ids is not None and pack_id in used_pack_ids:
+        raise ValueError(f"Pack id already exists: {pack_id}")
+    if not pack_id:
+        pack_id = f"pack_{slug}"
+    if used_pack_ids is not None:
+        n = 2
+        while pack_id in used_pack_ids:
+            suffix = f"-{n}"
+            pack_id = f"pack_{slug[: max(1, 64 - len(suffix))]}{suffix}"
+            n += 1
+        used_pack_ids.add(pack_id)
+
+    if fallback_color:
+        color = _normalize_color(raw.get("color"), fallback_color)
+    else:
+        color = _normalize_color(raw.get("color"))
+    return {
+        "id": pack_id,
+        "slug": slug,
+        "name": name or slug,
+        "color": color,
+        "model_stack_id": stack_id,
+        "lead_alpha_handle": _normalize_handle(raw.get("lead_alpha_handle"), strict=strict),
+        "lead_thread_id": _clean_str(raw.get("lead_thread_id") or "", 240) or None,
+        "state": _normalize_pack_state(raw.get("state"), strict=strict),
+        "priority": _coerce_int(raw.get("priority"), idx + 1, 1, 99),
+        "concurrency_cap": _coerce_int(raw.get("concurrency_cap"), 3, 1, 50),
+        "label_affinity": _normalize_label_affinity(raw.get("label_affinity"), strict=strict),
+        "legacy_slugs": _normalize_legacy_slugs(raw.get("legacy_slugs")),
+    }
+
+
+def _select_primary_pack(packs, primary_pack_id=None):
+    """Pick the Pack that owns the project's top-level mirrors.
+
+    Preference: the explicit ``primary_pack_id`` while it is ``active``, then the
+    lowest-priority ``active`` Pack, then the explicit id regardless of state,
+    then finally the lowest-priority Pack.
+    """
+    if not isinstance(packs, list) or not packs:
+        return None
+
+    def _rank(entry):
+        idx, pack = entry
+        try:
+            prio = int(pack.get("priority"))
+        except (TypeError, ValueError):
+            prio = 99
+        return (prio, idx)
+
+    if primary_pack_id:
+        for idx, pack in enumerate(packs):
+            if pack.get("id") == primary_pack_id and pack.get("state") == "active":
+                return pack
+    active = [entry for entry in enumerate(packs) if entry[1].get("state") == "active"]
+    if active:
+        return min(active, key=_rank)[1]
+    if primary_pack_id:
+        for pack in packs:
+            if pack.get("id") == primary_pack_id:
+                return pack
+    return min(enumerate(packs), key=_rank)[1]
+
+
+def _sync_project_pack_mirrors(project: dict) -> dict:
+    """Mirror the primary Pack's seat/stack onto the project's top-level fields.
+
+    Also (re)mmaps each Pack's ``lead_thread_id`` in ``thread_packs`` so live
+    sessions can be attributed to the Pack that leads them.
+    """
+    packs = project.get("packs") or []
+    primary = _select_primary_pack(packs, project.get("primary_pack_id"))
+    if primary is None:
+        return project
+    project["primary_pack_id"] = primary.get("id")
+    project["model_stack_id"] = primary.get("model_stack_id") or DEFAULT_MODEL_STACK_ID
+    project["lead_alpha_handle"] = primary.get("lead_alpha_handle")
+    project["lead_thread_id"] = primary.get("lead_thread_id")
+    thread_packs = project.get("thread_packs")
+    if not isinstance(thread_packs, dict):
+        thread_packs = {}
+    for pack in packs:
+        if pack.get("lead_thread_id"):
+            thread_packs[pack["lead_thread_id"]] = pack["id"]
+    project["thread_packs"] = thread_packs
+    return project
+
+
 def _normalize_project_record(
     item, *, idx=0, strict=False, used_slugs=None, palette_default=None, auto_detect_presets=False
 ):
-    """Coerce a raw project dict into the canonical v2 shape.
+    """Coerce a raw project dict into the canonical v3 shape (with Packs).
 
     ``strict=True`` raises ``ValueError`` on invalid user input; ``strict=False``
     coerces whatever is on disk into a usable record. ``auto_detect_presets=True``
@@ -745,7 +994,66 @@ def _normalize_project_record(
     else:
         slug = slug_base
 
-    return {
+    # v3 Packs: every project owns at least one Pack. A v1/v2 record (or a
+    # create without an explicit ``packs`` list) synthesizes one default active
+    # Pack from the legacy top-level seat fields, so the mirrors and pack
+    # resolution keep working with no data loss.
+    raw_packs = item.get("packs")
+    packs: list = []
+    if isinstance(raw_packs, list) and raw_packs:
+        used_pack_ids: set = set()
+        used_pack_slugs: list = []
+        for p_idx, raw_pack in enumerate(raw_packs):
+            pack = _normalize_pack_record(
+                raw_pack,
+                idx=p_idx,
+                strict=strict,
+                used_pack_ids=used_pack_ids,
+                used_pack_slugs=used_pack_slugs,
+                fallback_color=fallback_color,
+            )
+            if pack is None:
+                continue
+            packs.append(pack)
+    if not packs:
+        stack_slug = _slugify(model_stack_id, "default")
+        default_pack_id = f"pack_{stack_slug}"
+        if len(default_pack_id) > 64:
+            default_pack_id = f"pack_{stack_slug[: 64 - len('pack_')]}"
+        packs.append(
+            {
+                "id": default_pack_id,
+                "slug": stack_slug,
+                "name": model_stack_id.replace("-", " ").replace("_", " ").title() or "Default",
+                "color": color,
+                "model_stack_id": model_stack_id,
+                "lead_alpha_handle": lead_alpha_handle,
+                "lead_thread_id": lead_thread_id,
+                "state": "active",
+                "priority": 1,
+                "concurrency_cap": 3,
+                "label_affinity": [],
+                "legacy_slugs": [],
+            }
+        )
+
+    pack_ids = {p["id"] for p in packs}
+    raw_thread_packs = item.get("thread_packs")
+    thread_packs: dict = {}
+    if isinstance(raw_thread_packs, dict):
+        for tid, mapped_pack in raw_thread_packs.items():
+            clean_tid = _clean_str(tid, 240)
+            clean_pack_id = _clean_pack_id(mapped_pack)
+            if clean_tid and clean_pack_id in pack_ids:
+                thread_packs[clean_tid] = clean_pack_id
+
+    legacy_slug_aliases = _normalize_legacy_slugs(item.get("legacy_slug_aliases"), exclude_slug=slug)
+    pack_policy = _normalize_pack_policy(item.get("pack_policy"), strict=strict, pack_count=len(packs))
+    primary_pack_id = _clean_pack_id(item.get("primary_pack_id")) or None
+    if primary_pack_id not in pack_ids:
+        primary_pack_id = None
+
+    record = {
         "version": PROJECT_SCHEMA_VERSION,
         "id": pid,
         "slug": slug,
@@ -766,9 +1074,15 @@ def _normalize_project_record(
         "ops_health_hosts": ops_health_hosts,
         "bridge_policy": bridge_policy,
         "permission_delegation": permission_delegation,
+        "packs": packs,
+        "pack_policy": pack_policy,
+        "primary_pack_id": primary_pack_id,
+        "legacy_slug_aliases": legacy_slug_aliases,
+        "thread_packs": thread_packs,
         "created_at": created_at,
         "updated_at": updated_at,
     }
+    return _sync_project_pack_mirrors(record)
 
 
 def _normalize_state(raw) -> dict:
@@ -836,7 +1150,7 @@ def _load_unlocked(index_path: pathlib.Path, pdir: pathlib.Path) -> dict:
                     manifest, idx=idx, strict=False, used_slugs=used_slugs
                 )
         if record is None:
-            # Legacy v1 index record: lazily migrate to v2 and seed its manifest.
+            # Legacy v1/v2 index record: lazily migrate to the current schema and seed its manifest.
             record = _normalize_project_record(item, idx=idx, strict=False, used_slugs=used_slugs)
             if record is not None:
                 _atomic_write_json(manifest_path, record)
@@ -987,6 +1301,21 @@ def update_project(project_id, payload, path=None, projects_dir=None) -> tuple[d
         if "lead_thread_id" in payload and not _clean_str(payload.get("lead_thread_id"), 240):
             merged["lead_thread_id"] = None
 
+        # v3: when a legacy top-level seat field is patched without an explicit
+        # ``packs`` payload, keep the primary Pack in step so the Pack record
+        # and the mirrors cannot drift apart.
+        if "packs" not in payload and any(
+            key in payload for key in ("model_stack_id", "lead_alpha_handle", "lead_thread_id")
+        ):
+            primary = _select_primary_pack(merged.get("packs") or [], merged.get("primary_pack_id"))
+            if primary is not None:
+                if "model_stack_id" in payload:
+                    primary["model_stack_id"] = merged.get("model_stack_id")
+                if "lead_alpha_handle" in payload:
+                    primary["lead_alpha_handle"] = merged.get("lead_alpha_handle")
+                if "lead_thread_id" in payload:
+                    primary["lead_thread_id"] = merged.get("lead_thread_id")
+
         # Slug handling: capture the old name/slug BEFORE merging payload so a
         # rename can auto-regenerate a default-derived slug while a custom slug
         # survives renames untouched. An explicit slug edit is normalized here
@@ -1033,6 +1362,10 @@ def update_project(project_id, payload, path=None, projects_dir=None) -> tuple[d
             palette_default=proj.get("color"),
         )
 
+        for pack in updated.get("packs") or []:
+            pack_thread = pack.get("lead_thread_id")
+            if pack_thread:
+                state["thread_projects"][pack_thread] = pid
         new_thread = updated.get("lead_thread_id")
         if new_thread:
             state["thread_projects"][new_thread] = pid
@@ -1072,8 +1405,836 @@ def delete_project(project_id, path=None, projects_dir=None) -> tuple[dict, dict
         return copy.deepcopy(removed), copy.deepcopy(state)
 
 
-def assign_thread_project(thread_id, project_id, path=None, projects_dir=None) -> dict:
-    """Assign (or clear when project_id is empty/None) a thread's project."""
+# ---------------------------------------------------------------------------
+# Pack CRUD, failover & zero-loss consolidation
+# ---------------------------------------------------------------------------
+
+_PACK_EDITABLE_FIELDS = (
+    "name",
+    "slug",
+    "color",
+    "model_stack_id",
+    "lead_alpha_handle",
+    "lead_thread_id",
+    "state",
+    "priority",
+    "concurrency_cap",
+    "label_affinity",
+    "legacy_slugs",
+)
+
+
+def add_project_pack(project_id, payload, *, path=None, projects_dir=None) -> tuple[dict, dict, dict]:
+    """Add a Pack to an existing project and return (new_pack, project, full_state).
+
+    Adding a second Pack lifts a ``single`` pack policy to ``simultaneous``
+    (two or more active Packs) or ``failover`` (otherwise).
+    """
+    pid = _clean_project_id(project_id)
+    if not pid:
+        raise LookupError("Project not found")
+    if not isinstance(payload, dict):
+        raise ValueError("payload must be a JSON object")
+
+    target = _resolve_path(path)
+    pdir = _resolve_projects_dir(projects_dir, target)
+    now = _now_iso()
+    with _PROJECTS_LOCK:
+        state = _load_unlocked(target, pdir)
+        proj = next((p for p in state["projects"] if p["id"] == pid), None)
+        if proj is None:
+            raise LookupError(f"Project not found: {pid}")
+
+        packs = proj.get("packs")
+        if not isinstance(packs, list):
+            packs = []
+            proj["packs"] = packs
+        used_pack_ids = {p["id"] for p in packs}
+        used_pack_slugs = [p["slug"] for p in packs]
+
+        raw_slug = payload.get("slug")
+        if raw_slug is not None and str(raw_slug).strip():
+            probe = _normalize_explicit_slug(raw_slug)
+            if probe and any(str(p.get("slug") or "").lower() == probe for p in packs):
+                raise ValueError(f"Pack slug already exists: {probe}")
+
+        new_pack = _normalize_pack_record(
+            payload,
+            idx=len(packs),
+            strict=True,
+            used_pack_ids=used_pack_ids,
+            used_pack_slugs=used_pack_slugs,
+            fallback_color=proj.get("color"),
+        )
+        if new_pack is None:
+            raise ValueError("pack must be a JSON object")
+        packs.append(new_pack)
+
+        policy = proj.get("pack_policy")
+        if not isinstance(policy, dict):
+            policy = dict(DEFAULT_PACK_POLICY)
+            proj["pack_policy"] = policy
+        if policy.get("mode") == "single" and len(packs) >= 2:
+            active_count = sum(1 for p in packs if p.get("state") == "active")
+            policy["mode"] = "simultaneous" if active_count >= 2 else "failover"
+
+        if new_pack.get("lead_thread_id"):
+            tid = new_pack["lead_thread_id"]
+            state["thread_projects"][tid] = pid
+            thread_packs = proj.get("thread_packs")
+            if not isinstance(thread_packs, dict):
+                thread_packs = {}
+            thread_packs[tid] = new_pack["id"]
+            proj["thread_packs"] = thread_packs
+
+        _sync_project_pack_mirrors(proj)
+        proj["updated_at"] = now
+        _persist(target, pdir, proj, state)
+        return copy.deepcopy(new_pack), copy.deepcopy(proj), copy.deepcopy(state)
+
+
+def update_project_pack(project_id, pack_id, payload, *, path=None, projects_dir=None) -> tuple[dict, dict, dict]:
+    """Update one Pack of an existing project and return (pack, project, full_state).
+
+    The Pack ``id`` is immutable; the lookup accepts an exact id, a
+    case-insensitive slug, or a legacy slug. ``make_primary: true`` also
+    repoints the project's ``primary_pack_id`` at the updated Pack.
+    """
+    pid = _clean_project_id(project_id)
+    if not pid:
+        raise LookupError("Project not found")
+    if not isinstance(payload, dict):
+        raise ValueError("payload must be a JSON object")
+    ref = str(pack_id or "").strip().lstrip("#").strip()
+    if not ref:
+        raise ValueError("pack_id is required")
+
+    target = _resolve_path(path)
+    pdir = _resolve_projects_dir(projects_dir, target)
+    now = _now_iso()
+    with _PROJECTS_LOCK:
+        state = _load_unlocked(target, pdir)
+        proj = next((p for p in state["projects"] if p["id"] == pid), None)
+        if proj is None:
+            raise LookupError(f"Project not found: {pid}")
+        existing = get_project_pack(proj, ref)
+        if existing is None:
+            raise LookupError(f"Pack not found: {ref}")
+        idx = next(i for i, p in enumerate(proj["packs"]) if p["id"] == existing["id"])
+
+        merged = copy.deepcopy(existing)
+        for key in _PACK_EDITABLE_FIELDS:
+            if key in payload:
+                merged[key] = payload[key]
+        # An explicit ``lead_thread_id`` of ``None``/blank clears the seat
+        # binding; omitting the key preserves the old binding.
+        if "lead_thread_id" in payload and not _clean_str(payload.get("lead_thread_id"), 240):
+            merged["lead_thread_id"] = None
+        # The Pack id is immutable regardless of what the payload carries.
+        merged["id"] = existing["id"]
+
+        others = [p for i, p in enumerate(proj["packs"]) if i != idx]
+        used_pack_ids = {p["id"] for p in others}
+        used_pack_slugs = [p["slug"] for p in others]
+        raw_slug = payload.get("slug")
+        if raw_slug is not None and str(raw_slug).strip():
+            probe = _normalize_explicit_slug(raw_slug)
+            if probe and any(str(p.get("slug") or "").lower() == probe for p in others):
+                raise ValueError(f"Pack slug already exists: {probe}")
+        updated_pack = _normalize_pack_record(
+            merged,
+            idx=idx,
+            strict=True,
+            used_pack_ids=used_pack_ids,
+            used_pack_slugs=used_pack_slugs,
+            fallback_color=proj.get("color"),
+        )
+        if updated_pack is None:
+            raise ValueError("pack must be a JSON object")
+        updated_pack["id"] = existing["id"]
+        proj["packs"][idx] = updated_pack
+
+        if _coerce_bool(payload.get("make_primary"), False):
+            proj["primary_pack_id"] = updated_pack["id"]
+
+        if updated_pack.get("lead_thread_id"):
+            tid = updated_pack["lead_thread_id"]
+            state["thread_projects"][tid] = pid
+            thread_packs = proj.get("thread_packs")
+            if not isinstance(thread_packs, dict):
+                thread_packs = {}
+            thread_packs[tid] = updated_pack["id"]
+            proj["thread_packs"] = thread_packs
+
+        _sync_project_pack_mirrors(proj)
+        proj["updated_at"] = now
+        _persist(target, pdir, proj, state)
+        return copy.deepcopy(updated_pack), copy.deepcopy(proj), copy.deepcopy(state)
+
+
+def delete_project_pack(
+    project_id,
+    pack_id,
+    *,
+    force=False,
+    reassign_to_pack_id=None,
+    active_running_thread_ids=None,
+    path=None,
+    projects_dir=None,
+) -> tuple[dict, dict, dict]:
+    """Delete one Pack of an existing project and return (removed_pack, project, full_state).
+
+    The last Pack of a project can never be deleted (``PackDeleteBlockedError``
+    ``code="last_pack"``). Deleting a Pack that still leads active running
+    threads is blocked too (``code="pack_has_running_threads"``) unless the
+    caller forces the delete or reassigns the threads to another Pack.
+    """
+    pid = _clean_project_id(project_id)
+    if not pid:
+        raise LookupError("Project not found")
+    ref = str(pack_id or "").strip().lstrip("#").strip()
+    if not ref:
+        raise ValueError("pack_id is required")
+
+    target = _resolve_path(path)
+    pdir = _resolve_projects_dir(projects_dir, target)
+    now = _now_iso()
+    with _PROJECTS_LOCK:
+        state = _load_unlocked(target, pdir)
+        proj = next((p for p in state["projects"] if p["id"] == pid), None)
+        if proj is None:
+            raise LookupError(f"Project not found: {pid}")
+        removed_pack = get_project_pack(proj, ref)
+        if removed_pack is None:
+            raise LookupError(f"Pack not found: {ref}")
+
+        packs = proj.get("packs") or []
+        if len(packs) <= 1:
+            raise PackDeleteBlockedError("Cannot delete the last pack of a project", code="last_pack")
+
+        thread_packs = proj.get("thread_packs")
+        if not isinstance(thread_packs, dict):
+            thread_packs = {}
+        pack_tids = {tid for tid, mapped in thread_packs.items() if mapped == removed_pack["id"]}
+        lead_tid = str(removed_pack.get("lead_thread_id") or "").strip()
+        if lead_tid:
+            pack_tids.add(lead_tid)
+        running = {str(x).strip() for x in (active_running_thread_ids or ()) if str(x or "").strip()}
+        running_overlap = sorted(pack_tids & running)
+        if running_overlap and not force and not reassign_to_pack_id:
+            raise PackDeleteBlockedError(
+                f"Pack '{removed_pack['id']}' has {len(running_overlap)} active running thread(s)",
+                code="pack_has_running_threads",
+                running_thread_ids=running_overlap,
+            )
+
+        remaining = [p for p in packs if p["id"] != removed_pack["id"]]
+        if reassign_to_pack_id:
+            target_pack = get_project_pack({"packs": remaining}, reassign_to_pack_id)
+            if target_pack is None:
+                raise LookupError(f"Pack not found: {reassign_to_pack_id}")
+            for tid in pack_tids:
+                if thread_packs.get(tid) == removed_pack["id"]:
+                    thread_packs[tid] = target_pack["id"]
+        elif force:
+            fallback = _select_primary_pack(remaining, proj.get("primary_pack_id"))
+            fallback_id = fallback.get("id") if fallback else None
+            for tid in pack_tids:
+                if fallback_id and thread_packs.get(tid) == removed_pack["id"]:
+                    thread_packs[tid] = fallback_id
+        else:
+            for tid in pack_tids:
+                if thread_packs.get(tid) == removed_pack["id"]:
+                    thread_packs.pop(tid, None)
+        proj["thread_packs"] = thread_packs
+
+        proj["packs"] = remaining
+        if proj.get("primary_pack_id") == removed_pack["id"]:
+            proj["primary_pack_id"] = None
+
+        _sync_project_pack_mirrors(proj)
+        proj["updated_at"] = now
+        _persist(target, pdir, proj, state)
+        return copy.deepcopy(removed_pack), copy.deepcopy(proj), copy.deepcopy(state)
+
+
+def _pack_events_path(pdir: pathlib.Path, pid: str) -> pathlib.Path:
+    return pathlib.Path(pdir) / pid / "pack-events.jsonl"
+
+
+def failover_project_pack(
+    project_id,
+    target_pack_id,
+    *,
+    reason="",
+    drain_current_state="draining",
+    actor="",
+    path=None,
+    projects_dir=None,
+) -> tuple[dict, dict, dict]:
+    """Fail a project over to ``target_pack_id`` and return (event, project, full_state).
+
+    The target Pack becomes ``active`` and the project's primary; every other
+    active Pack (and the previous primary) moves to ``drain_current_state``
+    unless it is already ``paused``/``quota_exhausted``. Each failover appends
+    one audit event to ``<pdir>/<pid>/pack-events.jsonl``.
+    """
+    pid = _clean_project_id(project_id)
+    if not pid:
+        raise LookupError("Project not found")
+    ref = str(target_pack_id or "").strip().lstrip("#").strip()
+    if not ref:
+        raise ValueError("target_pack_id is required")
+    drain_state = str(drain_current_state or "draining").strip().lower()
+    if drain_state not in ("draining", "standby", "paused", "quota_exhausted"):
+        raise ValueError(
+            f"Invalid drain_current_state '{drain_current_state}'; "
+            "expected one of ('draining', 'standby', 'paused', 'quota_exhausted')"
+        )
+
+    target = _resolve_path(path)
+    pdir = _resolve_projects_dir(projects_dir, target)
+    now = _now_iso()
+    with _PROJECTS_LOCK:
+        state = _load_unlocked(target, pdir)
+        proj = next((p for p in state["projects"] if p["id"] == pid), None)
+        if proj is None:
+            raise LookupError(f"Project not found: {pid}")
+        target_pack = get_project_pack(proj, ref)
+        if target_pack is None:
+            raise LookupError(f"Pack not found: {ref}")
+
+        from_pack_id = proj.get("primary_pack_id")
+        for p in proj["packs"]:
+            if p["id"] == target_pack["id"]:
+                p["state"] = "active"
+            elif p.get("state") == "active" or p["id"] == from_pack_id:
+                if p.get("state") not in ("paused", "quota_exhausted") or p["id"] == from_pack_id:
+                    p["state"] = drain_state
+        proj["primary_pack_id"] = target_pack["id"]
+
+        _sync_project_pack_mirrors(proj)
+        proj["updated_at"] = now
+        _persist(target, pdir, proj, state)
+
+        event = {
+            "id": "evt_" + uuid.uuid4().hex[:8],
+            "event": "pack_failover",
+            "project_id": pid,
+            "from_pack_id": from_pack_id,
+            "to_pack_id": target_pack["id"],
+            "to_pack_slug": target_pack.get("slug"),
+            "to_lead_alpha_handle": target_pack.get("lead_alpha_handle"),
+            "to_lead_thread_id": target_pack.get("lead_thread_id"),
+            "drain_current_state": drain_state,
+            "reason": _clean_str(reason, 400),
+            "actor": _clean_str(actor, 120),
+            "timestamp": now,
+        }
+        log_path = _pack_events_path(pdir, pid)
+        # Generic JSONL reader shared with the fence-event log.
+        previous = _read_fence_events_unlocked(log_path)
+        _atomic_write_jsonl(log_path, previous + [event])
+        return copy.deepcopy(event), copy.deepcopy(proj), copy.deepcopy(state)
+
+
+def list_pack_events(project_id, *, limit=50, path=None, projects_dir=None) -> list[dict]:
+    """List a project's pack audit events newest-first, capped at ``limit``."""
+    pid = _clean_project_id(project_id)
+    if not pid:
+        raise LookupError("Project not found")
+    pdir = _resolve_projects_dir(projects_dir, _resolve_path(path))
+    log_path = _pack_events_path(pdir, pid)
+    with _PROJECTS_LOCK:
+        state = load_projects_state(path=path, projects_dir=pdir)
+        if not any(p["id"] == pid for p in state["projects"]):
+            raise LookupError(f"Project not found: {pid}")
+        events = _read_fence_events_unlocked(log_path)
+    limit = _coerce_int(limit, 50, 1, 500)
+    return list(reversed(events))[:limit]
+
+
+def merge_projects(
+    target_project_id,
+    source_project_ids,
+    *,
+    pack_assignments=None,
+    dry_run=False,
+    pack_policy_mode=None,
+    path=None,
+    projects_dir=None,
+) -> dict:
+    """Zero-loss consolidation: fold every source project into ``target_project_id``.
+
+    Each source Pack becomes a Pack of the target (the source's primary Pack
+    first, optionally renamed or re-stated through ``pack_assignments``), every
+    thread of a source is remapped onto the target, and the sidecar stores
+    (beads links, permission rules/audit, inbox messages, project memory) are
+    unioned rather than replaced. With ``dry_run=True`` nothing is written and
+    a ``preview`` of the merged project plus per-store counters is returned.
+
+    A real merge writes an atomic pre-merge backup under
+    ``<pdir>/_merge_backups/``, persists the merged target, re-reads the
+    manifest and the index to verify every folded Pack, alias and thread
+    mapping landed, and only then archives each source directory under
+    ``<pdir>/_archived_merged/``. A failed verification raises ``RuntimeError``
+    and leaves the source directories in place.
+    """
+    target_pid = _clean_project_id(target_project_id)
+    if not target_pid:
+        raise LookupError("Project not found")
+    if not isinstance(source_project_ids, (list, tuple)):
+        raise ValueError("source_project_ids must be a non-empty list of project ids")
+    source_ids: list = []
+    for item in source_project_ids:
+        sid = _clean_project_id(item)
+        if not sid:
+            raise ValueError(f"Invalid source project id: {item!r}")
+        if sid not in source_ids:
+            source_ids.append(sid)
+    if not source_ids:
+        raise ValueError("source_project_ids must be a non-empty list of project ids")
+    if target_pid in source_ids:
+        raise ValueError("Target project cannot also be a source project")
+    pack_assignments = pack_assignments if isinstance(pack_assignments, dict) else {}
+    policy_mode = None
+    if pack_policy_mode is not None:
+        policy_mode = str(pack_policy_mode).strip().lower()
+        if policy_mode not in VALID_PACK_MODES:
+            raise ValueError(f"Invalid pack_policy_mode '{pack_policy_mode}'; expected one of {VALID_PACK_MODES}")
+
+    target = _resolve_path(path)
+    pdir = _resolve_projects_dir(projects_dir, target)
+    now = _now_iso()
+    with _PROJECTS_LOCK:
+        state = _load_unlocked(target, pdir)
+        by_id = {p["id"]: p for p in state["projects"]}
+        target_proj = by_id.get(target_pid)
+        if target_proj is None:
+            raise LookupError(f"Project not found: {target_pid}")
+        source_projects = []
+        for sid in source_ids:
+            src = by_id.get(sid)
+            if src is None:
+                raise LookupError(f"Project not found: {sid}")
+            source_projects.append(src)
+
+        # ---- Compute the consolidated state entirely in memory first. ----
+        merged_target = copy.deepcopy(target_proj)
+        new_tp = dict(state["thread_projects"])
+        packs = merged_target.get("packs")
+        if not isinstance(packs, list):
+            packs = []
+            merged_target["packs"] = packs
+        used_pack_ids = {p["id"] for p in packs}
+        used_pack_slugs = [p["slug"] for p in packs]
+        thread_packs = merged_target.get("thread_packs")
+        if not isinstance(thread_packs, dict):
+            thread_packs = {}
+            merged_target["thread_packs"] = thread_packs
+        target_aliases = merged_target.get("legacy_slug_aliases")
+        if not isinstance(target_aliases, list):
+            target_aliases = []
+            merged_target["legacy_slug_aliases"] = target_aliases
+        target_slug = str(merged_target.get("slug") or "").strip().lower()
+
+        def _inbox_messages(raw_data):
+            """Accept both inbox.json shapes (bare list or {"messages": [...]})."""
+            if isinstance(raw_data, list):
+                return [m for m in raw_data if isinstance(m, dict)]
+            if isinstance(raw_data, dict):
+                msgs = raw_data.get("messages")
+                if isinstance(msgs, list):
+                    return [m for m in msgs if isinstance(m, dict)]
+            return []
+
+        target_links_data = _read_json_file(pdir / target_pid / "beads-links.json")
+        merged_links = target_links_data.get("links")
+        merged_links = copy.deepcopy(merged_links) if isinstance(merged_links, dict) else {}
+        target_perms_data = _read_json_file(pdir / target_pid / "permissions.json")
+        raw_rules = target_perms_data.get("rules")
+        merged_perm_rules = [r for r in raw_rules if isinstance(r, dict)] if isinstance(raw_rules, list) else []
+        raw_audit = target_perms_data.get("audit")
+        merged_perm_audit = [e for e in raw_audit if isinstance(e, dict)] if isinstance(raw_audit, list) else []
+        target_inbox_data = _read_json_file(pdir / target_pid / "inbox.json")
+        merged_inbox = _inbox_messages(target_inbox_data)
+
+        packs_added: list = []
+        remapped_tids: list = []
+        threads_remapped = 0
+        beads_links_merged = 0
+        permission_rules_merged = 0
+        inbox_messages_merged = 0
+        aliases_added: list = []
+        seen_msg_ids = {str(m.get("id") or "") for m in merged_inbox if str(m.get("id") or "")}
+        seen_rule_keys = {str(r.get("rule") or "").strip() for r in merged_perm_rules}
+        seen_audit_ids = {str(e.get("id") or "") for e in merged_perm_audit if str(e.get("id") or "")}
+
+        for src in source_projects:
+            src_pid = src["id"]
+            cfg_raw = pack_assignments.get(src_pid)
+            assign_cfg = cfg_raw if isinstance(cfg_raw, dict) else {}
+            src_packs = src.get("packs") if isinstance(src.get("packs"), list) else []
+            src_thread_packs = src.get("thread_packs") if isinstance(src.get("thread_packs"), dict) else {}
+            src_to_new_pack: dict = {}
+
+            # Fold the source's Packs into the target (primary Pack first).
+            for sp in src_packs:
+                if not isinstance(sp, dict):
+                    continue
+                raw_p = copy.deepcopy(sp)
+                is_primary_src = (sp.get("id") == src.get("primary_pack_id")) or len(src_packs) == 1
+                if is_primary_src:
+                    for key in ("name", "slug", "color", "state", "priority", "concurrency_cap", "label_affinity", "id"):
+                        if key in assign_cfg:
+                            raw_p[key] = assign_cfg[key]
+                    if "state" not in assign_cfg:
+                        raw_p["state"] = "active" if policy_mode == "simultaneous" else "standby"
+                    if "slug" not in assign_cfg and str(raw_p.get("slug") or "") in used_pack_slugs:
+                        raw_p["slug"] = _unique_slug(f"{raw_p['slug']}-{src['slug']}", used_pack_slugs)
+                    pack_id = _clean_pack_id(raw_p.get("id"))
+                    if pack_id and pack_id in used_pack_ids:
+                        # Drop the explicit id so _normalize_pack_record regenerates a unique one.
+                        raw_p["id"] = None
+                    legacy = list(raw_p.get("legacy_slugs") or [])
+                    legacy.append(src.get("slug"))
+                    legacy.extend(src.get("legacy_slug_aliases") or [])
+                    raw_p["legacy_slugs"] = legacy
+                new_p = _normalize_pack_record(
+                    raw_p,
+                    idx=len(packs),
+                    strict=False,
+                    used_pack_ids=used_pack_ids,
+                    used_pack_slugs=used_pack_slugs,
+                    fallback_color=src.get("color"),
+                )
+                if new_p is None:
+                    continue
+                packs.append(new_p)
+                packs_added.append(new_p["id"])
+                src_to_new_pack[str(sp.get("id") or "")] = new_p["id"]
+
+            folded_ids = list(src_to_new_pack.values())
+            folded_primary_pack_id = src_to_new_pack.get(src.get("primary_pack_id")) or (
+                folded_ids[0] if folded_ids else None
+            )
+
+            # Keep the source project reachable by its old slug(s).
+            for alias in [src.get("slug")] + list(src.get("legacy_slug_aliases") or []):
+                token = _normalize_explicit_slug(alias)
+                if not token or token in RESERVED_PROJECT_SLUGS or token == target_slug or token in target_aliases:
+                    continue
+                if len(target_aliases) >= 32:
+                    break
+                target_aliases.append(token)
+                aliases_added.append(token)
+
+            # Union extra_dirs by normalized path; ``rw`` wins over ``ro``.
+            extra = merged_target.get("extra_dirs")
+            if not isinstance(extra, list):
+                extra = []
+                merged_target["extra_dirs"] = extra
+            dir_index: dict = {}
+            for entry in extra:
+                if isinstance(entry, dict) and str(entry.get("path") or "").strip():
+                    key = str(entry["path"]).lower() if os.name == "nt" else str(entry["path"])
+                    dir_index.setdefault(key, entry)
+            src_extra = src.get("extra_dirs") if isinstance(src.get("extra_dirs"), list) else []
+            for entry in src_extra:
+                if not isinstance(entry, dict):
+                    continue
+                path_val = str(entry.get("path") or "").strip()
+                if not path_val:
+                    continue
+                key = path_val.lower() if os.name == "nt" else path_val
+                mode = str(entry.get("mode") or "ro").strip().lower()
+                if mode not in VALID_EXTRA_DIR_MODES:
+                    mode = "ro"
+                if key in dir_index:
+                    if mode == "rw":
+                        dir_index[key] = {"path": dir_index[key]["path"], "mode": "rw"}
+                else:
+                    dir_index[key] = {"path": path_val, "mode": mode}
+            merged_target["extra_dirs"] = list(dir_index.values())
+
+            # Union permission-delegation presets (canonical order).
+            delegation = merged_target.get("permission_delegation")
+            if not isinstance(delegation, dict):
+                delegation = dict(DEFAULT_PERMISSION_DELEGATION)
+                merged_target["permission_delegation"] = delegation
+            src_delegation = src.get("permission_delegation")
+            src_presets = src_delegation.get("presets") if isinstance(src_delegation, dict) else None
+            presets = list(delegation.get("presets") or [])
+            for name in src_presets or []:
+                token = str(name or "").strip()
+                if token and token in VALID_PERMISSION_PRESETS and token not in presets:
+                    presets.append(token)
+            presets.sort(key=lambda n: _PRESET_ORDER.get(n, len(_PRESET_ORDER)))
+            delegation["presets"] = presets
+
+            # Remap every thread of the source onto the target.
+            remap_tids = set()
+            for tid, mapped_pid in state["thread_projects"].items():
+                if mapped_pid == src_pid:
+                    remap_tids.add(tid)
+            remap_tids.update(str(tid) for tid in src_thread_packs if str(tid or "").strip())
+            for tid in sorted(remap_tids):
+                new_tp[tid] = target_pid
+                orig_pack_id = src_thread_packs.get(tid)
+                mapped_pack_id = src_to_new_pack.get(orig_pack_id) or folded_primary_pack_id
+                if mapped_pack_id:
+                    thread_packs[tid] = mapped_pack_id
+                threads_remapped += 1
+                remapped_tids.append(tid)
+
+            # Union the beads-links sidecar (target wins on conflicts, gaps filled).
+            src_links_data = _read_json_file(pdir / src_pid / "beads-links.json")
+            src_links = src_links_data.get("links")
+            if not isinstance(src_links, dict):
+                src_links = {}
+            for bid, lrec in src_links.items():
+                if not isinstance(lrec, dict):
+                    continue
+                lpack = src_to_new_pack.get(lrec.get("pack_id")) or folded_primary_pack_id
+                if bid not in merged_links:
+                    new_rec = copy.deepcopy(lrec)
+                    if lpack:
+                        new_rec["pack_id"] = lpack
+                    merged_links[bid] = new_rec
+                    beads_links_merged += 1
+                    continue
+                tgt_rec = merged_links[bid]
+                if not isinstance(tgt_rec, dict):
+                    continue
+                tgt_tids = tgt_rec.get("thread_ids")
+                merged_thread_ids = list(tgt_tids) if isinstance(tgt_tids, list) else []
+                src_tids = lrec.get("thread_ids")
+                if isinstance(src_tids, list):
+                    for t in src_tids:
+                        if t not in merged_thread_ids:
+                            merged_thread_ids.append(t)
+                tgt_rec["thread_ids"] = merged_thread_ids
+                for field in ("pr_number", "pr_url", "branch", "pr_repo", "ci_status", "active_beta_id"):
+                    if tgt_rec.get(field) in (None, "") and lrec.get(field) not in (None, ""):
+                        tgt_rec[field] = lrec.get(field)
+                if lpack and not tgt_rec.get("pack_id"):
+                    tgt_rec["pack_id"] = lpack
+                beads_links_merged += 1
+
+            # Union the permission rules/audit sidecars.
+            src_perms_data = _read_json_file(pdir / src_pid / "permissions.json")
+            src_rules = src_perms_data.get("rules")
+            if isinstance(src_rules, list):
+                for rule in src_rules:
+                    if not isinstance(rule, dict):
+                        continue
+                    key = str(rule.get("rule") or "").strip()
+                    if key in seen_rule_keys:
+                        continue
+                    seen_rule_keys.add(key)
+                    merged_perm_rules.append(copy.deepcopy(rule))
+                    permission_rules_merged += 1
+            src_audit = src_perms_data.get("audit")
+            if isinstance(src_audit, list):
+                for entry in src_audit:
+                    if not isinstance(entry, dict):
+                        continue
+                    eid = str(entry.get("id") or "")
+                    if eid and eid in seen_audit_ids:
+                        continue
+                    if eid:
+                        seen_audit_ids.add(eid)
+                    merged_perm_audit.append(copy.deepcopy(entry))
+            if len(merged_perm_audit) > 500:
+                merged_perm_audit = merged_perm_audit[-500:]
+
+            # Union the inbox sidecar (deduped by message id).
+            src_inbox_data = _read_json_file(pdir / src_pid / "inbox.json")
+            for msg in _inbox_messages(src_inbox_data):
+                mid = str(msg.get("id") or "")
+                if mid and mid in seen_msg_ids:
+                    continue
+                if mid:
+                    seen_msg_ids.add(mid)
+                new_msg = copy.deepcopy(msg)
+                orig_to = str(new_msg.get("to_pack_id") or "").strip()
+                if orig_to:
+                    mapped = src_to_new_pack.get(orig_to)
+                    if mapped:
+                        new_msg["to_pack_id"] = mapped
+                elif folded_primary_pack_id:
+                    new_msg["to_pack_id"] = folded_primary_pack_id
+                new_msg["merged_from_project_id"] = src_pid
+                merged_inbox.append(new_msg)
+                inbox_messages_merged += 1
+
+        merged_inbox.sort(key=lambda m: str(m.get("created_at") or ""))
+
+        policy = merged_target.get("pack_policy")
+        if not isinstance(policy, dict):
+            policy = dict(DEFAULT_PACK_POLICY)
+            merged_target["pack_policy"] = policy
+        if policy_mode:
+            policy["mode"] = policy_mode
+        elif policy.get("mode") == "single" and len(packs) >= 2:
+            active_count = sum(1 for p in packs if p.get("state") == "active")
+            policy["mode"] = "simultaneous" if active_count >= 2 else "failover"
+
+        _sync_project_pack_mirrors(merged_target)
+        merged_target["updated_at"] = now
+
+        if dry_run:
+            return {
+                "ok": True,
+                "dry_run": True,
+                "target_project_id": target_pid,
+                "source_project_ids": list(source_ids),
+                "preview": {
+                    "project": copy.deepcopy(merged_target),
+                    "packs_added": list(packs_added),
+                    "threads_remapped": threads_remapped,
+                    "beads_links_merged": beads_links_merged,
+                    "permission_rules_merged": permission_rules_merged,
+                    "inbox_messages_merged": inbox_messages_merged,
+                    "aliases_added": list(aliases_added),
+                },
+            }
+
+        # ---- Real merge: backup, persist sidecars + project, verify, archive. ----
+        ts_compact = re.sub(r"[^0-9]", "", now) or now
+        backup_path = pdir / "_merge_backups" / f"merge-{ts_compact}-{target_pid}.json"
+        backup = {
+            "version": 1,
+            "kind": "project_merge",
+            "created_at": now,
+            "target_project_id": target_pid,
+            "source_project_ids": list(source_ids),
+            "thread_projects": copy.deepcopy(state["thread_projects"]),
+            "projects": {target_pid: copy.deepcopy(target_proj)},
+            "sidecars": {
+                target_pid: {
+                    "beads-links.json": target_links_data,
+                    "permissions.json": target_perms_data,
+                    "inbox.json": target_inbox_data,
+                }
+            },
+        }
+        for src in source_projects:
+            src_pid = src["id"]
+            backup["projects"][src_pid] = copy.deepcopy(src)
+            backup["sidecars"][src_pid] = {
+                "beads-links.json": _read_json_file(pdir / src_pid / "beads-links.json"),
+                "permissions.json": _read_json_file(pdir / src_pid / "permissions.json"),
+                "inbox.json": _read_json_file(pdir / src_pid / "inbox.json"),
+            }
+        _atomic_write_json(backup_path, backup)
+
+        if merged_links:
+            _atomic_write_json(
+                pdir / target_pid / "beads-links.json",
+                {"version": 1, "project_id": target_pid, "links": merged_links},
+            )
+        if merged_perm_rules or merged_perm_audit:
+            _atomic_write_json(
+                pdir / target_pid / "permissions.json",
+                {"version": 1, "project_id": target_pid, "rules": merged_perm_rules, "audit": merged_perm_audit},
+            )
+        if merged_inbox:
+            _atomic_write_json(
+                pdir / target_pid / "inbox.json",
+                {"version": 1, "project_id": target_pid, "messages": merged_inbox},
+            )
+        target_memory = pdir / target_pid / "memory.md"
+        if not target_memory.is_file():
+            for src in source_projects:
+                cand = pdir / src["id"] / "memory.md"
+                if cand.is_file():
+                    target_memory.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(cand, target_memory)
+                    break
+
+        source_id_set = set(source_ids)
+        new_projects = [
+            merged_target if p["id"] == target_pid else p
+            for p in state["projects"]
+            if p["id"] not in source_id_set
+        ]
+        new_state = {"projects": new_projects, "thread_projects": new_tp}
+        _persist(target, pdir, merged_target, new_state)
+
+        # Verify the write landed before anything is archived away.
+        problems: list = []
+        manifest_back = _read_json_file(pdir / target_pid / "project.json")
+        index_back = _read_json_file(target)
+        if _clean_project_id(manifest_back.get("id")) != target_pid:
+            problems.append("re-read manifest is missing the target project")
+        index_projects = index_back.get("projects") if isinstance(index_back.get("projects"), list) else []
+        index_ids = {_clean_project_id(p.get("id")) for p in index_projects if isinstance(p, dict)}
+        if target_pid not in index_ids:
+            problems.append("target project missing from the re-read index")
+        for sid in source_ids:
+            if sid in index_ids:
+                problems.append(f"source project still listed in the re-read index: {sid}")
+        manifest_packs = {p.get("id") for p in manifest_back.get("packs") or [] if isinstance(p, dict)}
+        for pack_id in packs_added:
+            if pack_id not in manifest_packs:
+                problems.append(f"folded pack missing from the re-read manifest: {pack_id}")
+        manifest_aliases = {str(a or "") for a in manifest_back.get("legacy_slug_aliases") or []}
+        for alias in aliases_added:
+            if alias not in manifest_aliases:
+                problems.append(f"alias missing from the re-read manifest: {alias}")
+        index_thread_map = index_back.get("thread_projects")
+        if not isinstance(index_thread_map, dict):
+            index_thread_map = {}
+        for tid in remapped_tids:
+            if str(index_thread_map.get(tid) or "") != target_pid:
+                problems.append(f"thread not remapped in the re-read index: {tid}")
+        if problems:
+            raise RuntimeError(
+                "merge_projects verification failed; source projects were NOT archived: "
+                + "; ".join(problems)
+            )
+
+        archive_root = pdir / "_archived_merged"
+        for src in source_projects:
+            src_pid = src["id"]
+            src_dir = pdir / src_pid
+            if not src_dir.is_dir():
+                continue
+            archive_root.mkdir(parents=True, exist_ok=True)
+            dest = archive_root / f"{ts_compact}-{src_pid}"
+            if dest.exists():
+                dest = archive_root / f"{ts_compact}-{src_pid}-{uuid.uuid4().hex[:6]}"
+            shutil.move(str(src_dir), str(dest))
+
+        return {
+            "ok": True,
+            "dry_run": False,
+            "target_project_id": target_pid,
+            "source_project_ids": list(source_ids),
+            "backup_path": str(backup_path),
+            "project": copy.deepcopy(merged_target),
+            "projects": copy.deepcopy(new_projects),
+            "thread_projects": copy.deepcopy(new_tp),
+            "summary": {
+                "packs_added": list(packs_added),
+                "threads_remapped": threads_remapped,
+                "beads_links_merged": beads_links_merged,
+                "permission_rules_merged": permission_rules_merged,
+                "inbox_messages_merged": inbox_messages_merged,
+                "aliases_added": list(aliases_added),
+            },
+        }
+
+
+def assign_thread_project(thread_id, project_id, *, pack_id=None, path=None, projects_dir=None) -> dict:
+    """Assign (or clear when project_id is empty/None) a thread's project.
+
+    ``pack_id`` optionally pins the thread to one Pack of the target project
+    (by id, slug or legacy slug); by default the thread joins the primary Pack.
+    Clearing or moving the thread off an old project also drops it from that
+    project's ``thread_packs``.
+    """
     tid = _clean_str(thread_id, 240)
     if not tid:
         raise ValueError("thread_id is required")
@@ -1084,17 +2245,43 @@ def assign_thread_project(thread_id, project_id, path=None, projects_dir=None) -
     now = _now_iso()
     with _PROJECTS_LOCK:
         state = _load_unlocked(target, pdir)
+        old_pid = _clean_project_id(state["thread_projects"].get(tid) or "")
         if not pid:
             state["thread_projects"].pop(tid, None)
-        else:
-            proj = next((p for p in state["projects"] if p["id"] == pid), None)
-            if proj is None:
-                raise LookupError(f"Project not found: {pid}")
-            state["thread_projects"][tid] = pid
-            proj["updated_at"] = now
-            _persist(target, pdir, proj, state)
+            if old_pid:
+                old_proj = next((p for p in state["projects"] if p["id"] == old_pid), None)
+                if old_proj is not None:
+                    if isinstance(old_proj.get("thread_packs"), dict):
+                        old_proj["thread_packs"].pop(tid, None)
+                    old_proj["updated_at"] = now
+                    _persist(target, pdir, old_proj, state)
+                    return copy.deepcopy(state)
+            _atomic_write_json(target, state)
             return copy.deepcopy(state)
-        _atomic_write_json(target, state)
+        proj = next((p for p in state["projects"] if p["id"] == pid), None)
+        if proj is None:
+            raise LookupError(f"Project not found: {pid}")
+        if old_pid and old_pid != pid:
+            old_proj = next((p for p in state["projects"] if p["id"] == old_pid), None)
+            if old_proj is not None and isinstance(old_proj.get("thread_packs"), dict):
+                old_proj["thread_packs"].pop(tid, None)
+                old_proj["updated_at"] = now
+                _atomic_write_json(pdir / old_pid / "project.json", old_proj)
+        state["thread_projects"][tid] = pid
+        if pack_id and str(pack_id).strip():
+            target_pack = get_project_pack(proj, pack_id)
+            if target_pack is None:
+                raise LookupError(f"Pack not found: {pack_id}")
+        else:
+            target_pack = get_primary_pack(proj)
+        if target_pack is not None:
+            thread_packs = proj.get("thread_packs")
+            if not isinstance(thread_packs, dict):
+                thread_packs = {}
+            thread_packs[tid] = target_pack["id"]
+            proj["thread_packs"] = thread_packs
+        proj["updated_at"] = now
+        _persist(target, pdir, proj, state)
         return copy.deepcopy(state)
 
 
@@ -1114,15 +2301,114 @@ def get_project(project_id, *, path=None, projects_dir=None, include_overrides=T
     return proj
 
 
+def get_primary_pack(project: dict):
+    """Return the project's primary Pack (the one the top-level mirrors follow), or ``None``."""
+    if not isinstance(project, dict):
+        return None
+    return _select_primary_pack(project.get("packs") or [], project.get("primary_pack_id"))
+
+
+def get_project_pack(project: dict, pack_ref):
+    """Resolve one Pack of ``project`` by exact id, case-insensitive slug, or legacy slug."""
+    if not isinstance(project, dict):
+        return None
+    ref = str(pack_ref or "").strip().lstrip("#").strip()
+    if not ref:
+        return None
+    packs = project.get("packs") or []
+    for pack in packs:
+        if pack.get("id") == ref:
+            return pack
+    lowered = ref.lower()
+    for pack in packs:
+        if str(pack.get("slug") or "").lower() == lowered:
+            return pack
+    for pack in packs:
+        legacy = {str(s or "").lower() for s in pack.get("legacy_slugs") or ()}
+        if lowered in legacy:
+            return pack
+    return None
+
+
+def resolve_project_and_pack(target, *, pack_ref=None, path=None, projects_dir=None):
+    """Resolve a ``<project>`` or ``<project>/<pack>`` reference to ``(project, pack)``.
+
+    ``target`` may carry a leading ``#`` and an inline ``/<pack>`` suffix;
+    ``pack_ref`` (when given) wins over the inline suffix. Projects match by
+    exact id, case-insensitive slug, or legacy slug alias. When the project
+    matched only via a legacy alias, the alias picks the Pack too: first a Pack
+    claiming it as a legacy slug, then one whose slug equals or suffix-matches
+    the alias. Returns ``(None, None)`` when nothing matches.
+    """
+    raw = str(target or "").strip().lstrip("#").strip()
+    if not raw:
+        return None, None
+    if "/" in raw:
+        proj_part, inline_pack = raw.split("/", 1)
+    else:
+        proj_part, inline_pack = raw, ""
+    want_pack = str(pack_ref or "").strip() or inline_pack.strip() or None
+    proj_part = proj_part.strip()
+    if not proj_part:
+        return None, None
+
+    state = load_projects_state(path=path, projects_dir=projects_dir)
+    lowered = proj_part.lower()
+    match = None
+    matched_by_alias = False
+    for proj in state["projects"]:
+        if proj.get("id") == proj_part:
+            match = proj
+            break
+    if match is None:
+        for proj in state["projects"]:
+            if str(proj.get("slug") or "").lower() == lowered:
+                match = proj
+                break
+    if match is None:
+        for proj in state["projects"]:
+            aliases = {str(a or "").lower() for a in proj.get("legacy_slug_aliases") or ()}
+            if lowered in aliases:
+                match = proj
+                matched_by_alias = True
+                break
+    if match is None:
+        return None, None
+
+    proj = get_project(match["id"], path=path, projects_dir=projects_dir, include_overrides=True)
+    if proj is None:
+        return None, None
+    if want_pack:
+        return proj, get_project_pack(proj, want_pack)
+    if matched_by_alias:
+        packs = proj.get("packs") or []
+        for pack in packs:
+            legacy = {str(s or "").lower() for s in pack.get("legacy_slugs") or ()}
+            if lowered in legacy:
+                return proj, pack
+        for pack in packs:
+            slug = str(pack.get("slug") or "").lower()
+            if not slug:
+                continue
+            if slug == lowered or lowered.endswith(slug) or slug.endswith(lowered):
+                return proj, pack
+    return proj, get_primary_pack(proj)
+
+
 def set_project_lead_seat(
     project_id,
     *,
     lead_alpha_handle=_UNSET,
     lead_thread_id=_UNSET,
+    pack_id=None,
     path=None,
     projects_dir=None,
 ) -> tuple[dict, dict]:
-    """Set or clear a project's Lead Alpha Seat and return (project, full_state)."""
+    """Set or clear a Pack's Lead Alpha Seat and return (project, full_state).
+
+    Without ``pack_id`` the seat is written to the project's primary Pack; the
+    top-level mirror fields always follow the primary Pack.
+    """
     pid = _clean_project_id(project_id)
     if not pid:
         raise LookupError("Project not found")
@@ -1140,12 +2426,20 @@ def set_project_lead_seat(
         proj = next((p for p in state["projects"] if p["id"] == pid), None)
         if proj is None:
             raise LookupError(f"Project not found: {pid}")
-        if handle_given:
-            proj["lead_alpha_handle"] = clean_handle
-        if thread_given:
-            proj["lead_thread_id"] = clean_thread or None
-            if clean_thread:
-                state["thread_projects"][clean_thread] = pid
+        if pack_id and str(pack_id).strip():
+            target_pack = get_project_pack(proj, pack_id)
+            if target_pack is None:
+                raise LookupError(f"Pack not found: {pack_id}")
+        else:
+            target_pack = get_primary_pack(proj)
+        if target_pack is not None:
+            if handle_given:
+                target_pack["lead_alpha_handle"] = clean_handle
+            if thread_given:
+                target_pack["lead_thread_id"] = clean_thread or None
+        _sync_project_pack_mirrors(proj)
+        if thread_given and clean_thread:
+            state["thread_projects"][clean_thread] = pid
         proj["updated_at"] = now
         _persist(target, pdir, proj, state)
         return copy.deepcopy(proj), copy.deepcopy(state)
@@ -1219,9 +2513,14 @@ def resolve_model_stack_proposal(
         resolved["resolved_at"] = now
         resolved["note"] = _clean_str(note, 400)
         if decision_clean == "approve":
-            proj["model_stack_id"] = _normalize_model_stack_id(
+            approved_stack = _normalize_model_stack_id(
                 proposal.get("proposed_stack_id"), strict=False
             )
+            proj["model_stack_id"] = approved_stack
+            primary = get_primary_pack(proj)
+            if primary is not None:
+                primary["model_stack_id"] = approved_stack
+            _sync_project_pack_mirrors(proj)
         proj["pending_stack_proposal"] = None
         proj["updated_at"] = now
         _persist(target, pdir, proj, state)
@@ -1627,6 +2926,47 @@ def enrich_projects(state, sessions=None, *, alphas=None, projects_dir=None) -> 
         item["api_spend_usd"] = round(api_spend, 2)
         item["last_activity_at"] = latest_ts
         item["thread_ids"] = [str(s.get("id") or "") for s in assigned if s.get("id")]
+
+        # v3: attribute each assigned session to its Pack via ``thread_packs``;
+        # sessions whose thread is not mapped to a Pack count toward the primary.
+        thread_packs = proj.get("thread_packs") if isinstance(proj.get("thread_packs"), dict) else {}
+        packs_list = proj.get("packs") or []
+        primary_pack_id = proj.get("primary_pack_id")
+        pack_id_set = {p.get("id") for p in packs_list}
+        if primary_pack_id not in pack_id_set and packs_list:
+            primary_pack_id = packs_list[0].get("id")
+        by_pack = {p.get("id"): [] for p in packs_list}
+        for s in assigned:
+            pack_id = thread_packs.get(str(s.get("id") or ""))
+            if not pack_id:
+                for aid in s.get("alias_ids") or ():
+                    pack_id = thread_packs.get(str(aid))
+                    if pack_id:
+                        break
+            if pack_id not in by_pack:
+                pack_id = primary_pack_id
+            if pack_id in by_pack:
+                by_pack[pack_id].append(s)
+        for pack in item.get("packs") or []:
+            pack_sessions = by_pack.get(pack.get("id"), [])
+            pack_spend = 0.0
+            pack_api_spend = 0.0
+            pack_running = 0
+            for s in pack_sessions:
+                stats = s.get("stats") or {}
+                cost = float(stats.get("est_cost_usd") or 0.0)
+                pack_spend += cost
+                if not stats.get("is_subscription") and not stats.get("is_local"):
+                    pack_api_spend += cost
+                if s.get("status") == "running":
+                    pack_running += 1
+            pack_lead = str(pack.get("lead_alpha_handle") or "").strip().lower()
+            pack["lead_alpha"] = copy.deepcopy(alpha_by_handle.get(pack_lead)) if pack_lead else None
+            pack["thread_count"] = len(pack_sessions)
+            pack["running_count"] = pack_running
+            pack["spend_usd"] = round(pack_spend, 2)
+            pack["api_spend_usd"] = round(pack_api_spend, 2)
+            pack["thread_ids"] = [str(s.get("id") or "") for s in pack_sessions if s.get("id")]
         enriched.append(item)
 
     enriched.sort(key=lambda p: (str(p.get("last_activity_at") or ""), str(p.get("created_at") or "")), reverse=True)
@@ -1636,10 +2976,12 @@ def enrich_projects(state, sessions=None, *, alphas=None, projects_dir=None) -> 
 __all__ = [
     "DEFAULT_BRIDGE_POLICY",
     "DEFAULT_MODEL_STACK_ID",
+    "DEFAULT_PACK_POLICY",
     "DEFAULT_PERMISSION_DELEGATION",
     "DEFAULT_PROJECT_COLORS",
     "DEN_LEAD_PATH",
     "DEN_LEAD_SCHEMA_VERSION",
+    "PackDeleteBlockedError",
     "PROJECTS_DIR",
     "PROJECTS_PATH",
     "PROJECT_SCHEMA_VERSION",
@@ -1649,27 +2991,39 @@ __all__ = [
     "VALID_DIRECT_WAKE_POLICIES",
     "VALID_EXTRA_DIR_MODES",
     "VALID_ISOLATION_MODES",
+    "VALID_PACK_MODES",
+    "VALID_PACK_ROUTING",
+    "VALID_PACK_STATES",
     "VALID_PERMISSION_DELEGATION_MODES",
     "VALID_PERMISSION_PRESETS",
     "VALID_PROJECT_STATUSES",
     "ack_fence_events",
+    "add_project_pack",
     "append_fence_event",
     "apply_in_repo_overrides",
     "assign_thread_project",
     "create_project",
     "default_den_lead",
     "delete_project",
+    "delete_project_pack",
     "detect_project_presets",
     "enrich_projects",
+    "failover_project_pack",
+    "get_primary_pack",
     "get_project",
+    "get_project_pack",
     "list_fence_events",
+    "list_pack_events",
     "list_projects_directory",
     "load_den_lead",
     "load_in_repo_overrides",
     "load_projects_state",
+    "merge_projects",
     "propose_model_stack",
     "resolve_model_stack_proposal",
+    "resolve_project_and_pack",
     "set_project_lead_seat",
     "update_den_lead",
     "update_project",
+    "update_project_pack",
 ]

@@ -133,6 +133,18 @@ def validate_project_id(project_id: Any) -> str:
     return text
 
 
+def validate_pack_id(pack_id: Any) -> str:
+    """Validate a pack id (same 1..64 safe-char shape as project ids). Raises ValueError."""
+    if not isinstance(pack_id, str):
+        raise ValueError("pack_id must be a string")
+    text = pack_id.strip()
+    if not text or not VALID_PROJECT_ID_RE.fullmatch(text):
+        raise ValueError("invalid pack_id; expected ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+    if ".." in text:
+        raise ValueError(f"pack_id must not contain '..': {pack_id!r}")
+    return text
+
+
 def _cwd_within_roots(resolved: pathlib.Path, allowed_roots: Any) -> bool:
     if isinstance(allowed_roots, (str, bytes, os.PathLike)):
         allowed_roots = [allowed_roots]
@@ -595,6 +607,7 @@ class BeadsClient:
         deps: Any = None,
         issue_type: Any = None,
         assignee: Any = None,
+        parent: Any = None,
     ) -> dict[str, Any]:
         title = _validate_text(title, "title", max_len=500)
         args = ["create", "--title", title]
@@ -612,6 +625,9 @@ class BeadsClient:
             args += ["--type", _validate_type_token(issue_type, "issue_type")]
         if assignee is not None:
             args += ["--assignee", _clean_token(assignee, "assignee")]
+        if parent is not None and str(parent).strip() != "":
+            parent_id = validate_bead_id(parent)
+            args += ["--parent", parent_id]
         args.append("--json")
         result = self._run_json(project_cwd, args)
         if not result.get("ok"):
@@ -631,6 +647,8 @@ class BeadsClient:
         description: Any = None,
         add_labels: Any = None,
         remove_labels: Any = None,
+        issue_type: Any = None,
+        parent: Any = None,
     ) -> dict[str, Any]:
         bead_id = validate_bead_id(bead_id)
         args = ["update", bead_id]
@@ -653,6 +671,9 @@ class BeadsClient:
         if description is not None:
             args += ["--description", _validate_text(description, "description", max_len=8000)]
             updates += 1
+        if issue_type is not None:
+            args += ["--type", _validate_type_token(issue_type, "issue_type")]
+            updates += 1
         if add_labels is not None:
             for label in validate_labels(add_labels):
                 args += ["--add-label", label]
@@ -661,13 +682,35 @@ class BeadsClient:
             for label in validate_labels(remove_labels):
                 args += ["--remove-label", label]
                 updates += 1
-        if updates == 0:
+        # ``bd update`` has no ``--parent`` flag: parent linkage on an existing bead
+        # goes through ``bd dep add <bead_id> <parent_id> --type parent-child``.
+        parent_id = None
+        if parent is not None and str(parent).strip() != "":
+            parent_id = validate_bead_id(parent)
+            if parent_id == bead_id:
+                raise ValueError("a bead cannot be its own parent")
+        if updates == 0 and parent_id is None:
             raise ValueError("at least one update field is required")
-        args.append("--json")
-        result = self._run_json(project_cwd, args)
-        if not result.get("ok"):
-            return result
-        return _bead_result(result.get("data"))
+        result = None
+        if updates > 0:
+            args.append("--json")
+            result = self._run_json(project_cwd, args)
+            if not result.get("ok"):
+                return result
+        if parent_id is not None:
+            dep_res = self.add_dep(project_cwd, bead_id, parent_id, dep_type="parent-child")
+            if not dep_res.get("ok"):
+                return dep_res
+        if updates > 0:
+            out = _bead_result(result.get("data"))
+            bead = out.get("bead")
+            if parent_id is not None and isinstance(bead, dict) and not bead.get("parent"):
+                bead["parent"] = parent_id
+            return out
+        fetched = self.get_bead(project_cwd, bead_id)
+        if fetched.get("ok"):
+            return fetched
+        return {"ok": True, "bead": {"id": bead_id, "parent": parent_id}, "parent_linked": True}
 
     def close_bead(self, project_cwd: Any, bead_id: Any, *, reason: Any = None, force: bool = True) -> dict[str, Any]:
         bead_id = validate_bead_id(bead_id)
@@ -757,6 +800,7 @@ def create_bead(
     deps: Any = None,
     issue_type: Any = None,
     assignee: Any = None,
+    parent: Any = None,
     bd_bin: Any = None,
     timeout: float = DEFAULT_BD_TIMEOUT_SEC,
     runner: Any = None,
@@ -772,6 +816,7 @@ def create_bead(
         deps=deps,
         issue_type=issue_type,
         assignee=assignee,
+        parent=parent,
     )
 
 
@@ -787,6 +832,8 @@ def update_bead(
     description: Any = None,
     add_labels: Any = None,
     remove_labels: Any = None,
+    issue_type: Any = None,
+    parent: Any = None,
     bd_bin: Any = None,
     timeout: float = DEFAULT_BD_TIMEOUT_SEC,
     runner: Any = None,
@@ -804,6 +851,8 @@ def update_bead(
         description=description,
         add_labels=add_labels,
         remove_labels=remove_labels,
+        issue_type=issue_type,
+        parent=parent,
     )
 
 
@@ -910,6 +959,10 @@ def _empty_link_record(bead_id: str) -> dict[str, Any]:
         "bead_id": bead_id,
         "thread_ids": [],
         "active_beta_id": None,
+        "pack_id": None,
+        "claimed_by_assignee": None,
+        "claimed_by_thread_id": None,
+        "claimed_at": None,
         "branch": None,
         "pr_repo": None,
         "pr_number": None,
@@ -993,6 +1046,27 @@ def _normalize_link_record(bead_id: str, raw: Any) -> dict[str, Any] | None:
             rec["active_beta_id"] = validate_thread_id(active_beta)
         except ValueError:
             rec["active_beta_id"] = None
+    pack_id = raw.get("pack_id")
+    if isinstance(pack_id, str) and pack_id.strip():
+        try:
+            rec["pack_id"] = validate_pack_id(pack_id)
+        except ValueError:
+            rec["pack_id"] = None
+    claimed_assignee = raw.get("claimed_by_assignee")
+    if isinstance(claimed_assignee, str) and claimed_assignee.strip():
+        try:
+            rec["claimed_by_assignee"] = _clean_token(claimed_assignee, "claimed_by_assignee", max_len=120)
+        except ValueError:
+            rec["claimed_by_assignee"] = None
+    claimed_thread = raw.get("claimed_by_thread_id")
+    if isinstance(claimed_thread, str) and claimed_thread.strip():
+        try:
+            rec["claimed_by_thread_id"] = validate_thread_id(claimed_thread)
+        except ValueError:
+            rec["claimed_by_thread_id"] = None
+    claimed_at = raw.get("claimed_at")
+    if isinstance(claimed_at, str) and claimed_at.strip():
+        rec["claimed_at"] = claimed_at.strip()[:48]
     branch = raw.get("branch")
     if isinstance(branch, str) and branch.strip():
         try:
@@ -1045,6 +1119,17 @@ def _link_lock_for(path: pathlib.Path) -> threading.RLock:
         return lock
 
 
+class BeadClaimConflictError(Exception):
+    """A bead is already claimed by another pack/assignee/thread (HTTP 409 semantics)."""
+
+    def __init__(self, bead_id: str, message: str, *, claimed_by: dict[str, Any] | None = None) -> None:
+        super().__init__(message)
+        self.bead_id = bead_id
+        self.code = "already_claimed"
+        self.status_code = 409
+        self.claimed_by = dict(claimed_by or {})
+
+
 class TaskLinkStore:
     """Atomic per-project bead -> WolfeDen thread/PR/CI linkage store.
 
@@ -1094,7 +1179,15 @@ class TaskLinkStore:
 
     # -- operations ---------------------------------------------------------------
 
-    def link_thread(self, bead_id: Any, thread_id: Any, *, role: Any = None, set_active_beta: Any = None) -> dict[str, Any]:
+    def link_thread(
+        self,
+        bead_id: Any,
+        thread_id: Any,
+        *,
+        role: Any = None,
+        set_active_beta: Any = None,
+        pack_id: Any = None,
+    ) -> dict[str, Any]:
         bead_id = validate_bead_id(bead_id)
         thread_id = validate_thread_id(thread_id)
         with self._lock:
@@ -1108,10 +1201,154 @@ class TaskLinkStore:
                 want_beta = str(role or "").strip().lower() == "beta"
             if want_beta:
                 rec["active_beta_id"] = thread_id
+            if pack_id is not None:
+                rec["pack_id"] = validate_pack_id(pack_id) if str(pack_id).strip() else None
             rec["updated_at"] = _utc_now_iso()
             links[bead_id] = rec
             self._save(links)
             return copy.deepcopy(rec)
+
+    def set_pack(self, bead_id: Any, pack_id: Any) -> dict[str, Any]:
+        """Atomically set (or clear, when empty/None) the pack id on a bead's link record."""
+        bead_id = validate_bead_id(bead_id)
+        with self._lock:
+            links = self._load()
+            rec = links.get(bead_id) or _empty_link_record(bead_id)
+            if pack_id is None or not str(pack_id).strip():
+                rec["pack_id"] = None
+            else:
+                rec["pack_id"] = validate_pack_id(pack_id)
+            rec["updated_at"] = _utc_now_iso()
+            links[bead_id] = rec
+            self._save(links)
+            return copy.deepcopy(rec)
+
+    def claim_bead(
+        self,
+        bead_id: Any,
+        *,
+        pack_id: Any = None,
+        assignee: Any = None,
+        thread_id: Any = None,
+        role: Any = None,
+        set_active_beta: Any = None,
+        force: bool = False,
+        current_bead_status: Any = None,
+        current_bead_assignee: Any = None,
+    ) -> dict[str, Any]:
+        """Atomically claim a bead for a pack/assignee/thread.
+
+        Read-check-write under the store lock: raises ``BeadClaimConflictError``
+        (code ``already_claimed``, HTTP 409 semantics) when another owner already
+        holds an active claim, unless ``force`` is set or the bead is closed. A
+        claim by the same owner is an idempotent refresh.
+        """
+        bead_id = validate_bead_id(bead_id)
+        if pack_id is not None:
+            pack_id = validate_pack_id(pack_id) if str(pack_id).strip() else None
+        if assignee is not None:
+            assignee = _clean_token(assignee, "assignee", max_len=120)
+        if thread_id is not None:
+            thread_id = validate_thread_id(thread_id)
+        if pack_id is None and assignee is None and thread_id is None:
+            raise ValueError("at least one of pack_id, assignee, thread_id is required")
+        with self._lock:
+            links = self._load()
+            rec = links.get(bead_id)
+            if not force:
+                status_norm = str(current_bead_status or "").strip().lower()
+                if status_norm != "closed":
+                    ex_pack = rec.get("pack_id") if rec else None
+                    ex_assignee = (
+                        (rec.get("claimed_by_assignee") if rec else None)
+                        or (str(current_bead_assignee or "").strip() or None)
+                    )
+                    ex_thread = (rec.get("claimed_by_thread_id") or rec.get("active_beta_id")) if rec else None
+                    ex_claimed_at = rec.get("claimed_at") if rec else None
+                    has_active = bool(
+                        (
+                            rec is not None
+                            and (
+                                ex_claimed_at
+                                or ex_pack
+                                or rec.get("claimed_by_assignee")
+                                or rec.get("claimed_by_thread_id")
+                                or rec.get("active_beta_id")
+                            )
+                        )
+                        or (status_norm == "in_progress" and ex_assignee)
+                    )
+                    if has_active:
+                        conflict = False
+                        if ex_pack and pack_id and ex_pack != pack_id:
+                            conflict = True
+                        if ex_pack and not pack_id:
+                            conflict = True
+                        if ex_assignee and assignee and ex_assignee.lower() != assignee.lower():
+                            conflict = True
+                        if ex_assignee and not assignee and (not ex_thread or ex_thread != thread_id):
+                            conflict = True
+                        if (
+                            ex_thread
+                            and thread_id
+                            and ex_thread != thread_id
+                            and (not ex_assignee or not assignee or ex_assignee.lower() != assignee.lower())
+                        ):
+                            conflict = True
+                        if ex_pack and (ex_assignee or ex_thread):
+                            if assignee and (not ex_assignee or ex_assignee.lower() != assignee.lower()):
+                                conflict = True
+                            if thread_id and (not ex_thread or ex_thread != thread_id):
+                                conflict = True
+                        if conflict:
+                            raise BeadClaimConflictError(
+                                bead_id,
+                                f"Bead {bead_id} is already claimed",
+                                claimed_by={
+                                    "pack_id": ex_pack,
+                                    "assignee": ex_assignee,
+                                    "thread_id": ex_thread,
+                                    "claimed_at": ex_claimed_at,
+                                },
+                            )
+            rec = rec or _empty_link_record(bead_id)
+            if pack_id is not None:
+                rec["pack_id"] = pack_id
+            if assignee is not None:
+                rec["claimed_by_assignee"] = assignee
+            if thread_id is not None:
+                rec["claimed_by_thread_id"] = thread_id
+                if thread_id not in rec["thread_ids"]:
+                    rec["thread_ids"].append(thread_id)
+                if set_active_beta is not None:
+                    want_beta = bool(set_active_beta)
+                else:
+                    want_beta = str(role or "").strip().lower() == "beta"
+                if want_beta:
+                    rec["active_beta_id"] = thread_id
+            rec["claimed_at"] = _utc_now_iso()
+            rec["updated_at"] = _utc_now_iso()
+            links[bead_id] = rec
+            self._save(links)
+            return copy.deepcopy(rec)
+
+    def restore_link(self, bead_id: Any, previous_record: dict[str, Any] | None) -> None:
+        """Roll a link record back for transactional recovery after a failed ``bd update``.
+
+        ``previous_record`` is a snapshot taken before ``claim_bead``; passing
+        ``None`` deletes the record entirely.
+        """
+        bead_id = validate_bead_id(bead_id)
+        with self._lock:
+            links = self._load()
+            if previous_record is None:
+                links.pop(bead_id, None)
+            else:
+                rec = _normalize_link_record(bead_id, previous_record)
+                if rec is None:
+                    rec = _empty_link_record(bead_id)
+                links[bead_id] = rec
+            self._save(links)
 
     def unlink_thread(self, bead_id: Any, thread_id: Any) -> dict[str, Any] | None:
         bead_id = validate_bead_id(bead_id)
@@ -1209,7 +1446,9 @@ class TaskLinkStore:
 
         Never mutates the input list or its bead dicts. ``sessions`` is the
         WolfeDen session list and ``pr_states`` the PRMonitor bindings (list or
-        thread_id-keyed dict); both are optional.
+        thread_id-keyed dict); both are optional. Each copy also carries the
+        Section 5.4 hierarchy fields (``issue_type``, ``parent_id``, ``epic_id``,
+        ``initiative``) and uniform child rollups.
         """
         if not isinstance(beads, (list, tuple)):
             return []
@@ -1233,8 +1472,10 @@ class TaskLinkStore:
                 "threads": threads,
                 "active_beta": active_beta,
                 "pr": pr_pill,
+                "pack_id": link_out.get("pack_id"),
             }
             out.append(bead_copy)
+        _apply_epic_hierarchy(out)
         return out
 
 
@@ -1251,6 +1492,267 @@ def _bead_id_of(bead: dict[str, Any]) -> str:
             except ValueError:
                 return ""
     return ""
+
+
+# --- Section 5.4: initiatives/epics hierarchy ------------------------------------
+
+
+def extract_parent_id(bead: dict[str, Any]) -> str | None:
+    """Best-effort parent id: a ``parent``/``parent_id`` field, else a parent-child dep."""
+    for key in ("parent", "parent_id"):
+        val = bead.get(key)
+        if isinstance(val, str) and val.strip():
+            text = val.strip()
+            try:
+                return validate_bead_id(text)
+            except ValueError:
+                return text
+    deps = bead.get("dependencies")
+    if isinstance(deps, list):
+        for item in deps:
+            if not isinstance(item, dict):
+                continue
+            kind = str(item.get("type") or item.get("dependency_type") or "").strip().lower()
+            if kind != "parent-child":
+                continue
+            for dep_key in ("depends_on_id", "id", "target"):
+                val = item.get(dep_key)
+                if isinstance(val, str) and val.strip():
+                    return val.strip()
+    return None
+
+
+def extract_initiative_label(bead: dict[str, Any]) -> str | None:
+    """Lowercased slug of the first ``initiative:<slug>`` label, else None."""
+    labels = bead.get("labels")
+    if not isinstance(labels, (list, tuple)):
+        return None
+    for item in labels:
+        if not isinstance(item, str):
+            continue
+        token = item.strip()
+        if token[:11].lower() != "initiative:":
+            continue
+        slug = token[11:].strip().lower()
+        if slug:
+            return slug
+    return None
+
+
+def extract_issue_type(bead: dict[str, Any]) -> str:
+    """Issue type from a bd row ('task' when absent), lowercased."""
+    return str(bead.get("issue_type") or bead.get("type") or "task").strip().lower() or "task"
+
+
+def _child_active_agents(child: dict[str, Any], st: str) -> list[str]:
+    """Ordered deduped active-agent names for a non-closed child bead."""
+    agents: list[str] = []
+    wolf = child.get("wolfeden")
+    if not isinstance(wolf, dict):
+        wolf = {}
+    threads = wolf.get("threads")
+    if not isinstance(threads, list):
+        threads = []
+    active_beta = wolf.get("active_beta")
+    beta_id = active_beta.get("id") if isinstance(active_beta, dict) else None
+    has_running = any(
+        isinstance(t, dict) and str(t.get("status") or "") in ("running", "blocked") for t in threads
+    )
+    assignee = str(child.get("assignee") or "").strip()
+    if assignee and (st in ("in_progress", "blocked") or has_running or beta_id):
+        agents.append(assignee)
+    link = wolf.get("link")
+    claimed_by = str((link.get("claimed_by_assignee") if isinstance(link, dict) else None) or "").strip()
+    if claimed_by and claimed_by not in agents:
+        agents.append(claimed_by)
+    for t in threads:
+        if not isinstance(t, dict):
+            continue
+        t_status = str(t.get("status") or "")
+        is_beta = beta_id is not None and t.get("id") == beta_id
+        if t_status not in ("running", "blocked") and not is_beta:
+            continue
+        name = str(t.get("display_title") or t.get("id") or "").strip()
+        if not name:
+            continue
+        if any(name.lower() == a.lower() for a in agents):
+            continue
+        agents.append(name)
+    return agents
+
+
+def _apply_epic_hierarchy(out: list[dict[str, Any]]) -> None:
+    """Section 5.4 second pass over enriched beads, in place.
+
+    Adds ``issue_type``/``parent_id``/``epic_id``/``initiative`` and uniform
+    child rollups (``children_*`` counts + ``active_agents``). Supports native
+    ``bd`` 1.4.0 epics (``issue_type == "epic"`` + parent-child links) and the
+    ``initiative:<slug>`` label fallback.
+    """
+    by_id: dict[str, dict[str, Any]] = {}
+    for b in out:
+        bid = _bead_id_of(b)
+        if bid:
+            by_id[bid] = b
+    epic_by_initiative_label: dict[str, str] = {}
+    for b in out:
+        if extract_issue_type(b) == "epic":
+            slug = extract_initiative_label(b)
+            bid = _bead_id_of(b)
+            if slug and bid:
+                epic_by_initiative_label.setdefault(slug, bid)
+    for b in out:
+        itype = extract_issue_type(b)
+        b["issue_type"] = itype
+        pid = extract_parent_id(b)
+        b["parent_id"] = pid
+        init_slug = extract_initiative_label(b)
+        epic_id: str | None = None
+        if pid:
+            # Walk the ancestor chain for an epic ancestor; default to the direct
+            # parent when none is found (e.g. the parent is not in this list).
+            cur = pid
+            visited: set[str] = set()
+            depth = 0
+            while cur and cur not in visited and depth < 8:
+                visited.add(cur)
+                anc = by_id.get(cur)
+                if anc is None:
+                    break
+                if extract_issue_type(anc) == "epic":
+                    epic_id = cur
+                    break
+                nxt = extract_parent_id(anc)
+                if not nxt:
+                    break
+                cur = nxt
+                depth += 1
+            if epic_id is None:
+                epic_id = pid
+        elif itype == "epic":
+            epic_id = None  # an epic is its own root, not a child of itself
+        elif init_slug:
+            epic_id = epic_by_initiative_label.get(init_slug) or f"initiative:{init_slug}"
+        b["epic_id"] = epic_id
+        if init_slug:
+            b["initiative"] = init_slug
+    # Child rollups: group children by epic_id (and by direct parent_id when it
+    # differs); the key set dedupes a bead rolled up under the same parent twice.
+    rollups: dict[str, dict[str, Any]] = {}
+    for child in out:
+        child_id = _bead_id_of(child)
+        keys = {k for k in (child.get("epic_id"), child.get("parent_id")) if k and k != child_id and k in by_id}
+        if not keys:
+            continue
+        st = str(child.get("status") or "").strip().lower()
+        child_agents = _child_active_agents(child, st) if st != "closed" else []
+        for parent_key in keys:
+            agg = rollups.get(parent_key)
+            if agg is None:
+                agg = rollups[parent_key] = {
+                    "children_total": 0,
+                    "children_closed": 0,
+                    "children_in_progress": 0,
+                    "children_blocked": 0,
+                    "active_agents": [],
+                }
+            agg["children_total"] += 1
+            if st == "closed":
+                agg["children_closed"] += 1
+            elif st == "in_progress":
+                agg["children_in_progress"] += 1
+            elif st == "blocked":
+                agg["children_blocked"] += 1
+            for name in child_agents:
+                if name not in agg["active_agents"]:
+                    agg["active_agents"].append(name)
+    for b in out:
+        bid = _bead_id_of(b)
+        agg = rollups.get(bid) if bid else None
+        b["children_total"] = agg["children_total"] if agg else 0
+        b["children_closed"] = agg["children_closed"] if agg else 0
+        b["children_in_progress"] = agg["children_in_progress"] if agg else 0
+        b["children_blocked"] = agg["children_blocked"] if agg else 0
+        b["active_agents"] = list(agg["active_agents"]) if agg else []
+        wolf = b.get("wolfeden")
+        if isinstance(wolf, dict):
+            wolf["epic_rollup"] = {
+                "children_total": b["children_total"],
+                "children_closed": b["children_closed"],
+                "children_in_progress": b["children_in_progress"],
+                "children_blocked": b["children_blocked"],
+                "active_agents": list(b["active_agents"]),
+            }
+
+
+def enrich_epic_hierarchy(beads: Any) -> list[dict[str, Any]]:
+    """Standalone Section 5.4 hierarchy pass over raw (or enriched) bead rows.
+
+    Copies each bead, then adds ``issue_type``/``parent_id``/``epic_id``/
+    ``initiative`` plus uniform child rollups. Never mutates the input.
+    """
+    if not isinstance(beads, (list, tuple)):
+        return []
+    out: list[dict[str, Any]] = []
+    for bead in beads:
+        if not isinstance(bead, dict):
+            continue
+        out.append(copy.deepcopy(bead))
+    _apply_epic_hierarchy(out)
+    return out
+
+
+def filter_beads(
+    beads: list[dict[str, Any]],
+    *,
+    epic_id: Any = None,
+    initiative: Any = None,
+    pack_id: Any = None,
+) -> list[dict[str, Any]]:
+    """Filter beads by epic/initiative/pack (enriched or raw rows).
+
+    ``epic_id`` accepts a bead id or an ``initiative:<slug>`` token; ``initiative``
+    accepts the bare slug or the ``initiative:<slug>`` form. Returns the original
+    bead dicts (no copies) in input order.
+    """
+    if not isinstance(beads, (list, tuple)):
+        return []
+    want_lower: str | None = None
+    want_init_slug: str | None = None
+    if epic_id is not None or initiative is not None:
+        want = str(epic_id or initiative or "").strip()
+        if want:
+            want_lower = want.lower()
+            want_init_slug = want_lower[len("initiative:"):] if want_lower.startswith("initiative:") else want_lower
+    want_pack: str | None = None
+    if pack_id is not None:
+        text = str(pack_id).strip()
+        if text:
+            want_pack = text
+    out: list[dict[str, Any]] = []
+    for b in beads:
+        if not isinstance(b, dict):
+            continue
+        if want_lower is not None:
+            bead_epic = str(b.get("epic_id") or "").strip().lower()
+            if bead_epic not in (want_lower, f"initiative:{want_init_slug}"):
+                bead_parent = str(b.get("parent_id") or extract_parent_id(b) or "").strip().lower()
+                bead_initiative = (extract_initiative_label(b) or "").lower()
+                if bead_parent != want_lower and bead_initiative != want_init_slug:
+                    continue
+        if want_pack is not None:
+            wolf = b.get("wolfeden")
+            pack_val = None
+            if isinstance(wolf, dict):
+                pack_val = wolf.get("pack_id")
+                if not pack_val:
+                    link = wolf.get("link")
+                    if isinstance(link, dict):
+                        pack_val = link.get("pack_id")
+            if pack_val != want_pack:
+                continue
+        out.append(b)
+    return out
 
 
 def _index_sessions(sessions: Any) -> dict[str, dict[str, Any]]:
@@ -1649,6 +2151,11 @@ def _bead_dep_ids(bead: dict[str, Any]) -> list[str]:
                 item_status = str(item.get("status") or "").strip().lower()
                 if item_status in ("closed", "done", "completed", "finished"):
                     continue
+                # bd 1.4.0 lists parent links alongside blocking deps; a child of an
+                # open epic must not count as blocked by its own epic.
+                dep_kind = str(item.get("type") or item.get("dependency_type") or "").strip().lower()
+                if dep_kind == "parent-child":
+                    continue
                 for dep_key in ("depends_on_id", "bead_id", "id", "target"):
                     val = item.get(dep_key)
                     if isinstance(val, str) and val.strip():
@@ -1963,8 +2470,10 @@ __all__ = [
     "BdRunner",
     "BeadsClient",
     "TaskLinkStore",
+    "BeadClaimConflictError",
     "validate_bead_id",
     "validate_project_id",
+    "validate_pack_id",
     "validate_project_cwd",
     "validate_thread_id",
     "validate_status",
@@ -1983,5 +2492,10 @@ __all__ = [
     "add_dep",
     "remove_dep",
     "project_links_path",
+    "extract_parent_id",
+    "extract_initiative_label",
+    "extract_issue_type",
+    "enrich_epic_hierarchy",
+    "filter_beads",
     "build_cockpit_snapshot",
 ]

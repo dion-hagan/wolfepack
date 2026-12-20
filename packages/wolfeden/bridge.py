@@ -230,27 +230,73 @@ def build_den_virtual_project(*, path=None, projects_dir=None, den_lead_path=Non
     }
 
 
-def resolve_project_target(target, *, path=None, projects_dir=None, den_lead_path=None):
-    """Resolve ``"#den"`` / ``"#wolfepack"`` / ``"wolfepack"`` / ``"proj_a1b2c3d4"`` to a project dict."""
+def resolve_project_pack_target(target, *, pack_ref=None, path=None, projects_dir=None, den_lead_path=None):
+    """Resolve a bridge target to ``(project, pack)`` with Multi-Pack addressing.
+
+    ``target`` may be ``"#den"``, ``"#<project>"``, ``"proj_<id>"`` or an inline
+    ``"#<project>/<pack>"`` reference; ``pack_ref`` (e.g. a payload ``target_pack_id``)
+    wins over the inline suffix. Matching covers exact id, case-insensitive slug and
+    legacy slug alias (spec §4.2). The returned project is a deep copy annotated with
+    ``resolved_pack`` / ``resolved_pack_id`` / ``resolved_pack_slug`` and the resolved
+    Pack's Lead Alpha seat mirrored onto the top-level fields, so downstream callers
+    automatically target that Pack's seat. ``#den`` resolves to the virtual Den
+    project with ``pack=None``.
+
+    Returns ``(None, None)`` when the project does not match; raises
+    :class:`BridgeError` (404 ``pack_not_found``) when an explicit Pack reference
+    names a Pack the matched project does not have.
+    """
     raw = str(target or "").strip()
     while raw.startswith("#"):
         raw = raw[1:].strip()
     if not raw:
-        return None
+        return None, None
     if raw.lower() == DEN_PROJECT_SLUG:
-        return build_den_virtual_project(path=path, projects_dir=projects_dir, den_lead_path=den_lead_path)
-    state = _projects.load_projects_state(path=path, projects_dir=projects_dir)
-    projects = state.get("projects") or []
-    match = next((p for p in projects if str(p.get("id") or "") == raw), None)
-    if match is None:
-        lowered = raw.lower()
-        match = next(
-            (p for p in projects if str(p.get("slug") or "").lower() == lowered),
-            None,
+        return build_den_virtual_project(path=path, projects_dir=projects_dir, den_lead_path=den_lead_path), None
+    inline_pack = None
+    if "/" in raw:
+        _proj_part, inline_pack = raw.split("/", 1)
+        inline_pack = inline_pack.strip() or None
+    explicit_pack = str(pack_ref or "").strip() or inline_pack or None
+    proj, pack = _projects.resolve_project_and_pack(raw, pack_ref=pack_ref, path=path, projects_dir=projects_dir)
+    if proj is None:
+        return None, None
+    if explicit_pack and pack is None:
+        raise BridgeError(
+            404,
+            "pack_not_found",
+            f"Pack '{explicit_pack}' not found in project '{proj.get('slug') or proj.get('id')}'",
+            extra={"project_id": proj.get("id"), "pack_ref": explicit_pack},
         )
-    if match is None:
-        return None
-    return _projects.get_project(match.get("id"), path=path, projects_dir=projects_dir)
+    proj_copy = copy.deepcopy(proj)
+    if pack is not None:
+        proj_copy["resolved_pack"] = copy.deepcopy(pack)
+        proj_copy["resolved_pack_id"] = pack["id"]
+        proj_copy["resolved_pack_slug"] = pack["slug"]
+        # Mirror the resolved Pack's seat so callers land on that Pack's Lead Alpha.
+        proj_copy["lead_alpha_handle"] = pack.get("lead_alpha_handle")
+        proj_copy["lead_thread_id"] = pack.get("lead_thread_id")
+        proj_copy["model_stack_id"] = pack.get("model_stack_id") or proj_copy.get("model_stack_id")
+    return proj_copy, copy.deepcopy(pack)
+
+
+def resolve_project_target(target, *, pack_ref=None, path=None, projects_dir=None, den_lead_path=None):
+    """Resolve ``"#den"`` / ``"#wolfepack"`` / ``"wolfepack"`` / ``"proj_a1b2c3d4"`` to a project dict.
+
+    Backwards-compatible wrapper around :func:`resolve_project_pack_target`: returns the
+    annotated project (primary Pack resolved; ``#den`` virtual project) or ``None``. An
+    explicit ``/<pack>`` suffix or ``pack_ref`` that does not exist on a matched project
+    raises :class:`BridgeError` (404 ``pack_not_found``), so callers can distinguish
+    "project not found" (``None``) from "pack not found" (error).
+    """
+    proj, _pack = resolve_project_pack_target(
+        target,
+        pack_ref=pack_ref,
+        path=path,
+        projects_dir=projects_dir,
+        den_lead_path=den_lead_path,
+    )
+    return proj
 
 
 # ---------------------------------------------------------------------------
@@ -423,6 +469,8 @@ def create_bridge_message(
     from_thread_id="",
     to_alpha_handle=None,
     to_thread_id="",
+    to_pack_id=None,
+    to_pack_slug=None,
     bridge_id=None,
     policy_checked=False,
     projects_dir=None,
@@ -435,11 +483,26 @@ def create_bridge_message(
     live-wake envelope and the persisted record share an id); otherwise one is minted.
     ``policy_checked=True`` skips the inner policy check when the caller already
     validated policy and completed an irreversible seat boot carrying the envelope.
+    ``to_pack_id`` / ``to_pack_slug`` stamp the addressed Pack (spec §4.2); when omitted
+    they fall back to the target project's resolved/primary Pack.
     """
     pinned_id = str(bridge_id or "").strip()
     if pinned_id and not pinned_id.startswith("brg_"):
         pinned_id = ""
     clean = normalize_bridge_payload(payload, mode=mode)
+    resolved_pack = to_project.get("resolved_pack")
+    if not isinstance(resolved_pack, dict):
+        resolved_pack = {}
+    resolved_pack_id = str(
+        to_pack_id or to_project.get("resolved_pack_id") or to_project.get("primary_pack_id") or ""
+    ).strip()
+    resolved_pack_slug = str(
+        to_pack_slug or to_project.get("resolved_pack_slug") or resolved_pack.get("slug") or ""
+    ).strip()
+    if to_alpha_handle is not None:
+        clean_to_handle = to_alpha_handle
+    else:
+        clean_to_handle = resolved_pack.get("lead_alpha_handle") or to_project.get("lead_alpha_handle") or ""
     with _BRIDGE_LOCK:
         if not policy_checked:
             check_bridge_policy(
@@ -460,7 +523,9 @@ def create_bridge_message(
             "from_thread_id": from_thread_id,
             "to_project_id": to_pid,
             "to_project_name": to_project.get("name") or to_pid,
-            "to_alpha_handle": to_alpha_handle if to_alpha_handle is not None else (to_project.get("lead_alpha_handle") or ""),
+            "to_pack_id": resolved_pack_id,
+            "to_pack_slug": resolved_pack_slug,
+            "to_alpha_handle": clean_to_handle,
             "to_thread_id": to_thread_id,
             "kind": clean["kind"],
             "priority": clean["priority"],
@@ -521,17 +586,20 @@ def _limit_of(limit, default=100) -> int:
     return max(1, min(500, value))
 
 
-def list_inbox(project_id, *, status="unread", limit=100, projects_dir=None) -> list:
-    """Return one project's inbox newest-first, optionally filtered by status."""
+def list_inbox(project_id, *, status="unread", limit=100, pack_id=None, projects_dir=None) -> list:
+    """Return one project's inbox newest-first, optionally filtered by status or Pack."""
     pid = str(project_id or "").strip()
     if not pid:
         raise ValueError("Invalid project id")
     wanted = _normalize_status_filter(status)
     cap = _limit_of(limit)
+    pack_filter = str(pack_id or "").strip()
     with _BRIDGE_LOCK:
         messages = list(_read_inbox_unlocked(pid, projects_dir)["messages"])
     if wanted != "all":
         messages = [m for m in messages if str(m.get("status") or "").strip().lower() == wanted]
+    if pack_filter:
+        messages = [m for m in messages if str(m.get("to_pack_id") or "").strip() == pack_filter]
     messages.reverse()
     return copy.deepcopy(messages[:cap])
 
@@ -633,6 +701,7 @@ def record_den_direct_wake(
     from_alpha_handle="",
     from_thread_id="",
     detail="",
+    to_pack_id="",
     projects_dir=None,
     log_path=None,
 ) -> dict:
@@ -646,6 +715,7 @@ def record_den_direct_wake(
         "from_alpha_handle": str(from_alpha_handle or "").strip(),
         "from_thread_id": str(from_thread_id or "").strip(),
         "to_project_id": str(to_project_id or "").strip(),
+        "to_pack_id": str(to_pack_id or "").strip(),
         "to_project_name": str(to_project_name or to_project_id or "").strip(),
         "to_thread_id": str(to_thread_id or "").strip(),
         "detail": str(detail or "").strip()[:400],
@@ -696,10 +766,15 @@ def format_dispatch_envelope(record, *, max_dispatch_hops=2) -> str:
     if handle:
         sender = f"{sender} (@{handle})"
     reply_endpoint = f"POST /api/projects/{record.get('to_project_id')}/bridge/{record.get('id')}/reply"
+    pack_label = str(record.get("to_pack_slug") or record.get("to_pack_id") or "").strip()
     lines = [
         "[Cross-Project Bridge Dispatch | Alpha-to-Alpha]",
         f"id: {record.get('id')}",
         f"from: {sender}",
+    ]
+    if pack_label:
+        lines.append(f"pack: {pack_label}")
+    lines += [
         f"kind: {record.get('kind')} | priority: {record.get('priority')}",
         f"hops: {record.get('hop_count')}/{max_dispatch_hops}",
         f"subject: {record.get('subject')}",
@@ -768,6 +843,7 @@ __all__ = [
     "record_den_direct_wake",
     "reply_bridge_message",
     "reset_cooldown_cache",
+    "resolve_project_pack_target",
     "resolve_project_target",
     "unread_inbox_count",
 ]

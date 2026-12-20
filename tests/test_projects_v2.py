@@ -110,7 +110,7 @@ class TestProjectsV2Store(unittest.TestCase):
         # Lazily seeded v2 manifest.
         self.assertTrue(manifest_path.is_file(), "legacy record should be migrated on load")
         manifest = _read_json(manifest_path)
-        self.assertEqual(manifest["version"], 2)
+        self.assertEqual(manifest["version"], _projects.PROJECT_SCHEMA_VERSION)
         self.assertEqual(manifest["root_cwd"], str(self.repo))
         self.assertEqual(manifest["cwd"], manifest["root_cwd"])
         self.assertEqual(manifest["isolation_mode"], "write_fenced")
@@ -127,7 +127,7 @@ class TestProjectsV2Store(unittest.TestCase):
         # The lightweight index is rewritten to v2 shape.
         index = _read_json(self.index_path)
         self.assertEqual(index["thread_projects"], {"claude:abc": "proj_legacy1"})
-        self.assertEqual(index["projects"][0]["version"], 2)
+        self.assertEqual(index["projects"][0]["version"], _projects.PROJECT_SCHEMA_VERSION)
 
     def test_legacy_cwd_alias_mirrors_root_cwd(self):
         proj, _state = _projects.create_project(
@@ -764,7 +764,7 @@ class TestProjectsV2HTTP(_ProjectHTTPCase):
             "CRUD Probe", root_cwd=str(self.dir_a), model_stack_id="claude",
             isolation_mode="strict", lead_alpha_handle="sara",
         )
-        self.assertEqual(proj["version"], 2)
+        self.assertEqual(proj["version"], _projects.PROJECT_SCHEMA_VERSION)
         self.assertEqual(proj["model_stack_id"], "claude")
         self.assertEqual(proj["isolation_mode"], "strict")
 

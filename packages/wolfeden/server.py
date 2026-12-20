@@ -363,14 +363,15 @@ def _build_project_seat_preamble(proj, alpha_obj):
     return "\n".join(lines).replace("@", "(at)")
 
 
-def _resolve_project_alpha_model(proj, alpha_obj, requested_model=None):
+def _resolve_project_alpha_model(proj, alpha_obj, requested_model=None, *, pack=None):
     """Pick the Alpha-slot model for a project seat launch."""
     requested = "" if requested_model is None else str(requested_model).strip()
     if requested and _is_valid_run_model(requested):
         return requested
     proj = proj if isinstance(proj, dict) else {}
     alpha_obj = alpha_obj if isinstance(alpha_obj, dict) else {}
-    stack_id = str(proj.get("model_stack_id") or "claude").strip() or "claude"
+    pack = pack if isinstance(pack, dict) else {}
+    stack_id = str(pack.get("model_stack_id") or proj.get("model_stack_id") or "claude").strip() or "claude"
     try:
         profiles = _providers.load_profiles_state().get("profiles") or []
     except Exception:
@@ -393,16 +394,24 @@ def _resolve_project_alpha_model(proj, alpha_obj, requested_model=None):
 _DEAD_SEAT_STATUSES = ("stopped", "failed", "error", "killed", "cancelled", "canceled")
 
 
-def _find_live_project_lead_seat(proj):
+def _find_live_project_lead_seat(proj, *, pack_id=None):
     """Return the project's live, replyable Lead Alpha Seat session, or ``None``.
 
     The ``thread_projects`` map is consulted so two seats of the same persona in
     different projects (e.g. ``Sara@AcmeApp`` vs ``Sara@WolfePack``) never cross.
     Archived seats (session flag or the persisted ``archived_ids`` config list)
-    are never reused; Bridge Dispatch boots a fresh seat instead.
+    are never reused; Bridge Dispatch boots a fresh seat instead. When ``pack_id``
+    is given the seat is resolved for that Pack only (per-Pack Den Lead
+    sovereignty); without it the project's resolved/primary Pack decides.
     """
     proj = proj if isinstance(proj, dict) else {}
-    existing_tid = str(proj.get("lead_thread_id") or "").strip()
+    if pack_id:
+        target_pack = _projects.get_project_pack(proj, pack_id)
+    elif isinstance(proj.get("resolved_pack"), dict):
+        target_pack = proj["resolved_pack"]
+    else:
+        target_pack = _projects.get_primary_pack(proj)
+    existing_tid = str((target_pack or {}).get("lead_thread_id") or ("" if pack_id else proj.get("lead_thread_id")) or "").strip()
     if not existing_tid:
         return None
     try:
@@ -442,11 +451,18 @@ def _find_live_project_lead_seat(proj):
     return None
 
 
-def _boot_project_lead_seat(proj, *, prompt_text="", payload=None):
+def _boot_project_lead_seat(proj, *, prompt_text="", payload=None, pack_id=None):
     """Launch a fresh Lead Alpha Seat for ``proj``; return ``(status, body)``."""
     proj = proj if isinstance(proj, dict) else {}
     payload = payload if isinstance(payload, dict) else {}
-    handle = str(payload.get("lead_alpha_handle") or proj.get("lead_alpha_handle") or "").strip().lstrip("@").lower()
+    eff_pack_id = pack_id or payload.get("pack_id") or proj.get("resolved_pack_id")
+    target_pack = _projects.get_project_pack(proj, eff_pack_id) if eff_pack_id else _projects.get_primary_pack(proj)
+    handle = str(
+        payload.get("lead_alpha_handle")
+        or (target_pack or {}).get("lead_alpha_handle")
+        or proj.get("lead_alpha_handle")
+        or ""
+    ).strip().lstrip("@").lower()
     if not handle:
         return 400, {"error": "project has no lead_alpha_handle configured"}
     alpha_obj = _council.find_alpha(handle)
@@ -455,7 +471,7 @@ def _boot_project_lead_seat(proj, *, prompt_text="", payload=None):
     cwd = str(proj.get("root_cwd") or proj.get("cwd") or "").strip()
     if not cwd or not pathlib.Path(cwd).is_dir():
         return 400, {"error": "project root_cwd does not exist"}
-    model = _resolve_project_alpha_model(proj, alpha_obj, requested_model=payload.get("model"))
+    model = _resolve_project_alpha_model(proj, alpha_obj, requested_model=payload.get("model"), pack=target_pack)
     mode = str(payload.get("permission_mode") or "acceptEdits").strip()
     effort = str(payload.get("effort") or "").strip()
     label = str(payload.get("label") or "").strip() or ("%s · %s" % (alpha_obj.get("name") or handle, proj.get("name") or ""))
@@ -478,7 +494,10 @@ def _boot_project_lead_seat(proj, *, prompt_text="", payload=None):
         return status, resp
     try:
         updated_proj, _st = _projects.set_project_lead_seat(
-            proj["id"], lead_alpha_handle=alpha_obj["handle"], lead_thread_id=resp["id"]
+            proj["id"],
+            lead_alpha_handle=alpha_obj["handle"],
+            lead_thread_id=resp["id"],
+            pack_id=(target_pack or {}).get("id"),
         )
     except (ValueError, LookupError) as exc:
         return 500, {"error": "could not record lead seat: %s" % exc}
@@ -489,6 +508,7 @@ def _boot_project_lead_seat(proj, *, prompt_text="", payload=None):
         "project": updated_proj,
         "alpha": alpha_obj,
         "model": resp.get("model") or model,
+        "pack_id": (target_pack or {}).get("id"),
     }
 
 
@@ -16232,7 +16252,12 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             st_proj = _projects.load_projects_state()
             enriched_all = _projects.enrich_projects(st_proj, _list_sessions())
             proj_obj = next(
-                (p for p in enriched_all if str(p.get("id") or "") == pid_raw or str(p.get("slug") or "").lower() == pid_raw.lower()),
+                (
+                    p for p in enriched_all
+                    if str(p.get("id") or "") == pid_raw
+                    or str(p.get("slug") or "").lower() == pid_raw.lower()
+                    or pid_raw.lower() in [str(a or "").lower() for a in (p.get("legacy_slug_aliases") or [])]
+                ),
                 None,
             )
             if proj_obj is None:
@@ -16243,6 +16268,37 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     self._json(403, {"error": "cross_project_denied", "code": "cross_project_denied"})
                     return
             self._json(200, {"ok": True, "project": proj_obj})
+            return
+        if len(parts) == 4 and parts[:2] == ["api", "projects"] and parts[3] == "packs":
+            caller = self._require_valid_caller()
+            if caller is None:
+                return
+            pid_raw = urllib.parse.unquote(parts[2])
+            st_proj = _projects.load_projects_state()
+            enriched_all = _projects.enrich_projects(st_proj, _list_sessions())
+            proj_obj = next(
+                (
+                    p for p in enriched_all
+                    if str(p.get("id") or "") == pid_raw
+                    or str(p.get("slug") or "").lower() == pid_raw.lower()
+                    or pid_raw.lower() in [str(a or "").lower() for a in (p.get("legacy_slug_aliases") or [])]
+                ),
+                None,
+            )
+            if proj_obj is None:
+                self._json(404, {"error": "project not found"})
+                return
+            if caller["tier"] in ("alpha", "beta", "pup"):
+                if not caller.get("project_id") or caller["project_id"] != proj_obj["id"]:
+                    self._json(403, {"error": "cross_project_denied", "code": "cross_project_denied"})
+                    return
+            self._json(200, {
+                "ok": True,
+                "project_id": proj_obj["id"],
+                "packs": proj_obj.get("packs") or [],
+                "primary_pack_id": proj_obj.get("primary_pack_id"),
+                "pack_policy": proj_obj.get("pack_policy"),
+            })
             return
         if len(parts) == 4 and parts[:2] == ["api", "projects"] and parts[3] == "memory":
             caller = self._require_valid_caller()
@@ -16280,13 +16336,25 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 return
             self._json(200, {"ok": True, **res})
             return
-        if len(parts) == 5 and parts[:2] == ["api", "projects"] and parts[3:] == ["bridge", "inbox"]:
+        if (
+            (len(parts) == 5 and parts[:2] == ["api", "projects"] and parts[3:] == ["bridge", "inbox"])
+            or (len(parts) == 6 and parts[:2] == ["api", "projects"] and parts[4:] == ["bridge", "inbox"])
+        ):
             caller = self._bridge_caller_or_denied(
                 alpha_only_message="Project bridge inbox is restricted to Project Alphas and Human callers"
             )
             if caller is None:
                 return
-            proj = _bridge.resolve_project_target(urllib.parse.unquote(parts[2]))
+            if len(parts) == 6:
+                target_raw = "%s/%s" % (urllib.parse.unquote(parts[2]), urllib.parse.unquote(parts[3]))
+            else:
+                target_raw = urllib.parse.unquote(parts[2])
+            pack_q = query.get("pack_id", [None])[0] or None
+            try:
+                proj = _bridge.resolve_project_target(target_raw, pack_ref=pack_q)
+            except _bridge.BridgeError as exc:
+                self._json(exc.status_code, {"error": str(exc), "code": exc.code, **exc.extra})
+                return
             if proj is None:
                 self._json(404, {"error": "project not found"})
                 return
@@ -16298,18 +16366,27 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 return
             status_f = query.get("status", ["unread"])[0]
             limit_raw = query.get("limit", ["100"])[0]
+            explicit_pack = len(parts) == 6 or "/" in target_raw or bool(pack_q)
             try:
-                msgs = _bridge.list_inbox(proj["id"], status=status_f, limit=limit_raw)
+                msgs = _bridge.list_inbox(
+                    proj["id"],
+                    status=status_f,
+                    limit=limit_raw,
+                    pack_id=proj.get("resolved_pack_id") if explicit_pack else None,
+                )
             except ValueError as exc:
                 self._json(400, {"error": str(exc)})
                 return
-            self._json(200, {
+            inbox_resp = {
                 "ok": True,
                 "project_id": proj["id"],
                 "status": status_f,
                 "messages": msgs,
                 "unread_count": _bridge.unread_inbox_count(proj["id"]),
-            })
+            }
+            if explicit_pack:
+                inbox_resp["pack_id"] = proj.get("resolved_pack_id")
+            self._json(200, inbox_resp)
             return
         if path == "/api/bridge/log" and len(parts) == 3:
             caller = self._bridge_caller_or_denied(
@@ -16691,6 +16768,9 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             status = query.get("status", [None])[0] or None
             assignee = query.get("assignee", [None])[0] or None
             label = query.get("label", [None])[0] or None
+            epic_id = query.get("epic_id", [None])[0] or None
+            initiative = query.get("initiative", [None])[0] or None
+            pack_id = query.get("pack_id", [None])[0] or None
             limit_raw = query.get("limit", [None])[0]
             limit = None
             if limit_raw is not None and str(limit_raw).strip() != "":
@@ -16709,8 +16789,19 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             except ValueError as exc:
                 self._json(400, {"error": str(exc)})
                 return
-            if res.get("ok") and enriched:
-                res = dict(res, beads=self._enrich_beads(res.get("beads") or [], ctx["project_id"]))
+            if res.get("ok"):
+                beads_list = res.get("beads") or []
+                if enriched or pack_id:
+                    beads_list = self._enrich_beads(beads_list, ctx["project_id"])
+                elif epic_id or initiative:
+                    # Resolve epic/parent chains and initiative labels so the
+                    # filters below work without the full WolfeDen enrichment.
+                    beads_list = _beads_store.enrich_epic_hierarchy(beads_list)
+                if epic_id or initiative or pack_id:
+                    beads_list = _beads_store.filter_beads(
+                        beads_list, epic_id=epic_id, initiative=initiative, pack_id=pack_id
+                    )
+                res = dict(res, beads=beads_list, count=len(beads_list))
             self._send_beads_result(res, extra={"project_id": ctx["project_id"]})
             return
         if len(parts) == 3 and parts[:2] == ["api", "beads"]:
@@ -17294,6 +17385,48 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     "thread_projects": st_proj["thread_projects"],
                 })
                 return
+            if len(parts) == 5 and parts[:2] == ["api", "projects"] and parts[3] == "packs":
+                if DEMO_MODE:
+                    self._json(403, {"error": "read-only in demo mode"})
+                    return
+                caller = self._require_valid_caller()
+                if caller is None:
+                    return
+                if caller["kind"] != "human" and caller["tier"] != "den_lead":
+                    self._json(403, {
+                        "error": "Project pack updates are restricted to Human/CEO",
+                        "code": "human_only",
+                    })
+                    return
+                try:
+                    payload = self._read_json_body()
+                except (ValueError, UnicodeDecodeError):
+                    self._json(400, {"error": "invalid JSON body"})
+                    return
+                if caller["tier"] == "den_lead" and "model_stack_id" in payload:
+                    self._json(403, {
+                        "error": "Den Lead cannot mutate pack model_stack_id directly",
+                        "code": "human_approval_required",
+                    })
+                    return
+                try:
+                    pack, proj, st_proj = _projects.update_project_pack(
+                        urllib.parse.unquote(parts[2]), urllib.parse.unquote(parts[4]), payload
+                    )
+                except ValueError as exc:
+                    self._json(400, {"error": str(exc)})
+                    return
+                except LookupError as exc:
+                    self._json(404, {"error": str(exc)})
+                    return
+                self._json(200, {
+                    "ok": True,
+                    "pack": pack,
+                    "project": proj,
+                    "projects": _projects.enrich_projects(st_proj, _list_sessions()),
+                    "thread_projects": st_proj["thread_projects"],
+                })
+                return
             if len(parts) == 3 and parts[:2] == ["api", "schedules"]:
                 try:
                     payload = self._read_json_body()
@@ -17326,6 +17459,27 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 if ctx is None:
                     return
                 client = _beads_store.BeadsClient(allowed_roots=ctx["allowed_roots"])
+                issue_type = payload.get("issue_type") or payload.get("type")
+                parent = payload.get("parent") or payload.get("parent_id") or payload.get("epic_id")
+                bd_fields = (
+                    "status", "assignee", "notes", "priority", "title", "description",
+                    "add_labels", "remove_labels", "issue_type", "type",
+                    "parent", "parent_id", "epic_id",
+                )
+                has_bd_field = any(key in payload for key in bd_fields)
+                if "pack_id" in payload and not has_bd_field:
+                    # pack_id-only PATCH: a link-store write, no bd call needed.
+                    store = _beads_store.TaskLinkStore(ctx["project_id"], state_dir=_projects._resolve_projects_dir())
+                    try:
+                        link = store.set_pack(bead_id, payload.get("pack_id"))
+                    except ValueError as exc:
+                        self._json(400, {"error": str(exc)})
+                        return
+                    self._json(200, {
+                        "ok": True, "project_id": ctx["project_id"],
+                        "bead_id": bead_id, "link": link,
+                    })
+                    return
                 try:
                     res = client.update_bead(
                         ctx["project_cwd"], bead_id,
@@ -17333,10 +17487,18 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                         notes=payload.get("notes"), priority=payload.get("priority"),
                         title=payload.get("title"), description=payload.get("description"),
                         add_labels=payload.get("add_labels"), remove_labels=payload.get("remove_labels"),
+                        issue_type=issue_type, parent=parent,
                     )
                 except ValueError as exc:
                     self._json(400, {"error": str(exc)})
                     return
+                if res.get("ok") and "pack_id" in payload:
+                    store = _beads_store.TaskLinkStore(ctx["project_id"], state_dir=_projects._resolve_projects_dir())
+                    try:
+                        store.set_pack(bead_id, payload.get("pack_id"))
+                    except ValueError as exc:
+                        self._json(400, {"error": str(exc)})
+                        return
                 self._send_beads_result(res, extra={"project_id": ctx["project_id"]})
                 return
             self._json(404, {"error": "not found"})
@@ -17514,6 +17676,70 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     "deleted": removed,
                     "projects": _projects.enrich_projects(st_proj, _list_sessions()),
                     "thread_projects": st_proj["thread_projects"],
+                })
+                return
+            if len(parts) == 5 and parts[:2] == ["api", "projects"] and parts[3] == "packs":
+                if DEMO_MODE:
+                    self._json(403, {"error": "read-only in demo mode"})
+                    return
+                caller = self._require_valid_caller()
+                if caller is None:
+                    return
+                if caller["kind"] != "human":
+                    code_pack_del = "human_approval_required" if caller["tier"] == "den_lead" else "human_only"
+                    self._json(403, {
+                        "error": "Deleting project packs is restricted to Human/CEO",
+                        "code": code_pack_del,
+                    })
+                    return
+                body_del = {}
+                try:
+                    if int(self.headers.get("Content-Length") or 0) > 0:
+                        parsed_del = self._read_json_body()
+                        if isinstance(parsed_del, dict):
+                            body_del = parsed_del
+                except (ValueError, UnicodeDecodeError):
+                    self._json(400, {"error": "invalid JSON body"})
+                    return
+                force_flag = query.get("force", [""])[0] or body_del.get("force") or ""
+                force_del = str(force_flag).strip().lower() in ("1", "true", "yes")
+                reassign_del = str(
+                    query.get("reassign_to_pack_id", [""])[0]
+                    or body_del.get("reassign_to_pack_id")
+                    or ""
+                ).strip() or None
+                running_ids = [
+                    str(s.get("id") or "")
+                    for s in _list_sessions()
+                    if str(s.get("status") or "").lower() == "running" and s.get("id")
+                ]
+                try:
+                    removed_pack, proj_pack, st_proj_pack = _projects.delete_project_pack(
+                        urllib.parse.unquote(parts[2]),
+                        urllib.parse.unquote(parts[4]),
+                        force=force_del,
+                        reassign_to_pack_id=reassign_del,
+                        active_running_thread_ids=running_ids,
+                    )
+                except _projects.PackDeleteBlockedError as exc:
+                    self._json(409, {
+                        "error": str(exc),
+                        "code": exc.code,
+                        "running_thread_ids": exc.running_thread_ids,
+                    })
+                    return
+                except LookupError as exc:
+                    self._json(404, {"error": str(exc)})
+                    return
+                except ValueError as exc:
+                    self._json(400, {"error": str(exc)})
+                    return
+                self._json(200, {
+                    "ok": True,
+                    "deleted_pack": removed_pack,
+                    "project": proj_pack,
+                    "projects": _projects.enrich_projects(st_proj_pack, _list_sessions()),
+                    "thread_projects": st_proj_pack["thread_projects"],
                 })
                 return
             if len(parts) == 3 and parts[:2] == ["api", "schedules"]:
@@ -18253,6 +18479,41 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 "thread_projects": st_proj["thread_projects"],
             })
             return
+        if path == "/api/projects/merge" and len(parts) == 3:
+            if DEMO_MODE:
+                self._json(403, {"error": "read-only in demo mode"})
+                return
+            caller = self._require_valid_caller()
+            if caller is None:
+                return
+            if caller["kind"] != "human":
+                code_merge = "human_approval_required" if caller["tier"] == "den_lead" else "human_only"
+                self._json(403, {
+                    "error": "Merging projects is restricted to Human/CEO",
+                    "code": code_merge,
+                })
+                return
+            try:
+                res_merge = _projects.merge_projects(
+                    payload.get("target_project_id"),
+                    payload.get("source_project_ids"),
+                    pack_assignments=payload.get("pack_assignments"),
+                    dry_run=bool(payload.get("dry_run", False)),
+                    pack_policy_mode=payload.get("pack_policy_mode"),
+                )
+            except LookupError as exc:
+                self._json(404, {"error": str(exc)})
+                return
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)})
+                return
+            if not res_merge.get("dry_run"):
+                res_merge["projects"] = _projects.enrich_projects(
+                    {"projects": res_merge["projects"], "thread_projects": res_merge["thread_projects"]},
+                    _list_sessions(),
+                )
+            self._json(200, res_merge)
+            return
         if path == "/api/projects/assign":
             caller = self._require_valid_caller()
             if caller is None:
@@ -18266,7 +18527,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             tid = str(payload.get("thread_id") or "").strip()
             pid = str(payload.get("project_id") or "").strip()
             try:
-                st_proj = _projects.assign_thread_project(tid, pid)
+                st_proj = _projects.assign_thread_project(tid, pid, pack_id=payload.get("pack_id"))
             except ValueError as exc:
                 self._json(400, {"error": str(exc)})
                 return
@@ -18277,6 +18538,104 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 "ok": True,
                 "projects": _projects.enrich_projects(st_proj, _list_sessions()),
                 "thread_projects": st_proj["thread_projects"],
+            })
+            return
+        if len(parts) == 4 and parts[:2] == ["api", "projects"] and parts[3] == "packs":
+            if DEMO_MODE:
+                self._json(403, {"error": "read-only in demo mode"})
+                return
+            caller = self._require_valid_caller()
+            if caller is None:
+                return
+            if caller["kind"] != "human":
+                code_pack_new = "human_approval_required" if caller["tier"] == "den_lead" else "human_only"
+                self._json(403, {
+                    "error": "Creating project packs is restricted to Human/CEO",
+                    "code": code_pack_new,
+                })
+                return
+            try:
+                pack_new, proj_new, st_proj_new = _projects.add_project_pack(urllib.parse.unquote(parts[2]), payload)
+            except LookupError as exc:
+                self._json(404, {"error": str(exc)})
+                return
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)})
+                return
+            self._json(201, {
+                "ok": True,
+                "pack": pack_new,
+                "project": proj_new,
+                "projects": _projects.enrich_projects(st_proj_new, _list_sessions()),
+                "thread_projects": st_proj_new["thread_projects"],
+            })
+            return
+        if len(parts) == 4 and parts[:2] == ["api", "projects"] and parts[3] == "failover":
+            if DEMO_MODE:
+                self._json(403, {"error": "read-only in demo mode"})
+                return
+            caller = self._require_valid_caller()
+            if caller is None:
+                return
+            if caller["kind"] != "human" and caller["tier"] != "den_lead":
+                self._json(403, {
+                    "error": "Project failover is restricted to Human/CEO or the Den Lead",
+                    "code": "human_only",
+                })
+                return
+            fo_proj = _projects.get_project(urllib.parse.unquote(parts[2]))
+            if (
+                caller["tier"] == "den_lead"
+                and fo_proj is not None
+                and str(((fo_proj.get("permission_delegation") or {}).get("mode") or "").strip().lower()) == "human_only"
+            ):
+                self._json(403, {
+                    "error": "Project '%s' is configured as human_only; failover requires Human/CEO approval" % (
+                        fo_proj.get("name") or fo_proj.get("id") or ""
+                    ),
+                    "code": "human_approval_required",
+                })
+                return
+            target_pack_ref = str(
+                payload.get("target_pack_id") or payload.get("pack_id") or payload.get("target_pack_slug") or ""
+            ).strip()
+            if not target_pack_ref:
+                self._json(400, {"error": "target_pack_id is required"})
+                return
+            try:
+                evt, proj_fo, st_proj_fo = _projects.failover_project_pack(
+                    urllib.parse.unquote(parts[2]),
+                    target_pack_ref,
+                    reason=str(payload.get("reason") or ""),
+                    drain_current_state=str(payload.get("drain_current_state") or "draining"),
+                    actor=str(caller.get("alpha_handle") or caller.get("tier") or "human"),
+                )
+            except LookupError as exc:
+                self._json(404, {"error": str(exc)})
+                return
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)})
+                return
+            notified = False
+            if bool(payload.get("notify_lead", False)):
+                live_seat_fo = _find_live_project_lead_seat(proj_fo, pack_id=evt.get("to_pack_id"))
+                if live_seat_fo:
+                    notified, _fo_deliver_err = _deliver_bridge_message_to_thread(
+                        live_seat_fo["id"],
+                        "[Pack Failover] Project %s failed over to pack %s. Reason: %s" % (
+                            proj_fo.get("name") or "",
+                            evt.get("to_pack_slug") or evt.get("to_pack_id") or "",
+                            evt.get("reason") or "manual failover",
+                        ),
+                        is_bridge_reply=False,
+                    )
+            self._json(200, {
+                "ok": True,
+                "event": evt,
+                "notified": notified,
+                "project": proj_fo,
+                "projects": _projects.enrich_projects(st_proj_fo, _list_sessions()),
+                "thread_projects": st_proj_fo["thread_projects"],
             })
             return
         if len(parts) == 4 and parts[:2] == ["api", "projects"] and parts[3] == "stack-proposal":
@@ -18451,6 +18810,25 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             return
         if len(parts) == 6 and parts[:2] == ["api", "projects"] and parts[3] == "bridge" and parts[5] == "reply":
             self._post_project_bridge_reply(parts[2], parts[4], payload)
+            return
+        if len(parts) == 6 and parts[:2] == ["api", "projects"] and parts[4:] == ["bridge", "inbox"]:
+            self._post_project_bridge_inbox(
+                "%s/%s" % (urllib.parse.unquote(parts[2]), urllib.parse.unquote(parts[3])),
+                payload,
+            )
+            return
+        if len(parts) == 6 and parts[:2] == ["api", "projects"] and parts[4:] == ["bridge", "dispatch"]:
+            self._post_project_bridge_dispatch(
+                "%s/%s" % (urllib.parse.unquote(parts[2]), urllib.parse.unquote(parts[3])),
+                payload,
+            )
+            return
+        if len(parts) == 7 and parts[:2] == ["api", "projects"] and parts[4] == "bridge" and parts[6] == "reply":
+            self._post_project_bridge_reply(
+                "%s/%s" % (urllib.parse.unquote(parts[2]), urllib.parse.unquote(parts[3])),
+                parts[5],
+                payload,
+            )
             return
         if len(parts) == 4 and parts[:2] == ["api", "councils"] and parts[3] == "message":
             try:
@@ -18685,10 +19063,20 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     labels=payload.get("labels"), deps=payload.get("deps"),
                     issue_type=payload.get("issue_type") or payload.get("type"),
                     assignee=payload.get("assignee"),
+                    parent=payload.get("parent") or payload.get("parent_id") or payload.get("epic_id"),
                 )
             except ValueError as exc:
                 self._json(400, {"error": str(exc)})
                 return
+            if res.get("ok") and payload.get("pack_id"):
+                created_id = (res.get("bead") or {}).get("id")
+                if created_id:
+                    store = _beads_store.TaskLinkStore(ctx["project_id"], state_dir=_projects._resolve_projects_dir())
+                    try:
+                        store.set_pack(created_id, payload.get("pack_id"))
+                    except ValueError as exc:
+                        self._json(400, {"error": str(exc)})
+                        return
             self._send_beads_result(res, success_status=201, extra={"project_id": ctx["project_id"]})
             return
         if len(parts) == 4 and parts[:2] == ["api", "beads"] and parts[3] == "close":
@@ -18724,6 +19112,93 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     pass
             self._send_beads_result(res, extra={"project_id": ctx["project_id"]})
             return
+        if len(parts) == 4 and parts[:2] == ["api", "beads"] and parts[3] == "claim":
+            bead_id = urllib.parse.unquote(parts[2])
+            pid = payload.get("project_id") or query.get("project_id", [""])[0]
+            ctx = self._resolve_beads_context(
+                pid,
+                mutate=True,
+                untrusted_cwd=payload.get("project_cwd") or payload.get("cwd"),
+            )
+            if ctx is None:
+                return
+            force = False
+            force_raw = payload.get("force")
+            if force_raw is not None:
+                if not isinstance(force_raw, bool):
+                    self._json(400, {"error": "force must be a boolean"})
+                    return
+                force = force_raw
+            client = _beads_store.BeadsClient(allowed_roots=ctx["allowed_roots"])
+            caller = ctx["caller"]
+            try:
+                get_res = client.get_bead(ctx["project_cwd"], bead_id)
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)})
+                return
+            if not get_res.get("ok"):
+                self._send_beads_result(get_res, extra={"project_id": ctx["project_id"]})
+                return
+            cur_bead = get_res.get("bead") or {}
+            thread_id = payload.get("thread_id") or caller.get("thread_id") or None
+            assignee = payload.get("assignee") or caller.get("alpha_handle") or None
+            pack_id = (
+                payload.get("pack_id")
+                or ((ctx["project"].get("thread_packs") or {}).get(thread_id) if thread_id else None)
+                or ctx["project"].get("primary_pack_id")
+            )
+            store = _beads_store.TaskLinkStore(ctx["project_id"], state_dir=_projects._resolve_projects_dir())
+            prev_link = store.get_link(bead_id)
+            try:
+                link = store.claim_bead(
+                    bead_id,
+                    pack_id=pack_id,
+                    assignee=assignee,
+                    thread_id=thread_id,
+                    role=payload.get("role") or caller.get("tier"),
+                    set_active_beta=payload.get("set_active_beta"),
+                    force=force,
+                    current_bead_status=cur_bead.get("status"),
+                    current_bead_assignee=cur_bead.get("assignee"),
+                )
+            except _beads_store.BeadClaimConflictError as exc:
+                self._json(409, {
+                    "ok": False,
+                    "code": "already_claimed",
+                    "error": str(exc),
+                    "project_id": ctx["project_id"],
+                    "bead_id": bead_id,
+                    "claimed_by": exc.claimed_by,
+                })
+                return
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)})
+                return
+            try:
+                upd_res = client.update_bead(ctx["project_cwd"], bead_id, status="in_progress", assignee=assignee)
+            except ValueError as exc:
+                # Roll the claim back: the bd side never changed.
+                store.restore_link(bead_id, prev_link)
+                self._json(400, {"error": str(exc)})
+                return
+            except Exception:
+                store.restore_link(bead_id, prev_link)
+                raise
+            if not upd_res.get("ok"):
+                store.restore_link(bead_id, prev_link)
+                self._send_beads_result(upd_res, extra={"project_id": ctx["project_id"]})
+                return
+            self._json(200, {
+                "ok": True,
+                "project_id": ctx["project_id"],
+                "bead_id": bead_id,
+                "pack_id": link.get("pack_id"),
+                "assignee": assignee,
+                "thread_id": thread_id,
+                "link": link,
+                "bead": upd_res.get("bead"),
+            })
+            return
         if len(parts) == 4 and parts[:2] == ["api", "beads"] and parts[3] == "deps":
             bead_id = urllib.parse.unquote(parts[2])
             pid = payload.get("project_id") or query.get("project_id", [""])[0]
@@ -18757,7 +19232,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 return
             pr_keys = ("pr_number", "pr_url", "branch", "pr_repo", "ci_status")
             has_pr = any(key in payload for key in pr_keys)
-            if payload.get("thread_id") is None and not has_pr:
+            if payload.get("thread_id") is None and not has_pr and "pack_id" not in payload:
                 self._json(400, {"error": "thread_id or PR link fields required"})
                 return
             store = _beads_store.TaskLinkStore(ctx["project_id"], state_dir=_projects._resolve_projects_dir())
@@ -18767,7 +19242,10 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     link = store.link_thread(
                         bead_id, payload.get("thread_id"),
                         role=payload.get("role"), set_active_beta=payload.get("set_active_beta"),
+                        pack_id=payload.get("pack_id"),
                     )
+                elif "pack_id" in payload:
+                    link = store.set_pack(bead_id, payload.get("pack_id"))
                 if has_pr:
                     link = store.link_pr(
                         bead_id,
@@ -20456,6 +20934,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 })
                 return
         den_direct_wake_proj = None
+        den_direct_wake_pack_id = ""
         if caller["tier"] == "den_lead" and target_pid:
             target_proj_dw = _projects.get_project(target_pid)
             if target_proj_dw is not None:
@@ -20472,9 +20951,32 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                         "project_slug": proj_slug,
                     })
                     return
-                live_seat = _find_live_project_lead_seat(target_proj_dw)
+                # Per-Pack sovereignty: resolve the target session's Pack via thread_packs
+                # (meta id + alias_ids) with primary-pack fallback, and check the live
+                # seat for that Pack only.
+                tp_dw = target_proj_dw.get("thread_packs") or {}
+                target_pack_id_dw = None
+                for cand_dw in [str(meta.get("id") or "").strip()] + [
+                    str(a or "").strip() for a in (meta.get("alias_ids") or ()) if str(a or "").strip()
+                ]:
+                    if cand_dw and cand_dw in tp_dw:
+                        target_pack_id_dw = tp_dw.get(cand_dw)
+                        break
+                if not target_pack_id_dw:
+                    target_pack_id_dw = target_proj_dw.get("primary_pack_id")
+                target_pack_dw = (
+                    _projects.get_project_pack(target_proj_dw, target_pack_id_dw)
+                    if target_pack_id_dw
+                    else _projects.get_primary_pack(target_proj_dw)
+                )
+                eff_pack_id = (target_pack_dw or {}).get("id")
+                live_seat = _find_live_project_lead_seat(target_proj_dw, pack_id=eff_pack_id)
                 if live_seat is not None:
-                    lead_handle = str(target_proj_dw.get("lead_alpha_handle") or "alpha").strip()
+                    lead_handle = str(
+                        (target_pack_dw or {}).get("lead_alpha_handle")
+                        or target_proj_dw.get("lead_alpha_handle")
+                        or "alpha"
+                    ).strip()
                     self._json(403, {
                         "error": (
                             "Project '%s' has a live Lead Alpha seat (@%s); coordinate via #%s Bridge "
@@ -20483,9 +20985,12 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                         "code": "live_lead_seat_exists",
                         "lead_thread_id": str(live_seat.get("id") or ""),
                         "project_slug": proj_slug,
+                        "pack_id": eff_pack_id or "",
+                        "pack_slug": (target_pack_dw or {}).get("slug") or "",
                     })
                     return
                 den_direct_wake_proj = target_proj_dw
+                den_direct_wake_pack_id = eff_pack_id or ""
         if notify_when_idle:
             if not notify_target_id:
                 notify_target_id = str(caller.get("thread_id") or "").strip()
@@ -20637,6 +21142,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     to_project_id=den_direct_wake_proj["id"],
                     to_project_name=den_direct_wake_proj.get("name") or den_direct_wake_proj["id"],
                     to_thread_id=str(meta.get("id") or ""),
+                    to_pack_id=den_direct_wake_pack_id,
                     from_alpha_handle=caller.get("alpha_handle") or "",
                     from_thread_id=caller.get("thread_id") or "",
                     detail="Direct reply to session while project has no live Lead Alpha seat",
@@ -21216,6 +21722,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 if not str(launch_payload.get("cwd") or "").strip() and proj and proj.get("root_cwd"):
                     launch_payload["cwd"] = proj["root_cwd"]
         den_direct_wake_launch_proj = None
+        den_direct_wake_pack_id = ""
         den_readonly_review_proj = None
         den_readonly_review_role = ""
         if caller["tier"] == "den_lead":
@@ -21301,9 +21808,35 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                                 "project_slug": proj_slug,
                             })
                             return
-                        live_seat = _find_live_project_lead_seat(target_proj)
+                        # Per-Pack sovereignty: an explicit payload pack_id wins; otherwise
+                        # resolve via thread_packs from the parent refs, then primary pack.
+                        req_pack_ref = payload.get("pack_id") or None
+                        if not req_pack_ref:
+                            tp_l = target_proj.get("thread_packs") or {}
+                            for pref_l in parent_refs:
+                                pref_s = str(pref_l or "").strip()
+                                if pref_s and pref_s in tp_l:
+                                    req_pack_ref = tp_l.get(pref_s)
+                                    break
+                            if not req_pack_ref:
+                                pid_l = str(launch_payload.get("parent_id") or "").strip()
+                                if pid_l and pid_l in tp_l:
+                                    req_pack_ref = tp_l.get(pid_l)
+                            if not req_pack_ref:
+                                req_pack_ref = target_proj.get("primary_pack_id")
+                        target_pack_l = (
+                            _projects.get_project_pack(target_proj, req_pack_ref)
+                            if req_pack_ref
+                            else _projects.get_primary_pack(target_proj)
+                        )
+                        eff_pack_id = (target_pack_l or {}).get("id")
+                        live_seat = _find_live_project_lead_seat(target_proj, pack_id=eff_pack_id)
                         if live_seat is not None:
-                            lead_handle = str(target_proj.get("lead_alpha_handle") or "alpha").strip()
+                            lead_handle = str(
+                                (target_pack_l or {}).get("lead_alpha_handle")
+                                or target_proj.get("lead_alpha_handle")
+                                or "alpha"
+                            ).strip()
                             self._json(403, {
                                 "error": (
                                     "Project '%s' has a live Lead Alpha seat (@%s); coordinate via #%s Bridge "
@@ -21312,9 +21845,12 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                                 "code": "live_lead_seat_exists",
                                 "lead_thread_id": str(live_seat.get("id") or ""),
                                 "project_slug": proj_slug,
+                                "pack_id": eff_pack_id or "",
+                                "pack_slug": (target_pack_l or {}).get("slug") or "",
                             })
                             return
                         den_direct_wake_launch_proj = target_proj
+                        den_direct_wake_pack_id = eff_pack_id or ""
         status, resp = _execute_launch(launch_payload)
         if status == 202 and den_readonly_review_proj is not None:
             try:
@@ -21334,6 +21870,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     to_project_id=den_direct_wake_launch_proj["id"],
                     to_project_name=den_direct_wake_launch_proj.get("name") or den_direct_wake_launch_proj["id"],
                     to_thread_id=str(resp.get("id") or ""),
+                    to_pack_id=den_direct_wake_pack_id,
                     from_alpha_handle=caller.get("alpha_handle") or "",
                     from_thread_id=caller.get("thread_id") or "",
                     detail="Direct %s launch while project has no live Lead Alpha seat" % req_tier,
@@ -21347,7 +21884,16 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if proj is None:
             self._json(404, {"error": "project not found"})
             return
-        handle = str(payload.get("lead_alpha_handle") or proj.get("lead_alpha_handle") or "").strip().lstrip("@").lower()
+        target_pack_id = str(payload.get("pack_id") or "").strip() or None
+        target_pack = (
+            _projects.get_project_pack(proj, target_pack_id) if target_pack_id else _projects.get_primary_pack(proj)
+        )
+        handle = str(
+            payload.get("lead_alpha_handle")
+            or (target_pack or {}).get("lead_alpha_handle")
+            or proj.get("lead_alpha_handle")
+            or ""
+        ).strip().lstrip("@").lower()
         if not handle:
             self._json(400, {"error": "project has no lead_alpha_handle configured"})
             return
@@ -21356,9 +21902,11 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             self._json(404, {"error": "alpha persona not found: %s" % handle})
             return
         if not bool(payload.get("force_new")):
-            cur_handle = str(proj.get("lead_alpha_handle") or "").strip().lower()
+            cur_handle = str(
+                (target_pack or {}).get("lead_alpha_handle") or proj.get("lead_alpha_handle") or ""
+            ).strip().lower()
             if not payload.get("lead_alpha_handle") or handle == cur_handle:
-                live_seat = _find_live_project_lead_seat(proj)
+                live_seat = _find_live_project_lead_seat(proj, pack_id=target_pack_id)
                 if live_seat is not None:
                     self._json(200, {
                         "ok": True,
@@ -21369,7 +21917,12 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                         "alpha": alpha_obj,
                     })
                     return
-        status, resp = _boot_project_lead_seat(proj, prompt_text=str(payload.get("prompt") or "").strip(), payload=payload)
+        status, resp = _boot_project_lead_seat(
+            proj,
+            prompt_text=str(payload.get("prompt") or "").strip(),
+            payload=payload,
+            pack_id=target_pack_id,
+        )
         self._json(status, resp)
 
     def _bridge_caller_or_denied(self, *, alpha_only_message):
@@ -21397,7 +21950,12 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         )
         if caller is None:
             return
-        target_proj = _bridge.resolve_project_target(urllib.parse.unquote(raw_target))
+        pack_ref = payload.get("target_pack_id") or payload.get("pack_id") or None
+        try:
+            target_proj = _bridge.resolve_project_target(urllib.parse.unquote(raw_target), pack_ref=pack_ref)
+        except _bridge.BridgeError as exc:
+            self._json(exc.status_code, {"error": str(exc), "code": exc.code, **exc.extra})
+            return
         if target_proj is None:
             self._json(404, {"error": "project not found"})
             return
@@ -21412,6 +21970,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 from_alpha_handle=sender["from_alpha_handle"],
                 from_thread_id=sender["from_thread_id"],
                 to_thread_id=str(target_proj.get("lead_thread_id") or ""),
+                to_pack_id=target_proj.get("resolved_pack_id"),
+                to_pack_slug=target_proj.get("resolved_pack_slug"),
             )
         except _bridge.BridgeError as exc:
             self._json(exc.status_code, {"error": str(exc), "code": exc.code, **exc.extra})
@@ -21423,6 +21983,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         self._json(201, {
             "ok": True,
             "bridge": rec,
+            "to_pack_id": target_proj.get("resolved_pack_id"),
             "unread_inbox_count": _bridge.unread_inbox_count(target_proj["id"]),
         })
 
@@ -21435,7 +21996,12 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         )
         if caller is None:
             return
-        target_proj = _bridge.resolve_project_target(urllib.parse.unquote(raw_target))
+        pack_ref = payload.get("target_pack_id") or payload.get("pack_id") or None
+        try:
+            target_proj = _bridge.resolve_project_target(urllib.parse.unquote(raw_target), pack_ref=pack_ref)
+        except _bridge.BridgeError as exc:
+            self._json(exc.status_code, {"error": str(exc), "code": exc.code, **exc.extra})
+            return
         if target_proj is None:
             self._json(404, {"error": "project not found"})
             return
@@ -21469,7 +22035,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if is_den_target:
             live_seat, _seat_st = _find_live_den_lead_seat()
         else:
-            live_seat = _find_live_project_lead_seat(target_proj)
+            live_seat = _find_live_project_lead_seat(target_proj, pack_id=target_proj.get("resolved_pack_id"))
         bridge_id = None
         if live_seat is not None:
             target_tid = live_seat["id"]
@@ -21485,6 +22051,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 "from_project_id": from_pid,
                 "from_alpha_handle": sender["from_alpha_handle"],
                 "to_project_id": target_proj["id"],
+                "to_pack_id": target_proj.get("resolved_pack_id"),
+                "to_pack_slug": target_proj.get("resolved_pack_slug"),
                 **clean,
             }
             envelope = _bridge.format_dispatch_envelope(preview_rec, max_dispatch_hops=max_hops)
@@ -21493,7 +22061,12 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     _projects.load_den_lead(), prompt_text=envelope, payload=payload
                 )
             else:
-                boot_status, boot_resp = _boot_project_lead_seat(target_proj, prompt_text=envelope, payload=payload)
+                boot_status, boot_resp = _boot_project_lead_seat(
+                    target_proj,
+                    prompt_text=envelope,
+                    payload=payload,
+                    pack_id=target_proj.get("resolved_pack_id"),
+                )
             if boot_status != 202:
                 self._json(boot_status, boot_resp)
                 return
@@ -21509,6 +22082,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 from_alpha_handle=sender["from_alpha_handle"],
                 from_thread_id=sender["from_thread_id"],
                 to_thread_id=target_tid,
+                to_pack_id=target_proj.get("resolved_pack_id"),
+                to_pack_slug=target_proj.get("resolved_pack_slug"),
                 bridge_id=bridge_id,
                 policy_checked=seat_booted,
             )
@@ -21530,6 +22105,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             "ok": True,
             "bridge": rec,
             "to_thread_id": target_tid,
+            "to_pack_id": target_proj.get("resolved_pack_id"),
             "seat_booted": seat_booted,
             "delivered": delivered,
             "delivery_error": delivery_err,
@@ -21545,7 +22121,11 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         )
         if caller is None:
             return
-        target_proj = _bridge.resolve_project_target(urllib.parse.unquote(raw_target))
+        try:
+            target_proj = _bridge.resolve_project_target(urllib.parse.unquote(raw_target))
+        except _bridge.BridgeError as exc:
+            self._json(exc.status_code, {"error": str(exc), "code": exc.code, **exc.extra})
+            return
         if target_proj is None:
             self._json(404, {"error": "project not found"})
             return
