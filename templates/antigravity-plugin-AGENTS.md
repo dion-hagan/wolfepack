@@ -163,6 +163,10 @@ skill (`skills/wolfeden-cards-and-fleet/SKILL.md`):
   so they stay dark/light-safe; inline ```svg``` blocks work too. Never load external CDN assets (CSP-blocked).
 - **Dispatch cards:** Propose cross-project or multi-Bead handoffs as a ```dispatch-card``` JSON block so the
   Human reviews live Den capacity and clicks **Dispatch Now** / **Queue to Inbox** / **Dismiss**.
+- **Action / decision cards:** Present ANY decision, approval, cleanup/config/policy choice, or multi-option prompt
+  as a ```action-card``` (alias ```decision-card```) JSON block — category badge, pills, recommended option,
+  single/multi select, follow-up note, persisted decided state. Any `api_action` runs only against the strict local
+  `/api/...` allowlist; external URLs and `..` traversal are strictly rejected.
 - **Global timezone default:** Never hardcode PT or any fixed timezone in WolfeDen code, UI, or global
   defaults. Keep backend API timestamps strictly ISO-8601 UTC (`Z`), and format every UI timestamp, ETA,
   and landing time in the user's browser local timezone via `Intl.DateTimeFormat` (with

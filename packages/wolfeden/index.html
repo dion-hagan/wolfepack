@@ -4280,6 +4280,445 @@ body.light .dispatch-card-badge-invalid { border-color: rgba(185, 28, 28, 0.45);
 :root[data-theme="light"] .dispatch-card-invalid-note,
 body.theme-light .dispatch-card-invalid-note,
 body.light .dispatch-card-invalid-note { color: #64748b; }
+
+/* Interactive Action / Decision Cards (wp-muq) */
+.action-card {
+  margin: 14px 0;
+  border: 1px solid rgba(232, 156, 82, 0.30);
+  border-radius: 12px;
+  background: linear-gradient(180deg, #1b1613 0%, #231d19 100%);
+  box-shadow: 0 0 0 1px rgba(232, 156, 82, 0.05), 0 10px 26px rgba(0, 0, 0, 0.32);
+  overflow: hidden;
+}
+.action-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  row-gap: 6px;
+  padding: 9px 12px;
+  background: rgba(232, 156, 82, 0.06);
+  border-bottom: 1px solid rgba(232, 156, 82, 0.16);
+}
+.action-card-head-left,
+.action-card-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.action-card-cat {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  padding: 1px 9px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.action-card-cat-decision { border-color: rgba(232, 156, 82, 0.5); background: rgba(232, 156, 82, 0.16); color: #f6c48a; }
+.action-card-cat-confirm { border-color: rgba(124, 201, 141, 0.45); background: rgba(124, 201, 141, 0.13); color: #8fd6a4; }
+.action-card-cat-config { border-color: rgba(140, 170, 232, 0.45); background: rgba(140, 170, 232, 0.12); color: #b9cdf2; }
+.action-card-cat-cleanup { border-color: rgba(232, 184, 92, 0.45); background: rgba(232, 184, 92, 0.12); color: #e8b85c; }
+.action-card-cat-policy { border-color: rgba(178, 148, 232, 0.45); background: rgba(178, 148, 232, 0.12); color: #c9b4f0; }
+.action-card-cat-choice { border-color: rgba(242, 179, 150, 0.45); background: rgba(242, 179, 150, 0.12); color: #f2b396; }
+.action-card-state-pill {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid rgba(124, 201, 141, 0.42);
+  background: rgba(124, 201, 141, 0.12);
+  color: #8fd6a4;
+  border-radius: 999px;
+  padding: 1px 9px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+.action-card.is-dismissed .action-card-state-pill {
+  border-color: var(--border);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--muted);
+}
+.action-card-body { padding: 11px 12px 12px; display: flex; flex-direction: column; gap: 8px; }
+.action-card-title { font-size: 14px; font-weight: 700; color: var(--text); line-height: 1.35; }
+.action-card-summary { font-size: 12.5px; color: var(--muted); line-height: 1.5; }
+.action-card-pills { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.action-card-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.03);
+  border-radius: 999px;
+  padding: 1px 8px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+.action-card-pill-k {
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  font-size: 9.5px;
+}
+.action-card-pill-v { color: var(--text); }
+.action-card-rec {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  flex-wrap: wrap;
+  border-left: 2px solid rgba(232, 156, 82, 0.6);
+  background: rgba(232, 156, 82, 0.07);
+  border-radius: 0 8px 8px 0;
+  padding: 6px 10px;
+}
+.action-card-rec-badge {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  background: #e89c52;
+  color: #241a10;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  padding: 1px 8px;
+  white-space: nowrap;
+}
+.action-card-rec-text { font-size: 12px; color: var(--muted); flex: 1 1 180px; min-width: 0; }
+.action-card-options { display: flex; flex-direction: column; gap: 7px; }
+.action-card-opt {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  width: 100%;
+  text-align: left;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  padding: 7px 11px;
+  cursor: pointer;
+  transition: background 0.14s, border-color 0.14s, color 0.14s, box-shadow 0.14s;
+}
+.action-card-opt:hover:not(:disabled) { background: var(--hover); border-color: #6a5a4b; }
+.action-card-opt:disabled { opacity: 0.45; cursor: not-allowed; }
+.action-card-opt-primary { border-color: rgba(232, 156, 82, 0.55); background: rgba(232, 156, 82, 0.14); color: #f6c48a; }
+.action-card-opt-primary:hover:not(:disabled) { background: rgba(232, 156, 82, 0.24); }
+.action-card-opt-secondary { border-color: var(--border-strong); background: rgba(255, 255, 255, 0.04); color: var(--text); }
+.action-card-opt-danger { border-color: rgba(240, 138, 122, 0.5); background: rgba(240, 138, 122, 0.1); color: #f08a7a; }
+.action-card-opt-danger:hover:not(:disabled) { background: rgba(240, 138, 122, 0.18); }
+.action-card-opt-ghost { border-color: var(--border); background: transparent; color: var(--muted); }
+.action-card-opt.is-recommended {
+  box-shadow: 0 0 0 1px rgba(232, 156, 82, 0.48), 0 0 12px rgba(232, 156, 82, 0.16);
+}
+.action-card-opt-rec {
+  border-radius: 999px;
+  background: #e89c52;
+  color: #241a10;
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  padding: 1px 6px;
+  white-space: nowrap;
+}
+.action-card-opt-api-tag {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: var(--muted);
+  border: 1px dashed var(--border-strong);
+  border-radius: 4px;
+  padding: 0 5px;
+  white-space: nowrap;
+}
+.action-card-opt-label { font-weight: 650; }
+.action-card-opt-desc { flex-basis: 100%; font-size: 11.5px; color: var(--muted); line-height: 1.45; }
+.action-card-check-opt {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.03);
+  padding: 7px 11px;
+  cursor: pointer;
+  font-size: 12.5px;
+  color: var(--text);
+  transition: background 0.14s, border-color 0.14s;
+}
+.action-card-check-opt:hover { background: var(--hover); border-color: #6a5a4b; }
+.action-card-check-opt.is-recommended {
+  box-shadow: 0 0 0 1px rgba(232, 156, 82, 0.48), 0 0 12px rgba(232, 156, 82, 0.16);
+}
+.action-card-checkbox { accent-color: #e89c52; flex: 0 0 auto; margin: 0; cursor: pointer; }
+.action-card-checkbox:disabled { cursor: not-allowed; }
+.action-card-note-wrap { display: flex; }
+.action-card-note-input {
+  width: 100%;
+  box-sizing: border-box;
+  border-radius: 7px;
+  border: 1px solid var(--border-strong);
+  background: rgba(0, 0, 0, 0.25);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  padding: 6px 9px;
+}
+.action-card-note-input::placeholder { color: var(--dim); }
+.action-card-note-input:focus { outline: none; border-color: rgba(232, 156, 82, 0.55); }
+.action-card-note-input:disabled { opacity: 0.45; cursor: not-allowed; }
+.action-card-footer { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.action-card-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 7px;
+  border: 1px solid var(--border-strong);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 5px 12px;
+  cursor: pointer;
+  transition: background 0.14s, border-color 0.14s, color 0.14s;
+}
+.action-card-btn:hover:not(:disabled) { background: var(--hover); border-color: #6a5a4b; }
+.action-card-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.action-card-btn-submit {
+  border-color: rgba(232, 156, 82, 0.6);
+  background: rgba(232, 156, 82, 0.16);
+  color: #f6c48a;
+}
+.action-card-btn-submit:hover:not(:disabled) { background: rgba(232, 156, 82, 0.26); }
+.action-card-btn-dismiss {
+  border-color: var(--border);
+  color: var(--muted);
+  background: transparent;
+  padding: 5px 9px;
+}
+.action-card-decided-banner {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  border: 1px solid rgba(124, 201, 141, 0.42);
+  background: rgba(124, 201, 141, 0.1);
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #8fd6a4;
+}
+.action-card-decided-banner:empty { display: none; }
+.action-card-status { font-size: 11.5px; color: #8fd6a4; }
+.action-card-error { font-size: 11.5px; color: #f08a7a; }
+.action-card-error:not(:empty) {
+  border-left: 2px solid rgba(240, 138, 122, 0.55);
+  background: rgba(240, 138, 122, 0.08);
+  border-radius: 0 6px 6px 0;
+  padding: 4px 8px;
+}
+.action-card.is-decided { border-color: rgba(124, 201, 141, 0.34); }
+.action-card.is-decided .action-card-options,
+.action-card.is-decided .action-card-note-wrap,
+.action-card.is-decided .action-card-footer,
+.action-card.is-decided .action-card-status { display: none; }
+.action-card.is-dismissed { opacity: 0.62; }
+.action-card.is-dismissed .action-card-body { display: none; }
+.action-card-stream-head { display: flex; align-items: center; gap: 8px; padding: 10px 12px; }
+.action-card-pulse {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #e89c52;
+  box-shadow: 0 0 0 0 rgba(232, 156, 82, 0.6);
+  animation: actionCardPulse 1.4s ease-out infinite;
+  flex: 0 0 auto;
+}
+@keyframes actionCardPulse {
+  0% { box-shadow: 0 0 0 0 rgba(232, 156, 82, 0.55); }
+  70% { box-shadow: 0 0 0 9px rgba(232, 156, 82, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(232, 156, 82, 0); }
+}
+.action-card-stream-text { font-size: 12px; color: #f0c48e; }
+.action-card-raw { margin: 0; padding: 0 12px 11px; overflow: auto; max-height: 260px; }
+.action-card-raw code {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--muted);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.action-card-invalid { border-color: rgba(240, 138, 122, 0.42); }
+.action-card-invalid-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 10px 12px 8px; }
+.action-card-badge-invalid {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  border: 1px solid rgba(240, 138, 122, 0.5);
+  background: rgba(240, 138, 122, 0.14);
+  color: #f0a396;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  padding: 1px 8px;
+  white-space: nowrap;
+}
+.action-card-invalid-note { font-size: 11.5px; color: var(--muted); }
+:root[data-theme="light"] .action-card,
+body.theme-light .action-card,
+body.light .action-card {
+  background: linear-gradient(180deg, #ffffff 0%, #fdf7f0 100%);
+  border-color: rgba(194, 106, 27, 0.30);
+  box-shadow: 0 0 0 1px rgba(194, 106, 27, 0.06), 0 8px 20px rgba(15, 23, 42, 0.08);
+}
+:root[data-theme="light"] .action-card-head,
+body.theme-light .action-card-head,
+body.light .action-card-head { background: rgba(194, 106, 27, 0.06); border-bottom-color: rgba(194, 106, 27, 0.18); }
+:root[data-theme="light"] .action-card-cat-decision,
+body.theme-light .action-card-cat-decision,
+body.light .action-card-cat-decision { border-color: rgba(194, 106, 27, 0.5); background: rgba(194, 106, 27, 0.12); color: #c26a1b; }
+:root[data-theme="light"] .action-card-cat-confirm,
+body.theme-light .action-card-cat-confirm,
+body.light .action-card-cat-confirm { border-color: rgba(21, 128, 61, 0.4); background: rgba(21, 128, 61, 0.1); color: #15803d; }
+:root[data-theme="light"] .action-card-cat-config,
+body.theme-light .action-card-cat-config,
+body.light .action-card-cat-config { border-color: rgba(59, 102, 192, 0.4); background: rgba(59, 102, 192, 0.1); color: #2f4f96; }
+:root[data-theme="light"] .action-card-cat-cleanup,
+body.theme-light .action-card-cat-cleanup,
+body.light .action-card-cat-cleanup { border-color: rgba(163, 90, 18, 0.4); background: rgba(232, 184, 92, 0.18); color: #a35a12; }
+:root[data-theme="light"] .action-card-cat-policy,
+body.theme-light .action-card-cat-policy,
+body.light .action-card-cat-policy { border-color: rgba(109, 79, 168, 0.4); background: rgba(109, 79, 168, 0.1); color: #6d4fa8; }
+:root[data-theme="light"] .action-card-cat-choice,
+body.theme-light .action-card-cat-choice,
+body.light .action-card-cat-choice { border-color: rgba(180, 83, 39, 0.4); background: rgba(180, 83, 39, 0.1); color: #b45327; }
+:root[data-theme="light"] .action-card-state-pill,
+body.theme-light .action-card-state-pill,
+body.light .action-card-state-pill { border-color: rgba(21, 128, 61, 0.4); background: rgba(21, 128, 61, 0.1); color: #15803d; }
+:root[data-theme="light"] .action-card.is-dismissed .action-card-state-pill,
+body.theme-light .action-card.is-dismissed .action-card-state-pill,
+body.light .action-card.is-dismissed .action-card-state-pill { border-color: #cbd5e1; background: #f8fafc; color: #64748b; }
+:root[data-theme="light"] .action-card-title,
+body.theme-light .action-card-title,
+body.light .action-card-title { color: #0f172a; }
+:root[data-theme="light"] .action-card-summary,
+body.theme-light .action-card-summary,
+body.light .action-card-summary { color: #475569; }
+:root[data-theme="light"] .action-card-pill,
+body.theme-light .action-card-pill,
+body.light .action-card-pill { border-color: #cbd5e1; background: #f8fafc; }
+:root[data-theme="light"] .action-card-pill-k,
+body.theme-light .action-card-pill-k,
+body.light .action-card-pill-k { color: #64748b; }
+:root[data-theme="light"] .action-card-pill-v,
+body.theme-light .action-card-pill-v,
+body.light .action-card-pill-v { color: #0f172a; }
+:root[data-theme="light"] .action-card-rec,
+body.theme-light .action-card-rec,
+body.light .action-card-rec { background: rgba(194, 106, 27, 0.08); border-left-color: rgba(194, 106, 27, 0.55); }
+:root[data-theme="light"] .action-card-rec-badge,
+body.theme-light .action-card-rec-badge,
+body.light .action-card-rec-badge { background: #c26a1b; color: #ffffff; }
+:root[data-theme="light"] .action-card-rec-text,
+body.theme-light .action-card-rec-text,
+body.light .action-card-rec-text { color: #475569; }
+:root[data-theme="light"] .action-card-opt,
+body.theme-light .action-card-opt,
+body.light .action-card-opt { background: #f8fafc; border-color: #cbd5e1; color: #0f172a; }
+:root[data-theme="light"] .action-card-opt:hover:not(:disabled),
+body.theme-light .action-card-opt:hover:not(:disabled),
+body.light .action-card-opt:hover:not(:disabled) { background: #f1f5f9; border-color: #94a3b8; }
+:root[data-theme="light"] .action-card-opt-primary,
+body.theme-light .action-card-opt-primary,
+body.light .action-card-opt-primary { border-color: rgba(194, 106, 27, 0.55); background: rgba(194, 106, 27, 0.12); color: #a35a12; }
+:root[data-theme="light"] .action-card-opt-secondary,
+body.theme-light .action-card-opt-secondary,
+body.light .action-card-opt-secondary { border-color: #cbd5e1; background: #f8fafc; color: #0f172a; }
+:root[data-theme="light"] .action-card-opt-danger,
+body.theme-light .action-card-opt-danger,
+body.light .action-card-opt-danger { border-color: rgba(185, 28, 28, 0.4); background: rgba(185, 28, 28, 0.07); color: #b91c1c; }
+:root[data-theme="light"] .action-card-opt-ghost,
+body.theme-light .action-card-opt-ghost,
+body.light .action-card-opt-ghost { border-color: #cbd5e1; background: transparent; color: #64748b; }
+:root[data-theme="light"] .action-card-opt.is-recommended,
+body.theme-light .action-card-opt.is-recommended,
+body.light .action-card-opt.is-recommended {
+  box-shadow: 0 0 0 1px rgba(194, 106, 27, 0.45), 0 0 10px rgba(194, 106, 27, 0.14);
+}
+:root[data-theme="light"] .action-card-opt-rec,
+body.theme-light .action-card-opt-rec,
+body.light .action-card-opt-rec { background: #c26a1b; color: #ffffff; }
+:root[data-theme="light"] .action-card-opt-api-tag,
+body.theme-light .action-card-opt-api-tag,
+body.light .action-card-opt-api-tag { color: #64748b; border-color: #94a3b8; }
+:root[data-theme="light"] .action-card-opt-desc,
+body.theme-light .action-card-opt-desc,
+body.light .action-card-opt-desc { color: #475569; }
+:root[data-theme="light"] .action-card-check-opt,
+body.theme-light .action-card-check-opt,
+body.light .action-card-check-opt { background: #f8fafc; border-color: #cbd5e1; color: #0f172a; }
+:root[data-theme="light"] .action-card-check-opt:hover,
+body.theme-light .action-card-check-opt:hover,
+body.light .action-card-check-opt:hover { background: #f1f5f9; border-color: #94a3b8; }
+:root[data-theme="light"] .action-card-check-opt.is-recommended,
+body.theme-light .action-card-check-opt.is-recommended,
+body.light .action-card-check-opt.is-recommended {
+  box-shadow: 0 0 0 1px rgba(194, 106, 27, 0.45), 0 0 10px rgba(194, 106, 27, 0.14);
+}
+:root[data-theme="light"] .action-card-note-input,
+body.theme-light .action-card-note-input,
+body.light .action-card-note-input { background: #ffffff; border-color: #cbd5e1; color: #0f172a; }
+:root[data-theme="light"] .action-card-btn,
+body.theme-light .action-card-btn,
+body.light .action-card-btn { background: #f8fafc; border-color: #cbd5e1; color: #0f172a; }
+:root[data-theme="light"] .action-card-btn:hover:not(:disabled),
+body.theme-light .action-card-btn:hover:not(:disabled),
+body.light .action-card-btn:hover:not(:disabled) { background: #f1f5f9; border-color: #94a3b8; }
+:root[data-theme="light"] .action-card-btn-submit,
+body.theme-light .action-card-btn-submit,
+body.light .action-card-btn-submit { border-color: rgba(194, 106, 27, 0.55); background: rgba(194, 106, 27, 0.12); color: #a35a12; }
+:root[data-theme="light"] .action-card-btn-dismiss,
+body.theme-light .action-card-btn-dismiss,
+body.light .action-card-btn-dismiss { border-color: #cbd5e1; color: #64748b; background: transparent; }
+:root[data-theme="light"] .action-card-decided-banner,
+body.theme-light .action-card-decided-banner,
+body.light .action-card-decided-banner { border-color: rgba(21, 128, 61, 0.4); background: rgba(21, 128, 61, 0.08); color: #15803d; }
+:root[data-theme="light"] .action-card-status,
+body.theme-light .action-card-status,
+body.light .action-card-status { color: #15803d; }
+:root[data-theme="light"] .action-card-error,
+body.theme-light .action-card-error,
+body.light .action-card-error { color: #b91c1c; }
+:root[data-theme="light"] .action-card-error:not(:empty),
+body.theme-light .action-card-error:not(:empty),
+body.light .action-card-error:not(:empty) { border-left-color: rgba(185, 28, 28, 0.5); background: rgba(185, 28, 28, 0.06); }
+:root[data-theme="light"] .action-card-stream-text,
+body.theme-light .action-card-stream-text,
+body.light .action-card-stream-text { color: #a35a12; }
+:root[data-theme="light"] .action-card-raw code,
+body.theme-light .action-card-raw code,
+body.light .action-card-raw code { color: #475569; }
+:root[data-theme="light"] .action-card-invalid,
+body.theme-light .action-card-invalid,
+body.light .action-card-invalid { border-color: rgba(185, 28, 28, 0.35); }
+:root[data-theme="light"] .action-card-badge-invalid,
+body.theme-light .action-card-badge-invalid,
+body.light .action-card-badge-invalid { border-color: rgba(185, 28, 28, 0.45); background: rgba(185, 28, 28, 0.1); color: #b91c1c; }
+:root[data-theme="light"] .action-card-invalid-note,
+body.theme-light .action-card-invalid-note,
+body.light .action-card-invalid-note { color: #64748b; }
 .md-mention {
   display: inline-block;
   font-family: var(--font-mono);
@@ -18850,6 +19289,865 @@ body.light mark.chat-search-hit.is-current {
   }
   // --- End Interactive Dispatch/Queue Action Cards helpers (wp-p64) ---
 
+  // --- Interactive Action / Decision Cards (wp-muq) ---
+  // A fenced ```action-card (alias ```decision-card) block carrying JSON renders
+  // as an interactive dark-obsidian/amber decision card: a category badge,
+  // context/metric pills, an optional rationale bar, single-select option
+  // buttons or multi-select checkbox rows, an optional follow-up note, and a
+  // strict local API allowlist (ACTION_CARD_API_ALLOWLIST) with persisted
+  // decided/dismissed state. The pure helpers (no DOM at load time) come first
+  // so Node.js tests can extract and run them directly; the browser wiring is
+  // guarded at the end of the section.
+
+  const ACTION_CARD_CATEGORIES = ["decision", "confirm", "config", "cleanup", "policy", "choice"];
+  const ACTION_CARD_CATEGORY_LABELS = {
+    decision: "Decision",
+    confirm: "Confirm",
+    config: "Config",
+    cleanup: "Cleanup",
+    policy: "Policy",
+    choice: "Choice",
+  };
+  const ACTION_CARD_OPTION_STYLES = ["primary", "secondary", "danger", "ghost"];
+  const ACTION_CARD_STATE_PREFIX = "wolfeden.actionCard.v1.";
+  const ACTION_CARD_DEFAULT_NOTE_PLACEHOLDER = "Add an optional note…";
+
+  // Strict local API allowlist: an option's api_action only executes when its
+  // (method, path) matches one of these rules exactly. Everything else —
+  // external URLs, traversal, un-allowlisted local paths — is rejected at
+  // click time with an inline error before any fetch fires.
+  const ACTION_CARD_API_ALLOWLIST = [
+    { method: "POST", pattern: /^\/api\/janitor\/run$/, label: "Run Janitor" },
+    { method: "PATCH", pattern: /^\/api\/janitor\/config$/, label: "Update Janitor Config" },
+    { method: "PATCH", pattern: /^\/api\/config$/, label: "Update Config" },
+    { method: "POST", pattern: /^\/api\/beads$/, label: "Create Bead" },
+    { method: "PATCH", pattern: /^\/api\/beads\/[A-Za-z0-9._-]{1,128}$/, label: "Update Bead" },
+    { method: "POST", pattern: /^\/api\/beads\/[A-Za-z0-9._-]{1,128}\/close$/, label: "Close Bead" },
+    { method: "POST", pattern: /^\/api\/projects\/[A-Za-z0-9._-]{1,128}\/bridge\/inbox$/, label: "Queue Bridge Memo" },
+    { method: "POST", pattern: /^\/api\/projects\/[A-Za-z0-9._-]{1,128}\/bridge\/dispatch$/, label: "Dispatch Bridge" },
+    { method: "POST", pattern: /^\/api\/projects\/[A-Za-z0-9._-]{1,128}\/failover$/, label: "Project Failover" },
+    { method: "POST", pattern: /^\/api\/fleet\/apply$/, label: "Apply Fleet Policy", requireHumanConfirmFlag: true },
+  ];
+
+  // Last built card per key, so actions never depend on re-parsing attributes.
+  const actionCardRegistry = new Map();
+  // Persisted decided/dismissed state, mirrored to localStorage.
+  const actionCardStateCache = new Map();
+  // Strict synchronous double-click guard: a key is added before any await.
+  const actionCardInFlight = new Set();
+  // Cached browser-local-timezone formatter (never a hardcoded timezone).
+  let _actionCardTimeFmt = null;
+
+  function isActionCardFenceLang(lang) {
+    const s = String(lang || "").trim().toLowerCase();
+    return s === "action-card" || s === "decision-card";
+  }
+
+  function clearActionCardStates() {
+    actionCardStateCache.clear();
+    actionCardInFlight.clear();
+  }
+
+  function _actionCardSafeStr(value) {
+    if (typeof value === "string") return value.trim();
+    return "";
+  }
+
+  // Scalar-safe coercion for pills/metrics: strings, finite numbers and
+  // booleans only — objects never render as "[object Object]".
+  function _actionCardSafeScalar(value) {
+    if (typeof value === "string") return value.trim();
+    if (typeof value === "number" && isFinite(value)) return String(value);
+    if (typeof value === "boolean") return value ? "true" : "false";
+    return "";
+  }
+
+  function normalizeActionCardCategory(value) {
+    const s = _actionCardSafeStr(value).toLowerCase();
+    return ACTION_CARD_CATEGORIES.indexOf(s) !== -1 ? s : "decision";
+  }
+
+  function normalizeActionCardOptionStyle(value) {
+    const s = _actionCardSafeStr(value).toLowerCase();
+    return ACTION_CARD_OPTION_STYLES.indexOf(s) !== -1 ? s : "secondary";
+  }
+
+  function getActionCardThreadId(explicitThreadId) {
+    const explicit = _actionCardSafeStr(explicitThreadId);
+    if (explicit) return explicit;
+    try {
+      if (typeof state !== "undefined" && state && typeof state.activeId === "string") {
+        return state.activeId.trim();
+      }
+    } catch (_) {}
+    return "";
+  }
+
+  // Formats epoch milliseconds in the viewer's browser-local timezone (never a
+  // hardcoded timezone). Returns "" for invalid timestamps.
+  function formatActionCardLocalTimestamp(epochMs) {
+    const n = Number(epochMs);
+    if (!isFinite(n)) return "";
+    try {
+      if (!_actionCardTimeFmt) {
+        _actionCardTimeFmt = new Intl.DateTimeFormat(undefined, {
+          month: "short",
+          day: "numeric",
+          hour: "numeric",
+          minute: "2-digit",
+          timeZoneName: "short",
+        });
+      }
+      return _actionCardTimeFmt.format(new Date(n));
+    } catch (_) {
+      return "";
+    }
+  }
+
+  // Pills/metrics accept strings or {label|key|k, value|v} objects; only
+  // strings, finite numbers and booleans survive — objects never render.
+  function _actionCardNormalizePillItem(item) {
+    if (typeof item === "string") {
+      const s = item.trim();
+      return s ? { label: "", value: s } : null;
+    }
+    if (!item || typeof item !== "object" || Array.isArray(item)) return null;
+    const label = _actionCardSafeStr(item.label) || _actionCardSafeStr(item.key) || _actionCardSafeStr(item.k);
+    const rawValue = item.value !== undefined ? item.value : item.v;
+    const value = _actionCardSafeScalar(rawValue);
+    if (!label && !value) return null;
+    return { label: label, value: value };
+  }
+
+  function _actionCardNormalizePillList(raw) {
+    if (!Array.isArray(raw)) return [];
+    const out = [];
+    for (let i = 0; i < raw.length; i++) {
+      const item = _actionCardNormalizePillItem(raw[i]);
+      if (item) out.push(item);
+    }
+    return out;
+  }
+
+  // Metrics accept the pill-list shapes OR a plain { label: scalar } object.
+  function _actionCardNormalizeMetrics(raw) {
+    if (Array.isArray(raw)) return _actionCardNormalizePillList(raw);
+    if (!raw || typeof raw !== "object") return [];
+    const out = [];
+    const keys = Object.keys(raw);
+    for (let i = 0; i < keys.length; i++) {
+      const value = _actionCardSafeScalar(raw[keys[i]]);
+      if (!value) continue;
+      out.push({ label: keys[i], value: value });
+    }
+    return out;
+  }
+
+  // Validates an option's api_action strictly against ACTION_CARD_API_ALLOWLIST.
+  // Rejects external URLs, protocol-relative URLs, non-/api/ paths, query or
+  // fragment strings, whitespace/control chars, backslashes, double slashes,
+  // path traversal (.. or percent-encoded %2e/%2f/%5c/%00), and any method/path
+  // not explicitly listed in ACTION_CARD_API_ALLOWLIST.
+  function validateActionCardApiAction(apiAction) {
+    if (!apiAction || typeof apiAction !== "object" || Array.isArray(apiAction)) {
+      return { ok: false, error: "api_action must be an object" };
+    }
+    if (typeof apiAction.method !== "string" || !apiAction.method.trim()) {
+      return { ok: false, error: "api_action.method must be a non-empty string" };
+    }
+    if (typeof apiAction.path !== "string" || !apiAction.path.trim()) {
+      return { ok: false, error: "api_action.path must be a non-empty string" };
+    }
+    const method = apiAction.method.trim().toUpperCase();
+    const path = apiAction.path.trim();
+
+    // Block external URLs, protocol-relative URLs, and arbitrary schemes.
+    if (path.indexOf("://") !== -1 || path.indexOf("//") === 0 || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(path)) {
+      return { ok: false, error: "Blocked external or non-relative URL in api_action.path" };
+    }
+    if (path.indexOf("/api/") !== 0) {
+      return { ok: false, error: "api_action.path must be a local /api/... path" };
+    }
+    if (/[\s\x00-\x1f\\?#]/.test(path) || path.indexOf("//") !== -1) {
+      return { ok: false, error: "Blocked invalid characters in api_action.path" };
+    }
+    if (path.indexOf("..") !== -1 || /(^|\/)\.\.?(\/|$)/.test(path) || /(%2e|%2f|%5c|%00)/i.test(path)) {
+      return { ok: false, error: "Blocked path traversal in api_action.path" };
+    }
+
+    let body = {};
+    if (apiAction.body !== undefined && apiAction.body !== null) {
+      if (typeof apiAction.body !== "object" || Array.isArray(apiAction.body)) {
+        return { ok: false, error: "api_action.body must be an object" };
+      }
+      body = Object.assign({}, apiAction.body);
+    }
+
+    let matchedRule = null;
+    for (let i = 0; i < ACTION_CARD_API_ALLOWLIST.length; i++) {
+      const rule = ACTION_CARD_API_ALLOWLIST[i];
+      if (rule.method === method && rule.pattern.test(path)) {
+        matchedRule = rule;
+        break;
+      }
+    }
+    if (!matchedRule) {
+      return { ok: false, error: "Blocked un-allowlisted API action: " + method + " " + path };
+    }
+    if (matchedRule.requireHumanConfirmFlag && body.confirm !== true && body.dry_run !== true) {
+      return { ok: false, error: "POST /api/fleet/apply requires confirm: true (or dry_run: true) in api_action.body" };
+    }
+    return {
+      ok: true,
+      method: method,
+      path: path,
+      body: body,
+      label: matchedRule.label,
+    };
+  }
+
+  // Parses and validates the fence body. Never throws: the caller renders an
+  // invalid card instead of breaking markdown rendering. Un-allowlisted
+  // api_action paths are NOT rejected here (the card still renders cleanly);
+  // they are rejected at click time by validateActionCardApiAction with an
+  // inline error and re-enabled buttons.
+  function parseActionCardJson(rawCode) {
+    try {
+      let parsed;
+      try {
+        parsed = JSON.parse(typeof rawCode === "string" ? rawCode : String(rawCode == null ? "" : rawCode));
+      } catch (err) {
+        return { ok: false, error: "Malformed JSON: " + ((err && err.message) ? err.message : "could not parse") };
+      }
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        return { ok: false, error: "Action card JSON must be a single object" };
+      }
+      if (parsed.title !== undefined && parsed.title !== null && typeof parsed.title !== "string") {
+        return { ok: false, error: "title must be a string" };
+      }
+      const title = _actionCardSafeStr(parsed.title);
+      if (!title) return { ok: false, error: "Missing title" };
+      if (parsed.id !== undefined && parsed.id !== null && typeof parsed.id !== "string") {
+        return { ok: false, error: "id must be a string" };
+      }
+      if (parsed.key !== undefined && parsed.key !== null && typeof parsed.key !== "string") {
+        return { ok: false, error: "key must be a string" };
+      }
+      if (!Array.isArray(parsed.options) || parsed.options.length === 0) {
+        return { ok: false, error: "Missing options (must be a non-empty array)" };
+      }
+      const seenIds = new Set();
+      const options = [];
+      for (let i = 0; i < parsed.options.length; i++) {
+        const opt = parsed.options[i];
+        if (!opt || typeof opt !== "object" || Array.isArray(opt)) {
+          return { ok: false, error: "Option " + i + " must be an object" };
+        }
+        if (typeof opt.id !== "string") {
+          return { ok: false, error: "Option " + i + " id must be a string" };
+        }
+        const optId = opt.id.trim();
+        if (!optId) return { ok: false, error: "Option " + i + " missing id" };
+        if (seenIds.has(optId)) {
+          return { ok: false, error: "Duplicate option id: " + optId };
+        }
+        seenIds.add(optId);
+        if (typeof opt.label !== "string") {
+          return { ok: false, error: "Option " + i + " label must be a string" };
+        }
+        const optLabel = opt.label.trim();
+        if (!optLabel) return { ok: false, error: "Option " + i + " missing label" };
+        const normOpt = {
+          id: optId,
+          label: optLabel,
+          description: _actionCardSafeStr(opt.description),
+          style: normalizeActionCardOptionStyle(opt.style),
+          reply_text: _actionCardSafeStr(opt.reply_text),
+        };
+        if (opt.api_action !== undefined && opt.api_action !== null) {
+          if (typeof opt.api_action !== "object" || Array.isArray(opt.api_action)) {
+            return { ok: false, error: "Option " + i + " api_action must be an object" };
+          }
+          if (typeof opt.api_action.method !== "string") {
+            return { ok: false, error: "Option " + i + " api_action.method must be a string" };
+          }
+          if (typeof opt.api_action.path !== "string") {
+            return { ok: false, error: "Option " + i + " api_action.path must be a string" };
+          }
+          if (opt.api_action.body !== undefined && opt.api_action.body !== null
+              && (typeof opt.api_action.body !== "object" || Array.isArray(opt.api_action.body))) {
+            return { ok: false, error: "Option " + i + " api_action.body must be an object" };
+          }
+          normOpt.api_action = {
+            method: opt.api_action.method.trim().toUpperCase(),
+            path: opt.api_action.path.trim(),
+            body: (opt.api_action.body !== undefined && opt.api_action.body !== null)
+              ? Object.assign({}, opt.api_action.body)
+              : undefined,
+          };
+        }
+        options.push(normOpt);
+      }
+      let recommended = _actionCardSafeStr(parsed.recommended_option_id);
+      let recMatch = false;
+      for (let i = 0; i < options.length; i++) {
+        if (options[i].id === recommended) { recMatch = true; break; }
+      }
+      if (!recMatch) recommended = "";
+      return {
+        ok: true,
+        card: {
+          id: _actionCardSafeStr(parsed.id),
+          key: _actionCardSafeStr(parsed.key),
+          title: title,
+          summary: _actionCardSafeStr(parsed.summary),
+          category: normalizeActionCardCategory(parsed.category),
+          recommended_option_id: recommended,
+          rationale: _actionCardSafeStr(parsed.rationale),
+          options: options,
+          context_pills: _actionCardNormalizePillList(parsed.context_pills),
+          metrics: _actionCardNormalizeMetrics(parsed.metrics),
+          multi_select: parsed.multi_select === true,
+          follow_up_note: parsed.follow_up_note === true,
+          follow_up_placeholder: _actionCardSafeStr(parsed.follow_up_placeholder) || ACTION_CARD_DEFAULT_NOTE_PLACEHOLDER,
+        },
+      };
+    } catch (_) {
+      return { ok: false, error: "Invalid action card fields" };
+    }
+  }
+
+  // Deterministic djb2 fingerprint so the same card re-renders to the same key
+  // (and therefore the same persisted decided state) across streams/reloads.
+  // A stable card id/key wins; otherwise the content fingerprints.
+  function computeActionCardKey(card, rawCode, threadId) {
+    const c = (card && typeof card === "object") ? card : {};
+    const tid = getActionCardThreadId(threadId);
+    const stableId = _actionCardSafeStr(c.id) || _actionCardSafeStr(c.key);
+    let contentStr;
+    if (stableId) {
+      contentStr = "id:" + stableId;
+    } else {
+      let optionsStr;
+      try { optionsStr = JSON.stringify(Array.isArray(c.options) ? c.options : []); } catch (_) { optionsStr = ""; }
+      contentStr = [
+        String(c.title == null ? "" : c.title),
+        String(c.summary == null ? "" : c.summary),
+        String(c.category == null ? "" : c.category),
+        optionsStr,
+        c.multi_select === true ? "1" : "0",
+        c.follow_up_note === true ? "1" : "0",
+      ].join(String.fromCharCode(0));
+    }
+    const s = [tid, contentStr].join(String.fromCharCode(0));
+    let h = 5381;
+    for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0;
+    return "ac_" + (h >>> 0).toString(36);
+  }
+
+  function _actionCardStorage() {
+    try {
+      if (typeof localStorage === "undefined" || !localStorage) return null;
+      return localStorage;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function getActionCardState(cardKey) {
+    const key = String(cardKey == null ? "" : cardKey);
+    if (!key) return null;
+    if (actionCardStateCache.has(key)) return actionCardStateCache.get(key);
+    let entry = null;
+    const store = _actionCardStorage();
+    if (store) {
+      try {
+        const raw = store.getItem(ACTION_CARD_STATE_PREFIX + key);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === "object" && typeof parsed.status === "string") entry = parsed;
+        }
+      } catch (_) {
+        entry = null;
+      }
+    }
+    if (entry) actionCardStateCache.set(key, entry);
+    return entry;
+  }
+
+  function setActionCardState(cardKey, entry) {
+    const key = String(cardKey == null ? "" : cardKey);
+    if (!key) return;
+    const clean = {
+      status: String((entry && entry.status) || ""),
+      optionIds: Array.isArray(entry && entry.optionIds) ? entry.optionIds.map(function (v) { return String(v); }) : [],
+      optionLabels: Array.isArray(entry && entry.optionLabels) ? entry.optionLabels.map(function (v) { return String(v); }) : [],
+      note: String((entry && entry.note) || ""),
+      mode: String((entry && entry.mode) || ""),
+      apiPath: String((entry && entry.apiPath) || ""),
+      updatedAt: Number((entry && entry.updatedAt) || Date.now()),
+    };
+    actionCardStateCache.set(key, clean);
+    const store = _actionCardStorage();
+    if (store) {
+      try { store.setItem(ACTION_CARD_STATE_PREFIX + key, JSON.stringify(clean)); } catch (_) {}
+    }
+  }
+
+  function formatActionCardConfirmedLabel(stateObj) {
+    const st = stateObj && stateObj.status;
+    const ts = formatActionCardLocalTimestamp(stateObj && stateObj.updatedAt);
+    if (st === "decided") {
+      const labels = Array.isArray(stateObj.optionLabels)
+        ? stateObj.optionLabels.filter(function (v) { return String(v == null ? "" : v).trim() !== ""; })
+        : [];
+      const base = labels.length ? ("Decided: " + labels.join(", ")) : "Decided";
+      return ts ? (base + " · " + ts) : base;
+    }
+    if (st === "dismissed") {
+      return ts ? ("Dismissed · " + ts) : "Dismissed";
+    }
+    return "";
+  }
+
+  // Cleanly formats the decision reply posted back to the thread.
+  function buildActionCardReplyText(card, selectedOptions, note) {
+    const c = (card && typeof card === "object") ? card : {};
+    const selected = Array.isArray(selectedOptions) ? selectedOptions : [];
+    if (!selected.length) return "";
+    const title = String(c.title == null ? "" : c.title);
+    let text;
+    if (selected.length === 1) {
+      const opt = selected[0] || {};
+      const optReply = _actionCardSafeStr(opt.reply_text);
+      text = optReply || ("Decision (" + title + "): " + String(opt.label == null ? "" : opt.label));
+    } else {
+      const lines = selected.map(function (o) {
+        const opt = o || {};
+        const rt = _actionCardSafeStr(opt.reply_text);
+        return "- " + String(opt.label == null ? "" : opt.label) + (rt ? " — " + rt : "");
+      });
+      text = "Decision (" + title + "):\n" + lines.join("\n");
+    }
+    const noteStr = String(note == null ? "" : note).trim();
+    if (noteStr) text += "\n\nNote: " + noteStr;
+    return text;
+  }
+
+  function buildActionCardHtml(cfg) {
+    const rawCode = (cfg && cfg.rawCode !== undefined && cfg.rawCode !== null) ? String(cfg.rawCode) : "";
+    const isClosed = !cfg || cfg.isClosed !== false;
+
+    // Streaming (unclosed) fence: never throw, never offer actions.
+    if (!isClosed) {
+      return '<div class="action-card action-card-streaming">'
+        + '<div class="action-card-stream-head"><span class="action-card-pulse"></span>'
+        + '<span class="action-card-stream-text">Preparing decision card…</span></div>'
+        + '<pre class="action-card-raw"><code>' + esc(rawCode) + "</code></pre></div>";
+    }
+
+    const parsedRes = parseActionCardJson(rawCode);
+    if (!parsedRes.ok) {
+      return '<div class="action-card action-card-invalid">'
+        + '<div class="action-card-invalid-head"><span class="action-card-badge-invalid">Invalid decision card</span>'
+        + '<span class="action-card-invalid-note">' + esc(parsedRes.error || "Could not parse the decision card JSON.") + "</span></div>"
+        + '<pre class="action-card-raw"><code>' + esc(rawCode) + "</code></pre></div>";
+    }
+
+    const card = parsedRes.card;
+    const tid = getActionCardThreadId(cfg && cfg.threadId);
+    const cardKey = computeActionCardKey(card, rawCode, tid);
+    actionCardRegistry.set(cardKey, { card: card, rawCode: rawCode, threadId: tid });
+    const existing = getActionCardState(cardKey);
+    const isDecided = !!(existing && existing.status === "decided");
+    const isDismissed = !!(existing && existing.status === "dismissed");
+    const confirmedLabel = existing ? formatActionCardConfirmedLabel(existing) : "";
+    const disabledAttr = existing ? " disabled" : "";
+
+    const catLabel = ACTION_CARD_CATEGORY_LABELS[card.category] || "Decision";
+    let headRightHtml = "";
+    if (confirmedLabel) {
+      headRightHtml += '<span class="action-card-state-pill">' + esc(confirmedLabel) + "</span>";
+    }
+
+    const pillParts = [];
+    const pushPill = function (p) {
+      if (!p) return;
+      const k = p.label ? '<span class="action-card-pill-k">' + esc(p.label) + "</span>" : "";
+      pillParts.push('<span class="action-card-pill">' + k + '<span class="action-card-pill-v">' + esc(p.value) + "</span></span>");
+    };
+    for (let i = 0; i < card.context_pills.length; i++) pushPill(card.context_pills[i]);
+    for (let i = 0; i < card.metrics.length; i++) pushPill(card.metrics[i]);
+    const pillsHtml = pillParts.length
+      ? '<div class="action-card-pills">' + pillParts.join("") + "</div>"
+      : "";
+
+    let recHtml = "";
+    if (card.rationale) {
+      recHtml = '<div class="action-card-rec"><span class="action-card-rec-badge">Recommended</span>'
+        + '<span class="action-card-rec-text">' + esc(card.rationale) + "</span></div>";
+    }
+
+    const optParts = [];
+    for (let i = 0; i < card.options.length; i++) {
+      const opt = card.options[i];
+      const isRec = card.recommended_option_id !== "" && opt.id === card.recommended_option_id;
+      let apiTag = "";
+      if (opt.api_action) {
+        const v = validateActionCardApiAction(opt.api_action);
+        if (v.ok) apiTag = '<span class="action-card-opt-api-tag">' + esc(v.label) + "</span>";
+      }
+      const recPill = isRec ? '<span class="action-card-opt-rec">Recommended</span>' : "";
+      const descHtml = opt.description ? '<span class="action-card-opt-desc">' + esc(opt.description) + "</span>" : "";
+      const shared = '<span class="action-card-opt-label">' + esc(opt.label) + "</span>" + recPill + apiTag + descHtml;
+      if (card.multi_select) {
+        optParts.push('<label class="action-card-check-opt' + (isRec ? " is-recommended" : "") + '">'
+          + '<input type="checkbox" class="action-card-checkbox" data-action-card-check="1" value="' + esc(opt.id) + '"' + disabledAttr + ">"
+          + shared
+          + "</label>");
+      } else {
+        optParts.push('<button type="button" class="action-card-opt action-card-opt-' + opt.style + (isRec ? " is-recommended" : "") + '"'
+          + ' data-action-card-option="' + esc(opt.id) + '"' + disabledAttr + ">"
+          + shared
+          + "</button>");
+      }
+    }
+    const optionsHtml = '<div class="action-card-options' + (card.multi_select ? " action-card-options-multi" : "") + '">'
+      + optParts.join("") + "</div>";
+
+    let noteHtml = "";
+    if (card.follow_up_note) {
+      noteHtml = '<div class="action-card-note-wrap">'
+        + '<input type="text" class="action-card-note-input" data-action-card-note="1"'
+        + ' placeholder="' + esc(card.follow_up_placeholder) + '"'
+        + ' aria-label="Optional follow-up note"' + disabledAttr + "></div>";
+    }
+
+    const footerParts = [];
+    if (card.multi_select) {
+      footerParts.push('<button type="button" class="action-card-btn action-card-btn-submit" data-action-card-submit="1"'
+        + disabledAttr + ">Submit Selection</button>");
+    }
+    footerParts.push('<button type="button" class="action-card-btn action-card-btn-dismiss" data-action-card-dismiss="1"'
+      + disabledAttr + ">Dismiss</button>");
+    const footerHtml = '<div class="action-card-footer">' + footerParts.join("") + "</div>";
+
+    let payloadJson = "";
+    try { payloadJson = JSON.stringify(card); } catch (_) { payloadJson = ""; }
+
+    const cls = "action-card" + (isDecided ? " is-decided" : "") + (isDismissed ? " is-dismissed" : "");
+    return '<div class="' + cls + '"'
+      + ' data-action-card-key="' + esc(cardKey) + '"'
+      + ' data-action-card-ready="1"'
+      + ' data-action-thread-id="' + esc(tid) + '"'
+      + ' data-action-card-payload="' + esc(payloadJson) + '">'
+      + '<div class="action-card-head"><span class="action-card-head-left">'
+      + '<span class="action-card-cat action-card-cat-' + esc(card.category) + '">' + esc(catLabel) + "</span>"
+      + '</span><span class="action-card-head-right">' + headRightHtml + "</span></div>"
+      + '<div class="action-card-body">'
+      + '<div class="action-card-title">' + esc(card.title) + "</div>"
+      + (card.summary ? '<div class="action-card-summary">' + esc(card.summary) + "</div>" : "")
+      + pillsHtml
+      + recHtml
+      + '<div class="action-card-decided-banner">' + esc(confirmedLabel) + "</div>"
+      + optionsHtml
+      + noteHtml
+      + footerHtml
+      + '<div class="action-card-status" role="status">' + esc(confirmedLabel) + "</div>"
+      + '<div class="action-card-error" role="alert"></div>'
+      + "</div></div>";
+  }
+
+  function applyActionCardConfirmedDom(cardEl, stateObj) {
+    if (!cardEl || !cardEl.classList) return;
+    const status = stateObj && stateObj.status;
+    const label = formatActionCardConfirmedLabel(stateObj);
+    cardEl.classList.toggle("is-decided", status === "decided");
+    cardEl.classList.toggle("is-dismissed", status === "dismissed");
+    cardEl.removeAttribute("data-action-inflight");
+    if (typeof cardEl.querySelectorAll === "function") {
+      const controls = cardEl.querySelectorAll(".action-card-opt, .action-card-btn, .action-card-checkbox, .action-card-note-input");
+      for (let i = 0; i < controls.length; i++) controls[i].disabled = true;
+    }
+    if (typeof cardEl.querySelector !== "function") return;
+    const bannerEl = cardEl.querySelector(".action-card-decided-banner");
+    if (bannerEl) bannerEl.textContent = label;
+    const statusEl = cardEl.querySelector(".action-card-status");
+    if (statusEl) statusEl.textContent = label;
+    const errorEl = cardEl.querySelector(".action-card-error");
+    if (errorEl) errorEl.textContent = "";
+    const headRight = cardEl.querySelector(".action-card-head-right");
+    if (!headRight || !label || typeof headRight.querySelector !== "function") return;
+    const pill = headRight.querySelector(".action-card-state-pill");
+    if (pill) {
+      pill.textContent = label;
+    } else if (typeof document !== "undefined" && document.createElement) {
+      const fresh = document.createElement("span");
+      fresh.className = "action-card-state-pill";
+      fresh.textContent = label;
+      headRight.appendChild(fresh);
+    }
+  }
+
+  // Reads a failed Fetch Response body once (text() first, so a non-JSON 400
+  // never hits "body stream already read" after a failed json() attempt),
+  // mirroring the dispatch-card error contract.
+  async function _actionCardReadErrorResponse(res) {
+    if (!res) return "Request failed";
+    if (res.ok) return "";
+    let data = null;
+    let rawText = "";
+    if (typeof res.text === "function") {
+      try { rawText = await res.text(); } catch (_) { rawText = ""; }
+      if (rawText) {
+        try { data = JSON.parse(rawText); } catch (_) { data = null; }
+      }
+    } else if (typeof res.json === "function") {
+      try { data = await res.json(); } catch (_) { data = null; }
+    }
+    const dataErr = data && (data.error || data.message || data.detail);
+    if (dataErr) return String(dataErr);
+    const trimmedText = String(rawText == null ? "" : rawText).trim();
+    if (trimmedText) return trimmedText.length > 300 ? trimmedText.slice(0, 300) + "…" : trimmedText;
+    return "HTTP " + (res.status || 0);
+  }
+
+  function _actionCardInlineError(cardEl, message) {
+    if (!cardEl || typeof cardEl.querySelector !== "function") return;
+    const errorEl = cardEl.querySelector(".action-card-error");
+    if (errorEl) errorEl.textContent = message;
+  }
+
+  async function handleActionCardAction(cardEl, actionType, optionId, opts) {
+    const options = opts || {};
+    if (!cardEl || !cardEl.getAttribute) return { ok: false, skipped: true };
+    const cardKey = cardEl.getAttribute("data-action-card-key") || "";
+    if (!cardKey) return { ok: false, skipped: true };
+    const current = getActionCardState(cardKey);
+    if (
+      actionCardInFlight.has(cardKey)
+      || cardEl.getAttribute("data-action-inflight") === "1"
+      || (current && (current.status === "decided" || current.status === "dismissed"))
+    ) {
+      return { ok: false, skipped: true };
+    }
+    if (actionType !== "select" && actionType !== "submit_multi" && actionType !== "dismiss") {
+      return { ok: false, skipped: true };
+    }
+
+    if (actionType === "dismiss") {
+      const st = {
+        status: "dismissed",
+        optionIds: [],
+        optionLabels: [],
+        note: "",
+        mode: "dismiss",
+        apiPath: "",
+        updatedAt: Date.now(),
+      };
+      setActionCardState(cardKey, st);
+      applyActionCardConfirmedDom(cardEl, st);
+      if (typeof document !== "undefined" && document.querySelectorAll) {
+        try {
+          const twins = document.querySelectorAll("[data-action-card-key]");
+          for (let i = 0; i < twins.length; i++) {
+            if (twins[i] !== cardEl && twins[i].getAttribute("data-action-card-key") === cardKey) {
+              applyActionCardConfirmedDom(twins[i], st);
+            }
+          }
+        } catch (_) {}
+      }
+      return { ok: true, status: "dismissed" };
+    }
+
+    // Resolve the card from the registry, falling back to the rendered payload.
+    const reg = actionCardRegistry.get(cardKey);
+    let card = (reg && reg.card && typeof reg.card === "object") ? reg.card : null;
+    let threadId = (reg && typeof reg.threadId === "string") ? reg.threadId : "";
+    if (!card) {
+      const attr = cardEl.getAttribute("data-action-card-payload");
+      if (attr) {
+        try {
+          const parsedPayload = JSON.parse(attr);
+          if (parsedPayload && typeof parsedPayload === "object" && !Array.isArray(parsedPayload)) {
+            card = parsedPayload;
+          }
+        } catch (_) { card = null; }
+      }
+    }
+    if (!card || !Array.isArray(card.options)) return { ok: false, error: "Unknown action card" };
+    if (!threadId) threadId = cardEl.getAttribute("data-action-thread-id") || "";
+
+    // Resolve the selected option(s).
+    const cardOptions = card.options;
+    let selected = [];
+    if (actionType === "select") {
+      const wantId = String(optionId == null ? "" : optionId);
+      let found = null;
+      for (let i = 0; i < cardOptions.length; i++) {
+        if (cardOptions[i] && cardOptions[i].id === wantId) { found = cardOptions[i]; break; }
+      }
+      if (!found) return { ok: false, error: "Unknown option: " + wantId };
+      selected = [found];
+    } else {
+      let checkedIds = options.selectedIds;
+      if (!Array.isArray(checkedIds)) {
+        checkedIds = [];
+        if (typeof cardEl.querySelectorAll === "function") {
+          const checks = cardEl.querySelectorAll(".action-card-checkbox");
+          for (let i = 0; i < checks.length; i++) {
+            const c = checks[i];
+            if (c && c.checked === true && typeof c.value === "string") checkedIds.push(c.value);
+          }
+        }
+      }
+      for (let i = 0; i < cardOptions.length; i++) {
+        if (checkedIds.indexOf(cardOptions[i].id) !== -1) selected.push(cardOptions[i]);
+      }
+      if (!selected.length) {
+        const msg = "Select at least one option before submitting.";
+        _actionCardInlineError(cardEl, msg);
+        return { ok: false, error: msg };
+      }
+    }
+
+    let noteVal = options.note;
+    if (noteVal === undefined && typeof cardEl.querySelector === "function") {
+      const noteInput = cardEl.querySelector(".action-card-note-input");
+      if (noteInput && typeof noteInput.value === "string") noteVal = noteInput.value;
+    }
+    const note = String(noteVal == null ? "" : noteVal).trim();
+
+    // Pre-flight allowlist validation: every api_action is checked before any
+    // fetch fires. A blocked action leaves the card fully interactive.
+    const apiActions = [];
+    for (let i = 0; i < selected.length; i++) {
+      const opt = selected[i];
+      if (!opt || !opt.api_action) continue;
+      const v = validateActionCardApiAction(opt.api_action);
+      if (!v.ok) {
+        _actionCardInlineError(cardEl, v.error);
+        return { ok: false, error: v.error, blocked: true };
+      }
+      apiActions.push(v);
+    }
+
+    // Strict synchronous double-click guard: claim before any await.
+    actionCardInFlight.add(cardKey);
+    cardEl.setAttribute("data-action-inflight", "1");
+    if (typeof cardEl.querySelectorAll === "function") {
+      const controls = cardEl.querySelectorAll(".action-card-opt, .action-card-btn, .action-card-checkbox, .action-card-note-input");
+      for (let i = 0; i < controls.length; i++) controls[i].disabled = true;
+    }
+    let statusEl = null;
+    let errorEl = null;
+    if (typeof cardEl.querySelector === "function") {
+      statusEl = cardEl.querySelector(".action-card-status");
+      errorEl = cardEl.querySelector(".action-card-error");
+    }
+    if (statusEl) statusEl.textContent = apiActions.length ? "Applying…" : "Sending…";
+    if (errorEl) errorEl.textContent = "";
+
+    const fetchImpl = options.fetchImpl || ((typeof fetch === "function") ? fetch : null);
+    try {
+      const apiResults = [];
+      if (apiActions.length > 0 && !fetchImpl) throw new Error("fetch is unavailable");
+      for (let i = 0; i < apiActions.length; i++) {
+        const v = apiActions[i];
+        const res = await fetchImpl(v.path, {
+          method: v.method,
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(v.body),
+        });
+        const errMsg = await _actionCardReadErrorResponse(res);
+        if (errMsg) {
+          throw new Error(apiActions.length > 1 ? v.label + ": " + errMsg : errMsg);
+        }
+        let data = null;
+        try { data = await res.json(); } catch (_) { data = null; }
+        apiResults.push({ label: v.label, method: v.method, path: v.path, data: data });
+      }
+
+      // Chat reply: sent when no api_action fired, when any selected option
+      // carries reply_text, or when a follow-up note was written.
+      const replyText = buildActionCardReplyText(card, selected, note);
+      let selectedHasReply = false;
+      for (let i = 0; i < selected.length; i++) {
+        if (_actionCardSafeStr(selected[i].reply_text)) { selectedHasReply = true; break; }
+      }
+      const shouldSendReply = apiActions.length === 0 || selectedHasReply || note !== "";
+      let sentReply = false;
+      if (shouldSendReply && replyText) {
+        const sendReplyImpl = options.sendReplyImpl;
+        if (typeof sendReplyImpl === "function") {
+          await sendReplyImpl(replyText);
+          sentReply = true;
+        } else {
+          if (!fetchImpl) throw new Error("fetch is unavailable");
+          const replyThreadId = getActionCardThreadId(threadId);
+          if (!replyThreadId) throw new Error("No active thread to send decision reply");
+          const replyRes = await fetchImpl("/api/sessions/" + encodeURIComponent(replyThreadId) + "/reply", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ message: replyText }),
+          });
+          const replyErr = await _actionCardReadErrorResponse(replyRes);
+          if (replyErr) throw new Error(replyErr);
+          sentReply = true;
+        }
+      }
+
+      const optionIds = selected.map(function (o) { return String(o.id); });
+      const optionLabels = selected.map(function (o) { return String(o.label); });
+      const st = {
+        status: "decided",
+        optionIds: optionIds,
+        optionLabels: optionLabels,
+        note: note,
+        mode: card.multi_select === true ? "multi" : "single",
+        apiPath: apiActions.map(function (a) { return a.method + " " + a.path; }).join(", "),
+        updatedAt: Date.now(),
+      };
+      setActionCardState(cardKey, st);
+      applyActionCardConfirmedDom(cardEl, st);
+      if (typeof document !== "undefined" && document.querySelectorAll) {
+        try {
+          const twins = document.querySelectorAll("[data-action-card-key]");
+          for (let i = 0; i < twins.length; i++) {
+            if (twins[i] !== cardEl && twins[i].getAttribute("data-action-card-key") === cardKey) {
+              applyActionCardConfirmedDom(twins[i], st);
+            }
+          }
+        } catch (_) {}
+      }
+      if (sentReply && typeof pollActive === "function") {
+        try { pollActive(true); } catch (_) {}
+      }
+      return {
+        ok: true,
+        status: "decided",
+        optionIds: optionIds,
+        optionLabels: optionLabels,
+        mode: st.mode,
+        replyText: sentReply ? replyText : "",
+        apiResults: apiResults,
+      };
+    } catch (err) {
+      const errMsg = (err && err.message) ? err.message : "Request failed";
+      cardEl.removeAttribute("data-action-inflight");
+      if (typeof cardEl.querySelectorAll === "function") {
+        const retryControls = cardEl.querySelectorAll(".action-card-opt, .action-card-btn, .action-card-checkbox, .action-card-note-input");
+        for (let i = 0; i < retryControls.length; i++) retryControls[i].disabled = false;
+      }
+      if (statusEl) statusEl.textContent = "";
+      if (errorEl) errorEl.textContent = errMsg;
+      return { ok: false, error: errMsg };
+    } finally {
+      actionCardInFlight.delete(cardKey);
+    }
+  }
+  // --- End Interactive Action / Decision Cards helpers (wp-muq) ---
+
   function renderMarkdown(text) {
     const srcLines = toText(text).replace(/\r\n/g, "\n").split("\n");
     const blocks = [];
@@ -18871,6 +20169,16 @@ body.light mark.chat-search-hit.is-current {
           rawCode: rawCode,
           occIdx: idx,
           isClosed: isClosed,
+        }));
+        docLines.push(String.fromCharCode(0) + "B" + idx + String.fromCharCode(0));
+        return;
+      }
+      if (isActionCardFenceLang(fenceLang)) {
+        blocks.push(buildActionCardHtml({
+          rawCode: rawCode,
+          occIdx: idx,
+          isClosed: isClosed,
+          threadId: getActionCardThreadId(),
         }));
         docLines.push(String.fromCharCode(0) + "B" + idx + String.fromCharCode(0));
         return;
@@ -20919,6 +22227,40 @@ body.light mark.chat-search-hit.is-current {
       } catch (_) {}
     }
     hydrateDispatchActionCards(document);
+  }
+
+  // --- Browser wiring for Interactive Action / Decision Cards (wp-muq) ---
+  if (typeof window !== "undefined" && typeof document !== "undefined") {
+    document.addEventListener("click", function (ev) {
+      const t = ev.target;
+      if (!t || !t.closest) return;
+
+      const optBtn = t.closest("[data-action-card-option]");
+      if (optBtn && !optBtn.disabled) {
+        const card = optBtn.closest(".action-card");
+        if (!card) return;
+        ev.preventDefault();
+        handleActionCardAction(card, "select", optBtn.getAttribute("data-action-card-option") || "");
+        return;
+      }
+
+      const submitBtn = t.closest("[data-action-card-submit]");
+      if (submitBtn && !submitBtn.disabled) {
+        const card = submitBtn.closest(".action-card");
+        if (!card) return;
+        ev.preventDefault();
+        handleActionCardAction(card, "submit_multi", "");
+        return;
+      }
+
+      const dismissBtn = t.closest("[data-action-card-dismiss]");
+      if (dismissBtn && !dismissBtn.disabled) {
+        const card = dismissBtn.closest(".action-card");
+        if (!card) return;
+        ev.preventDefault();
+        handleActionCardAction(card, "dismiss", "");
+      }
+    });
   }
 
   function updateHearth() {

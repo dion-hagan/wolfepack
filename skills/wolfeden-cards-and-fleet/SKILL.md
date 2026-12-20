@@ -1,12 +1,14 @@
 ---
 name: wolfeden-cards-and-fleet
 description: >-
-  Emit interactive WolfeDen dispatch-card and theme-safe inline HTML/SVG report
-  cards, query Fleet Capacity / Sara Quotes / Basalt GPU spillover guardrails
-  (/api/fleet/*), inspect or trigger Janitor runs (/api/janitor/*), and link
-  local files into WolfeDen's fenced file preview modal. Use whenever an Alpha
-  or Den Lead presents rich visual summaries, proposes cross-project dispatches,
-  checks fleet quota/Basalt capacity, or runs workspace hygiene.
+  Emit interactive WolfeDen dispatch-card, action-card/decision-card, and
+  theme-safe inline HTML/SVG report cards, query Fleet Capacity / Sara Quotes /
+  Basalt GPU spillover guardrails (/api/fleet/*), inspect or trigger Janitor
+  runs (/api/janitor/*), and link local files into WolfeDen's fenced file
+  preview modal. Use whenever an Alpha or Den Lead presents rich visual
+  summaries, proposes cross-project dispatches, asks the Human to pick between
+  options or approve something, checks fleet quota/Basalt capacity, or runs
+  workspace hygiene.
 ---
 
 # WolfeDen Cards, Fleet Guardrails & Workspace Hygiene (`wolfeden-cards-and-fleet`)
@@ -57,7 +59,89 @@ Example:
 - The block must contain exactly one JSON object — an array, trailing prose, or malformed JSON renders an error instead of a card.
 - Keep `title` and `summary` tight: they become the bridge message subject/body when the Human clicks.
 
-## 2. Dark/Light-safe inline report cards (```html``` / ```svg```)
+## 2. Interactive action / decision cards (```action-card``` / ```decision-card```)
+
+**Standing expectation:** emit a decision card **whenever** you present the Human with any decision, approval, cleanup, config choice, policy choice, or multi-option prompt in chat — not only cross-project handoffs (Section 1). The Human clicks an option inside the card; the decision persists across reloads.
+
+A fenced ` ```action-card ` block (alias ` ```decision-card `) containing a **single JSON object** renders as an interactive dark-obsidian/amber decision card: a category badge, context/metric pills, an optional rationale bar, single-select option buttons or multi-select checkboxes, an optional follow-up note, and a Dismiss button. The chosen answer posts back to the thread as a clean `Decision (<title>): …` reply, and any `api_action` on the selected option executes against the strict local allowlist below.
+
+The exact schema accepted by `parseActionCardJson` (in `packages/wolfeden/index.html`):
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `id` / `key` | string, optional | Stable identity; when present, the decided state survives re-renders and edits |
+| `title` | string, **required** | Concise card title |
+| `summary` | string, optional | 1–2 sentence context line under the title |
+| `category` | string, optional | `"decision"` (default) \| `"confirm"` \| `"config"` \| `"cleanup"` \| `"policy"` \| `"choice"` — colors the badge |
+| `recommended_option_id` | string, optional | Must match one option `id`; that option gets the amber ring + "Recommended" pill |
+| `rationale` | string, optional | When present, renders the amber "Recommended" bar above the options |
+| `options` | array, **required**, non-empty | Option objects (below) |
+| `options[].id` | string, **required** | Unique within the card (duplicates rejected) |
+| `options[].label` | string, **required** | Button/checkbox text |
+| `options[].description` | string, optional | Secondary line under the label |
+| `options[].style` | string, optional | `"primary"` \| `"secondary"` (default) \| `"danger"` \| `"ghost"` |
+| `options[].reply_text` | string, optional | Exact reply text posted for this option; defaults to `Decision (<title>): <label>` |
+| `options[].api_action` | object, optional | `{ method, path, body? }` — executed against the allowlist below only when the option is selected |
+| `context_pills` | array, optional | Chips: strings or `{ label\|key\|k, value\|v }` objects |
+| `metrics` | array, optional | Same shapes as `context_pills`, or a plain `{ label: scalar }` object |
+| `multi_select` | boolean, optional | `true` renders checkboxes + "Submit Selection"; default is single-select buttons |
+| `follow_up_note` | boolean, optional | `true` renders the optional note input; the note is appended to the reply as `Note: …` |
+| `follow_up_placeholder` | string, optional | Note input placeholder (default `"Add an optional note…"`) |
+
+Example:
+
+```json
+{
+  "id": "wp-demo-cleanup-window",
+  "title": "Prune merged worktrees now?",
+  "summary": "Janitor found 5 merged worktrees older than 14 days.",
+  "category": "cleanup",
+  "context_pills": [{ "label": "Project", "value": "wolfepack" }, { "label": "Worktrees", "value": "5" }],
+  "metrics": { "disk_saved_gb": 3.2 },
+  "recommended_option_id": "dry_run",
+  "rationale": "Dry-run first: it lists exactly what would be removed without touching disk.",
+  "options": [
+    {
+      "id": "dry_run",
+      "label": "Run dry-run tick",
+      "description": "Reports what would be pruned; writes nothing.",
+      "style": "primary",
+      "reply_text": "Yes — run the Janitor dry-run now and report the list.",
+      "api_action": { "method": "POST", "path": "/api/janitor/run", "body": { "dry_run": true } }
+    },
+    {
+      "id": "skip",
+      "label": "Skip for now",
+      "style": "ghost",
+      "reply_text": "No — leave the merged worktrees alone."
+    }
+  ],
+  "multi_select": false,
+  "follow_up_note": true
+}
+```
+
+**Security — strict local API allowlist.** An `api_action` executes **only** when its `(method, path)` matches one of these rules exactly:
+
+| Method | Path pattern | Label |
+| --- | --- | --- |
+| `POST` | `/api/janitor/run` | Run Janitor |
+| `PATCH` | `/api/janitor/config` | Update Janitor Config |
+| `PATCH` | `/api/config` | Update Config |
+| `POST` | `/api/beads` | Create Bead |
+| `PATCH` | `/api/beads/<id>` | Update Bead |
+| `POST` | `/api/beads/<id>/close` | Close Bead |
+| `POST` | `/api/projects/<id>/bridge/inbox` | Queue Bridge Memo |
+| `POST` | `/api/projects/<id>/bridge/dispatch` | Dispatch Bridge |
+| `POST` | `/api/projects/<id>/failover` | Project Failover |
+| `POST` | `/api/fleet/apply` | Apply Fleet Policy — requires `confirm: true` (or `dry_run: true`) in `body` |
+
+External URLs (`http://`, `https://`, `//host`, any `scheme:`), paths outside `/api/...`, query strings/fragments/whitespace/control characters, and `..` or percent-encoded traversal (`%2e`, `%2f`, `%5c`, `%00`) are **strictly rejected** — the click shows an inline error, no fetch fires, and the buttons stay enabled. Un-allowlisted `/api/...` paths are rejected the same way, leaving all options enabled so the user can choose another option or dismiss.
+
+- The block must contain exactly one JSON object — malformed JSON, or a missing `title`/`options`, renders an "Invalid decision card" error card instead.
+- Decisions persist per card key in localStorage: a decided card shows `Decided: <labels> · <local time>` with its controls disabled; Dismiss shows `Dismissed`. Timestamps render in the viewer's browser-local timezone (Section 3 rule).
+
+## 3. Dark/Light-safe inline report cards (```html``` / ```svg```)
 
 Fenced ` ```html ` or ` ```svg ` blocks render automatically in a strictly sandboxed iframe (`sandbox="allow-scripts"`, no `allow-same-origin`, strict CSP — external scripts/styles are blocked, only `data:`/`blob:` images allowed), with a Preview | HTML toggle, an Expand modal, auto-resize, and live theme switching.
 
@@ -88,7 +172,7 @@ Rules:
   `Intl.DateTimeFormat` with `timeZoneName: 'short'`, e.g.
   `new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short', timeZoneName: 'short' }).format(new Date(isoUtc))`.
 
-## 3. Fleet capacity, Sara quotes & Basalt guardrails (`/api/fleet/*`)
+## 4. Fleet capacity, Sara quotes & Basalt guardrails (`/api/fleet/*`)
 
 | Route | Purpose |
 | --- | --- |
@@ -109,7 +193,7 @@ Rules:
 
 **Tier-3 apply.** `POST /api/fleet/apply` requires `confirm: true` and a `quote_hash` matching a fresh `/api/fleet/quote` (`409 stale_quote_hash` if policy drifted since the quote); `dry_run: true` previews without writing. Every confirmed apply lands in the `/api/fleet/audit` trail. As an agent, never attempt apply or a policy patch — quote, recommend, and let the Human decide.
 
-## 4. Janitor workspace hygiene (`/api/janitor/*`)
+## 5. Janitor workspace hygiene (`/api/janitor/*`)
 
 - `GET /api/janitor/status[?limit=1..100]` — inspect config, the built-in schedule (`15 */6 * * *`), last-run summary, and the audit log.
 - `PATCH /api/janitor/config` — update thresholds: `enabled`, `cron`, `dry_run_default`, `min_idle_hours`, `min_closed_bead_days`, `min_surface_age_hours`, `min_artifact_age_hours`, `min_worktree_age_hours`, `max_items_per_tick`, `prune_merged_worktrees`. Refused in demo mode (`403`).
@@ -117,6 +201,6 @@ Rules:
 
 Ticks are dry-run by default (`dry_run_default`): nothing changes on disk until a non-dry-run tick runs. Inspect status freely; run a manual tick only when cleanup is actually wanted.
 
-## 5. Local file preview modal (`wp-duh`)
+## 6. Local file preview modal (`wp-duh`)
 
 Standard Markdown `file:///` links in chat (e.g. `[report.md](file:///C:/path/to/report.md)`) automatically open WolfeDen's fenced read-only Markdown/file preview modal, fetched via `GET /api/local-file?path=...`. Serving is strictly scoped to allowed workspace roots and blocks `..` traversal plus sensitive files like `.env` and key files. Link reports, specs, and diffs this way instead of pasting their contents into chat.
