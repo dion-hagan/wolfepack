@@ -482,7 +482,8 @@ _NO_BEADS_DB_RE = re.compile(
     r"no\s+beads\s+database\s+found"
     r"|beads\s+database\s+not\s+found"
     r"|no\s+\.beads\s+directory"
-    r"|not\s+initialized"
+    r"|(?:beads|workspace|database|repo(?:sitory)?)\s+(?:is\s+)?not\s+initialized"
+    r"|not\s+initialized\s+(?:for|with)\s+beads"
     r")",
     re.IGNORECASE,
 )

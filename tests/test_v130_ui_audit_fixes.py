@@ -62,7 +62,9 @@ class TestUninitializedBeadsGracefulList(unittest.TestCase):
     def test_is_no_beads_db_error_classification(self):
         self.assertTrue(_beads_store.is_no_beads_db_error("Error: no beads database found\nHint: run 'bd init'"))
         self.assertTrue(_beads_store.is_no_beads_db_error("beads database not found"))
+        self.assertTrue(_beads_store.is_no_beads_db_error("Error: no .beads directory in workspace"))
         self.assertTrue(_beads_store.is_no_beads_db_error("workspace not initialized"))
+        self.assertFalse(_beads_store.is_no_beads_db_error("Error: internal TLS context not initialized"))
         self.assertFalse(_beads_store.is_no_beads_db_error("bd executable not found on PATH"))
         self.assertFalse(_beads_store.is_no_beads_db_error("Error: dolt internal storage crash"))
         self.assertFalse(_beads_store.is_no_beads_db_error("simulated failure"))
@@ -180,15 +182,28 @@ class TestV130UiAuditFixes(_HermeticE2EServerMixin, unittest.TestCase):
                     page.evaluate(LIGHT_THEME_EVALUATE)
                     page.wait_for_timeout(300)
 
-                    # Root light tokens must flip --bg to light and --text to dark ink.
+                    # Root light tokens must flip --bg to light and --text to dark ink with >= 7:1 WCAG AAA contrast.
                     tokens = page.evaluate(
                         """() => {
+                            const hexToRgb = (h) => {
+                                const m = h.replace('#', '').trim();
+                                return [parseInt(m.slice(0,2),16), parseInt(m.slice(2,4),16), parseInt(m.slice(4,6),16)];
+                            };
+                            const lum = (rgb) => {
+                                const [r,g,b] = rgb.map(v => { const s=v/255; return s<=0.03928 ? s/12.92 : Math.pow((s+0.055)/1.055, 2.4); });
+                                return 0.2126*r + 0.7152*g + 0.0722*b;
+                            };
                             const cs = getComputedStyle(document.documentElement);
-                            return { bg: cs.getPropertyValue('--bg').trim(), text: cs.getPropertyValue('--text').trim() };
+                            const bg = cs.getPropertyValue('--bg').trim();
+                            const text = cs.getPropertyValue('--text').trim();
+                            const l1 = lum(hexToRgb(bg)), l2 = lum(hexToRgb(text));
+                            const ratio = (Math.max(l1,l2)+0.05)/(Math.min(l1,l2)+0.05);
+                            return { bg, text, ratio };
                         }"""
                     )
                     self.assertNotEqual(tokens["bg"].lower(), "#161311")
                     self.assertNotEqual(tokens["text"].lower(), "#f3ece2")
+                    self.assertGreaterEqual(tokens["ratio"], 7.0, tokens)
 
                     # Closed drawers must stay visibility:hidden + pointer-events:none.
                     drawer_states = page.evaluate(

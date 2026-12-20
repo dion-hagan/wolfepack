@@ -44311,11 +44311,11 @@ body.light .pulse-popover {
       const undoM = document.getElementById("undoModal");
       if (undoM && undoM.classList.contains("open")) { undoM.classList.remove("open"); return; }
       const apiFbM = document.getElementById("apiFallbackModal");
-      if (apiFbM && apiFbM.classList.contains("open")) { apiFbM.classList.remove("open"); return; }
+      if (apiFbM && apiFbM.classList.contains("open")) { closeApiFallbackModal(); return; }
       const addPackM = document.getElementById("addPackModal");
-      if (addPackM && addPackM.classList.contains("open")) { addPackM.classList.remove("open"); return; }
+      if (addPackM && addPackM.classList.contains("open")) { closeAddPackModal(); return; }
       const mergeProjM = document.getElementById("mergeProjectsModal");
-      if (mergeProjM && mergeProjM.classList.contains("open")) { mergeProjM.classList.remove("open"); return; }
+      if (mergeProjM && mergeProjM.classList.contains("open")) { closeMergeProjectsModal(); return; }
       if (el.taskModal && el.taskModal.classList.contains("open")) { closeTaskModal(); return; }
       if (window._closeBeadModals && window._closeBeadModals()) return;
       if (window._closeFleetWhatIfDrawer && window._closeFleetWhatIfDrawer()) return;
