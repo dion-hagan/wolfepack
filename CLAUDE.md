@@ -347,6 +347,7 @@ Prefer `howl` (pre-compiled Go CLI in `packages/howl/` for Windows, macOS, and L
 - **Live sidebar preview (`thread-preview` skill):** Whenever `WOLFEDEN_THREAD_ID` is set, keep your WolfeDen sidebar preview current on milestones, completions, blockers, or asks to `<MANAGER_NAME>` via `python <wolfepack-path>/scripts/set-preview.py --kind working|action|blocked|done "<front-loaded 1-sentence cue>"`.
 - **Creating or editing skills (`create-skill` skill):** Always author skills in `<wolfepack-path>/skills/<kebab-name>/SKILL.md` (LF, no BOM, `<wolfepack-path>` placeholders) and fan them out across Claude Code, Antigravity (`~/.gemini/config/plugins/wolfepack/`), and Codex (`~/.codex/skills/`) via `python <wolfepack-path>/scripts/sync-skills.py` + `--check`.
 - **Tracking, claiming and closing work (`beads-tasks` skill):** File, claim, link and close Beads with the `bd` CLI and WolfeDen's Visual Tasks & Health Cockpit: `bd ready --json`, `bd update <id> --status ...`, `bd dep add <child> <parent>`, `POST /api/beads/<id>/links`, `GET /api/cockpit/health`. Details: `skills/beads-tasks/SKILL.md` and `docs/beads-tasks.md`.
+- **Living Guide Hygiene (`/glossary` & `/faq` skills):** Whenever a PR adds or changes a UI feature, metric, warning, or setting, update the matching `/guide` feature page and keep `docs/glossary.md` (`/glossary`) and `docs/faq.md` (`/faq`) in sync for proactive terminology stewardship and friction capture.
 
 ## 18. Never
 

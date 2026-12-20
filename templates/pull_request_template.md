@@ -21,6 +21,7 @@ section on every step PR, and <MANAGER_NAME> sees the roll-up before a launch me
 - [ ] **Client and server in step:** shared lists, limits and types changed on both sides.
 - [ ] **Config:** a new env var or setting is read in one place, documented, passed through to every environment, and listed under Deploy.
 - [ ] **Docs:** user-visible behaviour is documented; operator steps are written down.
+- [ ] **Guide Hygiene:** if this PR adds/changes a UI feature, metric, warning, or setting, updated the Guide feature page, `docs/glossary.md` (`/glossary`), and `docs/faq.md` (`/faq`) as needed.
 - [ ] **Screenshots** for UI changes: desktop, tablet and phone (signed in and signed out where they differ); say if it is sample data.
 - [ ] **Tests run:** the project's full check (`<CI_COMMAND>`), plus any database-backed tests when store code or SQL changed.
 - [ ] **File-size or other budgets:** pass, or a raised cap is explained under Known limits.

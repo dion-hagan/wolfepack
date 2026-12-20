@@ -187,6 +187,7 @@ skill (`skills/wolfeden-cards-and-fleet/SKILL.md`):
 - **Janitor & file preview:** Run workspace hygiene via `/api/janitor/status` and a dry-run
   `POST /api/janitor/run` (`{"dry_run": true}`); link local Markdown/code files with `file:///` URLs to open
   WolfeDen's read-only preview modal.
+- **Living Guide Hygiene (`/glossary` & `/faq`):** Whenever adding or changing a UI feature, metric, warning, or setting, update the matching `/guide` feature page and keep `docs/glossary.md` (`/glossary`) and `docs/faq.md` (`/faq`) in sync for proactive terminology stewardship and friction capture.
 - **Pulse release-window checkpoints:** Clock-aligned Pulse windows (default `:00/:30`, 5m wind-down, +3m soft
   grace, skip-if-clean) inspect `GET /api/pulse/status` and inject a 1-line `[Pulse: ...]` banner when drifted
   or winding down. During `wind_down`, commit/wrap WIP and hold new Pup spawns; during `lock_drain`, finish your
