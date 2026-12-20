@@ -7494,13 +7494,15 @@ table.pack-analytics-table th.pack-sortable-th.sort-active { color: var(--text);
   .header #hdrUndoBtn,
   .header #hdrDrawerBtn,
   .header #hdrStopBtn,
-  .header .hdr-more-btn {
+  .header .hdr-more-btn,
+  .header .hdr-autohide-btn {
     white-space: nowrap;
     min-height: 34px;
     padding: 4px 8px;
     font-size: 11.5px;
   }
-  .header .hdr-more-btn { min-width: 34px; padding: 0; }
+  .header .hdr-more-btn,
+  .header .hdr-autohide-btn { min-width: 34px; padding: 0; }
   .header .status-pill {
     min-height: 34px;
     padding: 3px 8px;
@@ -16130,6 +16132,21 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
       next.lastScrollTop = scrollTop;
       next.lastScrollMs = nowMs;
 
+      if (next.hidden && (scrollTop <= opts.topEdgePx || distFromBottom <= opts.bottomEdgePx)) {
+        // Reaching the top or bottom edge via user scroll (delta !== 0) always
+        // reveals immediately even inside cooldown so a fast flick to the end
+        // of a thread never leaves the composer hidden; delta === 0 during
+        // cooldown is ignored to prevent layout-resize flutter.
+        if (!inCooldown || delta !== 0) {
+          next.hidden = false;
+          next.downAccum = 0;
+          next.upAccum = 0;
+          next.lastTransitionMs = nowMs;
+          next.lastReason = scrollTop <= opts.topEdgePx ? "top-edge" : "bottom-edge";
+          return next;
+        }
+      }
+
       if (inCooldown) {
         next.downAccum = 0;
         next.upAccum = 0;
@@ -16506,10 +16523,27 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
       },
       // Streaming/load auto-scroll: suppress the resulting scroll events and
       // re-sync the machine once the browser has processed the jump, so an
-      // auto-scroll never accumulates into a hide.
+      // auto-scroll never accumulates into a hide. If a hidden thread was
+      // programmatically scrolled to the top/bottom edge, reveal chrome cleanly.
       markProgrammaticScroll: function () {
         suppressScrollUntil = nowMs() + 80;
-        setTimeout(function () { syncStateScrollPosition(); }, 100);
+        setTimeout(function () {
+          syncStateScrollPosition();
+          const st = el.threadScroll;
+          if (autoState.hidden && st) {
+            const topEdge = autoState.opts ? autoState.opts.topEdgePx : CHAT_CHROME_AUTOHIDE_DEFAULTS.topEdgePx;
+            const bottomEdge = autoState.opts ? autoState.opts.bottomEdgePx : CHAT_CHROME_AUTOHIDE_DEFAULTS.bottomEdgePx;
+            const distFromBottom = Math.max(0, (st.scrollHeight - st.clientHeight) - st.scrollTop);
+            if (st.scrollTop <= topEdge || distFromBottom <= bottomEdge) {
+              autoState = stepChatChromeAutoHide(autoState, {
+                type: "reveal",
+                reason: st.scrollTop <= topEdge ? "top-edge" : "bottom-edge",
+                nowMs: nowMs(),
+              });
+              reconcile(false);
+            }
+          }
+        }, 100);
       },
       isEnabled: function () { return Boolean(autoState.enabled); },
       isHidden: function () { return Boolean(autoState.hidden); },

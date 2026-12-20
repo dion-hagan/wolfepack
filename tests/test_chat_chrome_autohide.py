@@ -341,6 +341,22 @@ st = stepChatChromeAutoHide(st, scrollEvent(262, 1900)); // +85 past the cooldow
 assert.strictEqual(st.hidden, true, "after the cooldown the auto-hide re-arms");
 assert.strictEqual(st.lastReason, "scroll-down");
 
+// Flick-to-bottom inside the 400ms cooldown MUST still reveal so the composer
+// is never stranded hidden at the end of a thread; a zero-delta resize event
+// inside cooldown still stays suppressed against layout flutter.
+let flick = createChatChromeAutoHideState();
+flick = stepChatChromeAutoHide(flick, scrollEvent(2275, 0, { scrollHeight: 3000, clientHeight: 500 }));
+flick = stepChatChromeAutoHide(flick, scrollEvent(2360, 32, { scrollHeight: 3000, clientHeight: 500 })); // +85, dist=140 -> hides
+assert.strictEqual(flick.hidden, true);
+assert.strictEqual(flick.lastReason, "scroll-down");
+// Zero-delta layout resize inside cooldown (clientHeight grew so dist<=60, delta=0): no flutter.
+const noDelta = stepChatChromeAutoHide(flick, scrollEvent(2360, 48, { scrollHeight: 3000, clientHeight: 628, chromeHeight: 128 }));
+assert.strictEqual(noDelta.hidden, true, "delta=0 layout resize inside cooldown must not flutter");
+// Actual user flick arriving at bottom edge 16ms later (delta>0, dist=40<=60): reveals immediately!
+flick = stepChatChromeAutoHide(flick, scrollEvent(2460, 48, { scrollHeight: 3000, clientHeight: 500 }));
+assert.strictEqual(flick.hidden, false, "fast flick landing at bottom edge inside cooldown reveals composer");
+assert.strictEqual(flick.lastReason, "bottom-edge");
+
 console.log("SM_COOLDOWN_OK");
 '''
 
@@ -1377,6 +1393,18 @@ assert.ok(E.mainPane.classList.contains("chat-chrome-hidden"),
   "auto-hide resumes after the programmatic sync");
 assert.strictEqual(E.threadScroll.scrollTop, 385 - 72, "synchronous -72 compensation on the hide");
 assert.strictEqual(chatChromeAutoHide.getState().lastReason, "scroll-down");
+
+// Programmatic auto-scroll to the bottom edge while hidden must reveal chrome
+// so incoming stream output at the bottom never leaves the composer hidden.
+chatChromeAutoHide.markProgrammaticScroll();
+E.threadScroll.scrollTop = E.threadScroll.scrollHeight - E.threadScroll.clientHeight;
+fireScroll();
+advance(100);
+flushTimers();
+assert.strictEqual(chatChromeAutoHide.isHidden(), false,
+  "programmatic scroll to bottom edge while hidden reveals chrome");
+assert.ok(!E.mainPane.classList.contains("chat-chrome-hidden"));
+assert.strictEqual(chatChromeAutoHide.getState().lastReason, "bottom-edge");
 
 console.log("CTL_PROGRAMMATIC_OK");
 '''
