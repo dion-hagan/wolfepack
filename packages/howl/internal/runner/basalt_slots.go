@@ -13,6 +13,14 @@ import (
 	"github.com/dion-hagan/wolfepack/packages/howl/internal/config"
 )
 
+// Spillover/denial reason constants recorded in <run_id>.meta.json when a
+// local-basalt slot cannot be acquired.
+const (
+	SpilloverReasonCapReached         = "local_basalt_cap_reached"
+	SpilloverReasonBuilderCapReached  = "local_basalt_builder_cap_reached"
+	SpilloverReasonReviewerCapReached = "local_basalt_reviewer_cap_reached"
+)
+
 // isPIDAlive is the process-liveness probe the slot manager reaps stale locks
 // with. It is a package variable so tests can inject a deterministic answer
 // instead of racing a real process.
@@ -32,19 +40,42 @@ const acquireAttempts = 6
 // was taken, so the re-scan can observe a slot freed or a stale lock reaped.
 const slotRetryDelay = 10 * time.Millisecond
 
+// defaultQueuePollInterval is how often a queued local-basalt caller checks for
+// a freed slot while waiting up to WaitTimeout.
+const defaultQueuePollInterval = 200 * time.Millisecond
+
+// inProcessSlotMu serializes slot scan+claim inside one process so concurrent
+// goroutines never contend on Windows file locks; cross-process mutual
+// exclusion uses the transient .acquire.lock file + O_EXCL slot files.
+var inProcessSlotMu sync.Mutex
+
 // LocalBasaltSlotsDir is where cross-process local-basalt slot locks live,
 // beside the run metas in the shared runs directory.
 func LocalBasaltSlotsDir(runsDir string) string {
 	return filepath.Join(runsDir, ".local-basalt-slots")
 }
 
+// NormalizeBasaltSlotRole maps a Pup/CLI role onto its Basalt slot bucket:
+// "builder" (pup/worker/builder), "reviewer" (reviewer), or "" (untyped).
+func NormalizeBasaltSlotRole(role string) string {
+	switch strings.ToLower(strings.TrimSpace(role)) {
+	case "reviewer":
+		return "reviewer"
+	case "pup", "worker", "builder":
+		return "builder"
+	default:
+		return ""
+	}
+}
+
 // BasaltSlotEntry is the on-disk payload of one slot lock file: who holds the
-// slot, for which run, on which model, and since when.
+// slot, for which run, on which model and role bucket, and since when.
 type BasaltSlotEntry struct {
 	Slot       int    `json:"slot"`
 	PID        int    `json:"pid"`
 	RunID      string `json:"run_id"`
 	Model      string `json:"model"`
+	Role       string `json:"role,omitempty"`
 	AcquiredAt string `json:"acquired_at"`
 }
 
@@ -55,6 +86,7 @@ type BasaltSlotLease struct {
 	Slot  int
 	PID   int
 	RunID string
+	Role  string
 
 	once sync.Once
 }
@@ -85,19 +117,75 @@ func (l *BasaltSlotLease) Release() {
 	})
 }
 
+// BasaltSlotSnapshot is a read-only view of live local-basalt slot occupancy,
+// broken down by role bucket.
+type BasaltSlotSnapshot struct {
+	ActiveTotal     int
+	ActiveBuilders  int
+	ActiveReviewers int
+	ExternalActive  int
+	LiveSlots       []BasaltSlotEntry
+}
+
+// BasaltSlotRequest configures one role-aware local-basalt slot acquisition.
+type BasaltSlotRequest struct {
+	RunsDir      string
+	RunID        string
+	Model        string
+	Role         string        // "pup"/"worker"/"builder", "reviewer", or ""
+	TotalCap     int           // combined hard cap (default 4)
+	BuilderCap   int           // builder cap (default 2)
+	ReviewerCap  int           // reviewer cap (default 2)
+	WaitTimeout  time.Duration // <=0 returns immediately when full; >0 queues until freed or timeout
+	PollInterval time.Duration // poll interval during WaitTimeout (default 200ms)
+	OnWait       func(outcome BasaltSlotOutcome)
+}
+
+// BasaltSlotOutcome describes the result of AcquireLocalBasaltSlotWithRole.
+type BasaltSlotOutcome struct {
+	Lease        *BasaltSlotLease
+	Acquired     bool
+	RoleBucket   string // "builder", "reviewer", or ""
+	ActiveTotal  int
+	ActiveRole   int
+	TotalCap     int
+	RoleCap      int
+	DeniedReason string // "", local_basalt_cap_reached, local_basalt_builder_cap_reached, local_basalt_reviewer_cap_reached
+	Waited       time.Duration
+}
+
 // slotScan is the outcome of one pass over the runs directory: how many slots
-// are effectively occupied, and which run ids hold a parsed lock.
+// are effectively occupied (total and per role), and which run ids hold a lock.
 type slotScan struct {
-	liveCount      int
-	externalActive int
-	liveRunIDs     map[string]bool
-	liveSlots      []BasaltSlotEntry
+	liveCount         int
+	liveBuilders      int
+	liveReviewers     int
+	externalActive    int
+	externalBuilders  int
+	externalReviewers int
+	liveRunIDs        map[string]bool
+	liveSlots         []BasaltSlotEntry
+}
+
+func (s slotScan) totalActive() int {
+	return s.liveCount + s.externalActive
+}
+
+func (s slotScan) roleActive(bucket string) int {
+	switch bucket {
+	case "builder":
+		return s.liveBuilders + s.externalBuilders
+	case "reviewer":
+		return s.liveReviewers + s.externalReviewers
+	default:
+		return s.totalActive()
+	}
 }
 
 // scanActiveSlots counts the live local-basalt contenders, reaping stale locks
-// as it goes. belongTo is the run id of the caller, so its own legacy meta is
-// never counted as an external run.
-func scanActiveSlots(slotsDir, runsDir, belongTo string) slotScan {
+// when reapStale is true. belongTo is the run id of the caller, so its own
+// legacy meta is never counted as an external run.
+func scanActiveSlots(slotsDir, runsDir, belongTo string, reapStale bool) slotScan {
 	scan := slotScan{liveRunIDs: map[string]bool{}}
 
 	if entries, err := os.ReadDir(slotsDir); err == nil {
@@ -112,10 +200,18 @@ func scanActiveSlots(slotsDir, runsDir, belongTo string) slotScan {
 			var entry BasaltSlotEntry
 			if rerr == nil && json.Unmarshal(b, &entry) == nil && entry.Slot > 0 {
 				if entry.PID <= 0 || !isPIDAlive(entry.PID) {
-					reapStaleLock(path)
+					if reapStale {
+						reapStaleLock(path)
+					}
 					continue
 				}
 				scan.liveCount++
+				switch NormalizeBasaltSlotRole(entry.Role) {
+				case "builder":
+					scan.liveBuilders++
+				case "reviewer":
+					scan.liveReviewers++
+				}
 				scan.liveSlots = append(scan.liveSlots, entry)
 				if entry.RunID != "" {
 					scan.liveRunIDs[entry.RunID] = true
@@ -128,12 +224,46 @@ func scanActiveSlots(slotsDir, runsDir, belongTo string) slotScan {
 				scan.liveCount++
 				continue
 			}
-			reapStaleLock(path)
+			if reapStale {
+				reapStaleLock(path)
+			}
 		}
 	}
 
-	scan.externalActive = countLegacyActiveRuns(runsDir, belongTo, scan.liveRunIDs)
+	extTotal, extBuilders, extReviewers := countLegacyActiveRuns(runsDir, belongTo, scan.liveRunIDs)
+	scan.externalActive = extTotal
+	scan.externalBuilders = extBuilders
+	scan.externalReviewers = extReviewers
 	return scan
+}
+
+// InspectLocalBasaltSlots returns the live total/builder/reviewer occupancy
+// without modifying or reaping any lock files.
+func InspectLocalBasaltSlots(runsDir, belongTo string) BasaltSlotSnapshot {
+	scan := scanActiveSlots(LocalBasaltSlotsDir(runsDir), runsDir, belongTo, false)
+	return BasaltSlotSnapshot{
+		ActiveTotal:     scan.totalActive(),
+		ActiveBuilders:  scan.liveBuilders + scan.externalBuilders,
+		ActiveReviewers: scan.liveReviewers + scan.externalReviewers,
+		ExternalActive:  scan.externalActive,
+		LiveSlots:       scan.liveSlots,
+	}
+}
+
+// HasFreeBasaltReviewerSlot reports whether a local-basalt reviewer slot is
+// currently available under totalCap and reviewerCap (without claiming one).
+func HasFreeBasaltReviewerSlot(runsDir, belongTo string, totalCap, reviewerCap int) bool {
+	if totalCap <= 0 {
+		totalCap = config.DefaultLocalBasaltMaxConcurrent
+	}
+	if reviewerCap <= 0 {
+		reviewerCap = config.DefaultLocalBasaltMaxReviewers
+	}
+	if reviewerCap > totalCap {
+		reviewerCap = totalCap
+	}
+	snap := InspectLocalBasaltSlots(runsDir, belongTo)
+	return snap.ActiveTotal < totalCap && snap.ActiveReviewers < reviewerCap
 }
 
 // reapStaleLock removes a lock file, ignoring a concurrent removal by another
@@ -146,25 +276,78 @@ func reapStaleLock(path string) {
 	}
 }
 
+type claimLockPayload struct {
+	PID        int    `json:"pid"`
+	AcquiredAt string `json:"acquired_at"`
+}
+
+// acquireCrossProcessClaimLock takes a brief transient .acquire.lock so two
+// separate processes scanning role counts simultaneously cannot both exceed
+// max_basalt_builders or max_basalt_reviewers. The returned release func always
+// deletes .acquire.lock so no extra file remains in .local-basalt-slots/.
+func acquireCrossProcessClaimLock(slotsDir string) func() {
+	lockPath := filepath.Join(slotsDir, ".acquire.lock")
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for {
+		f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+		if err == nil {
+			b, _ := json.Marshal(claimLockPayload{PID: os.Getpid(), AcquiredAt: isoNow()})
+			_, _ = f.Write(append(b, '\n'))
+			_ = f.Close()
+			return func() {
+				_ = os.Remove(lockPath)
+			}
+		}
+		if !errors.Is(err, os.ErrExist) {
+			return func() {}
+		}
+		// Reap stale claim lock if its owner died or it outlived slotWriteGrace.
+		stale := false
+		if b, rerr := os.ReadFile(lockPath); rerr == nil {
+			var p claimLockPayload
+			if json.Unmarshal(b, &p) == nil && p.PID > 0 {
+				if !isPIDAlive(p.PID) {
+					stale = true
+				}
+			}
+		}
+		if !stale {
+			if info, serr := os.Stat(lockPath); serr == nil && time.Since(info.ModTime()) >= slotWriteGrace {
+				stale = true
+			}
+		}
+		if stale {
+			reapStaleLock(lockPath)
+			continue
+		}
+		if time.Now().After(deadline) {
+			// Best-effort fallback: slot-<n>.lock still uses O_EXCL.
+			return func() {}
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 // legacyRunMeta is the subset of a run meta needed to spot a local-basalt run
 // that never held a slot lock (an older howl, or a run started outside the cap).
 type legacyRunMeta struct {
-	RunID         string `json:"run_id"`
-	Model         string `json:"model"`
-	ResolvedModel string `json:"resolved_model"`
-	Status        string `json:"status"`
-	PID           int    `json:"pid"`
+	RunID         string  `json:"run_id"`
+	Model         string  `json:"model"`
+	ResolvedModel string  `json:"resolved_model"`
+	Role          *string `json:"role"`
+	Status        string  `json:"status"`
+	PID           int     `json:"pid"`
 }
 
 // countLegacyActiveRuns counts already-running local-basalt runs recorded in
-// run metas but holding no slot lock, so a mixed fleet still respects the cap.
-// A run whose id is already known from a slot lock is never double-counted.
-func countLegacyActiveRuns(runsDir, belongTo string, liveRunIDs map[string]bool) int {
+// run metas but holding no slot lock, so a mixed fleet still respects both the
+// combined cap and per-role caps. A run whose id is already known from a slot
+// lock is never double-counted.
+func countLegacyActiveRuns(runsDir, belongTo string, liveRunIDs map[string]bool) (total, builders, reviewers int) {
 	entries, err := os.ReadDir(runsDir)
 	if err != nil {
-		return 0
+		return 0, 0, 0
 	}
-	count := 0
 	for _, de := range entries {
 		name := de.Name()
 		if de.IsDir() || !strings.HasSuffix(name, ".meta.json") {
@@ -188,40 +371,79 @@ func countLegacyActiveRuns(runsDir, belongTo string, liveRunIDs map[string]bool)
 			continue
 		}
 		if m.PID > 0 && isPIDAlive(m.PID) {
-			count++
+			total++
+			if m.Role != nil {
+				switch NormalizeBasaltSlotRole(*m.Role) {
+				case "builder":
+					builders++
+				case "reviewer":
+					reviewers++
+				}
+			}
 		}
 	}
-	return count
+	return total, builders, reviewers
 }
 
-// AcquireLocalBasaltSlot claims one of the cap local-basalt slots for runID by
-// creating slot-<n>.lock with O_EXCL, so the claim is atomic across processes.
-// It returns the lease, how many local-basalt runs were active at launch, and
-// whether a slot was won; a nil lease with acquired false means the cap is
-// reached and the caller should spill over. stale dead-PID locks are reaped on
-// the way, so a crashed Pup never permanently consumes a slot.
-func AcquireLocalBasaltSlot(runsDir, runID, model string, cap int) (lease *BasaltSlotLease, activeAtLaunch int, acquired bool, err error) {
-	if cap <= 0 {
-		cap = config.DefaultLocalBasaltMaxConcurrent
+func resolveRoleCap(roleBucket string, totalCap, builderCap, reviewerCap int) int {
+	switch roleBucket {
+	case "builder":
+		if builderCap <= 0 {
+			builderCap = config.DefaultLocalBasaltMaxBuilders
+		}
+		if builderCap > totalCap {
+			return totalCap
+		}
+		return builderCap
+	case "reviewer":
+		if reviewerCap <= 0 {
+			reviewerCap = config.DefaultLocalBasaltMaxReviewers
+		}
+		if reviewerCap > totalCap {
+			return totalCap
+		}
+		return reviewerCap
+	default:
+		return totalCap
 	}
-	slotsDir := LocalBasaltSlotsDir(runsDir)
-	if err := os.MkdirAll(slotsDir, 0o755); err != nil {
-		return nil, 0, false, err
+}
+
+func tryAcquireSlotOnce(slotsDir string, req BasaltSlotRequest, roleBucket string, totalCap, roleCap int) (BasaltSlotOutcome, error) {
+	inProcessSlotMu.Lock()
+	defer inProcessSlotMu.Unlock()
+
+	releaseClaim := acquireCrossProcessClaimLock(slotsDir)
+	defer releaseClaim()
+
+	outcome := BasaltSlotOutcome{
+		RoleBucket: roleBucket,
+		TotalCap:   totalCap,
+		RoleCap:    roleCap,
 	}
 
-	var lastActive int
 	for attempt := 0; attempt < acquireAttempts; attempt++ {
-		scan := scanActiveSlots(slotsDir, runsDir, runID)
-		totalActive := scan.liveCount + scan.externalActive
-		lastActive = totalActive
+		scan := scanActiveSlots(slotsDir, req.RunsDir, req.RunID, true)
+		totalActive := scan.totalActive()
+		roleActive := scan.roleActive(roleBucket)
+		outcome.ActiveTotal = totalActive
+		outcome.ActiveRole = roleActive
 
-		if totalActive >= cap {
-			return nil, totalActive, false, nil
+		if roleBucket == "builder" && roleActive >= roleCap {
+			outcome.DeniedReason = SpilloverReasonBuilderCapReached
+			return outcome, nil
+		}
+		if roleBucket == "reviewer" && roleActive >= roleCap {
+			outcome.DeniedReason = SpilloverReasonReviewerCapReached
+			return outcome, nil
+		}
+		if totalActive >= totalCap {
+			outcome.DeniedReason = SpilloverReasonCapReached
+			return outcome, nil
 		}
 
-		// Slots run 1..(cap - externalActive), so external runs never push a
-		// lucky new claimant past the cap.
-		maxSlotIdx := cap - scan.externalActive
+		// Slots run 1..(totalCap - externalActive), so external runs never push
+		// a lucky new claimant past the combined cap.
+		maxSlotIdx := totalCap - scan.externalActive
 		for i := 1; i <= maxSlotIdx; i++ {
 			slotPath := filepath.Join(slotsDir, fmt.Sprintf("slot-%d.lock", i))
 			f, ferr := os.OpenFile(slotPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
@@ -229,44 +451,125 @@ func AcquireLocalBasaltSlot(runsDir, runID, model string, cap int) (lease *Basal
 				continue
 			}
 			if ferr != nil {
-				return nil, totalActive, false, ferr
+				return outcome, ferr
 			}
 			entry := BasaltSlotEntry{
 				Slot:       i,
 				PID:        os.Getpid(),
-				RunID:      runID,
-				Model:      model,
+				RunID:      req.RunID,
+				Model:      req.Model,
+				Role:       roleBucket,
 				AcquiredAt: isoNow(),
 			}
 			b, merr := json.Marshal(entry)
 			if merr != nil {
 				_ = f.Close()
 				_ = os.Remove(slotPath)
-				return nil, totalActive, false, merr
+				return outcome, merr
 			}
 			if _, werr := f.Write(append(b, '\n')); werr != nil {
 				_ = f.Close()
 				_ = os.Remove(slotPath)
-				return nil, totalActive, false, werr
+				return outcome, werr
 			}
 			if cerr := f.Close(); cerr != nil {
 				_ = os.Remove(slotPath)
-				return nil, totalActive, false, cerr
+				return outcome, cerr
 			}
-			return &BasaltSlotLease{Path: slotPath, Slot: i, PID: os.Getpid(), RunID: runID}, totalActive, true, nil
+			outcome.Lease = &BasaltSlotLease{
+				Path:  slotPath,
+				Slot:  i,
+				PID:   os.Getpid(),
+				RunID: req.RunID,
+				Role:  roleBucket,
+			}
+			outcome.Acquired = true
+			outcome.DeniedReason = ""
+			return outcome, nil
 		}
 
-		// Every in-range slot existed: pause briefly so the next scan sees a
-		// released/reaped slot (or a risen count) instead of spinning.
 		time.Sleep(slotRetryDelay)
 	}
 
-	// Retries exhausted: report the freshest count so the caller's spillover
-	// telemetry is accurate.
-	final := scanActiveSlots(slotsDir, runsDir, runID)
-	finalActive := final.liveCount + final.externalActive
-	if finalActive > lastActive {
-		lastActive = finalActive
+	final := scanActiveSlots(slotsDir, req.RunsDir, req.RunID, false)
+	if ta := final.totalActive(); ta > outcome.ActiveTotal {
+		outcome.ActiveTotal = ta
 	}
-	return nil, lastActive, false, nil
+	if ra := final.roleActive(roleBucket); ra > outcome.ActiveRole {
+		outcome.ActiveRole = ra
+	}
+	if roleBucket == "builder" && outcome.ActiveRole >= roleCap {
+		outcome.DeniedReason = SpilloverReasonBuilderCapReached
+	} else if roleBucket == "reviewer" && outcome.ActiveRole >= roleCap {
+		outcome.DeniedReason = SpilloverReasonReviewerCapReached
+	} else {
+		outcome.DeniedReason = SpilloverReasonCapReached
+	}
+	return outcome, nil
+}
+
+// AcquireLocalBasaltSlotWithRole enforces role-aware local-basalt slot
+// acquisition (builder cap 2, reviewer cap 2, combined hard cap 4 by default)
+// with optional queueing up to req.WaitTimeout when a slot is temporarily full.
+func AcquireLocalBasaltSlotWithRole(req BasaltSlotRequest) (BasaltSlotOutcome, error) {
+	totalCap := req.TotalCap
+	if totalCap <= 0 {
+		totalCap = config.DefaultLocalBasaltMaxConcurrent
+	}
+	roleBucket := NormalizeBasaltSlotRole(req.Role)
+	roleCap := resolveRoleCap(roleBucket, totalCap, req.BuilderCap, req.ReviewerCap)
+
+	slotsDir := LocalBasaltSlotsDir(req.RunsDir)
+	if err := os.MkdirAll(slotsDir, 0o755); err != nil {
+		return BasaltSlotOutcome{RoleBucket: roleBucket, TotalCap: totalCap, RoleCap: roleCap}, err
+	}
+
+	start := time.Now()
+	outcome, err := tryAcquireSlotOnce(slotsDir, req, roleBucket, totalCap, roleCap)
+	if err != nil || outcome.Acquired || req.WaitTimeout <= 0 {
+		outcome.Waited = time.Since(start)
+		return outcome, err
+	}
+
+	if req.OnWait != nil {
+		req.OnWait(outcome)
+	}
+	poll := req.PollInterval
+	if poll <= 0 {
+		poll = defaultQueuePollInterval
+	}
+	deadline := start.Add(req.WaitTimeout)
+	for {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			outcome.Waited = time.Since(start)
+			return outcome, nil
+		}
+		sleepFor := poll
+		if remaining < sleepFor {
+			sleepFor = remaining
+		}
+		time.Sleep(sleepFor)
+		outcome, err = tryAcquireSlotOnce(slotsDir, req, roleBucket, totalCap, roleCap)
+		if err != nil || outcome.Acquired {
+			outcome.Waited = time.Since(start)
+			return outcome, err
+		}
+	}
+}
+
+// AcquireLocalBasaltSlot claims one of the cap local-basalt slots for runID by
+// creating slot-<n>.lock with O_EXCL, so the claim is atomic across processes.
+// It is the backward-compatible untyped entry point (combined cap only).
+func AcquireLocalBasaltSlot(runsDir, runID, model string, cap int) (lease *BasaltSlotLease, activeAtLaunch int, acquired bool, err error) {
+	outcome, err := AcquireLocalBasaltSlotWithRole(BasaltSlotRequest{
+		RunsDir:  runsDir,
+		RunID:    runID,
+		Model:    model,
+		TotalCap: cap,
+	})
+	if err != nil {
+		return nil, outcome.ActiveTotal, false, err
+	}
+	return outcome.Lease, outcome.ActiveTotal, outcome.Acquired, nil
 }

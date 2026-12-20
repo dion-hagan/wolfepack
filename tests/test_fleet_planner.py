@@ -63,6 +63,10 @@ NOW = 1_760_000_000.0
 # The normalized default policy every degraded/missing read falls back to.
 EXPECTED_POLICY = {
     "basalt_pup_cap": 4,
+    "max_basalt_builders": 2,
+    "max_basalt_reviewers": 2,
+    "max_total_active_agents": 10,
+    "builder_spillover_policy": "queue",
     "allow_openrouter_spillover": True,
     "spillover_model": "qwen4",
     "spillover_chain": ["qwen4", "deepseek", "glm"],
@@ -991,7 +995,14 @@ class TestStatelessFleetQuote(_FleetTestBase):
             _session("pup-b3", "pup", provider_id="local-basalt",
                      model="qwen4-35b-a3b-nvfp4"),
         ]
-        res = self._quote({"work_size": "initiative"}, sessions, _healthy_guard())
+        # Raise active-agent ceiling to 15 here so the initiative batch tests
+        # spillover batch pricing without tripping the 10-agent ceiling.
+        res = self._quote(
+            {"work_size": "initiative"},
+            sessions,
+            _healthy_guard(),
+            policy={"max_total_active_agents": 15},
+        )
         self.assertEqual(res["recommended_action"], "dispatch")
         self.assertGreater(res["projected_cost_usd"], 0)
         # 1 free Basalt slot + 5 spillover Pups across 12 beads -> 10 spillover beads * $0.012.
@@ -1341,15 +1352,24 @@ class TestFleetHttpApiIntegration(_FleetTestBase):
 
     def test_quote_endpoint(self):
         base = self._start_server()
+        # Feature (+2 pups, +1 beta = 9 <= 10 ceiling): overshooting quota + off-peak eligible -> off_peak.
         code, data = self._req(base, "POST", "/api/fleet/quote",
-                               {"work_size": "epic"})
+                               {"work_size": "feature"})
         self.assertEqual(code, 200)
         self.assertIs(data["read_only"], True)
-        self.assertEqual(data["work_size"], "epic")
-        # Overshooting quota + off-peak eligible + spillover info guardrail.
+        self.assertEqual(data["work_size"], "feature")
         self.assertEqual(data["recommended_action"], "off_peak")
         codes = {g["code"] for g in data["guardrails_triggered"]}
-        self.assertEqual(codes, {"quota_overshooting", "basalt_spillover_active"})
+        self.assertIn("quota_overshooting", codes)
+        self.assertIn("basalt_builder_queue_first", codes)
+        # Epic (+4 pups, +2 betas = 12 > 10 workstation ceiling) -> queues!
+        code_ep, data_ep = self._req(base, "POST", "/api/fleet/quote",
+                                     {"work_size": "epic"})
+        self.assertEqual(code_ep, 200)
+        self.assertEqual(data_ep["recommended_action"], "queue")
+        ep_codes = {g["code"] for g in data_ep["guardrails_triggered"]}
+        self.assertIn("active_agents_ceiling_exceeded", ep_codes)
+        self.assertIn("basalt_spillover_active", ep_codes)
         # Invalid payloads -> 400.
         code2, _ = self._req(base, "POST", "/api/fleet/quote",
                              {"work_size": "mega-epic"})
@@ -1483,6 +1503,131 @@ class TestFleetHttpApiIntegration(_FleetTestBase):
                 got, _ = self._req(base, method, path, body=body)
                 self.assertEqual(got, 200, f"{method} {path} must work in demo mode")
         self.assertFalse(self.policy_path.exists())
+
+
+class TestRetro2BasaltSplitCeilingAndTieredReviewers(_FleetTestBase):
+    """Coverage for wp-4yc.5 (2B/2R Basalt budget, 10-agent ceiling, queue-first
+    Builders) and wp-4yc.7 (calibrated glm-pro cost prior + tiered reviewer notes)."""
+
+    def test_role_aware_policy_defaults_and_validation(self):
+        pol = fp.get_fleet_policy(self.tmp / "missing.json")
+        self.assertEqual(pol["max_basalt_builders"], 2)
+        self.assertEqual(pol["max_basalt_reviewers"], 2)
+        self.assertEqual(pol["basalt_pup_cap"], 4)
+        self.assertEqual(pol["max_total_active_agents"], 10)
+        self.assertEqual(pol["builder_spillover_policy"], "queue")
+
+        # Raising builders > 2 or agents > 12 emits explicit guardrail warnings.
+        clean, warnings = fp.validate_policy_patch({
+            "max_basalt_builders": 3,
+            "max_total_active_agents": 14,
+            "builder_spillover_policy": "spillover",
+        })
+        self.assertEqual(clean["max_basalt_builders"], 3)
+        self.assertEqual(clean["max_total_active_agents"], 14)
+        self.assertEqual(clean["builder_spillover_policy"], "spillover")
+        codes = _codes(warnings)
+        self.assertIn("basalt_builder_cap_unsafe", codes)
+        self.assertIn("active_agents_ceiling_unsafe", codes)
+
+        with self.assertRaises(ValueError):
+            fp.validate_policy_patch({"builder_spillover_policy": "flash_yolo"})
+        with self.assertRaises(ValueError):
+            fp.validate_policy_patch({"max_basalt_builders": 0})
+        with self.assertRaises(ValueError):
+            fp.validate_policy_patch({"max_total_active_agents": 0})
+
+    def test_queue_first_builder_split_queues_excess_builders_for_local_basalt(self):
+        res = fp.compute_worker_split(
+            4,
+            basalt_cap=4,
+            max_basalt_builders=2,
+            max_basalt_reviewers=2,
+            desired_reviewers=2,
+            builder_spillover_policy="queue",
+            allow_openrouter_spillover=True,
+        )
+        self.assertEqual(res["basalt_builders"], 2)
+        self.assertEqual(res["basalt_reviewers"], 2)
+        self.assertEqual(res["queued_builders"], 2)
+        self.assertEqual(res["queued_pups"], 2)
+        self.assertEqual(res["spillover_pups"], 0)
+        self.assertEqual(res["builder_spillover_policy"], "queue")
+        self.assertIn("builder_queue_first", _codes(res["warnings"]))
+
+    def test_snapshot_tracks_role_split_10_agent_ceiling_and_reviewer_routing(self):
+        sessions = [
+            _session("a1", "alpha", provider_id="claude"),
+            _session("b1", "beta", provider_id="antigravity"),
+            _session("b2", "beta", provider_id="antigravity"),
+            _session("b3", "beta", provider_id="antigravity"),
+            # 3 Builders on Basalt (> 2 Builder budget!) + 1 Reviewer on Basalt.
+            _session("p1", "pup", provider_id="local-basalt", model="local-basalt"),
+            _session("p2", "pup", provider_id="local-basalt", model="local-basalt"),
+            _session("p3", "pup", provider_id="local-basalt", model="local-basalt"),
+            _session("r1", "reviewer", provider_id="local-basalt", model="local-basalt"),
+            # 3 more cloud workers -> 11 active agents total (> 10 ceiling).
+            _session("p4", "pup", provider_id="openrouter", model="qwen4"),
+            _session("p5", "pup", provider_id="openrouter", model="qwen4"),
+            _session("r2", "reviewer", provider_id="openrouter", model="glm-pro"),
+        ]
+        snap = fp.build_fleet_snapshot(
+            sessions=sessions, spend_guard=_healthy_guard(), now_epoch=NOW
+        )
+        self.assertEqual(snap["seats"]["max_total_active_agents"], 10)
+        self.assertIs(snap["seats"]["active_agents_ceiling_exceeded"], True)
+        self.assertEqual(snap["workers"]["active_basalt_builders"], 3)
+        self.assertEqual(snap["workers"]["active_basalt_reviewers"], 1)
+        self.assertEqual(snap["workers"]["max_basalt_builders"], 2)
+        self.assertEqual(snap["workers"]["max_basalt_reviewers"], 2)
+        self.assertEqual(snap["workers"]["builder_spillover_policy"], "queue")
+
+        codes = _codes(snap["warnings"])
+        self.assertIn("basalt_builders_over_cap", codes)
+        self.assertIn("active_agents_ceiling_exceeded", codes)
+
+        rr = snap["workers"]["reviewer_routing"]
+        self.assertEqual(rr["routine_model"], "local-basalt")
+        self.assertEqual(rr["routine_est_cost_usd"], 0.0)
+        self.assertEqual(rr["deep_model"], "glm-pro")
+        self.assertEqual(rr["deep_effort"], "medium")
+        self.assertEqual(rr["deep_max_turns"], 25)
+        self.assertEqual(rr["deep_est_cost_usd"], fp.MODEL_COST_USD_PER_PUP_TASK["glm-pro"])
+        self.assertGreater(fp.MODEL_COST_USD_PER_PUP_TASK["glm-pro"], 0.08)
+        self.assertIn("local-basalt", rr["note"])
+        self.assertIn("glm-pro", rr["note"])
+
+    def test_quote_enforces_10_agent_ceiling_and_surfaces_queue_first_and_tiered_reviewers(self):
+        # 8 active agents + feature (+2 pups, +1 beta = +3 -> 11 > 10 ceiling, <= 15 seats).
+        sessions = [
+            _session("a1", "alpha", provider_id="claude"),
+            _session("b1", "beta", provider_id="claude"),
+            _session("b2", "beta", provider_id="claude"),
+            _session("p1", "pup", provider_id="local-basalt", model="local-basalt"),
+            _session("p2", "pup", provider_id="local-basalt", model="local-basalt"),
+            _session("p3", "pup", provider_id="openrouter", model="qwen4"),
+            _session("p4", "pup", provider_id="openrouter", model="qwen4"),
+            _session("r1", "reviewer", provider_id="openrouter", model="glm-pro"),
+        ]
+        snap = fp.build_fleet_snapshot(
+            sessions=sessions, spend_guard=_healthy_guard(), now_epoch=NOW
+        )
+        quote = fp.build_fleet_quote(
+            {"work_size": "feature"},
+            snapshot=snap,
+            pace=snap["pace"],
+            now_epoch=NOW,
+        )
+        self.assertEqual(quote["recommended_action"], "queue")
+        codes = {g["code"] for g in quote["guardrails_triggered"]}
+        self.assertIn("active_agents_ceiling_exceeded", codes)
+        self.assertIn("basalt_builder_queue_first", codes)
+        self.assertIn("10-agent workstation ceiling", quote["rationale"])
+        self.assertIn("Reviewer routing:", quote["sara_brief"]["markdown"])
+        self.assertEqual(quote["sara_brief"]["reviewer_routing"]["deep_effort"], "medium")
+        self.assertEqual(quote["sara_brief"]["reviewer_routing"]["deep_max_turns"], 25)
+        metric_labels = [m["label"] for m in quote["dispatch_card"]["metrics"]]
+        self.assertIn("Reviewer tiering", metric_labels)
 
 
 if __name__ == "__main__":  # pragma: no cover

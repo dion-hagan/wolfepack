@@ -50,9 +50,21 @@ var NativeClaudeCLIModels = map[string]string{
 var DefaultCloudFallbackChain = []string{"qwen4", "deepseek", "glm"}
 
 // DefaultLocalBasaltMaxConcurrent is how many local-basalt Pups may run at once
-// before `howl run` spills new builders over to OpenRouter. Four fits the RTX
-// 5090's Slot 2 KV cache without thrashing it.
+// before `howl run` queues or spills new runs over to OpenRouter. Four fits the
+// RTX 5090's Slot 2 KV cache without thrashing it (2 Builders + 2 Reviewers).
 const DefaultLocalBasaltMaxConcurrent = 4
+
+// DefaultLocalBasaltMaxBuilders caps concurrent local-basalt Builder Pups (role
+// pup/worker) so builder KV load never starves Reviewers or triggers thrash.
+const DefaultLocalBasaltMaxBuilders = 2
+
+// DefaultLocalBasaltMaxReviewers caps concurrent local-basalt Reviewer Pups
+// (role reviewer) within the 4-slot combined hard cap (2B + 2R <= 4).
+const DefaultLocalBasaltMaxReviewers = 2
+
+// DefaultMaxTotalActiveAgents is the workstation-wide active agent ceiling
+// (Alphas + 2-3 Betas + Pups + Reviewers) above which Stopped% rises sharply.
+const DefaultMaxTotalActiveAgents = 10
 
 // MaxLocalBasaltConcurrent is the hard ceiling a resolved cap is clamped to, so
 // a typo in a config file can never hand the local Basalt server more
@@ -60,11 +72,16 @@ const DefaultLocalBasaltMaxConcurrent = 4
 const MaxLocalBasaltConcurrent = 12
 
 // LocalBasaltCapConfig is the resolved local-basalt concurrency policy: how many
-// local-basalt Pups may run at once, whether a run that exceeds the cap spills
-// over to OpenRouter, and which models it falls back through when it does.
+// local-basalt Pups may run at once (total and per role), whether excess
+// builders queue first, whether a run that exceeds the cap spills over to
+// OpenRouter, and which models it falls back through when it does.
 type LocalBasaltCapConfig struct {
 	MaxConcurrent            int
+	MaxBuilders              int
+	MaxReviewers             int
 	AllowOpenRouterSpillover bool
+	BuilderSpilloverPolicy   string // "queue" (default) or "spillover"
+	WaitSeconds              int    // optional queue wait timeout before spill/fail (default 0)
 	SpilloverModel           string
 	SpilloverChain           []string
 	Source                   string // "default", "config_yaml", "wolfeden_json", "fleet_policy", "env"
@@ -163,7 +180,10 @@ func firstPositiveInt(raw map[string]interface{}, keys ...string) (int, bool) {
 func ReadLocalBasaltCapConfig(paths Paths) LocalBasaltCapConfig {
 	cfg := LocalBasaltCapConfig{
 		MaxConcurrent:            DefaultLocalBasaltMaxConcurrent,
+		MaxBuilders:              DefaultLocalBasaltMaxBuilders,
+		MaxReviewers:             DefaultLocalBasaltMaxReviewers,
 		AllowOpenRouterSpillover: true,
+		BuilderSpilloverPolicy:   "queue",
 		SpilloverModel:           "qwen4",
 		SpilloverChain:           append([]string{}, DefaultCloudFallbackChain...),
 		Source:                   "default",
@@ -172,6 +192,8 @@ func ReadLocalBasaltCapConfig(paths Paths) LocalBasaltCapConfig {
 	// 1. wolfepack.config.yaml: ~/.claude first, then the repo checkout so the
 	// project's file wins (matching config.example.yaml and basalt_slots.py).
 	yamlKeys := []string{"LOCAL_BASALT_MAX_CONCURRENT_PUPS", "max_local_basalt_pups"}
+	builderYAMLKeys := []string{"LOCAL_BASALT_MAX_BUILDERS", "max_basalt_builders"}
+	reviewerYAMLKeys := []string{"LOCAL_BASALT_MAX_REVIEWERS", "max_basalt_reviewers"}
 	yamlPaths := []string{filepath.Join(paths.ClaudeHome, "wolfepack.config.yaml")}
 	if paths.RepoRoot != "" {
 		yamlPaths = append(yamlPaths, filepath.Join(paths.RepoRoot, "wolfepack.config.yaml"))
@@ -181,6 +203,16 @@ func ReadLocalBasaltCapConfig(paths Paths) LocalBasaltCapConfig {
 			if clamped, valid := clampLocalBasaltCap(n); valid {
 				cfg.MaxConcurrent = clamped
 				cfg.Source = "config_yaml"
+			}
+		}
+		if n, ok := parseConfigYAMLInt(p, builderYAMLKeys); ok {
+			if clamped, valid := clampLocalBasaltCap(n); valid {
+				cfg.MaxBuilders = clamped
+			}
+		}
+		if n, ok := parseConfigYAMLInt(p, reviewerYAMLKeys); ok {
+			if clamped, valid := clampLocalBasaltCap(n); valid {
+				cfg.MaxReviewers = clamped
 			}
 		}
 	}
@@ -193,6 +225,16 @@ func ReadLocalBasaltCapConfig(paths Paths) LocalBasaltCapConfig {
 				cfg.Source = "wolfeden_json"
 			}
 		}
+		if n, ok := firstPositiveInt(raw, "max_basalt_builders", "local_basalt_max_builders"); ok {
+			if clamped, valid := clampLocalBasaltCap(n); valid {
+				cfg.MaxBuilders = clamped
+			}
+		}
+		if n, ok := firstPositiveInt(raw, "max_basalt_reviewers", "local_basalt_max_reviewers"); ok {
+			if clamped, valid := clampLocalBasaltCap(n); valid {
+				cfg.MaxReviewers = clamped
+			}
+		}
 	}
 
 	// 3. wolfeden-fleet-policy.json.
@@ -203,8 +245,24 @@ func ReadLocalBasaltCapConfig(paths Paths) LocalBasaltCapConfig {
 				cfg.Source = "fleet_policy"
 			}
 		}
+		if n, ok := firstPositiveInt(raw, "max_basalt_builders"); ok {
+			if clamped, valid := clampLocalBasaltCap(n); valid {
+				cfg.MaxBuilders = clamped
+			}
+		}
+		if n, ok := firstPositiveInt(raw, "max_basalt_reviewers"); ok {
+			if clamped, valid := clampLocalBasaltCap(n); valid {
+				cfg.MaxReviewers = clamped
+			}
+		}
 		if v, ok := raw["allow_openrouter_spillover"].(bool); ok {
 			cfg.AllowOpenRouterSpillover = v
+		}
+		if s, ok := raw["builder_spillover_policy"].(string); ok {
+			low := strings.ToLower(strings.TrimSpace(s))
+			if low == "queue" || low == "spillover" {
+				cfg.BuilderSpilloverPolicy = low
+			}
 		}
 		if s, ok := raw["spillover_model"].(string); ok && strings.TrimSpace(s) != "" {
 			cfg.SpilloverModel = strings.TrimSpace(s)
@@ -236,6 +294,28 @@ func ReadLocalBasaltCapConfig(paths Paths) LocalBasaltCapConfig {
 			cfg.MaxConcurrent = clamped
 			cfg.Source = "env"
 			break
+		}
+	}
+	if v := strings.TrimSpace(os.Getenv("WOLFE_LOCAL_BASALT_MAX_BUILDERS")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			if clamped, valid := clampLocalBasaltCap(n); valid {
+				cfg.MaxBuilders = clamped
+			}
+		}
+	}
+	if v := strings.TrimSpace(os.Getenv("WOLFE_LOCAL_BASALT_MAX_REVIEWERS")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			if clamped, valid := clampLocalBasaltCap(n); valid {
+				cfg.MaxReviewers = clamped
+			}
+		}
+	}
+	if v := strings.TrimSpace(os.Getenv("WOLFE_LOCAL_BASALT_WAIT_SECONDS")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+			if n > 3600 {
+				n = 3600
+			}
+			cfg.WaitSeconds = n
 		}
 	}
 

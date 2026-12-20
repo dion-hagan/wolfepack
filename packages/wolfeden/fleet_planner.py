@@ -83,17 +83,26 @@ def default_fleet_audit_path() -> pathlib.Path:
 
 
 # Local Basalt safe seat cap: more than 4 Pups share the RTX 5090 Slot 2 KV
-# cache and each extra Pup degrades all of them (KV thrash). 5..12 is only
-# reachable with the explicit ``allow_unsafe_basalt_cap`` gate.
+# cache and each extra Pup degrades all of them (KV thrash). Role-aware budget
+# splits the 4 safe slots into 2 Builders + 2 Reviewers (hard combined cap <=4).
+# 5..12 is only reachable with the explicit ``allow_unsafe_basalt_cap`` gate.
 SAFE_BASALT_PUP_CAP = 4
+SAFE_BASALT_BUILDERS_CAP = 2
+SAFE_BASALT_REVIEWERS_CAP = 2
+DEFAULT_MAX_TOTAL_ACTIVE_AGENTS = 10
 MAX_UNSAFE_BASALT_PUP_CAP = 12
 
 DEFAULT_SPILLOVER_CHAIN = ("qwen4", "deepseek", "glm")
 ALLOWED_SPILLOVER_MODELS = ("qwen4", "deepseek", "glm", "glm-pro")
+ALLOWED_BUILDER_SPILLOVER_POLICIES = ("queue", "spillover")
 _OPENROUTER_MODEL_RE = re.compile(r"^OpenRouter/[A-Za-z0-9._-]+/[A-Za-z0-9._:\[\]-]+$")
 
 DEFAULT_FLEET_POLICY: dict[str, Any] = {
     "basalt_pup_cap": SAFE_BASALT_PUP_CAP,
+    "max_basalt_builders": SAFE_BASALT_BUILDERS_CAP,
+    "max_basalt_reviewers": SAFE_BASALT_REVIEWERS_CAP,
+    "max_total_active_agents": DEFAULT_MAX_TOTAL_ACTIVE_AGENTS,
+    "builder_spillover_policy": "queue",
     "allow_openrouter_spillover": True,
     "spillover_model": "qwen4",
     "spillover_chain": list(DEFAULT_SPILLOVER_CHAIN),
@@ -116,16 +125,39 @@ WORK_SIZE_DEFAULTS: dict[str, dict[str, int]] = {
 }
 
 # Transparent pricing priors, USD per Pup task. Local runtimes are $0; custom
-# ``OpenRouter/<provider>/<model>``, strings fall back to DEFAULT_SPILLOVER_COST.
+# ``OpenRouter/<provider>/<model>`` strings fall back to DEFAULT_SPILLOVER_COST.
+# ``glm-pro`` is calibrated to real OpenRouter GLM-5.4 pricing (~$0.60/1M in,
+# ~$2.20/1M out) running at the --effort medium --max-turns 25 reviewer default
+# (~70% below --effort max overthinking runs).
 MODEL_COST_USD_PER_PUP_TASK: dict[str, float] = {
     "local-basalt": 0.0,
     "local-vllm": 0.0,
     "qwen4": 0.012,
     "deepseek": 0.035,
     "glm": 0.025,
-    "glm-pro": 0.08,
+    "glm-pro": 0.12,
 }
 DEFAULT_SPILLOVER_COST_USD = 0.03
+
+# Tiered Reviewer routing priors (wp-4yc.7): routine small diffs route to $0
+# local-basalt (--effort max) when a Basalt reviewer slot is free; deep /
+# high-risk diffs route to glm-pro (--effort medium, --max-turns 25).
+REVIEWER_ROUTING_PRIORS: dict[str, dict[str, Any]] = {
+    "routine": {
+        "model": "local-basalt",
+        "effort": "max",
+        "max_turns": 50,
+        "est_cost_usd": 0.0,
+        "criteria": "<=3 files, <=250 LOC, non-security/core, P2/P3, Basalt reviewer slot free",
+    },
+    "deep": {
+        "model": "glm-pro",
+        "effort": "medium",
+        "max_turns": 25,
+        "est_cost_usd": MODEL_COST_USD_PER_PUP_TASK["glm-pro"],
+        "criteria": "P0/P1, security/auth/billing/migrations/core paths, >3 files or >250 LOC, or Basalt reviewer slots full",
+    },
+}
 
 DEFAULT_AVG_HOURS_PER_BEAD = 0.65
 
@@ -399,6 +431,19 @@ def _validate_spillover_chain(value: Any) -> list[str]:
     return out
 
 
+def _validate_builder_spillover_policy(value: Any) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(
+            f"builder_spillover_policy must be one of: {', '.join(ALLOWED_BUILDER_SPILLOVER_POLICIES)}"
+        )
+    text = value.strip().lower()
+    if text not in ALLOWED_BUILDER_SPILLOVER_POLICIES:
+        raise ValueError(
+            f"builder_spillover_policy must be one of: {', '.join(ALLOWED_BUILDER_SPILLOVER_POLICIES)}"
+        )
+    return text
+
+
 def _validate_basalt_pup_cap(value: Any, allow_unsafe: bool) -> tuple[int, list[dict[str, Any]]]:
     """Cap validation with the unsafe-cap gate; returns (cap, warnings)."""
     num = _validate_int_range(value, "basalt_pup_cap", 1, MAX_UNSAFE_BASALT_PUP_CAP)
@@ -446,6 +491,44 @@ def validate_policy_patch(patch: Any) -> tuple[dict[str, Any], list[dict[str, An
         cap, cap_warnings = _validate_basalt_pup_cap(patch["basalt_pup_cap"], allow_unsafe is True)
         out["basalt_pup_cap"] = cap
         warnings.extend(cap_warnings)
+    if "max_basalt_builders" in patch:
+        bcap = _validate_int_range(patch["max_basalt_builders"], "max_basalt_builders", 1, MAX_UNSAFE_BASALT_PUP_CAP)
+        out["max_basalt_builders"] = bcap
+        if bcap > SAFE_BASALT_BUILDERS_CAP:
+            warnings.append({
+                "code": "basalt_builder_cap_unsafe",
+                "severity": "warn",
+                "message": (
+                    f"max_basalt_builders={bcap} exceeds the Retro #2 safe {SAFE_BASALT_BUILDERS_CAP}-Builder "
+                    "cap (Builder Done% drops sharply at 3-4 concurrent local-Basalt Builders)."
+                ),
+            })
+    if "max_basalt_reviewers" in patch:
+        rcap = _validate_int_range(patch["max_basalt_reviewers"], "max_basalt_reviewers", 1, MAX_UNSAFE_BASALT_PUP_CAP)
+        out["max_basalt_reviewers"] = rcap
+        if rcap > SAFE_BASALT_REVIEWERS_CAP:
+            warnings.append({
+                "code": "basalt_reviewer_cap_unsafe",
+                "severity": "warn",
+                "message": (
+                    f"max_basalt_reviewers={rcap} exceeds the safe {SAFE_BASALT_REVIEWERS_CAP}-Reviewer "
+                    "budget inside the 4-slot local-Basalt cap."
+                ),
+            })
+    if "max_total_active_agents" in patch:
+        acap = _validate_int_range(patch["max_total_active_agents"], "max_total_active_agents", 1, 50)
+        out["max_total_active_agents"] = acap
+        if acap > 12:
+            warnings.append({
+                "code": "active_agents_ceiling_unsafe",
+                "severity": "warn",
+                "message": (
+                    f"max_total_active_agents={acap} exceeds 12: Retro #1 evidence shows fleet "
+                    "Stopped% jumps 5.3x above 12 active agents (recommended ceiling: 10)."
+                ),
+            })
+    if "builder_spillover_policy" in patch:
+        out["builder_spillover_policy"] = _validate_builder_spillover_policy(patch["builder_spillover_policy"])
     if "allow_openrouter_spillover" in patch:
         out["allow_openrouter_spillover"] = _validate_bool(
             patch["allow_openrouter_spillover"], "allow_openrouter_spillover"
@@ -507,6 +590,9 @@ def normalize_policy(raw: Any) -> dict[str, Any]:
     except ValueError:
         pass
     for key, lo, hi in (
+        ("max_basalt_builders", 1, MAX_UNSAFE_BASALT_PUP_CAP),
+        ("max_basalt_reviewers", 1, MAX_UNSAFE_BASALT_PUP_CAP),
+        ("max_total_active_agents", 1, 50),
         ("target_beta_cap", 1, 12),
         ("max_total_seats", 1, 50),
         ("max_pups_per_beta", 1, 6),
@@ -516,6 +602,13 @@ def normalize_policy(raw: Any) -> dict[str, Any]:
                 cfg[key] = _validate_int_range(raw[key], key, lo, hi)
         except ValueError:
             pass
+    try:
+        if "builder_spillover_policy" in raw:
+            cfg["builder_spillover_policy"] = _validate_builder_spillover_policy(
+                raw["builder_spillover_policy"]
+            )
+    except ValueError:
+        pass
     for key, lo, hi in (
         ("off_peak_discount_factor", 0.5, 1.0),
         ("tight_headroom_ratio", 1.01, 2.0),
@@ -741,6 +834,42 @@ def _normalize_proposed_patch_for_quote(raw_patch: Any) -> tuple[dict[str, Any],
                     "thrash it. Applying requires the explicit allow_unsafe_basalt_cap gate."
                 ),
             })
+    if "max_basalt_builders" in patch:
+        clean["max_basalt_builders"] = _validate_int_range(
+            patch["max_basalt_builders"], "max_basalt_builders", 1, MAX_UNSAFE_BASALT_PUP_CAP
+        )
+        if clean["max_basalt_builders"] > SAFE_BASALT_BUILDERS_CAP:
+            tier3_flags.append({
+                "code": "tier3_unsafe_basalt_builders",
+                "severity": "warn",
+                "tier": 3,
+                "message": (
+                    f"max_basalt_builders={clean['max_basalt_builders']} exceeds the safe "
+                    f"{SAFE_BASALT_BUILDERS_CAP}-Builder local-Basalt cap."
+                ),
+            })
+    if "max_basalt_reviewers" in patch:
+        clean["max_basalt_reviewers"] = _validate_int_range(
+            patch["max_basalt_reviewers"], "max_basalt_reviewers", 1, MAX_UNSAFE_BASALT_PUP_CAP
+        )
+    if "max_total_active_agents" in patch:
+        clean["max_total_active_agents"] = _validate_int_range(
+            patch["max_total_active_agents"], "max_total_active_agents", 1, 50
+        )
+        if clean["max_total_active_agents"] > 12:
+            tier3_flags.append({
+                "code": "tier3_high_max_total_active_agents",
+                "severity": "warn",
+                "tier": 3,
+                "message": (
+                    f"max_total_active_agents={clean['max_total_active_agents']} exceeds 12 "
+                    "(Stopped% jumps 5.3x above 12 active agents; default ceiling is 10)."
+                ),
+            })
+    if "builder_spillover_policy" in patch:
+        clean["builder_spillover_policy"] = _validate_builder_spillover_policy(
+            patch["builder_spillover_policy"]
+        )
     if "allow_openrouter_spillover" in patch:
         clean["allow_openrouter_spillover"] = _validate_bool(
             patch["allow_openrouter_spillover"], "allow_openrouter_spillover"
@@ -833,29 +962,74 @@ def compute_worker_split(
     spillover_model: str = "qwen4",
     spillover_chain: Sequence[str] = DEFAULT_SPILLOVER_CHAIN,
     basalt_online: bool = True,
+    max_basalt_builders: int | None = None,
+    max_basalt_reviewers: int | None = None,
+    desired_reviewers: int = 0,
+    builder_spillover_policy: str | None = None,
 ) -> dict[str, Any]:
     """Place ``desired_pups`` on Basalt slots first, then spillover, then queue.
 
     Pure and deterministic: local Basalt seats are free and fast but bounded by
-    the safe slot cap (KV thrash above it), spillover models cost money, and a
-    disabled spillover turns the overflow into a queue.
+    the safe slot cap (2 Builders + 2 Reviewers <= 4; KV thrash above it).
+    When ``builder_spillover_policy="queue"`` is selected, excess Builders past
+    ``max_basalt_builders`` queue for $0 local-basalt rather than spilling big
+    monolith edits to Flash models (qwen4/deepseek/glm).
     """
     desired = max(0, _coerce_int(desired_pups, 0, 0))
+    desired_rev = max(0, _coerce_int(desired_reviewers, 0, 0))
     cap = max(0, _coerce_int(basalt_cap, SAFE_BASALT_PUP_CAP, 0, MAX_UNSAFE_BASALT_PUP_CAP))
+    eff_builder_cap = min(
+        cap,
+        max(0, _coerce_int(max_basalt_builders, SAFE_BASALT_BUILDERS_CAP, 0, MAX_UNSAFE_BASALT_PUP_CAP)),
+    )
+    eff_reviewer_cap = min(
+        cap,
+        max(0, _coerce_int(max_basalt_reviewers, SAFE_BASALT_REVIEWERS_CAP, 0, MAX_UNSAFE_BASALT_PUP_CAP)),
+    )
+    policy_mode = (
+        str(builder_spillover_policy).strip().lower()
+        if isinstance(builder_spillover_policy, str) and builder_spillover_policy.strip().lower() in ALLOWED_BUILDER_SPILLOVER_POLICIES
+        else "spillover"
+    )
     online = bool(basalt_online)
 
-    basalt_pups = min(desired, cap) if online else 0
-    overflow = max(0, desired - basalt_pups)
-    if allow_openrouter_spillover:
-        spillover_pups = overflow
-        queued_pups = 0
-    else:
+    warnings: list[dict[str, Any]] = []
+    if policy_mode == "queue":
+        basalt_builders = min(desired, eff_builder_cap) if online else 0
+        remaining_for_rev = max(0, cap - basalt_builders) if online else 0
+        basalt_reviewers = min(desired_rev, min(eff_reviewer_cap, remaining_for_rev)) if online else 0
+        basalt_pups = basalt_builders
+        queued_builders = max(0, desired - basalt_builders)
         spillover_pups = 0
-        queued_pups = overflow
-    effective_pups = basalt_pups + spillover_pups
+        queued_pups = queued_builders
+        effective_pups = basalt_pups
+        if queued_builders > 0 and online:
+            warnings.append({
+                "code": "builder_queue_first",
+                "severity": "info",
+                "message": (
+                    f"Queue-first Builder policy: {queued_builders} excess Builder(s) beyond the "
+                    f"{eff_builder_cap}-Builder local-Basalt cap queue for $0 local-basalt rather "
+                    f"than spilling big edits to Flash ({spillover_model})."
+                ),
+            })
+    else:
+        basalt_pups = min(desired, cap) if online else 0
+        basalt_builders = min(basalt_pups, eff_builder_cap)
+        remaining_for_rev = max(0, cap - basalt_pups) if online else 0
+        basalt_reviewers = min(desired_rev, min(eff_reviewer_cap, remaining_for_rev)) if online else 0
+        overflow = max(0, desired - basalt_pups)
+        if allow_openrouter_spillover:
+            spillover_pups = overflow
+            queued_pups = 0
+        else:
+            spillover_pups = 0
+            queued_pups = overflow
+        queued_builders = queued_pups
+        effective_pups = basalt_pups + spillover_pups
+
     kv_thrash_risk = cap > SAFE_BASALT_PUP_CAP
 
-    warnings: list[dict[str, Any]] = []
     if kv_thrash_risk:
         warnings.append({
             "code": "basalt_kv_thrash",
@@ -867,7 +1041,9 @@ def compute_worker_split(
             ),
         })
     if not online and desired > 0:
-        tail = "" if allow_openrouter_spillover else " Spillover is disabled, so they queue."
+        tail = "" if (allow_openrouter_spillover and policy_mode != "queue") else " Excess Builders queue until Basalt returns."
+        if not allow_openrouter_spillover:
+            tail = " Spillover is disabled, so they queue."
         warnings.append({
             "code": "basalt_offline",
             "severity": "warn",
@@ -876,7 +1052,7 @@ def compute_worker_split(
                 f"seats.{tail}"
             ),
         })
-    if queued_pups > 0:
+    if queued_pups > 0 and not allow_openrouter_spillover:
         warnings.append({
             "code": "spillover_disabled_throttled",
             "severity": "warn",
@@ -889,16 +1065,23 @@ def compute_worker_split(
     chain = [str(m) for m in (spillover_chain or ()) if str(m).strip()] or list(DEFAULT_SPILLOVER_CHAIN)
     return {
         "desired_pups": desired,
+        "desired_reviewers": desired_rev,
         "effective_pups": effective_pups,
         "basalt_pups": basalt_pups,
+        "basalt_builders": basalt_builders,
+        "basalt_reviewers": basalt_reviewers,
         "basalt_slot_cap": cap,
         "safe_basalt_slot_cap": SAFE_BASALT_PUP_CAP,
+        "max_basalt_builders": eff_builder_cap,
+        "max_basalt_reviewers": eff_reviewer_cap,
         "basalt_online": online,
         "spillover_pups": spillover_pups,
         "spillover_model": str(spillover_model),
         "spillover_chain": chain,
         "allow_openrouter_spillover": bool(allow_openrouter_spillover),
+        "builder_spillover_policy": policy_mode,
         "queued_pups": queued_pups,
+        "queued_builders": queued_builders,
         "kv_thrash_risk": kv_thrash_risk,
         "warnings": warnings,
     }
@@ -1743,6 +1926,8 @@ def build_fleet_snapshot(
     active_workers = active_pups + active_reviewers
 
     basalt_workers = [w for w in active_workers if _is_basalt_worker(w)]
+    basalt_builders = [w for w in active_pups if _is_basalt_worker(w)]
+    basalt_reviewers = [w for w in active_reviewers if _is_basalt_worker(w)]
     vllm_workers = [w for w in active_workers if not _is_basalt_worker(w) and _is_vllm_worker(w)]
     spillover_workers = [
         w for w in active_workers if not _is_basalt_worker(w) and not _is_vllm_worker(w)
@@ -1762,6 +1947,10 @@ def build_fleet_snapshot(
         now_epoch=now,
     )
 
+    max_basalt_builders = min(pol["basalt_pup_cap"], pol["max_basalt_builders"])
+    max_basalt_reviewers = min(pol["basalt_pup_cap"], pol["max_basalt_reviewers"])
+    builder_spillover_policy = str(pol.get("builder_spillover_policy") or "queue")
+
     split = compute_worker_split(
         len(active_pups),
         basalt_cap=pol["basalt_pup_cap"],
@@ -1769,11 +1958,23 @@ def build_fleet_snapshot(
         spillover_model=pol["spillover_model"],
         spillover_chain=pol["spillover_chain"],
         basalt_online=basalt_online,
+        max_basalt_builders=max_basalt_builders,
+        max_basalt_reviewers=max_basalt_reviewers,
+        desired_reviewers=len(active_reviewers),
     )
 
     cap = split["basalt_slot_cap"]
     active_basalt_count = len(basalt_workers)
+    active_basalt_builders = len(basalt_builders)
+    active_basalt_reviewers = len(basalt_reviewers)
     basalt_slots_available = max(0, cap - active_basalt_count)
+    basalt_builders_available = max(0, min(max_basalt_builders - active_basalt_builders, basalt_slots_available))
+    basalt_reviewers_available = max(0, min(max_basalt_reviewers - active_basalt_reviewers, basalt_slots_available))
+    basalt_role_split_label = (
+        f"{active_basalt_builders}/{max_basalt_builders} Builders · "
+        f"{active_basalt_reviewers}/{max_basalt_reviewers} Reviewers "
+        f"(total {active_basalt_count}/{cap})"
+    )
     if cap > SAFE_BASALT_PUP_CAP:
         slot_label = (
             f"UNSAFE: {active_basalt_count} of {cap} Basalt slots in use "
@@ -1878,7 +2079,10 @@ def build_fleet_snapshot(
     }
 
     max_seats = pol["max_total_seats"]
+    max_active_agents = pol["max_total_active_agents"]
     available_seats = max(0, max_seats - len(running))
+    active_agents_available = max(0, max_active_agents - len(running))
+    active_agents_ceiling_exceeded = len(running) > max_active_agents
     seat_label = f"{len(running)}/{max_seats}"
     seats = {
         "alphas": len(active_alphas),
@@ -1894,8 +2098,29 @@ def build_fleet_snapshot(
         "active_total": len(running),
         "max_total_seats": max_seats,
         "available_seats": available_seats,
+        "max_total_active_agents": max_active_agents,
+        "active_agents_available": active_agents_available,
+        "active_agents_ceiling_exceeded": active_agents_ceiling_exceeded,
         "seat_label": seat_label,
         "target_beta_cap": pol["target_beta_cap"],
+    }
+
+    glm_pro_cost = _cost_per_pup_task("glm-pro")
+    reviewer_routing = {
+        "routine_model": "local-basalt",
+        "routine_effort": "max",
+        "routine_est_cost_usd": 0.0,
+        "deep_model": "glm-pro",
+        "deep_effort": "medium",
+        "deep_max_turns": 25,
+        "deep_est_cost_usd": glm_pro_cost,
+        "basalt_reviewers_available": basalt_reviewers_available,
+        "max_basalt_reviewers": max_basalt_reviewers,
+        "note": (
+            f"Tiered reviewers: routine diffs (<=3 files, <=250 LOC) -> $0 local-basalt "
+            f"(--effort max, {basalt_reviewers_available}/{max_basalt_reviewers} free); "
+            f"deep/high-risk diffs -> glm-pro (--effort medium, --max-turns 25, ~${glm_pro_cost:.2f}/review)."
+        ),
     }
 
     workers_section = {
@@ -1903,21 +2128,31 @@ def build_fleet_snapshot(
         "active_reviewers": len(active_reviewers),
         "active_workers": len(active_workers),
         "active_basalt_pups": active_basalt_count,
+        "active_basalt_builders": active_basalt_builders,
+        "active_basalt_reviewers": active_basalt_reviewers,
         "active_vllm_pups": len(vllm_workers),
         "active_spillover_pups": len(spillover_workers),
         "active_cap_spillover_pups": active_cap_spillover_pups,
         "total_spillover_runs": total_spillover_runs,
         "basalt_slot_cap": cap,
         "safe_basalt_slot_cap": SAFE_BASALT_PUP_CAP,
+        "max_basalt_builders": max_basalt_builders,
+        "max_basalt_reviewers": max_basalt_reviewers,
         "basalt_slots_available": basalt_slots_available,
+        "basalt_builders_available": basalt_builders_available,
+        "basalt_reviewers_available": basalt_reviewers_available,
         "basalt_slot_label": slot_label,
+        "basalt_role_split_label": basalt_role_split_label,
         "basalt_online": bool(basalt_online),
         "spillover_pups": split["spillover_pups"],
         "spillover_model": split["spillover_model"],
         "spillover_chain": split["spillover_chain"],
         "allow_openrouter_spillover": split["allow_openrouter_spillover"],
+        "builder_spillover_policy": builder_spillover_policy,
         "queued_pups": split["queued_pups"],
+        "queued_builders": split["queued_builders"],
         "kv_thrash_risk": split["kv_thrash_risk"],
+        "reviewer_routing": reviewer_routing,
         "warnings": list(split["warnings"]),
     }
 
@@ -1930,6 +2165,33 @@ def build_fleet_snapshot(
             "message": (
                 f"{active_basalt_count} live Basalt Pups exceed the configured slot cap {cap}; "
                 "Slot 2 KV thrash is happening now."
+            ),
+        })
+    if active_basalt_builders > max_basalt_builders:
+        warnings.append({
+            "code": "basalt_builders_over_cap",
+            "severity": "warn",
+            "message": (
+                f"{active_basalt_builders} live local-Basalt Builders exceed the {max_basalt_builders}-Builder "
+                "budget (queue excess Builders for $0 local-basalt to preserve Done%)."
+            ),
+        })
+    if active_basalt_reviewers > max_basalt_reviewers:
+        warnings.append({
+            "code": "basalt_reviewers_over_cap",
+            "severity": "warn",
+            "message": (
+                f"{active_basalt_reviewers} live local-Basalt Reviewers exceed the {max_basalt_reviewers}-Reviewer "
+                "budget; route overflow reviews to glm-pro (--effort medium, --max-turns 25)."
+            ),
+        })
+    if active_agents_ceiling_exceeded:
+        warnings.append({
+            "code": "active_agents_ceiling_exceeded",
+            "severity": "critical" if len(running) > 12 else "warn",
+            "message": (
+                f"{len(running)} active agents exceed the {max_active_agents}-agent workstation ceiling "
+                "(Stopped% jumps 5.3x above 12 active agents; keep 2-3 Betas and queue excess Builders)."
             ),
         })
 
@@ -1948,13 +2210,22 @@ def build_fleet_snapshot(
     mini_summary = {
         "seats_label": seat_label,
         "basalt_label": f"{active_basalt_count}/{cap}",
+        "basalt_role_split_label": basalt_role_split_label,
         "active_total": len(running),
         "max_total_seats": max_seats,
+        "max_total_active_agents": max_active_agents,
+        "active_agents_ceiling_exceeded": active_agents_ceiling_exceeded,
         "active_alphas": len(active_alphas),
         "active_betas": len(active_betas),
         "active_pups": len(active_pups),
         "active_reviewers": len(active_reviewers),
         "active_basalt_pups": active_basalt_count,
+        "active_basalt_builders": active_basalt_builders,
+        "active_basalt_reviewers": active_basalt_reviewers,
+        "max_basalt_builders": max_basalt_builders,
+        "max_basalt_reviewers": max_basalt_reviewers,
+        "builder_spillover_policy": builder_spillover_policy,
+        "reviewer_routing_note": reviewer_routing["note"],
         "active_spillover_pups": len(spillover_workers),
         "basalt_slot_cap": cap,
         "basalt_slots_available": basalt_slots_available,
@@ -2266,9 +2537,18 @@ def simulate_fleet_scenario(
     seats_section = snap.get("seats") if isinstance(snap, dict) else None
     seats_section = seats_section if isinstance(seats_section, dict) else {}
     active_alphas = _coerce_int(seats_section.get("alphas"), 0, 0)
-    max_total_seats = max(1, _coerce_int(pol.get("max_total_seats"), 15, 1))
+    max_total_seats = max(1, _coerce_int(seats_section.get("max_total_seats"), pol["max_total_seats"], 1))
+    max_total_active_agents = max(
+        1,
+        _coerce_int(
+            seats_section.get("max_total_active_agents"),
+            pol.get("max_total_active_agents", DEFAULT_MAX_TOTAL_ACTIVE_AGENTS),
+            1,
+        ),
+    )
     projected_total_seats = max(1, active_alphas) + beta_count + split["effective_pups"]
     seat_cap_exceeded = projected_total_seats > max_total_seats
+    active_agents_ceiling_exceeded = projected_total_seats > max_total_active_agents
 
     effective_pups = split["effective_pups"]
     streams = max(1, min(effective_pups, beta_count * max(1, pups_per_beta)))
@@ -2344,7 +2624,9 @@ def simulate_fleet_scenario(
         "active_alphas": active_alphas,
         "projected_total_seats": projected_total_seats,
         "max_total_seats": max_total_seats,
+        "max_total_active_agents": max_total_active_agents,
         "seat_cap_exceeded": seat_cap_exceeded,
+        "active_agents_ceiling_exceeded": active_agents_ceiling_exceeded,
         "streams": streams,
         "coordination_efficiency": round(coord_eff, 4),
         "kv_factor": kv_factor,
@@ -2481,6 +2763,20 @@ def simulate_fleet_scenario(
             "code": "seat_cap",
             "message": f"{projected_total_seats} projected seats vs a {max_total_seats}-seat cap.",
         })
+    elif active_agents_ceiling_exceeded:
+        warnings.append({
+            "code": "active_agents_ceiling_exceeded",
+            "severity": "critical" if projected_total_seats > 12 else "warn",
+            "message": (
+                f"projected {projected_total_seats} active agents exceeds the "
+                f"max_total_active_agents ceiling {max_total_active_agents}: keep 2-3 Betas "
+                "and queue excess Builders for $0 local-basalt."
+            ),
+        })
+        bottlenecks.append({
+            "code": "active_agents_ceiling",
+            "message": f"{projected_total_seats} projected agents vs {max_total_active_agents}-agent ceiling.",
+        })
     if stalled:
         reason = (
             "no Betas in the scenario"
@@ -2556,17 +2852,23 @@ def simulate_fleet_scenario(
     )
     recommended_settings = {
         "basalt_cap": SAFE_BASALT_PUP_CAP,
+        "max_basalt_builders": SAFE_BASALT_BUILDERS_CAP,
+        "max_basalt_reviewers": SAFE_BASALT_REVIEWERS_CAP,
+        "max_total_active_agents": DEFAULT_MAX_TOTAL_ACTIVE_AGENTS,
+        "builder_spillover_policy": "queue",
         "beta_count": safe_beta,
         "allow_openrouter_spillover": True,
         "spillover_model": rec_spillover_model,
         "off_peak": recommend_off_peak,
         "rationale": (
-            f"Keep Basalt at the safe {SAFE_BASALT_PUP_CAP}-slot cap (no RTX 5090 Slot 2 KV thrash), "
-            f"run {safe_beta} Beta(s) on '{selected_pack.get('pack_name')}' ({selected_pack.get('pace_status')} pace), "
-            "let overflow ride OpenRouter spillover, and schedule large work off-peak when quota "
-            "headroom is tight."
+            f"Keep Basalt at {SAFE_BASALT_BUILDERS_CAP} Builders + {SAFE_BASALT_REVIEWERS_CAP} Reviewers "
+            f"(hard cap {SAFE_BASALT_PUP_CAP}, no RTX 5090 Slot 2 KV thrash) within the "
+            f"{DEFAULT_MAX_TOTAL_ACTIVE_AGENTS}-agent ceiling, queue excess Builders for $0 local-basalt "
+            f"rather than spilling big edits to Flash, run {safe_beta} Beta(s) on "
+            f"'{selected_pack.get('pack_name')}' ({selected_pack.get('pace_status')} pace), and route "
+            "routine reviews to $0 local-basalt vs deep reviews to glm-pro (--effort medium, --max-turns 25)."
             if not stalled
-            else f"Fix the stall first ({beta_count} Beta(s), {effective_pups} effective Pup(s)), then keep Basalt at the safe cap and spill over."
+            else f"Fix the stall first ({beta_count} Beta(s), {effective_pups} effective Pup(s)), then keep Basalt at 2B/2R (cap {SAFE_BASALT_PUP_CAP}) and queue excess Builders."
         ),
     }
 
@@ -2704,14 +3006,35 @@ def build_fleet_quote(
     active_total = _coerce_int(seats.get("total"), 0, 0)
     active_betas = _coerce_int(seats.get("betas"), 0, 0)
     active_basalt_pups = _coerce_int(workers.get("active_basalt_pups"), 0, 0)
+    active_basalt_builders = _coerce_int(workers.get("active_basalt_builders"), active_basalt_pups, 0)
+    active_basalt_reviewers = _coerce_int(workers.get("active_basalt_reviewers"), 0, 0)
     basalt_cap = _coerce_int(
         workers.get("basalt_slot_cap"), pol["basalt_pup_cap"], 0, MAX_UNSAFE_BASALT_PUP_CAP
+    )
+    max_basalt_builders = min(
+        basalt_cap,
+        _coerce_int(workers.get("max_basalt_builders"), pol["max_basalt_builders"], 0, MAX_UNSAFE_BASALT_PUP_CAP),
+    )
+    max_basalt_reviewers = min(
+        basalt_cap,
+        _coerce_int(workers.get("max_basalt_reviewers"), pol["max_basalt_reviewers"], 0, MAX_UNSAFE_BASALT_PUP_CAP),
+    )
+    builder_spillover_policy = str(
+        workers.get("builder_spillover_policy") or pol.get("builder_spillover_policy") or "queue"
     )
     allow_spill = bool(workers.get("allow_openrouter_spillover", pol["allow_openrouter_spillover"]))
     spillover_model = str(workers.get("spillover_model") or pol["spillover_model"])
     basalt_online = bool(workers.get("basalt_online", True))
     low_spend_active = bool(pace.get("effective_low_spend"))
-    max_total_seats = max(1, _coerce_int(pol.get("max_total_seats"), 15, 1))
+    max_total_seats = max(1, _coerce_int(seats.get("max_total_seats"), pol["max_total_seats"], 1))
+    max_total_active_agents = max(
+        1,
+        _coerce_int(
+            seats.get("max_total_active_agents"),
+            pol.get("max_total_active_agents", DEFAULT_MAX_TOTAL_ACTIVE_AGENTS),
+            1,
+        ),
+    )
 
     needed_beta = 0
     if est_pups > 0 and bead_count > 0:
@@ -2806,8 +3129,17 @@ def build_fleet_quote(
             f"Adding this work projects {projected_seats} seats, above the max_total_seats cap "
             f"{max_total_seats}.",
         )
+    elif projected_seats > max_total_active_agents:
+        severity = "critical" if projected_seats > 12 else "warn"
+        _add(
+            "active_agents_ceiling_exceeded",
+            severity,
+            f"Adding this work projects {projected_seats} active agents, above the "
+            f"{max_total_active_agents}-agent workstation ceiling (keep 2-3 Betas and queue excess Builders).",
+        )
 
     projected_basalt_pups = active_basalt_pups + est_pups
+    projected_basalt_builders = active_basalt_builders + est_pups
     if projected_basalt_pups > basalt_cap:
         if not allow_spill:
             _add(
@@ -2824,6 +3156,21 @@ def build_fleet_quote(
                 f"{basalt_cap} Basalt slot(s)) spills to {spillover_model} (OpenRouter) instead "
                 "of the local Basalt slots.",
             )
+    if (
+        allow_spill
+        and builder_spillover_policy == "queue"
+        and est_pups > 0
+        and projected_basalt_builders > max_basalt_builders
+        and projected_seats <= max_total_seats
+    ):
+        excess_b = projected_basalt_builders - max_basalt_builders
+        _add(
+            "basalt_builder_queue_first",
+            "info",
+            f"Queue-first Builder policy: {excess_b} Builder(s) past the {max_basalt_builders}-Builder "
+            f"local-Basalt cap ({active_basalt_builders} active + {est_pups} requested) queue for "
+            f"$0 local-basalt rather than spilling big monolith edits to Flash ({spillover_model}).",
+        )
 
     active_pace_status = str((primary_entry or {}).get("pace_status") or "")
     projected_status = str(pass2.get("projected_pace_status") or "")
@@ -2854,6 +3201,7 @@ def build_fleet_quote(
     if (
         "chain_exhausted" in codes
         or "seats_at_cap" in codes
+        or "active_agents_ceiling_exceeded" in codes
         or "basalt_slots_full_no_spillover" in codes
         or (low_spend_active and large_work)
         or ("quota_overshooting" in codes and not off_peak_eligible)
@@ -2880,6 +3228,9 @@ def build_fleet_quote(
         reasons = [
             "the quota chain is exhausted" if "chain_exhausted" in codes else "",
             "the seat cap would be exceeded" if "seats_at_cap" in codes else "",
+            f"the {max_total_active_agents}-agent workstation ceiling would be exceeded"
+            if "active_agents_ceiling_exceeded" in codes
+            else "",
             "Basalt slots are full and spillover is disabled"
             if "basalt_slots_full_no_spillover" in codes
             else "",
@@ -3073,13 +3424,38 @@ def build_fleet_quote(
             f"Fleet quote: {work_size} ({bead_count} bead(s), ~{est_pups} Pup(s)) "
             f"-> {recommended_action}"
         )
+    basalt_reviewers_free = max(
+        0, min(max_basalt_reviewers - active_basalt_reviewers, max(0, basalt_cap - active_basalt_pups))
+    )
+    glm_pro_review_cost = _cost_per_pup_task("glm-pro")
+    reviewer_routing_summary = {
+        "routine_model": "local-basalt",
+        "routine_effort": "max",
+        "routine_est_cost_usd": 0.0,
+        "deep_model": "glm-pro",
+        "deep_effort": "medium",
+        "deep_max_turns": 25,
+        "deep_est_cost_usd": glm_pro_review_cost,
+        "basalt_reviewers_available": basalt_reviewers_free,
+        "max_basalt_reviewers": max_basalt_reviewers,
+        "note": (
+            f"Routine diffs (<=3 files, <=250 LOC) -> $0 local-basalt (--effort max, "
+            f"{basalt_reviewers_free}/{max_basalt_reviewers} free); deep/high-risk diffs -> "
+            f"glm-pro (--effort medium, --max-turns 25, ~${glm_pro_review_cost:.2f}/review)."
+        ),
+    }
+
     md_lines = [
         f"**{headline}**",
         f"- Recommended action: **{recommended_action}**",
         f"- ETA: {eta_txt}; spillover ~${projected_cost_usd:.4f}; "
         f"+{projected_quota_delta_pct:.2f}% quota over the batch",
         f"- Basalt slots: {active_basalt_pups} active of {basalt_cap} "
-        f"({max(0, basalt_cap - active_basalt_pups)} free)",
+        f"({max(0, basalt_cap - active_basalt_pups)} free; "
+        f"{active_basalt_builders}/{max_basalt_builders} Builders, "
+        f"{active_basalt_reviewers}/{max_basalt_reviewers} Reviewers; "
+        f"builder policy: {builder_spillover_policy})",
+        f"- Reviewer routing: {reviewer_routing_summary['note']}",
         f"- Reset window safe: {'yes' if _reset_window_safe(pass2) else 'no'}",
     ]
     if has_policy_changes:
@@ -3096,7 +3472,13 @@ def build_fleet_quote(
             "active": active_basalt_pups,
             "cap": basalt_cap,
             "available": max(0, basalt_cap - active_basalt_pups),
+            "builders_active": active_basalt_builders,
+            "builders_cap": max_basalt_builders,
+            "reviewers_active": active_basalt_reviewers,
+            "reviewers_cap": max_basalt_reviewers,
+            "builder_spillover_policy": builder_spillover_policy,
         },
+        "reviewer_routing": reviewer_routing_summary,
         "spillover": {
             "enabled": allow_spill,
             "model": spillover_model,
@@ -3119,7 +3501,8 @@ def build_fleet_quote(
         {"label": "ETA", "value": eta_txt},
         {"label": "Spillover cost", "value": f"~${projected_cost_usd:.4f}"},
         {"label": "Quota delta", "value": f"+{projected_quota_delta_pct:.2f}%"},
-        {"label": "Basalt slots", "value": f"{active_basalt_pups}/{basalt_cap}"},
+        {"label": "Basalt slots", "value": f"{active_basalt_pups}/{basalt_cap} ({active_basalt_builders}/{max_basalt_builders}B · {active_basalt_reviewers}/{max_basalt_reviewers}R)"},
+        {"label": "Reviewer tiering", "value": f"routine: local-basalt ($0) · deep: glm-pro medium (~${glm_pro_review_cost:.2f})"},
     ]
     if has_policy_changes:
         dispatch_metrics.append({"label": "Policy changes", "value": ", ".join(changed_keys)})
@@ -3473,8 +3856,12 @@ class FleetPlannerService:
             "defaults": _fresh_default_policy(),
             "guardrails": {
                 "safe_basalt_pup_cap": SAFE_BASALT_PUP_CAP,
+                "safe_basalt_builders_cap": SAFE_BASALT_BUILDERS_CAP,
+                "safe_basalt_reviewers_cap": SAFE_BASALT_REVIEWERS_CAP,
+                "default_max_total_active_agents": DEFAULT_MAX_TOTAL_ACTIVE_AGENTS,
                 "max_unsafe_basalt_pup_cap": MAX_UNSAFE_BASALT_PUP_CAP,
                 "default_spillover_chain": list(DEFAULT_SPILLOVER_CHAIN),
+                "reviewer_routing_priors": REVIEWER_ROUTING_PRIORS,
             },
         }
 
@@ -3617,12 +4004,17 @@ __all__ = [
     "DEFAULT_FLEET_AUDIT_PATH",
     "default_fleet_audit_path",
     "SAFE_BASALT_PUP_CAP",
+    "SAFE_BASALT_BUILDERS_CAP",
+    "SAFE_BASALT_REVIEWERS_CAP",
+    "DEFAULT_MAX_TOTAL_ACTIVE_AGENTS",
     "MAX_UNSAFE_BASALT_PUP_CAP",
     "DEFAULT_SPILLOVER_CHAIN",
     "ALLOWED_SPILLOVER_MODELS",
+    "ALLOWED_BUILDER_SPILLOVER_POLICIES",
     "DEFAULT_FLEET_POLICY",
     "WORK_SIZE_DEFAULTS",
     "MODEL_COST_USD_PER_PUP_TASK",
+    "REVIEWER_ROUTING_PRIORS",
     "DEFAULT_SPILLOVER_COST_USD",
     "DEFAULT_AVG_HOURS_PER_BEAD",
     "DEFAULT_BETA_BURN_PCT_PER_DAY",

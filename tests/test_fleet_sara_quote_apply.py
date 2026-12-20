@@ -75,6 +75,10 @@ NOW = 1_760_000_000.0
 # The normalized default policy every degraded/missing read falls back to.
 EXPECTED_POLICY = {
     "basalt_pup_cap": 4,
+    "max_basalt_builders": 2,
+    "max_basalt_reviewers": 2,
+    "max_total_active_agents": 10,
+    "builder_spillover_policy": "queue",
     "allow_openrouter_spillover": True,
     "spillover_model": "qwen4",
     "spillover_chain": ["qwen4", "deepseek", "glm"],

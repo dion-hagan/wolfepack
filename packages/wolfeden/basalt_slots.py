@@ -50,20 +50,27 @@ from typing import Any, Callable, Mapping
 
 __all__ = [
     "DEFAULT_LOCAL_BASALT_MAX_CONCURRENT",
+    "DEFAULT_LOCAL_BASALT_MAX_BUILDERS",
+    "DEFAULT_LOCAL_BASALT_MAX_REVIEWERS",
     "MAX_LOCAL_BASALT_CONCURRENT",
     "DEFAULT_SPILLOVER_MODEL",
     "DEFAULT_SPILLOVER_CHAIN",
     "SLOTS_DIRNAME",
     "SLOT_WRITE_GRACE_S",
     "SPILLOVER_REASON_CAP_REACHED",
+    "SPILLOVER_REASON_BUILDER_CAP_REACHED",
+    "SPILLOVER_REASON_REVIEWER_CAP_REACHED",
     "BasaltSlotLease",
     "acquire_slot",
+    "acquire_slot_detailed",
     "default_repo_root",
     "default_fleet_policy_path",
     "effective_spillover_chain",
+    "has_free_reviewer_slot",
     "inspect_active_slots",
     "is_basalt_model",
     "is_pid_alive",
+    "normalize_slot_role",
     "read_local_basalt_cap_config",
     "spillover_meta_fields",
 ]
@@ -72,6 +79,10 @@ __all__ = [
 
 #: Concurrent local-Basalt Pups allowed by default (the RTX 5090 Slot 2 safe cap).
 DEFAULT_LOCAL_BASALT_MAX_CONCURRENT = 4
+#: Default per-role cap for local-Basalt Builder Pups (pup/worker).
+DEFAULT_LOCAL_BASALT_MAX_BUILDERS = 2
+#: Default per-role cap for local-Basalt Reviewer Pups (reviewer).
+DEFAULT_LOCAL_BASALT_MAX_REVIEWERS = 2
 #: Hard ceiling; anything higher is clamped down to this.
 MAX_LOCAL_BASALT_CONCURRENT = 12
 #: OpenRouter model a capped local Pup spills over to.
@@ -82,8 +93,12 @@ DEFAULT_SPILLOVER_CHAIN = ("qwen4", "deepseek", "glm")
 SLOTS_DIRNAME = ".local-basalt-slots"
 #: A lock younger than this that is empty/unparseable is mid-write, not stale.
 SLOT_WRITE_GRACE_S = 2.0
-#: ``meta.json`` value of ``spillover_reason`` when the cap forced the spill.
+#: ``meta.json`` value of ``spillover_reason`` when the combined cap forced the spill.
 SPILLOVER_REASON_CAP_REACHED = "local_basalt_cap_reached"
+#: ``meta.json`` value of ``spillover_reason`` when the Builder cap forced queue/spill.
+SPILLOVER_REASON_BUILDER_CAP_REACHED = "local_basalt_builder_cap_reached"
+#: ``meta.json`` value of ``spillover_reason`` when the Reviewer cap forced fallback.
+SPILLOVER_REASON_REVIEWER_CAP_REACHED = "local_basalt_reviewer_cap_reached"
 
 #: Exclusive-create retries when every free slot name is lost to a race.
 _ACQUIRE_MAX_ATTEMPTS = 6
@@ -104,11 +119,25 @@ _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 _STILL_ACTIVE = 259
 _ERROR_ACCESS_DENIED = 5
 
-#: Serializes release() across threads (acquisition uses the filesystem itself).
+#: Serializes release() across threads (acquisition uses _ACQUIRE_LOCK + filesystem).
 _RELEASE_LOCK = threading.RLock()
+#: Serializes role-aware scan+claim inside one process.
+_ACQUIRE_LOCK = threading.RLock()
 
 
 # --- small helpers -------------------------------------------------------------
+
+
+def normalize_slot_role(role: Any) -> str:
+    """Map a Pup/CLI role onto its Basalt slot bucket: 'builder', 'reviewer', or ''."""
+    if not isinstance(role, str):
+        return ""
+    low = role.strip().lower()
+    if low == "reviewer":
+        return "reviewer"
+    if low in ("pup", "worker", "builder"):
+        return "builder"
+    return ""
 
 
 def is_basalt_model(model: Any) -> bool:
@@ -360,7 +389,10 @@ def read_local_basalt_cap_config(
 
     cfg: dict[str, Any] = {
         "max_concurrent": DEFAULT_LOCAL_BASALT_MAX_CONCURRENT,
+        "max_builders": DEFAULT_LOCAL_BASALT_MAX_BUILDERS,
+        "max_reviewers": DEFAULT_LOCAL_BASALT_MAX_REVIEWERS,
         "allow_openrouter_spillover": True,
+        "builder_spillover_policy": "queue",
         "spillover_model": DEFAULT_SPILLOVER_MODEL,
         "spillover_chain": list(DEFAULT_SPILLOVER_CHAIN),
         "source": "default",
@@ -380,6 +412,20 @@ def read_local_basalt_cap_config(
                 cfg["max_concurrent"] = _clamp_cap(cap)
                 cfg["source"] = "wolfepack.config.yaml"
                 break
+        for key in ("local_basalt_max_builders", "max_basalt_builders"):
+            if key not in lowered:
+                continue
+            cap = _coerce_cap(lowered[key])
+            if cap is not None:
+                cfg["max_builders"] = _clamp_cap(cap)
+                break
+        for key in ("local_basalt_max_reviewers", "max_basalt_reviewers"):
+            if key not in lowered:
+                continue
+            cap = _coerce_cap(lowered[key])
+            if cap is not None:
+                cfg["max_reviewers"] = _clamp_cap(cap)
+                break
 
     # 3. ~/.claude/wolfeden.json
     wolfeden = (
@@ -394,6 +440,20 @@ def read_local_basalt_cap_config(
                 cfg["max_concurrent"] = _clamp_cap(cap)
                 cfg["source"] = "wolfeden.json"
                 break
+        for key in ("max_basalt_builders", "local_basalt_max_builders"):
+            if key not in wolfeden:
+                continue
+            cap = _coerce_cap(wolfeden[key])
+            if cap is not None:
+                cfg["max_builders"] = _clamp_cap(cap)
+                break
+        for key in ("max_basalt_reviewers", "local_basalt_max_reviewers"):
+            if key not in wolfeden:
+                continue
+            cap = _coerce_cap(wolfeden[key])
+            if cap is not None:
+                cfg["max_reviewers"] = _clamp_cap(cap)
+                break
 
     # 4. Fleet policy (the only layer that also carries the spillover settings).
     policy = (
@@ -407,10 +467,21 @@ def read_local_basalt_cap_config(
             if cap is not None:
                 cfg["max_concurrent"] = _clamp_cap(cap)
                 cfg["source"] = "fleet_policy"
+        if "max_basalt_builders" in policy:
+            cap = _coerce_cap(policy["max_basalt_builders"])
+            if cap is not None:
+                cfg["max_builders"] = _clamp_cap(cap)
+        if "max_basalt_reviewers" in policy:
+            cap = _coerce_cap(policy["max_basalt_reviewers"])
+            if cap is not None:
+                cfg["max_reviewers"] = _clamp_cap(cap)
         if "allow_openrouter_spillover" in policy:
             allow = _coerce_bool(policy["allow_openrouter_spillover"])
             if allow is not None:
                 cfg["allow_openrouter_spillover"] = allow
+        bsp = policy.get("builder_spillover_policy")
+        if isinstance(bsp, str) and bsp.strip().lower() in ("queue", "spillover"):
+            cfg["builder_spillover_policy"] = bsp.strip().lower()
         model = _coerce_model(policy.get("spillover_model"))
         if model:
             cfg["spillover_model"] = model
@@ -427,6 +498,14 @@ def read_local_basalt_cap_config(
             cfg["max_concurrent"] = _clamp_cap(cap)
             cfg["source"] = "env"
             break
+    if "WOLFE_LOCAL_BASALT_MAX_BUILDERS" in environ:
+        cap = _coerce_cap(environ.get("WOLFE_LOCAL_BASALT_MAX_BUILDERS"))
+        if cap is not None:
+            cfg["max_builders"] = _clamp_cap(cap)
+    if "WOLFE_LOCAL_BASALT_MAX_REVIEWERS" in environ:
+        cap = _coerce_cap(environ.get("WOLFE_LOCAL_BASALT_MAX_REVIEWERS"))
+        if cap is not None:
+            cfg["max_reviewers"] = _clamp_cap(cap)
 
     return cfg
 
@@ -547,6 +626,7 @@ def _scan_slot_locks(
                     "pid": 0,
                     "run_id": "",
                     "model": "",
+                    "role": "",
                     "acquired_at": None,
                     "pending_write": True,
                 })
@@ -565,24 +645,27 @@ def _scan_slot_locks(
             "pid": owner_pid,
             "run_id": str(payload.get("run_id") or ""),
             "model": str(payload.get("model") or ""),
+            "role": normalize_slot_role(payload.get("role")),
             "acquired_at": payload.get("acquired_at"),
             "pending_write": False,
         })
     return active
 
 
-def _count_external_running_basalt(
+def _count_external_running_basalt_by_role(
     runs_dir: pathlib.Path,
     current_run_id: str,
     claimed_run_ids: set[str],
     pid_checker: Callable[[int], bool],
-) -> int:
-    """Running Basalt ``meta.json`` files no slot lock accounts for (the legacy path)."""
+) -> tuple[int, int, int]:
+    """Running Basalt ``meta.json`` files no slot lock accounts for: (total, builders, reviewers)."""
     total = 0
+    builders = 0
+    reviewers = 0
     try:
         metas = sorted(runs_dir.glob(_META_GLOB))
     except OSError:
-        return 0
+        return 0, 0, 0
     for meta_path in metas:
         data = _read_json_dict(meta_path)
         if not data:
@@ -598,13 +681,31 @@ def _count_external_running_basalt(
         if owner_pid <= 0 or not pid_checker(owner_pid):
             continue
         total += 1
+        bucket = normalize_slot_role(data.get("role"))
+        if bucket == "builder":
+            builders += 1
+        elif bucket == "reviewer":
+            reviewers += 1
+    return total, builders, reviewers
+
+
+def _count_external_running_basalt(
+    runs_dir: pathlib.Path,
+    current_run_id: str,
+    claimed_run_ids: set[str],
+    pid_checker: Callable[[int], bool],
+) -> int:
+    """Running Basalt ``meta.json`` files no slot lock accounts for (the legacy path)."""
+    total, _builders, _reviewers = _count_external_running_basalt_by_role(
+        runs_dir, current_run_id, claimed_run_ids, pid_checker
+    )
     return total
 
 
 class BasaltSlotLease:
     """One held slot lock; :meth:`release` deletes only this owner's file."""
 
-    __slots__ = ("path", "slot", "pid", "run_id", "acquired_at", "_released")
+    __slots__ = ("path", "slot", "pid", "run_id", "role", "acquired_at", "_released")
 
     def __init__(
         self,
@@ -613,18 +714,21 @@ class BasaltSlotLease:
         pid: int,
         run_id: str,
         acquired_at: str | None = None,
+        *,
+        role: str = "",
     ) -> None:
         self.path = pathlib.Path(path)
         self.slot = int(slot)
         self.pid = int(pid)
         self.run_id = str(run_id)
+        self.role = normalize_slot_role(role)
         self.acquired_at = acquired_at or _utc_now_iso_ms()
         self._released = False
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
         return (
             f"BasaltSlotLease(slot={self.slot}, pid={self.pid}, "
-            f"run_id={self.run_id!r}, path={str(self.path)!r})"
+            f"run_id={self.run_id!r}, role={self.role!r}, path={str(self.path)!r})"
         )
 
     def __enter__(self) -> "BasaltSlotLease":
@@ -658,12 +762,58 @@ class BasaltSlotLease:
             return True
 
 
+def _acquire_claim_lock(
+    slots_dir: pathlib.Path, owner_pid: int, pid_checker: Callable[[int], bool]
+) -> Callable[[], None]:
+    """Transient ``.acquire.lock`` cross-process claim mutex (always unlinked)."""
+    lock_path = slots_dir / ".acquire.lock"
+    deadline = time.monotonic() + 0.5
+    while True:
+        try:
+            fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+        except FileExistsError:
+            payload = _read_lock_payload(lock_path)
+            stale = False
+            if payload is not None:
+                pid_val = _payload_pid(payload)
+                if pid_val > 0 and not pid_checker(pid_val):
+                    stale = True
+            if not stale:
+                mtime = _file_mtime(lock_path)
+                if mtime is not None and (time.time() - mtime) >= SLOT_WRITE_GRACE_S:
+                    stale = True
+            if stale:
+                _remove_file(lock_path)
+                continue
+            if time.monotonic() >= deadline:
+                return lambda: None
+            time.sleep(0.005)
+            continue
+        except OSError:
+            return lambda: None
+
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+                json.dump({"pid": int(owner_pid), "acquired_at": _utc_now_iso_ms()}, fh)
+                fh.write("\n")
+        except OSError:
+            _remove_file(lock_path)
+            return lambda: None
+
+        def _release() -> None:
+            _remove_file(lock_path)
+
+        return _release
+
+
 def _try_create_lock(
     slots_dir: pathlib.Path,
     slot_index: int,
     run_id: str,
     model: str,
     owner_pid: int,
+    *,
+    role: str = "",
 ) -> BasaltSlotLease | None:
     """Atomically claim ``slot-<index>.lock``; ``None`` when it is already taken."""
     path = slots_dir / f"slot-{slot_index}.lock"
@@ -672,13 +822,16 @@ def _try_create_lock(
     except (FileExistsError, OSError):
         return None
     acquired_at = _utc_now_iso_ms()
-    payload = {
+    role_bucket = normalize_slot_role(role)
+    payload: dict[str, Any] = {
         "slot": int(slot_index),
         "pid": int(owner_pid),
         "run_id": str(run_id),
         "model": str(model),
         "acquired_at": acquired_at,
     }
+    if role_bucket:
+        payload["role"] = role_bucket
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
             json.dump(payload, fh, ensure_ascii=False)
@@ -686,7 +839,184 @@ def _try_create_lock(
     except OSError:
         _remove_file(path)
         return None
-    return BasaltSlotLease(path, slot_index, owner_pid, run_id, acquired_at)
+    return BasaltSlotLease(path, slot_index, owner_pid, run_id, acquired_at, role=role_bucket)
+
+
+def _resolve_role_cap(
+    role_bucket: str, total_cap: int, builder_cap: int | None, reviewer_cap: int | None
+) -> int:
+    if role_bucket == "builder":
+        raw = DEFAULT_LOCAL_BASALT_MAX_BUILDERS if builder_cap is None else builder_cap
+        return min(_clamp_cap(raw), total_cap)
+    if role_bucket == "reviewer":
+        raw = DEFAULT_LOCAL_BASALT_MAX_REVIEWERS if reviewer_cap is None else reviewer_cap
+        return min(_clamp_cap(raw), total_cap)
+    return total_cap
+
+
+def _try_acquire_once(
+    slots_dir: pathlib.Path,
+    runs_path: pathlib.Path,
+    run_id_text: str,
+    model: str,
+    owner_pid: int,
+    checker: Callable[[int], bool],
+    role_bucket: str,
+    total_cap: int,
+    role_cap: int,
+) -> dict[str, Any]:
+    with _ACQUIRE_LOCK:
+        release_claim = _acquire_claim_lock(slots_dir, owner_pid, checker)
+        try:
+            active_total = 0
+            active_role = 0
+            for attempt in range(_ACQUIRE_MAX_ATTEMPTS):
+                active = _scan_slot_locks(slots_dir, checker, reap_stale=True)
+                claimed = {entry["run_id"] for entry in active if entry.get("run_id")}
+                ext_total, ext_builders, ext_reviewers = _count_external_running_basalt_by_role(
+                    runs_path, run_id_text, claimed, checker
+                )
+                active_total = len(active) + ext_total
+                live_builders = sum(1 for e in active if e.get("role") == "builder")
+                live_reviewers = sum(1 for e in active if e.get("role") == "reviewer")
+                if role_bucket == "builder":
+                    active_role = live_builders + ext_builders
+                elif role_bucket == "reviewer":
+                    active_role = live_reviewers + ext_reviewers
+                else:
+                    active_role = active_total
+
+                if role_bucket == "builder" and active_role >= role_cap:
+                    return {
+                        "lease": None,
+                        "acquired": False,
+                        "role_bucket": role_bucket,
+                        "active_total": active_total,
+                        "active_role": active_role,
+                        "total_cap": total_cap,
+                        "role_cap": role_cap,
+                        "denied_reason": SPILLOVER_REASON_BUILDER_CAP_REACHED,
+                    }
+                if role_bucket == "reviewer" and active_role >= role_cap:
+                    return {
+                        "lease": None,
+                        "acquired": False,
+                        "role_bucket": role_bucket,
+                        "active_total": active_total,
+                        "active_role": active_role,
+                        "total_cap": total_cap,
+                        "role_cap": role_cap,
+                        "denied_reason": SPILLOVER_REASON_REVIEWER_CAP_REACHED,
+                    }
+                if active_total >= total_cap:
+                    return {
+                        "lease": None,
+                        "acquired": False,
+                        "role_bucket": role_bucket,
+                        "active_total": active_total,
+                        "active_role": active_role,
+                        "total_cap": total_cap,
+                        "role_cap": role_cap,
+                        "denied_reason": SPILLOVER_REASON_CAP_REACHED,
+                    }
+
+                max_slot = max(1, total_cap - ext_total)
+                for slot_index in range(1, max_slot + 1):
+                    lease = _try_create_lock(
+                        slots_dir, slot_index, run_id_text, model, owner_pid, role=role_bucket
+                    )
+                    if lease is not None:
+                        return {
+                            "lease": lease,
+                            "acquired": True,
+                            "role_bucket": role_bucket,
+                            "active_total": active_total,
+                            "active_role": active_role,
+                            "total_cap": total_cap,
+                            "role_cap": role_cap,
+                            "denied_reason": "",
+                        }
+
+                if attempt + 1 < _ACQUIRE_MAX_ATTEMPTS:
+                    time.sleep(_ACQUIRE_RETRY_SLEEP_S)
+
+            reason = SPILLOVER_REASON_CAP_REACHED
+            if role_bucket == "builder" and active_role >= role_cap:
+                reason = SPILLOVER_REASON_BUILDER_CAP_REACHED
+            elif role_bucket == "reviewer" and active_role >= role_cap:
+                reason = SPILLOVER_REASON_REVIEWER_CAP_REACHED
+            return {
+                "lease": None,
+                "acquired": False,
+                "role_bucket": role_bucket,
+                "active_total": active_total,
+                "active_role": active_role,
+                "total_cap": total_cap,
+                "role_cap": role_cap,
+                "denied_reason": reason,
+            }
+        finally:
+            release_claim()
+
+
+def acquire_slot_detailed(
+    runs_dir: Any,
+    run_id: str,
+    model: str = "local-basalt",
+    *,
+    role: str | None = None,
+    cap: int | None = None,
+    builder_cap: int | None = None,
+    reviewer_cap: int | None = None,
+    wait_timeout_s: float = 0.0,
+    poll_interval_s: float = 0.05,
+    pid: int | None = None,
+    pid_checker: Callable[[int], bool] | None = None,
+) -> dict[str, Any]:
+    """Role-aware slot acquisition with optional queueing and structured denial telemetry."""
+    checker = pid_checker or is_pid_alive
+    runs_path = pathlib.Path(runs_dir)
+    run_id_text = str(run_id)
+    owner_pid = os.getpid() if pid is None else int(pid)
+    cfg = None
+    if cap is None or (role is not None and (builder_cap is None or reviewer_cap is None)):
+        cfg = read_local_basalt_cap_config()
+    total_cap = _clamp_cap(cfg["max_concurrent"] if cap is None else cap)
+    role_bucket = normalize_slot_role(role)
+    eff_builder_cap = cfg["max_builders"] if (builder_cap is None and cfg is not None) else builder_cap
+    eff_reviewer_cap = cfg["max_reviewers"] if (reviewer_cap is None and cfg is not None) else reviewer_cap
+    role_cap = _resolve_role_cap(role_bucket, total_cap, eff_builder_cap, eff_reviewer_cap)
+
+    slots_dir = runs_path / SLOTS_DIRNAME
+    try:
+        slots_dir.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+
+    start = time.monotonic()
+    outcome = _try_acquire_once(
+        slots_dir, runs_path, run_id_text, model, owner_pid, checker,
+        role_bucket, total_cap, role_cap,
+    )
+    if outcome["acquired"] or wait_timeout_s <= 0:
+        outcome["waited_s"] = round(time.monotonic() - start, 4)
+        return outcome
+
+    poll = max(0.01, float(poll_interval_s))
+    deadline = start + float(wait_timeout_s)
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            outcome["waited_s"] = round(time.monotonic() - start, 4)
+            return outcome
+        time.sleep(min(poll, remaining))
+        outcome = _try_acquire_once(
+            slots_dir, runs_path, run_id_text, model, owner_pid, checker,
+            role_bucket, total_cap, role_cap,
+        )
+        if outcome["acquired"]:
+            outcome["waited_s"] = round(time.monotonic() - start, 4)
+            return outcome
 
 
 def acquire_slot(
@@ -694,7 +1024,12 @@ def acquire_slot(
     run_id: str,
     model: str = "local-basalt",
     *,
+    role: str | None = None,
     cap: int | None = None,
+    builder_cap: int | None = None,
+    reviewer_cap: int | None = None,
+    wait_timeout_s: float = 0.0,
+    poll_interval_s: float = 0.05,
     pid: int | None = None,
     pid_checker: Callable[[int], bool] | None = None,
 ) -> tuple[BasaltSlotLease | None, int, bool]:
@@ -707,40 +1042,47 @@ def acquire_slot(
     ``cap`` defaults to :func:`read_local_basalt_cap_config`; ``pid`` defaults to
     this process; ``pid_checker`` lets tests inject liveness without real PIDs.
     """
-    checker = pid_checker or is_pid_alive
-    runs_path = pathlib.Path(runs_dir)
-    run_id_text = str(run_id)
-    owner_pid = os.getpid() if pid is None else int(pid)
-    if cap is None:
-        cap = read_local_basalt_cap_config()["max_concurrent"]
-    cap_int = _clamp_cap(cap)
+    outcome = acquire_slot_detailed(
+        runs_dir,
+        run_id,
+        model,
+        role=role,
+        cap=cap,
+        builder_cap=builder_cap,
+        reviewer_cap=reviewer_cap,
+        wait_timeout_s=wait_timeout_s,
+        poll_interval_s=poll_interval_s,
+        pid=pid,
+        pid_checker=pid_checker,
+    )
+    if outcome["denied_reason"] in (
+        SPILLOVER_REASON_BUILDER_CAP_REACHED,
+        SPILLOVER_REASON_REVIEWER_CAP_REACHED,
+    ):
+        active_at_launch = outcome["active_role"]
+    else:
+        active_at_launch = outcome["active_total"]
+    return outcome["lease"], active_at_launch, outcome["acquired"]
 
-    slots_dir = runs_path / SLOTS_DIRNAME
-    try:
-        slots_dir.mkdir(parents=True, exist_ok=True)
-    except OSError:
-        pass
 
-    active_at_launch = 0
-    for attempt in range(_ACQUIRE_MAX_ATTEMPTS):
-        active = _scan_slot_locks(slots_dir, checker, reap_stale=True)
-        claimed = {entry["run_id"] for entry in active if entry.get("run_id")}
-        external = _count_external_running_basalt(runs_path, run_id_text, claimed, checker)
-        active_at_launch = len(active) + external
-
-        if active_at_launch >= cap_int:
-            return None, active_at_launch, False
-
-        for slot_index in range(1, cap_int + 1):
-            lease = _try_create_lock(slots_dir, slot_index, run_id_text, model, owner_pid)
-            if lease is not None:
-                return lease, active_at_launch, True
-
-        # Every free slot name was lost to a concurrent claim: rescan and retry.
-        if attempt + 1 < _ACQUIRE_MAX_ATTEMPTS:
-            time.sleep(_ACQUIRE_RETRY_SLEEP_S)
-
-    return None, active_at_launch, False
+def has_free_reviewer_slot(
+    runs_dir: Any,
+    *,
+    cap: int | None = None,
+    reviewer_cap: int | None = None,
+    pid_checker: Callable[[int], bool] | None = None,
+) -> bool:
+    """True when a local-Basalt reviewer slot is free under combined + reviewer caps."""
+    cfg = None
+    if cap is None or reviewer_cap is None:
+        cfg = read_local_basalt_cap_config()
+    total_cap = _clamp_cap(cfg["max_concurrent"] if cap is None else cap)
+    rev_cap = min(
+        _clamp_cap(cfg["max_reviewers"] if (reviewer_cap is None and cfg is not None) else (reviewer_cap or DEFAULT_LOCAL_BASALT_MAX_REVIEWERS)),
+        total_cap,
+    )
+    view = inspect_active_slots(runs_dir, pid_checker=pid_checker, reap_stale=False)
+    return view["total_active"] < total_cap and view["active_reviewers"] < rev_cap
 
 
 def inspect_active_slots(
@@ -754,9 +1096,15 @@ def inspect_active_slots(
     runs_path = pathlib.Path(runs_dir)
     active = _scan_slot_locks(runs_path / SLOTS_DIRNAME, checker, reap_stale=reap_stale)
     claimed = {entry["run_id"] for entry in active if entry.get("run_id")}
-    external = _count_external_running_basalt(runs_path, "", claimed, checker)
+    ext_total, ext_builders, ext_reviewers = _count_external_running_basalt_by_role(
+        runs_path, "", claimed, checker
+    )
+    live_builders = sum(1 for e in active if e.get("role") == "builder")
+    live_reviewers = sum(1 for e in active if e.get("role") == "reviewer")
     return {
         "active_slots": active,
-        "external_active_count": external,
-        "total_active": len(active) + external,
+        "external_active_count": ext_total,
+        "total_active": len(active) + ext_total,
+        "active_builders": live_builders + ext_builders,
+        "active_reviewers": live_reviewers + ext_reviewers,
     }

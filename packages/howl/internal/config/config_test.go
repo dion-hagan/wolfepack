@@ -224,6 +224,9 @@ func basaltTestPaths(t *testing.T) Paths {
 	t.Helper()
 	t.Setenv("WOLFE_LOCAL_BASALT_MAX_CONCURRENT", "")
 	t.Setenv("LOCAL_BASALT_MAX_CONCURRENT_PUPS", "")
+	t.Setenv("WOLFE_LOCAL_BASALT_MAX_BUILDERS", "")
+	t.Setenv("WOLFE_LOCAL_BASALT_MAX_REVIEWERS", "")
+	t.Setenv("WOLFE_LOCAL_BASALT_WAIT_SECONDS", "")
 	base := t.TempDir()
 	claudeHome := filepath.Join(base, "claude")
 	return Paths{
@@ -535,6 +538,36 @@ func TestEffectiveSpilloverChain(t *testing.T) {
 		_ = cfg.EffectiveSpilloverChain()
 		if cfg.SpilloverModel != "glm" || !reflect.DeepEqual(cfg.SpilloverChain, []string{"qwen4"}) {
 			t.Errorf("config mutated by EffectiveSpilloverChain: %+v", cfg)
+		}
+	})
+}
+
+func TestReadLocalBasaltRoleCapsAndQueueDefaults(t *testing.T) {
+	t.Run("defaults are 2B/2R with queue-first builder policy", func(t *testing.T) {
+		paths := basaltTestPaths(t)
+		cfg := ReadLocalBasaltCapConfig(paths)
+		if cfg.MaxBuilders != 2 || cfg.MaxReviewers != 2 {
+			t.Errorf("role caps = %dB/%dR, want 2B/2R", cfg.MaxBuilders, cfg.MaxReviewers)
+		}
+		if cfg.BuilderSpilloverPolicy != "queue" {
+			t.Errorf("BuilderSpilloverPolicy = %q, want queue", cfg.BuilderSpilloverPolicy)
+		}
+	})
+
+	t.Run("fleet policy and env override role caps and wait seconds", func(t *testing.T) {
+		paths := basaltTestPaths(t)
+		writeFile(t, paths.FleetPolicyCfg, `{"max_basalt_builders": 3, "max_basalt_reviewers": 1, "builder_spillover_policy": "spillover"}`)
+		cfg := ReadLocalBasaltCapConfig(paths)
+		if cfg.MaxBuilders != 3 || cfg.MaxReviewers != 1 || cfg.BuilderSpilloverPolicy != "spillover" {
+			t.Errorf("fleet policy cfg = %+v, want 3B/1R spillover", cfg)
+		}
+
+		t.Setenv("WOLFE_LOCAL_BASALT_MAX_BUILDERS", "1")
+		t.Setenv("WOLFE_LOCAL_BASALT_MAX_REVIEWERS", "3")
+		t.Setenv("WOLFE_LOCAL_BASALT_WAIT_SECONDS", "12")
+		cfgEnv := ReadLocalBasaltCapConfig(paths)
+		if cfgEnv.MaxBuilders != 1 || cfgEnv.MaxReviewers != 3 || cfgEnv.WaitSeconds != 12 {
+			t.Errorf("env override cfg = %+v, want 1B/3R wait=12", cfgEnv)
 		}
 	})
 }

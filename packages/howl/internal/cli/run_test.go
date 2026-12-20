@@ -336,6 +336,76 @@ func TestRunCommandExposesExtraAllowedToolsFlag(t *testing.T) {
 	}
 }
 
+func TestRunFlagReviewerGLMProDefaultsAndTiering(t *testing.T) {
+	cases := []struct {
+		name           string
+		args           []string
+		wantTurns      int
+		wantTier       string
+		wantWaitSecs   int
+		wantModel      string
+		wantExplicitMT bool
+	}{
+		{
+			name:      "glm-pro reviewer defaults max-turns to 25",
+			args:      []string{"--model", "glm-pro", "--role", "reviewer", "--permission-mode", "plan", "--task", "review"},
+			wantTurns: 25,
+			wantModel: "glm-pro",
+		},
+		{
+			name:      "glm-pro reviewer with --effort max stays at 25 (not bumped to 50)",
+			args:      []string{"--model", "glm-pro", "--role", "reviewer", "--effort", "max", "--task", "review"},
+			wantTurns: 25,
+			wantModel: "glm-pro",
+		},
+		{
+			name:           "glm-pro reviewer explicit --max-turns wins",
+			args:           []string{"--model", "glm-pro", "--role", "reviewer", "--max-turns", "40", "--task", "review"},
+			wantTurns:      40,
+			wantModel:      "glm-pro",
+			wantExplicitMT: true,
+		},
+		{
+			name:         "review-tier auto and basalt-wait forward cleanly",
+			args:         []string{"--model", "auto", "--role", "reviewer", "--review-tier", "auto", "--basalt-wait", "15", "--task", "review"},
+			wantTurns:    30,
+			wantTier:     "auto",
+			wantWaitSecs: 15,
+			wantModel:    "auto",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			captured := captureRunOpts(t)
+			cmd := newRunCmd()
+			cmd.SetArgs(tc.args)
+			cmd.SetOut(&bytes.Buffer{})
+			cmd.SetErr(&bytes.Buffer{})
+			if err := cmd.Execute(); err != nil {
+				var exitErr *ExitError
+				if !errors.As(err, &exitErr) {
+					t.Fatalf("unexpected error: %v", err)
+				}
+			}
+			if captured.MaxTurns != tc.wantTurns {
+				t.Errorf("MaxTurns = %d, want %d", captured.MaxTurns, tc.wantTurns)
+			}
+			if captured.MaxTurnsExplicit != tc.wantExplicitMT {
+				t.Errorf("MaxTurnsExplicit = %v, want %v", captured.MaxTurnsExplicit, tc.wantExplicitMT)
+			}
+			if captured.ReviewTier != tc.wantTier {
+				t.Errorf("ReviewTier = %q, want %q", captured.ReviewTier, tc.wantTier)
+			}
+			if captured.Model != tc.wantModel {
+				t.Errorf("Model = %q, want %q", captured.Model, tc.wantModel)
+			}
+			if int(captured.BasaltWaitTimeout.Seconds()) != tc.wantWaitSecs {
+				t.Errorf("BasaltWaitTimeout = %v, want %ds", captured.BasaltWaitTimeout, tc.wantWaitSecs)
+			}
+		})
+	}
+}
+
 func sameStrings(got, want []string) bool {
 	if len(got) != len(want) {
 		return false

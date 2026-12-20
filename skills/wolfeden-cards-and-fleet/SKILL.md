@@ -180,7 +180,7 @@ Rules:
 | --- | --- |
 | `GET /api/fleet/snapshot[?project_id=<id>]` | Live active seats, Betas, Basalt GPU slots (`basalt_slot_cap`), Pack quota, and project backlog summary |
 | `GET /api/fleet/pace[?betas=1..12]` | Burn-rate and quota pace projection across Packs |
-| `GET /api/fleet/policy` | Current fleet policy: `basalt_pup_cap`, `allow_openrouter_spillover`, `spillover_model`, `spillover_chain`, `target_beta_cap`, `max_total_seats`, `max_pups_per_beta`, `off_peak_discount_factor`, `tight_headroom_ratio` |
+| `GET /api/fleet/policy` | Current fleet policy: `basalt_pup_cap`, `max_basalt_builders`, `max_basalt_reviewers`, `max_total_active_agents`, `builder_spillover_policy`, `allow_openrouter_spillover`, `spillover_model`, `spillover_chain`, `target_beta_cap`, `max_total_seats`, `max_pups_per_beta`, `off_peak_discount_factor`, `tight_headroom_ratio` |
 | `POST /api/fleet/simulate` | Pure read-only what-if simulation (zero disk writes) |
 | `GET` / `POST /api/fleet/quote` | Stateless read-only cost & capacity quote (below) |
 | `GET /api/fleet/audit[?limit=1..200]` | Immutable JSONL audit trail of human-confirmed applies |
@@ -188,10 +188,11 @@ Rules:
 
 **Sara quote (`fleet_quote.v1`).** `GET` or `POST /api/fleet/quote` returns a stateless read-only quote for Den Lead Sara, Alphas, and Humans. Request keys: `work_size`, `bead_count`, `est_pups`, `target_project`, `pack_id`, `priority`, `off_peak_eligible`, `proposed_policy_patch`, `ttl_seconds` (unknown keys are rejected). The response carries `schema_version: "fleet_quote.v1"`, `quote_id`, `quote_hash`, `policy_fingerprint`, `ttl_seconds` (default `900`), `expires_at`, `recommended_action`, `rationale`, `projected_eta_hours`, `projected_cost_usd`, `projected_quota_delta_pct`, `worker_split`, `before_vs_after`, `warnings`, `guardrails`, `sara_brief`, `dispatch_card`, and `snapshot_summary`.
 
-**Basalt `<= 4` cap & automatic OpenRouter spillover.**
+**Basalt 2B/2R split (`<= 4` combined cap), 10-agent ceiling & tiered Reviewer routing.**
 
-- `SAFE_BASALT_PUP_CAP = 4`: at most 4 concurrent `local-basalt` Pups — more share the RTX 5090 Slot 2 KV cache and thrash it. Caps of `5..12` require an explicit `allow_unsafe_basalt_cap: true` acknowledgement and Human/CEO confirmation.
-- Overflow Pups spill over to OpenRouter automatically when `allow_openrouter_spillover: true`: `spillover_model: "qwen4"`, `spillover_chain: ["qwen4", "deepseek", "glm"]`.
+- `SAFE_BASALT_PUP_CAP = 4` split into **`max_basalt_builders = 2`** + **`max_basalt_reviewers = 2`** (combined hard cap `<= 4`): more than 4 concurrent `local-basalt` Pups share the RTX 5090 Slot 2 KV cache and thrash it, and running 3–4 concurrent Builders degrades Builder Done%. Caps of `5..12` require an explicit `allow_unsafe_basalt_cap: true` acknowledgement and Human/CEO confirmation.
+- **10-agent workstation ceiling & queue-first Builders:** `max_total_active_agents = 10` (`2–3` Betas max; Stopped% jumps sharply above 12 active agents) and `builder_spillover_policy = "queue"` — queue excess Builders for `$0 local-basalt` rather than spilling big monolith edits to Flash (`qwen4`/`deepseek`/`glm`). When cloud spillover is used (`allow_openrouter_spillover: true`), the fallback chain is `spillover_model: "qwen4"`, `spillover_chain: ["qwen4", "deepseek", "glm"]`.
+- **Tiered Reviewer routing (`--role reviewer --review-tier auto`):** Routine diffs (`<= 3` files, `<= 250` LOC, non-security/auth/billing/migrations/core, P2/P3) route to **`$0 local-basalt` (`--effort max`)** when a Basalt reviewer slot is free; deep/high-risk diffs route to **`glm-pro` (`OpenRouter/z-ai/glm-5.4`)** at **`--effort medium --max-turns 25`** (~`$0.12`/review; `--effort max` is clamped to `medium` unless `--force-model`, while explicit `--effort high` is allowed for deep security audits).
 
 **Tier-3 apply.** `POST /api/fleet/apply` requires `confirm: true` and a `quote_hash` matching a fresh `/api/fleet/quote` (`409 stale_quote_hash` if policy drifted since the quote); `dry_run: true` previews without writing. Every confirmed apply lands in the `/api/fleet/audit` trail. As an agent, never attempt apply or a policy patch — quote, recommend, and let the Human decide.
 

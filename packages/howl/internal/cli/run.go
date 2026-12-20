@@ -6,6 +6,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -27,6 +28,7 @@ func newRunCmd() *cobra.Command {
 	var allowedTools []string
 	var extraAllowedTools []string
 	var readStdin bool
+	var basaltWaitSeconds int
 
 	cmd := &cobra.Command{
 		Use:   "run",
@@ -36,7 +38,19 @@ func newRunCmd() *cobra.Command {
 			opts.RepoRoot = flagRepo
 			opts.ModelExplicit = cmd.Flags().Changed("model")
 			opts.MaxTurnsExplicit = cmd.Flags().Changed("max-turns")
-			opts.MaxTurns = runner.ResolveMaxTurns(opts.MaxTurns, opts.MaxTurnsExplicit, opts.Effort)
+			if basaltWaitSeconds > 0 {
+				opts.BasaltWaitTimeout = time.Duration(basaltWaitSeconds) * time.Second
+			}
+			// Keep auto/tiered reviewer turn budgets deferred to runner.Run so
+			// smart routing resolves the final model before selecting max-turns.
+			isAutoReview := strings.EqualFold(strings.TrimSpace(opts.Model), "auto") || strings.TrimSpace(opts.ReviewTier) != ""
+			if !isAutoReview {
+				effForTurns := opts.Effort
+				if strings.EqualFold(strings.TrimSpace(opts.Role), "reviewer") {
+					effForTurns, _ = runner.ResolveReviewerDefaults(opts.Model, opts.Role, opts.Effort, opts.ForceModel)
+				}
+				opts.MaxTurns = runner.ResolveRunMaxTurns(opts.MaxTurns, opts.MaxTurnsExplicit, effForTurns, opts.Role, opts.Model)
+			}
 			if len(allowedTools) > 0 {
 				opts.AllowedTools = allowedTools
 			}
@@ -64,7 +78,7 @@ func newRunCmd() *cobra.Command {
 		},
 	}
 
-	cmd.Flags().StringVarP(&opts.Model, "model", "m", "qwen4", "Pup model (qwen4, deepseek, glm, glm-pro, claude-opus, claude-sonnet, claude-haiku, local-basalt, local-vllm, antigravity-pro/carbon/flash/flash-lite, codex-astra/gpt/mini, or OpenRouter/...)")
+	cmd.Flags().StringVarP(&opts.Model, "model", "m", "qwen4", "Pup model (qwen4, deepseek, glm, glm-pro, claude-opus, claude-sonnet, claude-haiku, local-basalt, local-vllm, auto [reviewer], antigravity-pro/carbon/flash/flash-lite, codex-astra/gpt/mini, or OpenRouter/...)")
 	cmd.Flags().StringVarP(&opts.Task, "task", "t", "", "Task brief text")
 	cmd.Flags().StringVarP(&opts.TaskFile, "task-file", "f", "", "Path to markdown/text file containing the Pup brief")
 	cmd.Flags().BoolVar(&readStdin, "stdin", false, "Read task brief from standard input")
@@ -77,9 +91,11 @@ func newRunCmd() *cobra.Command {
 	cmd.Flags().StringVar(&opts.ParentSessionID, "parent", "", "Parent Alpha/Beta session ID for WolfeDen tree nesting")
 	cmd.Flags().StringVar(&opts.ProjectID, "project-id", "", "WolfeDen project ID (defaults to $WOLFEDEN_PROJECT_ID)")
 	cmd.Flags().StringVar(&opts.Role, "role", "", "Pack role: alpha, beta, pup, reviewer, wolfe, manager, worker")
-	cmd.Flags().StringVar(&opts.Effort, "effort", "", "Reasoning effort: low, medium, high, xhigh, max")
-	cmd.Flags().BoolVar(&opts.ForceModel, "force-model", false, "Bypass Low-Spend / Maintenance routing guardrails")
-	cmd.Flags().IntVar(&opts.MaxTurns, "max-turns", runner.DefaultMaxTurns, "Maximum tool-use turns before wrap-up summary (defaults to 50 when --effort max)")
+	cmd.Flags().StringVar(&opts.Effort, "effort", "", "Reasoning effort: low, medium, high, xhigh, max (glm-pro reviewers default to medium)")
+	cmd.Flags().StringVar(&opts.ReviewTier, "review-tier", "", "Reviewer tiering: auto (routine -> local-basalt, deep -> glm-pro), routine, or deep")
+	cmd.Flags().IntVar(&basaltWaitSeconds, "basalt-wait", 0, "Seconds to queue waiting for a free $0 local-basalt slot before spilling or failing")
+	cmd.Flags().BoolVar(&opts.ForceModel, "force-model", false, "Bypass Low-Spend / Maintenance / reviewer-effort routing guardrails")
+	cmd.Flags().IntVar(&opts.MaxTurns, "max-turns", runner.DefaultMaxTurns, "Maximum tool-use turns before wrap-up summary (25 for glm-pro reviewers, 50 when --effort max elsewhere)")
 	cmd.Flags().StringSliceVar(&allowedTools, "allowed-tools", nil, "Override default allowed tools list")
 	cmd.Flags().StringSliceVar(&extraAllowedTools, "extra-allowed-tools", nil, "Additional allowed tools appended to defaults (unlike --allowed-tools which replaces defaults)")
 	cmd.Flags().Bool("help-models", false, "List built-in Pup model aliases")

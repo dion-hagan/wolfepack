@@ -418,9 +418,11 @@ type Options struct {
 	ProjectID         string
 	Role              string
 	Effort            string
+	ReviewTier        string
 	ForceModel        bool
 	MaxTurns          int
 	MaxTurnsExplicit  bool
+	BasaltWaitTimeout time.Duration
 	AllowedTools      []string
 	ExtraAllowedTools []string
 
@@ -475,6 +477,11 @@ type Meta struct {
 	LocalBasaltActiveAtLaunch *int     `json:"local_basalt_active_at_launch,omitempty"`
 	LocalBasaltCap            *int     `json:"local_basalt_cap,omitempty"`
 	SpilloverChainAttempted   []string `json:"spillover_chain_attempted,omitempty"`
+
+	// Tiered reviewer routing telemetry (wp-4yc.7): records whether a Reviewer
+	// Pup took the routine $0 local-basalt path or deep glm-pro path, and why.
+	ReviewTier        string `json:"review_tier,omitempty"`
+	ReviewRouteReason string `json:"review_route_reason,omitempty"`
 }
 
 // Result captures the final outcome of a Pup run.
@@ -731,10 +738,25 @@ func Run(opts Options) (Result, error) {
 	t := theme.Default()
 	res := Result{ExitCode: 1}
 
+	if !IsValidReviewTier(opts.ReviewTier) {
+		return res, fmt.Errorf("invalid --review-tier %q: expected auto|routine|deep", opts.ReviewTier)
+	}
+	if strings.TrimSpace(opts.ReviewTier) != "" {
+		if strings.TrimSpace(opts.Role) == "" {
+			opts.Role = "reviewer"
+		} else if !strings.EqualFold(strings.TrimSpace(opts.Role), "reviewer") {
+			return res, fmt.Errorf("--review-tier %q is only supported with --role reviewer", opts.ReviewTier)
+		}
+	}
 	if opts.Model == "" {
 		opts.Model = "qwen4"
 	}
-	if !IsValidModel(opts.Model) {
+	if strings.EqualFold(strings.TrimSpace(opts.Model), "auto") {
+		if !strings.EqualFold(strings.TrimSpace(opts.Role), "reviewer") {
+			return res, errors.New("--model auto is only supported with --role reviewer")
+		}
+		opts.Model = "auto"
+	} else if !IsValidModel(opts.Model) {
 		return res, fmt.Errorf("invalid --model %q: expected qwen4|deepseek|glm|glm-pro|claude-opus|claude-sonnet|claude-haiku|local-vllm|local-basalt|antigravity-*|codex-* or OpenRouter/<org>/<model>", opts.Model)
 	}
 	if opts.PermissionMode == "" {
@@ -856,55 +878,131 @@ func Run(opts Options) (Result, error) {
 		}
 	}
 
-	// Resolved after resume restores the inherited effort, so a resumed
-	// max-effort session gets the larger budget too unless --max-turns was
-	// passed explicitly.
-	opts.MaxTurns = ResolveMaxTurns(opts.MaxTurns, opts.MaxTurnsExplicit, opts.Effort)
+	capCfg := config.ReadLocalBasaltCapConfig(paths)
+
+	// Smart reviewer tiering (wp-4yc.7): route routine small diffs to $0
+	// local-basalt (--effort max) when a Basalt reviewer slot is free, and
+	// deep/high-risk diffs to glm-pro (--effort medium, --max-turns 25).
+	reviewRoute := SelectReviewerRoute(opts, paths.RunsDir, capCfg, promptText)
+	opts.Model = reviewRoute.Model
+	reviewTier := reviewRoute.ReviewTier
+	reviewRouteReason := reviewRoute.ReviewRouteReason
 
 	lowSpendCfg := config.ReadLowSpendConfig(paths.WolfedenCfg)
-	dec, err := ApplyScopedGuardrails(opts.Model, opts.PermissionMode, opts.Role, opts.Label, opts.ModelExplicit, opts.ForceModel, lowSpendCfg)
+	dec, err := ApplyScopedGuardrails(opts.Model, opts.PermissionMode, opts.Role, opts.Label, opts.ModelExplicit && !reviewRoute.AutoSelected, opts.ForceModel, lowSpendCfg)
 	if err != nil {
 		return res, err
 	}
 	opts.Model = dec.Model
 	opts.PermissionMode = dec.PermissionMode
+	if len(reviewRoute.Warnings) > 0 {
+		dec.Warnings = append(reviewRoute.Warnings, dec.Warnings...)
+	}
+	if strings.EqualFold(strings.TrimSpace(opts.Role), "reviewer") && dec.LowSpendActive && IsGLMProModel(opts.Model) && reviewTier == "routine" {
+		reviewTier = "deep"
+		reviewRouteReason = "low_spend_reviewer_glm_pro"
+	}
 
-	// Local-basalt concurrency cap: a local-basalt run claims one of the cap's
-	// slot locks before anything else happens. When the cap is reached the run
-	// spills over to the fleet policy's first OpenRouter fallback (qwen4 by
-	// default) instead of queueing on the GPU, and the meta records the
-	// spillover so WolfeDen shows where the run actually went.
+	// Reviewer effort & turn-budget defaults (wp-4yc.7): resolved after resume
+	// restores inherited effort/role and after smart reviewer tiering +
+	// guardrails settle the model.
+	effortWasEmpty := strings.TrimSpace(opts.Effort) == ""
+	resolvedEffort, effortWarnings := ResolveReviewerDefaults(opts.Model, opts.Role, opts.Effort, opts.ForceModel)
+	opts.Effort = resolvedEffort
+	if len(effortWarnings) > 0 {
+		dec.Warnings = append(dec.Warnings, effortWarnings...)
+	}
+	opts.MaxTurns = ResolveRunMaxTurns(opts.MaxTurns, opts.MaxTurnsExplicit, opts.Effort, opts.Role, opts.Model)
+
+	// Role-aware local-basalt concurrency cap (wp-4yc.5): 2 Builders + 2
+	// Reviewers (combined hard cap <= 4). Claim a slot before launch; if full,
+	// optionally wait up to BasaltWaitTimeout, then spill over or fail fast.
 	var basaltLease *BasaltSlotLease
 	var spilloverChain []string
 	spilledOver := false
 	spilloverFrom := ""
+	spilloverReason := SpilloverReasonCapReached
 	activeAtLaunch := 0
 	basaltCap := 0
 	if ModelPlatform(opts.Model) == "local-basalt" {
-		capCfg := config.ReadLocalBasaltCapConfig(paths)
-		basaltCap = capCfg.MaxConcurrent
-		lease, active, acquired, serr := AcquireLocalBasaltSlot(paths.RunsDir, opts.RunID, opts.Model, basaltCap)
+		waitTimeout := opts.BasaltWaitTimeout
+		if waitTimeout <= 0 && capCfg.WaitSeconds > 0 {
+			waitTimeout = time.Duration(capCfg.WaitSeconds) * time.Second
+		}
+		outcome, serr := AcquireLocalBasaltSlotWithRole(BasaltSlotRequest{
+			RunsDir:     paths.RunsDir,
+			RunID:       opts.RunID,
+			Model:       opts.Model,
+			Role:        opts.Role,
+			TotalCap:    capCfg.MaxConcurrent,
+			BuilderCap:  capCfg.MaxBuilders,
+			ReviewerCap: capCfg.MaxReviewers,
+			WaitTimeout: waitTimeout,
+			OnWait: func(o BasaltSlotOutcome) {
+				roleLabel := "local-basalt"
+				cur, limit := o.ActiveTotal, o.TotalCap
+				if o.DeniedReason == SpilloverReasonBuilderCapReached {
+					roleLabel = "local-basalt builder"
+					cur, limit = o.ActiveRole, o.RoleCap
+				} else if o.DeniedReason == SpilloverReasonReviewerCapReached {
+					roleLabel = "local-basalt reviewer"
+					cur, limit = o.ActiveRole, o.RoleCap
+				}
+				fmt.Fprintf(os.Stderr, "%s\n", t.Gold.Render(fmt.Sprintf("[local-basalt-cap] %d/%d %s slots in use; queueing up to %s for a free $0 local-basalt slot.", cur, limit, roleLabel, waitTimeout.Round(time.Second))))
+			},
+		})
 		if serr != nil {
 			return res, fmt.Errorf("failed to acquire local-basalt slot: %w", serr)
 		}
-		if acquired {
-			basaltLease = lease
+		if outcome.Acquired {
+			basaltLease = outcome.Lease
 			defer basaltLease.Release()
-			activeAtLaunch = active
+			activeAtLaunch = outcome.ActiveTotal
+			basaltCap = outcome.TotalCap
 		} else {
-			activeAtLaunch = active
+			spilloverReason = outcome.DeniedReason
+			if spilloverReason == "" {
+				spilloverReason = SpilloverReasonCapReached
+			}
+			slotKind := "local-basalt"
+			activeAtLaunch = outcome.ActiveTotal
+			basaltCap = outcome.TotalCap
+			if spilloverReason == SpilloverReasonBuilderCapReached {
+				slotKind = "local-basalt builder"
+				activeAtLaunch = outcome.ActiveRole
+				basaltCap = outcome.RoleCap
+			} else if spilloverReason == SpilloverReasonReviewerCapReached {
+				slotKind = "local-basalt reviewer"
+				activeAtLaunch = outcome.ActiveRole
+				basaltCap = outcome.RoleCap
+			}
 			if !capCfg.AllowOpenRouterSpillover {
 				res.ExitCode = 2
-				return res, fmt.Errorf("local-basalt concurrent cap reached (%d/%d active) and OpenRouter spillover is disabled in fleet policy", active, basaltCap)
+				return res, fmt.Errorf("%s concurrent cap reached (%d/%d active, reason=%s) and OpenRouter spillover is disabled in fleet policy", slotKind, activeAtLaunch, basaltCap, spilloverReason)
 			}
 			spilledOver = true
 			spilloverFrom = opts.Model
-			spilloverChain = capCfg.EffectiveSpilloverChain()
-			opts.Model = spilloverChain[0]
+			if strings.EqualFold(strings.TrimSpace(opts.Role), "reviewer") {
+				spilloverChain = []string{"glm-pro"}
+				opts.Model = "glm-pro"
+				reviewTier = "deep"
+				reviewRouteReason = "routine_diff_basalt_reviewer_slots_full"
+				// Re-apply glm-pro reviewer effort/max-turns defaults after fallback.
+				if effortWasEmpty {
+					opts.Effort = ""
+				}
+				resolvedEff, effWarns := ResolveReviewerDefaults(opts.Model, opts.Role, opts.Effort, opts.ForceModel)
+				opts.Effort = resolvedEff
+				dec.Warnings = append(dec.Warnings, effWarns...)
+				opts.MaxTurns = ResolveRunMaxTurns(opts.MaxTurns, opts.MaxTurnsExplicit, opts.Effort, opts.Role, opts.Model)
+			} else {
+				spilloverChain = capCfg.EffectiveSpilloverChain()
+				opts.Model = spilloverChain[0]
+			}
 			dec.Model = opts.Model
 			dec.ResolvedModel = ResolveModel(opts.Model)
 			dec.Warnings = append(dec.Warnings,
-				fmt.Sprintf("[local-basalt-cap] %d/%d local-basalt slots in use; spilling over %s -> %s (%s) (fallback chain: %s).", active, basaltCap, spilloverFrom, opts.Model, dec.ResolvedModel, strings.Join(spilloverChain, " -> ")))
+				fmt.Sprintf("[local-basalt-cap] %d/%d %s slots in use; spilling over %s -> %s (%s) (fallback chain: %s).", activeAtLaunch, basaltCap, slotKind, spilloverFrom, opts.Model, dec.ResolvedModel, strings.Join(spilloverChain, " -> ")))
 		}
 	}
 
@@ -943,12 +1041,16 @@ func Run(opts Options) (Result, error) {
 	if spilledOver {
 		meta.SpilloverFrom = spilloverFrom
 		meta.SpilloverTo = opts.Model
-		meta.SpilloverReason = "local_basalt_cap_reached"
+		meta.SpilloverReason = spilloverReason
 		act := activeAtLaunch
 		meta.LocalBasaltActiveAtLaunch = &act
 		capVal := basaltCap
 		meta.LocalBasaltCap = &capVal
 		meta.SpilloverChainAttempted = []string{opts.Model}
+	}
+	if reviewTier != "" {
+		meta.ReviewTier = reviewTier
+		meta.ReviewRouteReason = reviewRouteReason
 	}
 	// Native Claude runs bypass CCR entirely: stamp the transport and billing
 	// source so WolfeDen's billing card matches what actually ran. Checked

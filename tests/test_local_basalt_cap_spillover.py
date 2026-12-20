@@ -68,6 +68,8 @@ import server as _srv  # noqa: E402
 CAP_ENV_KEYS = (
     "WOLFE_LOCAL_BASALT_MAX_CONCURRENT",
     "LOCAL_BASALT_MAX_CONCURRENT_PUPS",
+    "WOLFE_LOCAL_BASALT_MAX_BUILDERS",
+    "WOLFE_LOCAL_BASALT_MAX_REVIEWERS",
     "WOLFEPACK_FLEET_POLICY_FILE",
     "WOLFEPACK_BASALT_URL",
 )
@@ -1504,6 +1506,115 @@ class TestRetroAuditSpilloverTelemetry(BasaltCapIsolationCase):
         self.assertIsInstance(markdown, str)
         self.assertTrue(markdown.strip())
         self.assertIn("spill", markdown.lower())
+
+
+class TestRoleAwareBasaltSlotsAndQueueing(BasaltCapIsolationCase):
+    """Role-aware 2B/2R slot acquisition, queueing, and config parity (wp-4yc.5)."""
+
+    def test_role_aware_2b_2r_caps_and_denial_reasons(self):
+        runs_dir = self._runs_dir()
+
+        b1 = _bs.acquire_slot_detailed(runs_dir, "b-1", role="pup", cap=4, builder_cap=2, reviewer_cap=2)
+        b2 = _bs.acquire_slot_detailed(runs_dir, "b-2", role="worker", cap=4, builder_cap=2, reviewer_cap=2)
+        self.assertTrue(b1["acquired"] and b2["acquired"])
+        self.addCleanup(b1["lease"].release)
+        self.addCleanup(b2["lease"].release)
+
+        # 3rd builder is denied even while 2 total slots remain free for reviewers.
+        b3 = _bs.acquire_slot_detailed(runs_dir, "b-3", role="pup", cap=4, builder_cap=2, reviewer_cap=2)
+        self.assertFalse(b3["acquired"])
+        self.assertEqual(b3["denied_reason"], _bs.SPILLOVER_REASON_BUILDER_CAP_REACHED)
+        self.assertEqual(b3["active_role"], 2)
+        self.assertEqual(b3["active_total"], 2)
+
+        # Reviewers still have 2 free slots.
+        self.assertTrue(_bs.has_free_reviewer_slot(runs_dir, cap=4, reviewer_cap=2))
+        r1 = _bs.acquire_slot_detailed(runs_dir, "r-1", role="reviewer", cap=4, builder_cap=2, reviewer_cap=2)
+        r2 = _bs.acquire_slot_detailed(runs_dir, "r-2", role="reviewer", cap=4, builder_cap=2, reviewer_cap=2)
+        self.assertTrue(r1["acquired"] and r2["acquired"])
+        self.addCleanup(r1["lease"].release)
+        self.addCleanup(r2["lease"].release)
+
+        self.assertFalse(_bs.has_free_reviewer_slot(runs_dir, cap=4, reviewer_cap=2))
+        r3 = _bs.acquire_slot_detailed(runs_dir, "r-3", role="reviewer", cap=4, builder_cap=2, reviewer_cap=2)
+        self.assertFalse(r3["acquired"])
+        self.assertEqual(r3["denied_reason"], _bs.SPILLOVER_REASON_REVIEWER_CAP_REACHED)
+
+        view = _bs.inspect_active_slots(runs_dir)
+        self.assertEqual(view["total_active"], 4)
+        self.assertEqual(view["active_builders"], 2)
+        self.assertEqual(view["active_reviewers"], 2)
+        self.assertEqual(
+            sorted(p.name for p in self._slots_dir(runs_dir).iterdir()),
+            ["slot-1.lock", "slot-2.lock", "slot-3.lock", "slot-4.lock"],
+        )
+
+    def test_eight_threads_4b_4r_race_yields_exact_2b_2r(self):
+        runs_dir = self._runs_dir()
+        barrier = threading.Barrier(8)
+        outcomes = [None] * 8
+
+        def racer(idx, role):
+            barrier.wait(timeout=15)
+            outcomes[idx] = _bs.acquire_slot_detailed(
+                runs_dir, f"race-{role}-{idx}", role=role, cap=4, builder_cap=2, reviewer_cap=2
+            )
+
+        threads = [
+            threading.Thread(target=racer, args=(i, "pup" if i < 4 else "reviewer"))
+            for i in range(8)
+        ]
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join(timeout=30)
+
+        b_wins = [o for o in outcomes[:4] if o["acquired"]]
+        r_wins = [o for o in outcomes[4:] if o["acquired"]]
+        for o in b_wins + r_wins:
+            self.addCleanup(o["lease"].release)
+        self.assertEqual(len(b_wins), 2)
+        self.assertEqual(len(r_wins), 2)
+
+    def test_wait_timeout_queues_cleanly_until_slot_releases(self):
+        runs_dir = self._runs_dir()
+        b1 = _bs.acquire_slot_detailed(runs_dir, "qb-1", role="pup", cap=4, builder_cap=2, reviewer_cap=2)
+        b2 = _bs.acquire_slot_detailed(runs_dir, "qb-2", role="pup", cap=4, builder_cap=2, reviewer_cap=2)
+        self.addCleanup(b2["lease"].release)
+
+        def release_soon():
+            time.sleep(0.08)
+            b1["lease"].release()
+
+        t = threading.Thread(target=release_soon)
+        t.start()
+        b3 = _bs.acquire_slot_detailed(
+            runs_dir, "qb-3", role="pup", cap=4, builder_cap=2, reviewer_cap=2,
+            wait_timeout_s=1.0, poll_interval_s=0.02,
+        )
+        t.join(timeout=5)
+        self.assertTrue(b3["acquired"])
+        self.addCleanup(b3["lease"].release)
+        self.assertGreaterEqual(b3["waited_s"], 0.05)
+
+    def test_role_cap_config_defaults_and_overrides(self):
+        repo = self._tmp_dir("role-repo")
+        cfg = _bs.read_local_basalt_cap_config(
+            claude_home=self.claude_home, repo_root=repo, env={}
+        )
+        self.assertEqual(cfg["max_builders"], 2)
+        self.assertEqual(cfg["max_reviewers"], 2)
+        self.assertEqual(cfg["builder_spillover_policy"], "queue")
+
+        cfg_env = _bs.read_local_basalt_cap_config(
+            claude_home=self.claude_home,
+            repo_root=repo,
+            fleet_policy_cfg={"max_basalt_builders": 3, "max_basalt_reviewers": 1, "builder_spillover_policy": "spillover"},
+            env={"WOLFE_LOCAL_BASALT_MAX_BUILDERS": "1"},
+        )
+        self.assertEqual(cfg_env["max_builders"], 1)
+        self.assertEqual(cfg_env["max_reviewers"], 1)
+        self.assertEqual(cfg_env["builder_spillover_policy"], "spillover")
 
 
 if __name__ == "__main__":
