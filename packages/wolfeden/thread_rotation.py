@@ -1052,6 +1052,14 @@ def rotate_harness_thread(
 
         existing_rotated_to = str(meta_dict.get("rotated_to") or "").strip()
         if existing_rotated_to:
+            try:
+                _ensure_ids_archived(
+                    srv,
+                    _collect_archive_ids(srv, old_canonical_id, meta_dict.get("alias_ids"), ()),
+                    publish_sse=True,
+                )
+            except Exception:
+                pass
             existing_new_run = (
                 existing_rotated_to.split(":", 1)[1]
                 if existing_rotated_to.startswith("harness:")
@@ -1435,10 +1443,16 @@ def _transfer_thread_prefs(
     old_keys = {old_canonical_id} | _valid_ids(old_aliases)
     with srv._WOLFEDEN_CONFIG_LOCK:
         cfg = srv._read_wolfeden_config()
-        archived_ids = srv._clean_id_list(cfg.get("archived_ids"))
+        clean_arch = getattr(srv, "_clean_archived_ids", None)
+        archived_ids = (
+            clean_arch(cfg.get("archived_ids"))
+            if callable(clean_arch)
+            else srv._clean_id_list(cfg.get("archived_ids"), limit=None)
+        )
         pinned_ids = srv._clean_id_list(cfg.get("pinned_ids"))
+        arch_limit = getattr(srv, "ARCHIVED_IDS_LIMIT", None)
         for tid in archive_ids:
-            srv._append_id_capped(archived_ids, tid)
+            srv._append_id_capped(archived_ids, tid, limit=arch_limit)
         was_pinned = any(tid in pinned_ids for tid in old_keys)
         pinned_ids = [x for x in pinned_ids if x not in set(archive_ids)]
         if was_pinned:
@@ -1480,7 +1494,320 @@ def _transfer_thread_prefs(
 # --- hooks used by server.py --------------------------------------------------
 
 
-def resolve_active_shift_target(run_id, *, srv, max_hops=5):
+def _ensure_ids_archived(srv, raw_ids, *, publish_sse=True):
+    """Persist ``raw_ids`` into ``archived_ids`` (uncapped) and unpin them if needed.
+
+    Returns the list of newly archived thread IDs (empty when already archived).
+    """
+    if srv is None or bool(getattr(srv, "DEMO_MODE", False)):
+        return []
+    candidates = []
+    seen = set()
+    for raw in raw_ids or ():
+        tid = srv._validate_thread_id(raw) if hasattr(srv, "_validate_thread_id") else str(raw or "").strip()
+        if not tid or tid in seen:
+            continue
+        seen.add(tid)
+        candidates.append(tid)
+    if not candidates:
+        return []
+    newly_archived = []
+    published_payload = None
+    with srv._WOLFEDEN_CONFIG_LOCK:
+        cfg = srv._read_wolfeden_config()
+        clean_arch = getattr(srv, "_clean_archived_ids", None)
+        archived_ids = (
+            clean_arch(cfg.get("archived_ids"))
+            if callable(clean_arch)
+            else srv._clean_id_list(cfg.get("archived_ids"), limit=None)
+        )
+        pinned_ids = srv._clean_id_list(cfg.get("pinned_ids"))
+        arch_set = set(archived_ids)
+        arch_limit = getattr(srv, "ARCHIVED_IDS_LIMIT", None)
+        for tid in candidates:
+            if tid not in arch_set:
+                srv._append_id_capped(archived_ids, tid, limit=arch_limit)
+                arch_set.add(tid)
+                newly_archived.append(tid)
+        cand_set = set(candidates)
+        new_pinned = [x for x in pinned_ids if x not in cand_set]
+        pinned_changed = len(new_pinned) != len(pinned_ids)
+        if not newly_archived and not pinned_changed:
+            return []
+        prefs_ver = srv._next_prefs_version(cfg)
+        srv._write_wolfeden_config(
+            {
+                "archived_ids": archived_ids,
+                "pinned_ids": new_pinned,
+                "prefs_version": prefs_ver,
+            }
+        )
+        published_payload = {
+            "archived_ids": archived_ids,
+            "pinned_ids": new_pinned,
+            "prefs_version": prefs_ver,
+        }
+    if publish_sse and published_payload is not None:
+        try:
+            srv._SIDEBAR_SSE_HUB.publish("prefs", published_payload)
+        except Exception:
+            pass
+    return newly_archived
+
+
+def sweep_archive_rotated_shifts(*, srv, sessions=None, publish_sse=True):
+    """Auto-archive every non-running session whose ``rotated_to`` is non-empty.
+
+    Spares currently running sessions and all live leaves (``rotated_to`` empty/null).
+    Safe to run at server boot and during session list normalization.
+    """
+    if srv is None or bool(getattr(srv, "DEMO_MODE", False)):
+        return {"ok": True, "archived_count": 0, "archived_ids": [], "skipped_running": []}
+    if sessions is not None:
+        session_list = list(sessions)
+    else:
+        try:
+            session_list = list(srv._list_sessions(use_cache=False))
+        except TypeError:
+            session_list = list(srv._list_sessions())
+        except Exception:
+            return {"ok": False, "archived_count": 0, "archived_ids": [], "skipped_running": []}
+
+    to_archive = []
+    skipped_running = []
+    for session in session_list:
+        if not isinstance(session, dict):
+            continue
+        rotated_to = str(session.get("rotated_to") or "").strip()
+        if not rotated_to:
+            continue
+        sid = str(session.get("id") or "").strip()
+        if not sid:
+            continue
+        status = str(session.get("status") or "").strip().lower()
+        busy = False
+        try:
+            warm_pool = getattr(srv, "_WARM_POOL", None)
+            if warm_pool is not None and warm_pool.is_busy(sid):
+                busy = True
+        except Exception:
+            busy = False
+        if status == "running" or busy:
+            skipped_running.append(sid)
+            continue
+        to_archive.append(sid)
+        for alias in (session.get("alias_ids") or ()):
+            if isinstance(alias, str) and alias.strip():
+                to_archive.append(alias.strip())
+
+    newly_archived = _ensure_ids_archived(srv, to_archive, publish_sse=publish_sse)
+    return {
+        "ok": True,
+        "archived_count": len(newly_archived),
+        "archived_ids": newly_archived,
+        "skipped_running": skipped_running,
+    }
+
+
+def _leaf_id_keys(sid):
+    raw = str(sid or "").strip()
+    if not raw:
+        return set()
+    keys = {raw}
+    if raw.startswith("harness:"):
+        bare = raw.split(":", 1)[1].strip()
+        if bare:
+            keys.add(bare)
+    elif ":" not in raw:
+        keys.add("harness:%s" % raw)
+    return keys
+
+
+def _extract_rotation_record(record):
+    """Return ``(exists, rotated_to, reason_code, reason_text)`` from a lookup result."""
+    if record is None:
+        return False, None, None, None
+    if isinstance(record, str):
+        nxt = record.strip() or None
+        return True, nxt, None, None
+    if isinstance(record, dict):
+        nxt = str(record.get("rotated_to") or "").strip() or None
+        r_code = str(record.get("rotation_reason") or "").strip() or None
+        r_text = str(record.get("rotation_reason_text") or "").strip() or None
+        return True, nxt, r_code, r_text
+    return False, None, None, None
+
+
+def resolve_live_shift_leaf(session_id, lookup_fn=None, *, max_hops=16, srv=None):
+    """Walk ``rotated_to`` pointers safely from ``session_id`` to the live terminal leaf.
+
+    Guards against self-loops, multi-node cycles, missing targets, and chains deeper
+    than ``max_hops``. When ``lookup_fn`` is omitted and ``srv`` is provided, reads
+    harness ``.meta.json`` files on disk via ``srv._find_harness_files``.
+
+    Returns a dict with:
+    ``start_id``, ``target_id``, ``immediate_rotated_to``, ``hops``, ``rotated``,
+    ``is_live``, ``cycle_detected``, ``missing_target``, ``missing_target_id``,
+    ``truncated``, ``chain``, ``reason_code``, ``reason_text``.
+    """
+    start_id = str(session_id or "").strip()
+    empty = {
+        "start_id": start_id,
+        "target_id": start_id,
+        "immediate_rotated_to": None,
+        "hops": 0,
+        "rotated": False,
+        "is_live": False,
+        "cycle_detected": False,
+        "missing_target": False,
+        "missing_target_id": None,
+        "truncated": False,
+        "chain": [start_id] if start_id else [],
+        "reason_code": None,
+        "reason_text": None,
+    }
+    if not start_id:
+        return empty
+
+    prefer_harness_prefix = start_id.startswith("harness:")
+    using_srv_lookup = lookup_fn is None
+
+    if lookup_fn is None:
+        if srv is None:
+            return empty
+
+        def _srv_lookup(sid):
+            raw = str(sid or "").strip()
+            if not raw:
+                return None
+            if ":" in raw:
+                src, key = raw.split(":", 1)
+                if src.strip().lower() != "harness":
+                    return None
+                run_key = key.strip()
+            else:
+                run_key = raw
+            if not run_key:
+                return None
+            try:
+                meta_path, _events = srv._find_harness_files(run_key)
+                if not pathlib.Path(meta_path).is_file():
+                    return None
+                loaded = _read_meta_json(meta_path)
+                return loaded if loaded else None
+            except Exception:
+                return None
+
+        resolver = _srv_lookup
+    else:
+        resolver = lookup_fn
+
+    def _call_lookup(sid):
+        res = resolver(sid)
+        if res is not None:
+            return res
+        if sid.startswith("harness:"):
+            bare = sid.split(":", 1)[1].strip()
+            if bare:
+                return resolver(bare)
+        elif ":" not in sid:
+            return resolver("harness:%s" % sid)
+        return None
+
+    def _normalize_step_id(nxt_raw):
+        nxt = str(nxt_raw or "").strip()
+        if not nxt:
+            return ""
+        if using_srv_lookup:
+            if prefer_harness_prefix and ":" not in nxt:
+                return "harness:%s" % nxt
+            if not prefer_harness_prefix and nxt.startswith("harness:"):
+                return nxt.split(":", 1)[1].strip()
+        return nxt
+
+    try:
+        hop_limit = max(0, int(max_hops))
+    except (TypeError, ValueError):
+        hop_limit = 16
+
+    start_exists, immediate_raw, r_code, r_text = _extract_rotation_record(_call_lookup(start_id))
+    if not start_exists:
+        empty["missing_target"] = True
+        empty["missing_target_id"] = start_id
+        return empty
+
+    immediate_rotated_to = str(immediate_raw or "").strip() or None
+    if not immediate_rotated_to:
+        return {
+            "start_id": start_id,
+            "target_id": start_id,
+            "immediate_rotated_to": None,
+            "hops": 0,
+            "rotated": False,
+            "is_live": True,
+            "cycle_detected": False,
+            "missing_target": False,
+            "missing_target_id": None,
+            "truncated": False,
+            "chain": [start_id],
+            "reason_code": r_code,
+            "reason_text": r_text,
+        }
+
+    current = start_id
+    current_nxt = _normalize_step_id(immediate_rotated_to)
+    chain = [start_id]
+    visited = _leaf_id_keys(start_id)
+    hops = 0
+    cycle_detected = False
+    missing_target = False
+    missing_target_id = None
+    truncated = False
+    reason_code = r_code
+    reason_text = r_text
+
+    while current_nxt:
+        if hops >= hop_limit:
+            truncated = True
+            break
+        nxt_keys = _leaf_id_keys(current_nxt)
+        if nxt_keys & visited:
+            cycle_detected = True
+            break
+        nxt_exists, nxt_of_nxt, nxt_rc, nxt_rt = _extract_rotation_record(_call_lookup(current_nxt))
+        if not nxt_exists:
+            missing_target = True
+            missing_target_id = current_nxt
+            break
+        current = current_nxt
+        hops += 1
+        chain.append(current)
+        visited.update(nxt_keys)
+        if nxt_rc:
+            reason_code = nxt_rc
+        if nxt_rt:
+            reason_text = nxt_rt
+        current_nxt = _normalize_step_id(nxt_of_nxt) if nxt_of_nxt else ""
+
+    is_live = not (cycle_detected or missing_target or truncated) and not current_nxt
+    return {
+        "start_id": start_id,
+        "target_id": current,
+        "immediate_rotated_to": immediate_rotated_to,
+        "hops": hops,
+        "rotated": True,
+        "is_live": is_live,
+        "cycle_detected": cycle_detected,
+        "missing_target": missing_target,
+        "missing_target_id": missing_target_id,
+        "truncated": truncated,
+        "chain": chain,
+        "reason_code": reason_code,
+        "reason_text": reason_text,
+    }
+
+
+def resolve_active_shift_target(run_id, *, srv, max_hops=16):
     """Follow a ``rotated_to`` chain from ``run_id``.
 
     Returns ``(target_run_id, reason_code, reason_text)``; for a thread that was
@@ -1491,35 +1818,23 @@ def resolve_active_shift_target(run_id, *, srv, max_hops=5):
     current = str(run_id or "").strip()
     if not current:
         return current, None, None
-    reason_code = None
-    reason_text = None
-    visited = {current}
-    for _ in range(max(0, int(max_hops))):
-        meta_path, _events = srv._find_harness_files(current)
-        meta = _read_meta_json(meta_path)
-        nxt = str(meta.get("rotated_to") or "").strip()
-        if not nxt:
-            break
-        next_run = nxt.split(":", 1)[1] if nxt.startswith("harness:") else nxt
-        if not next_run or next_run == current:
-            break
-        if next_run in visited:
-            break
-        reason_code = str(meta.get("rotation_reason") or reason_code or "").strip() or reason_code
-        reason_text = str(meta.get("rotation_reason_text") or reason_text or "").strip() or reason_text
-        visited.add(next_run)
-        current = next_run
-    if current == str(run_id or "").strip():
+    leaf = resolve_live_shift_leaf(current, srv=srv, max_hops=max_hops)
+    target = str(leaf.get("target_id") or current).strip()
+    if target.startswith("harness:"):
+        target = target.split(":", 1)[1]
+    if target == current:
         return current, None, None
-    return current, reason_code, reason_text
+    return target, leaf.get("reason_code"), leaf.get("reason_text")
 
 
-def prepare_reply_rotation(run_id, *, srv, cfg=None):
+def prepare_reply_rotation(run_id, *, srv, cfg=None, allow_already_rotated=False):
     """Decide, before dispatch, whether a reply should land on a newer shift.
 
-    Returns ``(target_run_id, rotation_info_or_None)``. ``rotation_info`` carries
-    the ``rotated_from`` / ``rotated_to`` / ``rotation_reason`` fields the reply
-    endpoint reports back and the prompt builder uses to switch wording.
+    Returns ``(target_run_id, rotation_info_or_None)``. When ``run_id`` already
+    has ``rotated_to`` set and ``allow_already_rotated`` is False (default),
+    returns ``(run_id, {"already_rotated": True, ...})`` so callers reject with
+    HTTP 409 instead of waking a superseded shift. When ``allow_already_rotated``
+    is True and the chain resolves to a live leaf, redirects to that live leaf.
     """
     if srv is None:
         return run_id, None
@@ -1537,12 +1852,28 @@ def prepare_reply_rotation(run_id, *, srv, cfg=None):
         if not raw_meta:
             return run_id, None
 
-        if str(raw_meta.get("rotated_to") or "").strip():
-            target_run_id, r_code, r_text = resolve_active_shift_target(key, srv=srv)
-            return target_run_id, {
-                "rotated_from": "harness:%s" % key,
-                "rotated_to": "harness:%s" % target_run_id,
-                "rotation_reason": r_text or r_code or "Rotated to fresh shift",
+        immediate = str(raw_meta.get("rotated_to") or "").strip()
+        if immediate:
+            leaf = resolve_live_shift_leaf("harness:%s" % key, srv=srv)
+            live_target_id = leaf["target_id"] if leaf.get("is_live") else None
+            if allow_already_rotated and live_target_id and live_target_id != ("harness:%s" % key):
+                target_run_id = (
+                    live_target_id.split(":", 1)[1]
+                    if live_target_id.startswith("harness:")
+                    else live_target_id
+                )
+                return target_run_id, {
+                    "rotated_from": "harness:%s" % key,
+                    "rotated_to": live_target_id,
+                    "rotation_reason": leaf.get("reason_text") or leaf.get("reason_code") or "Rotated to fresh shift",
+                }
+            return run_id, {
+                "already_rotated": True,
+                "rotated_to": immediate,
+                "live_target_id": live_target_id,
+                "hops": int(leaf.get("hops") or 0),
+                "reason_code": leaf.get("reason_code"),
+                "reason_text": leaf.get("reason_text"),
             }
 
         try:
@@ -1699,7 +2030,9 @@ __all__ = [
     "inject_session_start_context",
     "update_alpha_roster_thread_link",
     "rotate_harness_thread",
+    "resolve_live_shift_leaf",
     "resolve_active_shift_target",
+    "sweep_archive_rotated_shifts",
     "prepare_reply_rotation",
     "maybe_post_turn_auto_rotate",
 ]

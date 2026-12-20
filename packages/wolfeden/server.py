@@ -462,10 +462,21 @@ def _find_live_project_lead_seat(proj, *, pack_id=None):
         archived_ids = set(_clean_archived_ids(_read_wolfeden_config().get("archived_ids")))
     except (OSError, ValueError):
         archived_ids = set()
-    for s in _list_sessions():
+    session_list = _list_sessions()
+    by_id = {str(s.get("id") or "").strip(): s for s in session_list if isinstance(s, dict) and s.get("id")}
+    resolved_tid = existing_tid
+    if existing_tid in by_id and str(by_id[existing_tid].get("rotated_to") or "").strip():
+        leaf = _thread_rotation.resolve_live_shift_leaf(
+            existing_tid, lookup_fn=lambda sid: by_id.get(sid), max_hops=16
+        )
+        if leaf.get("is_live") and leaf.get("target_id"):
+            resolved_tid = leaf["target_id"]
+    for s in session_list:
         sid = str(s.get("id") or "").strip()
         aliases = [str(a).strip() for a in (s.get("alias_ids") or ()) if a]
-        if sid != existing_tid and existing_tid not in aliases:
+        if sid != resolved_tid and resolved_tid not in aliases:
+            continue
+        if str(s.get("rotated_to") or "").strip():
             continue
         if s.get("archived") or sid in archived_ids or any(a in archived_ids for a in aliases):
             continue
@@ -759,10 +770,20 @@ def _find_live_den_lead_seat(den_lead=None, *, sessions=None):
     except (OSError, ValueError):
         archived_ids = set()
     session_list = _list_sessions() if sessions is None else sessions
+    by_id = {str(s.get("id") or "").strip(): s for s in session_list if isinstance(s, dict) and s.get("id")}
+    resolved_tid = existing_tid
+    if existing_tid in by_id and str(by_id[existing_tid].get("rotated_to") or "").strip():
+        leaf = _thread_rotation.resolve_live_shift_leaf(
+            existing_tid, lookup_fn=lambda sid: by_id.get(sid), max_hops=16
+        )
+        if leaf.get("is_live") and leaf.get("target_id"):
+            resolved_tid = leaf["target_id"]
     for s in session_list:
         sid = str(s.get("id") or "").strip()
         aliases = [str(a).strip() for a in (s.get("alias_ids") or ()) if a]
-        if sid != existing_tid and existing_tid not in aliases:
+        if sid != resolved_tid and resolved_tid not in aliases:
+            continue
+        if str(s.get("rotated_to") or "").strip():
             continue
         if s.get("archived") or sid in archived_ids or any(a in archived_ids for a in aliases):
             continue
@@ -861,6 +882,94 @@ def _boot_den_lead_seat(den_lead, *, prompt_text="", payload=None):
     }
 
 
+def _get_session_rotated_to(source, key, meta=None):
+    """Return non-empty ``rotated_to`` target for a session (checking meta, disk, and cache)."""
+    if isinstance(meta, dict):
+        direct = str(meta.get("rotated_to") or "").strip()
+        if direct:
+            return direct
+    if source == "harness" and key:
+        try:
+            mp, _ = _find_harness_files(key)
+            if pathlib.Path(mp).is_file():
+                loaded = json.loads(pathlib.Path(mp).read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    disk_rot = str(loaded.get("rotated_to") or "").strip()
+                    if disk_rot:
+                        return disk_rot
+        except (OSError, ValueError):
+            pass
+    canonical_id = str((meta or {}).get("id") or ("%s:%s" % (source, key))).strip()
+    if canonical_id:
+        try:
+            with _SESSIONS_CACHE_LOCK:
+                cached_rows = _SESSIONS_CACHE.get("data")
+            if isinstance(cached_rows, list):
+                for row in cached_rows:
+                    if isinstance(row, dict) and str(row.get("id") or "").strip() == canonical_id:
+                        cached_rot = str(row.get("rotated_to") or "").strip()
+                        if cached_rot:
+                            return cached_rot
+                        break
+        except Exception:
+            pass
+    return ""
+
+
+def _resolve_live_shift_leaf_for_session(session_id, *, initial_meta=None, sessions=None, max_hops=16):
+    """Resolve ``session_id`` through any ``rotated_to`` chain across harness disk + session store."""
+    start_id = str(session_id or "").strip()
+    by_id = {}
+    if sessions is not None:
+        for s in sessions:
+            if isinstance(s, dict) and s.get("id"):
+                by_id[str(s["id"]).strip()] = s
+    else:
+        try:
+            with _SESSIONS_CACHE_LOCK:
+                cached_rows = _SESSIONS_CACHE.get("data")
+            if isinstance(cached_rows, list):
+                for s in cached_rows:
+                    if isinstance(s, dict) and s.get("id"):
+                        by_id[str(s["id"]).strip()] = s
+        except Exception:
+            pass
+
+    start_keys = _thread_rotation._leaf_id_keys(start_id)
+
+    def _lookup(sid):
+        cand = str(sid or "").strip()
+        if not cand:
+            return None
+        if isinstance(initial_meta, dict) and cand in start_keys:
+            if str(initial_meta.get("rotated_to") or "").strip():
+                return initial_meta
+        # Authoritative harness meta on disk first so stale cache entries never win.
+        run_key = ""
+        if cand.startswith("harness:"):
+            run_key = cand.split(":", 1)[1].strip()
+        elif ":" not in cand:
+            run_key = cand
+        if run_key:
+            try:
+                mp, _ = _find_harness_files(run_key)
+                if pathlib.Path(mp).is_file():
+                    loaded = json.loads(pathlib.Path(mp).read_text(encoding="utf-8"))
+                    if isinstance(loaded, dict):
+                        return loaded
+            except (OSError, ValueError):
+                pass
+        if cand in by_id:
+            return by_id[cand]
+        if ":" not in cand and ("harness:%s" % cand) in by_id:
+            return by_id["harness:%s" % cand]
+        if isinstance(initial_meta, dict) and cand in start_keys:
+            return initial_meta
+        return None
+
+    return _thread_rotation.resolve_live_shift_leaf(start_id, lookup_fn=_lookup, max_hops=max_hops)
+
+
 def _deliver_bridge_message_to_thread(thread_id, message_text, *, is_bridge_reply=False):
     """Deliver one bridge envelope into a live thread. Returns ``(ok, error_text)``.
 
@@ -876,6 +985,27 @@ def _deliver_bridge_message_to_thread(thread_id, message_text, *, is_bridge_repl
         meta, _items, _total = _session_items(source, key, 0)
     except LookupError:
         return False, "session not found"
+    # Transparently redirect rotated shifts to their live terminal leaf so cross-project
+    # bridge dispatches/replies never wake a superseded zombie shift.
+    immediate_rot = _get_session_rotated_to(source, key, meta)
+    if immediate_rot:
+        canonical_tid = str(meta.get("id") or ("%s:%s" % (source, key))).strip()
+        leaf = _resolve_live_shift_leaf_for_session(canonical_tid, initial_meta=meta)
+        live_tid = str(leaf.get("target_id") or "").strip() if leaf.get("is_live") else ""
+        if not live_tid or live_tid == canonical_tid:
+            return False, "rotated shift target is unavailable"
+        try:
+            source, key = _decode_session_id(live_tid)
+        except ValueError:
+            return False, "invalid rotated target thread_id"
+        if source == "antigravity":
+            return False, "antigravity IDE transcripts are read-only"
+        try:
+            meta, _items, _total = _session_items(source, key, 0)
+        except LookupError:
+            return False, "rotated target session not found"
+        if _get_session_rotated_to(source, key, meta):
+            return False, "rotated shift target is not live"
     cwd = str(meta.get("cwd") or "").strip()
     if not cwd or not pathlib.Path(cwd).is_dir():
         return False, "working directory no longer exists"
@@ -4476,6 +4606,8 @@ def _is_live_replyable_alpha_session(sess, archived_ids, exclude_ids):
     aliases = [str(a).strip() for a in (sess.get("alias_ids") or ()) if a]
     if any(a in exclude_ids for a in aliases):
         return False
+    if str(sess.get("rotated_to") or "").strip():
+        return False
     if sess.get("archived") or sid in archived_ids or any(a in archived_ids for a in aliases):
         return False
     if str(sess.get("status") or "").lower() in _DEAD_SEAT_STATUSES:
@@ -6599,14 +6731,14 @@ def _enrich_harness_entry(meta, key, events_path=None):
         "has_pending_compaction": has_pending_compaction,
         "shift_number": int(meta_dict.get("shift_number") or 1),
         "rotated_from": meta_dict.get("rotated_from") or None,
-        "rotated_to": meta_dict.get("rotated_to") or None,
+        "rotated_to": (str(meta_dict.get("rotated_to") or "").strip() or None),
         "rotated_at": meta_dict.get("rotated_at") or None,
         "rotation_reason": meta_dict.get("rotation_reason") or None,
         "alpha_id": meta_dict.get("alpha_id") or None,
         "project_id": meta_dict.get("project_id") or None,
         "last_assistant_snippet": snippet,
         "blocker_summary": blocker_summary,
-        "can_reply": bool(cwd and (session_id or status != "running")),
+        "can_reply": bool(cwd and (session_id or status != "running") and not str(meta_dict.get("rotated_to") or "").strip()),
         "can_stop": bool(status == "running"),
     }
     b_src, b_lbl = _session_billing_info(out, meta_dict=meta_dict)
@@ -8647,6 +8779,39 @@ def _list_sessions_uncached():
     with _ALIAS_MAP_LOCK:
         _ALIAS_TO_CANONICAL.clear()
         _ALIAS_TO_CANONICAL.update(alias_map)
+
+    # Annotate live_target_id on rotated shifts and auto-archive any non-running
+    # rotated shift that leaked out of archived_ids so it never resurfaces in the sidebar.
+    by_id_norm = {str(s.get("id") or "").strip(): s for s in sessions if isinstance(s, dict) and s.get("id")}
+    archived_set_norm = set(_clean_archived_ids(cfg.get("archived_ids")))
+    needs_rotated_archive_sweep = False
+    for s in sessions:
+        if not isinstance(s, dict):
+            continue
+        if str(s.get("rotated_to") or "").strip():
+            s["can_reply"] = False
+            sid_norm = str(s.get("id") or "").strip()
+            if sid_norm:
+                leaf_norm = _thread_rotation.resolve_live_shift_leaf(
+                    sid_norm, lookup_fn=lambda k: by_id_norm.get(k), max_hops=16
+                )
+                s["live_target_id"] = leaf_norm["target_id"] if leaf_norm.get("is_live") else None
+                if not DEMO_MODE and str(s.get("status") or "").strip().lower() != "running":
+                    if sid_norm not in archived_set_norm:
+                        needs_rotated_archive_sweep = True
+                    else:
+                        for aid_norm in (s.get("alias_ids") or ()):
+                            aid_s = str(aid_norm or "").strip()
+                            if aid_s and aid_s not in archived_set_norm:
+                                needs_rotated_archive_sweep = True
+                                break
+    if needs_rotated_archive_sweep and not DEMO_MODE:
+        try:
+            _thread_rotation.sweep_archive_rotated_shifts(
+                srv=sys.modules[__name__], sessions=sessions, publish_sse=True
+            )
+        except Exception:
+            pass
 
     return sessions
 
@@ -13172,6 +13337,11 @@ def _session_items(source, key, after):
         b_src, b_lbl = _session_billing_info(meta)
         meta["billing_source"] = b_src
         meta["billing_label"] = b_lbl
+    if str(meta.get("rotated_to") or "").strip():
+        meta["can_reply"] = False
+        canonical_si = str(meta.get("id") or ("%s:%s" % (source, key))).strip()
+        leaf_si = _resolve_live_shift_leaf_for_session(canonical_si, initial_meta=meta)
+        meta["live_target_id"] = leaf_si["target_id"] if leaf_si.get("is_live") else None
     _attach_plan_quota_stats(meta, sg=sg, cfg=cfg)
 
     parent_agent_name = _resolve_parent_sender_name(meta, _SESSION_NAME_MAP)
@@ -16311,6 +16481,28 @@ def _deliver_parent_callback_to_thread(parent_id, message_text, *, sender="beta_
             break
     if meta is None:
         return False, "parent_missing"
+    if str(meta.get("rotated_to") or "").strip():
+        leaf_cb = _resolve_live_shift_leaf_for_session(
+            str(meta.get("id") or parent_id).strip(), initial_meta=meta, sessions=sessions
+        )
+        live_pid = str(leaf_cb.get("target_id") or "").strip() if leaf_cb.get("is_live") else ""
+        if not live_pid or live_pid == str(meta.get("id") or parent_id).strip():
+            return False, "parent_rotated_no_live_target"
+        parent_id = live_pid
+        source, key = _decode_session_id(parent_id)
+        if not source or not key:
+            return False, "bad_session_id"
+        if str(source).strip().lower() == "antigravity":
+            return False, "parent_read_only"
+        meta = None
+        for s in sessions or ():
+            if str(s.get("id") or "").strip() == parent_id:
+                meta = s
+                break
+        if meta is None:
+            return False, "parent_missing"
+        if str(meta.get("rotated_to") or "").strip():
+            return False, "parent_rotated_no_live_target"
     cwd = str(meta.get("cwd") or "").strip()
     if not cwd or not pathlib.Path(cwd).is_dir():
         return False, "parent_cwd_missing"
@@ -16494,6 +16686,18 @@ def _enqueue_parent_callback(parent_id, item, *, attempt_drain=True):
     pid = str(parent_id or "").strip()
     if not pid or not isinstance(item, dict):
         return {"queued": 0, "drained": 0, "reason": "bad_args"}
+    try:
+        src_cb, key_cb = _decode_session_id(pid)
+        if _get_session_rotated_to(src_cb, key_cb):
+            leaf_enq = _resolve_live_shift_leaf_for_session(pid)
+            live_enq = str(leaf_enq.get("target_id") or "").strip() if leaf_enq.get("is_live") else ""
+            if not live_enq or live_enq == pid:
+                return {"queued": 0, "drained": 0, "reason": "parent_rotated_no_live_target"}
+            pid = live_enq
+            item = dict(item)
+            item["parent_id"] = pid
+    except Exception:
+        pass
     dedup_key = (pid, item.get("child_id"), item.get("turn_seq"), item.get("finished_at"))
     with _PARENT_WAKE_LOCK:
         if dedup_key in _PARENT_WAKE_QUEUED_KEYS:
@@ -23359,6 +23563,11 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if raw_allow_mention is not None and not isinstance(raw_allow_mention, bool):
             self._json(400, {"error": "allow_mention_consult must be a boolean"})
             return
+        raw_follow_rotation = payload.get("follow_rotation")
+        if raw_follow_rotation is not None and not isinstance(raw_follow_rotation, bool):
+            self._json(400, {"error": "follow_rotation must be a boolean"})
+            return
+        follow_rotation = bool(raw_follow_rotation)
         raw_notify_target = payload.get("notify_target_thread_id")
         notify_target_id = ""
         if raw_notify_target is not None:
@@ -23412,6 +23621,93 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     "code": "cross_project_denied",
                 })
                 return
+        explicit_rot_info = None
+        immediate_rotated_to = _get_session_rotated_to(source, key, meta)
+        if immediate_rotated_to:
+            canonical_req_id = str(meta.get("id") or ("%s:%s" % (source, key))).strip()
+            leaf_rep = _resolve_live_shift_leaf_for_session(canonical_req_id, initial_meta=meta)
+            live_target_id = leaf_rep["target_id"] if leaf_rep.get("is_live") else None
+            if not follow_rotation:
+                self._json(409, {
+                    "ok": False,
+                    "error": "This shift has rotated to a newer thread.",
+                    "code": "shift_rotated",
+                    "rotated_to": immediate_rotated_to,
+                    "live_target_id": live_target_id,
+                    "hops": int(leaf_rep.get("hops") or 0),
+                })
+                return
+            if not live_target_id or live_target_id == canonical_req_id:
+                self._json(409, {
+                    "ok": False,
+                    "error": "This shift has rotated, but no live target thread is available.",
+                    "code": "shift_rotated",
+                    "rotated_to": immediate_rotated_to,
+                    "live_target_id": None,
+                    "hops": int(leaf_rep.get("hops") or 0),
+                })
+                return
+            try:
+                source, key = _decode_session_id(live_target_id)
+            except ValueError:
+                self._json(409, {
+                    "ok": False,
+                    "error": "This shift has rotated, but the target thread id is invalid.",
+                    "code": "shift_rotated",
+                    "rotated_to": immediate_rotated_to,
+                    "live_target_id": None,
+                    "hops": int(leaf_rep.get("hops") or 0),
+                })
+                return
+            if source == "antigravity":
+                self._json(409, {
+                    "error": "Antigravity IDE transcripts are read-only here; reply directly in Antigravity IDE or start a new Neon thread via + New Agent."
+                })
+                return
+            try:
+                meta, _items, _total = _session_items(source, key, 0)
+            except LookupError:
+                self._json(409, {
+                    "ok": False,
+                    "error": "This shift has rotated, but the live target thread could not be found.",
+                    "code": "shift_rotated",
+                    "rotated_to": immediate_rotated_to,
+                    "live_target_id": None,
+                    "hops": int(leaf_rep.get("hops") or 0),
+                })
+                return
+            if _get_session_rotated_to(source, key, meta):
+                self._json(409, {
+                    "ok": False,
+                    "error": "This shift has rotated to a newer thread.",
+                    "code": "shift_rotated",
+                    "rotated_to": immediate_rotated_to,
+                    "live_target_id": None,
+                    "hops": int(leaf_rep.get("hops") or 0),
+                })
+                return
+            target_pid = _resolve_session_project_id(meta)
+            if caller["tier"] in ("beta", "pup"):
+                c_pid = caller.get("project_id") or ""
+                if not c_pid or target_pid != c_pid:
+                    self._json(403, {
+                        "error": "cross_project_denied: cannot reply to a thread in another project",
+                        "code": "cross_project_denied",
+                    })
+                    return
+            elif caller["tier"] == "alpha":
+                c_pid_a = str(caller.get("project_id") or "").strip()
+                if (c_pid_a and target_pid != c_pid_a) or (not c_pid_a and target_pid):
+                    self._json(403, {
+                        "error": "cross_project_denied: cannot reply to a thread in another project",
+                        "code": "cross_project_denied",
+                    })
+                    return
+            explicit_rot_info = {
+                "rotated_from": canonical_req_id,
+                "rotated_to": live_target_id,
+                "rotation_reason": leaf_rep.get("reason_text") or leaf_rep.get("reason_code") or "Rotated to fresh shift",
+            }
         den_direct_wake_proj = None
         den_direct_wake_pack_id = ""
         if caller["tier"] == "den_lead" and target_pid:
@@ -23662,12 +23958,49 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 )
 
         if source == "harness":
-            key, rot_info = _thread_rotation.prepare_reply_rotation(key, srv=sys.modules[__name__], cfg=cfg)
+            key, rot_info = _thread_rotation.prepare_reply_rotation(
+                key,
+                srv=sys.modules[__name__],
+                cfg=cfg,
+                allow_already_rotated=follow_rotation,
+            )
+            if rot_info and rot_info.get("already_rotated"):
+                self._json(409, {
+                    "ok": False,
+                    "error": "This shift has rotated to a newer thread.",
+                    "code": "shift_rotated",
+                    "rotated_to": rot_info.get("rotated_to"),
+                    "live_target_id": rot_info.get("live_target_id"),
+                    "hops": int(rot_info.get("hops") or 0),
+                })
+                return
+            if not rot_info and explicit_rot_info:
+                rot_info = explicit_rot_info
+            elif rot_info and explicit_rot_info:
+                rot_info = dict(rot_info)
+                rot_info["rotated_from"] = explicit_rot_info["rotated_from"]
             if rot_info:
                 try:
                     meta, _items, _total = _session_items(source, key, 0)
                     session_id = meta.get("session_id")
                     cwd = req_cwd or meta.get("cwd") or cwd
+                    new_target_pid = _resolve_session_project_id(meta)
+                    if caller["tier"] in ("beta", "pup"):
+                        c_pid_post = caller.get("project_id") or ""
+                        if not c_pid_post or new_target_pid != c_pid_post:
+                            self._json(403, {
+                                "error": "cross_project_denied: cannot reply to a thread in another project",
+                                "code": "cross_project_denied",
+                            })
+                            return
+                    elif caller["tier"] == "alpha":
+                        c_pid_post_a = str(caller.get("project_id") or "").strip()
+                        if (c_pid_post_a and new_target_pid != c_pid_post_a) or (not c_pid_post_a and new_target_pid):
+                            self._json(403, {
+                                "error": "cross_project_denied: cannot reply to a thread in another project",
+                                "code": "cross_project_denied",
+                            })
+                            return
                 except LookupError:
                     pass
             with _meta_lock_for(key):
@@ -25070,6 +25403,10 @@ def main(argv=None):
             EXTRA_RUNS_DIRS.append(p)
     if not DEMO_MODE:
         _council.reconcile_orphaned_councils()
+        try:
+            _thread_rotation.sweep_archive_rotated_shifts(srv=sys.modules[__name__], publish_sse=False)
+        except Exception:
+            pass
         _start_auto_update_thread()
         _start_recall_indexer_thread()
         _start_parent_wake_watcher_thread()

@@ -692,7 +692,18 @@ class ReplyForwardingAndEscalationTests(unittest.TestCase):
                 p.start()
             try:
                 h = _FakeHandler()
-                h._post_reply("harness:shift-a", {"message": "Follow the chain"})
+                # Default direct reply to an already-rotated shift must reject with 409 shift_rotated
+                h._post_reply("harness:shift-a", {"message": "Blocked default reply"})
+                status_rej, body_rej = h.responses[-1]
+                self.assertEqual(status_rej, 409)
+                self.assertFalse(body_rej["ok"])
+                self.assertEqual(body_rej["code"], "shift_rotated")
+                self.assertEqual(body_rej["rotated_to"], "harness:shift-b")
+                self.assertEqual(body_rej["live_target_id"], "harness:shift-c")
+                warm_pool.send_message.assert_not_called()
+
+                # Explicit opt-in follow_rotation=True transparently forwards to the live leaf
+                h._post_reply("harness:shift-a", {"message": "Follow the chain", "follow_rotation": True})
                 status, body = h.responses[-1]
                 self.assertEqual(status, 202)
                 self.assertEqual(body["id"], "harness:shift-c")

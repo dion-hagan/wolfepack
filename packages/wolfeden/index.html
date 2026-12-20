@@ -1690,6 +1690,70 @@ body.light .pq-card-head-sub { color: #475569; }
   flex-wrap: wrap;
 }
 .failover-banner.show { display: flex; }
+.rotated-shift-banner {
+  display: none;
+  padding: 9px 12px;
+  margin-bottom: 8px;
+  border-radius: 9px;
+  background: rgba(232, 156, 82, 0.13);
+  border: 1px solid rgba(232, 156, 82, 0.42);
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 1.4;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.rotated-shift-banner.show { display: flex; }
+.rotated-shift-banner-body {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+.rotated-shift-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: rgba(232, 156, 82, 0.22);
+  color: var(--accent, #e89c52);
+  font-size: 13px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+.rotated-shift-text {
+  min-width: 0;
+  flex: 1;
+}
+.rotated-shift-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.rotated-jump-btn {
+  font-size: 12px;
+  padding: 5px 12px;
+  white-space: nowrap;
+}
+:root[data-theme="light"] .rotated-shift-banner,
+body.theme-light .rotated-shift-banner,
+body.light .rotated-shift-banner {
+  background: rgba(196, 114, 34, 0.10);
+  border-color: rgba(180, 100, 24, 0.36);
+  color: var(--text);
+}
+:root[data-theme="light"] .rotated-shift-icon,
+body.theme-light .rotated-shift-icon,
+body.light .rotated-shift-icon {
+  background: rgba(196, 114, 34, 0.16);
+  color: #9a520c;
+}
 .profile-row-meta { flex: 1; min-width: 0; }
 .profile-row-sub { color: var(--dim); font-size: 11px; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .profile-editor-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin-top: 8px; }
@@ -14092,6 +14156,15 @@ body.light mark.chat-search-hit.is-current {
 
     <div class="composer-wrap" id="composerWrap">
       <div class="composer-inner">
+        <div class="rotated-shift-banner" id="composerRotatedBanner" role="status" aria-live="polite">
+          <div class="rotated-shift-banner-body">
+            <span class="rotated-shift-icon" aria-hidden="true">&#8635;</span>
+            <span class="rotated-shift-text" id="composerRotatedText">This shift rotated to a newer session — replies are disabled to prevent duplicate agents.</span>
+          </div>
+          <div class="rotated-shift-actions">
+            <button class="btn-send rotated-jump-btn" id="composerJumpLiveShiftBtn" type="button">Jump to Live Shift &#8594;</button>
+          </div>
+        </div>
         <div class="failover-banner" id="composerFailoverBanner">
           <div style="min-width:0;flex:1" id="composerFailoverText"></div>
           <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
@@ -17259,6 +17332,9 @@ body.light mark.chat-search-hit.is-current {
     activeFailoverText: document.getElementById("activeFailoverText"),
     jumpFailoverThreadBtn: document.getElementById("jumpFailoverThreadBtn"),
     returnFailoverBtn: document.getElementById("returnFailoverBtn"),
+    composerRotatedBanner: document.getElementById("composerRotatedBanner"),
+    composerRotatedText: document.getElementById("composerRotatedText"),
+    composerJumpLiveShiftBtn: document.getElementById("composerJumpLiveShiftBtn"),
     composerFailoverBanner: document.getElementById("composerFailoverBanner"),
     composerFailoverText: document.getElementById("composerFailoverText"),
     composerJumpFailoverBtn: document.getElementById("composerJumpFailoverBtn"),
@@ -25640,6 +25716,78 @@ body.light mark.chat-search-hit.is-current {
     renderM4Surfaces();
   }
 
+  function resolveLiveShiftTarget(meta) {
+    if (!meta || !meta.rotated_to) return "";
+    const directLeaf = typeof meta.live_target_id === "string" ? meta.live_target_id.trim() : "";
+    if (directLeaf) return directLeaf;
+    const byId = new Map();
+    for (const s of (state.sessions || [])) {
+      if (s && s.id) byId.set(String(s.id).trim(), s);
+    }
+    const visited = new Set();
+    if (meta.id) visited.add(String(meta.id).trim());
+    let cur = String(meta.rotated_to || "").trim();
+    for (let hops = 0; hops < 16 && cur; hops++) {
+      if (visited.has(cur)) break;
+      visited.add(cur);
+      const nextSess = byId.get(cur);
+      if (!nextSess) break;
+      const nextLeaf = typeof nextSess.live_target_id === "string" ? nextSess.live_target_id.trim() : "";
+      if (nextLeaf && !visited.has(nextLeaf)) return nextLeaf;
+      const nxt = String(nextSess.rotated_to || "").trim();
+      if (!nxt) break;
+      if (visited.has(nxt)) break;
+      cur = nxt;
+    }
+    return cur;
+  }
+
+  const ROTATED_SHIFT_BANNER_TEXT = "This shift rotated to a newer session — replies are disabled to prevent duplicate agents.";
+
+  function syncComposerRotatedBanner(meta) {
+    if (!el.composerRotatedBanner) return;
+    if (!meta || !meta.rotated_to || state.view !== "threads" || state.activeCouncilId) {
+      el.composerRotatedBanner.classList.remove("show");
+      if (el.composerJumpLiveShiftBtn) {
+        el.composerJumpLiveShiftBtn.dataset.liveTargetId = "";
+      }
+      return;
+    }
+    const liveId = resolveLiveShiftTarget(meta);
+    if (el.composerRotatedText) {
+      el.composerRotatedText.textContent = ROTATED_SHIFT_BANNER_TEXT;
+    }
+    if (el.composerJumpLiveShiftBtn) {
+      if (liveId) {
+        el.composerJumpLiveShiftBtn.style.display = "inline-flex";
+        el.composerJumpLiveShiftBtn.disabled = false;
+        el.composerJumpLiveShiftBtn.dataset.liveTargetId = liveId;
+      } else {
+        el.composerJumpLiveShiftBtn.style.display = "none";
+        el.composerJumpLiveShiftBtn.dataset.liveTargetId = "";
+      }
+    }
+    el.composerRotatedBanner.classList.add("show");
+  }
+
+  async function jumpToLiveShift(targetId, preservedDraft) {
+    const tid = String(targetId || "").trim();
+    if (!tid) return;
+    const draft = typeof preservedDraft === "string"
+      ? preservedDraft
+      : (el.replyInput ? String(el.replyInput.value || "") : "");
+    const known = (state.sessions || []).some(function (s) { return s && s.id === tid; });
+    if (!known) {
+      try { await fetchSessions(); } catch (_) {}
+    }
+    switchView("threads");
+    await selectSession(tid);
+    if (el.replyInput && draft) {
+      el.replyInput.value = draft;
+      el.replyInput.focus();
+    }
+  }
+
   function syncComposerFailoverBanner(meta) {
     if (!el.composerFailoverBanner) return;
     const fp = (state.packProfiles && state.packProfiles.failover_policy) || (state.spendGuard && state.spendGuard.failover_policy) || null;
@@ -26062,11 +26210,13 @@ body.light mark.chat-search-hit.is-current {
       closeAllSlimPopovers();
       el.threadHeader.style.display = "none";
       if (el.threadRoutingBanner) el.threadRoutingBanner.classList.remove("show");
+      syncComposerRotatedBanner(null);
       syncComposerFailoverBanner(null);
       renderApprovalBanner(null);
       updateHeaderTokRate(null);
       return;
     }
+    syncComposerRotatedBanner(meta);
     syncComposerFailoverBanner(meta);
     renderApprovalBanner(meta);
     el.threadHeader.style.display = "flex";
@@ -26349,10 +26499,11 @@ body.light mark.chat-search-hit.is-current {
     }
 
     const busy = status === "running" || state.replyInFlight;
-    const canReply = Boolean(meta.can_reply);
+    const isRotatedShift = Boolean(meta.rotated_to);
+    const canReply = Boolean(meta.can_reply) && !isRotatedShift;
     el.replyInput.disabled = !canReply;
     el.replySend.disabled = !canReply;
-    if (composerBridge.active) {
+    if (composerBridge.active && !isRotatedShift) {
       // Bridge strip owns the composer right now — keep it usable regardless of thread state.
       el.replyInput.disabled = false;
       el.replySend.disabled = false;
@@ -26372,11 +26523,14 @@ body.light mark.chat-search-hit.is-current {
       isStreaming: busy,
       canStop: Boolean(status === "running" && meta.can_stop),
       canReply: canReply,
-      bridgeActive: Boolean(composerBridge.active),
+      bridgeActive: Boolean(composerBridge.active) && !isRotatedShift,
       bridgeMode: composerBridge.mode,
       stopInFlight: Boolean(state.stopInFlight),
     });
-    if (!canReply) {
+    if (isRotatedShift) {
+      el.replyInput.placeholder = "This shift rotated to a newer session — jump to the live shift to reply.";
+      el.composerStatus.textContent = "Rotated shift (read-only)";
+    } else if (!canReply) {
       if (meta.source === "antigravity") {
         el.replyInput.placeholder = "Live Antigravity IDE transcript (read-only) — reply in Antigravity IDE or spawn a Neon agent via + New Agent.";
         el.composerStatus.textContent = "Read-only IDE transcript";
@@ -32210,6 +32364,27 @@ body.light mark.chat-search-hit.is-current {
       });
       const data = await res.json().catch(function () { return {}; });
       if (!res.ok) {
+        if (res.status === 409 && data && data.code === "shift_rotated") {
+          const liveTarget = String(data.live_target_id || data.rotated_to || "").trim();
+          if (liveTarget && liveTarget !== sessionId) {
+            const liveKey = "session:" + liveTarget;
+            const liveQueue = Array.isArray(state.messageQueues[liveKey]) ? state.messageQueues[liveKey].slice() : [];
+            liveQueue.unshift(item);
+            state.messageQueues[liveKey] = liveQueue;
+            saveMessageQueues();
+            renderQueuedMessagesBar();
+            renderSidebar();
+            showRotationToast(
+              "Queued reply moved to the live shift after rotation.",
+              liveTarget
+            );
+            if (activeTarget) {
+              state.replyInFlight = false;
+              await jumpToLiveShift(liveTarget);
+            }
+            return true;
+          }
+        }
         if (activeTarget) {
           el.replyError.textContent = data.error || ("Failed to send queued reply (HTTP " + res.status + ")");
           el.replyError.classList.add("show");
@@ -32408,6 +32583,15 @@ body.light mark.chat-search-hit.is-current {
     const attLines = hasOverride ? [] : state.attachments.map(function (a) { return "[Attached image: " + a.path + "]"; });
     const msg = attLines.length ? (attLines.join("\n") + (rawMsg ? "\n\n" + rawMsg : "")) : rawMsg;
     if (!msg || !state.activeId) return "error";
+    if (state.activeMeta && state.activeMeta.rotated_to) {
+      syncComposerRotatedBanner(state.activeMeta);
+      const liveTargetLocal = resolveLiveShiftTarget(state.activeMeta);
+      showRotationToast(
+        "This shift rotated to a newer session — replies are disabled here.",
+        liveTargetLocal || undefined
+      );
+      return "rotated";
+    }
     if (chatChromeAutoHide) chatChromeAutoHide.reveal("message-submit");
     if (forceApi !== true && confirmApiFallback !== true && (isCurrentTargetBusy() || state.replyInFlight)) {
       return enqueueActiveMessage(hasOverride ? rawMsg : undefined) ? "queued" : "error";
@@ -32439,6 +32623,34 @@ body.light mark.chat-search-hit.is-current {
       });
       const data = await res.json().catch(function () { return {}; });
       if (!res.ok) {
+        if (res.status === 409 && data && data.code === "shift_rotated") {
+          const liveTarget = String(data.live_target_id || data.rotated_to || "").trim();
+          const preservedDraft = hasOverride ? rawMsg : (el.replyInput ? el.replyInput.value : "");
+          if (state.activeMeta && state.activeMeta.id === state.activeId) {
+            state.activeMeta.rotated_to = data.rotated_to || liveTarget || state.activeMeta.rotated_to;
+            if (liveTarget) state.activeMeta.live_target_id = liveTarget;
+            state.activeMeta.can_reply = false;
+          }
+          syncComposerRotatedBanner(state.activeMeta);
+          const parts = ['<span>' + esc(data.error || "This shift has rotated to a newer thread.") + '</span>'];
+          if (liveTarget) {
+            parts.push(' <button class="btn-send" type="button" data-jump-live-shift="' + esc(liveTarget) + '" style="font-size:11px;padding:3px 10px;margin-left:8px">Jump to Live Shift &#8594;</button>');
+          }
+          el.replyError.innerHTML = parts.join("");
+          el.replyError.classList.add("show");
+          showRotationToast(
+            liveTarget
+              ? "This shift rotated to a newer session — jumping to live shift (draft preserved)."
+              : "This shift rotated to a newer session — replies are disabled here.",
+            liveTarget || undefined
+          );
+          state.replyInFlight = false;
+          if (liveTarget) {
+            await jumpToLiveShift(liveTarget, preservedDraft);
+          }
+          outcome = "rotated";
+          return outcome;
+        }
         if (res.status === 409 && data && data.code === "API_FALLBACK_CONFIRM_REQUIRED") {
           openApiFallbackModal(data.preflight, data.error, function () {
             sendReply(forceApi === true, true, hasOverride ? rawMsg : undefined);
@@ -32501,6 +32713,11 @@ body.light mark.chat-search-hit.is-current {
   }
   if (el.replyError) {
     el.replyError.addEventListener("click", function (ev) {
+      const jumpLiveBtn = ev.target.closest("[data-jump-live-shift]");
+      if (jumpLiveBtn && jumpLiveBtn.dataset.jumpLiveShift) {
+        jumpToLiveShift(jumpLiveBtn.dataset.jumpLiveShift);
+        return;
+      }
       const openBtn = ev.target.closest("[data-open-failover-id]");
       if (openBtn && openBtn.dataset.openFailoverId) {
         selectSession(openBtn.dataset.openFailoverId);
@@ -37738,6 +37955,13 @@ body.light mark.chat-search-hit.is-current {
     }
     if (el.jumpFailoverThreadBtn) el.jumpFailoverThreadBtn.addEventListener("click", function () { openActiveFailoverTakeover(el.jumpFailoverThreadBtn); });
     if (el.composerJumpFailoverBtn) el.composerJumpFailoverBtn.addEventListener("click", function () { openActiveFailoverTakeover(el.composerJumpFailoverBtn); });
+    if (el.composerJumpLiveShiftBtn) {
+      el.composerJumpLiveShiftBtn.addEventListener("click", function () {
+        const tid = (el.composerJumpLiveShiftBtn.dataset && el.composerJumpLiveShiftBtn.dataset.liveTargetId)
+          || resolveLiveShiftTarget(state.activeMeta);
+        if (tid) jumpToLiveShift(tid);
+      });
+    }
 
     let draggingPackId = null;
     if (el.packProfileList) {
@@ -39472,6 +39696,7 @@ body.light mark.chat-search-hit.is-current {
     if (el.hdrBilling) el.hdrBilling.style.display = "none";
     if (el.hdrMismatch) el.hdrMismatch.style.display = "none";
     if (el.threadRoutingBanner) el.threadRoutingBanner.classList.remove("show");
+    syncComposerRotatedBanner(null);
     renderApprovalBanner(null);
     if (el.replyCwd) {
       el.replyCwd.value = c.cwd || state.defaultCwd || "";
@@ -39648,6 +39873,7 @@ body.light mark.chat-search-hit.is-current {
     if (chatChromeAutoHide) chatChromeAutoHide.reset("council-switch");
     closeAllSlimPopovers();
     closeQuickAddDirBar();
+    syncComposerRotatedBanner(null);
     renderApprovalBanner(null);
     disconnectStream();
     state.activeId = null;
