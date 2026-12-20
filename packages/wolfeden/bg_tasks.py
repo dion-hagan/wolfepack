@@ -34,9 +34,11 @@ DEFAULT_TASKS_LOG_DIR = pathlib.Path.home() / ".claude" / "wolfeden-tasks"
 # older output is evicted and the task's ``truncated`` flag flips to True.
 MAX_RING_BYTES = 256 * 1024
 MAX_RING_LINES = 2000
-# Hard cap on child output bytes written to a single task's on-disk log before
-# the task is marked failed/truncated and its process tree is terminated
+# Hard cap on child output bytes written to a single task's on-disk log
 # (overrideable via WOLFEPACK_BG_TASK_MAX_LOG_BYTES or manager max_log_bytes).
+# Oneshot tasks exceeding the cap are marked failed/truncated and terminated;
+# long-running daemons stop writing to the disk log and continue streaming via
+# the bounded in-memory ring buffer so lifetime logs never kill healthy daemons.
 MAX_LOG_BYTES = 5 * 1024 * 1024
 MIN_LOG_BYTES = 256
 # Terminal tasks beyond this count are pruned oldest-first from memory.
@@ -1185,6 +1187,7 @@ class BackgroundTaskManager:
             "max_log_bytes": task_max_log_bytes,
             "log_bytes_written": 0,
             "log_truncated": False,
+            "log_cap_terminated": False,
             "error": None,
             "ring": _OutputRing(),
             "proc": None,
@@ -1314,16 +1317,28 @@ class BackgroundTaskManager:
         _terminate_process_tree(rec.get("proc"))
 
     def _handle_line(self, rec: dict[str, Any], line: str) -> bool:
-        """Capture one output line; returns True if the runaway log cap tripped."""
+        """Capture one output line; returns True if a runaway oneshot cap tripped."""
         task_id = rec.get("task_id")
         line_bytes = len(line.encode("utf-8", errors="replace"))
         max_log_bytes = int(rec.get("max_log_bytes") or self.max_log_bytes)
+        is_daemon = rec.get("kind") == "daemon"
+        write_to_disk = True
+        daemon_cap_just_hit = False
+        exceeded = False
         with self._lock:
-            if rec.get("log_truncated"):
+            if not is_daemon and rec.get("log_cap_terminated"):
                 return True
             cur_bytes = int(rec.get("log_bytes_written") or 0)
-            if max_log_bytes > 0 and (cur_bytes + line_bytes) > max_log_bytes:
+            if is_daemon:
+                if rec.get("log_truncated"):
+                    write_to_disk = False
+                elif max_log_bytes > 0 and (cur_bytes + line_bytes) > max_log_bytes:
+                    rec["log_truncated"] = True
+                    write_to_disk = False
+                    daemon_cap_just_hit = True
+            elif max_log_bytes > 0 and (cur_bytes + line_bytes) > max_log_bytes:
                 rec["log_truncated"] = True
+                rec["log_cap_terminated"] = True
                 rec["error"] = (
                     "log_output_cap_exceeded: output exceeded %d bytes" % max_log_bytes
                 )
@@ -1334,8 +1349,6 @@ class BackgroundTaskManager:
                     except Exception:
                         pass
                 exceeded = True
-            else:
-                exceeded = False
         if exceeded:
             self._handle_runaway_cap(rec, max_log_bytes)
             return True
@@ -1363,7 +1376,15 @@ class BackgroundTaskManager:
                         rec["ready"] = True
                 except Exception:
                     pass
-        self._write_log(rec, line, count_bytes=True)
+        if daemon_cap_just_hit:
+            notice = (
+                "[wolfeden] daemon log file cap reached (%d bytes) "
+                + chr(0x2014)
+                + " continuing in ring buffer only\n"
+            ) % max_log_bytes
+            self._write_log(rec, notice, count_bytes=False)
+        elif write_to_disk:
+            self._write_log(rec, line, count_bytes=True)
         self._maybe_notify_match(rec, line)
         return False
 
@@ -1401,7 +1422,7 @@ class BackgroundTaskManager:
         exit_code: int | None = None
         try:
             if proc is not None:
-                if rec.get("log_truncated"):
+                if rec.get("log_cap_terminated"):
                     try:
                         exit_code = proc.wait(timeout=5.0)
                     except subprocess.TimeoutExpired:
@@ -1417,7 +1438,7 @@ class BackgroundTaskManager:
         with self._lock:
             rec["exit_code"] = exit_code
             if rec.get("status") == "running":
-                rec["status"] = "failed" if (rec.get("log_truncated") or exit_code != 0) else "done"
+                rec["status"] = "failed" if (rec.get("log_cap_terminated") or exit_code != 0) else "done"
             timer = rec.pop("_timer", None)
             if timer is not None:
                 try:

@@ -287,6 +287,84 @@ class TestBgTasksPyreplAndLogCap(unittest.TestCase):
         proc = mgr._tasks[snap["id"]].get("proc")
         self.assertIsNotNone(proc.poll())
 
+    def test_daemon_exceeding_log_cap_stays_alive_and_bounds_disk_log(self):
+        cap = 2048
+        mgr = self._make_mgr(max_log_bytes=cap)
+        daemon_code = (
+            "import sys, time\n"
+            "for i in range(80):\n"
+            "    sys.stdout.write(f'daemon-line-{i:03d}-' + ('D' * 80) + '\\n')\n"
+            "    sys.stdout.flush()\n"
+            "print('DAEMON-' + 'ALIVE-AFTER-CAP', flush=True)\n"
+            "time.sleep(30)\n"
+        )
+        snap = mgr.start_task(
+            {
+                "command": [sys.executable, "-u", "-c", daemon_code],
+                "cwd": str(self.work_dir),
+                "kind": "daemon",
+                "ready_regex": "DAEMON-ALIVE-AFTER-CAP",
+                "label": "noisy-daemon",
+            },
+            caller=_human(),
+            srv=None,
+        )
+        tid = snap["id"]
+        deadline = time.monotonic() + 8.0
+        state = None
+        while time.monotonic() < deadline:
+            state = mgr.get_task(tid, caller=_human(), srv=None)
+            if state["task"]["ready"]:
+                break
+            time.sleep(0.05)
+
+        self.assertIsNotNone(state)
+        task = state["task"]
+        self.assertTrue(task["ready"], "daemon should keep streaming past cap and match ready_regex")
+        self.assertEqual(task["status"], "running", "daemon must not be terminated by lifetime log cap")
+        self.assertIsNone(task["error"])
+        self.assertTrue(task["log_truncated"])
+        self.assertIn("DAEMON-ALIVE-AFTER-CAP", state["output"])
+        proc = mgr._tasks[tid].get("proc")
+        self.assertIsNotNone(proc)
+        self.assertIsNone(proc.poll(), "daemon process must still be running")
+
+        # Disk log is strictly bounded and carries the daemon-specific notice.
+        log_path = pathlib.Path(task["log_path"])
+        self.assertLess(log_path.stat().st_size, cap + 1024)
+        log_text = log_path.read_text(encoding="utf-8", errors="replace")
+        self.assertIn("[wolfeden] daemon log file cap reached", log_text)
+        self.assertNotIn("DAEMON-ALIVE-AFTER-CAP", log_text)
+
+        # Stopping the daemon transitions cleanly to stopped.
+        stopped = mgr.stop_task(tid, caller=_human(), srv=None)
+        self.assertEqual(stopped["status"], "stopped")
+        self.assertIsNotNone(proc.poll())
+
+    def test_daemon_clean_exit_after_log_cap_settles_as_done(self):
+        cap = 1024
+        mgr = self._make_mgr(max_log_bytes=cap)
+        daemon_code = (
+            "import sys\n"
+            "for i in range(40):\n"
+            "    sys.stdout.write(f'line-{i:03d}-' + ('Z' * 64) + '\\n')\n"
+            "    sys.stdout.flush()\n"
+        )
+        snap = mgr.start_task(
+            {
+                "command": [sys.executable, "-u", "-c", daemon_code],
+                "cwd": str(self.work_dir),
+                "kind": "daemon",
+            },
+            caller=_human(),
+            srv=None,
+        )
+        final = self._wait_terminal(mgr, snap["id"], timeout=8.0)
+        self.assertEqual(final["task"]["status"], "done")
+        self.assertEqual(final["task"]["exit_code"], 0)
+        self.assertTrue(final["task"]["log_truncated"])
+        self.assertIsNone(final["task"]["error"])
+
     # -- 4. Config / env override & validation -------------------------------
 
     def test_env_var_override_and_validation_for_max_log_bytes(self):

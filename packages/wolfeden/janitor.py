@@ -2498,11 +2498,10 @@ def audit_project_initiatives(
         bead = by_id[bid]
         status = str(bead.get("status") or "").strip().lower()
         is_init = bid in initiative_ids
-        parent = direct_parent.get(bid)
         epic_anc = _nearest_initiative_ancestor(bid)
         if epic_anc is not None and epic_anc != bid and epic_anc in children_by_epic:
             children_by_epic[epic_anc].append((bid, bead))
-        if not is_init and status in _ORPHAN_CHECK_STATUSES and not parent and not epic_anc:
+        if not is_init and status in _ORPHAN_CHECK_STATUSES and not epic_anc:
             orphaned_beads.append({
                 "project_id": project_id,
                 "bead_id": bid,

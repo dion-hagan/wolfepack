@@ -123,6 +123,10 @@ class TestJanitorInitiativesAudit(unittest.TestCase):
             {"id": "wp-o2", "title": "Active orphan", "issue_type": "bug", "status": "in_progress", "parent": ""},
             {"id": "wp-o3", "title": "Blocked orphan", "issue_type": "feature", "status": "blocked"},
             {"id": "wp-o4", "title": "Self-parented orphan", "issue_type": "task", "status": "open", "parent": "wp-o4"},
+            {"id": "wp-o5-cyc-a", "title": "Cycle orphan A", "issue_type": "task", "status": "open", "parent": "wp-o6-cyc-b"},
+            {"id": "wp-o6-cyc-b", "title": "Cycle orphan B", "issue_type": "task", "status": "open", "parent": "wp-o5-cyc-a"},
+            {"id": "wp-o7-dangling", "title": "Dangling parent orphan", "issue_type": "task", "status": "open", "parent": "wp-missing-999"},
+            {"id": "wp-o8-sub", "title": "Subtask of orphan", "issue_type": "task", "status": "open", "parent": "wp-o1"},
             # Non-orphans / excluded:
             {"id": "wp-c1", "title": "Closed standalone", "issue_type": "task", "status": "closed"},
             {"id": "wp-l1", "title": "Linked via parent_id", "issue_type": "task", "status": "open", "parent_id": "wp-e1"},
@@ -138,9 +142,21 @@ class TestJanitorInitiativesAudit(unittest.TestCase):
         res = svc.run_tick(dry_run=True, now_ts=self.now)
         init = res["phases"]["initiatives"]
         self.assertEqual(init["checked_projects"], 1)
-        self.assertEqual(init["orphaned_beads_count"], 4)
+        self.assertEqual(init["orphaned_beads_count"], 8)
         ids = [item["bead_id"] for item in init["orphaned_beads"]]
-        self.assertEqual(ids, ["wp-o1", "wp-o2", "wp-o3", "wp-o4"])
+        self.assertEqual(
+            ids,
+            [
+                "wp-o1",
+                "wp-o2",
+                "wp-o3",
+                "wp-o4",
+                "wp-o5-cyc-a",
+                "wp-o6-cyc-b",
+                "wp-o7-dangling",
+                "wp-o8-sub",
+            ],
+        )
         for item in init["orphaned_beads"]:
             self.assertEqual(item["project_id"], "proj-orph")
             self.assertEqual(item["reason"], "missing_parent_initiative")
@@ -342,7 +358,8 @@ class TestJanitorInitiativesAudit(unittest.TestCase):
         )
         res = svc.run_tick(dry_run=True, now_ts=self.now)
         init = res["phases"]["initiatives"]
-        self.assertEqual(init["orphaned_beads_count"], cap + 10)
+        # Parent cycle beads also have no Initiative ancestor -> counted as orphans too.
+        self.assertEqual(init["orphaned_beads_count"], cap + 12)
         self.assertEqual(len(init["orphaned_beads"]), cap)
         self.assertEqual(init["drifted_initiatives_count"], cap + 5)
         self.assertEqual(len(init["drifted_initiatives"]), cap)
