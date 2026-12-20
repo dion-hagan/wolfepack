@@ -2969,12 +2969,19 @@ def compute_beads_eta(
         beta_parallelism = max(1, int(fleet.get("beta_parallelism") or 2))
     except (TypeError, ValueError):
         beta_parallelism = 2
+    raw_basalt_used = (
+        fleet.get("active_basalt_pups")
+        if fleet.get("active_basalt_pups") is not None
+        else fleet.get("basalt_slots_used")
+    )
     fleet_params = {
+        "speed_factor": round(speed_factor, 3),
         "saturation_factor": _safe_float(fleet.get("saturation_factor"), 1.0),
         "saturation_status": str(fleet.get("saturation_status") or "healthy"),
         "model_speed_factor": _safe_float(fleet.get("model_speed_factor"), 1.0),
-        "basalt_slots_used": _nonneg_int(fleet.get("basalt_slots_used")),
+        "basalt_slots_used": _nonneg_int(raw_basalt_used),
         "basalt_slot_cap": _nonneg_int(fleet.get("basalt_slot_cap")) or 4,
+        "beta_parallelism": beta_parallelism,
     }
     link_map = link_map if isinstance(link_map, dict) else {}
     session_list = (
@@ -3162,6 +3169,7 @@ def compute_beads_eta(
             "is_rollup": False,
             "label": "",
             "estimated_landing_at": None,
+            **fleet_params,
             "fleet": dict(fleet_params),
         }
         eta_map[bid] = entry
@@ -3300,6 +3308,7 @@ def compute_beads_eta(
                 "is_rollup": True,
                 "label": "Done",
                 "estimated_landing_at": None,
+                **fleet_params,
                 "fleet": dict(fleet_params),
             }
             continue
@@ -3412,6 +3421,7 @@ def compute_beads_eta(
             "is_rollup": True,
             "label": _format_eta_label(total_eta, "rollup"),
             "estimated_landing_at": _iso_utc(now_utc + datetime.timedelta(minutes=total_eta)),
+            **fleet_params,
             "fleet": dict(fleet_params),
         }
 

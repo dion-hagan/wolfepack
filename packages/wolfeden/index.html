@@ -38362,9 +38362,12 @@ body.light mark.chat-search-hit.is-current {
         key: "Queue / blockers",
         value: Number(e.queue_wait_minutes) > 0 ? formatEtaDurationShort(e.queue_wait_minutes) : "0m (ready)",
       });
+      const fleetObj = (e.fleet && typeof e.fleet === "object") ? e.fleet : {};
+      const speedVal = e.speed_factor != null ? Number(e.speed_factor) : (fleetObj.speed_factor != null ? Number(fleetObj.speed_factor) : 1);
+      const satStatus = String(e.saturation_status || fleetObj.saturation_status || "healthy");
       rows.push({
         key: "Fleet speed",
-        value: Number(e.speed_factor || 1).toFixed(2) + "x (" + String(e.saturation_status || "healthy") + ")",
+        value: (isFinite(speedVal) && speedVal > 0 ? speedVal : 1).toFixed(2) + "x (" + satStatus + ")",
       });
       if (String(e.baseline_source || "") !== "manual") {
         rows.push({ key: "Complexity", value: Number(e.complexity_multiplier || 1).toFixed(2) + "x" });
@@ -38412,7 +38415,7 @@ body.light mark.chat-search-hit.is-current {
       badgeClass: "is-" + verdict,
       estText: formatEtaDurationShort(est),
       actualText: formatEtaDurationShort(actual),
-      deltaText: deltaRounded < 0.1 ? "on the mark" : (delta < 0 ? "-" : "+") + formatEtaDurationShort(deltaRounded),
+      deltaText: deltaRounded < 0.1 ? "on the mark" : (delta < 0 ? "-" : "+") + formatEtaDurationShort(deltaRounded).replace(/^~/, ""),
       accuracyText: accuracyPct === null ? "\u2014" : accuracyPct + "%",
       sourceText: formatEtaBaselineSource(eva),
     };
@@ -41669,7 +41672,7 @@ body.light mark.chat-search-hit.is-current {
     const beadEtaClosed = (beadEta && beadEta.phase === "closed") || String(bead.status || "").toLowerCase() === "closed";
     if (beadEta && !beadEtaClosed) {
       const etaRows = buildEtaBreakdownRows(beadEta);
-      const rawMan = beadEta.manual_estimated_minutes != null ? beadEta.manual_estimated_minutes : beadEta.estimated_minutes;
+      const rawMan = beadEta.manual_estimated_minutes;
       const manMin = Number(rawMan);
       const manualVal = (beadEta.baseline_source === "manual" && isFinite(manMin) && manMin > 0) ? String(Math.round(manMin)) : "";
       const bigEtaText = formatEtaPillText(beadEta, colKey) || formatEtaDurationShort(beadEta.total_eta_minutes) || BEAD_SITREP_EM_DASH;

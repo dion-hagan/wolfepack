@@ -627,13 +627,23 @@ class TestCalibrationAndHttpRoutes(_BeadShowHttpHarness):
         self.assertEqual(eta_man["baseline_source"], "manual")
         self.assertEqual(eta_man["active_minutes"], 37.0)
 
-        # PATCH invalid value -> 400
+        # PATCH invalid value -> 400 (and mixed PATCH pre-validates before mutating bd)
         st_bad, _ = self._req(
             "PATCH",
             "/api/beads/wp-op1",
             body={"project_id": self.pid, "estimated_minutes": -10},
         )
         self.assertEqual(st_bad, 400)
+
+        st_mixed_bad, _ = self._req(
+            "PATCH",
+            "/api/beads/wp-op1",
+            body={"project_id": self.pid, "title": "Should Not Persist", "estimated_minutes": -10},
+        )
+        self.assertEqual(st_mixed_bad, 400)
+        st_chk, body_chk = self._req("GET", "/api/beads/wp-op1?" + self._q(project_id=self.pid))
+        self.assertEqual(st_chk, 200)
+        self.assertNotEqual(body_chk["bead"].get("title"), "Should Not Persist")
 
         # PATCH null -> clears manual override
         st_clr, body_clr = self._req(
@@ -756,8 +766,35 @@ assert.strictEqual(virtRollup.is_rollup, true);
 assert.strictEqual(virtRollup.total_eta_minutes, 40);
 assert.strictEqual(virtRollup.serial_sum_minutes, 80);
 
+// 6. End-to-end backend -> frontend fleet saturation contract (no synthetic fixture drift)
+const realBackendEta = __REAL_BACKEND_ETA__;
+const realTip = buildEtaTooltipText(realBackendEta, { locale: "en-US", timeZone: "UTC" });
+assert.ok(realTip.includes("kv_thrash"), "Tooltip must surface real backend kv_thrash status: " + realTip);
+assert.ok(!realTip.includes("1.00x (healthy)"), "Tooltip must not fall back to 1.00x (healthy): " + realTip);
+assert.ok(realTip.includes(Number(realBackendEta.speed_factor).toFixed(2) + "x (kv_thrash)"), "Tooltip must show real speed_factor: " + realTip);
+
 console.log("OK_ETA_PURE_JS");
 """
+        # Compute a real backend ETA under kv_thrash saturation (6/4 Basalt Pups)
+        six_basalt = [
+            {"id": f"pup-{i}", "role": "pup", "status": "running", "model": "local-basalt"}
+            for i in range(6)
+        ]
+        real_fleet_ctx = _fleet_planner.compute_fleet_eta_context(
+            sessions=six_basalt, policy={"basalt_pup_cap": 4}, now_epoch=NOW.timestamp()
+        )
+        real_eta = _beads_store.compute_beads_eta(
+            [_neutral_bead("wp-e2e-fleet", issue_type="task")],
+            fleet_ctx=real_fleet_ctx,
+            project_id="proj-a",
+            now=NOW,
+        )["wp-e2e-fleet"]
+        self.assertEqual(real_eta["saturation_status"], "kv_thrash")
+        self.assertEqual(real_eta["basalt_slots_used"], 6)
+        self.assertEqual(real_eta["speed_factor"], real_fleet_ctx["speed_factor"])
+        self.assertEqual(real_eta["beta_parallelism"], real_fleet_ctx["beta_parallelism"])
+        self.assertGreater(real_eta["speed_factor"], 1.35)
+        runner = runner.replace("__REAL_BACKEND_ETA__", json.dumps(real_eta))
         out = _run_node(runner, "test_eta_pure_js_runner.cjs")
         self.assertIn("OK_ETA_PURE_JS", out)
 

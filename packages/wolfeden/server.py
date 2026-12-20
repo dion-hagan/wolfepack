@@ -19251,6 +19251,12 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                         "bead_id": bead_id, "link": link,
                     })
                     return
+                if "estimated_minutes" in payload:
+                    try:
+                        _beads_store.validate_estimated_minutes(payload.get("estimated_minutes"))
+                    except ValueError as exc:
+                        self._json(400, {"error": str(exc)})
+                        return
                 try:
                     res = client.update_bead(
                         ctx["project_cwd"], bead_id,
