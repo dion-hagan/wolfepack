@@ -5193,6 +5193,179 @@ details.work-step > summary:hover {
   color: var(--dim);
 }
 
+/* --- Chat Chrome Auto-Hide (wp-obl) --- */
+.thread-col { position: relative; }
+.header,
+.thread-routing-banner,
+.composer-wrap {
+  transition:
+    max-height 260ms cubic-bezier(0.22, 1, 0.36, 1),
+    padding-top 260ms cubic-bezier(0.22, 1, 0.36, 1),
+    padding-bottom 260ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-width 260ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 260ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 260ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.main.chat-chrome-hidden .header,
+.main.chat-chrome-hidden .thread-routing-banner {
+  max-height: 0 !important;
+  padding-top: 0 !important;
+  padding-bottom: 0 !important;
+  border-bottom-width: 0 !important;
+  opacity: 0;
+  transform: translateY(-100%);
+  pointer-events: none;
+  overflow: hidden;
+}
+.main.chat-chrome-hidden .composer-wrap {
+  max-height: 0 !important;
+  padding-top: 0 !important;
+  padding-bottom: 0 !important;
+  border-top-width: 0 !important;
+  opacity: 0;
+  transform: translateY(100%);
+  pointer-events: none;
+  overflow: hidden;
+}
+.hdr-autohide-btn.is-pinned {
+  color: var(--claude);
+  border-color: rgba(232, 156, 82, 0.55);
+  background: rgba(232, 156, 82, 0.14);
+}
+.chat-chrome-hover-strip {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 20px;
+  z-index: 12;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.chat-chrome-hover-top {
+  top: 0;
+  background: linear-gradient(to bottom, rgba(232, 156, 82, 0.09), transparent);
+}
+.chat-chrome-hover-bottom {
+  bottom: 0;
+  background: linear-gradient(to top, rgba(232, 156, 82, 0.09), transparent);
+}
+.main.chat-chrome-hidden .chat-chrome-hover-strip {
+  pointer-events: auto;
+  opacity: 1;
+}
+.chat-chrome-pill {
+  position: absolute;
+  left: 50%;
+  bottom: 16px;
+  z-index: 15;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  border-radius: 999px;
+  background: rgba(28, 24, 21, 0.92);
+  backdrop-filter: blur(12px);
+  border: 1px solid rgba(232, 156, 82, 0.34);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.44);
+  opacity: 0;
+  pointer-events: none;
+  transform: translate(-50%, 14px) scale(0.96);
+  transition: opacity 260ms cubic-bezier(0.22, 1, 0.36, 1), transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.main.chat-chrome-hidden .chat-chrome-pill {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translate(-50%, 0) scale(1);
+}
+.chat-chrome-pill-btn {
+  padding: 4px 12px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 550;
+  cursor: pointer;
+}
+.chat-chrome-pill-btn:hover { background: rgba(232, 156, 82, 0.12); }
+.chat-chrome-pill-btn:focus-visible {
+  outline: 2px solid var(--claude);
+  outline-offset: 2px;
+}
+.chat-chrome-pill-btn.primary {
+  background: rgba(232, 156, 82, 0.18);
+  border-color: rgba(232, 156, 82, 0.44);
+  color: #f6c48a;
+}
+.chat-chrome-pill-btn.primary:hover { background: rgba(232, 156, 82, 0.28); }
+.chat-chrome-pill-sep {
+  width: 1px;
+  height: 14px;
+  background: var(--border-strong);
+  margin: 0 2px;
+}
+:root[data-theme="light"] .hdr-autohide-btn.is-pinned,
+body.theme-light .hdr-autohide-btn.is-pinned,
+body.light .hdr-autohide-btn.is-pinned {
+  color: #b45309;
+  border-color: rgba(180, 83, 9, 0.45);
+  background: rgba(232, 156, 82, 0.18);
+}
+:root[data-theme="light"] .chat-chrome-hover-top,
+body.theme-light .chat-chrome-hover-top,
+body.light .chat-chrome-hover-top {
+  background: linear-gradient(to bottom, rgba(232, 156, 82, 0.2), transparent);
+}
+:root[data-theme="light"] .chat-chrome-hover-bottom,
+body.theme-light .chat-chrome-hover-bottom,
+body.light .chat-chrome-hover-bottom {
+  background: linear-gradient(to top, rgba(232, 156, 82, 0.2), transparent);
+}
+:root[data-theme="light"] .chat-chrome-pill,
+body.theme-light .chat-chrome-pill,
+body.light .chat-chrome-pill {
+  background: rgba(255, 253, 250, 0.96);
+  border-color: rgba(180, 83, 9, 0.3);
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.16);
+}
+:root[data-theme="light"] .chat-chrome-pill-btn,
+body.theme-light .chat-chrome-pill-btn,
+body.light .chat-chrome-pill-btn { color: #334155; }
+:root[data-theme="light"] .chat-chrome-pill-btn:hover,
+body.theme-light .chat-chrome-pill-btn:hover,
+body.light .chat-chrome-pill-btn:hover { background: rgba(15, 23, 42, 0.06); }
+:root[data-theme="light"] .chat-chrome-pill-btn.primary,
+body.theme-light .chat-chrome-pill-btn.primary,
+body.light .chat-chrome-pill-btn.primary {
+  background: rgba(232, 156, 82, 0.22);
+  border-color: rgba(180, 83, 9, 0.4);
+  color: #92400e;
+}
+:root[data-theme="light"] .chat-chrome-pill-btn.primary:hover,
+body.theme-light .chat-chrome-pill-btn.primary:hover,
+body.light .chat-chrome-pill-btn.primary:hover { background: rgba(232, 156, 82, 0.32); }
+:root[data-theme="light"] .chat-chrome-pill-sep,
+body.theme-light .chat-chrome-pill-sep,
+body.light .chat-chrome-pill-sep { background: rgba(15, 23, 42, 0.18); }
+@media (prefers-reduced-motion: reduce) {
+  .header,
+  .thread-routing-banner,
+  .composer-wrap,
+  .chat-chrome-hover-strip,
+  .chat-chrome-pill {
+    transition-duration: 0.01ms !important;
+    transition-delay: 0ms !important;
+  }
+  .main.chat-chrome-hidden .header,
+  .main.chat-chrome-hidden .thread-routing-banner,
+  .main.chat-chrome-hidden .composer-wrap {
+    transform: none;
+  }
+}
+/* --- End Chat Chrome Auto-Hide (wp-obl) --- */
+
 /* Projects View & Sidebar Project Groups */
 .projects-view {
   display: none;
@@ -9844,6 +10017,13 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
           </div>
           <button class="btn-ghost" id="hdrUndoBtn" type="button" title="Turn Checkpoints &amp; /undo rollback" style="display:none;font-size:11.5px;padding:3px 9px">Undo <span class="count-pill" id="hdrUndoCount" style="display:none;margin-left:4px">0</span></button>
           <button class="btn-ghost" id="hdrDrawerBtn" type="button" title="Toggle Diff &amp; Terminal drawer (Ctrl+J)" style="display:none;font-size:11.5px;padding:3px 9px">Diff / Shell</button>
+          <button class="btn-icon hdr-autohide-btn is-autohide-on" id="hdrChromeAutoHideBtn" type="button" title="Auto-hide header &amp; composer on scroll: ON (click to pin open)" aria-label="Toggle auto-hide header and composer on scroll" aria-pressed="true">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="2" y="2.5" width="12" height="11" rx="2"/>
+              <line x1="2" y1="5.5" x2="14" y2="5.5"/>
+              <line x1="2" y1="10.5" x2="14" y2="10.5"/>
+            </svg>
+          </button>
           <button class="btn-icon" id="hdrPinBtn" type="button" title="Pin thread" aria-label="Pin thread" style="display:none"></button>
           <button class="btn-icon" id="hdrArchiveBtn" type="button" title="Archive thread" aria-label="Archive thread" style="display:none"></button>
           <span class="status-pill" id="hdrStatus"><span class="status-dot" id="hdrDot"></span><span id="hdrStatusText"></span></span>
@@ -9869,6 +10049,7 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
 
     <div class="workspace-body" id="workspaceBody">
       <div class="thread-col">
+        <div class="chat-chrome-hover-strip chat-chrome-hover-top" id="chatChromeHoverTop" aria-hidden="true" title="Hover to reveal header"></div>
         <div class="thread-scroll" id="threadScroll">
       <div class="thread-inner" id="threadInner">
         <div class="empty-state">
@@ -9959,6 +10140,12 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
         </div>
       </div>
     </div>
+      <div class="chat-chrome-hover-strip chat-chrome-hover-bottom" id="chatChromeHoverBottom" aria-hidden="true" title="Hover to reveal composer"></div>
+      <div class="chat-chrome-pill" id="chatChromePill" role="toolbar" aria-label="Chat header and composer controls" aria-hidden="true">
+        <button class="chat-chrome-pill-btn" id="chatChromeShowBtn" type="button" tabindex="-1" title="Show header and composer">Show</button>
+        <span class="chat-chrome-pill-sep" aria-hidden="true"></span>
+        <button class="chat-chrome-pill-btn primary" id="chatChromeComposeBtn" type="button" tabindex="-1" title="Show composer and focus reply input">Compose</button>
+      </div>
       </div>
 
       <aside class="side-drawer" id="sideDrawer" aria-label="Changes and Terminal Drawer">
@@ -12678,6 +12865,13 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
     threadInner: document.getElementById("threadInner"),
     threadProgressDock: document.getElementById("threadProgressDock"),
     composerWrap: document.getElementById("composerWrap"),
+    mainPane: document.querySelector("main.main"),
+    hdrChromeAutoHideBtn: document.getElementById("hdrChromeAutoHideBtn"),
+    chatChromeHoverTop: document.getElementById("chatChromeHoverTop"),
+    chatChromeHoverBottom: document.getElementById("chatChromeHoverBottom"),
+    chatChromePill: document.getElementById("chatChromePill"),
+    chatChromeShowBtn: document.getElementById("chatChromeShowBtn"),
+    chatChromeComposeBtn: document.getElementById("chatChromeComposeBtn"),
     usageView: document.getElementById("usageView"),
     tasksView: document.getElementById("tasksView"),
     tasksCountPill: document.getElementById("tasksCountPill"),
@@ -15734,6 +15928,597 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
   }
   // --- End Local File Preview Modal controller (wp-duh) ---
 
+  // --- Chat Chrome Auto-Hide Hysteresis State Machine (wp-obl) ---
+  // Pure, DOM-free state machine for the chat header/composer auto-hide.
+  // This block is extractable verbatim for Node tests: no globals, no
+  // closures over app state, only the functions and constants below.
+  const CHAT_CHROME_AUTOHIDE_LS_KEY = "wolfeden_chat_chrome_autohide";
+  const CHAT_CHROME_AUTOHIDE_DEFAULTS = Object.freeze({
+    minOverflowPx: 160,
+    hideDownPx: 85,
+    revealUpPx: 38,
+    pauseResetMs: 600,
+    cooldownMs: 400,
+    topEdgePx: 40,
+    bottomEdgePx: 60,
+  });
+
+  function loadChatChromeAutoHidePref(storage) {
+    try {
+      if (!storage) return true;
+      const raw = storage.getItem(CHAT_CHROME_AUTOHIDE_LS_KEY);
+      if (raw === null || raw === undefined || raw === "") return true;
+      const norm = String(raw).trim().toLowerCase();
+      if (norm === "0" || norm === "false" || norm === "off") return false;
+      return true;
+    } catch (_) {
+      return true;
+    }
+  }
+
+  function saveChatChromeAutoHidePref(storage, enabled) {
+    try {
+      storage.setItem(CHAT_CHROME_AUTOHIDE_LS_KEY, enabled ? "1" : "0");
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function isChatChromeGuardActive(guards) {
+    if (!guards) return false;
+    return Boolean(
+      guards.composerFocused ||
+      guards.hasDraftText ||
+      guards.hasAttachments ||
+      guards.overlayOpen ||
+      guards.headerHovered ||
+      guards.footerHovered
+    );
+  }
+
+  // Zero-jump compensation math: when the scroll viewport's top offset shifts
+  // by deltaTop (negative while the header collapses, positive while it
+  // expands), scrollTop must shift by the same amount for the visible content
+  // to stay put. Clamped to [0, max(0, maxScrollTop)].
+  function computeHeaderScrollCompensation(prevScrollTop, prevTopOffset, nextTopOffset, maxScrollTop) {
+    const base = Math.max(0, Number(prevScrollTop) || 0);
+    const deltaTop = (Number(nextTopOffset) || 0) - (Number(prevTopOffset) || 0);
+    const max = Math.max(0, Number(maxScrollTop) || 0);
+    return Math.min(max, Math.max(0, base + deltaTop));
+  }
+
+  function createChatChromeAutoHideState(opts) {
+    const source = opts && typeof opts === "object" ? opts : {};
+    const mergedOpts = {};
+    for (const key of Object.keys(CHAT_CHROME_AUTOHIDE_DEFAULTS)) {
+      const value = source[key];
+      mergedOpts[key] = typeof value === "number" && isFinite(value) ? value : CHAT_CHROME_AUTOHIDE_DEFAULTS[key];
+    }
+    return {
+      enabled: opts && typeof opts.enabled === "boolean" ? opts.enabled : true,
+      hidden: false,
+      downAccum: 0,
+      upAccum: 0,
+      lastScrollTop: null,
+      lastScrollMs: null,
+      lastTransitionMs: null,
+      lastReason: "init",
+      opts: mergedOpts,
+    };
+  }
+
+  // Pure step function: never mutates prevState, always returns a new object.
+  function stepChatChromeAutoHide(prevState, event) {
+    const base = prevState || createChatChromeAutoHideState();
+    if (!event || typeof event !== "object") return Object.assign({}, base);
+    const opts = base.opts || CHAT_CHROME_AUTOHIDE_DEFAULTS;
+    const nowMs = typeof event.nowMs === "number" ? event.nowMs : 0;
+    const next = Object.assign({}, base);
+
+    if (event.type === "set-enabled") {
+      next.enabled = Boolean(event.enabled);
+      next.downAccum = 0;
+      next.upAccum = 0;
+      if (!next.enabled && next.hidden) {
+        next.hidden = false;
+        next.lastTransitionMs = nowMs;
+        next.lastReason = "pinned";
+      }
+      return next;
+    }
+
+    if (event.type === "reveal") {
+      next.downAccum = 0;
+      next.upAccum = 0;
+      if (next.hidden) {
+        next.hidden = false;
+        next.lastTransitionMs = nowMs;
+        next.lastReason = event.reason || "manual-reveal";
+      }
+      return next;
+    }
+
+    if (event.type === "reset") {
+      next.hidden = false;
+      next.downAccum = 0;
+      next.upAccum = 0;
+      next.lastScrollTop = typeof event.scrollTop === "number" ? event.scrollTop : null;
+      next.lastScrollMs = null;
+      next.lastTransitionMs = typeof event.nowMs === "number" ? event.nowMs : null;
+      next.lastReason = event.reason || "reset";
+      return next;
+    }
+
+    if (event.type === "sync-scroll") {
+      next.downAccum = 0;
+      next.upAccum = 0;
+      next.lastScrollTop = typeof event.scrollTop === "number" ? Math.max(0, event.scrollTop) : next.lastScrollTop;
+      return next;
+    }
+
+    if (event.type === "guard") {
+      if (isChatChromeGuardActive(event.guards)) {
+        next.downAccum = 0;
+        next.upAccum = 0;
+        if (next.hidden) {
+          next.hidden = false;
+          next.lastTransitionMs = nowMs;
+          next.lastReason = "guard";
+        }
+      }
+      return next;
+    }
+
+    if (event.type === "scroll") {
+      const scrollTop = Math.max(0, Number(event.scrollTop) || 0);
+      const maxScroll = Math.max(0, (Number(event.scrollHeight) || 0) - (Number(event.clientHeight) || 0));
+      const effectiveOverflow = maxScroll + (next.hidden ? Math.max(0, Number(event.chromeHeight) || 0) : 0);
+      const distFromBottom = Math.max(0, maxScroll - scrollTop);
+      const inCooldown = next.lastTransitionMs !== null && (nowMs - next.lastTransitionMs) < opts.cooldownMs;
+
+      if (!next.enabled || isChatChromeGuardActive(event.guards)) {
+        next.downAccum = 0;
+        next.upAccum = 0;
+        next.lastScrollTop = scrollTop;
+        next.lastScrollMs = nowMs;
+        if (next.hidden) {
+          next.hidden = false;
+          next.lastTransitionMs = nowMs;
+          next.lastReason = !next.enabled ? "pinned" : "guard";
+        }
+        return next;
+      }
+
+      if (effectiveOverflow <= opts.minOverflowPx) {
+        next.downAccum = 0;
+        next.upAccum = 0;
+        next.lastScrollTop = scrollTop;
+        next.lastScrollMs = nowMs;
+        if (next.hidden && !inCooldown) {
+          next.hidden = false;
+          next.lastTransitionMs = nowMs;
+          next.lastReason = "short-thread";
+        }
+        return next;
+      }
+
+      if (next.lastScrollTop === null) {
+        next.lastScrollTop = scrollTop;
+        next.lastScrollMs = nowMs;
+        if (next.hidden && !inCooldown && (scrollTop <= opts.topEdgePx || distFromBottom <= opts.bottomEdgePx)) {
+          next.hidden = false;
+          next.lastTransitionMs = nowMs;
+          next.lastReason = scrollTop <= opts.topEdgePx ? "top-edge" : "bottom-edge";
+        }
+        return next;
+      }
+
+      const delta = scrollTop - next.lastScrollTop;
+      // Reading pause: a long gap between scroll events resets the accumulators.
+      if (next.lastScrollMs !== null && (nowMs - next.lastScrollMs) > opts.pauseResetMs) {
+        next.downAccum = 0;
+        next.upAccum = 0;
+      }
+      if (delta > 0) {
+        next.upAccum = 0;
+        next.downAccum += delta;
+      } else if (delta < 0) {
+        next.downAccum = 0;
+        next.upAccum += Math.abs(delta);
+      }
+      next.lastScrollTop = scrollTop;
+      next.lastScrollMs = nowMs;
+
+      if (inCooldown) {
+        next.downAccum = 0;
+        next.upAccum = 0;
+        return next;
+      }
+
+      if (!next.hidden) {
+        // Never hide while at the top or bottom edge of the thread.
+        if (scrollTop > opts.topEdgePx && distFromBottom > opts.bottomEdgePx && next.downAccum >= opts.hideDownPx) {
+          next.hidden = true;
+          next.downAccum = 0;
+          next.upAccum = 0;
+          next.lastTransitionMs = nowMs;
+          next.lastReason = "scroll-down";
+        }
+      } else {
+        if (scrollTop <= opts.topEdgePx) {
+          next.hidden = false;
+          next.downAccum = 0;
+          next.upAccum = 0;
+          next.lastTransitionMs = nowMs;
+          next.lastReason = "top-edge";
+        } else if (distFromBottom <= opts.bottomEdgePx) {
+          next.hidden = false;
+          next.downAccum = 0;
+          next.upAccum = 0;
+          next.lastTransitionMs = nowMs;
+          next.lastReason = "bottom-edge";
+        } else if (next.upAccum >= opts.revealUpPx) {
+          next.hidden = false;
+          next.downAccum = 0;
+          next.upAccum = 0;
+          next.lastTransitionMs = nowMs;
+          next.lastReason = "scroll-up";
+        }
+      }
+      return next;
+    }
+
+    return next;
+  }
+  // --- End Chat Chrome Auto-Hide Hysteresis State Machine (wp-obl) ---
+
+  // --- Chat Chrome Auto-Hide Controller (wp-obl) ---
+  // Drives the pure state machine above against the real DOM: smooth height
+  // collapse with zero-jump #threadScroll compensation, hover reveal strips,
+  // the floating Show/Compose pill, and the header pin/auto-hide toggle.
+  const chatChromeAutoHide = (function () {
+    function getStorage() {
+      try {
+        return typeof window !== "undefined" && window.localStorage ? window.localStorage : null;
+      } catch (_) {
+        return null;
+      }
+    }
+
+    let autoState = createChatChromeAutoHideState({ enabled: loadChatChromeAutoHidePref(getStorage()) });
+    let rafId = 0;
+    let suppressScrollUntil = 0;
+    let threadHeaderHovered = false;
+    let routingBannerHovered = false;
+    let footerHovered = false;
+    let domHidden = false;
+    let locksActive = false;
+    let lockedNodes = [];
+    let lastChromeHeight = 0;
+    let inited = false;
+
+    function nowMs() {
+      return Date.now();
+    }
+
+    function reducedMotion() {
+      try {
+        return Boolean(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+      } catch (_) {
+        return false;
+      }
+    }
+
+    function visibleChromeEls() {
+      const list = [];
+      if (el.threadHeader) list.push(el.threadHeader);
+      if (el.threadRoutingBanner && el.threadRoutingBanner.classList.contains("show")) list.push(el.threadRoutingBanner);
+      if (el.composerWrap) list.push(el.composerWrap);
+      return list;
+    }
+
+    function measureChromeHeight() {
+      let h = 0;
+      for (const node of visibleChromeEls()) h += node.offsetHeight || 0;
+      return h;
+    }
+
+    function readGuards() {
+      const active = typeof document !== "undefined" ? document.activeElement : null;
+      return {
+        composerFocused: Boolean(el.composerWrap && active && el.composerWrap.contains(active)),
+        hasDraftText: Boolean(el.replyInput && String(el.replyInput.value || "").trim().length > 0),
+        hasAttachments: Boolean(Array.isArray(state.attachments) && state.attachments.length > 0),
+        overlayOpen:
+          Boolean(document.querySelector(".modal-backdrop.open, .composer-ac-popover.open, .hdr-more-menu.open, .row-menu.open, .quick-add-dir-bar.open, .proj-drawer.open, .fleet-whatif-drawer.open, [role='menu'].open, [role='listbox'].open, [role='dialog'].open")) ||
+          Boolean(el.composerWrap && el.composerWrap.classList.contains("controls-open")) ||
+          Boolean(el.hdrMoreBtn && el.hdrMoreBtn.getAttribute("aria-expanded") === "true"),
+        headerHovered: threadHeaderHovered || routingBannerHovered,
+        footerHovered: footerHovered,
+      };
+    }
+
+    function canAutoHide() {
+      return state.view === "threads" && Boolean(state.activeId || state.activeCouncilId);
+    }
+
+    function syncPillAccessibility() {
+      const pill = el.chatChromePill;
+      if (pill) pill.setAttribute("aria-hidden", domHidden ? "false" : "true");
+      const tab = domHidden ? "0" : "-1";
+      if (el.chatChromeShowBtn) el.chatChromeShowBtn.setAttribute("tabindex", tab);
+      if (el.chatChromeComposeBtn) el.chatChromeComposeBtn.setAttribute("tabindex", tab);
+    }
+
+    // Lock the natural heights inline so the max-height transition has a
+    // definite start (hide) and end (reveal) value; the .chat-chrome-hidden
+    // rule overrides these with !important while chrome is hidden.
+    function lockChromeHeights() {
+      if (locksActive) return;
+      lockedNodes = visibleChromeEls().filter(function (n) { return (n.offsetHeight || 0) > 0; });
+      for (const node of lockedNodes) {
+        node.style.maxHeight = node.offsetHeight + "px";
+        node.style.overflow = "hidden";
+      }
+      locksActive = lockedNodes.length > 0;
+    }
+
+    function unlockChromeHeights() {
+      for (const node of lockedNodes) {
+        node.style.maxHeight = "";
+        node.style.overflow = "";
+      }
+      lockedNodes = [];
+      locksActive = false;
+    }
+
+    function stopTransition() {
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+    }
+
+    // Tracks #threadScroll's viewport top offset each frame while the chrome
+    // collapses/expands and feeds computeHeaderScrollCompensation so the
+    // visible content never jumps. Self-induced scroll events are suppressed
+    // for the duration of the animation.
+    function runCompensationLoop(durationMs, onDone) {
+      stopTransition();
+      const st = el.threadScroll;
+      if (!st) {
+        if (onDone) onDone();
+        return;
+      }
+      suppressScrollUntil = nowMs() + durationMs + 60;
+      let prevTop = st.getBoundingClientRect().top;
+      const startTime = nowMs();
+      function frame() {
+        const curTop = st.getBoundingClientRect().top;
+        const maxScroll = st.scrollHeight - st.clientHeight;
+        const desired = computeHeaderScrollCompensation(st.scrollTop, prevTop, curTop, maxScroll);
+        if (Math.abs(desired - st.scrollTop) >= 1) {
+          st.scrollTop = desired;
+          syncStateScrollPosition();
+        }
+        prevTop = curTop;
+        if (nowMs() - startTime < durationMs) {
+          rafId = requestAnimationFrame(frame);
+        } else {
+          rafId = 0;
+          suppressScrollUntil = nowMs() + 80;
+          syncStateScrollPosition();
+          if (onDone) onDone();
+        }
+      }
+      rafId = requestAnimationFrame(frame);
+    }
+
+    // Re-syncs the machine's scroll position after a programmatic or
+    // self-induced scroll without counting it as user intent or extending cooldown.
+    function syncStateScrollPosition() {
+      if (!el.threadScroll) return;
+      autoState = stepChatChromeAutoHide(autoState, {
+        type: "sync-scroll",
+        scrollTop: el.threadScroll.scrollTop,
+      });
+    }
+
+    function applySynchronousCompensation(prevTop) {
+      const st = el.threadScroll;
+      if (!st || typeof prevTop !== "number") return;
+      const nextTop = st.getBoundingClientRect().top;
+      const desired = computeHeaderScrollCompensation(st.scrollTop, prevTop, nextTop, st.scrollHeight - st.clientHeight);
+      if (Math.abs(desired - st.scrollTop) >= 1) {
+        st.scrollTop = desired;
+      }
+    }
+
+    function hideChromeAnimated() {
+      if (!el.mainPane || domHidden) return;
+      domHidden = true;
+      syncPillAccessibility();
+      if (reducedMotion()) {
+        const prevTop = el.threadScroll ? el.threadScroll.getBoundingClientRect().top : null;
+        suppressScrollUntil = nowMs() + 80;
+        el.mainPane.classList.add("chat-chrome-hidden");
+        applySynchronousCompensation(prevTop);
+        syncStateScrollPosition();
+        return;
+      }
+      lockChromeHeights();
+      void el.mainPane.offsetHeight; // flush styles so the transition has a definite start value
+      el.mainPane.classList.add("chat-chrome-hidden");
+      runCompensationLoop(300, null);
+    }
+
+    function revealChromeAnimated(instant) {
+      const wasDomHidden = domHidden;
+      domHidden = false;
+      syncPillAccessibility();
+      if (!wasDomHidden) {
+        unlockChromeHeights();
+        return;
+      }
+      if (instant || reducedMotion()) {
+        stopTransition();
+        const prevTop = !instant && el.threadScroll ? el.threadScroll.getBoundingClientRect().top : null;
+        suppressScrollUntil = nowMs() + 80;
+        if (el.mainPane) el.mainPane.classList.remove("chat-chrome-hidden");
+        unlockChromeHeights();
+        if (!instant) applySynchronousCompensation(prevTop);
+        syncStateScrollPosition();
+        return;
+      }
+      if (el.mainPane) el.mainPane.classList.remove("chat-chrome-hidden");
+      runCompensationLoop(280, function () {
+        unlockChromeHeights();
+      });
+    }
+
+    function reconcile(instant) {
+      if (autoState.hidden && !domHidden) {
+        hideChromeAnimated();
+      } else if (!autoState.hidden && domHidden) {
+        revealChromeAnimated(Boolean(instant));
+      }
+      syncPillAccessibility();
+    }
+
+    function updateToggleUi() {
+      const btn = el.hdrChromeAutoHideBtn;
+      if (!btn) return;
+      const on = Boolean(autoState.enabled);
+      btn.classList.toggle("is-autohide-on", on);
+      btn.classList.toggle("is-pinned", !on);
+      btn.setAttribute("aria-pressed", on ? "true" : "false");
+      btn.title = on
+        ? "Auto-hide header & composer on scroll: ON (click to pin open)"
+        : "Auto-hide header & composer on scroll: OFF (click to re-enable auto-hide)";
+    }
+
+    function stepGuardEvent() {
+      autoState = stepChatChromeAutoHide(autoState, { type: "guard", guards: readGuards(), nowMs: nowMs() });
+      reconcile(false);
+    }
+
+    function onThreadScroll() {
+      if (!el.threadScroll) return;
+      if (nowMs() < suppressScrollUntil) return; // self-induced compensation or programmatic scroll
+      if (!canAutoHide()) {
+        if (autoState.hidden) {
+          autoState = stepChatChromeAutoHide(autoState, { type: "reveal", reason: "view-guard", nowMs: nowMs() });
+          reconcile(false);
+        }
+        return;
+      }
+      const st = el.threadScroll;
+      const measured = measureChromeHeight();
+      if (measured > 0) lastChromeHeight = measured;
+      autoState = stepChatChromeAutoHide(autoState, {
+        type: "scroll",
+        scrollTop: st.scrollTop,
+        scrollHeight: st.scrollHeight,
+        clientHeight: st.clientHeight,
+        nowMs: nowMs(),
+        chromeHeight: autoState.hidden ? lastChromeHeight : measured,
+        guards: readGuards(),
+      });
+      reconcile(false);
+    }
+
+    function bindHoverGuards(node, setter) {
+      if (!node) return;
+      node.addEventListener("pointerenter", function () { setter(true); });
+      node.addEventListener("pointerleave", function () { setter(false); });
+      node.addEventListener("mouseenter", function () { setter(true); });
+      node.addEventListener("mouseleave", function () { setter(false); });
+    }
+
+    function init() {
+      if (inited) return;
+      inited = true;
+      updateToggleUi();
+      syncPillAccessibility();
+      if (el.threadScroll) {
+        el.threadScroll.addEventListener("scroll", onThreadScroll, { passive: true });
+      }
+      if (el.hdrChromeAutoHideBtn) {
+        el.hdrChromeAutoHideBtn.addEventListener("click", function () {
+          const nextEnabled = !autoState.enabled;
+          saveChatChromeAutoHidePref(getStorage(), nextEnabled);
+          autoState = stepChatChromeAutoHide(autoState, { type: "set-enabled", enabled: nextEnabled, nowMs: nowMs() });
+          updateToggleUi();
+          reconcile(false);
+        });
+      }
+      if (el.chatChromeShowBtn) {
+        el.chatChromeShowBtn.addEventListener("click", function () { api.reveal("pill-show"); });
+      }
+      if (el.chatChromeComposeBtn) {
+        el.chatChromeComposeBtn.addEventListener("click", function () {
+          api.reveal("pill-compose");
+          const input = el.replyInput;
+          if (input && !input.disabled) {
+            try { input.focus(); } catch (_) {}
+          }
+        });
+      }
+      bindHoverGuards(el.threadHeader, function (v) { threadHeaderHovered = v; if (v) stepGuardEvent(); });
+      bindHoverGuards(el.threadRoutingBanner, function (v) { routingBannerHovered = v; if (v) stepGuardEvent(); });
+      bindHoverGuards(el.composerWrap, function (v) { footerHovered = v; if (v) stepGuardEvent(); });
+      if (el.chatChromeHoverTop) {
+        el.chatChromeHoverTop.addEventListener("pointerenter", function () { api.reveal("hover-top"); });
+        el.chatChromeHoverTop.addEventListener("mouseenter", function () { api.reveal("hover-top"); });
+      }
+      if (el.chatChromeHoverBottom) {
+        el.chatChromeHoverBottom.addEventListener("pointerenter", function () { api.reveal("hover-bottom"); });
+        el.chatChromeHoverBottom.addEventListener("mouseenter", function () { api.reveal("hover-bottom"); });
+      }
+      // Guard events: tabbing into a hidden composer or typing a draft reveals chrome.
+      document.addEventListener("focusin", function () { stepGuardEvent(); }, true);
+      if (el.replyInput) {
+        el.replyInput.addEventListener("input", function () { stepGuardEvent(); });
+      }
+    }
+
+    const api = {
+      init: init,
+      reset: function (reason) {
+        autoState = stepChatChromeAutoHide(autoState, {
+          type: "reset",
+          scrollTop: el.threadScroll ? el.threadScroll.scrollTop : null,
+          nowMs: nowMs(),
+          reason: reason || "reset",
+        });
+        stopTransition();
+        if (domHidden) {
+          revealChromeAnimated(true);
+        } else {
+          unlockChromeHeights();
+        }
+        syncPillAccessibility();
+      },
+      reveal: function (reason) {
+        autoState = stepChatChromeAutoHide(autoState, { type: "reveal", reason: reason || "manual-reveal", nowMs: nowMs() });
+        reconcile(false);
+      },
+      // Streaming/load auto-scroll: suppress the resulting scroll events and
+      // re-sync the machine once the browser has processed the jump, so an
+      // auto-scroll never accumulates into a hide.
+      markProgrammaticScroll: function () {
+        suppressScrollUntil = nowMs() + 80;
+        setTimeout(function () { syncStateScrollPosition(); }, 100);
+      },
+      isEnabled: function () { return Boolean(autoState.enabled); },
+      isHidden: function () { return Boolean(autoState.hidden); },
+      getState: function () { return autoState; },
+    };
+    return api;
+  })();
+  // --- End Chat Chrome Auto-Hide Controller (wp-obl) ---
+
   // --- Browser wiring for Interactive Dispatch/Queue Action Cards (wp-p64) ---
   if (typeof window !== "undefined" && typeof document !== "undefined") {
     document.addEventListener("click", function (ev) {
@@ -15792,6 +16577,7 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
 
   function switchView(view) {
     state.view = view;
+    if (chatChromeAutoHide) chatChromeAutoHide.reset("view-switch");
     for (const b of el.navTabs.querySelectorAll(".nav-tab")) {
       b.classList.toggle("active", b.dataset.view === view);
     }
@@ -15850,6 +16636,7 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
   }
 
   function showDenWelcome() {
+    if (chatChromeAutoHide) chatChromeAutoHide.reset("welcome");
     disconnectStream();
     state.userClearedActive = true;
     state.activeId = null;
@@ -22260,6 +23047,7 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
     applyWorkingPreviewFocus(state.activeMeta, false);
     renderThreadProgressDock();
     if (stick && (forceScroll || freshItems.length > 0)) {
+      if (chatChromeAutoHide) chatChromeAutoHide.markProgrammaticScroll();
       el.threadScroll.scrollTop = el.threadScroll.scrollHeight;
     }
     if (mayHaveChangedFiles && state.drawerOpen && state.drawerTab === "changes") {
@@ -22298,6 +23086,7 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
 
   async function selectSession(id) {
     if (!id) return;
+    if (chatChromeAutoHide) chatChromeAutoHide.reset("thread-switch");
     closeHdrMoreMenu();
     closeQuickAddDirBar();
     renderApprovalBanner(null);
@@ -22718,6 +23507,7 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
     const attLines = hasOverride ? [] : state.attachments.map(function (a) { return "[Attached image: " + a.path + "]"; });
     const msg = attLines.length ? (attLines.join("\n") + (rawMsg ? "\n\n" + rawMsg : "")) : rawMsg;
     if (!msg || !state.activeId) return "error";
+    if (chatChromeAutoHide) chatChromeAutoHide.reveal("message-submit");
     if (forceApi !== true && confirmApiFallback !== true && (isCurrentTargetBusy() || state.replyInFlight)) {
       return enqueueActiveMessage(hasOverride ? rawMsg : undefined) ? "queued" : "error";
     }
@@ -28837,6 +29627,7 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
     closeRowMenu();
   });
   el.sessionList.addEventListener("scroll", closeRowMenu);
+  if (chatChromeAutoHide) chatChromeAutoHide.init();
   el.closeRenameModal.addEventListener("click", closeRenameModal);
   el.cancelRenameBtn.addEventListener("click", closeRenameModal);
   el.renameModal.addEventListener("click", function (ev) {
@@ -29572,7 +30363,10 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
           + '</details>';
       }
       el.threadInner.innerHTML = contextHtml + turnsHtml + tailHtml;
-      if (nearBottom && sc) sc.scrollTop = sc.scrollHeight;
+      if (nearBottom && sc) {
+        if (chatChromeAutoHide) chatChromeAutoHide.markProgrammaticScroll();
+        sc.scrollTop = sc.scrollHeight;
+      }
     }
 
     if (!running && !state.replyInFlight) {
@@ -29582,6 +30376,7 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
 
   async function selectCouncil(cid) {
     if (!cid) return;
+    if (chatChromeAutoHide) chatChromeAutoHide.reset("council-switch");
     closeQuickAddDirBar();
     renderApprovalBanner(null);
     disconnectStream();
@@ -29610,6 +30405,7 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
   async function sendCouncilMessage() {
     const msg = (el.replyInput.value || "").trim();
     if (!msg || !state.activeCouncilId) return;
+    if (chatChromeAutoHide) chatChromeAutoHide.reveal("message-submit");
     if (isCurrentTargetBusy()) {
       enqueueActiveMessage();
       return;
