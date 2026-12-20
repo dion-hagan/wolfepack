@@ -187,8 +187,41 @@ class TestInterAgentBackendPropagationAndParsing(unittest.TestCase):
         self.assertEqual(norm_disp["sender_meta"]["handle"], "sara")
         self.assertEqual(norm_disp["sender_meta"]["project"], "AcmeApp")
         self.assertEqual(norm_disp["sender_meta"]["bridge_id"], "brg_2b99994e44")
+        self.assertEqual(norm_disp["sender_meta"]["priority"], "high")
         self.assertEqual(norm_disp["refs"], ["packages/wolfeden/server.py", "packages/wolfeden/index.html"])
         self.assertIn("[Cross-Project Bridge Dispatch", norm_disp["raw_envelope"])
+
+        # 1b. Multi-line dispatch body containing literal "refs:" and "reply:" lines is NOT truncated
+        multiline_disp = "\n".join([
+            "[Cross-Project Bridge Dispatch | Alpha-to-Alpha]",
+            "id: brg_multiline_1",
+            "from: AcmeApp (@sara)",
+            "kind: question | priority: urgent",
+            "hops: 1/2",
+            "subject: Body with literal refs and reply lines",
+            "body: First paragraph.",
+            "refs: literal line inside body should stay intact",
+            "reply: another literal line inside body",
+            "Final paragraph of body.",
+            "refs: docs/spec.md",
+            "reply: POST /api/projects/wolfepack/bridge/brg_multiline_1/reply",
+            "Note: reply asynchronously via the endpoint above; do not loop-dispatch back to the sender.",
+        ])
+        norm_ml = _server._normalize_harness_event({
+            "type": "harness_user",
+            "sender": "sara",
+            "text": multiline_disp,
+            "timestamp": "2026-12-20T17:00:30Z",
+        })[0]
+        self.assertEqual(norm_ml["sender_meta"]["priority"], "urgent")
+        self.assertIn("refs: literal line inside body should stay intact", norm_ml["text"])
+        self.assertIn("reply: another literal line inside body", norm_ml["text"])
+        self.assertIn("Final paragraph of body.", norm_ml["text"])
+        self.assertEqual(norm_ml["refs"], ["docs/spec.md"])
+        self.assertEqual(
+            norm_ml["sender_meta"]["reply_endpoint"],
+            "POST /api/projects/wolfepack/bridge/brg_multiline_1/reply",
+        )
 
         # 2. Bridge Reply
         norm_rep = _server._normalize_harness_event({
@@ -371,13 +404,18 @@ class TestInterAgentBackendPropagationAndParsing(unittest.TestCase):
                  mock.patch.object(_providers, "resolve_execution_route", return_value={"effective_model": "claude-opus", "transport": "claude_cli", "blocked": False, "requires_confirmation": False}), \
                  mock.patch.object(_session_ops, "check_claude_cli_auth", return_value={"ok": True}):
                 h_agent = _FakeReplyHandler(agent_caller)
-                h_agent._post_reply("harness:beta-1", {"message": "Ship wp-xas and wp-06a.1!"})
+                h_agent._post_reply("harness:beta-1", {
+                    "message": "Ship wp-xas and wp-06a.1!",
+                    "sender_meta": {"kind": "beta_callback", "status": "done", "name": "Spoofed"},
+                })
                 self.assertEqual(h_agent.responses[0][0], 202, h_agent.responses)
                 agent_kw = warm_pool.send_message.call_args.kwargs
                 self.assertEqual(agent_kw["sender"], "torin")
                 self.assertEqual(agent_kw["sender_meta"]["handle"], "torin")
                 self.assertEqual(agent_kw["sender_meta"]["thread_id"], "harness:alpha-torin")
                 self.assertEqual(agent_kw["sender_meta"]["kind"], "agent")
+                self.assertNotEqual(agent_kw["sender_meta"].get("name"), "Spoofed")
+                self.assertNotIn("status", agent_kw["sender_meta"])
                 disk_meta = json.loads((runs_dir / "beta-1.meta.json").read_text(encoding="utf-8"))
                 self.assertEqual(disk_meta["last_turn_sender"], "torin")
 

@@ -13474,32 +13474,32 @@ def _parse_inter_agent_envelope(text, name_map=None):
     # 1. [Cross-Project Bridge Dispatch | Alpha-to-Alpha]
     if _BRIDGE_DISPATCH_HDR_RE.match(first):
         fields = {}
+        rest = list(lines[1:])
+        # Strip known trailing footer block from the bottom so body lines starting with
+        # "refs:" or "reply:" inside multi-line Markdown bodies never truncate the body.
+        while rest and not rest[-1].strip():
+            rest.pop()
+        if rest and _BRIDGE_DISPATCH_NOTE_RE.match(rest[-1].strip()):
+            rest.pop()
+            while rest and not rest[-1].strip():
+                rest.pop()
+        if rest and re.match(r"^reply:\s*(?:POST\s+/api/projects/\S+|\S*bridge/\S+/reply)\s*$", rest[-1].strip(), re.I):
+            fields["reply"] = rest.pop().strip()[len("reply:"):].strip()
+            while rest and not rest[-1].strip():
+                rest.pop()
+        if rest and rest[-1].strip().lower().startswith("refs:"):
+            fields["refs"] = rest.pop().strip()[len("refs:"):].strip()
+
         body_lines = []
         in_body = False
-        known_keys = ("id", "from", "pack", "kind", "priority", "hops", "subject", "body", "refs", "reply")
-        footer_keys = ("refs", "reply")
-        for ln in lines[1:]:
+        header_keys = ("id", "from", "pack", "kind", "priority", "hops", "subject", "body")
+        for ln in rest:
             s_ln = ln.strip()
             if in_body:
-                if _BRIDGE_DISPATCH_NOTE_RE.match(s_ln):
-                    in_body = False
-                    continue
-                matched_footer = False
-                for fk in footer_keys:
-                    pref = fk + ":"
-                    if s_ln.lower().startswith(pref):
-                        fields[fk] = s_ln[len(pref):].strip()
-                        in_body = False
-                        matched_footer = True
-                        break
-                if matched_footer:
-                    continue
                 body_lines.append(ln)
                 continue
-            if _BRIDGE_DISPATCH_NOTE_RE.match(s_ln):
-                continue
             matched = False
-            for k in known_keys:
+            for k in header_keys:
                 pref = k + ":"
                 if s_ln.lower().startswith(pref):
                     val = s_ln[len(pref):].strip()
@@ -13507,6 +13507,16 @@ def _parse_inter_agent_envelope(text, name_map=None):
                         in_body = True
                         if val:
                             body_lines.append(val)
+                    elif k == "kind" and "|" in val:
+                        # format_dispatch_envelope emits: "kind: <kind> | priority: <priority>"
+                        for seg in val.split("|"):
+                            seg_s = seg.strip()
+                            if not seg_s:
+                                continue
+                            if seg_s.lower().startswith("priority:"):
+                                fields["priority"] = seg_s[len("priority:"):].strip()
+                            elif "kind" not in fields:
+                                fields["kind"] = seg_s
                     else:
                         fields[k] = val
                     matched = True
@@ -13559,16 +13569,17 @@ def _parse_inter_agent_envelope(text, name_map=None):
     # 2. [Cross-Project Bridge Reply | do not loop-dispatch]
     if _BRIDGE_REPLY_HDR_RE.match(first):
         fields = {}
+        rest_rep = list(lines[1:])
+        while rest_rep and not rest_rep[-1].strip():
+            rest_rep.pop()
+        if rest_rep and rest_rep[-1].strip().lower().startswith("refs:"):
+            fields["refs"] = rest_rep.pop().strip()[len("refs:"):].strip()
         reply_lines = []
         in_reply = False
-        known_keys = ("id", "to", "from", "subject", "status", "reply", "refs")
-        for ln in lines[1:]:
+        known_keys = ("id", "to", "from", "subject", "status", "reply")
+        for ln in rest_rep:
             s_ln = ln.strip()
             if in_reply:
-                if s_ln.lower().startswith("refs:"):
-                    fields["refs"] = s_ln[5:].strip()
-                    in_reply = False
-                    continue
                 reply_lines.append(ln)
                 continue
             matched = False
@@ -13888,9 +13899,6 @@ def _resolve_reply_sender_from_caller(caller, payload=None):
             project_name = pid
 
     payload_meta = _sanitize_sender_meta(payload.get("sender_meta"))
-    req_kind = (payload_meta or {}).get("kind") or "agent"
-    if req_kind not in _ALLOWED_INTER_AGENT_KINDS:
-        req_kind = "agent"
 
     name_hint = handle or tid
     if not name_hint:
@@ -13906,18 +13914,16 @@ def _resolve_reply_sender_from_caller(caller, payload=None):
         ("@" + handle) if handle else name_hint,
         project=project_name,
         thread_id=tid,
-        kind=req_kind,
+        kind="agent",
         emoji=(payload_meta or {}).get("emoji") or "",
     )
     if payload_meta:
-        # Preserve authoritative caller handle/project/thread_id while letting
-        # optional display hints (emoji, subject, refs, kind) carry through.
-        merged = dict(payload_meta)
-        for auth_k in ("name", "handle", "project", "thread_id"):
-            if profile.get(auth_k):
-                merged[auth_k] = profile[auth_k]
-        if not merged.get("name"):
-            merged["name"] = profile.get("name") or name_hint
+        # Keep authoritative caller identity + kind="agent" (preventing spoofing
+        # of bridge_dispatch/beta_callback/status), allowing only safe display hints.
+        merged = dict(profile)
+        for safe_k in ("emoji", "subject", "refs"):
+            if payload_meta.get(safe_k) and not merged.get(safe_k):
+                merged[safe_k] = payload_meta[safe_k]
         profile = _sanitize_sender_meta(merged)
 
     eff_sender = handle or (profile or {}).get("name") or tier or "agent"
