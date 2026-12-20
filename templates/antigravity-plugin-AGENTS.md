@@ -130,19 +130,27 @@ Applies to **ALL agents** (Den Lead, Alphas, and Betas) across every provider/ru
 Applies to **ALL Alphas and Betas** across every provider/runtime (Claude Code, Antigravity, Codex):
 
 - **Create or claim a Bead on every multi-step task, feature, or bugfix** (`bd ready --json`
-  to find unblocked work, `bd create` or `POST http://127.0.0.1:4100/api/beads` to file one),
-  then link your active thread, branch, and PR (`POST /api/beads/<id>/links`).
+  to find unblocked work, `bd create --parent <epic-id>` or `POST http://127.0.0.1:4100/api/beads`
+  with `"parent"` to file one), then link your active thread, branch, and PR
+  (`POST /api/beads/<id>/links`).
+- **Keep Initiatives (Epics) current — zero orphaned Beads:** Every non-epic Bead MUST attach to a
+  matching Initiative (`issue_type="epic"`, titled `Initiative: <Name>`, label `initiative`) via
+  `--parent` on create or `bd dep add <bead-id> <epic-id> --type parent-child` (or
+  `PATCH /api/beads/<id>` with `{"parent": "<epic-id>"}`). Create a new Initiative only for a
+  genuinely new multi-Bead stream. Sync Initiative status with its children (`in_progress` while
+  children are active; `closed` once the last child closes; reopen if a follow-up lands).
 - **Move it cleanly through `open -> in_progress -> blocked -> closed`** (`bd update` /
   `PATCH /api/beads/<id>`, `bd close` / `POST /api/beads/<id>/close`), encode real task
   dependencies with `bd dep add`, and monitor pack/PR/approval health via
   `GET /api/cockpit/health`.
 - **Load the `beads-tasks` skill** (`skills/beads-tasks/SKILL.md`) for full CLI and HTTP API
   usage. Tiny 1-line fixes or read-only Q&A do not need a Bead.
-- **Drain before going idle (Alphas):** Before marking yourself `Done` or going idle after any
-  task, **always check BOTH** your unread project inbox
-  (`GET /api/projects/<project-slug-or-id>/bridge/inbox?status=unread`) **AND** `bd ready --json`.
-  Keep draining ready Beads in priority order (reusing idle named Betas via `/clear` with `cwd`)
-  until both your unread inbox and ready Beads queue are cleared.
+- **Drain & audit before going idle (Alphas):** Before marking yourself `Done` or going idle after
+  any task, **always check** your unread project inbox
+  (`GET /api/projects/<project-slug-or-id>/bridge/inbox?status=unread`), `bd ready --json`, **and**
+  Initiative hygiene (attach any orphaned Beads and close/reopen Initiatives whose status drifted
+  from their children). Keep draining ready Beads in priority order (reusing idle named Betas via
+  `/clear` with `cwd`) until both your unread inbox and ready Beads queue are cleared.
 
 ## 10. WolfeDen Cards, Global TZ Default, Fleet Guardrails, Janitor & File Preview
 

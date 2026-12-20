@@ -98,12 +98,38 @@ Use these from sessions that cannot shell into the repo. Every route takes a
 | `POST /api/beads/sync-prs` | Auto-link open/merged PRs citing `Bead: <id>` (plus known-id branch/title/body mentions); returns `prs_scanned`, `linked_count`, `links` |
 | `GET /api/cockpit/health?project_id=<id>` | Unified snapshot: `dag`, `pack`, `pr_ci`, `pending_approvals`, `workload_guard`, `health.status` |
 
+## Initiatives (Epics) Upkeep
+
+Initiatives are `issue_type="epic"` Beads titled `Initiative: <Name>` (with label
+`initiative`) that group related tasks into coherent streams so WolfeDen's cockpit
+rollups, canonical display names (`<Epic> / <Task> · <short_uuid>`), and Initiative
+ETAs stay accurate.
+
+1. **No orphaned Beads:** Before creating any Bead, check existing Initiatives with
+   `bd list --type epic --all --json` (or `GET /api/beads?project_id=<id>&enriched=1`)
+   and attach the new Bead via `--parent <epic-id>` (CLI) or `"parent": "<epic-id>"`
+   (HTTP API). If the work starts a genuinely new multi-Bead stream, create an
+   `issue_type="epic"` Initiative first (`title: "Initiative: <Name>"`,
+   `labels: ["initiative", ...]`) and attach children to it.
+2. **Re-parenting existing Beads:** `bd update` has no `--parent` flag; attach an
+   existing Bead with `bd dep add <bead-id> <epic-id> --type parent-child` (or
+   `PATCH /api/beads/<bead-id>` with `{"parent": "<epic-id>"}`).
+3. **Keep Initiative status synced with children:** Move an Initiative to
+   `in_progress` when its first child starts, **close it** when its last open child
+   closes, and reopen it (`in_progress` / `open`) if a follow-up bug or phase is
+   attached later.
+4. **Audit during every Alpha drain pass:** Before going idle, check for orphaned
+   Beads (`epic_id == null` on non-epics) and stale Initiatives whose status disagrees
+   with their children, and reconcile them on the spot.
+
 ## Standard Alpha & Beta workflow
 
 1. **Check ready work** — `bd ready --json` or
    `GET /api/beads?project_id=<id>&ready=1&enriched=1`.
-2. **Claim or create** — move the bead `open -> in_progress` (`bd update` /
-   `PATCH /api/beads/<id>`) and link your thread, branch, and later PR
+2. **Claim or create (with Initiative)** — attach every new Bead to its matching
+   Initiative (`--parent <epic-id>` / `"parent"`), move the bead `open -> in_progress`
+   (`bd update` / `PATCH /api/beads/<id>`), ensure the parent Initiative is
+   `in_progress`, and link your thread, branch, and later PR
    (`POST /api/beads/<id>/links`).
 3. **Encode real dependencies** — `bd dep add <bead-id> <depends-on-id>` for true
    ordering; set `blocked` with a one-line note when waiting on a dependency or a
@@ -111,9 +137,10 @@ Use these from sessions that cannot shell into the repo. Every route takes a
 4. **Reference the bead in the PR** — put `Bead: <bead-id>` in the PR body and link
    the PR via `POST /api/beads/<id>/links` (`pr_number`, `pr_url`, `branch`,
    `ci_status`).
-5. **Close on merge** — `bd close <bead-id> --reason "Merged PR #N (<sha>)"` (or
-   `POST /api/beads/<id>/close`), re-check `bd ready --json` for newly unblocked
-   work, and refresh your sidebar preview:
+5. **Close on merge & sync Initiative** — `bd close <bead-id> --reason "Merged PR #N (<sha>)"`
+   (or `POST /api/beads/<id>/close`), close the parent Initiative too if no open
+   children remain, re-check `bd ready --json` for newly unblocked work, and refresh
+   your sidebar preview:
    `python <wolfepack-path>/scripts/set-preview.py --kind done "Done: ..."`.
 
 ## Pups & graceful degradation
