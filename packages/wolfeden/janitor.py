@@ -484,10 +484,20 @@ def _role_is_pup_or_reviewer(role: str) -> bool:
     return ("pup" in role) or ("reviewer" in role)
 
 
-# Titles of persistent named Beta leads follow "<Name> <U+00B7 middle dot> <Role>".
+# Titles of persistent named Beta leads follow "<Name> · <Team>" or "<Name> • <Team>"
+# (aligned with server.py's _MANAGER_PATTERN_RE, supporting Unicode names and any team casing).
+_NAMED_BETA_SEPS = "[" + re.escape(chr(0x00B7)) + re.escape(chr(0x2022)) + "]"
 _NAMED_BETA_TITLE_RE = re.compile(
-    r"^[A-Z][A-Za-z0-9_-]{1,24}\s*" + re.escape(chr(0x00B7)) + r"\s*[A-Z]"
+    r"^(?:start\s+)?(?:[^\w\s]+\s*)?([^\W\d_][\w-]{1,24})\s*"
+    + _NAMED_BETA_SEPS
+    + r"\s*([^(\n]{2,48})",
+    re.UNICODE,
 )
+_NON_NAMED_BETA_WORDS = frozenset({
+    "pr", "review", "task", "step", "run", "session", "thread", "claude",
+    "test", "build", "fix", "brief", "note", "update", "start",
+    "this", "that", "here", "there", "all", "new",
+})
 
 
 def _is_superseded_rotated(sess: dict) -> bool:
@@ -496,12 +506,15 @@ def _is_superseded_rotated(sess: dict) -> bool:
 
 
 def _is_named_beta(sess: dict) -> bool:
-    """True for persistent named Beta leads (explicit flag or "Name · Role" title)."""
+    """True for persistent named Beta leads (explicit flag or "<Name> · <Team>" title)."""
     if sess.get("is_named_beta") or sess.get("named") or sess.get("persistent"):
         return True
     for key in ("custom_title", "display_title", "title", "label"):
-        text = str(sess.get(key) or "")
-        if text and _NAMED_BETA_TITLE_RE.match(text):
+        text = str(sess.get(key) or "").strip()
+        if not text:
+            continue
+        m = _NAMED_BETA_TITLE_RE.match(text)
+        if m and m.group(1).lower() not in _NON_NAMED_BETA_WORDS:
             return True
     return False
 
@@ -545,13 +558,6 @@ def _is_adhoc_worktree_beta(sess: dict, project_root_cwds: set[str] | None = Non
         return True
     cwd = sess.get("cwd") or sess.get("root_cwd")
     if cwd and _cwd_is_worktree_path(cwd, project_root_cwds):
-        return True
-    if (
-        str(sess.get("parent_id") or "").strip()
-        and cwd
-        and project_root_cwds is not None
-        and _norm_cwd_key(cwd) not in project_root_cwds
-    ):
         return True
     return False
 
@@ -1299,6 +1305,7 @@ class JanitorService:
             elapsed_ms = round((finished - started) * 1000.0, 1)
             finished_iso = _utc_now_iso(finished)
             wt_scan = dict(tick.worktrees_stats)
+            any_truncated = bool(tick.budget.truncated or wt_scan["truncated"])
             summary: dict[str, Any] = {
                 "actions": len(tick.actions),
                 "skipped": len(tick.skipped),
@@ -1308,7 +1315,7 @@ class JanitorService:
                 "worktrees_truncated": wt_scan["truncated"],
                 "worktrees_scan": wt_scan,
                 "budget_used": tick.budget.used,
-                "truncated": bool(tick.budget.truncated or wt_scan["truncated"]),
+                "truncated": any_truncated,
                 "dry_run": effective_dry_run,
                 "phase_errors": phase_errors,
             }
@@ -1323,6 +1330,7 @@ class JanitorService:
                 "dry_run": effective_dry_run,
                 "elapsed_ms": elapsed_ms,
                 "summary": summary,
+                "truncated": any_truncated,
                 "budget": tick.budget.to_dict(),
                 "actions": tick.actions[:50],
                 "skipped_by_reason": skipped_by_reason,
@@ -1335,6 +1343,7 @@ class JanitorService:
                 "finished_at": finished_iso,
                 "elapsed_ms": elapsed_ms,
                 "summary": summary,
+                "truncated": any_truncated,
                 "budget": tick.budget.to_dict(),
                 "action_count": len(tick.actions),
                 "skipped_count": len(tick.skipped),
@@ -1349,6 +1358,7 @@ class JanitorService:
                 "finished_at": finished_iso,
                 "elapsed_ms": elapsed_ms,
                 "summary": summary,
+                "truncated": any_truncated,
                 "actions": tick.actions,
                 "skipped": tick.skipped,
                 "worktrees_report": tick.worktrees_report,

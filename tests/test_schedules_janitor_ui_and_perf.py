@@ -179,13 +179,21 @@ class TestSchedulesAndJanitorUI(unittest.TestCase):
             self.sched_html,
             r'<button[^>]*class="[^"]*janitor-btn-caution[^"]*"[^>]*id="janitorRunNowBtn"[^>]*>Run Live Now</button>',
         )
-        # Light-mode overrides exist for all tinted janitor / schedules controls.
+        # Light-mode overrides exist under BOTH :root[data-theme="light"] and body.light twins,
+        # with pill overrides scoped to #schedulesView.
         for selector in (
             ':root[data-theme="light"] .janitor-btn-primary',
+            'body.light .janitor-btn-primary',
             ':root[data-theme="light"] .janitor-btn-caution',
+            'body.light .janitor-btn-caution',
             ':root[data-theme="light"] .janitor-status-stale',
+            'body.light .janitor-status-stale',
             ':root[data-theme="light"] .janitor-cron-hint',
+            'body.light .janitor-cron-hint',
             ':root[data-theme="light"] .sched-janitor-crosslink',
+            'body.light .sched-janitor-crosslink',
+            ':root[data-theme="light"] #schedulesView .hermes-pill.ok',
+            'body.light #schedulesView .hermes-pill.ok',
         ):
             self.assertIn(selector, self.html, f"missing light-theme CSS rule {selector}")
 
@@ -249,6 +257,9 @@ const out = {{
   weekdays: window._formatCronCadence("30 8 * * 1-5"),
   weekly: window._formatCronCadence("@weekly"),
   monthly: window._formatCronCadence("@monthly"),
+  every10mAlias: window._formatCronCadence("@every_10m"),
+  every15mAlias: window._formatCronCadence("@every_15m"),
+  every30mAlias: window._formatCronCadence("@every_30m"),
   empty: window._formatCronCadence(""),
   invalid: window._formatCronCadence("not a cron"),
   tzUtc: window._formatScheduleLocalTime("2026-12-20T12:30:00Z", {{ locale: "en-US", timeZone: "UTC" }}),
@@ -270,6 +281,9 @@ console.log(JSON.stringify(out));
         self.assertEqual(res["weekdays"], "Weekdays at 08:30")
         self.assertEqual(res["weekly"], "Weekly on Monday at 09:00")
         self.assertEqual(res["monthly"], "Monthly on day 1 at 09:00")
+        self.assertEqual(res["every10mAlias"], "Every 10 minutes")
+        self.assertEqual(res["every15mAlias"], "Every 15 minutes")
+        self.assertEqual(res["every30mAlias"], "Every 30 minutes")
         self.assertEqual(res["empty"], "")
         self.assertEqual(res["invalid"], "")
         self.assertIn("UTC", res["tzUtc"])
@@ -651,6 +665,37 @@ class TestJanitorWorktreePerfAndSessionCache(unittest.TestCase):
         self.assertEqual(scan["total_worktrees"], 6)
         self.assertTrue(res["summary"]["worktrees_truncated"])
         self.assertTrue(res["summary"]["truncated"])
+        self.assertTrue(res["truncated"])
+        self.assertEqual(res["truncated"], res["summary"]["truncated"])
+
+    def test_fallback_when_batch_git_commands_unsupported(self):
+        repo = self.tmp / "repo-fallback"
+        repo.mkdir()
+        wt = self.tmp / "wt-fb-1"
+        wt.mkdir()
+        porcelain = "\n".join([
+            f"worktree {repo}",
+            "HEAD aaa000",
+            "branch refs/heads/main",
+            "",
+            f"worktree {wt}",
+            "HEAD bbb111",
+            "branch refs/heads/feat/fb-1",
+            "",
+        ])
+        fake = _BatchAwareFakeGit(
+            porcelain_text=porcelain,
+            support_batch=False,
+            fallback_merged=True,
+            fallback_commit_ts=self.old,
+        )
+        svc = self._make_svc(repo=repo, fake_git=fake)
+        res = svc.run_tick(dry_run=True, now_ts=self.now)
+        self.assertTrue(res["ok"])
+        self.assertFalse(res["truncated"])
+        self.assertEqual(len(res["worktrees_report"]), 1)
+        self.assertGreaterEqual(fake.count_cmd(("merge-base", "--is-ancestor")), 1)
+        self.assertEqual(fake.count_cmd(("log", "-1")), 1)
 
     def test_phase_budget_s_bounds_slow_worktree_scan(self):
         repo = self.tmp / "repo-budget"
@@ -813,7 +858,7 @@ class TestJanitorRotatedAndAdhocBetaArchiving(unittest.TestCase):
                 "last_activity": self.old,
                 "cwd": str(self.root),
             },
-            # 6. Live unrotated Named Beta idle in worktree -> SPARED (reusable via /clear)
+            # 6. Live unrotated Named Betas idle in worktree -> SPARED (lowercase team, Unicode name, bullet sep)
             {
                 "id": "harness:beta-new-shift",
                 "role": "beta",
@@ -822,13 +867,38 @@ class TestJanitorRotatedAndAdhocBetaArchiving(unittest.TestCase):
                 "last_activity": self.old,
                 "cwd": str(self.wt_dir),
             },
-            # 7. Plain project-root unrotated Beta -> SPARED
+            {
+                "id": "harness:beta-named-lowercase",
+                "role": "beta",
+                "display_title": "Rowan " + chr(0x00B7) + " api-platform",
+                "parent_id": "alpha-active-lead",
+                "status": "done",
+                "last_activity": self.old,
+                "cwd": str(self.wt_dir),
+            },
+            {
+                "id": "harness:beta-named-unicode-bullet",
+                "role": "beta",
+                "display_title": chr(0x00C9) + "lodie " + chr(0x2022) + " core-api",
+                "status": "done",
+                "last_activity": self.old,
+                "cwd": str(self.wt_dir),
+            },
+            # 7. Plain project-root unrotated Beta & non-worktree parent_id Beta -> SPARED
             {
                 "id": "harness:beta-root",
                 "role": "beta",
                 "status": "done",
                 "last_activity": self.old,
                 "cwd": str(self.root),
+            },
+            {
+                "id": "harness:beta-other-dir-with-parent",
+                "role": "beta",
+                "parent_id": "alpha-active-lead",
+                "status": "done",
+                "last_activity": self.old,
+                "cwd": str(self.tmp / "unregistered-dir"),
             },
         ]
         res, conf_state, _calls = self._run_threads(sessions)
@@ -842,7 +912,14 @@ class TestJanitorRotatedAndAdhocBetaArchiving(unittest.TestCase):
         self.assertEqual(archived_actions.get("harness:beta-adhoc-wt"), "adhoc_worktree_beta")
         self.assertEqual(archived_actions.get("harness:beta-adhoc-flag"), "adhoc_worktree_beta")
         # Protected / reusable threads stayed untouched!
-        for spared in ("alpha-active-lead", "harness:beta-new-shift", "harness:beta-root"):
+        for spared in (
+            "alpha-active-lead",
+            "harness:beta-new-shift",
+            "harness:beta-named-lowercase",
+            "harness:beta-named-unicode-bullet",
+            "harness:beta-root",
+            "harness:beta-other-dir-with-parent",
+        ):
             self.assertNotIn(spared, archived_actions)
             self.assertNotIn(spared, conf_state["archived_ids"])
 

@@ -8111,18 +8111,27 @@ table.pack-analytics-table th.pack-sortable-th.sort-active { color: var(--text);
   padding: 5px 8px; border-radius: 6px; background: var(--bg); border: 1px solid var(--border);
 }
 .janitor-status-stale { color: #f07b6e; font-weight: 500; }
-:root[data-theme="light"] .janitor-btn-primary {
+:root[data-theme="light"] .janitor-btn-primary,
+body.light .janitor-btn-primary {
   background: linear-gradient(180deg, #2b8a57, #216e45);
   color: #ffffff;
 }
-:root[data-theme="light"] .janitor-btn-caution { color: #9a5b00; border-color: rgba(180, 106, 0, .45); background: rgba(217, 130, 15, .10); }
-:root[data-theme="light"] .janitor-btn-caution:hover { background: rgba(217, 130, 15, .18); }
-:root[data-theme="light"] .janitor-status-stale { color: #b42318; }
-:root[data-theme="light"] .janitor-cron-hint { color: #9a5210; }
-:root[data-theme="light"] .sched-janitor-crosslink { background: var(--surface-2); border-color: var(--border); }
-:root[data-theme="light"] .hermes-pill.ok { color: #166534; border-color: rgba(22, 101, 52, .3); background: rgba(22, 101, 52, .08); }
-:root[data-theme="light"] .hermes-pill.warn { color: #92400e; border-color: rgba(146, 64, 14, .35); background: rgba(180, 83, 9, .1); }
-:root[data-theme="light"] .hermes-pill.err { color: #991b1b; border-color: rgba(153, 27, 27, .35); background: rgba(185, 28, 28, .1); }
+:root[data-theme="light"] .janitor-btn-caution,
+body.light .janitor-btn-caution { color: #9a5b00; border-color: rgba(180, 106, 0, .45); background: rgba(217, 130, 15, .10); }
+:root[data-theme="light"] .janitor-btn-caution:hover,
+body.light .janitor-btn-caution:hover { background: rgba(217, 130, 15, .18); }
+:root[data-theme="light"] .janitor-status-stale,
+body.light .janitor-status-stale { color: #b42318; }
+:root[data-theme="light"] .janitor-cron-hint,
+body.light .janitor-cron-hint { color: #9a5210; }
+:root[data-theme="light"] .sched-janitor-crosslink,
+body.light .sched-janitor-crosslink { background: var(--surface-2); border-color: var(--border); }
+:root[data-theme="light"] #schedulesView .hermes-pill.ok,
+body.light #schedulesView .hermes-pill.ok { color: #166534; border-color: rgba(22, 101, 52, .3); background: rgba(22, 101, 52, .08); }
+:root[data-theme="light"] #schedulesView .hermes-pill.warn,
+body.light #schedulesView .hermes-pill.warn { color: #92400e; border-color: rgba(146, 64, 14, .35); background: rgba(180, 83, 9, .1); }
+:root[data-theme="light"] #schedulesView .hermes-pill.err,
+body.light #schedulesView .hermes-pill.err { color: #991b1b; border-color: rgba(153, 27, 27, .35); background: rgba(185, 28, 28, .1); }
 .cp-item {
   padding: 9px 11px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface);
   cursor: pointer; display: flex; flex-direction: column; gap: 4px;
@@ -38773,7 +38782,15 @@ body.light mark.chat-search-hit.is-current {
       if (typeof raw !== "string") return "";
       let expr = raw.trim();
       if (!expr) return "";
-      const aliases = { "@hourly": "0 * * * *", "@daily": "0 9 * * *", "@weekly": "0 9 * * 1", "@monthly": "0 9 1 * *" };
+      const aliases = {
+        "@hourly": "0 * * * *",
+        "@daily": "0 9 * * *",
+        "@weekly": "0 9 * * 1",
+        "@monthly": "0 9 1 * *",
+        "@every_10m": "*/10 * * * *",
+        "@every_15m": "*/15 * * * *",
+        "@every_30m": "*/30 * * * *",
+      };
       if (aliases[expr.toLowerCase()]) expr = aliases[expr.toLowerCase()];
       const fields = expr.split(/\s+/);
       if (fields.length !== 5) return "";
