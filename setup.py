@@ -15,6 +15,14 @@ Agent-native usage (non-interactive structured JSON):
   python setup.py --agent --dry-run        Inspect state & required human steps
   python setup.py --agent --skip-install   Skip install.ps1/install.sh execution
   python setup.py --agent --add-provider neon --dry-run
+
+Unified OOB bootstrap (delegated to by install.ps1 / install.sh):
+  python setup.py --bootstrap-hooks-and-presets [--claude-home D] [--wolfepack-dir D]
+      Stages the shipped hooks into <claude-home>/scripts, registers them in
+      settings.json (never clobbering user hooks/permissions), seeds the starter
+      Den Lead config and the safe headless permissions preset. Honors
+      --dry-run and --json/--agent. Every path flag keeps the run hermetic:
+      nothing outside the given directories is ever read or written.
 """
 
 from __future__ import annotations
@@ -31,6 +39,7 @@ import stat
 import struct
 import subprocess
 import sys
+import tempfile
 import textwrap
 from datetime import datetime, timezone
 from pathlib import Path
@@ -44,6 +53,59 @@ DEFAULT_WOLFEDEN_PORT = 4100
 WOLFEDEN_CONFIG_PATH = Path.home() / ".claude" / "wolfeden.json"
 PROFILES_CONFIG_PATH = Path.home() / ".claude" / "wolfeden-profiles.json"
 SUPPORTED_PROVIDERS = ("claude", "neon", "codex", "hybrid")
+
+# --- Unified OOB bootstrap starter presets -----------------------------------
+# These mirror packages/wolfeden/projects.py::default_den_lead(),
+# packages/wolfeden/permissions.py::PROTECTED_DENY_PATTERNS and the Go
+# installer in packages/howl/internal/setupcmd/setup.go. setup.py does not
+# import those modules at runtime; keep the literals in sync by hand.
+
+# Starter Den Lead config seeded at <wolfepack_dir>/den-lead.json. The real
+# record is normalized/validated by projects.py on first use.
+DEFAULT_DEN_LEAD_CONFIG: dict[str, object] = {
+    "version": 1,
+    "alpha_handle": None,
+    "thread_id": None,
+    "model_stack_id": "claude",
+    "scope": "den",
+    "direct_wake_policy": "only_when_no_live_lead",
+    "can_solve_alpha_permissions": True,
+    "updated_at": "",
+}
+
+# Safe, headless-friendly starter permission preset for ~/.claude/settings.json.
+# Every ALLOW rule must pass permissions.validate_rule(); the DENY rules are the
+# repo's protected secret-file patterns plus the classic destructive commands.
+STARTER_PERMISSIONS_ALLOW: list[str] = [
+    "Bash(git status:*)",
+    "Bash(git diff:*)",
+    "Bash(git log:*)",
+    "Bash(git branch --show-current)",
+    "Bash(git rev-parse:*)",
+    "Bash(python -m pytest:*)",
+    "Bash(python -m unittest:*)",
+    "Bash(go test:*)",
+    "Bash(howl doctor:*)",
+    "Bash(bd ready:*)",
+    "Bash(bd list:*)",
+    "Bash(bd show:*)",
+]
+STARTER_PERMISSIONS_DENY: list[str] = [
+    "Read(//**/.env)",
+    "Read(//**/staging.env)",
+    "Read(//**/.env.*)",
+    "Bash(git push --force:*)",
+    "Bash(git reset --hard:*)",
+    "Bash(rm -rf:*)",
+]
+
+# Shipped hooks: (repo-relative source, scripts/ basename, settings event, matcher).
+# The matcher is omitted for UserPromptSubmit groups, mirroring the Go installer.
+HOOK_SPECS: tuple[tuple[str, str, str, str], ...] = (
+    ("packages/wolfeden/spend-guard-hook.py", "wolfeden-spend-guard.py", "UserPromptSubmit", ""),
+    ("hooks/project-fence-hook.py", "project-fence-hook.py", "PreToolUse", "Edit|Write|MultiEdit|NotebookEdit|Read|Glob|Grep|Bash"),
+    ("hooks/block-python-stdin.py", "block-python-stdin.py", "PreToolUse", "Bash"),  # Windows only
+)
 
 BUILTIN_PROVIDER_PROFILES: dict[str, dict[str, object]] = {
     "claude": {
@@ -668,6 +730,9 @@ def detect_environment() -> dict[str, object]:
         "enabled_providers": enabled_provs,
         "auto_update": bool(load_wolfeden_config().get("auto_update", False)),
         "ngrok_enabled": bool(load_wolfeden_config().get("ngrok_enabled", False)),
+        "beads_initialized": False,
+        "project_fence_hook_installed": False,
+        "den_lead_config_exists": False,
     }
 
     checks = {
@@ -725,6 +790,27 @@ def detect_environment() -> dict[str, object]:
         except Exception:
             pass
 
+    # Unified OOB bootstrap status (informational only, never fatal).
+    try:
+        hw = check_howl_binary()
+        tools["howl"] = (bool(hw.get("installed")), str(hw.get("detail") or hw.get("status") or ""))
+        bd = check_beads_cli()
+        tools["bd"] = (bool(bd.get("installed")), str(bd.get("detail") or ""))
+        info["beads_initialized"] = bool(bd.get("beads_initialized"))
+    except Exception:
+        tools.setdefault("howl", (False, "check failed"))
+        tools.setdefault("bd", (False, "check failed"))
+    try:
+        resolved = _resolve_bootstrap_paths()
+        info["project_fence_hook_installed"] = _hook_command_registered(
+            Path(resolved["claude_home"]) / "settings.json", "project-fence-hook.py"
+        )
+        info["den_lead_config_exists"] = bool(resolved["wolfepack_dir"]) and (
+            Path(resolved["wolfepack_dir"]) / "den-lead.json"
+        ).is_file()
+    except Exception:
+        pass
+
     info["tools"] = tools
     return info
 
@@ -747,8 +833,10 @@ def print_preflight(t: Theme, env: dict[str, object]) -> None:
         ("node", "Node.js (for CCR)"),
         ("docker", "Docker (for vLLM)"),
         ("ngrok", "ngrok (optional mobile)"),
+        ("howl", "howl CLI"),
+        ("bd", "Beads CLI (bd)"),
     ]:
-        ok, detail = tools[key]
+        ok, detail = tools.get(key, (False, "not checked"))
         if ok:
             badge = t.emerald("[OK]      ")
         elif key in required:
@@ -763,6 +851,14 @@ def print_preflight(t: Theme, env: dict[str, object]) -> None:
 
     skill_badge = t.emerald("[OK]      ") if env["skill_installed"] else t.gold("[PENDING] ")
     rows.append(f"  {skill_badge} {'delegate-worker':<20} {t.dim('installed' if env['skill_installed'] else 'installed in Act 5')}")
+
+    fence_ok = bool(env.get("project_fence_hook_installed"))
+    fence_badge = t.emerald("[OK]      ") if fence_ok else t.gold("[SETUP]   ")
+    rows.append(f"  {fence_badge} {'Project Fence Hook':<20} {t.dim('registered in settings.json' if fence_ok else 'installed in Act 5 / setup.py')}")
+
+    den_ok = bool(env.get("den_lead_config_exists"))
+    den_badge = t.emerald("[OK]      ") if den_ok else t.cyan("[AUTO]    ")
+    rows.append(f"  {den_badge} {'Den Lead config':<20} {t.dim('present' if den_ok else 'seeded on first bootstrap run')}")
 
     placeholders: list[str] = env["config_placeholders"]  # type: ignore[assignment]
     if env["wolfepack_installed"]:
@@ -839,7 +935,7 @@ def install_delegate_skill(dry_run: bool = False) -> tuple[bool, str]:
 
     packrun_path = str(PACKRUN_DIR / "packrun.ps1")
     desired = src.read_text(encoding="utf-8").replace("<wolfepack-path>\\packages\\packrun\\packrun.ps1", packrun_path)
-    desired = desired.replace(r"C:\code\wolfepack\packages\packrun\packrun.ps1", packrun_path)
+    desired = desired.replace("<wolfepack-path>", REPO_DIR.as_posix())
 
     if dst.exists():
         try:
@@ -942,12 +1038,40 @@ def install_init_skill(dry_run: bool = False) -> tuple[bool, str]:
     return True, f"installed init skill -> {dst}"
 
 
-def install_all_skills(dry_run: bool = False) -> tuple[bool, str]:
-    """Sync all canonical skills/* across Claude Code, Antigravity, and Codex via scripts/sync-skills.py."""
-    sync_script = REPO_DIR / "scripts" / "sync-skills.py"
+def install_all_skills(
+    dry_run: bool = False,
+    *,
+    repo_dir: str | os.PathLike[str] | None = None,
+    claude_home: str | os.PathLike[str] | None = None,
+    gemini_config: str | os.PathLike[str] | None = None,
+    codex_home: str | os.PathLike[str] | None = None,
+    targets: list[str] | None = None,
+    all_targets: bool = False,
+) -> tuple[bool, str]:
+    """Sync all canonical skills/* across Claude Code, Antigravity, and Codex via scripts/sync-skills.py.
+
+    Isolation: when ``claude_home`` is given explicitly without any other
+    provider override, only the ``claude`` target is synced so a hermetic run
+    never touches the live ``~/.gemini`` / ``~/.codex``.
+    """
+    resolved_repo = Path(repo_dir) if repo_dir else REPO_DIR
+    sync_script = resolved_repo / "scripts" / "sync-skills.py"
     if not sync_script.is_file():
         return False, f"missing skill sync script at {sync_script}"
-    cmd = [sys.executable, str(sync_script), "--repo", str(REPO_DIR), "--json"]
+    cmd = [sys.executable, str(sync_script), "--repo", str(resolved_repo), "--json"]
+    if claude_home:
+        cmd += ["--claude-home", str(claude_home)]
+    if gemini_config:
+        cmd += ["--gemini-config", str(gemini_config)]
+    if codex_home:
+        cmd += ["--codex-home", str(codex_home)]
+    for target in targets or []:
+        cmd += ["--targets", str(target)]
+    if all_targets:
+        cmd.append("--all-targets")
+    if claude_home and not (gemini_config or codex_home or targets or all_targets):
+        # Hermetic isolation: never fan out to a live ~/.gemini / ~/.codex.
+        cmd += ["--targets", "claude"]
     if dry_run:
         cmd.append("--dry-run")
     rc, out = run_quiet(cmd, timeout=60)
@@ -957,9 +1081,9 @@ def install_all_skills(dry_run: bool = False) -> tuple[bool, str]:
         report = json.loads(out or "{}")
     except Exception:
         return True, "synced skills across providers"
-    targets = ", ".join(report.get("targets") or []) or "providers"
+    synced_targets = ", ".join(report.get("targets") or []) or "providers"
     skills = report.get("skills") or []
-    return True, f"synced {len(skills)} skill(s) across {targets}"
+    return True, f"synced {len(skills)} skill(s) across {synced_targets}"
 
 
 def install_thread_preview_skill(dry_run: bool = False) -> tuple[bool, str]:
@@ -972,7 +1096,7 @@ def install_thread_preview_skill(dry_run: bool = False) -> tuple[bool, str]:
 
     script_path = (REPO_DIR / "scripts" / "set-preview.py").as_posix()
     desired = src.read_text(encoding="utf-8").replace("<wolfepack-path>/scripts/set-preview.py", script_path)
-    desired = desired.replace("C:/code/wolfepack/scripts/set-preview.py", script_path)
+    desired = desired.replace("<wolfepack-path>", REPO_DIR.as_posix())
 
     if dst.exists():
         try:
@@ -994,51 +1118,605 @@ def install_thread_preview_skill(dry_run: bool = False) -> tuple[bool, str]:
 
 
 def install_spend_guard_hook(dry_run: bool = False) -> tuple[bool, str]:
-    """Install spend-guard-hook.py and register a UserPromptSubmit hook in ~/.claude/settings.json."""
-    src = WOLFEDEN_DIR / "spend-guard-hook.py"
-    if not src.is_file():
-        return False, f"missing spend-guard hook source at {src}"
-    dst_dir = Path.home() / ".claude" / "scripts"
-    dst = dst_dir / "wolfeden-spend-guard.py"
-    cmd_str = f'python "{dst.as_posix()}"'
-    settings_path = Path.home() / ".claude" / "settings.json"
-    if dry_run:
-        return True, f"would install spend-guard hook -> {dst} and register UserPromptSubmit in {settings_path}"
-    dst_dir.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(src, dst)
+    """Backward-compatible wrapper: stages all shipped hooks (spend-guard included).
+
+    Historically this installed only ``wolfeden-spend-guard.py`` and registered
+    the UserPromptSubmit hook in ``~/.claude/settings.json``. It now delegates
+    to :func:`install_hooks`, which installs the same hook (idempotently, same
+    command string and timeout) plus the project-fence and Windows
+    block-python-stdin hooks. Existing user hooks, env and permissions are
+    never clobbered.
+    """
+    return install_hooks(dry_run=dry_run)
+
+
+# --- Unified OOB bootstrap ----------------------------------------------------
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    """Atomically write ``text`` to ``path``: UTF-8 without BOM, LF endings.
+
+    Writes to a sibling temp file in the same directory and swaps it in with
+    ``os.replace`` so readers never observe a half-written JSON/Markdown file.
+    """
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp")
+    tmp = Path(tmp_name)
     try:
-        settings = json.loads(settings_path.read_text(encoding="utf-8")) if settings_path.is_file() else {}
-        if not isinstance(settings, dict):
-            settings = {}
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except OSError:
+            pass
+        raise
+
+
+def _resolve_bootstrap_paths(
+    *,
+    repo_dir: str | os.PathLike[str] | None = None,
+    home_dir: str | os.PathLike[str] | None = None,
+    claude_home: str | os.PathLike[str] | None = None,
+    gemini_config: str | os.PathLike[str] | None = None,
+    codex_home: str | os.PathLike[str] | None = None,
+    wolfepack_dir: str | os.PathLike[str] | None = None,
+    memory_dir: str | os.PathLike[str] | None = None,
+) -> dict[str, Path | None]:
+    """Resolve bootstrap target paths with strict hermetic-isolation rules.
+
+    - ``home_dir`` given: every default derives inside it, so an isolated run
+      never touches the real ``~/.claude``, ``~/.gemini`` or ``~/.codex``.
+      ``codex_home`` is only derived when ``<home_dir>/.codex`` already exists.
+    - else ``claude_home`` given: ``wolfepack_dir`` / ``memory_dir`` derive
+      beside it; ``gemini_config`` / ``codex_home`` stay ``None`` unless passed
+      explicitly (again so isolated runs never touch real provider homes).
+    - else: ``CLAUDE_HOME`` / ``GEMINI_CONFIG_DIR`` / ``CODEX_HOME`` /
+      ``WOLFEPACK_DIR`` / ``WOLFEPACK_MEMORY_DIR`` env vars or ``Path.home()``.
+    """
+
+    def _p(value) -> Path | None:
+        if value is None:
+            return None
+        text = str(value).strip()
+        return Path(text).expanduser() if text else None
+
+    repo = _p(repo_dir) or REPO_DIR
+    home = _p(home_dir)
+
+    if home is not None:
+        claude = _p(claude_home) or home / ".claude"
+        gemini = _p(gemini_config) or home / ".gemini" / "config"
+        codex = _p(codex_home)
+        if codex is None and (home / ".codex").is_dir():
+            codex = home / ".codex"
+        wolfepack = _p(wolfepack_dir) or home / ".wolfepack"
+        memory = _p(memory_dir) or wolfepack / "memory"
+        return {
+            "repo_dir": repo,
+            "home_dir": home,
+            "claude_home": claude,
+            "gemini_config": gemini,
+            "codex_home": codex,
+            "wolfepack_dir": wolfepack,
+            "memory_dir": memory,
+        }
+
+    claude_explicit = _p(claude_home)
+    if claude_explicit is not None:
+        wolfepack = _p(wolfepack_dir) or claude_explicit.parent / ".wolfepack"
+        memory = _p(memory_dir) or wolfepack / "memory"
+        return {
+            "repo_dir": repo,
+            "home_dir": None,
+            "claude_home": claude_explicit,
+            "gemini_config": _p(gemini_config),
+            "codex_home": _p(codex_home),
+            "wolfepack_dir": wolfepack,
+            "memory_dir": memory,
+        }
+
+    # Live defaults: explicit parameters, then env vars, then the real home.
+    home_real = Path.home()
+    claude_env = os.environ.get("CLAUDE_HOME", "").strip()
+    gemini_env = os.environ.get("GEMINI_CONFIG_DIR", "").strip()
+    codex_env = os.environ.get("CODEX_HOME", "").strip()
+    wp_env = os.environ.get("WOLFEPACK_DIR", "").strip()
+    mem_env = os.environ.get("WOLFEPACK_MEMORY_DIR", "").strip()
+    claude = claude_explicit or (Path(claude_env).expanduser() if claude_env else home_real / ".claude")
+    gemini = _p(gemini_config) or (Path(gemini_env).expanduser() if gemini_env else home_real / ".gemini" / "config")
+    codex = _p(codex_home)
+    if codex is None:
+        if codex_env:
+            codex = Path(codex_env).expanduser()
+        elif (home_real / ".codex").is_dir():
+            codex = home_real / ".codex"
+    wolfepack = _p(wolfepack_dir) or (Path(wp_env).expanduser() if wp_env else home_real / ".wolfepack")
+    memory = _p(memory_dir) or (Path(mem_env).expanduser() if mem_env else wolfepack / "memory")
+    return {
+        "repo_dir": repo,
+        "home_dir": home_real,
+        "claude_home": claude,
+        "gemini_config": gemini,
+        "codex_home": codex,
+        "wolfepack_dir": wolfepack,
+        "memory_dir": memory,
+    }
+
+
+def _load_settings_dict(settings_path: Path) -> tuple[dict[str, object] | None, str | None]:
+    """Parse a settings file into a dict.
+
+    Returns ``(settings, None)`` when the file is missing or parses cleanly,
+    and ``(None, error)`` when it exists but cannot be understood. An existing
+    unparseable file is never overwritten by callers.
+    """
+    if not settings_path.is_file():
+        return {}, None
+    try:
+        data = json.loads(settings_path.read_text(encoding="utf-8"))
     except Exception:
-        return False, f"could not parse existing {settings_path}"
-    hooks = settings.setdefault("hooks", {})
-    if not isinstance(hooks, dict):
-        return False, f"unexpected hooks format in {settings_path}"
-    ups = hooks.setdefault("UserPromptSubmit", [])
-    if not isinstance(ups, list):
-        ups = []
-        hooks["UserPromptSubmit"] = ups
-    already = any(
-        isinstance(entry, dict)
-        and any(
-            isinstance(h, dict) and "wolfeden-spend-guard.py" in str(h.get("command") or "")
-            for h in (entry.get("hooks") or [])
+        return None, f"could not parse existing {settings_path}"
+    if not isinstance(data, dict):
+        return None, f"could not parse existing {settings_path}"
+    return data, None
+
+
+def _hook_command_registered(settings_path: Path, basename: str) -> bool:
+    """True when any registered hook command under ``settings_path`` mentions ``basename``.
+
+    Missing or corrupt files simply answer ``False`` (status is informational).
+    """
+    try:
+        settings, err = _load_settings_dict(Path(settings_path))
+        if err or not isinstance(settings, dict):
+            return False
+        hooks = settings.get("hooks")
+        if not isinstance(hooks, dict):
+            return False
+        for groups in hooks.values():
+            if not isinstance(groups, list):
+                continue
+            for entry in groups:
+                if not isinstance(entry, dict):
+                    continue
+                entries = entry.get("hooks")
+                if not isinstance(entries, list):
+                    continue
+                for h in entries:
+                    if isinstance(h, dict) and basename in str(h.get("command") or ""):
+                        return True
+    except Exception:
+        return False
+    return False
+
+
+def _hook_group_exists(hooks: dict, event: str, basename: str) -> bool:
+    """True when ``hooks[event]`` already registers a command mentioning ``basename``."""
+    groups = hooks.get(event)
+    if not isinstance(groups, list):
+        return False
+    for entry in groups:
+        if not isinstance(entry, dict):
+            continue
+        entries = entry.get("hooks")
+        if not isinstance(entries, list):
+            continue
+        for h in entries:
+            if isinstance(h, dict) and basename in str(h.get("command") or ""):
+                return True
+    return False
+
+
+def _hook_specs(*, is_windows: bool) -> list[tuple[str, str, str, str]]:
+    """Shipped hooks for this platform: (repo-relative source, scripts/ basename, event, matcher)."""
+    specs = [spec for spec in HOOK_SPECS if spec[1] != "block-python-stdin.py" or is_windows]
+    return list(specs)
+
+
+def install_hooks(
+    dry_run: bool = False,
+    *,
+    repo_dir: str | os.PathLike[str] | None = None,
+    claude_home: str | os.PathLike[str] | None = None,
+    is_windows: bool | None = None,
+) -> tuple[bool, str]:
+    """Ship the repo's hooks into ``<claude_home>/scripts`` and register them in ``settings.json``.
+
+    Idempotent (dedupes by script basename inside existing command strings),
+    non-destructive (user hooks, ``env``, ``apiKeyHelper`` and ``permissions``
+    all survive), and refuses to touch a ``settings.json`` it cannot parse --
+    it never overwrites one. ``dry_run`` writes zero files.
+
+    Registered hooks:
+      - ``packages/wolfeden/spend-guard-hook.py`` -> ``wolfeden-spend-guard.py``
+        (UserPromptSubmit, timeout 5)
+      - ``hooks/project-fence-hook.py`` -> ``project-fence-hook.py``
+        (PreToolUse, matcher Edit|Write|MultiEdit|NotebookEdit|Read|Glob|Grep|Bash, timeout 5)
+      - Windows only: ``hooks/block-python-stdin.py`` -> ``block-python-stdin.py``
+        (PreToolUse, matcher Bash, timeout 5)
+    """
+    resolved_repo = Path(repo_dir) if repo_dir else REPO_DIR
+    resolved_claude = _resolve_bootstrap_paths(claude_home=claude_home).get("claude_home") or (Path.home() / ".claude")
+    if is_windows is None:
+        is_windows = platform.system() == "Windows"
+
+    specs = _hook_specs(is_windows=is_windows)
+    available = [
+        (resolved_repo / Path(rel), dst_name, event, matcher)
+        for rel, dst_name, event, matcher in specs
+        if (resolved_repo / Path(rel)).is_file()
+    ]
+    if not available:
+        return False, "no hook sources found in repo (spend-guard, project-fence, block-python-stdin)"
+
+    settings_path = Path(resolved_claude) / "settings.json"
+    scripts_dir = Path(resolved_claude) / "scripts"
+
+    settings, err = _load_settings_dict(settings_path)
+    if err:
+        return False, err
+    assert settings is not None
+    if "hooks" in settings:
+        hooks = settings["hooks"]
+        if not isinstance(hooks, dict):
+            return False, f"unexpected hooks format in {settings_path}"
+    else:
+        hooks = {}
+
+    staged: list[str] = []
+    registered: list[str] = []
+    for src, dst_name, event, matcher in available:
+        dst = scripts_dir / dst_name
+        try:
+            same = dst.is_file() and dst.read_bytes() == src.read_bytes()
+        except OSError:
+            same = False
+        if not same:
+            staged.append(dst_name)
+            if not dry_run:
+                scripts_dir.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, dst)
+        if not _hook_group_exists(hooks, event, dst_name):
+            group: dict[str, object] = {
+                "hooks": [{"type": "command", "command": f'python "{dst.as_posix()}"', "timeout": 5}]
+            }
+            if matcher:
+                group["matcher"] = matcher
+            event_list = hooks.get(event)
+            if event_list is None:
+                event_list = []
+            elif not isinstance(event_list, list):
+                return False, f"unexpected hooks format in {settings_path}"
+            event_list.append(group)
+            hooks[event] = event_list
+            registered.append(f"{event}:{dst_name}")
+
+    if dry_run:
+        parts: list[str] = []
+        if staged:
+            parts.append(f"would stage {len(staged)} hook script(s) into {scripts_dir} ({', '.join(staged)})")
+        if registered:
+            parts.append(f"would register {len(registered)} hook(s) in {settings_path} ({', '.join(registered)})")
+        if not parts:
+            parts.append(f"{len(available)} hook(s) already staged & registered; left alone")
+        return True, "dry run: " + "; ".join(parts)
+
+    if registered:
+        settings["hooks"] = hooks
+        _atomic_write_text(settings_path, json.dumps(settings, indent=2) + "\n")
+    if staged or registered:
+        detail = (
+            f"staged {len(staged)} hook script(s) into {scripts_dir}; "
+            f"registered {len(registered)} in {settings_path}"
         )
-        for entry in ups
+    else:
+        detail = f"{len(available)} hook(s) already staged & registered; left alone"
+    return True, detail
+
+
+def seed_den_lead_config(dry_run: bool = False, *, wolfepack_dir: str | os.PathLike[str] | None = None) -> tuple[bool, str]:
+    """Seed the starter Den Lead config at ``<wolfepack_dir>/den-lead.json``. Never overwrites."""
+    resolved = _resolve_bootstrap_paths(wolfepack_dir=wolfepack_dir)
+    wp_dir = Path(resolved["wolfepack_dir"]) if resolved.get("wolfepack_dir") else Path.home() / ".wolfepack"
+    dst = wp_dir / "den-lead.json"
+    if dst.exists():
+        return True, f"den-lead.json already exists; left alone -> {dst}"
+    if dry_run:
+        return True, f"would seed starter Den Lead config -> {dst}"
+    text = json.dumps(DEFAULT_DEN_LEAD_CONFIG, indent=2) + "\n"
+    _atomic_write_text(dst, text)
+    return True, f"seeded starter Den Lead config -> {dst}"
+
+
+def seed_starter_permissions(dry_run: bool = False, *, claude_home: str | os.PathLike[str] | None = None) -> tuple[bool, str]:
+    """Seed the safe headless permissions preset into ``<claude_home>/settings.json``.
+
+    Never touches an existing ``permissions`` key, and never overwrites a
+    ``settings.json`` it cannot parse. All other settings keys survive.
+    """
+    resolved = _resolve_bootstrap_paths(claude_home=claude_home)
+    ch = Path(resolved["claude_home"]) if resolved.get("claude_home") else Path.home() / ".claude"
+    settings_path = ch / "settings.json"
+    settings, err = _load_settings_dict(settings_path)
+    if err:
+        return False, f"{err}; permissions left untouched"
+    assert settings is not None
+    if "permissions" in settings:
+        return True, f"permissions already configured; left alone -> {settings_path}"
+    if dry_run:
+        return True, f"would seed safe starter headless permissions -> {settings_path}"
+    settings["permissions"] = {"allow": list(STARTER_PERMISSIONS_ALLOW), "deny": list(STARTER_PERMISSIONS_DENY)}
+    _atomic_write_text(settings_path, json.dumps(settings, indent=2) + "\n")
+    return True, f"seeded safe starter headless permissions -> {settings_path}"
+
+
+def check_howl_binary(
+    *,
+    repo_dir: str | os.PathLike[str] | None = None,
+    home_dir: str | os.PathLike[str] | None = None,
+    howl_bin: str | os.PathLike[str] | None = None,
+) -> dict[str, object]:
+    """Locate the ``howl`` CLI without running it. Non-fatal: always returns ``ok=True``.
+
+    Checks (in order): explicit ``howl_bin``, PATH, the user install dir
+    (``%LOCALAPPDATA%\\wolfepack\\bin\\howl.exe`` on Windows / ``~/.local/bin/howl``
+    elsewhere -- or the same layout inside ``home_dir`` when given), and the
+    repo build dir ``<repo_dir>/packages/howl/bin/howl(.exe)``. Also reports
+    whether the Go toolchain is available for a local build.
+    """
+    is_win = platform.system() == "Windows"
+    bin_name = "howl.exe" if is_win else "howl"
+    repo = Path(repo_dir) if repo_dir else REPO_DIR
+
+    candidates: list[tuple[str, Path]] = []
+    if howl_bin:
+        candidates.append(("explicit", Path(howl_bin)))
+    on_path = shutil.which("howl")
+    if on_path:
+        candidates.append(("PATH", Path(on_path)))
+    if home_dir is not None:
+        home = Path(home_dir)
+        if is_win:
+            install_bin = home / "AppData" / "Local" / "wolfepack" / "bin" / bin_name
+        else:
+            install_bin = home / ".local" / "bin" / bin_name
+        candidates.append(("install dir", install_bin))
+    elif is_win:
+        local_app = os.environ.get("LOCALAPPDATA", "").strip()
+        base = Path(local_app) if local_app else Path.home() / "AppData" / "Local"
+        candidates.append(("install dir", base / "wolfepack" / "bin" / bin_name))
+    else:
+        candidates.append(("install dir", Path.home() / ".local" / "bin" / bin_name))
+    prebuilt = repo / "packages" / "howl" / "bin" / bin_name
+    candidates.append(("repo build", prebuilt))
+
+    found_path = ""
+    found_source = ""
+    for source, cand in candidates:
+        if cand.is_file():
+            found_path, found_source = str(cand), source
+            break
+
+    go_available = shutil.which("go") is not None
+    prebuilt_path = str(prebuilt) if prebuilt.is_file() else ""
+    if found_path:
+        status = "ok"
+        detail = f"howl found at {found_path} ({found_source})"
+        hint = ""
+    else:
+        status = "missing"
+        detail = "howl binary not found on PATH, in the install dir, or in the repo build dir"
+        hint = (
+            f"Go is on PATH: build it with `go build -o {bin_name} ./cmd/howl` inside packages/howl, or run scripts/build-howl"
+            if go_available
+            else "install the Go toolchain (or a released howl binary), then build packages/howl via scripts/build-howl"
+        )
+    return {
+        "ok": True,
+        "installed": bool(found_path),
+        "path": found_path,
+        "prebuilt_path": prebuilt_path,
+        "go_available": go_available,
+        "status": status,
+        "detail": detail,
+        "hint": hint,
+    }
+
+
+def check_beads_cli(*, repo_dir: str | os.PathLike[str] | None = None, project_dir: str | os.PathLike[str] | None = None) -> dict[str, object]:
+    """Detect the Beads CLI (``bd``) and an initialized ``.beads/`` store. Non-fatal."""
+    bd_path = shutil.which("bd") or ""
+    repo = Path(repo_dir) if repo_dir else REPO_DIR
+    beads_dir = ""
+    for base in (project_dir, repo):
+        if not base:
+            continue
+        cand = Path(base) / ".beads"
+        if cand.is_dir():
+            beads_dir = str(cand)
+            break
+    if bd_path and beads_dir:
+        status = "ok"
+        detail = f"bd at {bd_path}; .beads initialized at {beads_dir}"
+        hint = ""
+    elif bd_path:
+        status = "warning"
+        detail = "bd found, but no .beads/ in the project dir or repo root"
+        hint = "run 'bd init' in your project repo for WolfeDen Tasks"
+    else:
+        status = "missing"
+        detail = "Beads CLI (bd) not found on PATH"
+        hint = "install Beads (bd), then run 'bd init' in your project repo for WolfeDen Tasks"
+    return {
+        "ok": True,
+        "installed": bool(bd_path),
+        "path": bd_path,
+        "beads_initialized": bool(beads_dir),
+        "beads_dir": beads_dir,
+        "status": status,
+        "detail": detail,
+        "hint": hint,
+    }
+
+
+def sync_memory_all_providers(
+    dry_run: bool = False,
+    *,
+    repo_dir: str | os.PathLike[str] | None = None,
+    home_dir: str | os.PathLike[str] | None = None,
+    memory_dir: str | os.PathLike[str] | None = None,
+    claude_home: str | os.PathLike[str] | None = None,
+    gemini_config: str | os.PathLike[str] | None = None,
+    codex_home: str | os.PathLike[str] | None = None,
+    targets: list[str] | None = None,
+    all_targets: bool = False,
+) -> tuple[bool, str]:
+    """Sync canonical USER.md + MEMORY.md across providers via scripts/sync-memory.py.
+
+    Isolation: when ``claude_home`` is given explicitly without any other
+    provider/store override, only the ``claude`` target is synced so a hermetic
+    run never touches the live ``~/.gemini`` / ``~/.codex``.
+    """
+    resolved_repo = Path(repo_dir) if repo_dir else REPO_DIR
+    sync_script = resolved_repo / "scripts" / "sync-memory.py"
+    if not sync_script.is_file():
+        return False, f"missing memory sync script at {sync_script}"
+    cmd = [sys.executable, str(sync_script), "--repo", str(resolved_repo), "--json"]
+    if home_dir:
+        cmd += ["--home", str(home_dir)]
+    if memory_dir:
+        cmd += ["--memory-dir", str(memory_dir)]
+    if claude_home:
+        cmd += ["--claude-home", str(claude_home)]
+    if gemini_config:
+        cmd += ["--gemini-config", str(gemini_config)]
+    if codex_home:
+        cmd += ["--codex-home", str(codex_home)]
+    for target in targets or []:
+        cmd += ["--targets", str(target)]
+    if all_targets:
+        cmd.append("--all-targets")
+    if claude_home and not (home_dir or memory_dir or gemini_config or codex_home or targets or all_targets):
+        # Hermetic isolation: never fan out to a live ~/.gemini / ~/.codex.
+        cmd += ["--targets", "claude"]
+    if dry_run:
+        cmd.append("--dry-run")
+    rc, out = run_quiet(cmd, timeout=60)
+    if rc != 0:
+        return False, f"sync-memory failed (exit {rc}): {(out or '').strip()[:240]}"
+    try:
+        report = json.loads(out or "{}")
+    except Exception:
+        return True, "synced bounded memory across providers"
+    written = report.get("written") or []
+    return True, f"synced bounded memory to {len(written)} provider(s)"
+
+
+def run_unified_bootstrap(
+    *,
+    dry_run: bool = False,
+    repo_dir: str | os.PathLike[str] | None = None,
+    home_dir: str | os.PathLike[str] | None = None,
+    claude_home: str | os.PathLike[str] | None = None,
+    gemini_config: str | os.PathLike[str] | None = None,
+    codex_home: str | os.PathLike[str] | None = None,
+    wolfepack_dir: str | os.PathLike[str] | None = None,
+    memory_dir: str | os.PathLike[str] | None = None,
+    project_dir: str | os.PathLike[str] | None = None,
+    all_targets: bool = False,
+) -> list[dict[str, object]]:
+    """Run the unified 7-step first-run checklist and return one dict per step.
+
+    Mirrors ``packages/howl/internal/setupcmd/setup.go``. Every step is
+    non-fatal; the list is returned in order with per-step ``ok``/``detail``:
+    howl_binary, beads_cli, skills_sync, hooks_install, den_lead_config,
+    starter_permissions, memory_sync.
+
+    When ``home_dir`` or ``claude_home`` is given the run is hermetic: every
+    provider target is resolved inside the given directories and passed
+    explicitly, so nothing under the real home is ever read or written.
+    """
+    resolved = _resolve_bootstrap_paths(
+        repo_dir=repo_dir,
+        home_dir=home_dir,
+        claude_home=claude_home,
+        gemini_config=gemini_config,
+        codex_home=codex_home,
+        wolfepack_dir=wolfepack_dir,
+        memory_dir=memory_dir,
     )
-    if not already:
-        ups.append({
-            "hooks": [
-                {
-                    "type": "command",
-                    "command": cmd_str,
-                    "timeout": 5,
-                }
-            ]
-        })
-        settings_path.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8", newline="\n")
-    return True, f"installed spend-guard hook -> {dst} (registered UserPromptSubmit)"
+    resolved_repo = Path(resolved["repo_dir"]) if resolved.get("repo_dir") else REPO_DIR
+    isolated = home_dir is not None or claude_home is not None
+
+    # Provider fan-out targets: when isolated, name them explicitly so the
+    # child scripts never auto-detect providers under the real home.
+    if isolated:
+        if all_targets:
+            fan_targets: list[str] | None = ["claude", "antigravity", "codex"]
+        else:
+            fan_targets = ["claude"]
+            if resolved.get("gemini_config") is not None:
+                fan_targets.append("antigravity")
+            if resolved.get("codex_home") is not None:
+                fan_targets.append("codex")
+    else:
+        fan_targets = None
+
+    steps: list[dict[str, object]] = []
+
+    hw = check_howl_binary(repo_dir=resolved_repo, home_dir=home_dir)
+    steps.append({"step": "howl_binary", **hw})
+
+    bd = check_beads_cli(repo_dir=resolved_repo, project_dir=project_dir)
+    steps.append({"step": "beads_cli", **bd})
+
+    if isolated:
+        skill_kwargs: dict[str, object] = {
+            "claude_home": resolved.get("claude_home"),
+            "gemini_config": resolved.get("gemini_config"),
+            "codex_home": resolved.get("codex_home"),
+            "targets": fan_targets,
+        }
+        mem_kwargs: dict[str, object] = {
+            "home_dir": home_dir,
+            "memory_dir": resolved.get("memory_dir"),
+            "claude_home": resolved.get("claude_home"),
+            "gemini_config": resolved.get("gemini_config"),
+            "codex_home": resolved.get("codex_home"),
+            "targets": fan_targets,
+        }
+    else:
+        skill_kwargs = {"claude_home": claude_home, "gemini_config": gemini_config, "codex_home": codex_home}
+        mem_kwargs = {
+            "home_dir": home_dir,
+            "memory_dir": memory_dir,
+            "claude_home": claude_home,
+            "gemini_config": gemini_config,
+            "codex_home": codex_home,
+        }
+
+    ok_skills, msg_skills = install_all_skills(dry_run=dry_run, repo_dir=resolved_repo, all_targets=all_targets, **skill_kwargs)  # type: ignore[arg-type]
+    steps.append({"step": "skills_sync", "ok": ok_skills, "detail": msg_skills})
+
+    ok_hooks, msg_hooks = install_hooks(dry_run=dry_run, repo_dir=resolved_repo, claude_home=resolved.get("claude_home"))
+    steps.append({"step": "hooks_install", "ok": ok_hooks, "detail": msg_hooks})
+
+    ok_den, msg_den = seed_den_lead_config(dry_run=dry_run, wolfepack_dir=resolved.get("wolfepack_dir"))
+    steps.append({"step": "den_lead_config", "ok": ok_den, "detail": msg_den})
+
+    ok_perm, msg_perm = seed_starter_permissions(dry_run=dry_run, claude_home=resolved.get("claude_home"))
+    steps.append({"step": "starter_permissions", "ok": ok_perm, "detail": msg_perm})
+
+    ok_mem, msg_mem = sync_memory_all_providers(
+        dry_run=dry_run, repo_dir=resolved_repo, all_targets=all_targets, **mem_kwargs  # type: ignore[arg-type]
+    )
+    steps.append({"step": "memory_sync", "ok": ok_mem, "detail": msg_mem})
+
+    return steps
 
 
 def ensure_wolf_icon_ico(dry_run: bool = False) -> Path | None:
@@ -1347,17 +2025,25 @@ def run_act5_install_skill(t: Theme, demo: bool) -> None:
     print("  (packrun.ps1 path is rewritten to your local repo automatically.)\n")
 
     if demo:
-        print(t.dim("  [demo] Would install delegate-worker skill into ~/.claude/skills/delegate-worker/SKILL.md"))
+        print(t.dim("  [demo] Would run the unified bootstrap: skills, hooks, presets, memory sync"))
         return
 
     if not ask_yes_no(t, "Install/update the `delegate-worker` skill now?", default=True, demo=demo):
         print(t.gold("  Skipped. You can copy skills/delegate-worker/SKILL.md anytime."))
         return
 
-    ok_all, msg_all = install_all_skills(dry_run=False)
-    print(t.emerald(f"  [OK] {msg_all}") if ok_all else t.rose(f"  {msg_all}"))
-    ok_hk, msg_hk = install_spend_guard_hook(dry_run=False)
-    print(t.emerald(f"  [OK] {msg_hk}") if ok_hk else t.rose(f"  {msg_hk}"))
+    # Unified bootstrap: skills across providers, shipped hooks, Den Lead config,
+    # starter permissions and bounded memory sync -- all idempotent, non-fatal.
+    for step in run_unified_bootstrap(dry_run=False):
+        label = str(step.get("step") or "?")
+        detail = str(step.get("detail") or "")
+        if bool(step.get("ok")):
+            print(t.emerald(f"  [OK] {label}: {detail}"))
+        else:
+            print(t.rose(f"  [ERR] {label}: {detail}"))
+        hint = str(step.get("hint") or "")
+        if hint:
+            print(t.dim(f"       hint: {hint}"))
 
 
 def run_act6_local_gpu(t: Theme, env: dict[str, object], strategy: str) -> None:
@@ -1559,6 +2245,11 @@ def run_agent_mode(
     budget_period: str = "monthly",
     preferred_cloud: str = "auto",
     refresh_catalog: bool = False,
+    claude_home: str | None = None,
+    gemini_config: str | None = None,
+    codex_home: str | None = None,
+    wolfepack_dir: str | None = None,
+    memory_dir: str | None = None,
 ) -> int:
     """Non-interactive setup mode returning structured JSON for AI coding agents."""
     env = detect_environment()
@@ -1623,10 +2314,24 @@ def run_agent_mode(
     if not skip_install:
         ok_wp, msg_wp = install_wolfepack_base(dry_run=dry_run)
         actions_taken.append({"step": "install_wolfepack_base", "ok": ok_wp, "detail": msg_wp})
-        ok_all, msg_all = install_all_skills(dry_run=dry_run)
-        actions_taken.append({"step": "install_all_skills", "ok": ok_all, "detail": msg_all})
-        ok_hk, msg_hk = install_spend_guard_hook(dry_run=dry_run)
-        actions_taken.append({"step": "install_spend_guard_hook", "ok": ok_hk, "detail": msg_hk})
+        # Unified OOB bootstrap: skills across providers, shipped hooks, Den Lead
+        # config, starter permissions and bounded memory sync (idempotent, non-fatal).
+        bootstrap_checklist = run_unified_bootstrap(
+            dry_run=dry_run,
+            claude_home=claude_home,
+            gemini_config=gemini_config,
+            codex_home=codex_home,
+            wolfepack_dir=wolfepack_dir,
+            memory_dir=memory_dir,
+            project_dir=projects_dir,
+        )
+        ok_boot = all(bool(s.get("ok")) for s in bootstrap_checklist)
+        n_ok = sum(1 for s in bootstrap_checklist if s.get("ok"))
+        actions_taken.append({
+            "step": "unified_bootstrap",
+            "ok": ok_boot,
+            "detail": f"{n_ok}/{len(bootstrap_checklist)} bootstrap steps ok (see bootstrap_checklist)",
+        })
         if app_shortcut is not False:
             ok_sc, msg_sc = install_desktop_app_shortcuts(create_desktop=True, create_startup=False, dry_run=dry_run)
             actions_taken.append({"step": "install_desktop_app_shortcuts", "ok": ok_sc, "detail": msg_sc})
@@ -1634,6 +2339,13 @@ def run_agent_mode(
         if not dry_run:
             env = detect_environment()
             tools = env["tools"]  # type: ignore[assignment]
+    else:
+        # Even when installs are skipped, always report howl/bd availability
+        # (read-only checks; nothing is written).
+        bootstrap_checklist = [
+            {"step": "howl_binary", **check_howl_binary()},
+            {"step": "beads_cli", **check_beads_cli(project_dir=projects_dir)},
+        ]
 
     install_cmds = {
         "git": "winget install --id Git.Git -e" if is_win else "brew install git",
@@ -1748,6 +2460,7 @@ def run_agent_mode(
         "skill_installed": env["skill_installed"],
         "settings_override": env["settings_override"],
         "actions_taken": actions_taken,
+        "bootstrap_checklist": bootstrap_checklist,
         "user_actions_required": user_actions,
         "next_commands": {
             "start_wolfeden": f"python {WOLFEDEN_DIR / 'server.py'} --port {DEFAULT_WOLFEDEN_PORT}",
@@ -1766,6 +2479,48 @@ def run_agent_mode(
     if dry_run:
         return 0
     return 2 if has_required_action else 0
+
+
+def run_bootstrap_presets(args: argparse.Namespace) -> int:
+    """Handle ``--bootstrap-hooks-and-presets`` (delegated to by install.ps1/install.sh).
+
+    Runs install_hooks + seed_den_lead_config + seed_starter_permissions against
+    the resolved ``--claude-home`` / ``--wolfepack-dir`` (hermetic when the
+    path flags are given), honoring ``--dry-run``. With ``--json``/``--agent``
+    emits a structured report; exits 0 when every step succeeded, else 1.
+    """
+    resolved = _resolve_bootstrap_paths(
+        claude_home=args.claude_home,
+        gemini_config=args.gemini_config,
+        codex_home=args.codex_home,
+        wolfepack_dir=args.wolfepack_dir,
+        memory_dir=args.memory_dir,
+    )
+    claude = resolved.get("claude_home")
+    wolfepack = resolved.get("wolfepack_dir")
+
+    presets: list[tuple[str, Callable[[], tuple[bool, str]]]] = [
+        ("install_hooks", lambda: install_hooks(dry_run=args.dry_run, claude_home=claude)),
+        ("seed_den_lead_config", lambda: seed_den_lead_config(dry_run=args.dry_run, wolfepack_dir=wolfepack)),
+        ("seed_starter_permissions", lambda: seed_starter_permissions(dry_run=args.dry_run, claude_home=claude)),
+    ]
+    results: list[dict[str, object]] = []
+    ok_all = True
+    for name, fn in presets:
+        try:
+            ok, detail = fn()
+        except Exception as exc:  # never fatal: report and continue
+            ok, detail = False, f"{name} failed: {exc}"
+        results.append({"step": name, "ok": ok, "detail": detail})
+        ok_all = ok_all and bool(ok)
+
+    if args.agent:  # --json and --agent share dest="agent"
+        print(json.dumps({"ok": ok_all, "dry_run": bool(args.dry_run), "results": results}, indent=2))
+    else:
+        for res in results:
+            mark = "[OK]" if res["ok"] else "[ERR]"
+            print(f"  {mark} {res['step']}: {res['detail']}")
+    return 0 if ok_all else 1
 
 
 def main() -> int:
@@ -1809,11 +2564,27 @@ def main() -> int:
                         help="Preferred cloud family or local_only for --recommend.")
     parser.add_argument("--refresh-catalog", action="store_true",
                         help="Fetch fresh OpenRouter model catalog during --recommend.")
+    parser.add_argument("--bootstrap-hooks-and-presets", dest="bootstrap_presets", action="store_true",
+                        help="Install shipped hooks + seed starter Den Lead / permissions presets (used by install.ps1); honors --dry-run and --json.")
+    parser.add_argument("--claude-home", default=None,
+                        help="Override ~/.claude for bootstrap installs (hermetic runs / custom installs).")
+    parser.add_argument("--gemini-config", default=None,
+                        help="Override ~/.gemini/config for bootstrap installs.")
+    parser.add_argument("--codex-home", default=None,
+                        help="Override ~/.codex for bootstrap installs.")
+    parser.add_argument("--wolfepack-dir", default=None,
+                        help="Override ~/.wolfepack for bootstrap presets (den-lead.json).")
+    parser.add_argument("--memory-dir", default=None,
+                        help="Override ~/.wolfepack/memory for bounded-memory sync.")
     parser.add_argument("--demo", action="store_true", help="Non-interactive preview of the full 7-act walkthrough.")
     parser.add_argument("--check", action="store_true", help="Run only the live preflight system check.")
     parser.add_argument("--glossary", action="store_true", help="Print the Jargon Decoder & architecture diagrams.")
     parser.add_argument("--no-color", action="store_true", help="Disable ANSI terminal colors.")
     args = parser.parse_args()
+
+    # Must run BEFORE the agent branch: --json aliases to dest="agent".
+    if args.bootstrap_presets:
+        return run_bootstrap_presets(args)
 
     if args.agent:
         return run_agent_mode(
@@ -1831,6 +2602,11 @@ def main() -> int:
             budget_period=args.budget_period,
             preferred_cloud=args.preferred_cloud,
             refresh_catalog=args.refresh_catalog,
+            claude_home=args.claude_home,
+            gemini_config=args.gemini_config,
+            codex_home=args.codex_home,
+            wolfepack_dir=args.wolfepack_dir,
+            memory_dir=args.memory_dir,
         )
 
     t = Theme(enabled=not args.no_color)

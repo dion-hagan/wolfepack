@@ -28,6 +28,7 @@ import math
 import os
 import pathlib
 import re
+import subprocess
 import threading
 from typing import Any
 
@@ -62,6 +63,29 @@ DEFAULT_MEMORY_TEMPLATE = (
     "- Durable cross-project conventions, infrastructure facts, and hard-won lessons go here.\n"
     "- Put verbose logs and history in session transcripts (searchable via `howl recall`).\n"
 )
+
+# Providers bounded memory can fan out to (explicit ``targets`` validation).
+VALID_PROVIDERS = ("claude", "antigravity", "codex")
+
+# First line of the rendered combined block. A provider file that starts with
+# it and carries no managed markers is pure WolfePack auto-sync output and may
+# be rewritten wholesale; anything else is user-owned and is preserved through
+# the managed marker block instead (see ``sync_memory_to_providers``).
+_AUTO_HEADER = "# WolfePack Bounded Memory (Auto-Synced)"
+
+# Canonical checkout root for ``<wolfepack-path>`` rendering: this module lives
+# at ``<repo>/packages/wolfeden/memory_store.py``.
+DEFAULT_REPO_DIR = pathlib.Path(__file__).resolve().parent.parent.parent
+
+# Generic ``<wolfepack-path>`` rendering patterns (mirror ``scripts/sync-skills.py``).
+# Substitution order matters: Windows-backslash subpaths first, then the bare
+# placeholder, then legacy hardcoded-checkout fallbacks for older or external
+# templates. The negative lookahead on the legacy-root patterns keeps sibling
+# checkouts such as ``C:/code/wolfepack-wt/<branch>`` untouched.
+_WOLFEPACK_BACKSLASH_RE = re.compile(r"<wolfepack-path>\\([^\s\"'`<>|]+)")
+_LEGACY_BACKSLASH_SUBPATH_RE = re.compile(r"(?i)C:\\code\\wolfepack\\([^\s\"'`<>|]+)")
+_LEGACY_BACKSLASH_ROOT_RE = re.compile(r"(?i)C:\\code\\wolfepack(?![A-Za-z0-9_.-])")
+_LEGACY_POSIX_ROOT_RE = re.compile(r"(?i)C:/code/wolfepack(?![A-Za-z0-9_.-])")
 
 _WORD_RE = re.compile(r"[A-Za-z0-9_]+|[^\sA-Za-z0-9_]")
 _PROJECT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
@@ -281,19 +305,54 @@ def get_memory_state(
     mem_dir: pathlib.Path | None = None,
     *,
     home_dir: pathlib.Path | None = None,
+    initialize: bool = True,
+    claude_home: pathlib.Path | None = None,
+    gemini_config: pathlib.Path | None = None,
+    codex_home: pathlib.Path | None = None,
+    targets: list[str] | tuple[str, ...] | None = None,
+    all_targets: bool = False,
+    repo_dir: pathlib.Path | None = None,
 ) -> dict[str, Any]:
-    """Return both USER.md and MEMORY.md contents, token budgets, and sync drift."""
-    base = ensure_initialized(mem_dir, home_dir=home_dir)
+    """Return both USER.md and MEMORY.md contents, token budgets, and sync drift.
+
+    ``initialize=False`` makes this a pure read: when the canonical directory
+    or its files are missing, metrics are evaluated against the built-in default
+    templates and nothing is created on disk (used by ``sync-memory.py
+    --status`` / ``--check``).
+    """
+    if initialize:
+        base = ensure_initialized(mem_dir, home_dir=home_dir)
+    else:
+        base = pathlib.Path(mem_dir) if mem_dir is not None else default_memory_dir(home_dir)
     with _LOCK:
         cfg = _load_config(base)
         user_path = base / "USER.md"
         mem_path = base / "MEMORY.md"
-        user_text = _normalize_text(user_path.read_text(encoding="utf-8")) if user_path.is_file() else ""
-        mem_text = _normalize_text(mem_path.read_text(encoding="utf-8")) if mem_path.is_file() else ""
+        user_fallback = "" if initialize else _normalize_text(DEFAULT_USER_TEMPLATE)
+        mem_fallback = "" if initialize else _normalize_text(DEFAULT_MEMORY_TEMPLATE)
+        user_text = (
+            _normalize_text(user_path.read_text(encoding="utf-8"))
+            if user_path.is_file()
+            else user_fallback
+        )
+        mem_text = (
+            _normalize_text(mem_path.read_text(encoding="utf-8"))
+            if mem_path.is_file()
+            else mem_fallback
+        )
 
         user_m = _budget_metrics(user_text, cfg["user_budget"])
         mem_m = _budget_metrics(mem_text, cfg["memory_budget"])
-        sync_status = check_sync_status(base, home_dir=home_dir)
+        sync_status = check_sync_status(
+            base,
+            home_dir=home_dir,
+            claude_home=claude_home,
+            gemini_config=gemini_config,
+            codex_home=codex_home,
+            targets=targets,
+            all_targets=all_targets,
+            repo_dir=repo_dir,
+        )
         total_tokens = user_m["tokens"] + mem_m["tokens"]
         total_budget = cfg["user_budget"] + cfg["memory_budget"]
 
@@ -372,14 +431,107 @@ def update_budgets(
     return get_memory_state(base, home_dir=home_dir)
 
 
-def render_combined_memory(mem_dir: pathlib.Path) -> str:
-    """Render a deterministic, cache-friendly combined USER + MEMORY markdown block."""
-    user_p = mem_dir / "USER.md"
-    mem_p = mem_dir / "MEMORY.md"
-    user_text = _normalize_text(user_p.read_text(encoding="utf-8")).strip() if user_p.is_file() else ""
-    mem_text = _normalize_text(mem_p.read_text(encoding="utf-8")).strip() if mem_p.is_file() else ""
+def resolve_canonical_repo_root(repo_dir: pathlib.Path) -> pathlib.Path:
+    """Return the canonical main checkout root for ``repo_dir``.
+
+    Rendered memory paths must point at one stable checkout. When ``repo_dir``
+    is a linked git worktree, ``git rev-parse --git-common-dir`` resolves to
+    the main checkout's ``.git`` directory and its parent is the canonical
+    root. Outside git (plain temp dirs, non-checkout directories) ``repo_dir``
+    itself is returned unchanged. Mirrors ``scripts/sync-skills.py``.
+    """
+    resolved = pathlib.Path(repo_dir).resolve()
+    # In a main checkout ``.git`` is a directory; in a linked worktree it is a
+    # file containing ``gitdir: ...``. ``.exists()`` is True for both, while a
+    # non-git directory has no ``.git`` entry at all and is returned as-is.
+    if not (resolved / ".git").exists():
+        return resolved
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(resolved), "rev-parse", "--git-common-dir"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return resolved
+    if proc.returncode == 0:
+        raw = proc.stdout.strip()
+        if raw:
+            common = pathlib.Path(raw)
+            if not common.is_absolute():
+                common = (resolved / common).resolve()
+            else:
+                common = common.resolve()
+            if common.name == ".git" and common.parent.is_dir():
+                return common.parent
+    return resolved
+
+
+def render_memory_paths(text: str, repo_dir: pathlib.Path | None = None) -> str:
+    """Substitute ``<wolfepack-path>`` placeholders and legacy checkout literals.
+
+    Mirrors ``scripts/sync-skills.py::_render_text``: any ``<wolfepack-path>``
+    occurrence (bare, forward-slash, or Windows-backslash form) resolves
+    against the canonical main checkout root of ``repo_dir`` (falling back to
+    :data:`DEFAULT_REPO_DIR` when no ``repo_dir`` is given), so memory content
+    never scatters paths across every checkout on the machine. Legacy hardcoded
+    ``C:\\code\\wolfepack`` literals fall back to the same checkout; sibling
+    checkouts such as ``C:/code/wolfepack-wt/<branch>`` are never rewritten.
+
+    When ``repo_dir`` is ``None`` and the text holds no ``<wolfepack-path>``
+    token, the text is returned untouched so plain memory content never
+    depends on a checkout location.
+    """
+    if repo_dir is None and "<wolfepack-path>" not in text:
+        return text
+    target = resolve_canonical_repo_root(
+        pathlib.Path(repo_dir) if repo_dir is not None else DEFAULT_REPO_DIR
+    )
+    posix_repo = target.as_posix()
+    native_repo = str(target)
+
+    def _join_native(match: re.Match) -> str:
+        # Function replacements keep backslashes in the rendered path literal:
+        # a plain string replacement would treat ``\1`` / ``\g<...>`` inside
+        # the replacement as regex escapes.
+        parts = [part for part in match.group(1).split("\\") if part]
+        return str(target.joinpath(*parts))
+
+    out = _WOLFEPACK_BACKSLASH_RE.sub(_join_native, text)
+    out = out.replace("<wolfepack-path>", posix_repo)
+    out = _LEGACY_BACKSLASH_SUBPATH_RE.sub(_join_native, out)
+    out = _LEGACY_BACKSLASH_ROOT_RE.sub(lambda _m: native_repo, out)
+    out = _LEGACY_POSIX_ROOT_RE.sub(lambda _m: posix_repo, out)
+    return out
+
+
+def render_combined_memory(
+    mem_dir: pathlib.Path, *, repo_dir: pathlib.Path | None = None
+) -> str:
+    """Render a deterministic, cache-friendly combined USER + MEMORY markdown block.
+
+    ``USER.md`` / ``MEMORY.md`` that do not exist on disk yet fall back to the
+    built-in default templates, so ``--dry-run`` and ``--check`` render cleanly
+    on a fresh home without creating any files. When ``repo_dir`` is given (or
+    the rendered text contains a ``<wolfepack-path>`` token), placeholders and
+    legacy checkout literals are substituted via :func:`render_memory_paths`.
+    """
+    user_p = pathlib.Path(mem_dir) / "USER.md"
+    mem_p = pathlib.Path(mem_dir) / "MEMORY.md"
+    user_text = (
+        _normalize_text(user_p.read_text(encoding="utf-8")).strip()
+        if user_p.is_file()
+        else DEFAULT_USER_TEMPLATE.strip()
+    )
+    mem_text = (
+        _normalize_text(mem_p.read_text(encoding="utf-8")).strip()
+        if mem_p.is_file()
+        else DEFAULT_MEMORY_TEMPLATE.strip()
+    )
     sections = [
-        "# WolfePack Bounded Memory (Auto-Synced)",
+        _AUTO_HEADER,
         "",
         "<!-- Managed by WolfePack memory_store. Edit ~/.wolfepack/memory/USER.md and MEMORY.md -->",
         "",
@@ -392,7 +544,8 @@ def render_combined_memory(mem_dir: pathlib.Path) -> str:
         mem_text or "_(empty)_",
         "",
     ]
-    return "\n".join(sections)
+    text = "\n".join(sections)
+    return render_memory_paths(text, repo_dir)
 
 
 def _sha256_text(text: str) -> str:
@@ -416,50 +569,147 @@ def _upsert_managed_block(existing: str, block_body: str) -> str:
     )
     norm_existing = _normalize_text(existing)
     if pattern.search(norm_existing):
+        # A replacement *function* keeps backslashes in Windows paths literal:
+        # a plain string replacement would treat ``\1`` / ``\g<...>`` as escapes.
         return pattern.sub(lambda _m: wrapped, norm_existing, count=1)
+    if MARKER_START in norm_existing:
+        # Orphaned start marker with no matching end marker: replace up to the
+        # next WolfePack managed marker (if any) or EOF, so sibling blocks such
+        # as WOLFE_STANDING_RULES inside ~/.codex/AGENTS.md are never consumed.
+        orphan_pat = re.compile(
+            re.escape(MARKER_START) + r".*?(?=(?:\n<!-- WOLFE_)|\Z)",
+            re.DOTALL,
+        )
+        return orphan_pat.sub(lambda _m: wrapped.rstrip("\n"), norm_existing, count=1)
     if not norm_existing.strip():
         return wrapped
     return norm_existing.rstrip() + "\n\n" + wrapped
 
 
-def _provider_targets(home_dir: pathlib.Path | None = None) -> list[dict[str, Any]]:
+def _resolve_provider_dir(
+    explicit: pathlib.Path | None,
+    env_name: str,
+    home_dir: pathlib.Path | None,
+    fallback: pathlib.Path,
+) -> pathlib.Path:
+    """Explicit override > env var (only when no ``home_dir`` override) > home default."""
+    if explicit is not None:
+        return pathlib.Path(explicit).expanduser()
+    if home_dir is None:
+        env_val = os.environ.get(env_name, "").strip()
+        if env_val:
+            return pathlib.Path(env_val).expanduser()
+    return fallback
+
+
+def _provider_targets(
+    home_dir: pathlib.Path | None = None,
+    *,
+    claude_home: pathlib.Path | None = None,
+    gemini_config: pathlib.Path | None = None,
+    codex_home: pathlib.Path | None = None,
+    targets: list[str] | tuple[str, ...] | None = None,
+    all_targets: bool = False,
+) -> list[dict[str, Any]]:
+    """Resolve the fan-out targets (path + active flag) for bounded memory.
+
+    Explicit keyword overrides (``claude_home`` / ``gemini_config`` /
+    ``codex_home``) win over the ``CLAUDE_HOME`` / ``GEMINI_CONFIG_DIR`` /
+    ``CODEX_HOME`` environment variables, which are only consulted when no
+    ``home_dir`` override is given. ``targets`` (comma-separated items
+    accepted) selects providers explicitly and raises ``ValueError`` on an
+    unknown name; otherwise claude is always active, antigravity and codex
+    activate when their directories (or an explicit override) exist, and
+    ``all_targets`` forces every provider on.
+    """
     home = pathlib.Path(home_dir) if home_dir is not None else pathlib.Path.home()
-    targets: list[dict[str, Any]] = [
+    resolved_claude = _resolve_provider_dir(claude_home, "CLAUDE_HOME", home_dir, home / ".claude")
+    resolved_gemini = _resolve_provider_dir(
+        gemini_config, "GEMINI_CONFIG_DIR", home_dir, home / ".gemini" / "config"
+    )
+    resolved_codex = _resolve_provider_dir(codex_home, "CODEX_HOME", home_dir, home / ".codex")
+
+    selected: list[str] | None = None
+    if targets:
+        selected = []
+        for raw in targets:
+            for part in str(raw).split(","):
+                tname = part.strip().lower()
+                if not tname:
+                    continue
+                if tname not in VALID_PROVIDERS:
+                    raise ValueError(
+                        f"Unknown target '{tname}'. Expected one of: {', '.join(VALID_PROVIDERS)}"
+                    )
+                if tname not in selected:
+                    selected.append(tname)
+
+    if selected is not None:
+        claude_active = "claude" in selected
+        agy_active = "antigravity" in selected
+        codex_active = "codex" in selected
+    else:
+        claude_active = True
+        agy_active = bool(
+            all_targets
+            or gemini_config is not None
+            or resolved_gemini.is_dir()
+            or resolved_gemini.parent.is_dir()
+        )
+        codex_active = bool(all_targets or codex_home is not None or resolved_codex.is_dir())
+
+    provider_targets: list[dict[str, Any]] = [
         {
             "provider": "claude",
             "mode": "file",
-            "path": home / ".claude" / "rules" / "wolfepack-memory.md",
-            "active": True,
+            "path": resolved_claude / "rules" / "wolfepack-memory.md",
+            "active": claude_active,
         },
         {
             "provider": "antigravity",
             "mode": "file",
-            "path": home / ".gemini" / "config" / "plugins" / "wolfepack" / "rules" / "MEMORY.md",
-            "active": (home / ".gemini").is_dir() or (home / ".gemini" / "config" / "plugins" / "wolfepack").is_dir(),
+            "path": resolved_gemini / "plugins" / "wolfepack" / "rules" / "MEMORY.md",
+            "active": agy_active,
         },
         {
             "provider": "codex",
             "mode": "block",
-            "path": home / ".codex" / "AGENTS.md",
-            "active": (home / ".codex").is_dir(),
+            "path": resolved_codex / "AGENTS.md",
+            "active": codex_active,
         },
     ]
-    return targets
+    return provider_targets
 
 
 def check_sync_status(
     mem_dir: pathlib.Path | None = None,
     *,
     home_dir: pathlib.Path | None = None,
+    claude_home: pathlib.Path | None = None,
+    gemini_config: pathlib.Path | None = None,
+    codex_home: pathlib.Path | None = None,
+    targets: list[str] | tuple[str, ...] | None = None,
+    all_targets: bool = False,
+    repo_dir: pathlib.Path | None = None,
 ) -> dict[str, Any]:
-    """Check whether Claude, Antigravity, and Codex are in sync with canonical memory."""
+    """Check whether Claude, Antigravity, and Codex are in sync with canonical memory.
+
+    Pure read: never creates or writes anything on disk.
+    """
     base = pathlib.Path(mem_dir) if mem_dir is not None else default_memory_dir(home_dir)
-    rendered = render_combined_memory(base)
+    rendered = render_combined_memory(base, repo_dir=repo_dir)
     expected_hash = _sha256_text(rendered.strip())
     providers: list[dict[str, Any]] = []
     any_drift = False
 
-    for t in _provider_targets(home_dir):
+    for t in _provider_targets(
+        home_dir,
+        claude_home=claude_home,
+        gemini_config=gemini_config,
+        codex_home=codex_home,
+        targets=targets,
+        all_targets=all_targets,
+    ):
         path: pathlib.Path = t["path"]
         active = bool(t["active"])
         if not active:
@@ -489,7 +739,9 @@ def check_sync_status(
             existing = _normalize_text(path.read_text(encoding="utf-8"))
         except OSError:
             existing = ""
-        if t["mode"] == "block":
+        if t["mode"] == "block" or MARKER_START in existing:
+            # Codex files and user-annotated file targets are compared on the
+            # managed block alone, so surrounding user content never reads as drift.
             extracted = _extract_managed_block(existing)
             in_sync = extracted is not None and _sha256_text(extracted.strip()) == expected_hash
         else:
@@ -518,19 +770,59 @@ def sync_memory_to_providers(
     *,
     home_dir: pathlib.Path | None = None,
     dry_run: bool = False,
+    claude_home: pathlib.Path | None = None,
+    gemini_config: pathlib.Path | None = None,
+    codex_home: pathlib.Path | None = None,
+    targets: list[str] | tuple[str, ...] | None = None,
+    all_targets: bool = False,
+    repo_dir: pathlib.Path | None = None,
 ) -> dict[str, Any]:
-    """Fan out canonical USER.md + MEMORY.md to Claude, Antigravity, and Codex."""
-    base = ensure_initialized(mem_dir, home_dir=home_dir)
+    """Fan out canonical USER.md + MEMORY.md to Claude, Antigravity, and Codex.
+
+    Non-destructive on every provider: block-mode targets (Codex) always merge
+    through the managed marker block, and file-mode targets (Claude,
+    Antigravity) keep all user-owned content by upserting the same managed
+    block whenever the file exists with annotations or foreign content. Only a
+    missing file or a pure auto-synced WolfePack file is rewritten wholesale.
+
+    ``dry_run=True`` is fully non-mutating: the canonical directory is resolved
+    but never created, the render falls back to the built-in templates when the
+    files are missing, and nothing is written anywhere.
+    """
+    if dry_run:
+        base = pathlib.Path(mem_dir) if mem_dir is not None else default_memory_dir(home_dir)
+    else:
+        base = ensure_initialized(mem_dir, home_dir=home_dir)
     with _LOCK:
-        rendered = render_combined_memory(base)
+        rendered = render_combined_memory(base, repo_dir=repo_dir)
         written: list[dict[str, Any]] = []
-        for t in _provider_targets(home_dir):
+        for t in _provider_targets(
+            home_dir,
+            claude_home=claude_home,
+            gemini_config=gemini_config,
+            codex_home=codex_home,
+            targets=targets,
+            all_targets=all_targets,
+        ):
             if not t["active"]:
                 continue
             path: pathlib.Path = t["path"]
+            write_mode = t["mode"]
             if t["mode"] == "block":
                 existing = path.read_text(encoding="utf-8") if path.is_file() else ""
                 new_content = _upsert_managed_block(existing, rendered)
+            elif path.is_file():
+                existing = _normalize_text(path.read_text(encoding="utf-8"))
+                if MARKER_START in existing or (
+                    existing.strip() and not existing.lstrip().startswith(_AUTO_HEADER)
+                ):
+                    # User-owned or already-annotated file: preserve everything
+                    # outside the managed block instead of replacing it.
+                    new_content = _upsert_managed_block(existing, rendered)
+                    write_mode = "block"
+                else:
+                    # Missing-or-pure-auto-synced WolfePack file: rewrite wholesale.
+                    new_content = rendered
             else:
                 new_content = rendered
             if not dry_run:
@@ -539,7 +831,7 @@ def sync_memory_to_providers(
                 {
                     "provider": t["provider"],
                     "path": str(path),
-                    "mode": t["mode"],
+                    "mode": write_mode,
                     "written": not dry_run,
                 }
             )
@@ -548,7 +840,16 @@ def sync_memory_to_providers(
             cfg["last_synced_at"] = _utc_now_iso()
             _save_config(base, cfg)
 
-        status = check_sync_status(base, home_dir=home_dir)
+        status = check_sync_status(
+            base,
+            home_dir=home_dir,
+            claude_home=claude_home,
+            gemini_config=gemini_config,
+            codex_home=codex_home,
+            targets=targets,
+            all_targets=all_targets,
+            repo_dir=repo_dir,
+        )
         return {
             "ok": True,
             "dry_run": dry_run,

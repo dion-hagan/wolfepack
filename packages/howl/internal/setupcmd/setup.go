@@ -2,18 +2,24 @@ package setupcmd
 
 import (
 	"bufio"
+	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
+	"time"
 
 	"github.com/dion-hagan/wolfepack/packages/howl/internal/config"
 	"github.com/dion-hagan/wolfepack/packages/howl/internal/den"
 	"github.com/dion-hagan/wolfepack/packages/howl/internal/doctor"
 	"github.com/dion-hagan/wolfepack/packages/howl/internal/hardware"
 	"github.com/dion-hagan/wolfepack/packages/howl/internal/installer"
+	"github.com/dion-hagan/wolfepack/packages/howl/internal/procutil"
 	"github.com/dion-hagan/wolfepack/packages/howl/internal/theme"
 )
 
@@ -35,6 +41,14 @@ type Options struct {
 	WeeklyBudget    float64
 	RepoRoot        string
 	ClaudeHome      string
+	// Optional isolation / override knobs for hermetic boots and tests. Zero
+	// values keep the historical real-user behaviour.
+	HomeDir      string // isolated home: every bootstrap write stays inside it
+	GeminiConfig string // Antigravity config dir (default ~/.gemini/config)
+	CodexHome    string // Codex home dir (default ~/.codex when present)
+	WolfepackDir string // WolfePack state dir (default <home>/.wolfepack)
+	MemoryDir    string // bounded memory dir (default <WolfepackDir>/memory)
+	HowlBin      string // howl binary install target (default paths.HowlInstallBin)
 }
 
 // AgentOutput is the structured machine-readable response for `howl setup --agent`.
@@ -46,8 +60,17 @@ type AgentOutput struct {
 	Doctor              doctor.Report               `json:"environment"`
 	RecommendedPack     hardware.PackRecommendation `json:"recommended_pack"`
 	StepsApplied        []string                    `json:"steps_applied"`
+	BootstrapSteps      []BootstrapStep             `json:"bootstrap_steps,omitempty"`
 	InstallActions      []installer.ItemAction      `json:"install_actions,omitempty"`
 	UserActionsRequired []string                    `json:"user_actions_required"`
+}
+
+// BootstrapStep records one item of the unified first-run bootstrap checklist.
+type BootstrapStep struct {
+	Name   string `json:"name"`
+	Status string `json:"status"` // ok, installed, updated, skipped, would_install, would_update, missing, warning
+	Detail string `json:"detail"`
+	Hint   string `json:"hint,omitempty"`
 }
 
 // GlossaryLines prints cozy plain-English Jargon Decoder cards.
@@ -90,6 +113,7 @@ func Run(opts Options, howlVer string) (AgentOutput, int, error) {
 	if err != nil {
 		return AgentOutput{}, 1, err
 	}
+	paths, env := resolveBootstrapEnv(paths, opts)
 	t := theme.Default()
 
 	if opts.Glossary {
@@ -135,19 +159,16 @@ func Run(opts Options, howlVer string) (AgentOutput, int, error) {
 			StepsApplied:    []string{},
 		}
 
-		if !opts.SkipInstall && paths.RepoRoot != "" {
-			instRep, err := installer.Run(installer.Options{
-				SrcRepo:    paths.RepoRoot,
-				ClaudeHome: paths.ClaudeHome,
-				HowlBin:    paths.HowlInstallBin,
-				DryRun:     opts.DryRun,
-				InstallBin: true,
-			})
+		if !opts.SkipInstall {
+			bootSteps, instActions, err := runBootstrap(paths, env, opts)
 			if err != nil {
 				return out, 1, err
 			}
-			out.InstallActions = instRep.Actions
-			out.StepsApplied = append(out.StepsApplied, fmt.Sprintf("installed/checked %d wolfepack items + howl binary", len(instRep.Actions)))
+			out.BootstrapSteps = bootSteps
+			out.InstallActions = instActions
+			for _, s := range bootSteps {
+				out.StepsApplied = append(out.StepsApplied, fmt.Sprintf("bootstrap %s: %s — %s", s.Name, s.Status, s.Detail))
+			}
 		}
 
 		if opts.DefaultCwd != "" {
@@ -192,10 +213,10 @@ func Run(opts Options, howlVer string) (AgentOutput, int, error) {
 	}
 
 	// Interactive or --demo warm cozy walkthrough!
-	return runCozyWalkthrough(t, paths, opts, hw, rec)
+	return runCozyWalkthrough(t, paths, env, opts, hw, rec)
 }
 
-func runCozyWalkthrough(t *theme.Theme, paths config.Paths, opts Options, hw hardware.Specs, rec hardware.PackRecommendation) (AgentOutput, int, error) {
+func runCozyWalkthrough(t *theme.Theme, paths config.Paths, env bootstrapEnv, opts Options, hw hardware.Specs, rec hardware.PackRecommendation) (AgentOutput, int, error) {
 	reader := bufio.NewReader(os.Stdin)
 
 	// Act 1: Welcome
@@ -205,7 +226,8 @@ func runCozyWalkthrough(t *theme.Theme, paths config.Paths, opts Options, hw har
 		"WolfePack sets up a cozy crew: Alpha leads & merges, Betas own",
 		"domain areas, and cheap/local Pups execute loops via `howl run`.",
 		"",
-		"Zero edits to Claude Code's ~/.claude/settings.json. Safe & idempotent.",
+		"Hooks & starter presets merge into ~/.claude/settings.json —",
+		"your own keys are never clobbered. Safe & idempotent.",
 	}, theme.ColorAmber))
 	fmt.Println()
 
@@ -283,26 +305,31 @@ func runCozyWalkthrough(t *theme.Theme, paths config.Paths, opts Options, hw har
 		}
 	}
 
-	// Act 5: Install skills + rules + howl binary
-	if !opts.SkipInstall && paths.RepoRoot != "" {
+	// Act 5: Unified first-run bootstrap (skills, checks, hooks, presets, memory)
+	var bootSteps []BootstrapStep
+	if !opts.SkipInstall {
 		fmt.Println()
-		fmt.Println(t.Amber.Render("Act 4 // Installing WolfePack rules, skills, and `howl` binary..."))
-		instRep, err := installer.Run(installer.Options{
-			SrcRepo:    paths.RepoRoot,
-			ClaudeHome: paths.ClaudeHome,
-			HowlBin:    paths.HowlInstallBin,
-			DryRun:     opts.DryRun,
-			InstallBin: true,
-		})
+		fmt.Println(t.Amber.Render("Act 4 // First-run bootstrap: skills, hooks, presets & checks..."))
+		boot, _, err := runBootstrap(paths, env, opts)
 		if err != nil {
 			return AgentOutput{}, 1, err
 		}
-		for _, a := range instRep.Actions {
+		bootSteps = boot
+		for _, s := range boot {
 			kind := "ok"
-			if a.Status == "would_install" || a.Status == "would_update" {
+			switch s.Status {
+			case "would_install", "would_update":
 				kind = "pending"
+			case "missing", "warning":
+				kind = "warn"
+			case "skipped":
+				kind = "optional"
 			}
-			fmt.Println("  " + t.Badge(kind, fmt.Sprintf("%-22s %s", a.Target, t.Muted.Render(a.Detail))))
+			fmt.Println("  " + t.Badge(kind, fmt.Sprintf("%-34s %s", s.Name, t.Muted.Render(s.Status+" — "+s.Detail))))
+			if s.Hint != "" {
+				fmt.Println("     " + t.Gold.Render("hint: "+s.Hint))
+			}
+			steps = append(steps, fmt.Sprintf("bootstrap %s: %s — %s", s.Name, s.Status, s.Detail))
 		}
 	}
 
@@ -343,6 +370,7 @@ func runCozyWalkthrough(t *theme.Theme, paths config.Paths, opts Options, hw har
 		Doctor:              rep,
 		RecommendedPack:     rec,
 		StepsApplied:        steps,
+		BootstrapSteps:      bootSteps,
 		UserActionsRequired: actions,
 	}, 0, nil
 }
@@ -450,4 +478,817 @@ func computeUserActions(paths config.Paths, rep doctor.Report) []string {
 		}
 	}
 	return actions
+}
+
+// ---------------------------------------------------------------------------
+// Unified first-run bootstrap
+// ---------------------------------------------------------------------------
+
+// bootstrapEnv holds the resolved isolation targets for the first-run
+// bootstrap so every write lands where the caller asked for it.
+type bootstrapEnv struct {
+	home         string
+	claudeHome   string
+	geminiConfig string
+	codexHome    string
+	wolfepackDir string
+	memoryDir    string
+	howlBin      string
+	isolated     bool // opts.HomeDir was set: every write stays inside home
+}
+
+// resolveBootstrapEnv applies the isolation/override knobs from Options and
+// returns the (possibly rewritten) Paths plus the resolved bootstrap env.
+//
+//   - opts.HomeDir set: full isolation — Claude home, gemini/codex homes,
+//     wolfepack dir, memory dir and the howl install bin all resolve inside
+//     the given home, and Paths is rewritten to match.
+//   - opts.ClaudeHome set without HomeDir (e.g. test dry-runs): the Claude
+//     home stays as resolved, the wolfepack/memory dirs sit next to it, and
+//     the howl bin moves next to it so the live howl.exe is never touched.
+//     Gemini/Codex homes stay empty unless explicitly passed.
+//   - otherwise: real-user invocation — env vars then home defaults.
+func resolveBootstrapEnv(paths config.Paths, opts Options) (config.Paths, bootstrapEnv) {
+	binName := howlBinName()
+
+	if strings.TrimSpace(opts.HomeDir) != "" {
+		home := opts.HomeDir
+		claudeHome := strings.TrimSpace(opts.ClaudeHome)
+		if claudeHome == "" {
+			claudeHome = filepath.Join(home, ".claude")
+		}
+		gemini := strings.TrimSpace(opts.GeminiConfig)
+		if gemini == "" {
+			gemini = filepath.Join(home, ".gemini", "config")
+		}
+		codex := strings.TrimSpace(opts.CodexHome)
+		if codex == "" {
+			if cand := filepath.Join(home, ".codex"); isDir(cand) {
+				codex = cand
+			}
+		}
+		wolfepack := strings.TrimSpace(opts.WolfepackDir)
+		if wolfepack == "" {
+			wolfepack = filepath.Join(home, ".wolfepack")
+		}
+		memory := strings.TrimSpace(opts.MemoryDir)
+		if memory == "" {
+			memory = filepath.Join(wolfepack, "memory")
+		}
+		howlBin := strings.TrimSpace(opts.HowlBin)
+		if howlBin == "" {
+			howlBin = filepath.Join(home, ".local", "bin", binName)
+		}
+
+		// Keep every Paths entry the bootstrap touches inside `home`.
+		paths.HomeDir = home
+		paths.ClaudeHome = claudeHome
+		paths.WolfedenCfg = filepath.Join(claudeHome, "wolfeden.json")
+		paths.ProfilesCfg = filepath.Join(claudeHome, "wolfeden-profiles.json")
+		paths.HowlInstallBin = howlBin
+
+		return paths, bootstrapEnv{
+			home:         home,
+			claudeHome:   claudeHome,
+			geminiConfig: gemini,
+			codexHome:    codex,
+			wolfepackDir: wolfepack,
+			memoryDir:    memory,
+			howlBin:      howlBin,
+			isolated:     true,
+		}
+	}
+
+	if strings.TrimSpace(opts.ClaudeHome) != "" {
+		// Partial isolation: keep the resolved Claude home, but park the
+		// wolfepack dir, memory dir and howl bin next to it — never the real
+		// ~/.wolfepack, and never the live howl.exe.
+		claudeHome := paths.ClaudeHome
+		parent := filepath.Dir(claudeHome)
+		wolfepack := strings.TrimSpace(opts.WolfepackDir)
+		if wolfepack == "" {
+			wolfepack = filepath.Join(parent, ".wolfepack")
+		}
+		memory := strings.TrimSpace(opts.MemoryDir)
+		if memory == "" {
+			memory = filepath.Join(wolfepack, "memory")
+		}
+		howlBin := strings.TrimSpace(opts.HowlBin)
+		if howlBin == "" {
+			howlBin = filepath.Join(parent, "bin", binName)
+		}
+		paths.HowlInstallBin = howlBin
+
+		return paths, bootstrapEnv{
+			home:         paths.HomeDir,
+			claudeHome:   claudeHome,
+			geminiConfig: strings.TrimSpace(opts.GeminiConfig),
+			codexHome:    strings.TrimSpace(opts.CodexHome),
+			wolfepackDir: wolfepack,
+			memoryDir:    memory,
+			howlBin:      howlBin,
+		}
+	}
+
+	// Normal real-user invocation.
+	gemini := strings.TrimSpace(opts.GeminiConfig)
+	if gemini == "" {
+		gemini = strings.TrimSpace(os.Getenv("GEMINI_CONFIG_DIR"))
+	}
+	if gemini == "" {
+		gemini = filepath.Join(paths.HomeDir, ".gemini", "config")
+	}
+	codex := strings.TrimSpace(opts.CodexHome)
+	if codex == "" {
+		codex = strings.TrimSpace(os.Getenv("CODEX_HOME"))
+	}
+	if codex == "" {
+		if cand := filepath.Join(paths.HomeDir, ".codex"); isDir(cand) {
+			codex = cand
+		}
+	}
+	wolfepack := strings.TrimSpace(opts.WolfepackDir)
+	if wolfepack == "" {
+		wolfepack = filepath.Join(paths.HomeDir, ".wolfepack")
+	}
+	memory := strings.TrimSpace(opts.MemoryDir)
+	if memory == "" {
+		memory = strings.TrimSpace(os.Getenv("WOLFEPACK_MEMORY_DIR"))
+	}
+	if memory == "" {
+		memory = filepath.Join(wolfepack, "memory")
+	}
+	howlBin := strings.TrimSpace(opts.HowlBin)
+	if howlBin == "" {
+		howlBin = paths.HowlInstallBin
+	}
+
+	return paths, bootstrapEnv{
+		home:         paths.HomeDir,
+		claudeHome:   paths.ClaudeHome,
+		geminiConfig: gemini,
+		codexHome:    codex,
+		wolfepackDir: wolfepack,
+		memoryDir:    memory,
+		howlBin:      howlBin,
+	}
+}
+
+// runBootstrap executes the unified 6-step first-run checklist:
+// howl_binary, beads_cli, skills_sync, hooks_install,
+// starter_den_lead_and_permissions, memory_sync. Only a hard installer
+// failure propagates; every other step is non-fatal.
+func runBootstrap(paths config.Paths, env bootstrapEnv, opts Options) ([]BootstrapStep, []installer.ItemAction, error) {
+	var steps []BootstrapStep
+	var actions []installer.ItemAction
+
+	steps = append(steps, stepHowlBinary(paths, env))
+	steps = append(steps, stepBeadsCLI(paths))
+
+	skillsStep, instActions, err := stepSkillsSync(paths, env, opts)
+	if err != nil {
+		return steps, actions, err
+	}
+	steps = append(steps, skillsStep)
+	actions = instActions
+
+	steps = append(steps, stepHooksInstall(paths, opts))
+	steps = append(steps, stepStarterDefaults(paths, env, opts))
+	steps = append(steps, stepMemorySync(paths, env, opts))
+	return steps, actions, nil
+}
+
+// stepHowlBinary inspects PATH, the install bin, and the repo build dir for
+// the howl CLI. Purely informational: the installer step owns the copy.
+func stepHowlBinary(paths config.Paths, env bootstrapEnv) BootstrapStep {
+	step := BootstrapStep{Name: "howl_binary"}
+	binName := howlBinName()
+
+	found, source := "", ""
+	if p := config.LookPathSimple("howl"); p != "" {
+		found, source = p, "PATH"
+	} else if fileExists(env.howlBin) {
+		found, source = env.howlBin, "install dir"
+	} else if paths.RepoRoot != "" {
+		if repoBin := filepath.Join(paths.RepoRoot, "packages", "howl", "bin", binName); fileExists(repoBin) {
+			found, source = repoBin, "repo build"
+		}
+	}
+	if found != "" {
+		step.Status = "ok"
+		step.Detail = fmt.Sprintf("howl found at %s (%s)", found, source)
+		return step
+	}
+
+	step.Status = "missing"
+	step.Detail = "howl binary not found on PATH, in the install dir, or in the repo build dir"
+	if config.LookPathSimple("go") != "" {
+		step.Hint = fmt.Sprintf("Go is on PATH: build it with `go build -o %s ./cmd/howl` inside packages/howl", binName)
+	} else {
+		step.Hint = "install the Go toolchain (or a released howl binary), then build packages/howl via scripts/build-howl"
+	}
+	return step
+}
+
+// stepBeadsCLI detects the Beads CLI (bd) and an initialized .beads/ store.
+func stepBeadsCLI(paths config.Paths) BootstrapStep {
+	step := BootstrapStep{Name: "beads_cli"}
+	bdPath := config.LookPathSimple("bd")
+
+	beadsDir := ""
+	for _, base := range []string{config.DetectDefaultProjectsDir(paths), paths.RepoRoot} {
+		if base == "" {
+			continue
+		}
+		if cand := filepath.Join(base, ".beads"); isDir(cand) {
+			beadsDir = cand
+			break
+		}
+	}
+
+	switch {
+	case bdPath != "" && beadsDir != "":
+		step.Status = "ok"
+		step.Detail = fmt.Sprintf("bd at %s; .beads initialized at %s", bdPath, beadsDir)
+	case bdPath != "":
+		step.Status = "warning"
+		step.Detail = "bd found, but no .beads/ in the default projects dir or repo root"
+		step.Hint = "run 'bd init' in your project repo for WolfeDen Tasks"
+	default:
+		step.Status = "missing"
+		step.Detail = "Beads CLI (bd) not found on PATH"
+		step.Hint = "install Beads (bd) and run 'bd init' in your project repo for WolfeDen Tasks"
+	}
+	return step
+}
+
+// stepSkillsSync runs the safe installer (rules, skills, config, howl bin)
+// and then fans skills out across providers via scripts/sync-skills.py when
+// it is present. A sync-skills failure is a non-fatal warning.
+func stepSkillsSync(paths config.Paths, env bootstrapEnv, opts Options) (BootstrapStep, []installer.ItemAction, error) {
+	step := BootstrapStep{Name: "skills_sync"}
+	if paths.RepoRoot == "" {
+		step.Status = "skipped"
+		step.Detail = "repo root not found; pass --repo <path to a wolfepack checkout>"
+		return step, nil, nil
+	}
+
+	instRep, err := installer.Run(installer.Options{
+		SrcRepo:      paths.RepoRoot,
+		ClaudeHome:   paths.ClaudeHome,
+		GeminiConfig: env.geminiConfig,
+		CodexHome:    env.codexHome,
+		HowlBin:      env.howlBin,
+		DryRun:       opts.DryRun,
+		InstallBin:   true,
+	})
+	if err != nil {
+		return step, nil, err
+	}
+	changed, wouldChange := false, false
+	for _, a := range instRep.Actions {
+		switch a.Status {
+		case "installed", "updated":
+			changed = true
+		case "would_install", "would_update":
+			wouldChange = true
+		}
+	}
+	step.Detail = fmt.Sprintf("installer: %d item(s) checked", len(instRep.Actions))
+
+	scriptSummary := ""
+	scriptFailed := false
+	script := filepath.Join(paths.RepoRoot, "scripts", "sync-skills.py")
+	py := findPython()
+	switch {
+	case !fileExists(script):
+		scriptSummary = "sync-skills.py not present; fan-out skipped"
+	case py == "":
+		scriptSummary = "Python 3 not found on PATH; fan-out skipped"
+		step.Hint = "install Python 3 to sync skills across Claude, Antigravity and Codex"
+	default:
+		targets := "claude"
+		if env.geminiConfig != "" {
+			targets += ",antigravity"
+		}
+		if env.codexHome != "" {
+			targets += ",codex"
+		}
+		args := []string{script, "--repo", paths.RepoRoot, "--claude-home", paths.ClaudeHome, "--targets", targets}
+		if env.geminiConfig != "" {
+			args = append(args, "--gemini-config", env.geminiConfig)
+		}
+		if env.codexHome != "" {
+			args = append(args, "--codex-home", env.codexHome)
+		}
+		if opts.DryRun {
+			args = append(args, "--dry-run")
+		}
+		args = append(args, "--json")
+		out, ok := runPythonScript(py, args, nil)
+		if ok {
+			scriptSummary = "sync-skills.py: ok"
+		} else {
+			scriptSummary = "sync-skills.py failed: " + truncateOutput(out, 160)
+			scriptFailed = true
+		}
+	}
+	step.Detail += "; " + scriptSummary
+
+	switch {
+	case scriptFailed:
+		step.Status = "warning"
+	case opts.DryRun && wouldChange:
+		step.Status = "would_install"
+	case !opts.DryRun && changed:
+		step.Status = "installed"
+	default:
+		step.Status = "ok"
+	}
+	return step, instRep.Actions, nil
+}
+
+// hookSpec describes one shipped hook to stage and register.
+type hookSpec struct {
+	srcRel  string // repo-relative source path
+	dstName string // scripts/ basename; also the dedupe key in settings.json
+	event   string // settings.json hooks event
+	matcher string // "" = no matcher group key (UserPromptSubmit style)
+}
+
+func hookSpecs() []hookSpec {
+	specs := []hookSpec{
+		{filepath.Join("packages", "wolfeden", "spend-guard-hook.py"), "wolfeden-spend-guard.py", "UserPromptSubmit", ""},
+		{filepath.Join("hooks", "project-fence-hook.py"), "project-fence-hook.py", "PreToolUse", "Edit|Write|MultiEdit|NotebookEdit|Read|Glob|Grep|Bash"},
+	}
+	if runtime.GOOS == "windows" {
+		specs = append(specs, hookSpec{filepath.Join("hooks", "block-python-stdin.py"), "block-python-stdin.py", "PreToolUse", "Bash"})
+	}
+	return specs
+}
+
+// stepHooksInstall stages shipped hooks into <ClaudeHome>/scripts and merges
+// their registrations into settings.json. Idempotent (dedupe by script
+// basename), non-destructive (existing user hooks survive), and it refuses
+// to touch a settings.json it cannot parse.
+func stepHooksInstall(paths config.Paths, opts Options) BootstrapStep {
+	step := BootstrapStep{Name: "hooks_install"}
+	settingsPath := filepath.Join(paths.ClaudeHome, "settings.json")
+
+	if paths.RepoRoot == "" {
+		step.Status = "skipped"
+		step.Detail = "repo root not found; hook sources unavailable"
+		return step
+	}
+	var available []hookSpec
+	for _, spec := range hookSpecs() {
+		if fileExists(filepath.Join(paths.RepoRoot, spec.srcRel)) {
+			available = append(available, spec)
+		}
+	}
+	if len(available) == 0 {
+		step.Status = "skipped"
+		step.Detail = "no hook sources found in repo (spend-guard, project-fence, block-python-stdin)"
+		return step
+	}
+
+	st := loadSettings(settingsPath)
+	if st.corrupt {
+		step.Status = "warning"
+		step.Detail = fmt.Sprintf("existing %s is not valid JSON; left untouched (hooks not registered)", settingsPath)
+		step.Hint = "fix the JSON in settings.json, then re-run howl setup"
+		return step
+	}
+	hooksMap, _ := st.raw["hooks"].(map[string]interface{})
+	if _, exists := st.raw["hooks"]; exists && hooksMap == nil {
+		step.Status = "warning"
+		step.Detail = fmt.Sprintf("unexpected 'hooks' format in %s; left untouched", settingsPath)
+		return step
+	}
+	if hooksMap == nil {
+		hooksMap = map[string]interface{}{}
+	}
+
+	copied, registered := 0, 0
+	for _, spec := range available {
+		src := filepath.Join(paths.RepoRoot, spec.srcRel)
+		dst := filepath.Join(paths.ClaudeHome, "scripts", spec.dstName)
+		same, err := sameFileBytes(src, dst)
+		if err != nil {
+			step.Status = "warning"
+			step.Detail = "could not compare hook scripts: " + err.Error()
+			return step
+		}
+		if !same {
+			if !opts.DryRun {
+				if err := copyFileBytes(src, dst); err != nil {
+					step.Status = "warning"
+					step.Detail = "could not stage hook script " + spec.dstName + ": " + err.Error()
+					return step
+				}
+			}
+			copied++
+		}
+		if !hookCommandExists(hooksMap, spec.event, spec.dstName) {
+			appendHookGroup(hooksMap, spec.event, spec.matcher, hookCommand(dst), 5)
+			registered++
+		}
+	}
+
+	if registered > 0 {
+		st.raw["hooks"] = hooksMap
+		if !opts.DryRun {
+			if err := saveSettings(settingsPath, st.raw); err != nil {
+				step.Status = "warning"
+				step.Detail = "hooks staged but settings.json could not be saved: " + err.Error()
+				return step
+			}
+		}
+	}
+
+	switch {
+	case opts.DryRun && (copied > 0 || registered > 0):
+		step.Status = "would_install"
+		step.Detail = fmt.Sprintf("would stage %d hook script(s) and register %d in settings.json", copied, registered)
+	case !opts.DryRun && (copied > 0 || registered > 0):
+		step.Status = "installed"
+		step.Detail = fmt.Sprintf("staged %d hook script(s) into scripts/; registered %d in settings.json", copied, registered)
+	default:
+		step.Status = "ok"
+		step.Detail = fmt.Sprintf("%d hook(s) already staged & registered; left alone", len(available))
+	}
+	return step
+}
+
+// stepStarterDefaults seeds the Den Lead config and the starter safe
+// headless permissions. An existing den-lead.json or an existing
+// settings.json "permissions" block is never touched.
+func stepStarterDefaults(paths config.Paths, env bootstrapEnv, opts Options) BootstrapStep {
+	step := BootstrapStep{Name: "starter_den_lead_and_permissions"}
+
+	// Part 1: Den Lead config — leave an existing one completely alone.
+	denPath := filepath.Join(env.wolfepackDir, "den-lead.json")
+	denDetail := "exists; left alone"
+	denChanged := false
+	if _, err := os.Stat(denPath); err != nil {
+		if opts.DryRun {
+			denDetail = fmt.Sprintf("would install starter Den Lead config -> %s", denPath)
+			denChanged = true
+		} else {
+			denLead := map[string]interface{}{
+				"version":                     1,
+				"alpha_handle":                nil,
+				"thread_id":                   nil,
+				"model_stack_id":              "claude",
+				"scope":                       "den",
+				"direct_wake_policy":          "only_when_no_live_lead",
+				"can_solve_alpha_permissions": true,
+				"updated_at":                  "",
+			}
+			if err := saveSettings(denPath, denLead); err != nil {
+				step.Status = "warning"
+				step.Detail = "could not write starter den-lead.json: " + err.Error()
+				return step
+			}
+			denDetail = fmt.Sprintf("installed starter Den Lead config -> %s", denPath)
+			denChanged = true
+		}
+	}
+
+	// Part 2: starter safe headless permissions — never overwrite user ones.
+	settingsPath := filepath.Join(paths.ClaudeHome, "settings.json")
+	permDetail := "exists; left alone"
+	permChanged := false
+	st := loadSettings(settingsPath)
+	if st.corrupt {
+		step.Status = "warning"
+		step.Detail = fmt.Sprintf("den-lead: %s; permissions: %s is not valid JSON, left untouched", denDetail, settingsPath)
+		step.Hint = "fix the JSON in settings.json, then re-run howl setup"
+		return step
+	}
+	if _, has := st.raw["permissions"]; has {
+		permDetail = "permissions exist; left alone"
+	} else if opts.DryRun {
+		permDetail = fmt.Sprintf("would add starter safe headless permissions -> %s", settingsPath)
+		permChanged = true
+	} else {
+		st.raw["permissions"] = map[string]interface{}{
+			"allow": starterPermissionAllow,
+			"deny":  starterPermissionDeny,
+		}
+		if err := saveSettings(settingsPath, st.raw); err != nil {
+			step.Status = "warning"
+			step.Detail = fmt.Sprintf("den-lead: %s; permissions: could not save %s: %v", denDetail, settingsPath, err)
+			return step
+		}
+		permDetail = fmt.Sprintf("added starter safe headless permissions -> %s", settingsPath)
+		permChanged = true
+	}
+
+	switch {
+	case denChanged || permChanged:
+		if opts.DryRun {
+			step.Status = "would_install"
+		} else {
+			step.Status = "installed"
+		}
+	default:
+		step.Status = "ok"
+	}
+	step.Detail = fmt.Sprintf("den-lead: %s; permissions: %s", denDetail, permDetail)
+	return step
+}
+
+// starterPermissionAllow is the safe headless baseline: read-only git,
+// local tests, and the team CLIs the agents use daily.
+var starterPermissionAllow = []interface{}{
+	"Bash(git status:*)",
+	"Bash(git diff:*)",
+	"Bash(git log:*)",
+	"Bash(git branch --show-current)",
+	"Bash(git rev-parse:*)",
+	"Bash(python -m pytest:*)",
+	"Bash(python -m unittest:*)",
+	"Bash(go test:*)",
+	"Bash(howl doctor:*)",
+	"Bash(bd ready:*)",
+	"Bash(bd list:*)",
+	"Bash(bd show:*)",
+}
+
+// starterPermissionDeny blocks secret reads and destructive git/shell moves.
+var starterPermissionDeny = []interface{}{
+	"Read(//**/.env)",
+	"Read(//**/staging.env)",
+	"Read(//**/.env.*)",
+	"Bash(git push --force:*)",
+	"Bash(git reset --hard:*)",
+	"Bash(rm -rf:*)",
+}
+
+// stepMemorySync fans bounded USER.md/MEMORY.md out to providers via
+// scripts/sync-memory.py when present. Missing script or Python is a
+// non-fatal skip.
+func stepMemorySync(paths config.Paths, env bootstrapEnv, opts Options) BootstrapStep {
+	step := BootstrapStep{Name: "memory_sync"}
+	if paths.RepoRoot == "" {
+		step.Status = "skipped"
+		step.Detail = "repo root not found; sync-memory.py unavailable"
+		return step
+	}
+	script := filepath.Join(paths.RepoRoot, "scripts", "sync-memory.py")
+	if !fileExists(script) {
+		step.Status = "skipped"
+		step.Detail = "scripts/sync-memory.py not present in repo"
+		return step
+	}
+	py := findPython()
+	if py == "" {
+		step.Status = "skipped"
+		step.Detail = "Python 3 not found on PATH; memory sync skipped"
+		step.Hint = "install Python 3 to sync bounded USER.md/MEMORY.md across providers"
+		return step
+	}
+
+	targets := "claude"
+	if env.geminiConfig != "" {
+		targets += ",antigravity"
+	}
+	if env.codexHome != "" {
+		targets += ",codex"
+	}
+	args := []string{script, "--repo", paths.RepoRoot, "--memory-dir", env.memoryDir,
+		"--claude-home", paths.ClaudeHome, "--targets", targets}
+	if env.geminiConfig != "" {
+		args = append(args, "--gemini-config", env.geminiConfig)
+	}
+	if env.codexHome != "" {
+		args = append(args, "--codex-home", env.codexHome)
+	}
+	if env.isolated {
+		args = append(args, "--home", env.home)
+	}
+	if opts.DryRun {
+		args = append(args, "--dry-run")
+	}
+	args = append(args, "--json")
+
+	out, ok := runPythonScript(py, args, nil)
+	if !ok && strings.Contains(out, "unrecognized arguments") {
+		// The installed sync-memory.py predates the isolation flags: retry
+		// with the flag subset it accepts, isolating via environment instead.
+		// memory_store honours WOLFEPACK_MEMORY_DIR, and HOME/USERPROFILE
+		// redirect the provider fan-out inside the isolated home.
+		compat := []string{script, "--json"}
+		if opts.DryRun {
+			compat = append(compat, "--dry-run")
+		}
+		compatEnv := []string{"WOLFEPACK_MEMORY_DIR=" + env.memoryDir}
+		if env.isolated {
+			compatEnv = append(compatEnv, "HOME="+env.home, "USERPROFILE="+env.home)
+		}
+		out, ok = runPythonScript(py, compat, compatEnv)
+	}
+	if !ok {
+		step.Status = "warning"
+		step.Detail = "sync-memory.py failed: " + truncateOutput(out, 160)
+		step.Hint = "run `python scripts/sync-memory.py --status` from the repo for details"
+		return step
+	}
+
+	step.Status = "ok"
+	if opts.DryRun {
+		step.Detail = "dry-run: sync-memory.py reported the planned memory sync"
+	} else {
+		step.Detail = "synced bounded memory via scripts/sync-memory.py"
+	}
+	return step
+}
+
+// ---------------------------------------------------------------------------
+// Bootstrap helpers
+// ---------------------------------------------------------------------------
+
+func howlBinName() string {
+	if runtime.GOOS == "windows" {
+		return "howl.exe"
+	}
+	return "howl"
+}
+
+func fileExists(path string) bool {
+	if path == "" {
+		return false
+	}
+	st, err := os.Stat(path)
+	return err == nil && !st.IsDir()
+}
+
+func isDir(path string) bool {
+	if path == "" {
+		return false
+	}
+	st, err := os.Stat(path)
+	return err == nil && st.IsDir()
+}
+
+// findPython locates a Python 3 interpreter on PATH.
+func findPython() string {
+	candidates := []string{"python3", "python", "py"}
+	if runtime.GOOS == "windows" {
+		candidates = []string{"python", "python3", "py"}
+	}
+	for _, name := range candidates {
+		if p := config.LookPathSimple(name); p != "" {
+			return p
+		}
+	}
+	return ""
+}
+
+// runPythonScript runs one interpreter invocation, hiding any console window
+// on Windows, and returns combined stdout+stderr with success.
+func runPythonScript(py string, args []string, extraEnv []string) (string, bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, py, args...)
+	procutil.HideWindow(cmd)
+	if len(extraEnv) > 0 {
+		cmd.Env = append(os.Environ(), extraEnv...)
+	}
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	combined := strings.TrimSpace(stdout.String() + "\n" + stderr.String())
+	return combined, err == nil
+}
+
+// settingsFile is the parsed state of a Claude Code settings.json.
+type settingsFile struct {
+	path    string
+	raw     map[string]interface{}
+	exists  bool
+	corrupt bool
+}
+
+// loadSettings reads settings.json without ever failing hard: a missing file
+// is an empty object, and anything unparseable is flagged corrupt so callers
+// leave it untouched.
+func loadSettings(path string) settingsFile {
+	sf := settingsFile{path: path, raw: map[string]interface{}{}}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return sf
+		}
+		sf.corrupt = true
+		return sf
+	}
+	sf.exists = true
+	if err := json.Unmarshal(b, &sf.raw); err != nil {
+		sf.corrupt = true
+		sf.raw = nil
+		return sf
+	}
+	if sf.raw == nil { // JSON literal null
+		sf.raw = map[string]interface{}{}
+	}
+	return sf
+}
+
+// saveSettings writes settings.json (2-space indent, trailing LF) like the
+// rest of the Go CLI's JSON writers.
+func saveSettings(path string, raw map[string]interface{}) error {
+	out, err := json.MarshalIndent(raw, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(path, append(out, '\n'), 0o644)
+}
+
+// hookCommand renders the registered command, matching setup.py's convention.
+func hookCommand(scriptPath string) string {
+	return fmt.Sprintf("python \"%s\"", filepath.ToSlash(scriptPath))
+}
+
+// hookCommandExists reports whether any command already registered under
+// hooks[event] references the script basename (dedupe guard).
+func hookCommandExists(hooksMap map[string]interface{}, event, basename string) bool {
+	groups, _ := hooksMap[event].([]interface{})
+	for _, g := range groups {
+		gm, _ := g.(map[string]interface{})
+		if gm == nil {
+			continue
+		}
+		entries, _ := gm["hooks"].([]interface{})
+		for _, e := range entries {
+			em, _ := e.(map[string]interface{})
+			if em == nil {
+				continue
+			}
+			if cmd, ok := em["command"].(string); ok && strings.Contains(cmd, basename) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// appendHookGroup adds one matcher group to hooks[event], preserving every
+// existing group.
+func appendHookGroup(hooksMap map[string]interface{}, event, matcher, command string, timeout int) {
+	groups, _ := hooksMap[event].([]interface{})
+	group := map[string]interface{}{
+		"hooks": []interface{}{
+			map[string]interface{}{
+				"type":    "command",
+				"command": command,
+				"timeout": timeout,
+			},
+		},
+	}
+	if matcher != "" {
+		group["matcher"] = matcher
+	}
+	hooksMap[event] = append(groups, group)
+}
+
+// sameFileBytes reports whether two paths hold identical bytes; a missing
+// destination simply means "different".
+func sameFileBytes(a, b string) (bool, error) {
+	ab, err := os.ReadFile(a)
+	if err != nil {
+		return false, err
+	}
+	bb, err := os.ReadFile(b)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	return bytes.Equal(ab, bb), nil
+}
+
+func copyFileBytes(src, dst string) error {
+	b, err := os.ReadFile(src)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(dst, b, 0o644)
+}
+
+func truncateOutput(s string, max int) string {
+	s = strings.TrimSpace(s)
+	if len(s) <= max {
+		return s
+	}
+	return s[:max] + "..."
 }

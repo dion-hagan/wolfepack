@@ -38,25 +38,30 @@ type ServiceCheck struct {
 
 // Report aggregates diagnostics across tools, services, hardware, and configs.
 type Report struct {
-	OS                   string          `json:"os"`
-	Arch                 string          `json:"arch"`
-	RepoRoot             string          `json:"repo_root"`
-	ClaudeHome           string          `json:"claude_home"`
-	DefaultCwd           string          `json:"default_cwd"`
-	Hardware             hardware.Specs  `json:"hardware"`
-	Tools                []ToolCheck     `json:"tools"`
-	Services             []ServiceCheck  `json:"services"`
-	CCRFounds            bool            `json:"ccr_found"`
-	SkillInstalled       bool            `json:"skill_installed"`
-	ConfigInstalled      bool            `json:"config_installed"`
-	WolfedenCfgExists    bool            `json:"wolfeden_config_exists"`
-	ProfilesCfgExists    bool            `json:"profiles_config_exists"`
-	AntigravityDetected  bool            `json:"antigravity_detected"`
-	LowSpendMode         bool            `json:"low_spend_mode"`
-	MaintenanceMode      bool            `json:"maintenance_mode"`
-	AutoUpdate           bool            `json:"auto_update"`
-	NgrokEnabled         bool            `json:"ngrok_enabled"`
-	MissingRequiredCount int             `json:"missing_required_count"`
+	OS                        string         `json:"os"`
+	Arch                      string         `json:"arch"`
+	RepoRoot                  string         `json:"repo_root"`
+	ClaudeHome                string         `json:"claude_home"`
+	DefaultCwd                string         `json:"default_cwd"`
+	Hardware                  hardware.Specs `json:"hardware"`
+	Tools                     []ToolCheck    `json:"tools"`
+	Services                  []ServiceCheck `json:"services"`
+	CCRFounds                 bool           `json:"ccr_found"`
+	SkillInstalled            bool           `json:"skill_installed"`
+	ConfigInstalled           bool           `json:"config_installed"`
+	WolfedenCfgExists         bool           `json:"wolfeden_config_exists"`
+	ProfilesCfgExists         bool           `json:"profiles_config_exists"`
+	AntigravityDetected       bool           `json:"antigravity_detected"`
+	LowSpendMode              bool           `json:"low_spend_mode"`
+	MaintenanceMode           bool           `json:"maintenance_mode"`
+	AutoUpdate                bool           `json:"auto_update"`
+	NgrokEnabled              bool           `json:"ngrok_enabled"`
+	HowlInstalled             bool           `json:"howl_installed"`
+	BeadsInstalled            bool           `json:"beads_installed"`
+	BeadsInitialized          bool           `json:"beads_initialized"`
+	ProjectFenceHookInstalled bool           `json:"project_fence_hook_installed"`
+	DenLeadCfgExists          bool           `json:"den_lead_config_exists"`
+	MissingRequiredCount      int            `json:"missing_required_count"`
 }
 
 // Run inspects tools, ports, hardware, and WolfePack files.
@@ -82,6 +87,32 @@ func Run(paths config.Paths) Report {
 	}
 	if _, err := os.Stat(paths.ProfilesCfg); err == nil {
 		rep.ProfilesCfgExists = true
+	}
+	if fileExists(filepath.Join(paths.ClaudeHome, "scripts", "project-fence-hook.py")) {
+		rep.ProjectFenceHookInstalled = true
+	}
+	// Beads: .beads/ in the default projects dir or the repo root.
+	for _, base := range []string{rep.DefaultCwd, paths.RepoRoot} {
+		if base == "" {
+			continue
+		}
+		if st, err := os.Stat(filepath.Join(base, ".beads")); err == nil && st.IsDir() {
+			rep.BeadsInitialized = true
+			break
+		}
+	}
+	// Den Lead config: ~/.wolfepack/den-lead.json — or, when ClaudeHome is
+	// isolated outside HomeDir, next to that Claude home first.
+	denLeadCandidates := []string{}
+	if paths.ClaudeHome != "" && pathOutsideHome(paths.HomeDir, paths.ClaudeHome) {
+		denLeadCandidates = append(denLeadCandidates, filepath.Join(filepath.Dir(paths.ClaudeHome), ".wolfepack", "den-lead.json"))
+	}
+	denLeadCandidates = append(denLeadCandidates, filepath.Join(paths.HomeDir, ".wolfepack", "den-lead.json"))
+	for _, cand := range denLeadCandidates {
+		if _, err := os.Stat(cand); err == nil {
+			rep.DenLeadCfgExists = true
+			break
+		}
 	}
 	rep.LowSpendMode, rep.MaintenanceMode = config.ReadLowSpendFlags(paths.WolfedenCfg)
 	if raw, err := config.LoadWolfedenRaw(paths.WolfedenCfg); err == nil {
@@ -113,6 +144,7 @@ func Run(paths config.Paths) Report {
 		{"node", "Node.js (CCR)", "node", []string{"--version"}, false},
 		{"ngrok", "ngrok (Remote Mobile)", "ngrok", []string{"version"}, false},
 		{"go", "Go Toolchain", "go", []string{"version"}, false},
+		{"bd", "Beads CLI (bd)", "bd", []string{"--version"}, false},
 	}
 
 	for _, spec := range toolSpecs {
@@ -154,6 +186,49 @@ func Run(paths config.Paths) Report {
 		}
 		rep.Tools = append(rep.Tools, tc)
 	}
+
+	// Beads (bd) is optional and never counts toward MissingRequiredCount.
+	for _, tc := range rep.Tools {
+		if tc.Name == "bd" && tc.OK {
+			rep.BeadsInstalled = true
+		}
+	}
+
+	// Optional: the howl CLI itself — PATH, the install bin dir, or a repo build.
+	howlCheck := ToolCheck{Name: "howl", Label: "howl CLI"}
+	howlPath := config.LookPathSimple("howl")
+	if howlPath == "" && fileExists(paths.HowlInstallBin) {
+		howlPath = paths.HowlInstallBin
+	}
+	if howlPath == "" && paths.RepoRoot != "" {
+		repoBin := filepath.Join(paths.RepoRoot, "packages", "howl", "bin", "howl")
+		if runtime.GOOS == "windows" {
+			repoBin += ".exe"
+		}
+		if fileExists(repoBin) {
+			howlPath = repoBin
+		}
+	}
+	if howlPath == "" {
+		howlCheck.Detail = "not installed"
+	} else {
+		howlCheck.Path = howlPath
+		ok, out := runQuick(howlPath, "--version")
+		howlCheck.OK = ok
+		if out == "" {
+			if ok {
+				out = "installed"
+			} else {
+				out = "check failed"
+			}
+		}
+		if len(out) > 48 {
+			out = out[:48]
+		}
+		howlCheck.Detail = out
+	}
+	rep.Tools = append(rep.Tools, howlCheck)
+	rep.HowlInstalled = howlCheck.OK
 
 	// Probe gh auth status.
 	ghAuth := ToolCheck{Name: "gh_auth", Label: "GitHub Auth", Required: true}
@@ -234,6 +309,21 @@ func Render(t *theme.Theme, rep Report) string {
 	}
 	sysLines = append(sysLines, fmt.Sprintf("  %s %-22s %s", t.Badge(skillKind, ""), "delegate-worker skill", t.Muted.Render(skillTxt)))
 
+	beadsKind, beadsTxt := "optional", "bd not found (WolfeDen Tasks disabled)"
+	switch {
+	case rep.BeadsInstalled && rep.BeadsInitialized:
+		beadsKind, beadsTxt = "ok", "bd ready & .beads initialized"
+	case rep.BeadsInstalled:
+		beadsKind, beadsTxt = "pending", "bd installed; run 'bd init' in your project repo"
+	}
+	sysLines = append(sysLines, fmt.Sprintf("  %s %-22s %s", t.Badge(beadsKind, ""), "Beads (.beads/)", t.Muted.Render(beadsTxt)))
+
+	fenceKind, fenceTxt := "pending", "run: howl setup"
+	if rep.ProjectFenceHookInstalled {
+		fenceKind, fenceTxt = "ok", "installed in ~/.claude/scripts"
+	}
+	sysLines = append(sysLines, fmt.Sprintf("  %s %-22s %s", t.Badge(fenceKind, ""), "Project Fence Hook", t.Muted.Render(fenceTxt)))
+
 	agKind, agTxt := "optional", "none found (~/.gemini/antigravity)"
 	if rep.AntigravityDetected {
 		agKind, agTxt = "ok", "transcripts detected"
@@ -312,4 +402,26 @@ func valueOrFallback(v, fb string) string {
 		return fb
 	}
 	return v
+}
+
+// fileExists reports whether path names an existing regular file.
+func fileExists(path string) bool {
+	if path == "" {
+		return false
+	}
+	st, err := os.Stat(path)
+	return err == nil && !st.IsDir()
+}
+
+// pathOutsideHome reports whether child sits outside parent (as a path, not a
+// string prefix), so an isolated Claude home can be told from the real one.
+func pathOutsideHome(parent, child string) bool {
+	if parent == "" || child == "" {
+		return false
+	}
+	rel, err := filepath.Rel(parent, child)
+	if err != nil {
+		return false
+	}
+	return rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
