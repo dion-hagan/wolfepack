@@ -11201,7 +11201,14 @@ body.light .composer-sse-badge {
   }
 }
 @media (max-width: 640px) {
-  .composer-box .composer-controls.composer-toolbar {
+  .composer-mobile-bar {
+    display: none;
+  }
+  .composer-box .composer-controls.composer-toolbar,
+  .composer-wrap.controls-open .composer-box .composer-controls.composer-toolbar {
+    display: flex;
+  }
+  .composer-wrap.controls-open #attachImgBtn {
     display: flex;
   }
   .composer-cwd-popover {

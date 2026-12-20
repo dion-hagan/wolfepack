@@ -13,8 +13,8 @@ The feature lives entirely in ``packages/wolfeden/index.html``:
 * the popover/wiring block
   (``// --- UX Slim Chrome Popovers & Wiring (wp-m74) ---``), which drives the
   wp-obl auto-hide controller (``chatChromeAutoHide``) through ``notifyGuard``;
-* the preserved wp-obl blocks (state machine + controller) the popovers hook
-  into.
+* the wp-obl blocks (preserved state machine + controller extended with wp-m74
+  popover guards) that the popovers hook into.
 
 The suite mirrors ``tests/test_chat_chrome_autohide.py`` and is organised in
 five groups:
@@ -67,7 +67,8 @@ _MARKER_HELPERS_END = "// --- End UX Slim Chrome Pure Helpers (wp-m74) ---"
 _MARKER_POPOVERS = "// --- UX Slim Chrome Popovers & Wiring (wp-m74) ---"
 _MARKER_POPOVERS_END = "// --- End UX Slim Chrome Popovers & Wiring (wp-m74) ---"
 
-# The wp-obl blocks the popover wiring integrates with (preserved by wp-m74).
+# The wp-obl blocks the popover wiring integrates with (state machine preserved;
+# controller extended with wp-m74 popover overlay guards).
 _MARKER_SM = "// --- Chat Chrome Auto-Hide Hysteresis State Machine (wp-obl) ---"
 _MARKER_SM_END = "// --- End Chat Chrome Auto-Hide Hysteresis State Machine (wp-obl) ---"
 _MARKER_CTL = "// --- Chat Chrome Auto-Hide Controller (wp-obl) ---"
@@ -698,9 +699,24 @@ E.threadScroll.getBoundingClientRect = function () { return { top: currentTop() 
 const __docListeners = {};
 global.document = {
   activeElement: null,
-  // No backdrop-style overlay in these scenarios: the popover guard reaches
-  // the controller through the aria-expanded flags readGuards() checks.
-  querySelector: function () { return null; },
+  // Evaluates the popover .open overlay selectors against the mock elements so
+  // both class-based overlayOpen checks and aria-expanded flags are exercised.
+  querySelector: function (sel) {
+    const s = String(sel || "");
+    const checks = [
+      [".hdr-telemetry-popover.open", E.hdrTelemetryPopover],
+      [".composer-attach-popover.open", E.composerAttachPopover],
+      [".composer-cwd-popover.open", E.composerCwdPopover],
+      [".hdr-more-menu.open", E.hdrMoreMenu],
+      [".quick-add-dir-bar.open", E.quickAddDirBar],
+    ];
+    for (let i = 0; i < checks.length; i++) {
+      if (s.indexOf(checks[i][0]) >= 0 && checks[i][1] && checks[i][1].classList.contains("open")) {
+        return checks[i][1];
+      }
+    }
+    return null;
+  },
   getElementById: function (id) { return E[id] || null; },
   addEventListener: function (type, fn) {
     if (!__docListeners[type]) __docListeners[type] = [];
@@ -1767,7 +1783,7 @@ class TestUxSlimChromePureHelpersNodeExecution(_SourceSuite, _NodeSuite):
 
 
 class TestUxSlimChromeAutoHidePopoverIntegrationNode(_SourceSuite, _NodeSuite):
-    """The wp-m74 wiring against the preserved wp-obl controller, in Node."""
+    """The wp-m74 wiring against the extended wp-obl controller, in Node."""
 
     @classmethod
     def setUpClass(cls):
