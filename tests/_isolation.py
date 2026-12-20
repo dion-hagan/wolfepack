@@ -103,6 +103,7 @@ SANDBOXED_ATTRS = (
     ("pr_monitor", "DEFAULT_PR_BINDINGS_PATH", ".claude/wolfeden-pr-bindings.json"),
     ("recommender", "_DEFAULT_CACHE_PATH", ".claude/wolfeden-openrouter-cache.json"),
     ("scaling_telemetry", "DEFAULT_TELEMETRY_PATH", ".wolfepack/scaling-telemetry.jsonl"),
+    ("visual_inbox", "DEFAULT_INBOX_STATE_PATH", ".wolfepack/visual-inbox-state.json"),
     ("antigravity_store", "ANTIGRAVITY_BRAIN_DIR", ".gemini/antigravity/brain"),
     ("antigravity_store", "ANTIGRAVITY_CLI_BRAIN_DIR", ".gemini/antigravity-cli/brain"),
 )
@@ -126,6 +127,7 @@ _LIVE_HOME_ENV_VARS = (
     "WOLFEPACK_LAN_TOKEN_PATH",
     "WOLFEPACK_QUOTA_HISTORY_FILE",
     "WOLFEPACK_SCALING_TELEMETRY_FILE",
+    "WOLFEPACK_VISUAL_INBOX_STATE_FILE",
     "PACKRUN_RUNS_DIR",
     "WOLFEPACK_RUNS_DIR",
 )
@@ -159,6 +161,7 @@ _SERVER_CACHE_RESETS = (
     "_reset_restart_drain_state",
     "_reset_pulse_state",
     "_reset_scaling_telemetry_state",
+    "_invalidate_visual_inbox_cache",
 )
 
 
@@ -182,6 +185,11 @@ def reset_server_caches() -> None:
         clear_fn = getattr(bs_mod, "clear_beads_read_cache", None)
         if callable(clear_fn):
             clear_fn()
+    vi_mod = sys.modules.get("visual_inbox")
+    if vi_mod is not None:
+        clear_vi = getattr(vi_mod, "clear_inbox_cache", None)
+        if callable(clear_vi):
+            clear_vi()
 
 
 def install_test_sandbox() -> pathlib.Path:

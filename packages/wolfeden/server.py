@@ -80,6 +80,7 @@ import quota_calibration as _quota_cal  # noqa: E402
 import pulse as _pulse  # noqa: E402
 import scaling_telemetry as _scaling_telemetry  # noqa: E402
 import guide_content as _guide_content  # noqa: E402
+import visual_inbox as _visual_inbox  # noqa: E402
 ROOT = HERE.parent.parent
 PACKRUN_DIR = ROOT / "packages" / "packrun"
 RUNS_DIR = PACKRUN_DIR / "runs"
@@ -18724,6 +18725,11 @@ def _invalidate_skills_audit_cache():
         _SKILLS_AUDIT_CACHE["data"] = None
 
 
+def _invalidate_visual_inbox_cache():
+    """Drop the Visual Output Inbox transcript extraction cache."""
+    _visual_inbox.clear_inbox_cache()
+
+
 def _get_skills_audit_cached(refresh=False):
     """/api/skills/audit payload behind a short TTL cache: the audit walks the
     skill tree and the recall index, which the sidebar boot fetch should not
@@ -19286,6 +19292,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/local-file" and len(parts) == 2:
             self._serve_local_file(query)
+            return
+        if _visual_inbox.handle_get_inbox(self, path, parts, query, srv=sys.modules[__name__]):
             return
         if DEMO_MODE:
             if path == "/api/providers" and len(parts) == 2:
@@ -21696,6 +21704,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             return
         if path in ("/api/update", "/api/update/apply"):
             self._post_update()
+            return
+        if _visual_inbox.handle_post_inbox(self, path, parts, query, srv=sys.modules[__name__]):
             return
         if path == "/api/recall/reindex" and len(parts) == 3:
             try:
