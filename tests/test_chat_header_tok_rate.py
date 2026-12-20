@@ -886,7 +886,6 @@ class TestTokRatePlaywrightUI(_HermeticTokRateMixin, unittest.TestCase):
         self._setup_hermetic_server()
         self._context = self._browser.new_context(
             viewport={"width": 1440, "height": 900},
-            service_workers="block",
         )
         self.page = self._context.new_page()
         self._console_msgs: list[dict] = []
@@ -933,6 +932,14 @@ class TestTokRatePlaywrightUI(_HermeticTokRateMixin, unittest.TestCase):
             timeout=10000,
         )
 
+    def _open_telemetry_popover(self) -> None:
+        trigger = self.page.locator("#hdrStatus")
+        trigger.wait_for(state="visible", timeout=10000)
+        popover = self.page.locator("#hdrTelemetryPopover")
+        if not popover.is_visible():
+            trigger.click()
+            popover.wait_for(state="visible", timeout=10000)
+
     def test_header_renders_effective_tok_s_alongside_tokens_and_tooltip(self) -> None:
         sid = self._seed_run(
             "ui-effective",
@@ -952,6 +959,7 @@ class TestTokRatePlaywrightUI(_HermeticTokRateMixin, unittest.TestCase):
             ],
         )
         self._goto_and_select(sid)
+        self._open_telemetry_popover()
 
         hdr_tokens = self.page.locator("#hdrTokens")
         hdr_rate = self.page.locator("#hdrTokRate")
@@ -996,6 +1004,7 @@ class TestTokRatePlaywrightUI(_HermeticTokRateMixin, unittest.TestCase):
             ],
         )
         self._goto_and_select(sid)
+        self._open_telemetry_popover()
 
         hdr_rate = self.page.locator("#hdrTokRate")
         hdr_rate.wait_for(state="visible", timeout=10000)
@@ -1022,6 +1031,7 @@ class TestTokRatePlaywrightUI(_HermeticTokRateMixin, unittest.TestCase):
 
         for sid in (zero_sid, tiny_sid):
             self._goto_and_select(sid)
+            self._open_telemetry_popover()
             self.page.locator("#hdrTokens").wait_for(state="visible", timeout=10000)
             rate_display = self.page.evaluate(
                 "() => getComputedStyle(document.getElementById('hdrTokRate')).display"
@@ -1057,6 +1067,7 @@ class TestTokRatePlaywrightUI(_HermeticTokRateMixin, unittest.TestCase):
             ],
         )
         self._goto_and_select(sid)
+        self._open_telemetry_popover()
 
         hdr_rate = self.page.locator("#hdrTokRate")
         hdr_rate.wait_for(state="visible", timeout=10000)
@@ -1110,9 +1121,10 @@ class TestTokRatePlaywrightUI(_HermeticTokRateMixin, unittest.TestCase):
             ],
         )
 
-        # Narrow desktop (960x800): both #hdrTokens and #hdrTokRate visible, single-line, zero overflow
+        # Narrow desktop (960x800): both #hdrTokens and #hdrTokRate visible inside popover, single-line, zero overflow
         self.page.set_viewport_size({"width": 960, "height": 800})
         self._goto_and_select(sid)
+        self._open_telemetry_popover()
         self.page.locator("#hdrTokens").wait_for(state="visible", timeout=10000)
         self.page.locator("#hdrTokRate").wait_for(state="visible", timeout=10000)
         self.assertEqual(self.page.locator("#hdrTokRate").inner_text(), "485 tok/s")
@@ -1125,12 +1137,18 @@ class TestTokRatePlaywrightUI(_HermeticTokRateMixin, unittest.TestCase):
         self.assertLessEqual(narrow_metrics["height"], 32, f"narrow chip wrapped: {narrow_metrics}")
         self.assertLessEqual(narrow_metrics["scrollW"], narrow_metrics["clientW"], f"narrow overflow: {narrow_metrics}")
 
-        # Mobile (390x844): #hdrTokRate remains visible, single-line, zero horizontal overflow
+        # Mobile (390x844): dismiss mobile sidebar drawer, open telemetry popover,
+        # and verify #hdrTokRate remains visible, single-line, with zero horizontal overflow
         self.page.set_viewport_size({"width": 390, "height": 844})
-        self.page.wait_for_function(
-            "() => getComputedStyle(document.getElementById('hdrTokRate')).display !== 'none'",
-            timeout=5000,
-        )
+        backdrop = self.page.locator("#sidebarBackdrop")
+        if backdrop.is_visible():
+            backdrop.click(position={"x": 375, "y": 400})
+            self.page.wait_for_function(
+                "() => document.querySelector('.app')?.classList.contains('sidebar-collapsed')",
+                timeout=5000,
+            )
+        self._open_telemetry_popover()
+        self.page.locator("#hdrTokRate").wait_for(state="visible", timeout=10000)
         mobile_metrics = self.page.evaluate(
             "() => {"
             "  const r = document.getElementById('hdrTokRate').getBoundingClientRect();"

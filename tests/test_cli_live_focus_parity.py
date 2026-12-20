@@ -604,7 +604,6 @@ class TestLiveFocusPlaywrightUI(unittest.TestCase):
 
         self._context = self._browser.new_context(
             viewport={"width": 1440, "height": 900},
-            service_workers="block",
         )
         self.page = self._context.new_page()
         self._console_msgs: list[dict] = []

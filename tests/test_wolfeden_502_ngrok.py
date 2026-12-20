@@ -875,14 +875,32 @@ class TestLauncherPs1AndUiContracts(unittest.TestCase):
             re.DOTALL,
         )
         heavy = re.compile(
-            r"setTimeout\(function\s*\(\)\s*\{\s*fetchProviders\(\);\s*fetchRoutingStatus\(false\);\s*"
-            r"fetchCcrStatus\(\);\s*fetchCouncils\(\);\s*fetchTasks\(\);\s*\},\s*\d+\)",
+            r"setTimeout\(function\s*\(\)\s*\{(?P<body>[^}]*fetchProviders\(\);[^}]*)\},\s*\d+\)",
             re.DOTALL,
         )
         self.assertRegex(self.html, light,
                          "fetchMemoryAndSkills must boot inside a staggered setTimeout")
-        self.assertRegex(self.html, heavy,
-                         "non-critical boot fetches must be staggered behind the critical ones")
+        m = heavy.search(self.html)
+        self.assertIsNotNone(
+            m,
+            "non-critical boot fetches must be staggered behind the critical ones",
+        )
+        body = m.group("body")
+        for call in (
+            "fetchProviders();",
+            "fetchRoutingStatus(false);",
+            "fetchCcrStatus();",
+            "fetchCouncils();",
+            "fetchTasks();",
+            "fetchRestartStatus();",
+            "fetchRestartResume();",
+            "fetchPulseStatus();",
+        ):
+            self.assertIn(
+                call,
+                body,
+                f"{call} must remain inside the staggered non-critical boot setTimeout",
+            )
 
     def test_terminal_drawer_and_restart_paths_untouched(self):
         # renderDrawerTerminal is still defined and wired to the drawer tabs...

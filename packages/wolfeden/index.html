@@ -44085,8 +44085,11 @@ body.light .pulse-popover {
   });
 
   try {
-    if ("serviceWorker" in navigator && navigator.serviceWorker && typeof navigator.serviceWorker.register === "function") {
-      navigator.serviceWorker.register("/sw.js").catch(function () {});
+    if (window.self === window.top && "serviceWorker" in navigator) {
+      const sw = navigator.serviceWorker;
+      if (sw && typeof sw.register === "function") {
+        sw.register("/sw.js").catch(function () {});
+      }
     }
   } catch (_) {}
 

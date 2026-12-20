@@ -896,10 +896,12 @@ class EventNormalizationSseAndUiHygieneTests(unittest.TestCase):
         self.assertIn("data.rotated_to", txt)
         self.assertIn("View archived shift", txt)
         self.assertIn("Open active shift", txt)
-        # Zero manual rotate / fresh-shift button anywhere in UI
+        # Zero manual rotate / fresh-shift button or session-rotate endpoint anywhere in UI
+        # (without false-positiving on unrelated routes such as /api/lan-hub/rotate-token)
         self.assertNotIn("rotateThread", txt)
         self.assertNotIn("freshShiftBtn", txt)
-        self.assertNotIn("/rotate", txt)
+        self.assertNotRegex(txt, r"/sessions/[^\"'\s]*/rotate\b")
+        self.assertNotRegex(txt, r"/rotate(?![a-zA-Z0-9_-])")
 
 
 if __name__ == "__main__":
