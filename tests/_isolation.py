@@ -202,8 +202,11 @@ def install_test_sandbox() -> pathlib.Path:
         if not value or is_under_live_home_state(value):
             os.environ[key] = str(root / rel)
 
-    # Disable background Pulse auto-restart ticker and live :8085 scaling poller
-    # in hermetic tests so test servers never self-restart or stall on local GPU.
+    # Disable background Pulse auto-restart ticker, live :8085 scaling poller,
+    # and real ngrok tunnel management in hermetic tests so test servers never
+    # self-restart, stall on local GPU, or hijack/kill the live ngrok tunnel.
+    os.environ.pop("WOLFEDEN_ALLOW_NGROK_IN_TEST", None)
+    os.environ.setdefault("WOLFEDEN_DISABLE_NGROK", "1")
     os.environ.setdefault("WOLFEDEN_DISABLE_PULSE", "1")
     os.environ.setdefault("WOLFEDEN_DISABLE_SCALING_POLL", "1")
 

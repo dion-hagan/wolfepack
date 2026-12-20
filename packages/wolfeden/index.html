@@ -4500,6 +4500,17 @@ body.light .dispatch-card-invalid-note { color: #64748b; }
   background: rgba(255, 255, 255, 0.04);
   color: var(--muted);
 }
+.action-card.is-decided.is-queued { border-color: rgba(232, 156, 82, 0.48); }
+.action-card.is-decided.is-queued .action-card-state-pill {
+  border-color: rgba(232, 156, 82, 0.5);
+  background: rgba(232, 156, 82, 0.14);
+  color: #f6c48a;
+}
+.action-card.is-decided.is-queued .action-card-decided-banner {
+  border-color: rgba(232, 156, 82, 0.45);
+  background: rgba(232, 156, 82, 0.11);
+  color: #f6c48a;
+}
 .action-card-body { padding: 11px 12px 12px; display: flex; flex-direction: column; gap: 8px; }
 .action-card-title { font-size: 14px; font-weight: 700; color: var(--text); line-height: 1.35; }
 .action-card-summary { font-size: 12.5px; color: var(--muted); line-height: 1.5; }
@@ -4766,6 +4777,15 @@ body.light .action-card-state-pill { border-color: rgba(21, 128, 61, 0.4); backg
 :root[data-theme="light"] .action-card.is-dismissed .action-card-state-pill,
 body.theme-light .action-card.is-dismissed .action-card-state-pill,
 body.light .action-card.is-dismissed .action-card-state-pill { border-color: #cbd5e1; background: #f8fafc; color: #64748b; }
+:root[data-theme="light"] .action-card.is-decided.is-queued,
+body.theme-light .action-card.is-decided.is-queued,
+body.light .action-card.is-decided.is-queued { border-color: rgba(194, 106, 27, 0.45); }
+:root[data-theme="light"] .action-card.is-decided.is-queued .action-card-state-pill,
+body.theme-light .action-card.is-decided.is-queued .action-card-state-pill,
+body.light .action-card.is-decided.is-queued .action-card-state-pill { border-color: rgba(194, 106, 27, 0.48); background: rgba(194, 106, 27, 0.12); color: #a35a12; }
+:root[data-theme="light"] .action-card.is-decided.is-queued .action-card-decided-banner,
+body.theme-light .action-card.is-decided.is-queued .action-card-decided-banner,
+body.light .action-card.is-decided.is-queued .action-card-decided-banner { border-color: rgba(194, 106, 27, 0.45); background: rgba(194, 106, 27, 0.09); color: #a35a12; }
 :root[data-theme="light"] .action-card-title,
 body.theme-light .action-card-title,
 body.light .action-card-title { color: #0f172a; }
@@ -21056,6 +21076,7 @@ body.light .pulse-popover {
       note: String((entry && entry.note) || ""),
       mode: String((entry && entry.mode) || ""),
       apiPath: String((entry && entry.apiPath) || ""),
+      queued: Boolean(entry && entry.queued),
       updatedAt: Number((entry && entry.updatedAt) || Date.now()),
     };
     actionCardStateCache.set(key, clean);
@@ -21072,7 +21093,8 @@ body.light .pulse-popover {
       const labels = Array.isArray(stateObj.optionLabels)
         ? stateObj.optionLabels.filter(function (v) { return String(v == null ? "" : v).trim() !== ""; })
         : [];
-      const base = labels.length ? ("Decided: " + labels.join(", ")) : "Decided";
+      const prefix = stateObj && stateObj.queued ? "Decided (Queued)" : "Decided";
+      const base = labels.length ? (prefix + ": " + labels.join(", ")) : prefix;
       return ts ? (base + " · " + ts) : base;
     }
     if (st === "dismissed") {
@@ -21131,6 +21153,7 @@ body.light .pulse-popover {
     actionCardRegistry.set(cardKey, { card: card, rawCode: rawCode, threadId: tid });
     const existing = getActionCardState(cardKey);
     const isDecided = !!(existing && existing.status === "decided");
+    const isQueued = !!(isDecided && existing && existing.queued);
     const isDismissed = !!(existing && existing.status === "dismissed");
     const confirmedLabel = existing ? formatActionCardConfirmedLabel(existing) : "";
     const disabledAttr = existing ? " disabled" : "";
@@ -21206,7 +21229,7 @@ body.light .pulse-popover {
     let payloadJson = "";
     try { payloadJson = JSON.stringify(card); } catch (_) { payloadJson = ""; }
 
-    const cls = "action-card" + (isDecided ? " is-decided" : "") + (isDismissed ? " is-dismissed" : "");
+    const cls = "action-card" + (isDecided ? " is-decided" : "") + (isQueued ? " is-queued" : "") + (isDismissed ? " is-dismissed" : "");
     return '<div class="' + cls + '"'
       + ' data-action-card-key="' + esc(cardKey) + '"'
       + ' data-action-card-ready="1"'
@@ -21234,6 +21257,7 @@ body.light .pulse-popover {
     const status = stateObj && stateObj.status;
     const label = formatActionCardConfirmedLabel(stateObj);
     cardEl.classList.toggle("is-decided", status === "decided");
+    cardEl.classList.toggle("is-queued", status === "decided" && Boolean(stateObj && stateObj.queued));
     cardEl.classList.toggle("is-dismissed", status === "dismissed");
     cardEl.removeAttribute("data-action-inflight");
     if (typeof cardEl.querySelectorAll === "function") {
@@ -21287,6 +21311,156 @@ body.light .pulse-popover {
     if (!cardEl || typeof cardEl.querySelector !== "function") return;
     const errorEl = cardEl.querySelector(".action-card-error");
     if (errorEl) errorEl.textContent = message;
+  }
+
+  function _syncActionCardTwins(cardKey, stateObj, skipEl) {
+    if (!cardKey || typeof document === "undefined" || !document.querySelectorAll) return;
+    try {
+      const twins = document.querySelectorAll("[data-action-card-key]");
+      for (let i = 0; i < twins.length; i++) {
+        if (twins[i] !== skipEl && twins[i].getAttribute("data-action-card-key") === cardKey) {
+          applyActionCardConfirmedDom(twins[i], stateObj);
+        }
+      }
+    } catch (_) {}
+  }
+
+  function markActionCardQueueDispatched(cardKey) {
+    const key = String(cardKey == null ? "" : cardKey);
+    if (!key) return false;
+    const cur = getActionCardState(key);
+    if (!cur || cur.status !== "decided" || !cur.queued) return false;
+    const updated = Object.assign({}, cur, { queued: false });
+    setActionCardState(key, updated);
+    _syncActionCardTwins(key, updated, null);
+    return true;
+  }
+
+  function _actionCardGetQueueMap(options) {
+    if (options && options.queueStore && typeof options.queueStore === "object") {
+      return options.queueStore;
+    }
+    if (typeof state !== "undefined" && state && typeof state === "object") {
+      if (!state.messageQueues || typeof state.messageQueues !== "object") {
+        state.messageQueues = {};
+      }
+      return state.messageQueues;
+    }
+    return null;
+  }
+
+  function _isActionCardTargetBusy(replyThreadId, options) {
+    if (options && typeof options.isBusy === "function") return Boolean(options.isBusy(replyThreadId));
+    if (options && typeof options.isBusy === "boolean") return options.isBusy;
+    const tid = String(replyThreadId || "").trim();
+    if (!tid) return false;
+    const queueKey = "session:" + tid;
+    const queueMap = _actionCardGetQueueMap(options);
+    if (queueMap && Array.isArray(queueMap[queueKey]) && queueMap[queueKey].length > 0) {
+      return true;
+    }
+    if (typeof state === "undefined" || !state || typeof state !== "object") return false;
+    if (state.flushingQueueKeys && typeof state.flushingQueueKeys.has === "function" && state.flushingQueueKeys.has(queueKey)) {
+      return true;
+    }
+    const isActiveTarget = !state.activeCouncilId && state.activeId === tid;
+    if (isActiveTarget) {
+      if (state.replyInFlight) return true;
+      if (typeof isCurrentTargetBusy === "function" && isCurrentTargetBusy()) return true;
+    }
+    if (state.activeMeta && state.activeMeta.id === tid && state.activeMeta.status === "running") {
+      return true;
+    }
+    if (Array.isArray(state.sessions)) {
+      for (let i = 0; i < state.sessions.length; i++) {
+        const s = state.sessions[i];
+        if (s && s.id === tid) return s.status === "running";
+      }
+    }
+    return false;
+  }
+
+  // Enqueues an action-card chat reply directly onto session:<replyThreadId>
+  // in FIFO order without touching the user's composer draft or attachments.
+  function _enqueueActionCardReply(replyThreadId, replyText, meta, options) {
+    const tid = String(replyThreadId || "").trim();
+    const msg = String(replyText || "").trim();
+    if (!tid || !msg) return null;
+    const queueMap = _actionCardGetQueueMap(options);
+    if (!queueMap) return null;
+    const key = "session:" + tid;
+    const list = Array.isArray(queueMap[key]) ? queueMap[key].slice() : [];
+    const hasEl = typeof el !== "undefined" && el && typeof el === "object";
+    const item = {
+      id: "q_" + Date.now() + "_" + Math.random().toString(16).slice(2, 6),
+      rawMsg: msg,
+      attachments: [],
+      message: msg,
+      model: (hasEl && el.replyModel && typeof el.replyModel.value === "string") ? el.replyModel.value : "",
+      effort: (hasEl && el.replyEffort && typeof el.replyEffort.value === "string") ? el.replyEffort.value : "",
+      permission_mode: (hasEl && el.replyPermMode && typeof el.replyPermMode.value === "string") ? el.replyPermMode.value : "",
+      source: "action_card",
+      cardKey: (meta && meta.cardKey) ? String(meta.cardKey) : "",
+      createdAt: new Date().toISOString(),
+    };
+    list.push(item);
+    queueMap[key] = list;
+    if (typeof saveMessageQueues === "function") {
+      try { saveMessageQueues(); } catch (_) {}
+    }
+    if (typeof renderQueuedMessagesBar === "function") {
+      try { renderQueuedMessagesBar(); } catch (_) {}
+    }
+    if (typeof renderSidebar === "function") {
+      try { renderSidebar(); } catch (_) {}
+    }
+    if (
+      hasEl && el.composerStatus
+      && typeof state !== "undefined" && state && !state.activeCouncilId && state.activeId === tid
+    ) {
+      el.composerStatus.textContent = "Queued (#" + list.length + ") — decision will send automatically when ready";
+    }
+    return { queueKey: key, position: list.length, item: item };
+  }
+
+  async function _actionCardReadReplyResponse(res) {
+    if (!res) return { ok: false, status: 0, error: "Request failed", data: null };
+    if (res.ok) return { ok: true, status: Number(res.status || 200), error: "", data: null };
+    let data = null;
+    let rawText = "";
+    if (typeof res.text === "function") {
+      try { rawText = await res.text(); } catch (_) { rawText = ""; }
+      if (rawText) {
+        try { data = JSON.parse(rawText); } catch (_) { data = null; }
+      }
+    } else if (typeof res.json === "function") {
+      try { data = await res.json(); } catch (_) { data = null; }
+    }
+    const dataErr = data && (data.error || data.message || data.detail);
+    let errText = "";
+    if (dataErr) errText = String(dataErr);
+    else {
+      const trimmedText = String(rawText == null ? "" : rawText).trim();
+      if (trimmedText) errText = trimmedText.length > 300 ? trimmedText.slice(0, 300) + "…" : trimmedText;
+      else errText = "HTTP " + (res.status || 0);
+    }
+    return { ok: false, status: Number(res.status || 0), error: errText, data: data };
+  }
+
+  function _actionCardIsBusyResponse(status, data, errText) {
+    if (Number(status) !== 409) return false;
+    const code = String((data && data.code) || "").trim().toLowerCase();
+    if (code === "session_busy" || code === "already_running" || code === "busy") return true;
+    const statusField = String((data && data.status) || "").trim().toLowerCase();
+    if (statusField === "already_running" || statusField === "busy") return true;
+    if (code) return false;
+    return /\b(?:session[_\s]+busy|already[_\s]+running|currently\s+running|is\s+busy)\b/i.test(String(errText || ""));
+  }
+
+  function _actionCardIsShiftRotatedResponse(status, data) {
+    if (Number(status) !== 409 || !data || typeof data !== "object") return false;
+    if (String(data.code || "").trim().toLowerCase() !== "shift_rotated") return false;
+    return Boolean(String(data.live_target_id || data.rotated_to || "").trim());
   }
 
   async function handleActionCardAction(cardEl, actionType, optionId, opts) {
@@ -21448,23 +21622,53 @@ body.light .pulse-popover {
       }
       const shouldSendReply = apiActions.length === 0 || selectedHasReply || note !== "";
       let sentReply = false;
+      let queuedReply = false;
+      let queuedInfo = null;
+      let rotatedFlushTarget = "";
       if (shouldSendReply && replyText) {
         const sendReplyImpl = options.sendReplyImpl;
         if (typeof sendReplyImpl === "function") {
           await sendReplyImpl(replyText);
           sentReply = true;
         } else {
-          if (!fetchImpl) throw new Error("fetch is unavailable");
           const replyThreadId = getActionCardThreadId(threadId);
           if (!replyThreadId) throw new Error("No active thread to send decision reply");
-          const replyRes = await fetchImpl("/api/sessions/" + encodeURIComponent(replyThreadId) + "/reply", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ message: replyText }),
-          });
-          const replyErr = await _actionCardReadErrorResponse(replyRes);
-          if (replyErr) throw new Error(replyErr);
-          sentReply = true;
+          if (_isActionCardTargetBusy(replyThreadId, options)) {
+            queuedInfo = _enqueueActionCardReply(replyThreadId, replyText, { cardKey: cardKey }, options);
+            if (!queuedInfo) throw new Error("Message queue unavailable");
+            queuedReply = true;
+          } else {
+            if (!fetchImpl) throw new Error("fetch is unavailable");
+            const replyRes = await fetchImpl("/api/sessions/" + encodeURIComponent(replyThreadId) + "/reply", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ message: replyText }),
+            });
+            const parsedReply = await _actionCardReadReplyResponse(replyRes);
+            if (parsedReply.ok) {
+              sentReply = true;
+            } else if (_actionCardIsBusyResponse(parsedReply.status, parsedReply.data, parsedReply.error)) {
+              queuedInfo = _enqueueActionCardReply(replyThreadId, replyText, { cardKey: cardKey }, options);
+              if (!queuedInfo) throw new Error(parsedReply.error);
+              queuedReply = true;
+            } else if (_actionCardIsShiftRotatedResponse(parsedReply.status, parsedReply.data)) {
+              const liveTarget = String(parsedReply.data.live_target_id || parsedReply.data.rotated_to || "").trim();
+              if (liveTarget && liveTarget !== replyThreadId) {
+                const liveBusyBefore = _isActionCardTargetBusy(liveTarget, options);
+                queuedInfo = _enqueueActionCardReply(liveTarget, replyText, { cardKey: cardKey }, options);
+                if (!queuedInfo) throw new Error(parsedReply.error);
+                queuedReply = true;
+                if (typeof showRotationToast === "function") {
+                  try { showRotationToast("Queued decision moved to the live shift after rotation.", liveTarget); } catch (_) {}
+                }
+                if (!liveBusyBefore) rotatedFlushTarget = liveTarget;
+              } else {
+                throw new Error(parsedReply.error);
+              }
+            } else {
+              throw new Error(parsedReply.error);
+            }
+          }
         }
       }
 
@@ -21477,19 +21681,14 @@ body.light .pulse-popover {
         note: note,
         mode: card.multi_select === true ? "multi" : "single",
         apiPath: apiActions.map(function (a) { return a.method + " " + a.path; }).join(", "),
+        queued: Boolean(queuedReply),
         updatedAt: Date.now(),
       };
       setActionCardState(cardKey, st);
       applyActionCardConfirmedDom(cardEl, st);
-      if (typeof document !== "undefined" && document.querySelectorAll) {
-        try {
-          const twins = document.querySelectorAll("[data-action-card-key]");
-          for (let i = 0; i < twins.length; i++) {
-            if (twins[i] !== cardEl && twins[i].getAttribute("data-action-card-key") === cardKey) {
-              applyActionCardConfirmedDom(twins[i], st);
-            }
-          }
-        } catch (_) {}
+      _syncActionCardTwins(cardKey, st, cardEl);
+      if (rotatedFlushTarget && typeof maybeFlushMessageQueue === "function") {
+        try { maybeFlushMessageQueue("session:" + rotatedFlushTarget); } catch (_) {}
       }
       if (sentReply && typeof pollActive === "function") {
         try { pollActive(true); } catch (_) {}
@@ -21497,10 +21696,13 @@ body.light .pulse-popover {
       return {
         ok: true,
         status: "decided",
+        queued: Boolean(queuedReply),
+        queueKey: queuedInfo ? queuedInfo.queueKey : "",
+        queuePosition: queuedInfo ? queuedInfo.position : 0,
         optionIds: optionIds,
         optionLabels: optionLabels,
         mode: st.mode,
-        replyText: sentReply ? replyText : "",
+        replyText: (sentReply || queuedReply) ? replyText : "",
         apiResults: apiResults,
       };
     } catch (err) {
@@ -33558,10 +33760,12 @@ body.light .pulse-popover {
         if (res.status === 409 && data && data.code === "shift_rotated") {
           const liveTarget = String(data.live_target_id || data.rotated_to || "").trim();
           if (liveTarget && liveTarget !== sessionId) {
+            const oldKey = "session:" + sessionId;
             const liveKey = "session:" + liveTarget;
+            const remainingOld = Array.isArray(state.messageQueues[oldKey]) ? state.messageQueues[oldKey].slice() : [];
+            if (remainingOld.length) delete state.messageQueues[oldKey];
             const liveQueue = Array.isArray(state.messageQueues[liveKey]) ? state.messageQueues[liveKey].slice() : [];
-            liveQueue.unshift(item);
-            state.messageQueues[liveKey] = liveQueue;
+            state.messageQueues[liveKey] = [item].concat(remainingOld, liveQueue);
             saveMessageQueues();
             renderQueuedMessagesBar();
             renderSidebar();
@@ -33576,11 +33780,17 @@ body.light .pulse-popover {
             return true;
           }
         }
+        if (_actionCardIsBusyResponse(res.status, data, data && (data.error || data.message))) {
+          return false;
+        }
         if (activeTarget) {
           el.replyError.textContent = data.error || ("Failed to send queued reply (HTTP " + res.status + ")");
           el.replyError.classList.add("show");
         }
         return false;
+      }
+      if (item && item.cardKey && typeof markActionCardQueueDispatched === "function") {
+        markActionCardQueueDispatched(item.cardKey);
       }
       if (activeTarget) {
         const rotatedTarget = data.rotated_to || (data.id && data.id !== state.activeId ? data.id : null);

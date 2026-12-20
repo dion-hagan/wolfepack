@@ -1491,6 +1491,8 @@ sys.exit(server.main(["--host", "127.0.0.1", "--port", %(port_str)r]))
         env = dict(os.environ)
         env["USERPROFILE"] = str(fake_home)
         env["HOME"] = str(fake_home)
+        env["WOLFEDEN_DISABLE_NGROK"] = "1"
+        env.pop("WOLFEDEN_ALLOW_NGROK_IN_TEST", None)
         env["PYTHONPATH"] = os.pathsep.join(
             p for p in (str(WOLFEDEN_DIR), env.get("PYTHONPATH") or "") if p
         )

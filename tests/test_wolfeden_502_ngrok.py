@@ -434,6 +434,12 @@ class TestHeavyBootEndpointTTLCaches(_HermeticHttpMixin, unittest.TestCase):
 
 class TestNgrokLifecycleHardening(unittest.TestCase):
     def setUp(self):
+        # Explicit test-only opt-in: every test in this class mocks
+        # subprocess.Popen, _ngrok_binary, orphan inspection, and watchdog
+        # polling so zero real ngrok processes or live PID files are touched.
+        self._env_patch = mock.patch.dict(os.environ, {"WOLFEDEN_ALLOW_NGROK_IN_TEST": "1"})
+        self._env_patch.start()
+        self.addCleanup(self._env_patch.stop)
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.tmp = pathlib.Path(self._tmp.name)

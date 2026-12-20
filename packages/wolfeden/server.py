@@ -3886,6 +3886,25 @@ def _clean_custom_titles(raw, limit=500):
     return out
 
 
+def _is_ngrok_disabled_by_env():
+    """Return True when real ngrok process management must be suppressed.
+
+    Under pytest (``PYTEST_CURRENT_TEST``) or ``WOLFEDEN_DISABLE_NGROK=1``,
+    WolfeDen must never spawn a real ``ngrok`` binary, probe or terminate host
+    ``ngrok`` processes, or read/write/unlink ``~/.claude/wolfeden-ngrok.pid``.
+    Hermetic unit tests that mock ``subprocess.Popen`` to verify ngrok
+    lifecycle internals may opt in explicitly with
+    ``WOLFEDEN_ALLOW_NGROK_IN_TEST=1``.
+    """
+    if str(os.environ.get("WOLFEDEN_ALLOW_NGROK_IN_TEST") or "").strip().lower() in ("1", "true", "yes"):
+        return False
+    if str(os.environ.get("WOLFEDEN_DISABLE_NGROK") or "").strip().lower() in ("1", "true", "yes"):
+        return True
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return True
+    return False
+
+
 def _ngrok_binary():
     """Return path to ngrok executable if installed, else None."""
     found = shutil.which("ngrok")
@@ -3931,6 +3950,8 @@ def _rotate_log_if_oversized(path, max_bytes=_NGROK_LOG_MAX_BYTES):
 
 def _write_ngrok_pid(pid):
     """Record the ngrok PID so a later server run can clean up an orphan."""
+    if _is_ngrok_disabled_by_env():
+        return
     try:
         p = pathlib.Path(WOLFEDEN_NGROK_PID_PATH)
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -3940,6 +3961,8 @@ def _write_ngrok_pid(pid):
 
 
 def _clear_ngrok_pid():
+    if _is_ngrok_disabled_by_env():
+        return
     try:
         p = pathlib.Path(WOLFEDEN_NGROK_PID_PATH)
         if p.exists():
@@ -3950,6 +3973,8 @@ def _clear_ngrok_pid():
 
 def _read_ngrok_pid_file():
     """The PID recorded at the last ngrok spawn, or None when absent/invalid."""
+    if _is_ngrok_disabled_by_env():
+        return None
     try:
         raw = pathlib.Path(WOLFEDEN_NGROK_PID_PATH).read_text(encoding="utf-8").strip()
     except (OSError, ValueError):
@@ -3964,6 +3989,8 @@ def _read_ngrok_pid_file():
 def _process_is_ngrok(pid):
     """True/False when process inspection positively identifies the image;
     None when inspection is unavailable (the caller then decides)."""
+    if _is_ngrok_disabled_by_env():
+        return None
     try:
         if os.name == "nt":
             script = (
@@ -4009,6 +4036,8 @@ def _process_is_ngrok(pid):
 def _list_ngrok_processes():
     """[(pid, cmdline)] for every running ngrok process; [] when inspection is
     unavailable or fails (fail-soft: orphans are simply not found)."""
+    if _is_ngrok_disabled_by_env():
+        return []
     out = []
     try:
         if os.name == "nt":
@@ -4063,6 +4092,8 @@ def _find_orphaned_ngrok_pids(port, domain=""):
     harmed) with any running ngrok whose command line references our local port
     or reserved domain. Fails soft: inspection errors yield an empty set.
     """
+    if _is_ngrok_disabled_by_env():
+        return set()
     found = set()
     port_token = "127.0.0.1:%d" % int(port)
     domain_token = ("--url=https://" + str(domain)) if domain else ""
@@ -4083,6 +4114,8 @@ def _find_orphaned_ngrok_pids(port, domain=""):
 def _terminate_ngrok_pid(pid, timeout=2.0):
     """Terminate a PID (process tree on Windows), waiting up to ``timeout``
     seconds for exit. Never raises, even for a missing or already-dead PID."""
+    if _is_ngrok_disabled_by_env():
+        return
     if not isinstance(pid, int) or pid <= 0 or pid == os.getpid():
         return
     try:
@@ -4120,6 +4153,8 @@ def _terminate_ngrok_pid(pid, timeout=2.0):
 def _cleanup_orphaned_ngrok(port, domain=""):
     """Terminate orphaned ngrok tunnels for this port/domain and drop a stale
     PID file. Every step fails soft, so server startup never dies in here."""
+    if _is_ngrok_disabled_by_env():
+        return
     for pid in sorted(_find_orphaned_ngrok_pids(port, domain)):
         if pid != os.getpid():
             _terminate_ngrok_pid(pid)
@@ -4195,6 +4230,8 @@ def _is_permanent_ngrok_error(detail):
 def _spawn_ngrok_process(cmd, log_path=None):
     """Launch ngrok with a piped stdout drained to the log file, record its
     PID, and start the drain thread. Returns the Popen handle."""
+    if _is_ngrok_disabled_by_env():
+        raise RuntimeError("ngrok spawning is disabled in test/isolated environment")
     kwargs = {
         "stdin": subprocess.DEVNULL,
         "stdout": subprocess.PIPE,
@@ -4218,13 +4255,22 @@ def _spawn_ngrok_process(cmd, log_path=None):
 
 def _stop_ngrok():
     global _NGROK_PROC, _NGROK_STATUS, _NGROK_GENERATION
+    disabled = _is_ngrok_disabled_by_env()
     with _NGROK_LOCK:
         # Bump the generation so any active watchdog loop retires itself.
         _NGROK_GENERATION += 1
         proc = _NGROK_PROC
         _NGROK_PROC = None
-        _NGROK_STATUS = {"state": "stopped", "url": None, "detail": "Off"}
-    if proc is not None:
+        if disabled:
+            _NGROK_STATUS = {
+                "state": "disabled",
+                "url": None,
+                "detail": "Disabled in test/isolated environment",
+                "disabled": True,
+            }
+        else:
+            _NGROK_STATUS = {"state": "stopped", "url": None, "detail": "Off"}
+    if proc is not None and not disabled:
         try:
             if proc.poll() is None:
                 proc.terminate()
@@ -4234,7 +4280,10 @@ def _stop_ngrok():
                     proc.kill()
         except OSError:
             pass
-    _clear_ngrok_pid()
+    if not disabled:
+        _clear_ngrok_pid()
+    with _NGROK_LOCK:
+        return dict(_NGROK_STATUS)
 
 
 atexit.register(_stop_ngrok)
@@ -4293,6 +4342,8 @@ def _watch_ngrok_loop(proc, cmd, port, expected_url, domain, generation):
     the server shuts down.
     """
     global _NGROK_PROC, _NGROK_STATUS
+    if _is_ngrok_disabled_by_env():
+        return
     consecutive_failures = 0
     started_at = time.monotonic()
     _poll_ngrok_tunnel(proc, port, expected_url)
@@ -4342,6 +4393,8 @@ def _watch_ngrok_loop(proc, cmd, port, expected_url, domain, generation):
         with _NGROK_LOCK:
             if _NGROK_GENERATION != generation or _NGROK_PROC is not proc:
                 return
+        if _is_ngrok_disabled_by_env():
+            return
         _cleanup_orphaned_ngrok(port, domain)
         with _NGROK_LOCK:
             if _SHUTDOWN_EVENT.is_set() or _NGROK_GENERATION != generation or _NGROK_PROC is not proc:
@@ -4382,6 +4435,17 @@ def _watch_ngrok_loop(proc, cmd, port, expected_url, domain, generation):
 
 def _start_ngrok(port, cfg):
     global _NGROK_PROC, _NGROK_STATUS, _NGROK_GENERATION
+    if _is_ngrok_disabled_by_env():
+        with _NGROK_LOCK:
+            _NGROK_GENERATION += 1
+            _NGROK_PROC = None
+            _NGROK_STATUS = {
+                "state": "disabled",
+                "url": None,
+                "detail": "Disabled in test/isolated environment",
+                "disabled": True,
+            }
+            return dict(_NGROK_STATUS)
     _stop_ngrok()
     bin_path = _ngrok_binary()
     if not bin_path:
@@ -4448,6 +4512,14 @@ def _start_ngrok(port, cfg):
 
 
 def _get_ngrok_status():
+    if _is_ngrok_disabled_by_env():
+        return {
+            "state": "disabled",
+            "url": None,
+            "detail": "Disabled in test/isolated environment",
+            "disabled": True,
+            "installed": False,
+        }
     bin_path = _ngrok_binary()
     with _NGROK_LOCK:
         proc = _NGROK_PROC
@@ -26173,7 +26245,7 @@ def main(argv=None):
         _SERVER_PORT = int(args.port or 4100)
     # Start ngrok only after the port is bound: a failed bind must not leave a
     # public tunnel (or an orphan) pointing at a server that never listens.
-    if not DEMO_MODE and init_cfg.get("ngrok_enabled"):
+    if not DEMO_MODE and init_cfg.get("ngrok_enabled") and not _is_ngrok_disabled_by_env():
         _start_ngrok(_SERVER_PORT, init_cfg)
     print("WolfeDen listening on http://%s:%d" % (_SERVER_HOST, _SERVER_PORT), flush=True)
     try:
