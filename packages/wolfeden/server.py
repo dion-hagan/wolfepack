@@ -5834,23 +5834,36 @@ def _list_harness_sessions():
     seen = set()
     has_api_key = bool(os.environ.get("ANTHROPIC_API_KEY"))
     for rdir in _all_runs_dirs():
-        if not rdir.is_dir():
+        meta_entries = []
+        ev_map = {}
+        try:
+            with os.scandir(rdir) as it:
+                for dir_entry in it:
+                    name = dir_entry.name
+                    if name.endswith(".meta.json"):
+                        try:
+                            st = dir_entry.stat()
+                        except OSError:
+                            continue
+                        meta_entries.append((dir_entry.path, name, st.st_mtime_ns, st.st_size))
+                    elif name.endswith(".events.jsonl"):
+                        try:
+                            st = dir_entry.stat()
+                        except OSError:
+                            continue
+                        stem = name[: -len(".events.jsonl")]
+                        ev_map[stem] = (dir_entry.path, st.st_mtime_ns, st.st_size)
+        except OSError:
             continue
-        for path in rdir.glob("*.meta.json"):
-            path_key = str(path)
-            try:
-                meta_st = path.stat()
-            except OSError:
-                continue
-            meta_sig = (meta_st.st_mtime_ns, meta_st.st_size)
-            stem_run_id = path.name[: -len(".meta.json")]
-            ev_path = rdir / (stem_run_id + ".events.jsonl")
-            try:
-                ev_st = ev_path.stat()
-                ev_path_resolved = ev_path
-                ev_sig = (ev_st.st_mtime_ns, ev_st.st_size)
-            except OSError:
-                ev_path_resolved = None
+        for path_key, name, meta_mtime_ns, meta_size in meta_entries:
+            meta_sig = (meta_mtime_ns, meta_size)
+            stem_run_id = name[: -len(".meta.json")]
+            ev_info = ev_map.get(stem_run_id)
+            if ev_info is not None:
+                ev_path_str, ev_mtime_ns, ev_size = ev_info
+                ev_sig = (ev_mtime_ns, ev_size)
+            else:
+                ev_path_str = None
                 ev_sig = (0, 0)
             sig = (meta_sig, ev_sig, has_api_key)
             with _HARNESS_ENTRY_CACHE_LOCK:
@@ -5869,7 +5882,7 @@ def _list_harness_sessions():
                 if cached_run_id in seen:
                     continue
             try:
-                meta = json.loads(path.read_text(encoding="utf-8"))
+                meta = json.loads(pathlib.Path(path_key).read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 continue
             if not isinstance(meta, dict):
@@ -5878,7 +5891,7 @@ def _list_harness_sessions():
             if run_id in seen:
                 continue
             seen.add(run_id)
-            ev_for_run = ev_path_resolved if run_id == stem_run_id else None
+            ev_for_run = pathlib.Path(ev_path_str) if (run_id == stem_run_id and ev_path_str is not None) else None
             entry = _enrich_harness_entry(meta, run_id, events_path=ev_for_run)
             if (
                 run_id == stem_run_id
@@ -7467,7 +7480,7 @@ def _runs_meta_signature():
     return (count, max_mtime, total_size)
 
 
-def _sessions_cache_key():
+def _sessions_env_key():
     return (
         _SESSIONS_CACHE_GENERATION,
         _APPROVALS.version,
@@ -7479,10 +7492,13 @@ def _sessions_cache_key():
         id(_list_claude_sessions),
         id(_agy_store.list_antigravity_sessions),
         id(_pid_alive),
-        _runs_meta_signature(),
         _safe_mtime_ns(WOLFEDEN_CONFIG_PATH),
         _safe_mtime_ns(_projects.PROJECTS_PATH),
     )
+
+
+def _sessions_cache_key():
+    return (_sessions_env_key(), _runs_meta_signature())
 
 
 def _list_sessions(use_cache=True):
@@ -7510,18 +7526,18 @@ def _list_sessions(use_cache=True):
             ):
                 return copy.deepcopy(cached)
             gen_before = _SESSIONS_CACHE_GENERATION
-            key_before = key_now
+            env_before = key_now[0]
 
         sessions = _list_sessions_uncached()
 
         with _SESSIONS_CACHE_LOCK:
-            # The scan reflects the environment as it was under key_before, so
-            # only cache it when neither the generation nor the key moved
-            # mid-scan. Stamping a post-scan key onto pre-scan data would
-            # serve stale sessions for a changed environment.
-            if _SESSIONS_CACHE_GENERATION == gen_before and _sessions_cache_key() == key_before:
+            # The scan reflects the environment as it was under env_before, so
+            # only drop it when generation or structural env state changed
+            # mid-scan. Active runs ticking .meta.json mid-scan should still
+            # populate the short TTL cache so concurrent polls coalesce.
+            if _SESSIONS_CACHE_GENERATION == gen_before and _sessions_env_key() == env_before:
                 _SESSIONS_CACHE["data"] = copy.deepcopy(sessions)
-                _SESSIONS_CACHE["key"] = key_before
+                _SESSIONS_CACHE["key"] = (env_before, _runs_meta_signature())
                 _SESSIONS_CACHE["ts"] = time.monotonic()
         return sessions
 

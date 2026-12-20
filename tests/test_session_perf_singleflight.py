@@ -248,6 +248,39 @@ class TestListSessionsSingleflight(unittest.TestCase):
             self.assertEqual(len(r), 1)
             self.assertEqual(r[0]["id"], "harness:one")
 
+    def test_meta_tick_mid_scan_still_caches_but_env_change_does_not(self):
+        meta_path = _server.RUNS_DIR / "live-tick.meta.json"
+        meta_path.write_text(json.dumps({"run_id": "live-tick", "status": "running"}), encoding="utf-8")
+        calls = 0
+
+        def fake_scan_meta_tick():
+            nonlocal calls
+            calls += 1
+            meta_path.write_text(json.dumps({"run_id": "live-tick", "status": "running", "note": "ticked"}), encoding="utf-8")
+            return [{"id": "harness:live-tick", "status": "running"}]
+
+        with mock.patch.object(_server, "_list_sessions_uncached", side_effect=fake_scan_meta_tick):
+            first = _server._list_sessions()
+            second = _server._list_sessions()
+        self.assertEqual(calls, 1)
+        self.assertEqual(first[0]["id"], "harness:live-tick")
+        self.assertEqual(second[0]["id"], "harness:live-tick")
+
+        _server._invalidate_sessions_cache()
+        calls_env = 0
+
+        def fake_scan_cfg_change():
+            nonlocal calls_env
+            calls_env += 1
+            if calls_env == 1:
+                _server._invalidate_sessions_cache()
+            return [{"id": "harness:after-inv", "status": "done"}]
+
+        with mock.patch.object(_server, "_list_sessions_uncached", side_effect=fake_scan_cfg_change):
+            _server._list_sessions()
+            _server._list_sessions()
+        self.assertEqual(calls_env, 2)
+
 
 class TestHarnessEntryCache(unittest.TestCase):
     def setUp(self):
