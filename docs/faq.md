@@ -1,0 +1,100 @@
+# WolfePack & WolfeDen FAQ (Common Moments of Friction)
+
+> Real snags, confusing alerts, and rough edges—answered in plain English with the fastest fix first.
+>
+> *Maintained via `/faq` (`skills/faq/SKILL.md`). Keep in sync with the in-app Guide (`/guide`).*
+
+---
+
+## 1. Getting Started
+
+### "I've used ChatGPT and Claude before—where do I even start in WolfeDen?"
+- **Quick fix:** Open **Settings → 2. Smart Pack Advisor**, click **Scan Hardware**, enter your monthly budget, and apply the recommended starter Pack. Then open **Projects**, point one project at a repo folder, and chat with its **Lead Alpha** instead of launching raw workers yourself.
+- **Why this happens:** WolfeDen has powerful knobs (failover, local GPU slots, cron, Beads), which can look overwhelming if you try to configure everything on day one. The Smart Pack Advisor picks safe defaults for your exact machine and budget.
+- **How to avoid it next time:** Start with **1 Project + 1 Lead Alpha + 1 reusable Beta**. Add local GPU Pups, Cron watchers, and a Den Lead only after your first feature ships cleanly.
+
+### "Why didn't my Alpha just edit the files itself?"
+- **Quick fix:** That's intentional! Let your Alpha delegate multi-file work to a Beta or Pup—you'll get faster parallel progress and preserve your Alpha's frontier context for architecture and code review.
+- **Why this happens:** Standing Rule #1 (*Alphas Delegate*) keeps expensive frontier brains focused on high-leverage decisions while cheaper/local Pups absorb heavy edit-and-test loops (often offloading ~85–91% of token volume).
+- **How to avoid it next time:** For a tiny 1–2 line tweak, tell your Alpha *"go ahead and make this quick edit directly"*—small fixes are an explicit exception.
+
+---
+
+## 2. Speed, Local GPU & Performance
+
+### "Why did my local RTX 5090 Pups suddenly crawl to a halt?"
+- **Quick fix:** Check how many local Basalt Pups are running simultaneously and drop your **Local Pup Cap** back to **4** in **Usage → Fleet Policy / What-If Playground**. Let overflow tasks spill to OpenRouter (`qwen4` / `deepseek` / `glm`).
+- **Why this happens:** **Slot 2 KV Thrash** (see [Glossary: KV Thrash Risk](glossary.md#kv-thrash-risk-slot-2-kv-thrash--basalt_kv_thrash)). More than 4 concurrent Pups on a 32 GB GPU fight over the same KV-cache VRAM pool, evicting each other's context and forcing constant prompt re-reads across *all* workers.
+- **How to avoid it next time:** Keep `allow_unsafe_basalt_cap` **off** and configure a low-cost OpenRouter spillover chain (`qwen4 → deepseek → glm`, ~$0.03/task) for bursts above 4 parallel workers.
+
+### "Why does a long chat thread start getting slow or forgetful?"
+- **Quick fix:** Click **Compact & Handoff to Fresh Thread** (or let **Auto-Rotate** trigger) once context crosses **50–60%**, or use `/clear` when reassigning an idle Beta to a new task.
+- **Why this happens:** Every turn sends the accumulated conversation through prefill, raising TTFT and diluting model attention. WolfeDen's sweet spot is **45–55% context**; auto-rotation rotates automatically after `2` compactions or `12` child runs.
+- **How to avoid it next time:** Keep Auto-Rotation enabled in Settings and use **Recall** (Memory tab / `/recall`) when you need facts from an older shift.
+
+---
+
+## 3. Spend, Quotas & Warnings
+
+### "Why are Low-Spend Mode or Over-Leverage warnings still firing when my pace is totally safe?"
+- **Quick fix:**
+  1. Open **Usage** and check your **active pack's** weekly `% used` vs. `days to reset` (don't confuse a parked standby provider's stale OAuth snapshot with your active pack).
+  2. Open **Settings → 6. Quota & Low-Spend**: toggle **Low-Spend Mode** off if it stayed latched after switching packs, and adjust **Burn Alert ($/hr)** or Over-Leverage thresholds to match your actual sprint budget.
+- **Why this happens:** Two common causes: (a) **Low-Spend Mode** can remain latched after an earlier pack hit its limit even after you switch to a fresh pack with plenty of runway; (b) a standby provider (like a parked Claude subscription) may display an older OAuth snapshot until it resets.
+- **How to avoid it next time:** Keep **Auto-enable Low-Spend Mode** set to trigger only when *both* the active pack and failover packs hit their limit, and review your **Runway** (`days to 100%` vs `days to reset`) on the Usage tab before changing thresholds.
+
+### "Why did a paid API fallback warning pop up when I thought I was using plan credits?"
+- **Quick fix:** Open **Settings → 4. Routing & Fallback** and inspect **When Native CLI (Plan Credits) Unavailable**. Switch it to pause/failover to another subscription pack instead of falling back to pay-as-you-go API if you want strict `$0` overage.
+- **Why this happens:** When your primary CLI hits a rate limit or auth expiry, WolfeDen warns you before routing onto a metered API key so you never get surprised by API charges.
+- **How to avoid it next time:** Configure a priority chain in **Settings → 3. Packs & Failover** (e.g., `#1 Neon → #2 Claude → #3 Local Qwen4`) with automatic failover at `90–95%`.
+
+---
+
+## 4. Permissions, Safety & Fencing
+
+### "Why did an agent get blocked with `403 human_approval_required`?"
+- **Quick fix:** Approve or deny the pending card directly in WolfeDen's approval banner—agents intentionally cannot self-approve **Tier-3** actions.
+- **Why this happens:** The action touched a **Tier-3 Hard Wall**: secrets (`.env`, `.ssh`, API keys), a file write outside the project's `root_cwd` / `extra_dirs` fence, a destructive/external command (`git push --force`, production/billing mutations), or a Model Stack change.
+- **How to avoid it next time:** If a project legitimately needs write access to a sibling folder (like a worktree parent directory), add it once under **Projects → Extra Dirs (`rw`)**. For routine test/build commands inside the repo, approve them with **Allow for Project (Tier 2)** so Betas and Alphas handle future runs automatically.
+
+### "Why did the Den Lead get `403 live_lead_seat_exists` when trying to talk to a project's Beta?"
+- **Quick fix:** Let the Den Lead route the request through that project's **Lead Alpha** via `#<project-slug>` **Bridge Inbox** (or **Direct Dispatch** if urgent).
+- **Why this happens:** **Project Sovereignty** prevents two bosses from giving conflicting orders to the same project's Betas and Pups. When a project has a live Lead Alpha Seat, the Den Lead steers through that Alpha rather than reaching around them.
+- **How to avoid it next time:** Always coordinate cross-project work through `#project` Bridge memos; reserve direct wakes for projects that currently have no live Lead Alpha.
+
+### "Why did a Pup stop early with a warm amber `Blocked` badge?"
+- **Quick fix:** Open the Pup's `STATUS: BLOCKED` summary, answer its 1–2 concrete questions, and resume it **in place** (`howl run --resume <session_id> --run-id <run_id>`)—or let its parent Beta handle it.
+- **Why this happens:** **Fast Escalation** stops Pups after 2 failed attempts on the same fix/test so they preserve partial work instead of burning tokens spinning in circles.
+- **How to avoid it next time:** Give Pups tight, concrete briefs (exact files, test command, acceptance criteria) so they rarely hit ambiguity.
+
+---
+
+## 5. Projects, Worktrees & Git
+
+### "Why did I get `429 bridge_cooldown_active` or `429 bridge_hop_limit_exceeded`?"
+- **Quick fix:** Wait for `retry_after_sec` (default `30s`)—and if you're answering an incoming Bridge message, use the **Reply** endpoint instead of sending a new Dispatch.
+- **Why this happens:** Bridge Direct Dispatch has built-in circuit breakers (max `2` hops, `30s` cooldown) to stop two Alphas from triggering an expensive infinite ping-pong loop.
+- **How to avoid it next time:** Default to **Bridge Inbox** (async, zero cooldown interruption) for FYIs, feature requests, and handoffs; use **Direct Dispatch** only when genuinely blocked right now.
+
+### "Why did my Beta thread archive and open a new one when I gave it work in another branch?"
+- **Quick fix:** Nothing was lost! Look for the fresh `0%`-context shift under the same Beta name—its previous transcript is safely archived and searchable in **Memory → Recall**.
+- **Why this happens:** WolfeDen reuses idle named Betas across git worktrees via `/clear` with `cwd`, automatically archiving the completed shift and its finished Pups so the sidebar stays clean and the new branch starts with fresh context.
+
+---
+
+## 6. Skills, Providers & Remote Access
+
+### "I created a new skill, so why can Claude Code see it while Antigravity (Neon) or Codex can't?"
+- **Quick fix:** Run:
+  ```bash
+  python C:/code/wolfepack/scripts/sync-skills.py
+  python C:/code/wolfepack/scripts/sync-skills.py --check
+  ```
+  Then start a fresh session (already-open sessions load their skill index at startup).
+- **Why this happens:** Each runtime reads skills from a different global directory (`~/.claude/skills/`, `~/.gemini/config/plugins/wolfepack/skills/`, `~/.codex/skills/`). Writing to only one directory leaves the other runtimes blind.
+- **How to avoid it next time:** Always author skills in `C:/code/wolfepack/skills/<name>/SKILL.md` and run `sync-skills.py` (see `/create-skill`).
+
+### "Why am I seeing `502` or auth errors when opening WolfeDen from my phone via ngrok?"
+- **Quick fix:** Check **Settings → 10. Remote Access**: confirm **Start ngrok with server** is enabled, your **Allowed Email** matches the exact Google/GitHub account signed in on your phone, and restart WolfeDen cleanly if the server just upgraded.
+- **Why this happens:** WolfeDen gates public ngrok tunnels behind OAuth by default so strangers can't touch your local agents, and brief 502s can occur if your phone hits the tunnel mid-restart.
+- **How to avoid it next time:** Use a static ngrok domain with OAuth enabled and never check *Allow unauthenticated public tunnel* unless you're behind a private VPN/Tailscale mesh.

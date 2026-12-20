@@ -1,0 +1,206 @@
+# WolfePack & WolfeDen Glossary
+
+> **Two goals in one place:**
+> 1. Help builders who have used AI chat (and maybe dabbled in agents) understand every metric, warning, and concept in WolfeDen in plain English.
+> 2. Establish a **single shared language between the Human CEO and the Den** (every Alpha, Beta, and Pup) so instructions never misfire.
+>
+> *Maintained via `/glossary` (`skills/glossary/SKILL.md`). Keep in sync with the in-app Guide (`/guide`).*
+
+---
+
+## 1. Model Performance, Inference & GPU Metrics
+
+### KV Cache (`KV`)
+- **Plain English:** Short-term working memory stored in GPU VRAM (or provider memory) holding the intermediate attention math for every token already read in a conversation, so the model does not have to re-read the entire prompt from scratch on every new word it generates.
+- **Where you see it:** Usage & Fleet Planner, Basalt local-slot diagnostics, and Pack Analytics (`Cache Hit %`).
+- **Why it matters:** A warm KV cache makes replies start in milliseconds and keeps token costs tiny. Evicting it forces slow, expensive re-computation.
+
+### KV Thrash Risk (`Slot 2 KV Thrash` / `basalt_kv_thrash`)
+- **Plain English:** What happens when too many parallel local workers fight over the same GPU VRAM KV-cache pool at once—each worker evicts another worker's cached context, forcing the GPU to repeatedly re-read prompts instead of generating code. Throughput collapses across *every* running worker.
+- **Where you see it:** Usage → What-If Fleet Playground (`fleet_planner.py`), Basalt local Pup cap warnings.
+- **Rule of thumb:** On a 32 GB RTX 5090 running Qwen4 via Basalt, the safe cap is **4 concurrent local Pups** (`SAFE_BASALT_PUP_CAP = 4`). Above 4 (up to `MAX_UNSAFE_BASALT_PUP_CAP = 12` only with explicit override), KV thrash degrades every active Pup—spill overflow to OpenRouter instead.
+
+### TPS (`tok/s` — Tokens per Second)
+- **Plain English:** How fast a model generates output, measured in tokens per second (~1 token ≈ ¾ of an English word, so `80 tok/s` is roughly 60 words/second).
+- **Where you see it:** Usage → Pack Analytics table (`tok/s` column), live turn decode footers (`142 tok/s · 4.2s decode`).
+- **Rule of thumb:** Anything above `40–60 tok/s` feels snappy for interactive Alpha chat; `25–50 tok/s` is plenty for background Pups writing code and running tests.
+
+### Prefill vs. Decode
+- **Plain English:** Every model reply has two phases: **Prefill** is reading your prompt, files, and conversation history (compute-bound, happens once before the first token appears); **Decode** is generating the response one token at a time (memory-bandwidth-bound, drives your `tok/s`).
+- **Where you see it:** Live turn metrics (`decode` duration) and local GPU latency tuning.
+- **Why it matters:** Huge unindexed file reads blow up *prefill* latency and context usage—which is why WolfePack uses `source-index` and `codeexec` to read only the lines needed.
+
+### TTFT (Time to First Token)
+- **Plain English:** How long you wait after hitting Enter (or dispatching a worker) before the first word starts streaming back.
+- **Where you see it:** Warm-thread responsiveness and provider benchmarks.
+- **Why it matters:** Cold starts and KV cache misses spike TTFT; warm threads and prompt caching keep TTFT near-instant.
+
+### Cache Hit % (`Prompt Cache Hit`)
+- **Plain English:** The percentage of input tokens served straight from the provider's or local GPU's cached prefix instead of being re-processed at full price and latency.
+- **Where you see it:** Usage → Pack Analytics (`cache hit %`).
+- **Why it matters:** High cache hit % (often 70–95% on warm threads) slashes cloud token spend by up to 5–10× and keeps multi-turn Alpha sessions responsive.
+
+### Context Window (`ctx` / `Context %`)
+- **Plain English:** The total working memory budget (in tokens) a single thread can hold at once—system instructions, tool results, code snippets, and chat history combined.
+- **Where you see it:** Thread header meter (`Context %`), Settings → Thread Rotation, and Basalt slot configs (`ctx`).
+- **Rule of thumb:** Quality peaks around **45–55% context** and degrades as threads bloat past 70–80%. Rotate shifts cleanly before a thread gets sluggish.
+
+### Quantization (`NVFP4`, `FP8`, `GGUF`, `Q4_K_M`)
+- **Plain English:** Compressing a model's weights from 16-bit numbers into smaller 4-bit or 8-bit formats so a large model fits in local GPU VRAM and runs much faster with minimal quality loss.
+- **Where you see it:** Local Basalt/vLLM model names (e.g., `qwen4-35b-a3b-nvfp4`).
+- **Why it matters:** NVFP4 on Blackwell GPUs (RTX 5090) lets a 35B model run fast with room left over for 4 parallel KV-cache slots.
+
+### MoE / Active Parameters (`35B-A3B`)
+- **Plain English:** **Mixture of Experts**—a model with many total parameters (e.g., 35B) that only activates a tiny slice (e.g., `A3B` = 3B active parameters) per token. You get big-model knowledge at small-model speed.
+- **Where you see it:** Default local & OpenRouter Pup model (`qwen4-35b-a3b`).
+
+### VRAM & OOM (Out of Memory)
+- **Plain English:** **VRAM** is your GPU's dedicated memory (e.g., 32 GB on an RTX 5090) holding model weights + KV cache. **OOM** means the GPU ran out of VRAM, causing a worker crash or forced CPU offload that tanks `tok/s`.
+- **Where you see it:** Hardware Scan in Smart Pack Advisor, local Basalt/vLLM logs.
+
+### Slot Cap (`Local Pup Cap`)
+- **Plain English:** The maximum number of concurrent local GPU requests (slots) WolfeDen will schedule onto Basalt before spilling extra work to cloud APIs.
+- **Where you see it:** Usage → Fleet Policy & What-If Playground (`SAFE_BASALT_PUP_CAP = 4`).
+
+---
+
+## 2. Pack Hierarchy & Agent Roles
+
+### Agent Operations Harness *(Working Term — see CEO Terminology Check)*
+- **Plain English:** The runtime, UI, guardrails, memory, routing, and telemetry layer wrapped *around* raw AI models that turns solitary chatbots into a coordinated, budget-aware, multi-project engineering organization.
+- **Don't confuse with:** A single **Model** (the brain, like Claude Opus or Qwen4) or a single **Agent CLI** (like `claude` or `agy`). WolfePack is the harness; WolfeDen is its live command post UI.
+
+### Den Lead (`Level 4 Meta-Alpha` / `#den`)
+- **Plain English:** An optional portfolio-wide chief-of-staff Alpha (`WOLFEDEN_SCOPE=den`) who has read visibility across *all* projects, queues priorities, resolves cross-project Tier-2 permissions, and coordinates Project Lead Alphas via `#project` Bridge—without micromanaging or bypassing any live Project Lead.
+- **Where you see it:** Settings → `0. Den Lead`, top of sidebar, `#den` Bridge target.
+
+### Alpha (Lead Alpha / Strategist & Gate)
+- **Plain English:** A project's VP / technical lead. Designs architecture, scopes work, delegates implementation to Betas and Pups, reviews diffs, and guards `main`. **Standing rule:** Alphas never build large multi-file features directly.
+- **Where you see it:** Project Lead Seat (`@torin`, `@sara`, `@wolfe`), sidebar root threads.
+
+### Beta (Domain Manager / Worktree Lead)
+- **Plain English:** An engineering manager who owns a feature branch or isolated git worktree, breaks work into bounded Pup tasks, answers blocked Pups, runs verification, and reports back to Alpha automatically when done (`notify_parent_on_done`).
+- **Where you see it:** Nested child threads under an Alpha; reused across worktrees via `/clear` with `cwd`.
+
+### Pup (Bounded Worker / Specialist Contractor)
+- **Plain English:** A fast, inexpensive, single-task worker (often running on `$0` local Qwen4 or low-cost OpenRouter models via `howl run`) that executes a tight brief—edit files, write tests, refactor a module—and stops immediately with `STATUS: BLOCKED` if stuck twice.
+- **Where you see it:** Nested under Betas/Alphas in the sidebar; tracked in `howl logs -f` and `/retro`.
+
+### Reviewer & Scout
+- **Plain English:** Specialized bounded roles: a **Reviewer** audits a PR/diff against specs and tests; a **Scout** does cheap, read-only codebase research and returns a compact summary so Alphas don't burn frontier context on raw greps.
+
+---
+
+## 3. Multi-Agent Coordination
+
+### Project Pack (Isolated Business Unit)
+- **Plain English:** A self-contained project workspace in WolfeDen with its own Lead Alpha Seat, write-fenced directory (`root_cwd` + `extra_dirs`), Model Stack, permission rules, Beads backlog, and Bridge inbox.
+- **Where you see it:** Projects tab (`#wolfepack`, `#acme-app`, etc.).
+- **Don't confuse with:** **Model Stack / Pack Profile** (the *model/provider preset* assigned to a project—e.g., *Neon* or *Claude*—which controls *which AI brains* power the team).
+
+### Model Stack / Pack Profile
+- **Plain English:** A reusable recipe mapping each role (Alpha, Beta, Pup, Reviewer, Scout) to specific providers/models (e.g., Antigravity Neon for Alpha + Qwen4 local/OpenRouter for Pups), ordered in a failover priority list.
+- **Where you see it:** Settings → `3. Packs & Failover`, Project settings (`model_stack_id`), Stack Proposals.
+
+### Project Bridge (`#project` Inbox & Direct Dispatch)
+- **Plain English:** The audited cross-project channel Alphas use to send structured requests between isolated projects without leaking context.
+  - **Inbox (default):** Drops an async memo (`~50 tokens`, zero interruption) that the receiving Alpha reads on its next turn.
+  - **Direct Dispatch (urgent only):** Wakes the target project's live Lead Alpha immediately; protected by a **hop limit** (default `2`) and **cooldown** (`30s`) to prevent infinite ping-pong loops.
+- **Where you see it:** `/api/projects/<slug>/bridge/inbox|dispatch`, unread badge on project rail, `bridge-log.jsonl`.
+- **Don't confuse with:** **Council (`@handle`)**, which is a read-only second opinion inside your *current* project.
+
+### Council (`@handle` Consult)
+- **Plain English:** Summoning one or more peer Alphas for a bounded, **read-only** second opinion or structured multi-Alpha debate inside your current project without duplicating live threads ("zero ghost-clone burn").
+- **Where you see it:** Typing `@handle` in chat, or the Council modal in WolfeDen.
+
+### Bead (`bd`)
+- **Plain English:** A git-native, dependency-aware task ticket (`open → in_progress → blocked → closed`) linked to threads, git branches, and PRs. Replaces external boards like Trello for engineering execution.
+- **Where you see it:** Tasks tab (`Tasks & Beads Cockpit`), `bd ready --json`, `/api/beads`.
+
+### Worktree (Git Worktree)
+- **Plain English:** A separate checkout folder of the same git repository on its own branch so multiple Betas/Pups can edit, build, and run tests in parallel without stomping on each other's files.
+- **Where you see it:** Rebinding an idle Beta via `/clear` with `cwd`, project `extra_dirs`.
+
+### Fast Escalation (`STATUS: BLOCKED`)
+- **Plain English:** A standing rule telling Pups to stop immediately after **2 failed attempts** (or an ambiguous requirement) and report *Done so far / Blocker / Question* instead of burning tokens spinning in circles. Surfaces as a warm amber `Blocked` badge so Beta can answer and resume the Pup in place.
+
+### Warm Bell (`notify_when_idle` / `notify_parent_on_done`)
+- **Plain English:** Zero-token server-side notifications: Alphas dispatch Betas fire-and-forget and end their turn immediately; WolfeDen automatically wakes Alpha with a structured `[Beta Completed]` callback the instant the Beta finishes or blocks.
+
+### Sidebar Preview (`thread-preview`)
+- **Plain English:** The live, single-line iMessage-style status subtitle under every thread in WolfeDen (`Working:`, `Action needed:`, `Blocked:`, `Done:`) so the CEO can scan the entire Den in 2 seconds without opening threads.
+
+---
+
+## 4. Spend, Quotas & Safety
+
+### Burn Rate (`%/day` or `$/hr`)
+- **Plain English:** How fast your pack is consuming either a subscription quota window (`%/day` of weekly plan credits) or pay-as-you-go API spend (`$/hr`).
+- **Where you see it:** Usage tab, header quota pill, Settings → `6. Quota & Low-Spend`.
+
+### Runway (`Days to 100%` vs `Days to Reset`)
+- **Plain English:** At your current burn rate, how many days until you hit 100% of your plan quota compared to when the quota window resets. If `Days to 100% > Days to Reset`, you're on a safe pace.
+- **Where you see it:** Usage → Fleet Runway & Pace summary.
+
+### Pack Failover (Automatic Failover)
+- **Plain English:** Automatically switching your active Model Stack down your priority list (e.g., `#1 Claude → #2 Neon → #3 Local/OpenRouter`) when a provider approaches its quota trigger (default e.g. `95%`), keeping work moving with `$0` surprise overage.
+- **Where you see it:** Settings → `3. Packs & Failover`.
+
+### Spillover (Spillover Chain)
+- **Plain English:** Routing overflow Pup tasks to low-cost cloud APIs (`qwen4 → deepseek → glm` via OpenRouter) once your local GPU hits its safe Pup slot cap (`4`), so work scales smoothly without triggering KV thrash.
+- **Where you see it:** Usage → Fleet Policy (`DEFAULT_SPILLOVER_CHAIN`).
+
+### Low-Spend Mode & Quota Guard (`Spend Guard`)
+- **Plain English:** An automatic or manual throttle that parks Betas and routes only the Alpha gate + cheap/local Pups whenever cloud quotas are nearly exhausted, preventing surprise overage bills.
+- **Where you see it:** Top warning banner, Settings → `6. Quota & Low-Spend`.
+
+### Over-Leverage Guard (`Burn-Rate Guard`)
+- **Plain English:** A safety warning that fires if too many parallel agents (WIP), bursts, dropped tasks, or hourly API spend exceed your configured thresholds (`Burn Alert $/hr`).
+- **Where you see it:** Settings → `6. Quota & Low-Spend` (`overloadBurnRateInput`).
+
+### Tier 1 / Tier 2 / Tier 3 Permissions (Delegated Trust Fence)
+- **Plain English:** WolfeDen's three-ring security model for tool calls:
+  - **Tier 1 (Auto-allowed):** Safe read/inspect/test presets (e.g., `shell-inspect`) run silently with zero prompts.
+  - **Tier 2 (Delegated to Beta / Alpha / Den Lead):** Routine project-safe commands inside the project fence can be approved once (`allow_once`) or persisted for the project (`allow_for_project`) without interrupting the CEO.
+  - **Tier 3 (Human CEO Only — Hard Wall):** Secrets (`.env`, `.ssh`, keys), writes outside the project fence, destructive/external commands (`git push --force`, production/billing changes), and Model Stack switches always require explicit Human CEO approval (`403 human_approval_required`).
+- **Where you see it:** Projects → Permissions, Settings → `8. Permissions & Folders`, Approval banners.
+
+### Model Stack Proposal
+- **Plain English:** A formal recommendation from an Alpha asking the Human CEO to switch a project's Model Stack (with rationale and estimated cost impact). Alphas may propose; **only the Human CEO approves spend**.
+
+---
+
+## 5. Harness & Workflow Primitives
+
+### Warm Thread (Persistent Stream Pool)
+- **Plain English:** Keeping an active agent process alive between turns so follow-up messages skip cold startup and keep hot prompt caches.
+
+### Context Compaction vs. Shift Handoff (Thread Rotation) vs. `/clear`
+- **Plain English:** Three distinct ways to keep long-running threads sharp:
+  - **Compaction:** Summarizing older messages *inside the same thread* when context fills up (automatic after heavy turns; default max `2` compactions before rotation).
+  - **Shift Handoff / Thread Rotation:** Automatically spinning up a fresh `0%`-context continuation thread carrying a structured handoff summary (default after `2` compactions or `12` child runs) so quality never decays.
+  - **`/clear` (Rebind):** Explicitly retiring an idle Beta's old shift (auto-archiving it and its finished Pups) and opening a clean `0%` shift in a new git worktree `cwd`.
+- **Don't confuse them:** Compaction compresses *in place*; Rotation starts a *new shift* automatically; `/clear` cleanly *re-assigns* an idle Beta to new work.
+
+### Recall (`FTS5` Cross-Session Search)
+- **Plain English:** Instant, zero-token full-text search (powered by SQLite FTS5) across past conversations from Claude Code, Antigravity, Codex, and Pups—so agents check prior decisions before asking you to repeat yourself.
+- **Where you see it:** Memory tab → Cross-Session Transcript Recall, `/recall` skill.
+
+### Basalt & vLLM (Local GPU Runners)
+- **Plain English:** Local OpenAI-compatible inference servers that run open-weight models like `qwen4-35b-a3b` directly on your PC's GPU for `$0/token` (Basalt is WolfePack's primary multi-slot local runner; vLLM is used for high-throughput serving/scouting).
+
+### CCR (Claude Code Router)
+- **Plain English:** A local API gateway managed by WolfeDen that lets Claude-compatible CLI runners talk seamlessly to OpenRouter, local Basalt/vLLM, or custom providers using isolated profiles without touching your primary Claude subscription.
+- **Where you see it:** Settings → `5. Model Mapping` and `9. CCR & Providers`.
+
+### `howl` (Cross-Platform Pup Runner CLI)
+- **Plain English:** WolfePack's lightweight Go CLI (`howl run`, `howl logs -f`) that launches bounded Pups and Reviewers across providers, enforces sandboxes, captures telemetry, and links Pup transcripts cleanly under their parent thread in WolfeDen.
+
+### Skill & Skill Curator
+- **Plain English:** A **Skill** (`SKILL.md`) is a reusable playbook synced automatically across Claude Code, Antigravity, and Codex via `scripts/sync-skills.py`. The **Skill Curator** (`/propose-skill`) queues newly discovered workflows in WolfeDen's Memory tab for 1-click CEO approval.
+
+### Absence Mode & Cron Watchers
+- **Plain English:** Zero-token scheduled watchers (Cron tab) and unattended safety guardrails (auto-failover, Low-Spend protection, Tier-3 walls, ngrok remote access) that let your Den keep shipping safely while you're away from your desk.
+
+### Turn Checkpoint (`/undo`)
+- **Plain English:** Automatic snapshots of thread/workspace state before risky turns so you can roll back cleanly from the Memory tab if an experiment goes sideways.
