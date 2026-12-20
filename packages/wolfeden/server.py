@@ -79,6 +79,7 @@ RUNS_DIR = PACKRUN_DIR / "runs"
 RUN_WORKER = PACKRUN_DIR / "packrun.ps1"
 INDEX_HTML = HERE / "index.html"
 GUIDE_HTML = HERE / "guide.html"
+ABOUT_HTML = HERE / "about.html"
 ASSETS_DIR = HERE / "assets"
 DOCS_ASSETS_DIR = ROOT / "docs" / "assets"
 DEMO_MODE = False
@@ -17284,6 +17285,14 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 body = GUIDE_HTML.read_bytes()
             except OSError:
                 self._json(404, {"error": "WolfeDen guide not found"})
+                return
+            self._send(200, body, "text/html; charset=utf-8")
+            return
+        if path in ("/about", "/about.html"):
+            try:
+                body = ABOUT_HTML.read_bytes()
+            except OSError:
+                self._json(404, {"error": "WolfeDen about page not found"})
                 return
             self._send(200, body, "text/html; charset=utf-8")
             return

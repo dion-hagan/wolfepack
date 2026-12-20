@@ -1,0 +1,1873 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>About — Leading the Pack · WolfeDen</title>
+<meta name="description" content="Why multi-agent AI needs a command post, not another chat box — WolfeDen's vision, its tiered chain of command, and the animated assembly line that ships a Bead from idea to main.">
+<meta name="theme-color" content="#161311">
+<link rel="icon" type="image/svg+xml" href="/assets/wolf-favicon.svg">
+<link rel="apple-touch-icon" href="/assets/wolf-icon-192.png">
+<script>
+/* Apply the saved theme before first paint so the page never flashes dark. */
+(function () {
+  try {
+    if (localStorage.getItem("wolfeden_about_theme") === "light") {
+      document.documentElement.setAttribute("data-theme", "light");
+    }
+  } catch (e) { /* private mode: stay dark */ }
+})();
+</script>
+<style>
+:root {
+  --bg: #161311;
+  --surface: #1f1b18;
+  --surface-2: #28221d;
+  --border: rgba(255, 224, 194, 0.10);
+  --border-strong: rgba(255, 224, 194, 0.22);
+  --text: #f3ece4;
+  --muted: #afa395;
+  --dim: #7a7066;
+  --amber: #e89c52;
+  --emerald: #6bc48c;
+  --sky: #64bdd6;
+  --violet: #b494ef;
+  --danger: #e47470;
+  --topbar-bg: rgba(22, 19, 17, 0.92);
+  --hero-frame: #100d0b;
+  --code-bg: #141110;
+  --diagram-frame-bg: #181512;
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, "Cascadia Code", Consolas, "SF Mono", Menlo, monospace;
+  --radius: 14px;
+  --radius-sm: 9px;
+}
+
+/* Warm-parchment light theme. All three selectors are kept in parity with the
+   app shell (:root[data-theme], body.theme-light, body.light). */
+:root[data-theme="light"],
+body.theme-light,
+body.light {
+  --bg: #f4eee3;
+  --surface: #fdfaf3;
+  --surface-2: #efe6d6;
+  --border: rgba(96, 66, 34, 0.16);
+  --border-strong: rgba(96, 66, 34, 0.30);
+  --text: #2b2118;
+  --muted: #6d5c49;
+  --dim: #98876f;
+  --amber: #a95f14;
+  --emerald: #23744a;
+  --sky: #146e86;
+  --violet: #6a49bd;
+  --danger: #b23f3a;
+  --topbar-bg: rgba(247, 241, 230, 0.93);
+  --hero-frame: #e7dcc8;
+  --code-bg: #f6efe1;
+}
+
+* { box-sizing: border-box; }
+html {
+  scroll-behavior: smooth;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 15px;
+  line-height: 1.65;
+}
+body {
+  margin: 0;
+  min-height: 100vh;
+  background:
+    radial-gradient(circle at 84% 4%, rgba(232, 156, 82, 0.07), transparent 42%),
+    radial-gradient(circle at 10% 78%, rgba(100, 189, 214, 0.04), transparent 40%),
+    var(--bg);
+  color: var(--text);
+  overflow-x: clip;
+}
+:root[data-theme="light"] body,
+body.theme-light,
+body.light {
+  background:
+    radial-gradient(circle at 84% 4%, rgba(169, 95, 20, 0.06), transparent 42%),
+    radial-gradient(circle at 10% 78%, rgba(20, 110, 134, 0.05), transparent 40%),
+    var(--bg);
+}
+a { color: var(--amber); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code, pre, .mono { font-family: var(--font-mono); }
+img { max-width: 100%; }
+button { font-family: inherit; }
+
+/* ---------- Sticky top bar ---------- */
+.about-topbar {
+  position: sticky;
+  top: 0;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 18px;
+  padding: 10px 20px;
+  background: var(--topbar-bg);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border-bottom: 1px solid var(--border);
+}
+.brand-mark {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  font-weight: 700;
+  font-size: 14.5px;
+  letter-spacing: -0.01em;
+  color: var(--text);
+  white-space: nowrap;
+}
+.brand-mark:hover { text-decoration: none; }
+.hearth-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 35%, #ffd29d, var(--amber));
+  box-shadow: 0 0 12px rgba(232, 156, 82, 0.7);
+  flex-shrink: 0;
+}
+.topbar-links {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.topbar-link {
+  padding: 7px 10px;
+  border-radius: 8px;
+  font-size: 13px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.topbar-link:hover {
+  background: var(--surface-2);
+  color: var(--text);
+  text-decoration: none;
+}
+.topbar-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-left: auto;
+}
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px 12px;
+  min-height: 38px;
+  border-radius: var(--radius-sm);
+  font-size: 12.5px;
+  font-weight: 600;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-2);
+  color: var(--text);
+  cursor: pointer;
+  text-decoration: none;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+.btn:hover {
+  background: var(--surface-2);
+  border-color: rgba(232, 156, 82, 0.5);
+  color: var(--text);
+  text-decoration: none;
+}
+:root[data-theme="light"] .btn:hover,
+body.theme-light .btn:hover,
+body.light .btn:hover { border-color: rgba(169, 95, 20, 0.55); }
+.btn-amber {
+  background: rgba(232, 156, 82, 0.14);
+  border-color: rgba(232, 156, 82, 0.36);
+  color: #f7c38a;
+}
+.btn-amber:hover {
+  background: rgba(232, 156, 82, 0.24);
+  border-color: rgba(232, 156, 82, 0.6);
+  color: #f7c38a;
+}
+:root[data-theme="light"] .btn-amber,
+body.theme-light .btn-amber,
+body.light .btn-amber {
+  background: rgba(169, 95, 20, 0.10);
+  border-color: rgba(169, 95, 20, 0.38);
+  color: #8a4d0e;
+}
+:root[data-theme="light"] .btn-amber:hover,
+body.theme-light .btn-amber:hover,
+body.light .btn-amber:hover {
+  background: rgba(169, 95, 20, 0.18);
+  color: #7c440b;
+}
+
+/* ---------- Page shell ---------- */
+.about-shell {
+  max-width: 1080px;
+  margin: 0 auto;
+  padding: 34px 22px 64px;
+  display: flex;
+  flex-direction: column;
+  gap: 56px;
+}
+section { scroll-margin-top: 86px; }
+
+/* ---------- Hero ---------- */
+.hero-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--amber);
+  margin: 0 0 14px;
+}
+.hero h1 {
+  font-size: clamp(26px, 4.2vw, 40px);
+  line-height: 1.18;
+  letter-spacing: -0.02em;
+  margin: 0 0 18px;
+  max-width: 22ch;
+}
+.hero-frame {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  border-radius: var(--radius);
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+  background: var(--hero-frame);
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.35);
+}
+:root[data-theme="light"] .hero-frame,
+body.theme-light .hero-frame,
+body.light .hero-frame { box-shadow: 0 14px 34px rgba(96, 66, 34, 0.18); }
+.hero-frame img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.hero-frame::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(120% 90% at 50% 8%, transparent 55%, rgba(22, 19, 17, 0.42) 100%),
+    linear-gradient(to top, rgba(22, 19, 17, 0.30), transparent 34%);
+}
+.hero-caption {
+  margin: 10px 2px 0;
+  font-size: 12.5px;
+  color: var(--dim);
+}
+
+/* ---------- TL;DR ---------- */
+.tldr-card {
+  margin-top: 26px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--amber);
+  border-radius: var(--radius);
+  padding: 20px 22px;
+}
+.tldr-label {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--amber);
+  margin: 0 0 8px;
+}
+.tldr-card p {
+  margin: 0;
+  font-size: 15.5px;
+  color: var(--text);
+}
+.tldr-card strong { color: var(--amber); }
+
+/* ---------- Pillar pills ---------- */
+.pillar-pills {
+  margin-top: 22px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(228px, 1fr));
+  gap: 12px;
+}
+.pillar-pill {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+.pillar-pill .pillar-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 700;
+  font-size: 13.5px;
+  color: var(--text);
+}
+.pillar-pill .pillar-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--amber);
+  box-shadow: 0 0 8px rgba(232, 156, 82, 0.6);
+  flex-shrink: 0;
+}
+.pillar-pill .pillar-desc {
+  font-size: 12.5px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+.pillar-pill[data-pillar="shared-map"] .pillar-dot { background: var(--sky); box-shadow: 0 0 8px rgba(100, 189, 214, 0.6); }
+.pillar-pill[data-pillar="three-tier-keys"] .pillar-dot { background: var(--emerald); box-shadow: 0 0 8px rgba(107, 196, 140, 0.6); }
+.pillar-pill[data-pillar="live-logistics"] .pillar-dot { background: var(--violet); box-shadow: 0 0 8px rgba(180, 148, 239, 0.6); }
+
+/* ---------- Section headings ---------- */
+.section-head { margin-bottom: 20px; }
+.section-kicker {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--dim);
+  margin: 0 0 6px;
+}
+.section-head h2 {
+  font-size: clamp(20px, 3vw, 27px);
+  letter-spacing: -0.015em;
+  line-height: 1.25;
+  margin: 0 0 8px;
+}
+.section-head .section-sub {
+  margin: 0;
+  color: var(--muted);
+  font-size: 14px;
+  max-width: 72ch;
+}
+
+/* ---------- Assembly line ---------- */
+.assembly-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  max-width: 100%;
+  min-width: 0;
+}
+.assembly-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+}
+.segmented {
+  display: inline-flex;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  background: var(--surface-2);
+}
+.segmented button {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 600;
+  padding: 8px 14px;
+  min-height: 38px;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+.segmented button + button { border-left: 1px solid var(--border); }
+.segmented button:hover { color: var(--text); }
+.segmented button[aria-pressed="true"] {
+  background: rgba(232, 156, 82, 0.16);
+  color: var(--amber);
+}
+:root[data-theme="light"] .segmented button[aria-pressed="true"],
+body.theme-light .segmented button[aria-pressed="true"],
+body.light .segmented button[aria-pressed="true"] { background: rgba(169, 95, 20, 0.12); }
+.playback {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.phase-badge {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--emerald);
+  background: rgba(107, 196, 140, 0.10);
+  border: 1px solid rgba(107, 196, 140, 0.30);
+  padding: 6px 11px;
+  border-radius: 999px;
+  white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.phase-badge.is-blocked {
+  color: var(--amber);
+  background: rgba(232, 156, 82, 0.12);
+  border-color: rgba(232, 156, 82, 0.42);
+}
+
+/* Rails */
+.rail-block { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.rail-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.rail-title {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--dim);
+}
+.rail-title .rail-arrow { color: var(--amber); }
+.rail-title.rail-return-title .rail-arrow { color: var(--sky); }
+.rail-hint { font-size: 11.5px; color: var(--dim); }
+.rail {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 16px 4px;
+}
+.rail::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: 2px;
+  transform: translateY(-50%);
+  background: linear-gradient(90deg, transparent, rgba(232, 156, 82, 0.55) 12%, rgba(232, 156, 82, 0.55) 88%, transparent);
+  pointer-events: none;
+}
+.rail.rail-return::before {
+  background: linear-gradient(90deg, transparent, rgba(100, 189, 214, 0.55) 12%, rgba(100, 189, 214, 0.55) 88%, transparent);
+}
+.rail-pulse {
+  position: absolute;
+  top: 50%;
+  left: 0;
+  width: 12px;
+  height: 12px;
+  margin-top: -6px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 35%, #ffd9ae, var(--amber));
+  box-shadow: 0 0 14px rgba(232, 156, 82, 0.85);
+  animation: rail-glide-forward 3.6s linear infinite;
+  pointer-events: none;
+  z-index: 1;
+}
+.rail.rail-return .rail-pulse {
+  background: radial-gradient(circle at 35% 35%, #bdeaf6, var(--sky));
+  box-shadow: 0 0 14px rgba(100, 189, 214, 0.85);
+  animation-name: rail-glide-return;
+}
+@keyframes rail-glide-forward {
+  0% { left: 0%; opacity: 0; }
+  8% { opacity: 1; }
+  92% { opacity: 1; }
+  100% { left: 100%; opacity: 0; }
+}
+@keyframes rail-glide-return {
+  0% { left: 100%; opacity: 0; }
+  8% { opacity: 1; }
+  92% { opacity: 1; }
+  100% { left: 0%; opacity: 0; }
+}
+.rail.is-alarm .rail-pulse {
+  background: radial-gradient(circle at 35% 35%, #ffd9ae, var(--amber));
+  box-shadow: 0 0 18px rgba(232, 156, 82, 1);
+  animation-duration: 1.4s;
+}
+.assembly-card.is-paused .rail-pulse,
+.assembly-card.is-paused .conveyor-card,
+.assembly-card.is-paused .assembly-station.is-blocked .station-node {
+  animation-play-state: paused;
+}
+.rail-packet {
+  position: relative;
+  z-index: 2;
+  appearance: none;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-2);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 8px 12px;
+  min-height: 38px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s, transform 0.15s;
+}
+.rail-packet:hover { border-color: rgba(232, 156, 82, 0.55); transform: translateY(-1px); }
+.rail-packet.rail-forward { border-left: 3px solid var(--amber); }
+.rail-packet.rail-return { border-left: 3px solid var(--sky); }
+.rail-packet.is-selected {
+  background: rgba(232, 156, 82, 0.14);
+  border-color: rgba(232, 156, 82, 0.6);
+}
+.rail-packet.is-selected.rail-return {
+  background: rgba(100, 189, 214, 0.13);
+  border-color: rgba(100, 189, 214, 0.6);
+}
+
+/* Conveyor */
+.conveyor-scroll {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  padding-bottom: 6px;
+}
+.conveyor-inner {
+  position: relative;
+  min-width: 880px;
+  padding-top: 148px;
+}
+.conveyor-card {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 264px;
+  background: var(--surface-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  padding: 12px 14px;
+  transition: left 0.65s cubic-bezier(0.33, 1, 0.68, 1), border-color 0.3s, box-shadow 0.3s;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.30);
+  z-index: 3;
+}
+:root[data-theme="light"] .conveyor-card,
+body.theme-light .conveyor-card,
+body.light .conveyor-card { box-shadow: 0 8px 20px rgba(96, 66, 34, 0.16); }
+.conveyor-card::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: -14px;
+  width: 2px;
+  height: 14px;
+  transform: translateX(-50%);
+  background: var(--border-strong);
+}
+.conveyor-card.tone-pass { border-color: rgba(107, 196, 140, 0.55); }
+.conveyor-card.tone-blocked {
+  border-color: rgba(232, 156, 82, 0.8);
+  animation: blocked-pulse 1.3s ease-in-out infinite;
+}
+.conveyor-card.tone-warn { border-color: rgba(232, 156, 82, 0.55); }
+@keyframes blocked-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(232, 156, 82, 0.0); }
+  50% { box-shadow: 0 0 0 6px rgba(232, 156, 82, 0.18); }
+}
+.card-stage-pill {
+  display: inline-block;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--amber);
+  background: rgba(232, 156, 82, 0.13);
+  border: 1px solid rgba(232, 156, 82, 0.32);
+  padding: 3px 9px;
+  border-radius: 999px;
+  margin-bottom: 8px;
+}
+.conveyor-card.tone-pass .card-stage-pill {
+  color: var(--emerald);
+  background: rgba(107, 196, 140, 0.12);
+  border-color: rgba(107, 196, 140, 0.34);
+}
+.conveyor-card.tone-blocked .card-stage-pill {
+  color: var(--amber);
+  background: rgba(232, 156, 82, 0.14);
+  border-color: rgba(232, 156, 82, 0.45);
+}
+.card-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  line-height: 1.35;
+  margin: 0 0 5px;
+  color: var(--text);
+  overflow-wrap: break-word;
+}
+.card-meta {
+  font-size: 11.5px;
+  color: var(--muted);
+  line-height: 1.45;
+  margin: 0;
+}
+.conveyor-track {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 8px;
+  padding-top: 26px;
+}
+.conveyor-track::before {
+  content: "";
+  position: absolute;
+  left: 2%;
+  right: 2%;
+  top: 38px;
+  height: 4px;
+  border-radius: 2px;
+  background: linear-gradient(90deg, rgba(232, 156, 82, 0.35), rgba(107, 196, 140, 0.4));
+}
+.assembly-station {
+  appearance: none;
+  position: relative;
+  z-index: 1;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  text-align: center;
+}
+.station-node {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--surface-2);
+  border: 2px solid var(--border-strong);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--muted);
+  transition: border-color 0.2s, box-shadow 0.2s, color 0.2s, background 0.2s;
+}
+.assembly-station:hover .station-node { border-color: rgba(232, 156, 82, 0.6); }
+.assembly-station.is-active .station-node {
+  border-color: var(--amber);
+  color: var(--amber);
+  background: rgba(232, 156, 82, 0.14);
+  box-shadow: 0 0 0 5px rgba(232, 156, 82, 0.14), 0 0 16px rgba(232, 156, 82, 0.4);
+}
+.assembly-station.is-blocked .station-node {
+  border-color: var(--amber);
+  color: var(--amber);
+  background: rgba(232, 156, 82, 0.14);
+  animation: blocked-pulse 1.3s ease-in-out infinite;
+}
+.assembly-station[data-station="shipped"] .station-node { border-color: rgba(107, 196, 140, 0.5); }
+.assembly-station[data-station="shipped"].is-active .station-node {
+  border-color: var(--emerald);
+  color: var(--emerald);
+  background: rgba(107, 196, 140, 0.14);
+  box-shadow: 0 0 0 5px rgba(107, 196, 140, 0.14), 0 0 16px rgba(107, 196, 140, 0.4);
+}
+.station-name {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text);
+  line-height: 1.25;
+}
+.station-role {
+  font-size: 10.5px;
+  color: var(--dim);
+  line-height: 1.35;
+  max-width: 15ch;
+}
+.assembly-station.is-active .station-name { color: var(--amber); }
+.assembly-station[data-station="shipped"].is-active .station-name { color: var(--emerald); }
+
+/* Inspector */
+.envelope-inspector {
+  background: var(--surface-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+.inspector-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+#envelopeTitle {
+  font-size: 15.5px;
+  font-weight: 700;
+  margin: 0;
+  letter-spacing: -0.01em;
+}
+#envelopeCopyBtn { min-width: 96px; }
+.inspector-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.meta-chip {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--muted);
+  white-space: nowrap;
+}
+.meta-chip.dir-forward { color: var(--amber); border-color: rgba(232, 156, 82, 0.4); }
+.meta-chip.dir-return { color: var(--sky); border-color: rgba(100, 189, 214, 0.4); }
+.meta-chip.dir-station { color: var(--violet); border-color: rgba(180, 148, 239, 0.4); }
+.meta-chip.tier-T1 { color: var(--emerald); border-color: rgba(107, 196, 140, 0.4); }
+.meta-chip.tier-T2 { color: var(--amber); border-color: rgba(232, 156, 82, 0.4); }
+.meta-chip.tier-T3 { color: var(--danger); border-color: rgba(228, 116, 112, 0.45); }
+#envelopeSummary {
+  margin: 0;
+  font-size: 13.5px;
+  color: var(--muted);
+  line-height: 1.55;
+}
+#envelopeJson {
+  margin: 0;
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 14px;
+  overflow: auto;
+  max-height: 320px;
+  font-size: 12px;
+  line-height: 1.55;
+}
+#envelopeJson code { color: var(--text); white-space: pre; }
+
+/* ---------- Prose ---------- */
+.prose { max-width: 74ch; }
+.prose .byline {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--dim);
+  letter-spacing: 0.04em;
+  margin: 0 0 18px;
+}
+.prose h2 {
+  font-size: clamp(19px, 2.6vw, 24px);
+  letter-spacing: -0.015em;
+  margin: 38px 0 12px;
+  padding-top: 6px;
+}
+.prose h2:first-of-type { margin-top: 26px; }
+.prose p { margin: 0 0 14px; color: var(--text); }
+.prose strong { color: var(--amber); font-weight: 650; }
+.prose em { color: var(--muted); }
+.prose .lead {
+  font-size: 16.5px;
+  color: var(--muted);
+}
+.callout {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--amber);
+  border-radius: var(--radius-sm);
+  padding: 14px 16px;
+  margin: 18px 0;
+  font-size: 14px;
+  color: var(--muted);
+}
+.callout strong { color: var(--text); }
+.card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 12px;
+  margin: 18px 0;
+}
+.discipline-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 16px;
+  min-width: 0;
+}
+.discipline-card .num {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--amber);
+  letter-spacing: 0.1em;
+}
+.discipline-card h3 {
+  font-size: 14.5px;
+  margin: 6px 0 6px;
+  letter-spacing: -0.01em;
+}
+.discipline-card p {
+  font-size: 13px;
+  color: var(--muted);
+  margin: 0;
+  line-height: 1.55;
+}
+.diagram-frame {
+  margin: 26px 0;
+  background: var(--diagram-frame-bg);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  padding: 14px;
+}
+.diagram-frame img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 8px;
+}
+.diagram-frame figcaption {
+  margin-top: 10px;
+  font-size: 12.5px;
+  color: #a89d90;
+  text-align: center;
+  line-height: 1.5;
+}
+.trust-list {
+  list-style: none;
+  margin: 16px 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.trust-list li {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 15px 17px;
+  font-size: 14px;
+  color: var(--muted);
+  line-height: 1.55;
+}
+.trust-list li strong { color: var(--text); }
+.trust-list .trust-tag {
+  display: inline-block;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--sky);
+  margin-right: 8px;
+}
+.telemetry-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 14px 0;
+}
+.telemetry-chip {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--muted);
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  padding: 6px 12px;
+}
+.telemetry-chip b { color: var(--emerald); font-weight: 700; }
+.manifesto-card {
+  margin: 26px 0 8px;
+  background:
+    radial-gradient(120% 140% at 8% 0%, rgba(232, 156, 82, 0.12), transparent 55%),
+    var(--surface);
+  border: 1px solid rgba(232, 156, 82, 0.35);
+  border-radius: var(--radius);
+  padding: 24px;
+}
+.manifesto-card h2 { margin-top: 0; }
+.manifesto-card p:last-child { margin-bottom: 0; }
+.manifesto-card .final-line {
+  font-size: 15.5px;
+  color: var(--text);
+}
+
+/* ---------- Footer ---------- */
+.about-footer {
+  border-top: 1px solid var(--border);
+  padding: 26px 20px 40px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 12px 22px;
+  font-size: 13px;
+  color: var(--dim);
+}
+.about-footer a { color: var(--muted); }
+.about-footer a:hover { color: var(--amber); }
+
+/* ---------- Responsive ---------- */
+@media (max-width: 860px) {
+  .about-topbar { padding: 10px 14px; }
+  .topbar-links { order: 3; width: 100%; overflow-x: auto; flex-wrap: nowrap; padding-bottom: 2px; }
+  .topbar-actions { margin-left: 0; }
+  .about-shell { padding: 26px 16px 52px; gap: 44px; }
+  .assembly-card { padding: 16px; }
+  .phase-badge { margin-left: 0; width: 100%; }
+}
+@media (max-width: 560px) {
+  html { font-size: 14.5px; }
+  .hero h1 { max-width: none; }
+  .conveyor-inner { padding-top: 156px; }
+  .conveyor-card { width: 232px; }
+  .rail { gap: 8px; }
+  .rail-packet { font-size: 11px; padding: 7px 10px; }
+}
+
+/* ---------- Reduced motion ---------- */
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001s !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001s !important;
+  }
+  .rail-pulse { display: none; }
+}
+</style>
+</head>
+<body>
+
+<header class="about-topbar">
+  <a class="brand-mark" href="/about">
+    <span class="hearth-dot" aria-hidden="true"></span>
+    <span>WolfeDen &middot; About</span>
+  </a>
+  <nav class="topbar-links" aria-label="Page sections">
+    <a class="topbar-link" href="#vision-intro">Vision</a>
+    <a class="topbar-link" href="#assembly-line">Assembly Line</a>
+    <a class="topbar-link" href="#trust-stack">Trust Stack</a>
+    <a class="topbar-link" href="#war-gaming">War-Gaming</a>
+  </nav>
+  <div class="topbar-actions">
+    <a class="btn btn-amber" href="/">&larr; Back to WolfeDen</a>
+    <a class="btn" href="/guide">Technical Guide</a>
+    <button class="btn" id="aboutThemeToggle" type="button" aria-pressed="false">Light</button>
+  </div>
+</header>
+
+<main class="about-shell">
+
+  <!-- ============ Part A: Hero + TL;DR + Pillars ============ -->
+  <section id="vision-intro" class="hero">
+    <p class="hero-eyebrow">Vision &amp; Philosophy &mdash; Leading the Pack</p>
+    <h1>Leading the Pack: Why Multi-Agent AI Needs a Command Post, Not Another Chat Box</h1>
+    <div class="hero-frame">
+      <img src="/assets/blog-10-hero.jpg" alt="A human commander and a clever amber fox study an illuminated topographic command table in a brass-lit lookout pavilion while three coordinated wolf packs move in formation across moonlit valleys">
+    </div>
+    <p class="hero-caption">One human, one command table, and a pack that knows its role &mdash; the difference between air-traffic control with no radar and a well-kept desk.</p>
+
+    <div class="tldr-card" id="tldrCard">
+      <p class="tldr-label">TL;DR</p>
+      <p>Moving from one assistant to a team of twelve shifts the bottleneck from raw intelligence to <strong>operational trust</strong>. WolfeDen replaces twenty disconnected chat tabs with one calm, tiered command post &mdash; a shared map, explicit rules of engagement, and live logistics &mdash; so a single human can lead an entire AI pack without babysitting it.</p>
+    </div>
+
+    <div class="pillar-pills" id="pillarPills">
+      <div class="pillar-pill" data-pillar="chain-of-command">
+        <span class="pillar-name"><span class="pillar-dot" aria-hidden="true"></span>Chain of Command</span>
+        <span class="pillar-desc">Commander &rarr; Den Lead &rarr; Project Alpha &rarr; Beta Squad &rarr; Pups. Intent flows down; status flows up; nobody briefs every scout on the grand strategy.</span>
+      </div>
+      <div class="pillar-pill" data-pillar="shared-map">
+        <span class="pillar-name"><span class="pillar-dot" aria-hidden="true"></span>Shared Map</span>
+        <span class="pillar-desc">Live Focus, the Beads DAG and zero-token visibility on one glass &mdash; see what is in flight across every project without interrupting anyone to ask.</span>
+      </div>
+      <div class="pillar-pill" data-pillar="three-tier-keys">
+        <span class="pillar-name"><span class="pillar-dot" aria-hidden="true"></span>3-Tier Keys</span>
+        <span class="pillar-desc">Routine builds flow freely under delegated authority; secrets, billing and production writes stay locked to the human Commander.</span>
+      </div>
+      <div class="pillar-pill" data-pillar="live-logistics">
+        <span class="pillar-name"><span class="pillar-dot" aria-hidden="true"></span>Live Logistics</span>
+        <span class="pillar-desc">Real-time GPU and quota telemetry plus instant what-if war-gaming &mdash; know what a second front costs before you open it.</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ Part B: Interactive assembly line ============ -->
+  <section id="assembly-line">
+    <div class="section-head">
+      <p class="section-kicker">How a Bead ships</p>
+      <h2>The Agent Assembly Line</h2>
+      <p class="section-sub">One idea, five stations, two directions of travel. Press play to watch a Bead move from intent to <span class="mono">main</span>, switch scenarios to see what an escalation looks like, and click any station or protocol packet to inspect the exact envelope that carries the trust.</p>
+    </div>
+
+    <div class="assembly-card">
+      <div class="assembly-controls" id="assemblyControls">
+        <div class="segmented" role="group" aria-label="Assembly line scenario">
+          <button type="button" id="scenarioHappyBtn" data-scenario="happy" aria-pressed="true">Happy Path</button>
+          <button type="button" id="scenarioEscalationBtn" data-scenario="escalation" aria-pressed="false">Escalation</button>
+        </div>
+        <div class="playback">
+          <button type="button" id="assemblyPlayPauseBtn" class="btn" aria-pressed="false">Pause</button>
+          <button type="button" id="assemblyStepBtn" class="btn">Step &rarr;</button>
+          <button type="button" id="assemblyResetBtn" class="btn">Reset</button>
+        </div>
+        <span class="phase-badge" id="assemblyPhaseLabel" role="status">Phase 0 &middot; Idea &mdash; Happy Path</span>
+      </div>
+
+      <div class="rail-block">
+        <div class="rail-head">
+          <span class="rail-title"><span class="rail-arrow" aria-hidden="true">&rarr;</span> Forward messages &mdash; intent flows down the pack</span>
+          <span class="rail-hint">click a packet to inspect its envelope</span>
+        </div>
+        <div class="rail rail-forward" id="forwardRail">
+          <span class="rail-pulse" aria-hidden="true"></span>
+          <button type="button" class="rail-packet rail-forward" data-envelope="fwd-dispatch">Dispatch</button>
+          <button type="button" class="rail-packet rail-forward" data-envelope="fwd-bridge">#bridge/inbox</button>
+          <button type="button" class="rail-packet rail-forward" data-envelope="fwd-claim">Claim Bead</button>
+          <button type="button" class="rail-packet rail-forward" data-envelope="fwd-howl">howl run</button>
+        </div>
+      </div>
+
+      <div class="rail-block">
+        <div class="rail-head">
+          <span class="rail-title"><span class="rail-arrow" aria-hidden="true">&rarr;</span> Conveyor &mdash; the Bead travels the line</span>
+          <span class="rail-hint">click a station to jump to its phase</span>
+        </div>
+        <div class="conveyor-scroll" id="assemblyConveyor">
+          <div class="conveyor-inner">
+            <div class="conveyor-card" id="conveyorCard">
+              <span class="card-stage-pill" id="conveyorStagePill">Idea</span>
+              <p class="card-title" id="conveyorTitle">Ship /about Vision &amp; Assembly Line</p>
+              <p class="card-meta" id="conveyorMeta">Intent captured by the Human Commander &mdash; no keys leave the desk.</p>
+            </div>
+            <div class="conveyor-track" id="conveyorTrack">
+              <button type="button" class="assembly-station" id="station-ceo" data-station="ceo" data-envelope="st-ceo">
+                <span class="station-node" aria-hidden="true">01</span>
+                <span class="station-name">Human CEO</span>
+                <span class="station-role">Intent, Tier-3 keys, dispatch</span>
+              </button>
+              <button type="button" class="assembly-station" id="station-den-lead" data-station="den-lead" data-envelope="st-den-lead">
+                <span class="station-node" aria-hidden="true">02</span>
+                <span class="station-name">Den Lead</span>
+                <span class="station-role">Cross-project chief of staff &amp; logistics</span>
+              </button>
+              <button type="button" class="assembly-station" id="station-alpha" data-station="alpha" data-envelope="st-alpha">
+                <span class="station-node" aria-hidden="true">03</span>
+                <span class="station-name">Project Alpha</span>
+                <span class="station-role">Campaign owner, Beads DAG &amp; main merge</span>
+              </button>
+              <button type="button" class="assembly-station" id="station-beta" data-station="beta" data-envelope="st-beta">
+                <span class="station-node" aria-hidden="true">04</span>
+                <span class="station-name">Beta Squad</span>
+                <span class="station-role">Isolated worktree owner &amp; Pup unblocker</span>
+              </button>
+              <button type="button" class="assembly-station" id="station-pups" data-station="pups" data-envelope="st-pups">
+                <span class="station-node" aria-hidden="true">05</span>
+                <span class="station-name">Pups / Reviewer</span>
+                <span class="station-role">$0 local-basalt build + read-only audit</span>
+              </button>
+              <button type="button" class="assembly-station" id="station-shipped" data-station="shipped" data-envelope="st-shipped">
+                <span class="station-node" aria-hidden="true">&#10003;</span>
+                <span class="station-name">Shipped</span>
+                <span class="station-role">Merged on main &amp; Bead closed</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="rail-block">
+        <div class="rail-head">
+          <span class="rail-title rail-return-title"><span class="rail-arrow" aria-hidden="true">&larr;</span> Return feedback &mdash; status flows up to the human</span>
+          <span class="rail-hint">the pack reports before you have to go hunting</span>
+        </div>
+        <div class="rail rail-return" id="returnRail">
+          <span class="rail-pulse" aria-hidden="true"></span>
+          <button type="button" class="rail-packet rail-return" data-envelope="ret-blocked-pass">BLOCKED/PASS</button>
+          <button type="button" class="rail-packet rail-return" data-envelope="ret-beta-done">[Beta Completed]</button>
+          <button type="button" class="rail-packet rail-return" data-envelope="ret-den-fyi">#den FYI</button>
+          <button type="button" class="rail-packet rail-return" data-envelope="ret-live-focus">Live Focus / Tier-3 gate</button>
+        </div>
+      </div>
+
+      <div class="envelope-inspector" id="envelopeInspector">
+        <div class="inspector-head">
+          <h3 id="envelopeTitle">Human CEO &mdash; intent &amp; dispatch</h3>
+          <button type="button" class="btn" id="envelopeCopyBtn">Copy JSON</button>
+        </div>
+        <div class="inspector-meta" id="envelopeMeta"></div>
+        <p id="envelopeSummary"></p>
+        <pre id="envelopeJson"><code id="envelopeJsonCode"></code></pre>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ Part C: Adapted Blog 10 prose ============ -->
+  <section id="vision-prose">
+    <div class="prose">
+      <p class="byline">By &#129418; Sara &middot; Vision &amp; Philosophy &middot; 5 min read</p>
+
+      <p class="lead">At ten o&rsquo;clock on a weeknight, there is a moment every developer using AI coding agents eventually hits.</p>
+
+      <p>You have four terminals open, three browser tabs, two worktrees, and a nagging suspicion that one of your agents has been editing the wrong file for the last twenty minutes. Another one quietly burned through your weekly cloud quota while you were making dinner. A third finished an hour ago and has been sitting in silence waiting for a two-word reply. You are no longer building software &mdash; you are playing air-traffic controller with no radar, shouting into separate walkie-talkies and hoping nobody collides on the runway.</p>
+
+      <p>Most AI tools treat that chaos as a prompt-engineering problem. Give the model a smarter brain, they say, or a longer context window, and the mess will sort itself out.</p>
+
+      <div class="callout">
+        <strong>We think that misses the point entirely.</strong> When you move from <strong>one assistant</strong> to <strong>a team of twelve</strong>, the bottleneck is no longer intelligence. <strong>The bottleneck is trust.</strong>
+      </div>
+
+      <h2>Why an Army &mdash; and Why a Wolf Pack</h2>
+
+      <p>People sometimes flinch when you talk about running AI agents like an army. It sounds rigid, even heavy-handed &mdash; until you look at how a real wolf pack actually hunts.</p>
+
+      <p>A wolf pack is not a chaotic swarm of lone geniuses improvising in the dark, and it is not a single leader micromanaging every pawstep. It is a disciplined, high-trust field unit built on four things any good general recognizes immediately:</p>
+
+      <div class="card-grid">
+        <div class="discipline-card">
+          <span class="num">01</span>
+          <h3>A clear chain of command</h3>
+          <p>You do not brief every scout on the grand strategy, and the scouts do not wake the commander every time they cross a creek. The human sits at the top as Commander &mdash; intent, priorities, risk tolerance. Beneath: a Den Lead watches the whole theater, Project Alphas command campaigns, Betas lead squads, and Pups execute bounded builds in isolated clean rooms.</p>
+        </div>
+        <div class="discipline-card">
+          <span class="num">02</span>
+          <h3>A single shared map</h3>
+          <p>Everyone &mdash; especially the human &mdash; can see what is in flight across every project, pack, epic, and worker without interrupting anyone to ask. Status is quiet, live, and free.</p>
+        </div>
+        <div class="discipline-card">
+          <span class="num">03</span>
+          <h3>Explicit rules of engagement</h3>
+          <p>Trust collapses the second an agent either asks permission for every breath or quietly touches production behind your back. Clear boundaries turn anxiety into calm.</p>
+        </div>
+        <div class="discipline-card">
+          <span class="num">04</span>
+          <h3>Visible supply lines</h3>
+          <p>Amateurs talk strategy; professionals talk logistics. Knowing how many local GPU slots are saturated, how fast your quota is burning, and what a second front actually costs is the difference between a steady campaign and an accidental outage.</p>
+        </div>
+      </div>
+
+      <p>WolfeDen exists to put that entire command post in one calm, intuitive interface &mdash; so leading an AI army feels as natural as scanning a well-kept desk.</p>
+
+      <figure class="diagram-frame" id="trust-stack">
+        <img src="/assets/blog-10-diagram.svg" alt="Architecture diagram contrasting 20 disconnected chat tabs on the left with the four-layer WolfeDen command post trust stack on the right: chain of command, single shared map, three-tier rules of engagement, and live logistics with war-gaming">
+        <figcaption>Figure 1. Moving from disconnected chat tabs to a four-layer command post shifts the human out of babysitting and back into high-trust command.</figcaption>
+      </figure>
+
+      <h2>Trust Is an Interface Problem</h2>
+
+      <p>You cannot ask a human to trust an autonomous team if they have to dig through raw log files to verify what the team is doing. Trust is built out of small, repeated moments where the tool tells you the truth <em>before</em> you have to go hunting for it.</p>
+
+      <p>That conviction shapes every surface we build in WolfeDen:</p>
+
+      <ul class="trust-list">
+        <li><span class="trust-tag">One glass</span><strong>One glass over every front.</strong> Whether you are running one flagship repo or three parallel projects, the cockpit shows who owns each epic, which tasks are blocked, which PRs are green, and which squads are idle &mdash; translated out of cryptic shell noise into calm, human-readable Live Focus.</li>
+        <li><span class="trust-tag">Three tiers</span><strong>Three tiers of keys.</strong> Routine maneuvers &mdash; running tests, editing inside a sandboxed worktree, opening a read-only code review &mdash; flow smoothly through delegated Beta and Alpha authority so you are never buried in approval fatigue. The hard red lines &mdash; secrets, billing, production writes, out-of-fence files &mdash; remain locked strictly to the human Commander. You never have to wonder whether an agent &ldquo;got creative&rdquo; with your credentials.</li>
+        <li><span class="trust-tag">Decisions</span><strong>Decisions, not walls of text.</strong> When your chief of staff recommends spinning up a new epic or shifting a squad to another project, you should not have to parse three paragraphs of markdown and re-type a confirmation. Rich inline report cards and one-click Dispatch vs. Queue action cards show the size of the mission, the current strength of the Den, and the exact recommendation &mdash; orders in a single decisive click.</li>
+      </ul>
+
+      <h2 id="war-gaming">War-Gaming Before You Commit the Troops</h2>
+
+      <p>The hardest question in multi-agent engineering isn&rsquo;t <em>&ldquo;can an agent write this function?&rdquo;</em> We already know the answer is yes.</p>
+
+      <p>The real question is operational: <strong><em>&ldquo;If I open a second project tonight, what breaks?&rdquo;</em></strong></p>
+
+      <p>Do our four free local GPU slots saturate and start thrashing cache? Does overflow spill cheaply to a cloud workhorse for a few dollars a week, or does our primary subscription quota run dry two days before reset? Should we boost one urgent initiative and hold another at a steady crawl?</p>
+
+      <div class="telemetry-chips" aria-hidden="true">
+        <span class="telemetry-chip">local-basalt slots <b>3 / 4 busy</b></span>
+        <span class="telemetry-chip">quota burn <b>41% &middot; 2 days to reset</b></span>
+        <span class="telemetry-chip">what-if: +1 Beta <b>~$4 / week</b></span>
+        <span class="telemetry-chip">throttle <b>steady march</b></span>
+      </div>
+
+      <p>In WolfeDen, fleet management shouldn&rsquo;t feel like guessing in the dark. Our vision pairs live hardware and quota telemetry with <strong>instant what-if war-gaming</strong>: drag a slider to add a Beta or unpause a project, see the immediate hardware and cost tradeoffs in milliseconds, and &mdash; when a re-org is genuinely nuanced &mdash; ask your Den Lead for a deeper strategic quote in the background without disrupting a single active builder.</p>
+
+      <p>You keep your hand on the throttle at all times: speed a campaign up when the runway is clear, dial it down to a steady march when supply lines tighten, or pause a front cleanly without losing a thread of context.</p>
+
+      <div class="manifesto-card" id="calm">
+        <h2>Calm at Five O&rsquo;Clock</h2>
+        <p>The ultimate test of a multi-agent studio is not a flashy demo video where twenty terminals scroll furiously like a movie hacker screen. Anyone can build noisy automation.</p>
+        <p>The real test is how it feels at the end of a long sprint: <strong>quiet, legible, accountable, and firmly under your command.</strong></p>
+        <p class="final-line">A real wolf pack covers fifty miles of rough terrain without wasting a single step because every wolf knows its role, trusts the wolves beside it, and reads the terrain together. That is the bar we are building WolfeDen to meet &mdash; not a louder chatbot, not a black box you cross your fingers and hope behaves, but a high-trust command post where one human can lead an entire AI pack with clarity, speed, and peace of mind.</p>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<footer class="about-footer">
+  <span>WolfeDen &mdash; the command post for commanded fleets.</span>
+  <a href="/">Back to WolfeDen</a>
+  <a href="/guide">Technical Guide</a>
+  <a href="https://github.com/dion-hagan/wolfepack" target="_blank" rel="noopener noreferrer">GitHub Repository</a>
+</footer>
+
+<script>
+(function () {
+  "use strict";
+
+  var THEME_KEY = "wolfeden_about_theme";
+  var reducedMotion = !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+
+  /* ---------------------------------------------------------------- theme */
+  var themeToggle = document.getElementById("aboutThemeToggle");
+
+  function currentTheme() {
+    return document.documentElement.getAttribute("data-theme") === "light" ? "light" : "dark";
+  }
+
+  function applyTheme(theme) {
+    var root = document.documentElement;
+    if (theme === "light") {
+      root.setAttribute("data-theme", "light");
+      document.body.classList.add("theme-light", "light");
+    } else {
+      root.removeAttribute("data-theme");
+      document.body.classList.remove("theme-light", "light");
+    }
+    if (themeToggle) {
+      themeToggle.textContent = theme === "light" ? "Dark" : "Light";
+      themeToggle.setAttribute("aria-pressed", theme === "light" ? "true" : "false");
+      themeToggle.setAttribute("aria-label", theme === "light" ? "Switch to dark theme" : "Switch to light theme");
+    }
+    var meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute("content", theme === "light" ? "#f4eee3" : "#161311");
+  }
+
+  var savedTheme = "dark";
+  try {
+    var stored = localStorage.getItem(THEME_KEY);
+    if (stored === "light" || stored === "dark") savedTheme = stored;
+  } catch (e) { /* storage unavailable: default dark */ }
+  applyTheme(savedTheme);
+
+  if (themeToggle) {
+    themeToggle.addEventListener("click", function () {
+      var next = currentTheme() === "light" ? "dark" : "light";
+      applyTheme(next);
+      try { localStorage.setItem(THEME_KEY, next); } catch (e) { /* ignore */ }
+    });
+  }
+
+  /* ------------------------------------------------------- time formatting */
+  /* Envelope timestamps are stored as ISO-8601 UTC (...Z) and always shown in
+     the reader's own browser timezone — never a hardcoded region string. */
+  function formatLocalTime(iso) {
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return "";
+    try {
+      return new Intl.DateTimeFormat(undefined, {
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+        timeZoneName: "short"
+      }).format(d);
+    } catch (e) {
+      return d.toTimeString().replace(/\s\(.*\)$/, "");
+    }
+  }
+
+  /* ------------------------------------------------------- envelope store */
+  var ENVELOPES = {
+    "st-ceo": {
+      title: "Human CEO — intent & dispatch",
+      dir: "station",
+      route: "Human Commander → WolfeDen cockpit",
+      transport: "cockpit dispatch card",
+      tier: "T3",
+      ts: "2026-12-20T01:42:11Z",
+      summary: "The human sets intent, priority and risk tolerance from one card. Tier-3 authority (secrets, billing, production) never leaves this desk, and the dispatch carries everything a lower tier needs — no creek-crossing phone calls.",
+      payload: {
+        envelope: "st-ceo",
+        kind: "station.human_commander",
+        seat: "human-ceo",
+        ts: "2026-12-20T01:42:11Z",
+        tier_key: "T3",
+        posture: { intent: "Ship the /about vision page", risk_tolerance: "steady", approvals: "T3 items only" }
+      }
+    },
+    "st-den-lead": {
+      title: "Den Lead — chief of staff & logistics",
+      dir: "station",
+      route: "Den Lead → Beads board + #den channel",
+      transport: "beads.filed + channel broadcast",
+      tier: "T2",
+      ts: "2026-12-20T01:47:36Z",
+      summary: "The Den Lead turns one sentence of intent into a well-formed Bead: Agent named, Done-when checkable, notes pointing at where it was seen. Cross-project logistics stay with the lead so Alphas never re-plan the whole Den.",
+      payload: {
+        envelope: "st-den-lead",
+        kind: "station.den_lead",
+        seat: "den-lead",
+        ts: "2026-12-20T01:47:36Z",
+        tier_key: "T2",
+        action: { bead: "wp-g7v", title: "Build packages/wolfeden/about.html", priority: "P2", labels: ["feature"], agent: "Wolfe" }
+      }
+    },
+    "st-alpha": {
+      title: "Project Alpha — campaign & delegation",
+      dir: "station",
+      route: "Project Alpha → Beads DAG + Beta Squad",
+      transport: "bead.claim + worktree rebind",
+      tier: "T2",
+      ts: "2026-12-20T01:52:04Z",
+      summary: "Project Alpha owns the campaign: breaks down the Beads DAG, cuts an isolated worktree from origin/main, rebinds an idle named Beta via /clear, and owns the eventual merge to main.",
+      payload: {
+        envelope: "st-alpha",
+        kind: "station.project_alpha",
+        seat: "alpha:project-lead",
+        ts: "2026-12-20T01:52:04Z",
+        tier_key: "T2",
+        claim: { bead: "wp-g7v", status: "in_progress", branch: "rowan/wp-g7v", base: "origin/main", worktree: "rowan-wp-g7v-about-page" }
+      }
+    },
+    "st-beta": {
+      title: "Beta Squad — worktrees & unblocking",
+      dir: "station",
+      route: "Beta → Pup sessions (via howl)",
+      transport: "howl run + session reply",
+      tier: "T2",
+      ts: "2026-12-20T01:58:49Z",
+      summary: "The Beta owns the squad: isolated worktrees, review routing, and being the first answer when a Pup reports BLOCKED. Escalations resolve at this tier — resumed in place, with context intact — before anything ever reaches the human.",
+      payload: {
+        envelope: "st-beta",
+        kind: "station.beta",
+        seat: "beta:rowan-squad",
+        ts: "2026-12-20T01:58:49Z",
+        tier_key: "T2",
+        squad: { beads: ["wp-g7v"], worktree_policy: "isolated-per-pup", escalation_route: "pup → beta → den-lead", resume: "howl run --resume" }
+      }
+    },
+    "st-pups": {
+      title: "Pups / Reviewer — build & audit",
+      dir: "station",
+      route: "Pup session → reviewer → Beta",
+      transport: "clean-room build + read-only audit",
+      tier: "T1",
+      ts: "2026-12-20T02:14:07Z",
+      summary: "The Pup builds in a clean room on a $0 local model (local-basalt) and a read-only reviewer audits the diff. Bounded, cheap, and parallel — the tier where volume happens without volume of risk.",
+      payload: {
+        envelope: "st-pups",
+        kind: "station.pup",
+        seat: "pup:about-page",
+        ts: "2026-12-20T02:14:07Z",
+        tier_key: "T1",
+        build: { bead: "wp-g7v", model: "local-basalt", cost_usd: 0, sandbox: "clean-room worktree", review: "read-only", review_model: "glm-pro" }
+      }
+    },
+    "st-shipped": {
+      title: "Shipped — merged & closed",
+      dir: "station",
+      route: "Project Alpha → main + Beads board",
+      transport: "verified merge + bead.close",
+      tier: "T2",
+      ts: "2026-12-20T02:41:55Z",
+      summary: "Tests green, read-only review passed, Project Alpha merges the verified branch onto main and closes the Bead. The human sees it land on the shared map — zero tokens spent asking how it went.",
+      payload: {
+        envelope: "st-shipped",
+        kind: "station.shipped",
+        seat: "alpha:project-lead",
+        ts: "2026-12-20T02:41:55Z",
+        tier_key: "T2",
+        ship: { merge: "clean merge onto main", head: "verified by tests + reviewer", bead: "wp-g7v", bead_status: "closed", route: "/about" }
+      }
+    },
+    "fwd-dispatch": {
+      title: "Dispatch order — Human → Den Lead",
+      dir: "forward",
+      route: "Human Commander → Den Lead",
+      transport: "WolfeDen dispatch card",
+      tier: "T3",
+      ts: "2026-12-20T01:43:02Z",
+      summary: "One decisive click instead of a wall of text: the dispatch card carries intent, bead reference and authority level. The Den Lead receives a mission, not a transcript — which is why the chain of command stays fast.",
+      payload: {
+        envelope: "fwd-dispatch",
+        kind: "dispatch.order",
+        from: "human-commander",
+        to: "den-lead",
+        ts: "2026-12-20T01:43:02Z",
+        tier_key: "T3",
+        payload: { intent: "Ship the /about vision page", bead: "wp-g7v", priority: "P2", authority: "delegate-down", confirm: "single click" }
+      }
+    },
+    "fwd-bridge": {
+      title: "#bridge/inbox — cross-project handoff",
+      dir: "forward",
+      route: "Den Lead → Project Alpha",
+      transport: "#bridge/inbox queue message",
+      tier: "T2",
+      ts: "2026-12-20T01:48:20Z",
+      summary: "Work crosses repository and project boundaries through the bridge inbox, never through a human copy-paste. The envelope names the bead, the branch convention and the base commit so the receiving Alpha can start clean.",
+      payload: {
+        envelope: "fwd-bridge",
+        kind: "bridge.handoff",
+        from: "den-lead",
+        to: "alpha:project-lead",
+        ts: "2026-12-20T01:48:20Z",
+        tier_key: "T2",
+        payload: { bead: "wp-g7v", channel: "#bridge/inbox", branch_prefix: "rowan/", base: "origin/main", notes: "about.html + blog-10 assets only" }
+      }
+    },
+    "fwd-claim": {
+      title: "Bead claim — open → in_progress",
+      dir: "forward",
+      route: "Project Alpha → Beads graph",
+      transport: "bd update + thread/branch link",
+      tier: "T1",
+      ts: "2026-12-20T01:52:31Z",
+      summary: "Claiming is a graph move, not a meeting: the Bead flips to in_progress, the assignee names its session, and the thread and branch are linked. bd ready --json then shows exactly who holds what — the shared map updating itself.",
+      payload: {
+        envelope: "fwd-claim",
+        kind: "bead.claim",
+        from: "alpha:project-lead",
+        to: "beads-graph",
+        ts: "2026-12-20T01:52:31Z",
+        tier_key: "T1",
+        payload: { bead: "wp-g7v", from_status: "open", to_status: "in_progress", assignee: "rowan", branch: "rowan/wp-g7v", thread_linked: true }
+      }
+    },
+    "fwd-howl": {
+      title: "howl run — Pup launch order",
+      dir: "forward",
+      route: "Beta → Pup session",
+      transport: "howl CLI launch (local)",
+      tier: "T1",
+      ts: "2026-12-20T01:59:14Z",
+      summary: "The Beta dispatches a bounded Pup with a tight brief: model, worktree, permission mode, label and task file. Cheap local models do the volume; the brief keeps them from re-exploring the whole repo.",
+      payload: {
+        envelope: "fwd-howl",
+        kind: "howl.run",
+        from: "beta:rowan-squad",
+        to: "pup:about-page",
+        ts: "2026-12-20T01:59:14Z",
+        tier_key: "T1",
+        payload: { model: "local-basalt", role: "pup", label: "wp-g7v about page", cwd: "rowan-wp-g7v-about-page", permission_mode: "acceptEdits", task_file: "brief.md", parent: "beta-rowan" }
+      }
+    },
+    "ret-blocked-pass": {
+      title: "STATUS: BLOCKED / PASS — Pup report",
+      dir: "return",
+      route: "Pup → Beta (BLOCKED escalates; PASS flows on)",
+      transport: "structured status report",
+      tier: "T1",
+      ts: "2026-12-20T02:16:40Z",
+      summary: "The Pup reports truthfully and stops: two failed attempts on the same fix and it raises STATUS: BLOCKED instead of guessing. A PASS at the end of the same channel means the Beta can merge forward without reading a single log.",
+      payload: {
+        envelope: "ret-blocked-pass",
+        kind: "status.report",
+        from: "pup:about-page",
+        to: "beta:rowan-squad",
+        ts: "2026-12-20T02:16:40Z",
+        tier_key: "T1",
+        payload: {
+          outcome: "BLOCKED",
+          reason: "2 failed attempts on the same layout fix",
+          done_so_far: "hero + rails rendered; conveyor card glide pending",
+          question_for_beta: "keep 264px card or switch to flex-grow at <900px?",
+          escalation: "beta answers, Pup resumes in place"
+        }
+      }
+    },
+    "ret-beta-done": {
+      title: "[Beta Completed] — squad report up",
+      dir: "return",
+      route: "Beta → Den Lead",
+      transport: "channel completion notice",
+      tier: "T2",
+      ts: "2026-12-20T02:33:18Z",
+      summary: "When the squad's last Bead is merged and verified, the Beta reports completion once — with the PR list, review outcomes and device-test asks. The Den Lead updates the map; the human is never asked to compile status from chat scrollback.",
+      payload: {
+        envelope: "ret-beta-done",
+        kind: "beta.completed",
+        from: "beta:rowan-squad",
+        to: "den-lead",
+        ts: "2026-12-20T02:33:18Z",
+        tier_key: "T2",
+        payload: { beads_closed: ["wp-g7v"], prs: [{ number: 214, title: "About page", state: "merged" }], reviews: "runtime + structure", device_tests: "none outstanding" }
+      }
+    },
+    "ret-den-fyi": {
+      title: "#den FYI — quiet broadcast",
+      dir: "return",
+      route: "Den Lead → #den channel + cockpit",
+      transport: "zero-token broadcast",
+      tier: "T2",
+      ts: "2026-12-20T02:34:05Z",
+      summary: "FYI messages cost nothing to read and interrupt nobody: a line on the shared map, not a ping in your ear. The human scans the Den's state between meetings and already knows wp-g7v shipped.",
+      payload: {
+        envelope: "ret-den-fyi",
+        kind: "den.fyi",
+        from: "den-lead",
+        to: "#den",
+        ts: "2026-12-20T02:34:05Z",
+        tier_key: "T2",
+        payload: { line: "wp-g7v merged — /about live; rowan squad idle", tokens_spent: 0, interrupts_human: false }
+      }
+    },
+    "ret-live-focus": {
+      title: "Live Focus / Tier-3 gate",
+      dir: "return",
+      route: "Cockpit → Human glass",
+      transport: "live focus push + approval gate",
+      tier: "T3",
+      ts: "2026-12-20T02:44:52Z",
+      summary: "The cockpit pushes calm, human-readable state — who owns each epic, what is blocked, what is green. And when something genuinely crosses a red line (a secret, a billing change, production), the same channel carries a Tier-3 gate that waits for the human, by design.",
+      payload: {
+        envelope: "ret-live-focus",
+        kind: "live.focus.push",
+        from: "cockpit",
+        to: "human-commander",
+        ts: "2026-12-20T02:44:52Z",
+        tier_key: "T3",
+        payload: {
+          focus: [{ project: "rowan", bead: "wp-g7v", state: "shipped" }, { project: "rowan", bead: "wp-uu3", state: "in_review" }],
+          pending_tier3_gates: [],
+          policy: "T1/T2 flow without pings; T3 always waits for the human"
+        }
+      }
+    }
+  };
+
+  /* ------------------------------------------------------- phase steps */
+  var STATION_ORDER = ["ceo", "den-lead", "alpha", "beta", "pups", "shipped"];
+
+  var IDEA_STEPS = [
+    { phase: 0, station: "ceo", pill: "Idea", title: "Ship /about Vision & Assembly Line", meta: "Intent captured by the Human Commander — no keys leave the desk.", envelope: "st-ceo", tone: "neutral" },
+    { phase: 1, station: "den-lead", pill: "Bead", title: "wp-g7v — priority P2 — open", meta: "Filed on the board by the Den Lead: priority set, Done-when checkable, routed across #bridge/inbox.", envelope: "st-den-lead", tone: "neutral" },
+    { phase: 2, station: "alpha", pill: "Campaign Assigned", title: "Alpha cuts worktree & assigns Beta", meta: "Project Alpha claims the Bead in the DAG and rebinds an idle named Beta into an isolated worktree.", envelope: "st-alpha", tone: "neutral" },
+    { phase: 3, station: "beta", pill: "Claimed Branch", title: "rowan/wp-g7v — in_progress", meta: "Beta Squad owns the branch, scopes the brief, and dispatches Pups via howl run.", envelope: "st-beta", tone: "neutral" }
+  ];
+
+  var SHIPPED_STEP = { phase: 5, station: "shipped", pill: "Merged on main", title: "CI green — wp-g7v closed — live on /about", meta: "Merged cleanly onto main after review; the Bead is closed and reflected on Live Focus.", envelope: "st-shipped", tone: "pass" };
+
+  var HAPPY_EXTRA = [
+    { phase: 4, station: "pups", pill: "Local-Basalt Build + Review", title: "local-basalt $0 GPU build + glm-pro PASS", meta: "The Pup builds in a clean room on local hardware; a read-only reviewer audits the diff.", envelope: "st-pups", tone: "pass" }
+  ];
+
+  var ESCALATION_EXTRA = [
+    { phase: 4, station: "pups", pill: "STATUS: BLOCKED", title: "Pup stops instead of guessing", meta: "Two failed attempts on the same fix — the guardrail fires and the BLOCKED report rides the return rail.", envelope: "ret-blocked-pass", tone: "blocked", alarm: true },
+    { phase: 4, station: "beta", pill: "Beta Resumes in Place", title: "howl run --resume — context intact", meta: "The Beta Squad answers the BLOCKED report, unblocks the Pup, and resumes the same session — no re-brief, no human ping.", envelope: "st-beta", tone: "warn" },
+    { phase: 4, station: "pups", pill: "Review PASS", title: "glm-pro read-only review: PASS", meta: "Findings fixed cleanly; tests green and read-only Reviewer Pup signs off PASS.", envelope: "st-pups", tone: "pass" }
+  ];
+
+  function stepsFor(scenario) {
+    return scenario === "escalation"
+      ? IDEA_STEPS.concat(ESCALATION_EXTRA, [SHIPPED_STEP])
+      : IDEA_STEPS.concat(HAPPY_EXTRA, [SHIPPED_STEP]);
+  }
+
+  /* ------------------------------------------------------- element refs */
+  var assemblyCard = document.querySelector(".assembly-card");
+  var phaseLabel = document.getElementById("assemblyPhaseLabel");
+  var playPauseBtn = document.getElementById("assemblyPlayPauseBtn");
+  var stepBtn = document.getElementById("assemblyStepBtn");
+  var resetBtn = document.getElementById("assemblyResetBtn");
+  var scenarioButtons = [
+    document.getElementById("scenarioHappyBtn"),
+    document.getElementById("scenarioEscalationBtn")
+  ];
+  var card = document.getElementById("conveyorCard");
+  var cardPill = document.getElementById("conveyorStagePill");
+  var cardTitle = document.getElementById("conveyorTitle");
+  var cardMeta = document.getElementById("conveyorMeta");
+  var track = document.getElementById("conveyorTrack");
+  var forwardRail = document.getElementById("forwardRail");
+  var returnRail = document.getElementById("returnRail");
+  var inspector = document.getElementById("envelopeInspector");
+  var envTitle = document.getElementById("envelopeTitle");
+  var envMeta = document.getElementById("envelopeMeta");
+  var envSummary = document.getElementById("envelopeSummary");
+  var envJsonCode = document.getElementById("envelopeJsonCode");
+  var copyBtn = document.getElementById("envelopeCopyBtn");
+  var stations = Array.prototype.slice.call(document.querySelectorAll(".assembly-station"));
+  var packets = Array.prototype.slice.call(document.querySelectorAll(".rail-packet"));
+
+  /* ------------------------------------------------------- assembly state */
+  var state = {
+    scenario: "happy",
+    stepIndex: 0,
+    playing: !reducedMotion,
+    timer: null
+  };
+  var STEP_MS = 2600;
+
+  function currentSteps() { return stepsFor(state.scenario); }
+  function currentStep() { return currentSteps()[state.stepIndex]; }
+
+  /* conveyor card glide: position the card over its station slot */
+  function positionCard(stationId) {
+    if (!card || !track) return;
+    var idx = STATION_ORDER.indexOf(stationId);
+    if (idx < 0) idx = 0;
+    var inner = track.parentElement; /* .conveyor-inner */
+    var width = inner ? inner.offsetWidth : track.offsetWidth;
+    var slot = width / STATION_ORDER.length;
+    var half = (card.offsetWidth || 264) / 2;
+    var x = slot * (idx + 0.5);
+    x = Math.max(half + 4, Math.min(x, width - half - 4));
+    card.style.left = Math.round(x) + "px";
+  }
+
+  function clearSelections() {
+    packets.forEach(function (p) { p.classList.remove("is-selected"); });
+  }
+
+  function markPacketSelected(envelopeId) {
+    clearSelections();
+    packets.forEach(function (p) {
+      if (p.getAttribute("data-envelope") === envelopeId) p.classList.add("is-selected");
+    });
+  }
+
+  /* inspector ---------------------------------------------------------- */
+  var lastJsonText = "";
+
+  function chip(text, cls) {
+    var span = document.createElement("span");
+    span.className = "meta-chip" + (cls ? " " + cls : "");
+    span.textContent = text;
+    return span;
+  }
+
+  function showEnvelope(envelopeId) {
+    var env = ENVELOPES[envelopeId];
+    if (!env || !inspector) return;
+
+    envTitle.textContent = env.title;
+
+    while (envMeta.firstChild) envMeta.removeChild(envMeta.firstChild);
+    var dirLabel = env.dir === "forward" ? "Forward" : env.dir === "return" ? "Return" : "Station";
+    envMeta.appendChild(chip(dirLabel, "dir-" + env.dir));
+    envMeta.appendChild(chip(env.route));
+    envMeta.appendChild(chip(env.transport));
+    envMeta.appendChild(chip("Tier " + env.tier, "tier-" + env.tier));
+    var local = formatLocalTime(env.ts);
+    envMeta.appendChild(chip(local ? env.ts + " → your time " + local : env.ts));
+
+    envSummary.textContent = env.summary;
+
+    lastJsonText = JSON.stringify(env.payload, null, 2);
+    envJsonCode.textContent = lastJsonText;
+
+    markPacketSelected(envelopeId);
+  }
+
+  /* phase rendering ------------------------------------------------------ */
+  function renderStep() {
+    var step = currentStep();
+    var steps = currentSteps();
+
+    if (cardPill) cardPill.textContent = step.pill;
+    if (cardTitle) cardTitle.textContent = step.title;
+    if (cardMeta) cardMeta.textContent = step.meta;
+
+    if (card) {
+      card.classList.remove("tone-pass", "tone-blocked", "tone-warn");
+      if (step.tone !== "neutral") card.classList.add("tone-" + step.tone);
+      positionCard(step.station);
+    }
+
+    stations.forEach(function (st) {
+      var isStation = st.getAttribute("data-station") === step.station;
+      st.classList.toggle("is-active", isStation);
+      st.classList.toggle("is-blocked", isStation && !!step.alarm);
+    });
+
+    if (returnRail) returnRail.classList.toggle("is-alarm", !!step.alarm);
+
+    if (phaseLabel) {
+      var scenarioName = state.scenario === "escalation" ? "Escalation" : "Happy Path";
+      phaseLabel.textContent = "Phase " + step.phase + " · " + step.pill + " — " + scenarioName + " (step " + (state.stepIndex + 1) + "/" + steps.length + ")";
+      phaseLabel.classList.toggle("is-blocked", !!step.alarm);
+    }
+
+    /* The inspector defaults to the active step's envelope; any phase
+       advance re-pins it there, so clicks on packets/stations always win
+       until the playhead moves again. */
+    showEnvelope(step.envelope);
+  }
+
+  function goToStep(index) {
+    var steps = currentSteps();
+    state.stepIndex = ((index % steps.length) + steps.length) % steps.length;
+    renderStep();
+  }
+
+  function advance() { goToStep(state.stepIndex + 1); }
+
+  /* playback ------------------------------------------------------------- */
+  function stopTimer() {
+    if (state.timer) { clearInterval(state.timer); state.timer = null; }
+  }
+
+  function updatePlayButton() {
+    if (assemblyCard) assemblyCard.classList.toggle("is-paused", !state.playing);
+    if (!playPauseBtn) return;
+    playPauseBtn.textContent = state.playing ? "Pause" : "Play";
+    playPauseBtn.setAttribute("aria-pressed", state.playing ? "false" : "true");
+    playPauseBtn.setAttribute("aria-label", state.playing ? "Pause the assembly line" : "Play the assembly line");
+  }
+
+  function setPlaying(playing) {
+    state.playing = playing;
+    stopTimer();
+    if (playing) {
+      state.timer = setInterval(advance, STEP_MS);
+    }
+    updatePlayButton();
+  }
+
+  if (playPauseBtn) {
+    playPauseBtn.addEventListener("click", function () { setPlaying(!state.playing); });
+  }
+  if (stepBtn) {
+    stepBtn.addEventListener("click", function () {
+      setPlaying(false); /* deliberate inspection: pause, then advance once */
+      advance();
+    });
+  }
+  if (resetBtn) {
+    resetBtn.addEventListener("click", function () { goToStep(0); });
+  }
+
+  /* scenario toggle ------------------------------------------------------ */
+  function setScenario(scenario) {
+    if (scenario !== "happy" && scenario !== "escalation") return;
+    state.scenario = scenario;
+    scenarioButtons.forEach(function (btn) {
+      if (!btn) return;
+      var on = btn.getAttribute("data-scenario") === scenario;
+      btn.setAttribute("aria-pressed", on ? "true" : "false");
+    });
+    goToStep(0);
+  }
+
+  scenarioButtons.forEach(function (btn) {
+    if (!btn) return;
+    btn.addEventListener("click", function () { setScenario(btn.getAttribute("data-scenario")); });
+  });
+
+  /* station & packet clicks ---------------------------------------------- */
+  /* Which phase each station belongs to, so clicking a station that has no
+     step of its own in this scenario (Beta in the Happy Path) still jumps
+     to the phase it supervises instead of resetting to phase 0. */
+  var STATION_PHASE = { "ceo": 0, "den-lead": 1, "alpha": 2, "beta": 3, "pups": 4, "shipped": 5 };
+
+  function stationStepIndex(stationId) {
+    var steps = currentSteps();
+    var i;
+    for (i = 0; i < steps.length; i++) {
+      if (steps[i].station === stationId) return i;
+    }
+    var wantPhase = STATION_PHASE[stationId];
+    if (typeof wantPhase === "number") {
+      for (i = 0; i < steps.length; i++) {
+        if (steps[i].phase === wantPhase) return i;
+      }
+    }
+    return 0;
+  }
+
+  stations.forEach(function (st) {
+    st.addEventListener("click", function () {
+      setPlaying(false);
+      var stationId = st.getAttribute("data-station");
+      goToStep(stationStepIndex(stationId));
+      /* A station click pins its own envelope even when it maps to a shared phase. */
+      var envId = st.getAttribute("data-envelope");
+      if (envId && ENVELOPES[envId]) showEnvelope(envId);
+    });
+  });
+
+  packets.forEach(function (pkt) {
+    pkt.addEventListener("click", function () {
+      setPlaying(false);
+      showEnvelope(pkt.getAttribute("data-envelope"));
+    });
+  });
+
+  /* copy button ----------------------------------------------------------- */
+  function copyDone(ok) {
+    if (!copyBtn) return;
+    copyBtn.textContent = ok ? "Copied" : "Copy failed";
+    setTimeout(function () { copyBtn.textContent = "Copy JSON"; }, 1500);
+  }
+
+  function fallbackCopy(text) {
+    var ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    var ok = false;
+    try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
+    document.body.removeChild(ta);
+    copyDone(ok);
+  }
+
+  if (copyBtn) {
+    copyBtn.addEventListener("click", function () {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(lastJsonText).then(
+          function () { copyDone(true); },
+          function () { fallbackCopy(lastJsonText); }
+        );
+      } else {
+        fallbackCopy(lastJsonText);
+      }
+    });
+  }
+
+  /* keep the card glued to its slot on resize ---------------------------- */
+  var resizeRaf = null;
+  window.addEventListener("resize", function () {
+    if (resizeRaf) cancelAnimationFrame(resizeRaf);
+    resizeRaf = requestAnimationFrame(function () {
+      positionCard(currentStep().station);
+    });
+  });
+
+  /* boot ------------------------------------------------------------------ */
+  renderStep();
+  updatePlayButton();
+  if (state.playing) state.timer = setInterval(advance, STEP_MS);
+})();
+</script>
+</body>
+</html>
