@@ -8341,6 +8341,890 @@ button.bead-dep-chip:hover { color: var(--text); border-color: var(--border-stro
   70% { box-shadow: 0 0 0 3px rgba(232, 156, 82, 0.18); background: rgba(232, 156, 82, 0.05); }
   100% { box-shadow: none; background: var(--surface); }
 }
+
+/* Fleet Capacity Phase 2 UI (wp-4yc.3) */
+/* ---------- 1. Beads Cockpit: fleet capacity strip ---------- */
+.fleet-beads-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 0 0 12px;
+  padding: 9px 12px;
+  border: 1px solid rgba(232, 156, 82, 0.30);
+  border-radius: 12px;
+  background: linear-gradient(180deg, #1b1613 0%, #231d19 100%);
+  color: #f3e7dc;
+  font-family: var(--font-sans);
+  font-size: 12px;
+}
+.fleet-strip-metrics {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.fleet-strip-muted { color: #a9998c; font-size: 12px; }
+.fleet-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border: 1px solid rgba(232, 156, 82, 0.24);
+  border-radius: 999px;
+  background: rgba(232, 156, 82, 0.07);
+  white-space: nowrap;
+  line-height: 1.5;
+}
+.fleet-chip-k {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #b9a390;
+}
+.fleet-chip-v {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  color: #f6c48a;
+}
+.fleet-chip-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #6d5f54;
+  flex: 0 0 auto;
+}
+.fleet-chip-dot.tone-green { background: #7cc98d; }
+.fleet-chip-dot.tone-amber { background: #e89c52; }
+.fleet-chip-dot.tone-red { background: #f08a7a; }
+.fleet-chip-dot.tone-muted { background: #6d5f54; }
+.fleet-pace-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(232, 156, 82, 0.24);
+  background: rgba(232, 156, 82, 0.07);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.fleet-pace-pill.tone-green { color: #7cc98d; border-color: rgba(124, 201, 141, 0.42); background: rgba(124, 201, 141, 0.10); }
+.fleet-pace-pill.tone-amber { color: #f6c48a; border-color: rgba(232, 156, 82, 0.45); background: rgba(232, 156, 82, 0.12); }
+.fleet-pace-pill.tone-red { color: #f08a7a; border-color: rgba(240, 138, 122, 0.45); background: rgba(240, 138, 122, 0.12); }
+.fleet-pace-pill.tone-muted { color: #a9998c; border-color: rgba(109, 95, 84, 0.45); background: rgba(109, 95, 84, 0.14); }
+.fleet-spillover-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(232, 156, 82, 0.45);
+  background: rgba(232, 156, 82, 0.14);
+  color: #f6c48a;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+.fleet-whatif-btn {
+  flex: 0 0 auto;
+  padding: 5px 11px;
+  border: 1px solid rgba(232, 156, 82, 0.55);
+  border-radius: 8px;
+  background: rgba(232, 156, 82, 0.14);
+  color: #f6c48a;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+.fleet-whatif-btn:hover { background: rgba(232, 156, 82, 0.24); border-color: rgba(232, 156, 82, 0.8); color: #ffd9ab; }
+.fleet-whatif-btn:focus-visible { outline: 2px solid rgba(232, 156, 82, 0.7); outline-offset: 1px; }
+
+/* ---------- 2. Usage tab: GPU / Basalt concurrency + Epic pacing panel ---------- */
+.fleet-usage-card { display: flex; flex-direction: column; gap: 12px; }
+.fleet-usage-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.fleet-usage-head-main { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1 1 auto; }
+.fleet-usage-title-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.fleet-usage-title { font-size: 14px; font-weight: 600; color: var(--text); }
+.fleet-usage-sub { font-size: 11.5px; line-height: 1.55; color: var(--text-dim, #a9998c); max-width: 78ch; }
+.fleet-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(232, 156, 82, 0.34);
+  background: rgba(232, 156, 82, 0.10);
+  color: #f6c48a;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.fleet-status-pill.tone-green { color: #7cc98d; border-color: rgba(124, 201, 141, 0.45); background: rgba(124, 201, 141, 0.10); }
+.fleet-status-pill.tone-amber { color: #f6c48a; border-color: rgba(232, 156, 82, 0.45); background: rgba(232, 156, 82, 0.12); }
+.fleet-status-pill.tone-red { color: #f08a7a; border-color: rgba(240, 138, 122, 0.45); background: rgba(240, 138, 122, 0.12); }
+.fleet-status-pill.tone-muted { color: #a9998c; border-color: rgba(109, 95, 84, 0.45); background: rgba(109, 95, 84, 0.14); }
+.fleet-usage-actions { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
+.fleet-usage-body { display: flex; flex-direction: column; gap: 12px; }
+.fleet-usage-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  align-items: start;
+}
+.fleet-subcard {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 11px 12px;
+  border: 1px solid rgba(232, 156, 82, 0.22);
+  border-radius: 12px;
+  background: linear-gradient(180deg, #1b1613 0%, #231d19 100%);
+  min-width: 0;
+}
+.fleet-subcard-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.fleet-subcard-title {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: #b9a390;
+}
+
+/* Local-Basalt slot meter */
+.fleet-slot-meter {
+  display: flex;
+  align-items: stretch;
+  gap: 4px;
+  height: 30px;
+  padding: 3px;
+  border: 1px solid rgba(232, 156, 82, 0.22);
+  border-radius: 9px;
+  background: rgba(0, 0, 0, 0.28);
+}
+.fleet-slot-seg {
+  flex: 1 1 0;
+  min-width: 0;
+  border-radius: 6px;
+  background: rgba(109, 95, 84, 0.28);
+  border: 1px solid rgba(109, 95, 84, 0.4);
+  transition: background-color 0.18s ease, border-color 0.18s ease;
+}
+.fleet-slot-seg.is-filled { background: linear-gradient(180deg, #e89c52 0%, #c97f3c 100%); border-color: rgba(246, 196, 138, 0.7); }
+.fleet-slot-seg.is-free { background: rgba(124, 201, 141, 0.14); border-color: rgba(124, 201, 141, 0.4); }
+.fleet-slot-seg.is-overflow { background: linear-gradient(180deg, #f08a7a 0%, #c96a5c 100%); border-color: rgba(240, 138, 122, 0.75); }
+.fleet-slot-seg.is-offline { background: repeating-linear-gradient(45deg, rgba(109, 95, 84, 0.35) 0 5px, rgba(109, 95, 84, 0.14) 5px 10px); border-color: rgba(109, 95, 84, 0.45); }
+.fleet-slot-meta { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-family: var(--font-mono); font-size: 11px; color: #b9a390; }
+.fleet-spillover-banner {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 10px;
+  border: 1px solid rgba(232, 156, 82, 0.45);
+  border-left-width: 3px;
+  border-radius: 8px;
+  background: rgba(232, 156, 82, 0.12);
+  color: #f6c48a;
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+.fleet-spillover-banner.sev-critical { border-color: rgba(240, 138, 122, 0.55); background: rgba(240, 138, 122, 0.12); color: #f08a7a; }
+.fleet-chain-pills { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.fleet-chain-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border: 1px solid rgba(232, 156, 82, 0.24);
+  border-radius: 999px;
+  background: rgba(232, 156, 82, 0.07);
+  color: #d8c4b2;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+.fleet-chain-pill.is-active { border-color: rgba(232, 156, 82, 0.6); background: rgba(232, 156, 82, 0.16); color: #f6c48a; }
+
+/* Epic pacing list */
+.fleet-epic-list { display: flex; flex-direction: column; gap: 6px; }
+.fleet-epic-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 9px;
+  border: 1px solid rgba(232, 156, 82, 0.18);
+  border-radius: 9px;
+  background: rgba(0, 0, 0, 0.20);
+}
+.fleet-epic-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 auto; }
+.fleet-epic-title { font-size: 12.5px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fleet-epic-meta { font-family: var(--font-mono); font-size: 10.5px; color: #b9a390; }
+.fleet-epic-sim-btn {
+  flex: 0 0 auto;
+  padding: 3px 9px;
+  border: 1px solid rgba(232, 156, 82, 0.45);
+  border-radius: 7px;
+  background: rgba(232, 156, 82, 0.10);
+  color: #f6c48a;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.fleet-epic-sim-btn:hover { background: rgba(232, 156, 82, 0.22); border-color: rgba(232, 156, 82, 0.75); }
+.fleet-pack-runway-list { display: flex; flex-direction: column; gap: 5px; }
+.fleet-pack-runway-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.18);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: #d8c4b2;
+}
+.fleet-warning-list { display: flex; flex-direction: column; gap: 6px; }
+.fleet-warning-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 7px 10px;
+  border: 1px solid rgba(109, 95, 84, 0.45);
+  border-left-width: 3px;
+  border-radius: 8px;
+  background: rgba(109, 95, 84, 0.12);
+  color: #d8c4b2;
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+.fleet-warning-item.sev-critical { border-color: rgba(240, 138, 122, 0.55); background: rgba(240, 138, 122, 0.12); color: #f08a7a; }
+.fleet-warning-item.sev-warn { border-color: rgba(232, 156, 82, 0.50); background: rgba(232, 156, 82, 0.11); color: #f6c48a; }
+.fleet-warning-item.sev-info { border-color: rgba(124, 201, 141, 0.40); background: rgba(124, 201, 141, 0.09); color: #a9dcb6; }
+.fleet-empty-state {
+  padding: 14px 12px;
+  border: 1px dashed rgba(232, 156, 82, 0.28);
+  border-radius: 10px;
+  color: #a9998c;
+  font-size: 12px;
+  text-align: center;
+}
+
+/* ---------- 3. Shared slide-over What-If Playground drawer ---------- */
+.fleet-drawer-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  background: rgba(7, 6, 5, 0.68);
+  display: none;
+  justify-content: flex-end;
+}
+.fleet-drawer-backdrop.open { display: flex; }
+.fleet-drawer-panel {
+  width: min(600px, 96vw);
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: linear-gradient(180deg, #181411 0%, #1f1a16 100%);
+  border-left: 1px solid rgba(232, 156, 82, 0.34);
+  box-shadow: -14px 0 36px rgba(0, 0, 0, 0.5);
+  overflow: hidden;
+  color: #f3e7dc;
+  font-family: var(--font-sans);
+}
+.fleet-drawer-head {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 13px 16px 11px;
+  border-bottom: 1px solid rgba(232, 156, 82, 0.22);
+  background: rgba(0, 0, 0, 0.22);
+}
+.fleet-drawer-title-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.fleet-drawer-title-row h2 { margin: 0; font-size: 15px; font-weight: 600; color: #f6c48a; flex: 1 1 auto; }
+.fleet-drawer-context-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
+  border: 1px solid rgba(232, 156, 82, 0.45);
+  border-radius: 999px;
+  background: rgba(232, 156, 82, 0.12);
+  color: #f6c48a;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+.fleet-readonly-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 7px 10px;
+  border: 1px solid rgba(232, 156, 82, 0.42);
+  border-left-width: 3px;
+  border-radius: 8px;
+  background: rgba(232, 156, 82, 0.10);
+  color: #e5c9a8;
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+.fleet-readonly-banner code {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: rgba(232, 156, 82, 0.18);
+  color: #f6c48a;
+}
+.fleet-drawer-close {
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
+  border: 1px solid rgba(232, 156, 82, 0.34);
+  border-radius: 8px;
+  background: rgba(232, 156, 82, 0.08);
+  color: #f6c48a;
+  font-size: 17px;
+  line-height: 1;
+  cursor: pointer;
+}
+.fleet-drawer-close:hover { background: rgba(232, 156, 82, 0.22); border-color: rgba(232, 156, 82, 0.75); }
+.fleet-drawer-body {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: 14px 16px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.fleet-pass-card {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  padding: 12px;
+  border: 1px solid rgba(232, 156, 82, 0.24);
+  border-radius: 12px;
+  background: linear-gradient(180deg, #1b1613 0%, #231d19 100%);
+}
+.fleet-pass-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.fleet-pass-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 9px;
+  border: 1px solid rgba(232, 156, 82, 0.45);
+  border-radius: 999px;
+  background: rgba(232, 156, 82, 0.12);
+  color: #f6c48a;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+.fleet-controls-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.fleet-control {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  padding: 8px 9px;
+  border: 1px solid rgba(232, 156, 82, 0.16);
+  border-radius: 9px;
+  background: rgba(0, 0, 0, 0.20);
+}
+.fleet-control-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.fleet-control-head label { font-size: 11.5px; color: #d8c4b2; }
+.fleet-stepper-row { display: flex; align-items: center; gap: 6px; }
+.fleet-step-btn {
+  flex: 0 0 auto;
+  width: 26px;
+  height: 26px;
+  border: 1px solid rgba(232, 156, 82, 0.34);
+  border-radius: 7px;
+  background: rgba(232, 156, 82, 0.09);
+  color: #f6c48a;
+  font-family: var(--font-mono);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+.fleet-step-btn:hover { background: rgba(232, 156, 82, 0.22); border-color: rgba(232, 156, 82, 0.7); }
+.fleet-step-btn:disabled { opacity: 0.42; cursor: not-allowed; }
+.fleet-range { flex: 1 1 auto; min-width: 0; accent-color: #e89c52; }
+.fleet-toggle-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.fleet-toggle-row input[type="checkbox"] { accent-color: #e89c52; }
+.fleet-toggle-row label { font-size: 11.5px; color: #d8c4b2; }
+.fleet-drawer-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.fleet-drawer-actions .fleet-whatif-btn { padding: 6px 12px; }
+.fleet-drawer-panel select,
+.fleet-drawer-panel input[type="number"] {
+  width: 100%;
+  min-width: 0;
+  padding: 5px 8px;
+  border: 1px solid rgba(232, 156, 82, 0.28);
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.32);
+  color: #f3e7dc;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+.fleet-drawer-panel select:focus,
+.fleet-drawer-panel input[type="number"]:focus { outline: none; border-color: rgba(232, 156, 82, 0.7); }
+
+/* Before-vs-after KPI comparison */
+.fleet-kpi-compare-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.fleet-kpi-box {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 9px;
+  border: 1px solid rgba(232, 156, 82, 0.18);
+  border-radius: 9px;
+  background: rgba(0, 0, 0, 0.20);
+  min-width: 0;
+}
+.fleet-kpi-label {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #b9a390;
+}
+.fleet-kpi-before-after { font-family: var(--font-mono); font-size: 12px; color: #f3e7dc; }
+.fleet-kpi-delta { font-family: var(--font-mono); font-size: 11px; font-weight: 600; color: #a9998c; }
+.fleet-kpi-delta.tone-green { color: #7cc98d; }
+.fleet-kpi-delta.tone-amber { color: #f6c48a; }
+.fleet-kpi-delta.tone-red { color: #f08a7a; }
+.fleet-kpi-delta.tone-muted { color: #a9998c; }
+.fleet-safety-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(109, 95, 84, 0.45);
+  background: rgba(109, 95, 84, 0.14);
+  color: #a9998c;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.fleet-safety-badge.tone-green { color: #7cc98d; border-color: rgba(124, 201, 141, 0.45); background: rgba(124, 201, 141, 0.10); }
+.fleet-safety-badge.tone-amber { color: #f6c48a; border-color: rgba(232, 156, 82, 0.45); background: rgba(232, 156, 82, 0.12); }
+.fleet-safety-badge.tone-red { color: #f08a7a; border-color: rgba(240, 138, 122, 0.45); background: rgba(240, 138, 122, 0.12); }
+.fleet-safety-badge.tone-muted { color: #a9998c; border-color: rgba(109, 95, 84, 0.45); background: rgba(109, 95, 84, 0.14); }
+
+/* Worker split bar */
+.fleet-split-bar {
+  display: flex;
+  align-items: stretch;
+  height: 22px;
+  border: 1px solid rgba(232, 156, 82, 0.22);
+  border-radius: 8px;
+  overflow: hidden;
+  background: rgba(0, 0, 0, 0.28);
+}
+.fleet-split-seg-basalt { background: linear-gradient(180deg, #e89c52 0%, #c97f3c 100%); }
+.fleet-split-seg-spill { background: linear-gradient(180deg, #b07ad1 0%, #8c5cad 100%); }
+.fleet-split-seg-queued { background: repeating-linear-gradient(45deg, rgba(109, 95, 84, 0.45) 0 5px, rgba(109, 95, 84, 0.20) 5px 10px); }
+.fleet-split-seg-basalt,
+.fleet-split-seg-spill,
+.fleet-split-seg-queued { min-width: 0; transition: width 0.2s ease; }
+
+/* Pass 2: Quote preview & policy */
+.fleet-quote-action-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(109, 95, 84, 0.45);
+  background: rgba(109, 95, 84, 0.14);
+  color: #d8c4b2;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.fleet-quote-action-pill.act-dispatch { color: #7cc98d; border-color: rgba(124, 201, 141, 0.45); background: rgba(124, 201, 141, 0.10); }
+.fleet-quote-action-pill.act-off-peak { color: #f6c48a; border-color: rgba(232, 156, 82, 0.45); background: rgba(232, 156, 82, 0.12); }
+.fleet-quote-action-pill.act-queue { color: #f08a7a; border-color: rgba(240, 138, 122, 0.45); background: rgba(240, 138, 122, 0.12); }
+.fleet-quote-rationale { font-size: 11.5px; line-height: 1.55; color: #d8c4b2; }
+.fleet-quote-metrics { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.fleet-quote-copy-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.fleet-quote-details { border: 1px solid rgba(232, 156, 82, 0.18); border-radius: 9px; background: rgba(0, 0, 0, 0.20); overflow: hidden; }
+.fleet-quote-details > summary {
+  padding: 7px 10px;
+  cursor: pointer;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: #b9a390;
+}
+.fleet-quote-details[open] > summary { border-bottom: 1px solid rgba(232, 156, 82, 0.18); }
+.fleet-quote-json-pre {
+  margin: 0;
+  padding: 10px;
+  max-height: 260px;
+  overflow: auto;
+  background: rgba(0, 0, 0, 0.36);
+  color: #d8c4b2;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.fleet-policy-grid { display: flex; flex-direction: column; gap: 5px; }
+.fleet-policy-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 9px;
+  border: 1px solid rgba(232, 156, 82, 0.14);
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.18);
+  font-size: 11.5px;
+  color: #d8c4b2;
+}
+.fleet-policy-row .fleet-policy-k { font-family: var(--font-mono); font-size: 10.5px; color: #b9a390; }
+.fleet-policy-row .fleet-policy-v { font-family: var(--font-mono); font-size: 11.5px; color: #f6c48a; text-align: right; }
+.fleet-rec-mix-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid rgba(232, 156, 82, 0.24);
+  border-radius: 10px;
+  background: rgba(232, 156, 82, 0.06);
+}
+
+/* ---------- 4. Light-theme parity ---------- */
+:root[data-theme="light"] .fleet-beads-strip,
+body.theme-light .fleet-beads-strip,
+body.light .fleet-beads-strip {
+  background: linear-gradient(180deg, #fffaf3 0%, #f6ecdd 100%);
+  border-color: rgba(180, 106, 30, 0.34);
+  color: #3b2f26;
+}
+:root[data-theme="light"] .fleet-strip-muted,
+body.theme-light .fleet-strip-muted,
+body.light .fleet-strip-muted { color: #7a6754; }
+:root[data-theme="light"] .fleet-chip,
+body.theme-light .fleet-chip,
+body.light .fleet-chip { background: rgba(180, 106, 30, 0.08); border-color: rgba(180, 106, 30, 0.28); }
+:root[data-theme="light"] .fleet-chip-k,
+body.theme-light .fleet-chip-k,
+body.light .fleet-chip-k { color: #7a6754; }
+:root[data-theme="light"] .fleet-chip-v,
+body.theme-light .fleet-chip-v,
+body.light .fleet-chip-v { color: #9a5210; }
+:root[data-theme="light"] .fleet-whatif-btn,
+body.theme-light .fleet-whatif-btn,
+body.light .fleet-whatif-btn {
+  background: rgba(180, 106, 30, 0.12);
+  border-color: rgba(180, 106, 30, 0.5);
+  color: #8a4a0e;
+}
+:root[data-theme="light"] .fleet-whatif-btn:hover,
+body.theme-light .fleet-whatif-btn:hover,
+body.light .fleet-whatif-btn:hover { background: rgba(180, 106, 30, 0.22); color: #6d3a09; }
+:root[data-theme="light"] .fleet-pace-pill.tone-green,
+body.theme-light .fleet-pace-pill.tone-green,
+body.light .fleet-pace-pill.tone-green { color: #1f7a3d; border-color: rgba(31, 122, 61, 0.42); background: rgba(31, 122, 61, 0.10); }
+:root[data-theme="light"] .fleet-pace-pill.tone-amber,
+body.theme-light .fleet-pace-pill.tone-amber,
+body.light .fleet-pace-pill.tone-amber { color: #8a4a0e; border-color: rgba(180, 106, 30, 0.45); background: rgba(180, 106, 30, 0.12); }
+:root[data-theme="light"] .fleet-pace-pill.tone-red,
+body.theme-light .fleet-pace-pill.tone-red,
+body.light .fleet-pace-pill.tone-red { color: #b3352a; border-color: rgba(179, 53, 42, 0.42); background: rgba(179, 53, 42, 0.10); }
+:root[data-theme="light"] .fleet-pace-pill.tone-muted,
+body.theme-light .fleet-pace-pill.tone-muted,
+body.light .fleet-pace-pill.tone-muted { color: #6b5c4d; border-color: rgba(107, 92, 77, 0.38); background: rgba(107, 92, 77, 0.10); }
+:root[data-theme="light"] .fleet-spillover-badge,
+body.theme-light .fleet-spillover-badge,
+body.light .fleet-spillover-badge { color: #8a4a0e; border-color: rgba(180, 106, 30, 0.5); background: rgba(180, 106, 30, 0.14); }
+:root[data-theme="light"] .fleet-usage-card,
+body.theme-light .fleet-usage-card,
+body.light .fleet-usage-card { background: #fffdfa; border-color: rgba(180, 106, 30, 0.26); }
+:root[data-theme="light"] .fleet-usage-sub,
+body.theme-light .fleet-usage-sub,
+body.light .fleet-usage-sub { color: #6b5c4d; }
+:root[data-theme="light"] .fleet-subcard,
+body.theme-light .fleet-subcard,
+body.light .fleet-subcard {
+  background: linear-gradient(180deg, #fffaf3 0%, #f8f0e4 100%);
+  border-color: rgba(180, 106, 30, 0.24);
+}
+:root[data-theme="light"] .fleet-subcard-title,
+body.theme-light .fleet-subcard-title,
+body.light .fleet-subcard-title { color: #7a6754; }
+:root[data-theme="light"] .fleet-slot-meter,
+body.theme-light .fleet-slot-meter,
+body.light .fleet-slot-meter { background: rgba(59, 47, 38, 0.07); border-color: rgba(180, 106, 30, 0.24); }
+:root[data-theme="light"] .fleet-slot-seg,
+body.theme-light .fleet-slot-seg,
+body.light .fleet-slot-seg { background: rgba(107, 92, 77, 0.14); border-color: rgba(107, 92, 77, 0.28); }
+:root[data-theme="light"] .fleet-slot-seg.is-filled,
+body.theme-light .fleet-slot-seg.is-filled,
+body.light .fleet-slot-seg.is-filled { background: linear-gradient(180deg, #d98634 0%, #b96a1c 100%); border-color: rgba(138, 74, 14, 0.55); }
+:root[data-theme="light"] .fleet-slot-seg.is-free,
+body.theme-light .fleet-slot-seg.is-free,
+body.light .fleet-slot-seg.is-free { background: rgba(31, 122, 61, 0.14); border-color: rgba(31, 122, 61, 0.4); }
+:root[data-theme="light"] .fleet-slot-seg.is-overflow,
+body.theme-light .fleet-slot-seg.is-overflow,
+body.light .fleet-slot-seg.is-overflow { background: linear-gradient(180deg, #d9534a 0%, #b3352a 100%); border-color: rgba(179, 53, 42, 0.6); }
+:root[data-theme="light"] .fleet-slot-seg.is-offline,
+body.theme-light .fleet-slot-seg.is-offline,
+body.light .fleet-slot-seg.is-offline { background: repeating-linear-gradient(45deg, rgba(107, 92, 77, 0.26) 0 5px, rgba(107, 92, 77, 0.10) 5px 10px); border-color: rgba(107, 92, 77, 0.34); }
+:root[data-theme="light"] .fleet-slot-meta,
+body.theme-light .fleet-slot-meta,
+body.light .fleet-slot-meta { color: #6b5c4d; }
+:root[data-theme="light"] .fleet-spillover-banner,
+body.theme-light .fleet-spillover-banner,
+body.light .fleet-spillover-banner { background: rgba(180, 106, 30, 0.12); color: #8a4a0e; border-color: rgba(180, 106, 30, 0.48); }
+:root[data-theme="light"] .fleet-spillover-banner.sev-critical,
+body.theme-light .fleet-spillover-banner.sev-critical,
+body.light .fleet-spillover-banner.sev-critical { background: rgba(179, 53, 42, 0.10); color: #b3352a; border-color: rgba(179, 53, 42, 0.5); }
+:root[data-theme="light"] .fleet-chain-pill,
+body.theme-light .fleet-chain-pill,
+body.light .fleet-chain-pill { background: rgba(180, 106, 30, 0.08); border-color: rgba(180, 106, 30, 0.26); color: #4a3b2e; }
+:root[data-theme="light"] .fleet-chain-pill.is-active,
+body.theme-light .fleet-chain-pill.is-active,
+body.light .fleet-chain-pill.is-active { background: rgba(180, 106, 30, 0.18); border-color: rgba(180, 106, 30, 0.6); color: #8a4a0e; }
+:root[data-theme="light"] .fleet-epic-row,
+body.theme-light .fleet-epic-row,
+body.light .fleet-epic-row { background: #fffdfa; border-color: rgba(180, 106, 30, 0.20); }
+:root[data-theme="light"] .fleet-epic-title,
+body.theme-light .fleet-epic-title,
+body.light .fleet-epic-title { color: #2f2620; }
+:root[data-theme="light"] .fleet-epic-meta,
+body.theme-light .fleet-epic-meta,
+body.light .fleet-epic-meta { color: #7a6754; }
+:root[data-theme="light"] .fleet-epic-sim-btn,
+body.theme-light .fleet-epic-sim-btn,
+body.light .fleet-epic-sim-btn { background: rgba(180, 106, 30, 0.12); border-color: rgba(180, 106, 30, 0.45); color: #8a4a0e; }
+:root[data-theme="light"] .fleet-pack-runway-row,
+body.theme-light .fleet-pack-runway-row,
+body.light .fleet-pack-runway-row { background: rgba(59, 47, 38, 0.06); color: #4a3b2e; }
+:root[data-theme="light"] .fleet-warning-item,
+body.theme-light .fleet-warning-item,
+body.light .fleet-warning-item { background: rgba(107, 92, 77, 0.10); border-color: rgba(107, 92, 77, 0.38); color: #4a3b2e; }
+:root[data-theme="light"] .fleet-warning-item.sev-critical,
+body.theme-light .fleet-warning-item.sev-critical,
+body.light .fleet-warning-item.sev-critical { background: rgba(179, 53, 42, 0.10); border-color: rgba(179, 53, 42, 0.5); color: #b3352a; }
+:root[data-theme="light"] .fleet-warning-item.sev-warn,
+body.theme-light .fleet-warning-item.sev-warn,
+body.light .fleet-warning-item.sev-warn { background: rgba(180, 106, 30, 0.11); border-color: rgba(180, 106, 30, 0.48); color: #8a4a0e; }
+:root[data-theme="light"] .fleet-warning-item.sev-info,
+body.theme-light .fleet-warning-item.sev-info,
+body.light .fleet-warning-item.sev-info { background: rgba(31, 122, 61, 0.09); border-color: rgba(31, 122, 61, 0.4); color: #1f7a3d; }
+:root[data-theme="light"] .fleet-empty-state,
+body.theme-light .fleet-empty-state,
+body.light .fleet-empty-state { border-color: rgba(180, 106, 30, 0.30); color: #7a6754; }
+:root[data-theme="light"] .fleet-drawer-backdrop,
+body.theme-light .fleet-drawer-backdrop,
+body.light .fleet-drawer-backdrop { background: rgba(59, 47, 38, 0.42); }
+:root[data-theme="light"] .fleet-drawer-panel,
+body.theme-light .fleet-drawer-panel,
+body.light .fleet-drawer-panel {
+  background: linear-gradient(180deg, #fffdfa 0%, #f8f1e6 100%);
+  border-left-color: rgba(180, 106, 30, 0.34);
+  box-shadow: -14px 0 36px rgba(59, 47, 38, 0.22);
+  color: #3b2f26;
+}
+:root[data-theme="light"] .fleet-drawer-head,
+body.theme-light .fleet-drawer-head,
+body.light .fleet-drawer-head { background: #fffaf3; border-bottom-color: rgba(180, 106, 30, 0.24); }
+:root[data-theme="light"] .fleet-drawer-title-row h2,
+body.theme-light .fleet-drawer-title-row h2,
+body.light .fleet-drawer-title-row h2 { color: #8a4a0e; }
+:root[data-theme="light"] .fleet-drawer-context-pill,
+body.theme-light .fleet-drawer-context-pill,
+body.light .fleet-drawer-context-pill { background: rgba(180, 106, 30, 0.12); border-color: rgba(180, 106, 30, 0.45); color: #8a4a0e; }
+:root[data-theme="light"] .fleet-readonly-banner,
+body.theme-light .fleet-readonly-banner,
+body.light .fleet-readonly-banner { background: rgba(180, 106, 30, 0.10); border-color: rgba(180, 106, 30, 0.44); color: #6d3a09; }
+:root[data-theme="light"] .fleet-readonly-banner code,
+body.theme-light .fleet-readonly-banner code,
+body.light .fleet-readonly-banner code { background: rgba(180, 106, 30, 0.18); color: #8a4a0e; }
+:root[data-theme="light"] .fleet-drawer-close,
+body.theme-light .fleet-drawer-close,
+body.light .fleet-drawer-close { background: rgba(180, 106, 30, 0.10); border-color: rgba(180, 106, 30, 0.4); color: #8a4a0e; }
+:root[data-theme="light"] .fleet-pass-card,
+body.theme-light .fleet-pass-card,
+body.light .fleet-pass-card { background: linear-gradient(180deg, #fffaf3 0%, #f8f0e4 100%); border-color: rgba(180, 106, 30, 0.26); }
+:root[data-theme="light"] .fleet-pass-tag,
+body.theme-light .fleet-pass-tag,
+body.light .fleet-pass-tag { background: rgba(180, 106, 30, 0.12); border-color: rgba(180, 106, 30, 0.45); color: #8a4a0e; }
+:root[data-theme="light"] .fleet-control,
+body.theme-light .fleet-control,
+body.light .fleet-control { background: #fffdfa; border-color: rgba(180, 106, 30, 0.18); }
+:root[data-theme="light"] .fleet-control-head label,
+body.theme-light .fleet-control-head label,
+body.light .fleet-control-head label { color: #4a3b2e; }
+:root[data-theme="light"] .fleet-toggle-row label,
+body.theme-light .fleet-toggle-row label,
+body.light .fleet-toggle-row label { color: #4a3b2e; }
+:root[data-theme="light"] .fleet-step-btn,
+body.theme-light .fleet-step-btn,
+body.light .fleet-step-btn { background: rgba(180, 106, 30, 0.10); border-color: rgba(180, 106, 30, 0.4); color: #8a4a0e; }
+:root[data-theme="light"] .fleet-drawer-panel select,
+body.theme-light .fleet-drawer-panel select,
+body.light .fleet-drawer-panel select,
+:root[data-theme="light"] .fleet-drawer-panel input[type="number"],
+body.theme-light .fleet-drawer-panel input[type="number"],
+body.light .fleet-drawer-panel input[type="number"] {
+  background: #ffffff;
+  border-color: rgba(180, 106, 30, 0.32);
+  color: #2f2620;
+}
+:root[data-theme="light"] .fleet-kpi-box,
+body.theme-light .fleet-kpi-box,
+body.light .fleet-kpi-box { background: #fffdfa; border-color: rgba(180, 106, 30, 0.20); }
+:root[data-theme="light"] .fleet-kpi-label,
+body.theme-light .fleet-kpi-label,
+body.light .fleet-kpi-label { color: #7a6754; }
+:root[data-theme="light"] .fleet-kpi-before-after,
+body.theme-light .fleet-kpi-before-after,
+body.light .fleet-kpi-before-after { color: #2f2620; }
+:root[data-theme="light"] .fleet-kpi-delta,
+body.theme-light .fleet-kpi-delta,
+body.light .fleet-kpi-delta { color: #6b5c4d; }
+:root[data-theme="light"] .fleet-kpi-delta.tone-green,
+body.theme-light .fleet-kpi-delta.tone-green,
+body.light .fleet-kpi-delta.tone-green { color: #1f7a3d; }
+:root[data-theme="light"] .fleet-kpi-delta.tone-amber,
+body.theme-light .fleet-kpi-delta.tone-amber,
+body.light .fleet-kpi-delta.tone-amber { color: #8a4a0e; }
+:root[data-theme="light"] .fleet-kpi-delta.tone-red,
+body.theme-light .fleet-kpi-delta.tone-red,
+body.light .fleet-kpi-delta.tone-red { color: #b3352a; }
+:root[data-theme="light"] .fleet-safety-badge,
+body.theme-light .fleet-safety-badge,
+body.light .fleet-safety-badge { color: #6b5c4d; border-color: rgba(107, 92, 77, 0.40); background: rgba(107, 92, 77, 0.10); }
+:root[data-theme="light"] .fleet-safety-badge.tone-green,
+body.theme-light .fleet-safety-badge.tone-green,
+body.light .fleet-safety-badge.tone-green { color: #1f7a3d; border-color: rgba(31, 122, 61, 0.42); background: rgba(31, 122, 61, 0.10); }
+:root[data-theme="light"] .fleet-safety-badge.tone-amber,
+body.theme-light .fleet-safety-badge.tone-amber,
+body.light .fleet-safety-badge.tone-amber { color: #8a4a0e; border-color: rgba(180, 106, 30, 0.45); background: rgba(180, 106, 30, 0.12); }
+:root[data-theme="light"] .fleet-safety-badge.tone-red,
+body.theme-light .fleet-safety-badge.tone-red,
+body.light .fleet-safety-badge.tone-red { color: #b3352a; border-color: rgba(179, 53, 42, 0.42); background: rgba(179, 53, 42, 0.10); }
+:root[data-theme="light"] .fleet-safety-badge.tone-muted,
+body.theme-light .fleet-safety-badge.tone-muted,
+body.light .fleet-safety-badge.tone-muted { color: #6b5c4d; border-color: rgba(107, 92, 77, 0.40); background: rgba(107, 92, 77, 0.10); }
+:root[data-theme="light"] .fleet-status-pill,
+body.theme-light .fleet-status-pill,
+body.light .fleet-status-pill { color: #8a4a0e; border-color: rgba(180, 106, 30, 0.42); background: rgba(180, 106, 30, 0.12); }
+:root[data-theme="light"] .fleet-status-pill.tone-green,
+body.theme-light .fleet-status-pill.tone-green,
+body.light .fleet-status-pill.tone-green { color: #1f7a3d; border-color: rgba(31, 122, 61, 0.42); background: rgba(31, 122, 61, 0.10); }
+:root[data-theme="light"] .fleet-status-pill.tone-amber,
+body.theme-light .fleet-status-pill.tone-amber,
+body.light .fleet-status-pill.tone-amber { color: #8a4a0e; border-color: rgba(180, 106, 30, 0.45); background: rgba(180, 106, 30, 0.12); }
+:root[data-theme="light"] .fleet-status-pill.tone-red,
+body.theme-light .fleet-status-pill.tone-red,
+body.light .fleet-status-pill.tone-red { color: #b3352a; border-color: rgba(179, 53, 42, 0.42); background: rgba(179, 53, 42, 0.10); }
+:root[data-theme="light"] .fleet-status-pill.tone-muted,
+body.theme-light .fleet-status-pill.tone-muted,
+body.light .fleet-status-pill.tone-muted { color: #6b5c4d; border-color: rgba(107, 92, 77, 0.40); background: rgba(107, 92, 77, 0.10); }
+:root[data-theme="light"] .fleet-split-bar,
+body.theme-light .fleet-split-bar,
+body.light .fleet-split-bar { background: rgba(59, 47, 38, 0.07); border-color: rgba(180, 106, 30, 0.24); }
+:root[data-theme="light"] .fleet-split-seg-queued,
+body.theme-light .fleet-split-seg-queued,
+body.light .fleet-split-seg-queued { background: repeating-linear-gradient(45deg, rgba(107, 92, 77, 0.34) 0 5px, rgba(107, 92, 77, 0.14) 5px 10px); }
+:root[data-theme="light"] .fleet-quote-action-pill,
+body.theme-light .fleet-quote-action-pill,
+body.light .fleet-quote-action-pill { color: #4a3b2e; border-color: rgba(107, 92, 77, 0.40); background: rgba(107, 92, 77, 0.10); }
+:root[data-theme="light"] .fleet-quote-action-pill.act-dispatch,
+body.theme-light .fleet-quote-action-pill.act-dispatch,
+body.light .fleet-quote-action-pill.act-dispatch { color: #1f7a3d; border-color: rgba(31, 122, 61, 0.42); background: rgba(31, 122, 61, 0.10); }
+:root[data-theme="light"] .fleet-quote-action-pill.act-off-peak,
+body.theme-light .fleet-quote-action-pill.act-off-peak,
+body.light .fleet-quote-action-pill.act-off-peak { color: #8a4a0e; border-color: rgba(180, 106, 30, 0.45); background: rgba(180, 106, 30, 0.12); }
+:root[data-theme="light"] .fleet-quote-action-pill.act-queue,
+body.theme-light .fleet-quote-action-pill.act-queue,
+body.light .fleet-quote-action-pill.act-queue { color: #b3352a; border-color: rgba(179, 53, 42, 0.42); background: rgba(179, 53, 42, 0.10); }
+:root[data-theme="light"] .fleet-quote-rationale,
+body.theme-light .fleet-quote-rationale,
+body.light .fleet-quote-rationale { color: #4a3b2e; }
+:root[data-theme="light"] .fleet-quote-details,
+body.theme-light .fleet-quote-details,
+body.light .fleet-quote-details { background: #fffdfa; border-color: rgba(180, 106, 30, 0.20); }
+:root[data-theme="light"] .fleet-quote-details > summary,
+body.theme-light .fleet-quote-details > summary,
+body.light .fleet-quote-details > summary { color: #7a6754; }
+:root[data-theme="light"] .fleet-quote-json-pre,
+body.theme-light .fleet-quote-json-pre,
+body.light .fleet-quote-json-pre { background: #f4ede2; color: #3b2f26; }
+:root[data-theme="light"] .fleet-policy-row,
+body.theme-light .fleet-policy-row,
+body.light .fleet-policy-row { background: #fffdfa; border-color: rgba(180, 106, 30, 0.16); color: #4a3b2e; }
+:root[data-theme="light"] .fleet-policy-row .fleet-policy-k,
+body.theme-light .fleet-policy-row .fleet-policy-k,
+body.light .fleet-policy-row .fleet-policy-k { color: #7a6754; }
+:root[data-theme="light"] .fleet-policy-row .fleet-policy-v,
+body.theme-light .fleet-policy-row .fleet-policy-v,
+body.light .fleet-policy-row .fleet-policy-v { color: #8a4a0e; }
+:root[data-theme="light"] .fleet-rec-mix-card,
+body.theme-light .fleet-rec-mix-card,
+body.light .fleet-rec-mix-card { background: rgba(180, 106, 30, 0.06); border-color: rgba(180, 106, 30, 0.26); }
+
+@media (max-width: 900px) {
+  .fleet-usage-grid { grid-template-columns: 1fr; }
+  .fleet-controls-grid { grid-template-columns: 1fr; }
+  .fleet-kpi-compare-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 560px) {
+  .fleet-kpi-compare-grid { grid-template-columns: 1fr; }
+  .fleet-beads-strip { align-items: flex-start; }
+  .fleet-whatif-btn { width: 100%; }
+}
+/* End Fleet Capacity Phase 2 UI (wp-4yc.3) */
 </style>
 </head>
 <body>
@@ -8707,6 +9591,11 @@ button.bead-dep-chip:hover { color: var(--text); border-color: var(--border-stro
 
       <div class="tasks-overload-banner" id="tasksOverloadBanner" style="display:none"></div>
 
+      <div class="fleet-beads-strip" id="beadsFleetStrip" aria-label="Fleet capacity summary">
+        <div class="fleet-strip-metrics"><span class="fleet-strip-muted">Loading fleet capacity&hellip;</span></div>
+        <button class="fleet-whatif-btn" id="beadsFleetWhatIfBtn" type="button" data-open-fleet-whatif="beads">What-If Playground</button>
+      </div>
+
       <div class="beads-init-bar" id="beadsInitiativeBar">
         <div class="beads-init-pills" id="beadsInitPills"></div>
         <button class="beads-toggle-btn beads-new-init-btn" id="openNewInitiativeBtn" type="button" title="File a new initiative (epic) bead">+ New Initiative</button>
@@ -8863,6 +9752,24 @@ button.bead-dep-chip:hover { color: var(--text); border-color: var(--border-stro
           <div class="split-bar">
             <div class="split-packrun" id="splitPackrun" style="width:0%"></div>
             <div class="split-claude" id="splitClaude" style="width:0%"></div>
+          </div>
+        </div>
+
+        <div class="split-card fleet-usage-card" id="usageFleetPanel">
+          <div class="fleet-usage-head">
+            <div class="fleet-usage-head-main">
+              <div class="fleet-usage-title-row">
+                <span class="fleet-usage-title">GPU / Basalt Concurrency &amp; Epic Pacing</span>
+                <span class="fleet-status-pill" id="usageFleetStatusPill">loading&hellip;</span>
+              </div>
+              <div class="fleet-usage-sub">RTX 5090 Slot 2 local-basalt Pup slots (safe cap &le;4, Pup #5+ spills to OpenRouter qwen4) and active Epic pacing vs. quota reset windows.</div>
+            </div>
+            <div class="fleet-usage-actions">
+              <button class="fleet-whatif-btn" id="usageFleetWhatIfBtn" type="button" data-open-fleet-whatif="usage">Simulate / What-If</button>
+            </div>
+          </div>
+          <div class="fleet-usage-body" id="usageFleetBody">
+            <div class="fleet-empty-state">Loading live GPU concurrency &amp; Epic pacing&hellip;</div>
           </div>
         </div>
 
@@ -10707,6 +11614,170 @@ button.bead-dep-chip:hover { color: var(--text); border-color: var(--border-stro
     </div>
   </div>
 </div>
+
+<!-- Fleet Capacity Phase 2 UI: shared slide-over What-If Playground (wp-4yc.3) -->
+<div class="fleet-drawer-backdrop" id="fleetWhatIfDrawer" role="dialog" aria-modal="true" aria-labelledby="fleetWhatIfTitle" aria-hidden="true">
+  <aside class="fleet-drawer-panel">
+    <div class="fleet-drawer-head">
+      <div class="fleet-drawer-title-row">
+        <h2 id="fleetWhatIfTitle">What-If Fleet Playground</h2>
+        <span class="fleet-drawer-context-pill" id="fleetWhatIfContextPill">Live Fleet</span>
+        <button class="fleet-drawer-close" id="fleetWhatIfCloseBtn" type="button" aria-label="Close What-If Playground">&times;</button>
+      </div>
+      <div class="fleet-readonly-banner" id="fleetWhatIfReadOnlyBanner">Read-Only Simulation &amp; Quote Preview &mdash; no live settings or jobs are modified (confirmed Apply lands in Phase 3 <code>wp-4yc.4</code>).</div>
+    </div>
+    <div class="fleet-drawer-body">
+
+      <!-- Pass 1: capacity / concurrency simulation -->
+      <section class="fleet-pass-card" id="fleetWhatIfPass1Section">
+        <div class="fleet-pass-head">
+          <span class="fleet-pass-tag">Pass 1 &middot; Capacity &amp; Concurrency</span>
+          <span class="fleet-safety-badge tone-muted" id="fleetWhatIfSafetyBadge">not simulated</span>
+        </div>
+
+        <div class="fleet-controls-grid">
+          <div class="fleet-control">
+            <div class="fleet-control-head">
+              <label for="fleetSimPack">Pack / Stack</label>
+            </div>
+            <select id="fleetSimPack"></select>
+          </div>
+
+          <div class="fleet-control">
+            <div class="fleet-control-head">
+              <label for="fleetSimBetas">Beta leads</label>
+              <span class="fleet-chip-v" id="fleetSimBetasVal">3</span>
+            </div>
+            <div class="fleet-stepper-row">
+              <button class="fleet-step-btn" type="button" data-fleet-step="beta_count" data-delta="-1" aria-label="Decrease beta leads">&minus;</button>
+              <input class="fleet-range" type="range" id="fleetSimBetas" min="0" max="12" value="3" step="1">
+              <button class="fleet-step-btn" type="button" data-fleet-step="beta_count" data-delta="1" aria-label="Increase beta leads">+</button>
+            </div>
+          </div>
+
+          <div class="fleet-control">
+            <div class="fleet-control-head">
+              <label for="fleetSimTotalPups">Total Pups</label>
+              <span class="fleet-chip-v" id="fleetSimTotalPupsVal">4</span>
+              <span class="fleet-spillover-badge" id="fleetSimSpilloverBadge" style="display:none"></span>
+            </div>
+            <div class="fleet-stepper-row">
+              <button class="fleet-step-btn" type="button" data-fleet-step="total_pups" data-delta="-1" aria-label="Decrease total pups">&minus;</button>
+              <input class="fleet-range" type="range" id="fleetSimTotalPups" min="0" max="16" value="4" step="1">
+              <button class="fleet-step-btn" type="button" data-fleet-step="total_pups" data-delta="1" aria-label="Increase total pups">+</button>
+            </div>
+          </div>
+
+          <div class="fleet-control">
+            <div class="fleet-control-head">
+              <label for="fleetSimBasaltCap">Local-basalt safe cap</label>
+              <span class="fleet-chip-v" id="fleetSimBasaltCapVal">4</span>
+              <span class="fleet-warning-item sev-warn" id="fleetSimBasaltWarn" style="display:none"></span>
+            </div>
+            <div class="fleet-stepper-row">
+              <button class="fleet-step-btn" type="button" data-fleet-step="basalt_cap" data-delta="-1" aria-label="Decrease basalt cap">&minus;</button>
+              <input class="fleet-range" type="range" id="fleetSimBasaltCap" min="1" max="8" value="4" step="1">
+              <button class="fleet-step-btn" type="button" data-fleet-step="basalt_cap" data-delta="1" aria-label="Increase basalt cap">+</button>
+            </div>
+          </div>
+
+          <div class="fleet-control">
+            <div class="fleet-toggle-row">
+              <input type="checkbox" id="fleetSimSpilloverToggle" checked>
+              <label for="fleetSimSpilloverToggle">Spill Pup #5+ to OpenRouter</label>
+            </div>
+            <select id="fleetSimSpilloverModel">
+              <option value="qwen4" selected>qwen4</option>
+              <option value="deepseek">deepseek</option>
+              <option value="glm">glm</option>
+              <option value="glm-pro">glm-pro</option>
+            </select>
+          </div>
+
+          <div class="fleet-control">
+            <div class="fleet-toggle-row">
+              <input type="checkbox" id="fleetSimOffPeak">
+              <label for="fleetSimOffPeak">Simulate off-peak window</label>
+            </div>
+          </div>
+
+          <div class="fleet-control">
+            <div class="fleet-control-head">
+              <label for="fleetSimEpicSelect">Epic pacing target</label>
+            </div>
+            <select id="fleetSimEpicSelect">
+              <option value="">Active Backlog / Custom Beads</option>
+            </select>
+          </div>
+
+          <div class="fleet-control">
+            <div class="fleet-control-head">
+              <label for="fleetSimBeadCount">Bead count</label>
+            </div>
+            <input type="number" id="fleetSimBeadCount" min="0" max="10000" value="12" step="1">
+          </div>
+        </div>
+
+        <div class="fleet-drawer-actions">
+          <button class="fleet-whatif-btn" id="fleetSimApplyRecBtn" type="button">Apply Recommended to Sim</button>
+          <button class="fleet-whatif-btn" id="fleetSimResetBtn" type="button">Reset to Live</button>
+        </div>
+
+        <div id="fleetWhatIfPass1Results" aria-live="polite"></div>
+      </section>
+
+      <!-- Pass 2: quote preview & policy -->
+      <section class="fleet-pass-card" id="fleetWhatIfPass2Section">
+        <div class="fleet-pass-head">
+          <span class="fleet-pass-tag">Pass 2 &middot; Quote Preview &amp; Policy</span>
+        </div>
+
+        <div class="fleet-controls-grid">
+          <div class="fleet-control">
+            <div class="fleet-control-head">
+              <label for="fleetQuoteWorkSize">Work size</label>
+            </div>
+            <select id="fleetQuoteWorkSize">
+              <option value="quick_fix">quick_fix</option>
+              <option value="task">task</option>
+              <option value="feature" selected>feature</option>
+              <option value="epic">epic</option>
+              <option value="initiative">initiative</option>
+            </select>
+          </div>
+
+          <div class="fleet-control">
+            <div class="fleet-control-head">
+              <label for="fleetQuotePriority">Priority</label>
+            </div>
+            <select id="fleetQuotePriority">
+              <option value="0">0 &middot; lowest</option>
+              <option value="1">1</option>
+              <option value="2" selected>2 &middot; normal</option>
+              <option value="3">3</option>
+              <option value="4">4 &middot; urgent</option>
+            </select>
+          </div>
+
+          <div class="fleet-control">
+            <div class="fleet-toggle-row">
+              <input type="checkbox" id="fleetQuoteOffPeakEligible" checked>
+              <label for="fleetQuoteOffPeakEligible">Off-peak eligible</label>
+            </div>
+          </div>
+        </div>
+
+        <div class="fleet-drawer-actions">
+          <button class="fleet-whatif-btn" id="fleetQuoteRefreshBtn" type="button">Refresh Quote</button>
+        </div>
+
+        <div id="fleetWhatIfPass2Results" aria-live="polite"></div>
+      </section>
+
+    </div>
+  </aside>
+</div>
+<!-- End Fleet Capacity Phase 2 UI (wp-4yc.3) -->
 
 <script>
 (function () {
@@ -20297,6 +21368,7 @@ button.bead-dep-chip:hover { color: var(--text); border-color: var(--border-stro
   async function fetchUsage() {
     try {
       fetchPackAnalytics();
+      if (window._fetchUsageFleetPanel) window._fetchUsageFleetPanel();
       const res = await fetch("/api/usage?window=" + encodeURIComponent(state.usageWindow));
       if (!res.ok) return;
       const data = await res.json();
@@ -26832,6 +27904,7 @@ button.bead-dep-chip:hover { color: var(--text); border-color: var(--border-stro
       if (el.councilModal && el.councilModal.classList.contains("open")) { closeCouncilModal(); return; }
       if (el.taskModal && el.taskModal.classList.contains("open")) { closeTaskModal(); return; }
       if (window._closeBeadModals && window._closeBeadModals()) return;
+      if (window._closeFleetWhatIfDrawer && window._closeFleetWhatIfDrawer()) return;
       if (el.overageModal && el.overageModal.classList.contains("open")) { closeOverageModal(); return; }
       if (el.projectModal && el.projectModal.classList.contains("open")) { closeProjectModal(); return; }
       if (window._closeProjectDrawer && window._isProjectDrawerOpen && window._isProjectDrawerOpen()) { window._closeProjectDrawer(); return; }
@@ -31149,6 +32222,7 @@ button.bead-dep-chip:hover { color: var(--text); border-color: var(--border-stro
       cockpit.beadsProjectId = cockpit.projectOverride;
       cockpit.epicFilter = "all";
       fetchBeadsList();
+      if (window._fetchBeadsFleetStrip) window._fetchBeadsFleetStrip();
     });
     const packSel = $cid("beadsPackFilter");
     if (packSel) packSel.addEventListener("change", function () {
@@ -31181,6 +32255,7 @@ button.bead-dep-chip:hover { color: var(--text); border-color: var(--border-stro
     if (refreshBtn) refreshBtn.addEventListener("click", function () {
       fetchBeadsList();
       fetchCockpitHealth();
+      if (window._fetchBeadsFleetStrip) window._fetchBeadsFleetStrip();
     });
     const kanbanBoard = $cid("beadsKanbanBoard");
     if (kanbanBoard) kanbanBoard.addEventListener("click", function (ev) {
@@ -31290,6 +32365,7 @@ button.bead-dep-chip:hover { color: var(--text); border-color: var(--border-stro
   window._onTasksViewOpened = function () {
     fetchCockpitHealth();
     fetchBeadsList();
+    if (window._fetchBeadsFleetStrip) window._fetchBeadsFleetStrip();
   };
   window._onActiveProjectChanged = function () {
     cockpit.projectOverride = "";
@@ -31297,7 +32373,1413 @@ button.bead-dep-chip:hover { color: var(--text); border-color: var(--border-stro
     syncBeadsProjectSelect();
     fetchCockpitHealth();
     if (state.view === "tasks") fetchBeadsList();
+    if (state.view === "tasks" && window._fetchBeadsFleetStrip) window._fetchBeadsFleetStrip();
   };
+
+  // --- Fleet Capacity Phase 2 UI helpers (wp-4yc.3) ---
+  // Pure, DOM-free helpers (no document/window/state/cockpit access) so they can
+  // be sliced out and unit-tested with only `esc()` in scope.
+  const FLEET_SAFE_BASALT_CAP = 4;
+  const FLEET_DEFAULT_SPILLOVER_MODEL = "qwen4";
+  const FLEET_ALLOWED_WORK_SIZES = ["quick_fix", "task", "feature", "epic", "initiative"];
+
+  function fleetSafeStr(val) {
+    try {
+      if (val === null || val === undefined) return "";
+      const t = typeof val;
+      if (t === "string") return val;
+      if (t === "number") return isFinite(val) ? String(val) : "";
+      if (t === "boolean") return val ? "true" : "false";
+      return "";
+    } catch (_) {
+      return "";
+    }
+  }
+
+  function fleetSafeNum(val, fallback) {
+    try {
+      if (typeof val === "boolean") return fallback;
+      if (typeof val === "number") return isFinite(val) ? val : fallback;
+      if (typeof val === "string" && val.trim() !== "") {
+        const n = Number(val);
+        if (isFinite(n)) return n;
+      }
+      return fallback;
+    } catch (_) {
+      return fallback;
+    }
+  }
+
+  function formatFleetDuration(hours) {
+    const h = fleetSafeNum(hours, NaN);
+    if (!isFinite(h)) return "—";
+    if (h <= 0) return "0m";
+    if (h < 1) return Math.max(1, Math.round(h * 60)) + "m";
+    if (h < 24) return h.toFixed(1) + "h";
+    return (h / 24).toFixed(1) + "d (" + h.toFixed(1) + "h)";
+  }
+
+  function formatFleetUsd(usd) {
+    const n = fleetSafeNum(usd, NaN);
+    if (!isFinite(n) || n <= 0) return "$0.00";
+    if (n < 0.01) return "$" + n.toFixed(4);
+    if (n < 1) return "$" + n.toFixed(3);
+    return "$" + n.toFixed(2);
+  }
+
+  function fleetPaceMeta(status) {
+    const s = fleetSafeStr(status).trim().toLowerCase();
+    if (s === "sustainable") return { label: "Sustainable", tone: "green" };
+    if (s === "tight") return { label: "Tight", tone: "amber" };
+    if (s === "overshooting") return { label: "Overshooting", tone: "red" };
+    if (s === "exhausted") return { label: "Exhausted", tone: "red" };
+    return { label: "Unknown", tone: "muted" };
+  }
+
+  function computeFleetSpilloverState(desiredPups, basaltCap, allowSpillover, basaltOnline, spilloverModel) {
+    const desired = Math.max(0, Math.round(fleetSafeNum(desiredPups, 0)));
+    const cap = Math.max(0, Math.min(12, Math.round(fleetSafeNum(basaltCap, FLEET_SAFE_BASALT_CAP))));
+    const online = basaltOnline !== false;
+    const allow = allowSpillover !== false;
+    const model = fleetSafeStr(spilloverModel).trim() || FLEET_DEFAULT_SPILLOVER_MODEL;
+
+    const basaltPups = online ? Math.min(desired, cap) : 0;
+    const overflow = Math.max(0, desired - basaltPups);
+    const spilloverPups = allow ? overflow : 0;
+    const queuedPups = allow ? 0 : overflow;
+    const effectivePups = basaltPups + spilloverPups;
+    const kvThrashRisk = cap > FLEET_SAFE_BASALT_CAP;
+    const spilloverActive = spilloverPups > 0;
+    const spilloverTriggeredByCap = desired > FLEET_SAFE_BASALT_CAP;
+
+    let badgeTone = "green";
+    let badgeText = basaltPups + "/" + cap + " local-basalt ($0)";
+    if (kvThrashRisk) {
+      badgeTone = "red";
+      badgeText = "KV Thrash Risk: Basalt cap " + cap + " > safe " + FLEET_SAFE_BASALT_CAP
+        + (spilloverPups > 0 ? (" · +" + spilloverPups + " on " + model) : "");
+    } else if (spilloverPups > 0) {
+      badgeTone = "amber";
+      badgeText = "Pup #" + (basaltPups + 1) + "+ -> OpenRouter " + model + " (+" + spilloverPups + " spillover)";
+    } else if (queuedPups > 0) {
+      badgeTone = "amber";
+      badgeText = "Spillover off: " + queuedPups + " Pup(s) queued past " + basaltPups + " Basalt slots";
+    } else if (!online && desired > 0) {
+      badgeTone = "red";
+      badgeText = "Basalt offline: 0 local slots";
+    }
+
+    return {
+      desired: desired,
+      basaltCap: cap,
+      safeCap: FLEET_SAFE_BASALT_CAP,
+      basaltPups: basaltPups,
+      spilloverPups: spilloverPups,
+      queuedPups: queuedPups,
+      effectivePups: effectivePups,
+      spilloverActive: spilloverActive,
+      spilloverTriggeredByCap: spilloverTriggeredByCap,
+      kvThrashRisk: kvThrashRisk,
+      spilloverModel: model,
+      basaltOnline: online,
+      allowSpillover: allow,
+      badgeText: badgeText,
+      badgeTone: badgeTone,
+    };
+  }
+
+  const FLEET_SCENARIO_KEYS = [
+    "beta_count", "pups_per_beta", "total_pups", "basalt_cap",
+    "allow_openrouter_spillover", "spillover_model", "bead_count", "target_epics",
+    "avg_hours_per_bead", "pack_id", "off_peak", "basalt_online", "project_id",
+    "horizon_hours",
+  ];
+
+  function buildFleetSimulatePayload(formState) {
+    const src = (formState && typeof formState === "object") ? formState : {};
+    const payload = {};
+
+    const betaCount = Math.max(0, Math.min(12, Math.round(fleetSafeNum(src.beta_count, 0))));
+    payload.beta_count = betaCount;
+
+    const totalPups = Math.max(0, Math.min(48, Math.round(fleetSafeNum(src.total_pups, 0))));
+    payload.total_pups = totalPups;
+
+    const basaltCap = Math.max(0, Math.min(12, Math.round(fleetSafeNum(src.basalt_cap, FLEET_SAFE_BASALT_CAP))));
+    payload.basalt_cap = basaltCap;
+
+    payload.allow_openrouter_spillover = src.allow_openrouter_spillover !== false;
+    payload.spillover_model = fleetSafeStr(src.spillover_model).trim() || FLEET_DEFAULT_SPILLOVER_MODEL;
+    payload.off_peak = src.off_peak === true;
+
+    const epicId = fleetSafeStr(src.target_epic_id).trim();
+    if (epicId) {
+      payload.target_epics = [epicId];
+    } else {
+      payload.bead_count = Math.max(0, Math.min(100000, Math.round(fleetSafeNum(src.bead_count, 0))));
+    }
+
+    const packId = fleetSafeStr(src.pack_id).trim();
+    if (packId) payload.pack_id = packId;
+
+    const projectId = fleetSafeStr(src.project_id).trim();
+    if (projectId) payload.project_id = projectId;
+
+    if (typeof src.basalt_online === "boolean") payload.basalt_online = src.basalt_online;
+
+    const avgHours = fleetSafeNum(src.avg_hours_per_bead, NaN);
+    if (isFinite(avgHours) && avgHours >= 0.05 && avgHours <= 24) payload.avg_hours_per_bead = avgHours;
+
+    const horizon = fleetSafeNum(src.horizon_hours, NaN);
+    if (isFinite(horizon) && horizon >= 1 && horizon <= 720) payload.horizon_hours = horizon;
+
+    const out = {};
+    for (const k of FLEET_SCENARIO_KEYS) {
+      if (Object.prototype.hasOwnProperty.call(payload, k)) out[k] = payload[k];
+    }
+    return out;
+  }
+
+  const FLEET_QUOTE_KEYS = ["work_size", "bead_count", "est_pups", "target_project", "pack_id", "priority", "off_peak_eligible"];
+
+  function buildFleetQuotePayload(formState) {
+    const src = (formState && typeof formState === "object") ? formState : {};
+    const payload = {};
+
+    let workSize = fleetSafeStr(src.work_size).trim().toLowerCase();
+    if (FLEET_ALLOWED_WORK_SIZES.indexOf(workSize) < 0) workSize = "task";
+    payload.work_size = workSize;
+
+    payload.bead_count = Math.max(0, Math.min(100000, Math.round(fleetSafeNum(src.bead_count, 0))));
+    payload.est_pups = Math.max(0, Math.min(48, Math.round(fleetSafeNum(src.est_pups, 0))));
+    payload.priority = Math.max(0, Math.min(4, Math.round(fleetSafeNum(src.priority, 2))));
+    payload.off_peak_eligible = src.off_peak_eligible !== false;
+
+    const targetProject = fleetSafeStr(src.target_project).trim();
+    if (targetProject) payload.target_project = targetProject;
+
+    const packId = fleetSafeStr(src.pack_id).trim();
+    if (packId) payload.pack_id = packId;
+
+    const out = {};
+    for (const k of FLEET_QUOTE_KEYS) {
+      if (Object.prototype.hasOwnProperty.call(payload, k)) out[k] = payload[k];
+    }
+    return out;
+  }
+
+  function collectFleetOpenEpics(snapshot) {
+    const snap = (snapshot && typeof snapshot === "object") ? snapshot : {};
+    const projects = Array.isArray(snap.projects) ? snap.projects : [];
+    const byId = {};
+    for (const proj of projects) {
+      if (!proj || typeof proj !== "object") continue;
+      const epics = Array.isArray(proj.open_epics) ? proj.open_epics : [];
+      for (const ep of epics) {
+        if (!ep || typeof ep !== "object") continue;
+        const id = fleetSafeStr(ep.id).trim();
+        if (!id || byId[id]) continue;
+        byId[id] = {
+          id: id,
+          title: fleetSafeStr(ep.title),
+          status: fleetSafeStr(ep.status) || "open",
+          priority: Math.round(fleetSafeNum(ep.priority, 0)),
+          open_children: Math.max(0, Math.round(fleetSafeNum(ep.open_children, 0))),
+          total_children: Math.max(0, Math.round(fleetSafeNum(ep.total_children, 0))),
+          project_id: fleetSafeStr(proj.project_id),
+          project_name: fleetSafeStr(proj.name),
+        };
+      }
+    }
+    return Object.keys(byId).map(function (k) { return byId[k]; }).sort(function (a, b) {
+      if (b.priority !== a.priority) return b.priority - a.priority;
+      return a.id < b.id ? -1 : (a.id > b.id ? 1 : 0);
+    });
+  }
+
+  function fleetStripButtonHtml() {
+    return '<button class="fleet-whatif-btn" id="beadsFleetWhatIfBtn" type="button" data-open-fleet-whatif="beads">What-If Playground</button>';
+  }
+
+  function renderBeadsFleetStripHtml(snapshot, pace, opts) {
+    const snap = (snapshot && typeof snapshot === "object") ? snapshot : null;
+    if (!snap || snap.ok === false) {
+      return '<div class="fleet-strip-metrics"><span class="fleet-strip-muted">Fleet capacity unavailable — open What-If Playground to simulate</span></div>'
+        + fleetStripButtonHtml();
+    }
+
+    const paceData = (pace && typeof pace === "object") ? pace : (snap.pace && typeof snap.pace === "object" ? snap.pace : {});
+    const seats = (snap.seats && typeof snap.seats === "object") ? snap.seats : {};
+    const workers = (snap.workers && typeof snap.workers === "object") ? snap.workers : {};
+    const backlog = (snap.backlog && typeof snap.backlog === "object") ? snap.backlog : {};
+    const quota = (snap.quota && typeof snap.quota === "object") ? snap.quota : {};
+
+    const activeTotal = Math.max(0, Math.round(fleetSafeNum(seats.active_total, fleetSafeNum(seats.total, 0))));
+    const maxSeats = Math.max(1, Math.round(fleetSafeNum(seats.max_total_seats, 15)));
+    const seatTone = activeTotal >= maxSeats ? "red" : (activeTotal >= maxSeats * 0.8 ? "amber" : "green");
+
+    const activeBasalt = Math.max(0, Math.round(fleetSafeNum(workers.active_basalt_pups, 0)));
+    const basaltCap = Math.max(0, Math.round(fleetSafeNum(workers.basalt_slot_cap, FLEET_SAFE_BASALT_CAP)));
+    const basaltOnline = workers.basalt_online !== false;
+    const kvThrash = workers.kv_thrash_risk === true || activeBasalt > FLEET_SAFE_BASALT_CAP || activeBasalt > basaltCap;
+    const activeSpill = Math.max(0, Math.round(fleetSafeNum(workers.active_spillover_pups, 0)));
+    const spillPups = Math.max(0, Math.round(fleetSafeNum(workers.spillover_pups, 0)));
+    const spillModel = fleetSafeStr(workers.spillover_model).trim() || FLEET_DEFAULT_SPILLOVER_MODEL;
+    const allowSpill = workers.allow_openrouter_spillover !== false;
+
+    const packs = Array.isArray(paceData.packs) ? paceData.packs : [];
+    const withBetas = packs.filter(function (p) { return p && typeof p === "object" && fleetSafeNum(p.observed_active_betas, 0) > 0; });
+    let betasChip;
+    if (withBetas.length) {
+      const totalBetas = withBetas.reduce(function (sum, p) { return sum + Math.round(fleetSafeNum(p.observed_active_betas, 0)); }, 0);
+      const breakdown = withBetas.map(function (p) {
+        return fleetSafeStr(p.pack_name || p.pack_id).trim() + " " + Math.round(fleetSafeNum(p.observed_active_betas, 0));
+      }).filter(Boolean).join(", ");
+      betasChip = totalBetas + " Betas · " + breakdown;
+    } else {
+      const activePackName = fleetSafeStr(quota.pack_name || paceData.active_pack_id).trim();
+      betasChip = Math.round(fleetSafeNum(seats.active_betas, 0)) + " Betas"
+        + (activePackName ? " · " + activePackName : "");
+    }
+
+    let spillChipText;
+    let spillChipTone = "muted";
+    if (activeSpill > 0 || spillPups > 0) {
+      spillChipText = "+" + Math.max(activeSpill, spillPups) + " on " + spillModel;
+      spillChipTone = "amber";
+    } else if (allowSpill) {
+      spillChipText = spillModel + " ready";
+    } else {
+      spillChipText = "spillover off";
+    }
+
+    const paceStatus = fleetSafeStr(quota.pace_status);
+    const paceMeta = fleetPaceMeta(paceStatus);
+    const usedPct = fleetSafeNum(quota.used_pct, 0);
+    const d100 = fleetSafeNum(quota.days_to_100pct, NaN);
+    const dReset = fleetSafeNum(quota.days_to_reset, NaN);
+
+    const openCount = Math.max(0, Math.round(fleetSafeNum(backlog.open, 0)));
+    const inProgCount = Math.max(0, Math.round(fleetSafeNum(backlog.in_progress, 0)));
+    const backlogTotal = openCount + inProgCount;
+    const activeWorkers = Math.max(0, Math.round(fleetSafeNum(seats.active_pups, 0)))
+      || Math.max(0, Math.round(fleetSafeNum(seats.active_betas, 0)));
+    const effWorkers = Math.max(1, activeWorkers);
+    const avgHours = 0.65;
+    const etaHours = (backlogTotal * avgHours) / effWorkers;
+
+    const chips = [];
+    chips.push('<span class="fleet-chip"><span class="fleet-chip-dot tone-' + seatTone + '"></span>'
+      + '<span class="fleet-chip-k">Active Seats</span>'
+      + '<span class="fleet-chip-v">' + esc(activeTotal + "/" + maxSeats) + "</span></span>");
+
+    chips.push('<span class="fleet-chip"><span class="fleet-chip-k">Betas by Pack</span>'
+      + '<span class="fleet-chip-v">' + esc(betasChip) + "</span></span>");
+
+    const basaltTone = !basaltOnline ? "muted" : (kvThrash ? "red" : "green");
+    chips.push('<span class="fleet-chip"><span class="fleet-chip-dot tone-' + basaltTone + '"></span>'
+      + '<span class="fleet-chip-k">Local-Basalt Pup Slots</span>'
+      + '<span class="fleet-chip-v">' + esc(activeBasalt + "/" + basaltCap) + "</span>"
+      + (kvThrash ? '<span class="fleet-chip-k">KV thrash</span>' : "")
+      + (!basaltOnline ? '<span class="fleet-chip-k">offline</span>' : "")
+      + "</span>");
+
+    chips.push('<span class="fleet-spillover-badge tone-' + spillChipTone + '">' + esc("OpenRouter: " + spillChipText) + "</span>");
+
+    const packName = fleetSafeStr(quota.pack_name || paceData.active_pack_id).trim();
+    const runway = (isFinite(d100) && isFinite(dReset))
+      ? d100.toFixed(1) + "d vs " + dReset.toFixed(1) + "d reset"
+      : (isFinite(d100) ? d100.toFixed(1) + "d to 100%" : "runway unknown");
+    chips.push('<span class="fleet-chip"><span class="fleet-chip-k">Quota Runway</span>'
+      + '<span class="fleet-chip-v">' + esc((packName ? packName + " " : "") + usedPct.toFixed(1) + "% · " + runway) + "</span>"
+      + '<span class="fleet-pace-pill tone-' + paceMeta.tone + '">' + esc(paceMeta.label) + "</span></span>");
+
+    if (backlogTotal > 0) {
+      chips.push('<span class="fleet-chip"><span class="fleet-chip-k">Projected Backlog ETA</span>'
+        + '<span class="fleet-chip-v">' + esc("~" + etaHours.toFixed(1) + "h ETA (" + backlogTotal + " open)") + "</span></span>");
+    } else if (backlog.beads_available) {
+      chips.push('<span class="fleet-chip"><span class="fleet-chip-k">Projected Backlog ETA</span>'
+        + '<span class="fleet-chip-v">' + esc("0 open beads") + "</span></span>");
+    }
+
+    if (paceData.effective_low_spend === true) {
+      chips.push('<span class="fleet-chip"><span class="fleet-chip-dot tone-amber"></span>'
+        + '<span class="fleet-chip-k">Low-Spend</span></span>');
+    }
+
+    return '<div class="fleet-strip-metrics">' + chips.join("") + "</div>" + fleetStripButtonHtml();
+  }
+
+  function fleetSlotMeterHtml(active, cap, online) {
+    const parts = [];
+    const safeActive = Math.max(0, Math.round(fleetSafeNum(active, 0)));
+    const safeCap = Math.max(0, Math.round(fleetSafeNum(cap, FLEET_SAFE_BASALT_CAP)));
+    const shown = Math.max(FLEET_SAFE_BASALT_CAP, safeCap, safeActive);
+    for (let i = 0; i < shown; i++) {
+      let cls = "fleet-slot-seg";
+      if (!online) cls += " is-offline";
+      else if (i < safeActive && (i >= FLEET_SAFE_BASALT_CAP || i >= safeCap)) cls += " is-overflow";
+      else if (i < safeActive) cls += " is-filled";
+      else if (i < safeCap) cls += " is-free";
+      else cls += " is-overflow";
+      parts.push('<span class="' + cls + '"></span>');
+    }
+    return '<div class="fleet-slot-meter">' + parts.join("") + "</div>";
+  }
+
+  function renderUsageFleetPanelHtml(snapshot, pace, opts) {
+    const snap = (snapshot && typeof snapshot === "object") ? snapshot : null;
+    if (!snap || snap.ok === false) {
+      return '<div class="fleet-empty-state">Fleet capacity telemetry is unavailable right now. '
+        + 'Use <strong>Simulate / What-If</strong> to model Pup concurrency and Epic pacing offline.</div>';
+    }
+
+    const paceData = (pace && typeof pace === "object") ? pace : (snap.pace && typeof snap.pace === "object" ? snap.pace : {});
+    const workers = (snap.workers && typeof snap.workers === "object") ? snap.workers : {};
+    const quota = (snap.quota && typeof snap.quota === "object") ? snap.quota : {};
+    const seats = (snap.seats && typeof snap.seats === "object") ? snap.seats : {};
+
+    const activeBasalt = Math.max(0, Math.round(fleetSafeNum(workers.active_basalt_pups, 0)));
+    const basaltCap = Math.max(0, Math.round(fleetSafeNum(workers.basalt_slot_cap, FLEET_SAFE_BASALT_CAP)));
+    const basaltOnline = workers.basalt_online !== false;
+    const kvThrash = workers.kv_thrash_risk === true || activeBasalt > FLEET_SAFE_BASALT_CAP || activeBasalt > basaltCap;
+    const activeSpill = Math.max(0, Math.round(fleetSafeNum(workers.active_spillover_pups, 0)));
+    const spillPups = Math.max(0, Math.round(fleetSafeNum(workers.spillover_pups, 0)));
+    const queuedPups = Math.max(0, Math.round(fleetSafeNum(workers.queued_pups, 0)));
+    const spillModel = fleetSafeStr(workers.spillover_model).trim() || FLEET_DEFAULT_SPILLOVER_MODEL;
+    const spillChain = Array.isArray(workers.spillover_chain) && workers.spillover_chain.length
+      ? workers.spillover_chain.filter(function (m) { return fleetSafeStr(m).trim(); })
+      : ["qwen4", "deepseek", "glm"];
+
+    // --- Subcard 1: local-Basalt concurrency -------------------------------------
+    const onlineBadge = basaltOnline
+      ? '<span class="fleet-status-pill tone-green">online</span>'
+      : '<span class="fleet-status-pill tone-red">offline</span>';
+    const slotHead = '<div class="fleet-subcard-head">'
+      + '<span class="fleet-subcard-title">RTX 5090 Slot 2 · Local-Basalt Concurrency</span>'
+      + '<span class="fleet-status-pill tone-' + (kvThrash ? "red" : "green") + '">'
+      + esc(activeBasalt + " / " + basaltCap + " slots") + "</span>"
+      + onlineBadge
+      + "</div>";
+
+    const sub1 = [];
+    sub1.push(slotHead);
+    sub1.push(fleetSlotMeterHtml(activeBasalt, basaltCap, basaltOnline));
+    sub1.push('<div class="fleet-slot-meta"><span>' + esc("safe cap " + FLEET_SAFE_BASALT_CAP) + "</span>"
+      + '<span>' + esc("spillover model " + spillModel) + "</span>"
+      + '<span>' + esc("live spillover " + Math.max(activeSpill, spillPups)) + "</span>"
+      + (queuedPups > 0 ? "<span>" + esc("queued " + queuedPups) + "</span>" : "")
+      + "</div>");
+
+    const spillCls = kvThrash ? "fleet-spillover-banner sev-critical" : "fleet-spillover-banner";
+    const spillMsg = kvThrash
+      ? "KV thrash risk: " + activeBasalt + " live Basalt Pups against a cap of " + basaltCap
+        + " (safe " + FLEET_SAFE_BASALT_CAP + "). Overflow should ride OpenRouter " + spillModel + "."
+      : "Pup #" + (FLEET_SAFE_BASALT_CAP + 1) + "+ spills from the local Basalt slots to OpenRouter "
+        + spillModel + ". Live spillover: " + Math.max(activeSpill, spillPups)
+        + (queuedPups > 0 ? " (" + queuedPups + " queued — spillover disabled)" : "") + ".";
+    sub1.push('<div class="' + spillCls + '">' + esc(spillMsg) + "</div>");
+    sub1.push('<div class="fleet-chain-pills">' + spillChain.map(function (m, i) {
+      return '<span class="fleet-chain-pill' + (i === 0 ? " is-active" : "") + '">' + esc(fleetSafeStr(m)) + "</span>";
+    }).join("") + "</div>");
+
+    const subcard1 = '<div class="fleet-subcard">' + sub1.join("") + "</div>";
+
+    // --- Subcard 2: Epic & initiative pacing -------------------------------------
+    const sub2 = [];
+    sub2.push('<div class="fleet-subcard-head">'
+      + '<span class="fleet-subcard-title">Epic &amp; Initiative Pacing Projections</span>'
+      + '<span class="fleet-status-pill tone-muted">'
+      + esc(Math.max(0, Math.round(fleetSafeNum(seats.active_pups, 0))) + " streams") + "</span></div>");
+
+    const epics = collectFleetOpenEpics(snap);
+    if (epics.length) {
+      const effStreams = Math.max(1, Math.round(fleetSafeNum(seats.active_pups, 0)));
+      sub2.push('<div class="fleet-epic-list">' + epics.map(function (ep) {
+        const eta = formatFleetDuration((ep.open_children * 0.65) / effStreams);
+        return '<div class="fleet-epic-row"><div class="fleet-epic-main">'
+          + '<span class="fleet-epic-title">' + esc(ep.title || ep.id) + "</span>"
+          + '<span class="fleet-epic-meta">' + esc(ep.id + " · " + ep.open_children + "/" + ep.total_children + " open · ETA " + eta) + "</span>"
+          + "</div>"
+          + '<button class="fleet-epic-sim-btn" type="button" data-open-fleet-whatif="usage-epic"'
+          + ' data-epic-id="' + esc(ep.id) + '" data-project-id="' + esc(ep.project_id) + '">Simulate</button>'
+          + "</div>";
+      }).join("") + "</div>");
+    } else {
+      sub2.push('<div class="fleet-empty-state">No open Epics in active projects — use Simulate / What-If for custom backlog sizing.</div>');
+    }
+
+    const packs = Array.isArray(paceData.packs) ? paceData.packs : [];
+    if (packs.length) {
+      sub2.push('<div class="fleet-pack-runway-list">' + packs.map(function (p) {
+        if (!p || typeof p !== "object") return "";
+        const meta = fleetPaceMeta(p.pace_status);
+        const used = fleetSafeNum(p.used_pct, 0);
+        const burn = fleetSafeNum(p.burn_rate_pct_per_day, 0);
+        const d100 = fleetSafeNum(p.days_to_100pct, NaN);
+        const dReset = fleetSafeNum(p.days_to_reset, NaN);
+        const runway = isFinite(d100) ? d100.toFixed(1) + "d to 100%" : "runway n/a";
+        const reset = isFinite(dReset) ? dReset.toFixed(1) + "d reset" : "no reset window";
+        const rec = Math.round(fleetSafeNum(p.recommended_beta_cap, 0));
+        const cons = Math.round(fleetSafeNum(p.conservative_beta_cap, 0));
+        return '<div class="fleet-pack-runway-row"><span>' + esc(fleetSafeStr(p.pack_name || p.pack_id)) + "</span>"
+          + "<span>" + esc(used.toFixed(1) + "% · " + burn.toFixed(2) + "%/d") + "</span>"
+          + "<span>" + esc(runway + " vs " + reset) + "</span>"
+          + "<span>" + esc("rec " + rec + " / cons " + cons) + "</span>"
+          + '<span class="fleet-pace-pill tone-' + meta.tone + '">' + esc(meta.label) + "</span></div>";
+      }).join("") + "</div>");
+    }
+
+    const warnByCode = {};
+    const snapWarnings = Array.isArray(snap.warnings) ? snap.warnings : [];
+    const paceWarnings = Array.isArray(paceData.warnings) ? paceData.warnings : [];
+    let warnFallbackIdx = 0;
+    for (const w of snapWarnings.concat(paceWarnings)) {
+      if (!w || typeof w !== "object") continue;
+      const msg = fleetSafeStr(w.message).trim();
+      const code = fleetSafeStr(w.code).trim();
+      const key = code || (msg ? ("__msg_" + msg) : ("__idx_" + (++warnFallbackIdx)));
+      if (warnByCode[key]) continue;
+      warnByCode[key] = w;
+    }
+    const warnList = Object.keys(warnByCode).map(function (k) { return warnByCode[k]; });
+    if (warnList.length) {
+      sub2.push('<div class="fleet-warning-list">' + warnList.map(function (w) {
+        const sev = fleetSafeStr(w.severity).toLowerCase();
+        const cls = sev === "critical" ? " sev-critical" : (sev === "warn" ? " sev-warn" : " sev-info");
+        return '<div class="fleet-warning-item' + cls + '">' + esc(fleetSafeStr(w.message)) + "</div>";
+      }).join("") + "</div>");
+    }
+
+    if (paceData.failover_recommended === true && paceData.recommended_failover_pack) {
+      const fp = paceData.recommended_failover_pack;
+      sub2.push('<div class="fleet-warning-item sev-warn">'
+        + esc("Failover recommended: move to '" + fleetSafeStr(fp.name || fp.id) + "'.") + "</div>");
+    }
+
+    const subcard2 = '<div class="fleet-subcard">' + sub2.join("") + "</div>";
+    return '<div class="fleet-usage-grid">' + subcard1 + subcard2 + "</div>";
+  }
+
+  function fleetKpiBox(label, beforeAfter, delta, deltaTone) {
+    return '<div class="fleet-kpi-box"><span class="fleet-kpi-label">' + esc(label) + "</span>"
+      + '<span class="fleet-kpi-before-after">' + esc(beforeAfter) + "</span>"
+      + (delta ? '<span class="fleet-kpi-delta tone-' + (deltaTone || "muted") + '">' + esc(delta) + "</span>" : "")
+      + "</div>";
+  }
+
+  function renderWhatIfPass1Html(sim, baselineSim, formState) {
+    const s = (sim && typeof sim === "object") ? sim : null;
+    if (!s) {
+      return '<div class="fleet-empty-state">Simulating…</div>';
+    }
+    if (s.ok === false || s.error) {
+      return '<div class="fleet-warning-item sev-critical">'
+        + esc("Simulation failed: " + fleetSafeStr(s.error || "unknown error")) + "</div>";
+    }
+
+    const p1 = (s.pass1_capacity && typeof s.pass1_capacity === "object") ? s.pass1_capacity : {};
+    const p2 = (s.pass2_quota_runway && typeof s.pass2_quota_runway === "object") ? s.pass2_quota_runway : {};
+    const ws = (p1.worker_split && typeof p1.worker_split === "object") ? p1.worker_split : {};
+    const base = (baselineSim && typeof baselineSim === "object") ? baselineSim : null;
+    const bp1 = (base && base.pass1_capacity && typeof base.pass1_capacity === "object") ? base.pass1_capacity : null;
+    const bp2 = (base && base.pass2_quota_runway && typeof base.pass2_quota_runway === "object") ? base.pass2_quota_runway : null;
+
+    const out = [];
+
+    // --- KPI comparison grid ------------------------------------------------------
+    const simEta = p1.stalled ? "Stalled" : formatFleetDuration(p1.estimated_clear_hours);
+    const baseEta = bp1 ? (bp1.stalled ? "Stalled" : formatFleetDuration(bp1.estimated_clear_hours)) : "—";
+    const bph = fleetSafeNum(p1.beads_per_hour, 0);
+    const baseBph = bp1 ? fleetSafeNum(bp1.beads_per_hour, 0) : NaN;
+    let etaDelta = "";
+    let etaTone = "muted";
+    if (isFinite(baseBph) && isFinite(bph) && baseBph > 0 && bph > 0 && !p1.stalled && !(bp1 && bp1.stalled)) {
+      if (bph > baseBph) { etaDelta = "faster"; etaTone = "green"; }
+      else if (bph < baseBph) { etaDelta = "slower"; etaTone = "red"; }
+      else { etaDelta = "unchanged"; }
+    }
+
+    const curBurn = fleetSafeNum(p2.current_burn_rate_pct_per_day, 0);
+    const projBurn = fleetSafeNum(p2.projected_burn_pct_per_day, 0);
+    const clearDelta = fleetSafeNum(p2.projected_clear_quota_delta_pct, 0);
+    const horizonDelta = fleetSafeNum(p2.projected_horizon_quota_delta_pct, 0);
+    const burnDelta = projBurn - curBurn;
+    const burnTone = burnDelta > 0.01 ? "red" : (burnDelta < -0.01 ? "green" : "muted");
+
+    const safetyStatus = fleetSafeStr(p2.projected_pace_status || p2.pace_status);
+    const safetyMeta = fleetPaceMeta(safetyStatus);
+    const safety100 = fleetSafeNum(p2.projected_days_to_100pct, NaN);
+    const safetyReset = fleetSafeNum(p2.days_to_reset, NaN);
+    const safetyText = safetyMeta.label
+      + (isFinite(safety100) ? " · " + safety100.toFixed(1) + "d to 100%" : "")
+      + (isFinite(safetyReset) ? " vs " + safetyReset.toFixed(1) + "d reset" : "");
+
+    const spillUsd = fleetSafeNum(p1.estimated_spillover_usd, 0);
+    const spillBeads = fleetSafeNum(p1.spillover_beads, 0);
+
+    out.push('<div class="fleet-kpi-compare-grid">'
+      + fleetKpiBox("Projected ETA", baseEta + " → " + simEta,
+        bph.toFixed(2) + " beads/h" + (etaDelta ? " · " + etaDelta : ""), etaTone)
+      + fleetKpiBox("Quota Impact", curBurn.toFixed(2) + "%/d → " + projBurn.toFixed(2) + "%/d",
+        "+" + clearDelta.toFixed(2) + "% batch · +" + horizonDelta.toFixed(2) + "% 24h", burnTone)
+      + fleetKpiBox("Reset-Window Safety", safetyText, safetyMeta.label, safetyMeta.tone)
+      + fleetKpiBox("OpenRouter Spillover Cost", "$0.00 local Basalt · " + formatFleetUsd(spillUsd),
+        spillBeads.toFixed(1) + " beads on " + fleetSafeStr(ws.spillover_model || "qwen4"), spillUsd > 0 ? "amber" : "green")
+      + "</div>");
+
+    // --- Worker split bar ---------------------------------------------------------
+    const basaltP = Math.max(0, Math.round(fleetSafeNum(ws.basalt_pups, 0)));
+    const spillP = Math.max(0, Math.round(fleetSafeNum(ws.spillover_pups, 0)));
+    const queuedP = Math.max(0, Math.round(fleetSafeNum(ws.queued_pups, 0)));
+    const desired = Math.max(0, Math.round(fleetSafeNum(ws.desired_pups, basaltP + spillP + queuedP)));
+    const total = Math.max(1, desired);
+    const pct = function (n) { return ((n / total) * 100).toFixed(2) + "%"; };
+    out.push('<div class="fleet-split-bar">'
+      + '<div class="fleet-split-seg-basalt" style="width:' + pct(basaltP) + '"></div>'
+      + '<div class="fleet-split-seg-spill" style="width:' + pct(spillP) + '"></div>'
+      + '<div class="fleet-split-seg-queued" style="width:' + pct(queuedP) + '"></div>'
+      + "</div>");
+    out.push('<div class="fleet-slot-meta"><span>' + esc("Basalt " + basaltP) + "</span>"
+      + "<span>" + esc("Spillover " + spillP) + "</span>"
+      + "<span>" + esc("Queued " + queuedP) + "</span>"
+      + "<span>" + esc("Desired " + desired) + "</span></div>");
+    if (spillP > 0 || desired > FLEET_SAFE_BASALT_CAP) {
+      out.push('<div class="fleet-spillover-banner">'
+        + esc("Pup #" + (FLEET_SAFE_BASALT_CAP + 1) + "+ rides OpenRouter "
+          + fleetSafeStr(ws.spillover_model || "qwen4") + " (+" + spillP + " spillover).")
+        + "</div>");
+    }
+
+    // --- Warnings & bottlenecks ---------------------------------------------------
+    const warns = Array.isArray(s.warnings) ? s.warnings : [];
+    const bots = Array.isArray(s.bottlenecks) ? s.bottlenecks : [];
+    if (warns.length || bots.length) {
+      const items = warns.map(function (w) {
+        const sev = fleetSafeStr(w && w.severity).toLowerCase();
+        const cls = sev === "critical" ? " sev-critical" : (sev === "warn" ? " sev-warn" : " sev-info");
+        return '<div class="fleet-warning-item' + cls + '">' + esc(fleetSafeStr(w && w.message)) + "</div>";
+      }).concat(bots.map(function (b) {
+        return '<div class="fleet-warning-item sev-info">' + esc(fleetSafeStr(b && b.message)) + "</div>";
+      }));
+      out.push('<div class="fleet-warning-list">' + items.join("") + "</div>");
+    }
+
+    // --- Recommended mix ----------------------------------------------------------
+    const rec = (s.recommended_settings && typeof s.recommended_settings === "object") ? s.recommended_settings : null;
+    if (rec) {
+      out.push('<div class="fleet-rec-mix-card">'
+        + '<span class="fleet-kpi-label">Recommended Mix</span>'
+        + '<div class="fleet-quote-metrics">'
+        + '<span class="fleet-chip"><span class="fleet-chip-k">Basalt cap</span><span class="fleet-chip-v">' + esc(fleetSafeNum(rec.basalt_cap, FLEET_SAFE_BASALT_CAP)) + "</span></span>"
+        + '<span class="fleet-chip"><span class="fleet-chip-k">Betas</span><span class="fleet-chip-v">' + esc(fleetSafeNum(rec.beta_count, 0)) + "</span></span>"
+        + '<span class="fleet-chip"><span class="fleet-chip-k">Spillover</span><span class="fleet-chip-v">' + esc((rec.allow_openrouter_spillover !== false ? "on " : "off ") + fleetSafeStr(rec.spillover_model || "qwen4")) + "</span></span>"
+        + '<span class="fleet-chip"><span class="fleet-chip-k">Off-peak</span><span class="fleet-chip-v">' + esc(rec.off_peak ? "yes" : "no") + "</span></span>"
+        + "</div>"
+        + (rec.rationale ? '<div class="fleet-quote-rationale">' + esc(fleetSafeStr(rec.rationale)) + "</div>" : "")
+        + "</div>");
+    }
+
+    if (s.summary) {
+      out.push('<div class="fleet-quote-rationale">' + esc(fleetSafeStr(s.summary)) + "</div>");
+    }
+
+    return out.join("");
+  }
+
+  function renderWhatIfPass2Html(quote, policyResp, sim) {
+    const out = [];
+    out.push('<div class="fleet-quote-copy-row">'
+      + '<span class="fleet-safety-badge tone-muted">Read-Only Quote Preview</span></div>');
+
+    const q = (quote && typeof quote === "object") ? quote : null;
+    if (q && q.ok !== false && !q.error) {
+      const action = fleetSafeStr(q.recommended_action).toLowerCase();
+      const actCls = action === "dispatch" ? "act-dispatch" : (action === "off_peak" ? "act-off-peak" : "act-queue");
+      const actLabel = action === "dispatch" ? "Dispatch Now" : (action === "off_peak" ? "Schedule Off-Peak" : "Queue");
+      out.push('<div class="fleet-quote-metrics">'
+        + '<span class="fleet-quote-action-pill ' + actCls + '">' + esc(actLabel) + "</span></div>");
+
+      if (q.rationale) {
+        out.push('<div class="fleet-quote-rationale">' + esc(fleetSafeStr(q.rationale)) + "</div>");
+      }
+
+      out.push('<div class="fleet-quote-metrics">'
+        + '<span class="fleet-chip"><span class="fleet-chip-k">Work Size</span><span class="fleet-chip-v">' + esc(fleetSafeStr(q.work_size)) + "</span></span>"
+        + '<span class="fleet-chip"><span class="fleet-chip-k">Beads</span><span class="fleet-chip-v">' + esc(fleetSafeNum(q.bead_count, 0)) + "</span></span>"
+        + '<span class="fleet-chip"><span class="fleet-chip-k">Est. Pups</span><span class="fleet-chip-v">' + esc(fleetSafeNum(q.est_pups, 0)) + "</span></span>"
+        + '<span class="fleet-chip"><span class="fleet-chip-k">ETA</span><span class="fleet-chip-v">' + esc(formatFleetDuration(q.projected_eta_hours)) + "</span></span>"
+        + '<span class="fleet-chip"><span class="fleet-chip-k">Spillover Cost</span><span class="fleet-chip-v">' + esc(formatFleetUsd(q.projected_cost_usd)) + "</span></span>"
+        + '<span class="fleet-chip"><span class="fleet-chip-k">Quota Delta</span><span class="fleet-chip-v">' + esc("+" + fleetSafeNum(q.projected_quota_delta_pct, 0).toFixed(2) + "%") + "</span></span>"
+        + "</div>");
+
+      const guards = Array.isArray(q.guardrails_triggered) ? q.guardrails_triggered : [];
+      if (guards.length) {
+        out.push('<div class="fleet-warning-list">' + guards.map(function (g) {
+          const sev = fleetSafeStr(g && g.severity).toLowerCase();
+          const cls = sev === "critical" ? " sev-critical" : (sev === "warn" ? " sev-warn" : " sev-info");
+          return '<div class="fleet-warning-item' + cls + '">'
+            + esc(fleetSafeStr(g && g.code) + ": " + fleetSafeStr(g && g.message)) + "</div>";
+        }).join("") + "</div>");
+      }
+
+      const s = (sim && typeof sim === "object") ? sim : null;
+      const rec = (s && s.recommended_settings && typeof s.recommended_settings === "object") ? s.recommended_settings : null;
+      if (rec) {
+        out.push('<div class="fleet-rec-mix-card">'
+          + '<span class="fleet-kpi-label">Recommended Mix</span>'
+          + '<div class="fleet-quote-metrics">'
+          + '<span class="fleet-chip"><span class="fleet-chip-k">Basalt cap</span><span class="fleet-chip-v">' + esc(fleetSafeNum(rec.basalt_cap, FLEET_SAFE_BASALT_CAP)) + "</span></span>"
+          + '<span class="fleet-chip"><span class="fleet-chip-k">Betas</span><span class="fleet-chip-v">' + esc(fleetSafeNum(rec.beta_count, 0)) + "</span></span>"
+          + '<span class="fleet-chip"><span class="fleet-chip-k">Spillover</span><span class="fleet-chip-v">' + esc(fleetSafeStr(rec.spillover_model || "qwen4")) + "</span></span>"
+          + "</div>"
+          + (rec.rationale ? '<div class="fleet-quote-rationale">' + esc(fleetSafeStr(rec.rationale)) + "</div>" : "")
+          + "</div>");
+      }
+
+      let jsonText = "";
+      try { jsonText = JSON.stringify(q, null, 2); } catch (_) { jsonText = "{}"; }
+      out.push('<div class="fleet-quote-copy-row">'
+        + '<button type="button" class="btn-ghost" data-fleet-copy-quote="summary">Copy Summary</button>'
+        + '<button type="button" class="btn-ghost" data-fleet-copy-quote="json">Copy Quote JSON</button>'
+        + '<span class="fleet-copy-feedback" id="fleetQuoteCopyFeedback"></span></div>');
+      out.push('<details class="fleet-quote-details"><summary>Inspect Structured Quote JSON</summary>'
+        + '<pre class="fleet-quote-json-pre"><code>' + esc(jsonText) + "</code></pre></details>");
+    } else if (q) {
+      out.push('<div class="fleet-warning-item sev-warn">'
+        + esc("Quote unavailable: " + fleetSafeStr(q.error || "unknown error")) + "</div>");
+    } else {
+      out.push('<div class="fleet-empty-state">Loading quote preview…</div>');
+    }
+
+    // --- Policy inspection --------------------------------------------------------
+    const pol = (policyResp && typeof policyResp === "object") ? (policyResp.policy && typeof policyResp.policy === "object" ? policyResp.policy : policyResp) : null;
+    if (pol) {
+      let chain = pol.spillover_chain;
+      if (Array.isArray(chain)) chain = chain.map(function (m) { return fleetSafeStr(m); }).join(" → ");
+      else chain = fleetSafeStr(chain);
+      const rows = [
+        ["basalt_pup_cap", fleetSafeNum(pol.basalt_pup_cap, FLEET_SAFE_BASALT_CAP) + " (safe " + FLEET_SAFE_BASALT_CAP + ")"],
+        ["allow_openrouter_spillover", pol.allow_openrouter_spillover !== false ? "true" : "false"],
+        ["spillover_model", fleetSafeStr(pol.spillover_model || FLEET_DEFAULT_SPILLOVER_MODEL)],
+        ["spillover_chain", chain || "—"],
+        ["target_beta_cap", fleetSafeNum(pol.target_beta_cap, 0)],
+        ["max_total_seats", fleetSafeNum(pol.max_total_seats, 0)],
+        ["max_pups_per_beta", fleetSafeNum(pol.max_pups_per_beta, 0)],
+        ["off_peak_discount_factor", fleetSafeNum(pol.off_peak_discount_factor, 0)],
+        ["tight_headroom_ratio", fleetSafeNum(pol.tight_headroom_ratio, 0)],
+      ];
+      out.push('<div class="fleet-kpi-label">Read-Only Policy Inspection</div>'
+        + '<div class="fleet-policy-grid">' + rows.map(function (r) {
+        return '<div class="fleet-policy-row"><span class="fleet-policy-k">' + esc(r[0]) + "</span>"
+          + '<span class="fleet-policy-v">' + esc(r[1]) + "</span></div>";
+      }).join("") + "</div>");
+    }
+
+    return out.join("");
+  }
+
+  function formatFleetQuoteSummaryText(quote, sim, formState) {
+    const q = (quote && typeof quote === "object") ? quote : {};
+    const s = (sim && typeof sim === "object") ? sim : {};
+    const rec = (s.recommended_settings && typeof s.recommended_settings === "object") ? s.recommended_settings : {};
+    const lines = [];
+    lines.push("WolfeDen Fleet Dispatch Quote (read-only preview)");
+    lines.push("Action: " + (fleetSafeStr(q.recommended_action) || "n/a"));
+    lines.push("Work size: " + (fleetSafeStr(q.work_size) || "n/a"));
+    lines.push("Beads: " + fleetSafeNum(q.bead_count, 0));
+    lines.push("Estimated Pups: " + fleetSafeNum(q.est_pups, 0));
+    lines.push("ETA: " + formatFleetDuration(q.projected_eta_hours));
+    lines.push("Spillover cost: " + formatFleetUsd(q.projected_cost_usd));
+    lines.push("Quota delta: +" + fleetSafeNum(q.projected_quota_delta_pct, 0).toFixed(2) + "%");
+    const guards = Array.isArray(q.guardrails_triggered) ? q.guardrails_triggered : [];
+    if (guards.length) {
+      lines.push("Guardrails:");
+      for (const g of guards) {
+        lines.push("  - [" + fleetSafeStr(g && g.severity) + "] " + fleetSafeStr(g && g.code) + ": " + fleetSafeStr(g && g.message));
+      }
+    } else {
+      lines.push("Guardrails: none triggered");
+    }
+    if (rec && Object.keys(rec).length) {
+      lines.push("Recommended mix: basalt_cap=" + fleetSafeNum(rec.basalt_cap, FLEET_SAFE_BASALT_CAP)
+        + ", betas=" + fleetSafeNum(rec.beta_count, 0)
+        + ", spillover=" + fleetSafeStr(rec.spillover_model || "qwen4")
+        + ", off_peak=" + (rec.off_peak ? "yes" : "no"));
+    }
+    lines.push("Note: read-only preview — no live settings or jobs were modified.");
+    return lines.join("\n");
+  }
+
+  function createFleetWhatIfController(deps) {
+    const d = (deps && typeof deps === "object") ? deps : {};
+    const fetchImpl = typeof d.fetchImpl === "function" ? d.fetchImpl : null;
+    const scheduleTimer = typeof d.scheduleTimer === "function" ? d.scheduleTimer : setTimeout;
+    const clearTimer = typeof d.clearTimer === "function" ? d.clearTimer : clearTimeout;
+    const debounceMs = isFinite(fleetSafeNum(d.debounceMs, 180)) ? fleetSafeNum(d.debounceMs, 180) : 180;
+    const onStateChange = typeof d.onStateChange === "function" ? d.onStateChange : function () {};
+
+    const st = {
+      open: false,
+      source: "manual",
+      contextLabel: "Live Fleet",
+      form: {},
+      spillover: computeFleetSpilloverState(0, FLEET_SAFE_BASALT_CAP, true, true, FLEET_DEFAULT_SPILLOVER_MODEL),
+      snapshot: null,
+      pace: null,
+      policy: null,
+      sim: null,
+      baselineSim: null,
+      quote: null,
+      loading: false,
+      error: "",
+      simSeq: 0,
+      quoteSeq: 0,
+      timer: null,
+    };
+
+    function notify() { try { onStateChange(st); } catch (_) {} }
+
+    function getState() { return st; }
+
+    function _num(v, fb) { return fleetSafeNum(v, fb); }
+
+    function _recomputeSpillover() {
+      st.spillover = computeFleetSpilloverState(
+        st.form.total_pups, st.form.basalt_cap,
+        st.form.allow_openrouter_spillover, st.form.basalt_online !== false,
+        st.form.spillover_model
+      );
+    }
+
+    async function _getJson(url) {
+      if (!fetchImpl) return null;
+      try {
+        const res = await fetchImpl(url, { method: "GET", cache: "no-store" });
+        if (!res || !res.ok) return null;
+        return await res.json();
+      } catch (_) {
+        return null;
+      }
+    }
+
+    async function _postJson(url, body) {
+      if (!fetchImpl) return null;
+      try {
+        const res = await fetchImpl(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        if (!res || !res.ok) {
+          let errText = "request failed";
+          try { const e = await res.json(); errText = fleetSafeStr(e && e.error) || errText; } catch (_) {}
+          return { ok: false, error: errText };
+        }
+        return await res.json();
+      } catch (e) {
+        return { ok: false, error: fleetSafeStr(e && e.message) || "network error" };
+      }
+    }
+
+    async function openDrawer(opts) {
+      const o = (opts && typeof opts === "object") ? opts : {};
+      st.open = true;
+      st.source = fleetSafeStr(o.source) || "manual";
+      st.loading = true;
+      st.error = "";
+      notify();
+
+      const snap = (o.snapshot && typeof o.snapshot === "object") ? o.snapshot : null;
+      const projectId = fleetSafeStr(o.projectId).trim();
+      const snapUrl = "/api/fleet/snapshot" + (projectId ? "?project_id=" + encodeURIComponent(projectId) : "");
+      const fetched = snap ? null : await _getJson(snapUrl);
+      st.snapshot = snap || fetched;
+
+      st.pace = (st.snapshot && st.snapshot.pace && typeof st.snapshot.pace === "object")
+        ? st.snapshot.pace : await _getJson("/api/fleet/pace");
+
+      if (!st.policy) {
+        const pol = await _getJson("/api/fleet/policy");
+        st.policy = (pol && typeof pol === "object") ? (pol.policy && typeof pol.policy === "object" ? pol.policy : pol) : {};
+      }
+
+      const pol = st.policy || {};
+      const paceD = st.pace || {};
+      const s = st.snapshot || {};
+      const seats = (s.seats && typeof s.seats === "object") ? s.seats : {};
+      const quota = (s.quota && typeof s.quota === "object") ? s.quota : {};
+      const backlog = (s.backlog && typeof s.backlog === "object") ? s.backlog : {};
+      const epics = collectFleetOpenEpics(s);
+
+      const activeBetas = Math.round(_num(seats.active_betas, 0));
+      const activePups = Math.round(_num(seats.active_pups, 0));
+      const betaCount = activeBetas > 0 ? activeBetas : Math.round(_num(pol.target_beta_cap, 3));
+      let totalPups = activePups > 0 ? activePups : Math.min(4, betaCount * 2);
+
+      const epicId = fleetSafeStr(o.epicId).trim();
+      let beadCount;
+      let workSize;
+      if (epicId) {
+        const found = epics.find(function (e) { return e.id === epicId; });
+        beadCount = found ? found.open_children : Math.max(1, Math.round(_num(backlog.open, 0)));
+        workSize = "epic";
+      } else {
+        beadCount = Math.max(0, Math.round(_num(backlog.open, 0) + _num(backlog.in_progress, 0)));
+        if (!beadCount) beadCount = 6;
+        workSize = beadCount >= 10 ? "initiative" : beadCount >= 5 ? "epic" : beadCount >= 2 ? "feature" : "task";
+      }
+
+      const workers = (s.workers && typeof s.workers === "object") ? s.workers : {};
+      const basaltOnline = typeof workers.basalt_online === "boolean" ? workers.basalt_online : true;
+
+      st.form = {
+        pack_id: fleetSafeStr(o.packId).trim() || fleetSafeStr(quota.pack_id).trim() || fleetSafeStr(paceD.active_pack_id).trim() || "",
+        project_id: projectId || fleetSafeStr(o.projectId).trim() || "",
+        target_epic_id: epicId,
+        beta_count: betaCount,
+        total_pups: totalPups,
+        basalt_cap: Math.round(_num(pol.basalt_pup_cap, FLEET_SAFE_BASALT_CAP)),
+        allow_openrouter_spillover: pol.allow_openrouter_spillover !== false,
+        spillover_model: fleetSafeStr(pol.spillover_model).trim() || FLEET_DEFAULT_SPILLOVER_MODEL,
+        basalt_online: basaltOnline,
+        off_peak: false,
+        bead_count: beadCount,
+        work_size: workSize,
+        priority: 2,
+        off_peak_eligible: true,
+      };
+      _recomputeSpillover();
+
+      const packLabel = fleetSafeStr(st.form.pack_id) || "live fleet";
+      st.contextLabel = epicId
+        ? "Epic " + epicId
+        : (st.form.project_id ? "Project " + st.form.project_id : packLabel);
+
+      notify();
+
+      await runSimulate();
+      await runQuote();
+      notify();
+      return st;
+    }
+
+    function closeDrawer() {
+      if (st.timer) { try { clearTimer(st.timer); } catch (_) {} st.timer = null; }
+      st.open = false;
+      notify();
+    }
+
+    function updateForm(patch, opts) {
+      const p = (patch && typeof patch === "object") ? patch : {};
+      for (const k of Object.keys(p)) st.form[k] = p[k];
+      _recomputeSpillover();
+      notify();
+      const o = (opts && typeof opts === "object") ? opts : {};
+      if (o.immediate) {
+        if (st.timer) { try { clearTimer(st.timer); } catch (_) {} st.timer = null; }
+        runSimulate().then(function () { return runQuote(); });
+      } else {
+        if (st.timer) { try { clearTimer(st.timer); } catch (_) {} }
+        st.timer = scheduleTimer(function () {
+          st.timer = null;
+          runSimulate().then(function () { return runQuote(); });
+        }, debounceMs);
+      }
+      return st;
+    }
+
+    async function runSimulate() {
+      const mySeq = ++st.simSeq;
+      st.loading = true;
+      notify();
+
+      const payload = buildFleetSimulatePayload(st.form);
+      const baselineForm = Object.assign({}, st.form, {
+        beta_count: Math.round(_num(st.snapshot && st.snapshot.seats && st.snapshot.seats.active_betas, st.form.beta_count)),
+        total_pups: Math.round(_num(st.snapshot && st.snapshot.seats && st.snapshot.seats.active_pups, st.form.total_pups)),
+        basalt_cap: Math.round(_num(st.snapshot && st.snapshot.workers && st.snapshot.workers.basalt_slot_cap, st.form.basalt_cap)),
+        off_peak: false,
+      });
+
+      const [sim, baseline] = await Promise.all([
+        _postJson("/api/fleet/simulate", payload),
+        _postJson("/api/fleet/simulate", buildFleetSimulatePayload(baselineForm)),
+      ]);
+
+      if (mySeq !== st.simSeq) return st.sim;
+
+      st.loading = false;
+      st.sim = sim;
+      st.baselineSim = baseline;
+      st.error = (sim && sim.ok === false) ? fleetSafeStr(sim.error) : "";
+      notify();
+      return st.sim;
+    }
+
+    async function runQuote() {
+      const mySeq = ++st.quoteSeq;
+      const payload = buildFleetQuotePayload({
+        work_size: st.form.work_size,
+        bead_count: st.form.bead_count,
+        est_pups: st.form.total_pups,
+        priority: st.form.priority,
+        off_peak_eligible: st.form.off_peak_eligible,
+        target_project: st.form.project_id,
+        pack_id: st.form.pack_id,
+      });
+      const quote = await _postJson("/api/fleet/quote", payload);
+      if (mySeq !== st.quoteSeq) return st.quote;
+      st.quote = quote;
+      notify();
+      return st.quote;
+    }
+
+    function applyRecommendedToSim() {
+      const sim = st.sim;
+      const rec = (sim && sim.recommended_settings && typeof sim.recommended_settings === "object") ? sim.recommended_settings : null;
+      if (!rec) return st;
+      const patch = {};
+      if (isFinite(fleetSafeNum(rec.basalt_cap, NaN))) patch.basalt_cap = Math.round(fleetSafeNum(rec.basalt_cap, st.form.basalt_cap));
+      if (isFinite(fleetSafeNum(rec.beta_count, NaN))) patch.beta_count = Math.round(fleetSafeNum(rec.beta_count, st.form.beta_count));
+      if (typeof rec.allow_openrouter_spillover === "boolean") patch.allow_openrouter_spillover = rec.allow_openrouter_spillover;
+      const m = fleetSafeStr(rec.spillover_model).trim();
+      if (m) patch.spillover_model = m;
+      if (typeof rec.off_peak === "boolean") patch.off_peak = rec.off_peak;
+      return updateForm(patch, { immediate: true });
+    }
+
+    function resetToLive() {
+      return openDrawer({ source: st.source, packId: st.form.pack_id, projectId: st.form.project_id });
+    }
+
+    return {
+      getState: getState,
+      openDrawer: openDrawer,
+      closeDrawer: closeDrawer,
+      updateForm: updateForm,
+      runSimulate: runSimulate,
+      runQuote: runQuote,
+      applyRecommendedToSim: applyRecommendedToSim,
+      resetToLive: resetToLive,
+    };
+  }
+  // --- End Fleet Capacity Phase 2 UI helpers (wp-4yc.3) ---
+
+  // --- Browser wiring for Fleet Capacity Phase 2 UI (wp-4yc.3) ---
+  window._wolfedenFleetUiHelpers = {
+    FLEET_SAFE_BASALT_CAP: FLEET_SAFE_BASALT_CAP,
+    FLEET_DEFAULT_SPILLOVER_MODEL: FLEET_DEFAULT_SPILLOVER_MODEL,
+    fleetSafeStr: fleetSafeStr,
+    fleetSafeNum: fleetSafeNum,
+    formatFleetDuration: formatFleetDuration,
+    formatFleetUsd: formatFleetUsd,
+    fleetPaceMeta: fleetPaceMeta,
+    computeFleetSpilloverState: computeFleetSpilloverState,
+    buildFleetSimulatePayload: buildFleetSimulatePayload,
+    buildFleetQuotePayload: buildFleetQuotePayload,
+    collectFleetOpenEpics: collectFleetOpenEpics,
+    renderBeadsFleetStripHtml: renderBeadsFleetStripHtml,
+    renderUsageFleetPanelHtml: renderUsageFleetPanelHtml,
+    renderWhatIfPass1Html: renderWhatIfPass1Html,
+    renderWhatIfPass2Html: renderWhatIfPass2Html,
+    formatFleetQuoteSummaryText: formatFleetQuoteSummaryText,
+    createFleetWhatIfController: createFleetWhatIfController,
+  };
+
+  let fleetSnapshotCache = null;
+  let fleetSnapshotCacheProjectId = "";
+  let fleetPaceCache = null;
+  let fleetDrawerPrevFocus = null;
+
+  function fleetDrawerEl() { return document.getElementById("fleetWhatIfDrawer"); }
+
+  function setFleetDrawerOpen(isOpen) {
+    const drawer = fleetDrawerEl();
+    if (!drawer) return false;
+    const wasOpen = drawer.classList.contains("open");
+    if (isOpen) {
+      if (!wasOpen) {
+        try { fleetDrawerPrevFocus = document.activeElement; } catch (_) { fleetDrawerPrevFocus = null; }
+      }
+      drawer.classList.add("open");
+      drawer.setAttribute("aria-hidden", "false");
+      if (!wasOpen) {
+        const closeBtn = document.getElementById("fleetWhatIfCloseBtn");
+        if (closeBtn && typeof closeBtn.focus === "function") {
+          try { closeBtn.focus(); } catch (_) {}
+        }
+      }
+    } else {
+      drawer.classList.remove("open");
+      drawer.setAttribute("aria-hidden", "true");
+      if (wasOpen && fleetDrawerPrevFocus && typeof fleetDrawerPrevFocus.focus === "function") {
+        try { fleetDrawerPrevFocus.focus(); } catch (_) {}
+      }
+      if (wasOpen) fleetDrawerPrevFocus = null;
+    }
+    return true;
+  }
+
+  function syncFleetDrawerReadouts(state) {
+    const form = state.form || {};
+    const spill = state.spillover || {};
+
+    const betasRange = document.getElementById("fleetSimBetas");
+    const betasVal = document.getElementById("fleetSimBetasVal");
+    if (betasRange && String(betasRange.value) !== String(form.beta_count)) betasRange.value = String(form.beta_count);
+    if (betasVal) betasVal.textContent = String(form.beta_count);
+
+    const pupsRange = document.getElementById("fleetSimTotalPups");
+    const pupsVal = document.getElementById("fleetSimTotalPupsVal");
+    if (pupsRange && String(pupsRange.value) !== String(form.total_pups)) pupsRange.value = String(form.total_pups);
+    if (pupsVal) pupsVal.textContent = String(form.total_pups);
+
+    const capRange = document.getElementById("fleetSimBasaltCap");
+    const capVal = document.getElementById("fleetSimBasaltCapVal");
+    if (capRange && String(capRange.value) !== String(form.basalt_cap)) capRange.value = String(form.basalt_cap);
+    if (capVal) capVal.textContent = String(form.basalt_cap);
+
+    const spillBadge = document.getElementById("fleetSimSpilloverBadge");
+    if (spillBadge) {
+      const showSpill = spill.spilloverPups > 0 || spill.queuedPups > 0;
+      spillBadge.textContent = showSpill ? fleetSafeStr(spill.badgeText) : "";
+      spillBadge.style.display = showSpill ? "inline-flex" : "none";
+    }
+    const basaltWarn = document.getElementById("fleetSimBasaltWarn");
+    if (basaltWarn) {
+      basaltWarn.textContent = spill.kvThrashRisk
+        ? "KV thrash risk above safe cap " + FLEET_SAFE_BASALT_CAP : "";
+      basaltWarn.style.display = spill.kvThrashRisk ? "inline-flex" : "none";
+    }
+
+    const spToggle = document.getElementById("fleetSimSpilloverToggle");
+    if (spToggle) spToggle.checked = form.allow_openrouter_spillover !== false;
+    const spModel = document.getElementById("fleetSimSpilloverModel");
+    if (spModel && fleetSafeStr(form.spillover_model) && spModel.value !== form.spillover_model) {
+      const has = Array.prototype.some.call(spModel.options, function (o) { return o.value === form.spillover_model; });
+      if (has) spModel.value = form.spillover_model;
+    }
+    const offPeak = document.getElementById("fleetSimOffPeak");
+    if (offPeak) offPeak.checked = form.off_peak === true;
+
+    const beadCount = document.getElementById("fleetSimBeadCount");
+    if (beadCount && String(beadCount.value) !== String(form.bead_count)) beadCount.value = String(form.bead_count);
+
+    const epicSel = document.getElementById("fleetSimEpicSelect");
+    if (epicSel) {
+      const epics = collectFleetOpenEpics(state.snapshot);
+      const sig = epics.map(function (e) { return e.id; }).join("|");
+      if (epicSel.dataset.sig !== sig) {
+        epicSel.replaceChildren();
+        const first = document.createElement("option");
+        first.value = "";
+        first.textContent = "Active Backlog / Custom Beads";
+        epicSel.appendChild(first);
+        for (const e of epics) {
+          const opt = document.createElement("option");
+          opt.value = e.id;
+          opt.textContent = e.title ? (e.title + " (" + e.id + ")") : e.id;
+          epicSel.appendChild(opt);
+        }
+        epicSel.dataset.sig = sig;
+      }
+      if (fleetSafeStr(form.target_epic_id) && epicSel.value !== form.target_epic_id) epicSel.value = form.target_epic_id;
+      else if (!fleetSafeStr(form.target_epic_id)) epicSel.value = "";
+    }
+
+    const packSel = document.getElementById("fleetSimPack");
+    if (packSel) {
+      const packs = (state.pace && Array.isArray(state.pace.packs)) ? state.pace.packs : [];
+      const psig = packs.map(function (p) { return fleetSafeStr(p && p.pack_id); }).join("|");
+      if (packSel.dataset.sig !== psig) {
+        packSel.replaceChildren();
+        const optAny = document.createElement("option");
+        optAny.value = "";
+        optAny.textContent = "Active / live pack";
+        packSel.appendChild(optAny);
+        for (const p of packs) {
+          if (!p || typeof p !== "object") continue;
+          const opt = document.createElement("option");
+          opt.value = fleetSafeStr(p.pack_id);
+          opt.textContent = fleetSafeStr(p.pack_name || p.pack_id) + (p.is_active ? " (active)" : "");
+          packSel.appendChild(opt);
+        }
+        packSel.dataset.sig = psig;
+      }
+    }
+    if (packSel && fleetSafeStr(form.pack_id) && packSel.value !== form.pack_id) {
+      const hasPack = Array.prototype.some.call(packSel.options, function (o) { return o.value === form.pack_id; });
+      if (hasPack) packSel.value = form.pack_id;
+    }
+
+    const safetyBadge = document.getElementById("fleetWhatIfSafetyBadge");
+    if (safetyBadge) {
+      const sim = state.sim;
+      const p2 = (sim && sim.pass2_quota_runway) ? sim.pass2_quota_runway : null;
+      const meta = p2 ? fleetPaceMeta(p2.projected_pace_status) : { label: "not simulated", tone: "muted" };
+      safetyBadge.className = "fleet-safety-badge tone-" + meta.tone;
+      safetyBadge.textContent = state.loading ? "simulating…" : meta.label;
+    }
+
+    const ws = document.getElementById("fleetQuoteWorkSize");
+    if (ws && fleetSafeStr(form.work_size) && ws.value !== form.work_size) ws.value = form.work_size;
+    const pri = document.getElementById("fleetQuotePriority");
+    if (pri && String(pri.value) !== String(form.priority)) pri.value = String(form.priority);
+    const ope = document.getElementById("fleetQuoteOffPeakEligible");
+    if (ope) ope.checked = form.off_peak_eligible !== false;
+
+    const ctxPill = document.getElementById("fleetWhatIfContextPill");
+    if (ctxPill) ctxPill.textContent = fleetSafeStr(state.contextLabel) || "Live Fleet";
+
+    const pass1 = document.getElementById("fleetWhatIfPass1Results");
+    if (pass1) pass1.innerHTML = renderWhatIfPass1Html(state.sim, state.baselineSim, state.form);
+
+    const pass2 = document.getElementById("fleetWhatIfPass2Results");
+    if (pass2) pass2.innerHTML = renderWhatIfPass2Html(state.quote, state.policy, state.sim);
+  }
+
+  const fleetWhatIfCtrl = createFleetWhatIfController({
+    fetchImpl: function (url, init) { return window.fetch(url, init); },
+    debounceMs: 180,
+    onStateChange: function (state) {
+      if (!state) return;
+      setFleetDrawerOpen(state.open === true);
+      if (state.open) syncFleetDrawerReadouts(state);
+    },
+  });
+
+  window._openFleetWhatIfDrawer = function (opts) {
+    return fleetWhatIfCtrl.openDrawer(opts || {});
+  };
+  window._closeFleetWhatIfDrawer = function () {
+    const st = fleetWhatIfCtrl.getState();
+    if (!st || !st.open) return false;
+    fleetWhatIfCtrl.closeDrawer();
+    return true;
+  };
+
+  async function fetchBeadsFleetStrip() {
+    const pid = resolveBeadsProjectId();
+    const hasRealProject = pid && pid !== BEADS_ALL_PROJECTS;
+    const reqPid = hasRealProject ? String(pid) : "";
+    const snapUrl = "/api/fleet/snapshot" + (reqPid ? "?project_id=" + encodeURIComponent(reqPid) : "");
+    const results = await Promise.allSettled([
+      fetch(snapUrl, { cache: "no-store" }),
+      fetch("/api/fleet/pace", { cache: "no-store" }),
+    ]);
+    let snap = null;
+    let pace = null;
+    if (results[0].status === "fulfilled" && results[0].value && results[0].value.ok) {
+      try { snap = await results[0].value.json(); } catch (_) { snap = null; }
+    }
+    if (results[1].status === "fulfilled" && results[1].value && results[1].value.ok) {
+      try { pace = await results[1].value.json(); } catch (_) { pace = null; }
+    }
+    if (snap) {
+      fleetSnapshotCache = snap;
+      fleetSnapshotCacheProjectId = reqPid;
+    }
+    if (pace) fleetPaceCache = pace;
+
+    const strip = document.getElementById("beadsFleetStrip");
+    const matchingCachedSnap = (fleetSnapshotCacheProjectId === reqPid) ? fleetSnapshotCache : null;
+    if (strip) strip.innerHTML = renderBeadsFleetStripHtml(snap || matchingCachedSnap, pace || fleetPaceCache, {});
+    return snap;
+  }
+
+  async function fetchUsageFleetPanel() {
+    const pid = state.packAnalyticsProject ? String(state.packAnalyticsProject) : "";
+    const snapUrl = "/api/fleet/snapshot" + (pid ? "?project_id=" + encodeURIComponent(pid) : "");
+    const results = await Promise.allSettled([
+      fetch(snapUrl, { cache: "no-store" }),
+      fetch("/api/fleet/pace", { cache: "no-store" }),
+    ]);
+    let snap = null;
+    let pace = null;
+    if (results[0].status === "fulfilled" && results[0].value && results[0].value.ok) {
+      try { snap = await results[0].value.json(); } catch (_) { snap = null; }
+    }
+    if (results[1].status === "fulfilled" && results[1].value && results[1].value.ok) {
+      try { pace = await results[1].value.json(); } catch (_) { pace = null; }
+    }
+    if (snap) {
+      fleetSnapshotCache = snap;
+      fleetSnapshotCacheProjectId = pid;
+    }
+    if (pace) fleetPaceCache = pace;
+
+    const pill = document.getElementById("usageFleetStatusPill");
+    if (pill) {
+      const workers = (snap && snap.workers) ? snap.workers : {};
+      const quota = (snap && snap.quota) ? snap.quota : {};
+      const meta = fleetPaceMeta(quota.pace_status);
+      const liveBasalt = Math.max(0, Math.round(fleetSafeNum(workers.active_basalt_pups, 0)));
+      const basaltCap = Math.max(0, Math.round(fleetSafeNum(workers.basalt_slot_cap, FLEET_SAFE_BASALT_CAP)));
+      const kv = workers.kv_thrash_risk === true || liveBasalt > FLEET_SAFE_BASALT_CAP || liveBasalt > basaltCap;
+      pill.className = "fleet-status-pill tone-" + (kv ? "red" : meta.tone);
+      pill.textContent = snap
+        ? (liveBasalt + "/" + basaltCap + " · " + (kv ? "KV thrash" : meta.label))
+        : "unavailable";
+    }
+
+    const body = document.getElementById("usageFleetBody");
+    if (body) body.innerHTML = renderUsageFleetPanelHtml(snap, pace, {});
+    return snap;
+  }
+
+  window._fetchBeadsFleetStrip = fetchBeadsFleetStrip;
+  window._fetchUsageFleetPanel = fetchUsageFleetPanel;
+
+  document.addEventListener("click", function (ev) {
+    const target = ev.target;
+    if (!target || typeof target.closest !== "function") return;
+    const opener = target.closest("[data-open-fleet-whatif]");
+    if (opener) {
+      const kind = opener.getAttribute("data-open-fleet-whatif");
+      if (kind === "beads") {
+        const pid = resolveBeadsProjectId();
+        const reqPid = (pid && pid !== BEADS_ALL_PROJECTS) ? String(pid) : "";
+        const epic = (cockpit.epicFilter && cockpit.epicFilter !== "all" && cockpit.epicFilter !== "standalone")
+          ? cockpit.epicFilter : "";
+        window._openFleetWhatIfDrawer({
+          source: "beads",
+          packId: cockpit.packFilter || "",
+          projectId: reqPid,
+          epicId: epic,
+          snapshot: (fleetSnapshotCacheProjectId === reqPid) ? fleetSnapshotCache : null,
+        });
+      } else if (kind === "usage") {
+        const reqPid = state.packAnalyticsProject ? String(state.packAnalyticsProject) : "";
+        window._openFleetWhatIfDrawer({
+          source: "usage",
+          packId: "",
+          projectId: reqPid,
+          snapshot: (fleetSnapshotCacheProjectId === reqPid) ? fleetSnapshotCache : null,
+        });
+      } else if (kind === "usage-epic") {
+        const reqPid = opener.getAttribute("data-project-id") || "";
+        window._openFleetWhatIfDrawer({
+          source: "usage-epic",
+          epicId: opener.getAttribute("data-epic-id") || "",
+          projectId: reqPid,
+          snapshot: (fleetSnapshotCacheProjectId === reqPid) ? fleetSnapshotCache : null,
+        });
+      }
+      return;
+    }
+
+    const step = target.closest("[data-fleet-step]");
+    if (step) {
+      const field = step.getAttribute("data-fleet-step");
+      const delta = Number(step.getAttribute("data-delta") || "0");
+      const st = fleetWhatIfCtrl.getState();
+      const cur = fleetSafeNum(st.form[field], 0);
+      const bounds = { beta_count: [0, 12], total_pups: [0, 16], basalt_cap: [1, 8] };
+      const b = bounds[field] || [0, 48];
+      const next = Math.max(b[0], Math.min(b[1], Math.round(cur + delta)));
+      const patch = {};
+      patch[field] = next;
+      fleetWhatIfCtrl.updateForm(patch);
+      return;
+    }
+
+    const copyBtn = target.closest("[data-fleet-copy-quote]");
+    if (copyBtn) {
+      const mode = copyBtn.getAttribute("data-fleet-copy-quote");
+      const st = fleetWhatIfCtrl.getState();
+      let text = "";
+      if (mode === "json") {
+        try { text = JSON.stringify(st.quote || {}, null, 2); } catch (_) { text = "{}"; }
+      } else {
+        text = formatFleetQuoteSummaryText(st.quote, st.sim, st.form);
+      }
+      const fb = document.getElementById("fleetQuoteCopyFeedback");
+      copyString(text).then(function () {
+        if (fb) { fb.textContent = "Copied!"; setTimeout(function () { if (fb) fb.textContent = ""; }, 1600); }
+      }).catch(function () {
+        if (fb) fb.textContent = "Copy failed";
+      });
+      return;
+    }
+
+    const drawer = fleetDrawerEl();
+    if (drawer && ev.target === drawer) fleetWhatIfCtrl.closeDrawer();
+  });
+
+  const fleetCloseBtn = document.getElementById("fleetWhatIfCloseBtn");
+  if (fleetCloseBtn) fleetCloseBtn.addEventListener("click", function () { fleetWhatIfCtrl.closeDrawer(); });
+
+  const fleetApplyRecBtn = document.getElementById("fleetSimApplyRecBtn");
+  if (fleetApplyRecBtn) fleetApplyRecBtn.addEventListener("click", function () { fleetWhatIfCtrl.applyRecommendedToSim(); });
+
+  const fleetResetBtn = document.getElementById("fleetSimResetBtn");
+  if (fleetResetBtn) fleetResetBtn.addEventListener("click", function () { fleetWhatIfCtrl.resetToLive(); });
+
+  const fleetQuoteRefreshBtn = document.getElementById("fleetQuoteRefreshBtn");
+  if (fleetQuoteRefreshBtn) fleetQuoteRefreshBtn.addEventListener("click", function () { fleetWhatIfCtrl.runQuote(); });
+
+  const fleetBetasRange = document.getElementById("fleetSimBetas");
+  if (fleetBetasRange) fleetBetasRange.addEventListener("input", function () {
+    fleetWhatIfCtrl.updateForm({ beta_count: Math.round(fleetSafeNum(fleetBetasRange.value, 0)) });
+  });
+  const fleetPupsRange = document.getElementById("fleetSimTotalPups");
+  if (fleetPupsRange) fleetPupsRange.addEventListener("input", function () {
+    fleetWhatIfCtrl.updateForm({ total_pups: Math.round(fleetSafeNum(fleetPupsRange.value, 0)) });
+  });
+  const fleetCapRange = document.getElementById("fleetSimBasaltCap");
+  if (fleetCapRange) fleetCapRange.addEventListener("input", function () {
+    fleetWhatIfCtrl.updateForm({ basalt_cap: Math.round(fleetSafeNum(fleetCapRange.value, FLEET_SAFE_BASALT_CAP)) });
+  });
+  const fleetSpillToggle = document.getElementById("fleetSimSpilloverToggle");
+  if (fleetSpillToggle) fleetSpillToggle.addEventListener("change", function () {
+    fleetWhatIfCtrl.updateForm({ allow_openrouter_spillover: fleetSpillToggle.checked });
+  });
+  const fleetSpillModel = document.getElementById("fleetSimSpilloverModel");
+  if (fleetSpillModel) fleetSpillModel.addEventListener("change", function () {
+    fleetWhatIfCtrl.updateForm({ spillover_model: fleetSpillModel.value });
+  });
+  const fleetOffPeak = document.getElementById("fleetSimOffPeak");
+  if (fleetOffPeak) fleetOffPeak.addEventListener("change", function () {
+    fleetWhatIfCtrl.updateForm({ off_peak: fleetOffPeak.checked });
+  });
+  const fleetEpicSel = document.getElementById("fleetSimEpicSelect");
+  if (fleetEpicSel) fleetEpicSel.addEventListener("change", function () {
+    const eid = fleetEpicSel.value;
+    const patch = { target_epic_id: eid };
+    if (eid) {
+      const st = fleetWhatIfCtrl.getState();
+      const epics = collectFleetOpenEpics(st.snapshot);
+      const found = epics.find(function (e) { return e.id === eid; });
+      if (found) patch.bead_count = found.open_children;
+      patch.work_size = "epic";
+    }
+    fleetWhatIfCtrl.updateForm(patch);
+  });
+  const fleetBeadCount = document.getElementById("fleetSimBeadCount");
+  if (fleetBeadCount) fleetBeadCount.addEventListener("change", function () {
+    fleetWhatIfCtrl.updateForm({
+      target_epic_id: "",
+      bead_count: Math.round(fleetSafeNum(fleetBeadCount.value, 0)),
+    });
+  });
+  const fleetPackSel = document.getElementById("fleetSimPack");
+  if (fleetPackSel) fleetPackSel.addEventListener("change", function () {
+    fleetWhatIfCtrl.updateForm({ pack_id: fleetPackSel.value });
+  });
+  const fleetWorkSize = document.getElementById("fleetQuoteWorkSize");
+  if (fleetWorkSize) fleetWorkSize.addEventListener("change", function () {
+    fleetWhatIfCtrl.updateForm({ work_size: fleetWorkSize.value }, { immediate: true });
+  });
+  const fleetPriority = document.getElementById("fleetQuotePriority");
+  if (fleetPriority) fleetPriority.addEventListener("change", function () {
+    fleetWhatIfCtrl.updateForm({ priority: Math.round(fleetSafeNum(fleetPriority.value, 2)) }, { immediate: true });
+  });
+  const fleetOffPeakEligible = document.getElementById("fleetQuoteOffPeakEligible");
+  if (fleetOffPeakEligible) fleetOffPeakEligible.addEventListener("change", function () {
+    fleetWhatIfCtrl.updateForm({ off_peak_eligible: fleetOffPeakEligible.checked }, { immediate: true });
+  });
+  // --- End Browser wiring for Fleet Capacity Phase 2 UI (wp-4yc.3) ---
 
   wireCockpitAndBeads();
 
@@ -31333,6 +33815,7 @@ button.bead-dep-chip:hover { color: var(--text); border-color: var(--border-stro
         if (state.view === "projects") fetchProjects();
         if (window._fetchCockpitHealth) window._fetchCockpitHealth();
         if (state.view === "tasks" && window._fetchBeadsList) window._fetchBeadsList();
+        if (state.view === "tasks" && window._fetchBeadsFleetStrip) window._fetchBeadsFleetStrip();
       }
     }, 1200);
   });
