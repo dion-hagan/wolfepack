@@ -27,11 +27,12 @@ Covers the three layers the Phase 2 implementation touches:
    ``packages/wolfeden/index.html``: the split-mode ids are retired, the
    unified toolbar / three layouts / initiative strip / modal ids exist, the
    controller wiring (optimistic drag-drop + rollback, click-to-copy,
-   blocked-by focus, auto-derived In Review, pack/owner resolution,
-   ``__all__`` support, sync-prs button), a ``node --check`` syntax gate over
-   every inline ``<script>`` block, a Node runtime pass over the extracted
-   pure JS helpers, and the ``skills/beads-tasks/SKILL.md`` documentation of
-   the canonical naming fields and the sync-prs route.
+   blocked-by focus, auto-derived In Review, standard Kanban column order
+   (wp-dr3), pack/owner resolution, ``__all__`` support, sync-prs button),
+   a ``node --check`` syntax gate over every inline ``<script>`` block, a
+   Node runtime pass over the extracted pure JS helpers, and the
+   ``skills/beads-tasks/SKILL.md`` documentation of the canonical naming
+   fields and the sync-prs route.
 
 Hermeticity: importing ``tests.test_beads_routes_and_cockpit`` activates the
 ``tests._isolation`` sandbox before any wolfeden backend module loads; the
@@ -795,6 +796,35 @@ class TestUnifiedBeadsCockpitUI(unittest.TestCase):
         self.assertIn('isBeadInReview(bead) ? "in_review" : "in_progress"',
                       classify)
         self.assertIn("blocked", classify)
+
+    def test_kanban_column_order_is_standard_flow(self):
+        # wp-dr3: the board columns follow the standard flow
+        # Ready -> In Progress -> In Review -> Blocked -> Closed (Recent),
+        # and buildKanbanColumnsElement buckets beads in that same order.
+        match = re.search(r"const BEAD_KANBAN_COLS = \[(.*?)\];", self.html, re.DOTALL)
+        self.assertIsNotNone(match, "const BEAD_KANBAN_COLS not found in index.html")
+        cols_src = match.group(1)
+        keys = re.findall(r'key:\s*"([^"]+)"', cols_src)
+        labels = re.findall(r'label:\s*"([^"]+)"', cols_src)
+        self.assertEqual(keys, ["ready", "in_progress", "in_review", "blocked", "closed"])
+        self.assertEqual(labels, ["Ready", "In Progress", "In Review", "Blocked", "Closed (Recent)"])
+        # Ready leads the flow; Blocked sits directly right of In Review.
+        self.assertEqual(keys.index("ready"), 0)
+        self.assertEqual(keys.index("blocked"), keys.index("in_review") + 1)
+        # Drop targets per column; only the closed column is collapsible.
+        drops = re.findall(r'dropStatus:\s*(null|"[a-z_]+")', cols_src)
+        self.assertEqual(drops, ['"open"', '"in_progress"', "null", '"blocked"', '"closed"'])
+        self.assertEqual(cols_src.count("collapsible: true"), 1)
+        self.assertIn('key: "closed", label: "Closed (Recent)", dropStatus: "closed", collapsible: true',
+                      cols_src)
+        # The column renderer buckets in the same order and renders the
+        # columns in BEAD_KANBAN_COLS order, each sorted by the bead sort engine.
+        kanban = self._extract_function("buildKanbanColumnsElement")
+        self.assertIn(
+            "const buckets = { ready: [], in_progress: [], in_review: [], blocked: [], closed: [] };",
+            kanban)
+        self.assertIn("for (const colMeta of BEAD_KANBAN_COLS)", kanban)
+        self.assertIn("sortCockpitBeads(buckets[colMeta.key] || [], cockpit.sort, byId)", kanban)
 
     def test_blocked_by_chips_focus_and_dispatch(self):
         self._assert_present([

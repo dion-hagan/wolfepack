@@ -8897,6 +8897,568 @@ button.bead-dep-chip:hover { color: var(--text); border-color: var(--border-stro
   100% { box-shadow: none; background: var(--surface); }
 }
 
+/* Tasks & Beads Cockpit Redesign (wp-7oh + wp-dr3) */
+/* Earth-tone token set scoped to #tasksView — dark defaults here, light overrides below. */
+#tasksView {
+  --tk-canvas: #12100e;
+  --tk-well: #1a1613;
+  --tk-card: #24201b;
+  --tk-card-hover: #2b2620;
+  --tk-border: #332c25;
+  --tk-border-strong: #4a3f35;
+  --tk-cream: #f6efe2;
+  --tk-text: #ede4d5;
+  --tk-muted: #b3a798;
+  --tk-dim: #867a6d;
+  --tk-burnt: #e87a35;
+  --tk-burnt-hover: #f28a47;
+  --tk-burnt-ink: #1a120c;
+  --tk-burnt-soft: rgba(232, 122, 53, 0.14);
+  --tk-burnt-border: rgba(232, 122, 53, 0.52);
+  --tk-forest-bg: #1a3329;
+  --tk-forest-border: #2d5e47;
+  --tk-forest-fg: #86d9a5;
+  --tk-oxblood-bg: #381e1c;
+  --tk-oxblood-border: #7a3632;
+  --tk-oxblood-fg: #e47470;
+  --tk-oxblood-tint: rgba(56, 30, 28, 0.58);
+  background: var(--tk-canvas);
+}
+:root[data-theme="light"] #tasksView,
+body.theme-light #tasksView,
+body.light #tasksView {
+  --tk-canvas: #f3ede3;
+  --tk-well: #eae1d4;
+  --tk-card: #fffdf9;
+  --tk-card-hover: #ffffff;
+  --tk-border: #d9cebe;
+  --tk-border-strong: #bfa992;
+  --tk-cream: #241b15;
+  --tk-text: #342820;
+  --tk-muted: #66584b;
+  --tk-dim: #827364;
+  --tk-burnt: #c85b18;
+  --tk-burnt-hover: #b34d10;
+  --tk-burnt-ink: #fffdf9;
+  --tk-burnt-soft: rgba(200, 91, 24, 0.12);
+  --tk-burnt-border: rgba(200, 91, 24, 0.48);
+  --tk-forest-bg: #e3f1e8;
+  --tk-forest-border: #2d5e47;
+  --tk-forest-fg: #1b563c;
+  --tk-oxblood-bg: #f9e6e4;
+  --tk-oxblood-border: #b8443e;
+  --tk-oxblood-fg: #9c2b26;
+  --tk-oxblood-tint: rgba(249, 230, 228, 0.72);
+}
+/* View header */
+#tasksView .tasks-head h1 { color: var(--tk-cream); }
+#tasksView .tasks-head p { color: var(--tk-muted); }
+/* Toolbar shell, layout tabs, toggle buttons */
+#tasksView .beads-board-panel { color: var(--tk-text); }
+#tasksView .beads-toolbar {
+  background: var(--tk-well);
+  border: 1px solid var(--tk-border);
+  border-radius: 12px;
+  padding: 8px 10px;
+}
+#tasksView .beads-layout-tabs { background: var(--tk-card); border-color: var(--tk-border); }
+#tasksView .beads-layout-tab { color: var(--tk-muted); border: 1px solid transparent; }
+#tasksView .beads-layout-tab:hover { color: var(--tk-text); }
+#tasksView .beads-layout-tab.active {
+  background: var(--tk-burnt-soft);
+  color: var(--tk-burnt);
+  border-color: var(--tk-burnt-border);
+}
+#tasksView .beads-toggle-btn { background: var(--tk-card); border-color: var(--tk-border); color: var(--tk-muted); }
+#tasksView .beads-toggle-btn:hover { color: var(--tk-text); border-color: var(--tk-border-strong); }
+#tasksView .beads-toggle-btn[aria-pressed="true"] {
+  color: var(--tk-burnt);
+  border-color: var(--tk-burnt-border);
+  background: var(--tk-burnt-soft);
+}
+/* Inputs and selects */
+#tasksView .search-input,
+#tasksView .filter-select {
+  background: var(--tk-card);
+  border: 1px solid var(--tk-border);
+  color: var(--tk-text);
+}
+#tasksView .filter-select option { background: var(--tk-card); color: var(--tk-text); }
+#tasksView .search-input::placeholder { color: var(--tk-dim); }
+#tasksView .search-input:focus,
+#tasksView .filter-select:focus {
+  outline: none;
+  border-color: var(--tk-burnt);
+  box-shadow: 0 0 0 2px var(--tk-burnt-soft);
+}
+/* Initiative strip */
+#tasksView .beads-init-pill { background: var(--tk-well); border-color: var(--tk-border); color: var(--tk-text); }
+#tasksView .beads-init-pill:hover { border-color: var(--tk-border-strong); }
+#tasksView .beads-init-pill.active { border-color: var(--tk-burnt-border); background: var(--tk-burnt-soft); }
+#tasksView .beads-init-pill-name { color: var(--tk-cream); }
+#tasksView .beads-init-pill-id { color: var(--tk-dim); }
+#tasksView .beads-init-pill-meta { color: var(--tk-muted); }
+#tasksView .beads-init-progress { background: var(--tk-card); }
+#tasksView .beads-init-progress-fill { background: linear-gradient(90deg, var(--tk-forest-border), var(--tk-forest-fg)); }
+#tasksView .beads-init-blocked { color: var(--tk-oxblood-fg); border-color: var(--tk-oxblood-border); background: var(--tk-oxblood-bg); }
+#tasksView .beads-init-summary { border-color: var(--tk-burnt-border); background: var(--tk-burnt-soft); color: var(--tk-text); }
+#tasksView .beads-init-summary-meta { color: var(--tk-muted); }
+#tasksView .beads-init-group { background: var(--tk-well); border-color: var(--tk-border); }
+#tasksView .beads-init-group-count { background: var(--tk-card); border-color: var(--tk-border); color: var(--tk-muted); }
+/* Kanban board */
+#tasksView .beads-empty { color: var(--tk-dim); border-color: var(--tk-border); }
+#tasksView .beads-kanban-col { background: var(--tk-well); border-color: var(--tk-border); }
+#tasksView .beads-kanban-col.drag-over { border-color: var(--tk-burnt); background: var(--tk-burnt-soft); }
+#tasksView .beads-kanban-col-head { color: var(--tk-cream); border-bottom-color: var(--tk-border); }
+#tasksView .beads-kanban-col[data-bead-col="ready"] .beads-kanban-col-head {
+  background: var(--tk-forest-bg);
+  border-bottom-color: var(--tk-forest-border);
+}
+#tasksView .beads-kanban-col[data-bead-col="ready"] .beads-kanban-count {
+  color: var(--tk-forest-fg);
+  border-color: var(--tk-forest-border);
+}
+#tasksView .beads-kanban-col[data-bead-col="blocked"] .beads-kanban-col-head {
+  background: var(--tk-oxblood-bg);
+  border-bottom-color: var(--tk-oxblood-border);
+}
+#tasksView .beads-kanban-col[data-bead-col="blocked"] .beads-kanban-count {
+  color: var(--tk-oxblood-fg);
+  border-color: var(--tk-oxblood-border);
+}
+#tasksView .beads-kanban-count { background: var(--tk-card); border-color: var(--tk-border); color: var(--tk-muted); }
+#tasksView .beads-closed-toggle { background: var(--tk-card); border-color: var(--tk-border); color: var(--tk-muted); }
+#tasksView .beads-closed-toggle:hover { color: var(--tk-text); border-color: var(--tk-border-strong); }
+#tasksView .beads-kanban-dot { background: var(--tk-dim); }
+#tasksView .beads-kanban-dot.blocked { background: var(--tk-oxblood-fg); }
+#tasksView .beads-kanban-dot.ready { background: var(--tk-forest-fg); }
+#tasksView .beads-kanban-dot.closed { background: var(--tk-dim); }
+/* Agent lanes */
+#tasksView .beads-pack-section { background: var(--tk-well); border-color: var(--tk-border); }
+#tasksView .beads-pack-head { color: var(--tk-cream); }
+#tasksView .beads-pack-dot { background: var(--tk-dim); }
+#tasksView .beads-pack-state { background: var(--tk-card); border-color: var(--tk-border); color: var(--tk-muted); }
+#tasksView .beads-pack-count { color: var(--tk-dim); }
+#tasksView .beads-agent-lane { border-top-color: var(--tk-border); }
+#tasksView .beads-lane-avatar { background: var(--tk-card); border-color: var(--tk-border-strong); color: var(--tk-burnt); }
+#tasksView .beads-lane-name { color: var(--tk-text); }
+#tasksView .beads-lane-name:hover { color: var(--tk-burnt); }
+#tasksView .beads-lane-pack { background: var(--tk-card); border-color: var(--tk-border); color: var(--tk-muted); }
+#tasksView .beads-lane-model { color: var(--tk-dim); }
+#tasksView .beads-lane-status { color: var(--tk-muted); }
+#tasksView .beads-lane-counts { color: var(--tk-dim); }
+#tasksView .beads-status-dot { background: var(--tk-dim); }
+#tasksView .beads-status-dot.running { background: var(--tk-forest-fg); }
+#tasksView .beads-status-dot.blocked { background: var(--tk-oxblood-fg); }
+/* DAG / triage table */
+#tasksView .beads-dag-wrap { background: var(--tk-well); border-color: var(--tk-border); }
+#tasksView .beads-dag-table th { background: var(--tk-card); color: var(--tk-muted); border-bottom-color: var(--tk-border); }
+#tasksView .beads-dag-table td { border-bottom-color: var(--tk-border); }
+#tasksView .beads-dag-row:hover td { background: var(--tk-card); }
+#tasksView .beads-dag-group-row td { background: var(--tk-card-hover); color: var(--tk-cream); }
+#tasksView .beads-dag-table .bead-task-title { font-size: 12px; font-weight: 600; }
+/* DAG sortable headers (wp-7oh) */
+#tasksView .beads-dag-sortable { cursor: pointer; }
+#tasksView .beads-dag-sort-btn {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: inherit;
+}
+#tasksView .beads-dag-sort-btn:hover { color: var(--tk-text); }
+#tasksView .beads-dag-sort-ind { color: var(--tk-dim); font-size: 10px; }
+#tasksView .beads-dag-sortable[aria-sort="ascending"] .beads-dag-sort-ind,
+#tasksView .beads-dag-sortable[aria-sort="descending"] .beads-dag-sort-ind { color: var(--tk-burnt); }
+/* Legacy tasks banner + board notices */
+#tasksView .legacy-tasks-banner { background: var(--tk-well); border-color: var(--tk-border-strong); }
+#tasksView .legacy-banner-sub { color: var(--tk-dim); }
+#tasksView .legacy-banner-list { border-top-color: var(--tk-border); }
+#tasksView .legacy-task-meta { color: var(--tk-dim); }
+#tasksView .legacy-task-title { color: var(--tk-text); }
+#tasksView .beads-notice-card.error { border-color: var(--tk-oxblood-border); background: var(--tk-oxblood-bg); color: var(--tk-oxblood-fg); }
+/* Bead card base + priority hierarchy (wp-7oh) */
+#tasksView .bead-card { background: var(--tk-card); border-color: var(--tk-border); color: var(--tk-text); transition: border-color 140ms ease, background 140ms ease, opacity 140ms ease; }
+#tasksView .bead-card:hover { border-color: var(--tk-border-strong); background: var(--tk-card-hover); }
+#tasksView .bead-card:focus-within { border-color: var(--tk-burnt-border); }
+#tasksView .bead-card.menu-open { position: relative; z-index: 25; border-color: var(--tk-border-strong); }
+#tasksView .bead-card.is-p0,
+#tasksView .bead-card.is-blocked {
+  border-left: 3px solid var(--tk-oxblood-fg);
+  background: linear-gradient(90deg, var(--tk-oxblood-tint) 0%, var(--tk-card) 42%);
+}
+#tasksView .bead-card.is-p0:hover,
+#tasksView .bead-card.is-blocked:hover {
+  background: linear-gradient(90deg, var(--tk-oxblood-tint) 0%, var(--tk-card-hover) 42%);
+}
+#tasksView .bead-card.is-p1:not(.is-blocked) { border-left: 3px solid var(--tk-burnt); }
+#tasksView .bead-card.is-p3 { opacity: 0.84; }
+#tasksView .bead-card.is-p4 { opacity: 0.72; }
+#tasksView .bead-card.is-closed { opacity: 0.74; }
+#tasksView .bead-card.is-p3:hover,
+#tasksView .bead-card.is-p3:focus-within,
+#tasksView .bead-card.is-p3.menu-open,
+#tasksView .bead-card.is-p4:hover,
+#tasksView .bead-card.is-p4:focus-within,
+#tasksView .bead-card.is-p4.menu-open,
+#tasksView .bead-card.is-closed:hover,
+#tasksView .bead-card.is-closed:focus-within,
+#tasksView .bead-card.is-closed.menu-open { opacity: 1; }
+#tasksView .bead-card.dragging { opacity: 0.45; }
+/* Zone 1: eyebrow + 2-line clamped title */
+#tasksView .bead-card-eyebrow { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+#tasksView .bead-card-eyebrow .bead-short-id { margin-left: auto; }
+#tasksView .bead-epic-eyebrow {
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--tk-dim);
+  border: 0;
+  background: transparent;
+  padding: 0;
+}
+#tasksView .bead-card .bead-title-row { flex: 1; min-width: 0; }
+#tasksView .bead-task-title { font-size: 14px; line-height: 1.35; font-weight: 650; color: var(--tk-cream); }
+#tasksView .bead-card .bead-task-title {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  white-space: normal;
+  overflow: hidden;
+  flex: 1;
+  min-width: 0;
+}
+/* Priority + status tags */
+#tasksView .bead-priority { background: var(--tk-card); border-color: var(--tk-border); color: var(--tk-muted); }
+#tasksView .bead-priority.p0 { color: var(--tk-oxblood-fg); border-color: var(--tk-oxblood-border); background: var(--tk-oxblood-bg); }
+#tasksView .bead-priority.p1 { color: var(--tk-burnt); border-color: var(--tk-burnt-border); background: var(--tk-burnt-soft); }
+#tasksView .bead-priority.p2 { color: var(--warn); border-color: rgba(232, 184, 92, 0.5); background: rgba(232, 184, 92, 0.12); }
+#tasksView .bead-priority.p3 { color: var(--deepseek); border-color: rgba(100, 189, 214, 0.45); background: rgba(100, 189, 214, 0.1); }
+#tasksView .bead-priority.p4 { color: var(--tk-dim); }
+#tasksView .bead-status { background: var(--tk-card); border-color: var(--tk-border); color: var(--tk-muted); }
+#tasksView .bead-status.ready { color: var(--tk-forest-fg); border-color: var(--tk-forest-border); background: var(--tk-forest-bg); }
+#tasksView .bead-status.in-progress { color: var(--deepseek); border-color: rgba(100, 189, 214, 0.45); }
+#tasksView .bead-status.in-review { color: #cdb0f7; border-color: rgba(178, 132, 240, 0.5); background: rgba(178, 132, 240, 0.1); }
+#tasksView .bead-status.blocked { color: var(--tk-oxblood-fg); border-color: var(--tk-oxblood-border); background: var(--tk-oxblood-bg); }
+#tasksView .bead-status.closed { color: var(--tk-dim); }
+/* Zone 2: dep chips, context row pills */
+#tasksView .bead-deps-row { color: var(--tk-dim); }
+#tasksView .bead-dep-chip { background: var(--tk-card); border-color: var(--tk-border); color: var(--tk-muted); }
+#tasksView button.bead-dep-chip:hover { color: var(--tk-text); border-color: var(--tk-border-strong); }
+#tasksView .bead-context-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 10.5px; }
+#tasksView .bead-owner-row { color: var(--tk-muted); }
+#tasksView .bead-id { color: var(--tk-dim); }
+#tasksView .bead-pack-pill { background: var(--tk-card); border-color: var(--tk-border); color: var(--tk-muted); }
+#tasksView .bead-pack-dot { background: var(--tk-dim); }
+#tasksView .bead-short-id { color: var(--tk-dim); }
+#tasksView .bead-short-id:hover { color: var(--tk-burnt); border-color: var(--tk-border); background: var(--tk-well); }
+#tasksView .bead-short-id.copied { color: var(--tk-forest-fg); border-color: var(--tk-forest-border); }
+#tasksView .bead-owner-chip { background: var(--tk-card); border-color: var(--tk-border); color: var(--tk-muted); }
+#tasksView .bead-owner-chip:hover { border-color: var(--tk-border-strong); color: var(--tk-text); }
+#tasksView .bead-owner-chip.running { color: var(--tk-forest-fg); border-color: var(--tk-forest-border); }
+#tasksView .bead-owner-chip.blocked { color: var(--tk-oxblood-fg); border-color: var(--tk-oxblood-border); }
+#tasksView .bead-owner-chip.assigned { color: var(--deepseek); border-color: rgba(100, 189, 214, 0.45); }
+#tasksView .bead-owner-chip.unassigned { color: var(--tk-dim); }
+#tasksView .bead-owner-chip.unassigned:hover { color: var(--tk-burnt); border-color: var(--tk-burnt-border); }
+#tasksView .bead-owner-dot { background: var(--tk-dim); }
+#tasksView .bead-owner-chip.running .bead-owner-dot { background: var(--tk-forest-fg); }
+#tasksView .bead-owner-chip.blocked .bead-owner-dot { background: var(--tk-oxblood-fg); }
+#tasksView .bead-owner-chip.assigned .bead-owner-dot { background: var(--deepseek); }
+#tasksView .bead-pup-count { color: var(--tk-dim); }
+#tasksView .bead-pr-pill { background: var(--tk-card); border-color: var(--tk-border); color: var(--tk-muted); }
+#tasksView a.bead-pr-pill:hover { border-color: var(--tk-border-strong); color: var(--tk-text); }
+#tasksView .bead-pr-pill.pass { color: var(--tk-forest-fg); border-color: var(--tk-forest-border); background: var(--tk-forest-bg); }
+#tasksView .bead-pr-pill.fail { color: var(--tk-oxblood-fg); border-color: var(--tk-oxblood-border); background: var(--tk-oxblood-bg); }
+#tasksView .bead-pr-pill.pending { color: var(--warn); border-color: rgba(232, 184, 92, 0.5); }
+#tasksView .bead-thread-pill { background: var(--tk-card); border-color: var(--tk-border); color: var(--tk-muted); }
+#tasksView .bead-thread-pill:hover { border-color: var(--tk-border-strong); color: var(--tk-text); }
+#tasksView .bead-thread-role { color: var(--tk-dim); }
+#tasksView .bead-thread-pill.running { color: var(--tk-forest-fg); border-color: var(--tk-forest-border); }
+#tasksView .bead-thread-pill.blocked { color: var(--tk-oxblood-fg); border-color: var(--tk-oxblood-border); }
+#tasksView .bead-thread-pill.done { color: var(--tk-dim); }
+#tasksView .bead-thread-pill.error { color: var(--tk-burnt); border-color: var(--tk-burnt-border); }
+/* Zone 3: hover-revealed footer, primary CTA, overflow menu */
+#tasksView .bead-action { background: var(--tk-card); border-color: var(--tk-border); color: var(--tk-muted); }
+#tasksView .bead-action:hover { color: var(--tk-text); border-color: var(--tk-border-strong); }
+#tasksView .bead-action.dispatch { color: var(--tk-burnt); border-color: var(--tk-burnt-border); }
+#tasksView .bead-card-footer {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  opacity: 0;
+  transform: translateY(2px);
+  transition: opacity 140ms ease, transform 140ms ease;
+  pointer-events: none;
+}
+#tasksView .bead-card:hover .bead-card-footer,
+#tasksView .bead-card:focus-within .bead-card-footer,
+#tasksView .bead-card.menu-open .bead-card-footer {
+  opacity: 1;
+  transform: translateY(0);
+  pointer-events: auto;
+}
+@media (hover: none) {
+  #tasksView .bead-card-footer { opacity: 1; transform: none; pointer-events: auto; }
+}
+#tasksView .bead-action.bead-primary-cta {
+  background: var(--tk-burnt);
+  color: var(--tk-burnt-ink);
+  border: 1px solid var(--tk-burnt);
+  font-weight: 700;
+}
+#tasksView .bead-action.bead-primary-cta:hover {
+  background: var(--tk-burnt-hover);
+  border-color: var(--tk-burnt-hover);
+  color: var(--tk-burnt-ink);
+}
+#tasksView #openNewBeadModalBtn {
+  background: var(--tk-burnt);
+  color: var(--tk-burnt-ink);
+  border: 1px solid var(--tk-burnt);
+  font-weight: 700;
+}
+#tasksView #openNewBeadModalBtn:hover { background: var(--tk-burnt-hover); border-color: var(--tk-burnt-hover); }
+#tasksView .bead-overflow-wrap { position: relative; margin-left: auto; display: inline-flex; }
+#tasksView .bead-overflow-btn { padding: 3px 8px; line-height: 1; letter-spacing: 1px; }
+#tasksView .bead-overflow-menu {
+  display: none;
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 30;
+  min-width: 140px;
+  flex-direction: column;
+  gap: 2px;
+  background: var(--tk-card);
+  border: 1px solid var(--tk-border-strong);
+  border-radius: 9px;
+  padding: 4px;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.35);
+}
+#tasksView .bead-card.menu-open .bead-overflow-menu { display: flex; }
+#tasksView .bead-overflow-item {
+  border: 0;
+  background: transparent;
+  color: var(--tk-text);
+  font-size: 11px;
+  font-family: inherit;
+  text-align: left;
+  padding: 5px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+#tasksView .bead-overflow-item:hover { background: var(--tk-well); }
+#tasksView .bead-overflow-item.danger { color: var(--tk-oxblood-fg); }
+#tasksView .bead-overflow-item.danger:hover { background: var(--tk-oxblood-bg); }
+/* Sort pill (wp-7oh) */
+#tasksView .beads-sort-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  background: var(--tk-card);
+  border: 1px solid var(--tk-border);
+  border-radius: 9px;
+  padding: 2px 4px 2px 8px;
+  flex-shrink: 0;
+}
+#tasksView .beads-sort-pill:focus-within {
+  border-color: var(--tk-burnt);
+  box-shadow: 0 0 0 2px var(--tk-burnt-soft);
+}
+#tasksView .beads-sort-prefix {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--tk-dim);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+#tasksView .beads-sort-select {
+  border: 0;
+  background: transparent;
+  color: var(--tk-text);
+  font-family: inherit;
+  font-size: 11.5px;
+  padding: 2px;
+  flex: 0 1 130px;
+  max-width: 150px;
+}
+#tasksView .beads-sort-select:focus { outline: none; box-shadow: none; }
+#tasksView .beads-sort-select option { background: var(--tk-card); color: var(--tk-text); }
+#tasksView .beads-sort-dir-btn {
+  border: 0;
+  background: transparent;
+  color: var(--tk-muted);
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 1;
+  padding: 3px 6px;
+  cursor: pointer;
+  font-family: inherit;
+}
+#tasksView .beads-sort-dir-btn:hover { color: var(--tk-burnt); background: var(--tk-burnt-soft); }
+/* Filter popover (wp-7oh) */
+#tasksView .beads-filter-wrap { position: relative; display: inline-flex; flex-shrink: 0; }
+#tasksView .beads-filter-btn { display: inline-flex; align-items: center; gap: 6px; }
+#tasksView .beads-filter-btn.has-active {
+  color: var(--tk-burnt);
+  border-color: var(--tk-burnt-border);
+  background: var(--tk-burnt-soft);
+}
+#tasksView .beads-filter-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--tk-burnt);
+  color: var(--tk-burnt-ink);
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1;
+}
+#tasksView .beads-filter-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 250px;
+  max-width: 320px;
+  background: var(--tk-card);
+  border: 1px solid var(--tk-border-strong);
+  border-radius: 11px;
+  padding: 10px;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.35);
+}
+#tasksView .beads-filter-popover[hidden] { display: none !important; }
+#tasksView .beads-filter-popover .beads-toggle-btn { width: 100%; text-align: center; }
+#tasksView .beads-filter-pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--tk-dim);
+}
+#tasksView .beads-filter-field { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+#tasksView .beads-filter-field-label { font-size: 10.5px; font-weight: 600; color: var(--tk-muted); }
+#tasksView .beads-filter-field .filter-select { flex: 1 1 auto; width: 100%; }
+#tasksView .beads-filter-reset-btn {
+  border: 1px solid var(--tk-border);
+  background: transparent;
+  color: var(--tk-muted);
+  border-radius: 7px;
+  font-size: 10.5px;
+  font-family: inherit;
+  padding: 2px 8px;
+  cursor: pointer;
+}
+#tasksView .beads-filter-reset-btn:hover { color: var(--tk-text); border-color: var(--tk-border-strong); }
+/* Active filter chips (wp-7oh) */
+#tasksView .beads-active-filters { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; flex-shrink: 0; }
+#tasksView .beads-filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  background: var(--tk-well);
+  border: 1px solid var(--tk-border-strong);
+  border-radius: 999px;
+  padding: 1px 3px 1px 9px;
+  font-size: 11px;
+  color: var(--tk-text);
+  max-width: 280px;
+}
+#tasksView .beads-filter-chip-k { color: var(--tk-dim); font-weight: 600; }
+#tasksView .beads-filter-chip-v { color: var(--tk-cream); font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#tasksView .beads-filter-chip-x {
+  border: 0;
+  background: transparent;
+  color: var(--tk-muted);
+  border-radius: 999px;
+  font-size: 12px;
+  line-height: 1;
+  padding: 2px 6px;
+  cursor: pointer;
+  font-family: inherit;
+  flex-shrink: 0;
+}
+#tasksView .beads-filter-chip-x:hover { color: var(--tk-oxblood-fg); background: var(--tk-oxblood-bg); }
+#tasksView .beads-filter-clear-all {
+  border: 1px solid var(--tk-border);
+  background: var(--tk-card);
+  color: var(--tk-muted);
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-family: inherit;
+  padding: 1px 9px;
+  cursor: pointer;
+}
+#tasksView .beads-filter-clear-all:hover { color: var(--tk-text); border-color: var(--tk-border-strong); }
+/* Light-theme parity for cockpit accents (three anchors, matching app convention) */
+:root[data-theme="light"] #tasksView .search-input,
+:root[data-theme="light"] #tasksView .filter-select,
+:root[data-theme="light"] #tasksView .beads-sort-select,
+body.theme-light #tasksView .search-input,
+body.theme-light #tasksView .filter-select,
+body.theme-light #tasksView .beads-sort-select,
+body.light #tasksView .search-input,
+body.light #tasksView .filter-select,
+body.light #tasksView .beads-sort-select { color-scheme: light; }
+:root[data-theme="light"] #tasksView .bead-status.in-review,
+body.theme-light #tasksView .bead-status.in-review,
+body.light #tasksView .bead-status.in-review { color: #6d3fc4; border-color: rgba(109, 63, 196, 0.45); background: rgba(109, 63, 196, 0.1); }
+:root[data-theme="light"] #tasksView .beads-kanban-dot.in_review,
+body.theme-light #tasksView .beads-kanban-dot.in_review,
+body.light #tasksView .beads-kanban-dot.in_review { background: #6d3fc4; }
+:root[data-theme="light"] #tasksView .bead-status.in-progress,
+body.theme-light #tasksView .bead-status.in-progress,
+body.light #tasksView .bead-status.in-progress,
+:root[data-theme="light"] #tasksView .bead-owner-chip.assigned,
+body.theme-light #tasksView .bead-owner-chip.assigned,
+body.light #tasksView .bead-owner-chip.assigned { color: #1f7ea3; border-color: rgba(31, 126, 163, 0.45); }
+:root[data-theme="light"] #tasksView .beads-init-agents,
+body.theme-light #tasksView .beads-init-agents,
+body.light #tasksView .beads-init-agents { color: #1f7ea3; }
+:root[data-theme="light"] #tasksView .beads-kanban-dot.in_progress,
+body.theme-light #tasksView .beads-kanban-dot.in_progress,
+body.light #tasksView .beads-kanban-dot.in_progress { background: #1f7ea3; }
+:root[data-theme="light"] #tasksView .bead-owner-chip.assigned .bead-owner-dot,
+body.theme-light #tasksView .bead-owner-chip.assigned .bead-owner-dot,
+body.light #tasksView .bead-owner-chip.assigned .bead-owner-dot { background: #1f7ea3; }
+:root[data-theme="light"] #tasksView .bead-priority.p3,
+body.theme-light #tasksView .bead-priority.p3,
+body.light #tasksView .bead-priority.p3 { color: #1f7ea3; border-color: rgba(31, 126, 163, 0.45); background: rgba(31, 126, 163, 0.1); }
+:root[data-theme="light"] #tasksView .bead-priority.p2,
+body.theme-light #tasksView .bead-priority.p2,
+body.light #tasksView .bead-priority.p2 { color: #8f6b12; border-color: rgba(143, 107, 18, 0.45); background: rgba(143, 107, 18, 0.1); }
+:root[data-theme="light"] #tasksView .bead-pr-pill.pending,
+body.theme-light #tasksView .bead-pr-pill.pending,
+body.light #tasksView .bead-pr-pill.pending { color: #8f6b12; border-color: rgba(143, 107, 18, 0.45); }
+:root[data-theme="light"] #tasksView .beads-notice-card,
+body.theme-light #tasksView .beads-notice-card,
+body.light #tasksView .beads-notice-card { color: #7a5b09; border-color: rgba(166, 120, 9, 0.45); background: rgba(245, 158, 11, 0.12); }
+:root[data-theme="light"] #tasksView .tasks-overload-banner,
+body.theme-light #tasksView .tasks-overload-banner,
+body.light #tasksView .tasks-overload-banner { color: #7a5b09; }
+:root[data-theme="light"] #tasksView .tasks-overload-banner.critical,
+body.theme-light #tasksView .tasks-overload-banner.critical,
+body.light #tasksView .tasks-overload-banner.critical { color: var(--tk-oxblood-fg); background: var(--tk-oxblood-bg); border-color: var(--tk-oxblood-border); }
+/* End Tasks & Beads Cockpit Redesign (wp-7oh + wp-dr3) */
+
 /* Fleet Capacity Phase 2 UI (wp-4yc.3) */
 /* ---------- 1. Beads Cockpit: fleet capacity strip ---------- */
 .fleet-beads-strip {
@@ -10304,23 +10866,53 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
             <button class="beads-layout-tab" type="button" data-beads-layout="agents" role="tab" aria-selected="false">By Agent</button>
             <button class="beads-layout-tab" type="button" data-beads-layout="dag" role="tab" aria-selected="false">DAG / List</button>
           </div>
+          <div class="beads-sort-pill" id="beadsSortPill">
+            <span class="beads-sort-prefix">Sort</span>
+            <select class="beads-sort-select" id="beadsSortSelect" aria-label="Sort beads">
+              <option value="priority">Priority</option>
+              <option value="updated">Last updated</option>
+              <option value="newest">Newest</option>
+              <option value="blocked">Blocked first</option>
+              <option value="initiative">Initiative</option>
+            </select>
+            <button class="beads-sort-dir-btn" id="beadsSortDirBtn" type="button" data-sort-dir="asc" aria-label="Toggle sort direction" title="Sort direction (click to flip)">&#8593;</button>
+          </div>
           <select class="filter-select" id="beadsProjectSelect" aria-label="Beads project"></select>
-          <select class="filter-select" id="beadsPackFilter" aria-label="Filter by pack"></select>
-          <select class="filter-select" id="beadsAgentFilter" aria-label="Filter by agent"></select>
-          <select class="filter-select" id="beadsPriorityFilter" aria-label="Filter by priority">
-            <option value="">All priorities</option>
-            <option value="0">P0 critical</option>
-            <option value="1">P1 high</option>
-            <option value="2">P2 medium</option>
-            <option value="3">P3 low</option>
-            <option value="4">P4 backlog</option>
-          </select>
-          <button class="beads-toggle-btn" id="beadsGroupByInitBtn" type="button" aria-pressed="false" title="Group cards by initiative">Group by Initiative</button>
+          <span class="beads-filter-wrap" id="beadsFilterWrap">
+            <button class="beads-toggle-btn beads-filter-btn" id="beadsFilterBtn" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="beadsFilterPopover" title="Filter beads">Filters <span class="beads-filter-count" id="beadsFilterCountBadge" style="display:none">0</span></button>
+            <div class="beads-filter-popover" id="beadsFilterPopover" role="dialog" aria-label="Bead filters" hidden>
+              <div class="beads-filter-pop-head">
+                <span>Filters</span>
+                <button class="beads-filter-reset-btn" id="beadsFilterResetBtn" type="button">Reset</button>
+              </div>
+              <label class="beads-filter-field">
+                <span class="beads-filter-field-label">Pack</span>
+                <select class="filter-select" id="beadsPackFilter" aria-label="Filter by pack"></select>
+              </label>
+              <label class="beads-filter-field">
+                <span class="beads-filter-field-label">Agent</span>
+                <select class="filter-select" id="beadsAgentFilter" aria-label="Filter by agent"></select>
+              </label>
+              <label class="beads-filter-field">
+                <span class="beads-filter-field-label">Priority</span>
+                <select class="filter-select" id="beadsPriorityFilter" aria-label="Filter by priority">
+                  <option value="">All priorities</option>
+                  <option value="0">P0 critical</option>
+                  <option value="1">P1 high</option>
+                  <option value="2">P2 medium</option>
+                  <option value="3">P3 low</option>
+                  <option value="4">P4 backlog</option>
+                </select>
+              </label>
+              <button class="beads-toggle-btn" id="beadsGroupByInitBtn" type="button" aria-pressed="false" title="Group cards by initiative">Group by Initiative</button>
+            </div>
+          </span>
           <input class="search-input" id="beadsSearchInput" type="search" placeholder="Search beads, epics, agents, IDs..." style="flex:1 1 170px;min-width:140px">
           <button class="btn-ghost" id="syncBeadsPrsBtn" type="button" title="Sync PR links for beads from GitHub" style="font-size:12px;padding:5px 10px">Sync PRs</button>
           <button class="btn-ghost" id="refreshBeadsBtn" type="button" title="Refresh the beads board" style="font-size:12px;padding:5px 10px">Refresh</button>
           <button class="btn-new" id="openNewBeadModalBtn" type="button" style="margin-left:auto">+ New Bead</button>
         </div>
+        <div class="beads-active-filters" id="beadsActiveFilterChips" aria-label="Active filters" style="display:none"></div>
         <div id="beadsBoardNotice" role="status"></div>
         <div class="beads-viewport" id="beadsViewport">
           <div class="beads-kanban" id="beadsKanbanBoard"></div>
@@ -32467,18 +33059,109 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
   const BEADS_ALL_PROJECTS = "__all__";
   const BEADS_MID_DOT = "\u00b7";
   const BEAD_KANBAN_COLS = [
-    { key: "blocked", label: "Blocked", dropStatus: "blocked" },
     { key: "ready", label: "Ready", dropStatus: "open" },
     { key: "in_progress", label: "In Progress", dropStatus: "in_progress" },
     { key: "in_review", label: "In Review", dropStatus: null },
+    { key: "blocked", label: "Blocked", dropStatus: "blocked" },
     { key: "closed", label: "Closed (Recent)", dropStatus: "closed", collapsible: true },
   ];
+  // --- Tasks & Beads Cockpit redesign (wp-7oh + wp-dr3): bead sort engine ---
+  const BEADS_SORT_LS_KEY = "wolfeden_beads_sort_v1";
+  const BEAD_SORT_KEYS = ["priority", "updated", "newest", "blocked", "initiative"];
+
+  function defaultSortDirForKey(key) {
+    return key === "updated" || key === "newest" ? "desc" : "asc";
+  }
+
+  function normalizeBeadSort(raw) {
+    const fallback = { key: "priority", dir: "asc" };
+    if (!raw || typeof raw !== "object") return fallback;
+    const key = String(raw.key || "");
+    if (BEAD_SORT_KEYS.indexOf(key) < 0) return fallback;
+    const dir = raw.dir === "asc" || raw.dir === "desc" ? String(raw.dir) : "";
+    if (!dir) return { key: key, dir: defaultSortDirForKey(key) };
+    return { key: key, dir: dir };
+  }
+
+  function loadBeadSortPref(storage) {
+    const store = storage || (typeof localStorage !== "undefined" ? localStorage : null);
+    if (!store) return normalizeBeadSort(null);
+    try {
+      return normalizeBeadSort(JSON.parse(store.getItem(BEADS_SORT_LS_KEY) || "null"));
+    } catch (_) {
+      return normalizeBeadSort(null);
+    }
+  }
+
+  function saveBeadSortPref(sortState, storage) {
+    const store = storage || (typeof localStorage !== "undefined" ? localStorage : null);
+    if (!store) return;
+    try {
+      store.setItem(BEADS_SORT_LS_KEY, JSON.stringify(normalizeBeadSort(sortState)));
+    } catch (_) { /* storage unavailable: the sort stays in memory only */ }
+  }
+
+  function parseBeadTimestamp(val) {
+    if (val === null || val === undefined || val === "") return 0;
+    const t = Date.parse(String(val));
+    return isFinite(t) ? t : 0;
+  }
+
+  function beadSortPriorityRank(bead) {
+    const d = beadPriorityDigit(bead);
+    if (!d) return 99;
+    const n = parseInt(d, 10);
+    return n >= 0 && n <= 4 ? n : 99;
+  }
+
+  function beadSortUrgencyRank(colKey) {
+    const ranks = { blocked: 0, in_progress: 1, in_review: 2, ready: 3, closed: 4 };
+    return Object.prototype.hasOwnProperty.call(ranks, colKey) ? ranks[colKey] : 3;
+  }
+
+  function compareBeads(a, b, sortState, byId) {
+    const left = a && typeof a === "object" ? a : {};
+    const right = b && typeof b === "object" ? b : {};
+    const s = normalizeBeadSort(sortState);
+    const mult = s.dir === "desc" ? -1 : 1;
+    let cmp = 0;
+    if (s.key === "priority") {
+      cmp = beadSortPriorityRank(left) - beadSortPriorityRank(right);
+    } else if (s.key === "updated") {
+      cmp = parseBeadTimestamp(left.updated_at || left.created_at || "") - parseBeadTimestamp(right.updated_at || right.created_at || "");
+    } else if (s.key === "newest") {
+      cmp = parseBeadTimestamp(left.created_at || left.updated_at || "") - parseBeadTimestamp(right.created_at || right.updated_at || "");
+    } else if (s.key === "blocked") {
+      cmp = beadSortUrgencyRank(classifyBeadColumn(left, byId)) - beadSortUrgencyRank(classifyBeadColumn(right, byId));
+    } else if (s.key === "initiative") {
+      const eA = beadCleanEpicName(left, byId);
+      const eB = beadCleanEpicName(right, byId);
+      if (!eA && eB) cmp = 1;
+      else if (eA && !eB) cmp = -1;
+      else if (eA && eB) cmp = eA.localeCompare(eB);
+      if (cmp === 0) cmp = beadDisplayName(left, byId).localeCompare(beadDisplayName(right, byId));
+    }
+    if (cmp !== 0) return cmp * mult;
+    // Deterministic tie-breakers: never flipped by the sort direction.
+    const tPri = beadSortPriorityRank(left) - beadSortPriorityRank(right);
+    if (tPri !== 0) return tPri;
+    const tUpd = parseBeadTimestamp(right.updated_at || right.created_at || "") - parseBeadTimestamp(left.updated_at || left.created_at || "");
+    if (tUpd !== 0) return tUpd;
+    return String(left.id || "").localeCompare(String(right.id || ""));
+  }
+
+  function sortCockpitBeads(items, sortState, byId) {
+    const list = Array.isArray(items) ? items.slice() : [];
+    return list.sort(function (a, b) { return compareBeads(a, b, sortState, byId); });
+  }
+  // --- End Tasks & Beads Cockpit redesign bead sort engine ---
   const cockpit = {
     snapshot: null,
     bdBannerDismissed: (function () {
       try { return localStorage.getItem(COCKPIT_BD_BANNER_LS_KEY) === "1"; } catch (_) { return false; }
     })(),
     layout: "board",
+    sort: loadBeadSortPref(),
     epicFilter: "all",
     packFilter: "",
     agentFilter: "",
@@ -33278,10 +33961,24 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
       + '<span class="bead-owner-dot"></span><span>' + esc(own.label) + " " + BEADS_MID_DOT + " " + esc(statusText) + "</span>" + pupBadge + "</button>";
   }
 
+  function beadCardPriorityClasses(bead, colKey) {
+    const cls = [];
+    const pri = beadPriorityDigit(bead);
+    if (colKey === "blocked") cls.push("is-blocked");
+    if (pri === "0") cls.push("is-p0");
+    else if (pri === "1") cls.push("is-p1");
+    else if (pri === "3") cls.push("is-p3");
+    else if (pri === "4") cls.push("is-p4");
+    if (colKey === "closed") cls.push("is-closed");
+    return cls;
+  }
+
   function buildBeadCard(bead, byId, opts) {
     const options = opts || {};
     const card = document.createElement("div");
-    card.className = "bead-card";
+    const colKey = classifyBeadColumn(bead, byId);
+    const closed = colKey === "closed";
+    card.className = ["bead-card"].concat(beadCardPriorityClasses(bead, colKey)).join(" ");
     card.dataset.beadId = String(bead.id || "");
     if (options.draggable) {
       card.draggable = true;
@@ -33298,52 +33995,83 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
         card.classList.remove("dragging");
       });
     }
-    const colKey = classifyBeadColumn(bead, byId);
-    const closed = colKey === "closed";
     const priDigit = beadPriorityDigit(bead);
     const shortId = beadShortUuid(bead);
     const epicName = beadCleanEpicName(bead, byId);
     const pack = resolveBeadPack(bead);
     const deps = beadBlockingDeps(bead, byId);
 
+    // Zone 1 — eyebrow (epic, priority, project, status) + 2-line clamped title.
     const priHtml = '<span class="bead-priority' + (priDigit ? " p" + priDigit : "") + '">'
       + esc(priDigit ? "P" + priDigit : "P-") + "</span>";
-    const packHtml = '<span class="bead-pack-pill" title="Pack: ' + esc(pack.name) + '">'
-      + '<span class="bead-pack-dot" style="background:' + esc(pack.color) + '"></span>'
-      + '<span class="bead-pack-pill-name">' + esc(pack.name) + "</span></span>";
     const projBadge = (resolveBeadsProjectId() === BEADS_ALL_PROJECTS && bead._project_name)
       ? '<span class="bead-id" title="Project">' + esc(bead._project_name) + "</span>"
       : "";
-    const statusHtml = '<span class="bead-status ' + beadStatusClass(colKey) + '">' + esc(beadStatusLabel(colKey)) + "</span>";
-    const titleHtml =
-      '<div class="bead-title-row">'
-      + (epicName ? '<span class="bead-epic-prefix">' + esc(epicName) + ' /</span>' : "")
-      + '<span class="bead-task-title" title="' + esc(beadDisplayName(bead, byId)) + '">' + esc(bead.title || "(untitled)") + "</span>"
+    const statusHtml = options.inKanbanColumn
+      ? ""
+      : '<span class="bead-status ' + beadStatusClass(colKey) + '">' + esc(beadStatusLabel(colKey)) + "</span>";
+    const epicEyebrowHtml = epicName
+      ? '<span class="bead-epic-eyebrow bead-epic-prefix" title="' + esc(epicName) + '">' + esc(epicName) + " /</span>"
+      : "";
+    const eyebrowHtml =
+      '<div class="bead-card-eyebrow">'
+      + epicEyebrowHtml + priHtml + projBadge + statusHtml
       + '<button type="button" class="bead-short-id" data-copy-bead-id="' + esc(bead.id || "") + '" title="Copy full ID: ' + esc(bead.id || "") + '">' + esc(shortId || bead.id || "") + "</button>"
       + "</div>";
+    const titleHtml =
+      '<div class="bead-title-row">'
+      + '<span class="bead-task-title" title="' + esc(beadDisplayName(bead, byId)) + '">' + esc(bead.title || "(untitled)") + "</span>"
+      + "</div>";
+    // Zone 2 — blockers, then the compact context strip (owner, pack, PR) + quick assign.
     const depsHtml = deps.length
       ? '<div class="bead-deps-row"><span>blocked by</span> ' + deps.map(function (d) {
           return '<button type="button" class="bead-dep-chip' + (d.resolved ? " resolved" : "") + '" data-focus-bead="' + esc(d.id) + '" title="' + esc(d.displayName + (d.resolved ? " (closed)" : " — click to highlight")) + '">'
             + esc(d.shortUuid || d.id) + "</button>";
         }).join("") + "</div>"
       : "";
-    const ownerHtml = '<div class="bead-owner-row">' + renderOwnerChipHtml(bead) + "</div>";
-    const prHtml = renderPrPillHtml(bead);
+    const packHtml = '<span class="bead-pack-pill" title="Pack: ' + esc(pack.name) + '">'
+      + '<span class="bead-pack-dot" style="background:' + esc(pack.color) + '"></span>'
+      + '<span class="bead-pack-pill-name">' + esc(pack.name) + "</span></span>";
+    const contextHtml = '<div class="bead-context-row">' + renderOwnerChipHtml(bead) + packHtml + renderPrPillHtml(bead) + "</div>";
     const assignQuickHtml = options.unassignedQuickAssign ? buildQuickAssignSelectHtml(bead) : "";
-    const actionsHtml =
-      '<div class="bead-actions-row">'
-      + (closed ? "" : '<button class="bead-action dispatch" type="button" data-beads-action="dispatch" title="Dispatch this bead to an idle Beta">Dispatch</button>')
-      + '<button class="bead-action" type="button" data-beads-action="assign" title="Assign this bead">Assign</button>'
-      + '<button class="bead-action link-pr" type="button" data-beads-action="link-pr" title="Link a pull request">Link PR</button>'
-      + '<button class="bead-action" type="button" data-beads-action="edit" title="Edit bead details or Initiative">Edit</button>'
-      + (closed ? "" : '<button class="bead-action close" type="button" data-beads-action="close" title="Close this bead">Close</button>')
-      + "</div>";
+    // Zone 3 — footer revealed on hover/focus: primary CTA + overflow menu.
+    const primaryHtml = closed
+      ? '<button class="bead-action bead-primary-cta" type="button" data-beads-action="edit" title="Edit bead details or Initiative">Edit</button>'
+      : '<button class="bead-action dispatch bead-primary-cta" type="button" data-beads-action="dispatch" title="Dispatch this bead to an idle Beta">Dispatch</button>';
+    const overflowHtml =
+      '<span class="bead-overflow-wrap">'
+      + '<button type="button" class="bead-action bead-overflow-btn" data-bead-overflow-toggle="1" aria-haspopup="menu" aria-expanded="false" aria-label="More bead actions">&hellip;</button>'
+      + '<div class="bead-overflow-menu" role="menu">'
+      + '<button class="bead-overflow-item" type="button" role="menuitem" data-beads-action="assign" title="Assign this bead">Assign</button>'
+      + '<button class="bead-overflow-item" type="button" role="menuitem" data-beads-action="link-pr" title="Link a pull request">Link PR</button>'
+      + (closed ? "" : '<button class="bead-overflow-item" type="button" role="menuitem" data-beads-action="edit" title="Edit bead details or Initiative">Edit</button>')
+      + (closed ? "" : '<button class="bead-overflow-item danger" type="button" role="menuitem" data-beads-action="close" title="Close this bead">Close</button>')
+      + "</div></span>";
+    const footerHtml = '<div class="bead-card-footer">' + primaryHtml + overflowHtml + "</div>";
 
-    card.innerHTML =
-      '<div class="bead-card-head">' + priHtml + packHtml + projBadge + statusHtml + "</div>"
-      + titleHtml + depsHtml + ownerHtml + prHtml + assignQuickHtml + actionsHtml;
+    card.innerHTML = eyebrowHtml + titleHtml + depsHtml + contextHtml + assignQuickHtml + footerHtml;
     wireBeadElementEvents(card, bead);
     return card;
+  }
+
+  function closeBeadOverflowMenus() {
+    if (typeof document === "undefined") return;
+    const open = document.querySelectorAll(".bead-card.menu-open");
+    for (const el of open) {
+      el.classList.remove("menu-open");
+      const t = el.querySelector('[data-bead-overflow-toggle="1"]');
+      if (t) t.setAttribute("aria-expanded", "false");
+    }
+  }
+
+  function toggleBeadOverflowMenu(cardEl, toggleBtn) {
+    if (!cardEl || !toggleBtn) return;
+    const willOpen = !cardEl.classList.contains("menu-open");
+    closeBeadOverflowMenus();
+    if (willOpen) {
+      cardEl.classList.add("menu-open");
+      toggleBtn.setAttribute("aria-expanded", "true");
+    }
   }
 
   function buildQuickAssignSelectHtml(bead) {
@@ -33367,6 +34095,12 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
     rootEl.addEventListener("click", function (ev) {
       const tgt = ev.target;
       if (!tgt || typeof tgt.closest !== "function") return;
+      const ovToggle = tgt.closest('[data-bead-overflow-toggle="1"]');
+      if (ovToggle && rootEl.contains(ovToggle)) {
+        ev.stopPropagation();
+        toggleBeadOverflowMenu(ovToggle.closest(".bead-card"), ovToggle);
+        return;
+      }
       const copyBtn = tgt.closest("[data-copy-bead-id]");
       if (copyBtn && rootEl.contains(copyBtn)) {
         ev.stopPropagation();
@@ -33388,6 +34122,8 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
       const actionBtn = tgt.closest("[data-beads-action]");
       if (!actionBtn || !rootEl.contains(actionBtn)) return;
       ev.stopPropagation();
+      const menuEl = actionBtn.closest(".bead-overflow-menu");
+      if (menuEl) closeBeadOverflowMenus();
       const action = actionBtn.getAttribute("data-beads-action");
       if (action === "dispatch") dispatchBeadToBeta(bead, actionBtn);
       else if (action === "assign") openAssignBeadModal(bead);
@@ -33464,23 +34200,18 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
   function buildKanbanColumnsElement(beads, byId) {
     const wrap = document.createElement("div");
     wrap.className = "beads-kanban-group";
-    const buckets = { blocked: [], ready: [], in_progress: [], in_review: [], closed: [] };
+    const buckets = { ready: [], in_progress: [], in_review: [], blocked: [], closed: [] };
     for (const b of beads) {
       const col = classifyBeadColumn(b, byId);
       if (buckets[col]) buckets[col].push(b);
     }
-    buckets.closed.sort(function (a, b) {
-      const ta = Date.parse(a.closed_at || a.updated_at || "") || 0;
-      const tb = Date.parse(b.closed_at || b.updated_at || "") || 0;
-      return tb - ta;
-    });
     for (const colMeta of BEAD_KANBAN_COLS) {
       const colEl = document.createElement("div");
       const isCollapsed = Boolean(colMeta.collapsible && cockpit.closedCollapsed);
       colEl.className = "beads-kanban-col" + (isCollapsed ? " collapsed" : "");
       colEl.dataset.beadCol = colMeta.key;
       if (colMeta.dropStatus) colEl.dataset.dropStatus = colMeta.dropStatus;
-      const colBeads = buckets[colMeta.key] || [];
+      const colBeads = sortCockpitBeads(buckets[colMeta.key] || [], cockpit.sort, byId);
 
       const head = document.createElement("div");
       head.className = "beads-kanban-col-head";
@@ -33507,7 +34238,7 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
           cardsWrap.appendChild(empty);
         } else {
           for (const b of colBeads) {
-            cardsWrap.appendChild(buildBeadCard(b, byId, { draggable: true }));
+            cardsWrap.appendChild(buildBeadCard(b, byId, { draggable: true, inKanbanColumn: true }));
           }
         }
       }
@@ -33595,15 +34326,15 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
     if (!container) return;
     const frag = document.createDocumentFragment();
 
-    const unassigned = filtered.filter(function (b) {
+    const unassigned = sortCockpitBeads(filtered.filter(function (b) {
       return resolveBeadOwner(b).status === "unassigned";
-    });
+    }), cockpit.sort, byId);
     const unLane = document.createElement("div");
     unLane.className = "beads-agent-lane";
     unLane.dataset.laneKind = "unassigned";
     unLane.innerHTML =
       '<div class="beads-lane-head">'
-      + '<span class="beads-lane-avatar" style="background:rgba(255,255,255,0.08);color:var(--muted)">?</span>'
+      + '<span class="beads-lane-avatar" style="background:var(--tk-well);color:var(--tk-muted)">?</span>'
       + '<span class="beads-lane-name">Unassigned / Ready</span>'
       + '<span class="beads-lane-counts">' + esc(String(unassigned.length)) + " unassigned</span>"
       + "</div>";
@@ -33613,7 +34344,7 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
       unCards.innerHTML = '<div class="beads-empty" style="padding:12px 16px;font-size:11.5px">All visible beads have an owner.</div>';
     } else {
       for (const b of unassigned) {
-        unCards.appendChild(buildBeadCard(b, byId, { unassignedQuickAssign: true }));
+        unCards.appendChild(buildBeadCard(b, byId, { unassignedQuickAssign: true, inKanbanColumn: false }));
       }
     }
     unLane.appendChild(unCards);
@@ -33731,7 +34462,7 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
         if (!ag.beads.length) {
           cardsRow.innerHTML = '<div class="beads-empty" style="padding:10px 14px;font-size:11.5px">No beads assigned — spare capacity.</div>';
         } else {
-          for (const b of ag.beads) cardsRow.appendChild(buildBeadCard(b, byId, {}));
+          for (const b of sortCockpitBeads(ag.beads, cockpit.sort, byId)) cardsRow.appendChild(buildBeadCard(b, byId, { inKanbanColumn: false }));
         }
         lane.appendChild(cardsRow);
         lane.addEventListener("click", function (ev) {
@@ -33753,11 +34484,26 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
       wrap.innerHTML = '<div class="beads-empty">No beads match the active filters.</div>';
       return;
     }
+    function dagSortTh(key, label) {
+      const cur = normalizeBeadSort(cockpit.sort);
+      const active = cur.key === key;
+      const ariaSort = active ? (cur.dir === "desc" ? "descending" : "ascending") : "none";
+      const ind = active ? (cur.dir === "desc" ? "↓" : "↑") : "↕";
+      return '<th class="beads-dag-sortable" data-dag-sort="' + key + '" aria-sort="' + ariaSort + '">'
+        + '<button type="button" class="beads-dag-sort-btn">' + esc(label) + ' <span class="beads-dag-sort-ind">' + ind + "</span></button></th>";
+    }
     const table = document.createElement("table");
     table.className = "beads-dag-table";
     table.innerHTML =
       "<thead><tr>"
-      + "<th>Pri</th><th>Bead</th><th>Status</th><th>Blocked By</th><th>Pack</th><th>Owner</th><th>PR / CI</th><th>Age</th><th>Actions</th>"
+      + dagSortTh("priority", "Pri")
+      + dagSortTh("initiative", "Bead")
+      + "<th>Status</th>"
+      + dagSortTh("blocked", "Blocked By")
+      + "<th>Pack</th><th>Owner</th><th>PR / CI</th>"
+      + dagSortTh("updated", "Updated")
+      + dagSortTh("newest", "Age")
+      + "<th>Actions</th>"
       + "</tr></thead>";
     const tbody = document.createElement("tbody");
 
@@ -33773,6 +34519,7 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
       const deps = beadBlockingDeps(b, byId);
       const pack = resolveBeadPack(b);
       const prHtml = renderPrPillHtml(b) || '<span style="color:var(--dim)">—</span>';
+      const updated = relTime(b.updated_at || b.created_at || "");
       const age = relTime(b.created_at || b.updated_at || "");
       const depsHtml = deps.length
         ? deps.map(function (d) {
@@ -33792,6 +34539,7 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
         + '<td><span class="bead-pack-pill"><span class="bead-pack-dot" style="background:' + esc(pack.color) + '"></span><span class="bead-pack-pill-name">' + esc(pack.name) + "</span></span></td>"
         + "<td>" + renderOwnerChipHtml(b) + "</td>"
         + "<td>" + prHtml + "</td>"
+        + '<td class="mono" style="color:var(--dim);white-space:nowrap">' + esc(updated || "—") + "</td>"
         + '<td class="mono" style="color:var(--dim);white-space:nowrap">' + esc(age || "—") + "</td>"
         + '<td class="beads-dag-actions">'
           + (closed ? "" : '<button class="bead-action dispatch" type="button" data-beads-action="dispatch">Dispatch</button>')
@@ -33811,15 +34559,28 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
         gRow.className = "beads-dag-group-row";
         const closedCnt = g.beads.filter(function (b) { return classifyBeadColumn(b, byId) === "closed"; }).length;
         const pct = g.beads.length ? Math.round((closedCnt / g.beads.length) * 100) : 0;
-        gRow.innerHTML = '<td colspan="9">' + esc(g.name) + (g.shortUuid ? " " + BEADS_MID_DOT + " " + esc(g.shortUuid) : "") + " (" + esc(closedCnt + "/" + g.beads.length + " " + BEADS_MID_DOT + " " + pct + "%") + ")</td>";
+        gRow.innerHTML = '<td colspan="10">' + esc(g.name) + (g.shortUuid ? " " + BEADS_MID_DOT + " " + esc(g.shortUuid) : "") + " (" + esc(closedCnt + "/" + g.beads.length + " " + BEADS_MID_DOT + " " + pct + "%") + ")</td>";
         tbody.appendChild(gRow);
-        for (const b of g.beads) appendBeadRow(b);
+        for (const b of sortCockpitBeads(g.beads, cockpit.sort, byId)) appendBeadRow(b);
       }
     } else {
-      for (const b of filtered) appendBeadRow(b);
+      for (const b of sortCockpitBeads(filtered, cockpit.sort, byId)) appendBeadRow(b);
     }
 
     table.appendChild(tbody);
+    table.addEventListener("click", function (ev) {
+      const th = ev.target && typeof ev.target.closest === "function" ? ev.target.closest("[data-dag-sort]") : null;
+      if (!th) return;
+      const key = String(th.getAttribute("data-dag-sort") || "");
+      if (BEAD_SORT_KEYS.indexOf(key) < 0) return;
+      const cur = normalizeBeadSort(cockpit.sort);
+      cockpit.sort = cur.key === key
+        ? { key: key, dir: cur.dir === "desc" ? "asc" : "desc" }
+        : { key: key, dir: defaultSortDirForKey(key) };
+      saveBeadSortPref(cockpit.sort);
+      syncSortControlUi();
+      renderUnifiedBeadsCockpit();
+    });
     wrap.replaceChildren(table);
   }
 
@@ -33828,6 +34589,8 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
     const byId = indexBeadsById(items);
     renderInitiativeBar(items);
     const filtered = filterCockpitBeads(items, byId);
+    syncSortControlUi();
+    renderActiveFilterUi();
 
     const kanbanEl = $cid("beadsKanbanBoard");
     const lanesEl = $cid("beadsAgentLanes");
@@ -34534,6 +35297,83 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
       + "</div>" + listHtml;
   }
 
+  function syncSortControlUi() {
+    const sel = $cid("beadsSortSelect");
+    const dirBtn = $cid("beadsSortDirBtn");
+    const s = normalizeBeadSort(cockpit.sort);
+    if (sel) sel.value = s.key;
+    if (dirBtn) {
+      dirBtn.dataset.sortDir = s.dir;
+      dirBtn.textContent = s.dir === "desc" ? "↓" : "↑";
+      dirBtn.title = s.dir === "desc" ? "Descending — click to flip" : "Ascending — click to flip";
+    }
+  }
+
+  function setBeadsFilterPopoverOpen(open) {
+    const pop = $cid("beadsFilterPopover");
+    const btn = $cid("beadsFilterBtn");
+    if (!pop) return;
+    pop.hidden = !open;
+    if (btn) btn.setAttribute("aria-expanded", open ? "true" : "false");
+  }
+
+  function collectActiveBeadFilters(filterState, labels) {
+    const st = filterState && typeof filterState === "object" ? filterState : {};
+    const chips = [];
+    const lab = labels || {};
+    if (st.packFilter) chips.push({ key: "pack", k: "Pack", v: lab.pack || String(st.packFilter) });
+    if (st.agentFilter) {
+      const agLabel = lab.agent || (st.agentFilter === "__unassigned__" ? "Unassigned" : String(st.agentFilter));
+      chips.push({ key: "agent", k: "Agent", v: agLabel });
+    }
+    if (st.priorityFilter !== "" && st.priorityFilter !== undefined && st.priorityFilter !== null) {
+      chips.push({ key: "priority", k: "Priority", v: lab.priority || ("P" + String(st.priorityFilter)) });
+    }
+    if (st.groupByInitiative && st.layout !== "agents") {
+      chips.push({ key: "group", k: "View", v: "Grouped by initiative" });
+    }
+    return chips;
+  }
+
+  function renderActiveFilterUi() {
+    const btn = $cid("beadsFilterBtn");
+    const badge = $cid("beadsFilterCountBadge");
+    const row = $cid("beadsActiveFilterChips");
+    function labelFor(selId) {
+      const sel = $cid(selId);
+      if (!sel || !sel.options || sel.selectedIndex < 0) return "";
+      return String(sel.options[sel.selectedIndex].textContent || "").trim();
+    }
+    const labels = {
+      pack: labelFor("beadsPackFilter"),
+      agent: labelFor("beadsAgentFilter"),
+      priority: labelFor("beadsPriorityFilter"),
+    };
+    const chips = collectActiveBeadFilters(cockpit, labels);
+    if (badge) {
+      badge.textContent = String(chips.length);
+      badge.style.display = chips.length ? "inline-flex" : "none";
+    }
+    if (btn) btn.classList.toggle("has-active", chips.length > 0);
+    if (!row) return;
+    if (!chips.length) {
+      row.innerHTML = "";
+      row.style.display = "none";
+      return;
+    }
+    let html = "";
+    for (const c of chips) {
+      html += '<span class="beads-filter-chip">'
+        + '<span class="beads-filter-chip-k">' + esc(c.k) + ":</span> "
+        + '<span class="beads-filter-chip-v">' + esc(c.v) + "</span>"
+        + '<button type="button" class="beads-filter-chip-x" data-clear-bead-filter="' + esc(c.key) + '" aria-label="Remove ' + esc(c.k) + ' filter">✕</button>'
+        + "</span>";
+    }
+    html += '<button type="button" class="beads-filter-clear-all" data-clear-bead-filter="all">Clear all</button>';
+    row.innerHTML = html;
+    row.style.display = "flex";
+  }
+
   function closeBeadModals() {
     let closedAny = false;
     for (const mid of ["newBeadModal", "assignBeadModal", "linkBeadPrModal"]) {
@@ -34542,6 +35382,15 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
         m.classList.remove("open");
         closedAny = true;
       }
+    }
+    if (typeof document !== "undefined" && document.querySelectorAll(".bead-card.menu-open").length) {
+      closeBeadOverflowMenus();
+      closedAny = true;
+    }
+    const pop = $cid("beadsFilterPopover");
+    if (pop && !pop.hidden) {
+      setBeadsFilterPopoverOpen(false);
+      closedAny = true;
     }
     return closedAny;
   }
@@ -34640,6 +35489,70 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
     const searchInput = $cid("beadsSearchInput");
     if (searchInput) searchInput.addEventListener("input", function () {
       cockpit.search = String(searchInput.value || "");
+      renderUnifiedBeadsCockpit();
+    });
+    const sortSel = $cid("beadsSortSelect");
+    if (sortSel) sortSel.addEventListener("change", function () {
+      const key = BEAD_SORT_KEYS.indexOf(sortSel.value) >= 0 ? String(sortSel.value) : "priority";
+      cockpit.sort = { key: key, dir: defaultSortDirForKey(key) };
+      saveBeadSortPref(cockpit.sort);
+      syncSortControlUi();
+      renderUnifiedBeadsCockpit();
+    });
+    const sortDirBtn = $cid("beadsSortDirBtn");
+    if (sortDirBtn) sortDirBtn.addEventListener("click", function () {
+      const cur = normalizeBeadSort(cockpit.sort);
+      cockpit.sort = { key: cur.key, dir: cur.dir === "desc" ? "asc" : "desc" };
+      saveBeadSortPref(cockpit.sort);
+      syncSortControlUi();
+      renderUnifiedBeadsCockpit();
+    });
+    const filterBtn = $cid("beadsFilterBtn");
+    if (filterBtn) filterBtn.addEventListener("click", function (ev) {
+      ev.stopPropagation();
+      const pop = $cid("beadsFilterPopover");
+      setBeadsFilterPopoverOpen(Boolean(pop && pop.hidden));
+    });
+    const filterResetBtn = $cid("beadsFilterResetBtn");
+    if (filterResetBtn) filterResetBtn.addEventListener("click", function () {
+      cockpit.packFilter = "";
+      cockpit.agentFilter = "";
+      cockpit.priorityFilter = "";
+      cockpit.groupByInitiative = false;
+      const rsPk = $cid("beadsPackFilter");
+      if (rsPk) rsPk.value = "";
+      const rsAg = $cid("beadsAgentFilter");
+      if (rsAg) rsAg.value = "";
+      const rsPri = $cid("beadsPriorityFilter");
+      if (rsPri) rsPri.value = "";
+      renderActiveFilterUi();
+      renderUnifiedBeadsCockpit();
+    });
+    const chipsRow = $cid("beadsActiveFilterChips");
+    if (chipsRow) chipsRow.addEventListener("click", function (ev) {
+      const xBtn = ev.target && typeof ev.target.closest === "function" ? ev.target.closest("[data-clear-bead-filter]") : null;
+      if (!xBtn) return;
+      ev.stopPropagation();
+      const which = String(xBtn.getAttribute("data-clear-bead-filter") || "");
+      if (which === "all" || which === "pack") {
+        cockpit.packFilter = "";
+        const selPk = $cid("beadsPackFilter");
+        if (selPk) selPk.value = "";
+      }
+      if (which === "all" || which === "agent") {
+        cockpit.agentFilter = "";
+        const selAg = $cid("beadsAgentFilter");
+        if (selAg) selAg.value = "";
+      }
+      if (which === "all" || which === "priority") {
+        cockpit.priorityFilter = "";
+        const selPri = $cid("beadsPriorityFilter");
+        if (selPri) selPri.value = "";
+      }
+      if (which === "all" || which === "group") {
+        cockpit.groupByInitiative = false;
+      }
+      renderActiveFilterUi();
       renderUnifiedBeadsCockpit();
     });
     const syncPrsBtn = $cid("syncBeadsPrsBtn");
@@ -34747,6 +35660,20 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
     }
     if (linkModal) linkModal.addEventListener("click", function (ev) {
       if (ev.target === linkModal) linkModal.classList.remove("open");
+    });
+
+    syncSortControlUi();
+    renderActiveFilterUi();
+    document.addEventListener("click", function (ev) {
+      const t = ev.target;
+      if (!t || typeof t.closest !== "function") return;
+      if (!t.closest(".bead-overflow-wrap")) closeBeadOverflowMenus();
+      if (!t.closest("#beadsFilterWrap")) setBeadsFilterPopoverOpen(false);
+    });
+    document.addEventListener("keydown", function (ev) {
+      if (ev.key !== "Escape" && ev.key !== "Esc") return;
+      closeBeadOverflowMenus();
+      setBeadsFilterPopoverOpen(false);
     });
   }
 
