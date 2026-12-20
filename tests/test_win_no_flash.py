@@ -46,7 +46,9 @@ install_test_sandbox()
 import bg_tasks as _bg_tasks  # noqa: E402
 import beads_store as _beads_store  # noqa: E402
 import checkpoints as _checkpoints  # noqa: E402
+import memory_store as _memory_store  # noqa: E402
 import pr_monitor as _pr_monitor  # noqa: E402
+import pulse as _pulse  # noqa: E402
 import scheduler as _scheduler  # noqa: E402
 import server as _server  # noqa: E402
 import skill_curator as _skill_curator  # noqa: E402
@@ -504,6 +506,57 @@ class TestServerNoFlash(unittest.TestCase):
                 run.return_value = mock.Mock(returncode=0, stdout=" M a.py\n", stderr="")
                 _server._draft_handoff_brief("claude", "t1")
             self.assertNotIn("creationflags", run.call_args.kwargs)
+
+
+class TestMemoryStoreAndPulseNoFlash(unittest.TestCase):
+    def test_memory_store_resolve_canonical_repo_root_windows(self):
+        with tempfile.TemporaryDirectory(prefix="noflash-mem-") as td:
+            repo = pathlib.Path(td) / "repo"
+            (repo / ".git").mkdir(parents=True)
+            real_path_cls = type(repo)
+            with mock.patch.object(pathlib, "Path", real_path_cls), \
+                    mock.patch.object(os, "name", "nt"), \
+                    mock.patch.object(subprocess, "run") as run:
+                run.return_value = mock.Mock(returncode=0, stdout=str(repo / ".git") + "\n", stderr="")
+                resolved = _memory_store.resolve_canonical_repo_root(repo)
+            self.assertEqual(resolved, repo.resolve())
+            self.assertEqual(run.call_args.kwargs.get("creationflags"), CREATE_NO_WINDOW)
+
+    def test_memory_store_resolve_canonical_repo_root_posix(self):
+        with tempfile.TemporaryDirectory(prefix="noflash-mem-") as td:
+            repo = pathlib.Path(td) / "repo"
+            (repo / ".git").mkdir(parents=True)
+            real_path_cls = type(repo)
+            with mock.patch.object(pathlib, "Path", real_path_cls), \
+                    mock.patch.object(os, "name", "posix"), \
+                    mock.patch.object(subprocess, "run") as run:
+                run.return_value = mock.Mock(returncode=0, stdout=str(repo / ".git") + "\n", stderr="")
+                _memory_store.resolve_canonical_repo_root(repo)
+            self.assertNotIn("creationflags", run.call_args.kwargs)
+
+    def test_pulse_detect_git_head_windows_and_posix(self):
+        with mock.patch.object(os, "name", "nt"), mock.patch.object(subprocess, "run") as run:
+            run.return_value = mock.Mock(returncode=0, stdout="deadbeef\n", stderr="")
+            sha = _pulse.detect_git_head(ROOT)
+        self.assertEqual(sha, "deadbeef")
+        self.assertEqual(run.call_args.kwargs.get("creationflags"), CREATE_NO_WINDOW)
+
+        with mock.patch.object(os, "name", "posix"), mock.patch.object(subprocess, "run") as run:
+            run.return_value = mock.Mock(returncode=0, stdout="deadbeef\n", stderr="")
+            _pulse.detect_git_head(ROOT)
+        self.assertNotIn("creationflags", run.call_args.kwargs)
+
+    def test_pulse_count_git_drift_windows_and_posix(self):
+        with mock.patch.object(os, "name", "nt"), mock.patch.object(subprocess, "run") as run:
+            run.return_value = mock.Mock(returncode=0, stdout="3\n", stderr="")
+            drift = _pulse.count_git_drift(ROOT, "deadbeef")
+        self.assertEqual(drift, 3)
+        self.assertEqual(run.call_args.kwargs.get("creationflags"), CREATE_NO_WINDOW)
+
+        with mock.patch.object(os, "name", "posix"), mock.patch.object(subprocess, "run") as run:
+            run.return_value = mock.Mock(returncode=0, stdout="3\n", stderr="")
+            _pulse.count_git_drift(ROOT, "deadbeef")
+        self.assertNotIn("creationflags", run.call_args.kwargs)
 
 
 # ---------------------------------------------------------------------------

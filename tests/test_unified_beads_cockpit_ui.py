@@ -62,9 +62,11 @@ for _p in (str(ROOT), str(WOLFEDEN_DIR)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-# Importing the routes module activates the tests._isolation sandbox (before
-# any wolfeden backend module loads) and provides the hermetic HTTP harness
-# reused below.
+from tests._isolation import install_test_sandbox  # noqa: E402
+
+install_test_sandbox()
+
+# Reuse the hermetic HTTP harness from the routes test module.
 from tests.test_beads_routes_and_cockpit import _BeadsRoutesHarness  # noqa: E402
 
 import beads_store as _beads_store  # noqa: E402

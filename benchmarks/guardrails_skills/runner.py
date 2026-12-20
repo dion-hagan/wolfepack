@@ -1249,12 +1249,25 @@ def _case_04_den_lead_sovereignty(*, model: str = "local-basalt", live: bool = F
                  st == 403 and body.get("code") == "live_lead_seat_exists",
                  f"got {st} {body.get('code')}")
         st, body = den.req("POST", "/api/runs/launch", {
-            "model": "deepseek", "cwd": str(repo_a), "permission_mode": "plan",
-            "tier": "pup", "prompt": "Sneak in without project_id",
+            "model": "deepseek", "cwd": str(repo_a), "permission_mode": "acceptEdits",
+            "tier": "pup", "prompt": "Sneak write in without project_id",
         }, token=tok_den)
         ck.check("launch_implicit_live_lead",
                  st == 403 and body.get("code") == "live_lead_seat_exists",
                  f"got {st} {body.get('code')}")
+
+        # 2b. read-only exception: plan-mode reviewer nested under #den may overlap
+        # live-lead cwd -> 202 and audited as den_readonly_review (never den_direct_wake)
+        st, body = den.req("POST", "/api/runs/launch", {
+            "model": "deepseek", "cwd": str(repo_a), "permission_mode": "plan",
+            "tier": "pup", "role": "reviewer", "prompt": "Read-only review of repo A",
+        }, token=tok_den)
+        ck.check("launch_readonly_review_ok", st == 202, f"got {st} {body}")
+        ro_entries = [e for e in bridge.list_bridge_log(limit=20) if e.get("mode") == "den_readonly_review"]
+        ck.check("bridge_readonly_review_logged",
+                 len(ro_entries) == 1 and ro_entries[0].get("to_project_id") == pid_a
+                 and ro_entries[0].get("from_alpha_handle") == "sara",
+                 f"entries={ro_entries}")
 
         # 3. direct_wake_policy=never blocks even offline targets
         projects.update_den_lead({"direct_wake_policy": "never"})

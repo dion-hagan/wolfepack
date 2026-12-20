@@ -27,8 +27,13 @@ from unittest import mock
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 WOLFEDEN_DIR = REPO_ROOT / "packages" / "wolfeden"
-if str(WOLFEDEN_DIR) not in sys.path:
-    sys.path.insert(0, str(WOLFEDEN_DIR))
+for _p in (str(REPO_ROOT), str(WOLFEDEN_DIR)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+from tests._isolation import install_test_sandbox  # noqa: E402
+
+install_test_sandbox()
 
 import basalt_slots as _bs  # noqa: E402
 import fleet_planner as _fp  # noqa: E402

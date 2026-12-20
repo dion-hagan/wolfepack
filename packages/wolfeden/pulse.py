@@ -239,13 +239,18 @@ def compute_window_bounds(
 
 def detect_git_head(repo_dir: pathlib.Path | str) -> str | None:
     """Return current ``HEAD`` commit SHA for ``repo_dir``, or ``None`` if unavailable."""
+    run_kwargs: dict[str, Any] = {
+        "capture_output": True,
+        "text": True,
+        "encoding": "utf-8",
+        "timeout": 3.0,
+    }
+    if os.name == "nt":
+        run_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
     try:
         proc = subprocess.run(
             ["git", "-C", str(repo_dir), "rev-parse", "HEAD"],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            timeout=3.0,
+            **run_kwargs,
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -260,13 +265,18 @@ def count_git_drift(repo_dir: pathlib.Path | str, boot_sha: str | None) -> int:
     sha = str(boot_sha or "").strip()
     if not sha:
         return 0
+    run_kwargs: dict[str, Any] = {
+        "capture_output": True,
+        "text": True,
+        "encoding": "utf-8",
+        "timeout": 3.0,
+    }
+    if os.name == "nt":
+        run_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
     try:
         proc = subprocess.run(
             ["git", "-C", str(repo_dir), "rev-list", "--count", f"{sha}..HEAD"],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            timeout=3.0,
+            **run_kwargs,
         )
     except (OSError, subprocess.SubprocessError):
         return 0

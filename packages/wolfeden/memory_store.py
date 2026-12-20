@@ -928,13 +928,18 @@ def resolve_canonical_repo_root(repo_dir: pathlib.Path) -> pathlib.Path:
     # non-git directory has no ``.git`` entry at all and is returned as-is.
     if not (resolved / ".git").exists():
         return resolved
+    run_kwargs: dict[str, Any] = {
+        "capture_output": True,
+        "text": True,
+        "check": False,
+        "timeout": 5,
+    }
+    if os.name == "nt":
+        run_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
     try:
         proc = subprocess.run(
             ["git", "-C", str(resolved), "rev-parse", "--git-common-dir"],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=5,
+            **run_kwargs,
         )
     except (OSError, subprocess.SubprocessError):
         return resolved

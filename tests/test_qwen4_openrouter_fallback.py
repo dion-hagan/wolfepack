@@ -650,8 +650,8 @@ class TestSurfaceFiles(Qwen4IsolationCase):
             "packrun.ps1 intentionally carries a UTF-8 BOM (PowerShell 5.1 em-dashes)",
         )
         text = raw.decode("utf-8-sig")
-        # qwen4 fronts the -Model ValidatePattern and is the default model.
-        self.assertIn("[ValidatePattern('^(qwen4|", text)
+        # qwen4 is accepted by the -Model ValidatePattern and is the default model.
+        self.assertRegex(text, r"\[ValidatePattern\('\^\((?:[^')]*\|)?qwen4\|")
         self.assertIn('[string]$Model = "qwen4"', text)
         # The alias map resolves qwen4 onto its OpenRouter route.
         self.assertRegex(text, r'"qwen4"\s+=\s+"OpenRouter/qwen/qwen4-35b-a3b"')
