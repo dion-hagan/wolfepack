@@ -17,7 +17,7 @@ WolfeDen is designed around a **Single-Hub** architecture: run one WolfeDen serv
 - **Fail-closed non-loopback gate:** Whenever `lan_hub_enabled` is `true` **or** the server binds a non-loopback host (`0.0.0.0`, `::`, LAN IP), every non-loopback request requires either:
   - an `HttpOnly; SameSite=Lax; Path=/` session cookie (`wolfeden_lan_auth`) set via `/pair?token=...` or `POST /api/lan-hub/pair`, **or**
   - an `Authorization: Bearer <token>` header.
-- **Constant-time verification & owner-only token storage:** The 32-byte URL-safe pairing token (`secrets.token_urlsafe(32)`) is stored in `~/.wolfepack/lan-hub-token.json` with owner-only (`0600`) permissions and verified with `hmac.compare_digest`. Unauthenticated non-loopback callers receive `401 Unauthorized` and never receive the raw pairing token.
+- **Constant-time verification & private token storage:** The 32-byte URL-safe pairing token (`secrets.token_urlsafe(32)`) is stored in `~/.wolfepack/lan-hub-token.json` (`0600` owner-only permissions on POSIX; per-user profile directory on Windows) and verified with `hmac.compare_digest`. Unauthenticated non-loopback callers receive `401 Unauthorized` and never receive the raw pairing token.
 - **Instant revocation:** Clicking **Rotate Token** (`POST /api/lan-hub/rotate-token`) generates a fresh secret and immediately invalidates all previously issued `wolfeden_lan_auth` cookies.
 - **Minimal unauthenticated surface:** Only `/pair`, `POST /api/lan-hub/pair`, and the minimal liveness probe `GET /api/health` (`{"ok": true}`) bypass the LAN gate.
 

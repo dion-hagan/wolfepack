@@ -17829,12 +17829,21 @@ def _local_file_allowed_roots():
     return _local_image_allowed_roots()
 
 
+_LOG_TOKEN_REDACT_RE = re.compile(r"([?&](?:token|lan_token|access_token)=)[^&\s\"']+", re.IGNORECASE)
+
+
+def _redact_log_secrets(text):
+    """Strip sensitive query-string tokens (e.g. /pair?token=...) before writing server logs."""
+    return _LOG_TOKEN_REDACT_RE.sub(r"\1[REDACTED]", str(text))
+
+
 class WolfeDenHandler(BaseHTTPRequestHandler):
     server_version = "WolfeDen/1.0"
 
     def log_message(self, fmt, *args):
         ts = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime())
-        sys.stderr.write("[%s] %s - %s\n" % (ts, self.address_string(), fmt % args))
+        msg = _redact_log_secrets(fmt % args)
+        sys.stderr.write("[%s] %s - %s\n" % (ts, self.address_string(), msg))
 
     def _send(self, status, body, content_type="application/json; charset=utf-8", cache_control="no-store", extra_headers=None):
         self.send_response(status)
@@ -18025,6 +18034,9 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             })
             return
         if path == "/pair" and len(parts) == 1:
+            if DEMO_MODE:
+                self._json(403, {"ok": False, "error": "LAN pairing is disabled in demo mode"})
+                return
             token_param = str((query.get("token") or [""])[0] or "").strip()
             cfg_cur = _read_wolfeden_config()
             active_tok, _ = _lan_hub.ensure_lan_token(cfg=cfg_cur)
@@ -20485,6 +20497,9 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
     def _handle_post(self):
         path, parts, query = self._route()
         if path == "/api/lan-hub/pair" and len(parts) == 3:
+            if DEMO_MODE:
+                self._json(403, {"ok": False, "error": "LAN pairing is disabled in demo mode"})
+                return
             try:
                 payload = self._read_json_body(max_bytes=16_384)
             except (ValueError, UnicodeDecodeError):

@@ -12,6 +12,7 @@ from __future__ import annotations
 import contextlib
 import datetime
 import http.client
+import io
 import json
 import pathlib
 import re
@@ -398,6 +399,44 @@ class TestLanHubHttpGate(unittest.TestCase):
         st_bad2, _, _ = self._raw_req("POST", "/api/config", body={"lan_hub_host": "not-an-ip-host"})
         self.assertEqual(st_bad2, 400)
 
+    def test_pairing_token_redacted_from_server_logs_and_demo_mode_blocks_pair(self) -> None:
+        st0, _, raw0 = self._raw_req("GET", "/api/lan-hub/status")
+        self.assertEqual(st0, 200)
+        token = urllib.parse.parse_qs(urllib.parse.urlsplit(json.loads(raw0)["pairing_url"]).query)["token"][0]
+        wrong_token = "wrong-secret-token-value-987654"
+
+        buf = io.StringIO()
+        with mock.patch.object(sys, "stderr", buf), \
+             mock.patch.object(_server.WolfeDenHandler, "_lan_hub_remote_addr", return_value="192.168.1.77"):
+            st_ok, _, _ = self._raw_req("GET", f"/pair?token={urllib.parse.quote(token, safe='')}")
+            self.assertEqual(st_ok, 302)
+            st_bad, _, _ = self._raw_req("GET", f"/pair?token={wrong_token}")
+            self.assertEqual(st_bad, 401)
+
+        log_output = buf.getvalue()
+        self.assertIn("token=[REDACTED]", log_output)
+        self.assertNotIn(token, log_output)
+        self.assertNotIn(wrong_token, log_output)
+
+        # Demo mode blocks /pair and /api/lan-hub/pair without creating a token file.
+        demo_tok_path = self.root / "demo-never-created-token.json"
+        with mock.patch.object(_server, "DEMO_MODE", True), \
+             mock.patch.object(_lan_hub, "DEFAULT_LAN_TOKEN_PATH", demo_tok_path):
+            st_d1, _, _ = self._raw_req("GET", "/pair?token=anything")
+            st_d2, _, _ = self._raw_req("POST", "/api/lan-hub/pair", body={"token": "anything"})
+            self.assertEqual(st_d1, 403)
+            self.assertEqual(st_d2, 403)
+            self.assertFalse(demo_tok_path.exists())
+
+    def test_config_skips_lan_ip_discovery_when_disabled_on_loopback(self) -> None:
+        _write_json(self.config_path, {"lan_hub_enabled": False})
+        disc_mock = mock.Mock(return_value=["192.168.1.55"])
+        with mock.patch.object(_lan_hub, "discover_lan_ips", disc_mock):
+            st, _, raw = self._raw_req("GET", "/api/config")
+            self.assertEqual(st, 200)
+            self.assertEqual(json.loads(raw)["lan_hub_status"]["lan_urls"], [])
+            disc_mock.assert_not_called()
+
 
 # ---------------------------------------------------------------------------
 # 3. Multi-Device Quota-Delta Calibration & Floor Guard Tests
@@ -478,6 +517,20 @@ class TestQuotaDeltaCalibrationAndFloorGuard(unittest.TestCase):
         res_fresh = _quota_cal.compute_delta_burn_rate("codex", now_epoch=_NOW_EPOCH, history_path=fresh_reset_path)
         self.assertTrue(res_fresh["window_reset_detected"])
         self.assertIsNone(res_fresh["burn_rate_pct_per_day"])
+
+        # Minor intra-window jitter (40.0 -> 40.6 -> 39.8 -> 41.0 over 9h, same resets_at)
+        # must NOT be misclassified as a quota reset (~2.67%/day, not 9.6%/day).
+        jitter_path = self.root / "jitter-history.json"
+        jt0 = _NOW_EPOCH - 9 * 3600.0
+        for offset_h, val in ((0, 40.0), (3, 40.6), (6, 39.8), (9, 41.0)):
+            _quota_cal.record_quota_snapshot(
+                "claude", val, ts_epoch=jt0 + offset_h * 3600.0, resets_at="2026-12-27T00:00:00Z", history_path=jitter_path
+            )
+        res_jitter = _quota_cal.compute_delta_burn_rate("claude", now_epoch=_NOW_EPOCH, history_path=jitter_path)
+        self.assertFalse(res_jitter["window_reset_detected"])
+        self.assertEqual(res_jitter["sample_count"], 4)
+        self.assertEqual(res_jitter["source"], "quota_delta")
+        self.assertAlmostEqual(res_jitter["burn_rate_pct_per_day"], 2.67, delta=0.05)
 
     def test_weekly_limit_plan_baseline_floor_guard_prevents_shrinking(self) -> None:
         # Local spent only $15 while live quota is 50% (naive implied = $30 << $200 plan baseline).

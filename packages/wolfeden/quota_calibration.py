@@ -43,7 +43,9 @@ PREFERRED_LOOKBACK_SECONDS = 24.0 * 3600.0
 MAX_WINDOW_AGE_SECONDS = 7.0 * 86400.0
 
 # Drop threshold (%) that signals a quota window reset between two readings.
-WINDOW_RESET_DROP_PCT = 0.5
+# Kept well above minor rolling-window jitter / rounding (~0.1-1%) so small
+# intra-window dips (e.g. 40.6% -> 39.8%) are never misclassified as resets.
+WINDOW_RESET_DROP_PCT = 5.0
 RESET_TS_SHIFT_SECONDS = 3600.0
 
 # Minimum other-device share (%) considered non-trivial for UI display.
@@ -226,16 +228,23 @@ def record_quota_snapshot(
 
 
 def _same_quota_window(older: tuple[float, float, str | None], newer: tuple[float, float, str | None]) -> bool:
-    """Return False when a quota drop or reset timestamp jump indicates a new window."""
+    """Return False when a real quota reset (large drop or reset-cycle shift) occurred."""
     _t0, pct0, r0 = older
     _t1, pct1, r1 = newer
-    if pct0 > pct1 + WINDOW_RESET_DROP_PCT:
-        return False
+    drop = pct0 - pct1
+    # Check reset timestamp shift first when both readings carry resets_at.
     if r0 and r1 and r0 != r1:
         ep0 = _parse_iso_epoch(r0)
         ep1 = _parse_iso_epoch(r1)
         if ep0 is not None and ep1 is not None and abs(ep1 - ep0) > RESET_TS_SHIFT_SECONDS:
-            return False
+            # A multi-hour shift in resets_at with any drop (or a >6h cycle rollover)
+            # marks a new quota window; tiny sliding-window ticks stay contiguous.
+            if drop > 0.5 or abs(ep1 - ep0) >= 6.0 * 3600.0:
+                return False
+    # Within the same reset cycle (or when resets_at is absent), only a substantial
+    # drop (>= WINDOW_RESET_DROP_PCT) marks a window reset; minor jitter stays contiguous.
+    if drop >= WINDOW_RESET_DROP_PCT:
+        return False
     return True
 
 

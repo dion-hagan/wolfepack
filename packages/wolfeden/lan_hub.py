@@ -426,11 +426,17 @@ def build_lan_hub_status(
         configured_host = DEFAULT_LAN_BIND_HOST
     cur_host = _normalize_ip_str(bound_host) or "127.0.0.1"
     cur_port = int(port or 4100)
-    ips = list(lan_ips) if lan_ips is not None else discover_lan_ips()
+    cur_is_non_loopback = is_non_loopback_bind_host(cur_host)
+    if lan_ips is not None:
+        ips = list(lan_ips)
+    elif enabled or cur_is_non_loopback or include_secret:
+        ips = discover_lan_ips()
+    else:
+        # Skip NIC/DNS enumeration on routine /api/config polls while LAN Hub is off.
+        ips = []
     lan_urls = [f"http://{ip}:{cur_port}" for ip in ips]
 
     # Determine whether the running socket bind matches the saved toggle/host.
-    cur_is_non_loopback = is_non_loopback_bind_host(cur_host)
     if enabled:
         requires_restart = (not cur_is_non_loopback) or (
             configured_host not in ("0.0.0.0", "::") and cur_host != configured_host
