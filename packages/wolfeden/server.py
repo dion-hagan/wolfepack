@@ -15044,6 +15044,24 @@ _AGY_TOOL_INPUT_CAP = 4000    # chars per tool-input string kept in events.jsonl
 _AGY_TOOL_OUTPUT_CAP = 16000  # chars of tool output / error kept per result
 
 
+def _merge_agy_thinking_update(current, su):
+    """Merge one agy step_type=='thinking' step_update into buffered thought text."""
+    cur = current or ""
+    snap = su.get("thinking")
+    if not isinstance(snap, str) or not snap:
+        snap = su.get("text")
+    if isinstance(snap, str) and snap:
+        if not cur or snap.startswith(cur) or len(snap) >= len(cur):
+            return snap
+        return cur
+    delta = su.get("thinking_delta")
+    if not isinstance(delta, str) or not delta:
+        delta = su.get("text_delta")
+    if isinstance(delta, str) and delta:
+        return cur + delta
+    return cur
+
+
 def _spawn_agy_run_thread(
     run_id,
     model,
@@ -15180,6 +15198,58 @@ def _spawn_agy_run_thread(
         tool_done = set()
         got_init = False
         got_result = False
+        # Thinking state is local to one attempt, so a retry starts fresh.
+        think_bufs = {}       # t_key -> buffered thought text
+        think_emitted = {}    # t_key -> last emitted stripped thought text (dedup)
+        think_done = set()    # t_keys whose thinking step has completed
+        active_unindexed_think_key = None
+        unindexed_think_seq = 0
+        last_emitted_unindexed_text = None
+
+        def _emit_thinking_block(think_txt, ts_str):
+            _append_evt({
+                "type": "assistant",
+                "timestamp": ts_str,
+                "session_id": conv_id,
+                "message": {
+                    "id": "agy_think_%s" % uuid.uuid4().hex[:8],
+                    "model": agy_model,
+                    "content": [{"type": "thinking", "thinking": think_txt}],
+                    # Zero usage on purpose: the step's real usage rides the
+                    # agent_response event, so stamping it here would double-count.
+                    "usage": {"input_tokens": 0, "output_tokens": 0},
+                },
+            })
+
+        def _flush_thinking_key(t_key, ts_str, mark_done=False):
+            nonlocal active_unindexed_think_key, last_emitted_unindexed_text
+            raw_txt = think_bufs.pop(t_key, "")
+            think_txt = raw_txt.strip()
+            is_unindexed = (len(t_key) == 3 and t_key[1] is None)
+            if mark_done:
+                think_done.add(t_key)
+                if is_unindexed and active_unindexed_think_key == t_key:
+                    active_unindexed_think_key = None
+            if not think_txt:
+                return
+            prev = think_emitted.get(t_key)
+            if prev is not None and (think_txt == prev or prev.startswith(think_txt)):
+                return
+            if is_unindexed and last_emitted_unindexed_text == think_txt:
+                # Back-to-back unindexed steps repeating the same text: one block.
+                think_emitted[t_key] = think_txt
+                return
+            think_emitted[t_key] = think_txt
+            if is_unindexed:
+                last_emitted_unindexed_text = think_txt
+            _emit_thinking_block(think_txt, ts_str)
+
+        def _flush_pending_thinking(ts_str, except_key=None):
+            for k in list(think_bufs.keys()):
+                if except_key is not None and k == except_key:
+                    continue
+                _flush_thinking_key(k, ts_str, mark_done=False)
+
         try:
             if active_proc.stdout:
                 for raw_line in active_proc.stdout:
@@ -15222,10 +15292,39 @@ def _spawn_agy_run_thread(
                         st_type = str(su.get("step_type") or "")
                         st_state = str(su.get("state") or "")
                         delta = su.get("text_delta")
-                        if isinstance(delta, str) and delta:
-                            text_buf += delta
                         if isinstance(su.get("usage"), dict):
                             last_usage = _translate_usage(su["usage"])
+                        if st_type == "thinking":
+                            # Thinking deltas and snapshots never enter text_buf:
+                            # they become their own assistant "thinking" blocks,
+                            # which text_buf stays reserved for agent_response.
+                            step_idx = su.get("step_index")
+                            if step_idx is not None:
+                                t_key = (conv_id, step_idx)
+                            else:
+                                if active_unindexed_think_key is None:
+                                    active_unindexed_think_key = (conv_id, None, unindexed_think_seq)
+                                    unindexed_think_seq += 1
+                                t_key = active_unindexed_think_key
+                            if t_key in think_done and t_key in think_emitted:
+                                # Completed and emitted: a repeated DONE snapshot
+                                # must not produce a second block.
+                                pass
+                            else:
+                                _flush_pending_thinking(ts, except_key=t_key)
+                                think_bufs[t_key] = _merge_agy_thinking_update(think_bufs.get(t_key, ""), su)
+                                if st_state.upper() in ("DONE", "ERROR", "COMPLETED"):
+                                    _flush_thinking_key(t_key, ts, mark_done=True)
+                        else:
+                            if st_type or (isinstance(delta, str) and delta):
+                                # A new non-thinking step closes the active unindexed
+                                # thinking step; usage-only heartbeats (no step_type,
+                                # no delta) must not split it.
+                                _flush_pending_thinking(ts)
+                                active_unindexed_think_key = None
+                                last_emitted_unindexed_text = None
+                            if isinstance(delta, str) and delta:
+                                text_buf += delta
                         if st_type == "tool" and st_state in ("ACTIVE", "DONE", "ERROR"):
                             # agy emits ACTIVE when a tool starts, then DONE/ERROR; inputs live in tool_info.parameters.
                             info = su.get("tool_info") if isinstance(su.get("tool_info"), dict) else {}
@@ -15312,6 +15411,11 @@ def _spawn_agy_run_thread(
                                 })
                             text_buf = ""
                     elif kind == "result":
+                        # Buffered thinking is emitted before the final text/result
+                        # so thought blocks always precede them in the stream.
+                        _flush_pending_thinking(ts)
+                        active_unindexed_think_key = None
+                        last_emitted_unindexed_text = None
                         got_result = True
                         res_obj = ev.get("result") if isinstance(ev.get("result"), dict) else {}
                         if isinstance(res_obj.get("conversation_id"), str) and res_obj.get("conversation_id"):
@@ -15379,6 +15483,9 @@ def _spawn_agy_run_thread(
                             res_meta["session_id"] = conv_id
                             res_meta["agy_conversation_id"] = conv_id
                         _write_meta(res_meta)
+            if think_bufs:
+                # Process exited without a result event: emit buffered thinking too.
+                _flush_pending_thinking(_iso(_utcnow()))
         finally:
             stderr_txt = ""
             try:
