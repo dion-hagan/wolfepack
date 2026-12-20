@@ -285,6 +285,7 @@ class _HermeticE2EServerMixin:
             "WOLFEPACK_JANITOR_CONFIG_FILE": str(self.janitor_config_path),
             "WOLFEPACK_JANITOR_AUDIT_FILE": str(self.janitor_audit_path),
             "WOLFEPACK_SCHEDULES_FILE": str(self.schedules_path),
+            "WOLFEPACK_SCALING_TELEMETRY_FILE": str(self.root / "scaling-telemetry.jsonl"),
         }
         for key, value in env_overrides.items():
             old = os.environ.get(key)
@@ -537,9 +538,31 @@ class TestWolfedenPlaywrightE2ESmoke(_HermeticE2EServerMixin, unittest.TestCase)
             page.click("#fleetWhatIfCloseBtn")
             self._wait_drawer_closed(page)
 
-            # 3) Usage view + What-If re-open from the usage entry point.
+            # 3) Usage view + Scaling Telemetry SVG charts + What-If re-open.
             page.click('#navTabs [data-view="usage"]')
             page.wait_for_selector("#usageFleetBody", state="visible", timeout=20000)
+            page.wait_for_selector(
+                '#usageScalingCard #scalingChartTimeline svg[data-chart="timeline"]',
+                state="visible",
+                timeout=20000,
+            )
+            page.wait_for_selector(
+                '#usageScalingCard #scalingChartConcurrency svg[data-chart="concurrency"][data-axis="basalt_slots"]',
+                state="visible",
+                timeout=20000,
+            )
+            page.click('#usageScalingCard [data-scaling-axis="total_fleet"]')
+            page.wait_for_selector(
+                '#usageScalingCard #scalingChartConcurrency svg[data-chart="concurrency"][data-axis="total_fleet"]',
+                state="visible",
+                timeout=20000,
+            )
+            page.click('#usageScalingCard [data-scaling-axis="basalt_slots"]')
+            page.wait_for_selector(
+                '#usageScalingCard #scalingChartConcurrency svg[data-chart="concurrency"][data-axis="basalt_slots"]',
+                state="visible",
+                timeout=20000,
+            )
             page.click('[data-open-fleet-whatif="usage"]')
             page.wait_for_selector("#fleetWhatIfDrawer.open", timeout=20000)
             page.wait_for_selector(".fleet-kpi-compare-grid", state="visible", timeout=60000)

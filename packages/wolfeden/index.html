@@ -15170,6 +15170,10 @@ body.light .pulse-popover {
           </div>
         </div>
 
+        <div class="split-card scaling-charts-card" id="usageScalingCard">
+          <div class="fleet-empty-state">Loading Fleet Scaling &amp; KV Thrash telemetry&hellip;</div>
+        </div>
+
         <div class="split-card pack-analytics-card" id="packAnalyticsCard">
           <div class="pack-analytics-head">
             <div class="pack-analytics-head-main">
@@ -17424,6 +17428,7 @@ body.light .pulse-popover {
 
 <script src="/js/recall-modal.js"></script>
 <script src="/js/memory-skills.js"></script>
+<script src="/js/scaling-charts.js"></script>
 <script>
 (function () {
   const QUEUE_LS_KEY = "wolfeden_msg_queues_v1";
@@ -32946,6 +32951,7 @@ body.light .pulse-popover {
     try {
       fetchPackAnalytics();
       if (window._fetchUsageFleetPanel) window._fetchUsageFleetPanel();
+      if (window.WolfeDenScalingCharts) window.WolfeDenScalingCharts.refresh(state.usageWindow);
       const res = await fetch("/api/usage?window=" + encodeURIComponent(state.usageWindow));
       if (!res.ok) return;
       const data = await res.json();

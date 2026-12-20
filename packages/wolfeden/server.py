@@ -78,6 +78,7 @@ import restart_drain as _restart_drain  # noqa: E402
 import lan_hub as _lan_hub  # noqa: E402
 import quota_calibration as _quota_cal  # noqa: E402
 import pulse as _pulse  # noqa: E402
+import scaling_telemetry as _scaling_telemetry  # noqa: E402
 ROOT = HERE.parent.parent
 PACKRUN_DIR = ROOT / "packages" / "packrun"
 RUNS_DIR = PACKRUN_DIR / "runs"
@@ -110,6 +111,35 @@ def _reset_pulse_state():
             old.stop()
         except Exception:
             pass
+
+
+_SCALING_POLLER_LOCK = threading.Lock()
+_SCALING_POLLER = None
+
+
+def _get_scaling_poller():
+    """Return the singleton background Basalt/scaling telemetry poller."""
+    global _SCALING_POLLER
+    with _SCALING_POLLER_LOCK:
+        if _SCALING_POLLER is None:
+            _SCALING_POLLER = _scaling_telemetry.ScalingTelemetryPoller(
+                get_sessions=lambda: _list_sessions_for_janitor(max_age_s=15.0),
+            )
+        return _SCALING_POLLER
+
+
+def _reset_scaling_telemetry_state():
+    """Stop the scaling poller and clear its short poll cache (hermetic test reset)."""
+    global _SCALING_POLLER
+    with _SCALING_POLLER_LOCK:
+        old = _SCALING_POLLER
+        _SCALING_POLLER = None
+    if old is not None:
+        try:
+            old.stop()
+        except Exception:
+            pass
+    _scaling_telemetry.reset_scaling_telemetry_state()
 CLAUDE_CREDENTIALS_PATH = pathlib.Path.home() / ".claude" / ".credentials.json"
 DEFAULT_CWD_OVERRIDE = None
 UPDATE_SCRIPT = ROOT / "scripts" / "update.py"
@@ -18406,6 +18436,10 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 q_pid = str(query.get("project_id", [""])[0] or "").strip()
                 self._json(200, _demo_data.build_demo_pack_usage(window=q_window, project_id=q_pid or None))
                 return
+            if path == "/api/usage/scaling" and len(parts) == 3:
+                q_window = str(query.get("window", ["7d"])[0] or "7d").strip()
+                self._json(200, _scaling_telemetry.build_demo_scaling_report(window=q_window))
+                return
             if path == "/api/spend-guard" and len(parts) == 2:
                 self._json(200, {
                     **_demo_data.build_demo_spend_guard(),
@@ -18989,6 +19023,25 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self.log_message("GET /api/usage/packs failed: %r", exc)
                 try:
                     self._json(500, {"error": "pack analytics failed"})
+                except Exception:
+                    pass
+            return
+        if path == "/api/usage/scaling" and len(parts) == 3:
+            q_window = str(query.get("window", ["7d"])[0] or "7d").strip()
+            wants_force = str(query.get("force", ["0"])[0] or "").strip().lower() in ("1", "true", "yes", "on")
+            try:
+                sessions = _list_sessions_for_janitor(max_age_s=15.0)
+                payload = _scaling_telemetry.build_scaling_report(
+                    window=q_window,
+                    runs_dirs=_all_runs_dirs(),
+                    sessions=sessions,
+                    force_poll=wants_force,
+                )
+                self._json(200, payload)
+            except Exception as exc:
+                self.log_message("GET /api/usage/scaling failed: %r", exc)
+                try:
+                    self._json(500, {"error": "scaling telemetry failed"})
                 except Exception:
                     pass
             return
@@ -26101,6 +26154,8 @@ def main(argv=None):
             except Exception:
                 pass
             _get_pulse_service().start()
+        if not _scaling_telemetry.is_scaling_poll_disabled_by_env():
+            _get_scaling_poller().start()
     global _NGROK_PORT
     _NGROK_PORT = args.port
     init_cfg = _read_wolfeden_config()
@@ -26135,6 +26190,8 @@ def main(argv=None):
             _PR_MONITOR.stop()
         if _PULSE_SERVICE is not None:
             _PULSE_SERVICE.stop()
+        if _SCALING_POLLER is not None:
+            _SCALING_POLLER.stop()
         _SIDEBAR_SSE_HUB.shutdown()
         _WARM_POOL.shutdown_all()
         if _BG_TASKS is not None:

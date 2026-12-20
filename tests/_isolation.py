@@ -102,6 +102,7 @@ SANDBOXED_ATTRS = (
     ("fleet_planner", "DEFAULT_FLEET_AUDIT_PATH", ".wolfepack/fleet-apply-audit.jsonl"),
     ("pr_monitor", "DEFAULT_PR_BINDINGS_PATH", ".claude/wolfeden-pr-bindings.json"),
     ("recommender", "_DEFAULT_CACHE_PATH", ".claude/wolfeden-openrouter-cache.json"),
+    ("scaling_telemetry", "DEFAULT_TELEMETRY_PATH", ".wolfepack/scaling-telemetry.jsonl"),
     ("antigravity_store", "ANTIGRAVITY_BRAIN_DIR", ".gemini/antigravity/brain"),
     ("antigravity_store", "ANTIGRAVITY_CLI_BRAIN_DIR", ".gemini/antigravity-cli/brain"),
 )
@@ -124,6 +125,7 @@ _LIVE_HOME_ENV_VARS = (
     "WOLFEPACK_PENDING_RESTART_RESUME_PATH",
     "WOLFEPACK_LAN_TOKEN_PATH",
     "WOLFEPACK_QUOTA_HISTORY_FILE",
+    "WOLFEPACK_SCALING_TELEMETRY_FILE",
     "PACKRUN_RUNS_DIR",
     "WOLFEPACK_RUNS_DIR",
 )
@@ -155,6 +157,7 @@ _SERVER_CACHE_RESETS = (
     "_invalidate_harness_usage_disk_index",
     "_reset_restart_drain_state",
     "_reset_pulse_state",
+    "_reset_scaling_telemetry_state",
 )
 
 
@@ -199,9 +202,10 @@ def install_test_sandbox() -> pathlib.Path:
         if not value or is_under_live_home_state(value):
             os.environ[key] = str(root / rel)
 
-    # Disable background Pulse auto-restart ticker in hermetic tests so test
-    # servers never unexpectedly self-restart during a run.
+    # Disable background Pulse auto-restart ticker and live :8085 scaling poller
+    # in hermetic tests so test servers never self-restart or stall on local GPU.
     os.environ.setdefault("WOLFEDEN_DISABLE_PULSE", "1")
+    os.environ.setdefault("WOLFEDEN_DISABLE_SCALING_POLL", "1")
 
     # --- Redirect module-level constants -------------------------------------
     loaded: dict[str, object] = {}
@@ -218,6 +222,9 @@ def install_test_sandbox() -> pathlib.Path:
         setattr(srv_mod, "_AGY_USAGE_SUBPROCESS_ENABLED", False)
     if srv_mod is not None and hasattr(srv_mod, "_ROUTER_PROFILES_SCAN_ENABLED"):
         setattr(srv_mod, "_ROUTER_PROFILES_SCAN_ENABLED", False)
+    st_mod = loaded.get("scaling_telemetry")
+    if st_mod is not None and hasattr(st_mod, "_LIVE_BASALT_POLL_ENABLED"):
+        setattr(st_mod, "_LIVE_BASALT_POLL_ENABLED", False)
 
     reset_server_caches()
 
