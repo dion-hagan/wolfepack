@@ -266,12 +266,14 @@ class CronScheduler:
         action_runner: Callable[[dict[str, Any], str], dict[str, Any]] | None = None,
         janitor_runner: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
         on_event: Callable[[str, dict[str, Any]], None] | None = None,
+        is_draining: Callable[[], bool] | None = None,
         tick_seconds: float = 15.0,
     ):
         self.store_path = pathlib.Path(store_path) if store_path else default_schedules_path()
         self.action_runner = action_runner
         self.janitor_runner = janitor_runner
         self.on_event = on_event
+        self.is_draining = is_draining
         self.tick_seconds = max(1.0, float(tick_seconds))
         self._lock = threading.RLock()
         self._stop_event = threading.Event()
@@ -623,6 +625,12 @@ class CronScheduler:
 
     def tick(self, now: datetime.datetime | None = None, *, async_dispatch: bool = True) -> list[str]:
         """Evaluate all enabled schedules for ``now`` and dispatch due ones. Returns fired IDs."""
+        if self.is_draining is not None:
+            try:
+                if self.is_draining():
+                    return []
+            except Exception:
+                pass
         dt = (now or datetime.datetime.now()).replace(second=0, microsecond=0)
         minute_key = dt.strftime("%Y-%m-%d %H:%M")
         due_ids: list[str] = []

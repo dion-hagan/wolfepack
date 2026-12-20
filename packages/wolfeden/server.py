@@ -74,6 +74,7 @@ import janitor as _janitor  # noqa: E402
 import fleet_planner as _fleet_planner  # noqa: E402
 import basalt_slots as _basalt_slots  # noqa: E402
 import routes_static as _routes_static  # noqa: E402
+import restart_drain as _restart_drain  # noqa: E402
 ROOT = HERE.parent.parent
 PACKRUN_DIR = ROOT / "packages" / "packrun"
 RUNS_DIR = PACKRUN_DIR / "runs"
@@ -87,6 +88,10 @@ DOCS_ASSETS_DIR = ROOT / "docs" / "assets"
 DEMO_MODE = False
 PROJECTS_DIR = pathlib.Path.home() / ".claude" / "projects"
 WOLFEDEN_CONFIG_PATH = pathlib.Path.home() / ".claude" / "wolfeden.json"
+PENDING_RESTART_RESUME_PATH = _restart_drain.PENDING_RESTART_RESUME_PATH
+ALLOWED_SERVER_RESTART_MODES = _restart_drain.ALLOWED_SERVER_RESTART_MODES
+DEFAULT_SERVER_RESTART_MODE = _restart_drain.DEFAULT_SERVER_RESTART_MODE
+_reset_restart_drain_state = _restart_drain.reset_drain_state
 CLAUDE_CREDENTIALS_PATH = pathlib.Path.home() / ".claude" / ".credentials.json"
 DEFAULT_CWD_OVERRIDE = None
 UPDATE_SCRIPT = ROOT / "scripts" / "update.py"
@@ -2787,6 +2792,13 @@ def _start_recall_indexer_thread():
 
 def _run_scheduled_action(sched, check_output):
     """Dispatch a triggered cron schedule action inside WolfeDen."""
+    if _restart_drain.is_draining():
+        return {
+            "ok": False,
+            "error": "server_draining",
+            "code": "server_draining",
+            "summary": "Skipped: server is draining for graceful restart",
+        }
     action_type = str(sched.get("action_type") or "run_pup").strip().lower()
     prompt = str(sched.get("rendered_prompt") or sched.get("prompt") or "").strip()
     cwd = str(sched.get("cwd") or "").strip() or _get_default_cwd()
@@ -3164,6 +3176,13 @@ def _get_fleet_planner():
 
 def _run_scheduled_janitor(sched):
     """Cron hook: one janitor tick, a human-readable summary and an SSE event."""
+    if _restart_drain.is_draining():
+        return {
+            "ok": False,
+            "error": "server_draining",
+            "code": "server_draining",
+            "summary": "Skipped: server is draining for graceful restart",
+        }
     try:
         res = _get_janitor_service().run_tick(dry_run=None, trigger="cron")
     except Exception as exc:
@@ -3216,6 +3235,7 @@ def _get_cron_scheduler():
                 action_runner=_run_scheduled_action,
                 janitor_runner=_run_scheduled_janitor,
                 on_event=_on_schedule_event,
+                is_draining=_restart_drain.is_draining,
             )
             try:
                 _janitor.ensure_janitor_schedule(_CRON_SCHEDULER, _get_janitor_service().get_config())
@@ -4337,6 +4357,7 @@ def _get_ui_config():
         "update_channel": raw_channel,
         "auto_update": bool(cfg.get("auto_update", False)),
         "update_status": dict(_UPDATE_STATUS),
+        "server_restart_mode": _restart_drain.normalize_restart_mode(cfg.get("server_restart_mode")),
         "pinned_ids": _clean_id_list(cfg.get("pinned_ids")),
         "archived_ids": _clean_archived_ids(cfg.get("archived_ids")),
         "prefs_version": _read_prefs_version(cfg),
@@ -17832,6 +17853,34 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 "X-WolfeDen-Started-At": _SERVER_STARTED_AT,
             })
             return
+        if path == "/api/server/restart/status" and len(parts) == 4:
+            if DEMO_MODE:
+                self._json(200, {
+                    "ok": True,
+                    "draining": False,
+                    "restarting": False,
+                    "started_at": None,
+                    "mode": None,
+                    "reason": "",
+                    "active_count": 0,
+                    "active_runs": [],
+                    "affected_project_ids": [],
+                    "affected_projects": [],
+                    "bridge_id": None,
+                    "den_lead_thread_id": None,
+                    "den_lead_configured": False,
+                    "server_restart_mode": DEFAULT_SERVER_RESTART_MODE,
+                })
+                return
+            self._json(200, _restart_drain.build_drain_status(sys.modules[__name__]))
+            return
+        if path == "/api/server/restart/resume" and len(parts) == 4:
+            if DEMO_MODE:
+                self._json(200, {"ok": True, "pending": False, "resume": None})
+                return
+            rec = _restart_drain.load_pending_restart_resume(sys.modules[__name__])
+            self._json(200, {"ok": True, "pending": rec is not None, "resume": rec})
+            return
         if _routes_static.handle_static_get(self, path, parts, srv=sys.modules[__name__]):
             return
         if path == "/api/events" and len(parts) == 2:
@@ -17879,6 +17928,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     "update_channel": "stable",
                     "auto_update": True,
                     "update_status": {"state": "up_to_date", "current_version": ver, "channel": "stable", "detail": "Up to date on v" + ver},
+                    "server_restart_mode": DEFAULT_SERVER_RESTART_MODE,
                     "pinned_ids": ["claude:demo-wolfe-main"],
                     "archived_ids": [],
                     "prefs_version": 0,
@@ -19360,32 +19410,38 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             except Exception:
                 pass
 
-    def _post_server_restart(self, payload):
-        """POST /api/server/restart: Human or authenticated Den Lead only."""
-        global _RESTART_IN_PROGRESS
+    def _authorize_restart_caller(self):
+        """Authorize Human/CEO or authenticated Den Lead for /api/server/restart* mutations."""
         if DEMO_MODE:
             self._json(403, {"error": "Server restart is disabled in demo mode", "code": "demo_mode"})
-            return
+            return None
         caller = self._require_valid_caller()
         if caller is None:
-            return
+            return None
         if caller["kind"] == "human":
-            pass
-        elif caller["kind"] == "agent":
+            return caller
+        if caller["kind"] == "agent":
             if not caller.get("authenticated"):
                 self._json(401, {
                     "error": "Server restart requires an authenticated Bearer token (Authorization: Bearer $WOLFEDEN_THREAD_TOKEN)",
                     "code": "auth_token_required",
                 })
-                return
+                return None
             if str(caller.get("tier") or "").strip().lower() != "den_lead":
                 self._json(403, {
                     "error": "Server restart is restricted to Human/CEO or Den Lead",
                     "code": "restart_forbidden",
                 })
-                return
-        else:
-            self._json(403, {"error": "unauthorized caller", "code": "unauthorized"})
+                return None
+            return caller
+        self._json(403, {"error": "unauthorized caller", "code": "unauthorized"})
+        return None
+
+    def _post_server_restart(self, payload):
+        """POST /api/server/restart: Human or authenticated Den Lead only."""
+        global _RESTART_IN_PROGRESS
+        caller = self._authorize_restart_caller()
+        if caller is None:
             return
         force = payload.get("force", False)
         if not isinstance(force, bool):
@@ -19400,6 +19456,12 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             self._json(400, {"error": "drain_timeout_s must be greater than 0 and at most 120"})
             return
         active_ids = _collect_active_restart_runs()
+        if caller["kind"] == "agent" and str(caller.get("tier") or "").strip().lower() == "den_lead":
+            den_exclude_ids = _restart_drain.get_den_lead_thread_ids(
+                sys.modules[__name__], caller=caller
+            )
+            if den_exclude_ids:
+                active_ids = [rid for rid in active_ids if rid not in den_exclude_ids]
         if active_ids and not force:
             self._json(409, {
                 "error": "active runs in progress",
@@ -19413,6 +19475,18 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if not _RESTART_LOCK.acquire(blocking=False):
             self._json(409, {"error": "server restart already in progress", "code": "restart_in_progress"})
             return
+        try:
+            extra_pids = payload.get("affected_project_ids")
+            _restart_drain.save_pending_restart_resume(
+                sys.modules[__name__],
+                active_run_ids=active_ids,
+                extra_project_ids=extra_pids if isinstance(extra_pids, list) else None,
+                reason=str(payload.get("reason") or ""),
+                force=force,
+            )
+        except Exception:
+            pass
+        _restart_drain.reset_drain_state()
         try:
             _SIDEBAR_SSE_HUB.publish("server_restarting", {
                 "pid": os.getpid(),
@@ -19437,6 +19511,41 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             "pid": os.getpid(),
             "active_runs_at_restart": active_ids,
         })
+
+    def _post_server_restart_graceful(self, payload):
+        """POST /api/server/restart/graceful: enter drain mode + Den Lead handoff."""
+        caller = self._authorize_restart_caller()
+        if caller is None:
+            return
+        if _RESTART_IN_PROGRESS:
+            self._json(409, {"error": "server restart already in progress", "code": "restart_in_progress"})
+            return
+        reason = payload.get("reason", "")
+        if reason is not None and not isinstance(reason, str):
+            self._json(400, {"error": "reason must be a string"})
+            return
+        res = _restart_drain.enter_graceful_drain(
+            sys.modules[__name__],
+            reason=reason or "",
+            requested_by=str(caller.get("tier") or caller.get("kind") or "human"),
+        )
+        self._json(202, res)
+
+    def _post_server_restart_cancel_drain(self, _payload):
+        """POST /api/server/restart/cancel-drain: exit drain mode cleanly."""
+        caller = self._authorize_restart_caller()
+        if caller is None:
+            return
+        res = _restart_drain.cancel_graceful_drain(sys.modules[__name__])
+        self._json(200, res)
+
+    def _post_server_restart_resume_dismiss(self, _payload):
+        """POST /api/server/restart/resume/dismiss: dismiss post-restart resume banner."""
+        caller = self._authorize_restart_caller()
+        if caller is None:
+            return
+        existed = _restart_drain.dismiss_pending_restart_resume(sys.modules[__name__])
+        self._json(200, {"ok": True, "dismissed": True, "existed": existed})
 
     def do_POST(self):
         try:
@@ -20135,6 +20244,9 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             if DEMO_MODE:
                 self._json(403, {"error": "Schedules cannot be executed in demo mode"})
                 return
+            if _restart_drain.is_draining():
+                self._json(503, _restart_drain.draining_error_payload(action="cron"))
+                return
             try:
                 res = _get_cron_scheduler().execute_schedule(parts[2], manual=True)
             except LookupError:
@@ -20437,7 +20549,12 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 return
             self._json(200, {"ok": True, "task": task})
             return
-        if path == "/api/server/restart" and len(parts) == 3:
+        if path in (
+            "/api/server/restart",
+            "/api/server/restart/graceful",
+            "/api/server/restart/cancel-drain",
+            "/api/server/restart/resume/dismiss",
+        ):
             try:
                 content_len = int(self.headers.get("Content-Length") or 0)
             except ValueError:
@@ -20449,7 +20566,14 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 except (ValueError, UnicodeDecodeError):
                     self._json(400, {"error": "invalid JSON body"})
                     return
-            self._post_server_restart(payload_r)
+            if path == "/api/server/restart":
+                self._post_server_restart(payload_r)
+            elif path == "/api/server/restart/graceful":
+                self._post_server_restart_graceful(payload_r)
+            elif path == "/api/server/restart/cancel-drain":
+                self._post_server_restart_cancel_drain(payload_r)
+            else:
+                self._post_server_restart_resume_dismiss(payload_r)
             return
         max_body = 12_000_000 if path == "/api/uploads" else 1_000_000
         try:
@@ -22492,6 +22616,14 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self._json(400, {"error": "update_channel must be stable, beta, or latest"})
                 return
             updates["update_channel"] = ch
+        if "server_restart_mode" in payload:
+            try:
+                updates["server_restart_mode"] = _restart_drain.validate_restart_mode(
+                    payload["server_restart_mode"]
+                )
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)})
+                return
         if "default_cwd" in payload:
             dc = payload["default_cwd"]
             if not isinstance(dc, str) or not dc.strip():
@@ -24464,6 +24596,9 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
     def _post_launch(self, payload):
         caller = self._require_valid_caller()
         if caller is None:
+            return
+        if _restart_drain.is_draining():
+            self._json(503, _restart_drain.draining_error_payload(action="launch"))
             return
         launch_payload = dict(payload)
         req_tier = str(launch_payload.get("tier") or "pup").strip().lower()

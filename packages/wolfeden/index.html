@@ -13941,6 +13941,211 @@ body.light mark.chat-search-hit.is-current {
   color: #14110f;
   box-shadow: 0 0 0 1.5px #c26a1b;
 }
+/* --- Graceful Server Restart: Draining Banner, Resume Banner & Choice Modal (wp-17n) --- */
+.restart-mode-select {
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 5px 10px;
+  font-size: 12px;
+  cursor: pointer;
+  min-width: 220px;
+}
+.restart-mode-select:focus {
+  outline: 1.5px solid var(--accent);
+  outline-offset: 1px;
+}
+.restart-choice-remember {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text);
+  cursor: pointer;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+.restart-choice-remember input {
+  accent-color: var(--claude);
+  cursor: pointer;
+}
+.restart-choice-actions {
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.restart-drain-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 8px 18px;
+  font-size: 12px;
+  background: rgba(232, 168, 56, 0.16);
+  border-bottom: 1px solid rgba(232, 168, 56, 0.42);
+  color: #f6dba0;
+  flex-shrink: 0;
+}
+.restart-drain-banner .drain-left {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex-wrap: wrap;
+  min-width: 0;
+  flex: 1 1 280px;
+}
+.restart-drain-banner .drain-pulse {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #f5b942;
+  box-shadow: 0 0 0 3px rgba(245, 185, 66, 0.28);
+  flex-shrink: 0;
+}
+.restart-drain-banner .drain-badge {
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(245, 185, 66, 0.22);
+  border: 1px solid rgba(245, 185, 66, 0.45);
+  color: #fde4a6;
+}
+.restart-drain-banner .drain-meta {
+  color: rgba(246, 219, 160, 0.85);
+  font-size: 11.5px;
+}
+.restart-drain-banner .drain-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+}
+.restart-drain-banner .btn-ghost,
+.restart-drain-banner .btn-send {
+  font-size: 11.5px;
+  padding: 4px 11px;
+}
+.restart-resume-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 8px 18px;
+  font-size: 12px;
+  background: rgba(74, 182, 128, 0.13);
+  border-bottom: 1px solid rgba(74, 182, 128, 0.36);
+  color: #c8f0da;
+  flex-shrink: 0;
+}
+.restart-resume-banner .resume-left {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex-wrap: wrap;
+  min-width: 0;
+  flex: 1 1 280px;
+}
+.restart-resume-banner .resume-badge {
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(74, 182, 128, 0.22);
+  border: 1px solid rgba(74, 182, 128, 0.44);
+  color: #d7f7e5;
+}
+.restart-resume-banner .resume-time {
+  color: rgba(200, 240, 218, 0.82);
+  font-size: 11.5px;
+}
+.restart-resume-banner .resume-projects {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.restart-resume-banner .resume-proj-chip {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(74, 182, 128, 0.18);
+  border: 1px solid rgba(74, 182, 128, 0.40);
+  color: inherit;
+  cursor: pointer;
+}
+.restart-resume-banner .resume-proj-chip:hover {
+  background: rgba(74, 182, 128, 0.30);
+}
+.restart-resume-banner .btn-ghost {
+  font-size: 11.5px;
+  padding: 4px 10px;
+}
+.app.sidebar-collapsed .restart-drain-banner,
+.app.sidebar-collapsed .restart-resume-banner {
+  padding-left: 52px;
+}
+:root[data-theme="light"] .restart-drain-banner,
+body.theme-light .restart-drain-banner,
+body.light .restart-drain-banner {
+  background: #fef3c7;
+  border-bottom-color: #f59e0b;
+  color: #78350f;
+}
+:root[data-theme="light"] .restart-drain-banner .drain-pulse,
+body.theme-light .restart-drain-banner .drain-pulse,
+body.light .restart-drain-banner .drain-pulse {
+  background: #d97706;
+  box-shadow: 0 0 0 3px rgba(217, 119, 6, 0.22);
+}
+:root[data-theme="light"] .restart-drain-banner .drain-badge,
+body.theme-light .restart-drain-banner .drain-badge,
+body.light .restart-drain-banner .drain-badge {
+  background: rgba(217, 119, 6, 0.16);
+  border-color: rgba(180, 83, 9, 0.38);
+  color: #92400e;
+}
+:root[data-theme="light"] .restart-drain-banner .drain-meta,
+body.theme-light .restart-drain-banner .drain-meta,
+body.light .restart-drain-banner .drain-meta {
+  color: #92400e;
+}
+:root[data-theme="light"] .restart-resume-banner,
+body.theme-light .restart-resume-banner,
+body.light .restart-resume-banner {
+  background: #ecfdf5;
+  border-bottom-color: #34d399;
+  color: #065f46;
+}
+:root[data-theme="light"] .restart-resume-banner .resume-badge,
+body.theme-light .restart-resume-banner .resume-badge,
+body.light .restart-resume-banner .resume-badge {
+  background: rgba(16, 185, 129, 0.15);
+  border-color: rgba(5, 150, 105, 0.35);
+  color: #047857;
+}
+:root[data-theme="light"] .restart-resume-banner .resume-time,
+body.theme-light .restart-resume-banner .resume-time,
+body.light .restart-resume-banner .resume-time {
+  color: #047857;
+}
+:root[data-theme="light"] .restart-resume-banner .resume-proj-chip,
+body.theme-light .restart-resume-banner .resume-proj-chip,
+body.light .restart-resume-banner .resume-proj-chip {
+  background: rgba(16, 185, 129, 0.14);
+  border-color: rgba(5, 150, 105, 0.34);
+  color: #065f46;
+}
+/* --- End Graceful Server Restart (wp-17n) --- */
 /* --- End Right Side Workspace Panel (wp-uu3) --- */
 </style>
 </head>
@@ -14058,6 +14263,8 @@ body.light mark.chat-search-hit.is-current {
 
   <main class="main">
     <div class="spend-banners" id="spendBanners"></div>
+    <div class="restart-drain-banner" id="serverDrainingBanner" role="status" aria-live="polite" style="display:none"></div>
+    <div class="restart-resume-banner" id="serverResumeBanner" role="status" aria-live="polite" style="display:none"></div>
     <button class="sidebar-expand-btn" id="expandSidebarBtn" type="button" title="Show sidebar (Ctrl+B)" aria-label="Show sidebar">
       <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <rect x="1.5" y="2.5" width="13" height="11" rx="2"/>
@@ -15345,6 +15552,17 @@ body.light mark.chat-search-hit.is-current {
             </div>
             <div style="font-size:11.5px;color:var(--muted);padding-left:22px">Automatically rotates managed WolfeDen threads into a fresh backend context at the threshold, keeping all history in the same chat. Native Claude threads use the 1-click Compact button.</div>
           </div>
+          <div style="display:flex;flex-direction:column;gap:5px;padding-top:6px;border-top:1px solid var(--border)">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+              <label for="serverRestartModeSelect" style="font-size:12.5px;color:var(--text);font-weight:500">Server restart button behavior</label>
+              <select id="serverRestartModeSelect" class="restart-mode-select" aria-label="Server restart default mode">
+                <option value="ask">Ask each time (default)</option>
+                <option value="graceful">Restart Gracefully (Den Lead / Drain)</option>
+                <option value="immediate">Restart Now (immediate)</option>
+              </select>
+            </div>
+            <div style="font-size:11.5px;color:var(--muted)">Controls what clicking the header Restart button does. Graceful mode pauses new cron ticks and Pup launches while active agents wrap up.</div>
+          </div>
         </div>
 
         <div class="settings-card" id="sec-permissions">
@@ -16064,6 +16282,26 @@ body.light mark.chat-search-hit.is-current {
       <div style="display:flex;gap:8px">
         <button class="btn-ghost" id="cancelRenameBtn" type="button">Cancel</button>
         <button class="btn-send" id="saveRenameBtn" type="button">Save</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="restartChoiceModal" role="dialog" aria-modal="true" aria-labelledby="restartChoiceTitle">
+  <div class="modal" style="max-width:480px">
+    <div class="modal-head">
+      <h3 id="restartChoiceTitle">Restart WolfeDen Server</h3>
+    </div>
+    <div class="mono" id="restartChoiceHint" style="color:var(--muted);font-size:12px;line-height:1.5">Choose how to restart WolfeDen. Graceful restart pauses new cron ticks &amp; Pup spawns and hands off active work to Den Lead (or passive drain) before restarting.</div>
+    <label class="restart-choice-remember">
+      <input type="checkbox" id="restartChoiceRememberCb">
+      <span>Remember as default (changeable in Settings &rarr; Workspace &amp; Alerts)</span>
+    </label>
+    <div class="modal-actions restart-choice-actions">
+      <button class="btn-ghost" id="cancelRestartChoiceModal" type="button">Cancel</button>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button class="btn-ghost" id="restartChoiceImmediateBtn" type="button">Restart Now</button>
+        <button class="btn-send" id="restartChoiceGracefulBtn" type="button">Restart Gracefully (Recommended)</button>
       </div>
     </div>
   </div>
@@ -16843,6 +17081,9 @@ body.light mark.chat-search-hit.is-current {
     bgTaskTimer: null,
     bgTaskUnread: false,
     serverRestarting: false,
+    serverRestartMode: "ask",
+    serverDrainState: null,
+    serverResumeData: null,
     restartPollTimer: null,
     pendingRestartRunIds: [],
     diffLoading: false,
@@ -17092,6 +17333,15 @@ body.light mark.chat-search-hit.is-current {
     drawerSearchScopes: document.getElementById("drawerSearchScopes"),
     drawerSearchResults: document.getElementById("drawerSearchResults"),
     hdrRestartBtn: document.getElementById("hdrRestartBtn"),
+    restartChoiceModal: document.getElementById("restartChoiceModal"),
+    restartChoiceHint: document.getElementById("restartChoiceHint"),
+    restartChoiceRememberCb: document.getElementById("restartChoiceRememberCb"),
+    cancelRestartChoiceModal: document.getElementById("cancelRestartChoiceModal"),
+    restartChoiceGracefulBtn: document.getElementById("restartChoiceGracefulBtn"),
+    restartChoiceImmediateBtn: document.getElementById("restartChoiceImmediateBtn"),
+    serverDrainingBanner: document.getElementById("serverDrainingBanner"),
+    serverResumeBanner: document.getElementById("serverResumeBanner"),
+    serverRestartModeSelect: document.getElementById("serverRestartModeSelect"),
     restartModal: document.getElementById("restartModal"),
     restartActiveRunsList: document.getElementById("restartActiveRunsList"),
     cancelRestartModal: document.getElementById("cancelRestartModal"),
@@ -30839,6 +31089,14 @@ body.light mark.chat-search-hit.is-current {
     }
     el.autoUpdateToggle.checked = Boolean(data.auto_update);
     renderUpdateStatus(data.update_status);
+    if (data.server_restart_mode === "ask" || data.server_restart_mode === "graceful" || data.server_restart_mode === "immediate") {
+      state.serverRestartMode = data.server_restart_mode;
+    } else if (!state.serverRestartMode) {
+      state.serverRestartMode = "ask";
+    }
+    if (el.serverRestartModeSelect && document.activeElement !== el.serverRestartModeSelect) {
+      el.serverRestartModeSelect.value = state.serverRestartMode;
+    }
     state.ngrokEnabled = Boolean(data.ngrok_enabled);
     state.ngrokDomain = data.ngrok_domain || "";
     state.ngrokOAuthProvider = data.ngrok_oauth_provider != null ? data.ngrok_oauth_provider : "google";
@@ -31146,6 +31404,245 @@ body.light mark.chat-search-hit.is-current {
   const RESTART_POLL_TIMEOUT_MS = 60000;
   const RESTART_MIN_WAIT_MS = 1500;
 
+  function formatRestartLocalTime(isoStr) {
+    if (!isoStr) return "";
+    try {
+      const dt = new Date(isoStr);
+      if (Number.isNaN(dt.getTime())) return String(isoStr);
+      return new Intl.DateTimeFormat(undefined, {
+        month: "short",
+        day: "numeric",
+        hour: "numeric",
+        minute: "2-digit",
+        timeZoneName: "short",
+      }).format(dt);
+    } catch (_) {
+      return String(isoStr);
+    }
+  }
+
+  function closeRestartChoiceModal() {
+    if (el.restartChoiceModal) el.restartChoiceModal.classList.remove("open");
+  }
+
+  function openRestartChoiceModal() {
+    if (!el.restartChoiceModal) {
+      requestGracefulServerRestart();
+      return;
+    }
+    if (el.restartChoiceRememberCb) el.restartChoiceRememberCb.checked = false;
+    if (el.restartChoiceHint) {
+      const hasDenLead = Boolean(state.denLead && (state.denLead.alpha_handle || state.denLead.thread_id));
+      el.restartChoiceHint.textContent = hasDenLead
+        ? "Graceful restart pauses new cron ticks and Pup launches, then hands off active work to Den Lead to wrap up cleanly before restarting."
+        : "Graceful restart pauses new cron ticks and Pup launches (passive drain — no Den Lead configured) so active runs can finish before restarting.";
+    }
+    el.restartChoiceModal.classList.add("open");
+  }
+
+  async function saveServerRestartMode(mode) {
+    if (mode !== "ask" && mode !== "graceful" && mode !== "immediate") return;
+    state.serverRestartMode = mode;
+    if (el.serverRestartModeSelect) el.serverRestartModeSelect.value = mode;
+    try {
+      const res = await fetch("/api/config", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ server_restart_mode: mode }),
+      });
+      if (res.ok) {
+        const cfg = await res.json();
+        applyConfigPayload(cfg);
+      }
+    } catch (_) {}
+  }
+
+  function renderServerDrainingBanner(drainData) {
+    const banner = el.serverDrainingBanner;
+    const isDraining = Boolean(drainData && drainData.draining);
+    state.serverDrainState = isDraining ? Object.assign({}, drainData) : null;
+    if (!banner) return;
+    if (!isDraining) {
+      banner.style.display = "none";
+      banner.innerHTML = "";
+      return;
+    }
+    const modeLabel = drainData.mode === "den_lead" ? "Den Lead Coordinating" : "Passive Drain";
+    const count = Math.max(0, Number(drainData.active_count != null ? drainData.active_count : (Array.isArray(drainData.active_runs) ? drainData.active_runs.length : 0)) || 0);
+    const countText = count === 0
+      ? "0 active runs — ready to restart"
+      : (count === 1 ? "1 active run remaining" : (count + " active runs remaining"));
+    const startedLocal = formatRestartLocalTime(drainData.started_at);
+    const startedHtml = startedLocal ? ('<span class="drain-meta">Started ' + esc(startedLocal) + '</span>') : "";
+    const projs = Array.isArray(drainData.affected_projects) ? drainData.affected_projects : [];
+    const projNames = projs.map(function (p) { return esc((p && (p.name || p.slug || p.id)) || ""); }).filter(Boolean);
+    const projHtml = projNames.length ? ('<span class="drain-meta">&middot; Projects: ' + projNames.join(", ") + '</span>') : "";
+    banner.innerHTML =
+      '<div class="drain-left">' +
+        '<span class="drain-pulse" aria-hidden="true"></span>' +
+        '<span class="drain-badge">' + esc(modeLabel) + '</span>' +
+        '<span><strong>Draining for restart</strong> &mdash; ' + esc(countText) + ' (new cron &amp; Pup spawns paused)</span>' +
+        startedHtml +
+        projHtml +
+      '</div>' +
+      '<div class="drain-actions">' +
+        '<button class="btn-ghost" id="cancelDrainBtn" type="button">Cancel Drain</button>' +
+        '<button class="btn-send" id="drainRestartNowBtn" type="button">Restart Now</button>' +
+      '</div>';
+    banner.style.display = "flex";
+    const cancelBtn = banner.querySelector("#cancelDrainBtn");
+    if (cancelBtn) cancelBtn.addEventListener("click", function () { cancelServerDrain(); });
+    const nowBtn = banner.querySelector("#drainRestartNowBtn");
+    if (nowBtn) nowBtn.addEventListener("click", function () { requestServerRestart(false); });
+  }
+
+  function renderServerResumeBanner(resumeData) {
+    const banner = el.serverResumeBanner;
+    const hasResume = Boolean(resumeData && typeof resumeData === "object");
+    state.serverResumeData = hasResume ? Object.assign({}, resumeData) : null;
+    if (!banner) return;
+    if (!hasResume) {
+      banner.style.display = "none";
+      banner.innerHTML = "";
+      return;
+    }
+    const modeLabel = resumeData.mode === "graceful" ? "Graceful Restart Complete" : "Server Restarted";
+    const savedLocal = formatRestartLocalTime(resumeData.saved_at);
+    const timeHtml = savedLocal ? ('<span class="resume-time">' + esc(savedLocal) + '</span>') : "";
+    const reasonText = String(resumeData.reason || "").trim();
+    const reasonHtml = reasonText ? ('<span class="resume-time">&middot; ' + esc(reasonText) + '</span>') : "";
+    const projs = Array.isArray(resumeData.affected_projects) ? resumeData.affected_projects : [];
+    const projChipsHtml = projs.length
+      ? ('<span class="resume-projects"><span>Affected:</span>' + projs.map(function (p) {
+          const pid = String((p && p.id) || "");
+          const label = String((p && (p.name || p.slug || p.id)) || "");
+          return '<button type="button" class="resume-proj-chip" data-resume-project-id="' + esc(pid) + '">' + esc(label) + '</button>';
+        }).join("") + '</span>')
+      : '<span class="resume-time">Ready to resume work.</span>';
+    banner.innerHTML =
+      '<div class="resume-left">' +
+        '<span class="resume-badge">' + esc(modeLabel) + '</span>' +
+        timeHtml +
+        reasonHtml +
+        projChipsHtml +
+      '</div>' +
+      '<div class="resume-actions">' +
+        '<button class="btn-ghost" id="dismissResumeBannerBtn" type="button">Dismiss</button>' +
+      '</div>';
+    banner.style.display = "flex";
+    const dismissBtn = banner.querySelector("#dismissResumeBannerBtn");
+    if (dismissBtn) dismissBtn.addEventListener("click", function () { dismissServerResumeBanner(); });
+    banner.querySelectorAll("[data-resume-project-id]").forEach(function (chip) {
+      chip.addEventListener("click", function () {
+        const pid = chip.getAttribute("data-resume-project-id") || "";
+        if (!pid) return;
+        state.activeProjectId = pid;
+        renderProjectRail();
+        renderProjectContextHeader();
+        renderSidebar();
+        switchView("threads");
+      });
+    });
+  }
+
+  async function fetchRestartStatus() {
+    try {
+      const res = await fetch("/api/server/restart/status", { cache: "no-store" });
+      if (!res.ok) return null;
+      const data = await res.json();
+      renderServerDrainingBanner(data);
+      return data;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  async function fetchRestartResume() {
+    try {
+      const res = await fetch("/api/server/restart/resume", { cache: "no-store" });
+      if (!res.ok) return null;
+      const data = await res.json();
+      renderServerResumeBanner(data && data.pending ? data.resume : null);
+      return data;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  async function dismissServerResumeBanner() {
+    renderServerResumeBanner(null);
+    try {
+      await fetch("/api/server/restart/resume/dismiss", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+    } catch (_) {}
+  }
+
+  async function requestGracefulServerRestart(reason) {
+    const btn = el.hdrRestartBtn;
+    if (btn) btn.disabled = true;
+    try {
+      const bodyObj = reason ? { reason: String(reason) } : {};
+      const res = await fetch("/api/server/restart/graceful", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(bodyObj),
+      });
+      let data = null;
+      try { data = await res.json(); } catch (_) { data = null; }
+      if (res.ok && data) {
+        closeRestartChoiceModal();
+        renderServerDrainingBanner(data);
+        return;
+      }
+      const msg = String((data && (data.error || data.message)) || ("HTTP " + res.status));
+      console.error("WolfeDen graceful restart request failed:", msg);
+      showSidebarReconnectError("restart", msg.slice(0, 48));
+      setTimeout(function () { clearSidebarReconnectError("restart"); }, 5000);
+    } catch (err) {
+      console.error("WolfeDen graceful restart request threw:", err);
+      showSidebarReconnectError("restart", "offline");
+      setTimeout(function () { clearSidebarReconnectError("restart"); }, 5000);
+    } finally {
+      if (btn && !state.serverRestarting) btn.disabled = false;
+    }
+  }
+
+  async function cancelServerDrain() {
+    try {
+      const res = await fetch("/api/server/restart/cancel-drain", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+      if (res.ok) {
+        renderServerDrainingBanner({ draining: false });
+      }
+    } catch (_) {}
+  }
+
+  function handleRestartButtonClick() {
+    const mode = state.serverRestartMode || "ask";
+    if (mode === "graceful") {
+      requestGracefulServerRestart();
+    } else if (mode === "immediate") {
+      requestServerRestart(false);
+    } else {
+      openRestartChoiceModal();
+    }
+  }
+
+  window._wolfedenRestartHelpers = {
+    formatRestartLocalTime: formatRestartLocalTime,
+    renderServerDrainingBanner: renderServerDrainingBanner,
+    renderServerResumeBanner: renderServerResumeBanner,
+    handleRestartButtonClick: handleRestartButtonClick,
+    openRestartChoiceModal: openRestartChoiceModal,
+    closeRestartChoiceModal: closeRestartChoiceModal,
+  };
+
   function closeRestartModal() {
     if (el.restartModal) el.restartModal.classList.remove("open");
   }
@@ -31226,6 +31723,8 @@ body.light mark.chat-search-hit.is-current {
       .then(function () { return fetchConfig(); })
       .then(function () { return fetchSessions(); })
       .then(function () { return fetchBgTasks(); })
+      .then(function () { return fetchRestartStatus(); })
+      .then(function () { return fetchRestartResume(); })
       .then(function () {
         if (state.drawerOpen && state.drawerTab === "terminal") renderDrawerTerminalLiveList();
         if (window._fetchCockpitHealth) window._fetchCockpitHealth();
@@ -31415,6 +31914,7 @@ body.light mark.chat-search-hit.is-current {
       if (window._renderDenLeadCard) window._renderDenLeadCard();
       if (window._renderDenLeadSettings) window._renderDenLeadSettings(false);
       if (window._fetchGlobalApprovals) window._fetchGlobalApprovals();
+      if (state.serverDrainState && state.serverDrainState.draining) fetchRestartStatus();
       for (const s of nextSessions) {
         if (s.status !== "running" && s.can_reply && ((state.messageQueues || {})["session:" + s.id] || []).length) {
           maybeFlushMessageQueue("session:" + s.id);
@@ -38671,7 +39171,36 @@ body.light mark.chat-search-hit.is-current {
   wireSearchPanel();
   wireDrawerTerminalPanel();
   if (el.hdrRestartBtn) {
-    el.hdrRestartBtn.addEventListener("click", function () { requestServerRestart(false); });
+    el.hdrRestartBtn.addEventListener("click", function () { handleRestartButtonClick(); });
+  }
+  if (el.serverRestartModeSelect) {
+    el.serverRestartModeSelect.addEventListener("change", function () {
+      saveServerRestartMode(el.serverRestartModeSelect.value);
+    });
+  }
+  if (el.cancelRestartChoiceModal) {
+    el.cancelRestartChoiceModal.addEventListener("click", function () { closeRestartChoiceModal(); });
+  }
+  if (el.restartChoiceGracefulBtn) {
+    el.restartChoiceGracefulBtn.addEventListener("click", async function () {
+      const remember = Boolean(el.restartChoiceRememberCb && el.restartChoiceRememberCb.checked);
+      closeRestartChoiceModal();
+      if (remember) await saveServerRestartMode("graceful");
+      requestGracefulServerRestart();
+    });
+  }
+  if (el.restartChoiceImmediateBtn) {
+    el.restartChoiceImmediateBtn.addEventListener("click", async function () {
+      const remember = Boolean(el.restartChoiceRememberCb && el.restartChoiceRememberCb.checked);
+      closeRestartChoiceModal();
+      if (remember) await saveServerRestartMode("immediate");
+      requestServerRestart(false);
+    });
+  }
+  if (el.restartChoiceModal) {
+    el.restartChoiceModal.addEventListener("click", function (ev) {
+      if (ev.target === el.restartChoiceModal) closeRestartChoiceModal();
+    });
   }
   if (el.cancelRestartModal) {
     el.cancelRestartModal.addEventListener("click", function () { closeRestartModal(); });
@@ -39563,7 +40092,8 @@ body.light mark.chat-search-hit.is-current {
       if (el.localFileModal && el.localFileModal.classList.contains("open")) { closeLocalFileModal(); return; }
       if (state.hdrMoreOpen) { closeHdrMoreMenu(); return; }
       if (state.openMenuForId) { closeRowMenu(); return; }
-      if (el.restartModal && el.restartModal.classList.contains("open")) { closeRestartModal(); return; }
+      if (el.restartChoiceModal && el.restartChoiceModal.classList.contains("open")) { closeRestartChoiceModal(); return; }
+    if (el.restartModal && el.restartModal.classList.contains("open")) { closeRestartModal(); return; }
       if (el.renameModal && el.renameModal.classList.contains("open")) { closeRenameModal(); return; }
       if (el.handoffModal && el.handoffModal.classList.contains("open")) { closeHandoffModal(); return; }
       if (el.councilModal && el.councilModal.classList.contains("open")) { closeCouncilModal(); return; }
@@ -40798,7 +41328,14 @@ body.light mark.chat-search-hit.is-current {
         }
       } catch (_) {}
     });
+    src.addEventListener("server_draining", function (ev) {
+      try {
+        const data = JSON.parse(ev.data || "{}");
+        renderServerDrainingBanner(data);
+      } catch (_) {}
+    });
     src.addEventListener("server_restarting", function (ev) {
+      renderServerDrainingBanner({ draining: false });
       try {
         const data = JSON.parse(ev.data || "{}");
         beginRestartReconnectFlow(data && data.pid ? data.pid : null);
@@ -47649,6 +48186,8 @@ body.light mark.chat-search-hit.is-current {
     fetchCcrStatus();
     fetchCouncils();
     fetchTasks();
+    fetchRestartStatus();
+    fetchRestartResume();
   }, 200);
   fetchConfig().then(function () {
     fetchSessions();

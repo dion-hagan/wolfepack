@@ -78,6 +78,8 @@ SANDBOXED_ATTRS = (
     ("server", "_LAST_HANDOFF_PATH", ".claude/wolfeden-last-handoff.md"),
     ("server", "WOLFEDEN_NGROK_LOG_PATH", ".claude/wolfeden-ngrok.log"),
     ("server", "WOLFEDEN_NGROK_PID_PATH", ".claude/wolfeden-ngrok.pid"),
+    ("server", "PENDING_RESTART_RESUME_PATH", ".claude/pending-restart-resume.json"),
+    ("restart_drain", "PENDING_RESTART_RESUME_PATH", ".claude/pending-restart-resume.json"),
     ("projects", "PROJECTS_PATH", ".claude/wolfeden-projects.json"),
     ("projects", "PROJECTS_DIR", ".wolfepack/projects"),
     ("projects", "_DEFAULT_PROJECTS_PATH", ".claude/wolfeden-projects.json"),
@@ -117,6 +119,7 @@ _LIVE_HOME_ENV_VARS = (
     "WOLFEPACK_JANITOR_AUDIT_FILE",
     "WOLFEPACK_FLEET_POLICY_FILE",
     "WOLFEPACK_FLEET_AUDIT_FILE",
+    "WOLFEPACK_PENDING_RESTART_RESUME_PATH",
     "PACKRUN_RUNS_DIR",
     "WOLFEPACK_RUNS_DIR",
 )
@@ -146,6 +149,7 @@ _SERVER_CACHE_RESETS = (
     "_invalidate_basalt_online_cache",
     "_invalidate_fleet_caches",
     "_invalidate_harness_usage_disk_index",
+    "_reset_restart_drain_state",
 )
 
 
