@@ -13416,6 +13416,21 @@ body.light .composer-sse-badge {
   border-color: var(--claude);
   box-shadow: 0 0 0 1px rgba(232, 156, 82, 0.35);
 }
+.artifact-chip.is-prior-shift {
+  border-color: rgba(96, 165, 250, 0.28);
+}
+.artifact-chip.is-pinned {
+  border-color: rgba(232, 156, 82, 0.42);
+}
+.artifact-chip-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: nowrap;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+}
 .artifact-type-badge {
   align-self: flex-start;
   font-size: 9.5px;
@@ -13426,6 +13441,31 @@ body.light .composer-sse-badge {
   border-radius: 4px;
   background: rgba(232, 156, 82, 0.16);
   color: var(--claude);
+  flex-shrink: 0;
+}
+.artifact-shift-badge {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.3px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(96, 165, 250, 0.16);
+  border: 1px solid rgba(96, 165, 250, 0.32);
+  color: #93c5fd;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.artifact-pin-badge {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.3px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(232, 156, 82, 0.22);
+  border: 1px solid rgba(232, 156, 82, 0.45);
+  color: var(--claude);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .artifact-chip-title {
   font-size: 11.5px;
@@ -13519,6 +13559,11 @@ body.light .composer-sse-badge {
   gap: 4px;
 }
 .artifact-stage-actions button:hover { color: var(--text); border-color: var(--border-strong); }
+.artifact-stage-actions button.is-pinned {
+  background: rgba(232, 156, 82, 0.18);
+  border-color: rgba(232, 156, 82, 0.48);
+  color: var(--claude);
+}
 .artifact-stage-viewport {
   flex: 1;
   min-height: 0;
@@ -13970,6 +14015,37 @@ body.theme-light .artifact-type-badge,
 body.light .artifact-type-badge {
   background: rgba(194, 106, 27, 0.14);
   color: #c26a1b;
+}
+:root[data-theme="light"] .artifact-shift-badge,
+body.theme-light .artifact-shift-badge,
+body.light .artifact-shift-badge {
+  background: rgba(37, 99, 235, 0.10);
+  border-color: rgba(37, 99, 235, 0.28);
+  color: #1d4ed8;
+}
+:root[data-theme="light"] .artifact-pin-badge,
+body.theme-light .artifact-pin-badge,
+body.light .artifact-pin-badge {
+  background: rgba(194, 106, 27, 0.14);
+  border-color: rgba(194, 106, 27, 0.36);
+  color: #b45309;
+}
+:root[data-theme="light"] .artifact-chip.is-prior-shift,
+body.theme-light .artifact-chip.is-prior-shift,
+body.light .artifact-chip.is-prior-shift {
+  border-color: rgba(37, 99, 235, 0.26);
+}
+:root[data-theme="light"] .artifact-chip.is-pinned,
+body.theme-light .artifact-chip.is-pinned,
+body.light .artifact-chip.is-pinned {
+  border-color: rgba(194, 106, 27, 0.38);
+}
+:root[data-theme="light"] .artifact-stage-actions button.is-pinned,
+body.theme-light .artifact-stage-actions button.is-pinned,
+body.light .artifact-stage-actions button.is-pinned {
+  background: rgba(194, 106, 27, 0.14);
+  border-color: rgba(194, 106, 27, 0.38);
+  color: #b45309;
 }
 :root[data-theme="light"] .artifact-chip-line,
 body.theme-light .artifact-chip-line,
@@ -17653,6 +17729,10 @@ body.light .pulse-popover {
     drawerChangedFilesCount: 0,
     threadItems: [],
     panelArtifacts: [],
+    panelPriorShiftArtifacts: [],
+    panelActiveLineageKey: "",
+    panelHydrateSeq: 0,
+    panelHydratedForSessionId: "",
     panelArtifactFilter: "all",
     panelArtifactIdx: 0,
     panelArtifactMode: "preview",
@@ -24662,6 +24742,16 @@ body.light .pulse-popover {
     return events;
   }
 
+  function _panelFallbackReportKey(lang, rawCode, msgIndex, occIdx) {
+    const src = String(lang || "") + "|" + String(rawCode || "");
+    let h = 2166136261;
+    for (let i = 0; i < src.length; i++) {
+      h ^= src.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return "art-" + msgIndex + "-" + occIdx + "-" + (h >>> 0).toString(36);
+  }
+
   function extractThreadArtifacts(messages, opts) {
     const list = Array.isArray(messages) ? messages : [];
     const o = opts && typeof opts === "object" ? opts : {};
@@ -24699,10 +24789,10 @@ body.light .pulse-popover {
               try {
                 cardKey = _hashHtmlReportKey(normLang, rawCode, block.occIdx);
               } catch (err) {
-                cardKey = "art-" + msgIndex + "-" + block.occIdx;
+                cardKey = _panelFallbackReportKey(normLang, rawCode, msgIndex, block.occIdx);
               }
             } else {
-              cardKey = "art-" + msgIndex + "-" + block.occIdx;
+              cardKey = _panelFallbackReportKey(normLang, rawCode, msgIndex, block.occIdx);
             }
             type = "html";
             filterGroup = "html";
@@ -24973,6 +25063,476 @@ body.light .pulse-popover {
     const d = Number(delta);
     const step = isFinite(d) ? d : 0;
     return ((cur + step) % total + total) % total;
+  }
+
+  // --- Shift-lineage persistence & prior-shift artifact helpers (wp-e3l.3) ---
+  const DRAWER_MAX_PRIOR_SHIFTS = 5;
+  const DRAWER_PERSIST_MAX_LINEAGES = 16;
+  const DRAWER_PERSIST_MAX_DOC_CHARS = 160000;
+  const DRAWER_PERSIST_MAX_STORE_CHARS = 420000;
+
+  function _panelIsBareUuid(raw) {
+    return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(raw == null ? "" : raw).trim());
+  }
+
+  function _panelCleanId(raw) {
+    return String(raw == null ? "" : raw).trim();
+  }
+
+  function _panelBuildSessionLookup(sessions, extraById) {
+    const byId = {};
+    const aliasToId = {};
+    function indexOne(item) {
+      if (!item || typeof item !== "object") return;
+      const cid = _panelCleanId(item.id || item.sessionId || item.session_id);
+      if (!cid) return;
+      if (!byId[cid]) byId[cid] = item;
+      const sid = _panelCleanId(item.session_id);
+      if (sid && !aliasToId[sid]) aliasToId[sid] = cid;
+      const agy = _panelCleanId(item.agy_conversation_id);
+      if (agy && !aliasToId[agy]) aliasToId[agy] = cid;
+    }
+    if (Array.isArray(sessions)) {
+      for (let i = 0; i < sessions.length; i++) indexOne(sessions[i]);
+    }
+    if (extraById && typeof extraById === "object") {
+      const keys = Object.keys(extraById);
+      for (let i = 0; i < keys.length; i++) {
+        const k = _panelCleanId(keys[i]);
+        const v = extraById[keys[i]];
+        if (k && v && typeof v === "object") {
+          if (!byId[k]) byId[k] = v;
+          indexOne(v);
+        }
+      }
+    }
+    return { byId: byId, aliasToId: aliasToId };
+  }
+
+  function _panelNormalizePriorIds(rawList, selfId, aliasToId) {
+    const out = [];
+    const seen = {};
+    if (selfId) seen[selfId] = true;
+    const list = Array.isArray(rawList) ? rawList : [];
+    for (let i = 0; i < list.length; i++) {
+      let cand = _panelCleanId(list[i]);
+      if (!cand) continue;
+      if (_panelIsBareUuid(cand)) {
+        if (aliasToId && aliasToId[cand]) {
+          cand = aliasToId[cand];
+        } else {
+          continue;
+        }
+      }
+      if (seen[cand]) continue;
+      seen[cand] = true;
+      out.push(cand);
+    }
+    return out;
+  }
+
+  function resolveShiftLineageRoot(meta, sessions, extraById) {
+    if (!meta) return "";
+    const seed = typeof meta === "string" ? { id: meta } : meta;
+    if (typeof seed !== "object") return "";
+    const lookup = _panelBuildSessionLookup(sessions, extraById);
+    const byId = lookup.byId;
+    const aliasToId = lookup.aliasToId;
+    const startId = _panelCleanId(seed.id || seed.sessionId || seed.session_id);
+    if (startId && !byId[startId]) byId[startId] = seed;
+
+    const visited = {};
+    let curObj = seed;
+    let curId = startId;
+    let rootId = startId;
+
+    for (let hops = 0; hops < 32; hops++) {
+      if (curId) visited[curId] = true;
+      const priorList = _panelNormalizePriorIds(curObj && curObj.prior_session_ids, curId, aliasToId);
+      const rotFromRaw = _panelCleanId(curObj && (curObj.rotated_from || curObj.rotatedFrom));
+      const rotFrom = (rotFromRaw && !_panelIsBareUuid(rotFromRaw))
+        ? rotFromRaw
+        : (rotFromRaw && aliasToId[rotFromRaw] ? aliasToId[rotFromRaw] : "");
+
+      let nextId = "";
+      if (priorList.length && !visited[priorList[0]]) {
+        nextId = priorList[0];
+      } else if (rotFrom && !visited[rotFrom]) {
+        nextId = rotFrom;
+      } else {
+        for (let i = 0; i < priorList.length; i++) {
+          if (!visited[priorList[i]]) { nextId = priorList[i]; break; }
+        }
+      }
+      if (!nextId) break;
+      rootId = nextId;
+      curId = nextId;
+      curObj = byId[nextId] || null;
+      if (!curObj) break;
+    }
+    return rootId;
+  }
+
+  function resolveShiftLineageKey(meta, sessions, extraById) {
+    if (!meta) return "";
+    const seed = typeof meta === "string" ? { id: meta } : meta;
+    if (typeof seed !== "object") return "";
+    const rootId = resolveShiftLineageRoot(seed, sessions, extraById);
+    if (!rootId) return "";
+    const lookup = _panelBuildSessionLookup(sessions, extraById);
+    const rootObj = lookup.byId[rootId] || null;
+    const alphaId = _panelCleanId(seed.alpha_id || seed.alphaId || (rootObj && (rootObj.alpha_id || rootObj.alphaId)));
+    const packId = _panelCleanId(seed.pack_id || seed.packId || (rootObj && (rootObj.pack_id || rootObj.packId)));
+    const parts = [];
+    if (packId) parts.push("pack:" + packId);
+    if (alphaId) parts.push("alpha:" + alphaId);
+    parts.push("root:" + rootId);
+    return parts.join("|");
+  }
+
+  function collectPriorShiftIds(meta, sessions, extraById, maxPrior) {
+    if (!meta || typeof meta !== "object") return [];
+    const capNum = Number(maxPrior);
+    const limit = (isFinite(capNum) && capNum > 0) ? Math.min(20, Math.floor(capNum)) : DRAWER_MAX_PRIOR_SHIFTS;
+    const lookup = _panelBuildSessionLookup(sessions, extraById);
+    const byId = lookup.byId;
+    const aliasToId = lookup.aliasToId;
+    const selfId = _panelCleanId(meta.id || meta.sessionId || meta.session_id);
+    const out = [];
+    const seen = {};
+    if (selfId) seen[selfId] = true;
+
+    function pushId(rawId) {
+      if (out.length >= limit) return false;
+      let cid = _panelCleanId(rawId);
+      if (!cid) return false;
+      if (_panelIsBareUuid(cid)) {
+        if (aliasToId[cid]) cid = aliasToId[cid];
+        else return false;
+      }
+      if (seen[cid]) return false;
+      seen[cid] = true;
+      out.push(cid);
+      return true;
+    }
+
+    // 1. Walk rotated_from chain newest -> oldest through known metadata.
+    let curObj = meta;
+    for (let hops = 0; hops < 32 && out.length < limit; hops++) {
+      const rf = _panelCleanId(curObj && (curObj.rotated_from || curObj.rotatedFrom));
+      if (!rf) break;
+      const added = pushId(rf);
+      const nextKey = _panelIsBareUuid(rf) ? (aliasToId[rf] || "") : rf;
+      if (!added && (!nextKey || seen[nextKey])) break;
+      curObj = nextKey ? (byId[nextKey] || null) : null;
+      if (!curObj) break;
+    }
+
+    // 2. Include prior_session_ids newest -> oldest (prior_session_ids is oldest-first).
+    const priorList = _panelNormalizePriorIds(meta.prior_session_ids, selfId, aliasToId);
+    for (let i = priorList.length - 1; i >= 0 && out.length < limit; i--) {
+      pushId(priorList[i]);
+    }
+    return out;
+  }
+
+  function formatArtifactShiftBadge(art) {
+    if (!art || typeof art !== "object" || !art.fromPriorShift) return "";
+    const sn = Number(art.shiftNumber != null ? art.shiftNumber : art.shift_number);
+    if (isFinite(sn) && sn > 0) return "Shift #" + Math.floor(sn);
+    return "Prior shift";
+  }
+
+  function artifactIdentityKey(art) {
+    if (!art || typeof art !== "object") return "";
+    const ck = _panelCleanId(art.cardKey);
+    if (ck) return "ck:" + ck;
+    const oid = _panelCleanId(art.originSessionId);
+    const aid = _panelCleanId(art.id);
+    if (oid && aid) return "oid:" + oid + "|" + aid;
+    const head = String(art.content == null ? "" : art.content).slice(0, 120);
+    return "sig:" + String(art.type || "") + "|" + String(art.lang || "") + "|" + String(art.title || "") + "|" + head;
+  }
+
+  function buildPersistedSidePanelRecord(art, opts) {
+    if (!art || typeof art !== "object") return null;
+    const o = opts && typeof opts === "object" ? opts : {};
+    const maxChars = (isFinite(Number(o.maxChars)) && Number(o.maxChars) > 0)
+      ? Math.floor(Number(o.maxChars))
+      : DRAWER_PERSIST_MAX_DOC_CHARS;
+    const rawContent = String(art.content == null ? "" : art.content);
+    const refOnly = Boolean(o.referenceOnly) || rawContent.length > maxChars;
+    const shiftRaw = art.shiftNumber != null ? art.shiftNumber : (o.shiftNumber != null ? o.shiftNumber : null);
+    const shiftNum = (shiftRaw != null && isFinite(Number(shiftRaw)) && Number(shiftRaw) > 0)
+      ? Math.floor(Number(shiftRaw))
+      : null;
+    const originId = _panelCleanId(art.originSessionId || o.originSessionId);
+    const updatedAt = (isFinite(Number(o.updatedAt)) && Number(o.updatedAt) > 0)
+      ? Math.floor(Number(o.updatedAt))
+      : Date.now();
+    return {
+      lineageKey: _panelCleanId(o.lineageKey),
+      updatedAt: updatedAt,
+      drawerOpen: o.drawerOpen !== false,
+      mode: o.mode === "source" ? "source" : "preview",
+      pinned: Boolean(o.pinned),
+      doc: {
+        id: _panelCleanId(art.id),
+        sourceId: _panelCleanId(art.sourceId || art.id),
+        cardKey: _panelCleanId(art.cardKey),
+        type: String(art.type || "html"),
+        filterGroup: String(art.filterGroup || "html"),
+        lang: String(art.lang || "html"),
+        title: String(art.title || "Artifact"),
+        content: refOnly ? "" : rawContent,
+        contentTruncated: refOnly,
+        previewSrc: String(art.previewSrc || ""),
+        alt: String(art.alt || ""),
+        lineCount: Number(art.lineCount) || 0,
+        msgIndex: (typeof art.msgIndex === "number" && isFinite(art.msgIndex)) ? art.msgIndex : -1,
+        role: String(art.role || "assistant"),
+        sender: String(art.sender || ""),
+        timestamp: art.timestamp != null ? art.timestamp : null,
+        filename: String(art.filename || ""),
+        originSessionId: originId,
+        shiftNumber: shiftNum,
+        synthetic: Boolean(art.synthetic),
+        isClosed: art.isClosed !== false
+      }
+    };
+  }
+
+  function parsePersistedSidePanelStore(raw) {
+    if (!raw || typeof raw !== "string") return {};
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
+    } catch (_) {}
+    return {};
+  }
+
+  function _panelCloneRecord(rec) {
+    if (!rec || typeof rec !== "object") return null;
+    const out = Object.assign({}, rec);
+    if (rec.doc && typeof rec.doc === "object") out.doc = Object.assign({}, rec.doc);
+    return out;
+  }
+
+  function upsertPersistedSidePanelRecord(store, lineageKey, record, opts) {
+    const key = _panelCleanId(lineageKey);
+    const base = (store && typeof store === "object" && !Array.isArray(store)) ? store : {};
+    const next = {};
+    const existingKeys = Object.keys(base);
+    for (let i = 0; i < existingKeys.length; i++) {
+      const k = existingKeys[i];
+      const cloned = _panelCloneRecord(base[k]);
+      if (cloned) next[k] = cloned;
+    }
+    if (!key || !record || typeof record !== "object") return next;
+    const o = opts && typeof opts === "object" ? opts : {};
+    const maxLineages = (isFinite(Number(o.maxLineages)) && Number(o.maxLineages) > 0)
+      ? Math.floor(Number(o.maxLineages))
+      : DRAWER_PERSIST_MAX_LINEAGES;
+    const maxStoreChars = (isFinite(Number(o.maxStoreChars)) && Number(o.maxStoreChars) > 0)
+      ? Math.floor(Number(o.maxStoreChars))
+      : DRAWER_PERSIST_MAX_STORE_CHARS;
+
+    next[key] = _panelCloneRecord(record);
+    next[key].lineageKey = key;
+
+    function oldestOtherKey() {
+      let oldestK = "";
+      let oldestTs = Infinity;
+      const ks = Object.keys(next);
+      for (let i = 0; i < ks.length; i++) {
+        if (ks[i] === key) continue;
+        const ts = Number(next[ks[i]] && next[ks[i]].updatedAt) || 0;
+        if (ts < oldestTs) {
+          oldestTs = ts;
+          oldestK = ks[i];
+        }
+      }
+      return oldestK;
+    }
+
+    while (Object.keys(next).length > maxLineages) {
+      const victim = oldestOtherKey();
+      if (!victim) break;
+      delete next[victim];
+    }
+
+    while (JSON.stringify(next).length > maxStoreChars) {
+      const victim = oldestOtherKey();
+      if (victim) {
+        delete next[victim];
+        continue;
+      }
+      // Only the current lineage remains and is still over budget: degrade to
+      // reference-only metadata so persistence never overflows storage.
+      if (next[key] && next[key].doc && !next[key].doc.contentTruncated) {
+        next[key].doc.content = "";
+        next[key].doc.contentTruncated = true;
+        continue;
+      }
+      break;
+    }
+    return next;
+  }
+
+  function removePersistedSidePanelRecord(store, lineageKey) {
+    const key = _panelCleanId(lineageKey);
+    const base = (store && typeof store === "object" && !Array.isArray(store)) ? store : {};
+    const next = {};
+    const ks = Object.keys(base);
+    for (let i = 0; i < ks.length; i++) {
+      if (ks[i] === key) continue;
+      const cloned = _panelCloneRecord(base[ks[i]]);
+      if (cloned) next[ks[i]] = cloned;
+    }
+    return next;
+  }
+
+  function _panelArtifactMatchesDoc(art, doc) {
+    if (!art || !doc) return false;
+    const ack = _panelCleanId(art.cardKey);
+    const dck = _panelCleanId(doc.cardKey);
+    if (ack && dck && ack === dck) return true;
+    const aOid = _panelCleanId(art.originSessionId);
+    const dOid = _panelCleanId(doc.originSessionId);
+    const aId = _panelCleanId(art.id);
+    const aSrcId = _panelCleanId(art.sourceId);
+    const dId = _panelCleanId(doc.id);
+    const dSrcId = _panelCleanId(doc.sourceId);
+    if (aOid && dOid && aOid === dOid) {
+      if (aId && dId && aId === dId) return true;
+      if (aSrcId && dId && aSrcId === dId) return true;
+      if (aId && dSrcId && aId === dSrcId) return true;
+      if (aSrcId && dSrcId && aSrcId === dSrcId) return true;
+    }
+    if (!dOid && aId && dId && aId === dId) return true;
+    if (art.type === doc.type && art.lang === doc.lang && art.title === doc.title) {
+      if (doc.contentTruncated) {
+        if (dOid && aOid) return dOid === aOid;
+        return true;
+      }
+      if (String(art.content || "") === String(doc.content || "")) return true;
+    }
+    return false;
+  }
+
+  function mergeShiftArtifacts(currentArtifacts, priorArtifacts, persistedRecord, opts) {
+    const o = opts && typeof opts === "object" ? opts : {};
+    const curSessionId = _panelCleanId(o.currentSessionId);
+    const curShiftRaw = o.currentShiftNumber;
+    const curShiftNum = (curShiftRaw != null && isFinite(Number(curShiftRaw)) && Number(curShiftRaw) > 0)
+      ? Math.floor(Number(curShiftRaw))
+      : null;
+
+    const merged = [];
+    const seen = {};
+
+    function pushNormalized(item, isPrior, seqIndex) {
+      if (!item || typeof item !== "object") return;
+      const copy = Object.assign({}, item);
+      if (isPrior) {
+        copy.fromPriorShift = true;
+        if (!copy.originSessionId && item.originSessionId) copy.originSessionId = _panelCleanId(item.originSessionId);
+      } else {
+        copy.fromPriorShift = Boolean(item.fromPriorShift);
+        if (!copy.originSessionId && curSessionId) copy.originSessionId = curSessionId;
+        if (copy.shiftNumber == null && curShiftNum != null) copy.shiftNumber = curShiftNum;
+      }
+      copy.pinned = Boolean(item.pinned);
+      copy._mergeOrder = seqIndex;
+      const key = artifactIdentityKey(copy);
+      if (key && seen[key]) return;
+      if (key) seen[key] = true;
+      merged.push(copy);
+    }
+
+    const curList = Array.isArray(currentArtifacts) ? currentArtifacts : [];
+    for (let i = 0; i < curList.length; i++) {
+      pushNormalized(curList[i], false, i);
+    }
+    const priorList = Array.isArray(priorArtifacts) ? priorArtifacts : [];
+    for (let i = 0; i < priorList.length; i++) {
+      pushNormalized(priorList[i], true, curList.length + i);
+    }
+
+    if (persistedRecord && persistedRecord.doc && typeof persistedRecord.doc === "object") {
+      const pDoc = persistedRecord.doc;
+      const pPinned = Boolean(persistedRecord.pinned);
+      let matched = null;
+      for (let i = 0; i < merged.length; i++) {
+        if (_panelArtifactMatchesDoc(merged[i], pDoc)) {
+          matched = merged[i];
+          break;
+        }
+      }
+      if (matched) {
+        matched.pinned = pPinned;
+        matched.persisted = true;
+      } else {
+        const pOrigin = _panelCleanId(pDoc.originSessionId);
+        const pShift = (pDoc.shiftNumber != null && isFinite(Number(pDoc.shiftNumber)) && Number(pDoc.shiftNumber) > 0)
+          ? Math.floor(Number(pDoc.shiftNumber))
+          : null;
+        const isFromPrior = Boolean(
+          (pOrigin && curSessionId && pOrigin !== curSessionId)
+          || (pShift != null && curShiftNum != null && pShift < curShiftNum)
+        );
+        const restored = {
+          id: _panelCleanId(pDoc.id) || ("persisted-" + (pOrigin || "doc")),
+          type: String(pDoc.type || "html"),
+          filterGroup: String(pDoc.filterGroup || "html"),
+          lang: String(pDoc.lang || "html"),
+          title: String(pDoc.title || "Artifact"),
+          content: String(pDoc.content == null ? "" : pDoc.content),
+          contentTruncated: Boolean(pDoc.contentTruncated),
+          previewSrc: String(pDoc.previewSrc || ""),
+          alt: String(pDoc.alt || ""),
+          lineCount: Number(pDoc.lineCount) || 0,
+          msgIndex: (typeof pDoc.msgIndex === "number" && isFinite(pDoc.msgIndex)) ? pDoc.msgIndex : -1,
+          role: String(pDoc.role || "assistant"),
+          sender: String(pDoc.sender || ""),
+          timestamp: pDoc.timestamp != null ? pDoc.timestamp : null,
+          cardKey: _panelCleanId(pDoc.cardKey),
+          isClosed: pDoc.isClosed !== false,
+          filename: String(pDoc.filename || ""),
+          originSessionId: pOrigin,
+          shiftNumber: pShift,
+          fromPriorShift: isFromPrior,
+          pinned: pPinned,
+          persisted: true,
+          synthetic: Boolean(pDoc.synthetic),
+          _mergeOrder: curList.length + priorList.length
+        };
+        if (!restored.filename) restored.filename = buildArtifactDownloadName(restored, merged.length);
+        merged.push(restored);
+      }
+    }
+
+    // Stable ordering: pinned first, then current shift before prior shifts,
+    // then newer prior shifts before older ones, then original order.
+    merged.sort(function (a, b) {
+      const pa = a.pinned ? 0 : 1;
+      const pb = b.pinned ? 0 : 1;
+      if (pa !== pb) return pa - pb;
+      const fa = a.fromPriorShift ? 1 : 0;
+      const fb = b.fromPriorShift ? 1 : 0;
+      if (fa !== fb) return fa - fb;
+      if (a.fromPriorShift && b.fromPriorShift) {
+        const sa = Number(a.shiftNumber) || 0;
+        const sb = Number(b.shiftNumber) || 0;
+        if (sa !== sb) return sb - sa;
+      }
+      return (a._mergeOrder || 0) - (b._mergeOrder || 0);
+    });
+
+    for (let i = 0; i < merged.length; i++) {
+      delete merged[i]._mergeOrder;
+    }
+    return merged;
   }
   // --- End Right Side Panel Pure Helpers (wp-uu3) ---
 
@@ -28643,6 +29203,524 @@ body.light .pulse-popover {
   const DRAWER_WIDTH_KEY = "wolfeden.drawerWidth";
   const DRAWER_TAB_KEY = "wolfeden.drawerTab";
   const DRAWER_EXPANDED_KEY = "wolfeden.drawerExpanded";
+  const DRAWER_LINEAGE_DOCS_KEY = "wolfeden.panelLineageDocs";
+  const DRAWER_LINEAGE_ALIASES_KEY = "wolfeden.panelLineageAliases";
+  const DRAWER_PRIOR_CACHE_MAX = 40;
+  const DRAWER_LINEAGE_ALIAS_MAX = 64;
+
+  const _priorShiftArtifactCache = new Map();
+
+  function clearPriorShiftArtifactCache() {
+    _priorShiftArtifactCache.clear();
+  }
+
+  function _setPriorShiftCacheEntry(sessionId, entry) {
+    const key = _panelCleanId(sessionId);
+    if (!key || !entry) return;
+    if (_priorShiftArtifactCache.has(key)) _priorShiftArtifactCache.delete(key);
+    _priorShiftArtifactCache.set(key, entry);
+    while (_priorShiftArtifactCache.size > DRAWER_PRIOR_CACHE_MAX) {
+      const oldest = _priorShiftArtifactCache.keys().next().value;
+      if (oldest === undefined) break;
+      _priorShiftArtifactCache.delete(oldest);
+    }
+  }
+
+  function _collectExtraMetaById() {
+    const map = {};
+    _priorShiftArtifactCache.forEach(function (entry, k) {
+      if (entry && entry.meta) map[k] = entry.meta;
+    });
+    if (state.sessionCache && typeof state.sessionCache.forEach === "function") {
+      state.sessionCache.forEach(function (entry, k) {
+        if (entry && entry.meta && !map[k]) map[k] = entry.meta;
+      });
+    }
+    return map;
+  }
+
+  function readLineageAliases() {
+    try {
+      const raw = localStorage.getItem(DRAWER_LINEAGE_ALIASES_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      return (parsed && typeof parsed === "object" && !Array.isArray(parsed)) ? parsed : {};
+    } catch (_) {
+      return {};
+    }
+  }
+
+  function recordLineageAlias(sessionId, lineageKey) {
+    const sid = _panelCleanId(sessionId);
+    const lkey = _panelCleanId(lineageKey);
+    if (!sid || !lkey) return;
+    try {
+      const map = readLineageAliases();
+      map[sid] = { key: lkey, ts: Date.now() };
+      const keys = Object.keys(map);
+      if (keys.length > DRAWER_LINEAGE_ALIAS_MAX) {
+        keys.sort(function (a, b) {
+          return (Number(map[a] && map[a].ts) || 0) - (Number(map[b] && map[b].ts) || 0);
+        });
+        while (keys.length > DRAWER_LINEAGE_ALIAS_MAX) {
+          const drop = keys.shift();
+          delete map[drop];
+        }
+      }
+      localStorage.setItem(DRAWER_LINEAGE_ALIASES_KEY, JSON.stringify(map));
+    } catch (_) {}
+  }
+
+  function readLineageDocsStore() {
+    try {
+      return parsePersistedSidePanelStore(localStorage.getItem(DRAWER_LINEAGE_DOCS_KEY));
+    } catch (_) {
+      return {};
+    }
+  }
+
+  function writeLineageDocsStore(store, keepKey) {
+    const working = (store && typeof store === "object") ? Object.assign({}, store) : {};
+    const keep = _panelCleanId(keepKey || state.panelActiveLineageKey);
+    for (let attempt = 0; attempt < 24; attempt++) {
+      try {
+        localStorage.setItem(DRAWER_LINEAGE_DOCS_KEY, JSON.stringify(working));
+        return true;
+      } catch (_) {
+        // QuotaExceededError fallback: evict oldest other lineage first, then
+        // degrade the active record to reference-only metadata.
+        let oldestKey = "";
+        let oldestTs = Infinity;
+        const ks = Object.keys(working);
+        for (let i = 0; i < ks.length; i++) {
+          if (ks[i] === keep) continue;
+          const ts = Number(working[ks[i]] && working[ks[i]].updatedAt) || 0;
+          if (ts < oldestTs) {
+            oldestTs = ts;
+            oldestKey = ks[i];
+          }
+        }
+        if (oldestKey) {
+          delete working[oldestKey];
+          continue;
+        }
+        if (keep && working[keep] && working[keep].doc && !working[keep].doc.contentTruncated) {
+          working[keep] = Object.assign({}, working[keep], {
+            doc: Object.assign({}, working[keep].doc, { content: "", contentTruncated: true })
+          });
+          continue;
+        }
+        return false;
+      }
+    }
+    return false;
+  }
+
+  function _findSessionMetaById(sid) {
+    const id = _panelCleanId(sid);
+    if (!id) return null;
+    if (state.activeMeta && _panelCleanId(state.activeMeta.id) === id) return state.activeMeta;
+    const list = Array.isArray(state.sessions) ? state.sessions : [];
+    for (let i = 0; i < list.length; i++) {
+      if (list[i] && _panelCleanId(list[i].id) === id) return list[i];
+    }
+    const cached = _priorShiftArtifactCache.get(id);
+    if (cached && cached.meta) return cached.meta;
+    if (state.sessionCache && typeof state.sessionCache.get === "function") {
+      const sc = state.sessionCache.get(id);
+      if (sc && sc.meta) return sc.meta;
+    }
+    return null;
+  }
+
+  function getActiveShiftLineageKey(metaOverride) {
+    if (state.activeCouncilId) return "council:" + _panelCleanId(state.activeCouncilId);
+    const meta = metaOverride
+      || state.activeMeta
+      || _findSessionMetaById(state.activeId)
+      || (state.activeId ? { id: state.activeId } : null);
+    if (!meta) return _panelCleanId(state.panelActiveLineageKey);
+    const extra = _collectExtraMetaById();
+    const resolved = resolveShiftLineageKey(meta, state.sessions, extra);
+    const aliases = readLineageAliases();
+    const selfId = _panelCleanId(meta.id || state.activeId);
+    const rotFrom = _panelCleanId(meta.rotated_from || meta.rotatedFrom);
+    // If an alias already knows a deeper root for this shift or its parent,
+    // honor the alias only when the current resolution stopped at self/parent.
+    const rootId = resolveShiftLineageRoot(meta, state.sessions, extra);
+    if (rootId && (rootId === selfId || rootId === rotFrom)) {
+      const parentAlias = rotFrom && aliases[rotFrom] && aliases[rotFrom].key;
+      const selfAlias = selfId && aliases[selfId] && aliases[selfId].key;
+      const aliased = parentAlias || selfAlias || "";
+      if (aliased && aliased !== resolved) return aliased;
+    }
+    return resolved || _panelCleanId(state.panelActiveLineageKey);
+  }
+
+  function getPersistedSidePanelRecord(lineageKey) {
+    const key = _panelCleanId(lineageKey || getActiveShiftLineageKey());
+    if (!key) return null;
+    const store = readLineageDocsStore();
+    const rec = store[key];
+    return (rec && typeof rec === "object" && rec.doc) ? rec : null;
+  }
+
+  function persistSidePanelDocument(art, opts) {
+    if (!art || typeof art !== "object") return null;
+    const o = opts && typeof opts === "object" ? opts : {};
+    const lineageKey = _panelCleanId(o.lineageKey || getActiveShiftLineageKey());
+    if (!lineageKey) return null;
+    const curShift = Number(state.activeMeta && state.activeMeta.shift_number) || null;
+    const rec = buildPersistedSidePanelRecord(art, {
+      lineageKey: lineageKey,
+      drawerOpen: o.drawerOpen !== undefined ? Boolean(o.drawerOpen) : Boolean(state.drawerOpen),
+      mode: o.mode || state.panelArtifactMode || "preview",
+      pinned: o.pinned !== undefined ? Boolean(o.pinned) : Boolean(art.pinned),
+      originSessionId: art.originSessionId || state.activeId || "",
+      shiftNumber: art.shiftNumber != null ? art.shiftNumber : curShift,
+      updatedAt: Date.now(),
+    });
+    if (!rec) return null;
+    const nextStore = upsertPersistedSidePanelRecord(readLineageDocsStore(), lineageKey, rec);
+    writeLineageDocsStore(nextStore, lineageKey);
+    if (state.activeId) recordLineageAlias(state.activeId, lineageKey);
+    if (art.originSessionId) recordLineageAlias(art.originSessionId, lineageKey);
+    return rec;
+  }
+
+  function clearPersistedSidePanelDocument(lineageKey) {
+    const key = _panelCleanId(lineageKey || getActiveShiftLineageKey());
+    if (!key) return;
+    const store = readLineageDocsStore();
+    if (!Object.prototype.hasOwnProperty.call(store, key)) return;
+    const nextStore = removePersistedSidePanelRecord(store, key);
+    writeLineageDocsStore(nextStore, "");
+  }
+
+  function _findArtifactIndexByPersistedDoc(list, doc) {
+    if (!Array.isArray(list) || !doc) return -1;
+    for (let i = 0; i < list.length; i++) {
+      if (_panelArtifactMatchesDoc(list[i], doc)) return i;
+    }
+    return -1;
+  }
+
+  function restorePersistedSidePanelForLineage(lineageKey, opts) {
+    const key = _panelCleanId(lineageKey || getActiveShiftLineageKey());
+    if (!key) return false;
+    const rec = getPersistedSidePanelRecord(key);
+    if (!rec || !rec.doc) return false;
+    const o = opts && typeof opts === "object" ? opts : {};
+    state.panelActiveLineageKey = key;
+    state.panelArtifactMode = rec.mode === "source" ? "source" : "preview";
+    refreshThreadArtifacts(true);
+    const all = Array.isArray(state.panelArtifacts) ? state.panelArtifacts : [];
+    const matchInAll = _findArtifactIndexByPersistedDoc(all, rec.doc);
+    if (matchInAll >= 0) {
+      const targetGroup = all[matchInAll].filterGroup || "html";
+      if (state.panelArtifactFilter !== "all" && state.panelArtifactFilter !== targetGroup) {
+        state.panelArtifactFilter = "all";
+      }
+      const filtered = filterThreadArtifacts(all, state.panelArtifactFilter);
+      const fIdx = _findArtifactIndexByPersistedDoc(filtered, rec.doc);
+      state.panelArtifactIdx = fIdx >= 0 ? fIdx : 0;
+    }
+    if (o.openIfSaved !== false && rec.drawerOpen) {
+      setDrawerTab("artifacts");
+      setDrawerOpen(true);
+      renderArtifactsPanel();
+    } else if (state.drawerOpen && state.drawerTab === "artifacts") {
+      renderArtifactsPanel();
+    }
+    return true;
+  }
+
+  function togglePinCurrentArtifact() {
+    const art = currentArtifact();
+    if (!art) return;
+    const lineageKey = getActiveShiftLineageKey();
+    if (!lineageKey) return;
+    if (art.pinned) {
+      // Unpin clears persisted state cleanly so the user stays in full control.
+      art.pinned = false;
+      art.persisted = false;
+      clearPersistedSidePanelDocument(lineageKey);
+      if (Array.isArray(state.panelArtifacts)) {
+        state.panelArtifacts = state.panelArtifacts.filter(function (item) {
+          if (!item) return false;
+          if (item === art && item.synthetic && item.fromPriorShift) return false;
+          if (item.pinned) item.pinned = false;
+          return true;
+        });
+      }
+      refreshThreadArtifacts(true);
+      renderArtifactsPanel();
+      return;
+    }
+    art.pinned = true;
+    persistSidePanelDocument(art, {
+      lineageKey: lineageKey,
+      pinned: true,
+      drawerOpen: Boolean(state.drawerOpen),
+      mode: state.panelArtifactMode,
+    });
+    refreshThreadArtifacts(true);
+    const filtered = filterThreadArtifacts(state.panelArtifacts, state.panelArtifactFilter);
+    const idx = _findArtifactIndexByPersistedDoc(filtered, art);
+    if (idx >= 0) state.panelArtifactIdx = idx;
+    renderArtifactsPanel();
+  }
+
+  function closePersistedSidePanelDoc() {
+    const lineageKey = getActiveShiftLineageKey();
+    if (lineageKey) clearPersistedSidePanelDocument(lineageKey);
+    if (Array.isArray(state.panelArtifacts)) {
+      state.panelArtifacts = state.panelArtifacts.filter(function (item) {
+        if (!item) return false;
+        if (item.persisted && item.synthetic) return false;
+        item.pinned = false;
+        item.persisted = false;
+        return true;
+      });
+    }
+    refreshThreadArtifacts(false);
+    setDrawerOpen(false);
+  }
+
+  function _snapshotArtifactsForPriorCache(sessionId, meta, items) {
+    const sid = _panelCleanId(sessionId);
+    if (!sid || !Array.isArray(items)) return;
+    const shiftNum = (meta && Number(meta.shift_number) > 0) ? Math.floor(Number(meta.shift_number)) : null;
+    const extracted = extractThreadArtifacts(items).map(function (art) {
+      return Object.assign({}, art, {
+        sourceId: art.id,
+        id: "prior-" + sid + "-" + art.id,
+        originSessionId: sid,
+        shiftNumber: shiftNum,
+        fromPriorShift: true,
+      });
+    });
+    _setPriorShiftCacheEntry(sid, {
+      sessionId: sid,
+      meta: meta ? Object.assign({ id: sid }, meta) : { id: sid },
+      shiftNumber: shiftNum,
+      artifacts: extracted,
+      fetchedAt: Date.now(),
+    });
+  }
+
+  async function hydratePriorShiftArtifacts(meta, opts) {
+    if (!meta || typeof meta !== "object") return [];
+    const targetSessionId = _panelCleanId(state.activeId || meta.id);
+    if (!targetSessionId) return [];
+    state.panelHydrateSeq = (Number(state.panelHydrateSeq) || 0) + 1;
+    const reqSeq = state.panelHydrateSeq;
+    const curShiftNum = (Number(meta.shift_number) > 0) ? Math.floor(Number(meta.shift_number)) : null;
+
+    const queue = collectPriorShiftIds(meta, state.sessions, _collectExtraMetaById(), DRAWER_MAX_PRIOR_SHIFTS);
+    if (!queue.length) {
+      state.panelPriorShiftArtifacts = [];
+      refreshThreadArtifacts(true);
+      return [];
+    }
+
+    const visited = {};
+    visited[targetSessionId] = true;
+    const collected = [];
+    const hydratedIds = [];
+    let processed = 0;
+
+    while (queue.length && processed < DRAWER_MAX_PRIOR_SHIFTS) {
+      const pid = _panelCleanId(queue.shift());
+      if (!pid || visited[pid]) continue;
+      visited[pid] = true;
+      processed += 1;
+      hydratedIds.push(pid);
+
+      let entry = _priorShiftArtifactCache.get(pid) || null;
+      if (!entry && state.sessionCache && typeof state.sessionCache.get === "function") {
+        const sc = state.sessionCache.get(pid);
+        if (sc && Array.isArray(sc.items)) {
+          _snapshotArtifactsForPriorCache(pid, sc.meta || { id: pid }, sc.items);
+          entry = _priorShiftArtifactCache.get(pid) || null;
+        }
+      }
+      if (!entry && typeof fetch === "function") {
+        try {
+          const res = await fetch("/api/sessions/" + encodeURIComponent(pid) + "?after=0");
+          if (state.panelHydrateSeq !== reqSeq || (state.activeId && _panelCleanId(state.activeId) !== targetSessionId)) {
+            return [];
+          }
+          if (res && res.ok) {
+            const payload = await res.json();
+            const pMeta = (payload && payload.meta && typeof payload.meta === "object")
+              ? Object.assign({ id: pid }, payload.meta)
+              : { id: pid };
+            if (!(Number(pMeta.shift_number) > 0) && curShiftNum && curShiftNum > processed) {
+              pMeta.shift_number = curShiftNum - processed;
+            }
+            const pItems = Array.isArray(payload && payload.items) ? payload.items : [];
+            _snapshotArtifactsForPriorCache(pid, pMeta, pItems);
+            entry = _priorShiftArtifactCache.get(pid) || null;
+          } else {
+            _setPriorShiftCacheEntry(pid, {
+              sessionId: pid,
+              meta: { id: pid },
+              shiftNumber: null,
+              artifacts: [],
+              fetchedAt: Date.now(),
+            });
+          }
+        } catch (_) {
+          // Network or abort error: skip this prior shift without breaking the panel.
+          continue;
+        }
+      }
+
+      if (state.panelHydrateSeq !== reqSeq || (state.activeId && _panelCleanId(state.activeId) !== targetSessionId)) {
+        return [];
+      }
+
+      if (entry) {
+        if (Array.isArray(entry.artifacts)) {
+          for (let i = 0; i < entry.artifacts.length; i++) {
+            collected.push(Object.assign({}, entry.artifacts[i], { fromPriorShift: true }));
+          }
+        }
+        // Discover deeper ancestors (e.g. Shift 3 -> Shift 2 -> Shift 1) bounded by DRAWER_MAX_PRIOR_SHIFTS.
+        if (entry.meta && processed < DRAWER_MAX_PRIOR_SHIFTS) {
+          const deeper = collectPriorShiftIds(entry.meta, state.sessions, _collectExtraMetaById(), DRAWER_MAX_PRIOR_SHIFTS);
+          for (let j = 0; j < deeper.length; j++) {
+            if (!visited[deeper[j]] && queue.indexOf(deeper[j]) < 0) {
+              queue.push(deeper[j]);
+            }
+          }
+        }
+      }
+    }
+
+    if (state.panelHydrateSeq !== reqSeq || (state.activeId && _panelCleanId(state.activeId) !== targetSessionId)) {
+      return [];
+    }
+
+    // Re-resolve lineage key now that deeper ancestors are cached.
+    const prevKey = _panelCleanId(state.panelActiveLineageKey);
+    const refinedKey = getActiveShiftLineageKey(meta);
+    if (refinedKey) {
+      state.panelActiveLineageKey = refinedKey;
+      recordLineageAlias(targetSessionId, refinedKey);
+      for (let i = 0; i < hydratedIds.length; i++) {
+        recordLineageAlias(hydratedIds[i], refinedKey);
+      }
+    }
+
+    state.panelPriorShiftArtifacts = collected;
+    if (refinedKey && refinedKey !== prevKey && getPersistedSidePanelRecord(refinedKey)) {
+      restorePersistedSidePanelForLineage(refinedKey, { openIfSaved: true });
+    } else {
+      refreshThreadArtifacts(true);
+    }
+    return collected;
+  }
+
+  function _isSameShiftLineage(prevId, prevMeta, nextId, nextMeta) {
+    const pid = _panelCleanId(prevId);
+    const nid = _panelCleanId(nextId);
+    if (!pid || !nid) return false;
+    if (pid === nid) return true;
+    if (prevMeta && (_panelCleanId(prevMeta.rotated_to) === nid || _panelCleanId(prevMeta.live_target_id) === nid)) {
+      return true;
+    }
+    if (nextMeta) {
+      if (_panelCleanId(nextMeta.rotated_from || nextMeta.rotatedFrom) === pid) return true;
+      if (Array.isArray(nextMeta.prior_session_ids) && nextMeta.prior_session_ids.indexOf(pid) >= 0) return true;
+    }
+    const prevKey = _panelCleanId(state.panelActiveLineageKey) || resolveShiftLineageKey(prevMeta || { id: pid }, state.sessions, _collectExtraMetaById());
+    const nextKey = nextMeta ? resolveShiftLineageKey(nextMeta, state.sessions, _collectExtraMetaById()) : "";
+    return Boolean(prevKey && nextKey && prevKey === nextKey);
+  }
+
+  function onSidePanelSessionSwitch(opts) {
+    const o = opts && typeof opts === "object" ? opts : {};
+    const prevId = _panelCleanId(o.prevId);
+    const prevMeta = o.prevMeta || null;
+    const nextId = _panelCleanId(o.nextId);
+    const nextMeta = o.nextMeta || _findSessionMetaById(nextId) || null;
+    state.panelHydratedForSessionId = "";
+
+    const sameLineage = _isSameShiftLineage(prevId, prevMeta, nextId, nextMeta);
+    if (sameLineage) {
+      const lineageKey = _panelCleanId(state.panelActiveLineageKey)
+        || getActiveShiftLineageKey(prevMeta || nextMeta || { id: prevId || nextId });
+      if (lineageKey) {
+        state.panelActiveLineageKey = lineageKey;
+        if (prevId) recordLineageAlias(prevId, lineageKey);
+        if (nextId) recordLineageAlias(nextId, lineageKey);
+      }
+      // Snapshot the outgoing shift's artifacts into the prior cache before clearing threadItems.
+      if (prevId && Array.isArray(state.threadItems) && state.threadItems.length) {
+        _snapshotArtifactsForPriorCache(prevId, prevMeta || { id: prevId }, state.threadItems);
+        const snap = _priorShiftArtifactCache.get(prevId);
+        if (snap && Array.isArray(snap.artifacts) && snap.artifacts.length) {
+          const existingPrior = Array.isArray(state.panelPriorShiftArtifacts) ? state.panelPriorShiftArtifacts : [];
+          state.panelPriorShiftArtifacts = snap.artifacts.concat(existingPrior);
+        }
+      }
+      // Keep any open/pinned document seamlessly live across the rotation.
+      const curArt = currentArtifact();
+      const existingRec = lineageKey ? getPersistedSidePanelRecord(lineageKey) : null;
+      if (curArt && state.drawerOpen && state.drawerTab === "artifacts" && lineageKey) {
+        if (!existingRec || !existingRec.pinned || curArt.pinned) {
+          persistSidePanelDocument(curArt, {
+            lineageKey: lineageKey,
+            pinned: Boolean(curArt.pinned || (existingRec && existingRec.pinned)),
+            drawerOpen: true,
+            mode: state.panelArtifactMode,
+          });
+        }
+      }
+      state.threadItems = [];
+      refreshThreadArtifacts(true);
+      return;
+    }
+
+    // Switching to an unrelated thread lineage: clear in-memory prior-shift
+    // state and restore any persisted document owned by the target lineage.
+    state.panelHydrateSeq = (Number(state.panelHydrateSeq) || 0) + 1;
+    state.threadItems = [];
+    state.panelPriorShiftArtifacts = [];
+    state.panelArtifacts = [];
+    state.panelArtifactIdx = 0;
+    const nextLineageKey = getActiveShiftLineageKey(nextMeta || (nextId ? { id: nextId } : null));
+    state.panelActiveLineageKey = nextLineageKey;
+    if (nextId && nextLineageKey) recordLineageAlias(nextId, nextLineageKey);
+    if (!restorePersistedSidePanelForLineage(nextLineageKey, { openIfSaved: true })) {
+      refreshThreadArtifacts(false);
+    }
+  }
+
+  function onSidePanelMetaLoaded(meta) {
+    if (!meta || typeof meta !== "object") return;
+    const sid = _panelCleanId(meta.id || state.activeId);
+    const prevKey = _panelCleanId(state.panelActiveLineageKey);
+    const nextKey = getActiveShiftLineageKey(meta);
+    if (nextKey) {
+      state.panelActiveLineageKey = nextKey;
+      if (sid) recordLineageAlias(sid, nextKey);
+    }
+    const keyChanged = Boolean(nextKey && nextKey !== prevKey);
+    const firstForSession = Boolean(sid && state.panelHydratedForSessionId !== sid);
+    if (keyChanged && getPersistedSidePanelRecord(nextKey)) {
+      restorePersistedSidePanelForLineage(nextKey, { openIfSaved: true });
+    } else if (firstForSession) {
+      refreshThreadArtifacts(true);
+    }
+    if (firstForSession) {
+      state.panelHydratedForSessionId = sid;
+      return hydratePriorShiftArtifacts(meta);
+    }
+    return Promise.resolve(Array.isArray(state.panelPriorShiftArtifacts) ? state.panelPriorShiftArtifacts : []);
+  }
 
   function drawerViewportWidth() {
     const w = typeof window !== "undefined" ? Number(window.innerWidth) : 0;
@@ -28761,6 +29839,17 @@ body.light .pulse-popover {
     if (!state.drawerOpen) {
       setDrawerFullscreen(false);
       clearChatSearchHighlights();
+      const lkey = getActiveShiftLineageKey();
+      const rec = lkey ? getPersistedSidePanelRecord(lkey) : null;
+      if (rec) {
+        if (rec.pinned) {
+          const updated = Object.assign({}, rec, { drawerOpen: false, updatedAt: Date.now() });
+          const nextStore = upsertPersistedSidePanelRecord(readLineageDocsStore(), lkey, updated);
+          writeLineageDocsStore(nextStore, lkey);
+        } else {
+          clearPersistedSidePanelDocument(lkey);
+        }
+      }
     }
     if (el.sideDrawer) {
       el.sideDrawer.classList.toggle("open", state.drawerOpen);
@@ -28851,6 +29940,12 @@ body.light .pulse-popover {
     const filtered = filterThreadArtifacts(state.panelArtifacts, state.panelArtifactFilter);
     if (!filtered.length) return;
     state.panelArtifactIdx = stepArtifactIndex(state.panelArtifactIdx, delta, filtered.length);
+    const active = currentArtifact();
+    const lkey = getActiveShiftLineageKey();
+    const existingRec = lkey ? getPersistedSidePanelRecord(lkey) : null;
+    if (active && state.drawerOpen && state.drawerTab === "artifacts" && (!existingRec || !existingRec.pinned)) {
+      persistSidePanelDocument(active, { lineageKey: lkey, pinned: false, drawerOpen: true, mode: state.panelArtifactMode });
+    }
     renderArtifactsPanel();
   }
 
@@ -28861,8 +29956,14 @@ body.light .pulse-popover {
       const prevFiltered = filterThreadArtifacts(prevList, state.panelArtifactFilter);
       let cur = prevFiltered[state.panelArtifactIdx];
       if (!cur) cur = prevList[state.panelArtifactIdx];
-      if (cur && (cur.cardKey || cur.id)) prevSel = { id: cur.id || "", cardKey: cur.cardKey || "" };
+      if (cur && (cur.cardKey || cur.id)) {
+        prevSel = { id: cur.id || "", cardKey: cur.cardKey || "", originSessionId: cur.originSessionId || "" };
+      }
     }
+    const curSessionId = _panelCleanId(state.activeId || (state.activeMeta && state.activeMeta.id));
+    const curShiftNum = (state.activeMeta && Number(state.activeMeta.shift_number) > 0)
+      ? Math.floor(Number(state.activeMeta.shift_number))
+      : null;
     const extracted = extractThreadArtifacts(Array.isArray(state.threadItems) ? state.threadItems : []);
     // Preserve synthetic artifacts (e.g. opened via "Open in Panel" before the
     // message landed in threadItems) unless the fresh scan now includes them.
@@ -28873,19 +29974,26 @@ body.light .pulse-popover {
       }
       for (let i = 0; i < prevList.length; i++) {
         const p = prevList[i];
-        if (p && p.synthetic && (!p.cardKey || !seenKeys[p.cardKey])) {
+        if (p && p.synthetic && !p.persisted && (!p.cardKey || !seenKeys[p.cardKey])) {
           extracted.push(p);
           if (p.cardKey) seenKeys[p.cardKey] = true;
         }
       }
     }
-    state.panelArtifacts = extracted;
+    const lineageKey = getActiveShiftLineageKey();
+    const persistedRec = lineageKey ? getPersistedSidePanelRecord(lineageKey) : null;
+    const priorList = Array.isArray(state.panelPriorShiftArtifacts) ? state.panelPriorShiftArtifacts : [];
+    state.panelArtifacts = mergeShiftArtifacts(extracted, priorList, persistedRec, {
+      currentSessionId: curSessionId,
+      currentShiftNumber: curShiftNum,
+    });
     const nextFiltered = filterThreadArtifacts(state.panelArtifacts, state.panelArtifactFilter);
     let nextIdx = 0;
     if (prevSel && nextFiltered.length) {
       let found = -1;
       for (let i = 0; i < nextFiltered.length; i++) {
         if (prevSel.cardKey && nextFiltered[i].cardKey && nextFiltered[i].cardKey === prevSel.cardKey) { found = i; break; }
+        if (prevSel.originSessionId && prevSel.id && nextFiltered[i].originSessionId === prevSel.originSessionId && nextFiltered[i].id === prevSel.id) { found = i; break; }
         if (prevSel.id && nextFiltered[i].id === prevSel.id) { found = i; break; }
       }
       if (found >= 0) nextIdx = found;
@@ -28969,9 +30077,16 @@ body.light .pulse-popover {
     if (!art) return '<div class="artifact-empty">No artifacts match this filter yet.</div>';
     const mode = art.type === "image" ? "preview" : state.panelArtifactMode;
     const showModeSeg = art.type !== "image";
-    const jumpable = Number.isFinite(Number(art.msgIndex)) && Number(art.msgIndex) >= 0;
+    const shiftBadge = formatArtifactShiftBadge(art);
+    const isPinned = Boolean(art.pinned);
+    const jumpable = !art.fromPriorShift && Number.isFinite(Number(art.msgIndex)) && Number(art.msgIndex) >= 0;
+    const jumpTitle = art.fromPriorShift
+      ? ("From " + (shiftBadge || "a prior shift") + " — open that shift to jump to the message")
+      : "Jump to the message this artifact came from";
     let headHtml = '<div class="artifact-stage-head">'
       + '<span class="artifact-type-badge">' + esc(artifactTypeBadgeText(art)) + "</span>"
+      + (shiftBadge ? '<span class="artifact-shift-badge" data-shift-badge="1" title="Originated in ' + esc(shiftBadge) + '">' + esc(shiftBadge) + "</span>" : "")
+      + (isPinned ? '<span class="artifact-pin-badge" data-pin-badge="1">Pinned</span>' : "")
       + '<span class="artifact-stage-title" title="' + esc(art.title || "") + '">' + esc(art.title || "Artifact") + "</span>"
       + '<span class="artifact-stage-time">' + esc(formatPanelTimestamp(art.timestamp)) + "</span>";
     if (showModeSeg) {
@@ -28981,10 +30096,12 @@ body.light .pulse-popover {
         + "</span>";
     }
     headHtml += '<span class="artifact-stage-actions">'
+      + '<button type="button" data-artifact-action="pin" class="' + (isPinned ? "is-pinned" : "") + '" aria-pressed="' + (isPinned ? "true" : "false") + '" title="' + (isPinned ? "Unpin and clear persisted document" : "Pin document across shift rotations") + '">' + (isPinned ? "Unpin" : "Pin") + "</button>"
       + '<button type="button" data-artifact-action="copy" title="Copy artifact content">Copy</button>'
       + '<button type="button" data-artifact-action="download" title="Download artifact">Download</button>'
       + '<button type="button" data-artifact-action="fullscreen" title="' + (state.drawerFullscreen ? "Exit fullscreen" : "Fullscreen panel") + '">' + (state.drawerFullscreen ? "Exit" : "Fullscreen") + "</button>"
-      + '<button type="button" data-artifact-action="jump"' + (jumpable ? "" : " disabled") + ' title="Jump to the message this artifact came from">Jump to message</button>'
+      + '<button type="button" data-artifact-action="jump"' + (jumpable ? "" : " disabled") + ' title="' + esc(jumpTitle) + '">Jump to message</button>'
+      + '<button type="button" data-artifact-action="close-doc" title="Close document and clear persisted state">Close</button>'
       + "</span></div>";
     return headHtml + '<div class="artifact-stage-viewport">' + buildArtifactViewportHtml(art, mode, idx) + "</div>";
   }
@@ -29022,10 +30139,22 @@ body.light .pulse-popover {
     let stripHtml = "";
     for (let i = 0; i < total; i++) {
       const art = filtered[i] || {};
-      stripHtml += '<button type="button" role="option" class="artifact-chip' + (i === idx ? " active" : "") + '"'
+      const chipShiftBadge = formatArtifactShiftBadge(art);
+      const chipPinned = Boolean(art.pinned);
+      const chipClasses = "artifact-chip"
+        + (i === idx ? " active" : "")
+        + (art.fromPriorShift ? " is-prior-shift" : "")
+        + (chipPinned ? " is-pinned" : "");
+      stripHtml += '<button type="button" role="option" class="' + chipClasses + '"'
         + ' aria-selected="' + (i === idx ? "true" : "false") + '" data-artifact-idx="' + i + '"'
-        + ' title="' + esc(art.title || "Artifact") + '">'
+        + (art.originSessionId ? ' data-origin-session="' + esc(art.originSessionId) + '"' : "")
+        + (chipShiftBadge ? ' data-shift-label="' + esc(chipShiftBadge) + '"' : "")
+        + ' title="' + esc((art.title || "Artifact") + (chipShiftBadge ? (" · " + chipShiftBadge) : "")) + '">'
+        + '<span class="artifact-chip-badges">'
         + '<span class="artifact-type-badge">' + esc(artifactTypeBadgeText(art)) + "</span>"
+        + (chipShiftBadge ? '<span class="artifact-shift-badge" data-shift-badge="1">' + esc(chipShiftBadge) + "</span>" : "")
+        + (chipPinned ? '<span class="artifact-pin-badge" data-pin-badge="1">Pinned</span>' : "")
+        + "</span>"
         + '<span class="artifact-chip-title">' + esc(art.title || "Artifact") + "</span>"
         + '<span class="artifact-chip-line">' + esc(artifactChipMetaText(art)) + "</span>"
         + "</button>";
@@ -29042,7 +30171,8 @@ body.light .pulse-popover {
   }
 
   // "Open in Panel" on an inline HTML report card: find (or synthesize) the
-  // matching artifact, then open the panel on the Artifacts tab in preview.
+  // matching artifact, persist it under the active shift-lineage key, and open
+  // the panel on the Artifacts tab in preview.
   function openHtmlReportInSidePanel(opts) {
     const o = opts && typeof opts === "object" ? opts : {};
     const raw = String(o.rawCode == null ? "" : o.rawCode);
@@ -29050,6 +30180,10 @@ body.light .pulse-popover {
     const cardKey = String(o.cardKey || "").trim();
     let msgIdx = Number(o.msgIndex);
     if (!Number.isFinite(msgIdx) || msgIdx < 0) msgIdx = -1;
+    const curSessionId = _panelCleanId(o.originSessionId || state.activeId || (state.activeMeta && state.activeMeta.id));
+    const curShiftNum = (o.shiftNumber != null && Number(o.shiftNumber) > 0)
+      ? Math.floor(Number(o.shiftNumber))
+      : ((state.activeMeta && Number(state.activeMeta.shift_number) > 0) ? Math.floor(Number(state.activeMeta.shift_number)) : null);
     refreshThreadArtifacts(true);
     const list = Array.isArray(state.panelArtifacts) ? state.panelArtifacts.slice() : [];
     let found = -1;
@@ -29084,6 +30218,10 @@ body.light .pulse-popover {
         cardKey: cardKey,
         isClosed: true,
         synthetic: true,
+        originSessionId: curSessionId,
+        shiftNumber: curShiftNum,
+        fromPriorShift: false,
+        pinned: Boolean(o.pinned),
         filename: "",
       };
       synth.filename = (typeof buildArtifactDownloadName === "function")
@@ -29092,16 +30230,27 @@ body.light .pulse-popover {
       list.push(synth);
       found = list.length - 1;
     }
+    const targetArt = list[found];
+    if (o.pinned !== undefined && targetArt) targetArt.pinned = Boolean(o.pinned);
     state.panelArtifacts = list;
-    const matchGroup = list[found] && list[found].filterGroup ? list[found].filterGroup : "html";
+    const matchGroup = targetArt && targetArt.filterGroup ? targetArt.filterGroup : "html";
     if (state.panelArtifactFilter !== "all" && state.panelArtifactFilter !== matchGroup) {
       state.panelArtifactFilter = "all";
     }
     state.panelArtifactMode = "preview";
     const filtered = filterThreadArtifacts(list, state.panelArtifactFilter);
-    let fIdx = filtered.indexOf(list[found]);
+    let fIdx = filtered.indexOf(targetArt);
     if (fIdx < 0) fIdx = 0;
     state.panelArtifactIdx = fIdx;
+    const lineageKey = getActiveShiftLineageKey();
+    if (targetArt && lineageKey) {
+      persistSidePanelDocument(targetArt, {
+        lineageKey: lineageKey,
+        pinned: Boolean(targetArt.pinned),
+        drawerOpen: true,
+        mode: "preview",
+      });
+    }
     updateDrawerActivityBadge();
     setDrawerTab("artifacts");
     setDrawerOpen(true);
@@ -29608,6 +30757,12 @@ body.light .pulse-popover {
         const idx = Number(chip.getAttribute("data-artifact-idx"));
         if (!Number.isFinite(idx)) return;
         state.panelArtifactIdx = idx;
+        const active = currentArtifact();
+        const lkey = getActiveShiftLineageKey();
+        const existingRec = lkey ? getPersistedSidePanelRecord(lkey) : null;
+        if (active && state.drawerOpen && state.drawerTab === "artifacts" && (!existingRec || !existingRec.pinned)) {
+          persistSidePanelDocument(active, { lineageKey: lkey, pinned: false, drawerOpen: true, mode: state.panelArtifactMode });
+        }
         renderArtifactsPanel();
       });
     }
@@ -29618,6 +30773,12 @@ body.light .pulse-popover {
           const m = modeBtn.getAttribute("data-artifact-mode");
           if (m === "preview" || m === "source") {
             state.panelArtifactMode = m;
+            const active = currentArtifact();
+            const lkey = getActiveShiftLineageKey();
+            const existingRec = lkey ? getPersistedSidePanelRecord(lkey) : null;
+            if (active && existingRec && _panelArtifactMatchesDoc(active, existingRec.doc)) {
+              persistSidePanelDocument(active, { lineageKey: lkey, pinned: Boolean(existingRec.pinned), drawerOpen: Boolean(state.drawerOpen), mode: m });
+            }
             renderArtifactsPanel();
           }
           return;
@@ -29627,7 +30788,11 @@ body.light .pulse-popover {
         const action = actBtn.getAttribute("data-artifact-action");
         const art = currentArtifact();
         if (!art) return;
-        if (action === "copy") {
+        if (action === "pin") {
+          togglePinCurrentArtifact();
+        } else if (action === "close-doc") {
+          closePersistedSidePanelDoc();
+        } else if (action === "copy") {
           copyString(art.content || "").then(function () {
             const orig = actBtn.textContent;
             actBtn.textContent = "Copied";
@@ -34358,6 +35523,9 @@ body.light .pulse-popover {
     updateHeader(state.activeMeta);
     applyWorkingPreviewFocus(state.activeMeta, false);
     renderThreadProgressDock();
+    if (state.activeMeta && typeof onSidePanelMetaLoaded === "function") {
+      onSidePanelMetaLoaded(state.activeMeta);
+    }
     if (freshItems.length > 0) {
       refreshThreadArtifacts(true);
       if (state.panelSearchQuery && state.drawerOpen && state.drawerTab === "search") {
@@ -34413,26 +35581,38 @@ body.light .pulse-popover {
       try { state.activeFetchAbort.abort(); } catch (_) {}
       state.activeFetchAbort = null;
     }
+    const prevActiveId = state.activeId;
+    const prevActiveMeta = state.activeMeta;
+    const matched = state.sessions.find(function (s) { return s.id === id; });
     state.activeCouncilId = null;
     state.activeCouncil = null;
     state.userClearedActive = false;
     state.activeId = id;
+    state.activeMeta = matched || null;
     state.totalItems = 0;
     state.toolCards.clear();
     state.activeWorkGroup = null;
     resetProgressDock();
     state.terminalEvents = [];
     state.terminalCards.clear();
-    state.threadItems = [];
-    state.panelArtifacts = [];
-    state.panelArtifactIdx = 0;
     state.drawerChangedFilesCount = 0;
     state.panelSearchResults = [];
     state.panelSearchIdx = -1;
     clearChatSearchHighlights();
-    refreshThreadArtifacts(false);
+    if (typeof onSidePanelSessionSwitch === "function") {
+      onSidePanelSessionSwitch({
+        prevId: prevActiveId,
+        prevMeta: prevActiveMeta,
+        nextId: id,
+        nextMeta: matched || null,
+      });
+    } else {
+      state.threadItems = [];
+      state.panelArtifacts = [];
+      state.panelArtifactIdx = 0;
+      refreshThreadArtifacts(false);
+    }
     renderDrawerTerminal();
-    const matched = state.sessions.find(function (s) { return s.id === id; });
     markSeen(id, matched && matched.updated_at);
     el.threadInner.innerHTML = "";
     el.replyError.classList.remove("show");
@@ -42584,6 +43764,9 @@ body.light .pulse-popover {
     state.lastCouncilSig = "";
     state.userClearedActive = false;
     state.threadItems = [];
+    state.panelPriorShiftArtifacts = [];
+    state.panelActiveLineageKey = "council:" + cid;
+    state.panelHydratedForSessionId = "";
     state.panelArtifacts = [];
     state.panelArtifactIdx = 0;
     state.drawerChangedFilesCount = 0;

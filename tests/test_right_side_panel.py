@@ -122,7 +122,9 @@ LIGHT_PREFIXES = (
 # prefixes for each of these selectors).
 LIGHT_PARITY_SELECTORS = (
     "#sideDrawer", ".drawer-tabs", ".drawer-tab.active", ".hdr-drawer-badge",
-    ".artifact-chip", ".artifact-stage", ".drawer-search-input-wrap",
+    ".artifact-chip", ".artifact-stage", ".artifact-shift-badge",
+    ".artifact-pin-badge", ".artifact-stage-actions button.is-pinned",
+    ".drawer-search-input-wrap",
     ".search-result-item", "mark.chat-search-hit",
     "mark.chat-search-hit.is-current",
 )
@@ -399,6 +401,11 @@ class TestRightSidePanelStaticInvariants(_SourceSuite):
             "toggleDrawerExpandState", "formatPanelTimestamp", "computeDrawerActivityBadge",
             "extractThreadArtifacts", "filterThreadArtifacts", "stepArtifactIndex",
             "buildArtifactDownloadName", "searchThreadMessages", "stepSearchMatchIndex",
+            "resolveShiftLineageRoot", "resolveShiftLineageKey", "collectPriorShiftIds",
+            "formatArtifactShiftBadge", "artifactIdentityKey",
+            "buildPersistedSidePanelRecord", "parsePersistedSidePanelStore",
+            "upsertPersistedSidePanelRecord", "removePersistedSidePanelRecord",
+            "mergeShiftArtifacts",
         )
         for fn in helper_fns:
             self.assertIn("function %s(" % fn, self.helpers)
@@ -406,6 +413,10 @@ class TestRightSidePanelStaticInvariants(_SourceSuite):
             "applyDrawerWidth", "setDrawerExpanded", "setDrawerFullscreen",
             "setDrawerTab", "setDrawerOpen", "updateDrawerActivityBadge",
             "refreshThreadArtifacts", "renderArtifactsPanel", "openHtmlReportInSidePanel",
+            "persistSidePanelDocument", "clearPersistedSidePanelDocument",
+            "togglePinCurrentArtifact", "closePersistedSidePanelDoc",
+            "hydratePriorShiftArtifacts", "onSidePanelSessionSwitch",
+            "onSidePanelMetaLoaded",
             "jumpToMessageIndex", "clearChatSearchHighlights", "applyChatSearchHighlights",
             "renderSearchPanel", "runDrawerSearch", "openDrawerSearch",
             "wireDrawerResize", "wireArtifactsPanel", "wireSearchPanel",
@@ -1025,6 +1036,151 @@ class TestRightSidePanelPureHelpersNode(_SourceSuite, _NodeSuite):
             "uu3_search.js",
         )
 
+    def test_shift_lineage_key_resolution_and_prior_ids(self):
+        self._run_js(
+            (self.helpers,),
+            _JS_HELPERS_SHIFT_LINEAGE,
+            "E3L3_LINEAGE_OK",
+            "e3l3_lineage.js",
+        )
+
+    def test_persisted_doc_bounds_lru_and_shift_artifact_merge(self):
+        self._run_js(
+            (self.helpers,),
+            _JS_HELPERS_SHIFT_MERGE,
+            "E3L3_MERGE_OK",
+            "e3l3_merge.js",
+        )
+
+
+_JS_HELPERS_SHIFT_LINEAGE = _JS_ASSERT + r"""
+// 1. Shift 1 -> Shift 2 -> Shift 3 via prior_session_ids
+const s1 = { id: "harness:shift-1", shift_number: 1, prior_session_ids: [], alpha_id: "alpha-torin", pack_id: "pack-neon" };
+const s2 = { id: "harness:shift-2", shift_number: 2, prior_session_ids: ["harness:shift-1"], alpha_id: "alpha-torin", pack_id: "pack-neon" };
+const s3 = { id: "harness:shift-3", shift_number: 3, prior_session_ids: ["harness:shift-1", "harness:shift-2"], alpha_id: "alpha-torin", pack_id: "pack-neon" };
+
+assertEq(resolveShiftLineageRoot(s1), "harness:shift-1", "shift 1 root is self");
+assertEq(resolveShiftLineageRoot(s2), "harness:shift-1", "shift 2 root resolves from prior_session_ids[0]");
+assertEq(resolveShiftLineageRoot(s3), "harness:shift-1", "shift 3 root resolves from prior_session_ids[0]");
+
+const k1 = resolveShiftLineageKey(s1);
+const k2 = resolveShiftLineageKey(s2);
+const k3 = resolveShiftLineageKey(s3);
+assertEq(k1, "pack:pack-neon|alpha:alpha-torin|root:harness:shift-1", "scoped alpha/pack lineage key");
+assertEq(k2, k1, "shift 2 shares exact lineage key with shift 1");
+assertEq(k3, k1, "shift 3 shares exact lineage key with shift 1");
+
+// Unrelated Beta lineage stays isolated
+const other = { id: "harness:other-1", shift_number: 1, prior_session_ids: [] };
+assertEq(resolveShiftLineageKey(other), "root:harness:other-1", "unrelated thread gets its own root key");
+assertTrue(resolveShiftLineageKey(other) !== k1, "lineages do not collide");
+
+// 2. Shift 1 -> Shift 2 -> Shift 3 via rotated_from chain (when prior_session_ids is empty)
+const r1 = { id: "harness:rot-1", shift_number: 1, rotated_from: null, rotated_to: "harness:rot-2", prior_session_ids: [] };
+const r2 = { id: "harness:rot-2", shift_number: 2, rotated_from: "harness:rot-1", rotated_to: "harness:rot-3", prior_session_ids: [] };
+const r3 = { id: "harness:rot-3", shift_number: 3, rotated_from: "harness:rot-2", rotated_to: null, prior_session_ids: [] };
+const chainSessions = [r1, r2, r3];
+assertEq(resolveShiftLineageKey(r1, chainSessions), "root:harness:rot-1");
+assertEq(resolveShiftLineageKey(r2, chainSessions), "root:harness:rot-1");
+assertEq(resolveShiftLineageKey(r3, chainSessions), "root:harness:rot-1");
+
+// 3. Bare provider UUIDs from in-place compaction do not break root resolution or hydration
+const compactS1 = {
+  id: "harness:comp-1",
+  shift_number: 1,
+  prior_session_ids: ["3f2504e0-4f89-11d3-9a0c-0305e82c3301"],
+  rotated_from: null,
+};
+const compactS2 = {
+  id: "harness:comp-2",
+  shift_number: 2,
+  prior_session_ids: [],
+  rotated_from: "harness:comp-1",
+};
+assertEq(resolveShiftLineageKey(compactS1), "root:harness:comp-1", "bare compaction UUID ignored for root");
+assertEq(resolveShiftLineageKey(compactS2, [compactS1, compactS2]), "root:harness:comp-1", "rotated shift matches pre-compaction root");
+assertEq(collectPriorShiftIds(compactS1), [], "bare compaction UUID not fetched as /api/sessions/<uuid>");
+
+// 4. Cycle guard terminates cleanly
+const cycA = { id: "harness:cyc-a", rotated_from: "harness:cyc-b" };
+const cycB = { id: "harness:cyc-b", rotated_from: "harness:cyc-a" };
+assertTrue(resolveShiftLineageRoot(cycA, [cycA, cycB]).length > 0, "cycle guard terminates");
+
+// 5. collectPriorShiftIds is newest-first, deduplicated, and bounded to DRAWER_MAX_PRIOR_SHIFTS
+const manyPriors = {
+  id: "harness:s10",
+  rotated_from: "harness:s9",
+  prior_session_ids: ["harness:s1", "harness:s2", "harness:s3", "harness:s4", "harness:s5", "harness:s6", "harness:s7", "harness:s8", "harness:s9"],
+};
+const collected = collectPriorShiftIds(manyPriors);
+assertEq(collected.length, DRAWER_MAX_PRIOR_SHIFTS, "capped at DRAWER_MAX_PRIOR_SHIFTS (5)");
+assertEq(collected[0], "harness:s9", "most recent prior shift first");
+assertEq(collected[4], "harness:s5", "5th most recent shift included");
+assertTrue(collected.indexOf("harness:s10") === -1, "excludes self id");
+
+console.log("E3L3_LINEAGE_OK");
+"""
+
+_JS_HELPERS_SHIFT_MERGE = _JS_ASSERT + r"""
+// 1. Shift indicator badge formatting
+assertEq(formatArtifactShiftBadge({ fromPriorShift: false, shiftNumber: 3 }), "", "current shift has no prior badge");
+assertEq(formatArtifactShiftBadge({ fromPriorShift: true, shiftNumber: 19 }), "Shift #19", "numbered prior shift badge");
+assertEq(formatArtifactShiftBadge({ fromPriorShift: true, shiftNumber: null }), "Prior shift", "fallback prior shift badge");
+
+// 2. Persisted record serialization + size bounding + LRU eviction + reference-only fallback
+const bigHtml = "<html><body>" + "x".repeat(500) + "</body></html>";
+const boundedRec = buildPersistedSidePanelRecord(
+  { id: "art-1-0", cardKey: "ck-big", type: "html", filterGroup: "html", lang: "html", title: "Big Report", content: bigHtml, originSessionId: "harness:s1", shiftNumber: 1 },
+  { lineageKey: "root:harness:s1", pinned: true, drawerOpen: true, mode: "preview", maxChars: 120, updatedAt: 1000 }
+);
+assertEq(boundedRec.doc.content, "", "oversized doc degrades to reference-only");
+assertEq(boundedRec.doc.contentTruncated, true, "contentTruncated flag recorded");
+assertEq(boundedRec.doc.originSessionId, "harness:s1");
+assertEq(boundedRec.doc.shiftNumber, 1);
+assertEq(boundedRec.pinned, true);
+
+let store = {};
+store = upsertPersistedSidePanelRecord(store, "root:a", buildPersistedSidePanelRecord({ id: "a", title: "A", content: "aaa" }, { lineageKey: "root:a", updatedAt: 10 }), { maxLineages: 2 });
+store = upsertPersistedSidePanelRecord(store, "root:b", buildPersistedSidePanelRecord({ id: "b", title: "B", content: "bbb" }, { lineageKey: "root:b", updatedAt: 20 }), { maxLineages: 2 });
+store = upsertPersistedSidePanelRecord(store, "root:c", buildPersistedSidePanelRecord({ id: "c", title: "C", content: "ccc" }, { lineageKey: "root:c", updatedAt: 30 }), { maxLineages: 2 });
+assertEq(Object.keys(store).sort().join(","), "root:b,root:c", "oldest lineage evicted by LRU");
+
+store = removePersistedSidePanelRecord(store, "root:b");
+assertEq(Object.keys(store).join(","), "root:c", "removePersistedSidePanelRecord deletes cleanly");
+
+// 3. mergeShiftArtifacts: pinned first, then current shift, then newer prior shifts, with dedup & full content upgrade
+const curArts = [
+  { id: "art-0-0", type: "doc", filterGroup: "docs", lang: "markdown", title: "Shift 3 Notes", content: "# S3", cardKey: "" },
+];
+const priorArts = [
+  { id: "prior-s1-art-0-0", sourceId: "art-0-0", type: "html", filterGroup: "html", lang: "html", title: "Big Report", content: bigHtml, cardKey: "ck-big", originSessionId: "harness:s1", shiftNumber: 1, fromPriorShift: true },
+  { id: "prior-s2-art-0-0", sourceId: "art-0-0", type: "doc", filterGroup: "docs", lang: "markdown", title: "Shift 2 Plan", content: "# S2", cardKey: "", originSessionId: "harness:s2", shiftNumber: 2, fromPriorShift: true },
+];
+const merged = mergeShiftArtifacts(curArts, priorArts, boundedRec, { currentSessionId: "harness:s3", currentShiftNumber: 3 });
+assertEq(merged.length, 3, "persisted doc deduplicates with hydrated Shift #1 report");
+assertEq(merged[0].title, "Big Report", "pinned prior-shift report ordered first");
+assertEq(merged[0].pinned, true, "pinned flag preserved on merged artifact");
+assertEq(merged[0].content, bigHtml, "hydrated full content upgrades truncated persisted reference");
+assertEq(merged[0].fromPriorShift, true);
+assertEq(merged[0].shiftNumber, 1);
+assertEq(merged[1].title, "Shift 3 Notes", "current shift artifact ordered before unpinned prior shifts");
+assertEq(merged[1].fromPriorShift, false);
+assertEq(merged[2].title, "Shift 2 Plan", "unpinned Shift #2 artifact follows current shift");
+assertEq(merged[2].fromPriorShift, true);
+assertEq(merged[2].shiftNumber, 2);
+
+// Unhydrated persisted doc from prior shift still renders immediately as fallback
+const fallbackOnly = mergeShiftArtifacts([], [], buildPersistedSidePanelRecord(
+  { id: "art-0-0", cardKey: "ck-s1", type: "html", filterGroup: "html", lang: "html", title: "Saved Shift 1", content: "<h1>S1</h1>", originSessionId: "harness:s1", shiftNumber: 1 },
+  { lineageKey: "root:harness:s1", pinned: true, drawerOpen: true }
+), { currentSessionId: "harness:s2", currentShiftNumber: 2 });
+assertEq(fallbackOnly.length, 1);
+assertEq(fallbackOnly[0].fromPriorShift, true, "restored persisted doc from Shift 1 carries fromPriorShift on Shift 2");
+assertEq(formatArtifactShiftBadge(fallbackOnly[0]), "Shift #1");
+
+console.log("E3L3_MERGE_OK");
+"""
+
 
 # ---------------------------------------------------------------------------
 # Group 4: simulated-DOM controller tests in Node.js
@@ -1501,6 +1657,182 @@ class TestRightSidePanelControllerNode(_SourceSuite, _NodeSuite):
             "uu3_ctl_panel_marks.js",
         )
 
+    def test_shift_rotation_persistence_hydration_pin_unpin_and_close(self):
+        self._run_js(
+            (_JS_CTL_MOCK_DOM, self.helpers, self.ctl),
+            _JS_CTL_SHIFT_PERSISTENCE,
+            "E3L3_CTL_SHIFT_OK",
+            "e3l3_ctl_shift.js",
+        )
+
+
+_JS_CTL_SHIFT_PERSISTENCE = _JS_ASSERT + r"""
+(async function () {
+  // Seed Shift 1, Shift 2, Shift 3 in one lineage + 1 unrelated thread
+  const s1Html = "<html><head><title>Shift 1 Telemetry</title></head><body><h1>S1</h1></body></html>";
+  const s2Md = "# Shift 2 Plan\n- Keep panel live\n- Hydrate priors";
+  const s3Html = "<html><head><title>Shift 3 Rollup</title></head><body><h1>S3</h1></body></html>";
+
+  const shift1Meta = { id: "harness:s1", shift_number: 1, prior_session_ids: [], rotated_to: "harness:s2", alpha_id: "alpha-1", pack_id: "pack-1" };
+  const shift2Meta = { id: "harness:s2", shift_number: 2, prior_session_ids: ["harness:s1"], rotated_from: "harness:s1", rotated_to: "harness:s3", alpha_id: "alpha-1", pack_id: "pack-1" };
+  const shift3Meta = { id: "harness:s3", shift_number: 3, prior_session_ids: ["harness:s1", "harness:s2"], rotated_from: "harness:s2", alpha_id: "alpha-1", pack_id: "pack-1" };
+  const otherMeta = { id: "harness:other-9", shift_number: 1, prior_session_ids: [] };
+
+  const shiftPayloads = {
+    "harness:s1": {
+      meta: shift1Meta,
+      items: [{ msgIndex: 0, kind: "assistant", timestamp: "2026-12-20T14:00:00Z", text: "Report:\n```html\n" + s1Html + "\n```" }],
+    },
+    "harness:s2": {
+      meta: shift2Meta,
+      items: [{ msgIndex: 0, kind: "assistant", timestamp: "2026-12-20T15:00:00Z", text: "Notes:\n```markdown\n" + s2Md + "\n```" }],
+    },
+    "harness:s3": {
+      meta: shift3Meta,
+      items: [{ msgIndex: 0, kind: "assistant", timestamp: "2026-12-20T16:00:00Z", text: "Live:\n```html\n" + s3Html + "\n```" }],
+    },
+  };
+
+  let fetchCounts = {};
+  global.fetch = async function (url) {
+    const m = /\/api\/sessions\/([^?]+)/.exec(String(url));
+    const sid = m ? decodeURIComponent(m[1]) : "";
+    fetchCounts[sid] = (fetchCounts[sid] || 0) + 1;
+    const payload = shiftPayloads[sid];
+    if (!payload) return { ok: false, status: 404, json: async function () { return {}; } };
+    return { ok: true, status: 200, json: async function () { return payload; } };
+  };
+
+  state.sessions = [shift1Meta, shift2Meta, shift3Meta, otherMeta];
+  state.activeId = "harness:s1";
+  state.activeMeta = shift1Meta;
+  state.threadItems = shiftPayloads["harness:s1"].items.slice();
+  state.panelPriorShiftArtifacts = [];
+  state.panelActiveLineageKey = "";
+  state.panelHydratedForSessionId = "";
+
+  // 1. Open HTML report on Shift 1 & pin it
+  refreshThreadArtifacts(false);
+  assertEq(state.panelArtifacts.length, 1, "Shift 1 has 1 HTML artifact");
+  openHtmlReportInSidePanel({ rawCode: s1Html, lang: "html", cardKey: state.panelArtifacts[0].cardKey, msgIndex: 0 });
+  assertTrue(state.drawerOpen, "drawer opens on Open in Panel");
+  assertEq(state.drawerTab, "artifacts");
+  togglePinCurrentArtifact();
+  assertTrue(state.panelArtifacts[0].pinned, "artifact is pinned");
+  const lkey = getActiveShiftLineageKey();
+  assertEq(lkey, "pack:pack-1|alpha:alpha-1|root:harness:s1");
+  const savedStore = parsePersistedSidePanelStore(storageMap.get(DRAWER_LINEAGE_DOCS_KEY));
+  assertTrue(Boolean(savedStore[lkey] && savedStore[lkey].pinned), "persisted in localStorage under lineage key");
+
+  // 2. Rotate Shift 1 -> Shift 2 (409 shift_rotated / selectSession flow): panel MUST stay open without blanking!
+  state.activeId = "harness:s2";
+  state.activeMeta = shift2Meta;
+  onSidePanelSessionSwitch({ prevId: "harness:s1", prevMeta: shift1Meta, nextId: "harness:s2", nextMeta: shift2Meta });
+  assertTrue(state.drawerOpen, "drawer stays open across shift rotation");
+  assertEq(state.drawerTab, "artifacts");
+  assertTrue(state.panelArtifacts.length >= 1, "pinned report stays live immediately after rotation");
+  assertEq(state.panelArtifacts[0].title, "Shift 1 Telemetry", "pinned Shift 1 doc remains active");
+  assertTrue(el.artifactStage.innerHTML.indexOf("Shift #1") >= 0, "stage header shows Shift #1 badge");
+  assertTrue(el.artifactStage.innerHTML.indexOf("Pinned") >= 0, "stage header shows Pinned badge");
+  assertTrue(el.artifactsStrip.innerHTML.indexOf("Shift #1") >= 0, "chip strip shows Shift #1 badge");
+
+  // 3. Simulate full page reload directly onto Shift 3 (empty in-memory cache, localStorage preserved!)
+  clearPriorShiftArtifactCache();
+  state.drawerOpen = false;
+  state.drawerTab = "changes";
+  state.panelArtifacts = [];
+  state.panelPriorShiftArtifacts = [];
+  state.panelActiveLineageKey = "";
+  state.panelHydratedForSessionId = "";
+  state.activeId = "harness:s3";
+  state.activeMeta = shift3Meta;
+  state.threadItems = shiftPayloads["harness:s3"].items.slice();
+  await onSidePanelMetaLoaded(shift3Meta);
+
+  assertTrue(state.drawerOpen, "reloaded Shift 3 re-opens persisted side panel document");
+  assertEq(state.drawerTab, "artifacts");
+  assertEq(state.panelArtifacts.length, 3, "Shift 3 merges current (1) + Shift 2 (1) + Shift 1 (1)");
+  assertEq(state.panelArtifacts[0].title, "Shift 1 Telemetry", "pinned Shift 1 report ordered first");
+  assertEq(state.panelArtifacts[0].pinned, true);
+  assertEq(state.panelArtifacts[0].fromPriorShift, true);
+  assertEq(state.panelArtifacts[0].shiftNumber, 1);
+  assertEq(state.panelArtifacts[1].title, "Shift 3 Rollup", "current Shift 3 artifact next");
+  assertEq(state.panelArtifacts[1].fromPriorShift, false);
+  assertEq(state.panelArtifacts[2].title, "Shift 2 Plan", "prior Shift 2 artifact hydrated");
+  assertEq(state.panelArtifacts[2].fromPriorShift, true);
+  assertEq(state.panelArtifacts[2].shiftNumber, 2);
+  assertEq(fetchCounts["harness:s2"], 1, "fetched Shift 2 once");
+  assertEq(fetchCounts["harness:s1"], 1, "fetched Shift 1 once");
+
+  // Re-hydrating hits in-memory cache with ZERO additional server requests
+  await hydratePriorShiftArtifacts(shift3Meta);
+  assertEq(fetchCounts["harness:s2"], 1, "cached Shift 2 not re-fetched");
+  assertEq(fetchCounts["harness:s1"], 1, "cached Shift 1 not re-fetched");
+
+  // 4. Switching to an unrelated lineage isolates state cleanly
+  state.activeId = "harness:other-9";
+  state.activeMeta = otherMeta;
+  onSidePanelSessionSwitch({ prevId: "harness:s3", prevMeta: shift3Meta, nextId: "harness:other-9", nextMeta: otherMeta });
+  assertEq(state.panelArtifacts.length, 0, "unrelated thread does not inherit Shift 1-3 artifacts");
+
+  // Switching back to Shift 3 restores the persisted lineage document
+  state.activeId = "harness:s3";
+  state.activeMeta = shift3Meta;
+  onSidePanelSessionSwitch({ prevId: "harness:other-9", prevMeta: otherMeta, nextId: "harness:s3", nextMeta: shift3Meta });
+  state.threadItems = shiftPayloads["harness:s3"].items.slice();
+  await onSidePanelMetaLoaded(shift3Meta);
+  assertTrue(state.panelArtifacts.some(function (a) { return a.title === "Shift 1 Telemetry" && a.pinned; }), "returning to Shift 3 restores pinned doc");
+
+  // 5. Explicit Unpin clears persisted state cleanly
+  state.panelArtifactIdx = 0;
+  togglePinCurrentArtifact();
+  const afterUnpin = parsePersistedSidePanelStore(storageMap.get(DRAWER_LINEAGE_DOCS_KEY));
+  assertEq(afterUnpin[lkey], undefined, "unpin removes persisted lineage record");
+  assertEq(state.panelArtifacts.some(function (a) { return a.pinned; }), false, "no artifact remains pinned");
+
+  // 6. Explicit Close clears persisted state & closes drawer
+  const s3Art = state.panelArtifacts.find(function (a) { return a.title === "Shift 3 Rollup"; });
+  assertTrue(Boolean(s3Art), "Shift 3 artifact available after unpin");
+  openHtmlReportInSidePanel({ rawCode: s3Html, lang: "html", cardKey: s3Art.cardKey, msgIndex: 0 });
+  assertTrue(Boolean(parsePersistedSidePanelStore(storageMap.get(DRAWER_LINEAGE_DOCS_KEY))[lkey]), "re-opened doc persisted");
+  closePersistedSidePanelDoc();
+  assertEq(state.drawerOpen, false, "closePersistedSidePanelDoc closes drawer");
+  assertEq(parsePersistedSidePanelStore(storageMap.get(DRAWER_LINEAGE_DOCS_KEY))[lkey], undefined, "explicit close clears persisted state");
+
+  // 7. QuotaExceededError fallback degrades cleanly to reference-only without throwing
+  const origSetItem = global.localStorage.setItem;
+  let quotaAttempts = 0;
+  global.localStorage.setItem = function (k, v) {
+    if (k === DRAWER_LINEAGE_DOCS_KEY && String(v).length > 550) {
+      quotaAttempts += 1;
+      throw new Error("QuotaExceededError");
+    }
+    return origSetItem.call(global.localStorage, k, v);
+  };
+  const hugeArt = {
+    id: "art-big",
+    cardKey: "ck-huge",
+    type: "html",
+    filterGroup: "html",
+    lang: "html",
+    title: "Huge Report",
+    content: "<div>" + "A".repeat(2000) + "</div>",
+    originSessionId: "harness:s3",
+    shiftNumber: 3,
+  };
+  persistSidePanelDocument(hugeArt, { lineageKey: lkey, pinned: true, drawerOpen: true });
+  global.localStorage.setItem = origSetItem;
+  assertTrue(quotaAttempts >= 1, "simulated quota error triggered fallback");
+  const fallbackSaved = parsePersistedSidePanelStore(storageMap.get(DRAWER_LINEAGE_DOCS_KEY))[lkey];
+  assertTrue(Boolean(fallbackSaved && fallbackSaved.doc && fallbackSaved.doc.contentTruncated), "gracefully degraded to reference-only on quota error");
+
+  console.log("E3L3_CTL_SHIFT_OK");
+})().catch(function (err) {
+  console.error(err);
+  process.exit(1);
+});
+"""
+
 
 # ---------------------------------------------------------------------------
 # Group 5: node --check over every inline <script>
@@ -1530,6 +1862,350 @@ class TestInlineScriptNodeCheck(_SourceSuite, _NodeSuite):
             0,
             "node --check failed:\nstdout:\n%s\nstderr:\n%s" % (proc.stdout, proc.stderr),
         )
+
+    def test_external_wolfeden_js_files_pass_node_check(self):
+        node = self._node()
+        js_dir = WOLFEDEN_DIR / "js"
+        if not js_dir.is_dir():
+            return
+        for js_file in sorted(js_dir.glob("*.js")):
+            proc = subprocess.run(
+                [node, "--check", str(js_file)],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=30,
+            )
+            self.assertEqual(
+                proc.returncode,
+                0,
+                "node --check failed on %s:\nstdout:\n%s\nstderr:\n%s"
+                % (js_file.name, proc.stdout, proc.stderr),
+            )
+
+
+# ---------------------------------------------------------------------------
+# Group 6: Hermetic Playwright E2E (Dark + Light) for shift-lineage persistence
+# ---------------------------------------------------------------------------
+
+try:
+    from playwright.sync_api import sync_playwright as _sync_playwright
+    _PLAYWRIGHT_AVAILABLE = True
+except ImportError:  # pragma: no cover - environment guard
+    _sync_playwright = None
+    _PLAYWRIGHT_AVAILABLE = False
+
+
+@unittest.skipUnless(_PLAYWRIGHT_AVAILABLE, "playwright is not installed")
+class TestRightSidePanelShiftPersistencePlaywright(unittest.TestCase):
+    """Real Chromium Dark + Light E2E tests for shift-lineage side panel persistence (wp-e3l.3)."""
+
+    def setUp(self):
+        from tests.test_wolfeden_e2e_smoke import _HermeticE2EServerMixin
+        import json as _json
+
+        class _ServerHarness(_HermeticE2EServerMixin, unittest.TestCase):
+            def runTest(self):
+                pass
+
+        self._harness = _ServerHarness()
+        self._harness._setup_hermetic_server()
+        self.addCleanup(self._harness.doCleanups)
+        self.base_url = self._harness.base_url
+        self._json = _json
+
+    def _write_shift(self, run_id, meta, events):
+        runs_dir = self._harness.runs_dir
+        (runs_dir / f"{run_id}.meta.json").write_text(
+            self._json.dumps(meta, indent=2), encoding="utf-8", newline="\n"
+        )
+        with (runs_dir / f"{run_id}.events.jsonl").open("w", encoding="utf-8", newline="\n") as fh:
+            for ev in events:
+                fh.write(self._json.dumps(ev) + "\n")
+        import server as _srv
+        _srv._HARNESS_ENTRY_CACHE.clear()
+        _srv._invalidate_sessions_cache()
+
+    def _reset_shifts_to_shift1(self, prefix: str):
+        runs_dir = self._harness.runs_dir
+        repo_dir = str(self._harness.repo_dir)
+        for name in (f"{prefix}-1", f"{prefix}-2", f"{prefix}-3"):
+            for ext in (".meta.json", ".events.jsonl"):
+                p = runs_dir / (name + ext)
+                if p.exists():
+                    p.unlink()
+
+        s1_html = "<html><head><title>Quarterly Velocity Report</title></head><body><h1>Velocity Q4</h1><p>All metrics green.</p></body></html>"
+        s1_py = "\n".join([
+            "def score_shift(metrics):",
+            "    total = 0.0",
+            "    count = 0",
+            "    for value in metrics:",
+            "        if value is None:",
+            "            continue",
+            "        total += float(value)",
+            "        count += 1",
+            "    ratio = total / count if count else 0.0",
+            "    return {'total': total, 'ratio': ratio}",
+        ])
+        self._write_shift(
+            f"{prefix}-1",
+            {
+                "run_id": f"{prefix}-1",
+                "session_id": f"{prefix}-uuid-1",
+                "label": f"Lineage {prefix} 1",
+                "display_title": "Lineage Alpha",
+                "role": "alpha",
+                "alpha_id": f"alpha-{prefix}",
+                "pack_id": "neon",
+                "status": "done",
+                "model": "claude-opus",
+                "cwd": repo_dir,
+                "shift_number": 1,
+                "prior_session_ids": [],
+                "started_at": "2026-12-20T13:00:00Z",
+                "updated_at": "2026-12-20T13:05:00Z",
+                "finished_at": "2026-12-20T13:05:00Z",
+            },
+            [
+                {"type": "system", "subtype": "init", "session_id": f"{prefix}-uuid-1"},
+                {
+                    "type": "assistant",
+                    "timestamp": "2026-12-20T13:02:00Z",
+                    "message": {
+                        "role": "assistant",
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": (
+                                    "Here is Shift 1 report:\n```html\n" + s1_html + "\n```\n\n"
+                                    "And helper code:\n```python\n" + s1_py + "\n```"
+                                ),
+                            }
+                        ],
+                    },
+                },
+            ],
+        )
+
+    def _rotate_to_shift2(self, prefix: str):
+        repo_dir = str(self._harness.repo_dir)
+        s1_meta_path = self._harness.runs_dir / f"{prefix}-1.meta.json"
+        s1_meta = self._json.loads(s1_meta_path.read_text(encoding="utf-8"))
+        s1_meta["rotated_to"] = f"harness:{prefix}-2"
+        s1_meta_path.write_text(self._json.dumps(s1_meta, indent=2), encoding="utf-8", newline="\n")
+        s2_md = "# Shift 2 Architecture Notes\n- Side panel preserves open reports across rotations."
+        self._write_shift(
+            f"{prefix}-2",
+            {
+                "run_id": f"{prefix}-2",
+                "session_id": f"{prefix}-uuid-2",
+                "label": f"Lineage {prefix} 2",
+                "display_title": "Lineage Alpha",
+                "role": "alpha",
+                "alpha_id": f"alpha-{prefix}",
+                "pack_id": "neon",
+                "status": "done",
+                "model": "claude-opus",
+                "cwd": repo_dir,
+                "shift_number": 2,
+                "rotated_from": f"harness:{prefix}-1",
+                "prior_session_ids": [f"harness:{prefix}-1"],
+                "started_at": "2026-12-20T14:00:00Z",
+                "updated_at": "2026-12-20T14:05:00Z",
+                "finished_at": "2026-12-20T14:05:00Z",
+            },
+            [
+                {"type": "system", "subtype": "init", "session_id": f"{prefix}-uuid-2"},
+                {
+                    "type": "assistant",
+                    "timestamp": "2026-12-20T14:02:00Z",
+                    "message": {
+                        "role": "assistant",
+                        "content": [
+                            {"type": "text", "text": "Shift 2 doc:\n```markdown\n" + s2_md + "\n```"}
+                        ],
+                    },
+                },
+            ],
+        )
+
+    def _rotate_to_shift3(self, prefix: str):
+        repo_dir = str(self._harness.repo_dir)
+        s2_meta_path = self._harness.runs_dir / f"{prefix}-2.meta.json"
+        s2_meta = self._json.loads(s2_meta_path.read_text(encoding="utf-8"))
+        s2_meta["rotated_to"] = f"harness:{prefix}-3"
+        s2_meta_path.write_text(self._json.dumps(s2_meta, indent=2), encoding="utf-8", newline="\n")
+        s3_html = "<html><head><title>Shift 3 Live Summary</title></head><body><h1>Shift 3</h1><p>Fresh shift ready.</p></body></html>"
+        self._write_shift(
+            f"{prefix}-3",
+            {
+                "run_id": f"{prefix}-3",
+                "session_id": f"{prefix}-uuid-3",
+                "label": f"Lineage {prefix} 3",
+                "display_title": "Lineage Alpha",
+                "role": "alpha",
+                "alpha_id": f"alpha-{prefix}",
+                "pack_id": "neon",
+                "status": "done",
+                "model": "claude-opus",
+                "cwd": repo_dir,
+                "shift_number": 3,
+                "rotated_from": f"harness:{prefix}-2",
+                "prior_session_ids": [f"harness:{prefix}-1", f"harness:{prefix}-2"],
+                "started_at": "2026-12-20T15:00:00Z",
+                "updated_at": "2026-12-20T15:05:00Z",
+                "finished_at": "2026-12-20T15:05:00Z",
+            },
+            [
+                {"type": "system", "subtype": "init", "session_id": f"{prefix}-uuid-3"},
+                {
+                    "type": "assistant",
+                    "timestamp": "2026-12-20T15:02:00Z",
+                    "message": {
+                        "role": "assistant",
+                        "content": [
+                            {"type": "text", "text": "Shift 3 report:\n```html\n" + s3_html + "\n```"}
+                        ],
+                    },
+                },
+            ],
+        )
+
+    def _run_theme_flow(self, browser, theme: str) -> None:
+        from tests.test_wolfeden_e2e_smoke import LIGHT_THEME_EVALUATE, LIGHT_THEME_INIT_SCRIPT
+
+        prefix = f"{theme}-shift"
+        self._reset_shifts_to_shift1(prefix)
+        ctx = browser.new_context(viewport={"width": 1440, "height": 900})
+        if theme == "light":
+            ctx.add_init_script(LIGHT_THEME_INIT_SCRIPT)
+        page = ctx.new_page()
+        page_errors = []
+        console_errors = []
+        bad_responses = []
+        page.on("pageerror", lambda err: page_errors.append(str(err)))
+        page.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
+        page.on("response", lambda resp: bad_responses.append((resp.status, resp.url)) if resp.status >= 400 else None)
+
+        try:
+            page.goto(self.base_url + "/", wait_until="domcontentloaded", timeout=20000)
+            if theme == "light":
+                page.evaluate(LIGHT_THEME_EVALUATE)
+
+            # 1. Open Shift 1 from the sidebar, click inline report card's "Open in Panel", then Pin it.
+            s1_row = page.locator(f"button.session-item[data-id='harness:{prefix}-1']").first
+            s1_row.wait_for(state="visible", timeout=15000)
+            s1_row.click()
+            open_btn = page.locator("[data-report-open-panel='1']").first
+            open_btn.wait_for(state="visible", timeout=15000)
+            open_btn.click()
+
+            page.wait_for_function(
+                "() => document.getElementById('sideDrawer')?.classList.contains('open')"
+                " && (document.querySelector('#artifactStage .artifact-stage-title')?.textContent || '').includes('Quarterly Velocity Report')",
+                timeout=10000,
+            )
+            page.locator("#artifactStage [data-artifact-action='pin']").click()
+            page.wait_for_function(
+                "() => document.querySelector('#artifactStage [data-artifact-action=\"pin\"]')?.getAttribute('aria-pressed') === 'true'"
+                " && document.querySelector('#artifactStage [data-pin-badge=\"1\"]') !== null",
+                timeout=10000,
+            )
+
+            # 2. Rotate Shift 1 -> Shift 2 live: select Shift 2 when it appears in the sidebar!
+            self._rotate_to_shift2(prefix)
+            s2_row = page.locator(f"button.session-item[data-id='harness:{prefix}-2']").first
+            s2_row.wait_for(state="visible", timeout=15000)
+            s2_row.click()
+            page.wait_for_function(
+                "() => document.getElementById('sideDrawer')?.classList.contains('open')"
+                " && (document.querySelector('#artifactStage .artifact-stage-title')?.textContent || '').includes('Quarterly Velocity Report')"
+                " && (document.querySelector('#artifactStage [data-shift-badge=\"1\"]')?.textContent || '').trim() === 'Shift #1'"
+                " && document.querySelectorAll('#artifactsStrip .artifact-chip').length >= 3",
+                timeout=15000,
+            )
+
+            # Verify badge visibility and theme styling in the live DOM.
+            badge_info = page.evaluate(
+                """() => {
+                    const sb = document.querySelector('#artifactStage [data-shift-badge="1"]');
+                    const pb = document.querySelector('#artifactStage [data-pin-badge="1"]');
+                    const sStyle = sb ? getComputedStyle(sb) : null;
+                    const pStyle = pb ? getComputedStyle(pb) : null;
+                    return {
+                        shiftText: sb ? sb.textContent.trim() : "",
+                        pinText: pb ? pb.textContent.trim() : "",
+                        shiftColor: sStyle ? sStyle.color : "",
+                        pinColor: pStyle ? pStyle.color : "",
+                    };
+                }"""
+            )
+            self.assertEqual(badge_info["shiftText"], "Shift #1")
+            self.assertEqual(badge_info["pinText"], "Pinned")
+            self.assertTrue(badge_info["shiftColor"])
+            self.assertTrue(badge_info["pinColor"])
+
+            # 3. Rotate Shift 2 -> Shift 3 + full browser reload: restores persisted report across lineage & hydrates Shift 2 + Shift 1!
+            self._rotate_to_shift3(prefix)
+            page.reload(wait_until="domcontentloaded", timeout=20000)
+            if theme == "light":
+                page.evaluate(LIGHT_THEME_EVALUATE)
+            s3_row = page.locator(f"button.session-item[data-id='harness:{prefix}-3']").first
+            s3_row.wait_for(state="visible", timeout=15000)
+            s3_row.click()
+            page.wait_for_function(
+                "() => document.getElementById('sideDrawer')?.classList.contains('open')"
+                " && (document.querySelector('#artifactStage .artifact-stage-title')?.textContent || '').includes('Quarterly Velocity Report')"
+                " && (document.querySelector('#artifactStage [data-shift-badge=\"1\"]')?.textContent || '').trim() === 'Shift #1'"
+                " && Array.from(document.querySelectorAll('#artifactsStrip .artifact-shift-badge')).some(el => el.textContent.trim() === 'Shift #2')"
+                " && Array.from(document.querySelectorAll('#artifactsStrip .artifact-chip-title')).some(el => el.textContent.includes('Shift 3 Live Summary'))",
+                timeout=15000,
+            )
+
+            # 4. Explicit Unpin clears persisted state cleanly.
+            page.locator("#artifactStage [data-artifact-action='pin']").click()
+            page.wait_for_function(
+                "() => document.querySelector('#artifactStage [data-pin-badge=\"1\"]') === null",
+                timeout=10000,
+            )
+            after_unpin = page.evaluate(
+                "() => JSON.parse(localStorage.getItem('wolfeden.panelLineageDocs') || '{}')"
+            )
+            self.assertEqual(after_unpin, {}, f"{theme}: unpin must clear persisted lineage state")
+
+            # 5. Re-open Shift 3 report, then explicit Close clears persisted state & closes drawer.
+            page.locator("[data-report-open-panel='1']").first.click()
+            page.wait_for_function(
+                "() => document.getElementById('sideDrawer')?.classList.contains('open')"
+                " && (document.querySelector('#artifactStage .artifact-stage-title')?.textContent || '').includes('Shift 3 Live Summary')",
+                timeout=10000,
+            )
+            page.locator("#artifactStage [data-artifact-action='close-doc']").click()
+            page.wait_for_function(
+                "() => !document.getElementById('sideDrawer')?.classList.contains('open')",
+                timeout=10000,
+            )
+            after_close = page.evaluate(
+                "() => JSON.parse(localStorage.getItem('wolfeden.panelLineageDocs') || '{}')"
+            )
+            self.assertEqual(after_close, {}, f"{theme}: explicit close must clear persisted lineage state")
+
+            self.assertEqual(page_errors, [], f"{theme}: unexpected page errors: {page_errors}")
+            self.assertEqual(console_errors, [], f"{theme}: unexpected console errors: {console_errors}")
+            self.assertEqual(bad_responses, [], f"{theme}: unexpected HTTP >= 400 responses: {bad_responses}")
+        finally:
+            ctx.close()
+
+    def test_shift_lineage_persistence_dark_and_light(self):
+        with _sync_playwright() as pw:
+            browser = pw.chromium.launch(headless=True)
+            try:
+                self._run_theme_flow(browser, "dark")
+                self._run_theme_flow(browser, "light")
+            finally:
+                browser.close()
 
 
 if __name__ == "__main__":
