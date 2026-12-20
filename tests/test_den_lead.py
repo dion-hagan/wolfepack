@@ -9,12 +9,20 @@ Covers M1 requirements from docs/specs/den-lead-meta-alpha-spec.md:
   plus den_direct_wake audit log entries
 - Cross-project Tier-2 permission solver (preserving Tier-3 & human_only)
 - '#den' virtual bridge target round-trip & /api/den-lead endpoints
+
+wp-nf3 (Deduplicate Den Lead thread: pin standard thread card in #denLeadCard
+slot) adds static/CSS invariants, a Node harness over the verbatim dedup
+helpers and a Playwright E2E for the pinned card, subtree, dedup gating and
+fallbacks.
 """
 
 import http.client
 import json
 import os
 import pathlib
+import re
+import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -36,6 +44,63 @@ import permissions as _permissions
 import projects as _projects
 import providers as _providers
 import server as _server
+
+INDEX_HTML = ROOT / "packages" / "wolfeden" / "index.html"
+
+# Marker comments delimiting the wp-nf3 blocks in index.html.
+_MARKER_CSS = "/* --- Den Lead Pinned Card & Dedup Polish (wp-nf3) --- */"
+_MARKER_CSS_END = "/* --- End Den Lead Pinned Card & Dedup Polish (wp-nf3) --- */"
+_MARKER_HELPERS = "// --- Den Lead Deduplication Helpers (wp-nf3) ---"
+_MARKER_HELPERS_END = "// --- End Den Lead Deduplication Helpers (wp-nf3) ---"
+
+# Gold tokens declared on :root (dark) and re-declared for every light prefix.
+DEN_LEAD_GOLD_TOKENS = (
+    "--den-lead-gold",
+    "--den-lead-gold-soft",
+    "--den-lead-gold-hover",
+    "--den-lead-gold-border",
+    "--den-lead-gold-guide",
+    "--den-lead-crown-text",
+    "--den-lead-crown-bg",
+    "--den-lead-crown-border",
+    "--den-lead-card-bg",
+    "--den-lead-approvals-bg",
+    "--den-lead-approvals-border",
+    "--den-lead-approvals-text",
+)
+
+# The three theme prefixes the light-mode parity rules must cover.
+LIGHT_PREFIXES = (
+    ':root[data-theme="light"]',
+    "body.theme-light",
+    "body.light",
+)
+
+# Assertions run inside every Node harness on top of the extracted helpers.
+_JS_ASSERT_PRELUDE = """
+function assert(cond, msg) {
+  if (!cond) throw new Error("assert failed: " + msg);
+}
+function assertEq(actual, expected, msg) {
+  const a = JSON.stringify(actual);
+  const e = JSON.stringify(expected);
+  if (a !== e) throw new Error((msg || "assertEq") + ": expected " + e + ", got " + a);
+}
+"""
+
+
+def _extract_block(html, start_marker, end_marker):
+    """Slice the text between two marker comments (start marker included)."""
+    assert html.count(start_marker) == 1, "marker not unique: %r" % start_marker
+    assert html.count(end_marker) == 1, "marker not unique: %r" % end_marker
+    start = html.index(start_marker)
+    end = html.index(end_marker, start)
+    return html[start:end]
+
+
+def _extract_inline_js(html):
+    """All inline <script> bodies concatenated (same recipe as the sibling suites)."""
+    return "\n;\n".join(re.findall(r"<script[^>]*>(.*?)</script>", html, re.S))
 
 
 class _FakeWarmWorker:
@@ -98,6 +163,9 @@ class _HermeticDenLeadMixin:
                 "auto_rotate_max_compactions": 2,
                 "archived_ids": [],
                 "pinned_ids": [],
+                # On by default in the frontend; disable here so seeded "done"
+                # Pups are never auto-archived out from under a test.
+                "auto_archive_pups": False,
             }, indent=2) + "\n",
             encoding="utf-8",
         )
@@ -271,7 +339,7 @@ class _HermeticDenLeadMixin:
     def _auth(self, token):
         return {"Authorization": f"Bearer {token}"}
 
-    def _seed_harness(self, run_id, *, role="pup", status="done", cwd=None, project_id="", label="", compaction_count=0):
+    def _seed_harness(self, run_id, *, role="pup", status="done", cwd=None, project_id="", label="", compaction_count=0, parent_id=""):
         meta = {
             "run_id": run_id,
             "label": label or run_id,
@@ -289,6 +357,8 @@ class _HermeticDenLeadMixin:
         }
         if project_id:
             meta["project_id"] = project_id
+        if parent_id:
+            meta["parent_id"] = str(parent_id)
         (self.runs_dir / f"{run_id}.meta.json").write_text(
             json.dumps(meta, indent=2) + "\n", encoding="utf-8"
         )
@@ -863,6 +933,317 @@ class TestDenLeadGovernanceGuardrailsAndBridge(_HermeticDenLeadMixin, unittest.T
         self.assertEqual(body["bridge"]["from_alpha_handle"], "sara")
 
 
+class TestDenLeadDedupStaticAndCss(unittest.TestCase):
+    """Static wp-nf3 invariants: markers, gold tokens, parity selectors, TZ rule."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.html = INDEX_HTML.read_text(encoding="utf-8")
+        cls.css = _extract_block(cls.html, _MARKER_CSS, _MARKER_CSS_END)
+        cls.helpers = _extract_block(cls.html, _MARKER_HELPERS, _MARKER_HELPERS_END)
+
+    def test_index_html_has_no_bom_and_uses_lf(self):
+        raw = INDEX_HTML.read_bytes()
+        self.assertFalse(raw.startswith(b"\xef\xbb\xbf"), "index.html must not carry a BOM")
+        self.assertNotIn(b"\r\n", raw, "index.html must use LF line endings only")
+
+    def test_wp_nf3_marker_pairs_exist_and_are_unique(self):
+        for marker, end in ((_MARKER_CSS, _MARKER_CSS_END), (_MARKER_HELPERS, _MARKER_HELPERS_END)):
+            self.assertEqual(self.html.count(marker), 1, marker)
+            self.assertEqual(self.html.count(end), 1, end)
+            start = self.html.index(marker)
+            self.assertLess(start, self.html.index(end, start), marker)
+        # The dedup helper block lives inside an inline <script> body so the
+        # Node harness can extract and run it verbatim.
+        self.assertIn(_MARKER_HELPERS, _extract_inline_js(self.html))
+
+    def test_dark_mode_gold_tokens_declared_on_root(self):
+        start = self.css.index(":root")
+        brace = self.css.index("{", start)
+        end = self.css.index("}", brace)
+        dark_block = self.css[start:end]
+        for token in DEN_LEAD_GOLD_TOKENS:
+            self.assertIn(token + ":", dark_block, token)
+
+    def test_light_mode_overrides_cover_all_three_prefixes(self):
+        start = self.css.index(':root[data-theme="light"]')
+        brace = self.css.index("{", start)
+        end = self.css.index("}", brace)
+        selector, block = self.css[start:brace], self.css[brace:end]
+        for prefix in LIGHT_PREFIXES:
+            self.assertIn(prefix, selector, prefix)
+        for token in DEN_LEAD_GOLD_TOKENS:
+            self.assertIn(token + ":", block, token)
+
+    def test_light_parity_selectors_cover_all_three_prefixes(self):
+        parity = (
+            ".den-lead-card",
+            ".den-lead-card .session-item.den-lead-session-item:hover",
+            ".den-lead-card .session-item.den-lead-session-item.active",
+            ".den-lead-jump:hover .den-lead-name",
+        )
+        for sel in parity:
+            for prefix in LIGHT_PREFIXES:
+                self.assertIn(prefix + " " + sel, self.css, prefix + " " + sel)
+
+    def test_key_css_rules_present_in_wp_nf3_block(self):
+        for rule in (
+            "border-left: 3px solid var(--den-lead-gold)",
+            ".den-lead-card.has-live-thread",
+            ".den-lead-gear-btn",
+            ".den-lead-role-badge",
+            ".tree-children.tier-guide-den-lead",
+            ".den-approvals-pill",
+        ):
+            self.assertIn(rule, self.css, rule)
+
+    def test_timestamp_helper_uses_browser_timezone_not_hardcoded_zone(self):
+        # The rendering follows the browser's locale + timezone; no zone is
+        # ever hardcoded (America/Los_Angeles, PST, PDT or a timeZone option).
+        self.assertIn("Intl.DateTimeFormat", self.helpers)
+        self.assertIn('timeZoneName: "short"', self.helpers)
+        self.assertNotIn("America/Los_Angeles", self.helpers)
+        self.assertNotIn("PST", self.helpers)
+        self.assertNotIn("PDT", self.helpers)
+        self.assertNotIn('timeZone: "', self.helpers)
+
+    def test_preserved_dom_selectors(self):
+        self.assertEqual(self.html.count('id="denLeadCard"'), 1)
+        self.assertIn("denLeadCardJumpBtn", self.html)
+        self.assertIn("denApprovalsPillBtn", self.html)
+
+    def test_index_html_inline_scripts_pass_node_check(self):
+        node = shutil.which("node")
+        if node is None:
+            self.skipTest("node is not available")
+        js = _extract_inline_js(self.html)
+        self.assertTrue(js.strip(), "no inline script bodies found")
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            runner = pathlib.Path(tmp) / "wp_nf3_inline_check.js"
+            runner.write_text(js, encoding="utf-8", newline="\n")
+            proc = subprocess.run(
+                [node, "--check", str(runner)],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=120,
+            )
+        self.assertEqual(
+            proc.returncode,
+            0,
+            "node --check failed:\nstdout:\n%s\nstderr:\n%s" % (proc.stdout, proc.stderr),
+        )
+
+
+class TestDenLeadDedupJsHarness(unittest.TestCase):
+    """The wp-nf3 helpers, extracted verbatim and exercised in throwaway Node."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.html = INDEX_HTML.read_text(encoding="utf-8")
+        cls.helpers = _extract_block(cls.html, _MARKER_HELPERS, _MARKER_HELPERS_END)
+
+    def _run_js(self, assertions, runner_name):
+        node = shutil.which("node")
+        if node is None:
+            self.skipTest("node is not available")
+        harness = self.helpers + "\n" + _JS_ASSERT_PRELUDE + "\n" + assertions
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            runner = pathlib.Path(tmp) / runner_name
+            runner.write_text(harness, encoding="utf-8", newline="\n")
+            proc = subprocess.run(
+                [node, str(runner)],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=90,
+            )
+        self.assertEqual(
+            proc.returncode,
+            0,
+            "%s failed:\nstdout:\n%s\nstderr:\n%s" % (runner_name, proc.stdout, proc.stderr),
+        )
+
+    def test_collect_den_lead_match_ids_and_session_matching(self):
+        self._run_js("""
+const dl = { thread_id: " harness:den-main " };
+const sess = { id: "harness:den-main", alias_ids: [" alias:alpha1 ", "", null, undefined, "alias:alpha2"] };
+const ids = collectDenLeadMatchIds(dl, sess);
+assertEq([...ids].sort(), ["alias:alpha1", "alias:alpha2", "harness:den-main"], "match ids");
+assert(!ids.has(""), "empty alias must be ignored");
+assert(!ids.has("null") && !ids.has("undefined"), "null/undefined aliases must be ignored");
+// Canonical id, alias ids and whitespace all match; unrelated sessions never do.
+assertEq(sessionMatchesDenLeadIds({ id: "harness:den-main" }, ids), true, "canonical id");
+assertEq(sessionMatchesDenLeadIds({ id: "harness:den-main " }, ids), true, "whitespace-trimmed id");
+assertEq(sessionMatchesDenLeadIds({ id: "x", alias_ids: ["alias:alpha2"] }, ids), true, "alias id");
+assertEq(sessionMatchesDenLeadIds({ id: "x", alias_ids: [" alias:alpha1 "] }, ids), true, "whitespace alias");
+assertEq(sessionMatchesDenLeadIds({ id: "unrelated" }, ids), false, "unrelated");
+assertEq(sessionMatchesDenLeadIds({ id: "unrelated", alias_ids: ["other"] }, ids), false, "unrelated alias");
+assertEq(sessionMatchesDenLeadIds(null, ids), false, "null session");
+assertEq(sessionMatchesDenLeadIds({ id: "harness:den-main" }, new Set()), false, "empty match ids");
+assertEq(sessionMatchesDenLeadIds({ id: "harness:den-main" }, null), false, "null match ids");
+// thread_id alone, session alone and nothing at all.
+assertEq([...collectDenLeadMatchIds({ thread_id: "h:c" }, null)], ["h:c"], "thread_id only");
+assertEq([...collectDenLeadMatchIds(null, { id: "h:c", alias_ids: ["h:a"] })].sort(), ["h:a", "h:c"], "session only");
+assertEq(collectDenLeadMatchIds(null, null).size, 0, "null args");
+assertEq(collectDenLeadMatchIds({}, {}).size, 0, "empty objects");
+""", "wp_nf3_match_ids.js")
+
+    def test_find_live_den_lead_session_from_list(self):
+        self._run_js("""
+const sessions = [
+  { id: "h:c1", archived: false },
+  { id: "h:c2", alias_ids: ["alias:x"], archived: false },
+  { id: "h:arch", archived: true },
+];
+assertEq(findLiveDenLeadSessionFromList(sessions, { thread_id: "h:c1" }, null), sessions[0], "canonical match");
+assertEq(findLiveDenLeadSessionFromList(sessions, { thread_id: " h:c1 " }, null), sessions[0], "whitespace thread id");
+assertEq(findLiveDenLeadSessionFromList(sessions, { thread_id: "alias:x" }, null), sessions[1], "alias match");
+// An archived session (flag or fn) is never the live one.
+assertEq(findLiveDenLeadSessionFromList(sessions, { thread_id: "h:arch" }, null), null, "archived flag");
+assertEq(
+  findLiveDenLeadSessionFromList(sessions, { thread_id: "h:c1" }, function (s) { return s.id === "h:c1"; }),
+  null,
+  "isArchivedFn true"
+);
+assertEq(
+  findLiveDenLeadSessionFromList(sessions, { thread_id: "alias:x" }, function (s) {
+    return Array.isArray(s.alias_ids) && s.alias_ids.indexOf("alias:x") !== -1;
+  }),
+  null,
+  "isArchivedFn via alias"
+);
+// Offline (not in the list), null/empty denLead and non-array sessions all yield null.
+assertEq(findLiveDenLeadSessionFromList(sessions, { thread_id: "h:missing" }, null), null, "offline thread");
+assertEq(findLiveDenLeadSessionFromList(sessions, null, null), null, "null denLead");
+assertEq(findLiveDenLeadSessionFromList(sessions, { thread_id: "   " }, null), null, "blank thread id");
+assertEq(findLiveDenLeadSessionFromList(sessions, {}, null), null, "denLead without thread_id");
+assertEq(findLiveDenLeadSessionFromList(null, { thread_id: "h:c1" }, null), null, "null sessions");
+assertEq(findLiveDenLeadSessionFromList("nope", { thread_id: "h:c1" }, null), null, "non-array sessions");
+""", "wp_nf3_find_live.js")
+
+    def test_collect_den_lead_subtree_direct_children_and_aliases(self):
+        self._run_js("""
+const root = { id: "h:root", alias_ids: ["h:root-alias"] };
+const sessions = [
+  root,
+  { id: "h:k1", parent_id: "h:root" },
+  { id: "h:k2", parent_id: "h:root-alias" },   // parented by an alias of root
+  { id: "h:gc1", parent_id: "h:k1" },          // grandchild under k1
+  { id: "h:arch", parent_id: "h:root", archived: true },
+  { id: "h:fn-arch", parent_id: "h:root" },
+  { id: "h:pin", parent_id: "h:root" },
+  { id: "h:unrelated", parent_id: "h:someone-else" },
+  { id: "h:noparent", parent_id: "" },
+];
+const matchIds = new Set(["h:root", "h:root-alias"]);
+const res = collectDenLeadSubtree(root, sessions, matchIds, {
+  isArchivedFn: function (s) { return s.id === "h:fn-arch"; },
+  isPinnedFn: function (s) { return s.id === "h:pin"; },
+  maxDepth: 4,
+});
+assertEq(res.directKids.map(function (s) { return s.id; }).sort(), ["h:k1", "h:k2"],
+  "direct children (archived/pinned/fn-arch excluded)");
+assertEq((res.childrenMap.get("h:k1") || []).map(function (s) { return s.id; }), ["h:gc1"],
+  "grandchild under k1");
+assertEq((res.childrenMap.get("h:root-alias") || []).length, 0,
+  "alias-parented kid canonicalized under root");
+// subtreeIdSet: root ids + match ids + collected descendants; never the excluded ones.
+for (const must of ["h:root", "h:root-alias", "h:k1", "h:k2", "h:gc1"]) {
+  assert(res.subtreeIdSet.has(must), "subtreeIdSet must contain " + must);
+}
+for (const mustNot of ["h:arch", "h:fn-arch", "h:pin", "h:unrelated", "h:noparent"]) {
+  assert(!res.subtreeIdSet.has(mustNot), "subtreeIdSet must NOT contain " + mustNot);
+}
+""", "wp_nf3_subtree_direct.js")
+
+    def test_collect_den_lead_subtree_stops_beyond_max_depth(self):
+        self._run_js("""
+const root = { id: "R" };
+const chain = [];
+let prev = "R";
+for (let i = 1; i <= 6; i++) {
+  const id = "C" + i;
+  chain.push({ id: id, parent_id: prev });
+  prev = id;
+}
+const sessions = [root].concat(chain);
+const matchIds = new Set(["R"]);
+function collectedIds(res) {
+  const out = [];
+  for (const arr of res.childrenMap.values()) for (const s of arr) out.push(s.id);
+  return out.sort();
+}
+// Explicit maxDepth: 4 collects exactly four levels of the chain.
+assertEq(collectedIds(collectDenLeadSubtree(root, sessions, matchIds, { maxDepth: 4 })),
+  ["C1", "C2", "C3", "C4"], "explicit maxDepth 4");
+// The default (opts omitted or missing maxDepth) is also 4.
+assertEq(collectedIds(collectDenLeadSubtree(root, sessions, matchIds, {})),
+  ["C1", "C2", "C3", "C4"], "default maxDepth 4");
+assertEq(collectedIds(collectDenLeadSubtree(root, sessions, matchIds)),
+  ["C1", "C2", "C3", "C4"], "no opts at all");
+// A non-positive maxDepth falls back to 4.
+assertEq(collectedIds(collectDenLeadSubtree(root, sessions, matchIds, { maxDepth: 0 })),
+  ["C1", "C2", "C3", "C4"], "non-positive maxDepth falls back to 4");
+""", "wp_nf3_subtree_depth.js")
+
+    def test_collect_den_lead_subtree_is_cycle_safe(self):
+        self._run_js("""
+// A pure two-session cycle that no frontier reaches: terminates, collects nothing.
+const rootA = { id: "RA" };
+const xa = { id: "XA", parent_id: "XB" };
+const xb = { id: "XB", parent_id: "XA" };
+const resA = collectDenLeadSubtree(rootA, [rootA, xa, xb], new Set(["RA"]), { maxDepth: 4 });
+assertEq(resA.directKids.length, 0, "unreachable cycle collects nothing");
+assert(resA.subtreeIdSet.has("RA"), "root always seeded");
+assert(!resA.subtreeIdSet.has("XA") && !resA.subtreeIdSet.has("XB"), "cycle members not collected");
+// A cycle entered through matchIds: the visited guard must stop the BFS from
+// re-collecting the same sessions forever.
+const rootB = { id: "RB", alias_ids: ["RA1"] };
+const a = { id: "CA", parent_id: "CB" };
+const b = { id: "CB", parent_id: "CA" };
+const resB = collectDenLeadSubtree(rootB, [rootB, a, b], new Set(["RB", "CA", "CB"]), { maxDepth: 4 });
+assertEq(resB.directKids.map(function (s) { return s.id; }).sort(), ["CA", "CB"],
+  "cycle members collected exactly once");
+for (const arr of resB.childrenMap.values()) {
+  assertEq(arr.length, 2, "no duplicate re-collection");
+}
+""", "wp_nf3_subtree_cycles.js")
+
+    def test_should_deduplicate_den_lead_in_sidebar(self):
+        self._run_js("""
+const m = new Set(["h:den"]);
+const base = { activeProjectId: null, showArchived: false, hasFilter: false, cardDisplayed: true, matchIds: m };
+assertEq(shouldDeduplicateDenLeadInSidebar(base), true, "All Projects + live card + match ids");
+assertEq(shouldDeduplicateDenLeadInSidebar(Object.assign({}, base, { activeProjectId: "p1" })), false, "project view");
+assertEq(shouldDeduplicateDenLeadInSidebar(Object.assign({}, base, { showArchived: true })), false, "archived view");
+assertEq(shouldDeduplicateDenLeadInSidebar(Object.assign({}, base, { hasFilter: true })), false, "search/filter active");
+assertEq(shouldDeduplicateDenLeadInSidebar(Object.assign({}, base, { cardDisplayed: false })), false, "card not showing live thread");
+assertEq(shouldDeduplicateDenLeadInSidebar(Object.assign({}, base, { matchIds: new Set() })), false, "empty match ids");
+assertEq(shouldDeduplicateDenLeadInSidebar(Object.assign({}, base, { matchIds: null })), false, "null match ids");
+assertEq(shouldDeduplicateDenLeadInSidebar({}), false, "empty opts");
+assertEq(shouldDeduplicateDenLeadInSidebar(), false, "no opts at all");
+""", "wp_nf3_should_dedup.js")
+
+    def test_format_den_lead_local_timestamp(self):
+        self._run_js("""
+const out = formatDenLeadLocalTimestamp("2026-12-20T10:30:00Z");
+assert(typeof out === "string", "must return a string");
+assert(out.length > 0, "a valid ISO-8601 UTC timestamp must render");
+assert(out.includes("2026"), "primary date+time+tz formatter must include year (not fall back to time-only): " + out);
+assert(/\\d{1,2}:\\d{2}/.test(out), "primary formatter must include HH:MM time: " + out);
+const out2 = formatDenLeadLocalTimestamp("2025-07-04T18:15:00Z");
+assert(out2.includes("2025"), "cached formatter must render subsequent dates: " + out2);
+// The rendering follows the runtime locale/timezone (no zone is hardcoded).
+assertEq(formatDenLeadLocalTimestamp(""), "", "empty string");
+assertEq(formatDenLeadLocalTimestamp(null), "", "null");
+assertEq(formatDenLeadLocalTimestamp(undefined), "", "undefined");
+assertEq(formatDenLeadLocalTimestamp("not-a-date"), "", "invalid date");
+""", "wp_nf3_timestamp.js")
+
+
 try:
     from playwright.sync_api import sync_playwright
 except Exception:
@@ -907,6 +1288,16 @@ class TestDenLeadPlaywrightE2E(_HermeticDenLeadMixin, unittest.TestCase):
     def _goto(self):
         self.page.goto(f"http://127.0.0.1:{self.port}/", wait_until="domcontentloaded")
         self.page.wait_for_selector("#denLeadCard", state="visible", timeout=10000)
+
+    def _sidebar_item_sel(self, tid):
+        return '#sessionList .session-item[data-id=%s]' % json.dumps(tid)
+
+    def _wait_sidebar_count(self, tid, n, timeout=8000):
+        self.page.wait_for_function(
+            "(args) => document.querySelectorAll(args.sel).length === args.n",
+            arg={"sel": self._sidebar_item_sel(tid), "n": int(n)},
+            timeout=timeout,
+        )
 
     def test_den_lead_settings_binding_card_approvals_and_den_autocomplete(self):
         # Seed a pending Tier-2 approval on Project A's Alpha thread so Global Approvals pill renders.
@@ -1000,6 +1391,163 @@ class TestDenLeadPlaywrightE2E(_HermeticDenLeadMixin, unittest.TestCase):
         opt_text = self.page.locator(f'#dlThreadSelect option[value="{ghost_tid}"]').inner_text()
         self.assertIn("(saved)", opt_text)
 
+        self.assertEqual(self.console_errors, [], f"Unexpected page errors: {self.console_errors}")
+
+    def test_den_lead_pinned_standard_card_subtree_and_dedup(self):
+        # Seed: bind @sara to the live Den Lead thread, add a child Pup under it
+        # and an unrelated active Beta, then send an unread #den memo and stage a
+        # pending Tier-2 approval so the pinned card renders its full chrome.
+        _projects.update_den_lead({"alpha_handle": "sara", "thread_id": self.den_tid, "model_stack_id": "neon"})
+        self.den_pup_tid = self._seed_harness(
+            "e2e-den-pup", role="pup", status="done", cwd=self.repo_a,
+            label="Den Scout Pup", parent_id=self.den_tid,
+        )
+        self.other_tid = self._seed_harness(
+            "e2e-other-beta", role="beta", status="done", cwd=self.repo_a, label="Other Active Thread",
+        )
+        tok_alpha_a = _server._issue_thread_token(
+            self.alpha_a, project_id=self.proj_a["id"], tier="alpha", alpha_handle="torin"
+        )
+        st, body = self._req(
+            "POST",
+            "/api/projects/den/bridge/dispatch",
+            {
+                "kind": "request",
+                "priority": "urgent",
+                "subject": "Dedup E2E memo",
+                "body": "Seeding the unread #den inbox for the pinned-card dedup run.",
+            },
+            headers=self._auth(tok_alpha_a),
+        )
+        self.assertEqual(st, 202, body)
+        self.assertEqual(_bridge.unread_inbox_count("den"), 1)
+        _server._APPROVALS.add(
+            self.alpha_a,
+            "req-e2e-dedup-t2",
+            {
+                "request_id": "req-e2e-dedup-t2",
+                "session_key": self.alpha_a,
+                "tool_name": "Bash",
+                "target_summary": "python -m pytest tests/test_den_lead.py",
+                "suggested_rule": "Bash(python -m pytest:*)",
+                "permission_tier": 2,
+                "human_only": False,
+                "protected_blocked": False,
+                "is_safety_check": False,
+                "project_id": self.proj_a["id"],
+            },
+            {"_worker_id": "w-e2e-dedup", "_project_id": self.proj_a["id"], "_permission_tier": 2},
+        )
+
+        self._goto()
+        card = self.page.locator("#denLeadCard")
+        # The card first renders before sessions load; wait for the live-thread
+        # pass (fetchSessions re-renders the card) before asserting on it.
+        self.page.wait_for_function(
+            "() => { const c = document.getElementById('denLeadCard');"
+            " return c && c.classList.contains('has-live-thread'); }",
+            timeout=10000,
+        )
+
+        # 1. The live thread renders as the standard session card in the slot.
+        jump = self.page.locator("#denLeadCardJumpBtn")
+        jump.wait_for(state="visible", timeout=10000)
+        self.assertEqual(jump.get_attribute("data-id"), self.den_tid)
+        self.assertTrue(jump.evaluate("el => el.classList.contains('session-item')"))
+        self.assertTrue(jump.evaluate("el => el.classList.contains('den-lead-session-item')"))
+
+        # 2. The gold crown replaces the generic Alpha pill on the card row.
+        #    (.den-lead-crown renders uppercase via CSS, so compare case-insensitively.)
+        crown = jump.locator(".den-lead-crown.den-lead-role-badge")
+        self.assertEqual(crown.count(), 1)
+        self.assertIn("den lead", crown.inner_text().lower())
+        self.assertEqual(jump.locator(".role-alpha").count(), 0)
+
+        # 3. Unread #den badge, approvals pill and settings gear all survive.
+        inbox = card.locator(".den-lead-inbox-badge")
+        self.assertEqual(inbox.count(), 1)
+        self.assertIn("#den 1", inbox.inner_text())
+        pill = self.page.locator("#denApprovalsPillBtn")
+        pill.wait_for(state="visible", timeout=10000)
+        self.assertIn("Approvals (1)", pill.inner_text())
+        gear = card.locator('[data-den-lead-action="settings"]')
+        self.assertEqual(gear.count(), 1)
+        self.assertTrue(gear.is_visible())
+
+        # 4. The child Pup subtree renders inside the card and toggles cleanly.
+        pup_sel = ".session-item[data-id=%s]" % json.dumps(self.den_pup_tid)
+        child_box = card.locator(".tree-children.tier-guide-den-lead")
+        self.assertEqual(child_box.count(), 1)
+        pup = child_box.locator(pup_sel)
+        self.assertEqual(pup.count(), 1)
+        self.assertTrue(pup.is_visible())
+        self.assertIn("Den Scout Pup", pup.inner_text())
+        tog = card.locator(".tree-toggle")
+        self.assertEqual(tog.count(), 1)
+        tog.click()
+        child_box.wait_for(state="detached", timeout=5000)
+        tog = card.locator(".tree-toggle")
+        self.assertEqual(tog.count(), 1)
+        tog.click()
+        child_box = card.locator(".tree-children.tier-guide-den-lead")
+        child_box.wait_for(state="attached", timeout=5000)
+        self.assertEqual(child_box.locator(pup_sel).count(), 1)
+
+        # 5. Dedup: the Den Lead row and its Pup are gone from #sessionList while
+        #    the unrelated Beta stays visible.
+        self._wait_sidebar_count(self.other_tid, 1)
+        self.assertEqual(self.page.locator(self._sidebar_item_sel(self.den_tid)).count(), 0)
+        self.assertEqual(self.page.locator(self._sidebar_item_sel(self.den_pup_tid)).count(), 0)
+        self.assertEqual(self.page.locator(self._sidebar_item_sel(self.other_tid)).count(), 1)
+
+        # 6. Pinning the seat server-side must not resurrect it in the sidebar.
+        enc_den = self.den_tid.replace(":", "%3A")
+        st, body = self._req("POST", "/api/sessions/%s/pin" % enc_den, {"pinned": True})
+        self.assertEqual(st, 200, body)
+        self._goto()
+        self.page.wait_for_function(
+            "() => { const c = document.getElementById('denLeadCard');"
+            " return c && c.classList.contains('has-live-thread'); }",
+            timeout=10000,
+        )
+        self._wait_sidebar_count(self.other_tid, 1)
+        self.assertEqual(self.page.locator(self._sidebar_item_sel(self.den_tid)).count(), 0)
+        self.assertEqual(self.page.locator(self._sidebar_item_sel(self.den_pup_tid)).count(), 0)
+
+        # 7. Sidebar search keeps the row visible; clearing it dedups again.
+        search = self.page.locator("#searchInput")
+        search.fill("Sara")
+        self._wait_sidebar_count(self.den_tid, 1)
+        search.fill("")
+        self._wait_sidebar_count(self.other_tid, 1)
+        self.assertEqual(self.page.locator(self._sidebar_item_sel(self.den_tid)).count(), 0)
+
+        # 8. Archiving the seat flips the card to the offline fallback, and the
+        #    Archived view keeps the thread visible.
+        st, body = self._req("POST", "/api/sessions/%s/archive" % enc_den, {"archived": True})
+        self.assertEqual(st, 200, body)
+        self._goto()
+        self.page.wait_for_function(
+            "() => { const c = document.getElementById('denLeadCard');"
+            " return c && c.classList.contains('is-offline-fallback'); }",
+            timeout=10000,
+        )
+        self.assertNotIn("has-live-thread", card.get_attribute("class") or "")
+        self.page.click("#archiveFilterBtn")
+        self._wait_sidebar_count(self.den_tid, 1)
+
+        # 9. Unassigning Den Lead + clearing approvals -> the classic Unassigned card.
+        _projects.update_den_lead({"alpha_handle": None, "thread_id": None})
+        with _server._APPROVALS._lock:
+            _server._APPROVALS._by_session.clear()
+            _server._APPROVALS._in_flight.clear()
+        self._goto()
+        self.page.wait_for_function(
+            "() => (document.getElementById('denLeadCard')?.textContent || '').includes('Unassigned')",
+            timeout=10000,
+        )
+
+        # 10. No unexpected page errors across the whole run.
         self.assertEqual(self.console_errors, [], f"Unexpected page errors: {self.console_errors}")
 
 

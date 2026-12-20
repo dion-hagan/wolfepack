@@ -8102,16 +8102,129 @@ table.pack-analytics-table th.pack-sortable-th.sort-active { color: var(--text);
   .proj-drawer { width: 100vw; }
 }
 /* Level 4: Den Lead (Meta-Alpha) pinned card, rail approvals badge & settings */
+/* --- Den Lead Pinned Card & Dedup Polish (wp-nf3) --- */
+/* Dark-mode gold tokens: Den Lead card shell, crown badge, live row & approvals pill */
+:root {
+  --den-lead-gold: #e8b84b;
+  --den-lead-gold-soft: rgba(232, 184, 75, 0.11);
+  --den-lead-gold-hover: rgba(232, 184, 75, 0.16);
+  --den-lead-gold-border: rgba(232, 184, 75, 0.34);
+  --den-lead-gold-guide: rgba(232, 184, 75, 0.42);
+  --den-lead-crown-text: #fde6a4;
+  --den-lead-crown-bg: linear-gradient(135deg, rgba(232, 184, 75, 0.24), rgba(217, 148, 56, 0.18));
+  --den-lead-crown-border: rgba(242, 200, 102, 0.52);
+  --den-lead-card-bg: rgba(232, 184, 75, 0.065);
+  --den-lead-approvals-bg: rgba(245, 158, 11, 0.16);
+  --den-lead-approvals-border: rgba(245, 158, 11, 0.55);
+  --den-lead-approvals-text: #fcd34d;
+}
+
+/* Light-mode counterparts (warm-stone palette, harmonized with the wp-m74 chrome) */
+:root[data-theme="light"],
+body.theme-light,
+body.light {
+  --den-lead-gold: #b88314;
+  --den-lead-gold-soft: rgba(184, 131, 20, 0.08);
+  --den-lead-gold-hover: rgba(184, 131, 20, 0.13);
+  --den-lead-gold-border: rgba(184, 131, 20, 0.34);
+  --den-lead-gold-guide: rgba(184, 131, 20, 0.40);
+  --den-lead-crown-text: #7c5106;
+  --den-lead-crown-bg: linear-gradient(135deg, rgba(217, 161, 38, 0.20), rgba(184, 131, 20, 0.13));
+  --den-lead-crown-border: rgba(184, 131, 20, 0.46);
+  --den-lead-card-bg: rgba(184, 131, 20, 0.055);
+  --den-lead-approvals-bg: rgba(217, 119, 6, 0.12);
+  --den-lead-approvals-border: rgba(180, 83, 9, 0.42);
+  --den-lead-approvals-text: #92400e;
+}
+
+/* Card shell: gold hairline + 3px gold left accent */
 .den-lead-card {
   margin: 6px 10px 4px;
   padding: 9px 11px;
   border-radius: 12px;
-  border: 1px solid rgba(232, 156, 82, 0.34);
-  background: linear-gradient(135deg, rgba(232, 156, 82, 0.13), rgba(232, 122, 144, 0.08));
+  border: 1px solid var(--den-lead-gold-border);
+  border-left: 3px solid var(--den-lead-gold);
+  background: var(--den-lead-card-bg);
   display: flex;
   flex-direction: column;
   gap: 6px;
 }
+/* Live-thread variant: the standard session card + child subtree render inside */
+.den-lead-card.has-live-thread {
+  margin: 6px 8px 4px;
+  padding: 5px 6px 6px;
+  border-radius: 11px;
+  gap: 4px;
+}
+/* Head row: standard session button + compact settings gear */
+.den-lead-live-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 3px;
+  min-width: 0;
+}
+.den-lead-live-head > .session-row-wrap { flex: 1; min-width: 0; }
+.den-lead-live-head > .session-row-wrap > .tree-spacer { display: none; }
+/* Standard session-item overrides for the pinned Den Lead row.
+   Anchored on .den-lead-card so they cleanly beat the .session-item.tier-* rules. */
+.den-lead-card .session-item.den-lead-session-item {
+  background: transparent;
+  box-shadow: none;
+  padding: 6px 7px;
+}
+.den-lead-card .session-item.den-lead-session-item:hover { background: var(--den-lead-gold-soft); }
+.den-lead-card .session-item.den-lead-session-item.active {
+  background: var(--elevated);
+  border-color: var(--den-lead-gold-border);
+  box-shadow: inset 2.5px 0 0 var(--den-lead-gold);
+}
+/* Compact settings gear beside the live session row */
+.den-lead-gear-btn {
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  padding: 0;
+  margin-top: 3px;
+}
+.den-lead-gear-btn:hover {
+  background: var(--den-lead-gold-soft);
+  border-color: var(--den-lead-gold-border);
+  color: var(--text);
+}
+/* Den Lead subtree guide inside the pinned card */
+.tree-children.tier-guide-den-lead {
+  border-left-color: var(--den-lead-gold-guide);
+  margin-left: 9px;
+  padding-left: 8px;
+  margin-bottom: 0;
+}
+/* Light-mode parity (all three theme prefixes) */
+:root[data-theme="light"] .den-lead-card,
+body.theme-light .den-lead-card,
+body.light .den-lead-card {
+  background: linear-gradient(var(--den-lead-card-bg), var(--den-lead-card-bg)), var(--zone-controls);
+}
+:root[data-theme="light"] .den-lead-card .session-item.den-lead-session-item:hover,
+body.theme-light .den-lead-card .session-item.den-lead-session-item:hover,
+body.light .den-lead-card .session-item.den-lead-session-item:hover { background: var(--den-lead-gold-hover); }
+:root[data-theme="light"] .den-lead-card .session-item.den-lead-session-item.active,
+body.theme-light .den-lead-card .session-item.den-lead-session-item.active,
+body.light .den-lead-card .session-item.den-lead-session-item.active {
+  background: #ffffff;
+  border-color: var(--den-lead-gold-border);
+}
+:root[data-theme="light"] .den-lead-jump:hover .den-lead-name,
+body.theme-light .den-lead-jump:hover .den-lead-name,
+body.light .den-lead-jump:hover .den-lead-name { color: var(--den-lead-crown-text); }
 .den-lead-card-top {
   display: flex;
   align-items: center;
@@ -8149,11 +8262,19 @@ table.pack-analytics-table th.pack-sortable-th.sort-active { color: var(--text);
   text-transform: uppercase;
   padding: 1px 6px;
   border-radius: 999px;
-  color: #ffe3b8;
-  background: linear-gradient(135deg, rgba(232, 156, 82, 0.34), rgba(232, 122, 144, 0.28));
-  border: 1px solid rgba(246, 196, 138, 0.45);
+  color: var(--den-lead-crown-text);
+  background: var(--den-lead-crown-bg);
+  border: 1px solid var(--den-lead-crown-border);
   flex-shrink: 0;
 }
+/* The crown as a .session-row-2 role pill: same vertical rhythm as .role-tag */
+.session-row-2 .den-lead-role-badge {
+  font-size: 10px;
+  padding: 0 6px;
+  border-radius: 6px;
+  line-height: 1.55;
+}
+.session-row-2 .den-lead-inbox-badge { flex-shrink: 0; }
 .den-lead-name {
   font-size: 12.5px;
   font-weight: 600;
@@ -8184,9 +8305,9 @@ table.pack-analytics-table th.pack-sortable-th.sort-active { color: var(--text);
   font-weight: 600;
   padding: 2px 8px;
   border-radius: 999px;
-  border: 1px solid rgba(245, 158, 11, 0.55);
-  background: rgba(245, 158, 11, 0.16);
-  color: #fcd34d;
+  border: 1px solid var(--den-lead-approvals-border);
+  background: var(--den-lead-approvals-bg);
+  color: var(--den-lead-approvals-text);
   cursor: pointer;
   font-family: inherit;
 }
@@ -8204,6 +8325,7 @@ table.pack-analytics-table th.pack-sortable-th.sort-active { color: var(--text);
 @media (max-width: 720px) {
   .den-lead-settings-grid { grid-template-columns: 1fr; }
 }
+/* --- End Den Lead Pinned Card & Dedup Polish (wp-nf3) --- */
 /* Queue #6: Sidebar reconnect / retry resilience banner */
 .sidebar-reconnect-banner {
   margin: 6px 10px 2px;
@@ -20820,7 +20942,7 @@ body.light mark.chat-search-hit.is-current {
 
   function normalizeRole(role) {
     const r = String(role || "").toLowerCase();
-    if (r === "alpha" || r === "wolfe" || r === "orchestrator") return "alpha";
+    if (r === "alpha" || r === "wolfe" || r === "orchestrator" || r === "den_lead" || r === "lead") return "alpha";
     if (r === "beta" || r === "manager") return "beta";
     if (r === "reviewer") return "reviewer";
     if (r === "pup" || r === "worker") return "pup";
@@ -21373,9 +21495,11 @@ body.light mark.chat-search-hit.is-current {
     return { cls: "pr-open", text: "#" + pr.number + " Open", title: "Open PR #" + pr.number + ": " + (pr.title || "") };
   }
 
-  function buildSessionButton(s, hasKids, isCollapsed, kidCount) {
+  function buildSessionButton(s, hasKids, isCollapsed, kidCount, opts) {
+    const o = opts || {};
     const row = document.createElement("div");
     row.className = "session-row-wrap";
+    if (o.isDenLead) row.classList.add("den-lead-session-row");
 
     if (hasKids) {
       const tog = document.createElement("button");
@@ -21388,6 +21512,8 @@ body.light mark.chat-search-hit.is-current {
         if (state.collapsedNodes.has(s.id)) state.collapsedNodes.delete(s.id);
         else state.collapsedNodes.add(s.id);
         renderSidebar();
+        // wp-nf3: keep the pinned Den Lead card's subtree in sync with the toggle.
+        if (o.inDenLeadTree && window._renderDenLeadCard) window._renderDenLeadCard();
       });
       row.appendChild(tog);
     } else {
@@ -21405,6 +21531,10 @@ body.light mark.chat-search-hit.is-current {
     btn.className = "session-item tier-" + tierNorm + (s.id === state.activeId && state.view === "threads" ? " active" : "") + (isLoadingRow ? " is-loading" : "");
     btn.dataset.id = s.id;
     btn.dataset.tier = tierNorm;
+    if (o.isDenLead) {
+      btn.classList.add("den-lead-session-item");
+      if (o.jumpBtnId) btn.id = o.jumpBtnId;
+    }
 
     const fam = badgeFamily(s.resolved_model || s.model);
     let title = displayTitleFor(s);
@@ -21432,6 +21562,14 @@ body.light mark.chat-search-hit.is-current {
       const suffix = " · " + sProj.name;
       title = alphaBaseName.endsWith(suffix) ? alphaBaseName.slice(0, -suffix.length) : alphaBaseName;
     }
+    // wp-nf3: on the Den Lead card row, prefix the persona name when the
+    // thread title does not already carry it (custom titles always win).
+    if (o.isDenLead && !state.customTitles[s.id] && o.denLead && o.denLead.alpha && o.denLead.alpha.name) {
+      const dlName = String(o.denLead.alpha.name).trim();
+      if (dlName && !title.toLowerCase().includes(dlName.toLowerCase())) {
+        title = (title && title !== s.id) ? (dlName + " · " + title) : dlName;
+      }
+    }
     const st = s.stats || {};
     const cMode = sessionCostMode(s);
     let costBit = "";
@@ -21457,7 +21595,16 @@ body.light mark.chat-search-hit.is-current {
     const prHtml = (prInfo && tagVisible("pr"))
       ? '<a class="pr-pill ' + prInfo.cls + '" href="' + esc(s.pr.url || "#") + '" target="_blank" rel="noopener noreferrer" title="' + esc(prInfo.title) + '">' + esc(prInfo.text) + '</a>'
       : '';
-    const roleHtml = tagVisible("role") ? roleBadgeHtml(s.role) : '';
+    let roleHtml = tagVisible("role") ? roleBadgeHtml(s.role) : '';
+    // wp-nf3: the pinned Den Lead row always carries the gold crown badge,
+    // in place of the generic Alpha pill.
+    if (o.isDenLead) {
+      roleHtml = '<span class="role-tag den-lead-crown den-lead-role-badge" title="Den Lead (Meta-Alpha)">&#9813; Den Lead</span>';
+    }
+    const denLeadUnread = Number(o.denLeadUnread || 0);
+    const denInboxHtml = (o.isDenLead && denLeadUnread > 0)
+      ? '<span class="ctx-pill-badge inbox den-lead-inbox-badge" title="' + esc(String(denLeadUnread)) + ' unread #den bridge memo(s)">#den ' + esc(String(denLeadUnread)) + '</span>'
+      : "";
     const modelHtml = tagVisible("model")
       ? '<span class="badge badge-' + fam + '" title="' + esc(modelTooltip(s)) + '">' + esc(displayModelLabel(s)) + '</span>'
       : '';
@@ -21501,13 +21648,14 @@ body.light mark.chat-search-hit.is-current {
       previewHtml +
       '<div class="session-row-2">' +
         roleHtml +
+        denInboxHtml +
         modelHtml +
         billingHtml +
         mismatchHtml +
         prHtml +
         costHtml +
         archivedParentHtml +
-        '<span class="session-time">' + esc(relTime(s.updated_at)) + '</span>' +
+        '<span class="session-time" title="' + esc(formatDenLeadLocalTimestamp(s.updated_at)) + '">' + esc(relTime(s.updated_at)) + '</span>' +
       '</div>';
 
     const pendingApprovalCount = Number(
@@ -21546,6 +21694,9 @@ body.light mark.chat-search-hit.is-current {
         return;
       }
       closeRowMenu();
+      // wp-nf3: clicking the Den Lead card row focuses the seat without
+      // jumping into a project view.
+      if (o.isDenLead) state.activeProjectId = null;
       selectSession(s.id);
     });
     row.appendChild(btn);
@@ -21797,6 +21948,9 @@ body.light mark.chat-search-hit.is-current {
         }
       }
       const archCouncilsRendered = appendCouncilsSection(frag, true);
+      // wp-nf3: the Archived view keeps the Den Lead thread visible (no dedup);
+      // keep the pinned card in sync anyway.
+      if (window._renderDenLeadCard) window._renderDenLeadCard();
       if (!archivedRows.length && !archCouncilsRendered) {
         el.sessionList.innerHTML = '<div style="padding:24px 12px;text-align:center;color:var(--dim);font-size:12.5px">No archived threads or councils</div>';
         return;
@@ -21810,6 +21964,9 @@ body.light mark.chat-search-hit.is-current {
         if (!q && isThreadArchived(s)) return false;
         return matchesControls(s);
       });
+      // wp-nf3: sidebar search/filter keeps the Den Lead thread visible (no
+      // dedup); keep the pinned card in sync anyway.
+      if (window._renderDenLeadCard) window._renderDenLeadCard();
       if (!filtered.length) {
         el.sessionList.innerHTML = '<div style="padding:24px 12px;text-align:center;color:var(--dim);font-size:12.5px">No matching threads</div>';
         return;
@@ -21850,20 +22007,48 @@ body.light mark.chat-search-hit.is-current {
       el.sessionList.innerHTML = activeProj
         ? '<div style="padding:24px 12px;text-align:center;color:var(--dim);font-size:12.5px">No threads or councils assigned to <strong>' + esc(activeProj.name) + '</strong> yet.<br><span style="font-size:11px">Assign via thread ⋯ menu or launch + New above.</span></div>'
         : '<div style="padding:24px 12px;text-align:center;color:var(--dim);font-size:12.5px">No active threads (check Archived)</div>';
+      if (window._renderDenLeadCard) window._renderDenLeadCard();
       return;
+    }
+
+    // wp-nf3: when the pinned Den Lead card is showing the live thread in All
+    // Projects view, dedupe it (id + alias_ids, plus its displayed non-pinned
+    // child subtree) out of Pinned / All Threads so it is not rendered twice.
+    const denLeadCardEl = document.getElementById("denLeadCard");
+    const liveDenLead = (!activeProj && typeof findLiveDenLeadSession === "function")
+      ? findLiveDenLeadSession(state.denLead || null)
+      : null;
+    const denLeadMatchIds = liveDenLead ? collectDenLeadMatchIds(state.denLead || null, liveDenLead) : new Set();
+    const dedupDenLead = shouldDeduplicateDenLeadInSidebar({
+      activeProjectId: activeProj ? activeProj.id : null,
+      showArchived: state.showArchived,
+      hasFilter: hasFilter,
+      cardDisplayed: Boolean(denLeadCardEl && liveDenLead),
+      matchIds: denLeadMatchIds,
+    });
+    let sidebarSessions = visibleSessions;
+    if (dedupDenLead) {
+      const dlSubtree = collectDenLeadSubtree(liveDenLead, visibleSessions, denLeadMatchIds, {
+        isArchivedFn: isThreadArchived,
+        isPinnedFn: isThreadPinned,
+        maxDepth: 4,
+      });
+      sidebarSessions = visibleSessions.filter(function (s) {
+        return !sessionMatchesDenLeadIds(s, dlSubtree.subtreeIdSet);
+      });
     }
 
     const byId = new Map();
     const childrenMap = new Map();
-    for (const s of visibleSessions) {
+    for (const s of sidebarSessions) {
       byId.set(s.id, s);
       childrenMap.set(s.id, []);
     }
-    const pinnedList = activeProj ? [] : visibleSessions.filter(function (s) { return isThreadPinned(s); });
+    const pinnedList = activeProj ? [] : sidebarSessions.filter(function (s) { return isThreadPinned(s); });
     const pinnedSet = new Set(pinnedList.map(function (s) { return s.id; }));
 
     const roots = [];
-    for (const s of visibleSessions) {
+    for (const s of sidebarSessions) {
       if (pinnedSet.has(s.id)) continue;
       if (s.parent_id && byId.has(s.parent_id)) {
         childrenMap.get(s.parent_id).push(s);
@@ -27050,6 +27235,7 @@ body.light mark.chat-search-hit.is-current {
       state.denLead = data.den_lead;
       if (window._renderDenLeadCard) window._renderDenLeadCard();
       if (window._renderDenLeadSettings) window._renderDenLeadSettings(false);
+      renderSidebar();
     }
     if (Array.isArray(data.pinned_ids) || Array.isArray(data.archived_ids)) {
       applyServerThreadPrefs(data);
@@ -30497,6 +30683,7 @@ body.light mark.chat-search-hit.is-current {
         state.denLead = data.den_lead;
         renderDenLeadCard();
         renderDenLeadSettings(false);
+        renderSidebar();
       }
     } catch (_) {}
   }
@@ -30516,13 +30703,206 @@ body.light mark.chat-search-hit.is-current {
     } catch (_) {}
   }
 
+  // --- Den Lead Deduplication Helpers (wp-nf3) ---
+  // DOM-free pure functions shared by renderSidebar() and renderDenLeadCard().
+  // Wrapped in markers so a Node harness can extract and run them verbatim.
+
+  // Local-timezone timestamp for the sidebar row tooltip. The browser's own
+  // locale and timezone decide the rendering; no zone is ever hardcoded.
+  // Component options are used (dateStyle/timeStyle cannot be combined with
+  // timeZoneName) and the formatter is cached once for hot-path sidebar renders.
+  let _denLeadLocalTsFormatter = null;
+  function formatDenLeadLocalTimestamp(iso) {
+    if (iso == null || iso === "") return "";
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return "";
+    try {
+      if (!_denLeadLocalTsFormatter) {
+        _denLeadLocalTsFormatter = new Intl.DateTimeFormat(undefined, {
+          year: "numeric",
+          month: "short",
+          day: "numeric",
+          hour: "2-digit",
+          minute: "2-digit",
+          timeZoneName: "short",
+        });
+      }
+      return _denLeadLocalTsFormatter.format(d);
+    } catch (_) {
+      try {
+        return new Intl.DateTimeFormat(undefined, {
+          hour: "2-digit",
+          minute: "2-digit",
+          timeZoneName: "short",
+        }).format(d);
+      } catch (__) {
+        return "";
+      }
+    }
+  }
+
+  // Every identifier that refers to the live Den Lead session: the configured
+  // thread id, the session's own id, and every alias id.
+  function collectDenLeadMatchIds(denLead, liveSession) {
+    const ids = new Set();
+    const add = function (v) {
+      const t = String(v == null ? "" : v).trim();
+      if (t) ids.add(t);
+    };
+    if (denLead) add(denLead.thread_id);
+    if (liveSession) {
+      add(liveSession.id);
+      if (Array.isArray(liveSession.alias_ids)) {
+        for (const a of liveSession.alias_ids) add(a);
+      }
+    }
+    return ids;
+  }
+
+  // True when the session's id or any of its alias ids is one of the Den Lead
+  // match ids.
+  function sessionMatchesDenLeadIds(session, matchIds) {
+    if (!session || !matchIds || matchIds.size === 0) return false;
+    const sid = String(session.id || "").trim();
+    if (sid && matchIds.has(sid)) return true;
+    if (Array.isArray(session.alias_ids)) {
+      for (const a of session.alias_ids) {
+        const t = String(a || "").trim();
+        if (t && matchIds.has(t)) return true;
+      }
+    }
+    return false;
+  }
+
+  // The live (non-archived) session bound to the Den Lead thread, or null.
+  function findLiveDenLeadSessionFromList(sessions, denLead, isArchivedFn) {
+    if (!Array.isArray(sessions) || !denLead) return null;
+    const tid = String(denLead.thread_id || "").trim();
+    if (!tid) return null;
+    const match = sessions.find(function (s) {
+      if (!s) return false;
+      if (String(s.id || "").trim() === tid) return true;
+      return Array.isArray(s.alias_ids) && s.alias_ids.some(function (a) {
+        return String(a || "").trim() === tid;
+      });
+    });
+    if (!match) return null;
+    if (Boolean(match.archived)) return null;
+    if (typeof isArchivedFn === "function" && isArchivedFn(match)) return null;
+    return match;
+  }
+
+  // The Den Lead session's displayed child subtree: non-archived, non-pinned
+  // descendants up to maxDepth levels, cycle-safe. childrenMap maps each
+  // collected parent's canonical id to its children; directKids are the root's
+  // own children; subtreeIdSet holds every id/alias of the root and all
+  // collected descendants (plus matchIds) so callers can filter a list cleanly.
+  function collectDenLeadSubtree(rootSession, sessions, matchIds, opts) {
+    const o = opts || {};
+    const isArchivedFn = typeof o.isArchivedFn === "function" ? o.isArchivedFn : null;
+    const isPinnedFn = typeof o.isPinnedFn === "function" ? o.isPinnedFn : null;
+    const maxDepth = Number.isInteger(o.maxDepth) && o.maxDepth > 0 ? o.maxDepth : 4;
+    const childrenMap = new Map();
+    const subtreeIdSet = new Set();
+    const seedIds = function (node) {
+      if (!node) return;
+      const nid = String(node.id || "").trim();
+      if (nid) subtreeIdSet.add(nid);
+      if (Array.isArray(node.alias_ids)) {
+        for (const a of node.alias_ids) {
+          const t = String(a || "").trim();
+          if (t) subtreeIdSet.add(t);
+        }
+      }
+    };
+    if (matchIds) {
+      for (const m of matchIds) {
+        const t = String(m || "").trim();
+        if (t) subtreeIdSet.add(t);
+      }
+    }
+    seedIds(rootSession);
+    if (!rootSession || !Array.isArray(sessions)) {
+      return { childrenMap: childrenMap, subtreeIdSet: subtreeIdSet, directKids: [] };
+    }
+    const rootId = String(rootSession.id || "").trim();
+    const visited = new Set();
+    let frontier = [rootSession];
+    for (let depth = 1; depth <= maxDepth && frontier.length; depth++) {
+      const parentIds = new Set();
+      if (depth === 1 && matchIds) {
+        for (const m of matchIds) {
+          const t = String(m || "").trim();
+          if (t) parentIds.add(t);
+        }
+      }
+      for (const p of frontier) {
+        const pid = String(p.id || "").trim();
+        if (pid) parentIds.add(pid);
+        if (Array.isArray(p.alias_ids)) {
+          for (const a of p.alias_ids) {
+            const t = String(a || "").trim();
+            if (t) parentIds.add(t);
+          }
+        }
+      }
+      const nextFrontier = [];
+      for (const s of sessions) {
+        if (!s) continue;
+        const sid = String(s.id || "").trim();
+        if (!sid || sid === rootId || visited.has(sid)) continue;
+        const parentId = String(s.parent_id || "").trim();
+        if (!parentId || !parentIds.has(parentId)) continue;
+        if (isArchivedFn && isArchivedFn(s)) continue;
+        if (Boolean(s.archived)) continue;
+        if (isPinnedFn && isPinnedFn(s)) continue;
+        let canonical = "";
+        for (const p of frontier) {
+          if (String(p.id || "").trim() === parentId) { canonical = String(p.id || "").trim(); break; }
+          if (Array.isArray(p.alias_ids) && p.alias_ids.some(function (a) {
+            return String(a || "").trim() === parentId;
+          })) {
+            canonical = String(p.id || "").trim();
+            break;
+          }
+        }
+        if (!canonical && depth === 1 && matchIds && matchIds.has(parentId)) {
+          canonical = rootId;
+        }
+        if (!canonical) continue;
+        visited.add(sid);
+        seedIds(s);
+        if (!childrenMap.has(canonical)) childrenMap.set(canonical, []);
+        childrenMap.get(canonical).push(s);
+        nextFrontier.push(s);
+      }
+      frontier = nextFrontier;
+    }
+    return {
+      childrenMap: childrenMap,
+      subtreeIdSet: subtreeIdSet,
+      directKids: childrenMap.get(rootId) || [],
+    };
+  }
+
+  // The sidebar dedupes the Den Lead thread only in All Projects view, with no
+  // Archived/filter mode active, while the card actually shows the live thread
+  // and there are ids to match on.
+  function shouldDeduplicateDenLeadInSidebar(opts) {
+    const o = opts || {};
+    return Boolean(
+      !o.activeProjectId &&
+      !o.showArchived &&
+      !o.hasFilter &&
+      o.cardDisplayed &&
+      o.matchIds &&
+      o.matchIds.size > 0
+    );
+  }
+  // --- End Den Lead Deduplication Helpers (wp-nf3) ---
+
   function findLiveDenLeadSession(dl) {
-    if (!dl || !dl.thread_id) return null;
-    const tid = String(dl.thread_id).trim();
-    return (state.sessions || []).find(function (s) {
-      if (s.id === tid) return true;
-      return Array.isArray(s.alias_ids) && s.alias_ids.includes(tid);
-    }) || null;
+    return findLiveDenLeadSessionFromList(state.sessions || [], dl, isThreadArchived);
   }
 
   function renderDenLeadCard() {
@@ -30530,11 +30910,113 @@ body.light mark.chat-search-hit.is-current {
     if (!card) return;
     if (state.activeProjectId) {
       card.style.display = "none";
+      card.classList.remove("has-live-thread");
+      card.classList.remove("is-offline-fallback");
       return;
     }
     const dl = state.denLead || null;
     const appCount = Array.isArray(state.globalApprovals) ? state.globalApprovals.length : 0;
     const hasConfigured = Boolean(dl && (dl.alpha_handle || dl.thread_id));
+    const unreadDen = Number((dl && dl.unread_inbox_count) || 0);
+    const liveSess = findLiveDenLeadSession(dl);
+    if (liveSess) {
+      // wp-nf3: a live Den Lead thread renders as the standard session card
+      // (gold crown badge) plus its displayed child subtree; renderSidebar()
+      // dedupes the same ids out of Pinned / All Threads.
+      card.style.display = "flex";
+      card.classList.add("has-live-thread");
+      card.classList.remove("is-offline-fallback");
+      const packVisible = (state.sessions || []).filter(function (s) {
+        return !isThreadArchived(s) && matchesPackIsolation(s);
+      });
+      const matchIds = collectDenLeadMatchIds(dl, liveSess);
+      const subtree = collectDenLeadSubtree(liveSess, packVisible, matchIds, {
+        isArchivedFn: isThreadArchived,
+        isPinnedFn: isThreadPinned,
+        maxDepth: 4,
+      });
+      const roleOrder = { alpha: 0, beta: 1, reviewer: 2, pup: 3 };
+      const latestSubtreeTs = function (node) {
+        let best = sessionTs(node);
+        for (const c of subtree.childrenMap.get(node.id) || []) {
+          const ct = latestSubtreeTs(c);
+          if (ct > best) best = ct;
+        }
+        return best;
+      };
+      const sortDenLeadKids = function (kids) {
+        kids.sort(function (a, b) {
+          const ra = roleOrder[normalizeRole(a.role)] ?? 3;
+          const rb = roleOrder[normalizeRole(b.role)] ?? 3;
+          if (ra !== rb) return ra - rb;
+          return latestSubtreeTs(b) - latestSubtreeTs(a);
+        });
+        return kids;
+      };
+      const directKids = sortDenLeadKids(subtree.directKids);
+      const hasKids = directKids.length > 0;
+      const isCollapsed = state.collapsedNodes.has(liveSess.id);
+      const frag = document.createDocumentFragment();
+      const head = document.createElement("div");
+      head.className = "den-lead-live-head";
+      head.appendChild(buildSessionButton(liveSess, hasKids, isCollapsed, directKids.length, {
+        isDenLead: true,
+        denLead: dl,
+        jumpBtnId: "denLeadCardJumpBtn",
+        denLeadUnread: unreadDen,
+        inDenLeadTree: true,
+      }));
+      const gear = document.createElement("button");
+      gear.type = "button";
+      gear.className = "den-lead-gear-btn";
+      gear.setAttribute("data-den-lead-action", "settings");
+      gear.title = "Configure Den Lead in Settings";
+      gear.setAttribute("aria-label", "Configure Den Lead");
+      gear.innerHTML = "&#9881;";
+      head.appendChild(gear);
+      frag.appendChild(head);
+      if (appCount > 0) {
+        const actions = document.createElement("div");
+        actions.className = "den-lead-actions";
+        const pill = document.createElement("button");
+        pill.className = "den-approvals-pill";
+        pill.id = "denApprovalsPillBtn";
+        pill.type = "button";
+        pill.setAttribute("data-den-lead-action", "approvals");
+        pill.textContent = "Approvals (" + appCount + ")";
+        actions.appendChild(pill);
+        frag.appendChild(actions);
+      }
+      if (hasKids && !isCollapsed) {
+        const childBox = document.createElement("div");
+        childBox.className = "tree-children tier-guide-den-lead";
+        childBox.dataset.parentTier = "den-lead";
+        const renderDenLeadChild = function (child, depth) {
+          const cKids = sortDenLeadKids(subtree.childrenMap.get(child.id) || []);
+          const cHasKids = cKids.length > 0;
+          const cCollapsed = state.collapsedNodes.has(child.id);
+          const wrap = document.createElement("div");
+          wrap.appendChild(buildSessionButton(child, cHasKids, cCollapsed, cKids.length, { inDenLeadTree: true }));
+          if (cHasKids && !cCollapsed && depth < 4) {
+            const nested = document.createElement("div");
+            const parentTier = normalizeSidebarTier(child.role);
+            nested.className = "tree-children tier-guide-" + parentTier;
+            nested.dataset.parentTier = parentTier;
+            for (const c of cKids) nested.appendChild(renderDenLeadChild(c, depth + 1));
+            wrap.appendChild(nested);
+          }
+          return wrap;
+        };
+        for (const c of directKids) childBox.appendChild(renderDenLeadChild(c, 1));
+        frag.appendChild(childBox);
+      }
+      card.replaceChildren(frag);
+      return;
+    }
+    // wp-nf3: no live thread (unconfigured, offline or archived seat) —
+    // fall back to the classic Den Lead card.
+    card.classList.remove("has-live-thread");
+    card.classList.add("is-offline-fallback");
     if (!hasConfigured && appCount === 0) {
       card.style.display = "flex";
       card.innerHTML =
@@ -30549,12 +31031,8 @@ body.light mark.chat-search-hit.is-current {
     const alpha = dl && dl.alpha ? dl.alpha : null;
     const alphaName = (alpha && alpha.name)
       || (dl && dl.alpha_handle ? "@" + dl.alpha_handle : "Den Lead");
-    const liveSess = findLiveDenLeadSession(dl);
-    const seatStatus = liveSess
-      ? (liveSess.status === "running" ? "running" : "idle")
-      : ((dl && dl.seat_status) || "offline");
+    const seatStatus = (dl && dl.seat_status) || "offline";
     const dotCls = seatStatus === "running" ? "running" : (seatStatus === "idle" ? "done" : "stopped");
-    const unreadDen = Number((dl && dl.unread_inbox_count) || 0);
     const approvalsPill = appCount > 0
       ? '<button class="den-approvals-pill" id="denApprovalsPillBtn" type="button" data-den-lead-action="approvals">Approvals (' + appCount + ')</button>'
       : "";
@@ -30691,6 +31169,7 @@ body.light mark.chat-search-hit.is-current {
       state.denLead = data.den_lead;
       renderDenLeadCard();
       renderDenLeadSettings(true);
+      renderSidebar();
       await fetchProjects();
       if (statusEl) statusEl.textContent = "Saved ✓";
     } catch (e) {
