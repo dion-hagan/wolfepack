@@ -10,6 +10,13 @@
 name: wolfepack-site
 region: nyc
 
+# Custom domain cutover (uncomment once verified on *.ondigitalocean.app and DNS is ready):
+# domains:
+#   - domain: wolfepack.dev
+#     type: PRIMARY
+#   - domain: www.wolfepack.dev
+#     type: ALIAS
+
 services:
   - name: wolfepack-web
     dockerfile_path: site/Dockerfile
@@ -32,6 +39,11 @@ services:
       - key: HOST
         scope: RUN_TIME
         value: "0.0.0.0"
+      # Canonical base URL for SEO/OG/sitemap.xml/robots.txt/feed.xml.
+      # Temporarily override to https://<app>.ondigitalocean.app before wolfepack.dev DNS cutover.
+      - key: SITE_BASE_URL
+        scope: RUN_TIME
+        value: "https://wolfepack.dev"
       - key: TRUST_PROXY_HEADERS
         scope: RUN_TIME
         value: "true"

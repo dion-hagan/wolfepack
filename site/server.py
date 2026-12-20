@@ -44,6 +44,7 @@ from typing import Any, Callable
 SITE_DIR = pathlib.Path(__file__).resolve().parent
 DEFAULT_DIST_DIR = SITE_DIR / "dist"
 DEFAULT_DB_PATH = pathlib.Path("./data/waitlist.db")
+DEFAULT_SITE_BASE_URL = "https://wolfepack.dev"
 
 MAX_WAITLIST_BODY_BYTES = 8 * 1024
 MAX_EMAIL_LEN = 254
@@ -63,12 +64,16 @@ COMPRESSIBLE_EXTS = frozenset({
     ".html", ".css", ".js", ".svg", ".json", ".txt", ".xml", ".csv",
 })
 
+BASE_URL_REWRITE_EXTS = frozenset({".html", ".xml", ".txt"})
+
 EXTRA_MIME_TYPES = {
     ".svg": "image/svg+xml; charset=utf-8",
     ".html": "text/html; charset=utf-8",
     ".css": "text/css; charset=utf-8",
     ".js": "application/javascript; charset=utf-8",
     ".json": "application/json; charset=utf-8",
+    ".xml": "application/xml; charset=utf-8",
+    ".txt": "text/plain; charset=utf-8",
     ".jpg": "image/jpeg",
     ".jpeg": "image/jpeg",
     ".png": "image/png",
@@ -76,6 +81,18 @@ EXTRA_MIME_TYPES = {
     ".ico": "image/x-icon",
     ".woff2": "font/woff2",
 }
+
+
+def normalize_base_url(raw: str | None) -> str:
+    """Normalize and validate an explicit `SITE_BASE_URL` override."""
+    cleaned = (raw or "").strip().rstrip("/")
+    if not cleaned:
+        return DEFAULT_SITE_BASE_URL
+    parsed = urllib.parse.urlsplit(cleaned)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValueError(f"Invalid SITE_BASE_URL: {raw!r}")
+    path = parsed.path.rstrip("/")
+    return f"{parsed.scheme}://{parsed.netloc}{path}"
 
 SECURITY_HEADERS = (
     ("X-Content-Type-Options", "nosniff"),
@@ -293,6 +310,7 @@ class SiteConfig:
     db_path: pathlib.Path
     host: str = "0.0.0.0"
     port: int = 8080
+    site_base_url: str = ""
     admin_token: str = ""
     webhook_url: str = ""
     rate_limit_max: int = 5
@@ -319,24 +337,38 @@ class WolfePackHTTPServer(ThreadingHTTPServer):
             max_requests=config.export_rate_limit_max,
             window_seconds=config.rate_limit_window_s,
         )
-        self.manifest_counts = self._load_manifest_counts()
+        manifest_counts, built_base = self._load_manifest_meta()
+        self.manifest_counts = manifest_counts
+        self.built_base_url = built_base
+        self.effective_base_url = (
+            normalize_base_url(config.site_base_url)
+            if config.site_base_url.strip()
+            else built_base
+        )
+        self._built_base_bytes = self.built_base_url.encode("utf-8")
+        self._effective_base_bytes = self.effective_base_url.encode("utf-8")
         self._log_lock = threading.Lock()
         super().__init__(server_address, WolfePackRequestHandler)
 
-    def _load_manifest_counts(self) -> dict[str, int]:
+    def _load_manifest_meta(self) -> tuple[dict[str, int], str]:
         manifest_file = self.dist_root / "manifest.json"
+        default_counts = {"posts": 0, "docs": 0, "assets": 0}
         if not manifest_file.is_file():
-            return {"posts": 0, "docs": 0, "assets": 0}
+            return default_counts, DEFAULT_SITE_BASE_URL
         try:
             data = json.loads(manifest_file.read_text(encoding="utf-8"))
             counts = data.get("counts", {})
-            return {
-                "posts": int(counts.get("posts", 0)),
-                "docs": int(counts.get("docs", 0)),
-                "assets": int(counts.get("assets", 0)),
-            }
+            raw_base = data.get("base_url") or DEFAULT_SITE_BASE_URL
+            return (
+                {
+                    "posts": int(counts.get("posts", 0)),
+                    "docs": int(counts.get("docs", 0)),
+                    "assets": int(counts.get("assets", 0)),
+                },
+                normalize_base_url(str(raw_base)),
+            )
         except (OSError, ValueError, TypeError):
-            return {"posts": 0, "docs": 0, "assets": 0}
+            return default_counts, DEFAULT_SITE_BASE_URL
 
     def emit_structured_log(self, event_obj: dict[str, Any]) -> None:
         line = json.dumps(event_obj, ensure_ascii=False, separators=(",", ":"))
@@ -479,18 +511,28 @@ class WolfePackRequestHandler(BaseHTTPRequestHandler):
             return
 
         ext = target.suffix.lower()
-        content_type = EXTRA_MIME_TYPES.get(ext)
-        if not content_type:
-            guessed, _ = mimetypes.guess_type(str(target))
-            content_type = guessed or "application/octet-stream"
-
         rel = target.relative_to(self.server.dist_root).as_posix()
+        if rel == "blog/feed.xml":
+            content_type = "application/rss+xml; charset=utf-8"
+        else:
+            content_type = EXTRA_MIME_TYPES.get(ext)
+            if not content_type:
+                guessed, _ = mimetypes.guess_type(str(target))
+                content_type = guessed or "application/octet-stream"
+
         if rel.startswith(("assets/", "static/")):
             cache_control = "public, max-age=86400"
         else:
             cache_control = "public, max-age=300"
 
         data = target.read_bytes()
+        if (
+            ext in BASE_URL_REWRITE_EXTS
+            and self.server._effective_base_bytes != self.server._built_base_bytes
+        ):
+            data = data.replace(
+                self.server._built_base_bytes, self.server._effective_base_bytes
+            )
         self._send_bytes(
             HTTPStatus.OK,
             data,
@@ -510,6 +552,7 @@ class WolfePackRequestHandler(BaseHTTPRequestHandler):
             {
                 "ok": ok,
                 "service": "wolfepack-site",
+                "base_url": self.server.effective_base_url,
                 "db_ready": db_ok,
                 "dist_ready": dist_ok,
                 "posts": self.server.manifest_counts.get("posts", 0),
@@ -755,6 +798,7 @@ def create_server(
     db_path: pathlib.Path | None = None,
     host: str | None = None,
     port: int | None = None,
+    site_base_url: str | None = None,
     admin_token: str | None = None,
     webhook_url: str | None = None,
     rate_limit_max: int | None = None,
@@ -771,6 +815,9 @@ def create_server(
     )
     resolved_host = host if host is not None else os.environ.get("HOST", "0.0.0.0")
     resolved_port = port if port is not None else int(os.environ.get("PORT", "8080"))
+    resolved_base_url = (
+        site_base_url if site_base_url is not None else os.environ.get("SITE_BASE_URL", "")
+    )
     resolved_token = (
         admin_token if admin_token is not None else os.environ.get("WAITLIST_ADMIN_TOKEN", "")
     )
@@ -803,6 +850,7 @@ def create_server(
         db_path=resolved_db,
         host=resolved_host,
         port=resolved_port,
+        site_base_url=resolved_base_url,
         admin_token=resolved_token,
         webhook_url=resolved_webhook,
         rate_limit_max=resolved_rl_max,

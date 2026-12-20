@@ -5,8 +5,11 @@
 
 FROM python:3.13-slim AS builder
 
+ARG SITE_BASE_URL=https://wolfepack.dev
+
 ENV PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1
+    PYTHONUNBUFFERED=1 \
+    SITE_BASE_URL=${SITE_BASE_URL}
 
 WORKDIR /src
 
@@ -18,14 +21,18 @@ COPY site/server.py /src/site/server.py
 RUN python /src/site/build.py \
       --wiki-dir /src/docs/wiki \
       --static-dir /src/site/static \
-      --out-dir /src/site/dist
+      --out-dir /src/site/dist \
+      --base-url "${SITE_BASE_URL}"
 
 FROM python:3.13-slim AS runtime
+
+ARG SITE_BASE_URL=https://wolfepack.dev
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     HOST=0.0.0.0 \
     PORT=8080 \
+    SITE_BASE_URL=${SITE_BASE_URL} \
     SITE_DIST_DIR=/app/site/dist \
     WAITLIST_DB_PATH=/app/data/waitlist.db
 

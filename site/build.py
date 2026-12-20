@@ -7,7 +7,11 @@ Zero-dependency Python 3.13 compiler that transforms `docs/wiki/*.md` and
   - Complete `/blog` index + all 12 Engineering Blog posts (`/blog/<slug>`)
   - Complete `/docs` index + all 9 Wiki Architecture Docs (`/docs/<slug>`)
   - All 29 self-hosted assets copied to `/assets/<file>`
-  - `manifest.json` catalog consumed by `/` and downstream `/blog` & `/docs` readers
+  - Canonical SEO (`<link rel="canonical">`, OpenGraph, Twitter cards),
+    `/sitemap.xml`, `/robots.txt`, RSS `/blog/feed.xml`, and client-side
+    `/search-index.json` driven by `SITE_BASE_URL` (default `https://wolfepack.dev`)
+  - Sticky/collapsible Table of Contents, copyable code blocks, prev/next nav
+  - `manifest.json` catalog consumed by `/` and `site/server.py`
   - Strict sanitization + post-build verification: zero broken assets, zero broken
     internal links, and zero `github.com/dion-hagan` or `raw.githubusercontent.com`
     references anywhere in generated output.
@@ -18,13 +22,16 @@ from __future__ import annotations
 import argparse
 import html
 import json
+import os
 import pathlib
 import re
 import shutil
 import sys
 import unicodedata
+import urllib.parse
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
+from email.utils import format_datetime
 from typing import Any
 
 
@@ -32,6 +39,25 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 DEFAULT_WIKI_DIR = REPO_ROOT / "docs" / "wiki"
 DEFAULT_STATIC_DIR = pathlib.Path(__file__).resolve().parent / "static"
 DEFAULT_OUT_DIR = pathlib.Path(__file__).resolve().parent / "dist"
+DEFAULT_SITE_BASE_URL = "https://wolfepack.dev"
+
+# Deterministic publication dates (ISO YYYY-MM-DD) so builds inside Docker without .git
+# remain reproducible for SEO metadata, sitemap <lastmod>, and RSS <pubDate>.
+_STORY_PUBLISH_DATES: dict[str, str] = {
+    "01": "2026-12-01",
+    "02": "2026-12-02",
+    "03": "2026-12-03",
+    "04": "2026-12-04",
+    "05": "2026-12-05",
+    "06": "2026-12-06",
+    "07": "2026-12-07",
+    "08": "2026-12-08",
+    "09": "2026-12-09",
+    "10": "2026-12-12",
+    "11": "2026-12-15",
+    "12": "2026-12-18",
+}
+_DEFAULT_DOC_UPDATED_DATE = "2026-12-20"
 
 # Unicode dash/hyphen characters used in wiki filenames and links
 _DASH_TRANSLATION = str.maketrans({
@@ -89,6 +115,9 @@ class BlogPost:
     diagram_image: str
     source_file: str
     word_count: int = 0
+    published_date: str = ""
+    published_label: str = ""
+    author: str = "Sara · Den Lead"
 
 
 @dataclass
@@ -102,6 +131,8 @@ class DocPage:
     diagram_image: str
     source_file: str
     word_count: int = 0
+    reading_time: str = ""
+    updated_date: str = _DEFAULT_DOC_UPDATED_DATE
 
 
 @dataclass
@@ -111,6 +142,49 @@ class BuildResult:
     docs: list[DocPage] = field(default_factory=list)
     assets: list[str] = field(default_factory=list)
     pages_written: int = 0
+    base_url: str = DEFAULT_SITE_BASE_URL
+
+
+def normalize_base_url(raw: str | None = None) -> str:
+    """Normalize and validate the canonical site base URL (default: https://wolfepack.dev)."""
+    candidate = raw if raw is not None else os.environ.get("SITE_BASE_URL", DEFAULT_SITE_BASE_URL)
+    cleaned = (candidate or "").strip().rstrip("/")
+    if not cleaned:
+        cleaned = DEFAULT_SITE_BASE_URL
+    parsed = urllib.parse.urlsplit(cleaned)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValueError(f"Invalid SITE_BASE_URL: {candidate!r}")
+    # Preserve optional base path without trailing slash, drop query/fragment
+    path = parsed.path.rstrip("/")
+    return f"{parsed.scheme}://{parsed.netloc}{path}"
+
+
+def absolute_url(base_url: str, path: str) -> str:
+    """Join canonical `base_url` with a site-relative path cleanly without double slashes."""
+    if path.startswith(("http://", "https://")):
+        return path
+    base = base_url.rstrip("/")
+    if not path or path == "/":
+        return f"{base}/"
+    return f"{base}/{path.lstrip('/')}"
+
+
+def _format_iso_date_label(iso_date: str) -> str:
+    try:
+        dt = datetime.strptime(iso_date, "%Y-%m-%d")
+        return dt.strftime("%b %d, %Y").replace(" 0", " ")
+    except ValueError:
+        return iso_date
+
+
+def _format_rfc2822_date(iso_date: str) -> str:
+    try:
+        dt = datetime.strptime(iso_date, "%Y-%m-%d").replace(
+            hour=16, minute=0, second=0, tzinfo=timezone.utc
+        )
+    except ValueError:
+        dt = datetime(2026, 12, 20, 16, 0, 0, tzinfo=timezone.utc)
+    return format_datetime(dt, usegmt=True)
 
 
 def normalize_wiki_key(name: str) -> str:
@@ -265,14 +339,23 @@ def _is_table_sep(line: str) -> bool:
     return bool(cells) and all(bool(re.match(r"^:?-{3,}:?$", c)) for c in cells)
 
 
-def render_markdown(md_text: str, route_map: dict[str, str], *, skip_first_h1: bool = False) -> str:
-    """Zero-dependency Markdown-to-HTML renderer covering all WolfePack wiki constructs."""
+def render_markdown_with_toc(
+    md_text: str,
+    route_map: dict[str, str],
+    *,
+    skip_first_h1: bool = False,
+    strip_leading_byline: bool = False,
+    _collect_toc: bool = True,
+) -> tuple[str, list[dict[str, Any]]]:
+    """Zero-dependency Markdown-to-HTML renderer returning `(html, toc_headings)`."""
     text = sanitize_github_references(md_text).replace("\r\n", "\n")
     lines = text.split("\n")
     n = len(lines)
     i = 0
     out: list[str] = []
+    toc: list[dict[str, Any]] = []
     skipped_h1 = False
+    stripped_byline = False
     used_ids: dict[str, int] = {}
 
     def heading_id(raw_title: str) -> str:
@@ -289,7 +372,18 @@ def render_markdown(md_text: str, route_map: dict[str, str], *, skip_first_h1: b
             i += 1
             continue
 
-        # Fenced code block
+        # Optional leading italic byline (e.g. `*By 🦊 Sara · Category · 4 min read*`)
+        if (
+            strip_leading_byline
+            and not stripped_byline
+            and not out
+            and re.match(r"^\*By\s+.+\*$", stripped)
+        ):
+            stripped_byline = True
+            i += 1
+            continue
+
+        # Fenced code block with language badge and copy button
         fence_match = re.match(r"^```([a-zA-Z0-9_+-]*)\s*$", stripped)
         if fence_match:
             lang = fence_match.group(1).lower()
@@ -301,8 +395,18 @@ def render_markdown(md_text: str, route_map: dict[str, str], *, skip_first_h1: b
             if i < n:
                 i += 1
             cls = f' class="language-{html.escape(lang, quote=True)}"' if lang else ""
+            lang_label = html.escape(lang or "text")
             code_html = html.escape("\n".join(code_lines))
-            out.append(f"<pre><code{cls}>{code_html}</code></pre>")
+            out.append(
+                '<div class="code-block">'
+                '<div class="code-block-bar">'
+                f'<span class="code-lang">{lang_label}</span>'
+                '<button type="button" class="code-copy-btn" data-copy-code '
+                'aria-label="Copy code to clipboard">Copy</button>'
+                "</div>"
+                f"<pre><code{cls}>{code_html}</code></pre>"
+                "</div>"
+            )
             continue
 
         # Horizontal rule
@@ -321,14 +425,28 @@ def render_markdown(md_text: str, route_map: dict[str, str], *, skip_first_h1: b
                 skipped_h1 = True
                 continue
             hid = heading_id(title_raw)
-            out.append(f'<h{level} id="{html.escape(hid, quote=True)}">{render_inline(title_raw, route_map)}</h{level}>')
+            if _collect_toc and level in (2, 3):
+                toc.append(
+                    {
+                        "level": level,
+                        "id": hid,
+                        "text": strip_markdown_inline(title_raw),
+                    }
+                )
+            out.append(
+                f'<h{level} id="{html.escape(hid, quote=True)}">'
+                f"{render_inline(title_raw, route_map)}</h{level}>"
+            )
             continue
 
         # Standalone image (with optional italic caption line right after)
         img_match = re.match(r"^!\[([^\]]*)\]\(([^)\s]+)\)\s*$", stripped)
         if img_match:
             alt = html.escape(img_match.group(1), quote=True)
-            src = html.escape(resolve_asset_url(img_match.group(2)), quote=True)
+            resolved_src = resolve_asset_url(img_match.group(2))
+            src = html.escape(resolved_src, quote=True)
+            is_svg = resolved_src.lower().endswith(".svg")
+            fig_cls = ' class="diagram-figure"' if is_svg else ""
             caption_html = ""
             j = i + 1
             while j < n and not lines[j].strip():
@@ -340,7 +458,7 @@ def render_markdown(md_text: str, route_map: dict[str, str], *, skip_first_h1: b
             else:
                 i += 1
             out.append(
-                f'<figure><img src="{src}" alt="{alt}" loading="lazy" decoding="async">{caption_html}</figure>'
+                f'<figure{fig_cls}><img src="{src}" alt="{alt}" loading="lazy" decoding="async">{caption_html}</figure>'
             )
             continue
 
@@ -350,7 +468,9 @@ def render_markdown(md_text: str, route_map: dict[str, str], *, skip_first_h1: b
             while i < n and lines[i].strip().startswith(">"):
                 q_lines.append(re.sub(r"^>\s?", "", lines[i].strip()))
                 i += 1
-            inner = render_markdown("\n".join(q_lines), route_map)
+            inner, _ = render_markdown_with_toc(
+                "\n".join(q_lines), route_map, _collect_toc=False
+            )
             out.append(f"<blockquote>{inner}</blockquote>")
             continue
 
@@ -433,7 +553,43 @@ def render_markdown(md_text: str, route_map: dict[str, str], *, skip_first_h1: b
         para_text = " ".join(para_lines)
         out.append(f"<p>{render_inline(para_text, route_map)}</p>")
 
-    return "\n".join(out)
+    return "\n".join(out), toc
+
+
+def render_markdown(md_text: str, route_map: dict[str, str], *, skip_first_h1: bool = False) -> str:
+    """Render Markdown to HTML (backward-compatible wrapper)."""
+    rendered, _ = render_markdown_with_toc(
+        md_text, route_map, skip_first_h1=skip_first_h1
+    )
+    return rendered
+
+
+def _extract_byline_author(md_text: str) -> str:
+    for ln in md_text.splitlines()[:10]:
+        s = ln.strip()
+        m = re.match(r"^\*By\s+(.+?)\*$", s)
+        if m:
+            first_part = m.group(1).split("·")[0].strip()
+            if first_part:
+                return first_part
+    return "Sara · Den Lead"
+
+
+def _estimate_reading_time(word_count: int) -> str:
+    mins = max(2, round(word_count / 220))
+    return f"{mins} min read"
+
+
+def _extract_searchable_body(md_text: str, max_chars: int = 1800) -> str:
+    """Produce a sanitized plain-text snippet for client-side instant search."""
+    cleaned = sanitize_github_references(md_text).replace("\r\n", "\n")
+    cleaned = re.sub(r"```[a-zA-Z0-9_+-]*\n[\s\S]*?\n```", " ", cleaned)
+    cleaned = re.sub(r"!\[([^\]]*)\]\([^)]+\)", " ", cleaned)
+    cleaned = re.sub(r"^#{1,6}\s+", "", cleaned, flags=re.MULTILINE)
+    cleaned = re.sub(r"^[|:\-\s]+$", " ", cleaned, flags=re.MULTILINE)
+    plain = strip_markdown_inline(cleaned)
+    plain = re.sub(r"\s+", " ", plain).strip()
+    return plain[:max_chars]
 
 
 def _extract_first_paragraph(md_text: str) -> str:
@@ -525,6 +681,7 @@ def _discover_wiki_catalog(
                 diag_img = next((u for u in imgs if u.endswith(".svg")), "")
                 slug = slugify(source_path.stem)
                 words = len(strip_markdown_inline(raw).split())
+                pub_date = _STORY_PUBLISH_DATES.get(num, _DEFAULT_DOC_UPDATED_DATE)
 
                 posts.append(
                     BlogPost(
@@ -540,6 +697,9 @@ def _discover_wiki_catalog(
                         diagram_image=diag_img,
                         source_file=source_path.name,
                         word_count=words,
+                        published_date=pub_date,
+                        published_label=_format_iso_date_label(pub_date),
+                        author=_extract_byline_author(raw),
                     )
                 )
                 seen_keys.add(key)
@@ -579,6 +739,7 @@ def _discover_wiki_catalog(
                 diag_img = next((u for u in imgs if u.endswith(".svg")), imgs[0] if imgs else "")
                 doc_order += 1
                 slug = slugify(source_path.stem)
+                doc_words = len(strip_markdown_inline(raw).split())
                 docs.append(
                     DocPage(
                         order=doc_order,
@@ -589,7 +750,9 @@ def _discover_wiki_catalog(
                         summary=_extract_first_paragraph(raw),
                         diagram_image=diag_img,
                         source_file=source_path.name,
-                        word_count=len(strip_markdown_inline(raw).split()),
+                        word_count=doc_words,
+                        reading_time=_estimate_reading_time(doc_words),
+                        updated_date=_DEFAULT_DOC_UPDATED_DATE,
                     )
                 )
                 seen_keys.add(key)
@@ -605,6 +768,7 @@ def _discover_wiki_catalog(
         diag_img = next((u for u in imgs if u.endswith(".svg")), imgs[0] if imgs else "")
         doc_order += 1
         slug = slugify(source_path.stem)
+        doc_words = len(strip_markdown_inline(raw).split())
         docs.append(
             DocPage(
                 order=doc_order,
@@ -615,7 +779,9 @@ def _discover_wiki_catalog(
                 summary=_extract_first_paragraph(raw),
                 diagram_image=diag_img,
                 source_file=source_path.name,
-                word_count=len(strip_markdown_inline(raw).split()),
+                word_count=doc_words,
+                reading_time=_estimate_reading_time(doc_words),
+                updated_date=_DEFAULT_DOC_UPDATED_DATE,
             )
         )
         seen_keys.add(key)
@@ -644,6 +810,10 @@ def _render_shell(
     active_nav: str = "home",
     og_image: str = "/assets/blog-index-hero.jpg",
     canonical_path: str = "/",
+    base_url: str = DEFAULT_SITE_BASE_URL,
+    og_type: str = "website",
+    published_date: str = "",
+    article_section: str = "",
 ) -> str:
     nav_items = [
         ("home", "Overview", "/"),
@@ -661,8 +831,21 @@ def _render_shell(
 
     escaped_title = html.escape(title)
     escaped_desc = html.escape(description, quote=True)
-    escaped_og = html.escape(og_image, quote=True)
-    escaped_path = html.escape(canonical_path, quote=True)
+    canonical_url = html.escape(absolute_url(base_url, canonical_path), quote=True)
+    og_image_url = html.escape(absolute_url(base_url, og_image), quote=True)
+    rss_url = html.escape(absolute_url(base_url, "/blog/feed.xml"), quote=True)
+    escaped_og_type = html.escape(og_type, quote=True)
+
+    article_meta_lines: list[str] = []
+    if og_type == "article" and published_date:
+        article_meta_lines.append(
+            f'  <meta property="article:published_time" content="{html.escape(published_date, quote=True)}T16:00:00Z">'
+        )
+    if og_type == "article" and article_section:
+        article_meta_lines.append(
+            f'  <meta property="article:section" content="{html.escape(article_section, quote=True)}">'
+        )
+    article_meta_html = ("\n" + "\n".join(article_meta_lines)) if article_meta_lines else ""
 
     return f"""<!doctype html>
 <html lang="en" data-theme="dark">
@@ -671,16 +854,18 @@ def _render_shell(
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{escaped_title}</title>
   <meta name="description" content="{escaped_desc}">
-  <meta property="og:type" content="website">
+  <link rel="canonical" href="{canonical_url}">
+  <link rel="alternate" type="application/rss+xml" title="WolfePack Engineering Blog" href="{rss_url}">
+  <meta property="og:type" content="{escaped_og_type}">
   <meta property="og:site_name" content="WolfePack">
   <meta property="og:title" content="{escaped_title}">
   <meta property="og:description" content="{escaped_desc}">
-  <meta property="og:image" content="{escaped_og}">
-  <meta property="og:url" content="{escaped_path}">
+  <meta property="og:image" content="{og_image_url}">
+  <meta property="og:url" content="{canonical_url}">{article_meta_html}
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="{escaped_title}">
   <meta name="twitter:description" content="{escaped_desc}">
-  <meta name="twitter:image" content="{escaped_og}">
+  <meta name="twitter:image" content="{og_image_url}">
   <meta name="theme-color" content="#110f0d">
   {_theme_boot_script()}
   <link rel="stylesheet" href="/static/styles.css">
@@ -729,6 +914,8 @@ def _render_shell(
         <a href="/#architecture">Architecture</a>
         <a href="/blog">Engineering Blog</a>
         <a href="/docs">Architecture Docs</a>
+        <a href="/blog/feed.xml">RSS Feed</a>
+        <a href="/sitemap.xml">Sitemap</a>
         <a href="/#early-access">Early Access</a>
       </nav>
     </div>
@@ -739,7 +926,67 @@ def _render_shell(
 """
 
 
-def _render_landing_page(posts: list[BlogPost], docs: list[DocPage]) -> str:
+def _render_toc_panel(toc_items: list[dict[str, Any]], *, label: str = "On This Page") -> str:
+    if not toc_items:
+        return ""
+    lis = "\n".join(
+        f'<li class="{"toc-sub" if item["level"] >= 3 else "toc-top"}">'
+        f'<a href="#{html.escape(item["id"], quote=True)}">{html.escape(item["text"])}</a></li>'
+        for item in toc_items
+    )
+    return (
+        '<aside class="toc-aside" aria-label="Table of contents">'
+        '<details class="toc-details" data-toc open>'
+        f'<summary class="toc-summary"><span>{html.escape(label)}</span>'
+        '<span class="toc-chevron" aria-hidden="true">&#9662;</span></summary>'
+        '<nav class="toc-nav" aria-label="Section headings">'
+        f'<ul class="toc-list">{lis}</ul>'
+        "</nav></details></aside>"
+    )
+
+
+def _render_search_widget(
+    *,
+    scope: str,
+    placeholder: str,
+    filter_groups: list[tuple[str, str, int]],
+) -> str:
+    pills_html = "\n".join(
+        f'<button type="button" class="filter-pill{" is-active" if idx == 0 else ""}" '
+        f'data-filter-pill="{html.escape(key, quote=True)}" '
+        f'aria-pressed="{"true" if idx == 0 else "false"}">'
+        f'{html.escape(label)} <span class="filter-count">{count}</span></button>'
+        for idx, (key, label, count) in enumerate(filter_groups)
+    )
+    return f"""
+    <div class="search-widget" data-search-widget data-search-scope="{html.escape(scope, quote=True)}">
+      <div class="search-bar">
+        <div class="search-input-wrap">
+          <span class="search-icon" aria-hidden="true">&#128269;</span>
+          <input
+            id="site-search-input"
+            type="search"
+            class="search-input"
+            data-site-search
+            placeholder="{html.escape(placeholder, quote=True)}"
+            aria-label="Search blog posts and documentation"
+            autocomplete="off"
+          >
+          <button type="button" class="search-clear is-hidden" data-search-clear aria-label="Clear search">Clear</button>
+        </div>
+        <div class="search-scope-row" role="group" aria-label="Filter sections">
+          {pills_html}
+        </div>
+      </div>
+      <div class="search-status" data-search-status role="status" aria-live="polite"></div>
+      <div class="search-results-panel is-hidden" data-search-results aria-label="Search results"></div>
+    </div>
+    """
+
+
+def _render_landing_page(
+    posts: list[BlogPost], docs: list[DocPage], *, base_url: str = DEFAULT_SITE_BASE_URL
+) -> str:
     # Curate 6 signature stories covering vision, local GPU, speed, context savings, and business units
     featured_numbers = ("10", "12", "06", "02", "01", "03")
     post_by_num = {p.number: p for p in posts}
@@ -1041,18 +1288,26 @@ def _render_landing_page(posts: list[BlogPost], docs: list[DocPage]) -> str:
         active_nav="home",
         og_image="/assets/blog-index-hero.jpg",
         canonical_path="/",
+        base_url=base_url,
     )
 
 
-def _render_blog_index(posts: list[BlogPost]) -> str:
+def _render_blog_index(
+    posts: list[BlogPost], *, base_url: str = DEFAULT_SITE_BASE_URL
+) -> str:
     sections: dict[str, list[BlogPost]] = {}
     for post in posts:
         sections.setdefault(post.section, []).append(post)
 
+    filter_groups: list[tuple[str, str, int]] = [("all", "All Stories", len(posts))]
+    for sec_name, sec_posts in sections.items():
+        filter_groups.append((slugify(sec_name), sec_name, len(sec_posts)))
+
     section_blocks: list[str] = []
     for sec_name, sec_posts in sections.items():
+        sec_key = slugify(sec_name)
         cards = "\n".join(
-            f"""<article class="story-card">
+            f"""<article class="story-card" data-filter-item="{html.escape(sec_key, quote=True)}">
               <a class="story-thumb" href="{html.escape(p.route, quote=True)}" tabindex="-1" aria-hidden="true">
                 <img src="{html.escape(p.hero_image or '/assets/blog-index-hero.jpg', quote=True)}" alt="{html.escape(p.title, quote=True)}" loading="lazy" decoding="async">
               </a>
@@ -1063,13 +1318,16 @@ def _render_blog_index(posts: list[BlogPost]) -> str:
                 </div>
                 <h3><a href="{html.escape(p.route, quote=True)}">{html.escape(p.title)}</a></h3>
                 <p class="story-summary">{html.escape(p.summary)}</p>
-                <a class="story-cta" href="{html.escape(p.route, quote=True)}">Read story &rarr;</a>
+                <div class="story-footer-row">
+                  <time class="story-date" datetime="{html.escape(p.published_date, quote=True)}">{html.escape(p.published_label)}</time>
+                  <a class="story-cta" href="{html.escape(p.route, quote=True)}">Read story &rarr;</a>
+                </div>
               </div>
             </article>"""
             for p in sec_posts
         )
         section_blocks.append(
-            f"""<section class="section">
+            f"""<section class="section" data-filter-section="{html.escape(sec_key, quote=True)}">
               <div class="container">
                 <p class="section-kicker">Engineering Journal</p>
                 <h2 class="section-title mb-lg">{html.escape(sec_name)}</h2>
@@ -1078,18 +1336,30 @@ def _render_blog_index(posts: list[BlogPost]) -> str:
             </section>"""
         )
 
+    search_widget = _render_search_widget(
+        scope="blog",
+        placeholder="Search all 12 stories & 9 architecture docs (e.g. RTX 5090, Beads, 70ms, Council)...",
+        filter_groups=filter_groups,
+    )
+
     body = f"""
     <section class="page-banner">
       <div class="container">
-        <div class="breadcrumb"><a href="/">Home</a><span>/</span><span>Engineering Blog</span></div>
+        <div class="banner-top-row">
+          <div class="breadcrumb"><a href="/">Home</a><span>/</span><span>Engineering Blog</span></div>
+          <a class="btn btn-secondary btn-sm rss-btn" href="/blog/feed.xml">RSS Feed</a>
+        </div>
         <p class="section-kicker">WolfePack Engineering Blog</p>
         <h1 class="section-title">Real Stories From Building an Autonomous Multi-Agent Studio</h1>
         <p class="section-lead">
           {len(posts)} illustrated field reports with verified telemetry, honest retros, and architecture diagrams.
         </p>
+        {search_widget}
       </div>
     </section>
-    {''.join(section_blocks)}
+    <div data-catalog-container>
+      {''.join(section_blocks)}
+    </div>
     """
 
     return _render_shell(
@@ -1099,6 +1369,7 @@ def _render_blog_index(posts: list[BlogPost]) -> str:
         active_nav="blog",
         og_image="/assets/blog-index-hero.jpg",
         canonical_path="/blog",
+        base_url=base_url,
     )
 
 
@@ -1108,8 +1379,16 @@ def _render_blog_post(
     route_map: dict[str, str],
     prev_post: BlogPost | None,
     next_post: BlogPost | None,
-) -> str:
-    rendered_html = render_markdown(md_text, route_map, skip_first_h1=True)
+    *,
+    base_url: str = DEFAULT_SITE_BASE_URL,
+) -> tuple[str, list[dict[str, Any]]]:
+    rendered_html, toc_items = render_markdown_with_toc(
+        md_text,
+        route_map,
+        skip_first_h1=True,
+        strip_leading_byline=True,
+    )
+    toc_html = _render_toc_panel(toc_items, label="On This Page")
 
     nav_parts: list[str] = []
     if prev_post:
@@ -1119,66 +1398,100 @@ def _render_blog_post(
             f'<strong>{html.escape(prev_post.number)} · {html.escape(prev_post.title)}</strong></a>'
         )
     else:
-        nav_parts.append("<div></div>")
+        nav_parts.append(
+            '<a class="article-nav-link" href="/blog">'
+            '<span class="article-nav-dir">&larr; All Stories</span>'
+            "<strong>Back to Engineering Blog Index</strong></a>"
+        )
     if next_post:
         nav_parts.append(
             f'<a class="article-nav-link" href="{html.escape(next_post.route, quote=True)}">'
             f'<span class="article-nav-dir">Next Story &rarr;</span>'
             f'<strong>{html.escape(next_post.number)} · {html.escape(next_post.title)}</strong></a>'
         )
+    else:
+        nav_parts.append(
+            '<a class="article-nav-link" href="/docs">'
+            '<span class="article-nav-dir">Continue Reading &rarr;</span>'
+            "<strong>Explore Architecture Docs &amp; Field Guide</strong></a>"
+        )
 
     body = f"""
     <section class="page-banner">
-      <div class="container-narrow">
+      <div class="container">
         <div class="breadcrumb">
           <a href="/">Home</a><span>/</span>
           <a href="/blog">Engineering Blog</a><span>/</span>
           <span>Story {html.escape(post.number)}</span>
         </div>
-        <p class="section-kicker">{html.escape(post.category)} &middot; {html.escape(post.reading_time)}</p>
+        <div class="article-meta-bar" aria-label="Story metadata">
+          <span class="meta-pill meta-pill-series">{html.escape(post.section)}</span>
+          <span class="meta-pill">Story {html.escape(post.number)} · {html.escape(post.category)}</span>
+          <span class="meta-pill meta-pill-time">{html.escape(post.reading_time)}</span>
+          <time class="meta-pill meta-pill-date" datetime="{html.escape(post.published_date, quote=True)}">{html.escape(post.published_label)}</time>
+          <span class="meta-pill meta-pill-author">By {html.escape(post.author)}</span>
+        </div>
         <h1 class="section-title">{html.escape(post.title)}</h1>
         <p class="section-lead">{html.escape(post.summary)}</p>
       </div>
     </section>
-    <article class="article-shell">
-      <div class="container-narrow">
-        <div class="prose">
-          {rendered_html}
-        </div>
-        <nav class="article-nav" aria-label="Story navigation">
-          {''.join(nav_parts)}
-        </nav>
+    <div class="article-shell">
+      <div class="container article-layout">
+        <article class="article-main">
+          <div class="prose">
+            {rendered_html}
+          </div>
+          <nav class="article-nav" aria-label="Story navigation">
+            {''.join(nav_parts)}
+          </nav>
+        </article>
+        {toc_html}
       </div>
-    </article>
+    </div>
     """
 
-    return _render_shell(
+    page_html = _render_shell(
         title=f"{post.title} — WolfePack Engineering Blog",
         description=post.summary,
         body_html=body,
         active_nav="blog",
         og_image=post.hero_image or "/assets/blog-index-hero.jpg",
         canonical_path=post.route,
+        base_url=base_url,
+        og_type="article",
+        published_date=post.published_date,
+        article_section=post.category,
     )
+    return page_html, toc_items
 
 
-def _render_docs_index(docs: list[DocPage]) -> str:
+def _render_docs_index(
+    docs: list[DocPage], *, base_url: str = DEFAULT_SITE_BASE_URL
+) -> str:
     groups: dict[str, list[DocPage]] = {}
     for d in docs:
         groups.setdefault(d.group, []).append(d)
 
+    filter_groups: list[tuple[str, str, int]] = [("all", "All Guides", len(docs))]
+    for grp_name, grp_docs in groups.items():
+        filter_groups.append((slugify(grp_name), grp_name, len(grp_docs)))
+
     sections: list[str] = []
     for grp_name, grp_docs in groups.items():
+        grp_key = slugify(grp_name)
         cards = "\n".join(
-            f"""<a class="doc-card" href="{html.escape(d.route, quote=True)}">
-              <span class="doc-group">{html.escape(d.group)}</span>
+            f"""<a class="doc-card" href="{html.escape(d.route, quote=True)}" data-filter-item="{html.escape(grp_key, quote=True)}">
+              <div class="doc-card-meta">
+                <span class="doc-group">{html.escape(d.group)}</span>
+                <span class="doc-read-time">{html.escape(d.reading_time)}</span>
+              </div>
               <h3>{html.escape(d.title)}</h3>
               <p>{html.escape(d.summary)}</p>
             </a>"""
             for d in grp_docs
         )
         sections.append(
-            f"""<section class="section">
+            f"""<section class="section" data-filter-section="{html.escape(grp_key, quote=True)}">
               <div class="container">
                 <p class="section-kicker">Architecture &amp; Field Guide</p>
                 <h2 class="section-title mb-md">{html.escape(grp_name)}</h2>
@@ -1186,6 +1499,12 @@ def _render_docs_index(docs: list[DocPage]) -> str:
               </div>
             </section>"""
         )
+
+    search_widget = _render_search_widget(
+        scope="docs",
+        placeholder="Search all 9 architecture docs & 12 blog stories (e.g. Pack Model, #bridge, Council, Uptime)...",
+        filter_groups=filter_groups,
+    )
 
     body = f"""
     <section class="page-banner">
@@ -1197,9 +1516,12 @@ def _render_docs_index(docs: list[DocPage]) -> str:
           {len(docs)} guides covering the Pack Model, isolated Project Packs, $0 local GPU arbitrage,
           3-Tier governance, and full harness internals.
         </p>
+        {search_widget}
       </div>
     </section>
-    {''.join(sections)}
+    <div data-catalog-container>
+      {''.join(sections)}
+    </div>
     """
 
     return _render_shell(
@@ -1209,6 +1531,7 @@ def _render_docs_index(docs: list[DocPage]) -> str:
         active_nav="docs",
         og_image="/assets/blog-index-hero.jpg",
         canonical_path="/docs",
+        base_url=base_url,
     )
 
 
@@ -1217,8 +1540,13 @@ def _render_doc_page(
     all_docs: list[DocPage],
     md_text: str,
     route_map: dict[str, str],
-) -> str:
-    rendered_html = render_markdown(md_text, route_map, skip_first_h1=True)
+    *,
+    base_url: str = DEFAULT_SITE_BASE_URL,
+) -> tuple[str, list[dict[str, Any]]]:
+    rendered_html, toc_items = render_markdown_with_toc(
+        md_text, route_map, skip_first_h1=True
+    )
+    toc_html = _render_toc_panel(toc_items, label="On This Page")
 
     sidebar_items = "\n".join(
         f'<li><a href="{html.escape(d.route, quote=True)}"'
@@ -1239,12 +1567,22 @@ def _render_doc_page(
             f'<strong>{html.escape(prev_doc.title)}</strong></a>'
         )
     else:
-        nav_parts.append("<div></div>")
+        nav_parts.append(
+            '<a class="article-nav-link" href="/docs">'
+            '<span class="article-nav-dir">&larr; All Guides</span>'
+            "<strong>Back to Architecture Docs Index</strong></a>"
+        )
     if next_doc:
         nav_parts.append(
             f'<a class="article-nav-link" href="{html.escape(next_doc.route, quote=True)}">'
             f'<span class="article-nav-dir">Next Guide &rarr;</span>'
             f'<strong>{html.escape(next_doc.title)}</strong></a>'
+        )
+    else:
+        nav_parts.append(
+            '<a class="article-nav-link" href="/blog">'
+            '<span class="article-nav-dir">Next Destination &rarr;</span>'
+            "<strong>Read the 12 Engineering Blog Stories</strong></a>"
         )
 
     body = f"""
@@ -1255,17 +1593,26 @@ def _render_doc_page(
           <a href="/docs">Docs</a><span>/</span>
           <span>{html.escape(doc.title)}</span>
         </div>
-        <p class="section-kicker">{html.escape(doc.group)}</p>
+        <div class="article-meta-bar" aria-label="Documentation metadata">
+          <span class="meta-pill meta-pill-series">{html.escape(doc.group)}</span>
+          <span class="meta-pill">Guide {doc.order} of {len(all_docs)}</span>
+          <span class="meta-pill meta-pill-time">{html.escape(doc.reading_time)}</span>
+        </div>
         <h1 class="section-title">{html.escape(doc.title)}</h1>
       </div>
     </section>
     <div class="article-shell">
       <div class="container doc-layout">
         <aside class="doc-sidebar" aria-label="Documentation chapters">
-          <h2>Field Guide &amp; Internals</h2>
-          <ul>{sidebar_items}</ul>
+          <details class="doc-chapters-details" data-doc-chapters open>
+            <summary class="toc-summary">
+              <span>Field Guide &amp; Internals</span>
+              <span class="toc-chevron" aria-hidden="true">&#9662;</span>
+            </summary>
+            <ul>{sidebar_items}</ul>
+          </details>
         </aside>
-        <article>
+        <article class="doc-main">
           <div class="prose">
             {rendered_html}
           </div>
@@ -1273,21 +1620,24 @@ def _render_doc_page(
             {''.join(nav_parts)}
           </nav>
         </article>
+        {toc_html}
       </div>
     </div>
     """
 
-    return _render_shell(
+    page_html = _render_shell(
         title=f"{doc.title} — WolfePack Docs",
         description=doc.summary or f"{doc.title} — WolfePack documentation.",
         body_html=body,
         active_nav="docs",
         og_image="/assets/blog-index-hero.jpg",
         canonical_path=doc.route,
+        base_url=base_url,
     )
+    return page_html, toc_items
 
 
-def _render_404_page() -> str:
+def _render_404_page(*, base_url: str = DEFAULT_SITE_BASE_URL) -> str:
     body = """
     <section class="page-banner">
       <div class="container-narrow">
@@ -1310,6 +1660,113 @@ def _render_404_page() -> str:
         body_html=body,
         active_nav="",
         canonical_path="/404",
+        base_url=base_url,
+    )
+
+
+def _xml_escape(text: str) -> str:
+    return (
+        text.replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace('"', "&quot;")
+        .replace("'", "&apos;")
+    )
+
+
+def _render_sitemap_xml(
+    posts: list[BlogPost], docs: list[DocPage], *, base_url: str
+) -> str:
+    entries: list[tuple[str, str, str, str]] = [
+        (absolute_url(base_url, "/"), _DEFAULT_DOC_UPDATED_DATE, "weekly", "1.0"),
+        (absolute_url(base_url, "/blog"), _DEFAULT_DOC_UPDATED_DATE, "weekly", "0.9"),
+        (absolute_url(base_url, "/docs"), _DEFAULT_DOC_UPDATED_DATE, "weekly", "0.9"),
+    ]
+    for post in posts:
+        entries.append(
+            (
+                absolute_url(base_url, post.route),
+                post.published_date or _DEFAULT_DOC_UPDATED_DATE,
+                "monthly",
+                "0.8",
+            )
+        )
+    for doc in docs:
+        entries.append(
+            (
+                absolute_url(base_url, doc.route),
+                doc.updated_date or _DEFAULT_DOC_UPDATED_DATE,
+                "monthly",
+                "0.8",
+            )
+        )
+
+    urls_xml = "\n".join(
+        "  <url>\n"
+        f"    <loc>{_xml_escape(loc)}</loc>\n"
+        f"    <lastmod>{_xml_escape(lastmod)}</lastmod>\n"
+        f"    <changefreq>{changefreq}</changefreq>\n"
+        f"    <priority>{priority}</priority>\n"
+        "  </url>"
+        for loc, lastmod, changefreq, priority in entries
+    )
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+        f"{urls_xml}\n"
+        "</urlset>\n"
+    )
+
+
+def _render_robots_txt(*, base_url: str) -> str:
+    sitemap_url = absolute_url(base_url, "/sitemap.xml")
+    return (
+        "User-agent: *\n"
+        "Allow: /\n"
+        "Disallow: /api/\n"
+        "\n"
+        f"Sitemap: {sitemap_url}\n"
+    )
+
+
+def _render_rss_feed_xml(posts: list[BlogPost], *, base_url: str) -> str:
+    blog_url = absolute_url(base_url, "/blog")
+    feed_url = absolute_url(base_url, "/blog/feed.xml")
+    ordered_posts = sorted(
+        posts,
+        key=lambda p: (p.published_date or "2026-12-01", p.number),
+        reverse=True,
+    )
+    last_build = _format_rfc2822_date(
+        ordered_posts[0].published_date if ordered_posts else _DEFAULT_DOC_UPDATED_DATE
+    )
+    items_xml: list[str] = []
+    for post in ordered_posts:
+        post_url = absolute_url(base_url, post.route)
+        pub_rfc = _format_rfc2822_date(post.published_date)
+        items_xml.append(
+            "    <item>\n"
+            f"      <title>{_xml_escape(post.title)}</title>\n"
+            f"      <link>{_xml_escape(post_url)}</link>\n"
+            f'      <guid isPermaLink="true">{_xml_escape(post_url)}</guid>\n'
+            f"      <pubDate>{_xml_escape(pub_rfc)}</pubDate>\n"
+            f"      <category>{_xml_escape(post.category)}</category>\n"
+            f"      <description>{_xml_escape(post.summary)}</description>\n"
+            "    </item>"
+        )
+
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">\n'
+        "  <channel>\n"
+        "    <title>WolfePack Engineering Blog</title>\n"
+        f"    <link>{_xml_escape(blog_url)}</link>\n"
+        f'    <atom:link href="{_xml_escape(feed_url)}" rel="self" type="application/rss+xml"/>\n'
+        "    <description>Real engineering stories, verified benchmarks, and architectural deep dives from building WolfePack &amp; WolfeDen.</description>\n"
+        "    <language>en-us</language>\n"
+        f"    <lastBuildDate>{_xml_escape(last_build)}</lastBuildDate>\n"
+        + "\n".join(items_xml)
+        + "\n  </channel>\n</rss>\n"
     )
 
 
@@ -1318,13 +1775,17 @@ def _write_text(path: pathlib.Path, content: str) -> None:
     path.write_text(content, encoding="utf-8", newline="\n")
 
 
-def _verify_output(out_dir: pathlib.Path, valid_routes: set[str]) -> None:
+def _verify_output(
+    out_dir: pathlib.Path, valid_routes: set[str], *, base_url: str
+) -> None:
     """Verify 0 missing assets, 0 broken internal links, and 0 forbidden GitHub leaks."""
     missing_assets: list[str] = []
     broken_links: list[str] = []
     leaks: list[str] = []
 
-    text_exts = {".html", ".css", ".js", ".json", ".svg"}
+    text_exts = {".html", ".css", ".js", ".json", ".svg", ".xml", ".txt"}
+    base_prefix = base_url.rstrip("/")
+
     for path in sorted(out_dir.rglob("*")):
         if not path.is_file() or path.suffix.lower() not in text_exts:
             continue
@@ -1347,6 +1808,16 @@ def _verify_output(out_dir: pathlib.Path, valid_routes: set[str]) -> None:
                     if route_only not in valid_routes:
                         broken_links.append(f"{rel} -> {attr_url}")
 
+            for og_url in re.findall(
+                r'property="og:image"\s+content="([^"]+)"|name="twitter:image"\s+content="([^"]+)"',
+                content,
+            ):
+                img_u = og_url[0] or og_url[1]
+                if img_u.startswith(f"{base_prefix}/assets/"):
+                    asset_rel = img_u[len(base_prefix) + 1 :]
+                    if not (out_dir / asset_rel).is_file():
+                        missing_assets.append(f"{rel} -> {img_u}")
+
     if leaks:
         raise RuntimeError(f"Forbidden GitHub repo/raw URL found in build output: {leaks}")
     if missing_assets:
@@ -1360,11 +1831,13 @@ def build_site(
     wiki_dir: pathlib.Path = DEFAULT_WIKI_DIR,
     static_dir: pathlib.Path = DEFAULT_STATIC_DIR,
     out_dir: pathlib.Path = DEFAULT_OUT_DIR,
+    base_url: str | None = None,
 ) -> BuildResult:
     """Compile `docs/wiki/` + `site/static/` into a self-contained static `out_dir`."""
     wiki_dir = pathlib.Path(wiki_dir)
     static_dir = pathlib.Path(static_dir)
     out_dir = pathlib.Path(out_dir)
+    resolved_base_url = normalize_base_url(base_url)
 
     if not wiki_dir.is_dir():
         raise FileNotFoundError(f"Wiki directory not found: {wiki_dir}")
@@ -1396,44 +1869,134 @@ def build_site(
                 shutil.copy2(static_file, static_dst / static_file.name)
 
     pages_written = 0
-    valid_routes: set[str] = {"/", "/blog", "/docs", "/404", "/manifest.json"}
+    valid_routes: set[str] = {
+        "/",
+        "/blog",
+        "/docs",
+        "/404",
+        "/manifest.json",
+        "/search-index.json",
+        "/sitemap.xml",
+        "/robots.txt",
+        "/blog/feed.xml",
+    }
+    search_entries: list[dict[str, Any]] = []
 
     # Landing page
-    _write_text(out_dir / "index.html", _render_landing_page(posts, docs))
+    _write_text(
+        out_dir / "index.html",
+        _render_landing_page(posts, docs, base_url=resolved_base_url),
+    )
     pages_written += 1
 
     # 404 page
-    _write_text(out_dir / "404.html", _render_404_page())
+    _write_text(out_dir / "404.html", _render_404_page(base_url=resolved_base_url))
     pages_written += 1
 
     # Blog index + individual blog posts
-    _write_text(out_dir / "blog" / "index.html", _render_blog_index(posts))
+    _write_text(
+        out_dir / "blog" / "index.html",
+        _render_blog_index(posts, base_url=resolved_base_url),
+    )
     pages_written += 1
 
     for idx, post in enumerate(posts):
         md_text = (wiki_dir / post.source_file).read_text(encoding="utf-8")
         prev_p = posts[idx - 1] if idx > 0 else None
         next_p = posts[idx + 1] if idx + 1 < len(posts) else None
-        html_doc = _render_blog_post(post, md_text, route_map, prev_p, next_p)
+        html_doc, toc_items = _render_blog_post(
+            post, md_text, route_map, prev_p, next_p, base_url=resolved_base_url
+        )
         _write_text(out_dir / "blog" / post.slug / "index.html", html_doc)
         valid_routes.add(post.route)
         pages_written += 1
+        search_entries.append(
+            {
+                "type": "blog",
+                "title": post.title,
+                "route": post.route,
+                "slug": post.slug,
+                "badge": f"Story {post.number}",
+                "category": post.category,
+                "section": post.section,
+                "reading_time": post.reading_time,
+                "date": post.published_label,
+                "summary": post.summary,
+                "headings": [h["text"] for h in toc_items],
+                "body": _extract_searchable_body(md_text),
+            }
+        )
 
     # Docs index + individual doc pages
-    _write_text(out_dir / "docs" / "index.html", _render_docs_index(docs))
+    _write_text(
+        out_dir / "docs" / "index.html",
+        _render_docs_index(docs, base_url=resolved_base_url),
+    )
     pages_written += 1
 
     for doc in docs:
         md_text = (wiki_dir / doc.source_file).read_text(encoding="utf-8")
-        html_doc = _render_doc_page(doc, docs, md_text, route_map)
+        html_doc, toc_items = _render_doc_page(
+            doc, docs, md_text, route_map, base_url=resolved_base_url
+        )
         _write_text(out_dir / "docs" / doc.slug / "index.html", html_doc)
         valid_routes.add(doc.route)
         pages_written += 1
+        search_entries.append(
+            {
+                "type": "doc",
+                "title": doc.title,
+                "route": doc.route,
+                "slug": doc.slug,
+                "badge": f"Guide {doc.order}",
+                "category": doc.group,
+                "section": doc.group,
+                "reading_time": doc.reading_time,
+                "date": "",
+                "summary": doc.summary,
+                "headings": [h["text"] for h in toc_items],
+                "body": _extract_searchable_body(md_text),
+            }
+        )
 
-    # Manifest JSON for `/` and `wp-643.2`
+    # SEO & Discovery artifacts: sitemap.xml, robots.txt, blog/feed.xml, search-index.json
+    _write_text(
+        out_dir / "sitemap.xml",
+        _render_sitemap_xml(posts, docs, base_url=resolved_base_url),
+    )
+    _write_text(
+        out_dir / "robots.txt",
+        _render_robots_txt(base_url=resolved_base_url),
+    )
+    _write_text(
+        out_dir / "blog" / "feed.xml",
+        _render_rss_feed_xml(posts, base_url=resolved_base_url),
+    )
+    _write_text(
+        out_dir / "search-index.json",
+        json.dumps(
+            {
+                "schema_version": 1,
+                "count": len(search_entries),
+                "entries": search_entries,
+            },
+            separators=(",", ":"),
+            ensure_ascii=False,
+        )
+        + "\n",
+    )
+
+    # Manifest JSON for `/` and `site/server.py`
     manifest: dict[str, Any] = {
-        "schema_version": 1,
+        "schema_version": 2,
+        "base_url": resolved_base_url,
         "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "routes": {
+            "sitemap": "/sitemap.xml",
+            "robots": "/robots.txt",
+            "feed": "/blog/feed.xml",
+            "search_index": "/search-index.json",
+        },
         "counts": {
             "posts": len(posts),
             "docs": len(docs),
@@ -1447,7 +2010,7 @@ def build_site(
     _write_text(out_dir / "manifest.json", json.dumps(manifest, indent=2, ensure_ascii=False) + "\n")
 
     # Strict post-build audit
-    _verify_output(out_dir, valid_routes)
+    _verify_output(out_dir, valid_routes, base_url=resolved_base_url)
 
     return BuildResult(
         out_dir=out_dir,
@@ -1455,6 +2018,7 @@ def build_site(
         docs=docs,
         assets=copied_assets,
         pages_written=pages_written,
+        base_url=resolved_base_url,
     )
 
 
@@ -1463,17 +2027,25 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--wiki-dir", type=pathlib.Path, default=DEFAULT_WIKI_DIR)
     parser.add_argument("--static-dir", type=pathlib.Path, default=DEFAULT_STATIC_DIR)
     parser.add_argument("--out-dir", type=pathlib.Path, default=DEFAULT_OUT_DIR)
+    parser.add_argument(
+        "--base-url",
+        type=str,
+        default=None,
+        help="Canonical site base URL (defaults to SITE_BASE_URL env var or https://wolfepack.dev)",
+    )
     args = parser.parse_args(argv)
 
     result = build_site(
         wiki_dir=args.wiki_dir,
         static_dir=args.static_dir,
         out_dir=args.out_dir,
+        base_url=args.base_url,
     )
     print(
         f"Built WolfePack site -> {result.out_dir} "
         f"({len(result.posts)} posts, {len(result.docs)} docs, "
-        f"{len(result.assets)} assets, {result.pages_written} HTML pages)"
+        f"{len(result.assets)} assets, {result.pages_written} HTML pages, "
+        f"base_url={result.base_url})"
     )
     return 0
 

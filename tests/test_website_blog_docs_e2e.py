@@ -1,0 +1,646 @@
+"""Exhaustive HTTP, SEO, Link-Crawl, and Playwright Chromium E2E tests (`wp-643.2`).
+
+Verifies:
+  1. All 12 Engineering Blog posts, all 9 Wiki Architecture Docs, and all 29 bundled
+     assets compile cleanly from `docs/wiki/` with ZERO 404s, ZERO broken links/images,
+     ZERO `raw.githubusercontent.com` / public `github.com/dion-hagan/wolfepack` URLs,
+     and ZERO private app identifiers.
+  2. Canonical domain `https://wolfepack.dev` default AND `SITE_BASE_URL` build-time +
+     runtime overrides across `<link rel="canonical">`, OpenGraph (`og:*`), Twitter cards,
+     `/sitemap.xml`, `/robots.txt`, `/blog/feed.xml`, and `/healthz`.
+  3. `site/do-app.yaml` commented `wolfepack.dev` PRIMARY domain block & `SITE_BASE_URL`.
+  4. Playwright Chromium E2E across Dark + Light themes and Desktop (1440x900) +
+     iPad (768x1024) + Mobile (390x844) viewports:
+       - Zero console errors, zero pageerrors, zero 4xx/5xx, zero broken images,
+         zero horizontal overflow
+       - Sticky TOC on desktop + collapsible `<details>` TOC on iPad/mobile
+       - Interactive client-side instant search & filter pills on `/blog` and `/docs`
+       - Copyable code block (`[data-copy-code]` -> `Copied!`)
+       - Blog prev/next story navigation
+       - Dark & Light SVG diagram rendering
+       - Live `POST /api/waitlist` submission
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import io
+import json
+import pathlib
+import re
+import sys
+import threading
+import urllib.error
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
+from html.parser import HTMLParser
+from typing import Any
+
+import pytest
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+SITE_DIR = REPO_ROOT / "site"
+WIKI_DIR = REPO_ROOT / "docs" / "wiki"
+
+DEFAULT_CANONICAL_BASE = "https://wolfepack.dev"
+PREVIEW_BASE = "https://preview.ondigitalocean.app"
+
+FORBIDDEN_GITHUB_RE = re.compile(
+    r"github\.com/dion-hagan|raw\.githubusercontent\.com",
+    re.IGNORECASE,
+)
+
+# Private-app leak guard (assembled from code points so test source stays clean).
+_FORBIDDEN_PRIVATE_RE = re.compile(
+    "|".join(
+        re.escape("".join(chr(c) for c in seq))
+        for seq in (
+            (98, 101, 97, 116, 115, 116, 97, 115, 104),
+            (98, 101, 97, 116, 45, 115, 116, 97, 115, 104),
+            (98, 101, 97, 116, 95, 115, 116, 97, 115, 104),
+            (100, 117, 97, 108, 45, 118, 105, 100, 101, 111, 45, 119, 97, 108, 108),
+        )
+    ),
+    re.IGNORECASE,
+)
+
+
+def _load_module(name: str, file_path: pathlib.Path) -> Any:
+    if name in sys.modules:
+        return sys.modules[name]
+    spec = importlib.util.spec_from_file_location(name, file_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+site_build = _load_module("wolfepack_site_build", SITE_DIR / "build.py")
+site_server = _load_module("wolfepack_site_server", SITE_DIR / "server.py")
+
+
+class _PageInspector(HTMLParser):
+    """Collects canonical link, OG/Twitter meta tags, `<a href>`, and `<img src>`."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.canonical: str | None = None
+        self.rss_alternate: str | None = None
+        self.meta_props: dict[str, str] = {}
+        self.meta_names: dict[str, str] = {}
+        self.hrefs: list[str] = []
+        self.img_srcs: list[str] = []
+        self.has_toc: bool = False
+        self.has_article_nav: bool = False
+        self.code_copy_buttons: int = 0
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        amap = {k.lower(): (v or "") for k, v in attrs}
+        t = tag.lower()
+        if t == "link":
+            rel = amap.get("rel", "").lower().split()
+            if "canonical" in rel:
+                self.canonical = amap.get("href", "")
+            if "alternate" in rel and amap.get("type", "").lower() == "application/rss+xml":
+                self.rss_alternate = amap.get("href", "")
+        elif t == "meta":
+            if "property" in amap:
+                self.meta_props[amap["property"].lower()] = amap.get("content", "")
+            if "name" in amap:
+                self.meta_names[amap["name"].lower()] = amap.get("content", "")
+        elif t == "a":
+            href = amap.get("href", "").strip()
+            if href:
+                self.hrefs.append(href)
+        elif t == "img":
+            src = amap.get("src", "").strip()
+            if src:
+                self.img_srcs.append(src)
+        elif t == "details" and "data-toc" in amap:
+            self.has_toc = True
+        elif t == "nav" and "article-nav" in amap.get("class", "").split():
+            self.has_article_nav = True
+        elif t == "button" and "data-copy-code" in amap:
+            self.code_copy_buttons += 1
+
+
+def _start_server(
+    dist_dir: pathlib.Path,
+    db_path: pathlib.Path,
+    *,
+    site_base_url: str | None = None,
+    admin_token: str = "",
+    rate_limit_max: int = 30,
+) -> tuple[Any, str]:
+    srv = site_server.create_server(
+        dist_dir=dist_dir,
+        db_path=db_path,
+        host="127.0.0.1",
+        port=0,
+        site_base_url=site_base_url,
+        admin_token=admin_token,
+        rate_limit_max=rate_limit_max,
+        log_stream=io.StringIO(),
+    )
+    thread = threading.Thread(
+        target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True
+    )
+    thread.start()
+    return srv, f"http://127.0.0.1:{srv.server_address[1]}"
+
+
+def _http_get(url: str, *, method: str = "GET") -> tuple[int, dict[str, str], bytes]:
+    req = urllib.request.Request(url, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            hdrs = {k.lower(): v for k, v in resp.headers.items()}
+            return resp.status, hdrs, resp.read()
+    except urllib.error.HTTPError as err:
+        hdrs = {k.lower(): v for k, v in err.headers.items()}
+        return err.code, hdrs, err.read()
+
+
+@pytest.fixture(scope="module")
+def default_built_dist(tmp_path_factory: pytest.TempPathFactory) -> pathlib.Path:
+    out_dir = tmp_path_factory.mktemp("wolfepack_site_643_2")
+    result = site_build.build_site(
+        wiki_dir=WIKI_DIR,
+        static_dir=SITE_DIR / "static",
+        out_dir=out_dir,
+    )
+    assert result.base_url == DEFAULT_CANONICAL_BASE
+    assert len(result.posts) == 12
+    assert len(result.docs) == 9
+    assert len(result.assets) == 29
+    return out_dir
+
+
+# ---------------------------------------------------------------------------
+# 1. Exhaustive HTTP 200, SEO/OG/Sitemap/Robots/RSS & Link/Image Crawl
+# ---------------------------------------------------------------------------
+
+
+def test_all_pages_assets_seo_links_and_zero_404s(
+    default_built_dist: pathlib.Path, tmp_path: pathlib.Path
+) -> None:
+    srv, base = _start_server(default_built_dist, tmp_path / "waitlist.db")
+    try:
+        manifest = json.loads((default_built_dist / "manifest.json").read_text(encoding="utf-8"))
+        assert manifest["base_url"] == DEFAULT_CANONICAL_BASE
+        assert manifest["counts"]["posts"] == 12
+        assert manifest["counts"]["docs"] == 9
+        assert manifest["counts"]["assets"] == 29
+
+        # Core discovery & health endpoints
+        st, _, body = _http_get(f"{base}/healthz")
+        assert st == 200
+        health = json.loads(body.decode("utf-8"))
+        assert health["ok"] is True
+        assert health["base_url"] == DEFAULT_CANONICAL_BASE
+        assert health["posts"] == 12
+        assert health["docs"] == 9
+
+        # /robots.txt
+        st, hdrs, body = _http_get(f"{base}/robots.txt")
+        assert st == 200
+        assert "text/plain" in hdrs.get("content-type", "")
+        robots_txt = body.decode("utf-8")
+        assert "User-agent: *" in robots_txt
+        assert "Allow: /" in robots_txt
+        assert f"Sitemap: {DEFAULT_CANONICAL_BASE}/sitemap.xml" in robots_txt
+
+        # /sitemap.xml
+        st, hdrs, body = _http_get(f"{base}/sitemap.xml")
+        assert st == 200
+        assert "xml" in hdrs.get("content-type", "")
+        sitemap_xml = body.decode("utf-8")
+        assert not FORBIDDEN_GITHUB_RE.search(sitemap_xml)
+        sm_root = ET.fromstring(sitemap_xml)
+        ns = {"sm": "http://www.sitemaps.org/schemas/sitemap/0.9"}
+        locs = [el.text for el in sm_root.findall("sm:url/sm:loc", ns) if el.text]
+
+        expected_routes = (
+            ["/", "/blog", "/docs"]
+            + [p["route"] for p in manifest["posts"]]
+            + [d["route"] for d in manifest["docs"]]
+        )
+        expected_locs = [
+            f"{DEFAULT_CANONICAL_BASE}/" if r == "/" else f"{DEFAULT_CANONICAL_BASE}{r}"
+            for r in expected_routes
+        ]
+        assert len(locs) == 24
+        assert set(locs) == set(expected_locs)
+
+        # /blog/feed.xml (RSS 2.0)
+        st, hdrs, body = _http_get(f"{base}/blog/feed.xml")
+        assert st == 200
+        assert "xml" in hdrs.get("content-type", "")
+        feed_xml = body.decode("utf-8")
+        assert not FORBIDDEN_GITHUB_RE.search(feed_xml)
+        feed_root = ET.fromstring(feed_xml)
+        items = feed_root.findall("./channel/item")
+        assert len(items) == 12
+        feed_links = {item.findtext("link") for item in items}
+        expected_post_links = {
+            f"{DEFAULT_CANONICAL_BASE}{p['route']}" for p in manifest["posts"]
+        }
+        assert feed_links == expected_post_links
+
+        # /search-index.json
+        st, hdrs, body = _http_get(f"{base}/search-index.json")
+        assert st == 200
+        assert "application/json" in hdrs.get("content-type", "")
+        search_idx = json.loads(body.decode("utf-8"))
+        assert search_idx["count"] == 21
+        assert sum(1 for e in search_idx["entries"] if e["type"] == "blog") == 12
+        assert sum(1 for e in search_idx["entries"] if e["type"] == "doc") == 9
+        assert not FORBIDDEN_GITHUB_RE.search(body.decode("utf-8"))
+        assert not _FORBIDDEN_PRIVATE_RE.search(body.decode("utf-8"))
+
+        # ALL 29 bundled assets return HTTP 200
+        assert len(manifest["assets"]) == 29
+        for asset_url in manifest["assets"]:
+            st, _, _ = _http_get(f"{base}{asset_url}", method="HEAD")
+            assert st == 200, f"Asset 404/error: {asset_url} -> {st}"
+
+        # Crawl EVERY single HTML page: /, /blog, /docs, 12 blog posts, 9 docs (24 pages)
+        checked_targets: dict[str, int] = {}
+        total_code_copy_buttons = 0
+
+        for route in expected_routes:
+            st, hdrs, body = _http_get(f"{base}{route}")
+            assert st == 200, f"Page failed: {route} -> {st}"
+            assert "text/html" in hdrs.get("content-type", "")
+            page_text = body.decode("utf-8")
+
+            # Strict leak gates
+            assert not FORBIDDEN_GITHUB_RE.search(page_text), f"GitHub URL leak on {route}"
+            assert not _FORBIDDEN_PRIVATE_RE.search(page_text), f"Private app leak on {route}"
+
+            parser = _PageInspector()
+            parser.feed(page_text)
+
+            expected_canonical = (
+                f"{DEFAULT_CANONICAL_BASE}/" if route == "/" else f"{DEFAULT_CANONICAL_BASE}{route}"
+            )
+            assert parser.canonical == expected_canonical, f"Bad canonical on {route}: {parser.canonical}"
+            assert parser.rss_alternate == f"{DEFAULT_CANONICAL_BASE}/blog/feed.xml"
+            assert parser.meta_props.get("og:title"), f"Missing og:title on {route}"
+            assert parser.meta_props.get("og:description"), f"Missing og:description on {route}"
+            assert parser.meta_props.get("og:url") == expected_canonical
+            og_img = parser.meta_props.get("og:image", "")
+            assert og_img.startswith(f"{DEFAULT_CANONICAL_BASE}/assets/"), (
+                f"og:image not bundled under canonical domain on {route}: {og_img}"
+            )
+            assert parser.meta_names.get("twitter:card") == "summary_large_image"
+            assert parser.meta_names.get("twitter:title")
+            assert parser.meta_names.get("twitter:description")
+            assert parser.meta_names.get("twitter:image") == og_img
+
+            # Verify og:image resolves with HTTP 200
+            og_path = urllib.parse.urlsplit(og_img).path
+            if og_path not in checked_targets:
+                checked_targets[og_path] = _http_get(f"{base}{og_path}", method="HEAD")[0]
+            assert checked_targets[og_path] == 200, f"og:image failed: {og_path}"
+
+            # Verify EVERY <a href> on the page
+            for href in parser.hrefs:
+                assert not FORBIDDEN_GITHUB_RE.search(href), f"Forbidden link on {route}: {href}"
+                if href.startswith(("#", "mailto:")):
+                    continue
+                if href.startswith(("http://", "https://")):
+                    pytest.fail(f"Unexpected external <a href> on {route}: {href}")
+                clean_path = href.split("#", 1)[0].split("?", 1)[0] or "/"
+                if clean_path not in checked_targets:
+                    checked_targets[clean_path] = _http_get(f"{base}{clean_path}", method="HEAD")[0]
+                assert checked_targets[clean_path] == 200, (
+                    f"Broken link on {route}: {href} -> {checked_targets[clean_path]}"
+                )
+
+            # Verify EVERY <img src> on the page
+            for src in parser.img_srcs:
+                assert not FORBIDDEN_GITHUB_RE.search(src), f"Forbidden img src on {route}: {src}"
+                assert src.startswith("/assets/"), f"Non-bundled img src on {route}: {src}"
+                if src not in checked_targets:
+                    checked_targets[src] = _http_get(f"{base}{src}", method="HEAD")[0]
+                assert checked_targets[src] == 200, f"Broken image on {route}: {src}"
+
+            # Story & Doc pages must have TOC and prev/next navigation
+            if route.startswith("/blog/") or route.startswith("/docs/"):
+                assert parser.has_toc, f"Missing Table of Contents on {route}"
+                assert parser.has_article_nav, f"Missing prev/next nav on {route}"
+                total_code_copy_buttons += parser.code_copy_buttons
+
+        assert total_code_copy_buttons >= 6, "Expected copyable code blocks across compiled docs"
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+# ---------------------------------------------------------------------------
+# 2. SITE_BASE_URL build-time + runtime override tests
+# ---------------------------------------------------------------------------
+
+
+def test_site_base_url_build_and_runtime_overrides(
+    default_built_dist: pathlib.Path,
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A) Build-time override via SITE_BASE_URL env var
+    monkeypatch.setenv("SITE_BASE_URL", f"{PREVIEW_BASE}/")
+    preview_dist = tmp_path / "preview_dist"
+    res = site_build.build_site(
+        wiki_dir=WIKI_DIR,
+        static_dir=SITE_DIR / "static",
+        out_dir=preview_dist,
+    )
+    assert res.base_url == PREVIEW_BASE
+
+    index_html = (preview_dist / "index.html").read_text(encoding="utf-8")
+    assert f'<link rel="canonical" href="{PREVIEW_BASE}/">' in index_html
+    assert f'property="og:url" content="{PREVIEW_BASE}/"' in index_html
+    assert f'property="og:image" content="{PREVIEW_BASE}/assets/blog-index-hero.jpg"' in index_html
+    assert DEFAULT_CANONICAL_BASE not in index_html
+
+    sitemap_xml = (preview_dist / "sitemap.xml").read_text(encoding="utf-8")
+    assert f"<loc>{PREVIEW_BASE}/blog</loc>" in sitemap_xml
+    assert DEFAULT_CANONICAL_BASE not in sitemap_xml
+
+    robots_txt = (preview_dist / "robots.txt").read_text(encoding="utf-8")
+    assert f"Sitemap: {PREVIEW_BASE}/sitemap.xml" in robots_txt
+
+    feed_xml = (preview_dist / "blog" / "feed.xml").read_text(encoding="utf-8")
+    assert f"<link>{PREVIEW_BASE}/blog</link>" in feed_xml
+    assert DEFAULT_CANONICAL_BASE not in feed_xml
+
+    # B) Runtime override in site/server.py serving a default wolfepack.dev build
+    monkeypatch.delenv("SITE_BASE_URL", raising=False)
+    srv, base = _start_server(
+        default_built_dist,
+        tmp_path / "runtime_override.db",
+        site_base_url=PREVIEW_BASE,
+    )
+    try:
+        st, _, body = _http_get(f"{base}/healthz")
+        assert st == 200
+        assert json.loads(body.decode("utf-8"))["base_url"] == PREVIEW_BASE
+
+        for route in (
+            "/",
+            "/blog",
+            "/docs",
+            "/docs/harness-architecture",
+            "/sitemap.xml",
+            "/robots.txt",
+            "/blog/feed.xml",
+        ):
+            st, _, body = _http_get(f"{base}{route}")
+            assert st == 200
+            text = body.decode("utf-8")
+            assert PREVIEW_BASE in text, f"Expected runtime override {PREVIEW_BASE} on {route}"
+            assert DEFAULT_CANONICAL_BASE not in text, (
+                f"Stale default canonical URL remained on {route}"
+            )
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+    # C) Invalid URL schemes rejected cleanly
+    with pytest.raises(ValueError):
+        site_build.normalize_base_url("javascript:alert(1)")
+    with pytest.raises(ValueError):
+        site_server.normalize_base_url("ftp://wolfepack.dev")
+
+
+# ---------------------------------------------------------------------------
+# 3. DigitalOcean App Platform custom domain block sanity
+# ---------------------------------------------------------------------------
+
+
+def test_do_app_yaml_has_wolfepack_dev_domain_and_base_url() -> None:
+    yaml = pytest.importorskip("yaml")
+    do_raw = (SITE_DIR / "do-app.yaml").read_text(encoding="utf-8")
+    assert "# domains:" in do_raw
+    assert "#   - domain: wolfepack.dev" in do_raw
+    assert "#     type: PRIMARY" in do_raw
+
+    spec = yaml.safe_load(do_raw)
+    envs = {e["key"]: e for e in spec["services"][0]["envs"]}
+    assert envs["SITE_BASE_URL"]["value"] == DEFAULT_CANONICAL_BASE
+
+
+# ---------------------------------------------------------------------------
+# 4. Playwright Chromium E2E: Dark/Light, Desktop/iPad/Mobile, Search, TOC, Copy, Nav
+# ---------------------------------------------------------------------------
+
+
+def _assert_no_broken_images_or_overflow(page: Any, label: str) -> None:
+    page.evaluate(
+        """async () => {
+            const imgs = Array.from(document.images);
+            for (const img of imgs) {
+                img.loading = "eager";
+            }
+            const waitImg = (img) => img.complete
+                ? Promise.resolve()
+                : new Promise(res => {
+                    const timer = setTimeout(res, 3000);
+                    const done = () => { clearTimeout(timer); res(); };
+                    img.addEventListener("load", done, { once: true });
+                    img.addEventListener("error", done, { once: true });
+                });
+            await Promise.all(imgs.map(waitImg));
+        }"""
+    )
+    broken = page.evaluate(
+        """() => Array.from(document.images)
+            .filter(img => !img.complete || img.naturalWidth === 0)
+            .map(img => img.src)"""
+    )
+    assert broken == [], f"{label}: broken images: {broken}"
+
+    overflow = page.evaluate(
+        "() => document.documentElement.scrollWidth - document.documentElement.clientWidth"
+    )
+    assert overflow <= 1, f"{label}: horizontal overflow {overflow}px"
+
+
+def test_playwright_blog_docs_e2e_full_matrix(
+    default_built_dist: pathlib.Path, tmp_path: pathlib.Path
+) -> None:
+    from playwright.sync_api import sync_playwright
+
+    manifest = json.loads((default_built_dist / "manifest.json").read_text(encoding="utf-8"))
+    story_06 = next(p for p in manifest["posts"] if p["number"] == "06")
+    story_first = manifest["posts"][0]
+    story_second = manifest["posts"][1]
+
+    admin_token = "e2e-643-2-token"
+    srv, base = _start_server(
+        default_built_dist,
+        tmp_path / "e2e_blog_docs.db",
+        admin_token=admin_token,
+        rate_limit_max=30,
+    )
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            try:
+                viewports = [
+                    ("desktop", {"width": 1440, "height": 900}),
+                    ("ipad", {"width": 768, "height": 1024}),
+                    ("mobile", {"width": 390, "height": 844}),
+                ]
+
+                for vp_name, vp_size in viewports:
+                    context = browser.new_context(viewport=vp_size)
+                    page = context.new_page()
+                    console_errors: list[str] = []
+                    page_errors: list[str] = []
+                    bad_responses: list[str] = []
+
+                    page.on(
+                        "console",
+                        lambda msg: console_errors.append(msg.text)
+                        if msg.type == "error"
+                        else None,
+                    )
+                    page.on("pageerror", lambda err: page_errors.append(str(err)))
+                    page.on(
+                        "response",
+                        lambda resp: bad_responses.append(f"{resp.status} {resp.url}")
+                        if resp.status >= 400
+                        else None,
+                    )
+                    page.on(
+                        "requestfailed",
+                        lambda req: bad_responses.append(f"FAILED {req.url}"),
+                    )
+
+                    # 1. Blog post with hero JPG + SVG diagram in BOTH Dark and Light themes
+                    page.goto(f"{base}{story_06['route']}", wait_until="networkidle")
+                    assert page.locator("html").get_attribute("data-theme") == "dark"
+                    _assert_no_broken_images_or_overflow(page, f"{vp_name}-blog-dark")
+
+                    # Verify SVG diagram is rendered with real dimensions
+                    svg_box = page.locator("figure.diagram-figure img").first.bounding_box()
+                    assert svg_box is not None and svg_box["width"] > 200 and svg_box["height"] > 80
+
+                    # Verify TOC behavior: sticky & open on desktop, collapsible on iPad/mobile
+                    toc = page.locator("details[data-toc]")
+                    assert toc.count() == 1
+                    if vp_name == "desktop":
+                        assert toc.get_attribute("open") is not None
+                        toc_pos = page.locator(".toc-aside").evaluate(
+                            "el => window.getComputedStyle(el).position"
+                        )
+                        assert toc_pos == "sticky"
+                    else:
+                        assert toc.get_attribute("open") is None
+                        toc.locator("summary").click()
+                        assert toc.get_attribute("open") is not None
+                        assert toc.locator(".toc-list a").count() >= 3
+
+                    # Toggle to Light theme & re-check diagrams + overflow
+                    page.click("[data-theme-toggle]")
+                    assert page.locator("html").get_attribute("data-theme") == "light"
+                    _assert_no_broken_images_or_overflow(page, f"{vp_name}-blog-light")
+                    svg_box_light = page.locator("figure.diagram-figure img").first.bounding_box()
+                    assert svg_box_light is not None and svg_box_light["width"] > 200
+
+                    # 2. Docs page with copyable code block + chapters sidebar + TOC
+                    page.goto(f"{base}/docs/getting-started", wait_until="networkidle")
+                    assert page.locator("html").get_attribute("data-theme") == "light"
+                    _assert_no_broken_images_or_overflow(page, f"{vp_name}-docs-light")
+
+                    copy_btn = page.locator("[data-copy-code]").first
+                    assert copy_btn.count() == 1
+                    copy_btn.click()
+                    page.wait_for_function(
+                        "() => document.querySelector('[data-copy-code]').classList.contains('is-copied')",
+                        timeout=3000,
+                    )
+                    assert copy_btn.inner_text().strip() == "Copied!"
+
+                    # 3. Interactive client-side instant search & prev/next nav + waitlist (desktop)
+                    if vp_name == "desktop":
+                        # Switch back to Dark theme on /blog
+                        page.goto(f"{base}/blog", wait_until="networkidle")
+                        page.click("[data-theme-toggle]")
+                        assert page.locator("html").get_attribute("data-theme") == "dark"
+                        assert page.locator(".story-card").count() == 12
+                        _assert_no_broken_images_or_overflow(page, "desktop-blog-index")
+
+                        # Instant search across blog & docs
+                        search_input = page.locator("[data-site-search]")
+                        search_input.fill("RTX 5090")
+                        results_panel = page.locator("[data-search-results]")
+                        results_panel.wait_for(state="visible", timeout=5000)
+                        page.wait_for_function(
+                            "() => document.querySelectorAll('[data-search-results] .search-result-item').length >= 1",
+                            timeout=5000,
+                        )
+                        result_hrefs = page.locator(
+                            "[data-search-results] .search-result-item"
+                        ).evaluate_all("els => els.map(e => e.getAttribute('href'))")
+                        assert story_06["route"] in result_hrefs
+
+                        # Clear search restores full 12-story catalog
+                        page.click("[data-search-clear]")
+                        assert page.locator("[data-search-results]").is_hidden()
+                        assert page.locator(".story-card:visible").count() == 12
+
+                        # Series filter pill filters cleanly
+                        page.locator("[data-filter-pill]").nth(1).click()
+                        visible_after_filter = page.locator(".story-card:visible").count()
+                        assert 1 <= visible_after_filter < 12
+                        page.locator('[data-filter-pill="all"]').click()
+                        assert page.locator(".story-card:visible").count() == 12
+
+                        # Docs index search works too
+                        page.goto(f"{base}/docs", wait_until="networkidle")
+                        assert page.locator(".doc-card").count() == 9
+                        page.locator("[data-site-search]").fill("Harness Architecture")
+                        page.wait_for_function(
+                            "() => document.querySelectorAll('[data-search-results] .search-result-item').length >= 1",
+                            timeout=5000,
+                        )
+                        doc_results = page.locator(
+                            "[data-search-results] .search-result-item"
+                        ).evaluate_all("els => els.map(e => e.getAttribute('href'))")
+                        assert "/docs/harness-architecture" in doc_results
+
+                        # Blog prev/next story navigation
+                        page.goto(f"{base}{story_first['route']}", wait_until="networkidle")
+                        next_link = page.locator(".article-nav-link").nth(1)
+                        assert next_link.get_attribute("href") == story_second["route"]
+                        next_link.click()
+                        page.wait_for_url(f"**{story_second['route']}")
+                        prev_link = page.locator(".article-nav-link").nth(0)
+                        assert prev_link.get_attribute("href") == story_first["route"]
+                        prev_link.click()
+                        page.wait_for_url(f"**{story_first['route']}")
+
+                        # Landing page live waitlist submission
+                        page.goto(f"{base}/", wait_until="networkidle")
+                        page.fill("#wl-email", "reader@wolfepack.dev")
+                        page.fill("#wl-role", "Principal Engineer")
+                        page.fill("#wl-stack", "Claude Code + Mac Studio")
+                        page.click("#waitlist-form button[type='submit']")
+                        page.wait_for_function(
+                            "() => document.getElementById('waitlist-status').classList.contains('is-success')",
+                            timeout=5000,
+                        )
+
+                    assert console_errors == [], f"{vp_name}: console errors: {console_errors}"
+                    assert page_errors == [], f"{vp_name}: page errors: {page_errors}"
+                    assert bad_responses == [], f"{vp_name}: HTTP >=400 / failed: {bad_responses}"
+                    context.close()
+            finally:
+                browser.close()
+    finally:
+        srv.shutdown()
+        srv.server_close()
