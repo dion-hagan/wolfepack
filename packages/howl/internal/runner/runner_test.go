@@ -559,14 +559,26 @@ func TestDefaultAllowedToolsIncludesSafeExcludesDestructive(t *testing.T) {
 
 	safeCommands := []string{
 		"python scripts/*",
+		"python scripts\\*",
 		"python -m *",
+		"python -B -m *",
+		"python -B scripts/*",
+		"python -B scripts\\*",
+		"python -B .wolfepack-tmp/*",
+		"python -B .wolfepack-tmp\\*",
 		"go test *",
 		"go vet *",
 		"go build *",
+		"go version",
+		"go -C * test *",
+		"go -C * vet *",
+		"go -C * build *",
 		"git -C * status*",
 		"git -C * diff*",
 		"git --no-pager status*",
 		"git --no-pager diff*",
+		"git --no-pager log*",
+		"git --no-pager show*",
 		"git log*",
 		"git show*",
 		"git -C * log*",
@@ -577,8 +589,17 @@ func TestDefaultAllowedToolsIncludesSafeExcludesDestructive(t *testing.T) {
 		"python -m mypy*",
 		"mypy *",
 		"git rev-parse *",
+		"git -C * rev-parse *",
+		"git rev-list *",
+		"git -C * rev-list *",
 		"git branch --show-current",
+		"git -C * branch --show-current",
+		"git branch --list*",
+		"git -C * branch --list*",
+		"git ls-files*",
+		"git -C * ls-files*",
 		"python .wolfepack-tmp/*",
+		"python .wolfepack-tmp\\*",
 	}
 	for _, prefix := range []string{"Bash(", "PowerShell("} {
 		for _, cmd := range safeCommands {
@@ -616,7 +637,16 @@ func TestDefaultAllowedToolsIncludesSafeExcludesDestructive(t *testing.T) {
 		t.Errorf("the HTTP pair must not be cross-spelled nonsense")
 	}
 
-	destructive := []string{"git push*", "git reset*", "git clean*", "rm *"}
+	// Every default rule must pass ValidateAllowedTools without error.
+	if err := ValidateAllowedTools(DefaultAllowedTools); err != nil {
+		t.Errorf("DefaultAllowedTools failed validation: %v", err)
+	}
+
+	destructive := []string{
+		"git push*", "git reset*", "git clean*", "git commit*", "git merge*", "git fetch*",
+		"git -C * push*", "git -C * reset*", "git -C * commit*", "git branch -D *",
+		"rm *", "python -c *",
+	}
 	for _, cmd := range destructive {
 		for _, prefix := range []string{"Bash(", "PowerShell("} {
 			if have[prefix+cmd+")"] {
@@ -629,8 +659,8 @@ func TestDefaultAllowedToolsIncludesSafeExcludesDestructive(t *testing.T) {
 	for _, tool := range DefaultAllowedTools {
 		inner := strings.TrimSuffix(strings.TrimPrefix(tool, "Bash("), ")")
 		inner = strings.TrimSuffix(strings.TrimPrefix(inner, "PowerShell("), ")")
-		for _, verb := range []string{"push", "reset", "clean", "commit", "merge"} {
-			if strings.Contains(inner, "git "+verb) {
+		for _, verb := range []string{"push", "reset", "clean", "commit", "merge", "fetch"} {
+			if strings.Contains(inner, "git "+verb) || strings.Contains(inner, " "+verb) && strings.HasPrefix(inner, "git ") {
 				t.Errorf("destructive verb %q found in allowed rule %q", verb, tool)
 			}
 		}
@@ -638,8 +668,101 @@ func TestDefaultAllowedToolsIncludesSafeExcludesDestructive(t *testing.T) {
 			t.Errorf("rm found in allowed rule %q", tool)
 		}
 		// python -c runs arbitrary code and must never be pre-approved.
-		if strings.HasPrefix(inner, "python -c") {
+		if strings.HasPrefix(inner, "python -c") || strings.Contains(inner, " -c") && strings.HasPrefix(inner, "python") {
 			t.Errorf("python -c found in allowed rule %q", tool)
+		}
+	}
+}
+
+func TestValidateAllowedToolsRejectsBlockedAndAllowsReadOnly(t *testing.T) {
+	allowed := []string{
+		"Read",
+		"Edit",
+		"Write",
+		"Glob",
+		"Grep",
+		"Bash(git -C * status*)",
+		"Bash(git -C * diff*)",
+		"Bash(git -C * log*)",
+		"Bash(git -C * show*)",
+		"Bash(git -C * rev-parse *)",
+		"Bash(git -C * rev-list *)",
+		"Bash(git -C * branch --show-current)",
+		"Bash(git -C * branch --list*)",
+		"Bash(git -C * ls-files*)",
+		"PowerShell(git -C * ls-files*)",
+		"Bash(python -B -m pytest *)",
+		"Bash(python -B scripts/*)",
+		"Bash(python -B .wolfepack-tmp/*)",
+		"Bash(python .wolfepack-tmp/*)",
+		"Bash(go version)",
+		"Bash(go -C * test *)",
+		"Bash(go -C * vet *)",
+		"Bash(go -C * build *)",
+		"Bash(npm test *)",
+		"Bash(python -m py_compile *)",
+		"Bash(curl *)",
+		"PowerShell(Invoke-RestMethod *)",
+	}
+	for _, rule := range allowed {
+		if err := ValidateAllowedToolPattern(rule); err != nil {
+			t.Errorf("expected safe rule %q to pass validation, got error: %v", rule, err)
+		}
+	}
+
+	blocked := []struct {
+		rule    string
+		wantSub string
+	}{
+		{"Bash(python -c *)", ".wolfepack-tmp/"},
+		{"PowerShell(python -c *)", ".wolfepack-tmp/"},
+		{"Bash(python3 -c *)", ".wolfepack-tmp/"},
+		{"Bash(python -B -c *)", ".wolfepack-tmp/"},
+		{"Bash(python -Bc *)", ".wolfepack-tmp/"},
+		{"Bash(python -c:*)", ".wolfepack-tmp/"},
+		{"Bash(py -c *)", ".wolfepack-tmp/"},
+		{"Bash(python - <<*)", ".wolfepack-tmp/"},
+		{"python -c *", ".wolfepack-tmp/"},
+		{"Bash(cd * && python -m pytest *)", "compound shell chaining"},
+		{"Bash(git status; git diff)", "compound shell chaining"},
+		{"PowerShell(pytest * || echo fail)", "compound shell chaining"},
+		{"Bash(git push*)", "read-only git"},
+		{"Bash(git -C * push*)", "read-only git"},
+		{"Bash(git -C \"C:/code/wt with space\" reset*)", "read-only git"},
+		{"Bash(git -C * commit*)", "read-only git"},
+		{"Bash(git -C * clean*)", "read-only git"},
+		{"Bash(git -C * merge*)", "read-only git"},
+		{"Bash(git fetch*)", "read-only git"},
+		{"Bash(git --no-pager checkout*)", "read-only git"},
+		{"Bash(git branch -D *)", "read-only git"},
+		{"Bash(git -C * branch --delete *)", "read-only git"},
+		{"Bash(rm -rf *)", "destructive file-removal"},
+		{"PowerShell(Remove-Item *)", "destructive file-removal"},
+		{"PowerShell(del *)", "destructive file-removal"},
+	}
+	for _, tc := range blocked {
+		err := ValidateAllowedToolPattern(tc.rule)
+		if err == nil {
+			t.Errorf("expected blocked rule %q to fail validation, but it passed", tc.rule)
+			continue
+		}
+		if !strings.Contains(err.Error(), tc.wantSub) {
+			t.Errorf("error for %q = %q, want substring %q", tc.rule, err.Error(), tc.wantSub)
+		}
+	}
+
+	// Run must reject blocked ExtraAllowedTools / AllowedTools before spawning any CLI.
+	for _, extra := range []string{"Bash(python -c *)", "Bash(cd * && pytest *)", "Bash(git -C * push*)"} {
+		res, err := Run(Options{
+			Model:             "qwen4",
+			Task:              "never executed",
+			ExtraAllowedTools: []string{extra},
+		})
+		if err == nil {
+			t.Fatalf("expected Run to reject ExtraAllowedTools %q", extra)
+		}
+		if res.ExitCode != 1 {
+			t.Errorf("expected exit code 1 for rejected %q, got %d", extra, res.ExitCode)
 		}
 	}
 }
@@ -751,11 +874,13 @@ func TestApplyHeadlessGuardrailInjectsOnceAndSkipsPlanOrResume(t *testing.T) {
 		}
 	}
 
-	// The Bash discipline rides along too: one command per call, scratch in
-	// .wolfepack-tmp/, and the source index before reading big Python files.
+	// The Bash discipline rides along too: one command per call, no python -c,
+	// scratch in .wolfepack-tmp/, and the source index before reading big files.
 	for _, want := range []string{
 		"Bash discipline:",
 		"one command per Bash call",
+		"git -C",
+		"NEVER run python -c",
 		".wolfepack-tmp/",
 		"When scripts/source-index.py exists",
 		"scripts/source-index.py",

@@ -122,12 +122,36 @@ ETAs stay accurate.
    Beads (`epic_id == null` on non-epics) and stale Initiatives whose status disagrees
    with their children, and reconcile them on the spot.
 
+## Mandatory Duplicate-Bead Pre-Check (Before Filing P0 / P1 Bugs)
+
+Parallel Alphas, Betas, and incident responders often spot the same regression at the
+same time. **Before filing ANY P0 or P1 bug Bead** (`bd create` or `POST /api/beads`),
+you MUST inspect active Beads first:
+
+```bash
+bd list --status open,in_progress --json
+```
+
+(Or over HTTP: `GET /api/beads?project_id=<id>&status=open` and `status=in_progress`.)
+
+1. **Scan for matching symptoms:** compare titles, error signatures, routes, and
+   affected files against every active `open` and `in_progress` Bead.
+2. **Never file a duplicate:** if an active Bead already tracks the bug, do **not**
+   call `bd create`. Instead, append your repro details or evidence to the existing
+   Bead (`bd update <existing-id> --notes "..."` or `PATCH /api/beads/<existing-id>`)
+   and link your thread (`POST /api/beads/<existing-id>/links`).
+3. **Create only when genuinely distinct:** once confirmed absent from `open` and
+   `in_progress`, create the Bead with `--parent <epic-id>` (matching Initiative) and
+   descriptive symptom keywords so subsequent agents find it on their pre-check.
+
 ## Standard Alpha & Beta workflow
 
 1. **Check ready work** — `bd ready --json` or
    `GET /api/beads?project_id=<id>&ready=1&enriched=1`.
-2. **Claim or create (with Initiative)** — attach every new Bead to its matching
-   Initiative (`--parent <epic-id>` / `"parent"`), move the bead `open -> in_progress`
+2. **Duplicate pre-check, then claim or create (with Initiative)** — before filing any
+   P0/P1 bug Bead, run `bd list --status open,in_progress --json` to confirm no active
+   Bead already tracks it; attach every new Bead to its matching Initiative
+   (`--parent <epic-id>` / `"parent"`), move the bead `open -> in_progress`
    (`bd update` / `PATCH /api/beads/<id>`), ensure the parent Initiative is
    `in_progress`, and link your thread, branch, and later PR
    (`POST /api/beads/<id>/links`).

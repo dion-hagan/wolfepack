@@ -51,6 +51,10 @@ Flash and local models perform near-frontier when given a sharp brief and wander
 
 **Right-size the brief first.** A Builder Pup should own **1–3 tightly coupled files**, not a subsystem. Name each file by its exact path and give a line anchor for the code you mean (e.g. `packages/howl/internal/runner/runner.go:120`) so the Pup edits the right block on the first try instead of re-exploring the repo. A Pup that has to read ten files to find the one you meant burns its turn budget on discovery and returns half-done work. If a card genuinely spans more than three files, split it into two sequential Pups (or parallel Pups on disjoint files) rather than widening one brief.
 
+**Enforce the 1-Pup-per-file-set lock rule within any worktree.** Never spawn two Pups that can edit the same file (or overlapping file sets) simultaneously inside the same worktree. Concurrent edits trigger `"File has been modified since read"` collisions, clobbered diffs, and retry spirals. Either serialize Pups that touch the same file, partition them onto strictly disjoint file sets (declared explicitly in each brief's **Scope** and out-of-scope list), or give each stream its own git worktree.
+
+**Ban compound `python -c` calls in Pup briefs.** Never tell a Pup to run inline `python -c "..."` (or `python - <<` heredoc) one-liners or `cd ... && ...` shell chains — `howl` rejects them in allowlists and the approval guard blocks them at runtime. Always instruct the Pup to write any helper/verification snippet to `.wolfepack-tmp/<script>.py` inside the worktree and run `python .wolfepack-tmp/<script>.py` (and use `git -C <dir>` or `go -C <dir>` for targeted repo/module commands).
+
 Every brief must include:
 1. **Goal:** One-paragraph description of the exact change or question.
 2. **Scope:** Exact file paths / directories to read or edit (and what NOT to touch). Keep it to **1–3 files** with a line anchor each; say explicitly which files are out of scope.
@@ -121,22 +125,21 @@ A Builder Pup under 40 turns tends to stop mid-edit on a multi-file change; a `g
 
 **Default allowed tools.** `howl run` (and the `packrun.ps1` fallback) pre-approve safe read/test/lint/build/git-read commands so a Pup never stalls on a permission prompt mid-task:
 
-- `python -m *`, `python scripts/*`
-- `go test *`, `go vet *`, `go build *`
+- `python -m *`, `python scripts/*`, `python -B -m *`, `python -B scripts/*`
+- `python .wolfepack-tmp/*`, `python -B .wolfepack-tmp/*` (workspace-local scratch scripts; `.wolfepack-tmp/` is git-ignored)
+- `go test *`, `go vet *`, `go build *`, `go version`, `go -C * test *`, `go -C * vet *`, `go -C * build *`
 - `gofmt -l *`, `gofmt -d *`, `go fmt *`
 - `python -m mypy*`, `mypy *`
 - `ruff *`, `deno task *`
-- `git status *`, `git diff *`, `git log *`, `git show *`
-- `git rev-parse *`, `git branch --show-current`
-- `python .wolfepack-tmp/*` (workspace-local scratch scripts; `.wolfepack-tmp/` is git-ignored)
+- Read-only `git` (including `git -C <worktree>` and `git --no-pager`): `status*`, `diff*`, `log*`, `show*`, `rev-parse *`, `rev-list *`, `branch --show-current`, `branch --list*`, `ls-files*`
 
-Destructive and remote commands stay **blocked**: `git push`, `git reset`, `git clean`, `rm`, and `python -c` one-liners. Pups never fetch, merge, commit, or push — the Alpha/Beta does that.
+Destructive, mutating, and compound commands stay **blocked** (and rejected by `howl`'s allowlist validator even if passed via `--extra-allowed-tools`): `git push`, `git reset`, `git clean`, `git commit`, `git merge`, `git fetch`, `git branch -D`, `rm`/`Remove-Item`, compound shell chains (`&&`, `||`, `;`), and inline `python -c` / `python - <<` one-liners. Pups never fetch, merge, commit, or push — the Alpha/Beta does that.
 
 **Pup Bash discipline.**
 
-1. One command per Bash call — never chain with `&&` or `;`.
-2. Write scratch scripts in `.wolfepack-tmp/` inside the worktree (never `%TEMP%` or `/tmp`) and run via `python .wolfepack-tmp/<script>.py`.
-3. When `scripts/source-index.py` exists in the repo, run `python scripts/source-index.py <file>` before reading any Python file >400 lines.
+1. One command per Bash call — never chain with `&&`, `||`, or `;` (use `git -C <dir>` or `go -C <dir>` instead of `cd ... && ...`).
+2. **Never use `python -c` (or `python - <<`) one-liners** — write scratch scripts in `.wolfepack-tmp/` inside the worktree (never `%TEMP%` or `/tmp`) and run via `python .wolfepack-tmp/<script>.py`.
+3. When `scripts/source-index.py` exists in the repo, run `python scripts/source-index.py <file>` before reading any Python, HTML, or JS file >400 lines.
 
 Two flags adjust the set:
 

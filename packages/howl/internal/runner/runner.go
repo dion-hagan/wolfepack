@@ -35,10 +35,20 @@ var safeShellPatterns = []string{
 	"pytest *",
 	"python scripts/check.py *",
 	"python scripts/*",
+	"python scripts\\*",
 	"python -m *",
+	"python -B -m *",
+	"python -B scripts/*",
+	"python -B scripts\\*",
+	"python -B .wolfepack-tmp/*",
+	"python -B .wolfepack-tmp\\*",
 	"go test *",
 	"go vet *",
 	"go build *",
+	"go version",
+	"go -C * test *",
+	"go -C * vet *",
+	"go -C * build *",
 	"ruff *",
 	"deno task *",
 	"git status*",
@@ -47,6 +57,8 @@ var safeShellPatterns = []string{
 	"git -C * diff*",
 	"git --no-pager status*",
 	"git --no-pager diff*",
+	"git --no-pager log*",
+	"git --no-pager show*",
 	"git log*",
 	"git show*",
 	"git -C * log*",
@@ -57,8 +69,17 @@ var safeShellPatterns = []string{
 	"python -m mypy*",
 	"mypy *",
 	"git rev-parse *",
+	"git -C * rev-parse *",
+	"git rev-list *",
+	"git -C * rev-list *",
 	"git branch --show-current",
+	"git -C * branch --show-current",
+	"git branch --list*",
+	"git -C * branch --list*",
+	"git ls-files*",
+	"git -C * ls-files*",
 	"python .wolfepack-tmp/*",
+	"python .wolfepack-tmp\\*",
 }
 
 // DefaultAllowedTools mirrors packrun.ps1's pre-approved read/edit/test/git tools.
@@ -137,9 +158,84 @@ func ensureAllPlatforms(tools []string) []string {
 	return out
 }
 
+var (
+	// blockedPythonInlineRe matches inline `python -c` / `python3 -c` / `py -c`
+	// (including preceding flags like `-B -c` or attached `-Bc`) and heredoc
+	// `python - <<` invocations, which bypass file-based review and trip the
+	// Pup approval guard.
+	blockedPythonInlineRe = regexp.MustCompile(`(?i)(?:^|[\s/\\])(?:python(?:3(?:\.\d+)?)?|py)(?:\.exe)?\s+(?:-[A-Za-z]+\s+)*(?:-[A-Za-z]*c(?:[\s:*]|$)|-\s*<<)`)
+	// blockedCompoundShellRe matches shell chaining operators (&&, ||, ;) that
+	// bypass single-command allowlist boundaries.
+	blockedCompoundShellRe = regexp.MustCompile(`(&&|\|\||;)`)
+	// blockedDestructiveGitRe matches mutating or remote git subcommands even
+	// behind -C <dir> or --no-pager.
+	blockedDestructiveGitRe = regexp.MustCompile(`(?i)(?:^|\s)git(?:\.exe)?(?:\s+(?:-C\s+(?:"[^"]+"|'[^']+'|\S+)|--no-pager))*\s+(?:push|reset|clean|commit|merge|rebase|fetch|pull|checkout|switch|cherry-pick)(?:[\s:*]|$)`)
+	// blockedDestructiveGitBranchRe matches mutating git branch flags (-d/-D/-m/-M/-f).
+	blockedDestructiveGitBranchRe = regexp.MustCompile(`(?i)(?:^|\s)git(?:\.exe)?(?:\s+(?:-C\s+(?:"[^"]+"|'[^']+'|\S+)|--no-pager))*\s+branch\s+(?:[^\s]*\s+)*(?:-[dDmMf]|--delete|--move|--force)(?:[\s:*]|$)`)
+	// blockedDeleteCmdRe matches destructive file-removal commands.
+	blockedDeleteCmdRe = regexp.MustCompile(`(?i)(?:^|\s)(?:rm|del|erase|rmdir|remove-item)(?:[\s:*]|$)`)
+)
+
+// unwrapShellTool strips a Bash(...) or PowerShell(...) wrapper if present.
+func unwrapShellTool(tool string) string {
+	t := strings.TrimSpace(tool)
+	for _, prefix := range []string{"Bash(", "PowerShell("} {
+		if strings.HasPrefix(t, prefix) && strings.HasSuffix(t, ")") {
+			return strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(t, prefix), ")"))
+		}
+	}
+	return t
+}
+
+// ValidateAllowedToolPattern rejects shell allowlist entries that weaken
+// Tier-3 boundaries (inline `python -c` / heredocs, compound shell chaining,
+// mutating/remote git verbs, or destructive delete commands) and guides callers
+// toward safe workspace-local `.wolfepack-tmp/*.py` scripts or single commands.
+func ValidateAllowedToolPattern(tool string) error {
+	inner := unwrapShellTool(tool)
+	if inner == "" {
+		return nil
+	}
+	if blockedCompoundShellRe.MatchString(inner) {
+		return fmt.Errorf(
+			"blocked allowed-tool pattern %q: compound shell chaining (&&, ||, ;) is disallowed; run one command per call (use `git -C <dir>` or `go -C <dir>` instead of `cd ... && ...`)",
+			tool,
+		)
+	}
+	if blockedPythonInlineRe.MatchString(inner) {
+		return fmt.Errorf(
+			"blocked allowed-tool pattern %q: inline `python -c` / heredoc calls are disallowed; write a script under `.wolfepack-tmp/<name>.py` and run `python .wolfepack-tmp/<name>.py` instead",
+			tool,
+		)
+	}
+	if blockedDestructiveGitRe.MatchString(inner) || blockedDestructiveGitBranchRe.MatchString(inner) {
+		return fmt.Errorf(
+			"blocked allowed-tool pattern %q: mutating or remote git subcommands stay outside Pup auto-approval; only read-only git inspection is allowed",
+			tool,
+		)
+	}
+	if blockedDeleteCmdRe.MatchString(inner) {
+		return fmt.Errorf(
+			"blocked allowed-tool pattern %q: destructive file-removal commands stay outside Pup auto-approval",
+			tool,
+		)
+	}
+	return nil
+}
+
+// ValidateAllowedTools validates every entry in an effective allowed-tools list.
+func ValidateAllowedTools(tools []string) error {
+	for _, tool := range tools {
+		if err := ValidateAllowedToolPattern(tool); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // headlessGuardrailHint steers headless Pups away from shell pipelines that
 // trip approval denials, and away from denial-retry loops.
-const headlessGuardrailHint = "[HEADLESS PUP GUARDRAIL: Prefer native Read, Grep, and Glob tools over shell pipelines for searching/inspecting files. If a shell command is denied for approval, never retry it more than once — switch to native tools or report the limitation. On unexpected errors, missing files/dependencies, ambiguous requirements, or 2 failed attempts on the same fix/test, STOP immediately instead of spinning wheels. Preserve partial work and end your turn with a concise structured block starting with STATUS: BLOCKED containing: 1. Done so far: what was completed 2. Blocker: exact error / unexpected finding 3. Question for Beta: concrete 1-2 questions or options needed to proceed. Bash discipline:\n1) Run one command per Bash call (never chain with && or ;).\n2) Write scratch scripts in .wolfepack-tmp/ inside the worktree (never %TEMP% or /tmp) and run via python .wolfepack-tmp/<script>.py.\n3) When scripts/source-index.py exists in the repo, run python scripts/source-index.py <file> before Reading any Python file >400 lines.]"
+const headlessGuardrailHint = "[HEADLESS PUP GUARDRAIL: Prefer native Read, Grep, and Glob tools over shell pipelines for searching/inspecting files. If a shell command is denied for approval, never retry it more than once — switch to native tools or report the limitation. On unexpected errors, missing files/dependencies, ambiguous requirements, or 2 failed attempts on the same fix/test, STOP immediately instead of spinning wheels. Preserve partial work and end your turn with a concise structured block starting with STATUS: BLOCKED containing: 1. Done so far: what was completed 2. Blocker: exact error / unexpected finding 3. Question for Beta: concrete 1-2 questions or options needed to proceed. Bash discipline:\n1) Run one command per Bash call (never chain with &&, ||, or ;; use git -C <dir> or go -C <dir> instead of cd ... && ...).\n2) NEVER run python -c (or python - <<) one-liners — they are blocked by the approval guard; write scratch scripts in .wolfepack-tmp/ inside the worktree (never %TEMP% or /tmp) and run via python .wolfepack-tmp/<script>.py.\n3) When scripts/source-index.py exists in the repo, run python scripts/source-index.py <file> before Reading any Python, HTML, or JS file >400 lines.]"
 
 // applyHeadlessGuardrail prepends the headless guardrail hint once for fresh
 // non-plan runs: plan mode has no tools to deny, and resumed sessions already
@@ -775,6 +871,9 @@ func Run(opts Options) (Result, error) {
 		opts.Sender = "orchestrator"
 	}
 	opts.AllowedTools = ResolveAllowedTools(opts.AllowedTools, opts.ExtraAllowedTools)
+	if err := ValidateAllowedTools(opts.AllowedTools); err != nil {
+		return res, err
+	}
 	if opts.Cwd == "" {
 		wd, err := os.Getwd()
 		if err != nil {

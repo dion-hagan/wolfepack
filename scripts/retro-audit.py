@@ -74,9 +74,56 @@ EVENTS_SUFFIX = ".events.jsonl"
 _UTC = datetime.timezone.utc
 
 # Substrings that mark a locally served model (no API spend).
-LOCAL_MODEL_MARKERS = ("local-basalt", "local-vllm", "basalt/", "vllm/")
-_BASALT_MARKERS = ("local-basalt", "basalt/")
+LOCAL_MODEL_MARKERS = (
+    "local-basalt",
+    "local-vllm",
+    "basalt/",
+    "vllm/",
+    "qwen4-35b-a3b-nvfp4",
+)
+_BASALT_MARKERS = ("local-basalt", "basalt/", "qwen4-35b-a3b-nvfp4")
 _VLLM_MARKERS = ("local-vllm", "vllm/")
+
+# Explicit OpenRouter per-1M token pricing table in USD:
+# (substring, (input_per_1m, cache_read_per_1m, cache_write_per_1m, output_per_1m), pricing_key)
+# Ordered most-specific first so Pro tiers match before Flash aliases.
+# Local models are checked before this table so local-basalt / local-vllm
+# always book $0.00 actual cash spend.
+OPENROUTER_MODEL_RATES = (
+    ("openrouter/qwen/qwen4", (0.02, 0.002, 0.02, 0.15), "qwen4"),
+    ("openrouter/qwen", (0.02, 0.002, 0.02, 0.15), "qwen4"),
+    ("qwen/qwen4", (0.02, 0.002, 0.02, 0.15), "qwen4"),
+    ("qwen4", (0.02, 0.002, 0.02, 0.15), "qwen4"),
+    ("deepseek/deepseek-v4-pro", (0.28, 0.07, 0.28, 1.10), "deepseek-v4-pro"),
+    ("deepseek-v4-pro", (0.28, 0.07, 0.28, 1.10), "deepseek-v4-pro"),
+    ("deepseek-v4.1-flash", (0.05, 0.018, 0.05, 0.48), "deepseek"),
+    ("deepseek", (0.05, 0.018, 0.05, 0.48), "deepseek"),
+    ("glm-5.4", (1.40, 0.26, 1.40, 4.40), "glm-pro"),
+    ("glm-pro", (1.40, 0.26, 1.40, 4.40), "glm-pro"),
+    ("glm-5.3", (0.074, 0.02, 0.074, 0.24), "glm"),
+    ("glm-flash", (0.074, 0.02, 0.074, 0.24), "glm"),
+    ("glm", (0.074, 0.02, 0.074, 0.24), "glm"),
+)
+
+# Frontier routes billed via OpenRouter (matched only when routed through OpenRouter/).
+OPENROUTER_FRONTIER_RATES = (
+    ("gemini-4-neon", (3.0, 0.15, 3.0, 15.0), "antigravity-pro"),
+    ("antigravity-pro", (3.0, 0.15, 3.0, 15.0), "antigravity-pro"),
+    ("gemini-4-carbon", (2.0, 0.10, 2.0, 10.0), "antigravity-carbon"),
+    ("antigravity-carbon", (2.0, 0.10, 2.0, 10.0), "antigravity-carbon"),
+    ("gemini-4-argon", (2.0, 0.10, 2.0, 10.0), "antigravity-flash"),
+    ("antigravity-flash-lite", (1.5, 0.075, 1.5, 7.5), "antigravity-flash-lite"),
+    ("gemini-4-hydrogen", (1.5, 0.075, 1.5, 7.5), "antigravity-flash-lite"),
+    ("antigravity-flash", (2.0, 0.10, 2.0, 10.0), "antigravity-flash"),
+    ("gpt-6.2-sol", (2.0, 0.10, 2.0, 10.0), "codex-gpt"),
+    ("codex-gpt", (2.0, 0.10, 2.0, 10.0), "codex-gpt"),
+    ("gpt-6-luna", (0.10, 0.01, 0.10, 0.50), "codex-mini"),
+    ("codex-mini", (0.10, 0.01, 0.10, 0.50), "codex-mini"),
+)
+
+_CMD_TOKEN_RE = re.compile(r'"[^"]*"|\'[^\']*\'|\S+')
+_CD_COMPOUND_RE = re.compile(r'^cd\s+(?:"[^"]*"|\'[^\']*\'|\S+)\s*(&&|;)\s*(.+)$', re.IGNORECASE)
+_TEMP_PATH_RE = re.compile(r'(?:appdata[/\\]local[/\\]temp|^/tmp/|%temp%|\$env:temp)', re.IGNORECASE)
 
 _REL_TIME_RE = re.compile(r"^(\d+(?:\.\d+)?)\s*([smhdw])$", re.IGNORECASE)
 _REL_TIME_UNITS = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800}
@@ -340,6 +387,218 @@ def _is_local_model(model_text):
     return any(marker in text for marker in LOCAL_MODEL_MARKERS)
 
 
+def _openrouter_rate_for_model(model, resolved_model=""):
+    """Return ``((in, cache_read, cache_write, out), pricing_key)`` for OpenRouter models.
+
+    Returns ``(None, None)`` for local models and native non-OpenRouter models
+    so local models always book $0 and native Claude models keep CLI cost.
+    """
+    text = f"{resolved_model or ''} {model or ''}".lower()
+    if _is_local_model(text):
+        return None, None
+    for needle, rates, key in OPENROUTER_MODEL_RATES:
+        if needle in text:
+            return rates, key
+    if "openrouter/" in text:
+        for needle, rates, key in OPENROUTER_FRONTIER_RATES:
+            if needle in text:
+                return rates, key
+    return None, None
+
+
+def compute_openrouter_cost_usd(
+    input_tokens, cache_read_tokens, cache_creation_tokens, output_tokens, rates
+):
+    """Compute actual OpenRouter USD spend from token counts and per-1M rates."""
+    r_in, r_cr, r_cw, r_out = rates
+    return (
+        max(0, int(input_tokens)) * r_in
+        + max(0, int(cache_read_tokens)) * r_cr
+        + max(0, int(cache_creation_tokens)) * r_cw
+        + max(0, int(output_tokens)) * r_out
+    ) / 1_000_000.0
+
+
+def _is_approval_denial(text):
+    """Return True when a tool_result error indicates a command approval/permission denial."""
+    low = (text or "").lower()
+    if not low:
+        return False
+    if "requires approval" in low:
+        return True
+    if "permission" in low and "denied" in low:
+        return True
+    if "permissions to use" in low and "haven't granted" in low:
+        return True
+    return False
+
+
+def _strip_quotes(token):
+    if len(token) >= 2 and token[0] == token[-1] and token[0] in ("'", '"'):
+        return token[1:-1]
+    return token
+
+
+def _normalize_exe_name(token):
+    clean = _strip_quotes(token).replace("\\", "/")
+    base = clean.rsplit("/", 1)[-1].lower()
+    if base.endswith(".exe"):
+        base = base[:-4]
+    if base in ("python3", "py") or re.fullmatch(r"python3(?:\.\d+)?", base):
+        return "python"
+    return base
+
+
+def _has_unquoted_shell_chain(cmd):
+    """Return True if cmd contains an unquoted shell chaining or pipe operator."""
+    in_quote = ""
+    i = 0
+    n = len(cmd)
+    while i < n:
+        ch = cmd[i]
+        if in_quote:
+            if ch == "\\" and in_quote == '"' and i + 1 < n:
+                i += 2
+                continue
+            if ch == in_quote:
+                in_quote = ""
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            in_quote = ch
+            i += 1
+            continue
+        if ch == ";":
+            return True
+        if ch == "&" and i + 1 < n and cmd[i + 1] == "&":
+            return True
+        if ch == "|":
+            return True
+        i += 1
+    return False
+
+
+def _denied_command_prefix(tool_name, tool_input):
+    """Extract a canonical, rankable command prefix for an approval-denied tool call."""
+    cmd = ""
+    if isinstance(tool_input, dict):
+        cmd = str(tool_input.get("command") or "").strip()
+    if not cmd:
+        return f"[{tool_name or 'unknown'}]"
+
+    one_line = " ".join(cmd.split())
+    cd_match = _CD_COMPOUND_RE.match(one_line)
+    if cd_match:
+        op = cd_match.group(1)
+        rest_tokens = _CMD_TOKEN_RE.findall(cd_match.group(2))
+        next_head = _normalize_exe_name(rest_tokens[0]) if rest_tokens else "..."
+        return f"cd <dir> {op} {next_head}"
+
+    is_compound = _has_unquoted_shell_chain(one_line)
+    compound_suffix = " (compound)" if is_compound else ""
+
+    tokens = _CMD_TOKEN_RE.findall(one_line)
+    if not tokens:
+        return f"[{tool_name or 'unknown'}]"
+
+    exe = _normalize_exe_name(tokens[0])
+    rest = tokens[1:]
+
+    if exe == "python":
+        has_b = False
+        idx = 0
+        while idx < len(rest):
+            raw = _strip_quotes(rest[idx])
+            if raw == "-" and idx + 1 < len(rest) and _strip_quotes(rest[idx + 1]).startswith("<<"):
+                return "python - <<"
+            if raw.startswith("<<"):
+                return "python - <<"
+            if raw == "-c" or raw.startswith("-c:") or (
+                raw.startswith("-") and not raw.startswith("--") and "c" in raw[1:] and raw != "-m"
+            ):
+                return "python -c"
+            if raw == "-B":
+                has_b = True
+                idx += 1
+                continue
+            if raw == "-m":
+                mod = _strip_quotes(rest[idx + 1]) if idx + 1 < len(rest) else "*"
+                prefix = "python -B -m" if has_b else "python -m"
+                return f"{prefix} {mod}{compound_suffix}"
+            if raw.startswith("-"):
+                idx += 1
+                continue
+            arg = raw.replace("\\", "/")
+            prefix = "python -B" if has_b else "python"
+            if ".wolfepack-tmp/" in arg:
+                return f"{prefix} .wolfepack-tmp/*{compound_suffix}"
+            if ".scratch/" in arg:
+                return f"{prefix} .scratch/*{compound_suffix}"
+            if _TEMP_PATH_RE.search(arg):
+                return f"{prefix} <temp-script>{compound_suffix}"
+            m_script = re.search(r"(?:^|/)(scripts/[^/\s]+)", arg)
+            if m_script:
+                return f"{prefix} {m_script.group(1)}{compound_suffix}"
+            if "/" in arg:
+                return f"{prefix} {arg.rsplit('/', 1)[-1]}{compound_suffix}"
+            return f"{prefix} {arg}{compound_suffix}"
+        return ("python -B" if has_b else "python") + compound_suffix
+
+    if exe == "git":
+        parts = ["git"]
+        idx = 0
+        while idx < len(rest):
+            raw = _strip_quotes(rest[idx])
+            if raw == "-C" and idx + 1 < len(rest):
+                parts.extend(["-C", "<dir>"])
+                idx += 2
+                continue
+            if raw == "--no-pager":
+                parts.append("--no-pager")
+                idx += 1
+                continue
+            if raw.startswith("-"):
+                idx += 1
+                continue
+            parts.append(raw)
+            if raw == "branch" and idx + 1 < len(rest):
+                nxt = _strip_quotes(rest[idx + 1])
+                if nxt.startswith("-"):
+                    parts.append(nxt)
+            break
+        return " ".join(parts) + compound_suffix
+
+    if exe == "go":
+        parts = ["go"]
+        idx = 0
+        while idx < len(rest):
+            raw = _strip_quotes(rest[idx])
+            if raw == "-C" and idx + 1 < len(rest):
+                parts.extend(["-C", "<dir>"])
+                idx += 2
+                continue
+            parts.append(raw)
+            break
+        return " ".join(parts) + compound_suffix
+
+    parts = [exe]
+    for tok in rest[:2]:
+        raw = _strip_quotes(tok)
+        if not raw:
+            continue
+        if any(ch in raw for ch in ("=", ">", "<", "{", "}", "|", "&", ";")):
+            break
+        if len(raw) > 24 or tok[0] in ("'", '"'):
+            break
+        if len(parts) >= 2 and ("/" in raw or "\\" in raw):
+            break
+        parts.append(raw)
+    joined = " ".join(parts) + compound_suffix
+    if len(joined) > 60:
+        return joined[:57] + "..."
+    return joined
+
+
 def _error_signature(text):
     """Normalized first line of an error message, truncated to ~120 chars."""
     if not text:
@@ -491,7 +750,7 @@ def analyze_run(run_id, meta, meta_path, events_path):
             duration_s = 0.0
     duration_s = round(duration_s, 2)
 
-    # --- cost: local runs avoid API spend, cloud runs pay it ---------------------
+    # --- cost: local ($0), OpenRouter (token table), or CLI-reported ------------
     raw_cost = _cumulative_cost(results)
     if result_count == 0:
         meta_cost = meta_usage.get("total_cost_usd")
@@ -499,11 +758,32 @@ def analyze_run(run_id, meta, meta_path, events_path):
             meta_cost = nested_usage.get("total_cost_usd")
         raw_cost = _num(meta_cost)
     is_local = _is_local_model(model_text)
+    or_rates, or_pricing_key = _openrouter_rate_for_model(model, resolved_model)
+    is_openrouter = or_rates is not None
     if is_local:
+        pricing_source = "local"
+        actual_openrouter_usd = 0.0
         actual_cost_usd = 0.0
-        avoided_api_usd = round(raw_cost, 4)
+        avoided_claude_equiv_usd = round(raw_cost, 4)
+        avoided_api_usd = avoided_claude_equiv_usd
+    elif is_openrouter:
+        pricing_source = "openrouter_table"
+        or_cost = compute_openrouter_cost_usd(
+            input_tokens,
+            cache_read_tokens,
+            cache_creation_tokens,
+            output_tokens,
+            or_rates,
+        )
+        actual_openrouter_usd = round(or_cost, 4)
+        actual_cost_usd = actual_openrouter_usd
+        avoided_claude_equiv_usd = round(max(0.0, raw_cost - or_cost), 4)
+        avoided_api_usd = avoided_claude_equiv_usd
     else:
+        pricing_source = "cli_reported"
+        actual_openrouter_usd = 0.0
         actual_cost_usd = round(raw_cost, 4)
+        avoided_claude_equiv_usd = 0.0
         avoided_api_usd = 0.0
 
     effective_tok_s = round(output_tokens / duration_s, 1) if duration_s > 0 else 0.0
@@ -518,6 +798,8 @@ def analyze_run(run_id, meta, meta_path, events_path):
     tool_errors_total = 0
     tool_errors_by_name = Counter()
     error_signatures = Counter()
+    approval_denials_total = 0
+    denied_prefixes = Counter()
     last_edit_failed = {}
     edit_retries = 0
     read_bloat_count = 0
@@ -557,6 +839,9 @@ def analyze_run(run_id, meta, meta_path, events_path):
                 signature = _error_signature(text)
                 if signature:
                     error_signatures[signature] += 1
+                if _is_approval_denial(text):
+                    approval_denials_total += 1
+                    denied_prefixes[_denied_command_prefix(name, tool_input)] += 1
             if name == "Edit":
                 file_path = str(tool_input.get("file_path") or "")
                 # Failed edit arms the retry flag; a success clears it.
@@ -583,6 +868,10 @@ def analyze_run(run_id, meta, meta_path, events_path):
     top_error_signatures = [
         {"signature": signature, "count": count}
         for signature, count in sorted(error_signatures.items(), key=lambda kv: (-kv[1], kv[0]))[:5]
+    ]
+    denied_command_prefixes = [
+        {"prefix": prefix, "count": count}
+        for prefix, count in sorted(denied_prefixes.items(), key=lambda kv: (-kv[1], kv[0]))
     ]
 
     # --- candidate failure buckets --------------------------------------------------
@@ -640,8 +929,13 @@ def analyze_run(run_id, meta, meta_path, events_path):
         "max_context_pct": max_context_pct,
         "effective_tok_s": effective_tok_s,
         "is_local": is_local,
+        "is_openrouter": is_openrouter,
+        "pricing_source": pricing_source,
+        "openrouter_pricing_key": or_pricing_key,
         "raw_cost_usd": round(raw_cost, 4),
         "actual_cost_usd": actual_cost_usd,
+        "actual_openrouter_usd": actual_openrouter_usd,
+        "avoided_claude_equiv_usd": avoided_claude_equiv_usd,
         "avoided_api_usd": avoided_api_usd,
         "tool_calls_total": tool_calls_total,
         "tool_calls_by_name": dict(tool_calls_by_name),
@@ -649,6 +943,8 @@ def analyze_run(run_id, meta, meta_path, events_path):
         "tool_errors_by_name": dict(tool_errors_by_name),
         "tool_error_rate": tool_error_rate,
         "top_error_signatures": top_error_signatures,
+        "approval_denials_total": approval_denials_total,
+        "denied_command_prefixes": denied_command_prefixes,
         "edit_retries": edit_retries,
         "read_bloat_count": read_bloat_count,
         "used_source_index": used_source_index,
@@ -758,6 +1054,21 @@ def summarize_runs(runs):
     stats["median_max_context_pct"] = round(_median(ctx_measured), 1) if ctx_measured else None
     stats["p90_max_context_pct"] = round(_percentile(ctx_measured, 90), 1) if ctx_measured else None
 
+    approval_denials_total = sum(run.get("approval_denials_total", 0) for run in runs)
+    prefix_counts = Counter()
+    prefix_runs = Counter()
+    for run in runs:
+        for item in run.get("denied_command_prefixes") or []:
+            pref = item.get("prefix")
+            cnt = _int(item.get("count"))
+            if pref and cnt > 0:
+                prefix_counts[pref] += cnt
+                prefix_runs[pref] += 1
+    top_denied_prefixes = [
+        {"prefix": pref, "count": cnt, "runs": prefix_runs[pref]}
+        for pref, cnt in sorted(prefix_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:15]
+    ]
+
     return {
         "counts": counts,
         "completion_rate": rate(counts["done"]),
@@ -765,8 +1076,14 @@ def summarize_runs(runs):
         "blocked_rate": rate(counts["blocked"]),
         "error_rate": rate(counts["error"]),
         "spillover_rate": rate(counts["spillover"]),
-        "actual_cost_usd_total": round(sum(run["actual_cost_usd"] for run in runs), 2),
-        "avoided_api_usd_total": round(sum(run["avoided_api_usd"] for run in runs), 2),
+        "actual_cost_usd_total": round(sum(run["actual_cost_usd"] for run in runs), 4),
+        "actual_openrouter_usd_total": round(sum(run.get("actual_openrouter_usd", 0.0) for run in runs), 4),
+        "avoided_claude_equiv_usd_total": round(sum(run.get("avoided_claude_equiv_usd", run["avoided_api_usd"]) for run in runs), 4),
+        "avoided_api_usd_total": round(sum(run["avoided_api_usd"] for run in runs), 4),
+        "raw_claude_equiv_usd_total": round(sum(run["raw_cost_usd"] for run in runs), 4),
+        "approval_denials_total": approval_denials_total,
+        "approval_denials_per_run": round(approval_denials_total / total, 2) if total else 0.0,
+        "top_denied_prefixes": top_denied_prefixes,
         **stats,
     }
 
@@ -816,6 +1133,7 @@ def audit_runs(runs_dir=None, since="24h", until=None, model=None, parent=None,
 
     run_dicts.sort(key=lambda run: (run.get("started_at") or "", run.get("run_id") or ""))
 
+    overall_summary = summarize_runs(run_dicts)
     return {
         "generated_at": now.isoformat(),
         "filters": {
@@ -829,7 +1147,8 @@ def audit_runs(runs_dir=None, since="24h", until=None, model=None, parent=None,
             "until_resolved": until_dt.isoformat() if until_dt else None,
         },
         "warnings": warnings,
-        "overall": summarize_runs(run_dicts),
+        "overall": overall_summary,
+        "top_denied_prefixes": overall_summary["top_denied_prefixes"],
         "by_model": {
             name: summarize_runs(group)
             for name, group in _group_by(run_dicts, lambda run: run["model"] or "unknown").items()
@@ -866,7 +1185,10 @@ def _fmt_pct(value):
 
 
 def _fmt_usd(value):
-    return f"${float(value):.2f}"
+    amt = float(value)
+    if 0 < abs(amt) < 0.01:
+        return f"${amt:.4f}"
+    return f"${amt:.2f}"
 
 
 def _render_overall_table(overall):
@@ -879,8 +1201,10 @@ def _render_overall_table(overall):
         ("Partial rate", _fmt_pct(overall["partial_rate"])),
         ("Blocked rate", _fmt_pct(overall["blocked_rate"])),
         ("Error rate", _fmt_pct(overall["error_rate"])),
-        ("Actual cost ($)", _fmt_usd(overall["actual_cost_usd_total"])),
-        ("Avoided API spend ($)", _fmt_usd(overall["avoided_api_usd_total"])),
+        ("Actual cash spend ($)", _fmt_usd(overall["actual_cost_usd_total"])),
+        ("Actual OpenRouter spend ($)", _fmt_usd(overall["actual_openrouter_usd_total"])),
+        ("Avoided Claude-equiv spend ($)", _fmt_usd(overall["avoided_claude_equiv_usd_total"])),
+        ("Approval denials", f"{overall['approval_denials_total']} ({overall['approval_denials_per_run']:.2f}/run)"),
         ("Median turns", _fmt1(overall["median_true_turns"])),
         ("p90 turns", _fmt1(overall["p90_true_turns"])),
         ("Median duration (s)", _fmt1(overall["median_duration_s"])),
@@ -905,8 +1229,8 @@ def _render_overall_table(overall):
 def _render_model_table(by_model):
     lines = [
         "| Model | Runs | Done | Partial | Blocked | Error | Median turns | "
-        "Median dur (s) | Median out tok | Median tok/s | Actual $ | Avoided $ |",
-        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+        "Median dur (s) | Median out tok | Median tok/s | Actual cash $ | Actual OR $ | Avoided Claude-equiv $ |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
     ]
     for name, stats in by_model.items():
         counts = stats["counts"]
@@ -915,10 +1239,25 @@ def _render_model_table(by_model):
             f"{counts['blocked']} | {counts['error']} | {_fmt1(stats['median_true_turns'])} | "
             f"{_fmt1(stats['median_duration_s'])} | {_fmt_tok(stats['median_output_tokens'])} | "
             f"{_fmt1(stats['median_effective_tok_s'])} | {_fmt_usd(stats['actual_cost_usd_total'])} | "
-            f"{_fmt_usd(stats['avoided_api_usd_total'])} |"
+            f"{_fmt_usd(stats['actual_openrouter_usd_total'])} | "
+            f"{_fmt_usd(stats['avoided_claude_equiv_usd_total'])} |"
         )
     if not by_model:
-        lines.append("| (none) | 0 | 0 | 0 | 0 | 0 | 0.0 | 0.0 | 0 | 0.0 | $0.00 | $0.00 |")
+        lines.append("| (none) | 0 | 0 | 0 | 0 | 0 | 0.0 | 0.0 | 0 | 0.0 | $0.00 | $0.00 | $0.00 |")
+    return lines
+
+
+def _render_denied_prefixes_section(top_denied_prefixes):
+    lines = ["## Top denied command prefixes", ""]
+    if not top_denied_prefixes:
+        lines.append("_None - zero command approval denials in this window._")
+        return lines
+    lines.append("| Denied command prefix | Denials | Runs |")
+    lines.append("| --- | ---: | ---: |")
+    for item in top_denied_prefixes:
+        lines.append(
+            f"| `{_md_cell(item['prefix'])}` | {item['count']} | {item['runs']} |"
+        )
     return lines
 
 
@@ -946,8 +1285,10 @@ def _render_cohort_section(by_cohort):
         ("Median peak ctx %", lambda s: _fmt1(s["median_max_context_pct"])),
         ("Median tool error rate", lambda s: _fmt1(s["median_tool_error_rate"])),
         ("Median edit retries", lambda s: _fmt1(s["median_edit_retries"])),
-        ("Actual cost ($)", lambda s: _fmt_usd(s["actual_cost_usd_total"])),
-        ("Avoided API spend ($)", lambda s: _fmt_usd(s["avoided_api_usd_total"])),
+        ("Actual cash spend ($)", lambda s: _fmt_usd(s["actual_cost_usd_total"])),
+        ("Actual OpenRouter spend ($)", lambda s: _fmt_usd(s["actual_openrouter_usd_total"])),
+        ("Avoided Claude-equiv spend ($)", lambda s: _fmt_usd(s["avoided_claude_equiv_usd_total"])),
+        ("Approval denials / run", lambda s: f"{s['approval_denials_per_run']:.2f}"),
     ]
     lines.append("| Metric | pre-source-index | post-source-index |")
     lines.append("| --- | --- | --- |")
@@ -1000,6 +1341,10 @@ def _render_flagged_section(flagged):
             lines.append("- Hit the max-turns budget.")
         if run["blocker_summary"]:
             lines.append(f"- Blocker: {_md_cell(run['blocker_summary'])}")
+        if run.get("denied_command_prefixes"):
+            lines.append("- Denied command prefixes:")
+            for item in run["denied_command_prefixes"][:5]:
+                lines.append(f"  - `{_md_cell(item['prefix'])}` (x{item['count']})")
         if run["top_error_signatures"]:
             lines.append("- Top error signatures:")
             for item in run["top_error_signatures"]:
@@ -1041,6 +1386,8 @@ def render_markdown(report):
     lines.append("## Breakdown by model")
     lines.append("")
     lines.extend(_render_model_table(report["by_model"]))
+    lines.append("")
+    lines.extend(_render_denied_prefixes_section(report.get("top_denied_prefixes") or []))
     lines.append("")
     lines.extend(_render_cohort_section(report["by_cohort"]))
     lines.append("")

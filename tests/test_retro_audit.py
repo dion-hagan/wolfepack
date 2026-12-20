@@ -378,9 +378,9 @@ class TestCohorts(unittest.TestCase):
 
 
 class TestCloudCost(unittest.TestCase):
-    """Cloud API models book real spend; nothing is avoided."""
+    """OpenRouter models price from token usage + rate table; native cloud keeps CLI cost."""
 
-    def test_cloud_model_cost(self):
+    def test_openrouter_glm_flash_uses_token_rate_table_not_anthropic_raw_cost(self):
         with tempfile.TemporaryDirectory() as tmp:
             runs_dir = pathlib.Path(tmp)
             model = "OpenRouter/z-ai/glm-5.3-flash"
@@ -395,12 +395,225 @@ class TestCloudCost(unittest.TestCase):
             report = _audit(runs_dir)
             run = _run_by_id(report, "cloud-run")
 
+            # (12000*0.074 + 40000*0.02 + 900*0.24) / 1e6 = 0.001904 -> 0.0019
             self.assertFalse(run["is_local"])
-            self.assertEqual(run["actual_cost_usd"], 0.42)
-            self.assertEqual(run["avoided_api_usd"], 0.0)
+            self.assertTrue(run["is_openrouter"])
+            self.assertEqual(run["pricing_source"], "openrouter_table")
+            self.assertEqual(run["openrouter_pricing_key"], "glm")
+            self.assertEqual(run["raw_cost_usd"], 0.42)
+            self.assertEqual(run["actual_openrouter_usd"], 0.0019)
+            self.assertEqual(run["actual_cost_usd"], 0.0019)
+            self.assertEqual(run["avoided_claude_equiv_usd"], 0.4181)
+            self.assertEqual(run["avoided_api_usd"], 0.4181)
             self.assertEqual(run["context_window"], 200000)
-            self.assertEqual(report["overall"]["actual_cost_usd_total"], 0.42)
-            self.assertEqual(report["overall"]["avoided_api_usd_total"], 0.0)
+            self.assertEqual(report["overall"]["actual_cost_usd_total"], 0.0019)
+            self.assertEqual(report["overall"]["actual_openrouter_usd_total"], 0.0019)
+            self.assertEqual(report["overall"]["avoided_claude_equiv_usd_total"], 0.4181)
+            self.assertEqual(report["overall"]["raw_claude_equiv_usd_total"], 0.42)
+
+    def test_all_five_openrouter_models_vs_local_and_native_claude(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runs_dir = pathlib.Path(tmp)
+            # Identical token shape across all models so relative OpenRouter
+            # rates vs Anthropic raw_cost_usd ($3.50) are easy to verify:
+            # 100k input, 1M cache_read, 50k cache_write, 20k output.
+            toks = _usage(100_000, 1_000_000, 50_000, 20_000)
+            cases = [
+                ("or-qwen4", "qwen4", "OpenRouter/qwen/qwen4-35b-a3b", "qwen4", 0.008),
+                ("or-deepseek", "deepseek", "OpenRouter/deepseek/deepseek-v4.1-flash[1m]", "deepseek", 0.0351),
+                ("or-deepseek-pro", "deepseek-v4-pro", "OpenRouter/deepseek/deepseek-v4-pro", "deepseek-v4-pro", 0.134),
+                ("or-glm", "glm", "OpenRouter/z-ai/glm-5.3-flash[1m]", "glm", 0.0359),
+                ("or-glm-pro", "glm-pro", "OpenRouter/z-ai/glm-5.4", "glm-pro", 0.558),
+            ]
+            for rid, model, resolved, _, _ in cases:
+                _write_run(
+                    runs_dir,
+                    rid,
+                    _meta(rid, model=model, resolved_model=resolved),
+                    [_result(num_turns=10, duration_ms=60000, cost=3.50, usage=toks)],
+                )
+
+            # Local bare NVFP4 quant must stay $0 local (never matched as OpenRouter qwen4).
+            _write_run(
+                runs_dir,
+                "local-nvfp4",
+                _meta("local-nvfp4", model="Qwen4-35B-A3B-NVFP4", resolved_model="basalt/Qwen4-35B-A3B-NVFP4"),
+                [_result(num_turns=10, duration_ms=60000, cost=3.50, usage=toks)],
+            )
+            # Native Claude cloud run keeps CLI-reported Anthropic cost (not OpenRouter).
+            _write_run(
+                runs_dir,
+                "native-claude",
+                _meta("native-claude", model="claude-sonnet", resolved_model="Anthropic/claude-sonnet"),
+                [_result(num_turns=10, duration_ms=60000, cost=2.25, usage=toks)],
+            )
+
+            report = _audit(runs_dir)
+            for rid, _, _, expected_key, expected_or in cases:
+                run = _run_by_id(report, rid)
+                self.assertTrue(run["is_openrouter"], rid)
+                self.assertFalse(run["is_local"], rid)
+                self.assertEqual(run["pricing_source"], "openrouter_table", rid)
+                self.assertEqual(run["openrouter_pricing_key"], expected_key, rid)
+                self.assertAlmostEqual(run["actual_openrouter_usd"], expected_or, places=4, msg=rid)
+                self.assertAlmostEqual(run["actual_cost_usd"], expected_or, places=4, msg=rid)
+                self.assertEqual(run["raw_cost_usd"], 3.50, rid)
+                self.assertAlmostEqual(
+                    run["avoided_claude_equiv_usd"], round(3.50 - expected_or, 4), places=4, msg=rid
+                )
+                # Actual OpenRouter cash spend is far below Claude CLI's raw Anthropic cost.
+                self.assertLess(run["actual_openrouter_usd"], run["raw_cost_usd"] * 0.25, rid)
+
+            loc = _run_by_id(report, "local-nvfp4")
+            self.assertTrue(loc["is_local"])
+            self.assertFalse(loc["is_openrouter"])
+            self.assertEqual(loc["actual_cost_usd"], 0.0)
+            self.assertEqual(loc["actual_openrouter_usd"], 0.0)
+            self.assertEqual(loc["avoided_claude_equiv_usd"], 3.50)
+
+            claude = _run_by_id(report, "native-claude")
+            self.assertFalse(claude["is_local"])
+            self.assertFalse(claude["is_openrouter"])
+            self.assertEqual(claude["pricing_source"], "cli_reported")
+            self.assertEqual(claude["actual_openrouter_usd"], 0.0)
+            self.assertEqual(claude["actual_cost_usd"], 2.25)
+            self.assertEqual(claude["avoided_claude_equiv_usd"], 0.0)
+
+            expected_or_total = round(sum(c[4] for c in cases), 4)
+            self.assertAlmostEqual(report["overall"]["actual_openrouter_usd_total"], expected_or_total, places=4)
+            self.assertAlmostEqual(report["overall"]["actual_cost_usd_total"], round(expected_or_total + 2.25, 4), places=4)
+
+            md = retro.render_markdown(report)
+            self.assertIn("Actual OpenRouter spend ($)", md)
+            self.assertIn("Avoided Claude-equiv spend ($)", md)
+            self.assertIn("Actual OR $", md)
+            self.assertIn("Avoided Claude-equiv $", md)
+
+    def test_bare_openrouter_aliases_and_frontier_routing_boundary(self):
+        # Bare OpenRouter aliases without resolved_model still use OpenRouter rates.
+        for alias, expected_key in (
+            ("qwen4", "qwen4"),
+            ("deepseek", "deepseek"),
+            ("deepseek-v4-pro", "deepseek-v4-pro"),
+            ("glm", "glm"),
+            ("glm-pro", "glm-pro"),
+        ):
+            rates, key = retro._openrouter_rate_for_model(alias, "")
+            self.assertIsNotNone(rates, alias)
+            self.assertEqual(key, expected_key, alias)
+
+        # Native Antigravity/Codex runs without OpenRouter/ prefix stay non-OpenRouter,
+        # while OpenRouter-routed frontier runs use OPENROUTER_FRONTIER_RATES.
+        self.assertEqual(retro._openrouter_rate_for_model("antigravity-pro", ""), (None, None))
+        or_rates, or_key = retro._openrouter_rate_for_model(
+            "antigravity-pro", "OpenRouter/google/gemini-4-neon"
+        )
+        self.assertIsNotNone(or_rates)
+        self.assertEqual(or_key, "antigravity-pro")
+
+        # Local models never match OpenRouter rates even if "qwen4" is in the name.
+        self.assertEqual(
+            retro._openrouter_rate_for_model("local-basalt", "basalt/qwen4-35b-a3b"),
+            (None, None),
+        )
+        self.assertEqual(
+            retro._openrouter_rate_for_model("local-vllm", "vLLM/qwen4-35b-a3b"),
+            (None, None),
+        )
+
+
+class TestDeniedCommandPrefixes(unittest.TestCase):
+    """Extract and rank exact denied command prefixes behind approval errors."""
+
+    def test_extracts_and_ranks_denied_prefixes_across_runs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runs_dir = pathlib.Path(tmp)
+            # Run 1: three python -c denials, one git -C status, one normal non-approval test failure.
+            r1_events = [
+                _assistant_tool("m1", "t1", "Bash", {"command": 'python -c "import sys; print(1)"'}),
+                _tool_result("t1", "This command requires approval", is_error=True),
+                _assistant_tool("m2", "t2", "Bash", {"command": 'python3 -c "import pathlib; print(2)"'}),
+                _tool_result("t2", "This command requires approval", is_error=True),
+                _assistant_tool("m3", "t3", "Bash", {"command": 'python -B -c "raw = 1"'}),
+                _tool_result("t3", "This command requires approval", is_error=True),
+                _assistant_tool("m4", "t4", "Bash", {"command": 'git -C "C:/code/wt-one" status --short'}),
+                _tool_result("t4", "This command requires approval", is_error=True),
+                _assistant_tool("m5", "t5", "Bash", {"command": "python -m pytest tests/test_x.py"}),
+                _tool_result("t5", "FAILED tests/test_x.py::test_boom - AssertionError", is_error=True),
+                _result(num_turns=6, duration_ms=30000, cost=0.5, usage=_usage(5000, 10000, 0, 500)),
+            ]
+            # Run 2: one python -c, one git -C status (different path -> same bucket),
+            # one cd compound, one go -C test, one python -B -m py_compile.
+            r2_events = [
+                _assistant_tool("m1", "u1", "Bash", {"command": 'python -c "data = 42"'}),
+                _tool_result("u1", "This command requires approval", is_error=True),
+                _assistant_tool("m2", "u2", "Bash", {"command": 'git -C "C:/code/wt-two" status'}),
+                _tool_result("u2", "This command requires approval", is_error=True),
+                _assistant_tool("m3", "u3", "Bash", {"command": 'cd "C:/code/wt-two" && python -m pytest'}),
+                _tool_result("u3", "This command requires approval", is_error=True),
+                _assistant_tool("m4", "u4", "Bash", {"command": 'go -C "C:/code/wt-two/packages/howl" test ./...'}),
+                _tool_result("u4", "This command requires approval", is_error=True),
+                _assistant_tool("m5", "u5", "Bash", {"command": "python -B -m py_compile scripts/retro-audit.py"}),
+                _tool_result("u5", "This command requires approval", is_error=True),
+                _result(num_turns=7, duration_ms=40000, cost=0.6, usage=_usage(6000, 12000, 0, 600)),
+            ]
+            _write_run(runs_dir, "denial-1", _meta("denial-1", status="partial"), r1_events)
+            _write_run(runs_dir, "denial-2", _meta("denial-2", status="blocked"), r2_events)
+
+            report = _audit(runs_dir)
+            r1 = _run_by_id(report, "denial-1")
+            r2 = _run_by_id(report, "denial-2")
+
+            # Normal pytest failure in r1 must NOT be counted as an approval denial.
+            self.assertEqual(r1["tool_errors_total"], 5)
+            self.assertEqual(r1["approval_denials_total"], 4)
+            self.assertEqual(
+                r1["denied_command_prefixes"],
+                [
+                    {"prefix": "python -c", "count": 3},
+                    {"prefix": "git -C <dir> status", "count": 1},
+                ],
+            )
+            self.assertEqual(r2["approval_denials_total"], 5)
+
+            self.assertEqual(report["overall"]["approval_denials_total"], 9)
+            self.assertEqual(report["overall"]["approval_denials_per_run"], 4.5)
+
+            top = report["top_denied_prefixes"]
+            self.assertEqual(top, report["overall"]["top_denied_prefixes"])
+            self.assertEqual(top[0], {"prefix": "python -c", "count": 4, "runs": 2})
+            self.assertEqual(top[1], {"prefix": "git -C <dir> status", "count": 2, "runs": 2})
+            remaining = {item["prefix"]: (item["count"], item["runs"]) for item in top[2:]}
+            self.assertEqual(remaining["cd <dir> && python"], (1, 1))
+            self.assertEqual(remaining["go -C <dir> test"], (1, 1))
+            self.assertEqual(remaining["python -B -m py_compile"], (1, 1))
+
+            md = retro.render_markdown(report)
+            self.assertIn("## Top denied command prefixes", md)
+            self.assertIn("`python -c`", md)
+            self.assertIn("`git -C <dir> status`", md)
+            self.assertIn("`cd <dir> && python`", md)
+            self.assertIn("Approval denials", md)
+
+    def test_denied_command_prefix_edge_cases(self):
+        cases = [
+            ("Bash", {"command": "python - <<'EOF'\nprint(1)\nEOF"}, "python - <<"),
+            ("Bash", {"command": 'git -C "C:/code/wt" branch --list "rowan/*"'}, "git -C <dir> branch --list"),
+            ("Bash", {"command": "git --no-pager diff --stat"}, "git --no-pager diff"),
+            ("Bash", {"command": "python -B scripts/sync-skills.py --check"}, "python -B scripts/sync-skills.py"),
+            ("Bash", {"command": "python .wolfepack-tmp/verify_foo.py"}, "python .wolfepack-tmp/*"),
+            ("PowerShell", {"command": 'cd "C:\\code\\wt"; pytest -q'}, "cd <dir> ; pytest"),
+            ("Bash", {"command": "python .wolfepack-tmp/verify.py && echo ok"}, "python .wolfepack-tmp/* (compound)"),
+            ("Bash", {"command": "python scripts/source-index.py foo.py | head -n 40"}, "python scripts/source-index.py (compound)"),
+            ("Bash", {"command": "awk 'NR>=10&&NR<=20' packages/wolfeden/index.html"}, "awk"),
+            ("Edit", {"file_path": "foo.py"}, "[Edit]"),
+        ]
+        for tool_name, tool_input, expected in cases:
+            self.assertEqual(
+                retro._denied_command_prefix(tool_name, tool_input),
+                expected,
+                f"{tool_name} {tool_input}",
+            )
 
 
 class TestFilters(unittest.TestCase):
