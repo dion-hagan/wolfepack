@@ -937,10 +937,11 @@ def list_inbox_outputs(
     status: str = "all",
     search: str = "",
     limit: int = DEFAULT_LIST_LIMIT,
+    summary_only: bool = False,
 ) -> dict[str, Any]:
     """List extracted Visual Output Inbox items with counts and filters."""
     all_items = _collect_all_items(srv)
-    return _filter_items_for_list(
+    result = _filter_items_for_list(
         all_items,
         project_id=project_id,
         kind=kind,
@@ -948,6 +949,9 @@ def list_inbox_outputs(
         search=search,
         limit=limit,
     )
+    if summary_only:
+        result["items"] = []
+    return result
 
 
 def set_output_reviewed(
@@ -1131,6 +1135,7 @@ def handle_get_inbox(handler: Any, path: str, parts: list[str], query: dict[str,
             limit = int(raw_limit)
         except (TypeError, ValueError):
             limit = DEFAULT_LIST_LIMIT
+        summary_only = (query.get("summary_only") or [""])[0].strip().lower() in ("1", "true", "yes")
         payload = list_inbox_outputs(
             srv,
             project_id=project_id,
@@ -1138,6 +1143,7 @@ def handle_get_inbox(handler: Any, path: str, parts: list[str], query: dict[str,
             status=status,
             search=search,
             limit=limit,
+            summary_only=summary_only,
         )
         handler._json(200, payload)
         return True

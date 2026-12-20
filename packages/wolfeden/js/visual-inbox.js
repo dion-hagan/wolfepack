@@ -247,7 +247,7 @@
       }
     }
 
-    function buildOutputsUrl(st) {
+    function buildOutputsUrl(st, summaryOnly) {
       const params = [];
       const kind = String(st.inboxFilter || "all").trim().toLowerCase() || "all";
       params.push("kind=" + encodeURIComponent(kind));
@@ -256,7 +256,12 @@
       if (pid) params.push("project_id=" + encodeURIComponent(pid));
       const search = String(st.inboxSearch || "").trim();
       if (search) params.push("search=" + encodeURIComponent(search));
-      params.push("limit=80");
+      if (summaryOnly) {
+        params.push("summary_only=1");
+        params.push("limit=1");
+      } else {
+        params.push("limit=80");
+      }
       return "/api/inbox/outputs?" + params.join("&");
     }
 
@@ -693,8 +698,9 @@
       const o = opts && typeof opts === "object" ? opts : {};
       const st = getState();
       if (typeof fetch !== "function") return Promise.resolve();
+      const summaryOnly = Boolean(o.silent && st.view !== "inbox");
       const mySeq = (reqSeq += 1);
-      const url = buildOutputsUrl(st);
+      const url = buildOutputsUrl(st, summaryOnly);
       return fetch(url, { headers: { Accept: "application/json" } })
         .then(function (res) {
           if (!res.ok) return null;
@@ -703,12 +709,14 @@
         .then(function (data) {
           if (mySeq !== reqSeq) return;
           if (!data || typeof data !== "object") return;
-          const nextItems = Array.isArray(data.items) ? data.items : [];
-          items = nextItems;
           const peek = buildPeekSummary(data);
           unreadCount = peek.count;
           latestUnreadId = peek.itemId || "";
           syncChrome(peek);
+          if (summaryOnly) return;
+
+          const nextItems = Array.isArray(data.items) ? data.items : [];
+          items = nextItems;
 
           let autoReviewTarget = "";
           if (pendingOutputId && findItemById(pendingOutputId)) {

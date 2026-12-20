@@ -453,6 +453,13 @@ class TestVisualInboxBackendAPI(_VisualInboxHermeticMixin, unittest.TestCase):
         self.assertTrue(alias_payload.get("ok"))
         self.assertEqual(len(alias_payload["items"]), len(payload["items"]))
 
+        status_sum, sum_payload = _http_json(f"{self.base_url}/api/inbox/outputs?summary_only=1&limit=1")
+        self.assertEqual(status_sum, 200)
+        self.assertTrue(sum_payload.get("ok"))
+        self.assertEqual(sum_payload["items"], [])
+        self.assertEqual(sum_payload["unread_count"], payload["unread_count"])
+        self.assertIsNotNone(sum_payload["latest_unread"])
+
         items = payload["items"]
         counts = payload["counts_by_type"]
         self.assertGreaterEqual(counts["html"], 3)
