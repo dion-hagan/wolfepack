@@ -2973,6 +2973,240 @@ body.light .img-lightbox-close:hover {
 :root[data-theme="light"] .img-lightbox-img,
 body.theme-light .img-lightbox-img,
 body.light .img-lightbox-img { background: rgba(15, 23, 42, 0.04); }
+/* Inline HTML Report Cards (wp-z20) */
+.html-report-card { margin: 14px 0; }
+.html-report-head { gap: 8px; flex-wrap: wrap; row-gap: 6px; }
+.html-report-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.html-report-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.03);
+}
+.html-report-seg-btn {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  color: var(--muted);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 9px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s, color 0.14s, border-color 0.14s;
+}
+.html-report-seg-btn:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+.html-report-seg-btn.active {
+  background: rgba(232, 156, 82, 0.16);
+  border-color: rgba(232, 156, 82, 0.48);
+  color: #f6c48a;
+}
+.html-report-seg-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.html-report-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border);
+  color: var(--muted);
+  border-radius: 6px;
+  padding: 2px 9px;
+  font-size: 11px;
+  font-family: var(--font-sans);
+  cursor: pointer;
+  transition: background 0.12s, border-color 0.12s, color 0.12s;
+}
+.html-report-action-btn:hover:not(:disabled) { background: var(--elevated); color: var(--text); border-color: var(--border-strong); }
+.html-report-action-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.html-report-streaming-pill {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid rgba(232, 184, 92, 0.35);
+  background: rgba(232, 184, 92, 0.1);
+  color: #e8b85c;
+  border-radius: 999px;
+  padding: 1px 8px;
+  font-size: 10.5px;
+  font-family: var(--font-sans);
+  white-space: nowrap;
+}
+.html-report-preview-pane { background: #0d0b09; }
+.html-report-code-pane pre { max-height: 760px; overflow: auto; }
+.html-report-iframe {
+  display: block;
+  width: 100%;
+  min-height: 80px;
+  height: 220px;
+  border: none;
+  background: #161311;
+}
+.html-report-card.mode-preview .html-report-code-pane { display: none; }
+.html-report-card.mode-html .html-report-preview-pane { display: none; }
+/* Compound selector so the z-index/background/padding beat the later
+   .modal-backdrop rule (same specificity, later in source would win). */
+.modal-backdrop.html-report-modal-backdrop {
+  z-index: 92;
+  background: rgba(8, 6, 5, 0.86);
+  padding: 24px;
+}
+.html-report-modal-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  width: min(1100px, 96vw);
+  height: 92vh;
+}
+.html-report-modal-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: rgba(28, 24, 21, 0.88);
+  border: 1px solid var(--border-strong);
+}
+.html-report-modal-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 12.5px;
+  font-family: var(--font-mono);
+  color: #e9e0d4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.html-report-modal-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.html-report-modal-stage {
+  flex: 1;
+  min-height: 240px;
+  display: flex;
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  overflow: hidden;
+  background: #161311;
+}
+.html-report-modal-iframe {
+  flex: 1;
+  width: 100%;
+  height: 100%;
+  border: none;
+  background: #161311;
+}
+:root[data-theme="light"] .html-report-card,
+body.theme-light .html-report-card,
+body.light .html-report-card {
+  border-color: #cbd5e1;
+  background: #ffffff;
+  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.08);
+}
+:root[data-theme="light"] .html-report-card .code-head,
+body.theme-light .html-report-card .code-head,
+body.light .html-report-card .code-head { background: #f8fafc; border-bottom-color: #e2e8f0; }
+:root[data-theme="light"] .html-report-card .code-lang,
+body.theme-light .html-report-card .code-lang,
+body.light .html-report-card .code-lang { color: #0f172a; }
+:root[data-theme="light"] .html-report-card .code-lines,
+body.theme-light .html-report-card .code-lines,
+body.light .html-report-card .code-lines { color: #64748b; }
+:root[data-theme="light"] .html-report-card .code-copy,
+body.theme-light .html-report-card .code-copy,
+body.light .html-report-card .code-copy { background: #f8fafc; border-color: #cbd5e1; color: #475569; }
+:root[data-theme="light"] .html-report-card pre,
+body.theme-light .html-report-card pre,
+body.light .html-report-card pre { color: #1e293b; }
+:root[data-theme="light"] .html-report-card .tok-com,
+body.theme-light .html-report-card .tok-com,
+body.light .html-report-card .tok-com { color: #64748b; }
+:root[data-theme="light"] .html-report-card .tok-str,
+body.theme-light .html-report-card .tok-str,
+body.light .html-report-card .tok-str { color: #15803d; }
+:root[data-theme="light"] .html-report-card .tok-kw,
+body.theme-light .html-report-card .tok-kw,
+body.light .html-report-card .tok-kw { color: #c26a1b; }
+:root[data-theme="light"] .html-report-card .tok-type,
+body.theme-light .html-report-card .tok-type,
+body.light .html-report-card .tok-type { color: #7c3aed; }
+:root[data-theme="light"] .html-report-card .tok-num,
+body.theme-light .html-report-card .tok-num,
+body.light .html-report-card .tok-num { color: #0369a1; }
+:root[data-theme="light"] .html-report-card .tok-fn,
+body.theme-light .html-report-card .tok-fn,
+body.light .html-report-card .tok-fn { color: #b45309; }
+:root[data-theme="light"] .html-report-card .tok-prop,
+body.theme-light .html-report-card .tok-prop,
+body.light .html-report-card .tok-prop { color: #0e7490; }
+:root[data-theme="light"] .html-report-card .tok-dec,
+body.theme-light .html-report-card .tok-dec,
+body.light .html-report-card .tok-dec { color: #c26a1b; }
+:root[data-theme="light"] .html-report-card .tok-var,
+body.theme-light .html-report-card .tok-var,
+body.light .html-report-card .tok-var { color: #9a3412; }
+:root[data-theme="light"] .html-report-card .tok-op,
+body.theme-light .html-report-card .tok-op,
+body.light .html-report-card .tok-op { color: #475569; }
+:root[data-theme="light"] .html-report-seg,
+body.theme-light .html-report-seg,
+body.light .html-report-seg { background: #f1f5f9; border-color: #cbd5e1; }
+:root[data-theme="light"] .html-report-seg-btn,
+body.theme-light .html-report-seg-btn,
+body.light .html-report-seg-btn { color: #475569; }
+:root[data-theme="light"] .html-report-seg-btn:hover:not(:disabled),
+body.theme-light .html-report-seg-btn:hover:not(:disabled),
+body.light .html-report-seg-btn:hover:not(:disabled) { background: #e2e8f0; color: #0f172a; }
+:root[data-theme="light"] .html-report-seg-btn.active,
+body.theme-light .html-report-seg-btn.active,
+body.light .html-report-seg-btn.active {
+  background: rgba(194, 106, 27, 0.12);
+  border-color: rgba(194, 106, 27, 0.45);
+  color: #c26a1b;
+}
+:root[data-theme="light"] .html-report-action-btn,
+body.theme-light .html-report-action-btn,
+body.light .html-report-action-btn { background: #f8fafc; border-color: #cbd5e1; color: #475569; }
+:root[data-theme="light"] .html-report-action-btn:hover:not(:disabled),
+body.theme-light .html-report-action-btn:hover:not(:disabled),
+body.light .html-report-action-btn:hover:not(:disabled) { background: #f1f5f9; color: #0f172a; border-color: #94a3b8; }
+:root[data-theme="light"] .html-report-preview-pane,
+body.theme-light .html-report-preview-pane,
+body.light .html-report-preview-pane { background: #ffffff; }
+:root[data-theme="light"] .html-report-iframe,
+body.theme-light .html-report-iframe,
+body.light .html-report-iframe { background: #ffffff; }
+:root[data-theme="light"] .modal-backdrop.html-report-modal-backdrop,
+body.theme-light .modal-backdrop.html-report-modal-backdrop,
+body.light .modal-backdrop.html-report-modal-backdrop { background: rgba(248, 250, 252, 0.94); }
+:root[data-theme="light"] .html-report-modal-toolbar,
+body.theme-light .html-report-modal-toolbar,
+body.light .html-report-modal-toolbar { background: rgba(255, 255, 255, 0.96); border-color: rgba(15, 23, 42, 0.16); }
+:root[data-theme="light"] .html-report-modal-title,
+body.theme-light .html-report-modal-title,
+body.light .html-report-modal-title { color: #0f172a; }
+:root[data-theme="light"] .html-report-modal-stage,
+body.theme-light .html-report-modal-stage,
+body.light .html-report-modal-stage { border-color: rgba(15, 23, 42, 0.2); background: #ffffff; }
+:root[data-theme="light"] .html-report-modal-iframe,
+body.theme-light .html-report-modal-iframe,
+body.light .html-report-modal-iframe { background: #ffffff; }
+:root[data-theme="light"] .html-report-modal-actions .code-copy,
+body.theme-light .html-report-modal-actions .code-copy,
+body.light .html-report-modal-actions .code-copy { background: #f8fafc; border-color: #cbd5e1; color: #475569; }
 .md-mention {
   display: inline-block;
   font-family: var(--font-mono);
@@ -9504,6 +9738,21 @@ button.bead-dep-chip:hover { color: var(--text); border-color: var(--border-stro
   </div>
 </div>
 
+<div class="modal-backdrop html-report-modal-backdrop" id="htmlReportModal" role="dialog" aria-modal="true" aria-label="Expanded HTML report">
+  <div class="html-report-modal-dialog">
+    <div class="html-report-modal-toolbar">
+      <span class="html-report-modal-title" id="htmlReportModalTitle">HTML Report</span>
+      <span class="html-report-modal-actions">
+        <button class="code-copy" id="htmlReportModalCopyBtn" type="button">Copy HTML</button>
+        <button class="img-lightbox-close" id="htmlReportModalCloseBtn" type="button" aria-label="Close HTML report">&times;</button>
+      </span>
+    </div>
+    <div class="html-report-modal-stage">
+      <iframe class="html-report-modal-iframe" id="htmlReportModalIframe" sandbox="allow-scripts" referrerpolicy="no-referrer" title="Expanded HTML report preview"></iframe>
+    </div>
+  </div>
+</div>
+
 <script>
 (function () {
   const QUEUE_LS_KEY = "wolfeden_msg_queues_v1";
@@ -10130,6 +10379,11 @@ button.bead-dep-chip:hover { color: var(--text); border-color: var(--border-stro
     imgLightboxCaption: document.getElementById("imgLightboxCaption"),
     imgLightboxOpenLink: document.getElementById("imgLightboxOpenLink"),
     imgLightboxCloseBtn: document.getElementById("imgLightboxCloseBtn"),
+    htmlReportModal: document.getElementById("htmlReportModal"),
+    htmlReportModalTitle: document.getElementById("htmlReportModalTitle"),
+    htmlReportModalCopyBtn: document.getElementById("htmlReportModalCopyBtn"),
+    htmlReportModalCloseBtn: document.getElementById("htmlReportModalCloseBtn"),
+    htmlReportModalIframe: document.getElementById("htmlReportModalIframe"),
   };
 
   function esc(str) {
@@ -10858,7 +11112,7 @@ button.bead-dep-chip:hover { color: var(--text); border-color: var(--border-stro
     if (l === "go") return "#74cbe0";
     if (l === "rust") return "#e47470";
     if (l === "diff" || l === "patch") return "#e89c52";
-    if (l === "html" || l === "css" || l === "scss" || l === "sql") return "#86c9e5";
+    if (l === "html" || l === "htm" || l === "css" || l === "scss" || l === "sql") return "#86c9e5";
     return "var(--claude)";
   }
 
@@ -10892,7 +11146,7 @@ button.bead-dep-chip:hover { color: var(--text); border-color: var(--border-stro
       if (last < src.length) out += esc(src.slice(last));
       return out;
     }
-    if (l === "html" || l === "xml" || l === "svg") {
+    if (l === "html" || l === "htm" || l === "xml" || l === "svg") {
       const reHtml = /(<!--[\s\S]*?-->)|(<\/?[A-Za-z][\w:-]*)|(\s+[A-Za-z_:][\w:.-]*(?==))|("(?:\\.|[^"])*"|'(?:\\.|[^'])*')/g;
       let out = "";
       let last = 0;
@@ -11269,6 +11523,405 @@ button.bead-dep-chip:hover { color: var(--text); border-color: var(--border-stro
     return html;
   }
 
+  // --- Inline HTML Report Cards (wp-z20) ---
+  // Fenced html / htm / svg blocks render as sandboxed "report cards": a
+  // Preview | HTML segmented toggle, an Expand modal, a Copy button,
+  // ResizeObserver auto-height and WolfeDen dark/light theme sync. The pure
+  // helpers (no DOM) come first so Node.js tests can extract and run them
+  // directly; the browser wiring is guarded at the end of the section.
+
+  const HTML_REPORT_CSP = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; font-src data:;";
+  const HTML_REPORT_MIN_HEIGHT = 80;
+  const HTML_REPORT_MAX_HEIGHT = 760;
+  const HTML_REPORT_DEFAULT_HEIGHT = 220;
+
+  // User-chosen Preview|HTML mode per report card, keyed by a deterministic
+  // hash of (lang, code, block occurrence). Survives re-renders of the same
+  // message text so a manual toggle sticks while the stream keeps updating.
+  const htmlReportModePrefs = new Map();
+  let htmlReportModalSource = "";
+
+  function _hashHtmlReportKey(lang, rawCode, occIdx) {
+    const sep = String.fromCharCode(0);
+    const s = String(lang || "") + sep + String(rawCode == null ? "" : rawCode) + sep + String(occIdx || 0);
+    let h = 5381;
+    for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0;
+    return "hr" + (h >>> 0).toString(36) + "-" + String(occIdx || 0);
+  }
+
+  function isHtmlReportFenceLang(lang) {
+    const l = String(lang || "").trim().toLowerCase();
+    return l === "html" || l === "htm" || l === "svg";
+  }
+
+  // True when the fenced content is a real page/diagram worth previewing.
+  // Tiny one-line snippets (<div>foo</div>, <span>hi</span>, <a href="#">x</a>)
+  // stay in HTML view by default.
+  function isRichHtmlReportContent(rawCode, lang) {
+    const trimmed = String(rawCode == null ? "" : rawCode).trim();
+    if (!trimmed) return false;
+    const l = String(lang || "").trim().toLowerCase();
+    if (l === "svg") {
+      return /<svg\b/i.test(trimmed) && trimmed.length >= 20;
+    }
+    if (/<(?:!doctype|html|head|body|style|script|svg|canvas|table|section|article|header|footer|main|nav|figure|form|details|meter|progress)\b/i.test(trimmed)) return true;
+    if (/\bstyle\s*=\s*["']/i.test(trimmed) && /<[a-z][\w:-]*[\s>]/i.test(trimmed)) return true;
+    const openTags = (trimmed.match(/<[a-z][\w:-]*(?=[\s/>])/gi) || []).length;
+    if (openTags >= 2 && (trimmed.indexOf("\n") !== -1 || trimmed.length >= 48)) return true;
+    return false;
+  }
+
+  function getActiveWolfeDenTheme() {
+    if (typeof document === "undefined") return "dark";
+    try {
+      const de = document.documentElement;
+      if (de && de.getAttribute && de.getAttribute("data-theme") === "light") return "light";
+      const b = document.body;
+      if (b && b.classList && (b.classList.contains("theme-light") || b.classList.contains("light"))) return "light";
+    } catch (_) {}
+    return "dark";
+  }
+
+  function getWolfeDenReportThemeTokens(theme) {
+    const light = theme === "light";
+    const tokens = light ? {
+      bg: "#ffffff", surface: "#f8fafc", surface2: "#f1f5f9",
+      border: "#cbd5e1", borderStrong: "#94a3b8",
+      text: "#0f172a", muted: "#475569", dim: "#64748b",
+      accent: "#c26a1b", ok: "#15803d", warn: "#b45309", danger: "#b91c1c",
+      colorScheme: "light",
+    } : {
+      bg: "#161311", surface: "#231e1a", surface2: "#2c2520",
+      border: "#383029", borderStrong: "#4a3f35",
+      text: "#f3ece2", muted: "#afa395", dim: "#7b7064",
+      accent: "#e89c52", ok: "#6bc48c", warn: "#e8b85c", danger: "#e47470",
+      colorScheme: "dark",
+    };
+    // Live :root CSS variables carry the dark palette (the light theme re-themes
+    // elements, not :root), so they only override the dark base; light mode
+    // keeps its static tokens. Skipped entirely outside a browser.
+    try {
+      if (!light && typeof window !== "undefined" && window.getComputedStyle
+          && typeof document !== "undefined" && document.documentElement) {
+        const cs = window.getComputedStyle(document.documentElement);
+        const pick = function (name) {
+          if (!cs || !cs.getPropertyValue) return "";
+          const v = cs.getPropertyValue(name);
+          return v ? String(v).trim() : "";
+        };
+        const pairs = [
+          ["bg", pick("--bg")], ["surface", pick("--surface")], ["surface2", pick("--surface-2")],
+          ["border", pick("--border")], ["borderStrong", pick("--border-strong")],
+          ["text", pick("--text")], ["muted", pick("--muted")], ["dim", pick("--dim")],
+          ["accent", pick("--claude")], ["ok", pick("--ok")], ["warn", pick("--warn")], ["danger", pick("--danger")],
+        ];
+        for (let i = 0; i < pairs.length; i++) {
+          if (pairs[i][1]) tokens[pairs[i][0]] = pairs[i][1];
+        }
+      }
+    } catch (_) {}
+    return tokens;
+  }
+
+  function buildHtmlReportThemeCss(theme, tokens) {
+    const t = tokens || getWolfeDenReportThemeTokens(theme);
+    const scheme = t.colorScheme === "light" ? "light" : "dark";
+    return '<style data-wd-theme="1">'
+      + ":root{color-scheme:" + scheme + ";"
+      + "--bg:" + t.bg + ";--surface:" + t.surface + ";--surface-2:" + t.surface2 + ";"
+      + "--border:" + t.border + ";--border-strong:" + t.borderStrong + ";"
+      + "--text:" + t.text + ";--muted:" + t.muted + ";--dim:" + t.dim + ";"
+      + "--accent:" + t.accent + ";--claude:" + t.accent + ";"
+      + "--ok:" + t.ok + ";--warn:" + t.warn + ";--danger:" + t.danger + ";"
+      + "--font-sans:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;"
+      + "--font-mono:ui-monospace,'Cascadia Code',Consolas,'SF Mono',Menlo,monospace;}"
+      + "html,body{margin:0;padding:14px;background:var(--bg);color:var(--text);font-family:var(--font-sans);line-height:1.5;}"
+      + "*,*::before,*::after{box-sizing:border-box;}"
+      + ".wd-svg-host{display:flex;align-items:center;justify-content:center;}"
+      + ".wd-svg-stage{width:100%;display:flex;align-items:center;justify-content:center;}"
+      + ".wd-svg-stage svg{max-width:100%;height:auto;}"
+      + "</style>";
+  }
+
+  // The in-iframe bridge measures content height and accepts live theme
+  // updates. The tag delimiters are assembled from fragments so this source
+  // file never contains a literal script-open/script-close sequence inside a
+  // string, which would confuse inline-script extraction and HTML parsing.
+  function buildHtmlReportBridgeScript(cardId) {
+    const openTag = "<" + "script data-wd-bridge=\"1\">";
+    const closeTag = "<" + "/script>";
+    const safeId = JSON.stringify(String(cardId == null ? "" : cardId)).replace(/</g, "\\u003c");
+    const js = [
+      "(function () {",
+      "  var CARD_ID = " + safeId + ";",
+      "  var lastH = -1;",
+      "  function report() {",
+      "    try {",
+      "      var h = 0;",
+      "      var de = document.documentElement;",
+      "      var b = document.body;",
+      "      if (de && de.scrollHeight > h) h = de.scrollHeight;",
+      "      if (b) {",
+      "        if (b.scrollHeight > h) h = b.scrollHeight;",
+      "        if (b.offsetHeight > h) h = b.offsetHeight;",
+      "      }",
+      "      var stage = document.querySelector('.wd-svg-stage svg');",
+      "      if (stage && stage.getBoundingClientRect) {",
+      "        var sh = stage.getBoundingClientRect().height;",
+      "        if (sh > 0 && sh + 28 > h) h = sh + 28;",
+      "      }",
+      "      if (!h || h === lastH) return;",
+      "      lastH = h;",
+      "      window.parent.postMessage({ type: 'wd-html-report-resize', cardId: CARD_ID, height: h }, '*');",
+      "    } catch (_) {}",
+      "  }",
+      "  function scheduleReport() {",
+      "    if (window.requestAnimationFrame) window.requestAnimationFrame(report);",
+      "    else setTimeout(report, 16);",
+      "  }",
+      "  function applyTheme(theme, tokens) {",
+      "    var root = document.documentElement;",
+      "    if (!root) return;",
+      "    var light = theme === 'light';",
+      "    root.setAttribute('data-theme', light ? 'light' : 'dark');",
+      "    root.classList.toggle('theme-light', light);",
+      "    root.classList.toggle('theme-dark', !light);",
+      "    root.style.setProperty('color-scheme', light ? 'light' : 'dark');",
+      "    if (!tokens) return;",
+      "    var map = { bg: '--bg', surface: '--surface', surface2: '--surface-2', border: '--border', borderStrong: '--border-strong', text: '--text', muted: '--muted', dim: '--dim', accent: '--claude', ok: '--ok', warn: '--warn', danger: '--danger' };",
+      "    for (var k in map) {",
+      "      if (Object.prototype.hasOwnProperty.call(map, k) && tokens[k]) root.style.setProperty(map[k], tokens[k]);",
+      "    }",
+      "    if (tokens.accent) root.style.setProperty('--accent', tokens.accent);",
+      "  }",
+      "  if (window.ResizeObserver) {",
+      "    try {",
+      "      var ro = new ResizeObserver(function () { scheduleReport(); });",
+      "      if (document.documentElement) ro.observe(document.documentElement);",
+      "      if (document.body) ro.observe(document.body);",
+      "    } catch (_) {}",
+      "  }",
+      "  window.addEventListener('load', scheduleReport);",
+      "  window.addEventListener('message', function (ev) {",
+      "    var d = ev && ev.data;",
+      "    if (!d || d.type !== 'wd-html-report-theme' || d.cardId !== CARD_ID) return;",
+      "    try { applyTheme(d.theme, d.tokens); } catch (_) {}",
+      "  });",
+      "  scheduleReport();",
+      "})();",
+    ].join("\n");
+    return openTag + "\n" + js + "\n" + closeTag;
+  }
+
+  // Builds the full srcdoc for a report card. The sandbox meta CSP plus the
+  // sandbox="allow-scripts" iframe attribute (no allow-same-origin) keep the
+  // content strictly isolated: scripts run, but cannot touch the parent page,
+  // cookies, storage or navigation.
+  function buildHtmlReportSrcdoc(rawCode, lang, opts) {
+    const o = opts || {};
+    const cardId = o.cardId == null ? "wd-html-report" : String(o.cardId);
+    const theme = o.theme === "light" ? "light" : "dark";
+    const expanded = Boolean(o.expanded);
+    const themeCss = buildHtmlReportThemeCss(theme);
+    const bridge = buildHtmlReportBridgeScript(cardId);
+    const l = String(lang || "").trim().toLowerCase();
+    const raw = String(rawCode == null ? "" : rawCode);
+    const cspMeta = '<meta http-equiv="Content-Security-Policy" content="' + HTML_REPORT_CSP + '">';
+    const charset = '<meta charset="utf-8">';
+    const headBits = charset + cspMeta + themeCss;
+    const htmlAttrs = 'lang="en" data-theme="' + theme + '" class="theme-' + theme + '"';
+    if (l === "svg") {
+      return "<!DOCTYPE html><html " + htmlAttrs + "><head>" + headBits + "</head>"
+        + '<body class="wd-svg-host"><div class="wd-svg-stage">' + raw + "</div>" + bridge + "</body></html>";
+    }
+    if (/<html[\s>]/i.test(raw) || /<!doctype\s+html/i.test(raw)) {
+      // Full document: inject head resources, stamp the theme on <html ...>
+      // and place the bridge just before </body> (or </html>, or at the end).
+      let out = raw;
+      out = out.replace(/<html\b([^>]*)>/i, function (m0, attrs) {
+        let a = attrs || "";
+        if (!/\bdata-theme\s*=/i.test(a)) a += ' data-theme="' + theme + '"';
+        if (!/\bclass\s*=/i.test(a)) a += ' class="theme-' + theme + '"';
+        return "<html" + a + ">";
+      });
+      // Skip HTML comments when locating <head> / <html> so a commented
+      // <!-- <head> --> cannot trap the CSP meta tag inside a comment.
+      function findTagOutsideComments(src, tagRe) {
+        const scan = new RegExp("(<!--[\\s\\S]*?-->)|(" + tagRe.source + ")", "gi");
+        let m;
+        while ((m = scan.exec(src)) !== null) {
+          if (m[2]) return { index: m.index, length: m[2].length };
+        }
+        return null;
+      }
+      const headHit = findTagOutsideComments(out, /<head(?:\s[^>]*)?>/);
+      if (headHit) {
+        const at = headHit.index + headHit.length;
+        out = out.slice(0, at) + headBits + out.slice(at);
+      } else {
+        const htmlHit = findTagOutsideComments(out, /<html(?:\s[^>]*)?>/);
+        if (htmlHit) {
+          const at = htmlHit.index + htmlHit.length;
+          out = out.slice(0, at) + "<head>" + headBits + "</head>" + out.slice(at);
+        } else {
+          out = "<!DOCTYPE html><html " + htmlAttrs + "><head>" + headBits + "</head><body>" + out + "</body></html>";
+        }
+      }
+      if (/<\/body>/i.test(out)) {
+        out = out.replace(/(<\/body>)(?![\s\S]*<\/body>)/i, function (m0) { return bridge + m0; });
+      } else if (/<\/html>/i.test(out)) {
+        out = out.replace(/(<\/html>)(?![\s\S]*<\/html>)/i, function (m0) { return bridge + m0; });
+      } else {
+        out += bridge;
+      }
+      return out;
+    }
+    // Fragment: wrap cleanly around the snippet.
+    const bodyAttrs = expanded ? ' data-wd-expanded="1"' : "";
+    return "<!DOCTYPE html><html " + htmlAttrs + "><head>" + headBits + "</head><body" + bodyAttrs + ">"
+      + raw + bridge + "</body></html>";
+  }
+
+  // Builds the whole card: header controls, preview pane (iframe only when a
+  // closed fence is in preview mode) and the always-present highlighted code
+  // pane so Preview | HTML switching is instant and lossless, and the card
+  // Copy button keeps working through the existing .code-wrap handler.
+  function buildHtmlReportCardHtml(cfg) {
+    const normLang = cfg.normLang || "html";
+    const rawCode = cfg.rawCode || "";
+    const lineCount = cfg.lineCount || 0;
+    const dotColor = cfg.dotColor || "var(--claude)";
+    const cardKey = _hashHtmlReportKey(normLang, rawCode, cfg.occIdx || 0);
+    const pref = htmlReportModePrefs.get(cardKey);
+    const streaming = cfg.isClosed === false;
+    let mode;
+    if (streaming) mode = "html";
+    else if (pref === "preview" || pref === "html") mode = pref;
+    else mode = isRichHtmlReportContent(rawCode, normLang) ? "preview" : "html";
+    const langLabel = esc(normLang || "html");
+    const linesLabel = lineCount > 1 ? ('<span class="code-lines">' + lineCount + " lines</span>") : "";
+    const streamingPill = streaming ? '<span class="html-report-streaming-pill">Streaming…</span>' : "";
+    const previewActive = mode === "preview";
+    const segHtml = '<div class="html-report-seg" role="tablist" aria-label="View mode">'
+      + '<button type="button" role="tab" aria-selected="' + (previewActive ? "true" : "false") + '" class="html-report-seg-btn' + (previewActive ? " active" : "") + '" data-report-mode="preview"' + (streaming ? " disabled" : "") + '>Preview</button>'
+      + '<button type="button" role="tab" aria-selected="' + (previewActive ? "false" : "true") + '" class="html-report-seg-btn' + (previewActive ? "" : " active") + '" data-report-mode="html">HTML</button>'
+      + '</div>';
+    const expandBtn = '<button type="button" class="html-report-action-btn" data-report-expand="1" title="Expand report"' + (streaming ? " disabled" : "") + '>Expand</button>';
+    const copyBtn = '<button class="code-copy" type="button" data-copy-code="1">' + COPY_ICON_SVG + '<span>Copy</span></button>';
+    let previewPane = '<div class="html-report-preview-pane"></div>';
+    if (previewActive && !streaming) {
+      // esc() on the srcdoc makes quotes, script-close and iframe-close
+      // sequences inside the user HTML impossible to break out of the attribute.
+      const srcdoc = buildHtmlReportSrcdoc(rawCode, normLang, { cardId: cardKey, theme: getActiveWolfeDenTheme() });
+      previewPane = '<div class="html-report-preview-pane">'
+        + '<iframe class="html-report-iframe" sandbox="allow-scripts" referrerpolicy="no-referrer" loading="lazy"'
+        + ' title="HTML report preview" data-report-card-id="' + esc(cardKey) + '" style="height:' + HTML_REPORT_DEFAULT_HEIGHT + 'px"'
+        + ' srcdoc="' + esc(srcdoc) + '"></iframe></div>';
+    }
+    return '<div class="code-wrap html-report-card ' + (previewActive ? "mode-preview" : "mode-html") + '"'
+      + ' data-report-card-id="' + esc(cardKey) + '" data-report-key="' + esc(cardKey) + '" data-report-lang="' + langLabel + '">'
+      + '<div class="code-head html-report-head"><span class="code-head-left">'
+      + '<span class="code-lang-dot" style="background:' + esc(dotColor) + '"></span>'
+      + '<span class="code-lang">' + langLabel + "</span>" + linesLabel + streamingPill
+      + '</span><span class="html-report-head-right">' + segHtml + expandBtn + copyBtn + '</span></div>'
+      + previewPane
+      + '<div class="html-report-code-pane"><pre><code>' + highlightCode(rawCode, normLang) + "</code></pre></div>"
+      + "</div>";
+  }
+
+  function syncHtmlReportCardThemes() {
+    if (typeof document === "undefined") return;
+    const theme = getActiveWolfeDenTheme();
+    const tokens = getWolfeDenReportThemeTokens(theme);
+    const iframes = document.querySelectorAll("iframe.html-report-iframe, #htmlReportModalIframe");
+    for (let i = 0; i < iframes.length; i++) {
+      const cardId = iframes[i].getAttribute("data-report-card-id");
+      if (!cardId) continue;
+      try {
+        iframes[i].contentWindow.postMessage({ type: "wd-html-report-theme", cardId: cardId, theme: theme, tokens: tokens }, "*");
+      } catch (_) {}
+    }
+  }
+
+  function handleHtmlReportMessage(ev) {
+    if (typeof document === "undefined") return;
+    const d = ev && ev.data;
+    if (!d || d.type !== "wd-html-report-resize") return;
+    if (typeof d.cardId !== "string" || !d.cardId) return;
+    const h = Number(d.height);
+    if (!isFinite(h) || h <= 0) return;
+    const candidates = document.querySelectorAll("iframe.html-report-iframe, #htmlReportModalIframe");
+    for (let i = 0; i < candidates.length; i++) {
+      const iframe = candidates[i];
+      if (iframe.getAttribute("data-report-card-id") !== d.cardId) continue;
+      // The message must come from exactly this iframe's contentWindow;
+      // continue (not return) so duplicate identical cards across messages
+      // still find their matching iframe.
+      if (!iframe.contentWindow || ev.source !== iframe.contentWindow) continue;
+      // The expanded modal's height is CSS-managed (flex stage); never clamp it.
+      if (iframe.hasAttribute("data-report-expanded")) return;
+      const clamped = Math.min(Math.max(Math.ceil(h), HTML_REPORT_MIN_HEIGHT), HTML_REPORT_MAX_HEIGHT);
+      iframe.style.height = clamped + "px";
+      return;
+    }
+  }
+
+  function openHtmlReportModal(rawCode, lang, cardId) {
+    if (typeof document === "undefined") return;
+    const modal = el.htmlReportModal;
+    const iframe = el.htmlReportModalIframe;
+    if (!modal || !iframe) return;
+    const theme = getActiveWolfeDenTheme();
+    const expandedId = (cardId ? String(cardId) : "wd-html-report") + "-expanded";
+    htmlReportModalSource = String(rawCode == null ? "" : rawCode);
+    const l = String(lang || "").trim().toLowerCase() || "html";
+    if (el.htmlReportModalTitle) el.htmlReportModalTitle.textContent = "HTML Report — " + l;
+    iframe.setAttribute("data-report-card-id", expandedId);
+    iframe.setAttribute("data-report-expanded", "1");
+    iframe.setAttribute("sandbox", "allow-scripts");
+    iframe.setAttribute("referrerpolicy", "no-referrer");
+    iframe.setAttribute("srcdoc", buildHtmlReportSrcdoc(htmlReportModalSource, l, { cardId: expandedId, theme: theme, expanded: true }));
+    modal.classList.add("open");
+  }
+
+  function closeHtmlReportModal() {
+    if (typeof document === "undefined") return;
+    const modal = el.htmlReportModal;
+    if (!modal) return;
+    modal.classList.remove("open");
+    const iframe = el.htmlReportModalIframe;
+    if (iframe) {
+      iframe.removeAttribute("srcdoc");
+      iframe.removeAttribute("data-report-expanded");
+      iframe.removeAttribute("data-report-card-id");
+    }
+    htmlReportModalSource = "";
+  }
+
+  // Lazy-mounts the strictly sandboxed iframe when the user switches a card
+  // from HTML to Preview (the pane ships empty otherwise).
+  function mountHtmlReportIframe(card) {
+    if (typeof document === "undefined") return;
+    const pane = card.querySelector(".html-report-preview-pane");
+    if (!pane || pane.querySelector("iframe")) return;
+    const pre = card.querySelector(".html-report-code-pane pre");
+    if (!pre) return;
+    const cardId = card.getAttribute("data-report-card-id");
+    if (!cardId) return;
+    const raw = pre.textContent || "";
+    const lang = card.getAttribute("data-report-lang") || "html";
+    const iframe = document.createElement("iframe");
+    iframe.className = "html-report-iframe";
+    iframe.setAttribute("sandbox", "allow-scripts");
+    iframe.setAttribute("referrerpolicy", "no-referrer");
+    iframe.setAttribute("loading", "lazy");
+    iframe.setAttribute("title", "HTML report preview");
+    iframe.setAttribute("data-report-card-id", cardId);
+    iframe.style.height = HTML_REPORT_DEFAULT_HEIGHT + "px";
+    iframe.setAttribute("srcdoc", buildHtmlReportSrcdoc(raw, lang, { cardId: cardId, theme: getActiveWolfeDenTheme() }));
+    pane.appendChild(iframe);
+  }
+
   function renderMarkdown(text) {
     const srcLines = toText(text).replace(/\r\n/g, "\n").split("\n");
     const blocks = [];
@@ -11279,12 +11932,24 @@ button.bead-dep-chip:hover { color: var(--text); border-color: var(--border-stro
     let fenceLang = "code";
     let fenceBuf = [];
 
-    function pushCodeBlock() {
+    function pushCodeBlock(isClosed) {
       const idx = blocks.length;
       const normLang = normalizeCodeLang(fenceLang);
       const rawCode = fenceBuf.join("\n");
       const lineCount = rawCode ? rawCode.split("\n").length : 0;
       const dotColor = langAccentColor(normLang);
+      if (isHtmlReportFenceLang(fenceLang)) {
+        blocks.push(buildHtmlReportCardHtml({
+          normLang: normLang,
+          rawCode: rawCode,
+          lineCount: lineCount,
+          dotColor: dotColor,
+          occIdx: idx,
+          isClosed: isClosed,
+        }));
+        docLines.push(String.fromCharCode(0) + "B" + idx + String.fromCharCode(0));
+        return;
+      }
       const linesLabel = lineCount > 1 ? ('<span class="code-lines">' + lineCount + " lines</span>") : "";
       blocks.push(
         '<div class="code-wrap"><div class="code-head"><span class="code-head-left">' +
@@ -11312,14 +11977,90 @@ button.bead-dep-chip:hover { color: var(--text); border-color: var(--border-stro
         const closeM = line.match(/^\s*(`{3,}|~{3,})\s*$/);
         if (closeM && closeM[1][0] === fenceChar && closeM[1].length >= fenceLen) {
           inFence = false;
-          pushCodeBlock();
+          pushCodeBlock(true);
           continue;
         }
         fenceBuf.push(line);
       }
     }
-    if (inFence) pushCodeBlock();
+    if (inFence) pushCodeBlock(false);
     return '<div class="md">' + renderMarkdownBlocks(docLines, blocks) + "</div>";
+  }
+
+  // --- Browser wiring for Inline HTML Report Cards (wp-z20) ---
+  if (typeof window !== "undefined" && typeof document !== "undefined") {
+    window.addEventListener("message", handleHtmlReportMessage);
+
+    document.addEventListener("click", function (ev) {
+      const t = ev.target;
+      if (!t || !t.closest) return;
+
+      const modeBtn = t.closest("[data-report-mode]");
+      if (modeBtn && !modeBtn.disabled) {
+        const card = modeBtn.closest(".html-report-card");
+        if (!card) return;
+        const targetMode = modeBtn.getAttribute("data-report-mode");
+        if (targetMode !== "preview" && targetMode !== "html") return;
+        const cardKey = card.getAttribute("data-report-key") || card.getAttribute("data-report-card-id") || "";
+        if (cardKey) htmlReportModePrefs.set(cardKey, targetMode);
+        const isPrev = targetMode === "preview";
+        card.classList.toggle("mode-preview", isPrev);
+        card.classList.toggle("mode-html", !isPrev);
+        const segBtns = card.querySelectorAll("[data-report-mode]");
+        for (let i = 0; i < segBtns.length; i++) {
+          const active = segBtns[i].getAttribute("data-report-mode") === targetMode;
+          segBtns[i].classList.toggle("active", active);
+          segBtns[i].setAttribute("aria-selected", active ? "true" : "false");
+        }
+        if (isPrev) mountHtmlReportIframe(card);
+        return;
+      }
+
+      const expBtn = t.closest("[data-report-expand]");
+      if (expBtn && !expBtn.disabled) {
+        const card = expBtn.closest(".html-report-card");
+        if (!card) return;
+        const pre = card.querySelector(".html-report-code-pane pre");
+        const raw = pre ? (pre.textContent || "") : "";
+        const lang = card.getAttribute("data-report-lang") || "html";
+        const cardId = card.getAttribute("data-report-card-id") || "";
+        openHtmlReportModal(raw, lang, cardId);
+      }
+    });
+
+    if (el.htmlReportModalCloseBtn) {
+      el.htmlReportModalCloseBtn.addEventListener("click", closeHtmlReportModal);
+    }
+    if (el.htmlReportModal) {
+      el.htmlReportModal.addEventListener("click", function (ev) {
+        if (ev.target === el.htmlReportModal) closeHtmlReportModal();
+      });
+    }
+    if (el.htmlReportModalCopyBtn) {
+      el.htmlReportModalCopyBtn.addEventListener("click", function () {
+        const btn = el.htmlReportModalCopyBtn;
+        copyString(htmlReportModalSource || "").then(function () {
+          btn.classList.add("copied");
+          btn.textContent = "Copied";
+          setTimeout(function () {
+            btn.classList.remove("copied");
+            btn.textContent = "Copy HTML";
+          }, 1200);
+        });
+      });
+    }
+
+    if (typeof MutationObserver !== "undefined") {
+      try {
+        const themeObs = new MutationObserver(function () { syncHtmlReportCardThemes(); });
+        if (document.documentElement) {
+          themeObs.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "class"] });
+        }
+        if (document.body) {
+          themeObs.observe(document.body, { attributes: true, attributeFilter: ["class"] });
+        }
+      } catch (_) {}
+    }
   }
 
   function updateHearth() {
@@ -23626,6 +24367,7 @@ button.bead-dep-chip:hover { color: var(--text); border-color: var(--border-stro
     }
     if (ev.key === "Escape") {
       if (el.imgLightboxModal && el.imgLightboxModal.classList.contains("open")) { closeImgLightbox(); return; }
+      if (el.htmlReportModal && el.htmlReportModal.classList.contains("open")) { closeHtmlReportModal(); return; }
       if (state.hdrMoreOpen) { closeHdrMoreMenu(); return; }
       if (state.openMenuForId) { closeRowMenu(); return; }
       if (el.restartModal && el.restartModal.classList.contains("open")) { closeRestartModal(); return; }
