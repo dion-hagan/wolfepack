@@ -40,8 +40,9 @@ REAL_HOME = pathlib.Path.home().resolve()
 REAL_WOLFE_DIR = REAL_HOME / ".wolfepack"
 REAL_CLAUDE_DIR = REAL_HOME / ".claude"
 REAL_GEMINI_DIR = REAL_HOME / ".gemini"
+REAL_CODEX_DIR = REAL_HOME / ".codex"
 
-_LIVE_BASES = (REAL_WOLFE_DIR, REAL_CLAUDE_DIR, REAL_GEMINI_DIR)
+_LIVE_BASES = (REAL_WOLFE_DIR, REAL_CLAUDE_DIR, REAL_GEMINI_DIR, REAL_CODEX_DIR)
 
 
 def is_under_live_home_state(path) -> bool:
@@ -67,6 +68,10 @@ SANDBOXED_ATTRS = (
     ("server", "WOLFEDEN_TASKS_PATH", ".claude/wolfeden-tasks.json"),
     ("server", "WOLFEDEN_OVERAGE_PATH", ".claude/wolfeden-overage.json"),
     ("server", "WOLFEDEN_CLAUDE_QUOTA_PATH", ".claude/wolfeden-claude-quota.json"),
+    ("server", "WOLFEDEN_ANTIGRAVITY_QUOTA_PATH", ".claude/wolfeden-antigravity-quota.json"),
+    ("server", "WOLFEDEN_CODEX_QUOTA_PATH", ".claude/wolfeden-codex-quota.json"),
+    ("server", "CODEX_AUTH_PATH", ".codex/auth.json"),
+    ("server", "CODEX_SESSIONS_DIR", ".codex/sessions"),
     ("server", "_LAST_HANDOFF_PATH", ".claude/wolfeden-last-handoff.md"),
     ("server", "WOLFEDEN_NGROK_LOG_PATH", ".claude/wolfeden-ngrok.log"),
     ("server", "WOLFEDEN_NGROK_PID_PATH", ".claude/wolfeden-ngrok.pid"),
@@ -124,6 +129,7 @@ _SERVER_CACHE_RESETS = (
     "_invalidate_sessions_cache",
     "_invalidate_providers_cache",
     "_invalidate_skills_audit_cache",
+    "_invalidate_spend_guard_cache",
 )
 
 
@@ -154,7 +160,7 @@ def install_test_sandbox() -> pathlib.Path:
     root = pathlib.Path(tempfile.mkdtemp(prefix="wolfepack-test-sandbox-")).resolve()
     atexit.register(shutil.rmtree, str(root), ignore_errors=True)
 
-    for sub in (".wolfepack", ".claude", ".gemini"):
+    for sub in (".wolfepack", ".claude", ".gemini", ".codex"):
         (root / sub).mkdir(parents=True, exist_ok=True)
 
     # --- Environment hygiene -------------------------------------------------
@@ -178,6 +184,10 @@ def install_test_sandbox() -> pathlib.Path:
         if hasattr(mod, attr_name):
             setattr(mod, attr_name, root / rel)
 
+    srv_mod = loaded.get("server")
+    if srv_mod is not None and hasattr(srv_mod, "_AGY_USAGE_SUBPROCESS_ENABLED"):
+        setattr(srv_mod, "_AGY_USAGE_SUBPROCESS_ENABLED", False)
+
     reset_server_caches()
 
     _SANDBOX_ROOT = root
@@ -191,6 +201,7 @@ __all__ = [
     "REAL_WOLFE_DIR",
     "REAL_CLAUDE_DIR",
     "REAL_GEMINI_DIR",
+    "REAL_CODEX_DIR",
     "SANDBOXED_ATTRS",
     "is_under_live_home_state",
     "get_sandbox_root",

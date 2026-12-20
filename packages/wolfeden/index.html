@@ -1004,6 +1004,131 @@ select option:checked, select option:hover {
 }
 .quota-bar-fill.warn { background: var(--warn); }
 .quota-bar-fill.over { background: var(--danger); }
+/* Live provider quota cards (wp-15p): Claude Code / Antigravity / Codex side-by-side */
+.provider-quota-card { gap: 12px; }
+.pq-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.pq-card-head-title { font-size: 13.5px; font-weight: 600; color: var(--text); }
+.pq-card-head-sub { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
+.provider-quota-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 10px;
+}
+.settings-pq-grid { grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
+@media (max-width: 640px) { .provider-quota-grid { grid-template-columns: 1fr; } }
+.pq-item {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+}
+.pq-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.pq-name { font-size: 12.5px; font-weight: 600; color: var(--text); }
+.pq-pills { display: inline-flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.pq-pill {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  line-height: 1;
+  padding: 3px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: rgba(0, 0, 0, 0.22);
+  color: var(--muted);
+  white-space: nowrap;
+}
+.pq-pill.pq-status.live { color: var(--ok); border-color: rgba(107, 196, 140, 0.4); background: rgba(107, 196, 140, 0.12); }
+.pq-pill.pq-status.stale { color: var(--warn); border-color: rgba(232, 184, 92, 0.4); background: rgba(232, 184, 92, 0.12); }
+.pq-pill.pq-status.unavail { color: var(--dim); border-color: var(--border); background: rgba(0, 0, 0, 0.22); }
+.pq-bar-row { display: flex; flex-direction: column; gap: 4px; }
+.pq-meta {
+  font-size: 11px;
+  color: var(--dim);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+.pq-subgroups {
+  font-size: 11px;
+  color: var(--muted);
+  border-top: 1px dashed var(--border);
+  padding-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.pq-unavail { font-size: 11.5px; color: var(--dim); }
+.pq-unavail .pq-hint { display: block; margin-top: 3px; color: var(--muted); }
+:root[data-theme="light"] .pq-item,
+body.theme-light .pq-item,
+body.light .pq-item {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.14);
+}
+:root[data-theme="light"] .pq-item .quota-bar-bg,
+body.theme-light .pq-item .quota-bar-bg,
+body.light .pq-item .quota-bar-bg { background: rgba(15, 23, 42, 0.08); }
+:root[data-theme="light"] .pq-name,
+body.theme-light .pq-name,
+body.light .pq-name { color: #0f172a; }
+:root[data-theme="light"] .pq-pill,
+body.theme-light .pq-pill,
+body.light .pq-pill {
+  background: rgba(15, 23, 42, 0.05);
+  border-color: rgba(15, 23, 42, 0.18);
+  color: #475569;
+}
+:root[data-theme="light"] .pq-pill.pq-status.live,
+body.theme-light .pq-pill.pq-status.live,
+body.light .pq-pill.pq-status.live {
+  color: #15803d;
+  border-color: rgba(21, 128, 61, 0.35);
+  background: rgba(21, 128, 61, 0.1);
+}
+:root[data-theme="light"] .pq-pill.pq-status.stale,
+body.theme-light .pq-pill.pq-status.stale,
+body.light .pq-pill.pq-status.stale {
+  color: #b45309;
+  border-color: rgba(180, 83, 9, 0.35);
+  background: rgba(180, 83, 9, 0.1);
+}
+:root[data-theme="light"] .pq-pill.pq-status.unavail,
+body.theme-light .pq-pill.pq-status.unavail,
+body.light .pq-pill.pq-status.unavail {
+  color: #64748b;
+  border-color: rgba(15, 23, 42, 0.18);
+  background: rgba(15, 23, 42, 0.05);
+}
+:root[data-theme="light"] .pq-meta,
+body.theme-light .pq-meta,
+body.light .pq-meta { color: #64748b; }
+:root[data-theme="light"] .pq-subgroups,
+body.theme-light .pq-subgroups,
+body.light .pq-subgroups { color: #475569; border-top-color: rgba(15, 23, 42, 0.16); }
+:root[data-theme="light"] .pq-unavail,
+body.theme-light .pq-unavail,
+body.light .pq-unavail { color: #64748b; }
+:root[data-theme="light"] .pq-unavail .pq-hint,
+body.theme-light .pq-unavail .pq-hint,
+body.light .pq-unavail .pq-hint { color: #475569; }
+:root[data-theme="light"] .pq-card-head-sub,
+body.theme-light .pq-card-head-sub,
+body.light .pq-card-head-sub { color: #475569; }
 .maint-box {
   display: none;
   padding: 11px 13px;
@@ -7192,6 +7317,17 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
           <div class="overage-log-row" id="overageEntriesRow" style="display:none"></div>
         </div>
 
+        <div class="split-card provider-quota-card" id="providerQuotaCard">
+          <div class="pq-card-head">
+            <div>
+              <div class="pq-card-head-title">Live Provider Quotas</div>
+              <div class="pq-card-head-sub">Claude Code, Antigravity / Gemini &amp; Codex / GPT usage windows straight from each provider&rsquo;s live source &mdash; never estimated.</div>
+            </div>
+            <button class="btn-ghost" id="usageRefreshQuotaBtn" type="button" style="font-size:12px;padding:5px 11px">Refresh Quotas</button>
+          </div>
+          <div class="provider-quota-grid" id="usageProviderQuotaGrid"></div>
+        </div>
+
         <div class="kpi-grid">
           <div class="kpi-card">
             <div class="kpi-label">API Spend (packrun / CCR)</div>
@@ -7787,6 +7923,7 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
               <div class="quota-bar-bg"><div class="quota-bar-fill" id="weeklyQuotaFill"></div></div>
             </div>
           </div>
+          <div class="provider-quota-grid settings-pq-grid" id="settingsProviderQuotaGrid"></div>
           <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
             <label style="display:inline-flex;align-items:center;gap:7px;cursor:pointer;font-size:12.5px;color:var(--text)">
               <input type="checkbox" id="lowSpendToggle" style="accent-color:var(--warn);cursor:pointer">
@@ -9483,6 +9620,10 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
     quotaSourcePill: document.getElementById("quotaSourcePill"),
     quotaHintText: document.getElementById("quotaHintText"),
     refreshQuotaBtn: document.getElementById("refreshQuotaBtn"),
+    providerQuotaCard: document.getElementById("providerQuotaCard"),
+    usageProviderQuotaGrid: document.getElementById("usageProviderQuotaGrid"),
+    usageRefreshQuotaBtn: document.getElementById("usageRefreshQuotaBtn"),
+    settingsProviderQuotaGrid: document.getElementById("settingsProviderQuotaGrid"),
     dailyQuotaLabel: document.getElementById("dailyQuotaLabel"),
     dailyQuotaText: document.getElementById("dailyQuotaText"),
     dailyQuotaFill: document.getElementById("dailyQuotaFill"),
@@ -10054,6 +10195,7 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
   }
 
   function fmtCloudLocalDateTime(iso) {
+    if (!iso) return "";
     const d = new Date(iso);
     if (!Number.isFinite(d.getTime())) return "";
     try {
@@ -10071,6 +10213,7 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
     const st = (meta && meta.stats) || {};
     const plat = String(st.plan_platform || "claude").toLowerCase();
     const platCu = (spendGuard && spendGuard.cloud_usage && spendGuard.cloud_usage[plat]) || null;
+    const pq = (spendGuard && spendGuard.provider_quotas && spendGuard.provider_quotas[plat]) || null;
 
     const rawCurrent = Number(st.weekly_limit_pct || 0);
     const currentPct = Number.isFinite(rawCurrent) ? Math.max(0, Math.min(100, rawCurrent)) : 0;
@@ -10111,7 +10254,11 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
     const burnLabel = fmtCloudBurnShort(estStatus, estAt, nowMs);
 
     const lines = [];
-    lines.push(platLabel + " weekly (" + sourceLabel + ")");
+    // A live provider window label (e.g. Codex "30d" on Free) replaces "weekly"
+    // only when it is present and genuinely not a weekly window.
+    const winRaw = String((platCu && platCu.window_label) || "").trim();
+    const windowWord = (winRaw && winRaw.toLowerCase() !== "weekly" && winRaw.toLowerCase() !== "7d") ? winRaw : "weekly";
+    lines.push(platLabel + " " + windowWord + " (" + sourceLabel + ")");
     lines.push("Total " + effectiveTotal.toFixed(1) + "% = Other chats " + otherPct.toFixed(1) + "% + This chat " + currentPct.toFixed(1) + "% · Remaining " + remainingPct.toFixed(1) + "%");
     const paceStr = (Number.isFinite(burnRate) && burnRate > 0)
       ? ("~" + burnRate.toFixed(1) + "%/day")
@@ -10133,6 +10280,28 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
       lines.push("Burn pace: " + paceStr + " · Est. 100%: " + fmtCloudLocalDateTime(estAt) + (resetHint ? (" (" + resetHint + ")") : ""));
     } else {
       lines.push("Burn pace: " + paceStr + " · Est. 100%: low burn" + (resetHint ? (" (" + resetHint + ")") : ""));
+    }
+    // Live provider 5-hour window (real data only, never estimated; stale data
+    // carries an explicit "(stale)" qualifier so it is never read as current).
+    let fivePct = null;
+    let fiveReset = null;
+    let fiveStale = false;
+    if (pq && (pq.live_available || pq.is_stale) && pq.five_hour_pct != null) {
+      fivePct = Number(pq.five_hour_pct);
+      fiveReset = pq.five_hour_resets_at || null;
+      fiveStale = !pq.live_available && Boolean(pq.is_stale);
+    } else if (platCu && platCu.is_live && platCu.five_hour_pct != null) {
+      fivePct = Number(platCu.five_hour_pct);
+      fiveReset = platCu.five_hour_resets_at || null;
+    }
+    if (fivePct != null && Number.isFinite(fivePct)) {
+      const fiveResetStr = fiveReset ? fmtCloudLocalDateTime(fiveReset) : "";
+      lines.push("5-hour limit: " + fivePct.toFixed(1) + "% used" + (fiveResetStr ? (" · resets " + fiveResetStr) : "") + (fiveStale ? " (stale)" : ""));
+    }
+    // When the weekly number is not live, surface whatever remediation hint the provider gave.
+    if (!isLive) {
+      const liveHint = String((platCu && platCu.quota_hint) || (pq && pq.hint) || "").trim();
+      if (liveHint) lines.push("Live quota: " + liveHint);
     }
 
     return {
@@ -15157,6 +15326,228 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
     }
   }
 
+  // ---- Live provider quotas (wp-15p): Claude Code / Antigravity / Codex ----
+  // Pure view-model + HTML renderers so the UI logic can be unit-tested from Node
+  // via window._wolfedenQuotaHelpers. Bars come ONLY from real provider fields;
+  // a missing source renders an explicit Unavailable card, never an estimate.
+  const PROVIDER_QUOTA_TITLES = {
+    claude: "Claude Code",
+    antigravity: "Antigravity / Gemini",
+    codex: "Codex / GPT",
+  };
+
+  function fmtPqPct(p) {
+    const n = Number(p);
+    if (!Number.isFinite(n)) return "n/a";
+    let s = Math.abs(n) >= 100 ? n.toFixed(0) : n.toFixed(1);
+    if (s.slice(-2) === ".0") s = s.slice(0, -2);
+    return s + "%";
+  }
+
+  function pqResetBit(iso) {
+    const r = fmtQuotaReset(iso);
+    return r ? (" · " + r) : "";
+  }
+
+  // Compact one-line summary of a secondary Antigravity model group (e.g. the
+  // "Claude and GPT models" bucket set), preferring the weekly window.
+  function pqGroupSummaryLine(group) {
+    const g = (group && typeof group === "object") ? group : null;
+    if (!g) return null;
+    const buckets = Array.isArray(g.buckets) ? g.buckets : [];
+    let b = null;
+    for (const bk of buckets) {
+      if (bk && bk.window === "weekly" && bk.used_pct != null) { b = bk; break; }
+    }
+    if (!b) {
+      for (const bk of buckets) {
+        if (bk && bk.window === "5h" && bk.used_pct != null) { b = bk; break; }
+      }
+    }
+    if (!b) {
+      for (const bk of buckets) {
+        if (bk && bk.used_pct != null) { b = bk; break; }
+      }
+    }
+    if (!b) return null;
+    let line = String(g.name || "group") + ": " + fmtPqPct(b.used_pct) + " used";
+    if (b.remaining_pct != null) line += " (" + fmtPqPct(b.remaining_pct) + " left)";
+    return line;
+  }
+
+  function buildProviderQuotaViewModel(providerKey, pq) {
+    const key = String(providerKey || "").toLowerCase();
+    const title = PROVIDER_QUOTA_TITLES[key]
+      || (key ? (key.charAt(0).toUpperCase() + key.slice(1)) : "Provider");
+    const p = (pq && typeof pq === "object") ? pq : null;
+    const vm = {
+      provider: key,
+      title: title,
+      statusLabel: "Unavailable",
+      statusClass: "unavail",
+      planLabel: "",
+      bars: [],
+      subgroupLines: [],
+      metaLines: [],
+      footer: "",
+      unavailable: true,
+      hint: "",
+    };
+    if (!p) {
+      vm.hint = "The server has not reported live quota data for this provider yet.";
+      return vm;
+    }
+    const hasRealPct = p.five_hour_pct != null
+      || p.seven_day_pct != null
+      || (p.primary_window && p.primary_window.used_pct != null);
+    if (p.live_available) {
+      vm.statusLabel = "Live";
+      vm.statusClass = "live";
+    } else if (p.is_stale && hasRealPct) {
+      vm.statusLabel = "Stale";
+      vm.statusClass = "stale";
+    }
+    const planRaw = String(p.plan_type || p.rate_limit_tier || "").trim();
+    vm.planLabel = planRaw ? (planRaw.charAt(0).toUpperCase() + planRaw.slice(1)) : "";
+    vm.hint = String(p.hint || "").trim();
+
+    const pushBar = function (label, pctVal, detail) {
+      const n = Number(pctVal);
+      vm.bars.push({ label: label, pct: Number.isFinite(n) ? n : 0, detail: detail });
+    };
+
+    if (key === "claude") {
+      if (p.five_hour_pct != null) {
+        pushBar("5-Hour Limit", p.five_hour_pct, fmtPqPct(p.five_hour_pct) + " used" + pqResetBit(p.five_hour_resets_at));
+      }
+      if (p.seven_day_pct != null) {
+        pushBar("7-Day Limit", p.seven_day_pct, fmtPqPct(p.seven_day_pct) + " used" + pqResetBit(p.seven_day_resets_at));
+      }
+      const extra = Number(p.extra_usage_usd);
+      if (p.extra_usage_usd != null && Number.isFinite(extra) && extra > 0) {
+        vm.metaLines.push("Extra usage: $" + extra.toFixed(2));
+      }
+    } else if (key === "antigravity") {
+      if (p.five_hour_pct != null) {
+        let d = fmtPqPct(p.five_hour_pct) + " used";
+        if (p.five_hour_remaining_pct != null) d += " (" + fmtPqPct(p.five_hour_remaining_pct) + " left)";
+        pushBar("5-Hour Limit", p.five_hour_pct, d + pqResetBit(p.five_hour_resets_at));
+      }
+      if (p.seven_day_pct != null) {
+        let d = fmtPqPct(p.seven_day_pct) + " used";
+        if (p.seven_day_remaining_pct != null) d += " (" + fmtPqPct(p.seven_day_remaining_pct) + " left)";
+        pushBar("Weekly Limit", p.seven_day_pct, d + pqResetBit(p.seven_day_resets_at));
+      }
+      if (Array.isArray(p.groups) && p.groups.length > 1) {
+        for (let gi = 1; gi < p.groups.length; gi++) {
+          const sum = pqGroupSummaryLine(p.groups[gi]);
+          if (sum) vm.subgroupLines.push(sum);
+        }
+      }
+    } else if (key === "codex") {
+      if (p.five_hour_pct != null || p.seven_day_pct != null) {
+        if (p.five_hour_pct != null) {
+          pushBar("5-Hour Limit", p.five_hour_pct, fmtPqPct(p.five_hour_pct) + " used" + pqResetBit(p.five_hour_resets_at));
+        }
+        if (p.seven_day_pct != null) {
+          pushBar("7-Day Limit", p.seven_day_pct, fmtPqPct(p.seven_day_pct) + " used" + pqResetBit(p.seven_day_resets_at));
+        }
+      } else if (p.primary_window && p.primary_window.used_pct != null) {
+        // The window label comes from the provider (e.g. "30d" on Free) — never
+        // hardcode 5h/7d here so a 30d window is never mislabeled.
+        const pw = p.primary_window;
+        const pwLabel = String(pw.window_label || "").trim() || "Primary";
+        pushBar(pwLabel + " Limit", pw.used_pct, fmtPqPct(pw.used_pct) + " used" + pqResetBit(pw.resets_at));
+        if (p.secondary_window && p.secondary_window.used_pct != null) {
+          const sw = p.secondary_window;
+          const swLabel = String(sw.window_label || "").trim() || "Secondary";
+          pushBar(swLabel + " Limit", sw.used_pct, fmtPqPct(sw.used_pct) + " used" + pqResetBit(sw.resets_at));
+        }
+      }
+      if (p.credits && (p.credits.unlimited || p.credits.has_credits)) {
+        if (p.credits.unlimited) {
+          vm.metaLines.push("Unlimited credits");
+        } else if (p.credits.balance != null && Number.isFinite(Number(p.credits.balance))) {
+          vm.metaLines.push("Credits balance: $" + Number(p.credits.balance).toFixed(2));
+        } else {
+          vm.metaLines.push("Credits available");
+        }
+      }
+    } else {
+      // Unknown provider key: only render windows the payload actually carries.
+      if (p.five_hour_pct != null) {
+        pushBar("5-Hour Limit", p.five_hour_pct, fmtPqPct(p.five_hour_pct) + " used" + pqResetBit(p.five_hour_resets_at));
+      }
+      if (p.seven_day_pct != null) {
+        pushBar("7-Day Limit", p.seven_day_pct, fmtPqPct(p.seven_day_pct) + " used" + pqResetBit(p.seven_day_resets_at));
+      }
+    }
+
+    vm.unavailable = vm.bars.length === 0;
+    let footer = String(p.source_label || p.source || "").trim();
+    const rel = relTime(p.fetched_at || p.updated_at || null);
+    if (rel) footer += (footer ? " · " : "") + "fetched " + rel + " ago";
+    vm.footer = footer;
+    return vm;
+  }
+
+  function renderProviderQuotaCardHtml(providerKey, pq) {
+    const vm = buildProviderQuotaViewModel(providerKey, pq);
+    const parts = [];
+    parts.push('<div class="pq-item" data-pq-provider="' + esc(vm.provider) + '">');
+    parts.push('<div class="pq-head">');
+    parts.push('<span class="pq-name">' + esc(vm.title) + '</span>');
+    parts.push('<span class="pq-pills">');
+    parts.push('<span class="pq-pill pq-status ' + vm.statusClass + '">' + esc(vm.statusLabel) + '</span>');
+    if (vm.planLabel) parts.push('<span class="pq-pill pq-plan">' + esc(vm.planLabel) + '</span>');
+    parts.push('</span>');
+    parts.push('</div>');
+    for (const b of vm.bars) {
+      const rawPct = Number(b.pct) || 0;
+      const widthPct = Math.max(0, Math.min(100, rawPct));
+      const fillCls = rawPct >= 100 ? " over" : (rawPct >= 95 ? " warn" : "");
+      parts.push('<div class="pq-bar-row">');
+      parts.push('<div style="display:flex;justify-content:space-between;gap:8px;font-size:12px">');
+      parts.push('<span>' + esc(b.label) + '</span>');
+      parts.push('<span class="mono" style="color:var(--muted)">' + esc(b.detail) + '</span>');
+      parts.push('</div>');
+      parts.push('<div class="quota-bar-bg"><div class="quota-bar-fill' + fillCls + '" style="width:' + widthPct.toFixed(1) + '%"></div></div>');
+      parts.push('</div>');
+    }
+    if (vm.subgroupLines.length) {
+      parts.push('<div class="pq-subgroups">');
+      for (const s of vm.subgroupLines) parts.push('<span>' + esc(s) + '</span>');
+      parts.push('</div>');
+    }
+    if (vm.unavailable) {
+      parts.push('<div class="pq-unavail">Live quota unavailable');
+      if (vm.hint) parts.push('<span class="pq-hint">' + esc(vm.hint) + '</span>');
+      parts.push('</div>');
+    }
+    const metaBits = vm.metaLines.concat(vm.footer ? [vm.footer] : []);
+    if (metaBits.length) {
+      parts.push('<div class="pq-meta">');
+      for (const m of metaBits) parts.push('<span>' + esc(m) + '</span>');
+      parts.push('</div>');
+    }
+    parts.push('</div>');
+    return parts.join("");
+  }
+
+  function renderProviderQuotas(providerQuotas, targetEl, keys) {
+    if (!targetEl) return;
+    const list = (Array.isArray(keys) && keys.length) ? keys : ["claude", "antigravity", "codex"];
+    const src = (providerQuotas && typeof providerQuotas === "object") ? providerQuotas : null;
+    targetEl.innerHTML = list.map(function (k) {
+      return renderProviderQuotaCardHtml(k, src ? src[k] : null);
+    }).join("");
+  }
+
+  window._wolfedenQuotaHelpers = {
+    buildProviderQuotaViewModel: buildProviderQuotaViewModel,
+    renderProviderQuotaCardHtml: renderProviderQuotaCardHtml,
+  };
+
   function renderSpendGuard(sg) {
     if (!sg || typeof sg !== "object") return;
     state.spendGuard = sg;
@@ -15246,6 +15637,13 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
       const fillW = sg.seven_day_pct != null ? Number(sg.seven_day_pct) : Number(sg.weekly_pct || 0);
       el.weeklyQuotaFill.style.width = Math.min(100, fillW) + "%";
       el.weeklyQuotaFill.className = "quota-bar-fill" + (fillW >= 100 ? " over" : (fillW >= 95 ? " warn" : ""));
+    }
+
+    // Live provider quotas (wp-15p): keep the Settings row and the Usage panel in
+    // sync from the same spend-guard payload, so any refresh updates both.
+    if (sg.provider_quotas && typeof sg.provider_quotas === "object") {
+      renderProviderQuotas(sg.provider_quotas, el.settingsProviderQuotaGrid, ["antigravity", "codex"]);
+      renderProviderQuotas(sg.provider_quotas, el.usageProviderQuotaGrid, ["claude", "antigravity", "codex"]);
     }
 
     const lowOn = Boolean(sg.effective_low_spend);
@@ -16084,6 +16482,12 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
       const res = await fetch("/api/usage?window=" + encodeURIComponent(state.usageWindow));
       if (!res.ok) return;
       const data = await res.json();
+      // Live provider quotas (wp-15p): prefer this payload, fall back to the
+      // cached spend-guard snapshot; missing sources render as Unavailable.
+      const pqData = data.provider_quotas
+        || (state.spendGuard && state.spendGuard.provider_quotas)
+        || null;
+      renderProviderQuotas(pqData, el.usageProviderQuotaGrid, ["claude", "antigravity", "codex"]);
       const copy = ecosystemCopy();
       applyEcosystemTerminology();
       const s = data.summary || {};
@@ -22480,6 +22884,29 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
       } finally {
         el.refreshQuotaBtn.disabled = false;
         el.refreshQuotaBtn.textContent = "Refresh";
+      }
+    });
+  }
+  if (el.usageRefreshQuotaBtn) {
+    // Usage-panel refresh (wp-15p): same spend-guard endpoint; renderSpendGuard
+    // repaints the Settings row, the Usage panel grid and the header cloud meter.
+    el.usageRefreshQuotaBtn.addEventListener("click", async function () {
+      el.usageRefreshQuotaBtn.disabled = true;
+      el.usageRefreshQuotaBtn.textContent = "Refreshing...";
+      try {
+        const res = await fetch("/api/spend-guard/refresh", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: "{}",
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (data.spend_guard) renderSpendGuard(data.spend_guard);
+        }
+      } catch (_) {
+      } finally {
+        el.usageRefreshQuotaBtn.disabled = false;
+        el.usageRefreshQuotaBtn.textContent = "Refresh Quotas";
       }
     });
   }

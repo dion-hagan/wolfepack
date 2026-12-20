@@ -363,6 +363,95 @@ DEMO_TASKS = [
 ]
 
 
+def build_demo_provider_quotas() -> dict:
+    """Synthetic live-shaped provider quota payloads for demo mode."""
+    now = datetime.datetime.now(datetime.timezone.utc)
+    now_iso = now.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    reset_5h = (now + datetime.timedelta(hours=3, minutes=42)).isoformat(timespec="seconds").replace("+00:00", "Z")
+    reset_7d = (now + datetime.timedelta(days=4, hours=6)).isoformat(timespec="seconds").replace("+00:00", "Z")
+    return {
+        "claude": {
+            "provider": "claude",
+            "source": "claude_oauth",
+            "source_label": "Claude Code Live (OAuth)",
+            "live_available": True,
+            "is_stale": False,
+            "five_hour_pct": 18.0,
+            "five_hour_resets_at": reset_5h,
+            "seven_day_pct": 24.0,
+            "seven_day_resets_at": reset_7d,
+            "extra_usage_usd": 0.0,
+            "plan_type": "max",
+            "rate_limit_tier": "default_claude_max_20x",
+            "fetched_at": now_iso,
+            "updated_at": now_iso,
+            "oauth_expired": False,
+            "error": None,
+            "hint": "",
+        },
+        "antigravity": {
+            "provider": "antigravity",
+            "source": "agy_cli",
+            "source_label": "Antigravity Live (agy CLI)",
+            "live_available": True,
+            "is_stale": False,
+            "five_hour_pct": 6.5,
+            "five_hour_remaining_pct": 93.5,
+            "five_hour_resets_at": reset_5h,
+            "seven_day_pct": 22.0,
+            "seven_day_remaining_pct": 78.0,
+            "seven_day_resets_at": reset_7d,
+            "groups": [
+                {
+                    "name": "Gemini Models",
+                    "description": "Gemini Pro and Flash models",
+                    "buckets": [
+                        {"id": "gemini-weekly", "name": "Weekly Limit Remaining", "window": "weekly", "used_pct": 22.0, "remaining_pct": 78.0, "reset_time": reset_7d, "description": ""},
+                        {"id": "gemini-5h", "name": "Five Hour Limit Remaining", "window": "5h", "used_pct": 6.5, "remaining_pct": 93.5, "reset_time": reset_5h, "description": ""},
+                    ],
+                },
+                {
+                    "name": "Claude and GPT models",
+                    "description": "Third-party models",
+                    "buckets": [
+                        {"id": "3p-weekly", "name": "Weekly Limit Remaining", "window": "weekly", "used_pct": 0.0, "remaining_pct": 100.0, "reset_time": None, "description": ""},
+                        {"id": "3p-5h", "name": "Five Hour Limit Remaining", "window": "5h", "used_pct": 0.0, "remaining_pct": 100.0, "reset_time": None, "description": ""},
+                    ],
+                },
+            ],
+            "plan_type": "",
+            "credits": None,
+            "fetched_at": now_iso,
+            "updated_at": now_iso,
+            "auth_expired": False,
+            "error": None,
+            "hint": "",
+        },
+        "codex": {
+            "provider": "codex",
+            "source": "codex_oauth",
+            "source_label": "Codex Live (OAuth)",
+            "live_available": True,
+            "is_stale": False,
+            "five_hour_pct": 12.0,
+            "five_hour_resets_at": reset_5h,
+            "seven_day_pct": 19.5,
+            "seven_day_resets_at": reset_7d,
+            "primary_window": {"used_pct": 12.0, "remaining_pct": 88.0, "window_seconds": 18000, "window_label": "5h", "resets_at": reset_5h},
+            "secondary_window": {"used_pct": 19.5, "remaining_pct": 80.5, "window_seconds": 604800, "window_label": "7d", "resets_at": reset_7d},
+            "limit_reached": False,
+            "allowed": True,
+            "plan_type": "plus",
+            "credits": {"has_credits": False, "unlimited": False, "overage_limit_reached": False, "balance": None},
+            "fetched_at": now_iso,
+            "updated_at": now_iso,
+            "oauth_expired": False,
+            "error": None,
+            "hint": "",
+        },
+    }
+
+
 def build_demo_usage(window: str = "7d") -> dict:
     today = datetime.date.today()
     days = [(today - datetime.timedelta(days=i)).isoformat() for i in range(6, -1, -1)]
@@ -429,6 +518,7 @@ def build_demo_usage(window: str = "7d") -> dict:
             },
         },
         "daily_trend": daily_trend,
+        "provider_quotas": build_demo_provider_quotas(),
         "by_model": [
             {
                 "model": "DeepSeek v4.1 Flash",

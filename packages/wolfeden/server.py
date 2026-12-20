@@ -833,6 +833,28 @@ CLAUDE_STATUSLINE_QUOTA_MAX_AGE_SECONDS = 24 * 3600
 CLAUDE_OAUTH_POLL_SECONDS = 300.0
 _CLAUDE_QUOTA_LOCK = threading.Lock()
 _CLAUDE_QUOTA_CACHE = {"ts": 0.0, "data": None, "oauth_attempt_ts": 0.0}
+# Realtime Antigravity (Gemini) quota via `agy usage --json`, with a persisted snapshot fallback.
+WOLFEDEN_ANTIGRAVITY_QUOTA_PATH = pathlib.Path.home() / ".claude" / "wolfeden-antigravity-quota.json"
+ANTIGRAVITY_QUOTA_CACHE_TTL_SECONDS = 60.0
+ANTIGRAVITY_QUOTA_POLL_SECONDS = 120.0
+ANTIGRAVITY_QUOTA_BACKOFF_SECONDS = 300.0
+ANTIGRAVITY_QUOTA_SNAPSHOT_MAX_AGE_SECONDS = 24 * 3600
+_AGY_USAGE_SUBPROCESS_ENABLED = True
+_ANTIGRAVITY_QUOTA_LOCK = threading.Lock()
+_ANTIGRAVITY_QUOTA_CACHE = {"ts": 0.0, "data": None, "attempt_ts": 0.0, "backoff_until": 0.0}
+# Realtime Codex (GPT) quota via the ChatGPT OAuth usage API, with a local
+# rollout-JSONL rate_limits snapshot and a persisted snapshot as fallbacks.
+WOLFEDEN_CODEX_QUOTA_PATH = pathlib.Path.home() / ".claude" / "wolfeden-codex-quota.json"
+CODEX_AUTH_PATH = pathlib.Path.home() / ".codex" / "auth.json"
+CODEX_SESSIONS_DIR = pathlib.Path.home() / ".codex" / "sessions"
+CODEX_QUOTA_CACHE_TTL_SECONDS = 60.0
+CODEX_OAUTH_POLL_SECONDS = 300.0
+CODEX_OAUTH_BACKOFF_SECONDS = 600.0
+CODEX_QUOTA_SNAPSHOT_MAX_AGE_SECONDS = 24 * 3600
+CODEX_SESSION_SNAPSHOT_MAX_AGE_SECONDS = 6 * 3600
+CODEX_USAGE_API_URL = "https://chatgpt.com/backend-api/wham/usage"
+_CODEX_QUOTA_LOCK = threading.Lock()
+_CODEX_QUOTA_CACHE = {"ts": 0.0, "data": None, "oauth_attempt_ts": 0.0, "backoff_until": 0.0}
 
 # Strict id pattern for run ids and Claude session ids (no separators, no traversal).
 _ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
@@ -6674,20 +6696,48 @@ def _weekly_limit_for_platform(platform, sg=None, cfg=None):
         except (TypeError, ValueError):
             val = DEFAULT_CLAUDE_WEEKLY_LIMIT_USD
         return (val if val > 0 else DEFAULT_CLAUDE_WEEKLY_LIMIT_USD), False
-    if plat == "antigravity":
-        raw_lim = cfg_d.get("antigravity_weekly_limit_usd", DEFAULT_ANTIGRAVITY_WEEKLY_LIMIT_USD)
+    if plat == "antigravity" or plat == "codex":
+        default_lim = DEFAULT_ANTIGRAVITY_WEEKLY_LIMIT_USD if plat == "antigravity" else DEFAULT_CODEX_WEEKLY_LIMIT_USD
+        # Calibrate the weekly cap from live quota when a hint carries it: either the
+        # compact form _compute_platform_cloud_usage builds
+        # ({"quota_live", "seven_day_pct", "weekly_usd"}) or a full spend_guard whose
+        # cloud_usage entry for this platform is live.
+        sd_pct = None
+        wk_usd = 0.0
+        live_hint = False
+        cu_map = sg_d.get("cloud_usage") if isinstance(sg_d.get("cloud_usage"), dict) else {}
+        plat_cu = cu_map.get(plat) if isinstance(cu_map.get(plat), dict) else {}
+        if plat_cu:
+            live_hint = bool(plat_cu.get("is_live"))
+            raw_pct = plat_cu.get("total_weekly_pct")
+            try:
+                sd_pct = float(raw_pct) if raw_pct is not None else None
+            except (TypeError, ValueError):
+                sd_pct = None
+            try:
+                wk_usd = float(plat_cu.get("weekly_usd") or 0.0)
+            except (TypeError, ValueError):
+                wk_usd = 0.0
+        else:
+            live_hint = bool(sg_d.get("quota_live"))
+            try:
+                sd_pct = float(sg_d.get("seven_day_pct")) if sg_d.get("seven_day_pct") is not None else None
+            except (TypeError, ValueError):
+                sd_pct = None
+            try:
+                wk_usd = float(sg_d.get("weekly_usd") or 0.0)
+            except (TypeError, ValueError):
+                wk_usd = 0.0
+        if live_hint and sd_pct is not None and sd_pct >= 5.0 and wk_usd > 0.0:
+            implied = wk_usd / (sd_pct / 100.0)
+            if implied >= 15.0:
+                return round(implied, 2), True
+        raw_lim = cfg_d.get("%s_weekly_limit_usd" % plat, default_lim)
         try:
             val = float(raw_lim)
         except (TypeError, ValueError):
-            val = DEFAULT_ANTIGRAVITY_WEEKLY_LIMIT_USD
-        return (val if val > 0 else DEFAULT_ANTIGRAVITY_WEEKLY_LIMIT_USD), False
-    if plat == "codex":
-        raw_lim = cfg_d.get("codex_weekly_limit_usd", DEFAULT_CODEX_WEEKLY_LIMIT_USD)
-        try:
-            val = float(raw_lim)
-        except (TypeError, ValueError):
-            val = DEFAULT_CODEX_WEEKLY_LIMIT_USD
-        return (val if val > 0 else DEFAULT_CODEX_WEEKLY_LIMIT_USD), False
+            val = default_lim
+        return (val if val > 0 else default_lim), False
     return DEFAULT_CLAUDE_WEEKLY_LIMIT_USD, False
 
 
@@ -6701,6 +6751,7 @@ def _compute_platform_cloud_usage(
     cfg=None,
     now_epoch=None,
     extra_sessions=None,
+    provider_quotas=None,
 ):
     """Per-platform (claude/antigravity/codex) cloud spend and 100%-of-weekly-cap burn-date projection."""
     now = time.time() if now_epoch is None else float(now_epoch)
@@ -6805,10 +6856,14 @@ def _compute_platform_cloud_usage(
             if age_s <= 86400.0:
                 sess_24h_usd[plat] += est_usd
 
+    pq_map = provider_quotas if isinstance(provider_quotas, dict) else {}
+
     out = {}
     for plat in CLOUD_PLAN_PLATFORMS:
         usd_7d = max(report_7d_usd[plat], sess_7d_usd[plat])
         usd_24h = max(report_24h_usd[plat], sess_24h_usd[plat])
+        pq_raw = pq_map.get(plat)
+        pq = pq_raw if isinstance(pq_raw, dict) else {}
         if plat == "claude":
             live_avail = bool(quota_d.get("live_available")) and quota_d.get("seven_day_pct") is not None
             sg_hint = {
@@ -6836,13 +6891,73 @@ def _compute_platform_cloud_usage(
                 is_live = False
                 source = "estimated"
                 source_label = "est. $%.0f/wk cap" % limit_usd
+            five_hour_pct = quota_d.get("five_hour_pct")
+            five_hour_resets_at = quota_d.get("five_hour_resets_at")
+            window_label = "7d"
+            plan_type = str(quota_d.get("subscription_type") or "")
+            quota_error = None
+            quota_hint = str(quota_d.get("hint") or "")
         else:
-            limit_usd, is_calibrated = _weekly_limit_for_platform(plat, sg=None, cfg=cfg_d)
-            total_weekly_pct = round((usd_7d / limit_usd) * 100.0, 1) if limit_usd > 0 else 0.0
-            resets_at = None
-            is_live = False
-            source = "estimated"
-            source_label = "est. $%.0f/wk cap" % limit_usd
+            # Antigravity / Codex: a live provider-quota reading calibrates the cap and
+            # replaces the $-based estimate; anything else keeps the exact $ fallback.
+            active_metric = None
+            if pq.get("live_available"):
+                if pq.get("seven_day_pct") is not None:
+                    active_metric = {
+                        "used_pct": pq.get("seven_day_pct"),
+                        "resets_at": pq.get("seven_day_resets_at"),
+                        "window_label": "7d",
+                    }
+                else:
+                    pw = pq.get("primary_window")
+                    if isinstance(pw, dict) and pw.get("used_pct") is not None:
+                        active_metric = {
+                            "used_pct": pw.get("used_pct"),
+                            "resets_at": pw.get("resets_at"),
+                            "window_label": str(pw.get("window_label") or ""),
+                        }
+            if active_metric is not None:
+                try:
+                    used_metric_pct = round(max(0.0, float(active_metric["used_pct"])), 1)
+                except (TypeError, ValueError):
+                    used_metric_pct = 0.0
+                sg_hint = (
+                    {
+                        "quota_live": True,
+                        "seven_day_pct": used_metric_pct,
+                        "weekly_usd": usd_7d,
+                    }
+                    if pq.get("seven_day_pct") is not None
+                    else None
+                )
+                limit_usd, is_calibrated = _weekly_limit_for_platform(plat, sg=sg_hint, cfg=cfg_d)
+                total_weekly_pct = used_metric_pct
+                resets_at = str(active_metric["resets_at"] or "").strip() or None
+                is_live = True
+                source = str(pq.get("source") or ("agy_cli" if plat == "antigravity" else "codex_oauth"))
+                source_label = str(
+                    pq.get("source_label")
+                    or ("Antigravity Live (agy CLI)" if plat == "antigravity" else "Codex Live (OAuth)")
+                )
+                five_hour_pct = pq.get("five_hour_pct")
+                five_hour_resets_at = pq.get("five_hour_resets_at")
+                window_label = active_metric["window_label"] or "7d"
+                plan_type = str(pq.get("plan_type") or "")
+                quota_error = pq.get("error")
+                quota_hint = str(pq.get("hint") or "")
+            else:
+                limit_usd, is_calibrated = _weekly_limit_for_platform(plat, sg=None, cfg=cfg_d)
+                total_weekly_pct = round((usd_7d / limit_usd) * 100.0, 1) if limit_usd > 0 else 0.0
+                resets_at = None
+                is_live = False
+                source = "estimated"
+                source_label = "est. $%.0f/wk cap" % limit_usd
+                five_hour_pct = None
+                five_hour_resets_at = None
+                window_label = "7d"
+                plan_type = str(pq.get("plan_type") or "")
+                quota_error = pq.get("error")
+                quota_hint = str(pq.get("hint") or "")
 
         if limit_usd > 0 and usd_24h > 0:
             pace_24h = (usd_24h / limit_usd) * 100.0
@@ -6909,6 +7024,12 @@ def _compute_platform_cloud_usage(
             "source": source,
             "source_label": source_label,
             "is_live": is_live,
+            "five_hour_pct": five_hour_pct,
+            "five_hour_resets_at": five_hour_resets_at,
+            "window_label": window_label,
+            "plan_type": plan_type,
+            "quota_error": quota_error,
+            "quota_hint": quota_hint,
         }
     return out
 
@@ -6988,6 +7109,10 @@ def _attach_plan_quota_stats(session, sg=None, cfg=None):
             src = str(plat_cu.get("source") or "estimated")
             src_label = str(plat_cu.get("source_label") or ("est. $%.0f/wk cap" % limit_usd))
             is_live = bool(plat_cu.get("is_live"))
+            q_five_h_pct = plat_cu.get("five_hour_pct")
+            q_five_h_resets = plat_cu.get("five_hour_resets_at")
+            q_window_label = str(plat_cu.get("window_label") or "")
+            q_quota_hint = str(plat_cu.get("quota_hint") or "")
         else:
             burn_rate = 0.0
             est_status = "idle"
@@ -6997,6 +7122,10 @@ def _attach_plan_quota_stats(session, sg=None, cfg=None):
             src = "estimated"
             src_label = "est. $%.0f/wk cap" % limit_usd
             is_live = False
+            q_five_h_pct = None
+            q_five_h_resets = None
+            q_window_label = ""
+            q_quota_hint = ""
 
         if effective_total >= 100.0 and est_status != "reached":
             est_status = "reached"
@@ -7019,6 +7148,10 @@ def _attach_plan_quota_stats(session, sg=None, cfg=None):
         st["cloud_usage_source"] = src
         st["cloud_usage_source_label"] = src_label
         st["cloud_usage_is_live"] = is_live
+        st["five_hour_pct"] = q_five_h_pct
+        st["five_hour_resets_at"] = q_five_h_resets
+        st["window_label"] = q_window_label
+        st["quota_hint"] = q_quota_hint
     else:
         for stale_key in (
             "cloud_total_weekly_pct",
@@ -7032,6 +7165,10 @@ def _attach_plan_quota_stats(session, sg=None, cfg=None):
             "cloud_usage_source",
             "cloud_usage_source_label",
             "cloud_usage_is_live",
+            "five_hour_pct",
+            "five_hour_resets_at",
+            "window_label",
+            "quota_hint",
         ):
             st.pop(stale_key, None)
     return session
@@ -8397,6 +8534,10 @@ def _compute_usage_report(window="7d", harness_sessions=None):
 
     all_in = tot_inp + tot_cr + tot_cw
     all_tokens = all_in + tot_out
+    try:
+        provider_quotas_out = _fetch_all_provider_quotas()
+    except Exception:
+        provider_quotas_out = {}
     return {
         "window": window,
         "summary": {
@@ -8434,6 +8575,7 @@ def _compute_usage_report(window="7d", harness_sessions=None):
         },
         "daily_trend": daily_trend,
         "by_model": by_model,
+        "provider_quotas": provider_quotas_out,
     }
 
 
@@ -8444,6 +8586,14 @@ def _invalidate_spend_guard_cache():
     with _CLAUDE_QUOTA_LOCK:
         _CLAUDE_QUOTA_CACHE["ts"] = 0.0
         _CLAUDE_QUOTA_CACHE["data"] = None
+    with _ANTIGRAVITY_QUOTA_LOCK:
+        _ANTIGRAVITY_QUOTA_CACHE["ts"] = 0.0
+        _ANTIGRAVITY_QUOTA_CACHE["data"] = None
+        _ANTIGRAVITY_QUOTA_CACHE["backoff_until"] = 0.0
+    with _CODEX_QUOTA_LOCK:
+        _CODEX_QUOTA_CACHE["ts"] = 0.0
+        _CODEX_QUOTA_CACHE["data"] = None
+        _CODEX_QUOTA_CACHE["backoff_until"] = 0.0
 
 
 def _claude_desktop_usage_paths():
@@ -8690,6 +8840,898 @@ def _fetch_claude_code_quota(force=False, now_epoch=None):
         _CLAUDE_QUOTA_CACHE["ts"] = now
         _CLAUDE_QUOTA_CACHE["data"] = dict(result)
     return result
+
+
+# --- Realtime Antigravity (Gemini) quota via `agy usage --json` ----------------
+
+_AGY_AUTH_ERROR_TOKENS = ("login", "unauthenticated", "unauthorized", "not signed in", "401", "403")
+_AGY_RATE_LIMIT_TOKENS = ("429", "rate limit", "resource_exhausted", "too many requests")
+
+
+def _run_agy_usage_cli(agy_bin, timeout=8.0):
+    """Run `agy usage --json` and return (returncode, stdout, stderr). Never raises."""
+    cmd = [str(agy_bin), "usage", "--json"]
+    kwargs = {
+        "capture_output": True,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+        "timeout": timeout,
+    }
+    if os.name == "nt":
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+    try:
+        proc = subprocess.run(cmd, **kwargs)
+        returncode = proc.returncode if isinstance(proc.returncode, int) else 0
+        return returncode, proc.stdout or "", proc.stderr or ""
+    except subprocess.TimeoutExpired:
+        return -1, "", "agy usage timed out after %ss" % timeout
+    except (OSError, ValueError) as exc:
+        return -1, "", str(exc)
+
+
+def _parse_antigravity_usage_payload(payload):
+    """Parse the JSON dict from `agy usage --json` into 5h/weekly quota percentages.
+
+    Accepts the full CLI envelope ({"status": "SUCCESS", "command": {"data": {...}}})
+    or a bare {"groups": [...]} dict. Returns None when no valid bucket parsed.
+    """
+    if not isinstance(payload, dict):
+        return None
+    status = payload.get("status")
+    if status is not None and str(status).strip().upper() != "SUCCESS":
+        return None
+    data = payload.get("data")
+    if not isinstance(data, dict):
+        cmd_obj = payload.get("command")
+        if isinstance(cmd_obj, dict) and isinstance(cmd_obj.get("data"), dict):
+            data = cmd_obj["data"]
+    groups_raw = data.get("groups") if isinstance(data, dict) else payload.get("groups")
+    if not isinstance(groups_raw, list):
+        return None
+    parsed_groups = []
+    for g in groups_raw:
+        if not isinstance(g, dict):
+            continue
+        buckets = []
+        buckets_raw = g.get("buckets") if isinstance(g.get("buckets"), list) else []
+        for b in buckets_raw:
+            if not isinstance(b, dict):
+                continue
+            rf = b.get("remaining_fraction")
+            if isinstance(rf, bool) or not isinstance(rf, (int, float)):
+                continue
+            rf = max(0.0, min(1.0, float(rf)))
+            buckets.append({
+                "id": str(b.get("id") or "").strip(),
+                "name": str(b.get("name") or "").strip(),
+                "window": str(b.get("window") or "").strip(),
+                "used_pct": round((1.0 - rf) * 100.0, 1),
+                "remaining_pct": round(rf * 100.0, 1),
+                "reset_time": str(b.get("reset_time") or "").strip() or None,
+                "description": str(b.get("description") or "").strip(),
+            })
+        parsed_groups.append({
+            "name": str(g.get("name") or "").strip(),
+            "description": str(g.get("description") or "").strip(),
+            "buckets": buckets,
+        })
+    primary = None
+    for g in parsed_groups:
+        if "gemini" in g["name"].lower():
+            primary = g
+            break
+    if primary is None:
+        for g in parsed_groups:
+            if any(str(b.get("id") or "").lower().startswith("gemini-") for b in g["buckets"]):
+                primary = g
+                break
+    if primary is None:
+        for g in parsed_groups:
+            if g["buckets"]:
+                primary = g
+                break
+    if primary is None:
+        return None
+    five_h = None
+    weekly = None
+    for b in primary["buckets"]:
+        bid = str(b.get("id") or "").lower()
+        win = str(b.get("window") or "").lower()
+        if five_h is None and (win == "5h" or "5h" in bid):
+            five_h = b
+        if weekly is None and (win in ("weekly", "7d") or "weekly" in bid):
+            weekly = b
+    if five_h is None and weekly is None:
+        return None
+    return {
+        "five_hour_pct": five_h["used_pct"] if five_h is not None else None,
+        "five_hour_remaining_pct": five_h["remaining_pct"] if five_h is not None else None,
+        "five_hour_resets_at": five_h["reset_time"] if five_h is not None else None,
+        "seven_day_pct": weekly["used_pct"] if weekly is not None else None,
+        "seven_day_remaining_pct": weekly["remaining_pct"] if weekly is not None else None,
+        "seven_day_resets_at": weekly["reset_time"] if weekly is not None else None,
+        "groups": parsed_groups,
+    }
+
+
+def _fetch_antigravity_quota(force=False, now_epoch=None):
+    """Read live Antigravity (Gemini) 5h/weekly quota via `agy usage --json`.
+
+    Tier order: live CLI, persisted snapshot, then an honest "unavailable"
+    result. Never fabricates heuristic percentages when no live source answered.
+    """
+    now = time.time() if now_epoch is None else float(now_epoch)
+    if not force:
+        with _ANTIGRAVITY_QUOTA_LOCK:
+            cached_ts = _ANTIGRAVITY_QUOTA_CACHE["ts"]
+            cached_data = _ANTIGRAVITY_QUOTA_CACHE["data"]
+        if cached_data is not None and (now - cached_ts) < ANTIGRAVITY_QUOTA_CACHE_TTL_SECONDS:
+            return copy.deepcopy(cached_data)
+
+    result = None
+    err_code = None
+    auth_expired = False
+    hint = ""
+    agy_bin = None
+    if _AGY_USAGE_SUBPROCESS_ENABLED:
+        try:
+            agy_bin = _providers._find_agy_bin()
+        except Exception:
+            agy_bin = None
+
+    # Tier 1: live `agy usage --json`, polled at most every
+    # ANTIGRAVITY_QUOTA_POLL_SECONDS with a backoff after any failure.
+    if agy_bin:
+        with _ANTIGRAVITY_QUOTA_LOCK:
+            attempt_ts = float(_ANTIGRAVITY_QUOTA_CACHE.get("attempt_ts") or 0.0)
+            backoff_until = float(_ANTIGRAVITY_QUOTA_CACHE.get("backoff_until") or 0.0)
+        if force or (now >= backoff_until and (now - attempt_ts) >= ANTIGRAVITY_QUOTA_POLL_SECONDS):
+            with _ANTIGRAVITY_QUOTA_LOCK:
+                _ANTIGRAVITY_QUOTA_CACHE["attempt_ts"] = now
+            returncode, stdout, stderr = _run_agy_usage_cli(agy_bin, timeout=8.0)
+            parsed = None
+            if returncode == 0:
+                try:
+                    parsed = _parse_antigravity_usage_payload(json.loads(stdout))
+                except (ValueError, TypeError):
+                    parsed = None
+            if returncode == 0 and parsed is not None:
+                now_iso = _iso(datetime.datetime.fromtimestamp(now, datetime.timezone.utc))
+                result = {
+                    "provider": "antigravity",
+                    "source": "agy_cli",
+                    "source_label": "Antigravity Live (agy CLI)",
+                    "live_available": True,
+                    "is_stale": False,
+                    "five_hour_pct": parsed["five_hour_pct"],
+                    "five_hour_remaining_pct": parsed["five_hour_remaining_pct"],
+                    "five_hour_resets_at": parsed["five_hour_resets_at"],
+                    "seven_day_pct": parsed["seven_day_pct"],
+                    "seven_day_remaining_pct": parsed["seven_day_remaining_pct"],
+                    "seven_day_resets_at": parsed["seven_day_resets_at"],
+                    "groups": parsed["groups"],
+                    "plan_type": "",
+                    "credits": None,
+                    "fetched_at": now_iso,
+                    "updated_at": now_iso,
+                    "auth_expired": False,
+                    "error": None,
+                    "hint": "",
+                }
+                with _ANTIGRAVITY_QUOTA_LOCK:
+                    _ANTIGRAVITY_QUOTA_CACHE["backoff_until"] = 0.0
+                try:
+                    WOLFEDEN_ANTIGRAVITY_QUOTA_PATH.parent.mkdir(parents=True, exist_ok=True)
+                    tmp = WOLFEDEN_ANTIGRAVITY_QUOTA_PATH.with_suffix(".tmp")
+                    tmp.write_text(json.dumps({
+                        "provider": "antigravity",
+                        "source": "agy_cli",
+                        "five_hour_pct": parsed["five_hour_pct"],
+                        "five_hour_remaining_pct": parsed["five_hour_remaining_pct"],
+                        "five_hour_resets_at": parsed["five_hour_resets_at"],
+                        "seven_day_pct": parsed["seven_day_pct"],
+                        "seven_day_remaining_pct": parsed["seven_day_remaining_pct"],
+                        "seven_day_resets_at": parsed["seven_day_resets_at"],
+                        "groups": parsed["groups"],
+                        "plan_type": "",
+                        "fetched_at": now_iso,
+                        "updated_at": now_iso,
+                    }, indent=2) + "\n", encoding="utf-8")
+                    tmp.replace(WOLFEDEN_ANTIGRAVITY_QUOTA_PATH)
+                except OSError:
+                    pass
+            else:
+                combined = ("%s\n%s" % (stdout, stderr)).lower()
+                if any(tok in combined for tok in _AGY_AUTH_ERROR_TOKENS):
+                    auth_expired = True
+                    err_code = "auth_required"
+                    hint = "Run `agy login` so WolfeDen can read live Antigravity quota."
+                elif any(tok in combined for tok in _AGY_RATE_LIMIT_TOKENS):
+                    err_code = "rate_limited"
+                    hint = "Antigravity quota endpoint rate-limited; retrying automatically after backoff."
+                else:
+                    err_code = "cli_error"
+                    hint = "Could not read live quota from `agy usage --json`; verify `agy login --status`."
+                with _ANTIGRAVITY_QUOTA_LOCK:
+                    _ANTIGRAVITY_QUOTA_CACHE["backoff_until"] = now + ANTIGRAVITY_QUOTA_BACKOFF_SECONDS
+
+    # Tier 2: persisted snapshot — fresh enough to still call "live", else clearly stale.
+    if result is None and WOLFEDEN_ANTIGRAVITY_QUOTA_PATH.is_file():
+        try:
+            snap = json.loads(WOLFEDEN_ANTIGRAVITY_QUOTA_PATH.read_text(encoding="utf-8"))
+            if isinstance(snap, dict):
+                ts_dt = _parse_ts(snap.get("fetched_at") or snap.get("updated_at"))
+                if ts_dt is not None:
+                    age_s = now - ts_dt.timestamp()
+                else:
+                    age_s = now - WOLFEDEN_ANTIGRAVITY_QUOTA_PATH.stat().st_mtime
+                if age_s <= ANTIGRAVITY_QUOTA_SNAPSHOT_MAX_AGE_SECONDS and (
+                    snap.get("five_hour_pct") is not None or snap.get("seven_day_pct") is not None
+                ):
+                    fresh_cache = bool(err_code is None and not auth_expired and age_s <= ANTIGRAVITY_QUOTA_POLL_SECONDS * 2)
+                    snap_ts = str(snap.get("fetched_at") or snap.get("updated_at") or "").strip() or None
+                    if not fresh_cache and not hint:
+                        age_h = max(0.0, age_s) / 3600.0
+                        age_lbl = ("%.1fd" % (age_h / 24.0)) if age_h >= 48 else ("%.0fh" % age_h)
+                        hint = "Antigravity quota snapshot is %s old. Run `agy login` for live 5h/weekly quota." % age_lbl
+                    result = {
+                        "provider": "antigravity",
+                        "source": "agy_cli" if fresh_cache else "agy_cli_cache",
+                        "source_label": "Antigravity Live (agy CLI)" if fresh_cache else "Antigravity Cached (stale)",
+                        "live_available": bool(fresh_cache),
+                        "is_stale": not fresh_cache,
+                        "five_hour_pct": snap.get("five_hour_pct"),
+                        "five_hour_remaining_pct": snap.get("five_hour_remaining_pct"),
+                        "five_hour_resets_at": snap.get("five_hour_resets_at"),
+                        "seven_day_pct": snap.get("seven_day_pct"),
+                        "seven_day_remaining_pct": snap.get("seven_day_remaining_pct"),
+                        "seven_day_resets_at": snap.get("seven_day_resets_at"),
+                        "groups": snap.get("groups") if isinstance(snap.get("groups"), list) else [],
+                        "plan_type": str(snap.get("plan_type") or ""),
+                        "credits": None,
+                        "fetched_at": snap_ts,
+                        "updated_at": snap_ts,
+                        "auth_expired": auth_expired,
+                        "error": err_code,
+                        "hint": hint,
+                    }
+        except (OSError, ValueError, TypeError):
+            pass
+
+    # Tier 3: honest "unavailable" — no fabricated numbers.
+    if result is None:
+        if _AGY_USAGE_SUBPROCESS_ENABLED and not agy_bin and err_code is None:
+            err_code = "cli_missing"
+            hint = "Install the Antigravity CLI (`agy`) and run `agy login` for live 5h/weekly quota."
+        if not _AGY_USAGE_SUBPROCESS_ENABLED and err_code is None:
+            err_code = "unavailable"
+            hint = "Install the Antigravity CLI (`agy`) and run `agy login` for live 5h/weekly quota."
+        result = {
+            "provider": "antigravity",
+            "source": "unavailable",
+            "source_label": "Antigravity Quota Unavailable",
+            "live_available": False,
+            "is_stale": True,
+            "five_hour_pct": None,
+            "five_hour_remaining_pct": None,
+            "five_hour_resets_at": None,
+            "seven_day_pct": None,
+            "seven_day_remaining_pct": None,
+            "seven_day_resets_at": None,
+            "groups": [],
+            "plan_type": "",
+            "credits": None,
+            "fetched_at": None,
+            "updated_at": None,
+            "auth_expired": auth_expired,
+            "error": err_code,
+            "hint": hint,
+        }
+
+    with _ANTIGRAVITY_QUOTA_LOCK:
+        _ANTIGRAVITY_QUOTA_CACHE["ts"] = now
+        _ANTIGRAVITY_QUOTA_CACHE["data"] = copy.deepcopy(result)
+    return result
+
+
+# --- Realtime Codex (GPT) quota via the ChatGPT OAuth usage API ----------------
+
+
+def _format_quota_window_label(window_seconds):
+    """Short human label for a quota window in seconds (18000 -> "5h", 604800 -> "7d")."""
+    try:
+        s = float(window_seconds)
+    except (TypeError, ValueError):
+        return ""
+    if s <= 0:
+        return ""
+    if s < 3600.0:
+        return "%dm" % max(1, int(round(s / 60.0)))
+    if s <= 3600.0:
+        return "1h"
+    if s <= 21600.0:
+        return "%dh" % max(1, int(round(s / 3600.0)))
+    if s <= 86400.0:
+        return "24h" if s == 86400.0 else "%dh" % max(1, int(round(s / 3600.0)))
+    return "%dd" % max(1, int(round(s / 86400.0)))
+
+
+def _decode_jwt_payload_unverified(token):
+    """Decode ONLY the middle segment of a JWT into its claims dict.
+
+    The token string itself is never logged, returned or persisted; any failure
+    yields {} so callers treat the claims as unknown.
+    """
+    if not isinstance(token, str) or not token.strip():
+        return {}
+    parts = token.strip().split(".")
+    if len(parts) < 2:
+        return {}
+    try:
+        raw = parts[1]
+        pad = "=" * (-len(raw) % 4)
+        claims = json.loads(base64.urlsafe_b64decode(raw + pad).decode("utf-8"))
+        return claims if isinstance(claims, dict) else {}
+    except (ValueError, TypeError):
+        return {}
+
+
+def _normalize_codex_window(win, now_epoch=None):
+    """Normalize one Codex rate-limit window to pct/label/resets.
+
+    Accepts the live wham/usage shape (used_percent, limit_window_seconds,
+    reset_after_seconds, reset_at) and the rollout-JSONL shape (used_percent,
+    window_minutes, resets_at). Returns None when the window is unusable.
+    """
+    if not isinstance(win, dict) or win.get("used_percent") is None:
+        return None
+    try:
+        used = float(win.get("used_percent"))
+    except (TypeError, ValueError):
+        return None
+    used_pct = round(max(0.0, min(500.0, used)), 1)
+    remaining_pct = round(max(0.0, 100.0 - used_pct), 1)
+    window_seconds = None
+    raw_ws = win.get("limit_window_seconds")
+    if isinstance(raw_ws, (int, float)) and not isinstance(raw_ws, bool):
+        window_seconds = int(raw_ws)
+    if window_seconds is None:
+        raw_wm = win.get("window_minutes")
+        if isinstance(raw_wm, (int, float)) and not isinstance(raw_wm, bool):
+            window_seconds = int(float(raw_wm)) * 60
+    if window_seconds is not None and window_seconds < 0:
+        window_seconds = None
+    window_label = _format_quota_window_label(window_seconds) if window_seconds else ""
+    resets_at = None
+    raw_reset = win.get("reset_at")
+    if raw_reset is None:
+        raw_reset = win.get("resets_at")
+    if isinstance(raw_reset, (int, float)) and not isinstance(raw_reset, bool):
+        ts_val = float(raw_reset)
+        if ts_val > 1e12:
+            ts_val = ts_val / 1000.0
+        if ts_val > 0:
+            try:
+                resets_at = _iso(datetime.datetime.fromtimestamp(ts_val, datetime.timezone.utc))
+            except (OSError, OverflowError, ValueError):
+                resets_at = None
+    elif isinstance(raw_reset, str) and raw_reset.strip():
+        parsed_dt = _parse_ts(raw_reset)
+        resets_at = _iso(parsed_dt) if parsed_dt is not None else raw_reset.strip()
+    if resets_at is None and raw_reset is None:
+        raw_ra = win.get("reset_after_seconds")
+        if isinstance(raw_ra, (int, float)) and not isinstance(raw_ra, bool) and now_epoch is not None:
+            try:
+                reset_epoch = float(now_epoch) + float(raw_ra)
+                resets_at = _iso(datetime.datetime.fromtimestamp(reset_epoch, datetime.timezone.utc))
+            except (OSError, OverflowError, ValueError):
+                resets_at = None
+    return {
+        "used_pct": used_pct,
+        "remaining_pct": remaining_pct,
+        "window_seconds": window_seconds,
+        "window_label": window_label,
+        "resets_at": resets_at,
+    }
+
+
+def _parse_codex_usage_payload(payload, now_epoch=None):
+    """Parse the ChatGPT wham/usage JSON into 5h/weekly windows and safe credit flags.
+
+    Only non-PII fields are kept — never email, user id, account id or token
+    material. Returns None when neither rate-limit window could be normalized.
+    """
+    if not isinstance(payload, dict):
+        return None
+    plan_type = str(payload.get("plan_type") or "").strip()
+    rl = payload.get("rate_limit")
+    rl = rl if isinstance(rl, dict) else {}
+    if not plan_type and rl.get("plan_type"):
+        plan_type = str(rl.get("plan_type") or "").strip()
+    primary = _normalize_codex_window(rl.get("primary_window") or rl.get("primary"), now_epoch=now_epoch)
+    secondary = _normalize_codex_window(rl.get("secondary_window") or rl.get("secondary"), now_epoch=now_epoch)
+    if primary is None and secondary is None:
+        return None
+    five_h_pct = None
+    five_h_resets = None
+    seven_d_pct = None
+    seven_d_resets = None
+    for w in (primary, secondary):
+        if w is None or not w.get("window_seconds"):
+            continue
+        ws = w["window_seconds"]
+        if ws <= 86400 and five_h_pct is None:
+            five_h_pct = w["used_pct"]
+            five_h_resets = w["resets_at"]
+        elif 86400 < ws <= 777600 and seven_d_pct is None:
+            seven_d_pct = w["used_pct"]
+            seven_d_resets = w["resets_at"]
+    credits = None
+    credits_raw = payload.get("credits") if isinstance(payload.get("credits"), dict) else rl.get("credits")
+    if isinstance(credits_raw, dict):
+        credits = {
+            "has_credits": credits_raw.get("has_credits"),
+            "unlimited": credits_raw.get("unlimited"),
+            "overage_limit_reached": credits_raw.get("overage_limit_reached"),
+            "balance": credits_raw.get("balance"),
+        }
+    spend_control = None
+    spend_raw = payload.get("spend_control")
+    if isinstance(spend_raw, dict):
+        spend_control = {
+            "reached": spend_raw.get("reached"),
+            "individual_limit": spend_raw.get("individual_limit"),
+        }
+    return {
+        "plan_type": plan_type,
+        "allowed": rl.get("allowed"),
+        "limit_reached": rl.get("limit_reached"),
+        "primary_window": primary,
+        "secondary_window": secondary,
+        "five_hour_pct": five_h_pct,
+        "five_hour_resets_at": five_h_resets,
+        "seven_day_pct": seven_d_pct,
+        "seven_day_resets_at": seven_d_resets,
+        "credits": credits,
+        "spend_control": spend_control,
+    }
+
+
+_CODEX_SESSION_TAIL_BYTES = 262144
+_CODEX_SESSION_SCAN_LIMIT = 10
+
+
+def _read_codex_session_rate_limits(now_epoch=None):
+    """Scan the newest Codex rollout JSONL files for the latest token_count rate_limits.
+
+    Returns (parsed_dict, sample_epoch) or (None, None). Only quota percentages
+    and reset timestamps are kept — never prompts, tokens or account identifiers.
+    """
+    now = time.time() if now_epoch is None else float(now_epoch)
+    if not CODEX_SESSIONS_DIR.is_dir():
+        return None, None
+    try:
+        all_files = list(CODEX_SESSIONS_DIR.rglob("*.jsonl"))
+    except OSError:
+        return None, None
+
+    def _file_mtime(p):
+        try:
+            return p.stat().st_mtime
+        except OSError:
+            return 0.0
+
+    candidates = sorted(all_files, key=_file_mtime, reverse=True)[:_CODEX_SESSION_SCAN_LIMIT]
+    best_epoch = None
+    best_parsed = None
+    for path in candidates:
+        try:
+            size = path.stat().st_size
+            with path.open("r", encoding="utf-8", errors="replace") as fh:
+                if size > _CODEX_SESSION_TAIL_BYTES:
+                    fh.seek(size - _CODEX_SESSION_TAIL_BYTES)
+                    fh.readline()  # drop the partial line the byte tail cut through
+                lines = fh.readlines()
+            mtime = _file_mtime(path)
+        except OSError:
+            continue
+        for line in lines:
+            if '"rate_limits"' not in line:
+                continue
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                obj = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(obj, dict):
+                continue
+            rate_limits = None
+            payload_obj = obj.get("payload")
+            if obj.get("type") == "event_msg" and isinstance(payload_obj, dict) and payload_obj.get("type") == "token_count":
+                if isinstance(payload_obj.get("rate_limits"), dict):
+                    rate_limits = payload_obj.get("rate_limits")
+            if rate_limits is None and isinstance(obj.get("rate_limits"), dict):
+                rate_limits = obj.get("rate_limits")
+            if rate_limits is None:
+                continue
+            parsed = _parse_codex_usage_payload({"rate_limit": rate_limits}, now_epoch=now)
+            if parsed is None:
+                continue
+            ts_dt = _parse_ts(obj.get("timestamp"))
+            sample_epoch = ts_dt.timestamp() if ts_dt is not None else mtime
+            if best_epoch is None or sample_epoch > best_epoch:
+                best_epoch = sample_epoch
+                best_parsed = parsed
+    if best_parsed is None:
+        return None, None
+    return best_parsed, best_epoch
+
+
+def _fetch_codex_quota(force=False, now_epoch=None):
+    """Read live Codex (GPT) plan quota via the ChatGPT OAuth usage API.
+
+    Tier order: live OAuth endpoint, newest local rollout-JSONL rate_limits
+    snapshot, persisted snapshot, then an honest "unavailable" result — never a
+    fabricated estimate. Access tokens, refresh tokens and account ids are
+    never logged, returned or persisted.
+    """
+    now = time.time() if now_epoch is None else float(now_epoch)
+    if not force:
+        with _CODEX_QUOTA_LOCK:
+            cached_ts = _CODEX_QUOTA_CACHE["ts"]
+            cached_data = _CODEX_QUOTA_CACHE["data"]
+        if cached_data is not None and (now - cached_ts) < CODEX_QUOTA_CACHE_TTL_SECONDS:
+            return copy.deepcopy(cached_data)
+
+    oauth_expired = False
+    err_code = None
+    hint = ""
+    auth_mode = ""
+    plan_type = ""
+    access_token = None
+    account_id = None
+    api_key_present = False
+    result = None
+
+    if CODEX_AUTH_PATH.is_file():
+        try:
+            auth = json.loads(CODEX_AUTH_PATH.read_text(encoding="utf-8"))
+            if isinstance(auth, dict):
+                auth_mode = str(auth.get("auth_mode") or "").strip()
+                api_key_present = bool(str(auth.get("OPENAI_API_KEY") or "").strip())
+                tokens = auth.get("tokens") if isinstance(auth.get("tokens"), dict) else {}
+                account_id = str(tokens.get("account_id") or "").strip() or None
+                tok = tokens.get("access_token")
+                if isinstance(tok, str) and tok.strip():
+                    claims = _decode_jwt_payload_unverified(tok)
+                    exp = claims.get("exp")
+                    exp_num = int(exp) if isinstance(exp, (int, float)) and not isinstance(exp, bool) else None
+                    if exp_num is not None and exp_num <= int(now):
+                        oauth_expired = True
+                    else:
+                        access_token = tok.strip()
+                    claim_auth = claims.get("https://api.openai.com/auth")
+                    if isinstance(claim_auth, dict):
+                        plan_type = str(claim_auth.get("chatgpt_plan_type") or "").strip()
+        except (OSError, ValueError, TypeError):
+            pass
+
+    # Tier 1: live ChatGPT OAuth usage endpoint, polled at most every
+    # CODEX_OAUTH_POLL_SECONDS with a backoff after auth/rate-limit failures.
+    if access_token:
+        with _CODEX_QUOTA_LOCK:
+            last_oauth_try = float(_CODEX_QUOTA_CACHE.get("oauth_attempt_ts") or 0.0)
+            backoff_until = float(_CODEX_QUOTA_CACHE.get("backoff_until") or 0.0)
+        if force or (now >= backoff_until and (now - last_oauth_try) >= CODEX_OAUTH_POLL_SECONDS):
+            with _CODEX_QUOTA_LOCK:
+                _CODEX_QUOTA_CACHE["oauth_attempt_ts"] = now
+            try:
+                headers = {
+                    "Authorization": "Bearer " + access_token,
+                    "User-Agent": "codex-cli",
+                    "Accept": "application/json",
+                }
+                if account_id:
+                    headers["ChatGPT-Account-Id"] = account_id
+                req = urllib.request.Request(CODEX_USAGE_API_URL, headers=headers, method="GET")
+                with urllib.request.urlopen(req, timeout=6) as resp:
+                    if resp.status == 200:
+                        payload = json.loads(resp.read().decode("utf-8"))
+                        parsed = _parse_codex_usage_payload(payload, now_epoch=now)
+                        if parsed is not None:
+                            if parsed.get("plan_type"):
+                                plan_type = parsed["plan_type"]
+                            now_iso = _iso(datetime.datetime.fromtimestamp(now, datetime.timezone.utc))
+                            result = {
+                                "provider": "codex",
+                                "source": "codex_oauth",
+                                "source_label": "Codex Live (OAuth)",
+                                "live_available": True,
+                                "is_stale": False,
+                                "five_hour_pct": parsed["five_hour_pct"],
+                                "five_hour_resets_at": parsed["five_hour_resets_at"],
+                                "seven_day_pct": parsed["seven_day_pct"],
+                                "seven_day_resets_at": parsed["seven_day_resets_at"],
+                                "primary_window": parsed["primary_window"],
+                                "secondary_window": parsed["secondary_window"],
+                                "limit_reached": parsed["limit_reached"],
+                                "allowed": parsed["allowed"],
+                                "plan_type": plan_type,
+                                "credits": parsed["credits"],
+                                "spend_control": parsed["spend_control"],
+                                "fetched_at": now_iso,
+                                "updated_at": now_iso,
+                                "oauth_expired": False,
+                                "error": None,
+                                "hint": "",
+                            }
+                            with _CODEX_QUOTA_LOCK:
+                                _CODEX_QUOTA_CACHE["backoff_until"] = 0.0
+                            try:
+                                WOLFEDEN_CODEX_QUOTA_PATH.parent.mkdir(parents=True, exist_ok=True)
+                                tmp = WOLFEDEN_CODEX_QUOTA_PATH.with_suffix(".tmp")
+                                tmp.write_text(json.dumps({
+                                    "provider": "codex",
+                                    "source": "codex_oauth",
+                                    "plan_type": plan_type,
+                                    "five_hour_pct": result["five_hour_pct"],
+                                    "five_hour_resets_at": result["five_hour_resets_at"],
+                                    "seven_day_pct": result["seven_day_pct"],
+                                    "seven_day_resets_at": result["seven_day_resets_at"],
+                                    "primary_window": result["primary_window"],
+                                    "secondary_window": result["secondary_window"],
+                                    "limit_reached": result["limit_reached"],
+                                    "allowed": result["allowed"],
+                                    "credits": result["credits"],
+                                    "spend_control": result["spend_control"],
+                                    "fetched_at": now_iso,
+                                    "updated_at": now_iso,
+                                }, indent=2) + "\n", encoding="utf-8")
+                                tmp.replace(WOLFEDEN_CODEX_QUOTA_PATH)
+                            except OSError:
+                                pass
+            except urllib.error.HTTPError as exc:
+                if exc.code in (401, 403):
+                    oauth_expired = True
+                    err_code = "auth_expired"
+                    hint = "Codex OAuth token expired. Run `codex login` to refresh live quota."
+                    wait_s = CODEX_OAUTH_BACKOFF_SECONDS
+                elif exc.code == 429:
+                    err_code = "rate_limited"
+                    hint = "Codex usage endpoint rate-limited; backing off automatically."
+                    wait_s = CODEX_OAUTH_BACKOFF_SECONDS
+                    try:
+                        ra_hdr = exc.headers.get("Retry-After") if exc.headers is not None else None
+                        if ra_hdr:
+                            wait_s = max(60.0, min(1800.0, float(ra_hdr)))
+                    except (TypeError, ValueError):
+                        pass
+                else:
+                    err_code = "http_%d" % exc.code
+                    hint = "Codex usage API returned HTTP %d." % exc.code
+                    wait_s = 120.0
+                with _CODEX_QUOTA_LOCK:
+                    _CODEX_QUOTA_CACHE["backoff_until"] = now + wait_s
+            except (urllib.error.URLError, OSError, ValueError):
+                err_code = "network_error"
+                hint = "Could not reach Codex usage API."
+                with _CODEX_QUOTA_LOCK:
+                    _CODEX_QUOTA_CACHE["backoff_until"] = now + 120.0
+
+    # Tier 2: newest local Codex rollout JSONL rate_limits snapshot.
+    if result is None:
+        try:
+            sess_parsed, sample_epoch = _read_codex_session_rate_limits(now_epoch=now)
+        except Exception:
+            sess_parsed, sample_epoch = None, None
+        if sess_parsed is not None and sample_epoch is not None:
+            age_s = max(0.0, now - sample_epoch)
+            if age_s <= CODEX_QUOTA_SNAPSHOT_MAX_AGE_SECONDS:
+                is_stale = age_s > CODEX_SESSION_SNAPSHOT_MAX_AGE_SECONDS
+                sample_iso = _iso(datetime.datetime.fromtimestamp(sample_epoch, datetime.timezone.utc))
+                result = {
+                    "provider": "codex",
+                    "source": "codex_session",
+                    "source_label": "Codex Live (Session Snapshot)" if not is_stale else "Codex Session Cache (stale)",
+                    "live_available": not is_stale,
+                    "is_stale": is_stale,
+                    "five_hour_pct": sess_parsed.get("five_hour_pct"),
+                    "five_hour_resets_at": sess_parsed.get("five_hour_resets_at"),
+                    "seven_day_pct": sess_parsed.get("seven_day_pct"),
+                    "seven_day_resets_at": sess_parsed.get("seven_day_resets_at"),
+                    "primary_window": sess_parsed.get("primary_window"),
+                    "secondary_window": sess_parsed.get("secondary_window"),
+                    "limit_reached": sess_parsed.get("limit_reached"),
+                    "allowed": sess_parsed.get("allowed"),
+                    "plan_type": plan_type,
+                    "credits": sess_parsed.get("credits"),
+                    "fetched_at": sample_iso,
+                    "updated_at": sample_iso,
+                    "oauth_expired": oauth_expired,
+                    "error": err_code,
+                    "hint": hint,
+                }
+
+    # Tier 3: persisted snapshot — fresh enough to still call "live", else clearly stale.
+    if result is None and WOLFEDEN_CODEX_QUOTA_PATH.is_file():
+        try:
+            snap = json.loads(WOLFEDEN_CODEX_QUOTA_PATH.read_text(encoding="utf-8"))
+            if isinstance(snap, dict):
+                ts_dt = _parse_ts(snap.get("fetched_at") or snap.get("updated_at"))
+                if ts_dt is not None:
+                    age_s = now - ts_dt.timestamp()
+                else:
+                    age_s = now - WOLFEDEN_CODEX_QUOTA_PATH.stat().st_mtime
+                has_any_window = (
+                    snap.get("five_hour_pct") is not None
+                    or snap.get("seven_day_pct") is not None
+                    or (isinstance(snap.get("primary_window"), dict) and snap["primary_window"].get("used_pct") is not None)
+                )
+                if age_s <= CODEX_QUOTA_SNAPSHOT_MAX_AGE_SECONDS and has_any_window:
+                    fresh_cache = bool(err_code is None and not oauth_expired and age_s <= CODEX_OAUTH_POLL_SECONDS * 2)
+                    snap_ts = str(snap.get("fetched_at") or snap.get("updated_at") or "").strip() or None
+                    if not fresh_cache and not hint:
+                        age_h = max(0.0, age_s) / 3600.0
+                        age_lbl = ("%.1fd" % (age_h / 24.0)) if age_h >= 48 else ("%.0fh" % age_h)
+                        hint = "Codex quota snapshot is %s old. Run `codex login` for live plan quota." % age_lbl
+                    result = {
+                        "provider": "codex",
+                        "source": "codex_oauth" if fresh_cache else "codex_oauth_cache",
+                        "source_label": "Codex Live (OAuth)" if fresh_cache else "Codex Cached (stale)",
+                        "live_available": bool(fresh_cache),
+                        "is_stale": not fresh_cache,
+                        "five_hour_pct": snap.get("five_hour_pct"),
+                        "five_hour_resets_at": snap.get("five_hour_resets_at"),
+                        "seven_day_pct": snap.get("seven_day_pct"),
+                        "seven_day_resets_at": snap.get("seven_day_resets_at"),
+                        "primary_window": snap.get("primary_window") if isinstance(snap.get("primary_window"), dict) else None,
+                        "secondary_window": snap.get("secondary_window") if isinstance(snap.get("secondary_window"), dict) else None,
+                        "limit_reached": snap.get("limit_reached"),
+                        "allowed": snap.get("allowed"),
+                        "plan_type": str(snap.get("plan_type") or plan_type or ""),
+                        "credits": snap.get("credits") if isinstance(snap.get("credits"), dict) else None,
+                        "fetched_at": snap_ts,
+                        "updated_at": snap_ts,
+                        "oauth_expired": oauth_expired,
+                        "error": err_code,
+                        "hint": hint,
+                    }
+        except (OSError, ValueError, TypeError):
+            pass
+
+    # Tier 4: honest "unavailable" — no fabricated numbers.
+    if result is None:
+        if oauth_expired:
+            err_code = err_code or "auth_expired"
+            hint = hint or "Codex OAuth session expired. Run `codex login` to enable live quota."
+        elif auth_mode == "api_key" or (api_key_present and not access_token):
+            err_code = "api_key_mode"
+            hint = "Codex is authenticated via API key (pay-as-you-go). Sign in with ChatGPT OAuth (`codex login`) for plan quota."
+        elif not CODEX_AUTH_PATH.is_file():
+            err_code = err_code or "not_authenticated"
+            hint = hint or "Run `codex login` to authenticate Codex and enable live 5h/7d quota."
+        else:
+            err_code = err_code or "unavailable"
+            hint = hint or "Codex live quota unavailable. Verify `codex login`."
+        result = {
+            "provider": "codex",
+            "source": "unavailable",
+            "source_label": "Codex Quota Unavailable",
+            "live_available": False,
+            "is_stale": True,
+            "five_hour_pct": None,
+            "five_hour_resets_at": None,
+            "seven_day_pct": None,
+            "seven_day_resets_at": None,
+            "primary_window": None,
+            "secondary_window": None,
+            "limit_reached": None,
+            "allowed": None,
+            "plan_type": plan_type,
+            "credits": None,
+            "fetched_at": None,
+            "updated_at": None,
+            "oauth_expired": oauth_expired,
+            "error": err_code,
+            "hint": hint,
+        }
+
+    with _CODEX_QUOTA_LOCK:
+        _CODEX_QUOTA_CACHE["ts"] = now
+        _CODEX_QUOTA_CACHE["data"] = copy.deepcopy(result)
+    return result
+
+
+def _fetch_all_provider_quotas(force=False, now_epoch=None, claude_quota=None):
+    """Unified realtime quota snapshot for claude, antigravity and codex.
+
+    ``claude_quota`` accepts an already-fetched Claude quota dict so callers
+    (e.g. _compute_spend_guard) never fetch the same feed twice.
+    """
+    cq = claude_quota if isinstance(claude_quota, dict) else _fetch_claude_code_quota(force=force, now_epoch=now_epoch)
+    if not isinstance(cq, dict):
+        cq = {}
+    try:
+        agy_q = _fetch_antigravity_quota(force=force, now_epoch=now_epoch)
+    except Exception:
+        agy_q = None
+    if not isinstance(agy_q, dict):
+        agy_q = {
+            "provider": "antigravity",
+            "source": "unavailable",
+            "source_label": "Antigravity Quota Unavailable",
+            "live_available": False,
+            "is_stale": True,
+            "five_hour_pct": None,
+            "five_hour_remaining_pct": None,
+            "five_hour_resets_at": None,
+            "seven_day_pct": None,
+            "seven_day_remaining_pct": None,
+            "seven_day_resets_at": None,
+            "groups": [],
+            "plan_type": "",
+            "credits": None,
+            "fetched_at": None,
+            "updated_at": None,
+            "auth_expired": False,
+            "error": "unavailable",
+            "hint": "Install the Antigravity CLI (`agy`) and run `agy login` for live 5h/weekly quota.",
+        }
+    try:
+        codex_q = _fetch_codex_quota(force=force, now_epoch=now_epoch)
+    except Exception:
+        codex_q = None
+    if not isinstance(codex_q, dict):
+        codex_q = {
+            "provider": "codex",
+            "source": "unavailable",
+            "source_label": "Codex Quota Unavailable",
+            "live_available": False,
+            "is_stale": True,
+            "five_hour_pct": None,
+            "five_hour_resets_at": None,
+            "seven_day_pct": None,
+            "seven_day_resets_at": None,
+            "primary_window": None,
+            "secondary_window": None,
+            "limit_reached": None,
+            "allowed": None,
+            "plan_type": "",
+            "credits": None,
+            "fetched_at": None,
+            "updated_at": None,
+            "oauth_expired": False,
+            "error": "unavailable",
+            "hint": "Run `codex login` to authenticate Codex and enable live 5h/7d quota.",
+        }
+    claude_live = bool(cq.get("live_available"))
+    claude_oauth_expired = bool(cq.get("oauth_expired"))
+    return {
+        "claude": {
+            "provider": "claude",
+            "source": cq.get("source"),
+            "source_label": cq.get("source_label"),
+            "live_available": claude_live,
+            "is_stale": bool(cq.get("is_stale")),
+            "five_hour_pct": cq.get("five_hour_pct"),
+            "five_hour_resets_at": cq.get("five_hour_resets_at"),
+            "seven_day_pct": cq.get("seven_day_pct"),
+            "seven_day_resets_at": cq.get("seven_day_resets_at"),
+            "extra_usage_usd": cq.get("extra_usage_usd"),
+            "plan_type": cq.get("subscription_type") or "",
+            "rate_limit_tier": cq.get("rate_limit_tier") or "",
+            "fetched_at": cq.get("updated_at"),
+            "updated_at": cq.get("updated_at"),
+            "oauth_expired": claude_oauth_expired,
+            "error": "oauth_expired" if claude_oauth_expired else (None if claude_live else "unavailable"),
+            "hint": cq.get("hint") or "",
+        },
+        "antigravity": agy_q,
+        "codex": codex_q,
+    }
 
 
 _FAILOVER_LOCK = threading.Lock()
@@ -9094,6 +10136,7 @@ def _compute_spend_guard_unlocked(
     fallback_weekly_pct = round((weekly_usd / weekly_limit) * 100.0, 1) if weekly_limit > 0 else 0.0
 
     quota = _fetch_claude_code_quota(force=force, now_epoch=now)
+    provider_quotas = _fetch_all_provider_quotas(force=force, now_epoch=now, claude_quota=quota)
     live_quota = bool(quota.get("live_available"))
     fh_pct = quota.get("five_hour_pct")
     sd_pct = quota.get("seven_day_pct")
@@ -9125,6 +10168,7 @@ def _compute_spend_guard_unlocked(
         cfg=cfg,
         now_epoch=now,
         extra_sessions=extra_sessions,
+        provider_quotas=provider_quotas,
     )
 
     if live_quota:
@@ -9202,6 +10246,7 @@ def _compute_spend_guard_unlocked(
         "quota_source_label": quota.get("source_label"),
         "quota_live": live_quota,
         "cloud_usage": cloud_usage,
+        "provider_quotas": provider_quotas,
         "quota_is_stale": bool(quota.get("is_stale")),
         "quota_updated_at": quota.get("updated_at"),
         "quota_hint": quota.get("hint") or "",
@@ -14481,6 +15526,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                         "daily_pct": 18.0,
                         "weekly_pct": 24.0,
                         "maintenance_mode": False,
+                        "provider_quotas": _demo_data.build_demo_provider_quotas(),
                     },
                     "overload_guard_enabled": True,
                     "overload_max_running": DEFAULT_OVERLOAD_MAX_RUNNING,
@@ -14541,6 +15587,20 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/usage" and len(parts) == 2:
                 self._json(200, _demo_data.build_demo_usage(query.get("window", ["7d"])[0]))
+                return
+            if path == "/api/spend-guard" and len(parts) == 2:
+                self._json(200, {
+                    "effective_low_spend": False,
+                    "auto_switch": True,
+                    "daily_limit_usd": 40.0,
+                    "weekly_limit_usd": 200.0,
+                    "antigravity_weekly_limit_usd": DEFAULT_ANTIGRAVITY_WEEKLY_LIMIT_USD,
+                    "codex_weekly_limit_usd": DEFAULT_CODEX_WEEKLY_LIMIT_USD,
+                    "daily_pct": 18.0,
+                    "weekly_pct": 24.0,
+                    "maintenance_mode": False,
+                    "provider_quotas": _demo_data.build_demo_provider_quotas(),
+                })
                 return
             if path == "/api/tasks" and len(parts) == 2:
                 q_type = str(query.get("type", [""])[0] or "").strip().lower()
@@ -14944,6 +16004,12 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if path == "/api/usage" and len(parts) == 2:
             window = query.get("window", ["7d"])[0]
             self._json(200, _compute_usage_report(window))
+            return
+        if path == "/api/spend-guard" and len(parts) == 2:
+            wants_force = str(query.get("force", ["0"])[0] or "").strip().lower() in ("1", "true", "yes", "on")
+            if wants_force:
+                _invalidate_spend_guard_cache()
+            self._json(200, _compute_spend_guard(force=wants_force))
             return
         if path == "/api/tasks" and len(parts) == 2:
             caller = self._require_valid_caller()
