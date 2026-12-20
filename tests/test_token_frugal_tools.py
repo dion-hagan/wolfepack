@@ -670,6 +670,7 @@ SAMPLE_JS_SOURCE = '''\
 
   // --- Formatting Helpers ---
   const MAX_ITEMS = 42;
+  const API_BASE = "https://example.com/api";
   const TRICKY_REGEX = /[{}]/g;
   const TRICKY_TPL = `hello ${"{not-a-block}"} world`;
 
@@ -785,6 +786,8 @@ class TestSourceIndexHtmlAndJs(unittest.TestCase):
         self.assertIn("[JS]", lines)
         max_ln = self._lineno(SAMPLE_JS_SOURCE, "const MAX_ITEMS")
         self.assertIn(f"{max_ln}: const MAX_ITEMS = 42;", lines)
+        api_ln = self._lineno(SAMPLE_JS_SOURCE, "const API_BASE")
+        self.assertIn(f'{api_ln}: const API_BASE = "https://example.com/api";', lines)
 
         fmt_start = self._lineno(SAMPLE_JS_SOURCE, "function fmtCount")
         fmt_end = fmt_start + 3
@@ -831,11 +834,14 @@ class TestSourceIndexHtmlAndJs(unittest.TestCase):
             self.assertEqual(len(cap_lines), 5)
             self.assertIn("truncated:", cap_lines[-1])
 
-            # Extensionless Node shebang detection
+            # Extensionless Node shebang detection + --lang javascript alias
             node_bin = self._write(root, "cli_tool", "#!/usr/bin/env node\nfunction run() {\n  return 1;\n}\n")
             node_proc = self._run_cli(str(node_bin))
             self.assertEqual(node_proc.returncode, 0, node_proc.stderr)
             self.assertIn("2-4: function run()", node_proc.stdout)
+            js_alias_proc = self._run_cli(str(node_bin), "--lang", "javascript")
+            self.assertEqual(js_alias_proc.returncode, 0, js_alias_proc.stderr)
+            self.assertEqual(js_alias_proc.stdout, node_proc.stdout)
 
             # codeexec.index() supports .js files too
             ce_out = CODEEXEC.index(js_file)

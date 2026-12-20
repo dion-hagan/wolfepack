@@ -14,7 +14,7 @@ Functions
 ``glob(pattern, path, limit, max_chars)``
     Matching relative paths, one per line.
 ``index(path, lang, max_chars)``
-    Structural index of a Python file via ``scripts/source-index.py``.
+    Structural index of a Python, HTML, or JS file via ``scripts/source-index.py``.
 ``run(cmd, timeout, cwd, max_chars)``
     Subprocess output as one combined string.
 
@@ -25,7 +25,7 @@ Guarantees
   in place, and a starting directory that is itself a skip dir yields ``""``.
 * Output is hard-capped (``DEFAULT_MAX_CHARS`` / ``DEFAULT_INDEX_MAX_CHARS``);
   a ``...[truncated ...]`` notice reports how much was cut.
-* ``index`` fails loudly (``SourceIndexError``) on Go, non-Python, missing or
+* ``index`` fails loudly (``SourceIndexError``) on Go, unsupported, missing or
   syntax-error files -- never a silent empty string.
 
 Typical use (one script, one conclusion)::

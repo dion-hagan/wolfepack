@@ -361,16 +361,19 @@ class TestRightSidePanelStaticInvariants(_SourceSuite):
 
     def test_recall_modal_listener_defers_to_a_prevented_event(self):
         # The Recall modal keeps its own Ctrl+Shift+F, but only when the panel
-        # search did not consume the event first.
+        # search did not consume the event first. The Recall controller lives
+        # in packages/wolfeden/js/recall-modal.js (loaded by index.html).
+        self.assertIn('<script src="/js/recall-modal.js"></script>', self.html)
+        recall_js = (WOLFEDEN_DIR / "js" / "recall-modal.js").read_text(encoding="utf-8")
         pat = re.compile(
-            r'window\.addEventListener\("keydown", function \(ev\) \{\s*'
+            r'(?:window|global)\.addEventListener\("keydown", function \(ev\) \{\s*'
             r'if \(ev\.defaultPrevented\) return;\s*'
             r'if \(\(ev\.ctrlKey \|\| ev\.metaKey\) && ev\.shiftKey'
             r' && ev\.key\.toLowerCase\(\) === "f"\) \{\s*'
             r'ev\.preventDefault\(\);\s*'
-            r'window\._openRecallModal\(\);'
+            r'(?:window\._openRecallModal|openRecallModal)\(\);'
         )
-        self.assertIsNotNone(pat.search(self.html),
+        self.assertIsNotNone(pat.search(recall_js),
                              "the Recall modal listener lost its defaultPrevented guard")
 
     # -- global timezone rule (brg_e1ee2d4907) ---------------------------------------

@@ -537,6 +537,30 @@ def _scan_js_structure(
     return line_start_depth, brace_close_lines, delim_close_lines, line_in_block
 
 
+def _strip_trailing_js_comment(line: str) -> str:
+    """Strip a trailing ``// ...`` comment without cutting string literals (e.g. ``https://``)."""
+    i = 0
+    n = len(line)
+    while i < n:
+        ch = line[i]
+        if ch in ("'", '"', "`"):
+            quote = ch
+            i += 1
+            while i < n:
+                if line[i] == "\\":
+                    i += 2
+                    continue
+                if line[i] == quote:
+                    i += 1
+                    break
+                i += 1
+            continue
+        if ch == "/" and i + 1 < n and line[i + 1] == "/":
+            return line[:i].rstrip()
+        i += 1
+    return line.rstrip()
+
+
 def _find_block_end(
     start_ln: int,
     base_depth: int,
@@ -556,9 +580,8 @@ def _find_block_end(
         if (delim_end, base_depth) in brace_close_lines:
             return brace_close_lines[(delim_end, base_depth)]
         return delim_end
-    # 3. Single-line statement terminated with `;` (e.g. `const X = 4;`) ends on start_ln.
-    first_stripped = re.sub(r"//.*$", "", lines[start_ln - 1]).rstrip()
-    if first_stripped.endswith(";"):
+    # 3. Single-line statement terminated with `;` (e.g. `const X = "https://...";`) ends on start_ln.
+    if _strip_trailing_js_comment(lines[start_ln - 1]).endswith(";"):
         return start_ln
     # 4. Otherwise scan forward a short window for a continuation `{` or `;` at base_depth.
     max_look = min(len(lines), start_ln + 15)
@@ -568,8 +591,7 @@ def _find_block_end(
         if (ln, base_depth) in brace_close_lines:
             return brace_close_lines[(ln, base_depth)]
         if line_start_depth[ln - 1] == base_depth:
-            stripped = re.sub(r"//.*$", "", lines[ln - 1]).rstrip()
-            if stripped.endswith(";"):
+            if _strip_trailing_js_comment(lines[ln - 1]).endswith(";"):
                 return ln
     return start_ln
 
@@ -1082,7 +1104,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("path", help="file to index")
     parser.add_argument(
         "--lang",
-        choices=("auto", "python", "html", "js", "go"),
+        choices=("auto", "python", "html", "js", "javascript", "go"),
         default="auto",
         help="language hint (default: auto; Python, HTML, and JS supported)",
     )

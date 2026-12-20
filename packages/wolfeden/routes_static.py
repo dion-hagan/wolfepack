@@ -45,7 +45,7 @@ def _safe_filename(raw_name: str) -> str | None:
     name = urllib.parse.unquote(raw_name)
     if not name or ".." in name or "/" in name or "\\" in name:
         return None
-    if not _SAFE_NAME_RE.match(name):
+    if not _SAFE_NAME_RE.fullmatch(name):
         return None
     return name
 
