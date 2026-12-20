@@ -294,7 +294,7 @@ class AntigravityCliBrainDiscoveryTests(unittest.TestCase):
 
         with mock.patch.object(_agy_store, "ANTIGRAVITY_BRAIN_DIR", self.ide_brain), \
              mock.patch.object(_agy_store, "ANTIGRAVITY_CLI_BRAIN_DIR", self.cli_brain):
-            sessions = _agy_store.list_antigravity_sessions(limit=20)
+            sessions = _agy_store.list_antigravity_sessions(limit=20, include_desktop=True)
             by_id = {s["id"]: s for s in sessions}
 
             self.assertIn("antigravity:" + ide_conv, by_id)
@@ -1172,7 +1172,7 @@ class ReviewHardeningRegressionTests(unittest.TestCase):
 
         with mock.patch.object(_agy_store, "ANTIGRAVITY_BRAIN_DIR", ide_brain), \
              mock.patch.object(_agy_store, "ANTIGRAVITY_CLI_BRAIN_DIR", cli_brain):
-            sessions = _agy_store.list_antigravity_sessions(limit=50)
+            sessions = _agy_store.list_antigravity_sessions(limit=50, include_desktop=True)
             by_id = {s["id"]: s for s in sessions}
             # Stale child from superseded IDE copy must NOT be parented to dup_cid.
             self.assertIsNone(by_id["antigravity:" + stale_child]["parent_id"])

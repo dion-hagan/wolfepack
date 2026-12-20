@@ -7060,6 +7060,112 @@ body.light .chat-chrome-pill-sep { background: rgba(15, 23, 42, 0.18); }
 }
 .settings-head h1 { margin: 0; font-size: 20px; letter-spacing: -0.01em; }
 .settings-head p { margin: 3px 0 0; color: var(--muted); font-size: 13px; }
+.settings-search-sticky {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  margin: -4px 0 2px;
+  padding: 6px 0;
+  background: var(--bg);
+}
+.settings-search-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  padding: 7px 10px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.22);
+  transition: border-color 0.14s, box-shadow 0.14s;
+}
+.settings-search-box:focus-within {
+  border-color: rgba(232, 156, 82, 0.58);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.22), 0 0 0 2px rgba(232, 156, 82, 0.16);
+}
+:root[data-theme="light"] .settings-search-box {
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.08);
+}
+:root[data-theme="light"] .settings-search-box:focus-within {
+  border-color: rgba(204, 118, 36, 0.6);
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.08), 0 0 0 2px rgba(204, 118, 36, 0.16);
+}
+.settings-search-icon {
+  width: 15px;
+  height: 15px;
+  color: var(--dim);
+  flex-shrink: 0;
+}
+.settings-search-input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  outline: none;
+  padding: 2px 0;
+}
+.settings-search-input::placeholder { color: var(--dim); }
+.settings-search-input::-webkit-search-cancel-button { -webkit-appearance: none; appearance: none; }
+.settings-search-count {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--elevated);
+  border: 1px solid var(--border);
+  color: var(--muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.settings-search-count.is-filtered {
+  color: var(--text);
+  background: rgba(232, 156, 82, 0.14);
+  border-color: rgba(232, 156, 82, 0.42);
+}
+.settings-search-count.is-zero {
+  color: var(--warn);
+  background: rgba(232, 156, 82, 0.10);
+  border-color: rgba(232, 156, 82, 0.35);
+}
+.settings-search-clear {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 15px;
+  line-height: 1;
+  padding: 0;
+  flex-shrink: 0;
+  transition: background 0.12s, color 0.12s, border-color 0.12s;
+}
+.settings-search-clear:hover {
+  background: var(--elevated);
+  color: var(--text);
+  border-color: var(--border-strong, var(--border));
+}
+.settings-search-empty {
+  background: var(--surface);
+  border: 1px dashed var(--border);
+  border-radius: 14px;
+  padding: 26px 18px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.settings-search-empty strong { color: var(--text); }
+.settings-search-hidden { display: none !important; }
 .app.sidebar-collapsed .settings-shell { padding-left: 44px; }
 .settings-card {
   background: var(--surface);
@@ -7069,7 +7175,7 @@ body.light .chat-chrome-pill-sep { background: rgba(15, 23, 42, 0.18); }
   display: flex;
   flex-direction: column;
   gap: 12px;
-  scroll-margin-top: 14px;
+  scroll-margin-top: 76px;
 }
 .settings-jump-link {
   display: inline-flex;
@@ -15279,6 +15385,31 @@ body.light .pulse-popover {
           <p id="settingsLeadText">Switch primary ecosystems (Claude / Codex / Gemini), map CCR/local routes, and configure workspace defaults.</p>
         </div>
 
+        <div class="settings-search-sticky" id="settingsSearchBar">
+          <div class="settings-search-box">
+            <svg class="settings-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="11" cy="11" r="7"></circle>
+              <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+            </svg>
+            <input
+              type="search"
+              id="settingsSearchInput"
+              class="settings-search-input"
+              placeholder="Search settings (e.g. quota, antigravity, pulse, warm, ngrok, fallback)..."
+              autocomplete="off"
+              spellcheck="false"
+              aria-label="Search settings"
+            >
+            <span class="settings-search-count" id="settingsSearchCount" aria-live="polite"></span>
+            <button type="button" id="settingsSearchClearBtn" class="settings-search-clear" title="Clear search (Esc)" aria-label="Clear settings search" style="display:none">&times;</button>
+          </div>
+        </div>
+
+        <div class="settings-search-empty" id="settingsSearchEmpty" style="display:none" role="status" aria-live="polite">
+          <div>No settings match &ldquo;<strong id="settingsSearchEmptyQuery"></strong>&rdquo;</div>
+          <button type="button" class="btn-ghost" id="settingsSearchEmptyClearBtn" style="font-size:12px;padding:5px 12px">Clear search</button>
+        </div>
+
         <div class="settings-card" id="sec-den-lead">
           <div class="settings-card-head">
             <div>
@@ -15288,19 +15419,19 @@ body.light .pulse-popover {
             <span class="badge" id="dlSeatStatusBadge">offline</span>
           </div>
           <div class="den-lead-settings-grid">
-            <div>
+            <div data-setting-row="dl-alpha" data-keywords="den lead meta-alpha persona">
               <label for="dlAlphaSelect">Den Lead Alpha Persona</label>
               <select id="dlAlphaSelect"><option value="">(none)</option></select>
             </div>
-            <div>
+            <div data-setting-row="dl-thread" data-keywords="den lead seat thread">
               <label for="dlThreadSelect">Den Lead Seat Thread</label>
               <select id="dlThreadSelect"><option value="">(Auto - launch on demand)</option></select>
             </div>
-            <div>
+            <div data-setting-row="dl-model-stack" data-keywords="den lead model stack pack">
               <label for="dlModelStackSelect">Model Stack</label>
               <select id="dlModelStackSelect"><option value="claude">Claude Pack</option></select>
             </div>
-            <div>
+            <div data-setting-row="dl-direct-wake" data-keywords="den lead direct wake policy sovereignty">
               <label for="dlDirectWakeSelect">Direct-Wake Policy</label>
               <select id="dlDirectWakeSelect">
                 <option value="only_when_no_live_lead">Only when project has no live Lead Alpha (recommended)</option>
@@ -15308,7 +15439,7 @@ body.light .pulse-popover {
               </select>
             </div>
           </div>
-          <div style="margin-top:10px;display:flex;align-items:center;gap:8px">
+          <div style="margin-top:10px;display:flex;align-items:center;gap:8px" data-setting-row="dl-solve-perms" data-keywords="den lead tier-2 permissions approval solver">
             <input type="checkbox" id="dlSolvePermsCheck" checked>
             <label for="dlSolvePermsCheck" style="margin:0;font-size:12.5px;color:var(--text)">Allow Den Lead to resolve cross-project Tier-2 permissions for Alphas (Tier-3 &amp; human_only stay CEO-only)</label>
           </div>
@@ -15327,22 +15458,22 @@ body.light .pulse-popover {
             </div>
           </div>
           <div class="mode-toggle-group" id="modelModeGroup">
-            <button type="button" class="mode-toggle-btn active" data-model-mode="claude">
+            <button type="button" class="mode-toggle-btn active" data-model-mode="claude" data-setting-row="mode-claude" data-keywords="model naming ecosystem claude opus sonnet haiku fable anthropic">
               <span class="mode-toggle-title">Claude</span>
               <span class="mode-toggle-models">Fable &middot; Opus &middot; Sonnet &middot; Haiku</span>
               <span class="mode-toggle-desc">Claude-first tier labels, quota guard copy, and Anthropic API savings baselines.</span>
             </button>
-            <button type="button" class="mode-toggle-btn" data-model-mode="codex">
+            <button type="button" class="mode-toggle-btn" data-model-mode="codex" data-setting-row="mode-codex" data-keywords="model naming ecosystem codex openai gpt-6 astra sol terra luna">
               <span class="mode-toggle-title">Codex</span>
               <span class="mode-toggle-models">Astra &middot; Sol &middot; Terra &middot; Luna</span>
               <span class="mode-toggle-desc">Codex-first UI language, GPT-6 tiers, and OpenAI API savings baselines.</span>
             </button>
-            <button type="button" class="mode-toggle-btn" data-model-mode="gemini">
+            <button type="button" class="mode-toggle-btn" data-model-mode="gemini" data-setting-row="mode-gemini" data-keywords="model naming ecosystem gemini antigravity neon carbon argon hydrogen google">
               <span class="mode-toggle-title">Gemini</span>
               <span class="mode-toggle-models">Neon &middot; Carbon &middot; Argon &middot; Hydrogen</span>
               <span class="mode-toggle-desc">Antigravity/Gemini-first UI language, Gemini 4 element tiers, and Google API savings baselines.</span>
             </button>
-            <button type="button" class="mode-toggle-btn" data-model-mode="actual">
+            <button type="button" class="mode-toggle-btn" data-model-mode="actual" data-setting-row="mode-actual" data-keywords="model naming actual ccr slugs openrouter deepseek">
               <span class="mode-toggle-title">Actual / CCR</span>
               <span class="mode-toggle-models">gpt-6.2-sol &middot; gemini-4-neon &middot; deepseek-v4.1-flash</span>
               <span class="mode-toggle-desc">Show underlying route slugs across pills and pickers; hover any pill to inspect its tier.</span>
@@ -15359,7 +15490,7 @@ body.light .pulse-popover {
             </div>
             <button class="btn-ghost" id="advisorRefreshCatalogBtn" type="button" style="font-size:11.5px;padding:4px 10px">Refresh OpenRouter Catalog</button>
           </div>
-          <div class="profile-editor-grid" style="margin-top:10px">
+          <div class="profile-editor-grid" style="margin-top:10px" data-setting-row="pack-advisor-inputs" data-keywords="smart pack advisor workload budget period cloud local gpu estimate cost">
             <div>
               <label for="advisorWorkload">Expected Workload</label>
               <select id="advisorWorkload">
@@ -15443,7 +15574,7 @@ body.light .pulse-popover {
             </div>
           </div>
           <div class="provider-pill-row" id="providerStatusRow"></div>
-          <div class="failover-policy-box" id="failoverPolicyBox">
+          <div class="failover-policy-box" id="failoverPolicyBox" data-setting-row="failover-policy" data-keywords="auto failover priority order quota threshold exhaustion overage handoff">
             <div id="activeFailoverStatusRow" class="failover-banner" style="display:none">
               <div id="activeFailoverText" style="min-width:0;flex:1"></div>
               <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
@@ -15489,7 +15620,7 @@ body.light .pulse-popover {
               </div>
             </div>
           </div>
-          <div class="profile-list" id="packProfileList"></div>
+          <div class="profile-list" id="packProfileList" data-setting-row="pack-profiles-list" data-keywords="packs profiles priority failover custom pack isolated"></div>
           <div id="customPackEditor" style="display:none;margin-top:10px;padding-top:10px;border-top:1px solid var(--border)">
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
               <strong id="packEditorTitle" style="font-size:12.5px;color:var(--claude)">New Custom Pack</strong>
@@ -15621,7 +15752,7 @@ body.light .pulse-popover {
             </div>
           </div>
           <div class="profile-editor-grid">
-            <div>
+            <div data-setting-row="routing-native-unavailable" data-keywords="routing native cli unavailable openrouter api fallback confirm block">
               <label for="routingNativeUnavailableSelect">When Native CLI (Plan Credits) Unavailable</label>
               <select id="routingNativeUnavailableSelect">
                 <option value="confirm_openrouter">Confirm before using OpenRouter API (Recommended)</option>
@@ -15629,7 +15760,7 @@ body.light .pulse-popover {
                 <option value="block_api_fallback">Block API Fallback ($0 Paid API Guard)</option>
               </select>
             </div>
-            <div>
+            <div data-setting-row="routing-or-failure" data-keywords="routing openrouter failure fallback closest local gpu fail stop">
               <label for="routingOrFailureSelect">When OpenRouter Exact Model Fails</label>
               <select id="routingOrFailureSelect">
                 <option value="fallback_closest_or">Fallback to Closest Working OpenRouter / Local Model</option>
@@ -15638,7 +15769,7 @@ body.light .pulse-popover {
               </select>
             </div>
           </div>
-          <div style="display:flex;gap:16px;flex-wrap:wrap">
+          <div style="display:flex;gap:16px;flex-wrap:wrap" data-setting-row="routing-warnings" data-keywords="routing warn openrouter api credits mismatch banner">
             <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:12px;color:var(--text)">
               <input type="checkbox" id="routingWarnApiToggle" style="accent-color:var(--warn);cursor:pointer" checked>
               <span>Warn loudly whenever OpenRouter API credits are active</span>
@@ -15648,7 +15779,7 @@ body.light .pulse-popover {
               <span>Highlight &amp; warn when actual backend model differs from requested model</span>
             </label>
           </div>
-          <div class="field">
+          <div class="field" data-setting-row="routing-fallback-order" data-keywords="routing fallback order chain models">
             <label for="routingFallbackOrderInput">Closest Working Fallback Order (one route per line)</label>
             <textarea id="routingFallbackOrderInput" rows="3" style="font-family:var(--font-mono);font-size:11.5px"></textarea>
           </div>
@@ -15672,57 +15803,57 @@ body.light .pulse-popover {
               </tr>
             </thead>
             <tbody>
-              <tr>
+              <tr data-setting-row="alias-codex-gpt" data-keywords="model mapping alias codex-gpt gpt-6.2-sol openai">
                 <td class="mono">codex-gpt</td>
                 <td class="mono" style="color:var(--codex, #74d1be)">OpenRouter/openai/gpt-6.2-sol</td>
                 <td><select class="alias-select" data-alias-key="codex-gpt"><option value="Fable">Fable</option><option value="Opus">Opus</option><option value="Sonnet">Sonnet</option><option value="Haiku">Haiku</option></select></td>
               </tr>
-              <tr>
+              <tr data-setting-row="alias-codex-mini" data-keywords="model mapping alias codex-mini gpt-6-luna openai">
                 <td class="mono">codex-mini</td>
                 <td class="mono" style="color:var(--codex, #74d1be)">OpenRouter/openai/gpt-6-luna</td>
                 <td><select class="alias-select" data-alias-key="codex-mini"><option value="Fable">Fable</option><option value="Opus">Opus</option><option value="Sonnet">Sonnet</option><option value="Haiku">Haiku</option></select></td>
               </tr>
-              <tr>
+              <tr data-setting-row="alias-antigravity-pro" data-keywords="model mapping alias antigravity-pro gemini-4-neon google">
                 <td class="mono">antigravity-pro</td>
                 <td class="mono" style="color:#95baf7">OpenRouter/google/gemini-4-neon</td>
                 <td><select class="alias-select" data-alias-key="antigravity-pro"><option value="Fable">Fable</option><option value="Opus">Opus</option><option value="Sonnet">Sonnet</option><option value="Haiku">Haiku</option></select></td>
               </tr>
-              <tr>
+              <tr data-setting-row="alias-antigravity-helium" data-keywords="model mapping alias antigravity-helium gemini-helium-high agy cli plan">
                 <td class="mono">antigravity-helium</td>
                 <td class="mono" style="color:#95baf7">gemini-helium-high (agy CLI · Plan)</td>
                 <td><select class="alias-select" data-alias-key="antigravity-helium"><option value="Fable">Fable</option><option value="Opus">Opus</option><option value="Sonnet">Sonnet</option><option value="Haiku">Haiku</option></select></td>
               </tr>
-              <tr>
+              <tr data-setting-row="alias-antigravity-flash" data-keywords="model mapping alias antigravity-flash gemini-4-argon google">
                 <td class="mono">antigravity-flash</td>
                 <td class="mono" style="color:#95baf7">OpenRouter/google/gemini-4-argon</td>
                 <td><select class="alias-select" data-alias-key="antigravity-flash"><option value="Fable">Fable</option><option value="Opus">Opus</option><option value="Sonnet">Sonnet</option><option value="Haiku">Haiku</option></select></td>
               </tr>
-              <tr>
+              <tr data-setting-row="alias-antigravity-flash-lite" data-keywords="model mapping alias antigravity-flash-lite gemini-4-hydrogen google">
                 <td class="mono">antigravity-flash-lite</td>
                 <td class="mono" style="color:#95baf7">OpenRouter/google/gemini-4-hydrogen</td>
                 <td><select class="alias-select" data-alias-key="antigravity-flash-lite"><option value="Fable">Fable</option><option value="Opus">Opus</option><option value="Sonnet">Sonnet</option><option value="Haiku">Haiku</option></select></td>
               </tr>
-              <tr>
+              <tr data-setting-row="alias-glm-pro" data-keywords="model mapping alias glm-pro glm-5.4 openrouter reviewer">
                 <td class="mono">glm-pro</td>
                 <td class="mono" style="color:var(--glm)">OpenRouter/z-ai/glm-5.4</td>
                 <td><select class="alias-select" data-alias-key="glm-pro"><option value="Fable">Fable</option><option value="Opus">Opus</option><option value="Sonnet">Sonnet</option><option value="Haiku">Haiku</option></select></td>
               </tr>
-              <tr>
+              <tr data-setting-row="alias-deepseek" data-keywords="model mapping alias deepseek deepseek-v4.1-flash openrouter">
                 <td class="mono">deepseek</td>
                 <td class="mono" style="color:var(--deepseek)">OpenRouter/deepseek/deepseek-v4.1-flash[1m]</td>
                 <td><select class="alias-select" data-alias-key="deepseek"><option value="Fable">Fable</option><option value="Opus">Opus</option><option value="Sonnet">Sonnet</option><option value="Haiku">Haiku</option></select></td>
               </tr>
-              <tr>
+              <tr data-setting-row="alias-glm" data-keywords="model mapping alias glm glm-5.3-flash openrouter">
                 <td class="mono">glm</td>
                 <td class="mono" style="color:var(--glm)">OpenRouter/z-ai/glm-5.3-flash[1m]</td>
                 <td><select class="alias-select" data-alias-key="glm"><option value="Fable">Fable</option><option value="Opus">Opus</option><option value="Sonnet">Sonnet</option><option value="Haiku">Haiku</option></select></td>
               </tr>
-              <tr>
+              <tr data-setting-row="alias-local-vllm" data-keywords="model mapping alias local-vllm qwen4 rtx 5090 gpu">
                 <td class="mono">local-vllm</td>
                 <td class="mono" style="color:var(--qwen)">vLLM/qwen4-35b-a3b (RTX 5090 64k)</td>
                 <td><select class="alias-select" data-alias-key="local-vllm"><option value="Fable">Fable</option><option value="Opus">Opus</option><option value="Sonnet">Sonnet</option><option value="Haiku">Haiku</option></select></td>
               </tr>
-              <tr>
+              <tr data-setting-row="alias-local-basalt" data-keywords="model mapping alias local-basalt basalt qwen4 rtx 5090 gpu">
                 <td class="mono">local-basalt</td>
                 <td class="mono" style="color:var(--qwen)">Basalt/qwen4-35b-a3b (RTX 5090 256k)</td>
                 <td><select class="alias-select" data-alias-key="local-basalt"><option value="Fable">Fable</option><option value="Opus">Opus</option><option value="Sonnet">Sonnet</option><option value="Haiku">Haiku</option></select></td>
@@ -15761,21 +15892,21 @@ body.light .pulse-popover {
             </div>
           </div>
           <div class="provider-quota-grid settings-pq-grid" id="settingsProviderQuotaGrid"></div>
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap" data-setting-row="low-spend-mode" data-keywords="low spend mode quota guard alpha gate">
             <label style="display:inline-flex;align-items:center;gap:7px;cursor:pointer;font-size:12.5px;color:var(--text)">
               <input type="checkbox" id="lowSpendToggle" style="accent-color:var(--warn);cursor:pointer">
               <span id="lowSpendToggleLabel">Low-Spend Mode (Alpha sole gate, 45&ndash;50% handoff &middot; Betas idle &middot; Qwen4 / DeepSeek &rarr; GLM builders &middot; GLM-5.4 plan review)</span>
             </label>
             <span class="mono" style="color:var(--warn)">2&ndash;3 cards &middot; 2-try cap</span>
           </div>
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap" data-setting-row="low-spend-auto" data-keywords="auto enable low spend quota 95 100">
             <label style="display:inline-flex;align-items:center;gap:7px;cursor:pointer;font-size:12.5px;color:var(--text)">
               <input type="checkbox" id="lowSpendAutoToggle" style="accent-color:var(--claude);cursor:pointer" checked>
               <span id="lowSpendAutoLabel">Auto-enable Low-Spend Mode when the active pack and all failover packs reach 100%</span>
             </label>
             <span class="mono" style="color:var(--dim)">Alerts at 95%</span>
           </div>
-          <div style="display:grid;grid-template-columns:1fr 1fr auto;gap:8px;align-items:end">
+          <div style="display:grid;grid-template-columns:1fr 1fr auto;gap:8px;align-items:end" data-setting-row="spend-fallback-caps" data-keywords="offline fallback 24h 7d cap daily weekly limit usd claude">
             <div class="field">
               <label for="dailyLimitInput">Offline Fallback 24h Cap ($ equiv, 0=off)</label>
               <input id="dailyLimitInput" type="number" min="0" max="100000" step="1">
@@ -15786,7 +15917,7 @@ body.light .pulse-popover {
             </div>
             <button class="btn-ghost" id="saveSpendLimitsBtn" type="button" style="font-size:12px;padding:6px 12px;height:33px">Save Fallback</button>
           </div>
-          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;align-items:end">
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;align-items:end" data-setting-row="provider-weekly-caps" data-keywords="antigravity codex weekly 7d cap limit usd">
             <div class="field">
               <label for="antigravityWeeklyLimitInput">Antigravity Est. 7d Cap ($ equiv)</label>
               <input id="antigravityWeeklyLimitInput" type="number" min="1" max="100000" step="25">
@@ -15796,7 +15927,7 @@ body.light .pulse-popover {
               <input id="codexWeeklyLimitInput" type="number" min="1" max="100000" step="25">
             </div>
           </div>
-          <div class="overload-settings-box">
+          <div class="overload-settings-box" data-setting-row="overload-burn-guard" data-keywords="over-leverage burn rate guard max running wip burst limit spend">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
               <label style="display:inline-flex;align-items:center;gap:7px;cursor:pointer;font-size:12.5px;color:var(--text);font-weight:600">
                 <input type="checkbox" id="overloadGuardToggle" style="accent-color:var(--warn);cursor:pointer" checked>
@@ -15826,14 +15957,14 @@ body.light .pulse-popover {
               </div>
             </div>
           </div>
-          <div class="maint-box" id="maintenanceModeBox">
+          <div class="maint-box" id="maintenanceModeBox" data-setting-row="maintenance-mode" data-keywords="maintenance mode incident watch only pause">
             <label style="display:inline-flex;align-items:center;gap:7px;cursor:pointer;font-size:12.5px;color:#f8c2c0;font-weight:600">
               <input type="checkbox" id="maintenanceModeToggle" style="accent-color:var(--danger);cursor:pointer">
               <span>Maintenance Mode (Incident-Watch Only)</span>
             </label>
             <span style="font-size:11.5px;color:#f2b6b3">Instructs all Alpha, Beta, and Pup agents to pause normal task work and only run incident-watch.</span>
           </div>
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding-top:4px;border-top:1px solid var(--border)">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding-top:4px;border-top:1px solid var(--border)" data-setting-row="notify-pack" data-keywords="notify pack alpha beta broadcast">
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
               <select class="ctrl-select" id="notifyPackScope">
                 <option value="alpha">Notify Wolfe (Alpha only)</option>
@@ -15852,32 +15983,39 @@ body.light .pulse-popover {
               <p class="settings-card-sub">Default directory pre-filled in + Send a Pup and desktop completion alerts.</p>
             </div>
           </div>
-          <div class="settings-cwd-row">
+          <div class="settings-cwd-row" data-setting-row="default-cwd" data-keywords="default cwd directory folder path workspace">
             <input id="settingsDefaultCwd" type="text" list="recentCwds" placeholder="Default project path (e.g. C:\code)">
             <button class="btn-ghost" id="saveDefaultCwdBtn" type="button" style="font-size:12px;padding:5px 12px">Save Path</button>
           </div>
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap" data-setting-row="desktop-notifications" data-keywords="desktop notifications alerts bell finished">
             <label style="display:inline-flex;align-items:center;gap:7px;cursor:pointer;font-size:12.5px;color:var(--text)">
               <input type="checkbox" id="settingsNotifyToggle" style="accent-color:var(--claude);cursor:pointer">
               <span>Desktop notifications when a Pup or agent finishes</span>
             </label>
             <span class="mono" id="settingsNotifyHint" style="color:var(--dim)">Permission: default</span>
           </div>
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap" data-setting-row="auto-archive-pups" data-keywords="auto archive pups reviewers finished threads">
             <label style="display:inline-flex;align-items:center;gap:7px;cursor:pointer;font-size:12.5px;color:var(--text)">
               <input type="checkbox" id="autoArchivePupsToggle" style="accent-color:var(--claude);cursor:pointer" checked>
               <span>Auto-archive finished Pup &amp; Reviewer threads</span>
             </label>
             <span class="mono" style="color:var(--dim)">Pinned or manually restored threads stay visible</span>
           </div>
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap" data-setting-row="auto-archive-councils" data-keywords="archive councils finished auto">
             <label style="display:inline-flex;align-items:center;gap:7px;cursor:pointer;font-size:12.5px;color:var(--text)">
               <input type="checkbox" id="autoArchiveCouncilsToggle" style="accent-color:var(--claude);cursor:pointer">
               <span>Auto-archive finished Councils</span>
             </label>
             <span class="mono" style="color:var(--dim)">Archives completed Councils automatically</span>
           </div>
-          <div style="display:flex;flex-direction:column;gap:6px;padding-top:6px;border-top:1px solid var(--border)">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap" data-setting-row="mirror-antigravity-desktop" data-keywords="antigravity desktop ide brain mirror conversations threads opt-in sidebar">
+            <label style="display:inline-flex;align-items:center;gap:7px;cursor:pointer;font-size:12.5px;color:var(--text)">
+              <input type="checkbox" id="mirrorAntigravityDesktopToggle" style="accent-color:var(--claude);cursor:pointer">
+              <span>Mirror Antigravity Desktop conversations in sidebar</span>
+            </label>
+            <span class="mono" style="color:var(--dim)">Opt-in &middot; CLI &amp; harness Antigravity runs stay visible</span>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:6px;padding-top:6px;border-top:1px solid var(--border)" data-setting-row="thread-tag-visibility" data-keywords="thread tag visibility sidebar header billing role model effort project pr cost preview">
             <div style="font-size:12.5px;color:var(--text);font-weight:600">Thread Tag Visibility (Sidebar &amp; Header)</div>
             <div class="tag-vis-grid" id="threadTagVisibilityGroup">
               <label><input type="checkbox" data-thread-tag="billing" checked style="accent-color:var(--claude)"><span>Billing</span></label>
@@ -15890,7 +16028,7 @@ body.light .pulse-popover {
               <label><input type="checkbox" data-thread-tag="preview" checked style="accent-color:var(--claude)"><span>Preview</span></label>
             </div>
           </div>
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding-top:4px;border-top:1px solid var(--border)">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding-top:4px;border-top:1px solid var(--border)" data-setting-row="warm-sessions" data-keywords="warm persistent conversations prompt cache ttl pool">
             <label style="display:inline-flex;align-items:center;gap:7px;cursor:pointer;font-size:12.5px;color:var(--text)">
               <input type="checkbox" id="warmSessionsToggle" style="accent-color:var(--emerald);cursor:pointer" checked>
               <span>Warm persistent conversations (keeps prompt cache hot across replies)</span>
@@ -15901,7 +16039,7 @@ body.light .pulse-popover {
               <span class="overage-pill" id="warmPoolText">0 warm</span>
             </div>
           </div>
-          <div style="display:flex;flex-direction:column;gap:5px;padding-top:6px;border-top:1px solid var(--border)">
+          <div style="display:flex;flex-direction:column;gap:5px;padding-top:6px;border-top:1px solid var(--border)" data-setting-row="auto-compact" data-keywords="auto compact threshold context rotation shift">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
               <label style="display:inline-flex;align-items:center;gap:7px;cursor:pointer;font-size:12.5px;color:var(--text)">
                 <input type="checkbox" id="autoCompactToggle" style="accent-color:var(--emerald);cursor:pointer" checked>
@@ -15914,7 +16052,7 @@ body.light .pulse-popover {
             </div>
             <div style="font-size:11.5px;color:var(--muted);padding-left:22px">Automatically rotates managed WolfeDen threads into a fresh backend context at the threshold, keeping all history in the same chat. Native Claude threads use the 1-click Compact button.</div>
           </div>
-          <div style="display:flex;flex-direction:column;gap:5px;padding-top:6px;border-top:1px solid var(--border)">
+          <div style="display:flex;flex-direction:column;gap:5px;padding-top:6px;border-top:1px solid var(--border)" data-setting-row="server-restart-mode" data-keywords="server restart button behavior graceful drain immediate ask">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
               <label for="serverRestartModeSelect" style="font-size:12.5px;color:var(--text);font-weight:500">Server restart button behavior</label>
               <select id="serverRestartModeSelect" class="restart-mode-select" aria-label="Server restart default mode">
@@ -15925,7 +16063,7 @@ body.light .pulse-popover {
             </div>
             <div style="font-size:11.5px;color:var(--muted)">Controls what clicking the header Restart button does. Graceful mode pauses new cron ticks and Pup launches while active agents wrap up.</div>
           </div>
-          <div style="display:flex;flex-direction:column;gap:7px;padding-top:6px;border-top:1px solid var(--border)" id="pulseSettingsGroup">
+          <div style="display:flex;flex-direction:column;gap:7px;padding-top:6px;border-top:1px solid var(--border)" id="pulseSettingsGroup" data-setting-row="pulse-checkpoints" data-keywords="pulse release window checkpoints wind-down grace drain clock auto-restart">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
               <label style="display:inline-flex;align-items:center;gap:7px;cursor:pointer;font-size:12.5px;color:var(--text)">
                 <input type="checkbox" id="pulseEnabledToggle" style="accent-color:var(--emerald);cursor:pointer" checked>
@@ -15969,7 +16107,7 @@ body.light .pulse-popover {
           <div class="perm-path-note" id="permSettingsPath">Loading permissions...</div>
           <div class="perm-status" id="permStatusMsg" role="status" aria-live="polite"></div>
 
-          <div class="perm-subsection">
+          <div class="perm-subsection" data-setting-row="perm-allowed-folders" data-keywords="permissions allowed folders add-dir extra directories">
             <div class="perm-subsection-head">
               <span class="perm-subsection-title">Allowed Folders <span class="perm-count-pill" id="permDirCount">0</span></span>
             </div>
@@ -15981,7 +16119,7 @@ body.light .pulse-popover {
             </div>
           </div>
 
-          <div class="perm-subsection">
+          <div class="perm-subsection" data-setting-row="perm-allow-rules" data-keywords="permissions allow rules bash read claude ccr local">
             <div class="perm-subsection-head">
               <span class="perm-subsection-title">Claude / CCR / Local Allow Rules <span class="perm-count-pill" id="permRuleCount">0</span></span>
               <input class="perm-filter-input" id="permRuleFilter" type="search" placeholder="Filter rules...">
@@ -15993,7 +16131,7 @@ body.light .pulse-popover {
             </div>
           </div>
 
-          <details class="perm-agy-details" id="permAgyDetails">
+          <details class="perm-agy-details" id="permAgyDetails" data-setting-row="perm-agy-rules" data-keywords="permissions antigravity agy allow rules">
             <summary>
               <span class="perm-subsection-title">Antigravity (agy) Allow Rules (user-global) <span class="perm-count-pill" id="permAgyCount">0</span></span>
               <span class="perm-path-note" id="permAgyPath"></span>
@@ -16007,7 +16145,7 @@ body.light .pulse-popover {
             </div>
           </details>
 
-          <div class="perm-subsection">
+          <div class="perm-subsection" data-setting-row="perm-deny-rules" data-keywords="permissions protected deny rules safety">
             <div class="perm-subsection-head">
               <span class="perm-subsection-title">&#128274; Protected Deny Rules <span class="perm-count-pill" id="permDenyCount">0</span></span>
               <span class="perm-lock-tag">Protected &mdash; cannot be removed from UI</span>
@@ -16029,7 +16167,7 @@ body.light .pulse-popover {
               <button class="btn-ghost" id="ccrToggleProviderFormBtn" type="button" style="font-size:11.5px;padding:4px 10px">+ Add / Update Provider</button>
             </div>
           </div>
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:8px 10px;border-radius:9px;background:var(--surface-2);border:1px solid var(--border)">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:8px 10px;border-radius:9px;background:var(--surface-2);border:1px solid var(--border)" data-setting-row="ccr-frontier-models" data-keywords="ccr openrouter gemini 4 gpt-6 deepseek frontier models gateway">
             <div style="font-size:12px;color:var(--muted)">
               Need Gemini 4 (Neon / Carbon / Argon / Hydrogen), GPT-6 (Sol / Terra / Luna), or DeepSeek V4 Pro in CCR?
             </div>
@@ -16101,7 +16239,7 @@ body.light .pulse-popover {
           <div class="lan-hub-restart-banner" id="lanHubRestartNotice" style="display:none">
             <strong>Restart required:</strong> Bind host changed since WolfeDen started. Restart the server so the new listening address takes effect.
           </div>
-          <div style="display:grid;grid-template-columns:1fr auto;gap:8px;align-items:end;margin-top:8px">
+          <div style="display:grid;grid-template-columns:1fr auto;gap:8px;align-items:end;margin-top:8px" data-setting-row="lan-hub-bind" data-keywords="lan hub tailscale bind host wifi loopback enable">
             <div class="field">
               <label for="lanHubHostInput">LAN Bind Host (default <code>0.0.0.0</code>, or a specific LAN / Tailscale IP)</label>
               <input id="lanHubHostInput" type="text" placeholder="0.0.0.0" value="0.0.0.0">
@@ -16111,7 +16249,7 @@ body.light .pulse-popover {
               <button class="btn-ghost" id="saveLanHubBtn" type="button" style="font-size:12px;padding:6px 12px">Save LAN Settings</button>
             </div>
           </div>
-          <div class="lan-hub-grid" id="lanHubPairBox">
+          <div class="lan-hub-grid" id="lanHubPairBox" data-setting-row="lan-hub-pairing" data-keywords="lan hub pairing link qr token phone tablet rotate tailscale">
             <div style="display:flex;flex-direction:column;gap:10px;min-width:0">
               <div class="field">
                 <label for="lanHubUrlInput">Same-Network LAN / Tailscale URL</label>
@@ -16158,7 +16296,7 @@ body.light .pulse-popover {
               </label>
             </div>
           </div>
-          <div style="display:grid;grid-template-columns:1fr 160px 1fr;gap:8px;margin-bottom:10px">
+          <div style="display:grid;grid-template-columns:1fr 160px 1fr;gap:8px;margin-bottom:10px" data-setting-row="ngrok-domain-oauth" data-keywords="ngrok remote access static domain oauth gate allowed email tunnel">
             <div class="field">
               <label for="ngrokDomainInput">Static Domain (optional)</label>
               <input id="ngrokDomainInput" type="text" placeholder="your-name.ngrok-free.app">
@@ -16178,7 +16316,7 @@ body.light .pulse-popover {
               <input id="ngrokOAuthEmailInput" type="email" placeholder="you@example.com">
             </div>
           </div>
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap" data-setting-row="ngrok-unauth" data-keywords="ngrok unauthenticated public tunnel unsafe">
             <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:11.5px;color:var(--muted)">
               <input type="checkbox" id="ngrokAllowUnauthToggle" style="accent-color:var(--danger);cursor:pointer">
               <span>Allow unauthenticated public tunnel (unsafe — only if using private access controls)</span>
@@ -16191,7 +16329,7 @@ body.light .pulse-popover {
           <div class="mono" style="color:var(--dim);margin-top:8px">Requires <span style="color:var(--muted)">ngrok config add-authtoken &lt;TOKEN&gt;</span> once in your terminal; reserve your free static domain at dashboard.ngrok.com.</div>
         </div>
 
-        <div class="settings-card" id="sec-updates">
+        <div class="settings-card" id="sec-updates" data-keywords="auto update channel stable beta latest howl version">
           <div class="settings-card-head">
             <div>
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
@@ -16201,7 +16339,7 @@ body.light .pulse-popover {
               <p class="settings-card-sub">Choose your release channel (stable, beta, or latest) and keep WolfeDen and the howl CLI updated automatically.</p>
               <div class="mono" id="updateStatusText" style="color:var(--dim);margin-top:4px">Not checked yet</div>
             </div>
-            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap" data-setting-row="auto-update-channel" data-keywords="release channel stable beta latest auto-update check howl">
               <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted)">
                 <span>Channel</span>
                 <select id="updateChannelSelect" class="ctrl-select" aria-label="Release channel">
@@ -17573,6 +17711,10 @@ body.light .pulse-popover {
     manualUnarchivedCouncils: new Set(),
     autoArchivePups: true,
     autoArchiveCouncils: false,
+    mirrorAntigravityDesktop: false,
+    lastSidebarRenderSig: null,
+    lastActiveProjectBarSig: null,
+    lastDenLeadCardSig: null,
     autoCompactEnabled: true,
     autoCompactThresholdPct: 75,
     compactInFlight: false,
@@ -17702,6 +17844,7 @@ body.light .pulse-popover {
     sourceFilter: document.getElementById("sourceFilter"),
     autoArchivePupsToggle: document.getElementById("autoArchivePupsToggle"),
     autoArchiveCouncilsToggle: document.getElementById("autoArchiveCouncilsToggle"),
+    mirrorAntigravityDesktopToggle: document.getElementById("mirrorAntigravityDesktopToggle"),
     threadHeader: document.getElementById("threadHeader"),
     hdrTitle: document.getElementById("hdrTitle"),
     hdrRole: document.getElementById("hdrRole"),
@@ -17907,6 +18050,13 @@ body.light .pulse-popover {
     hdrUndoCount: document.getElementById("hdrUndoCount"),
     openRecallBtn: document.getElementById("openRecallBtn"),
     settingsNav: document.getElementById("settingsNav"),
+    settingsSearchBar: document.getElementById("settingsSearchBar"),
+    settingsSearchInput: document.getElementById("settingsSearchInput"),
+    settingsSearchCount: document.getElementById("settingsSearchCount"),
+    settingsSearchClearBtn: document.getElementById("settingsSearchClearBtn"),
+    settingsSearchEmpty: document.getElementById("settingsSearchEmpty"),
+    settingsSearchEmptyQuery: document.getElementById("settingsSearchEmptyQuery"),
+    settingsSearchEmptyClearBtn: document.getElementById("settingsSearchEmptyClearBtn"),
     modelModeGroup: document.getElementById("modelModeGroup"),
     resetAliasesBtn: document.getElementById("resetAliasesBtn"),
     settingsDefaultCwd: document.getElementById("settingsDefaultCwd"),
@@ -26302,6 +26452,314 @@ body.light .pulse-popover {
     return s.source === filterVal || s.provider_id === filterVal;
   }
 
+  function _sidebarRowSigEntry(s, meta, ctx) {
+    const m = meta || {};
+    const c = ctx || {};
+    const st = (s && s.stats) || {};
+    const activeId = c.activeId || "";
+    const view = c.view || "threads";
+    const loadingSessionId = c.loadingSessionId || "";
+    const openMenuForId = c.openMenuForId || "";
+    const queues = c.messageQueues || {};
+    const qLen = Array.isArray(queues["session:" + s.id]) ? queues["session:" + s.id].length : 0;
+    const pendingApprovals = Number(
+      s.pending_approval_count || (Array.isArray(s.pending_approvals) ? s.pending_approvals.length : 0) || 0
+    );
+    const title = typeof c.displayTitleFn === "function"
+      ? c.displayTitleFn(s)
+      : String((c.customTitles && c.customTitles[s.id]) || s.display_title || s.label || s.id || "");
+    const modelLbl = typeof c.displayModelFn === "function"
+      ? c.displayModelFn(s)
+      : String(s.resolved_model || s.model || "");
+    const unread = typeof c.isUnreadFn === "function" ? Boolean(c.isUnreadFn(s)) : Boolean(s.unread);
+    const pinned = typeof c.isPinnedFn === "function" ? Boolean(c.isPinnedFn(s)) : Boolean(s.pinned);
+    const rel = typeof c.relTimeFn === "function" ? String(c.relTimeFn(s.updated_at) || "") : String(s.updated_at || "");
+    const pr = s.pr && typeof s.pr === "object"
+      ? [s.pr.number || "", s.pr.state || "", s.pr.url || "", Boolean(s.pr.draft), s.pr.checks_state || ""]
+      : "";
+    const archivedParentTitle = typeof c.archivedParentTitleFn === "function"
+      ? String(c.archivedParentTitleFn(s) || "")
+      : "";
+    const projId = typeof c.projectIdFn === "function" ? String(c.projectIdFn(s) || "") : String(s.project_id || "");
+    return [
+      String(s.id || ""),
+      Number(m.depth || 0),
+      Boolean(m.hasKids),
+      Boolean(m.isCollapsed),
+      Number(m.kidCount || 0),
+      Boolean(s.id === activeId && view === "threads"),
+      Boolean(loadingSessionId && loadingSessionId === s.id),
+      Boolean(openMenuForId && openMenuForId === s.id),
+      String(s.status || "idle"),
+      String(s.blocker_summary || ""),
+      typeof s.status_preview === "string" ? s.status_preview.trim() : "",
+      typeof s.status_preview_kind === "string" ? s.status_preview_kind.trim().toLowerCase() : "",
+      title,
+      String(s.label || ""),
+      String(s.role || ""),
+      modelLbl,
+      String(s.resolved_model || s.model || ""),
+      String(s.billing_type || ""),
+      String(s.billing_label || ""),
+      Boolean(s.uses_claude_credits),
+      Boolean(s.model_mismatch),
+      String(s.requested_model || ""),
+      String(s.actual_model || ""),
+      Number(st.total_tokens || 0),
+      Number(st.est_cost_usd || 0),
+      st.weekly_limit_pct == null ? "" : st.weekly_limit_pct,
+      Boolean(st.cost_is_sampled),
+      Boolean(st.is_local),
+      Boolean(st.is_subscription),
+      unread,
+      pinned,
+      qLen,
+      pendingApprovals,
+      pr,
+      String(s.updated_at || ""),
+      rel,
+      String(s.parent_id || ""),
+      archivedParentTitle,
+      projId,
+      Boolean(m.isDenLead),
+      Number(m.denLeadUnread || 0),
+      m.isDenLead && m.denLead && m.denLead.alpha ? String(m.denLead.alpha.name || "") : "",
+    ];
+  }
+
+  function _sidebarCouncilSigEntry(c, activeCouncilId, messageQueues, relTimeFn) {
+    const queues = messageQueues || {};
+    const cqLen = Array.isArray(queues["council:" + c.id]) ? queues["council:" + c.id].length : 0;
+    const handles = Array.isArray(c.participants)
+      ? c.participants.map(function (p) { return String((p && p.handle) || ""); }).join(",")
+      : "";
+    const rel = typeof relTimeFn === "function" ? String(relTimeFn(c.updated_at) || "") : String(c.updated_at || "");
+    return [
+      String(c.id || ""),
+      String(c.topic || ""),
+      String(c.status || "done"),
+      Boolean(c.archived),
+      String(c.project_id || ""),
+      Boolean(activeCouncilId && activeCouncilId === c.id),
+      cqLen,
+      handles,
+      String(c.updated_at || ""),
+      rel,
+    ];
+  }
+
+  /**
+   * Pure, deterministic visible-state signature for renderSidebar().
+   * Any change to ordered visible sessions/councils, statuses, status previews,
+   * titles, selection, unread/queue/approval counts, filters, project/pack/collapse
+   * state, thread tag visibility, model display mode, or theme changes the signature.
+   */
+  function computeSidebarRenderSignature(input) {
+    const inp = input || {};
+    const tagsObj = inp.visibleThreadTags && typeof inp.visibleThreadTags === "object"
+      ? inp.visibleThreadTags
+      : {};
+    const tagKeys = Object.keys(tagsObj).sort();
+    const visibleTags = tagKeys.map(function (k) { return [k, Boolean(tagsObj[k])]; });
+    const collapsedNodes = Array.isArray(inp.collapsedNodes)
+      ? inp.collapsedNodes.slice().sort()
+      : (inp.collapsedNodes && typeof inp.collapsedNodes[Symbol.iterator] === "function"
+        ? Array.from(inp.collapsedNodes).sort()
+        : []);
+    const collapsedProjects = Array.isArray(inp.collapsedProjects)
+      ? inp.collapsedProjects.slice().sort()
+      : (inp.collapsedProjects && typeof inp.collapsedProjects[Symbol.iterator] === "function"
+        ? Array.from(inp.collapsedProjects).sort()
+        : []);
+    const projectsMeta = Array.isArray(inp.projects)
+      ? inp.projects.map(function (p) {
+          return [
+            String((p && p.id) || ""),
+            String((p && p.name) || ""),
+            String((p && p.color) || ""),
+            String((p && p.status) || ""),
+            String((p && p.lead_thread_id) || ""),
+            String((p && p.lead_alpha_handle) || ""),
+            String((p && p.lead_alpha && p.lead_alpha.name) || ""),
+          ];
+        })
+      : [];
+    const activeProj = inp.activeProject
+      ? [String(inp.activeProject.id || ""), String(inp.activeProject.name || ""), String(inp.activeProject.color || "")]
+      : null;
+    const rowCtx = {
+      activeId: inp.activeId || "",
+      view: inp.view || "threads",
+      loadingSessionId: inp.loadingSessionId || "",
+      openMenuForId: inp.openMenuForId || "",
+      customTitles: inp.customTitles || {},
+      messageQueues: inp.messageQueues || {},
+      displayTitleFn: inp.displayTitleFn,
+      displayModelFn: inp.displayModelFn,
+      isUnreadFn: inp.isUnreadFn,
+      isPinnedFn: inp.isPinnedFn,
+      relTimeFn: inp.relTimeFn,
+      archivedParentTitleFn: inp.archivedParentTitleFn,
+      projectIdFn: inp.projectIdFn,
+    };
+    const serializedGroups = Array.isArray(inp.groups)
+      ? inp.groups.map(function (g) {
+          if (!g) return null;
+          if (g.kind === "councils") {
+            return [
+              "councils",
+              Boolean(g.archivedMode),
+              Number(g.totalMatching || 0),
+              Array.isArray(g.items)
+                ? g.items.map(function (c) {
+                    return _sidebarCouncilSigEntry(c, inp.activeCouncilId || "", inp.messageQueues, inp.relTimeFn);
+                  })
+                : [],
+            ];
+          }
+          return [
+            String(g.kind || "rows"),
+            String(g.id || ""),
+            String(g.label || ""),
+            String(g.color || ""),
+            Boolean(g.collapsed),
+            Number(g.count || 0),
+            Array.isArray(g.rows)
+              ? g.rows.map(function (entry) {
+                  if (entry && entry.session) {
+                    return _sidebarRowSigEntry(entry.session, entry, rowCtx);
+                  }
+                  return _sidebarRowSigEntry(entry, {}, rowCtx);
+                })
+              : [],
+          ];
+        })
+      : [];
+    return JSON.stringify({
+      mode: String(inp.mode || "tree"),
+      showArchived: Boolean(inp.showArchived),
+      filter: String(inp.filter || "all"),
+      roleFilter: String(inp.roleFilter || "all"),
+      search: String(inp.search || ""),
+      activeProject: activeProj,
+      activePackId: String(inp.activePackId || ""),
+      packViewMode: String(inp.packViewMode || "all"),
+      activeProfileId: String(inp.activeProfileId || ""),
+      activeId: String(inp.activeId || ""),
+      activeCouncilId: String(inp.activeCouncilId || ""),
+      view: String(inp.view || "threads"),
+      loadingSessionId: String(inp.loadingSessionId || ""),
+      openMenuForId: String(inp.openMenuForId || ""),
+      seededSessions: Boolean(inp.seededSessions),
+      modelDisplayMode: String(inp.modelDisplayMode || "claude"),
+      visibleTags: visibleTags,
+      theme: String(inp.theme || ""),
+      collapsedNodes: collapsedNodes,
+      collapsedProjects: collapsedProjects,
+      projectsMeta: projectsMeta,
+      groups: serializedGroups,
+    });
+  }
+
+  /**
+   * Pure, deterministic visible-state signature for renderDenLeadCard().
+   */
+  function computeDenLeadCardSignature(input) {
+    const inp = input || {};
+    if (inp.activeProjectId) {
+      return JSON.stringify({ mode: "hidden", activeProjectId: String(inp.activeProjectId) });
+    }
+    const dl = inp.denLead || null;
+    const appCount = Number(inp.appCount || 0);
+    const unreadDen = Number((dl && dl.unread_inbox_count) || inp.unreadDen || 0);
+    const liveSess = inp.liveSession || null;
+    if (!liveSess) {
+      const hasConfigured = Boolean(dl && (dl.alpha_handle || dl.thread_id));
+      if (!hasConfigured && appCount === 0) {
+        return JSON.stringify({ mode: "unassigned", theme: String(inp.theme || "") });
+      }
+      const alpha = dl && dl.alpha ? dl.alpha : null;
+      const alphaName = (alpha && alpha.name)
+        || (dl && dl.alpha_handle ? "@" + dl.alpha_handle : "Den Lead");
+      const seatStatus = (dl && dl.seat_status) || "offline";
+      return JSON.stringify({
+        mode: "offline",
+        alphaName: String(alphaName),
+        seatStatus: String(seatStatus),
+        appCount: appCount,
+        unreadDen: unreadDen,
+        theme: String(inp.theme || ""),
+      });
+    }
+    const tagsObj = inp.visibleThreadTags && typeof inp.visibleThreadTags === "object"
+      ? inp.visibleThreadTags
+      : {};
+    const visibleTags = Object.keys(tagsObj).sort().map(function (k) { return [k, Boolean(tagsObj[k])]; });
+    const rowCtx = {
+      activeId: inp.activeId || "",
+      view: inp.view || "threads",
+      loadingSessionId: inp.loadingSessionId || "",
+      openMenuForId: inp.openMenuForId || "",
+      customTitles: inp.customTitles || {},
+      messageQueues: inp.messageQueues || {},
+      displayTitleFn: inp.displayTitleFn,
+      displayModelFn: inp.displayModelFn,
+      isUnreadFn: inp.isUnreadFn,
+      isPinnedFn: inp.isPinnedFn,
+      relTimeFn: inp.relTimeFn,
+      archivedParentTitleFn: inp.archivedParentTitleFn,
+      projectIdFn: inp.projectIdFn,
+    };
+    const rootSig = _sidebarRowSigEntry(liveSess, {
+      depth: 0,
+      hasKids: Boolean(inp.hasKids),
+      isCollapsed: Boolean(inp.isCollapsed),
+      kidCount: Number(inp.kidCount || 0),
+      isDenLead: true,
+      denLead: dl,
+      denLeadUnread: unreadDen,
+    }, rowCtx);
+    const childRows = Array.isArray(inp.childRows)
+      ? inp.childRows.map(function (entry) {
+          if (entry && entry.session) {
+            return _sidebarRowSigEntry(entry.session, entry, rowCtx);
+          }
+          return _sidebarRowSigEntry(entry, {}, rowCtx);
+        })
+      : [];
+    return JSON.stringify({
+      mode: "live",
+      appCount: appCount,
+      unreadDen: unreadDen,
+      modelDisplayMode: String(inp.modelDisplayMode || "claude"),
+      visibleTags: visibleTags,
+      theme: String(inp.theme || ""),
+      root: rootSig,
+      children: childRows,
+    });
+  }
+
+  function _archivedParentTitleFor(s) {
+    if (!s || isThreadArchived(s) || !s.parent_id) return "";
+    const parentSess = (state.sessions || []).find(function (p) {
+      return p && (p.id === s.parent_id || (Array.isArray(p.alias_ids) && p.alias_ids.indexOf(s.parent_id) !== -1));
+    });
+    if (parentSess && isThreadArchived(parentSess)) {
+      return displayTitleFor(parentSess);
+    }
+    return "";
+  }
+
+  function _currentSidebarTheme() {
+    try {
+      return (typeof document !== "undefined" && document.documentElement)
+        ? (document.documentElement.getAttribute("data-theme") || "dark")
+        : "dark";
+    } catch (_) {
+      return "dark";
+    }
+  }
+
   function renderSidebar() {
     updateHearth();
     updateWindowTitle();
@@ -26317,19 +26775,25 @@ body.light .pulse-popover {
       state.activeProjectId = null;
     }
     if (el.activeProjectFilterBar) {
-      if (activeProj) {
-        el.activeProjectFilterBar.style.display = "flex";
-        el.activeProjectFilterBar.innerHTML =
-          '<span style="display:inline-flex;align-items:center;gap:6px;min-width:0;flex:1">' +
-            '<span class="project-dot" style="margin-top:0;background:' + esc(activeProj.color || "#e89c52") + '"></span>' +
-            '<strong style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(activeProj.name) + '</strong>' +
-          '</span>' +
-          '<span style="display:inline-flex;gap:4px;align-items:center;flex-shrink:0">' +
-            '<button class="btn-ghost" type="button" data-proj-new-thread="1" style="font-size:10.5px;padding:1px 6px">+ New</button>' +
-            '<button class="btn-ghost" type="button" data-proj-clear-filter="1" style="font-size:10.5px;padding:1px 6px">All &times;</button>' +
-          '</span>';
-      } else {
-        el.activeProjectFilterBar.style.display = "none";
+      const nextProjBarSig = activeProj
+        ? (String(activeProj.id || "") + "|" + String(activeProj.name || "") + "|" + String(activeProj.color || ""))
+        : "";
+      if (nextProjBarSig !== state.lastActiveProjectBarSig) {
+        if (activeProj) {
+          el.activeProjectFilterBar.style.display = "flex";
+          el.activeProjectFilterBar.innerHTML =
+            '<span style="display:inline-flex;align-items:center;gap:6px;min-width:0;flex:1">' +
+              '<span class="project-dot" style="margin-top:0;background:' + esc(activeProj.color || "#e89c52") + '"></span>' +
+              '<strong style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(activeProj.name) + '</strong>' +
+            '</span>' +
+            '<span style="display:inline-flex;gap:4px;align-items:center;flex-shrink:0">' +
+              '<button class="btn-ghost" type="button" data-proj-new-thread="1" style="font-size:10.5px;padding:1px 6px">+ New</button>' +
+              '<button class="btn-ghost" type="button" data-proj-clear-filter="1" style="font-size:10.5px;padding:1px 6px">All &times;</button>' +
+            '</span>';
+        } else {
+          el.activeProjectFilterBar.style.display = "none";
+        }
+        state.lastActiveProjectBarSig = nextProjBarSig;
       }
     }
 
@@ -26354,9 +26818,9 @@ body.light .pulse-popover {
       return hay.includes(q);
     }
 
-    function appendCouncilsSection(frag, archivedMode) {
-      if (!Array.isArray(state.councils)) return 0;
-      const matching = state.councils.filter(function (c) {
+    function matchingCouncilsFor(archivedMode) {
+      if (!Array.isArray(state.councils)) return null;
+      return state.councils.filter(function (c) {
         if (Boolean(c.archived) !== Boolean(archivedMode)) return false;
         if (activeProj && (c.project_id || "") !== activeProj.id) return false;
         if (q) {
@@ -26365,6 +26829,52 @@ body.light .pulse-popover {
         }
         return true;
       });
+    }
+
+    function buildSigInput(mode, groups) {
+      const pp = state.packProfiles || {};
+      return {
+        mode: mode,
+        showArchived: state.showArchived,
+        filter: state.filter,
+        roleFilter: state.roleFilter,
+        search: q,
+        activeProject: activeProj,
+        activePackId: state.activePackId || "",
+        packViewMode: state.packViewMode || "all",
+        activeProfileId: pp.active_profile_id || "",
+        activeId: state.activeId || "",
+        activeCouncilId: state.activeCouncilId || "",
+        view: state.view || "threads",
+        loadingSessionId: state.loadingSessionId || "",
+        openMenuForId: state.openMenuForId || "",
+        seededSessions: Boolean(state.seededSessions),
+        modelDisplayMode: state.modelDisplayMode || "claude",
+        visibleThreadTags: state.visibleThreadTags || {},
+        theme: _currentSidebarTheme(),
+        collapsedNodes: state.collapsedNodes,
+        collapsedProjects: state.collapsedProjects,
+        projects: state.projects || [],
+        customTitles: state.customTitles || {},
+        messageQueues: state.messageQueues || {},
+        displayTitleFn: displayTitleFor,
+        displayModelFn: displayModelLabel,
+        isUnreadFn: isUnread,
+        isPinnedFn: isThreadPinned,
+        relTimeFn: relTime,
+        archivedParentTitleFn: _archivedParentTitleFor,
+        projectIdFn: directProjectIdFor,
+        groups: groups,
+      };
+    }
+
+    function shouldSkipSidebarDom(sig) {
+      return Boolean(sig && sig === state.lastSidebarRenderSig && el.sessionList && el.sessionList.childNodes.length > 0);
+    }
+
+    function appendCouncilsSection(frag, archivedMode, precomputedMatching) {
+      const matching = precomputedMatching !== undefined ? precomputedMatching : matchingCouncilsFor(archivedMode);
+      if (!Array.isArray(matching)) return 0;
       if (!archivedMode && !matching.length && activeProj) return 0;
       const cHdr = document.createElement("div");
       cHdr.className = "council-list-hdr";
@@ -26406,6 +26916,27 @@ body.light .pulse-popover {
       const archivedRows = state.sessions.filter(function (s) {
         return isThreadArchived(s) && matchesControls(s);
       });
+      const archCouncils = matchingCouncilsFor(true);
+      const archCouncilCountMatched = Array.isArray(archCouncils) ? archCouncils.length : 0;
+      const archSigGroups = [
+        { kind: "archived", count: archivedRows.length, rows: archivedRows.map(function (s) { return { session: s, depth: 0, hasKids: false, isCollapsed: false, kidCount: 0 }; }) },
+      ];
+      if (Array.isArray(archCouncils)) {
+        archSigGroups.push({ kind: "councils", archivedMode: true, totalMatching: archCouncilCountMatched, items: archCouncils.slice(0, 12) });
+      }
+      const archSig = computeSidebarRenderSignature(buildSigInput(
+        (!archivedRows.length && !archCouncilCountMatched) ? "archived_empty" : "archived",
+        archSigGroups
+      ));
+      // wp-nf3: the Archived view keeps the Den Lead thread visible (no dedup);
+      // keep the pinned card in sync anyway.
+      if (window._renderDenLeadCard) window._renderDenLeadCard();
+      if (shouldSkipSidebarDom(archSig)) return;
+      if (!archivedRows.length && !archCouncilCountMatched) {
+        el.sessionList.innerHTML = '<div style="padding:24px 12px;text-align:center;color:var(--dim);font-size:12.5px">No archived threads or councils</div>';
+        state.lastSidebarRenderSig = archSig;
+        return;
+      }
       const frag = document.createDocumentFragment();
       if (archivedRows.length) {
         const hdr = document.createElement("div");
@@ -26416,15 +26947,9 @@ body.light .pulse-popover {
           frag.appendChild(buildSessionButton(s, false, false, 0));
         }
       }
-      const archCouncilsRendered = appendCouncilsSection(frag, true);
-      // wp-nf3: the Archived view keeps the Den Lead thread visible (no dedup);
-      // keep the pinned card in sync anyway.
-      if (window._renderDenLeadCard) window._renderDenLeadCard();
-      if (!archivedRows.length && !archCouncilsRendered) {
-        el.sessionList.innerHTML = '<div style="padding:24px 12px;text-align:center;color:var(--dim);font-size:12.5px">No archived threads or councils</div>';
-        return;
-      }
+      appendCouncilsSection(frag, true, archCouncils);
       el.sessionList.replaceChildren(frag);
+      state.lastSidebarRenderSig = archSig;
       return;
     }
 
@@ -26433,11 +26958,17 @@ body.light .pulse-popover {
         if (!q && isThreadArchived(s)) return false;
         return matchesControls(s);
       });
+      const filtSig = computeSidebarRenderSignature(buildSigInput(
+        filtered.length ? "filtered" : "filtered_empty",
+        [{ kind: "filtered", count: filtered.length, rows: filtered.map(function (s) { return { session: s, depth: 0, hasKids: false, isCollapsed: false, kidCount: 0 }; }) }]
+      ));
       // wp-nf3: sidebar search/filter keeps the Den Lead thread visible (no
       // dedup); keep the pinned card in sync anyway.
       if (window._renderDenLeadCard) window._renderDenLeadCard();
+      if (shouldSkipSidebarDom(filtSig)) return;
       if (!filtered.length) {
         el.sessionList.innerHTML = '<div style="padding:24px 12px;text-align:center;color:var(--dim);font-size:12.5px">No matching threads</div>';
+        state.lastSidebarRenderSig = filtSig;
         return;
       }
       const frag = document.createDocumentFragment();
@@ -26445,6 +26976,7 @@ body.light .pulse-popover {
         frag.appendChild(buildSessionButton(s, false, false, 0));
       }
       el.sessionList.replaceChildren(frag);
+      state.lastSidebarRenderSig = filtSig;
       return;
     }
 
@@ -26469,14 +27001,22 @@ body.light .pulse-popover {
       return !c.archived && (!activeProj || (c.project_id || "") === activeProj.id);
     });
     if (!visibleSessions.length && !visibleProjCouncils.length) {
-      if (!state.seededSessions && (!state.sessions || state.sessions.length === 0)) {
+      const isLoadingEmpty = !state.seededSessions && (!state.sessions || state.sessions.length === 0);
+      const emptySig = computeSidebarRenderSignature(buildSigInput(
+        isLoadingEmpty ? "empty_loading" : "empty",
+        []
+      ));
+      if (!isLoadingEmpty && window._renderDenLeadCard) window._renderDenLeadCard();
+      if (shouldSkipSidebarDom(emptySig)) return;
+      if (isLoadingEmpty) {
         el.sessionList.innerHTML = '<div class="sidebar-loading-state"><span class="wd-spinner" aria-hidden="true"></span><span>Loading threads\u2026</span></div>';
+        state.lastSidebarRenderSig = emptySig;
         return;
       }
       el.sessionList.innerHTML = activeProj
         ? '<div style="padding:24px 12px;text-align:center;color:var(--dim);font-size:12.5px">No threads or councils assigned to <strong>' + esc(activeProj.name) + '</strong> yet.<br><span style="font-size:11px">Assign via thread ⋯ menu or launch + New above.</span></div>'
         : '<div style="padding:24px 12px;text-align:center;color:var(--dim);font-size:12.5px">No active threads (check Archived)</div>';
-      if (window._renderDenLeadCard) window._renderDenLeadCard();
+      state.lastSidebarRenderSig = emptySig;
       return;
     }
 
@@ -26546,14 +27086,96 @@ body.light .pulse-popover {
       return latestDescTs(b) - latestDescTs(a);
     });
 
-    function renderNode(s, depth) {
-      const kids = childrenMap.get(s.id) || [];
+    function sortedKidsFor(id) {
+      const kids = childrenMap.get(id) || [];
       kids.sort(function (a, b) {
         const ra = roleOrder[normalizeRole(a.role)] ?? 3;
         const rb = roleOrder[normalizeRole(b.role)] ?? 3;
         if (ra !== rb) return ra - rb;
         return latestDescTs(b) - latestDescTs(a);
       });
+      return kids;
+    }
+
+    function collectTreeRows(s, depth, out) {
+      const kids = sortedKidsFor(s.id);
+      const hasKids = kids.length > 0;
+      const isCollapsed = state.collapsedNodes.has(s.id);
+      out.push({ session: s, depth: depth, hasKids: hasKids, isCollapsed: isCollapsed, kidCount: kids.length });
+      if (hasKids && !isCollapsed && depth < 4) {
+        for (const c of kids) {
+          collectTreeRows(c, depth + 1, out);
+        }
+      }
+    }
+
+    const projList = Array.isArray(state.projects) ? state.projects : [];
+    const sigGroups = [];
+    if (pinnedList.length) {
+      const pinRows = [];
+      for (const p of pinnedList) collectTreeRows(p, 0, pinRows);
+      sigGroups.push({ kind: "pinned", count: pinnedList.length, rows: pinRows });
+    }
+
+    let projMap = null;
+    let unassignedRoots = null;
+    if (!activeProj && projList.length) {
+      projMap = new Map();
+      unassignedRoots = [];
+      for (const p of projList) projMap.set(p.id, []);
+      for (const r of roots) {
+        const pid = directProjectIdFor(r);
+        if (pid && projMap.has(pid)) projMap.get(pid).push(r);
+        else unassignedRoots.push(r);
+      }
+      for (const p of projList) {
+        const pRoots = projMap.get(p.id) || [];
+        if (!pRoots.length && p.status !== "active") continue;
+        pRoots.sort(function (a, b) { return latestDescTs(b) - latestDescTs(a); });
+        const collapsed = state.collapsedProjects.has(p.id);
+        const pRows = [];
+        if (!collapsed) {
+          for (const pr of pRoots) collectTreeRows(pr, 0, pRows);
+        }
+        sigGroups.push({
+          kind: "project",
+          id: p.id,
+          label: p.name || "",
+          color: p.color || "",
+          collapsed: collapsed,
+          count: pRoots.length,
+          rows: pRows,
+        });
+      }
+      if (unassignedRoots.length) {
+        const allRows = [];
+        for (const ur of unassignedRoots) collectTreeRows(ur, 0, allRows);
+        sigGroups.push({ kind: "all", count: unassignedRoots.length, rows: allRows });
+      }
+    } else {
+      const flatRows = [];
+      for (const r of roots) collectTreeRows(r, 0, flatRows);
+      sigGroups.push({ kind: "all", count: roots.length, rows: flatRows });
+    }
+
+    const activeCouncils = matchingCouncilsFor(false);
+    if (Array.isArray(activeCouncils) && (activeCouncils.length > 0 || !activeProj)) {
+      sigGroups.push({
+        kind: "councils",
+        archivedMode: false,
+        totalMatching: activeCouncils.length,
+        items: activeCouncils.slice(0, 12),
+      });
+    }
+
+    const treeSig = computeSidebarRenderSignature(buildSigInput("tree", sigGroups));
+    if (shouldSkipSidebarDom(treeSig)) {
+      renderM4Surfaces();
+      return;
+    }
+
+    function renderNode(s, depth) {
+      const kids = sortedKidsFor(s.id);
       const hasKids = kids.length > 0;
       const isCollapsed = state.collapsedNodes.has(s.id);
       const wrap = document.createElement("div");
@@ -26582,20 +27204,10 @@ body.light .pulse-popover {
       }
     }
 
-    const projList = Array.isArray(state.projects) ? state.projects : [];
     if (!activeProj && projList.length) {
-      const projMap = new Map();
-      const unassignedRoots = [];
-      for (const p of projList) projMap.set(p.id, []);
-      for (const r of roots) {
-        const pid = directProjectIdFor(r);
-        if (pid && projMap.has(pid)) projMap.get(pid).push(r);
-        else unassignedRoots.push(r);
-      }
       for (const p of projList) {
         const pRoots = projMap.get(p.id) || [];
         if (!pRoots.length && p.status !== "active") continue;
-        pRoots.sort(function (a, b) { return latestDescTs(b) - latestDescTs(a); });
         const collapsed = state.collapsedProjects.has(p.id);
         const fHdr = document.createElement("div");
         fHdr.className = "project-folder-head";
@@ -26633,8 +27245,9 @@ body.light .pulse-popover {
       }
     }
 
-    appendCouncilsSection(frag, false);
+    appendCouncilsSection(frag, false, activeCouncils);
     el.sessionList.replaceChildren(frag);
+    state.lastSidebarRenderSig = treeSig;
     renderM4Surfaces();
   }
 
@@ -27581,7 +28194,188 @@ body.light .pulse-popover {
       el.lanHubHostInput.value = state.lanHubHost || "0.0.0.0";
     }
     updateNotifyButton();
+    applySettingsSearch(el.settingsSearchInput ? el.settingsSearchInput.value : "");
     updateSettingsNavScrollSpy();
+  }
+
+  /**
+   * Pure, deterministic matcher for the Settings view search bar (wp-3vx).
+   * Splits query into whitespace tokens (case-insensitive AND match).
+   * A section matches if its header matches all tokens (showing all its rows)
+   * OR if at least one individual row matches all tokens (against row text or
+   * section header + row text combined), hiding non-matching rows.
+   */
+  function matchSettingsSearch(rawQuery, sections) {
+    const q = String(rawQuery || "").trim();
+    const tokens = q ? q.toLowerCase().split(/\s+/).filter(Boolean) : [];
+    const list = Array.isArray(sections) ? sections : [];
+    let totalRows = 0;
+    let matchedRows = 0;
+    let matchedSections = 0;
+    const sectionResults = {};
+
+    for (const sec of list) {
+      if (!sec || !sec.id) continue;
+      const rows = Array.isArray(sec.rows) ? sec.rows : [];
+      const rowCount = rows.length > 0 ? rows.length : 1;
+      totalRows += rowCount;
+      const headerHay = String(sec.headerText || "").toLowerCase();
+      if (!tokens.length) {
+        matchedSections += 1;
+        matchedRows += rowCount;
+        sectionResults[sec.id] = {
+          visible: true,
+          showAllRows: true,
+          matchedRowIds: rows.map(function (r) { return r.id; }),
+        };
+        continue;
+      }
+      const headerMatchesAll = tokens.every(function (tok) { return headerHay.includes(tok); });
+      if (headerMatchesAll) {
+        matchedSections += 1;
+        matchedRows += rowCount;
+        sectionResults[sec.id] = {
+          visible: true,
+          showAllRows: true,
+          matchedRowIds: rows.map(function (r) { return r.id; }),
+        };
+        continue;
+      }
+      const matchedIds = [];
+      for (const r of rows) {
+        const rowHay = String((r && r.text) || "").toLowerCase();
+        const combinedHay = headerHay ? (headerHay + " " + rowHay) : rowHay;
+        if (tokens.every(function (tok) { return combinedHay.includes(tok); })) {
+          matchedIds.push(r.id);
+        }
+      }
+      if (matchedIds.length > 0) {
+        matchedSections += 1;
+        matchedRows += matchedIds.length;
+        sectionResults[sec.id] = {
+          visible: true,
+          showAllRows: false,
+          matchedRowIds: matchedIds,
+        };
+      } else {
+        sectionResults[sec.id] = {
+          visible: false,
+          showAllRows: false,
+          matchedRowIds: [],
+        };
+      }
+    }
+
+    return {
+      query: q,
+      isFiltered: tokens.length > 0,
+      matchedSections: matchedSections,
+      matchedRows: matchedRows,
+      totalRows: totalRows,
+      sectionResults: sectionResults,
+    };
+  }
+
+  function _extractSettingsNodeSearchText(node) {
+    if (!node) return "";
+    const parts = [];
+    if (node.textContent) parts.push(node.textContent);
+    const kw = node.getAttribute && node.getAttribute("data-keywords");
+    if (kw) parts.push(kw);
+    const rowAttr = node.getAttribute && node.getAttribute("data-setting-row");
+    if (rowAttr) parts.push(rowAttr);
+    if (node.id) parts.push(node.id);
+    if (typeof node.querySelectorAll === "function") {
+      const controls = node.querySelectorAll("input, select, textarea, button, [data-keywords]");
+      for (const ctrl of controls) {
+        for (const attr of ["id", "name", "placeholder", "aria-label", "title", "data-keywords", "data-alias-key", "data-thread-tag", "data-model-mode"]) {
+          const val = ctrl.getAttribute(attr);
+          if (val) parts.push(val);
+        }
+      }
+    }
+    return parts.join(" ").replace(/\s+/g, " ").trim();
+  }
+
+  function applySettingsSearch(rawQuery) {
+    if (!el.settingsView) return null;
+    const cards = Array.from(el.settingsView.querySelectorAll(".settings-card"));
+    const descriptors = [];
+    const cardRowMaps = new Map();
+
+    for (let ci = 0; ci < cards.length; ci += 1) {
+      const card = cards[ci];
+      const cardId = card.id || ("settings-card-" + ci);
+      const head = card.querySelector(".settings-card-head");
+      const headerParts = [
+        cardId,
+        card.getAttribute("data-keywords") || "",
+        head ? _extractSettingsNodeSearchText(head) : "",
+      ];
+      const rowNodes = Array.from(card.querySelectorAll("[data-setting-row]"));
+      const rowEntries = [];
+      const rowMap = new Map();
+      for (let ri = 0; ri < rowNodes.length; ri += 1) {
+        const rn = rowNodes[ri];
+        const rid = rn.getAttribute("data-setting-row") || (cardId + "-row-" + ri);
+        rowEntries.push({ id: rid, text: _extractSettingsNodeSearchText(rn) });
+        rowMap.set(rid, rn);
+      }
+      if (!rowEntries.length) {
+        headerParts.push(_extractSettingsNodeSearchText(card));
+      }
+      cardRowMaps.set(cardId, { card: card, rowMap: rowMap });
+      descriptors.push({
+        id: cardId,
+        headerText: headerParts.join(" ").replace(/\s+/g, " ").trim(),
+        rows: rowEntries,
+      });
+    }
+
+    const res = matchSettingsSearch(rawQuery, descriptors);
+
+    for (const desc of descriptors) {
+      const entry = cardRowMaps.get(desc.id);
+      if (!entry) continue;
+      const sr = res.sectionResults[desc.id] || { visible: true, showAllRows: true, matchedRowIds: [] };
+      entry.card.classList.toggle("settings-search-hidden", !sr.visible);
+      const matchedSet = new Set(sr.matchedRowIds || []);
+      for (const [rid, rn] of entry.rowMap.entries()) {
+        const rowVisible = sr.visible && (sr.showAllRows || matchedSet.has(rid));
+        rn.classList.toggle("settings-search-hidden", !rowVisible);
+      }
+      if (el.settingsNav) {
+        const navBtn = el.settingsNav.querySelector('[data-settings-jump="' + desc.id + '"]');
+        if (navBtn) navBtn.classList.toggle("settings-search-hidden", !sr.visible);
+      }
+    }
+
+    if (el.settingsSearchCount) {
+      const n = res.matchedRows;
+      el.settingsSearchCount.textContent = n === 1 ? "1 setting" : (n + " settings");
+      el.settingsSearchCount.classList.toggle("is-filtered", res.isFiltered && n > 0);
+      el.settingsSearchCount.classList.toggle("is-zero", res.isFiltered && n === 0);
+    }
+    if (el.settingsSearchClearBtn) {
+      el.settingsSearchClearBtn.style.display = res.query.length > 0 ? "inline-flex" : "none";
+    }
+    if (el.settingsSearchEmpty) {
+      const showEmpty = res.isFiltered && res.matchedSections === 0;
+      el.settingsSearchEmpty.style.display = showEmpty ? "flex" : "none";
+      if (showEmpty && el.settingsSearchEmptyQuery) {
+        el.settingsSearchEmptyQuery.textContent = res.query;
+      }
+    }
+    updateSettingsNavScrollSpy();
+    return res;
+  }
+
+  function resetSettingsSearch(focusInput) {
+    if (el.settingsSearchInput) {
+      el.settingsSearchInput.value = "";
+      if (focusInput) el.settingsSearchInput.focus();
+    }
+    applySettingsSearch("");
   }
 
   const SETTINGS_SECTION_IDS = [
@@ -27610,14 +28404,15 @@ body.light .pulse-popover {
   function updateSettingsNavScrollSpy() {
     if (!el.settingsView || !el.settingsNav || !el.settingsView.classList.contains("open")) return;
     const viewTop = el.settingsView.getBoundingClientRect().top;
-    const threshold = viewTop + 110;
-    let current = SETTINGS_SECTION_IDS[0];
+    const threshold = viewTop + 140;
+    let current = "";
     for (const sid of SETTINGS_SECTION_IDS) {
       const node = document.getElementById(sid);
-      if (!node) continue;
+      if (!node || node.classList.contains("settings-search-hidden")) continue;
+      if (!current) current = sid;
       if (node.getBoundingClientRect().top <= threshold) current = sid;
     }
-    setActiveSettingsNav(current);
+    setActiveSettingsNav(current || SETTINGS_SECTION_IDS[0]);
   }
 
   function refreshModelPresentation() {
@@ -31859,6 +32654,12 @@ body.light .pulse-popover {
     if (el.autoArchiveCouncilsToggle) {
       el.autoArchiveCouncilsToggle.checked = Boolean(state.autoArchiveCouncils);
     }
+    if (typeof data.mirror_antigravity_desktop === "boolean") {
+      state.mirrorAntigravityDesktop = data.mirror_antigravity_desktop;
+    }
+    if (el.mirrorAntigravityDesktopToggle) {
+      el.mirrorAntigravityDesktopToggle.checked = Boolean(state.mirrorAntigravityDesktop);
+    }
     if (state.councils.length) maybeAutoArchiveCouncils(state.councils);
     if (el.warmSessionsToggle && data.warm_sessions_enabled != null) {
       el.warmSessionsToggle.checked = Boolean(data.warm_sessions_enabled);
@@ -36014,9 +36815,12 @@ body.light .pulse-popover {
     const card = document.getElementById("denLeadCard");
     if (!card) return;
     if (state.activeProjectId) {
+      const hiddenSig = computeDenLeadCardSignature({ activeProjectId: state.activeProjectId });
+      if (hiddenSig === state.lastDenLeadCardSig && card.style.display === "none") return;
       card.style.display = "none";
       card.classList.remove("has-live-thread");
       card.classList.remove("is-offline-fallback");
+      state.lastDenLeadCardSig = hiddenSig;
       return;
     }
     const dl = state.denLead || null;
@@ -36024,13 +36828,11 @@ body.light .pulse-popover {
     const hasConfigured = Boolean(dl && (dl.alpha_handle || dl.thread_id));
     const unreadDen = Number((dl && dl.unread_inbox_count) || 0);
     const liveSess = findLiveDenLeadSession(dl);
+    const themeNow = _currentSidebarTheme();
     if (liveSess) {
       // wp-nf3: a live Den Lead thread renders as the standard session card
       // (gold crown badge) plus its displayed child subtree; renderSidebar()
       // dedupes the same ids out of Pinned / All Threads.
-      card.style.display = "flex";
-      card.classList.add("has-live-thread");
-      card.classList.remove("is-offline-fallback");
       const packVisible = (state.sessions || []).filter(function (s) {
         return !isThreadArchived(s) && matchesPackIsolation(s);
       });
@@ -36061,6 +36863,52 @@ body.light .pulse-popover {
       const directKids = sortDenLeadKids(subtree.directKids);
       const hasKids = directKids.length > 0;
       const isCollapsed = state.collapsedNodes.has(liveSess.id);
+      const childSigRows = [];
+      if (hasKids && !isCollapsed) {
+        const collectDenLeadChildSigs = function (child, depth) {
+          const cKids = sortDenLeadKids(subtree.childrenMap.get(child.id) || []);
+          const cHasKids = cKids.length > 0;
+          const cCollapsed = state.collapsedNodes.has(child.id);
+          childSigRows.push({ session: child, depth: depth, hasKids: cHasKids, isCollapsed: cCollapsed, kidCount: cKids.length });
+          if (cHasKids && !cCollapsed && depth < 4) {
+            for (const c of cKids) collectDenLeadChildSigs(c, depth + 1);
+          }
+        };
+        for (const c of directKids) collectDenLeadChildSigs(c, 1);
+      }
+      const liveSig = computeDenLeadCardSignature({
+        activeProjectId: null,
+        denLead: dl,
+        liveSession: liveSess,
+        appCount: appCount,
+        unreadDen: unreadDen,
+        hasKids: hasKids,
+        isCollapsed: isCollapsed,
+        kidCount: directKids.length,
+        childRows: childSigRows,
+        activeId: state.activeId || "",
+        view: state.view || "threads",
+        loadingSessionId: state.loadingSessionId || "",
+        openMenuForId: state.openMenuForId || "",
+        modelDisplayMode: state.modelDisplayMode || "claude",
+        visibleThreadTags: state.visibleThreadTags || {},
+        customTitles: state.customTitles || {},
+        messageQueues: state.messageQueues || {},
+        theme: themeNow,
+        displayTitleFn: displayTitleFor,
+        displayModelFn: displayModelLabel,
+        isUnreadFn: isUnread,
+        isPinnedFn: isThreadPinned,
+        relTimeFn: relTime,
+        archivedParentTitleFn: _archivedParentTitleFor,
+        projectIdFn: directProjectIdFor,
+      });
+      if (liveSig === state.lastDenLeadCardSig && card.childNodes.length > 0 && card.style.display === "flex") {
+        return;
+      }
+      card.style.display = "flex";
+      card.classList.add("has-live-thread");
+      card.classList.remove("is-offline-fallback");
       const frag = document.createDocumentFragment();
       const head = document.createElement("div");
       head.className = "den-lead-live-head";
@@ -36116,10 +36964,22 @@ body.light .pulse-popover {
         frag.appendChild(childBox);
       }
       card.replaceChildren(frag);
+      state.lastDenLeadCardSig = liveSig;
       return;
     }
     // wp-nf3: no live thread (unconfigured, offline or archived seat) —
     // fall back to the classic Den Lead card.
+    const fallbackSig = computeDenLeadCardSignature({
+      activeProjectId: null,
+      denLead: dl,
+      liveSession: null,
+      appCount: appCount,
+      unreadDen: unreadDen,
+      theme: themeNow,
+    });
+    if (fallbackSig === state.lastDenLeadCardSig && card.childNodes.length > 0 && card.style.display === "flex") {
+      return;
+    }
     card.classList.remove("has-live-thread");
     card.classList.add("is-offline-fallback");
     if (!hasConfigured && appCount === 0) {
@@ -36131,6 +36991,7 @@ body.light .pulse-popover {
             '<div class="den-lead-sub">Configure Meta-Alpha in Settings</div>' +
           '</button>' +
         '</div>';
+      state.lastDenLeadCardSig = fallbackSig;
       return;
     }
     const alpha = dl && dl.alpha ? dl.alpha : null;
@@ -36159,6 +37020,7 @@ body.light .pulse-popover {
         '<button class="btn-ghost" type="button" data-den-lead-action="settings" title="Configure Den Lead in Settings" aria-label="Configure Den Lead" style="font-size:12px;padding:3px 7px;flex-shrink:0">&#9881;</button>' +
       '</div>' +
       (approvalsPill ? '<div class="den-lead-actions">' + approvalsPill + '</div>' : "");
+    state.lastDenLeadCardSig = fallbackSig;
   }
 
   function populateDenLeadThreadSelect(dl) {
@@ -36465,6 +37327,16 @@ body.light .pulse-popover {
   window._fetchDenLead = fetchDenLead;
   window._fetchGlobalApprovals = fetchGlobalApprovals;
   window._renderDenLeadCard = renderDenLeadCard;
+  window._renderSidebar = renderSidebar;
+  window.computeSidebarRenderSignature = computeSidebarRenderSignature;
+  window.computeDenLeadCardSignature = computeDenLeadCardSignature;
+  window._resetSidebarRenderSignatures = function () {
+    state.lastSidebarRenderSig = null;
+    state.lastActiveProjectBarSig = null;
+    state.lastDenLeadCardSig = null;
+  };
+  window.matchSettingsSearch = matchSettingsSearch;
+  window._applySettingsSearch = applySettingsSearch;
   window._renderDenLeadSettings = renderDenLeadSettings;
   window._openGlobalApprovalsDrawer = openGlobalApprovalsDrawer;
 
@@ -38482,9 +39354,38 @@ body.light .pulse-popover {
     const targetId = jump.getAttribute("data-settings-jump") || "";
     const target = targetId ? document.getElementById(targetId) : null;
     if (!target) return;
+    if (target.classList.contains("settings-search-hidden")) {
+      resetSettingsSearch(false);
+    }
     setActiveSettingsNav(targetId);
     target.scrollIntoView({ behavior: "smooth", block: "start" });
   });
+
+  if (el.settingsSearchInput) {
+    el.settingsSearchInput.addEventListener("input", function () {
+      applySettingsSearch(el.settingsSearchInput.value);
+    });
+    el.settingsSearchInput.addEventListener("keydown", function (ev) {
+      if (ev.key === "Escape") {
+        if (el.settingsSearchInput.value) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          resetSettingsSearch(true);
+        }
+      }
+    });
+  }
+  if (el.settingsSearchClearBtn) {
+    el.settingsSearchClearBtn.addEventListener("click", function () {
+      resetSettingsSearch(true);
+    });
+  }
+  if (el.settingsSearchEmptyClearBtn) {
+    el.settingsSearchEmptyClearBtn.addEventListener("click", function () {
+      resetSettingsSearch(true);
+    });
+  }
+  applySettingsSearch("");
 
   let settingsSpyRaf = 0;
   el.settingsView.addEventListener("scroll", function () {
@@ -38573,6 +39474,24 @@ body.light .pulse-popover {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ auto_archive_councils: wanted }),
         });
+      } catch (_) {}
+    });
+  }
+  if (el.mirrorAntigravityDesktopToggle) {
+    el.mirrorAntigravityDesktopToggle.addEventListener("change", async function () {
+      const wanted = el.mirrorAntigravityDesktopToggle.checked;
+      state.mirrorAntigravityDesktop = wanted;
+      try {
+        const res = await fetch("/api/config", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ mirror_antigravity_desktop: wanted }),
+        });
+        if (res.ok) {
+          const data = await res.json();
+          applyConfigPayload(data);
+        }
+        await fetchSessions();
       } catch (_) {}
     });
   }

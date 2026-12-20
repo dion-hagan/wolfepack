@@ -309,6 +309,7 @@ DEFAULT_WARM_SESSIONS_ENABLED = True
 DEFAULT_WARM_IDLE_TTL_MINUTES = 20
 DEFAULT_AUTO_COMPACT_ENABLED = True
 DEFAULT_AUTO_COMPACT_THRESHOLD_PCT = 75
+DEFAULT_MIRROR_ANTIGRAVITY_DESKTOP = False
 CREATE_NO_WINDOW = 0x08000000
 _HARNESS_MODEL_MAP = {
     "deepseek": "OpenRouter/deepseek/deepseek-v4.1-flash[1m]",
@@ -4548,6 +4549,12 @@ def _auto_compact_config(cfg=None):
     return enabled, threshold
 
 
+def _mirror_antigravity_desktop_enabled(cfg=None):
+    """Return True only when Antigravity Desktop IDE mirroring is explicitly opted in."""
+    c = cfg if isinstance(cfg, dict) else _read_wolfeden_config()
+    return bool(c.get("mirror_antigravity_desktop", DEFAULT_MIRROR_ANTIGRAVITY_DESKTOP))
+
+
 def _get_ui_config():
     cfg = _read_wolfeden_config()
     default_cwd = _get_default_cwd()
@@ -4615,6 +4622,7 @@ def _get_ui_config():
         "status_previews": _clean_status_previews(cfg.get("status_previews")),
         "auto_archive_pups": bool(cfg.get("auto_archive_pups", True)),
         "auto_archive_councils": bool(cfg.get("auto_archive_councils", False)),
+        "mirror_antigravity_desktop": _mirror_antigravity_desktop_enabled(cfg),
         "warm_sessions_enabled": bool(cfg.get("warm_sessions_enabled", DEFAULT_WARM_SESSIONS_ENABLED)),
         "warm_session_ttl_minutes": warm_ttl,
         "warm_pool_count": _WARM_POOL.count(),
@@ -8786,6 +8794,7 @@ def _sessions_env_key():
         id(_list_claude_sessions),
         id(_agy_store.list_antigravity_sessions),
         id(_pid_alive),
+        _mirror_antigravity_desktop_enabled(),
         _safe_mtime_ns(WOLFEDEN_CONFIG_PATH),
         _safe_mtime_ns(_projects.PROJECTS_PATH),
     )
@@ -8839,7 +8848,9 @@ def _list_sessions(use_cache=True):
 def _list_sessions_uncached():
     harness_sessions = _list_harness_sessions()
     claude_sessions = _list_claude_sessions()
-    agy_sessions = _agy_store.list_antigravity_sessions()
+    agy_sessions = _agy_store.list_antigravity_sessions(
+        include_desktop=_mirror_antigravity_desktop_enabled(),
+    )
 
     def _register_sid(mapping, sid, entry, force=False):
         if not sid:
@@ -12491,7 +12502,9 @@ def _compute_spend_guard_unlocked(
             extra_sessions.extend(agy_sessions)
         else:
             try:
-                extra_sessions.extend(_agy_store.list_antigravity_sessions())
+                extra_sessions.extend(_agy_store.list_antigravity_sessions(
+                    include_desktop=_mirror_antigravity_desktop_enabled(cfg),
+                ))
             except Exception:
                 pass
         if h_sessions is not None:
@@ -13642,7 +13655,11 @@ def _session_items(source, key, after):
         meta = _enrich_harness_entry(meta, key)
         raw_items = _load_harness_items_cached(events_path)
     elif source == "antigravity":
-        meta, raw_items, _ag_total = _agy_store.read_antigravity_items(key, after=0)
+        meta, raw_items, _ag_total = _agy_store.read_antigravity_items(
+            key,
+            after=0,
+            include_desktop=_mirror_antigravity_desktop_enabled(),
+        )
     else:
         path = _resolve_claude_path(key)
         meta = _scan_claude_file(path)
@@ -18433,6 +18450,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     "custom_titles": {},
                     "status_previews": {},
                     "auto_archive_pups": True,
+                    "mirror_antigravity_desktop": False,
                     "auto_archive_councils": False,
                     "warm_sessions_enabled": True,
                     "warm_session_ttl_minutes": 20,
@@ -23351,6 +23369,11 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self._json(400, {"error": "auto_archive_councils must be a boolean"})
                 return
             updates["auto_archive_councils"] = payload["auto_archive_councils"]
+        if "mirror_antigravity_desktop" in payload:
+            if not isinstance(payload["mirror_antigravity_desktop"], bool):
+                self._json(400, {"error": "mirror_antigravity_desktop must be a boolean"})
+                return
+            updates["mirror_antigravity_desktop"] = payload["mirror_antigravity_desktop"]
         if "warm_sessions_enabled" in payload:
             if not isinstance(payload["warm_sessions_enabled"], bool):
                 self._json(400, {"error": "warm_sessions_enabled must be a boolean"})
@@ -23546,12 +23569,26 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 _invalidate_spend_guard_cache()
                 if any(
                     k in updates
-                    for k in ("claude_daily_limit_usd", "claude_weekly_limit_usd", "antigravity_weekly_limit_usd", "codex_weekly_limit_usd")
+                    for k in (
+                        "claude_daily_limit_usd",
+                        "claude_weekly_limit_usd",
+                        "antigravity_weekly_limit_usd",
+                        "codex_weekly_limit_usd",
+                        "mirror_antigravity_desktop",
+                    )
                 ):
                     _invalidate_sessions_cache()
             except OSError as exc:
                 self._json(500, {"error": "could not save config: %s" % exc})
                 return
+        if "mirror_antigravity_desktop" in updates:
+            try:
+                _SIDEBAR_SSE_HUB.publish("sessions", {
+                    "reason": "config_mirror_antigravity_desktop",
+                    "mirror_antigravity_desktop": bool(updates["mirror_antigravity_desktop"]),
+                })
+            except Exception:
+                pass
         if prefs_broadcast is not None:
             _SIDEBAR_SSE_HUB.publish("prefs", prefs_broadcast)
         if any(k in updates for k in _pulse.PULSE_CONFIG_KEYS):

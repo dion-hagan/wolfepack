@@ -204,7 +204,10 @@ def load_session_meta_light(source, key, *, srv):
         canonical_match = "antigravity:%s" % key
         meta = None
         try:
-            entries = srv._agy_store.list_antigravity_sessions()
+            mirror_desktop = bool(
+                getattr(srv, "_mirror_antigravity_desktop_enabled", lambda: False)()
+            )
+            entries = srv._agy_store.list_antigravity_sessions(include_desktop=mirror_desktop)
         except Exception:
             entries = []
         for entry in entries:

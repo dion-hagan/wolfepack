@@ -481,15 +481,22 @@ def _format_display_title(label, conv_id, is_subagent, role_hint=""):
     return prefix + short
 
 
-def _brain_roots(brain_dir=None):
-    """Return ordered list of brain directories to scan (IDE + CLI by default)."""
+def _brain_roots(brain_dir=None, include_desktop=False):
+    """Return ordered list of brain directories to scan.
+
+    CLI / harness-managed Antigravity runs (``ANTIGRAVITY_CLI_BRAIN_DIR``) are
+    always scanned by default. Desktop IDE conversations
+    (``ANTIGRAVITY_BRAIN_DIR``) are opt-in via ``include_desktop=True`` so
+    standalone IDE chats do not mirror into WolfeDen unless explicitly enabled.
+    When an explicit ``brain_dir`` is supplied, it is scanned directly.
+    """
     if brain_dir is not None:
         if isinstance(brain_dir, (list, tuple, set)):
             raw_roots = [pathlib.Path(d) for d in brain_dir if d is not None]
         else:
             raw_roots = [pathlib.Path(brain_dir)]
     else:
-        raw_roots = [ANTIGRAVITY_BRAIN_DIR, ANTIGRAVITY_CLI_BRAIN_DIR]
+        raw_roots = [ANTIGRAVITY_BRAIN_DIR, ANTIGRAVITY_CLI_BRAIN_DIR] if include_desktop else [ANTIGRAVITY_CLI_BRAIN_DIR]
     out = []
     seen = set()
     for root in raw_roots:
@@ -504,13 +511,13 @@ def _brain_root(brain_dir):
     return pathlib.Path(brain_dir) if brain_dir is not None else ANTIGRAVITY_BRAIN_DIR
 
 
-def _resolve_transcript_path(conv_id, brain_dir=None):
+def _resolve_transcript_path(conv_id, brain_dir=None, include_desktop=False):
     """Validate conv_id and resolve transcript.jsonl inside brain_dir(s), raising LookupError otherwise."""
     if not isinstance(conv_id, str) or not _CONV_ID_RE.match(conv_id) or ".." in conv_id:
         raise LookupError("invalid conversation id")
     best_target = None
     best_mtime_ns = -1
-    for root in _brain_roots(brain_dir):
+    for root in _brain_roots(brain_dir, include_desktop=include_desktop):
         try:
             base = root.resolve()
             target = (base / conv_id / ".system_generated" / "logs" / "transcript.jsonl").resolve()
@@ -1017,9 +1024,9 @@ def _scan_brain_summaries(roots):
     return parsed, parent_map
 
 
-def list_antigravity_sessions(brain_dir=None, limit=80, include_council_internal=False):
-    """Discover Antigravity transcripts (IDE + CLI) and return WolfeDen session dicts newest-first."""
-    roots = [r for r in _brain_roots(brain_dir) if r.is_dir()]
+def list_antigravity_sessions(brain_dir=None, limit=80, include_council_internal=False, include_desktop=False):
+    """Discover Antigravity transcripts (CLI always; Desktop IDE opt-in via include_desktop=True)."""
+    roots = [r for r in _brain_roots(brain_dir, include_desktop=include_desktop) if r.is_dir()]
     if not roots:
         return []
 
@@ -1072,15 +1079,15 @@ def list_antigravity_sessions(brain_dir=None, limit=80, include_council_internal
     return sessions
 
 
-def read_antigravity_items(conv_id, after=0, brain_dir=None):
+def read_antigravity_items(conv_id, after=0, brain_dir=None, include_desktop=False):
     """Return `(meta, items[after:], total)` for a single Antigravity conversation."""
-    path = _resolve_transcript_path(conv_id, brain_dir=brain_dir)
+    path = _resolve_transcript_path(conv_id, brain_dir=brain_dir, include_desktop=include_desktop)
     try:
         items, summary, stat = _load_cached_items(path, conv_id)
     except OSError as exc:
         raise LookupError("conversation transcript not found") from exc
 
-    roots = _brain_roots(brain_dir)
+    roots = _brain_roots(brain_dir, include_desktop=include_desktop)
     _parsed, parent_map = _scan_brain_summaries(roots)
     parent_info = parent_map.get(conv_id)
     parent_conv_id = parent_info[0] if parent_info else None
