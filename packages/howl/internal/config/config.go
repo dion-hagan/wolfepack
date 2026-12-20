@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 )
 
@@ -47,6 +48,199 @@ var NativeClaudeCLIModels = map[string]string{
 // DefaultCloudFallbackChain is the escalation order for cloud Pup builders:
 // qwen4 (OpenRouter Qwen4-35B-A3B) first, then deepseek, then glm.
 var DefaultCloudFallbackChain = []string{"qwen4", "deepseek", "glm"}
+
+// DefaultLocalBasaltMaxConcurrent is how many local-basalt Pups may run at once
+// before `howl run` spills new builders over to OpenRouter. Four fits the RTX
+// 5090's Slot 2 KV cache without thrashing it.
+const DefaultLocalBasaltMaxConcurrent = 4
+
+// MaxLocalBasaltConcurrent is the hard ceiling a resolved cap is clamped to, so
+// a typo in a config file can never hand the local Basalt server more
+// concurrent Pups than the GPU can hold.
+const MaxLocalBasaltConcurrent = 12
+
+// LocalBasaltCapConfig is the resolved local-basalt concurrency policy: how many
+// local-basalt Pups may run at once, whether a run that exceeds the cap spills
+// over to OpenRouter, and which models it falls back through when it does.
+type LocalBasaltCapConfig struct {
+	MaxConcurrent            int
+	AllowOpenRouterSpillover bool
+	SpilloverModel           string
+	SpilloverChain           []string
+	Source                   string // "default", "config_yaml", "wolfeden_json", "fleet_policy", "env"
+}
+
+// EffectiveSpilloverChain returns the ordered, deduplicated model list a
+// spilled-over run walks. The preferred SpilloverModel leads (defaulting to
+// "qwen4"), followed by SpilloverChain (defaulting to DefaultCloudFallbackChain),
+// with blanks dropped and the order preserved.
+func (c LocalBasaltCapConfig) EffectiveSpilloverChain() []string {
+	primary := strings.TrimSpace(c.SpilloverModel)
+	if primary == "" {
+		primary = "qwen4"
+	}
+	rest := c.SpilloverChain
+	if len(rest) == 0 {
+		rest = DefaultCloudFallbackChain
+	}
+	seen := map[string]bool{}
+	var chain []string
+	for _, m := range append([]string{primary}, rest...) {
+		m = strings.TrimSpace(m)
+		if m == "" || seen[m] {
+			continue
+		}
+		seen[m] = true
+		chain = append(chain, m)
+	}
+	return chain
+}
+
+// clampLocalBasaltCap keeps a resolved cap inside [1, MaxLocalBasaltConcurrent].
+func clampLocalBasaltCap(n int) (int, bool) {
+	if n <= 0 {
+		return 0, false
+	}
+	if n > MaxLocalBasaltConcurrent {
+		n = MaxLocalBasaltConcurrent
+	}
+	return n, true
+}
+
+// parseConfigYAMLInt scans a hand-edited wolfepack.config.yaml for one
+// `KEY: VALUE` line, ignoring comments and blanks. It reports whether the key
+// appeared with a parseable positive integer; unparseable values leave ok false
+// so the caller keeps the layer it already had.
+func parseConfigYAMLInt(path string, keys []string) (int, bool) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return 0, false
+	}
+	wanted := map[string]bool{}
+	for _, k := range keys {
+		wanted[strings.ToLower(k)] = true
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		line = strings.TrimSpace(strings.TrimSuffix(line, "\r"))
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		key, value, found := strings.Cut(line, ":")
+		if !found || !wanted[strings.ToLower(strings.TrimSpace(key))] {
+			continue
+		}
+		value = strings.TrimSpace(value)
+		if i := strings.IndexAny(value, "#"); i >= 0 {
+			value = strings.TrimSpace(value[:i])
+		}
+		if n, err := strconv.Atoi(value); err == nil {
+			return n, true
+		}
+	}
+	return 0, false
+}
+
+// firstPositiveInt reports the first key in keys whose value is a positive
+// integer, so a caller can accept several spellings of the same setting.
+func firstPositiveInt(raw map[string]interface{}, keys ...string) (int, bool) {
+	for _, key := range keys {
+		v, ok := raw[key]
+		if !ok {
+			continue
+		}
+		if n, ok := v.(float64); ok && n > 0 && n == float64(int(n)) {
+			return int(n), true
+		}
+	}
+	return 0, false
+}
+
+// ReadLocalBasaltCapConfig resolves the local-basalt concurrency policy from,
+// lowest precedence to highest: built-in defaults, wolfepack.config.yaml,
+// wolfeden.json, wolfeden-fleet-policy.json, then environment variables. An
+// invalid, non-positive or unparseable layer is ignored rather than zeroing the
+// cap, so a malformed config never silently disables the guardrail.
+func ReadLocalBasaltCapConfig(paths Paths) LocalBasaltCapConfig {
+	cfg := LocalBasaltCapConfig{
+		MaxConcurrent:            DefaultLocalBasaltMaxConcurrent,
+		AllowOpenRouterSpillover: true,
+		SpilloverModel:           "qwen4",
+		SpilloverChain:           append([]string{}, DefaultCloudFallbackChain...),
+		Source:                   "default",
+	}
+
+	// 1. wolfepack.config.yaml: ~/.claude first, then the repo checkout so the
+	// project's file wins (matching config.example.yaml and basalt_slots.py).
+	yamlKeys := []string{"LOCAL_BASALT_MAX_CONCURRENT_PUPS", "max_local_basalt_pups"}
+	yamlPaths := []string{filepath.Join(paths.ClaudeHome, "wolfepack.config.yaml")}
+	if paths.RepoRoot != "" {
+		yamlPaths = append(yamlPaths, filepath.Join(paths.RepoRoot, "wolfepack.config.yaml"))
+	}
+	for _, p := range yamlPaths {
+		if n, ok := parseConfigYAMLInt(p, yamlKeys); ok {
+			if clamped, valid := clampLocalBasaltCap(n); valid {
+				cfg.MaxConcurrent = clamped
+				cfg.Source = "config_yaml"
+			}
+		}
+	}
+
+	// 2. wolfeden.json.
+	if raw, err := LoadWolfedenRaw(paths.WolfedenCfg); err == nil {
+		if n, ok := firstPositiveInt(raw, "local_basalt_max_concurrent_pups", "max_local_basalt_pups", "basalt_pup_cap"); ok {
+			if clamped, valid := clampLocalBasaltCap(n); valid {
+				cfg.MaxConcurrent = clamped
+				cfg.Source = "wolfeden_json"
+			}
+		}
+	}
+
+	// 3. wolfeden-fleet-policy.json.
+	if raw, err := LoadWolfedenRaw(paths.FleetPolicyCfg); err == nil {
+		if n, ok := firstPositiveInt(raw, "basalt_pup_cap"); ok {
+			if clamped, valid := clampLocalBasaltCap(n); valid {
+				cfg.MaxConcurrent = clamped
+				cfg.Source = "fleet_policy"
+			}
+		}
+		if v, ok := raw["allow_openrouter_spillover"].(bool); ok {
+			cfg.AllowOpenRouterSpillover = v
+		}
+		if s, ok := raw["spillover_model"].(string); ok && strings.TrimSpace(s) != "" {
+			cfg.SpilloverModel = strings.TrimSpace(s)
+		}
+		if list, ok := raw["spillover_chain"].([]interface{}); ok {
+			var chain []string
+			for _, item := range list {
+				if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
+					chain = append(chain, strings.TrimSpace(s))
+				}
+			}
+			if len(chain) > 0 {
+				cfg.SpilloverChain = chain
+			}
+		}
+	}
+
+	// 4. Environment variables (highest priority).
+	for _, envKey := range []string{"WOLFE_LOCAL_BASALT_MAX_CONCURRENT", "LOCAL_BASALT_MAX_CONCURRENT_PUPS"} {
+		v := strings.TrimSpace(os.Getenv(envKey))
+		if v == "" {
+			continue
+		}
+		n, err := strconv.Atoi(v)
+		if err != nil {
+			continue
+		}
+		if clamped, valid := clampLocalBasaltCap(n); valid {
+			cfg.MaxConcurrent = clamped
+			cfg.Source = "env"
+			break
+		}
+	}
+
+	return cfg
+}
 
 // BasaltBaseURL resolves the Basalt server root: WOLFEPACK_BASALT_URL, then
 // BASALT_URL, then DefaultBasaltURL. Trailing whitespace, "/" and "/v1" are
@@ -102,6 +296,7 @@ type Paths struct {
 	RunsDir        string
 	WolfedenCfg    string
 	ProfilesCfg    string
+	FleetPolicyCfg string
 	HowlInstallBin string
 	CCRCmd         string
 	ClaudeCmd      string
@@ -133,6 +328,11 @@ func ResolvePaths(repoOverride, claudeHomeOverride string) (Paths, error) {
 		runsDir = filepath.Join(claudeHome, "packrun-runs")
 	}
 
+	fleetPolicyCfg := strings.TrimSpace(os.Getenv("WOLFEPACK_FLEET_POLICY_FILE"))
+	if fleetPolicyCfg == "" {
+		fleetPolicyCfg = filepath.Join(claudeHome, "wolfeden-fleet-policy.json")
+	}
+
 	binName := "howl"
 	installDir := filepath.Join(home, ".local", "bin")
 	if runtime.GOOS == "windows" {
@@ -151,6 +351,7 @@ func ResolvePaths(repoOverride, claudeHomeOverride string) (Paths, error) {
 		RunsDir:        runsDir,
 		WolfedenCfg:    filepath.Join(claudeHome, "wolfeden.json"),
 		ProfilesCfg:    filepath.Join(claudeHome, "wolfeden-profiles.json"),
+		FleetPolicyCfg: fleetPolicyCfg,
 		HowlInstallBin: filepath.Join(installDir, binName),
 		CCRCmd:         FindCCRBinary(),
 		ClaudeCmd:      FindClaudeBinary(),

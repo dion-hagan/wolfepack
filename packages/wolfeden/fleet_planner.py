@@ -1284,6 +1284,20 @@ def _is_vllm_worker(sess: dict) -> bool:
     return "vllm" in _worker_model_text(sess)
 
 
+def _is_cap_spillover_session(sess: dict) -> bool:
+    """True when a session row records a local-Basalt cap spillover (wp-4yc.1).
+
+    A row counts when its ``meta.json``/session payload carries the cap-reached
+    ``spillover_reason`` or any non-empty ``spillover_from`` model.
+    """
+    if not isinstance(sess, dict):
+        return False
+    return (
+        str(sess.get("spillover_reason") or "").strip().lower() == "local_basalt_cap_reached"
+        or bool(str(sess.get("spillover_from") or "").strip())
+    )
+
+
 # --- live fleet snapshot ----------------------------------------------------------------
 
 _ALPHA_ROLES = ("alpha", "orchestrator", "wolfe")
@@ -1333,6 +1347,13 @@ def build_fleet_snapshot(
     spillover_workers = [
         w for w in active_workers if not _is_basalt_worker(w) and not _is_vllm_worker(w)
     ]
+
+    # Local-Basalt cap spillover telemetry (wp-4yc.1): live workers carrying the
+    # cap marker, plus every session in the payload (finished runs included).
+    active_cap_spillover_pups = sum(1 for w in active_workers if _is_cap_spillover_session(w))
+    total_spillover_runs = sum(
+        1 for s in (sessions or ()) if isinstance(s, dict) and _is_cap_spillover_session(s)
+    )
 
     pace = compute_fleet_pace(
         spend_guard=spend_guard,
@@ -1484,6 +1505,8 @@ def build_fleet_snapshot(
         "active_basalt_pups": active_basalt_count,
         "active_vllm_pups": len(vllm_workers),
         "active_spillover_pups": len(spillover_workers),
+        "active_cap_spillover_pups": active_cap_spillover_pups,
+        "total_spillover_runs": total_spillover_runs,
         "basalt_slot_cap": cap,
         "safe_basalt_slot_cap": SAFE_BASALT_PUP_CAP,
         "basalt_slots_available": basalt_slots_available,

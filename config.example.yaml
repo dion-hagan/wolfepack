@@ -53,6 +53,10 @@ WOLFEDEN_URL: http://127.0.0.1:4100
 # How many task agents run at once.
 AGENT_LIMIT: 3
 
+# Maximum concurrent local-basalt Pups before automatic spillover to OpenRouter qwen4
+# (protects RTX 5090 Slot 2 KV cache; env override: WOLFE_LOCAL_BASALT_MAX_CONCURRENT).
+LOCAL_BASALT_MAX_CONCURRENT_PUPS: 4
+
 # A diff this long or longer counts as "big" for review by risk.
 BIG_DIFF_LINES: 500
 

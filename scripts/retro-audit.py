@@ -158,6 +158,14 @@ def _int(value, default=0):
         return int(value)
     return default
 
+def _opt_int(value):
+    """Coerce a JSON value to int or None; rejects bools and non-numbers."""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return int(value)
+    return None
+
 def _result_text(content):
     """Extract plain text from a tool_result content (string or block list)."""
     if isinstance(content, str):
@@ -367,6 +375,14 @@ def analyze_run(run_id, meta, meta_path, events_path):
     effort = effort if isinstance(effort, str) else None
     title = str(meta.get("auto_title") or meta.get("label") or run_id)
     blocker_summary = str(meta.get("blocker_summary") or "")
+
+    # --- local-Basalt cap spillover telemetry (wp-4yc.1) ------------------------
+    spillover_from = str(meta.get("spillover_from") or "")
+    spillover_to = str(meta.get("spillover_to") or "")
+    spillover_reason = str(meta.get("spillover_reason") or "")
+    local_basalt_active_at_launch = _opt_int(meta.get("local_basalt_active_at_launch"))
+    local_basalt_cap = _opt_int(meta.get("local_basalt_cap"))
+    spilled_over = bool(spillover_from or spillover_reason)
 
     meta_usage = meta.get("usage")
     if not isinstance(meta_usage, dict):
@@ -641,6 +657,12 @@ def analyze_run(run_id, meta, meta_path, events_path):
         "codeexec_calls": codeexec_calls,
         "cohort": cohort,
         "candidate_buckets": candidate_buckets,
+        "spillover_from": spillover_from,
+        "spillover_to": spillover_to,
+        "spillover_reason": spillover_reason,
+        "local_basalt_active_at_launch": local_basalt_active_at_launch,
+        "local_basalt_cap": local_basalt_cap,
+        "spilled_over": spilled_over,
     }
 
 
@@ -713,6 +735,7 @@ def summarize_runs(runs):
         "stopped": count_by(lambda run: run["status"] == "stopped"),
         "error": count_by(lambda run: run["status"] in ("error", "failed")),
         "running": count_by(lambda run: run["status"] == "running"),
+        "spillover": count_by(lambda run: bool(run.get("spilled_over"))),
     }
 
     def rate(n):
@@ -741,6 +764,7 @@ def summarize_runs(runs):
         "partial_rate": rate(counts["partial"]),
         "blocked_rate": rate(counts["blocked"]),
         "error_rate": rate(counts["error"]),
+        "spillover_rate": rate(counts["spillover"]),
         "actual_cost_usd_total": round(sum(run["actual_cost_usd"] for run in runs), 2),
         "avoided_api_usd_total": round(sum(run["avoided_api_usd"] for run in runs), 2),
         **stats,

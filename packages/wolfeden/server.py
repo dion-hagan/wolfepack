@@ -72,6 +72,7 @@ import bg_tasks as _bg_tasks  # noqa: E402
 import beads_store as _beads_store  # noqa: E402
 import janitor as _janitor  # noqa: E402
 import fleet_planner as _fleet_planner  # noqa: E402
+import basalt_slots as _basalt_slots  # noqa: E402
 ROOT = HERE.parent.parent
 PACKRUN_DIR = ROOT / "packages" / "packrun"
 RUNS_DIR = PACKRUN_DIR / "runs"
@@ -6015,6 +6016,12 @@ def _enrich_harness_entry(meta, key, events_path=None):
         "mismatch_detail": mismatch_detail,
         "fallback_notice": str(meta_dict.get("fallback_notice") or ""),
         "fallback_level": int(meta_dict.get("fallback_level") or 0),
+        "spillover_from": str(meta_dict.get("spillover_from") or "") or None,
+        "spillover_to": str(meta_dict.get("spillover_to") or "") or None,
+        "spillover_reason": str(meta_dict.get("spillover_reason") or "") or None,
+        "local_basalt_active_at_launch": meta_dict.get("local_basalt_active_at_launch"),
+        "local_basalt_cap": meta_dict.get("local_basalt_cap"),
+        "spillover_chain_attempted": list(meta_dict.get("spillover_chain_attempted") or []),
         "transport": str(meta_dict.get("transport") or ""),
         "cwd": cwd,
         "permission_mode": meta_dict.get("permission_mode"),
@@ -6066,6 +6073,8 @@ def _clone_harness_entry(entry):
         out["stats"] = dict(entry["stats"])
     if isinstance(entry.get("prior_session_ids"), list):
         out["prior_session_ids"] = list(entry["prior_session_ids"])
+    if isinstance(entry.get("spillover_chain_attempted"), list):
+        out["spillover_chain_attempted"] = list(entry["spillover_chain_attempted"])
     if isinstance(entry.get("usage"), dict):
         out["usage"] = copy.deepcopy(entry["usage"])
     return out
@@ -8881,6 +8890,7 @@ def _new_pack_metric_bucket():
         "blocked_count": 0,
         "failed_count": 0,
         "running_count": 0,
+        "spillover_runs_count": 0,
     }
 
 
@@ -8955,6 +8965,8 @@ def _accumulate_pack_metrics(bucket, s):
         bucket["failed_count"] += 1
     if status in _PACK_RUNNING_STATUSES:
         bucket["running_count"] += 1
+    if s.get("spillover_from") or str(s.get("spillover_reason") or "").strip().lower() == "local_basalt_cap_reached":
+        bucket["spillover_runs_count"] += 1
 
 
 def _finalize_pack_metrics(bucket):
@@ -8987,6 +8999,7 @@ def _finalize_pack_metrics(bucket):
     out["blocked_count"] = bucket["blocked_count"]
     out["failed_count"] = bucket["failed_count"]
     out["running_count"] = bucket["running_count"]
+    out["spillover_runs_count"] = bucket["spillover_runs_count"]
     out["terminal_count"] = terminal
     out["pass_rate_pct"] = round((bucket["done_count"] / terminal) * 100.0, 1) if terminal > 0 else None
     out["block_rate_pct"] = round((bucket["blocked_count"] / terminal) * 100.0, 1) if terminal > 0 else None
@@ -14409,6 +14422,7 @@ class _WarmWorker:
         self._closing = False
         self._lock = threading.Lock()
         self._settings_override_path = None
+        self._basalt_slot_lease = None
         self._meta_path = (RUNS_DIR / ("%s.meta.json" % self.run_id)) if self.source == "harness" and self.run_id else None
         self._events_path = (RUNS_DIR / ("%s.events.jsonl" % self.run_id)) if self.source == "harness" and self.run_id else None
 
@@ -14434,6 +14448,28 @@ class _WarmWorker:
             try:
                 os.unlink(path)
             except OSError:
+                pass
+
+    def set_basalt_slot_lease(self, lease):
+        prev = None
+        with self._lock:
+            prev = self._basalt_slot_lease
+            self._basalt_slot_lease = lease
+        if prev is not None and prev is not lease:
+            try:
+                prev.release()
+            except Exception:
+                pass
+
+    def _release_basalt_slot_lease(self):
+        lease = None
+        with self._lock:
+            lease = self._basalt_slot_lease
+            self._basalt_slot_lease = None
+        if lease is not None:
+            try:
+                lease.release()
+            except Exception:
                 pass
 
     def is_alive(self):
@@ -14845,6 +14881,7 @@ class _WarmWorker:
                             with self._lock:
                                 self.busy = False
                                 self.last_active = time.time()
+                            self._release_basalt_slot_lease()
                             if self.source == "harness":
                                 now = _iso(_utcnow())
                                 self._update_harness_meta({
@@ -14901,6 +14938,7 @@ class _WarmWorker:
                 was_busy = self.busy
                 self.busy = False
                 self.last_active = time.time()
+            self._release_basalt_slot_lease()
             if self.source == "harness" and was_busy and not self._closing:
                 now = _iso(_utcnow())
                 self._update_harness_meta({"status": "done", "updated_at": now, "finished_at": now})
@@ -14986,6 +15024,7 @@ class _WarmWorker:
                 _kill_pid_tree(proc.pid)
         with self._lock:
             self.busy = False
+        self._release_basalt_slot_lease()
         self._cleanup_settings_override()
 
 
@@ -15067,67 +15106,82 @@ class _WarmSessionPool:
     def send_message(self, session_key, source, session_id, cwd, prompt_text,
                      model="", effort="", permission_mode="acceptEdits",
                      run_id="", label="", new_session=False, display_text=None,
-                     auto_close_after_turn=False, clear_pending_compaction=False, sender="user"):
+                     auto_close_after_turn=False, clear_pending_compaction=False, sender="user",
+                     basalt_slot_lease=None):
         self._ensure_reaper()
         eff_add_dirs = tuple(_permissions.get_effective_additional_dirs(cwd=cwd))
         eff_fp = _permissions.get_permissions_fingerprint(cwd=cwd)
         old_worker = None
         worker = None
-        with self._lock:
-            cur = self._workers.get(session_key)
-            if cur is not None and not cur.is_alive():
-                self._workers.pop(session_key, None)
-                cur = None
-            if cur is not None:
-                if cur.busy:
-                    raise RuntimeError("session is already busy")
-                if not cur.matches(
-                    model,
-                    effort,
+        try:
+            with self._lock:
+                cur = self._workers.get(session_key)
+                if cur is not None and not cur.is_alive():
+                    self._workers.pop(session_key, None)
+                    cur = None
+                if cur is not None:
+                    if cur.busy:
+                        raise RuntimeError("session is already busy")
+                    if not cur.matches(
+                        model,
+                        effort,
+                        permission_mode=permission_mode,
+                        add_dirs=eff_add_dirs,
+                        permissions_fingerprint=eff_fp,
+                    ):
+                        old_worker = self._workers.pop(session_key)
+                    else:
+                        worker = cur
+            if basalt_slot_lease is not None and worker is not None:
+                worker.set_basalt_slot_lease(basalt_slot_lease)
+            if old_worker is not None:
+                old_worker.stop()
+            if worker is None:
+                worker = _WarmWorker(
+                    session_key=session_key,
+                    source=source,
+                    session_id=session_id,
+                    cwd=cwd,
+                    model=model,
+                    effort=effort,
                     permission_mode=permission_mode,
+                    run_id=run_id,
+                    label=label,
+                    new_session=new_session,
+                    auto_close_after_turn=auto_close_after_turn,
+                    on_evict=lambda w: self._evict_worker(session_key, w),
                     add_dirs=eff_add_dirs,
                     permissions_fingerprint=eff_fp,
-                ):
-                    old_worker = self._workers.pop(session_key)
-                else:
-                    worker = cur
-        if old_worker is not None:
-            old_worker.stop()
-        if worker is None:
-            worker = _WarmWorker(
-                session_key=session_key,
-                source=source,
-                session_id=session_id,
-                cwd=cwd,
-                model=model,
-                effort=effort,
-                permission_mode=permission_mode,
-                run_id=run_id,
-                label=label,
-                new_session=new_session,
-                auto_close_after_turn=auto_close_after_turn,
-                on_evict=lambda w: self._evict_worker(session_key, w),
-                add_dirs=eff_add_dirs,
-                permissions_fingerprint=eff_fp,
-            )
-            worker.start()
-            with self._lock:
-                self._workers[session_key] = worker
-        else:
-            worker.auto_close_after_turn = bool(auto_close_after_turn)
-        try:
-            send_kw = {
-                "display_text": display_text,
-                "clear_pending_compaction": clear_pending_compaction,
-            }
-            if sender and sender != "user":
-                send_kw["sender"] = sender
-            worker.send_turn(prompt_text, **send_kw)
+                )
+                if basalt_slot_lease is not None:
+                    worker.set_basalt_slot_lease(basalt_slot_lease)
+                worker.start()
+                with self._lock:
+                    self._workers[session_key] = worker
+            else:
+                worker.auto_close_after_turn = bool(auto_close_after_turn)
+            try:
+                send_kw = {
+                    "display_text": display_text,
+                    "clear_pending_compaction": clear_pending_compaction,
+                }
+                if sender and sender != "user":
+                    send_kw["sender"] = sender
+                worker.send_turn(prompt_text, **send_kw)
+            except Exception:
+                with self._lock:
+                    if self._workers.get(session_key) is worker:
+                        self._workers.pop(session_key, None)
+                worker.stop()
+                raise
         except Exception:
-            with self._lock:
-                if self._workers.get(session_key) is worker:
-                    self._workers.pop(session_key, None)
-            worker.stop()
+            # A failed warm launch must never leak the Basalt slot. release() is
+            # idempotent, so this is a no-op when worker.stop() already released it.
+            if basalt_slot_lease is not None:
+                try:
+                    basalt_slot_lease.release()
+                except Exception:
+                    pass
             raise
         _invalidate_sessions_cache()
         return worker
@@ -23609,23 +23663,85 @@ def _execute_launch(payload, *, skip_alpha_upsert=False):
 
     warm_on = bool(cfg.get("warm_sessions_enabled", DEFAULT_WARM_SESSIONS_ENABLED))
     if warm_on and _find_claude_exe() and route.get("transport") in ("claude_cli", "openrouter_ccr", "local_http"):
+        # Local-Basalt concurrency cap (wp-4yc.1): the warm branch leases one slot for
+        # the turn's lifetime and spills over to OpenRouter when the cap is reached.
+        # The cold `_launch_worker` branch below is deliberately untouched: howl/packrun
+        # own their own slots via their Go/PowerShell slot managers.
+        basalt_lease = None
+        if _basalt_slots.is_basalt_model(eff_model) or _basalt_slots.is_basalt_model(resolved_route):
+            cap_cfg = _basalt_slots.read_local_basalt_cap_config(repo_root=ROOT)
+            basalt_lease, active_at_launch, acquired = _basalt_slots.acquire_slot(
+                RUNS_DIR, run_id, eff_model, cap=cap_cfg["max_concurrent"]
+            )
+            if not acquired:
+                if not cap_cfg.get("allow_openrouter_spillover", True):
+                    return 409, {
+                        "error": "local-basalt concurrent cap reached (%d/%d active) and OpenRouter spillover is disabled in fleet policy." % (active_at_launch, cap_cfg["max_concurrent"]),
+                        "code": "local_basalt_cap_reached",
+                        "local_basalt_active_at_launch": active_at_launch,
+                        "local_basalt_cap": cap_cfg["max_concurrent"],
+                    }
+                spillover_from = eff_model
+                spill_target = cap_cfg.get("spillover_model") or _basalt_slots.DEFAULT_SPILLOVER_MODEL
+                spill_route = _providers.resolve_execution_route(spill_target, routing_policy=routing_pol)
+                if spill_route.get("blocked"):
+                    return 409, {
+                        "error": spill_route.get("reason") or "local-basalt cap reached and OpenRouter spillover is unavailable.",
+                        "code": "local_basalt_spillover_unavailable",
+                        "spillover_from": spillover_from,
+                        "spillover_reason": "local_basalt_cap_reached",
+                        "local_basalt_active_at_launch": active_at_launch,
+                        "local_basalt_cap": cap_cfg["max_concurrent"],
+                        "preflight": spill_route,
+                    }
+                route = spill_route
+                eff_model = spill_route.get("effective_model") or spill_target
+                resolved_route = spill_route.get("resolved_route") or _HARNESS_MODEL_MAP.get(eff_model, eff_model)
+                spill_notice = "[local-basalt-cap] %d/%d local-basalt slots in use; spilled over %s -> %s." % (
+                    active_at_launch, cap_cfg["max_concurrent"], spillover_from, eff_model)
+                spill_warning = str(spill_route.get("warning") or "").strip()
+                if spill_warning:
+                    spill_notice = spill_notice + " " + spill_warning
+                base_seed_meta["model"] = eff_model
+                base_seed_meta["resolved_model"] = resolved_route
+                base_seed_meta["transport"] = route.get("transport")
+                base_seed_meta["billing_source"] = route.get("billing_source")
+                base_seed_meta["billing_label"] = route.get("billing_label")
+                base_seed_meta["fallback_level"] = route.get("fallback_level", 0)
+                base_seed_meta["fallback_notice"] = spill_notice
+                base_seed_meta.update(_basalt_slots.spillover_meta_fields(
+                    spillover_from=spillover_from,
+                    spillover_to=eff_model,
+                    active_at_launch=active_at_launch,
+                    cap=cap_cfg["max_concurrent"],
+                    chain_attempted=_basalt_slots.effective_spillover_chain(cap_cfg),
+                ))
         RUNS_DIR.mkdir(parents=True, exist_ok=True)
         real_sid = str(uuid.uuid4())
         base_seed_meta["session_id"] = real_sid
         (RUNS_DIR / ("%s.meta.json" % run_id)).write_text(json.dumps(base_seed_meta, indent=2) + "\n", encoding="utf-8")
-        _WARM_POOL.send_message(
-            session_key="harness:%s" % run_id,
-            source="harness",
-            session_id=real_sid,
-            cwd=cwd,
-            prompt_text=prompt_body,
-            model=eff_model,
-            effort=effort,
-            permission_mode=mode,
-            run_id=run_id,
-            label=label or one_line,
-            new_session=True,
-        )
+        try:
+            _WARM_POOL.send_message(
+                session_key="harness:%s" % run_id,
+                source="harness",
+                session_id=real_sid,
+                cwd=cwd,
+                prompt_text=prompt_body,
+                model=eff_model,
+                effort=effort,
+                permission_mode=mode,
+                run_id=run_id,
+                label=label or one_line,
+                new_session=True,
+                basalt_slot_lease=basalt_lease,
+            )
+        except Exception:
+            if basalt_lease is not None:
+                try:
+                    basalt_lease.release()
+                except Exception:
+                    pass
+            raise
         if base_seed_meta.get("notify_armed"):
             with _PARENT_WAKE_LOCK:
                 _OBSERVED_RUNNING_CHILDREN.add(run_id)

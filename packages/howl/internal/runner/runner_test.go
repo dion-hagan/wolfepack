@@ -3,6 +3,7 @@ package runner
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -2118,4 +2119,642 @@ func TestRunNativeClaudeCLI(t *testing.T) {
 			t.Errorf("the CCR branch must not run for a native Claude model: %s", events)
 		}
 	})
+}
+
+// --- Local-basalt cap & OpenRouter spillover (wp-4yc.1) ----------------------
+
+// newBasaltRunEnv lays down an isolated runs dir and a guardrail-free
+// wolfeden.json (the generic layout newNativeClaudeRunEnv already builds) and
+// clears every local-basalt cap environment variable, so a run's cap policy
+// comes only from the files the test writes.
+func newBasaltRunEnv(t *testing.T) (string, string, string) {
+	t.Helper()
+	t.Setenv("WOLFE_LOCAL_BASALT_MAX_CONCURRENT", "")
+	t.Setenv("LOCAL_BASALT_MAX_CONCURRENT_PUPS", "")
+	t.Setenv("WOLFEPACK_FLEET_POLICY_FILE", "")
+	return newNativeClaudeRunEnv(t)
+}
+
+// writeRecordingCCR writes a fake CCR wrapper that appends its full argv to a
+// record file and then emits one successful result event, so a test can assert
+// which --model value actually reached the worker. It returns the wrapper path
+// and the record path.
+func writeRecordingCCR(t *testing.T, dir string) (string, string) {
+	t.Helper()
+	recordPath := filepath.Join(dir, "recording-ccr-observed.txt")
+	line := `{"type":"result","subtype":"success","session_id":"sess-basalt-test","result":"ok","num_turns":1,"duration_ms":10,"usage":{"input_tokens":1,"output_tokens":1}}`
+	if runtime.GOOS == "windows" {
+		p := filepath.Join(dir, "recording-ccr.cmd")
+		body := "@echo off\r\n" +
+			"echo ARGV:%* >> \"" + recordPath + "\"\r\n" +
+			"echo " + line + "\r\n"
+		if err := os.WriteFile(p, []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return p, recordPath
+	}
+	p := filepath.Join(dir, "recording-ccr.sh")
+	body := "#!/bin/sh\n" +
+		"printf 'ARGV:%s\\n' \"$*\" >> \"" + recordPath + "\"\n" +
+		"printf '%s\\n' '" + line + "'\n"
+	if err := os.WriteFile(p, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return p, recordPath
+}
+
+// writeModelGatedCCR writes a fake CCR wrapper that exits 1 for every model in
+// failModels — matched against its second CLI argument, which invokeWorkerCLI
+// always passes as the --model value — and otherwise emits one successful
+// result event. Like writeRecordingCCR it records its full argv.
+func writeModelGatedCCR(t *testing.T, dir string, failModels ...string) (string, string) {
+	t.Helper()
+	recordPath := filepath.Join(dir, "gated-ccr-observed.txt")
+	okLine := `{"type":"result","subtype":"success","session_id":"sess-fallback-test","result":"ok","num_turns":1,"duration_ms":10,"usage":{"input_tokens":1,"output_tokens":1}}`
+	if runtime.GOOS == "windows" {
+		p := filepath.Join(dir, "gated-ccr.cmd")
+		var b strings.Builder
+		b.WriteString("@echo off\r\n")
+		b.WriteString("echo ARGV:%* >> \"" + recordPath + "\"\r\n")
+		for _, m := range failModels {
+			b.WriteString("if \"%~2\"==\"" + m + "\" exit /b 1\r\n")
+		}
+		b.WriteString("echo " + okLine + "\r\n")
+		if err := os.WriteFile(p, []byte(b.String()), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return p, recordPath
+	}
+	p := filepath.Join(dir, "gated-ccr.sh")
+	var b strings.Builder
+	b.WriteString("#!/bin/sh\n")
+	b.WriteString("printf 'ARGV:%s\\n' \"$*\" >> \"" + recordPath + "\"\n")
+	for _, m := range failModels {
+		b.WriteString("if [ \"$2\" = \"" + m + "\" ]; then exit 1; fi\n")
+	}
+	b.WriteString("printf '%s\\n' '" + okLine + "'\n")
+	if err := os.WriteFile(p, []byte(b.String()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return p, recordPath
+}
+
+// writeMissingKeyCCR writes a fake CCR wrapper that prints an OpenRouter
+// credential error to stderr and exits 1, simulating a machine whose
+// spillover target has no usable API key.
+func writeMissingKeyCCR(t *testing.T, dir string) (string, string) {
+	t.Helper()
+	recordPath := filepath.Join(dir, "missing-key-ccr-observed.txt")
+	if runtime.GOOS == "windows" {
+		p := filepath.Join(dir, "missing-key-ccr.cmd")
+		body := "@echo off\r\n" +
+			"echo ARGV:%* >> \"" + recordPath + "\"\r\n" +
+			"echo OpenRouter API key is missing 1>&2\r\n" +
+			"exit /b 1\r\n"
+		if err := os.WriteFile(p, []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return p, recordPath
+	}
+	p := filepath.Join(dir, "missing-key-ccr.sh")
+	body := "#!/bin/sh\n" +
+		"printf 'ARGV:%s\\n' \"$*\" >> \"" + recordPath + "\"\n" +
+		"echo \"OpenRouter API key is missing\" >&2\n" +
+		"exit 1\n"
+	if err := os.WriteFile(p, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return p, recordPath
+}
+
+// recordedModels reads the ARGV lines a recording fake CCR appended and
+// returns the --model value of each invocation, in order.
+func recordedModels(t *testing.T, recordPath string) []string {
+	t.Helper()
+	raw, err := os.ReadFile(recordPath)
+	if err != nil {
+		t.Fatalf("the fake CCR never recorded its invocation: %v", err)
+	}
+	var models []string
+	for _, line := range strings.Split(string(raw), "\n") {
+		rest, ok := strings.CutPrefix(strings.TrimSpace(line), "ARGV:")
+		if !ok {
+			continue
+		}
+		argv := strings.Fields(rest)
+		for i, arg := range argv {
+			if arg == "--model" && i+1 < len(argv) {
+				models = append(models, argv[i+1])
+				break
+			}
+		}
+	}
+	return models
+}
+
+// holdLocalBasaltSlots pre-acquires n live local-basalt slot locks in runsDir,
+// as if n other Pup runs held them, and returns their leases (released on
+// cleanup; Release is idempotent).
+func holdLocalBasaltSlots(t *testing.T, runsDir string, n, cap int, prefix string) []*BasaltSlotLease {
+	t.Helper()
+	var leases []*BasaltSlotLease
+	for i := 1; i <= n; i++ {
+		lease, _, acquired, err := AcquireLocalBasaltSlot(runsDir, fmt.Sprintf("%s-%d", prefix, i), "local-basalt", cap)
+		if err != nil {
+			t.Fatalf("AcquireLocalBasaltSlot: %v", err)
+		}
+		if !acquired {
+			t.Fatalf("slot %d of %d could not be pre-held: the cap was reached early", i, n)
+		}
+		leases = append(leases, lease)
+		t.Cleanup(lease.Release)
+	}
+	return leases
+}
+
+// remainingSlotLocks returns the slot-*.lock names left in the runs dir.
+func remainingSlotLocks(t *testing.T, runsDir string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(LocalBasaltSlotsDir(runsDir))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		t.Fatal(err)
+	}
+	var names []string
+	for _, de := range entries {
+		if strings.HasPrefix(de.Name(), "slot-") && strings.HasSuffix(de.Name(), ".lock") {
+			names = append(names, de.Name())
+		}
+	}
+	return names
+}
+
+func TestRunLocalBasaltCapSpillsFifthRun(t *testing.T) {
+	t.Run("the fifth concurrent run spills to qwen4 and stamps the telemetry", func(t *testing.T) {
+		tmp, runsDir, cfgPath := newBasaltRunEnv(t)
+		fakeCCR, recordPath := writeRecordingCCR(t, tmp)
+		holdLocalBasaltSlots(t, runsDir, 4, 4, "pre-holder")
+
+		res, err := Run(Options{
+			Model:       "local-basalt",
+			Task:        "basalt cap smoke",
+			Cwd:         tmp,
+			RunID:       "run-fifth-basalt",
+			RunsDir:     runsDir,
+			ClaudeHome:  filepath.Dir(cfgPath),
+			WolfedenCfg: cfgPath,
+			CCRBinary:   fakeCCR,
+		})
+		if err != nil {
+			t.Fatalf("Run failed: %v", err)
+		}
+
+		models := recordedModels(t, recordPath)
+		if len(models) != 1 || models[0] != "OpenRouter/qwen/qwen4-35b-a3b" {
+			t.Fatalf("the spilled run must reach CCR as OpenRouter/qwen/qwen4-35b-a3b, got %v", models)
+		}
+
+		loaded := readMeta(t, res.MetaPath)
+		if loaded.Model != "qwen4" || loaded.ResolvedModel != "OpenRouter/qwen/qwen4-35b-a3b" {
+			t.Errorf("model = %q / resolved = %q, want qwen4 / OpenRouter/qwen/qwen4-35b-a3b", loaded.Model, loaded.ResolvedModel)
+		}
+		if loaded.SpilloverFrom != "local-basalt" {
+			t.Errorf("spillover_from = %q, want local-basalt", loaded.SpilloverFrom)
+		}
+		if loaded.SpilloverTo != "qwen4" {
+			t.Errorf("spillover_to = %q, want qwen4", loaded.SpilloverTo)
+		}
+		if loaded.SpilloverReason != "local_basalt_cap_reached" {
+			t.Errorf("spillover_reason = %q, want local_basalt_cap_reached", loaded.SpilloverReason)
+		}
+		if loaded.LocalBasaltActiveAtLaunch == nil || *loaded.LocalBasaltActiveAtLaunch != 4 {
+			t.Errorf("local_basalt_active_at_launch = %v, want 4", loaded.LocalBasaltActiveAtLaunch)
+		}
+		if loaded.LocalBasaltCap == nil || *loaded.LocalBasaltCap != 4 {
+			t.Errorf("local_basalt_cap = %v, want 4", loaded.LocalBasaltCap)
+		}
+		if !sameStrings(loaded.SpilloverChainAttempted, []string{"qwen4"}) {
+			t.Errorf("spillover_chain_attempted = %v, want [qwen4]", loaded.SpilloverChainAttempted)
+		}
+
+		// The events log carries the gold warning WolfeDen renders.
+		events, err := os.ReadFile(res.EventsPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(events), "[local-basalt-cap] 4/4 local-basalt slots in use") {
+			t.Errorf("events must record the spillover warning: %s", events)
+		}
+	})
+
+	t.Run("runs 1..4 with free slots stay on local-basalt", func(t *testing.T) {
+		tmp, runsDir, cfgPath := newBasaltRunEnv(t)
+		fakeCCR, recordPath := writeRecordingCCR(t, tmp)
+
+		for i := 1; i <= 4; i++ {
+			res, err := Run(Options{
+				Model:       "local-basalt",
+				Task:        "basalt cap smoke",
+				Cwd:         tmp,
+				RunID:       fmt.Sprintf("run-free-basalt-%d", i),
+				RunsDir:     runsDir,
+				ClaudeHome:  filepath.Dir(cfgPath),
+				WolfedenCfg: cfgPath,
+				CCRBinary:   fakeCCR,
+			})
+			if err != nil {
+				t.Fatalf("run %d failed: %v", i, err)
+			}
+			loaded := readMeta(t, res.MetaPath)
+			if loaded.SpilloverFrom != "" {
+				t.Errorf("run %d must not spill while slots are free, spillover_from = %q", i, loaded.SpilloverFrom)
+			}
+			if loaded.Model != "local-basalt" || loaded.ResolvedModel != "basalt/qwen4-35b-a3b" {
+				t.Errorf("run %d model = %q / resolved = %q, want local-basalt / basalt/qwen4-35b-a3b", i, loaded.Model, loaded.ResolvedModel)
+			}
+		}
+
+		models := recordedModels(t, recordPath)
+		if len(models) != 4 {
+			t.Fatalf("expected 4 CCR invocations, got %d: %v", len(models), models)
+		}
+		for i, m := range models {
+			if m != "basalt/qwen4-35b-a3b" {
+				t.Errorf("invocation %d reached CCR as %q, want basalt/qwen4-35b-a3b", i+1, m)
+			}
+		}
+
+		// Every finished run released its slot: no locks remain.
+		if locks := remainingSlotLocks(t, runsDir); len(locks) != 0 {
+			t.Errorf("slot locks outlived their runs: %v", locks)
+		}
+	})
+}
+
+func TestAcquireLocalBasaltSlotConcurrentRace(t *testing.T) {
+	_, runsDir, _ := newBasaltRunEnv(t)
+	if err := os.MkdirAll(runsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	const workers, cap = 8, 4
+	type outcome struct {
+		lease  *BasaltSlotLease
+		active int
+		ok     bool
+		err    error
+	}
+	outcomes := make([]outcome, workers)
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			lease, active, acquired, err := AcquireLocalBasaltSlot(runsDir, fmt.Sprintf("race-run-%d", i), "local-basalt", cap)
+			outcomes[i] = outcome{lease: lease, active: active, ok: acquired, err: err}
+		}(i)
+	}
+	wg.Wait()
+
+	acquiredSlots := map[int]bool{}
+	won, lost := 0, 0
+	for i, o := range outcomes {
+		if o.err != nil {
+			t.Fatalf("worker %d: unexpected error: %v", i, o.err)
+		}
+		if o.ok {
+			won++
+			if o.lease == nil {
+				t.Fatalf("worker %d acquired without a lease", i)
+			}
+			acquiredSlots[o.lease.Slot] = true
+		} else {
+			lost++
+			if o.active < cap {
+				t.Errorf("worker %d lost with activeAtLaunch = %d, want >= %d", i, o.active, cap)
+			}
+		}
+	}
+	if won != cap {
+		t.Errorf("%d of %d workers won a slot, want exactly %d", won, workers, cap)
+	}
+	if lost != workers-cap {
+		t.Errorf("%d of %d workers lost, want %d", lost, workers, workers-cap)
+	}
+	if len(acquiredSlots) != cap {
+		t.Errorf("claimed slots %v are not %d distinct slots", acquiredSlots, cap)
+	}
+	for slot := 1; slot <= cap; slot++ {
+		if !acquiredSlots[slot] {
+			t.Errorf("slot %d was never claimed", slot)
+		}
+	}
+}
+
+func TestRunLocalBasaltSlotReleaseFreesCapacity(t *testing.T) {
+	tmp, runsDir, cfgPath := newBasaltRunEnv(t)
+	fakeCCR, recordPath := writeRecordingCCR(t, tmp)
+	leases := holdLocalBasaltSlots(t, runsDir, 4, 4, "pre-holder")
+
+	// Free slot 2, as if that Pup had finished.
+	var freed *BasaltSlotLease
+	for _, l := range leases {
+		if l.Slot == 2 {
+			freed = l
+		}
+	}
+	if freed == nil {
+		t.Fatal("no pre-held lease occupies slot 2")
+	}
+	freed.Release()
+
+	res, err := Run(Options{
+		Model:       "local-basalt",
+		Task:        "capacity reuse smoke",
+		Cwd:         tmp,
+		RunID:       "run-after-release",
+		RunsDir:     runsDir,
+		ClaudeHome:  filepath.Dir(cfgPath),
+		WolfedenCfg: cfgPath,
+		CCRBinary:   fakeCCR,
+	})
+	if err != nil {
+		t.Fatalf("Run failed: %v", err)
+	}
+
+	models := recordedModels(t, recordPath)
+	if len(models) != 1 || models[0] != "basalt/qwen4-35b-a3b" {
+		t.Fatalf("the freed slot must keep the run on basalt/qwen4-35b-a3b, got %v", models)
+	}
+	loaded := readMeta(t, res.MetaPath)
+	if loaded.SpilloverFrom != "" {
+		t.Errorf("spillover_from = %q, want empty: a freed slot is capacity, not a cap hit", loaded.SpilloverFrom)
+	}
+
+	// The run released its own slot on the way out: only the three still-held
+	// pre-holder locks remain, and the freed slot-2 is among them no more.
+	locks := map[string]bool{}
+	for _, name := range remainingSlotLocks(t, runsDir) {
+		locks[name] = true
+	}
+	if len(locks) != 3 {
+		t.Errorf("remaining slot locks = %v, want exactly the 3 still-held ones", locks)
+	}
+	if locks["slot-2.lock"] {
+		t.Error("slot-2.lock must be gone: the run that took the freed slot released it")
+	}
+	for _, name := range []string{"slot-1.lock", "slot-3.lock", "slot-4.lock"} {
+		if !locks[name] {
+			t.Errorf("%s must still be held by its pre-holder", name)
+		}
+	}
+}
+
+func TestRunLocalBasaltDeadPIDLocksReaped(t *testing.T) {
+	// The liveness probe is a package variable so this test can decide which
+	// PIDs are dead without racing a real process; restore it afterwards.
+	realIsPIDAlive := isPIDAlive
+	t.Cleanup(func() { isPIDAlive = realIsPIDAlive })
+	isPIDAlive = func(pid int) bool {
+		switch pid {
+		case 999999:
+			return false
+		case os.Getpid():
+			return true
+		default:
+			return true
+		}
+	}
+
+	if !checkPIDAlive(os.Getpid()) {
+		t.Error("checkPIDAlive(self) = false, want true")
+	}
+	if checkPIDAlive(-1) {
+		t.Error("checkPIDAlive(-1) = true, want false: a non-positive pid is dead by definition")
+	}
+
+	tmp, runsDir, cfgPath := newBasaltRunEnv(t)
+	fakeCCR, recordPath := writeRecordingCCR(t, tmp)
+
+	// Four slot locks left behind by PIDs that no longer exist.
+	slotsDir := LocalBasaltSlotsDir(runsDir)
+	if err := os.MkdirAll(slotsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 4; i++ {
+		entry := BasaltSlotEntry{Slot: i, PID: 999999, RunID: fmt.Sprintf("dead-run-%d", i), Model: "local-basalt", AcquiredAt: isoNow()}
+		b, err := json.Marshal(entry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(slotsDir, fmt.Sprintf("slot-%d.lock", i)), append(b, '\n'), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	res, err := Run(Options{
+		Model:       "local-basalt",
+		Task:        "stale lock smoke",
+		Cwd:         tmp,
+		RunID:       "run-after-reap",
+		RunsDir:     runsDir,
+		ClaudeHome:  filepath.Dir(cfgPath),
+		WolfedenCfg: cfgPath,
+		CCRBinary:   fakeCCR,
+	})
+	if err != nil {
+		t.Fatalf("Run failed: %v", err)
+	}
+
+	models := recordedModels(t, recordPath)
+	if len(models) != 1 || models[0] != "basalt/qwen4-35b-a3b" {
+		t.Fatalf("reaped dead locks must free the cap, got %v", models)
+	}
+	loaded := readMeta(t, res.MetaPath)
+	if loaded.SpilloverFrom != "" {
+		t.Errorf("spillover_from = %q, want empty", loaded.SpilloverFrom)
+	}
+
+	// The stale locks were reaped and the run's own lock released with it.
+	if locks := remainingSlotLocks(t, runsDir); len(locks) != 0 {
+		t.Errorf("slot locks survived reaping/release: %v", locks)
+	}
+}
+
+func TestRunLocalBasaltCustomCapFromEnv(t *testing.T) {
+	tmp, runsDir, cfgPath := newBasaltRunEnv(t)
+	t.Setenv("WOLFE_LOCAL_BASALT_MAX_CONCURRENT", "2")
+	fakeCCR, recordPath := writeRecordingCCR(t, tmp)
+	holdLocalBasaltSlots(t, runsDir, 2, 2, "pre-holder")
+
+	res, err := Run(Options{
+		Model:       "local-basalt",
+		Task:        "env cap smoke",
+		Cwd:         tmp,
+		RunID:       "run-env-cap-2",
+		RunsDir:     runsDir,
+		ClaudeHome:  filepath.Dir(cfgPath),
+		WolfedenCfg: cfgPath,
+		CCRBinary:   fakeCCR,
+	})
+	if err != nil {
+		t.Fatalf("Run failed: %v", err)
+	}
+
+	models := recordedModels(t, recordPath)
+	if len(models) != 1 || models[0] != "OpenRouter/qwen/qwen4-35b-a3b" {
+		t.Fatalf("the third run must spill under a cap of 2, got %v", models)
+	}
+	loaded := readMeta(t, res.MetaPath)
+	if loaded.LocalBasaltCap == nil || *loaded.LocalBasaltCap != 2 {
+		t.Errorf("local_basalt_cap = %v, want 2", loaded.LocalBasaltCap)
+	}
+	if loaded.LocalBasaltActiveAtLaunch == nil || *loaded.LocalBasaltActiveAtLaunch != 2 {
+		t.Errorf("local_basalt_active_at_launch = %v, want 2", loaded.LocalBasaltActiveAtLaunch)
+	}
+	if loaded.SpilloverFrom != "local-basalt" || loaded.SpilloverTo != "qwen4" {
+		t.Errorf("spillover = %q -> %q, want local-basalt -> qwen4", loaded.SpilloverFrom, loaded.SpilloverTo)
+	}
+}
+
+func TestRunLocalBasaltSpilloverFallbackChain(t *testing.T) {
+	tmp, runsDir, cfgPath := newBasaltRunEnv(t)
+	fakeCCR, recordPath := writeModelGatedCCR(t, tmp,
+		"OpenRouter/qwen/qwen4-35b-a3b",
+		"OpenRouter/deepseek/deepseek-v4.1-flash[1m]")
+	holdLocalBasaltSlots(t, runsDir, 4, 4, "pre-holder")
+
+	res, err := Run(Options{
+		Model:       "local-basalt",
+		Task:        "fallback chain smoke",
+		Cwd:         tmp,
+		RunID:       "run-fallback-chain",
+		RunsDir:     runsDir,
+		ClaudeHome:  filepath.Dir(cfgPath),
+		WolfedenCfg: cfgPath,
+		CCRBinary:   fakeCCR,
+	})
+	if err != nil {
+		t.Fatalf("Run failed: %v", err)
+	}
+	if res.ExitCode != 0 || res.OutputText != "ok" {
+		t.Errorf("exit=%d output=%q, want 0 / ok", res.ExitCode, res.OutputText)
+	}
+
+	// qwen4 and deepseek each failed before their first turn; glm answered.
+	models := recordedModels(t, recordPath)
+	want := []string{
+		"OpenRouter/qwen/qwen4-35b-a3b",
+		"OpenRouter/deepseek/deepseek-v4.1-flash[1m]",
+		"OpenRouter/z-ai/glm-5.3-flash[1m]",
+	}
+	if !sameStrings(models, want) {
+		t.Errorf("CCR invocations = %v, want the qwen4 -> deepseek -> glm chain", models)
+	}
+
+	loaded := readMeta(t, res.MetaPath)
+	if loaded.Model != "glm" || loaded.ResolvedModel != "OpenRouter/z-ai/glm-5.3-flash[1m]" {
+		t.Errorf("model = %q / resolved = %q, want glm / OpenRouter/z-ai/glm-5.3-flash[1m]", loaded.Model, loaded.ResolvedModel)
+	}
+	if loaded.SpilloverFrom != "local-basalt" {
+		t.Errorf("spillover_from = %q, want local-basalt", loaded.SpilloverFrom)
+	}
+	if loaded.SpilloverTo != "glm" {
+		t.Errorf("spillover_to = %q, want glm", loaded.SpilloverTo)
+	}
+	if !sameStrings(loaded.SpilloverChainAttempted, []string{"qwen4", "deepseek", "glm"}) {
+		t.Errorf("spillover_chain_attempted = %v, want [qwen4 deepseek glm]", loaded.SpilloverChainAttempted)
+	}
+
+	events, err := os.ReadFile(res.EventsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(events), "falling back to glm") {
+		t.Errorf("events must record the glm fallback: %s", events)
+	}
+}
+
+func TestRunLocalBasaltSpilloverStopsOnMissingKey(t *testing.T) {
+	tmp, runsDir, cfgPath := newBasaltRunEnv(t)
+	fakeCCR, recordPath := writeMissingKeyCCR(t, tmp)
+	holdLocalBasaltSlots(t, runsDir, 4, 4, "pre-holder")
+
+	res, err := Run(Options{
+		Model:       "local-basalt",
+		Task:        "missing key smoke",
+		Cwd:         tmp,
+		RunID:       "run-missing-key",
+		RunsDir:     runsDir,
+		ClaudeHome:  filepath.Dir(cfgPath),
+		WolfedenCfg: cfgPath,
+		CCRBinary:   fakeCCR,
+	})
+	if err == nil {
+		t.Fatal("expected Run to fail when the spillover target has no API key")
+	}
+
+	// The credential failure must not burn the rest of the chain: qwen4 was
+	// tried once and deepseek/glm were never reached.
+	models := recordedModels(t, recordPath)
+	if !sameStrings(models, []string{"OpenRouter/qwen/qwen4-35b-a3b"}) {
+		t.Errorf("CCR invocations = %v, want exactly one (qwen4)", models)
+	}
+	loaded := readMeta(t, res.MetaPath)
+	if !sameStrings(loaded.SpilloverChainAttempted, []string{"qwen4"}) {
+		t.Errorf("spillover_chain_attempted = %v, want [qwen4]", loaded.SpilloverChainAttempted)
+	}
+	if loaded.SpilloverTo != "qwen4" {
+		t.Errorf("spillover_to = %q, want qwen4", loaded.SpilloverTo)
+	}
+	if res.ExitCode == 0 {
+		t.Error("exit code must be non-zero for a failed spillover")
+	}
+
+	events, err := os.ReadFile(res.EventsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(events), "not retrying fallback chain") {
+		t.Errorf("events must record the no-retry decision: %s", events)
+	}
+}
+
+func TestRunLocalBasaltSpilloverDisabledInFleetPolicy(t *testing.T) {
+	tmp, runsDir, cfgPath := newBasaltRunEnv(t)
+	poisonCCR, ccrMarker := writePoisonCCR(t, tmp)
+	fleetPath := filepath.Join(tmp, "fleet-policy.json")
+	if err := os.WriteFile(fleetPath, []byte(`{"basalt_pup_cap": 2, "allow_openrouter_spillover": false}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	holdLocalBasaltSlots(t, runsDir, 2, 2, "pre-holder")
+
+	res, err := Run(Options{
+		Model:          "local-basalt",
+		Task:           "spillover disabled smoke",
+		Cwd:            tmp,
+		RunID:          "run-spillover-disabled",
+		RunsDir:        runsDir,
+		ClaudeHome:     filepath.Dir(cfgPath),
+		WolfedenCfg:    cfgPath,
+		FleetPolicyCfg: fleetPath,
+		CCRBinary:      poisonCCR,
+	})
+	if err == nil {
+		t.Fatal("expected Run to fail when the cap is reached and spillover is disabled")
+	}
+	if res.ExitCode != 2 {
+		t.Errorf("exit code = %d, want 2", res.ExitCode)
+	}
+	if !strings.Contains(err.Error(), "spillover is disabled") {
+		t.Errorf("error = %q, want it to mention the disabled spillover", err.Error())
+	}
+	if !strings.Contains(err.Error(), "2/2") {
+		t.Errorf("error = %q, want it to report 2/2 active", err.Error())
+	}
+	if _, statErr := os.Stat(ccrMarker); statErr == nil {
+		t.Error("the CCR wrapper must never be invoked when spillover is disabled")
+	}
 }

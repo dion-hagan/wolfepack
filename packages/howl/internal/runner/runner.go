@@ -425,12 +425,13 @@ type Options struct {
 	ExtraAllowedTools []string
 
 	// Paths overrides (auto-resolved if empty).
-	RepoRoot     string
-	ClaudeHome   string
-	RunsDir      string
-	WolfedenCfg  string
-	CCRBinary    string
-	ClaudeBinary string
+	RepoRoot       string
+	ClaudeHome     string
+	RunsDir        string
+	WolfedenCfg    string
+	FleetPolicyCfg string
+	CCRBinary      string
+	ClaudeBinary   string
 }
 
 // Meta mirrors <RunId>.meta.json expected by WolfeDen server.py.
@@ -464,6 +465,16 @@ type Meta struct {
 	Usage             map[string]interface{} `json:"usage"`
 	HitMaxTurns       bool                   `json:"hit_max_turns,omitempty"`
 	BlockerSummary    string                 `json:"blocker_summary,omitempty"`
+
+	// Local-basalt cap spillover telemetry: set when a local-basalt run found
+	// the concurrency cap reached and was routed to an OpenRouter fallback
+	// instead, so WolfeDen can show where the run actually went and why.
+	SpilloverFrom             string   `json:"spillover_from,omitempty"`
+	SpilloverTo               string   `json:"spillover_to,omitempty"`
+	SpilloverReason           string   `json:"spillover_reason,omitempty"`
+	LocalBasaltActiveAtLaunch *int     `json:"local_basalt_active_at_launch,omitempty"`
+	LocalBasaltCap            *int     `json:"local_basalt_cap,omitempty"`
+	SpilloverChainAttempted   []string `json:"spillover_chain_attempted,omitempty"`
 }
 
 // Result captures the final outcome of a Pup run.
@@ -777,6 +788,9 @@ func Run(opts Options) (Result, error) {
 	if opts.WolfedenCfg != "" {
 		paths.WolfedenCfg = opts.WolfedenCfg
 	}
+	if opts.FleetPolicyCfg != "" {
+		paths.FleetPolicyCfg = opts.FleetPolicyCfg
+	}
 	if opts.CCRBinary != "" {
 		paths.CCRCmd = opts.CCRBinary
 	}
@@ -854,6 +868,46 @@ func Run(opts Options) (Result, error) {
 	}
 	opts.Model = dec.Model
 	opts.PermissionMode = dec.PermissionMode
+
+	// Local-basalt concurrency cap: a local-basalt run claims one of the cap's
+	// slot locks before anything else happens. When the cap is reached the run
+	// spills over to the fleet policy's first OpenRouter fallback (qwen4 by
+	// default) instead of queueing on the GPU, and the meta records the
+	// spillover so WolfeDen shows where the run actually went.
+	var basaltLease *BasaltSlotLease
+	var spilloverChain []string
+	spilledOver := false
+	spilloverFrom := ""
+	activeAtLaunch := 0
+	basaltCap := 0
+	if ModelPlatform(opts.Model) == "local-basalt" {
+		capCfg := config.ReadLocalBasaltCapConfig(paths)
+		basaltCap = capCfg.MaxConcurrent
+		lease, active, acquired, serr := AcquireLocalBasaltSlot(paths.RunsDir, opts.RunID, opts.Model, basaltCap)
+		if serr != nil {
+			return res, fmt.Errorf("failed to acquire local-basalt slot: %w", serr)
+		}
+		if acquired {
+			basaltLease = lease
+			defer basaltLease.Release()
+			activeAtLaunch = active
+		} else {
+			activeAtLaunch = active
+			if !capCfg.AllowOpenRouterSpillover {
+				res.ExitCode = 2
+				return res, fmt.Errorf("local-basalt concurrent cap reached (%d/%d active) and OpenRouter spillover is disabled in fleet policy", active, basaltCap)
+			}
+			spilledOver = true
+			spilloverFrom = opts.Model
+			spilloverChain = capCfg.EffectiveSpilloverChain()
+			opts.Model = spilloverChain[0]
+			dec.Model = opts.Model
+			dec.ResolvedModel = ResolveModel(opts.Model)
+			dec.Warnings = append(dec.Warnings,
+				fmt.Sprintf("[local-basalt-cap] %d/%d local-basalt slots in use; spilling over %s -> %s (%s) (fallback chain: %s).", active, basaltCap, spilloverFrom, opts.Model, dec.ResolvedModel, strings.Join(spilloverChain, " -> ")))
+		}
+	}
+
 	if dec.PromptPrefix != "" && !strings.Contains(promptText, "LOW-SPEND") && !strings.Contains(promptText, "INCIDENT-WATCH ONLY") {
 		promptText = dec.PromptPrefix + "\n\n" + promptText
 	}
@@ -886,6 +940,16 @@ func Run(opts Options) (Result, error) {
 		ReviewerScopeGate: dec.LowSpendActive,
 		SessionID:         strPtrOrNil(opts.ResumeSessionID),
 	}
+	if spilledOver {
+		meta.SpilloverFrom = spilloverFrom
+		meta.SpilloverTo = opts.Model
+		meta.SpilloverReason = "local_basalt_cap_reached"
+		act := activeAtLaunch
+		meta.LocalBasaltActiveAtLaunch = &act
+		capVal := basaltCap
+		meta.LocalBasaltCap = &capVal
+		meta.SpilloverChainAttempted = []string{opts.Model}
+	}
 	// Native Claude runs bypass CCR entirely: stamp the transport and billing
 	// source so WolfeDen's billing card matches what actually ran. Checked
 	// after the guardrails, so a Low-Spend redirect (claude-* -> glm-pro /
@@ -909,11 +973,6 @@ func Run(opts Options) (Result, error) {
 		return res, err
 	}
 
-	for _, w := range dec.Warnings {
-		fmt.Fprintln(os.Stderr, t.Gold.Render(w))
-		_ = appendStderrEvent(eventsPath, w)
-	}
-
 	// Synthetic user turn so WolfeDen renders the brief before upstream output arrives.
 	firstTurn, _ := json.Marshal(map[string]interface{}{
 		"type":      "harness_user",
@@ -929,6 +988,14 @@ func Run(opts Options) (Result, error) {
 		}
 	} else {
 		_ = os.WriteFile(eventsPath, append(firstTurn, '\n'), 0o644)
+	}
+
+	// Warnings are logged after the synthetic first turn: a fresh run creates
+	// the events file with a truncating write, so anything appended before
+	// that would be wiped instead of reaching WolfeDen.
+	for _, w := range dec.Warnings {
+		fmt.Fprintln(os.Stderr, t.Gold.Render(w))
+		_ = appendStderrEvent(eventsPath, w)
 	}
 
 	claudeArgs := []string{
@@ -967,6 +1034,45 @@ func Run(opts Options) (Result, error) {
 		}
 	}
 	exitCode := invokeWorkerCLI(paths, opts, dec.ResolvedModel, promptText, claudeArgs, metaPath, eventsPath, &meta, state)
+
+	// A spilled-over run that dies before its first turn is a failed candidate:
+	// walk the rest of the fleet policy's fallback chain (qwen4 -> deepseek ->
+	// glm by default), re-stamping the meta at every step so WolfeDen follows
+	// the run live. A worker that already produced turns or a result ran for
+	// real, so its output stands; a credential/config failure cannot be fixed
+	// by another model, so the run stops at the first one instead of burning
+	// the rest of the chain.
+	if spilledOver && exitCode != 0 && state.turns == 0 && strings.TrimSpace(state.finalResultText) == "" {
+		if paths.CCRCmd == "" || isOpenRouterConfigOrAuthFailure(state.stderrSnapshot()) {
+			msg := "[local-basalt-cap] OpenRouter spillover failed due to missing OpenRouter API key or CCR configuration; not retrying fallback chain."
+			fmt.Fprintf(os.Stderr, "%s\n", t.Gold.Render(msg))
+			_ = appendStderrEvent(eventsPath, msg)
+		} else {
+			for idx := 1; idx < len(spilloverChain); idx++ {
+				nextModel := spilloverChain[idx]
+				nextResolved := ResolveModel(nextModel)
+				msg := fmt.Sprintf("[local-basalt-cap] Spillover candidate %s failed before first turn (exit=%d); falling back to %s (%s).", opts.Model, exitCode, nextModel, nextResolved)
+				fmt.Fprintf(os.Stderr, "%s\n", t.Gold.Render(msg))
+				_ = appendStderrEvent(eventsPath, msg)
+
+				opts.Model = nextModel
+				dec.Model = nextModel
+				dec.ResolvedModel = nextResolved
+				meta.Model = nextModel
+				meta.ResolvedModel = nextResolved
+				meta.SpilloverTo = nextModel
+				meta.SpilloverChainAttempted = append(meta.SpilloverChainAttempted, nextModel)
+				meta.UpdatedAt = isoNow()
+				_ = writeMeta(metaPath, &meta)
+
+				state.resetStderrLines()
+				exitCode = invokeWorkerCLI(paths, opts, dec.ResolvedModel, promptText, claudeArgs, metaPath, eventsPath, &meta, state)
+				if exitCode == 0 || state.turns > 0 || strings.TrimSpace(state.finalResultText) != "" || isOpenRouterConfigOrAuthFailure(state.stderrSnapshot()) {
+					break
+				}
+			}
+		}
+	}
 
 	wrapAttempted := false
 	wrapExitCode := 0
@@ -1055,6 +1161,12 @@ type streamState struct {
 	lastAssistantText string
 	usage             map[string]interface{}
 	hitMaxTurns       bool
+
+	// lastStderrLines keeps the most recent raw (non-JSON) stderr lines,
+	// bounded to stderrLineLimit, so the local-basalt spillover fallback can
+	// tell an OpenRouter credential/config failure from a per-model failure.
+	// Guarded by mu: stdout and stderr are scanned by two goroutines.
+	lastStderrLines []string
 
 	// metaMu serialises meta.json read-modify-writes: stdout and stderr are
 	// scanned concurrently and both call writeMeta.
@@ -1149,6 +1261,7 @@ func invokeWorkerCLI(paths config.Paths, opts Options, resolvedModel, promptBody
 		if binPath == "" {
 			errMsg := "claude CLI not found on PATH or in ~/.local/bin. Install Claude Code before using --model claude-opus|claude-sonnet|claude-haiku."
 			_ = appendStderrEvent(eventsPath, errMsg)
+			state.recordStderrLine(errMsg)
 			fmt.Fprintln(os.Stderr, errMsg)
 			return 2
 		}
@@ -1161,6 +1274,7 @@ func invokeWorkerCLI(paths config.Paths, opts Options, resolvedModel, promptBody
 		if binPath == "" {
 			errMsg := "CCR wrapper not found. Install Claude Code Router (`npm install -g @musistudio/claude-code-router`) and configure your OpenRouter profile first."
 			_ = appendStderrEvent(eventsPath, errMsg)
+			state.recordStderrLine(errMsg)
 			fmt.Fprintln(os.Stderr, errMsg)
 			return 2
 		}
@@ -1306,6 +1420,7 @@ func handleStreamLine(line, metaPath, eventsPath string, meta *Meta, state *stre
 	}
 
 	_ = appendStderrEvent(eventsPath, line)
+	state.recordStderrLine(line)
 	state.writeStderr(line)
 }
 
@@ -1426,6 +1541,68 @@ func (s *streamState) writeProgress(text string) {
 // stream so the two goroutines share one destination.
 func (s *streamState) writeStderr(text string) {
 	s.writeProgress(text)
+}
+
+// stderrLineLimit bounds how many raw stderr lines the spillover fallback
+// decision inspects: enough to catch the fatal line a worker prints right
+// before it exits, small enough to stay cheap on chatty workers.
+const stderrLineLimit = 20
+
+// recordStderrLine remembers one raw stderr line for the spillover fallback
+// check, keeping only the last stderrLineLimit of them.
+func (s *streamState) recordStderrLine(line string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.lastStderrLines = append(s.lastStderrLines, line)
+	if len(s.lastStderrLines) > stderrLineLimit {
+		s.lastStderrLines = s.lastStderrLines[len(s.lastStderrLines)-stderrLineLimit:]
+	}
+}
+
+// stderrSnapshot returns a copy of the remembered raw stderr lines.
+func (s *streamState) stderrSnapshot() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]string, len(s.lastStderrLines))
+	copy(out, s.lastStderrLines)
+	return out
+}
+
+// resetStderrLines forgets the remembered stderr lines before a fallback
+// retry, so the next candidate is judged on its own output alone.
+func (s *streamState) resetStderrLines() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.lastStderrLines = nil
+}
+
+// openRouterFailureMarkers are the lowercased stderr fragments that mean the
+// spillover target itself is unreachable — a missing or rejected OpenRouter
+// credential, or a CCR that is not installed — rather than one model failing.
+// Retrying the rest of the fallback chain cannot fix those, so a spilled run
+// stops at the first one instead of burning every candidate.
+var openRouterFailureMarkers = []string{
+	"ccr wrapper not found",
+	"api key",
+	"missing key",
+	"unauthorized",
+	"401",
+	"openrouter provider is not configured",
+	"invalid credentials",
+}
+
+// isOpenRouterConfigOrAuthFailure reports whether any remembered stderr line
+// marks an OpenRouter credential or CCR configuration failure.
+func isOpenRouterConfigOrAuthFailure(stderrLines []string) bool {
+	for _, line := range stderrLines {
+		lower := strings.ToLower(line)
+		for _, marker := range openRouterFailureMarkers {
+			if strings.Contains(lower, marker) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // progressLabel picks what to show for the current turn.

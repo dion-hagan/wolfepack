@@ -190,6 +190,337 @@ function Write-StderrEvent {
     [System.IO.File]::AppendAllText($eventsPath, $evt + "`n", $utf8NoBom)
 }
 
+# --- Local-Basalt slot management (wp-4yc.1) ------------------------------------
+
+function Test-IsBasaltModel {
+    param([string]$ModelName)
+    $text = $ModelName.Trim().ToLower()
+    return ($text -eq "local-basalt" -or $text.StartsWith("basalt/") -or $text -eq "qwen4-35b-a3b-nvfp4")
+}
+
+function Test-PidAlive {
+    param([int]$TargetPid)
+    if ($TargetPid -le 0) { return $false }
+    try {
+        $proc = [System.Diagnostics.Process]::GetProcessById($TargetPid)
+        try {
+            return (-not $proc.HasExited)
+        } catch [System.ComponentModel.Win32Exception] {
+            # Access denied on HasExited means the process exists
+            return $true
+        }
+    } catch [System.ArgumentException] {
+        # Process does not exist
+        return $false
+    } catch [System.ComponentModel.Win32Exception] {
+        # Access denied opening the process means it exists
+        return $true
+    } catch {
+        # Other errors: assume not alive
+        return $false
+    }
+}
+
+function Get-LocalBasaltCapConfig {
+    param([string]$RepoRoot)
+
+    $cfg = @{
+        MaxConcurrent = 4
+        AllowOpenRouterSpillover = $true
+        SpilloverModel = "qwen4"
+        SpilloverChain = @("qwen4", "deepseek", "glm")
+        Source = "default"
+    }
+
+    # 1. wolfepack.config.yaml: ~/.claude/ first, then repo root
+    $yamlPaths = @(
+        (Join-Path $env:USERPROFILE ".claude\wolfepack.config.yaml"),
+        $(if ($RepoRoot) { Join-Path $RepoRoot "wolfepack.config.yaml" })
+    ) | Where-Object { $_ }
+
+    foreach ($yamlPath in $yamlPaths) {
+        if (-not (Test-Path -LiteralPath $yamlPath)) { continue }
+        try {
+            $lines = Get-Content -LiteralPath $yamlPath -Encoding UTF8
+            foreach ($line in $lines) {
+                if ($line -match '^\s*(?:LOCAL_BASALT_MAX_CONCURRENT_PUPS|max_local_basalt_pups)\s*:\s*(\d+)\s*(?:#.*)?$') {
+                    $cap = [int]$matches[1]
+                    if ($cap -ge 1) {
+                        if ($cap -gt 12) { $cap = 12 }
+                        $cfg.MaxConcurrent = $cap
+                        $cfg.Source = "wolfepack.config.yaml"
+                    }
+                    break
+                }
+            }
+        } catch { }
+    }
+
+    # 2. ~/.claude/wolfeden.json
+    $wolfedenPath = Join-Path $env:USERPROFILE ".claude\wolfeden.json"
+    if (Test-Path -LiteralPath $wolfedenPath) {
+        try {
+            $wdCfg = Get-Content -LiteralPath $wolfedenPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            foreach ($key in @("local_basalt_max_concurrent_pups", "max_local_basalt_pups", "basalt_pup_cap")) {
+                if ($wdCfg.PSObject.Properties[$key]) {
+                    $cap = $wdCfg.$key
+                    if ($cap -is [int] -and $cap -ge 1) {
+                        if ($cap -gt 12) { $cap = 12 }
+                        $cfg.MaxConcurrent = $cap
+                        $cfg.Source = "wolfeden.json"
+                        break
+                    }
+                }
+            }
+        } catch { }
+    }
+
+    # 3. Fleet policy file
+    $policyPath = if ($env:WOLFEPACK_FLEET_POLICY_FILE) {
+        $env:WOLFEPACK_FLEET_POLICY_FILE
+    } else {
+        Join-Path $env:USERPROFILE ".claude\wolfeden-fleet-policy.json"
+    }
+
+    if (Test-Path -LiteralPath $policyPath) {
+        try {
+            $policy = Get-Content -LiteralPath $policyPath -Raw -Encoding UTF8 | ConvertFrom-Json
+
+            if ($policy.PSObject.Properties["basalt_pup_cap"]) {
+                $cap = $policy.basalt_pup_cap
+                if ($cap -is [int] -and $cap -ge 1) {
+                    if ($cap -gt 12) { $cap = 12 }
+                    $cfg.MaxConcurrent = $cap
+                    $cfg.Source = "fleet_policy"
+                }
+            }
+
+            if ($policy.PSObject.Properties["allow_openrouter_spillover"]) {
+                $allow = $policy.allow_openrouter_spillover
+                if ($allow -is [bool]) {
+                    $cfg.AllowOpenRouterSpillover = $allow
+                }
+            }
+
+            if ($policy.PSObject.Properties["spillover_model"]) {
+                $model = $policy.spillover_model
+                if ($model -is [string] -and $model.Trim()) {
+                    $cfg.SpilloverModel = $model.Trim()
+                }
+            }
+
+            if ($policy.PSObject.Properties["spillover_chain"] -and $policy.spillover_chain -is [array]) {
+                $chain = @()
+                foreach ($item in $policy.spillover_chain) {
+                    if ($item -is [string] -and $item.Trim()) {
+                        $chain += $item.Trim()
+                    }
+                }
+                if ($chain.Count -gt 0) {
+                    $cfg.SpilloverChain = $chain
+                }
+            }
+        } catch { }
+    }
+
+    # 4. Environment variables (highest precedence)
+    foreach ($envVar in @("WOLFE_LOCAL_BASALT_MAX_CONCURRENT", "LOCAL_BASALT_MAX_CONCURRENT_PUPS")) {
+        $envValue = [Environment]::GetEnvironmentVariable($envVar)
+        if ($envValue) {
+            $cap = 0
+            if ([int]::TryParse($envValue.Trim(), [ref]$cap)) {
+                if ($cap -ge 1) {
+                    if ($cap -gt 12) { $cap = 12 }
+                    $cfg.MaxConcurrent = $cap
+                    $cfg.Source = "env"
+                    break
+                }
+            }
+        }
+    }
+
+    # Build effective spillover chain (spillover model first, then chain entries)
+    $effectiveChain = @($cfg.SpilloverModel)
+    foreach ($item in $cfg.SpilloverChain) {
+        if ($item -notin $effectiveChain) {
+            $effectiveChain += $item
+        }
+    }
+    $cfg["EffectiveChain"] = $effectiveChain
+
+    return $cfg
+}
+
+function Acquire-LocalBasaltSlot {
+    param(
+        [string]$RunsDir,
+        [string]$RunId,
+        [string]$ModelName,
+        [int]$Cap
+    )
+
+    $slotsDir = Join-Path $RunsDir ".local-basalt-slots"
+    if (-not (Test-Path -LiteralPath $slotsDir)) {
+        New-Item -ItemType Directory -Path $slotsDir -Force | Out-Null
+    }
+
+    $lastActive = 0
+
+    for ($attempt = 0; $attempt -lt 6; $attempt++) {
+        $liveRunIds = @()
+        $liveCount = 0
+
+        # Scan slot-*.lock files
+        $lockFiles = Get-ChildItem -LiteralPath $slotsDir -Filter "slot-*.lock" -ErrorAction SilentlyContinue
+        foreach ($f in $lockFiles) {
+            $entry = $null
+            try {
+                $raw = Get-Content -LiteralPath $f.FullName -Raw -Encoding UTF8
+                if ($raw -and $raw.Trim()) {
+                    $entry = $raw | ConvertFrom-Json
+                }
+            } catch { }
+
+            if ($entry -and $entry.PSObject.Properties["pid"]) {
+                $ownerPid = 0
+                if ([int]::TryParse([string]$entry.pid, [ref]$ownerPid) -and $ownerPid -gt 0 -and (Test-PidAlive -TargetPid $ownerPid)) {
+                    $liveCount++
+                    if ($entry.PSObject.Properties["run_id"] -and $entry.run_id) {
+                        $liveRunIds += [string]$entry.run_id
+                    }
+                    continue
+                }
+            }
+
+            # Unparseable or empty: check write grace
+            if (-not $entry) {
+                $age = ([DateTime]::UtcNow - $f.LastWriteTimeUtc).TotalSeconds
+                if ($age -lt 2.0) {
+                    # Mid-write contender, count as live
+                    $liveCount++
+                    continue
+                }
+            }
+
+            # Stale lock: reap it
+            Remove-Item -LiteralPath $f.FullName -Force -ErrorAction SilentlyContinue
+        }
+
+        # Scan *.meta.json for external active Basalt runs
+        $externalActive = 0
+        $metaFiles = Get-ChildItem -LiteralPath $RunsDir -Filter "*.meta.json" -ErrorAction SilentlyContinue
+        foreach ($mf in $metaFiles) {
+            $m = $null
+            try {
+                $raw = Get-Content -LiteralPath $mf.FullName -Raw -Encoding UTF8
+                if ($raw -and $raw.Trim()) {
+                    $m = $raw | ConvertFrom-Json
+                }
+            } catch { }
+
+            if (-not $m) { continue }
+            if ($m.status -ne "running") { continue }
+
+            $modelMatch = (Test-IsBasaltModel -ModelName $m.model) -or (Test-IsBasaltModel -ModelName $m.resolved_model)
+            if (-not $modelMatch) { continue }
+
+            if (-not $m.PSObject.Properties["run_id"] -or $m.run_id -eq $RunId) { continue }
+            if ($m.run_id -in $liveRunIds) { continue }
+
+            if ($m.PSObject.Properties["pid"]) {
+                $metaPid = 0
+                if ([int]::TryParse([string]$m.pid, [ref]$metaPid) -and $metaPid -gt 0 -and (Test-PidAlive -TargetPid $metaPid)) {
+                    $externalActive++
+                }
+            }
+        }
+
+        $totalActive = $liveCount + $externalActive
+        $lastActive = $totalActive
+
+        if ($totalActive -ge $Cap) {
+            return @{
+                Acquired = $false
+                LeasePath = $null
+                Slot = 0
+                ActiveAtLaunch = $totalActive
+            }
+        }
+
+        # Try to acquire a slot
+        for ($i = 1; $i -le ($Cap - $externalActive); $i++) {
+            $slotPath = Join-Path $slotsDir "slot-$i.lock"
+
+            try {
+                # Atomic create with O_CREATE|O_EXCL
+                $fs = [System.IO.File]::Open($slotPath, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::Read)
+
+                $payload = @{
+                    slot = $i
+                    pid = $PID
+                    run_id = $RunId
+                    model = $ModelName
+                    acquired_at = (Get-IsoTimestampUtc)
+                } | ConvertTo-Json -Compress
+
+                $bytes = [System.Text.Encoding]::UTF8.GetBytes($payload + "`n")
+                $fs.Write($bytes, 0, $bytes.Length)
+                $fs.Close()
+
+                return @{
+                    Acquired = $true
+                    LeasePath = $slotPath
+                    Slot = $i
+                    ActiveAtLaunch = $totalActive
+                }
+            } catch [System.IO.IOException] {
+                # Already exists, try next slot
+                continue
+            } catch {
+                # Other error, try next slot
+                continue
+            }
+        }
+
+        # All slots lost to race, retry
+        Start-Sleep -Milliseconds 10
+    }
+
+    return @{
+        Acquired = $false
+        LeasePath = $null
+        Slot = 0
+        ActiveAtLaunch = $lastActive
+    }
+}
+
+function Release-LocalBasaltSlot {
+    param(
+        [string]$LeasePath,
+        [string]$RunId,
+        [int]$OwnerPid
+    )
+
+    if (-not $LeasePath -or -not (Test-Path -LiteralPath $LeasePath)) {
+        return
+    }
+
+    try {
+        $raw = Get-Content -LiteralPath $LeasePath -Raw -Encoding UTF8
+        if (-not $raw -or -not $raw.Trim()) { return }
+
+        $entry = $raw | ConvertFrom-Json
+        if ($entry.run_id -ne $RunId -or [int]$entry.pid -ne $OwnerPid) {
+            return
+        }
+
+        Remove-Item -LiteralPath $LeasePath -Force -ErrorAction SilentlyContinue
+    } catch {
+        # Silently ignore errors during release
+    }
+}
+
+
 $ccrWrapper = Join-Path $env:APPDATA "claude-code-router\bin\ccr-claude-code-wrapper-claude-code.cmd"
 
 $modelExplicitlySet = $PSBoundParameters.ContainsKey("Model")
@@ -237,6 +568,42 @@ if ($lowSpendActive -and -not $ForceModel) {
         $ovMsg = "[low-spend] Routed $origModel ($origPerm) -> $Model ($PermissionMode) (pass -ForceModel to bypass)."
         Write-Warning $ovMsg
         Write-StderrEvent -Text $ovMsg
+    }
+}
+
+# --- Local-Basalt cap enforcement (wp-4yc.1) ------------------------------------
+$basaltLeasePath = $null
+$spilledOver = $false
+$spilloverFrom = $null
+$spilloverTo = $null
+$spilloverActiveAtLaunch = 0
+$spilloverCap = 0
+$spilloverChainAttempted = @()
+
+if (Test-IsBasaltModel -ModelName $Model) {
+    $repoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+    $basaltCapCfg = Get-LocalBasaltCapConfig -RepoRoot $repoRoot
+    $slotRes = Acquire-LocalBasaltSlot -RunsDir $runsDir -RunId $RunId -ModelName $Model -Cap $basaltCapCfg.MaxConcurrent
+
+    if ($slotRes.Acquired) {
+        $basaltLeasePath = $slotRes.LeasePath
+    } else {
+        if (-not $basaltCapCfg.AllowOpenRouterSpillover) {
+            Write-Error "local-basalt concurrent cap reached ($($slotRes.ActiveAtLaunch)/$($basaltCapCfg.MaxConcurrent) active) and OpenRouter spillover is disabled in fleet policy."
+            exit 2
+        }
+
+        $spilledOver = $true
+        $spilloverFrom = $Model
+        $Model = $basaltCapCfg.SpilloverModel
+        $spilloverTo = $Model
+        $spilloverActiveAtLaunch = [int]$slotRes.ActiveAtLaunch
+        $spilloverCap = [int]$basaltCapCfg.MaxConcurrent
+        $spilloverChainAttempted = @($Model)
+
+        $spillMsg = "[local-basalt-cap] $spilloverActiveAtLaunch/$spilloverCap local-basalt slots in use; spilling over $spilloverFrom -> $spilloverTo (fallback chain: $($basaltCapCfg.EffectiveChain -join ' -> '))."
+        Write-Warning $spillMsg
+        Write-StderrEvent -Text $spillMsg
     }
 }
 
@@ -323,6 +690,17 @@ $meta = [ordered]@{
     session_id           = $(if ($ResumeSessionId) { $ResumeSessionId } else { $null })
     usage                = $null
 }
+
+# Add spillover telemetry if this run spilled over from local-basalt
+if ($spilledOver) {
+    $meta["spillover_from"] = $spilloverFrom
+    $meta["spillover_to"] = $spilloverTo
+    $meta["spillover_reason"] = "local_basalt_cap_reached"
+    $meta["local_basalt_active_at_launch"] = $spilloverActiveAtLaunch
+    $meta["local_basalt_cap"] = $spilloverCap
+    $meta["spillover_chain_attempted"] = $spilloverChainAttempted
+}
+
 Write-RunMeta -Meta $meta
 
 if ($lowSpendActive) {
@@ -646,6 +1024,11 @@ try {
     Write-StderrEvent -Text $errText
     Write-Error $errText
 } finally {
+    # Release the local-basalt slot if we acquired one
+    if ($basaltLeasePath) {
+        Release-LocalBasaltSlot -LeasePath $basaltLeasePath -RunId $RunId -OwnerPid $PID
+    }
+
     Pop-Location
     $sw.Stop()
 

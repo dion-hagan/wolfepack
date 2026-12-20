@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 )
 
@@ -212,4 +213,328 @@ func TestReadLowSpendFlagsDelegatesScopedConfig(t *testing.T) {
 	if lowSpend || maintenance {
 		t.Errorf("missing-file flags = (%v, %v), want (false, false)", lowSpend, maintenance)
 	}
+}
+
+// --- Local-basalt cap policy ------------------------------------------------
+
+// basaltTestPaths builds a fully isolated Paths rooted at a temp dir and
+// clears every cap-related env var, so each layer test controls exactly the
+// files it writes and never touches the real home.
+func basaltTestPaths(t *testing.T) Paths {
+	t.Helper()
+	t.Setenv("WOLFE_LOCAL_BASALT_MAX_CONCURRENT", "")
+	t.Setenv("LOCAL_BASALT_MAX_CONCURRENT_PUPS", "")
+	base := t.TempDir()
+	claudeHome := filepath.Join(base, "claude")
+	return Paths{
+		HomeDir:        base,
+		ClaudeHome:     claudeHome,
+		RepoRoot:       filepath.Join(base, "repo"),
+		WolfedenCfg:    filepath.Join(claudeHome, "wolfeden.json"),
+		FleetPolicyCfg: filepath.Join(claudeHome, "wolfeden-fleet-policy.json"),
+	}
+}
+
+func TestReadLocalBasaltCapConfigDefaults(t *testing.T) {
+	paths := basaltTestPaths(t)
+
+	cfg := ReadLocalBasaltCapConfig(paths)
+	if cfg.MaxConcurrent != DefaultLocalBasaltMaxConcurrent {
+		t.Errorf("MaxConcurrent = %d, want %d", cfg.MaxConcurrent, DefaultLocalBasaltMaxConcurrent)
+	}
+	if DefaultLocalBasaltMaxConcurrent != 4 {
+		t.Errorf("DefaultLocalBasaltMaxConcurrent = %d, want 4", DefaultLocalBasaltMaxConcurrent)
+	}
+	if !cfg.AllowOpenRouterSpillover {
+		t.Error("AllowOpenRouterSpillover = false, want true by default")
+	}
+	if cfg.SpilloverModel != "qwen4" {
+		t.Errorf("SpilloverModel = %q, want qwen4", cfg.SpilloverModel)
+	}
+	if !reflect.DeepEqual(cfg.SpilloverChain, DefaultCloudFallbackChain) {
+		t.Errorf("SpilloverChain = %v, want %v", cfg.SpilloverChain, DefaultCloudFallbackChain)
+	}
+	if cfg.Source != "default" {
+		t.Errorf("Source = %q, want default", cfg.Source)
+	}
+	if got := cfg.EffectiveSpilloverChain(); !reflect.DeepEqual(got, []string{"qwen4", "deepseek", "glm"}) {
+		t.Errorf("EffectiveSpilloverChain() = %v, want [qwen4 deepseek glm]", got)
+	}
+}
+
+func TestReadLocalBasaltCapConfigYAMLLayer(t *testing.T) {
+	t.Run("global wolfepack.config.yaml sets the cap, tolerating comments", func(t *testing.T) {
+		paths := basaltTestPaths(t)
+		writeFile(t, filepath.Join(paths.ClaudeHome, "wolfepack.config.yaml"),
+			"# fleet settings\nLOCAL_BASALT_MAX_CONCURRENT_PUPS: 6  # protects the RTX 5090 Slot 2 KV cache\nAGENT_LIMIT: 3\n")
+
+		cfg := ReadLocalBasaltCapConfig(paths)
+		if cfg.MaxConcurrent != 6 || cfg.Source != "config_yaml" {
+			t.Errorf("cap = %d (source %q), want 6 (config_yaml)", cfg.MaxConcurrent, cfg.Source)
+		}
+	})
+
+	t.Run("repo override uses the max_local_basalt_pups spelling", func(t *testing.T) {
+		paths := basaltTestPaths(t)
+		writeFile(t, filepath.Join(paths.RepoRoot, "wolfepack.config.yaml"),
+			"max_local_basalt_pups: 3\n")
+
+		cfg := ReadLocalBasaltCapConfig(paths)
+		if cfg.MaxConcurrent != 3 || cfg.Source != "config_yaml" {
+			t.Errorf("cap = %d (source %q), want 3 (config_yaml)", cfg.MaxConcurrent, cfg.Source)
+		}
+	})
+
+	t.Run("the repo yaml wins over the global yaml", func(t *testing.T) {
+		paths := basaltTestPaths(t)
+		writeFile(t, filepath.Join(paths.ClaudeHome, "wolfepack.config.yaml"),
+			"LOCAL_BASALT_MAX_CONCURRENT_PUPS: 6\n")
+		writeFile(t, filepath.Join(paths.RepoRoot, "wolfepack.config.yaml"),
+			"LOCAL_BASALT_MAX_CONCURRENT_PUPS: 9\n")
+
+		cfg := ReadLocalBasaltCapConfig(paths)
+		if cfg.MaxConcurrent != 9 {
+			t.Errorf("cap = %d, want 9 (the repo file overrides the global file)", cfg.MaxConcurrent)
+		}
+	})
+}
+
+func TestReadLocalBasaltCapConfigWolfedenOverridesYAML(t *testing.T) {
+	newEnv := func(t *testing.T) Paths {
+		t.Helper()
+		paths := basaltTestPaths(t)
+		writeFile(t, filepath.Join(paths.ClaudeHome, "wolfepack.config.yaml"),
+			"LOCAL_BASALT_MAX_CONCURRENT_PUPS: 6\n")
+		return paths
+	}
+
+	t.Run("wolfeden.json beats the yaml layer", func(t *testing.T) {
+		paths := newEnv(t)
+		writeFile(t, paths.WolfedenCfg, `{"local_basalt_max_concurrent_pups": 5}`)
+
+		cfg := ReadLocalBasaltCapConfig(paths)
+		if cfg.MaxConcurrent != 5 || cfg.Source != "wolfeden_json" {
+			t.Errorf("cap = %d (source %q), want 5 (wolfeden_json)", cfg.MaxConcurrent, cfg.Source)
+		}
+	})
+
+	t.Run("alternate wolfeden.json spellings are accepted", func(t *testing.T) {
+		paths := newEnv(t)
+		writeFile(t, paths.WolfedenCfg, `{"max_local_basalt_pups": 7}`)
+		if cfg := ReadLocalBasaltCapConfig(paths); cfg.MaxConcurrent != 7 {
+			t.Errorf("max_local_basalt_pups: cap = %d, want 7", cfg.MaxConcurrent)
+		}
+
+		paths = basaltTestPaths(t)
+		writeFile(t, paths.WolfedenCfg, `{"basalt_pup_cap": 8}`)
+		cfg := ReadLocalBasaltCapConfig(paths)
+		if cfg.MaxConcurrent != 8 || cfg.Source != "wolfeden_json" {
+			t.Errorf("basalt_pup_cap: cap = %d (source %q), want 8 (wolfeden_json)", cfg.MaxConcurrent, cfg.Source)
+		}
+	})
+
+	t.Run("a non-positive wolfeden.json value keeps the yaml cap", func(t *testing.T) {
+		paths := newEnv(t)
+		writeFile(t, paths.WolfedenCfg, `{"local_basalt_max_concurrent_pups": 0}`)
+
+		cfg := ReadLocalBasaltCapConfig(paths)
+		if cfg.MaxConcurrent != 6 || cfg.Source != "config_yaml" {
+			t.Errorf("cap = %d (source %q), want 6 (config_yaml): 0 must not zero the cap", cfg.MaxConcurrent, cfg.Source)
+		}
+	})
+}
+
+func TestReadLocalBasaltCapConfigFleetPolicyOverrides(t *testing.T) {
+	t.Run("fleet policy beats wolfeden.json and loads every spillover field", func(t *testing.T) {
+		paths := basaltTestPaths(t)
+		writeFile(t, paths.WolfedenCfg, `{"basalt_pup_cap": 5}`)
+		writeFile(t, paths.FleetPolicyCfg, `{"basalt_pup_cap": 3, "allow_openrouter_spillover": false, "spillover_model": "deepseek", "spillover_chain": ["glm", "qwen4"]}`)
+
+		cfg := ReadLocalBasaltCapConfig(paths)
+		if cfg.MaxConcurrent != 3 || cfg.Source != "fleet_policy" {
+			t.Errorf("cap = %d (source %q), want 3 (fleet_policy)", cfg.MaxConcurrent, cfg.Source)
+		}
+		if cfg.AllowOpenRouterSpillover {
+			t.Error("AllowOpenRouterSpillover = true, want false")
+		}
+		if cfg.SpilloverModel != "deepseek" {
+			t.Errorf("SpilloverModel = %q, want deepseek", cfg.SpilloverModel)
+		}
+		if !reflect.DeepEqual(cfg.SpilloverChain, []string{"glm", "qwen4"}) {
+			t.Errorf("SpilloverChain = %v, want [glm qwen4]", cfg.SpilloverChain)
+		}
+		if got := cfg.EffectiveSpilloverChain(); !reflect.DeepEqual(got, []string{"deepseek", "glm", "qwen4"}) {
+			t.Errorf("EffectiveSpilloverChain() = %v, want [deepseek glm qwen4]", got)
+		}
+	})
+
+	t.Run("spillover can be re-enabled explicitly", func(t *testing.T) {
+		paths := basaltTestPaths(t)
+		writeFile(t, paths.FleetPolicyCfg, `{"allow_openrouter_spillover": true}`)
+
+		cfg := ReadLocalBasaltCapConfig(paths)
+		if !cfg.AllowOpenRouterSpillover {
+			t.Error("AllowOpenRouterSpillover = false, want true")
+		}
+	})
+
+	t.Run("an invalid fleet cap keeps the lower layer", func(t *testing.T) {
+		paths := basaltTestPaths(t)
+		writeFile(t, paths.WolfedenCfg, `{"basalt_pup_cap": 5}`)
+		writeFile(t, paths.FleetPolicyCfg, `{"basalt_pup_cap": 0}`)
+
+		cfg := ReadLocalBasaltCapConfig(paths)
+		if cfg.MaxConcurrent != 5 || cfg.Source != "wolfeden_json" {
+			t.Errorf("cap = %d (source %q), want 5 (wolfeden_json)", cfg.MaxConcurrent, cfg.Source)
+		}
+	})
+
+	t.Run("chain entries are trimmed, blanks and non-strings dropped", func(t *testing.T) {
+		paths := basaltTestPaths(t)
+		writeFile(t, paths.FleetPolicyCfg, `{"spillover_model": "deepseek", "spillover_chain": ["glm", "", 42, " qwen4 ", "glm"]}`)
+
+		cfg := ReadLocalBasaltCapConfig(paths)
+		// The loading layer trims and filters; deduplication happens in
+		// EffectiveSpilloverChain, so the raw chain keeps its duplicate.
+		if !reflect.DeepEqual(cfg.SpilloverChain, []string{"glm", "qwen4", "glm"}) {
+			t.Errorf("SpilloverChain = %v, want [glm qwen4 glm]", cfg.SpilloverChain)
+		}
+		if got := cfg.EffectiveSpilloverChain(); !reflect.DeepEqual(got, []string{"deepseek", "glm", "qwen4"}) {
+			t.Errorf("EffectiveSpilloverChain() = %v, want [deepseek glm qwen4]", got)
+		}
+	})
+}
+
+func TestReadLocalBasaltCapConfigEnvWins(t *testing.T) {
+	t.Run("WOLFE_LOCAL_BASALT_MAX_CONCURRENT beats every file layer", func(t *testing.T) {
+		paths := basaltTestPaths(t)
+		writeFile(t, filepath.Join(paths.ClaudeHome, "wolfepack.config.yaml"),
+			"LOCAL_BASALT_MAX_CONCURRENT_PUPS: 6\n")
+		writeFile(t, paths.FleetPolicyCfg, `{"basalt_pup_cap": 3}`)
+		t.Setenv("WOLFE_LOCAL_BASALT_MAX_CONCURRENT", "9")
+
+		cfg := ReadLocalBasaltCapConfig(paths)
+		if cfg.MaxConcurrent != 9 || cfg.Source != "env" {
+			t.Errorf("cap = %d (source %q), want 9 (env)", cfg.MaxConcurrent, cfg.Source)
+		}
+	})
+
+	t.Run("the legacy env key is read when the new one is unset", func(t *testing.T) {
+		paths := basaltTestPaths(t)
+		t.Setenv("LOCAL_BASALT_MAX_CONCURRENT_PUPS", "7")
+
+		cfg := ReadLocalBasaltCapConfig(paths)
+		if cfg.MaxConcurrent != 7 || cfg.Source != "env" {
+			t.Errorf("cap = %d (source %q), want 7 (env)", cfg.MaxConcurrent, cfg.Source)
+		}
+	})
+
+	t.Run("an unparseable WOLFE_ value falls through to the legacy key", func(t *testing.T) {
+		paths := basaltTestPaths(t)
+		t.Setenv("WOLFE_LOCAL_BASALT_MAX_CONCURRENT", "abc")
+		t.Setenv("LOCAL_BASALT_MAX_CONCURRENT_PUPS", "7")
+
+		cfg := ReadLocalBasaltCapConfig(paths)
+		if cfg.MaxConcurrent != 7 || cfg.Source != "env" {
+			t.Errorf("cap = %d (source %q), want 7 (env)", cfg.MaxConcurrent, cfg.Source)
+		}
+	})
+}
+
+func TestReadLocalBasaltCapConfigInvalidAndClampedValues(t *testing.T) {
+	t.Run("invalid and zero env values are safely ignored", func(t *testing.T) {
+		for _, bad := range []string{"0", "-3", "abc", "  "} {
+			paths := basaltTestPaths(t)
+			writeFile(t, paths.FleetPolicyCfg, `{"basalt_pup_cap": 3}`)
+			t.Setenv("WOLFE_LOCAL_BASALT_MAX_CONCURRENT", bad)
+
+			cfg := ReadLocalBasaltCapConfig(paths)
+			if cfg.MaxConcurrent != 3 || cfg.Source != "fleet_policy" {
+				t.Errorf("env %q: cap = %d (source %q), want 3 (fleet_policy) kept", bad, cfg.MaxConcurrent, cfg.Source)
+			}
+		}
+	})
+
+	t.Run("env values above the ceiling clamp to it", func(t *testing.T) {
+		paths := basaltTestPaths(t)
+		t.Setenv("WOLFE_LOCAL_BASALT_MAX_CONCURRENT", "20")
+
+		cfg := ReadLocalBasaltCapConfig(paths)
+		if cfg.MaxConcurrent != MaxLocalBasaltConcurrent || cfg.Source != "env" {
+			t.Errorf("cap = %d (source %q), want %d (env)", cfg.MaxConcurrent, cfg.Source, MaxLocalBasaltConcurrent)
+		}
+		if MaxLocalBasaltConcurrent != 12 {
+			t.Errorf("MaxLocalBasaltConcurrent = %d, want 12", MaxLocalBasaltConcurrent)
+		}
+	})
+
+	t.Run("an out-of-range yaml value clamps instead of disabling the cap", func(t *testing.T) {
+		paths := basaltTestPaths(t)
+		writeFile(t, filepath.Join(paths.ClaudeHome, "wolfepack.config.yaml"),
+			"LOCAL_BASALT_MAX_CONCURRENT_PUPS: 99\n")
+
+		cfg := ReadLocalBasaltCapConfig(paths)
+		if cfg.MaxConcurrent != 12 || cfg.Source != "config_yaml" {
+			t.Errorf("cap = %d (source %q), want 12 (config_yaml)", cfg.MaxConcurrent, cfg.Source)
+		}
+	})
+
+	t.Run("a zero yaml value keeps the default cap", func(t *testing.T) {
+		paths := basaltTestPaths(t)
+		writeFile(t, filepath.Join(paths.ClaudeHome, "wolfepack.config.yaml"),
+			"LOCAL_BASALT_MAX_CONCURRENT_PUPS: 0\n")
+
+		cfg := ReadLocalBasaltCapConfig(paths)
+		if cfg.MaxConcurrent != DefaultLocalBasaltMaxConcurrent || cfg.Source != "default" {
+			t.Errorf("cap = %d (source %q), want 4 (default) kept", cfg.MaxConcurrent, cfg.Source)
+		}
+	})
+
+	t.Run("an oversized wolfeden.json value clamps", func(t *testing.T) {
+		paths := basaltTestPaths(t)
+		writeFile(t, paths.WolfedenCfg, `{"local_basalt_max_concurrent_pups": 50}`)
+
+		cfg := ReadLocalBasaltCapConfig(paths)
+		if cfg.MaxConcurrent != 12 || cfg.Source != "wolfeden_json" {
+			t.Errorf("cap = %d (source %q), want 12 (wolfeden_json)", cfg.MaxConcurrent, cfg.Source)
+		}
+	})
+}
+
+func TestEffectiveSpilloverChain(t *testing.T) {
+	t.Run("a zero config still yields the default chain", func(t *testing.T) {
+		var cfg LocalBasaltCapConfig
+		if got := cfg.EffectiveSpilloverChain(); !reflect.DeepEqual(got, []string{"qwen4", "deepseek", "glm"}) {
+			t.Errorf("chain = %v, want [qwen4 deepseek glm]", got)
+		}
+	})
+
+	t.Run("the preferred model leads and duplicates drop", func(t *testing.T) {
+		cfg := LocalBasaltCapConfig{SpilloverModel: "glm"}
+		if got := cfg.EffectiveSpilloverChain(); !reflect.DeepEqual(got, []string{"glm", "qwen4", "deepseek"}) {
+			t.Errorf("chain = %v, want [glm qwen4 deepseek]", got)
+		}
+	})
+
+	t.Run("entries are trimmed, blanks dropped, order preserved", func(t *testing.T) {
+		cfg := LocalBasaltCapConfig{SpilloverModel: " deepseek ", SpilloverChain: []string{"glm", "", "glm", " qwen4 "}}
+		if got := cfg.EffectiveSpilloverChain(); !reflect.DeepEqual(got, []string{"deepseek", "glm", "qwen4"}) {
+			t.Errorf("chain = %v, want [deepseek glm qwen4]", got)
+		}
+	})
+
+	t.Run("an empty preferred model falls back to qwen4 ahead of the chain", func(t *testing.T) {
+		cfg := LocalBasaltCapConfig{SpilloverChain: []string{"glm"}}
+		if got := cfg.EffectiveSpilloverChain(); !reflect.DeepEqual(got, []string{"qwen4", "glm"}) {
+			t.Errorf("chain = %v, want [qwen4 glm]", got)
+		}
+	})
+
+	t.Run("the receiver is not mutated", func(t *testing.T) {
+		cfg := LocalBasaltCapConfig{SpilloverModel: "glm", SpilloverChain: []string{"qwen4"}}
+		_ = cfg.EffectiveSpilloverChain()
+		if cfg.SpilloverModel != "glm" || !reflect.DeepEqual(cfg.SpilloverChain, []string{"qwen4"}) {
+			t.Errorf("config mutated by EffectiveSpilloverChain: %+v", cfg)
+		}
+	})
 }
