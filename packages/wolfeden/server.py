@@ -2878,16 +2878,19 @@ def _is_basalt_online_for_fleet():
 
 
 def _get_fleet_planner():
-    """Lazily build the shared FleetPlannerService, recreating it when the policy path changes."""
+    """Lazily build the shared FleetPlannerService, recreating it when a path changes."""
     global _FLEET_PLANNER_SERVICE
     with _FLEET_PLANNER_LOCK:
         policy_target = _fleet_planner.default_fleet_policy_path()
+        audit_target = _fleet_planner.default_fleet_audit_path()
         if (
             _FLEET_PLANNER_SERVICE is None
             or getattr(_FLEET_PLANNER_SERVICE, "_policy_path_override", None) != policy_target
+            or getattr(_FLEET_PLANNER_SERVICE, "_audit_path_override", None) != audit_target
         ):
             _FLEET_PLANNER_SERVICE = _fleet_planner.FleetPlannerService(
                 policy_path=policy_target,
+                audit_path=audit_target,
                 adapters={
                     "list_sessions": lambda: _list_sessions(),
                     "get_spend_guard": lambda: _compute_spend_guard(),
@@ -17172,6 +17175,17 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             raise ValueError("body must be a JSON object")
         return payload
 
+    def _drain_unread_body(self, max_bytes=100_000):
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except (TypeError, ValueError):
+            length = 0
+        if length > 0:
+            try:
+                self.rfile.read(min(length, max_bytes))
+            except OSError:
+                pass
+
     def _route(self):
         parsed = urllib.parse.urlsplit(self.path)
         query = urllib.parse.parse_qs(parsed.query)
@@ -17188,6 +17202,52 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             self._json(401, {"error": "invalid_thread_token", "code": "invalid_thread_token"})
             return None
         return caller
+
+    def _fleet_caller_scope(self, caller):
+        """Resolve (scope, is_agent) for fleet routes from caller + WolfeDen headers.
+
+        Read-only fleet routes (quote, snapshot, pace, audit) are open to Den
+        Lead, agents and humans alike; only the Tier-3 apply/policy-mutate routes
+        use ``is_agent`` to require explicit Human/CEO approval. Never consults
+        the server process's own environment.
+        """
+        def _hdr(name):
+            try:
+                return str(self.headers.get(name) or "").strip()
+            except (AttributeError, TypeError):
+                return ""
+
+        caller = caller if isinstance(caller, dict) else {}
+        kind = str(caller.get("kind") or "")
+        is_agent = False
+        scope = ""
+
+        if kind == "agent":
+            is_agent = True
+            tier = str(caller.get("tier") or "").strip().lower()
+            caller_scope = str(caller.get("scope") or "").strip().lower()
+            if tier == "den_lead" or caller_scope == "den":
+                scope = "den"
+            else:
+                scope = caller_scope or tier or "agent"
+
+        # An explicit WolfeDen scope/role/actor header marks an agent caller too.
+        scope_hdr = _hdr("X-WolfeDen-Scope").lower()
+        if scope_hdr and scope_hdr != "human":
+            is_agent = True
+            scope = scope_hdr
+
+        role_hdr = _hdr("X-WolfeDen-Role").lower()
+        actor_hdr = _hdr("X-WolfeDen-Actor").lower()
+        agent_roles = ("den_lead", "alpha", "beta", "pup", "reviewer", "agent", "sara")
+        if (role_hdr in agent_roles or actor_hdr in agent_roles):
+            is_agent = True
+
+        if not scope:
+            scope = "human"
+        if not is_agent:
+            scope = "human"
+        return scope, is_agent
 
     def do_GET(self):
         try:
@@ -18067,7 +18127,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if path == "/api/fleet/snapshot" and len(parts) == 3:
             # Pure read-only: works in demo mode, no disk writes.
             project_id = query.get("project_id", [""])[0].strip() or None
-            self._json(200, _get_fleet_planner().get_snapshot(project_id=project_id))
+            self._json(200, _get_fleet_planner().get_snapshot(project_id=project_id, demo_mode=DEMO_MODE))
             return
         if path == "/api/fleet/pace" and len(parts) == 3:
             # Pure read-only: works in demo mode, no disk writes.
@@ -18082,11 +18142,63 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     self._json(400, {"error": "betas must be an integer between 1 and 12"})
                     return
                 betas_override = parsed_betas
-            self._json(200, _get_fleet_planner().get_pace(current_betas_override=betas_override))
+            self._json(200, _get_fleet_planner().get_pace(current_betas_override=betas_override, demo_mode=DEMO_MODE))
             return
         if path == "/api/fleet/policy" and len(parts) == 3:
             # Pure read-only: works in demo mode, no disk writes.
-            self._json(200, _get_fleet_planner().get_policy())
+            self._json(200, _get_fleet_planner().get_policy(demo_mode=DEMO_MODE))
+            return
+        if path == "/api/fleet/quote" and len(parts) == 3:
+            # Read-only cost quote via query params: works in demo mode, zero disk
+            # writes. Open to Den Lead, agents and humans alike.
+            req = {}
+            for key in ("work_size", "target_project", "pack_id"):
+                val = query.get(key, [""])[0].strip()
+                if val:
+                    req[key] = val
+            for key in ("bead_count", "est_pups", "priority", "ttl_seconds"):
+                val = query.get(key, [""])[0].strip()
+                if not val:
+                    continue
+                try:
+                    req[key] = int(val)
+                except ValueError:
+                    self._json(400, {"error": "%s must be an integer" % key})
+                    return
+            off_raw = query.get("off_peak_eligible", [""])[0].strip().lower()
+            if off_raw:
+                if off_raw in ("1", "true", "yes"):
+                    req["off_peak_eligible"] = True
+                elif off_raw in ("0", "false", "no"):
+                    req["off_peak_eligible"] = False
+                else:
+                    self._json(400, {"error": "off_peak_eligible must be a boolean"})
+                    return
+            caller = self._require_valid_caller()
+            if caller is None:
+                return
+            scope, _is_agent = self._fleet_caller_scope(caller)
+            try:
+                result = _get_fleet_planner().quote(req, actor_scope=scope, demo_mode=DEMO_MODE)
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)})
+                return
+            self._json(200, result)
+            return
+        if path == "/api/fleet/audit" and len(parts) == 3:
+            # Read-only fleet apply audit trail: works in demo mode, zero disk writes.
+            limit_raw = query.get("limit", [""])[0].strip()
+            limit = 20
+            if limit_raw:
+                try:
+                    limit = int(limit_raw)
+                except ValueError:
+                    self._json(400, {"error": "limit must be an integer between 1 and 200"})
+                    return
+                if not (1 <= limit <= 200):
+                    self._json(400, {"error": "limit must be an integer between 1 and 200"})
+                    return
+            self._json(200, _get_fleet_planner().get_audit(limit=limit, demo_mode=DEMO_MODE))
             return
         if len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "checkpoints":
             try:
@@ -19000,6 +19112,19 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 if DEMO_MODE:
                     self._json(403, {"error": "Fleet policy cannot be changed in demo mode"})
                     return
+                # Tier-3: mutating fleet policy requires Human/CEO approval.
+                caller = self._require_valid_caller()
+                if caller is None:
+                    return
+                scope, is_agent = self._fleet_caller_scope(caller)
+                if is_agent:
+                    self._drain_unread_body()
+                    self._json(403, {
+                        "error": "Updating fleet policy requires Human/CEO approval",
+                        "code": "human_approval_required",
+                        "tier": 3,
+                    })
+                    return
                 try:
                     payload = self._read_json_body()
                 except (ValueError, UnicodeDecodeError):
@@ -19519,7 +19644,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self._json(400, {"error": "JSON object body required"})
                 return
             try:
-                result = _get_fleet_planner().simulate(body_f)
+                result = _get_fleet_planner().simulate(body_f, demo_mode=DEMO_MODE)
             except ValueError as exc:
                 self._json(400, {"error": str(exc)})
                 return
@@ -19527,6 +19652,11 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/fleet/quote" and len(parts) == 3:
             # Purely read-only cost quote: works in demo mode, zero disk writes.
+            # Open to Den Lead, agents and humans alike (read-only).
+            caller = self._require_valid_caller()
+            if caller is None:
+                return
+            scope, _is_agent = self._fleet_caller_scope(caller)
             body_q = {}
             try:
                 clen = int(self.headers.get("Content-Length", "0") or 0)
@@ -19542,10 +19672,63 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self._json(400, {"error": "JSON object body required"})
                 return
             try:
-                result = _get_fleet_planner().quote(body_q)
+                result = _get_fleet_planner().quote(body_q, actor_scope=scope, demo_mode=DEMO_MODE)
             except ValueError as exc:
                 self._json(400, {"error": str(exc)})
                 return
+            self._json(200, result)
+            return
+        if path == "/api/fleet/apply" and len(parts) == 3:
+            # Tier-3: human-confirmed fleet apply. Agents are rejected outright.
+            caller = self._require_valid_caller()
+            if caller is None:
+                return
+            scope, is_agent = self._fleet_caller_scope(caller)
+            if is_agent or caller.get("kind") != "human":
+                self._drain_unread_body()
+                self._json(403, {
+                    "error": "Applying fleet policy changes is a Tier-3 action requiring explicit Human/CEO approval",
+                    "code": "human_approval_required",
+                    "tier": 3,
+                    "actor_scope": scope,
+                })
+                return
+            try:
+                body_a = self._read_json_body(max_bytes=100_000)
+            except (ValueError, UnicodeDecodeError):
+                self._json(400, {"error": "invalid JSON body"})
+                return
+            if not isinstance(body_a, dict):
+                self._json(400, {"error": "JSON object body required"})
+                return
+            try:
+                result = _get_fleet_planner().apply(
+                    body_a, actor="human", actor_scope="human", demo_mode=DEMO_MODE
+                )
+            except _fleet_planner.FleetApplyError as exc:
+                self._json(exc.status_code, {
+                    "ok": False,
+                    "applied": False,
+                    "error": exc.message,
+                    "code": exc.code,
+                    **exc.details,
+                })
+                return
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)})
+                return
+            except (RuntimeError, OSError) as exc:
+                self._json(500, {"error": str(exc)})
+                return
+            if result.get("applied"):
+                try:
+                    _SIDEBAR_SSE_HUB.publish("fleet_policy_applied", {
+                        "audit_id": (result.get("audit_entry") or {}).get("audit_id"),
+                        "changed_keys": result.get("changed_keys"),
+                        "demo_mode": bool(result.get("demo_mode")),
+                    })
+                except Exception:
+                    pass
             self._json(200, result)
             return
         if len(parts) == 6 and parts[:2] == ["api", "sessions"] and parts[3] == "checkpoints" and parts[5] == "restore":

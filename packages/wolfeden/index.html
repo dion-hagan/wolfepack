@@ -9277,6 +9277,90 @@ button.bead-dep-chip:hover { color: var(--text); border-color: var(--border-stro
   background: rgba(232, 156, 82, 0.06);
 }
 
+/* ---------- 3b. Phase 3 confirmed apply flow (wp-4yc.4) ---------- */
+.fleet-apply-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 2px;
+  padding-top: 9px;
+  border-top: 1px solid rgba(232, 156, 82, 0.16);
+}
+.fleet-apply-bar .fleet-whatif-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.fleet-apply-confirm-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 11px;
+  border: 1px solid rgba(232, 156, 82, 0.34);
+  border-radius: 10px;
+  background: rgba(232, 156, 82, 0.07);
+}
+.fleet-apply-diff-table { display: flex; flex-direction: column; gap: 5px; color: #d8c4b2; }
+.fleet-apply-diff-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 9px;
+  border: 1px solid rgba(232, 156, 82, 0.16);
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.20);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: #d8c4b2;
+}
+.fleet-apply-diff-row .fleet-policy-k { font-family: var(--font-mono); font-size: 10.5px; color: #b9a390; }
+.fleet-apply-diff-row .fleet-policy-v { color: #f6c48a; text-align: right; }
+.fleet-apply-unsafe-box {
+  padding: 8px 10px;
+  border: 1px solid rgba(232, 156, 82, 0.50);
+  border-radius: 8px;
+  background: rgba(232, 156, 82, 0.12);
+  color: #f6c48a;
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+.fleet-apply-unsafe-box label { display: flex; align-items: flex-start; gap: 7px; cursor: pointer; }
+.fleet-apply-reason-input {
+  width: 100%;
+  padding: 6px 9px;
+  border: 1px solid rgba(232, 156, 82, 0.28);
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.32);
+  color: #f3e7dc;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+.fleet-apply-success-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border: 1px solid rgba(124, 201, 141, 0.45);
+  border-radius: 8px;
+  background: rgba(124, 201, 141, 0.10);
+  color: #a9dcb6;
+  font-size: 11.5px;
+}
+.fleet-audit-list { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; color: #d8c4b2; }
+.fleet-audit-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 9px;
+  border: 1px solid rgba(232, 156, 82, 0.14);
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.18);
+  font-size: 11px;
+  color: #d8c4b2;
+}
+.fleet-audit-row .fleet-policy-k { font-family: var(--font-mono); font-size: 10.5px; color: #b9a390; }
+.fleet-audit-row .fleet-policy-v { font-family: var(--font-mono); font-size: 11px; color: #f6c48a; text-align: right; }
+
 /* ---------- 4. Light-theme parity ---------- */
 :root[data-theme="light"] .fleet-beads-strip,
 body.theme-light .fleet-beads-strip,
@@ -9550,6 +9634,45 @@ body.light .fleet-policy-row .fleet-policy-v { color: #8a4a0e; }
 :root[data-theme="light"] .fleet-rec-mix-card,
 body.theme-light .fleet-rec-mix-card,
 body.light .fleet-rec-mix-card { background: rgba(180, 106, 30, 0.06); border-color: rgba(180, 106, 30, 0.26); }
+:root[data-theme="light"] .fleet-apply-bar,
+body.theme-light .fleet-apply-bar,
+body.light .fleet-apply-bar { border-top-color: rgba(180, 106, 30, 0.20); }
+:root[data-theme="light"] .fleet-apply-confirm-panel,
+body.theme-light .fleet-apply-confirm-panel,
+body.light .fleet-apply-confirm-panel { background: rgba(180, 106, 30, 0.07); border-color: rgba(180, 106, 30, 0.38); }
+:root[data-theme="light"] .fleet-apply-diff-table,
+body.theme-light .fleet-apply-diff-table,
+body.light .fleet-apply-diff-table { color: #4a3b2e; }
+:root[data-theme="light"] .fleet-apply-diff-row,
+body.theme-light .fleet-apply-diff-row,
+body.light .fleet-apply-diff-row { background: #fffdfa; border-color: rgba(180, 106, 30, 0.18); color: #4a3b2e; }
+:root[data-theme="light"] .fleet-apply-diff-row .fleet-policy-k,
+body.theme-light .fleet-apply-diff-row .fleet-policy-k,
+body.light .fleet-apply-diff-row .fleet-policy-k { color: #7a6754; }
+:root[data-theme="light"] .fleet-apply-diff-row .fleet-policy-v,
+body.theme-light .fleet-apply-diff-row .fleet-policy-v,
+body.light .fleet-apply-diff-row .fleet-policy-v { color: #8a4a0e; }
+:root[data-theme="light"] .fleet-apply-unsafe-box,
+body.theme-light .fleet-apply-unsafe-box,
+body.light .fleet-apply-unsafe-box { background: rgba(180, 106, 30, 0.12); border-color: rgba(180, 106, 30, 0.50); color: #8a4a0e; }
+:root[data-theme="light"] .fleet-apply-reason-input,
+body.theme-light .fleet-apply-reason-input,
+body.light .fleet-apply-reason-input { background: #ffffff; border-color: rgba(180, 106, 30, 0.32); color: #2f2620; }
+:root[data-theme="light"] .fleet-apply-success-box,
+body.theme-light .fleet-apply-success-box,
+body.light .fleet-apply-success-box { background: rgba(31, 122, 61, 0.10); border-color: rgba(31, 122, 61, 0.42); color: #1f7a3d; }
+:root[data-theme="light"] .fleet-audit-list,
+body.theme-light .fleet-audit-list,
+body.light .fleet-audit-list { color: #4a3b2e; }
+:root[data-theme="light"] .fleet-audit-row,
+body.theme-light .fleet-audit-row,
+body.light .fleet-audit-row { background: #fffdfa; border-color: rgba(180, 106, 30, 0.16); color: #4a3b2e; }
+:root[data-theme="light"] .fleet-audit-row .fleet-policy-k,
+body.theme-light .fleet-audit-row .fleet-policy-k,
+body.light .fleet-audit-row .fleet-policy-k { color: #7a6754; }
+:root[data-theme="light"] .fleet-audit-row .fleet-policy-v,
+body.theme-light .fleet-audit-row .fleet-policy-v,
+body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
 
 @media (max-width: 900px) {
   .fleet-usage-grid { grid-template-columns: 1fr; }
@@ -12062,7 +12185,7 @@ body.light .fleet-rec-mix-card { background: rgba(180, 106, 30, 0.06); border-co
         <span class="fleet-drawer-context-pill" id="fleetWhatIfContextPill">Live Fleet</span>
         <button class="fleet-drawer-close" id="fleetWhatIfCloseBtn" type="button" aria-label="Close What-If Playground">&times;</button>
       </div>
-      <div class="fleet-readonly-banner" id="fleetWhatIfReadOnlyBanner">Read-Only Simulation &amp; Quote Preview &mdash; no live settings or jobs are modified (confirmed Apply lands in Phase 3 <code>wp-4yc.4</code>).</div>
+      <div class="fleet-readonly-banner" id="fleetWhatIfReadOnlyBanner">Read-Only Simulation &amp; Quote Preview &mdash; quotes are stateless; live policy updates require explicit human confirmation (<code>wp-4yc.4</code>).</div>
     </div>
     <div class="fleet-drawer-body">
 
@@ -33842,11 +33965,61 @@ body.light .fleet-rec-mix-card { background: rgba(180, 106, 30, 0.06); border-co
     const packId = fleetSafeStr(src.pack_id).trim();
     if (packId) payload.pack_id = packId;
 
+    // Phase 3 (wp-4yc.4): the staged policy diff travels with the quote so the
+    // backend can fingerprint it. Only attached when non-empty, so the quote
+    // payload contract stays byte-identical for plain simulation quotes.
+    const proposedPatch = (src.proposed_policy_patch && typeof src.proposed_policy_patch === "object"
+      && Object.keys(src.proposed_policy_patch).length > 0) ? src.proposed_policy_patch : null;
+
     const out = {};
     for (const k of FLEET_QUOTE_KEYS) {
       if (Object.prototype.hasOwnProperty.call(payload, k)) out[k] = payload[k];
     }
+    if (proposedPatch) out.proposed_policy_patch = proposedPatch;
     return out;
+  }
+
+  function computeFleetPolicyPatchFromForm(form, livePolicy) {
+    const f = (form && typeof form === "object") ? form : {};
+    const pol = (livePolicy && typeof livePolicy === "object") ? livePolicy : {};
+    const patch = {};
+    const diffRows = [];
+
+    const liveCap = Math.max(0, Math.round(fleetSafeNum(pol.basalt_pup_cap, FLEET_SAFE_BASALT_CAP)));
+    const formCap = Math.max(1, Math.min(12, Math.round(
+      fleetSafeNum(f.basalt_cap, liveCap)
+    )));
+    if (formCap !== liveCap) {
+      patch.basalt_pup_cap = formCap;
+      diffRows.push({ key: "basalt_pup_cap", before: liveCap, after: formCap });
+    }
+
+    const formSpill = f.allow_openrouter_spillover !== false;
+    const liveSpill = pol.allow_openrouter_spillover !== false;
+    if (formSpill !== liveSpill) {
+      patch.allow_openrouter_spillover = formSpill;
+      diffRows.push({ key: "allow_openrouter_spillover", before: liveSpill, after: formSpill });
+    }
+
+    const formModel = fleetSafeStr(f.spillover_model).trim();
+    const liveModel = fleetSafeStr(pol.spillover_model).trim() || FLEET_DEFAULT_SPILLOVER_MODEL;
+    if (formModel && formModel !== liveModel) {
+      patch.spillover_model = formModel;
+      diffRows.push({ key: "spillover_model", before: liveModel, after: formModel });
+    }
+
+    const formBetas = Math.round(fleetSafeNum(f.beta_count, NaN));
+    if (isFinite(formBetas) && formBetas >= 1 && formBetas <= 12) {
+      const liveBetas = Math.round(fleetSafeNum(pol.target_beta_cap, 0));
+      if (formBetas !== liveBetas) {
+        patch.target_beta_cap = formBetas;
+        diffRows.push({ key: "target_beta_cap", before: liveBetas, after: formBetas });
+      }
+    }
+
+    const changedKeys = Object.keys(patch).sort();
+    const requiresUnsafeBasaltAck = patch.basalt_pup_cap !== undefined && patch.basalt_pup_cap > FLEET_SAFE_BASALT_CAP;
+    return { patch: patch, diffRows: diffRows, changedKeys: changedKeys, requiresUnsafeBasaltAck: requiresUnsafeBasaltAck };
   }
 
   function collectFleetOpenEpics(snapshot) {
@@ -34268,12 +34441,22 @@ body.light .fleet-rec-mix-card { background: rgba(180, 106, 30, 0.06); border-co
     return out.join("");
   }
 
-  function renderWhatIfPass2Html(quote, policyResp, sim) {
+  function renderWhatIfPass2Html(quote, policyResp, sim, applyUi, auditEntries, formState) {
     const out = [];
-    out.push('<div class="fleet-quote-copy-row">'
-      + '<span class="fleet-safety-badge tone-muted">Read-Only Quote Preview</span></div>');
+    const qHead = (quote && typeof quote === "object") ? quote : null;
+    let badgeRow = '<div class="fleet-quote-copy-row">'
+      + '<span class="fleet-safety-badge tone-muted">Read-Only Quote Preview</span>';
+    if (qHead && fleetSafeStr(qHead.quote_hash).trim()) {
+      const schemaV = fleetSafeStr(qHead.schema_version).trim();
+      const quoteId = fleetSafeStr(qHead.quote_id).trim();
+      if (schemaV) badgeRow += '<span class="fleet-status-pill tone-muted">' + esc(schemaV) + "</span>";
+      if (quoteId) badgeRow += '<span class="fleet-status-pill tone-muted">' + esc(quoteId) + "</span>";
+      badgeRow += '<span class="fleet-status-pill tone-muted">' + esc("hash: " + fleetSafeStr(qHead.quote_hash).trim().slice(0, 12)) + "</span>";
+    }
+    badgeRow += "</div>";
+    out.push(badgeRow);
 
-    const q = (quote && typeof quote === "object") ? quote : null;
+    const q = qHead;
     if (q && q.ok !== false && !q.error) {
       const action = fleetSafeStr(q.recommended_action).toLowerCase();
       const actCls = action === "dispatch" ? "act-dispatch" : (action === "off_peak" ? "act-off-peak" : "act-queue");
@@ -34293,6 +34476,20 @@ body.light .fleet-rec-mix-card { background: rgba(180, 106, 30, 0.06); border-co
         + '<span class="fleet-chip"><span class="fleet-chip-k">Spillover Cost</span><span class="fleet-chip-v">' + esc(formatFleetUsd(q.projected_cost_usd)) + "</span></span>"
         + '<span class="fleet-chip"><span class="fleet-chip-k">Quota Delta</span><span class="fleet-chip-v">' + esc("+" + fleetSafeNum(q.projected_quota_delta_pct, 0).toFixed(2) + "%") + "</span></span>"
         + "</div>");
+
+      // Phase 3 (wp-4yc.4): compact before-vs-after summary when the quote
+      // carries a staged policy patch fingerprint.
+      const bva = (q.before_vs_after && typeof q.before_vs_after === "object") ? q.before_vs_after : null;
+      if (bva && Array.isArray(bva.changed_keys) && bva.changed_keys.length) {
+        const bEta = (bva.eta_hours && typeof bva.eta_hours === "object") ? bva.eta_hours : {};
+        const bQuota = (bva.quota_runway && typeof bva.quota_runway === "object") ? bva.quota_runway : {};
+        const bWorkers = (bva.workers && typeof bva.workers === "object") ? bva.workers : {};
+        out.push('<div class="fleet-slot-meta">'
+          + "<span>" + esc("ETA " + formatFleetDuration(bEta.before) + " → " + formatFleetDuration(bEta.after)) + "</span>"
+          + "<span>" + esc("Spillover " + formatFleetUsd(bWorkers.spillover_usd_before) + " → " + formatFleetUsd(bWorkers.spillover_usd_after)) + "</span>"
+          + "<span>" + esc("Reset-window safe: " + (bQuota.reset_window_safe_before ? "yes" : "no") + " → " + (bQuota.reset_window_safe_after ? "yes" : "no")) + "</span>"
+          + "</div>");
+      }
 
       const guards = Array.isArray(q.guardrails_triggered) ? q.guardrails_triggered : [];
       if (guards.length) {
@@ -34357,6 +34554,166 @@ body.light .fleet-rec-mix-card { background: rgba(180, 106, 30, 0.06); border-co
       }).join("") + "</div>");
     }
 
+    // --- Phase 3 (wp-4yc.4): confirmed apply flow + audit history ------------------
+    // The 4th-6th args are optional: legacy 3-arg calls render exactly as Phase 2.
+    if (applyUi || formState) {
+      out.push(renderFleetApplyConfirmHtml(applyUi, quote, policyResp, formState));
+    }
+    if (Array.isArray(auditEntries)) {
+      out.push(renderFleetAuditHistoryHtml(auditEntries));
+    }
+
+    return out.join("");
+  }
+
+  function renderFleetApplyConfirmHtml(applyUi, quote, policyResp, formState) {
+    const ui = (applyUi && typeof applyUi === "object") ? applyUi : {};
+    const livePol = (policyResp && typeof policyResp === "object")
+      ? (policyResp.policy && typeof policyResp.policy === "object" ? policyResp.policy : policyResp)
+      : {};
+    const q = (quote && typeof quote === "object") ? quote : {};
+    const diffInfo = computeFleetPolicyPatchFromForm(formState, livePol);
+    const changedCount = diffInfo.changedKeys.length;
+    const busy = ui.busy === true;
+    const confirmOpen = ui.confirmOpen === true;
+    const out = [];
+
+    // Action row: open the confirmation panel (pure state change, zero writes).
+    const startDisabled = changedCount === 0 || busy || confirmOpen;
+    const noteText = changedCount === 0
+      ? "No policy changes vs live"
+      : (changedCount + " policy change(s) staged");
+    out.push('<div class="fleet-apply-bar">'
+      + '<button type="button" class="fleet-whatif-btn" id="fleetApplyStartBtn" data-fleet-apply-action="open"'
+      + (startDisabled ? " disabled" : "") + ">Apply Policy…</button>"
+      + '<span class="fleet-slot-meta"><span>' + esc(noteText) + "</span></span>"
+      + "</div>");
+
+    if (confirmOpen) {
+      const hashShort = fleetSafeStr(q.quote_hash).trim().slice(0, 12);
+      out.push('<div class="fleet-apply-confirm-panel" id="fleetApplyConfirmPanel">'
+        + '<div class="fleet-quote-copy-row">'
+        + '<span class="fleet-kpi-label">' + esc("Confirm Live Fleet Policy Update") + "</span>"
+        + (hashShort ? '<span class="fleet-status-pill tone-muted">' + esc(hashShort) + "</span>" : "")
+        + '<span class="fleet-status-pill tone-amber">' + esc("Tier-3 Human Confirmation") + "</span>"
+        + "</div>");
+
+      if (diffInfo.diffRows.length) {
+        out.push('<div class="fleet-apply-diff-table">' + diffInfo.diffRows.map(function (r) {
+          return '<div class="fleet-apply-diff-row">'
+            + '<span class="fleet-policy-k">' + esc(r.key) + "</span>"
+            + '<span class="fleet-policy-v">' + esc(fleetSafeStr(r.before)) + " → " + esc(fleetSafeStr(r.after)) + "</span>"
+            + "</div>";
+        }).join("") + "</div>");
+      } else {
+        out.push('<div class="fleet-slot-meta"><span>' + esc("No staged changes — adjust the Pass 1 knobs first.") + "</span></div>");
+      }
+
+      if (diffInfo.requiresUnsafeBasaltAck) {
+        out.push('<div class="fleet-apply-unsafe-box">'
+          + '<label>'
+          + '<input type="checkbox" id="fleetApplyUnsafeAck" data-fleet-apply-unsafe-ack="1"'
+          + (ui.unsafeAck === true ? " checked" : "") + ">"
+          + "<span>" + esc("Raising local-basalt above the safe cap of " + FLEET_SAFE_BASALT_CAP
+            + " risks RTX 5090 Slot 2 KV thrash. I understand and accept this risk.") + "</span>"
+          + "</label></div>");
+      }
+
+      out.push('<input type="text" class="fleet-apply-reason-input" id="fleetApplyReasonInput" data-fleet-apply-reason="1"'
+        + ' maxlength="500" placeholder="Optional reason for the audit log"'
+        + ' value="' + esc(fleetSafeStr(ui.reason)) + '">');
+
+      const confirmDisabled = busy || changedCount === 0
+        || (diffInfo.requiresUnsafeBasaltAck && ui.unsafeAck !== true);
+      out.push('<div class="fleet-drawer-actions">'
+        + '<button type="button" class="fleet-whatif-btn" id="fleetApplyConfirmBtn" data-fleet-apply-action="confirm"'
+        + (confirmDisabled ? " disabled" : "") + ">" + (busy ? "Applying…" : "Confirm &amp; Apply") + "</button>"
+        + '<button type="button" class="fleet-whatif-btn" id="fleetApplyCancelBtn" data-fleet-apply-action="cancel"'
+        + (busy ? " disabled" : "") + ">Cancel</button>"
+        + "</div>");
+      out.push("</div>");
+    }
+
+    const errText = fleetSafeStr(ui.error).trim();
+    if (errText) {
+      out.push('<div class="fleet-warning-item sev-critical" id="fleetApplyErrorBox">'
+        + esc(errText)
+        + ((fleetSafeStr(ui.errorCode) === "stale_quote_hash" || fleetSafeStr(ui.errorCode) === "quote_hash_required")
+          ? ' <button type="button" class="btn-ghost" data-fleet-apply-action="refresh-quote">Refresh Quote</button>'
+          : "")
+        + "</div>");
+    }
+
+    const last = (ui.lastResult && typeof ui.lastResult === "object") ? ui.lastResult : null;
+    if (last && last.applied === true) {
+      const keys = Array.isArray(last.changed_keys)
+        ? last.changed_keys.map(function (k) { return fleetSafeStr(k).trim(); }).filter(Boolean)
+        : [];
+      const auditEntry = (last.audit_entry && typeof last.audit_entry === "object") ? last.audit_entry : null;
+      const auditId = auditEntry ? fleetSafeStr(auditEntry.audit_id).trim() : "";
+      out.push('<div class="fleet-apply-success-box" id="fleetApplySuccessBox">'
+        + esc("Applied " + keys.length + " policy change(s)" + (keys.length ? ": " + keys.join(", ") : "") + ".")
+        + (auditId ? '<span class="fleet-status-pill tone-green">' + esc("audit " + auditId) + "</span>" : "")
+        + (last.demo_mode === true ? '<span class="fleet-status-pill tone-amber">' + esc("Demo Mode (in-memory)") + "</span>" : "")
+        + "</div>");
+    }
+
+    return out.join("");
+  }
+
+  function renderFleetAuditHistoryHtml(auditEntries) {
+    const entries = Array.isArray(auditEntries) ? auditEntries : [];
+    const out = [];
+    out.push('<details class="fleet-quote-details fleet-audit-details"><summary>'
+      + esc("Recent Apply Audit (" + entries.length + ")") + "</summary>");
+    if (!entries.length) {
+      out.push('<div class="fleet-empty-state">No policy applies recorded yet.</div>');
+    } else {
+      out.push('<div class="fleet-audit-list">');
+      for (const entry of entries) {
+        if (!entry || typeof entry !== "object") continue;
+        const ts = fleetSafeStr(entry.timestamp).trim() || "time n/a";
+        const actor = fleetSafeStr(entry.actor).trim() || "actor n/a";
+        const hash = fleetSafeStr(entry.quote_hash).trim().slice(0, 10);
+        const reason = fleetSafeStr(entry.reason).trim();
+        const changed = Array.isArray(entry.changed_keys) ? entry.changed_keys : [];
+        const diff = (entry.diff && typeof entry.diff === "object") ? entry.diff : null;
+        const parts = [];
+        for (const ck of changed) {
+          const keyName = fleetSafeStr(ck).trim();
+          if (!keyName) continue;
+          let cell = null;
+          if (Array.isArray(diff)) {
+            for (const it of diff) {
+              if (it && typeof it === "object" && fleetSafeStr(it.key).trim() === keyName) { cell = it; break; }
+            }
+          } else if (diff) {
+            cell = diff[keyName];
+          }
+          let pair = "";
+          if (cell && typeof cell === "object" && !Array.isArray(cell)) {
+            pair = fleetSafeStr(cell.before) + " → " + fleetSafeStr(cell.after);
+          } else if (Array.isArray(cell) && cell.length >= 2) {
+            pair = fleetSafeStr(cell[0]) + " → " + fleetSafeStr(cell[1]);
+          } else if (cell !== null && cell !== undefined && typeof cell !== "object") {
+            pair = fleetSafeStr(cell);
+          }
+          parts.push(pair ? keyName + ": " + pair : keyName);
+        }
+        out.push('<div class="fleet-audit-row">'
+          + '<span class="fleet-policy-k">' + esc(ts + " · " + actor + (hash ? " · " + hash : "")) + "</span>"
+          + '<span class="fleet-policy-v">' + esc(parts.join(" · ") || "no key changes") + "</span>"
+          + "</div>");
+        if (reason) {
+          out.push('<div class="fleet-quote-rationale">' + esc("reason: " + reason) + "</div>");
+        }
+        if (entry.demo_mode === true) {
+          out.push('<span class="fleet-status-pill tone-amber">' + esc("Demo Mode (in-memory)") + "</span>");
+        }
+      }
+      out.push("</div>");
+    }
+    out.push("</details>");
     return out.join("");
   }
 
@@ -34417,6 +34774,9 @@ body.light .fleet-rec-mix-card { background: rgba(180, 106, 30, 0.06); border-co
       simSeq: 0,
       quoteSeq: 0,
       timer: null,
+      // Phase 3 (wp-4yc.4): confirmed-apply UI state + audit history.
+      applyUi: { confirmOpen: false, unsafeAck: false, reason: "", busy: false, error: "", errorCode: "", lastResult: null },
+      auditEntries: [],
     };
 
     function notify() { try { onStateChange(st); } catch (_) {} }
@@ -34463,12 +34823,41 @@ body.light .fleet-rec-mix-card { background: rgba(180, 106, 30, 0.06); border-co
       }
     }
 
+    // Phase 3 (wp-4yc.4): like _postJson but preserves the HTTP status and the
+    // machine-readable `code` from the error body (e.g. stale_quote_hash).
+    async function _postJsonWithStatus(url, body) {
+      if (!fetchImpl) return null;
+      try {
+        const res = await fetchImpl(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        let parsed = null;
+        try { parsed = res ? await res.json() : null; } catch (_) { parsed = null; }
+        if (!res || !res.ok) {
+          return {
+            ok: false,
+            applied: false,
+            error: fleetSafeStr(parsed && parsed.error) || "request failed",
+            code: fleetSafeStr(parsed && parsed.code),
+            expected_quote_hash: fleetSafeStr(parsed && parsed.expected_quote_hash) || undefined,
+            status: (res && typeof res.status === "number") ? res.status : 0,
+          };
+        }
+        return parsed;
+      } catch (e) {
+        return { ok: false, applied: false, error: fleetSafeStr(e && e.message) || "network error", code: "" };
+      }
+    }
+
     async function openDrawer(opts) {
       const o = (opts && typeof opts === "object") ? opts : {};
       st.open = true;
       st.source = fleetSafeStr(o.source) || "manual";
       st.loading = true;
       st.error = "";
+      st.applyUi = { confirmOpen: false, unsafeAck: false, reason: "", busy: false, error: "", errorCode: "", lastResult: null };
       notify();
 
       const snap = (o.snapshot && typeof o.snapshot === "object") ? o.snapshot : null;
@@ -34541,6 +34930,7 @@ body.light .fleet-rec-mix-card { background: rgba(180, 106, 30, 0.06); border-co
 
       await runSimulate();
       await runQuote();
+      await loadAudit();
       notify();
       return st;
     }
@@ -34554,6 +34944,12 @@ body.light .fleet-rec-mix-card { background: rgba(180, 106, 30, 0.06); border-co
     function updateForm(patch, opts) {
       const p = (patch && typeof patch === "object") ? patch : {};
       for (const k of Object.keys(p)) st.form[k] = p[k];
+      // Phase 3 (wp-4yc.4): any form change invalidates a staged diff, so the
+      // confirmation panel closes and its warnings reset before anything else.
+      st.applyUi.confirmOpen = false;
+      st.applyUi.unsafeAck = false;
+      st.applyUi.error = "";
+      st.applyUi.errorCode = "";
       _recomputeSpillover();
       notify();
       const o = (opts && typeof opts === "object") ? opts : {};
@@ -34600,6 +34996,10 @@ body.light .fleet-rec-mix-card { background: rgba(180, 106, 30, 0.06); border-co
 
     async function runQuote() {
       const mySeq = ++st.quoteSeq;
+      // Phase 3 (wp-4yc.4): stage the policy diff the form implies vs live policy
+      // so the quote is fingerprinted against it. Empty diff -> key omitted,
+      // keeping the quote payload contract identical to Phase 2.
+      const diffInfo = computeFleetPolicyPatchFromForm(st.form, st.policy);
       const payload = buildFleetQuotePayload({
         work_size: st.form.work_size,
         bead_count: st.form.bead_count,
@@ -34608,6 +35008,7 @@ body.light .fleet-rec-mix-card { background: rgba(180, 106, 30, 0.06); border-co
         off_peak_eligible: st.form.off_peak_eligible,
         target_project: st.form.project_id,
         pack_id: st.form.pack_id,
+        proposed_policy_patch: diffInfo.changedKeys.length ? diffInfo.patch : undefined,
       });
       const quote = await _postJson("/api/fleet/quote", payload);
       if (mySeq !== st.quoteSeq) return st.quote;
@@ -34634,6 +35035,101 @@ body.light .fleet-rec-mix-card { background: rgba(180, 106, 30, 0.06); border-co
       return openDrawer({ source: st.source, packId: st.form.pack_id, projectId: st.form.project_id });
     }
 
+    // --- Phase 3 (wp-4yc.4): confirmed apply + audit history -----------------------
+
+    async function loadAudit() {
+      const res = await _getJson("/api/fleet/audit?limit=8");
+      st.auditEntries = (res && Array.isArray(res.entries)) ? res.entries : [];
+      notify();
+      return st.auditEntries;
+    }
+
+    function openApplyConfirm() {
+      st.applyUi.confirmOpen = true;
+      st.applyUi.unsafeAck = false;
+      st.applyUi.error = "";
+      st.applyUi.errorCode = "";
+      st.applyUi.lastResult = null;
+      notify();
+      return st.applyUi;
+    }
+
+    function cancelApplyConfirm() {
+      st.applyUi.confirmOpen = false;
+      st.applyUi.unsafeAck = false;
+      st.applyUi.error = "";
+      st.applyUi.errorCode = "";
+      notify();
+      return st.applyUi;
+    }
+
+    function setApplyUnsafeAck(val) {
+      st.applyUi.unsafeAck = val === true;
+      notify();
+      return st.applyUi;
+    }
+
+    // Silent by design: the reason box re-renders on the next notify, and a
+    // re-render per keystroke would blow away the input focus.
+    function setApplyReason(text) {
+      st.applyUi.reason = fleetSafeStr(text).slice(0, 500);
+      return st.applyUi;
+    }
+
+    async function confirmApplyPolicy() {
+      if (st.applyUi.busy) return { ok: false, applied: false, error: "apply already in flight" };
+      const diffInfo = computeFleetPolicyPatchFromForm(st.form, st.policy);
+      if (!diffInfo.changedKeys.length) {
+        st.applyUi.error = "No policy changes to apply.";
+        notify();
+        return { ok: false, applied: false, error: st.applyUi.error };
+      }
+      if (diffInfo.requiresUnsafeBasaltAck && st.applyUi.unsafeAck !== true) {
+        st.applyUi.error = "Please acknowledge the RTX 5090 KV-thrash warning before raising local-basalt above "
+          + FLEET_SAFE_BASALT_CAP + ".";
+        notify();
+        return { ok: false, applied: false, error: st.applyUi.error };
+      }
+      st.applyUi.busy = true;
+      st.applyUi.error = "";
+      st.applyUi.errorCode = "";
+      notify();
+
+      const body = {
+        confirm: true,
+        patch: diffInfo.patch,
+        quote_hash: fleetSafeStr(st.quote && st.quote.quote_hash) || undefined,
+        quote_id: fleetSafeStr(st.quote && st.quote.quote_id) || undefined,
+        reason: fleetSafeStr(st.applyUi.reason).trim(),
+        allow_unsafe_basalt_cap: diffInfo.requiresUnsafeBasaltAck ? (st.applyUi.unsafeAck === true) : undefined,
+      };
+      const res = await _postJsonWithStatus("/api/fleet/apply", body);
+      st.applyUi.busy = false;
+      if (!res || res.ok === false) {
+        st.applyUi.error = fleetSafeStr(res && res.error) || "Apply failed";
+        st.applyUi.errorCode = fleetSafeStr(res && res.code);
+        notify();
+        return res || { ok: false, applied: false, error: "Apply failed" };
+      }
+
+      if (res.policy && typeof res.policy === "object") st.policy = res.policy;
+      st.applyUi.confirmOpen = false;
+      st.applyUi.unsafeAck = false;
+      st.applyUi.reason = "";
+      st.applyUi.error = "";
+      st.applyUi.errorCode = "";
+      st.applyUi.lastResult = res;
+      notify();
+
+      await loadAudit();
+      await runSimulate();
+      await runQuote();
+      if (typeof d.onApplied === "function") {
+        try { d.onApplied(res); } catch (_) {}
+      }
+      return res;
+    }
+
     return {
       getState: getState,
       openDrawer: openDrawer,
@@ -34643,6 +35139,12 @@ body.light .fleet-rec-mix-card { background: rgba(180, 106, 30, 0.06); border-co
       runQuote: runQuote,
       applyRecommendedToSim: applyRecommendedToSim,
       resetToLive: resetToLive,
+      loadAudit: loadAudit,
+      openApplyConfirm: openApplyConfirm,
+      cancelApplyConfirm: cancelApplyConfirm,
+      setApplyUnsafeAck: setApplyUnsafeAck,
+      setApplyReason: setApplyReason,
+      confirmApplyPolicy: confirmApplyPolicy,
     };
   }
   // --- End Fleet Capacity Phase 2 UI helpers (wp-4yc.3) ---
@@ -34666,6 +35168,9 @@ body.light .fleet-rec-mix-card { background: rgba(180, 106, 30, 0.06); border-co
     renderWhatIfPass2Html: renderWhatIfPass2Html,
     formatFleetQuoteSummaryText: formatFleetQuoteSummaryText,
     createFleetWhatIfController: createFleetWhatIfController,
+    computeFleetPolicyPatchFromForm: computeFleetPolicyPatchFromForm,
+    renderFleetApplyConfirmHtml: renderFleetApplyConfirmHtml,
+    renderFleetAuditHistoryHtml: renderFleetAuditHistoryHtml,
   };
 
   let fleetSnapshotCache = null;
@@ -34817,12 +35322,18 @@ body.light .fleet-rec-mix-card { background: rgba(180, 106, 30, 0.06); border-co
     if (pass1) pass1.innerHTML = renderWhatIfPass1Html(state.sim, state.baselineSim, state.form);
 
     const pass2 = document.getElementById("fleetWhatIfPass2Results");
-    if (pass2) pass2.innerHTML = renderWhatIfPass2Html(state.quote, state.policy, state.sim);
+    if (pass2) pass2.innerHTML = renderWhatIfPass2Html(state.quote, state.policy, state.sim, state.applyUi, state.auditEntries, state.form);
   }
 
   const fleetWhatIfCtrl = createFleetWhatIfController({
     fetchImpl: function (url, init) { return window.fetch(url, init); },
     debounceMs: 180,
+    // Phase 3 (wp-4yc.4): after a confirmed apply lands, refresh the two live
+    // fleet panes so the strip and Usage card show the new policy immediately.
+    onApplied: function () {
+      fetchBeadsFleetStrip();
+      fetchUsageFleetPanel();
+    },
     onStateChange: function (state) {
       if (!state) return;
       setFleetDrawerOpen(state.open === true);
@@ -34984,6 +35495,17 @@ body.light .fleet-rec-mix-card { background: rgba(180, 106, 30, 0.06); border-co
       return;
     }
 
+    // Phase 3 (wp-4yc.4): confirmed apply flow actions.
+    const applyBtn = target.closest("[data-fleet-apply-action]");
+    if (applyBtn) {
+      const action = applyBtn.getAttribute("data-fleet-apply-action");
+      if (action === "open") fleetWhatIfCtrl.openApplyConfirm();
+      else if (action === "cancel") fleetWhatIfCtrl.cancelApplyConfirm();
+      else if (action === "confirm") fleetWhatIfCtrl.confirmApplyPolicy();
+      else if (action === "refresh-quote") fleetWhatIfCtrl.runQuote();
+      return;
+    }
+
     const drawer = fleetDrawerEl();
     if (drawer && ev.target === drawer) fleetWhatIfCtrl.closeDrawer();
   });
@@ -35059,6 +35581,22 @@ body.light .fleet-rec-mix-card { background: rgba(180, 106, 30, 0.06); border-co
   const fleetOffPeakEligible = document.getElementById("fleetQuoteOffPeakEligible");
   if (fleetOffPeakEligible) fleetOffPeakEligible.addEventListener("change", function () {
     fleetWhatIfCtrl.updateForm({ off_peak_eligible: fleetOffPeakEligible.checked }, { immediate: true });
+  });
+
+  // Phase 3 (wp-4yc.4): delegated apply-flow controls. The unsafe-cap ack
+  // re-renders the panel (checkbox state lives in controller state); the reason
+  // box updates state silently so typing never loses focus.
+  document.addEventListener("change", function (ev) {
+    const target = ev.target;
+    if (!target || typeof target.closest !== "function") return;
+    const unsafeAck = target.closest("[data-fleet-apply-unsafe-ack]");
+    if (unsafeAck) fleetWhatIfCtrl.setApplyUnsafeAck(unsafeAck.checked);
+  });
+  document.addEventListener("input", function (ev) {
+    const target = ev.target;
+    if (!target || typeof target.closest !== "function") return;
+    const reasonInput = target.closest("[data-fleet-apply-reason]");
+    if (reasonInput) fleetWhatIfCtrl.setApplyReason(reasonInput.value);
   });
   // --- End Browser wiring for Fleet Capacity Phase 2 UI (wp-4yc.3) ---
 

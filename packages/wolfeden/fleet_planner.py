@@ -38,6 +38,7 @@ Stdlib-only. Never reads ``.env`` or credential files.
 from __future__ import annotations
 
 import datetime
+import hashlib
 import json
 import math
 import os
@@ -45,6 +46,7 @@ import pathlib
 import re
 import threading
 import time
+import uuid
 from typing import Any, Callable, Sequence
 
 # --- paths & constants ---------------------------------------------------------
@@ -58,6 +60,26 @@ def default_fleet_policy_path() -> pathlib.Path:
     if env:
         return pathlib.Path(env)
     return DEFAULT_FLEET_POLICY_PATH
+
+
+# --- quote contract & apply audit (wp-4yc.4) ---------------------------------------
+
+# Stateless quote contract version: quotes are pure, deterministic and read-only.
+FLEET_QUOTE_SCHEMA_VERSION = "fleet_quote.v1"
+
+# How long a quote stays valid before it must be regenerated (seconds).
+DEFAULT_QUOTE_TTL_SECONDS = 900
+
+# Immutable JSONL audit trail for human-confirmed fleet applies (Tier-3).
+DEFAULT_FLEET_AUDIT_PATH = pathlib.Path.home() / ".wolfepack" / "fleet-apply-audit.jsonl"
+
+
+def default_fleet_audit_path() -> pathlib.Path:
+    """Fleet apply audit path, overridable via ``WOLFEPACK_FLEET_AUDIT_FILE``."""
+    env = os.environ.get("WOLFEPACK_FLEET_AUDIT_FILE", "").strip()
+    if env:
+        return pathlib.Path(env)
+    return DEFAULT_FLEET_AUDIT_PATH
 
 
 # Local Basalt safe seat cap: more than 4 Pups share the RTX 5090 Slot 2 KV
@@ -558,6 +580,246 @@ def update_fleet_policy(
             "defaults": _fresh_default_policy(),
             "warnings": warnings,
         }
+
+
+# --- quote contract helpers & apply audit (wp-4yc.4) --------------------------------
+
+_AUDIT_LOCK = threading.RLock()
+
+# Read-time alias for the canonical ``basalt_pup_cap`` policy key. Accepted in
+# proposed patches for quotes and applies; never persisted under its own name.
+_BASALT_CAP_ALIAS = "local_basalt_max_concurrent"
+
+
+class FleetApplyError(Exception):
+    """A structured fleet-apply failure with an HTTP status and error code."""
+
+    def __init__(
+        self,
+        status_code: int,
+        code: str,
+        message: str,
+        details: dict[str, Any] | None = None,
+    ):
+        super().__init__(message)
+        self.status_code = int(status_code)
+        self.code = str(code)
+        self.message = str(message)
+        self.details: dict[str, Any] = dict(details) if isinstance(details, dict) else {}
+
+
+def compute_policy_fingerprint(policy: dict[str, Any] | None) -> str:
+    """Stable 16-hex fingerprint of a normalized policy (deterministic, pure)."""
+    pol = normalize_policy(policy)
+    blob = json.dumps(pol, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
+
+
+def compute_policy_quote_hash(
+    policy: dict[str, Any] | None, proposed_patch: dict[str, Any] | None = None
+) -> str:
+    """Full 64-hex SHA-256 over the canonical (schema, fingerprint, patch) dict.
+
+    ``proposed_patch`` must already be a clean, control-key-free patch; control
+    keys such as ``allow_unsafe_basalt_cap`` are never part of the hash.
+    """
+    canonical_patch: dict[str, Any] = {}
+    if isinstance(proposed_patch, dict):
+        for key, value in proposed_patch.items():
+            if key in _POLICY_CONTROL_KEYS or key == _BASALT_CAP_ALIAS:
+                continue
+            canonical_patch[str(key)] = value
+    canonical = {
+        "schema_version": FLEET_QUOTE_SCHEMA_VERSION,
+        "policy_fingerprint": compute_policy_fingerprint(policy),
+        "proposed_policy_patch": canonical_patch,
+    }
+    blob = json.dumps(canonical, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+def append_fleet_audit_entry(
+    entry: dict[str, Any], path: pathlib.Path | str | None = None
+) -> dict[str, Any]:
+    """Append one immutable JSONL audit line; returns the entry. Creates dirs."""
+    target = pathlib.Path(path) if path else default_fleet_audit_path()
+    with _AUDIT_LOCK:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        line = json.dumps(entry, sort_keys=True, separators=(",", ":"), default=str)
+        with open(target, "a", encoding="utf-8", newline="\n") as fh:
+            fh.write(line + "\n")
+    return entry
+
+
+def read_fleet_audit_entries(
+    limit: int = 50, path: pathlib.Path | str | None = None
+) -> list[dict[str, Any]]:
+    """Newest-first audit entries; strictly read-only (never creates anything)."""
+    target = pathlib.Path(path) if path else default_fleet_audit_path()
+    try:
+        raw = target.read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return []
+    entries: list[dict[str, Any]] = []
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            parsed = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(parsed, dict):
+            entries.append(parsed)
+    if limit <= 0:
+        return []
+    return entries[-limit:][::-1]
+
+
+def _normalize_proposed_patch_for_quote(raw_patch: Any) -> tuple[dict[str, Any], list[dict[str, Any]], bool]:
+    """Validate a proposed patch for a read-only quote.
+
+    Returns ``(clean_patch, tier3_flags, requires_unsafe_basalt_ack)``. Unlike
+    :func:`validate_policy_patch` an above-safe ``basalt_pup_cap`` is allowed
+    (the quote is read-only) but recorded as a Tier-3 warning flag. Unknown
+    keys and wrong types still raise ``ValueError``.
+    """
+    if raw_patch is None:
+        return {}, [], False
+    if not isinstance(raw_patch, dict):
+        raise ValueError("proposed_policy_patch must be a dict")
+
+    patch: dict[str, Any] = {}
+    for key, value in raw_patch.items():
+        k = str(key)
+        if k == _BASALT_CAP_ALIAS:
+            if "basalt_pup_cap" in raw_patch and raw_patch["basalt_pup_cap"] != value:
+                raise ValueError(
+                    f"{_BASALT_CAP_ALIAS} and basalt_pup_cap disagree; provide one of them"
+                )
+            patch["basalt_pup_cap"] = value
+        else:
+            patch[k] = value
+
+    known = set(DEFAULT_FLEET_POLICY) | set(_POLICY_CONTROL_KEYS)
+    unknown = sorted(str(k) for k in patch if k not in known)
+    if unknown:
+        raise ValueError(f"unknown policy keys: {', '.join(unknown)}")
+
+    allow_unsafe = patch.get("allow_unsafe_basalt_cap")
+    if allow_unsafe is not None and not isinstance(allow_unsafe, bool):
+        raise ValueError("allow_unsafe_basalt_cap must be a boolean")
+
+    clean: dict[str, Any] = {}
+    tier3_flags: list[dict[str, Any]] = []
+    requires_ack = False
+
+    if "basalt_pup_cap" in patch:
+        # Read-only: allow 1..MAX without raising, but flag above-safe caps.
+        cap_val = patch["basalt_pup_cap"]
+        if isinstance(cap_val, bool):
+            raise ValueError("basalt_pup_cap must be an integer")
+        if isinstance(cap_val, int):
+            cap_num = cap_val
+        elif isinstance(cap_val, float) and cap_val.is_integer() and _is_finite(cap_val):
+            cap_num = int(cap_val)
+        else:
+            raise ValueError("basalt_pup_cap must be an integer")
+        if not (1 <= cap_num <= MAX_UNSAFE_BASALT_PUP_CAP):
+            raise ValueError(f"basalt_pup_cap must be between 1 and {MAX_UNSAFE_BASALT_PUP_CAP}")
+        clean["basalt_pup_cap"] = cap_num
+        if cap_num > SAFE_BASALT_PUP_CAP:
+            requires_ack = True
+            tier3_flags.append({
+                "code": "tier3_unsafe_basalt_cap",
+                "severity": "warn",
+                "tier": 3,
+                "requires_flag": "allow_unsafe_basalt_cap",
+                "message": (
+                    f"basalt_pup_cap={cap_num} is above the safe {SAFE_BASALT_PUP_CAP}-slot cap: "
+                    f"Pups past slot {SAFE_BASALT_PUP_CAP} share the RTX 5090 Slot 2 KV cache and "
+                    "thrash it. Applying requires the explicit allow_unsafe_basalt_cap gate."
+                ),
+            })
+    if "allow_openrouter_spillover" in patch:
+        clean["allow_openrouter_spillover"] = _validate_bool(
+            patch["allow_openrouter_spillover"], "allow_openrouter_spillover"
+        )
+    if "spillover_model" in patch:
+        clean["spillover_model"] = _validate_spillover_model(
+            patch["spillover_model"], "spillover_model"
+        )
+    if "spillover_chain" in patch:
+        clean["spillover_chain"] = _validate_spillover_chain(patch["spillover_chain"])
+    if "target_beta_cap" in patch:
+        clean["target_beta_cap"] = _validate_int_range(
+            patch["target_beta_cap"], "target_beta_cap", 1, 12
+        )
+        if clean["target_beta_cap"] > 6:
+            tier3_flags.append({
+                "code": "tier3_high_target_beta_cap",
+                "severity": "warn",
+                "tier": 3,
+                "message": (
+                    f"target_beta_cap={clean['target_beta_cap']} is above 6: a large Beta roster "
+                    "consumes quota fast; confirm this is intended."
+                ),
+            })
+    if "max_total_seats" in patch:
+        clean["max_total_seats"] = _validate_int_range(
+            patch["max_total_seats"], "max_total_seats", 1, 50
+        )
+        if clean["max_total_seats"] > 20:
+            tier3_flags.append({
+                "code": "tier3_high_max_total_seats",
+                "severity": "warn",
+                "tier": 3,
+                "message": (
+                    f"max_total_seats={clean['max_total_seats']} is above 20: a large seat cap "
+                    "can oversubscribe the fleet; confirm this is intended."
+                ),
+            })
+    if "max_pups_per_beta" in patch:
+        clean["max_pups_per_beta"] = _validate_int_range(
+            patch["max_pups_per_beta"], "max_pups_per_beta", 1, 6
+        )
+    if "off_peak_discount_factor" in patch:
+        clean["off_peak_discount_factor"] = _validate_float_range(
+            patch["off_peak_discount_factor"], "off_peak_discount_factor", 0.5, 1.0
+        )
+    if "tight_headroom_ratio" in patch:
+        clean["tight_headroom_ratio"] = _validate_float_range(
+            patch["tight_headroom_ratio"], "tight_headroom_ratio", 1.01, 2.0
+        )
+    return clean, tier3_flags, requires_ack
+
+
+def _snapshot_target_is_human_only(snapshot: dict[str, Any] | None, target_project: str | None) -> bool:
+    """True when the snapshot marks ``target_project`` as human-only (Tier-3)."""
+    if not isinstance(snapshot, dict) or not target_project:
+        return False
+    projects = snapshot.get("projects")
+    if not isinstance(projects, (list, tuple)):
+        return False
+    want = str(target_project).strip().lower()
+    if not want:
+        return False
+    for proj in projects:
+        if not isinstance(proj, dict):
+            continue
+        keys = {
+            str(proj.get("id") or "").strip().lower(),
+            str(proj.get("slug") or "").strip().lower(),
+            str(proj.get("project_id") or "").strip().lower(),
+        }
+        if want not in keys:
+            continue
+        if proj.get("human_only") is True:
+            return True
+        delegation = proj.get("permission_delegation")
+        if isinstance(delegation, dict) and str(delegation.get("mode") or "").strip().lower() == "human_only":
+            return True
+    return False
 
 
 # --- core worker split -----------------------------------------------------------
@@ -2223,6 +2485,7 @@ def simulate_fleet_scenario(
 _QUOTE_KEYS = frozenset({
     "work_size", "bead_count", "est_pups", "target_project",
     "pack_id", "priority", "off_peak_eligible",
+    "proposed_policy_patch", "ttl_seconds",
 })
 
 
@@ -2233,6 +2496,7 @@ def build_fleet_quote(
     pace: dict[str, Any] | None = None,
     policy: dict[str, Any] | None = None,
     now_epoch: float | None = None,
+    actor_scope: str | None = None,
 ) -> dict[str, Any]:
     """What would this work item cost the fleet right now? Pure and read-only.
 
@@ -2247,6 +2511,17 @@ def build_fleet_quote(
     unknown = sorted(str(k) for k in req if k not in _QUOTE_KEYS)
     if unknown:
         raise ValueError(f"unknown quote keys: {', '.join(unknown)}")
+
+    # --- quote contract fields (wp-4yc.4) -------------------------------------------
+    ttl_seconds = DEFAULT_QUOTE_TTL_SECONDS
+    if req.get("ttl_seconds") is not None:
+        ttl_seconds = _validate_int_range(req["ttl_seconds"], "ttl_seconds", 60, 86400)
+    expires_at = _utc_now_iso(now + ttl_seconds)
+    scope = str(actor_scope or "human").strip().lower() or "human"
+
+    proposed_clean_patch, tier3_flags, requires_unsafe_basalt_ack = (
+        _normalize_proposed_patch_for_quote(req.get("proposed_policy_patch"))
+    )
 
     work_size = str(req.get("work_size") or "task").strip().lower() or "task"
     if work_size not in WORK_SIZE_DEFAULTS:
@@ -2502,9 +2777,234 @@ def build_fleet_quote(
             f"+{projected_quota_delta_pct:.2f}% quota over the batch)."
         )
 
+    # --- Tier-3 human-only project detection (wp-4yc.4) ------------------------------
+    is_human_only_project = _snapshot_target_is_human_only(snapshot, target_project)
+    if is_human_only_project:
+        tier3_flags.append({
+            "code": "tier3_human_only_project",
+            "severity": "warn",
+            "tier": 3,
+            "message": (
+                f"Target project '{target_project}' is human-only: applying any fleet policy "
+                "change for it requires explicit Human/CEO approval (Tier-3)."
+            ),
+        })
+
+    # --- before/after policy comparison (wp-4yc.4) ------------------------------------
+    after_pol = normalize_policy({**pol, **proposed_clean_patch})
+    changed_keys = sorted(k for k in after_pol if pol.get(k) != after_pol.get(k))
+
+    if changed_keys:
+        after_available_basalt = max(0, after_pol["basalt_pup_cap"] - active_basalt_pups)
+        after_sim = simulate_fleet_scenario(
+            {
+                "beta_count": needed_beta,
+                "total_pups": est_pups,
+                "bead_count": bead_count,
+                "basalt_cap": after_available_basalt,
+                "allow_openrouter_spillover": after_pol["allow_openrouter_spillover"],
+                "spillover_model": after_pol["spillover_model"],
+                "basalt_online": basalt_online,
+                "pack_id": pack_id or "",
+                "off_peak": False,
+            },
+            snapshot=snapshot,
+            pace=pace,
+            policy=after_pol,
+            now_epoch=now,
+        )
+    else:
+        after_sim = sim
+
+    after_pass1 = after_sim.get("pass1_capacity") if isinstance(after_sim.get("pass1_capacity"), dict) else {}
+    after_pass2 = after_sim.get("pass2_quota_runway") if isinstance(after_sim.get("pass2_quota_runway"), dict) else {}
+    after_eta_hours = after_pass1.get("estimated_clear_hours")
+    after_quota_delta_pct = _coerce_float(after_pass2.get("projected_clear_quota_delta_pct"), 0.0)
+    after_split = after_pass1.get("worker_split")
+    after_split = after_split if isinstance(after_split, dict) else {}
+
+    def _reset_window_safe(pass2_section: dict[str, Any]) -> bool:
+        status = str(pass2_section.get("projected_pace_status") or "")
+        return status not in ("overshooting", "exhausted") and not bool(pass2_section.get("chain_exhausted"))
+
+    before_split = worker_split if isinstance(worker_split, dict) else {}
+    before_usd = round(float(projected_cost_usd), 4)
+    after_usd = round(float(_coerce_float(after_pass1.get("estimated_spillover_usd"), 0.0, 0.0)), 4)
+
+    policy_fingerprint = compute_policy_fingerprint(pol)
+    quote_hash = compute_policy_quote_hash(pol, proposed_clean_patch)
+    quote_id_payload = {
+        "quote_hash": quote_hash,
+        "work_size": work_size,
+        "bead_count": bead_count,
+        "est_pups": est_pups,
+        "target_project": target_project,
+        "pack_id": pack_id,
+        "priority": priority,
+        "off_peak_eligible": off_peak_eligible,
+        "generated_at": _utc_now_iso(now),
+        "ttl_seconds": ttl_seconds,
+    }
+    quote_id = "fq_" + hashlib.sha256(
+        json.dumps(quote_id_payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()[:16]
+
+    eta_delta = (
+        round(float(after_eta_hours) - float(projected_eta_hours), 2)
+        if isinstance(projected_eta_hours, (int, float))
+        and isinstance(after_eta_hours, (int, float))
+        else None
+    )
+    quota_delta_diff = round(float(after_quota_delta_pct) - float(projected_quota_delta_pct), 2)
+    before_days_100 = (primary_entry or {}).get("days_to_100pct")
+    after_days_100 = after_pass2.get("projected_days_to_100pct")
+    days_100_delta = (
+        round(float(after_days_100) - float(before_days_100), 2)
+        if isinstance(before_days_100, (int, float))
+        and isinstance(after_days_100, (int, float))
+        else None
+    )
+
+    before_vs_after = {
+        "current_policy": pol,
+        "proposed_policy": after_pol,
+        "changed_keys": changed_keys,
+        "eta_hours": {
+            "before": projected_eta_hours,
+            "after": after_eta_hours,
+            "delta": eta_delta,
+        },
+        "quota_runway": {
+            "before_pace_status": projected_status or None,
+            "after_pace_status": str(after_pass2.get("projected_pace_status") or "") or None,
+            "before_quota_delta_pct": round(float(projected_quota_delta_pct), 2),
+            "after_quota_delta_pct": round(float(after_quota_delta_pct), 2),
+            "quota_delta_pct_diff": quota_delta_diff,
+            "before_days_to_100pct": before_days_100,
+            "after_days_to_100pct": after_days_100,
+            "days_to_100pct_delta": days_100_delta,
+            "reset_window_safe_before": _reset_window_safe(pass2),
+            "reset_window_safe_after": _reset_window_safe(after_pass2),
+        },
+        "workers": {
+            "safe_basalt_cap": SAFE_BASALT_PUP_CAP,
+            "basalt_cap_before": basalt_cap,
+            "basalt_cap_after": after_pol["basalt_pup_cap"],
+            "basalt_pups_before": active_basalt_pups,
+            "basalt_pups_after": active_basalt_pups,
+            "spillover_pups_before": _coerce_int(before_split.get("spillover_pups"), 0, 0),
+            "spillover_pups_after": _coerce_int(after_split.get("spillover_pups"), 0, 0),
+            "spillover_model_before": str(before_split.get("spillover_model") or spillover_model),
+            "spillover_model_after": str(after_split.get("spillover_model") or after_pol["spillover_model"]),
+            "spillover_usd_before": before_usd,
+            "spillover_usd_after": after_usd,
+            "spillover_usd_delta": round(after_usd - before_usd, 4),
+            "within_safe_basalt_cap": after_pol["basalt_pup_cap"] <= SAFE_BASALT_PUP_CAP,
+            "kv_thrash_risk": bool(after_pol["basalt_pup_cap"] > SAFE_BASALT_PUP_CAP),
+        },
+    }
+
+    # --- combined warnings, guardrails object, Sara brief & dispatch card --------------
+    warnings: list[dict[str, Any]] = []
+    seen_warning_codes: set[str] = set()
+    for item in list(guardrails) + list(tier3_flags):
+        code = str(item.get("code") or "")
+        if code and code in seen_warning_codes:
+            continue
+        if code:
+            seen_warning_codes.add(code)
+        warnings.append(item)
+
+    guardrails_obj = {
+        "triggered": list(guardrails),
+        "tier3_flags": list(tier3_flags),
+        "requires_human_confirmation": True,
+        "requires_unsafe_basalt_ack": bool(requires_unsafe_basalt_ack),
+        "human_only_project": bool(is_human_only_project),
+        "safe_basalt_cap": SAFE_BASALT_PUP_CAP,
+    }
+
+    has_policy_changes = bool(changed_keys)
+    if has_policy_changes:
+        headline = (
+            f"Fleet quote: {work_size} ({bead_count} bead(s), ~{est_pups} Pup(s)) "
+            f"with {len(changed_keys)} policy change(s) proposed"
+        )
+    else:
+        headline = (
+            f"Fleet quote: {work_size} ({bead_count} bead(s), ~{est_pups} Pup(s)) "
+            f"-> {recommended_action}"
+        )
+    md_lines = [
+        f"**{headline}**",
+        f"- Recommended action: **{recommended_action}**",
+        f"- ETA: {eta_txt}; spillover ~${projected_cost_usd:.4f}; "
+        f"+{projected_quota_delta_pct:.2f}% quota over the batch",
+        f"- Basalt slots: {active_basalt_pups} active of {basalt_cap} "
+        f"({max(0, basalt_cap - active_basalt_pups)} free)",
+        f"- Reset window safe: {'yes' if _reset_window_safe(pass2) else 'no'}",
+    ]
+    if has_policy_changes:
+        md_lines.append(f"- Policy changes proposed: {', '.join(changed_keys)}")
+    if tier3_flags:
+        md_lines.append("- Tier-3 flags: " + ", ".join(str(f.get("code")) for f in tier3_flags))
+    md_lines.append("- **Human/CEO confirmation required to apply** (POST /api/fleet/apply)")
+    sara_brief = {
+        "headline": headline,
+        "summary": rationale,
+        "recommended_action": recommended_action,
+        "eta_hours": projected_eta_hours,
+        "basalt_slots": {
+            "active": active_basalt_pups,
+            "cap": basalt_cap,
+            "available": max(0, basalt_cap - active_basalt_pups),
+        },
+        "spillover": {
+            "enabled": allow_spill,
+            "model": spillover_model,
+            "usd": round(float(projected_cost_usd), 4),
+        },
+        "reset_window_safe": _reset_window_safe(pass2),
+        "has_policy_changes": has_policy_changes,
+        "changed_keys": changed_keys,
+        "requires_human_confirmation": True,
+        "quote_id": quote_id,
+        "quote_hash": quote_hash,
+        "markdown": "\n".join(md_lines),
+    }
+
+    dispatch_metrics = [
+        {"label": "Work size", "value": work_size},
+        {"label": "Beads", "value": str(bead_count)},
+        {"label": "Est. Pups", "value": str(est_pups)},
+        {"label": "Recommended action", "value": recommended_action},
+        {"label": "ETA", "value": eta_txt},
+        {"label": "Spillover cost", "value": f"~${projected_cost_usd:.4f}"},
+        {"label": "Quota delta", "value": f"+{projected_quota_delta_pct:.2f}%"},
+        {"label": "Basalt slots", "value": f"{active_basalt_pups}/{basalt_cap}"},
+    ]
+    if has_policy_changes:
+        dispatch_metrics.append({"label": "Policy changes", "value": ", ".join(changed_keys)})
+    dispatch_card = {
+        "title": headline,
+        "badge": recommended_action,
+        "read_only": True,
+        "metrics": dispatch_metrics,
+        "warnings": [str(w.get("message") or "") for w in warnings if w.get("message")],
+        "apply_hint": "Explicit Human/CEO confirmation required via POST /api/fleet/apply",
+    }
+
     return {
         "ok": True,
         "read_only": True,
+        "schema_version": FLEET_QUOTE_SCHEMA_VERSION,
+        "quote_id": quote_id,
+        "quote_hash": quote_hash,
+        "policy_fingerprint": policy_fingerprint,
+        "ttl_seconds": ttl_seconds,
+        "expires_at": expires_at,
+        "actor_scope": scope,
+        "proposed_policy_patch": proposed_clean_patch,
         "generated_at": _utc_now_iso(now),
         "work_size": work_size,
         "bead_count": bead_count,
@@ -2519,6 +3019,11 @@ def build_fleet_quote(
         "projected_cost_usd": round(float(projected_cost_usd), 4),
         "projected_quota_delta_pct": round(float(projected_quota_delta_pct), 2),
         "worker_split": worker_split,
+        "before_vs_after": before_vs_after,
+        "warnings": warnings,
+        "guardrails": guardrails_obj,
+        "sara_brief": sara_brief,
+        "dispatch_card": dispatch_card,
         "guardrails_triggered": guardrails,
         "snapshot_summary": {
             "active_total": active_total,
@@ -2534,6 +3039,227 @@ def build_fleet_quote(
     }
 
 
+# --- human-confirmed fleet apply (wp-4yc.4, Tier-3) --------------------------------------
+
+def apply_fleet_policy(
+    request: dict[str, Any],
+    *,
+    policy_path: pathlib.Path | str | None = None,
+    audit_path: pathlib.Path | str | None = None,
+    actor: str = "human",
+    actor_scope: str = "human",
+    now_epoch: float | None = None,
+    demo_mode: bool = False,
+    demo_state: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Apply a validated policy patch with an immutable audit trail. Tier-3.
+
+    Pure orchestration: the only side effects are one atomic policy write plus
+    one appended JSONL audit line (``demo_mode`` keeps everything in memory with
+    zero disk writes). Raises :class:`FleetApplyError` on structured failures.
+    """
+    if not isinstance(request, dict):
+        raise FleetApplyError(400, "invalid_request", "apply request must be a dict")
+
+    dry_run = request.get("dry_run", False)
+    if dry_run is not None and not isinstance(dry_run, bool):
+        raise FleetApplyError(400, "invalid_request", "dry_run must be a boolean")
+    dry_run = bool(dry_run)
+
+    confirm = request.get("confirm", False)
+    if confirm is not None and not isinstance(confirm, bool):
+        raise FleetApplyError(400, "invalid_request", "confirm must be a boolean")
+    confirm = bool(confirm)
+
+    raw_patch = request.get("patch")
+    if raw_patch is None:
+        raw_patch = request.get("proposed_policy_patch")
+    if not isinstance(raw_patch, dict):
+        raise FleetApplyError(400, "invalid_request", "patch must be a dict")
+
+    # Accept the read alias, mapping it onto the canonical persisted key.
+    patch_for_val: dict[str, Any] = {}
+    for key, value in raw_patch.items():
+        k = str(key)
+        if k == _BASALT_CAP_ALIAS:
+            if "basalt_pup_cap" in raw_patch and raw_patch["basalt_pup_cap"] != value:
+                raise FleetApplyError(
+                    400, "invalid_policy_patch",
+                    f"{_BASALT_CAP_ALIAS} and basalt_pup_cap disagree; provide one of them",
+                )
+            patch_for_val["basalt_pup_cap"] = value
+        else:
+            patch_for_val[k] = value
+
+    # Merge a top-level control flag into the patch copy for validation only.
+    allow_unsafe_flag = patch_for_val.get("allow_unsafe_basalt_cap")
+    if "allow_unsafe_basalt_cap" in request and "allow_unsafe_basalt_cap" not in patch_for_val:
+        top_flag = request.get("allow_unsafe_basalt_cap")
+        if not isinstance(top_flag, bool):
+            raise FleetApplyError(400, "invalid_request", "allow_unsafe_basalt_cap must be a boolean")
+        patch_for_val["allow_unsafe_basalt_cap"] = top_flag
+    if allow_unsafe_flag is not None and not isinstance(allow_unsafe_flag, bool):
+        raise FleetApplyError(400, "invalid_request", "allow_unsafe_basalt_cap must be a boolean")
+
+    try:
+        clean_patch, guardrail_warnings = validate_policy_patch(patch_for_val)
+    except ValueError as exc:
+        msg = str(exc)
+        if "allow_unsafe_basalt_cap" in msg or "thrash" in msg.lower():
+            raise FleetApplyError(400, "unsafe_basalt_cap_requires_ack", msg) from exc
+        raise FleetApplyError(400, "invalid_policy_patch", msg) from exc
+
+    quote_hash = str(request.get("quote_hash") or request.get("expected_quote_hash") or "").strip()
+    quote_id = str(request.get("quote_id") or "").strip() or None
+    reason = str(request.get("reason") or "").strip()[:500]
+
+    if not dry_run and confirm is not True:
+        raise FleetApplyError(
+            400,
+            "confirmation_required",
+            "Explicit human confirmation (confirm: true) is required to apply fleet policy changes",
+        )
+    if not dry_run and not quote_hash:
+        raise FleetApplyError(
+            400,
+            "quote_hash_required",
+            "A matching quote_hash from /api/fleet/quote is required to apply fleet policy changes",
+        )
+
+    now = time.time() if now_epoch is None else float(now_epoch)
+    target_policy = pathlib.Path(policy_path) if policy_path else default_fleet_policy_path()
+    target_audit = pathlib.Path(audit_path) if audit_path else default_fleet_audit_path()
+
+    with _POLICY_LOCK:
+        if demo_mode and demo_state is not None:
+            if demo_state.get("policy") is None:
+                demo_state["policy"] = get_fleet_policy(target_policy)
+            current = normalize_policy(demo_state.get("policy"))
+        else:
+            current = get_fleet_policy(target_policy)
+
+        fp_before = compute_policy_fingerprint(current)
+        expected_exact_hash = compute_policy_quote_hash(current, clean_patch)
+
+        if quote_hash and quote_hash != expected_exact_hash:
+            raise FleetApplyError(
+                409,
+                "stale_quote_hash",
+                "Quote hash does not match current fleet policy or proposed patch; "
+                "regenerate quote before applying.",
+                details={
+                    "expected_quote_hash": expected_exact_hash,
+                    "received_quote_hash": quote_hash,
+                    "policy_fingerprint": fp_before,
+                },
+            )
+
+        after = normalize_policy({**current, **clean_patch})
+        changed_keys = sorted(k for k in after if current.get(k) != after.get(k))
+        diff = {k: {"before": current.get(k), "after": after.get(k)} for k in changed_keys}
+
+        if dry_run:
+            return {
+                "ok": True,
+                "applied": False,
+                "dry_run": True,
+                "demo_mode": bool(demo_mode),
+                "before": current,
+                "after": after,
+                "changed_keys": changed_keys,
+                "diff": diff,
+                "guardrail_warnings": guardrail_warnings,
+                "warnings": guardrail_warnings,
+                "policy": current,
+                "quote_hash": expected_exact_hash,
+                "policy_fingerprint": fp_before,
+            }
+
+        fp_after = compute_policy_fingerprint(after)
+        audit_entry = {
+            "audit_id": f"fa_{uuid.uuid4().hex[:12]}",
+            "timestamp": _utc_now_iso(now),
+            "actor": str(actor or "human"),
+            "actor_scope": str(actor_scope or "human"),
+            "quote_id": quote_id,
+            "quote_hash": quote_hash,
+            "policy_fingerprint_before": fp_before,
+            "policy_fingerprint_after": fp_after,
+            "before": current,
+            "after": after,
+            "changed_keys": changed_keys,
+            "diff": diff,
+            "warnings": guardrail_warnings,
+            "allow_unsafe_basalt_cap": bool(allow_unsafe_flag is True),
+            "reason": reason,
+            "demo_mode": bool(demo_mode),
+        }
+
+        if demo_mode:
+            if demo_state is not None:
+                demo_state["policy"] = after
+                audit_list = demo_state.get("audit")
+                if not isinstance(audit_list, list):
+                    audit_list = []
+                    demo_state["audit"] = audit_list
+                audit_list.append(audit_entry)
+            return {
+                "ok": True,
+                "applied": True,
+                "dry_run": False,
+                "demo_mode": True,
+                "policy": after,
+                "defaults": _fresh_default_policy(),
+                "audit_entry": audit_entry,
+                "diff": diff,
+                "before": current,
+                "after": after,
+                "changed_keys": changed_keys,
+                "guardrail_warnings": guardrail_warnings,
+                "warnings": guardrail_warnings,
+            }
+
+        prior_exists = target_policy.exists()
+        prior_raw = target_policy.read_bytes() if prior_exists else None
+        if not _atomic_write_json(target_policy, after):
+            raise RuntimeError(f"could not write fleet policy to {target_policy}")
+        try:
+            append_fleet_audit_entry(audit_entry, target_audit)
+        except OSError as exc:
+            # Roll back so no policy mutation stands without an audit trail.
+            try:
+                if prior_exists and prior_raw is not None:
+                    tmp_rb = target_policy.with_name(
+                        f".{target_policy.name}.rb.{os.getpid()}.{threading.get_ident()}"
+                    )
+                    tmp_rb.write_bytes(prior_raw)
+                    os.replace(tmp_rb, target_policy)
+                else:
+                    target_policy.unlink(missing_ok=True)
+            except OSError as rb_exc:
+                raise RuntimeError(
+                    f"could not append fleet audit entry to {target_audit} ({exc}); "
+                    f"rollback of {target_policy} also failed ({rb_exc}) — "
+                    "policy may have changed without an audit entry"
+                ) from exc
+            raise RuntimeError(f"could not append fleet audit entry to {target_audit}: {exc}") from exc
+        return {
+            "ok": True,
+            "applied": True,
+            "dry_run": False,
+            "demo_mode": False,
+            "policy": after,
+            "defaults": _fresh_default_policy(),
+            "audit_entry": audit_entry,
+            "diff": diff,
+            "before": current,
+            "after": after,
+            "changed_keys": changed_keys,
+            "guardrail_warnings": guardrail_warnings,
+            "warnings": guardrail_warnings,
+        }
+
+
 # --- service wrapper (mirrors JanitorService) ----------------------------------------------
 
 class FleetPlannerService:
@@ -2543,13 +3269,25 @@ class FleetPlannerService:
     corresponding section to defaults instead of raising.
     """
 
-    def __init__(self, *, policy_path: Any = None, adapters: dict[str, Any] | None = None):
+    def __init__(
+        self,
+        *,
+        policy_path: Any = None,
+        audit_path: Any = None,
+        adapters: dict[str, Any] | None = None,
+    ):
         self._policy_path_override = pathlib.Path(policy_path) if policy_path else None
+        self._audit_path_override = pathlib.Path(audit_path) if audit_path else None
         self._adapters: dict[str, Any] = dict(adapters) if isinstance(adapters, dict) else {}
         self._lock = threading.RLock()
+        # Demo Mode keeps an in-memory policy + audit trail; zero disk writes.
+        self._demo_state: dict[str, Any] = {"policy": None, "audit": []}
 
     def _policy_path(self) -> pathlib.Path:
         return self._policy_path_override or default_fleet_policy_path()
+
+    def _audit_path(self) -> pathlib.Path:
+        return self._audit_path_override or default_fleet_audit_path()
 
     def _adapter(self, name: str) -> Callable[..., Any] | None:
         fn = self._adapters.get(name)
@@ -2585,13 +3323,15 @@ class FleetPlannerService:
             return True
         return bool(val)
 
-    def _policy(self) -> dict[str, Any]:
+    def _policy(self, *, demo_mode: bool = False) -> dict[str, Any]:
+        if demo_mode and self._demo_state.get("policy") is not None:
+            return normalize_policy(self._demo_state.get("policy"))
         return get_fleet_policy(self._policy_path())
 
-    def get_policy(self) -> dict[str, Any]:
+    def get_policy(self, *, demo_mode: bool = False) -> dict[str, Any]:
         return {
             "ok": True,
-            "policy": self._policy(),
+            "policy": self._policy(demo_mode=demo_mode),
             "defaults": _fresh_default_policy(),
             "guardrails": {
                 "safe_basalt_pup_cap": SAFE_BASALT_PUP_CAP,
@@ -2604,16 +3344,18 @@ class FleetPlannerService:
         with self._lock:
             return update_fleet_policy(patch, self._policy_path())
 
-    def get_pace(self, *, current_betas_override: int | None = None) -> dict[str, Any]:
+    def get_pace(
+        self, *, current_betas_override: int | None = None, demo_mode: bool = False
+    ) -> dict[str, Any]:
         return compute_fleet_pace(
             spend_guard=self._spend_guard(),
             sessions=self._sessions(),
-            policy=self._policy(),
+            policy=self._policy(demo_mode=demo_mode),
             now_epoch=self._now_epoch(),
             current_betas_override=current_betas_override,
         )
 
-    def get_snapshot(self, *, project_id: str | None = None) -> dict[str, Any]:
+    def get_snapshot(self, *, project_id: str | None = None, demo_mode: bool = False) -> dict[str, Any]:
         state = self._safe_call(self._adapter("load_projects_state"), {})
         state = state if isinstance(state, dict) else {}
         projects = state.get("projects") if isinstance(state.get("projects"), list) else []
@@ -2644,43 +3386,89 @@ class FleetPlannerService:
             projects=state,
             beads_by_project=beads_by_project or None,
             basalt_online=self._basalt_online(),
-            policy=self._policy(),
+            policy=self._policy(demo_mode=demo_mode),
             project_id=project_id,
             now_epoch=self._now_epoch(),
         )
 
-    def simulate(self, scenario: dict[str, Any] | None = None) -> dict[str, Any]:
+    def simulate(self, scenario: dict[str, Any] | None = None, *, demo_mode: bool = False) -> dict[str, Any]:
         proj_id = None
         if isinstance(scenario, dict) and isinstance(scenario.get("project_id"), str):
             proj_id = scenario.get("project_id").strip() or None
-        snapshot = self.get_snapshot(project_id=proj_id)
+        snapshot = self.get_snapshot(project_id=proj_id, demo_mode=demo_mode)
         pace_snap = snapshot.get("pace")
         return simulate_fleet_scenario(
             scenario,
             snapshot=snapshot,
             pace=pace_snap if isinstance(pace_snap, dict) else None,
-            policy=self._policy(),
+            policy=self._policy(demo_mode=demo_mode),
             now_epoch=self._now_epoch(),
         )
 
-    def quote(self, request: dict[str, Any] | None = None) -> dict[str, Any]:
+    def quote(
+        self,
+        request: dict[str, Any] | None = None,
+        *,
+        actor_scope: str | None = None,
+        demo_mode: bool = False,
+    ) -> dict[str, Any]:
         proj_id = None
         if isinstance(request, dict) and isinstance(request.get("target_project"), str):
             proj_id = request.get("target_project").strip() or None
-        snapshot = self.get_snapshot(project_id=proj_id)
+        snapshot = self.get_snapshot(project_id=proj_id, demo_mode=demo_mode)
         pace_snap = snapshot.get("pace")
         return build_fleet_quote(
             request,
             snapshot=snapshot,
             pace=pace_snap if isinstance(pace_snap, dict) else None,
-            policy=self._policy(),
+            policy=self._policy(demo_mode=demo_mode),
             now_epoch=self._now_epoch(),
+            actor_scope=actor_scope,
         )
+
+    def apply(
+        self,
+        request: Any,
+        *,
+        actor: str = "human",
+        actor_scope: str = "human",
+        demo_mode: bool = False,
+    ) -> dict[str, Any]:
+        """Tier-3 human-confirmed fleet apply (delegates to :func:`apply_fleet_policy`)."""
+        with self._lock:
+            return apply_fleet_policy(
+                request,
+                policy_path=self._policy_path(),
+                audit_path=self._audit_path(),
+                actor=actor,
+                actor_scope=actor_scope,
+                demo_mode=demo_mode,
+                demo_state=self._demo_state if demo_mode else None,
+            )
+
+    def get_audit(self, *, limit: int = 20, demo_mode: bool = False) -> dict[str, Any]:
+        """Read-only fleet apply audit trail (Demo Mode reads the in-memory log)."""
+        if demo_mode:
+            entries = list(self._demo_state.get("audit") or [])
+        else:
+            entries = read_fleet_audit_entries(limit=limit, path=self._audit_path())
+        if limit > 0:
+            entries = entries[:limit]
+        return {
+            "ok": True,
+            "entries": entries,
+            "count": len(entries),
+            "demo_mode": bool(demo_mode),
+        }
 
 
 __all__ = [
     "DEFAULT_FLEET_POLICY_PATH",
     "default_fleet_policy_path",
+    "FLEET_QUOTE_SCHEMA_VERSION",
+    "DEFAULT_QUOTE_TTL_SECONDS",
+    "DEFAULT_FLEET_AUDIT_PATH",
+    "default_fleet_audit_path",
     "SAFE_BASALT_PUP_CAP",
     "MAX_UNSAFE_BASALT_PUP_CAP",
     "DEFAULT_SPILLOVER_CHAIN",
@@ -2695,10 +3483,16 @@ __all__ = [
     "normalize_policy",
     "get_fleet_policy",
     "update_fleet_policy",
+    "compute_policy_fingerprint",
+    "compute_policy_quote_hash",
+    "FleetApplyError",
+    "append_fleet_audit_entry",
+    "read_fleet_audit_entries",
     "compute_worker_split",
     "compute_fleet_pace",
     "build_fleet_snapshot",
     "simulate_fleet_scenario",
     "build_fleet_quote",
+    "apply_fleet_policy",
     "FleetPlannerService",
 ]
