@@ -797,6 +797,7 @@ def save_pending_restart_resume(
     extra_project_ids: list[str] | None = None,
     reason: str = "",
     force: bool = False,
+    extra_fields: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """Persist ``pending-restart-resume.json`` before executing a server restart.
 
@@ -845,9 +846,31 @@ def save_pending_restart_resume(
         "affected_projects": merged_projs,
         "active_runs_at_restart": active_ids_clean,
     }
+    if isinstance(extra_fields, dict):
+        for k, v in extra_fields.items():
+            if k not in record or k in ("mode", "reason"):
+                record[k] = copy.deepcopy(v)
     target = resolve_pending_resume_path(srv)
     _atomic_write_json(target, record)
     return record
+
+
+def mark_pending_restart_resume_consumed(srv: Any = None) -> dict[str, Any] | None:
+    """Atomically mark ``auto_resume_consumed = True`` in ``pending-restart-resume.json``.
+
+    Returns the updated record when the transition ``False -> True`` succeeded,
+    or ``None`` if the file is missing, invalid, or already consumed.
+    """
+    with _DRAIN_LOCK:
+        rec = load_pending_restart_resume(srv)
+        if not isinstance(rec, dict) or rec.get("auto_resume_consumed"):
+            return None
+        updated = copy.deepcopy(rec)
+        updated["auto_resume_consumed"] = True
+        updated["auto_resume_consumed_at"] = utc_now_iso()
+        target = resolve_pending_resume_path(srv)
+        _atomic_write_json(target, updated)
+        return updated
 
 
 def load_pending_restart_resume(srv: Any = None) -> dict[str, Any] | None:

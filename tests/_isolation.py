@@ -154,6 +154,7 @@ _SERVER_CACHE_RESETS = (
     "_invalidate_fleet_caches",
     "_invalidate_harness_usage_disk_index",
     "_reset_restart_drain_state",
+    "_reset_pulse_state",
 )
 
 
@@ -197,6 +198,10 @@ def install_test_sandbox() -> pathlib.Path:
         value = os.environ.get(key, "").strip()
         if not value or is_under_live_home_state(value):
             os.environ[key] = str(root / rel)
+
+    # Disable background Pulse auto-restart ticker in hermetic tests so test
+    # servers never unexpectedly self-restart during a run.
+    os.environ.setdefault("WOLFEDEN_DISABLE_PULSE", "1")
 
     # --- Redirect module-level constants -------------------------------------
     loaded: dict[str, object] = {}

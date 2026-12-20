@@ -77,6 +77,7 @@ import routes_static as _routes_static  # noqa: E402
 import restart_drain as _restart_drain  # noqa: E402
 import lan_hub as _lan_hub  # noqa: E402
 import quota_calibration as _quota_cal  # noqa: E402
+import pulse as _pulse  # noqa: E402
 ROOT = HERE.parent.parent
 PACKRUN_DIR = ROOT / "packages" / "packrun"
 RUNS_DIR = PACKRUN_DIR / "runs"
@@ -94,6 +95,21 @@ PENDING_RESTART_RESUME_PATH = _restart_drain.PENDING_RESTART_RESUME_PATH
 ALLOWED_SERVER_RESTART_MODES = _restart_drain.ALLOWED_SERVER_RESTART_MODES
 DEFAULT_SERVER_RESTART_MODE = _restart_drain.DEFAULT_SERVER_RESTART_MODE
 _reset_restart_drain_state = _restart_drain.reset_drain_state
+_PULSE_LOCK = threading.Lock()
+_PULSE_SERVICE = None
+
+
+def _reset_pulse_state():
+    """Stop and drop the singleton PulseController (used by hermetic test resets)."""
+    global _PULSE_SERVICE
+    with _PULSE_LOCK:
+        old = _PULSE_SERVICE
+        _PULSE_SERVICE = None
+    if old is not None:
+        try:
+            old.stop()
+        except Exception:
+            pass
 CLAUDE_CREDENTIALS_PATH = pathlib.Path.home() / ".claude" / ".credentials.json"
 DEFAULT_CWD_OVERRIDE = None
 UPDATE_SCRIPT = ROOT / "scripts" / "update.py"
@@ -3291,6 +3307,115 @@ def _get_pr_monitor():
         return _PR_MONITOR
 
 
+def _get_pulse_service():
+    """Return the process-wide PulseController singleton (lazily capturing boot_sha)."""
+    global _PULSE_SERVICE
+    with _PULSE_LOCK:
+        if _PULSE_SERVICE is None:
+            _PULSE_SERVICE = _pulse.PulseController(sys.modules[__name__])
+        return _PULSE_SERVICE
+
+
+def _get_pulse_status_for_banner():
+    """Best-effort Pulse status snapshot for concise agent prompt banners."""
+    if DEMO_MODE:
+        return None
+    try:
+        return _get_pulse_service().get_status(include_active_count=False)
+    except Exception:
+        return None
+
+
+def _wake_pulse_auto_resume_thread(entry, manifest):
+    """Non-blocking boot wake for a Lead Alpha / Den Lead listed in auto_resume_threads."""
+    tid = str((entry or {}).get("lead_thread_id") or "").strip()
+    if not tid:
+        return False
+    window = str((manifest or {}).get("pulse_window") or (manifest or {}).get("saved_at") or "recent")
+    drift = int((manifest or {}).get("drift_commits") or 0)
+    proj_name = str((entry or {}).get("project_name") or (entry or {}).get("project_slug") or "workspace")
+    msg = (
+        "[Pulse Auto-Resume | window: %s | drift: %d]\n"
+        "WolfeDen completed its scheduled Pulse checkpoint restart and is back online on the latest HEAD.\n"
+        "Project: %s. Resume any paused work, check `bd ready --json` / unread inbox, and continue cleanly."
+    ) % (window, drift, proj_name)
+    item = {
+        "child_id": "pulse:resume:%s" % window,
+        "parent_id": tid,
+        "turn_seq": 0,
+        "finished_at": "pulse_resume:%s" % window,
+        "message": msg,
+        "sender": "pulse_resume",
+        "status": "resumed",
+    }
+    return bool(_enqueue_parent_callback(tid, item, attempt_drain=True))
+
+
+def _trigger_pulse_server_restart(
+    *,
+    active_run_ids=None,
+    affected_project_ids=None,
+    reason="",
+    force=True,
+    extra_resume_fields=None,
+):
+    """Persist Pulse resume manifest and schedule the wp-17n graceful server restart."""
+    global _RESTART_IN_PROGRESS
+    if not _RESTART_LOCK.acquire(blocking=False):
+        return {"ok": False, "error": "server restart already in progress", "code": "restart_in_progress"}
+    prior_drain_state = _restart_drain.get_drain_state_copy()
+    wrote_resume = False
+    saved_rec = None
+    active_list = list(active_run_ids or [])
+    try:
+        saved_rec = _restart_drain.save_pending_restart_resume(
+            sys.modules[__name__],
+            active_run_ids=active_list,
+            extra_project_ids=affected_project_ids if isinstance(affected_project_ids, list) else None,
+            reason=str(reason or "Pulse checkpoint restart"),
+            force=bool(force),
+            extra_fields=extra_resume_fields if isinstance(extra_resume_fields, dict) else None,
+        )
+        wrote_resume = saved_rec is not None
+    except Exception:
+        pass
+    _restart_drain.reset_drain_state()
+    _restart_drain.prepare_restart_rollback(
+        prior_drain_state=prior_drain_state,
+        wrote_resume=wrote_resume,
+        previous_pid=os.getpid(),
+    )
+    try:
+        _SIDEBAR_SSE_HUB.publish("server_restarting", {
+            "pid": os.getpid(),
+            "active_runs_at_restart": active_list,
+            "force": bool(force),
+            "source": "pulse",
+        })
+    except Exception:
+        pass
+    try:
+        _schedule_server_restart(
+            drain_timeout_s=15.0,
+            active_run_ids=active_list,
+            force=bool(force),
+        )
+    except Exception as exc:
+        try:
+            _restart_drain.rollback_failed_restart(sys.modules[__name__])
+        except Exception:
+            pass
+        _RESTART_LOCK.release()
+        _RESTART_IN_PROGRESS = False
+        return {"ok": False, "error": "could not schedule pulse restart: %s" % exc}
+    return {
+        "ok": True,
+        "restarting": True,
+        "pid": os.getpid(),
+        "resume": saved_rec,
+    }
+
+
 _BG_TASKS_LOCK = threading.RLock()
 _BG_TASKS = None
 # Process identity for /api/health headers; main() refreshes both on every launch.
@@ -4368,6 +4493,7 @@ def _get_ui_config():
         "auto_update": bool(cfg.get("auto_update", False)),
         "update_status": dict(_UPDATE_STATUS),
         "server_restart_mode": _restart_drain.normalize_restart_mode(cfg.get("server_restart_mode")),
+        **_pulse.normalize_pulse_config(cfg),
         "pinned_ids": _clean_id_list(cfg.get("pinned_ids")),
         "archived_ids": _clean_archived_ids(cfg.get("archived_ids")),
         "prefs_version": _read_prefs_version(cfg),
@@ -17366,6 +17492,7 @@ def _execute_handoff(source, key, payload, *, sessions=None):
     prompt_body = summary
     if sg_now.get("effective_low_spend") and sg_now.get("maintenance_mode") and _MAINTENANCE_NOTICE not in prompt_body:
         prompt_body = _MAINTENANCE_NOTICE + "\n\n" + prompt_body
+    prompt_body = _pulse.inject_pulse_banner(prompt_body, _get_pulse_status_for_banner())
 
     cfg = _read_wolfeden_config()
     warm_on = bool(cfg.get("warm_sessions_enabled", DEFAULT_WARM_SESSIONS_ENABLED))
@@ -18126,6 +18253,12 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             rec = _restart_drain.load_pending_restart_resume(sys.modules[__name__])
             self._json(200, {"ok": True, "pending": rec is not None, "resume": rec})
             return
+        if path == "/api/pulse/status" and len(parts) == 3:
+            if DEMO_MODE:
+                self._json(200, _pulse.demo_pulse_status())
+                return
+            self._json(200, _get_pulse_service().get_status())
+            return
         if _routes_static.handle_static_get(self, path, parts, srv=sys.modules[__name__]):
             return
         if path == "/api/events" and len(parts) == 2:
@@ -18174,6 +18307,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     "auto_update": True,
                     "update_status": {"state": "up_to_date", "current_version": ver, "channel": "stable", "detail": "Up to date on v" + ver},
                     "server_restart_mode": DEFAULT_SERVER_RESTART_MODE,
+                    **_pulse.normalize_pulse_config({}),
                     "pinned_ids": ["claude:demo-wolfe-main"],
                     "archived_ids": [],
                     "prefs_version": 0,
@@ -19830,6 +19964,31 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         existed = _restart_drain.dismiss_pending_restart_resume(sys.modules[__name__])
         self._json(200, {"ok": True, "dismissed": True, "existed": existed})
 
+    def _post_pulse_trigger(self, payload):
+        """POST /api/pulse/trigger: manually enter Pulse lock_drain now."""
+        caller = self._authorize_restart_caller()
+        if caller is None:
+            return
+        force = payload.get("force", False)
+        if not isinstance(force, bool):
+            self._json(400, {"error": "force must be a boolean"})
+            return
+        reason = payload.get("reason", "")
+        if reason is not None and not isinstance(reason, str):
+            self._json(400, {"error": "reason must be a string"})
+            return
+        res = _get_pulse_service().trigger_now(force=force, reason=reason or "")
+        code = int(res.pop("status_code", 202 if res.get("triggered") else 200))
+        self._json(code, res)
+
+    def _post_pulse_skip(self, _payload):
+        """POST /api/pulse/skip: skip the upcoming Pulse release window."""
+        caller = self._authorize_restart_caller()
+        if caller is None:
+            return
+        res = _get_pulse_service().skip_next_window()
+        self._json(200, res)
+
     def do_POST(self):
         try:
             if not self._enforce_lan_hub_auth("POST"):
@@ -20894,6 +21053,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             "/api/server/restart/graceful",
             "/api/server/restart/cancel-drain",
             "/api/server/restart/resume/dismiss",
+            "/api/pulse/trigger",
+            "/api/pulse/skip",
         ):
             try:
                 content_len = int(self.headers.get("Content-Length") or 0)
@@ -20912,6 +21073,10 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self._post_server_restart_graceful(payload_r)
             elif path == "/api/server/restart/cancel-drain":
                 self._post_server_restart_cancel_drain(payload_r)
+            elif path == "/api/pulse/trigger":
+                self._post_pulse_trigger(payload_r)
+            elif path == "/api/pulse/skip":
+                self._post_pulse_skip(payload_r)
             else:
                 self._post_server_restart_resume_dismiss(payload_r)
             return
@@ -22964,6 +23129,15 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             except ValueError as exc:
                 self._json(400, {"error": str(exc)})
                 return
+        if any(k in payload for k in _pulse.PULSE_CONFIG_KEYS):
+            try:
+                updates.update(_pulse.validate_pulse_config_updates(
+                    payload,
+                    current_cfg=_read_wolfeden_config(),
+                ))
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)})
+                return
         if "default_cwd" in payload:
             dc = payload["default_cwd"]
             if not isinstance(dc, str) or not dc.strip():
@@ -23238,6 +23412,11 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 return
         if prefs_broadcast is not None:
             _SIDEBAR_SSE_HUB.publish("prefs", prefs_broadcast)
+        if any(k in updates for k in _pulse.PULSE_CONFIG_KEYS):
+            try:
+                _SIDEBAR_SSE_HUB.publish("pulse_tick", _get_pulse_service().get_status())
+            except Exception:
+                pass
         if ngrok_touched:
             new_cfg = _read_wolfeden_config()
             if new_cfg.get("ngrok_enabled"):
@@ -24371,6 +24550,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         msg_body = message
         if sg_now.get("effective_low_spend") and sg_now.get("maintenance_mode") and _MAINTENANCE_NOTICE not in msg_body:
             msg_body = _MAINTENANCE_NOTICE + "\n\n" + msg_body
+        msg_body = _pulse.inject_pulse_banner(msg_body, _get_pulse_status_for_banner())
 
         # Only a project's Lead Alpha (or Den Lead for #den) pays for the cross-project inbox hint.
         if target_pid:
@@ -25633,6 +25813,7 @@ def _execute_launch(payload, *, skip_alpha_upsert=False):
         )
     if sg_now.get("effective_low_spend") and sg_now.get("maintenance_mode") and _MAINTENANCE_NOTICE not in prompt_body:
         prompt_body = _MAINTENANCE_NOTICE + "\n\n" + prompt_body
+    prompt_body = _pulse.inject_pulse_banner(prompt_body, _get_pulse_status_for_banner())
     now = _iso(_utcnow())
     one_line = " ".join(prompt.split())
     if len(one_line) > 60:
@@ -25903,6 +26084,13 @@ def main(argv=None):
         _start_parent_wake_watcher_thread()
         _get_cron_scheduler().start()
         _get_pr_monitor().start()
+        _get_pulse_service()  # capture boot_sha once on startup
+        if not _pulse.is_pulse_disabled_by_env():
+            try:
+                _pulse.run_boot_auto_resume(sys.modules[__name__])
+            except Exception:
+                pass
+            _get_pulse_service().start()
     global _NGROK_PORT
     _NGROK_PORT = args.port
     init_cfg = _read_wolfeden_config()
@@ -25935,6 +26123,8 @@ def main(argv=None):
             _CRON_SCHEDULER.stop()
         if _PR_MONITOR is not None:
             _PR_MONITOR.stop()
+        if _PULSE_SERVICE is not None:
+            _PULSE_SERVICE.stop()
         _SIDEBAR_SSE_HUB.shutdown()
         _WARM_POOL.shutdown_all()
         if _BG_TASKS is not None:

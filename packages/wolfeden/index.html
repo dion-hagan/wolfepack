@@ -14238,6 +14238,217 @@ body.light .restart-resume-banner .resume-proj-chip {
   color: #065f46;
 }
 /* --- End Graceful Server Restart (wp-17n) --- */
+/* --- Pulse Release-Window Checkpoints Pill, Popover & Settings (wp-4y0.7) --- */
+.pulse-pill-wrap {
+  position: relative;
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+.pulse-pill-wrap + .cockpit-expand-btn {
+  margin-left: 4px;
+}
+.pulse-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
+}
+.pulse-pill:hover {
+  border-color: var(--accent);
+}
+.pulse-pill-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--emerald, #34d399);
+  flex-shrink: 0;
+}
+.pulse-pill.phase-wind_down {
+  border-color: rgba(245, 185, 66, 0.52);
+  background: rgba(245, 185, 66, 0.13);
+  color: #f6dba0;
+}
+.pulse-pill.phase-wind_down .pulse-pill-dot {
+  background: #f5b942;
+}
+.pulse-pill.phase-lock_drain,
+.pulse-pill.phase-restarting {
+  border-color: rgba(245, 130, 66, 0.62);
+  background: rgba(245, 130, 66, 0.18);
+  color: #ffd3b3;
+}
+.pulse-pill.phase-lock_drain .pulse-pill-dot,
+.pulse-pill.phase-restarting .pulse-pill-dot {
+  background: #f97316;
+  box-shadow: 0 0 0 3px rgba(249, 115, 22, 0.25);
+}
+.pulse-pill.phase-skipped,
+.pulse-pill.is-disabled {
+  color: var(--muted);
+}
+.pulse-pill.phase-skipped .pulse-pill-dot,
+.pulse-pill.is-disabled .pulse-pill-dot {
+  background: var(--dim);
+}
+.pulse-pill-drift {
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  background: rgba(245, 185, 66, 0.2);
+  color: #fde4a6;
+}
+.pulse-pill-drift.is-clean {
+  background: rgba(52, 211, 153, 0.14);
+  color: var(--emerald, #34d399);
+}
+.pulse-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 420;
+  width: 280px;
+  padding: 12px 13px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--panel, var(--surface));
+  color: var(--text);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.36);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 12px;
+}
+.pulse-popover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.pulse-popover-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+.pulse-popover-phase {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--muted);
+}
+.pulse-popover-grid {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 4px 10px;
+  font-size: 11.5px;
+}
+.pulse-popover-k {
+  color: var(--dim);
+}
+.pulse-popover-v {
+  color: var(--text);
+  text-align: right;
+  font-family: var(--mono);
+  font-size: 11px;
+}
+.pulse-popover-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 7px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+.pulse-popover-actions button {
+  font-size: 11.5px;
+  padding: 4px 10px;
+}
+.pulse-settings-grid {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 16px;
+  padding-left: 22px;
+}
+.pulse-settings-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--dim);
+}
+.pulse-settings-input {
+  width: 66px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 3px 7px;
+  font-size: 12px;
+  color: var(--text);
+}
+:root[data-theme="light"] .pulse-pill,
+body.theme-light .pulse-pill,
+body.light .pulse-pill {
+  background: #ffffff;
+  border-color: #d6d3d1;
+  color: #1c1917;
+}
+:root[data-theme="light"] .pulse-pill.phase-wind_down,
+body.theme-light .pulse-pill.phase-wind_down,
+body.light .pulse-pill.phase-wind_down {
+  background: #fef3c7;
+  border-color: #f59e0b;
+  color: #92400e;
+}
+:root[data-theme="light"] .pulse-pill.phase-lock_drain,
+:root[data-theme="light"] .pulse-pill.phase-restarting,
+body.theme-light .pulse-pill.phase-lock_drain,
+body.theme-light .pulse-pill.phase-restarting,
+body.light .pulse-pill.phase-lock_drain,
+body.light .pulse-pill.phase-restarting {
+  background: #ffedd5;
+  border-color: #ea580c;
+  color: #9a3412;
+}
+:root[data-theme="light"] .pulse-pill-drift,
+body.theme-light .pulse-pill-drift,
+body.light .pulse-pill-drift {
+  background: rgba(217, 119, 6, 0.16);
+  color: #92400e;
+}
+:root[data-theme="light"] .pulse-pill-drift.is-clean,
+body.theme-light .pulse-pill-drift.is-clean,
+body.light .pulse-pill-drift.is-clean {
+  background: rgba(5, 150, 105, 0.12);
+  color: #047857;
+}
+:root[data-theme="light"] .pulse-popover,
+body.theme-light .pulse-popover,
+body.light .pulse-popover {
+  background: #ffffff;
+  border-color: #d6d3d1;
+  color: #1c1917;
+  box-shadow: 0 12px 28px rgba(28, 25, 23, 0.14);
+}
+/* --- End Pulse Release-Window Checkpoints (wp-4y0.7) --- */
 /* --- End Right Side Workspace Panel (wp-uu3) --- */
 </style>
 </head>
@@ -14376,6 +14587,31 @@ body.light .restart-resume-banner .resume-proj-chip {
       <span class="cockpit-pill pr-ci" id="cockpitPrCiPill" title="PR / CI status">PR/CI: 0</span>
       <span class="cockpit-pill guard" id="cockpitGuardPill" title="Workload Guard status">Guard: OK</span>
       <button class="cockpit-pill beads-jump" id="cockpitOpenBeadsBtn" type="button" title="Open Beads DAG board">Beads DAG <span class="count-pill" id="cockpitReadyCountPill" style="display:none">0</span></button>
+      <div class="pulse-pill-wrap" id="pulsePillWrap">
+        <button class="pulse-pill phase-sprint" id="pulsePillBtn" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="pulsePopover" title="Pulse Release-Window Checkpoints">
+          <span class="pulse-pill-dot" aria-hidden="true"></span>
+          <span class="pulse-pill-label" id="pulsePillLabel">Pulse</span>
+          <span class="pulse-pill-drift is-clean" id="pulsePillDrift">clean</span>
+        </button>
+        <div class="pulse-popover" id="pulsePopover" role="dialog" aria-label="Pulse Release-Window Checkpoints" style="display:none">
+          <div class="pulse-popover-head">
+            <span class="pulse-popover-title">Pulse Checkpoint</span>
+            <span class="pulse-popover-phase" id="pulsePopoverPhase">sprint</span>
+          </div>
+          <div class="pulse-popover-grid">
+            <span class="pulse-popover-k">Next lock</span>
+            <span class="pulse-popover-v" id="pulsePopoverNextLock">&mdash;</span>
+            <span class="pulse-popover-k">Drift</span>
+            <span class="pulse-popover-v" id="pulsePopoverDrift">0 commits (clean)</span>
+            <span class="pulse-popover-k">Policy</span>
+            <span class="pulse-popover-v" id="pulsePopoverPolicy">30m &middot; 5m wind-down &middot; 180s grace</span>
+          </div>
+          <div class="pulse-popover-actions">
+            <button class="btn-ghost" id="pulseSkipBtn" type="button">Skip Next</button>
+            <button class="btn-send" id="pulseTriggerBtn" type="button">Trigger Now</button>
+          </div>
+        </div>
+      </div>
       <button class="cockpit-expand-btn" id="cockpitExpandBtn" type="button" aria-expanded="false" title="Expand pack health details">&#9662;</button>
     </div>
     <div class="cockpit-bd-banner" id="cockpitBdBanner" role="status" style="display:none">
@@ -15656,6 +15892,30 @@ body.light .restart-resume-banner .resume-proj-chip {
               </select>
             </div>
             <div style="font-size:11.5px;color:var(--muted)">Controls what clicking the header Restart button does. Graceful mode pauses new cron ticks and Pup launches while active agents wrap up.</div>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:7px;padding-top:6px;border-top:1px solid var(--border)" id="pulseSettingsGroup">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+              <label style="display:inline-flex;align-items:center;gap:7px;cursor:pointer;font-size:12.5px;color:var(--text)">
+                <input type="checkbox" id="pulseEnabledToggle" style="accent-color:var(--emerald);cursor:pointer" checked>
+                <span>Pulse release-window checkpoints (clock-aligned drain &amp; auto-restart)</span>
+              </label>
+              <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:12px;color:var(--muted)">
+                <input type="checkbox" id="pulseSkipCleanToggle" style="accent-color:var(--emerald);cursor:pointer" checked>
+                <span>Skip if clean (0 drift)</span>
+              </label>
+            </div>
+            <div class="pulse-settings-grid">
+              <label class="pulse-settings-field mono" for="pulseIntervalInput">Interval (min):
+                <input id="pulseIntervalInput" class="pulse-settings-input" type="number" min="10" max="60" step="5" value="30">
+              </label>
+              <label class="pulse-settings-field mono" for="pulseWindDownInput">Wind-down (min):
+                <input id="pulseWindDownInput" class="pulse-settings-input" type="number" min="1" max="15" step="1" value="5">
+              </label>
+              <label class="pulse-settings-field mono" for="pulseGraceInput">Soft grace (sec):
+                <input id="pulseGraceInput" class="pulse-settings-input" type="number" min="30" max="600" step="30" value="180">
+              </label>
+            </div>
+            <div style="font-size:11.5px;color:var(--muted);padding-left:22px">Aligns release windows to the clock (e.g. :00/:30), warns agents during wind-down, drains gracefully at lock, and auto-resumes Lead Alphas on boot.</div>
           </div>
         </div>
 
@@ -17498,6 +17758,22 @@ body.light .restart-resume-banner .resume-proj-chip {
     serverDrainingBanner: document.getElementById("serverDrainingBanner"),
     serverResumeBanner: document.getElementById("serverResumeBanner"),
     serverRestartModeSelect: document.getElementById("serverRestartModeSelect"),
+    pulsePillWrap: document.getElementById("pulsePillWrap"),
+    pulsePillBtn: document.getElementById("pulsePillBtn"),
+    pulsePillLabel: document.getElementById("pulsePillLabel"),
+    pulsePillDrift: document.getElementById("pulsePillDrift"),
+    pulsePopover: document.getElementById("pulsePopover"),
+    pulsePopoverPhase: document.getElementById("pulsePopoverPhase"),
+    pulsePopoverNextLock: document.getElementById("pulsePopoverNextLock"),
+    pulsePopoverDrift: document.getElementById("pulsePopoverDrift"),
+    pulsePopoverPolicy: document.getElementById("pulsePopoverPolicy"),
+    pulseSkipBtn: document.getElementById("pulseSkipBtn"),
+    pulseTriggerBtn: document.getElementById("pulseTriggerBtn"),
+    pulseEnabledToggle: document.getElementById("pulseEnabledToggle"),
+    pulseSkipCleanToggle: document.getElementById("pulseSkipCleanToggle"),
+    pulseIntervalInput: document.getElementById("pulseIntervalInput"),
+    pulseWindDownInput: document.getElementById("pulseWindDownInput"),
+    pulseGraceInput: document.getElementById("pulseGraceInput"),
     restartModal: document.getElementById("restartModal"),
     restartActiveRunsList: document.getElementById("restartActiveRunsList"),
     cancelRestartModal: document.getElementById("cancelRestartModal"),
@@ -31286,6 +31562,26 @@ body.light .restart-resume-banner .resume-proj-chip {
     if (el.serverRestartModeSelect && document.activeElement !== el.serverRestartModeSelect) {
       el.serverRestartModeSelect.value = state.serverRestartMode;
     }
+    if (typeof data.pulse_enabled === "boolean") {
+      state.pulseConfig = {
+        pulse_enabled: Boolean(data.pulse_enabled),
+        pulse_interval_min: Number(data.pulse_interval_min || 30),
+        pulse_wind_down_min: Number(data.pulse_wind_down_min || 5),
+        pulse_grace_sec: Number(data.pulse_grace_sec || 180),
+        pulse_skip_if_clean: Boolean(data.pulse_skip_if_clean !== false),
+      };
+      if (el.pulseEnabledToggle) el.pulseEnabledToggle.checked = state.pulseConfig.pulse_enabled;
+      if (el.pulseSkipCleanToggle) el.pulseSkipCleanToggle.checked = state.pulseConfig.pulse_skip_if_clean;
+      if (el.pulseIntervalInput && document.activeElement !== el.pulseIntervalInput) {
+        el.pulseIntervalInput.value = String(state.pulseConfig.pulse_interval_min);
+      }
+      if (el.pulseWindDownInput && document.activeElement !== el.pulseWindDownInput) {
+        el.pulseWindDownInput.value = String(state.pulseConfig.pulse_wind_down_min);
+      }
+      if (el.pulseGraceInput && document.activeElement !== el.pulseGraceInput) {
+        el.pulseGraceInput.value = String(state.pulseConfig.pulse_grace_sec);
+      }
+    }
     state.ngrokEnabled = Boolean(data.ngrok_enabled);
     state.ngrokDomain = data.ngrok_domain || "";
     state.ngrokOAuthProvider = data.ngrok_oauth_provider != null ? data.ngrok_oauth_provider : "google";
@@ -31841,6 +32137,182 @@ body.light .restart-resume-banner .resume-proj-chip {
     closeRestartChoiceModal: closeRestartChoiceModal,
   };
 
+  /* --- Pulse Release-Window Checkpoints UI Helpers (wp-4y0.7) --- */
+  function formatPulseLocalTime(isoStr) {
+    if (!isoStr) return "";
+    try {
+      const d = new Date(isoStr);
+      if (isNaN(d.getTime())) return String(isoStr);
+      return new Intl.DateTimeFormat(undefined, {
+        hour: "numeric",
+        minute: "2-digit",
+        timeZoneName: "short",
+      }).format(d);
+    } catch (_) {
+      return String(isoStr);
+    }
+  }
+
+  function renderPulsePill(pulseData) {
+    if (!pulseData || typeof pulseData !== "object") return;
+    state.pulseStatus = Object.assign({}, pulseData);
+    const btn = el.pulsePillBtn;
+    const lbl = el.pulsePillLabel;
+    const driftEl = el.pulsePillDrift;
+    if (!btn || !lbl || !driftEl) return;
+
+    const enabled = Boolean(pulseData.enabled !== false);
+    const phase = String(pulseData.phase || "sprint");
+    const drift = Math.max(0, Number(pulseData.drift_commits || 0) || 0);
+    const sec = Math.max(0, Number(pulseData.seconds_to_lock || 0) || 0);
+    const mins = sec > 0 ? Math.max(1, Math.ceil(sec / 60)) : 0;
+    const localLock = formatPulseLocalTime(pulseData.next_lock_at);
+
+    btn.classList.remove("phase-sprint", "phase-wind_down", "phase-lock_drain", "phase-restarting", "phase-skipped", "is-disabled");
+    if (!enabled) {
+      btn.classList.add("is-disabled");
+      lbl.textContent = "Pulse Off";
+    } else if (phase === "lock_drain") {
+      btn.classList.add("phase-lock_drain");
+      lbl.textContent = "Draining\u2026";
+    } else if (phase === "restarting") {
+      btn.classList.add("phase-restarting");
+      lbl.textContent = "Restarting\u2026";
+    } else if (phase === "wind_down") {
+      btn.classList.add("phase-wind_down");
+      lbl.textContent = "Wind-down " + mins + "m";
+    } else if (phase === "skipped") {
+      btn.classList.add("phase-skipped");
+      lbl.textContent = "Pulse " + mins + "m (skip)";
+    } else {
+      btn.classList.add("phase-sprint");
+      lbl.textContent = "Pulse " + mins + "m";
+    }
+
+    const driftText = drift === 0 ? "clean" : (drift === 1 ? "1 commit" : (drift + " commits"));
+    driftEl.textContent = driftText;
+    driftEl.classList.toggle("is-clean", drift === 0);
+
+    btn.title = "Pulse checkpoint (" + phase + ") \u2022 Next lock: " + (localLock || "n/a") + " \u2022 Drift: " + driftText;
+
+    if (el.pulsePopoverPhase) el.pulsePopoverPhase.textContent = enabled ? phase.replace("_", " ") : "disabled";
+    if (el.pulsePopoverNextLock) {
+      el.pulsePopoverNextLock.textContent = localLock ? (localLock + " (" + mins + "m)") : "\u2014";
+    }
+    if (el.pulsePopoverDrift) {
+      el.pulsePopoverDrift.textContent = drift === 0 ? "0 commits (clean)" : (driftText + " since boot");
+    }
+    if (el.pulsePopoverPolicy) {
+      const iv = Number(pulseData.interval_min || 30);
+      const wd = Number(pulseData.wind_down_min || 5);
+      const gr = Number(pulseData.grace_sec || 180);
+      const sc = pulseData.skip_if_clean !== false ? "skip-clean" : "always";
+      el.pulsePopoverPolicy.textContent = iv + "m \u00b7 " + wd + "m warn \u00b7 " + gr + "s grace \u00b7 " + sc;
+    }
+    if (el.pulseSkipBtn) {
+      el.pulseSkipBtn.disabled = !enabled || phase === "lock_drain" || phase === "restarting";
+      el.pulseSkipBtn.textContent = pulseData.skipped_window_at ? "Skipped" : "Skip Next";
+    }
+    if (el.pulseTriggerBtn) {
+      el.pulseTriggerBtn.disabled = phase === "lock_drain" || phase === "restarting";
+    }
+  }
+
+  function closePulsePopover() {
+    if (el.pulsePopover) el.pulsePopover.style.display = "none";
+    if (el.pulsePillBtn) el.pulsePillBtn.setAttribute("aria-expanded", "false");
+  }
+
+  function togglePulsePopover() {
+    if (!el.pulsePopover || !el.pulsePillBtn) return;
+    const isOpen = el.pulsePopover.style.display !== "none";
+    if (isOpen) {
+      closePulsePopover();
+    } else {
+      el.pulsePopover.style.display = "flex";
+      el.pulsePillBtn.setAttribute("aria-expanded", "true");
+      fetchPulseStatus();
+    }
+  }
+
+  async function fetchPulseStatus() {
+    try {
+      const res = await fetch("/api/pulse/status", { cache: "no-store" });
+      if (!res.ok) return null;
+      const data = await res.json();
+      renderPulsePill(data);
+      return data;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  async function skipNextPulseWindow() {
+    if (el.pulseSkipBtn) el.pulseSkipBtn.disabled = true;
+    try {
+      const res = await fetch("/api/pulse/skip", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+      if (res.ok) {
+        const data = await res.json();
+        renderPulsePill(data);
+      }
+    } catch (_) {
+    } finally {
+      if (el.pulseSkipBtn) el.pulseSkipBtn.disabled = false;
+    }
+  }
+
+  async function triggerPulseNow() {
+    if (el.pulseTriggerBtn) el.pulseTriggerBtn.disabled = true;
+    try {
+      const st = state.pulseStatus || {};
+      const force = !(Number(st.drift_commits || 0) > 0);
+      const res = await fetch("/api/pulse/trigger", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ force: force }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        renderPulsePill(data);
+        if (data && data.drain) renderServerDrainingBanner(data.drain);
+        closePulsePopover();
+      }
+    } catch (_) {
+    } finally {
+      if (el.pulseTriggerBtn) el.pulseTriggerBtn.disabled = false;
+    }
+  }
+
+  async function savePulseConfigPatch(patch) {
+    try {
+      const res = await fetch("/api/config", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(patch),
+      });
+      if (res.ok) {
+        const cfg = await res.json();
+        applyConfigPayload(cfg);
+        fetchPulseStatus();
+      }
+    } catch (_) {}
+  }
+
+  window._wolfedenPulseHelpers = {
+    formatPulseLocalTime: formatPulseLocalTime,
+    renderPulsePill: renderPulsePill,
+    togglePulsePopover: togglePulsePopover,
+    closePulsePopover: closePulsePopover,
+    fetchPulseStatus: fetchPulseStatus,
+    skipNextPulseWindow: skipNextPulseWindow,
+    triggerPulseNow: triggerPulseNow,
+  };
+  /* --- End Pulse Release-Window Checkpoints UI Helpers (wp-4y0.7) --- */
+
   function closeRestartModal() {
     if (el.restartModal) el.restartModal.classList.remove("open");
   }
@@ -31926,6 +32398,7 @@ body.light .restart-resume-banner .resume-proj-chip {
       .then(function () {
         if (state.drawerOpen && state.drawerTab === "terminal") renderDrawerTerminalLiveList();
         if (window._fetchCockpitHealth) window._fetchCockpitHealth();
+        fetchPulseStatus();
       })
       .catch(function () {});
   }
@@ -39605,6 +40078,60 @@ body.light .restart-resume-banner .resume-proj-chip {
       saveServerRestartMode(el.serverRestartModeSelect.value);
     });
   }
+  if (el.pulsePillBtn) {
+    el.pulsePillBtn.addEventListener("click", function (ev) {
+      ev.stopPropagation();
+      togglePulsePopover();
+    });
+  }
+  if (el.pulseSkipBtn) {
+    el.pulseSkipBtn.addEventListener("click", function () { skipNextPulseWindow(); });
+  }
+  if (el.pulseTriggerBtn) {
+    el.pulseTriggerBtn.addEventListener("click", function () { triggerPulseNow(); });
+  }
+  document.addEventListener("click", function (ev) {
+    if (el.pulsePopover && el.pulsePopover.style.display !== "none" && el.pulsePillWrap && !el.pulsePillWrap.contains(ev.target)) {
+      closePulsePopover();
+    }
+  });
+  document.addEventListener("keydown", function (ev) {
+    if (ev.key === "Escape" && el.pulsePopover && el.pulsePopover.style.display !== "none") {
+      closePulsePopover();
+    }
+  });
+  if (el.pulseEnabledToggle) {
+    el.pulseEnabledToggle.addEventListener("change", function () {
+      savePulseConfigPatch({ pulse_enabled: Boolean(el.pulseEnabledToggle.checked) });
+    });
+  }
+  if (el.pulseSkipCleanToggle) {
+    el.pulseSkipCleanToggle.addEventListener("change", function () {
+      savePulseConfigPatch({ pulse_skip_if_clean: Boolean(el.pulseSkipCleanToggle.checked) });
+    });
+  }
+  if (el.pulseIntervalInput) {
+    el.pulseIntervalInput.addEventListener("change", function () {
+      const iv = Math.max(10, Math.min(60, parseInt(el.pulseIntervalInput.value, 10) || 30));
+      const curWd = Math.max(1, Math.min(15, parseInt((el.pulseWindDownInput && el.pulseWindDownInput.value) || "5", 10) || 5));
+      const patch = { pulse_interval_min: iv };
+      if (curWd >= iv) patch.pulse_wind_down_min = Math.max(1, iv - 1);
+      savePulseConfigPatch(patch);
+    });
+  }
+  if (el.pulseWindDownInput) {
+    el.pulseWindDownInput.addEventListener("change", function () {
+      const iv = Math.max(10, Math.min(60, parseInt((el.pulseIntervalInput && el.pulseIntervalInput.value) || "30", 10) || 30));
+      const wd = Math.max(1, Math.min(Math.min(15, iv - 1), parseInt(el.pulseWindDownInput.value, 10) || 5));
+      savePulseConfigPatch({ pulse_wind_down_min: wd });
+    });
+  }
+  if (el.pulseGraceInput) {
+    el.pulseGraceInput.addEventListener("change", function () {
+      const gr = Math.max(30, Math.min(600, parseInt(el.pulseGraceInput.value, 10) || 180));
+      savePulseConfigPatch({ pulse_grace_sec: gr });
+    });
+  }
   if (el.cancelRestartChoiceModal) {
     el.cancelRestartChoiceModal.addEventListener("click", function () { closeRestartChoiceModal(); });
   }
@@ -41759,6 +42286,18 @@ body.light .restart-resume-banner .resume-proj-chip {
       try {
         const data = JSON.parse(ev.data || "{}");
         renderServerDrainingBanner(data);
+      } catch (_) {}
+    });
+    src.addEventListener("pulse_tick", function (ev) {
+      try {
+        const data = JSON.parse(ev.data || "{}");
+        renderPulsePill(data);
+      } catch (_) {}
+    });
+    src.addEventListener("pulse_phase", function (ev) {
+      try {
+        const data = JSON.parse(ev.data || "{}");
+        renderPulsePill(data);
       } catch (_) {}
     });
     src.addEventListener("server_restarting", function (ev) {
@@ -48615,6 +49154,7 @@ body.light .restart-resume-banner .resume-proj-chip {
     fetchTasks();
     fetchRestartStatus();
     fetchRestartResume();
+    fetchPulseStatus();
   }, 200);
   fetchConfig().then(function () {
     fetchSessions();
@@ -48635,6 +49175,7 @@ body.light .restart-resume-banner .resume-proj-chip {
         if (state.view === "tasks") fetchTasks();
         if (state.view === "projects") fetchProjects();
         if (window._fetchCockpitHealth) window._fetchCockpitHealth();
+        fetchPulseStatus();
         if (state.view === "tasks" && window._fetchBeadsList) window._fetchBeadsList();
         if (state.view === "tasks" && window._fetchBeadsFleetStrip) window._fetchBeadsFleetStrip();
       }

@@ -496,6 +496,12 @@ class CronScheduler:
         minute_key: str = "",
     ) -> dict[str, Any]:
         """Run a schedule synchronously (zero-token check first, then action if triggered)."""
+        if not manual and self.is_draining is not None:
+            try:
+                if self.is_draining():
+                    return {"ok": False, "status": "paused_draining", "schedule_id": _safe_id(schedule_id)}
+            except Exception:
+                pass
         sid = _safe_id(schedule_id)
         with self._lock:
             if sid in self._in_flight:

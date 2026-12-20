@@ -1,0 +1,1088 @@
+#!/usr/bin/env python3
+"""Pulse Release-Window Checkpoints — clock-aligned drain locks & auto-restart.
+
+Extracted stdlib-only core module for WolfeDen (wp-4y0.7) providing:
+- Validated Pulse configuration keys persisted via ``/api/config``:
+  ``pulse_enabled``, ``pulse_interval_min``, ``pulse_wind_down_min``,
+  ``pulse_grace_sec``, ``pulse_skip_if_clean``
+- Clock-aligned release window math (e.g. ``:00`` / ``:30`` when
+  ``60 % interval_min == 0``) with strictly UTC ISO-8601 (``Z``) timestamps
+- Cached Git drift detection (``git rev-list --count <boot_sha>..HEAD``)
+- Pulse phase state machine:
+  ``sprint`` -> ``wind_down`` -> ``lock_drain`` -> ``restarting`` (and ``skipped``)
+- Integration with ``restart_drain`` (wp-17n): enters graceful drain at the lock
+  boundary, waits for active runs to reach 0 or soft grace (``pulse_grace_sec``)
+  to elapse, writes active Lead Alpha auto-resume manifest into
+  ``pending-restart-resume.json``, and triggers the server restart hook
+- Idempotent single-fire boot auto-resume hook
+- Concise 1-line ``format_pulse_banner(status)`` context banner for agents
+
+Safety rails:
+- Background auto-tick / auto-restart is disabled when ``WOLFEDEN_DISABLE_PULSE``
+  is truthy (set automatically in ``tests/_isolation.py``).
+- All timestamps are strictly ISO-8601 UTC (``Z``); UI formats in browser local TZ.
+"""
+from __future__ import annotations
+
+import copy
+import datetime
+import os
+import pathlib
+import subprocess
+import threading
+import time
+from typing import Any, Callable
+
+import restart_drain as _restart_drain
+
+DEFAULT_PULSE_ENABLED = True
+DEFAULT_PULSE_INTERVAL_MIN = 30
+MIN_PULSE_INTERVAL_MIN = 10
+MAX_PULSE_INTERVAL_MIN = 60
+
+DEFAULT_PULSE_WIND_DOWN_MIN = 5
+MIN_PULSE_WIND_DOWN_MIN = 1
+MAX_PULSE_WIND_DOWN_MIN = 15
+
+DEFAULT_PULSE_GRACE_SEC = 180
+MIN_PULSE_GRACE_SEC = 30
+MAX_PULSE_GRACE_SEC = 600
+
+DEFAULT_PULSE_SKIP_IF_CLEAN = True
+
+ALLOWED_PULSE_PHASES = ("sprint", "wind_down", "lock_drain", "restarting", "skipped")
+PULSE_CONFIG_KEYS = (
+    "pulse_enabled",
+    "pulse_interval_min",
+    "pulse_wind_down_min",
+    "pulse_grace_sec",
+    "pulse_skip_if_clean",
+)
+
+DEFAULT_DRIFT_CACHE_TTL_S = 15.0
+DEFAULT_PULSE_TICK_INTERVAL_S = 5.0
+DEFAULT_SSE_TICK_INTERVAL_S = 30.0
+
+
+def utc_now() -> datetime.datetime:
+    """Return timezone-aware current UTC datetime."""
+    return datetime.datetime.now(datetime.timezone.utc)
+
+
+def to_utc_iso(dt: datetime.datetime | None) -> str | None:
+    """Format a datetime strictly as ISO-8601 UTC with trailing ``Z``."""
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=datetime.timezone.utc)
+    else:
+        dt = dt.astimezone(datetime.timezone.utc)
+    return dt.isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def parse_utc_iso(raw: str | None) -> datetime.datetime | None:
+    """Parse an ISO-8601 UTC string into a timezone-aware UTC datetime."""
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    s = raw.strip()
+    if s.endswith("Z"):
+        s = s[:-1] + "+00:00"
+    try:
+        dt = datetime.datetime.fromisoformat(s)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=datetime.timezone.utc)
+    return dt.astimezone(datetime.timezone.utc)
+
+
+def is_pulse_disabled_by_env() -> bool:
+    """True when ``WOLFEDEN_DISABLE_PULSE`` disables background auto-restart ticks."""
+    raw = str(os.environ.get("WOLFEDEN_DISABLE_PULSE") or "").strip().lower()
+    return raw in ("1", "true", "yes", "on")
+
+
+def _clamp_int(val: Any, default: int, lo: int, hi: int) -> int:
+    if isinstance(val, bool):
+        return default
+    try:
+        n = int(val)
+    except (TypeError, ValueError):
+        return default
+    return max(lo, min(hi, n))
+
+
+def normalize_pulse_config(cfg: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Return normalized, bounded Pulse configuration values from raw config dict."""
+    raw = cfg if isinstance(cfg, dict) else {}
+    enabled_raw = raw.get("pulse_enabled", DEFAULT_PULSE_ENABLED)
+    enabled = bool(enabled_raw) if isinstance(enabled_raw, bool) else DEFAULT_PULSE_ENABLED
+
+    interval = _clamp_int(
+        raw.get("pulse_interval_min", DEFAULT_PULSE_INTERVAL_MIN),
+        DEFAULT_PULSE_INTERVAL_MIN,
+        MIN_PULSE_INTERVAL_MIN,
+        MAX_PULSE_INTERVAL_MIN,
+    )
+    wind_down = _clamp_int(
+        raw.get("pulse_wind_down_min", DEFAULT_PULSE_WIND_DOWN_MIN),
+        DEFAULT_PULSE_WIND_DOWN_MIN,
+        MIN_PULSE_WIND_DOWN_MIN,
+        MAX_PULSE_WIND_DOWN_MIN,
+    )
+    if wind_down >= interval:
+        wind_down = max(MIN_PULSE_WIND_DOWN_MIN, interval - 1)
+
+    grace = _clamp_int(
+        raw.get("pulse_grace_sec", DEFAULT_PULSE_GRACE_SEC),
+        DEFAULT_PULSE_GRACE_SEC,
+        MIN_PULSE_GRACE_SEC,
+        MAX_PULSE_GRACE_SEC,
+    )
+    skip_raw = raw.get("pulse_skip_if_clean", DEFAULT_PULSE_SKIP_IF_CLEAN)
+    skip_clean = bool(skip_raw) if isinstance(skip_raw, bool) else DEFAULT_PULSE_SKIP_IF_CLEAN
+
+    return {
+        "pulse_enabled": enabled,
+        "pulse_interval_min": interval,
+        "pulse_wind_down_min": wind_down,
+        "pulse_grace_sec": grace,
+        "pulse_skip_if_clean": skip_clean,
+    }
+
+
+def validate_pulse_config_updates(
+    payload: dict[str, Any],
+    *,
+    current_cfg: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Strictly validate any ``pulse_*`` keys in a ``/api/config`` write payload.
+
+    Raises ``ValueError`` if any value has an invalid type, falls outside its
+    allowed bounds, or violates ``pulse_wind_down_min < pulse_interval_min``.
+    """
+    updates: dict[str, Any] = {}
+    cur = normalize_pulse_config(current_cfg)
+
+    if "pulse_enabled" in payload:
+        val = payload["pulse_enabled"]
+        if not isinstance(val, bool):
+            raise ValueError("pulse_enabled must be a boolean")
+        updates["pulse_enabled"] = val
+
+    if "pulse_interval_min" in payload:
+        val = payload["pulse_interval_min"]
+        if isinstance(val, bool) or not isinstance(val, int):
+            raise ValueError("pulse_interval_min must be an integer between 10 and 60")
+        if not (MIN_PULSE_INTERVAL_MIN <= val <= MAX_PULSE_INTERVAL_MIN):
+            raise ValueError("pulse_interval_min must be between 10 and 60")
+        updates["pulse_interval_min"] = val
+
+    if "pulse_wind_down_min" in payload:
+        val = payload["pulse_wind_down_min"]
+        if isinstance(val, bool) or not isinstance(val, int):
+            raise ValueError("pulse_wind_down_min must be an integer between 1 and 15")
+        if not (MIN_PULSE_WIND_DOWN_MIN <= val <= MAX_PULSE_WIND_DOWN_MIN):
+            raise ValueError("pulse_wind_down_min must be between 1 and 15")
+        updates["pulse_wind_down_min"] = val
+
+    if "pulse_grace_sec" in payload:
+        val = payload["pulse_grace_sec"]
+        if isinstance(val, bool) or not isinstance(val, int):
+            raise ValueError("pulse_grace_sec must be an integer between 30 and 600")
+        if not (MIN_PULSE_GRACE_SEC <= val <= MAX_PULSE_GRACE_SEC):
+            raise ValueError("pulse_grace_sec must be between 30 and 600")
+        updates["pulse_grace_sec"] = val
+
+    if "pulse_skip_if_clean" in payload:
+        val = payload["pulse_skip_if_clean"]
+        if not isinstance(val, bool):
+            raise ValueError("pulse_skip_if_clean must be a boolean")
+        updates["pulse_skip_if_clean"] = val
+
+    eff_interval = updates.get("pulse_interval_min", cur["pulse_interval_min"])
+    eff_wind_down = updates.get("pulse_wind_down_min", cur["pulse_wind_down_min"])
+    if eff_wind_down >= eff_interval:
+        raise ValueError(
+            "pulse_wind_down_min (%d) must be less than pulse_interval_min (%d)"
+            % (eff_wind_down, eff_interval)
+        )
+    return updates
+
+
+def compute_window_bounds(
+    now: datetime.datetime,
+    interval_min: int,
+) -> tuple[datetime.datetime, datetime.datetime, int]:
+    """Compute ``(prev_lock_dt, next_lock_dt, seconds_to_lock)`` in UTC.
+
+    When ``60 % interval_min == 0`` (e.g. 30 -> ``:00``/``:30``, 15 -> ``:00/:15/:30/:45``,
+    10/12/20/60), boundaries align cleanly to UTC hour subdivisions. For other
+    intervals (e.g. 25, 45), epoch-aligned boundaries remain strictly periodic
+    and monotonic across midnight without drift or discontinuity.
+    """
+    if now.tzinfo is None:
+        dt = now.replace(tzinfo=datetime.timezone.utc)
+    else:
+        dt = now.astimezone(datetime.timezone.utc)
+
+    interval = max(MIN_PULSE_INTERVAL_MIN, min(MAX_PULSE_INTERVAL_MIN, int(interval_min)))
+    period_sec = interval * 60
+    ts = int(dt.timestamp())
+    prev_ts = (ts // period_sec) * period_sec
+    next_ts = prev_ts + period_sec
+    prev_dt = datetime.datetime.fromtimestamp(prev_ts, tz=datetime.timezone.utc)
+    next_dt = datetime.datetime.fromtimestamp(next_ts, tz=datetime.timezone.utc)
+    seconds_to_lock = max(0, int(round((next_dt - dt).total_seconds())))
+    return prev_dt, next_dt, seconds_to_lock
+
+
+def detect_git_head(repo_dir: pathlib.Path | str) -> str | None:
+    """Return current ``HEAD`` commit SHA for ``repo_dir``, or ``None`` if unavailable."""
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(repo_dir), "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=3.0,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    sha = (proc.stdout or "").strip()
+    return sha or None
+
+
+def count_git_drift(repo_dir: pathlib.Path | str, boot_sha: str | None) -> int:
+    """Return number of commits in ``<boot_sha>..HEAD`` (0 if clean or unavailable)."""
+    sha = str(boot_sha or "").strip()
+    if not sha:
+        return 0
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(repo_dir), "rev-list", "--count", f"{sha}..HEAD"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=3.0,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return 0
+    if proc.returncode != 0:
+        return 0
+    try:
+        return max(0, int((proc.stdout or "").strip()))
+    except ValueError:
+        return 0
+
+
+def format_pulse_banner(status: dict[str, Any] | None) -> str:
+    """Format a concise 1-line Pulse context banner for agent prompts.
+
+    Returns ``""`` when Pulse is disabled or when clean in ``sprint`` phase
+    (zero extra tokens when nothing has drifted).
+    """
+    if not isinstance(status, dict):
+        return ""
+    if not status.get("enabled", True):
+        return ""
+    phase = str(status.get("phase") or "sprint").strip().lower()
+    drift = max(0, int(status.get("drift_commits") or 0))
+    sec = max(0, int(status.get("seconds_to_lock") or 0))
+    grace = max(0, int(status.get("grace_sec") or DEFAULT_PULSE_GRACE_SEC))
+
+    if phase == "sprint" and drift == 0:
+        return ""
+
+    mins = max(1, (sec + 59) // 60) if sec > 0 else 0
+    drift_str = "1 commit" if drift == 1 else ("%d commits" % drift)
+
+    if phase == "lock_drain":
+        return (
+            "[Pulse: LOCK DRAIN | drift: %s | phase: lock_drain — "
+            "finish current turn cleanly; soft grace %ds]"
+        ) % (drift_str, grace)
+    if phase == "restarting":
+        return (
+            "[Pulse: RESTARTING | drift: %s | phase: restarting — "
+            "server checkpoint restart in progress]"
+        ) % drift_str
+    if phase == "wind_down":
+        return (
+            "[Pulse: %dm to lock | drift: %s | phase: wind_down — "
+            "wrap/commit WIP and hold new Pup spawns]"
+        ) % (mins, drift_str)
+    if phase == "skipped":
+        return (
+            "[Pulse: %dm to lock | drift: %s | phase: skipped — "
+            "upcoming release window skipped]"
+        ) % (mins, drift_str)
+    return "[Pulse: %dm to lock | drift: %s | phase: sprint]" % (mins, drift_str)
+
+
+def inject_pulse_banner(prompt_text: str, status: dict[str, Any] | None) -> str:
+    """Prepend the Pulse context banner to ``prompt_text`` when warranted (idempotent)."""
+    if not isinstance(prompt_text, str):
+        return prompt_text
+    if "[Pulse:" in prompt_text:
+        return prompt_text
+    banner = format_pulse_banner(status)
+    if not banner:
+        return prompt_text
+    return banner + "\n\n" + prompt_text
+
+
+def collect_auto_resume_threads(
+    srv: Any,
+    affected_projects: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """Collect active Project Lead Alpha (and Den Lead) targets for post-restart auto-resume."""
+    out: list[dict[str, Any]] = []
+    seen_tids: set[str] = set()
+
+    try:
+        st = srv._projects.load_projects_state() or {}
+    except Exception:
+        st = {}
+    projects_by_id: dict[str, dict[str, Any]] = {}
+    for p in st.get("projects") or []:
+        if isinstance(p, dict) and p.get("id"):
+            projects_by_id[str(p["id"])] = p
+
+    for item in affected_projects or []:
+        if not isinstance(item, dict):
+            continue
+        pid = str(item.get("id") or "").strip()
+        if not pid:
+            continue
+        proj = projects_by_id.get(pid) or {}
+        lead_tid = str(proj.get("lead_thread_id") or "").strip()
+        if not lead_tid or lead_tid in seen_tids:
+            continue
+        seen_tids.add(lead_tid)
+        out.append({
+            "project_id": pid,
+            "project_slug": str(proj.get("slug") or item.get("slug") or ""),
+            "project_name": str(proj.get("name") or item.get("name") or pid),
+            "lead_thread_id": lead_tid,
+            "lead_alpha_handle": str(proj.get("lead_alpha_handle") or ""),
+            "active_run_ids": list(item.get("active_run_ids") or []),
+            "role": "alpha",
+        })
+
+    # Also include live Den Lead seat when configured so portfolio coordination resumes.
+    try:
+        dl = srv._projects.load_den_lead() or {}
+    except Exception:
+        dl = {}
+    dl_tid = str(dl.get("thread_id") or "").strip()
+    if dl_tid and dl_tid not in seen_tids:
+        seen_tids.add(dl_tid)
+        out.append({
+            "project_id": "den",
+            "project_slug": "den",
+            "project_name": "Den Lead",
+            "lead_thread_id": dl_tid,
+            "lead_alpha_handle": str(dl.get("alpha_handle") or ""),
+            "active_run_ids": [],
+            "role": "den_lead",
+        })
+    return out
+
+
+def run_boot_auto_resume(
+    srv: Any,
+    *,
+    wake_lead_fn: Callable[[dict[str, Any], dict[str, Any]], bool] | None = None,
+) -> dict[str, Any]:
+    """Consume a pending Pulse auto-resume manifest once on boot and wake listed Leads.
+
+    Marks ``auto_resume_consumed = True`` atomically BEFORE dispatching wakes so a
+    second call or crash during boot can never double-wake Lead Alphas, while keeping
+    ``pending-restart-resume.json`` intact for the UI post-restart banner until dismissed.
+    """
+    rec = _restart_drain.load_pending_restart_resume(srv)
+    if not isinstance(rec, dict):
+        return {"ran": False, "already_consumed": False, "woken": [], "errors": []}
+    if rec.get("auto_resume_consumed"):
+        return {"ran": False, "already_consumed": True, "woken": [], "errors": []}
+    threads = rec.get("auto_resume_threads")
+    if not isinstance(threads, list) or not threads:
+        return {"ran": False, "already_consumed": False, "woken": [], "errors": []}
+
+    updated = _restart_drain.mark_pending_restart_resume_consumed(srv)
+    if updated is None:
+        return {"ran": False, "already_consumed": True, "woken": [], "errors": []}
+
+    wake_fn = wake_lead_fn or getattr(srv, "_wake_pulse_auto_resume_thread", None)
+    woken: list[str] = []
+    errors: list[dict[str, str]] = []
+    for entry in threads:
+        if not isinstance(entry, dict):
+            continue
+        tid = str(entry.get("lead_thread_id") or "").strip()
+        if not tid:
+            continue
+        if not callable(wake_fn):
+            continue
+        try:
+            ok = bool(wake_fn(entry, updated))
+            if ok:
+                woken.append(tid)
+        except Exception as exc:
+            errors.append({"thread_id": tid, "error": str(exc)})
+    return {
+        "ran": True,
+        "already_consumed": False,
+        "woken": woken,
+        "errors": errors,
+        "pulse_window": updated.get("pulse_window"),
+    }
+
+
+def demo_pulse_status(now: datetime.datetime | None = None) -> dict[str, Any]:
+    """Synthetic public-safe Pulse status payload for ``DEMO_MODE``."""
+    dt = now or utc_now()
+    _prev_dt, next_dt, sec = compute_window_bounds(dt, DEFAULT_PULSE_INTERVAL_MIN)
+    return {
+        "ok": True,
+        "enabled": True,
+        "phase": "sprint",
+        "boot_sha": "demo000",
+        "head_sha": "demo000",
+        "drift_commits": 0,
+        "next_lock_at": to_utc_iso(next_dt),
+        "seconds_to_lock": sec,
+        "interval_min": DEFAULT_PULSE_INTERVAL_MIN,
+        "wind_down_min": DEFAULT_PULSE_WIND_DOWN_MIN,
+        "grace_sec": DEFAULT_PULSE_GRACE_SEC,
+        "skip_if_clean": True,
+        "clock_aligned": True,
+        "skipped_window_at": None,
+        "drain_started_at": None,
+        "grace_deadline_at": None,
+        "grace_remaining_sec": None,
+        "active_count": 0,
+        "draining": False,
+        "restarting": False,
+        "server_time_utc": to_utc_iso(dt),
+    }
+
+
+class PulseController:
+    """Clock-aligned Pulse checkpoint state machine & background ticker."""
+
+    def __init__(
+        self,
+        srv: Any,
+        *,
+        repo_dir: pathlib.Path | str | None = None,
+        boot_sha: str | None = None,
+        now_fn: Callable[[], datetime.datetime] | None = None,
+        drift_provider: Callable[[str | None], int] | None = None,
+        restart_executor: Callable[..., dict[str, Any]] | None = None,
+        drift_cache_ttl_s: float = DEFAULT_DRIFT_CACHE_TTL_S,
+        tick_interval_s: float = DEFAULT_PULSE_TICK_INTERVAL_S,
+        sse_tick_interval_s: float = DEFAULT_SSE_TICK_INTERVAL_S,
+    ) -> None:
+        self._srv = srv
+        self._repo_dir = pathlib.Path(repo_dir) if repo_dir is not None else pathlib.Path(
+            getattr(srv, "ROOT", pathlib.Path(__file__).resolve().parent.parent.parent)
+        )
+        self._now_fn = now_fn or utc_now
+        self._drift_provider = drift_provider
+        self._restart_executor = restart_executor
+        self._drift_cache_ttl_s = max(0.0, float(drift_cache_ttl_s))
+        self._tick_interval_s = max(0.5, float(tick_interval_s))
+        self._sse_tick_interval_s = max(1.0, float(sse_tick_interval_s))
+
+        self._lock = threading.RLock()
+        self._stop_event = threading.Event()
+        self._thread: threading.Thread | None = None
+
+        self._boot_sha: str | None = (
+            str(boot_sha).strip() if boot_sha is not None else detect_git_head(self._repo_dir)
+        ) or None
+        self._cached_drift: int = 0
+        self._cached_head_sha: str | None = self._boot_sha
+        self._drift_checked_mono: float = 0.0
+
+        cfg = self._read_pulse_config()
+        boot_now = self._now_fn()
+        prev_dt, _next_dt, _sec = compute_window_bounds(boot_now, cfg["pulse_interval_min"])
+        self._last_interval_min: int = cfg["pulse_interval_min"]
+        self._last_handled_window_ts: int = int(prev_dt.timestamp())
+
+        self._skipped_window_at: str | None = None
+        self._last_clean_skip_at: str | None = None
+        self._in_lock_drain: bool = False
+        self._restarting: bool = False
+        self._drain_started_at: datetime.datetime | None = None
+        self._drain_window_at: str | None = None
+        self._drain_reason: str = ""
+        self._drain_force: bool = False
+        self._last_phase: str | None = None
+        self._last_sse_tick_mono: float = 0.0
+
+    @property
+    def boot_sha(self) -> str | None:
+        return self._boot_sha
+
+    def _read_pulse_config(self) -> dict[str, Any]:
+        try:
+            raw = self._srv._read_wolfeden_config()
+        except Exception:
+            raw = {}
+        return normalize_pulse_config(raw)
+
+    def get_drift_commits(self, *, force_refresh: bool = False) -> tuple[int, str | None]:
+        """Return ``(drift_commits, head_sha)`` using a short TTL cache."""
+        now_mono = time.monotonic()
+        with self._lock:
+            if (
+                not force_refresh
+                and self._drift_checked_mono > 0.0
+                and (now_mono - self._drift_checked_mono) < self._drift_cache_ttl_s
+            ):
+                return self._cached_drift, self._cached_head_sha
+
+        if self._drift_provider is not None:
+            try:
+                drift = max(0, int(self._drift_provider(self._boot_sha)))
+            except Exception:
+                drift = 0
+            head_sha = self._boot_sha if drift == 0 else None
+        else:
+            head_sha = detect_git_head(self._repo_dir)
+            if self._boot_sha and head_sha and head_sha == self._boot_sha:
+                drift = 0
+            else:
+                drift = count_git_drift(self._repo_dir, self._boot_sha)
+
+        with self._lock:
+            self._cached_drift = drift
+            self._cached_head_sha = head_sha
+            self._drift_checked_mono = time.monotonic()
+        return drift, head_sha
+
+    def invalidate_drift_cache(self) -> None:
+        with self._lock:
+            self._drift_checked_mono = 0.0
+
+    def _publish_sse(self, event_name: str, payload: dict[str, Any]) -> None:
+        try:
+            self._srv._SIDEBAR_SSE_HUB.publish(event_name, payload)
+        except Exception:
+            pass
+
+    def _active_runs_snapshot(self) -> dict[str, Any]:
+        try:
+            den_ids = _restart_drain.get_den_lead_thread_ids(self._srv)
+            return _restart_drain.collect_active_runs_snapshot(self._srv, exclude_thread_ids=den_ids)
+        except Exception:
+            return {"active_count": 0, "active_runs": [], "affected_project_ids": [], "affected_projects": []}
+
+    def _compute_status_locked(
+        self,
+        now: datetime.datetime,
+        cfg: dict[str, Any],
+        drift: int,
+        head_sha: str | None,
+        active_count: int | None = None,
+    ) -> dict[str, Any]:
+        interval_min = cfg["pulse_interval_min"]
+        wind_down_min = cfg["pulse_wind_down_min"]
+        grace_sec = cfg["pulse_grace_sec"]
+        skip_if_clean = cfg["pulse_skip_if_clean"]
+        enabled = cfg["pulse_enabled"]
+
+        prev_dt, next_dt, seconds_to_lock = compute_window_bounds(now, interval_min)
+        next_iso = to_utc_iso(next_dt)
+        prev_iso = to_utc_iso(prev_dt)
+
+        # Auto-clear expired manual skip once its target window has passed.
+        if self._skipped_window_at:
+            skip_dt = parse_utc_iso(self._skipped_window_at)
+            if skip_dt is not None and now >= skip_dt:
+                self._last_handled_window_ts = max(self._last_handled_window_ts, int(skip_dt.timestamp()))
+                self._skipped_window_at = None
+
+        srv_restarting = bool(getattr(self._srv, "_RESTART_IN_PROGRESS", False))
+        draining_now = _restart_drain.is_draining()
+
+        # If manual Cancel Drain exited drain mode, mirror that in Pulse state.
+        if self._in_lock_drain and not draining_now and not (self._restarting or srv_restarting):
+            self._in_lock_drain = False
+            self._drain_started_at = None
+            self._drain_window_at = None
+            self._drain_reason = ""
+            self._drain_force = False
+
+        grace_deadline_iso = None
+        grace_remaining_sec = None
+        if self._in_lock_drain and self._drain_started_at is not None:
+            deadline = self._drain_started_at + datetime.timedelta(seconds=grace_sec)
+            grace_deadline_iso = to_utc_iso(deadline)
+            grace_remaining_sec = max(0, int(round((deadline - now).total_seconds())))
+
+        # Determine phase.
+        if self._restarting or srv_restarting:
+            phase = "restarting"
+        elif self._in_lock_drain:
+            phase = "lock_drain"
+        elif not enabled:
+            phase = "sprint"
+        elif self._skipped_window_at and self._skipped_window_at == next_iso:
+            phase = "skipped"
+        elif self._last_clean_skip_at and self._last_clean_skip_at == prev_iso and (now - prev_dt).total_seconds() < 5.0 and drift == 0 and skip_if_clean:
+            phase = "skipped"
+        elif seconds_to_lock <= wind_down_min * 60:
+            if skip_if_clean and drift == 0:
+                phase = "skipped"
+            else:
+                phase = "wind_down"
+        else:
+            phase = "sprint"
+
+        return {
+            "ok": True,
+            "enabled": enabled,
+            "phase": phase,
+            "boot_sha": self._boot_sha,
+            "head_sha": head_sha,
+            "drift_commits": drift,
+            "next_lock_at": next_iso,
+            "seconds_to_lock": seconds_to_lock,
+            "interval_min": interval_min,
+            "wind_down_min": wind_down_min,
+            "grace_sec": grace_sec,
+            "skip_if_clean": skip_if_clean,
+            "clock_aligned": (60 % interval_min == 0),
+            "skipped_window_at": self._skipped_window_at,
+            "last_clean_skip_at": self._last_clean_skip_at,
+            "drain_started_at": to_utc_iso(self._drain_started_at),
+            "drain_window_at": self._drain_window_at,
+            "grace_deadline_at": grace_deadline_iso,
+            "grace_remaining_sec": grace_remaining_sec,
+            "active_count": active_count if active_count is not None else 0,
+            "draining": bool(draining_now or self._in_lock_drain),
+            "restarting": bool(self._restarting or srv_restarting),
+            "server_time_utc": to_utc_iso(now),
+        }
+
+    def get_status(
+        self,
+        *,
+        now: datetime.datetime | None = None,
+        force_refresh_drift: bool = False,
+        include_active_count: bool = True,
+    ) -> dict[str, Any]:
+        """Return full JSON-serializable Pulse status snapshot."""
+        dt = now or self._now_fn()
+        cfg = self._read_pulse_config()
+        drift, head_sha = self.get_drift_commits(force_refresh=force_refresh_drift)
+        active_count = self._active_runs_snapshot()["active_count"] if include_active_count else 0
+        with self._lock:
+            return self._compute_status_locked(dt, cfg, drift, head_sha, active_count=active_count)
+
+    def skip_next_window(self, *, now: datetime.datetime | None = None) -> dict[str, Any]:
+        """Skip the upcoming Pulse release window (auto-resets once it passes)."""
+        dt = now or self._now_fn()
+        cfg = self._read_pulse_config()
+        drift, head_sha = self.get_drift_commits(force_refresh=False)
+        with self._lock:
+            _prev_dt, next_dt, _sec = compute_window_bounds(dt, cfg["pulse_interval_min"])
+            target_iso = to_utc_iso(next_dt)
+            self._skipped_window_at = target_iso
+            status = self._compute_status_locked(dt, cfg, drift, head_sha)
+            prev_phase = self._last_phase
+            self._last_phase = status["phase"]
+
+        if prev_phase != status["phase"]:
+            self._publish_sse("pulse_phase", {
+                "previous_phase": prev_phase,
+                "phase": status["phase"],
+                "reason": "manual_skip",
+                **status,
+            })
+        self._publish_sse("pulse_tick", status)
+        return {
+            **status,
+            "skipped": True,
+            "skipped_window_at": target_iso,
+        }
+
+    def trigger_now(
+        self,
+        *,
+        force: bool = False,
+        reason: str = "",
+        now: datetime.datetime | None = None,
+    ) -> dict[str, Any]:
+        """Manually enter Pulse ``lock_drain`` immediately (delegating to wp-17n)."""
+        dt = now or self._now_fn()
+        cfg = self._read_pulse_config()
+        drift, head_sha = self.get_drift_commits(force_refresh=True)
+
+        if self._restarting or bool(getattr(self._srv, "_RESTART_IN_PROGRESS", False)):
+            return {
+                "ok": False,
+                "error": "server restart already in progress",
+                "code": "restart_in_progress",
+                "status_code": 409,
+            }
+
+        if not force and cfg["pulse_skip_if_clean"] and drift == 0:
+            with self._lock:
+                st = self._compute_status_locked(dt, cfg, drift, head_sha)
+            return {
+                **st,
+                "triggered": False,
+                "skipped": True,
+                "reason": "clean",
+                "message": "Server matches HEAD (0 drift commits) and pulse_skip_if_clean is enabled; pass force=true to override.",
+            }
+
+        clean_reason = str(reason or "").strip()[:300] or (
+            "Pulse manual checkpoint trigger (%d drift commit%s)" % (drift, "" if drift == 1 else "s")
+        )
+        return self._enter_lock_drain(
+            dt=dt,
+            cfg=cfg,
+            drift=drift,
+            head_sha=head_sha,
+            window_iso=to_utc_iso(dt),
+            reason=clean_reason,
+            force=bool(force),
+            requested_by="pulse_manual",
+        )
+
+    def _enter_lock_drain(
+        self,
+        *,
+        dt: datetime.datetime,
+        cfg: dict[str, Any],
+        drift: int,
+        head_sha: str | None,
+        window_iso: str | None,
+        reason: str,
+        force: bool,
+        requested_by: str,
+    ) -> dict[str, Any]:
+        with self._lock:
+            already = self._in_lock_drain
+            if not already:
+                self._in_lock_drain = True
+                self._drain_started_at = dt
+                self._drain_window_at = window_iso
+                self._drain_reason = reason
+                self._drain_force = bool(force)
+                self._skipped_window_at = None
+
+        drain_res = _restart_drain.enter_graceful_drain(
+            self._srv,
+            reason=reason,
+            requested_by=requested_by,
+        )
+        active_count = int(drain_res.get("active_count") or 0)
+
+        with self._lock:
+            prev_phase = self._last_phase
+            status = self._compute_status_locked(dt, cfg, drift, head_sha, active_count=active_count)
+            self._last_phase = status["phase"]
+
+        if prev_phase != status["phase"]:
+            self._publish_sse("pulse_phase", {
+                "previous_phase": prev_phase,
+                "phase": status["phase"],
+                "reason": reason,
+                **status,
+            })
+        self._publish_sse("pulse_tick", status)
+        return {
+            **status,
+            "triggered": True,
+            "already_draining": already,
+            "drain": drain_res,
+        }
+
+    def _execute_checkpoint_restart(
+        self,
+        *,
+        dt: datetime.datetime,
+        cfg: dict[str, Any],
+        drift: int,
+        head_sha: str | None,
+        snap: dict[str, Any],
+        grace_elapsed: bool,
+    ) -> dict[str, Any]:
+        active_run_ids = [str(r.get("id") or "") for r in (snap.get("active_runs") or []) if r.get("id")]
+        drain_st = _restart_drain.get_drain_state_copy()
+        merged_ids, merged_projs = _restart_drain._merge_affected_projects(
+            drain_st.get("affected_projects") or [],
+            snap.get("affected_projects") or [],
+        )
+        auto_resume_threads = collect_auto_resume_threads(self._srv, merged_projs)
+        with self._lock:
+            window_at = self._drain_window_at or to_utc_iso(dt)
+            reason = self._drain_reason or (
+                "Pulse checkpoint restart (%d drift commit%s)" % (drift, "" if drift == 1 else "s")
+            )
+            prev_phase = self._last_phase
+            self._restarting = True
+            self._in_lock_drain = False
+            status = self._compute_status_locked(dt, cfg, drift, head_sha, active_count=len(active_run_ids))
+            self._last_phase = "restarting"
+
+        extra_fields = {
+            "source": "pulse",
+            "pulse_window": window_at,
+            "drift_commits": drift,
+            "boot_sha": self._boot_sha,
+            "head_sha": head_sha,
+            "grace_elapsed": bool(grace_elapsed),
+            "grace_sec": cfg["pulse_grace_sec"],
+            "auto_resume_threads": auto_resume_threads,
+            "auto_resume_consumed": False,
+        }
+
+        self._publish_sse("pulse_phase", {
+            "previous_phase": prev_phase,
+            "phase": "restarting",
+            "reason": reason,
+            "grace_elapsed": bool(grace_elapsed),
+            **status,
+        })
+        self._publish_sse("pulse_tick", status)
+
+        executor = self._restart_executor or getattr(self._srv, "_trigger_pulse_server_restart", None)
+        if not callable(executor):
+            with self._lock:
+                self._restarting = False
+            return {"ok": False, "error": "restart executor unavailable", "phase": "sprint"}
+
+        res = executor(
+            active_run_ids=active_run_ids,
+            affected_project_ids=merged_ids,
+            reason=reason,
+            force=bool(grace_elapsed or self._drain_force or not active_run_ids),
+            extra_resume_fields=extra_fields,
+        )
+        if not isinstance(res, dict) or not res.get("ok", True):
+            with self._lock:
+                self._restarting = False
+            return {
+                "ok": False,
+                "action": "restart_failed",
+                "result": res,
+                "phase": "sprint",
+            }
+        return {
+            "ok": True,
+            "action": "restarting",
+            "grace_elapsed": bool(grace_elapsed),
+            "active_run_ids": active_run_ids,
+            "auto_resume_threads": auto_resume_threads,
+            "result": res,
+            "status": status,
+        }
+
+    def tick(
+        self,
+        *,
+        now: datetime.datetime | None = None,
+        allow_when_env_disabled: bool = False,
+    ) -> dict[str, Any]:
+        """Advance the Pulse state machine one step for ``now``.
+
+        Safe to call synchronously in unit tests with a synthetic clock ``now``.
+        """
+        dt = now or self._now_fn()
+        cfg = self._read_pulse_config()
+
+        if not allow_when_env_disabled and is_pulse_disabled_by_env():
+            drift, head_sha = self.get_drift_commits(force_refresh=False)
+            with self._lock:
+                st = self._compute_status_locked(dt, cfg, drift, head_sha)
+            return {"ok": True, "action": "disabled_by_env", "status": st}
+
+        if not cfg["pulse_enabled"] and not self._in_lock_drain:
+            drift, head_sha = self.get_drift_commits(force_refresh=False)
+            with self._lock:
+                st = self._compute_status_locked(dt, cfg, drift, head_sha)
+            return {"ok": True, "action": "disabled", "status": st}
+
+        # 1. Active lock_drain: wait for active_count == 0 or soft grace elapsed.
+        if self._in_lock_drain:
+            if not _restart_drain.is_draining() and not self._restarting:
+                # Drain was manually cancelled via /api/server/restart/cancel-drain.
+                drift, head_sha = self.get_drift_commits(force_refresh=False)
+                with self._lock:
+                    self._in_lock_drain = False
+                    self._drain_started_at = None
+                    self._drain_window_at = None
+                    self._drain_reason = ""
+                    self._drain_force = False
+                    prev_phase = self._last_phase
+                    st = self._compute_status_locked(dt, cfg, drift, head_sha)
+                    self._last_phase = st["phase"]
+                if prev_phase != st["phase"]:
+                    self._publish_sse("pulse_phase", {"previous_phase": prev_phase, **st})
+                self._publish_sse("pulse_tick", st)
+                return {"ok": True, "action": "drain_cancelled", "status": st}
+
+            snap = self._active_runs_snapshot()
+            active_count = int(snap.get("active_count") or 0)
+            elapsed_s = (
+                (dt - self._drain_started_at).total_seconds()
+                if self._drain_started_at is not None
+                else 0.0
+            )
+            grace_sec = cfg["pulse_grace_sec"]
+            drift, head_sha = self.get_drift_commits(force_refresh=False)
+
+            if active_count == 0 or elapsed_s >= grace_sec:
+                return self._execute_checkpoint_restart(
+                    dt=dt,
+                    cfg=cfg,
+                    drift=drift,
+                    head_sha=head_sha,
+                    snap=snap,
+                    grace_elapsed=(active_count > 0 and elapsed_s >= grace_sec),
+                )
+
+            with self._lock:
+                st = self._compute_status_locked(dt, cfg, drift, head_sha, active_count=active_count)
+            self._maybe_publish_periodic_tick(st)
+            return {"ok": True, "action": "draining", "status": st}
+
+        # 2. Check whether a clock-aligned lock boundary was crossed.
+        prev_dt, _next_dt, _sec = compute_window_bounds(dt, cfg["pulse_interval_min"])
+        prev_ts = int(prev_dt.timestamp())
+        prev_iso = to_utc_iso(prev_dt)
+
+        with self._lock:
+            if cfg["pulse_interval_min"] != self._last_interval_min:
+                self._last_interval_min = cfg["pulse_interval_min"]
+                self._last_handled_window_ts = max(self._last_handled_window_ts, prev_ts)
+            boundary_due = prev_ts > self._last_handled_window_ts
+
+        if boundary_due:
+            # Refresh drift synchronously at the release boundary so decisions are exact.
+            drift, head_sha = self.get_drift_commits(force_refresh=True)
+            with self._lock:
+                self._last_handled_window_ts = prev_ts
+                manual_skipped = bool(self._skipped_window_at and self._skipped_window_at == prev_iso)
+                if manual_skipped:
+                    self._skipped_window_at = None
+
+            if manual_skipped:
+                with self._lock:
+                    prev_phase = self._last_phase
+                    st = self._compute_status_locked(dt, cfg, drift, head_sha)
+                    self._last_phase = st["phase"]
+                self._publish_sse("pulse_phase", {
+                    "previous_phase": prev_phase,
+                    "phase": "skipped",
+                    "reason": "manual_skip_passed",
+                    "window_at": prev_iso,
+                    **st,
+                })
+                self._publish_sse("pulse_tick", st)
+                return {"ok": True, "action": "skipped_manual", "window_at": prev_iso, "status": st}
+
+            if cfg["pulse_skip_if_clean"] and drift == 0:
+                with self._lock:
+                    prev_phase = self._last_phase
+                    self._last_clean_skip_at = prev_iso
+                    st = self._compute_status_locked(dt, cfg, drift, head_sha)
+                    self._last_phase = "skipped"
+                self._publish_sse("pulse_phase", {
+                    "previous_phase": prev_phase,
+                    "phase": "skipped",
+                    "reason": "clean",
+                    "window_at": prev_iso,
+                    **st,
+                })
+                self._publish_sse("pulse_tick", st)
+                return {"ok": True, "action": "skipped_clean", "window_at": prev_iso, "status": st}
+
+            # Drift > 0 (or skip_if_clean == False): enter lock_drain!
+            reason = "Pulse %s release-window checkpoint (%d drift commit%s)" % (
+                prev_iso or "scheduled",
+                drift,
+                "" if drift == 1 else "s",
+            )
+            drain_out = self._enter_lock_drain(
+                dt=dt,
+                cfg=cfg,
+                drift=drift,
+                head_sha=head_sha,
+                window_iso=prev_iso,
+                reason=reason,
+                force=False,
+                requested_by="pulse",
+            )
+            return {"ok": True, "action": "entered_lock_drain", "window_at": prev_iso, "status": drain_out}
+
+        # 3. Regular non-boundary tick: evaluate phase transitions (sprint <-> wind_down / skipped).
+        drift, head_sha = self.get_drift_commits(force_refresh=False)
+        with self._lock:
+            prev_phase = self._last_phase
+            st = self._compute_status_locked(dt, cfg, drift, head_sha)
+            new_phase = st["phase"]
+            self._last_phase = new_phase
+
+        if prev_phase is not None and prev_phase != new_phase:
+            self._publish_sse("pulse_phase", {
+                "previous_phase": prev_phase,
+                "phase": new_phase,
+                **st,
+            })
+            self._publish_sse("pulse_tick", st)
+            with self._lock:
+                self._last_sse_tick_mono = time.monotonic()
+            return {"ok": True, "action": "phase_changed", "previous_phase": prev_phase, "status": st}
+
+        self._maybe_publish_periodic_tick(st)
+        return {"ok": True, "action": "noop", "status": st}
+
+    def _maybe_publish_periodic_tick(self, status: dict[str, Any]) -> None:
+        now_mono = time.monotonic()
+        with self._lock:
+            if (now_mono - self._last_sse_tick_mono) < self._sse_tick_interval_s:
+                return
+            self._last_sse_tick_mono = now_mono
+        self._publish_sse("pulse_tick", status)
+
+    def start(self) -> None:
+        """Start the background Pulse ticker daemon thread (no-op if disabled by env)."""
+        if is_pulse_disabled_by_env():
+            return
+        with self._lock:
+            if self._thread is not None and self._thread.is_alive():
+                return
+            self._stop_event.clear()
+            self._thread = threading.Thread(
+                target=self._loop,
+                name="wolfeden-pulse",
+                daemon=True,
+            )
+            self._thread.start()
+
+    def stop(self) -> None:
+        """Stop the background Pulse ticker thread cleanly."""
+        self._stop_event.set()
+        t = self._thread
+        if t is not None and t.is_alive():
+            t.join(timeout=2.0)
+
+    def _loop(self) -> None:
+        while not self._stop_event.is_set():
+            try:
+                self.tick()
+            except Exception:
+                pass
+            self._stop_event.wait(self._tick_interval_s)

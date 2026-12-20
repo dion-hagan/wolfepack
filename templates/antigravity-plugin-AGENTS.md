@@ -187,6 +187,10 @@ skill (`skills/wolfeden-cards-and-fleet/SKILL.md`):
 - **Janitor & file preview:** Run workspace hygiene via `/api/janitor/status` and a dry-run
   `POST /api/janitor/run` (`{"dry_run": true}`); link local Markdown/code files with `file:///` URLs to open
   WolfeDen's read-only preview modal.
+- **Pulse release-window checkpoints:** Clock-aligned Pulse windows (default `:00/:30`, 5m wind-down, +3m soft
+  grace, skip-if-clean) inspect `GET /api/pulse/status` and inject a 1-line `[Pulse: ...]` banner when drifted
+  or winding down. During `wind_down`, commit/wrap WIP and hold new Pup spawns; during `lock_drain`, finish your
+  current turn cleanly so the server checkpoints and auto-resumes Lead Alphas on the latest `HEAD`.
 
 ## 11. Persistent Standing Rules Ledger (`standing-rules`)
 
