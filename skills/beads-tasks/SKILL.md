@@ -125,3 +125,48 @@ Use these from sessions that cannot shell into the repo. Every route takes a
   an install hint. WolfeDen then degrades gracefully: the cockpit still surfaces live
   pack, PR/CI, and approval telemetry, and bead routes return clear errors instead of
   crashing.
+
+## PACK-SITREP Description Format & Bead Show Page
+
+WolfeDen's **Bead Show Page** (`#beadShowView`, deep link `#bead=<bead-id>`) opens when
+you click a bead card or a DAG row in the Tasks cockpit. It renders the bead's
+description as a **PACK-SITREP** dossier, plus dependency chips (Blocked By / Unblocks),
+a timeline with notes, and a sticky fleet rail: LOGSTAT spend and tokens, the local-vs-
+cloud split, Basalt slots, pups running/completed, cycle time, thread jump buttons, and
+the branch + PR + CI card.
+
+### The four-section description template
+
+File bead descriptions with these exact `###` headings so the show page can parse them.
+The **Insert SITREP Template** button in the New/Edit Bead modal appends the template to
+the description (and fills an empty description outright):
+
+| Heading | Contents |
+| --- | --- |
+| `### 1. MISSION` | One line: the effect this bead delivers, in plain words |
+| `### 2. ACCEPTANCE` | One `- [ ]` checklist line per checkable outcome |
+| `### 3. FLEET & SCOPE` | `Agent: <session title>`, files touched, what stays out of scope |
+| `### 4. RISKS & BLOCKERS` | The risk or blocker and what unblocks it, or `None.` |
+
+Acceptance `- [ ]` / `- [x]` boxes are **interactive on the show page**: ticking one
+persists immediately through `PATCH /api/beads/<bead_id>` with
+`{ "project_id", "description" }` (the full description with only that box flipped);
+the progress bar updates optimistically and rolls back on failure. Agents should update
+boxes the same way instead of rewriting the description wholesale. Descriptions without
+the headings still render as a legacy card, and their checkboxes stay interactive.
+
+### Enriched single-bead reads
+
+`GET /api/beads/<bead_id>?project_id=<id>` returns the bead plus two optional blocks
+that feed the show page (both are zero-LLM rollups; the UI degrades to placeholders
+when they are missing):
+
+- `dependents[]` — beads this one unblocks, rendered as clickable chips beside the
+  Blocked By list (which comes from `dependencies`, minus parent-child edges).
+- `wolfeden.logstat` — fleet telemetry for the bead's threads: spend and total tokens,
+  local vs cloud percent, Basalt slots used/cap, pups running and completed, cycle
+  time, and estimated-vs-actual calibration.
+
+The show page never rewrites a bead's id, title, or `Bead: <id>` conventions; it is
+read-mostly and only mutates the description checkbox boxes (or status via Close /
+Reopen) as above.

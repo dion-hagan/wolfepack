@@ -18367,7 +18367,57 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self._json(400, {"error": str(exc)})
                 return
             if res.get("ok") and isinstance(res.get("bead"), dict):
-                res = dict(res, bead=self._enrich_beads([res["bead"]], ctx["project_id"])[0])
+                # Best-effort sibling list: powers the downstream ``dependents``
+                # rollup and the epic titles. A failing list never fails the GET.
+                try:
+                    all_res = client.list_beads(ctx["project_cwd"], limit=500)
+                except Exception:
+                    all_res = None
+                all_beads = all_res.get("beads") if isinstance(all_res, dict) and all_res.get("ok") else []
+                if not isinstance(all_beads, list):
+                    all_beads = []
+                epic_titles = {
+                    str(row.get("id")): str(row.get("title") or "")
+                    for row in all_beads
+                    if isinstance(row, dict) and row.get("id")
+                    and _beads_store.extract_issue_type(row) == "epic"
+                }
+                bead_out = self._enrich_beads(
+                    [res["bead"]],
+                    ctx["project_id"],
+                    epic_titles=epic_titles,
+                    include_logstat=True,
+                    all_beads=all_beads,
+                )[0]
+                # Stamp display fields onto bd's embedded dependency rows
+                # (keys bd already supplied are never clobbered).
+                deps = bead_out.get("dependencies")
+                if isinstance(deps, list):
+                    rows_by_id = {
+                        str(row.get("id")): row
+                        for row in all_beads
+                        if isinstance(row, dict) and row.get("id")
+                    }
+                    for item in deps:
+                        if not isinstance(item, dict):
+                            continue
+                        dep_id = ""
+                        for dep_key in ("depends_on_id", "bead_id", "id", "target"):
+                            val = item.get(dep_key)
+                            if isinstance(val, str) and val.strip():
+                                dep_id = val.strip()
+                                break
+                        if not dep_id:
+                            continue
+                        row = rows_by_id.get(dep_id)
+                        title = str(
+                            item.get("title") or (row.get("title") if isinstance(row, dict) else "") or ""
+                        )
+                        if "short_uuid" not in item:
+                            item["short_uuid"] = _beads_store.extract_short_uuid(dep_id)
+                        if "display_name" not in item:
+                            item["display_name"] = _beads_store.format_bead_display_name(title, dep_id)
+                res = dict(res, bead=bead_out)
             self._send_beads_result(res, extra={"project_id": ctx["project_id"]})
             return
         if path == "/api/cockpit/health" and len(parts) == 3:
@@ -21427,10 +21477,37 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         }.get(code, 400)
         self._json(status, res)
 
-    def _enrich_beads(self, beads, project_id, *, epic_titles=None):
-        """Attach WolfeDen thread/PR linkage plus multi-pack routing & worktree hints."""
+    def _enrich_beads(self, beads, project_id, *, epic_titles=None, include_logstat=False, all_beads=None):
+        """Attach WolfeDen thread/PR linkage plus multi-pack routing & worktree hints.
+
+        ``include_logstat`` adds the zero-LLM ``wolfeden.logstat`` telemetry
+        rollup; ``all_beads`` (the full sibling bead list) adds the downstream
+        ``dependents`` rollup.
+        """
         if not project_id:
-            return beads
+            # No project fence: no link store or sessions to read. Still honour
+            # the pure requests -- dependents from the sibling list, a
+            # zero-valued logstat -- so single-bead GETs stay self-consistent.
+            if not include_logstat and all_beads is None:
+                return beads
+            fallback = []
+            for bead in beads:
+                if not isinstance(bead, dict):
+                    continue
+                bead_copy = copy.deepcopy(bead)
+                if include_logstat:
+                    bead_copy["wolfeden"] = {
+                        "logstat": _beads_store.compute_bead_logstat(bead_copy, None, [])
+                    }
+                if all_beads is not None:
+                    bead_copy["dependents"] = _beads_store.compute_bead_dependents(
+                        str(bead_copy.get("id") or ""),
+                        all_beads,
+                        existing=bead_copy.get("dependents"),
+                        epic_titles=epic_titles,
+                    )
+                fallback.append(bead_copy)
+            return fallback
         store = _beads_store.TaskLinkStore(project_id, state_dir=_projects._resolve_projects_dir())
         try:
             sessions = _list_sessions()
@@ -21440,7 +21517,14 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             pr_states = _get_pr_monitor().list_bindings()
         except Exception:
             pr_states = []
-        enriched = store.enrich_beads(beads, sessions=sessions, pr_states=pr_states, epic_titles=epic_titles)
+        enriched = store.enrich_beads(
+            beads,
+            sessions=sessions,
+            pr_states=pr_states,
+            epic_titles=epic_titles,
+            include_logstat=include_logstat,
+            all_beads=all_beads,
+        )
         try:
             proj = _projects.get_project(project_id)
         except Exception:

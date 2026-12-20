@@ -9452,6 +9452,384 @@ body.theme-light #tasksView .tasks-overload-banner.critical,
 body.light #tasksView .tasks-overload-banner.critical { color: var(--tk-oxblood-fg); background: var(--tk-oxblood-bg); border-color: var(--tk-oxblood-border); }
 /* End Tasks & Beads Cockpit Redesign (wp-7oh + wp-dr3) */
 
+/* Bead Show Page & PACK-SITREP Dossier (wp-p47) */
+/* Earth-tone token set scoped to #beadShowView — dark defaults here, light overrides below. */
+#beadShowView {
+  --tk-canvas: #12100e;
+  --tk-well: #1a1613;
+  --tk-card: #24201b;
+  --tk-card-hover: #2b2620;
+  --tk-border: #332c25;
+  --tk-border-strong: #4a3f35;
+  --tk-cream: #f6efe2;
+  --tk-text: #ede4d5;
+  --tk-muted: #b3a798;
+  --tk-dim: #867a6d;
+  --tk-burnt: #e87a35;
+  --tk-burnt-hover: #f28a47;
+  --tk-burnt-ink: #1a120c;
+  --tk-burnt-soft: rgba(232, 122, 53, 0.14);
+  --tk-burnt-border: rgba(232, 122, 53, 0.52);
+  --tk-forest-bg: #1a3329;
+  --tk-forest-border: #2d5e47;
+  --tk-forest-fg: #86d9a5;
+  --tk-oxblood-bg: #381e1c;
+  --tk-oxblood-border: #7a3632;
+  --tk-oxblood-fg: #e47470;
+  --tk-oxblood-tint: rgba(56, 30, 28, 0.58);
+  display: none;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 20px 24px 36px;
+  background: var(--tk-canvas);
+  color: var(--tk-text);
+}
+#beadShowView.open { display: block; }
+:root[data-theme="light"] #beadShowView,
+body.theme-light #beadShowView,
+body.light #beadShowView {
+  --tk-canvas: #f3ede3;
+  --tk-well: #eae1d4;
+  --tk-card: #fffdf9;
+  --tk-card-hover: #ffffff;
+  --tk-border: #d9cebe;
+  --tk-border-strong: #bfa992;
+  --tk-cream: #241b15;
+  --tk-text: #342820;
+  --tk-muted: #66584b;
+  --tk-dim: #827364;
+  --tk-burnt: #c85b18;
+  --tk-burnt-hover: #b34d10;
+  --tk-burnt-ink: #fffdf9;
+  --tk-burnt-soft: rgba(200, 91, 24, 0.12);
+  --tk-burnt-border: rgba(200, 91, 24, 0.48);
+  --tk-forest-bg: #e3f1e8;
+  --tk-forest-border: #2d5e47;
+  --tk-forest-fg: #1b563c;
+  --tk-oxblood-bg: #f9e6e4;
+  --tk-oxblood-border: #b8443e;
+  --tk-oxblood-fg: #9c2b26;
+  --tk-oxblood-tint: rgba(249, 230, 228, 0.72);
+}
+/* Bead cards and DAG rows are clickable: they open the Bead Show Page. */
+#tasksView .bead-card,
+#tasksView .beads-dag-row { cursor: pointer; }
+/* Show-page shell + 2-column grid with sticky rail */
+.bead-show-shell { max-width: 1280px; margin: 0 auto; }
+.bead-show-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 68%) minmax(260px, 32%);
+  gap: 18px;
+  align-items: start;
+}
+.bead-show-main { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.bead-show-rail {
+  position: sticky;
+  top: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+@media (max-width: 960px) {
+  .bead-show-grid { grid-template-columns: minmax(0, 1fr); }
+  .bead-show-rail { position: static; }
+}
+/* Top bar: back, breadcrumb, bead-id chip, right-aligned actions */
+.bead-show-topbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+.bead-show-back-btn {
+  background: var(--tk-card);
+  border: 1px solid var(--tk-border);
+  border-radius: 9px;
+  color: var(--tk-text);
+  cursor: pointer;
+  font-size: 12.5px;
+  padding: 6px 12px;
+}
+.bead-show-back-btn:hover { border-color: var(--tk-border-strong); color: var(--tk-cream); }
+.bead-show-crumb {
+  color: var(--tk-muted);
+  flex: 1 1 120px;
+  font-size: 12.5px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bead-show-topbar-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-left: auto; }
+.bead-show-id-chip {
+  background: var(--tk-well);
+  border: 1px solid var(--tk-border);
+  border-radius: 8px;
+  color: var(--tk-muted);
+  cursor: pointer;
+  font-family: var(--mono, monospace);
+  font-size: 11.5px;
+  padding: 5px 9px;
+}
+.bead-show-id-chip:hover { border-color: var(--tk-border-strong); color: var(--tk-text); }
+.bead-show-id-chip.copied { border-color: var(--tk-forest-border); color: var(--tk-forest-fg); }
+.bead-show-action-btn {
+  background: var(--tk-card);
+  border: 1px solid var(--tk-border);
+  border-radius: 9px;
+  color: var(--tk-text);
+  cursor: pointer;
+  font-size: 12.5px;
+  padding: 6px 12px;
+}
+.bead-show-action-btn:hover:not(:disabled) { border-color: var(--tk-border-strong); color: var(--tk-cream); }
+.bead-show-action-btn:disabled { cursor: default; opacity: 0.45; }
+.bead-show-action-btn.primary {
+  background: var(--tk-burnt);
+  border-color: var(--tk-burnt);
+  color: var(--tk-burnt-ink);
+  font-weight: 600;
+}
+.bead-show-action-btn.primary:hover:not(:disabled) { background: var(--tk-burnt-hover); border-color: var(--tk-burnt-hover); color: var(--tk-burnt-ink); }
+.bead-show-action-btn.danger { border-color: var(--tk-oxblood-border); color: var(--tk-oxblood-fg); }
+.bead-show-action-btn.danger:hover:not(:disabled) { background: var(--tk-oxblood-bg); border-color: var(--tk-oxblood-border); color: var(--tk-oxblood-fg); }
+/* Error banner above the body */
+.bead-show-error {
+  background: var(--tk-oxblood-bg);
+  border: 1px solid var(--tk-oxblood-border);
+  border-radius: 10px;
+  color: var(--tk-oxblood-fg);
+  display: none;
+  font-size: 12.5px;
+  margin-bottom: 12px;
+  padding: 8px 12px;
+}
+.bead-show-error.show { display: block; }
+/* Live Sitrep status banner */
+.bead-show-sitrep-banner {
+  align-items: center;
+  background: var(--tk-well);
+  border: 1px solid var(--tk-border);
+  border-left: 3px solid var(--tk-border-strong);
+  border-radius: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 16px;
+  padding: 12px 14px;
+}
+.bead-show-sitrep-banner.is-ready { border-left-color: var(--tk-forest-fg); }
+.bead-show-sitrep-banner.is-in_progress { border-left-color: var(--tk-burnt); }
+.bead-show-sitrep-banner.is-blocked { border-left-color: var(--tk-oxblood-fg); }
+.bead-show-sitrep-banner.is-closed { border-left-color: var(--tk-dim); }
+.bead-show-banner-title {
+  color: var(--tk-cream);
+  flex: 1 1 240px;
+  font-size: 15px;
+  font-weight: 600;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bead-show-banner-meta { align-items: center; display: flex; flex-wrap: wrap; gap: 8px; }
+.bead-show-times { color: var(--tk-dim); font-size: 11.5px; }
+.bead-show-pill {
+  border: 1px solid var(--tk-border-strong);
+  border-radius: 999px;
+  color: var(--tk-muted);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  padding: 3px 9px;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.bead-show-pill.ready { background: var(--tk-forest-bg); border-color: var(--tk-forest-border); color: var(--tk-forest-fg); }
+.bead-show-pill.in-progress,
+.bead-show-pill.in-review { background: var(--tk-burnt-soft); border-color: var(--tk-burnt-border); color: var(--tk-burnt); }
+.bead-show-pill.blocked { background: var(--tk-oxblood-bg); border-color: var(--tk-oxblood-border); color: var(--tk-oxblood-fg); }
+.bead-show-pill.closed { color: var(--tk-dim); }
+.bead-show-pill.pri { background: var(--tk-burnt-soft); border-color: var(--tk-burnt-border); color: var(--tk-burnt); }
+/* Dossier cards */
+.bead-show-card {
+  background: var(--tk-card);
+  border: 1px solid var(--tk-border);
+  border-radius: 12px;
+  padding: 14px 16px;
+}
+.bead-show-card-head {
+  color: var(--tk-muted);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  margin-bottom: 10px;
+  text-transform: uppercase;
+}
+.sitrep-section { border-top: 1px solid var(--tk-border); margin-top: 12px; padding-top: 12px; }
+.sitrep-section:first-child { border-top: none; margin-top: 0; padding-top: 0; }
+.sitrep-section-head {
+  color: var(--tk-burnt);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  margin-bottom: 6px;
+  text-transform: uppercase;
+}
+.sitrep-section-body {
+  color: var(--tk-text);
+  font-size: 13px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.sitrep-preamble { margin-bottom: 12px; }
+.sitrep-empty { color: var(--tk-dim); font-size: 12.5px; font-style: italic; }
+/* Interactive acceptance checklist + progress */
+.sitrep-checklist { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.sitrep-check-item {
+  align-items: flex-start;
+  color: var(--tk-text);
+  cursor: pointer;
+  display: flex;
+  font-size: 13px;
+  gap: 8px;
+  line-height: 1.45;
+}
+.sitrep-check-item input[type="checkbox"] { accent-color: var(--tk-forest-fg); cursor: pointer; margin-top: 3px; }
+.sitrep-check-item.is-checked { color: var(--tk-dim); }
+.sitrep-check-item.is-checked .sitrep-check-text { text-decoration: line-through; }
+.sitrep-check-text { min-width: 0; word-break: break-word; }
+.sitrep-progress-track {
+  background: var(--tk-well);
+  border: 1px solid var(--tk-border);
+  border-radius: 999px;
+  height: 8px;
+  margin-top: 10px;
+  overflow: hidden;
+}
+.sitrep-progress-fill {
+  background: linear-gradient(90deg, var(--tk-forest-border), var(--tk-forest-fg));
+  border-radius: 999px;
+  height: 100%;
+  transition: width 0.18s ease;
+  width: 0;
+}
+.sitrep-progress-label { color: var(--tk-muted); font-size: 11.5px; margin-top: 6px; }
+/* Dependency DAG chips */
+.bead-show-dag-row { align-items: center; display: flex; flex-wrap: wrap; gap: 6px; }
+.bead-show-dag-row + .bead-show-dag-row { margin-top: 10px; }
+.bead-show-dag-label {
+  color: var(--tk-dim);
+  font-size: 10.5px;
+  letter-spacing: 0.05em;
+  margin-right: 4px;
+  text-transform: uppercase;
+}
+.bead-show-dag-chip {
+  background: var(--tk-well);
+  border: 1px solid var(--tk-border-strong);
+  border-radius: 8px;
+  color: var(--tk-text);
+  cursor: pointer;
+  font-family: var(--mono, monospace);
+  font-size: 11.5px;
+  padding: 4px 9px;
+}
+.bead-show-dag-chip:hover { border-color: var(--tk-burnt-border); color: var(--tk-burnt); }
+.bead-show-dag-chip.resolved { border-color: var(--tk-border); color: var(--tk-dim); }
+/* Timeline & notes */
+.bead-show-timeline { display: flex; flex-direction: column; gap: 8px; }
+.bead-show-timeline-event { display: flex; gap: 10px; font-size: 12.5px; }
+.bead-show-timeline-kind {
+  color: var(--tk-muted);
+  flex: 0 0 64px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  padding-top: 2px;
+  text-transform: uppercase;
+}
+.bead-show-timeline-when { color: var(--tk-dim); font-size: 11.5px; }
+.bead-show-notes {
+  border-top: 1px solid var(--tk-border);
+  color: var(--tk-muted);
+  font-size: 12.5px;
+  margin-top: 10px;
+  padding-top: 10px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+/* LOGSTAT fleet rail cards */
+.logstat-card {
+  background: var(--tk-card);
+  border: 1px solid var(--tk-border);
+  border-radius: 12px;
+  padding: 12px 14px;
+}
+.logstat-card-head {
+  color: var(--tk-muted);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  margin-bottom: 8px;
+  text-transform: uppercase;
+}
+.logstat-big { color: var(--tk-cream); font-size: 20px; font-weight: 700; }
+.logstat-sub { color: var(--tk-dim); font-size: 11.5px; margin-top: 2px; }
+.logstat-split-bar {
+  background: var(--tk-well);
+  border: 1px solid var(--tk-border);
+  border-radius: 999px;
+  display: flex;
+  height: 10px;
+  margin: 8px 0 6px;
+  overflow: hidden;
+}
+.logstat-split-local { background: linear-gradient(90deg, var(--tk-forest-border), var(--tk-forest-fg)); }
+.logstat-split-cloud { background: linear-gradient(90deg, var(--tk-burnt), var(--tk-burnt-hover)); }
+.logstat-split-legend { color: var(--tk-muted); display: flex; font-size: 11px; gap: 8px; justify-content: space-between; }
+.logstat-kv { color: var(--tk-text); display: flex; font-size: 12px; gap: 8px; justify-content: space-between; padding: 3px 0; }
+.logstat-kv .logstat-k { color: var(--tk-dim); }
+.logstat-basalt-pips { display: flex; gap: 6px; margin: 8px 0; }
+.logstat-pip {
+  background: var(--tk-well);
+  border: 1px solid var(--tk-border-strong);
+  border-radius: 4px;
+  height: 14px;
+  width: 14px;
+}
+.logstat-pip.used { background: var(--tk-burnt); border-color: var(--tk-burnt-hover); }
+.logstat-thread-btn {
+  background: var(--tk-well);
+  border: 1px solid var(--tk-border);
+  border-radius: 8px;
+  color: var(--tk-text);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  font-size: 12px;
+  gap: 2px;
+  padding: 7px 10px;
+  text-align: left;
+  width: 100%;
+}
+.logstat-thread-btn + .logstat-thread-btn { margin-top: 6px; }
+.logstat-thread-btn:hover { border-color: var(--tk-burnt-border); }
+.logstat-thread-meta { color: var(--tk-dim); font-size: 10.5px; }
+.logstat-ci-pass { color: var(--tk-forest-fg); }
+.logstat-ci-fail { color: var(--tk-oxblood-fg); }
+.logstat-ci-pending { color: var(--tk-burnt); }
+.logstat-pr-link { color: var(--tk-burnt); text-decoration: none; }
+.logstat-pr-link:hover { text-decoration: underline; }
+.logstat-branch { color: var(--tk-text); font-family: var(--mono, monospace); font-size: 11.5px; word-break: break-all; }
+/* New/Edit Bead modal: description label row + SITREP template button */
+#newBeadModal .field-label-row { align-items: center; display: flex; gap: 8px; justify-content: space-between; }
+#insertSitrepTemplateBtn { font-size: 11px; line-height: 1.4; padding: 3px 9px; white-space: nowrap; }
+/* End Bead Show Page & PACK-SITREP Dossier (wp-p47) */
+
 /* Fleet Capacity Phase 2 UI (wp-4yc.3) */
 /* ---------- 1. Beads Cockpit: fleet capacity strip ---------- */
 .fleet-beads-strip {
@@ -11707,6 +12085,24 @@ body.light .composer-sse-badge {
       <div class="legacy-tasks-banner" id="legacyTasksBanner" style="display:none"></div>
     </section>
 
+    <section class="bead-show-view" id="beadShowView" aria-label="Bead Detail View">
+      <div class="bead-show-shell">
+        <div class="bead-show-topbar">
+          <button class="bead-show-back-btn" id="beadShowBackBtn" type="button" title="Back to the Tasks board">&larr; Tasks</button>
+          <span class="bead-show-crumb" id="beadShowCrumb"></span>
+          <span class="bead-show-topbar-actions">
+            <button class="bead-show-id-chip" id="beadShowIdChip" type="button" title="Copy full bead ID"></button>
+            <button class="bead-show-action-btn" id="beadShowEditBtn" type="button" title="Edit this bead">Edit</button>
+            <button class="bead-show-action-btn" id="beadShowOpenThreadBtn" type="button" title="Jump to this bead's thread">Open Thread</button>
+            <button class="bead-show-action-btn danger" id="beadShowCloseBtn" type="button" title="Close or reopen this bead">Close</button>
+            <button class="bead-show-action-btn primary" id="beadShowCopySitrepBtn" type="button" title="Copy a PACK-SITREP summary of this bead">Copy SITREP</button>
+          </span>
+        </div>
+        <div class="bead-show-error" id="beadShowError" role="status"></div>
+        <div class="bead-show-body" id="beadShowBody"></div>
+      </div>
+    </section>
+
     <section class="usage-view" id="usageView">
       <div class="usage-inner">
         <div class="usage-head">
@@ -13599,7 +13995,10 @@ body.light .composer-sse-badge {
       <input id="newBeadTitle" type="text" maxlength="140" placeholder="Short summary of the work item...">
     </div>
     <div class="field">
-      <label for="newBeadDesc">Description</label>
+      <div class="field-label-row">
+        <label for="newBeadDesc">Description</label>
+        <button class="btn-ghost" id="insertSitrepTemplateBtn" type="button" title="Append the PACK-SITREP template: 1. MISSION / 2. ACCEPTANCE / 3. FLEET &amp; SCOPE / 4. RISKS &amp; BLOCKERS">Insert SITREP Template</button>
+      </div>
       <textarea id="newBeadDesc" rows="3" placeholder="Context, acceptance criteria, links..."></textarea>
     </div>
     <div class="field-grid">
@@ -14290,6 +14689,7 @@ body.light .composer-sse-badge {
     chatChromeComposeBtn: document.getElementById("chatChromeComposeBtn"),
     usageView: document.getElementById("usageView"),
     tasksView: document.getElementById("tasksView"),
+    beadShowView: document.getElementById("beadShowView"),
     tasksCountPill: document.getElementById("tasksCountPill"),
     taskSearchInput: document.getElementById("taskSearchInput"),
     syncTasksBtn: document.getElementById("syncTasksBtn"),
@@ -18486,10 +18886,19 @@ body.light .composer-sse-badge {
 
   function switchView(view) {
     state.view = view;
+    // wp-p47: leaving the Bead Show Page drops its #bead=<id> deep link.
+    if (view !== "bead-show") {
+      let h = "";
+      try { h = String(window.location.hash || ""); } catch (_) {}
+      if (h.indexOf("#bead=") === 0) {
+        try { window.history.replaceState(null, "", window.location.pathname + window.location.search); } catch (_) {}
+      }
+    }
     if (chatChromeAutoHide) chatChromeAutoHide.reset("view-switch");
     closeAllSlimPopovers();
     for (const b of el.navTabs.querySelectorAll(".nav-tab")) {
-      b.classList.toggle("active", b.dataset.view === view);
+      // wp-p47: the Bead Show Page hangs off the Tasks tab — keep it lit.
+      b.classList.toggle("active", b.dataset.view === view || (view === "bead-show" && b.dataset.view === "tasks"));
     }
     const isTasks = view === "tasks";
     const isProjects = view === "projects";
@@ -18497,8 +18906,10 @@ body.light .composer-sse-badge {
     const isSettings = view === "settings";
     const isSchedules = view === "schedules";
     const isMemory = view === "memory";
-    const isThreads = !isTasks && !isProjects && !isUsage && !isSettings && !isSchedules && !isMemory;
+    const isBeadShow = view === "bead-show";
+    const isThreads = !isTasks && !isProjects && !isUsage && !isSettings && !isSchedules && !isMemory && !isBeadShow;
     el.tasksView.classList.toggle("open", isTasks);
+    if (el.beadShowView) el.beadShowView.classList.toggle("open", isBeadShow);
     if (el.projectsView) el.projectsView.classList.toggle("open", isProjects);
     if (el.schedulesView) el.schedulesView.classList.toggle("open", isSchedules);
     if (el.memoryView) el.memoryView.classList.toggle("open", isMemory);
@@ -18524,6 +18935,8 @@ body.light .composer-sse-badge {
       if (window._fetchJanitorStatus) window._fetchJanitorStatus();
     } else if (isMemory) {
       if (window._fetchMemoryAndSkills) window._fetchMemoryAndSkills();
+    } else if (isBeadShow) {
+      // wp-p47: the Bead Show Page loads its own bead data in openBeadShowPage.
     } else if (isUsage) {
       fetchConfig();
       fetchUsage();
@@ -34334,6 +34747,13 @@ body.light .composer-sse-badge {
     beadsProjectId: "",
     projectOverride: "",
     dragBeadId: "",
+    dragEndedAt: 0,
+    // wp-p47 Bead Show Page state.
+    activeShowBeadId: "",
+    activeShowProjectId: "",
+    activeShowBead: null,
+    showLoading: false,
+    showError: "",
     editingBeadOriginalLabels: [],
   };
 
@@ -35165,6 +35585,8 @@ body.light .composer-sse-badge {
       });
       card.addEventListener("dragend", function () {
         cockpit.dragBeadId = "";
+        // wp-p47: swallow the stray click browsers fire right after a drag ends.
+        cockpit.dragEndedAt = Date.now();
         card.classList.remove("dragging");
       });
     }
@@ -35293,16 +35715,27 @@ body.light .composer-sse-badge {
         return;
       }
       const actionBtn = tgt.closest("[data-beads-action]");
-      if (!actionBtn || !rootEl.contains(actionBtn)) return;
-      ev.stopPropagation();
-      const menuEl = actionBtn.closest(".bead-overflow-menu");
-      if (menuEl) closeBeadOverflowMenus();
-      const action = actionBtn.getAttribute("data-beads-action");
-      if (action === "dispatch") dispatchBeadToBeta(bead, actionBtn);
-      else if (action === "assign") openAssignBeadModal(bead);
-      else if (action === "link-pr") openLinkBeadPrModal(bead);
-      else if (action === "edit") openNewBeadModal({ bead: bead });
-      else if (action === "close") closeBeadById(bead, actionBtn);
+      if (actionBtn && rootEl.contains(actionBtn)) {
+        ev.stopPropagation();
+        const menuEl = actionBtn.closest(".bead-overflow-menu");
+        if (menuEl) closeBeadOverflowMenus();
+        const action = actionBtn.getAttribute("data-beads-action");
+        if (action === "dispatch") dispatchBeadToBeta(bead, actionBtn);
+        else if (action === "assign") openAssignBeadModal(bead);
+        else if (action === "link-pr") openLinkBeadPrModal(bead);
+        else if (action === "edit") openNewBeadModal({ bead: bead });
+        else if (action === "close") closeBeadById(bead, actionBtn);
+        return;
+      }
+      // wp-p47: a plain click on the card (or DAG row) opens the Bead Show
+      // Page — unless it landed on another interactive control, during a
+      // drag, or right after one (the stray click that follows dragend).
+      if (tgt.closest('button, a, select, input, textarea, label, .bead-overflow-menu, [data-beads-action], [data-copy-bead-id], [data-focus-bead], [data-beads-thread], [data-bead-overflow-toggle], [data-quick-assign-bead]')) return;
+      if (cockpit.dragBeadId) return;
+      if (cockpit.dragEndedAt && Date.now() - cockpit.dragEndedAt < 180) return;
+      const showBeadId = String((bead && bead.id) || "");
+      if (!showBeadId) return;
+      openBeadShowPage(showBeadId, { projectId: projectIdForBead(bead) });
     });
     rootEl.addEventListener("change", function (ev) {
       const sel = ev.target && typeof ev.target.closest === "function" ? ev.target.closest("[data-quick-assign-bead]") : null;
@@ -36348,6 +36781,11 @@ body.light .composer-sse-badge {
       beadNotice("");
       await fetchBeadsList();
       await fetchCockpitHealth();
+      // wp-p47: keep the Bead Show Page in step when the bead edited here is
+      // the one currently open on it.
+      if (editId && cockpit.activeShowBeadId === editId && state.view === "bead-show") {
+        await openBeadShowPage(editId, { skipHash: true });
+      }
     } catch (err) {
       beadFieldShowError("newBeadError", err && err.message ? err.message : String(err));
     } finally {
@@ -36855,8 +37293,12 @@ body.light .composer-sse-badge {
     });
     document.addEventListener("keydown", function (ev) {
       if (ev.key !== "Escape" && ev.key !== "Esc") return;
+      // wp-p47: Escape also backs out of the Bead Show Page — but only when no
+      // modal, overflow menu or filter popover consumed the keypress first.
+      const hadOpenUi = closeBeadModals();
       closeBeadOverflowMenus();
       setBeadsFilterPopoverOpen(false);
+      if (!hadOpenUi && state.view === "bead-show") closeBeadShowPage();
     });
   }
 
@@ -36878,6 +37320,932 @@ body.light .composer-sse-badge {
     if (state.view === "tasks") fetchBeadsList();
     if (state.view === "tasks" && window._fetchBeadsFleetStrip) window._fetchBeadsFleetStrip();
   };
+
+  // --- Bead Show Page & PACK-SITREP Dossier (wp-p47) ---
+  // Dedicated bead detail view (#beadShowView): opened by clicking a bead card
+  // or DAG row, via a #bead=<id> deep link, or by the boot hash check. Renders
+  // the PACK-SITREP dossier (mission / acceptance / fleet & scope / risks &
+  // blockers) with an interactive acceptance checklist, dependency chips,
+  // timeline + notes, and a sticky LOGSTAT fleet rail. Timestamps render in the
+  // viewer's own timezone (global TZ rule brg_e1ee2d4907); every dynamic string
+  // passes through esc(); PR links are validated before becoming <a>.
+
+  // --- Bead Show Page & PACK-SITREP pure helpers (wp-p47) ---
+  // DOM-free: no document/window/state/cockpit access, so a Node test can
+  // slice this fence out and run it directly.
+
+  const BEAD_SITREP_EM_DASH = "—";
+  const BEAD_SITREP_MID_DOT = "·";
+
+  const BEAD_SITREP_TEMPLATE = [
+    "### 1. MISSION",
+    "<One line: the effect this bead delivers, in plain words.>",
+    "",
+    "### 2. ACCEPTANCE",
+    "- [ ] <One checkable line.>",
+    "- [ ] <One checkable line.>",
+    "",
+    "### 3. FLEET & SCOPE",
+    "Agent: <session title>. Files: <paths this PR touches>. Out of scope: <what stays untouched>.",
+    "",
+    "### 4. RISKS & BLOCKERS",
+    "<Risk or blocker, and who or what unblocks it> — or: None.",
+  ].join("\n");
+
+  const BEAD_SITREP_HEADING_RE = /^#{2,3}\s*(?:1\.?\s*MISSION|2\.?\s*ACCEPTANCE|3\.?\s*FLEET(?:\s*(?:&|and)\s*SCOPE)?|4\.?\s*RISKS(?:\s*(?:&|and)\s*BLOCKERS)?)\b/i;
+  const BEAD_SITREP_CHECK_RE = /^(\s*[-*]\s*)\[([ xX])\]\s*(.*)\r?$/;
+
+  function beadSitrepSectionKey(headingText) {
+    const t = String(headingText || "").toUpperCase();
+    if (t.indexOf("MISSION") >= 0) return "mission";
+    if (t.indexOf("ACCEPTANCE") >= 0) return "acceptance";
+    if (t.indexOf("FLEET") >= 0) return "fleet";
+    if (t.indexOf("RISKS") >= 0) return "risks";
+    return "";
+  }
+
+  function parsePackSitrep(description) {
+    const raw = String(description == null ? "" : description);
+    const lines = raw.split("\n");
+    const sectionLines = { mission: [], acceptance: [], fleet: [], risks: [] };
+    const preambleLines = [];
+    let structured = false;
+    let currentKey = "";
+    for (let i = 0; i < lines.length; i++) {
+      const m = lines[i].match(BEAD_SITREP_HEADING_RE);
+      if (m) {
+        structured = true;
+        currentKey = beadSitrepSectionKey(m[0]);
+        continue;
+      }
+      if (!currentKey) {
+        preambleLines.push({ line: lines[i], index: i });
+      } else if (sectionLines[currentKey]) {
+        sectionLines[currentKey].push({ line: lines[i], index: i });
+      }
+    }
+    const checklist = [];
+    const scanEntries = structured
+      ? sectionLines.acceptance
+      : lines.map(function (line, i) { return { line: line, index: i }; });
+    for (const entry of scanEntries) {
+      const cm = String(entry.line).match(BEAD_SITREP_CHECK_RE);
+      if (!cm) continue;
+      checklist.push({
+        index: checklist.length + 1,
+        lineIndex: entry.index,
+        checked: cm[2].toLowerCase() === "x",
+        text: String(cm[3] || "").trim(),
+      });
+    }
+    const sections = {};
+    for (const key of ["mission", "acceptance", "fleet", "risks"]) {
+      sections[key] = sectionLines[key].map(function (e) { return e.line; }).join("\n").replace(/^\n+/, "").replace(/\n+$/, "");
+    }
+    const preamble = preambleLines.map(function (e) { return e.line; }).join("\n").replace(/^\n+/, "").replace(/\n+$/, "");
+    const checklistTotal = checklist.length;
+    const checklistDone = checklist.filter(function (c) { return c.checked; }).length;
+    const checklistPct = checklistTotal ? Math.round((100 * checklistDone) / checklistTotal) : 0;
+    return {
+      structured: structured,
+      preamble: preamble,
+      sections: sections,
+      checklist: checklist,
+      checklistTotal: checklistTotal,
+      checklistDone: checklistDone,
+      checklistPct: checklistPct,
+      raw: raw,
+    };
+  }
+
+  function toggleSitrepCheckbox(description, lineIndex, nextChecked) {
+    const src = String(description == null ? "" : description);
+    const lines = src.split("\n");
+    const i = Number(lineIndex);
+    if (!Number.isInteger(i) || i < 0 || i >= lines.length) return src;
+    const m = lines[i].match(/^(\s*[-*]\s*)\[([ xX])\]([\s\S]*)$/);
+    if (!m) return src;
+    lines[i] = m[1] + (nextChecked ? "[x]" : "[ ]") + m[3];
+    return lines.join("\n");
+  }
+
+  function insertSitrepTemplateText(currentText) {
+    const cur = String(currentText == null ? "" : currentText);
+    if (!cur.trim()) return BEAD_SITREP_TEMPLATE;
+    if (/###\s*1\.?\s*MISSION/i.test(cur)) return cur;
+    return cur.replace(/\s+$/, "") + "\n\n" + BEAD_SITREP_TEMPLATE;
+  }
+
+  function formatBeadLocalTimestamp(isoStr, opts) {
+    if (!isoStr) return BEAD_SITREP_EM_DASH;
+    const d = new Date(isoStr);
+    if (Number.isNaN(d.getTime())) return BEAD_SITREP_EM_DASH;
+    const o = (opts && typeof opts === "object") ? opts : {};
+    // Global TZ rule (brg_e1ee2d4907): render in the viewer's own timezone with
+    // the zone abbreviation; locale/timeZone only override when the caller
+    // passes them. Never hardcode a fixed timezone.
+    const options = {
+      year: "numeric",
+      month: "short",
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+      timeZoneName: "short",
+    };
+    if (o.timeZone) options.timeZone = String(o.timeZone);
+    try {
+      return new Intl.DateTimeFormat(o.locale ? String(o.locale) : undefined, options).format(d);
+    } catch (_) {
+      return d.toISOString();
+    }
+  }
+
+  function formatBeadDuration(seconds) {
+    if (seconds === null || seconds === undefined || seconds === "") return BEAD_SITREP_EM_DASH;
+    const n = Number(seconds);
+    if (!Number.isFinite(n) || n < 0) return BEAD_SITREP_EM_DASH;
+    const total = Math.floor(n);
+    if (total < 60) return total + "s";
+    const min = Math.floor(total / 60);
+    if (min < 60) {
+      const sec = total - min * 60;
+      return sec ? min + "m " + sec + "s" : min + "m";
+    }
+    const hr = Math.floor(min / 60);
+    if (hr < 24) {
+      const minRem = min - hr * 60;
+      return minRem ? hr + "h " + minRem + "m" : hr + "h";
+    }
+    const day = Math.floor(hr / 24);
+    const hrRem = hr - day * 24;
+    return hrRem ? day + "d " + hrRem + "h" : day + "d";
+  }
+
+  function sitrepCopyDepIds(rawList) {
+    const ids = [];
+    if (!Array.isArray(rawList)) return ids;
+    for (const item of rawList) {
+      let depId = "";
+      if (typeof item === "string") {
+        depId = item.trim();
+      } else if (item && typeof item === "object") {
+        const kind = String(item.type || item.dependency_type || "").toLowerCase();
+        if (kind === "parent-child") continue;
+        depId = String(item.depends_on_id || item.bead_id || item.id || item.target || "").trim();
+      }
+      if (depId && ids.indexOf(depId) < 0) ids.push(depId);
+    }
+    return ids;
+  }
+
+  function sitrepShortUuid(id) {
+    const s = String(id == null ? "" : id).trim();
+    const idx = s.indexOf("-");
+    return idx >= 0 ? s.slice(idx + 1) : s;
+  }
+
+  function sitrepCopyBeadLabel(id, byId) {
+    const sid = String(id || "");
+    const target = (byId && typeof byId === "object") ? byId[sid] : null;
+    if (target && target.display_name) return String(target.display_name);
+    const title = target ? String(target.title || "").trim() : "";
+    const shortUuid = sitrepShortUuid(sid);
+    if (title) return title + " (" + shortUuid + ")";
+    return shortUuid || sid;
+  }
+
+  function sitrepCopyLogstatNum(logstat, keys) {
+    for (const k of keys) {
+      const v = logstat ? logstat[k] : null;
+      if (v === null || v === undefined || v === "") continue;
+      const n = Number(v);
+      if (Number.isFinite(n)) return n;
+    }
+    return null;
+  }
+
+  function buildSitrepCopyText(bead, byId) {
+    const b = (bead && typeof bead === "object") ? bead : {};
+    const id = String(b.id || "");
+    const out = [];
+    out.push("PACK-SITREP" + (id ? " " + BEAD_SITREP_MID_DOT + " " + id : ""));
+    out.push("Title: " + (String(b.title || "").trim() || "(untitled)"));
+    out.push("Status: " + (String(b.status || "open").trim() || "open"));
+    const pri = String(b.priority == null ? "" : b.priority).trim();
+    if (pri) out.push("Priority: " + pri);
+    out.push("Assignee: " + (String(b.assignee || "").trim() || "Unassigned"));
+    out.push("Created: " + formatBeadLocalTimestamp(b.created_at));
+    out.push("Updated: " + formatBeadLocalTimestamp(b.updated_at));
+    if (b.closed_at) out.push("Closed: " + formatBeadLocalTimestamp(b.closed_at));
+    const desc = String(b.description || "").trim();
+    if (desc) {
+      out.push("");
+      out.push(desc);
+    }
+    const blockedSeen = {};
+    const blockedIds = [];
+    for (const depId of sitrepCopyDepIds(b.dependencies).concat(sitrepCopyDepIds(b.deps), sitrepCopyDepIds(b.blocked_by))) {
+      if (blockedSeen[depId]) continue;
+      blockedSeen[depId] = true;
+      blockedIds.push(depId);
+    }
+    out.push("");
+    out.push("Blocked By: " + (blockedIds.length
+      ? blockedIds.map(function (d) { return sitrepCopyBeadLabel(d, byId); }).join(", ")
+      : BEAD_SITREP_EM_DASH));
+    const unblocks = sitrepCopyDepIds(b.dependents);
+    if (!unblocks.length && byId && typeof byId === "object") {
+      const seenUn = {};
+      for (const key of Object.keys(byId)) {
+        const other = byId[key];
+        if (!other) continue;
+        const otherId = String(other.id || key);
+        if (otherId === id || seenUn[otherId]) continue;
+        const deps = sitrepCopyDepIds(other.dependencies).concat(sitrepCopyDepIds(other.deps), sitrepCopyDepIds(other.blocked_by));
+        if (deps.indexOf(id) >= 0) {
+          seenUn[otherId] = true;
+          unblocks.push(otherId);
+        }
+      }
+    }
+    out.push("Unblocks: " + (unblocks.length
+      ? unblocks.map(function (d) { return sitrepCopyBeadLabel(d, byId); }).join(", ")
+      : BEAD_SITREP_EM_DASH));
+    const we = (b.wolfeden && typeof b.wolfeden === "object") ? b.wolfeden : {};
+    const logstat = (we.logstat && typeof we.logstat === "object") ? we.logstat : null;
+    if (logstat) {
+      const spend = sitrepCopyLogstatNum(logstat, ["total_cost_usd", "total_cost", "cost_usd"]);
+      const tokObj = (logstat.tokens && typeof logstat.tokens === "object") ? logstat.tokens : null;
+      const tokens = tokObj
+        ? sitrepCopyLogstatNum(tokObj, ["total"])
+        : sitrepCopyLogstatNum(logstat, ["total_tokens", "tokens"]);
+      const cacheHit = sitrepCopyLogstatNum(logstat, ["cache_hit_pct"]);
+      const splitObj = (logstat.local_vs_cloud_pct && typeof logstat.local_vs_cloud_pct === "object")
+        ? logstat.local_vs_cloud_pct
+        : null;
+      const localPct = splitObj
+        ? sitrepCopyLogstatNum(splitObj, ["local_pct"])
+        : sitrepCopyLogstatNum(logstat, ["local_pct", "local_percent", "local_share"]);
+      const cloudPct = splitObj
+        ? sitrepCopyLogstatNum(splitObj, ["cloud_pct"])
+        : sitrepCopyLogstatNum(logstat, ["cloud_pct", "cloud_percent", "cloud_share"]);
+      const cycleSec = sitrepCopyLogstatNum(logstat, ["cycle_time_sec", "cycle_seconds"]);
+      const parts = [];
+      if (spend !== null) parts.push("spend $" + spend.toFixed(2));
+      if (tokens !== null) parts.push(tokens + " tokens");
+      if (cacheHit !== null) parts.push(cacheHit.toFixed(1) + "% cache");
+      if (localPct !== null && cloudPct !== null) parts.push(localPct + "% local / " + cloudPct + "% cloud");
+      if (cycleSec !== null) parts.push("cycle " + formatBeadDuration(cycleSec));
+      if (parts.length) out.push("LOGSTAT: " + parts.join(" " + BEAD_SITREP_MID_DOT + " "));
+    }
+    return out.join("\n");
+  }
+
+  function parseBeadHash(hashStr) {
+    const h = String(hashStr == null ? "" : hashStr);
+    const prefix = "#bead=";
+    if (h.slice(0, prefix.length) !== prefix) return "";
+    const raw = h.slice(prefix.length);
+    if (!raw) return "";
+    let id = raw;
+    try { id = decodeURIComponent(raw); } catch (_) { id = raw; }
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(id)) return "";
+    return id;
+  }
+
+  // --- End Bead Show Page & PACK-SITREP pure helpers (wp-p47) ---
+
+  // Bead Show Page controller — DOM, state and wiring (not part of the pure fence).
+
+  function beadShowStateClass(colKey) {
+    if (colKey === "in_review") return "is-in_progress";
+    if (colKey === "blocked" || colKey === "closed" || colKey === "in_progress") return "is-" + colKey;
+    return "is-ready";
+  }
+
+  function beadShowResolveProjectId(beadId, opts) {
+    const options = opts || {};
+    if (options.projectId) return String(options.projectId);
+    const bid = String(beadId == null ? "" : beadId);
+    const cached = (cockpit.beadsItems || []).find(function (b) { return b && String(b.id) === bid; }) || null;
+    if (cached && cached._project_id) return String(cached._project_id);
+    const pid = resolveBeadsProjectId();
+    if (pid && pid !== BEADS_ALL_PROJECTS) return pid;
+    const projs = (Array.isArray(state.projects) ? state.projects : []).filter(function (p) { return p && p.id; });
+    return projs.length ? String(projs[0].id) : "";
+  }
+
+  function beadShowLogstat(bead) {
+    const we = (bead && bead.wolfeden && typeof bead.wolfeden === "object") ? bead.wolfeden : {};
+    return (we.logstat && typeof we.logstat === "object") ? we.logstat : null;
+  }
+
+  function beadShowNum(logstat, keys) {
+    for (const k of keys) {
+      const v = logstat ? logstat[k] : null;
+      if (v === null || v === undefined || v === "") continue;
+      const n = Number(v);
+      if (Number.isFinite(n)) return n;
+    }
+    return null;
+  }
+
+  function beadShowPrimaryThreadId(bead, owner) {
+    if (owner && owner.threadId) return String(owner.threadId);
+    const we = (bead && bead.wolfeden && typeof bead.wolfeden === "object") ? bead.wolfeden : {};
+    const threads = Array.isArray(we.threads) ? we.threads : [];
+    const running = threads.find(function (t) { return t && (t.status === "running" || t.raw_status === "running"); }) || null;
+    const pick = running || threads.find(function (t) { return t && t.id; }) || threads[0] || null;
+    return pick && pick.id ? String(pick.id) : "";
+  }
+
+  function beadShowDependents(bead, byId) {
+    const id = String((bead && bead.id) || "");
+    const out = [];
+    const seen = {};
+    const pushObj = function (depId, raw) {
+      const d = String(depId == null ? "" : depId).trim();
+      if (!d || d === id || seen[d]) return;
+      seen[d] = true;
+      const target = (byId && byId[d]) || (raw && typeof raw === "object" ? raw : null);
+      const st = target ? String(target.status || "").toLowerCase() : "";
+      const resolved = st === "closed" || st === "done";
+      const shortUuid = (raw && typeof raw === "object" && raw.short_uuid)
+        ? String(raw.short_uuid)
+        : (target ? (beadShortUuid(target) || d) : (sitrepShortUuid(d) || d));
+      const displayName = (raw && typeof raw === "object" && raw.display_name)
+        ? String(raw.display_name)
+        : (target ? beadDisplayName(target, byId) : d);
+      out.push({ id: d, shortUuid: shortUuid, displayName: displayName, resolved: resolved });
+    };
+    if (Array.isArray(bead && bead.dependents)) {
+      for (const item of bead.dependents) {
+        if (typeof item === "string") {
+          pushObj(item, null);
+        } else if (item && typeof item === "object") {
+          const kind = String(item.type || item.dependency_type || "").toLowerCase();
+          if (kind === "parent-child") continue;
+          pushObj(item.id || item.bead_id || item.depends_on_id || item.target || "", item);
+        }
+      }
+      return out;
+    }
+    for (const other of (cockpit.beadsItems || [])) {
+      if (!other || !other.id || String(other.id) === id) continue;
+      const deps = beadBlockingDeps(other, byId);
+      if (deps.some(function (d) { return String(d.id) === id; })) pushObj(String(other.id), other);
+    }
+    return out;
+  }
+
+  function beadShowSectionBlock(title, prose, checklist, parsed) {
+    let html = '<div class="sitrep-section"><div class="sitrep-section-head">' + esc(title) + "</div>";
+    if (prose) html += '<div class="sitrep-section-body">' + esc(prose) + "</div>";
+    if (checklist && checklist.length) {
+      html += '<div class="sitrep-checklist">';
+      for (const c of checklist) {
+        html += '<label class="sitrep-check-item' + (c.checked ? " is-checked" : "") + '">'
+          + '<input type="checkbox" data-sitrep-line="' + esc(String(c.lineIndex)) + '"' + (c.checked ? " checked" : "") + ">"
+          + '<span class="sitrep-check-text">' + (c.text ? esc(c.text) : "<em>empty item</em>") + "</span>"
+          + "</label>";
+      }
+      html += "</div>";
+      if (parsed) {
+        html += '<div class="sitrep-progress-track"><div class="sitrep-progress-fill" id="beadShowSitrepProgress" style="width:' + esc(String(parsed.checklistPct)) + '%"></div></div>'
+          + '<div class="sitrep-progress-label" id="beadShowSitrepProgressLabel">' + esc(String(parsed.checklistDone) + "/" + String(parsed.checklistTotal) + " (" + String(parsed.checklistPct) + "%)") + "</div>";
+      }
+    } else if (!prose) {
+      html += '<div class="sitrep-section-body"><span class="sitrep-empty">Nothing recorded.</span></div>';
+    }
+    return html + "</div>";
+  }
+
+  function renderBeadShowPage() {
+    const root = el.beadShowView || $cid("beadShowView");
+    if (!root) return;
+    const errEl = $cid("beadShowError");
+    const crumbEl = $cid("beadShowCrumb");
+    const idChip = $cid("beadShowIdChip");
+    const editBtn = $cid("beadShowEditBtn");
+    const threadBtn = $cid("beadShowOpenThreadBtn");
+    const closeBtn = $cid("beadShowCloseBtn");
+    const copyBtn = $cid("beadShowCopySitrepBtn");
+    const body = $cid("beadShowBody");
+    const bid = cockpit.activeShowBeadId;
+    const bead = cockpit.activeShowBead;
+    if (errEl) {
+      errEl.textContent = cockpit.showError || "";
+      errEl.classList.toggle("show", Boolean(cockpit.showError));
+    }
+    if (!bid) {
+      if (crumbEl) crumbEl.textContent = "";
+      if (idChip) idChip.textContent = "";
+      [editBtn, threadBtn, closeBtn, copyBtn].forEach(function (b) { if (b) b.disabled = true; });
+      if (body) body.innerHTML = "";
+      return;
+    }
+    if (idChip) {
+      idChip.textContent = bid;
+      idChip.title = "Copy full ID: " + bid;
+    }
+    if (!bead) {
+      if (crumbEl) crumbEl.textContent = bid;
+      if (editBtn) editBtn.disabled = true;
+      if (threadBtn) threadBtn.disabled = true;
+      if (closeBtn) closeBtn.disabled = true;
+      if (copyBtn) copyBtn.disabled = true;
+      if (body) {
+        body.innerHTML = cockpit.showLoading
+          ? '<div class="bead-show-card"><span class="sitrep-empty">Loading bead…</span></div>'
+          : '<div class="bead-show-card"><span class="sitrep-empty">Bead not found' + (cockpit.showError ? " — " + esc(cockpit.showError) : "") + ".</span></div>";
+      }
+      return;
+    }
+    const byId = indexBeadsById(cockpit.beadsItems || []);
+    const colKey = classifyBeadColumn(bead, byId);
+    const we = (bead.wolfeden && typeof bead.wolfeden === "object") ? bead.wolfeden : {};
+    const logstat = beadShowLogstat(bead);
+    const owner = resolveBeadOwner(bead) || {};
+    const title = String(bead.title || "").trim() || "(untitled)";
+    // Topbar
+    if (crumbEl) {
+      const epic = beadCleanEpicName(bead, byId);
+      crumbEl.textContent = epic ? epic + " / " + title : title;
+      crumbEl.title = crumbEl.textContent;
+    }
+    if (editBtn) editBtn.disabled = false;
+    if (copyBtn) copyBtn.disabled = false;
+    const threadId = beadShowPrimaryThreadId(bead, owner);
+    if (threadBtn) {
+      threadBtn.disabled = !threadId;
+      threadBtn.title = threadId ? "Jump to this bead's thread" : "No thread linked to this bead";
+    }
+    if (closeBtn) {
+      closeBtn.textContent = colKey === "closed" ? "Reopen" : "Close";
+      closeBtn.disabled = false;
+    }
+    // Live Sitrep banner
+    const priDigit = beadPriorityDigit(bead);
+    const timesBits = [
+      "Created " + formatBeadLocalTimestamp(bead.created_at),
+      "Updated " + formatBeadLocalTimestamp(bead.updated_at),
+    ];
+    if (bead.closed_at) timesBits.push("Closed " + formatBeadLocalTimestamp(bead.closed_at));
+    const ownerLabel = String(owner.label || String(bead.assignee || "unassigned")).trim() || "unassigned";
+    const bannerInner =
+      '<span class="bead-show-banner-title">' + esc(title) + "</span>"
+      + '<span class="bead-show-banner-meta">'
+      + '<span class="bead-show-pill ' + esc(beadStatusClass(colKey)) + '">' + esc(beadStatusLabel(colKey)) + "</span>"
+      + (priDigit ? '<span class="bead-show-pill pri">P' + esc(String(priDigit)) + "</span>" : "")
+      + '<span class="bead-show-pill">' + esc(ownerLabel) + "</span>"
+      + "</span>"
+      + '<span class="bead-show-times">' + esc(timesBits.join(" " + BEAD_SITREP_MID_DOT + " ")) + "</span>";
+    // PACK-SITREP dossier
+    const parsed = parsePackSitrep(bead.description);
+    const proseOf = function (text) {
+      return String(text || "").split("\n")
+        .filter(function (ln) { return !BEAD_SITREP_CHECK_RE.test(ln); })
+        .join("\n")
+        .replace(/^\n+/, "")
+        .replace(/\n+$/, "");
+    };
+    let dossierInner = "";
+    if (parsed.preamble) dossierInner += '<div class="sitrep-section-body sitrep-preamble">' + esc(parsed.preamble) + "</div>";
+    if (parsed.structured) {
+      dossierInner += beadShowSectionBlock("1. MISSION", parsed.sections.mission, null, null);
+      dossierInner += beadShowSectionBlock("2. ACCEPTANCE", proseOf(parsed.sections.acceptance), parsed.checklist, parsed);
+      dossierInner += beadShowSectionBlock("3. FLEET & SCOPE", parsed.sections.fleet, null, null);
+      dossierInner += beadShowSectionBlock("4. RISKS & BLOCKERS", parsed.sections.risks, null, null);
+    } else {
+      dossierInner += beadShowSectionBlock("Description", proseOf(bead.description), parsed.checklist.length ? parsed.checklist : null, parsed);
+    }
+    const dossierCard = '<div class="bead-show-card"><div class="bead-show-card-head">PACK-SITREP' + (parsed.structured ? "" : " " + BEAD_SITREP_MID_DOT + " legacy description") + "</div>" + dossierInner + "</div>";
+    // Dependency chips
+    const deps = beadBlockingDeps(bead, byId);
+    const dependents = beadShowDependents(bead, byId);
+    let depsInner = '<div class="bead-show-dag-row"><span class="bead-show-dag-label">Blocked by</span>';
+    if (deps.length) {
+      for (const d of deps) {
+        const depId = String(d.id || "");
+        const label = String(d.shortUuid || "") || sitrepShortUuid(depId) || depId;
+        const tip = String(d.displayName || depId) + (d.resolved ? " (closed)" : "");
+        depsInner += '<button type="button" class="bead-show-dag-chip' + (d.resolved ? " resolved" : "") + '" data-show-dep-bead="' + esc(depId) + '" title="' + esc(tip) + '">' + esc(label) + "</button>";
+      }
+    } else {
+      depsInner += '<span class="sitrep-empty">None</span>';
+    }
+    depsInner += "</div>";
+    depsInner += '<div class="bead-show-dag-row"><span class="bead-show-dag-label">Unblocks</span>';
+    if (dependents.length) {
+      for (const dep of dependents) {
+        const depId = String(dep.id || "");
+        const label = String(dep.shortUuid || "") || sitrepShortUuid(depId) || depId;
+        const tip = String(dep.displayName || depId) + (dep.resolved ? " (closed)" : "");
+        depsInner += '<button type="button" class="bead-show-dag-chip' + (dep.resolved ? " resolved" : "") + '" data-show-dep-bead="' + esc(depId) + '" title="' + esc(tip) + '">' + esc(label) + "</button>";
+      }
+    } else {
+      depsInner += '<span class="sitrep-empty">None</span>';
+    }
+    depsInner += "</div>";
+    const depsCard = '<div class="bead-show-card"><div class="bead-show-card-head">Dependencies</div>' + depsInner + "</div>";
+    // Timeline & notes
+    const events = [];
+    if (bead.created_at) events.push({ kind: "Created", when: bead.created_at, extra: "" });
+    const startedAt = bead.started_at || bead.in_progress_at || "";
+    if (startedAt) events.push({ kind: "Started", when: startedAt, extra: "" });
+    if (bead.updated_at) events.push({ kind: "Updated", when: bead.updated_at, extra: "" });
+    if (bead.closed_at) events.push({ kind: "Closed", when: bead.closed_at, extra: String(bead.close_reason || bead.closed_reason || "") });
+    let timelineInner = '<div class="bead-show-timeline">';
+    if (events.length) {
+      for (const e of events) {
+        timelineInner += '<div class="bead-show-timeline-event"><span class="bead-show-timeline-kind">' + esc(e.kind) + "</span><span>"
+          + esc(formatBeadLocalTimestamp(e.when))
+          + (e.extra ? ' <span class="bead-show-timeline-when">' + BEAD_SITREP_EM_DASH + " " + esc(e.extra) + "</span>" : "")
+          + "</span></div>";
+      }
+    } else {
+      timelineInner += '<span class="sitrep-empty">No timeline events recorded.</span>';
+    }
+    timelineInner += "</div>";
+    let notesText = "";
+    if (Array.isArray(bead.notes)) {
+      notesText = bead.notes.map(function (n) {
+        if (typeof n === "string") return n.trim();
+        if (n && typeof n === "object") return String(n.text || n.note || n.body || n.content || "").trim();
+        return "";
+      }).filter(Boolean).join("\n");
+    } else if (bead.notes) {
+      notesText = String(bead.notes).trim();
+    }
+    if (notesText) timelineInner += '<div class="bead-show-notes">' + esc(notesText) + "</div>";
+    const timelineCard = '<div class="bead-show-card"><div class="bead-show-card-head">Timeline &amp; Notes</div>' + timelineInner + "</div>";
+    // Sticky LOGSTAT fleet rail
+    let railHtml = "";
+    if (logstat) {
+      const spend = beadShowNum(logstat, ["total_cost_usd", "total_cost", "cost_usd"]);
+      const tokObj = (logstat.tokens && typeof logstat.tokens === "object") ? logstat.tokens : null;
+      const tokens = tokObj
+        ? beadShowNum(tokObj, ["total"])
+        : beadShowNum(logstat, ["total_tokens", "tokens"]);
+      const tokIn = tokObj ? beadShowNum(tokObj, ["input"]) : null;
+      const tokOut = tokObj ? beadShowNum(tokObj, ["output"]) : null;
+      const cache = tokObj
+        ? beadShowNum(tokObj, ["cached"])
+        : beadShowNum(logstat, ["cache_read_input_tokens", "cache_read_tokens", "cache_tokens", "cached_tokens"]);
+      const cacheHitPct = beadShowNum(logstat, ["cache_hit_pct"]);
+      const splitObj = (logstat.local_vs_cloud_pct && typeof logstat.local_vs_cloud_pct === "object")
+        ? logstat.local_vs_cloud_pct
+        : null;
+      const localPct = splitObj
+        ? beadShowNum(splitObj, ["local_pct"])
+        : beadShowNum(logstat, ["local_pct", "local_percent", "local_share"]);
+      const cloudPct = splitObj
+        ? beadShowNum(splitObj, ["cloud_pct"])
+        : beadShowNum(logstat, ["cloud_pct", "cloud_percent", "cloud_share"]);
+      const cycleSec = beadShowNum(logstat, ["cycle_time_sec", "cycle_seconds"]);
+      const basaltUsed = beadShowNum(logstat, ["basalt_slots_used", "basalt_used"]);
+      const basaltCap = beadShowNum(logstat, ["basalt_slot_cap", "basalt_slots_cap"]);
+      const pupsRun = beadShowNum(logstat, ["pups_running", "pups_active"]);
+      const pupsDone = beadShowNum(logstat, ["pups_completed", "pups_done"]);
+      const subBits = [];
+      if (tokens !== null) subBits.push(tokens.toLocaleString() + " tokens");
+      if (cacheHitPct !== null) subBits.push(cacheHitPct.toFixed(1) + "% cache hit");
+      else if (cache !== null) subBits.push(cache.toLocaleString() + " cache");
+      railHtml += '<div class="logstat-card">'
+        + '<div class="logstat-card-head">LOGSTAT ' + BEAD_SITREP_MID_DOT + " Spend</div>"
+        + '<div class="logstat-big">' + (spend === null ? BEAD_SITREP_EM_DASH : "$" + spend.toFixed(2)) + "</div>"
+        + '<div class="logstat-sub">' + (subBits.length ? esc(subBits.join(" " + BEAD_SITREP_MID_DOT + " ")) : "No token telemetry yet.") + "</div>";
+      if (tokIn !== null || tokOut !== null || cache !== null) {
+        railHtml += '<div class="logstat-kv"><span class="logstat-k">Breakdown</span><span>'
+          + esc((tokIn === null ? 0 : tokIn).toLocaleString() + " in " + BEAD_SITREP_MID_DOT + " " + (tokOut === null ? 0 : tokOut).toLocaleString() + " out " + BEAD_SITREP_MID_DOT + " " + (cache === null ? 0 : cache).toLocaleString() + " cached")
+          + "</span></div>";
+      }
+      if (localPct !== null && cloudPct !== null) {
+        const lp = Math.max(0, Math.min(100, localPct));
+        const cp = Math.max(0, Math.min(100, cloudPct));
+        railHtml += '<div class="logstat-split-bar" title="Local vs cloud token split">'
+          + '<div class="logstat-split-local" style="width:' + lp + '%"></div>'
+          + '<div class="logstat-split-cloud" style="width:' + cp + '%"></div>'
+          + "</div>"
+          + '<div class="logstat-split-legend"><span>Local ' + lp.toFixed(0) + "%</span><span>Cloud " + cp.toFixed(0) + "%</span></div>";
+      }
+      railHtml += '<div class="logstat-kv"><span class="logstat-k">Pups</span><span>' + esc((pupsRun === null ? 0 : pupsRun) + " running " + BEAD_SITREP_MID_DOT + " " + (pupsDone === null ? 0 : pupsDone) + " completed") + "</span></div>";
+      railHtml += '<div class="logstat-kv"><span class="logstat-k">Cycle time</span><span>' + esc(formatBeadDuration(cycleSec)) + "</span></div>";
+      if (basaltCap !== null && basaltCap > 0) {
+        const capShown = Math.max(0, Math.min(12, Math.floor(basaltCap)));
+        const used = basaltUsed === null ? 0 : Math.max(0, Math.min(capShown, Math.floor(basaltUsed)));
+        let pips = '<div class="logstat-basalt-pips" title="Basalt slots">';
+        for (let i = 0; i < capShown; i++) pips += '<span class="logstat-pip' + (i < used ? " used" : "") + '"></span>';
+        pips += "</div>";
+        railHtml += pips + '<div class="logstat-kv"><span class="logstat-k">Basalt slots</span><span>' + esc(used + "/" + Math.floor(basaltCap)) + "</span></div>";
+      }
+      const eva = logstat.est_vs_actual;
+      if (eva !== null && eva !== undefined && eva !== "") {
+        const evaText = (eva && typeof eva === "object") ? JSON.stringify(eva) : String(eva);
+        railHtml += '<div class="logstat-kv"><span class="logstat-k">Est vs actual</span><span>' + esc(evaText) + "</span></div>";
+      }
+      railHtml += "</div>";
+    }
+    const threads = [];
+    const seenTids = {};
+    const pushThread = function (t) {
+      if (!t || typeof t !== "object") return;
+      const tid = String(t.id || t.thread_id || "");
+      if (!tid || seenTids[tid]) return;
+      seenTids[tid] = true;
+      threads.push(t);
+    };
+    for (const t of (Array.isArray(we.threads) ? we.threads : [])) pushThread(t);
+    if (logstat && Array.isArray(logstat.child_threads)) {
+      for (const t of logstat.child_threads) pushThread(t);
+    }
+    if (threads.length) {
+      let th = '<div class="logstat-card"><div class="logstat-card-head">Threads</div>';
+      for (const t of threads) {
+        const tid = String(t.id || t.thread_id || "");
+        const tTitle = String(t.display_title || t.title || tid);
+        const metaBits = [];
+        if (t.role) metaBits.push(String(t.role));
+        const tStatus = String(t.status || t.raw_status || "");
+        if (tStatus) metaBits.push(tStatus);
+        if (t.model) metaBits.push(String(t.model));
+        if (t.is_blocked) metaBits.push("blocked");
+        if (t.updated_at) metaBits.push(formatBeadLocalTimestamp(t.updated_at));
+        th += '<button type="button" class="logstat-thread-btn" data-show-jump-thread="' + esc(tid) + '" title="Open this thread">'
+          + "<span>" + esc(tTitle) + "</span>"
+          + (metaBits.length ? '<span class="logstat-thread-meta">' + esc(metaBits.join(" " + BEAD_SITREP_MID_DOT + " ")) + "</span>" : "")
+          + "</button>";
+      }
+      th += "</div>";
+      railHtml += th;
+    }
+    const pr = (we.pr && typeof we.pr === "object") ? we.pr : null;
+    if (pr && (pr.branch || pr.pr_number || pr.url || pr.ci_status)) {
+      let rows = "";
+      if (pr.branch) rows += '<div class="logstat-kv"><span class="logstat-k">Branch</span><span class="logstat-branch">' + esc(String(pr.branch)) + "</span></div>";
+      const prUrl = String(pr.url || "");
+      const prNum = pr.pr_number ? "#" + String(pr.pr_number) : "PR";
+      if (pr.pr_number || prUrl) {
+        rows += '<div class="logstat-kv"><span class="logstat-k">Pull request</span>'
+          + (/^https?:\/\//i.test(prUrl)
+            ? '<a class="logstat-pr-link" href="' + esc(prUrl) + '" target="_blank" rel="noopener noreferrer">' + esc(prNum) + "</a>"
+            : "<span>" + esc(prNum) + "</span>")
+          + "</div>";
+      }
+      const ciRaw = String(pr.ci_status || "");
+      if (ciRaw) {
+        const pCls = prPillClass(ciRaw);
+        const ciCls = pCls === "pass" ? "logstat-ci-pass" : (pCls === "fail" ? "logstat-ci-fail" : (pCls === "pending" ? "logstat-ci-pending" : ""));
+        rows += '<div class="logstat-kv"><span class="logstat-k">CI</span>' + (ciCls ? '<span class="' + ciCls + '">' + esc(ciRaw) + "</span>" : "<span>" + esc(ciRaw) + "</span>") + "</div>";
+      }
+      railHtml += '<div class="logstat-card"><div class="logstat-card-head">Branch &amp; PR</div>' + rows + "</div>";
+    }
+    if (!railHtml) {
+      railHtml = '<div class="logstat-card"><div class="logstat-card-head">Fleet rail</div><div class="logstat-sub">No LOGSTAT telemetry, threads or PR linked to this bead yet.</div></div>';
+    }
+    if (body) {
+      body.innerHTML =
+        '<div class="bead-show-sitrep-banner ' + esc(beadShowStateClass(colKey)) + '">' + bannerInner + "</div>"
+        + '<div class="bead-show-grid">'
+        + '<div class="bead-show-main">' + dossierCard + depsCard + timelineCard + "</div>"
+        + '<div class="logstat-rail-col bead-show-rail">' + railHtml + "</div>"
+        + "</div>";
+    }
+  }
+
+  async function openBeadShowPage(beadId, opts) {
+    const options = opts || {};
+    const bid = String(beadId == null ? "" : beadId).trim();
+    if (!bid) return;
+    const pid = beadShowResolveProjectId(bid, options);
+    cockpit.activeShowBeadId = bid;
+    cockpit.activeShowProjectId = pid;
+    cockpit.showError = "";
+    const cached = (cockpit.beadsItems || []).find(function (b) { return b && String(b.id) === bid; }) || null;
+    cockpit.activeShowBead = cached ? Object.assign({}, cached) : null;
+    cockpit.showLoading = true;
+    renderBeadShowPage();
+    if (!options.skipHash) {
+      const want = "#bead=" + encodeURIComponent(bid);
+      try { if (window.location.hash !== want) window.location.hash = want; } catch (_) {}
+    }
+    switchView("bead-show");
+    try {
+      const qs = pid ? "?project_id=" + encodeURIComponent(pid) : "";
+      const res = await fetch("/api/beads/" + encodeURIComponent(bid) + qs, { cache: "no-store" });
+      const data = await res.json().catch(function () { return null; });
+      if (cockpit.activeShowBeadId !== bid) return;
+      if (!res.ok || !data || data.ok === false || !data.bead || typeof data.bead !== "object") {
+        throw new Error((data && data.error) || ("HTTP " + res.status));
+      }
+      const live = data.bead;
+      if (!live.id) live.id = bid;
+      if (pid && !live._project_id) live._project_id = pid;
+      cockpit.activeShowBead = live;
+      cockpit.showLoading = false;
+    } catch (err) {
+      if (cockpit.activeShowBeadId !== bid) return;
+      cockpit.showLoading = false;
+      if (!cockpit.activeShowBead) cockpit.showError = String((err && err.message) || err);
+    }
+    renderBeadShowPage();
+  }
+
+  function closeBeadShowPage(opts) {
+    const options = opts || {};
+    cockpit.activeShowBeadId = "";
+    cockpit.activeShowProjectId = "";
+    cockpit.activeShowBead = null;
+    cockpit.showLoading = false;
+    cockpit.showError = "";
+    let h = "";
+    try { h = String(window.location.hash || ""); } catch (_) {}
+    if (h.indexOf("#bead=") === 0) {
+      try {
+        window.history.replaceState(null, "", window.location.pathname + window.location.search);
+      } catch (_) {
+        try { window.location.hash = ""; } catch (_) {}
+      }
+    }
+    renderBeadShowPage();
+    if (!options.skipSwitchView) switchView("tasks");
+  }
+
+  function syncBeadShowFromHash() {
+    let h = "";
+    try { h = String(window.location.hash || ""); } catch (_) {}
+    const beadId = parseBeadHash(h);
+    if (beadId) {
+      if (beadId === cockpit.activeShowBeadId && state.view === "bead-show") return;
+      openBeadShowPage(beadId, { skipHash: true });
+      return;
+    }
+    if (state.view === "bead-show") closeBeadShowPage({ skipHash: true });
+  }
+
+  function wireBeadShowPageControls() {
+    const root = el.beadShowView || $cid("beadShowView");
+    if (!root || root.dataset.beadShowWired === "1") return;
+    root.dataset.beadShowWired = "1";
+    const backBtn = $cid("beadShowBackBtn");
+    const idChip = $cid("beadShowIdChip");
+    const editBtn = $cid("beadShowEditBtn");
+    const threadBtn = $cid("beadShowOpenThreadBtn");
+    const closeBtn = $cid("beadShowCloseBtn");
+    const copyBtn = $cid("beadShowCopySitrepBtn");
+    const insertTplBtn = $cid("insertSitrepTemplateBtn");
+    const newBeadDesc = $cid("newBeadDesc");
+    if (backBtn) backBtn.addEventListener("click", function () { closeBeadShowPage(); });
+    if (idChip) idChip.addEventListener("click", function () {
+      const bid = cockpit.activeShowBeadId;
+      if (bid) copyBeadId(bid, idChip);
+    });
+    if (editBtn) editBtn.addEventListener("click", function () {
+      const bead = cockpit.activeShowBead;
+      if (bead && bead.id) openNewBeadModal({ bead: bead });
+    });
+    if (threadBtn) threadBtn.addEventListener("click", function () {
+      const bead = cockpit.activeShowBead;
+      if (!bead) return;
+      const tid = beadShowPrimaryThreadId(bead, resolveBeadOwner(bead));
+      if (tid) jumpToThread(tid);
+    });
+    if (closeBtn) closeBtn.addEventListener("click", async function () {
+      const bead = cockpit.activeShowBead;
+      const bid = cockpit.activeShowBeadId;
+      if (!bead || !bid) return;
+      const byId = indexBeadsById(cockpit.beadsItems || []);
+      const colKey = classifyBeadColumn(bead, byId);
+      closeBtn.disabled = true;
+      try {
+        if (colKey === "closed") {
+          const pid = cockpit.activeShowProjectId || projectIdForBead(bead);
+          if (!pid) throw new Error("Cannot reopen bead: no project resolved.");
+          const res = await fetch("/api/beads/" + encodeURIComponent(bid), {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ project_id: pid, status: "open" }),
+          });
+          const data = await res.json().catch(function () { return {}; });
+          if (!res.ok || (data && data.ok === false)) {
+            throw new Error((data && data.error) || ("HTTP " + res.status));
+          }
+          await fetchBeadsList();
+        } else {
+          await closeBeadById(bead, closeBtn);
+        }
+      } catch (err) {
+        closeBtn.disabled = false;
+        cockpit.showError = String((err && err.message) || err);
+        renderBeadShowPage();
+        return;
+      }
+      closeBtn.disabled = false;
+      if (cockpit.activeShowBeadId === bid) await openBeadShowPage(bid, { skipHash: true });
+    });
+    if (copyBtn) copyBtn.addEventListener("click", async function () {
+      const bead = cockpit.activeShowBead;
+      if (!bead) return;
+      const byId = indexBeadsById(cockpit.beadsItems || []);
+      const text = buildSitrepCopyText(bead, byId);
+      let ok = false;
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(text);
+          ok = true;
+        }
+      } catch (_) {}
+      if (!ok) ok = fallbackCopyText(text) !== false;
+      if (ok) {
+        const orig = copyBtn.textContent;
+        copyBtn.textContent = "Copied";
+        setTimeout(function () { copyBtn.textContent = orig; }, 1200);
+      } else {
+        cockpit.showError = "Copy failed — clipboard unavailable.";
+        const errEl = $cid("beadShowError");
+        if (errEl) { errEl.textContent = cockpit.showError; errEl.classList.add("show"); }
+      }
+    });
+    if (insertTplBtn && newBeadDesc) insertTplBtn.addEventListener("click", function () {
+      newBeadDesc.value = insertSitrepTemplateText(String(newBeadDesc.value || ""));
+      newBeadDesc.focus();
+      try {
+        const end = newBeadDesc.value.length;
+        newBeadDesc.setSelectionRange(end, end);
+      } catch (_) {}
+    });
+    // Delegated clicks: dependency chips navigate, thread buttons jump.
+    root.addEventListener("click", function (ev) {
+      const tgt = ev.target;
+      if (!tgt || typeof tgt.closest !== "function") return;
+      const depChip = tgt.closest("[data-show-dep-bead]");
+      if (depChip && root.contains(depChip)) {
+        ev.stopPropagation();
+        openBeadShowPage(depChip.getAttribute("data-show-dep-bead"));
+        return;
+      }
+      const jumpBtn = tgt.closest("[data-show-jump-thread]");
+      if (jumpBtn && root.contains(jumpBtn)) {
+        ev.stopPropagation();
+        jumpToThread(jumpBtn.getAttribute("data-show-jump-thread"));
+      }
+    });
+    // Interactive acceptance checklist: optimistic toggle, PATCH persist,
+    // full rollback on failure.
+    root.addEventListener("change", async function (ev) {
+      const box = ev.target && typeof ev.target.closest === "function" ? ev.target.closest("[data-sitrep-line]") : null;
+      if (!box || !root.contains(box)) return;
+      const bid = cockpit.activeShowBeadId;
+      const bead = cockpit.activeShowBead;
+      if (!bid || !bead) return;
+      const lineIndex = Number(box.getAttribute("data-sitrep-line"));
+      const nextChecked = Boolean(box.checked);
+      const desc = String(bead.description || "");
+      const nextDesc = toggleSitrepCheckbox(desc, lineIndex, nextChecked);
+      if (nextDesc === desc) { box.checked = !nextChecked; return; }
+      const prevDesc = bead.description;
+      bead.description = nextDesc;
+      const row = box.closest(".sitrep-check-item");
+      if (row) row.classList.toggle("is-checked", nextChecked);
+      const parsedNow = parsePackSitrep(nextDesc);
+      const fill = $cid("beadShowSitrepProgress");
+      if (fill) fill.style.width = String(parsedNow.checklistPct) + "%";
+      const progLabel = $cid("beadShowSitrepProgressLabel");
+      if (progLabel) progLabel.textContent = parsedNow.checklistDone + "/" + parsedNow.checklistTotal + " (" + parsedNow.checklistPct + "%)";
+      try {
+        const pid = cockpit.activeShowProjectId || projectIdForBead(bead);
+        if (!pid) throw new Error("Cannot update bead: no project resolved.");
+        const res = await fetch("/api/beads/" + encodeURIComponent(bid), {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ project_id: pid, description: nextDesc }),
+        });
+        const data = await res.json().catch(function () { return {}; });
+        if (!res.ok || (data && data.ok === false)) {
+          throw new Error((data && data.error) || ("HTTP " + res.status));
+        }
+        await fetchBeadsList();
+      } catch (err) {
+        bead.description = prevDesc;
+        if (row) row.classList.toggle("is-checked", !nextChecked);
+        box.checked = !nextChecked;
+        const parsedBack = parsePackSitrep(String(prevDesc || ""));
+        const fill2 = $cid("beadShowSitrepProgress");
+        if (fill2) fill2.style.width = String(parsedBack.checklistPct) + "%";
+        const progLabel2 = $cid("beadShowSitrepProgressLabel");
+        if (progLabel2) progLabel2.textContent = parsedBack.checklistDone + "/" + parsedBack.checklistTotal + " (" + parsedBack.checklistPct + "%)";
+        cockpit.showError = "Checkbox update failed: " + String((err && err.message) || err);
+        const errEl2 = $cid("beadShowError");
+        if (errEl2) { errEl2.textContent = cockpit.showError; errEl2.classList.add("show"); }
+      }
+    });
+    window.addEventListener("hashchange", function () { syncBeadShowFromHash(); });
+    syncBeadShowFromHash();
+  }
+
+  window._openBeadShowPage = openBeadShowPage;
+  window._closeBeadShowPage = closeBeadShowPage;
+  wireBeadShowPageControls();
 
   // --- Fleet Capacity Phase 2 UI helpers (wp-4yc.3) ---
   // Pure, DOM-free helpers (no document/window/state/cockpit access) so they can

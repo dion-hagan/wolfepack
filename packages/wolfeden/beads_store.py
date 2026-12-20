@@ -1448,6 +1448,9 @@ class TaskLinkStore:
         pr_states: Any = None,
         *,
         epic_titles: dict[str, str] | None = None,
+        include_logstat: bool = False,
+        all_beads: Any = None,
+        now: datetime.datetime | None = None,
     ) -> list[dict[str, Any]]:
         """Return copies of ``beads`` enriched with a ``wolfeden`` linkage block.
 
@@ -1459,6 +1462,12 @@ class TaskLinkStore:
         ``epic_name``, ``display_name``) and uniform child rollups.
         ``epic_titles`` optionally maps bead id -> title for parent epics
         missing from ``beads`` (filtered views).
+
+        ``include_logstat`` additionally attaches ``wolfeden.logstat``: the
+        zero-LLM telemetry rollup over the bead's linked threads and their
+        descendant sessions (``now`` pins the rollup clock). ``all_beads`` --
+        the full sibling bead list -- enables the ``dependents`` rollup: every
+        bead blocked by this one, parent-child epic links excluded.
         """
         if not isinstance(beads, (list, tuple)):
             return []
@@ -1484,6 +1493,17 @@ class TaskLinkStore:
                 "pr": pr_pill,
                 "pack_id": link_out.get("pack_id"),
             }
+            if include_logstat:
+                bead_copy["wolfeden"]["logstat"] = compute_bead_logstat(
+                    bead_copy, link_out, sessions, now=now
+                )
+            if all_beads is not None:
+                bead_copy["dependents"] = compute_bead_dependents(
+                    bead_id,
+                    all_beads,
+                    existing=bead_copy.get("dependents"),
+                    epic_titles=epic_titles,
+                )
             out.append(bead_copy)
         _apply_epic_hierarchy(out, epic_titles=epic_titles)
         return out
@@ -2071,6 +2091,481 @@ def _resolve_active_beta(
         if thread["role"].strip().lower() == "beta":
             return copy.deepcopy(thread)
     return None
+
+
+# --- wp-p47: downstream dependents rollup & live telemetry rollup ------------------
+
+
+def _safe_float(raw: Any, default: float = 0.0) -> float:
+    """``float(raw)``; bool/None/NaN/Inf/garbage degrades to ``default``."""
+    if isinstance(raw, bool):
+        return default
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return default
+    return val if (val == val and val != float("inf") and val != float("-inf")) else default
+
+
+def _nonneg_int(val: Any) -> int:
+    """``int(val)`` clamped at zero; bool/None/garbage degrades to 0."""
+    if isinstance(val, bool):
+        return 0
+    try:
+        num = int(val)
+    except (TypeError, ValueError):
+        return 0
+    return num if num > 0 else 0
+
+
+def _parse_iso_utc(val: Any) -> datetime.datetime | None:
+    """Parse an ISO-8601 timestamp into an aware UTC datetime; None when unusable.
+
+    Accepts a trailing ``Z``/``z``, explicit offsets (``+00:00``, ``+05:30``)
+    and fractional seconds; a naive timestamp is read as UTC.
+    """
+    text = str(val or "").strip()
+    if not text:
+        return None
+    candidate = text[:-1] + "+00:00" if text[-1] in "Zz" else text
+    try:
+        dt = datetime.datetime.fromisoformat(candidate)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=datetime.timezone.utc)
+    return dt.astimezone(datetime.timezone.utc)
+
+
+def _iso_utc(dt: datetime.datetime | None) -> str | None:
+    """Format a datetime strictly as ISO-8601 UTC ending in ``Z`` (None stays None).
+
+    Naive datetimes are read as UTC. Sub-second precision is dropped so every
+    emitted timestamp keeps the one ``YYYY-MM-DDTHH:MM:SSZ`` shape.
+    """
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=datetime.timezone.utc)
+    return dt.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _session_stats(sess: dict[str, Any]) -> dict[str, Any]:
+    """The session's ``stats`` sub-dict (``{}`` when absent or malformed)."""
+    stats = sess.get("stats")
+    return stats if isinstance(stats, dict) else {}
+
+
+def _is_local_session(sess: dict[str, Any]) -> bool:
+    """True when a session spends local hardware: Basalt/vLLM models or local cost mode."""
+    stats = _session_stats(sess)
+    if bool(stats.get("is_local")):
+        return True
+    if str(stats.get("cost_mode") or "").lower() == "local":
+        return True
+    if str(sess.get("provider_id") or "").lower() in ("local-basalt", "local-vllm"):
+        return True
+    blob = " ".join(
+        (str(sess.get("model") or ""), str(sess.get("resolved_model") or ""), str(stats.get("provider") or ""))
+    ).lower()
+    return any(needle in blob for needle in ("basalt", "vllm", "nvfp4"))
+
+
+def _is_basalt_session(sess: dict[str, Any]) -> bool:
+    """True when a session runs the local Basalt model itself (slot accounting)."""
+    stats = _session_stats(sess)
+    if str(sess.get("provider_id") or "").lower() == "local-basalt":
+        return True
+    blob = " ".join(
+        (str(sess.get("model") or ""), str(sess.get("resolved_model") or ""), str(stats.get("provider") or ""))
+    ).lower()
+    return "basalt" in blob or "nvfp4" in blob
+
+
+def _dep_blocking_refs(bead: dict[str, Any]) -> list[tuple[str, str]]:
+    """``(dep_id, dep_type)`` for every blocking dependency a bead row lists.
+
+    Like ``_bead_dep_ids`` but keeps closed dep entries (a closed blocker still
+    records who it blocked) and skips ``parent-child`` epic links, which are
+    hierarchy, not blocking.
+    """
+    refs: list[tuple[str, str]] = []
+    for key in ("dependencies", "depends_on", "deps"):
+        raw = bead.get(key)
+        if not isinstance(raw, list):
+            continue
+        for item in raw:
+            if isinstance(item, str):
+                if item.strip():
+                    refs.append((item.strip(), ""))
+                continue
+            if not isinstance(item, dict):
+                continue
+            dep_kind = str(item.get("type") or item.get("dependency_type") or "").strip().lower()
+            if dep_kind == "parent-child":
+                continue
+            for dep_key in ("depends_on_id", "bead_id", "id", "target"):
+                val = item.get(dep_key)
+                if isinstance(val, str) and val.strip():
+                    refs.append((val.strip(), dep_kind))
+                    break
+    return refs
+
+
+def compute_bead_dependents(
+    bead_id: Any,
+    all_beads: Any,
+    *,
+    existing: Any = None,
+    epic_titles: dict[str, str] | None = None,
+) -> list[dict[str, Any]]:
+    """Every bead downstream of ``bead_id`` (blocked by it), display-normalized.
+
+    Scans ``all_beads`` -- open and closed rows alike -- for beads whose
+    blocking dependency list references ``bead_id``; ``parent-child`` epic links
+    never count. Entries already on the bead (bd's own ``bd show`` payload in
+    ``existing``) are merged in without duplicates, keyed by downstream bead id,
+    with bd's own display fields winning over the row-derived defaults.
+    ``epic_titles`` (bead id -> title) fills in epic names for parents missing
+    from ``all_beads``. Sorted closed-last, then priority, then id. Pure: never
+    mutates ``all_beads`` or ``existing``.
+    """
+    target = str(bead_id or "").strip()
+    if not target:
+        return []
+    rows = list(all_beads) if isinstance(all_beads, (list, tuple)) else []
+    by_id: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        if isinstance(row, dict):
+            rid = _bead_id_of(row)
+            if rid:
+                by_id.setdefault(rid, row)
+
+    def _entry(src: dict[str, Any], dep_type: str) -> dict[str, Any]:
+        did = _bead_id_of(src)
+        title = str(src.get("title") or "")
+        epic_id = src.get("epic_id") or extract_parent_id(src)
+        epic_name = str(src.get("epic_name") or "")
+        if not epic_name and epic_id and isinstance(epic_titles, dict):
+            epic_name = clean_epic_title(epic_titles.get(epic_id))
+        return {
+            "id": did,
+            "title": title,
+            "status": str(src.get("status") or "open"),
+            "priority": src.get("priority"),
+            "short_uuid": extract_short_uuid(did),
+            "epic_id": epic_id,
+            "epic_name": epic_name,
+            "display_name": str(src.get("display_name") or format_bead_display_name(title, did, epic_name)),
+            "dependency_type": dep_type or "blocks",
+        }
+
+    entries: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    # 1. The scan: every row whose blocking deps reference the target bead.
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        rid = _bead_id_of(row)
+        if not rid or rid == target or rid in seen:
+            continue
+        dep_type: str | None = None
+        for ref_id, ref_type in _dep_blocking_refs(row):
+            if ref_id == target:
+                dep_type = ref_type
+                break
+        if dep_type is None:
+            continue
+        seen.add(rid)
+        entries.append(_entry(row, dep_type))
+    # 2. Merge bd's own dependents payload (strings or dicts) by id.
+    if isinstance(existing, (list, tuple)):
+        for item in existing:
+            if isinstance(item, str):
+                iid = item.strip()
+                if not iid or iid == target or iid in seen:
+                    continue
+                seen.add(iid)
+                row = by_id.get(iid)
+                entries.append(_entry(row if isinstance(row, dict) else {"id": iid}, ""))
+                continue
+            if not isinstance(item, dict):
+                continue
+            iid = _bead_id_of(item)
+            if not iid or iid == target or iid in seen:
+                continue
+            seen.add(iid)
+            row = by_id.get(iid)
+            entry = _entry(row if isinstance(row, dict) else item, "")
+            for key in ("title", "status", "priority", "epic_id", "epic_name", "display_name"):
+                val = item.get(key)
+                if val not in (None, ""):
+                    entry[key] = val
+            entries.append(entry)
+    entries.sort(
+        key=lambda e: (
+            str(e.get("status") or "").strip().lower() == "closed",
+            str(e.get("priority") if e.get("priority") is not None else 9),
+            str(e.get("id") or ""),
+        )
+    )
+    return entries
+
+
+def compute_bead_logstat(
+    bead: dict[str, Any],
+    link: dict[str, Any] | None,
+    sessions: Any,
+    *,
+    now: datetime.datetime | None = None,
+    basalt_slot_cap: int = 4,
+) -> dict[str, Any]:
+    """Zero-LLM telemetry rollup across a bead's linked thread family.
+
+    Seeds from the bead's linked thread ids plus the stored active Beta, then
+    expands transitively to every descendant session whose ``parent_id`` or
+    ``parent_session_id`` matches a matched thread's id or alias ids (a visited
+    set makes cycles impossible). Aggregates cost, tokens, cache hit rate, the
+    local-vs-cloud split, Pup/Reviewer status counters, Basalt slot use and the
+    bead's cycle time. ``now`` pins the rollup clock (tests); every emitted
+    timestamp is ISO-8601 UTC ending in ``Z``. Pure: never mutates its inputs.
+    """
+    bead = bead if isinstance(bead, dict) else {}
+    link = link if isinstance(link, dict) else {}
+    session_list = (
+        [s for s in sessions if isinstance(s, dict)] if isinstance(sessions, (list, tuple)) else []
+    )
+    session_index = _index_sessions(session_list)
+
+    def _canonical_id(sess: dict[str, Any]) -> str:
+        sid = sess.get("id")
+        return sid.strip() if isinstance(sid, str) and sid.strip() else ""
+
+    matched: list[dict[str, Any]] = []
+    matched_canonical: set[str] = set()
+    matched_keys: set[str] = set()
+    seed_canonical: set[str] = set()
+
+    def _add(sess: dict[str, Any]) -> bool:
+        cid = _canonical_id(sess)
+        if not cid or cid in matched_canonical:
+            return False
+        matched_canonical.add(cid)
+        matched_keys.add(cid)
+        aliases = sess.get("alias_ids")
+        if isinstance(aliases, (list, tuple)):
+            matched_keys.update(
+                alias.strip() for alias in aliases if isinstance(alias, str) and alias.strip()
+            )
+        matched.append(sess)
+        return True
+
+    # Seeds: the linked thread ids plus the stored active Beta.
+    seed_ids: list[str] = []
+    raw_threads = link.get("thread_ids")
+    if isinstance(raw_threads, (list, tuple)):
+        seed_ids.extend(
+            item.strip() for item in raw_threads if isinstance(item, str) and item.strip()
+        )
+    beta_id = link.get("active_beta_id")
+    if isinstance(beta_id, str) and beta_id.strip():
+        seed_ids.append(beta_id.strip())
+    for seed_id in seed_ids:
+        sess = session_index.get(seed_id)
+        if isinstance(sess, dict) and _add(sess):
+            seed_canonical.add(_canonical_id(sess))
+
+    # Transitive expansion: children whose parent ref matches a matched thread
+    # (by id or alias); the visited set makes parent cycles impossible.
+    changed = True
+    while changed:
+        changed = False
+        for sess in session_list:
+            cid = _canonical_id(sess)
+            if not cid or cid in matched_canonical:
+                continue
+            refs: set[str] = set()
+            for field in ("parent_id", "parent_session_id"):
+                val = sess.get(field)
+                if isinstance(val, str) and val.strip():
+                    refs.add(val.strip())
+            if refs & matched_keys:
+                _add(sess)
+                changed = True
+
+    # Aggregate over the matched family.
+    records: list[dict[str, Any]] = []
+    total_cost = 0.0
+    tokens_in = tokens_out = tokens_cached = tokens_cwrite = 0
+    tokens_total = 0
+    local_tokens = cloud_tokens = 0
+    local_threads = cloud_threads = 0
+    pups_running = pups_completed = pups_blocked = pups_error = pups_total = 0
+    basalt_slots_used = 0
+    for sess in matched:
+        stats = _session_stats(sess)
+        inp = _nonneg_int(stats.get("input_tokens"))
+        out = _nonneg_int(stats.get("output_tokens"))
+        cached = _nonneg_int(stats.get("cache_read_tokens"))
+        cwrite = _nonneg_int(stats.get("cache_write_tokens"))
+        sess_total = _nonneg_int(stats.get("total_tokens"))
+        if sess_total <= 0:
+            sess_total = inp + out + cached + cwrite
+        status = _normalize_thread_status(
+            sess.get("status"), sess.get("status_preview_kind"), sess.get("blocker_summary")
+        )
+        is_local = _is_local_session(sess)
+        total_cost += max(0.0, _safe_float(stats.get("est_cost_usd")))
+        tokens_in += inp
+        tokens_out += out
+        tokens_cached += cached
+        tokens_cwrite += cwrite
+        tokens_total += sess_total
+        if is_local:
+            local_tokens += sess_total
+            local_threads += 1
+        else:
+            cloud_tokens += sess_total
+            cloud_threads += 1
+        role = str(sess.get("role") or "").strip().lower()
+        if role in _ROLE_PUPS:
+            pups_total += 1
+            if status == "running":
+                pups_running += 1
+            elif status == "done":
+                pups_completed += 1
+            elif status == "blocked":
+                pups_blocked += 1
+            elif status == "error":
+                pups_error += 1
+        if status == "running" and _is_basalt_session(sess):
+            basalt_slots_used += 1
+        records.append(
+            {"sess": sess, "stats": stats, "total": sess_total, "status": status, "is_local": is_local}
+        )
+
+    if (tokens_in + tokens_cached) > 0:
+        cache_hit_pct = round(100.0 * tokens_cached / (tokens_in + tokens_cached), 1)
+    else:
+        cache_hit_pct = 0.0
+    if (local_tokens + cloud_tokens) > 0:
+        local_pct = round(100.0 * local_tokens / (local_tokens + cloud_tokens), 1)
+        cloud_pct = round(100.0 - local_pct, 1)
+    elif (local_threads + cloud_threads) > 0:
+        local_pct = round(100.0 * local_threads / (local_threads + cloud_threads), 1)
+        cloud_pct = round(100.0 - local_pct, 1)
+    else:
+        local_pct = 0.0
+        cloud_pct = 0.0
+
+    # Cycle time: bead timestamps first, session activity as the fallback.
+    if now is None:
+        now_utc = datetime.datetime.now(datetime.timezone.utc)
+    elif now.tzinfo is None:
+        now_utc = now.replace(tzinfo=datetime.timezone.utc)
+    else:
+        now_utc = now
+    now_utc = now_utc.astimezone(datetime.timezone.utc)
+
+    bead_status = str(bead.get("status") or "").strip().lower()
+    start_dt = _parse_iso_utc(bead.get("started_at"))
+    if start_dt is None:
+        starts = [
+            dt
+            for dt in (_parse_iso_utc(rec["sess"].get("started_at")) for rec in records)
+            if dt is not None
+        ]
+        if starts:
+            start_dt = min(starts)
+    if start_dt is None and bead_status != "open":
+        start_dt = _parse_iso_utc(bead.get("created_at"))
+
+    def _latest_activity() -> datetime.datetime | None:
+        latest: datetime.datetime | None = None
+        for rec in records:
+            for field in ("finished_at", "updated_at"):
+                dt = _parse_iso_utc(rec["sess"].get(field))
+                if dt is not None and (latest is None or dt > latest):
+                    latest = dt
+        return latest
+
+    end_dt: datetime.datetime | None = None
+    if bead_status == "closed":
+        end_dt = _parse_iso_utc(bead.get("closed_at"))
+        if end_dt is None:
+            end_dt = _latest_activity()
+        if end_dt is None:
+            end_dt = _parse_iso_utc(bead.get("updated_at"))
+    elif start_dt is not None:
+        any_running = bead_status in ("in_progress", "blocked") or any(
+            rec["status"] == "running" for rec in records
+        )
+        end_dt = now_utc if any_running else (_latest_activity() or now_utc)
+
+    cycle_time_sec: int | None = None
+    if start_dt is not None and end_dt is not None:
+        cycle_time_sec = max(0, int(round((end_dt - start_dt).total_seconds())))
+
+    # Child threads: the descendants (not the seeds), oldest start first.
+    dt_max = datetime.datetime.max.replace(tzinfo=datetime.timezone.utc)
+    child_records = sorted(
+        (rec for rec in records if _canonical_id(rec["sess"]) not in seed_canonical),
+        key=lambda rec: (_parse_iso_utc(rec["sess"].get("started_at")) or dt_max, _canonical_id(rec["sess"])),
+    )
+    child_threads: list[dict[str, Any]] = []
+    for rec in child_records:
+        sess = rec["sess"]
+        cid = _canonical_id(sess)
+        item = _thread_summary(cid, sess)
+        item["parent_id"] = str(sess.get("parent_id") or sess.get("parent_session_id") or "")
+        item["is_local"] = rec["is_local"]
+        item["is_basalt"] = _is_basalt_session(sess)
+        item["est_cost_usd"] = round(max(0.0, _safe_float(rec["stats"].get("est_cost_usd"))), 4)
+        item["total_tokens"] = rec["total"]
+        item["started_at"] = _iso_utc(_parse_iso_utc(sess.get("started_at"))) or ""
+        item["finished_at"] = _iso_utc(_parse_iso_utc(sess.get("finished_at"))) or ""
+        child_threads.append(item)
+
+    try:
+        cap = int(basalt_slot_cap)
+    except (TypeError, ValueError):
+        cap = 4
+    cap = max(0, cap)
+
+    return {
+        "total_cost_usd": round(total_cost, 4),
+        "tokens": {
+            "input": tokens_in,
+            "output": tokens_out,
+            "cached": tokens_cached,
+            "cache_write": tokens_cwrite,
+            "total": tokens_total,
+        },
+        "cache_hit_pct": cache_hit_pct,
+        "local_vs_cloud_pct": {
+            "local_pct": local_pct,
+            "cloud_pct": cloud_pct,
+            "local_tokens": local_tokens,
+            "cloud_tokens": cloud_tokens,
+            "local_threads": local_threads,
+            "cloud_threads": cloud_threads,
+        },
+        "pups_running": pups_running,
+        "pups_completed": pups_completed,
+        "pups_blocked": pups_blocked,
+        "pups_error": pups_error,
+        "pups_total": pups_total,
+        "basalt_slots_used": basalt_slots_used,
+        "basalt_slot_cap": cap,
+        "cycle_time_sec": cycle_time_sec,
+        "child_threads": child_threads,
+        "threads_count": len(matched),
+        "started_at": _iso_utc(start_dt),
+        "ended_at": _iso_utc(end_dt) if cycle_time_sec is not None else None,
+        "computed_at": _iso_utc(now_utc),
+        # Reserved for the ETA-engine calibration follow-up (Bead wp-ff2).
+        "est_vs_actual": None,
+    }
 
 
 def _normalize_bindings(pr_states: Any) -> list[dict[str, Any]]:
@@ -2730,5 +3225,7 @@ __all__ = [
     "sync_prs_to_beads",
     "enrich_epic_hierarchy",
     "filter_beads",
+    "compute_bead_dependents",
+    "compute_bead_logstat",
     "build_cockpit_snapshot",
 ]
