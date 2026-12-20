@@ -70,6 +70,7 @@ import pr_monitor as _pr_monitor  # noqa: E402
 import bg_tasks as _bg_tasks  # noqa: E402
 import beads_store as _beads_store  # noqa: E402
 import janitor as _janitor  # noqa: E402
+import fleet_planner as _fleet_planner  # noqa: E402
 ROOT = HERE.parent.parent
 PACKRUN_DIR = ROOT / "packages" / "packrun"
 RUNS_DIR = PACKRUN_DIR / "runs"
@@ -2621,6 +2622,74 @@ def _get_janitor_service():
                 },
             )
         return _JANITOR_SERVICE
+
+
+_FLEET_PLANNER_LOCK = threading.RLock()
+_FLEET_PLANNER_SERVICE = None
+
+
+def _list_beads_for_fleet(project_cwd):
+    """Fleet adapter: open beads for one project cwd, or None when unavailable.
+
+    Read-only and non-blocking: projects without a ``.beads`` directory never
+    spawn a ``bd`` subprocess, and the call carries a short timeout.
+    """
+    if not project_cwd:
+        return None
+    try:
+        if not (pathlib.Path(str(project_cwd)) / ".beads").exists():
+            return None
+        client = _beads_store.BeadsClient(allowed_roots=[str(project_cwd)], timeout=2.0)
+        res = client.list_beads(project_cwd)
+        if isinstance(res, dict) and res.get("ok"):
+            return res.get("beads")
+        return None
+    except Exception:
+        return None
+
+
+def _is_basalt_online_for_fleet():
+    """Fleet adapter: Basalt liveness from the providers TTL cache; never raises."""
+    try:
+        with _PROVIDERS_CACHE_LOCK:
+            cached = _PROVIDERS_CACHE["data"]
+        if isinstance(cached, dict):
+            providers = cached.get("providers")
+            if isinstance(providers, dict):
+                entry = providers.get("local-basalt")
+                if isinstance(entry, dict):
+                    return bool(entry.get("available", True))
+        payload = _get_providers_cached(refresh=False)
+        providers = payload.get("providers") if isinstance(payload, dict) else None
+        if isinstance(providers, dict):
+            entry = providers.get("local-basalt")
+            if isinstance(entry, dict):
+                return bool(entry.get("available", True))
+    except Exception:
+        pass
+    return True
+
+
+def _get_fleet_planner():
+    """Lazily build the shared FleetPlannerService, recreating it when the policy path changes."""
+    global _FLEET_PLANNER_SERVICE
+    with _FLEET_PLANNER_LOCK:
+        policy_target = _fleet_planner.default_fleet_policy_path()
+        if (
+            _FLEET_PLANNER_SERVICE is None
+            or getattr(_FLEET_PLANNER_SERVICE, "_policy_path_override", None) != policy_target
+        ):
+            _FLEET_PLANNER_SERVICE = _fleet_planner.FleetPlannerService(
+                policy_path=policy_target,
+                adapters={
+                    "list_sessions": lambda: _list_sessions(),
+                    "get_spend_guard": lambda: _compute_spend_guard(),
+                    "load_projects_state": lambda: _projects.load_projects_state(),
+                    "list_beads_for_project": lambda cwd: _list_beads_for_fleet(cwd),
+                    "is_basalt_online": lambda: _is_basalt_online_for_fleet(),
+                },
+            )
+        return _FLEET_PLANNER_SERVICE
 
 
 def _run_scheduled_janitor(sched):
@@ -16836,6 +16905,30 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 _get_cron_scheduler()  # ensures the built-in schedule exists
             self._json(200, _get_janitor_service().get_status(audit_limit=audit_limit))
             return
+        if path == "/api/fleet/snapshot" and len(parts) == 3:
+            # Pure read-only: works in demo mode, no disk writes.
+            project_id = query.get("project_id", [""])[0].strip() or None
+            self._json(200, _get_fleet_planner().get_snapshot(project_id=project_id))
+            return
+        if path == "/api/fleet/pace" and len(parts) == 3:
+            # Pure read-only: works in demo mode, no disk writes.
+            betas_raw = query.get("betas", [""])[0].strip()
+            betas_override = None
+            if betas_raw:
+                try:
+                    parsed_betas = int(betas_raw)
+                except ValueError:
+                    parsed_betas = None
+                if parsed_betas is None or not (1 <= parsed_betas <= 12):
+                    self._json(400, {"error": "betas must be an integer between 1 and 12"})
+                    return
+                betas_override = parsed_betas
+            self._json(200, _get_fleet_planner().get_pace(current_betas_override=betas_override))
+            return
+        if path == "/api/fleet/policy" and len(parts) == 3:
+            # Pure read-only: works in demo mode, no disk writes.
+            self._json(200, _get_fleet_planner().get_policy())
+            return
         if len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "checkpoints":
             try:
                 source, key = _decode_session_id(parts[2])
@@ -17624,6 +17717,25 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 status_obj = _get_janitor_service().get_status(audit_limit=10)
                 self._json(200, {"ok": True, "config": cfg_obj, "schedule": status_obj.get("schedule")})
                 return
+            if path == "/api/fleet/policy" and len(parts) == 3:
+                if DEMO_MODE:
+                    self._json(403, {"error": "Fleet policy cannot be changed in demo mode"})
+                    return
+                try:
+                    payload = self._read_json_body()
+                except (ValueError, UnicodeDecodeError):
+                    self._json(400, {"error": "invalid JSON body"})
+                    return
+                try:
+                    result = _get_fleet_planner().update_policy(payload)
+                except ValueError as exc:
+                    self._json(400, {"error": str(exc)})
+                    return
+                except (RuntimeError, OSError) as exc:
+                    self._json(500, {"error": str(exc)})
+                    return
+                self._json(200, result)
+                return
             if len(parts) == 3 and parts[:2] == ["api", "beads"]:
                 try:
                     payload = self._read_json_body()
@@ -18110,6 +18222,52 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 pass
             status_code = 409 if res.get("status") == "already_running" else 200
             self._json(status_code, res)
+            return
+        if path == "/api/fleet/simulate" and len(parts) == 3:
+            # Purely read-only what-if: works in demo mode, zero disk writes.
+            body_f = {}
+            try:
+                clen = int(self.headers.get("Content-Length", "0") or 0)
+            except (TypeError, ValueError):
+                clen = 0
+            if clen > 0:
+                try:
+                    body_f = self._read_json_body(max_bytes=100_000)
+                except (ValueError, UnicodeDecodeError):
+                    self._json(400, {"error": "invalid JSON body"})
+                    return
+            if not isinstance(body_f, dict):
+                self._json(400, {"error": "JSON object body required"})
+                return
+            try:
+                result = _get_fleet_planner().simulate(body_f)
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)})
+                return
+            self._json(200, result)
+            return
+        if path == "/api/fleet/quote" and len(parts) == 3:
+            # Purely read-only cost quote: works in demo mode, zero disk writes.
+            body_q = {}
+            try:
+                clen = int(self.headers.get("Content-Length", "0") or 0)
+            except (TypeError, ValueError):
+                clen = 0
+            if clen > 0:
+                try:
+                    body_q = self._read_json_body(max_bytes=100_000)
+                except (ValueError, UnicodeDecodeError):
+                    self._json(400, {"error": "invalid JSON body"})
+                    return
+            if not isinstance(body_q, dict):
+                self._json(400, {"error": "JSON object body required"})
+                return
+            try:
+                result = _get_fleet_planner().quote(body_q)
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)})
+                return
+            self._json(200, result)
             return
         if len(parts) == 6 and parts[:2] == ["api", "sessions"] and parts[3] == "checkpoints" and parts[5] == "restore":
             if DEMO_MODE:

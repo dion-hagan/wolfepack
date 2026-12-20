@@ -91,6 +91,7 @@ SANDBOXED_ATTRS = (
     ("scheduler", "DEFAULT_SCHEDULES_PATH", ".claude/wolfeden-schedules.json"),
     ("janitor", "DEFAULT_JANITOR_CONFIG_PATH", ".claude/wolfeden-janitor.json"),
     ("janitor", "DEFAULT_JANITOR_AUDIT_PATH", ".claude/wolfeden-janitor-audit.jsonl"),
+    ("fleet_planner", "DEFAULT_FLEET_POLICY_PATH", ".claude/wolfeden-fleet-policy.json"),
     ("pr_monitor", "DEFAULT_PR_BINDINGS_PATH", ".claude/wolfeden-pr-bindings.json"),
     ("recommender", "_DEFAULT_CACHE_PATH", ".claude/wolfeden-openrouter-cache.json"),
     ("antigravity_store", "ANTIGRAVITY_BRAIN_DIR", ".gemini/antigravity/brain"),
@@ -110,6 +111,7 @@ _LIVE_HOME_ENV_VARS = (
     "WOLFEPACK_PR_BINDINGS_FILE",
     "WOLFEPACK_JANITOR_CONFIG_FILE",
     "WOLFEPACK_JANITOR_AUDIT_FILE",
+    "WOLFEPACK_FLEET_POLICY_FILE",
 )
 
 # Env vars with no module-level constant behind them: safe to point at the sandbox.

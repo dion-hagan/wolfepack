@@ -1,0 +1,2681 @@
+#!/usr/bin/env python3
+"""Fleet Capacity & Two-Pass What-If Playground engine for WolfeDen (wp-4yc.2).
+
+Bounded, read-only capacity planning over the priority-pack chain, the Beta/Pup
+roster and the bead backlog:
+
+- :func:`compute_worker_split` places requested Pup demand on local Basalt slots
+  first (safe cap 4 — more shares the RTX 5090 Slot 2 KV cache and thrashes),
+  then on OpenRouter spillover models, queueing the rest when spillover is off.
+- :func:`compute_fleet_pace` turns the spend-guard priority chain into per-pack
+  runway math (used %, burn rate, days to reset, days to 100 %) and a
+  recommended / conservative Beta cap per pack.
+- :func:`build_fleet_snapshot` folds sessions, quota, backlog and policy into
+  one deterministic, disk-free snapshot for the UI.
+- :func:`simulate_fleet_scenario` runs the two-pass what-if: Pass 1 capacity
+  (coordination efficiency, KV-thrash penalty, ETA, spillover cost) and Pass 2
+  quota runway (projected burn, pace status, failover).
+- :func:`build_fleet_quote` answers "what does adding this work item cost?"
+  with guardrails and a queue / off-peak / dispatch recommendation.
+- :class:`FleetPlannerService` wires the pure functions to injected WolfeDen
+  adapters (sessions, spend guard, projects, beads, Basalt liveness), the same
+  shape as :class:`janitor.JanitorService`.
+
+Safety model
+------------
+- Everything except the policy file is pure: no disk reads, no network, no
+  subprocess, no writes. Policy persistence is one atomic JSON write under an
+  :class:`threading.RLock` (temp file + ``os.replace``, UTF-8, LF, no BOM).
+- ``basalt_pup_cap`` above the safe 4 slots requires the explicit
+  ``allow_unsafe_basalt_cap`` control flag in the patch; the flag is a gate only
+  and is never persisted. Overshooting the safe cap is always surfaced as a
+  warning, never hidden.
+- Strict ``ValueError`` validation on malformed policy patches and scenario
+  input; corrupt or missing policy files fall back to defaults per key.
+
+Stdlib-only. Never reads ``.env`` or credential files.
+"""
+from __future__ import annotations
+
+import datetime
+import json
+import math
+import os
+import pathlib
+import re
+import threading
+import time
+from typing import Any, Callable, Sequence
+
+# --- paths & constants ---------------------------------------------------------
+
+DEFAULT_FLEET_POLICY_PATH = pathlib.Path.home() / ".claude" / "wolfeden-fleet-policy.json"
+
+
+def default_fleet_policy_path() -> pathlib.Path:
+    """Fleet policy path, overridable via ``WOLFEPACK_FLEET_POLICY_FILE``."""
+    env = os.environ.get("WOLFEPACK_FLEET_POLICY_FILE", "").strip()
+    if env:
+        return pathlib.Path(env)
+    return DEFAULT_FLEET_POLICY_PATH
+
+
+# Local Basalt safe seat cap: more than 4 Pups share the RTX 5090 Slot 2 KV
+# cache and each extra Pup degrades all of them (KV thrash). 5..12 is only
+# reachable with the explicit ``allow_unsafe_basalt_cap`` gate.
+SAFE_BASALT_PUP_CAP = 4
+MAX_UNSAFE_BASALT_PUP_CAP = 12
+
+DEFAULT_SPILLOVER_CHAIN = ("qwen4", "deepseek", "glm")
+ALLOWED_SPILLOVER_MODELS = ("qwen4", "deepseek", "glm", "glm-pro")
+_OPENROUTER_MODEL_RE = re.compile(r"^OpenRouter/[A-Za-z0-9._-]+/[A-Za-z0-9._:\[\]-]+$")
+
+DEFAULT_FLEET_POLICY: dict[str, Any] = {
+    "basalt_pup_cap": SAFE_BASALT_PUP_CAP,
+    "allow_openrouter_spillover": True,
+    "spillover_model": "qwen4",
+    "spillover_chain": list(DEFAULT_SPILLOVER_CHAIN),
+    "target_beta_cap": 3,
+    "max_total_seats": 15,
+    "max_pups_per_beta": 2,
+    "off_peak_discount_factor": 0.85,
+    "tight_headroom_ratio": 1.15,
+}
+
+# Control keys a patch may carry that are gates only and are never persisted.
+_POLICY_CONTROL_KEYS = ("allow_unsafe_basalt_cap",)
+
+WORK_SIZE_DEFAULTS: dict[str, dict[str, int]] = {
+    "quick_fix": {"bead_count": 1, "est_pups": 1, "est_betas": 1},
+    "task": {"bead_count": 1, "est_pups": 1, "est_betas": 1},
+    "feature": {"bead_count": 3, "est_pups": 2, "est_betas": 1},
+    "epic": {"bead_count": 6, "est_pups": 4, "est_betas": 2},
+    "initiative": {"bead_count": 12, "est_pups": 6, "est_betas": 3},
+}
+
+# Transparent pricing priors, USD per Pup task. Local runtimes are $0; custom
+# ``OpenRouter/<provider>/<model>``, strings fall back to DEFAULT_SPILLOVER_COST.
+MODEL_COST_USD_PER_PUP_TASK: dict[str, float] = {
+    "local-basalt": 0.0,
+    "local-vllm": 0.0,
+    "qwen4": 0.012,
+    "deepseek": 0.035,
+    "glm": 0.025,
+    "glm-pro": 0.08,
+}
+DEFAULT_SPILLOVER_COST_USD = 0.03
+
+DEFAULT_AVG_HOURS_PER_BEAD = 0.65
+
+# Baseline quota burn, %/day, per platform when no live burn reading exists.
+DEFAULT_BETA_BURN_PCT_PER_DAY: dict[str, float] = {
+    "antigravity": 7.0,
+    "claude": 9.5,
+    "codex": 8.0,
+    "openrouter": 0.0,
+    "local-basalt": 0.0,
+    "local-vllm": 0.0,
+}
+
+# Platforms whose packs carry a subscription quota cap.
+_CAPPED_PLATFORMS = ("claude", "antigravity", "codex")
+
+# --- small helpers ---------------------------------------------------------------
+
+
+def _is_finite(value: float) -> bool:
+    return value == value and value not in (float("inf"), float("-inf"))
+
+
+def _coerce_int(value: Any, default: int, lo: int | None = None, hi: int | None = None) -> int:
+    """Best-effort int for tolerant read paths; never raises."""
+    num: int | None = None
+    try:
+        if isinstance(value, bool):
+            num = None
+        elif isinstance(value, int):
+            num = value
+        elif isinstance(value, float) and value.is_integer():
+            num = int(value)
+        elif isinstance(value, str) and value.strip():
+            num = int(value.strip())
+    except (TypeError, ValueError):
+        num = None
+    if num is None:
+        num = default
+    if lo is not None and num < lo:
+        num = lo
+    if hi is not None and num > hi:
+        num = hi
+    return num
+
+
+def _coerce_float(value: Any, default: float, lo: float | None = None, hi: float | None = None) -> float:
+    """Best-effort finite float for tolerant read paths; never raises."""
+    num: float | None = None
+    try:
+        if isinstance(value, bool):
+            num = None
+        elif isinstance(value, (int, float)):
+            candidate = float(value)
+            num = candidate if _is_finite(candidate) else None
+        elif isinstance(value, str) and value.strip():
+            candidate = float(value.strip())
+            num = candidate if _is_finite(candidate) else None
+    except (TypeError, ValueError):
+        num = None
+    if num is None:
+        num = default
+    if lo is not None and num < lo:
+        num = lo
+    if hi is not None and num > hi:
+        num = hi
+    return num
+
+
+def _utc_now_iso(now_epoch: float | None = None) -> str:
+    ts = time.time() if now_epoch is None else float(now_epoch)
+    dt = datetime.datetime.fromtimestamp(ts, datetime.timezone.utc)
+    return dt.isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def _parse_iso_epoch(value: Any) -> float | None:
+    """Best-effort epoch seconds from an ISO-8601 string or a raw number."""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        num = float(value)
+        return num if _is_finite(num) else None
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    try:
+        return float(text)
+    except ValueError:
+        pass
+    try:
+        dt = datetime.datetime.fromisoformat(text.replace("Z", "+00:00").replace("z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=datetime.timezone.utc)
+    return dt.timestamp()
+
+
+def _session_role(sess: dict) -> str:
+    """Lowercased role token from whichever key carries it (janitor convention)."""
+    for key in ("role", "tier", "type", "kind", "agent_type", "thread_type"):
+        val = sess.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip().lower()
+    return ""
+
+
+def _session_platform(sess: dict) -> str:
+    """Best-effort platform id ('claude', 'local-basalt', ...) for a session row."""
+    pid = str(sess.get("provider_id") or "").strip().lower()
+    if pid in _CAPPED_PLATFORMS or pid in ("openrouter", "local-basalt", "local-vllm"):
+        return pid
+    for key in ("model", "resolved_model", "actual_model", "billing_label", "openrouter_model"):
+        text = str(sess.get(key) or "").strip().lower()
+        if not text:
+            continue
+        if "basalt" in text or "nvfp4" in text:
+            return "local-basalt"
+        if "vllm" in text:
+            return "local-vllm"
+        if "claude" in text:
+            return "claude"
+        if "gemini" in text or "antigravity" in text or "agy" in text:
+            return "antigravity"
+        if "codex" in text or text.startswith("gpt") or "openai" in text:
+            return "codex"
+        if text.startswith("openrouter"):
+            return "openrouter"
+    return ""
+
+
+def _model_platform_hint(model: Any) -> str:
+    """Platform id inferred from a model id, for burn baselines; '' when unknown."""
+    text = str(model or "").strip().lower()
+    if not text:
+        return ""
+    if "antigravity" in text or "gemini" in text:
+        return "antigravity"
+    if "codex" in text or text.startswith("gpt") or "openai" in text:
+        return "codex"
+    if "claude" in text:
+        return "claude"
+    return ""
+
+
+_TERMINAL_USAGE_SUBTYPES = frozenset({
+    "success", "error", "error_max_turns", "error_during_execution",
+    "failed", "cancelled", "canceled",
+})
+
+
+def _session_usage_sources(sess: dict) -> list[dict]:
+    """Candidate usage dicts on a session row (wrapper, inner usage, top level)."""
+    out: list[dict] = []
+    usage = sess.get("usage")
+    if isinstance(usage, dict):
+        out.append(usage)
+        inner = usage.get("usage")
+        if isinstance(inner, dict):
+            out.append(inner)
+    out.append(sess)
+    return out
+
+
+def _session_has_terminal_usage(sess: dict) -> bool:
+    """Mirror of the server ghost rule: terminal usage subtype or an is_error flag."""
+    for src in _session_usage_sources(sess):
+        subtype = str(src.get("subtype") or "").strip().lower()
+        if subtype in _TERMINAL_USAGE_SUBTYPES:
+            return True
+        if "is_error" in src:
+            return True
+    return False
+
+
+def _session_is_actively_running(sess: Any) -> bool:
+    """True when a 'running' label carries no terminal evidence behind it.
+
+    Same rule as ``server._is_session_actively_running``: status must be
+    'running', no ``finished_at``, not archived, and an exit code alone does not
+    disqualify a row unless terminal usage evidence backs it.
+    """
+    if not isinstance(sess, dict):
+        return False
+    if str(sess.get("status") or "").strip().lower() != "running":
+        return False
+    if str(sess.get("finished_at") or "").strip():
+        return False
+    if bool(sess.get("archived")) or str(sess.get("archived_at") or "").strip():
+        return False
+    ec = sess.get("exit_code")
+    has_exit = isinstance(ec, int) and not isinstance(ec, bool)
+    if has_exit and _session_has_terminal_usage(sess):
+        return False
+    return True
+
+
+def _running_sessions(sessions: Sequence[dict] | None) -> list[dict]:
+    if not isinstance(sessions, (list, tuple)):
+        return []
+    return [s for s in sessions if isinstance(s, dict) and _session_is_actively_running(s)]
+
+
+# --- policy validation & persistence ---------------------------------------------
+
+_POLICY_LOCK = threading.RLock()
+
+
+def _validate_bool(value: Any, key: str) -> bool:
+    if not isinstance(value, bool):
+        raise ValueError(f"{key} must be a boolean")
+    return value
+
+
+def _validate_int_range(value: Any, key: str, lo: int, hi: int) -> int:
+    if isinstance(value, bool):
+        raise ValueError(f"{key} must be an integer")
+    if isinstance(value, int):
+        num = value
+    elif isinstance(value, float) and value.is_integer() and _is_finite(value):
+        num = int(value)
+    else:
+        raise ValueError(f"{key} must be an integer")
+    if not (lo <= num <= hi):
+        raise ValueError(f"{key} must be between {lo} and {hi}")
+    return num
+
+
+def _validate_float_range(value: Any, key: str, lo: float, hi: float) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{key} must be a number")
+    num = float(value)
+    if not _is_finite(num):
+        raise ValueError(f"{key} must be a finite number")
+    if not (lo <= num <= hi):
+        raise ValueError(f"{key} must be between {lo} and {hi}")
+    return num
+
+
+def _is_valid_spillover_model(value: Any) -> bool:
+    if not isinstance(value, str):
+        return False
+    text = value.strip()
+    if not text:
+        return False
+    return text in ALLOWED_SPILLOVER_MODELS or bool(_OPENROUTER_MODEL_RE.match(text))
+
+
+def _validate_spillover_model(value: Any, key: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{key} must be a non-empty string")
+    text = value.strip()
+    if not _is_valid_spillover_model(text):
+        raise ValueError(
+            f"{key} must be one of {', '.join(ALLOWED_SPILLOVER_MODELS)} "
+            "or an 'OpenRouter/<provider>/<model>' string"
+        )
+    return text
+
+
+def _validate_spillover_chain(value: Any) -> list[str]:
+    if not isinstance(value, (list, tuple)) or not value:
+        raise ValueError("spillover_chain must be a non-empty list of model ids")
+    out: list[str] = []
+    for item in value:
+        token = _validate_spillover_model(item, "spillover_chain item")
+        if token not in out:
+            out.append(token)
+    return out
+
+
+def _validate_basalt_pup_cap(value: Any, allow_unsafe: bool) -> tuple[int, list[dict[str, Any]]]:
+    """Cap validation with the unsafe-cap gate; returns (cap, warnings)."""
+    num = _validate_int_range(value, "basalt_pup_cap", 1, MAX_UNSAFE_BASALT_PUP_CAP)
+    warnings: list[dict[str, Any]] = []
+    if num > SAFE_BASALT_PUP_CAP:
+        if not allow_unsafe:
+            raise ValueError(
+                f"basalt_pup_cap={num} is above the safe {SAFE_BASALT_PUP_CAP}-slot cap: more than "
+                f"{SAFE_BASALT_PUP_CAP} local Pups share the RTX 5090 Slot 2 KV cache and thrash it. "
+                f"Pass allow_unsafe_basalt_cap=true to override (max {MAX_UNSAFE_BASALT_PUP_CAP})."
+            )
+        warnings.append({
+            "code": "basalt_kv_thrash",
+            "severity": "warn",
+            "message": (
+                f"basalt_pup_cap={num} is above the safe {SAFE_BASALT_PUP_CAP}-slot cap "
+                f"(RTX 5090 Slot 2 KV thrash risk); accepted because allow_unsafe_basalt_cap=true."
+            ),
+        })
+    return num, warnings
+
+
+def validate_policy_patch(patch: Any) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Validate a policy patch; returns (clean known keys, warnings).
+
+    Raises ``ValueError`` for non-dict patches, unknown keys, wrong types,
+    NaN/Inf, empty or invalid spill models, and unsafe Basalt caps without the
+    explicit ``allow_unsafe_basalt_cap`` gate. The control flag itself is never
+    returned as a policy field.
+    """
+    if not isinstance(patch, dict):
+        raise ValueError("policy patch must be a dict")
+    known = set(DEFAULT_FLEET_POLICY) | set(_POLICY_CONTROL_KEYS)
+    unknown = [str(k) for k in patch if k not in known]
+    if unknown:
+        raise ValueError(f"unknown policy keys: {', '.join(sorted(unknown))}")
+    out: dict[str, Any] = {}
+    warnings: list[dict[str, Any]] = []
+
+    allow_unsafe = patch.get("allow_unsafe_basalt_cap")
+    if allow_unsafe is not None and not isinstance(allow_unsafe, bool):
+        raise ValueError("allow_unsafe_basalt_cap must be a boolean")
+
+    if "basalt_pup_cap" in patch:
+        cap, cap_warnings = _validate_basalt_pup_cap(patch["basalt_pup_cap"], allow_unsafe is True)
+        out["basalt_pup_cap"] = cap
+        warnings.extend(cap_warnings)
+    if "allow_openrouter_spillover" in patch:
+        out["allow_openrouter_spillover"] = _validate_bool(
+            patch["allow_openrouter_spillover"], "allow_openrouter_spillover"
+        )
+    if "spillover_model" in patch:
+        out["spillover_model"] = _validate_spillover_model(patch["spillover_model"], "spillover_model")
+    if "spillover_chain" in patch:
+        out["spillover_chain"] = _validate_spillover_chain(patch["spillover_chain"])
+    if "target_beta_cap" in patch:
+        out["target_beta_cap"] = _validate_int_range(patch["target_beta_cap"], "target_beta_cap", 1, 12)
+    if "max_total_seats" in patch:
+        out["max_total_seats"] = _validate_int_range(patch["max_total_seats"], "max_total_seats", 1, 50)
+    if "max_pups_per_beta" in patch:
+        out["max_pups_per_beta"] = _validate_int_range(patch["max_pups_per_beta"], "max_pups_per_beta", 1, 6)
+    if "off_peak_discount_factor" in patch:
+        out["off_peak_discount_factor"] = _validate_float_range(
+            patch["off_peak_discount_factor"], "off_peak_discount_factor", 0.5, 1.0
+        )
+    if "tight_headroom_ratio" in patch:
+        out["tight_headroom_ratio"] = _validate_float_range(
+            patch["tight_headroom_ratio"], "tight_headroom_ratio", 1.01, 2.0
+        )
+    return out, warnings
+
+
+def _fresh_default_policy() -> dict[str, Any]:
+    cfg = dict(DEFAULT_FLEET_POLICY)
+    cfg["spillover_chain"] = list(DEFAULT_SPILLOVER_CHAIN)
+    return cfg
+
+
+def normalize_policy(raw: Any) -> dict[str, Any]:
+    """Merge ``raw`` over the defaults, falling back per-key on invalid values."""
+    cfg = _fresh_default_policy()
+    if not isinstance(raw, dict):
+        return cfg
+    try:
+        if "basalt_pup_cap" in raw:
+            cfg["basalt_pup_cap"] = _validate_int_range(
+                raw["basalt_pup_cap"], "basalt_pup_cap", 1, MAX_UNSAFE_BASALT_PUP_CAP
+            )
+    except ValueError:
+        pass
+    try:
+        if "allow_openrouter_spillover" in raw:
+            cfg["allow_openrouter_spillover"] = _validate_bool(
+                raw["allow_openrouter_spillover"], "allow_openrouter_spillover"
+            )
+    except ValueError:
+        pass
+    try:
+        if "spillover_model" in raw:
+            cfg["spillover_model"] = _validate_spillover_model(raw["spillover_model"], "spillover_model")
+    except ValueError:
+        pass
+    try:
+        if "spillover_chain" in raw:
+            cfg["spillover_chain"] = _validate_spillover_chain(raw["spillover_chain"])
+    except ValueError:
+        pass
+    for key, lo, hi in (
+        ("target_beta_cap", 1, 12),
+        ("max_total_seats", 1, 50),
+        ("max_pups_per_beta", 1, 6),
+    ):
+        try:
+            if key in raw:
+                cfg[key] = _validate_int_range(raw[key], key, lo, hi)
+        except ValueError:
+            pass
+    for key, lo, hi in (
+        ("off_peak_discount_factor", 0.5, 1.0),
+        ("tight_headroom_ratio", 1.01, 2.0),
+    ):
+        try:
+            if key in raw:
+                cfg[key] = _validate_float_range(raw[key], key, lo, hi)
+        except ValueError:
+            pass
+    return cfg
+
+
+def _read_json_file(path: pathlib.Path) -> Any:
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return None
+
+
+def _atomic_write_json(path: pathlib.Path, data: Any) -> bool:
+    """Write JSON atomically (temp file + ``os.replace``), UTF-8, LF, no BOM."""
+    tmp: pathlib.Path | None = None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}.{threading.get_ident()}")
+        with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+            json.dump(data, fh, indent=2, ensure_ascii=False, default=str)
+            fh.write("\n")
+        os.replace(tmp, path)
+        return True
+    except (OSError, ValueError):
+        if tmp is not None:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+        return False
+
+
+def get_fleet_policy(path: pathlib.Path | str | None = None) -> dict[str, Any]:
+    """Current fleet policy; never fails on a corrupt or missing file."""
+    target = pathlib.Path(path) if path else default_fleet_policy_path()
+    return normalize_policy(_read_json_file(target))
+
+
+def update_fleet_policy(
+    patch: Any, path: pathlib.Path | str | None = None
+) -> dict[str, Any]:
+    """Validate ``patch``, merge onto the current policy and persist atomically."""
+    clean, warnings = validate_policy_patch(patch)
+    target = pathlib.Path(path) if path else default_fleet_policy_path()
+    with _POLICY_LOCK:
+        current = normalize_policy(_read_json_file(target))
+        current.update(clean)
+        if not _atomic_write_json(target, current):
+            raise RuntimeError(f"could not write fleet policy to {target}")
+        updated = normalize_policy(current)
+        return {
+            "ok": True,
+            "policy": updated,
+            "defaults": _fresh_default_policy(),
+            "warnings": warnings,
+        }
+
+
+# --- core worker split -----------------------------------------------------------
+
+
+def compute_worker_split(
+    desired_pups: int,
+    *,
+    basalt_cap: int = SAFE_BASALT_PUP_CAP,
+    allow_openrouter_spillover: bool = True,
+    spillover_model: str = "qwen4",
+    spillover_chain: Sequence[str] = DEFAULT_SPILLOVER_CHAIN,
+    basalt_online: bool = True,
+) -> dict[str, Any]:
+    """Place ``desired_pups`` on Basalt slots first, then spillover, then queue.
+
+    Pure and deterministic: local Basalt seats are free and fast but bounded by
+    the safe slot cap (KV thrash above it), spillover models cost money, and a
+    disabled spillover turns the overflow into a queue.
+    """
+    desired = max(0, _coerce_int(desired_pups, 0, 0))
+    cap = max(0, _coerce_int(basalt_cap, SAFE_BASALT_PUP_CAP, 0, MAX_UNSAFE_BASALT_PUP_CAP))
+    online = bool(basalt_online)
+
+    basalt_pups = min(desired, cap) if online else 0
+    overflow = max(0, desired - basalt_pups)
+    if allow_openrouter_spillover:
+        spillover_pups = overflow
+        queued_pups = 0
+    else:
+        spillover_pups = 0
+        queued_pups = overflow
+    effective_pups = basalt_pups + spillover_pups
+    kv_thrash_risk = cap > SAFE_BASALT_PUP_CAP
+
+    warnings: list[dict[str, Any]] = []
+    if kv_thrash_risk:
+        warnings.append({
+            "code": "basalt_kv_thrash",
+            "severity": "warn" if cap <= 6 else "critical",
+            "message": (
+                f"Basalt slot cap {cap} is above the safe {SAFE_BASALT_PUP_CAP}: Pups past slot "
+                f"{SAFE_BASALT_PUP_CAP} share the RTX 5090 Slot 2 KV cache and each extra Pup "
+                "degrades the rest (Slot 2 KV thrash). Prefer spillover models for the overflow."
+            ),
+        })
+    if not online and desired > 0:
+        tail = "" if allow_openrouter_spillover else " Spillover is disabled, so they queue."
+        warnings.append({
+            "code": "basalt_offline",
+            "severity": "warn",
+            "message": (
+                f"Local Basalt is offline: {desired} requested Pup(s) cannot use the $0 local "
+                f"seats.{tail}"
+            ),
+        })
+    if queued_pups > 0:
+        warnings.append({
+            "code": "spillover_disabled_throttled",
+            "severity": "warn",
+            "message": (
+                f"OpenRouter spillover is disabled: {queued_pups} Pup(s) beyond the {basalt_pups} "
+                "Basalt seat(s) are queued instead of running."
+            ),
+        })
+
+    chain = [str(m) for m in (spillover_chain or ()) if str(m).strip()] or list(DEFAULT_SPILLOVER_CHAIN)
+    return {
+        "desired_pups": desired,
+        "effective_pups": effective_pups,
+        "basalt_pups": basalt_pups,
+        "basalt_slot_cap": cap,
+        "safe_basalt_slot_cap": SAFE_BASALT_PUP_CAP,
+        "basalt_online": online,
+        "spillover_pups": spillover_pups,
+        "spillover_model": str(spillover_model),
+        "spillover_chain": chain,
+        "allow_openrouter_spillover": bool(allow_openrouter_spillover),
+        "queued_pups": queued_pups,
+        "kv_thrash_risk": kv_thrash_risk,
+        "warnings": warnings,
+    }
+
+
+def _cost_per_pup_task(model: Any) -> float:
+    """Transparent per-task USD prior; unknown models fall back to the default."""
+    text = str(model or "").strip()
+    if not text:
+        return DEFAULT_SPILLOVER_COST_USD
+    if text in MODEL_COST_USD_PER_PUP_TASK:
+        return MODEL_COST_USD_PER_PUP_TASK[text]
+    if _is_valid_spillover_model(text):
+        return DEFAULT_SPILLOVER_COST_USD
+    return DEFAULT_SPILLOVER_COST_USD
+
+
+# --- pace & runway engine -----------------------------------------------------------
+
+
+def _default_chain_entry(spend_guard: dict) -> dict:
+    """Single priority-chain entry built from ``active_pack`` / 'claude'."""
+    active = spend_guard.get("active_pack")
+    active = active if isinstance(active, dict) else {}
+    platform = str(
+        active.get("platform") or spend_guard.get("active_platform") or "claude"
+    ).strip().lower() or "claude"
+    pack_id = str(active.get("id") or "").strip() or platform
+    entry = {
+        "pack_id": pack_id,
+        "pack_name": str(active.get("name") or "").strip() or pack_id,
+        "platform": platform,
+        "platform_label": str(active.get("platform_label") or "").strip() or platform,
+        "priority": 1,
+        "is_active": True,
+        "is_primary": True,
+        "enabled": True,
+        "alpha_model": str(active.get("alpha_model") or "").strip(),
+    }
+    # Mirror top-level quota readings onto the synthetic entry so a spend guard
+    # without a priority_chain still yields the primary pack's pace.
+    for key in (
+        "seven_day_pct", "seven_day_resets_at", "peak_pct", "five_hour_pct",
+        "five_hour_resets_at", "has_quota_cap", "exhausted", "warning_95",
+    ):
+        if key in spend_guard:
+            entry[key] = spend_guard[key]
+    return entry
+
+
+def _pct_or_none(value: Any) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return None
+    return num if _is_finite(num) else None
+
+
+def _evaluate_pack(
+    entry: dict,
+    *,
+    spend_guard: dict,
+    running: list[dict],
+    pol: dict[str, Any],
+    now_epoch: float,
+    current_betas_override: int | None,
+) -> dict[str, Any]:
+    """Quota metrics + recommended Beta caps for one priority-chain entry."""
+    platform = str(entry.get("platform") or "claude").strip().lower() or "claude"
+    cu_map = spend_guard.get("cloud_usage")
+    cu = cu_map.get(platform) if isinstance(cu_map, dict) else None
+    cu = cu if isinstance(cu, dict) else {}
+    pq_map = spend_guard.get("provider_quotas")
+    pq = pq_map.get(platform) if isinstance(pq_map, dict) else None
+    pq = pq if isinstance(pq, dict) else {}
+
+    # used %: seven-day reading first, then the cloud-usage estimate, then peak.
+    used_pct = _pct_or_none(entry.get("seven_day_pct"))
+    if used_pct is None:
+        used_pct = _pct_or_none(cu.get("total_weekly_pct"))
+    if used_pct is None:
+        used_pct = _pct_or_none(entry.get("peak_pct"))
+    if used_pct is None:
+        used_pct = _pct_or_none(pq.get("seven_day_pct")) or _pct_or_none(pq.get("five_hour_pct"))
+    if used_pct is None:
+        used_pct = 0.0
+    used_pct = max(0.0, used_pct)
+
+    has_cap_raw = entry.get("has_quota_cap")
+    has_cap = bool(has_cap_raw) if has_cap_raw is not None else platform in _CAPPED_PLATFORMS
+    exhausted = bool(entry.get("exhausted")) or used_pct >= 100.0
+
+    burn = _pct_or_none(entry.get("burn_rate_pct_per_day"))
+    if burn is None:
+        burn = _pct_or_none(cu.get("burn_rate_pct_per_day"))
+    if burn is None:
+        burn = 0.0
+    burn = max(0.0, burn)
+
+    resets_at = entry.get("seven_day_resets_at") or cu.get("resets_at")
+    if not (isinstance(resets_at, str) and resets_at.strip()):
+        resets_at = None
+
+    explicit_days = _pct_or_none(entry.get("days_to_reset"))
+    if explicit_days is not None:
+        days_to_reset = round(max(0.0, explicit_days), 2)
+    else:
+        reset_ts = _parse_iso_epoch(resets_at)
+        if reset_ts is not None:
+            days_to_reset = round(max(0.0, (reset_ts - now_epoch) / 86400.0), 2)
+        else:
+            days_to_reset = None
+
+    if exhausted or used_pct >= 100.0:
+        days_to_100 = 0.0
+        raw_days_to_100 = 0.0
+    elif burn > 0:
+        raw_days_to_100 = max(0.0, 100.0 - used_pct) / burn
+        days_to_100 = round(raw_days_to_100, 2)
+    else:
+        raw_days_to_100 = None
+        days_to_100 = None
+
+    # Pace status. The ratio check uses the unrounded days-to-100 figure.
+    if not has_cap:
+        pace_status = "sustainable"
+    elif exhausted:
+        pace_status = "exhausted"
+    elif days_to_100 is None:
+        pace_status = "sustainable"
+    elif days_to_reset is not None and days_to_reset > 0:
+        ratio = (raw_days_to_100 if raw_days_to_100 is not None else days_to_100) / days_to_reset
+        if ratio < 1.0:
+            pace_status = "overshooting"
+        elif ratio < _coerce_float(pol.get("tight_headroom_ratio"), 1.15):
+            pace_status = "tight"
+        else:
+            pace_status = "sustainable"
+    else:
+        if used_pct >= 95.0:
+            pace_status = "overshooting"
+        elif used_pct >= 80.0:
+            pace_status = "tight"
+        else:
+            pace_status = "sustainable"
+
+    sustainable_burn: float | None = None
+    if days_to_reset is not None and days_to_reset > 0:
+        sustainable_burn = round(max(0.0, 100.0 - used_pct) / days_to_reset, 2)
+
+    # Active/reference Beta count on this platform.
+    observed_active_betas = 0
+    pack_id = str(entry.get("pack_id") or "").strip()
+    for sess in running:
+        role = _session_role(sess)
+        if role not in ("beta", "manager"):
+            continue
+        if pack_id and str(sess.get("pack_id") or "").strip() == pack_id:
+            observed_active_betas += 1
+        elif _session_platform(sess) == platform:
+            observed_active_betas += 1
+
+    target_beta_cap = max(1, _coerce_int(pol.get("target_beta_cap"), 3, 1, 12))
+    if current_betas_override is not None:
+        ref_betas = max(1, _coerce_int(current_betas_override, target_beta_cap, 1, 12))
+    elif observed_active_betas > 0:
+        ref_betas = observed_active_betas
+    else:
+        ref_betas = target_beta_cap
+
+    if pace_status == "exhausted":
+        recommended_beta_cap = 0
+        conservative_beta_cap = 0
+    elif not has_cap:
+        recommended_beta_cap = target_beta_cap
+        conservative_beta_cap = target_beta_cap
+    elif (
+        pace_status == "overshooting"
+        and days_to_reset is not None
+        and days_to_reset > 0
+        and burn > 0
+    ):
+        raw_days = max(0.0, 100.0 - used_pct) / burn
+        ratio = raw_days / days_to_reset
+        scaled = ref_betas * ratio
+        conservative_beta_cap = max(1, int(math.floor(scaled)))
+        if ref_betas > 1:
+            recommended_beta_cap = min(ref_betas - 1, max(1, int(scaled + 0.5)))
+        else:
+            recommended_beta_cap = 1
+    elif pace_status == "overshooting":
+        recommended_beta_cap = max(1, ref_betas - 1)
+        conservative_beta_cap = max(1, ref_betas - 1)
+    elif pace_status == "tight":
+        recommended_beta_cap = ref_betas
+        conservative_beta_cap = max(1, ref_betas - 1)
+    else:  # sustainable
+        recommended_beta_cap = max(ref_betas, target_beta_cap)
+        if burn > 0 and days_to_reset is not None and days_to_reset > 0 and sustainable_burn is not None:
+            per_beta_burn = burn / max(1, ref_betas)
+            if per_beta_burn > 0:
+                max_sustainable = int(math.floor(sustainable_burn / per_beta_burn))
+                recommended_beta_cap = min(recommended_beta_cap, max(1, max_sustainable))
+        recommended_beta_cap = max(1, min(recommended_beta_cap, 12))
+        conservative_beta_cap = recommended_beta_cap
+
+    name = str(entry.get("pack_name") or entry.get("platform") or platform)
+    if not has_cap:
+        recommendation = (
+            f"{name} has no quota cap (pay-as-you-go or local): up to "
+            f"{recommended_beta_cap} Beta(s) can run here."
+        )
+    elif pace_status == "exhausted":
+        recommendation = (
+            f"{name} quota is exhausted: run no Betas on this pack until the "
+            "window resets or the chain fails over."
+        )
+    elif pace_status == "overshooting":
+        recommendation = (
+            f"{name} burns out in ~{days_to_100} day(s) but the window resets in "
+            f"~{days_to_reset if days_to_reset is not None else '?'} day(s): cut Betas from "
+            f"{ref_betas} to {recommended_beta_cap} (conservative {conservative_beta_cap}) "
+            "or shift work off-peak."
+        )
+    elif pace_status == "tight":
+        recommendation = (
+            f"{name} headroom is thin (~{days_to_100} day(s) to 100% vs "
+            f"~{days_to_reset if days_to_reset is not None else '?'} to reset): hold at "
+            f"{recommended_beta_cap} Beta(s), {conservative_beta_cap} conservative."
+        )
+    else:
+        recommendation = (
+            f"{name} pace is sustainable: keep up to {recommended_beta_cap} Beta(s) "
+            f"({conservative_beta_cap} conservative)."
+        )
+
+    return {
+        "pack_id": pack_id,
+        "pack_name": str(entry.get("pack_name") or "").strip() or pack_id,
+        "platform": platform,
+        "platform_label": str(entry.get("platform_label") or "").strip() or platform,
+        "priority": _coerce_int(entry.get("priority"), 1, 1),
+        "is_active": bool(entry.get("is_active")),
+        "is_primary": bool(entry.get("is_primary", entry.get("is_active"))),
+        "enabled": bool(entry.get("enabled", True)),
+        "has_quota_cap": has_cap,
+        "exhausted": exhausted,
+        "used_pct": round(used_pct, 2),
+        "burn_rate_pct_per_day": round(burn, 2),
+        "resets_at": resets_at,
+        "days_to_reset": days_to_reset,
+        "days_to_100pct": days_to_100,
+        "pace_status": pace_status,
+        "sustainable_burn_pct_per_day": sustainable_burn,
+        "observed_active_betas": observed_active_betas,
+        "reference_beta_count": ref_betas,
+        "recommended_beta_cap": recommended_beta_cap,
+        "conservative_beta_cap": conservative_beta_cap,
+        "recommendation": recommendation,
+    }
+
+
+def compute_fleet_pace(
+    *,
+    spend_guard: dict[str, Any] | None = None,
+    sessions: Sequence[dict[str, Any]] | None = None,
+    policy: dict[str, Any] | None = None,
+    now_epoch: float | None = None,
+    current_betas_override: int | None = None,
+) -> dict[str, Any]:
+    """Per-pack runway math over the spend-guard priority chain. Pure, read-only."""
+    sg = spend_guard if isinstance(spend_guard, dict) else {}
+    pol = normalize_policy(policy)
+    now = time.time() if now_epoch is None else float(now_epoch)
+    running = _running_sessions(sessions)
+
+    raw_chain = sg.get("priority_chain")
+    chain = [e for e in raw_chain if isinstance(e, dict)] if isinstance(raw_chain, list) else []
+    if not chain:
+        chain = [_default_chain_entry(sg)]
+
+    packs = [
+        _evaluate_pack(
+            entry,
+            spend_guard=sg,
+            running=running,
+            pol=pol,
+            now_epoch=now,
+            current_betas_override=current_betas_override,
+        )
+        for entry in chain
+    ]
+
+    active_eval = next((p for p in packs if p["is_active"]), None) or packs[0]
+
+    active_pack_raw = sg.get("active_pack")
+    if isinstance(active_pack_raw, dict) and str(active_pack_raw.get("id") or "").strip():
+        active_pack = dict(active_pack_raw)
+        active_pack_id = str(active_pack.get("id") or "").strip()
+    else:
+        active_pack_id = active_eval["pack_id"]
+        active_pack = {
+            "id": active_pack_id,
+            "name": active_eval["pack_name"],
+            "platform": active_eval["platform"],
+            "platform_label": active_eval["platform_label"],
+            "alpha_model": "",
+        }
+
+    healthy_raw = sg.get("healthy_failover_packs")
+    if isinstance(healthy_raw, list):
+        healthy_failover_packs = [e for e in healthy_raw if isinstance(e, dict)]
+    else:
+        healthy_failover_packs = [
+            {
+                "id": p["pack_id"],
+                "name": p["pack_name"],
+                "platform": p["platform"],
+                "platform_label": p["platform_label"],
+            }
+            for p in packs
+            if p["pack_id"] != active_pack_id and not p["exhausted"]
+        ]
+
+    recommended_failover_pack = sg.get("recommended_failover_pack")
+    if not isinstance(recommended_failover_pack, dict) or not str(
+        recommended_failover_pack.get("id") or ""
+    ).strip():
+        recommended_failover_pack = (
+            dict(healthy_failover_packs[0]) if active_eval["exhausted"] and healthy_failover_packs else None
+        )
+    failover_recommended_raw = sg.get("failover_recommended")
+    if isinstance(failover_recommended_raw, bool):
+        failover_recommended = failover_recommended_raw
+    else:
+        failover_recommended = bool(active_eval["exhausted"] and recommended_failover_pack)
+
+    chain_exhausted_raw = sg.get("chain_exhausted")
+    chain_exhausted = (
+        bool(chain_exhausted_raw)
+        if isinstance(chain_exhausted_raw, bool)
+        else bool(active_eval["exhausted"] and not healthy_failover_packs)
+    )
+
+    warnings: list[dict[str, Any]] = []
+    if chain_exhausted:
+        warnings.append({
+            "code": "chain_exhausted",
+            "severity": "critical",
+            "message": (
+                f"Primary pack '{active_pack.get('name') or active_pack_id}' is exhausted and no "
+                "healthy failover pack remains: new work should queue until the window resets."
+            ),
+        })
+    elif active_eval["pace_status"] == "overshooting":
+        warnings.append({
+            "code": "pace_overshooting",
+            "severity": "warn",
+            "message": (
+                f"Primary pack '{active_pack.get('name') or active_pack_id}' burns out before its "
+                "quota window resets: trim Betas or shift work off-peak."
+            ),
+        })
+    elif active_eval["pace_status"] == "tight":
+        warnings.append({
+            "code": "pace_tight",
+            "severity": "info",
+            "message": (
+                f"Primary pack '{active_pack.get('name') or active_pack_id}' quota headroom is "
+                "tight: hold the current Beta count."
+            ),
+        })
+    if bool(sg.get("effective_low_spend")):
+        warnings.append({
+            "code": "low_spend_active",
+            "severity": "info",
+            "message": "Low-Spend Mode is active: Betas stay parked and only the Alpha gate runs.",
+        })
+
+    return {
+        "ok": True,
+        "generated_at": _utc_now_iso(now),
+        "active_pack_id": active_pack_id,
+        "active_pack": active_pack,
+        "packs": packs,
+        "healthy_failover_packs": healthy_failover_packs,
+        "recommended_failover_pack": recommended_failover_pack,
+        "failover_recommended": failover_recommended,
+        "chain_exhausted": chain_exhausted,
+        "effective_low_spend": bool(sg.get("effective_low_spend")),
+        "policy": pol,
+        "warnings": warnings,
+    }
+
+
+# --- bead & backlog aggregation ------------------------------------------------------
+
+_CLOSED_BEAD_STATUSES = frozenset({"closed", "done", "completed", "finished"})
+
+
+def _bead_id_of(bead: dict) -> str:
+    for key in ("id", "bead_id"):
+        val = bead.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    return ""
+
+
+def _bead_title_of(bead: dict) -> str:
+    for key in ("title", "summary", "name"):
+        val = bead.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    return ""
+
+
+def _bead_status_of(bead: dict) -> str:
+    return str(bead.get("status") or "").strip().lower()
+
+
+def _bead_priority_of(bead: dict) -> int:
+    val = bead.get("priority")
+    if isinstance(val, bool):
+        return 0
+    if isinstance(val, int):
+        return val
+    if isinstance(val, float) and val.is_integer():
+        return int(val)
+    if isinstance(val, str):
+        try:
+            return int(val.strip())
+        except ValueError:
+            return 0
+    return 0
+
+
+def _bead_issue_type(bead: dict) -> str:
+    return str(bead.get("issue_type") or bead.get("type") or "task").strip().lower() or "task"
+
+
+def _bead_dep_ids(bead: dict) -> list[str]:
+    """Dependency ids listed on a bead row (beads_store convention).
+
+    String items and dict items both count; dict items already marked closed and
+    ``parent-child`` links (a child of an open epic is not blocked by its epic)
+    are skipped.
+    """
+    ids: list[str] = []
+    for key in ("dependencies", "depends_on", "deps"):
+        raw = bead.get(key)
+        if not isinstance(raw, list):
+            continue
+        for item in raw:
+            if isinstance(item, str) and item.strip():
+                ids.append(item.strip())
+            elif isinstance(item, dict):
+                item_status = str(item.get("status") or "").strip().lower()
+                if item_status in _CLOSED_BEAD_STATUSES:
+                    continue
+                dep_kind = str(item.get("type") or item.get("dependency_type") or "").strip().lower()
+                if dep_kind == "parent-child":
+                    continue
+                for dep_key in ("depends_on_id", "bead_id", "id", "target"):
+                    val = item.get(dep_key)
+                    if isinstance(val, str) and val.strip():
+                        ids.append(val.strip())
+                        break
+    return ids
+
+
+def _bead_parent_ids(bead: dict) -> set[str]:
+    """Parent/epic ids this bead hangs under (explicit fields + parent-child deps)."""
+    out: set[str] = set()
+    for key in ("parent", "parent_id", "epic_id"):
+        val = bead.get(key)
+        if isinstance(val, str) and val.strip():
+            out.add(val.strip())
+    deps = bead.get("dependencies")
+    if isinstance(deps, list):
+        for item in deps:
+            if not isinstance(item, dict):
+                continue
+            dep_kind = str(item.get("type") or item.get("dependency_type") or "").strip().lower()
+            if dep_kind != "parent-child":
+                continue
+            for dep_key in ("depends_on_id", "id", "target"):
+                val = item.get(dep_key)
+                if isinstance(val, str) and val.strip():
+                    out.add(val.strip())
+                    break
+    return out
+
+
+def _bead_is_ready(bead: dict, statuses: dict[str, str]) -> bool:
+    """Open bead whose blocking dependencies are all closed (unresolved deps count
+    as unmet, matching the conservative ``bd ready`` fallback)."""
+    if _bead_status_of(bead) != "open":
+        return False
+    for dep_id in _bead_dep_ids(bead):
+        dep_status = statuses.get(dep_id)
+        if dep_status is None or dep_status not in _CLOSED_BEAD_STATUSES:
+            return False
+    return True
+
+
+def _aggregate_backlog(beads: Any) -> dict[str, Any]:
+    """Counts + open-epic rollups for one project's bead list (read-only)."""
+    if not isinstance(beads, (list, tuple)):
+        return {
+            "available": False,
+            "open": 0,
+            "ready": 0,
+            "in_progress": 0,
+            "blocked": 0,
+            "closed": 0,
+            "epic_count": 0,
+            "open_epics": [],
+        }
+    rows = [b for b in beads if isinstance(b, dict)]
+    statuses: dict[str, str] = {}
+    for b in rows:
+        bid = _bead_id_of(b)
+        if bid:
+            statuses[bid] = _bead_status_of(b)
+
+    open_count = 0
+    ready_count = 0
+    in_progress_count = 0
+    blocked_count = 0
+    closed_count = 0
+    epic_count = 0
+    open_epics: list[dict[str, Any]] = []
+    for b in rows:
+        status = _bead_status_of(b)
+        is_closed = status in _CLOSED_BEAD_STATUSES
+        if status == "open":
+            open_count += 1
+            if _bead_is_ready(b, statuses):
+                ready_count += 1
+        elif status == "in_progress":
+            in_progress_count += 1
+        elif status == "blocked":
+            blocked_count += 1
+        elif is_closed:
+            closed_count += 1
+        if _bead_issue_type(b) == "epic":
+            epic_count += 1
+            if not is_closed:
+                bid = _bead_id_of(b)
+                children = [
+                    c for c in rows
+                    if c is not b and bid and bid in _bead_parent_ids(c)
+                ]
+                open_children = sum(
+                    1 for c in children if _bead_status_of(c) not in _CLOSED_BEAD_STATUSES
+                )
+                open_epics.append({
+                    "id": bid,
+                    "title": _bead_title_of(b),
+                    "status": status or "open",
+                    "priority": _bead_priority_of(b),
+                    "open_children": open_children,
+                    "total_children": len(children),
+                })
+    open_epics.sort(key=lambda e: (-e["priority"], e["id"]))
+    return {
+        "available": True,
+        "open": open_count,
+        "ready": ready_count,
+        "in_progress": in_progress_count,
+        "blocked": blocked_count,
+        "closed": closed_count,
+        "epic_count": epic_count,
+        "open_epics": open_epics,
+    }
+
+
+def _lead_thread_status(lead_tid: str, all_sessions: Sequence[dict] | None) -> str:
+    """'running' / 'idle' / 'offline' for a project's lead Alpha thread."""
+    tid = str(lead_tid or "").strip()
+    if not tid:
+        return "offline"
+    if isinstance(all_sessions, (list, tuple)):
+        for sess in all_sessions:
+            if not isinstance(sess, dict):
+                continue
+            for key in ("id", "thread_id", "session_id"):
+                if str(sess.get(key) or "").strip() == tid:
+                    return "running" if _session_is_actively_running(sess) else "idle"
+    return "offline"
+
+
+def _session_project_keys(sess: dict) -> set[str]:
+    """Lowercased project attributions carried on a session row."""
+    keys: set[str] = set()
+    for key in ("project_id", "project", "cwd", "root_cwd"):
+        val = sess.get(key)
+        if isinstance(val, str) and val.strip():
+            keys.add(val.strip().lower())
+    return keys
+
+
+def _normalize_projects(projects: Any) -> tuple[list[dict], dict[str, str]]:
+    """Accept a project list or a ``load_projects_state()`` dict."""
+    state = projects if isinstance(projects, dict) else {}
+    raw_list = projects if isinstance(projects, (list, tuple)) else state.get("projects")
+    plist = [p for p in raw_list if isinstance(p, dict)] if isinstance(raw_list, (list, tuple)) else []
+    thread_projects = state.get("thread_projects")
+    tmap = thread_projects if isinstance(thread_projects, dict) else {}
+    return plist, tmap
+
+
+def _project_beads(proj: dict, beads_by_project: Any) -> Any:
+    """Bead rows for a project, keyed by id, cwd or slug in ``beads_by_project``."""
+    if not isinstance(beads_by_project, dict):
+        return None
+    keys = []
+    for field in ("id", "cwd", "root_cwd", "slug"):
+        val = str(proj.get(field) or "").strip()
+        if val:
+            keys.append(val)
+    for key in keys:
+        if key in beads_by_project:
+            return beads_by_project[key]
+    return None
+
+
+def _worker_model_text(sess: dict) -> str:
+    parts: list[str] = []
+    for key in ("model", "resolved_model", "actual_model", "provider_id", "billing_label"):
+        val = sess.get(key)
+        if isinstance(val, str) and val.strip():
+            parts.append(val.strip().lower())
+    return " ".join(parts)
+
+
+def _is_basalt_worker(sess: dict) -> bool:
+    text = _worker_model_text(sess)
+    return "basalt" in text or "qwen4-35b-a3b-nvfp4" in text
+
+
+def _is_vllm_worker(sess: dict) -> bool:
+    return "vllm" in _worker_model_text(sess)
+
+
+# --- live fleet snapshot ----------------------------------------------------------------
+
+_ALPHA_ROLES = ("alpha", "orchestrator", "wolfe")
+_BETA_ROLES = ("beta", "manager")
+_PUP_ROLES = ("pup", "worker", "scout")
+_REVIEWER_ROLES = ("reviewer",)
+
+
+def build_fleet_snapshot(
+    *,
+    sessions: Sequence[dict[str, Any]] | None = None,
+    spend_guard: dict[str, Any] | None = None,
+    projects: Sequence[dict[str, Any]] | None = None,
+    beads_by_project: dict[str, Sequence[dict[str, Any]] | None] | None = None,
+    basalt_online: bool = True,
+    policy: dict[str, Any] | None = None,
+    project_id: str | None = None,
+    now_epoch: float | None = None,
+) -> dict[str, Any]:
+    """One deterministic, disk-free snapshot of seats, workers, quota and backlog.
+
+    Pure: never touches disk or network. All inputs are injected.
+    """
+    pol = normalize_policy(policy)
+    now = time.time() if now_epoch is None else float(now_epoch)
+    generated_at = _utc_now_iso(now)
+
+    running = _running_sessions(sessions)
+    active_alphas: list[dict] = []
+    active_betas: list[dict] = []
+    active_pups: list[dict] = []
+    active_reviewers: list[dict] = []
+    for sess in running:
+        role = _session_role(sess)
+        if role in _ALPHA_ROLES:
+            active_alphas.append(sess)
+        elif role in _BETA_ROLES:
+            active_betas.append(sess)
+        elif role in _PUP_ROLES:
+            active_pups.append(sess)
+        elif role in _REVIEWER_ROLES:
+            active_reviewers.append(sess)
+    active_workers = active_pups + active_reviewers
+
+    basalt_workers = [w for w in active_workers if _is_basalt_worker(w)]
+    vllm_workers = [w for w in active_workers if not _is_basalt_worker(w) and _is_vllm_worker(w)]
+    spillover_workers = [
+        w for w in active_workers if not _is_basalt_worker(w) and not _is_vllm_worker(w)
+    ]
+
+    pace = compute_fleet_pace(
+        spend_guard=spend_guard,
+        sessions=sessions,
+        policy=pol,
+        now_epoch=now,
+    )
+
+    split = compute_worker_split(
+        len(active_pups),
+        basalt_cap=pol["basalt_pup_cap"],
+        allow_openrouter_spillover=pol["allow_openrouter_spillover"],
+        spillover_model=pol["spillover_model"],
+        spillover_chain=pol["spillover_chain"],
+        basalt_online=basalt_online,
+    )
+
+    cap = split["basalt_slot_cap"]
+    active_basalt_count = len(basalt_workers)
+    basalt_slots_available = max(0, cap - active_basalt_count)
+    if cap > SAFE_BASALT_PUP_CAP:
+        slot_label = (
+            f"UNSAFE: {active_basalt_count} of {cap} Basalt slots in use "
+            f"(KV thrash above {SAFE_BASALT_PUP_CAP})"
+        )
+    elif basalt_slots_available == 0 and active_basalt_count > 0:
+        slot_label = f"Full: {active_basalt_count} of {cap} Basalt slots in use"
+    else:
+        slot_label = f"{active_basalt_count} of {cap} Basalt slots in use ({basalt_slots_available} free)"
+
+    # --- projects & backlog ---------------------------------------------------------
+    proj_list, thread_map = _normalize_projects(projects)
+    want_project = str(project_id or "").strip().lower()
+    if want_project:
+        proj_list = [
+            p for p in proj_list
+            if want_project in (str(p.get("id") or "").strip().lower(),
+                                str(p.get("slug") or "").strip().lower())
+        ]
+
+    project_entries: list[dict[str, Any]] = []
+    totals = {"open": 0, "ready": 0, "in_progress": 0, "blocked": 0, "closed": 0, "epic": 0}
+    beads_available_any = False
+    for proj in proj_list:
+        pid = str(proj.get("id") or "").strip()
+        slug = str(proj.get("slug") or "").strip()
+        cwd = str(proj.get("cwd") or proj.get("root_cwd") or "").strip()
+        beads = _project_beads(proj, beads_by_project)
+        agg = _aggregate_backlog(beads)
+        if agg["available"]:
+            beads_available_any = True
+
+        proj_keys = {k.lower() for k in (pid, slug, cwd) if k}
+        project_betas = 0
+        project_pups = 0
+        for sess in running:
+            role = _session_role(sess)
+            attributed = bool(proj_keys & _session_project_keys(sess))
+            if not attributed:
+                mapped_pack_thread = str(sess.get("id") or "").strip()
+                attributed = bool(mapped_pack_thread and thread_map.get(mapped_pack_thread) == pid)
+            if not attributed:
+                continue
+            if role in _BETA_ROLES:
+                project_betas += 1
+            elif role in _PUP_ROLES:
+                project_pups += 1
+
+        project_entries.append({
+            "project_id": pid or slug or cwd,
+            "name": str(proj.get("name") or slug or pid or "").strip(),
+            "slug": slug,
+            "lead_alpha_handle": str(proj.get("lead_alpha_handle") or "").strip(),
+            "lead_thread_id": str(proj.get("lead_thread_id") or "").strip() or None,
+            "lead_status": _lead_thread_status(str(proj.get("lead_thread_id") or ""), sessions),
+            "active_betas": project_betas,
+            "active_pups": project_pups,
+            "open_count": agg["open"],
+            "ready_count": agg["ready"],
+            "in_progress_count": agg["in_progress"],
+            "blocked_count": agg["blocked"],
+            "closed_count": agg["closed"],
+            "epic_count": agg["epic_count"],
+            "open_epics": agg["open_epics"],
+            "beads_available": agg["available"],
+        })
+        if agg["available"]:
+            totals["open"] += agg["open"]
+            totals["ready"] += agg["ready"]
+            totals["in_progress"] += agg["in_progress"]
+            totals["blocked"] += agg["blocked"]
+            totals["closed"] += agg["closed"]
+            totals["epic"] += agg["epic_count"]
+
+    backlog = {
+        "projects_count": len(project_entries),
+        "beads_available": beads_available_any,
+        "open": totals["open"],
+        "ready": totals["ready"],
+        "in_progress": totals["in_progress"],
+        "blocked": totals["blocked"],
+        "closed": totals["closed"],
+        "epic_count": totals["epic"],
+    }
+
+    active_pack_entry = next((p for p in pace["packs"] if p["is_active"]), pace["packs"][0] if pace["packs"] else {})
+    quota = {
+        "pack_id": active_pack_entry.get("pack_id"),
+        "pack_name": active_pack_entry.get("pack_name"),
+        "platform": active_pack_entry.get("platform"),
+        "platform_label": active_pack_entry.get("platform_label"),
+        "has_quota_cap": active_pack_entry.get("has_quota_cap"),
+        "exhausted": active_pack_entry.get("exhausted"),
+        "used_pct": active_pack_entry.get("used_pct"),
+        "burn_rate_pct_per_day": active_pack_entry.get("burn_rate_pct_per_day"),
+        "days_to_reset": active_pack_entry.get("days_to_reset"),
+        "days_to_100pct": active_pack_entry.get("days_to_100pct"),
+        "pace_status": active_pack_entry.get("pace_status"),
+        "sustainable_burn_pct_per_day": active_pack_entry.get("sustainable_burn_pct_per_day"),
+        "recommended_beta_cap": active_pack_entry.get("recommended_beta_cap"),
+        "conservative_beta_cap": active_pack_entry.get("conservative_beta_cap"),
+    }
+
+    max_seats = pol["max_total_seats"]
+    available_seats = max(0, max_seats - len(running))
+    seat_label = f"{len(running)}/{max_seats}"
+    seats = {
+        "alphas": len(active_alphas),
+        "betas": len(active_betas),
+        "pups": len(active_pups),
+        "reviewers": len(active_reviewers),
+        "workers": len(active_workers),
+        "total": len(running),
+        "active_alphas": len(active_alphas),
+        "active_betas": len(active_betas),
+        "active_pups": len(active_pups),
+        "active_reviewers": len(active_reviewers),
+        "active_total": len(running),
+        "max_total_seats": max_seats,
+        "available_seats": available_seats,
+        "seat_label": seat_label,
+        "target_beta_cap": pol["target_beta_cap"],
+    }
+
+    workers_section = {
+        "active_pups": len(active_pups),
+        "active_reviewers": len(active_reviewers),
+        "active_workers": len(active_workers),
+        "active_basalt_pups": active_basalt_count,
+        "active_vllm_pups": len(vllm_workers),
+        "active_spillover_pups": len(spillover_workers),
+        "basalt_slot_cap": cap,
+        "safe_basalt_slot_cap": SAFE_BASALT_PUP_CAP,
+        "basalt_slots_available": basalt_slots_available,
+        "basalt_slot_label": slot_label,
+        "basalt_online": bool(basalt_online),
+        "spillover_pups": split["spillover_pups"],
+        "spillover_model": split["spillover_model"],
+        "spillover_chain": split["spillover_chain"],
+        "allow_openrouter_spillover": split["allow_openrouter_spillover"],
+        "queued_pups": split["queued_pups"],
+        "kv_thrash_risk": split["kv_thrash_risk"],
+        "warnings": list(split["warnings"]),
+    }
+
+    warnings: list[dict[str, Any]] = list(split["warnings"])
+    warnings.extend(pace.get("warnings") or [])
+    if active_basalt_count > cap:
+        warnings.append({
+            "code": "basalt_slots_overcommitted",
+            "severity": "critical",
+            "message": (
+                f"{active_basalt_count} live Basalt Pups exceed the configured slot cap {cap}; "
+                "Slot 2 KV thrash is happening now."
+            ),
+        })
+
+    open_epics_total = sum(len(p.get("open_epics") or []) for p in project_entries)
+    target_alpha = None
+    if want_project and len(project_entries) == 1:
+        pe0 = project_entries[0]
+        target_alpha = {
+            "handle": pe0.get("lead_alpha_handle") or "",
+            "thread_id": pe0.get("lead_thread_id"),
+            "status": pe0.get("lead_status") or "offline",
+            "project_id": pe0.get("project_id"),
+            "project_name": pe0.get("name"),
+        }
+
+    mini_summary = {
+        "seats_label": seat_label,
+        "basalt_label": f"{active_basalt_count}/{cap}",
+        "active_total": len(running),
+        "max_total_seats": max_seats,
+        "active_alphas": len(active_alphas),
+        "active_betas": len(active_betas),
+        "active_pups": len(active_pups),
+        "active_reviewers": len(active_reviewers),
+        "active_basalt_pups": active_basalt_count,
+        "active_spillover_pups": len(spillover_workers),
+        "basalt_slot_cap": cap,
+        "basalt_slots_available": basalt_slots_available,
+        "basalt_online": bool(basalt_online),
+        "open_beads": totals["open"],
+        "ready_beads": totals["ready"],
+        "in_progress_beads": totals["in_progress"],
+        "blocked_beads": totals["blocked"],
+        "open_epics": open_epics_total,
+        "active_pack_id": pace["active_pack_id"],
+        "active_pack_name": quota.get("pack_name"),
+        "pace_status": quota.get("pace_status"),
+        "used_pct": quota.get("used_pct"),
+        "days_to_100pct": quota.get("days_to_100pct"),
+        "days_to_reset": quota.get("days_to_reset"),
+        "recommended_beta_cap": quota.get("recommended_beta_cap"),
+        "low_spend_active": pace["effective_low_spend"],
+        "target_alpha": target_alpha,
+        "generated_at": generated_at,
+    }
+
+    return {
+        "ok": True,
+        "generated_at": generated_at,
+        "seats": seats,
+        "workers": workers_section,
+        "quota": quota,
+        "pace": pace,
+        "backlog": backlog,
+        "projects": project_entries,
+        "mini_summary": mini_summary,
+        "policy": pol,
+        "warnings": warnings,
+    }
+
+
+# --- two-pass what-if simulator ------------------------------------------------------
+
+_SCENARIO_KEYS = frozenset({
+    "beta_count", "pups_per_beta", "total_pups", "desired_pups", "basalt_cap",
+    "allow_openrouter_spillover", "spillover_model", "bead_count", "target_epics",
+    "avg_hours_per_bead", "pack_id", "pack_stack", "beta_model",
+    "horizon_hours", "off_peak", "basalt_online", "project_id",
+})
+
+
+def _scenario_int(value: Any, key: str, lo: int, hi: int | None) -> int:
+    if isinstance(value, bool):
+        raise ValueError(f"{key} must be an integer")
+    if isinstance(value, int):
+        num = value
+    elif isinstance(value, float) and value.is_integer() and _is_finite(value):
+        num = int(value)
+    else:
+        raise ValueError(f"{key} must be an integer")
+    if num < lo:
+        raise ValueError(f"{key} must be >= {lo}")
+    if hi is not None and num > hi:
+        raise ValueError(f"{key} must be <= {hi}")
+    return num
+
+
+def _scenario_float(value: Any, key: str, lo: float, hi: float) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{key} must be a number")
+    num = float(value)
+    if not _is_finite(num):
+        raise ValueError(f"{key} must be a finite number")
+    if num < lo or num > hi:
+        raise ValueError(f"{key} must be between {lo} and {hi}")
+    return num
+
+
+def _scenario_bool(value: Any, key: str) -> bool:
+    if not isinstance(value, bool):
+        raise ValueError(f"{key} must be a boolean")
+    return value
+
+
+def _scenario_str(value: Any, key: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{key} must be a non-empty string")
+    return value.strip()
+
+
+def _resolve_epic_index(snapshot: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
+    """Lowercased epic-id index over every project's open_epics in a snapshot."""
+    index: dict[str, dict[str, Any]] = {}
+    projects = snapshot.get("projects") if isinstance(snapshot, dict) else None
+    if not isinstance(projects, (list, tuple)):
+        return index
+    for proj in projects:
+        if not isinstance(proj, dict):
+            continue
+        epics = proj.get("open_epics")
+        if not isinstance(epics, (list, tuple)):
+            continue
+        for ep in epics:
+            if isinstance(ep, dict) and str(ep.get("id") or "").strip():
+                index.setdefault(str(ep["id"]).strip().lower(), ep)
+    return index
+
+
+def simulate_fleet_scenario(
+    scenario: dict[str, Any] | None = None,
+    *,
+    snapshot: dict[str, Any] | None = None,
+    pace: dict[str, Any] | None = None,
+    policy: dict[str, Any] | None = None,
+    now_epoch: float | None = None,
+) -> dict[str, Any]:
+    """Two-pass what-if: Pass 1 capacity/ETA, Pass 2 quota runway. Pure.
+
+    Raises ``ValueError`` on malformed scenario input (unknown keys, wrong
+    types, negative counts, non-finite numbers).
+    """
+    pol = normalize_policy(policy)
+    snap = snapshot if isinstance(snapshot, dict) else None
+    now = time.time() if now_epoch is None else float(now_epoch)
+
+    if scenario is not None and not isinstance(scenario, dict):
+        raise ValueError("scenario must be a dict")
+    scen: dict[str, Any] = scenario if isinstance(scenario, dict) else {}
+    unknown = sorted(str(k) for k in scen if k not in _SCENARIO_KEYS)
+    if unknown:
+        raise ValueError(f"unknown scenario keys: {', '.join(unknown)}")
+
+    warnings: list[dict[str, Any]] = []
+
+    # --- scenario normalization -------------------------------------------------
+    if scen.get("beta_count") is None:
+        beta_count = max(0, min(12, _coerce_int(pol.get("target_beta_cap"), 3, 0, 12)))
+    else:
+        beta_count = _scenario_int(scen["beta_count"], "beta_count", 0, 12)
+    if scen.get("pups_per_beta") is None:
+        pups_per_beta = max(0, min(6, _coerce_int(pol.get("max_pups_per_beta"), 2, 0, 6)))
+    else:
+        pups_per_beta = _scenario_int(scen["pups_per_beta"], "pups_per_beta", 0, 6)
+
+    total_pups_raw = scen.get("total_pups")
+    desired_pups_raw = scen.get("desired_pups")
+    if total_pups_raw is not None and desired_pups_raw is not None:
+        tp = _scenario_int(total_pups_raw, "total_pups", 0, 48)
+        dp = _scenario_int(desired_pups_raw, "desired_pups", 0, 48)
+        if tp != dp:
+            raise ValueError("total_pups and desired_pups disagree; provide one of them")
+        desired_pups = tp
+    elif total_pups_raw is not None:
+        desired_pups = _scenario_int(total_pups_raw, "total_pups", 0, 48)
+    elif desired_pups_raw is not None:
+        desired_pups = _scenario_int(desired_pups_raw, "desired_pups", 0, 48)
+    else:
+        desired_pups = beta_count * pups_per_beta
+
+    if scen.get("basalt_cap") is None:
+        basalt_cap = max(
+            0, min(MAX_UNSAFE_BASALT_PUP_CAP, _coerce_int(pol.get("basalt_pup_cap"), SAFE_BASALT_PUP_CAP, 0, MAX_UNSAFE_BASALT_PUP_CAP))
+        )
+    else:
+        basalt_cap = _scenario_int(scen["basalt_cap"], "basalt_cap", 0, MAX_UNSAFE_BASALT_PUP_CAP)
+
+    if scen.get("allow_openrouter_spillover") is None:
+        allow_spill = bool(pol.get("allow_openrouter_spillover"))
+    else:
+        allow_spill = _scenario_bool(scen["allow_openrouter_spillover"], "allow_openrouter_spillover")
+    if scen.get("spillover_model") is None:
+        spillover_model = str(pol.get("spillover_model") or "qwen4")
+    else:
+        spillover_model = _validate_spillover_model(scen["spillover_model"], "spillover_model")
+
+    resolved_epics: list[dict[str, Any]] = []
+    target_epics_out: Any = None
+    if scen.get("bead_count") is not None:
+        bead_count = _scenario_int(scen["bead_count"], "bead_count", 0, 100_000)
+    elif scen.get("target_epics") is not None:
+        target_epics_raw = scen["target_epics"]
+        if isinstance(target_epics_raw, bool):
+            raise ValueError("target_epics must be a list of epic ids or an integer count")
+        epic_default = WORK_SIZE_DEFAULTS["epic"]["bead_count"]
+        if isinstance(target_epics_raw, int):
+            n = _scenario_int(target_epics_raw, "target_epics", 0, 10_000)
+            target_epics_out = n
+            bead_count = n * epic_default
+        elif isinstance(target_epics_raw, (list, tuple)):
+            epic_index = _resolve_epic_index(snap)
+            bead_count = 0
+            epic_ids: list[str] = []
+            for item in target_epics_raw:
+                eid = str(item or "").strip()
+                if not eid:
+                    raise ValueError("target_epics entries must be non-empty epic id strings")
+                epic_ids.append(eid)
+                ep = epic_index.get(eid.lower())
+                if ep is None:
+                    warnings.append({
+                        "code": "epic_not_found",
+                        "severity": "warn",
+                        "message": (
+                            f"epic '{eid}' was not found in the snapshot backlog; using the epic "
+                            f"work-size default ({epic_default} beads)."
+                        ),
+                    })
+                    bead_count += epic_default
+                    resolved_epics.append({"epic_id": eid, "title": "", "open_children": epic_default})
+                    continue
+                children = ep.get("open_children")
+                total_children = ep.get("total_children") or 0
+                if not isinstance(children, int):
+                    children = total_children if total_children else epic_default
+                if children == 0 and not total_children:
+                    # Empty rollup with no bead data behind it: assume the default.
+                    children = epic_default
+                bead_count += children
+                resolved_epics.append({
+                    "epic_id": eid,
+                    "title": str(ep.get("title") or ""),
+                    "open_children": children,
+                })
+            target_epics_out = epic_ids
+        else:
+            raise ValueError("target_epics must be a list of epic ids or an integer count")
+    else:
+        backlog = snap.get("backlog") if isinstance(snap, dict) else None
+        backlog = backlog if isinstance(backlog, dict) else {}
+        bead_count = _coerce_int(backlog.get("open"), 0, 0) + _coerce_int(backlog.get("in_progress"), 0, 0)
+
+    if scen.get("avg_hours_per_bead") is None:
+        avg_hours = DEFAULT_AVG_HOURS_PER_BEAD
+    else:
+        avg_hours = _scenario_float(scen["avg_hours_per_bead"], "avg_hours_per_bead", 0.05, 24.0)
+
+    if scen.get("horizon_hours") is None:
+        horizon_hours = 24.0
+    else:
+        horizon_hours = _scenario_float(scen["horizon_hours"], "horizon_hours", 1.0, 720.0)
+
+    off_peak = _scenario_bool(scen["off_peak"], "off_peak") if scen.get("off_peak") is not None else False
+
+    if scen.get("basalt_online") is None:
+        workers_section = snap.get("workers") if isinstance(snap, dict) else None
+        if isinstance(workers_section, dict) and workers_section.get("basalt_online") is not None:
+            basalt_online = bool(workers_section["basalt_online"])
+        else:
+            basalt_online = True
+    else:
+        basalt_online = _scenario_bool(scen["basalt_online"], "basalt_online")
+
+    beta_model = str(scen.get("beta_model") or "").strip() or None
+    project_id = str(scen.get("project_id") or "").strip() or None
+    pack_key = str(scen.get("pack_id") or scen.get("pack_stack") or "").strip()
+
+    # --- pack resolution -----------------------------------------------------------
+    if pace is None:
+        pace_snap = snap.get("pace") if isinstance(snap, dict) else None
+        pace = pace_snap if isinstance(pace_snap, dict) else None
+    if pace is None:
+        pace = compute_fleet_pace(spend_guard=None, sessions=None, policy=pol, now_epoch=now)
+    pace_packs = [p for p in (pace.get("packs") or []) if isinstance(p, dict)]
+
+    selected_pack: dict[str, Any] | None = None
+    if pack_key:
+        low = pack_key.lower()
+        for p in pace_packs:
+            if low in (
+                str(p.get("pack_id") or "").strip().lower(),
+                str(p.get("platform") or "").strip().lower(),
+                str(p.get("pack_name") or "").strip().lower(),
+            ):
+                selected_pack = p
+                break
+        if selected_pack is None:
+            warnings.append({
+                "code": "unknown_pack_ignored",
+                "severity": "warn",
+                "message": f"pack '{pack_key}' is not in the priority chain; simulating against the active pack.",
+            })
+            pack_key = ""
+    if selected_pack is None:
+        selected_pack = next((p for p in pace_packs if p.get("is_active")), None) or (
+            pace_packs[0] if pace_packs else None
+        )
+    if selected_pack is None:
+        selected_pack = {
+            "pack_id": "default",
+            "pack_name": "Default",
+            "platform": "claude",
+            "platform_label": "Claude",
+            "has_quota_cap": True,
+            "exhausted": False,
+            "used_pct": 0.0,
+            "burn_rate_pct_per_day": 0.0,
+            "days_to_reset": None,
+            "pace_status": "sustainable",
+            "reference_beta_count": 0,
+            "recommended_beta_cap": _coerce_int(pol.get("target_beta_cap"), 3, 1, 12),
+        }
+
+    # --- Pass 1: capacity ----------------------------------------------------------
+    split = compute_worker_split(
+        desired_pups,
+        basalt_cap=basalt_cap,
+        allow_openrouter_spillover=allow_spill,
+        spillover_model=spillover_model,
+        spillover_chain=pol.get("spillover_chain") or DEFAULT_SPILLOVER_CHAIN,
+        basalt_online=basalt_online,
+    )
+    warnings.extend(split.get("warnings") or [])
+
+    seats_section = snap.get("seats") if isinstance(snap, dict) else None
+    seats_section = seats_section if isinstance(seats_section, dict) else {}
+    active_alphas = _coerce_int(seats_section.get("alphas"), 0, 0)
+    max_total_seats = max(1, _coerce_int(pol.get("max_total_seats"), 15, 1))
+    projected_total_seats = max(1, active_alphas) + beta_count + split["effective_pups"]
+    seat_cap_exceeded = projected_total_seats > max_total_seats
+
+    effective_pups = split["effective_pups"]
+    streams = max(1, min(effective_pups, beta_count * max(1, pups_per_beta)))
+    coord_eff = max(0.65, 1.0 - 0.04 * max(0, beta_count - 1))
+    kv_factor = (
+        0.70
+        if (basalt_cap > SAFE_BASALT_PUP_CAP and split["basalt_pups"] > SAFE_BASALT_PUP_CAP)
+        else 1.0
+    )
+    effective_parallelism = round(streams * coord_eff * kv_factor, 2)
+    spillover_share = round(
+        (split["spillover_pups"] / effective_pups) if effective_pups > 0 else 0.0, 4
+    )
+
+    stalled = False
+    if bead_count == 0:
+        beads_per_hour = 0.0
+        beads_per_day = 0.0
+        estimated_clear_hours: float | None = 0.0
+        estimated_clear_days: float | None = 0.0
+        spillover_beads = 0.0
+        estimated_spillover_usd = 0.0
+    elif beta_count == 0 or effective_pups == 0:
+        stalled = True
+        beads_per_hour = 0.0
+        beads_per_day = 0.0
+        estimated_clear_hours = None
+        estimated_clear_days = None
+        spillover_beads = 0.0
+        estimated_spillover_usd = 0.0
+    else:
+        beads_per_hour = round(effective_parallelism / avg_hours, 2)
+        if beads_per_hour <= 0:
+            stalled = True
+            beads_per_hour = 0.0
+            beads_per_day = 0.0
+            estimated_clear_hours = None
+            estimated_clear_days = None
+            spillover_beads = 0.0
+            estimated_spillover_usd = 0.0
+        else:
+            beads_per_day = round(beads_per_hour * 24.0, 2)
+            estimated_clear_hours = round(bead_count / beads_per_hour, 2)
+            estimated_clear_days = round(estimated_clear_hours / 24.0, 2)
+            spillover_beads = round(bead_count * spillover_share, 2)
+            estimated_spillover_usd = round(spillover_beads * _cost_per_pup_task(spillover_model), 4)
+
+    epic_etas: list[dict[str, Any]] = []
+    for ep in resolved_epics:
+        if beads_per_hour > 0:
+            eta_hours = round(ep["open_children"] / beads_per_hour, 2)
+            epic_etas.append({
+                "epic_id": ep["epic_id"],
+                "title": ep["title"],
+                "open_children": ep["open_children"],
+                "eta_hours": eta_hours,
+                "eta_days": round(eta_hours / 24.0, 2),
+            })
+        else:
+            epic_etas.append({
+                "epic_id": ep["epic_id"],
+                "title": ep["title"],
+                "open_children": ep["open_children"],
+                "eta_hours": None,
+                "eta_days": None,
+            })
+
+    pass1 = {
+        "bead_count": bead_count,
+        "avg_hours_per_bead": avg_hours,
+        "desired_pups": desired_pups,
+        "worker_split": split,
+        "active_alphas": active_alphas,
+        "projected_total_seats": projected_total_seats,
+        "max_total_seats": max_total_seats,
+        "seat_cap_exceeded": seat_cap_exceeded,
+        "streams": streams,
+        "coordination_efficiency": round(coord_eff, 4),
+        "kv_factor": kv_factor,
+        "effective_parallelism": effective_parallelism,
+        "beads_per_hour": beads_per_hour,
+        "beads_per_day": beads_per_day,
+        "estimated_clear_hours": estimated_clear_hours,
+        "estimated_clear_days": estimated_clear_days,
+        "stalled": stalled,
+        "spillover_share": spillover_share,
+        "spillover_beads": spillover_beads,
+        "estimated_spillover_usd": estimated_spillover_usd,
+        "local_basalt_usd": 0.0,
+        "epic_etas": epic_etas,
+    }
+
+    # --- Pass 2: quota runway --------------------------------------------------------
+    platform = str(selected_pack.get("platform") or "claude")
+    has_cap = bool(selected_pack.get("has_quota_cap"))
+    used_pct = max(0.0, _coerce_float(selected_pack.get("used_pct"), 0.0))
+    days_to_reset_raw = selected_pack.get("days_to_reset")
+    days_to_reset = _coerce_float(days_to_reset_raw, 0.0) if days_to_reset_raw is not None else None
+    burn_total = max(0.0, _coerce_float(selected_pack.get("burn_rate_pct_per_day"), 0.0))
+    ref_pack_betas = max(0, _coerce_int(selected_pack.get("reference_beta_count"), 0))
+    pack_exhausted = bool(selected_pack.get("exhausted")) or used_pct >= 100.0
+
+    if not has_cap:
+        per_beta_burn = 0.0
+    elif burn_total > 0 and ref_pack_betas > 0:
+        per_beta_burn = burn_total / ref_pack_betas
+    else:
+        hint = _model_platform_hint(beta_model) if beta_model else ""
+        per_beta_burn = DEFAULT_BETA_BURN_PCT_PER_DAY.get(hint or platform, 0.0)
+
+    off_peak_factor = (
+        _coerce_float(pol.get("off_peak_discount_factor"), 0.85, 0.5, 1.0) if off_peak else 1.0
+    )
+    projected_burn = round(per_beta_burn * beta_count * off_peak_factor, 2)
+    horizon_delta = round(projected_burn * (horizon_hours / 24.0), 2)
+    clear_delta = (
+        round(projected_burn * (estimated_clear_hours / 24.0), 2)
+        if estimated_clear_hours is not None
+        else 0.0
+    )
+
+    if pack_exhausted:
+        projected_days_to_100: float | None = 0.0
+        raw_projected_days: float | None = 0.0
+    elif projected_burn > 0:
+        raw_projected_days = max(0.0, 100.0 - used_pct) / projected_burn
+        projected_days_to_100 = round(raw_projected_days, 2)
+    else:
+        raw_projected_days = None
+        projected_days_to_100 = None
+
+    if pack_exhausted:
+        projected_pace_status = "exhausted"
+    elif not has_cap:
+        projected_pace_status = "sustainable"
+    elif projected_days_to_100 is None:
+        projected_pace_status = "sustainable"
+    elif days_to_reset is not None and days_to_reset > 0:
+        ratio = (
+            raw_projected_days if raw_projected_days is not None else projected_days_to_100
+        ) / days_to_reset
+        if ratio < 1.0:
+            projected_pace_status = "overshooting"
+        elif ratio < _coerce_float(pol.get("tight_headroom_ratio"), 1.15):
+            projected_pace_status = "tight"
+        else:
+            projected_pace_status = "sustainable"
+    else:
+        if used_pct >= 95.0:
+            projected_pace_status = "overshooting"
+        elif used_pct >= 80.0:
+            projected_pace_status = "tight"
+        else:
+            projected_pace_status = "sustainable"
+
+    will_exhaust_before_reset = projected_pace_status in ("exhausted", "overshooting")
+
+    healthy_failover = [
+        e for e in (pace.get("healthy_failover_packs") or []) if isinstance(e, dict)
+    ]
+    recommended_failover = pace.get("recommended_failover_pack")
+    if not isinstance(recommended_failover, dict):
+        recommended_failover = None
+    failover_available = bool(healthy_failover) or recommended_failover is not None
+    failover_chain = [
+        {"id": e.get("id"), "name": e.get("name"), "platform": e.get("platform")}
+        for e in healthy_failover
+    ]
+    chain_exhausted = bool(pace.get("chain_exhausted")) or (pack_exhausted and not failover_available)
+
+    pass2 = {
+        "pack_id": selected_pack.get("pack_id"),
+        "pack_name": selected_pack.get("pack_name"),
+        "platform": platform,
+        "platform_label": selected_pack.get("platform_label"),
+        "has_quota_cap": has_cap,
+        "exhausted": pack_exhausted,
+        "used_pct": round(used_pct, 2),
+        "days_to_reset": days_to_reset,
+        "current_burn_rate_pct_per_day": round(burn_total, 2),
+        "reference_beta_count": ref_pack_betas,
+        "per_beta_burn_pct_per_day": round(per_beta_burn, 2),
+        "beta_model": beta_model,
+        "off_peak": off_peak,
+        "off_peak_factor": round(off_peak_factor, 2),
+        "projected_burn_pct_per_day": projected_burn,
+        "projected_horizon_quota_delta_pct": horizon_delta,
+        "projected_clear_quota_delta_pct": clear_delta,
+        "projected_days_to_100pct": projected_days_to_100,
+        "projected_pace_status": projected_pace_status,
+        "will_exhaust_before_reset": will_exhaust_before_reset,
+        "failover_available": failover_available,
+        "failover_chain": failover_chain,
+        "recommended_failover_pack": recommended_failover,
+        "chain_exhausted": chain_exhausted,
+    }
+
+    # --- aggregated warnings & bottlenecks ---------------------------------------------
+    bottlenecks: list[dict[str, Any]] = []
+    if seat_cap_exceeded:
+        warnings.append({
+            "code": "seat_cap_exceeded",
+            "severity": "warn",
+            "message": (
+                f"projected {projected_total_seats} seats exceeds the max_total_seats cap "
+                f"{max_total_seats}: trim Betas or Pups."
+            ),
+        })
+        bottlenecks.append({
+            "code": "seat_cap",
+            "message": f"{projected_total_seats} projected seats vs a {max_total_seats}-seat cap.",
+        })
+    if stalled:
+        reason = (
+            "no Betas in the scenario"
+            if beta_count == 0
+            else "no effective Pup capacity (Basalt offline, spillover disabled or zero demand)"
+        )
+        warnings.append({
+            "code": "scenario_stalled",
+            "severity": "warn",
+            "message": f"the scenario is stalled: {reason}; {bead_count} bead(s) have no ETA.",
+        })
+        bottlenecks.append({"code": "no_effective_workers", "message": reason + "."})
+    if split.get("queued_pups"):
+        bottlenecks.append({
+            "code": "spillover_disabled",
+            "message": f"{split['queued_pups']} Pup(s) are queued because spillover is disabled.",
+        })
+    if kv_factor < 1.0:
+        bottlenecks.append({
+            "code": "kv_thrash",
+            "message": (
+                f"Basalt cap {basalt_cap} with {split['basalt_pups']} local Pup(s) past slot "
+                f"{SAFE_BASALT_PUP_CAP}: throughput multiplied by {kv_factor} (Slot 2 KV thrash)."
+            ),
+        })
+    if will_exhaust_before_reset:
+        warnings.append({
+            "code": "quota_runway_short",
+            "severity": "critical" if projected_pace_status == "exhausted" else "warn",
+            "message": (
+                f"at the projected {projected_burn}%/day burn the quota window on "
+                f"'{selected_pack.get('pack_name')}' is hit before it resets "
+                f"(~{projected_days_to_100} day(s) to 100%)."
+            ),
+        })
+        bottlenecks.append({
+            "code": "quota_runway",
+            "message": (
+                f"projected pace '{projected_pace_status}' on '{selected_pack.get('pack_name')}' "
+                f"with {beta_count} Beta(s)."
+            ),
+        })
+    if chain_exhausted:
+        warnings.append({
+            "code": "chain_exhausted",
+            "severity": "critical",
+            "message": "the whole priority chain is exhausted; new work should queue.",
+        })
+        bottlenecks.append({"code": "chain_exhausted", "message": "no healthy pack left in the chain."})
+
+    seen_codes: set[str] = set()
+    deduped_warnings: list[dict[str, Any]] = []
+    for w in warnings:
+        code = str(w.get("code") or "")
+        if code and code in seen_codes:
+            continue
+        seen_codes.add(code)
+        deduped_warnings.append(w)
+
+    # --- recommended settings & summary ---------------------------------------------------
+    safe_beta = _coerce_int(selected_pack.get("recommended_beta_cap"), _coerce_int(pol.get("target_beta_cap"), 3), 0, 12)
+    seat_headroom = max(1, max_total_seats - max(1, active_alphas))
+    safe_beta = min(safe_beta, seat_headroom)
+    pol_chain = [str(m) for m in (pol.get("spillover_chain") or []) if str(m).strip()]
+    rec_spillover_model = (
+        str(pol.get("spillover_model"))
+        if _is_valid_spillover_model(pol.get("spillover_model"))
+        else (pol_chain[0] if pol_chain else "qwen4")
+    )
+    recommend_off_peak = bool(
+        will_exhaust_before_reset
+        or selected_pack.get("pace_status") in ("tight", "overshooting", "exhausted")
+    )
+    recommended_settings = {
+        "basalt_cap": SAFE_BASALT_PUP_CAP,
+        "beta_count": safe_beta,
+        "allow_openrouter_spillover": True,
+        "spillover_model": rec_spillover_model,
+        "off_peak": recommend_off_peak,
+        "rationale": (
+            f"Keep Basalt at the safe {SAFE_BASALT_PUP_CAP}-slot cap (no RTX 5090 Slot 2 KV thrash), "
+            f"run {safe_beta} Beta(s) on '{selected_pack.get('pack_name')}' ({selected_pack.get('pace_status')} pace), "
+            "let overflow ride OpenRouter spillover, and schedule large work off-peak when quota "
+            "headroom is tight."
+            if not stalled
+            else f"Fix the stall first ({beta_count} Beta(s), {effective_pups} effective Pup(s)), then keep Basalt at the safe cap and spill over."
+        ),
+    }
+
+    if bead_count == 0:
+        summary = "No beads in the scenario: nothing to clear (ETA 0 h)."
+    elif stalled:
+        summary = (
+            f"Stalled: {bead_count} bead(s) requested but the scenario has {beta_count} Beta(s) and "
+            f"{effective_pups} effective Pup(s) — no throughput."
+        )
+    else:
+        summary = (
+            f"Clearing {bead_count} bead(s) with {beta_count} Beta(s) and {effective_pups} effective "
+            f"Pup(s) takes ~{estimated_clear_hours} h (~{estimated_clear_days} d) at ~{beads_per_hour} "
+            f"bead(s)/h; {spillover_beads} bead(s) ride spillover (~${estimated_spillover_usd}); "
+            f"projected quota pace on '{selected_pack.get('pack_name')}': {projected_pace_status}."
+        )
+
+    normalized_scenario = {
+        "beta_count": beta_count,
+        "pups_per_beta": pups_per_beta,
+        "total_pups": desired_pups,
+        "basalt_cap": basalt_cap,
+        "allow_openrouter_spillover": allow_spill,
+        "spillover_model": spillover_model,
+        "bead_count": bead_count,
+        "target_epics": target_epics_out,
+        "avg_hours_per_bead": avg_hours,
+        "pack_id": selected_pack.get("pack_id"),
+        "pack_stack": pack_key or None,
+        "beta_model": beta_model,
+        "horizon_hours": horizon_hours,
+        "off_peak": off_peak,
+        "basalt_online": basalt_online,
+        "project_id": project_id,
+    }
+
+    return {
+        "ok": True,
+        "read_only": True,
+        "generated_at": _utc_now_iso(now),
+        "scenario": normalized_scenario,
+        "pass1_capacity": pass1,
+        "pass2_quota_runway": pass2,
+        "warnings": deduped_warnings,
+        "bottlenecks": bottlenecks,
+        "recommended_settings": recommended_settings,
+        "summary": summary,
+    }
+
+
+# --- dispatch quote ----------------------------------------------------------------------
+
+_QUOTE_KEYS = frozenset({
+    "work_size", "bead_count", "est_pups", "target_project",
+    "pack_id", "priority", "off_peak_eligible",
+})
+
+
+def build_fleet_quote(
+    request: dict[str, Any] | None = None,
+    *,
+    snapshot: dict[str, Any] | None = None,
+    pace: dict[str, Any] | None = None,
+    policy: dict[str, Any] | None = None,
+    now_epoch: float | None = None,
+) -> dict[str, Any]:
+    """What would this work item cost the fleet right now? Pure and read-only.
+
+    Raises ``ValueError`` on malformed request input.
+    """
+    pol = normalize_policy(policy)
+    now = time.time() if now_epoch is None else float(now_epoch)
+
+    if request is not None and not isinstance(request, dict):
+        raise ValueError("quote request must be a dict")
+    req: dict[str, Any] = request if isinstance(request, dict) else {}
+    unknown = sorted(str(k) for k in req if k not in _QUOTE_KEYS)
+    if unknown:
+        raise ValueError(f"unknown quote keys: {', '.join(unknown)}")
+
+    work_size = str(req.get("work_size") or "task").strip().lower() or "task"
+    if work_size not in WORK_SIZE_DEFAULTS:
+        raise ValueError(
+            f"work_size must be one of: {', '.join(sorted(WORK_SIZE_DEFAULTS))}"
+        )
+    size_defaults = WORK_SIZE_DEFAULTS[work_size]
+
+    bead_count = (
+        _scenario_int(req["bead_count"], "bead_count", 0, 100_000)
+        if req.get("bead_count") is not None
+        else int(size_defaults["bead_count"])
+    )
+    est_pups = (
+        _scenario_int(req["est_pups"], "est_pups", 0, 48)
+        if req.get("est_pups") is not None
+        else int(size_defaults["est_pups"])
+    )
+    target_project = str(req.get("target_project") or "").strip() or None
+    pack_id = str(req.get("pack_id") or "").strip() or None
+    priority = _scenario_int(req["priority"], "priority", 0, 4) if req.get("priority") is not None else 2
+    off_peak_eligible = (
+        _scenario_bool(req["off_peak_eligible"], "off_peak_eligible")
+        if req.get("off_peak_eligible") is not None
+        else True
+    )
+
+    if not isinstance(snapshot, dict):
+        snapshot = build_fleet_snapshot(
+            spend_guard=None, sessions=None, projects=None, policy=pol, now_epoch=now
+        )
+    if pace is None:
+        pace_snap = snapshot.get("pace")
+        pace = pace_snap if isinstance(pace_snap, dict) else None
+    if pace is None:
+        pace = compute_fleet_pace(spend_guard=None, sessions=None, policy=pol, now_epoch=now)
+
+    seats = snapshot.get("seats")
+    seats = seats if isinstance(seats, dict) else {}
+    workers = snapshot.get("workers")
+    workers = workers if isinstance(workers, dict) else {}
+    active_total = _coerce_int(seats.get("total"), 0, 0)
+    active_betas = _coerce_int(seats.get("betas"), 0, 0)
+    active_basalt_pups = _coerce_int(workers.get("active_basalt_pups"), 0, 0)
+    basalt_cap = _coerce_int(
+        workers.get("basalt_slot_cap"), pol["basalt_pup_cap"], 0, MAX_UNSAFE_BASALT_PUP_CAP
+    )
+    allow_spill = bool(workers.get("allow_openrouter_spillover", pol["allow_openrouter_spillover"]))
+    spillover_model = str(workers.get("spillover_model") or pol["spillover_model"])
+    basalt_online = bool(workers.get("basalt_online", True))
+    low_spend_active = bool(pace.get("effective_low_spend"))
+    max_total_seats = max(1, _coerce_int(pol.get("max_total_seats"), 15, 1))
+
+    needed_beta = 0
+    if est_pups > 0 and bead_count > 0:
+        needed_beta = max(1, math.ceil(est_pups / max(1, _coerce_int(pol.get("max_pups_per_beta"), 2))))
+
+    # Simulate adding this batch into the remaining free Basalt slots so
+    # incremental spillover cost reflects live GPU occupancy.
+    available_basalt_slots = max(0, basalt_cap - active_basalt_pups)
+    sim = simulate_fleet_scenario(
+        {
+            "beta_count": needed_beta,
+            "total_pups": est_pups,
+            "bead_count": bead_count,
+            "basalt_cap": available_basalt_slots,
+            "allow_openrouter_spillover": allow_spill,
+            "spillover_model": spillover_model,
+            "basalt_online": basalt_online,
+            "pack_id": pack_id or "",
+            "off_peak": False,
+        },
+        snapshot=snapshot,
+        pace=pace,
+        policy=pol,
+        now_epoch=now,
+    )
+
+    pass1 = sim.get("pass1_capacity") if isinstance(sim.get("pass1_capacity"), dict) else {}
+    pass2 = sim.get("pass2_quota_runway") if isinstance(sim.get("pass2_quota_runway"), dict) else {}
+    worker_split = pass1.get("worker_split")
+    if not isinstance(worker_split, dict):
+        worker_split = compute_worker_split(
+            est_pups,
+            basalt_cap=basalt_cap,
+            allow_openrouter_spillover=allow_spill,
+            spillover_model=spillover_model,
+            spillover_chain=pol.get("spillover_chain") or DEFAULT_SPILLOVER_CHAIN,
+            basalt_online=basalt_online,
+        )
+    projected_eta_hours = pass1.get("estimated_clear_hours")
+    projected_cost_usd = _coerce_float(pass1.get("estimated_spillover_usd"), 0.0, 0.0)
+    projected_quota_delta_pct = _coerce_float(pass2.get("projected_clear_quota_delta_pct"), 0.0)
+
+    # --- guardrails -----------------------------------------------------------------
+    guardrails: list[dict[str, Any]] = []
+
+    def _add(code: str, severity: str, message: str) -> None:
+        guardrails.append({"code": code, "severity": severity, "message": message})
+
+    chain_exhausted = bool(pass2.get("chain_exhausted"))
+    if chain_exhausted:
+        _add(
+            "chain_exhausted",
+            "critical",
+            "The whole priority chain is exhausted; queue this work until a quota window resets.",
+        )
+
+    primary_entry = next(
+        (p for p in (pace.get("packs") or []) if isinstance(p, dict) and p.get("is_active")),
+        None,
+    )
+    primary_exhausted = bool((primary_entry or {}).get("exhausted"))
+    failover_available = bool(pass2.get("failover_available"))
+    if primary_exhausted:
+        if failover_available:
+            _add(
+                "primary_pack_exhausted",
+                "warn",
+                f"Primary pack '{(primary_entry or {}).get('pack_name')}' is exhausted, but a "
+                "healthy failover pack exists.",
+            )
+        else:
+            _add(
+                "primary_pack_exhausted",
+                "critical",
+                f"Primary pack '{(primary_entry or {}).get('pack_name')}' is exhausted and no "
+                "healthy failover pack remains.",
+            )
+
+    if low_spend_active:
+        _add(
+            "low_spend_active",
+            "warn",
+            "Low-Spend Mode is active: Pups run on deep/glm/local tiers and Betas stay parked.",
+        )
+
+    projected_seats = active_total + est_pups + needed_beta
+    if projected_seats > max_total_seats:
+        severity = "warn" if projected_seats <= max_total_seats + 1 else "critical"
+        _add(
+            "seats_at_cap",
+            severity,
+            f"Adding this work projects {projected_seats} seats, above the max_total_seats cap "
+            f"{max_total_seats}.",
+        )
+
+    projected_basalt_pups = active_basalt_pups + est_pups
+    if projected_basalt_pups > basalt_cap:
+        if not allow_spill:
+            _add(
+                "basalt_slots_full_no_spillover",
+                "warn",
+                f"{projected_basalt_pups} Pup(s) would want the {basalt_cap} Basalt slot(s) but "
+                f"spillover is disabled: {projected_basalt_pups - basalt_cap} would queue.",
+            )
+        else:
+            _add(
+                "basalt_spillover_active",
+                "info",
+                f"Pup #{SAFE_BASALT_PUP_CAP + 1}+ of this plan ({projected_basalt_pups} total vs "
+                f"{basalt_cap} Basalt slot(s)) spills to {spillover_model} (OpenRouter) instead "
+                "of the local Basalt slots.",
+            )
+
+    active_pace_status = str((primary_entry or {}).get("pace_status") or "")
+    projected_status = str(pass2.get("projected_pace_status") or "")
+    quota_overshooting = (
+        active_pace_status in ("overshooting", "exhausted")
+        or projected_status in ("overshooting", "exhausted")
+    )
+    if quota_overshooting:
+        _add(
+            "quota_overshooting",
+            "warn",
+            f"Quota pace is overshooting (active: {active_pace_status or 'unknown'}, projected "
+            f"with this batch: {projected_status or 'unknown'}): prefer off-peak or queue.",
+        )
+    quota_tight = active_pace_status == "tight" or projected_status == "tight"
+    if quota_tight and not quota_overshooting:
+        severity = "warn" if work_size in ("epic", "initiative") else "info"
+        _add(
+            "quota_tight",
+            severity,
+            f"Quota headroom is tight (active: {active_pace_status or 'unknown'}, projected: "
+            f"{projected_status or 'unknown'}): keep large work off-peak.",
+        )
+
+    # --- recommended action -------------------------------------------------------------
+    codes = {str(g.get("code")) for g in guardrails}
+    large_work = work_size in ("epic", "initiative")
+    if (
+        "chain_exhausted" in codes
+        or "seats_at_cap" in codes
+        or "basalt_slots_full_no_spillover" in codes
+        or (low_spend_active and large_work)
+        or ("quota_overshooting" in codes and not off_peak_eligible)
+    ):
+        recommended_action = "queue"
+    elif (
+        (
+            "quota_overshooting" in codes
+            or (primary_exhausted and not failover_available)
+            or ("quota_tight" in codes and large_work)
+        )
+        and off_peak_eligible
+    ):
+        recommended_action = "off_peak"
+    else:
+        recommended_action = "dispatch"
+
+    eta_txt = (
+        f"~{projected_eta_hours} h"
+        if isinstance(projected_eta_hours, (int, float))
+        else "unknown (stalled)"
+    )
+    if recommended_action == "queue":
+        reasons = [
+            "the quota chain is exhausted" if "chain_exhausted" in codes else "",
+            "the seat cap would be exceeded" if "seats_at_cap" in codes else "",
+            "Basalt slots are full and spillover is disabled"
+            if "basalt_slots_full_no_spillover" in codes
+            else "",
+            "Low-Spend Mode is active for large work"
+            if (low_spend_active and large_work)
+            else "",
+            "quota pace is overshooting and this work is not off-peak eligible"
+            if ("quota_overshooting" in codes and not off_peak_eligible)
+            else "",
+        ]
+        rationale = (
+            f"Queue this {work_size} ({bead_count} bead(s), ~{est_pups} Pup(s)): "
+            + "; ".join(r for r in reasons if r)
+            + "."
+        )
+    elif recommended_action == "off_peak":
+        reasons = []
+        if "quota_overshooting" in codes:
+            reasons.append("quota pace is overshooting")
+        if primary_exhausted and not failover_available:
+            reasons.append("the primary pack is exhausted with no healthy failover")
+        if "quota_tight" in codes and large_work:
+            reasons.append("quota headroom is tight for large work")
+        rationale = (
+            f"Schedule this {work_size} off-peak ({'; '.join(reasons) or 'quota pressure'}); "
+            f"batch ETA {eta_txt}, ~${projected_cost_usd:.4f} spillover, "
+            f"+{projected_quota_delta_pct:.2f}% quota over the batch."
+        )
+    else:
+        rationale = (
+            f"Dispatch now: {bead_count} bead(s) with ~{est_pups} Pup(s) fits current capacity "
+            f"(ETA {eta_txt}, ~${projected_cost_usd:.4f} spillover, "
+            f"+{projected_quota_delta_pct:.2f}% quota over the batch)."
+        )
+
+    return {
+        "ok": True,
+        "read_only": True,
+        "generated_at": _utc_now_iso(now),
+        "work_size": work_size,
+        "bead_count": bead_count,
+        "est_pups": est_pups,
+        "target_project": target_project,
+        "pack_id": pack_id,
+        "priority": priority,
+        "off_peak_eligible": off_peak_eligible,
+        "recommended_action": recommended_action,
+        "rationale": rationale,
+        "projected_eta_hours": projected_eta_hours,
+        "projected_cost_usd": round(float(projected_cost_usd), 4),
+        "projected_quota_delta_pct": round(float(projected_quota_delta_pct), 2),
+        "worker_split": worker_split,
+        "guardrails_triggered": guardrails,
+        "snapshot_summary": {
+            "active_total": active_total,
+            "active_betas": active_betas,
+            "active_basalt_pups": active_basalt_pups,
+            "basalt_slot_cap": basalt_cap,
+            "basalt_slots_available": max(0, basalt_cap - active_basalt_pups),
+            "low_spend_active": low_spend_active,
+            "active_pack_id": pace.get("active_pack_id"),
+            "pace_status": active_pace_status or None,
+            "generated_at": _utc_now_iso(now),
+        },
+    }
+
+
+# --- service wrapper (mirrors JanitorService) ----------------------------------------------
+
+class FleetPlannerService:
+    """Read-only fleet planner over injected WolfeDen adapters (janitor style).
+
+    Every adapter is optional; a missing or failing adapter degrades the
+    corresponding section to defaults instead of raising.
+    """
+
+    def __init__(self, *, policy_path: Any = None, adapters: dict[str, Any] | None = None):
+        self._policy_path_override = pathlib.Path(policy_path) if policy_path else None
+        self._adapters: dict[str, Any] = dict(adapters) if isinstance(adapters, dict) else {}
+        self._lock = threading.RLock()
+
+    def _policy_path(self) -> pathlib.Path:
+        return self._policy_path_override or default_fleet_policy_path()
+
+    def _adapter(self, name: str) -> Callable[..., Any] | None:
+        fn = self._adapters.get(name)
+        return fn if callable(fn) else None
+
+    def _safe_call(self, fn: Callable[..., Any] | None, default: Any, *args: Any, **kwargs: Any) -> Any:
+        if fn is None:
+            return default
+        try:
+            return fn(*args, **kwargs)
+        except Exception:
+            return default
+
+    def _sessions(self) -> list[dict[str, Any]]:
+        out = self._safe_call(self._adapter("list_sessions"), [])
+        if isinstance(out, (list, tuple)):
+            return [s for s in out if isinstance(s, dict)]
+        return []
+
+    def _spend_guard(self) -> dict[str, Any]:
+        out = self._safe_call(self._adapter("get_spend_guard"), {})
+        return out if isinstance(out, dict) else {}
+
+    def _now_epoch(self) -> float:
+        val = self._safe_call(self._adapter("now_fn"), None)
+        if val is None:
+            return time.time()
+        return _coerce_float(val, time.time())
+
+    def _basalt_online(self) -> bool:
+        val = self._safe_call(self._adapter("is_basalt_online"), True)
+        if val is None:
+            return True
+        return bool(val)
+
+    def _policy(self) -> dict[str, Any]:
+        return get_fleet_policy(self._policy_path())
+
+    def get_policy(self) -> dict[str, Any]:
+        return {
+            "ok": True,
+            "policy": self._policy(),
+            "defaults": _fresh_default_policy(),
+            "guardrails": {
+                "safe_basalt_pup_cap": SAFE_BASALT_PUP_CAP,
+                "max_unsafe_basalt_pup_cap": MAX_UNSAFE_BASALT_PUP_CAP,
+                "default_spillover_chain": list(DEFAULT_SPILLOVER_CHAIN),
+            },
+        }
+
+    def update_policy(self, patch: Any) -> dict[str, Any]:
+        with self._lock:
+            return update_fleet_policy(patch, self._policy_path())
+
+    def get_pace(self, *, current_betas_override: int | None = None) -> dict[str, Any]:
+        return compute_fleet_pace(
+            spend_guard=self._spend_guard(),
+            sessions=self._sessions(),
+            policy=self._policy(),
+            now_epoch=self._now_epoch(),
+            current_betas_override=current_betas_override,
+        )
+
+    def get_snapshot(self, *, project_id: str | None = None) -> dict[str, Any]:
+        state = self._safe_call(self._adapter("load_projects_state"), {})
+        state = state if isinstance(state, dict) else {}
+        projects = state.get("projects") if isinstance(state.get("projects"), list) else []
+        beads_by_project: dict[str, Any] = {}
+        list_beads = self._adapter("list_beads_for_project")
+        want_proj = str(project_id or "").strip().lower()
+        if list_beads is not None:
+            for proj in projects:
+                if not isinstance(proj, dict):
+                    continue
+                if want_proj and want_proj not in (
+                    str(proj.get("id") or "").strip().lower(),
+                    str(proj.get("slug") or "").strip().lower(),
+                ):
+                    continue
+                cwd = str(proj.get("cwd") or proj.get("root_cwd") or "").strip()
+                if not cwd:
+                    continue
+                beads = self._safe_call(list_beads, None, cwd)
+                if not isinstance(beads, (list, tuple)):
+                    beads = None
+                key = str(proj.get("id") or "").strip() or cwd
+                beads_by_project[key] = beads
+                beads_by_project[cwd] = beads
+        return build_fleet_snapshot(
+            sessions=self._sessions(),
+            spend_guard=self._spend_guard(),
+            projects=state,
+            beads_by_project=beads_by_project or None,
+            basalt_online=self._basalt_online(),
+            policy=self._policy(),
+            project_id=project_id,
+            now_epoch=self._now_epoch(),
+        )
+
+    def simulate(self, scenario: dict[str, Any] | None = None) -> dict[str, Any]:
+        proj_id = None
+        if isinstance(scenario, dict) and isinstance(scenario.get("project_id"), str):
+            proj_id = scenario.get("project_id").strip() or None
+        snapshot = self.get_snapshot(project_id=proj_id)
+        pace_snap = snapshot.get("pace")
+        return simulate_fleet_scenario(
+            scenario,
+            snapshot=snapshot,
+            pace=pace_snap if isinstance(pace_snap, dict) else None,
+            policy=self._policy(),
+            now_epoch=self._now_epoch(),
+        )
+
+    def quote(self, request: dict[str, Any] | None = None) -> dict[str, Any]:
+        proj_id = None
+        if isinstance(request, dict) and isinstance(request.get("target_project"), str):
+            proj_id = request.get("target_project").strip() or None
+        snapshot = self.get_snapshot(project_id=proj_id)
+        pace_snap = snapshot.get("pace")
+        return build_fleet_quote(
+            request,
+            snapshot=snapshot,
+            pace=pace_snap if isinstance(pace_snap, dict) else None,
+            policy=self._policy(),
+            now_epoch=self._now_epoch(),
+        )
+
+
+__all__ = [
+    "DEFAULT_FLEET_POLICY_PATH",
+    "default_fleet_policy_path",
+    "SAFE_BASALT_PUP_CAP",
+    "MAX_UNSAFE_BASALT_PUP_CAP",
+    "DEFAULT_SPILLOVER_CHAIN",
+    "ALLOWED_SPILLOVER_MODELS",
+    "DEFAULT_FLEET_POLICY",
+    "WORK_SIZE_DEFAULTS",
+    "MODEL_COST_USD_PER_PUP_TASK",
+    "DEFAULT_SPILLOVER_COST_USD",
+    "DEFAULT_AVG_HOURS_PER_BEAD",
+    "DEFAULT_BETA_BURN_PCT_PER_DAY",
+    "validate_policy_patch",
+    "normalize_policy",
+    "get_fleet_policy",
+    "update_fleet_policy",
+    "compute_worker_split",
+    "compute_fleet_pace",
+    "build_fleet_snapshot",
+    "simulate_fleet_scenario",
+    "build_fleet_quote",
+    "FleetPlannerService",
+]
