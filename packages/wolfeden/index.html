@@ -26475,7 +26475,14 @@ body.light .pulse-popover {
     const pinned = typeof c.isPinnedFn === "function" ? Boolean(c.isPinnedFn(s)) : Boolean(s.pinned);
     const rel = typeof c.relTimeFn === "function" ? String(c.relTimeFn(s.updated_at) || "") : String(s.updated_at || "");
     const pr = s.pr && typeof s.pr === "object"
-      ? [s.pr.number || "", s.pr.state || "", s.pr.url || "", Boolean(s.pr.draft), s.pr.checks_state || ""]
+      ? [
+          s.pr.number || "",
+          s.pr.state || "",
+          s.pr.url || "",
+          Boolean(s.pr.is_draft || s.pr.draft),
+          s.pr.ci || s.pr.checks_state || "",
+          s.pr.title || "",
+        ]
       : "";
     const archivedParentTitle = typeof c.archivedParentTitleFn === "function"
       ? String(c.archivedParentTitleFn(s) || "")
@@ -26499,12 +26506,18 @@ body.light .pulse-popover {
       String(s.role || ""),
       modelLbl,
       String(s.resolved_model || s.model || ""),
+      String(s.source || ""),
+      String(s.billing_source || ""),
       String(s.billing_type || ""),
       String(s.billing_label || ""),
       Boolean(s.uses_claude_credits),
+      Boolean(s.uses_claude_model),
+      Boolean(s.has_fallback_credit),
       Boolean(s.model_mismatch),
       String(s.requested_model || ""),
       String(s.actual_model || ""),
+      String(s.mismatch_detail || ""),
+      String(st.cost_mode || ""),
       Number(st.total_tokens || 0),
       Number(st.est_cost_usd || 0),
       st.weekly_limit_pct == null ? "" : st.weekly_limit_pct,
@@ -39479,6 +39492,7 @@ body.light .pulse-popover {
   }
   if (el.mirrorAntigravityDesktopToggle) {
     el.mirrorAntigravityDesktopToggle.addEventListener("change", async function () {
+      const prev = Boolean(state.mirrorAntigravityDesktop);
       const wanted = el.mirrorAntigravityDesktopToggle.checked;
       state.mirrorAntigravityDesktop = wanted;
       try {
@@ -39487,12 +39501,18 @@ body.light .pulse-popover {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ mirror_antigravity_desktop: wanted }),
         });
-        if (res.ok) {
-          const data = await res.json();
-          applyConfigPayload(data);
+        if (!res.ok) {
+          state.mirrorAntigravityDesktop = prev;
+          el.mirrorAntigravityDesktopToggle.checked = prev;
+          return;
         }
+        const data = await res.json();
+        applyConfigPayload(data);
         await fetchSessions();
-      } catch (_) {}
+      } catch (_) {
+        state.mirrorAntigravityDesktop = prev;
+        el.mirrorAntigravityDesktopToggle.checked = prev;
+      }
     });
   }
 

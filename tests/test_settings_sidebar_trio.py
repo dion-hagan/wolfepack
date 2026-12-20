@@ -232,6 +232,11 @@ class TestAntigravityDesktopOptIn(_HermeticE2EServerMixin, unittest.TestCase):
             self.assertNotIn("antigravity:" + self.desktop_conv, ids)
             self.assertIn("antigravity:" + self.cli_conv, ids)
 
+            # 2b. Local image/file allowed roots gate Desktop brain behind opt-in too
+            roots_off = [pathlib.Path(r).resolve() for r in _server._local_image_allowed_roots()]
+            self.assertNotIn(self.ide_brain.resolve(), roots_off)
+            self.assertIn(self.cli_brain.resolve(), roots_off)
+
             # 3. Direct read of Desktop session returns 404 while disabled
             enc_desk = urllib.parse.quote("antigravity:" + self.desktop_conv, safe="")
             st, _ = _http_json(f"{self.base_url}/api/sessions/{enc_desk}")
@@ -260,6 +265,10 @@ class TestAntigravityDesktopOptIn(_HermeticE2EServerMixin, unittest.TestCase):
             st, status_res = _http_json(f"{self.base_url}/api/sessions/{enc_desk}/status")
             self.assertEqual(st, 200)
             self.assertEqual(status_res.get("id"), "antigravity:" + self.desktop_conv)
+
+            roots_on = [pathlib.Path(r).resolve() for r in _server._local_image_allowed_roots()]
+            self.assertIn(self.ide_brain.resolve(), roots_on)
+            self.assertIn(self.cli_brain.resolve(), roots_on)
 
             # 6. Turning back OFF hides Desktop brain immediately while CLI stays visible
             st, cfg3 = _http_json(f"{self.base_url}/api/config", method="PATCH", payload={"mirror_antigravity_desktop": False})
@@ -426,6 +435,11 @@ const mutations = [
   ["theme", (d) => { d.theme = "light"; }],
   ["visibleThreadTags", (d) => { d.visibleThreadTags.preview = false; }],
   ["councilQueue", (d) => { d.messageQueues["council:c1"] = [{ text: "q" }]; }],
+  ["billingSource", (d) => { d.groups[0].rows[0].session.billing_source = "openrouter_api"; }],
+  ["costMode", (d) => { d.groups[0].rows[0].session.stats.cost_mode = "plan"; }],
+  ["prCi", (d) => { d.groups[0].rows[0].session.pr = { number: 42, state: "OPEN", ci: "pass", is_draft: false, title: "Fix bug", url: "https://example.com/42" }; }],
+  ["prTitle", (d) => { d.groups[0].rows[0].session.pr = { number: 42, state: "OPEN", ci: "fail", is_draft: true, title: "Other title", url: "https://example.com/42" }; }],
+  ["mismatchDetail", (d) => { d.groups[0].rows[0].session.model_mismatch = true; d.groups[0].rows[0].session.mismatch_detail = "Switched"; }],
 ];
 
 const changedResults = {};
@@ -494,7 +508,7 @@ console.log(JSON.stringify({ ok: true, sidebarMutations: Object.keys(changedResu
 """
         res = _run_node(driver)
         self.assertTrue(res["ok"])
-        self.assertEqual(res["sidebarMutations"], 21)
+        self.assertEqual(res["sidebarMutations"], 26)
         self.assertEqual(res["denLeadMutations"], 9)
 
     def test_match_settings_search_pure_logic(self):

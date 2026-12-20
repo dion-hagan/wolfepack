@@ -8794,7 +8794,6 @@ def _sessions_env_key():
         id(_list_claude_sessions),
         id(_agy_store.list_antigravity_sessions),
         id(_pid_alive),
-        _mirror_antigravity_desktop_enabled(),
         _safe_mtime_ns(WOLFEDEN_CONFIG_PATH),
         _safe_mtime_ns(_projects.PROJECTS_PATH),
     )
@@ -17954,7 +17953,7 @@ def _local_image_allowed_roots():
     except Exception:
         pass
     try:
-        for root in _agy_store._brain_roots():
+        for root in _agy_store._brain_roots(include_desktop=_mirror_antigravity_desktop_enabled()):
             candidates.append(str(root))
     except Exception:
         pass
