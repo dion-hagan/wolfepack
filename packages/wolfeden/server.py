@@ -35,6 +35,7 @@ import secrets
 import shutil
 import signal
 import sqlite3
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -4379,6 +4380,7 @@ _MODEL_RATES = [
     ("glm-5.4", (1.40, 0.26, 1.40, 4.40), "OpenRouter", False, False),
     ("glm-pro", (1.40, 0.26, 1.40, 4.40), "OpenRouter", False, False),
     ("glm", (1.40, 0.26, 1.40, 4.40), "OpenRouter", False, False),
+    ("openrouter/qwen", (0.02, 0.002, 0.02, 0.15), "OpenRouter", False, False),
     ("basalt", (0.0, 0.0, 0.0, 0.0), "Local Basalt", True, False),
     ("qwen4-35b-a3b-nvfp4", (0.0, 0.0, 0.0, 0.0), "Local Basalt", True, False),
     ("qwen4", (0.0, 0.0, 0.0, 0.0), "Local GPU", True, False),
@@ -8833,6 +8835,721 @@ def _compute_usage_report(window="7d", harness_sessions=None):
         "daily_trend": daily_trend,
         "by_model": by_model,
         "provider_quotas": provider_quotas_out,
+    }
+
+
+# Pack analytics (wp-5vu): role vocabulary, display order and stack labels.
+ROLE_ORDER = {"alpha": 0, "beta": 1, "pup": 2, "reviewer": 3}
+_PACK_ROLE_NORMALIZE = {
+    "alpha": "alpha",
+    "orchestrator": "alpha",
+    "lead": "alpha",
+    "wolfe": "alpha",
+    "den_lead": "alpha",
+    "beta": "beta",
+    "manager": "beta",
+    "reviewer": "reviewer",
+    "review": "reviewer",
+    "pup": "pup",
+    "worker": "pup",
+    "subagent": "pup",
+}
+_PACK_STACK_LABELS = {"claude": "Claude", "neon": "Neon", "codex": "Codex", "hybrid": "Hybrid"}
+_PACK_KNOWN_STACKS = frozenset(_PACK_STACK_LABELS)
+_PACK_DONE_STATUSES = frozenset(("done", "completed", "complete", "idle", "success"))
+_PACK_BLOCKED_STATUSES = frozenset(("blocked",))
+_PACK_FAILED_STATUSES = frozenset(("failed", "error", "errored", "crashed"))
+_PACK_RUNNING_STATUSES = frozenset(("running", "in_progress"))
+
+
+def _new_pack_metric_bucket():
+    """Fresh metric accumulators for one Pack bucket or role/model slice."""
+    return {
+        "run_count": 0,
+        "turn_count": 0,
+        "input_tokens": 0,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "output_tokens": 0,
+        "total_tokens": 0,
+        "total_cost_usd": 0.0,
+        "timed_output_tokens": 0.0,
+        "timed_duration_s": 0.0,
+        "timed_run_count": 0,
+        "explicit_tps_samples": [],
+        "done_count": 0,
+        "blocked_count": 0,
+        "failed_count": 0,
+        "running_count": 0,
+    }
+
+
+def _accumulate_pack_metrics(bucket, s):
+    """Fold one session row's tokens, cost, turns, output speed and status into a bucket."""
+    st = s.get("stats") if isinstance(s.get("stats"), dict) else {}
+    u = s.get("usage") if isinstance(s.get("usage"), dict) else {}
+    inp = int(st.get("input_tokens") or 0)
+    cr = int(st.get("cache_read_tokens") or 0)
+    cw = int(st.get("cache_write_tokens") or 0)
+    out = int(st.get("output_tokens") or 0)
+    bucket["run_count"] += 1
+    bucket["input_tokens"] += inp
+    bucket["cache_read_tokens"] += cr
+    bucket["cache_write_tokens"] += cw
+    bucket["output_tokens"] += out
+    bucket["total_tokens"] += int(st.get("total_tokens") or (inp + cr + cw + out))
+    bucket["total_cost_usd"] += 0.0 if bool(st.get("is_local")) else float(st.get("est_cost_usd") or 0.0)
+
+    turns = 0
+    for cand in (s.get("turn_count"), u.get("num_turns"), s.get("num_turns"), st.get("turn_count"), s.get("warm_turns")):
+        try:
+            t_val = int(cand)
+        except (TypeError, ValueError):
+            continue
+        if t_val > 0:
+            turns = t_val
+            break
+    bucket["turn_count"] += turns
+
+    # Effective output speed: prefer a real generation duration, else derive one
+    # from the reported tok/s so a run with zero output still counts as a sample.
+    dur_s = None
+    for cand in (
+        st.get("gen_duration_s"),
+        st.get("api_duration_s"),
+        st.get("effective_duration_s"),
+        s.get("completed_duration_s"),
+        s.get("duration_s"),
+    ):
+        f_val = _finite_pos_float(cand)
+        if f_val is not None and f_val >= 0.2:
+            dur_s = f_val
+            break
+    if dur_s is None:
+        for key in ("duration_api_ms", "duration_ms"):
+            f_val = _finite_pos_float(u.get(key))
+            if f_val is not None and (f_val / 1000.0) >= 0.2:
+                dur_s = f_val / 1000.0
+                break
+    if out > 0 and dur_s is not None and dur_s >= 0.2:
+        bucket["timed_output_tokens"] += out
+        bucket["timed_duration_s"] += dur_s
+        bucket["timed_run_count"] += 1
+    else:
+        tps = _finite_pos_float(st.get("tok_per_sec"))
+        if tps is not None and tps >= 0.05:
+            if out > 0:
+                bucket["timed_output_tokens"] += out
+                bucket["timed_duration_s"] += out / tps
+                bucket["timed_run_count"] += 1
+            else:
+                bucket["explicit_tps_samples"].append(tps)
+                bucket["timed_run_count"] += 1
+
+    status = str(s.get("status") or "").strip().lower()
+    if status in _PACK_DONE_STATUSES:
+        bucket["done_count"] += 1
+    elif status in _PACK_BLOCKED_STATUSES:
+        bucket["blocked_count"] += 1
+    elif status in _PACK_FAILED_STATUSES:
+        bucket["failed_count"] += 1
+    if status in _PACK_RUNNING_STATUSES:
+        bucket["running_count"] += 1
+
+
+def _finalize_pack_metrics(bucket):
+    """Turn accumulated counters into the rounded JSON-facing metric dict."""
+    out = {
+        "run_count": bucket["run_count"],
+        "turn_count": bucket["turn_count"],
+        "input_tokens": bucket["input_tokens"],
+        "cached_tokens": bucket["cache_read_tokens"],
+        "cache_read_tokens": bucket["cache_read_tokens"],
+        "cache_write_tokens": bucket["cache_write_tokens"],
+        "output_tokens": bucket["output_tokens"],
+        "total_tokens": bucket["total_tokens"],
+        "total_cost_usd": round(bucket["total_cost_usd"], 4),
+    }
+    cache_denom = bucket["input_tokens"] + bucket["cache_read_tokens"] + bucket["cache_write_tokens"]
+    out["cache_hit_pct"] = (
+        round((bucket["cache_read_tokens"] / cache_denom) * 100.0, 1) if cache_denom > 0 else 0.0
+    )
+    if bucket["timed_duration_s"] > 0 and bucket["timed_output_tokens"] > 0:
+        out["avg_output_tok_s"] = round(bucket["timed_output_tokens"] / bucket["timed_duration_s"], 1)
+    elif bucket["explicit_tps_samples"]:
+        out["avg_output_tok_s"] = round(
+            sum(bucket["explicit_tps_samples"]) / len(bucket["explicit_tps_samples"]), 1
+        )
+    else:
+        out["avg_output_tok_s"] = None
+    terminal = bucket["done_count"] + bucket["blocked_count"] + bucket["failed_count"]
+    out["done_count"] = bucket["done_count"]
+    out["blocked_count"] = bucket["blocked_count"]
+    out["failed_count"] = bucket["failed_count"]
+    out["running_count"] = bucket["running_count"]
+    out["terminal_count"] = terminal
+    out["pass_rate_pct"] = round((bucket["done_count"] / terminal) * 100.0, 1) if terminal > 0 else None
+    out["block_rate_pct"] = round((bucket["blocked_count"] / terminal) * 100.0, 1) if terminal > 0 else None
+    out["fail_rate_pct"] = round((bucket["failed_count"] / terminal) * 100.0, 1) if terminal > 0 else None
+    return out
+
+
+def _compute_pack_usage_analytics(
+    window="7d",
+    project_id=None,
+    *,
+    sessions=None,
+    projects_state=None,
+    beads_by_project=None,
+    links_by_project=None,
+    now=None,
+):
+    """Per-Pack performance & health analytics (wp-5vu) for GET /api/usage/packs.
+
+    Aggregates session runs (tokens, cost, turns, effective output speed, cache
+    hits, status mix) plus closed-bead clear times into one record per Pack,
+    each with a role/model breakdown. Every record carries the forward-compatible
+    v3 key ``(project_id, pack_id, pack_name, model_stack_id, role,
+    resolved_model)``; Pack-level records keep ``role``/``resolved_model`` as
+    None and the breakdown slices fill them.
+    """
+    hours_map = {"24h": 24.0, "7d": 168.0, "30d": 720.0, "all": None}
+    if window not in hours_map:
+        window = "7d"
+    win_hours = hours_map[window]
+    if not isinstance(now, datetime.datetime):
+        now = _utcnow()
+    cutoff = now - datetime.timedelta(hours=win_hours) if win_hours is not None else None
+
+    project_filter = str(project_id or "").strip() or None
+
+    if projects_state is None:
+        try:
+            projects_state = _projects.load_projects_state() or {}
+        except Exception:
+            projects_state = {}
+    if not isinstance(projects_state, dict):
+        projects_state = {}
+    all_projects = [p for p in (projects_state.get("projects") or []) if isinstance(p, dict) and p.get("id")]
+    projects_by_id = {p["id"]: p for p in all_projects}
+    thread_projects = (
+        projects_state.get("thread_projects")
+        if isinstance(projects_state.get("thread_projects"), dict)
+        else {}
+    )
+
+    if project_filter:
+        lowered = project_filter.lower()
+        projects_in_scope = [
+            p for p in all_projects
+            if p["id"] == project_filter or str(p.get("slug") or "").lower() == lowered
+        ]
+    else:
+        projects_in_scope = list(all_projects)
+    # Sessions only get filtered when a project filter is active; an empty
+    # proj_id ("unassigned") must survive an unfiltered request.
+    session_scope = {p["id"] for p in projects_in_scope} if project_filter else None
+
+    try:
+        profiles_state = _providers.load_profiles_state()
+    except Exception:
+        profiles_state = None
+
+    if sessions is None:
+        sessions = _list_sessions()
+    sessions = [s for s in (sessions or []) if isinstance(s, dict)]
+
+    def _stack_label(stack_id):
+        sid = str(stack_id or "").strip().lower()
+        label = _PACK_STACK_LABELS.get(sid)
+        if label:
+            return label
+        if isinstance(profiles_state, dict):
+            for prof in profiles_state.get("profiles") or []:
+                if isinstance(prof, dict) and str(prof.get("id") or "").strip() == sid:
+                    name = str(prof.get("name") or "").strip()
+                    if name:
+                        return name
+        return sid.title() or "Claude"
+
+    packs_map = {}
+
+    def _pack_bucket(project_id_v, project_name_v, pack_id_v, pack_name_v, model_stack_id_v, color_v):
+        key = (project_id_v, pack_id_v)
+        bucket = packs_map.get(key)
+        if bucket is None:
+            bucket = packs_map[key] = {
+                "identity": {
+                    "project_id": project_id_v,
+                    "project_name": project_name_v,
+                    "pack_id": pack_id_v,
+                    "pack_name": pack_name_v,
+                    "model_stack_id": model_stack_id_v,
+                    "color": color_v,
+                },
+                "acc": _new_pack_metric_bucket(),
+                "breakdown": {},
+                "beads_closed_count": 0,
+                "bead_durations": [],
+            }
+        return bucket
+
+    # Cheap thread -> pack-ref map for bead attribution (threads may predate the
+    # analytics window, so this pass skips the window filter).
+    session_to_pack = {}
+    for s in sessions:
+        sid = str(s.get("id") or "").strip()
+        if not sid:
+            continue
+        raw_pk = s.get("pack_id")
+        if isinstance(raw_pk, str) and raw_pk.strip():
+            session_to_pack[sid] = raw_pk.strip()
+
+    for s in sessions:
+        ts = _parse_ts(s.get("updated_at")) or _parse_ts(s.get("started_at"))
+        if cutoff is not None and (ts is None or ts < cutoff):
+            continue
+        proj_id = str(_resolve_session_project_id(s, thread_projects) or "").strip()
+        if session_scope is not None and proj_id not in session_scope:
+            continue
+        proj = projects_by_id.get(proj_id) if proj_id else None
+
+        role = _PACK_ROLE_NORMALIZE.get(str(s.get("role") or "").strip().lower())
+        if role is None:
+            role = "pup" if (s.get("is_subagent") or s.get("parent_id")) else "alpha"
+        if s.get("model_mismatch") and s.get("actual_model"):
+            resolved_model = str(s["actual_model"]).strip()
+        else:
+            resolved_model = str(s.get("resolved_model") or s.get("actual_model") or s.get("model") or "unknown").strip()
+        model_alias = str(s.get("model") or resolved_model).strip()
+        model_label = _short_model_label(s.get("model"), resolved_model)
+
+        identity = None
+        proj_packs = (
+            [p for p in proj["packs"] if isinstance(p, dict)]
+            if isinstance(proj, dict) and isinstance(proj.get("packs"), list)
+            else []
+        )
+        if proj is not None and proj_packs:
+            # v3 project: resolve the Pack that owns this session.
+            thread_packs = proj.get("thread_packs") if isinstance(proj.get("thread_packs"), dict) else {}
+            candidates = []
+            sid = str(s.get("id") or "").strip()
+            if sid and thread_packs.get(sid):
+                candidates.append(str(thread_packs[sid]))
+            for aid in (s.get("alias_ids") or ()):
+                aid = str(aid or "").strip()
+                if aid and thread_packs.get(aid):
+                    candidates.append(str(thread_packs[aid]))
+                    break
+            raw_pk = s.get("pack_id")
+            if isinstance(raw_pk, str) and raw_pk.strip():
+                candidates.append(raw_pk.strip())
+            parent_id = s.get("parent_id")
+            if isinstance(parent_id, str) and parent_id.strip() and not s.get("parent_detached"):
+                if thread_packs.get(parent_id.strip()):
+                    candidates.append(str(thread_packs[parent_id.strip()]))
+            pack_rec = None
+            try:
+                for ref in candidates:
+                    pack_rec = _projects.get_project_pack(proj, ref)
+                    if pack_rec is not None:
+                        break
+                if pack_rec is None:
+                    inferred = str(_providers.session_pack_id(s, state=profiles_state) or "claude").strip().lower()
+                    for ref in candidates:
+                        ref_l = str(ref).strip().lower()
+                        for p in proj_packs:
+                            if str(p.get("model_stack_id") or "").strip().lower() == ref_l:
+                                pack_rec = p
+                                break
+                        if pack_rec is not None:
+                            break
+                    if pack_rec is None:
+                        for p in proj_packs:
+                            if str(p.get("model_stack_id") or "").strip().lower() == inferred:
+                                pack_rec = p
+                                break
+                if pack_rec is None:
+                    pack_rec = _projects.get_primary_pack(proj)
+            except Exception:
+                pack_rec = None
+            if isinstance(pack_rec, dict) and pack_rec.get("id"):
+                pack_id = str(pack_rec["id"]).strip()
+                identity = (
+                    proj["id"],
+                    proj.get("name") or proj["id"],
+                    pack_id,
+                    pack_rec.get("name") or pack_id,
+                    str(pack_rec.get("model_stack_id") or "claude").strip().lower(),
+                    pack_rec.get("color") or proj.get("color") or "",
+                )
+
+        if identity is None:
+            # v2 project (no Packs list) or unmapped session: derive the key
+            # from the model stack instead.
+            stack_raw = s.get("model_stack_id")
+            if not (isinstance(stack_raw, str) and stack_raw.strip()):
+                raw_pk = s.get("pack_id")
+                if isinstance(raw_pk, str) and raw_pk.strip().lower() in _PACK_KNOWN_STACKS:
+                    stack_raw = raw_pk.strip()
+                elif proj is not None and proj.get("model_stack_id"):
+                    stack_raw = proj.get("model_stack_id")
+                else:
+                    stack_raw = _providers.session_pack_id(s, state=profiles_state)
+            model_stack_id = str(stack_raw or "claude").strip().lower()
+            raw_pk = s.get("pack_id")
+            if isinstance(raw_pk, str) and raw_pk.strip().startswith("pack_"):
+                pack_id = raw_pk.strip()
+            elif model_stack_id:
+                pack_id = f"pack_{model_stack_id}"
+            else:
+                pack_id = proj_id or "pack_default"
+            stack_label = _stack_label(model_stack_id)
+            if proj is not None:
+                pname = proj.get("name") or proj["id"]
+                pack_name = pname if (stack_label and stack_label.lower() in pname.lower()) else f"{pname} · {stack_label}"
+                identity = (proj["id"], pname, pack_id, pack_name, model_stack_id, proj.get("color") or "")
+            else:
+                pack_name = f"{stack_label} Pack"
+                identity = (proj_id or "unassigned", "Unassigned", pack_id, pack_name, model_stack_id, "")
+
+        project_id_v, project_name_v, pack_id, pack_name, model_stack_id, color_v = identity
+        bucket = _pack_bucket(*identity)
+        _accumulate_pack_metrics(bucket["acc"], s)
+        sid = str(s.get("id") or "").strip()
+        if sid:
+            session_to_pack[sid] = pack_id
+        bd_key = (role, resolved_model)
+        bd = bucket["breakdown"].get(bd_key)
+        st_s = s.get("stats") if isinstance(s.get("stats"), dict) else {}
+        _, default_prov, default_local, default_sub = _rate_for_model(s.get("model"), resolved_model)
+        if str(resolved_model or "").strip().lower().startswith("openrouter/"):
+            default_local = False
+            default_prov = "OpenRouter"
+        bd_provider = str(st_s.get("provider") or default_prov or "Other")
+        bd_is_local = bool(st_s.get("is_local") if "is_local" in st_s else default_local)
+        bd_is_sub = bool(st_s.get("is_subscription") if "is_subscription" in st_s else default_sub)
+        if bd is None:
+            bd = bucket["breakdown"][bd_key] = {
+                "model_alias": model_alias,
+                "model_label": model_label,
+                "provider": bd_provider,
+                "is_local": bd_is_local,
+                "is_subscription": bd_is_sub,
+                "acc": _new_pack_metric_bucket(),
+            }
+        else:
+            if not bd.get("model_alias") and model_alias:
+                bd["model_alias"] = model_alias
+            if not bd.get("model_label") and model_label:
+                bd["model_label"] = model_label
+            if bd_is_local:
+                bd["is_local"] = True
+            if bd_is_sub:
+                bd["is_subscription"] = True
+        _accumulate_pack_metrics(bd["acc"], s)
+
+    # Closed-bead clear speed per Pack. Beads come from the bd CLI (or a test
+    # override); thread/pack attribution comes from the link store.
+    if beads_by_project is None:
+        beads_by_project = {}
+        for p in projects_in_scope:
+            root_cwd = str(p.get("root_cwd") or p.get("cwd") or "").strip()
+            if not root_cwd:
+                continue
+            try:
+                if not (pathlib.Path(root_cwd) / ".beads").exists():
+                    continue
+                client = _beads_store.BeadsClient(allowed_roots=[root_cwd], timeout=3.0)
+                res = client.list_beads(root_cwd, status="closed")
+                if isinstance(res, dict) and res.get("ok"):
+                    beads_by_project[p["id"]] = res.get("beads") or []
+            except Exception:
+                continue
+
+    if project_filter:
+        bead_pids = [p["id"] for p in projects_in_scope]
+        if (
+            isinstance(beads_by_project, dict)
+            and project_filter in beads_by_project
+            and project_filter not in bead_pids
+        ):
+            bead_pids.append(project_filter)
+    else:
+        bead_pids = [p["id"] for p in projects_in_scope]
+        if isinstance(beads_by_project, dict):
+            _seen_pids = set(bead_pids)
+            bead_pids.extend(pid for pid in beads_by_project if pid not in _seen_pids)
+
+    if links_by_project is None:
+        links_by_project = {}
+        for pid in bead_pids:
+            try:
+                store = _beads_store.TaskLinkStore(pid, state_dir=_projects._resolve_projects_dir())
+                links_by_project[pid] = store.get_links()
+            except Exception:
+                links_by_project[pid] = {}
+
+    for pid in bead_pids:
+        beads = beads_by_project.get(pid) if isinstance(beads_by_project, dict) else None
+        if not isinstance(beads, list):
+            beads = []
+        links = links_by_project.get(pid) if isinstance(links_by_project, dict) else None
+        if not isinstance(links, dict):
+            links = {}
+        proj = projects_by_id.get(pid)
+        if proj is None:
+            proj = {"id": pid, "name": pid}
+        proj_packs = [p for p in proj["packs"] if isinstance(p, dict)] if isinstance(proj.get("packs"), list) else []
+        is_v3 = bool(proj_packs)
+        thread_packs_b = proj.get("thread_packs") if isinstance(proj.get("thread_packs"), dict) else {}
+        for b in beads:
+            if not isinstance(b, dict):
+                continue
+            if str(b.get("status") or "").strip().lower() != "closed":
+                continue
+            closed_dt = _parse_ts(b.get("closed_at")) or _parse_ts(b.get("updated_at"))
+            if cutoff is not None and (closed_dt is None or closed_dt < cutoff):
+                continue
+            start_dt = _parse_ts(b.get("started_at")) or _parse_ts(b.get("created_at"))
+            bead_id = str(b.get("id") or "").strip()
+            link = links.get(bead_id)
+            if not isinstance(link, dict):
+                link = {}
+            candidates = []
+            lp = link.get("pack_id")
+            if isinstance(lp, str) and lp.strip():
+                candidates.append(lp.strip())
+            ab = link.get("active_beta_id")
+            if isinstance(ab, str) and ab.strip():
+                ab_ref = thread_packs_b.get(ab.strip()) or session_to_pack.get(ab.strip())
+                if ab_ref:
+                    candidates.append(str(ab_ref))
+            for tid in (link.get("thread_ids") or ()):
+                if not isinstance(tid, str) or not tid.strip():
+                    continue
+                ref = thread_packs_b.get(tid.strip()) or session_to_pack.get(tid.strip())
+                if ref:
+                    candidates.append(str(ref))
+                    break
+            bp = b.get("pack_id")
+            if isinstance(bp, str) and bp.strip():
+                candidates.append(bp.strip())
+
+            pack_rec = None
+            if is_v3:
+                try:
+                    for ref in candidates:
+                        pack_rec = _projects.get_project_pack(proj, ref)
+                        if pack_rec is not None:
+                            break
+                    if pack_rec is None:
+                        pack_rec = _projects.get_primary_pack(proj)
+                except Exception:
+                    pack_rec = None
+            if isinstance(pack_rec, dict) and pack_rec.get("id"):
+                pack_id_b = str(pack_rec["id"]).strip()
+                pack_name_b = pack_rec.get("name") or pack_id_b
+                stack_b = str(pack_rec.get("model_stack_id") or "claude").strip().lower()
+                color_b = pack_rec.get("color") or proj.get("color") or ""
+            else:
+                stack_b = str(proj.get("model_stack_id") or "claude").strip().lower()
+                pack_id_b = f"pack_{stack_b}"
+                for ref in candidates:
+                    ref_s = str(ref).strip()
+                    ref_l = ref_s.lower()
+                    if ref_l in _PACK_KNOWN_STACKS:
+                        stack_b = ref_l
+                        pack_id_b = f"pack_{stack_b}"
+                        break
+                    if ref_s.startswith("pack_"):
+                        pack_id_b = ref_s
+                        cand_stack = ref_l[5:]
+                        if cand_stack in _PACK_KNOWN_STACKS:
+                            stack_b = cand_stack
+                        break
+                stack_label = _stack_label(stack_b)
+                pname = proj.get("name") or pid
+                pack_name_b = pname if (stack_label and stack_label.lower() in pname.lower()) else f"{pname} · {stack_label}"
+                color_b = proj.get("color") or ""
+
+            bucket = _pack_bucket(pid, proj.get("name") or pid, pack_id_b, pack_name_b, stack_b, color_b)
+            bucket["beads_closed_count"] += 1
+            if start_dt is not None and closed_dt is not None:
+                clear_s = max(0.0, (closed_dt - start_dt).total_seconds())
+                bucket["bead_durations"].append(clear_s)
+
+    # Assemble the response: Pack records (sorted by spend, tokens, runs, beads)
+    # with role/model breakdowns, plus a fleet-wide summary.
+    packs_out = []
+    sum_run = 0
+    sum_turn = 0
+    sum_inp = 0
+    sum_cr = 0
+    sum_cw = 0
+    sum_out = 0
+    sum_tot = 0
+    sum_cost = 0.0
+    sum_timed_out = 0.0
+    sum_timed_dur = 0.0
+    sum_tps_samples = []
+    sum_done = 0
+    sum_blocked = 0
+    sum_failed = 0
+    sum_beads = 0
+    all_bead_durations = []
+
+    for key in sorted(packs_map):
+        bucket = packs_map[key]
+        ident = bucket["identity"]
+        acc = bucket["acc"]
+        rec = {
+            "project_id": ident["project_id"],
+            "project_name": ident["project_name"],
+            "pack_id": ident["pack_id"],
+            "pack_name": ident["pack_name"],
+            "model_stack_id": ident["model_stack_id"],
+            "color": ident["color"],
+            "role": None,
+            "resolved_model": None,
+        }
+        rec.update(_finalize_pack_metrics(acc))
+        durations = bucket["bead_durations"]
+        rec["beads_closed_count"] = bucket["beads_closed_count"]
+        if durations:
+            rec["avg_bead_clear_s"] = round(sum(durations) / len(durations), 1)
+            rec["median_bead_clear_s"] = round(float(statistics.median(durations)), 1)
+        else:
+            rec["avg_bead_clear_s"] = None
+            rec["median_bead_clear_s"] = None
+        breakdown_out = []
+        for bd_key, bd in bucket["breakdown"].items():
+            br = {
+                "project_id": ident["project_id"],
+                "project_name": ident["project_name"],
+                "pack_id": ident["pack_id"],
+                "pack_name": ident["pack_name"],
+                "model_stack_id": ident["model_stack_id"],
+                "color": ident["color"],
+                "role": bd_key[0],
+                "resolved_model": bd_key[1],
+                "model_alias": bd.get("model_alias") or bd_key[1],
+                "model_label": bd.get("model_label") or _short_model_label(bd.get("model_alias"), bd_key[1]),
+                "provider": bd.get("provider") or "Other",
+                "is_local": bool(bd.get("is_local")),
+                "is_subscription": bool(bd.get("is_subscription")),
+            }
+            br.update(_finalize_pack_metrics(bd["acc"]))
+            breakdown_out.append(br)
+        breakdown_out.sort(key=lambda r: (ROLE_ORDER.get(r["role"], 99), -r["total_cost_usd"], -r["total_tokens"]))
+        rec["breakdown"] = breakdown_out
+        packs_out.append(rec)
+
+        sum_run += acc["run_count"]
+        sum_turn += acc["turn_count"]
+        sum_inp += acc["input_tokens"]
+        sum_cr += acc["cache_read_tokens"]
+        sum_cw += acc["cache_write_tokens"]
+        sum_out += acc["output_tokens"]
+        sum_tot += acc["total_tokens"]
+        sum_cost += acc["total_cost_usd"]
+        sum_timed_out += acc["timed_output_tokens"]
+        sum_timed_dur += acc["timed_duration_s"]
+        sum_tps_samples.extend(acc["explicit_tps_samples"])
+        sum_done += acc["done_count"]
+        sum_blocked += acc["blocked_count"]
+        sum_failed += acc["failed_count"]
+        sum_beads += bucket["beads_closed_count"]
+        all_bead_durations.extend(durations)
+
+    packs_out.sort(
+        key=lambda r: (r["total_cost_usd"], r["total_tokens"], r["run_count"], r["beads_closed_count"]),
+        reverse=True,
+    )
+
+    if sum_timed_dur > 0 and sum_timed_out > 0:
+        summary_tok_s = round(sum_timed_out / sum_timed_dur, 1)
+    elif sum_tps_samples:
+        summary_tok_s = round(sum(sum_tps_samples) / len(sum_tps_samples), 1)
+    else:
+        summary_tok_s = None
+    sum_terminal = sum_done + sum_blocked + sum_failed
+    sum_cache_denom = sum_inp + sum_cr + sum_cw
+    summary = {
+        "pack_count": len(packs_out),
+        "run_count": sum_run,
+        "turn_count": sum_turn,
+        "total_cost_usd": round(sum_cost, 4),
+        "input_tokens": sum_inp,
+        "cached_tokens": sum_cr,
+        "output_tokens": sum_out,
+        "total_tokens": sum_tot,
+        "cache_hit_pct": round((sum_cr / sum_cache_denom) * 100.0, 1) if sum_cache_denom > 0 else 0.0,
+        "avg_output_tok_s": summary_tok_s,
+        "done_count": sum_done,
+        "blocked_count": sum_blocked,
+        "failed_count": sum_failed,
+        "pass_rate_pct": round((sum_done / sum_terminal) * 100.0, 1) if sum_terminal > 0 else None,
+        "block_rate_pct": round((sum_blocked / sum_terminal) * 100.0, 1) if sum_terminal > 0 else None,
+        "beads_closed_count": sum_beads,
+        "avg_bead_clear_s": (
+            round(sum(all_bead_durations) / len(all_bead_durations), 1) if all_bead_durations else None
+        ),
+        "median_bead_clear_s": (
+            round(float(statistics.median(all_bead_durations)), 1) if all_bead_durations else None
+        ),
+    }
+
+    projects_seen = {}
+    for bucket in packs_map.values():
+        ident = bucket["identity"]
+        projects_seen[ident["project_id"]] = ident["project_name"]
+    projects_out = [
+        {"project_id": pid, "project_name": projects_seen[pid]}
+        for pid in sorted(projects_seen)
+    ]
+
+    return {
+        "ok": True,
+        "window": window,
+        "project_id": project_filter,
+        "generated_at": _iso(now),
+        "projects": projects_out,
+        "summary": summary,
+        "packs": packs_out,
+    }
+
+
+def _summarize_pack_analytics_for_usage(analytics):
+    """Concise pack-analytics summary for /api/usage (never the full packs list)."""
+    if not isinstance(analytics, dict):
+        return {}
+    summary = analytics.get("summary") if isinstance(analytics.get("summary"), dict) else {}
+    packs = analytics.get("packs") if isinstance(analytics.get("packs"), list) else []
+    top_packs = []
+    for p in packs[:5]:
+        if not isinstance(p, dict):
+            continue
+        top_packs.append({
+            "project_id": p.get("project_id"),
+            "project_name": p.get("project_name"),
+            "pack_id": p.get("pack_id"),
+            "pack_name": p.get("pack_name"),
+            "model_stack_id": p.get("model_stack_id"),
+            "color": p.get("color"),
+            "total_cost_usd": p.get("total_cost_usd"),
+            "total_tokens": p.get("total_tokens"),
+            "run_count": p.get("run_count"),
+            "avg_output_tok_s": p.get("avg_output_tok_s"),
+            "pass_rate_pct": p.get("pass_rate_pct"),
+            "beads_closed_count": p.get("beads_closed_count"),
+        })
+    return {
+        "window": analytics.get("window"),
+        "pack_count": summary.get("pack_count", len(packs)),
+        "summary": summary,
+        "top_packs": top_packs,
     }
 
 
@@ -16289,6 +17006,11 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             if path == "/api/usage" and len(parts) == 2:
                 self._json(200, _demo_data.build_demo_usage(query.get("window", ["7d"])[0]))
                 return
+            if path == "/api/usage/packs" and len(parts) == 3:
+                q_window = str(query.get("window", ["7d"])[0] or "7d").strip()
+                q_pid = str(query.get("project_id", [""])[0] or "").strip()
+                self._json(200, _demo_data.build_demo_pack_usage(window=q_window, project_id=q_pid or None))
+                return
             if path == "/api/spend-guard" and len(parts) == 2:
                 self._json(200, {
                     **_demo_data.build_demo_spend_guard(),
@@ -16763,7 +17485,28 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     report["spend_guard"] = _summarize_spend_guard_for_usage(_compute_spend_guard())
             except Exception:
                 pass
+            # Attach a concise per-Pack analytics summary (wp-5vu). Failures here
+            # must never break the usage report.
+            try:
+                if isinstance(report, dict):
+                    report["pack_analytics_summary"] = _summarize_pack_analytics_for_usage(
+                        _compute_pack_usage_analytics(window=window)
+                    )
+            except Exception:
+                pass
             self._json(200, report)
+            return
+        if path == "/api/usage/packs" and len(parts) == 3:
+            q_window = str(query.get("window", ["7d"])[0] or "7d").strip()
+            q_pid = str(query.get("project_id", [""])[0] or "").strip()
+            try:
+                self._json(200, _compute_pack_usage_analytics(window=q_window, project_id=q_pid or None))
+            except Exception as exc:
+                self.log_message("GET /api/usage/packs failed: %r", exc)
+                try:
+                    self._json(500, {"error": "pack analytics failed"})
+                except Exception:
+                    pass
             return
         if path == "/api/spend-guard" and len(parts) == 2:
             wants_force = str(query.get("force", ["0"])[0] or "").strip().lower() in ("1", "true", "yes", "on")

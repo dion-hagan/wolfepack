@@ -5128,6 +5128,201 @@ table.usage-table tr:last-child td { border-bottom: none; }
 .mini-bar-fill { height: 100%; background: var(--glm); }
 .mono { font-family: var(--font-mono); font-size: 12px; }
 
+/* Pack Performance & Health (wp-5vu) */
+.pack-analytics-card { gap: 12px; }
+.pack-analytics-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.pack-analytics-head-main { min-width: 0; }
+.pack-analytics-title-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.pack-analytics-title { font-size: 14.5px; font-weight: 700; color: var(--text); }
+.pack-analytics-sub { font-size: 12px; color: var(--muted); margin-top: 3px; max-width: 620px; }
+.pack-analytics-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted);
+  background: var(--elevated);
+  border: 1px solid var(--border);
+  white-space: nowrap;
+}
+.pack-analytics-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.pack-analytics-select {
+  background: var(--sidebar);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 5px 9px;
+  cursor: pointer;
+  max-width: 190px;
+}
+.pack-analytics-select:hover { border-color: var(--border-strong); }
+.pack-analytics-select:focus { border-color: var(--claude); outline: none; }
+.pack-win-pills { flex-shrink: 0; }
+.pack-cards-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+}
+.pack-empty-state {
+  padding: 22px 14px;
+  text-align: center;
+  color: var(--dim);
+  font-size: 12.5px;
+  border: 1px dashed var(--border);
+  border-radius: 12px;
+  background: var(--bg);
+}
+.pack-card {
+  background: var(--elevated);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--pack-accent, var(--border-strong));
+  border-radius: 12px;
+  padding: 11px 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.pack-card-head { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.pack-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--pack-accent, var(--muted));
+  flex-shrink: 0;
+  display: inline-block;
+}
+.pack-name {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.pack-stack-chip {
+  font-size: 10.5px;
+  padding: 1px 7px;
+  border-radius: 6px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  color: var(--muted);
+  flex-shrink: 0;
+  max-width: 110px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pack-project-tag { font-size: 11px; color: var(--muted); }
+.pack-card-metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 10px; }
+.pack-card-metric { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.pack-card-metric-label {
+  font-size: 10.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--dim);
+  font-weight: 600;
+}
+.pack-card-metric-val { font-size: 12.5px; font-weight: 600; color: var(--text); overflow-wrap: anywhere; }
+.pack-table-wrap {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow-x: auto;
+}
+table.pack-analytics-table { font-size: 12.5px; }
+table.pack-analytics-table th.pack-sortable-th { cursor: pointer; user-select: none; white-space: nowrap; }
+table.pack-analytics-table th.pack-sortable-th:hover { color: var(--text); }
+table.pack-analytics-table th.pack-sortable-th.sort-active { color: var(--text); }
+.pack-sort-arrow { font-size: 9px; margin-left: 3px; color: var(--claude); }
+.pack-row { cursor: pointer; }
+.pack-row:hover td { background: var(--hover); }
+.pack-row.expanded td { background: var(--elevated); border-bottom: none; }
+.pack-cell-name { white-space: nowrap; }
+.pack-cell-name .pack-project-tag { margin-left: 7px; }
+.pack-expand-btn {
+  background: transparent;
+  border: none;
+  color: var(--dim);
+  cursor: pointer;
+  font-size: 10px;
+  padding: 2px 4px;
+  margin-right: 4px;
+  transition: transform 0.15s ease;
+  display: inline-block;
+}
+.pack-expand-btn:hover { color: var(--text); }
+.pack-row.expanded .pack-expand-btn { transform: rotate(90deg); color: var(--text); }
+.pack-breakdown-row > td {
+  padding: 0;
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+}
+.pack-breakdown-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.pack-breakdown-table th {
+  text-align: left;
+  padding: 8px 14px;
+  font-size: 10.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--dim);
+  border-bottom: 1px solid var(--border);
+  font-weight: 600;
+}
+.pack-breakdown-table td {
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--border);
+  color: var(--text);
+  vertical-align: middle;
+}
+.pack-breakdown-table tr:last-child td { border-bottom: none; }
+.pack-breakdown-empty { padding: 12px 16px; display: block; }
+.pack-role-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--muted);
+  background: rgba(175, 163, 149, 0.12);
+  border: 1px solid rgba(175, 163, 149, 0.25);
+}
+.pack-role-badge.role-alpha { color: var(--claude); background: rgba(232, 156, 82, 0.14); border-color: rgba(232, 156, 82, 0.3); }
+.pack-role-badge.role-beta { color: var(--glm); background: rgba(107, 196, 140, 0.13); border-color: rgba(107, 196, 140, 0.28); }
+.pack-role-badge.role-pup { color: var(--deepseek); background: rgba(100, 189, 214, 0.13); border-color: rgba(100, 189, 214, 0.28); }
+.pack-role-badge.role-reviewer { color: var(--warn); background: rgba(232, 184, 92, 0.13); border-color: rgba(232, 184, 92, 0.28); }
+.pack-model-label { font-weight: 600; }
+.pack-local-chip {
+  margin-left: 6px;
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  color: var(--qwen);
+  background: rgba(180, 148, 239, 0.13);
+  border: 1px solid rgba(180, 148, 239, 0.28);
+}
+.pack-muted { color: var(--dim); font-weight: 400; }
+@media (max-width: 720px) {
+  .pack-analytics-head { flex-direction: column; }
+  .pack-analytics-controls { width: 100%; justify-content: space-between; }
+  .pack-cards-grid { grid-template-columns: 1fr; }
+  table.pack-analytics-table th, table.pack-analytics-table td { padding: 9px 10px; }
+  .pack-breakdown-table th, .pack-breakdown-table td { padding: 7px 10px; }
+}
+
 /* Modal */
 .modal-backdrop {
   position: fixed;
@@ -7978,6 +8173,47 @@ button.bead-dep-chip:hover { color: var(--text); border-color: var(--border-stro
           </div>
         </div>
 
+        <div class="split-card pack-analytics-card" id="packAnalyticsCard">
+          <div class="pack-analytics-head">
+            <div class="pack-analytics-head-main">
+              <div class="pack-analytics-title-row">
+                <span class="pack-analytics-title">Pack Performance &amp; Health</span>
+                <span class="pack-analytics-badge" id="packAnalyticsSummaryBadge">no data in window</span>
+              </div>
+              <div class="pack-analytics-sub">Compare packs and Role &times; Model slices side-by-side: cost, tokens, cache hit %, output tok/s, Bead clear speed, and pass/block rates.</div>
+            </div>
+            <div class="pack-analytics-controls">
+              <select id="packAnalyticsProjectFilter" class="pack-analytics-select" aria-label="Filter by project" style="display:none">
+                <option value="">All projects</option>
+              </select>
+              <div class="win-pills pack-win-pills" id="packAnalyticsWinPills">
+                <button class="win-btn" data-win="24h" type="button">24h</button>
+                <button class="win-btn active" data-win="7d" type="button">7d</button>
+                <button class="win-btn" data-win="30d" type="button">30d</button>
+                <button class="win-btn" data-win="all" type="button">All</button>
+              </div>
+            </div>
+          </div>
+          <div class="pack-cards-grid" id="packAnalyticsCards"></div>
+          <div class="pack-table-wrap" id="packAnalyticsTableWrap">
+            <table class="usage-table pack-analytics-table">
+              <thead>
+                <tr>
+                  <th class="pack-sortable-th" data-pack-sort="name" title="Sort by pack name">Pack<span class="pack-sort-arrow"></span></th>
+                  <th class="pack-sortable-th" data-pack-sort="total_cost_usd" title="Sort by cost">Cost<span class="pack-sort-arrow"></span></th>
+                  <th class="pack-sortable-th" data-pack-sort="total_tokens" title="Sort by tokens">Tokens<span class="pack-sort-arrow"></span></th>
+                  <th class="pack-sortable-th" data-pack-sort="cache_hit_pct" title="Sort by cache hit rate">Cache Hit %<span class="pack-sort-arrow"></span></th>
+                  <th class="pack-sortable-th" data-pack-sort="avg_output_tok_s" title="Sort by output speed">tok/s<span class="pack-sort-arrow"></span></th>
+                  <th class="pack-sortable-th" data-pack-sort="avg_bead_clear_s" title="Sort by average bead clear time">Avg Bead Speed<span class="pack-sort-arrow"></span></th>
+                  <th class="pack-sortable-th" data-pack-sort="pass_rate_pct" title="Sort by pass rate">Pass Rate<span class="pack-sort-arrow"></span></th>
+                  <th class="pack-sortable-th" data-pack-sort="block_rate_pct" title="Sort by block rate">Block Rate<span class="pack-sort-arrow"></span></th>
+                </tr>
+              </thead>
+              <tbody id="packAnalyticsBody"></tbody>
+            </table>
+          </div>
+        </div>
+
         <div class="model-table-wrap">
           <table class="usage-table">
             <thead>
@@ -9769,6 +10005,12 @@ button.bead-dep-chip:hover { color: var(--text); border-color: var(--border-stro
   const state = {
     view: "threads",
     usageWindow: "7d",
+    packAnalytics: null,
+    packAnalyticsExpanded: {},
+    packAnalyticsSortKey: "total_cost_usd",
+    packAnalyticsSortDir: "desc",
+    packAnalyticsProject: "",
+    packAnalyticsInFlight: false,
     sessions: [],
     filter: "all",
     roleFilter: "all",
@@ -10205,6 +10447,13 @@ button.bead-dep-chip:hover { color: var(--text); border-color: var(--border-stro
     cancelOverageModal: document.getElementById("cancelOverageModal"),
     saveOverageBtn: document.getElementById("saveOverageBtn"),
     usageTableBody: document.getElementById("usageTableBody"),
+    packAnalyticsCard: document.getElementById("packAnalyticsCard"),
+    packAnalyticsSummaryBadge: document.getElementById("packAnalyticsSummaryBadge"),
+    packAnalyticsProjectFilter: document.getElementById("packAnalyticsProjectFilter"),
+    packAnalyticsWinPills: document.getElementById("packAnalyticsWinPills"),
+    packAnalyticsCards: document.getElementById("packAnalyticsCards"),
+    packAnalyticsTableWrap: document.getElementById("packAnalyticsTableWrap"),
+    packAnalyticsBody: document.getElementById("packAnalyticsBody"),
     appVersionBadge: document.getElementById("appVersionBadge"),
     updateChannelSelect: document.getElementById("updateChannelSelect"),
     updateStatusText: document.getElementById("updateStatusText"),
@@ -17885,8 +18134,348 @@ button.bead-dep-chip:hover { color: var(--text); border-color: var(--border-stro
     }
   }
 
+  // ---- Pack Performance & Health (wp-5vu) -----------------------------------
+  // Fetches /api/usage/packs and renders the comparison cards + sortable table
+  // in the Usage tab. The render helpers below are pure (data in, HTML out, no
+  // DOM access) and exported on window._wolfedenPackAnalyticsHelpers for tests.
+
+  function packKeyOf(pack) {
+    return String((pack && pack.project_id) || "") + "::" + String((pack && pack.pack_id) || "");
+  }
+
+  // Only accept hex colors, so a server-supplied value can never break out of
+  // a style attribute or inject CSS.
+  function packAccentColor(pack) {
+    const c = String((pack && pack.color) || "");
+    return /^#[0-9a-fA-F]{3,8}$/.test(c) ? c : "";
+  }
+
+  // Bead clear-time formatting. Returns null (never "0s" / "NaN") when there is
+  // no usable measurement, so callers render the muted "no data" state instead.
+  function formatBeadDuration(seconds) {
+    if (seconds == null) return null;
+    const s = Number(seconds);
+    if (!Number.isFinite(s) || s < 0) return null;
+    if (s < 60) return Math.round(s) + "s";
+    if (s < 3600) {
+      const mins = Math.floor(s / 60);
+      const rem = Math.round(s % 60);
+      return rem === 0 ? mins + "m" : mins + "m " + rem + "s";
+    }
+    return (s / 3600).toFixed(1) + "h";
+  }
+
+  // tok/s formatting; null when no timing data exists (never a fake "0 tok/s").
+  function formatTokRate(val) {
+    const v = Number(val);
+    if (val == null || !Number.isFinite(v) || v < 0.05) return null;
+    if (v >= 999.5) return (v / 1000).toFixed(1) + "k tok/s";
+    if (v >= 9.95) return Math.round(v) + " tok/s";
+    return v.toFixed(1) + " tok/s";
+  }
+
+  function formatPct(val) {
+    const v = Number(val);
+    if (val == null || !Number.isFinite(v)) return null;
+    return (Math.round(v * 10) / 10).toFixed(1).replace(/\.0$/, "") + "%";
+  }
+
+  // Sort packs by a numeric or string key. null / undefined / NaN values always
+  // land last regardless of direction, so unmeasured packs never outrank
+  // packs with real measurements.
+  function packSortValue(pack, sortKey) {
+    if (!pack) return null;
+    if (sortKey === "name") return String(pack.pack_name || pack.pack_id || "");
+    return pack[sortKey];
+  }
+
+  function sortPackRows(packs, sortKey, sortDir) {
+    const list = Array.isArray(packs) ? packs.slice() : [];
+    const dir = sortDir === "asc" ? 1 : -1;
+    list.sort(function (a, b) {
+      const av = packSortValue(a, sortKey);
+      const bv = packSortValue(b, sortKey);
+      const aMissing = av == null || (typeof av === "number" && !Number.isFinite(av));
+      const bMissing = bv == null || (typeof bv === "number" && !Number.isFinite(bv));
+      if (aMissing || bMissing) return aMissing && bMissing ? 0 : (aMissing ? 1 : -1);
+      if (typeof av === "number" && typeof bv === "number") {
+        return av === bv ? 0 : (av - bv) * dir;
+      }
+      const as = String(av).toLowerCase();
+      const bs = String(bv).toLowerCase();
+      if (as === bs) return 0;
+      return as < bs ? -dir : dir;
+    });
+    return list;
+  }
+
+  const PACK_ROLE_CLASSES = ["alpha", "beta", "pup", "reviewer"];
+
+  function beadSpeedHtml(pack) {
+    const closed = Math.max(0, Number(pack && pack.beads_closed_count) || 0);
+    const avg = formatBeadDuration(pack ? pack.avg_bead_clear_s : null);
+    if (closed <= 0 || avg == null) {
+      return '<span class="pack-muted">No closed beads in window</span>';
+    }
+    const med = formatBeadDuration(pack.median_bead_clear_s);
+    const sub = closed + " closed" + (med ? " · med " + med : "");
+    return esc(avg) + ' <span class="pack-muted">' + esc(sub) + "</span>";
+  }
+
+  function tokRateHtml(val) {
+    const t = formatTokRate(val);
+    return t == null
+      ? '<span class="pack-muted" title="No timing data in window">&mdash;</span>'
+      : esc(t);
+  }
+
+  function pctHtml(val) {
+    const p = formatPct(val);
+    return p == null ? '<span class="pack-muted">&mdash;</span>' : esc(p);
+  }
+
+  function cacheHitHtml(val) {
+    const p = formatPct(val);
+    if (p == null) return '<span class="pack-muted">&mdash;</span>';
+    const w = Math.max(0, Math.min(100, Number(val)));
+    return '<span class="mini-bar-bg"><span class="mini-bar-fill" style="width:' + w.toFixed(1) + '%"></span></span>' + esc(p);
+  }
+
+  function packCardMetric(label, valueHtml) {
+    return '<div class="pack-card-metric">' +
+      '<span class="pack-card-metric-label">' + esc(label) + "</span>" +
+      '<span class="pack-card-metric-val">' + valueHtml + "</span>" +
+      "</div>";
+  }
+
+  function renderPackCardsHtml(packs, opts) {
+    const o = opts || {};
+    const list = Array.isArray(packs) ? packs : [];
+    if (!list.length) {
+      return '<div class="pack-empty-state">No pack activity recorded in this window.</div>';
+    }
+    const multi = !!o.multiProject;
+    return list.map(function (p) {
+      const accent = packAccentColor(p);
+      const name = String(p.pack_name || p.pack_id || "Unknown pack");
+      const stack = String(p.model_stack_id || p.pack_id || "");
+      const proj = String(p.project_name || p.project_id || "");
+      const tok = formatTokRate(p.avg_output_tok_s);
+      return '<div class="pack-card"' + (accent ? ' style="--pack-accent:' + esc(accent) + '"' : "") + ">" +
+        '<div class="pack-card-head">' +
+          '<span class="pack-dot"' + (accent ? ' style="background:' + esc(accent) + '"' : "") + "></span>" +
+          '<span class="pack-name" title="' + esc(name) + '">' + esc(name) + "</span>" +
+          (stack ? '<span class="pack-stack-chip mono" title="' + esc(stack) + '">' + esc(stack) + "</span>" : "") +
+        "</div>" +
+        (multi && proj ? '<div class="pack-project-tag">' + esc(proj) + "</div>" : "") +
+        '<div class="pack-card-metrics">' +
+          packCardMetric("Cost", '<span class="mono">' + esc(fmtMoney(p.total_cost_usd, false)) + "</span>") +
+          packCardMetric("Output speed", tok != null ? '<span class="mono">' + esc(tok) + "</span>" : '<span class="pack-muted" title="No timing data in window">&mdash;</span>') +
+          packCardMetric("Avg bead speed", beadSpeedHtml(p)) +
+          packCardMetric("Pass rate", pctHtml(p.pass_rate_pct)) +
+          packCardMetric("Block rate", pctHtml(p.block_rate_pct)) +
+        "</div>" +
+      "</div>";
+    }).join("");
+  }
+
+  function renderPackTableRowsHtml(packs, opts) {
+    const o = opts || {};
+    const list = Array.isArray(packs) ? packs : [];
+    if (!list.length) {
+      return '<tr><td colspan="8"><div class="pack-empty-state">No pack activity recorded in this window.</div></td></tr>';
+    }
+    const sorted = sortPackRows(list, o.sortKey, o.sortDir);
+    const expandedMap = o.expandedMap || {};
+    const multi = !!o.multiProject;
+    let html = "";
+    for (const p of sorted) {
+      const key = packKeyOf(p);
+      const isOpen = !!expandedMap[key];
+      const accent = packAccentColor(p);
+      const name = String(p.pack_name || p.pack_id || "Unknown pack");
+      const stack = String(p.model_stack_id || p.pack_id || "");
+      const proj = String(p.project_name || p.project_id || "");
+      html += '<tr class="pack-row' + (isOpen ? " expanded" : "") + '" data-pack-key="' + esc(key) + '">' +
+        '<td class="pack-cell-name">' +
+          '<button type="button" class="pack-expand-btn" data-pack-expand="' + esc(key) + '" aria-expanded="' + (isOpen ? "true" : "false") + '" aria-label="Toggle role/model breakdown for ' + esc(name) + '">&#9656;</button>' +
+          '<span class="pack-dot"' + (accent ? ' style="background:' + esc(accent) + '"' : "") + "></span>" +
+          '<span class="pack-name">' + esc(name) + "</span>" +
+          (stack ? '<span class="pack-stack-chip mono">' + esc(stack) + "</span>" : "") +
+          (multi && proj ? '<span class="pack-project-tag">' + esc(proj) + "</span>" : "") +
+        "</td>" +
+        '<td class="mono">' + esc(fmtMoney(p.total_cost_usd, false)) + "</td>" +
+        '<td class="mono">' + esc(fmtTokens(p.total_tokens)) + "</td>" +
+        '<td class="mono">' + cacheHitHtml(p.cache_hit_pct) + "</td>" +
+        '<td class="mono">' + tokRateHtml(p.avg_output_tok_s) + "</td>" +
+        "<td>" + beadSpeedHtml(p) + "</td>" +
+        '<td class="mono">' + pctHtml(p.pass_rate_pct) + "</td>" +
+        '<td class="mono">' + pctHtml(p.block_rate_pct) + "</td>" +
+      "</tr>";
+      if (isOpen) {
+        html += '<tr class="pack-breakdown-row"><td colspan="8">' + renderPackBreakdownHtml(p.breakdown) + "</td></tr>";
+      }
+    }
+    return html;
+  }
+
+  function renderPackBreakdownHtml(breakdown) {
+    const rows = Array.isArray(breakdown) ? breakdown : [];
+    if (!rows.length) {
+      return '<div class="pack-muted pack-breakdown-empty">No role/model breakdown recorded in this window</div>';
+    }
+    const body = rows.map(function (r) {
+      const role = String(r.role || "").toLowerCase();
+      const roleBadge = PACK_ROLE_CLASSES.indexOf(role) >= 0
+        ? '<span class="pack-role-badge role-' + esc(role) + '">' + esc(role) + "</span>"
+        : '<span class="pack-muted">&mdash;</span>';
+      const label = String(r.model_label || r.model_alias || "");
+      const resolved = String(r.resolved_model || "");
+      const shown = label || resolved;
+      const modelCell = shown
+        ? '<span class="pack-model-label"' + (resolved && resolved !== shown ? ' title="' + esc(resolved) + '"' : "") + ">" + esc(shown) + "</span>" +
+          (r.is_local ? '<span class="pack-local-chip mono" title="Local model &mdash; no API cost">$0 local</span>' : "")
+        : '<span class="pack-muted">&mdash;</span>';
+      const pass = pctHtml(r.pass_rate_pct);
+      const block = pctHtml(r.block_rate_pct);
+      const bothMuted = pass.indexOf("pack-muted") >= 0 && block.indexOf("pack-muted") >= 0;
+      const passBlock = bothMuted
+        ? '<span class="pack-muted">&mdash;</span>'
+        : pass + ' <span class="pack-muted">/</span> ' + block;
+      return "<tr>" +
+        "<td>" + roleBadge + "</td>" +
+        "<td>" + modelCell + "</td>" +
+        '<td class="mono">' + esc((Number(r.run_count) || 0) + " runs · " + (Number(r.turn_count) || 0) + " turns") + "</td>" +
+        '<td class="mono">' + esc(fmtMoney(r.total_cost_usd, false)) + "</td>" +
+        '<td class="mono">' + esc(fmtTokens(r.total_tokens)) + "</td>" +
+        '<td class="mono">' + pctHtml(r.cache_hit_pct) + "</td>" +
+        '<td class="mono">' + tokRateHtml(r.avg_output_tok_s) + "</td>" +
+        '<td class="mono">' + passBlock + "</td>" +
+      "</tr>";
+    }).join("");
+    return '<table class="pack-breakdown-table">' +
+      "<thead><tr>" +
+        "<th>Role</th><th>Model</th><th>Runs / Turns</th><th>Cost</th><th>Tokens</th><th>Cache Hit %</th><th>tok/s</th><th>Pass / Block</th>" +
+      "</tr></thead>" +
+      "<tbody>" + body + "</tbody>" +
+    "</table>";
+  }
+
+  function syncPackWindowPills(win) {
+    for (const group of [el.winPills, el.packAnalyticsWinPills]) {
+      if (!group) continue;
+      for (const b of group.querySelectorAll(".win-btn")) {
+        b.classList.toggle("active", (b.dataset.win || "7d") === win);
+      }
+    }
+  }
+
+  function syncPackProjectFilter(projects, multiProject) {
+    const sel = el.packAnalyticsProjectFilter;
+    if (!sel) return;
+    const show = multiProject || !!state.packAnalyticsProject;
+    sel.style.display = show ? "" : "none";
+    if (!show) { sel.value = ""; return; }
+    const sig = projects.map(function (p) { return String(p.project_id || ""); }).join("|");
+    if (sel.dataset.projectSig !== sig) {
+      let html = '<option value="">All projects</option>';
+      for (const p of projects) {
+        html += '<option value="' + esc(p.project_id) + '">' + esc(p.project_name || p.project_id) + "</option>";
+      }
+      sel.innerHTML = html;
+      sel.dataset.projectSig = sig;
+    }
+    if (sel.value !== state.packAnalyticsProject) sel.value = state.packAnalyticsProject;
+  }
+
+  function updatePackSortArrows() {
+    if (!el.packAnalyticsTableWrap) return;
+    for (const th of el.packAnalyticsTableWrap.querySelectorAll("th.pack-sortable-th")) {
+      const active = (th.dataset.packSort || "") === state.packAnalyticsSortKey;
+      th.classList.toggle("sort-active", active);
+      const arrow = th.querySelector(".pack-sort-arrow");
+      if (arrow) arrow.textContent = active ? (state.packAnalyticsSortDir === "asc" ? "▲" : "▼") : "";
+    }
+  }
+
+  function renderPackAnalytics() {
+    if (!el.packAnalyticsCards || !el.packAnalyticsBody) return;
+    const data = state.packAnalytics && typeof state.packAnalytics === "object" ? state.packAnalytics : {};
+    const packs = Array.isArray(data.packs) ? data.packs : [];
+    const projects = Array.isArray(data.projects) ? data.projects : [];
+    const summary = data.summary && typeof data.summary === "object" ? data.summary : {};
+    const multiProject = projects.length > 1;
+    syncPackProjectFilter(projects, multiProject);
+    if (el.packAnalyticsSummaryBadge) {
+      const pass = formatPct(summary.pass_rate_pct);
+      const runs = Number(summary.run_count) || 0;
+      el.packAnalyticsSummaryBadge.textContent = packs.length
+        ? packs.length + (packs.length === 1 ? " pack" : " packs") + " · " + fmtMoney(summary.total_cost_usd, false) +
+          (runs ? " · " + runs + " runs" : "") + (pass ? " · " + pass + " pass" : "")
+        : "no data in window";
+    }
+    el.packAnalyticsCards.innerHTML = renderPackCardsHtml(packs, { multiProject: multiProject });
+    el.packAnalyticsBody.innerHTML = renderPackTableRowsHtml(packs, {
+      sortKey: state.packAnalyticsSortKey,
+      sortDir: state.packAnalyticsSortDir,
+      expandedMap: state.packAnalyticsExpanded,
+      multiProject: multiProject,
+    });
+    updatePackSortArrows();
+  }
+
+  async function fetchPackAnalytics() {
+    if (!el.packAnalyticsCards) return;
+    if (state.packAnalyticsInFlight) {
+      state.packAnalyticsPending = true;
+      return;
+    }
+    state.packAnalyticsInFlight = true;
+    state.packAnalyticsPending = false;
+    const reqWin = state.usageWindow;
+    const reqProj = state.packAnalyticsProject;
+    try {
+      let url = "/api/usage/packs?window=" + encodeURIComponent(reqWin);
+      if (reqProj) {
+        url += "&project_id=" + encodeURIComponent(reqProj);
+      }
+      const res = await fetch(url);
+      if (!res.ok) throw new Error("pack analytics HTTP " + res.status);
+      const data = await res.json();
+      if (reqWin === state.usageWindow && reqProj === state.packAnalyticsProject) {
+        state.packAnalytics = data;
+      } else {
+        state.packAnalyticsPending = true;
+      }
+    } catch (_) {
+      const stale = state.packAnalytics;
+      if (!stale || stale.window !== state.usageWindow || String(stale.project_id || "") !== state.packAnalyticsProject) {
+        state.packAnalytics = null;
+      }
+    } finally {
+      state.packAnalyticsInFlight = false;
+    }
+    renderPackAnalytics();
+    if (state.packAnalyticsPending) {
+      state.packAnalyticsPending = false;
+      fetchPackAnalytics();
+    }
+  }
+
+  window._wolfedenPackAnalyticsHelpers = {
+    packKeyOf: packKeyOf,
+    formatBeadDuration: formatBeadDuration,
+    formatTokRate: formatTokRate,
+    formatPct: formatPct,
+    sortPackRows: sortPackRows,
+    renderPackCardsHtml: renderPackCardsHtml,
+    renderPackTableRowsHtml: renderPackTableRowsHtml,
+    renderPackBreakdownHtml: renderPackBreakdownHtml,
+  };
+
   async function fetchUsage() {
     try {
+      fetchPackAnalytics();
       const res = await fetch("/api/usage?window=" + encodeURIComponent(state.usageWindow));
       if (!res.ok) return;
       const data = await res.json();
@@ -18922,11 +19511,56 @@ button.bead-dep-chip:hover { color: var(--text); border-color: var(--border-stro
     const btn = ev.target.closest(".win-btn");
     if (!btn) return;
     state.usageWindow = btn.dataset.win || "7d";
-    for (const b of el.winPills.querySelectorAll(".win-btn")) {
-      b.classList.toggle("active", b === btn);
-    }
+    syncPackWindowPills(state.usageWindow);
     fetchUsage();
   });
+
+  if (el.packAnalyticsWinPills) {
+    el.packAnalyticsWinPills.addEventListener("click", function (ev) {
+      const btn = ev.target.closest(".win-btn");
+      if (!btn) return;
+      state.usageWindow = btn.dataset.win || "7d";
+      syncPackWindowPills(state.usageWindow);
+      fetchUsage();
+    });
+  }
+
+  if (el.packAnalyticsProjectFilter) {
+    el.packAnalyticsProjectFilter.addEventListener("change", function () {
+      state.packAnalyticsProject = el.packAnalyticsProjectFilter.value || "";
+      fetchPackAnalytics();
+    });
+  }
+
+  if (el.packAnalyticsTableWrap) {
+    el.packAnalyticsTableWrap.addEventListener("click", function (ev) {
+      const th = ev.target.closest(".pack-sortable-th");
+      if (!th || !th.dataset.packSort) return;
+      const key = th.dataset.packSort;
+      if (state.packAnalyticsSortKey === key) {
+        state.packAnalyticsSortDir = state.packAnalyticsSortDir === "asc" ? "desc" : "asc";
+      } else {
+        state.packAnalyticsSortKey = key;
+        state.packAnalyticsSortDir = key === "name" ? "asc" : "desc";
+      }
+      renderPackAnalytics();
+    });
+  }
+
+  if (el.packAnalyticsBody) {
+    el.packAnalyticsBody.addEventListener("click", function (ev) {
+      const btn = ev.target.closest("[data-pack-expand]");
+      const row = ev.target.closest("tr.pack-row");
+      const key = (btn && btn.dataset.packExpand) || (row && row.dataset.packKey);
+      if (!key) return;
+      state.packAnalyticsExpanded[key] = !state.packAnalyticsExpanded[key];
+      renderPackAnalytics();
+    });
+  }
+
+  // Paint the empty state right away so the Usage tab is never half-built while
+  // the first /api/usage/packs response is in flight.
+  renderPackAnalytics();
 
   el.searchInput.addEventListener("input", function () {
     state.search = el.searchInput.value;

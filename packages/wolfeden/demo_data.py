@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime
+import statistics
 
 DEMO_ALPHAS = [
     {
@@ -613,6 +614,7 @@ def build_demo_usage(window: str = "7d") -> dict:
             "warning_95": spend_guard["warning_95"],
             "limit_reached": spend_guard["limit_reached"],
         },
+        "pack_analytics_summary": _demo_pack_summary_for_usage(build_demo_pack_usage(window)),
         "by_model": [
             {
                 "model": "DeepSeek v4.1 Flash",
@@ -695,6 +697,436 @@ def build_demo_usage(window: str = "7d") -> dict:
                 "is_subscription": True,
             },
         ],
+    }
+
+
+# Per-Pack performance & health analytics fixtures (wp-5vu). All synthetic,
+# public-safe names. Window scaling (24h ~0.2x, 7d 1.0x, 30d 3.5x, all 5.0x)
+# makes switching windows visibly update every number.
+_DEMO_PACK_WINDOW_SCALES = {"24h": 0.2, "7d": 1.0, "30d": 3.5, "all": 5.0}
+_DEMO_ROLE_ORDER = {"alpha": 0, "beta": 1, "pup": 2, "reviewer": 3}
+_DEMO_PACK_PROJECT = {
+    "project_id": "proj_demo_acme",
+    "project_name": "Acme API",
+    "slug": "acme-api",
+}
+_DEMO_SCALE_INT_KEYS = (
+    "turn_count",
+    "input_tokens",
+    "cache_read_tokens",
+    "cache_write_tokens",
+    "output_tokens",
+    "timed_output_tokens",
+    "done_count",
+    "blocked_count",
+    "failed_count",
+    "running_count",
+)
+_DEMO_SUM_INT_KEYS = (
+    "run_count",
+    "turn_count",
+    "input_tokens",
+    "cache_read_tokens",
+    "cache_write_tokens",
+    "output_tokens",
+    "total_tokens",
+    "timed_output_tokens",
+    "done_count",
+    "blocked_count",
+    "failed_count",
+    "running_count",
+)
+_DEMO_PACK_SPECS = (
+    {
+        "pack_id": "pack_neon",
+        "pack_name": "Neon Pack",
+        "model_stack_id": "neon",
+        "color": "#5bc0eb",
+        "bead_counts": {"24h": 2, "7d": 9, "30d": 15, "all": 17},
+        "bead_durations": [
+            3600.0, 5400.0, 7200.0, 4800.0, 9000.0, 6600.0, 8400.0, 5100.0,
+            7800.0, 4200.0, 6000.0, 9600.0, 5700.0, 7500.0, 4500.0, 8100.0, 6300.0,
+        ],
+        "slices": (
+            {
+                "role": "alpha",
+                "resolved_model": "OpenRouter/google/gemini-3.1-pro-preview",
+                "model_alias": "antigravity-pro",
+                "model_label": "Gemini Neon (High)",
+                "run_count": 5, "turn_count": 38,
+                "input_tokens": 1240000, "cache_read_tokens": 980000,
+                "cache_write_tokens": 62000, "output_tokens": 168000,
+                "total_cost_usd": 1.94,
+                "timed_output_tokens": 150000, "timed_duration_s": 2600.0,
+                "done_count": 4, "blocked_count": 1, "failed_count": 0, "running_count": 0,
+            },
+            {
+                "role": "beta",
+                "resolved_model": "OpenRouter/qwen/qwen4-35b-a3b",
+                "model_alias": "qwen4-35b-a3b",
+                "model_label": "Qwen4 35B-A3B",
+                "run_count": 9, "turn_count": 54,
+                "input_tokens": 2850000, "cache_read_tokens": 2240000,
+                "cache_write_tokens": 40000, "output_tokens": 415000,
+                "total_cost_usd": 1.62,
+                "timed_output_tokens": 380000, "timed_duration_s": 7900.0,
+                "done_count": 8, "blocked_count": 1, "failed_count": 0, "running_count": 0,
+            },
+            {
+                "role": "beta",
+                "resolved_model": "OpenRouter/google/gemini-3.1-flash",
+                "model_alias": "antigravity-flash",
+                "model_label": "Gemini Helium",
+                "run_count": 6, "turn_count": 31,
+                "input_tokens": 940000, "cache_read_tokens": 760000,
+                "cache_write_tokens": 28000, "output_tokens": 122000,
+                "total_cost_usd": 0.88,
+                "timed_output_tokens": 110000, "timed_duration_s": 2400.0,
+                "done_count": 6, "blocked_count": 0, "failed_count": 0, "running_count": 0,
+            },
+            {
+                "role": "pup",
+                "resolved_model": "basalt/qwen4-35b-a3b",
+                "model_alias": "local-basalt",
+                "model_label": "Qwen4 35B-A3B (Basalt)",
+                "run_count": 12, "turn_count": 66,
+                "input_tokens": 1620000, "cache_read_tokens": 1310000,
+                "cache_write_tokens": 18000, "output_tokens": 296000,
+                "total_cost_usd": 0.0,
+                "timed_output_tokens": 296000, "timed_duration_s": 1950.0,
+                "done_count": 11, "blocked_count": 0, "failed_count": 1, "running_count": 0,
+            },
+            {
+                "role": "pup",
+                "resolved_model": "OpenRouter/qwen/qwen4-35b-a3b",
+                "model_alias": "qwen4-35b-a3b",
+                "model_label": "Qwen4 35B-A3B",
+                "run_count": 10, "turn_count": 47,
+                "input_tokens": 1980000, "cache_read_tokens": 1560000,
+                "cache_write_tokens": 22000, "output_tokens": 254000,
+                "total_cost_usd": 0.74,
+                "timed_output_tokens": 235000, "timed_duration_s": 5300.0,
+                "done_count": 9, "blocked_count": 1, "failed_count": 0, "running_count": 0,
+            },
+        ),
+    },
+    {
+        "pack_id": "pack_claude",
+        "pack_name": "Claude Pack",
+        "model_stack_id": "claude",
+        "color": "#e89c52",
+        "bead_counts": {"24h": 1, "7d": 6, "30d": 10, "all": 12},
+        "bead_durations": [
+            2400.0, 3900.0, 5100.0, 3300.0, 6600.0, 4800.0,
+            7200.0, 4200.0, 5700.0, 3600.0, 6900.0, 4500.0,
+        ],
+        "slices": (
+            {
+                "role": "alpha",
+                "resolved_model": "claude-opus-5.5",
+                "model_alias": "claude-opus",
+                "model_label": "Claude Opus 5.5",
+                "run_count": 4, "turn_count": 29,
+                "input_tokens": 180000, "cache_read_tokens": 2950000,
+                "cache_write_tokens": 210000, "output_tokens": 96000,
+                "total_cost_usd": 3.20,
+                "timed_output_tokens": 88000, "timed_duration_s": 2050.0,
+                "done_count": 3, "blocked_count": 0, "failed_count": 0, "running_count": 1,
+            },
+            {
+                "role": "beta",
+                "resolved_model": "claude-sonnet-5.5",
+                "model_alias": "claude-sonnet",
+                "model_label": "Claude Sonnet 5.5",
+                "run_count": 7, "turn_count": 44,
+                "input_tokens": 240000, "cache_read_tokens": 3600000,
+                "cache_write_tokens": 260000, "output_tokens": 138000,
+                "total_cost_usd": 1.86,
+                "timed_output_tokens": 126000, "timed_duration_s": 3100.0,
+                "done_count": 6, "blocked_count": 1, "failed_count": 0, "running_count": 0,
+            },
+            {
+                "role": "reviewer",
+                "resolved_model": "OpenRouter/z-ai/glm-5.4",
+                "model_alias": "glm-pro",
+                "model_label": "GLM-5.4",
+                "run_count": 5, "turn_count": 18,
+                "input_tokens": 420000, "cache_read_tokens": 310000,
+                "cache_write_tokens": 12000, "output_tokens": 58000,
+                "total_cost_usd": 0.94,
+                "timed_output_tokens": 54000, "timed_duration_s": 1500.0,
+                "done_count": 4, "blocked_count": 0, "failed_count": 1, "running_count": 0,
+            },
+        ),
+    },
+    {
+        "pack_id": "pack_codex",
+        "pack_name": "Codex Pack",
+        "model_stack_id": "codex",
+        "color": "#6bc48c",
+        "bead_counts": {"24h": 0, "7d": 4, "30d": 10, "all": 14},
+        "bead_durations": [
+            4200.0, 6100.0, 5300.0, 7000.0, 4800.0, 6600.0, 5700.0, 7800.0,
+            4500.0, 6300.0, 5400.0, 7200.0, 4800.0, 6000.0, 5100.0,
+        ],
+        "slices": (
+            {
+                "role": "alpha",
+                "resolved_model": "OpenRouter/openai/gpt-5-codex",
+                "model_alias": "codex-gpt",
+                "model_label": "GPT-5 Codex",
+                "run_count": 3, "turn_count": 16,
+                "input_tokens": 560000, "cache_read_tokens": 410000,
+                "cache_write_tokens": 24000, "output_tokens": 74000,
+                "total_cost_usd": 1.12,
+                "timed_output_tokens": 68000, "timed_duration_s": 1700.0,
+                "done_count": 2, "blocked_count": 1, "failed_count": 0, "running_count": 0,
+            },
+            {
+                "role": "pup",
+                "resolved_model": "OpenRouter/openai/gpt-5-mini",
+                "model_alias": "gpt-5-mini",
+                "model_label": "GPT-5 Mini",
+                "run_count": 4, "turn_count": 21,
+                "input_tokens": 610000, "cache_read_tokens": 450000,
+                "cache_write_tokens": 16000, "output_tokens": 88000,
+                "total_cost_usd": 0.38,
+                "timed_output_tokens": 82000, "timed_duration_s": 2300.0,
+                "done_count": 4, "blocked_count": 0, "failed_count": 0, "running_count": 0,
+            },
+        ),
+    },
+)
+
+
+def _scale_demo_slice(spec, scale):
+    """Scale a base (7d) slice spec by the window factor; counts stay whole."""
+    scaled = dict(spec)
+    base_runs = int(spec.get("run_count", 0) or 0)
+    scaled["run_count"] = max(1, round(base_runs * scale)) if base_runs else 0
+    for key in _DEMO_SCALE_INT_KEYS:
+        scaled[key] = round(int(spec.get(key, 0) or 0) * scale)
+    scaled["total_cost_usd"] = round(float(spec.get("total_cost_usd", 0.0) or 0.0) * scale, 4)
+    scaled["timed_duration_s"] = round(float(spec.get("timed_duration_s", 0.0) or 0.0) * scale, 1)
+    scaled["total_tokens"] = (
+        scaled["input_tokens"]
+        + scaled["cache_read_tokens"]
+        + scaled["cache_write_tokens"]
+        + scaled["output_tokens"]
+    )
+    return scaled
+
+
+def _sum_demo_scaled(items):
+    """Sum scaled slice (or pack) counter dicts into one raw accumulator."""
+    acc = {key: 0 for key in _DEMO_SUM_INT_KEYS}
+    acc["total_cost_usd"] = 0.0
+    acc["timed_duration_s"] = 0.0
+    for item in items:
+        for key in _DEMO_SUM_INT_KEYS:
+            acc[key] += item.get(key, 0)
+        acc["total_cost_usd"] += float(item.get("total_cost_usd", 0.0) or 0.0)
+        acc["timed_duration_s"] += float(item.get("timed_duration_s", 0.0) or 0.0)
+    acc["total_cost_usd"] = round(acc["total_cost_usd"], 4)
+    acc["timed_duration_s"] = round(acc["timed_duration_s"], 1)
+    return acc
+
+
+def _finalize_demo_metrics(acc):
+    """Derived metric keys from raw counters — same shape as the live analytics."""
+    cache_denom = acc["input_tokens"] + acc["cache_read_tokens"] + acc["cache_write_tokens"]
+    terminal = acc["done_count"] + acc["blocked_count"] + acc["failed_count"]
+    return {
+        "run_count": acc["run_count"],
+        "turn_count": acc["turn_count"],
+        "input_tokens": acc["input_tokens"],
+        "cached_tokens": acc["cache_read_tokens"],
+        "cache_read_tokens": acc["cache_read_tokens"],
+        "cache_write_tokens": acc["cache_write_tokens"],
+        "output_tokens": acc["output_tokens"],
+        "total_tokens": acc["total_tokens"],
+        "total_cost_usd": acc["total_cost_usd"],
+        "cache_hit_pct": (
+            round((acc["cache_read_tokens"] / cache_denom) * 100.0, 1) if cache_denom > 0 else 0.0
+        ),
+        "avg_output_tok_s": (
+            round(acc["timed_output_tokens"] / acc["timed_duration_s"], 1)
+            if acc["timed_duration_s"] > 0 and acc["timed_output_tokens"] > 0
+            else None
+        ),
+        "done_count": acc["done_count"],
+        "blocked_count": acc["blocked_count"],
+        "failed_count": acc["failed_count"],
+        "running_count": acc["running_count"],
+        "terminal_count": terminal,
+        "pass_rate_pct": round((acc["done_count"] / terminal) * 100.0, 1) if terminal > 0 else None,
+        "block_rate_pct": round((acc["blocked_count"] / terminal) * 100.0, 1) if terminal > 0 else None,
+        "fail_rate_pct": round((acc["failed_count"] / terminal) * 100.0, 1) if terminal > 0 else None,
+    }
+
+
+def build_demo_pack_usage(window: str = "7d", project_id: str | None = None) -> dict:
+    """Per-Pack performance & health analytics for Demo Mode (wp-5vu).
+
+    Fully synthetic fixture shaped exactly like the live
+    ``_compute_pack_usage_analytics`` response: one record per Pack with a
+    role/model breakdown, plus a fleet-wide summary. ``project_id`` matches the
+    demo project id or slug (case-insensitive); anything else returns empty
+    lists so filtered views render an honest zero state.
+    """
+    if window not in _DEMO_PACK_WINDOW_SCALES:
+        window = "7d"
+    scale = _DEMO_PACK_WINDOW_SCALES[window]
+    project_filter = str(project_id or "").strip() or None
+    proj = _DEMO_PACK_PROJECT
+    if project_filter:
+        in_scope = project_filter == proj["project_id"] or project_filter.lower() == proj["slug"]
+    else:
+        in_scope = True
+    now_iso = (
+        datetime.datetime.now(datetime.timezone.utc)
+        .isoformat(timespec="milliseconds")
+        .replace("+00:00", "Z")
+    )
+
+    pack_specs = _DEMO_PACK_SPECS if in_scope else ()
+    packs_out = []
+    pack_accs = []
+    all_bead_durations = []
+    for pack_spec in pack_specs:
+        scaled_slices = [_scale_demo_slice(sl, scale) for sl in pack_spec["slices"]]
+        pack_acc = _sum_demo_scaled(scaled_slices)
+        pack_accs.append(pack_acc)
+
+        breakdown = []
+        for sl in scaled_slices:
+            rm = str(sl["resolved_model"])
+            is_local = rm.startswith("basalt/") or rm.startswith("vllm/") or sl["model_alias"] in ("local-basalt", "local-vllm")
+            is_sub = rm.startswith("claude-") or rm.startswith("gpt-")
+            provider = "Local GPU" if is_local else ("Claude Sub" if rm.startswith("claude-") else ("Codex" if rm.startswith("gpt-") else "OpenRouter"))
+            rec = {
+                "project_id": proj["project_id"],
+                "project_name": proj["project_name"],
+                "pack_id": pack_spec["pack_id"],
+                "pack_name": pack_spec["pack_name"],
+                "model_stack_id": pack_spec["model_stack_id"],
+                "color": pack_spec["color"],
+                "role": sl["role"],
+                "resolved_model": sl["resolved_model"],
+                "model_alias": sl["model_alias"],
+                "model_label": sl["model_label"],
+                "provider": provider,
+                "is_local": is_local,
+                "is_subscription": is_sub,
+            }
+            rec.update(_finalize_demo_metrics(sl))
+            breakdown.append(rec)
+        breakdown.sort(
+            key=lambda r: (_DEMO_ROLE_ORDER.get(r["role"], 99), -r["total_cost_usd"], -r["total_tokens"])
+        )
+
+        durations = pack_spec["bead_durations"][: pack_spec["bead_counts"].get(window, 0)]
+        all_bead_durations.extend(durations)
+        pack_rec = {
+            "project_id": proj["project_id"],
+            "project_name": proj["project_name"],
+            "pack_id": pack_spec["pack_id"],
+            "pack_name": pack_spec["pack_name"],
+            "model_stack_id": pack_spec["model_stack_id"],
+            "color": pack_spec["color"],
+            "role": None,
+            "resolved_model": None,
+        }
+        pack_rec.update(_finalize_demo_metrics(pack_acc))
+        pack_rec["beads_closed_count"] = len(durations)
+        pack_rec["avg_bead_clear_s"] = round(sum(durations) / len(durations), 1) if durations else None
+        pack_rec["median_bead_clear_s"] = (
+            round(float(statistics.median(durations)), 1) if durations else None
+        )
+        pack_rec["breakdown"] = breakdown
+        packs_out.append(pack_rec)
+
+    packs_out.sort(
+        key=lambda r: (r["total_cost_usd"], r["total_tokens"], r["run_count"], r["beads_closed_count"]),
+        reverse=True,
+    )
+
+    sum_acc = _sum_demo_scaled(pack_accs)
+    cache_denom = sum_acc["input_tokens"] + sum_acc["cache_read_tokens"] + sum_acc["cache_write_tokens"]
+    terminal = sum_acc["done_count"] + sum_acc["blocked_count"] + sum_acc["failed_count"]
+    summary = {
+        "pack_count": len(packs_out),
+        "run_count": sum_acc["run_count"],
+        "turn_count": sum_acc["turn_count"],
+        "total_cost_usd": sum_acc["total_cost_usd"],
+        "input_tokens": sum_acc["input_tokens"],
+        "cached_tokens": sum_acc["cache_read_tokens"],
+        "output_tokens": sum_acc["output_tokens"],
+        "total_tokens": sum_acc["total_tokens"],
+        "cache_hit_pct": (
+            round((sum_acc["cache_read_tokens"] / cache_denom) * 100.0, 1) if cache_denom > 0 else 0.0
+        ),
+        "avg_output_tok_s": (
+            round(sum_acc["timed_output_tokens"] / sum_acc["timed_duration_s"], 1)
+            if sum_acc["timed_duration_s"] > 0 and sum_acc["timed_output_tokens"] > 0
+            else None
+        ),
+        "done_count": sum_acc["done_count"],
+        "blocked_count": sum_acc["blocked_count"],
+        "failed_count": sum_acc["failed_count"],
+        "pass_rate_pct": round((sum_acc["done_count"] / terminal) * 100.0, 1) if terminal > 0 else None,
+        "block_rate_pct": round((sum_acc["blocked_count"] / terminal) * 100.0, 1) if terminal > 0 else None,
+        "beads_closed_count": len(all_bead_durations),
+        "avg_bead_clear_s": (
+            round(sum(all_bead_durations) / len(all_bead_durations), 1) if all_bead_durations else None
+        ),
+        "median_bead_clear_s": (
+            round(float(statistics.median(all_bead_durations)), 1) if all_bead_durations else None
+        ),
+    }
+
+    return {
+        "ok": True,
+        "window": window,
+        "project_id": project_filter,
+        "generated_at": now_iso,
+        "projects": (
+            [{"project_id": proj["project_id"], "project_name": proj["project_name"]}] if in_scope else []
+        ),
+        "summary": summary,
+        "packs": packs_out,
+    }
+
+
+def _demo_pack_summary_for_usage(pack_usage):
+    """Concise pack-analytics summary for the demo /api/usage payload."""
+    if not isinstance(pack_usage, dict):
+        return {}
+    summary = pack_usage.get("summary") if isinstance(pack_usage.get("summary"), dict) else {}
+    packs = pack_usage.get("packs") if isinstance(pack_usage.get("packs"), list) else []
+    top_packs = []
+    for p in packs[:5]:
+        if not isinstance(p, dict):
+            continue
+        top_packs.append({
+            "project_id": p.get("project_id"),
+            "project_name": p.get("project_name"),
+            "pack_id": p.get("pack_id"),
+            "pack_name": p.get("pack_name"),
+            "model_stack_id": p.get("model_stack_id"),
+            "color": p.get("color"),
+            "total_cost_usd": p.get("total_cost_usd"),
+            "total_tokens": p.get("total_tokens"),
+            "run_count": p.get("run_count"),
+            "avg_output_tok_s": p.get("avg_output_tok_s"),
+            "pass_rate_pct": p.get("pass_rate_pct"),
+            "beads_closed_count": p.get("beads_closed_count"),
+        })
+    return {
+        "window": pack_usage.get("window"),
+        "pack_count": summary.get("pack_count", len(packs)),
+        "summary": summary,
+        "top_packs": top_packs,
     }
 
 
