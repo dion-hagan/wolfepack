@@ -284,7 +284,7 @@ DEFAULT_PROFILES = [
             "alpha": "antigravity-pro",
             "beta": "antigravity-flash",
             "pup": "antigravity-flash-lite",
-            "reviewer": "antigravity-pro",
+            "reviewer": "glm-pro",
             "scout": "local-vllm",
         },
         "failover": "swap_codex",

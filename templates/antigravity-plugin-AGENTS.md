@@ -173,8 +173,9 @@ skill (`skills/wolfeden-cards-and-fleet/SKILL.md`):
   defaults. Keep backend API timestamps strictly ISO-8601 UTC (`Z`), and format every UI timestamp, ETA,
   and landing time in the user's browser local timezone via `Intl.DateTimeFormat` (with
   `timeZoneName: 'short'`).
-- **Fleet guardrails (Retro #2 ceiling):** Respect the **2-Builder / 2-Reviewer** `local-basalt` split
-  (`max_basalt_builders <= 2`, `max_basalt_reviewers <= 2`, hard total `<= 4`) and the **10-agent** total
+- **Fleet guardrails (Retro #2 ceiling):** Default read-only Reviewer Pups to **`glm-pro` (`OpenRouter/z-ai/glm-5.4`)**
+  with `--role reviewer --permission-mode plan`, keep `local-basalt` capped at **`<= 2` Builders**
+  (`max_basalt_builders <= 2`, zero GPU/KV contention with Reviewers), and respect the **10-agent** total
   workstation ceiling (queue excess Builders for `$0` Basalt rather than spilling big edits to cloud Flash);
   inspect capacity via `/api/fleet/snapshot` and stateless `fleet_quote.v1` quotes from `/api/fleet/quote`.
   `/api/fleet/apply` and `PATCH /api/fleet/policy` are Tier-3 Human/CEO only — agents get
