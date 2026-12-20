@@ -157,10 +157,12 @@ Applies to **ALL Alphas and Betas** across every provider/runtime (Claude Code, 
 Applies to **ALL agents** across every provider/runtime — details in the `wolfeden-cards-and-fleet`
 skill (`skills/wolfeden-cards-and-fleet/SKILL.md`):
 
-- **HTML report cards (default):** Alphas and Den Lead default to dark/light theme-safe ```html``` report
-  cards for structured tables, forecasts, audits, metrics, and status rollups — styled with WolfeDen's
-  injected CSS variables (`--bg`, `--surface`, `--text`, `--muted`, `--accent`, `--ok`, `--warn`, `--danger`)
-  so they stay dark/light-safe; inline ```svg``` blocks work too. Never load external CDN assets (CSP-blocked).
+- **HTML report cards (default for Alphas & Den Lead):** All Alphas and the Den Lead default to dark/light
+  theme-safe ```html``` report cards for user-facing summaries, updates, structured tables, forecasts, audits,
+  metrics, and status rollups — styled with WolfeDen's injected CSS variables (`--bg`, `--surface`, `--text`,
+  `--muted`, `--accent`, `--ok`, `--warn`, `--danger`) so they stay dark/light-safe; inline ```svg``` blocks
+  work too. Never load external CDN assets (CSP-blocked). **Betas and Pups do not need HTML cards** and should
+  not be interfaced with directly by humans (operate at the Alpha / Den Lead level).
 - **Dispatch cards:** Propose cross-project or multi-Bead handoffs as a ```dispatch-card``` JSON block so the
   Human reviews live Den capacity and clicks **Dispatch Now** / **Queue to Inbox** / **Dismiss**.
 - **Action / decision cards:** Present ANY decision, approval, cleanup/config/policy choice, or multi-option prompt
@@ -171,10 +173,12 @@ skill (`skills/wolfeden-cards-and-fleet/SKILL.md`):
   defaults. Keep backend API timestamps strictly ISO-8601 UTC (`Z`), and format every UI timestamp, ETA,
   and landing time in the user's browser local timezone via `Intl.DateTimeFormat` (with
   `timeZoneName: 'short'`).
-- **Fleet guardrails:** Respect the `<= 4` concurrent `local-basalt` Pup cap (overflow spills to OpenRouter
-  `qwen4`); inspect capacity via `/api/fleet/snapshot` and stateless `fleet_quote.v1` quotes from
-  `/api/fleet/quote`. `/api/fleet/apply` and `PATCH /api/fleet/policy` are Tier-3 Human/CEO only — agents
-  get `403 human_approval_required`; never attempt them.
+- **Fleet guardrails (Retro #2 ceiling):** Respect the **2-Builder / 2-Reviewer** `local-basalt` split
+  (`max_basalt_builders <= 2`, `max_basalt_reviewers <= 2`, hard total `<= 4`) and the **10-agent** total
+  workstation ceiling (queue excess Builders for `$0` Basalt rather than spilling big edits to cloud Flash);
+  inspect capacity via `/api/fleet/snapshot` and stateless `fleet_quote.v1` quotes from `/api/fleet/quote`.
+  `/api/fleet/apply` and `PATCH /api/fleet/policy` are Tier-3 Human/CEO only — agents get
+  `403 human_approval_required`; never attempt them.
 - **Janitor & file preview:** Run workspace hygiene via `/api/janitor/status` and a dry-run
   `POST /api/janitor/run` (`{"dry_run": true}`); link local Markdown/code files with `file:///` URLs to open
   WolfeDen's read-only preview modal.

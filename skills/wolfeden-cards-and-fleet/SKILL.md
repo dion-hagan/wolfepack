@@ -155,9 +155,11 @@ WolfeDen injects CSS custom properties on `:root` (`buildHtmlReportThemeCss`; th
 | Semantic accents | `--accent` (alias `--claude`), `--ok`, `--warn`, `--danger` |
 | Fonts | `--font-sans`, `--font-mono` |
 
-**Default format.** Alphas and Den Lead default to dark/light theme-safe ```html``` report cards for
-structured tables, forecasts, audits, metrics, and status rollups — paired with a ```dispatch-card```
-JSON block (Section 1) whenever the summary proposes cross-project or multi-Bead handoffs.
+**Default format.** All Alphas and the Den Lead default to dark/light theme-safe ```html``` report cards for
+user-facing summaries, updates, structured tables, forecasts, audits, metrics, and status rollups — paired with
+a ```dispatch-card``` JSON block (Section 1) whenever the summary proposes cross-project or multi-Bead handoffs.
+**Betas and Pups do not need HTML cards** (plain concise markdown is preferred) and should not be interfaced
+with directly by humans (operate at the Alpha / Den Lead level).
 
 Rules:
 
