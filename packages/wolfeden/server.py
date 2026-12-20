@@ -548,6 +548,179 @@ def _boot_project_lead_seat(proj, *, prompt_text="", payload=None, pack_id=None)
     }
 
 
+def _build_pack_quota_context(*, spend_guard=None):
+    """Build ``(pack_quotas, spend_guard_dict, profiles_by_id)`` from live wp-15p feeds.
+
+    Never raises: a transient Spend Guard or provider-quota error degrades
+    gracefully to an empty quota map so ``/api/projects`` always responds.
+    """
+    profiles_by_id = {}
+    try:
+        p_state = _providers.load_profiles_state() or {}
+        for prof in (p_state.get("profiles") or []):
+            if isinstance(prof, dict) and prof.get("id"):
+                profiles_by_id[str(prof["id"])] = prof
+    except Exception:
+        profiles_by_id = {}
+
+    sg = spend_guard if isinstance(spend_guard, dict) else None
+    if sg is None:
+        try:
+            sg = _compute_spend_guard()
+        except Exception:
+            sg = {}
+    if not isinstance(sg, dict):
+        sg = {}
+
+    pack_quotas = {}
+    for entry in (sg.get("priority_chain") or []):
+        if not isinstance(entry, dict):
+            continue
+        q_item = {
+            "platform": entry.get("platform"),
+            "quota_live": bool(entry.get("quota_live")),
+            "source_label": entry.get("quota_source_label") or entry.get("quota_source") or "",
+            "five_hour_pct": entry.get("five_hour_pct"),
+            "seven_day_pct": entry.get("seven_day_pct"),
+            "peak_pct": entry.get("peak_pct"),
+            "has_quota_cap": entry.get("has_quota_cap"),
+            "exhausted": bool(entry.get("exhausted")),
+            "healthy": bool(entry.get("healthy", True)),
+        }
+        pid = str(entry.get("pack_id") or "").strip()
+        plat = str(entry.get("platform") or "").strip().lower()
+        if pid:
+            pack_quotas[pid] = dict(q_item)
+        if plat and plat not in pack_quotas:
+            pack_quotas[plat] = dict(q_item)
+
+    # Ensure every canonical provider platform has a live quota snapshot even if
+    # not currently enabled in the global priority_chain.
+    pq_raw = sg.get("provider_quotas") if isinstance(sg.get("provider_quotas"), dict) else {}
+    cu_raw = sg.get("cloud_usage") if isinstance(sg.get("cloud_usage"), dict) else {}
+    claude_state = {
+        "live": bool(sg.get("quota_live")),
+        "source": sg.get("quota_source"),
+        "source_label": sg.get("quota_source_label"),
+        "five_hour_pct": sg.get("five_hour_pct"),
+        "five_hour_resets_at": sg.get("five_hour_resets_at"),
+        "seven_day_pct": sg.get("seven_day_pct"),
+        "seven_day_resets_at": sg.get("seven_day_resets_at"),
+        "peak_pct": max(
+            float(sg.get("daily_pct") or 0.0),
+            float(sg.get("weekly_pct") or 0.0),
+            100.0 if sg.get("rate_limit_detected") else 0.0,
+        ),
+        "limit_by_pct": bool(sg.get("limit_by_pct")),
+        "rate_limit_detected": bool(sg.get("rate_limit_detected")),
+    }
+    agy_lim = sg.get("antigravity_weekly_limit_usd") or DEFAULT_ANTIGRAVITY_WEEKLY_LIMIT_USD
+    codex_lim = sg.get("codex_weekly_limit_usd") or DEFAULT_CODEX_WEEKLY_LIMIT_USD
+    for plat in ("claude", "antigravity", "codex", "openrouter", "local"):
+        if plat in pack_quotas:
+            continue
+        try:
+            ev = _evaluate_platform_quota_status(
+                plat,
+                claude_state=claude_state,
+                provider_quotas=pq_raw,
+                cloud_usage=cu_raw,
+                agy_weekly_limit=agy_lim,
+                codex_weekly_limit=codex_lim,
+            )
+            pack_quotas[plat] = {
+                "platform": plat,
+                "quota_live": bool(ev.get("quota_live")),
+                "source_label": ev.get("quota_source_label") or ev.get("quota_source") or "",
+                "five_hour_pct": ev.get("five_hour_pct"),
+                "seven_day_pct": ev.get("seven_day_pct"),
+                "peak_pct": ev.get("peak_pct"),
+                "has_quota_cap": ev.get("has_quota_cap"),
+                "exhausted": bool(ev.get("exhausted")),
+                "healthy": bool(ev.get("healthy", True)),
+            }
+        except Exception:
+            pass
+    return pack_quotas, sg, profiles_by_id
+
+
+def _wake_failover_lead_alpha(proj, evt, *, wake_if_offline=False):
+    """Safely notify or wake the newly promoted Pack's Lead Alpha seat.
+
+    Respects ``human_only`` permission delegation: live seats may receive a
+    handoff note when explicitly notified, while booting an offline seat is
+    skipped on ``human_only`` projects.
+    """
+    if not isinstance(proj, dict) or not isinstance(evt, dict):
+        return False, "skipped"
+    to_pack_id = evt.get("to_pack_id")
+    msg = "[Pack Failover] Project %s failed over to pack %s. Reason: %s" % (
+        proj.get("name") or proj.get("id") or "",
+        evt.get("to_pack_slug") or to_pack_id or "",
+        evt.get("reason") or "failover",
+    )
+    live_seat = _find_live_project_lead_seat(proj, pack_id=to_pack_id)
+    if live_seat:
+        notified, _err = _deliver_bridge_message_to_thread(
+            live_seat["id"],
+            msg,
+            is_bridge_reply=False,
+        )
+        return bool(notified), ("notified_live" if notified else "notify_failed")
+    if not wake_if_offline:
+        return False, "offline"
+    perm_mode = str(((proj.get("permission_delegation") or {}).get("mode") or "")).strip().lower()
+    if perm_mode == "human_only":
+        return False, "human_only_skipped"
+    target_pack = _projects.get_project_pack(proj, to_pack_id) if to_pack_id else None
+    handle = str((target_pack or {}).get("lead_alpha_handle") or proj.get("lead_alpha_handle") or "").strip()
+    if not handle:
+        return False, "no_lead_configured"
+    try:
+        st_boot, _resp_boot = _boot_project_lead_seat(proj, prompt_text=msg, pack_id=to_pack_id)
+        if st_boot in (200, 202):
+            return True, "booted"
+        return False, "boot_failed"
+    except Exception:
+        return False, "boot_failed"
+
+
+def _enrich_projects_with_quotas(st_proj, sessions=None, *, auto_eval=False, spend_guard=None):
+    """Enrich projects with live wp-15p quotas, failover status, and opt-in auto-failover."""
+    pack_quotas, sg, profiles_by_id = _build_pack_quota_context(spend_guard=spend_guard)
+    cur_state = st_proj
+    if auto_eval and not DEMO_MODE and isinstance(cur_state, dict):
+        for proj in list(cur_state.get("projects") or []):
+            if not isinstance(proj, dict) or not proj.get("id"):
+                continue
+            pol = proj.get("pack_policy") if isinstance(proj.get("pack_policy"), dict) else {}
+            if not pol.get("auto_failover"):
+                continue
+            try:
+                evt, _ev, updated_proj, next_state = _projects.maybe_auto_failover_project(
+                    proj["id"],
+                    pack_quotas=pack_quotas,
+                    spend_guard=sg,
+                    profiles_by_id=profiles_by_id,
+                )
+            except Exception:
+                continue
+            if evt is not None:
+                cur_state = next_state
+                try:
+                    _wake_failover_lead_alpha(updated_proj, evt, wake_if_offline=True)
+                except Exception:
+                    pass
+    sess_list = sessions if sessions is not None else _list_sessions()
+    return _projects.enrich_projects(
+        cur_state,
+        sess_list,
+        pack_quotas=pack_quotas,
+        spend_guard=sg,
+        profiles_by_id=profiles_by_id,
+    )
+
+
 def _build_den_lead_seat_preamble(den_lead, alpha_obj):
     """Short scoping preamble prepended when WolfeDen boots the Den Lead (Meta-Alpha) seat."""
     dl = den_lead if isinstance(den_lead, dict) else {}
@@ -3893,7 +4066,7 @@ def _get_ui_config():
     auto_compact_on, auto_compact_thr = _auto_compact_config(cfg)
     auto_rotate_on, auto_rotate_max_comp, auto_rotate_max_kids = _thread_rotation.get_auto_rotate_config(cfg)
     st_proj = _projects.load_projects_state()
-    enriched_projects = _projects.enrich_projects(st_proj, sessions)
+    enriched_projects = _enrich_projects_with_quotas(st_proj, sessions, spend_guard=sg)
     return {
         "default_cwd": default_cwd,
         "recent_cwds": recent_cwds,
@@ -17169,8 +17342,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     "model_aliases": dict(DEFAULT_MODEL_ALIASES),
                     "pack_profiles": _providers._default_state(),
                     "alphas": _demo_data.DEMO_ALPHAS,
-                    "projects": [],
-                    "thread_projects": {},
+                    **_demo_data.build_demo_projects(),
                     "den_lead": {**_projects.default_den_lead(), "alpha": None, "seat_status": "offline", "unread_inbox_count": 0},
                     "ngrok_enabled": False,
                     "ngrok_domain": "",
@@ -17206,10 +17378,55 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     self._json(200, {"tasks": _demo_data.DEMO_TASKS, "archived": [], "bg_tasks": []})
                 return
             if path == "/api/projects" and len(parts) == 2:
-                self._json(200, {"projects": [], "thread_projects": {}})
+                self._json(200, _demo_data.build_demo_projects())
                 return
             if path == "/api/projects/directory" and len(parts) == 3:
                 self._json(200, {"projects": []})
+                return
+            if len(parts) == 3 and parts[:2] == ["api", "projects"]:
+                pid_raw = urllib.parse.unquote(parts[2])
+                demo_projs = _demo_data.build_demo_projects().get("projects") or []
+                demo_proj = next(
+                    (
+                        p for p in demo_projs
+                        if str(p.get("id") or "") == pid_raw
+                        or str(p.get("slug") or "").lower() == pid_raw.lower()
+                    ),
+                    None,
+                )
+                if demo_proj is None:
+                    self._json(404, {"error": "project not found"})
+                else:
+                    self._json(200, {"ok": True, "project": demo_proj})
+                return
+            if len(parts) == 4 and parts[:2] == ["api", "projects"] and parts[3] in ("packs", "events"):
+                pid_raw = urllib.parse.unquote(parts[2])
+                demo_projs = _demo_data.build_demo_projects().get("projects") or []
+                demo_proj = next(
+                    (
+                        p for p in demo_projs
+                        if str(p.get("id") or "") == pid_raw
+                        or str(p.get("slug") or "").lower() == pid_raw.lower()
+                    ),
+                    None,
+                )
+                if demo_proj is None:
+                    self._json(404, {"error": "project not found"})
+                    return
+                if parts[3] == "packs":
+                    self._json(200, {
+                        "ok": True,
+                        "project_id": demo_proj["id"],
+                        "packs": demo_proj.get("packs") or [],
+                        "primary_pack_id": demo_proj.get("primary_pack_id"),
+                        "pack_policy": demo_proj.get("pack_policy"),
+                    })
+                else:
+                    self._json(200, {
+                        "ok": True,
+                        "project_id": demo_proj["id"],
+                        "events": demo_proj.get("recent_failover_events") or [],
+                    })
                 return
             if path == "/api/den-lead" and len(parts) == 2:
                 self._json(200, {
@@ -17350,9 +17567,11 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/projects" and len(parts) == 2:
             st_proj = _projects.load_projects_state()
+            enriched_projs = _enrich_projects_with_quotas(st_proj, auto_eval=True)
+            st_fresh = _projects.load_projects_state()
             self._json(200, {
-                "projects": _projects.enrich_projects(st_proj, _list_sessions()),
-                "thread_projects": st_proj["thread_projects"],
+                "projects": enriched_projs,
+                "thread_projects": st_fresh["thread_projects"],
             })
             return
         if path == "/api/projects/directory" and len(parts) == 3:
@@ -17373,7 +17592,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 return
             pid_raw = urllib.parse.unquote(parts[2])
             st_proj = _projects.load_projects_state()
-            enriched_all = _projects.enrich_projects(st_proj, _list_sessions())
+            enriched_all = _enrich_projects_with_quotas(st_proj)
             proj_obj = next(
                 (
                     p for p in enriched_all
@@ -17398,7 +17617,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 return
             pid_raw = urllib.parse.unquote(parts[2])
             st_proj = _projects.load_projects_state()
-            enriched_all = _projects.enrich_projects(st_proj, _list_sessions())
+            enriched_all = _enrich_projects_with_quotas(st_proj)
             proj_obj = next(
                 (
                     p for p in enriched_all
@@ -17458,6 +17677,22 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self._json(404, {"error": "project not found"})
                 return
             self._json(200, {"ok": True, **res})
+            return
+        if len(parts) == 4 and parts[:2] == ["api", "projects"] and parts[3] == "events":
+            caller = self._require_valid_caller()
+            if caller is None:
+                return
+            pid = urllib.parse.unquote(parts[2])
+            if caller["tier"] in ("alpha", "beta", "pup") and caller.get("project_id") != pid:
+                self._json(403, {"error": "cross_project_denied", "code": "cross_project_denied"})
+                return
+            limit_raw = query.get("limit", ["50"])[0]
+            try:
+                events = _projects.list_pack_events(pid, limit=limit_raw)
+            except LookupError:
+                self._json(404, {"error": "project not found"})
+                return
+            self._json(200, {"ok": True, "project_id": pid, "events": events})
             return
         if (
             (len(parts) == 5 and parts[:2] == ["api", "projects"] and parts[3:] == ["bridge", "inbox"])
@@ -18678,7 +18913,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self._json(200, {
                     "ok": True,
                     "project": proj,
-                    "projects": _projects.enrich_projects(st_proj, _list_sessions()),
+                    "projects": _enrich_projects_with_quotas(st_proj),
                     "thread_projects": st_proj["thread_projects"],
                 })
                 return
@@ -18720,7 +18955,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     "ok": True,
                     "pack": pack,
                     "project": proj,
-                    "projects": _projects.enrich_projects(st_proj, _list_sessions()),
+                    "projects": _enrich_projects_with_quotas(st_proj),
                     "thread_projects": st_proj["thread_projects"],
                 })
                 return
@@ -19075,7 +19310,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     "ok": True,
                     "deleted_pack": removed_pack,
                     "project": proj_pack,
-                    "projects": _projects.enrich_projects(st_proj_pack, _list_sessions()),
+                    "projects": _enrich_projects_with_quotas(st_proj_pack),
                     "thread_projects": st_proj_pack["thread_projects"],
                 })
                 return
@@ -19907,12 +20142,28 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             self._json(201, {
                 "ok": True,
                 "project": proj,
-                "projects": _projects.enrich_projects(st_proj, _list_sessions()),
+                "projects": _enrich_projects_with_quotas(st_proj),
                 "thread_projects": st_proj["thread_projects"],
             })
             return
         if path == "/api/projects/merge" and len(parts) == 3:
             if DEMO_MODE:
+                if bool(payload.get("dry_run", False)):
+                    try:
+                        res_demo_merge = _demo_data.build_demo_merge_preview(
+                            payload.get("target_project_id"),
+                            payload.get("source_project_ids"),
+                            pack_assignments=payload.get("pack_assignments"),
+                            pack_policy_mode=payload.get("pack_policy_mode"),
+                        )
+                    except LookupError as exc:
+                        self._json(404, {"error": str(exc)})
+                        return
+                    except ValueError as exc:
+                        self._json(400, {"error": str(exc)})
+                        return
+                    self._json(200, res_demo_merge)
+                    return
                 self._json(403, {"error": "read-only in demo mode"})
                 return
             caller = self._require_valid_caller()
@@ -19940,9 +20191,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self._json(400, {"error": str(exc)})
                 return
             if not res_merge.get("dry_run"):
-                res_merge["projects"] = _projects.enrich_projects(
-                    {"projects": res_merge["projects"], "thread_projects": res_merge["thread_projects"]},
-                    _list_sessions(),
+                res_merge["projects"] = _enrich_projects_with_quotas(
+                    {"projects": res_merge["projects"], "thread_projects": res_merge["thread_projects"]}
                 )
             self._json(200, res_merge)
             return
@@ -19998,8 +20248,88 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 "ok": True,
                 "pack": pack_new,
                 "project": proj_new,
-                "projects": _projects.enrich_projects(st_proj_new, _list_sessions()),
+                "projects": _enrich_projects_with_quotas(st_proj_new),
                 "thread_projects": st_proj_new["thread_projects"],
+            })
+            return
+        if len(parts) == 5 and parts[:2] == ["api", "projects"] and parts[3:] == ["packs", "reorder"]:
+            if DEMO_MODE:
+                self._json(403, {"error": "read-only in demo mode"})
+                return
+            caller = self._require_valid_caller()
+            if caller is None:
+                return
+            if caller["kind"] != "human" and caller["tier"] != "den_lead":
+                self._json(403, {
+                    "error": "Reordering project packs is restricted to Human/CEO or the Den Lead",
+                    "code": "human_only",
+                })
+                return
+            try:
+                proj_re, st_proj_re = _projects.reorder_project_packs(
+                    urllib.parse.unquote(parts[2]),
+                    payload.get("pack_ids"),
+                    promote_first=bool(payload.get("promote_first", False)),
+                )
+            except LookupError as exc:
+                self._json(404, {"error": str(exc)})
+                return
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)})
+                return
+            self._json(200, {
+                "ok": True,
+                "project": proj_re,
+                "projects": _enrich_projects_with_quotas(st_proj_re),
+                "thread_projects": st_proj_re["thread_projects"],
+            })
+            return
+        if len(parts) == 5 and parts[:2] == ["api", "projects"] and parts[3:] == ["failover", "evaluate"]:
+            if DEMO_MODE:
+                self._json(403, {"error": "read-only in demo mode"})
+                return
+            caller = self._require_valid_caller()
+            if caller is None:
+                return
+            if caller["kind"] != "human" and caller["tier"] != "den_lead":
+                self._json(403, {
+                    "error": "Evaluating project failover is restricted to Human/CEO or the Den Lead",
+                    "code": "human_only",
+                })
+                return
+            pid_eval = urllib.parse.unquote(parts[2])
+            pq_ctx, sg_ctx, prof_ctx = _build_pack_quota_context()
+            try:
+                evt_auto, eval_res, proj_eval, st_eval = _projects.maybe_auto_failover_project(
+                    pid_eval,
+                    pack_quotas=pq_ctx,
+                    spend_guard=sg_ctx,
+                    profiles_by_id=prof_ctx,
+                )
+            except LookupError as exc:
+                self._json(404, {"error": str(exc)})
+                return
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)})
+                return
+            notified_auto = False
+            wake_status_auto = "skipped"
+            if evt_auto is not None:
+                notified_auto, wake_status_auto = _wake_failover_lead_alpha(
+                    proj_eval,
+                    evt_auto,
+                    wake_if_offline=bool(payload.get("wake_lead", True)),
+                )
+            self._json(200, {
+                "ok": True,
+                "auto_failed_over": evt_auto is not None,
+                "event": evt_auto,
+                "evaluation": {k: v for k, v in eval_res.items() if k != "pack_quotas"},
+                "notified": notified_auto,
+                "lead_wake_status": wake_status_auto,
+                "project": proj_eval,
+                "projects": _enrich_projects_with_quotas(st_eval, spend_guard=sg_ctx),
+                "thread_projects": st_eval["thread_projects"],
             })
             return
         if len(parts) == 4 and parts[:2] == ["api", "projects"] and parts[3] == "failover":
@@ -20028,19 +20358,36 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     "code": "human_approval_required",
                 })
                 return
+            pq_fo, sg_fo, prof_fo = _build_pack_quota_context()
+            eval_fo = (
+                _projects.evaluate_project_failover(
+                    fo_proj, pack_quotas=pq_fo, spend_guard=sg_fo, profiles_by_id=prof_fo
+                )
+                if fo_proj is not None
+                else {}
+            )
             target_pack_ref = str(
-                payload.get("target_pack_id") or payload.get("pack_id") or payload.get("target_pack_slug") or ""
+                payload.get("target_pack_id")
+                or payload.get("pack_id")
+                or payload.get("target_pack_slug")
+                or eval_fo.get("next_pack_id")
+                or ""
             ).strip()
             if not target_pack_ref:
-                self._json(400, {"error": "target_pack_id is required"})
+                self._json(400, {"error": "target_pack_id is required (no healthy standby pack available)"})
                 return
             try:
                 evt, proj_fo, st_proj_fo = _projects.failover_project_pack(
                     urllib.parse.unquote(parts[2]),
                     target_pack_ref,
-                    reason=str(payload.get("reason") or ""),
-                    drain_current_state=str(payload.get("drain_current_state") or "draining"),
+                    reason=str(payload.get("reason") or eval_fo.get("reason") or ""),
+                    drain_current_state=str(
+                        payload.get("drain_current_state") or eval_fo.get("drain_recommended_state") or "draining"
+                    ),
                     actor=str(caller.get("alpha_handle") or caller.get("tier") or "human"),
+                    trigger=str(payload.get("trigger") or "manual"),
+                    quota_pct=eval_fo.get("primary_peak_pct"),
+                    threshold_pct=eval_fo.get("threshold_pct"),
                 )
             except LookupError as exc:
                 self._json(404, {"error": str(exc)})
@@ -20049,24 +20396,20 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self._json(400, {"error": str(exc)})
                 return
             notified = False
+            lead_wake_status = "skipped"
             if bool(payload.get("notify_lead", False)):
-                live_seat_fo = _find_live_project_lead_seat(proj_fo, pack_id=evt.get("to_pack_id"))
-                if live_seat_fo:
-                    notified, _fo_deliver_err = _deliver_bridge_message_to_thread(
-                        live_seat_fo["id"],
-                        "[Pack Failover] Project %s failed over to pack %s. Reason: %s" % (
-                            proj_fo.get("name") or "",
-                            evt.get("to_pack_slug") or evt.get("to_pack_id") or "",
-                            evt.get("reason") or "manual failover",
-                        ),
-                        is_bridge_reply=False,
-                    )
+                notified, lead_wake_status = _wake_failover_lead_alpha(
+                    proj_fo,
+                    evt,
+                    wake_if_offline=bool(payload.get("wake_lead", False)),
+                )
             self._json(200, {
                 "ok": True,
                 "event": evt,
                 "notified": notified,
+                "lead_wake_status": lead_wake_status,
                 "project": proj_fo,
-                "projects": _projects.enrich_projects(st_proj_fo, _list_sessions()),
+                "projects": _enrich_projects_with_quotas(st_proj_fo, spend_guard=sg_fo),
                 "thread_projects": st_proj_fo["thread_projects"],
             })
             return
@@ -20624,11 +20967,17 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             cur_bead = get_res.get("bead") or {}
             thread_id = payload.get("thread_id") or caller.get("thread_id") or None
             assignee = payload.get("assignee") or caller.get("alpha_handle") or None
-            pack_id = (
-                payload.get("pack_id")
-                or ((ctx["project"].get("thread_packs") or {}).get(thread_id) if thread_id else None)
-                or ctx["project"].get("primary_pack_id")
+            pack_id = payload.get("pack_id") or (
+                (ctx["project"].get("thread_packs") or {}).get(thread_id) if thread_id else None
             )
+            routing_hint = None
+            if not pack_id:
+                pol_mode = str(((ctx["project"].get("pack_policy") or {}).get("mode") or "")).strip().lower()
+                if pol_mode == "simultaneous":
+                    routing_hint = _projects.select_pack_for_bead(ctx["project"], cur_bead.get("labels"))
+                    pack_id = routing_hint.get("pack_id")
+            if not pack_id:
+                pack_id = ctx["project"].get("primary_pack_id")
             store = _beads_store.TaskLinkStore(ctx["project_id"], state_dir=_projects._resolve_projects_dir())
             prev_link = store.get_link(bead_id)
             try:
@@ -20670,6 +21019,12 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 store.restore_link(bead_id, prev_link)
                 self._send_beads_result(upd_res, extra={"project_id": ctx["project_id"]})
                 return
+            claimed_pack = _projects.get_project_pack(ctx["project"], link.get("pack_id")) if link.get("pack_id") else None
+            worktree_name = _projects.pack_worktree_name(
+                (claimed_pack or {}).get("slug") or "",
+                assignee or "",
+                bead_id,
+            )
             self._json(200, {
                 "ok": True,
                 "project_id": ctx["project_id"],
@@ -20677,6 +21032,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 "pack_id": link.get("pack_id"),
                 "assignee": assignee,
                 "thread_id": thread_id,
+                "worktree_name": worktree_name,
+                "routing_hint": routing_hint,
                 "link": link,
                 "bead": upd_res.get("bead"),
             })
@@ -20888,7 +21245,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         self._json(status, res)
 
     def _enrich_beads(self, beads, project_id, *, epic_titles=None):
-        """Attach the WolfeDen thread/PR linkage block to bd bead rows."""
+        """Attach WolfeDen thread/PR linkage plus multi-pack routing & worktree hints."""
         if not project_id:
             return beads
         store = _beads_store.TaskLinkStore(project_id, state_dir=_projects._resolve_projects_dir())
@@ -20900,7 +21257,33 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             pr_states = _get_pr_monitor().list_bindings()
         except Exception:
             pr_states = []
-        return store.enrich_beads(beads, sessions=sessions, pr_states=pr_states, epic_titles=epic_titles)
+        enriched = store.enrich_beads(beads, sessions=sessions, pr_states=pr_states, epic_titles=epic_titles)
+        try:
+            proj = _projects.get_project(project_id)
+        except Exception:
+            proj = None
+        if proj and isinstance(enriched, list) and (proj.get("packs") or []):
+            tp_map = proj.get("thread_packs") if isinstance(proj.get("thread_packs"), dict) else {}
+            running_by_pack = {}
+            for s in sessions:
+                if not isinstance(s, dict) or str(s.get("status") or "").lower() != "running":
+                    continue
+                pk = tp_map.get(str(s.get("id") or ""))
+                if pk:
+                    running_by_pack[pk] = running_by_pack.get(pk, 0) + 1
+            for bead in enriched:
+                if not isinstance(bead, dict):
+                    continue
+                hint = _projects.select_pack_for_bead(
+                    proj, bead.get("labels"), running_by_pack=running_by_pack
+                )
+                bead["routing_hint"] = hint
+                bead["worktree_name"] = _projects.pack_worktree_name(
+                    hint.get("pack_slug") or "",
+                    bead.get("assignee") or "",
+                    bead.get("id") or "",
+                )
+        return enriched
 
     def _post_session_archive(self, encoded, payload):
         if DEMO_MODE:

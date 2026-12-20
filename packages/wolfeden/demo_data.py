@@ -1130,6 +1130,539 @@ def _demo_pack_summary_for_usage(pack_usage):
     }
 
 
+# ---------------------------------------------------------------------------
+# Multi-Pack projects: quota failover, simultaneous routing & merge preview
+# (wp-x0m). All synthetic, public-safe names; never a private app name.
+# ---------------------------------------------------------------------------
+
+#: Thread -> project map for the demo sessions that belong to a demo project.
+#: ``harness:demo-neon-alpha`` works in ``~/projects/acme-web``, which is not a
+#: demo project, so it deliberately stays unmapped.
+_DEMO_THREAD_PROJECTS = {
+    "claude:demo-wolfe-main": "proj_demo_acme",
+    "claude:demo-beta-api": "proj_demo_acme",
+    "harness:demo-pup-tests": "proj_demo_acme",
+    "harness:demo-pup-review": "proj_demo_acme",
+    "harness:demo-scout-local": "proj_demo_acme",
+}
+
+#: Thread -> Pack map, so each Pack's ``thread_count``/``running_count`` mirrors
+#: the sessions the UI will actually render beside it.
+_DEMO_THREAD_PACKS = {
+    "claude:demo-wolfe-main": "pack_neon",
+    "claude:demo-beta-api": "pack_claude",
+    "harness:demo-pup-tests": "pack_claude",
+    "harness:demo-pup-review": "pack_claude",
+    "harness:demo-scout-local": "pack_local",
+}
+
+
+def _demo_pack(
+    pack_id,
+    *,
+    slug,
+    name,
+    color,
+    model_stack_id,
+    state,
+    priority,
+    concurrency_cap,
+    lead_alpha_handle,
+    lead_thread_id=None,
+    quota,
+    label_affinity=None,
+    thread_count=0,
+    running_count=0,
+    spend_usd=0.0,
+    api_spend_usd=0.0,
+):
+    """Build one canonical v3 Pack dict for the demo projects."""
+    return {
+        "id": pack_id,
+        "slug": slug,
+        "name": name,
+        "color": color,
+        "model_stack_id": model_stack_id,
+        "lead_alpha_handle": lead_alpha_handle,
+        "lead_thread_id": lead_thread_id,
+        "state": state,
+        "priority": priority,
+        "concurrency_cap": concurrency_cap,
+        "label_affinity": list(label_affinity or []),
+        "legacy_slugs": [],
+        "worktree_prefix": "%s-" % slug,
+        "quota": dict(quota),
+        "thread_count": thread_count,
+        "running_count": running_count,
+        "spend_usd": spend_usd,
+        "api_spend_usd": api_spend_usd,
+        "thread_ids": [],
+        "lead_alpha": None,
+    }
+
+
+_DEMO_QUOTA_NEON = {
+    "platform": "antigravity",
+    "quota_live": True,
+    "source_label": "Antigravity Live (agy CLI)",
+    "five_hour_pct": 92.0,
+    "seven_day_pct": 64.0,
+    "peak_pct": 92.0,
+    "has_quota_cap": True,
+    "exhausted": False,
+    "threshold_hit": True,
+    "warning": True,
+    "healthy": False,
+    "status": "threshold",
+}
+
+_DEMO_QUOTA_CLAUDE = {
+    "platform": "claude",
+    "quota_live": True,
+    "source_label": "Claude Code Live (OAuth)",
+    "five_hour_pct": 18.0,
+    "seven_day_pct": 28.0,
+    "peak_pct": 28.0,
+    "has_quota_cap": True,
+    "exhausted": False,
+    "threshold_hit": False,
+    "warning": False,
+    "healthy": True,
+    "status": "healthy",
+}
+
+_DEMO_QUOTA_CODEX = {
+    "platform": "codex",
+    "quota_live": True,
+    "source_label": "Codex Live (OAuth)",
+    "five_hour_pct": 11.0,
+    "seven_day_pct": 34.0,
+    "peak_pct": 34.0,
+    "has_quota_cap": True,
+    "exhausted": False,
+    "threshold_hit": False,
+    "warning": False,
+    "healthy": True,
+    "status": "healthy",
+}
+
+_DEMO_QUOTA_LOCAL = {
+    "platform": "local",
+    "quota_live": False,
+    "source_label": "Local GPU ($0)",
+    "five_hour_pct": None,
+    "seven_day_pct": None,
+    "peak_pct": 0.0,
+    "has_quota_cap": False,
+    "exhausted": False,
+    "threshold_hit": False,
+    "warning": False,
+    "healthy": True,
+    "status": "uncapped",
+}
+
+_DEMO_NO_FAILOVER = {
+    "triggered": False,
+    "trigger_code": "",
+    "reason": "",
+    "auto_failover": False,
+    "threshold_pct": 90,
+    "human_only_blocked": False,
+    "should_auto_failover": False,
+    "show_banner": False,
+    "primary_pack_id": None,
+    "primary_pack_name": None,
+    "primary_pack_slug": None,
+    "primary_peak_pct": None,
+    "next_pack_id": None,
+    "next_pack_name": None,
+    "next_pack_slug": None,
+    "next_pack_color": None,
+    "next_pack_peak_pct": None,
+    "drain_recommended_state": "draining",
+}
+
+
+def _demo_project(
+    *,
+    project_id,
+    slug,
+    name,
+    color,
+    root_cwd,
+    packs,
+    primary_pack_id,
+    pack_policy,
+    failover_status,
+    recent_failover_events=None,
+    thread_count=0,
+    running_count=0,
+    spend_usd=0.0,
+    api_spend_usd=0.0,
+    status="active",
+    isolation_mode="write_fenced",
+    legacy_slug_aliases=None,
+):
+    """Build one canonical v3 project dict (already enriched, as Demo Mode serves it)."""
+    primary = next((p for p in packs if p["id"] == primary_pack_id), packs[0] if packs else {})
+    thread_packs = {
+        tid: pk
+        for tid, pk in _DEMO_THREAD_PACKS.items()
+        if _DEMO_THREAD_PROJECTS.get(tid) == project_id
+    }
+    for pack in packs:
+        pack["thread_ids"] = [tid for tid, pk in thread_packs.items() if pk == pack["id"]]
+    return {
+        "id": project_id,
+        "version": 3,
+        "slug": slug,
+        "name": name,
+        "color": color,
+        "root_cwd": root_cwd,
+        "status": status,
+        "isolation_mode": isolation_mode,
+        "model_stack_id": primary.get("model_stack_id"),
+        "lead_alpha_handle": primary.get("lead_alpha_handle"),
+        "lead_thread_id": primary.get("lead_thread_id"),
+        "lead_alpha": None,
+        "pack_policy": dict(pack_policy),
+        "primary_pack_id": primary_pack_id,
+        "packs": packs,
+        "thread_packs": {
+            tid: pk
+            for tid, pk in _DEMO_THREAD_PACKS.items()
+            if _DEMO_THREAD_PROJECTS.get(tid) == project_id
+        },
+        "legacy_slug_aliases": list(legacy_slug_aliases or []),
+        "failover_status": dict(failover_status),
+        "recent_failover_events": list(recent_failover_events or []),
+        "pending_stack_proposal": None,
+        "effective_overrides": {},
+        "unread_inbox_count": 0,
+        "fence_warning_count": 0,
+        "thread_count": thread_count,
+        "running_count": running_count,
+        "spend_usd": spend_usd,
+        "api_spend_usd": api_spend_usd,
+        "last_activity_at": "2026-12-17T22:50:00Z",
+        "thread_ids": [
+            tid for tid, pid in _DEMO_THREAD_PROJECTS.items() if pid == project_id
+        ],
+    }
+
+
+def build_demo_projects() -> dict:
+    """Rich multi-Pack demo projects covering failover, simultaneous and single modes.
+
+    Returns the same ``{"projects": [...], "thread_projects": {...}}`` envelope
+    ``/api/projects`` serves, so Demo Mode screenshots show real Pack cards,
+    per-Pack quota rings, the failover banner and label-affinity routing hints.
+    """
+    acme = _demo_project(
+        project_id="proj_demo_acme",
+        slug="acme-api",
+        name="Acme API",
+        color="#5bc0eb",
+        root_cwd="~/projects/acme-api",
+        primary_pack_id="pack_neon",
+        pack_policy={
+            "mode": "failover",
+            "auto_failover": False,
+            "failover_quota_pct": 90,
+            "routing": "priority_or_label",
+        },
+        packs=[
+            _demo_pack(
+                "pack_neon",
+                slug="neon",
+                name="Neon",
+                color="#5bc0eb",
+                model_stack_id="neon",
+                state="active",
+                priority=1,
+                concurrency_cap=3,
+                lead_alpha_handle="wolfe",
+                lead_thread_id="claude:demo-wolfe-main",
+                quota=_DEMO_QUOTA_NEON,
+                thread_count=1,
+                running_count=1,
+                spend_usd=2.14,
+            ),
+            _demo_pack(
+                "pack_claude",
+                slug="claude",
+                name="Claude",
+                color="#e89c52",
+                model_stack_id="claude",
+                state="standby",
+                priority=2,
+                concurrency_cap=3,
+                lead_alpha_handle="lyra",
+                quota=_DEMO_QUOTA_CLAUDE,
+                thread_count=3,
+                spend_usd=1.92,
+                api_spend_usd=0.0,
+            ),
+            _demo_pack(
+                "pack_local",
+                slug="local",
+                name="Local 5090",
+                color="#6bc48c",
+                model_stack_id="local-qwen4",
+                state="standby",
+                priority=3,
+                concurrency_cap=4,
+                lead_alpha_handle="fenrir",
+                quota=_DEMO_QUOTA_LOCAL,
+                thread_count=1,
+            ),
+        ],
+        failover_status={
+            "triggered": True,
+            "trigger_code": "quota_threshold",
+            "reason": "Primary pack Neon hit 92.0% quota (threshold 90%)",
+            "policy_mode": "failover",
+            "auto_failover": False,
+            "threshold_pct": 90,
+            "human_only_blocked": False,
+            "should_auto_failover": False,
+            "show_banner": True,
+            "primary_pack_id": "pack_neon",
+            "primary_pack_name": "Neon",
+            "primary_pack_slug": "neon",
+            "primary_peak_pct": 92.0,
+            "next_pack_id": "pack_claude",
+            "next_pack_name": "Claude",
+            "next_pack_slug": "claude",
+            "next_pack_color": "#e89c52",
+            "next_pack_peak_pct": 28.0,
+            "drain_recommended_state": "draining",
+        },
+        recent_failover_events=[
+            {
+                "id": "evt_demo0001",
+                "event": "pack_failover",
+                "project_id": "proj_demo_acme",
+                "from_pack_id": "pack_claude",
+                "to_pack_id": "pack_neon",
+                "to_pack_slug": "neon",
+                "reason": "Scheduled rotation to Neon",
+                "actor": "human",
+                "trigger": "manual",
+                "timestamp": "2026-12-19T18:00:00Z",
+            }
+        ],
+        thread_count=5,
+        running_count=1,
+        spend_usd=4.06,
+    )
+
+    harbor = _demo_project(
+        project_id="proj_demo_harbor",
+        slug="harbor-web",
+        name="Harbor Web",
+        color="#6bc48c",
+        root_cwd="~/projects/harbor-web",
+        primary_pack_id="pack_claude",
+        pack_policy={
+            "mode": "simultaneous",
+            "auto_failover": False,
+            "failover_quota_pct": 90,
+            "routing": "priority_or_label",
+        },
+        packs=[
+            _demo_pack(
+                "pack_claude",
+                slug="claude",
+                name="Claude",
+                color="#e89c52",
+                model_stack_id="claude",
+                state="active",
+                priority=1,
+                concurrency_cap=3,
+                lead_alpha_handle="lyra",
+                quota=_DEMO_QUOTA_CLAUDE,
+                label_affinity=["backend", "api"],
+                spend_usd=0.86,
+            ),
+            _demo_pack(
+                "pack_codex",
+                slug="codex",
+                name="Codex",
+                color="#b494ef",
+                model_stack_id="codex",
+                state="active",
+                priority=2,
+                concurrency_cap=3,
+                lead_alpha_handle="koda",
+                quota=_DEMO_QUOTA_CODEX,
+                label_affinity=["ui", "docs"],
+                spend_usd=0.41,
+            ),
+        ],
+        failover_status={**_DEMO_NO_FAILOVER, "policy_mode": "simultaneous"},
+        thread_count=0,
+        running_count=0,
+        spend_usd=1.27,
+    )
+
+    legacy = _demo_project(
+        project_id="proj_demo_acme_legacy",
+        slug="acme-api-legacy",
+        name="Acme API Legacy",
+        color="#b494ef",
+        root_cwd="~/projects/acme-api",
+        primary_pack_id="pack_codex",
+        pack_policy={
+            "mode": "single",
+            "auto_failover": False,
+            "failover_quota_pct": 90,
+            "routing": "priority_or_label",
+        },
+        packs=[
+            _demo_pack(
+                "pack_codex",
+                slug="codex",
+                name="Codex",
+                color="#b494ef",
+                model_stack_id="codex",
+                state="active",
+                priority=1,
+                concurrency_cap=3,
+                lead_alpha_handle="koda",
+                quota=_DEMO_QUOTA_CODEX,
+            ),
+        ],
+        failover_status={**_DEMO_NO_FAILOVER, "policy_mode": "single"},
+        thread_count=2,
+        running_count=0,
+        spend_usd=0.32,
+    )
+
+    return {
+        "projects": [acme, harbor, legacy],
+        "thread_projects": dict(_DEMO_THREAD_PROJECTS),
+    }
+
+
+def build_demo_merge_preview(
+    target_project_id, source_project_ids, *, pack_assignments=None, pack_policy_mode=None
+) -> dict:
+    """Dry-run zero-loss consolidation preview for Demo Mode ``POST /api/projects/merge``.
+
+    Mirrors the shape of ``projects.merge_projects(..., dry_run=True)`` without
+    touching any state, so the merge dialog can be previewed in Demo Mode while
+    the real merge stays ``403 read-only``. Raises ``LookupError`` for an unknown
+    project id and ``ValueError`` for a malformed source list.
+    """
+    state = build_demo_projects()
+    by_id = {p["id"]: p for p in state["projects"]}
+
+    target_id = str(target_project_id or "").strip()
+    if target_id not in by_id:
+        raise LookupError("Project not found: %s" % (target_id or target_project_id))
+    if not isinstance(source_project_ids, (list, tuple)):
+        raise ValueError("source_project_ids must be a non-empty list of project ids")
+
+    source_ids: list = []
+    for item in source_project_ids:
+        sid = str(item or "").strip()
+        if not sid:
+            raise ValueError("Invalid source project id: %r" % (item,))
+        if sid not in by_id:
+            raise LookupError("Project not found: %s" % sid)
+        if sid not in source_ids:
+            source_ids.append(sid)
+    if not source_ids:
+        raise ValueError("source_project_ids must be a non-empty list of project ids")
+    if target_id in source_ids:
+        raise ValueError("Target project cannot also be a source project")
+
+    target = by_id[target_id]
+    assignments = pack_assignments if isinstance(pack_assignments, dict) else {}
+
+    resulting_packs = [dict(p) for p in (target.get("packs") or [])]
+    used_slugs = {str(p.get("slug") or "") for p in resulting_packs}
+    legacy_aliases = list(target.get("legacy_slug_aliases") or [])
+    total_threads = 0
+
+    for sid in source_ids:
+        src = by_id[sid]
+        total_threads += int(src.get("thread_count") or 0)
+        src_packs = src.get("packs") or []
+        primary_src = next(
+            (p for p in src_packs if p.get("id") == src.get("primary_pack_id")),
+            src_packs[0] if src_packs else None,
+        )
+        if primary_src is None:
+            continue
+        folded = dict(primary_src)
+        cfg = assignments.get(sid) if isinstance(assignments.get(sid), dict) else {}
+        for key in ("name", "slug", "color", "state", "priority", "concurrency_cap", "label_affinity"):
+            if key in cfg:
+                folded[key] = cfg[key]
+        if "state" not in cfg:
+            folded["state"] = "active" if pack_policy_mode == "simultaneous" else "standby"
+        base_slug = str(folded.get("slug") or src.get("slug") or "pack").strip()
+        slug = base_slug
+        suffix = 2
+        while slug in used_slugs:
+            slug = "%s-%s-%d" % (base_slug, src.get("slug") or "src", suffix)
+            suffix += 1
+        used_slugs.add(slug)
+        folded["slug"] = slug
+        folded["id"] = "pack_%s" % slug
+        folded["worktree_prefix"] = "%s-" % slug
+        resulting_packs.append(folded)
+
+        alias = str(src.get("slug") or "").strip()
+        if alias and alias not in legacy_aliases:
+            legacy_aliases.append(alias)
+
+    if pack_policy_mode:
+        effective_mode = str(pack_policy_mode).strip().lower()
+    else:
+        effective_mode = str((target.get("pack_policy") or {}).get("mode") or "single")
+
+    packs_added = resulting_packs[len(target.get("packs") or []):]
+    aliases_added = [a for a in legacy_aliases if a not in (target.get("legacy_slug_aliases") or [])]
+    preview_proj = dict(target)
+    preview_proj["packs"] = resulting_packs
+    preview_proj["pack_policy"] = {
+        **(target.get("pack_policy") or {}),
+        "mode": effective_mode,
+    }
+    preview_proj["legacy_slug_aliases"] = legacy_aliases
+
+    return {
+        "ok": True,
+        "dry_run": True,
+        "demo_mode": True,
+        "target_project_id": target_id,
+        "source_project_ids": list(source_ids),
+        "pack_policy_mode": effective_mode,
+        "resulting_packs": resulting_packs,
+        "legacy_slug_aliases": legacy_aliases,
+        "preview": {
+            "project": preview_proj,
+            "packs_added": packs_added,
+            "threads_remapped": total_threads,
+            "beads_links_merged": 3 * len(source_ids),
+            "permission_rules_merged": 2 * len(source_ids),
+            "inbox_messages_merged": len(source_ids),
+            "aliases_added": aliases_added,
+        },
+        "counts": {
+            "packs_added": len(packs_added),
+            "threads_remapped": total_threads,
+            "bead_links_merged": 3 * len(source_ids),
+            "permission_rules_added": 2 * len(source_ids),
+            "inbox_messages_merged": len(source_ids),
+            "legacy_aliases_added": len(aliases_added),
+        },
+    }
+
+
 DEMO_HARDWARE = {
     "os": "Windows",
     "arch": "AMD64",

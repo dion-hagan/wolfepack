@@ -905,6 +905,218 @@ def _sync_project_pack_mirrors(project: dict) -> dict:
     return project
 
 
+# ---------------------------------------------------------------------------
+# Multi-Pack failover engine, label-affinity routing & worktree naming (wp-x0m)
+# ---------------------------------------------------------------------------
+
+#: Canonical platform ids a Pack can resolve to.
+VALID_PACK_PLATFORMS = ("claude", "antigravity", "codex", "openrouter", "local")
+
+#: Platforms with no subscription quota cap (pay-as-you-go / $0 local GPU).
+UNCAPPED_PACK_PLATFORMS = ("openrouter", "local")
+
+_PACK_PLATFORM_DEFAULT_LABELS = {
+    "claude": "Claude Code",
+    "antigravity": "Antigravity (Gemini)",
+    "codex": "Codex (OpenAI)",
+    "openrouter": "Pay-as-you-go API",
+    "local": "Local GPU ($0)",
+}
+
+
+def _platform_from_hint(text) -> str:
+    """Map a free-form model/provider hint onto a canonical platform id (or ``""``)."""
+    token = str(text or "").strip().lower()
+    if not token:
+        return ""
+    if any(k in token for k in ("antigravity", "gemini", "neon")):
+        return "antigravity"
+    if any(k in token for k in ("codex", "gpt", "openai")):
+        return "codex"
+    if any(k in token for k in ("local", "basalt", "vllm", "qwen")):
+        return "local"
+    if "openrouter" in token:
+        return "openrouter"
+    return ""
+
+
+def infer_pack_platform(model_stack_id, *, profiles_by_id=None) -> str:
+    """Resolve the canonical platform id for a Pack's ``model_stack_id``.
+
+    When ``profiles_by_id`` carries the stack id, its ``slots.alpha`` (or
+    ``provider`` / ``platform``) wins; otherwise a heuristic on the stack id
+    itself is used. Always returns one of :data:`VALID_PACK_PLATFORMS`.
+    """
+    stack_id = str(model_stack_id or "").strip()
+    profiles = profiles_by_id if isinstance(profiles_by_id, dict) else {}
+    if stack_id and stack_id in profiles:
+        profile = profiles.get(stack_id)
+        if isinstance(profile, dict):
+            slots = profile.get("slots") if isinstance(profile.get("slots"), dict) else {}
+            probe = str(slots.get("alpha") or profile.get("provider") or profile.get("platform") or "").strip()
+            return _platform_from_hint(probe) or "claude"
+    return _platform_from_hint(stack_id) or "claude"
+
+
+def _kebab_segment(val, limit=64) -> str:
+    """Sanitize one path segment to lowercase ``[a-z0-9-]`` with single dashes."""
+    text = re.sub(r"[^a-z0-9]+", "-", str(val or "").strip().lower())
+    return re.sub(r"-{2,}", "-", text).strip("-")[:limit].strip("-")
+
+
+def pack_worktree_name(pack_slug, agent_name="", bead_id="") -> str:
+    """Build a filesystem-safe ``<pack-slug>-<beta>-<bead>`` worktree directory name.
+
+    Segments are lowercased and reduced to ``[a-z0-9-]``; an ``agent_name``
+    that already carries the pack prefix is not prefixed twice.
+    """
+    slug = _kebab_segment(pack_slug) or "default"
+    agent = _kebab_segment(agent_name)
+    bead = _kebab_segment(bead_id)
+    if agent and (agent == slug or agent.startswith(slug + "-")):
+        parts = [agent]
+    elif agent:
+        parts = [slug, agent]
+    else:
+        parts = [slug]
+    if bead:
+        parts.append(bead)
+    return re.sub(r"-{2,}", "-", "-".join(parts)).strip("-")
+
+
+def _quota_num(val):
+    """Coerce a quota percentage to ``float`` (or ``None``); bools are never numbers."""
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        return float(val)
+    except (TypeError, ValueError):
+        return None
+
+
+def _resolve_pack_quota(
+    pack, *, pack_quotas=None, spend_guard=None, profiles_by_id=None, threshold_pct=90
+) -> dict:
+    """Resolve one Pack's live quota snapshot into the canonical dict.
+
+    Reads ``pack_quotas`` (keyed by pack id, ``model_stack_id`` or canonical
+    platform) first, then the spend-guard ``priority_chain`` / ``provider_quotas``
+    entry for the Pack's platform. ``local`` and ``openrouter`` packs carry no
+    quota cap unless a source explicitly says otherwise, so they always read as
+    healthy and uncapped.
+    """
+    pack_d = pack if isinstance(pack, dict) else {}
+    platform = infer_pack_platform(pack_d.get("model_stack_id"), profiles_by_id=profiles_by_id)
+    pack_id = str(pack_d.get("id") or "").strip()
+    stack_id = str(pack_d.get("model_stack_id") or "").strip()
+    slug = str(pack_d.get("slug") or "").strip()
+    pack_state = str(pack_d.get("state") or "").strip().lower()
+
+    threshold = _coerce_int(threshold_pct, 90, 1, 100)
+    quotas_map = pack_quotas if isinstance(pack_quotas, dict) else {}
+    sg = spend_guard if isinstance(spend_guard, dict) else {}
+
+    candidates: list = []
+    for key in (pack_id, stack_id, slug, platform):
+        if key and key in quotas_map and isinstance(quotas_map[key], dict):
+            candidates.append(quotas_map[key])
+    chain = sg.get("priority_chain")
+    if isinstance(chain, list):
+        for entry in chain:
+            if not isinstance(entry, dict):
+                continue
+            entry_pid = str(entry.get("pack_id") or "")
+            entry_platform = str(entry.get("platform") or "")
+            if (pack_id and entry_pid == pack_id) or (slug and entry_pid == slug) or (entry_platform and entry_platform == platform):
+                candidates.append(entry)
+                break
+    provider_quotas = sg.get("provider_quotas")
+    if isinstance(provider_quotas, dict) and isinstance(provider_quotas.get(platform), dict):
+        candidates.append(provider_quotas[platform])
+
+    raw = candidates[0] if candidates else {}
+    if not raw:
+        # Fall back to the spend-guard headline numbers for the active platform.
+        active_platform = str(sg.get("active_platform") or "").strip()
+        exhausted_platforms = {str(x or "").strip() for x in (sg.get("exhausted_platforms") or [])}
+        if platform == active_platform or platform in exhausted_platforms:
+            raw = {
+                "five_hour_pct": sg.get("daily_pct"),
+                "seven_day_pct": sg.get("weekly_pct"),
+                "peak_pct": sg.get("peak_pct"),
+                "exhausted": _coerce_bool(sg.get("limit_reached"), False),
+                "source_label": sg.get("active_platform_label"),
+            }
+
+    five_hour = _quota_num(raw.get("five_hour_pct"))
+    seven_day = _quota_num(raw.get("seven_day_pct"))
+    peak = _quota_num(raw.get("peak_pct"))
+    if peak is None:
+        peaks = [p for p in (five_hour, seven_day) if p is not None]
+        peak = max(peaks) if peaks else None
+    quota_live = bool(raw.get("quota_live", raw.get("live_available", False)))
+
+    raw_cap = raw.get("has_quota_cap")
+    if isinstance(raw_cap, bool):
+        has_cap = raw_cap
+    elif raw_cap is None:
+        has_cap = platform not in UNCAPPED_PACK_PLATFORMS
+    else:
+        has_cap = _coerce_bool(raw_cap, platform not in UNCAPPED_PACK_PLATFORMS)
+
+    source_label = _clean_str(
+        raw.get("source_label") or raw.get("quota_source_label") or raw.get("source") or "", 120
+    ) or _PACK_PLATFORM_DEFAULT_LABELS.get(platform, platform)
+
+    exhausted = _coerce_bool(raw.get("exhausted"), False)
+    if has_cap:
+        if peak is not None and peak >= 100.0:
+            exhausted = True
+        exhausted_platforms = {str(x or "").strip() for x in (sg.get("exhausted_platforms") or [])}
+        if platform in exhausted_platforms or (
+            str(sg.get("active_platform") or "").strip() == platform
+            and _coerce_bool(sg.get("limit_reached"), False)
+        ):
+            exhausted = True
+    else:
+        # Uncapped runtimes (local GPU / pay-as-you-go) read as healthy with $0 usage.
+        peak = 0.0 if peak is None else peak
+    if pack_state == "quota_exhausted":
+        exhausted = True
+
+    threshold_hit = bool(exhausted) or (
+        has_cap and peak is not None and peak >= float(threshold)
+    )
+    warning_floor = max(75, threshold - 10)
+    warning = bool(threshold_hit) or (has_cap and peak is not None and peak >= float(warning_floor))
+    healthy = not exhausted and not threshold_hit
+    if exhausted:
+        status = "exhausted"
+    elif threshold_hit:
+        status = "threshold"
+    elif warning:
+        status = "warning"
+    elif not has_cap:
+        status = "uncapped"
+    else:
+        status = "healthy"
+
+    return {
+        "platform": platform,
+        "quota_live": quota_live,
+        "source_label": source_label,
+        "five_hour_pct": five_hour,
+        "seven_day_pct": seven_day,
+        "peak_pct": peak,
+        "has_quota_cap": has_cap,
+        "exhausted": bool(exhausted),
+        "threshold_hit": threshold_hit,
+        "warning": warning,
+        "healthy": healthy,
+        "status": status,
+    }
+
+
 def _normalize_project_record(
     item, *, idx=0, strict=False, used_slugs=None, palette_default=None, auto_detect_presets=False
 ):
@@ -1662,6 +1874,144 @@ def _pack_events_path(pdir: pathlib.Path, pid: str) -> pathlib.Path:
     return pathlib.Path(pdir) / pid / "pack-events.jsonl"
 
 
+def evaluate_project_failover(project, *, pack_quotas=None, spend_guard=None, profiles_by_id=None) -> dict:
+    """Evaluate whether ``project``'s primary Pack needs to fail over, and to where.
+
+    Reads the project's ``pack_policy`` (mode / ``auto_failover`` / threshold),
+    computes a live quota snapshot per Pack via :func:`_resolve_pack_quota`, and
+    picks the highest-priority healthy other Pack as the failover candidate.
+    Nothing is persisted: this is the read-only evaluation the UI banners, the
+    Den cockpit and the auto-failover engine all share.
+    """
+    proj = project if isinstance(project, dict) else {}
+    raw_policy = proj.get("pack_policy")
+    pack_policy = raw_policy if isinstance(raw_policy, dict) else DEFAULT_PACK_POLICY
+    policy_mode = str(pack_policy.get("mode") or DEFAULT_PACK_POLICY["mode"]).strip().lower() or "single"
+    auto_failover = bool(pack_policy.get("auto_failover", False))
+    threshold_pct = _coerce_int(
+        pack_policy.get("failover_quota_pct"), DEFAULT_PACK_POLICY["failover_quota_pct"], 1, 100
+    )
+
+    packs = proj.get("packs") if isinstance(proj.get("packs"), list) else []
+    primary = _select_primary_pack(packs, proj.get("primary_pack_id"))
+    pack_quota_map = {
+        str(p.get("id")): _resolve_pack_quota(
+            p,
+            pack_quotas=pack_quotas,
+            spend_guard=spend_guard,
+            profiles_by_id=profiles_by_id,
+            threshold_pct=threshold_pct,
+        )
+        for p in packs
+        if isinstance(p, dict) and p.get("id")
+    }
+    primary_quota = pack_quota_map.get(str(primary.get("id")), {}) if primary else {}
+
+    triggered = False
+    trigger_code = ""
+    reason = ""
+    if primary is not None and len(packs) >= 2 and policy_mode != "single":
+        primary_platform = primary_quota.get("platform")
+        sg = spend_guard if isinstance(spend_guard, dict) else {}
+        exhausted_platforms = {str(x or "").strip() for x in (sg.get("exhausted_platforms") or [])}
+        spend_guard_breach = bool(
+            _coerce_bool(sg.get("limit_reached"), False)
+            and (
+                primary_platform in exhausted_platforms
+                or str(sg.get("active_platform") or "").strip() == primary_platform
+            )
+        )
+        if str(primary.get("state") or "").strip().lower() == "quota_exhausted":
+            triggered, trigger_code = True, "pack_state_exhausted"
+        elif primary_quota.get("exhausted"):
+            triggered, trigger_code = True, "quota_exhausted"
+        elif spend_guard_breach:
+            triggered, trigger_code = True, "spend_guard_breach"
+        elif (
+            primary_quota.get("has_quota_cap")
+            and primary_quota.get("peak_pct") is not None
+            and primary_quota["peak_pct"] >= float(threshold_pct)
+        ):
+            triggered, trigger_code = True, "quota_threshold"
+
+    next_pack = None
+    if triggered:
+        ranked = sorted(
+            ((idx, p) for idx, p in enumerate(packs) if isinstance(p, dict) and p.get("id")),
+            key=lambda entry: (_coerce_int(entry[1].get("priority"), 99, 1, 99), entry[0]),
+        )
+        for _idx, p in ranked:
+            if p.get("id") == primary.get("id"):
+                continue
+            if str(p.get("state") or "").strip().lower() in ("paused", "quota_exhausted", "draining"):
+                continue
+            if pack_quota_map.get(str(p.get("id")), {}).get("healthy"):
+                next_pack = p
+                break
+        if next_pack is not None:
+            peak = primary_quota.get("peak_pct")
+            if trigger_code == "quota_threshold" and peak is not None:
+                reason = (
+                    f"Primary pack {primary.get('name') or primary.get('id')} hit {float(peak):.1f}% "
+                    f"quota (threshold {threshold_pct}%)"
+                )
+            elif trigger_code == "pack_state_exhausted":
+                reason = (
+                    f"Primary pack {primary.get('name') or primary.get('id')} is marked quota_exhausted"
+                )
+            elif trigger_code == "spend_guard_breach":
+                reason = (
+                    f"Spend guard limit reached for {primary_quota.get('platform') or 'primary platform'}"
+                )
+            else:
+                reason = (
+                    f"Primary pack {primary.get('name') or primary.get('id')} quota exhausted"
+                )
+
+    human_only_blocked = (
+        str(((proj.get("permission_delegation") or {}).get("mode") or "")).strip().lower() == "human_only"
+    )
+    should_auto_failover = bool(
+        triggered
+        and policy_mode == "failover"
+        and auto_failover
+        and next_pack is not None
+        and not human_only_blocked
+    )
+    show_banner = bool(triggered and next_pack is not None)
+    drain_recommended_state = (
+        "quota_exhausted"
+        if (
+            primary_quota.get("exhausted")
+            or trigger_code in ("quota_exhausted", "spend_guard_breach", "pack_state_exhausted")
+        )
+        else "draining"
+    )
+
+    return {
+        "triggered": bool(triggered),
+        "trigger_code": trigger_code,
+        "reason": reason,
+        "policy_mode": policy_mode,
+        "auto_failover": auto_failover,
+        "threshold_pct": threshold_pct,
+        "human_only_blocked": human_only_blocked,
+        "should_auto_failover": should_auto_failover,
+        "show_banner": show_banner,
+        "primary_pack_id": primary["id"] if primary else None,
+        "primary_pack_name": primary.get("name") if primary else None,
+        "primary_pack_slug": primary.get("slug") if primary else None,
+        "primary_peak_pct": primary_quota.get("peak_pct") if primary else None,
+        "next_pack_id": next_pack["id"] if next_pack else None,
+        "next_pack_name": next_pack.get("name") if next_pack else None,
+        "next_pack_slug": next_pack.get("slug") if next_pack else None,
+        "next_pack_color": next_pack.get("color") if next_pack else None,
+        "next_pack_peak_pct": pack_quota_map[next_pack["id"]].get("peak_pct") if next_pack else None,
+        "drain_recommended_state": drain_recommended_state,
+        "pack_quotas": pack_quota_map,
+    }
+
+
 def failover_project_pack(
     project_id,
     target_pack_id,
@@ -1669,6 +2019,10 @@ def failover_project_pack(
     reason="",
     drain_current_state="draining",
     actor="",
+    trigger="manual",
+    quota_pct=None,
+    threshold_pct=None,
+    lead_wake_status=None,
     path=None,
     projects_dir=None,
 ) -> tuple[dict, dict, dict]:
@@ -1678,6 +2032,10 @@ def failover_project_pack(
     active Pack (and the previous primary) moves to ``drain_current_state``
     unless it is already ``paused``/``quota_exhausted``. Each failover appends
     one audit event to ``<pdir>/<pid>/pack-events.jsonl``.
+
+    ``trigger`` records what caused the failover (``"manual"`` by default, or
+    ``"auto_failover"`` from :func:`maybe_auto_failover_project`); ``quota_pct``,
+    ``threshold_pct`` and ``lead_wake_status`` are recorded alongside it when given.
     """
     pid = _clean_project_id(project_id)
     if not pid:
@@ -1729,13 +2087,222 @@ def failover_project_pack(
             "drain_current_state": drain_state,
             "reason": _clean_str(reason, 400),
             "actor": _clean_str(actor, 120),
+            "trigger": _clean_str(trigger, 64) or "manual",
             "timestamp": now,
         }
+        for extra_key, extra_val in (
+            ("quota_pct", quota_pct),
+            ("threshold_pct", threshold_pct),
+            ("lead_wake_status", lead_wake_status),
+        ):
+            if extra_val is not None:
+                event[extra_key] = extra_val
         log_path = _pack_events_path(pdir, pid)
         # Generic JSONL reader shared with the fence-event log.
         previous = _read_fence_events_unlocked(log_path)
         _atomic_write_jsonl(log_path, previous + [event])
         return copy.deepcopy(event), copy.deepcopy(proj), copy.deepcopy(state)
+
+
+def maybe_auto_failover_project(
+    project_id, *, pack_quotas=None, spend_guard=None, profiles_by_id=None, path=None, projects_dir=None
+) -> tuple[dict | None, dict, dict, dict]:
+    """Auto-fail a project when its policy allows it and its primary Pack is over quota.
+
+    Returns ``(event_or_none, evaluation, project, full_state)``; the event is
+    ``None`` when nothing was triggered or the policy forbids automatic
+    failover, in which case ``evaluation`` still carries the banner reason.
+    """
+    target = _resolve_path(path)
+    pdir = _resolve_projects_dir(projects_dir, target)
+    with _PROJECTS_LOCK:
+        state = _load_unlocked(target, pdir)
+    proj = next((p for p in state["projects"] if p.get("id") == _clean_project_id(project_id)), None)
+    if proj is None:
+        raise LookupError(f"Project not found: {project_id}")
+
+    eval_res = evaluate_project_failover(
+        proj, pack_quotas=pack_quotas, spend_guard=spend_guard, profiles_by_id=profiles_by_id
+    )
+    if not eval_res.get("should_auto_failover"):
+        return None, eval_res, copy.deepcopy(proj), copy.deepcopy(state)
+
+    event, updated_proj, updated_state = failover_project_pack(
+        proj["id"],
+        eval_res["next_pack_id"],
+        reason=eval_res.get("reason") or "",
+        drain_current_state=eval_res.get("drain_recommended_state") or "draining",
+        actor="quota_failover_engine",
+        trigger="auto_failover",
+        quota_pct=eval_res.get("primary_peak_pct"),
+        threshold_pct=eval_res.get("threshold_pct"),
+        path=target,
+        projects_dir=pdir,
+    )
+    return event, eval_res, updated_proj, updated_state
+
+
+def reorder_project_packs(
+    project_id, pack_ids, *, promote_first=False, path=None, projects_dir=None
+) -> tuple[dict, dict]:
+    """Reassign Pack priorities to match ``pack_ids`` order and return (project, full_state).
+
+    Listed Packs (by exact id or slug) take priorities ``1..n`` in the order
+    given; any Pack omitted keeps its relative order after them. ``primary_pack_id``
+    only moves when the project is in ``failover`` mode and ``promote_first=True``.
+    """
+    pid = _clean_project_id(project_id)
+    if not pid:
+        raise LookupError("Project not found")
+    if not isinstance(pack_ids, (list, tuple)) or not pack_ids:
+        raise ValueError("pack_ids must be a non-empty list of pack ids or slugs")
+
+    target = _resolve_path(path)
+    pdir = _resolve_projects_dir(projects_dir, target)
+    now = _now_iso()
+    with _PROJECTS_LOCK:
+        state = _load_unlocked(target, pdir)
+        proj = next((p for p in state["projects"] if p["id"] == pid), None)
+        if proj is None:
+            raise LookupError(f"Project not found: {pid}")
+        packs = proj.get("packs") if isinstance(proj.get("packs"), list) else []
+        if not packs:
+            raise ValueError("Project has no packs to reorder")
+
+        ordered: list = []
+        seen_ids: set = set()
+        for ref in pack_ids:
+            pack = get_project_pack(proj, ref)
+            if pack is None:
+                raise LookupError(f"Pack not found: {ref}")
+            if pack["id"] in seen_ids:
+                continue
+            seen_ids.add(pack["id"])
+            ordered.append(pack)
+        if not ordered:
+            raise ValueError("pack_ids must identify at least one pack of the project")
+
+        remaining = [
+            p
+            for _idx, p in sorted(
+                ((i, p) for i, p in enumerate(packs) if p.get("id") not in seen_ids),
+                key=lambda entry: (_coerce_int(entry[1].get("priority"), 99, 1, 99), entry[0]),
+            )
+        ]
+        new_order = ordered + remaining
+        for idx, pack in enumerate(new_order):
+            pack["priority"] = idx + 1
+        proj["packs"] = new_order
+
+        policy = proj.get("pack_policy") if isinstance(proj.get("pack_policy"), dict) else {}
+        if promote_first and str(policy.get("mode") or "").strip().lower() == "failover":
+            proj["primary_pack_id"] = new_order[0]["id"]
+
+        _sync_project_pack_mirrors(proj)
+        proj["updated_at"] = now
+        _persist(target, pdir, proj, state)
+        return copy.deepcopy(proj), copy.deepcopy(state)
+
+
+def select_pack_for_bead(
+    project, labels=None, *, pack_quotas=None, running_by_pack=None, profiles_by_id=None
+) -> dict:
+    """Route a Bead to the right Pack by explicit ``pack:`` label, affinity, then spare capacity.
+
+    In ``simultaneous`` mode every active Pack competes: an explicit
+    ``pack:<slug>``/``pack:<id>`` label wins outright, then the active Pack with
+    the most ``label_affinity`` hits, then the Pack with the most spare
+    concurrency. In ``single``/``failover`` mode the primary Pack always wins.
+    """
+    proj = project if isinstance(project, dict) else {}
+    packs = [p for p in (proj.get("packs") or []) if isinstance(p, dict) and p.get("id")]
+    primary = _select_primary_pack(packs, proj.get("primary_pack_id"))
+
+    label_list = []
+    if isinstance(labels, str):
+        raw_labels = labels.split(",")
+    elif isinstance(labels, (list, tuple, set, frozenset)):
+        raw_labels = list(labels)
+    else:
+        raw_labels = []
+    for item in raw_labels:
+        token = str(item or "").strip().lower()
+        if token and token not in label_list:
+            label_list.append(token)
+
+    policy = proj.get("pack_policy") if isinstance(proj.get("pack_policy"), dict) else {}
+    mode = str(policy.get("mode") or "single").strip().lower()
+    running_map = running_by_pack if isinstance(running_by_pack, dict) else {}
+
+    def _quota_healthy(pack):
+        quota = _resolve_pack_quota(
+            pack, pack_quotas=pack_quotas, profiles_by_id=profiles_by_id
+        )
+        return bool(quota.get("healthy", True))
+
+    def _result(chosen, match_reason, matched_labels):
+        return {
+            "pack_id": chosen["id"],
+            "pack_slug": chosen.get("slug"),
+            "pack_name": chosen.get("name"),
+            "pack_color": chosen.get("color"),
+            "match_reason": match_reason,
+            "matched_labels": matched_labels,
+            "worktree_prefix": f"{chosen.get('slug') or 'pack'}-",
+        }
+
+    # Step 1: an explicit ``pack:<slug>`` / ``pack:<id>`` label short-circuits routing.
+    for label in label_list:
+        if not label.startswith("pack:"):
+            continue
+        ref = label.split(":", 1)[1].strip()
+        if not ref:
+            continue
+        for pack in packs:
+            if ref in (str(pack.get("id") or "").lower(), str(pack.get("slug") or "").lower()):
+                if str(pack.get("state") or "").strip().lower() not in ("paused", "quota_exhausted"):
+                    return _result(pack, "explicit_label", [label])
+
+    active_packs = [p for p in packs if str(p.get("state") or "").strip().lower() == "active"]
+
+    if mode == "simultaneous" and len(active_packs) >= 2:
+        scored = []
+        for idx, pack in enumerate(active_packs):
+            affinity = [t for t in (pack.get("label_affinity") or []) if str(t or "").lower() in label_list]
+            running = _coerce_int(running_map.get(pack.get("id"), 0), 0, 0, 10000)
+            cap = _coerce_int(pack.get("concurrency_cap"), 3, 1, 50)
+            scored.append(
+                {
+                    "pack": pack,
+                    "idx": idx,
+                    "affinity": affinity,
+                    "spare": cap - running,
+                    "healthy": _quota_healthy(pack),
+                    "priority": _coerce_int(pack.get("priority"), 99, 1, 99),
+                }
+            )
+        matching = [s for s in scored if s["affinity"]]
+        if matching:
+            healthy_matching = [s for s in matching if s["healthy"]]
+            pool = healthy_matching or matching
+            best = max(pool, key=lambda s: (s["healthy"], len(s["affinity"]), s["spare"], -s["priority"]))
+            return _result(best["pack"], "label_affinity", list(best["affinity"]))
+        best = max(scored, key=lambda s: (s["healthy"], s["spare"], -s["priority"]))
+        return _result(best["pack"], "capacity_fallback", [])
+
+    chosen = primary or (packs[0] if packs else None)
+    if chosen is None:
+        return {
+            "pack_id": None,
+            "pack_slug": None,
+            "pack_name": None,
+            "pack_color": None,
+            "match_reason": "none",
+            "matched_labels": [],
+            "worktree_prefix": "pack-",
+        }
+    return _result(chosen, "primary", [])
+
 
 
 def list_pack_events(project_id, *, limit=50, path=None, projects_dir=None) -> list[dict]:
@@ -2849,8 +3416,17 @@ def apply_in_repo_overrides(project: dict) -> tuple[dict, dict]:
     return effective, applied
 
 
-def enrich_projects(state, sessions=None, *, alphas=None, projects_dir=None) -> list:
-    """Return projects enriched with live spend, thread counts, seats and bridge badges."""
+def enrich_projects(
+    state,
+    sessions=None,
+    *,
+    alphas=None,
+    projects_dir=None,
+    pack_quotas=None,
+    spend_guard=None,
+    profiles_by_id=None,
+) -> list:
+    """Return projects enriched with live spend, thread counts, seats, quotas, failover status and bridge badges."""
     st = _normalize_state(state)
     tp = st["thread_projects"]
     sess_list = list(sessions or [])
@@ -2967,6 +3543,23 @@ def enrich_projects(state, sessions=None, *, alphas=None, projects_dir=None) -> 
             pack["spend_usd"] = round(pack_spend, 2)
             pack["api_spend_usd"] = round(pack_api_spend, 2)
             pack["thread_ids"] = [str(s.get("id") or "") for s in pack_sessions if s.get("id")]
+            pack["worktree_prefix"] = f"{pack.get('slug') or 'pack'}-"
+
+        fo_eval = evaluate_project_failover(
+            item,
+            pack_quotas=pack_quotas,
+            spend_guard=spend_guard,
+            profiles_by_id=profiles_by_id,
+        )
+        per_pack_quotas = fo_eval.get("pack_quotas") or {}
+        for pack in item.get("packs") or []:
+            pack["quota"] = copy.deepcopy(per_pack_quotas.get(pack.get("id")))
+        item["failover_status"] = {k: v for k, v in fo_eval.items() if k != "pack_quotas"}
+        try:
+            recent_evts = _read_fence_events_unlocked(_pack_events_path(pdir, pid))
+        except Exception:
+            recent_evts = []
+        item["recent_failover_events"] = list(reversed(recent_evts))[:5]
         enriched.append(item)
 
     enriched.sort(key=lambda p: (str(p.get("last_activity_at") or ""), str(p.get("created_at") or "")), reverse=True)
@@ -2992,6 +3585,7 @@ __all__ = [
     "VALID_EXTRA_DIR_MODES",
     "VALID_ISOLATION_MODES",
     "VALID_PACK_MODES",
+    "VALID_PACK_PLATFORMS",
     "VALID_PACK_ROUTING",
     "VALID_PACK_STATES",
     "VALID_PERMISSION_DELEGATION_MODES",
@@ -3008,20 +3602,26 @@ __all__ = [
     "delete_project_pack",
     "detect_project_presets",
     "enrich_projects",
+    "evaluate_project_failover",
     "failover_project_pack",
     "get_primary_pack",
     "get_project",
     "get_project_pack",
+    "infer_pack_platform",
     "list_fence_events",
     "list_pack_events",
     "list_projects_directory",
     "load_den_lead",
     "load_in_repo_overrides",
     "load_projects_state",
+    "maybe_auto_failover_project",
     "merge_projects",
+    "pack_worktree_name",
     "propose_model_stack",
+    "reorder_project_packs",
     "resolve_model_stack_proposal",
     "resolve_project_and_pack",
+    "select_pack_for_bead",
     "set_project_lead_seat",
     "update_den_lead",
     "update_project",

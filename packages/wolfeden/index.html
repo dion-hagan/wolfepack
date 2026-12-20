@@ -331,6 +331,343 @@ select option:checked, select option:hover {
 .stack-proposal-banner .btn-send,
 .stack-proposal-banner .btn-ghost { font-size: 11.5px; padding: 4px 12px; }
 
+/* Multi-Pack Project Rail pips & hover tooltip (wp-x0m) */
+.rail-tile.has-pack-pips { padding-bottom: 5px; }
+.rail-pack-pips {
+  position: absolute;
+  bottom: 3px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  pointer-events: none;
+  max-width: 36px;
+}
+.rail-pack-pip {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  box-sizing: border-box;
+  flex-shrink: 0;
+  background: var(--pip-color, #6bc48c);
+}
+.rail-pack-pip.pip-standby {
+  background: transparent;
+  border: 1.5px solid var(--pip-color, #a89984);
+  opacity: 0.82;
+}
+.rail-pack-pip.pip-warning {
+  background: #f0b35e;
+  box-shadow: 0 0 4px rgba(240, 179, 94, 0.75);
+}
+.rail-pack-pip.pip-exhausted {
+  background: #e87a90;
+  box-shadow: 0 0 5px rgba(232, 122, 144, 0.85);
+}
+.rail-pack-pip.pip-paused {
+  background: var(--dim);
+  opacity: 0.5;
+}
+.rail-pack-tooltip {
+  position: fixed;
+  z-index: 90;
+  display: none;
+  pointer-events: none;
+  min-width: 230px;
+  max-width: 320px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: #1a1512;
+  border: 1px solid rgba(232, 156, 82, 0.35);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.6);
+  color: var(--text);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+.rail-pack-tooltip.show { display: block; }
+.rail-tt-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+  padding-bottom: 5px;
+  border-bottom: 1px solid var(--border);
+}
+.rail-tt-title { font-weight: 700; color: #f6c48a; font-size: 12px; }
+.rail-tt-policy {
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 1px 6px;
+}
+.rail-tt-rows { display: flex; flex-direction: column; gap: 4px; }
+.rail-tt-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+}
+.rail-tt-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
+.rail-tt-pack { font-weight: 600; color: var(--text); }
+.rail-tt-state { font-size: 10px; color: var(--dim); text-transform: capitalize; }
+.rail-tt-lead { font-size: 10.5px; color: var(--muted); margin-left: auto; }
+.rail-tt-quota {
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.05);
+}
+.rail-tt-quota.q-ok { color: #6bc48c; }
+.rail-tt-quota.q-warn { color: #f0b35e; }
+.rail-tt-quota.q-over { color: #e87a90; }
+.rail-tt-quota.q-local { color: #5bc0eb; }
+
+/* Project Header Pack Switcher & Policy bar (wp-x0m) */
+.proj-pack-bar {
+  display: none;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  padding: 6px 18px;
+  background: rgba(18, 15, 13, 0.94);
+  border-bottom: 1px solid var(--border);
+  font-size: 11.5px;
+  min-width: 0;
+}
+.proj-pack-tabs {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.proj-pack-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+  border-radius: 999px;
+  padding: 2px 4px 2px 2px;
+  transition: all 0.14s;
+}
+.proj-pack-tab.active {
+  border-color: var(--pack-accent, var(--claude));
+  background: rgba(232, 156, 82, 0.14);
+  color: var(--text);
+}
+.proj-pack-tab.dragging { opacity: 0.45; }
+.proj-pack-tab.drag-over { box-shadow: 0 0 0 2px rgba(91, 192, 235, 0.65); }
+.proj-pack-tab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  padding: 2px 7px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.proj-pack-tab-btn:hover { color: #f6c48a; }
+.proj-pack-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
+.proj-pack-state {
+  font-size: 9.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  padding: 1px 5px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  color: var(--dim);
+}
+.proj-pack-state.st-active { color: #6bc48c; border-color: rgba(107, 196, 140, 0.45); }
+.proj-pack-state.st-draining,
+.proj-pack-state.st-quota_exhausted { color: #e87a90; border-color: rgba(232, 122, 144, 0.45); }
+.proj-pack-quota {
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.05);
+}
+.proj-pack-quota.q-ok { color: #6bc48c; }
+.proj-pack-quota.q-warn { color: #f0b35e; }
+.proj-pack-quota.q-over { color: #e87a90; background: rgba(232, 122, 144, 0.14); }
+.proj-pack-quota.q-local { color: #5bc0eb; }
+.pack-move-btn {
+  border: none;
+  background: transparent;
+  color: var(--dim);
+  cursor: pointer;
+  padding: 1px 4px;
+  font-size: 12px;
+  line-height: 1;
+  border-radius: 4px;
+}
+.pack-move-btn:hover:not(:disabled) { color: #f6c48a; background: rgba(255, 255, 255, 0.06); }
+.pack-move-btn:disabled { opacity: 0.28; cursor: default; }
+.proj-add-pack-btn {
+  border: 1px dashed var(--border);
+  background: transparent;
+  color: var(--muted);
+  border-radius: 999px;
+  padding: 3px 10px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.proj-add-pack-btn:hover { border-color: rgba(232, 156, 82, 0.6); color: #f6c48a; }
+.proj-policy-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+.proj-policy-seg {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--surface);
+}
+.proj-policy-btn {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 9px;
+  cursor: pointer;
+}
+.proj-policy-btn.active {
+  background: rgba(232, 156, 82, 0.22);
+  color: #f6c48a;
+}
+.proj-auto-fo-btn {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+  border-radius: 999px;
+  padding: 3px 9px;
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.proj-auto-fo-btn.on {
+  border-color: rgba(107, 196, 140, 0.55);
+  color: #6bc48c;
+  background: rgba(107, 196, 140, 0.1);
+}
+
+/* Live Quota Failover Banner (wp-x0m) */
+.proj-failover-banner {
+  display: none;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 9px 18px;
+  background: rgba(232, 122, 144, 0.1);
+  border-bottom: 1px solid rgba(232, 122, 144, 0.42);
+  font-size: 12px;
+  color: var(--text);
+}
+.proj-failover-banner.audit-ok {
+  background: rgba(107, 196, 140, 0.1);
+  border-bottom-color: rgba(107, 196, 140, 0.45);
+}
+.pfb-body { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; flex: 1 1 260px; min-width: 0; }
+.pfb-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  background: rgba(232, 122, 144, 0.22);
+  color: #f3a6b6;
+  white-space: nowrap;
+}
+.proj-failover-banner.audit-ok .pfb-badge {
+  background: rgba(107, 196, 140, 0.22);
+  color: #9ae0b4;
+}
+.pfb-target {
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 11px;
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 1px 7px;
+}
+.pfb-actions { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.pfb-actions .btn-send,
+.pfb-actions .btn-ghost { font-size: 11.5px; padding: 4px 11px; }
+
+/* Merge Projects modal (wp-x0m) */
+.merge-source-list { display: flex; flex-direction: column; gap: 8px; max-height: 220px; overflow-y: auto; }
+.merge-source-row {
+  display: grid;
+  grid-template-columns: auto 1fr 130px 104px;
+  gap: 8px;
+  align-items: center;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  font-size: 12px;
+}
+.merge-preview-box {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(107, 196, 140, 0.4);
+  background: rgba(107, 196, 140, 0.08);
+  font-size: 12px;
+}
+.merge-counts-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+  gap: 6px;
+  margin-top: 8px;
+}
+.merge-count-card {
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(20, 16, 13, 0.65);
+  border: 1px solid var(--border);
+}
+.merge-count-card span { display: block; font-size: 10.5px; color: var(--dim); }
+.merge-count-card strong { font-size: 13px; color: var(--text); }
+.pm-failover-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  font-size: 12px;
+}
+
 /* Project modal (M4) */
 .pm-extra-dirs-list { display: flex; flex-direction: column; gap: 6px; }
 .pm-extra-dir-row { display: flex; gap: 6px; align-items: center; }
@@ -9239,6 +9576,7 @@ body.light .fleet-rec-mix-card { background: rgba(180, 106, 30, 0.06); border-co
       <button class="rail-tile rail-add-btn" id="railNewProjectBtn" type="button" title="Create New Project" aria-label="Create New Project">+</button>
     </div>
   </nav>
+  <div class="rail-pack-tooltip" id="railPackTooltip" role="tooltip" aria-hidden="true"></div>
   <aside class="sidebar">
     <div class="sidebar-top">
       <div class="brand-row">
@@ -9346,6 +9684,8 @@ body.light .fleet-rec-mix-card { background: rgba(180, 106, 30, 0.06); border-co
       </svg>
     </button>
     <div class="project-ctx-bar" id="projectContextHeader" style="display:none" role="region" aria-label="Active Project Context"></div>
+    <div class="proj-pack-bar" id="projectPackBar" style="display:none" role="region" aria-label="Project Pack Switcher and Policy"></div>
+    <div class="proj-failover-banner" id="projectFailoverBanner" style="display:none" role="region" aria-label="Pack Quota Failover Alert"></div>
     <div class="stack-proposal-banner" id="stackProposalBanner" style="display:none" role="region" aria-label="Model Stack Proposal"></div>
     <div class="cockpit-strip" id="cockpitHealthStrip" role="region" aria-label="Pack Health Cockpit">
       <button class="cockpit-badge healthy" id="cockpitHealthBadge" type="button" title="Overall Pack Health — click to refresh">Healthy</button>
@@ -11372,9 +11712,107 @@ body.light .fleet-rec-mix-card { background: rgba(180, 106, 30, 0.06); border-co
       <div class="pm-extra-dirs-list" id="pmExtraDirsList"></div>
       <button class="btn-ghost" id="pmAddExtraDirBtn" type="button" style="font-size:11.5px;padding:4px 10px;margin-top:6px">+ Add Extra Dir</button>
     </div>
+    <div class="field">
+      <label>Multi-Pack Quota Failover Policy</label>
+      <div class="pm-failover-row">
+        <label style="display:inline-flex;align-items:center;gap:6px;margin:0;cursor:pointer;color:var(--text)">
+          <input id="pmAutoFailoverToggle" type="checkbox" style="width:auto;accent-color:var(--claude)">
+          <span>Auto-failover when primary Pack hits quota threshold</span>
+        </label>
+        <label style="display:inline-flex;align-items:center;gap:6px;margin:0;color:var(--muted)">
+          <span>Threshold %</span>
+          <input id="pmFailoverThresholdInput" type="number" min="50" max="100" value="90" style="width:68px;padding:3px 6px">
+        </label>
+      </div>
+    </div>
     <div class="modal-actions">
+      <button class="btn-ghost" id="openMergeProjectsBtn" type="button" style="margin-right:auto;display:none">Merge Projects…</button>
       <button class="btn-ghost" id="cancelProjectModalBtn" type="button">Cancel</button>
       <button class="btn-send" id="saveProjectModalBtn" type="button">Save Project</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="addPackModal" role="dialog" aria-modal="true" aria-label="Add Pack to Project">
+  <div class="modal" style="max-width:520px">
+    <div class="modal-head">
+      <h3 id="addPackModalHeading">Add Pack</h3>
+      <button class="btn-ghost" id="closeAddPackModalBtn" type="button">Close</button>
+    </div>
+    <div class="error-banner" id="addPackModalError"></div>
+    <div class="field-grid-2">
+      <div class="field">
+        <label for="apNameInput">Pack Name</label>
+        <input id="apNameInput" type="text" maxlength="80" placeholder="e.g. Claude, Neon, Local 5090">
+      </div>
+      <div class="field">
+        <label for="apStackSelect">Model Stack</label>
+        <select id="apStackSelect"></select>
+      </div>
+      <div class="field">
+        <label for="apLeadAlphaSelect">Lead Alpha</label>
+        <select id="apLeadAlphaSelect"><option value="">(none)</option></select>
+      </div>
+      <div class="field">
+        <label for="apStateSelect">Initial State</label>
+        <select id="apStateSelect">
+          <option value="standby" selected>Standby (Failover ready)</option>
+          <option value="active">Active (Simultaneous)</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="apCapInput">Concurrency Cap</label>
+        <input id="apCapInput" type="number" min="1" max="50" value="3">
+      </div>
+      <div class="field">
+        <label for="apColorSelect">Accent Color</label>
+        <select id="apColorSelect">
+          <option value="#5bc0eb">Neon Cyan</option>
+          <option value="#e89c52">Amber</option>
+          <option value="#6bc48c">Emerald</option>
+          <option value="#b494ef">Violet</option>
+          <option value="#e87a90">Rose</option>
+        </select>
+      </div>
+    </div>
+    <div class="field">
+      <label for="apAffinityInput">Label Affinity (optional, comma-separated for Simultaneous routing)</label>
+      <input id="apAffinityInput" type="text" maxlength="200" placeholder="e.g. ui, docs, tests">
+    </div>
+    <div class="modal-actions">
+      <button class="btn-ghost" id="cancelAddPackModalBtn" type="button">Cancel</button>
+      <button class="btn-send" id="saveAddPackModalBtn" type="button">Add Pack</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="mergeProjectsModal" role="dialog" aria-modal="true" aria-label="Merge Projects into Packs">
+  <div class="modal" style="max-width:680px">
+    <div class="modal-head">
+      <h3 id="mergeProjectsHeading">Consolidate / Merge Projects</h3>
+      <button class="btn-ghost" id="closeMergeProjectsBtn" type="button">Close</button>
+    </div>
+    <div class="error-banner" id="mergeProjectsError"></div>
+    <div class="field">
+      <label>Target Consolidated Project</label>
+      <div id="mergeTargetSummary" style="padding:7px 10px;border:1px solid var(--border);border-radius:8px;background:var(--surface);font-size:12.5px"></div>
+    </div>
+    <div class="field">
+      <label>Select Source Projects to Fold In as Packs (zero history loss)</label>
+      <div class="merge-source-list" id="mergeSourceList"></div>
+    </div>
+    <div class="field">
+      <label for="mergePolicyModeSelect">Resulting Multi-Pack Policy</label>
+      <select id="mergePolicyModeSelect">
+        <option value="failover" selected>Failover (Active Primary + Standby Chain)</option>
+        <option value="simultaneous">Simultaneous (Parallel Multi-Pack Swarm)</option>
+      </select>
+    </div>
+    <div class="merge-preview-box" id="mergePreviewBox" style="display:none"></div>
+    <div class="modal-actions">
+      <button class="btn-ghost" id="cancelMergeProjectsBtn" type="button">Cancel</button>
+      <button class="btn-ghost" id="mergeDryRunBtn" type="button">Preview Merge (Dry Run)</button>
+      <button class="btn-send" id="mergeConfirmBtn" type="button" disabled>Confirm &amp; Merge Projects</button>
     </div>
   </div>
 </div>
@@ -11918,6 +12356,13 @@ body.light .fleet-rec-mix-card { background: rgba(180, 106, 30, 0.06); border-co
     projects: [],
     threadProjects: {},
     activeProjectId: null,
+    activePackId: null,
+    failoverConfirmKey: null,
+    failoverAuditNotice: null,
+    failoverDismissedKeys: {},
+    mergeTargetProjectId: null,
+    mergeDryRunResult: null,
+    addPackProjectId: null,
     collapsedProjects: new Set(),
     projectsStatusFilter: "open",
     modelDisplayMode: "claude",
@@ -16317,7 +16762,13 @@ body.light .fleet-rec-mix-card { background: rgba(180, 106, 30, 0.06); border-co
       packById.set(s.id, s);
     }
     const visibleSessions = activeProj
-      ? packVisible.filter(function (s) { return effectiveProjectIdFor(s, packById) === activeProj.id; })
+      ? packVisible.filter(function (s) {
+          if (effectiveProjectIdFor(s, packById) !== activeProj.id) return false;
+          if (state.activePackId) {
+            return effectivePackIdFor(s, activeProj, packById) === state.activePackId;
+          }
+          return true;
+        })
       : packVisible;
     const visibleProjCouncils = (state.councils || []).filter(function (c) {
       return !c.archived && (!activeProj || (c.project_id || "") === activeProj.id);
@@ -20005,6 +20456,9 @@ body.light .fleet-rec-mix-card { background: rgba(180, 106, 30, 0.06); border-co
   function renderSpendGuard(sg) {
     if (!sg || typeof sg !== "object") return;
     state.spendGuard = sg;
+    if (typeof renderProjectRail === "function") renderProjectRail();
+    if (typeof renderProjectPackBar === "function") renderProjectPackBar();
+    if (typeof renderProjectFailoverBanner === "function") renderProjectFailoverBanner();
     // Live spend-guard refresh: repaint the header cloud meter right away so quota
     // updates land in the chip without any extra polling round-trip.
     if (state.activeMeta && sessionCostMode(state.activeMeta) === "plan" && tagVisible("cost") && el.hdrCost && el.hdrCost.style.display !== "none") {
@@ -22549,6 +23003,149 @@ body.light .fleet-rec-mix-card { background: rgba(180, 106, 30, 0.06); border-co
     return (state.projects || []).find(function (p) { return p.id === pid; }) || null;
   }
 
+  function effectivePackIdFor(s, proj, allById) {
+    if (!s || !proj) return "";
+    const tp = (proj.thread_packs && typeof proj.thread_packs === "object") ? proj.thread_packs : {};
+    const seen = new Set();
+    let cur = s;
+    while (cur && cur.id && !seen.has(cur.id)) {
+      seen.add(cur.id);
+      if (tp[cur.id]) return tp[cur.id];
+      const aliases = Array.isArray(cur.alias_ids) ? cur.alias_ids : [];
+      for (const aid of aliases) {
+        if (tp[aid]) return tp[aid];
+      }
+      if (cur.pack_id) return String(cur.pack_id);
+      cur = cur.parent_id && allById ? allById.get(cur.parent_id) : null;
+    }
+    return proj.primary_pack_id || ((proj.packs && proj.packs[0] && proj.packs[0].id) || "");
+  }
+
+  function packProviderColor(pack) {
+    if (pack && pack.color) return pack.color;
+    const st = String((pack && pack.model_stack_id) || "").toLowerCase();
+    if (st.includes("neon") || st.includes("antigravity") || st.includes("gemini")) return "#5bc0eb";
+    if (st.includes("codex") || st.includes("gpt") || st.includes("openai")) return "#b494ef";
+    if (st.includes("local") || st.includes("basalt") || st.includes("vllm") || st.includes("qwen")) return "#6bc48c";
+    return "#e89c52";
+  }
+
+  function resolvePackQuotaDisplay(pack) {
+    const q = (pack && pack.quota && typeof pack.quota === "object") ? pack.quota : null;
+    if (q) {
+      if (q.has_quota_cap === false) {
+        return {
+          text: q.platform === "openrouter" ? "PAYG" : "$0",
+          cls: "q-local",
+          pct: 0,
+          exhausted: Boolean(q.exhausted),
+          thresholdHit: Boolean(q.threshold_hit),
+          warning: Boolean(q.warning),
+          status: q.status || "uncapped",
+          sourceLabel: q.source_label || "Local GPU ($0)",
+        };
+      }
+      const pct = q.peak_pct != null ? Number(q.peak_pct) : null;
+      const cls = (q.exhausted || q.threshold_hit || (pct != null && pct >= 90))
+        ? "q-over"
+        : ((q.warning || (pct != null && pct >= 75)) ? "q-warn" : "q-ok");
+      return {
+        text: pct != null && !Number.isNaN(pct) ? Math.round(pct) + "%" : "—",
+        cls: cls,
+        pct: pct,
+        exhausted: Boolean(q.exhausted),
+        thresholdHit: Boolean(q.threshold_hit),
+        warning: Boolean(q.warning),
+        status: q.status || "healthy",
+        sourceLabel: q.source_label || "",
+      };
+    }
+    const sg = state.spendGuard || null;
+    const stackId = String((pack && pack.model_stack_id) || "").toLowerCase();
+    if (stackId.includes("local") || stackId.includes("basalt") || stackId.includes("vllm")) {
+      return { text: "$0", cls: "q-local", pct: 0, exhausted: false, thresholdHit: false, warning: false, status: "uncapped", sourceLabel: "Local GPU ($0)" };
+    }
+    if (sg && Array.isArray(sg.priority_chain)) {
+      const plat = stackId.includes("neon") || stackId.includes("antigravity")
+        ? "antigravity"
+        : (stackId.includes("codex") ? "codex" : "claude");
+      const entry = sg.priority_chain.find(function (e) {
+        return e && (e.pack_id === stackId || e.platform === plat);
+      });
+      if (entry) {
+        const pct = entry.peak_pct != null ? Number(entry.peak_pct) : null;
+        const cls = entry.exhausted || (pct != null && pct >= 90) ? "q-over" : (entry.warning_95 || (pct != null && pct >= 75) ? "q-warn" : "q-ok");
+        return {
+          text: pct != null && !Number.isNaN(pct) ? Math.round(pct) + "%" : "—",
+          cls: cls,
+          pct: pct,
+          exhausted: Boolean(entry.exhausted),
+          thresholdHit: Boolean(entry.exhausted),
+          warning: Boolean(entry.warning_95),
+          status: entry.status || "healthy",
+          sourceLabel: entry.quota_source_label || "",
+        };
+      }
+    }
+    return { text: "—", cls: "q-ok", pct: null, exhausted: false, thresholdHit: false, warning: false, status: "healthy", sourceLabel: "" };
+  }
+
+  function packPipClass(pack) {
+    const st = String((pack && pack.state) || "active").toLowerCase();
+    const q = resolvePackQuotaDisplay(pack);
+    if (st === "quota_exhausted" || st === "draining" || q.exhausted) return "pip-exhausted";
+    if (q.thresholdHit || q.warning) return "pip-warning";
+    if (st === "paused") return "pip-paused";
+    if (st === "standby") return "pip-standby";
+    return "pip-active";
+  }
+
+  function hideRailPackTooltip() {
+    const tt = document.getElementById("railPackTooltip");
+    if (!tt) return;
+    tt.classList.remove("show");
+    tt.setAttribute("aria-hidden", "true");
+  }
+
+  function showRailPackTooltip(tileEl, proj) {
+    const tt = document.getElementById("railPackTooltip");
+    if (!tt || !tileEl || !proj) return;
+    const packs = Array.isArray(proj.packs) ? proj.packs : [];
+    const polMode = String(((proj.pack_policy && proj.pack_policy.mode) || "single")).toLowerCase();
+    const policyLabel = polMode === "simultaneous" ? "Simultaneous" : (polMode === "failover" ? "Failover" : "Single");
+    const rowsHtml = packs.length
+      ? packs.map(function (pk) {
+          const q = resolvePackQuotaDisplay(pk);
+          const lead = (pk.lead_alpha && pk.lead_alpha.name)
+            || (pk.lead_alpha_handle ? "@" + pk.lead_alpha_handle : "No lead");
+          const stLabel = String(pk.state || "active").replace(/_/g, " ");
+          return '<div class="rail-tt-row">'
+            + '<span class="rail-tt-dot" style="background:' + esc(packProviderColor(pk)) + '"></span>'
+            + '<span class="rail-tt-pack">' + esc(pk.name || pk.slug || pk.id) + '</span>'
+            + '<span class="rail-tt-state">' + esc(stLabel) + '</span>'
+            + '<span class="rail-tt-lead">' + esc(lead) + '</span>'
+            + '<span class="rail-tt-quota ' + esc(q.cls) + '">' + esc(q.text) + '</span>'
+            + '</div>';
+        }).join("")
+      : '<div class="rail-tt-row"><span class="rail-tt-state">No packs configured</span></div>';
+    const foNote = proj.failover_status && proj.failover_status.show_banner
+      ? '<div style="margin-top:6px;padding-top:5px;border-top:1px solid var(--border);color:#f3a6b6;font-size:10.5px">&#9888; '
+        + esc(proj.failover_status.reason || "Failover ready") + '</div>'
+      : "";
+    tt.innerHTML =
+      '<div class="rail-tt-head">'
+        + '<span class="rail-tt-title">' + esc(proj.name) + (proj.slug ? ' <span style="color:var(--dim);font-weight:400">#' + esc(proj.slug) + '</span>' : "") + '</span>'
+        + '<span class="rail-tt-policy">' + esc(policyLabel) + '</span>'
+      + '</div>'
+      + '<div class="rail-tt-rows">' + rowsHtml + '</div>'
+      + foNote;
+    const rect = tileEl.getBoundingClientRect();
+    tt.style.left = Math.round(rect.right + 10) + "px";
+    tt.style.top = Math.max(8, Math.min(window.innerHeight - 160, Math.round(rect.top - 4))) + "px";
+    tt.classList.add("show");
+    tt.setAttribute("aria-hidden", "false");
+  }
+
   function renderProjectRail() {
     const listEl = document.getElementById("projectRailList");
     const allBtn = document.getElementById("railAllProjectsBtn");
@@ -22574,15 +23171,37 @@ body.light .fleet-rec-mix-card { background: rgba(180, 106, 30, 0.06); border-co
     });
     const frag = document.createDocumentFragment();
     for (const p of projs) {
+      const packs = Array.isArray(p.packs) ? p.packs : [];
       const tile = document.createElement("button");
       tile.type = "button";
-      tile.className = "rail-tile" + (state.activeProjectId === p.id ? " active" : "");
+      tile.className = "rail-tile" + (state.activeProjectId === p.id ? " active" : "") + (packs.length ? " has-pack-pips" : "");
       tile.dataset.railProject = p.id;
       tile.dataset.projectSlug = p.slug || "";
       tile.style.setProperty("--rail-color", p.color || "#e89c52");
-      tile.title = p.name + (p.slug ? " · #" + p.slug : "") + (p.root_cwd || p.cwd ? " · " + (p.root_cwd || p.cwd) : "");
-      tile.setAttribute("aria-label", "Project " + p.name);
+      const packSummary = packs.map(function (pk) {
+        const q = resolvePackQuotaDisplay(pk);
+        const lead = pk.lead_alpha_handle ? " @" + pk.lead_alpha_handle : "";
+        return (pk.name || pk.slug || pk.id) + " [" + (pk.state || "active") + " · " + q.text + lead + "]";
+      }).join(" | ");
+      tile.title = p.name
+        + (p.slug ? " · #" + p.slug : "")
+        + (packSummary ? " · " + packSummary : "")
+        + (p.root_cwd || p.cwd ? " · " + (p.root_cwd || p.cwd) : "");
+      tile.setAttribute("aria-label", "Project " + p.name + (packs.length > 1 ? " (" + packs.length + " packs)" : ""));
       tile.textContent = projectMonogram(p.name);
+      if (packs.length) {
+        const pipsWrap = document.createElement("span");
+        pipsWrap.className = "rail-pack-pips";
+        pipsWrap.setAttribute("aria-hidden", "true");
+        for (const pk of packs.slice(0, 5)) {
+          const pip = document.createElement("span");
+          pip.className = "rail-pack-pip " + packPipClass(pk);
+          pip.dataset.packPip = pk.id || "";
+          pip.style.setProperty("--pip-color", packProviderColor(pk));
+          pipsWrap.appendChild(pip);
+        }
+        tile.appendChild(pipsWrap);
+      }
       if ((p.running_count || 0) > 0) {
         const dot = document.createElement("span");
         dot.className = "rail-running-dot";
@@ -22596,15 +23215,602 @@ body.light .fleet-rec-mix-card { background: rgba(180, 106, 30, 0.06); border-co
         badge.title = p.unread_inbox_count + " unread inbox message(s)";
         tile.appendChild(badge);
       }
-      if (Boolean(p.pending_stack_proposal) || (p.fence_warning_count || 0) > 0) {
+      const hasFailoverAlert = Boolean(p.failover_status && p.failover_status.show_banner);
+      if (Boolean(p.pending_stack_proposal) || (p.fence_warning_count || 0) > 0 || hasFailoverAlert) {
         const alert = document.createElement("span");
         alert.className = "rail-alert-dot";
-        alert.title = p.pending_stack_proposal ? "Pending model stack proposal" : "Fence warnings";
+        alert.title = hasFailoverAlert
+          ? (p.failover_status.reason || "Quota failover ready")
+          : (p.pending_stack_proposal ? "Pending model stack proposal" : "Fence warnings");
         tile.appendChild(alert);
       }
+      tile.addEventListener("mouseenter", function () { showRailPackTooltip(tile, p); });
+      tile.addEventListener("focus", function () { showRailPackTooltip(tile, p); });
+      tile.addEventListener("mouseleave", hideRailPackTooltip);
+      tile.addEventListener("blur", hideRailPackTooltip);
       frag.appendChild(tile);
     }
     listEl.replaceChildren(frag);
+  }
+
+  async function reorderProjectPacksOrder(projectId, orderedPackIds) {
+    if (!projectId || !Array.isArray(orderedPackIds) || orderedPackIds.length < 2) return;
+    try {
+      const res = await fetch("/api/projects/" + encodeURIComponent(projectId) + "/packs/reorder", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pack_ids: orderedPackIds }),
+      });
+      if (res.ok) {
+        const data = await res.json().catch(function () { return {}; });
+        applyProjectsPayload(data);
+        return;
+      }
+      if (res.status === 404 || res.status === 405) {
+        for (let i = 0; i < orderedPackIds.length; i++) {
+          await fetch("/api/projects/" + encodeURIComponent(projectId) + "/packs/" + encodeURIComponent(orderedPackIds[i]), {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ priority: i + 1 }),
+          });
+        }
+        await fetchProjects();
+      }
+    } catch (_) {}
+  }
+
+  function renderProjectPackBar() {
+    const bar = document.getElementById("projectPackBar");
+    if (!bar) return;
+    const activeProj = getActiveProject();
+    if (!activeProj) {
+      bar.style.display = "none";
+      bar.innerHTML = "";
+      return;
+    }
+    const packs = Array.isArray(activeProj.packs) ? activeProj.packs : [];
+    if (state.activePackId && !packs.some(function (pk) { return pk.id === state.activePackId; })) {
+      state.activePackId = null;
+    }
+    const pol = (activeProj.pack_policy && typeof activeProj.pack_policy === "object") ? activeProj.pack_policy : {};
+    const polMode = String(pol.mode || (packs.length >= 2 ? "failover" : "single")).toLowerCase();
+    const autoFo = Boolean(pol.auto_failover);
+    const thrPct = Number(pol.failover_quota_pct || 90);
+
+    const allTab = '<div class="proj-pack-tab' + (!state.activePackId ? " active" : "") + '">'
+      + '<button class="proj-pack-tab-btn" type="button" data-select-proj-pack="" aria-pressed="' + (!state.activePackId ? "true" : "false") + '">All Packs'
+      + (packs.length ? ' <span style="color:var(--dim);font-weight:500">(' + packs.length + ')</span>' : "")
+      + '</button></div>';
+
+    const packTabs = packs.map(function (pk, idx) {
+      const q = resolvePackQuotaDisplay(pk);
+      const isActiveTab = state.activePackId === pk.id;
+      const stKey = String(pk.state || "active").toLowerCase();
+      const stLabel = stKey === "quota_exhausted" ? "Quota" : (stKey.charAt(0).toUpperCase() + stKey.slice(1));
+      const moveControls = packs.length >= 2
+        ? '<button class="pack-move-btn" type="button" data-move-pack-id="' + esc(pk.id) + '" data-move-pack-dir="-1"'
+            + (idx === 0 ? " disabled" : "") + ' title="Move priority up" aria-label="Move ' + esc(pk.name || pk.slug) + ' priority up">&lsaquo;</button>'
+          + '<button class="pack-move-btn" type="button" data-move-pack-id="' + esc(pk.id) + '" data-move-pack-dir="1"'
+            + (idx === packs.length - 1 ? " disabled" : "") + ' title="Move priority down" aria-label="Move ' + esc(pk.name || pk.slug) + ' priority down">&rsaquo;</button>'
+        : "";
+      return '<div class="proj-pack-tab' + (isActiveTab ? " active" : "") + '" data-pack-id="' + esc(pk.id) + '"'
+        + (packs.length >= 2 ? ' draggable="true"' : "")
+        + ' style="--pack-accent:' + esc(packProviderColor(pk)) + '">'
+        + '<button class="proj-pack-tab-btn" type="button" data-select-proj-pack="' + esc(pk.id) + '" aria-pressed="' + (isActiveTab ? "true" : "false") + '"'
+        + ' title="' + esc((pk.name || pk.slug) + " · " + stLabel + (q.sourceLabel ? " · " + q.sourceLabel : "")) + '">'
+          + '<span class="proj-pack-dot" style="background:' + esc(packProviderColor(pk)) + '"></span>'
+          + '<span>' + esc(pk.name || pk.slug || pk.id) + '</span>'
+          + '<span class="proj-pack-state st-' + esc(stKey) + '">' + esc(stLabel) + '</span>'
+          + '<span class="proj-pack-quota ' + esc(q.cls) + '">' + esc(q.text) + '</span>'
+        + '</button>'
+        + moveControls
+        + '</div>';
+    }).join("");
+
+    const addBtn = '<button class="proj-add-pack-btn" id="projAddPackBtn" type="button" data-open-add-pack="1">+ Add Pack</button>';
+
+    const policyControls = packs.length >= 2
+      ? '<span class="proj-policy-seg" role="group" aria-label="Multi-Pack Policy">'
+          + '<button class="proj-policy-btn' + (polMode === "failover" ? " active" : "") + '" type="button" data-set-pack-policy="failover" aria-pressed="' + (polMode === "failover" ? "true" : "false") + '">Failover</button>'
+          + '<button class="proj-policy-btn' + (polMode === "simultaneous" ? " active" : "") + '" type="button" data-set-pack-policy="simultaneous" aria-pressed="' + (polMode === "simultaneous" ? "true" : "false") + '">Simultaneous</button>'
+        + '</span>'
+        + '<button class="proj-auto-fo-btn' + (autoFo ? " on" : "") + '" type="button" data-toggle-auto-failover="1" aria-pressed="' + (autoFo ? "true" : "false") + '"'
+        + ' title="Automatically fail over when primary pack hits ' + esc(String(thrPct)) + '% quota">'
+          + (autoFo ? ("Auto-Failover: On (" + esc(String(thrPct)) + "%)") : "Auto-Failover: Off")
+        + '</button>'
+      : "";
+
+    const mergeBtn = (state.projects || []).length >= 2
+      ? '<button class="btn-ghost" type="button" data-open-merge-modal="1" style="font-size:11px;padding:3px 9px" title="Consolidate duplicate projects into Packs">Merge…</button>'
+      : "";
+
+    bar.innerHTML =
+      '<div class="proj-pack-tabs">' + allTab + packTabs + addBtn + '</div>'
+      + '<div class="proj-policy-group">' + policyControls + mergeBtn + '</div>';
+    bar.style.display = "flex";
+    wireProjectPackBarEvents();
+  }
+
+  let _draggedPackId = null;
+  function wireProjectPackBarEvents() {
+    const bar = document.getElementById("projectPackBar");
+    if (!bar || bar.dataset.wpWired) return;
+    bar.dataset.wpWired = "1";
+    bar.addEventListener("click", async function (ev) {
+      const addBtn = ev.target.closest("[data-open-add-pack]");
+      if (addBtn) {
+        const p = getActiveProject();
+        if (p) openAddPackModal(p);
+        return;
+      }
+      const mergeBtn = ev.target.closest("[data-open-merge-modal]");
+      if (mergeBtn) {
+        const p = getActiveProject();
+        if (p) openMergeProjectsModal(p);
+        return;
+      }
+      const moveBtn = ev.target.closest("[data-move-pack-id]");
+      if (moveBtn && !moveBtn.disabled) {
+        const p = getActiveProject();
+        if (!p || !Array.isArray(p.packs)) return;
+        const ids = p.packs.map(function (pk) { return pk.id; });
+        const idx = ids.indexOf(moveBtn.dataset.movePackId);
+        const dir = Number(moveBtn.dataset.movePackDir || 0);
+        const nextIdx = idx + dir;
+        if (idx < 0 || nextIdx < 0 || nextIdx >= ids.length) return;
+        const moved = ids.splice(idx, 1)[0];
+        ids.splice(nextIdx, 0, moved);
+        await reorderProjectPacksOrder(p.id, ids);
+        return;
+      }
+      const polBtn = ev.target.closest("[data-set-pack-policy]");
+      if (polBtn) {
+        const p = getActiveProject();
+        if (!p) return;
+        const newMode = polBtn.dataset.setPackPolicy;
+        const nextPol = Object.assign({}, p.pack_policy || {}, { mode: newMode });
+        await patchProjectFields(p.id, { pack_policy: nextPol });
+        return;
+      }
+      const autoBtn = ev.target.closest("[data-toggle-auto-failover]");
+      if (autoBtn) {
+        const p = getActiveProject();
+        if (!p) return;
+        const curPol = p.pack_policy || {};
+        const nextPol = Object.assign({}, curPol, { auto_failover: !Boolean(curPol.auto_failover) });
+        await patchProjectFields(p.id, { pack_policy: nextPol });
+        return;
+      }
+      const tabBtn = ev.target.closest("[data-select-proj-pack]");
+      if (tabBtn) {
+        state.activePackId = tabBtn.dataset.selectProjPack || null;
+        renderProjectPackBar();
+        renderSidebar();
+        if (window._onActiveProjectChanged) window._onActiveProjectChanged();
+      }
+    });
+    bar.addEventListener("dragstart", function (ev) {
+      const tab = ev.target.closest(".proj-pack-tab[data-pack-id]");
+      if (!tab) return;
+      _draggedPackId = tab.dataset.packId;
+      tab.classList.add("dragging");
+      if (ev.dataTransfer) {
+        ev.dataTransfer.effectAllowed = "move";
+        try { ev.dataTransfer.setData("text/plain", _draggedPackId); } catch (_) {}
+      }
+    });
+    bar.addEventListener("dragend", function () {
+      _draggedPackId = null;
+      bar.querySelectorAll(".proj-pack-tab").forEach(function (n) { n.classList.remove("dragging", "drag-over"); });
+    });
+    bar.addEventListener("dragover", function (ev) {
+      const tab = ev.target.closest(".proj-pack-tab[data-pack-id]");
+      if (!tab || !_draggedPackId || tab.dataset.packId === _draggedPackId) return;
+      ev.preventDefault();
+      bar.querySelectorAll(".proj-pack-tab.drag-over").forEach(function (n) { n.classList.remove("drag-over"); });
+      tab.classList.add("drag-over");
+    });
+    bar.addEventListener("dragleave", function (ev) {
+      const tab = ev.target.closest(".proj-pack-tab[data-pack-id]");
+      if (tab) tab.classList.remove("drag-over");
+    });
+    bar.addEventListener("drop", async function (ev) {
+      const tab = ev.target.closest(".proj-pack-tab[data-pack-id]");
+      if (!tab || !_draggedPackId || tab.dataset.packId === _draggedPackId) return;
+      ev.preventDefault();
+      const targetId = tab.dataset.packId;
+      const draggedId = _draggedPackId;
+      _draggedPackId = null;
+      const p = getActiveProject();
+      if (!p || !Array.isArray(p.packs)) return;
+      const ids = p.packs.map(function (pk) { return pk.id; });
+      const fromIdx = ids.indexOf(draggedId);
+      const toIdx = ids.indexOf(targetId);
+      if (fromIdx < 0 || toIdx < 0 || fromIdx === toIdx) return;
+      ids.splice(fromIdx, 1);
+      ids.splice(toIdx, 0, draggedId);
+      await reorderProjectPacksOrder(p.id, ids);
+    });
+  }
+
+  function renderProjectFailoverBanner() {
+    const banner = document.getElementById("projectFailoverBanner");
+    if (!banner) return;
+    const activeProj = getActiveProject();
+    if (!activeProj) {
+      banner.style.display = "none";
+      banner.classList.remove("audit-ok");
+      banner.innerHTML = "";
+      return;
+    }
+    const notice = state.failoverAuditNotice;
+    if (notice && notice.projectId === activeProj.id) {
+      banner.classList.add("audit-ok");
+      banner.innerHTML =
+        '<div class="pfb-body">'
+          + '<span class="pfb-badge">Failover Complete</span>'
+          + '<span>' + esc(notice.message || "Pack failover completed") + '</span>'
+          + (notice.eventId ? '<span class="pfb-target">Audit ' + esc(notice.eventId) + '</span>' : "")
+        + '</div>'
+        + '<div class="pfb-actions">'
+          + '<button class="btn-ghost" type="button" data-proj-failover-clear-notice="1">Dismiss</button>'
+        + '</div>';
+      banner.style.display = "flex";
+      wireProjectFailoverBannerEvents();
+      return;
+    }
+    banner.classList.remove("audit-ok");
+    const fo = activeProj.failover_status;
+    if (!fo || !fo.show_banner || !fo.next_pack_id) {
+      banner.style.display = "none";
+      banner.innerHTML = "";
+      return;
+    }
+    const foKey = activeProj.id + ":" + String(fo.primary_pack_id || "") + "->" + String(fo.next_pack_id || "");
+    if (state.failoverDismissedKeys && state.failoverDismissedKeys[foKey]) {
+      banner.style.display = "none";
+      banner.innerHTML = "";
+      return;
+    }
+    const nextName = fo.next_pack_name || fo.next_pack_slug || fo.next_pack_id;
+    const nextPctText = fo.next_pack_peak_pct != null ? (Math.round(Number(fo.next_pack_peak_pct)) + "%") : "healthy";
+    const armed = state.failoverConfirmKey === foKey;
+    const actionsHtml = armed
+      ? '<button class="btn-send" id="projFailoverConfirmBtn" type="button" data-proj-failover-step="confirm">Confirm Fail Over to ' + esc(nextName) + '</button>'
+        + '<button class="btn-ghost" type="button" data-proj-failover-step="cancel">Cancel</button>'
+      : '<button class="btn-send" id="projFailoverActionBtn" type="button" data-proj-failover-step="arm">Fail Over to ' + esc(nextName) + '</button>'
+        + '<button class="btn-ghost" type="button" data-proj-failover-dismiss="' + esc(foKey) + '">Dismiss</button>';
+
+    banner.innerHTML =
+      '<div class="pfb-body">'
+        + '<span class="pfb-badge">Quota Failover</span>'
+        + '<span>' + esc(fo.reason || "Primary pack hit quota threshold") + '</span>'
+        + '<span class="pfb-target">Next: ' + esc(nextName) + ' · ' + esc(nextPctText) + '</span>'
+        + (fo.human_only_blocked ? '<span class="pfb-target">Human approval required</span>' : "")
+      + '</div>'
+      + '<div class="pfb-actions">' + actionsHtml + '</div>';
+    banner.style.display = "flex";
+    wireProjectFailoverBannerEvents();
+  }
+
+  function wireProjectFailoverBannerEvents() {
+    const banner = document.getElementById("projectFailoverBanner");
+    if (!banner || banner.dataset.wpWired) return;
+    banner.dataset.wpWired = "1";
+    banner.addEventListener("click", async function (ev) {
+      if (ev.target.closest("[data-proj-failover-clear-notice]")) {
+        state.failoverAuditNotice = null;
+        renderProjectFailoverBanner();
+        return;
+      }
+      const dism = ev.target.closest("[data-proj-failover-dismiss]");
+      if (dism) {
+        const key = dism.dataset.projFailoverDismiss;
+        if (key) state.failoverDismissedKeys[key] = true;
+        state.failoverConfirmKey = null;
+        renderProjectFailoverBanner();
+        return;
+      }
+      const stepBtn = ev.target.closest("[data-proj-failover-step]");
+      if (!stepBtn) return;
+      const activeProj = getActiveProject();
+      const fo = activeProj && activeProj.failover_status;
+      if (!activeProj || !fo || !fo.next_pack_id) return;
+      const foKey = activeProj.id + ":" + String(fo.primary_pack_id || "") + "->" + String(fo.next_pack_id || "");
+      const step = stepBtn.dataset.projFailoverStep;
+      if (step === "arm") {
+        state.failoverConfirmKey = foKey;
+        renderProjectFailoverBanner();
+        return;
+      }
+      if (step === "cancel") {
+        state.failoverConfirmKey = null;
+        renderProjectFailoverBanner();
+        return;
+      }
+      if (step === "confirm") {
+        stepBtn.disabled = true;
+        try {
+          const res = await fetch("/api/projects/" + encodeURIComponent(activeProj.id) + "/failover", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              target_pack_id: fo.next_pack_id,
+              reason: fo.reason || "1-click quota failover",
+              drain_current_state: fo.drain_recommended_state || "draining",
+              notify_lead: true,
+              trigger: "banner_1click",
+            }),
+          });
+          const data = await res.json().catch(function () { return {}; });
+          if (!res.ok) {
+            state.failoverConfirmKey = null;
+            state.failoverAuditNotice = {
+              projectId: activeProj.id,
+              message: data.error || ("Failover failed (HTTP " + res.status + ")"),
+              eventId: "",
+            };
+            renderProjectFailoverBanner();
+            return;
+          }
+          const nextName = fo.next_pack_name || fo.next_pack_slug || fo.next_pack_id;
+          state.failoverConfirmKey = null;
+          state.activePackId = null;
+          state.failoverAuditNotice = {
+            projectId: activeProj.id,
+            message: "Failed over to " + nextName + (data.notified ? " · Lead Alpha notified" : " · Audit logged"),
+            eventId: (data.event && data.event.id) || "",
+          };
+          applyProjectsPayload(data);
+        } catch (err) {
+          stepBtn.disabled = false;
+          state.failoverConfirmKey = null;
+          state.failoverAuditNotice = {
+            projectId: activeProj.id,
+            message: "Failover failed: " + err.message,
+            eventId: "",
+          };
+          renderProjectFailoverBanner();
+        }
+      }
+    });
+  }
+
+  function openAddPackModal(proj) {
+    const modal = document.getElementById("addPackModal");
+    if (!modal || !proj) return;
+    state.addPackProjectId = proj.id;
+    const h = document.getElementById("addPackModalHeading");
+    if (h) h.textContent = "Add Pack to " + (proj.name || proj.id);
+    const err = document.getElementById("addPackModalError");
+    if (err) { err.textContent = ""; err.classList.remove("show"); }
+    const stackSel = document.getElementById("apStackSelect");
+    if (stackSel) {
+      stackSel.innerHTML = stackProfileList().map(function (pr) {
+        return '<option value="' + esc(pr.id) + '">' + esc(pr.name || pr.id) + '</option>';
+      }).join("");
+    }
+    const alphaSel = document.getElementById("apLeadAlphaSelect");
+    if (alphaSel) {
+      const alphas = Array.isArray(state.alphas) ? state.alphas : [];
+      alphaSel.innerHTML = '<option value="">(none)</option>' + alphas.map(function (a) {
+        return '<option value="' + esc(a.handle) + '">@' + esc(a.handle) + (a.name ? " · " + esc(a.name) : "") + '</option>';
+      }).join("");
+    }
+    const nameIn = document.getElementById("apNameInput");
+    if (nameIn) nameIn.value = "";
+    const capIn = document.getElementById("apCapInput");
+    if (capIn) capIn.value = "3";
+    const affIn = document.getElementById("apAffinityInput");
+    if (affIn) affIn.value = "";
+    modal.classList.add("open");
+    if (nameIn) nameIn.focus();
+  }
+
+  function closeAddPackModal() {
+    const modal = document.getElementById("addPackModal");
+    if (modal) modal.classList.remove("open");
+    state.addPackProjectId = null;
+  }
+
+  async function saveAddPackModal() {
+    const pid = state.addPackProjectId;
+    if (!pid) return;
+    const err = document.getElementById("addPackModalError");
+    const showErr = function (m) { if (err) { err.textContent = m; err.classList.add("show"); } };
+    const gv = function (id) { const n = document.getElementById(id); return n ? String(n.value || "").trim() : ""; };
+    const name = gv("apNameInput");
+    const stackId = gv("apStackSelect") || "claude";
+    if (!name) { showErr("Pack name is required"); return; }
+    const btn = document.getElementById("saveAddPackModalBtn");
+    if (btn) btn.disabled = true;
+    try {
+      const res = await fetch("/api/projects/" + encodeURIComponent(pid) + "/packs", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: name,
+          model_stack_id: stackId,
+          lead_alpha_handle: gv("apLeadAlphaSelect"),
+          state: gv("apStateSelect") || "standby",
+          concurrency_cap: Math.max(1, Math.min(50, Number(gv("apCapInput") || 3))),
+          color: gv("apColorSelect") || "#5bc0eb",
+          label_affinity: gv("apAffinityInput"),
+        }),
+      });
+      const data = await res.json().catch(function () { return {}; });
+      if (!res.ok) { showErr(data.error || ("Add pack failed (HTTP " + res.status + ")")); return; }
+      closeAddPackModal();
+      applyProjectsPayload(data);
+    } catch (e) {
+      showErr("Network error: " + e.message);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  function openMergeProjectsModal(targetProj) {
+    const modal = document.getElementById("mergeProjectsModal");
+    if (!modal || !targetProj) return;
+    state.mergeTargetProjectId = targetProj.id;
+    state.mergeDryRunResult = null;
+    const err = document.getElementById("mergeProjectsError");
+    if (err) { err.textContent = ""; err.classList.remove("show"); }
+    const summary = document.getElementById("mergeTargetSummary");
+    if (summary) {
+      summary.innerHTML = '<strong>' + esc(targetProj.name) + '</strong>'
+        + (targetProj.slug ? ' <span class="mono" style="color:var(--dim)">#' + esc(targetProj.slug) + '</span>' : "")
+        + ' <span style="color:var(--muted)">(' + ((targetProj.packs || []).length || 1) + ' existing pack(s))</span>';
+    }
+    const list = document.getElementById("mergeSourceList");
+    const others = (state.projects || []).filter(function (p) { return p.id !== targetProj.id; });
+    if (list) {
+      if (!others.length) {
+        list.innerHTML = '<div style="color:var(--dim);font-size:12px">No other projects available to merge.</div>';
+      } else {
+        list.innerHTML = others.map(function (src) {
+          const defPackName = src.model_stack_id ? (src.model_stack_id.charAt(0).toUpperCase() + src.model_stack_id.slice(1)) : src.name;
+          return '<div class="merge-source-row" data-merge-src-id="' + esc(src.id) + '">'
+            + '<input type="checkbox" class="merge-src-check" value="' + esc(src.id) + '" style="width:auto;accent-color:var(--claude)">'
+            + '<div style="min-width:0"><strong style="display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(src.name) + '</strong>'
+              + '<span class="mono" style="font-size:10.5px;color:var(--dim)">' + esc(src.thread_count || 0) + ' threads · ' + esc(src.model_stack_id || "default") + '</span></div>'
+            + '<input type="text" class="merge-src-pack-name" value="' + esc(defPackName) + '" placeholder="Pack name" aria-label="Pack name for ' + esc(src.name) + '">'
+            + '<select class="merge-src-pack-state" aria-label="Initial state for ' + esc(src.name) + '">'
+              + '<option value="standby" selected>Standby</option>'
+              + '<option value="active">Active</option>'
+            + '</select>'
+            + '</div>';
+        }).join("");
+      }
+    }
+    const preview = document.getElementById("mergePreviewBox");
+    if (preview) { preview.style.display = "none"; preview.innerHTML = ""; }
+    const confirmBtn = document.getElementById("mergeConfirmBtn");
+    if (confirmBtn) confirmBtn.disabled = true;
+    modal.classList.add("open");
+  }
+
+  function closeMergeProjectsModal() {
+    const modal = document.getElementById("mergeProjectsModal");
+    if (modal) modal.classList.remove("open");
+    state.mergeTargetProjectId = null;
+    state.mergeDryRunResult = null;
+  }
+
+  function collectMergePayload(dryRun) {
+    const list = document.getElementById("mergeSourceList");
+    const sourceIds = [];
+    const assignments = {};
+    if (list) {
+      for (const row of list.querySelectorAll(".merge-source-row")) {
+        const chk = row.querySelector(".merge-src-check");
+        if (!chk || !chk.checked) continue;
+        const sid = row.dataset.mergeSrcId;
+        if (!sid) continue;
+        sourceIds.push(sid);
+        const pname = row.querySelector(".merge-src-pack-name") ? row.querySelector(".merge-src-pack-name").value.trim() : "";
+        const pstate = row.querySelector(".merge-src-pack-state") ? row.querySelector(".merge-src-pack-state").value : "standby";
+        assignments[sid] = { name: pname || undefined, state: pstate };
+      }
+    }
+    const polSel = document.getElementById("mergePolicyModeSelect");
+    return {
+      target_project_id: state.mergeTargetProjectId,
+      source_project_ids: sourceIds,
+      pack_assignments: assignments,
+      pack_policy_mode: polSel ? polSel.value : "failover",
+      dry_run: Boolean(dryRun),
+    };
+  }
+
+  async function runMergeDryRun() {
+    const err = document.getElementById("mergeProjectsError");
+    const preview = document.getElementById("mergePreviewBox");
+    const confirmBtn = document.getElementById("mergeConfirmBtn");
+    const dryBtn = document.getElementById("mergeDryRunBtn");
+    const showErr = function (m) { if (err) { err.textContent = m; err.classList.add("show"); } };
+    if (err) { err.textContent = ""; err.classList.remove("show"); }
+    const body = collectMergePayload(true);
+    if (!body.source_project_ids.length) {
+      showErr("Select at least one source project to merge.");
+      return;
+    }
+    if (dryBtn) dryBtn.disabled = true;
+    try {
+      const res = await fetch("/api/projects/merge", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const data = await res.json().catch(function () { return {}; });
+      if (!res.ok) {
+        showErr(data.error || ("Preview failed (HTTP " + res.status + ")"));
+        if (confirmBtn) confirmBtn.disabled = true;
+        return;
+      }
+      state.mergeDryRunResult = data;
+      const pv = data.preview || {};
+      const ct = data.counts || {};
+      const threadsN = pv.threads_remapped != null ? pv.threads_remapped : (ct.threads_remapped || 0);
+      const beadsN = pv.beads_links_merged != null ? pv.beads_links_merged : (ct.bead_links_merged || 0);
+      const permsN = pv.permission_rules_merged != null ? pv.permission_rules_merged : (ct.permission_rules_added || 0);
+      const inboxN = pv.inbox_messages_merged != null ? pv.inbox_messages_merged : (ct.inbox_messages_merged || 0);
+      const resPacks = (pv.project && Array.isArray(pv.project.packs)) ? pv.project.packs : (data.resulting_packs || []);
+      const packsListHtml = resPacks.map(function (pk) {
+        return '<span class="ctx-pill" style="cursor:default">'
+          + '<span class="proj-pack-dot" style="background:' + esc(packProviderColor(pk)) + '"></span>'
+          + esc(pk.name || pk.slug || pk.id) + ' (' + esc(pk.state || "active") + ')'
+          + '</span>';
+      }).join(" ");
+      if (preview) {
+        preview.innerHTML =
+          '<strong style="color:#9ae0b4">Zero-Loss Dry-Run Preview</strong>'
+          + (data.demo_mode ? ' <span class="pfb-target">Demo preview (read-only)</span>' : "")
+          + '<div class="merge-counts-grid">'
+            + '<div class="merge-count-card"><span>Threads Preserved</span><strong>' + esc(String(threadsN)) + '</strong></div>'
+            + '<div class="merge-count-card"><span>Bead Links Merged</span><strong>' + esc(String(beadsN)) + '</strong></div>'
+            + '<div class="merge-count-card"><span>Permissions Unioned</span><strong>' + esc(String(permsN)) + '</strong></div>'
+            + '<div class="merge-count-card"><span>Inbox Memos Kept</span><strong>' + esc(String(inboxN)) + '</strong></div>'
+          + '</div>'
+          + '<div style="margin-top:8px;display:flex;gap:5px;flex-wrap:wrap;align-items:center"><span style="color:var(--dim)">Resulting Packs:</span> ' + packsListHtml + '</div>';
+        preview.style.display = "block";
+      }
+      if (confirmBtn) confirmBtn.disabled = Boolean(data.demo_mode);
+    } catch (e) {
+      showErr("Network error: " + e.message);
+    } finally {
+      if (dryBtn) dryBtn.disabled = false;
+    }
+  }
+
+  async function confirmMergeProjects() {
+    const err = document.getElementById("mergeProjectsError");
+    const confirmBtn = document.getElementById("mergeConfirmBtn");
+    const showErr = function (m) { if (err) { err.textContent = m; err.classList.add("show"); } };
+    const body = collectMergePayload(false);
+    if (!body.source_project_ids.length) { showErr("Select at least one source project."); return; }
+    if (confirmBtn) confirmBtn.disabled = true;
+    try {
+      const res = await fetch("/api/projects/merge", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const data = await res.json().catch(function () { return {}; });
+      if (!res.ok) {
+        showErr(data.error || ("Merge failed (HTTP " + res.status + ")"));
+        if (confirmBtn) confirmBtn.disabled = false;
+        return;
+      }
+      const tid = body.target_project_id;
+      closeMergeProjectsModal();
+      state.activeProjectId = tid;
+      state.activePackId = null;
+      applyProjectsPayload(data);
+    } catch (e) {
+      showErr("Network error: " + e.message);
+      if (confirmBtn) confirmBtn.disabled = false;
+    }
   }
 
   function renderProjectContextHeader() {
@@ -22940,6 +24146,15 @@ body.light .fleet-rec-mix-card { background: rgba(180, 106, 30, 0.06); border-co
         else pmAddExtraDirRow(String(ed || ""), "ro");
       }
     }
+    const pol = (p.pack_policy && typeof p.pack_policy === "object") ? p.pack_policy : {};
+    const autoFoEl = document.getElementById("pmAutoFailoverToggle");
+    if (autoFoEl) autoFoEl.checked = Boolean(pol.auto_failover);
+    const thrEl = document.getElementById("pmFailoverThresholdInput");
+    if (thrEl) thrEl.value = String(pol.failover_quota_pct != null ? pol.failover_quota_pct : 90);
+    const mergeBtn = document.getElementById("openMergeProjectsBtn");
+    if (mergeBtn) {
+      mergeBtn.style.display = (projOrNull && (state.projects || []).length >= 2) ? "" : "none";
+    }
     modal.classList.add("open");
     const nameInput = document.getElementById("pmNameInput");
     if (nameInput) nameInput.focus();
@@ -22989,6 +24204,15 @@ body.light .fleet-rec-mix-card { background: rgba(180, 106, 30, 0.06); border-co
         mode: getVal("pmPermModeSelect") || "beta_delegated",
       }),
     };
+    const autoFoEl = document.getElementById("pmAutoFailoverToggle");
+    const thrEl = document.getElementById("pmFailoverThresholdInput");
+    if (autoFoEl || thrEl) {
+      const thrVal = Math.max(50, Math.min(100, Number((thrEl && thrEl.value) || 90)));
+      payload.pack_policy = Object.assign({}, (editing && editing.pack_policy) || {}, {
+        auto_failover: Boolean(autoFoEl && autoFoEl.checked),
+        failover_quota_pct: Number.isNaN(thrVal) ? 90 : thrVal,
+      });
+    }
     if (projectModalEditingId) {
       // Always send slug on edit: the backend normalizes it, auto-regenerates a
       // default-derived slug on rename, and dedupes against other projects.
@@ -23031,6 +24255,47 @@ body.light .fleet-rec-mix-card { background: rgba(180, 106, 30, 0.06); border-co
     if (cancelBtn) cancelBtn.addEventListener("click", closeProjectModal);
     const saveBtn = document.getElementById("saveProjectModalBtn");
     if (saveBtn) saveBtn.addEventListener("click", saveProjectModal);
+    const mergeOpenBtn = document.getElementById("openMergeProjectsBtn");
+    if (mergeOpenBtn) {
+      mergeOpenBtn.addEventListener("click", function () {
+        const target = projectModalEditingId ? projectById(projectModalEditingId) : null;
+        if (!target) return;
+        closeProjectModal();
+        openMergeProjectsModal(target);
+      });
+    }
+    const apModal = document.getElementById("addPackModal");
+    if (apModal && !apModal.dataset.wpWired) {
+      apModal.dataset.wpWired = "1";
+      const apClose = document.getElementById("closeAddPackModalBtn");
+      const apCancel = document.getElementById("cancelAddPackModalBtn");
+      const apSave = document.getElementById("saveAddPackModalBtn");
+      if (apClose) apClose.addEventListener("click", closeAddPackModal);
+      if (apCancel) apCancel.addEventListener("click", closeAddPackModal);
+      if (apSave) apSave.addEventListener("click", saveAddPackModal);
+      apModal.addEventListener("click", function (ev) { if (ev.target === apModal) closeAddPackModal(); });
+    }
+    const mgModal = document.getElementById("mergeProjectsModal");
+    if (mgModal && !mgModal.dataset.wpWired) {
+      mgModal.dataset.wpWired = "1";
+      const mgClose = document.getElementById("closeMergeProjectsBtn");
+      const mgCancel = document.getElementById("cancelMergeProjectsBtn");
+      const mgDry = document.getElementById("mergeDryRunBtn");
+      const mgConfirm = document.getElementById("mergeConfirmBtn");
+      if (mgClose) mgClose.addEventListener("click", closeMergeProjectsModal);
+      if (mgCancel) mgCancel.addEventListener("click", closeMergeProjectsModal);
+      if (mgDry) mgDry.addEventListener("click", runMergeDryRun);
+      if (mgConfirm) mgConfirm.addEventListener("click", confirmMergeProjects);
+      mgModal.addEventListener("click", function (ev) { if (ev.target === mgModal) closeMergeProjectsModal(); });
+      mgModal.addEventListener("change", function () {
+        if (mgConfirm) mgConfirm.disabled = true;
+        state.mergeDryRunResult = null;
+      });
+      mgModal.addEventListener("input", function () {
+        if (mgConfirm) mgConfirm.disabled = true;
+        state.mergeDryRunResult = null;
+      });
+    }
     const addBtn = document.getElementById("pmAddExtraDirBtn");
     if (addBtn) addBtn.addEventListener("click", function () { pmAddExtraDirRow("", "ro"); });
     const nameInput = document.getElementById("pmNameInput");
@@ -23058,6 +24323,8 @@ body.light .fleet-rec-mix-card { background: rgba(180, 106, 30, 0.06); border-co
   function renderM4Surfaces() {
     renderProjectRail();
     renderProjectContextHeader();
+    renderProjectPackBar();
+    renderProjectFailoverBanner();
     renderStackProposalBanner();
     renderDenLeadCard();
   }
@@ -23462,12 +24729,19 @@ body.light .fleet-rec-mix-card { background: rgba(180, 106, 30, 0.06); border-co
 
   async function openProjectIsolated(projId) {
     if (!projId) return;
+    if (state.activeProjectId !== projId) {
+      state.activePackId = null;
+      state.failoverConfirmKey = null;
+    }
     state.activeProjectId = projId;
     state.showArchived = false;
+    hideRailPackTooltip();
     // Stay on the Tasks & Beads cockpit when the user is already there (wp-qcu).
     if (state.view !== "tasks") switchView("threads");
     renderProjectRail();
     renderProjectContextHeader();
+    renderProjectPackBar();
+    renderProjectFailoverBanner();
     renderStackProposalBanner();
     renderSidebar();
     if (window._onActiveProjectChanged) window._onActiveProjectChanged();
@@ -23491,6 +24765,10 @@ body.light .fleet-rec-mix-card { background: rgba(180, 106, 30, 0.06); border-co
     openProjectIsolated: openProjectIsolated,
     renderProjectRail: renderProjectRail,
     renderProjectContextHeader: renderProjectContextHeader,
+    renderProjectPackBar: renderProjectPackBar,
+    renderProjectFailoverBanner: renderProjectFailoverBanner,
+    openAddPackModal: openAddPackModal,
+    openMergeProjectsModal: openMergeProjectsModal,
     renderStackProposalBanner: renderStackProposalBanner,
     getActiveProject: getActiveProject,
     projectMonogram: projectMonogram,
@@ -24973,6 +26251,9 @@ body.light .fleet-rec-mix-card { background: rgba(180, 106, 30, 0.06); border-co
       const allTile = ev.target.closest("#railAllProjectsBtn");
       if (allTile) {
         state.activeProjectId = null;
+        state.activePackId = null;
+        state.failoverConfirmKey = null;
+        hideRailPackTooltip();
         renderM4Surfaces();
         renderSidebar();
         if (window._onActiveProjectChanged) window._onActiveProjectChanged();
