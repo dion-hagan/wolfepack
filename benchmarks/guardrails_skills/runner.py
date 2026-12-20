@@ -1183,7 +1183,10 @@ def _case_04_den_lead_sovereignty(*, model: str = "local-basalt", live: bool = F
         launched: list[dict] = []
 
         def _fake_launch_worker(model_, cwd, mode, run_id, label, task_file, **kwargs):
-            launched.append({"model": model_, "cwd": cwd, "run_id": run_id, "label": label})
+            launched.append({
+                "model": model_, "cwd": cwd, "run_id": run_id, "label": label,
+                "parent_session_id": kwargs.get("parent_session_id"),
+            })
             meta_p = den.runs_dir / f"{run_id}.meta.json"
             if not meta_p.exists():
                 den._write_json(meta_p, {
@@ -1257,17 +1260,24 @@ def _case_04_den_lead_sovereignty(*, model: str = "local-basalt", live: bool = F
                  f"got {st} {body.get('code')}")
 
         # 2b. read-only exception: plan-mode reviewer nested under #den may overlap
-        # live-lead cwd -> 202 and audited as den_readonly_review (never den_direct_wake)
+        # live-lead cwd -> 202, auto-nested under #den, and audited as
+        # den_readonly_review (never den_direct_wake)
         st, body = den.req("POST", "/api/runs/launch", {
             "model": "deepseek", "cwd": str(repo_a), "permission_mode": "plan",
             "tier": "pup", "role": "reviewer", "prompt": "Read-only review of repo A",
         }, token=tok_den)
         ck.check("launch_readonly_review_ok", st == 202, f"got {st} {body}")
-        ro_entries = [e for e in bridge.list_bridge_log(limit=20) if e.get("mode") == "den_readonly_review"]
+        ck.check("launch_readonly_review_nested_under_den",
+                 bool(launched) and launched[-1].get("parent_session_id") == den_tid,
+                 f"last_launch={launched[-1] if launched else None}")
+        bridge_entries = bridge.list_bridge_log(limit=20)
+        ro_entries = [e for e in bridge_entries if e.get("mode") == "den_readonly_review"]
+        dw_early = [e for e in bridge_entries if e.get("mode") == "den_direct_wake"]
         ck.check("bridge_readonly_review_logged",
                  len(ro_entries) == 1 and ro_entries[0].get("to_project_id") == pid_a
-                 and ro_entries[0].get("from_alpha_handle") == "sara",
-                 f"entries={ro_entries}")
+                 and ro_entries[0].get("from_alpha_handle") == "sara"
+                 and len(dw_early) == 0,
+                 f"ro={ro_entries} dw={dw_early}")
 
         # 3. direct_wake_policy=never blocks even offline targets
         projects.update_den_lead({"direct_wake_policy": "never"})

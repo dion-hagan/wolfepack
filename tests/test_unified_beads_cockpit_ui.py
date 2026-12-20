@@ -34,8 +34,8 @@ Covers the three layers the Phase 2 implementation touches:
    ``skills/beads-tasks/SKILL.md`` documentation of the canonical naming
    fields and the sync-prs route.
 
-Hermeticity: importing ``tests.test_beads_routes_and_cockpit`` activates the
-``tests._isolation`` sandbox before any wolfeden backend module loads; the
+Hermeticity: this module invokes ``tests._isolation.install_test_sandbox()``
+directly before any wolfeden backend module loads; the
 HTTP tests run the server on an ephemeral port (``:0``) with every path,
 session source and PR binding redirected into a ``tempfile.TemporaryDirectory``
 and both ``gh``-backed PR feeds patched; unit tests keep their
