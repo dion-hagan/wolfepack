@@ -31,7 +31,6 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import Any
 
 import pytest
-import yaml
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 SITE_DIR = REPO_ROOT / "site"
@@ -83,7 +82,8 @@ def _start_server(
     webhook_url: str = "",
     rate_limit_max: int = 5,
     rate_limit_window_s: float = 60.0,
-) -> tuple[site_server.WolfePackHTTPServer, str, io.StringIO]:
+    trust_proxy_headers: bool = True,
+) -> tuple[Any, str, io.StringIO]:
     log_buf = io.StringIO()
     srv = site_server.create_server(
         dist_dir=dist_dir,
@@ -94,6 +94,7 @@ def _start_server(
         webhook_url=webhook_url,
         rate_limit_max=rate_limit_max,
         rate_limit_window_s=rate_limit_window_s,
+        trust_proxy_headers=trust_proxy_headers,
         log_stream=log_buf,
     )
     thread = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
@@ -223,7 +224,9 @@ def test_server_healthz_static_gzip_headers_and_all_routes(
         assert "accept-encoding" in headers.get("vary", "").lower()
         assert headers.get("x-content-type-options") == "nosniff"
         assert headers.get("x-frame-options") == "DENY"
-        assert "default-src 'self'" in headers.get("content-security-policy", "")
+        csp = headers.get("content-security-policy", "")
+        assert "default-src 'self'" in csp
+        assert "'unsafe-inline'" not in csp
         html_text = gzip.decompress(body).decode("utf-8")
         assert "96.2%" in html_text
         assert "99.75%" in html_text
@@ -361,23 +364,30 @@ def test_waitlist_api_validation_duplicates_honeypot_ratelimit_webhook_and_expor
         assert json.loads(body.decode("utf-8"))["ok"] is True
         assert len([ln for ln in log_buf.getvalue().splitlines() if ln.strip()]) == 1
 
-        # 5. CSV formula-injection test entry + rate limiting on same X-Forwarded-For IP
+        # 5. CSV formula-injection test entry + rate limiting against spoofed leftmost XFF
         for i in range(4):
+            # Attacker varies leftmost X-Forwarded-For value while proxy appends real IP on right
             st, _, _ = _http_request(
                 f"{base}/api/waitlist",
                 method="POST",
-                headers={"Content-Type": "application/json", "X-Forwarded-For": "198.51.100.7, 10.0.0.1"},
+                headers={
+                    "Content-Type": "application/json",
+                    "X-Forwarded-For": f"10.99.0.{i}, 198.51.100.7",
+                },
                 body=json.dumps({
                     "email": f"rl{i}@example.dev",
                     "role": "=HYPERLINK(\"bad\")" if i == 0 else "Builder",
                 }).encode("utf-8"),
             )
             assert st == 201
-        # 5th request from same IP hits 429
+        # 5th request from same real IP (even with new spoofed leftmost XFF) hits 429
         st, hdrs, body = _http_request(
             f"{base}/api/waitlist",
             method="POST",
-            headers={"Content-Type": "application/json", "X-Forwarded-For": "198.51.100.7, 10.0.0.1"},
+            headers={
+                "Content-Type": "application/json",
+                "X-Forwarded-For": "10.99.0.99, 198.51.100.7",
+            },
             body=json.dumps({"email": "rl_over@example.dev"}).encode("utf-8"),
         )
         assert st == 429
@@ -425,6 +435,43 @@ def test_waitlist_api_validation_duplicates_honeypot_ratelimit_webhook_and_expor
         wh_server.server_close()
 
 
+def test_waitlist_rate_limit_ignores_proxy_headers_when_untrusted(
+    built_dist: pathlib.Path, tmp_path: pathlib.Path
+) -> None:
+    srv, base, _ = _start_server(
+        built_dist,
+        tmp_path / "waitlist.db",
+        rate_limit_max=2,
+        trust_proxy_headers=False,
+    )
+    try:
+        for i in range(2):
+            st, _, _ = _http_request(
+                f"{base}/api/waitlist",
+                method="POST",
+                headers={
+                    "Content-Type": "application/json",
+                    "X-Forwarded-For": f"203.0.113.{50 + i}",
+                },
+                body=json.dumps({"email": f"direct{i}@example.dev"}).encode("utf-8"),
+            )
+            assert st == 201
+        # 3rd request from 127.0.0.1 hits 429 despite a brand-new X-Forwarded-For header
+        st, _, _ = _http_request(
+            f"{base}/api/waitlist",
+            method="POST",
+            headers={
+                "Content-Type": "application/json",
+                "X-Forwarded-For": "203.0.113.99",
+            },
+            body=json.dumps({"email": "direct2@example.dev"}).encode("utf-8"),
+        )
+        assert st == 429
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
 def test_waitlist_export_returns_503_when_admin_token_unset(
     built_dist: pathlib.Path, tmp_path: pathlib.Path
 ) -> None:
@@ -447,6 +494,7 @@ def test_waitlist_export_returns_503_when_admin_token_unset(
 
 
 def test_do_app_yaml_and_dockerfile_sanity() -> None:
+    yaml = pytest.importorskip("yaml")
     do_spec_path = SITE_DIR / "do-app.yaml"
     dockerfile_path = SITE_DIR / "Dockerfile"
     assert do_spec_path.is_file()

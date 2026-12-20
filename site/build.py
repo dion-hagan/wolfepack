@@ -633,13 +633,7 @@ def _discover_wiki_catalog(
 
 
 def _theme_boot_script() -> str:
-    return (
-        "<script>"
-        "(function(){try{var t=localStorage.getItem('wolfepack-theme');"
-        "if(t==='light'||t==='dark'){document.documentElement.setAttribute('data-theme',t);}"
-        "}catch(e){}})();"
-        "</script>"
-    )
+    return '<script src="/static/theme-init.js"></script>'
 
 
 def _render_shell(
@@ -794,8 +788,8 @@ def _render_landing_page(posts: list[BlogPost], docs: list[DocPage]) -> str:
           <p class="hero-copy">
             Command Claude Code, Gemini&nbsp;/&nbsp;Antigravity, Codex, and OpenRouter alongside
             <strong>$0 RTX&nbsp;5090 &amp; Mac Studio</strong> local workers from one calm,
-            write-fenced cockpit &mdash; cutting frontier token burn by up to <strong>80%</strong>
-            without surrendering human control.
+            write-fenced cockpit &mdash; keeping frontier models to ~10&ndash;15% of tokens and
+            cutting frontier burn up to <strong>80%</strong> without surrendering human control.
           </p>
           <div class="hero-providers" aria-label="Supported AI providers and local silicon">
             <span class="provider-pill">Claude Code</span>
@@ -998,7 +992,7 @@ def _render_landing_page(posts: list[BlogPost], docs: list[DocPage]) -> str:
         <div class="waitlist-panel">
           <div>
             <span class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span>Private Early Access</span>
-            <h2 id="waitlist-heading" class="section-title" style="margin-top:16px;">Request Your Command Post Invite</h2>
+            <h2 id="waitlist-heading" class="section-title mt-sm">Request Your Command Post Invite</h2>
             <p class="section-lead">
               We are onboarding engineering leaders, solo builders, and GPU-equipped teams in small,
               high-touch Early Access waves. No public pricing tiers yet &mdash; tell us what you run
@@ -1078,7 +1072,7 @@ def _render_blog_index(posts: list[BlogPost]) -> str:
             f"""<section class="section">
               <div class="container">
                 <p class="section-kicker">Engineering Journal</p>
-                <h2 class="section-title" style="margin-bottom:28px;">{html.escape(sec_name)}</h2>
+                <h2 class="section-title mb-lg">{html.escape(sec_name)}</h2>
                 <div class="cards-grid">{cards}</div>
               </div>
             </section>"""
@@ -1187,7 +1181,7 @@ def _render_docs_index(docs: list[DocPage]) -> str:
             f"""<section class="section">
               <div class="container">
                 <p class="section-kicker">Architecture &amp; Field Guide</p>
-                <h2 class="section-title" style="margin-bottom:24px;">{html.escape(grp_name)}</h2>
+                <h2 class="section-title mb-md">{html.escape(grp_name)}</h2>
                 <div class="docs-grid">{cards}</div>
               </div>
             </section>"""
@@ -1299,7 +1293,7 @@ def _render_404_page() -> str:
       <div class="container-narrow">
         <p class="section-kicker">404 &middot; Route Not Found</p>
         <h1 class="section-title">That page is not in the command post.</h1>
-        <p class="section-lead" style="margin-bottom:24px;">
+        <p class="section-lead mb-md">
           Explore the overview, read our engineering stories, or dive into the architecture docs.
         </p>
         <div class="hero-actions">

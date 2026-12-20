@@ -84,8 +84,8 @@ SECURITY_HEADERS = (
     ("Permissions-Policy", "camera=(), microphone=(), geolocation=()"),
     (
         "Content-Security-Policy",
-        "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
-        "script-src 'self' 'unsafe-inline'; font-src 'self'; connect-src 'self'; "
+        "default-src 'self'; img-src 'self' data:; style-src 'self'; "
+        "script-src 'self'; font-src 'self'; connect-src 'self'; "
         "frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
     ),
 )
@@ -297,7 +297,9 @@ class SiteConfig:
     webhook_url: str = ""
     rate_limit_max: int = 5
     rate_limit_window_s: float = 60.0
+    export_rate_limit_max: int = 30
     trust_proxy_headers: bool = True
+    trusted_proxy_hops: int = 1
     log_stream: Any = None
 
 
@@ -311,6 +313,10 @@ class WolfePackHTTPServer(ThreadingHTTPServer):
         self.store = WaitlistStore(config.db_path)
         self.rate_limiter = SlidingWindowRateLimiter(
             max_requests=config.rate_limit_max,
+            window_seconds=config.rate_limit_window_s,
+        )
+        self.export_rate_limiter = SlidingWindowRateLimiter(
+            max_requests=config.export_rate_limit_max,
             window_seconds=config.rate_limit_window_s,
         )
         self.manifest_counts = self._load_manifest_counts()
@@ -350,15 +356,21 @@ class WolfePackRequestHandler(BaseHTTPRequestHandler):
             super().log_message(format, *args)
 
     def _client_ip(self) -> str:
+        """Resolve client IP without allowing leftmost X-Forwarded-For spoofing.
+
+        Reverse proxies (e.g. DigitalOcean App Platform) append the real client IP on
+        the right of `X-Forwarded-For`. Reading `parts[-trusted_proxy_hops]` prevents
+        a caller from bypassing rate limits by forging arbitrary leftmost entries.
+        """
         if self.server.config.trust_proxy_headers:
             xff = self.headers.get("X-Forwarded-For", "").strip()
             if xff:
-                first = xff.split(",", 1)[0].strip()
-                if first and len(first) <= 64:
-                    return first
-            real_ip = self.headers.get("X-Real-IP", "").strip()
-            if real_ip and len(real_ip) <= 64:
-                return real_ip
+                parts = [p.strip() for p in xff.split(",") if p.strip()]
+                if parts:
+                    hops = max(1, int(self.server.config.trusted_proxy_hops))
+                    candidate = parts[-hops] if len(parts) >= hops else parts[0]
+                    if candidate and len(candidate) <= 64:
+                        return candidate
         return str(self.client_address[0]) if self.client_address else "unknown"
 
     def _accepts_gzip(self) -> bool:
@@ -508,6 +520,17 @@ class WolfePackRequestHandler(BaseHTTPRequestHandler):
         )
 
     def _handle_waitlist_export(self, query: dict[str, list[str]], *, head_only: bool = False) -> None:
+        client_ip = self._client_ip()
+        allowed, retry_after = self.server.export_rate_limiter.allow(client_ip)
+        if not allowed:
+            self._send_json(
+                HTTPStatus.TOO_MANY_REQUESTS,
+                {"ok": False, "error": "rate_limited", "retry_after": retry_after},
+                extra_headers={"Retry-After": str(retry_after)},
+                head_only=head_only,
+            )
+            return
+
         expected_token = self.server.config.admin_token
         if not expected_token:
             self._send_json(
@@ -719,6 +742,13 @@ class WolfePackRequestHandler(BaseHTTPRequestHandler):
         self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "not_found"})
 
 
+def _parse_bool_env(name: str, default: bool) -> bool:
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return default
+    return raw.strip().lower() in ("1", "true", "yes", "on")
+
+
 def create_server(
     *,
     dist_dir: pathlib.Path | None = None,
@@ -729,7 +759,8 @@ def create_server(
     webhook_url: str | None = None,
     rate_limit_max: int | None = None,
     rate_limit_window_s: float | None = None,
-    trust_proxy_headers: bool = True,
+    trust_proxy_headers: bool | None = None,
+    trusted_proxy_hops: int | None = None,
     log_stream: Any = None,
 ) -> WolfePackHTTPServer:
     resolved_dist = pathlib.Path(
@@ -756,6 +787,16 @@ def create_server(
         if rate_limit_window_s is not None
         else float(os.environ.get("WAITLIST_RATE_LIMIT_WINDOW_S", "60"))
     )
+    resolved_trust_proxy = (
+        trust_proxy_headers
+        if trust_proxy_headers is not None
+        else _parse_bool_env("TRUST_PROXY_HEADERS", True)
+    )
+    resolved_proxy_hops = (
+        trusted_proxy_hops
+        if trusted_proxy_hops is not None
+        else max(1, int(os.environ.get("TRUSTED_PROXY_HOPS", "1")))
+    )
 
     config = SiteConfig(
         dist_dir=resolved_dist,
@@ -766,7 +807,8 @@ def create_server(
         webhook_url=resolved_webhook,
         rate_limit_max=resolved_rl_max,
         rate_limit_window_s=resolved_rl_win,
-        trust_proxy_headers=trust_proxy_headers,
+        trust_proxy_headers=resolved_trust_proxy,
+        trusted_proxy_hops=resolved_proxy_hops,
         log_stream=log_stream,
     )
     return WolfePackHTTPServer((resolved_host, resolved_port), config)

@@ -1267,6 +1267,10 @@ a:hover {
   color: var(--muted);
 }
 
+.mt-sm { margin-top: 16px; }
+.mb-md { margin-bottom: 24px; }
+.mb-lg { margin-bottom: 28px; }
+
 /* Responsive Breakpoints: iPad & Mobile */
 @media (max-width: 1024px) {
   .hero-grid {

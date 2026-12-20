@@ -1,6 +1,11 @@
 # DigitalOcean App Platform Spec — WolfePack Public Website ($5/mo basic-xxs Web Service)
 # Deploy via `doctl apps create --spec site/do-app.yaml` after connecting your private repository
 # in DigitalOcean App Platform and populating the SECRET values below in the DO Console.
+#
+# Persistence note: DigitalOcean App Platform container filesystems reset on redeploy.
+# SQLite provides live deduplication and instant /api/waitlist/export within a deployment,
+# while structured JSON `WAITLIST_SIGNUP` stdout logs (DO Runtime Logs / Log Forwarding) and
+# `WAITLIST_WEBHOOK_URL` provide durable off-container capture across redeploys.
 
 name: wolfepack-site
 region: nyc
@@ -11,6 +16,7 @@ services:
     source_dir: /
     http_port: 8080
     instance_count: 1
+    # Legacy $5/mo slug (use `apps-s-1vcpu-0.5gb` if creating a fresh app on newer DO accounts)
     instance_size_slug: basic-xxs
     health_check:
       http_path: /healthz
@@ -26,6 +32,12 @@ services:
       - key: HOST
         scope: RUN_TIME
         value: "0.0.0.0"
+      - key: TRUST_PROXY_HEADERS
+        scope: RUN_TIME
+        value: "true"
+      - key: TRUSTED_PROXY_HOPS
+        scope: RUN_TIME
+        value: "1"
       - key: WAITLIST_DB_PATH
         scope: RUN_TIME
         value: "/app/data/waitlist.db"
