@@ -206,3 +206,25 @@ Ticks are dry-run by default (`dry_run_default`): nothing changes on disk until 
 ## 6. Local file preview modal (`wp-duh`)
 
 Standard Markdown `file:///` links in chat (e.g. `[report.md](file:///C:/path/to/report.md)`) automatically open WolfeDen's fenced read-only Markdown/file preview modal, fetched via `GET /api/local-file?path=...`. Serving is strictly scoped to allowed workspace roots and blocks `..` traversal plus sensitive files like `.env` and key files. Link reports, specs, and diffs this way instead of pasting their contents into chat.
+
+## 7. Inline Bead references & Bead Preview Deck
+
+WolfeDen automatically highlights Bead IDs (`wp-88t`, `wp-4yc.2`, `bd-123`, `proj-4x2.1` — known prefixes `wp`/`bd`/`bs`/`wd`, plus any `prefix-body` with a 3+ character body containing a digit) in rendered chat Markdown prose and standalone backtick spans (e.g. `` `wp-88t` ``). A highlighted reference is an interactive button:
+
+- **Hover** (or keyboard focus) previews that Bead in the message's Bead Preview Deck without navigating; hover-out restores the pinned Bead immediately.
+- **Click** (or `Enter`/`Space`) pins it; the stage's **Open Show Page** button jumps directly to `#bead=<id>` (`#beadShowView`).
+- References inside fenced code blocks, multi-token inline code spans, HTML tags, link tokens, `@mentions`, and bare URLs are never highlighted, and common technical tokens (`sha`, `api`, `css`, `v2`, model names...) sit on a stop-prefix list, so ordinary hyphenated English never lights up.
+
+**Bead Preview Deck.** When a message mentions one or more Beads, a deck panel mounts beneath it: a `Beads (n)` bar (or a custom `deckTitle`), a tab strip with one pill per reference (hover highlights the pill and matching inline refs; click pins), and a pretty summary stage. The stage lazily fetches `GET /api/beads/<id>` on first hover or pin — successes cache for 60s, not-found for 30s, errors never cache — showing a shimmer while loading and a Retry button on failure. The Bead Show page's legacy (non-PACK-SITREP) description renders with the same pretty body layout.
+
+**Pretty body layout.** PACK-SITREP descriptions render as numbered section cards (1. MISSION, 2. ACCEPTANCE, 3. FLEET & SCOPE, 4. RISKS & BLOCKERS). Legacy descriptions render lead paragraph -> numbered scope list -> interactive acceptance checkboxes (dual-classed so the existing sitrep progress PATCH handler keeps updating the progress bar unchanged) -> the `Done when` clause. Telemetry pills show the ETA (`~18m`, `1h 20m`, plus a viewer-local landing time while the Bead is open), run/pup counts, compact token totals, cost (`$X.XX` or `$0 local`), and cycle time. Every timestamp follows the **global timezone rule** from Section 3: viewer-local `Intl.DateTimeFormat` with `timeZoneName: 'short'`; never hardcode a fixed timezone.
+
+**`bead-cards` fence.** To present a curated deck instead of scattered inline refs, emit a fenced block:
+
+````markdown
+```bead-cards
+{"title": "Merge order", "selected": "wp-88t", "beads": ["wp-88t", "wp-89x"]}
+```
+````
+
+It accepts a plain JSON array of Bead ids or an object with `beads`/`items`/`refs` plus optional `selected` and `title`. Entries may be id strings or hint objects (`title`, `status`, `priority`, `assignee`, `summary`, `description`, `labels`, `issue_type`, `updated_at`) so tab titles and stages render without a network round-trip. Invalid JSON renders a visible `Invalid bead-cards block: ...` note; an unclosed fence shows a loading line while the agent is still streaming.
