@@ -27,3 +27,4 @@
   - [08 · Git-Native Task Graphs: Beads & Health Cockpit](Git‐Native-Task-Graphs-and-the-Health-Cockpit)
   - [09 · First-Class Workers: Pup Linking, Hygiene & Live Focus](Making-Pups-First‐Class-Citizens-—-Clean-Rooms,-Calm-Focus-and-Fearless-Archiving)
   - [10 · Leading the Pack: Command Post Vision](Leading-the-Pack-—-Why-Multi‐Agent-AI-Needs-a-Command-Post,-Not-Another-Chat-Box)
+  - [11 · The Co-Evolution Mindset & Plugin Vision](The-Co‐Evolution-Mindset-—-Building-an-Agent-Studio-That-Rewrites-Itself-With-You)

@@ -67,4 +67,4 @@ A real wolf pack covers fifty miles of rough terrain without wasting a single st
 
 ---
 
-[← Previous: Making Pups First-Class Citizens](Making-Pups-First‐Class-Citizens-—-Clean-Rooms,-Calm-Focus-and-Fearless-Archiving) · [Engineering Blog Index](Blog)
+[← Previous: Making Pups First-Class Citizens](Making-Pups-First‐Class-Citizens-—-Clean-Rooms,-Calm-Focus-and-Fearless-Archiving) · [Engineering Blog Index](Blog) · [Next: The Co‐Evolution Mindset →](The-Co‐Evolution-Mindset-—-Building-an-Agent-Studio-That-Rewrites-Itself-With-You)

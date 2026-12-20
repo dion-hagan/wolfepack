@@ -15,6 +15,11 @@ Most AI write-ups show a cherry-picked screenshot and hide the messy engineering
 
 When you move from one AI assistant to a team of twelve, the bottleneck stops being intelligence and becomes **trust**. Why we built WolfeDen around a clear chain of command, a single shared map, three-tier rules of engagement, and live supply-line war-gaming — so leading an AI pack feels **quiet, legible, and firmly under your command**.
 
+### 11 · [The Co‐Evolution Mindset: Building an Agent Studio That Rewrites Itself With You](The-Co‐Evolution-Mindset-—-Building-an-Agent-Studio-That-Rewrites-Itself-With-You)
+*Vision & Philosophy · 6 min read*
+
+Getting extraordinary leverage out of a multi-agent pack means shifting from passive consumer to **workshop co-author** — treating every paper cut as live telemetry across five layers of self-improvement (from **75.7% → 23.1%** GPU concurrency cliffs and **20/20** max-effort overthinking audits to a **7.4s** zero-force Pulse restart). Plus our next major goal: an **upgrade-proof conversational plugin system** so every user can teach tools new languages, reshape chat windows, and wire complex workflows just by talking to their Lead.
+
 ---
 
 ## Stories From Our `v1.2.0` Engineering Sprint
