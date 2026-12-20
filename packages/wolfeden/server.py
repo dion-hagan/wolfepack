@@ -1026,7 +1026,14 @@ def _resolve_live_shift_leaf_for_session(session_id, *, initial_meta=None, sessi
     return _thread_rotation.resolve_live_shift_leaf(start_id, lookup_fn=_lookup, max_hops=max_hops)
 
 
-def _deliver_bridge_message_to_thread(thread_id, message_text, *, is_bridge_reply=False):
+def _deliver_bridge_message_to_thread(
+    thread_id,
+    message_text,
+    *,
+    is_bridge_reply=False,
+    sender=None,
+    sender_meta=None,
+):
     """Deliver one bridge envelope into a live thread. Returns ``(ok, error_text)``.
 
     Module-level so tests can exercise or patch internal delivery without a live server.
@@ -1068,6 +1075,13 @@ def _deliver_bridge_message_to_thread(thread_id, message_text, *, is_bridge_repl
     if meta.get("archived") or str(meta.get("status") or "").lower() in _DEAD_SEAT_STATUSES:
         return False, "thread is not live/resumable"
 
+    eff_sender, eff_sender_meta = _resolve_bridge_delivery_sender(
+        message_text,
+        is_bridge_reply=is_bridge_reply,
+        sender=sender,
+        sender_meta=sender_meta,
+    )
+
     cfg = _read_wolfeden_config()
     warm_on = bool(cfg.get("warm_sessions_enabled", DEFAULT_WARM_SESSIONS_ENABLED))
     try:
@@ -1092,6 +1106,8 @@ def _deliver_bridge_message_to_thread(thread_id, message_text, *, is_bridge_repl
                     effort="",
                     permission_mode=effective_mode,
                     existing_conversation_id=meta.get("agy_conversation_id"),
+                    sender=eff_sender,
+                    sender_meta=eff_sender_meta,
                 )
                 return True, ""
             if route.get("transport") == "claude_cli" and not _WARM_POOL.is_warm("harness:%s" % key):
@@ -1115,6 +1131,8 @@ def _deliver_bridge_message_to_thread(thread_id, message_text, *, is_bridge_repl
                         label=meta.get("label") or "",
                         new_session=use_new_sid,
                         auto_close_after_turn=(not warm_on),
+                        sender=eff_sender,
+                        sender_meta=eff_sender_meta,
                     )
                     return True, ""
                 except RuntimeError as exc:
@@ -1133,6 +1151,8 @@ def _deliver_bridge_message_to_thread(thread_id, message_text, *, is_bridge_repl
                 meta.get("label") or "",
                 _write_temp_text(message_text),
                 resume_session_id=session_id,
+                sender=eff_sender,
+                sender_meta=eff_sender_meta,
             )
             return True, ""
 
@@ -1157,6 +1177,8 @@ def _deliver_bridge_message_to_thread(thread_id, message_text, *, is_bridge_repl
                     model="",
                     effort="",
                     permission_mode=claude_mode,
+                    sender=eff_sender,
+                    sender_meta=eff_sender_meta,
                 )
                 return True, ""
             except RuntimeError as exc:
@@ -13274,37 +13296,634 @@ def _resolve_agent_sender_label(raw_sender, name_map=None):
     return raw
 
 
-def _detect_inter_agent_sender(text, name_map=None):
-    """Return (sender_name, display_text, is_agent_msg) when text is an inter-agent or sub-agent wrapper."""
+_ALLOWED_INTER_AGENT_KINDS = frozenset({
+    "bridge_dispatch",
+    "bridge_reply",
+    "beta_callback",
+    "mention_consult",
+    "agent",
+})
+
+_BRIDGE_DISPATCH_HDR_RE = re.compile(r"^\[Cross-Project Bridge Dispatch(?:\s*\|[^\]]*)?\]$", re.I)
+_BRIDGE_REPLY_HDR_RE = re.compile(r"^\[Cross-Project Bridge Reply(?:\s*\|[^\]]*)?\]$", re.I)
+_MENTION_CONSULT_HDR_RE = re.compile(
+    r"^\[Mention Consult from\s+(.+?)(?:\s*\|\s*origin:\s*(.+?))?\]$",
+    re.I,
+)
+_BETA_COMPLETED_HDR_RE = re.compile(r"^\[Beta Completed(?:\s*\|[^\]]*)?\]$", re.I)
+_PACK_FAILOVER_HDR_RE = re.compile(r"^\[Pack Failover\]\s*(.*)$", re.I)
+_FROM_PROJECT_HANDLE_RE = re.compile(r"^(.*?)\s*\(\s*(?:@|\(at\))([A-Za-z0-9_-]{1,32})\s*\)\s*$", re.I)
+_MENTION_ROUTED_FOOTER_RE = re.compile(
+    r"^\(Routed directly into your live thread to preserve context\.[^\n]*\)$",
+    re.I,
+)
+_BRIDGE_DISPATCH_NOTE_RE = re.compile(
+    r"^Note:\s*reply asynchronously via the endpoint above;",
+    re.I,
+)
+
+
+def _sanitize_sender_meta(meta):
+    """Normalize a structured inter-agent ``sender_meta`` dict into a bounded JSON-safe dict."""
+    if not isinstance(meta, dict):
+        return None
+    out = {}
+    name = str(meta.get("name") or "").strip()[:120]
+    if name:
+        out["name"] = name
+    handle = str(meta.get("handle") or "").strip().lstrip("@")[:40]
+    if handle:
+        out["handle"] = handle
+    emoji = str(meta.get("emoji") or "").strip()[:16]
+    if emoji:
+        out["emoji"] = emoji
+    project = str(meta.get("project") or "").strip()[:120]
+    if project:
+        out["project"] = project
+    raw_kind = str(meta.get("kind") or "").strip().lower()
+    out["kind"] = raw_kind if raw_kind in _ALLOWED_INTER_AGENT_KINDS else "agent"
+    for key, cap in (
+        ("bridge_id", 64),
+        ("subject", 240),
+        ("priority", 32),
+        ("status", 48),
+        ("reply_endpoint", 200),
+        ("pack", 64),
+        ("hops", 32),
+        ("origin", 160),
+        ("beta_label", 160),
+        ("beta_id", 120),
+        ("duration", 32),
+        ("preview", 320),
+        ("thread_id", 120),
+    ):
+        val = str(meta.get(key) or "").strip()[:cap]
+        if val:
+            out[key] = val
+    raw_refs = meta.get("refs")
+    if isinstance(raw_refs, list):
+        clean_refs = [str(r).strip()[:240] for r in raw_refs if str(r or "").strip() and str(r).strip() != "-"][:20]
+        if clean_refs:
+            out["refs"] = clean_refs
+    return out
+
+
+def _lookup_alpha_profile(handle_or_name):
+    """Return the matching Alpha registry entry (or None) without raising."""
+    cand = str(handle_or_name or "").strip().lstrip("@")
+    if not cand:
+        return None
+    try:
+        found = _council.find_alpha(cand)
+        if isinstance(found, dict):
+            return found
+    except Exception:
+        pass
+    try:
+        low = cand.lower()
+        for a in _council.list_alphas() or ():
+            if not isinstance(a, dict):
+                continue
+            if str(a.get("handle") or "").strip().lower() == low or str(a.get("name") or "").strip().lower() == low:
+                return a
+    except Exception:
+        pass
+    return None
+
+
+def _resolve_agent_sender_profile(
+    raw_sender,
+    *,
+    project="",
+    thread_id="",
+    kind="agent",
+    emoji="",
+    name_map=None,
+):
+    """Resolve display name, handle, emoji, project, and kind for an agent sender."""
+    raw = str(raw_sender or "").strip()
+    cleaned = raw
+    if cleaned.lower().startswith("(at)"):
+        cleaned = cleaned[4:].strip()
+    cand_handle = cleaned.lstrip("@").strip()
+    alpha = _lookup_alpha_profile(cand_handle) if cand_handle else None
+    resolved_handle = ""
+    resolved_name = ""
+    resolved_emoji = str(emoji or "").strip()
+    if alpha:
+        resolved_handle = str(alpha.get("handle") or "").strip().lstrip("@")
+        resolved_name = str(alpha.get("name") or "").strip()
+        if not resolved_emoji:
+            resolved_emoji = str(alpha.get("emoji") or alpha.get("avatar") or "").strip()
+    if not resolved_name:
+        if raw.startswith("@") or raw.lower().startswith("(at)"):
+            resolved_handle = resolved_handle or cand_handle
+        resolved_name = _resolve_agent_sender_label(cand_handle or raw, name_map=name_map) or ""
+        if not resolved_name and thread_id:
+            resolved_name = _resolve_agent_sender_label(thread_id, name_map=name_map) or ""
+    if not resolved_name:
+        if resolved_handle:
+            resolved_name = resolved_handle.replace("-", " ").replace("_", " ").title()
+        elif project:
+            resolved_name = str(project).strip()
+        else:
+            resolved_name = {
+                "bridge_dispatch": "Bridge Alpha",
+                "bridge_reply": "Bridge Reply",
+                "beta_callback": "Beta Callback",
+                "mention_consult": "Alpha Consult",
+            }.get(kind, "Agent")
+    if not resolved_handle and cand_handle and re.match(r"^[a-z0-9][a-z0-9_-]{0,23}$", cand_handle):
+        if cand_handle not in ("alpha", "beta", "pup", "reviewer", "orchestrator", "system", "user",
+                               "bridge_dispatch", "bridge_reply", "beta_callback", "mention_consult", "agent"):
+            resolved_handle = cand_handle
+    return _sanitize_sender_meta({
+        "name": resolved_name,
+        "handle": resolved_handle,
+        "emoji": resolved_emoji,
+        "project": str(project or "").strip(),
+        "kind": kind if kind in _ALLOWED_INTER_AGENT_KINDS else "agent",
+        "thread_id": str(thread_id or "").strip(),
+    })
+
+
+def _parse_project_and_handle(raw_val):
+    """Split ``'AcmeApp (@sara)'`` or ``'(at)torin'`` into ``(project, handle_or_name)``."""
+    val = str(raw_val or "").strip()
+    if not val:
+        return "", ""
+    m = _FROM_PROJECT_HANDLE_RE.match(val)
+    if m:
+        return m.group(1).strip(), "@" + m.group(2).strip()
+    if val.lower().startswith("(at)"):
+        return "", "@" + val[4:].strip()
+    if val.startswith("@"):
+        return "", val
+    return val, ""
+
+
+def _parse_inter_agent_envelope(text, name_map=None):
+    """Parse structured inter-agent envelopes into author metadata + clean distilled Markdown body."""
     raw = str(text or "")
     stripped = raw.strip()
     if not stripped:
-        return None, raw, False
+        return None
+    lines = stripped.splitlines()
+    first = lines[0].strip()
+
+    # 1. [Cross-Project Bridge Dispatch | Alpha-to-Alpha]
+    if _BRIDGE_DISPATCH_HDR_RE.match(first):
+        fields = {}
+        body_lines = []
+        in_body = False
+        known_keys = ("id", "from", "pack", "kind", "priority", "hops", "subject", "body", "refs", "reply")
+        footer_keys = ("refs", "reply")
+        for ln in lines[1:]:
+            s_ln = ln.strip()
+            if in_body:
+                if _BRIDGE_DISPATCH_NOTE_RE.match(s_ln):
+                    in_body = False
+                    continue
+                matched_footer = False
+                for fk in footer_keys:
+                    pref = fk + ":"
+                    if s_ln.lower().startswith(pref):
+                        fields[fk] = s_ln[len(pref):].strip()
+                        in_body = False
+                        matched_footer = True
+                        break
+                if matched_footer:
+                    continue
+                body_lines.append(ln)
+                continue
+            if _BRIDGE_DISPATCH_NOTE_RE.match(s_ln):
+                continue
+            matched = False
+            for k in known_keys:
+                pref = k + ":"
+                if s_ln.lower().startswith(pref):
+                    val = s_ln[len(pref):].strip()
+                    if k == "body":
+                        in_body = True
+                        if val:
+                            body_lines.append(val)
+                    else:
+                        fields[k] = val
+                    matched = True
+                    break
+            if not matched and s_ln:
+                body_lines.append(ln)
+
+        from_proj, from_tok = _parse_project_and_handle(fields.get("from") or "")
+        profile = _resolve_agent_sender_profile(
+            from_tok or from_proj or "bridge_dispatch",
+            project=from_proj,
+            kind="bridge_dispatch",
+            name_map=name_map,
+        )
+        raw_refs = str(fields.get("refs") or "").strip()
+        refs = [r.strip() for r in raw_refs.split(",") if r.strip() and r.strip() != "-"] if raw_refs and raw_refs != "-" else []
+        subject = str(fields.get("subject") or "").strip()
+        clean_body = "\n".join(body_lines).strip()
+        if subject and clean_body:
+            distilled = clean_body if clean_body.lower().startswith(subject.lower()) else ("**%s**\n\n%s" % (subject, clean_body))
+        elif subject:
+            distilled = "**%s**" % subject
+        else:
+            distilled = clean_body or stripped
+        meta = dict(profile)
+        if fields.get("id"):
+            meta["bridge_id"] = fields["id"]
+        if subject:
+            meta["subject"] = subject
+        if fields.get("priority"):
+            meta["priority"] = fields["priority"]
+        if fields.get("pack"):
+            meta["pack"] = fields["pack"]
+        if fields.get("hops"):
+            meta["hops"] = fields["hops"]
+        if fields.get("reply"):
+            meta["reply_endpoint"] = fields["reply"]
+        if refs:
+            meta["refs"] = refs
+        meta = _sanitize_sender_meta(meta)
+        return {
+            "sender": meta.get("name") or "Bridge Alpha",
+            "sender_type": "bridge_dispatch",
+            "body": distilled,
+            "sender_meta": meta,
+            "raw_envelope": raw,
+            "refs": refs,
+        }
+
+    # 2. [Cross-Project Bridge Reply | do not loop-dispatch]
+    if _BRIDGE_REPLY_HDR_RE.match(first):
+        fields = {}
+        reply_lines = []
+        in_reply = False
+        known_keys = ("id", "to", "from", "subject", "status", "reply", "refs")
+        for ln in lines[1:]:
+            s_ln = ln.strip()
+            if in_reply:
+                if s_ln.lower().startswith("refs:"):
+                    fields["refs"] = s_ln[5:].strip()
+                    in_reply = False
+                    continue
+                reply_lines.append(ln)
+                continue
+            matched = False
+            for k in known_keys:
+                pref = k + ":"
+                if s_ln.lower().startswith(pref):
+                    val = s_ln[len(pref):].strip()
+                    if k == "reply":
+                        in_reply = True
+                        if val:
+                            reply_lines.append(val)
+                    else:
+                        fields[k] = val
+                    matched = True
+                    break
+            if not matched and s_ln:
+                reply_lines.append(ln)
+
+        actor_raw = fields.get("to") or fields.get("from") or ""
+        proj_name, handle_tok = _parse_project_and_handle(actor_raw)
+        profile = _resolve_agent_sender_profile(
+            handle_tok or proj_name or "bridge_reply",
+            project=proj_name,
+            kind="bridge_reply",
+            name_map=name_map,
+        )
+        raw_refs = str(fields.get("refs") or "").strip()
+        refs = [r.strip() for r in raw_refs.split(",") if r.strip() and r.strip() != "-"] if raw_refs and raw_refs != "-" else []
+        subject = str(fields.get("subject") or "").strip()
+        status_val = str(fields.get("status") or "").strip()
+        reply_body = "\n".join(reply_lines).strip()
+        if reply_body == "-":
+            reply_body = ""
+        if subject and reply_body:
+            distilled = reply_body if reply_body.lower().startswith(subject.lower()) else ("**Re: %s**\n\n%s" % (subject, reply_body))
+        elif reply_body:
+            distilled = reply_body
+        elif subject:
+            distilled = "**Re: %s**%s" % (subject, (" (%s)" % status_val) if status_val else "")
+        else:
+            distilled = ("Status: %s" % status_val) if status_val else stripped
+        meta = dict(profile)
+        if fields.get("id"):
+            meta["bridge_id"] = fields["id"]
+        if subject:
+            meta["subject"] = subject
+        if status_val:
+            meta["status"] = status_val
+        if refs:
+            meta["refs"] = refs
+        meta = _sanitize_sender_meta(meta)
+        return {
+            "sender": meta.get("name") or "Bridge Reply",
+            "sender_type": "bridge_reply",
+            "body": distilled,
+            "sender_meta": meta,
+            "raw_envelope": raw,
+            "refs": refs,
+        }
+
+    # 3. [Mention Consult from (at)handle | origin: ...]
+    m_mc = _MENTION_CONSULT_HDR_RE.match(first)
+    if m_mc:
+        from_raw = m_mc.group(1).strip()
+        origin_raw = str(m_mc.group(2) or "").strip()
+        proj_name, handle_tok = _parse_project_and_handle(from_raw)
+        profile = _resolve_agent_sender_profile(
+            handle_tok or from_raw,
+            project=proj_name,
+            kind="mention_consult",
+            name_map=name_map,
+        )
+        body_lines = []
+        for ln in lines[1:]:
+            if _MENTION_ROUTED_FOOTER_RE.match(ln.strip()):
+                continue
+            body_lines.append(ln)
+        distilled = "\n".join(body_lines).strip() or stripped
+        meta = dict(profile)
+        if origin_raw:
+            meta["origin"] = origin_raw
+        meta = _sanitize_sender_meta(meta)
+        return {
+            "sender": meta.get("name") or "Alpha Consult",
+            "sender_type": "mention_consult",
+            "body": distilled,
+            "sender_meta": meta,
+            "raw_envelope": raw,
+            "refs": [],
+        }
+
+    # 4. [Beta Completed]
+    if _BETA_COMPLETED_HDR_RE.match(first):
+        beta_raw = ""
+        status_val = ""
+        duration_val = ""
+        preview_val = ""
+        summary_lines = []
+        in_summary = False
+        for ln in lines[1:]:
+            s_ln = ln.strip()
+            if in_summary:
+                summary_lines.append(ln)
+                continue
+            if s_ln.startswith("- Beta:"):
+                beta_raw = s_ln[len("- Beta:"):].strip()
+            elif s_ln.startswith("- Status:"):
+                status_val = s_ln[len("- Status:"):].strip()
+            elif s_ln.startswith("- Duration:"):
+                duration_val = s_ln[len("- Duration:"):].strip()
+            elif s_ln.startswith("- Preview:"):
+                preview_val = s_ln[len("- Preview:"):].strip()
+            elif s_ln.startswith("- Summary:"):
+                in_summary = True
+                val = s_ln[len("- Summary:"):].strip()
+                if val:
+                    summary_lines.append(val)
+            elif s_ln:
+                summary_lines.append(ln)
+        beta_label = beta_raw
+        beta_id = ""
+        m_bid = re.match(r"^(.*?)\s*\(([^()]+)\)\s*$", beta_raw)
+        if m_bid:
+            beta_label = m_bid.group(1).strip()
+            beta_id = m_bid.group(2).strip()
+        summary_text = "\n".join(summary_lines).strip()
+        if (not summary_text or summary_text == "(no output captured)") and preview_val:
+            distilled = preview_val
+        else:
+            distilled = summary_text or stripped
+        display_name = beta_label or "Beta Callback"
+        meta = _sanitize_sender_meta({
+            "name": display_name,
+            "kind": "beta_callback",
+            "beta_label": beta_label,
+            "beta_id": beta_id,
+            "status": status_val,
+            "duration": duration_val,
+            "preview": preview_val,
+        })
+        return {
+            "sender": display_name,
+            "sender_type": "beta_callback",
+            "body": distilled,
+            "sender_meta": meta,
+            "raw_envelope": raw,
+            "refs": [],
+        }
+
+    # 5. [Pack Failover] ...
+    m_pf = _PACK_FAILOVER_HDR_RE.match(first)
+    if m_pf:
+        rest = "\n".join([m_pf.group(1).strip()] + lines[1:]).strip()
+        meta = _sanitize_sender_meta({
+            "name": "Pack Failover",
+            "kind": "agent",
+        })
+        return {
+            "sender": "Pack Failover",
+            "sender_type": "agent",
+            "body": rest or stripped,
+            "sender_meta": meta,
+            "raw_envelope": raw,
+            "refs": [],
+        }
+
+    return None
+
+
+def _detect_inter_agent_sender_detailed(text, name_map=None):
+    """Return ``(sender_name, display_text, is_agent_msg, parsed_info)`` for inter-agent messages."""
+    raw = str(text or "")
+    stripped = raw.strip()
+    if not stripped:
+        return None, raw, False, None
+
+    env = _parse_inter_agent_envelope(raw, name_map=name_map)
+    if env is not None:
+        return env["sender"], env["body"], True, env
 
     m_tm = _TEAMMATE_MSG_RE.match(stripped)
     if m_tm:
         attrs, body = m_tm.group(1), m_tm.group(2).strip()
         m_attr = _ATTR_SENDER_RE.search(attrs or "")
         sender_raw = m_attr.group(1).strip() if m_attr else "Teammate"
-        resolved = _resolve_agent_sender_label(sender_raw, name_map=name_map) or sender_raw
-        return resolved, body or stripped, True
+        profile = _resolve_agent_sender_profile(sender_raw, kind="agent", name_map=name_map)
+        resolved = profile.get("name") or _resolve_agent_sender_label(sender_raw, name_map=name_map) or sender_raw
+        return resolved, body or stripped, True, {
+            "sender": resolved,
+            "sender_type": "agent",
+            "body": body or stripped,
+            "sender_meta": profile,
+            "raw_envelope": raw if (body and body != stripped) else None,
+            "refs": [],
+        }
 
     m_msg = _HOST_MSG_RE.match(stripped)
     if m_msg:
         sender_raw = m_msg.group(1).strip()
         body = m_msg.group(2).strip()
         if body.startswith("[BROWSER_HOST_FACTS"):
-            return "Browser Host", body, True
-        resolved = _resolve_agent_sender_label(sender_raw, name_map=name_map) or sender_raw
-        return resolved, body or stripped, True
+            profile = _sanitize_sender_meta({"name": "Browser Host", "kind": "agent"})
+            return "Browser Host", body, True, {
+                "sender": "Browser Host",
+                "sender_type": "agent",
+                "body": body,
+                "sender_meta": profile,
+                "raw_envelope": raw,
+                "refs": [],
+            }
+        profile = _resolve_agent_sender_profile(sender_raw, kind="agent", name_map=name_map)
+        resolved = profile.get("name") or _resolve_agent_sender_label(sender_raw, name_map=name_map) or sender_raw
+        return resolved, body or stripped, True, {
+            "sender": resolved,
+            "sender_type": "agent",
+            "body": body or stripped,
+            "sender_meta": profile,
+            "raw_envelope": raw if (body and body != stripped) else None,
+            "refs": [],
+        }
 
     m_from = _FROM_HANDLE_RE.match(stripped)
     if m_from:
         tok = m_from.group(1) or m_from.group(2) or m_from.group(3)
-        resolved = _resolve_agent_sender_label(tok, name_map=name_map) or tok.strip()
-        return resolved, raw, True
+        profile = _resolve_agent_sender_profile(tok, kind="agent", name_map=name_map)
+        resolved = profile.get("name") or _resolve_agent_sender_label(tok, name_map=name_map) or tok.strip()
+        return resolved, raw, True, {
+            "sender": resolved,
+            "sender_type": "agent",
+            "body": raw,
+            "sender_meta": profile,
+            "raw_envelope": None,
+            "refs": [],
+        }
 
-    return None, raw, False
+    return None, raw, False, None
+
+
+def _detect_inter_agent_sender(text, name_map=None):
+    """Return (sender_name, display_text, is_agent_msg) when text is an inter-agent or sub-agent wrapper."""
+    sender_name, display_text, is_agent_msg, _info = _detect_inter_agent_sender_detailed(text, name_map=name_map)
+    return sender_name, display_text, is_agent_msg
+
+
+def _merge_sender_meta(base_meta, extra_meta):
+    """Merge two ``sender_meta`` dicts, preferring explicit non-empty identity fields in ``base_meta``."""
+    base = _sanitize_sender_meta(base_meta) or {}
+    extra = _sanitize_sender_meta(extra_meta) or {}
+    if not base and not extra:
+        return None
+    merged = dict(extra)
+    for k, v in base.items():
+        if k == "kind":
+            if v and (v != "agent" or not merged.get("kind")):
+                merged["kind"] = v
+        elif v:
+            merged[k] = v
+    return _sanitize_sender_meta(merged)
+
+
+def _resolve_bridge_delivery_sender(message_text, *, is_bridge_reply=False, sender=None, sender_meta=None):
+    """Derive a non-``'user'`` ``(sender, sender_meta)`` pair for bridge/inter-agent delivery."""
+    default_kind = "bridge_reply" if is_bridge_reply else "bridge_dispatch"
+    parsed = _parse_inter_agent_envelope(message_text)
+    parsed_meta = (parsed or {}).get("sender_meta")
+    explicit_meta = _sanitize_sender_meta(sender_meta)
+    explicit_sender = str(sender or "").strip()
+    if explicit_sender.lower() == "user":
+        explicit_sender = ""
+
+    if explicit_meta:
+        merged_meta = _merge_sender_meta(explicit_meta, parsed_meta)
+    elif parsed_meta:
+        merged_meta = dict(parsed_meta)
+    else:
+        merged_meta = _resolve_agent_sender_profile(
+            explicit_sender or default_kind,
+            kind=default_kind,
+        )
+
+    if not merged_meta.get("kind") or (merged_meta.get("kind") == "agent" and not parsed_meta and not explicit_meta):
+        merged_meta["kind"] = default_kind
+    merged_meta = _sanitize_sender_meta(merged_meta)
+
+    eff_sender = (
+        explicit_sender
+        or (merged_meta or {}).get("handle")
+        or (merged_meta or {}).get("name")
+        or (merged_meta or {}).get("kind")
+        or default_kind
+    )
+    if str(eff_sender).strip().lower() in ("", "user"):
+        eff_sender = default_kind
+    return str(eff_sender).strip(), merged_meta
+
+
+def _resolve_reply_sender_from_caller(caller, payload=None):
+    """Resolve ``(sender, sender_meta)`` for ``POST /api/sessions/<id>/reply``."""
+    caller = caller if isinstance(caller, dict) else {}
+    payload = payload if isinstance(payload, dict) else {}
+    if caller.get("kind") != "agent":
+        return "user", None
+
+    tier = str(caller.get("tier") or "").strip().lower()
+    handle = str(caller.get("alpha_handle") or "").strip().lstrip("@")
+    tid = str(caller.get("thread_id") or "").strip()
+    pid = str(caller.get("project_id") or "").strip()
+
+    project_name = ""
+    if tier == "den_lead":
+        project_name = _bridge.DEN_PROJECT_NAME
+    elif pid:
+        try:
+            proj = _projects.get_project(pid)
+            project_name = str((proj or {}).get("name") or pid).strip()
+        except Exception:
+            project_name = pid
+
+    payload_meta = _sanitize_sender_meta(payload.get("sender_meta"))
+    req_kind = (payload_meta or {}).get("kind") or "agent"
+    if req_kind not in _ALLOWED_INTER_AGENT_KINDS:
+        req_kind = "agent"
+
+    name_hint = handle or tid
+    if not name_hint:
+        name_hint = {
+            "den_lead": "Den Lead",
+            "alpha": "Alpha",
+            "beta": "Beta",
+            "reviewer": "Reviewer",
+            "pup": "Pup",
+        }.get(tier, "Agent")
+
+    profile = _resolve_agent_sender_profile(
+        ("@" + handle) if handle else name_hint,
+        project=project_name,
+        thread_id=tid,
+        kind=req_kind,
+        emoji=(payload_meta or {}).get("emoji") or "",
+    )
+    if payload_meta:
+        # Preserve authoritative caller handle/project/thread_id while letting
+        # optional display hints (emoji, subject, refs, kind) carry through.
+        merged = dict(payload_meta)
+        for auth_k in ("name", "handle", "project", "thread_id"):
+            if profile.get(auth_k):
+                merged[auth_k] = profile[auth_k]
+        if not merged.get("name"):
+            merged["name"] = profile.get("name") or name_hint
+        profile = _sanitize_sender_meta(merged)
+
+    eff_sender = handle or (profile or {}).get("name") or tier or "agent"
+    if str(eff_sender).strip().lower() in ("", "user"):
+        eff_sender = "agent"
+    return str(eff_sender).strip(), profile
 
 
 def _make_permission_denial_item(tool_name, tool_use_id, tool_input, message, timestamp, cwd=None, target="claude"):
@@ -13401,17 +14020,91 @@ def _normalize_harness_event(obj):
     ts = obj.get("timestamp")
     if kind == "harness_user":
         sender_raw = _coerce_text(obj.get("sender")).strip()
-        if sender_raw == "user":
+        raw_text = _coerce_text(obj.get("text"))
+        stored_meta = _sanitize_sender_meta(obj.get("sender_meta"))
+        det_sender, det_text, is_inter, parsed_info = _detect_inter_agent_sender_detailed(raw_text) if raw_text else (None, raw_text, False, None)
+        parsed_meta = (parsed_info or {}).get("sender_meta")
+        raw_env = (parsed_info or {}).get("raw_envelope")
+        parsed_refs = (parsed_info or {}).get("refs") or ((stored_meta or {}).get("refs") if stored_meta else None) or []
+
+        if sender_raw == "user" and not is_inter and not stored_meta:
             items.append({"kind": "user", "sender": "You", "sender_type": "user",
-                          "explicit_human": True, "text": _coerce_text(obj.get("text")), "timestamp": ts})
+                          "explicit_human": True, "text": raw_text, "timestamp": ts})
         elif sender_raw == "beta_callback":
-            items.append({"kind": "user", "sender": "Beta Callback", "sender_type": "beta_callback",
-                          "explicit_human": False, "text": _coerce_text(obj.get("text")), "timestamp": ts})
+            eff_meta = _merge_sender_meta(stored_meta, parsed_meta) or _sanitize_sender_meta({"name": "Beta Callback", "kind": "beta_callback"})
+            eff_meta["kind"] = "beta_callback"
+            item = {
+                "kind": "user",
+                "sender": "Beta Callback",
+                "sender_type": "beta_callback",
+                "explicit_human": False,
+                "text": det_text if is_inter else raw_text,
+                "timestamp": ts,
+                "sender_meta": eff_meta,
+            }
+            if raw_env:
+                item["raw_envelope"] = raw_env
+            if parsed_refs:
+                item["refs"] = list(parsed_refs)
+            items.append(item)
+        elif sender_raw == "user" and (is_inter or stored_meta):
+            eff_meta = _merge_sender_meta(stored_meta, parsed_meta)
+            eff_type = (
+                (parsed_info or {}).get("sender_type")
+                or (eff_meta or {}).get("kind")
+                or "agent"
+            )
+            eff_sender = (
+                (eff_meta or {}).get("name")
+                or det_sender
+                or "Agent"
+            )
+            item = {
+                "kind": "user",
+                "sender": eff_sender,
+                "sender_type": eff_type,
+                "explicit_human": False,
+                "text": det_text if is_inter else raw_text,
+                "timestamp": ts,
+            }
+            if eff_meta:
+                item["sender_meta"] = eff_meta
+            if raw_env:
+                item["raw_envelope"] = raw_env
+            if parsed_refs:
+                item["refs"] = list(parsed_refs)
+            items.append(item)
         else:
             is_generic = sender_raw.lower() in ("", "orchestrator", "alpha")
-            label = "Alpha" if is_generic else (_resolve_agent_sender_label(sender_raw) or sender_raw)
-            items.append({"kind": "user", "sender": label, "sender_type": "agent",
-                          "text": _coerce_text(obj.get("text")), "timestamp": ts})
+            base_kind = sender_raw.lower() if sender_raw.lower() in _ALLOWED_INTER_AGENT_KINDS else "agent"
+            fallback_profile = None if is_generic else _resolve_agent_sender_profile(sender_raw, kind=base_kind)
+            eff_meta = _merge_sender_meta(stored_meta, _merge_sender_meta(parsed_meta, fallback_profile))
+            if is_generic and not eff_meta:
+                eff_meta = _sanitize_sender_meta({"name": "Alpha", "kind": "agent"})
+            label = (
+                (eff_meta or {}).get("name")
+                or ("Alpha" if is_generic else (_resolve_agent_sender_label(sender_raw) or sender_raw))
+            )
+            eff_type = (
+                (eff_meta or {}).get("kind")
+                or (parsed_info or {}).get("sender_type")
+                or base_kind
+            )
+            item = {
+                "kind": "user",
+                "sender": label,
+                "sender_type": eff_type,
+                "explicit_human": False,
+                "text": det_text if is_inter else raw_text,
+                "timestamp": ts,
+            }
+            if eff_meta:
+                item["sender_meta"] = eff_meta
+            if raw_env:
+                item["raw_envelope"] = raw_env
+            if parsed_refs:
+                item["refs"] = list(parsed_refs)
+            items.append(item)
     elif kind == "harness_stderr":
         items.append({"kind": "stderr", "text": _coerce_text(obj.get("text")), "timestamp": ts})
     elif kind == "harness_compaction":
@@ -13526,13 +14219,26 @@ def _normalize_claude_line(obj):
         text = _user_text_of(message).strip()
         has_tool_results = isinstance(content, list) and any(
             isinstance(b, dict) and b.get("type") == "tool_result" for b in content)
-        det_sender, det_text, is_inter = _detect_inter_agent_sender(text) if text else (None, text, False)
+        det_sender, det_text, is_inter, parsed_info = _detect_inter_agent_sender_detailed(text) if text else (None, text, False, None)
         is_noise = obj.get("isMeta") or obj.get("isCompactSummary") or (text.startswith("<") and not has_tool_results and not is_inter)
         if text and not is_noise and not has_tool_results:
             if is_inter and det_sender:
-                items.append({"kind": "user", "sender": det_sender, "sender_type": "agent", "text": det_text, "timestamp": ts})
+                item_u = {
+                    "kind": "user",
+                    "sender": det_sender,
+                    "sender_type": (parsed_info or {}).get("sender_type") or "agent",
+                    "text": det_text,
+                    "timestamp": ts,
+                }
+                if (parsed_info or {}).get("sender_meta"):
+                    item_u["sender_meta"] = parsed_info["sender_meta"]
+                if (parsed_info or {}).get("raw_envelope"):
+                    item_u["raw_envelope"] = parsed_info["raw_envelope"]
+                if (parsed_info or {}).get("refs"):
+                    item_u["refs"] = list(parsed_info["refs"])
+                items.append(item_u)
             else:
-                items.append({"kind": "user", "sender": "You", "text": text, "timestamp": ts})
+                items.append({"kind": "user", "sender": "You", "sender_type": "user", "text": text, "timestamp": ts})
         if isinstance(content, list):
             for block in content:
                 if isinstance(block, dict) and block.get("type") == "tool_result":
@@ -13764,16 +14470,31 @@ def _session_items(source, key, after):
         ikind = it.get("kind")
         if ikind == "user":
             explicit_human = bool(it.pop("explicit_human", False))
-            det_sender, det_text, is_inter = _detect_inter_agent_sender(it.get("text") or "", _SESSION_NAME_MAP)
+            det_sender, det_text, is_inter, parsed_info = _detect_inter_agent_sender_detailed(it.get("text") or "", _SESSION_NAME_MAP)
             if is_inter and det_sender:
-                it["sender"] = det_sender
-                it["sender_type"] = "agent"
+                parsed_meta = (parsed_info or {}).get("sender_meta")
+                if it.get("sender_type") != "beta_callback":
+                    it["sender"] = det_sender
+                    it["sender_type"] = (parsed_info or {}).get("sender_type") or "agent"
                 it["text"] = det_text
+                merged_m = _merge_sender_meta(it.get("sender_meta"), parsed_meta)
+                if merged_m:
+                    it["sender_meta"] = merged_m
+                if (parsed_info or {}).get("raw_envelope") and not it.get("raw_envelope"):
+                    it["raw_envelope"] = parsed_info["raw_envelope"]
+                if (parsed_info or {}).get("refs") and not it.get("refs"):
+                    it["refs"] = list(parsed_info["refs"])
             elif is_child_agent and not explicit_human and it.get("sender") in (None, "", "You"):
                 it["sender"] = parent_agent_name or "Parent Agent"
                 it["sender_type"] = "agent"
+                if not it.get("sender_meta"):
+                    it["sender_meta"] = _sanitize_sender_meta({"name": it["sender"], "kind": "agent"})
             elif it.get("sender_type") == "agent" and it.get("sender") in ("Alpha", "Alpha (Wolfe)", "orchestrator") and parent_agent_name:
                 it["sender"] = parent_agent_name
+                if isinstance(it.get("sender_meta"), dict):
+                    it["sender_meta"] = _merge_sender_meta({"name": parent_agent_name}, it["sender_meta"])
+                else:
+                    it["sender_meta"] = _sanitize_sender_meta({"name": parent_agent_name, "kind": "agent"})
             else:
                 it.setdefault("sender_type", "user" if it.get("sender") in (None, "", "You") else "agent")
         elif ikind == "system_result":
@@ -14329,6 +15050,7 @@ def _spawn_agy_run_thread(
     existing_conversation_id=None,
     fallback_prompt_text=None,
     sender="user",
+    sender_meta=None,
 ):
     """Run a native Antigravity (`agy -p --output-format stream-json`) turn and write WolfeDen events.jsonl."""
     agy_bin = _providers._find_agy_bin()
@@ -14347,13 +15069,17 @@ def _spawn_agy_run_thread(
     agy_mode = "plan" if permission_mode == "plan" else ("auto" if permission_mode in ("auto", "dontAsk") else "accept-edits")
     agy_add_dirs = _permissions.get_effective_additional_dirs(cwd=cwd)
 
+    ev_payload = {
+        "type": "harness_user",
+        "timestamp": now,
+        "sender": sender,
+        "text": display_text if display_text is not None else prompt_text,
+    }
+    clean_sm = _sanitize_sender_meta(sender_meta)
+    if clean_sm:
+        ev_payload["sender_meta"] = clean_sm
     with events_path.open("a", encoding="utf-8", newline="\n") as handle:
-        handle.write(json.dumps({
-            "type": "harness_user",
-            "timestamp": now,
-            "sender": sender,
-            "text": display_text if display_text is not None else prompt_text,
-        }, ensure_ascii=False) + "\n")
+        handle.write(json.dumps(ev_payload, ensure_ascii=False) + "\n")
 
     def _build_cmd(p_text, conv_arg):
         c = [
@@ -14733,19 +15459,24 @@ def _spawn_provider_run_thread(
     session_id=None,
     new_session=False,
     sender="user",
+    sender_meta=None,
 ):
     """Run an Antigravity, Codex, or Claude turn asynchronously via providers adapter and log to harness JSONL."""
     meta_path = RUNS_DIR / ("%s.meta.json" % run_id)
     events_path = RUNS_DIR / ("%s.events.jsonl" % run_id)
     RUNS_DIR.mkdir(parents=True, exist_ok=True)
     now = _iso(_utcnow())
+    ev_payload = {
+        "type": "harness_user",
+        "timestamp": now,
+        "sender": sender,
+        "text": display_text if display_text is not None else prompt_text,
+    }
+    clean_sm = _sanitize_sender_meta(sender_meta)
+    if clean_sm:
+        ev_payload["sender_meta"] = clean_sm
     with events_path.open("a", encoding="utf-8", newline="\n") as handle:
-        handle.write(json.dumps({
-            "type": "harness_user",
-            "timestamp": now,
-            "sender": sender,
-            "text": display_text if display_text is not None else prompt_text,
-        }, ensure_ascii=False) + "\n")
+        handle.write(json.dumps(ev_payload, ensure_ascii=False) + "\n")
 
     def _runner():
         try:
@@ -15119,7 +15850,7 @@ def _cold_worker_permission_mode(mode):
     return "acceptEdits"
 
 
-def _launch_worker(model, cwd, permission_mode, run_id, label, task_file, resume_session_id="", effort="", role="", parent_session_id="", sender="user"):
+def _launch_worker(model, cwd, permission_mode, run_id, label, task_file, resume_session_id="", effort="", role="", parent_session_id="", sender="user", sender_meta=None):
     env = _thread_env("harness:%s" % run_id, tier=role or None)
     cold_mode = _cold_worker_permission_mode(permission_mode)
     parent_ref = _safe_optional_parent_ref(parent_session_id) or ""
@@ -16109,7 +16840,7 @@ class _WarmWorker:
                         pass
             self._cleanup_settings_override()
 
-    def send_turn(self, prompt_text, display_text=None, clear_pending_compaction=False, sender="user"):
+    def send_turn(self, prompt_text, display_text=None, clear_pending_compaction=False, sender="user", sender_meta=None):
         with self._lock:
             if not self.is_alive():
                 raise OSError("warm worker process exited")
@@ -16120,12 +16851,16 @@ class _WarmWorker:
             self.proc.stdin.flush()
             now = _iso(_utcnow())
             if self.source == "harness":
-                self._append_harness_line(json.dumps({
+                ev_payload = {
                     "type": "harness_user",
                     "timestamp": now,
                     "sender": sender,
                     "text": display_text if display_text is not None else prompt_text,
-                }, ensure_ascii=False))
+                }
+                clean_sm = _sanitize_sender_meta(sender_meta)
+                if clean_sm:
+                    ev_payload["sender_meta"] = clean_sm
+                self._append_harness_line(json.dumps(ev_payload, ensure_ascii=False))
                 meta_upd = {
                     "status": "running",
                     "pid": self.proc.pid,
@@ -16244,7 +16979,7 @@ class _WarmSessionPool:
                      model="", effort="", permission_mode="acceptEdits",
                      run_id="", label="", new_session=False, display_text=None,
                      auto_close_after_turn=False, clear_pending_compaction=False, sender="user",
-                     basalt_slot_lease=None):
+                     sender_meta=None, basalt_slot_lease=None):
         self._ensure_reaper()
         eff_add_dirs = tuple(_permissions.get_effective_additional_dirs(cwd=cwd))
         eff_fp = _permissions.get_permissions_fingerprint(cwd=cwd)
@@ -16304,6 +17039,9 @@ class _WarmSessionPool:
                 }
                 if sender and sender != "user":
                     send_kw["sender"] = sender
+                clean_sm = _sanitize_sender_meta(sender_meta)
+                if clean_sm:
+                    send_kw["sender_meta"] = clean_sm
                 worker.send_turn(prompt_text, **send_kw)
             except Exception:
                 with self._lock:
@@ -16867,7 +17605,7 @@ def _is_session_busy(session_id, session_meta=None):
     return False
 
 
-def _deliver_parent_callback_to_thread(parent_id, message_text, *, sender="beta_callback"):
+def _deliver_parent_callback_to_thread(parent_id, message_text, *, sender="beta_callback", sender_meta=None):
     """Deliver a callback message into the parent session; raise RuntimeError when the parent is busy."""
     source, key = _decode_session_id(parent_id)
     if not source or not key:
@@ -16958,6 +17696,14 @@ def _deliver_parent_callback_to_thread(parent_id, message_text, *, sender="beta_
             "triggered_by_callback": (sender in ("beta_callback", "council_summary", "mention_consult")),
             "notify_armed": False,
         }, run_id=key)
+        cb_parsed = _parse_inter_agent_envelope(display_to_record)
+        cb_sender_meta = _merge_sender_meta(sender_meta, (cb_parsed or {}).get("sender_meta"))
+        if not cb_sender_meta:
+            cb_kind = sender if sender in _ALLOWED_INTER_AGENT_KINDS else "beta_callback"
+            cb_sender_meta = _sanitize_sender_meta({
+                "name": "Beta Callback" if cb_kind == "beta_callback" else (_resolve_agent_sender_label(sender) or sender),
+                "kind": cb_kind,
+            })
         if route.get("transport") == "agy_cli":
             existing_agy_cid = None if pend else meta.get("agy_conversation_id")
             _spawn_agy_run_thread(
@@ -16970,6 +17716,7 @@ def _deliver_parent_callback_to_thread(parent_id, message_text, *, sender="beta_
                 display_text=display_to_record,
                 existing_conversation_id=existing_agy_cid,
                 sender=sender,
+                sender_meta=cb_sender_meta,
             )
             if pend:
                 _update_harness_meta_atomic(meta_path, {"pending_compaction_summary": None}, run_id=key)
@@ -16992,6 +17739,7 @@ def _deliver_parent_callback_to_thread(parent_id, message_text, *, sender="beta_
                     auto_close_after_turn=(not warm_on),
                     clear_pending_compaction=bool(pend),
                     sender=sender,
+                    sender_meta=cb_sender_meta,
                 )
                 return True, ""
             except OSError:
@@ -17011,6 +17759,7 @@ def _deliver_parent_callback_to_thread(parent_id, message_text, *, sender="beta_
                 role=str(meta.get("role") or ""),
                 parent_session_id="",
                 sender=sender,
+                sender_meta=cb_sender_meta,
             )
         except OSError:
             try:
@@ -24964,6 +25713,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 pass
 
         warm_on = bool(cfg.get("warm_sessions_enabled", DEFAULT_WARM_SESSIONS_ENABLED))
+        reply_sender, reply_sender_meta = _resolve_reply_sender_from_caller(caller, payload)
         _capture_turn_checkpoint_safe(meta.get("id"), cwd, prompt_preview=message)
 
         def _run_post_reply_mentions(target_meta, target_cwd):
@@ -25128,8 +25878,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 turn_start_meta = {
                     "turn_seq": next_turn_seq,
                     "notify_armed": (eff_notify is not False) and (not is_alpha_role),
-                    "last_turn_sender": "user",
-                    "triggered_by_callback": False,
+                    "last_turn_sender": reply_sender,
+                    "triggered_by_callback": (reply_sender in ("beta_callback", "council_summary", "mention_consult")),
                 }
                 if raw_notify is not None:
                     turn_start_meta["notify_parent_on_done"] = raw_notify
@@ -25241,6 +25991,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                             existing_conversation_id=existing_cid,
                             fallback_prompt_text=fallback_prompt,
                             meta_updates=agy_meta_updates,
+                            sender=reply_sender,
+                            sender_meta=reply_sender_meta,
                         )
                     except OSError as exc:
                         self._json(500, {"error": "could not start agy CLI: %s" % exc})
@@ -25311,6 +26063,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                             display_text=display_to_record,
                             auto_close_after_turn=(not warm_on),
                             clear_pending_compaction=bool(pending_brief),
+                            sender=reply_sender,
+                            sender_meta=reply_sender_meta,
                         )
                         mp_wm, _ = _find_harness_files(run_id)
                         if mp_wm.is_file():
@@ -25366,6 +26120,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                         effort=effort,
                         role=str(meta.get("role") or ""),
                         parent_session_id=(meta.get("parent_id") or meta.get("parent_session_id") or ""),
+                        sender=reply_sender,
+                        sender_meta=reply_sender_meta,
                     )
                     mp_cw, _ = _find_harness_files(run_id)
                     if mp_cw.is_file():
@@ -25437,6 +26193,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     model=req_model,
                     effort=effort,
                     permission_mode=claude_mode,
+                    sender=reply_sender,
+                    sender_meta=reply_sender_meta,
                 )
                 _register_idle_if_needed(meta["id"], 0)
                 mention_extra = _run_post_reply_mentions(meta, cwd)

@@ -1846,6 +1846,128 @@ body.light .rotated-shift-icon {
   background: rgba(196, 114, 34, 0.16);
   color: #9a520c;
 }
+/* Beta/Pup user-read-only composer guard banner (wp-06a.1) */
+.readonly-guard-banner {
+  display: none;
+  padding: 9px 12px;
+  margin-bottom: 8px;
+  border-radius: 9px;
+  background: rgba(232, 156, 82, 0.11);
+  border: 1px solid rgba(232, 156, 82, 0.36);
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 1.4;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.readonly-guard-banner.show { display: flex; }
+.readonly-guard-banner.is-unlocked {
+  padding: 6px 11px;
+  background: var(--surface);
+  border-color: var(--border);
+  color: var(--muted);
+  font-size: 11.5px;
+}
+.readonly-guard-body {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+.readonly-guard-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: rgba(232, 156, 82, 0.20);
+  color: var(--claude, #e89c52);
+  font-size: 12px;
+  flex-shrink: 0;
+}
+.readonly-guard-banner.is-unlocked .readonly-guard-icon {
+  width: 18px;
+  height: 18px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 11px;
+}
+.readonly-guard-role-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+  background: rgba(232, 156, 82, 0.18);
+  border: 1px solid rgba(232, 156, 82, 0.34);
+  color: #f6c48a;
+  flex-shrink: 0;
+}
+.readonly-guard-banner.is-unlocked .readonly-guard-role-pill {
+  background: var(--surface-2);
+  border-color: var(--border);
+  color: var(--muted);
+}
+.readonly-guard-text {
+  min-width: 0;
+  flex: 1;
+}
+.readonly-guard-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.readonly-unlock-btn {
+  font-size: 12px;
+  padding: 5px 12px;
+  white-space: nowrap;
+}
+.readonly-relock-btn {
+  font-size: 11px;
+  padding: 3px 9px;
+  white-space: nowrap;
+}
+:root[data-theme="light"] .readonly-guard-banner,
+body.theme-light .readonly-guard-banner,
+body.light .readonly-guard-banner {
+  background: rgba(196, 114, 34, 0.09);
+  border-color: rgba(180, 100, 24, 0.34);
+  color: var(--text);
+}
+:root[data-theme="light"] .readonly-guard-banner.is-unlocked,
+body.theme-light .readonly-guard-banner.is-unlocked,
+body.light .readonly-guard-banner.is-unlocked {
+  background: var(--surface);
+  border-color: var(--border);
+  color: var(--muted);
+}
+:root[data-theme="light"] .readonly-guard-icon,
+body.theme-light .readonly-guard-icon,
+body.light .readonly-guard-icon {
+  background: rgba(196, 114, 34, 0.15);
+  color: #9a520c;
+}
+:root[data-theme="light"] .readonly-guard-role-pill,
+body.theme-light .readonly-guard-role-pill,
+body.light .readonly-guard-role-pill {
+  background: rgba(196, 114, 34, 0.14);
+  border-color: rgba(180, 100, 24, 0.32);
+  color: #8a4608;
+}
+:root[data-theme="light"] .readonly-guard-banner.is-unlocked .readonly-guard-role-pill,
+body.theme-light .readonly-guard-banner.is-unlocked .readonly-guard-role-pill,
+body.light .readonly-guard-banner.is-unlocked .readonly-guard-role-pill {
+  background: var(--surface-2);
+  border-color: var(--border);
+  color: var(--muted);
+}
 .profile-row-meta { flex: 1; min-width: 0; }
 .profile-row-sub { color: var(--dim); font-size: 11px; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .profile-editor-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin-top: 8px; }
@@ -3114,7 +3236,7 @@ body.light .cloud-meter-chip.is-danger {
   text-align: center;
 }
 
-/* Message cards */
+/* Message bubbles (strictly human-only) & cardless inter-agent messages (wp-xas) */
 .msg-user {
   align-self: flex-end;
   max-width: 78%;
@@ -3124,26 +3246,206 @@ body.light .cloud-meter-chip.is-danger {
   padding: 11px 16px;
   box-shadow: 0 2px 12px rgba(0, 0, 0, 0.22);
 }
-.msg-user.from-orch {
+.msg-agent {
   align-self: stretch;
+  min-width: 0;
   max-width: 100%;
-  background: linear-gradient(180deg, rgba(232, 156, 82, 0.11), rgba(232, 156, 82, 0.04));
-  border-color: rgba(232, 156, 82, 0.34);
-  border-left: 3px solid var(--claude);
-  border-radius: 12px;
+  background: transparent;
+  border: none;
+  border-left: 2px solid var(--border-strong);
+  border-radius: 0;
+  box-shadow: none;
+  padding: 4px 2px 6px 12px;
+  box-sizing: border-box;
 }
-.msg-agent-tag {
+.msg-agent.kind-bridge_dispatch,
+.msg-agent.kind-bridge_reply {
+  border-left-color: rgba(232, 156, 82, 0.48);
+}
+.msg-agent.kind-beta_callback {
+  border-left-color: rgba(107, 196, 140, 0.48);
+}
+.msg-agent.kind-mention_consult {
+  border-left-color: rgba(91, 192, 235, 0.48);
+}
+.msg-agent-avatar {
+  background: var(--surface-2);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+.msg-agent-avatar.is-emoji {
+  font-size: 13px;
+  line-height: 1;
+}
+.msg-agent-avatar.kind-bridge_dispatch,
+.msg-agent-avatar.kind-bridge_reply {
+  background: rgba(232, 156, 82, 0.14);
+  border-color: rgba(232, 156, 82, 0.36);
+  color: #f6ba79;
+}
+.msg-agent-avatar.kind-beta_callback {
+  background: rgba(107, 196, 140, 0.14);
+  border-color: rgba(107, 196, 140, 0.36);
+  color: #8ee0ac;
+}
+.msg-agent-avatar.kind-mention_consult {
+  background: rgba(91, 192, 235, 0.14);
+  border-color: rgba(91, 192, 235, 0.36);
+  color: #84d6f8;
+}
+.msg-agent-meta {
+  font-size: 11.5px;
+  font-weight: 400;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.msg-envelope-toggle {
   display: inline-flex;
   align-items: center;
-  font-size: 10px;
+  gap: 3px;
+  background: transparent;
+  border: 1px solid var(--border);
+  color: var(--muted);
+  border-radius: 6px;
+  padding: 1px 7px;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.12s, color 0.12s, border-color 0.12s;
+}
+.msg-envelope-toggle:hover,
+.msg-envelope-toggle[aria-expanded="true"] {
+  background: var(--elevated);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+.msg-agent-details {
+  display: none;
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.msg-agent-details.open { display: block; }
+.msg-agent-details-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin-bottom: 6px;
+}
+.msg-agent-details-kv {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  min-width: 0;
+}
+.msg-agent-details-k {
+  color: var(--dim);
   font-weight: 600;
-  letter-spacing: 0.03em;
   text-transform: uppercase;
-  padding: 1px 6px;
-  border-radius: 999px;
-  background: rgba(232, 156, 82, 0.18);
-  color: var(--claude);
-  border: 1px solid rgba(232, 156, 82, 0.34);
+  font-size: 10px;
+  letter-spacing: 0.04em;
+}
+.msg-agent-details-v {
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  word-break: break-word;
+}
+.msg-agent-raw {
+  margin: 6px 0 0;
+  padding: 8px;
+  border-radius: 6px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--muted);
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 220px;
+  overflow: auto;
+}
+:root[data-theme="light"] .msg-agent,
+body.theme-light .msg-agent,
+body.light .msg-agent {
+  background: transparent;
+  border-left-color: var(--border-strong);
+  box-shadow: none;
+}
+:root[data-theme="light"] .msg-agent.kind-bridge_dispatch,
+body.theme-light .msg-agent.kind-bridge_dispatch,
+body.light .msg-agent.kind-bridge_dispatch,
+:root[data-theme="light"] .msg-agent.kind-bridge_reply,
+body.theme-light .msg-agent.kind-bridge_reply,
+body.light .msg-agent.kind-bridge_reply {
+  border-left-color: rgba(180, 100, 24, 0.45);
+}
+:root[data-theme="light"] .msg-agent.kind-beta_callback,
+body.theme-light .msg-agent.kind-beta_callback,
+body.light .msg-agent.kind-beta_callback {
+  border-left-color: rgba(34, 134, 72, 0.45);
+}
+:root[data-theme="light"] .msg-agent.kind-mention_consult,
+body.theme-light .msg-agent.kind-mention_consult,
+body.light .msg-agent.kind-mention_consult {
+  border-left-color: rgba(24, 118, 168, 0.45);
+}
+:root[data-theme="light"] .msg-agent-avatar.kind-bridge_dispatch,
+body.theme-light .msg-agent-avatar.kind-bridge_dispatch,
+body.light .msg-agent-avatar.kind-bridge_dispatch,
+:root[data-theme="light"] .msg-agent-avatar.kind-bridge_reply,
+body.theme-light .msg-agent-avatar.kind-bridge_reply,
+body.light .msg-agent-avatar.kind-bridge_reply {
+  background: rgba(196, 114, 34, 0.12);
+  border-color: rgba(180, 100, 24, 0.34);
+  color: #8a4608;
+}
+:root[data-theme="light"] .msg-agent-avatar.kind-beta_callback,
+body.theme-light .msg-agent-avatar.kind-beta_callback,
+body.light .msg-agent-avatar.kind-beta_callback {
+  background: rgba(34, 134, 72, 0.11);
+  border-color: rgba(34, 134, 72, 0.32);
+  color: #1c6b3a;
+}
+:root[data-theme="light"] .msg-agent-avatar.kind-mention_consult,
+body.theme-light .msg-agent-avatar.kind-mention_consult,
+body.light .msg-agent-avatar.kind-mention_consult {
+  background: rgba(24, 118, 168, 0.11);
+  border-color: rgba(24, 118, 168, 0.32);
+  color: #145c85;
+}
+:root[data-theme="light"] .msg-agent .md,
+body.theme-light .msg-agent .md,
+body.light .msg-agent .md {
+  color: var(--text);
+}
+:root[data-theme="light"] .msg-agent .md strong,
+body.theme-light .msg-agent .md strong,
+body.light .msg-agent .md strong,
+:root[data-theme="light"] .msg-agent .md h1,
+body.theme-light .msg-agent .md h1,
+body.light .msg-agent .md h1,
+:root[data-theme="light"] .msg-agent .md h2,
+body.theme-light .msg-agent .md h2,
+body.light .msg-agent .md h2,
+:root[data-theme="light"] .msg-agent .md h3,
+body.theme-light .msg-agent .md h3,
+body.light .msg-agent .md h3 {
+  color: var(--text);
+}
+:root[data-theme="light"] .msg-agent-details,
+body.theme-light .msg-agent-details,
+body.light .msg-agent-details {
+  background: var(--surface);
+  border-color: var(--border);
 }
 .msg-role {
   display: flex;
@@ -3208,6 +3510,7 @@ body.light .cloud-meter-chip.is-danger {
   transition: opacity 0.14s, background 0.12s, border-color 0.12s, color 0.12s;
 }
 .msg-assistant:hover .msg-copy-btn,
+.msg-agent:hover .msg-copy-btn,
 .msg-user:hover .msg-copy-btn,
 .msg-copy-btn:focus-visible,
 .msg-copy-btn.copied { opacity: 1; }
@@ -5548,6 +5851,7 @@ table.md-table tbody tr:hover td { background: rgba(232, 156, 82, 0.04); }
 }
 .msg,
 .msg-assistant,
+.msg-agent,
 .msg-body,
 .md {
   min-width: 0;
@@ -14902,6 +15206,17 @@ body.light .pulse-popover {
             <button class="btn-send rotated-jump-btn" id="composerJumpLiveShiftBtn" type="button">Jump to Live Shift &#8594;</button>
           </div>
         </div>
+        <div class="readonly-guard-banner" id="composerReadOnlyBanner" role="status" aria-live="polite" data-guard-state="hidden">
+          <div class="readonly-guard-body">
+            <span class="readonly-guard-icon" aria-hidden="true">&#128274;</span>
+            <span class="readonly-guard-role-pill" id="composerReadOnlyRole">Beta</span>
+            <span class="readonly-guard-text" id="composerReadOnlyText">Best operated at the Alpha / Den Lead level — click Unlock to message this Beta directly.</span>
+          </div>
+          <div class="readonly-guard-actions">
+            <button class="btn-send readonly-unlock-btn" id="composerUnlockDirectBtn" type="button">Unlock Direct Message</button>
+            <button class="btn-ghost readonly-relock-btn" id="composerRelockDirectBtn" type="button" style="display:none">Re-lock</button>
+          </div>
+        </div>
         <div class="failover-banner" id="composerFailoverBanner">
           <div style="min-width:0;flex:1" id="composerFailoverText"></div>
           <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
@@ -18301,6 +18616,11 @@ body.light .pulse-popover {
     composerRotatedBanner: document.getElementById("composerRotatedBanner"),
     composerRotatedText: document.getElementById("composerRotatedText"),
     composerJumpLiveShiftBtn: document.getElementById("composerJumpLiveShiftBtn"),
+    composerReadOnlyBanner: document.getElementById("composerReadOnlyBanner"),
+    composerReadOnlyRole: document.getElementById("composerReadOnlyRole"),
+    composerReadOnlyText: document.getElementById("composerReadOnlyText"),
+    composerUnlockDirectBtn: document.getElementById("composerUnlockDirectBtn"),
+    composerRelockDirectBtn: document.getElementById("composerRelockDirectBtn"),
     composerFailoverBanner: document.getElementById("composerFailoverBanner"),
     composerFailoverText: document.getElementById("composerFailoverText"),
     composerJumpFailoverBtn: document.getElementById("composerJumpFailoverBtn"),
@@ -19144,6 +19464,25 @@ body.light .pulse-popover {
     const hr = Math.floor(min / 60);
     if (hr < 24) return hr + "h";
     return Math.floor(hr / 24) + "d";
+  }
+
+  let _msgLocalTimeFmt = null;
+  function fmtLocalMessageTime(iso) {
+    if (!iso) return "";
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return "";
+    try {
+      if (!_msgLocalTimeFmt) {
+        _msgLocalTimeFmt = new Intl.DateTimeFormat(undefined, {
+          hour: "2-digit",
+          minute: "2-digit",
+          timeZoneName: "short",
+        });
+      }
+      return _msgLocalTimeFmt.format(d);
+    } catch (_) {
+      return fmtClock(iso);
+    }
   }
 
   function fmtClock(iso) {
@@ -27898,6 +28237,141 @@ body.light .pulse-popover {
 
   const ROTATED_SHIFT_BANNER_TEXT = "This shift rotated to a newer session — replies are disabled to prevent duplicate agents.";
 
+  const DIRECT_MSG_UNLOCK_KEY = "wolfeden.directMsgUnlocked";
+
+  function _readDirectMsgUnlockMap() {
+    try {
+      const raw = localStorage.getItem(DIRECT_MSG_UNLOCK_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
+      }
+    } catch (_) {}
+    try {
+      const rawS = sessionStorage.getItem(DIRECT_MSG_UNLOCK_KEY);
+      if (rawS) {
+        const parsedS = JSON.parse(rawS);
+        if (parsedS && typeof parsedS === "object" && !Array.isArray(parsedS)) return parsedS;
+      }
+    } catch (_) {}
+    return {};
+  }
+
+  function _writeDirectMsgUnlockMap(map) {
+    const clean = {};
+    if (map && typeof map === "object") {
+      Object.keys(map).forEach(function (k) {
+        if (k && map[k]) clean[k] = true;
+      });
+    }
+    const serialized = JSON.stringify(clean);
+    try { localStorage.setItem(DIRECT_MSG_UNLOCK_KEY, serialized); } catch (_) {}
+    try { sessionStorage.setItem(DIRECT_MSG_UNLOCK_KEY, serialized); } catch (_) {}
+    return clean;
+  }
+
+  function isDirectMsgGuardThread(meta) {
+    if (!meta || typeof meta !== "object") return false;
+    const rawRole = String(meta.role || "").trim().toLowerCase();
+    if (
+      rawRole === "alpha" ||
+      rawRole === "den_lead" ||
+      rawRole === "wolfe" ||
+      rawRole === "orchestrator" ||
+      rawRole === "lead"
+    ) {
+      return false;
+    }
+    if (
+      rawRole === "beta" ||
+      rawRole === "manager" ||
+      rawRole === "pup" ||
+      rawRole === "worker" ||
+      rawRole === "reviewer" ||
+      Boolean(meta.is_subagent)
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  function directMsgRoleLabel(meta) {
+    const rawRole = String((meta && meta.role) || "").trim().toLowerCase();
+    if (rawRole === "beta" || rawRole === "manager") return "Beta";
+    if (rawRole === "reviewer") return "Reviewer";
+    return "Pup";
+  }
+
+  function isThreadDirectMsgUnlocked(threadId) {
+    const tid = String(threadId || "").trim();
+    if (!tid) return false;
+    const map = _readDirectMsgUnlockMap();
+    return Boolean(map[tid]);
+  }
+
+  function setThreadDirectMsgUnlocked(threadId, unlocked) {
+    const tid = String(threadId || "").trim();
+    if (!tid) return false;
+    const map = _readDirectMsgUnlockMap();
+    if (unlocked) {
+      map[tid] = true;
+    } else {
+      delete map[tid];
+    }
+    _writeDirectMsgUnlockMap(map);
+    return Boolean(unlocked);
+  }
+
+  function isDirectMsgGuardLocked(meta) {
+    if (!meta || typeof meta !== "object") return false;
+    if (meta.rotated_to) return false;
+    if (!meta.can_reply) return false;
+    if (!isDirectMsgGuardThread(meta)) return false;
+    return !isThreadDirectMsgUnlocked(meta.id);
+  }
+
+  function syncComposerReadOnlyBanner(meta) {
+    if (!el.composerReadOnlyBanner) return;
+    const show = Boolean(
+      meta &&
+      !meta.rotated_to &&
+      meta.can_reply &&
+      isDirectMsgGuardThread(meta) &&
+      state.view === "threads" &&
+      !state.activeCouncilId
+    );
+    if (!show) {
+      el.composerReadOnlyBanner.classList.remove("show", "is-unlocked");
+      el.composerReadOnlyBanner.dataset.guardState = "hidden";
+      return;
+    }
+    const roleLbl = directMsgRoleLabel(meta);
+    const unlocked = isThreadDirectMsgUnlocked(meta.id);
+    if (el.composerReadOnlyRole) {
+      el.composerReadOnlyRole.textContent = roleLbl;
+    }
+    if (unlocked) {
+      el.composerReadOnlyBanner.classList.add("show", "is-unlocked");
+      el.composerReadOnlyBanner.dataset.guardState = "unlocked";
+      if (el.composerReadOnlyText) {
+        el.composerReadOnlyText.textContent =
+          "Direct messaging unlocked for this " + roleLbl + " thread (best operated at the Alpha / Den Lead level).";
+      }
+      if (el.composerUnlockDirectBtn) el.composerUnlockDirectBtn.style.display = "none";
+      if (el.composerRelockDirectBtn) el.composerRelockDirectBtn.style.display = "inline-flex";
+    } else {
+      el.composerReadOnlyBanner.classList.add("show");
+      el.composerReadOnlyBanner.classList.remove("is-unlocked");
+      el.composerReadOnlyBanner.dataset.guardState = "locked";
+      if (el.composerReadOnlyText) {
+        el.composerReadOnlyText.textContent =
+          "Best operated at the Alpha / Den Lead level — click Unlock to message this " + roleLbl + " directly.";
+      }
+      if (el.composerUnlockDirectBtn) el.composerUnlockDirectBtn.style.display = "inline-flex";
+      if (el.composerRelockDirectBtn) el.composerRelockDirectBtn.style.display = "none";
+    }
+  }
+
   function syncComposerRotatedBanner(meta) {
     if (!el.composerRotatedBanner) return;
     if (!meta || !meta.rotated_to || state.view !== "threads" || state.activeCouncilId) {
@@ -28365,12 +28839,14 @@ body.light .pulse-popover {
       el.threadHeader.style.display = "none";
       if (el.threadRoutingBanner) el.threadRoutingBanner.classList.remove("show");
       syncComposerRotatedBanner(null);
+      syncComposerReadOnlyBanner(null);
       syncComposerFailoverBanner(null);
       renderApprovalBanner(null);
       updateHeaderTokRate(null);
       return;
     }
     syncComposerRotatedBanner(meta);
+    syncComposerReadOnlyBanner(meta);
     syncComposerFailoverBanner(meta);
     renderApprovalBanner(meta);
     el.threadHeader.style.display = "flex";
@@ -28654,10 +29130,11 @@ body.light .pulse-popover {
 
     const busy = status === "running" || state.replyInFlight;
     const isRotatedShift = Boolean(meta.rotated_to);
-    const canReply = Boolean(meta.can_reply) && !isRotatedShift;
+    const isDirectGuardLocked = !isRotatedShift && isDirectMsgGuardLocked(meta);
+    const canReply = Boolean(meta.can_reply) && !isRotatedShift && !isDirectGuardLocked;
     el.replyInput.disabled = !canReply;
     el.replySend.disabled = !canReply;
-    if (composerBridge.active && !isRotatedShift) {
+    if (composerBridge.active && !isRotatedShift && !isDirectGuardLocked) {
       // Bridge strip owns the composer right now — keep it usable regardless of thread state.
       el.replyInput.disabled = false;
       el.replySend.disabled = false;
@@ -28677,13 +29154,17 @@ body.light .pulse-popover {
       isStreaming: busy,
       canStop: Boolean(status === "running" && meta.can_stop),
       canReply: canReply,
-      bridgeActive: Boolean(composerBridge.active) && !isRotatedShift,
+      bridgeActive: Boolean(composerBridge.active) && !isRotatedShift && !isDirectGuardLocked,
       bridgeMode: composerBridge.mode,
       stopInFlight: Boolean(state.stopInFlight),
     });
     if (isRotatedShift) {
       el.replyInput.placeholder = "This shift rotated to a newer session — jump to the live shift to reply.";
       el.composerStatus.textContent = "Rotated shift (read-only)";
+    } else if (isDirectGuardLocked) {
+      const guardRole = directMsgRoleLabel(meta);
+      el.replyInput.placeholder = "Read-only by default — click Unlock Direct Message above to message this " + guardRole + " directly.";
+      el.composerStatus.textContent = guardRole + " thread (read-only until unlocked)";
     } else if (!canReply) {
       if (meta.source === "antigravity") {
         el.replyInput.placeholder = "Live Antigravity IDE transcript (read-only) — reply in Antigravity IDE or spawn a Neon agent via + New Agent.";
@@ -30371,7 +30852,7 @@ body.light .pulse-popover {
     const scrollTo = o.scrollTo !== false;
     const needle = caseSensitive ? q : q.toLowerCase();
     const SCOPE_SELECTORS = {
-      assistant: [".msg-assistant", ".council-turn:not(.user)", ".sys-result"],
+      assistant: [".msg-assistant", ".msg-agent", ".council-turn:not(.user)", ".sys-result"],
       user: [".msg-user", ".council-turn.user"],
       tools: [".work-step", ".work-group"],
       code: ["pre", "code"],
@@ -32301,14 +32782,116 @@ body.light .pulse-popover {
       state.liveFocusSource = "";
       state.liveFocusSince = null;
       state.liveFocusTs = 0;
-      const senderLabel = item.sender || "You";
-      const isAgent = item.sender_type === "agent" || (senderLabel !== "You" && senderLabel.toLowerCase() !== "user");
-      const agentTag = isAgent ? '<span class="msg-agent-tag">Agent</span>' : "";
+      const senderMeta = (item.sender_meta && typeof item.sender_meta === "object") ? item.sender_meta : null;
+      const senderType = String(item.sender_type || "").trim().toLowerCase();
+      const senderLabel = String(item.sender || "You").trim() || "You";
+      const isAgent = Boolean(
+        (senderType && senderType !== "user") ||
+        (senderMeta && (senderMeta.name || senderMeta.handle || (senderMeta.kind && senderMeta.kind !== "user"))) ||
+        (senderLabel !== "You" && senderLabel.toLowerCase() !== "user")
+      );
+      if (isAgent) {
+        const effKind = String(
+          (senderMeta && senderMeta.kind) ||
+          (senderType && senderType !== "user" ? senderType : "") ||
+          "agent"
+        ).trim().toLowerCase().replace(/[^a-z0-9_-]/g, "") || "agent";
+        const authorName = String((senderMeta && senderMeta.name) || senderLabel || "Agent").trim();
+        const authorHandle = String((senderMeta && senderMeta.handle) || "").trim().replace(/^@+/, "");
+        const authorEmoji = String((senderMeta && senderMeta.emoji) || "").trim();
+        const authorProject = String((senderMeta && senderMeta.project) || "").trim();
+        const kindLabelMap = {
+          bridge_dispatch: "Bridge",
+          bridge_reply: "Bridge Reply",
+          beta_callback: "Callback",
+          mention_consult: "Mention",
+          agent: "Agent",
+        };
+        const kindLabel = kindLabelMap[effKind] || "Agent";
+        const metaParts = [];
+        if (authorHandle) metaParts.push("@" + authorHandle);
+        if (authorProject) metaParts.push(authorProject);
+        metaParts.push(kindLabel);
+        if (senderMeta && senderMeta.status) metaParts.push(String(senderMeta.status));
+        if (senderMeta && senderMeta.duration) metaParts.push(String(senderMeta.duration));
+        if (senderMeta && senderMeta.priority && String(senderMeta.priority).toLowerCase() !== "normal") {
+          metaParts.push(String(senderMeta.priority));
+        }
+        if (senderMeta && senderMeta.origin && !authorProject) {
+          metaParts.push("origin: " + String(senderMeta.origin));
+        }
+        const avatarText = authorEmoji || (authorName.charAt(0).toUpperCase() || "A");
+        const refsList = Array.isArray(item.refs)
+          ? item.refs
+          : (senderMeta && Array.isArray(senderMeta.refs) ? senderMeta.refs : []);
+        const rawEnvelope = typeof item.raw_envelope === "string" && item.raw_envelope.trim() ? item.raw_envelope : "";
+        const detailPairs = [];
+        if (senderMeta && senderMeta.bridge_id) detailPairs.push(["Bridge ID", senderMeta.bridge_id]);
+        if (senderMeta && senderMeta.subject) detailPairs.push(["Subject", senderMeta.subject]);
+        if (senderMeta && senderMeta.pack) detailPairs.push(["Pack", senderMeta.pack]);
+        if (senderMeta && senderMeta.hops) detailPairs.push(["Hops", senderMeta.hops]);
+        if (senderMeta && senderMeta.beta_id) detailPairs.push(["Beta", senderMeta.beta_id]);
+        if (senderMeta && senderMeta.preview) detailPairs.push(["Preview", senderMeta.preview]);
+        if (senderMeta && senderMeta.reply_endpoint) detailPairs.push(["Reply", senderMeta.reply_endpoint]);
+        if (refsList.length) detailPairs.push(["Refs", refsList.join(", ")]);
+        const hasDetails = Boolean(rawEnvelope || detailPairs.length);
+
+        const div = document.createElement("div");
+        div.className = "msg-agent kind-" + esc(effKind);
+        div.setAttribute("data-msg-index", String(msgIdx));
+        div.setAttribute("data-agent-message", "1");
+        div.setAttribute("data-sender-kind", effKind);
+
+        const tsStr = fmtLocalMessageTime(item.timestamp);
+        const toggleHtml = hasDetails
+          ? '<button class="msg-envelope-toggle" type="button" aria-expanded="false">Details</button>'
+          : "";
+        let detailsHtml = "";
+        if (hasDetails) {
+          const kvHtml = detailPairs.length
+            ? '<div class="msg-agent-details-grid">' + detailPairs.map(function (kv) {
+                return '<span class="msg-agent-details-kv"><span class="msg-agent-details-k">' + esc(kv[0]) + '</span><span class="msg-agent-details-v">' + esc(kv[1]) + '</span></span>';
+              }).join("") + '</div>'
+            : "";
+          const rawHtml = rawEnvelope
+            ? '<pre class="msg-agent-raw">' + esc(rawEnvelope) + '</pre>'
+            : "";
+          detailsHtml = '<div class="msg-agent-details">' + kvHtml + rawHtml + '</div>';
+        }
+        div.innerHTML =
+          '<div class="msg-role">' +
+            '<span class="msg-role-left">' +
+              '<span class="msg-avatar msg-agent-avatar kind-' + esc(effKind) + (authorEmoji ? " is-emoji" : "") + '">' + esc(avatarText) + '</span>' +
+              '<span class="msg-sender-name">' + esc(authorName) + '</span>' +
+              '<span class="msg-agent-meta">' + esc(metaParts.join(" · ")) + '</span>' +
+            '</span>' +
+            '<span class="msg-role-right">' +
+              toggleHtml +
+              '<span class="ts">' + esc(tsStr) + '</span>' +
+            '</span>' +
+          '</div>' +
+          renderMarkdown(item.text || "") +
+          detailsHtml;
+        const roleRight = div.querySelector(".msg-role-right");
+        if (roleRight) roleRight.appendChild(makeCopyBtn(item.text || ""));
+        const toggleBtn = div.querySelector(".msg-envelope-toggle");
+        const detailsEl = div.querySelector(".msg-agent-details");
+        if (toggleBtn && detailsEl) {
+          toggleBtn.addEventListener("click", function () {
+            const isOpen = detailsEl.classList.toggle("open");
+            toggleBtn.setAttribute("aria-expanded", isOpen ? "true" : "false");
+            toggleBtn.textContent = isOpen ? "Hide" : "Details";
+          });
+        }
+        el.threadInner.appendChild(div);
+        return;
+      }
+
       const div = document.createElement("div");
-      div.className = "msg-user" + (isAgent ? " from-orch" : "");
+      div.className = "msg-user";
       div.setAttribute("data-msg-index", String(msgIdx));
       div.innerHTML =
-        '<div class="msg-role"><span class="msg-role-left">' + agentTag + '<span class="msg-sender-name">' + esc(senderLabel) + '</span></span><span class="msg-role-right"><span class="ts">' + esc(fmtClock(item.timestamp)) + '</span></span></div>' +
+        '<div class="msg-role"><span class="msg-role-left"><span class="msg-sender-name">You</span></span><span class="msg-role-right"><span class="ts">' + esc(fmtLocalMessageTime(item.timestamp)) + '</span></span></div>' +
         renderMarkdown(item.text || "");
       div.querySelector(".msg-role-right").appendChild(makeCopyBtn(item.text || ""));
       el.threadInner.appendChild(div);
@@ -36058,6 +36641,10 @@ body.light .pulse-popover {
         liveTargetLocal || undefined
       );
       return "rotated";
+    }
+    if (state.activeMeta && typeof isDirectMsgGuardLocked === "function" && isDirectMsgGuardLocked(state.activeMeta)) {
+      if (typeof syncComposerReadOnlyBanner === "function") syncComposerReadOnlyBanner(state.activeMeta);
+      return "readonly";
     }
     if (chatChromeAutoHide) chatChromeAutoHide.reveal("message-submit");
     if (forceApi !== true && confirmApiFallback !== true && (isCurrentTargetBusy() || state.replyInFlight)) {
@@ -41769,6 +42356,25 @@ body.light .pulse-popover {
         if (tid) jumpToLiveShift(tid);
       });
     }
+    if (el.composerUnlockDirectBtn) {
+      el.composerUnlockDirectBtn.addEventListener("click", function () {
+        const tid = (state.activeMeta && state.activeMeta.id) || state.activeId;
+        if (!tid || (state.activeMeta && state.activeMeta.rotated_to)) return;
+        setThreadDirectMsgUnlocked(tid, true);
+        updateHeader(state.activeMeta);
+        if (el.replyInput && !el.replyInput.disabled) {
+          try { el.replyInput.focus(); } catch (_) {}
+        }
+      });
+    }
+    if (el.composerRelockDirectBtn) {
+      el.composerRelockDirectBtn.addEventListener("click", function () {
+        const tid = (state.activeMeta && state.activeMeta.id) || state.activeId;
+        if (!tid) return;
+        setThreadDirectMsgUnlocked(tid, false);
+        updateHeader(state.activeMeta);
+      });
+    }
 
     let draggingPackId = null;
     if (el.packProfileList) {
@@ -43588,6 +44194,7 @@ body.light .pulse-popover {
     if (el.hdrMismatch) el.hdrMismatch.style.display = "none";
     if (el.threadRoutingBanner) el.threadRoutingBanner.classList.remove("show");
     syncComposerRotatedBanner(null);
+    syncComposerReadOnlyBanner(null);
     renderApprovalBanner(null);
     if (el.replyCwd) {
       el.replyCwd.value = c.cwd || state.defaultCwd || "";
@@ -43765,6 +44372,7 @@ body.light .pulse-popover {
     closeAllSlimPopovers();
     closeQuickAddDirBar();
     syncComposerRotatedBanner(null);
+    syncComposerReadOnlyBanner(null);
     renderApprovalBanner(null);
     disconnectStream();
     state.activeId = null;
