@@ -736,6 +736,7 @@ code, pre { font-family: var(--font-mono); }
         <li><a class="toc-link" href="#releases-updates"><span class="toc-num">06</span>Releases &amp; Updates</a></li>
         <li><a class="toc-link" href="#project-packs"><span class="toc-num">07</span>Projects, #bridge &amp; Den Lead</a></li>
         <li><a class="toc-link" href="#harness-flywheel"><span class="toc-num">08</span>Terminal, Tools &amp; Flywheel</a></li>
+        <li><a class="toc-link" href="#lan-hub"><span class="toc-num">09</span>LAN Hub &amp; Multi-Device</a></li>
       </ul>
     </nav>
 
@@ -1206,6 +1207,39 @@ python scripts/release.py --bump patch --notes "Release summary"</code></pre>
 
       <div class="callout emerald">
         <strong>Want the deep dive &amp; engineering stories?</strong> Explore the full plain-English field guide, <strong>Harness Architecture</strong> reference, and milestone <strong>Engineering Blog</strong> on the <a href="https://github.com/dion-hagan/wolfepack/wiki" target="_blank" rel="noopener noreferrer" style="color:inherit;text-decoration:underline">WolfePack GitHub Wiki</a>.
+      </div>
+    </section>
+
+    <!-- Section 9: Same-Network LAN Hub & Multi-Device Quota Calibration -->
+    <section class="guide-section" id="lan-hub" data-section="lan-hub">
+      <div class="sec-head">
+        <div>
+          <span class="sec-kicker">Section 09</span>
+          <h2>Single-Hub LAN / Tailscale Access &amp; Multi-Device Quotas</h2>
+        </div>
+        <span class="tag tag-sky">Token-Gated</span>
+      </div>
+      <p class="sec-summary">
+        Use WolfeDen from your laptop, tablet, or phone on the same Wi-Fi or Tailscale network without exposing an open port or corrupting local state across synced folders.
+      </p>
+
+      <div class="card-grid-3">
+        <div class="card">
+          <h3><span class="tag tag-emerald">Recommended</span> Single-Hub Model</h3>
+          <p>Run <strong>one</strong> WolfeDen server on your primary workstation, toggle <strong>LAN Hub Mode</strong> in Settings, and scan the inline QR code (or paste the pairing URL) on secondary devices. Local <code>127.0.0.1</code> stays frictionless while non-loopback clients require a pairing token or <code>HttpOnly; SameSite=Lax</code> cookie.</p>
+        </div>
+        <div class="card">
+          <h3><span class="tag tag-amber">Never Do This</span> Cloud-Syncing State</h3>
+          <p>Do <strong>not</strong> run two peer WolfeDen servers over Dropbox, OneDrive, iCloud Drive, or Syncthing sharing <code>~/.wolfepack/</code> or <code>~/.claude/</code>. Concurrent JSON writes, SQLite WAL files (<code>wolfeden-recall.sqlite</code>), and Beads locks will conflict and drop events.</p>
+        </div>
+        <div class="card">
+          <h3><span class="tag tag-sky">Quotas</span> Multi-Device Calibration</h3>
+          <p>Using Claude, Antigravity, or Codex on another machine or web chat won&rsquo;t break WolfeDen&rsquo;s math: burn-rate prefers live <code>&Delta;live_pct / &Delta;t</code> snapshots across resets, weekly caps never shrink below plan baseline, and Usage surfaces an <strong>Other-device / web usage</strong> badge.</p>
+        </div>
+      </div>
+
+      <div class="callout">
+        <strong>Security &amp; Tailscale:</strong> Bind to <code>0.0.0.0</code> for home Wi-Fi or pin <code>lan_hub_host</code> to your Tailscale <code>100.x.y.z</code> IP for private remote access anywhere. Click <strong>Rotate Token</strong> anytime to immediately revoke every paired device cookie.
       </div>
     </section>
 

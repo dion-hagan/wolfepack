@@ -75,6 +75,8 @@ import fleet_planner as _fleet_planner  # noqa: E402
 import basalt_slots as _basalt_slots  # noqa: E402
 import routes_static as _routes_static  # noqa: E402
 import restart_drain as _restart_drain  # noqa: E402
+import lan_hub as _lan_hub  # noqa: E402
+import quota_calibration as _quota_cal  # noqa: E402
 ROOT = HERE.parent.parent
 PACKRUN_DIR = ROOT / "packages" / "packrun"
 RUNS_DIR = PACKRUN_DIR / "runs"
@@ -4411,6 +4413,16 @@ def _get_ui_config():
         "ngrok_oauth_email": str(cfg.get("ngrok_oauth_email") or ""),
         "ngrok_allow_unauthenticated": bool(cfg.get("ngrok_allow_unauthenticated", False)),
         "ngrok_status": _get_ngrok_status(),
+        "lan_hub_enabled": bool(cfg.get("lan_hub_enabled", False)),
+        "lan_hub_host": _lan_hub.validate_lan_bind_host(cfg.get("lan_hub_host") or _lan_hub.DEFAULT_LAN_BIND_HOST)
+        if isinstance(cfg.get("lan_hub_host"), str) and cfg.get("lan_hub_host").strip()
+        else _lan_hub.DEFAULT_LAN_BIND_HOST,
+        "lan_hub_status": _lan_hub.build_lan_hub_status(
+            cfg=cfg,
+            bound_host=_SERVER_HOST,
+            port=_SERVER_PORT,
+            include_secret=False,
+        ),
     }
 
 
@@ -7669,10 +7681,6 @@ def _weekly_limit_for_platform(platform, sg=None, cfg=None):
             wk_usd = float(sg_d.get("weekly_claude_usd") or 0.0)
         except (TypeError, ValueError):
             wk_usd = 0.0
-        if sg_d.get("quota_live") and sd_pct is not None and sd_pct >= 5.0 and wk_usd > 0.0:
-            implied = wk_usd / (sd_pct / 100.0)
-            if implied >= 15.0:
-                return round(implied, 2), True
         raw_lim = sg_d.get("weekly_limit_usd")
         if raw_lim is None:
             raw_lim = cfg_d.get("claude_weekly_limit_usd", DEFAULT_CLAUDE_WEEKLY_LIMIT_USD)
@@ -7680,7 +7688,15 @@ def _weekly_limit_for_platform(platform, sg=None, cfg=None):
             val = float(raw_lim)
         except (TypeError, ValueError):
             val = DEFAULT_CLAUDE_WEEKLY_LIMIT_USD
-        return (val if val > 0 else DEFAULT_CLAUDE_WEEKLY_LIMIT_USD), False
+        baseline = val if val > 0 else DEFAULT_CLAUDE_WEEKLY_LIMIT_USD
+        lim, cal, _guarded = _quota_cal.guard_weekly_limit_calibration(
+            "claude",
+            live_pct=sd_pct,
+            local_weekly_usd=wk_usd,
+            baseline_limit_usd=baseline,
+            is_live=bool(sg_d.get("quota_live")),
+        )
+        return lim, cal
     if plat == "antigravity" or plat == "codex":
         default_lim = DEFAULT_ANTIGRAVITY_WEEKLY_LIMIT_USD if plat == "antigravity" else DEFAULT_CODEX_WEEKLY_LIMIT_USD
         # Calibrate the weekly cap from live quota when a hint carries it: either the
@@ -7713,16 +7729,20 @@ def _weekly_limit_for_platform(platform, sg=None, cfg=None):
                 wk_usd = float(sg_d.get("weekly_usd") or 0.0)
             except (TypeError, ValueError):
                 wk_usd = 0.0
-        if live_hint and sd_pct is not None and sd_pct >= 5.0 and wk_usd > 0.0:
-            implied = wk_usd / (sd_pct / 100.0)
-            if implied >= 15.0:
-                return round(implied, 2), True
         raw_lim = cfg_d.get("%s_weekly_limit_usd" % plat, default_lim)
         try:
             val = float(raw_lim)
         except (TypeError, ValueError):
             val = default_lim
-        return (val if val > 0 else default_lim), False
+        baseline = val if val > 0 else default_lim
+        lim, cal, _guarded = _quota_cal.guard_weekly_limit_calibration(
+            plat,
+            live_pct=sd_pct,
+            local_weekly_usd=wk_usd,
+            baseline_limit_usd=baseline,
+            is_live=live_hint,
+        )
+        return lim, cal
     return DEFAULT_CLAUDE_WEEKLY_LIMIT_USD, False
 
 
@@ -7955,7 +7975,45 @@ def _compute_platform_cloud_usage(
         else:
             pace_7d = 0.0
 
-        if pace_24h >= 0.01:
+        # Check plan-baseline floor guard status for multi-device diagnostics.
+        _base_default = (
+            DEFAULT_CLAUDE_WEEKLY_LIMIT_USD
+            if plat == "claude"
+            else (DEFAULT_ANTIGRAVITY_WEEKLY_LIMIT_USD if plat == "antigravity" else DEFAULT_CODEX_WEEKLY_LIMIT_USD)
+        )
+        try:
+            _base_cfg = float(cfg_d.get("%s_weekly_limit_usd" % plat, _base_default))
+            if _base_cfg <= 0:
+                _base_cfg = _base_default
+        except (TypeError, ValueError):
+            _base_cfg = _base_default
+        _cal_enabled = is_live and (plat == "claude" or pq.get("seven_day_pct") is not None)
+        _, _, floor_guarded = _quota_cal.guard_weekly_limit_calibration(
+            plat,
+            live_pct=(total_weekly_pct if _cal_enabled else None),
+            local_weekly_usd=usd_7d,
+            baseline_limit_usd=_base_cfg,
+            is_live=_cal_enabled,
+        )
+
+        # Prefer quota-delta burn rate (delta live_pct / delta t) across recent
+        # monotonic snapshots in the same quota window when sufficient delta exists.
+        delta_info = (
+            _quota_cal.compute_delta_burn_rate(
+                plat,
+                now_epoch=now,
+                current_live_pct=total_weekly_pct,
+                current_resets_at=resets_at,
+            )
+            if is_live
+            else {}
+        )
+        delta_rate = delta_info.get("burn_rate_pct_per_day")
+
+        if delta_rate is not None and float(delta_rate) >= 0.01:
+            burn_rate = round(float(delta_rate), 2)
+            burn_rate_source = "quota_delta"
+        elif pace_24h >= 0.01:
             burn_rate = round(pace_24h, 2)
             burn_rate_source = "24h"
         elif pace_7d >= 0.01:
@@ -7964,6 +8022,15 @@ def _compute_platform_cloud_usage(
         else:
             burn_rate = 0.0
             burn_rate_source = "none"
+
+        other_dev = _quota_cal.compute_other_device_usage(
+            plat,
+            live_pct=(total_weekly_pct if is_live else None),
+            local_weekly_usd=usd_7d,
+            weekly_limit_usd=limit_usd,
+            is_live=is_live,
+            floor_guarded=floor_guarded,
+        )
 
         if total_weekly_pct >= 100.0:
             est_burn_100_status = "reached"
@@ -7999,9 +8066,15 @@ def _compute_platform_cloud_usage(
             "daily_usd": round(usd_24h, 2),
             "weekly_limit_usd": round(limit_usd, 2),
             "weekly_limit_calibrated": bool(is_calibrated),
+            "weekly_limit_floor_guarded": bool(floor_guarded),
             "resets_at": resets_at,
             "burn_rate_pct_per_day": burn_rate,
             "burn_rate_source": burn_rate_source,
+            "burn_rate_delta_samples": int(delta_info.get("sample_count") or 0),
+            "burn_rate_window_reset": bool(delta_info.get("window_reset_detected")),
+            "other_device_share_pct": other_dev["other_device_share_pct"],
+            "other_device_pct_points": other_dev["other_device_pct_points"],
+            "other_device_note": other_dev["other_device_note"],
             "est_burn_100_at": est_burn_100_at,
             "est_burn_100_status": est_burn_100_status,
             "days_to_100": days_to_100,
@@ -10384,6 +10457,8 @@ def _save_claude_quota_snapshot(payload):
     tmp = WOLFEDEN_CLAUDE_QUOTA_PATH.with_suffix(".tmp")
     tmp.write_text(json.dumps(snap, indent=2) + "\n", encoding="utf-8")
     tmp.replace(WOLFEDEN_CLAUDE_QUOTA_PATH)
+    if seven_d is not None:
+        _quota_cal.record_quota_snapshot("claude", seven_d, resets_at=snap.get("seven_day_resets_at"))
     _invalidate_spend_guard_cache()
     return snap
 
@@ -10483,6 +10558,13 @@ def _fetch_claude_code_quota(force=False, now_epoch=None):
                             tmp_q.replace(WOLFEDEN_CLAUDE_QUOTA_PATH)
                         except OSError:
                             pass
+                        if result.get("seven_day_pct") is not None:
+                            _quota_cal.record_quota_snapshot(
+                                "claude",
+                                result["seven_day_pct"],
+                                ts_epoch=now,
+                                resets_at=result.get("seven_day_resets_at"),
+                            )
         except urllib.error.HTTPError as exc:
             if exc.code in (401, 403):
                 oauth_expired = True
@@ -10788,6 +10870,13 @@ def _fetch_antigravity_quota(force=False, now_epoch=None):
                     tmp.replace(WOLFEDEN_ANTIGRAVITY_QUOTA_PATH)
                 except OSError:
                     pass
+                if parsed.get("seven_day_pct") is not None:
+                    _quota_cal.record_quota_snapshot(
+                        "antigravity",
+                        parsed["seven_day_pct"],
+                        ts_epoch=now,
+                        resets_at=parsed.get("seven_day_resets_at"),
+                    )
             else:
                 combined = ("%s\n%s" % (stdout, stderr)).lower()
                 if any(tok in combined for tok in _AGY_AUTH_ERROR_TOKENS):
@@ -11240,6 +11329,18 @@ def _fetch_codex_quota(force=False, now_epoch=None):
                                 tmp.replace(WOLFEDEN_CODEX_QUOTA_PATH)
                             except OSError:
                                 pass
+                            _cdx_pct = result.get("seven_day_pct")
+                            _cdx_resets = result.get("seven_day_resets_at")
+                            if _cdx_pct is None and isinstance(result.get("primary_window"), dict):
+                                _cdx_pct = result["primary_window"].get("used_pct")
+                                _cdx_resets = result["primary_window"].get("resets_at")
+                            if _cdx_pct is not None:
+                                _quota_cal.record_quota_snapshot(
+                                    "codex",
+                                    _cdx_pct,
+                                    ts_epoch=now,
+                                    resets_at=_cdx_resets,
+                                )
             except urllib.error.HTTPError as exc:
                 if exc.code in (401, 403):
                     oauth_expired = True
@@ -17839,8 +17940,70 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             scope = "human"
         return scope, is_agent
 
+    def _lan_hub_bound_host(self):
+        if _lan_hub.is_non_loopback_bind_host(_SERVER_HOST):
+            return str(_SERVER_HOST)
+        srv = getattr(self, "server", None)
+        addr = getattr(srv, "server_address", None)
+        if isinstance(addr, (tuple, list)) and len(addr) >= 1 and addr[0]:
+            return str(addr[0])
+        return str(_SERVER_HOST or "127.0.0.1")
+
+    def _lan_hub_bound_port(self):
+        srv = getattr(self, "server", None)
+        addr = getattr(srv, "server_address", None)
+        if isinstance(addr, (tuple, list)) and len(addr) >= 2 and addr[1]:
+            try:
+                return int(addr[1])
+            except (TypeError, ValueError):
+                pass
+        return int(_SERVER_PORT or 4100)
+
+    def _lan_hub_remote_addr(self):
+        ca = getattr(self, "client_address", None)
+        if isinstance(ca, (tuple, list)) and len(ca) >= 1 and ca[0]:
+            return str(ca[0])
+        return ""
+
+    def _enforce_lan_hub_auth(self, method):
+        path, _parts, _query = self._route()
+        if _lan_hub.is_exempt_path(method, path):
+            return True
+        cfg = _read_wolfeden_config()
+        allowed, _via = _lan_hub.is_request_authenticated(
+            remote_addr=self._lan_hub_remote_addr(),
+            headers=getattr(self, "headers", None),
+            cfg=cfg,
+            bound_host=self._lan_hub_bound_host(),
+        )
+        if allowed:
+            return True
+        if method in ("POST", "PATCH", "PUT", "DELETE"):
+            self._drain_unread_body()
+        if path.startswith("/api/"):
+            self._json(
+                401,
+                {
+                    "ok": False,
+                    "error": "lan_auth_required",
+                    "message": "LAN Hub authentication required. Open the pairing URL or send Authorization: Bearer <token>.",
+                },
+                extra_headers={"WWW-Authenticate": 'Bearer realm="WolfeDen LAN Hub"'},
+            )
+        else:
+            html_bytes = _lan_hub.render_pairing_page_html().encode("utf-8")
+            self._send(
+                401,
+                html_bytes,
+                content_type="text/html; charset=utf-8",
+                extra_headers={"WWW-Authenticate": 'Bearer realm="WolfeDen LAN Hub"'},
+            )
+        return False
+
     def do_GET(self):
         try:
+            if not self._enforce_lan_hub_auth("GET"):
+                return
             self._handle_get()
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             pass
@@ -17860,6 +18023,68 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 "X-WolfeDen-Pid": str(os.getpid()),
                 "X-WolfeDen-Started-At": _SERVER_STARTED_AT,
             })
+            return
+        if path == "/pair" and len(parts) == 1:
+            token_param = str((query.get("token") or [""])[0] or "").strip()
+            cfg_cur = _read_wolfeden_config()
+            active_tok, _ = _lan_hub.ensure_lan_token(cfg=cfg_cur)
+            if _lan_hub.verify_pairing_token(token_param, active_tok):
+                is_https = str(self.headers.get("X-Forwarded-Proto") or "").strip().lower() == "https"
+                cookie_hdr = _lan_hub.build_auth_cookie_header(active_tok, secure=is_https)
+                self._send(
+                    302,
+                    b"",
+                    content_type="text/plain; charset=utf-8",
+                    extra_headers={
+                        "Location": "/",
+                        "Set-Cookie": cookie_hdr,
+                        "Referrer-Policy": "no-referrer",
+                    },
+                )
+            else:
+                err_msg = "Invalid or expired pairing token." if token_param else ""
+                self._send(
+                    401,
+                    _lan_hub.render_pairing_page_html(error_message=err_msg).encode("utf-8"),
+                    content_type="text/html; charset=utf-8",
+                    extra_headers={"Referrer-Policy": "no-referrer"},
+                )
+            return
+        if path == "/api/lan-hub/status" and len(parts) == 3:
+            if DEMO_MODE:
+                self._json(200, {
+                    "ok": True,
+                    "enabled": False,
+                    "gate_active": False,
+                    "bind_host": "127.0.0.1",
+                    "configured_host": "0.0.0.0",
+                    "port": self._lan_hub_bound_port(),
+                    "lan_ips": [],
+                    "lan_urls": [],
+                    "primary_lan_url": "http://127.0.0.1:%d" % self._lan_hub_bound_port(),
+                    "requires_restart": False,
+                    "loopback_trusted": True,
+                })
+                return
+            cfg_cur = _read_wolfeden_config()
+            bound_host = self._lan_hub_bound_host()
+            remote_addr = self._lan_hub_remote_addr()
+            allowed, via = _lan_hub.is_request_authenticated(
+                remote_addr=remote_addr,
+                headers=getattr(self, "headers", None),
+                cfg=cfg_cur,
+                bound_host=bound_host,
+            )
+            if not allowed or via not in ("loopback", "bearer", "cookie"):
+                self._json(401, {"ok": False, "error": "lan_auth_required"})
+                return
+            st = _lan_hub.build_lan_hub_status(
+                cfg=cfg_cur,
+                bound_host=bound_host,
+                port=self._lan_hub_bound_port(),
+                include_secret=True,
+            )
+            self._json(200, st)
             return
         if path == "/api/server/restart/status" and len(parts) == 4:
             if DEMO_MODE:
@@ -18554,12 +18779,38 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if path == "/api/usage" and len(parts) == 2:
             window = query.get("window", ["7d"])[0]
             report = _compute_usage_report(window)
-            # Attach a concise spend-guard summary. Never call _compute_spend_guard
-            # inside _compute_usage_report itself: the guard computes usage reports,
-            # so nesting them would recurse.
+            # Attach a concise spend-guard summary and multi-device quota calibration
+            # diagnostics. Never call _compute_spend_guard inside _compute_usage_report
+            # itself: the guard computes usage reports, so nesting them would recurse.
             try:
                 if isinstance(report, dict):
-                    report["spend_guard"] = _summarize_spend_guard_for_usage(_compute_spend_guard())
+                    sg_full = _compute_spend_guard()
+                    report["spend_guard"] = _summarize_spend_guard_for_usage(sg_full)
+                    cu_map = sg_full.get("cloud_usage") if isinstance(sg_full, dict) else {}
+                    if isinstance(cu_map, dict):
+                        report["cloud_usage"] = cu_map
+                        od_sum = _quota_cal.summarize_other_device_usage(cu_map)
+                        report["other_device_share_pct"] = od_sum["other_device_share_pct"]
+                        report["other_device_note"] = od_sum["other_device_note"]
+                        report["other_device_platform"] = od_sum["other_device_platform"]
+                        report["other_device_by_platform"] = od_sum["other_device_by_platform"]
+                        pqs = report.get("provider_quotas")
+                        if isinstance(pqs, dict):
+                            enriched_pqs = {}
+                            for pk, pv in pqs.items():
+                                if isinstance(pv, dict):
+                                    pv_copy = dict(pv)
+                                    c_row = cu_map.get(pk) if isinstance(cu_map.get(pk), dict) else {}
+                                    if c_row:
+                                        pv_copy["other_device_share_pct"] = c_row.get("other_device_share_pct", 0.0)
+                                        pv_copy["other_device_pct_points"] = c_row.get("other_device_pct_points", 0.0)
+                                        pv_copy["other_device_note"] = c_row.get("other_device_note", "")
+                                        pv_copy["burn_rate_pct_per_day"] = c_row.get("burn_rate_pct_per_day")
+                                        pv_copy["burn_rate_source"] = c_row.get("burn_rate_source")
+                                    enriched_pqs[pk] = pv_copy
+                                else:
+                                    enriched_pqs[pk] = pv
+                            report["provider_quotas"] = enriched_pqs
             except Exception:
                 pass
             # Attach a concise per-Pack analytics summary (wp-5vu). Failures here
@@ -19569,6 +19820,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         try:
+            if not self._enforce_lan_hub_auth("POST"):
+                return
             self._handle_post()
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             pass
@@ -19581,6 +19834,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
 
     def do_PATCH(self):
         try:
+            if not self._enforce_lan_hub_auth("PATCH"):
+                return
             path, parts, query = self._route()
             if path == "/api/config" and len(parts) == 2:
                 if DEMO_MODE:
@@ -19903,6 +20158,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
 
     def do_PUT(self):
         try:
+            if not self._enforce_lan_hub_auth("PUT"):
+                return
             path, parts, _query = self._route()
             if len(parts) == 4 and parts[:2] == ["api", "projects"] and parts[3] == "memory":
                 if DEMO_MODE:
@@ -19956,6 +20213,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
 
     def do_DELETE(self):
         try:
+            if not self._enforce_lan_hub_auth("DELETE"):
+                return
             path, parts, query = self._route()
             if path == "/api/permissions/allow" and len(parts) == 3:
                 try:
@@ -20225,6 +20484,52 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
 
     def _handle_post(self):
         path, parts, query = self._route()
+        if path == "/api/lan-hub/pair" and len(parts) == 3:
+            try:
+                payload = self._read_json_body(max_bytes=16_384)
+            except (ValueError, UnicodeDecodeError):
+                self._json(400, {"ok": False, "error": "invalid JSON body"})
+                return
+            cand = str(payload.get("token") or "").strip()
+            cfg_cur = _read_wolfeden_config()
+            active_tok, _ = _lan_hub.ensure_lan_token(cfg=cfg_cur)
+            if not _lan_hub.verify_pairing_token(cand, active_tok):
+                self._json(401, {"ok": False, "error": "invalid_lan_token"})
+                return
+            is_https = str(self.headers.get("X-Forwarded-Proto") or "").strip().lower() == "https"
+            cookie_hdr = _lan_hub.build_auth_cookie_header(active_tok, secure=is_https)
+            self._json(
+                200,
+                {"ok": True, "authenticated": True},
+                extra_headers={"Set-Cookie": cookie_hdr},
+            )
+            return
+        if path == "/api/lan-hub/rotate-token" and len(parts) == 3:
+            if DEMO_MODE:
+                self._json(403, {"error": "read-only in demo mode"})
+                return
+            self._drain_unread_body()
+            cfg_cur = _read_wolfeden_config()
+            bound_host = self._lan_hub_bound_host()
+            allowed, via = _lan_hub.is_request_authenticated(
+                remote_addr=self._lan_hub_remote_addr(),
+                headers=getattr(self, "headers", None),
+                cfg=cfg_cur,
+                bound_host=bound_host,
+            )
+            if not allowed or via not in ("loopback", "bearer", "cookie"):
+                self._json(401, {"ok": False, "error": "lan_auth_required"})
+                return
+            _lan_hub.rotate_lan_token()
+            st = _lan_hub.build_lan_hub_status(
+                cfg=cfg_cur,
+                bound_host=bound_host,
+                port=self._lan_hub_bound_port(),
+                include_secret=True,
+            )
+            st["rotated"] = True
+            self._json(200, st)
+            return
         if path in ("/api/update", "/api/update/apply"):
             self._post_update()
             return
@@ -22869,6 +23174,19 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 return
             updates["ngrok_allow_unauthenticated"] = payload["ngrok_allow_unauthenticated"]
             ngrok_touched = True
+        if "lan_hub_enabled" in payload:
+            if not isinstance(payload["lan_hub_enabled"], bool):
+                self._json(400, {"error": "lan_hub_enabled must be a boolean"})
+                return
+            updates["lan_hub_enabled"] = payload["lan_hub_enabled"]
+            if payload["lan_hub_enabled"]:
+                _lan_hub.ensure_lan_token(cfg=cur_cfg)
+        if "lan_hub_host" in payload:
+            try:
+                updates["lan_hub_host"] = _lan_hub.validate_lan_bind_host(payload["lan_hub_host"])
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)})
+                return
         prefs_broadcast = None
         if updates:
             try:
@@ -25540,7 +25858,7 @@ def main(argv=None):
     _SERVER_LAUNCH_CWD = os.getcwd()
     _SERVER_STARTED_AT = _iso(_utcnow())
     parser = argparse.ArgumentParser(description="WolfeDen local UI server")
-    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--host", default=None)
     parser.add_argument("--port", type=int, default=4100)
     parser.add_argument("--extra-runs-dir", action="append", default=[],
                         help="Optional additional packrun runs/ folder to include")
@@ -25572,21 +25890,24 @@ def main(argv=None):
         _get_pr_monitor().start()
     global _NGROK_PORT
     _NGROK_PORT = args.port
-    server = _bind_wolfeden_server(args.host, args.port)
+    init_cfg = _read_wolfeden_config()
+    effective_host = _lan_hub.effective_bind_host(init_cfg, cli_host=args.host)
+    if not DEMO_MODE and _lan_hub.is_gate_active(init_cfg, effective_host):
+        _lan_hub.ensure_lan_token(cfg=init_cfg)
+    server = _bind_wolfeden_server(effective_host, args.port)
     global _SERVER_HOST, _SERVER_PORT
     try:
         bound_host, bound_port = server.server_address[:2]
-        _SERVER_HOST = str(bound_host or args.host or "127.0.0.1")
+        _SERVER_HOST = str(bound_host or effective_host or "127.0.0.1")
         _SERVER_PORT = int(bound_port or args.port or 4100)
     except (TypeError, ValueError):
-        _SERVER_HOST = str(args.host or "127.0.0.1")
+        _SERVER_HOST = str(effective_host or "127.0.0.1")
         _SERVER_PORT = int(args.port or 4100)
     # Start ngrok only after the port is bound: a failed bind must not leave a
     # public tunnel (or an orphan) pointing at a server that never listens.
-    init_cfg = _read_wolfeden_config()
     if not DEMO_MODE and init_cfg.get("ngrok_enabled"):
         _start_ngrok(_SERVER_PORT, init_cfg)
-    print("WolfeDen listening on http://%s:%d" % (args.host, _SERVER_PORT), flush=True)
+    print("WolfeDen listening on http://%s:%d" % (_SERVER_HOST, _SERVER_PORT), flush=True)
     try:
         _ACTIVE_SERVER = server
         server.serve_forever()

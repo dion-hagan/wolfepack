@@ -1466,6 +1466,98 @@ body.light .pq-unavail .pq-hint { color: #475569; }
 :root[data-theme="light"] .pq-card-head-sub,
 body.theme-light .pq-card-head-sub,
 body.light .pq-card-head-sub { color: #475569; }
+.pq-other-device-banner {
+  margin-bottom: 10px;
+  padding: 8px 11px;
+  border-radius: 9px;
+  border: 1px solid rgba(99, 179, 237, 0.35);
+  background: rgba(99, 179, 237, 0.1);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.45;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.pq-other-device-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 6px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--sky, #7dd3fc);
+  border: 1px solid rgba(125, 211, 252, 0.34);
+  background: rgba(125, 211, 252, 0.1);
+}
+:root[data-theme="light"] .pq-other-device-banner,
+body.theme-light .pq-other-device-banner,
+body.light .pq-other-device-banner {
+  color: #0f172a;
+  border-color: rgba(2, 132, 199, 0.32);
+  background: rgba(2, 132, 199, 0.08);
+}
+:root[data-theme="light"] .pq-other-device-badge,
+body.theme-light .pq-other-device-badge,
+body.light .pq-other-device-badge {
+  color: #0369a1;
+  border-color: rgba(3, 105, 161, 0.32);
+  background: rgba(3, 105, 161, 0.09);
+}
+.lan-hub-restart-banner {
+  margin: 8px 0 10px;
+  padding: 9px 11px;
+  border-radius: 9px;
+  border: 1px solid rgba(232, 184, 92, 0.48);
+  background: rgba(232, 184, 92, 0.12);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.lan-hub-grid {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 14px;
+  align-items: start;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+.lan-hub-qr-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 10px;
+  border-radius: 11px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+.lan-hub-url-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.lan-hub-url-row input {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 11.5px;
+}
+@media (max-width: 720px) {
+  .lan-hub-grid { grid-template-columns: 1fr; }
+}
+:root[data-theme="light"] .lan-hub-restart-banner,
+body.theme-light .lan-hub-restart-banner,
+body.light .lan-hub-restart-banner {
+  color: #78350f;
+  border-color: rgba(180, 83, 9, 0.38);
+  background: rgba(245, 158, 11, 0.11);
+}
 .maint-box {
   display: none;
   padding: 11px 13px;
@@ -14740,6 +14832,7 @@ body.light .restart-resume-banner .resume-proj-chip {
             </div>
             <button class="btn-ghost" id="usageRefreshQuotaBtn" type="button" style="font-size:12px;padding:5px 11px">Refresh Quotas</button>
           </div>
+          <div class="pq-other-device-banner" id="usageOtherDeviceBanner" style="display:none"></div>
           <div class="provider-quota-grid" id="usageProviderQuotaGrid"></div>
         </div>
 
@@ -14916,8 +15009,9 @@ body.light .restart-resume-banner .resume-proj-chip {
           <button type="button" class="settings-nav-item" data-settings-jump="sec-workspace">7. Workspace &amp; Alerts</button>
           <button type="button" class="settings-nav-item" data-settings-jump="sec-permissions">8. Permissions &amp; Folders</button>
           <button type="button" class="settings-nav-item" data-settings-jump="ccrManagerCard">9. CCR &amp; Providers</button>
-          <button type="button" class="settings-nav-item" data-settings-jump="sec-ngrok">10. Remote Access</button>
-          <button type="button" class="settings-nav-item" data-settings-jump="sec-updates">11. Auto-Updates</button>
+          <button type="button" class="settings-nav-item" data-settings-jump="sec-lan-hub">10. LAN Hub Access</button>
+          <button type="button" class="settings-nav-item" data-settings-jump="sec-ngrok">11. Remote Access</button>
+          <button type="button" class="settings-nav-item" data-settings-jump="sec-updates">12. Auto-Updates</button>
         </nav>
         <div class="settings-inner">
           <div class="settings-head">
@@ -15693,6 +15787,68 @@ body.light .restart-resume-banner .resume-proj-chip {
             </div>
           </div>
           <div class="profile-list" id="ccrProfilesList"></div>
+        </div>
+
+        <div class="settings-card" id="sec-lan-hub">
+          <div class="settings-card-head" style="margin-bottom:4px">
+            <div>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                <h2>Same-Network LAN / Tailscale Hub Mode</h2>
+                <span class="badge" id="lanHubStatusPill">Loopback Only</span>
+              </div>
+              <p class="settings-card-sub">Share one WolfeDen hub with your laptop or phone on the same Wi-Fi or Tailscale network. Non-loopback clients require a pairing token or <code>HttpOnly</code> session cookie; local <code>127.0.0.1</code> stays frictionless.</p>
+              <div class="mono" id="lanHubBindText" style="color:var(--dim);margin-top:4px">Bound to 127.0.0.1</div>
+            </div>
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+              <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:12.5px;color:var(--text)">
+                <input type="checkbox" id="lanHubEnabledToggle" style="accent-color:var(--claude);cursor:pointer">
+                <span>Enable LAN Hub Mode</span>
+              </label>
+            </div>
+          </div>
+          <div class="lan-hub-restart-banner" id="lanHubRestartNotice" style="display:none">
+            <strong>Restart required:</strong> Bind host changed since WolfeDen started. Restart the server so the new listening address takes effect.
+          </div>
+          <div style="display:grid;grid-template-columns:1fr auto;gap:8px;align-items:end;margin-top:8px">
+            <div class="field">
+              <label for="lanHubHostInput">LAN Bind Host (default <code>0.0.0.0</code>, or a specific LAN / Tailscale IP)</label>
+              <input id="lanHubHostInput" type="text" placeholder="0.0.0.0" value="0.0.0.0">
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;padding-bottom:2px">
+              <span class="mono" id="lanHubSaveMsg" style="color:var(--dim)"></span>
+              <button class="btn-ghost" id="saveLanHubBtn" type="button" style="font-size:12px;padding:6px 12px">Save LAN Settings</button>
+            </div>
+          </div>
+          <div class="lan-hub-grid" id="lanHubPairBox">
+            <div style="display:flex;flex-direction:column;gap:10px;min-width:0">
+              <div class="field">
+                <label for="lanHubUrlInput">Same-Network LAN / Tailscale URL</label>
+                <div class="lan-hub-url-row">
+                  <input id="lanHubUrlInput" type="text" readonly value="">
+                  <button class="btn-ghost" id="copyLanHubUrlBtn" type="button" style="font-size:11.5px;padding:5px 10px">Copy URL</button>
+                </div>
+              </div>
+              <div class="field">
+                <label for="lanHubPairUrlInput">One-Tap Pairing Link (contains secret token &mdash; keep on trusted devices)</label>
+                <div class="lan-hub-url-row">
+                  <input id="lanHubPairUrlInput" type="password" readonly value="">
+                  <button class="btn-ghost" id="toggleLanHubPairBtn" type="button" style="font-size:11.5px;padding:5px 10px">Show</button>
+                  <button class="btn-ghost" id="copyLanHubPairBtn" type="button" style="font-size:11.5px;padding:5px 10px">Copy Pair Link</button>
+                </div>
+              </div>
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+                <span class="mono" id="lanHubTokenMeta" style="color:var(--dim);font-size:11.5px">Token active</span>
+                <button class="btn-ghost" id="rotateLanHubTokenBtn" type="button" style="font-size:11.5px;padding:4px 10px">Rotate Token</button>
+              </div>
+              <div class="mono" style="color:var(--dim);font-size:11.5px;line-height:1.45">
+                Single-Hub model: run WolfeDen on one workstation and connect other devices over LAN or Tailscale. Never sync <code>~/.wolfepack/</code> across Dropbox/OneDrive/Syncthing. <a href="/guide#lan-hub" target="_blank" rel="noopener" style="color:var(--sky, var(--amber));text-decoration:underline">Read LAN Hub Guide</a>
+              </div>
+            </div>
+            <div class="lan-hub-qr-wrap">
+              <div id="lanHubQrContainer" aria-label="LAN Hub pairing QR code"></div>
+              <span class="mono" style="font-size:11px;color:var(--dim)">Scan to pair phone / tablet</span>
+            </div>
+          </div>
         </div>
 
         <div class="settings-card" id="sec-ngrok">
@@ -17554,6 +17710,22 @@ body.light .restart-resume-banner .resume-proj-chip {
     ngrokAllowUnauthToggle: document.getElementById("ngrokAllowUnauthToggle"),
     ngrokSaveMsg: document.getElementById("ngrokSaveMsg"),
     saveNgrokBtn: document.getElementById("saveNgrokBtn"),
+    lanHubStatusPill: document.getElementById("lanHubStatusPill"),
+    lanHubBindText: document.getElementById("lanHubBindText"),
+    lanHubEnabledToggle: document.getElementById("lanHubEnabledToggle"),
+    lanHubRestartNotice: document.getElementById("lanHubRestartNotice"),
+    lanHubHostInput: document.getElementById("lanHubHostInput"),
+    lanHubSaveMsg: document.getElementById("lanHubSaveMsg"),
+    saveLanHubBtn: document.getElementById("saveLanHubBtn"),
+    lanHubUrlInput: document.getElementById("lanHubUrlInput"),
+    copyLanHubUrlBtn: document.getElementById("copyLanHubUrlBtn"),
+    lanHubPairUrlInput: document.getElementById("lanHubPairUrlInput"),
+    toggleLanHubPairBtn: document.getElementById("toggleLanHubPairBtn"),
+    copyLanHubPairBtn: document.getElementById("copyLanHubPairBtn"),
+    lanHubTokenMeta: document.getElementById("lanHubTokenMeta"),
+    rotateLanHubTokenBtn: document.getElementById("rotateLanHubTokenBtn"),
+    lanHubQrContainer: document.getElementById("lanHubQrContainer"),
+    usageOtherDeviceBanner: document.getElementById("usageOtherDeviceBanner"),
     packProfileSelect: document.getElementById("packProfileSelect"),
     packViewModeBtn: document.getElementById("packViewModeBtn"),
     packViewModeGroup: document.getElementById("packViewModeGroup"),
@@ -24676,6 +24848,7 @@ body.light .restart-resume-banner .resume-proj-chip {
     } else if (isSettings) {
       syncSettingsView();
       fetchConfig();
+      fetchLanHubStatus();
       loadPermissionsPanel();
       if (window._renderDenLeadSettings) window._renderDenLeadSettings(true);
       if (window._fetchCcrStatus) window._fetchCcrStatus();
@@ -26902,6 +27075,12 @@ body.light .restart-resume-banner .resume-proj-chip {
     if (el.ngrokAllowUnauthToggle) {
       el.ngrokAllowUnauthToggle.checked = Boolean(state.ngrokAllowUnauthenticated);
     }
+    if (el.lanHubEnabledToggle) {
+      el.lanHubEnabledToggle.checked = Boolean(state.lanHubEnabled);
+    }
+    if (el.lanHubHostInput && document.activeElement !== el.lanHubHostInput) {
+      el.lanHubHostInput.value = state.lanHubHost || "0.0.0.0";
+    }
     updateNotifyButton();
     updateSettingsNavScrollSpy();
   }
@@ -26917,6 +27096,7 @@ body.light .restart-resume-banner .resume-proj-chip {
     "sec-workspace",
     "sec-permissions",
     "ccrManagerCard",
+    "sec-lan-hub",
     "sec-ngrok",
     "sec-updates",
   ];
@@ -30361,6 +30541,8 @@ body.light .restart-resume-banner .resume-proj-chip {
       footer: "",
       unavailable: true,
       hint: "",
+      otherDeviceSharePct: 0,
+      otherDeviceNote: "",
     };
     if (!p) {
       vm.hint = "The server has not reported live quota data for this provider yet.";
@@ -30453,6 +30635,9 @@ body.light .restart-resume-banner .resume-proj-chip {
     }
 
     vm.unavailable = vm.bars.length === 0;
+    const odShare = Number(p.other_device_share_pct);
+    vm.otherDeviceSharePct = Number.isFinite(odShare) && odShare > 0 ? odShare : 0;
+    vm.otherDeviceNote = String(p.other_device_note || "").trim();
     let footer = String(p.source_label || p.source || "").trim();
     const rel = relTime(p.fetched_at || p.updated_at || null);
     if (rel) footer += (footer ? " · " : "") + "fetched " + rel + " ago";
@@ -30492,6 +30677,10 @@ body.light .restart-resume-banner .resume-proj-chip {
       parts.push('<div class="pq-unavail">Live quota unavailable');
       if (vm.hint) parts.push('<span class="pq-hint">' + esc(vm.hint) + '</span>');
       parts.push('</div>');
+    }
+    if (vm.otherDeviceSharePct > 5) {
+      const odTip = vm.otherDeviceNote || ("Estimated ~" + Math.round(vm.otherDeviceSharePct) + "% of live quota used on other devices or web chat.");
+      parts.push('<div class="pq-other-device-badge" title="' + esc(odTip) + '">Other-device / web usage &middot; ~' + esc(Math.round(vm.otherDeviceSharePct)) + '%</div>');
     }
     const metaBits = vm.metaLines.concat(vm.footer ? [vm.footer] : []);
     if (metaBits.length) {
@@ -31103,6 +31292,15 @@ body.light .restart-resume-banner .resume-proj-chip {
     state.ngrokOAuthEmail = data.ngrok_oauth_email || "";
     state.ngrokAllowUnauthenticated = Boolean(data.ngrok_allow_unauthenticated);
     renderNgrokStatus(data.ngrok_status);
+    if (typeof data.lan_hub_enabled === "boolean") {
+      state.lanHubEnabled = data.lan_hub_enabled;
+    }
+    if (typeof data.lan_hub_host === "string" && data.lan_hub_host.trim()) {
+      state.lanHubHost = data.lan_hub_host.trim();
+    }
+    if (data.lan_hub_status && typeof data.lan_hub_status === "object") {
+      renderLanHubStatus(data.lan_hub_status);
+    }
     if (data.pack_profiles && typeof data.pack_profiles === "object") {
       state.packProfiles = data.pack_profiles;
       renderPackControls();
@@ -32284,6 +32482,20 @@ body.light .restart-resume-banner .resume-proj-chip {
         || (state.spendGuard && state.spendGuard.provider_quotas)
         || null;
       renderProviderQuotas(pqData, el.usageProviderQuotaGrid, ["claude", "antigravity", "codex"]);
+      if (el.usageOtherDeviceBanner) {
+        const odShareTop = Number(data.other_device_share_pct || 0);
+        if (Number.isFinite(odShareTop) && odShareTop > 5) {
+          const odMsg = String(data.other_device_note || "").trim()
+            || ("Other-device / web usage detected (~" + Math.round(odShareTop) + "% of live quota).");
+          el.usageOtherDeviceBanner.innerHTML =
+            '<span><strong>Other-device / web usage:</strong> ' + esc(odMsg) + '</span>' +
+            '<span class="mono" style="color:var(--muted)">~' + esc(Math.round(odShareTop)) + '% external</span>';
+          el.usageOtherDeviceBanner.style.display = "flex";
+        } else {
+          el.usageOtherDeviceBanner.style.display = "none";
+          el.usageOtherDeviceBanner.innerHTML = "";
+        }
+      }
       const copy = ecosystemCopy();
       applyEcosystemTerminology();
       const s = data.summary || {};
@@ -38033,6 +38245,221 @@ body.light .restart-resume-banner .resume-proj-chip {
   el.saveNgrokBtn.addEventListener("click", function () {
     saveNgrokConfig();
   });
+
+  function renderLanHubStatus(st) {
+    if (!st || typeof st !== "object") return;
+    state.lanHubStatus = Object.assign({}, state.lanHubStatus || {}, st);
+    const cur = state.lanHubStatus;
+    if (el.lanHubEnabledToggle) el.lanHubEnabledToggle.checked = Boolean(cur.enabled);
+    if (el.lanHubHostInput && document.activeElement !== el.lanHubHostInput && cur.configured_host) {
+      el.lanHubHostInput.value = cur.configured_host;
+    }
+    if (el.lanHubStatusPill) {
+      if (cur.requires_restart) {
+        el.lanHubStatusPill.textContent = "Restart Needed";
+        el.lanHubStatusPill.style.color = "var(--warn)";
+      } else if (cur.gate_active) {
+        el.lanHubStatusPill.textContent = "LAN Token-Gated";
+        el.lanHubStatusPill.style.color = "var(--ok)";
+      } else {
+        el.lanHubStatusPill.textContent = "Loopback Only";
+        el.lanHubStatusPill.style.color = "var(--muted)";
+      }
+    }
+    if (el.lanHubBindText) {
+      const bindLine = "Bound to " + String(cur.bind_host || "127.0.0.1") + ":" + String(cur.port || 4100);
+      const ipCount = Array.isArray(cur.lan_urls) ? cur.lan_urls.length : 0;
+      el.lanHubBindText.textContent = bindLine + (ipCount ? (" · " + ipCount + " LAN address" + (ipCount === 1 ? "" : "es") + " detected") : "");
+    }
+    if (el.lanHubRestartNotice) {
+      el.lanHubRestartNotice.style.display = cur.requires_restart ? "block" : "none";
+    }
+    if (el.lanHubUrlInput) {
+      el.lanHubUrlInput.value = cur.primary_lan_url || (Array.isArray(cur.lan_urls) && cur.lan_urls[0]) || "";
+    }
+    if (el.lanHubPairUrlInput && cur.pairing_url) {
+      el.lanHubPairUrlInput.value = cur.pairing_url;
+    }
+    if (el.lanHubTokenMeta) {
+      const bits = [];
+      if (cur.token_preview) bits.push("Token " + cur.token_preview);
+      if (cur.token_updated_at) bits.push("updated " + fmtLocalTimeShort(cur.token_updated_at));
+      el.lanHubTokenMeta.textContent = bits.length ? bits.join(" · ") : "Token active (loopback trusted)";
+    }
+    if (el.lanHubQrContainer && typeof cur.qr_svg === "string" && cur.qr_svg.trim().startsWith("<svg")) {
+      el.lanHubQrContainer.innerHTML = cur.qr_svg;
+    }
+  }
+
+  function fmtLocalTimeShort(iso) {
+    if (!iso) return "";
+    try {
+      const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) return String(iso);
+      return new Intl.DateTimeFormat(undefined, {
+        month: "short",
+        day: "numeric",
+        hour: "numeric",
+        minute: "2-digit",
+        timeZoneName: "short",
+      }).format(d);
+    } catch (_) {
+      return String(iso);
+    }
+  }
+
+  async function fetchLanHubStatus() {
+    try {
+      const res = await fetch("/api/lan-hub/status");
+      if (!res.ok) return;
+      const data = await res.json();
+      renderLanHubStatus(data);
+    } catch (_) {}
+  }
+
+  async function saveLanHubConfig(enabledOverride) {
+    if (!el.lanHubEnabledToggle) return;
+    const enabled = enabledOverride !== undefined ? enabledOverride : el.lanHubEnabledToggle.checked;
+    const payload = {
+      lan_hub_enabled: Boolean(enabled),
+      lan_hub_host: (el.lanHubHostInput && el.lanHubHostInput.value ? el.lanHubHostInput.value.trim() : "0.0.0.0") || "0.0.0.0",
+    };
+    if (el.saveLanHubBtn) el.saveLanHubBtn.disabled = true;
+    el.lanHubEnabledToggle.disabled = true;
+    if (el.lanHubSaveMsg) {
+      el.lanHubSaveMsg.textContent = "Saving...";
+      el.lanHubSaveMsg.style.color = "var(--dim)";
+    }
+    try {
+      const res = await fetch("/api/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(function () { return {}; });
+      if (!res.ok) {
+        if (el.lanHubSaveMsg) {
+          el.lanHubSaveMsg.textContent = data.error || ("Error HTTP " + res.status);
+          el.lanHubSaveMsg.style.color = "var(--danger)";
+        }
+        el.lanHubEnabledToggle.checked = Boolean(state.lanHubEnabled);
+        return;
+      }
+      applyConfigPayload(data);
+      await fetchLanHubStatus();
+      if (el.lanHubSaveMsg) {
+        el.lanHubSaveMsg.textContent = "Saved!";
+        el.lanHubSaveMsg.style.color = "var(--ok)";
+        setTimeout(function () {
+          if (el.lanHubSaveMsg && el.lanHubSaveMsg.textContent === "Saved!") el.lanHubSaveMsg.textContent = "";
+        }, 1800);
+      }
+    } catch (err) {
+      if (el.lanHubSaveMsg) {
+        el.lanHubSaveMsg.textContent = "Request failed: " + err.message;
+        el.lanHubSaveMsg.style.color = "var(--danger)";
+      }
+    } finally {
+      if (el.saveLanHubBtn) el.saveLanHubBtn.disabled = false;
+      el.lanHubEnabledToggle.disabled = false;
+    }
+  }
+
+  async function rotateLanHubToken() {
+    if (!el.rotateLanHubTokenBtn) return;
+    el.rotateLanHubTokenBtn.disabled = true;
+    if (el.lanHubSaveMsg) {
+      el.lanHubSaveMsg.textContent = "Rotating token...";
+      el.lanHubSaveMsg.style.color = "var(--dim)";
+    }
+    try {
+      const res = await fetch("/api/lan-hub/rotate-token", { method: "POST" });
+      const data = await res.json().catch(function () { return {}; });
+      if (!res.ok) {
+        if (el.lanHubSaveMsg) {
+          el.lanHubSaveMsg.textContent = data.error || ("Error HTTP " + res.status);
+          el.lanHubSaveMsg.style.color = "var(--danger)";
+        }
+        return;
+      }
+      renderLanHubStatus(data);
+      if (el.lanHubSaveMsg) {
+        el.lanHubSaveMsg.textContent = "Token rotated — prior LAN sessions revoked.";
+        el.lanHubSaveMsg.style.color = "var(--ok)";
+        setTimeout(function () {
+          if (el.lanHubSaveMsg && el.lanHubSaveMsg.textContent.indexOf("Token rotated") === 0) el.lanHubSaveMsg.textContent = "";
+        }, 2800);
+      }
+    } catch (err) {
+      if (el.lanHubSaveMsg) {
+        el.lanHubSaveMsg.textContent = "Rotate failed: " + err.message;
+        el.lanHubSaveMsg.style.color = "var(--danger)";
+      }
+    } finally {
+      el.rotateLanHubTokenBtn.disabled = false;
+    }
+  }
+
+  function copyInputToClipboard(inputEl, btnEl, defaultLabel) {
+    if (!inputEl || !inputEl.value) return;
+    const text = inputEl.value;
+    const finish = function () {
+      if (btnEl) {
+        btnEl.textContent = "Copied!";
+        setTimeout(function () { btnEl.textContent = defaultLabel; }, 1400);
+      }
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(finish).catch(function () {
+        const prevType = inputEl.type;
+        inputEl.type = "text";
+        inputEl.select();
+        try { document.execCommand("copy"); } catch (_) {}
+        inputEl.type = prevType;
+        finish();
+      });
+    } else {
+      const prevType = inputEl.type;
+      inputEl.type = "text";
+      inputEl.select();
+      try { document.execCommand("copy"); } catch (_) {}
+      inputEl.type = prevType;
+      finish();
+    }
+  }
+
+  if (el.lanHubEnabledToggle) {
+    el.lanHubEnabledToggle.addEventListener("change", function () {
+      saveLanHubConfig(el.lanHubEnabledToggle.checked);
+    });
+  }
+  if (el.saveLanHubBtn) {
+    el.saveLanHubBtn.addEventListener("click", function () {
+      saveLanHubConfig();
+    });
+  }
+  if (el.rotateLanHubTokenBtn) {
+    el.rotateLanHubTokenBtn.addEventListener("click", function () {
+      rotateLanHubToken();
+    });
+  }
+  if (el.copyLanHubUrlBtn) {
+    el.copyLanHubUrlBtn.addEventListener("click", function () {
+      copyInputToClipboard(el.lanHubUrlInput, el.copyLanHubUrlBtn, "Copy URL");
+    });
+  }
+  if (el.copyLanHubPairBtn) {
+    el.copyLanHubPairBtn.addEventListener("click", function () {
+      copyInputToClipboard(el.lanHubPairUrlInput, el.copyLanHubPairBtn, "Copy Pair Link");
+    });
+  }
+  if (el.toggleLanHubPairBtn && el.lanHubPairUrlInput) {
+    el.toggleLanHubPairBtn.addEventListener("click", function () {
+      const showing = el.lanHubPairUrlInput.type === "text";
+      el.lanHubPairUrlInput.type = showing ? "password" : "text";
+      el.toggleLanHubPairBtn.textContent = showing ? "Show" : "Hide";
+    });
+  }
 
   function renderFailoverPolicy() {
     const ps = state.packProfiles || {};

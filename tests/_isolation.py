@@ -80,6 +80,8 @@ SANDBOXED_ATTRS = (
     ("server", "WOLFEDEN_NGROK_PID_PATH", ".claude/wolfeden-ngrok.pid"),
     ("server", "PENDING_RESTART_RESUME_PATH", ".claude/pending-restart-resume.json"),
     ("restart_drain", "PENDING_RESTART_RESUME_PATH", ".claude/pending-restart-resume.json"),
+    ("lan_hub", "DEFAULT_LAN_TOKEN_PATH", ".wolfepack/lan-hub-token.json"),
+    ("quota_calibration", "DEFAULT_QUOTA_HISTORY_PATH", ".claude/wolfeden-quota-history.json"),
     ("projects", "PROJECTS_PATH", ".claude/wolfeden-projects.json"),
     ("projects", "PROJECTS_DIR", ".wolfepack/projects"),
     ("projects", "_DEFAULT_PROJECTS_PATH", ".claude/wolfeden-projects.json"),
@@ -120,6 +122,8 @@ _LIVE_HOME_ENV_VARS = (
     "WOLFEPACK_FLEET_POLICY_FILE",
     "WOLFEPACK_FLEET_AUDIT_FILE",
     "WOLFEPACK_PENDING_RESTART_RESUME_PATH",
+    "WOLFEPACK_LAN_TOKEN_PATH",
+    "WOLFEPACK_QUOTA_HISTORY_FILE",
     "PACKRUN_RUNS_DIR",
     "WOLFEPACK_RUNS_DIR",
 )
