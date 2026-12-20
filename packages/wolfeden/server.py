@@ -3568,6 +3568,10 @@ def _execute_server_restart(*, drain_timeout_s=15.0, active_run_ids=None, force=
     except OSError as exc:
         sys.stderr.write("WolfeDen restart failed to spawn replacement: %r\n" % (exc,))
         sys.stderr.flush()
+        try:
+            _restart_drain.rollback_failed_restart(sys.modules[__name__])
+        except Exception:
+            pass
         _RESTART_IN_PROGRESS = False
         try:
             _RESTART_LOCK.release()
@@ -3594,6 +3598,10 @@ def _execute_server_restart(*, drain_timeout_s=15.0, active_run_ids=None, force=
             % (getattr(proc, "pid", None), rc)
         )
         sys.stderr.flush()
+        try:
+            _restart_drain.rollback_failed_restart(sys.modules[__name__])
+        except Exception:
+            pass
         _RESTART_IN_PROGRESS = False
         try:
             _RESTART_LOCK.release()
@@ -19475,18 +19483,26 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if not _RESTART_LOCK.acquire(blocking=False):
             self._json(409, {"error": "server restart already in progress", "code": "restart_in_progress"})
             return
+        prior_drain_state = _restart_drain.get_drain_state_copy()
+        wrote_resume = False
         try:
             extra_pids = payload.get("affected_project_ids")
-            _restart_drain.save_pending_restart_resume(
+            saved_rec = _restart_drain.save_pending_restart_resume(
                 sys.modules[__name__],
                 active_run_ids=active_ids,
                 extra_project_ids=extra_pids if isinstance(extra_pids, list) else None,
                 reason=str(payload.get("reason") or ""),
                 force=force,
             )
+            wrote_resume = saved_rec is not None
         except Exception:
             pass
         _restart_drain.reset_drain_state()
+        _restart_drain.prepare_restart_rollback(
+            prior_drain_state=prior_drain_state,
+            wrote_resume=wrote_resume,
+            previous_pid=os.getpid(),
+        )
         try:
             _SIDEBAR_SSE_HUB.publish("server_restarting", {
                 "pid": os.getpid(),
@@ -19501,6 +19517,10 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 drain_timeout_s=drain_timeout_s, active_run_ids=active_ids, force=force
             )
         except Exception:
+            try:
+                _restart_drain.rollback_failed_restart(sys.modules[__name__])
+            except Exception:
+                pass
             _RESTART_LOCK.release()
             _RESTART_IN_PROGRESS = False
             self._json(500, {"error": "could not schedule restart"})
@@ -24827,6 +24847,9 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         self._json(status, resp)
 
     def _post_project_seat_launch(self, project_id, payload):
+        if _restart_drain.is_draining():
+            self._json(503, _restart_drain.draining_error_payload(action="launch"))
+            return
         proj = _projects.get_project(project_id)
         if proj is None:
             self._json(404, {"error": "project not found"})

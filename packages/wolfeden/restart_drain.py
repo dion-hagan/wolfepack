@@ -39,6 +39,7 @@ _DRAIN_STATE: dict[str, Any] = {
     "affected_project_ids": [],
     "affected_projects": [],
 }
+_PENDING_ROLLBACK: dict[str, Any] | None = None
 
 
 def utc_now_iso() -> str:
@@ -97,6 +98,7 @@ def resolve_pending_resume_path(srv: Any = None) -> pathlib.Path:
 
 def reset_drain_state() -> None:
     """Reset in-memory drain state cleanly (used by tests and restart finalization)."""
+    global _PENDING_ROLLBACK
     with _DRAIN_LOCK:
         _DRAIN_STATE.update({
             "draining": False,
@@ -109,6 +111,56 @@ def reset_drain_state() -> None:
             "affected_project_ids": [],
             "affected_projects": [],
         })
+        _PENDING_ROLLBACK = None
+
+
+def prepare_restart_rollback(
+    *,
+    prior_drain_state: dict[str, Any] | None,
+    wrote_resume: bool,
+    previous_pid: int | None = None,
+) -> None:
+    """Remember pre-restart drain state & resume file ownership in case spawn fails."""
+    global _PENDING_ROLLBACK
+    with _DRAIN_LOCK:
+        _PENDING_ROLLBACK = {
+            "prior_drain_state": copy.deepcopy(prior_drain_state) if isinstance(prior_drain_state, dict) else None,
+            "wrote_resume": bool(wrote_resume),
+            "previous_pid": int(previous_pid if previous_pid is not None else os.getpid()),
+        }
+
+
+def rollback_failed_restart(srv: Any = None) -> bool:
+    """Undo pre-restart side effects when spawning the replacement server fails.
+
+    Removes ``pending-restart-resume.json`` only when written by this process
+    (``previous_pid == os.getpid()``) and restores the prior drain state if drain
+    mode was active before the failed restart attempt.
+    """
+    global _PENDING_ROLLBACK
+    with _DRAIN_LOCK:
+        rb = _PENDING_ROLLBACK
+        _PENDING_ROLLBACK = None
+    if not rb:
+        return False
+    expected_pid = int(rb.get("previous_pid") or os.getpid())
+    if rb.get("wrote_resume"):
+        target = resolve_pending_resume_path(srv)
+        if target.is_file():
+            try:
+                raw = json.loads(target.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                raw = None
+            if isinstance(raw, dict) and raw.get("previous_pid") == expected_pid:
+                try:
+                    target.unlink()
+                except FileNotFoundError:
+                    pass
+    prior = rb.get("prior_drain_state")
+    if isinstance(prior, dict) and prior.get("draining"):
+        with _DRAIN_LOCK:
+            _DRAIN_STATE.update(copy.deepcopy(prior))
+    return True
 
 
 def is_draining() -> bool:
@@ -318,18 +370,27 @@ def collect_active_runs_snapshot(
         bg_mgr = None
         bg_ids = []
 
+    human_caller = {
+        "kind": "human",
+        "authenticated": True,
+        "thread_id": "",
+        "tier": "human",
+        "project_id": "",
+    }
     for tid in bg_ids:
         tid_s = str(tid or "").strip()
         if not tid_s or tid_s in seen_ids or tid_s in excluded:
             continue
         seen_ids.add(tid_s)
-        task_meta = None
+        task_dict: dict[str, Any] = {}
         if bg_mgr is not None:
             try:
-                task_meta = bg_mgr.get_task(tid_s)
+                res_task = bg_mgr.get_task(tid_s, caller=human_caller, srv=srv, tail=0)
+                if isinstance(res_task, dict):
+                    inner = res_task.get("task")
+                    task_dict = inner if isinstance(inner, dict) else res_task
             except Exception:
-                task_meta = None
-        task_dict = task_meta if isinstance(task_meta, dict) else {}
+                task_dict = {}
         pid = str(task_dict.get("project_id") or "").strip()
         p_obj = projects_by_id.get(pid) if pid else None
         active_runs.append({

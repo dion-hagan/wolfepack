@@ -560,6 +560,63 @@ class TestGracefulDrainAndHandoff(_GracefulRestartServerMixin, unittest.TestCase
         st_after, body_after, _ = self._req("POST", "/api/runs/launch", {"model": "invalid-model"})
         self.assertEqual(st_after, 400, body_after)
 
+    def test_project_seat_launch_blocked_with_503_while_draining(self):
+        self._seed_projects()
+        st, body, _ = self._req("POST", "/api/server/restart/graceful", {})
+        self.assertEqual(st, 202, body)
+        st_seat, body_seat, _ = self._req(
+            "POST", "/api/projects/proj-alpha/seat/launch", {"lead_alpha_handle": "leadalpha"}
+        )
+        self.assertEqual(st_seat, 503, body_seat)
+        self.assertFalse(body_seat.get("ok"))
+        self.assertEqual(body_seat.get("error"), "server_draining")
+        self.assertEqual(body_seat.get("code"), "server_draining")
+
+    def test_bg_task_project_id_captured_in_drain_status(self):
+        self._seed_projects()
+        log_dir = self.tmp / "task-logs"
+        log_dir.mkdir(exist_ok=True)
+        old_log_dir = os.environ.get("WOLFEPACK_TASKS_LOG_DIR")
+        os.environ["WOLFEPACK_TASKS_LOG_DIR"] = str(log_dir)
+        _server._BG_TASKS = None
+        try:
+            st_t, body_t, _ = self._req(
+                "POST",
+                "/api/tasks/start",
+                {
+                    "command": [sys.executable, "-u", "-c", "import time; time.sleep(30)"],
+                    "cwd": str(self.repo_a),
+                    "project_id": "proj-alpha",
+                    "kind": "oneshot",
+                    "label": "Alpha long task",
+                    "timeout_s": 60,
+                },
+            )
+            self.assertEqual(st_t, 202, body_t)
+            tid = body_t["task"]["id"]
+
+            st_g, body_g, _ = self._req("POST", "/api/server/restart/graceful", {"reason": "BG task test"})
+            self.assertEqual(st_g, 202, body_g)
+            self.assertEqual(body_g["active_count"], 1)
+            self.assertEqual(body_g["affected_project_ids"], ["proj-alpha"])
+            self.assertEqual(body_g["affected_projects"][0]["name"], "Alpha App")
+            self.assertIn(tid, body_g["affected_projects"][0]["active_run_ids"])
+            bg_entries = [r for r in body_g["active_runs"] if r["id"] == tid]
+            self.assertEqual(len(bg_entries), 1)
+            self.assertEqual(bg_entries[0]["project_id"], "proj-alpha")
+            self.assertEqual(bg_entries[0]["title"], "Alpha long task")
+        finally:
+            if _server._BG_TASKS is not None:
+                try:
+                    _server._BG_TASKS.shutdown_all(include_daemons=True)
+                except Exception:
+                    pass
+                _server._BG_TASKS = None
+            if old_log_dir is None:
+                os.environ.pop("WOLFEPACK_TASKS_LOG_DIR", None)
+            else:
+                os.environ["WOLFEPACK_TASKS_LOG_DIR"] = old_log_dir
+
 
 # =============================================================================
 # 3. Den Lead self-exclusion from 409 active-run guard
@@ -704,6 +761,69 @@ class TestPendingRestartResumeRoundTrip(_GracefulRestartServerMixin, unittest.Te
         sandbox_pairs = {(m, a) for m, a, _ in SANDBOXED_ATTRS}
         self.assertIn(("server", "PENDING_RESTART_RESUME_PATH"), sandbox_pairs)
         self.assertIn(("restart_drain", "PENDING_RESTART_RESUME_PATH"), sandbox_pairs)
+
+    def test_failed_restart_rolls_back_resume_file_and_restores_drain(self):
+        self._seed_projects()
+        self.fake_sessions = [
+            {"id": "harness:alpha-1", "status": "running", "role": "alpha", "cwd": str(self.repo_a)}
+        ]
+
+        class _DeadProc:
+            pid = 54321
+
+            def poll(self):
+                return 1
+
+        fake_home = self.tmp / "fake-home"
+        fake_home.mkdir()
+
+        for spawn_effect in (OSError(13, "Access is denied"), lambda *a, **k: _DeadProc()):
+            _restart_drain.reset_drain_state()
+            self.fake_sessions = [
+                {"id": "harness:alpha-1", "status": "running", "role": "alpha", "cwd": str(self.repo_a)}
+            ]
+            st_g, b_g, _ = self._req("POST", "/api/server/restart/graceful", {"reason": "Rollback check"})
+            self.assertEqual(st_g, 202, b_g)
+            self.assertTrue(_restart_drain.is_draining())
+
+            # Clear active runs so restart proceeds, then run real _execute_server_restart failing at spawn.
+            self.fake_sessions = []
+            exec_patcher = next(
+                p for p in self._patchers if getattr(p, "attribute", None) == "_execute_server_restart"
+            )
+            exec_patcher.stop()
+            try:
+                with (
+                    mock.patch.object(_server, "_ACTIVE_SERVER", None),
+                    mock.patch.object(_server, "_RESTART_SPAWN_VERIFY_S", 0.0),
+                    mock.patch.object(_server.pathlib.Path, "home", return_value=fake_home),
+                    mock.patch.object(_server, "_spawn_restart_replacement", side_effect=spawn_effect),
+                    mock.patch.object(_server, "_schedule_server_restart", side_effect=lambda **kw: _server._execute_server_restart(**kw)),
+                ):
+                    st_r, b_r, _ = self._req("POST", "/api/server/restart", {"force": False})
+                self.assertEqual(st_r, 202, b_r)
+                # Failed spawn must remove the stale resume file and restore drain state.
+                self.assertFalse(self.resume_path.exists(), "stale pending-restart-resume.json must be removed on failed restart")
+                self.assertTrue(_restart_drain.is_draining(), "drain mode must be restored on failed restart")
+                st_s, b_s, _ = self._req("GET", "/api/server/restart/status")
+                self.assertEqual(st_s, 200)
+                self.assertTrue(b_s["draining"])
+                self.assertEqual(b_s["reason"], "Rollback check")
+                self.assertEqual(b_s["affected_project_ids"], ["proj-alpha"])
+                self.assertFalse(_server._RESTART_IN_PROGRESS)
+            finally:
+                exec_patcher.start()
+
+        # Verify rollback never deletes a resume file belonging to a different previous_pid.
+        self.resume_path.write_text(
+            json.dumps({"saved_at": "2026-12-20T12:00:00Z", "previous_pid": os.getpid() + 99999}),
+            encoding="utf-8",
+        )
+        _restart_drain.prepare_restart_rollback(
+            prior_drain_state=None, wrote_resume=True, previous_pid=os.getpid()
+        )
+        _restart_drain.rollback_failed_restart(_server)
+        self.assertTrue(self.resume_path.is_file(), "rollback must not delete resume file from another pid")
 
 
 # =============================================================================
