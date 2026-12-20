@@ -1,0 +1,1488 @@
+#!/usr/bin/env python3
+"""WolfePack Public Website Static Build Pipeline (`site/build.py`).
+
+Zero-dependency Python 3.13 compiler that transforms `docs/wiki/*.md` and
+`docs/wiki/assets/*` directly into `site/dist/` with:
+  - High-craft Mid-Century Nocturnal Editorial landing page (`/`)
+  - Complete `/blog` index + all 12 Engineering Blog posts (`/blog/<slug>`)
+  - Complete `/docs` index + all 9 Wiki Architecture Docs (`/docs/<slug>`)
+  - All 29 self-hosted assets copied to `/assets/<file>`
+  - `manifest.json` catalog consumed by `/` and downstream `/blog` & `/docs` readers
+  - Strict sanitization + post-build verification: zero broken assets, zero broken
+    internal links, and zero `github.com/dion-hagan` or `raw.githubusercontent.com`
+    references anywhere in generated output.
+"""
+
+from __future__ import annotations
+
+import argparse
+import html
+import json
+import pathlib
+import re
+import shutil
+import sys
+import unicodedata
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
+from typing import Any
+
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+DEFAULT_WIKI_DIR = REPO_ROOT / "docs" / "wiki"
+DEFAULT_STATIC_DIR = pathlib.Path(__file__).resolve().parent / "static"
+DEFAULT_OUT_DIR = pathlib.Path(__file__).resolve().parent / "dist"
+
+# Unicode dash/hyphen characters used in wiki filenames and links
+_DASH_TRANSLATION = str.maketrans({
+    "\u2010": "-",  # HYPHEN
+    "\u2011": "-",  # NON-BREAKING HYPHEN
+    "\u2012": "-",  # FIGURE DASH
+    "\u2013": "-",  # EN DASH
+    "\u2014": "-",  # EM DASH
+    "\u2015": "-",  # HORIZONTAL BAR
+    "\u2212": "-",  # MINUS SIGN
+})
+
+_FORBIDDEN_OUTPUT_RE = re.compile(
+    r"github\.com/dion-hagan|raw\.githubusercontent\.com",
+    re.IGNORECASE,
+)
+
+_GITHUB_CLONE_LINE_RE = re.compile(
+    r"^(\s*)git\s+clone\s+https?://(?:www\.)?github\.com/dion-hagan/wolfepack(?:\.git)?[^\n]*$",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+_GITHUB_RELEASE_LINK_RE = re.compile(
+    r"\[([^\]]+)\]\(https?://(?:www\.)?github\.com/dion-hagan/wolfepack/releases[^\)]*\)",
+    re.IGNORECASE,
+)
+
+_GITHUB_REPO_LINK_RE = re.compile(
+    r"\[([^\]]+)\]\(https?://(?:www\.)?github\.com/dion-hagan/wolfepack[^\)]*\)",
+    re.IGNORECASE,
+)
+
+_GITHUB_RAW_ASSET_RE = re.compile(
+    r"https?://raw\.githubusercontent\.com/[^\s\)\"'>]*/([^/\s\)\"'>]+)",
+    re.IGNORECASE,
+)
+
+_GITHUB_BARE_URL_RE = re.compile(
+    r"https?://(?:www\.)?github\.com/dion-hagan/wolfepack[^\s\)\"'>]*",
+    re.IGNORECASE,
+)
+
+
+@dataclass
+class BlogPost:
+    number: str
+    slug: str
+    route: str
+    title: str
+    section: str
+    category: str
+    reading_time: str
+    summary: str
+    hero_image: str
+    diagram_image: str
+    source_file: str
+    word_count: int = 0
+
+
+@dataclass
+class DocPage:
+    order: int
+    slug: str
+    route: str
+    title: str
+    group: str
+    summary: str
+    diagram_image: str
+    source_file: str
+    word_count: int = 0
+
+
+@dataclass
+class BuildResult:
+    out_dir: pathlib.Path
+    posts: list[BlogPost] = field(default_factory=list)
+    docs: list[DocPage] = field(default_factory=list)
+    assets: list[str] = field(default_factory=list)
+    pages_written: int = 0
+
+
+def normalize_wiki_key(name: str) -> str:
+    """Normalize a wiki filename stem or internal link target for reliable matching."""
+    key = unicodedata.normalize("NFKC", name.strip())
+    if key.lower().endswith(".md"):
+        key = key[:-3]
+    key = key.translate(_DASH_TRANSLATION)
+    key = re.sub(r"[^a-zA-Z0-9]+", "-", key).strip("-").lower()
+    return key
+
+
+def slugify(text: str) -> str:
+    """Convert any title or filename stem into a clean ASCII URL slug."""
+    cleaned = unicodedata.normalize("NFKC", text).translate(_DASH_TRANSLATION)
+    cleaned = cleaned.replace("$0", "0-dollar")
+    cleaned = re.sub(r"[^a-zA-Z0-9]+", "-", cleaned).strip("-").lower()
+    return cleaned or "page"
+
+
+def strip_markdown_inline(text: str) -> str:
+    """Strip inline markdown syntax to obtain clean plain text for summaries/meta."""
+    s = re.sub(r"!\[([^\]]*)\]\([^)]+\)", r"\1", text)
+    s = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", s)
+    s = re.sub(r"`([^`]+)`", r"\1", s)
+    s = re.sub(r"\*\*([^*]+)\*\*", r"\1", s)
+    s = re.sub(r"\*([^*]+)\*", r"\1", s)
+    s = re.sub(r"~~([^~]+)~~", r"\1", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    return s
+
+
+def sanitize_github_references(md_text: str) -> str:
+    """Rewrite or remove all GitHub repo / raw.githubusercontent URLs before rendering."""
+    text = _GITHUB_RAW_ASSET_RE.sub(r"/assets/\1", md_text)
+    text = _GITHUB_RELEASE_LINK_RE.sub(r"[Early Access Releases](/#early-access)", text)
+    text = _GITHUB_REPO_LINK_RE.sub(r"[\1](/#early-access)", text)
+    text = _GITHUB_CLONE_LINE_RE.sub(
+        r"\1# Early Access bundle (delivered upon invitation)", text
+    )
+    text = _GITHUB_BARE_URL_RE.sub("/#early-access", text)
+    return text
+
+
+def resolve_asset_url(src: str) -> str:
+    """Normalize wiki asset image paths to self-hosted `/assets/<filename>`."""
+    cleaned = src.strip()
+    raw_match = _GITHUB_RAW_ASSET_RE.match(cleaned)
+    if raw_match:
+        return f"/assets/{raw_match.group(1)}"
+    if cleaned.startswith("./assets/"):
+        return f"/assets/{cleaned[len('./assets/'):]}"
+    if cleaned.startswith("assets/"):
+        return f"/assets/{cleaned[len('assets/'):]}"
+    if cleaned.startswith("/assets/"):
+        return cleaned
+    return cleaned
+
+
+def resolve_link_url(href: str, route_map: dict[str, str]) -> str:
+    """Rewrite internal wiki links to `/blog/<slug>`, `/docs/<slug>`, or `/blog`."""
+    cleaned = href.strip()
+    if not cleaned:
+        return "#"
+    if cleaned.startswith(("#", "/", "mailto:")):
+        return cleaned
+    if _GITHUB_RAW_ASSET_RE.match(cleaned):
+        return _GITHUB_RAW_ASSET_RE.sub(r"/assets/\1", cleaned)
+    if re.match(r"https?://(?:www\.)?github\.com/dion-hagan/wolfepack", cleaned, re.I):
+        return "/#early-access"
+    if re.match(r"^https?://", cleaned, re.I):
+        return cleaned
+
+    target, sep, frag = cleaned.partition("#")
+    key = normalize_wiki_key(target)
+    if key in route_map:
+        dest = route_map[key]
+        return f"{dest}#{frag}" if sep and frag else dest
+    if target.startswith("assets/") or target.startswith("./assets/"):
+        return resolve_asset_url(target)
+    return cleaned
+
+
+def render_inline(text: str, route_map: dict[str, str]) -> str:
+    """Render inline markdown (code spans, images, links, bold, italic, strike)."""
+    placeholders: list[str] = []
+
+    def stash(html_fragment: str) -> str:
+        idx = len(placeholders)
+        placeholders.append(html_fragment)
+        return f"\x00PH{idx}\x00"
+
+    # 1. Inline code spans first so inner markdown is never parsed
+    def repl_code(m: re.Match[str]) -> str:
+        return stash(f"<code>{html.escape(m.group(1))}</code>")
+
+    out = re.sub(r"`([^`\n]+)`", repl_code, text)
+
+    # 2. Inline images
+    def repl_img(m: re.Match[str]) -> str:
+        alt = html.escape(m.group(1), quote=True)
+        src = html.escape(resolve_asset_url(m.group(2)), quote=True)
+        return stash(f'<img src="{src}" alt="{alt}" loading="lazy" decoding="async">')
+
+    out = re.sub(r"!\[([^\]]*)\]\(([^)\s]+)\)", repl_img, out)
+
+    # 3. Links (allow inline formatting / stashed code inside link text)
+    def repl_link(m: re.Match[str]) -> str:
+        label_raw = m.group(1)
+        href = resolve_link_url(m.group(2), route_map)
+        label_html = _render_emphasis(html.escape(label_raw))
+        for i, frag in enumerate(placeholders):
+            label_html = label_html.replace(f"\x00PH{i}\x00", frag)
+        attrs = ""
+        if href.startswith("http://") or href.startswith("https://"):
+            attrs = ' target="_blank" rel="noopener noreferrer"'
+        return stash(f'<a href="{html.escape(href, quote=True)}"{attrs}>{label_html}</a>')
+
+    out = re.sub(r"\[([^\]]+)\]\(([^)\s]+)\)", repl_link, out)
+
+    # 4. Escape remaining text, then apply bold / italic / strikethrough
+    out = _render_emphasis(html.escape(out))
+
+    # 5. Restore stashed inline elements
+    for i, frag in enumerate(placeholders):
+        out = out.replace(f"\x00PH{i}\x00", frag)
+
+    return out
+
+
+def _render_emphasis(escaped: str) -> str:
+    out = re.sub(r"\*\*([^\n*]+?)\*\*", r"<strong>\1</strong>", escaped)
+    out = re.sub(r"~~([^\n~]+?)~~", r"<del>\1</del>", out)
+    out = re.sub(r"(?<!\*)\*([^\n*]+?)\*(?!\*)", r"<em>\1</em>", out)
+    return out
+
+
+def _split_table_row(line: str) -> list[str]:
+    stripped = line.strip()
+    if stripped.startswith("|"):
+        stripped = stripped[1:]
+    if stripped.endswith("|"):
+        stripped = stripped[:-1]
+    return [cell.strip() for cell in stripped.split("|")]
+
+
+def _is_table_sep(line: str) -> bool:
+    stripped = line.strip()
+    if "|" not in stripped:
+        return False
+    cells = _split_table_row(stripped)
+    return bool(cells) and all(bool(re.match(r"^:?-{3,}:?$", c)) for c in cells)
+
+
+def render_markdown(md_text: str, route_map: dict[str, str], *, skip_first_h1: bool = False) -> str:
+    """Zero-dependency Markdown-to-HTML renderer covering all WolfePack wiki constructs."""
+    text = sanitize_github_references(md_text).replace("\r\n", "\n")
+    lines = text.split("\n")
+    n = len(lines)
+    i = 0
+    out: list[str] = []
+    skipped_h1 = False
+    used_ids: dict[str, int] = {}
+
+    def heading_id(raw_title: str) -> str:
+        base = slugify(strip_markdown_inline(raw_title))
+        count = used_ids.get(base, 0)
+        used_ids[base] = count + 1
+        return base if count == 0 else f"{base}-{count + 1}"
+
+    while i < n:
+        line = lines[i]
+        stripped = line.strip()
+
+        if not stripped:
+            i += 1
+            continue
+
+        # Fenced code block
+        fence_match = re.match(r"^```([a-zA-Z0-9_+-]*)\s*$", stripped)
+        if fence_match:
+            lang = fence_match.group(1).lower()
+            code_lines: list[str] = []
+            i += 1
+            while i < n and not re.match(r"^```\s*$", lines[i].strip()):
+                code_lines.append(lines[i])
+                i += 1
+            if i < n:
+                i += 1
+            cls = f' class="language-{html.escape(lang, quote=True)}"' if lang else ""
+            code_html = html.escape("\n".join(code_lines))
+            out.append(f"<pre><code{cls}>{code_html}</code></pre>")
+            continue
+
+        # Horizontal rule
+        if re.match(r"^(?:---+|\*\*\*+|___+)\s*$", stripped):
+            out.append("<hr>")
+            i += 1
+            continue
+
+        # Heading
+        h_match = re.match(r"^(#{1,6})\s+(.+?)\s*#*$", stripped)
+        if h_match:
+            level = len(h_match.group(1))
+            title_raw = h_match.group(2)
+            i += 1
+            if level == 1 and skip_first_h1 and not skipped_h1:
+                skipped_h1 = True
+                continue
+            hid = heading_id(title_raw)
+            out.append(f'<h{level} id="{html.escape(hid, quote=True)}">{render_inline(title_raw, route_map)}</h{level}>')
+            continue
+
+        # Standalone image (with optional italic caption line right after)
+        img_match = re.match(r"^!\[([^\]]*)\]\(([^)\s]+)\)\s*$", stripped)
+        if img_match:
+            alt = html.escape(img_match.group(1), quote=True)
+            src = html.escape(resolve_asset_url(img_match.group(2)), quote=True)
+            caption_html = ""
+            j = i + 1
+            while j < n and not lines[j].strip():
+                j += 1
+            if j < n and re.match(r"^\*(?!\*).+\*$", lines[j].strip()):
+                cap_raw = lines[j].strip()[1:-1].strip()
+                caption_html = f"<figcaption>{render_inline(cap_raw, route_map)}</figcaption>"
+                i = j + 1
+            else:
+                i += 1
+            out.append(
+                f'<figure><img src="{src}" alt="{alt}" loading="lazy" decoding="async">{caption_html}</figure>'
+            )
+            continue
+
+        # Blockquote
+        if stripped.startswith(">"):
+            q_lines: list[str] = []
+            while i < n and lines[i].strip().startswith(">"):
+                q_lines.append(re.sub(r"^>\s?", "", lines[i].strip()))
+                i += 1
+            inner = render_markdown("\n".join(q_lines), route_map)
+            out.append(f"<blockquote>{inner}</blockquote>")
+            continue
+
+        # Pipe table
+        if "|" in stripped and i + 1 < n and _is_table_sep(lines[i + 1]):
+            headers = _split_table_row(stripped)
+            i += 2
+            rows: list[list[str]] = []
+            while i < n and lines[i].strip() and "|" in lines[i]:
+                rows.append(_split_table_row(lines[i]))
+                i += 1
+            th_html = "".join(f"<th>{render_inline(h, route_map)}</th>" for h in headers)
+            body_rows: list[str] = []
+            for row in rows:
+                padded = row + [""] * max(0, len(headers) - len(row))
+                tds = "".join(
+                    f"<td>{render_inline(c, route_map)}</td>" for c in padded[: len(headers)]
+                )
+                body_rows.append(f"<tr>{tds}</tr>")
+            out.append(
+                '<div class="table-wrap"><table>'
+                f"<thead><tr>{th_html}</tr></thead>"
+                f"<tbody>{''.join(body_rows)}</tbody>"
+                "</table></div>"
+            )
+            continue
+
+        # Unordered list
+        if re.match(r"^[-*]\s+", stripped):
+            items: list[str] = []
+            while i < n:
+                cur = lines[i].strip()
+                m_item = re.match(r"^[-*]\s+(.+)$", cur)
+                if m_item:
+                    items.append(m_item.group(1))
+                    i += 1
+                elif cur and lines[i].startswith(("  ", "\t")) and items:
+                    items[-1] += " " + cur
+                    i += 1
+                else:
+                    break
+            lis = "".join(f"<li>{render_inline(it, route_map)}</li>" for it in items)
+            out.append(f"<ul>{lis}</ul>")
+            continue
+
+        # Ordered list
+        if re.match(r"^\d+\.\s+", stripped):
+            items = []
+            while i < n:
+                cur = lines[i].strip()
+                m_item = re.match(r"^\d+\.\s+(.+)$", cur)
+                if m_item:
+                    items.append(m_item.group(1))
+                    i += 1
+                elif cur and lines[i].startswith(("  ", "\t")) and items:
+                    items[-1] += " " + cur
+                    i += 1
+                else:
+                    break
+            lis = "".join(f"<li>{render_inline(it, route_map)}</li>" for it in items)
+            out.append(f"<ol>{lis}</ol>")
+            continue
+
+        # Paragraph
+        para_lines: list[str] = []
+        while i < n:
+            cur = lines[i].strip()
+            if (
+                not cur
+                or cur.startswith(("#", ">", "```"))
+                or re.match(r"^(?:---+|\*\*\*+|___+)\s*$", cur)
+                or re.match(r"^[-*]\s+", cur)
+                or re.match(r"^\d+\.\s+", cur)
+                or re.match(r"^!\[[^\]]*\]\([^)\s]+\)\s*$", cur)
+                or ("|" in cur and i + 1 < n and _is_table_sep(lines[i + 1]))
+            ):
+                break
+            para_lines.append(cur)
+            i += 1
+        para_text = " ".join(para_lines)
+        out.append(f"<p>{render_inline(para_text, route_map)}</p>")
+
+    return "\n".join(out)
+
+
+def _extract_first_paragraph(md_text: str) -> str:
+    """Extract the first substantive plain-text paragraph from a markdown document."""
+    for block in re.split(r"\n\s*\n", md_text.replace("\r\n", "\n")):
+        s = block.strip()
+        if not s:
+            continue
+        if s.startswith(("#", "![", "---", "```", "|", ">")):
+            continue
+        if re.match(r"^\*By\s+", s) or re.match(r"^\*Hi\s+[—-]", s):
+            continue
+        plain = strip_markdown_inline(s)
+        if len(plain) >= 35:
+            return plain[:220].rstrip(" ,;:") + ("…" if len(plain) > 220 else "")
+    return ""
+
+
+def _discover_wiki_catalog(
+    wiki_dir: pathlib.Path,
+) -> tuple[list[BlogPost], list[DocPage], dict[str, str]]:
+    """Catalog all 12 Engineering Blog posts and 9 Wiki Architecture Docs from `docs/wiki/`."""
+    all_md_files = {
+        normalize_wiki_key(p.stem): p
+        for p in sorted(wiki_dir.glob("*.md"))
+        if not p.name.startswith("_") and p.name != "Blog.md"
+    }
+
+    posts: list[BlogPost] = []
+    seen_keys: set[str] = set()
+
+    # 1. Parse Blog.md for canonical blog metadata, ordering, categories, and summaries
+    blog_index_path = wiki_dir / "Blog.md"
+    if blog_index_path.is_file():
+        blog_md = blog_index_path.read_text(encoding="utf-8")
+        current_section = "Engineering Stories"
+        lines = blog_md.splitlines()
+        idx = 0
+        while idx < len(lines):
+            line = lines[idx].strip()
+            sec_m = re.match(r"^##\s+(.+)$", line)
+            if sec_m:
+                current_section = strip_markdown_inline(sec_m.group(1))
+                idx += 1
+                continue
+
+            post_m = re.match(r"^###\s+(\d+)\s+·\s+\[([^\]]+)\]\(([^)]+)\)\s*$", line)
+            if post_m:
+                num = post_m.group(1).zfill(2)
+                title = strip_markdown_inline(post_m.group(2))
+                target = post_m.group(3).strip()
+                key = normalize_wiki_key(target)
+                source_path = all_md_files.get(key)
+                if source_path is None:
+                    raise FileNotFoundError(
+                        f"Blog.md references missing wiki post: {target!r}"
+                    )
+
+                category = "Engineering"
+                reading_time = "5 min read"
+                summary = ""
+
+                idx += 1
+                if idx < len(lines) and lines[idx].strip().startswith("*"):
+                    meta_line = lines[idx].strip().strip("*")
+                    parts = [p.strip() for p in meta_line.split("·")]
+                    if len(parts) >= 2:
+                        category = parts[0]
+                        reading_time = parts[1]
+                    elif parts:
+                        category = parts[0]
+                    idx += 1
+
+                while idx < len(lines) and not lines[idx].strip():
+                    idx += 1
+                summary_lines: list[str] = []
+                while (
+                    idx < len(lines)
+                    and lines[idx].strip()
+                    and not lines[idx].strip().startswith(("#", "---"))
+                ):
+                    summary_lines.append(lines[idx].strip())
+                    idx += 1
+                summary = strip_markdown_inline(" ".join(summary_lines))
+
+                raw = source_path.read_text(encoding="utf-8")
+                imgs = [resolve_asset_url(m) for m in re.findall(r"!\[[^\]]*\]\(([^)]+)\)", raw)]
+                hero_img = next((u for u in imgs if u.endswith("-hero.jpg")), imgs[0] if imgs else "")
+                diag_img = next((u for u in imgs if u.endswith(".svg")), "")
+                slug = slugify(source_path.stem)
+                words = len(strip_markdown_inline(raw).split())
+
+                posts.append(
+                    BlogPost(
+                        number=num,
+                        slug=slug,
+                        route=f"/blog/{slug}",
+                        title=title,
+                        section=current_section,
+                        category=category,
+                        reading_time=reading_time,
+                        summary=summary or _extract_first_paragraph(raw),
+                        hero_image=hero_img,
+                        diagram_image=diag_img,
+                        source_file=source_path.name,
+                        word_count=words,
+                    )
+                )
+                seen_keys.add(key)
+                continue
+            idx += 1
+
+    # 2. Parse _Sidebar.md for canonical docs ordering and group labels
+    docs: list[DocPage] = []
+    sidebar_path = wiki_dir / "_Sidebar.md"
+    doc_order = 0
+    if sidebar_path.is_file():
+        current_group = "Documentation"
+        in_blog_section = False
+        for raw_line in sidebar_path.read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            grp_m = re.match(r"^\*\*([^*]+)\*\*$", line)
+            if grp_m:
+                current_group = grp_m.group(1).strip()
+                in_blog_section = current_group.lower() == "engineering blog"
+                continue
+            if in_blog_section:
+                continue
+            link_m = re.match(r"^-\s+\[([^\]]+)\]\(([^)]+)\)\s*$", line)
+            if link_m:
+                title = strip_markdown_inline(link_m.group(1))
+                target = link_m.group(2).strip()
+                key = normalize_wiki_key(target)
+                if key in seen_keys or key == "blog":
+                    continue
+                source_path = all_md_files.get(key)
+                if source_path is None:
+                    raise FileNotFoundError(
+                        f"_Sidebar.md references missing wiki doc: {target!r}"
+                    )
+                raw = source_path.read_text(encoding="utf-8")
+                imgs = [resolve_asset_url(m) for m in re.findall(r"!\[[^\]]*\]\(([^)]+)\)", raw)]
+                diag_img = next((u for u in imgs if u.endswith(".svg")), imgs[0] if imgs else "")
+                doc_order += 1
+                slug = slugify(source_path.stem)
+                docs.append(
+                    DocPage(
+                        order=doc_order,
+                        slug=slug,
+                        route=f"/docs/{slug}",
+                        title=title,
+                        group=current_group,
+                        summary=_extract_first_paragraph(raw),
+                        diagram_image=diag_img,
+                        source_file=source_path.name,
+                        word_count=len(strip_markdown_inline(raw).split()),
+                    )
+                )
+                seen_keys.add(key)
+
+    # Include any remaining uncataloged markdown files as docs so nothing is ever lost
+    for key, source_path in sorted(all_md_files.items()):
+        if key in seen_keys:
+            continue
+        raw = source_path.read_text(encoding="utf-8")
+        h1_m = re.search(r"^#\s+(.+)$", raw, re.MULTILINE)
+        title = strip_markdown_inline(h1_m.group(1)) if h1_m else source_path.stem.replace("-", " ")
+        imgs = [resolve_asset_url(m) for m in re.findall(r"!\[[^\]]*\]\(([^)]+)\)", raw)]
+        diag_img = next((u for u in imgs if u.endswith(".svg")), imgs[0] if imgs else "")
+        doc_order += 1
+        slug = slugify(source_path.stem)
+        docs.append(
+            DocPage(
+                order=doc_order,
+                slug=slug,
+                route=f"/docs/{slug}",
+                title=title,
+                group="Reference",
+                summary=_extract_first_paragraph(raw),
+                diagram_image=diag_img,
+                source_file=source_path.name,
+                word_count=len(strip_markdown_inline(raw).split()),
+            )
+        )
+        seen_keys.add(key)
+
+    # Build internal wiki-target -> web-route map
+    route_map: dict[str, str] = {"blog": "/blog"}
+    for post in posts:
+        route_map[normalize_wiki_key(pathlib.Path(post.source_file).stem)] = post.route
+        route_map[post.slug] = post.route
+    for doc in docs:
+        route_map[normalize_wiki_key(pathlib.Path(doc.source_file).stem)] = doc.route
+        route_map[doc.slug] = doc.route
+
+    return posts, docs, route_map
+
+
+def _theme_boot_script() -> str:
+    return (
+        "<script>"
+        "(function(){try{var t=localStorage.getItem('wolfepack-theme');"
+        "if(t==='light'||t==='dark'){document.documentElement.setAttribute('data-theme',t);}"
+        "}catch(e){}})();"
+        "</script>"
+    )
+
+
+def _render_shell(
+    *,
+    title: str,
+    description: str,
+    body_html: str,
+    active_nav: str = "home",
+    og_image: str = "/assets/blog-index-hero.jpg",
+    canonical_path: str = "/",
+) -> str:
+    nav_items = [
+        ("home", "Overview", "/"),
+        ("benchmarks", "Benchmarks", "/#benchmarks"),
+        ("architecture", "Architecture", "/#architecture"),
+        ("blog", "Engineering Blog", "/blog"),
+        ("docs", "Docs", "/docs"),
+    ]
+    nav_links_html = "".join(
+        f'<li><a href="{href}"'
+        f'{" aria-current=\"page\"" if key == active_nav else ""}>'
+        f"{html.escape(label)}</a></li>"
+        for key, label, href in nav_items
+    )
+
+    escaped_title = html.escape(title)
+    escaped_desc = html.escape(description, quote=True)
+    escaped_og = html.escape(og_image, quote=True)
+    escaped_path = html.escape(canonical_path, quote=True)
+
+    return f"""<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{escaped_title}</title>
+  <meta name="description" content="{escaped_desc}">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="WolfePack">
+  <meta property="og:title" content="{escaped_title}">
+  <meta property="og:description" content="{escaped_desc}">
+  <meta property="og:image" content="{escaped_og}">
+  <meta property="og:url" content="{escaped_path}">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="{escaped_title}">
+  <meta name="twitter:description" content="{escaped_desc}">
+  <meta name="twitter:image" content="{escaped_og}">
+  <meta name="theme-color" content="#110f0d">
+  {_theme_boot_script()}
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to content</a>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="/">
+        <span class="brand-mark" aria-hidden="true">W</span>
+        <span class="brand-text">
+          <span class="brand-name">WolfePack</span>
+          <span class="brand-tag">Command Post · Early Access</span>
+        </span>
+      </a>
+      <nav id="primary-nav" class="site-nav" aria-label="Primary navigation">
+        <ul class="nav-links">
+          {nav_links_html}
+        </ul>
+      </nav>
+      <div class="header-actions">
+        <button type="button" class="theme-toggle" data-theme-toggle aria-pressed="false" aria-label="Switch to light theme">
+          <span data-theme-icon aria-hidden="true">&#9728;</span>
+          <span data-theme-label>Light</span>
+        </button>
+        <a class="btn btn-primary btn-sm header-cta" href="/#early-access">Join Early Access</a>
+        <button type="button" class="nav-toggle" data-nav-toggle aria-controls="primary-nav" aria-expanded="false" aria-label="Toggle navigation menu">
+          &#9776;
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="main-content">
+    {body_html}
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div class="footer-copy">
+        WolfePack &amp; WolfeDen · Multi-Provider AI Engineering Command Post · Private Early Access
+      </div>
+      <nav class="footer-links" aria-label="Footer navigation">
+        <a href="/">Overview</a>
+        <a href="/#benchmarks">Benchmarks</a>
+        <a href="/#architecture">Architecture</a>
+        <a href="/blog">Engineering Blog</a>
+        <a href="/docs">Architecture Docs</a>
+        <a href="/#early-access">Early Access</a>
+      </nav>
+    </div>
+  </footer>
+  <script src="/static/app.js" defer></script>
+</body>
+</html>
+"""
+
+
+def _render_landing_page(posts: list[BlogPost], docs: list[DocPage]) -> str:
+    # Curate 6 signature stories covering vision, local GPU, speed, context savings, and business units
+    featured_numbers = ("10", "12", "06", "02", "01", "03")
+    post_by_num = {p.number: p for p in posts}
+    featured_posts = [post_by_num[n] for n in featured_numbers if n in post_by_num]
+    if len(featured_posts) < 6:
+        for p in posts:
+            if p not in featured_posts:
+                featured_posts.append(p)
+            if len(featured_posts) >= 6:
+                break
+
+    story_cards_html = "\n".join(
+        f"""<article class="story-card">
+          <a class="story-thumb" href="{html.escape(p.route, quote=True)}" tabindex="-1" aria-hidden="true">
+            <img src="{html.escape(p.hero_image or '/assets/blog-index-hero.jpg', quote=True)}" alt="{html.escape(p.title, quote=True)}" loading="lazy" decoding="async">
+          </a>
+          <div class="story-body">
+            <div class="story-meta">
+              <span class="story-cat">{html.escape(p.number)} · {html.escape(p.category)}</span>
+              <span>{html.escape(p.reading_time)}</span>
+            </div>
+            <h3><a href="{html.escape(p.route, quote=True)}">{html.escape(p.title)}</a></h3>
+            <p class="story-summary">{html.escape(p.summary)}</p>
+            <a class="story-cta" href="{html.escape(p.route, quote=True)}">Read story &rarr;</a>
+          </div>
+        </article>"""
+        for p in featured_posts
+    )
+
+    featured_docs = docs[:6]
+    doc_cards_html = "\n".join(
+        f"""<a class="doc-card" href="{html.escape(d.route, quote=True)}">
+          <span class="doc-group">{html.escape(d.group)}</span>
+          <h3>{html.escape(d.title)}</h3>
+          <p>{html.escape(d.summary)}</p>
+        </a>"""
+        for d in featured_docs
+    )
+
+    body = f"""
+    <section class="hero">
+      <div class="container hero-grid">
+        <div>
+          <span class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span>Early Access · Invite Waves Open</span>
+          <h1>Multi-Provider AI Engineering <em>Command Post</em> + Hybrid Local-GPU Token Arbitrage</h1>
+          <p class="hero-copy">
+            Command Claude Code, Gemini&nbsp;/&nbsp;Antigravity, Codex, and OpenRouter alongside
+            <strong>$0 RTX&nbsp;5090 &amp; Mac Studio</strong> local workers from one calm,
+            write-fenced cockpit &mdash; cutting frontier token burn by up to <strong>80%</strong>
+            without surrendering human control.
+          </p>
+          <div class="hero-providers" aria-label="Supported AI providers and local silicon">
+            <span class="provider-pill">Claude Code</span>
+            <span class="provider-pill">Gemini / Antigravity</span>
+            <span class="provider-pill">Codex CLI</span>
+            <span class="provider-pill">OpenRouter</span>
+            <span class="provider-pill local">$0 RTX 5090 / Mac Studio</span>
+          </div>
+          <div class="hero-actions">
+            <a class="btn btn-primary" href="#early-access">Join Early Access &rarr;</a>
+            <a class="btn btn-secondary" href="/blog">Read Engineering Blog ({len(posts)} Stories)</a>
+          </div>
+          <p class="hero-note">Early Access only &middot; Local-first studio &middot; Tier-3 secrets &amp; deploys strictly Human CEO</p>
+        </div>
+        <figure class="hero-frame">
+          <div class="hero-frame-media">
+            <img src="/assets/blog-index-hero.jpg" alt="Mid-century editorial illustration of Sara the Den Lead drafting multi-agent architectural blueprints in a nocturnal studio" width="1280" height="720" fetchpriority="high">
+          </div>
+          <figcaption class="hero-frame-caption">
+            <span>WolfeDen Command Post &middot; Multi-Pack Studio</span>
+            <span class="caption-badge">63 local runs &middot; $0.00 spent</span>
+          </figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section id="benchmarks" class="benchmarks-section" aria-labelledby="benchmarks-heading">
+      <div class="container">
+        <div class="benchmarks-header">
+          <h2 id="benchmarks-heading">Verified Production Benchmarks</h2>
+          <span class="benchmarks-sub">Measured on live engineering sprints &middot; zero synthetic cherry-picking</span>
+        </div>
+        <div class="benchmarks-grid">
+          <article class="metric-card">
+            <span class="metric-value">96.2%</span>
+            <span class="metric-label">Context Savings</span>
+            <span class="metric-detail">175k &rarr; 6.7k tok via zero-dep source-index + codeexec</span>
+          </article>
+          <article class="metric-card sage">
+            <span class="metric-value">99.75%</span>
+            <span class="metric-label">Local GPU Edit Accuracy</span>
+            <span class="metric-detail">$231.53 saved in 48h at $0.00 across 63 RTX 5090 runs</span>
+          </article>
+          <article class="metric-card teal">
+            <span class="metric-value">70ms</span>
+            <span class="metric-label">Remote Cockpit</span>
+            <span class="metric-detail">13.09s &rarr; 0.13s session scans (100&times; faster on mobile)</span>
+          </article>
+          <article class="metric-card rose">
+            <span class="metric-value">0s</span>
+            <span class="metric-label">Alpha Blocking</span>
+            <span class="metric-detail">Non-blocking async delegation with warm idle bells</span>
+          </article>
+          <article class="metric-card">
+            <span class="metric-value">7.4s</span>
+            <span class="metric-label">Zero-Force Pulse Restart</span>
+            <span class="metric-detail">Clock-aligned self-restart without dropping active runs</span>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="architecture" class="section" aria-labelledby="arch-heading">
+      <div class="container">
+        <div class="section-header">
+          <div>
+            <p class="section-kicker">Architecture Highlights</p>
+            <h2 id="arch-heading" class="section-title">Run AI Swarms Like an Organized Software Company</h2>
+            <p class="section-lead">
+              Frontier models steer architecture and review. Isolated worktree workers and $0 local GPUs
+              execute in parallel behind mechanical safety locks.
+            </p>
+          </div>
+          <a class="btn btn-secondary btn-sm" href="/docs/harness-architecture">Read Harness Architecture &rarr;</a>
+        </div>
+
+        <div class="arch-grid">
+          <article class="arch-card wide">
+            <div>
+              <span class="arch-num">01 &middot; Chain of Command</span>
+              <h3>Pack Hierarchy: Den Lead &rarr; Alphas &rarr; Betas &rarr; Pups</h3>
+              <p>
+                Every repository operates as an isolated business unit with a clear division of labor.
+                Expensive frontier models spend tokens on strategy, design, and final review &mdash;
+                never burning quota grinding boilerplate edits.
+              </p>
+              <ul class="arch-points">
+                <li><strong>Den Lead (Level 4):</strong> Portfolio-wide read visibility, cross-project inbox, and Tier-2 unblocking.</li>
+                <li><strong>Alphas &amp; Betas:</strong> Plan work, manage git worktrees, review diffs, and keep prompt caches warm.</li>
+                <li><strong>Pups:</strong> Bounded single-branch workers on OpenRouter Flash or $0 local RTX&nbsp;5090 / Mac Studio.</li>
+              </ul>
+            </div>
+            <div class="arch-plate">
+              <img src="/assets/pack-org-chart.svg" alt="WolfePack 4-tier company organization chart: Human CEO, Den Lead, Project Packs with Alpha VPs, Beta Managers, and Local/Cloud Pups" loading="lazy" decoding="async">
+            </div>
+          </article>
+
+          <article class="arch-card">
+            <div>
+              <span class="arch-num">02 &middot; 3-Tier Governance &amp; #bridge</span>
+              <h3>Tier 3 Strictly Human CEO</h3>
+              <p>
+                Write-fenced Project Packs keep every repo isolated on disk. Cross-project coordination flows
+                through audited <code>#bridge</code> memos, while secrets, billing, production writes, and model-stack
+                changes stay hard-locked server-side to the Human CEO.
+              </p>
+            </div>
+            <div class="arch-plate">
+              <img src="/assets/business-units-bridge.svg" alt="Isolated Project Packs communicating via audited #bridge memos under 3-tier governance" loading="lazy" decoding="async">
+            </div>
+          </article>
+
+          <article class="arch-card">
+            <div>
+              <span class="arch-num">03 &middot; Hybrid Token Arbitrage</span>
+              <h3>$0 Local GPU + Automatic Multi-Provider Failover</h3>
+              <p>
+                Route routine builds and diff reviews to local <code>Qwen4-35B-A3B</code> on RTX&nbsp;5090 or Mac Studio
+                at $0.00/token, while watching cloud quotas and failing over cleanly across Claude, Gemini, Codex,
+                and Low-Spend packs before hitting a wall.
+              </p>
+            </div>
+            <div class="arch-plate">
+              <img src="/assets/uptime-cost-engine.svg" alt="WolfePack hybrid token arbitrage and automatic multi-provider failover diagram" loading="lazy" decoding="async">
+            </div>
+          </article>
+
+          <article class="arch-card">
+            <div>
+              <span class="arch-num">04 &middot; Git-Native Memory &amp; Strategy</span>
+              <h3>Beads Task Graphs &amp; Read-Only Councils</h3>
+              <p>
+                Track multi-step initiatives and real dependencies right beside your repository with git-native
+                <strong>Beads</strong>. Convene multi-Alpha <strong>Read-Only Councils</strong> via live
+                <code>@mention</code> routing without spawning cold ghost-clone sessions.
+              </p>
+            </div>
+            <div class="arch-plate">
+              <img src="/assets/blog-08-diagram.svg" alt="Git-native Beads task dependency graph and WolfeDen Health Cockpit architecture" loading="lazy" decoding="async">
+            </div>
+          </article>
+
+          <article class="arch-card">
+            <div>
+              <span class="arch-num">05 &middot; Mobile &amp; iPad Operations</span>
+              <h3>70ms Remote Cockpit &amp; Live Focus</h3>
+              <p>
+                Inspect active workers, approve Tier-2/Tier-3 requests, review structured HTML report cards,
+                and steer Alphas from your phone or iPad with 70ms remote loads, calm Live Focus telemetry,
+                and 7.4s zero-force Pulse self-restarts.
+              </p>
+            </div>
+            <div class="arch-plate">
+              <img src="/assets/harness-architecture.svg" alt="WolfeDen harness architecture showing HTTP cockpit, Go runner, CCR router, and local GPU engine" loading="lazy" decoding="async">
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" aria-labelledby="blog-heading">
+      <div class="container">
+        <div class="section-header">
+          <div>
+            <p class="section-kicker">Engineering Blog</p>
+            <h2 id="blog-heading" class="section-title">Real Stories From Building an Autonomous Studio</h2>
+            <p class="section-lead">
+              Verified numbers, honest failure audits, and bespoke diagrams from our engineering sprints &mdash;
+              written to be clear for founders and rigorous for staff engineers.
+            </p>
+          </div>
+          <a class="btn btn-secondary btn-sm" href="/blog">Explore all {len(posts)} stories &rarr;</a>
+        </div>
+        <div class="cards-grid">
+          {story_cards_html}
+        </div>
+      </div>
+    </section>
+
+    <section class="section" aria-labelledby="docs-heading">
+      <div class="container">
+        <div class="section-header">
+          <div>
+            <p class="section-kicker">Field Guide &amp; Architecture Docs</p>
+            <h2 id="docs-heading" class="section-title">Every Concept in Plain English &mdash; Plus Full Internals</h2>
+            <p class="section-lead">
+              Start with the jargon-free Field Guide or jump straight into the multi-provider harness architecture.
+            </p>
+          </div>
+          <a class="btn btn-secondary btn-sm" href="/docs">Browse all {len(docs)} docs &rarr;</a>
+        </div>
+        <div class="docs-grid">
+          {doc_cards_html}
+        </div>
+      </div>
+    </section>
+
+    <section id="early-access" class="waitlist-section" aria-labelledby="waitlist-heading">
+      <div class="container">
+        <div class="waitlist-panel">
+          <div>
+            <span class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span>Private Early Access</span>
+            <h2 id="waitlist-heading" class="section-title" style="margin-top:16px;">Request Your Command Post Invite</h2>
+            <p class="section-lead">
+              We are onboarding engineering leaders, solo builders, and GPU-equipped teams in small,
+              high-touch Early Access waves. No public pricing tiers yet &mdash; tell us what you run
+              and we will reach out when your wave opens.
+            </p>
+            <ul class="waitlist-list">
+              <li><span class="waitlist-check" aria-hidden="true">&#10003;</span><span>Works with your existing Claude Code, Gemini/Antigravity, Codex, and OpenRouter accounts.</span></li>
+              <li><span class="waitlist-check" aria-hidden="true">&#10003;</span><span>Optional $0 local GPU worker setup for RTX&nbsp;5090 / 4090 or Apple Silicon Mac Studio.</span></li>
+              <li><span class="waitlist-check" aria-hidden="true">&#10003;</span><span>Zero spam &mdash; your email is used exclusively for Early Access invitations.</span></li>
+            </ul>
+          </div>
+
+          <form id="waitlist-form" class="waitlist-form" action="/api/waitlist" method="post" novalidate>
+            <div class="field">
+              <label for="wl-email">Email address <span aria-hidden="true">*</span></label>
+              <input id="wl-email" name="email" type="email" required maxlength="254" autocomplete="email" placeholder="you@company.dev">
+            </div>
+            <div class="field">
+              <label for="wl-role">Role <span class="field-opt">(optional)</span></label>
+              <input id="wl-role" name="role" type="text" maxlength="120" autocomplete="organization-title" placeholder="Founder, Staff Engineer, Tech Lead...">
+            </div>
+            <div class="field">
+              <label for="wl-stack">Primary AI stack &amp; hardware <span class="field-opt">(optional)</span></label>
+              <input id="wl-stack" name="stack" type="text" maxlength="240" placeholder="Claude Code + Codex + RTX 5090 / Mac Studio">
+            </div>
+            <div class="hp-field" aria-hidden="true">
+              <label for="wl-website">Website</label>
+              <input id="wl-website" name="website" type="text" tabindex="-1" autocomplete="off">
+            </div>
+            <button type="submit" class="btn btn-primary">Join Early Access</button>
+            <div id="waitlist-status" class="form-status" role="status" aria-live="polite"></div>
+            <p class="form-footnote">Private invitation waves &middot; Local-first architecture &middot; Unsubscribe anytime.</p>
+          </form>
+        </div>
+      </div>
+    </section>
+    """
+
+    return _render_shell(
+        title="WolfePack — Multi-Provider AI Engineering Command Post (Early Access)",
+        description=(
+            "Command Claude Code, Gemini/Antigravity, Codex, OpenRouter, and $0 local RTX 5090 / "
+            "Mac Studio workers from one write-fenced AI engineering studio. Join Early Access."
+        ),
+        body_html=body,
+        active_nav="home",
+        og_image="/assets/blog-index-hero.jpg",
+        canonical_path="/",
+    )
+
+
+def _render_blog_index(posts: list[BlogPost]) -> str:
+    sections: dict[str, list[BlogPost]] = {}
+    for post in posts:
+        sections.setdefault(post.section, []).append(post)
+
+    section_blocks: list[str] = []
+    for sec_name, sec_posts in sections.items():
+        cards = "\n".join(
+            f"""<article class="story-card">
+              <a class="story-thumb" href="{html.escape(p.route, quote=True)}" tabindex="-1" aria-hidden="true">
+                <img src="{html.escape(p.hero_image or '/assets/blog-index-hero.jpg', quote=True)}" alt="{html.escape(p.title, quote=True)}" loading="lazy" decoding="async">
+              </a>
+              <div class="story-body">
+                <div class="story-meta">
+                  <span class="story-cat">{html.escape(p.number)} · {html.escape(p.category)}</span>
+                  <span>{html.escape(p.reading_time)}</span>
+                </div>
+                <h3><a href="{html.escape(p.route, quote=True)}">{html.escape(p.title)}</a></h3>
+                <p class="story-summary">{html.escape(p.summary)}</p>
+                <a class="story-cta" href="{html.escape(p.route, quote=True)}">Read story &rarr;</a>
+              </div>
+            </article>"""
+            for p in sec_posts
+        )
+        section_blocks.append(
+            f"""<section class="section">
+              <div class="container">
+                <p class="section-kicker">Engineering Journal</p>
+                <h2 class="section-title" style="margin-bottom:28px;">{html.escape(sec_name)}</h2>
+                <div class="cards-grid">{cards}</div>
+              </div>
+            </section>"""
+        )
+
+    body = f"""
+    <section class="page-banner">
+      <div class="container">
+        <div class="breadcrumb"><a href="/">Home</a><span>/</span><span>Engineering Blog</span></div>
+        <p class="section-kicker">WolfePack Engineering Blog</p>
+        <h1 class="section-title">Real Stories From Building an Autonomous Multi-Agent Studio</h1>
+        <p class="section-lead">
+          {len(posts)} illustrated field reports with verified telemetry, honest retros, and architecture diagrams.
+        </p>
+      </div>
+    </section>
+    {''.join(section_blocks)}
+    """
+
+    return _render_shell(
+        title="Engineering Blog — WolfePack",
+        description="Verified engineering stories, benchmarks, and architectural deep dives from building WolfePack & WolfeDen.",
+        body_html=body,
+        active_nav="blog",
+        og_image="/assets/blog-index-hero.jpg",
+        canonical_path="/blog",
+    )
+
+
+def _render_blog_post(
+    post: BlogPost,
+    md_text: str,
+    route_map: dict[str, str],
+    prev_post: BlogPost | None,
+    next_post: BlogPost | None,
+) -> str:
+    rendered_html = render_markdown(md_text, route_map, skip_first_h1=True)
+
+    nav_parts: list[str] = []
+    if prev_post:
+        nav_parts.append(
+            f'<a class="article-nav-link" href="{html.escape(prev_post.route, quote=True)}">'
+            f'<span class="article-nav-dir">&larr; Previous Story</span>'
+            f'<strong>{html.escape(prev_post.number)} · {html.escape(prev_post.title)}</strong></a>'
+        )
+    else:
+        nav_parts.append("<div></div>")
+    if next_post:
+        nav_parts.append(
+            f'<a class="article-nav-link" href="{html.escape(next_post.route, quote=True)}">'
+            f'<span class="article-nav-dir">Next Story &rarr;</span>'
+            f'<strong>{html.escape(next_post.number)} · {html.escape(next_post.title)}</strong></a>'
+        )
+
+    body = f"""
+    <section class="page-banner">
+      <div class="container-narrow">
+        <div class="breadcrumb">
+          <a href="/">Home</a><span>/</span>
+          <a href="/blog">Engineering Blog</a><span>/</span>
+          <span>Story {html.escape(post.number)}</span>
+        </div>
+        <p class="section-kicker">{html.escape(post.category)} &middot; {html.escape(post.reading_time)}</p>
+        <h1 class="section-title">{html.escape(post.title)}</h1>
+        <p class="section-lead">{html.escape(post.summary)}</p>
+      </div>
+    </section>
+    <article class="article-shell">
+      <div class="container-narrow">
+        <div class="prose">
+          {rendered_html}
+        </div>
+        <nav class="article-nav" aria-label="Story navigation">
+          {''.join(nav_parts)}
+        </nav>
+      </div>
+    </article>
+    """
+
+    return _render_shell(
+        title=f"{post.title} — WolfePack Engineering Blog",
+        description=post.summary,
+        body_html=body,
+        active_nav="blog",
+        og_image=post.hero_image or "/assets/blog-index-hero.jpg",
+        canonical_path=post.route,
+    )
+
+
+def _render_docs_index(docs: list[DocPage]) -> str:
+    groups: dict[str, list[DocPage]] = {}
+    for d in docs:
+        groups.setdefault(d.group, []).append(d)
+
+    sections: list[str] = []
+    for grp_name, grp_docs in groups.items():
+        cards = "\n".join(
+            f"""<a class="doc-card" href="{html.escape(d.route, quote=True)}">
+              <span class="doc-group">{html.escape(d.group)}</span>
+              <h3>{html.escape(d.title)}</h3>
+              <p>{html.escape(d.summary)}</p>
+            </a>"""
+            for d in grp_docs
+        )
+        sections.append(
+            f"""<section class="section">
+              <div class="container">
+                <p class="section-kicker">Architecture &amp; Field Guide</p>
+                <h2 class="section-title" style="margin-bottom:24px;">{html.escape(grp_name)}</h2>
+                <div class="docs-grid">{cards}</div>
+              </div>
+            </section>"""
+        )
+
+    body = f"""
+    <section class="page-banner">
+      <div class="container">
+        <div class="breadcrumb"><a href="/">Home</a><span>/</span><span>Docs</span></div>
+        <p class="section-kicker">WolfePack Field Guide &amp; Architecture</p>
+        <h1 class="section-title">From Single Chat Box to Autonomous Engineering Company</h1>
+        <p class="section-lead">
+          {len(docs)} guides covering the Pack Model, isolated Project Packs, $0 local GPU arbitrage,
+          3-Tier governance, and full harness internals.
+        </p>
+      </div>
+    </section>
+    {''.join(sections)}
+    """
+
+    return _render_shell(
+        title="Architecture Docs — WolfePack",
+        description="Plain-English field guides and deep harness architecture documentation for WolfePack & WolfeDen.",
+        body_html=body,
+        active_nav="docs",
+        og_image="/assets/blog-index-hero.jpg",
+        canonical_path="/docs",
+    )
+
+
+def _render_doc_page(
+    doc: DocPage,
+    all_docs: list[DocPage],
+    md_text: str,
+    route_map: dict[str, str],
+) -> str:
+    rendered_html = render_markdown(md_text, route_map, skip_first_h1=True)
+
+    sidebar_items = "\n".join(
+        f'<li><a href="{html.escape(d.route, quote=True)}"'
+        f'{" aria-current=\"page\"" if d.slug == doc.slug else ""}>'
+        f"{html.escape(d.title)}</a></li>"
+        for d in all_docs
+    )
+
+    idx = next((k for k, d in enumerate(all_docs) if d.slug == doc.slug), 0)
+    prev_doc = all_docs[idx - 1] if idx > 0 else None
+    next_doc = all_docs[idx + 1] if idx + 1 < len(all_docs) else None
+
+    nav_parts: list[str] = []
+    if prev_doc:
+        nav_parts.append(
+            f'<a class="article-nav-link" href="{html.escape(prev_doc.route, quote=True)}">'
+            f'<span class="article-nav-dir">&larr; Previous Guide</span>'
+            f'<strong>{html.escape(prev_doc.title)}</strong></a>'
+        )
+    else:
+        nav_parts.append("<div></div>")
+    if next_doc:
+        nav_parts.append(
+            f'<a class="article-nav-link" href="{html.escape(next_doc.route, quote=True)}">'
+            f'<span class="article-nav-dir">Next Guide &rarr;</span>'
+            f'<strong>{html.escape(next_doc.title)}</strong></a>'
+        )
+
+    body = f"""
+    <section class="page-banner">
+      <div class="container">
+        <div class="breadcrumb">
+          <a href="/">Home</a><span>/</span>
+          <a href="/docs">Docs</a><span>/</span>
+          <span>{html.escape(doc.title)}</span>
+        </div>
+        <p class="section-kicker">{html.escape(doc.group)}</p>
+        <h1 class="section-title">{html.escape(doc.title)}</h1>
+      </div>
+    </section>
+    <div class="article-shell">
+      <div class="container doc-layout">
+        <aside class="doc-sidebar" aria-label="Documentation chapters">
+          <h2>Field Guide &amp; Internals</h2>
+          <ul>{sidebar_items}</ul>
+        </aside>
+        <article>
+          <div class="prose">
+            {rendered_html}
+          </div>
+          <nav class="article-nav" aria-label="Documentation navigation">
+            {''.join(nav_parts)}
+          </nav>
+        </article>
+      </div>
+    </div>
+    """
+
+    return _render_shell(
+        title=f"{doc.title} — WolfePack Docs",
+        description=doc.summary or f"{doc.title} — WolfePack documentation.",
+        body_html=body,
+        active_nav="docs",
+        og_image="/assets/blog-index-hero.jpg",
+        canonical_path=doc.route,
+    )
+
+
+def _render_404_page() -> str:
+    body = """
+    <section class="page-banner">
+      <div class="container-narrow">
+        <p class="section-kicker">404 &middot; Route Not Found</p>
+        <h1 class="section-title">That page is not in the command post.</h1>
+        <p class="section-lead" style="margin-bottom:24px;">
+          Explore the overview, read our engineering stories, or dive into the architecture docs.
+        </p>
+        <div class="hero-actions">
+          <a class="btn btn-primary" href="/">Return to Overview</a>
+          <a class="btn btn-secondary" href="/blog">Engineering Blog</a>
+          <a class="btn btn-secondary" href="/docs">Architecture Docs</a>
+        </div>
+      </div>
+    </section>
+    """
+    return _render_shell(
+        title="Page Not Found — WolfePack",
+        description="Requested page was not found on WolfePack.",
+        body_html=body,
+        active_nav="",
+        canonical_path="/404",
+    )
+
+
+def _write_text(path: pathlib.Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8", newline="\n")
+
+
+def _verify_output(out_dir: pathlib.Path, valid_routes: set[str]) -> None:
+    """Verify 0 missing assets, 0 broken internal links, and 0 forbidden GitHub leaks."""
+    missing_assets: list[str] = []
+    broken_links: list[str] = []
+    leaks: list[str] = []
+
+    text_exts = {".html", ".css", ".js", ".json", ".svg"}
+    for path in sorted(out_dir.rglob("*")):
+        if not path.is_file() or path.suffix.lower() not in text_exts:
+            continue
+        rel = path.relative_to(out_dir).as_posix()
+        content = path.read_text(encoding="utf-8", errors="replace")
+
+        if _FORBIDDEN_OUTPUT_RE.search(content):
+            leaks.append(rel)
+
+        if path.suffix.lower() == ".html":
+            for attr_url in re.findall(r'(?:src|href)="([^"]+)"', content):
+                if attr_url.startswith(("/assets/", "/static/")):
+                    disk_target = out_dir / attr_url.lstrip("/")
+                    if not disk_target.is_file():
+                        missing_assets.append(f"{rel} -> {attr_url}")
+                elif attr_url.startswith("/") and not attr_url.startswith("//"):
+                    route_only = attr_url.split("#", 1)[0].split("?", 1)[0].rstrip("/") or "/"
+                    if route_only.startswith("/api/"):
+                        continue
+                    if route_only not in valid_routes:
+                        broken_links.append(f"{rel} -> {attr_url}")
+
+    if leaks:
+        raise RuntimeError(f"Forbidden GitHub repo/raw URL found in build output: {leaks}")
+    if missing_assets:
+        raise RuntimeError(f"Missing assets referenced in build output: {missing_assets[:10]}")
+    if broken_links:
+        raise RuntimeError(f"Broken internal routes referenced in build output: {broken_links[:10]}")
+
+
+def build_site(
+    *,
+    wiki_dir: pathlib.Path = DEFAULT_WIKI_DIR,
+    static_dir: pathlib.Path = DEFAULT_STATIC_DIR,
+    out_dir: pathlib.Path = DEFAULT_OUT_DIR,
+) -> BuildResult:
+    """Compile `docs/wiki/` + `site/static/` into a self-contained static `out_dir`."""
+    wiki_dir = pathlib.Path(wiki_dir)
+    static_dir = pathlib.Path(static_dir)
+    out_dir = pathlib.Path(out_dir)
+
+    if not wiki_dir.is_dir():
+        raise FileNotFoundError(f"Wiki directory not found: {wiki_dir}")
+
+    posts, docs, route_map = _discover_wiki_catalog(wiki_dir)
+
+    # Clean output directory deterministically
+    if out_dir.exists():
+        shutil.rmtree(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    # Copy all wiki assets (all 29 illustrations & SVG diagrams)
+    assets_src = wiki_dir / "assets"
+    assets_dst = out_dir / "assets"
+    assets_dst.mkdir(parents=True, exist_ok=True)
+    copied_assets: list[str] = []
+    if assets_src.is_dir():
+        for asset_file in sorted(assets_src.iterdir()):
+            if asset_file.is_file():
+                shutil.copy2(asset_file, assets_dst / asset_file.name)
+                copied_assets.append(asset_file.name)
+
+    # Copy static CSS/JS
+    static_dst = out_dir / "static"
+    static_dst.mkdir(parents=True, exist_ok=True)
+    if static_dir.is_dir():
+        for static_file in sorted(static_dir.iterdir()):
+            if static_file.is_file():
+                shutil.copy2(static_file, static_dst / static_file.name)
+
+    pages_written = 0
+    valid_routes: set[str] = {"/", "/blog", "/docs", "/404", "/manifest.json"}
+
+    # Landing page
+    _write_text(out_dir / "index.html", _render_landing_page(posts, docs))
+    pages_written += 1
+
+    # 404 page
+    _write_text(out_dir / "404.html", _render_404_page())
+    pages_written += 1
+
+    # Blog index + individual blog posts
+    _write_text(out_dir / "blog" / "index.html", _render_blog_index(posts))
+    pages_written += 1
+
+    for idx, post in enumerate(posts):
+        md_text = (wiki_dir / post.source_file).read_text(encoding="utf-8")
+        prev_p = posts[idx - 1] if idx > 0 else None
+        next_p = posts[idx + 1] if idx + 1 < len(posts) else None
+        html_doc = _render_blog_post(post, md_text, route_map, prev_p, next_p)
+        _write_text(out_dir / "blog" / post.slug / "index.html", html_doc)
+        valid_routes.add(post.route)
+        pages_written += 1
+
+    # Docs index + individual doc pages
+    _write_text(out_dir / "docs" / "index.html", _render_docs_index(docs))
+    pages_written += 1
+
+    for doc in docs:
+        md_text = (wiki_dir / doc.source_file).read_text(encoding="utf-8")
+        html_doc = _render_doc_page(doc, docs, md_text, route_map)
+        _write_text(out_dir / "docs" / doc.slug / "index.html", html_doc)
+        valid_routes.add(doc.route)
+        pages_written += 1
+
+    # Manifest JSON for `/` and `wp-643.2`
+    manifest: dict[str, Any] = {
+        "schema_version": 1,
+        "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "counts": {
+            "posts": len(posts),
+            "docs": len(docs),
+            "assets": len(copied_assets),
+            "pages": pages_written,
+        },
+        "posts": [asdict(p) for p in posts],
+        "docs": [asdict(d) for d in docs],
+        "assets": [f"/assets/{name}" for name in copied_assets],
+    }
+    _write_text(out_dir / "manifest.json", json.dumps(manifest, indent=2, ensure_ascii=False) + "\n")
+
+    # Strict post-build audit
+    _verify_output(out_dir, valid_routes)
+
+    return BuildResult(
+        out_dir=out_dir,
+        posts=posts,
+        docs=docs,
+        assets=copied_assets,
+        pages_written=pages_written,
+    )
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Build the WolfePack public static site.")
+    parser.add_argument("--wiki-dir", type=pathlib.Path, default=DEFAULT_WIKI_DIR)
+    parser.add_argument("--static-dir", type=pathlib.Path, default=DEFAULT_STATIC_DIR)
+    parser.add_argument("--out-dir", type=pathlib.Path, default=DEFAULT_OUT_DIR)
+    args = parser.parse_args(argv)
+
+    result = build_site(
+        wiki_dir=args.wiki_dir,
+        static_dir=args.static_dir,
+        out_dir=args.out_dir,
+    )
+    print(
+        f"Built WolfePack site -> {result.out_dir} "
+        f"({len(result.posts)} posts, {len(result.docs)} docs, "
+        f"{len(result.assets)} assets, {result.pages_written} HTML pages)"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

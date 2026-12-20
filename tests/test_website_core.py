@@ -1,0 +1,626 @@
+"""Hermetic unit, integration, and Playwright E2E tests for WolfePack public site (`wp-643.1`).
+
+Covers:
+  - `site/build.py`: cataloging 12 blog posts + 9 docs + 29 assets, manifest schema,
+    0 missing assets, 0 broken internal links, 0 GitHub repo / raw URL leaks, 0 external CDN assets.
+  - `site/server.py`: `/healthz`, gzip + Cache-Control + security headers, static routes,
+    path traversal protection, `POST /api/waitlist` (validation, normalization, duplicate,
+    honeypot, per-IP X-Forwarded-For rate limiting, structured JSON stdout log, non-blocking
+    webhook forwarder), `GET /api/waitlist/export` (503 unset, 401 bad token, 200 JSON + CSV).
+  - `site/Dockerfile` and `site/do-app.yaml` structural sanity (basic-xxs, /healthz, 8080,
+    no committed secrets).
+  - Playwright Chromium E2E across Dark + Light themes and Desktop + iPad + Mobile viewports
+    with 0 console errors, 0 pageerrors, 0 failed asset loads, theme persistence, and live
+    waitlist submission.
+"""
+
+from __future__ import annotations
+
+import csv
+import gzip
+import importlib.util
+import io
+import json
+import pathlib
+import re
+import sys
+import threading
+import urllib.error
+import urllib.request
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from typing import Any
+
+import pytest
+import yaml
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+SITE_DIR = REPO_ROOT / "site"
+WIKI_DIR = REPO_ROOT / "docs" / "wiki"
+
+
+def _load_module(name: str, file_path: pathlib.Path) -> Any:
+    spec = importlib.util.spec_from_file_location(name, file_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+site_build = _load_module("wolfepack_site_build", SITE_DIR / "build.py")
+site_server = _load_module("wolfepack_site_server", SITE_DIR / "server.py")
+
+
+FORBIDDEN_GITHUB_RE = re.compile(
+    r"github\.com/dion-hagan|raw\.githubusercontent\.com",
+    re.IGNORECASE,
+)
+EXTERNAL_CDN_RE = re.compile(
+    r"https?://(?:fonts\.googleapis\.com|fonts\.gstatic\.com|cdn\.jsdelivr\.net|unpkg\.com|cdnjs\.cloudflare\.com)",
+    re.IGNORECASE,
+)
+
+
+@pytest.fixture(scope="module")
+def built_dist(tmp_path_factory: pytest.TempPathFactory) -> pathlib.Path:
+    out_dir = tmp_path_factory.mktemp("wolfepack_site_dist")
+    result = site_build.build_site(
+        wiki_dir=WIKI_DIR,
+        static_dir=SITE_DIR / "static",
+        out_dir=out_dir,
+    )
+    assert len(result.posts) == 12
+    assert len(result.docs) == 9
+    assert len(result.assets) == 29
+    return out_dir
+
+
+def _start_server(
+    dist_dir: pathlib.Path,
+    db_path: pathlib.Path,
+    *,
+    admin_token: str = "",
+    webhook_url: str = "",
+    rate_limit_max: int = 5,
+    rate_limit_window_s: float = 60.0,
+) -> tuple[site_server.WolfePackHTTPServer, str, io.StringIO]:
+    log_buf = io.StringIO()
+    srv = site_server.create_server(
+        dist_dir=dist_dir,
+        db_path=db_path,
+        host="127.0.0.1",
+        port=0,
+        admin_token=admin_token,
+        webhook_url=webhook_url,
+        rate_limit_max=rate_limit_max,
+        rate_limit_window_s=rate_limit_window_s,
+        log_stream=log_buf,
+    )
+    thread = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+    thread.start()
+    port = srv.server_address[1]
+    return srv, f"http://127.0.0.1:{port}", log_buf
+
+
+def _http_request(
+    url: str,
+    *,
+    method: str = "GET",
+    headers: dict[str, str] | None = None,
+    body: bytes | None = None,
+) -> tuple[int, dict[str, str], bytes]:
+    req = urllib.request.Request(url, data=body, headers=headers or {}, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            hdrs = {k.lower(): v for k, v in resp.headers.items()}
+            return resp.status, hdrs, resp.read()
+    except urllib.error.HTTPError as err:
+        hdrs = {k.lower(): v for k, v in err.headers.items()}
+        return err.code, hdrs, err.read()
+
+
+# ---------------------------------------------------------------------------
+# 1. Build pipeline & leak / asset verification
+# ---------------------------------------------------------------------------
+
+
+def test_build_pipeline_catalog_assets_and_zero_leaks(built_dist: pathlib.Path) -> None:
+    manifest_path = built_dist / "manifest.json"
+    assert manifest_path.is_file()
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+
+    assert manifest["counts"]["posts"] == 12
+    assert manifest["counts"]["docs"] == 9
+    assert manifest["counts"]["assets"] == 29
+    assert len(manifest["posts"]) == 12
+    assert len(manifest["docs"]) == 9
+    assert len(manifest["assets"]) == 29
+
+    # Every wiki asset must be copied to dist/assets/
+    wiki_assets = sorted(p.name for p in (WIKI_DIR / "assets").iterdir() if p.is_file())
+    dist_assets = sorted(p.name for p in (built_dist / "assets").iterdir() if p.is_file())
+    assert dist_assets == wiki_assets
+
+    # Every post must have slug, title, summary, reading_time, hero_image, and generated HTML
+    for post in manifest["posts"]:
+        assert post["slug"]
+        assert post["title"]
+        assert post["summary"]
+        assert post["reading_time"]
+        assert post["hero_image"].startswith("/assets/")
+        assert (built_dist / post["hero_image"].lstrip("/")).is_file()
+        assert (built_dist / "blog" / post["slug"] / "index.html").is_file()
+
+    # Every doc must have slug, title, group, and generated HTML
+    for doc in manifest["docs"]:
+        assert doc["slug"]
+        assert doc["title"]
+        assert doc["group"]
+        assert (built_dist / "docs" / doc["slug"] / "index.html").is_file()
+
+    # Zero GitHub repo/raw URLs and zero external CDN assets across ALL generated text files
+    text_exts = {".html", ".css", ".js", ".json", ".svg"}
+    for path in built_dist.rglob("*"):
+        if not path.is_file() or path.suffix.lower() not in text_exts:
+            continue
+        content = path.read_text(encoding="utf-8", errors="replace")
+        rel = path.relative_to(built_dist).as_posix()
+        assert not FORBIDDEN_GITHUB_RE.search(content), f"GitHub repo/raw leak in {rel}"
+        assert not EXTERNAL_CDN_RE.search(content), f"External CDN URL in {rel}"
+
+    # Verify required landing page narrative & verified benchmarks, and no pricing tiers
+    index_html = (built_dist / "index.html").read_text(encoding="utf-8")
+    for required in (
+        "Early Access",
+        "96.2%",
+        "99.75%",
+        "$231.53",
+        "70ms",
+        "13.09s",
+        "0s",
+        "7.4s",
+        "RTX",
+        "5090",
+        "Mac Studio",
+        "Tier 3",
+        "Den Lead",
+        "Beads",
+        "/api/waitlist",
+    ):
+        assert required in index_html, f"Missing expected landing page content: {required!r}"
+    assert "$/mo" not in index_html
+    assert "Pricing Tiers" not in index_html
+
+
+# ---------------------------------------------------------------------------
+# 2. HTTP Server, static routes, gzip, headers, waitlist & export API
+# ---------------------------------------------------------------------------
+
+
+def test_server_healthz_static_gzip_headers_and_all_routes(
+    built_dist: pathlib.Path, tmp_path: pathlib.Path
+) -> None:
+    srv, base, _ = _start_server(built_dist, tmp_path / "waitlist.db")
+    try:
+        # /healthz
+        status, headers, body = _http_request(f"{base}/healthz")
+        assert status == 200
+        assert "no-store" in headers.get("cache-control", "")
+        health = json.loads(body.decode("utf-8"))
+        assert health["ok"] is True
+        assert health["db_ready"] is True
+        assert health["dist_ready"] is True
+        assert health["posts"] == 12
+        assert health["docs"] == 9
+        assert health["ts"].endswith("Z")
+
+        # / with gzip + security headers
+        status, headers, body = _http_request(
+            f"{base}/", headers={"Accept-Encoding": "gzip"}
+        )
+        assert status == 200
+        assert headers.get("content-encoding") == "gzip"
+        assert "accept-encoding" in headers.get("vary", "").lower()
+        assert headers.get("x-content-type-options") == "nosniff"
+        assert headers.get("x-frame-options") == "DENY"
+        assert "default-src 'self'" in headers.get("content-security-policy", "")
+        html_text = gzip.decompress(body).decode("utf-8")
+        assert "96.2%" in html_text
+        assert "99.75%" in html_text
+
+        # All blog, doc, and asset routes return 200
+        manifest = json.loads((built_dist / "manifest.json").read_text(encoding="utf-8"))
+        for route in ["/blog", "/docs", "/manifest.json", "/static/styles.css", "/static/app.js"]:
+            st, _, _ = _http_request(f"{base}{route}")
+            assert st == 200, f"Expected 200 for {route}, got {st}"
+        for post in manifest["posts"]:
+            st, _, _ = _http_request(f"{base}{post['route']}")
+            assert st == 200, f"Expected 200 for {post['route']}, got {st}"
+        for doc in manifest["docs"]:
+            st, _, _ = _http_request(f"{base}{doc['route']}")
+            assert st == 200, f"Expected 200 for {doc['route']}, got {st}"
+        for asset in manifest["assets"]:
+            st, hdrs, _ = _http_request(f"{base}{asset}", method="HEAD")
+            assert st == 200, f"Expected 200 for {asset}, got {st}"
+            assert "max-age=" in hdrs.get("cache-control", "")
+
+        # Path traversal blocked cleanly
+        for bad_path in ("/../server.py", "/%2e%2e/server.py", "/assets/../../server.py"):
+            st, _, _ = _http_request(f"{base}{bad_path}")
+            assert st == 404
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_waitlist_api_validation_duplicates_honeypot_ratelimit_webhook_and_export(
+    built_dist: pathlib.Path, tmp_path: pathlib.Path
+) -> None:
+    # Local ephemeral webhook capture server
+    webhook_received: list[dict[str, Any]] = []
+    webhook_event = threading.Event()
+
+    class _WebhookHandler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            pass
+
+        def do_POST(self) -> None:  # noqa: N802
+            n = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(n)
+            webhook_received.append(json.loads(raw.decode("utf-8")))
+            webhook_event.set()
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"ok")
+
+    wh_server = HTTPServer(("127.0.0.1", 0), _WebhookHandler)
+    wh_thread = threading.Thread(target=wh_server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+    wh_thread.start()
+    wh_url = f"http://127.0.0.1:{wh_server.server_address[1]}/hook"
+
+    admin_token = "test-secret-admin-token-42"
+    db_path = tmp_path / "waitlist.db"
+    srv, base, log_buf = _start_server(
+        built_dist,
+        db_path,
+        admin_token=admin_token,
+        webhook_url=wh_url,
+        rate_limit_max=4,
+        rate_limit_window_s=60.0,
+    )
+    try:
+        # 1. Valid signup (normalized lowercase + trimmed)
+        payload = json.dumps({
+            "email": "  Alice.Builder@Example.DEV  ",
+            "role": "Staff Engineer",
+            "stack": "Claude Code + RTX 5090",
+            "website": "",
+        }).encode("utf-8")
+        st, _, body = _http_request(
+            f"{base}/api/waitlist",
+            method="POST",
+            headers={"Content-Type": "application/json", "X-Forwarded-For": "203.0.113.10"},
+            body=payload,
+        )
+        assert st == 201
+        resp_obj = json.loads(body.decode("utf-8"))
+        assert resp_obj["ok"] is True
+        assert resp_obj["already_registered"] is False
+
+        # Structured single-line JSON log emitted
+        log_lines = [ln for ln in log_buf.getvalue().splitlines() if ln.strip()]
+        assert len(log_lines) == 1
+        logged = json.loads(log_lines[0])
+        assert logged["event"] == "WAITLIST_SIGNUP"
+        assert logged["email"] == "alice.builder@example.dev"
+        assert logged["role"] == "Staff Engineer"
+        assert logged["stack"] == "Claude Code + RTX 5090"
+        assert logged["ts"].endswith("Z")
+
+        # Webhook received asynchronously
+        assert webhook_event.wait(timeout=3.0), "Expected webhook POST to arrive"
+        assert len(webhook_received) == 1
+        assert webhook_received[0]["email"] == "alice.builder@example.dev"
+
+        # 2. Duplicate signup -> 200 already_registered=True, no PII leak, no extra log
+        st, _, body = _http_request(
+            f"{base}/api/waitlist",
+            method="POST",
+            headers={"Content-Type": "application/json", "X-Forwarded-For": "203.0.113.11"},
+            body=json.dumps({"email": "alice.builder@example.dev"}).encode("utf-8"),
+        )
+        assert st == 200
+        dup_obj = json.loads(body.decode("utf-8"))
+        assert dup_obj["ok"] is True
+        assert dup_obj["already_registered"] is True
+        assert "Staff Engineer" not in body.decode("utf-8")
+        assert len([ln for ln in log_buf.getvalue().splitlines() if ln.strip()]) == 1
+
+        # 3. Invalid emails -> 400
+        for bad_email in ("", "not-an-email", "a b@example.com", "foo..bar@example.com", "a@" + "x" * 260 + ".com"):
+            st, _, body = _http_request(
+                f"{base}/api/waitlist",
+                method="POST",
+                headers={"Content-Type": "application/json", "X-Forwarded-For": f"203.0.113.{hash(bad_email) % 200 + 20}"},
+                body=json.dumps({"email": bad_email}).encode("utf-8"),
+            )
+            assert st == 400, f"Expected 400 for {bad_email!r}, got {st}"
+            assert json.loads(body.decode("utf-8"))["error"] == "invalid_email"
+
+        # 4. Honeypot triggered -> silent 200, NOT stored, NOT logged
+        st, _, body = _http_request(
+            f"{base}/api/waitlist",
+            method="POST",
+            headers={"Content-Type": "application/json", "X-Forwarded-For": "203.0.113.12"},
+            body=json.dumps({
+                "email": "bot@spammer.example",
+                "website": "https://spam.example",
+            }).encode("utf-8"),
+        )
+        assert st == 200
+        assert json.loads(body.decode("utf-8"))["ok"] is True
+        assert len([ln for ln in log_buf.getvalue().splitlines() if ln.strip()]) == 1
+
+        # 5. CSV formula-injection test entry + rate limiting on same X-Forwarded-For IP
+        for i in range(4):
+            st, _, _ = _http_request(
+                f"{base}/api/waitlist",
+                method="POST",
+                headers={"Content-Type": "application/json", "X-Forwarded-For": "198.51.100.7, 10.0.0.1"},
+                body=json.dumps({
+                    "email": f"rl{i}@example.dev",
+                    "role": "=HYPERLINK(\"bad\")" if i == 0 else "Builder",
+                }).encode("utf-8"),
+            )
+            assert st == 201
+        # 5th request from same IP hits 429
+        st, hdrs, body = _http_request(
+            f"{base}/api/waitlist",
+            method="POST",
+            headers={"Content-Type": "application/json", "X-Forwarded-For": "198.51.100.7, 10.0.0.1"},
+            body=json.dumps({"email": "rl_over@example.dev"}).encode("utf-8"),
+        )
+        assert st == 429
+        assert "retry-after" in hdrs
+        assert json.loads(body.decode("utf-8"))["error"] == "rate_limited"
+
+        # 6. Export endpoint auth: missing/wrong token -> 401
+        st, _, _ = _http_request(f"{base}/api/waitlist/export")
+        assert st == 401
+        st, _, _ = _http_request(
+            f"{base}/api/waitlist/export",
+            headers={"Authorization": "Bearer wrong-token"},
+        )
+        assert st == 401
+
+        # Valid token JSON export
+        st, _, body = _http_request(
+            f"{base}/api/waitlist/export",
+            headers={"Authorization": f"Bearer {admin_token}"},
+        )
+        assert st == 200
+        exported = json.loads(body.decode("utf-8"))
+        assert exported["ok"] is True
+        emails = [e["email"] for e in exported["entries"]]
+        assert "alice.builder@example.dev" in emails
+        assert "bot@spammer.example" not in emails
+        assert exported["count"] == 5
+
+        # Valid token CSV export (with formula neutralization)
+        st, hdrs, body = _http_request(
+            f"{base}/api/waitlist/export?format=csv",
+            headers={"Authorization": f"Bearer {admin_token}"},
+        )
+        assert st == 200
+        assert "text/csv" in hdrs.get("content-type", "")
+        rows = list(csv.reader(io.StringIO(body.decode("utf-8"))))
+        assert rows[0] == ["id", "email", "role", "stack", "created_at"]
+        assert len(rows) == 6
+        formula_row = next(r for r in rows[1:] if r[1] == "rl0@example.dev")
+        assert formula_row[2].startswith("'=")
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        wh_server.shutdown()
+        wh_server.server_close()
+
+
+def test_waitlist_export_returns_503_when_admin_token_unset(
+    built_dist: pathlib.Path, tmp_path: pathlib.Path
+) -> None:
+    srv, base, _ = _start_server(built_dist, tmp_path / "waitlist.db", admin_token="")
+    try:
+        st, _, body = _http_request(
+            f"{base}/api/waitlist/export",
+            headers={"Authorization": "Bearer anything"},
+        )
+        assert st == 503
+        assert json.loads(body.decode("utf-8"))["error"] == "export_disabled"
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+# ---------------------------------------------------------------------------
+# 3. DigitalOcean App Platform spec & Dockerfile structural sanity
+# ---------------------------------------------------------------------------
+
+
+def test_do_app_yaml_and_dockerfile_sanity() -> None:
+    do_spec_path = SITE_DIR / "do-app.yaml"
+    dockerfile_path = SITE_DIR / "Dockerfile"
+    assert do_spec_path.is_file()
+    assert dockerfile_path.is_file()
+
+    do_raw = do_spec_path.read_text(encoding="utf-8")
+    assert not FORBIDDEN_GITHUB_RE.search(do_raw), "No public GitHub repo links in do-app.yaml"
+
+    spec = yaml.safe_load(do_raw)
+    assert spec["name"] == "wolfepack-site"
+    services = spec["services"]
+    assert len(services) == 1
+    svc = services[0]
+    assert svc["instance_size_slug"] == "basic-xxs"
+    assert svc["instance_count"] == 1
+    assert svc["http_port"] == 8080
+    assert svc["dockerfile_path"] == "site/Dockerfile"
+    assert svc["health_check"]["http_path"] == "/healthz"
+
+    envs = {e["key"]: e for e in svc["envs"]}
+    assert envs["WAITLIST_ADMIN_TOKEN"]["type"] == "SECRET"
+    assert envs["WAITLIST_ADMIN_TOKEN"]["value"] == ""
+    assert envs["WAITLIST_WEBHOOK_URL"]["type"] == "SECRET"
+    assert envs["WAITLIST_WEBHOOK_URL"]["value"] == ""
+    assert envs["WAITLIST_DB_PATH"]["value"] == "/app/data/waitlist.db"
+
+    df_raw = dockerfile_path.read_text(encoding="utf-8")
+    assert "FROM python:3.13-slim" in df_raw
+    assert "site/build.py" in df_raw
+    assert "EXPOSE 8080" in df_raw
+    assert "USER wolfepack" in df_raw
+    assert "/healthz" in df_raw
+    assert "site/server.py" in df_raw
+
+
+# ---------------------------------------------------------------------------
+# 4. Playwright Chromium E2E: Dark + Light, Desktop + iPad + Mobile, Waitlist
+# ---------------------------------------------------------------------------
+
+
+def test_playwright_e2e_themes_viewports_and_waitlist(
+    built_dist: pathlib.Path, tmp_path: pathlib.Path
+) -> None:
+    from playwright.sync_api import sync_playwright
+
+    admin_token = "e2e-export-token"
+    srv, base, _ = _start_server(
+        built_dist,
+        tmp_path / "e2e_waitlist.db",
+        admin_token=admin_token,
+        rate_limit_max=20,
+    )
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            try:
+                viewports = [
+                    ("desktop", {"width": 1440, "height": 900}),
+                    ("ipad", {"width": 834, "height": 1194}),
+                    ("mobile", {"width": 390, "height": 844}),
+                ]
+                for vp_name, vp_size in viewports:
+                    context = browser.new_context(viewport=vp_size)
+                    page = context.new_page()
+                    console_errors: list[str] = []
+                    page_errors: list[str] = []
+                    failed_requests: list[str] = []
+
+                    page.on(
+                        "console",
+                        lambda msg: console_errors.append(msg.text) if msg.type == "error" else None,
+                    )
+                    page.on("pageerror", lambda err: page_errors.append(str(err)))
+                    page.on(
+                        "response",
+                        lambda resp: failed_requests.append(f"{resp.status} {resp.url}")
+                        if resp.status >= 400 and "/api/waitlist" not in resp.url
+                        else None,
+                    )
+                    page.on(
+                        "requestfailed",
+                        lambda req: failed_requests.append(f"FAILED {req.url}"),
+                    )
+
+                    page.goto(f"{base}/", wait_until="networkidle")
+
+                    # Default dark theme
+                    assert page.locator("html").get_attribute("data-theme") == "dark"
+
+                    # Force eager loading of every image on the page and wait with bounded timeout
+                    page.evaluate(
+                        """async () => {
+                            const imgs = Array.from(document.images);
+                            for (const img of imgs) {
+                                img.loading = "eager";
+                                img.scrollIntoView({ behavior: "instant", block: "center" });
+                            }
+                            const waitImg = (img) => img.complete
+                                ? Promise.resolve()
+                                : new Promise(res => {
+                                    const timer = setTimeout(res, 3000);
+                                    const done = () => { clearTimeout(timer); res(); };
+                                    img.addEventListener("load", done, { once: true });
+                                    img.addEventListener("error", done, { once: true });
+                                });
+                            await Promise.all(imgs.map(waitImg));
+                            window.scrollTo(0, 0);
+                        }"""
+                    )
+                    broken_imgs = page.evaluate(
+                        """() => Array.from(document.images)
+                            .filter(img => !img.complete || img.naturalWidth === 0)
+                            .map(img => img.src)"""
+                    )
+                    assert broken_imgs == [], f"{vp_name}: broken images: {broken_imgs}"
+
+                    # Zero horizontal overflow on responsive viewports
+                    overflow = page.evaluate(
+                        "() => document.documentElement.scrollWidth - document.documentElement.clientWidth"
+                    )
+                    assert overflow <= 1, f"{vp_name}: horizontal overflow {overflow}px"
+
+                    # Toggle to Light theme & verify persistence across reload
+                    page.click("[data-theme-toggle]")
+                    assert page.locator("html").get_attribute("data-theme") == "light"
+                    page.reload(wait_until="networkidle")
+                    assert page.locator("html").get_attribute("data-theme") == "light"
+
+                    # Toggle back to Dark theme
+                    page.click("[data-theme-toggle]")
+                    assert page.locator("html").get_attribute("data-theme") == "dark"
+
+                    # Live Early Access waitlist submission + duplicate state on desktop
+                    if vp_name == "desktop":
+                        page.fill("#wl-email", "founder@packstudio.dev")
+                        page.fill("#wl-role", "Founder / CTO")
+                        page.fill("#wl-stack", "Claude Code + Gemini + RTX 5090")
+                        page.click("#waitlist-form button[type='submit']")
+                        status_el = page.locator("#waitlist-status")
+                        status_el.wait_for(state="visible", timeout=5000)
+                        assert "Early Access list" in status_el.inner_text()
+                        assert "is-success" in (status_el.get_attribute("class") or "")
+
+                        # Duplicate submission shows friendly info state
+                        page.fill("#wl-email", "founder@packstudio.dev")
+                        page.click("#waitlist-form button[type='submit']")
+                        page.wait_for_function(
+                            "() => document.getElementById('waitlist-status').classList.contains('is-info')",
+                            timeout=5000,
+                        )
+                        assert "already on the Early Access list" in status_el.inner_text()
+
+                        # Navigate to /blog and /docs cleanly
+                        page.goto(f"{base}/blog", wait_until="networkidle")
+                        assert page.locator(".story-card").count() == 12
+                        page.goto(f"{base}/docs", wait_until="networkidle")
+                        assert page.locator(".doc-card").count() == 9
+
+                    assert console_errors == [], f"{vp_name}: console errors: {console_errors}"
+                    assert page_errors == [], f"{vp_name}: page errors: {page_errors}"
+                    assert failed_requests == [], f"{vp_name}: failed requests: {failed_requests}"
+                    context.close()
+            finally:
+                browser.close()
+
+        # Confirm Playwright signup persisted cleanly in SQLite export
+        st, _, body = _http_request(
+            f"{base}/api/waitlist/export",
+            headers={"Authorization": f"Bearer {admin_token}"},
+        )
+        assert st == 200
+        exported = json.loads(body.decode("utf-8"))
+        assert exported["count"] == 1
+        assert exported["entries"][0]["email"] == "founder@packstudio.dev"
+    finally:
+        srv.shutdown()
+        srv.server_close()

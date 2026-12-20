@@ -1,0 +1,39 @@
+# DigitalOcean App Platform Spec — WolfePack Public Website ($5/mo basic-xxs Web Service)
+# Deploy via `doctl apps create --spec site/do-app.yaml` after connecting your private repository
+# in DigitalOcean App Platform and populating the SECRET values below in the DO Console.
+
+name: wolfepack-site
+region: nyc
+
+services:
+  - name: wolfepack-web
+    dockerfile_path: site/Dockerfile
+    source_dir: /
+    http_port: 8080
+    instance_count: 1
+    instance_size_slug: basic-xxs
+    health_check:
+      http_path: /healthz
+      initial_delay_seconds: 10
+      period_seconds: 30
+      timeout_seconds: 5
+      success_threshold: 1
+      failure_threshold: 3
+    envs:
+      - key: PORT
+        scope: RUN_TIME
+        value: "8080"
+      - key: HOST
+        scope: RUN_TIME
+        value: "0.0.0.0"
+      - key: WAITLIST_DB_PATH
+        scope: RUN_TIME
+        value: "/app/data/waitlist.db"
+      - key: WAITLIST_ADMIN_TOKEN
+        scope: RUN_TIME
+        type: SECRET
+        value: ""
+      - key: WAITLIST_WEBHOOK_URL
+        scope: RUN_TIME
+        type: SECRET
+        value: ""
