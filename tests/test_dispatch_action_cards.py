@@ -26,7 +26,9 @@ Covers:
    bead/Pup pills; the Den Size strip against a mocked /api/fleet/snapshot with
    coalescing + TTL and the cockpit/config fallback; and the one-click actions
    (dispatch / queue / dismiss) with localStorage persistence, the strict
-   synchronous double-click guard and error/retry recovery.
+   synchronous double-click guard and error/retry recovery; and the
+   client-side bridge body length guard (the 4000-char cap warning callout,
+   the pre-POST auto-trim and the inline HTTP 400 error recovery).
 
 All state is sandboxed by tests._isolation.install_test_sandbox(); the Node
 runners live in per-test TemporaryDirectories. The live ~/.claude,
@@ -1059,6 +1061,319 @@ const assert = require("assert");
 });
 '''
 
+_JS_LENGTH_GUARD_AND_400 = r'''
+const assert = require("assert");
+
+(async function () {
+  installMockLocalStorage();
+  installMockDocument();
+  clearDispatchCardStates();
+  clearDispatchCardSnapshotCache();
+
+  // a. The client-side bridge guard constants.
+  assert.strictEqual(DISPATCH_CARD_MAX_BODY_LEN, 4000, "the bridge body cap is 4000 chars");
+  assert.ok(DISPATCH_CARD_TRUNCATION_SUFFIX.length > 0, "the truncation suffix is non-empty");
+  assert.ok(DISPATCH_CARD_TRUNCATION_SUFFIX.indexOf("[truncated to 4000-char bridge limit]") !== -1,
+    "the truncation suffix names the cap");
+
+  // b. inspectDispatchCardBodyLength is pure and trims like bridge.py's .strip().
+  assert.deepStrictEqual(
+    inspectDispatchCardBodyLength("  abc  ", 4000),
+    { length: 3, maxLen: 4000, overLimit: false, overflow: 0 },
+    "inspection trims the body before measuring"
+  );
+  assert.strictEqual(inspectDispatchCardBodyLength(null).maxLen, 4000, "a missing cap falls back to 4000");
+  assert.strictEqual(inspectDispatchCardBodyLength(undefined, 0).maxLen, 4000, "a zero cap falls back to 4000");
+  assert.strictEqual(inspectDispatchCardBodyLength("x", -5).maxLen, 4000, "a negative cap falls back to 4000");
+  assert.strictEqual(inspectDispatchCardBodyLength("x", 0.5).maxLen, 4000, "a sub-1 fractional cap falls back to 4000");
+  assert.strictEqual(truncateDispatchCardBody("x", 0.5).maxLen, 4000, "truncate falls back on sub-1 fractional cap");
+  assert.strictEqual(inspectDispatchCardBodyLength("x", 100.7).maxLen, 100, "a fractional cap floors");
+  assert.strictEqual(inspectDispatchCardBodyLength("").length, 0, "the empty body measures 0");
+  assert.strictEqual(inspectDispatchCardBodyLength("x".repeat(4000)).overLimit, false, "exactly 4000 is not over");
+  assert.strictEqual(inspectDispatchCardBodyLength("x".repeat(4001)).overLimit, true, "4001 is over");
+  assert.strictEqual(inspectDispatchCardBodyLength("x".repeat(4500)).overflow, 500, "4500 overflows by 500");
+
+  // c. truncateDispatchCardBody: at/under the cap is verbatim; over keeps head + suffix.
+  const under = truncateDispatchCardBody("  short  body  ", 4000);
+  assert.deepStrictEqual(under, {
+    body: "short  body", truncated: false, originalLength: 11, finalLength: 11, maxLen: 4000,
+  }, "an under-cap body is returned trimmed and untouched");
+  const exact = truncateDispatchCardBody("x".repeat(4000), 4000);
+  assert.strictEqual(exact.truncated, false, "exactly 4000 chars is not truncated");
+  assert.strictEqual(exact.body, "x".repeat(4000), "exactly 4000 chars survives verbatim");
+  const over = truncateDispatchCardBody("x".repeat(4500), 4000);
+  assert.strictEqual(over.truncated, true, "4500 chars is truncated");
+  assert.strictEqual(over.originalLength, 4500, "the original length is reported");
+  assert.strictEqual(over.maxLen, 4000, "the resolved cap is reported");
+  assert.ok(over.finalLength <= 4000, "the final body fits the cap: " + over.finalLength);
+  assert.strictEqual(over.finalLength, over.body.length, "the final length matches the body");
+  assert.ok(over.body.endsWith(DISPATCH_CARD_TRUNCATION_SUFFIX), "the truncation notice is appended");
+  assert.strictEqual(over.body.indexOf("x".repeat(100)), 0, "the head of the body survives");
+  assert.strictEqual(over.body, over.body.trim(), "the trimmed body has no surrounding whitespace");
+  // Degenerate cap: the suffix alone would not fit.
+  const tiny = truncateDispatchCardBody("abcdefghij", 5);
+  assert.strictEqual(tiny.truncated, true, "a cap below the suffix length still truncates");
+  assert.ok(tiny.body.length <= 5, "the degenerate body respects the cap");
+  assert.ok(tiny.body.length > 0, "the degenerate body is never empty");
+
+  // Emoji code-point parity & surrogate-boundary safety (matching Python len()).
+  const smiley = String.fromCodePoint(0x1F600);
+  const emoji2100 = smiley.repeat(2100);
+  assert.strictEqual(inspectDispatchCardBodyLength(emoji2100, 4000).length, 2100, "emoji count as 1 code point each");
+  assert.strictEqual(inspectDispatchCardBodyLength(emoji2100, 4000).overLimit, false, "2100 emoji are under the 4000-char cap");
+  assert.strictEqual(truncateDispatchCardBody(emoji2100, 4000).truncated, false, "2100 emoji are sent untruncated");
+  const suffixCpLen = Array.from(DISPATCH_CARD_TRUNCATION_SUFFIX).length;
+  const straddleEmoji = "x".repeat(4000 - suffixCpLen - 1) + smiley + "z".repeat(200);
+  const emojiTrim = truncateDispatchCardBody(straddleEmoji, 4000);
+  assert.strictEqual(emojiTrim.truncated, true, "over-limit emoji body truncates");
+  assert.ok(emojiTrim.finalLength <= 4000, "trimmed emoji body respects 4000 code-point cap");
+  assert.strictEqual(emojiTrim.finalLength, Array.from(emojiTrim.body).length, "finalLength matches code-point count");
+  assert.strictEqual(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(emojiTrim.body), false,
+    "truncation never leaves a lone UTF-16 surrogate");
+
+  // d. Normal-length cards (3500 and exactly 4000 chars) render no warning at all.
+  [3500, 4000].forEach(function (len) {
+    const body = "z".repeat(len);
+    const info = inspectDispatchCardBodyLength(body, DISPATCH_CARD_MAX_BODY_LEN);
+    assert.strictEqual(info.overLimit, false, len + " chars is not over the cap");
+    const html = renderMarkdown(cardMd({
+      target_project: "wolfepack", target_alpha: "torin", work_size: "task",
+      title: "Normal body",
+      payload: { subject: "Normal body", body: body },
+    }));
+    assert.strictEqual(html.indexOf("dispatch-card-length-warn"), -1, len + " chars renders no warning callout");
+    assert.strictEqual(html.indexOf("data-dispatch-body-over-limit"), -1, len + " chars sets no over-limit attribute");
+    assert.strictEqual(html.indexOf("data-dispatch-body-len"), -1, len + " chars sets no length attribute");
+  });
+
+  // e. Normal-length actions POST the body verbatim with the unchanged shape.
+  const NORMAL_CASES = [
+    ["dispatch", 3500, "dispatched", "Dispatched brg_norm001"],
+    ["queue", 4000, "queued", "Queued brg_norm001"],
+  ];
+  for (let ci = 0; ci < NORMAL_CASES.length; ci++) {
+    clearDispatchCardStates();
+    const action = NORMAL_CASES[ci][0];
+    const len = NORMAL_CASES[ci][1];
+    const wantStatus = NORMAL_CASES[ci][2];
+    const wantLabel = NORMAL_CASES[ci][3];
+    const body = "n".repeat(len);
+    const sent = [];
+    const okFetch = async function (url, opts) {
+      sent.push(JSON.parse(opts.body));
+      return jsonRes(202, { ok: true, bridge: { id: "brg_norm001" } });
+    };
+    const mock = mockCardFromMarkdown(cardMd({
+      target_project: "wolfepack", target_alpha: "torin", work_size: "task",
+      title: "Normal body",
+      payload: { subject: "Normal body", body: body },
+    }));
+    const res = await handleDispatchCardAction(mock.el, action, { fetchImpl: okFetch });
+    assert.deepStrictEqual(res, { ok: true, status: wantStatus, bridgeId: "brg_norm001" },
+      action + " at " + len + " chars keeps the untruncated return shape");
+    assert.strictEqual(sent.length, 1, "one POST for " + action + " at " + len + " chars");
+    assert.strictEqual(sent[0].body, body, action + " at " + len + " chars POSTs the body verbatim");
+    assert.strictEqual(sent[0].body.indexOf("[truncated"), -1, "no truncation notice for " + action);
+    assert.strictEqual(mock.el._status.textContent, wantLabel, "the plain confirmed label stands for " + action);
+  }
+
+  // f. Over-limit card: warning attributes, callout copy and placement.
+  const body4500 = "x".repeat(4500);
+  const info4500 = inspectDispatchCardBodyLength(body4500, DISPATCH_CARD_MAX_BODY_LEN);
+  assert.strictEqual(info4500.length, 4500, "the 4500-char body measures 4500");
+  assert.strictEqual(info4500.overLimit, true, "4500 chars is over the cap");
+  assert.strictEqual(info4500.overflow, 500, "the overflow is 500 chars");
+  const longHtml = renderMarkdown(cardMd({
+    target_project: "wolfepack", target_alpha: "torin", work_size: "task",
+    title: "Long body",
+    payload: { subject: "Long body", body: body4500 },
+  }));
+  assert.ok(longHtml.indexOf('class="dispatch-card-length-warn"') !== -1, "the warning callout renders");
+  assert.ok(longHtml.indexOf('data-dispatch-length-warn="1"') !== -1, "the callout carries its marker attribute");
+  assert.ok(longHtml.indexOf('data-dispatch-body-over-limit="1"') !== -1, "the root div flags the over-limit body");
+  assert.ok(longHtml.indexOf('data-dispatch-body-len="4500"') !== -1, "the root div carries the measured length");
+  assert.ok(longHtml.indexOf("4500/4000 chars") !== -1, "the callout reads 4500/4000 chars: " + longHtml);
+  assert.ok(longHtml.indexOf("+500 over bridge limit") !== -1, "the callout reports the overflow");
+  assert.ok(longHtml.indexOf('class="dispatch-card-length-warn-badge">Over 4000-char cap</span>') !== -1,
+    "the callout badge names the cap");
+  assert.ok(longHtml.indexOf("auto-trim to 4000 chars with a truncation notice") !== -1,
+    "the callout promises the auto-trim");
+  assert.ok(longHtml.indexOf("dispatch-card-length-warn") < longHtml.indexOf("dispatch-card-actions"),
+    "the callout sits above the action buttons");
+  assert.strictEqual(longHtml.indexOf("dispatch-card-invalid"), -1, "the over-limit card is still valid");
+
+  // g. Over-limit queue: the POST is auto-trimmed and the status confirms it.
+  clearDispatchCardStates();
+  const queueCalls = [];
+  const queueFetch = async function (url, opts) {
+    queueCalls.push(opts);
+    return jsonRes(200, { ok: true, bridge: { id: "brg_trim002" } });
+  };
+  const queueMock = mockCardFromMarkdown(cardMd({
+    target_project: "wolfepack", target_alpha: "torin", work_size: "task",
+    title: "Long body",
+    payload: { subject: "Long body", body: body4500 },
+  }));
+  const queueRes = await handleDispatchCardAction(queueMock.el, "queue", { fetchImpl: queueFetch });
+  assert.strictEqual(queueRes.ok, true, "the over-limit queue succeeds");
+  assert.strictEqual(queueRes.truncated, true, "the response reports the trim");
+  assert.strictEqual(queueRes.originalLength, 4500, "the response reports the original length");
+  assert.ok(queueRes.sentLength <= DISPATCH_CARD_MAX_BODY_LEN, "the response reports the sent length: " + queueRes.sentLength);
+  assert.strictEqual(queueCalls.length, 1, "one POST for the over-limit queue");
+  const sentQueueBody = JSON.parse(queueCalls[0].body).body;
+  assert.ok(sentQueueBody.length <= DISPATCH_CARD_MAX_BODY_LEN, "the POSTed body respects the cap: " + sentQueueBody.length);
+  assert.strictEqual(queueRes.sentLength, sentQueueBody.length, "the reported sent length matches the POST");
+  assert.ok(sentQueueBody.endsWith(DISPATCH_CARD_TRUNCATION_SUFFIX), "the POSTed body carries the truncation notice");
+  assert.strictEqual(sentQueueBody.indexOf("x".repeat(200)), 0, "the head of the body survives the trim");
+  assert.ok(queueMock.el._status.textContent.indexOf("Queued brg_trim002") === 0,
+    "the status keeps the confirmed label: " + queueMock.el._status.textContent);
+  assert.ok(queueMock.el._status.textContent.indexOf("trimmed from 4500 to " + queueRes.sentLength + " chars") !== -1,
+    "the status confirms the trim: " + queueMock.el._status.textContent);
+  assert.strictEqual(queueMock.el._cls.has("is-confirmed"), true, "the trimmed queue still confirms");
+  assert.strictEqual(queueMock.el._buttons.every(function (b) { return b.disabled === true; }), true,
+    "the trimmed queue disables the buttons");
+  assert.strictEqual(queueMock.el.getAttribute("data-dispatch-inflight"), null, "the in-flight marker clears");
+
+  // h. Over-limit dispatch: trimmed in-flight copy, then the trimmed confirmation.
+  clearDispatchCardStates();
+  const dispatchCalls = [];
+  let resolveDispatch = null;
+  const deferredFetch = function (url, opts) {
+    dispatchCalls.push(opts);
+    return new Promise(function (resolve) { resolveDispatch = resolve; });
+  };
+  const dispatchMock = mockCardFromMarkdown(cardMd({
+    target_project: "wolfepack", target_alpha: "vela", work_size: "feature",
+    title: "Long body",
+    payload: { subject: "Long body", body: body4500 },
+  }));
+  const dispatchPromise = handleDispatchCardAction(dispatchMock.el, "dispatch", { fetchImpl: deferredFetch });
+  assert.strictEqual(dispatchMock.el._status.textContent, "Dispatching (trimmed to 4000 chars)…",
+    "the in-flight copy announces the trim");
+  resolveDispatch(jsonRes(202, { ok: true, bridge: { id: "brg_trim003" } }));
+  const dispatchRes = await dispatchPromise;
+  assert.strictEqual(dispatchRes.ok, true, "the over-limit dispatch succeeds");
+  assert.strictEqual(dispatchRes.truncated, true, "the dispatch response reports the trim");
+  assert.strictEqual(dispatchRes.originalLength, 4500, "the dispatch reports the original length");
+  const sentDispatchBody = JSON.parse(dispatchCalls[0].body).body;
+  assert.ok(sentDispatchBody.length <= DISPATCH_CARD_MAX_BODY_LEN, "the dispatch POST respects the cap");
+  assert.strictEqual(dispatchRes.sentLength, sentDispatchBody.length, "the dispatch sent length matches the POST");
+  assert.ok(dispatchMock.el._status.textContent.indexOf("Dispatched brg_trim003") === 0,
+    "the dispatch status keeps the confirmed label");
+  assert.ok(dispatchMock.el._status.textContent.indexOf("trimmed from 4500 to " + dispatchRes.sentLength + " chars") !== -1,
+    "the dispatch status confirms the trim");
+  assert.strictEqual(dispatchMock.el._cls.has("is-confirmed"), true, "the trimmed dispatch confirms");
+
+  // i. XSS: an over-limit hostile body stays inert in the warning and payload.
+  const hostileBody = "<script>alert(9)</script>" + "y".repeat(4000) + '" onclick="alert(10)';
+  const hostileInfo = inspectDispatchCardBodyLength(hostileBody, DISPATCH_CARD_MAX_BODY_LEN);
+  assert.strictEqual(hostileInfo.overLimit, true, "the hostile body is over the cap");
+  const hostileHtml = renderMarkdown(cardMd({
+    target_project: "wolfepack", title: "Hostile", work_size: "task",
+    payload: { subject: "Hostile", body: hostileBody },
+  }));
+  assert.ok(hostileHtml.indexOf("dispatch-card-length-warn") !== -1, "the hostile over-limit card warns");
+  assert.ok(hostileHtml.indexOf('data-dispatch-body-over-limit="1"') !== -1, "the hostile card flags the over-limit body");
+  assertNoLiveBreakout(hostileHtml, "over-limit hostile body");
+  assert.ok(hostileHtml.indexOf("&lt;script&gt;alert(9)&lt;/script&gt;") !== -1, "the hostile body is entity-escaped");
+  assert.strictEqual(hostileHtml.indexOf('" onclick="alert(10)'), -1, "the quote breakout stays escaped");
+  const hostileTrim = truncateDispatchCardBody(hostileBody, DISPATCH_CARD_MAX_BODY_LEN);
+  assert.strictEqual(hostileTrim.truncated, true, "the hostile body truncates");
+  assert.ok(hostileTrim.body.length <= DISPATCH_CARD_MAX_BODY_LEN, "the hostile trim respects the cap");
+
+  // j. HTTP 400 JSON error: exact inline message, clean recovery, retry succeeds.
+  clearDispatchCardStates();
+  const err400Mock = mockCardFromMarkdown(cardMd({
+    target_project: "wolfepack", target_alpha: "torin", work_size: "task",
+    title: "Rejected",
+    payload: { subject: "Rejected", body: "Body" },
+  }));
+  let err400Attempts = 0;
+  const err400Fetch = async function () {
+    err400Attempts += 1;
+    if (err400Attempts === 1) return jsonRes(400, { error: "body must be 4000 characters or fewer" });
+    return jsonRes(202, { ok: true, bridge: { id: "brg_ok004" } });
+  };
+  let err400Res = await handleDispatchCardAction(err400Mock.el, "dispatch", { fetchImpl: err400Fetch });
+  assert.strictEqual(err400Res.ok, false, "the 400 fails the action");
+  assert.strictEqual(err400Res.error, "body must be 4000 characters or fewer", "the JSON error text is surfaced verbatim");
+  assert.ok(err400Mock.el._error.textContent.indexOf("body must be 4000 characters or fewer") !== -1,
+    "the inline error line carries the 400 reason");
+  assert.strictEqual(err400Mock.el._buttons.every(function (b) { return b.disabled === false; }), true,
+    "the 400 re-enables every button");
+  assert.strictEqual(err400Mock.el.getAttribute("data-dispatch-inflight"), null, "the 400 clears the in-flight marker");
+  assert.strictEqual(err400Mock.el._status.textContent, "", "the 400 clears the in-flight status copy");
+  assert.strictEqual(err400Mock.el._cls.has("is-confirmed"), false, "the 400 confirms nothing");
+  assert.strictEqual(getDispatchCardState(err400Mock.key), null, "the 400 persists no state");
+  assert.strictEqual(localStorage.getItem(DISPATCH_CARD_STATE_PREFIX + err400Mock.key), null,
+    "the 400 writes nothing to localStorage");
+  err400Res = await handleDispatchCardAction(err400Mock.el, "dispatch", { fetchImpl: err400Fetch });
+  assert.strictEqual(err400Res.ok, true, "the retry after the 400 succeeds");
+  assert.strictEqual(err400Res.bridgeId, "brg_ok004", "the retry extracts its bridge id");
+  assert.strictEqual(err400Attempts, 2, "the retry issues a second POST");
+  assert.strictEqual(err400Mock.el._error.textContent, "", "the retry clears the inline error");
+
+  // k. HTTP 400 plain-text error (with single-read Response semantics): trimmed text surfaces inline.
+  clearDispatchCardStates();
+  const text400Mock = mockCardFromMarkdown(cardMd({
+    target_project: "wolfepack", title: "Text rejected", work_size: "task",
+    payload: { subject: "Text rejected", body: "Body" },
+  }));
+  let textAttempts = 0;
+  const text400Fetch = async function () {
+    textAttempts += 1;
+    if (textAttempts === 1) {
+      let bodyUsed = false;
+      return {
+        ok: false, status: 400,
+        json: async function () {
+          if (bodyUsed) throw new TypeError("body stream already read");
+          bodyUsed = true;
+          throw new SyntaxError("not json");
+        },
+        text: async function () {
+          if (bodyUsed) throw new TypeError("body stream already read");
+          bodyUsed = true;
+          return "   body must be 4000 characters or fewer   ";
+        },
+      };
+    }
+    return jsonRes(202, { ok: true, bridge: { id: "brg_ok005" } });
+  };
+  let textRes = await handleDispatchCardAction(text400Mock.el, "queue", { fetchImpl: text400Fetch });
+  assert.strictEqual(textRes.ok, false, "the plain-text 400 fails the action");
+  assert.strictEqual(textRes.error, "body must be 4000 characters or fewer", "the plain-text reason is trimmed and surfaced");
+  assert.ok(text400Mock.el._error.textContent.indexOf("body must be 4000 characters or fewer") !== -1,
+    "the plain-text reason renders inline");
+  assert.strictEqual(text400Mock.el._buttons.every(function (b) { return b.disabled === false; }), true,
+    "the plain-text 400 re-enables the buttons");
+  assert.strictEqual(text400Mock.el.getAttribute("data-dispatch-inflight"), null, "the plain-text 400 clears the marker");
+  textRes = await handleDispatchCardAction(text400Mock.el, "queue", { fetchImpl: text400Fetch });
+  assert.strictEqual(textRes.ok, true, "the retry after the plain-text 400 succeeds");
+  assert.strictEqual(textRes.bridgeId, "brg_ok005", "the plain-text retry extracts its bridge id");
+
+  // l. A bodyless 400 (no JSON, no text()) falls back to the status code.
+  clearDispatchCardStates();
+  const bare400Mock = mockCardFromMarkdown(cardMd({
+    target_project: "wolfepack", title: "Bare 400", work_size: "task",
+    payload: { subject: "Bare 400", body: "Body" },
+  }));
+  const bareRes = await handleDispatchCardAction(bare400Mock.el, "dispatch", {
+    fetchImpl: async function () { return { ok: false, status: 400, json: async function () { throw new Error("no body"); } }; },
+  });
+  assert.strictEqual(bareRes.ok, false, "a bodyless 400 fails the action");
+  assert.strictEqual(bareRes.error, "HTTP 400", "a bodyless 400 reports the status code");
+  assert.ok(bare400Mock.el._error.textContent.indexOf("HTTP 400") !== -1, "the status code renders inline");
+  assert.strictEqual(bare400Mock.el._buttons.every(function (b) { return b.disabled === false; }), true,
+    "the bodyless 400 re-enables the buttons");
+
+  console.log("DISPATCH_CARD_LENGTH_GUARD_AND_400_OK");
+})().catch(function (err) {
+  console.error(err && err.stack ? err.stack : err);
+  process.exit(1);
+});
+'''
+
 
 # ---------------------------------------------------------------------------
 # 1. Static CSS / JS / hygiene invariants (index.html)
@@ -1113,6 +1428,10 @@ class TestDispatchCardStaticInvariants(unittest.TestCase):
             ".dispatch-card-btn-rec {",
             ".dispatch-card-status {",
             ".dispatch-card-error {",
+            ".dispatch-card-length-warn {",
+            ".dispatch-card-length-warn-badge {",
+            ".dispatch-card-length-warn-text {",
+            ".dispatch-card-error:not(:empty) {",
             ".dispatch-card.is-confirmed {",
             ".dispatch-card.is-confirmed .dispatch-card-actions {",
             ".dispatch-card.is-dismissed {",
@@ -1163,6 +1482,11 @@ class TestDispatchCardStaticInvariants(unittest.TestCase):
             ':root[data-theme="light"] .dispatch-card-btn-dismiss,',
             ':root[data-theme="light"] .dispatch-card-status,',
             ':root[data-theme="light"] .dispatch-card-error,',
+            ':root[data-theme="light"] .dispatch-card-length-warn,',
+            "body.theme-light .dispatch-card-length-warn-badge,",
+            "body.light .dispatch-card-length-warn-text {",
+            ':root[data-theme="light"] .dispatch-card-error:not(:empty),',
+            "body.light .dispatch-card-error:not(:empty) {",
             ':root[data-theme="light"] .dispatch-card-invalid,',
             ':root[data-theme="light"] .dispatch-card-badge-invalid,',
         ):
@@ -1204,6 +1528,7 @@ class TestDispatchCardStaticInvariants(unittest.TestCase):
         self.assertIn('const DISPATCH_CARD_STATE_PREFIX = "wd_dispatch_card_state_v1:";', self.html)
         self.assertIn("const DISPATCH_CARD_DEFAULT_MAX_SEATS = 15;", self.html)
         self.assertIn("const DISPATCH_CARD_DEFAULT_BASALT_CAP = 4;", self.html)
+        self.assertIn("const DISPATCH_CARD_MAX_BODY_LEN = 4000;", self.html)
         self.assertIn('const DISPATCH_CARD_WORK_SIZES = ["quick_fix", "task", "feature", "epic", "initiative"];', self.html)
         # The strict synchronous double-click guard is claimed before any await.
         self.assertIn("dispatchCardInFlight.add(cardKey);", self.html)
@@ -1366,6 +1691,12 @@ class TestDispatchCardNodeExecution(unittest.TestCase):
         self._run_js_block(
             _JS_DOUBLE_CLICK_AND_RETRY, "DISPATCH_CARD_DOUBLE_CLICK_AND_RETRY_OK",
             "run_dispatch_card_double_click.js",
+        )
+
+    def test_body_length_guard_truncation_and_400_recovery(self) -> None:
+        self._run_js_block(
+            _JS_LENGTH_GUARD_AND_400, "DISPATCH_CARD_LENGTH_GUARD_AND_400_OK",
+            "run_dispatch_card_length_guard.js",
         )
 
 

@@ -261,7 +261,7 @@ class TestBridgeStoreUnit(_HermeticM3Mixin, unittest.TestCase):
             {"subject": "", "body": "ok"},
             {"subject": "x" * 121, "body": "ok"},
             {"subject": "ok", "body": ""},
-            {"subject": "ok", "body": "x" * 1201},
+            {"subject": "ok", "body": "x" * (_bridge.MAX_BODY_LEN + 1)},
             {"subject": "ok", "body": "ok", "kind": "invalid_kind"},
             {"subject": "ok", "body": "ok", "priority": "critical"},
             {"subject": "ok", "body": "ok", "hop_count": True},
@@ -545,6 +545,57 @@ class TestAlphaBridgeHTTP(_HermeticM3Mixin, unittest.TestCase):
         code_x, x_res = self._req("GET", "/api/projects/wolfepack/bridge/inbox", headers=self.hdr_sara_bs)
         self.assertEqual(code_x, 403, x_res)
         self.assertEqual(x_res["code"], "cross_project_denied")
+
+    def test_bridge_body_length_cap_4000(self):
+        # The body cap is 4000 chars on both the store and the HTTP surface.
+        self.assertEqual(_bridge.MAX_BODY_LEN, 4000)
+
+        long_body = "x" * 3500
+        cap_body = "x" * 4000
+        over_body = "x" * (_bridge.MAX_BODY_LEN + 1)
+
+        clean = _bridge.normalize_bridge_payload({"subject": "ok", "body": long_body}, mode="inbox")
+        self.assertEqual(clean["body"], long_body)
+        clean = _bridge.normalize_bridge_payload({"subject": "ok", "body": cap_body}, mode="dispatch")
+        self.assertEqual(clean["body"], cap_body)
+        with self.assertRaises(ValueError) as ctx:
+            _bridge.normalize_bridge_payload({"subject": "ok", "body": over_body}, mode="inbox")
+        self.assertIn("body must be 4000 characters or fewer", str(ctx.exception))
+
+        # HTTP: a 3500-char memo is accepted (201) and stored intact.
+        code, res = self._req(
+            "POST",
+            "/api/projects/wolfepack/bridge/inbox",
+            {"subject": "Big memo", "body": long_body},
+            headers=self.hdr_sara_bs,
+        )
+        self.assertEqual(code, 201, res)
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["bridge"]["body"], long_body)
+        code_g, g_res = self._req(
+            "GET", "/api/projects/wolfepack/bridge/inbox?status=all", headers=self.hdr_sara_wp
+        )
+        self.assertEqual(code_g, 200, g_res)
+        self.assertIn(long_body, [m["body"] for m in g_res["messages"]])
+
+        # HTTP: 4001 chars is refused on both inbox and dispatch with the cap message.
+        code_in, r_in = self._req(
+            "POST",
+            "/api/projects/wolfepack/bridge/inbox",
+            {"subject": "Too big", "body": over_body},
+            headers=self.hdr_sara_bs,
+        )
+        self.assertEqual(code_in, 400, r_in)
+        self.assertIn("body must be 4000 characters or fewer", r_in["error"])
+
+        code_di, r_di = self._req(
+            "POST",
+            "/api/projects/wolfepack/bridge/dispatch",
+            {"subject": "Too big", "body": over_body},
+            headers=self.hdr_sara_bs,
+        )
+        self.assertEqual(code_di, 400, r_di)
+        self.assertIn("body must be 4000 characters or fewer", r_di["error"])
 
     def test_same_persona_dispatch_wakes_distinct_live_seat(self):
         delivered_calls = []

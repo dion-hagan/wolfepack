@@ -42,7 +42,7 @@ VALID_STATUSES = ("unread", "acknowledged", "replied", "dismissed")
 VALID_REPLY_STATUSES = ("replied", "acknowledged", "dismissed")
 
 MAX_SUBJECT_LEN = 120
-MAX_BODY_LEN = 1200
+MAX_BODY_LEN = 4000
 MAX_REPLY_LEN = 1200
 MAX_REFS = 20
 MAX_INBOX_MESSAGES = 500

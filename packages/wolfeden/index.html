@@ -4078,7 +4078,38 @@ body.light .local-file-code .tok-op { color: #475569; }
 }
 .dispatch-card-status { font-size: 11.5px; color: #8fd6a4; }
 .dispatch-card-error { font-size: 11.5px; color: #f08a7a; }
+.dispatch-card-length-warn {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  flex-wrap: wrap;
+  border: 1px solid rgba(232, 184, 92, 0.38);
+  background: rgba(232, 184, 92, 0.08);
+  border-radius: 8px;
+  padding: 6px 10px;
+}
+.dispatch-card-length-warn-badge {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  background: #e8b85c;
+  color: #241a10;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  padding: 1px 8px;
+  white-space: nowrap;
+}
+.dispatch-card-length-warn-text { font-size: 11.5px; color: #e8b85c; line-height: 1.45; flex: 1 1 200px; min-width: 0; }
+.dispatch-card-error:not(:empty) {
+  border-left: 2px solid rgba(240, 138, 122, 0.55);
+  background: rgba(240, 138, 122, 0.08);
+  border-radius: 0 6px 6px 0;
+  padding: 4px 8px;
+}
 .dispatch-card.is-confirmed .dispatch-card-actions { display: none; }
+.dispatch-card.is-confirmed .dispatch-card-length-warn { display: none; }
 .dispatch-card.is-confirmed { border-color: rgba(124, 201, 141, 0.34); }
 .dispatch-card.is-dismissed { opacity: 0.62; }
 .dispatch-card.is-dismissed .dispatch-card-body { display: none; }
@@ -4222,6 +4253,18 @@ body.light .dispatch-card-status { color: #15803d; }
 :root[data-theme="light"] .dispatch-card-error,
 body.theme-light .dispatch-card-error,
 body.light .dispatch-card-error { color: #b91c1c; }
+:root[data-theme="light"] .dispatch-card-length-warn,
+body.theme-light .dispatch-card-length-warn,
+body.light .dispatch-card-length-warn { border-color: rgba(194, 106, 27, 0.35); background: rgba(194, 106, 27, 0.07); }
+:root[data-theme="light"] .dispatch-card-length-warn-badge,
+body.theme-light .dispatch-card-length-warn-badge,
+body.light .dispatch-card-length-warn-badge { background: #c26a1b; color: #ffffff; }
+:root[data-theme="light"] .dispatch-card-length-warn-text,
+body.theme-light .dispatch-card-length-warn-text,
+body.light .dispatch-card-length-warn-text { color: #a35a12; }
+:root[data-theme="light"] .dispatch-card-error:not(:empty),
+body.theme-light .dispatch-card-error:not(:empty),
+body.light .dispatch-card-error:not(:empty) { border-left-color: rgba(185, 28, 28, 0.5); background: rgba(185, 28, 28, 0.06); }
 :root[data-theme="light"] .dispatch-card-stream-text,
 body.theme-light .dispatch-card-stream-text,
 body.light .dispatch-card-stream-text { color: #a35a12; }
@@ -14834,6 +14877,11 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
   const DISPATCH_CARD_STATE_PREFIX = "wd_dispatch_card_state_v1:";
   const DISPATCH_CARD_DEFAULT_MAX_SEATS = 15;
   const DISPATCH_CARD_DEFAULT_BASALT_CAP = 4;
+  // Client-side mirror of the bridge body cap: the POST body is measured and
+  // trimmed to this many characters before it leaves the card, matching
+  // bridge.py's .strip() + length validation on the bridge endpoints.
+  const DISPATCH_CARD_MAX_BODY_LEN = 4000;
+  const DISPATCH_CARD_TRUNCATION_SUFFIX = "\n… [truncated to 4000-char bridge limit]";
   const DISPATCH_CARD_WORK_SIZES = ["quick_fix", "task", "feature", "epic", "initiative"];
   const DISPATCH_CARD_WORK_SIZE_LABELS = {
     quick_fix: "Quick Fix",
@@ -14868,6 +14916,47 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
   function _dispatchCardSafeStr(value) {
     if (typeof value === "string") return value.trim();
     return "";
+  }
+
+  // Pure bridge-body length guard helpers (no DOM): measure and trim the
+  // payload body by Unicode code points (matching Python len()) so emoji never
+  // get double-counted or split across a UTF-16 surrogate boundary.
+  function _dispatchCardCodePoints(text) {
+    return Array.from(String(text == null ? "" : text));
+  }
+
+  function inspectDispatchCardBodyLength(rawBody, maxLen) {
+    let limit = Math.floor(Number(maxLen));
+    if (!isFinite(limit) || limit <= 0) limit = DISPATCH_CARD_MAX_BODY_LEN;
+    const text = String(rawBody == null ? "" : rawBody).trim();
+    const len = _dispatchCardCodePoints(text).length;
+    return {
+      length: len,
+      maxLen: limit,
+      overLimit: len > limit,
+      overflow: Math.max(0, len - limit),
+    };
+  }
+
+  function truncateDispatchCardBody(rawBody, maxLen) {
+    let limit = Math.floor(Number(maxLen));
+    if (!isFinite(limit) || limit <= 0) limit = DISPATCH_CARD_MAX_BODY_LEN;
+    const text = String(rawBody == null ? "" : rawBody).trim();
+    const chars = _dispatchCardCodePoints(text);
+    if (chars.length <= limit) {
+      return { body: text, truncated: false, originalLength: chars.length, finalLength: chars.length, maxLen: limit };
+    }
+    const suffixLen = _dispatchCardCodePoints(DISPATCH_CARD_TRUNCATION_SUFFIX).length;
+    let finalBody;
+    if (limit <= suffixLen) {
+      finalBody = chars.slice(0, limit).join("").trim() || chars.slice(0, limit).join("");
+    } else {
+      const headBudget = limit - suffixLen;
+      const head = chars.slice(0, headBudget).join("").replace(/\s+$/, "");
+      finalBody = head + DISPATCH_CARD_TRUNCATION_SUFFIX;
+    }
+    const finalLen = _dispatchCardCodePoints(finalBody).length;
+    return { body: finalBody, truncated: true, originalLength: chars.length, finalLength: finalLen, maxLen: limit };
   }
 
   function normalizeDispatchWorkSize(value) {
@@ -15290,6 +15379,21 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
     const isConfirmed = existing && (existing.status === "dispatched" || existing.status === "queued");
     const isDismissed = existing && existing.status === "dismissed";
 
+    // Bridge-body length guard: only over-limit cards carry the warning, so
+    // normal cards under DISPATCH_CARD_MAX_BODY_LEN stay visually identical.
+    const bodyInfo = inspectDispatchCardBodyLength(card.payload && card.payload.body, DISPATCH_CARD_MAX_BODY_LEN);
+    const bodyAttrs = bodyInfo.overLimit
+      ? ' data-dispatch-body-over-limit="1" data-dispatch-body-len="' + esc(bodyInfo.length) + '"'
+      : "";
+    let lengthWarnHtml = "";
+    if (bodyInfo.overLimit) {
+      lengthWarnHtml = '<div class="dispatch-card-length-warn" role="note" data-dispatch-length-warn="1">'
+        + '<span class="dispatch-card-length-warn-badge">Over ' + esc(DISPATCH_CARD_MAX_BODY_LEN) + "-char cap</span>"
+        + '<span class="dispatch-card-length-warn-text">Payload body is ' + esc(bodyInfo.length) + "/" + esc(DISPATCH_CARD_MAX_BODY_LEN)
+        + " chars (+" + esc(bodyInfo.overflow) + " over bridge limit) — Queue/Dispatch will auto-trim to "
+        + esc(DISPATCH_CARD_MAX_BODY_LEN) + " chars with a truncation notice.</span></div>";
+    }
+
     const sizeLabel = DISPATCH_CARD_WORK_SIZE_LABELS[card.work_size] || "Task";
     const headRight = [];
     if (card.bead_count !== null) {
@@ -15335,6 +15439,7 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
     return '<div class="' + cls + '"'
       + ' data-dispatch-card-key="' + esc(cardKey) + '"'
       + ' data-dispatch-ready="1"'
+      + bodyAttrs
       + denHydrated
       + ' data-dispatch-target-project="' + esc(card.target_project) + '"'
       + ' data-dispatch-target-alpha="' + esc(card.target_alpha) + '"'
@@ -15351,6 +15456,7 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
       + (card.summary ? '<div class="dispatch-card-summary">' + esc(card.summary) + "</div>" : "")
       + recHtml
       + '<div class="dispatch-card-den-strip" data-dispatch-den-strip="1">' + denHtml + "</div>"
+      + lengthWarnHtml
       + '<div class="dispatch-card-actions">' + dispatchBtn + queueBtn + dismissBtn + "</div>"
       + '<div class="dispatch-card-status" role="status">' + esc(confirmedLabel) + "</div>"
       + '<div class="dispatch-card-error" role="alert"></div>'
@@ -15450,6 +15556,16 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
         }
       } catch (_) {}
 
+      // Pre-POST bridge-body length guard: never send a body past the cap.
+      const bodyCheck = truncateDispatchCardBody(bodyObj.body, DISPATCH_CARD_MAX_BODY_LEN);
+      if (bodyCheck.truncated) {
+        bodyObj.body = bodyCheck.body;
+        if (statusEl) {
+          statusEl.textContent = (action === "dispatch" ? "Dispatching" : "Queueing")
+            + " (trimmed to " + DISPATCH_CARD_MAX_BODY_LEN + " chars)…";
+        }
+      }
+
       const url = "/api/projects/" + encodeURIComponent(targetProject)
         + (action === "dispatch" ? "/bridge/dispatch" : "/bridge/inbox");
       const res = await fetchImpl(url, {
@@ -15478,13 +15594,56 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
             }
           } catch (_) {}
         }
+        if (bodyCheck.truncated) {
+          // Explicit post-send confirmation that the body was trimmed.
+          const trimmedLabel = formatDispatchConfirmedLabel(st)
+            + " (trimmed from " + bodyCheck.originalLength + " to " + bodyCheck.finalLength + " chars)";
+          if (statusEl) statusEl.textContent = trimmedLabel;
+          if (typeof document !== "undefined" && document.querySelectorAll) {
+            try {
+              const twins = document.querySelectorAll("[data-dispatch-card-key]");
+              for (let i = 0; i < twins.length; i++) {
+                if (twins[i] !== cardEl && twins[i].getAttribute("data-dispatch-card-key") === cardKey) {
+                  const twinStatusEl = twins[i].querySelector ? twins[i].querySelector(".dispatch-card-status") : null;
+                  if (twinStatusEl) twinStatusEl.textContent = trimmedLabel;
+                }
+              }
+            } catch (_) {}
+          }
+          return {
+            ok: true,
+            status: st.status,
+            bridgeId: st.bridgeId,
+            truncated: true,
+            originalLength: bodyCheck.originalLength,
+            sentLength: bodyCheck.finalLength,
+          };
+        }
         return { ok: true, status: st.status, bridgeId: st.bridgeId };
       }
       let errMsg = "";
       if (res && !res.ok) {
         let data = null;
-        try { data = await res.json(); } catch (_) { data = null; }
-        errMsg = (data && data.error) || ("HTTP " + (res.status || 0));
+        let rawText = "";
+        if (typeof res.text === "function") {
+          // Read the Fetch Response body once so non-JSON 400s never hit
+          // "body stream already read" after a failed res.json() attempt.
+          try { rawText = await res.text(); } catch (_) { rawText = ""; }
+          if (rawText) {
+            try { data = JSON.parse(rawText); } catch (_) { data = null; }
+          }
+        } else if (typeof res.json === "function") {
+          try { data = await res.json(); } catch (_) { data = null; }
+        }
+        const dataErr = data && (data.error || data.message || data.detail);
+        if (dataErr) {
+          errMsg = String(dataErr);
+        } else {
+          const trimmedText = String(rawText == null ? "" : rawText).trim();
+          errMsg = trimmedText
+            ? (trimmedText.length > 300 ? trimmedText.slice(0, 300) + "…" : trimmedText)
+            : ("HTTP " + (res.status || 0));
+        }
       } else {
         errMsg = "Request failed";
       }
