@@ -3207,6 +3207,374 @@ body.light .html-report-modal-iframe { background: #ffffff; }
 :root[data-theme="light"] .html-report-modal-actions .code-copy,
 body.theme-light .html-report-modal-actions .code-copy,
 body.light .html-report-modal-actions .code-copy { background: #f8fafc; border-color: #cbd5e1; color: #475569; }
+/* Interactive Dispatch/Queue Action Cards (wp-p64) */
+.dispatch-card {
+  margin: 14px 0;
+  border: 1px solid rgba(232, 156, 82, 0.32);
+  border-radius: 12px;
+  background: linear-gradient(180deg, #1b1613 0%, #231d19 100%);
+  box-shadow: 0 0 0 1px rgba(232, 156, 82, 0.05), 0 10px 26px rgba(0, 0, 0, 0.32);
+  overflow: hidden;
+}
+.dispatch-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  row-gap: 6px;
+  padding: 9px 12px;
+  background: rgba(232, 156, 82, 0.06);
+  border-bottom: 1px solid rgba(232, 156, 82, 0.16);
+}
+.dispatch-card-head-left,
+.dispatch-card-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.dispatch-card-size {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid rgba(232, 156, 82, 0.5);
+  background: rgba(232, 156, 82, 0.16);
+  color: #f6c48a;
+  border-radius: 999px;
+  padding: 1px 9px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.dispatch-card-target {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted);
+  min-width: 0;
+}
+.dispatch-card-target-project {
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 220px;
+}
+.dispatch-card-target-sep { color: rgba(232, 156, 82, 0.7); }
+.dispatch-card-target-alpha { color: #f6c48a; }
+.dispatch-card-metric {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--muted);
+  border-radius: 999px;
+  padding: 1px 8px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+.dispatch-card-state-pill {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid rgba(124, 201, 141, 0.42);
+  background: rgba(124, 201, 141, 0.12);
+  color: #8fd6a4;
+  border-radius: 999px;
+  padding: 1px 9px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+.dispatch-card.is-dismissed .dispatch-card-state-pill {
+  border-color: var(--border);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--muted);
+}
+.dispatch-card-body { padding: 11px 12px 12px; display: flex; flex-direction: column; gap: 8px; }
+.dispatch-card-prompt {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #f0c48e;
+  letter-spacing: 0.01em;
+}
+.dispatch-card-title { font-size: 14px; font-weight: 700; color: var(--text); line-height: 1.35; }
+.dispatch-card-summary { font-size: 12.5px; color: var(--muted); line-height: 1.5; }
+.dispatch-card-rec {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  flex-wrap: wrap;
+  border-left: 2px solid rgba(232, 156, 82, 0.6);
+  background: rgba(232, 156, 82, 0.07);
+  border-radius: 0 8px 8px 0;
+  padding: 6px 10px;
+}
+.dispatch-card-rec-badge {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  background: #e89c52;
+  color: #241a10;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  padding: 1px 8px;
+  white-space: nowrap;
+}
+.dispatch-card-rec-action { font-size: 12px; font-weight: 700; color: #f6c48a; }
+.dispatch-card-rec-text { font-size: 12px; color: var(--muted); flex: 1 1 180px; min-width: 0; }
+.dispatch-card-den-strip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  border: 1px dashed rgba(232, 156, 82, 0.24);
+  border-radius: 9px;
+  background: rgba(0, 0, 0, 0.18);
+  padding: 6px 9px;
+}
+.dispatch-card-den-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.03);
+  border-radius: 999px;
+  padding: 1px 8px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+.dispatch-card-den-k {
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  font-size: 9.5px;
+}
+.dispatch-card-den-v { color: var(--text); }
+.dispatch-card-den-dot { width: 7px; height: 7px; border-radius: 50%; background: #6b6259; flex: 0 0 auto; }
+.dispatch-card-den-dot-running { background: #7cc98d; box-shadow: 0 0 6px rgba(124, 201, 141, 0.7); }
+.dispatch-card-den-dot-idle { background: #e8b85c; }
+.dispatch-card-den-dot-offline { background: #6b6259; }
+.dispatch-card-den-loading,
+.dispatch-card-den-muted { font-size: 11px; color: var(--muted); }
+.dispatch-card-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.dispatch-card-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 7px;
+  border: 1px solid var(--border-strong);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 5px 12px;
+  cursor: pointer;
+  transition: background 0.14s, border-color 0.14s, color 0.14s;
+}
+.dispatch-card-btn:hover:not(:disabled) { background: var(--hover); border-color: #6a5a4b; }
+.dispatch-card-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.dispatch-card-btn-dispatch {
+  border-color: rgba(232, 156, 82, 0.6);
+  background: rgba(232, 156, 82, 0.16);
+  color: #f6c48a;
+}
+.dispatch-card-btn-dispatch:hover:not(:disabled) { background: rgba(232, 156, 82, 0.26); }
+.dispatch-card-btn-queue {
+  border-color: rgba(140, 170, 232, 0.45);
+  background: rgba(140, 170, 232, 0.12);
+  color: #b9cdf2;
+}
+.dispatch-card-btn-queue:hover:not(:disabled) { background: rgba(140, 170, 232, 0.2); }
+.dispatch-card-btn-dismiss {
+  border-color: var(--border);
+  color: var(--muted);
+  background: transparent;
+  padding: 5px 9px;
+}
+.dispatch-card-btn.is-recommended {
+  box-shadow: 0 0 0 1px rgba(232, 156, 82, 0.48), 0 0 12px rgba(232, 156, 82, 0.16);
+}
+.dispatch-card-btn-rec {
+  border-radius: 999px;
+  background: #e89c52;
+  color: #241a10;
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  padding: 1px 6px;
+}
+.dispatch-card-status { font-size: 11.5px; color: #8fd6a4; }
+.dispatch-card-error { font-size: 11.5px; color: #f08a7a; }
+.dispatch-card.is-confirmed .dispatch-card-actions { display: none; }
+.dispatch-card.is-confirmed { border-color: rgba(124, 201, 141, 0.34); }
+.dispatch-card.is-dismissed { opacity: 0.62; }
+.dispatch-card.is-dismissed .dispatch-card-body { display: none; }
+.dispatch-card-stream-head { display: flex; align-items: center; gap: 8px; padding: 10px 12px; }
+.dispatch-card-pulse {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #e89c52;
+  box-shadow: 0 0 0 0 rgba(232, 156, 82, 0.6);
+  animation: dispatchCardPulse 1.4s ease-out infinite;
+  flex: 0 0 auto;
+}
+@keyframes dispatchCardPulse {
+  0% { box-shadow: 0 0 0 0 rgba(232, 156, 82, 0.55); }
+  70% { box-shadow: 0 0 0 9px rgba(232, 156, 82, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(232, 156, 82, 0); }
+}
+.dispatch-card-stream-text { font-size: 12px; color: #f0c48e; }
+.dispatch-card-raw { margin: 0; padding: 0 12px 11px; overflow: auto; max-height: 260px; }
+.dispatch-card-raw code {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--muted);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.dispatch-card-invalid { border-color: rgba(240, 138, 122, 0.42); }
+.dispatch-card-invalid-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 10px 12px 8px; }
+.dispatch-card-badge-invalid {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  border: 1px solid rgba(240, 138, 122, 0.5);
+  background: rgba(240, 138, 122, 0.14);
+  color: #f0a396;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  padding: 1px 8px;
+  white-space: nowrap;
+}
+.dispatch-card-invalid-note { font-size: 11.5px; color: var(--muted); }
+:root[data-theme="light"] .dispatch-card,
+body.theme-light .dispatch-card,
+body.light .dispatch-card {
+  background: linear-gradient(180deg, #ffffff 0%, #fdf7f0 100%);
+  border-color: rgba(194, 106, 27, 0.32);
+  box-shadow: 0 0 0 1px rgba(194, 106, 27, 0.06), 0 8px 20px rgba(15, 23, 42, 0.08);
+}
+:root[data-theme="light"] .dispatch-card-head,
+body.theme-light .dispatch-card-head,
+body.light .dispatch-card-head { background: rgba(194, 106, 27, 0.06); border-bottom-color: rgba(194, 106, 27, 0.18); }
+:root[data-theme="light"] .dispatch-card-size,
+body.theme-light .dispatch-card-size,
+body.light .dispatch-card-size { border-color: rgba(194, 106, 27, 0.5); background: rgba(194, 106, 27, 0.12); color: #c26a1b; }
+:root[data-theme="light"] .dispatch-card-target,
+body.theme-light .dispatch-card-target,
+body.light .dispatch-card-target { color: #64748b; }
+:root[data-theme="light"] .dispatch-card-target-project,
+body.theme-light .dispatch-card-target-project,
+body.light .dispatch-card-target-project { color: #0f172a; }
+:root[data-theme="light"] .dispatch-card-target-alpha,
+body.theme-light .dispatch-card-target-alpha,
+body.light .dispatch-card-target-alpha { color: #c26a1b; }
+:root[data-theme="light"] .dispatch-card-metric,
+body.theme-light .dispatch-card-metric,
+body.light .dispatch-card-metric { border-color: #cbd5e1; background: #f8fafc; color: #475569; }
+:root[data-theme="light"] .dispatch-card-state-pill,
+body.theme-light .dispatch-card-state-pill,
+body.light .dispatch-card-state-pill { border-color: rgba(21, 128, 61, 0.4); background: rgba(21, 128, 61, 0.1); color: #15803d; }
+:root[data-theme="light"] .dispatch-card.is-dismissed .dispatch-card-state-pill,
+body.theme-light .dispatch-card.is-dismissed .dispatch-card-state-pill,
+body.light .dispatch-card.is-dismissed .dispatch-card-state-pill { border-color: #cbd5e1; background: #f8fafc; color: #64748b; }
+:root[data-theme="light"] .dispatch-card-prompt,
+body.theme-light .dispatch-card-prompt,
+body.light .dispatch-card-prompt { color: #a35a12; }
+:root[data-theme="light"] .dispatch-card-title,
+body.theme-light .dispatch-card-title,
+body.light .dispatch-card-title { color: #0f172a; }
+:root[data-theme="light"] .dispatch-card-summary,
+body.theme-light .dispatch-card-summary,
+body.light .dispatch-card-summary { color: #475569; }
+:root[data-theme="light"] .dispatch-card-rec,
+body.theme-light .dispatch-card-rec,
+body.light .dispatch-card-rec { background: rgba(194, 106, 27, 0.08); border-left-color: rgba(194, 106, 27, 0.55); }
+:root[data-theme="light"] .dispatch-card-rec-badge,
+body.theme-light .dispatch-card-rec-badge,
+body.light .dispatch-card-rec-badge { background: #c26a1b; color: #ffffff; }
+:root[data-theme="light"] .dispatch-card-rec-action,
+body.theme-light .dispatch-card-rec-action,
+body.light .dispatch-card-rec-action { color: #a35a12; }
+:root[data-theme="light"] .dispatch-card-rec-text,
+body.theme-light .dispatch-card-rec-text,
+body.light .dispatch-card-rec-text { color: #475569; }
+:root[data-theme="light"] .dispatch-card-den-strip,
+body.theme-light .dispatch-card-den-strip,
+body.light .dispatch-card-den-strip { border-color: rgba(194, 106, 27, 0.24); background: #f8fafc; }
+:root[data-theme="light"] .dispatch-card-den-chip,
+body.theme-light .dispatch-card-den-chip,
+body.light .dispatch-card-den-chip { border-color: #cbd5e1; background: #ffffff; }
+:root[data-theme="light"] .dispatch-card-den-k,
+body.theme-light .dispatch-card-den-k,
+body.light .dispatch-card-den-k { color: #64748b; }
+:root[data-theme="light"] .dispatch-card-den-v,
+body.theme-light .dispatch-card-den-v,
+body.light .dispatch-card-den-v { color: #0f172a; }
+:root[data-theme="light"] .dispatch-card-den-loading,
+body.theme-light .dispatch-card-den-loading,
+body.light .dispatch-card-den-loading { color: #64748b; }
+:root[data-theme="light"] .dispatch-card-den-muted,
+body.theme-light .dispatch-card-den-muted,
+body.light .dispatch-card-den-muted { color: #64748b; }
+:root[data-theme="light"] .dispatch-card-btn,
+body.theme-light .dispatch-card-btn,
+body.light .dispatch-card-btn { background: #f8fafc; border-color: #cbd5e1; color: #0f172a; }
+:root[data-theme="light"] .dispatch-card-btn:hover:not(:disabled),
+body.theme-light .dispatch-card-btn:hover:not(:disabled),
+body.light .dispatch-card-btn:hover:not(:disabled) { background: #f1f5f9; border-color: #94a3b8; }
+:root[data-theme="light"] .dispatch-card-btn-dispatch,
+body.theme-light .dispatch-card-btn-dispatch,
+body.light .dispatch-card-btn-dispatch { border-color: rgba(194, 106, 27, 0.55); background: rgba(194, 106, 27, 0.12); color: #a35a12; }
+:root[data-theme="light"] .dispatch-card-btn-queue,
+body.theme-light .dispatch-card-btn-queue,
+body.light .dispatch-card-btn-queue { border-color: rgba(59, 102, 192, 0.4); background: rgba(59, 102, 192, 0.1); color: #2f4f96; }
+:root[data-theme="light"] .dispatch-card-btn-dismiss,
+body.theme-light .dispatch-card-btn-dismiss,
+body.light .dispatch-card-btn-dismiss { border-color: #cbd5e1; color: #64748b; background: transparent; }
+:root[data-theme="light"] .dispatch-card-btn.is-recommended,
+body.theme-light .dispatch-card-btn.is-recommended,
+body.light .dispatch-card-btn.is-recommended {
+  box-shadow: 0 0 0 1px rgba(194, 106, 27, 0.45), 0 0 10px rgba(194, 106, 27, 0.14);
+}
+:root[data-theme="light"] .dispatch-card-btn-rec,
+body.theme-light .dispatch-card-btn-rec,
+body.light .dispatch-card-btn-rec { background: #c26a1b; color: #ffffff; }
+:root[data-theme="light"] .dispatch-card-status,
+body.theme-light .dispatch-card-status,
+body.light .dispatch-card-status { color: #15803d; }
+:root[data-theme="light"] .dispatch-card-error,
+body.theme-light .dispatch-card-error,
+body.light .dispatch-card-error { color: #b91c1c; }
+:root[data-theme="light"] .dispatch-card-stream-text,
+body.theme-light .dispatch-card-stream-text,
+body.light .dispatch-card-stream-text { color: #a35a12; }
+:root[data-theme="light"] .dispatch-card-raw code,
+body.theme-light .dispatch-card-raw code,
+body.light .dispatch-card-raw code { color: #475569; }
+:root[data-theme="light"] .dispatch-card-invalid,
+body.theme-light .dispatch-card-invalid,
+body.light .dispatch-card-invalid { border-color: rgba(185, 28, 28, 0.35); }
+:root[data-theme="light"] .dispatch-card-badge-invalid,
+body.theme-light .dispatch-card-badge-invalid,
+body.light .dispatch-card-badge-invalid { border-color: rgba(185, 28, 28, 0.45); background: rgba(185, 28, 28, 0.1); color: #b91c1c; }
+:root[data-theme="light"] .dispatch-card-invalid-note,
+body.theme-light .dispatch-card-invalid-note,
+body.light .dispatch-card-invalid-note { color: #64748b; }
 .md-mention {
   display: inline-block;
   font-family: var(--font-mono);
@@ -12171,6 +12539,713 @@ button.bead-dep-chip:hover { color: var(--text); border-color: var(--border-stro
     pane.appendChild(iframe);
   }
 
+  // --- Interactive Dispatch/Queue Action Cards (wp-p64) ---
+  // A fenced ```dispatch-card block carrying JSON renders as an interactive
+  // dark-obsidian/amber card: scale-accurate copy, an explicit Recommended
+  // highlight, a live Den Size mini-summary strip and one-click
+  // Dispatch Now / Queue to Inbox / Dismiss actions with persisted state.
+  // The pure helpers (no DOM at load time) come first so Node.js tests can
+  // extract and run them directly; the browser wiring is guarded at the end
+  // of the section.
+
+  const DISPATCH_CARD_SNAPSHOT_TTL_MS = 10000;
+  const DISPATCH_CARD_STATE_PREFIX = "wd_dispatch_card_state_v1:";
+  const DISPATCH_CARD_DEFAULT_MAX_SEATS = 15;
+  const DISPATCH_CARD_DEFAULT_BASALT_CAP = 4;
+  const DISPATCH_CARD_WORK_SIZES = ["quick_fix", "task", "feature", "epic", "initiative"];
+  const DISPATCH_CARD_WORK_SIZE_LABELS = {
+    quick_fix: "Quick Fix",
+    task: "Task",
+    feature: "Feature",
+    epic: "Epic",
+    initiative: "Initiative",
+  };
+
+  // Snapshot cache keyed by normalized target project, so three cards for the
+  // same target in one chat share a single in-flight request.
+  const dispatchCardSnapshotCache = new Map();
+  // Persisted confirmed/dismissed state, mirrored to localStorage.
+  const dispatchCardStateCache = new Map();
+  // Strict synchronous double-click guard: a key is added before any await.
+  const dispatchCardInFlight = new Set();
+  // Last built card per key, so actions never depend on re-parsing attributes.
+  const dispatchCardRegistry = new Map();
+
+  function isDispatchCardFenceLang(lang) {
+    return String(lang || "").trim().toLowerCase() === "dispatch-card";
+  }
+
+  function clearDispatchCardSnapshotCache() {
+    dispatchCardSnapshotCache.clear();
+  }
+
+  function clearDispatchCardStates() {
+    dispatchCardStateCache.clear();
+  }
+
+  function _dispatchCardSafeStr(value) {
+    if (typeof value === "string") return value.trim();
+    return "";
+  }
+
+  function normalizeDispatchWorkSize(value) {
+    const s = _dispatchCardSafeStr(value).toLowerCase().replace(/[\s-]+/g, "_");
+    return DISPATCH_CARD_WORK_SIZES.indexOf(s) !== -1 ? s : "task";
+  }
+
+  // "@@torin" / "torin" -> "@torin"; empty -> "@alpha".
+  function formatDispatchCardAlpha(alpha) {
+    const s = _dispatchCardSafeStr(alpha).replace(/^@+/, "").trim();
+    return s ? "@" + s : "@alpha";
+  }
+
+  function getDispatchCardPromptText(workSize, targetAlpha) {
+    const size = normalizeDispatchWorkSize(workSize);
+    const label = DISPATCH_CARD_WORK_SIZE_LABELS[size] || "Task";
+    return "Ready to Dispatch or Queue this " + label + " to " + formatDispatchCardAlpha(targetAlpha) + "?";
+  }
+
+  function _dispatchCardCount(value) {
+    if (typeof value !== "number" && typeof value !== "string") return null;
+    if (typeof value === "string" && value.trim() === "") return null;
+    const n = Number(value);
+    if (!isFinite(n) || n < 0) return null;
+    return Math.floor(n);
+  }
+
+  function _dispatchCardPickStr() {
+    for (let i = 0; i < arguments.length; i++) {
+      const v = arguments[i];
+      if (typeof v === "string" && v.trim() !== "") return v.trim();
+    }
+    return "";
+  }
+
+  function _dispatchCardFirstNum() {
+    for (let i = 0; i < arguments.length; i++) {
+      const v = arguments[i];
+      if (typeof v !== "number" && typeof v !== "string") continue;
+      if (typeof v === "string" && v.trim() === "") continue;
+      const n = Number(v);
+      if (isFinite(n)) return n;
+    }
+    return 0;
+  }
+
+  function _dispatchCardFirstNumOrNull() {
+    for (let i = 0; i < arguments.length; i++) {
+      const v = arguments[i];
+      if (typeof v !== "number" && typeof v !== "string") continue;
+      if (typeof v === "string" && v.trim() === "") continue;
+      const n = Number(v);
+      if (isFinite(n)) return n;
+    }
+    return null;
+  }
+
+  function _dispatchCardDig(obj, path) {
+    let cur = obj;
+    const parts = String(path).split(".");
+    for (let i = 0; i < parts.length; i++) {
+      if (!cur || typeof cur !== "object") return undefined;
+      cur = cur[parts[i]];
+    }
+    return cur;
+  }
+
+  // Parses and validates the fence body. Never throws: the caller renders an
+  // invalid card instead of breaking markdown rendering.
+  function parseDispatchCardJson(rawCode) {
+    try {
+      let parsed;
+      try {
+        parsed = JSON.parse(typeof rawCode === "string" ? rawCode : String(rawCode == null ? "" : rawCode));
+      } catch (err) {
+        return { ok: false, error: "Malformed JSON: " + ((err && err.message) ? err.message : "could not parse") };
+      }
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        return { ok: false, error: "Dispatch card JSON must be a single object" };
+      }
+      if (parsed.target_project !== undefined && parsed.target_project !== null && typeof parsed.target_project !== "string") {
+        return { ok: false, error: "target_project must be a string" };
+      }
+      const targetProject = _dispatchCardSafeStr(parsed.target_project);
+      if (!targetProject) return { ok: false, error: "Missing target_project" };
+      if (parsed.title !== undefined && parsed.title !== null && typeof parsed.title !== "string") {
+        return { ok: false, error: "title must be a string" };
+      }
+      const payloadIn = (parsed.payload && typeof parsed.payload === "object" && !Array.isArray(parsed.payload)) ? parsed.payload : {};
+      if (payloadIn.subject !== undefined && payloadIn.subject !== null && typeof payloadIn.subject !== "string") {
+        return { ok: false, error: "payload.subject must be a string" };
+      }
+      const title = _dispatchCardPickStr(parsed.title, payloadIn.subject);
+      if (!title) return { ok: false, error: "Missing title (or payload.subject)" };
+      const summary = _dispatchCardSafeStr(parsed.summary);
+      const recRaw = _dispatchCardSafeStr(parsed.recommended_action).toLowerCase();
+      const recommendedAction = (recRaw === "dispatch" || recRaw === "queue") ? recRaw : "";
+      const payload = {};
+      const payloadKeys = Object.keys(payloadIn);
+      for (let i = 0; i < payloadKeys.length; i++) {
+        const k = payloadKeys[i];
+        if (payloadIn[k] === undefined) continue;
+        payload[k] = payloadIn[k];
+      }
+      if (!_dispatchCardPickStr(payload.subject)) payload.subject = title;
+      if (!_dispatchCardPickStr(payload.body)) payload.body = summary || title;
+      return {
+        ok: true,
+        card: {
+          target_project: targetProject,
+          target_alpha: formatDispatchCardAlpha(parsed.target_alpha),
+          work_size: normalizeDispatchWorkSize(parsed.work_size),
+          title: title,
+          summary: summary,
+          bead_count: _dispatchCardCount(parsed.bead_count),
+          est_pups: _dispatchCardCount(parsed.est_pups),
+          recommended_action: recommendedAction,
+          rationale: _dispatchCardSafeStr(parsed.rationale),
+          payload: payload,
+        },
+      };
+    } catch (_) {
+      return { ok: false, error: "Invalid dispatch card fields" };
+    }
+  }
+
+  // Deterministic djb2 fingerprint so the same card re-renders to the same key
+  // (and therefore the same persisted confirmed state) across streams/reloads.
+  function computeDispatchCardKey(parsed, rawCode) {
+    const p = (parsed && typeof parsed === "object") ? parsed : {};
+    let payloadStr;
+    if (p.payload && typeof p.payload === "object" && !Array.isArray(p.payload)) {
+      try { payloadStr = JSON.stringify(p.payload); } catch (_) { payloadStr = ""; }
+    } else {
+      payloadStr = String(rawCode == null ? "" : rawCode).trim();
+    }
+    const parts = [
+      String(p.target_project == null ? "" : p.target_project),
+      String(p.target_alpha == null ? "" : p.target_alpha),
+      String(p.work_size == null ? "" : p.work_size),
+      String(p.title == null ? "" : p.title),
+      String(p.summary == null ? "" : p.summary),
+      String(p.recommended_action == null ? "" : p.recommended_action),
+      String(payloadStr == null ? "" : payloadStr),
+    ];
+    const s = parts.join(String.fromCharCode(0));
+    let h = 5381;
+    for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0;
+    return "dc_" + (h >>> 0).toString(36);
+  }
+
+  function _dispatchCardStorage() {
+    try {
+      if (typeof localStorage === "undefined" || !localStorage) return null;
+      return localStorage;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function getDispatchCardState(cardKey) {
+    const key = String(cardKey == null ? "" : cardKey);
+    if (!key) return null;
+    if (dispatchCardStateCache.has(key)) return dispatchCardStateCache.get(key);
+    let entry = null;
+    const store = _dispatchCardStorage();
+    if (store) {
+      try {
+        const raw = store.getItem(DISPATCH_CARD_STATE_PREFIX + key);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === "object" && typeof parsed.status === "string") entry = parsed;
+        }
+      } catch (_) {
+        entry = null;
+      }
+    }
+    if (entry) dispatchCardStateCache.set(key, entry);
+    return entry;
+  }
+
+  function setDispatchCardState(cardKey, entry) {
+    const key = String(cardKey == null ? "" : cardKey);
+    if (!key) return;
+    const clean = {
+      status: String((entry && entry.status) || ""),
+      bridgeId: String((entry && entry.bridgeId) || ""),
+      updatedAt: Number((entry && entry.updatedAt) || Date.now()),
+    };
+    dispatchCardStateCache.set(key, clean);
+    const store = _dispatchCardStorage();
+    if (store) {
+      try { store.setItem(DISPATCH_CARD_STATE_PREFIX + key, JSON.stringify(clean)); } catch (_) {}
+    }
+  }
+
+  function formatDispatchConfirmedLabel(stateObj) {
+    const st = stateObj && stateObj.status;
+    const bridgeId = (stateObj && stateObj.bridgeId) ? String(stateObj.bridgeId) : "";
+    if (st === "dispatched") return bridgeId ? ("Dispatched " + bridgeId) : "Dispatched";
+    if (st === "queued") return bridgeId ? ("Queued " + bridgeId) : "Queued";
+    if (st === "dismissed") return "Dismissed";
+    return "";
+  }
+
+  function _dispatchCardProjectEntry(projects, targetProject) {
+    if (!Array.isArray(projects) || !targetProject) return null;
+    const want = String(targetProject).trim().toLowerCase();
+    for (let i = 0; i < projects.length; i++) {
+      const p = projects[i];
+      if (!p || typeof p !== "object") continue;
+      const cands = [p.slug, p.project_id, p.id, p.name];
+      for (let j = 0; j < cands.length; j++) {
+        if (cands[j] !== undefined && cands[j] !== null && String(cands[j]).trim().toLowerCase() === want) return p;
+      }
+    }
+    return null;
+  }
+
+  function _dispatchCardAlphaStatus(value) {
+    const st = String(value == null ? "" : value).trim().toLowerCase();
+    if (st === "running" || st === "idle" || st === "offline") return st;
+    return "unknown";
+  }
+
+  function normalizeDispatchDenSummary(snapshot, targetProject, targetAlpha) {
+    const snap = (snapshot && typeof snapshot === "object") ? snapshot : {};
+    const mini = (snap.mini_summary && typeof snap.mini_summary === "object") ? snap.mini_summary : {};
+    const seats = (snap.seats && typeof snap.seats === "object") ? snap.seats : {};
+    const workers = (snap.workers && typeof snap.workers === "object") ? snap.workers : {};
+    const quota = (snap.quota && typeof snap.quota === "object") ? snap.quota : {};
+
+    const maxSeats = _dispatchCardFirstNum(mini.max_total_seats, seats.max_total_seats, DISPATCH_CARD_DEFAULT_MAX_SEATS);
+    const activeTotal = _dispatchCardFirstNum(mini.active_total, seats.active_total, seats.active, 0);
+    const seatsLabel = _dispatchCardPickStr(mini.seats_label, seats.seat_label) || (activeTotal + "/" + maxSeats);
+    const activeBetas = _dispatchCardFirstNum(mini.active_betas, seats.active_betas, seats.betas, 0);
+
+    const basaltCap = _dispatchCardFirstNum(workers.basalt_slot_cap, mini.basalt_slot_cap, DISPATCH_CARD_DEFAULT_BASALT_CAP);
+    const basaltActive = _dispatchCardFirstNum(workers.active_basalt_pups, mini.active_basalt_pups, 0);
+    const basaltLabel = _dispatchCardPickStr(mini.basalt_label, workers.basalt_label) || (basaltActive + "/" + basaltCap);
+    const basaltOnline = mini.basalt_online !== false && workers.basalt_online !== false;
+
+    const projEntry = _dispatchCardProjectEntry(snap.projects, targetProject);
+    const miniAlpha = (mini.target_alpha && typeof mini.target_alpha === "object") ? mini.target_alpha : null;
+    const alphaHandleRaw = (miniAlpha && miniAlpha.handle) || (projEntry && projEntry.lead_alpha_handle) || "";
+    const alphaStatusRaw = (miniAlpha && miniAlpha.status) || (projEntry && projEntry.lead_status) || "offline";
+
+    return {
+      ok: true,
+      seatsLabel: seatsLabel,
+      maxSeats: maxSeats,
+      activeTotal: activeTotal,
+      activeBetas: activeBetas,
+      basaltLabel: basaltLabel,
+      basaltCap: basaltCap,
+      basaltActive: basaltActive,
+      basaltOnline: basaltOnline,
+      packName: _dispatchCardPickStr(mini.active_pack_name, quota.pack_name) || "",
+      usedPct: _dispatchCardFirstNumOrNull(mini.used_pct, quota.used_pct),
+      paceStatus: _dispatchCardPickStr(mini.pace_status, quota.pace_status) || "",
+      daysTo100: _dispatchCardFirstNumOrNull(mini.days_to_100pct, quota.days_to_100pct),
+      daysToReset: _dispatchCardFirstNumOrNull(mini.days_to_reset, quota.days_to_reset),
+      targetAlphaHandle: formatDispatchCardAlpha(alphaHandleRaw || targetAlpha),
+      targetAlphaStatus: _dispatchCardAlphaStatus(alphaStatusRaw),
+    };
+  }
+
+  // Degraded strip built from /api/cockpit/health + /api/config when the fleet
+  // snapshot endpoint is unavailable.
+  function normalizeDispatchDenFallback(cockpit, cfg, targetProject, targetAlpha) {
+    const ck = (cockpit && typeof cockpit === "object") ? cockpit : {};
+    const pack = (ck.pack && typeof ck.pack === "object") ? ck.pack : {};
+    const cfgObj = (cfg && typeof cfg === "object") ? cfg : {};
+    const quota = (cfgObj.quota && typeof cfgObj.quota === "object") ? cfgObj.quota : {};
+
+    const maxSeats = _dispatchCardFirstNum(
+      _dispatchCardDig(cfgObj, "fleet.max_total_seats"),
+      _dispatchCardDig(cfgObj, "fleet_policy.max_total_seats"),
+      _dispatchCardDig(cfgObj, "fleet.max_seats"),
+      _dispatchCardDig(cfgObj, "max_total_seats"),
+      DISPATCH_CARD_DEFAULT_MAX_SEATS
+    );
+    const runningCount = _dispatchCardFirstNum(pack.running_count, 0);
+    const activeAlphas = _dispatchCardFirstNum(pack.active_alphas, 0);
+    const activePups = _dispatchCardFirstNum(pack.active_pups, 0);
+
+    return {
+      ok: true,
+      seatsLabel: runningCount + "/" + maxSeats,
+      maxSeats: maxSeats,
+      activeTotal: runningCount,
+      activeBetas: _dispatchCardFirstNum(pack.active_betas, 0),
+      basaltLabel: activePups + "/" + DISPATCH_CARD_DEFAULT_BASALT_CAP,
+      basaltCap: DISPATCH_CARD_DEFAULT_BASALT_CAP,
+      basaltActive: activePups,
+      basaltOnline: true,
+      packName: _dispatchCardPickStr(quota.pack_name, _dispatchCardDig(cfgObj, "fleet.pack_name")) || "",
+      usedPct: _dispatchCardFirstNumOrNull(quota.used_pct, _dispatchCardDig(cfgObj, "fleet.used_pct")),
+      paceStatus: _dispatchCardPickStr(quota.pace_status, _dispatchCardDig(cfgObj, "fleet.pace_status")) || "",
+      daysTo100: _dispatchCardFirstNumOrNull(quota.days_to_100pct, _dispatchCardDig(cfgObj, "fleet.days_to_100pct")),
+      daysToReset: _dispatchCardFirstNumOrNull(quota.days_to_reset, _dispatchCardDig(cfgObj, "fleet.days_to_reset")),
+      targetAlphaHandle: formatDispatchCardAlpha(targetAlpha),
+      targetAlphaStatus: activeAlphas > 0 ? "running" : "idle",
+    };
+  }
+
+  function fetchDispatchDenSummary(targetProject, targetAlpha, opts) {
+    const options = opts || {};
+    const nowMs = (typeof options.nowMs === "number" && isFinite(options.nowMs)) ? options.nowMs : Date.now();
+    const force = options.force === true;
+    const fetchImpl = options.fetchImpl || ((typeof fetch === "function") ? fetch : null);
+    const proj = String(targetProject == null ? "" : targetProject).trim();
+    const cacheKey = proj ? proj.toLowerCase() : "__global__";
+    const cached = dispatchCardSnapshotCache.get(cacheKey);
+    if (!force && cached && (nowMs - cached.ts) < DISPATCH_CARD_SNAPSHOT_TTL_MS) return cached.promise;
+
+    const qs = proj ? ("?project_id=" + encodeURIComponent(proj)) : "";
+    const promise = (async function () {
+      if (!fetchImpl) return { ok: false, unavailable: true };
+      try {
+        const res = await fetchImpl("/api/fleet/snapshot" + qs, { cache: "no-store" });
+        if (res && res.ok) {
+          const data = await res.json();
+          const summary = normalizeDispatchDenSummary(data, proj, targetAlpha);
+          summary.source = "fleet";
+          return summary;
+        }
+      } catch (_) {}
+      const settled = await Promise.allSettled([
+        fetchImpl("/api/cockpit/health" + qs, { cache: "no-store" }),
+        fetchImpl("/api/config", { cache: "no-store" }),
+      ]);
+      let cockpit = null;
+      let cfg = null;
+      try {
+        if (settled[0] && settled[0].status === "fulfilled" && settled[0].value && settled[0].value.ok) {
+          cockpit = await settled[0].value.json();
+        }
+      } catch (_) { cockpit = null; }
+      try {
+        if (settled[1] && settled[1].status === "fulfilled" && settled[1].value && settled[1].value.ok) {
+          cfg = await settled[1].value.json();
+        }
+      } catch (_) { cfg = null; }
+      if (cockpit || cfg) {
+        const summary = normalizeDispatchDenFallback(cockpit, cfg, proj, targetAlpha);
+        summary.source = "fallback";
+        return summary;
+      }
+      return { ok: false, unavailable: true };
+    })();
+
+    const entry = { ts: nowMs, promise: promise, data: null };
+    dispatchCardSnapshotCache.set(cacheKey, entry);
+    promise.then(function (data) { entry.data = data; }).catch(function () {});
+    return promise;
+  }
+
+  function _dispatchCardChip(label, value) {
+    return '<span class="dispatch-card-den-chip"><span class="dispatch-card-den-k">' + esc(label) + "</span>"
+      + '<span class="dispatch-card-den-v">' + esc(value) + "</span></span>";
+  }
+
+  function renderDispatchDenStripHtml(summary) {
+    const s = (summary && typeof summary === "object") ? summary : {};
+    if (s.unavailable || s.ok === false) {
+      return '<span class="dispatch-card-den-muted">Den capacity unavailable</span>';
+    }
+    const chips = [];
+    chips.push(_dispatchCardChip("Seats", String(s.seatsLabel == null ? "—" : s.seatsLabel)));
+    const betas = _dispatchCardFirstNum(s.activeBetas, 0);
+    chips.push(_dispatchCardChip("Betas", betas + (betas === 1 ? " Beta" : " Betas")));
+    chips.push(_dispatchCardChip("Basalt GPU", s.basaltOnline === false ? "offline" : String(s.basaltLabel == null ? "—" : s.basaltLabel)));
+    if (s.usedPct !== null && s.usedPct !== undefined) {
+      const bits = [Math.round(Number(s.usedPct)) + "%"];
+      if (s.paceStatus) bits.push(String(s.paceStatus));
+      if (s.daysTo100 !== null && s.daysTo100 !== undefined && s.daysToReset !== null && s.daysToReset !== undefined) {
+        const d100 = Math.round(Number(s.daysTo100) * 10) / 10;
+        const dRst = Math.round(Number(s.daysToReset) * 10) / 10;
+        const fmtD = function (v) { return (v % 1 === 0 ? String(v) : v.toFixed(1)) + "d"; };
+        bits.push(fmtD(d100) + "/" + fmtD(dRst));
+      }
+      chips.push(_dispatchCardChip("Pack Quota", bits.join(" · ")));
+    } else if (s.paceStatus) {
+      chips.push(_dispatchCardChip("Pack Quota", String(s.paceStatus)));
+    }
+    const status = _dispatchCardAlphaStatus(s.targetAlphaStatus);
+    const dotStatus = (status === "running" || status === "idle" || status === "offline") ? status : "offline";
+    chips.push('<span class="dispatch-card-den-chip"><span class="dispatch-card-den-dot dispatch-card-den-dot-' + dotStatus + '"></span>'
+      + '<span class="dispatch-card-den-k">Target Alpha</span>'
+      + '<span class="dispatch-card-den-v">' + esc(String(s.targetAlphaHandle || "@alpha")) + " · " + esc(status) + "</span></span>");
+    return chips.join("");
+  }
+
+  function buildDispatchCardHtml(cfg) {
+    const rawCode = (cfg && cfg.rawCode !== undefined && cfg.rawCode !== null) ? String(cfg.rawCode) : "";
+    const isClosed = !cfg || cfg.isClosed !== false;
+
+    // Streaming (unclosed) fence: never throw, never offer actions.
+    if (!isClosed) {
+      return '<div class="dispatch-card dispatch-card-streaming">'
+        + '<div class="dispatch-card-stream-head"><span class="dispatch-card-pulse"></span>'
+        + '<span class="dispatch-card-stream-text">Preparing dispatch card…</span></div>'
+        + '<pre class="dispatch-card-raw"><code>' + esc(rawCode) + "</code></pre></div>";
+    }
+
+    const parsedRes = parseDispatchCardJson(rawCode);
+    if (!parsedRes.ok) {
+      return '<div class="dispatch-card dispatch-card-invalid">'
+        + '<div class="dispatch-card-invalid-head"><span class="dispatch-card-badge-invalid">Invalid dispatch card</span>'
+        + '<span class="dispatch-card-invalid-note">' + esc(parsedRes.error || "Could not parse the dispatch card JSON.") + "</span></div>"
+        + '<pre class="dispatch-card-raw"><code>' + esc(rawCode) + "</code></pre></div>";
+    }
+
+    const card = parsedRes.card;
+    const cardKey = computeDispatchCardKey(card, rawCode);
+    dispatchCardRegistry.set(cardKey, { card: card, rawCode: rawCode });
+    const existing = getDispatchCardState(cardKey);
+    const confirmedLabel = existing ? formatDispatchConfirmedLabel(existing) : "";
+    const isConfirmed = existing && (existing.status === "dispatched" || existing.status === "queued");
+    const isDismissed = existing && existing.status === "dismissed";
+
+    const sizeLabel = DISPATCH_CARD_WORK_SIZE_LABELS[card.work_size] || "Task";
+    const headRight = [];
+    if (card.bead_count !== null) {
+      headRight.push('<span class="dispatch-card-metric">' + esc(card.bead_count + (card.bead_count === 1 ? " bead" : " beads")) + "</span>");
+    }
+    if (card.est_pups !== null) {
+      headRight.push('<span class="dispatch-card-metric">' + esc(card.est_pups + (card.est_pups === 1 ? " Pup" : " Pups")) + "</span>");
+    }
+    if (confirmedLabel) headRight.push('<span class="dispatch-card-state-pill">' + esc(confirmedLabel) + "</span>");
+
+    let recHtml = "";
+    if (card.recommended_action || card.rationale) {
+      const recLabel = card.recommended_action === "queue" ? "Queue to Inbox" : (card.recommended_action === "dispatch" ? "Dispatch Now" : "");
+      recHtml = '<div class="dispatch-card-rec"><span class="dispatch-card-rec-badge">Recommended</span>';
+      if (recLabel) recHtml += '<span class="dispatch-card-rec-action">' + esc(recLabel) + "</span>";
+      if (card.rationale) recHtml += '<span class="dispatch-card-rec-text">' + esc(card.rationale) + "</span>";
+      recHtml += "</div>";
+    }
+
+    const disabledAttr = existing ? " disabled" : "";
+    const dispatchRec = card.recommended_action === "dispatch";
+    const queueRec = card.recommended_action === "queue";
+    const dispatchBtn = '<button type="button" class="dispatch-card-btn dispatch-card-btn-dispatch' + (dispatchRec ? " is-recommended" : "") + '"'
+      + ' data-dispatch-action="dispatch"' + disabledAttr + ">Dispatch Now"
+      + (dispatchRec ? '<span class="dispatch-card-btn-rec">Recommended</span>' : "") + "</button>";
+    const queueBtn = '<button type="button" class="dispatch-card-btn dispatch-card-btn-queue' + (queueRec ? " is-recommended" : "") + '"'
+      + ' data-dispatch-action="queue"' + disabledAttr + ">Queue to Inbox"
+      + (queueRec ? '<span class="dispatch-card-btn-rec">Recommended</span>' : "") + "</button>";
+    const dismissBtn = '<button type="button" class="dispatch-card-btn dispatch-card-btn-dismiss" data-dispatch-action="dismiss"'
+      + disabledAttr + ">Dismiss</button>";
+
+    // Render the strip straight away when a fresh snapshot is already cached.
+    const cacheKey = card.target_project ? card.target_project.toLowerCase() : "__global__";
+    const cached = dispatchCardSnapshotCache.get(cacheKey);
+    let denHtml = '<span class="dispatch-card-den-loading">Loading Den capacity…</span>';
+    let denHydrated = "";
+    if (cached && cached.data && (Date.now() - cached.ts) < DISPATCH_CARD_SNAPSHOT_TTL_MS) {
+      denHtml = renderDispatchDenStripHtml(cached.data);
+      denHydrated = ' data-den-hydrated="1"';
+    }
+
+    const cls = "dispatch-card" + (isConfirmed ? " is-confirmed" : "") + (isDismissed ? " is-dismissed" : "");
+    return '<div class="' + cls + '"'
+      + ' data-dispatch-card-key="' + esc(cardKey) + '"'
+      + ' data-dispatch-ready="1"'
+      + denHydrated
+      + ' data-dispatch-target-project="' + esc(card.target_project) + '"'
+      + ' data-dispatch-target-alpha="' + esc(card.target_alpha) + '"'
+      + ' data-dispatch-payload="' + esc(JSON.stringify(card.payload)) + '">'
+      + '<div class="dispatch-card-head"><span class="dispatch-card-head-left">'
+      + '<span class="dispatch-card-size">' + esc(sizeLabel) + "</span>"
+      + '<span class="dispatch-card-target"><span class="dispatch-card-target-project">' + esc(card.target_project) + "</span>"
+      + '<span class="dispatch-card-target-sep">·</span>'
+      + '<span class="dispatch-card-target-alpha">' + esc(card.target_alpha) + "</span></span>"
+      + '</span><span class="dispatch-card-head-right">' + headRight.join("") + "</span></div>"
+      + '<div class="dispatch-card-body">'
+      + '<div class="dispatch-card-prompt">' + esc(getDispatchCardPromptText(card.work_size, card.target_alpha)) + "</div>"
+      + '<div class="dispatch-card-title">' + esc(card.title) + "</div>"
+      + (card.summary ? '<div class="dispatch-card-summary">' + esc(card.summary) + "</div>" : "")
+      + recHtml
+      + '<div class="dispatch-card-den-strip" data-dispatch-den-strip="1">' + denHtml + "</div>"
+      + '<div class="dispatch-card-actions">' + dispatchBtn + queueBtn + dismissBtn + "</div>"
+      + '<div class="dispatch-card-status" role="status">' + esc(confirmedLabel) + "</div>"
+      + '<div class="dispatch-card-error" role="alert"></div>'
+      + "</div></div>";
+  }
+
+  function applyDispatchCardConfirmedDom(cardEl, stateObj) {
+    if (!cardEl || !cardEl.classList) return;
+    const status = stateObj && stateObj.status;
+    const label = formatDispatchConfirmedLabel(stateObj);
+    cardEl.classList.toggle("is-confirmed", status === "dispatched" || status === "queued");
+    cardEl.classList.toggle("is-dismissed", status === "dismissed");
+    cardEl.removeAttribute("data-dispatch-inflight");
+    const btns = cardEl.querySelectorAll(".dispatch-card-btn");
+    for (let i = 0; i < btns.length; i++) btns[i].disabled = true;
+    const statusEl = cardEl.querySelector(".dispatch-card-status");
+    if (statusEl) statusEl.textContent = label;
+    const errorEl = cardEl.querySelector(".dispatch-card-error");
+    if (errorEl) errorEl.textContent = "";
+    const headRight = cardEl.querySelector(".dispatch-card-head-right");
+    if (!headRight || !label) return;
+    const pill = headRight.querySelector(".dispatch-card-state-pill");
+    if (pill) {
+      pill.textContent = label;
+    } else if (typeof document !== "undefined" && document.createElement) {
+      const fresh = document.createElement("span");
+      fresh.className = "dispatch-card-state-pill";
+      fresh.textContent = label;
+      headRight.appendChild(fresh);
+    }
+  }
+
+  async function handleDispatchCardAction(cardEl, action, opts) {
+    const options = opts || {};
+    if (!cardEl || !cardEl.getAttribute) return { ok: false, skipped: true };
+    const cardKey = cardEl.getAttribute("data-dispatch-card-key") || "";
+    if (!cardKey) return { ok: false, skipped: true };
+    const current = getDispatchCardState(cardKey);
+    if (
+      dispatchCardInFlight.has(cardKey)
+      || cardEl.getAttribute("data-dispatch-inflight") === "1"
+      || (current && (current.status === "dispatched" || current.status === "queued" || current.status === "dismissed"))
+    ) {
+      return { ok: false, skipped: true };
+    }
+
+    if (action === "dismiss") {
+      const st = { status: "dismissed", bridgeId: "", updatedAt: Date.now() };
+      setDispatchCardState(cardKey, st);
+      applyDispatchCardConfirmedDom(cardEl, st);
+      if (typeof document !== "undefined" && document.querySelectorAll) {
+        try {
+          const twins = document.querySelectorAll("[data-dispatch-card-key]");
+          for (let i = 0; i < twins.length; i++) {
+            if (twins[i] !== cardEl && twins[i].getAttribute("data-dispatch-card-key") === cardKey) {
+              applyDispatchCardConfirmedDom(twins[i], st);
+            }
+          }
+        } catch (_) {}
+      }
+      return { ok: true, status: "dismissed" };
+    }
+    if (action !== "dispatch" && action !== "queue") return { ok: false, skipped: true };
+
+    const targetProject = cardEl.getAttribute("data-dispatch-target-project") || "";
+    if (!targetProject) return { ok: false, error: "Missing target project" };
+
+    // Strict synchronous double-click guard: claim before any await.
+    dispatchCardInFlight.add(cardKey);
+    cardEl.setAttribute("data-dispatch-inflight", "1");
+    const btns = cardEl.querySelectorAll(".dispatch-card-btn");
+    for (let i = 0; i < btns.length; i++) btns[i].disabled = true;
+    const statusEl = cardEl.querySelector(".dispatch-card-status");
+    const errorEl = cardEl.querySelector(".dispatch-card-error");
+    if (statusEl) statusEl.textContent = action === "dispatch" ? "Dispatching…" : "Queueing…";
+    if (errorEl) errorEl.textContent = "";
+
+    const fetchImpl = options.fetchImpl || ((typeof fetch === "function") ? fetch : null);
+    try {
+      if (!fetchImpl) throw new Error("fetch is unavailable");
+      const reg = dispatchCardRegistry.get(cardKey);
+      let payload = (reg && reg.card) ? reg.card.payload : null;
+      if (!payload) {
+        const attr = cardEl.getAttribute("data-dispatch-payload");
+        if (attr) {
+          try { payload = JSON.parse(attr); } catch (_) { payload = null; }
+        }
+      }
+      const bodyObj = (payload && typeof payload === "object" && !Array.isArray(payload)) ? Object.assign({}, payload) : {};
+      const cardTitle = (reg && reg.card && reg.card.title) || "";
+      const cardSummary = (reg && reg.card && reg.card.summary) || "";
+      if (!bodyObj.subject) bodyObj.subject = cardTitle;
+      if (!bodyObj.body) bodyObj.body = cardSummary || cardTitle;
+      try {
+        if (typeof state !== "undefined" && state && state.activeId && !bodyObj.from_thread_id) {
+          bodyObj.from_thread_id = state.activeId;
+        }
+      } catch (_) {}
+
+      const url = "/api/projects/" + encodeURIComponent(targetProject)
+        + (action === "dispatch" ? "/bridge/dispatch" : "/bridge/inbox");
+      const res = await fetchImpl(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(bodyObj),
+      });
+      if (res && res.ok) {
+        let data = null;
+        try { data = await res.json(); } catch (_) { data = null; }
+        const bridgeId = (data && data.bridge && data.bridge.id) || (data && (data.id || data.bridge_id)) || "";
+        const st = {
+          status: action === "dispatch" ? "dispatched" : "queued",
+          bridgeId: String(bridgeId || ""),
+          updatedAt: Date.now(),
+        };
+        setDispatchCardState(cardKey, st);
+        applyDispatchCardConfirmedDom(cardEl, st);
+        if (typeof document !== "undefined" && document.querySelectorAll) {
+          try {
+            const twins = document.querySelectorAll("[data-dispatch-card-key]");
+            for (let i = 0; i < twins.length; i++) {
+              if (twins[i] !== cardEl && twins[i].getAttribute("data-dispatch-card-key") === cardKey) {
+                applyDispatchCardConfirmedDom(twins[i], st);
+              }
+            }
+          } catch (_) {}
+        }
+        return { ok: true, status: st.status, bridgeId: st.bridgeId };
+      }
+      let errMsg = "";
+      if (res && !res.ok) {
+        let data = null;
+        try { data = await res.json(); } catch (_) { data = null; }
+        errMsg = (data && data.error) || ("HTTP " + (res.status || 0));
+      } else {
+        errMsg = "Request failed";
+      }
+      throw new Error(errMsg);
+    } catch (err) {
+      const errMsg = (err && err.message) ? err.message : "Request failed";
+      cardEl.removeAttribute("data-dispatch-inflight");
+      const retryBtns = cardEl.querySelectorAll(".dispatch-card-btn");
+      for (let i = 0; i < retryBtns.length; i++) retryBtns[i].disabled = false;
+      if (statusEl) statusEl.textContent = "";
+      if (errorEl) errorEl.textContent = errMsg;
+      return { ok: false, error: errMsg };
+    } finally {
+      dispatchCardInFlight.delete(cardKey);
+    }
+  }
+
+  function hydrateDispatchActionCards(rootEl) {
+    if (typeof document === "undefined") return;
+    const root = (rootEl && rootEl.querySelectorAll) ? rootEl : document;
+    let cards;
+    try {
+      cards = root.querySelectorAll('.dispatch-card[data-dispatch-ready="1"]:not([data-den-hydrated="1"])');
+    } catch (_) {
+      return;
+    }
+    for (let i = 0; i < cards.length; i++) {
+      const card = cards[i];
+      if (card.classList && card.classList.contains("is-dismissed")) continue;
+      card.setAttribute("data-den-hydrated", "1");
+      const strip = card.querySelector(".dispatch-card-den-strip");
+      if (!strip) continue;
+      const targetProject = card.getAttribute("data-dispatch-target-project") || "";
+      const targetAlpha = card.getAttribute("data-dispatch-target-alpha") || "";
+      fetchDispatchDenSummary(targetProject, targetAlpha).then(function (summary) {
+        strip.innerHTML = renderDispatchDenStripHtml(summary);
+      }).catch(function () {
+        strip.innerHTML = renderDispatchDenStripHtml({ unavailable: true });
+      });
+    }
+  }
+  // --- End Interactive Dispatch/Queue Action Cards helpers (wp-p64) ---
+
   function renderMarkdown(text) {
     const srcLines = toText(text).replace(/\r\n/g, "\n").split("\n");
     const blocks = [];
@@ -12187,6 +13262,15 @@ button.bead-dep-chip:hover { color: var(--text); border-color: var(--border-stro
       const rawCode = fenceBuf.join("\n");
       const lineCount = rawCode ? rawCode.split("\n").length : 0;
       const dotColor = langAccentColor(normLang);
+      if (isDispatchCardFenceLang(fenceLang)) {
+        blocks.push(buildDispatchCardHtml({
+          rawCode: rawCode,
+          occIdx: idx,
+          isClosed: isClosed,
+        }));
+        docLines.push(String.fromCharCode(0) + "B" + idx + String.fromCharCode(0));
+        return;
+      }
       if (isHtmlReportFenceLang(fenceLang)) {
         blocks.push(buildHtmlReportCardHtml({
           normLang: normLang,
@@ -12310,6 +13394,44 @@ button.bead-dep-chip:hover { color: var(--text); border-color: var(--border-stro
         }
       } catch (_) {}
     }
+  }
+
+  // --- Browser wiring for Interactive Dispatch/Queue Action Cards (wp-p64) ---
+  if (typeof window !== "undefined" && typeof document !== "undefined") {
+    document.addEventListener("click", function (ev) {
+      const t = ev.target;
+      if (!t || !t.closest) return;
+      const btn = t.closest("[data-dispatch-action]");
+      if (!btn || btn.disabled) return;
+      const card = btn.closest(".dispatch-card");
+      if (!card) return;
+      const action = btn.getAttribute("data-dispatch-action");
+      if (action !== "dispatch" && action !== "queue" && action !== "dismiss") return;
+      ev.preventDefault();
+      handleDispatchCardAction(card, action);
+    });
+
+    const dispatchCardObserverRoot = el.threadInner || document.body;
+    if (dispatchCardObserverRoot && typeof MutationObserver !== "undefined") {
+      try {
+        const dispatchObs = new MutationObserver(function (records) {
+          for (let i = 0; i < records.length; i++) {
+            const added = records[i].addedNodes;
+            for (let j = 0; j < added.length; j++) {
+              const node = added[j];
+              if (!node || node.nodeType !== 1) continue;
+              if (node.classList && node.classList.contains("dispatch-card")) {
+                hydrateDispatchActionCards(node.parentNode || document);
+              } else if (node.querySelector && node.querySelector(".dispatch-card")) {
+                hydrateDispatchActionCards(node);
+              }
+            }
+          }
+        });
+        dispatchObs.observe(dispatchCardObserverRoot, { childList: true, subtree: true });
+      } catch (_) {}
+    }
+    hydrateDispatchActionCards(document);
   }
 
   function updateHearth() {
