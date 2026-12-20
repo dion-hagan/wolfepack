@@ -2787,6 +2787,25 @@ def _active_provider_run_ids_for_janitor():
         return set(_ACTIVE_PROVIDER_RUNS)
 
 
+_JANITOR_SESSIONS_CACHE_MAX_AGE_SECONDS = 30.0
+
+
+def _list_sessions_for_janitor(max_age_s=None):
+    """Janitor adapter: reuse a fresh _SESSIONS_CACHE snapshot when valid, avoiding cold rescans."""
+    ttl = _JANITOR_SESSIONS_CACHE_MAX_AGE_SECONDS if max_age_s is None else float(max_age_s)
+    ttl = max(float(_SESSIONS_CACHE_TTL_SECONDS), float(ttl or 0.0))
+    if ttl > 0:
+        with _SESSIONS_CACHE_LOCK:
+            cached = _SESSIONS_CACHE["data"]
+            if (
+                cached is not None
+                and _SESSIONS_CACHE["key"] == _sessions_cache_key()
+                and (time.monotonic() - _SESSIONS_CACHE["ts"]) < ttl
+            ):
+                return copy.deepcopy(cached)
+    return _list_sessions()
+
+
 def _get_janitor_service():
     """Lazily build the shared JanitorService, recreating it when the paths change."""
     global _JANITOR_SERVICE
@@ -2802,7 +2821,7 @@ def _get_janitor_service():
                 config_path=cfg_target,
                 audit_path=audit_target,
                 adapters={
-                    "list_sessions": _list_sessions,
+                    "list_sessions": _list_sessions_for_janitor,
                     "read_config": _read_wolfeden_config,
                     "write_config": _write_wolfeden_config,
                     "gc_archived_ids": _gc_archived_ids,

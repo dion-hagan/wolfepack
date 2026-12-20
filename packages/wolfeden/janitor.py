@@ -87,6 +87,8 @@ DEFAULT_JANITOR_CONFIG: dict[str, Any] = {
     "min_artifact_age_hours": 24.0,
     "min_worktree_age_hours": 24.0,
     "max_items_per_tick": 50,
+    "max_worktrees_per_tick": 50,
+    "phase_budget_s": 10.0,
     "prune_merged_worktrees": False,
 }
 
@@ -101,6 +103,10 @@ _MAX_HOURS = 8760.0
 _MAX_BEAD_DAYS = 3650.0
 _MIN_ITEMS = 1
 _MAX_ITEMS = 500
+_MIN_WORKTREES = 1
+_MAX_WORKTREES = 1000
+_MIN_PHASE_BUDGET_S = 0.1
+_MAX_PHASE_BUDGET_S = 120.0
 
 _CRON_FIELD_RE = re.compile(r"^(\*|\d+)(-\d+)?(/\d+)?$")
 
@@ -197,6 +203,14 @@ def validate_config_patch(patch: Any) -> dict[str, Any]:
         out["max_items_per_tick"] = _validate_int_range(
             patch["max_items_per_tick"], "max_items_per_tick", _MIN_ITEMS, _MAX_ITEMS
         )
+    if "max_worktrees_per_tick" in patch:
+        out["max_worktrees_per_tick"] = _validate_int_range(
+            patch["max_worktrees_per_tick"], "max_worktrees_per_tick", _MIN_WORKTREES, _MAX_WORKTREES
+        )
+    if "phase_budget_s" in patch:
+        out["phase_budget_s"] = _validate_float_range(
+            patch["phase_budget_s"], "phase_budget_s", _MIN_PHASE_BUDGET_S, _MAX_PHASE_BUDGET_S
+        )
     return out
 
 
@@ -233,6 +247,20 @@ def normalize_config(raw: Any) -> dict[str, Any]:
         if "max_items_per_tick" in raw:
             cfg["max_items_per_tick"] = _validate_int_range(
                 raw["max_items_per_tick"], "max_items_per_tick", _MIN_ITEMS, _MAX_ITEMS
+            )
+    except ValueError:
+        pass
+    try:
+        if "max_worktrees_per_tick" in raw:
+            cfg["max_worktrees_per_tick"] = _validate_int_range(
+                raw["max_worktrees_per_tick"], "max_worktrees_per_tick", _MIN_WORKTREES, _MAX_WORKTREES
+            )
+    except ValueError:
+        pass
+    try:
+        if "phase_budget_s" in raw:
+            cfg["phase_budget_s"] = _validate_float_range(
+                raw["phase_budget_s"], "phase_budget_s", _MIN_PHASE_BUDGET_S, _MAX_PHASE_BUDGET_S
             )
     except ValueError:
         pass
@@ -456,6 +484,78 @@ def _role_is_pup_or_reviewer(role: str) -> bool:
     return ("pup" in role) or ("reviewer" in role)
 
 
+# Titles of persistent named Beta leads follow "<Name> <U+00B7 middle dot> <Role>".
+_NAMED_BETA_TITLE_RE = re.compile(
+    r"^[A-Z][A-Za-z0-9_-]{1,24}\s*" + re.escape(chr(0x00B7)) + r"\s*[A-Z]"
+)
+
+
+def _is_superseded_rotated(sess: dict) -> bool:
+    """True when this thread was rotated into a newer shift (``rotated_to`` set)."""
+    return bool(str(sess.get("rotated_to") or "").strip())
+
+
+def _is_named_beta(sess: dict) -> bool:
+    """True for persistent named Beta leads (explicit flag or "Name · Role" title)."""
+    if sess.get("is_named_beta") or sess.get("named") or sess.get("persistent"):
+        return True
+    for key in ("custom_title", "display_title", "title", "label"):
+        text = str(sess.get(key) or "")
+        if text and _NAMED_BETA_TITLE_RE.match(text):
+            return True
+    return False
+
+
+def _cwd_is_worktree_path(raw: Any, project_root_cwds: set[str] | None = None) -> bool:
+    """True when ``raw`` looks like a git worktree path rather than a project root.
+
+    A cwd that is a known project root is never a worktree, whatever its shape.
+    """
+    text = str(raw or "").strip()
+    if not text:
+        return False
+    if project_root_cwds and _norm_cwd_key(text) in project_root_cwds:
+        return False
+    try:
+        parts = list(pathlib.Path(text).parts)
+    except (TypeError, ValueError):
+        parts = text.replace("\\", "/").split("/")
+    for part in parts:
+        low = part.lower()
+        if low in ("worktrees", ".worktrees", "wt"):
+            return True
+        if low.endswith("-wt") or low.endswith("_wt"):
+            return True
+    return False
+
+
+def _is_adhoc_worktree_beta(sess: dict, project_root_cwds: set[str] | None = None) -> bool:
+    """True for ad-hoc (non-named) Beta sessions tied to a worktree cwd.
+
+    Live unrotated named Betas are never ad-hoc: they stay idle for ``/clear``
+    reuse instead of being archived.
+    """
+    if _session_role(sess) != "beta":
+        return False
+    if bool(sess.get("ad_hoc")) or bool(sess.get("ephemeral")):
+        return True
+    if _is_named_beta(sess):
+        return False
+    if str(sess.get("worktree") or sess.get("worktree_path") or "").strip():
+        return True
+    cwd = sess.get("cwd") or sess.get("root_cwd")
+    if cwd and _cwd_is_worktree_path(cwd, project_root_cwds):
+        return True
+    if (
+        str(sess.get("parent_id") or "").strip()
+        and cwd
+        and project_root_cwds is not None
+        and _norm_cwd_key(cwd) not in project_root_cwds
+    ):
+        return True
+    return False
+
+
 def _session_id_forms(sess: dict) -> list[str]:
     """Every identifier form a session can be addressed by."""
     forms: list[str] = []
@@ -490,6 +590,7 @@ def _session_last_activity(sess: dict) -> float | None:
         "updated_at",
         "finished_at",
         "ended_at",
+        "rotated_at",
         "created_at",
     ):
         val = _parse_ts_epoch(sess.get(key))
@@ -684,6 +785,13 @@ class _Tick:
         self.actions: list[dict[str, Any]] = []
         self.skipped: list[dict[str, Any]] = []
         self.worktrees_report: list[dict[str, Any]] = []
+        self.worktrees_stats: dict[str, Any] = {
+            "total_worktrees": 0,
+            "inspected_count": 0,
+            "skipped_fast_count": 0,
+            "truncated": False,
+            "truncated_reason": None,
+        }
 
 
 class JanitorService:
@@ -992,7 +1100,11 @@ class JanitorService:
                 continue
             status = str(sess.get("status") or "").strip().lower()
             role = _session_role(sess)
-            is_lead = role in ("alpha", "lead", "manager", "main") or bool(sess.get("is_lead"))
+            is_superseded = _is_superseded_rotated(sess)
+            is_lead = (
+                (role in ("alpha", "lead", "manager", "main") or bool(sess.get("is_lead")))
+                and not is_superseded
+            )
             has_pending_approval = int(sess.get("pending_approval_count") or 0) > 0
             is_active = status in ACTIVE_THREAD_STATUSES or has_pending_approval or any(f in provider_runs for f in forms)
             if not is_active:
@@ -1010,6 +1122,11 @@ class JanitorService:
             if is_active or is_lead:
                 reason = "lead_alpha" if is_lead and not is_active else "active_thread"
                 safety.protect_session(sess, reason, active=True)
+            elif is_superseded:
+                # A superseded old Alpha shift (rotated_to set) is no longer a
+                # Lead Alpha seat: it becomes archiveable in phase 1b. Active
+                # Lead Alpha seats and the Den Lead stay protected above.
+                pass
             if cwd and unread_roots and is_lead:
                 key = _norm_cwd_key(cwd)
                 if key and key in unread_roots:
@@ -1181,12 +1298,17 @@ class JanitorService:
             finished = time.time()
             elapsed_ms = round((finished - started) * 1000.0, 1)
             finished_iso = _utc_now_iso(finished)
+            wt_scan = dict(tick.worktrees_stats)
             summary: dict[str, Any] = {
                 "actions": len(tick.actions),
                 "skipped": len(tick.skipped),
                 "worktrees_reported": len(tick.worktrees_report),
+                "worktrees_inspected": wt_scan["inspected_count"],
+                "worktrees_total": wt_scan["total_worktrees"],
+                "worktrees_truncated": wt_scan["truncated"],
+                "worktrees_scan": wt_scan,
                 "budget_used": tick.budget.used,
-                "truncated": tick.budget.truncated,
+                "truncated": bool(tick.budget.truncated or wt_scan["truncated"]),
                 "dry_run": effective_dry_run,
                 "phase_errors": phase_errors,
             }
@@ -1230,6 +1352,7 @@ class JanitorService:
                 "actions": tick.actions,
                 "skipped": tick.skipped,
                 "worktrees_report": tick.worktrees_report,
+                "worktrees_scan": wt_scan,
                 "budget": tick.budget.to_dict(),
                 "audit_logged": True,
             }
@@ -1322,13 +1445,19 @@ class JanitorService:
                         tick.actions.append({"phase": "threads", "action": "reconciled_zombie_harness", "thread_id": sid, "run_id": run_id, "status": reconciled_status})
                     reconciled_ids.add(sid)
 
-        # -- 1b. Archive stale terminal pup/reviewer threads. --
+        # -- 1b. Archive stale terminal pup/reviewer, rotated, and ad-hoc worktree beta threads. --
         set_archived_fn = self._adapter("set_threads_archived")
         existing_archived_set = {
             str(x).strip()
             for x in (conf.get("archived_ids") if isinstance(conf.get("archived_ids"), list) else ())
             if str(x or "").strip()
         }
+        project_root_cwds: set[str] = set()
+        for _pid, prec in _extract_projects(self._safe_call(self._adapter("load_projects_state"), {})):
+            pcwd = prec.get("root_cwd") or prec.get("cwd")
+            pkey = _norm_cwd_key(pcwd)
+            if pkey:
+                project_root_cwds.add(pkey)
         newly_archived: set[str] = set()
         fallback_new_ids: set[str] = set()
         for sess in sessions:
@@ -1338,7 +1467,9 @@ class JanitorService:
                 continue
             role = _session_role(sess)
             is_pup_reviewer = _role_is_pup_or_reviewer(role)
-            if not (is_pup_reviewer or sid in reconciled_ids):
+            is_superseded = _is_superseded_rotated(sess)
+            is_adhoc_beta = _is_adhoc_worktree_beta(sess, project_root_cwds)
+            if not (is_pup_reviewer or is_superseded or is_adhoc_beta or sid in reconciled_ids):
                 continue
             status = str(sess.get("status") or "").strip().lower()
             if status not in TERMINAL_THREAD_STATUSES and sid not in reconciled_ids:
@@ -1361,8 +1492,23 @@ class JanitorService:
             if not budget.try_consume():
                 tick.skipped.append({"phase": "threads", "thread_id": sid, "reason": "budget_exhausted"})
                 continue
+            if sid in reconciled_ids:
+                archive_reason = "reconciled_zombie"
+            elif is_superseded:
+                archive_reason = "superseded_rotated"
+            elif is_adhoc_beta:
+                archive_reason = "adhoc_worktree_beta"
+            else:
+                archive_reason = "stale_pup_reviewer"
             if dry_run:
-                tick.actions.append({"phase": "threads", "action": "would_archive_thread", "thread_id": sid, "role": role or None, "ids": forms})
+                tick.actions.append({
+                    "phase": "threads",
+                    "action": "would_archive_thread",
+                    "thread_id": sid,
+                    "role": role or None,
+                    "ids": forms,
+                    "archive_reason": archive_reason,
+                })
                 newly_archived.update(forms)
                 continue
             if set_archived_fn is not None:
@@ -1371,10 +1517,25 @@ class JanitorService:
                 except Exception as exc:
                     tick.skipped.append({"phase": "threads", "thread_id": sid, "reason": "set_archived_failed", "error": str(exc)[:200]})
                     continue
-                tick.actions.append({"phase": "threads", "action": "archived_thread", "thread_id": sid, "role": role or None, "ids": forms})
+                tick.actions.append({
+                    "phase": "threads",
+                    "action": "archived_thread",
+                    "thread_id": sid,
+                    "role": role or None,
+                    "ids": forms,
+                    "archive_reason": archive_reason,
+                })
             else:
                 fallback_new_ids.update(forms)
-                tick.actions.append({"phase": "threads", "action": "archived_thread", "thread_id": sid, "role": role or None, "ids": forms, "via": "write_config"})
+                tick.actions.append({
+                    "phase": "threads",
+                    "action": "archived_thread",
+                    "thread_id": sid,
+                    "role": role or None,
+                    "ids": forms,
+                    "archive_reason": archive_reason,
+                    "via": "write_config",
+                })
             newly_archived.update(forms)
 
         # -- 1b'. Consolidated archived_ids write when no set_threads_archived hook. --
@@ -1825,6 +1986,16 @@ class JanitorService:
         budget = tick.budget
         safety = tick.safety
         min_age_s = float(cfg["min_worktree_age_hours"]) * 3600.0
+        max_wt = int(cfg.get("max_worktrees_per_tick", DEFAULT_JANITOR_CONFIG["max_worktrees_per_tick"]))
+        budget_s = float(cfg.get("phase_budget_s", DEFAULT_JANITOR_CONFIG["phase_budget_s"]))
+        phase_start = time.monotonic()
+
+        total_worktrees = 0
+        inspected_count = 0
+        skipped_fast_count = 0
+        truncated = False
+        truncated_reason: str | None = None
+
         roots: dict[str, pathlib.Path] = {}
         for pid, rec in _extract_projects(self._safe_call(self._adapter("load_projects_state"), {})):
             cwd = rec.get("root_cwd") or rec.get("cwd")
@@ -1837,6 +2008,7 @@ class JanitorService:
             key = _norm_cwd_key(path)
             if key:
                 roots.setdefault(key, path)
+
         for root_key, root in roots.items():
             try:
                 if not root.is_dir():
@@ -1847,6 +2019,7 @@ class JanitorService:
             if listing is None or getattr(listing, "returncode", 1) != 0:
                 continue
             entries = _parse_worktree_porcelain(getattr(listing, "stdout", "") or "")
+            candidates: list[tuple[pathlib.Path, dict[str, Any], str, Any, dict[str, Any]]] = []
             for index, entry in enumerate(entries):
                 wt_raw = entry.get("path") or ""
                 if not wt_raw:
@@ -1864,10 +2037,60 @@ class JanitorService:
                     continue
                 head = entry.get("head")
                 report = {"path": str(wt_path), "branch": branch or None}
+                candidates.append((wt_path, entry, branch, head, report))
 
+            total_worktrees += len(candidates)
+            if truncated or not candidates:
+                continue
+
+            repo_merge_initialized = False
+            repo_main_refs: tuple[str, ...] = _MAIN_REFS
+            repo_merged_branches: set[str] | None = None
+            repo_branch_ts: dict[str, float] = {}
+
+            for wt_path, entry, branch, head, report in candidates:
                 def skip(reason: str, **extra: Any) -> None:
                     tick.skipped.append({"phase": "worktrees", "reason": reason, **report, **extra})
 
+                # Zero-subprocess fast-paths: skip prunable/locked/missing/bound/headless worktrees.
+                if entry.get("prunable"):
+                    skip("worktree_prunable")
+                    skipped_fast_count += 1
+                    continue
+                if entry.get("locked"):
+                    skip("worktree_locked")
+                    skipped_fast_count += 1
+                    continue
+                try:
+                    wt_exists = wt_path.is_dir()
+                except OSError:
+                    wt_exists = False
+                if not wt_exists:
+                    skip("worktree_missing")
+                    skipped_fast_count += 1
+                    continue
+                if _norm_cwd_key(wt_path) in safety.bound_cwds:
+                    skip("worktree_bound_to_session")
+                    skipped_fast_count += 1
+                    continue
+                if not head:
+                    skip("unknown_head")
+                    skipped_fast_count += 1
+                    continue
+
+                # Bound per-tick inspection count and wall-clock time before spawning git.
+                if inspected_count >= max_wt:
+                    truncated = True
+                    truncated_reason = "max_worktrees_per_tick"
+                    skip("worktree_inspection_cap")
+                    break
+                if budget_s > 0 and (time.monotonic() - phase_start) >= budget_s:
+                    truncated = True
+                    truncated_reason = "phase_budget_s"
+                    skip("worktree_phase_budget_exceeded")
+                    break
+
+                inspected_count += 1
                 cp = self._git(["status", "--porcelain"], wt_path)
                 if cp is None or getattr(cp, "returncode", 1) != 0:
                     skip("dirty_check_failed")
@@ -1875,28 +2098,81 @@ class JanitorService:
                 if (getattr(cp, "stdout", "") or "").strip():
                     skip("worktree_dirty")
                     continue
-                if _norm_cwd_key(wt_path) in safety.bound_cwds:
-                    skip("worktree_bound_to_session")
-                    continue
-                if not head:
-                    skip("unknown_head")
-                    continue
-                merged = False
-                for ref in _MAIN_REFS:
-                    check = self._git(["merge-base", "--is-ancestor", str(head), ref], wt_path)
-                    if check is not None and getattr(check, "returncode", 1) == 0:
-                        merged = True
-                        break
+
+                if not repo_merge_initialized:
+                    repo_merge_initialized = True
+                    refs_cp = self._git(
+                        [
+                            "for-each-ref",
+                            "--format=%(refname:short)",
+                            "refs/heads/main",
+                            "refs/heads/master",
+                            "refs/remotes/origin/main",
+                            "refs/remotes/origin/master",
+                        ],
+                        root,
+                    )
+                    if refs_cp is not None and getattr(refs_cp, "returncode", 1) == 0:
+                        found_refs = tuple(
+                            r.strip()
+                            for r in (getattr(refs_cp, "stdout", "") or "").splitlines()
+                            if r.strip()
+                        )
+                        if found_refs:
+                            repo_main_refs = found_refs
+                            merged_set: set[str] = set()
+                            any_merged_ok = False
+                            for ref in repo_main_refs:
+                                br_cp = self._git(
+                                    ["branch", "--merged", ref, "--format=%(refname:short)"],
+                                    root,
+                                )
+                                if br_cp is not None and getattr(br_cp, "returncode", 1) == 0:
+                                    any_merged_ok = True
+                                    for line in (getattr(br_cp, "stdout", "") or "").splitlines():
+                                        bname = line.strip()
+                                        if bname:
+                                            merged_set.add(bname)
+                            if any_merged_ok:
+                                repo_merged_branches = merged_set
+                        ts_cp = self._git(
+                            ["for-each-ref", "--format=%(refname:short)\t%(committerdate:unix)", "refs/heads/"],
+                            root,
+                        )
+                        if ts_cp is not None and getattr(ts_cp, "returncode", 1) == 0:
+                            for line in (getattr(ts_cp, "stdout", "") or "").splitlines():
+                                if "\t" not in line:
+                                    continue
+                                bname, raw_ts = line.split("\t", 1)
+                                bname = bname.strip()
+                                try:
+                                    val_ts = float(raw_ts.strip())
+                                except ValueError:
+                                    continue
+                                if bname and _is_finite(val_ts):
+                                    repo_branch_ts[bname] = val_ts
+
+                if repo_merged_branches is not None and branch:
+                    merged = branch in repo_merged_branches
+                else:
+                    merged = False
+                    for ref in repo_main_refs:
+                        check = self._git(["merge-base", "--is-ancestor", str(head), ref], wt_path)
+                        if check is not None and getattr(check, "returncode", 1) == 0:
+                            merged = True
+                            break
                 if not merged:
                     skip("worktree_unmerged")
                     continue
-                commit_ts: float | None = None
-                log = self._git(["log", "-1", "--format=%ct", str(head)], wt_path)
-                if log is not None and getattr(log, "returncode", 1) == 0:
-                    try:
-                        commit_ts = float((getattr(log, "stdout", "") or "").strip())
-                    except ValueError:
-                        commit_ts = None
+
+                commit_ts: float | None = repo_branch_ts.get(branch) if branch else None
+                if commit_ts is None:
+                    log = self._git(["log", "-1", "--format=%ct", str(head)], wt_path)
+                    if log is not None and getattr(log, "returncode", 1) == 0:
+                        try:
+                            commit_ts = float((getattr(log, "stdout", "") or "").strip())
+                        except ValueError:
+                            commit_ts = None
                 dir_ts: float | None = None
                 try:
                     dir_ts = wt_path.stat().st_mtime
@@ -1929,6 +2205,14 @@ class JanitorService:
                         err = (getattr(removed, "stderr", "") or "").strip()[:200]
                     tick.actions.append({"phase": "worktrees", "action": "worktree_remove_failed", "error": err or "git_runner_failed", **report})
 
+        tick.worktrees_stats = {
+            "total_worktrees": total_worktrees,
+            "inspected_count": inspected_count,
+            "skipped_fast_count": skipped_fast_count,
+            "truncated": truncated,
+            "truncated_reason": truncated_reason,
+        }
+
 
 # Module-level helpers used by the worktrees phase (defined after the class so
 # the class body stays readable; resolved at call time).
@@ -1956,6 +2240,8 @@ def _parse_worktree_porcelain(output: str) -> list[dict[str, Any]]:
                 "branch": None,
                 "detached": False,
                 "bare": False,
+                "prunable": False,
+                "locked": False,
             }
         elif current is None:
             continue
@@ -1968,6 +2254,10 @@ def _parse_worktree_porcelain(output: str) -> list[dict[str, Any]]:
             current["detached"] = True
         elif line.startswith("bare"):
             current["bare"] = True
+        elif line == "prunable" or line.startswith("prunable "):
+            current["prunable"] = True
+        elif line == "locked" or line.startswith("locked "):
+            current["locked"] = True
     if current is not None:
         entries.append(current)
     return entries

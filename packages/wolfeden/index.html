@@ -8083,6 +8083,46 @@ table.pack-analytics-table th.pack-sortable-th.sort-active { color: var(--text);
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
   font-size: 11.5px; padding: 5px 8px; border-radius: 6px; background: var(--bg); border: 1px solid var(--border);
 }
+.sched-section { margin-bottom: 18px; display: flex; flex-direction: column; gap: 10px; }
+.sched-section-head { display: flex; flex-direction: column; gap: 2px; padding-bottom: 4px; border-bottom: 1px solid var(--border); }
+.sched-section-title { margin: 0; font-size: 13px; font-weight: 700; letter-spacing: .02em; text-transform: uppercase; color: var(--text); }
+.sched-section-sub { margin: 0; font-size: 12px; color: var(--muted); line-height: 1.45; }
+.janitor-subsection { display: flex; flex-direction: column; gap: 8px; padding-top: 10px; border-top: 1px solid var(--border); }
+.janitor-subsection:first-of-type { padding-top: 4px; border-top: none; }
+.janitor-subhead { font-size: 11px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); }
+.janitor-cron-hint { font-size: 11px; color: var(--claude); font-weight: 500; margin-top: 2px; min-height: 15px; }
+.janitor-btn-primary {
+  background: linear-gradient(180deg, #86d7a5, #58b37c);
+  color: #0e1a13; border: none; border-radius: 9px; font-weight: 700; cursor: pointer; flex-shrink: 0;
+}
+.janitor-btn-primary:hover:not(:disabled) { filter: brightness(1.08); }
+.janitor-btn-primary:disabled { opacity: 0.45; cursor: not-allowed; }
+.janitor-btn-caution {
+  color: #f0b35b; border-color: rgba(240, 179, 91, .55); background: rgba(240, 179, 91, .12);
+}
+.janitor-btn-caution:hover { color: #f0b35b; border-color: rgba(240, 179, 91, .7); background: rgba(240, 179, 91, .2); }
+.sched-janitor-crosslink {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  padding: 10px 14px; border-radius: 10px; border: 1px dashed var(--border); background: var(--surface-2);
+  font-size: 12px; color: var(--muted);
+}
+.janitor-audit-row {
+  font-size: 11.5px; display: flex; gap: 8px; align-items: center; justify-content: space-between; flex-wrap: wrap;
+  padding: 5px 8px; border-radius: 6px; background: var(--bg); border: 1px solid var(--border);
+}
+.janitor-status-stale { color: #f07b6e; font-weight: 500; }
+:root[data-theme="light"] .janitor-btn-primary {
+  background: linear-gradient(180deg, #2b8a57, #216e45);
+  color: #ffffff;
+}
+:root[data-theme="light"] .janitor-btn-caution { color: #9a5b00; border-color: rgba(180, 106, 0, .45); background: rgba(217, 130, 15, .10); }
+:root[data-theme="light"] .janitor-btn-caution:hover { background: rgba(217, 130, 15, .18); }
+:root[data-theme="light"] .janitor-status-stale { color: #b42318; }
+:root[data-theme="light"] .janitor-cron-hint { color: #9a5210; }
+:root[data-theme="light"] .sched-janitor-crosslink { background: var(--surface-2); border-color: var(--border); }
+:root[data-theme="light"] .hermes-pill.ok { color: #166534; border-color: rgba(22, 101, 52, .3); background: rgba(22, 101, 52, .08); }
+:root[data-theme="light"] .hermes-pill.warn { color: #92400e; border-color: rgba(146, 64, 14, .35); background: rgba(180, 83, 9, .1); }
+:root[data-theme="light"] .hermes-pill.err { color: #991b1b; border-color: rgba(153, 27, 27, .35); background: rgba(185, 28, 28, .1); }
 .cp-item {
   padding: 9px 11px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface);
   cursor: pointer; display: flex; flex-direction: column; gap: 4px;
@@ -14949,95 +14989,126 @@ body.light mark.chat-search-hit.is-current {
             <button class="btn-send" id="toggleNewScheduleBtn" type="button">+ New Schedule</button>
           </div>
         </div>
-        <div class="hermes-card" id="janitorCard" style="margin-bottom:14px">
-          <div class="hermes-card-head">
-            <div class="hermes-card-title">
-              <span>Safe Janitor</span>
-              <span class="hermes-pill warn" id="janitorEnabledPill">Paused</span>
-              <span class="hermes-pill" id="janitorModePill">Dry-Run Default</span>
+        <div class="sched-section" id="schedSectionJanitor">
+          <div class="sched-section-head">
+            <h3 class="sched-section-title">Built-in Workspace Hygiene (Safe Janitor)</h3>
+            <p class="sched-section-sub">Automated, bounded cleanup for stale threads, closed surfaces, orphaned artifacts, and merged worktrees.</p>
+          </div>
+          <div class="hermes-card" id="janitorCard" style="margin-bottom:14px">
+            <div class="hermes-card-head">
+              <div class="hermes-card-title">
+                <span>Safe Janitor</span>
+                <span class="hermes-pill warn" id="janitorEnabledPill">Paused</span>
+                <span class="hermes-pill" id="janitorModePill">Dry-Run Default</span>
+              </div>
+              <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+                <button class="btn-send janitor-btn-primary" id="janitorDryRunBtn" type="button" style="font-size:12px;padding:4px 10px" title="Preview cleanup safely without modifying anything">Dry Run (Preview)</button>
+                <button class="btn-ghost janitor-btn-caution" id="janitorRunNowBtn" type="button" style="font-size:12px;padding:4px 10px" title="Perform a live cleanup pass using current settings">Run Live Now</button>
+                <button class="btn-ghost" id="janitorToggleBtn" type="button" style="font-size:12px;padding:4px 10px">Enable</button>
+              </div>
             </div>
-            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
-              <button class="btn-ghost" id="janitorDryRunBtn" type="button" style="font-size:12px;padding:4px 10px">Dry Run</button>
-              <button class="btn-send" id="janitorRunNowBtn" type="button" style="font-size:12px;padding:4px 10px">Run Now</button>
-              <button class="btn-ghost" id="janitorToggleBtn" type="button" style="font-size:12px;padding:4px 10px">Enable</button>
+            <div style="font-size:12px;color:var(--muted);margin-bottom:10px">Cleans stale threads, closed surfaces, orphaned artifacts, and old closed bead overlays. Never touches active threads, unread inbox, open/in_progress/blocked beads, dirty worktrees, Lead Alpha seats, .beads/, or user memory/config.</div>
+            <div class="error-banner" id="janitorError"></div>
+            <div class="janitor-subsection">
+              <div class="janitor-subhead">Schedule &amp; Thresholds</div>
+              <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:8px;align-items:end">
+                <label class="field"><span>Cron</span><input id="janitorCronInput" type="text" placeholder="15 */6 * * *"><span class="janitor-cron-hint" id="janitorCronHint"></span></label>
+                <label class="field"><span>Min Idle Hours</span><input id="janitorMinIdleInput" type="number" min="0" max="8760" step="1"></label>
+                <label class="field"><span>Closed Bead Days</span><input id="janitorMinBeadDaysInput" type="number" min="0" max="3650" step="1"></label>
+                <label class="field"><span>Max Items / Tick</span><input id="janitorMaxItemsInput" type="number" min="1" max="500" step="1"></label>
+              </div>
+            </div>
+            <div class="janitor-subsection">
+              <div class="janitor-subhead">Safety Mode &amp; Guardrails</div>
+              <div style="font-size:11.5px;color:var(--muted)">Scheduled ticks stay dry-run by default; a live pass only happens when you press <strong style="color:var(--text)">Run Live Now</strong>.</div>
+              <div style="display:flex;gap:14px;align-items:center;justify-content:space-between;flex-wrap:wrap;font-size:12px">
+                <label style="display:flex;align-items:center;gap:6px;color:var(--muted)"><input type="checkbox" id="janitorDryRunDefaultChk"> Scheduled ticks dry-run only</label>
+                <label style="display:flex;align-items:center;gap:6px;color:var(--muted)"><input type="checkbox" id="janitorPruneWorktreesChk"> Prune clean &amp; merged worktrees (off = report only)</label>
+                <button class="btn-ghost" id="janitorSaveConfigBtn" type="button" style="font-size:12px;padding:4px 10px">Save Settings</button>
+              </div>
+            </div>
+            <div class="janitor-subsection">
+              <div class="janitor-subhead">Latest Run &amp; Dry-Run Preview</div>
+              <div id="janitorLastRunBox" style="font-size:12px;color:var(--muted)">Loading janitor status...</div>
+              <div id="janitorPreviewBox" style="display:none;font-size:11.5px;background:var(--bg);border:1px solid var(--border);border-radius:6px;padding:8px"></div>
+            </div>
+            <div class="janitor-subsection">
+              <div class="janitor-subhead">Recent Audit Log</div>
+              <div id="janitorAuditList" style="display:flex;flex-direction:column;gap:4px"></div>
             </div>
           </div>
-          <div style="font-size:12px;color:var(--muted);margin-bottom:10px">Cleans stale threads, closed surfaces, orphaned artifacts, and old closed bead overlays. Never touches active threads, unread inbox, open/in_progress/blocked beads, dirty worktrees, Lead Alpha seats, .beads/, or user memory/config.</div>
-          <div class="error-banner" id="janitorError"></div>
-          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:8px;align-items:end;margin-bottom:10px">
-            <label class="field"><span>Cron</span><input id="janitorCronInput" type="text" placeholder="15 */6 * * *"></label>
-            <label class="field"><span>Min Idle Hours</span><input id="janitorMinIdleInput" type="number" min="0" max="8760" step="1"></label>
-            <label class="field"><span>Closed Bead Days</span><input id="janitorMinBeadDaysInput" type="number" min="0" max="3650" step="1"></label>
-            <label class="field"><span>Max Items / Tick</span><input id="janitorMaxItemsInput" type="number" min="1" max="500" step="1"></label>
-          </div>
-          <div style="display:flex;gap:14px;align-items:center;justify-content:space-between;flex-wrap:wrap;font-size:12px;margin-bottom:10px">
-            <label style="display:flex;align-items:center;gap:6px;color:var(--muted)"><input type="checkbox" id="janitorDryRunDefaultChk"> Scheduled ticks dry-run only</label>
-            <label style="display:flex;align-items:center;gap:6px;color:var(--muted)"><input type="checkbox" id="janitorPruneWorktreesChk"> Prune clean &amp; merged worktrees (off = report only)</label>
-            <button class="btn-ghost" id="janitorSaveConfigBtn" type="button" style="font-size:12px;padding:4px 10px">Save Settings</button>
-          </div>
-          <div id="janitorLastRunBox" style="font-size:12px;color:var(--muted)">Loading janitor status...</div>
-          <div id="janitorPreviewBox" style="display:none;font-size:11.5px;background:var(--bg);border:1px solid var(--border);border-radius:6px;padding:8px;margin-top:8px"></div>
-          <div id="janitorAuditList" style="display:flex;flex-direction:column;gap:4px;margin-top:8px"></div>
         </div>
-        <div class="hermes-card" id="schedulePresetsBar" style="margin-bottom:14px">
-          <div class="hermes-card-head">
-            <div class="hermes-card-title">Quick Presets</div>
-            <span style="font-size:12px;color:var(--muted)">Click a preset to pre-fill the form below</span>
+        <div class="sched-section" id="schedSectionPresets">
+          <div class="sched-section-head">
+            <h3 class="sched-section-title">Quick-Start Watcher Presets</h3>
+            <p class="sched-section-sub">One-click zero-token watcher templates &mdash; click any preset to pre-fill a custom schedule below.</p>
           </div>
-          <div id="schedulePresetsList" style="display:flex;gap:8px;flex-wrap:wrap"></div>
-        </div>
-        <div class="hermes-card" id="newScheduleFormCard" style="display:none;margin-bottom:16px">
-          <div class="hermes-card-head">
-            <div class="hermes-card-title">Create Cron Schedule</div>
-            <button class="btn-ghost" id="cancelNewScheduleBtn" type="button" style="font-size:12px;padding:3px 9px">Cancel</button>
-          </div>
-          <div class="error-banner" id="scheduleFormError"></div>
-          <div class="sched-form-grid">
-            <label class="field"><span>Name</span><input id="schedName" type="text" placeholder="Incident Watch"></label>
-            <label class="field"><span>Cron (5-field local time)</span><input id="schedCron" type="text" placeholder="*/10 * * * *" value="*/10 * * * *"></label>
-            <label class="field"><span>Working Directory (CWD)</span><input id="schedCwd" type="text" placeholder="C:\code\acme-app"></label>
-            <label class="field"><span>Action Type</span>
-              <select id="schedActionType" class="ctrl-select">
-                <option value="run_pup">Launch isolated Pup</option>
-                <option value="command">Run shell command</option>
-                <option value="reply_thread">Post into existing thread</option>
-              </select>
-            </label>
-            <label class="field"><span>Model (for Pup)</span>
-              <select id="schedModel" class="ctrl-select">
-                <option value="deepseek">deepseek (budget)</option>
-                <option value="glm">glm (budget)</option>
-                <option value="local-vllm">local-vllm ($0 GPU)</option>
-                <option value="local-basalt">local-basalt ($0 Basalt)</option>
-                <option value="claude-sonnet">claude-sonnet</option>
-                <option value="antigravity-flash">antigravity-flash</option>
-              </select>
-            </label>
-            <label class="field"><span>Trigger On</span>
-              <select id="schedTriggerOn" class="ctrl-select">
-                <option value="nonzero">Zero-token check exits non-zero</option>
-                <option value="output">Zero-token check prints output</option>
-                <option value="always">Always run on schedule</option>
-              </select>
-            </label>
-          </div>
-          <label class="field"><span>Optional Zero-Token Pre-Flight Check Command (<code>check_cmd</code>)</span>
-            <input id="schedCheckCmd" type="text" placeholder="Leave empty to always trigger, or e.g. python scripts/check_alerts.py">
-          </label>
-          <label class="field" id="schedPromptWrap"><span>Prompt (supports <code>{check_output}</code>)</span>
-            <textarea id="schedPrompt" rows="3" placeholder="Investigate the alert output and summarize root cause..."></textarea>
-          </label>
-          <label class="field" id="schedActionCmdWrap" style="display:none"><span>Action Command</span>
-            <input id="schedActionCmd" type="text" placeholder="python scripts/nightly.py">
-          </label>
-          <label class="field" id="schedTargetSessionWrap" style="display:none"><span>Target Session ID</span>
-            <input id="schedTargetSession" type="text" placeholder="harness:... or claude:...">
-          </label>
-          <div style="display:flex;justify-content:flex-end;gap:8px">
-            <button class="btn-send" id="saveScheduleBtn" type="button">Save Schedule</button>
+          <div class="hermes-card" id="schedulePresetsBar" style="margin-bottom:14px">
+            <div class="hermes-card-head">
+              <div class="hermes-card-title">Quick Presets</div>
+              <span style="font-size:12px;color:var(--muted)">Click a preset to pre-fill the form below</span>
+            </div>
+            <div id="schedulePresetsList" style="display:flex;gap:8px;flex-wrap:wrap"></div>
           </div>
         </div>
-        <div id="schedulesList" style="display:flex;flex-direction:column;gap:12px"></div>
+        <div class="sched-section" id="schedSectionCustom">
+          <div class="sched-section-head">
+            <h3 class="sched-section-title">Custom Cron Schedules</h3>
+            <p class="sched-section-sub">User-defined recurring jobs and zero-token watchers, managed independently from Safe Janitor above.</p>
+          </div>
+          <div class="hermes-card" id="newScheduleFormCard" style="display:none;margin-bottom:16px">
+            <div class="hermes-card-head">
+              <div class="hermes-card-title">Create Cron Schedule</div>
+              <button class="btn-ghost" id="cancelNewScheduleBtn" type="button" style="font-size:12px;padding:3px 9px">Cancel</button>
+            </div>
+            <div class="error-banner" id="scheduleFormError"></div>
+            <div class="sched-form-grid">
+              <label class="field"><span>Name</span><input id="schedName" type="text" placeholder="Incident Watch"></label>
+              <label class="field"><span>Cron (5-field local time)</span><input id="schedCron" type="text" placeholder="*/10 * * * *" value="*/10 * * * *"><span class="janitor-cron-hint" id="schedCronHint"></span></label>
+              <label class="field"><span>Working Directory (CWD)</span><input id="schedCwd" type="text" placeholder="C:\code\acme-app"></label>
+              <label class="field"><span>Action Type</span>
+                <select id="schedActionType" class="ctrl-select">
+                  <option value="run_pup">Launch isolated Pup</option>
+                  <option value="command">Run shell command</option>
+                  <option value="reply_thread">Post into existing thread</option>
+                </select>
+              </label>
+              <label class="field"><span>Model (for Pup)</span>
+                <select id="schedModel" class="ctrl-select">
+                  <option value="deepseek">deepseek (budget)</option>
+                  <option value="glm">glm (budget)</option>
+                  <option value="local-vllm">local-vllm ($0 GPU)</option>
+                  <option value="local-basalt">local-basalt ($0 Basalt)</option>
+                  <option value="claude-sonnet">claude-sonnet</option>
+                  <option value="antigravity-flash">antigravity-flash</option>
+                </select>
+              </label>
+              <label class="field"><span>Trigger On</span>
+                <select id="schedTriggerOn" class="ctrl-select">
+                  <option value="nonzero">Zero-token check exits non-zero</option>
+                  <option value="output">Zero-token check prints output</option>
+                  <option value="always">Always run on schedule</option>
+                </select>
+              </label>
+            </div>
+            <label class="field"><span>Optional Zero-Token Pre-Flight Check Command (<code>check_cmd</code>)</span>
+              <input id="schedCheckCmd" type="text" placeholder="Leave empty to always trigger, or e.g. python scripts/check_alerts.py">
+            </label>
+            <label class="field" id="schedPromptWrap"><span>Prompt (supports <code>{check_output}</code>)</span>
+              <textarea id="schedPrompt" rows="3" placeholder="Investigate the alert output and summarize root cause..."></textarea>
+            </label>
+            <label class="field" id="schedActionCmdWrap" style="display:none"><span>Action Command</span>
+              <input id="schedActionCmd" type="text" placeholder="python scripts/nightly.py">
+            </label>
+            <label class="field" id="schedTargetSessionWrap" style="display:none"><span>Target Session ID</span>
+              <input id="schedTargetSession" type="text" placeholder="harness:... or claude:...">
+            </label>
+            <div style="display:flex;justify-content:flex-end;gap:8px">
+              <button class="btn-send" id="saveScheduleBtn" type="button">Save Schedule</button>
+            </div>
+          </div>
+          <div id="schedulesList" style="display:flex;flex-direction:column;gap:12px"></div>
+        </div>
       </div>
     </section>
 
@@ -38698,6 +38769,83 @@ body.light mark.chat-search-hit.is-current {
     const schedActionType = document.getElementById("schedActionType");
     const schedCountPill = document.getElementById("schedulesCountPill");
 
+    function formatCronCadence(raw) {
+      if (typeof raw !== "string") return "";
+      let expr = raw.trim();
+      if (!expr) return "";
+      const aliases = { "@hourly": "0 * * * *", "@daily": "0 9 * * *", "@weekly": "0 9 * * 1", "@monthly": "0 9 1 * *" };
+      if (aliases[expr.toLowerCase()]) expr = aliases[expr.toLowerCase()];
+      const fields = expr.split(/\s+/);
+      if (fields.length !== 5) return "";
+      const parseField = function (f) {
+        if (f === "*") return null;
+        const m = f.match(/^\*\/(\d+)$/);
+        if (m) return { step: Number(m[1]) };
+        if (/^\d+$/.test(f)) return { val: Number(f) };
+        return undefined;
+      };
+      const min = parseField(fields[0]);
+      const hour = parseField(fields[1]);
+      const dom = parseField(fields[2]);
+      const mon = parseField(fields[3]);
+      const isWeekdays = fields[4] === "1-5";
+      const dow = isWeekdays ? { weekdays: true } : parseField(fields[4]);
+      if (min === undefined || hour === undefined || dom === undefined || mon === undefined || dow === undefined) {
+        return "Custom schedule (" + raw.trim() + ")";
+      }
+      const pad = function (n) { return String(n).padStart(2, "0"); };
+      const clock = function (h, m) { return pad(h) + ":" + pad(m); };
+      if (dom !== null || mon !== null) {
+        if (dom && dom.val !== undefined && mon === null && dow === null) {
+          return "Monthly on day " + dom.val + " at " + clock(hour && hour.val !== undefined ? hour.val : 0, min && min.val !== undefined ? min.val : 0);
+        }
+        return "Custom schedule (" + raw.trim() + ")";
+      }
+      if (hour === null) {
+        if (dow !== null) return "Custom schedule (" + raw.trim() + ")";
+        if (min === null) return "Every minute";
+        if (min.step !== undefined) return min.step === 1 ? "Every minute" : "Every " + min.step + " minutes";
+        return "Every hour at :" + pad(min.val);
+      }
+      const atMin = min && min.val !== undefined ? min.val : 0;
+      if (hour.val !== undefined) {
+        if (min && min.step !== undefined) return "Custom schedule (" + raw.trim() + ")";
+        if (dow && dow.weekdays) return "Weekdays at " + clock(hour.val, atMin);
+        if (dow && dow.val !== undefined) {
+          const dayNames = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+          const dayName = dayNames[dow.val % 7] || String(dow.val);
+          return "Weekly on " + dayName + " at " + clock(hour.val, atMin);
+        }
+        if (dow && dow.step !== undefined) return "Custom schedule (" + raw.trim() + ")";
+        return "Daily at " + clock(hour.val, atMin);
+      }
+      if (hour.step !== undefined) {
+        if (dow !== null) return "Custom schedule (" + raw.trim() + ")";
+        return (hour.step === 1 ? "Every hour" : "Every " + hour.step + " hours") + " at :" + pad(atMin);
+      }
+      return "Custom schedule (" + raw.trim() + ")";
+    }
+    window._formatCronCadence = formatCronCadence;
+
+    function formatScheduleLocalTime(isoStr, opts) {
+      const o = opts || {};
+      if (typeof isoStr === "string" && isoStr.trim().toLowerCase() === "paused") return "Paused";
+      if (isoStr === null || isoStr === undefined || isoStr === "") return "\u2014";
+      const d = new Date(isoStr);
+      if (Number.isNaN(d.getTime())) return String(isoStr);
+      const options = {
+        year: "numeric", month: "short", day: "numeric",
+        hour: "numeric", minute: "2-digit", timeZoneName: "short",
+      };
+      if (o.timeZone) options.timeZone = String(o.timeZone);
+      try {
+        return new Intl.DateTimeFormat(o.locale ? String(o.locale) : undefined, options).format(d);
+      } catch (_) {
+        return d.toLocaleString();
+      }
+    }
+    window._formatScheduleLocalTime = formatScheduleLocalTime;
+
     function updateScheduleActionFields() {
       const val = schedActionType ? schedActionType.value : "run_pup";
       const pWrap = document.getElementById("schedPromptWrap");
@@ -38747,6 +38895,8 @@ body.light mark.chat-search-hit.is-current {
               if (schedFormCard) schedFormCard.style.display = "flex";
               document.getElementById("schedName").value = p.name || "";
               document.getElementById("schedCron").value = p.cron || "*/10 * * * *";
+              const schedCronHintEl = document.getElementById("schedCronHint");
+              if (schedCronHintEl) schedCronHintEl.textContent = formatCronCadence(p.cron || "*/10 * * * *");
               document.getElementById("schedCwd").value = state.defaultCwd || "";
               document.getElementById("schedCheckCmd").value = p.check_cmd || "";
               document.getElementById("schedTriggerOn").value = p.trigger_on || "nonzero";
@@ -38757,75 +38907,98 @@ body.light mark.chat-search-hit.is-current {
             });
           });
         }
-        if (!schedules.length) {
-          schedList.innerHTML = '<div class="hermes-card"><div style="font-size:13px;color:var(--muted)">No schedules yet. Click a Quick Preset above or <strong>+ New Schedule</strong> to set up an always-on watcher.</div></div>';
-          return;
-        }
-        schedList.innerHTML = schedules.map(function (s) {
-          const runs = Array.isArray(s.runs) ? s.runs.slice(0, 5) : [];
-          const runsHtml = runs.length ? runs.map(function (r) {
-            const cls = r.status === "skipped_zero_token" ? "ok" : (r.status === "ok" ? "ok" : "err");
-            return '<div class="sched-run-row">'
-              + '<span class="hermes-pill ' + cls + '">' + esc(r.status) + '</span>'
-              + '<span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text)">' + esc(r.summary || "") + '</span>'
-              + '<span style="color:var(--muted)">' + esc(r.finished_at ? new Date(r.finished_at).toLocaleTimeString() : "") + '</span>'
+        const hasBuiltinJanitor = schedules.some(function (s) { return s && (s.id === "builtin-janitor" || s.action_type === "janitor"); });
+        const customSchedules = schedules.filter(function (s) { return !(s && (s.id === "builtin-janitor" || s.action_type === "janitor")); });
+        const crosslinkHtml = hasBuiltinJanitor
+          ? '<div class="sched-janitor-crosslink" id="schedJanitorCrosslink"><span>Built-in <strong>Safe Janitor Hygiene</strong> is configured in <strong>Built-in Workspace Hygiene (Safe Janitor)</strong> above.</span><button class="btn-ghost sched-jump-janitor-btn" type="button" style="font-size:11.5px;padding:3px 9px">Jump to Safe Janitor &uarr;</button></div>'
+          : "";
+        if (!customSchedules.length) {
+          schedList.innerHTML = '<div class="hermes-card"><div style="font-size:13px;color:var(--muted)">No schedules yet. Click a Quick Preset above or <strong>+ New Schedule</strong> to set up an always-on watcher.</div></div>' + crosslinkHtml;
+        } else {
+          schedList.innerHTML = customSchedules.map(function (s) {
+            const runs = Array.isArray(s.runs) ? s.runs.slice(0, 5) : [];
+            const runsHtml = runs.length ? runs.map(function (r) {
+              const cls = r.status === "skipped_zero_token" ? "ok" : (r.status === "ok" ? "ok" : "err");
+              return '<div class="sched-run-row">'
+                + '<span class="hermes-pill ' + cls + '">' + esc(r.status) + '</span>'
+                + '<span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text)">' + esc(r.summary || "") + '</span>'
+                + '<span style="color:var(--muted)">' + esc(r.finished_at ? formatScheduleLocalTime(r.finished_at) : "") + '</span>'
+                + '</div>';
+            }).join("") : '<div style="font-size:11.5px;color:var(--muted)">No runs recorded yet.</div>';
+            const cadence = formatCronCadence(typeof s.cron === "string" ? s.cron : "");
+            return '<div class="hermes-card" data-sched-id="' + esc(s.id) + '">'
+              + '<div class="hermes-card-head">'
+              + '<div class="hermes-card-title">'
+              + '<span>' + esc(s.name) + '</span>'
+              + '<span class="hermes-pill">' + esc(s.cron) + '</span>'
+              + (cadence ? '<span class="hermes-pill">' + esc(cadence) + '</span>' : '')
+              + (s.builtin ? '<span class="hermes-pill">Built-in</span>' : '')
+              + (s.has_zero_token_check ? '<span class="hermes-pill ok">Zero-Token Watcher</span>' : '')
+              + '<span class="hermes-pill ' + (s.enabled ? "ok" : "warn") + '">' + (s.enabled ? "Enabled" : "Paused") + '</span>'
+              + '</div>'
+              + '<div style="display:flex;gap:6px;align-items:center">'
+              + '<button class="btn-ghost sched-run-btn" type="button" style="font-size:11.5px;padding:3px 9px">Run Now</button>'
+              + '<button class="btn-ghost sched-toggle-btn" type="button" style="font-size:11.5px;padding:3px 9px">' + (s.enabled ? "Pause" : "Enable") + '</button>'
+              + (s.builtin ? '' : '<button class="btn-ghost sched-del-btn" type="button" style="font-size:11.5px;padding:3px 9px;color:#f07b6e">Delete</button>')
+              + '</div></div>'
+              + '<div style="display:flex;gap:12px;flex-wrap:wrap;font-size:12px;color:var(--muted)">'
+              + '<span>Action: <strong style="color:var(--text)">' + esc(s.action_type) + (s.action_type === "run_pup" ? " (" + esc(s.model) + ")" : "") + '</strong></span>'
+              + '<span>Next: <strong style="color:var(--text)">' + esc(formatScheduleLocalTime(s.next_run_at)) + '</strong></span>'
+              + '<span>0-Token Skips: <strong style="color:#7fd49a">' + esc(String(s.zero_token_skips || 0)) + '</strong></span>'
+              + '<span>Triggered: <strong style="color:var(--text)">' + esc(String(s.triggered_runs || 0)) + '</strong></span>'
+              + '</div>'
+              + (s.check_cmd ? '<div style="font-size:11.5px;font-family:var(--mono);color:var(--muted);background:var(--bg);padding:5px 8px;border-radius:6px;border:1px solid var(--border)">check (' + esc(s.trigger_on) + '): ' + esc(s.check_cmd) + '</div>' : '')
+              + '<div style="display:flex;flex-direction:column;gap:4px">' + runsHtml + '</div>'
               + '</div>';
-          }).join("") : '<div style="font-size:11.5px;color:var(--muted)">No runs recorded yet.</div>';
-          return '<div class="hermes-card" data-sched-id="' + esc(s.id) + '">'
-            + '<div class="hermes-card-head">'
-            + '<div class="hermes-card-title">'
-            + '<span>' + esc(s.name) + '</span>'
-            + '<span class="hermes-pill">' + esc(s.cron) + '</span>'
-            + (s.builtin ? '<span class="hermes-pill">Built-in</span>' : '')
-            + (s.has_zero_token_check ? '<span class="hermes-pill ok">Zero-Token Watcher</span>' : '')
-            + '<span class="hermes-pill ' + (s.enabled ? "ok" : "warn") + '">' + (s.enabled ? "Enabled" : "Paused") + '</span>'
-            + '</div>'
-            + '<div style="display:flex;gap:6px;align-items:center">'
-            + '<button class="btn-ghost sched-run-btn" type="button" style="font-size:11.5px;padding:3px 9px">Run Now</button>'
-            + '<button class="btn-ghost sched-toggle-btn" type="button" style="font-size:11.5px;padding:3px 9px">' + (s.enabled ? "Pause" : "Enable") + '</button>'
-            + (s.builtin ? '' : '<button class="btn-ghost sched-del-btn" type="button" style="font-size:11.5px;padding:3px 9px;color:#f07b6e">Delete</button>')
-            + '</div></div>'
-            + '<div style="display:flex;gap:12px;flex-wrap:wrap;font-size:12px;color:var(--muted)">'
-            + '<span>Action: <strong style="color:var(--text)">' + esc(s.action_type) + (s.action_type === "run_pup" ? " (" + esc(s.model) + ")" : "") + '</strong></span>'
-            + '<span>Next: <strong style="color:var(--text)">' + esc(s.next_run_at || "paused") + '</strong></span>'
-            + '<span>0-Token Skips: <strong style="color:#7fd49a">' + esc(String(s.zero_token_skips || 0)) + '</strong></span>'
-            + '<span>Triggered: <strong style="color:var(--text)">' + esc(String(s.triggered_runs || 0)) + '</strong></span>'
-            + '</div>'
-            + (s.check_cmd ? '<div style="font-size:11.5px;font-family:var(--mono);color:var(--muted);background:var(--bg);padding:5px 8px;border-radius:6px;border:1px solid var(--border)">check (' + esc(s.trigger_on) + '): ' + esc(s.check_cmd) + '</div>' : '')
-            + '<div style="display:flex;flex-direction:column;gap:4px">' + runsHtml + '</div>'
-            + '</div>';
-        }).join("");
+          }).join("") + crosslinkHtml;
 
-        schedList.querySelectorAll(".hermes-card[data-sched-id]").forEach(function (card) {
-          const sid = card.dataset.schedId;
-          const obj = schedules.find(function (x) { return x.id === sid; });
-          card.querySelector(".sched-run-btn").addEventListener("click", async function (ev) {
-            const btn = ev.currentTarget;
-            btn.disabled = true;
-            btn.textContent = "Running...";
-            try {
-              await fetch("/api/schedules/" + encodeURIComponent(sid) + "/run", { method: "POST" });
-              await fetchSchedules();
-            } finally {
-              btn.disabled = false;
-              btn.textContent = "Run Now";
-            }
-          });
-          card.querySelector(".sched-toggle-btn").addEventListener("click", async function () {
-            await fetch("/api/schedules/" + encodeURIComponent(sid), {
-              method: "PATCH",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ enabled: !(obj && obj.enabled) }),
+          schedList.querySelectorAll(".hermes-card[data-sched-id]").forEach(function (card) {
+            const sid = card.dataset.schedId;
+            const obj = customSchedules.find(function (x) { return x.id === sid; });
+            card.querySelector(".sched-run-btn").addEventListener("click", async function (ev) {
+              const btn = ev.currentTarget;
+              btn.disabled = true;
+              btn.textContent = "Running...";
+              try {
+                await fetch("/api/schedules/" + encodeURIComponent(sid) + "/run", { method: "POST" });
+                await fetchSchedules();
+              } finally {
+                btn.disabled = false;
+                btn.textContent = "Run Now";
+              }
             });
-            await fetchSchedules();
+            card.querySelector(".sched-toggle-btn").addEventListener("click", async function () {
+              await fetch("/api/schedules/" + encodeURIComponent(sid), {
+                method: "PATCH",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ enabled: !(obj && obj.enabled) }),
+              });
+              await fetchSchedules();
+            });
+            const delBtn = card.querySelector(".sched-del-btn");
+            if (delBtn) delBtn.addEventListener("click", async function () {
+              if (!confirm("Delete schedule '" + (obj ? obj.name : sid) + "'?")) return;
+              await fetch("/api/schedules/" + encodeURIComponent(sid), { method: "DELETE" });
+              await fetchSchedules();
+            });
           });
-          const delBtn = card.querySelector(".sched-del-btn");
-          if (delBtn) delBtn.addEventListener("click", async function () {
-            if (!confirm("Delete schedule '" + (obj ? obj.name : sid) + "'?")) return;
-            await fetch("/api/schedules/" + encodeURIComponent(sid), { method: "DELETE" });
-            await fetchSchedules();
+        }
+        const jumpBtn = schedList.querySelector(".sched-jump-janitor-btn");
+        if (jumpBtn) {
+          jumpBtn.addEventListener("click", function () {
+            const janitorCard = document.getElementById("janitorCard");
+            if (janitorCard) janitorCard.scrollIntoView({ behavior: "smooth", block: "start" });
           });
-        });
+        }
+        const schedCronEl = document.getElementById("schedCron");
+        const schedCronHint = document.getElementById("schedCronHint");
+        if (schedCronEl && schedCronHint && !schedCronEl.dataset.cadenceWired) {
+          schedCronEl.dataset.cadenceWired = "1";
+          schedCronEl.addEventListener("input", function () {
+            schedCronHint.textContent = formatCronCadence(schedCronEl.value);
+          });
+          schedCronHint.textContent = formatCronCadence(schedCronEl.value);
+        }
       } catch (_) {}
     }
 
@@ -38880,6 +39053,7 @@ body.light mark.chat-search-hit.is-current {
     const janitorLastRunBox = document.getElementById("janitorLastRunBox");
     const janitorPreviewBox = document.getElementById("janitorPreviewBox");
     const janitorAuditList = document.getElementById("janitorAuditList");
+    const janitorCronHint = document.getElementById("janitorCronHint");
     let janitorEnabled = false;
 
     function janitorShowError(msg) {
@@ -38895,6 +39069,39 @@ body.light mark.chat-search-hit.is-current {
     function janitorErrMsg(data, fallback) {
       return (data && typeof data.error === "string" && data.error) ? data.error : fallback;
     }
+    function setJanitorControlsDisabled(disabled) {
+      const btns = [janitorDryRunBtn, janitorRunNowBtn, janitorToggleBtn, janitorSaveConfigBtn];
+      for (let i = 0; i < btns.length; i++) if (btns[i]) btns[i].disabled = !!disabled;
+      const fields = [janitorCronInput, janitorMinIdleInput, janitorMinBeadDaysInput, janitorMaxItemsInput, janitorDryRunDefaultChk, janitorPruneWorktreesChk];
+      for (let i = 0; i < fields.length; i++) if (fields[i]) fields[i].disabled = !!disabled;
+    }
+    function renderJanitorStatusError(statusCode, detail) {
+      const detailTxt = detail ? String(detail) : "";
+      if (janitorEnabledPill) {
+        janitorEnabledPill.textContent = statusCode === 404 ? "Restart Needed" : "Unavailable";
+        janitorEnabledPill.className = "hermes-pill err";
+      }
+      if (statusCode === 404) {
+        janitorShowError("Safe Janitor API not found (HTTP 404) — restart WolfeDen to load the updated server.");
+        if (janitorLastRunBox) {
+          janitorLastRunBox.innerHTML = '<span class="janitor-status-stale">Safe Janitor API unavailable (HTTP 404) &mdash; restart WolfeDen to load the updated server.</span>';
+        }
+        if (janitorAuditList) {
+          janitorAuditList.innerHTML = '<div style="font-size:11.5px;color:var(--muted)">Audit log unavailable until WolfeDen is restarted.</div>';
+        }
+      } else {
+        janitorShowError("Safe Janitor status unavailable" + (detailTxt ? " (" + detailTxt + ")" : "") + " — click Refresh to retry.");
+        if (janitorLastRunBox) {
+          janitorLastRunBox.innerHTML = '<span class="janitor-status-stale">Unable to load Safe Janitor status &mdash; click Refresh to retry.</span>';
+        }
+        if (janitorAuditList) {
+          janitorAuditList.innerHTML = '<div style="font-size:11.5px;color:var(--muted)">Audit log unavailable while the Safe Janitor API cannot be reached.</div>';
+        }
+      }
+      if (janitorPreviewBox) janitorPreviewBox.style.display = "none";
+      setJanitorControlsDisabled(true);
+    }
+    window._renderJanitorStatusError = renderJanitorStatusError;
     function janitorSetInput(el, val) {
       if (el && document.activeElement !== el && val !== undefined && val !== null) el.value = val;
     }
@@ -38933,17 +39140,20 @@ body.light mark.chat-search-hit.is-current {
       janitorSetInput(janitorMinIdleInput, cfg.min_idle_hours);
       janitorSetInput(janitorMinBeadDaysInput, cfg.min_closed_bead_days);
       janitorSetInput(janitorMaxItemsInput, cfg.max_items_per_tick);
+      if (janitorCronHint) janitorCronHint.textContent = formatCronCadence(typeof cfg.cron === "string" ? cfg.cron : "");
       if (janitorDryRunDefaultChk && document.activeElement !== janitorDryRunDefaultChk) janitorDryRunDefaultChk.checked = dryDefault;
       if (janitorPruneWorktreesChk && document.activeElement !== janitorPruneWorktreesChk) janitorPruneWorktreesChk.checked = !!cfg.prune_merged_worktrees;
-      const nextRun = (data.schedule && data.schedule.next_run_at) || data.next_run_at || "paused";
-      let lastHtml = 'Next scheduled run: <strong style="color:var(--text)">' + esc(String(nextRun)) + '</strong>';
+      const nextRunRaw = (data.schedule && data.schedule.next_run_at) || data.next_run_at || "paused";
+      const nextRunDisplay = formatScheduleLocalTime(nextRunRaw);
+      let lastHtml = 'Next scheduled run: <strong style="color:var(--text)">' + esc(nextRunDisplay) + '</strong>';
       const lr = data.last_run;
       if (lr) {
         const c = janitorCounts(lr);
+        const finishedLocal = lr.finished_at ? formatScheduleLocalTime(lr.finished_at) : "";
         lastHtml += ' &middot; Last run <strong style="color:var(--text)">' + esc(String(lr.run_id || lr.id || "?")) + '</strong>'
           + ' <span class="hermes-pill' + (lr.dry_run ? '' : ' ok') + '">' + (lr.dry_run ? 'Dry Run' : 'Live') + '</span>'
           + ' &middot; ' + c.actions + ' action(s), ' + c.skipped + ' skipped'
-          + (lr.finished_at ? ' &middot; ' + esc(String(lr.finished_at)) : '');
+          + (finishedLocal ? ' &middot; ' + esc(finishedLocal) : '');
       } else {
         lastHtml += ' &middot; No janitor runs recorded yet.';
       }
@@ -38953,13 +39163,22 @@ body.light mark.chat-search-hit.is-current {
         janitorAuditList.innerHTML = audit.slice(0, 5).map(function (e) {
           const c = janitorCounts(e);
           const ts = e.ts || e.timestamp || e.at || "";
-          return '<div style="font-size:11.5px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">'
+          const tsDisplay = ts ? formatScheduleLocalTime(ts) : "";
+          return '<div class="janitor-audit-row">'
             + '<span class="hermes-pill' + (e.dry_run ? '' : ' ok') + '">' + (e.dry_run ? 'Dry Run' : 'Live') + '</span>'
-            + '<span style="color:var(--muted)">' + c.actions + ' action(s), ' + c.skipped + ' skipped'
+            + '<span style="flex:1;color:var(--muted)">' + c.actions + ' action(s), ' + c.skipped + ' skipped'
             + (e.elapsed_ms !== undefined && e.elapsed_ms !== null ? ' &middot; ' + esc(String(e.elapsed_ms)) + ' ms' : '')
-            + (ts ? ' &middot; ' + esc(String(ts)) : '') + '</span></div>';
+            + '</span>'
+            + (tsDisplay ? '<span style="color:var(--muted)">' + esc(tsDisplay) + '</span>' : '')
+            + '</div>';
         }).join("") || '<div style="font-size:11.5px;color:var(--muted)">No janitor audit entries yet.</div>';
       }
+    }
+
+    if (janitorCronInput && janitorCronHint) {
+      janitorCronInput.addEventListener("input", function () {
+        janitorCronHint.textContent = formatCronCadence(janitorCronInput.value);
+      });
     }
 
     function renderJanitorRunResult(res) {
@@ -38970,6 +39189,11 @@ body.light mark.chat-search-hit.is-current {
       let meta = c.actions + ' action(s), ' + c.skipped + ' skipped';
       const wtRaw = res.worktrees_report !== undefined ? res.worktrees_report : (res.summary && res.summary.worktrees_reported);
       if (wtRaw !== undefined) meta += ' &middot; ' + (Array.isArray(wtRaw) ? wtRaw.length : Number(wtRaw) || 0) + ' worktree(s) reported';
+      const wtScan = res.worktrees_scan || (res.summary && res.summary.worktrees_scan);
+      if (wtScan && typeof wtScan === 'object' && wtScan.total_worktrees !== undefined) {
+        meta += ' &middot; scanned ' + esc(String(wtScan.inspected_count || 0)) + '/' + esc(String(wtScan.total_worktrees || 0)) + ' worktrees';
+        if (wtScan.truncated) meta += ' <span class="hermes-pill warn">truncated</span>';
+      }
       const budget = res.budget || {};
       const bUsed = budget.used !== undefined ? budget.used : res.budget_used;
       const bLimit = budget.limit !== undefined ? budget.limit : res.budget_limit;
@@ -39010,10 +39234,18 @@ body.light mark.chat-search-hit.is-current {
     async function fetchJanitorStatus() {
       try {
         const res = await fetch("/api/janitor/status?limit=10");
-        if (!res.ok) return;
+        if (!res.ok) {
+          const errData = await res.json().catch(function () { return {}; });
+          renderJanitorStatusError(res.status, errData && errData.error ? errData.error : ("HTTP " + res.status));
+          return;
+        }
         const data = await res.json().catch(function () { return {}; });
+        janitorShowError("");
+        setJanitorControlsDisabled(false);
         renderJanitorStatus(data);
-      } catch (_) {}
+      } catch (err) {
+        renderJanitorStatusError(0, err && err.message ? err.message : "Network error");
+      }
     }
 
     if (janitorDryRunBtn) {
