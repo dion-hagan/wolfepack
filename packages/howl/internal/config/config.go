@@ -373,19 +373,63 @@ func SaveWolfedenRaw(path string, data map[string]interface{}) error {
 	return os.WriteFile(path, append(out, '\n'), 0o644)
 }
 
-// ReadLowSpendFlags reads low_spend_mode and maintenance_mode from wolfeden.json.
-func ReadLowSpendFlags(path string) (lowSpend bool, maintenance bool) {
+// LowSpendConfig captures global and pack/platform-scoped Low-Spend settings from wolfeden.json.
+type LowSpendConfig struct {
+	LowSpend           bool
+	Maintenance        bool
+	Scope              string   // "", "none", "global", "standby_exhausted", "platform:<name>"
+	ExhaustedPlatforms []string // e.g. ["claude"]
+	ActivePlatform     string   // e.g. "antigravity"
+}
+
+// ReadLowSpendConfig reads low_spend_mode, low_spend_scope,
+// low_spend_active_platform, low_spend_exhausted_platforms and
+// maintenance_mode from wolfeden.json. Scope, platform and exhausted-platform
+// values are trimmed and lowercased; exhausted platforms are deduplicated.
+// Maintenance Mode only counts while the global Low-Spend scope is active
+// (scope "" or "global"), so a standby-only or platform-scoped exhaustion
+// never pauses task runs.
+func ReadLowSpendConfig(path string) LowSpendConfig {
+	cfg := LowSpendConfig{}
 	raw, err := LoadWolfedenRaw(path)
 	if err != nil {
-		return false, false
+		return cfg
 	}
 	if v, ok := raw["low_spend_mode"].(bool); ok {
-		lowSpend = v
+		cfg.LowSpend = v
 	}
-	if v, ok := raw["maintenance_mode"].(bool); ok && lowSpend {
-		maintenance = v
+	if v, ok := raw["low_spend_scope"].(string); ok {
+		cfg.Scope = strings.ToLower(strings.TrimSpace(v))
 	}
-	return lowSpend, maintenance
+	if v, ok := raw["low_spend_active_platform"].(string); ok {
+		cfg.ActivePlatform = strings.ToLower(strings.TrimSpace(v))
+	}
+	if list, ok := raw["low_spend_exhausted_platforms"].([]interface{}); ok {
+		seen := map[string]bool{}
+		for _, item := range list {
+			if s, ok := item.(string); ok {
+				s = strings.ToLower(strings.TrimSpace(s))
+				if s != "" && !seen[s] {
+					seen[s] = true
+					cfg.ExhaustedPlatforms = append(cfg.ExhaustedPlatforms, s)
+				}
+			}
+		}
+	}
+	if v, ok := raw["maintenance_mode"].(bool); ok && v && cfg.LowSpend && (cfg.Scope == "" || cfg.Scope == "global") {
+		cfg.Maintenance = true
+	}
+	return cfg
+}
+
+// ReadLowSpendFlags reads low_spend_mode and maintenance_mode from
+// wolfeden.json, keeping the legacy two-flag view: Low-Spend only counts
+// while the scope is global (absent or "global"), so a standby-only or
+// platform-scoped exhaustion reports no global Low-Spend to older callers
+// (e.g. howl doctor).
+func ReadLowSpendFlags(path string) (lowSpend bool, maintenance bool) {
+	c := ReadLowSpendConfig(path)
+	return c.LowSpend && (c.Scope == "" || c.Scope == "global"), c.Maintenance
 }
 
 // DetectDefaultProjectsDir returns wolfeden.json default_cwd, repo parent, or ~/code fallback.

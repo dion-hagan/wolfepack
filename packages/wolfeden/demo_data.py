@@ -452,8 +452,89 @@ def build_demo_provider_quotas() -> dict:
     }
 
 
+def build_demo_spend_guard() -> dict:
+    """Synthetic priority-pack-aware spend-guard payload for demo mode (wp-7q0.1).
+
+    Mirrors the live /api/spend-guard shape: a healthy primary pack (Wolfe · Claude)
+    with two healthy capped failover packs (Neon · Antigravity, Codex · GPT), so demo
+    screenshots and previews never trip a Low-Spend or failover banner.
+    """
+    quotas = build_demo_provider_quotas()
+
+    def _chain_entry(pack_id, pack_name, platform, platform_label, priority, is_active, alpha_model, fh_pct, sd_pct, peak_pct):
+        q = quotas.get(platform, {})
+        return {
+            "pack_id": pack_id,
+            "pack_name": pack_name,
+            "platform": platform,
+            "platform_label": platform_label,
+            "priority": priority,
+            "is_active": is_active,
+            "is_primary": is_active,
+            "enabled": True,
+            "alpha_model": alpha_model,
+            "quota_live": bool(q.get("live_available")),
+            "quota_source": q.get("source"),
+            "quota_source_label": q.get("source_label"),
+            "five_hour_pct": fh_pct,
+            "five_hour_resets_at": q.get("five_hour_resets_at"),
+            "seven_day_pct": sd_pct,
+            "seven_day_resets_at": q.get("seven_day_resets_at"),
+            "peak_pct": peak_pct,
+            "warning_95": False,
+            "exhausted": False,
+            "healthy": True,
+            "has_quota_cap": True,
+            "status": "healthy",
+        }
+
+    priority_chain = [
+        _chain_entry("claude", "Wolfe · Claude", "claude", "Claude Code", 1, True, "claude-opus", 18.0, 24.0, 24.0),
+        _chain_entry("neon", "Neon · Antigravity", "antigravity", "Antigravity (Gemini)", 2, False, "antigravity-pro", 6.5, 22.0, 22.0),
+        _chain_entry("codex", "Codex · GPT", "codex", "Codex (OpenAI)", 3, False, "codex-gpt", 12.0, 19.5, 19.5),
+    ]
+    return {
+        "effective_low_spend": False,
+        "manual_low_spend": False,
+        "auto_triggered": False,
+        "auto_switch": True,
+        "maintenance_mode": False,
+        "daily_limit_usd": 40.0,
+        "weekly_limit_usd": 200.0,
+        "antigravity_weekly_limit_usd": 500.0,
+        "codex_weekly_limit_usd": 250.0,
+        "daily_pct": 18.0,
+        "weekly_pct": 24.0,
+        "peak_pct": 24.0,
+        "primary_peak_pct": 24.0,
+        "warning_95": False,
+        "limit_reached": False,
+        "low_spend_scope": "none",
+        "active_pack": {
+            "id": "claude",
+            "name": "Wolfe · Claude",
+            "platform": "claude",
+            "platform_label": "Claude Code",
+            "alpha_model": "claude-opus",
+        },
+        "active_platform": "claude",
+        "active_platform_label": "Claude Code",
+        "exhausted_platforms": [],
+        "exhausted_packs": [],
+        "healthy_failover_packs": [
+            {"id": "neon", "name": "Neon · Antigravity", "platform": "antigravity", "platform_label": "Antigravity (Gemini)"},
+            {"id": "codex", "name": "Codex · GPT", "platform": "codex", "platform_label": "Codex (OpenAI)"},
+        ],
+        "recommended_failover_pack": None,
+        "failover_recommended": False,
+        "priority_chain": priority_chain,
+        "provider_quotas": quotas,
+    }
+
+
 def build_demo_usage(window: str = "7d") -> dict:
     today = datetime.date.today()
+    spend_guard = build_demo_spend_guard()
     days = [(today - datetime.timedelta(days=i)).isoformat() for i in range(6, -1, -1)]
     daily_trend = []
     for idx, d in enumerate(days):
@@ -519,6 +600,19 @@ def build_demo_usage(window: str = "7d") -> dict:
         },
         "daily_trend": daily_trend,
         "provider_quotas": build_demo_provider_quotas(),
+        "spend_guard": {
+            "effective_low_spend": spend_guard["effective_low_spend"],
+            "low_spend_scope": spend_guard["low_spend_scope"],
+            "active_pack": spend_guard["active_pack"],
+            "active_platform": spend_guard["active_platform"],
+            "priority_chain": spend_guard["priority_chain"],
+            "exhausted_platforms": spend_guard["exhausted_platforms"],
+            "healthy_failover_packs": spend_guard["healthy_failover_packs"],
+            "recommended_failover_pack": spend_guard["recommended_failover_pack"],
+            "failover_recommended": spend_guard["failover_recommended"],
+            "warning_95": spend_guard["warning_95"],
+            "limit_reached": spend_guard["limit_reached"],
+        },
         "by_model": [
             {
                 "model": "DeepSeek v4.1 Flash",

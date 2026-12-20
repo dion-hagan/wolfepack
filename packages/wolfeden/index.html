@@ -7899,7 +7899,7 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
           <div class="settings-card-head">
             <div>
               <h2>Low-Spend Mode &amp; Quota Guard</h2>
-              <p class="settings-card-sub" id="quotaCardSub">Checks live Claude Code 5h/7d usage limits, warns at 95%, and activates Alpha-gated Low-Spend Mode at 100%.</p>
+              <p class="settings-card-sub" id="quotaCardSub">Tracks the active priority pack &mdash; warns at 95%, fails over first, and enables Low-Spend only if the full chain is exhausted.</p>
             </div>
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
               <span class="overage-pill" id="quotaSourcePill">Checking...</span>
@@ -7907,6 +7907,7 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
             </div>
           </div>
           <div class="mono" id="quotaHintText" style="display:none;font-size:11px;color:var(--warn)"></div>
+          <div class="mono" id="quotaChainStatus" style="display:none;font-size:11px;color:var(--muted);margin-bottom:6px"></div>
           <div class="quota-grid">
             <div class="quota-box">
               <div style="display:flex;justify-content:space-between;font-size:12px">
@@ -7927,14 +7928,14 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
           <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
             <label style="display:inline-flex;align-items:center;gap:7px;cursor:pointer;font-size:12.5px;color:var(--text)">
               <input type="checkbox" id="lowSpendToggle" style="accent-color:var(--warn);cursor:pointer">
-              <span>Low-Spend Mode (Alpha sole gate, 45&ndash;50% handoff &middot; Betas idle &middot; DeepSeek 2 tries &rarr; GLM &middot; GLM-5.4 <code>git status</code> review)</span>
+              <span id="lowSpendToggleLabel">Low-Spend Mode (Alpha sole gate, 45&ndash;50% handoff &middot; Betas idle &middot; Qwen4 / DeepSeek &rarr; GLM builders &middot; GLM-5.4 plan review)</span>
             </label>
             <span class="mono" style="color:var(--warn)">2&ndash;3 cards &middot; 2-try cap</span>
           </div>
           <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
             <label style="display:inline-flex;align-items:center;gap:7px;cursor:pointer;font-size:12.5px;color:var(--text)">
               <input type="checkbox" id="lowSpendAutoToggle" style="accent-color:var(--claude);cursor:pointer" checked>
-              <span id="lowSpendAutoLabel">Auto-enable Low-Spend Mode when Claude Code 5h/7d limit reaches 100%</span>
+              <span id="lowSpendAutoLabel">Auto-enable Low-Spend Mode when the active pack and all failover packs reach 100%</span>
             </label>
             <span class="mono" style="color:var(--dim)">Alerts at 95%</span>
           </div>
@@ -9619,6 +9620,7 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
     spendBanners: document.getElementById("spendBanners"),
     quotaSourcePill: document.getElementById("quotaSourcePill"),
     quotaHintText: document.getElementById("quotaHintText"),
+    quotaChainStatus: document.getElementById("quotaChainStatus"),
     refreshQuotaBtn: document.getElementById("refreshQuotaBtn"),
     providerQuotaCard: document.getElementById("providerQuotaCard"),
     usageProviderQuotaGrid: document.getElementById("usageProviderQuotaGrid"),
@@ -9631,6 +9633,7 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
     weeklyQuotaText: document.getElementById("weeklyQuotaText"),
     weeklyQuotaFill: document.getElementById("weeklyQuotaFill"),
     lowSpendToggle: document.getElementById("lowSpendToggle"),
+    lowSpendToggleLabel: document.getElementById("lowSpendToggleLabel"),
     lowSpendAutoToggle: document.getElementById("lowSpendAutoToggle"),
     dailyLimitInput: document.getElementById("dailyLimitInput"),
     weeklyLimitInput: document.getElementById("weeklyLimitInput"),
@@ -12942,11 +12945,24 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
         opt.textContent = translateCanonicalTier(opt.value, copy.eco);
       }
     }
+    // wp-7q0.1: when a priority-chain-aware spend-guard payload is loaded, the
+    // quota card copy follows the ACTIVE pack via buildSpendGuardCopy instead of
+    // flashing hardcoded ecosystem (Claude-only) copy over it.
+    const sgCopy = (state.spendGuard && typeof buildSpendGuardCopy === "function")
+      ? buildSpendGuardCopy(state.spendGuard)
+      : null;
+    const packSubject = sgCopy && (state.spendGuard.active_pack || state.spendGuard.active_platform)
+      ? sgCopy.primaryLabel
+      : "";
     if (el.quotaCardSub) {
-      el.quotaCardSub.textContent = "Checks live " + copy.quotaSubject + " 5h/7d usage limits, warns at 95%, and activates Alpha-gated Low-Spend Mode at 100%.";
+      el.quotaCardSub.textContent = sgCopy
+        ? sgCopy.cardSubtitle
+        : "Checks live " + copy.quotaSubject + " 5h/7d usage limits, warns at 95%, and activates Alpha-gated Low-Spend Mode at 100%.";
     }
     if (el.lowSpendAutoLabel) {
-      el.lowSpendAutoLabel.textContent = "Auto-enable Low-Spend Mode when " + copy.quotaSubject + " 5h/7d limit reaches 100%";
+      el.lowSpendAutoLabel.textContent = sgCopy
+        ? sgCopy.autoSwitchLabel
+        : "Auto-enable Low-Spend Mode when " + copy.quotaSubject + " 5h/7d limit reaches 100%";
     }
     if (el.usageTierColHead) {
       el.usageTierColHead.textContent = isActual ? "Tier" : copy.tierHeader;
@@ -12957,11 +12973,11 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
     if (el.splitCardTitle) {
       el.splitCardTitle.innerHTML = "<strong>Token Offload Split</strong> (packrun OpenRouter + Local vs. " + esc(copy.planName) + ")";
     }
-    if (el.dailyQuotaLabel && state.spendGuard && (state.spendGuard.quota_live || state.spendGuard.quota_source === "claude_desktop")) {
-      el.dailyQuotaLabel.textContent = "5-Hour Session Limit (" + copy.quotaSubject + ")";
+    if (el.dailyQuotaLabel && state.spendGuard && (packSubject || state.spendGuard.quota_live || state.spendGuard.quota_source === "claude_desktop")) {
+      el.dailyQuotaLabel.textContent = "5-Hour Session Limit (" + (packSubject || copy.quotaSubject) + ")";
     }
-    if (el.weeklyQuotaLabel && state.spendGuard && (state.spendGuard.quota_live || state.spendGuard.quota_source === "claude_desktop")) {
-      el.weeklyQuotaLabel.textContent = "7-Day Weekly Limit (" + copy.quotaSubject + ")";
+    if (el.weeklyQuotaLabel && state.spendGuard && (packSubject || state.spendGuard.quota_live || state.spendGuard.quota_source === "claude_desktop")) {
+      el.weeklyQuotaLabel.textContent = "7-Day Weekly Limit (" + (packSubject || copy.quotaSubject) + ")";
     }
   }
 
@@ -15548,6 +15564,143 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
     renderProviderQuotaCardHtml: renderProviderQuotaCardHtml,
   };
 
+  // ---- Priority-pack spend-guard copy (wp-7q0.1 Part 3) ----
+  // Pure, pack-agnostic view-model builders for the Settings quota card, the
+  // top spend banners, browser notifications and the New Thread launch notice.
+  // Driven by the priority-chain-aware /api/spend-guard payload (active_pack,
+  // priority_chain, low_spend_scope, ...). Zero DOM access so Node unit tests
+  // can extract them via window._wolfedenSpendGuardHelpers; older payloads
+  // without those fields fall back to neutral "Active Pack" copy.
+  function buildSpendGuardCopy(sg) {
+    const activePack = (sg && sg.active_pack) || null;
+    const packName = (activePack && activePack.name) || "";
+    const platLabel = (sg && sg.active_platform_label) || (activePack && activePack.platform_label) || "";
+    const activePlat = String((sg && sg.active_platform) || (activePack && activePack.platform) || "claude").toLowerCase();
+    let primaryLabel;
+    if (packName && platLabel && !platLabel.toLowerCase().includes(packName.toLowerCase())) {
+      primaryLabel = packName + " (" + platLabel + ")";
+    } else {
+      primaryLabel = packName || platLabel || "Active Pack";
+    }
+    const chain = Array.isArray(sg && sg.priority_chain) ? sg.priority_chain : [];
+    const chainSummary = chain.map(function (item) {
+      const nm = (item && (item.pack_name || item.pack_id)) || "?";
+      if (item && item.exhausted) return nm + " (100% exhausted)";
+      if (item && item.has_quota_cap === false) return nm + " (uncapped)";
+      if (item && item.peak_pct != null) return nm + " (" + Math.round(Number(item.peak_pct)) + "%)";
+      return nm;
+    }).join(" -> ");
+    const failoverNames = chain.filter(function (c) { return c && !c.is_active; })
+      .map(function (c) { return c.pack_name || c.pack_id || "?"; })
+      .join(" -> ");
+    const scope = String((sg && sg.low_spend_scope) || ((sg && sg.effective_low_spend) ? "global" : "none")).toLowerCase();
+    const exhaustedList = Array.isArray(sg && sg.exhausted_platforms) ? sg.exhausted_platforms : [];
+    const recFailover = (sg && sg.recommended_failover_pack) || null;
+
+    let chainStatusText = "";
+    if (scope === "standby_exhausted") {
+      chainStatusText = "Priority chain: " + chainSummary + " · Standby exhausted (" + exhaustedList.join(", ") + ") — primary " + primaryLabel + " is healthy (global Low-Spend OFF).";
+    } else if (scope.indexOf("platform:") === 0 && recFailover) {
+      chainStatusText = "Priority chain: " + chainSummary + " · Primary " + primaryLabel + " reached 100% — failover to " + recFailover.name + " recommended (global Low-Spend OFF).";
+    } else if (scope === "global") {
+      chainStatusText = "Priority chain: " + chainSummary + " · Global Low-Spend Mode active" + ((sg && sg.auto_triggered) ? " (all priority packs exhausted)." : " (manual toggle).");
+    } else if (chainSummary) {
+      chainStatusText = "Priority chain: " + chainSummary + " · Scope: healthy";
+    }
+
+    const peakNum = Number((sg && sg.peak_pct) || 0);
+    let notifyBody;
+    if (sg && sg.limit_reached) {
+      if (scope === "global") {
+        notifyBody = "Full priority chain exhausted — Alpha-gated Low-Spend Mode active: Betas idle, Builders -> Qwen4/DeepSeek -> GLM, Reviewers -> GLM-5.4 (plan).";
+      } else if (recFailover) {
+        notifyBody = primaryLabel + " reached 100% — healthy failover " + recFailover.name
+          + ((recFailover.platform_label || recFailover.platform) ? (" (" + (recFailover.platform_label || recFailover.platform) + ")") : "")
+          + " ready; switching there instead of global Low-Spend.";
+      } else {
+        notifyBody = primaryLabel + " reached 100% and every standby pack is exhausted — Alpha-gated Low-Spend Mode: Betas idle, Builders -> Qwen4/DeepSeek -> GLM, Reviewers -> GLM-5.4 (plan).";
+      }
+    } else {
+      notifyBody = primaryLabel + " quota reached " + (Number.isFinite(peakNum) ? peakNum.toFixed(0) : "0") + "%."
+        + (recFailover ? (" Healthy failover ready: " + recFailover.name + ".") : "");
+    }
+
+    return {
+      primaryLabel: primaryLabel,
+      activePlatform: activePlat,
+      scope: scope,
+      chainSummary: chainSummary,
+      cardSubtitle: "Tracks " + primaryLabel + (failoverNames ? " (failover: " + failoverNames + ")" : "") + " — warns at 95%, fails over first, and enables Low-Spend only if the full chain is exhausted.",
+      chainStatusText: chainStatusText,
+      autoSwitchLabel: failoverNames
+        ? ("Auto-enable Low-Spend Mode when " + primaryLabel + " and all failover packs (" + failoverNames + ") reach 100%")
+        : ("Auto-enable Low-Spend Mode when " + primaryLabel + " reaches 100%"),
+      lowSpendToggleLabel: "Low-Spend Mode (Alpha sole gate on " + primaryLabel + ", 45–50% handoff · Betas idle · Qwen4 / DeepSeek -> GLM builders · GLM-5.4 plan review)",
+      launchNoticeMaint: "Maintenance Mode + Low-Spend active (" + primaryLabel + "): Alpha is sole gate; prepending incident-watch-only instruction.",
+      launchNoticeLow: "Low-Spend Mode active (scope: " + scope + "): Builders -> qwen4/deepseek (2 tries -> glm -> Alpha) · Reviewers -> glm-pro plan · local Qwen4 -> read-only/tests.",
+      notifyTitle: (sg && sg.limit_reached)
+        ? ("WolfeDen: Priority Chain Limit Reached (" + primaryLabel + ")")
+        : ("WolfeDen: 95% Usage Warning (" + primaryLabel + ")"),
+      notifyBody: notifyBody,
+    };
+  }
+
+  // Structured top-banner descriptors so renderTopBanners() stays pack-agnostic:
+  // a healthy primary pack under standby_exhausted scope must NOT alarm the top
+  // banner, and a platform-scoped exhaustion recommends failover, not Low-Spend.
+  function buildSpendBannerModel(sg) {
+    const copy = buildSpendGuardCopy(sg);
+    const lowOn = Boolean(sg && sg.effective_low_spend);
+    const maintOn = Boolean(lowOn && sg && sg.maintenance_mode);
+    const scope = String((sg && sg.low_spend_scope) || (lowOn ? "global" : "none")).toLowerCase();
+    let warnBanner = null;
+    let failoverBanner = null;
+    let lowSpendBanner = null;
+    let maintBanner = null;
+    const standbyQuiet = !lowOn && scope === "standby_exhausted";
+    if (!standbyQuiet && !lowOn && scope.indexOf("platform:") === 0 && sg && sg.recommended_failover_pack) {
+      failoverBanner = {
+        title: copy.primaryLabel + " Quota Exhausted — Failover Recommended:",
+        body: copy.primaryLabel + " reached 100%, while failover pack " + sg.recommended_failover_pack.name + " is healthy. Fail over instead of locking all packs into Low-Spend.",
+      };
+    } else if (!standbyQuiet && !lowOn && sg && sg.warning_95) {
+      const usageBit = (sg.rate_limit_detected && copy.activePlatform === "claude")
+        ? "Claude Code rate-limit detected."
+        : (copy.primaryLabel + " usage reached " + Number(sg.primary_peak_pct != null ? sg.primary_peak_pct : (sg.peak_pct || 0)).toFixed(0) + "%.");
+      warnBanner = {
+        title: "95% Usage Warning (" + copy.primaryLabel + "):",
+        body: usageBit + (sg.recommended_failover_pack ? (" Healthy failover ready: " + sg.recommended_failover_pack.name + ".") : " Consider enabling Low-Spend Mode."),
+      };
+    }
+    if (lowOn) {
+      lowSpendBanner = {
+        title: "Low-Spend Mode Active" + ((sg && sg.auto_triggered) ? " (auto-switched — priority chain exhausted)" : " (manual)"),
+        body: "Active pack: " + copy.primaryLabel + " · Scope: " + scope + " · Alpha sole gate (45–50% handoff) · Betas idle · Builders: Qwen4 / DeepSeek -> GLM · Reviewers: GLM-5.4 (plan + git status).",
+      };
+    }
+    if (maintOn) {
+      maintBanner = {
+        title: "MAINTENANCE MODE:",
+        body: "All agents are instructed to pause task work and only run incident-watch.",
+      };
+    }
+    return {
+      copy: copy,
+      lowOn: lowOn,
+      maintOn: maintOn,
+      scope: scope,
+      warnBanner: warnBanner,
+      failoverBanner: failoverBanner,
+      lowSpendBanner: lowSpendBanner,
+      maintBanner: maintBanner,
+    };
+  }
+
+  window._wolfedenSpendGuardHelpers = {
+    buildSpendGuardCopy: buildSpendGuardCopy,
+    buildSpendBannerModel: buildSpendBannerModel,
+  };
+
   function renderSpendGuard(sg) {
     if (!sg || typeof sg !== "object") return;
     state.spendGuard = sg;
@@ -15583,10 +15736,9 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
             : 250)
     );
 
-    if (el.quotaSourcePill) {
-      el.quotaSourcePill.textContent = sg.quota_source_label || (isLiveQuota ? "Claude Code Live" : "Local Fallback");
-      el.quotaSourcePill.style.color = isLiveQuota ? "var(--ok)" : (hasDesktopSample ? "var(--warn)" : "var(--dim)");
-    }
+    const sgCopy = buildSpendGuardCopy(sg);
+    const activePlatform = sgCopy.activePlatform;
+
     if (el.quotaHintText) {
       if (sg.quota_hint) {
         el.quotaHintText.textContent = sg.quota_hint;
@@ -15596,53 +15748,148 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
       }
     }
 
-    if (el.dailyQuotaLabel) {
-      const copy = ecosystemCopy();
-      el.dailyQuotaLabel.textContent = (isLiveQuota || hasDesktopSample)
-        ? ("5-Hour Session Limit (" + copy.quotaSubject + ")")
-        : "24h Usage (Est. Fallback)";
-    }
-    if (el.dailyQuotaText) {
-      if (sg.five_hour_pct != null) {
-        const rst = fmtQuotaReset(sg.five_hour_resets_at);
-        el.dailyQuotaText.textContent = Number(sg.five_hour_pct).toFixed(0) + "% used" + (rst ? (" · " + rst) : "") + (sg.quota_is_stale ? " (stale)" : "");
-      } else if (isLiveQuota || hasDesktopSample) {
-        el.dailyQuotaText.textContent = "n/a in cache";
+    // Pack-agnostic Settings copy (wp-7q0.1): card subtitle, toggle labels and
+    // the priority-chain status line all follow the active pack from the payload.
+    if (el.quotaCardSub) el.quotaCardSub.textContent = sgCopy.cardSubtitle;
+    if (el.lowSpendToggleLabel) el.lowSpendToggleLabel.textContent = sgCopy.lowSpendToggleLabel;
+    if (el.lowSpendAutoLabel) el.lowSpendAutoLabel.textContent = sgCopy.autoSwitchLabel;
+    if (el.quotaChainStatus) {
+      if (sgCopy.chainStatusText) {
+        el.quotaChainStatus.textContent = sgCopy.chainStatusText;
+        el.quotaChainStatus.style.display = "block";
       } else {
-        el.dailyQuotaText.textContent = "$" + dUsd.toFixed(2) + (dLim > 0 ? (" / $" + dLim.toFixed(0) + " (" + Number(sg.daily_pct || 0).toFixed(0) + "%)") : " (fallback off)");
+        el.quotaChainStatus.style.display = "none";
       }
-    }
-    if (el.dailyQuotaFill) {
-      const fillD = sg.five_hour_pct != null ? Number(sg.five_hour_pct) : (isLiveQuota ? 0 : Number(sg.daily_pct || 0));
-      el.dailyQuotaFill.style.width = Math.min(100, fillD) + "%";
-      el.dailyQuotaFill.className = "quota-bar-fill" + (fillD >= 100 ? " over" : (fillD >= 95 ? " warn" : ""));
     }
 
-    if (el.weeklyQuotaLabel) {
-      const copyW = ecosystemCopy();
-      el.weeklyQuotaLabel.textContent = (isLiveQuota || hasDesktopSample)
-        ? ("7-Day Weekly Limit (" + copyW.quotaSubject + ")")
-        : "7d Weekly Usage (Est. Fallback)";
-    }
-    if (el.weeklyQuotaText) {
-      if (sg.seven_day_pct != null) {
-        const rstW = fmtQuotaReset(sg.seven_day_resets_at);
-        const staleTag = sg.quota_is_stale ? " (last cached)" : "";
-        el.weeklyQuotaText.textContent = Number(sg.seven_day_pct).toFixed(0) + "% used" + (rstW ? (" · " + rstW) : "") + staleTag;
-      } else {
-        el.weeklyQuotaText.textContent = "$" + wUsd.toFixed(2) + (wLim > 0 ? (" / $" + wLim.toFixed(0) + " (" + Number(sg.weekly_pct || 0).toFixed(0) + "%)") : " (fallback off)");
+    if (activePlatform === "antigravity" || activePlatform === "codex") {
+      // Live cloud packs (Antigravity / Codex): the top bars track the ACTIVE
+      // pack's own windows, never Claude's; a missing live window degrades to
+      // the estimated weekly cap instead of a fabricated 5h number.
+      const pLive = Boolean(sg.primary_quota_live);
+      const p5h = sg.primary_five_hour_pct;
+      const p5hRst = sg.primary_five_hour_resets_at;
+      const p7d = sg.primary_seven_day_pct;
+      const p7dRst = sg.primary_seven_day_resets_at;
+      if (el.quotaSourcePill) {
+        el.quotaSourcePill.textContent = sg.primary_quota_source_label || sg.quota_source_label || sgCopy.primaryLabel;
+        el.quotaSourcePill.style.color = pLive ? "var(--ok)" : "var(--warn)";
       }
-    }
-    if (el.weeklyQuotaFill) {
-      const fillW = sg.seven_day_pct != null ? Number(sg.seven_day_pct) : Number(sg.weekly_pct || 0);
-      el.weeklyQuotaFill.style.width = Math.min(100, fillW) + "%";
-      el.weeklyQuotaFill.className = "quota-bar-fill" + (fillW >= 100 ? " over" : (fillW >= 95 ? " warn" : ""));
+      if (el.dailyQuotaLabel) {
+        el.dailyQuotaLabel.textContent = "5-Hour Session Limit (" + sgCopy.primaryLabel + ")";
+      }
+      if (el.dailyQuotaText) {
+        if (p5h != null) {
+          const rst = fmtQuotaReset(p5hRst);
+          el.dailyQuotaText.textContent = Number(p5h).toFixed(0) + "% used" + (rst ? (" · " + rst) : "") + (sg.quota_is_stale ? " (stale)" : "");
+        } else {
+          el.dailyQuotaText.textContent = pLive ? "n/a in cache" : "no live window";
+        }
+      }
+      if (el.dailyQuotaFill) {
+        const fillD = p5h != null ? Number(p5h) : 0;
+        el.dailyQuotaFill.style.width = Math.min(100, fillD) + "%";
+        el.dailyQuotaFill.className = "quota-bar-fill" + (fillD >= 100 ? " over" : (fillD >= 95 ? " warn" : ""));
+      }
+      if (el.weeklyQuotaLabel) {
+        el.weeklyQuotaLabel.textContent = "7-Day Weekly Limit (" + sgCopy.primaryLabel + ")";
+      }
+      let fillW = 0;
+      let wText;
+      if (p7d != null) {
+        const rstW = fmtQuotaReset(p7dRst);
+        wText = Number(p7d).toFixed(0) + "% used" + (rstW ? (" · " + rstW) : "") + (sg.quota_is_stale ? " (last cached)" : "");
+        fillW = Number(p7d);
+      } else {
+        const cu = (sg.cloud_usage && typeof sg.cloud_usage === "object") ? sg.cloud_usage[activePlatform] : null;
+        const estPct = cu && cu.total_weekly_pct != null ? Number(cu.total_weekly_pct) : null;
+        const limW = Number(activePlatform === "antigravity" ? agyLim : codexLim);
+        if (estPct != null && Number.isFinite(estPct)) {
+          wText = estPct.toFixed(0) + "% used (est cap)";
+          fillW = estPct;
+        } else {
+          wText = limW > 0 ? ("est cap $" + limW.toFixed(0) + " / 7d") : "no weekly data";
+        }
+      }
+      if (el.weeklyQuotaText) el.weeklyQuotaText.textContent = wText;
+      if (el.weeklyQuotaFill) {
+        el.weeklyQuotaFill.style.width = Math.min(100, fillW) + "%";
+        el.weeklyQuotaFill.className = "quota-bar-fill" + (fillW >= 100 ? " over" : (fillW >= 95 ? " warn" : ""));
+      }
+    } else if (activePlatform === "openrouter" || activePlatform === "local-basalt" || activePlatform === "local-vllm") {
+      // Uncapped failover packs: no subscription quota to burn — never show a
+      // fabricated Claude-style percentage.
+      if (el.quotaSourcePill) {
+        el.quotaSourcePill.textContent = sg.primary_quota_source_label || "Uncapped";
+        el.quotaSourcePill.style.color = "var(--ok)";
+      }
+      if (el.dailyQuotaLabel) el.dailyQuotaLabel.textContent = "5-Hour Session Limit (" + sgCopy.primaryLabel + ")";
+      if (el.dailyQuotaText) el.dailyQuotaText.textContent = "0% (uncapped)";
+      if (el.dailyQuotaFill) {
+        el.dailyQuotaFill.style.width = "0%";
+        el.dailyQuotaFill.className = "quota-bar-fill";
+      }
+      if (el.weeklyQuotaLabel) el.weeklyQuotaLabel.textContent = "7-Day Weekly Limit (" + sgCopy.primaryLabel + ")";
+      if (el.weeklyQuotaText) el.weeklyQuotaText.textContent = "0% (uncapped)";
+      if (el.weeklyQuotaFill) {
+        el.weeklyQuotaFill.style.width = "0%";
+        el.weeklyQuotaFill.className = "quota-bar-fill";
+      }
+    } else {
+      // Claude (default, or an older payload without active_platform): keep the
+      // existing bar rendering, labelled with the dynamic pack name when live.
+      if (el.quotaSourcePill) {
+        el.quotaSourcePill.textContent = sg.quota_source_label || (isLiveQuota ? "Claude Code Live" : "Local Fallback");
+        el.quotaSourcePill.style.color = isLiveQuota ? "var(--ok)" : (hasDesktopSample ? "var(--warn)" : "var(--dim)");
+      }
+      if (el.dailyQuotaLabel) {
+        el.dailyQuotaLabel.textContent = (isLiveQuota || hasDesktopSample)
+          ? ("5-Hour Session Limit (" + sgCopy.primaryLabel + ")")
+          : "24h Usage (Est. Fallback)";
+      }
+      if (el.dailyQuotaText) {
+        if (sg.five_hour_pct != null) {
+          const rst = fmtQuotaReset(sg.five_hour_resets_at);
+          el.dailyQuotaText.textContent = Number(sg.five_hour_pct).toFixed(0) + "% used" + (rst ? (" · " + rst) : "") + (sg.quota_is_stale ? " (stale)" : "");
+        } else if (isLiveQuota || hasDesktopSample) {
+          el.dailyQuotaText.textContent = "n/a in cache";
+        } else {
+          el.dailyQuotaText.textContent = "$" + dUsd.toFixed(2) + (dLim > 0 ? (" / $" + dLim.toFixed(0) + " (" + Number(sg.daily_pct || 0).toFixed(0) + "%)") : " (fallback off)");
+        }
+      }
+      if (el.dailyQuotaFill) {
+        const fillD = sg.five_hour_pct != null ? Number(sg.five_hour_pct) : (isLiveQuota ? 0 : Number(sg.daily_pct || 0));
+        el.dailyQuotaFill.style.width = Math.min(100, fillD) + "%";
+        el.dailyQuotaFill.className = "quota-bar-fill" + (fillD >= 100 ? " over" : (fillD >= 95 ? " warn" : ""));
+      }
+      if (el.weeklyQuotaLabel) {
+        el.weeklyQuotaLabel.textContent = (isLiveQuota || hasDesktopSample)
+          ? ("7-Day Weekly Limit (" + sgCopy.primaryLabel + ")")
+          : "7d Weekly Usage (Est. Fallback)";
+      }
+      if (el.weeklyQuotaText) {
+        if (sg.seven_day_pct != null) {
+          const rstW = fmtQuotaReset(sg.seven_day_resets_at);
+          const staleTag = sg.quota_is_stale ? " (last cached)" : "";
+          el.weeklyQuotaText.textContent = Number(sg.seven_day_pct).toFixed(0) + "% used" + (rstW ? (" · " + rstW) : "") + staleTag;
+        } else {
+          el.weeklyQuotaText.textContent = "$" + wUsd.toFixed(2) + (wLim > 0 ? (" / $" + wLim.toFixed(0) + " (" + Number(sg.weekly_pct || 0).toFixed(0) + "%)") : " (fallback off)");
+        }
+      }
+      if (el.weeklyQuotaFill) {
+        const fillW2 = sg.seven_day_pct != null ? Number(sg.seven_day_pct) : Number(sg.weekly_pct || 0);
+        el.weeklyQuotaFill.style.width = Math.min(100, fillW2) + "%";
+        el.weeklyQuotaFill.className = "quota-bar-fill" + (fillW2 >= 100 ? " over" : (fillW2 >= 95 ? " warn" : ""));
+      }
     }
 
     // Live provider quotas (wp-15p): keep the Settings row and the Usage panel in
     // sync from the same spend-guard payload, so any refresh updates both.
+    // Settings shows the packs that are NOT the primary (the primary's live bars
+    // are already the two top bars); the Usage panel keeps all three.
     if (sg.provider_quotas && typeof sg.provider_quotas === "object") {
-      renderProviderQuotas(sg.provider_quotas, el.settingsProviderQuotaGrid, ["antigravity", "codex"]);
+      const settingsKeys = ["claude", "antigravity", "codex"].filter(function (k) { return k !== activePlatform; });
+      renderProviderQuotas(sg.provider_quotas, el.settingsProviderQuotaGrid, settingsKeys);
       renderProviderQuotas(sg.provider_quotas, el.usageProviderQuotaGrid, ["claude", "antigravity", "codex"]);
     }
 
@@ -15668,16 +15915,11 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
       state.lastSpendAlertKey = alertKey;
       if (state.notifyEnabled && typeof Notification !== "undefined" && Notification.permission === "granted") {
         try {
-          new Notification(
-            sg.limit_reached ? "WolfeDen: Claude Limit Reached" : "WolfeDen: 95% Usage Warning",
-            {
-              body: sg.limit_reached
-                ? "Alpha-gated Low-Spend Mode: Betas idle, Builders -> DeepSeek/GLM, Review -> GLM-5.4 (plan), Qwen4 -> read-only."
-                : ("Claude Code quota reached " + Number(sg.peak_pct || 0).toFixed(0) + "%."),
-              icon: "/assets/wolf-icon-192.png",
-              tag: "wolfeden-spend-guard",
-            }
-          );
+          new Notification(sgCopy.notifyTitle, {
+            body: sgCopy.notifyBody,
+            icon: "/assets/wolf-icon-192.png",
+            tag: "wolfeden-spend-guard",
+          });
         } catch (_) {}
       }
     }
@@ -15687,24 +15929,30 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
     if (!el.spendBanners) return;
     const sg = state.spendGuard || {};
     const wg = state.workloadGuard || {};
-    const lowOn = Boolean(sg.effective_low_spend);
-    const maintOn = Boolean(lowOn && sg.maintenance_mode);
+    // Pack-agnostic spend banners (wp-7q0.1): titles/bodies come from the pure
+    // buildSpendBannerModel() view model; every dynamic string is esc()'d.
+    const bm = buildSpendBannerModel(sg);
     const bars = [];
-    if (sg.warning_95 && !lowOn) {
-      const hitWhy = sg.rate_limit_detected
-        ? "Claude Code rate-limit detected."
-        : ("Claude usage reached " + Number(sg.peak_pct || 0).toFixed(0) + "% of your Claude Code limit.");
+    if (bm.failoverBanner) {
       bars.push(
         '<div class="spend-banner warn95">' +
-          '<span><strong>95% Usage Warning:</strong> ' + esc(hitWhy) + ' Consider enabling Low-Spend Mode (Alpha sole gate · DeepSeek/GLM builders · GLM-5.4 review).</span>' +
+          '<span><strong>' + esc(bm.failoverBanner.title) + '</strong> ' + esc(bm.failoverBanner.body) + '</span>' +
           '<button type="button" class="btn-ghost" data-spend-act="enable-low" style="font-size:11.5px;padding:3px 9px">Enable Low-Spend</button>' +
         '</div>'
       );
     }
-    if (lowOn) {
+    if (bm.warnBanner) {
+      bars.push(
+        '<div class="spend-banner warn95">' +
+          '<span><strong>' + esc(bm.warnBanner.title) + '</strong> ' + esc(bm.warnBanner.body) + '</span>' +
+          '<button type="button" class="btn-ghost" data-spend-act="enable-low" style="font-size:11.5px;padding:3px 9px">Enable Low-Spend</button>' +
+        '</div>'
+      );
+    }
+    if (bm.lowSpendBanner) {
       bars.push(
         '<div class="spend-banner lowspend">' +
-          '<span><strong>Low-Spend Mode Active' + (sg.auto_triggered ? ' (auto-switched at 100%)' : '') + ':</strong> Alpha sole gate (handoff @ 45&ndash;50% ctx) &middot; Betas idle &middot; Builders: <strong>DeepSeek (2 tries) &rarr; GLM</strong> &middot; Reviewers: <strong>GLM-5.4 (plan + git status)</strong> &middot; Qwen4: read-only/tests.</span>' +
+          '<span><strong>' + esc(bm.lowSpendBanner.title) + ':</strong> ' + esc(bm.lowSpendBanner.body) + '</span>' +
           '<span style="display:inline-flex;gap:6px">' +
             '<button type="button" class="btn-ghost" data-spend-act="notify-alpha" style="font-size:11.5px;padding:3px 9px">Notify Wolfe</button>' +
             '<button type="button" class="btn-ghost" data-spend-act="open-settings" style="font-size:11.5px;padding:3px 9px">Settings</button>' +
@@ -15712,10 +15960,10 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
         '</div>'
       );
     }
-    if (maintOn) {
+    if (bm.maintBanner) {
       bars.push(
         '<div class="spend-banner maint">' +
-          '<span><strong>MAINTENANCE MODE:</strong> All agents are instructed to pause task work and only run <strong>incident-watch</strong>.</span>' +
+          '<span><strong>' + esc(bm.maintBanner.title) + '</strong> ' + esc(bm.maintBanner.body) + '</span>' +
           '<span style="display:inline-flex;gap:6px">' +
             '<button type="button" class="btn-ghost" data-spend-act="notify-alpha" style="font-size:11.5px;padding:3px 9px">Notify Wolfe</button>' +
             '<button type="button" class="btn-ghost" data-spend-act="exit-maint" style="font-size:11.5px;padding:3px 9px">Exit Maintenance</button>' +
@@ -20449,11 +20697,13 @@ a.bead-pr-pill:hover { border-color: var(--border-strong); color: var(--text); }
       el.newModel.value = (el.newMode && el.newMode.value === "plan") ? "local-vllm" : "deepseek";
     }
     if (el.launchSpendNotice) {
+      // Pack-agnostic launch notice (wp-7q0.1): names the active pack and scope.
+      const sgLaunch = buildSpendGuardCopy(state.spendGuard);
       if (maintOn) {
-        el.launchSpendNotice.textContent = "Maintenance Mode + Low-Spend active: Alpha is sole Opus gate; prepending incident-watch-only instruction.";
+        el.launchSpendNotice.textContent = sgLaunch.launchNoticeMaint;
         el.launchSpendNotice.classList.add("show");
       } else if (lowOn) {
-        el.launchSpendNotice.textContent = "Low-Spend Mode active: Builders -> deepseek (2 tries -> glm -> Alpha) · Reviewers -> glm-pro plan (git status + Must-fix / Scope-check / Verified) · Qwen4 -> read-only/tests.";
+        el.launchSpendNotice.textContent = sgLaunch.launchNoticeLow;
         el.launchSpendNotice.classList.add("show");
       } else {
         el.launchSpendNotice.classList.remove("show");

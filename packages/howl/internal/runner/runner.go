@@ -528,24 +528,101 @@ type RouteDecision struct {
 	ResolvedModel  string
 	PermissionMode string
 	LowSpendActive bool
+	LowSpendScope  string
 	Maintenance    bool
 	Warnings       []string
 	PromptPrefix   string
 }
 
+// ModelPlatform maps a model name to the platform key the scoped Low-Spend
+// rules reason about (claude, antigravity, codex, local-basalt, local-vllm,
+// openrouter). Matching trims whitespace and ignores case; "" means the model
+// is not recognised as belonging to a scoped platform.
+func ModelPlatform(model string) string {
+	m := strings.ToLower(strings.TrimSpace(model))
+	switch {
+	case strings.HasPrefix(m, "claude-"), strings.HasPrefix(m, "anthropic/"):
+		return "claude"
+	case m == "opus", m == "sonnet", m == "haiku", m == "fable":
+		return "claude"
+	case strings.HasPrefix(m, "antigravity-"), strings.HasPrefix(m, "openrouter/google/"):
+		return "antigravity"
+	case strings.Contains(m, "gemini"), strings.Contains(m, "neon"), strings.Contains(m, "carbon"),
+		strings.Contains(m, "argon"), strings.Contains(m, "hydrogen"):
+		return "antigravity"
+	case strings.HasPrefix(m, "codex-"), strings.HasPrefix(m, "openai/"),
+		strings.HasPrefix(m, "openrouter/openai/"), strings.HasPrefix(m, "gpt-"):
+		return "codex"
+	case m == "local-basalt", strings.HasPrefix(m, "basalt/"), m == "qwen4-35b-a3b-nvfp4":
+		return "local-basalt"
+	case m == "local-vllm", strings.HasPrefix(m, "vllm/"):
+		return "local-vllm"
+	case m == "qwen4", m == "deepseek", m == "glm", m == "glm-pro", strings.HasPrefix(m, "openrouter/"):
+		return "openrouter"
+	}
+	return ""
+}
+
 // ApplyGuardrails enforces Low-Spend and Maintenance Mode rules cleanly without executing anything.
+// It is the legacy global-only entry point: lowSpend selects the global scope.
 func ApplyGuardrails(model, perm, role, label string, explicitModel, forceModel, lowSpend, maintenance bool) (RouteDecision, error) {
+	scope := "none"
+	if lowSpend {
+		scope = "global"
+	}
+	return ApplyScopedGuardrails(model, perm, role, label, explicitModel, forceModel, config.LowSpendConfig{
+		LowSpend:    lowSpend,
+		Maintenance: maintenance,
+		Scope:       scope,
+	})
+}
+
+// ApplyScopedGuardrails enforces Low-Spend and Maintenance Mode rules with
+// pack/platform scoping, without executing anything. Global Low-Spend (scope
+// "" or "global") keeps the historical routing; a standby_exhausted or
+// platform:<name> scope only redirects runs whose model belongs to an
+// exhausted platform, leaving healthy primary-pack models untouched.
+func ApplyScopedGuardrails(model, perm, role, label string, explicitModel, forceModel bool, cfg config.LowSpendConfig) (RouteDecision, error) {
+	scope := strings.ToLower(strings.TrimSpace(cfg.Scope))
+
+	exhaustedSet := map[string]bool{}
+	for _, p := range cfg.ExhaustedPlatforms {
+		if p = strings.ToLower(strings.TrimSpace(p)); p != "" {
+			exhaustedSet[p] = true
+		}
+	}
+	if rest, found := strings.CutPrefix(scope, "platform:"); found {
+		if rest = strings.ToLower(strings.TrimSpace(rest)); rest != "" {
+			exhaustedSet[rest] = true
+		}
+	}
+
+	globalLowSpend := cfg.LowSpend && (scope == "" || scope == "global")
+	modelPlat := ModelPlatform(model)
+	scopedBlocked := !globalLowSpend &&
+		(scope == "standby_exhausted" || strings.HasPrefix(scope, "platform:")) &&
+		modelPlat != "" && exhaustedSet[modelPlat]
+
+	scopeDisplay := scope
+	if scope == "" {
+		scopeDisplay = "none"
+		if globalLowSpend {
+			scopeDisplay = "global"
+		}
+	}
+
 	dec := RouteDecision{
 		Model:          model,
 		PermissionMode: perm,
-		LowSpendActive: lowSpend,
-		Maintenance:    maintenance,
+		LowSpendActive: globalLowSpend || scopedBlocked,
+		LowSpendScope:  scopeDisplay,
+		Maintenance:    cfg.Maintenance && globalLowSpend,
 	}
 
 	roleLow := strings.ToLower(strings.TrimSpace(role))
 	labelLow := strings.ToLower(strings.TrimSpace(label))
 
-	if maintenance && !forceModel {
+	if dec.Maintenance && !forceModel {
 		isIncident := strings.Contains(roleLow, "incident") || strings.Contains(labelLow, "incident")
 		if !isIncident {
 			return dec, errors.New("maintenance mode is active in ~/.claude/wolfeden.json: non-incident task runs are paused (pass --force-model or label as incident-watch to override)")
@@ -553,7 +630,7 @@ func ApplyGuardrails(model, perm, role, label string, explicitModel, forceModel,
 		dec.PromptPrefix = "[MAINTENANCE MODE — INCIDENT-WATCH ONLY: Pause all normal feature/task work and only run incident-watch.]"
 	}
 
-	if lowSpend && !forceModel {
+	if globalLowSpend && !forceModel {
 		origModel := dec.Model
 		origPerm := dec.PermissionMode
 
@@ -588,6 +665,39 @@ func ApplyGuardrails(model, perm, role, label string, explicitModel, forceModel,
 		}
 		dec.Warnings = append(dec.Warnings,
 			fmt.Sprintf("[low-spend] Alpha-gated Low-Spend Mode active (Builders->qwen4/deepseek/glm max 2 retries, Reviewers->glm-pro plan git-status gate, Qwen4->read-only/tests; running %s/%s).", dec.Model, dec.PermissionMode))
+
+		var contracts []string
+		if roleLow == "reviewer" {
+			contracts = append(contracts, "[LOW-SPEND REVIEWER CONTRACT: Read-only first pass. Run 'git status' to flag any stray scratch files or out-of-scope edits, then end with ONLY: Must-fix / Scope-check / Verified.]")
+		} else if roleLow != "beta" && roleLow != "manager" && dec.PermissionMode != "plan" {
+			contracts = append(contracts, "[LOW-SPEND BUILDER GUARDRAIL: Never run git fetch/commit/merge/push. Cap retries at 2 failed attempts on the same error, then stop and report the blocker cleanly for escalation (qwen4 -> deepseek -> glm -> Alpha).]")
+		}
+		if dec.PromptPrefix != "" {
+			contracts = append([]string{dec.PromptPrefix}, contracts...)
+		}
+		dec.PromptPrefix = strings.Join(contracts, "\n\n")
+	}
+
+	if scopedBlocked && !forceModel {
+		origModel := dec.Model
+		origPerm := dec.PermissionMode
+
+		switch {
+		case roleLow == "reviewer":
+			dec.Model = "glm-pro"
+			dec.PermissionMode = "plan"
+		case roleLow == "beta" || roleLow == "manager":
+			dec.Model = "glm-pro"
+			dec.PermissionMode = "plan"
+		case dec.PermissionMode == "plan":
+			dec.Model = "local-vllm"
+		default:
+			dec.Model = "qwen4"
+		}
+
+		dec.Warnings = append(dec.Warnings,
+			fmt.Sprintf("[low-spend:%s] Platform %s is exhausted (scope=%s); routing %s (%s) -> %s (%s) (pass --force-model to bypass).",
+				modelPlat, modelPlat, scope, origModel, origPerm, dec.Model, dec.PermissionMode))
 
 		var contracts []string
 		if roleLow == "reviewer" {
@@ -737,8 +847,8 @@ func Run(opts Options) (Result, error) {
 	// passed explicitly.
 	opts.MaxTurns = ResolveMaxTurns(opts.MaxTurns, opts.MaxTurnsExplicit, opts.Effort)
 
-	lowSpend, maintenance := config.ReadLowSpendFlags(paths.WolfedenCfg)
-	dec, err := ApplyGuardrails(opts.Model, opts.PermissionMode, opts.Role, opts.Label, opts.ModelExplicit, opts.ForceModel, lowSpend, maintenance)
+	lowSpendCfg := config.ReadLowSpendConfig(paths.WolfedenCfg)
+	dec, err := ApplyScopedGuardrails(opts.Model, opts.PermissionMode, opts.Role, opts.Label, opts.ModelExplicit, opts.ForceModel, lowSpendCfg)
 	if err != nil {
 		return res, err
 	}

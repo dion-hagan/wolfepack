@@ -240,6 +240,271 @@ func TestApplyGuardrailsLowSpendAndMaintenance(t *testing.T) {
 	}
 }
 
+func TestModelPlatform(t *testing.T) {
+	cases := map[string]string{
+		"claude-opus":                     "claude",
+		"claude-sonnet":                   "claude",
+		"Anthropic/claude-haiku":          "claude",
+		"opus":                            "claude",
+		"sonnet":                          "claude",
+		"haiku":                           "claude",
+		"fable":                           "claude",
+		"antigravity-pro":                 "antigravity",
+		"antigravity-flash-lite":          "antigravity",
+		"OpenRouter/google/gemini-4-neon": "antigravity",
+		"gemini-4-pro":                    "antigravity",
+		"codex-gpt":                       "codex",
+		"OpenRouter/openai/gpt-6.2-sol":   "codex",
+		"openai/gpt-5":                    "codex",
+		"gpt-6.2-sol":                     "codex",
+		"local-basalt":                    "local-basalt",
+		"basalt/qwen4-35b-a3b":            "local-basalt",
+		"Qwen4-35B-A3B-NVFP4":             "local-basalt",
+		"local-vllm":                      "local-vllm",
+		"vLLM/qwen4-35b-a3b":              "local-vllm",
+		"qwen4":                           "openrouter",
+		"deepseek":                        "openrouter",
+		"glm":                             "openrouter",
+		"glm-pro":                         "openrouter",
+		"OpenRouter/qwen/qwen4-35b-a3b":   "openrouter",
+		"":                                "",
+		"mystery-model":                   "",
+	}
+	for in, want := range cases {
+		if got := ModelPlatform(in); got != want {
+			t.Errorf("ModelPlatform(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// A standby-only exhaustion must never touch healthy primary-pack runs: only
+// models on the exhausted platform are redirected.
+func TestApplyScopedGuardrailsStandbyExhaustedDoesNotBlockHealthyPrimary(t *testing.T) {
+	cfg := config.LowSpendConfig{
+		Scope:              "standby_exhausted",
+		ExhaustedPlatforms: []string{"claude"},
+		ActivePlatform:     "antigravity",
+	}
+
+	// A healthy primary build stays exactly as requested.
+	dec, err := ApplyScopedGuardrails("antigravity-pro", "acceptEdits", "pup", "Build parser", true, false, cfg)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if dec.Model != "antigravity-pro" || dec.PermissionMode != "acceptEdits" {
+		t.Errorf("expected antigravity-pro/acceptEdits kept, got %s/%s", dec.Model, dec.PermissionMode)
+	}
+	if dec.LowSpendActive {
+		t.Errorf("expected LowSpendActive=false for a healthy primary platform")
+	}
+	if len(dec.Warnings) != 0 {
+		t.Errorf("expected zero warnings for a healthy primary platform, got %v", dec.Warnings)
+	}
+	if dec.LowSpendScope != "standby_exhausted" {
+		t.Errorf("expected LowSpendScope=standby_exhausted, got %q", dec.LowSpendScope)
+	}
+	if dec.PromptPrefix != "" {
+		t.Errorf("expected no prompt contract for an untouched healthy run, got %q", dec.PromptPrefix)
+	}
+
+	// Beta leads on a healthy platform are left alone too.
+	dec, err = ApplyScopedGuardrails("antigravity-pro", "acceptEdits", "beta", "Lead parser work", true, false, cfg)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if dec.Model != "antigravity-pro" || dec.PermissionMode != "acceptEdits" || dec.LowSpendActive || len(dec.Warnings) != 0 {
+		t.Errorf("expected the healthy beta run kept and unflagged, got %s/%s active=%v warnings=%v", dec.Model, dec.PermissionMode, dec.LowSpendActive, dec.Warnings)
+	}
+
+	// The local Basalt route stays untouched as well.
+	dec, err = ApplyScopedGuardrails("local-basalt", "acceptEdits", "pup", "Build parser", true, false, cfg)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if dec.Model != "local-basalt" || dec.PermissionMode != "acceptEdits" || dec.LowSpendActive || len(dec.Warnings) != 0 {
+		t.Errorf("expected the healthy local-basalt run kept and unflagged, got %s/%s active=%v warnings=%v", dec.Model, dec.PermissionMode, dec.LowSpendActive, dec.Warnings)
+	}
+	if dec.ResolvedModel != "basalt/qwen4-35b-a3b" {
+		t.Errorf("expected the resolved Basalt route, got %q", dec.ResolvedModel)
+	}
+
+	// A claude build is redirected to the qwen4 OpenRouter default.
+	dec, err = ApplyScopedGuardrails("claude-opus", "acceptEdits", "pup", "Build parser", true, false, cfg)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if dec.Model != "qwen4" || dec.PermissionMode != "acceptEdits" {
+		t.Errorf("expected the claude build redirect to qwen4/acceptEdits, got %s/%s", dec.Model, dec.PermissionMode)
+	}
+	if !dec.LowSpendActive {
+		t.Errorf("expected LowSpendActive=true for an exhausted-platform redirect")
+	}
+	if !strings.Contains(strings.Join(dec.Warnings, "\n"), "[low-spend:claude]") {
+		t.Errorf("expected a [low-spend:claude] warning, got %v", dec.Warnings)
+	}
+	if !strings.Contains(dec.PromptPrefix, "LOW-SPEND BUILDER GUARDRAIL") {
+		t.Errorf("missing builder guardrail: %q", dec.PromptPrefix)
+	}
+	if dec.ResolvedModel != "OpenRouter/qwen/qwen4-35b-a3b" {
+		t.Errorf("expected the resolved qwen4 route, got %q", dec.ResolvedModel)
+	}
+
+	// A claude reviewer routes to glm-pro/plan with the reviewer contract.
+	dec, err = ApplyScopedGuardrails("claude-sonnet", "acceptEdits", "reviewer", "Review PR", true, false, cfg)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if dec.Model != "glm-pro" || dec.PermissionMode != "plan" || !dec.LowSpendActive {
+		t.Errorf("expected the claude reviewer redirect to glm-pro/plan, got %s/%s active=%v", dec.Model, dec.PermissionMode, dec.LowSpendActive)
+	}
+	if !strings.Contains(dec.PromptPrefix, "LOW-SPEND REVIEWER CONTRACT") {
+		t.Errorf("missing reviewer contract: %q", dec.PromptPrefix)
+	}
+
+	// A claude beta lead routes to glm-pro/plan without the global idle warning.
+	dec, err = ApplyScopedGuardrails("claude-opus", "acceptEdits", "beta", "Lead parser work", true, false, cfg)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if dec.Model != "glm-pro" || dec.PermissionMode != "plan" || !dec.LowSpendActive {
+		t.Errorf("expected the claude beta redirect to glm-pro/plan, got %s/%s active=%v", dec.Model, dec.PermissionMode, dec.LowSpendActive)
+	}
+	if strings.Contains(strings.Join(dec.Warnings, "\n"), "Betas should remain idle") {
+		t.Errorf("scoped exhaustion must not emit the global beta idle warning, got %v", dec.Warnings)
+	}
+
+	// --force-model bypasses the scoped redirect entirely.
+	dec, err = ApplyScopedGuardrails("claude-opus", "acceptEdits", "pup", "Build parser", true, true, cfg)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if dec.Model != "claude-opus" || dec.PermissionMode != "acceptEdits" {
+		t.Errorf("expected --force-model to keep claude-opus/acceptEdits, got %s/%s", dec.Model, dec.PermissionMode)
+	}
+	if len(dec.Warnings) != 0 {
+		t.Errorf("expected zero warnings with --force-model, got %v", dec.Warnings)
+	}
+}
+
+func TestApplyScopedGuardrailsPlatformScopeAndGlobalScope(t *testing.T) {
+	// platform:antigravity — only the named platform's runs are redirected.
+	cfg := config.LowSpendConfig{Scope: "platform:antigravity"}
+
+	dec, err := ApplyScopedGuardrails("antigravity-pro", "acceptEdits", "pup", "Build parser", true, false, cfg)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if dec.Model != "qwen4" || !dec.LowSpendActive {
+		t.Errorf("expected the antigravity build redirect to qwen4, got %s active=%v", dec.Model, dec.LowSpendActive)
+	}
+	if !strings.Contains(strings.Join(dec.Warnings, "\n"), "[low-spend:antigravity]") {
+		t.Errorf("expected a [low-spend:antigravity] warning, got %v", dec.Warnings)
+	}
+	if dec.LowSpendScope != "platform:antigravity" {
+		t.Errorf("expected LowSpendScope=platform:antigravity, got %q", dec.LowSpendScope)
+	}
+
+	for _, model := range []string{"claude-opus", "codex-gpt", "local-basalt"} {
+		dec, err = ApplyScopedGuardrails(model, "acceptEdits", "pup", "Build parser", true, false, cfg)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if dec.Model != model || dec.PermissionMode != "acceptEdits" || dec.LowSpendActive || len(dec.Warnings) != 0 {
+			t.Errorf("expected %s kept and unflagged under platform:antigravity, got %s/%s active=%v warnings=%v", model, dec.Model, dec.PermissionMode, dec.LowSpendActive, dec.Warnings)
+		}
+	}
+
+	// low_spend_mode on with a standby-only scope still only scopes to the exhausted platform.
+	cfg = config.LowSpendConfig{LowSpend: true, Scope: "standby_exhausted", ExhaustedPlatforms: []string{"claude"}}
+	dec, err = ApplyScopedGuardrails("antigravity-pro", "acceptEdits", "pup", "Build parser", true, false, cfg)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if dec.Model != "antigravity-pro" || dec.LowSpendActive || len(dec.Warnings) != 0 {
+		t.Errorf("expected the healthy antigravity run untouched under standby scope, got %s active=%v warnings=%v", dec.Model, dec.LowSpendActive, dec.Warnings)
+	}
+	dec, err = ApplyScopedGuardrails("local-basalt", "acceptEdits", "pup", "Build parser", true, false, cfg)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if dec.Model != "local-basalt" || dec.LowSpendActive || len(dec.Warnings) != 0 {
+		t.Errorf("expected the healthy local-basalt run untouched under standby scope, got %s active=%v warnings=%v", dec.Model, dec.LowSpendActive, dec.Warnings)
+	}
+	dec, err = ApplyScopedGuardrails("claude-opus", "acceptEdits", "pup", "Build parser", true, false, cfg)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if dec.Model != "qwen4" || !dec.LowSpendActive {
+		t.Errorf("expected the claude build redirect under standby scope, got %s active=%v", dec.Model, dec.LowSpendActive)
+	}
+
+	// global — the historical full low-spend routing across every platform.
+	cfg = config.LowSpendConfig{LowSpend: true, Scope: "global"}
+	dec, err = ApplyScopedGuardrails("local-basalt", "acceptEdits", "pup", "Build parser", true, false, cfg)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if dec.Model != "qwen4" || !dec.LowSpendActive || dec.LowSpendScope != "global" {
+		t.Errorf("expected the global-scope local-basalt build redirect to qwen4, got %s active=%v scope=%q", dec.Model, dec.LowSpendActive, dec.LowSpendScope)
+	}
+	dec, err = ApplyScopedGuardrails("antigravity-pro", "acceptEdits", "pup", "Build parser", true, false, cfg)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if dec.Model != "qwen4" {
+		t.Errorf("expected the global-scope antigravity build redirect to qwen4, got %s", dec.Model)
+	}
+	dec, err = ApplyScopedGuardrails("deepseek", "acceptEdits", "reviewer", "Review PR", true, false, cfg)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if dec.Model != "glm-pro" || dec.PermissionMode != "plan" || !strings.Contains(dec.PromptPrefix, "LOW-SPEND REVIEWER CONTRACT") {
+		t.Errorf("expected the global-scope reviewer routing to glm-pro/plan with contract, got %s/%s prefix=%q", dec.Model, dec.PermissionMode, dec.PromptPrefix)
+	}
+
+	// Maintenance Mode is enforced in the global scope only.
+	mcfg := config.LowSpendConfig{LowSpend: true, Maintenance: true, Scope: "global"}
+	_, err = ApplyScopedGuardrails("deepseek", "acceptEdits", "pup", "Add feature", true, false, mcfg)
+	if err == nil {
+		t.Fatalf("expected maintenance mode error for a global-scope feature task")
+	}
+	dec, err = ApplyScopedGuardrails("deepseek", "plan", "pup", "incident-watch alert", true, false, mcfg)
+	if err != nil {
+		t.Fatalf("expected incident-watch to be permitted in maintenance mode: %v", err)
+	}
+	if !strings.Contains(dec.PromptPrefix, "INCIDENT-WATCH ONLY") {
+		t.Errorf("expected the incident-watch contract, got %q", dec.PromptPrefix)
+	}
+
+	// A scoped config suppresses Maintenance even with maintenance_mode on.
+	scfg := config.LowSpendConfig{LowSpend: true, Maintenance: true, Scope: "standby_exhausted", ExhaustedPlatforms: []string{"claude"}}
+	dec, err = ApplyScopedGuardrails("antigravity-pro", "acceptEdits", "pup", "Add feature", true, false, scfg)
+	if err != nil {
+		t.Fatalf("expected no maintenance error in standby scope: %v", err)
+	}
+	if dec.Maintenance {
+		t.Errorf("expected Maintenance=false outside the global scope")
+	}
+
+	// An empty scope with low_spend off is a plain no-op reported as "none".
+	dec, err = ApplyScopedGuardrails("claude-opus", "acceptEdits", "pup", "Build parser", true, false, config.LowSpendConfig{})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if dec.Model != "claude-opus" || dec.LowSpendActive || dec.LowSpendScope != "none" || len(dec.Warnings) != 0 {
+		t.Errorf("expected a disabled config to be a no-op, got %s active=%v scope=%q warnings=%v", dec.Model, dec.LowSpendActive, dec.LowSpendScope, dec.Warnings)
+	}
+
+	// A legacy empty scope with low_spend on still enforces and reports global.
+	dec, err = ApplyScopedGuardrails("claude-opus", "acceptEdits", "pup", "Build parser", true, false, config.LowSpendConfig{LowSpend: true})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if dec.Model != "qwen4" || !dec.LowSpendActive || dec.LowSpendScope != "global" {
+		t.Errorf("expected the legacy empty scope to enforce global low-spend, got %s active=%v scope=%q", dec.Model, dec.LowSpendActive, dec.LowSpendScope)
+	}
+}
+
 func TestStreamLineWritesMetaAndEventsJSONL(t *testing.T) {
 	dir := t.TempDir()
 	metaPath := filepath.Join(dir, "test-run.meta.json")

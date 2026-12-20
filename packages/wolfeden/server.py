@@ -826,7 +826,7 @@ def _strip_nul_bytes(text):
 
 _SPEND_GUARD_LOCK = threading.Lock()
 _SPEND_GUARD_COMPUTE_LOCK = threading.Lock()
-_SPEND_GUARD_CACHE = {"ts": 0.0, "data": None}
+_SPEND_GUARD_CACHE = {"ts": 0.0, "data": None, "profile_sig": None}
 WOLFEDEN_CLAUDE_QUOTA_PATH = pathlib.Path.home() / ".claude" / "wolfeden-claude-quota.json"
 CLAUDE_DESKTOP_USAGE_MAX_AGE_SECONDS = 6 * 3600
 CLAUDE_STATUSLINE_QUOTA_MAX_AGE_SECONDS = 24 * 3600
@@ -8599,6 +8599,7 @@ def _invalidate_spend_guard_cache():
     with _SPEND_GUARD_LOCK:
         _SPEND_GUARD_CACHE["ts"] = 0.0
         _SPEND_GUARD_CACHE["data"] = None
+        _SPEND_GUARD_CACHE["profile_sig"] = None
     with _CLAUDE_QUOTA_LOCK:
         _CLAUDE_QUOTA_CACHE["ts"] = 0.0
         _CLAUDE_QUOTA_CACHE["data"] = None
@@ -9759,6 +9760,7 @@ def _clear_spend_guard_cache():
     with _SPEND_GUARD_LOCK:
         _SPEND_GUARD_CACHE["ts"] = 0.0
         _SPEND_GUARD_CACHE["data"] = None
+        _SPEND_GUARD_CACHE["profile_sig"] = None
 
 
 def _find_best_source_session(preferred_id=None):
@@ -10034,6 +10036,247 @@ def _return_from_failover(handoff_back=False):
         return {"ok": True, "handoff_session_id": handoff_sid, **new_state}
 
 
+_PLATFORM_DISPLAY_LABELS = {
+    "claude": "Claude Code",
+    "antigravity": "Antigravity (Gemini)",
+    "codex": "Codex (OpenAI)",
+    "openrouter": "OpenRouter",
+    "local-basalt": "Local Basalt",
+    "local-vllm": "Local vLLM",
+}
+
+
+def _pack_platform_id(pack):
+    """Resolve the canonical platform id for a pack profile (alpha-slot model, else pack id)."""
+    pack_d = pack if isinstance(pack, dict) else {}
+    alpha_model = str(((pack_d.get("slots") or {}).get("alpha")) or "").strip()
+    if alpha_model:
+        return _providers.provider_for_model(alpha_model)
+    pack_id = str(pack_d.get("id") or "").strip().lower()
+    if pack_id in ("neon", "antigravity", "gemini"):
+        return "antigravity"
+    if pack_id in ("codex", "openai"):
+        return "codex"
+    if pack_id in ("openrouter", "hybrid"):
+        return "openrouter"
+    if pack_id == "local-basalt":
+        return "local-basalt"
+    if pack_id == "local-vllm":
+        return "local-vllm"
+    return "claude"
+
+
+def _profiles_spend_guard_sig(profiles_state):
+    """Lightweight hashable signature of the pack/priority config behind a cached guard."""
+    state = profiles_state if isinstance(profiles_state, dict) else {}
+    profiles = [p for p in (state.get("profiles") or []) if isinstance(p, dict)]
+    rows = tuple(
+        (
+            str(p.get("id") or ""),
+            bool(p.get("enabled", True)),
+            str(((p.get("slots") or {}).get("alpha")) or ""),
+        )
+        for p in profiles
+    )
+    failover_policy = state.get("failover_policy")
+    failover_policy = failover_policy if isinstance(failover_policy, dict) else {}
+    return (
+        str(state.get("active_profile_id") or ""),
+        rows,
+        bool(failover_policy.get("enabled", True)),
+    )
+
+
+def _resolve_priority_chain_packs(profiles_state):
+    """Return (active_pack, enabled_packs_in_priority_order) from the profiles state.
+
+    ``enabled_packs`` keeps the configured priority order (the profiles list order,
+    which /api/profiles/reorder maintains); ``active_pack`` is guaranteed to appear
+    in the returned chain even when it is disabled or missing from the enabled set.
+    """
+    state = profiles_state if isinstance(profiles_state, dict) else {}
+    profiles = [p for p in (state.get("profiles") or []) if isinstance(p, dict)]
+    enabled = [p for p in profiles if p.get("enabled", True)]
+    if not enabled:
+        enabled = profiles[:1]
+    if not enabled:
+        enabled = [dict(p) for p in _providers.DEFAULT_PROFILES[:1]]
+    active_id = str(state.get("active_profile_id") or "").strip()
+    if not active_id:
+        # Defensive: an un-normalized state may lack active_profile_id; the default
+        # project's model_stack_id maps 1:1 onto a profile id.
+        try:
+            proj_state = _projects.load_projects_state()
+            projs = [p for p in ((proj_state or {}).get("projects") or []) if isinstance(p, dict)]
+            stack_id = str((projs[0] if projs else {}).get("model_stack_id") or "").strip()
+            if stack_id:
+                for p in enabled:
+                    if str(p.get("id") or "").strip() == stack_id:
+                        active_id = stack_id
+                        break
+        except Exception:
+            pass
+    if not active_id:
+        active_id = str(enabled[0].get("id") or "").strip()
+    active_pack = next((p for p in enabled if str(p.get("id") or "").strip() == active_id), None)
+    if active_pack is None:
+        active_pack = next((p for p in profiles if str(p.get("id") or "").strip() == active_id), None)
+    if active_pack is None:
+        active_pack = enabled[0]
+    chain = list(enabled)
+    active_pid = str(active_pack.get("id") or "").strip()
+    if active_pid and not any(str(p.get("id") or "").strip() == active_pid for p in chain):
+        chain.insert(0, active_pack)
+    return active_pack, chain
+
+
+def _evaluate_platform_quota_status(
+    platform,
+    *,
+    claude_state,
+    provider_quotas,
+    cloud_usage,
+    agy_weekly_limit,
+    codex_weekly_limit,
+    warning_threshold=SPEND_WARNING_THRESHOLD_PCT,
+):
+    """Per-platform quota health for the priority chain (exhausted / warning_95 / healthy).
+
+    claude, antigravity and codex carry subscription quota caps; openrouter and the
+    local runtimes are uncapped (pay-as-you-go / $0) and always healthy.
+    """
+    plat = str(platform or "claude").strip().lower()
+    cq = claude_state if isinstance(claude_state, dict) else {}
+    pq_map = provider_quotas if isinstance(provider_quotas, dict) else {}
+    cu_map = cloud_usage if isinstance(cloud_usage, dict) else {}
+
+    def _num(val):
+        if val is None or isinstance(val, bool):
+            return None
+        try:
+            return float(val)
+        except (TypeError, ValueError):
+            return None
+
+    def _result(live, source, source_label, fh_pct, fh_resets, sd_pct, sd_resets, peak, exhausted, warning_95, has_cap):
+        exhausted = bool(exhausted)
+        warning_95 = bool(warning_95)
+        return {
+            "quota_live": bool(live),
+            "quota_source": source,
+            "quota_source_label": source_label,
+            "five_hour_pct": fh_pct,
+            "five_hour_resets_at": fh_resets,
+            "seven_day_pct": sd_pct,
+            "seven_day_resets_at": sd_resets,
+            "peak_pct": peak,
+            "warning_95": warning_95,
+            "exhausted": exhausted,
+            "healthy": not exhausted,
+            "has_quota_cap": bool(has_cap),
+            "status": "exhausted" if exhausted else ("warning" if warning_95 else "healthy"),
+        }
+
+    if plat == "claude":
+        peak = float(cq.get("peak_pct") or 0.0)
+        exhausted = bool(cq.get("rate_limit_detected") or cq.get("limit_by_pct"))
+        warning_95 = bool(peak >= warning_threshold or cq.get("rate_limit_detected"))
+        return _result(
+            cq.get("live"),
+            cq.get("source"),
+            cq.get("source_label"),
+            cq.get("five_hour_pct"),
+            cq.get("five_hour_resets_at"),
+            cq.get("seven_day_pct"),
+            cq.get("seven_day_resets_at"),
+            peak,
+            exhausted,
+            warning_95,
+            True,
+        )
+
+    if plat in ("antigravity", "codex"):
+        pq_raw = pq_map.get(plat)
+        pq = pq_raw if isinstance(pq_raw, dict) else {}
+        cu_raw = cu_map.get(plat)
+        cu = cu_raw if isinstance(cu_raw, dict) else {}
+        weekly_limit = _num(agy_weekly_limit if plat == "antigravity" else codex_weekly_limit) or 0.0
+        if pq.get("live_available"):
+            fh = _num(pq.get("five_hour_pct"))
+            sd = _num(pq.get("seven_day_pct"))
+            if plat == "codex":
+                pw = pq.get("primary_window")
+                sw = pq.get("secondary_window")
+                pw_used = _num(pw.get("used_pct")) if isinstance(pw, dict) else None
+                sw_used = _num(sw.get("used_pct")) if isinstance(sw, dict) else None
+                pcts = [v for v in (fh, sd, pw_used, sw_used) if v is not None]
+                limit_flag = bool(pq.get("limit_reached") is True or pq.get("allowed") is False)
+                peak = round(max(pcts + ([100.0] if limit_flag else [0.0])), 1)
+                exhausted = bool(limit_flag or any(v >= 100.0 for v in pcts))
+            else:
+                pcts = [v for v in (fh, sd) if v is not None]
+                peak = round(max(pcts), 1) if pcts else 0.0
+                exhausted = any(v >= 100.0 for v in pcts)
+            warning_95 = bool(exhausted or peak >= warning_threshold)
+            default_source = "agy_cli" if plat == "antigravity" else "codex_oauth"
+            default_label = "Antigravity Live (agy CLI)" if plat == "antigravity" else "Codex Live (OAuth)"
+            return _result(
+                True,
+                pq.get("source") or default_source,
+                pq.get("source_label") or default_label,
+                pq.get("five_hour_pct"),
+                pq.get("five_hour_resets_at"),
+                pq.get("seven_day_pct"),
+                pq.get("seven_day_resets_at"),
+                peak,
+                exhausted,
+                warning_95,
+                True,
+            )
+        # No live reading: estimate burn against the configured weekly $ cap.
+        raw_est = cu.get("weekly_pct")
+        if raw_est is None:
+            raw_est = cu.get("total_weekly_pct")
+        est = _num(raw_est) or 0.0
+        if weekly_limit <= 0:
+            est = 0.0
+        peak = round(est, 1)
+        exhausted = bool(weekly_limit > 0 and est >= 100.0)
+        warning_95 = bool(weekly_limit > 0 and est >= warning_threshold)
+        if plat == "antigravity":
+            est_label = "Antigravity Est. ($%.0f/wk cap)" % weekly_limit
+        else:
+            est_label = "Codex Est. ($%.0f/wk cap)" % weekly_limit
+        return _result(
+            False,
+            pq.get("source") or "estimated_fallback",
+            pq.get("source_label") or est_label,
+            None,
+            None,
+            None,
+            None,
+            peak,
+            exhausted,
+            warning_95,
+            True,
+        )
+
+    # Uncapped platforms (openrouter pay-as-you-go, local GPU runtimes): always healthy.
+    return _result(
+        False,
+        "payg" if plat == "openrouter" else "local",
+        "Pay-as-you-go API" if plat == "openrouter" else "Local GPU ($0)",
+        None,
+        None,
+        None,
+        None,
+        0.0,
+        False,
+        False,
+        False,
+    )
+
+
 def _compute_spend_guard(
     cfg=None,
     usage_24h=None,
@@ -10043,7 +10286,7 @@ def _compute_spend_guard(
     harness_sessions=None,
     agy_sessions=None,
 ):
-    """Compute Claude quota %, 95% warning, auto Alpha-gated Low-Spend switch, and maintenance flag."""
+    """Compute the priority-pack chain quota state, 95% warning, auto Alpha-gated Low-Spend switch, and maintenance flag."""
     if cfg is None:
         cfg = _read_wolfeden_config()
     now = time.time() if now_epoch is None else float(now_epoch)
@@ -10064,6 +10307,7 @@ def _compute_spend_guard(
         with _SPEND_GUARD_LOCK:
             cached_ts = _SPEND_GUARD_CACHE["ts"]
             cached_data = _SPEND_GUARD_CACHE["data"]
+            cached_profile_sig = _SPEND_GUARD_CACHE.get("profile_sig")
         if cached_data is not None and (now - cached_ts) < 15.0:
             if (
                 bool(cached_data.get("manual_low_spend")) == bool(cfg.get("low_spend_mode", False))
@@ -10074,6 +10318,13 @@ def _compute_spend_guard(
                 and round(float(cached_data.get("weekly_limit_usd") or 0.0), 2) == round(weekly_limit, 2)
                 and round(float(cached_data.get("antigravity_weekly_limit_usd") or 0.0), 2) == round(agy_weekly_limit, 2)
                 and round(float(cached_data.get("codex_weekly_limit_usd") or 0.0), 2) == round(codex_weekly_limit, 2)
+                # A guard computed under a different pack/priority configuration must
+                # never be served. A missing (None) sig is a legacy cache entry (e.g.
+                # tests that write only ts/data) and is treated as matching.
+                and (
+                    cached_profile_sig is None
+                    or cached_profile_sig == _profiles_spend_guard_sig(_providers.load_profiles_state())
+                )
             ):
                 return dict(cached_data)
         return None
@@ -10204,32 +10455,148 @@ def _compute_spend_guard_unlocked(
                     rate_limit_detected = True
                     break
 
-    peak_pct = max(daily_pct, weekly_pct, 100.0 if rate_limit_detected else 0.0)
+    claude_peak_pct = max(daily_pct, weekly_pct, 100.0 if rate_limit_detected else 0.0)
+    claude_limit_reached = bool(rate_limit_detected or limit_by_pct)
+    claude_warning_95 = bool(claude_peak_pct >= SPEND_WARNING_THRESHOLD_PCT or rate_limit_detected)
+
+    # --- Priority-pack chain: evaluate every enabled pack, not just Claude ---
+    profiles_state = _providers.load_profiles_state()
+    failover_pol = profiles_state.get("failover_policy") or dict(_providers.DEFAULT_FAILOVER_POLICY)
+    profile_sig = _profiles_spend_guard_sig(profiles_state)
+    active_pack_raw, enabled_packs = _resolve_priority_chain_packs(profiles_state)
+    active_pid = str((active_pack_raw or {}).get("id") or "")
+
+    claude_state = {
+        "live": live_quota,
+        "source": quota.get("source"),
+        "source_label": quota.get("source_label"),
+        "five_hour_pct": fh_pct,
+        "five_hour_resets_at": quota.get("five_hour_resets_at"),
+        "seven_day_pct": sd_pct,
+        "seven_day_resets_at": quota.get("seven_day_resets_at"),
+        "peak_pct": claude_peak_pct,
+        "limit_by_pct": limit_by_pct,
+        "rate_limit_detected": rate_limit_detected,
+    }
+    priority_chain = []
+    for _idx, _pack in enumerate(enabled_packs):
+        _platform = _pack_platform_id(_pack)
+        _pid = str(_pack.get("id") or "")
+        priority_chain.append({
+            "pack_id": _pid,
+            "pack_name": str(_pack.get("name") or _pid),
+            "platform": _platform,
+            "platform_label": _PLATFORM_DISPLAY_LABELS.get(_platform, _platform),
+            "priority": _idx + 1,
+            "is_active": _pid == active_pid,
+            "is_primary": _pid == active_pid,
+            "enabled": True,
+            "alpha_model": str(((_pack.get("slots") or {}).get("alpha")) or ""),
+            **_evaluate_platform_quota_status(
+                _platform,
+                claude_state=claude_state,
+                provider_quotas=provider_quotas,
+                cloud_usage=cloud_usage,
+                agy_weekly_limit=agy_weekly_limit,
+                codex_weekly_limit=codex_weekly_limit,
+                warning_threshold=SPEND_WARNING_THRESHOLD_PCT,
+            ),
+        })
+
+    primary_entry = next((e for e in priority_chain if e["is_active"]), None) or priority_chain[0]
+    active_pack = {
+        "id": primary_entry["pack_id"],
+        "name": primary_entry["pack_name"],
+        "platform": primary_entry["platform"],
+        "platform_label": primary_entry["platform_label"],
+        "alpha_model": primary_entry["alpha_model"],
+    }
+    active_platform = primary_entry["platform"]
+    active_platform_label = primary_entry["platform_label"]
+
+    failover_enabled = bool(failover_pol.get("enabled", True))
+    failover_entries = [e for e in priority_chain if e["pack_id"] != primary_entry["pack_id"]]
+    healthy_failover_entries = [e for e in failover_entries if e["healthy"]] if failover_enabled else []
+    standby_exhausted_entries = [e for e in failover_entries if e["exhausted"]]
+    exhausted_entries = [e for e in priority_chain if e["exhausted"]]
+    exhausted_platforms = []
+    for _e in exhausted_entries:
+        if _e["platform"] not in exhausted_platforms:
+            exhausted_platforms.append(_e["platform"])
+    exhausted_packs = [e["pack_id"] for e in exhausted_entries]
+
+    primary_exhausted = bool(primary_entry["exhausted"])
+    primary_warning_95 = bool(primary_entry["warning_95"])
+    primary_peak_pct = float(primary_entry["peak_pct"] or 0.0)
+    chain_exhausted = bool(primary_exhausted and len(healthy_failover_entries) == 0)
+
+    recommended_failover = None
+    if (primary_exhausted or primary_warning_95) and healthy_failover_entries:
+        recommended_failover = healthy_failover_entries[0]
+    recommended_failover_pack = None
+    if recommended_failover is not None:
+        recommended_failover_pack = {
+            "id": recommended_failover["pack_id"],
+            "name": recommended_failover["pack_name"],
+            "platform": recommended_failover["platform"],
+            "platform_label": recommended_failover["platform_label"],
+        }
+    failover_recommended = bool(primary_exhausted and recommended_failover_pack is not None)
+
+    # --- Low-Spend auto-trigger / auto-clear, now chain-aware ---
     low_spend_manual = bool(cfg.get("low_spend_mode", False))
     auto_switch = bool(cfg.get("low_spend_auto_switch", True))
     maint_cfg = bool(cfg.get("maintenance_mode", False))
-    limit_reached = bool(rate_limit_detected or limit_by_pct)
-    warning_95 = bool(peak_pct >= SPEND_WARNING_THRESHOLD_PCT or rate_limit_detected)
     auto_triggered = bool(cfg.get("low_spend_auto_triggered", False))
-    if limit_reached and auto_switch and not low_spend_manual:
+    auto_cleared = False
+    if chain_exhausted and auto_switch and not low_spend_manual:
+        low_spend_manual = True
+        auto_triggered = True
+    elif auto_triggered and not chain_exhausted:
+        # Auto-clear a stale auto-triggered Low-Spend once the primary/chain is
+        # healthy again. NEVER clears a manual toggle (auto_triggered is False).
+        low_spend_manual = False
+        auto_triggered = False
+        maint_cfg = False
+        auto_cleared = True
+
+    effective_low_spend = bool(low_spend_manual or (chain_exhausted and auto_switch))
+    effective_maint = bool(effective_low_spend and maint_cfg)
+
+    if effective_low_spend:
+        low_spend_scope = "global"
+    elif primary_exhausted:
+        low_spend_scope = "platform:%s" % active_platform
+    elif standby_exhausted_entries:
+        low_spend_scope = "standby_exhausted"
+    else:
+        low_spend_scope = "none"
+
+    # Persist the derived state only when it changed, so a clean config never
+    # takes a noisy disk write on every poll.
+    cur_state_sig = (
+        bool(cfg.get("low_spend_mode", False)),
+        bool(cfg.get("low_spend_auto_triggered", False)),
+        str(cfg.get("low_spend_scope") or "none").strip().lower(),
+        list(cfg.get("low_spend_exhausted_platforms") or []),
+    )
+    new_state_sig = (low_spend_manual, auto_triggered, low_spend_scope, exhausted_platforms)
+    if cur_state_sig != new_state_sig or (auto_cleared and bool(cfg.get("maintenance_mode", False))):
+        cfg_updates = {
+            "low_spend_mode": low_spend_manual,
+            "low_spend_auto_triggered": auto_triggered,
+            "low_spend_scope": low_spend_scope,
+            "low_spend_exhausted_platforms": exhausted_platforms,
+            "low_spend_active_platform": active_platform,
+        }
+        if auto_cleared:
+            cfg_updates["maintenance_mode"] = False
         try:
-            _write_wolfeden_config({"low_spend_mode": True, "low_spend_auto_triggered": True})
-            low_spend_manual = True
-            auto_triggered = True
+            _write_wolfeden_config(cfg_updates)
         except OSError:
             pass
 
-    effective_low_spend = bool(low_spend_manual or (limit_reached and auto_switch))
-    effective_maint = bool(effective_low_spend and maint_cfg)
-
-    profiles_state = _providers.load_profiles_state()
-    failover_pol = profiles_state.get("failover_policy") or dict(_providers.DEFAULT_FAILOVER_POLICY)
-    act_pack = next(
-        (p for p in (profiles_state.get("profiles") or []) if p.get("id") == profiles_state.get("active_profile_id")),
-        None,
-    )
-    act_alpha_model = str(((act_pack or {}).get("slots") or {}).get("alpha") or "")
-    on_claude_sub = profiles_state.get("active_profile_id") == "claude" or act_alpha_model.startswith("claude-")
+    # --- Proactive failover: any capped primary platform at its threshold ---
     fo_thresh = float(failover_pol.get("threshold_pct") or 95.0)
     should_proactive_failover = bool(
         usage_24h is None
@@ -10237,24 +10604,49 @@ def _compute_spend_guard_unlocked(
         and now_epoch is None
         and failover_pol.get("enabled", True)
         and not failover_pol.get("active_failover")
-        and on_claude_sub
-        and (peak_pct >= fo_thresh or rate_limit_detected)
+        and primary_entry["has_quota_cap"]
+        and (primary_peak_pct >= fo_thresh or (active_platform == "claude" and rate_limit_detected))
     )
     global _FAILOVER_IN_FLIGHT
     if should_proactive_failover and not _FAILOVER_IN_FLIGHT:
         _FAILOVER_IN_FLIGHT = True
-        reason = "Claude quota reached %.0f%% (threshold %.0f%%)" % (peak_pct, fo_thresh)
+        reason = "%s quota reached %.0f%% (threshold %.0f%%)" % (active_pack["name"], primary_peak_pct, fo_thresh)
         threading.Thread(
             target=_trigger_pack_failover,
             kwargs={"reason": reason, "manual": False},
             daemon=True,
         ).start()
 
+    # Quota-reset return readiness is measured on the pack the failover left.
+    act_fo_pol = failover_pol.get("active_failover")
+    act_fo_pol = act_fo_pol if isinstance(act_fo_pol, dict) else None
+    from_pid = str((act_fo_pol or {}).get("from_profile_id") or "").strip()
+    reset_peak_pct = claude_peak_pct
+    from_platform = "claude"
+    if from_pid:
+        for _e in priority_chain:
+            if _e["pack_id"] == from_pid:
+                reset_peak_pct = float(_e["peak_pct"] or 0.0)
+                from_platform = _e["platform"]
+                break
     quota_reset_ready = bool(
-        failover_pol.get("active_failover")
-        and peak_pct < max(10.0, fo_thresh - 15.0)
-        and not rate_limit_detected
+        act_fo_pol
+        and reset_peak_pct < max(10.0, fo_thresh - 15.0)
+        and not (from_platform == "claude" and rate_limit_detected)
     )
+
+    if active_platform == "claude":
+        quality_warning = (
+            "Alpha-gated Low-Spend Mode: Alpha (Opus, handoff at 45-50% ctx) is sole gate; Betas idle; "
+            "Builders -> deepseek (2 tries -> glm -> Alpha); Reviewers -> glm-pro plan (git status + Must-fix / Scope-check / Verified); "
+            "Qwen4 -> read-only/tests."
+        )
+    else:
+        quality_warning = (
+            "Alpha-gated Low-Spend Mode [primary pack: %s, scope: %s]: Alpha (%s, handoff at 45-50%% ctx) is sole gate; "
+            "Betas idle; Builders -> deepseek (2 tries -> glm -> Alpha); Reviewers -> glm-pro plan "
+            "(git status + Must-fix / Scope-check / Verified); Qwen4/local -> read-only/tests."
+        ) % (active_pack["name"], low_spend_scope, active_pack["name"])
 
     data = {
         "quota_mode": "claude_code" if live_quota else "estimated_fallback",
@@ -10284,16 +10676,51 @@ def _compute_spend_guard_unlocked(
         "weekly_pct": weekly_pct,
         "fallback_daily_pct": fallback_daily_pct,
         "fallback_weekly_pct": fallback_weekly_pct,
-        "peak_pct": peak_pct,
-        "warning_95": warning_95,
-        "limit_reached": limit_reached,
+        # Top-level quota views now describe the ACTIVE primary pack (backwards
+        # compatible keys); the Claude-only readings stay under claude_*.
+        "peak_pct": primary_peak_pct,
+        "warning_95": primary_warning_95,
+        "limit_reached": chain_exhausted,
         "rate_limit_detected": rate_limit_detected,
+        "claude_peak_pct": claude_peak_pct,
+        "claude_limit_reached": claude_limit_reached,
+        "claude_warning_95": claude_warning_95,
         "manual_low_spend": low_spend_manual,
         "auto_switch": auto_switch,
         "auto_triggered": auto_triggered,
+        "auto_cleared": auto_cleared,
         "effective_low_spend": effective_low_spend,
+        "low_spend_scope": low_spend_scope,
+        "exhausted_platforms": exhausted_platforms,
+        "exhausted_packs": exhausted_packs,
         "maintenance_cfg": maint_cfg,
         "maintenance_mode": effective_maint,
+        "active_pack": active_pack,
+        "active_platform": active_platform,
+        "active_platform_label": active_platform_label,
+        "priority_chain": priority_chain,
+        "healthy_failover_packs": [
+            {
+                "id": _e["pack_id"],
+                "name": _e["pack_name"],
+                "platform": _e["platform"],
+                "platform_label": _e["platform_label"],
+            }
+            for _e in healthy_failover_entries
+        ],
+        "recommended_failover_pack": recommended_failover_pack,
+        "failover_recommended": failover_recommended,
+        "primary_peak_pct": primary_peak_pct,
+        "primary_exhausted": primary_exhausted,
+        "primary_warning_95": primary_warning_95,
+        "primary_quota_live": bool(primary_entry["quota_live"]),
+        "primary_quota_source": primary_entry["quota_source"],
+        "primary_quota_source_label": primary_entry["quota_source_label"],
+        "primary_five_hour_pct": primary_entry["five_hour_pct"],
+        "primary_five_hour_resets_at": primary_entry["five_hour_resets_at"],
+        "primary_seven_day_pct": primary_entry["seven_day_pct"],
+        "primary_seven_day_resets_at": primary_entry["seven_day_resets_at"],
+        "chain_exhausted": chain_exhausted,
         "failover_policy": failover_pol,
         "failover_threshold_pct": fo_thresh,
         "quota_reset_ready": quota_reset_ready,
@@ -10307,17 +10734,41 @@ def _compute_spend_guard_unlocked(
         "scout_default_model": "local-vllm",
         "alpha_handoff_context_pct": 50,
         "max_wip_cards": 3,
-        "quality_warning": (
-            "Alpha-gated Low-Spend Mode: Alpha (Opus, handoff at 45-50% ctx) is sole gate; Betas idle; "
-            "Builders -> deepseek (2 tries -> glm -> Alpha); Reviewers -> glm-pro plan (git status + Must-fix / Scope-check / Verified); "
-            "Qwen4 -> read-only/tests."
-        ),
+        "quality_warning": quality_warning,
     }
     if usage_24h is None and usage_7d is None:
         with _SPEND_GUARD_LOCK:
             _SPEND_GUARD_CACHE["ts"] = now
             _SPEND_GUARD_CACHE["data"] = dict(data)
+            _SPEND_GUARD_CACHE["profile_sig"] = profile_sig
     return data
+
+
+def _summarize_spend_guard_for_usage(sg):
+    """Concise spend-guard summary for /api/usage (never the full guard payload)."""
+    if not isinstance(sg, dict):
+        return {}
+    return {
+        "effective_low_spend": bool(sg.get("effective_low_spend")),
+        "manual_low_spend": bool(sg.get("manual_low_spend")),
+        "auto_triggered": bool(sg.get("auto_triggered")),
+        "auto_switch": bool(sg.get("auto_switch")),
+        "maintenance_mode": bool(sg.get("maintenance_mode")),
+        "low_spend_scope": str(sg.get("low_spend_scope") or "none"),
+        "active_pack": sg.get("active_pack"),
+        "active_platform": sg.get("active_platform"),
+        "active_platform_label": sg.get("active_platform_label"),
+        "priority_chain": sg.get("priority_chain") or [],
+        "exhausted_platforms": list(sg.get("exhausted_platforms") or []),
+        "exhausted_packs": list(sg.get("exhausted_packs") or []),
+        "healthy_failover_packs": list(sg.get("healthy_failover_packs") or []),
+        "recommended_failover_pack": sg.get("recommended_failover_pack"),
+        "failover_recommended": bool(sg.get("failover_recommended")),
+        "primary_peak_pct": float(sg.get("primary_peak_pct") or 0.0),
+        "peak_pct": float(sg.get("peak_pct") or 0.0),
+        "warning_95": bool(sg.get("warning_95")),
+        "limit_reached": bool(sg.get("limit_reached")),
+    }
 
 
 def _is_session_actively_running(s):
@@ -15533,16 +15984,9 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     "codex_weekly_limit_usd": DEFAULT_CODEX_WEEKLY_LIMIT_USD,
                     "maintenance_mode": False,
                     "spend_guard": {
-                        "effective_low_spend": False,
-                        "auto_switch": True,
-                        "daily_limit_usd": 40.0,
-                        "weekly_limit_usd": 200.0,
+                        **_demo_data.build_demo_spend_guard(),
                         "antigravity_weekly_limit_usd": DEFAULT_ANTIGRAVITY_WEEKLY_LIMIT_USD,
                         "codex_weekly_limit_usd": DEFAULT_CODEX_WEEKLY_LIMIT_USD,
-                        "daily_pct": 18.0,
-                        "weekly_pct": 24.0,
-                        "maintenance_mode": False,
-                        "provider_quotas": _demo_data.build_demo_provider_quotas(),
                     },
                     "overload_guard_enabled": True,
                     "overload_max_running": DEFAULT_OVERLOAD_MAX_RUNNING,
@@ -15606,16 +16050,9 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/spend-guard" and len(parts) == 2:
                 self._json(200, {
-                    "effective_low_spend": False,
-                    "auto_switch": True,
-                    "daily_limit_usd": 40.0,
-                    "weekly_limit_usd": 200.0,
+                    **_demo_data.build_demo_spend_guard(),
                     "antigravity_weekly_limit_usd": DEFAULT_ANTIGRAVITY_WEEKLY_LIMIT_USD,
                     "codex_weekly_limit_usd": DEFAULT_CODEX_WEEKLY_LIMIT_USD,
-                    "daily_pct": 18.0,
-                    "weekly_pct": 24.0,
-                    "maintenance_mode": False,
-                    "provider_quotas": _demo_data.build_demo_provider_quotas(),
                 })
                 return
             if path == "/api/tasks" and len(parts) == 2:
@@ -16019,7 +16456,16 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/usage" and len(parts) == 2:
             window = query.get("window", ["7d"])[0]
-            self._json(200, _compute_usage_report(window))
+            report = _compute_usage_report(window)
+            # Attach a concise spend-guard summary. Never call _compute_spend_guard
+            # inside _compute_usage_report itself: the guard computes usage reports,
+            # so nesting them would recurse.
+            try:
+                if isinstance(report, dict):
+                    report["spend_guard"] = _summarize_spend_guard_for_usage(_compute_spend_guard())
+            except Exception:
+                pass
+            self._json(200, report)
             return
         if path == "/api/spend-guard" and len(parts) == 2:
             wants_force = str(query.get("force", ["0"])[0] or "").strip().lower() in ("1", "true", "yes", "on")
@@ -17587,6 +18033,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             except ValueError as exc:
                 self._json(400, {"error": str(exc)})
                 return
+            # The pack/priority config feeds the spend-guard chain evaluation.
+            _clear_spend_guard_cache()
             self._json(200, {"ok": True, **state})
             return
         if path == "/api/profiles/active":
@@ -17598,6 +18046,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             except ValueError as exc:
                 self._json(400, {"error": str(exc)})
                 return
+            _clear_spend_guard_cache()
             self._json(200, {"ok": True, **state})
             return
         if path == "/api/profiles/reorder":
@@ -17606,6 +18055,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             except ValueError as exc:
                 self._json(400, {"error": str(exc)})
                 return
+            _clear_spend_guard_cache()
             self._json(200, {"ok": True, **state})
             return
         if path == "/api/profiles/failover-policy":
@@ -17623,6 +18073,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             except ValueError as exc:
                 self._json(400, {"error": str(exc)})
                 return
+            _clear_spend_guard_cache()
             self._json(200, {"ok": True, **state})
             return
         if path == "/api/failover/trigger":
@@ -18997,9 +19448,15 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self._json(400, {"error": "low_spend_mode must be a boolean"})
                 return
             updates["low_spend_mode"] = payload["low_spend_mode"]
-            if not payload["low_spend_mode"]:
+            if payload["low_spend_mode"]:
+                # Manual toggle takes over: clear any auto-trigger bookkeeping and
+                # pin the scope to the whole account until the guard recomputes.
+                updates["low_spend_auto_triggered"] = False
+                updates["low_spend_scope"] = "global"
+            else:
                 updates["maintenance_mode"] = False
                 updates["low_spend_auto_triggered"] = False
+                updates["low_spend_scope"] = "none"
         if "low_spend_auto_switch" in payload:
             if not isinstance(payload["low_spend_auto_switch"], bool):
                 self._json(400, {"error": "low_spend_auto_switch must be a boolean"})
