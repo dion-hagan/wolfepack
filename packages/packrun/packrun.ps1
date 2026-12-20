@@ -74,12 +74,22 @@ param(
         "Bash(pytest *)",
         "Bash(python scripts/check.py *)",
         "Bash(python scripts/*)",
+        "Bash(python scripts\*)",
         "Bash(python -m *)",
+        "Bash(python -B -m *)",
+        "Bash(python -B scripts/*)",
+        "Bash(python -B scripts\*)",
+        "Bash(python -B .wolfepack-tmp/*)",
+        "Bash(python -B .wolfepack-tmp\*)",
         "Bash(ruff *)",
         "Bash(deno task *)",
         "Bash(go test *)",
         "Bash(go vet *)",
         "Bash(go build *)",
+        "Bash(go version)",
+        "Bash(go -C * test *)",
+        "Bash(go -C * vet *)",
+        "Bash(go -C * build *)",
         "Bash(git status*)",
         "Bash(git diff*)",
         "Bash(git log*)",
@@ -90,25 +100,46 @@ param(
         "Bash(git -C * show*)",
         "Bash(git --no-pager status*)",
         "Bash(git --no-pager diff*)",
+        "Bash(git --no-pager log*)",
+        "Bash(git --no-pager show*)",
         "Bash(gofmt -l *)",
         "Bash(gofmt -d *)",
         "Bash(go fmt *)",
         "Bash(python -m mypy*)",
         "Bash(mypy *)",
         "Bash(git rev-parse *)",
+        "Bash(git -C * rev-parse *)",
+        "Bash(git rev-list *)",
+        "Bash(git -C * rev-list *)",
         "Bash(git branch --show-current)",
+        "Bash(git -C * branch --show-current)",
+        "Bash(git branch --list*)",
+        "Bash(git -C * branch --list*)",
+        "Bash(git ls-files*)",
+        "Bash(git -C * ls-files*)",
         "Bash(python .wolfepack-tmp/*)",
+        "Bash(python .wolfepack-tmp\*)",
         "PowerShell(python -m unittest *)",
         "PowerShell(python -m pytest *)",
         "PowerShell(pytest *)",
         "PowerShell(python scripts/check.py *)",
         "PowerShell(python scripts/*)",
+        "PowerShell(python scripts\*)",
         "PowerShell(python -m *)",
+        "PowerShell(python -B -m *)",
+        "PowerShell(python -B scripts/*)",
+        "PowerShell(python -B scripts\*)",
+        "PowerShell(python -B .wolfepack-tmp/*)",
+        "PowerShell(python -B .wolfepack-tmp\*)",
         "PowerShell(ruff *)",
         "PowerShell(deno task *)",
         "PowerShell(go test *)",
         "PowerShell(go vet *)",
         "PowerShell(go build *)",
+        "PowerShell(go version)",
+        "PowerShell(go -C * test *)",
+        "PowerShell(go -C * vet *)",
+        "PowerShell(go -C * build *)",
         "PowerShell(git status*)",
         "PowerShell(git diff*)",
         "PowerShell(git log*)",
@@ -119,14 +150,25 @@ param(
         "PowerShell(git -C * show*)",
         "PowerShell(git --no-pager status*)",
         "PowerShell(git --no-pager diff*)",
+        "PowerShell(git --no-pager log*)",
+        "PowerShell(git --no-pager show*)",
         "PowerShell(gofmt -l *)",
         "PowerShell(gofmt -d *)",
         "PowerShell(go fmt *)",
         "PowerShell(python -m mypy*)",
         "PowerShell(mypy *)",
         "PowerShell(git rev-parse *)",
+        "PowerShell(git -C * rev-parse *)",
+        "PowerShell(git rev-list *)",
+        "PowerShell(git -C * rev-list *)",
         "PowerShell(git branch --show-current)",
-        "PowerShell(python .wolfepack-tmp/*)"
+        "PowerShell(git -C * branch --show-current)",
+        "PowerShell(git branch --list*)",
+        "PowerShell(git -C * branch --list*)",
+        "PowerShell(git ls-files*)",
+        "PowerShell(git -C * ls-files*)",
+        "PowerShell(python .wolfepack-tmp/*)",
+        "PowerShell(python .wolfepack-tmp\*)"
     ),
 
     # Extra safe commands appended to $AllowedTools (merged + deduplicated).
@@ -1133,7 +1175,7 @@ if ($maintenanceActive) {
 # waste several turns retrying. Steer them to native tools up front on any
 # edit-capable run that is not resuming an established conversation.
 if ($PermissionMode -ne "plan" -and -not $ResumeSessionId) {
-    $headlessHint = "[HEADLESS PUP GUARDRAIL: Prefer native Read, Grep, and Glob tools over shell pipelines for searching/inspecting files. If a shell command is denied for approval, never retry it more than once — switch to native tools or report the limitation. On unexpected errors, missing files/dependencies, ambiguous requirements, or 2 failed attempts on the same fix/test, STOP immediately instead of spinning wheels. Preserve partial work and end your turn with a concise structured block starting with STATUS: BLOCKED containing: 1. Done so far: what was completed 2. Blocker: exact error / unexpected finding 3. Question for Beta: concrete 1-2 questions or options needed to proceed. Bash discipline: 1) Run one command per Bash call (never chain with && or ;). 2) Write scratch scripts in .wolfepack-tmp/ inside the worktree (never %TEMP% or /tmp) and run via python .wolfepack-tmp/<script>.py. 3) When scripts/source-index.py exists in the repo, run python scripts/source-index.py <file> before Reading any Python file >400 lines.]"
+    $headlessHint = "[HEADLESS PUP GUARDRAIL: Prefer native Read, Grep, and Glob tools over shell pipelines for searching/inspecting files. If a shell command is denied for approval, never retry it more than once — switch to native tools or report the limitation. On unexpected errors, missing files/dependencies, ambiguous requirements, or 2 failed attempts on the same fix/test, STOP immediately instead of spinning wheels. Preserve partial work and end your turn with a concise structured block starting with STATUS: BLOCKED containing: 1. Done so far: what was completed 2. Blocker: exact error / unexpected finding 3. Question for Beta: concrete 1-2 questions or options needed to proceed. Bash discipline: 1) Run one command per Bash call (never chain with &&, ||, or ;; use git -C <dir> or go -C <dir> instead of cd ... && ...). 2) NEVER run python -c (or python - <<) one-liners — they are blocked by the approval guard; write scratch scripts in .wolfepack-tmp/ inside the worktree (never %TEMP% or /tmp) and run via python .wolfepack-tmp/<script>.py. 3) When scripts/source-index.py exists in the repo, run python scripts/source-index.py <file> before Reading any Python, HTML, or JS file >400 lines.]"
     if ($promptText -notlike "*HEADLESS PUP GUARDRAIL*") {
         $promptText = "$headlessHint`n`n$promptText"
     }
@@ -1354,6 +1396,36 @@ try {
             if (-not $extra) { continue }
             $t = $extra.Trim()
             if ($t -and $t -notin $effectiveTools) { $effectiveTools += $t }
+        }
+        # Mirror runner.go's ValidateAllowedTools guard so packrun.ps1 never accepts
+        # blocked python -c, compound shell chains, blanket wildcards, or destructive ops.
+        foreach ($rule in $effectiveTools) {
+            $inner = $rule.Trim()
+            if ($inner -match '^(?:Bash|PowerShell)\((.*)\)$') { $inner = $Matches[1].Trim() }
+            if (-not $inner) { continue }
+            if ($inner -match '^(?::?\*+|\*+:?)$') {
+                Write-Error "blocked allowed-tool pattern '$rule': blanket shell wildcard grants are disallowed."
+                exit 1
+            }
+            if ($inner -match '(&&|\|\||;)') {
+                Write-Error "blocked allowed-tool pattern '$rule': compound shell chaining (&&, ||, ;) is disallowed; use git -C <dir> or go -C <dir>."
+                exit 1
+            }
+            if ($inner -imatch '(?:^|[\s/\\])(?:python(?:3(?:\.\d+)?)?|py)(?:\.exe)?\s+(?:-[A-Za-z]+\s+)*(?:-[A-Za-z]*c(?:[\s:*]|$)|-\s*<<)' -or
+                $inner -imatch '^(?:python(?:3(?:\.\d+)?)?|py)(?:\.exe)?(?:\s+-[BuIEsvqO]+)*(?:\s*(?:-?\*+|:?\*+))?$') {
+                Write-Error "blocked allowed-tool pattern '$rule': inline python -c / heredoc and blanket python * grants are disallowed; write scripts under .wolfepack-tmp/<name>.py instead."
+                exit 1
+            }
+            if ($inner -imatch '^git(?:\.exe)?(?:\s+(?:-C\s+(?:"[^"]+"|''[^'']+''|\S+)|--no-pager))*(?:\s*(?:\*+|:?\*+))?$' -or
+                $inner -imatch '(?:^|\s)git(?:\.exe)?(?:\s+(?:-C\s+(?:"[^"]+"|''[^'']+''|\S+)|--no-pager))*\s+(?:push|reset|clean|commit|merge|rebase|fetch|pull|checkout|switch|cherry-pick|rm|restore|stash|worktree|tag|remote)(?:[\s:*]|$)' -or
+                $inner -imatch '(?:^|\s)git(?:\.exe)?(?:\s+(?:-C\s+(?:"[^"]+"|''[^'']+''|\S+)|--no-pager))*\s+branch\s+(?:[^\s]*\s+)*(?:-[dDmMf]|--delete|--move|--force)(?:[\s:*]|$)') {
+                Write-Error "blocked allowed-tool pattern '$rule': blanket git grants and mutating/remote git subcommands stay outside Pup auto-approval."
+                exit 1
+            }
+            if ($inner -imatch '(?:^|\s)(?:rm|rd|del|erase|rmdir|remove-item)(?:[\s:*]|$)|(?:^|\s)find(?:\.exe)?\s+.*\s-delete(?:[\s:*]|$)') {
+                Write-Error "blocked allowed-tool pattern '$rule': destructive file-removal commands stay outside Pup auto-approval."
+                exit 1
+            }
         }
         $claudeArgs += @("--allowedTools", ($effectiveTools -join ","))
     }

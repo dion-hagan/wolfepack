@@ -124,6 +124,10 @@ OPENROUTER_FRONTIER_RATES = (
 _CMD_TOKEN_RE = re.compile(r'"[^"]*"|\'[^\']*\'|\S+')
 _CD_COMPOUND_RE = re.compile(r'^cd\s+(?:"[^"]*"|\'[^\']*\'|\S+)\s*(&&|;)\s*(.+)$', re.IGNORECASE)
 _TEMP_PATH_RE = re.compile(r'(?:appdata[/\\]local[/\\]temp|^/tmp/|%temp%|\$env:temp)', re.IGNORECASE)
+_OS_PERMISSION_ERROR_RE = re.compile(
+    r"errno\s*13|permissionerror\s*:|winerror\s*5|\beacces\b",
+    re.IGNORECASE,
+)
 
 _REL_TIME_RE = re.compile(r"^(\d+(?:\.\d+)?)\s*([smhdw])$", re.IGNORECASE)
 _REL_TIME_UNITS = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800}
@@ -420,15 +424,24 @@ def compute_openrouter_cost_usd(
 
 
 def _is_approval_denial(text):
-    """Return True when a tool_result error indicates a command approval/permission denial."""
+    """Return True when a tool_result error indicates a harness command approval denial.
+
+    Deliberately excludes OS/Python filesystem permission errors (e.g.
+    ``PermissionError: [Errno 13] Permission denied``) so test output never
+    inflates approval-denial counts.
+    """
     low = (text or "").lower()
     if not low:
         return False
     if "requires approval" in low:
         return True
-    if "permission" in low and "denied" in low:
-        return True
+    if _OS_PERMISSION_ERROR_RE.search(low):
+        return False
     if "permissions to use" in low and "haven't granted" in low:
+        return True
+    if "permission for this" in low and "denied" in low:
+        return True
+    if "command was denied" in low or "tool use was rejected" in low:
         return True
     return False
 
@@ -450,7 +463,7 @@ def _normalize_exe_name(token):
 
 
 def _has_unquoted_shell_chain(cmd):
-    """Return True if cmd contains an unquoted shell chaining or pipe operator."""
+    """Return True if cmd contains an unquoted shell chaining, pipe, or newline separator."""
     in_quote = ""
     i = 0
     n = len(cmd)
@@ -468,11 +481,9 @@ def _has_unquoted_shell_chain(cmd):
             in_quote = ch
             i += 1
             continue
-        if ch == ";":
+        if ch in (";", "|", "\n"):
             return True
         if ch == "&" and i + 1 < n and cmd[i + 1] == "&":
-            return True
-        if ch == "|":
             return True
         i += 1
     return False
@@ -494,7 +505,7 @@ def _denied_command_prefix(tool_name, tool_input):
         next_head = _normalize_exe_name(rest_tokens[0]) if rest_tokens else "..."
         return f"cd <dir> {op} {next_head}"
 
-    is_compound = _has_unquoted_shell_chain(one_line)
+    is_compound = _has_unquoted_shell_chain(cmd)
     compound_suffix = " (compound)" if is_compound else ""
 
     tokens = _CMD_TOKEN_RE.findall(one_line)

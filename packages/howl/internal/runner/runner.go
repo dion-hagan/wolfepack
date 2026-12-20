@@ -159,6 +159,16 @@ func ensureAllPlatforms(tools []string) []string {
 }
 
 var (
+	// blockedBareWildcardRe matches blanket shell grants like Bash(*) or
+	// PowerShell(*) that pre-approve arbitrary commands.
+	blockedBareWildcardRe = regexp.MustCompile(`^(?::?\*+|\*+:?)$`)
+	// blockedBroadGitRe matches bare or wildcard git rules (`git`, `git *`,
+	// `git:*`, `git -C *`, `git --no-pager *`) that omit an explicit subcommand.
+	blockedBroadGitRe = regexp.MustCompile(`(?i)^git(?:\.exe)?(?:\s+(?:-C\s+(?:"[^"]+"|'[^']+'|\S+)|--no-pager))*(?:\s*(?:\*+|:?\*+))?$`)
+	// blockedBroadPythonRe matches bare or wildcard python rules (`python`,
+	// `python *`, `python:*`, `python -*`, `python -B *`, `python3 *`, `py *`)
+	// that would implicitly allow inline `python -c` execution.
+	blockedBroadPythonRe = regexp.MustCompile(`(?i)^(?:python(?:3(?:\.\d+)?)?|py)(?:\.exe)?(?:\s+-[BuIEsvqO]+)*(?:\s*(?:-?\*+|:?\*+))?$`)
 	// blockedPythonInlineRe matches inline `python -c` / `python3 -c` / `py -c`
 	// (including preceding flags like `-B -c` or attached `-Bc`) and heredoc
 	// `python - <<` invocations, which bypass file-based review and trip the
@@ -169,11 +179,11 @@ var (
 	blockedCompoundShellRe = regexp.MustCompile(`(&&|\|\||;)`)
 	// blockedDestructiveGitRe matches mutating or remote git subcommands even
 	// behind -C <dir> or --no-pager.
-	blockedDestructiveGitRe = regexp.MustCompile(`(?i)(?:^|\s)git(?:\.exe)?(?:\s+(?:-C\s+(?:"[^"]+"|'[^']+'|\S+)|--no-pager))*\s+(?:push|reset|clean|commit|merge|rebase|fetch|pull|checkout|switch|cherry-pick)(?:[\s:*]|$)`)
+	blockedDestructiveGitRe = regexp.MustCompile(`(?i)(?:^|\s)git(?:\.exe)?(?:\s+(?:-C\s+(?:"[^"]+"|'[^']+'|\S+)|--no-pager))*\s+(?:push|reset|clean|commit|merge|rebase|fetch|pull|checkout|switch|cherry-pick|rm|restore|stash|worktree|tag|remote)(?:[\s:*]|$)`)
 	// blockedDestructiveGitBranchRe matches mutating git branch flags (-d/-D/-m/-M/-f).
 	blockedDestructiveGitBranchRe = regexp.MustCompile(`(?i)(?:^|\s)git(?:\.exe)?(?:\s+(?:-C\s+(?:"[^"]+"|'[^']+'|\S+)|--no-pager))*\s+branch\s+(?:[^\s]*\s+)*(?:-[dDmMf]|--delete|--move|--force)(?:[\s:*]|$)`)
 	// blockedDeleteCmdRe matches destructive file-removal commands.
-	blockedDeleteCmdRe = regexp.MustCompile(`(?i)(?:^|\s)(?:rm|del|erase|rmdir|remove-item)(?:[\s:*]|$)`)
+	blockedDeleteCmdRe = regexp.MustCompile(`(?i)(?:^|\s)(?:rm|rd|del|erase|rmdir|remove-item)(?:[\s:*]|$)|(?:^|\s)find(?:\.exe)?\s+.*\s-delete(?:[\s:*]|$)`)
 )
 
 // unwrapShellTool strips a Bash(...) or PowerShell(...) wrapper if present.
@@ -188,13 +198,20 @@ func unwrapShellTool(tool string) string {
 }
 
 // ValidateAllowedToolPattern rejects shell allowlist entries that weaken
-// Tier-3 boundaries (inline `python -c` / heredocs, compound shell chaining,
-// mutating/remote git verbs, or destructive delete commands) and guides callers
-// toward safe workspace-local `.wolfepack-tmp/*.py` scripts or single commands.
+// Tier-3 boundaries (blanket wildcards, bare git/python wildcards, inline
+// `python -c` / heredocs, compound shell chaining, mutating/remote git verbs,
+// or destructive delete commands) and guides callers toward safe
+// workspace-local `.wolfepack-tmp/*.py` scripts or single commands.
 func ValidateAllowedToolPattern(tool string) error {
 	inner := unwrapShellTool(tool)
 	if inner == "" {
 		return nil
+	}
+	if blockedBareWildcardRe.MatchString(inner) {
+		return fmt.Errorf(
+			"blocked allowed-tool pattern %q: blanket shell wildcard grants are disallowed; name an explicit safe command prefix",
+			tool,
+		)
 	}
 	if blockedCompoundShellRe.MatchString(inner) {
 		return fmt.Errorf(
@@ -202,15 +219,15 @@ func ValidateAllowedToolPattern(tool string) error {
 			tool,
 		)
 	}
-	if blockedPythonInlineRe.MatchString(inner) {
+	if blockedPythonInlineRe.MatchString(inner) || blockedBroadPythonRe.MatchString(inner) {
 		return fmt.Errorf(
-			"blocked allowed-tool pattern %q: inline `python -c` / heredoc calls are disallowed; write a script under `.wolfepack-tmp/<name>.py` and run `python .wolfepack-tmp/<name>.py` instead",
+			"blocked allowed-tool pattern %q: inline `python -c` / heredoc and blanket `python *` grants are disallowed; write a script under `.wolfepack-tmp/<name>.py` and run `python .wolfepack-tmp/<name>.py` instead",
 			tool,
 		)
 	}
-	if blockedDestructiveGitRe.MatchString(inner) || blockedDestructiveGitBranchRe.MatchString(inner) {
+	if blockedBroadGitRe.MatchString(inner) || blockedDestructiveGitRe.MatchString(inner) || blockedDestructiveGitBranchRe.MatchString(inner) {
 		return fmt.Errorf(
-			"blocked allowed-tool pattern %q: mutating or remote git subcommands stay outside Pup auto-approval; only read-only git inspection is allowed",
+			"blocked allowed-tool pattern %q: blanket `git` grants and mutating/remote git subcommands stay outside Pup auto-approval; only explicit read-only git inspection is allowed",
 			tool,
 		)
 	}

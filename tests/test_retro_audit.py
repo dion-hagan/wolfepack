@@ -461,8 +461,17 @@ class TestCloudCost(unittest.TestCase):
                 self.assertAlmostEqual(
                     run["avoided_claude_equiv_usd"], round(3.50 - expected_or, 4), places=4, msg=rid
                 )
-                # Actual OpenRouter cash spend is far below Claude CLI's raw Anthropic cost.
+                # Actual OpenRouter cash spend is substantially below Claude CLI's raw Anthropic cost.
                 self.assertLess(run["actual_openrouter_usd"], run["raw_cost_usd"] * 0.25, rid)
+
+            # Verify Markdown model table header, separator, and data rows have matching column counts.
+            model_lines = retro._render_model_table(report["by_model"])
+            header_cols = model_lines[0].count("|") - 1
+            sep_cols = model_lines[1].count("|") - 1
+            row_cols = model_lines[2].count("|") - 1
+            self.assertEqual(header_cols, 13)
+            self.assertEqual(sep_cols, header_cols)
+            self.assertEqual(row_cols, header_cols)
 
             loc = _run_by_id(report, "local-nvfp4")
             self.assertTrue(loc["is_local"])
@@ -605,6 +614,7 @@ class TestDeniedCommandPrefixes(unittest.TestCase):
             ("PowerShell", {"command": 'cd "C:\\code\\wt"; pytest -q'}, "cd <dir> ; pytest"),
             ("Bash", {"command": "python .wolfepack-tmp/verify.py && echo ok"}, "python .wolfepack-tmp/* (compound)"),
             ("Bash", {"command": "python scripts/source-index.py foo.py | head -n 40"}, "python scripts/source-index.py (compound)"),
+            ("Bash", {"command": "git status\npytest -q"}, "git status (compound)"),
             ("Bash", {"command": "awk 'NR>=10&&NR<=20' packages/wolfeden/index.html"}, "awk"),
             ("Edit", {"file_path": "foo.py"}, "[Edit]"),
         ]
@@ -614,6 +624,14 @@ class TestDeniedCommandPrefixes(unittest.TestCase):
                 expected,
                 f"{tool_name} {tool_input}",
             )
+
+    def test_os_permission_error_is_not_counted_as_approval_denial(self):
+        self.assertTrue(retro._is_approval_denial("This command requires approval"))
+        self.assertTrue(retro._is_approval_denial("Permission for this bash command was denied."))
+        self.assertTrue(retro._is_approval_denial("Claude requested permissions to use Bash, but you haven't granted it yet."))
+        self.assertFalse(retro._is_approval_denial("PermissionError: [Errno 13] Permission denied: '/etc/shadow'"))
+        self.assertFalse(retro._is_approval_denial("OSError: [WinError 5] Access is denied (permission check failed)"))
+        self.assertFalse(retro._is_approval_denial("EACCES: permission denied, open '/root/secret'"))
 
 
 class TestFilters(unittest.TestCase):
