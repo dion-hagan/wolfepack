@@ -859,9 +859,14 @@ class PulseController:
 
         executor = self._restart_executor or getattr(self._srv, "_trigger_pulse_server_restart", None)
         if not callable(executor):
-            with self._lock:
-                self._restarting = False
-            return {"ok": False, "error": "restart executor unavailable", "phase": "sprint"}
+            recovered = self._recover_failed_restart(dt=dt, cfg=cfg, reason="executor_unavailable")
+            return {
+                "ok": False,
+                "action": "restart_failed",
+                "error": "restart executor unavailable",
+                "phase": recovered["phase"],
+                "status": recovered,
+            }
 
         res = executor(
             active_run_ids=active_run_ids,
@@ -871,13 +876,13 @@ class PulseController:
             extra_resume_fields=extra_fields,
         )
         if not isinstance(res, dict) or not res.get("ok", True):
-            with self._lock:
-                self._restarting = False
+            recovered = self._recover_failed_restart(dt=dt, cfg=cfg, reason="restart_failed_sync")
             return {
                 "ok": False,
                 "action": "restart_failed",
                 "result": res,
-                "phase": "sprint",
+                "phase": recovered["phase"],
+                "status": recovered,
             }
         return {
             "ok": True,
@@ -888,6 +893,54 @@ class PulseController:
             "result": res,
             "status": status,
         }
+
+    def _recover_failed_restart(
+        self,
+        *,
+        dt: datetime.datetime,
+        cfg: dict[str, Any],
+        reason: str = "restart_failed",
+    ) -> dict[str, Any]:
+        """Clear stuck restarting/lock_drain flags and exit drain after a failed restart."""
+        with self._lock:
+            prev_phase = self._last_phase
+            self._restarting = False
+            self._in_lock_drain = False
+            self._drain_started_at = None
+            self._drain_window_at = None
+            self._drain_reason = ""
+            self._drain_force = False
+
+        if _restart_drain.is_draining():
+            try:
+                _restart_drain.cancel_graceful_drain(self._srv)
+            except Exception:
+                _restart_drain.reset_drain_state()
+
+        drift, head_sha = self.get_drift_commits(force_refresh=False)
+        with self._lock:
+            status = self._compute_status_locked(dt, cfg, drift, head_sha)
+            self._last_phase = status["phase"]
+
+        if prev_phase != status["phase"]:
+            self._publish_sse("pulse_phase", {
+                "previous_phase": prev_phase,
+                "phase": status["phase"],
+                "reason": reason,
+                **status,
+            })
+        self._publish_sse("pulse_tick", status)
+        return status
+
+    def notify_restart_failed(self, *, now: datetime.datetime | None = None) -> dict[str, Any] | None:
+        """Called by server restart rollback when replacement spawn fails asynchronously."""
+        with self._lock:
+            was_pulse_restarting = bool(self._restarting or self._in_lock_drain)
+        if not was_pulse_restarting:
+            return None
+        dt = now or self._now_fn()
+        cfg = self._read_pulse_config()
+        return self._recover_failed_restart(dt=dt, cfg=cfg, reason="restart_failed_async")
 
     def tick(
         self,
@@ -908,11 +961,24 @@ class PulseController:
                 st = self._compute_status_locked(dt, cfg, drift, head_sha)
             return {"ok": True, "action": "disabled_by_env", "status": st}
 
-        if not cfg["pulse_enabled"] and not self._in_lock_drain:
+        if not cfg["pulse_enabled"] and not self._in_lock_drain and not self._restarting:
             drift, head_sha = self.get_drift_commits(force_refresh=False)
             with self._lock:
                 st = self._compute_status_locked(dt, cfg, drift, head_sha)
             return {"ok": True, "action": "disabled", "status": st}
+
+        # 0. Reconcile stuck restarting state if server restart rolled back asynchronously.
+        if self._restarting and self._restart_executor is None:
+            srv_restarting = bool(getattr(self._srv, "_RESTART_IN_PROGRESS", False))
+            srv_lock = getattr(self._srv, "_RESTART_LOCK", None)
+            lock_held = bool(srv_lock is not None and srv_lock.locked())
+            if not srv_restarting and not lock_held:
+                recovered = self._recover_failed_restart(
+                    dt=dt,
+                    cfg=cfg,
+                    reason="restart_failed_async",
+                )
+                return {"ok": True, "action": "restart_recovered", "status": recovered}
 
         # 1. Active lock_drain: wait for active_count == 0 or soft grace elapsed.
         if self._in_lock_drain:

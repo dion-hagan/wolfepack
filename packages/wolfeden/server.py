@@ -3704,6 +3704,11 @@ def _execute_server_restart(*, drain_timeout_s=15.0, active_run_ids=None, force=
             _RESTART_LOCK.release()
         except RuntimeError:
             pass
+        if _PULSE_SERVICE is not None:
+            try:
+                _PULSE_SERVICE.notify_restart_failed()
+            except Exception:
+                pass
         _RESTART_COMPLETE_EVENT.set()
         return
     finally:
@@ -3734,6 +3739,11 @@ def _execute_server_restart(*, drain_timeout_s=15.0, active_run_ids=None, force=
             _RESTART_LOCK.release()
         except RuntimeError:
             pass
+        if _PULSE_SERVICE is not None:
+            try:
+                _PULSE_SERVICE.notify_restart_failed()
+            except Exception:
+                pass
         _RESTART_COMPLETE_EVENT.set()
         return
     sys.stderr.write(

@@ -599,6 +599,65 @@ class TestPulseStateMachineAndAPI(_PulseServerMixin, unittest.TestCase):
         self.assertIn("[Pulse: 4m to lock | drift: 3 commits | phase: wind_down", captured[0])
         self.assertTrue(captured[0].endswith("Implement feature X"))
 
+    def test_failed_restart_sync_clears_pulse_and_drain(self) -> None:
+        self.fake_drift = 2
+        self.fake_sessions = []
+        # Enter lock_drain at 14:30:00
+        self.fake_now = _utc(2026, 12, 20, 14, 30, 0)
+        res_ld = self.pulse_ctrl.tick(allow_when_env_disabled=True)
+        self.assertEqual(res_ld["action"], "entered_lock_drain")
+        self.assertTrue(_restart_drain.is_draining())
+
+        # Next tick attempts restart, but _schedule_server_restart raises synchronously!
+        self.fake_now = _utc(2026, 12, 20, 14, 30, 5)
+        with mock.patch.object(_server, "_schedule_server_restart", side_effect=RuntimeError("boom")):
+            res_fail = self.pulse_ctrl.tick(allow_when_env_disabled=True)
+
+        self.assertFalse(res_fail["ok"])
+        self.assertEqual(res_fail["action"], "restart_failed")
+        self.assertIn("status", res_fail)
+        self.assertEqual(res_fail["status"]["phase"], "sprint")
+        self.assertFalse(res_fail["status"]["restarting"])
+        self.assertFalse(res_fail["status"]["draining"])
+        self.assertFalse(_restart_drain.is_draining())
+        # Prompt banner must NOT stay stuck on RESTARTING.
+        banner = _pulse.format_pulse_banner(self.pulse_ctrl.get_status())
+        self.assertNotIn("RESTARTING", banner)
+
+    def test_failed_restart_async_reconciles_pulse_and_drain(self) -> None:
+        self.fake_drift = 2
+        self.fake_sessions = []
+        # Enter lock_drain at 14:30:00, then trigger restart at 14:30:05.
+        self.fake_now = _utc(2026, 12, 20, 14, 30, 0)
+        self.pulse_ctrl.tick(allow_when_env_disabled=True)
+        self.fake_now = _utc(2026, 12, 20, 14, 30, 5)
+        res_go = self.pulse_ctrl.tick(allow_when_env_disabled=True)
+        self.assertEqual(res_go["action"], "restarting")
+        self.assertEqual(self.pulse_ctrl.get_status()["phase"], "restarting")
+
+        # Simulate async spawn failure in _execute_server_restart thread:
+        # rollback_failed_restart restores drain, _RESTART_IN_PROGRESS -> False, _RESTART_LOCK released.
+        _restart_drain.rollback_failed_restart(_server)
+        _server._RESTART_IN_PROGRESS = False
+        if _server._RESTART_LOCK.locked():
+            _server._RESTART_LOCK.release()
+        self.assertTrue(_restart_drain.is_draining())
+
+        # Belt-and-suspenders reconcile in tick() clears Pulse + drain even without direct callback.
+        self.fake_now = _utc(2026, 12, 20, 14, 30, 10)
+        res_rec = self.pulse_ctrl.tick(allow_when_env_disabled=True)
+        self.assertEqual(res_rec["action"], "restart_recovered")
+        self.assertEqual(res_rec["status"]["phase"], "sprint")
+        self.assertFalse(res_rec["status"]["restarting"])
+        self.assertFalse(_restart_drain.is_draining())
+        self.assertFalse(self.resume_path.is_file())
+
+        # Subsequent boundary (15:00) can enter lock_drain normally again.
+        self.fake_now = _utc(2026, 12, 20, 15, 0, 0)
+        res_next = self.pulse_ctrl.tick(allow_when_env_disabled=True)
+        self.assertEqual(res_next["action"], "entered_lock_drain")
+        self.assertTrue(_restart_drain.is_draining())
+
 
 class TestPulseUIStaticAndPlaywright(_PulseServerMixin, unittest.TestCase):
     """Static DOM/CSS/JS hygiene checks + live Playwright Chromium dark & light test."""
