@@ -414,6 +414,92 @@ class TestConcurrencyBucketsAndKneeDetection(unittest.TestCase):
             self.assertEqual(res_7d["total_runs_analyzed"], 15)
             self.assertEqual(res_7d["basalt_runs_analyzed"], 9)
 
+    def test_wall_clock_duration_never_fakes_decode_tok_s(self):
+        # M1 regression: total run wall-clock duration_s includes human idle time
+        # and must NEVER be converted into a fake decode tok/s rate.
+        self.assertIsNone(_st._extract_meta_tok_s({"duration_s": 8000, "output_tokens": 400}))
+        self.assertIsNone(
+            _st._extract_meta_tok_s({"duration_s": 1200, "usage": {"usage": {"output_tokens": 600, "speed": "standard"}}})
+        )
+        # Explicit generation-only duration or explicit tok_per_sec IS honored.
+        self.assertEqual(_st._extract_meta_tok_s({"gen_duration_s": 10.0, "output_tokens": 500}), 50.0)
+        self.assertEqual(_st._extract_meta_tok_s({"stats": {"tok_per_sec": 44.2}}), 44.2)
+
+    def test_nested_hit_max_turns_and_partial_separate_from_failed_stopped(self):
+        # M2 + M3 regressions: nested usage.hit_max_turns / usage.usage.hit_max_turns /
+        # usage.subtype == "error_max_turns" must all be counted, and status="partial"
+        # must NOT inflate failed_stopped_pct or falsely trip the redline knee.
+        with tempfile.TemporaryDirectory() as td:
+            rdir = pathlib.Path(td)
+            self._write_meta(rdir, "p1", {
+                "run_id": "p1", "provider_id": "local-basalt", "status": "partial",
+                "started_at": _iso(-500), "finished_at": _iso(-400),
+                "usage": {"hit_max_turns": True},
+            })
+            self._write_meta(rdir, "p2", {
+                "run_id": "p2", "provider_id": "local-basalt", "status": "partial",
+                "started_at": _iso(-500), "finished_at": _iso(-400),
+                "usage": {"usage": {"hit_max_turns": True}},
+            })
+            self._write_meta(rdir, "p3", {
+                "run_id": "p3", "provider_id": "local-basalt", "status": "partial",
+                "started_at": _iso(-500), "finished_at": _iso(-400),
+                "usage": {"subtype": "error_max_turns"},
+            })
+            self._write_meta(rdir, "d1", {
+                "run_id": "d1", "provider_id": "local-basalt", "status": "done",
+                "started_at": _iso(-500), "finished_at": _iso(-400),
+            })
+
+            res = _st.compute_concurrency_buckets([rdir], window="24h", now=NOW)
+            b4 = {b["label"]: b for b in res["basalt_slots"]}["4"]
+            self.assertEqual(b4["runs"], 4)
+            self.assertEqual(b4["done_pct"], 25.0)
+            self.assertEqual(b4["partial_count"], 3)
+            self.assertEqual(b4["partial_pct"], 75.0)
+            self.assertEqual(b4["hit_max_turns_count"], 3)
+            self.assertEqual(b4["hit_max_turns_pct"], 75.0)
+            self.assertEqual(b4["failed_stopped_pct"], 0.0)
+            self.assertIsNone(b4["knee_annotation"])
+
+    def test_buckets_signature_cache_skips_redundant_meta_reads_and_caps_stale_running(self):
+        # M4 + N2 regressions: repeated calls with unchanged meta dir signature reuse
+        # the cached buckets without re-reading JSON, and a stale ghost `running` meta
+        # (>1h without updates) is capped at updated_at rather than stretching to NOW.
+        _st.reset_scaling_telemetry_state()
+        with tempfile.TemporaryDirectory() as td:
+            rdir = pathlib.Path(td)
+            # Ghost running meta from 5 hours ago (updated 4.5h ago)
+            self._write_meta(rdir, "ghost_run", {
+                "run_id": "ghost_run", "provider_id": "local-basalt", "status": "running",
+                "started_at": _iso(-5 * 3600), "updated_at": _iso(-4.5 * 3600),
+            })
+            # Recent completed run 10 minutes ago -> must NOT overlap ghost_run!
+            self._write_meta(rdir, "recent_run", {
+                "run_id": "recent_run", "provider_id": "local-basalt", "status": "done",
+                "started_at": _iso(-600), "finished_at": _iso(-500),
+            })
+
+            with mock.patch.object(_st, "scan_meta_runs", wraps=_st.scan_meta_runs) as spy_scan:
+                res1 = _st.compute_concurrency_buckets([rdir], window="24h", now=NOW)
+                res2 = _st.compute_concurrency_buckets([rdir], window="24h", now=NOW)
+                self.assertEqual(spy_scan.call_count, 1)
+
+            b_map = {b["label"]: b for b in res1["basalt_slots"]}
+            # Both runs had peak concurrency 1 (ghost_run did not stretch into recent_run)
+            self.assertEqual(b_map["1"]["runs"], 2)
+            self.assertEqual(b_map["2"]["runs"], 0)
+            self.assertEqual(res1, res2)
+
+            # Adding a new meta file invalidates the signature cache automatically.
+            self._write_meta(rdir, "recent_run_2", {
+                "run_id": "recent_run_2", "provider_id": "local-basalt", "status": "done",
+                "started_at": _iso(-600), "finished_at": _iso(-500),
+            })
+            res3 = _st.compute_concurrency_buckets([rdir], window="24h", now=NOW)
+            b_map3 = {b["label"]: b for b in res3["basalt_slots"]}
+            self.assertEqual(b_map3["2"]["runs"], 2)
+
 
 class TestScalingHttpRouteAndStaticJs(unittest.TestCase):
     """Real ephemeral-port WolfeDenServer HTTP checks for /api/usage/scaling & /js/scaling-charts.js."""

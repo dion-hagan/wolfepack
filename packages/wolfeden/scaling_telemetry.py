@@ -17,6 +17,7 @@ All emitted timestamps are strictly ISO-8601 UTC ending in ``Z``.
 """
 from __future__ import annotations
 
+import copy
 import datetime
 import json
 import math
@@ -50,6 +51,11 @@ _LIVE_BASALT_POLL_ENABLED = True
 _TELEMETRY_LOCK = threading.RLock()
 _POLL_CACHE_LOCK = threading.Lock()
 _POLL_CACHE: dict[str, Any] = {"ts": 0.0, "sample": None}
+_BUCKETS_CACHE_LOCK = threading.Lock()
+_BUCKETS_CACHE: dict[tuple[str, Any, int], dict[str, Any]] = {}
+_BUCKETS_CACHE_MAX_ENTRIES = 16
+_BUCKETS_NOW_QUANTUM_S = 30
+_STALE_RUNNING_MAX_AGE_S = 3600.0
 
 _VALID_WINDOWS = ("24h", "7d", "30d", "all")
 _WINDOW_DELTAS: dict[str, datetime.timedelta | None] = {
@@ -92,7 +98,8 @@ _PROM_LINE_RE = re.compile(
 _BASALT_MODEL_MARKERS = ("local-basalt", "basalt/", "basalt:", "nvfp4")
 _DONE_STATUSES = frozenset({"done", "completed", "success", "succeeded"})
 _FAILED_STATUSES = frozenset({"failed", "error", "errored", "crashed", "timeout", "timed_out"})
-_STOPPED_STATUSES = frozenset({"stopped", "killed", "cancelled", "canceled", "aborted", "interrupted", "partial"})
+_STOPPED_STATUSES = frozenset({"stopped", "killed", "cancelled", "canceled", "aborted", "interrupted"})
+_PARTIAL_STATUSES = frozenset({"partial"})
 _BLOCKED_STATUSES = frozenset({"blocked", "needs_input", "waiting_approval"})
 
 
@@ -215,10 +222,12 @@ def _round_opt(val: float | None, digits: int = 2) -> float | None:
 
 
 def reset_scaling_telemetry_state() -> None:
-    """Reset in-memory poll cache (called by tests/_isolation.py)."""
+    """Reset in-memory poll and bucket caches (called by tests/_isolation.py)."""
     with _POLL_CACHE_LOCK:
         _POLL_CACHE["ts"] = 0.0
         _POLL_CACHE["sample"] = None
+    with _BUCKETS_CACHE_LOCK:
+        _BUCKETS_CACHE.clear()
 
 
 # ---------------------------------------------------------------------------
@@ -935,27 +944,51 @@ def collect_sample(
 # ---------------------------------------------------------------------------
 
 def _classify_run_outcome(meta: dict[str, Any]) -> dict[str, bool]:
-    """Classify a run's terminal/active outcome from meta.json fields alone."""
+    """Classify a run's terminal/active outcome from meta.json fields alone.
+
+    Mirrors ``server._infer_terminal_status`` for ``hit_max_turns`` across
+    top-level, ``usage``, and nested ``usage.usage`` fields, and keeps
+    ``partial`` distinct from ``failed`` / ``stopped`` so turn-cap runs do not
+    inflate the red failure curve.
+    """
     status = str(meta.get("status") or "").strip().lower()
-    stop_reason = str(
-        meta.get("stop_reason") or meta.get("subtype") or meta.get("error_kind") or ""
-    ).strip().lower()
+    meta_usage = meta.get("usage") if isinstance(meta.get("usage"), dict) else {}
+    nested_usage = meta_usage.get("usage") if isinstance(meta_usage.get("usage"), dict) else {}
+
+    stop_reasons = " ".join(
+        str(v or "").strip().lower()
+        for v in (
+            meta.get("stop_reason"),
+            meta.get("subtype"),
+            meta.get("error_kind"),
+            meta_usage.get("subtype"),
+            meta_usage.get("stop_reason"),
+            nested_usage.get("subtype"),
+            nested_usage.get("stop_reason"),
+        )
+    )
     error_text = str(
         meta.get("error") or meta.get("last_error") or meta.get("blocker_summary") or ""
     ).strip().lower()
 
-    meta_usage = meta.get("usage") if isinstance(meta.get("usage"), dict) else {}
     max_turns = _opt_int(meta.get("max_turns"))
     num_turns = _opt_int(
         meta.get("turn_count")
         if meta.get("turn_count") is not None
-        else meta_usage.get("num_turns")
+        else (
+            meta_usage.get("num_turns")
+            if meta_usage.get("num_turns") is not None
+            else nested_usage.get("num_turns")
+        )
     )
 
     hit_max_turns = (
         bool(meta.get("hit_max_turns"))
+        or bool(meta_usage.get("hit_max_turns"))
+        or bool(nested_usage.get("hit_max_turns"))
         or status == "hit_max_turns"
-        or "max_turns" in stop_reason
+        or "error_max_turns" in stop_reasons
+        or "max_turns" in stop_reasons
         or "max turns" in error_text
         or "max_turns" in error_text
         or (
@@ -968,6 +1001,7 @@ def _classify_run_outcome(meta: dict[str, Any]) -> dict[str, bool]:
     )
     failed = status in _FAILED_STATUSES
     stopped = status in _STOPPED_STATUSES
+    partial = status in _PARTIAL_STATUSES
     blocked = status in _BLOCKED_STATUSES
     done = (status in _DONE_STATUSES) and not hit_max_turns
 
@@ -975,14 +1009,15 @@ def _classify_run_outcome(meta: dict[str, Any]) -> dict[str, bool]:
         "done": done,
         "failed": failed,
         "stopped": stopped,
+        "partial": partial,
         "failed_stopped": failed or stopped,
         "blocked": blocked,
         "hit_max_turns": hit_max_turns,
     }
 
 
-def _extract_meta_tok_s(meta: dict[str, Any], duration_s: float) -> float | None:
-    """Extract decode/output tok/s from meta.json without reading .events.jsonl."""
+def _extract_meta_tok_s(meta: dict[str, Any]) -> float | None:
+    """Extract genuine decode/generation tok/s from meta.json (never wall-clock duration_s)."""
     stats = meta.get("stats") if isinstance(meta.get("stats"), dict) else {}
     usage = meta.get("usage") if isinstance(meta.get("usage"), dict) else {}
     nested_usage = usage.get("usage") if isinstance(usage.get("usage"), dict) else {}
@@ -994,10 +1029,22 @@ def _extract_meta_tok_s(meta: dict[str, Any], duration_s: float) -> float | None
         stats.get("decode_tok_s"),
         usage.get("tok_per_sec"),
         usage.get("decode_tok_s"),
+        nested_usage.get("tok_per_sec"),
+        nested_usage.get("decode_tok_s"),
     ):
         v = _opt_float(cand)
         if v is not None and v > 0:
             return round(v, 2)
+
+    # Only derive a rate when an explicit generation-only duration is recorded;
+    # total run wall-clock ``duration_s`` includes idle wait time across turns.
+    gen_s = _first_num(stats, "gen_duration_s")
+    if gen_s is None:
+        gen_s = _first_num(meta, "gen_duration_s")
+    if gen_s is None:
+        gen_s = _first_num(usage, "gen_duration_s")
+    if gen_s is None or gen_s <= 0:
+        return None
 
     out_tokens = _first_num(stats, "output_tokens")
     if out_tokens is None:
@@ -1007,15 +1054,33 @@ def _extract_meta_tok_s(meta: dict[str, Any], duration_s: float) -> float | None
     if out_tokens is None:
         out_tokens = _first_num(meta, "output_tokens")
 
-    gen_s = _first_num(stats, "gen_duration_s", "duration_s")
-    if gen_s is None:
-        gen_s = _first_num(meta, "gen_duration_s", "duration_s")
-    if gen_s is None and duration_s > 0:
-        gen_s = duration_s
-
-    if out_tokens is not None and out_tokens > 0 and gen_s is not None and gen_s > 0:
+    if out_tokens is not None and out_tokens > 0:
         return round(out_tokens / gen_s, 2)
     return None
+
+
+def _meta_dirs_signature(runs_dirs: list[pathlib.Path] | tuple[pathlib.Path, ...]) -> tuple[Any, ...]:
+    """Fast zero-open ``os.scandir`` fingerprint across all ``*.meta.json`` files."""
+    sig_items: list[tuple[str, str, int, int]] = []
+    for raw_dir in runs_dirs or ():
+        rdir = pathlib.Path(raw_dir)
+        if not rdir.is_dir():
+            continue
+        dir_key = str(rdir)
+        try:
+            with os.scandir(rdir) as it:
+                for entry in it:
+                    if not entry.name.endswith(".meta.json"):
+                        continue
+                    try:
+                        st = entry.stat()
+                    except OSError:
+                        continue
+                    sig_items.append((dir_key, entry.name, st.st_mtime_ns, st.st_size))
+        except OSError:
+            continue
+    sig_items.sort()
+    return tuple(sig_items)
 
 
 def scan_meta_runs(
@@ -1070,6 +1135,7 @@ def scan_meta_runs(
                     continue
 
             status = str(meta.get("status") or "").strip().lower()
+            updated_dt = parse_iso_utc(meta.get("updated_at"))
             end_dt = (
                 parse_iso_utc(meta.get("finished_at"))
                 or parse_iso_utc(meta.get("completed_at"))
@@ -1077,23 +1143,27 @@ def scan_meta_runs(
             )
             if end_dt is None:
                 if status == "running":
-                    end_dt = now_dt
+                    # Stale ghost `running` metas with no heartbeat for >1h are capped
+                    # at their last `updated_at` (or `start_dt`) so abandoned runs never
+                    # inflate peak concurrency for every subsequent run.
+                    anchor_dt = updated_dt or start_dt
+                    if (now_dt - anchor_dt).total_seconds() > _STALE_RUNNING_MAX_AGE_S:
+                        end_dt = anchor_dt
+                    else:
+                        end_dt = now_dt
                 else:
-                    end_dt = parse_iso_utc(meta.get("updated_at")) or start_dt
+                    end_dt = updated_dt or start_dt
 
             start_ts = start_dt.timestamp()
             end_ts = max(start_ts, end_dt.timestamp())
 
             if cutoff_ts is not None and end_ts < cutoff_ts:
                 continue
-            # Ignore runs strictly in the far future relative to `now` only if needed;
-            # otherwise include all valid intervals overlapping the window.
             dur_s = max(0.0, end_ts - start_ts)
             if dur_s == 0.0:
                 meta_dur = _opt_float(meta.get("duration_s"))
                 if meta_dur is not None and meta_dur > 0:
-                    dur_s = meta_dur
-                    end_ts = start_ts + dur_s
+                    end_ts = start_ts + meta_dur
 
             outcome = _classify_run_outcome(meta)
             records.append({
@@ -1101,7 +1171,7 @@ def scan_meta_runs(
                 "start_ts": start_ts,
                 "end_ts": min(end_ts, now_ts) if status == "running" and end_ts > now_ts else end_ts,
                 "is_basalt": is_basalt_record(meta),
-                "tok_s": _extract_meta_tok_s(meta, dur_s),
+                "tok_s": _extract_meta_tok_s(meta),
                 **outcome,
             })
 
@@ -1169,11 +1239,13 @@ def _build_bucket_series(
                 "done_count": 0,
                 "failed_count": 0,
                 "stopped_count": 0,
+                "partial_count": 0,
                 "blocked_count": 0,
                 "hit_max_turns_count": 0,
                 "done_pct": None,
                 "failed_pct": None,
                 "stopped_pct": None,
+                "partial_pct": None,
                 "failed_stopped_pct": None,
                 "blocked_pct": None,
                 "hit_max_turns_pct": None,
@@ -1185,6 +1257,7 @@ def _build_bucket_series(
         done_c = sum(1 for r in group if r["done"])
         failed_c = sum(1 for r in group if r["failed"])
         stopped_c = sum(1 for r in group if r["stopped"])
+        partial_c = sum(1 for r in group if r.get("partial"))
         failed_stopped_c = sum(1 for r in group if r["failed_stopped"])
         blocked_c = sum(1 for r in group if r["blocked"])
         hmt_c = sum(1 for r in group if r["hit_max_turns"])
@@ -1202,11 +1275,13 @@ def _build_bucket_series(
             "done_count": done_c,
             "failed_count": failed_c,
             "stopped_count": stopped_c,
+            "partial_count": partial_c,
             "blocked_count": blocked_c,
             "hit_max_turns_count": hmt_c,
             "done_pct": round((done_c / count) * 100.0, 1),
             "failed_pct": round((failed_c / count) * 100.0, 1),
             "stopped_pct": round((stopped_c / count) * 100.0, 1),
+            "partial_pct": round((partial_c / count) * 100.0, 1),
             "failed_stopped_pct": round((failed_stopped_c / count) * 100.0, 1),
             "blocked_pct": round((blocked_c / count) * 100.0, 1),
             "hit_max_turns_pct": round((hmt_c / count) * 100.0, 1),
@@ -1257,14 +1332,68 @@ def _build_bucket_series(
     return buckets, first_knee
 
 
+def _resolve_policy_ceilings() -> dict[str, dict[str, str]]:
+    """Read current Basalt and workstation fleet caps dynamically (read-only)."""
+    basalt_cap = 4
+    fleet_cap = 10
+    try:
+        import basalt_slots as _bs  # noqa: PLC0415
+
+        cfg = _bs.read_local_basalt_cap_config()
+        val = _opt_int(cfg.get("max_concurrent") if isinstance(cfg, dict) else None)
+        if val is not None and val >= 1:
+            basalt_cap = val
+    except Exception:
+        pass
+    try:
+        import fleet_planner as _fp  # noqa: PLC0415
+
+        val = _opt_int(getattr(_fp, "DEFAULT_MAX_TOTAL_ACTIVE_AGENTS", None))
+        if val is not None and val >= 1:
+            fleet_cap = val
+    except Exception:
+        pass
+
+    basalt_bucket = BASALT_BUCKET_SPECS[_bucket_index_for(basalt_cap, BASALT_BUCKET_SPECS)][0]
+    fleet_bucket = FLEET_BUCKET_SPECS[_bucket_index_for(fleet_cap, FLEET_BUCKET_SPECS)][0]
+    basalt_label = (
+        f"2B/2R Basalt ceiling ({basalt_cap})" if basalt_cap == 4 else f"Basalt ceiling ({basalt_cap})"
+    )
+    return {
+        "basalt_slots": {"bucket_label": basalt_bucket, "label": basalt_label},
+        "total_fleet": {"bucket_label": fleet_bucket, "label": f"{fleet_cap}-agent cap"},
+    }
+
+
 def compute_concurrency_buckets(
     runs_dirs: list[pathlib.Path] | tuple[pathlib.Path, ...],
     *,
     window: str = "7d",
     now: datetime.datetime | None = None,
 ) -> dict[str, Any]:
-    """Compute Basalt-slot and Total-Fleet concurrency correlation buckets from meta.json files."""
-    all_runs = scan_meta_runs(runs_dirs, window=window, now=now)
+    """Compute Basalt-slot and Total-Fleet concurrency correlation buckets from meta.json files.
+
+    Cached by a zero-open ``os.scandir`` fingerprint of ``*.meta.json`` files so
+    repeated Usage-tab loads avoid re-parsing hundreds of metadata files.
+    """
+    win = normalize_window(window)
+    ceilings = _resolve_policy_ceilings()
+    sig = _meta_dirs_signature(runs_dirs)
+    now_bucket = (
+        int(_utc_now(now).timestamp() // _BUCKETS_NOW_QUANTUM_S)
+        if now is None
+        else int(_utc_now(now).timestamp())
+    )
+    cache_key = (win, sig, now_bucket)
+
+    with _BUCKETS_CACHE_LOCK:
+        cached = _BUCKETS_CACHE.get(cache_key)
+        if cached is not None:
+            result = copy.deepcopy(cached)
+            result["ceilings"] = ceilings
+            return result
+
+    all_runs = scan_meta_runs(runs_dirs, window=win, now=now)
     basalt_runs = [r for r in all_runs if r["is_basalt"]]
 
     fleet_peaks = compute_peak_overlaps([(r["start_ts"], r["end_ts"]) for r in all_runs])
@@ -1273,13 +1402,10 @@ def compute_concurrency_buckets(
     basalt_buckets, basalt_knee = _build_bucket_series(basalt_runs, basalt_peaks, BASALT_BUCKET_SPECS)
     fleet_buckets, fleet_knee = _build_bucket_series(all_runs, fleet_peaks, FLEET_BUCKET_SPECS)
 
-    return {
+    payload = {
         "basalt_slots": basalt_buckets,
         "total_fleet": fleet_buckets,
-        "ceilings": {
-            "basalt_slots": {"bucket_label": "4", "label": "2B/2R Basalt ceiling (4)"},
-            "total_fleet": {"bucket_label": "9..10", "label": "10-agent cap"},
-        },
+        "ceilings": ceilings,
         "knees": {
             "basalt_slots": basalt_knee,
             "total_fleet": fleet_knee,
@@ -1288,6 +1414,13 @@ def compute_concurrency_buckets(
         "total_runs_analyzed": len(all_runs),
         "basalt_runs_analyzed": len(basalt_runs),
     }
+
+    with _BUCKETS_CACHE_LOCK:
+        if len(_BUCKETS_CACHE) >= _BUCKETS_CACHE_MAX_ENTRIES:
+            _BUCKETS_CACHE.pop(next(iter(_BUCKETS_CACHE)))
+        _BUCKETS_CACHE[cache_key] = copy.deepcopy(payload)
+
+    return payload
 
 
 # ---------------------------------------------------------------------------
@@ -1396,22 +1529,22 @@ def build_demo_scaling_report(window: str = "7d", now: datetime.datetime | None 
         })
 
     basalt_buckets = [
-        {"label": "1", "min_concurrency": 1, "max_concurrency": 1, "runs": 14, "done_count": 13, "failed_count": 0, "stopped_count": 0, "blocked_count": 1, "hit_max_turns_count": 0, "done_pct": 92.9, "failed_pct": 0.0, "stopped_pct": 0.0, "failed_stopped_pct": 0.0, "blocked_pct": 7.1, "hit_max_turns_pct": 0.0, "median_tok_s": 61.2, "knee_annotation": None},
-        {"label": "2", "min_concurrency": 2, "max_concurrency": 2, "runs": 22, "done_count": 20, "failed_count": 1, "stopped_count": 0, "blocked_count": 1, "hit_max_turns_count": 0, "done_pct": 90.9, "failed_pct": 4.5, "stopped_pct": 0.0, "failed_stopped_pct": 4.5, "blocked_pct": 4.5, "hit_max_turns_pct": 0.0, "median_tok_s": 57.4, "knee_annotation": None},
-        {"label": "3", "min_concurrency": 3, "max_concurrency": 3, "runs": 18, "done_count": 15, "failed_count": 1, "stopped_count": 1, "blocked_count": 1, "hit_max_turns_count": 0, "done_pct": 83.3, "failed_pct": 5.6, "stopped_pct": 5.6, "failed_stopped_pct": 11.1, "blocked_pct": 5.6, "hit_max_turns_pct": 0.0, "median_tok_s": 50.8, "knee_annotation": None},
-        {"label": "4", "min_concurrency": 4, "max_concurrency": 4, "runs": 15, "done_count": 12, "failed_count": 1, "stopped_count": 1, "blocked_count": 1, "hit_max_turns_count": 1, "done_pct": 80.0, "failed_pct": 6.7, "stopped_pct": 6.7, "failed_stopped_pct": 13.3, "blocked_pct": 6.7, "hit_max_turns_pct": 6.7, "median_tok_s": 44.5, "knee_annotation": None},
-        {"label": "5", "min_concurrency": 5, "max_concurrency": 5, "runs": 9, "done_count": 5, "failed_count": 2, "stopped_count": 1, "blocked_count": 1, "hit_max_turns_count": 2, "done_pct": 55.6, "failed_pct": 22.2, "stopped_pct": 11.1, "failed_stopped_pct": 33.3, "blocked_pct": 11.1, "hit_max_turns_pct": 22.2, "median_tok_s": 31.2, "knee_annotation": "Degradation knee: failure redline (33.3% failed+stopped) & tok/s drop (-49% vs baseline)"},
-        {"label": "6+", "min_concurrency": 6, "max_concurrency": None, "runs": 4, "done_count": 1, "failed_count": 2, "stopped_count": 1, "blocked_count": 0, "hit_max_turns_count": 1, "done_pct": 25.0, "failed_pct": 50.0, "stopped_pct": 25.0, "failed_stopped_pct": 75.0, "blocked_pct": 0.0, "hit_max_turns_pct": 25.0, "median_tok_s": 19.6, "knee_annotation": "Degradation knee: failure redline (75.0% failed+stopped) & tok/s drop (-68% vs baseline)"},
+        {"label": "1", "min_concurrency": 1, "max_concurrency": 1, "runs": 14, "done_count": 13, "failed_count": 0, "stopped_count": 0, "partial_count": 0, "blocked_count": 1, "hit_max_turns_count": 0, "done_pct": 92.9, "failed_pct": 0.0, "stopped_pct": 0.0, "partial_pct": 0.0, "failed_stopped_pct": 0.0, "blocked_pct": 7.1, "hit_max_turns_pct": 0.0, "median_tok_s": 61.2, "knee_annotation": None},
+        {"label": "2", "min_concurrency": 2, "max_concurrency": 2, "runs": 22, "done_count": 20, "failed_count": 1, "stopped_count": 0, "partial_count": 0, "blocked_count": 1, "hit_max_turns_count": 0, "done_pct": 90.9, "failed_pct": 4.5, "stopped_pct": 0.0, "partial_pct": 0.0, "failed_stopped_pct": 4.5, "blocked_pct": 4.5, "hit_max_turns_pct": 0.0, "median_tok_s": 57.4, "knee_annotation": None},
+        {"label": "3", "min_concurrency": 3, "max_concurrency": 3, "runs": 18, "done_count": 15, "failed_count": 1, "stopped_count": 1, "partial_count": 0, "blocked_count": 1, "hit_max_turns_count": 0, "done_pct": 83.3, "failed_pct": 5.6, "stopped_pct": 5.6, "partial_pct": 0.0, "failed_stopped_pct": 11.1, "blocked_pct": 5.6, "hit_max_turns_pct": 0.0, "median_tok_s": 50.8, "knee_annotation": None},
+        {"label": "4", "min_concurrency": 4, "max_concurrency": 4, "runs": 15, "done_count": 12, "failed_count": 1, "stopped_count": 1, "partial_count": 1, "blocked_count": 1, "hit_max_turns_count": 1, "done_pct": 80.0, "failed_pct": 6.7, "stopped_pct": 6.7, "partial_pct": 6.7, "failed_stopped_pct": 13.3, "blocked_pct": 6.7, "hit_max_turns_pct": 6.7, "median_tok_s": 44.5, "knee_annotation": None},
+        {"label": "5", "min_concurrency": 5, "max_concurrency": 5, "runs": 9, "done_count": 5, "failed_count": 2, "stopped_count": 1, "partial_count": 1, "blocked_count": 1, "hit_max_turns_count": 2, "done_pct": 55.6, "failed_pct": 22.2, "stopped_pct": 11.1, "partial_pct": 11.1, "failed_stopped_pct": 33.3, "blocked_pct": 11.1, "hit_max_turns_pct": 22.2, "median_tok_s": 31.2, "knee_annotation": "Degradation knee: failure redline (33.3% failed+stopped) & tok/s drop (-49% vs baseline)"},
+        {"label": "6+", "min_concurrency": 6, "max_concurrency": None, "runs": 4, "done_count": 1, "failed_count": 2, "stopped_count": 1, "partial_count": 0, "blocked_count": 0, "hit_max_turns_count": 1, "done_pct": 25.0, "failed_pct": 50.0, "stopped_pct": 25.0, "partial_pct": 0.0, "failed_stopped_pct": 75.0, "blocked_pct": 0.0, "hit_max_turns_pct": 25.0, "median_tok_s": 19.6, "knee_annotation": "Degradation knee: failure redline (75.0% failed+stopped) & tok/s drop (-68% vs baseline)"},
     ]
     fleet_buckets = [
-        {"label": "1..2", "min_concurrency": 1, "max_concurrency": 2, "runs": 18, "done_count": 17, "failed_count": 0, "stopped_count": 0, "blocked_count": 1, "hit_max_turns_count": 0, "done_pct": 94.4, "failed_pct": 0.0, "stopped_pct": 0.0, "failed_stopped_pct": 0.0, "blocked_pct": 5.6, "hit_max_turns_pct": 0.0, "median_tok_s": 58.0, "knee_annotation": None},
-        {"label": "3..4", "min_concurrency": 3, "max_concurrency": 4, "runs": 26, "done_count": 23, "failed_count": 1, "stopped_count": 1, "blocked_count": 1, "hit_max_turns_count": 0, "done_pct": 88.5, "failed_pct": 3.8, "stopped_pct": 3.8, "failed_stopped_pct": 7.7, "blocked_pct": 3.8, "hit_max_turns_pct": 0.0, "median_tok_s": 54.1, "knee_annotation": None},
-        {"label": "5..6", "min_concurrency": 5, "max_concurrency": 6, "runs": 24, "done_count": 20, "failed_count": 1, "stopped_count": 1, "blocked_count": 2, "hit_max_turns_count": 1, "done_pct": 83.3, "failed_pct": 4.2, "stopped_pct": 4.2, "failed_stopped_pct": 8.3, "blocked_pct": 8.3, "hit_max_turns_pct": 4.2, "median_tok_s": 49.5, "knee_annotation": None},
-        {"label": "7..8", "min_concurrency": 7, "max_concurrency": 8, "runs": 20, "done_count": 16, "failed_count": 2, "stopped_count": 1, "blocked_count": 1, "hit_max_turns_count": 1, "done_pct": 80.0, "failed_pct": 10.0, "stopped_pct": 5.0, "failed_stopped_pct": 15.0, "blocked_pct": 5.0, "hit_max_turns_pct": 5.0, "median_tok_s": 45.2, "knee_annotation": None},
-        {"label": "9..10", "min_concurrency": 9, "max_concurrency": 10, "runs": 14, "done_count": 10, "failed_count": 2, "stopped_count": 1, "blocked_count": 1, "hit_max_turns_count": 2, "done_pct": 71.4, "failed_pct": 14.3, "stopped_pct": 7.1, "failed_stopped_pct": 21.4, "blocked_pct": 7.1, "hit_max_turns_pct": 14.3, "median_tok_s": 41.0, "knee_annotation": None},
-        {"label": "11..14", "min_concurrency": 11, "max_concurrency": 14, "runs": 10, "done_count": 6, "failed_count": 2, "stopped_count": 1, "blocked_count": 1, "hit_max_turns_count": 2, "done_pct": 60.0, "failed_pct": 20.0, "stopped_pct": 10.0, "failed_stopped_pct": 30.0, "blocked_pct": 10.0, "hit_max_turns_pct": 20.0, "median_tok_s": 33.4, "knee_annotation": "Degradation knee: failure redline (30.0% failed+stopped) & tok/s drop (-42% vs baseline)"},
-        {"label": "15..20", "min_concurrency": 15, "max_concurrency": 20, "runs": 4, "done_count": 1, "failed_count": 2, "stopped_count": 1, "blocked_count": 0, "hit_max_turns_count": 1, "done_pct": 25.0, "failed_pct": 50.0, "stopped_pct": 25.0, "failed_stopped_pct": 75.0, "blocked_pct": 0.0, "hit_max_turns_pct": 25.0, "median_tok_s": 24.0, "knee_annotation": "Degradation knee: failure redline (75.0% failed+stopped) & tok/s drop (-59% vs baseline)"},
-        {"label": "20+", "min_concurrency": 21, "max_concurrency": None, "runs": 0, "done_count": 0, "failed_count": 0, "stopped_count": 0, "blocked_count": 0, "hit_max_turns_count": 0, "done_pct": None, "failed_pct": None, "stopped_pct": None, "failed_stopped_pct": None, "blocked_pct": None, "hit_max_turns_pct": None, "median_tok_s": None, "knee_annotation": None},
+        {"label": "1..2", "min_concurrency": 1, "max_concurrency": 2, "runs": 18, "done_count": 17, "failed_count": 0, "stopped_count": 0, "partial_count": 0, "blocked_count": 1, "hit_max_turns_count": 0, "done_pct": 94.4, "failed_pct": 0.0, "stopped_pct": 0.0, "partial_pct": 0.0, "failed_stopped_pct": 0.0, "blocked_pct": 5.6, "hit_max_turns_pct": 0.0, "median_tok_s": 58.0, "knee_annotation": None},
+        {"label": "3..4", "min_concurrency": 3, "max_concurrency": 4, "runs": 26, "done_count": 23, "failed_count": 1, "stopped_count": 1, "partial_count": 0, "blocked_count": 1, "hit_max_turns_count": 0, "done_pct": 88.5, "failed_pct": 3.8, "stopped_pct": 3.8, "partial_pct": 0.0, "failed_stopped_pct": 7.7, "blocked_pct": 3.8, "hit_max_turns_pct": 0.0, "median_tok_s": 54.1, "knee_annotation": None},
+        {"label": "5..6", "min_concurrency": 5, "max_concurrency": 6, "runs": 24, "done_count": 20, "failed_count": 1, "stopped_count": 1, "partial_count": 1, "blocked_count": 2, "hit_max_turns_count": 1, "done_pct": 83.3, "failed_pct": 4.2, "stopped_pct": 4.2, "partial_pct": 4.2, "failed_stopped_pct": 8.3, "blocked_pct": 8.3, "hit_max_turns_pct": 4.2, "median_tok_s": 49.5, "knee_annotation": None},
+        {"label": "7..8", "min_concurrency": 7, "max_concurrency": 8, "runs": 20, "done_count": 16, "failed_count": 2, "stopped_count": 1, "partial_count": 1, "blocked_count": 1, "hit_max_turns_count": 1, "done_pct": 80.0, "failed_pct": 10.0, "stopped_pct": 5.0, "partial_pct": 5.0, "failed_stopped_pct": 15.0, "blocked_pct": 5.0, "hit_max_turns_pct": 5.0, "median_tok_s": 45.2, "knee_annotation": None},
+        {"label": "9..10", "min_concurrency": 9, "max_concurrency": 10, "runs": 14, "done_count": 10, "failed_count": 2, "stopped_count": 1, "partial_count": 1, "blocked_count": 1, "hit_max_turns_count": 2, "done_pct": 71.4, "failed_pct": 14.3, "stopped_pct": 7.1, "partial_pct": 7.1, "failed_stopped_pct": 21.4, "blocked_pct": 7.1, "hit_max_turns_pct": 14.3, "median_tok_s": 41.0, "knee_annotation": None},
+        {"label": "11..14", "min_concurrency": 11, "max_concurrency": 14, "runs": 10, "done_count": 6, "failed_count": 2, "stopped_count": 1, "partial_count": 1, "blocked_count": 1, "hit_max_turns_count": 2, "done_pct": 60.0, "failed_pct": 20.0, "stopped_pct": 10.0, "partial_pct": 10.0, "failed_stopped_pct": 30.0, "blocked_pct": 10.0, "hit_max_turns_pct": 20.0, "median_tok_s": 33.4, "knee_annotation": "Degradation knee: failure redline (30.0% failed+stopped) & tok/s drop (-42% vs baseline)"},
+        {"label": "15..20", "min_concurrency": 15, "max_concurrency": 20, "runs": 4, "done_count": 1, "failed_count": 2, "stopped_count": 1, "partial_count": 0, "blocked_count": 0, "hit_max_turns_count": 1, "done_pct": 25.0, "failed_pct": 50.0, "stopped_pct": 25.0, "partial_pct": 0.0, "failed_stopped_pct": 75.0, "blocked_pct": 0.0, "hit_max_turns_pct": 25.0, "median_tok_s": 24.0, "knee_annotation": "Degradation knee: failure redline (75.0% failed+stopped) & tok/s drop (-59% vs baseline)"},
+        {"label": "20+", "min_concurrency": 21, "max_concurrency": None, "runs": 0, "done_count": 0, "failed_count": 0, "stopped_count": 0, "partial_count": 0, "blocked_count": 0, "hit_max_turns_count": 0, "done_pct": None, "failed_pct": None, "stopped_pct": None, "partial_pct": None, "failed_stopped_pct": None, "blocked_pct": None, "hit_max_turns_pct": None, "median_tok_s": None, "knee_annotation": None},
     ]
 
     return {

@@ -398,7 +398,7 @@
   // Chart 2 — Failure & Completion Curve vs Concurrency SVG
   // -------------------------------------------------------------------------
 
-  function buildConcurrencySvg(bucketsData, mode, opts) {
+  function buildConcurrencySvg(bucketsData, mode) {
     const axisMode = mode === "total_fleet" ? "total_fleet" : "basalt_slots";
     const data = bucketsData && typeof bucketsData === "object" ? bucketsData : {};
     const buckets = Array.isArray(data[axisMode]) ? data[axisMode] : [];
@@ -611,6 +611,7 @@
     data: null,
     inFlight: false,
     pendingWindow: null,
+    pendingForce: false,
     timelineMeta: null,
     concurrencyMeta: null,
   };
@@ -753,10 +754,14 @@
       const b = best.bucket || {};
       const runs = finiteNum(b.runs) || 0;
       const failBreak = " (" + (b.failed_count || 0) + "F / " + (b.stopped_count || 0) + "S)";
+      const partialRow = (b.partial_pct != null)
+        ? '<div class="scaling-tt-row"><span class="scaling-tt-k">Partial %</span><span class="scaling-tt-v">' + esc(fmtNum(b.partial_pct, 1, "%")) + (runs ? " (" + esc(String(b.partial_count || 0)) + ")" : "") + "</span></div>"
+        : "";
       tt.innerHTML =
         '<div class="scaling-tt-head">' + esc(unitLabel) + ": " + esc(b.label || "—") + " · " + esc(String(runs)) + " run" + (runs === 1 ? "" : "s") + "</div>"
         + '<div class="scaling-tt-row"><span class="scaling-tt-k">Done %</span><span class="scaling-tt-v" style="color:var(--ok)">' + esc(fmtNum(b.done_pct, 1, "%")) + "</span></div>"
         + '<div class="scaling-tt-row"><span class="scaling-tt-k">Failed + Stopped %</span><span class="scaling-tt-v" style="color:var(--danger)">' + esc(fmtNum(b.failed_stopped_pct, 1, "%")) + esc(runs ? failBreak : "") + "</span></div>"
+        + partialRow
         + '<div class="scaling-tt-row"><span class="scaling-tt-k">Blocked %</span><span class="scaling-tt-v" style="color:var(--warn)">' + esc(fmtNum(b.blocked_pct, 1, "%")) + "</span></div>"
         + '<div class="scaling-tt-row"><span class="scaling-tt-k">Hit-Max-Turns %</span><span class="scaling-tt-v" style="color:var(--qwen, #b494ef)">' + esc(fmtNum(b.hit_max_turns_pct, 1, "%")) + "</span></div>"
         + '<div class="scaling-tt-row"><span class="scaling-tt-k">Median Decode</span><span class="scaling-tt-v">' + esc(fmtNum(b.median_tok_s, 1, " tok/s")) + "</span></div>"
@@ -786,7 +791,7 @@
     const activeKnee = knees[mode] || null;
 
     const tlBuilt = buildTimelineSvg(timeline, { window: win });
-    const ccBuilt = buildConcurrencySvg(buckets, mode, { window: win });
+    const ccBuilt = buildConcurrencySvg(buckets, mode);
 
     const vramText = finiteNum(latest.vram_used_mib) !== null
       ? (fmtNum(latest.vram_used_mib / 1024, 1, "G") + (finiteNum(latest.vram_total_mib) !== null ? " / " + fmtNum(latest.vram_total_mib / 1024, 0, "G") : ""))
@@ -947,10 +952,12 @@
 
     if (controllerState.inFlight) {
       controllerState.pendingWindow = reqWin;
+      controllerState.pendingForce = controllerState.pendingForce || force;
       return;
     }
     controllerState.inFlight = true;
     controllerState.pendingWindow = null;
+    controllerState.pendingForce = false;
 
     try {
       let url = "/api/usage/scaling?window=" + encodeURIComponent(reqWin);
@@ -980,10 +987,12 @@
 
     mountCurrent();
 
-    if (controllerState.pendingWindow && controllerState.pendingWindow !== reqWin) {
+    if (controllerState.pendingWindow && (controllerState.pendingWindow !== reqWin || controllerState.pendingForce)) {
       const nextWin = controllerState.pendingWindow;
+      const nextForce = controllerState.pendingForce;
       controllerState.pendingWindow = null;
-      refresh(nextWin);
+      controllerState.pendingForce = false;
+      refresh(nextWin, { force: nextForce });
     }
   }
 
