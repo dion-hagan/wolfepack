@@ -1428,6 +1428,11 @@ assertTrue(el.artifactStage.innerHTML.indexOf("allow-same-origin") === -1, "No f
 openHtmlReportInSidePanel({ rawCode: "<svg><title>Live</title></svg>", lang: "svg", cardKey: "synth-key-1", msgIndex: 5 });
 assertEq(state.panelArtifacts.length, 2, "Appends synthetic artifact when not in threadItems");
 assertEq(state.panelArtifactIdx, 1);
+// Synthetic entry survives subsequent message arrivals (refreshThreadArtifacts(true))
+state.threadItems.push({ msgIndex: 1, kind: "assistant", text: "Follow-up message without artifacts." });
+refreshThreadArtifacts(true);
+assertEq(state.panelArtifacts.length, 2, "Synthetic artifact persists across refreshThreadArtifacts(true)");
+assertEq(state.panelArtifactIdx, 1, "Selection stays on synthetic artifact after refresh");
 
 // 2. Safe TreeWalker <mark> highlighting + multi-node match index + <details> expansion + clean teardown
 const msg0 = makeEl("DIV");

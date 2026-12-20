@@ -12728,7 +12728,7 @@ body.light mark.chat-search-hit.is-current {
       </div>
       <div class="search-row">
         <input class="search-input" id="searchInput" type="search" placeholder="Filter by agent, task, or model...">
-        <button class="cmd-trigger" id="openRecallBtn" type="button" title="Cross-Session Transcript Recall (Ctrl+Shift+F)">Recall</button>
+        <button class="cmd-trigger" id="openRecallBtn" type="button" title="Cross-Session Transcript Recall (Ctrl+Shift+F outside thread)">Recall</button>
         <button class="cmd-trigger" id="openCmdPalette" type="button" title="Command Palette (Ctrl+K)">Ctrl+K</button>
       </div>
       <div class="pack-switcher" id="packSwitcherBar">
@@ -23270,7 +23270,23 @@ body.light mark.chat-search-hit.is-current {
       if (!cur) cur = prevList[state.panelArtifactIdx];
       if (cur && (cur.cardKey || cur.id)) prevSel = { id: cur.id || "", cardKey: cur.cardKey || "" };
     }
-    state.panelArtifacts = extractThreadArtifacts(Array.isArray(state.threadItems) ? state.threadItems : []);
+    const extracted = extractThreadArtifacts(Array.isArray(state.threadItems) ? state.threadItems : []);
+    // Preserve synthetic artifacts (e.g. opened via "Open in Panel" before the
+    // message landed in threadItems) unless the fresh scan now includes them.
+    if (preserveSelection && prevList.length) {
+      const seenKeys = {};
+      for (let i = 0; i < extracted.length; i++) {
+        if (extracted[i].cardKey) seenKeys[extracted[i].cardKey] = true;
+      }
+      for (let i = 0; i < prevList.length; i++) {
+        const p = prevList[i];
+        if (p && p.synthetic && (!p.cardKey || !seenKeys[p.cardKey])) {
+          extracted.push(p);
+          if (p.cardKey) seenKeys[p.cardKey] = true;
+        }
+      }
+    }
+    state.panelArtifacts = extracted;
     const nextFiltered = filterThreadArtifacts(state.panelArtifacts, state.panelArtifactFilter);
     let nextIdx = 0;
     if (prevSel && nextFiltered.length) {
@@ -23474,6 +23490,7 @@ body.light mark.chat-search-hit.is-current {
         timestamp: null,
         cardKey: cardKey,
         isClosed: true,
+        synthetic: true,
         filename: "",
       };
       synth.filename = (typeof buildArtifactDownloadName === "function")
@@ -32523,7 +32540,8 @@ body.light mark.chat-search-hit.is-current {
     const actions = [
       { group: "Actions", label: "Send a Pup (New packrun run)", sub: "New run", run: function () { el.openNewModal.click(); } },
       { group: "Actions", label: "New Bead / Task", sub: "Tasks", run: function () { if (window._openNewBeadModal) window._openNewBeadModal(); } },
-      { group: "Actions", label: "Cross-Session Recall Search (FTS5)", sub: "Ctrl+Shift+F", run: function () { if (window._openRecallModal) window._openRecallModal(); } },
+      { group: "Actions", label: "Find in Current Thread (Workspace Search)", sub: "Ctrl+Shift+F", run: function () { if (state.activeId || state.activeCouncilId) { switchView("threads"); openDrawerSearch(true); } else if (window._openRecallModal) { window._openRecallModal(); } } },
+      { group: "Actions", label: "Cross-Session Recall Search (FTS5)", sub: "Ctrl+Shift+F (outside thread)", run: function () { if (window._openRecallModal) window._openRecallModal(); } },
       { group: "Actions", label: "Switch to Cron Schedules & Watchers", sub: "View", run: function () { switchView("schedules"); } },
       { group: "Actions", label: "Switch to Bounded Memory & Skill Curator", sub: "View", run: function () { switchView("memory"); } },
       { group: "Actions", label: "Switch to Tasks Kanban", sub: "View", run: function () { switchView("tasks"); } },
