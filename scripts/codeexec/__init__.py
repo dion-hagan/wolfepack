@@ -292,15 +292,25 @@ def index(
     path: str | Path,
     lang: str = "auto",
     max_chars: int = DEFAULT_INDEX_MAX_CHARS,
+    *,
+    section: str | None = None,
+    filter_pattern: str | None = None,
+    max_lines: int = 0,
 ) -> str:
-    """Return the compact structural index of a Python file.
+    """Return the compact structural index of a Python, HTML, or JS file.
 
     Delegates to ``scripts/source-index.py``'s ``extract_index`` (single
     source of truth), then truncates to ``max_chars``. Fails loudly with
-    ``SourceIndexError`` on Go, non-Python, missing or syntax-error files --
+    ``SourceIndexError`` on Go, unsupported, missing or syntax-error files --
     never a silent empty string.
     """
-    text = _source_index.extract_index(path, lang=lang)
+    text = _source_index.extract_index(
+        path,
+        lang=lang,
+        section=section,
+        filter_pattern=filter_pattern,
+        max_lines=max_lines,
+    )
     return _truncate_output(text, max_chars=max_chars, label="index")
 
 

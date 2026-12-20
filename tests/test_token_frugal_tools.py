@@ -664,5 +664,273 @@ class TestTokenFrugalSkills(unittest.TestCase):
                         self.assertEqual(status, "up_to_date")
 
 
+SAMPLE_JS_SOURCE = '''\
+(function () {
+  "use strict";
+
+  // --- Formatting Helpers ---
+  const MAX_ITEMS = 42;
+  const TRICKY_REGEX = /[{}]/g;
+  const TRICKY_TPL = `hello ${"{not-a-block}"} world`;
+
+  function fmtCount(n) {
+    /* block comment with } brace */
+    return String(n) + " items";
+  }
+
+  async function fetchFleet(url, opts) {
+    const res = await fetch(url, opts);
+    return res.json();
+  }
+
+  /* ===== Controller Section ===== */
+  class PanelController extends BasePanel {
+    constructor(root) {
+      super(root);
+    }
+
+    async refresh(force) {
+      return force ? 1 : 0;
+    }
+  }
+
+  let activePanel = null;
+  window.initPanel = function (root) {
+    activePanel = new PanelController(root);
+    return activePanel;
+  };
+})();
+'''
+
+SAMPLE_HTML_SOURCE = '''\
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <style>
+    body { margin: 0; }
+    .panel { color: #fff; }
+  </style>
+</head>
+<body>
+  <!-- === Main Workspace Views === -->
+  <section id="projectsView">
+    <div id="projectsToolbar"></div>
+  </section>
+  <aside id="fleetWhatIfDrawer">
+    <div id="fleetPanel"></div>
+  </aside>
+  <div id="recallModal"></div>
+
+  <script src="/js/recall-modal.js"></script>
+  <script>
+  (function () {
+    // --- Fleet Helpers ---
+    const FLEET_CAP = 2;
+
+    function computeFleetMix(items) {
+      return items.length;
+    }
+
+    // --- Recall Wiring ---
+    async function loadRecall(query) {
+      return query;
+    }
+  })();
+  </script>
+</body>
+</html>
+'''
+
+
+class TestSourceIndexHtmlAndJs(unittest.TestCase):
+    """scripts/source-index.py: .html and .js indexing, filtering, and real index.html."""
+
+    def _write(self, directory: pathlib.Path, name: str, data: str) -> pathlib.Path:
+        target = directory / name
+        target.write_bytes(data.encode("utf-8"))
+        return target
+
+    def _run_cli(self, *args: str, as_text: bool = True, timeout: float = 60.0):
+        return subprocess.run(
+            [sys.executable, str(SOURCE_INDEX_SCRIPT), *args],
+            capture_output=True,
+            text=as_text,
+            encoding="utf-8" if as_text else None,
+            errors="replace" if as_text else None,
+            timeout=timeout,
+        )
+
+    def _lineno(self, source: str, needle: str) -> int:
+        for idx, line in enumerate(source.splitlines(), 1):
+            if needle in line:
+                return idx
+        self.fail(f"fixture line not found: {needle!r}")
+
+    def test_js_synthetic_iife_symbols_classes_and_ranges(self):
+        out = SOURCE_INDEX.extract_js_index(SAMPLE_JS_SOURCE, display_path="app.js")
+        lines = out.splitlines()
+        self.assertEqual(lines[0], f"# app.js ({len(SAMPLE_JS_SOURCE.splitlines())} lines)")
+        self.assertNotIn("\r", out)
+        self.assertTrue(out.endswith("\n"))
+
+        # Sections extracted cleanly
+        self.assertIn("[SECTIONS]", lines)
+        fmt_sec_ln = self._lineno(SAMPLE_JS_SOURCE, "Formatting Helpers")
+        ctrl_sec_ln = self._lineno(SAMPLE_JS_SOURCE, "Controller Section")
+        self.assertTrue(any(l.startswith(f"{fmt_sec_ln}-") and "Formatting Helpers" in l for l in lines))
+        self.assertTrue(any(l.startswith(f"{ctrl_sec_ln}-") and "Controller Section" in l for l in lines))
+
+        # Top-level symbols inside the outer IIFE are indexed with accurate start-end ranges
+        self.assertIn("[JS]", lines)
+        max_ln = self._lineno(SAMPLE_JS_SOURCE, "const MAX_ITEMS")
+        self.assertIn(f"{max_ln}: const MAX_ITEMS = 42;", lines)
+
+        fmt_start = self._lineno(SAMPLE_JS_SOURCE, "function fmtCount")
+        fmt_end = fmt_start + 3
+        self.assertIn(f"{fmt_start}-{fmt_end}: function fmtCount(n)", lines)
+
+        fetch_start = self._lineno(SAMPLE_JS_SOURCE, "async function fetchFleet")
+        fetch_end = fetch_start + 3
+        self.assertIn(f"{fetch_start}-{fetch_end}: async function fetchFleet(url, opts)", lines)
+
+        cls_start = self._lineno(SAMPLE_JS_SOURCE, "class PanelController")
+        self.assertTrue(any(l.startswith(f"{cls_start}-") and "class PanelController extends BasePanel" in l for l in lines))
+        ref_start = self._lineno(SAMPLE_JS_SOURCE, "async refresh(force)")
+        self.assertTrue(any(l.startswith(f"  {ref_start}-") and "async refresh(force)" in l for l in lines))
+
+        win_start = self._lineno(SAMPLE_JS_SOURCE, "window.initPanel")
+        self.assertTrue(any(l.startswith(f"{win_start}-") and "window.initPanel =" in l for l in lines))
+
+    def test_js_section_filter_max_lines_and_shebang_cli(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            js_file = self._write(root, "mod.js", SAMPLE_JS_SOURCE)
+            cli1 = self._run_cli(str(js_file), as_text=False)
+            cli2 = self._run_cli(str(js_file), as_text=False)
+            self.assertEqual(cli1.returncode, 0, cli1.stderr)
+            self.assertEqual(cli1.stdout, cli2.stdout)  # deterministic bytes
+            self.assertNotIn(b"\r", cli1.stdout)
+
+            # --section <named>
+            sec_proc = self._run_cli(str(js_file), "--section", "controller")
+            self.assertEqual(sec_proc.returncode, 0, sec_proc.stderr)
+            self.assertIn("class PanelController", sec_proc.stdout)
+            self.assertNotIn("function fmtCount", sec_proc.stdout)
+
+            # --filter
+            filt_proc = self._run_cli(str(js_file), "--filter", "fetchFleet")
+            self.assertEqual(filt_proc.returncode, 0, filt_proc.stderr)
+            self.assertIn("async function fetchFleet", filt_proc.stdout)
+            self.assertNotIn("PanelController", filt_proc.stdout)
+
+            # --max-lines
+            cap_proc = self._run_cli(str(js_file), "--max-lines", "5")
+            self.assertEqual(cap_proc.returncode, 0, cap_proc.stderr)
+            cap_lines = cap_proc.stdout.splitlines()
+            self.assertEqual(len(cap_lines), 5)
+            self.assertIn("truncated:", cap_lines[-1])
+
+            # Extensionless Node shebang detection
+            node_bin = self._write(root, "cli_tool", "#!/usr/bin/env node\nfunction run() {\n  return 1;\n}\n")
+            node_proc = self._run_cli(str(node_bin))
+            self.assertEqual(node_proc.returncode, 0, node_proc.stderr)
+            self.assertIn("2-4: function run()", node_proc.stdout)
+
+            # codeexec.index() supports .js files too
+            ce_out = CODEEXEC.index(js_file)
+            self.assertIn("function fmtCount(n)", ce_out)
+
+    def test_html_synthetic_blocks_landmarks_sections_and_js(self):
+        out = SOURCE_INDEX.extract_html_index(SAMPLE_HTML_SOURCE, display_path="page.html")
+        lines = out.splitlines()
+        self.assertEqual(lines[0], f"# page.html ({len(SAMPLE_HTML_SOURCE.splitlines())} lines)")
+
+        # [BLOCKS]: <style>, external <script src=...>, inline <script>
+        self.assertIn("[BLOCKS]", lines)
+        style_start = self._lineno(SAMPLE_HTML_SOURCE, "<style>")
+        style_end = self._lineno(SAMPLE_HTML_SOURCE, "</style>")
+        self.assertIn(f"{style_start}-{style_end}: <style> ({style_end - style_start + 1} lines)", lines)
+
+        ext_ln = self._lineno(SAMPLE_HTML_SOURCE, 'src="/js/recall-modal.js"')
+        self.assertIn(f'{ext_ln}: <script src="/js/recall-modal.js">', lines)
+
+        scr_start = self._lineno(SAMPLE_HTML_SOURCE, "  <script>")
+        scr_end = self._lineno(SAMPLE_HTML_SOURCE, "  </script>")
+        self.assertIn(f"{scr_start}-{scr_end}: <script> ({scr_end - scr_start + 1} lines)", lines)
+
+        # [LANDMARKS]: HTML comment banner + landmark elements
+        self.assertIn("[LANDMARKS]", lines)
+        cm_ln = self._lineno(SAMPLE_HTML_SOURCE, "Main Workspace Views")
+        self.assertIn(f"{cm_ln}: <!-- Main Workspace Views -->", lines)
+        pv_ln = self._lineno(SAMPLE_HTML_SOURCE, 'id="projectsView"')
+        self.assertIn(f'{pv_ln}: <section id="projectsView">', lines)
+        dr_ln = self._lineno(SAMPLE_HTML_SOURCE, 'id="fleetWhatIfDrawer"')
+        self.assertIn(f'{dr_ln}: <aside id="fleetWhatIfDrawer">', lines)
+        md_ln = self._lineno(SAMPLE_HTML_SOURCE, 'id="recallModal"')
+        self.assertIn(f'{md_ln}: <div id="recallModal">', lines)
+
+        # [JS]: file-absolute line numbers inside inline <script>
+        fn_start = self._lineno(SAMPLE_HTML_SOURCE, "function computeFleetMix")
+        fn_end = fn_start + 2
+        self.assertIn(f"{fn_start}-{fn_end}: function computeFleetMix(items)", lines)
+
+        # Named --section jumps directly to Fleet landmarks + Fleet JS only
+        fleet_out = SOURCE_INDEX.extract_html_index(
+            SAMPLE_HTML_SOURCE, display_path="page.html", section="fleet"
+        )
+        self.assertIn("fleetWhatIfDrawer", fleet_out)
+        self.assertIn("function computeFleetMix(items)", fleet_out)
+        self.assertNotIn("loadRecall", fleet_out)
+
+    def test_real_repo_index_html_is_fast_compact_and_accurate(self):
+        index_html = REPO_ROOT / "packages" / "wolfeden" / "index.html"
+        if not index_html.is_file():
+            self.skipTest("packages/wolfeden/index.html not present in this checkout")
+
+        started = time.monotonic()
+        proc = self._run_cli(str(index_html), as_text=False, timeout=60.0)
+        elapsed = time.monotonic() - started
+        self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", "replace")[:400])
+        self.assertLess(elapsed, 5.0, f"indexing index.html took {elapsed:.2f}s")
+        self.assertNotIn(b"\r", proc.stdout)
+
+        source_bytes = index_html.read_bytes()
+        self.assertLessEqual(
+            len(proc.stdout), 0.10 * len(source_bytes),
+            f"HTML index {len(proc.stdout)} bytes vs source {len(source_bytes)} bytes",
+        )
+        text = proc.stdout.decode("utf-8")
+        self.assertIn("[BLOCKS]", text)
+        self.assertIn("<style>", text)
+        self.assertIn('<script src="/js/recall-modal.js">', text)
+        self.assertIn('<script src="/js/memory-skills.js">', text)
+        self.assertIn("[LANDMARKS]", text)
+        self.assertIn('id="projectsView"', text)
+        self.assertIn('id="fleetWhatIfDrawer"', text)
+        self.assertIn("[SECTIONS]", text)
+        self.assertIn("[JS]", text)
+
+        # Named section + max-lines cap returns a compact slice in one call
+        fleet_proc = self._run_cli(str(index_html), "--section", "fleet", "--max-lines", "30")
+        self.assertEqual(fleet_proc.returncode, 0, fleet_proc.stderr)
+        fleet_lines = fleet_proc.stdout.splitlines()
+        self.assertLessEqual(len(fleet_lines), 30)
+        self.assertIn("fleetWhatIfDrawer", fleet_proc.stdout)
+        self.assertIn("fleetFetchJson", fleet_proc.stdout)
+
+        # codeexec.index() supports real index.html with section/max_lines
+        ce_blocks = CODEEXEC.index(index_html, section="blocks")
+        self.assertIn("<style>", ce_blocks)
+        self.assertIn('<script src="/js/recall-modal.js">', ce_blocks)
+
+        # Also index the extracted static JS modules cleanly
+        for mod_name in ("recall-modal.js", "memory-skills.js"):
+            mod_path = REPO_ROOT / "packages" / "wolfeden" / "js" / mod_name
+            if mod_path.is_file():
+                mod_out = SOURCE_INDEX.extract_index(mod_path)
+                self.assertIn("[JS]", mod_out)
+
+
 if __name__ == "__main__":
     unittest.main()

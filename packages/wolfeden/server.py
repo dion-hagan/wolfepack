@@ -73,6 +73,7 @@ import beads_store as _beads_store  # noqa: E402
 import janitor as _janitor  # noqa: E402
 import fleet_planner as _fleet_planner  # noqa: E402
 import basalt_slots as _basalt_slots  # noqa: E402
+import routes_static as _routes_static  # noqa: E402
 ROOT = HERE.parent.parent
 PACKRUN_DIR = ROOT / "packages" / "packrun"
 RUNS_DIR = PACKRUN_DIR / "runs"
@@ -81,6 +82,7 @@ INDEX_HTML = HERE / "index.html"
 GUIDE_HTML = HERE / "guide.html"
 ABOUT_HTML = HERE / "about.html"
 ASSETS_DIR = HERE / "assets"
+JS_DIR = HERE / "js"
 DOCS_ASSETS_DIR = ROOT / "docs" / "assets"
 DEMO_MODE = False
 PROJECTS_DIR = pathlib.Path.home() / ".claude" / "projects"
@@ -17626,32 +17628,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 "X-WolfeDen-Started-At": _SERVER_STARTED_AT,
             })
             return
-        if path in ("/", "/index.html"):
-            try:
-                body = INDEX_HTML.read_bytes()
-            except OSError:
-                self._json(500, {"error": "WolfeDen UI not found"})
-                return
-            self._send(200, body, "text/html; charset=utf-8")
-            return
-        if path in ("/guide", "/guide.html"):
-            try:
-                body = GUIDE_HTML.read_bytes()
-            except OSError:
-                self._json(404, {"error": "WolfeDen guide not found"})
-                return
-            self._send(200, body, "text/html; charset=utf-8")
-            return
-        if path in ("/about", "/about.html"):
-            try:
-                body = ABOUT_HTML.read_bytes()
-            except OSError:
-                self._json(404, {"error": "WolfeDen about page not found"})
-                return
-            self._send(200, body, "text/html; charset=utf-8")
-            return
-        if len(parts) == 2 and parts[0] == "assets":
-            self._serve_asset(parts[1])
+        if _routes_static.handle_static_get(self, path, parts, srv=sys.modules[__name__]):
             return
         if path == "/api/events" and len(parts) == 2:
             self._stream_events()
@@ -18806,64 +18783,10 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             )
             self._json(200, snap)
             return
-        if path == "/favicon.ico":
-            self._serve_asset("wolf-favicon.svg")
-            return
-        if path == "/manifest.json":
-            manifest = {
-                "name": "WolfeDen",
-                "short_name": "WolfeDen",
-                "description": "Warm home base for packrun workers and Claude Code sessions",
-                "start_url": "/",
-                "scope": "/",
-                "display": "standalone",
-                "background_color": "#161311",
-                "theme_color": "#161311",
-                "icons": [
-                    {"src": "/assets/wolf-icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any"},
-                    {"src": "/assets/wolf-icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any"},
-                    {"src": "/assets/wolf-favicon.svg", "sizes": "any", "type": "image/svg+xml"},
-                ],
-            }
-            self._send(200, _json_bytes(manifest), "application/manifest+json; charset=utf-8")
-            return
-        if path == "/sw.js":
-            sw_js = (
-                'self.addEventListener("install", function () { self.skipWaiting(); });\n'
-                'self.addEventListener("activate", function (ev) { ev.waitUntil(self.clients.claim()); });\n'
-                'self.addEventListener("fetch", function () {});\n'
-            ).encode("utf-8")
-            self._send(200, sw_js, "application/javascript; charset=utf-8", cache_control="no-cache")
-            return
         self._json(404, {"error": "not found"})
 
     def _serve_asset(self, raw_name):
-        name = urllib.parse.unquote(raw_name)
-        if not name or ".." in name or not re.match(r"^[A-Za-z0-9._-]+$", name):
-            self._json(404, {"error": "not found"})
-            return
-        ext = pathlib.Path(name).suffix.lower()
-        ctype = ASSET_CONTENT_TYPES.get(ext)
-        if not ctype:
-            self._json(404, {"error": "not found"})
-            return
-        body = None
-        for root_dir in (ASSETS_DIR, DOCS_ASSETS_DIR):
-            try:
-                base = root_dir.resolve()
-                target = (base / name).resolve()
-            except OSError:
-                continue
-            if base in target.parents and target.is_file():
-                try:
-                    body = target.read_bytes()
-                    break
-                except OSError:
-                    continue
-        if body is None:
-            self._json(404, {"error": "not found"})
-            return
-        self._send(200, body, ctype, cache_control="public, max-age=3600")
+        _routes_static.serve_asset(self, raw_name, srv=sys.modules[__name__])
 
     def _serve_local_image(self, query):
         """Serve an allowlisted local image for inline chat rendering.

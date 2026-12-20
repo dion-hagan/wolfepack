@@ -16695,6 +16695,8 @@ body.light mark.chat-search-hit.is-current {
 </div>
 <!-- End Fleet Capacity Phase 2 UI (wp-4yc.3) -->
 
+<script src="/js/recall-modal.js"></script>
+<script src="/js/memory-skills.js"></script>
 <script>
 (function () {
   const QUEUE_LS_KEY = "wolfeden_msg_queues_v1";
@@ -40595,128 +40597,15 @@ body.light mark.chat-search-hit.is-current {
 
   /* ===== Hermes-inspired Harness Upgrades UI ===== */
   (function initHermesUpgrades() {
-    function formatSnippetSafe(raw) {
-      const safe = esc(raw || "");
-      return safe.replace(/\[\[([\s\S]*?)\]\]/g, "<mark>$1</mark>");
-    }
-
-    function approxTokensClient(txt) {
-      const s = String(txt || "").trim();
-      if (!s) return 0;
-      const chars = s.length / 4.0;
-      const words = (s.match(/[A-Za-z0-9_]+|[^\sA-Za-z0-9_]/g) || []).length * 1.15;
-      return Math.max(1, Math.ceil((chars + words) / 2.0));
-    }
-
-    /* --- 1. Cross-Session Transcript Recall (FTS5) --- */
-    const recallModal = document.getElementById("recallModal");
-    const recallInput = document.getElementById("recallQueryInput");
-    const recallProv = document.getElementById("recallProviderFilter");
-    const recallList = document.getElementById("recallResultsList");
-    const recallMeta = document.getElementById("recallIndexMeta");
-
-    async function loadRecallStatus() {
-      try {
-        const res = await fetch("/api/recall/status");
-        if (!res.ok) return;
-        const st = await res.json();
-        if (recallMeta) {
-          recallMeta.textContent = (st.total_sessions || 0) + " sessions · " + (st.total_messages || 0) + " msgs";
-        }
-      } catch (_) {}
-    }
-
-    async function runRecallSearch() {
-      if (!recallInput || !recallList) return;
-      const q = recallInput.value.trim();
-      if (!q) {
-        recallList.innerHTML = '<div style="font-size:12.5px;color:var(--muted);padding:12px">Type keywords, error messages, file names, or decisions to search across all Claude, Antigravity, Codex, and Pup threads.</div>';
-        return;
-      }
-      recallList.innerHTML = '<div style="font-size:12.5px;color:var(--muted);padding:12px">Searching transcripts...</div>';
-      try {
-        const params = new URLSearchParams({ q: q, limit: "30" });
-        if (recallProv && recallProv.value) params.set("provider", recallProv.value);
-        const res = await fetch("/api/recall/search?" + params.toString());
-        const data = await res.json();
-        if (data.status && recallMeta) {
-          recallMeta.textContent = (data.status.total_sessions || 0) + " sessions · " + (data.status.total_messages || 0) + " msgs";
-        }
-        const hits = Array.isArray(data.results) ? data.results : [];
-        if (!hits.length) {
-          recallList.innerHTML = '<div style="font-size:12.5px;color:var(--muted);padding:12px">No matches found for <code>' + esc(q) + '</code>. Try clicking Reindex if this is a brand-new thread.</div>';
-          return;
-        }
-        recallList.innerHTML = hits.map(function (h) {
-          const when = h.ts ? new Date(h.ts).toLocaleString() : "";
-          return '<div class="recall-hit" data-sid="' + esc(h.session_id) + '">'
-            + '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">'
-            + '<strong style="font-size:13px;color:var(--text)">' + esc(h.title || h.session_id) + '</strong>'
-            + '<div style="display:flex;gap:6px;align-items:center">'
-            + '<span class="hermes-pill">' + esc(h.provider_id || h.source || "thread") + '</span>'
-            + '<span class="hermes-pill">' + esc(h.role || "msg") + '</span>'
-            + (h.project ? '<span class="hermes-pill">' + esc(h.project) + '</span>' : '')
-            + '<span style="font-size:11px;color:var(--muted)">' + esc(when) + '</span>'
-            + '</div></div>'
-            + '<div class="recall-snippet">' + formatSnippetSafe(h.snippet) + '</div>'
-            + '</div>';
-        }).join("");
-        recallList.querySelectorAll(".recall-hit").forEach(function (card) {
-          card.addEventListener("click", function () {
-            const sid = card.dataset.sid;
-            if (recallModal) recallModal.classList.remove("open");
-            if (sid) {
-              switchView("threads");
-              selectSession(sid);
-            }
-          });
-        });
-      } catch (err) {
-        recallList.innerHTML = '<div style="color:#f07b6e;font-size:12.5px;padding:10px">Recall failed: ' + esc(String(err)) + '</div>';
-      }
-    }
-
-    window._openRecallModal = function () {
-      if (!recallModal) return;
-      recallModal.classList.add("open");
-      loadRecallStatus();
-      if (recallInput) {
-        recallInput.focus();
-        recallInput.select();
-      }
-      if (recallList && !recallList.innerHTML.trim()) runRecallSearch();
-    };
-
-    if (el.openRecallBtn) el.openRecallBtn.addEventListener("click", window._openRecallModal);
-    const closeRecallBtn = document.getElementById("closeRecallModal");
-    if (closeRecallBtn) closeRecallBtn.addEventListener("click", function () { recallModal.classList.remove("open"); });
-    if (recallModal) recallModal.addEventListener("click", function (ev) { if (ev.target === recallModal) recallModal.classList.remove("open"); });
-    const recallSearchBtn = document.getElementById("recallSearchBtn");
-    if (recallSearchBtn) recallSearchBtn.addEventListener("click", runRecallSearch);
-    if (recallInput) recallInput.addEventListener("keydown", function (ev) { if (ev.key === "Enter") { ev.preventDefault(); runRecallSearch(); } });
-    if (recallProv) recallProv.addEventListener("change", runRecallSearch);
-    const recallReindexBtn = document.getElementById("recallReindexBtn");
-    if (recallReindexBtn) {
-      recallReindexBtn.addEventListener("click", async function () {
-        recallReindexBtn.disabled = true;
-        recallReindexBtn.textContent = "Indexing...";
-        try {
-          await fetch("/api/recall/reindex", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ force: false }) });
-          await loadRecallStatus();
-          if (recallInput && recallInput.value.trim()) await runRecallSearch();
-        } finally {
-          recallReindexBtn.disabled = false;
-          recallReindexBtn.textContent = "Reindex";
-        }
+    /* --- 1. Cross-Session Transcript Recall (FTS5) — see /js/recall-modal.js --- */
+    if (window.WolfeDenRecall && typeof window.WolfeDenRecall.init === "function") {
+      window.WolfeDenRecall.init({
+        esc: esc,
+        openRecallBtn: el.openRecallBtn,
+        switchView: switchView,
+        selectSession: selectSession,
       });
     }
-    window.addEventListener("keydown", function (ev) {
-      if (ev.defaultPrevented) return;
-      if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && ev.key.toLowerCase() === "f") {
-        ev.preventDefault();
-        window._openRecallModal();
-      }
-    });
 
     /* --- 2. Built-in Cron Schedules & Zero-Token Watchers --- */
     const schedList = document.getElementById("schedulesList");
@@ -41319,218 +41208,16 @@ body.light mark.chat-search-hit.is-current {
     if (refreshSchedBtn) refreshSchedBtn.addEventListener("click", function () { fetchJanitorStatus(); });
     window._fetchJanitorStatus = fetchJanitorStatus;
 
-    /* --- 3. Bounded Memory (USER.md + MEMORY.md) & Skill Curator --- */
-    const userMemEd = document.getElementById("userMemEditor");
-    const packMemEd = document.getElementById("packMemEditor");
-    const userBudgetIn = document.getElementById("userBudgetInput");
-    const packBudgetIn = document.getElementById("packBudgetInput");
-    const userPill = document.getElementById("userMemPill");
-    const packPill = document.getElementById("packMemPill");
-    const userMeter = document.getElementById("userMemMeter");
-    const packMeter = document.getElementById("packMemMeter");
-    const memSyncBar = document.getElementById("memorySyncBar");
-    const memErr = document.getElementById("memoryError");
-    const proposalsList = document.getElementById("skillProposalsList");
-    const proposalsBadge = document.getElementById("proposalsCountBadge");
-    const memTabPill = document.getElementById("memoryProposalsPill");
-    const auditContainer = document.getElementById("skillAuditContainer");
-    const skillSyncPill = document.getElementById("skillSyncStatusPill");
-
-    function updateLiveMeter(editorEl, budgetEl, pillEl, meterEl) {
-      if (!editorEl || !budgetEl || !pillEl || !meterEl) return;
-      const cap = Math.max(100, Number(budgetEl.value) || 500);
-      const tok = approxTokensClient(editorEl.value);
-      const pct = Math.min(100, Math.round((tok / cap) * 100));
-      const cls = tok > cap ? "over" : (pct >= 85 ? "warn" : "ok");
-      pillEl.textContent = tok + " / " + cap + " tok";
-      pillEl.className = "hermes-pill " + cls;
-      meterEl.style.width = pct + "%";
-      meterEl.className = "token-meter-fill " + (cls === "ok" ? "" : cls);
-    }
-    if (userMemEd) userMemEd.addEventListener("input", function () { updateLiveMeter(userMemEd, userBudgetIn, userPill, userMeter); });
-    if (userBudgetIn) userBudgetIn.addEventListener("input", function () { updateLiveMeter(userMemEd, userBudgetIn, userPill, userMeter); });
-    if (packMemEd) packMemEd.addEventListener("input", function () { updateLiveMeter(packMemEd, packBudgetIn, packPill, packMeter); });
-    if (packBudgetIn) packBudgetIn.addEventListener("input", function () { updateLiveMeter(packMemEd, packBudgetIn, packPill, packMeter); });
-
-    function renderMemoryState(st) {
-      if (!st || !st.user || !st.memory) return;
-      if (userMemEd) userMemEd.value = st.user.content || "";
-      if (packMemEd) packMemEd.value = st.memory.content || "";
-      if (userBudgetIn) userBudgetIn.value = st.user.budget || 500;
-      if (packBudgetIn) packBudgetIn.value = st.memory.budget || 800;
-      updateLiveMeter(userMemEd, userBudgetIn, userPill, userMeter);
-      updateLiveMeter(packMemEd, packBudgetIn, packPill, packMeter);
-      if (memSyncBar && st.sync && Array.isArray(st.sync.providers)) {
-        memSyncBar.innerHTML = '<span style="font-size:12px;color:var(--muted)">Provider sync:</span>'
-          + st.sync.providers.map(function (p) {
-            const cls = !p.active ? "" : (p.in_sync ? "ok" : "warn");
-            return '<span class="hermes-pill ' + cls + '">' + esc(p.provider) + ': ' + esc(p.status) + '</span>';
-          }).join("")
-          + (st.last_synced_at ? '<span style="font-size:11.5px;color:var(--muted)">Last synced ' + esc(new Date(st.last_synced_at).toLocaleString()) + '</span>' : '');
-      }
-    }
-
-    async function saveMemDoc(kind, force) {
-      if (memErr) { memErr.classList.remove("show"); memErr.textContent = ""; }
-      const content = kind === "user" ? userMemEd.value : packMemEd.value;
-      const budget = Number(kind === "user" ? userBudgetIn.value : packBudgetIn.value) || (kind === "user" ? 500 : 800);
-      const res = await fetch("/api/memory", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ kind: kind, content: content, budget: budget, force: Boolean(force), auto_sync: true }),
-      });
-      const data = await res.json().catch(function () { return {}; });
-      if (!res.ok) {
-        if (res.status === 422 && data.code === "BUDGET_EXCEEDED") {
-          if (confirm(data.error + "\n\nSave over budget anyway?")) {
-            return saveMemDoc(kind, true);
-          }
-        }
-        if (memErr) { memErr.textContent = data.error || "Save failed"; memErr.classList.add("show"); }
-        return;
-      }
-      renderMemoryState(data);
-    }
+    /* --- 3. Bounded Memory (USER.md + MEMORY.md) & Skill Curator — see /js/memory-skills.js --- */
+    const _memorySkillsApi = (window.WolfeDenMemorySkills && typeof window.WolfeDenMemorySkills.init === "function")
+      ? window.WolfeDenMemorySkills.init({ esc: esc })
+      : null;
 
     async function fetchMemoryAndSkills() {
-      try {
-        const [mRes, pRes, aRes] = await Promise.all([
-          fetch("/api/memory"),
-          fetch("/api/skills/proposals?status=pending"),
-          fetch("/api/skills/audit"),
-        ]);
-        if (mRes.ok) renderMemoryState(await mRes.json());
-        if (pRes.ok) {
-          const pData = await pRes.json();
-          const props = Array.isArray(pData.proposals) ? pData.proposals : [];
-          if (proposalsBadge) {
-            proposalsBadge.textContent = props.length + " pending";
-            proposalsBadge.className = "hermes-pill " + (props.length > 0 ? "warn" : "ok");
-          }
-          if (memTabPill) {
-            memTabPill.textContent = String(props.length);
-            memTabPill.style.display = props.length > 0 ? "inline-flex" : "none";
-          }
-          if (proposalsList) {
-            if (!props.length) {
-              proposalsList.innerHTML = '<div style="font-size:12.5px;color:var(--muted)">No pending skill proposals. Agents can propose reusable skills via <code>scripts/propose-skill.py</code> or click <strong>+ Propose Skill</strong>.</div>';
-            } else {
-              proposalsList.innerHTML = props.map(function (p) {
-                return '<div class="hermes-card" data-prop-id="' + esc(p.id) + '" style="background:var(--bg)">'
-                  + '<div class="hermes-card-head">'
-                  + '<div class="hermes-card-title"><code>' + esc(p.name) + '</code>'
-                  + '<span class="hermes-pill ' + (p.is_update ? "warn" : "ok") + '">' + (p.is_update ? "UPDATE" : "NEW") + '</span>'
-                  + '<span class="hermes-pill">by ' + esc(p.proposed_by || "agent") + '</span>'
-                  + '</div>'
-                  + '<div style="display:flex;gap:6px">'
-                  + '<button class="btn-send prop-approve-btn" type="button" style="font-size:11.5px;padding:3px 10px">Approve &amp; Sync</button>'
-                  + '<button class="btn-ghost prop-reject-btn" type="button" style="font-size:11.5px;padding:3px 9px;color:#f07b6e">Reject</button>'
-                  + '</div></div>'
-                  + (p.reason ? '<div style="font-size:12px;color:var(--muted)">Reason: ' + esc(p.reason) + '</div>' : '')
-                  + '<textarea class="mem-editor prop-content-ed" style="min-height:140px">' + esc(p.content || "") + '</textarea>'
-                  + '</div>';
-              }).join("");
-              proposalsList.querySelectorAll(".hermes-card[data-prop-id]").forEach(function (card) {
-                const pid = card.dataset.propId;
-                const ed = card.querySelector(".prop-content-ed");
-                card.querySelector(".prop-approve-btn").addEventListener("click", async function (ev) {
-                  const btn = ev.currentTarget;
-                  btn.disabled = true;
-                  btn.textContent = "Syncing...";
-                  const res = await fetch("/api/skills/proposals/" + encodeURIComponent(pid) + "/approve", {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ content: ed.value, sync: true }),
-                  });
-                  const d = await res.json().catch(function () { return {}; });
-                  if (!res.ok) {
-                    alert(d.error || "Approval failed");
-                    btn.disabled = false;
-                    btn.textContent = "Approve & Sync";
-                    return;
-                  }
-                  await fetchMemoryAndSkills();
-                });
-                card.querySelector(".prop-reject-btn").addEventListener("click", async function () {
-                  await fetch("/api/skills/proposals/" + encodeURIComponent(pid) + "/reject", {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ reason: "Rejected in WolfeDen" }),
-                  });
-                  await fetchMemoryAndSkills();
-                });
-              });
-            }
-          }
-        }
-        if (aRes.ok && auditContainer) {
-          const a = await aRes.json();
-          if (skillSyncPill) {
-            skillSyncPill.textContent = a.in_sync ? "All Providers In Sync" : "Sync Drift Detected";
-            skillSyncPill.className = "hermes-pill " + (a.in_sync ? "ok" : "warn");
-          }
-          const rows = (a.skills || []).map(function (s) {
-            const cls = s.health === "healthy" ? "ok" : (s.health === "error" ? "err" : "warn");
-            return '<tr>'
-              + '<td><code>' + esc(s.name) + '</code></td>'
-              + '<td><span class="hermes-pill ' + cls + '">' + esc(s.health) + '</span></td>'
-              + '<td>' + esc(String(s.mentions || 0)) + ' (' + esc(String(s.sessions || 0)) + ' threads)</td>'
-              + '<td>' + esc(String(s.age_days || 0)) + 'd</td>'
-              + '<td style="color:var(--muted);max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc((s.errors && s.errors.length ? s.errors.join("; ") : s.description) || "") + '</td>'
-              + '</tr>';
-          }).join("");
-          auditContainer.innerHTML = '<table class="skill-audit-table"><thead><tr><th>Skill</th><th>Health</th><th>Transcript Mentions</th><th>Age</th><th>Notes</th></tr></thead><tbody>' + rows + '</tbody></table>';
-        }
-      } catch (_) {}
+      if (_memorySkillsApi && typeof _memorySkillsApi.fetchMemoryAndSkills === "function") {
+        return _memorySkillsApi.fetchMemoryAndSkills();
+      }
     }
-
-    const saveUserBtn = document.getElementById("saveUserMemBtn");
-    const savePackBtn = document.getElementById("savePackMemBtn");
-    const syncMemBtn = document.getElementById("syncMemoryBtn");
-    const refreshMemBtn = document.getElementById("refreshMemoryBtn");
-    const refreshAuditBtn = document.getElementById("refreshSkillAuditBtn");
-    if (saveUserBtn) saveUserBtn.addEventListener("click", function () { saveMemDoc("user", false); });
-    if (savePackBtn) savePackBtn.addEventListener("click", function () { saveMemDoc("memory", false); });
-    if (syncMemBtn) syncMemBtn.addEventListener("click", async function () {
-      syncMemBtn.disabled = true;
-      try {
-        await fetch("/api/memory/sync", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
-        await fetchMemoryAndSkills();
-      } finally { syncMemBtn.disabled = false; }
-    });
-    if (refreshMemBtn) refreshMemBtn.addEventListener("click", fetchMemoryAndSkills);
-    if (refreshAuditBtn) refreshAuditBtn.addEventListener("click", fetchMemoryAndSkills);
-
-    const propForm = document.getElementById("proposeSkillForm");
-    const togglePropBtn = document.getElementById("toggleProposeSkillBtn");
-    const cancelPropBtn = document.getElementById("cancelProposeSkillBtn");
-    const submitPropBtn = document.getElementById("submitProposeSkillBtn");
-    if (togglePropBtn && propForm) togglePropBtn.addEventListener("click", function () { propForm.style.display = propForm.style.display === "none" ? "flex" : "none"; });
-    if (cancelPropBtn && propForm) cancelPropBtn.addEventListener("click", function () { propForm.style.display = "none"; });
-    if (submitPropBtn) {
-      submitPropBtn.addEventListener("click", async function () {
-        const res = await fetch("/api/skills/proposals", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            name: document.getElementById("propSkillName").value.trim(),
-            description: document.getElementById("propSkillDesc").value.trim(),
-            reason: document.getElementById("propSkillReason").value.trim(),
-            content: document.getElementById("propSkillBody").value,
-            proposed_by: "user",
-          }),
-        });
-        const d = await res.json().catch(function () { return {}; });
-        if (!res.ok) { alert(d.error || "Could not create proposal"); return; }
-        if (propForm) propForm.style.display = "none";
-        document.getElementById("propSkillName").value = "";
-        document.getElementById("propSkillDesc").value = "";
-        document.getElementById("propSkillReason").value = "";
-        document.getElementById("propSkillBody").value = "";
-        await fetchMemoryAndSkills();
-      });
-    }
-    window._fetchMemoryAndSkills = fetchMemoryAndSkills;
 
     /* --- 4. Turn Checkpoints & /undo Rollback --- */
     const undoModal = document.getElementById("undoModal");
