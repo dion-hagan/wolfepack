@@ -165,9 +165,12 @@ console.log("INLINE_IMAGE_XSS_OK");
 _JS_LINKS = r'''
 const assert = require("assert");
 
-// i. non-image file links still render as md-file-link spans
+// i. non-image file links render as clickable md-file-link pills (never images)
 let html = formatInline("[server.py](file:///C:/code/server.py)");
-assert.ok(html.indexOf('<span class="md-file-link" title="file:///C:/code/server.py">server.py</span>') !== -1, "file link markup: " + html);
+assert.ok(html.indexOf('class="md-file-link"') !== -1, "file link class: " + html);
+assert.ok(html.indexOf('data-local-file-path="file:///C:/code/server.py"') !== -1, "file link path attr: " + html);
+assert.ok(html.indexOf('title="file:///C:/code/server.py"') !== -1, "file link title: " + html);
+assert.ok(html.indexOf('<span class="md-file-link-label">server.py</span>') !== -1, "file link label: " + html);
 assert.ok(html.indexOf("md-img-wrap") === -1, "file link is not an image: " + html);
 
 // j. image syntax over a non-image file emits no <img>

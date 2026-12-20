@@ -2789,17 +2789,62 @@ body.light .cloud-meter-chip.is-danger {
 }
 .md a { color: #78cef0; text-decoration: none; border-bottom: 1px solid rgba(120, 206, 240, 0.28); }
 .md a:hover { border-bottom-color: #78cef0; text-decoration: none; }
-.md-file-link {
+/* Clickable local file link (wp-duh): warm doc-pill that opens the read-only
+   preview modal. The .md-prefixed selectors outrank the .md a rule above
+   (0-2-0 vs 0-1-1) so the blue underline/border-bottom never wins on an <a>. */
+.md .md-file-link {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
+  max-width: 100%;
   font-family: var(--font-mono);
   font-size: 0.86em;
+  line-height: 1.5;
   color: #e8b878;
-  background: rgba(232, 156, 82, 0.08);
-  border: 1px solid rgba(232, 156, 82, 0.22);
-  border-radius: 6px;
-  padding: 0 6px;
+  background: rgba(232, 156, 82, 0.10);
+  border: 1px solid rgba(232, 156, 82, 0.30);
+  border-radius: 7px;
+  padding: 1px 8px;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+.md .md-file-link:hover {
+  background: rgba(232, 156, 82, 0.18);
+  border-color: rgba(232, 156, 82, 0.52);
+  color: #f4c896;
+  text-decoration: none;
+}
+.md .md-file-link:focus-visible {
+  outline: 2px solid rgba(232, 156, 82, 0.60);
+  outline-offset: 1px;
+}
+.md-file-link-ico {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  opacity: 0.9;
+}
+.md-file-link-ico svg { display: block; }
+.md-file-link-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+:root[data-theme="light"] .md .md-file-link,
+body.theme-light .md .md-file-link,
+body.light .md .md-file-link {
+  color: #b45309;
+  background: rgba(194, 106, 27, 0.09);
+  border-color: rgba(194, 106, 27, 0.38);
+}
+:root[data-theme="light"] .md .md-file-link:hover,
+body.theme-light .md .md-file-link:hover,
+body.light .md .md-file-link:hover {
+  background: rgba(194, 106, 27, 0.16);
+  border-color: rgba(194, 106, 27, 0.58);
+  color: #92400e;
 }
 /* Inline chat images (wp-ya5): responsive dark/light rendering + click-to-zoom */
 .md-img-wrap {
@@ -3207,6 +3252,286 @@ body.light .html-report-modal-iframe { background: #ffffff; }
 :root[data-theme="light"] .html-report-modal-actions .code-copy,
 body.theme-light .html-report-modal-actions .code-copy,
 body.light .html-report-modal-actions .code-copy { background: #f8fafc; border-color: #cbd5e1; color: #475569; }
+/* Read-only local file preview modal (wp-duh) */
+/* Compound selector so the z-index/background/padding beat the later
+   .modal-backdrop rule (same specificity, later in source would win). */
+.modal-backdrop.local-file-modal-backdrop {
+  z-index: 93;
+  background: rgba(8, 6, 5, 0.86);
+  padding: 24px;
+}
+.local-file-modal-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  width: min(980px, 95vw);
+  height: 86vh;
+  max-height: 92vh;
+}
+.local-file-modal-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: rgba(28, 24, 21, 0.88);
+  border: 1px solid var(--border-strong);
+}
+.local-file-modal-title-wrap {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.local-file-modal-head-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+.local-file-modal-name {
+  min-width: 0;
+  font-size: 12.5px;
+  font-family: var(--font-mono);
+  color: #e9e0d4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.local-file-modal-meta {
+  flex-shrink: 0;
+  font-size: 10.5px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.local-file-modal-path {
+  font-size: 11px;
+  font-family: var(--font-mono);
+  color: var(--dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.local-file-modal-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.local-file-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.03);
+}
+.local-file-seg-btn {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  color: var(--muted);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 9px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s, color 0.14s, border-color 0.14s;
+}
+.local-file-seg-btn:hover { background: var(--hover); color: var(--text); }
+.local-file-seg-btn.active {
+  background: rgba(232, 156, 82, 0.16);
+  border-color: rgba(232, 156, 82, 0.48);
+  color: #f6c48a;
+}
+.local-file-modal-stage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  overflow: hidden;
+  background: #161311;
+}
+.local-file-modal-body {
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+  -webkit-overflow-scrolling: touch;
+}
+.local-file-md-view { padding: 16px 20px; }
+.local-file-code {
+  width: max-content;
+  min-width: 100%;
+  padding: 8px 0 10px;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--text);
+}
+.local-file-code-line {
+  display: flex;
+  align-items: flex-start;
+  padding-right: 18px;
+}
+.local-file-code-line.is-highlighted {
+  background: rgba(232, 156, 82, 0.16);
+  box-shadow: inset 2px 0 0 rgba(232, 156, 82, 0.85);
+}
+.local-file-ln {
+  flex: 0 0 auto;
+  min-width: 48px;
+  padding: 0 12px 0 10px;
+  text-align: right;
+  color: var(--dim);
+  user-select: none;
+  -webkit-user-select: none;
+}
+.local-file-code-text {
+  white-space: pre;
+  tab-size: 4;
+}
+.local-file-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  min-height: 220px;
+  padding: 24px;
+  text-align: center;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+.local-file-state.is-loading::before {
+  content: "";
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 2px solid rgba(232, 156, 82, 0.25);
+  border-top-color: var(--claude);
+  animation: local-file-spin 0.8s linear infinite;
+}
+@keyframes local-file-spin { to { transform: rotate(360deg); } }
+.local-file-state-badge {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid rgba(228, 116, 112, 0.45);
+  background: rgba(228, 116, 112, 0.12);
+  color: #e47470;
+  border-radius: 999px;
+  padding: 2px 10px;
+  font-size: 11px;
+  font-weight: 600;
+}
+.local-file-state-msg { max-width: 560px; word-break: break-word; }
+.local-file-state-path {
+  max-width: 560px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--dim);
+  word-break: break-all;
+}
+:root[data-theme="light"] .modal-backdrop.local-file-modal-backdrop,
+body.theme-light .modal-backdrop.local-file-modal-backdrop,
+body.light .modal-backdrop.local-file-modal-backdrop { background: rgba(248, 250, 252, 0.94); }
+:root[data-theme="light"] .local-file-modal-toolbar,
+body.theme-light .local-file-modal-toolbar,
+body.light .local-file-modal-toolbar { background: rgba(255, 255, 255, 0.96); border-color: rgba(15, 23, 42, 0.16); }
+:root[data-theme="light"] .local-file-modal-name,
+body.theme-light .local-file-modal-name,
+body.light .local-file-modal-name { color: #0f172a; }
+:root[data-theme="light"] .local-file-modal-meta,
+body.theme-light .local-file-modal-meta,
+body.light .local-file-modal-meta { color: #64748b; }
+:root[data-theme="light"] .local-file-modal-path,
+body.theme-light .local-file-modal-path,
+body.light .local-file-modal-path { color: #64748b; }
+:root[data-theme="light"] .local-file-seg,
+body.theme-light .local-file-seg,
+body.light .local-file-seg { background: #f1f5f9; border-color: #cbd5e1; }
+:root[data-theme="light"] .local-file-seg-btn,
+body.theme-light .local-file-seg-btn,
+body.light .local-file-seg-btn { color: #475569; }
+:root[data-theme="light"] .local-file-seg-btn:hover,
+body.theme-light .local-file-seg-btn:hover,
+body.light .local-file-seg-btn:hover { background: #e2e8f0; color: #0f172a; }
+:root[data-theme="light"] .local-file-seg-btn.active,
+body.theme-light .local-file-seg-btn.active,
+body.light .local-file-seg-btn.active {
+  background: rgba(194, 106, 27, 0.12);
+  border-color: rgba(194, 106, 27, 0.45);
+  color: #c26a1b;
+}
+:root[data-theme="light"] .local-file-modal-stage,
+body.theme-light .local-file-modal-stage,
+body.light .local-file-modal-stage { border-color: rgba(15, 23, 42, 0.2); background: #ffffff; }
+:root[data-theme="light"] .local-file-modal-actions .code-copy,
+body.theme-light .local-file-modal-actions .code-copy,
+body.light .local-file-modal-actions .code-copy { background: #f8fafc; border-color: #cbd5e1; color: #475569; }
+:root[data-theme="light"] .local-file-code,
+body.theme-light .local-file-code,
+body.light .local-file-code { color: #1e293b; }
+:root[data-theme="light"] .local-file-ln,
+body.theme-light .local-file-ln,
+body.light .local-file-ln { color: #94a3b8; }
+:root[data-theme="light"] .local-file-code-line.is-highlighted,
+body.theme-light .local-file-code-line.is-highlighted,
+body.light .local-file-code-line.is-highlighted {
+  background: rgba(194, 106, 27, 0.10);
+  box-shadow: inset 2px 0 0 rgba(194, 106, 27, 0.75);
+}
+:root[data-theme="light"] .local-file-state-badge,
+body.theme-light .local-file-state-badge,
+body.light .local-file-state-badge {
+  border-color: rgba(190, 18, 60, 0.35);
+  background: rgba(190, 18, 60, 0.08);
+  color: #be123c;
+}
+:root[data-theme="light"] .local-file-state-path,
+body.theme-light .local-file-state-path,
+body.light .local-file-state-path { color: #64748b; }
+:root[data-theme="light"] .local-file-state.is-loading::before,
+body.theme-light .local-file-state.is-loading::before,
+body.light .local-file-state.is-loading::before {
+  border-color: rgba(194, 106, 27, 0.25);
+  border-top-color: #c26a1b;
+}
+:root[data-theme="light"] .local-file-code .tok-com,
+body.theme-light .local-file-code .tok-com,
+body.light .local-file-code .tok-com { color: #64748b; }
+:root[data-theme="light"] .local-file-code .tok-str,
+body.theme-light .local-file-code .tok-str,
+body.light .local-file-code .tok-str { color: #15803d; }
+:root[data-theme="light"] .local-file-code .tok-kw,
+body.theme-light .local-file-code .tok-kw,
+body.light .local-file-code .tok-kw { color: #c26a1b; }
+:root[data-theme="light"] .local-file-code .tok-type,
+body.theme-light .local-file-code .tok-type,
+body.light .local-file-code .tok-type { color: #7c3aed; }
+:root[data-theme="light"] .local-file-code .tok-num,
+body.theme-light .local-file-code .tok-num,
+body.light .local-file-code .tok-num { color: #0369a1; }
+:root[data-theme="light"] .local-file-code .tok-fn,
+body.theme-light .local-file-code .tok-fn,
+body.light .local-file-code .tok-fn { color: #b45309; }
+:root[data-theme="light"] .local-file-code .tok-prop,
+body.theme-light .local-file-code .tok-prop,
+body.light .local-file-code .tok-prop { color: #0e7490; }
+:root[data-theme="light"] .local-file-code .tok-dec,
+body.theme-light .local-file-code .tok-dec,
+body.light .local-file-code .tok-dec { color: #c26a1b; }
+:root[data-theme="light"] .local-file-code .tok-var,
+body.theme-light .local-file-code .tok-var,
+body.light .local-file-code .tok-var { color: #9a3412; }
+:root[data-theme="light"] .local-file-code .tok-op,
+body.theme-light .local-file-code .tok-op,
+body.light .local-file-code .tok-op { color: #475569; }
 /* Interactive Dispatch/Queue Action Cards (wp-p64) */
 .dispatch-card {
   margin: 14px 0;
@@ -10356,6 +10681,32 @@ button.bead-dep-chip:hover { color: var(--text); border-color: var(--border-stro
     </div>
   </div>
 </div>
+<!-- Read-only local file preview modal (wp-duh): opened by clicking a .md-file-link
+     file:/// pill in chat; populated via GET /api/local-file. -->
+<div class="modal-backdrop local-file-modal-backdrop" id="localFileModal" role="dialog" aria-modal="true" aria-label="Local file preview">
+  <div class="local-file-modal-dialog">
+    <div class="local-file-modal-toolbar">
+      <div class="local-file-modal-title-wrap">
+        <div class="local-file-modal-head-row">
+          <span class="local-file-modal-name" id="localFileModalName">File Preview</span>
+          <span class="local-file-modal-meta" id="localFileModalMeta"></span>
+        </div>
+        <span class="local-file-modal-path" id="localFileModalPath"></span>
+      </div>
+      <div class="local-file-modal-actions">
+        <div class="local-file-seg" id="localFileModeToggle" role="tablist" aria-label="File preview mode" style="display:none">
+          <button class="local-file-seg-btn active" id="localFileRenderedBtn" type="button" role="tab" aria-selected="true" data-local-file-mode="rendered">Rendered</button>
+          <button class="local-file-seg-btn" id="localFileRawBtn" type="button" role="tab" aria-selected="false" data-local-file-mode="raw">Raw</button>
+        </div>
+        <button class="code-copy" id="localFileCopyPathBtn" type="button">Copy Path</button>
+        <button class="img-lightbox-close" id="localFileCloseBtn" type="button" aria-label="Close file preview">&times;</button>
+      </div>
+    </div>
+    <div class="local-file-modal-stage" id="localFileModalStage">
+      <div class="local-file-modal-body" id="localFileModalBody"></div>
+    </div>
+  </div>
+</div>
 
 <script>
 (function () {
@@ -11001,6 +11352,18 @@ button.bead-dep-chip:hover { color: var(--text); border-color: var(--border-stro
     htmlReportModalCopyBtn: document.getElementById("htmlReportModalCopyBtn"),
     htmlReportModalCloseBtn: document.getElementById("htmlReportModalCloseBtn"),
     htmlReportModalIframe: document.getElementById("htmlReportModalIframe"),
+    // Read-only local file preview modal (wp-duh)
+    localFileModal: document.getElementById("localFileModal"),
+    localFileModalName: document.getElementById("localFileModalName"),
+    localFileModalMeta: document.getElementById("localFileModalMeta"),
+    localFileModalPath: document.getElementById("localFileModalPath"),
+    localFileModeToggle: document.getElementById("localFileModeToggle"),
+    localFileRenderedBtn: document.getElementById("localFileRenderedBtn"),
+    localFileRawBtn: document.getElementById("localFileRawBtn"),
+    localFileCopyPathBtn: document.getElementById("localFileCopyPathBtn"),
+    localFileCloseBtn: document.getElementById("localFileCloseBtn"),
+    localFileModalStage: document.getElementById("localFileModalStage"),
+    localFileModalBody: document.getElementById("localFileModalBody"),
   };
 
   function esc(str) {
@@ -11866,6 +12229,75 @@ button.bead-dep-chip:hover { color: var(--text); border-color: var(--border-stro
     return null;
   }
 
+  // --- Local file link helpers (wp-duh) ---
+  const _FILE_LINK_ICON_SVG = '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 1.5H4a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V5z"/><path d="M9.5 1.5V5H13"/></svg>';
+
+  // Parses a data-local-file-lines attribute value ("12" or "12-34", optional
+  // leading L). Returns {start, end} or null when absent/invalid.
+  function parseLocalFileLines(linesStr) {
+    const s = String(linesStr == null ? "" : linesStr).trim();
+    if (!s) return null;
+    const m = s.match(/^L?(\d+)(?:-L?(\d+))?$/i);
+    if (!m) return null;
+    const start = parseInt(m[1], 10);
+    const end = m[2] ? parseInt(m[2], 10) : start;
+    if (!(start >= 1) || !(end >= start)) return null;
+    return { start: start, end: end };
+  }
+
+  // Validates a markdown link target pointing at a local file and resolves it
+  // to {path, title, lineStart, lineEnd, linesAttr}. Rejects NUL bytes,
+  // non-file schemes, remote hosts and UNC paths, and any ".." segment.
+  function resolveLocalFileHref(rawEscUri) {
+    let uri = _decodeHtmlEntities(rawEscUri);
+    uri = String(uri || "").trim();
+    if (!uri) return null;
+    if (uri.length >= 2 && uri.charAt(0) === "<" && uri.charAt(uri.length - 1) === ">") {
+      uri = uri.slice(1, -1).trim();
+    }
+    if (!uri) return null;
+    if (uri.indexOf("\x00") !== -1 || /%00/i.test(uri)) return null;
+    if (!/^file:\/\//i.test(uri)) return null;
+    let frag = "";
+    let base = uri;
+    const hashIdx = uri.indexOf("#");
+    if (hashIdx !== -1) { frag = uri.slice(hashIdx + 1); base = uri.slice(0, hashIdx); }
+    const qIdx = base.indexOf("?");
+    if (qIdx !== -1) base = base.slice(0, qIdx);
+    const rest = base.slice(7); // "file://".length
+    const am = rest.match(/^([^/?#]*)/);
+    const authority = am ? am[1] : rest;
+    const pathPart = rest.slice(authority.length);
+    const lowAuth = authority.toLowerCase();
+    const isDrive = /^[A-Za-z]:$/.test(authority);
+    if (authority && lowAuth !== "localhost" && !isDrive) return null;
+    if (pathPart.indexOf("//") === 0 || /^\/\\/.test(pathPart) || pathPart.indexOf("\\\\") === 0) return null;
+    const cleanPath = base;
+    if (!cleanPath || !pathPart) return null;
+    if (/(^|[\\/])\.\.(?:$|[\\/])/.test(cleanPath)) return null;
+    let decodedCheck = cleanPath;
+    try { decodedCheck = decodeURIComponent(cleanPath); } catch (_) { decodedCheck = cleanPath; }
+    if (/(^|[\\/])\.\.(?:$|[\\/])/.test(decodedCheck)) return null;
+    if (/^file:\/\/[^/]*(\/\/|\/\\|\\\\)/i.test(decodedCheck)) return null;
+    let lineStart = 0;
+    let lineEnd = 0;
+    let linesAttr = "";
+    if (frag) {
+      const fm = frag.match(/^L(\d+)(?:-L?(\d+))?$/i);
+      if (fm) {
+        const start = parseInt(fm[1], 10);
+        const end = fm[2] ? parseInt(fm[2], 10) : start;
+        if (start >= 1 && end >= start) {
+          lineStart = start;
+          lineEnd = end;
+          linesAttr = end > start ? start + "-" + end : String(start);
+        }
+      }
+    }
+    return { path: cleanPath, title: uri, lineStart: lineStart, lineEnd: lineEnd, linesAttr: linesAttr };
+  }
+  // --- End local file link helpers (wp-duh) ---
+
   function formatInline(raw) {
     let s = esc(raw);
     const codeTokens = [];
@@ -11904,9 +12336,24 @@ button.bead-dep-chip:hover { color: var(--text); border-color: var(--border-stro
       linkTokens.push('<a href="' + url + '" target="_blank" rel="noopener noreferrer">' + label + "</a>");
       return "\u0000L" + idx + "\u0000";
     });
-    s = s.replace(/\[([^\]]+)\]\((file:\/\/\/[^\s)]+)\)/g, function (_, label, uri) {
+    // Local file links (wp-duh): clickable pills that open the read-only
+    // preview modal. `label` is already HTML-escaped by esc(raw) above, so it
+    // is interpolated raw; uri/title/path/linesAttr go through esc() exactly
+    // once (the URI was decoded once by _decodeHtmlEntities). href="#" keeps
+    // the browser from ever following file:// or javascript:.
+    s = s.replace(/\[([^\]]+)\]\((file:\/\/[^\s)]+)\)/gi, function (match, label, uriEsc) {
+      const info = resolveLocalFileHref(uriEsc);
+      if (!info) return match;
       const idx = linkTokens.length;
-      linkTokens.push('<span class="md-file-link" title="' + uri + '">' + label + "</span>");
+      const linesAttr = info.linesAttr ? (' data-local-file-lines="' + esc(info.linesAttr) + '"') : "";
+      linkTokens.push(
+        '<a href="#" class="md-file-link" role="button"'
+        + ' title="' + esc(info.title) + '"'
+        + ' data-local-file-path="' + esc(info.path) + '"'
+        + linesAttr
+        + '><span class="md-file-link-ico" aria-hidden="true">' + _FILE_LINK_ICON_SVG + '</span>'
+        + '<span class="md-file-link-label">' + label + "</span></a>"
+      );
       return "\u0000L" + idx + "\u0000";
     });
     s = s.replace(/(^|[\s(>])(https?:\/\/[^\s<)]+?)([.,;:!?)]*)(?=[\s<]|$)/g, function (_, lead, url, trail) {
@@ -13395,6 +13842,258 @@ button.bead-dep-chip:hover { color: var(--text); border-color: var(--border-stro
       } catch (_) {}
     }
   }
+
+  // --- Local File Preview Modal helpers (wp-duh) ---
+  // Pure helpers (no DOM access at definition time): formatted bytes,
+  // extension->highlight language map, line-numbered code view, error state
+  // and the body renderer shared by the modal controller below.
+  function formatLocalFileBytes(bytes) {
+    const n = Number(bytes);
+    if (!isFinite(n) || n <= 0) return "0 B";
+    if (n < 1024) return Math.round(n) + " B";
+    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + " KB";
+    if (n < 1024 * 1024 * 1024) return (n / (1024 * 1024)).toFixed(2) + " MB";
+    return (n / (1024 * 1024 * 1024)).toFixed(2) + " GB";
+  }
+
+  function extToHighlightLang(ext, filename) {
+    let e = String(ext == null ? "" : ext).trim().toLowerCase().replace(/^\./, "");
+    if (!e && filename) {
+      const m = String(filename).match(/\.([A-Za-z0-9]+)\s*$/);
+      if (m) e = m[1].toLowerCase();
+    }
+    const map = {
+      py: "python", js: "javascript", mjs: "javascript", cjs: "javascript", jsx: "javascript",
+      ts: "typescript", tsx: "typescript", mts: "typescript", cts: "typescript",
+      go: "go", rs: "rust",
+      json: "json", jsonc: "json", jsonl: "json",
+      html: "html", htm: "html", xml: "html", svg: "html",
+      css: "css", scss: "css", less: "css", sql: "sql",
+      diff: "diff", patch: "diff",
+      sh: "bash", bash: "bash", zsh: "bash",
+      ps1: "powershell", psm1: "powershell",
+      yml: "yaml", yaml: "yaml",
+      md: "markdown", markdown: "markdown", mdx: "markdown"
+    };
+    return map[e] || "";
+  }
+
+  // Line-numbered, optionally highlighted code view. Highlighting is skipped
+  // for very large files (>4000 lines) and when the language is unknown.
+  function buildLocalFileCodeHtml(content, lang, lineRange) {
+    const lines = String(content == null ? "" : content).replace(/\r\n/g, "\n").split("\n");
+    const useHl = !!lang && lines.length <= 4000;
+    let out = '<div class="local-file-code">';
+    for (let i = 0; i < lines.length; i++) {
+      const lineNum = i + 1;
+      const text = useHl ? highlightCode(lines[i], lang) : esc(lines[i]);
+      const hi = !!(lineRange && lineNum >= lineRange.start && lineNum <= lineRange.end);
+      out += '<div class="local-file-code-line' + (hi ? " is-highlighted" : "") + '" data-line="' + lineNum + '">'
+        + '<span class="local-file-ln">' + lineNum + "</span>"
+        + '<span class="local-file-code-text">' + text + "</span></div>";
+    }
+    out += "</div>";
+    return out;
+  }
+
+  function buildLocalFileErrorHtml(status, message, reqPath) {
+    const st = Number(status);
+    let label;
+    if (st === 403) label = "Blocked (403)";
+    else if (st === 404) label = "Not Found (404)";
+    else if (st === 413) label = "Too Large (413)";
+    else if (st === 415) label = "Binary File (415)";
+    else label = (isFinite(st) && st) ? "Error (" + st + ")" : "Error";
+    let out = '<div class="local-file-state is-error">'
+      + '<span class="local-file-state-badge">' + esc(label) + "</span>"
+      + '<span class="local-file-state-msg">' + esc(message || "") + "</span>";
+    if (reqPath) out += '<span class="local-file-state-path">' + esc(reqPath) + "</span>";
+    return out + "</div>";
+  }
+
+  function renderLocalFileBodyHtml(payload, mode, lineRange) {
+    if (payload && payload.is_markdown && mode === "rendered") {
+      return '<div class="local-file-md-view">' + renderMarkdown(payload.content || "") + "</div>";
+    }
+    const lang = extToHighlightLang(payload && payload.ext, payload && payload.name);
+    return buildLocalFileCodeHtml(payload ? payload.content : "", lang, lineRange);
+  }
+  // --- End Local File Preview Modal helpers (wp-duh) ---
+
+  // --- Local File Preview Modal controller (wp-duh) ---
+  let closeLocalFileModal = function () {};
+  if (typeof window !== "undefined" && typeof document !== "undefined") {
+    const localFileState = { seq: 0, path: "", displayPath: "", payload: null, mode: "rendered", lineRange: null };
+
+    function localFileBasename(p) {
+      const s = String(p || "").split(/[?#]/)[0].replace(/[\\/]+$/, "");
+      const parts = s.split(/[\\/]/);
+      return parts[parts.length - 1] || s;
+    }
+
+    function syncLocalFileModeUi() {
+      const payload = localFileState.payload;
+      const showToggle = !!(payload && payload.is_markdown);
+      if (el.localFileModeToggle) {
+        el.localFileModeToggle.style.display = showToggle ? "" : "none";
+      }
+      const isRendered = localFileState.mode === "rendered";
+      if (el.localFileRenderedBtn) {
+        el.localFileRenderedBtn.classList.toggle("active", isRendered);
+        el.localFileRenderedBtn.setAttribute("aria-selected", isRendered ? "true" : "false");
+      }
+      if (el.localFileRawBtn) {
+        const isRaw = !isRendered;
+        el.localFileRawBtn.classList.toggle("active", isRaw);
+        el.localFileRawBtn.setAttribute("aria-selected", isRaw ? "true" : "false");
+      }
+    }
+
+    function scrollLocalFileHighlightIntoView() {
+      try {
+        const body = el.localFileModalBody;
+        if (!body) return;
+        const line = body.querySelector(".local-file-code-line.is-highlighted");
+        if (line && line.scrollIntoView) line.scrollIntoView({ block: "center" });
+      } catch (_) {}
+    }
+
+    function renderCurrentLocalFile() {
+      const body = el.localFileModalBody;
+      if (!body) return;
+      body.innerHTML = renderLocalFileBodyHtml(localFileState.payload, localFileState.mode, localFileState.lineRange);
+      if (localFileState.lineRange) scrollLocalFileHighlightIntoView();
+      else body.scrollTop = 0;
+    }
+
+    function openLocalFileModal(filePath, linesStr) {
+      const p = String(filePath == null ? "" : filePath).trim();
+      if (!p) return;
+      localFileState.seq += 1;
+      const mySeq = localFileState.seq;
+      localFileState.path = p;
+      localFileState.displayPath = p;
+      localFileState.payload = null;
+      localFileState.mode = "rendered";
+      localFileState.lineRange = parseLocalFileLines(linesStr);
+      const baseName = localFileBasename(p);
+      if (el.localFileModalName) el.localFileModalName.textContent = baseName || "File Preview";
+      if (el.localFileModalPath) el.localFileModalPath.textContent = p;
+      if (el.localFileModalMeta) el.localFileModalMeta.textContent = "Loading...";
+      syncLocalFileModeUi();
+      if (el.localFileModalBody) {
+        el.localFileModalBody.innerHTML = '<div class="local-file-state is-loading">Loading file preview...</div>';
+        el.localFileModalBody.scrollTop = 0;
+      }
+      if (el.localFileModal) el.localFileModal.classList.add("open");
+      fetch("/api/local-file?path=" + encodeURIComponent(p), { headers: { Accept: "application/json" } })
+        .then(function (res) {
+          return res.text().then(function (text) {
+            let data = null;
+            try { data = JSON.parse(text); } catch (_) {}
+            return { ok: res.ok, status: res.status, data: data };
+          });
+        })
+        .then(function (r) {
+          if (mySeq !== localFileState.seq) return;
+          if (!el.localFileModal || !el.localFileModal.classList.contains("open")) return;
+          if (!r.ok || !r.data || !r.data.ok) {
+            localFileState.payload = null;
+            if (el.localFileModalBody) {
+              el.localFileModalBody.innerHTML = buildLocalFileErrorHtml(
+                r.status,
+                (r.data && r.data.error) || ("HTTP " + r.status),
+                p
+              );
+            }
+            if (el.localFileModalMeta) el.localFileModalMeta.textContent = String(r.status);
+            syncLocalFileModeUi();
+            return;
+          }
+          const data = r.data;
+          localFileState.payload = data;
+          localFileState.displayPath = data.path || p;
+          const name = data.name || baseName;
+          if (el.localFileModalName) el.localFileModalName.textContent = name || "File Preview";
+          if (el.localFileModalPath) el.localFileModalPath.textContent = localFileState.displayPath;
+          const lr = localFileState.lineRange;
+          let meta = "";
+          if (data.line_count != null) meta += data.line_count + " lines";
+          if (data.size_bytes != null) meta += (meta ? " · " : "") + formatLocalFileBytes(data.size_bytes);
+          if (lr) meta += (meta ? " · " : "") + "L" + lr.start + (lr.end > lr.start ? ("-L" + lr.end) : "");
+          if (el.localFileModalMeta) el.localFileModalMeta.textContent = meta;
+          localFileState.mode = data.is_markdown ? "rendered" : "raw";
+          syncLocalFileModeUi();
+          renderCurrentLocalFile();
+        })
+        .catch(function () {
+          if (mySeq !== localFileState.seq) return;
+          if (!el.localFileModal || !el.localFileModal.classList.contains("open")) return;
+          localFileState.payload = null;
+          if (el.localFileModalBody) {
+            el.localFileModalBody.innerHTML = buildLocalFileErrorHtml(0, "Network error while loading the file.", p);
+          }
+          if (el.localFileModalMeta) el.localFileModalMeta.textContent = "Error";
+          syncLocalFileModeUi();
+        });
+    }
+
+    closeLocalFileModal = function () {
+      localFileState.seq += 1;
+      if (el.localFileModal) el.localFileModal.classList.remove("open");
+      localFileState.payload = null;
+      if (el.localFileModalBody) el.localFileModalBody.innerHTML = "";
+    };
+
+    document.addEventListener("click", function (ev) {
+      const t = ev.target;
+      if (!t || !t.closest) return;
+      const link = t.closest(".md-file-link[data-local-file-path]");
+      if (!link) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      const path = link.getAttribute("data-local-file-path") || "";
+      openLocalFileModal(path, link.getAttribute("data-local-file-lines") || "");
+    });
+
+    if (el.localFileCloseBtn) {
+      el.localFileCloseBtn.addEventListener("click", closeLocalFileModal);
+    }
+    if (el.localFileModal) {
+      el.localFileModal.addEventListener("click", function (ev) {
+        if (ev.target === el.localFileModal) closeLocalFileModal();
+      });
+    }
+
+    function setLocalFileMode(mode) {
+      if (mode !== "rendered" && mode !== "raw") return;
+      if (localFileState.mode === mode) return;
+      localFileState.mode = mode;
+      syncLocalFileModeUi();
+      renderCurrentLocalFile();
+    }
+    if (el.localFileRenderedBtn) {
+      el.localFileRenderedBtn.addEventListener("click", function () { setLocalFileMode("rendered"); });
+    }
+    if (el.localFileRawBtn) {
+      el.localFileRawBtn.addEventListener("click", function () { setLocalFileMode("raw"); });
+    }
+
+    if (el.localFileCopyPathBtn) {
+      el.localFileCopyPathBtn.addEventListener("click", function () {
+        const btn = el.localFileCopyPathBtn;
+        copyString(localFileState.displayPath || localFileState.path || "").then(function () {
+          btn.classList.add("copied");
+          btn.textContent = "Copied";
+          setTimeout(function () {
+            btn.classList.remove("copied");
+            btn.textContent = "Copy Path";
+          }, 1200);
+        });
+      });
+    }
+  }
+  // --- End Local File Preview Modal controller (wp-duh) ---
 
   // --- Browser wiring for Interactive Dispatch/Queue Action Cards (wp-p64) ---
   if (typeof window !== "undefined" && typeof document !== "undefined") {
@@ -26124,6 +26823,7 @@ button.bead-dep-chip:hover { color: var(--text); border-color: var(--border-stro
     if (ev.key === "Escape") {
       if (el.imgLightboxModal && el.imgLightboxModal.classList.contains("open")) { closeImgLightbox(); return; }
       if (el.htmlReportModal && el.htmlReportModal.classList.contains("open")) { closeHtmlReportModal(); return; }
+      if (el.localFileModal && el.localFileModal.classList.contains("open")) { closeLocalFileModal(); return; }
       if (state.hdrMoreOpen) { closeHdrMoreMenu(); return; }
       if (state.openMenuForId) { closeRowMenu(); return; }
       if (el.restartModal && el.restartModal.classList.contains("open")) { closeRestartModal(); return; }

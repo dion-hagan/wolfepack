@@ -125,6 +125,38 @@ LOCAL_IMAGE_CONTENT_TYPES = {
 MAX_LOCAL_IMAGE_BYTES = 25 * 1024 * 1024
 _LOCAL_IMAGE_SVG_CSP = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox"
 
+# Local file preview endpoint (/api/local-file): a strict extension/basename
+# allowlist for text, markdown and code/config files, a 2 MB cap, and a
+# sensitive-name denylist (secrets, keys, .env*, .git/*, credential stores)
+# that fails closed before anything touches the filesystem.
+MAX_LOCAL_FILE_BYTES = 2 * 1024 * 1024
+LOCAL_FILE_MARKDOWN_EXTS = frozenset({".md", ".markdown", ".mdx"})
+LOCAL_FILE_ALLOWED_EXTS = frozenset({
+    ".md", ".markdown", ".mdx", ".txt", ".rst", ".adoc", ".org", ".log", ".csv", ".tsv",
+    ".py", ".pyi", ".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".mts", ".cts",
+    ".go", ".rs", ".c", ".h", ".cc", ".cpp", ".hpp", ".java", ".kt", ".swift", ".rb",
+    ".php", ".cs", ".lua", ".r", ".scala", ".zig",
+    ".sh", ".bash", ".zsh", ".fish", ".ps1", ".psm1", ".psd1", ".bat", ".cmd",
+    ".json", ".jsonc", ".jsonl", ".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf",
+    ".properties", ".xml", ".html", ".htm", ".css", ".scss", ".less", ".svg",
+    ".sql", ".graphql", ".gql", ".proto", ".tf", ".tfvars", ".hcl",
+    ".diff", ".patch", ".makefile", ".mk", ".cmake", ".gradle", ".dockerfile",
+    ".gitignore", ".gitattributes", ".editorconfig", ".eslintrc", ".prettierrc",
+    ".example", ".sample",
+})
+# Bare dotfiles expose no pathlib suffix (Path(".gitignore").suffix == ""), so
+# the dotfile names from the extension list need basename coverage to be
+# previewable. ".npmrc" is deliberately absent here and from the extension
+# list: it stays on the sensitive denylist in _is_sensitive_local_file.
+LOCAL_FILE_ALLOWED_BASENAMES = frozenset({
+    "readme", "license", "licence", "copying", "changelog", "changes", "authors",
+    "contributors", "contributing", "notice", "todo", "makefile", "dockerfile",
+    "jenkinsfile", "procfile", "justfile", "rakefile", "gemfile", "brewfile",
+    "go.mod", "go.sum", "cargo.toml", "cargo.lock", "cmakelists.txt",
+    ".env.example", ".env.sample",
+    ".gitignore", ".gitattributes", ".editorconfig", ".eslintrc", ".prettierrc",
+})
+
 # Optional extra run directories passed via --extra-runs-dir (read-only fallback for legacy runs).
 EXTRA_RUNS_DIRS = []
 
@@ -16839,6 +16871,97 @@ def _is_path_within_roots(real_target, allowed_roots):
     return False
 
 
+def _parse_local_file_path(raw_path):
+    """Validate a /api/local-file path parameter and return an absolute local path.
+
+    Builds on :func:`_parse_local_image_path` (non-string, empty/whitespace,
+    NUL/%00, remote file hosts, UNC / protocol-relative / double-encoded
+    network paths and relative paths are all rejected there) and additionally
+    rejects any ``..`` component unconditionally, so traversal is a 403 before
+    realpath is ever consulted.
+    """
+    parsed_path = _parse_local_image_path(raw_path)
+    # Segment-wise ".." rejection: urlparse keeps ".." in .path, so this
+    # catches file:///C:/a/../b.md and C:/a/../b.md alike. The raw form is
+    # re-checked after a single unquote so percent-encoded traversal
+    # (C:/a/%2E%2E/b.md) cannot slip through either.
+    candidates = [parsed_path]
+    if isinstance(raw_path, str) and "%" in raw_path:
+        candidates.append(urllib.parse.unquote(raw_path))
+    for candidate in candidates:
+        if ".." in re.split(r"[\\/]", candidate):
+            raise PermissionError("path traversal is not allowed")
+    return parsed_path
+
+
+def _is_sensitive_local_file(path_str):
+    """True when a path must never be previewed, regardless of type or roots.
+
+    Denied unconditionally: ``.env`` and every ``.env.*`` variant (the ONLY
+    allowed ``.env*`` names are ``.env.example`` and ``.env.sample``), key/cert
+    stores (``.pem``, ``.key``, ``.p12``, ``.pfx``, ``.jks``, ``.keystore``,
+    ``.pkcs12``, ``.ppk``, ``.kdbx``, ``.ovpn``, ``.token``), SSH/identity
+    material (``id_rsa*``, ``id_ed25519*``, ``id_ecdsa*``, ``id_dsa*``,
+    ``authorized_keys``, ``known_hosts``, ``*_rsa``, ``*_ed25519``,
+    ``*_ecdsa``, ``*_key.json``), secret/credential/private-key name
+    substrings, auth files (``.netrc``, ``_netrc``, ``.npmrc``, ``.pypirc``,
+    ``.htpasswd``, ``shadow``, ``passwd``, ``master.key``, ``token.json``,
+    ``tokens.json``, ``auth.json``, ``service-account.json``) and anything
+    under ``.ssh``, ``.aws``, ``.gnupg``, ``.kube``, ``.docker``,
+    ``.vault-token`` or inside a ``.git`` directory. ``.gitignore`` and
+    ``.gitattributes`` are plain files, not paths under ``.git/``, and stay
+    allowed (subject to the type allowlist).
+    """
+    parts = [seg.lower() for seg in re.split(r"[\\/]+", str(path_str or "")) if seg]
+    if not parts:
+        return True
+    parents = parts[:-1]
+    name = parts[-1]
+    blocked_dirs = frozenset({".ssh", ".aws", ".gnupg", ".kube", ".docker", ".vault-token"})
+    if any(seg in blocked_dirs for seg in parts):
+        return True
+    if ".git" in parents:
+        return True
+    if name in (".env.example", ".env.sample"):
+        return False
+    if name == ".env" or name.startswith(".env.") or name.endswith(".env"):
+        return True
+    if name.endswith((".pem", ".key", ".p12", ".pfx", ".jks", ".keystore",
+                      ".pkcs12", ".ppk", ".kdbx", ".ovpn", ".token")):
+        return True
+    if (name.startswith(("id_rsa", "id_ed25519", "id_ecdsa", "id_dsa"))
+            or name in ("authorized_keys", "known_hosts")):
+        return True
+    if "secret" in name or "credential" in name or "private_key" in name or "privatekey" in name:
+        return True
+    if name in (".netrc", "_netrc", ".npmrc", ".pypirc", ".htpasswd", "shadow", "passwd",
+                "master.key", "token.json", "tokens.json", "auth.json", "service-account.json"):
+        return True
+    if name.endswith(("_rsa", "_ed25519", "_ecdsa", "_key.json")):
+        return True
+    return False
+
+
+def _is_allowed_local_file_type(path_str):
+    """True when the path's basename or extension is on the preview allowlist."""
+    p = pathlib.Path(path_str)
+    name_low = p.name.lower()
+    if name_low in LOCAL_FILE_ALLOWED_BASENAMES:
+        return True
+    ext = p.suffix.lower()
+    return bool(ext) and ext in LOCAL_FILE_ALLOWED_EXTS
+
+
+def _local_file_allowed_roots():
+    """Roots /api/local-file may serve from: exactly the /api/local-image roots.
+
+    Delegating keeps project root_cwd/cwd, extra_dirs, the repo ROOT, the
+    default cwd, the Antigravity brain dirs, the sandboxed ~/.claude and
+    CLAUDE_HOME in lockstep with the image endpoint (zero drift).
+    """
+    return _local_image_allowed_roots()
+
+
 class WolfeDenHandler(BaseHTTPRequestHandler):
     server_version = "WolfeDen/1.0"
 
@@ -16939,6 +17062,9 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/local-image" and len(parts) == 2:
             self._serve_local_image(query)
+            return
+        if path == "/api/local-file" and len(parts) == 2:
+            self._serve_local_file(query)
             return
         if DEMO_MODE:
             if path == "/api/providers" and len(parts) == 2:
@@ -18030,6 +18156,102 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if real_ext == ".svg":
             extra_headers = {"Content-Security-Policy": _LOCAL_IMAGE_SVG_CSP}
         self._send(200, body, LOCAL_IMAGE_CONTENT_TYPES[real_ext], cache_control="private, max-age=60", extra_headers=extra_headers)
+
+    def _serve_local_file(self, query):
+        """Serve an allowlisted local text file for chat file preview.
+
+        Defense in depth, in order: demo-mode refusal, path parse (400/403)
+        with unconditional ".." traversal rejection, sensitive-file denial and
+        the type allowlist on the requested path, the root allowlist on the
+        resolved real path (before any existence check, so outside paths never
+        become an existence oracle), sensitive/type re-checks on the resolved
+        path (blocks symlinks like ok.md -> secret), isfile, the 2 MB cap,
+        binary rejection and a UTF-8 decode with replacement.
+        """
+        if DEMO_MODE:
+            self._json(403, {"ok": False, "error": "local file preview is disabled in demo mode"})
+            return
+        raw_path = query.get("path", [""])[0]
+        try:
+            parsed_path = _parse_local_file_path(raw_path)
+        except ValueError as exc:
+            self._json(400, {"ok": False, "error": str(exc)})
+            return
+        except PermissionError as exc:
+            self._json(403, {"ok": False, "error": str(exc)})
+            return
+        if _is_sensitive_local_file(parsed_path):
+            self._json(403, {"ok": False, "error": "access to sensitive or secret files is forbidden"})
+            return
+        if not _is_allowed_local_file_type(parsed_path):
+            self._json(403, {"ok": False, "error": "file type is not allowed for preview"})
+            return
+        real_target = os.path.realpath(parsed_path)
+        if not _is_path_within_roots(real_target, _local_file_allowed_roots()):
+            self._json(403, {"ok": False, "error": "path is outside allowed roots"})
+            return
+        if _is_sensitive_local_file(real_target):
+            self._json(403, {"ok": False, "error": "access to sensitive or secret files is forbidden"})
+            return
+        if not _is_allowed_local_file_type(real_target):
+            self._json(403, {"ok": False, "error": "file type is not allowed for preview"})
+            return
+        if not os.path.exists(real_target):
+            self._json(404, {"ok": False, "error": "file not found"})
+            return
+        if not os.path.isfile(real_target):
+            self._json(403, {"ok": False, "error": "path is not a regular file"})
+            return
+        try:
+            st = os.stat(real_target)
+        except OSError:
+            self._json(404, {"ok": False, "error": "file not found"})
+            return
+        if st.st_size > MAX_LOCAL_FILE_BYTES:
+            self._json(413, {
+                "ok": False,
+                "error": "file exceeds 2 MB preview limit",
+                "size_bytes": st.st_size,
+                "max_bytes": MAX_LOCAL_FILE_BYTES,
+            })
+            return
+        try:
+            with open(real_target, "rb") as fh:
+                raw = fh.read(MAX_LOCAL_FILE_BYTES + 1)
+        except FileNotFoundError:
+            self._json(404, {"ok": False, "error": "file not found"})
+            return
+        except OSError:
+            self._json(403, {"ok": False, "error": "file could not be read"})
+            return
+        if len(raw) > MAX_LOCAL_FILE_BYTES:
+            self._json(413, {
+                "ok": False,
+                "error": "file exceeds 2 MB preview limit",
+                "size_bytes": len(raw),
+                "max_bytes": MAX_LOCAL_FILE_BYTES,
+            })
+            return
+        if b"\x00" in raw:
+            self._json(415, {"ok": False, "error": "binary files cannot be previewed"})
+            return
+        content = raw.decode("utf-8", errors="replace")
+        p_real = pathlib.Path(real_target)
+        ext = p_real.suffix.lower()
+        is_markdown = ext in LOCAL_FILE_MARKDOWN_EXTS
+        line_count = len(content.splitlines()) if content else 0
+        self._json(200, {
+            "ok": True,
+            "path": real_target,
+            "name": p_real.name,
+            "ext": ext,
+            "is_markdown": is_markdown,
+            "size_bytes": len(raw),
+            "truncated": False,
+            "content": content,
+            "line_count": line_count,
+            "mtime": st.st_mtime,
+        })
 
     def _get_session(self, encoded, after):
         try:
