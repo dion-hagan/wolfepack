@@ -1027,11 +1027,13 @@ select option:checked, select option:hover {
   background: rgba(232, 156, 82, 0.12);
 }
 
-/* Primary view switch: Threads | Projects | Tasks | Usage | Settings */
+/* Primary 4-page view switch: Threads | Inbox | Command | Settings (gear) */
 .nav-tabs {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 2px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 0.92fr) minmax(0, 1.08fr) 36px;
+  gap: 3px;
+  flex-wrap: nowrap;
+  align-items: stretch;
   background: var(--bg);
   padding: 3px;
   border: 1px solid var(--border);
@@ -1039,25 +1041,62 @@ select option:checked, select option:hover {
 }
 .nav-tab {
   background: transparent;
-  border: none;
+  border: 1px solid transparent;
   border-radius: 7px;
-  padding: 5px 2px;
-  font-size: 11px;
+  padding: 5px 4px;
+  min-width: 0;
+  font-size: 11.5px;
   font-weight: 600;
   color: var(--muted);
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 3px;
+  gap: 4px;
   white-space: nowrap;
-  transition: background 0.15s, color 0.15s;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: background 0.15s, color 0.15s, border-color 0.15s, box-shadow 0.15s;
 }
-.nav-tab:hover { color: var(--text); }
+.nav-tab:hover { color: var(--text); background: var(--surface); }
 .nav-tab.active {
   background: var(--elevated);
   color: var(--text);
+  border-color: var(--border);
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.3);
+}
+.nav-tab-icon {
+  padding: 5px 0;
+}
+.nav-tab-icon svg {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+}
+.nav-tab .count-pill {
+  font-size: 9.5px;
+  line-height: 1.35;
+  padding: 0 4.5px;
+  min-width: 16px;
+  text-align: center;
+  flex-shrink: 0;
+}
+.nav-tab .count-pill.is-warm {
+  background: rgba(232, 156, 82, 0.18);
+  color: var(--claude);
+  border-color: rgba(232, 156, 82, 0.42);
+}
+:root[data-theme="light"] .nav-tab.active,
+body.theme-light .nav-tab.active,
+body.light .nav-tab.active {
+  box-shadow: 0 1px 3px rgba(36, 27, 21, 0.12);
+}
+:root[data-theme="light"] .nav-tab .count-pill.is-warm,
+body.theme-light .nav-tab .count-pill.is-warm,
+body.light .nav-tab .count-pill.is-warm {
+  color: #8a4208;
+  background: rgba(154, 75, 11, 0.14);
+  border-color: rgba(154, 75, 11, 0.36);
 }
 .count-pill {
   font-size: 10.5px;
@@ -1066,6 +1105,527 @@ select option:checked, select option:hover {
   background: rgba(107, 196, 140, 0.16);
   color: var(--ok);
   border: 1px solid rgba(107, 196, 140, 0.3);
+}
+
+/* Contextual per-page sidebar panes (wp-dop.1) */
+.sidebar-pane {
+  display: none;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+  background: var(--zone-list, var(--sidebar));
+}
+.sidebar-pane.is-active {
+  display: flex;
+}
+.sidebar-pane[hidden] {
+  display: none !important;
+}
+.threads-sidebar-controls {
+  padding: 9px 14px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--zone-controls, var(--sidebar));
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  flex-shrink: 0;
+}
+.threads-inbox-peek {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 9px;
+  border: 1px solid rgba(232, 156, 82, 0.38);
+  background: rgba(232, 156, 82, 0.11);
+  color: var(--text);
+  font-size: 11.5px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s;
+}
+.threads-inbox-peek:hover {
+  background: rgba(232, 156, 82, 0.18);
+  border-color: rgba(232, 156, 82, 0.56);
+}
+.threads-inbox-peek-badge {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(232, 156, 82, 0.24);
+  color: var(--claude);
+  border: 1px solid rgba(232, 156, 82, 0.45);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.threads-inbox-peek-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+}
+:root[data-theme="light"] .threads-inbox-peek,
+body.theme-light .threads-inbox-peek,
+body.light .threads-inbox-peek {
+  background: rgba(154, 75, 11, 0.09);
+  border-color: rgba(154, 75, 11, 0.32);
+}
+:root[data-theme="light"] .threads-inbox-peek-badge,
+body.theme-light .threads-inbox-peek-badge,
+body.light .threads-inbox-peek-badge {
+  color: #8a4208;
+  background: rgba(154, 75, 11, 0.14);
+  border-color: rgba(154, 75, 11, 0.38);
+}
+
+/* Inbox contextual sidebar */
+.inbox-sidebar-controls {
+  padding: 12px 14px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--zone-controls, var(--sidebar));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.sidebar-pane-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.sidebar-pane-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text);
+  letter-spacing: -0.01em;
+}
+.sidebar-pane-sub {
+  margin: 2px 0 0;
+  font-size: 11px;
+  color: var(--muted);
+}
+.inbox-mark-all-btn {
+  padding: 3px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 0.14s, border-color 0.14s, background 0.14s;
+}
+.inbox-mark-all-btn:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--surface);
+  border-color: var(--border-strong);
+}
+.inbox-mark-all-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.inbox-filter-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.inbox-chip {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+  border-radius: 999px;
+  padding: 3px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.14s, color 0.14s, border-color 0.14s;
+}
+.inbox-chip:hover {
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+.inbox-chip.active {
+  background: rgba(232, 156, 82, 0.16);
+  color: var(--text);
+  border-color: rgba(232, 156, 82, 0.45);
+}
+:root[data-theme="light"] .inbox-chip.active,
+body.theme-light .inbox-chip.active,
+body.light .inbox-chip.active {
+  background: rgba(154, 75, 11, 0.13);
+  border-color: rgba(154, 75, 11, 0.42);
+  color: #5c2a04;
+}
+.inbox-filter-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.inbox-unread-toggle {
+  display: inline-grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  flex-shrink: 0;
+}
+.inbox-toggle-btn {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  border-radius: 6px;
+  padding: 3px 8px;
+  cursor: pointer;
+  transition: background 0.14s, color 0.14s;
+}
+.inbox-toggle-btn:hover { color: var(--text); }
+.inbox-toggle-btn.active {
+  background: var(--elevated);
+  color: var(--text);
+}
+.inbox-project-select {
+  flex: 1;
+  min-width: 0;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--text);
+  font-size: 11.5px;
+  padding: 4px 6px;
+}
+.inbox-sidebar-list {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px 12px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.inbox-sidebar-empty {
+  border: 1px dashed var(--border);
+  border-radius: 12px;
+  padding: 18px 14px;
+  text-align: center;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+  background: var(--surface);
+}
+.inbox-sidebar-empty strong {
+  display: block;
+  color: var(--text);
+  margin-bottom: 4px;
+  font-size: 12.5px;
+}
+
+/* Command contextual sidebar */
+.command-sidebar-pane {
+  overflow-y: auto;
+  padding: 12px 12px 16px;
+  gap: 12px;
+}
+.command-sidebar-header {
+  padding: 2px 4px 0;
+}
+.command-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.command-nav-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  text-align: left;
+  position: relative;
+  transition: background 0.14s, color 0.14s, border-color 0.14s;
+}
+.command-nav-item:hover {
+  background: var(--surface);
+  color: var(--text);
+  border-color: var(--border);
+}
+.command-nav-item.active {
+  background: rgba(232, 156, 82, 0.14);
+  color: var(--text);
+  border-color: rgba(232, 156, 82, 0.38);
+  box-shadow: inset 3px 0 0 var(--claude);
+}
+.command-nav-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.command-nav-item.active .command-nav-icon {
+  color: var(--claude);
+  border-color: rgba(232, 156, 82, 0.42);
+  background: rgba(232, 156, 82, 0.14);
+}
+.command-nav-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.command-nav-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+  line-height: 1.25;
+}
+.command-nav-sub {
+  font-size: 11px;
+  color: var(--muted);
+  line-height: 1.25;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.command-quick-links {
+  margin-top: auto;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.command-quick-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.14s, color 0.14s, border-color 0.14s;
+}
+.command-quick-btn:hover {
+  color: var(--text);
+  background: var(--elevated);
+  border-color: var(--border-strong);
+}
+:root[data-theme="light"] .command-nav-item.active,
+body.theme-light .command-nav-item.active,
+body.light .command-nav-item.active {
+  background: rgba(154, 75, 11, 0.11);
+  border-color: rgba(154, 75, 11, 0.34);
+  box-shadow: inset 3px 0 0 var(--claude);
+}
+:root[data-theme="light"] .command-nav-item.active .command-nav-icon,
+body.theme-light .command-nav-item.active .command-nav-icon,
+body.light .command-nav-item.active .command-nav-icon {
+  color: #8a4208;
+  border-color: rgba(154, 75, 11, 0.38);
+  background: rgba(154, 75, 11, 0.14);
+}
+
+/* Settings promoted sidebar pane */
+.settings-sidebar-pane {
+  overflow-y: auto;
+  padding: 0 12px 16px;
+  gap: 10px;
+}
+.settings-sidebar-pane .command-quick-links {
+  margin-top: auto;
+}
+
+/* Uniform Command / <Subpage> breadcrumb header */
+.command-breadcrumb {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+  padding-bottom: 9px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--muted);
+}
+.command-breadcrumb-trail {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.command-breadcrumb-root {
+  color: var(--muted);
+  font-weight: 600;
+}
+.command-breadcrumb-sep {
+  color: var(--dim);
+}
+.command-breadcrumb-current {
+  color: var(--text);
+  font-weight: 700;
+}
+.command-breadcrumb-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.command-crumb-btn {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+  border-radius: 7px;
+  padding: 3px 9px;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 0.14s, background 0.14s, border-color 0.14s;
+}
+.command-crumb-btn:hover {
+  color: var(--text);
+  background: var(--elevated);
+  border-color: var(--border-strong);
+}
+.app.sidebar-collapsed .command-breadcrumb { padding-left: 44px; }
+
+/* Visual Output Inbox main stage (wp-dop.1 shell; wired in wp-dop.2) */
+.inbox-view {
+  display: none;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 26px 30px 44px;
+  background: var(--zone-canvas, var(--bg));
+}
+.inbox-view.open { display: block; }
+.inbox-view-inner {
+  max-width: 960px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.inbox-stage-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--border);
+}
+.inbox-stage-header h1 {
+  margin: 0;
+  font-size: 20px;
+  letter-spacing: -0.01em;
+  color: var(--text);
+}
+.inbox-stage-header p {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+.app.sidebar-collapsed .inbox-stage-header { padding-left: 44px; }
+.inbox-stage-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.inbox-empty-card {
+  background: var(--surface);
+  border: 1px dashed var(--border-strong, var(--border));
+  border-radius: 16px;
+  padding: 36px 24px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  max-width: 620px;
+  margin: 18px auto;
+}
+.inbox-empty-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  border: 1px solid rgba(232, 156, 82, 0.38);
+  background: rgba(232, 156, 82, 0.12);
+  color: var(--claude);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.inbox-empty-card h2 {
+  margin: 0;
+  font-size: 17px;
+  color: var(--text);
+}
+.inbox-empty-card p {
+  margin: 0;
+  max-width: 460px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--muted);
+}
+.inbox-empty-types {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+}
+.inbox-type-badge {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--elevated);
+  border: 1px solid var(--border);
+  color: var(--muted);
+}
+.inbox-empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+:root[data-theme="light"] .inbox-empty-icon,
+body.theme-light .inbox-empty-icon,
+body.light .inbox-empty-icon {
+  color: #8a4208;
+  background: rgba(154, 75, 11, 0.11);
+  border-color: rgba(154, 75, 11, 0.32);
 }
 
 .search-row {
@@ -7639,16 +8199,12 @@ body.light .overage-entry-chip {
 }
 .settings-view.open { display: block; }
 .settings-shell {
-  max-width: 1060px;
+  max-width: 860px;
   margin: 0 auto;
-  display: grid;
-  grid-template-columns: 196px minmax(0, 1fr);
-  gap: 22px;
-  align-items: start;
+  display: block;
 }
 .settings-nav {
-  position: sticky;
-  top: 0;
+  position: static;
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -7656,6 +8212,39 @@ body.light .overage-entry-chip {
   border: 1px solid var(--border);
   border-radius: 12px;
   padding: 10px 8px;
+}
+#settingsSidebarPane .settings-search-sticky {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  margin: 0;
+  padding: 10px 0 8px;
+  background: var(--zone-list, var(--sidebar));
+}
+:root[data-theme="light"] #settingsSidebarPane .settings-search-sticky,
+body.theme-light #settingsSidebarPane .settings-search-sticky,
+body.light #settingsSidebarPane .settings-search-sticky {
+  background: var(--zone-list, var(--sidebar));
+}
+#settingsSidebarPane .settings-nav {
+  position: static;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 8px 6px;
+}
+#settingsSidebarPane .settings-nav-item.active {
+  box-shadow: inset 2px 0 0 var(--claude);
+}
+:root[data-theme="light"] #settingsSidebarPane .settings-nav-item.active,
+body.theme-light #settingsSidebarPane .settings-nav-item.active,
+body.light #settingsSidebarPane .settings-nav-item.active {
+  background: rgba(154, 75, 11, 0.12);
+  border-color: rgba(154, 75, 11, 0.36);
+  color: #241b15;
 }
 .settings-nav-label {
   font-size: 10.5px;
@@ -7848,6 +8437,20 @@ body.light .overage-entry-chip {
     min-height: 36px;
     padding: 6px 12px;
     font-size: 12.5px;
+  }
+  .settings-sidebar-pane .settings-nav {
+    flex-direction: column;
+    flex-wrap: nowrap;
+    overflow-x: hidden;
+    gap: 3px;
+  }
+  .settings-sidebar-pane .settings-nav-label { display: block; }
+  .settings-sidebar-pane .settings-nav-item {
+    flex: 0 0 auto;
+    width: 100%;
+    min-height: 34px;
+    padding: 6px 9px;
+    font-size: 12px;
   }
 }
 .settings-card-head {
@@ -9281,19 +9884,58 @@ body.light .pack-role-badge.role-reviewer { color: #7c4600; background: rgba(180
     backdrop-filter: blur(6px);
   }
   .sidebar-top .nav-tabs {
-    display: flex;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 0.92fr) minmax(0, 1.08fr) 38px;
+    gap: 3px;
     flex-wrap: nowrap;
-    overflow-x: auto;
-    -webkit-overflow-scrolling: touch;
-    scrollbar-width: none;
-    gap: 4px;
+    overflow: hidden;
   }
-  .sidebar-top .nav-tabs::-webkit-scrollbar { display: none; }
   .sidebar-top .nav-tab {
-    flex: 0 0 auto;
+    flex: none;
     min-height: 36px;
-    padding: 6px 11px;
-    font-size: 12.5px;
+    padding: 6px 4px;
+    font-size: 12px;
+  }
+  .threads-sidebar-controls .search-input,
+  .threads-sidebar-controls .cmd-trigger,
+  .threads-sidebar-controls .filter-select,
+  .threads-sidebar-controls .filter-toggle-btn {
+    background-color: rgba(20, 16, 13, 0.78);
+  }
+  :root[data-theme="light"] .sidebar-top .nav-tabs,
+  body.theme-light .sidebar-top .nav-tabs,
+  body.light .sidebar-top .nav-tabs {
+    background-color: rgba(244, 238, 227, 0.94);
+  }
+  :root[data-theme="light"] .sidebar-top .btn-icon,
+  body.theme-light .sidebar-top .btn-icon,
+  body.light .sidebar-top .btn-icon {
+    background-color: rgba(255, 253, 249, 0.92);
+  }
+  :root[data-theme="light"] .sidebar-top .brand,
+  body.theme-light .sidebar-top .brand,
+  body.light .sidebar-top .brand {
+    text-shadow: none;
+  }
+  :root[data-theme="light"] .sidebar-top .brand-sub,
+  body.theme-light .sidebar-top .brand-sub,
+  body.light .sidebar-top .brand-sub {
+    color: var(--muted);
+    text-shadow: none;
+  }
+  :root[data-theme="light"] .threads-sidebar-controls .search-input,
+  :root[data-theme="light"] .threads-sidebar-controls .cmd-trigger,
+  :root[data-theme="light"] .threads-sidebar-controls .filter-select,
+  :root[data-theme="light"] .threads-sidebar-controls .filter-toggle-btn,
+  body.theme-light .threads-sidebar-controls .search-input,
+  body.theme-light .threads-sidebar-controls .cmd-trigger,
+  body.theme-light .threads-sidebar-controls .filter-select,
+  body.theme-light .threads-sidebar-controls .filter-toggle-btn,
+  body.light .threads-sidebar-controls .search-input,
+  body.light .threads-sidebar-controls .cmd-trigger,
+  body.light .threads-sidebar-controls .filter-select,
+  body.light .threads-sidebar-controls .filter-toggle-btn {
+    background-color: var(--surface);
   }
   .session-list {
     overscroll-behavior: contain;
@@ -9443,12 +10085,15 @@ body.light .pack-role-badge.role-reviewer { color: #7c4600; background: rgba(180
   }
   .drawer-head button { min-height: 36px; }
   #closeDrawerBtn { min-width: 36px; }
+  .inbox-view,
   .projects-view,
   .tasks-view,
   .usage-view,
   .settings-view {
     padding: calc(56px + env(safe-area-inset-top, 0px)) 14px calc(24px + env(safe-area-inset-bottom, 0px));
   }
+  .app.sidebar-collapsed .inbox-stage-header,
+  .app.sidebar-collapsed .command-breadcrumb,
   .app.sidebar-collapsed .projects-head,
   .app.sidebar-collapsed .tasks-head,
   .app.sidebar-collapsed .usage-head,
@@ -9484,7 +10129,7 @@ body.light .pack-role-badge.role-reviewer { color: #7c4600; background: rgba(180
   .header #hdrCost.cloud-meter-chip .cloud-meter-chat { display: none; }
 }
 /* ===== Hermes-inspired Harness Upgrades: Recall, Schedules, Memory, Skills, Checkpoints ===== */
-.nav-tabs { flex-wrap: wrap; }
+.nav-tabs { flex-wrap: nowrap; }
 .hermes-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: 14px; }
 .hermes-card {
   background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
@@ -15379,7 +16024,7 @@ body.light .pulse-popover {
     </div>
   </nav>
   <div class="rail-pack-tooltip" id="railPackTooltip" role="tooltip" aria-hidden="true"></div>
-  <aside class="sidebar">
+  <aside class="sidebar" id="appSidebar" data-active-page="threads">
     <div class="sidebar-top">
       <div class="brand-row">
         <div class="brand-wrap">
@@ -15409,53 +16054,213 @@ body.light .pulse-popover {
           </button>
         </div>
       </div>
-      <div class="nav-tabs" id="navTabs">
-        <button class="nav-tab active" data-view="threads">Threads <span class="count-pill" id="activeCountPill" style="display:none">0</span></button>
-        <button class="nav-tab" data-view="projects">Projects <span class="count-pill" id="projectsCountPill" style="display:none">0</span></button>
-        <button class="nav-tab" data-view="tasks">Tasks <span class="count-pill" id="tasksCountPill" style="display:none">0</span></button>
-        <button class="nav-tab" data-view="schedules">Cron <span class="count-pill" id="schedulesCountPill" style="display:none">0</span></button>
-        <button class="nav-tab" data-view="memory">Memory <span class="count-pill" id="memoryProposalsPill" style="display:none">0</span></button>
-        <button class="nav-tab" data-view="usage">Usage</button>
-        <button class="nav-tab" data-view="settings">Settings</button>
-      </div>
-      <div class="search-row">
-        <input class="search-input" id="searchInput" type="search" placeholder="Filter by agent, task, or model...">
-        <button class="cmd-trigger" id="openRecallBtn" type="button" title="Cross-Session Transcript Recall (Ctrl+Shift+F outside thread)">Recall</button>
-        <button class="cmd-trigger" id="openCmdPalette" type="button" title="Command Palette (Ctrl+K)">Ctrl+K</button>
-      </div>
-      <div class="pack-switcher" id="packSwitcherBar">
-        <select class="pack-select" id="packProfileSelect" aria-label="Active Pack Profile" title="Switch active AI Pack profile">
-          <option value="claude">Claude Pack</option>
-          <option value="neon">Neon Pack</option>
-          <option value="codex">Codex Pack</option>
-          <option value="hybrid">Hybrid Pack</option>
-        </select>
-        <button class="pack-mode-btn" id="packViewModeBtn" type="button" title="Toggle between isolated pack threads and all threads">All packs</button>
-      </div>
-      <div class="filter-bar" id="filterBar">
-        <select class="filter-select" id="roleFilter" aria-label="Filter by agent role">
-          <option value="all">All roles</option>
-          <option value="alpha">Alpha</option>
-          <option value="beta">Beta</option>
-          <option value="pup">Pup</option>
-          <option value="reviewer">Reviewer</option>
-        </select>
-        <select class="filter-select" id="sourceFilter" aria-label="Filter by source">
-          <option value="all">All sources</option>
-          <option value="harness">Pups (packrun)</option>
-          <option value="claude" id="sourceFilterPrimaryOpt">Claude Code</option>
-          <option value="antigravity">Antigravity (Gemini)</option>
-        </select>
-        <button class="filter-toggle-btn" id="archiveFilterBtn" type="button" title="Toggle archived threads &amp; councils">Archived</button>
+      <div class="nav-tabs" id="navTabs" role="tablist" aria-label="Primary pages">
+        <button class="nav-tab active" type="button" role="tab" aria-selected="true" data-view="threads" data-page="threads">Threads <span class="count-pill" id="activeCountPill" style="display:none">0</span></button>
+        <button class="nav-tab" type="button" role="tab" aria-selected="false" data-view="inbox" data-page="inbox">Inbox <span class="count-pill is-warm" id="inboxUnreadPill" style="display:none">0</span></button>
+        <button class="nav-tab" type="button" role="tab" aria-selected="false" data-view="command" data-page="command">Command <span class="count-pill" id="commandAlertPill" style="display:none">0</span></button>
+        <button class="nav-tab nav-tab-icon" type="button" role="tab" aria-selected="false" data-view="settings" data-page="settings" aria-label="Settings" title="Settings">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3"/>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/>
+          </svg>
+        </button>
       </div>
       <div class="sidebar-reconnect-banner" id="sidebarReconnectBanner" role="status" aria-live="polite">
         <span class="sidebar-reconnect-text" id="sidebarReconnectText">Connection lost — retrying&hellip;</span>
         <button class="sidebar-reconnect-retry" id="sidebarReconnectRetryBtn" type="button">Retry</button>
       </div>
-      <div class="den-lead-card" id="denLeadCard" style="display:none" role="region" aria-label="Den Lead"></div>
-      <div class="sidebar-project-banner" id="activeProjectFilterBar" style="display:none"></div>
     </div>
-    <div class="session-list" id="sessionList"></div>
+
+    <div class="sidebar-pane is-active" id="threadsSidebarPane" data-sidebar-page="threads">
+      <div class="threads-sidebar-controls">
+        <div class="search-row">
+          <input class="search-input" id="searchInput" type="search" placeholder="Filter by agent, task, or model...">
+          <button class="cmd-trigger" id="openRecallBtn" type="button" title="Cross-Session Transcript Recall (Ctrl+Shift+F outside thread)">Recall</button>
+          <button class="cmd-trigger" id="openCmdPalette" type="button" title="Command Palette (Ctrl+K)">Ctrl+K</button>
+        </div>
+        <div class="pack-switcher" id="packSwitcherBar">
+          <select class="pack-select" id="packProfileSelect" aria-label="Active Pack Profile" title="Switch active AI Pack profile">
+            <option value="claude">Claude Pack</option>
+            <option value="neon">Neon Pack</option>
+            <option value="codex">Codex Pack</option>
+            <option value="hybrid">Hybrid Pack</option>
+          </select>
+          <button class="pack-mode-btn" id="packViewModeBtn" type="button" title="Toggle between isolated pack threads and all threads">All packs</button>
+        </div>
+        <div class="filter-bar" id="filterBar">
+          <select class="filter-select" id="roleFilter" aria-label="Filter by agent role">
+            <option value="all">All roles</option>
+            <option value="alpha">Alpha</option>
+            <option value="beta">Beta</option>
+            <option value="pup">Pup</option>
+            <option value="reviewer">Reviewer</option>
+          </select>
+          <select class="filter-select" id="sourceFilter" aria-label="Filter by source">
+            <option value="all">All sources</option>
+            <option value="harness">Pups (packrun)</option>
+            <option value="claude" id="sourceFilterPrimaryOpt">Claude Code</option>
+            <option value="antigravity">Antigravity (Gemini)</option>
+          </select>
+          <button class="filter-toggle-btn" id="archiveFilterBtn" type="button" title="Toggle archived threads &amp; councils">Archived</button>
+        </div>
+        <div class="den-lead-card" id="denLeadCard" style="display:none" role="region" aria-label="Den Lead"></div>
+        <div class="sidebar-project-banner" id="activeProjectFilterBar" style="display:none"></div>
+        <button class="threads-inbox-peek" id="threadsInboxPeekStrip" type="button" style="display:none">
+          <span class="threads-inbox-peek-badge" id="threadsInboxPeekBadge">Inbox</span>
+          <span class="threads-inbox-peek-text" id="threadsInboxPeekText">Visual outputs waiting for review</span>
+        </button>
+      </div>
+      <div class="session-list" id="sessionList"></div>
+    </div>
+
+    <div class="sidebar-pane" id="inboxSidebarPane" data-sidebar-page="inbox" hidden>
+      <div class="inbox-sidebar-controls">
+        <div class="sidebar-pane-head">
+          <div>
+            <h2 class="sidebar-pane-title">Visual Output Inbox</h2>
+            <p class="sidebar-pane-sub">Reports, renders, PDFs &amp; docs</p>
+          </div>
+          <button class="inbox-mark-all-btn" id="inboxMarkAllReadBtn" type="button" disabled>Mark all read</button>
+        </div>
+        <input class="search-input" id="inboxSearchInput" type="search" placeholder="Search reports, images, PDFs..." aria-label="Search inbox outputs">
+        <div class="inbox-filter-chips" id="inboxTypeFilters" role="group" aria-label="Filter inbox by output type">
+          <button class="inbox-chip active" type="button" data-inbox-type="all" aria-pressed="true">All</button>
+          <button class="inbox-chip" type="button" data-inbox-type="html" aria-pressed="false">Reports</button>
+          <button class="inbox-chip" type="button" data-inbox-type="image" aria-pressed="false">Images</button>
+          <button class="inbox-chip" type="button" data-inbox-type="pdf" aria-pressed="false">PDFs</button>
+          <button class="inbox-chip" type="button" data-inbox-type="markdown" aria-pressed="false">Markdown</button>
+        </div>
+        <div class="inbox-filter-row">
+          <div class="inbox-unread-toggle" id="inboxUnreadToggle" role="group" aria-label="Filter read state">
+            <button class="inbox-toggle-btn active" type="button" data-inbox-read="all" aria-pressed="true">All</button>
+            <button class="inbox-toggle-btn" type="button" data-inbox-read="unread" aria-pressed="false">Unread</button>
+          </div>
+          <select class="inbox-project-select" id="inboxProjectFilter" aria-label="Filter inbox by project">
+            <option value="">All projects</option>
+          </select>
+        </div>
+      </div>
+      <div class="inbox-sidebar-list" id="inboxSidebarList">
+        <div class="inbox-sidebar-empty">
+          <strong>Your output queue is calm</strong>
+          <span>HTML report cards, image renders, PDFs, and Markdown specs from your threads will appear here for quick review.</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="sidebar-pane command-sidebar-pane" id="commandSidebarPane" data-sidebar-page="command" hidden>
+      <div class="command-sidebar-header">
+        <h2 class="sidebar-pane-title">Command</h2>
+        <p class="sidebar-pane-sub">Tasks, watchers, memory, spend &amp; projects</p>
+      </div>
+      <nav class="command-nav" id="commandSidebar" aria-label="Command sections">
+        <button class="command-nav-item active" type="button" data-view="tasks" data-command-view="tasks" aria-current="page">
+          <span class="command-nav-icon" aria-hidden="true">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2.5" width="3.5" height="11" rx="1"/><rect x="6.25" y="2.5" width="3.5" height="7.5" rx="1"/><rect x="10.5" y="2.5" width="3.5" height="9" rx="1"/></svg>
+          </span>
+          <span class="command-nav-copy">
+            <span class="command-nav-label">Tasks</span>
+            <span class="command-nav-sub">Beads cockpit &amp; Kanban</span>
+          </span>
+          <span class="count-pill" id="tasksCountPill" style="display:none">0</span>
+        </button>
+        <button class="command-nav-item" type="button" data-view="schedules" data-command-view="schedules">
+          <span class="command-nav-icon" aria-hidden="true">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><polyline points="8 4.5 8 8 10.5 9.5"/></svg>
+          </span>
+          <span class="command-nav-copy">
+            <span class="command-nav-label">Cron</span>
+            <span class="command-nav-sub">Schedules &amp; watchers</span>
+          </span>
+          <span class="count-pill" id="schedulesCountPill" style="display:none">0</span>
+        </button>
+        <button class="command-nav-item" type="button" data-view="memory" data-command-view="memory">
+          <span class="command-nav-icon" aria-hidden="true">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.2c-2.6 0-4.5 1.8-4.5 4.2 0 1.4.6 2.5 1.5 3.3V12a1.2 1.2 0 0 0 1.2 1.2h3.6A1.2 1.2 0 0 0 11 12V9.7c.9-.8 1.5-1.9 1.5-3.3 0-2.4-1.9-4.2-4.5-4.2Z"/><line x1="6" y1="14.5" x2="10" y2="14.5"/></svg>
+          </span>
+          <span class="command-nav-copy">
+            <span class="command-nav-label">Memory</span>
+            <span class="command-nav-sub">Rules &amp; skill curator</span>
+          </span>
+          <span class="count-pill" id="memoryProposalsPill" style="display:none">0</span>
+        </button>
+        <button class="command-nav-item" type="button" data-view="usage" data-command-view="usage">
+          <span class="command-nav-icon" aria-hidden="true">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="2 12 5.5 8 8.5 10 14 4"/><line x1="2" y1="13.8" x2="14" y2="13.8"/></svg>
+          </span>
+          <span class="command-nav-copy">
+            <span class="command-nav-label">Usage</span>
+            <span class="command-nav-sub">Spend &amp; fleet planner</span>
+          </span>
+        </button>
+        <button class="command-nav-item" type="button" data-view="projects" data-command-view="projects">
+          <span class="command-nav-icon" aria-hidden="true">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h3l1.5 1.5h4.5A1.5 1.5 0 0 1 14 6v6a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 12V4.5Z"/></svg>
+          </span>
+          <span class="command-nav-copy">
+            <span class="command-nav-label">Projects</span>
+            <span class="command-nav-sub">Workspaces &amp; packs</span>
+          </span>
+          <span class="count-pill" id="projectsCountPill" style="display:none">0</span>
+        </button>
+      </nav>
+      <div class="command-quick-links">
+        <button class="command-quick-btn" id="commandQuickSettingsBtn" type="button" data-quick-view="settings">
+          <span>Settings</span>
+          <span aria-hidden="true">&#8594;</span>
+        </button>
+        <button class="command-quick-btn" id="commandQuickThreadsBtn" type="button" data-quick-view="threads">
+          <span>&#8592; Back to Threads</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="sidebar-pane settings-sidebar-pane" id="settingsSidebarPane" data-sidebar-page="settings" hidden>
+      <div class="settings-search-sticky" id="settingsSearchBar">
+        <div class="settings-search-box">
+          <svg class="settings-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="7"></circle>
+            <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+          </svg>
+          <input
+            type="search"
+            id="settingsSearchInput"
+            class="settings-search-input"
+            placeholder="Search settings (e.g. quota, antigravity, pulse, warm, ngrok, fallback)..."
+            autocomplete="off"
+            spellcheck="false"
+            aria-label="Search settings"
+          >
+          <span class="settings-search-count" id="settingsSearchCount" aria-live="polite"></span>
+          <button type="button" id="settingsSearchClearBtn" class="settings-search-clear" title="Clear search (Esc)" aria-label="Clear settings search" style="display:none">&times;</button>
+        </div>
+      </div>
+      <nav class="settings-nav" id="settingsNav" aria-label="Settings sections">
+        <div class="settings-nav-label">Sections</div>
+        <button type="button" class="settings-nav-item active" data-settings-jump="sec-den-lead">0. Den Lead</button>
+        <button type="button" class="settings-nav-item" data-settings-jump="sec-naming">1. Model Naming</button>
+        <button type="button" class="settings-nav-item" data-settings-jump="packAdvisorCard">2. Smart Pack Advisor</button>
+        <button type="button" class="settings-nav-item" data-settings-jump="packProfilesCard">3. Packs &amp; Failover</button>
+        <button type="button" class="settings-nav-item" data-settings-jump="sec-routing">4. Routing &amp; Fallback</button>
+        <button type="button" class="settings-nav-item" data-settings-jump="sec-mapping">5. Model Mapping</button>
+        <button type="button" class="settings-nav-item" data-settings-jump="sec-quota">6. Quota &amp; Low-Spend</button>
+        <button type="button" class="settings-nav-item" data-settings-jump="sec-workspace">7. Workspace &amp; Alerts</button>
+        <button type="button" class="settings-nav-item" data-settings-jump="sec-permissions">8. Permissions &amp; Folders</button>
+        <button type="button" class="settings-nav-item" data-settings-jump="ccrManagerCard">9. CCR &amp; Providers</button>
+        <button type="button" class="settings-nav-item" data-settings-jump="sec-lan-hub">10. LAN Hub Access</button>
+        <button type="button" class="settings-nav-item" data-settings-jump="sec-ngrok">11. Remote Access</button>
+        <button type="button" class="settings-nav-item" data-settings-jump="sec-updates">12. Auto-Updates</button>
+      </nav>
+      <div class="command-quick-links">
+        <button class="command-quick-btn" id="settingsQuickCommandBtn" type="button" data-quick-view="command">
+          <span>Command</span>
+          <span aria-hidden="true">&#8594;</span>
+        </button>
+        <button class="command-quick-btn" id="settingsQuickThreadsBtn" type="button" data-quick-view="threads">
+          <span>&#8592; Back to Threads</span>
+        </button>
+      </div>
+    </div>
     <div class="sidebar-hearth" id="hearthCard" role="button" tabindex="0" title="Return to the Den overview">
       <div class="hearth-thumb-wrap">
         <img class="hearth-thumb" src="/assets/wolf-fireplace.jpg" alt="Pixel-art wolf sleeping by a fireplace">
@@ -15797,7 +16602,55 @@ body.light .pulse-popover {
       </aside>
     </div>
 
+    <section class="inbox-view" id="inboxView" aria-label="Visual Output Inbox">
+      <div class="inbox-view-inner">
+        <header class="inbox-stage-header" id="inboxStageHeader">
+          <div>
+            <h1>Visual Output Inbox</h1>
+            <p>A calm queue for human-facing HTML report cards, image renders, PDFs, and Markdown specs produced across your threads.</p>
+          </div>
+          <div class="command-breadcrumb-actions">
+            <button class="command-crumb-btn" type="button" data-inbox-nav="threads">&#8592; Threads</button>
+            <button class="command-crumb-btn" type="button" data-inbox-nav="tasks">Tasks</button>
+          </div>
+        </header>
+        <div class="inbox-stage-body" id="inboxStageBody">
+          <div class="inbox-empty-card">
+            <div class="inbox-empty-icon" aria-hidden="true">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/>
+                <path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>
+              </svg>
+            </div>
+            <h2>No visual outputs queued yet</h2>
+            <p>As Alphas, Betas, and Pups emit reports and visual deliverables, they will collect here so you can inspect them without digging through chat scrollback.</p>
+            <div class="inbox-empty-types">
+              <span class="inbox-type-badge">HTML Report Cards</span>
+              <span class="inbox-type-badge">Images &amp; Diagrams</span>
+              <span class="inbox-type-badge">PDFs</span>
+              <span class="inbox-type-badge">Markdown Specs</span>
+            </div>
+            <div class="inbox-empty-actions">
+              <button class="btn-send" type="button" data-inbox-nav="threads">Go to Threads</button>
+              <button class="btn-ghost" type="button" data-inbox-nav="tasks">Open Command / Tasks</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <section class="projects-view" id="projectsView">
+      <nav class="command-breadcrumb" data-command-breadcrumb="projects" aria-label="Breadcrumb">
+        <span class="command-breadcrumb-trail">
+          <span class="command-breadcrumb-root">Command</span>
+          <span class="command-breadcrumb-sep" aria-hidden="true">/</span>
+          <span class="command-breadcrumb-current">Projects</span>
+        </span>
+        <span class="command-breadcrumb-actions">
+          <button class="command-crumb-btn" type="button" data-command-back="threads">&#8592; Threads</button>
+          <button class="command-crumb-btn" type="button" data-command-back="settings">Settings</button>
+        </span>
+      </nav>
       <div class="projects-head">
         <div>
           <h1>Projects</h1>
@@ -15861,6 +16714,17 @@ body.light .pulse-popover {
     </section>
 
     <section class="tasks-view" id="tasksView">
+      <nav class="command-breadcrumb" data-command-breadcrumb="tasks" aria-label="Breadcrumb">
+        <span class="command-breadcrumb-trail">
+          <span class="command-breadcrumb-root">Command</span>
+          <span class="command-breadcrumb-sep" aria-hidden="true">/</span>
+          <span class="command-breadcrumb-current">Tasks</span>
+        </span>
+        <span class="command-breadcrumb-actions">
+          <button class="command-crumb-btn" type="button" data-command-back="threads">&#8592; Threads</button>
+          <button class="command-crumb-btn" type="button" data-command-back="settings">Settings</button>
+        </span>
+      </nav>
       <div class="tasks-head">
         <div>
           <h1>Tasks &amp; Beads Cockpit</h1>
@@ -15966,6 +16830,17 @@ body.light .pulse-popover {
 
     <section class="usage-view" id="usageView">
       <div class="usage-inner">
+        <nav class="command-breadcrumb" data-command-breadcrumb="usage" aria-label="Breadcrumb">
+          <span class="command-breadcrumb-trail">
+            <span class="command-breadcrumb-root">Command</span>
+            <span class="command-breadcrumb-sep" aria-hidden="true">/</span>
+            <span class="command-breadcrumb-current">Usage</span>
+          </span>
+          <span class="command-breadcrumb-actions">
+            <button class="command-crumb-btn" type="button" data-command-back="threads">&#8592; Threads</button>
+            <button class="command-crumb-btn" type="button" data-command-back="settings">Settings</button>
+          </span>
+        </nav>
         <div class="usage-head">
           <div>
             <h1>Pack Usage &amp; Spend</h1>
@@ -16168,22 +17043,6 @@ body.light .pulse-popover {
 
     <section class="settings-view" id="settingsView">
       <div class="settings-shell">
-        <nav class="settings-nav" id="settingsNav" aria-label="Settings sections">
-          <div class="settings-nav-label">Sections</div>
-          <button type="button" class="settings-nav-item active" data-settings-jump="sec-den-lead">0. Den Lead</button>
-          <button type="button" class="settings-nav-item" data-settings-jump="sec-naming">1. Model Naming</button>
-          <button type="button" class="settings-nav-item" data-settings-jump="packAdvisorCard">2. Smart Pack Advisor</button>
-          <button type="button" class="settings-nav-item" data-settings-jump="packProfilesCard">3. Packs &amp; Failover</button>
-          <button type="button" class="settings-nav-item" data-settings-jump="sec-routing">4. Routing &amp; Fallback</button>
-          <button type="button" class="settings-nav-item" data-settings-jump="sec-mapping">5. Model Mapping</button>
-          <button type="button" class="settings-nav-item" data-settings-jump="sec-quota">6. Quota &amp; Low-Spend</button>
-          <button type="button" class="settings-nav-item" data-settings-jump="sec-workspace">7. Workspace &amp; Alerts</button>
-          <button type="button" class="settings-nav-item" data-settings-jump="sec-permissions">8. Permissions &amp; Folders</button>
-          <button type="button" class="settings-nav-item" data-settings-jump="ccrManagerCard">9. CCR &amp; Providers</button>
-          <button type="button" class="settings-nav-item" data-settings-jump="sec-lan-hub">10. LAN Hub Access</button>
-          <button type="button" class="settings-nav-item" data-settings-jump="sec-ngrok">11. Remote Access</button>
-          <button type="button" class="settings-nav-item" data-settings-jump="sec-updates">12. Auto-Updates</button>
-        </nav>
         <div class="settings-inner">
           <div class="settings-head">
           <div class="settings-head-row">
@@ -16192,26 +17051,6 @@ body.light .pulse-popover {
               <p id="settingsLeadText">Switch primary ecosystems (Claude / Codex / Gemini), map CCR/local routes, and configure workspace defaults.</p>
             </div>
             <button class="settings-theme-toggle" id="settingsThemeToggle" data-wolfeden-theme-toggle type="button" aria-label="Switch to light theme" aria-pressed="false" title="Switch to Light theme"></button>
-          </div>
-        </div>
-
-        <div class="settings-search-sticky" id="settingsSearchBar">
-          <div class="settings-search-box">
-            <svg class="settings-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <circle cx="11" cy="11" r="7"></circle>
-              <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
-            </svg>
-            <input
-              type="search"
-              id="settingsSearchInput"
-              class="settings-search-input"
-              placeholder="Search settings (e.g. quota, antigravity, pulse, warm, ngrok, fallback)..."
-              autocomplete="off"
-              spellcheck="false"
-              aria-label="Search settings"
-            >
-            <span class="settings-search-count" id="settingsSearchCount" aria-live="polite"></span>
-            <button type="button" id="settingsSearchClearBtn" class="settings-search-clear" title="Clear search (Esc)" aria-label="Clear settings search" style="display:none">&times;</button>
           </div>
         </div>
 
@@ -17172,6 +18011,17 @@ body.light .pulse-popover {
 
     <section class="settings-view" id="schedulesView">
       <div class="settings-inner">
+        <nav class="command-breadcrumb" data-command-breadcrumb="schedules" aria-label="Breadcrumb">
+          <span class="command-breadcrumb-trail">
+            <span class="command-breadcrumb-root">Command</span>
+            <span class="command-breadcrumb-sep" aria-hidden="true">/</span>
+            <span class="command-breadcrumb-current">Cron</span>
+          </span>
+          <span class="command-breadcrumb-actions">
+            <button class="command-crumb-btn" type="button" data-command-back="threads">&#8592; Threads</button>
+            <button class="command-crumb-btn" type="button" data-command-back="settings">Settings</button>
+          </span>
+        </nav>
         <div class="settings-head">
           <div>
             <h2>Cron Schedules &amp; Zero-Token Watchers</h2>
@@ -17308,6 +18158,17 @@ body.light .pulse-popover {
 
     <section class="settings-view" id="memoryView">
       <div class="settings-inner">
+        <nav class="command-breadcrumb" data-command-breadcrumb="memory" aria-label="Breadcrumb">
+          <span class="command-breadcrumb-trail">
+            <span class="command-breadcrumb-root">Command</span>
+            <span class="command-breadcrumb-sep" aria-hidden="true">/</span>
+            <span class="command-breadcrumb-current">Memory</span>
+          </span>
+          <span class="command-breadcrumb-actions">
+            <button class="command-crumb-btn" type="button" data-command-back="threads">&#8592; Threads</button>
+            <button class="command-crumb-btn" type="button" data-command-back="settings">Settings</button>
+          </span>
+        </nav>
         <div class="settings-head">
           <div>
             <h2>Bounded Memory &amp; Skill Curator</h2>
@@ -18409,6 +19270,7 @@ body.light .pulse-popover {
 <script src="/js/recall-modal.js"></script>
 <script src="/js/memory-skills.js"></script>
 <script src="/js/scaling-charts.js"></script>
+<script src="/js/four-page-shell.js"></script>
 <script>
 (function () {
   const QUEUE_LS_KEY = "wolfeden_msg_queues_v1";
@@ -18424,6 +19286,11 @@ body.light .pulse-popover {
 
   const state = {
     view: "threads",
+    lastCommandView: "tasks",
+    inboxFilter: "all",
+    inboxUnreadOnly: false,
+    inboxSearch: "",
+    inboxProjectId: "",
     usageWindow: "7d",
     packAnalytics: null,
     packAnalyticsExpanded: {},
@@ -18648,6 +19515,30 @@ body.light .pulse-popover {
     openCmdPalette: document.getElementById("openCmdPalette"),
     archiveFilterBtn: document.getElementById("archiveFilterBtn"),
     sessionList: document.getElementById("sessionList"),
+    appSidebar: document.getElementById("appSidebar"),
+    threadsSidebarPane: document.getElementById("threadsSidebarPane"),
+    inboxSidebarPane: document.getElementById("inboxSidebarPane"),
+    commandSidebarPane: document.getElementById("commandSidebarPane"),
+    settingsSidebarPane: document.getElementById("settingsSidebarPane"),
+    commandSidebar: document.getElementById("commandSidebar"),
+    commandAlertPill: document.getElementById("commandAlertPill"),
+    commandQuickSettingsBtn: document.getElementById("commandQuickSettingsBtn"),
+    commandQuickThreadsBtn: document.getElementById("commandQuickThreadsBtn"),
+    settingsQuickCommandBtn: document.getElementById("settingsQuickCommandBtn"),
+    settingsQuickThreadsBtn: document.getElementById("settingsQuickThreadsBtn"),
+    inboxView: document.getElementById("inboxView"),
+    inboxUnreadPill: document.getElementById("inboxUnreadPill"),
+    inboxMarkAllReadBtn: document.getElementById("inboxMarkAllReadBtn"),
+    inboxSearchInput: document.getElementById("inboxSearchInput"),
+    inboxTypeFilters: document.getElementById("inboxTypeFilters"),
+    inboxUnreadToggle: document.getElementById("inboxUnreadToggle"),
+    inboxProjectFilter: document.getElementById("inboxProjectFilter"),
+    inboxSidebarList: document.getElementById("inboxSidebarList"),
+    inboxStageHeader: document.getElementById("inboxStageHeader"),
+    inboxStageBody: document.getElementById("inboxStageBody"),
+    threadsInboxPeekStrip: document.getElementById("threadsInboxPeekStrip"),
+    threadsInboxPeekBadge: document.getElementById("threadsInboxPeekBadge"),
+    threadsInboxPeekText: document.getElementById("threadsInboxPeekText"),
     navTabs: document.getElementById("navTabs"),
     activeCountPill: document.getElementById("activeCountPill"),
     hearthCard: document.getElementById("hearthCard"),
@@ -26802,10 +27693,88 @@ body.light .pulse-popover {
     return Boolean(window.matchMedia && window.matchMedia("(max-width: 820px)").matches);
   }
 
-  function switchView(view) {
-    state.view = view;
+  function syncShellSidebarPanes(activePage) {
+    if (el.appSidebar) el.appSidebar.dataset.activePage = activePage;
+    const panes = [
+      ["threads", el.threadsSidebarPane],
+      ["inbox", el.inboxSidebarPane],
+      ["command", el.commandSidebarPane],
+      ["settings", el.settingsSidebarPane],
+    ];
+    for (const pair of panes) {
+      const node = pair[1];
+      if (!node) continue;
+      const isMatch = pair[0] === activePage;
+      node.classList.toggle("is-active", isMatch);
+      node.hidden = !isMatch;
+    }
+  }
+
+  function populateInboxProjectFilter() {
+    if (!el.inboxProjectFilter) return;
+    const prev = state.inboxProjectId || el.inboxProjectFilter.value || "";
+    const projects = Array.isArray(state.projects) ? state.projects : [];
+    const seen = new Set();
+    const opts = ['<option value="">All projects</option>'];
+    for (const proj of projects) {
+      if (!proj || !proj.id || seen.has(proj.id)) continue;
+      seen.add(proj.id);
+      const label = String(proj.name || proj.slug || proj.id);
+      const selected = String(proj.id) === String(prev) ? " selected" : "";
+      opts.push('<option value="' + esc(String(proj.id)) + '"' + selected + ">" + esc(label) + "</option>");
+    }
+    el.inboxProjectFilter.innerHTML = opts.join("");
+    if (prev && !seen.has(prev)) {
+      state.inboxProjectId = "";
+      el.inboxProjectFilter.value = "";
+    }
+  }
+
+  function setInboxBadge(count) {
+    const n = Math.max(0, Number.isFinite(Number(count)) ? Math.floor(Number(count)) : 0);
+    if (el.inboxUnreadPill) {
+      el.inboxUnreadPill.style.display = n > 0 ? "inline-block" : "none";
+      el.inboxUnreadPill.textContent = String(n);
+    }
+    if (el.inboxMarkAllReadBtn) {
+      el.inboxMarkAllReadBtn.disabled = n === 0;
+    }
+  }
+
+  function setInboxPeek(info) {
+    if (!el.threadsInboxPeekStrip) return;
+    if (!info || !info.count || Number(info.count) <= 0) {
+      el.threadsInboxPeekStrip.style.display = "none";
+      return;
+    }
+    const countNum = Math.max(1, Math.floor(Number(info.count)));
+    if (el.threadsInboxPeekBadge) {
+      el.threadsInboxPeekBadge.textContent = "Inbox \u00b7 " + countNum + " new";
+    }
+    if (el.threadsInboxPeekText) {
+      el.threadsInboxPeekText.textContent = String(info.title || (countNum === 1 ? "1 visual output waiting" : (countNum + " visual outputs waiting")));
+    }
+    el.threadsInboxPeekStrip.style.display = "flex";
+  }
+
+  function switchView(view, opts) {
+    const options = opts && typeof opts === "object" ? opts : {};
+    const shellApi = window.WolfeDenShell || null;
+    const rawView = String(view || "threads").trim().toLowerCase();
+    const resolvedView = shellApi
+      ? shellApi.normalizeViewName(rawView, state.lastCommandView)
+      : (rawView === "command" ? (state.lastCommandView || "tasks") : (rawView === "cron" ? "schedules" : rawView));
+    const activePage = shellApi
+      ? shellApi.resolvePageForView(resolvedView)
+      : (resolvedView === "inbox" ? "inbox" : (resolvedView === "settings" ? "settings" : (["tasks", "bead-show", "schedules", "memory", "usage", "projects"].indexOf(resolvedView) >= 0 ? "command" : "threads")));
+
+    if (shellApi ? shellApi.isValidCommandView(resolvedView) : ["tasks", "schedules", "memory", "usage", "projects"].indexOf(resolvedView) >= 0) {
+      state.lastCommandView = resolvedView;
+    }
+
+    state.view = resolvedView;
     // wp-p47: leaving the Bead Show Page drops its #bead=<id> deep link.
-    if (view !== "bead-show") {
+    if (resolvedView !== "bead-show") {
       let h = "";
       try { h = String(window.location.hash || ""); } catch (_) {}
       if (h.indexOf("#bead=") === 0) {
@@ -26814,18 +27783,33 @@ body.light .pulse-popover {
     }
     if (chatChromeAutoHide) chatChromeAutoHide.reset("view-switch");
     closeAllSlimPopovers();
-    for (const b of el.navTabs.querySelectorAll(".nav-tab")) {
-      // wp-p47: the Bead Show Page hangs off the Tasks tab — keep it lit.
-      b.classList.toggle("active", b.dataset.view === view || (view === "bead-show" && b.dataset.view === "tasks"));
+    syncShellSidebarPanes(activePage);
+    if (el.navTabs) {
+      for (const b of el.navTabs.querySelectorAll(".nav-tab")) {
+        const match = (b.dataset.page || b.dataset.view) === activePage;
+        b.classList.toggle("active", match);
+        b.setAttribute("aria-selected", match ? "true" : "false");
+      }
     }
-    const isTasks = view === "tasks";
-    const isProjects = view === "projects";
-    const isUsage = view === "usage";
-    const isSettings = view === "settings";
-    const isSchedules = view === "schedules";
-    const isMemory = view === "memory";
-    const isBeadShow = view === "bead-show";
-    const isThreads = !isTasks && !isProjects && !isUsage && !isSettings && !isSchedules && !isMemory && !isBeadShow;
+    if (el.commandSidebar) {
+      const cmdActive = resolvedView === "bead-show" ? "tasks" : resolvedView;
+      for (const b of el.commandSidebar.querySelectorAll("[data-command-view]")) {
+        const match = b.dataset.commandView === cmdActive;
+        b.classList.toggle("active", match);
+        if (match) b.setAttribute("aria-current", "page");
+        else b.removeAttribute("aria-current");
+      }
+    }
+    const isInbox = resolvedView === "inbox";
+    const isTasks = resolvedView === "tasks";
+    const isProjects = resolvedView === "projects";
+    const isUsage = resolvedView === "usage";
+    const isSettings = resolvedView === "settings";
+    const isSchedules = resolvedView === "schedules";
+    const isMemory = resolvedView === "memory";
+    const isBeadShow = resolvedView === "bead-show";
+    const isThreads = !isInbox && !isTasks && !isProjects && !isUsage && !isSettings && !isSchedules && !isMemory && !isBeadShow;
+    if (el.inboxView) el.inboxView.classList.toggle("open", isInbox);
     el.tasksView.classList.toggle("open", isTasks);
     if (el.beadShowView) el.beadShowView.classList.toggle("open", isBeadShow);
     if (el.projectsView) el.projectsView.classList.toggle("open", isProjects);
@@ -26835,7 +27819,7 @@ body.light .pulse-popover {
     el.settingsView.classList.toggle("open", isSettings);
     el.workspaceBody.style.display = isThreads ? "flex" : "none";
     el.threadHeader.style.display = isThreads && (state.activeMeta || state.activeCouncilId) ? "flex" : "none";
-    if (!isThreads && isMobileLayout()) {
+    if (!isThreads && isMobileLayout() && !options.keepMobileSidebar) {
       setSidebarCollapsed(true, false);
     }
     if (!isThreads) {
@@ -26843,7 +27827,10 @@ body.light .pulse-popover {
     } else if (state.activeId && !state.activeCouncilId) {
       connectStream(state.activeId);
     }
-    if (isTasks) {
+    if (isInbox) {
+      populateInboxProjectFilter();
+      if (window._onInboxViewOpened) window._onInboxViewOpened(options);
+    } else if (isTasks) {
       fetchTasks();
       if (window._onTasksViewOpened) window._onTasksViewOpened();
     } else if (isProjects) {
@@ -26860,6 +27847,7 @@ body.light .pulse-popover {
       fetchUsage();
     } else if (isSettings) {
       syncSettingsView();
+      updateSettingsNavScrollSpy();
       fetchConfig();
       fetchLanHubStatus();
       loadPermissionsPanel();
@@ -26876,6 +27864,20 @@ body.light .pulse-popover {
     renderQueuedMessagesBar();
     renderApprovalBanner(isThreads && !state.activeCouncilId ? state.activeMeta : null);
   }
+
+  window._switchView = switchView;
+  window._wolfedenShell = {
+    switchView: switchView,
+    setInboxBadge: setInboxBadge,
+    setInboxPeek: setInboxPeek,
+    populateInboxProjectFilter: populateInboxProjectFilter,
+    getActivePage: function () {
+      return el.appSidebar ? (el.appSidebar.dataset.activePage || "threads") : "threads";
+    },
+    getLastCommandView: function () {
+      return state.lastCommandView || "tasks";
+    },
+  };
 
   function showDenWelcome() {
     if (chatChromeAutoHide) chatChromeAutoHide.reset("welcome");
@@ -37359,8 +38361,89 @@ body.light .pulse-popover {
   el.navTabs.addEventListener("click", function (ev) {
     const btn = ev.target.closest(".nav-tab");
     if (!btn) return;
-    switchView(btn.dataset.view || "threads");
+    const page = btn.dataset.page || "";
+    const keepDrawer = isMobileLayout() && page && page !== "threads";
+    switchView(btn.dataset.view || "threads", { keepMobileSidebar: keepDrawer });
   });
+
+  if (el.commandSidebar) {
+    el.commandSidebar.addEventListener("click", function (ev) {
+      const btn = ev.target.closest("[data-view]");
+      if (!btn) return;
+      switchView(btn.dataset.view || "tasks");
+    });
+  }
+
+  for (const quickBtn of [el.commandQuickSettingsBtn, el.commandQuickThreadsBtn, el.settingsQuickCommandBtn, el.settingsQuickThreadsBtn]) {
+    if (!quickBtn) continue;
+    quickBtn.addEventListener("click", function () {
+      const target = quickBtn.dataset.quickView || "threads";
+      const keepDrawer = isMobileLayout() && target === "command";
+      switchView(target, { keepMobileSidebar: keepDrawer });
+    });
+  }
+
+  if (el.threadsInboxPeekStrip) {
+    el.threadsInboxPeekStrip.addEventListener("click", function () {
+      switchView("inbox", { keepMobileSidebar: isMobileLayout() });
+    });
+  }
+
+  if (el.mainPane) {
+    el.mainPane.addEventListener("click", function (ev) {
+      const backBtn = ev.target.closest(".command-breadcrumb [data-command-back]");
+      if (backBtn) {
+        switchView(backBtn.dataset.commandBack || "threads");
+        return;
+      }
+      const inboxNavBtn = ev.target.closest("#inboxView [data-inbox-nav]");
+      if (inboxNavBtn) {
+        switchView(inboxNavBtn.dataset.inboxNav || "threads");
+      }
+    });
+  }
+
+  if (el.inboxTypeFilters) {
+    el.inboxTypeFilters.addEventListener("click", function (ev) {
+      const chip = ev.target.closest("[data-inbox-type]");
+      if (!chip) return;
+      state.inboxFilter = chip.dataset.inboxType || "all";
+      for (const c of el.inboxTypeFilters.querySelectorAll("[data-inbox-type]")) {
+        const active = c === chip;
+        c.classList.toggle("active", active);
+        c.setAttribute("aria-pressed", active ? "true" : "false");
+      }
+      if (window._onInboxFilterChange) window._onInboxFilterChange({ type: state.inboxFilter });
+    });
+  }
+
+  if (el.inboxUnreadToggle) {
+    el.inboxUnreadToggle.addEventListener("click", function (ev) {
+      const btn = ev.target.closest("[data-inbox-read]");
+      if (!btn) return;
+      state.inboxUnreadOnly = btn.dataset.inboxRead === "unread";
+      for (const b of el.inboxUnreadToggle.querySelectorAll("[data-inbox-read]")) {
+        const active = b === btn;
+        b.classList.toggle("active", active);
+        b.setAttribute("aria-pressed", active ? "true" : "false");
+      }
+      if (window._onInboxFilterChange) window._onInboxFilterChange({ unreadOnly: state.inboxUnreadOnly });
+    });
+  }
+
+  if (el.inboxSearchInput) {
+    el.inboxSearchInput.addEventListener("input", function () {
+      state.inboxSearch = el.inboxSearchInput.value || "";
+      if (window._onInboxFilterChange) window._onInboxFilterChange({ search: state.inboxSearch });
+    });
+  }
+
+  if (el.inboxProjectFilter) {
+    el.inboxProjectFilter.addEventListener("change", function () {
+      state.inboxProjectId = el.inboxProjectFilter.value || "";
+      if (window._onInboxFilterChange) window._onInboxFilterChange({ projectId: state.inboxProjectId });
+    });
+  }
 
   el.winPills.addEventListener("click", function (ev) {
     const btn = ev.target.closest(".win-btn");
@@ -41257,6 +42340,8 @@ body.light .pulse-popover {
       { group: "Actions", label: "New Bead / Task", sub: "Tasks", run: function () { if (window._openNewBeadModal) window._openNewBeadModal(); } },
       { group: "Actions", label: "Find in Current Thread (Workspace Search)", sub: "Ctrl+Shift+F", run: function () { if (state.activeId || state.activeCouncilId) { switchView("threads"); openDrawerSearch(true); } else if (window._openRecallModal) { window._openRecallModal(); } } },
       { group: "Actions", label: "Cross-Session Recall Search (FTS5)", sub: "Ctrl+Shift+F (outside thread)", run: function () { if (window._openRecallModal) window._openRecallModal(); } },
+      { group: "Actions", label: "Switch to Visual Output Inbox", sub: "View", run: function () { switchView("inbox"); } },
+      { group: "Actions", label: "Switch to Projects", sub: "View", run: function () { switchView("projects"); } },
       { group: "Actions", label: "Switch to Cron Schedules & Watchers", sub: "View", run: function () { switchView("schedules"); } },
       { group: "Actions", label: "Switch to Bounded Memory & Skill Curator", sub: "View", run: function () { switchView("memory"); } },
       { group: "Actions", label: "Switch to Tasks Kanban", sub: "View", run: function () { switchView("tasks"); } },
@@ -41606,19 +42691,30 @@ body.light .pulse-popover {
     } catch (_) {}
   });
 
-  el.settingsView.addEventListener("click", function (ev) {
+  function handleSettingsJumpClick(ev) {
     const jump = ev.target.closest("[data-settings-jump]");
     if (!jump) return;
     ev.preventDefault();
     const targetId = jump.getAttribute("data-settings-jump") || "";
     const target = targetId ? document.getElementById(targetId) : null;
     if (!target) return;
+    if (state.view !== "settings") {
+      switchView("settings");
+    }
     if (target.classList.contains("settings-search-hidden")) {
       resetSettingsSearch(false);
     }
     setActiveSettingsNav(targetId);
     target.scrollIntoView({ behavior: "smooth", block: "start" });
-  });
+    if (isMobileLayout()) {
+      setSidebarCollapsed(true, false);
+    }
+  }
+
+  el.settingsView.addEventListener("click", handleSettingsJumpClick);
+  if (el.settingsNav) {
+    el.settingsNav.addEventListener("click", handleSettingsJumpClick);
+  }
 
   if (el.settingsSearchInput) {
     el.settingsSearchInput.addEventListener("input", function () {
@@ -47561,18 +48657,20 @@ body.light .pulse-popover {
     const epicMap = {};
     for (const ep of epics) epicMap[ep.id] = ep;
     let standaloneCount = 0;
+    let standaloneActiveCount = 0;
     let totalTasks = 0;
     for (const b of (items || [])) {
       if (!b || String(b.issue_type || b.type || "task").toLowerCase() === "epic") continue;
       totalTasks += 1;
       const eid = String(b.epic_id || "").trim();
+      const col = classifyBeadColumn(b, byId);
       if (!eid || !epicMap[eid]) {
         standaloneCount += 1;
+        if (col !== "closed") standaloneActiveCount += 1;
         continue;
       }
       const ep = epicMap[eid];
       ep.total += 1;
-      const col = classifyBeadColumn(b, byId);
       if (col === "closed") {
         ep.closed += 1;
       } else {
@@ -47592,7 +48690,7 @@ body.light .pulse-popover {
       }
       ep.pct = ep.total > 0 ? Math.round((ep.closed / ep.total) * 100) : 0;
     }
-    return { epics: epics, standaloneCount: standaloneCount, totalTasks: totalTasks };
+    return { epics: epics, standaloneCount: standaloneCount, standaloneActiveCount: standaloneActiveCount, totalTasks: totalTasks };
   }
 
   function renderInitiativeBar(items) {
@@ -47630,10 +48728,13 @@ body.light .pulse-popover {
         + "</button>"
       );
     }
+    const standaloneMeta = (window.WolfeDenShell && window.WolfeDenShell.formatStandalonePillMeta)
+      ? window.WolfeDenShell.formatStandalonePillMeta(info.standaloneActiveCount, info.standaloneCount, BEADS_MID_DOT)
+      : (String(info.standaloneActiveCount || 0) + " active " + BEADS_MID_DOT + " " + String(info.standaloneCount));
     parts.push(
       '<button type="button" class="beads-init-pill' + (cockpit.epicFilter === "standalone" ? " active" : "") + '" data-epic-filter="standalone">'
       + '<span class="beads-init-pill-top"><span class="beads-init-pill-name">Standalone</span></span>'
-      + '<span class="beads-init-pill-meta">' + esc(String(info.standaloneCount)) + " beads</span>"
+      + '<span class="beads-init-pill-meta">' + esc(standaloneMeta) + "</span>"
       + "</button>"
     );
     pillsEl.innerHTML = parts.join("");
@@ -50446,6 +51547,27 @@ body.light .pulse-popover {
     if (state.view === "bead-show") closeBeadShowPage({ skipHash: true });
   }
 
+  function syncShellRouteFromHash() {
+    let h = "";
+    try { h = String(window.location.hash || ""); } catch (_) {}
+    const route = (window.WolfeDenShell && window.WolfeDenShell.parseShellHashRoute)
+      ? window.WolfeDenShell.parseShellHashRoute(h)
+      : null;
+    if (route) {
+      if (route.beadId) {
+        syncBeadShowFromHash();
+        return;
+      }
+      if (route.view === "inbox") {
+        switchView("inbox", { outputId: route.outputId || "" });
+        return;
+      }
+      switchView(route.view);
+      return;
+    }
+    syncBeadShowFromHash();
+  }
+
   // Bead ETA engine manual override (wp-ff2): PATCH estimated_minutes (null clears back to auto).
   async function applyBeadEtaOverride(minutes) {
     const bid = cockpit.activeShowBeadId;
@@ -50657,8 +51779,8 @@ body.light .pulse-popover {
         if (errEl2) { errEl2.textContent = cockpit.showError; errEl2.classList.add("show"); }
       }
     });
-    window.addEventListener("hashchange", function () { syncBeadShowFromHash(); });
-    syncBeadShowFromHash();
+    window.addEventListener("hashchange", function () { syncShellRouteFromHash(); });
+    syncShellRouteFromHash();
   }
 
   window._openBeadShowPage = openBeadShowPage;

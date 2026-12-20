@@ -487,7 +487,8 @@ class TestWolfedenPlaywrightE2ESmoke(_HermeticE2EServerMixin, unittest.TestCase)
                 self._force_light_theme(page)
 
             # 2) Tasks view + full What-If drawer flow (simulate -> stage diff -> apply).
-            page.click('#navTabs [data-view="tasks"]')
+            page.click('#navTabs [data-view="command"]')
+            page.click('#commandSidebar [data-view="tasks"]')
             page.wait_for_selector("#beadsFleetWhatIfBtn", state="visible", timeout=20000)
             page.click("#beadsFleetWhatIfBtn")
             page.wait_for_selector("#fleetWhatIfDrawer.open", timeout=20000)
@@ -539,7 +540,8 @@ class TestWolfedenPlaywrightE2ESmoke(_HermeticE2EServerMixin, unittest.TestCase)
             self._wait_drawer_closed(page)
 
             # 3) Usage view + Scaling Telemetry SVG charts + What-If re-open.
-            page.click('#navTabs [data-view="usage"]')
+            page.click('#navTabs [data-view="command"]')
+            page.click('#commandSidebar [data-view="usage"]')
             page.wait_for_selector("#usageFleetBody", state="visible", timeout=20000)
             page.wait_for_selector(
                 '#usageScalingCard #scalingChartTimeline svg[data-chart="timeline"]',
@@ -570,9 +572,12 @@ class TestWolfedenPlaywrightE2ESmoke(_HermeticE2EServerMixin, unittest.TestCase)
             self._wait_drawer_closed(page)
 
             # 4-6) Schedules, Projects, Settings: let background fetches settle.
-            for view in ("schedules", "projects", "settings"):
-                page.click(f'#navTabs [data-view="{view}"]')
+            page.click('#navTabs [data-view="command"]')
+            for view in ("schedules", "projects"):
+                page.click(f'#commandSidebar [data-view="{view}"]')
                 page.wait_for_timeout(300)
+            page.click('#navTabs [data-view="settings"]')
+            page.wait_for_timeout(300)
 
             # 7) /about page + theme toggle flips data-theme cleanly.
             page.goto(self.base_url + "/about", wait_until="domcontentloaded")
@@ -635,7 +640,8 @@ class TestWolfedenPlaywrightE2ESmoke(_HermeticE2EServerMixin, unittest.TestCase)
             try:
                 context, page = self._open_page(browser, "dark")
                 page.goto(self.base_url + "/", wait_until="domcontentloaded")
-                page.click('#navTabs [data-view="tasks"]')
+                page.click('#navTabs [data-view="command"]')
+                page.click('#commandSidebar [data-view="tasks"]')
                 page.wait_for_selector("#beadsFleetWhatIfBtn", state="visible", timeout=20000)
 
                 # 404 on every fleet API call -> "Server restart required" UX,

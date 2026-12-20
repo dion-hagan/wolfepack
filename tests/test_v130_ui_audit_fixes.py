@@ -233,7 +233,8 @@ class TestV130UiAuditFixes(_HermeticE2EServerMixin, unittest.TestCase):
                     )
 
                     # Switch to Tasks view -> check running ETA pill contrast & uninitialized project calm notice.
-                    page.click('#navTabs [data-view="tasks"]')
+                    page.click('#navTabs [data-view="command"]')
+                    page.click('#commandSidebar [data-view="tasks"]')
                     page.wait_for_selector("#beadsKanbanBoard .bead-card", state="visible", timeout=15000)
                     eta_contrast = page.evaluate(
                         """() => {
@@ -305,7 +306,7 @@ class TestV130UiAuditFixes(_HermeticE2EServerMixin, unittest.TestCase):
                 try:
                     mpage.goto(self.base_url + "/", wait_until="domcontentloaded")
                     mpage.wait_for_selector("#sessionList", timeout=15000)
-                    mpage.evaluate('() => { const b = document.querySelector(\'#navTabs [data-view="tasks"]\'); if (b) b.click(); }')
+                    mpage.evaluate('() => { const cmd = document.querySelector(\'#navTabs [data-view="command"]\'); if (cmd) cmd.click(); const b = document.querySelector(\'#commandSidebar [data-view="tasks"]\'); if (b) b.click(); }')
                     mpage.wait_for_selector("#beadsKanbanBoard .bead-card", state="visible", timeout=15000)
                     overflow_x = mpage.evaluate("() => document.documentElement.scrollWidth - document.documentElement.clientWidth")
                     self.assertLessEqual(overflow_x, 1, f"mobile tasks overflowX={overflow_x}")
@@ -514,7 +515,8 @@ class TestV130UiAuditFixes(_HermeticE2EServerMixin, unittest.TestCase):
                             self.assertGreaterEqual(val, 4.5, f"[{check_theme}] settings {sel}={val}")
 
                         # Usage badges (.overage-hero.winning .overage-title, .fleet-pace-pill.tone-green)
-                        page.click('#navTabs [data-view="usage"]')
+                        page.click('#navTabs [data-view="command"]')
+                        page.click('#commandSidebar [data-view="usage"]')
                         page.wait_for_timeout(350)
                         u_ratios = page.evaluate(
                             contrast_js,
@@ -527,7 +529,7 @@ class TestV130UiAuditFixes(_HermeticE2EServerMixin, unittest.TestCase):
                             self.assertGreaterEqual(val, 4.5, f"[{check_theme}] usage {sel}={val}")
 
                         # Tasks & Bead Show badges (.fleet-chip-k, .bead-show-pill.pri, .bead-pretty-empty)
-                        page.click('#navTabs [data-view="tasks"]')
+                        page.click('#commandSidebar [data-view="tasks"]')
                         page.wait_for_selector("#beadsKanbanBoard .bead-card", state="visible", timeout=15000)
                         t_ratios = page.evaluate(contrast_js, [".fleet-chip-k", ".fleet-pace-pill.tone-green"])
                         for sel, val in t_ratios.items():
@@ -539,7 +541,7 @@ class TestV130UiAuditFixes(_HermeticE2EServerMixin, unittest.TestCase):
                             self.assertGreaterEqual(val, 4.5, f"[{check_theme}] bead_show {sel}={val}")
 
                         # Schedules janitor primary CTA (.janitor-btn-primary)
-                        page.click('#navTabs [data-view="schedules"]')
+                        page.click('#commandSidebar [data-view="schedules"]')
                         page.wait_for_timeout(300)
                         j_ratios = page.evaluate(contrast_js, ["#janitorDryRunBtn"])
                         for sel, val in j_ratios.items():
@@ -576,7 +578,8 @@ class TestV130UiAuditFixes(_HermeticE2EServerMixin, unittest.TestCase):
                     )
 
                     # b) Zero-schedule empty state (#emptyNewScheduleBtn opens #newScheduleFormCard)
-                    page.click('#navTabs [data-view="schedules"]')
+                    page.click('#navTabs [data-view="command"]')
+                    page.click('#commandSidebar [data-view="schedules"]')
                     page.wait_for_selector("#emptyNewScheduleBtn", state="visible", timeout=10000)
                     page.click("#emptyNewScheduleBtn")
                     page.wait_for_function(
@@ -593,7 +596,7 @@ class TestV130UiAuditFixes(_HermeticE2EServerMixin, unittest.TestCase):
                             body=json.dumps({"projects": [], "active_project_id": None}),
                         ),
                     )
-                    page.click('#navTabs [data-view="projects"]')
+                    page.click('#commandSidebar [data-view="projects"]')
                     page.wait_for_selector("#emptyNewProjectBtn", state="visible", timeout=10000)
                     page.click("#emptyNewProjectBtn")
                     page.wait_for_selector("#projectModal.open", timeout=5000)

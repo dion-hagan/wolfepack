@@ -855,8 +855,9 @@ class TestSeatSlugPlaywrightE2E(_HermeticSeatSlugMixin, unittest.TestCase):
     def _open_edit_modal(self, project_id: str) -> None:
         self.page.click(f'#projectRailList [data-rail-project="{project_id}"]')
         self.page.wait_for_selector("#projectContextHeader .ctx-name", timeout=10000)
-        # The Edit button lives on the project card in the Projects view.
-        self.page.click('[data-view="projects"]')
+        # The Edit button lives on the project card in the Projects view (Command / Projects).
+        self.page.click('#navTabs [data-view="command"]')
+        self.page.click('#commandSidebar [data-view="projects"]')
         self.page.wait_for_selector(f'#projectsList [data-proj-edit="{project_id}"]', timeout=10000)
         self.page.click(f'#projectsList [data-proj-edit="{project_id}"]')
         self.page.wait_for_selector("#projectModal.open", timeout=10000)
@@ -925,7 +926,8 @@ class TestSeatSlugPlaywrightE2E(_HermeticSeatSlugMixin, unittest.TestCase):
         self.assertEqual(tile.get_attribute("data-project-slug"), "seat-slug-pack")
         self.assertIn("#seat-slug-pack", tile.get_attribute("title") or "")
         # A stale-slug resolve attempt would 404 server-side; the composer
-        # popover is client-side, so check it lists the new slug.
+        # popover is client-side, so switch back to Threads and check it lists the new slug.
+        self.page.click('#navTabs [data-view="threads"]')
         self.page.locator("#sessionList .session-item").first.click()
         reply = self.page.locator("#replyInput")
         reply.click()
