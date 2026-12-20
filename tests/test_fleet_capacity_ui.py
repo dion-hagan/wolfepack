@@ -443,7 +443,7 @@ assert.strictEqual(s.basaltCap, 4);
 assert.strictEqual(s.badgeTone, "green");
 s = computeFleetSpilloverState("junk", "junk", false, false, {toString: 1});
 assert.strictEqual(s.desired, 0);
-assert.strictEqual(s.spilloverModel, "qwen4");
+assert.strictEqual(s.spilloverModel, "helium");
 console.log("FLEET_SPILL_OK");
 '''
 

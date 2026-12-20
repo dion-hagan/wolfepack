@@ -68,8 +68,8 @@ EXPECTED_POLICY = {
     "max_total_active_agents": 10,
     "builder_spillover_policy": "queue",
     "allow_openrouter_spillover": True,
-    "spillover_model": "qwen4",
-    "spillover_chain": ["qwen4", "deepseek", "glm"],
+    "spillover_model": "helium",
+    "spillover_chain": ["helium", "qwen4", "deepseek", "glm"],
     "target_beta_cap": 3,
     "max_total_seats": 15,
     "max_pups_per_beta": 2,
@@ -218,8 +218,8 @@ class TestFleetPolicyAndIsolation(_FleetTestBase):
         pol = fp.get_fleet_policy(self.tmp / "missing.json")
         self.assertEqual(pol["basalt_pup_cap"], 4)
         self.assertIs(pol["allow_openrouter_spillover"], True)
-        self.assertEqual(pol["spillover_model"], "qwen4")
-        self.assertEqual(pol["spillover_chain"], ["qwen4", "deepseek", "glm"])
+        self.assertEqual(pol["spillover_model"], "helium")
+        self.assertEqual(pol["spillover_chain"], ["helium", "qwen4", "deepseek", "glm"])
         self.assertEqual(pol["target_beta_cap"], 3)
         self.assertEqual(pol["max_total_seats"], 15)
 
@@ -323,7 +323,7 @@ class TestFleetPolicyAndIsolation(_FleetTestBase):
         pol = fp.get_fleet_policy(partial)
         # Invalid per-key values fall back to defaults; valid keys survive.
         self.assertEqual(pol["basalt_pup_cap"], 4)
-        self.assertEqual(pol["spillover_model"], "qwen4")
+        self.assertEqual(pol["spillover_model"], "helium")
         self.assertEqual(pol["target_beta_cap"], 3)
 
 
@@ -746,7 +746,8 @@ class TestTwoPassWhatIfSimulation(unittest.TestCase):
         self.assertEqual(p1["estimated_clear_hours"], 1.41)
         self.assertEqual(p1["spillover_share"], 0.3333)
         self.assertEqual(p1["spillover_beads"], 4.0)
-        self.assertEqual(p1["estimated_spillover_usd"], 0.048)
+        self.assertEqual(p1["estimated_spillover_usd"], 0.0)
+        self.assertEqual(p1["spillover_billing_source"], "plan")
         self.assertEqual(p1["local_basalt_usd"], 0.0)
         self.assertIs(p1["stalled"], False)
         p2 = res["pass2_quota_runway"]
@@ -759,7 +760,7 @@ class TestTwoPassWhatIfSimulation(unittest.TestCase):
         self.assertEqual(rec["basalt_cap"], 4)
         self.assertEqual(rec["beta_count"], 3)
         self.assertIs(rec["allow_openrouter_spillover"], True)
-        self.assertEqual(rec["spillover_model"], "qwen4")
+        self.assertEqual(rec["spillover_model"], "helium")
         self.assertIn("Clearing 12 bead(s)", res["summary"])
         self.assertEqual(res["warnings"], [])
 
@@ -980,10 +981,11 @@ class TestStatelessFleetQuote(_FleetTestBase):
         codes = {g["code"]: g for g in res["guardrails_triggered"]}
         self.assertIn("basalt_spillover_active", codes)
         self.assertEqual(codes["basalt_spillover_active"]["severity"], "info")
-        # 1 free Basalt slot remains -> 1 of the 2 Pups spills to qwen4 (1 bead * $0.012).
+        # 1 free Basalt slot remains -> 1 of the 2 Pups spills to helium ($0 API cash, Antigravity Plan).
         self.assertEqual(res["worker_split"]["basalt_pups"], 1)
         self.assertEqual(res["worker_split"]["spillover_pups"], 1)
-        self.assertEqual(res["projected_cost_usd"], 0.012)
+        self.assertEqual(res["worker_split"]["spillover_model"], "helium")
+        self.assertEqual(res["projected_cost_usd"], 0.0)
 
     def test_spillover_batch_cost_is_positive_when_batch_exceeds_slots(self):
         sessions = [
@@ -995,13 +997,13 @@ class TestStatelessFleetQuote(_FleetTestBase):
             _session("pup-b3", "pup", provider_id="local-basalt",
                      model="qwen4-35b-a3b-nvfp4"),
         ]
-        # Raise active-agent ceiling to 15 here so the initiative batch tests
-        # spillover batch pricing without tripping the 10-agent ceiling.
+        # Raise active-agent ceiling to 15 and pin OpenRouter qwen4 spillover
+        # here so the initiative batch tests OpenRouter spillover USD pricing.
         res = self._quote(
             {"work_size": "initiative"},
             sessions,
             _healthy_guard(),
-            policy={"max_total_active_agents": 15},
+            policy={"max_total_active_agents": 15, "spillover_model": "qwen4"},
         )
         self.assertEqual(res["recommended_action"], "dispatch")
         self.assertGreater(res["projected_cost_usd"], 0)
@@ -1425,7 +1427,7 @@ class TestFleetHttpApiIntegration(_FleetTestBase):
         self.assertEqual(data["guardrails"]["safe_basalt_pup_cap"], 4)
         self.assertEqual(data["guardrails"]["max_unsafe_basalt_pup_cap"], 12)
         self.assertEqual(data["guardrails"]["default_spillover_chain"],
-                         ["qwen4", "deepseek", "glm"])
+                         ["helium", "qwen4", "deepseek", "glm"])
         # A plain read must not create the policy file.
         self.assertFalse(self.policy_path.exists())
 

@@ -540,13 +540,15 @@ type Options struct {
 	ExtraAllowedTools []string
 
 	// Paths overrides (auto-resolved if empty).
-	RepoRoot       string
-	ClaudeHome     string
-	RunsDir        string
-	WolfedenCfg    string
-	FleetPolicyCfg string
-	CCRBinary      string
-	ClaudeBinary   string
+	RepoRoot            string
+	ClaudeHome          string
+	RunsDir             string
+	WolfedenCfg         string
+	FleetPolicyCfg      string
+	AntigravityQuotaCfg string
+	CCRBinary           string
+	ClaudeBinary        string
+	AgyBinary           string
 }
 
 // Meta mirrors <RunId>.meta.json expected by WolfeDen server.py.
@@ -590,6 +592,8 @@ type Meta struct {
 	LocalBasaltActiveAtLaunch *int     `json:"local_basalt_active_at_launch,omitempty"`
 	LocalBasaltCap            *int     `json:"local_basalt_cap,omitempty"`
 	SpilloverChainAttempted   []string `json:"spillover_chain_attempted,omitempty"`
+	SpilloverSkipped          []string `json:"spillover_skipped,omitempty"`
+	SpilloverSkipReason       string   `json:"spillover_skip_reason,omitempty"`
 
 	// Tiered reviewer routing telemetry (wp-4yc.7): records whether a Reviewer
 	// Pup took the routine $0 local-basalt path or deep glm-pro path, and why.
@@ -627,6 +631,34 @@ func ResolveModel(model string) string {
 		return "basalt/Qwen4-35B-A3B-NVFP4"
 	}
 	return model
+}
+
+// IsNativeAgyModel reports whether model targets the native Antigravity CLI
+// (`agy`) directly (Gemini 4 Helium aliases/variants) with zero CCR/OpenRouter
+// dependency.
+func IsNativeAgyModel(model string) bool {
+	return IsHeliumModel(model)
+}
+
+// ResolveAgyCLIModel maps a Gemini 4 Helium alias + effort onto the exact
+// `agy --model` identifier (`gemini-helium-low|medium|high|xhigh`).
+func ResolveAgyCLIModel(model, effort string) string {
+	m := strings.ToLower(strings.TrimSpace(model))
+	for _, suffix := range []string{"-low", "-medium", "-high", "-xhigh"} {
+		if strings.HasPrefix(m, "gemini-helium") && strings.HasSuffix(m, suffix) {
+			return m
+		}
+	}
+	tier := "high"
+	switch strings.ToLower(strings.TrimSpace(effort)) {
+	case "low":
+		tier = "low"
+	case "medium":
+		tier = "medium"
+	case "xhigh", "max":
+		tier = "xhigh"
+	}
+	return "gemini-helium-" + tier
 }
 
 // IsNativeClaudeModel reports whether model names one of the native Claude
@@ -679,7 +711,7 @@ func ModelPlatform(model string) string {
 	case strings.HasPrefix(m, "antigravity-"), strings.HasPrefix(m, "openrouter/google/"):
 		return "antigravity"
 	case strings.Contains(m, "gemini"), strings.Contains(m, "neon"), strings.Contains(m, "carbon"),
-		strings.Contains(m, "argon"), strings.Contains(m, "hydrogen"):
+		strings.Contains(m, "helium"), strings.Contains(m, "argon"), strings.Contains(m, "hydrogen"):
 		return "antigravity"
 	case strings.HasPrefix(m, "codex-"), strings.HasPrefix(m, "openai/"),
 		strings.HasPrefix(m, "openrouter/openai/"), strings.HasPrefix(m, "gpt-"):
@@ -870,7 +902,7 @@ func Run(opts Options) (Result, error) {
 		}
 		opts.Model = "auto"
 	} else if !IsValidModel(opts.Model) {
-		return res, fmt.Errorf("invalid --model %q: expected qwen4|deepseek|glm|glm-pro|claude-opus|claude-sonnet|claude-haiku|local-vllm|local-basalt|antigravity-*|codex-* or OpenRouter/<org>/<model>", opts.Model)
+		return res, fmt.Errorf("invalid --model %q: expected helium|gemini-helium|antigravity-helium|qwen4|deepseek|glm|glm-pro|claude-opus|claude-sonnet|claude-haiku|local-vllm|local-basalt|antigravity-*|codex-* or OpenRouter/<org>/<model>", opts.Model)
 	}
 	if opts.PermissionMode == "" {
 		opts.PermissionMode = "acceptEdits"
@@ -929,11 +961,17 @@ func Run(opts Options) (Result, error) {
 	if opts.FleetPolicyCfg != "" {
 		paths.FleetPolicyCfg = opts.FleetPolicyCfg
 	}
+	if opts.AntigravityQuotaCfg != "" {
+		paths.AntigravityQuotaCfg = opts.AntigravityQuotaCfg
+	}
 	if opts.CCRBinary != "" {
 		paths.CCRCmd = opts.CCRBinary
 	}
 	if opts.ClaudeBinary != "" {
 		paths.ClaudeCmd = opts.ClaudeBinary
+	}
+	if opts.AgyBinary != "" {
+		paths.AgyCmd = opts.AgyBinary
 	}
 
 	if opts.RunID == "" {
@@ -1029,12 +1067,17 @@ func Run(opts Options) (Result, error) {
 		dec.Warnings = append(dec.Warnings, effortWarnings...)
 	}
 	opts.MaxTurns = ResolveRunMaxTurns(opts.MaxTurns, opts.MaxTurnsExplicit, opts.Effort, opts.Role, opts.Model)
+	if IsNativeAgyModel(opts.Model) {
+		dec.ResolvedModel = ResolveAgyCLIModel(opts.Model, opts.Effort)
+	}
 
 	// Role-aware local-basalt concurrency cap (wp-4yc.5): 2 Builders + 2
 	// Reviewers (combined hard cap <= 4). Claim a slot before launch; if full,
 	// optionally wait up to BasaltWaitTimeout, then spill over or fail fast.
 	var basaltLease *BasaltSlotLease
 	var spilloverChain []string
+	var spilloverSkipped []string
+	spilloverSkipReason := ""
 	spilledOver := false
 	spilloverFrom := ""
 	spilloverReason := SpilloverReasonCapReached
@@ -1125,11 +1168,27 @@ func Run(opts Options) (Result, error) {
 				dec.Warnings = append(dec.Warnings, effWarns...)
 				opts.MaxTurns = ResolveRunMaxTurns(opts.MaxTurns, opts.MaxTurnsExplicit, opts.Effort, opts.Role, opts.Model)
 			} else {
-				spilloverChain = capCfg.EffectiveSpilloverChain()
+				rawChain := capCfg.EffectiveSpilloverChain()
+				var gate HeliumSpilloverGateResult
+				spilloverChain, spilloverSkipped, spilloverSkipReason, gate = SelectQuotaAwareSpilloverChain(rawChain, paths, capCfg, lowSpendCfg)
+				if len(spilloverSkipped) > 0 {
+					detail := spilloverSkipReason
+					if spilloverSkipReason == SpilloverSkipReasonQuotaExhausted && gate.QuotaPct != nil {
+						detail = fmt.Sprintf("Antigravity quota %.1f%% >= %.0f%% gate", *gate.QuotaPct, gate.ThresholdPct)
+					} else if spilloverSkipReason == SpilloverSkipReasonAgyUnavailable {
+						detail = "agy CLI unavailable"
+					}
+					dec.Warnings = append(dec.Warnings,
+						fmt.Sprintf("[local-basalt-cap] Skipped %s spillover (%s); falling through to %s.", strings.Join(spilloverSkipped, ","), detail, strings.Join(spilloverChain, " -> ")))
+				}
 				opts.Model = spilloverChain[0]
 			}
 			dec.Model = opts.Model
-			dec.ResolvedModel = ResolveModel(opts.Model)
+			if IsNativeAgyModel(opts.Model) {
+				dec.ResolvedModel = ResolveAgyCLIModel(opts.Model, opts.Effort)
+			} else {
+				dec.ResolvedModel = ResolveModel(opts.Model)
+			}
 			dec.Warnings = append(dec.Warnings,
 				fmt.Sprintf("[local-basalt-cap] %d/%d %s slots in use; spilling over %s -> %s (%s) (fallback chain: %s).", activeAtLaunch, basaltCap, slotKind, spilloverFrom, opts.Model, dec.ResolvedModel, strings.Join(spilloverChain, " -> ")))
 		}
@@ -1176,29 +1235,16 @@ func Run(opts Options) (Result, error) {
 		capVal := basaltCap
 		meta.LocalBasaltCap = &capVal
 		meta.SpilloverChainAttempted = []string{opts.Model}
+		if len(spilloverSkipped) > 0 {
+			meta.SpilloverSkipped = spilloverSkipped
+			meta.SpilloverSkipReason = spilloverSkipReason
+		}
 	}
 	if reviewTier != "" {
 		meta.ReviewTier = reviewTier
 		meta.ReviewRouteReason = reviewRouteReason
 	}
-	// Native Claude runs bypass CCR entirely: stamp the transport and billing
-	// source so WolfeDen's billing card matches what actually ran. Checked
-	// after the guardrails, so a Low-Spend redirect (claude-* -> glm-pro /
-	// qwen4) is never stamped as claude_cli. Direct-Anthropic runs (the claude
-	// CLI pointed straight at ANTHROPIC_BASE_URL, no local CCR) stamp their
-	// own transport; a native Claude alias keeps priority over both.
-	if IsNativeClaudeModel(opts.Model) {
-		meta.Transport = "claude_cli"
-		if strings.TrimSpace(os.Getenv("ANTHROPIC_API_KEY")) != "" {
-			meta.BillingSource = "claude_api"
-			meta.BillingLabel = "Claude API"
-		} else {
-			meta.BillingSource = "plan"
-			meta.BillingLabel = "Claude Plan"
-		}
-	} else if isDirectAnthropicMode(os.Environ()) {
-		meta.Transport = "direct_anthropic"
-	}
+	applyModelTransportMeta(&meta, opts.Model)
 	if dec.LowSpendActive {
 		two := 2
 		meta.BuilderMaxRetries = &two
@@ -1275,21 +1321,32 @@ func Run(opts Options) (Result, error) {
 	exitCode := invokeWorkerCLI(paths, opts, dec.ResolvedModel, promptText, claudeArgs, metaPath, eventsPath, &meta, state)
 
 	// A spilled-over run that dies before its first turn is a failed candidate:
-	// walk the rest of the fleet policy's fallback chain (qwen4 -> deepseek ->
-	// glm by default), re-stamping the meta at every step so WolfeDen follows
-	// the run live. A worker that already produced turns or a result ran for
-	// real, so its output stands; a credential/config failure cannot be fixed
-	// by another model, so the run stops at the first one instead of burning
-	// the rest of the chain.
+	// walk the rest of the fleet policy's fallback chain (helium -> qwen4 ->
+	// deepseek -> glm by default), re-stamping the meta at every step so
+	// WolfeDen follows the run live. A worker that already produced turns or a
+	// result ran for real, so its output stands. An OpenRouter credential/config
+	// failure stops OpenRouter retries, whereas a native `agy` (helium) failure
+	// always falls through to the OpenRouter chain so runs never fail hard.
 	if spilledOver && exitCode != 0 && state.turns == 0 && strings.TrimSpace(state.finalResultText) == "" {
-		if paths.CCRCmd == "" || isOpenRouterConfigOrAuthFailure(state.stderrSnapshot()) {
+		prevWasAgy := IsNativeAgyModel(opts.Model)
+		if !prevWasAgy && (paths.CCRCmd == "" || isOpenRouterConfigOrAuthFailure(state.stderrSnapshot())) {
 			msg := "[local-basalt-cap] OpenRouter spillover failed due to missing OpenRouter API key or CCR configuration; not retrying fallback chain."
 			fmt.Fprintf(os.Stderr, "%s\n", t.Gold.Render(msg))
 			_ = appendStderrEvent(eventsPath, msg)
 		} else {
 			for idx := 1; idx < len(spilloverChain); idx++ {
 				nextModel := spilloverChain[idx]
+				nextIsAgy := IsNativeAgyModel(nextModel)
+				if !nextIsAgy && !IsNativeClaudeModel(nextModel) && paths.CCRCmd == "" {
+					msg := "[local-basalt-cap] OpenRouter spillover failed due to missing OpenRouter API key or CCR configuration; not retrying fallback chain."
+					fmt.Fprintf(os.Stderr, "%s\n", t.Gold.Render(msg))
+					_ = appendStderrEvent(eventsPath, msg)
+					break
+				}
 				nextResolved := ResolveModel(nextModel)
+				if nextIsAgy {
+					nextResolved = ResolveAgyCLIModel(nextModel, opts.Effort)
+				}
 				msg := fmt.Sprintf("[local-basalt-cap] Spillover candidate %s failed before first turn (exit=%d); falling back to %s (%s).", opts.Model, exitCode, nextModel, nextResolved)
 				fmt.Fprintf(os.Stderr, "%s\n", t.Gold.Render(msg))
 				_ = appendStderrEvent(eventsPath, msg)
@@ -1301,12 +1358,20 @@ func Run(opts Options) (Result, error) {
 				meta.ResolvedModel = nextResolved
 				meta.SpilloverTo = nextModel
 				meta.SpilloverChainAttempted = append(meta.SpilloverChainAttempted, nextModel)
+				applyModelTransportMeta(&meta, nextModel)
 				meta.UpdatedAt = isoNow()
 				_ = writeMeta(metaPath, &meta)
 
 				state.resetStderrLines()
+				state.resetAgyTurnState()
 				exitCode = invokeWorkerCLI(paths, opts, dec.ResolvedModel, promptText, claudeArgs, metaPath, eventsPath, &meta, state)
-				if exitCode == 0 || state.turns > 0 || strings.TrimSpace(state.finalResultText) != "" || isOpenRouterConfigOrAuthFailure(state.stderrSnapshot()) {
+				if exitCode == 0 || state.turns > 0 || strings.TrimSpace(state.finalResultText) != "" {
+					break
+				}
+				if !nextIsAgy && isOpenRouterConfigOrAuthFailure(state.stderrSnapshot()) {
+					msg := "[local-basalt-cap] OpenRouter spillover failed due to missing OpenRouter API key or CCR configuration; not retrying fallback chain."
+					fmt.Fprintf(os.Stderr, "%s\n", t.Gold.Render(msg))
+					_ = appendStderrEvent(eventsPath, msg)
 					break
 				}
 			}
@@ -1430,6 +1495,13 @@ type streamState struct {
 	// characters seen in thinking, text and tool_use content blocks.
 	thinkingBlockChars int64
 	estTextToolChars   int64
+
+	// Native Antigravity (`agy --output-format stream-json`) accumulator fields.
+	agyTextBuf   strings.Builder
+	agyLastUsage map[string]interface{}
+	agyToolSeen  map[string]string
+	agyToolDone  map[string]bool
+	agyResultErr bool
 }
 
 // tokenCounts holds the per-message usage maxima WolfeDen also tracks
@@ -1445,10 +1517,101 @@ func newStreamState() *streamState {
 	return &streamState{
 		seenMessageIDs:    map[string]bool{},
 		liveTokens:        map[string]tokenCounts{},
+		agyToolSeen:       map[string]string{},
+		agyToolDone:       map[string]bool{},
 		progressWriter:    os.Stderr,
 		progressInterval:  15 * time.Second,
 		heartbeatInterval: 30 * time.Second,
 	}
+}
+
+func (s *streamState) resetAgyTurnState() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.agyTextBuf.Reset()
+	s.agyLastUsage = nil
+	s.agyToolSeen = map[string]string{}
+	s.agyToolDone = map[string]bool{}
+	s.agyResultErr = false
+}
+
+// applyModelTransportMeta stamps Transport / BillingSource / BillingLabel on
+// meta for native Claude, native Antigravity (`agy_cli`), direct-Anthropic, or
+// OpenRouter/CCR runs. Called both before launch and whenever a spillover
+// fallback changes the active model.
+func applyModelTransportMeta(meta *Meta, model string) {
+	if IsNativeClaudeModel(model) {
+		meta.Transport = "claude_cli"
+		if strings.TrimSpace(os.Getenv("ANTHROPIC_API_KEY")) != "" {
+			meta.BillingSource = "claude_api"
+			meta.BillingLabel = "Claude API"
+		} else {
+			meta.BillingSource = "plan"
+			meta.BillingLabel = "Claude Plan"
+		}
+		return
+	}
+	if IsNativeAgyModel(model) {
+		meta.Transport = "agy_cli"
+		meta.BillingSource = "plan"
+		meta.BillingLabel = "Antigravity Plan"
+		return
+	}
+	if isDirectAnthropicMode(os.Environ()) {
+		meta.Transport = "direct_anthropic"
+		meta.BillingSource = ""
+		meta.BillingLabel = ""
+		return
+	}
+	meta.Transport = ""
+	meta.BillingSource = ""
+	meta.BillingLabel = ""
+}
+
+// buildAgyEnv returns a copy of environ with CLAUDECODE removed so native `agy`
+// CLI runs cleanly without inheriting Claude Code nested-session markers.
+func buildAgyEnv(environ []string) []string {
+	out := make([]string, 0, len(environ))
+	for _, kv := range environ {
+		if i := strings.Index(kv, "="); i > 0 && strings.EqualFold(kv[:i], "CLAUDECODE") {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return out
+}
+
+// agyExecutionMode maps howl --permission-mode onto `agy --mode` values
+// (accept-edits, auto, plan).
+func agyExecutionMode(permMode string) string {
+	switch strings.ToLower(strings.TrimSpace(permMode)) {
+	case "plan":
+		return "plan"
+	case "auto", "dontask":
+		return "auto"
+	default:
+		return "accept-edits"
+	}
+}
+
+// buildAgyCLIArgs builds the non-interactive `agy` stream-json invocation args
+// matching WolfeDen's server.py agy_cli transport. Flags precede `-p <prompt>`
+// so both native executables and Windows `.cmd` test fakes parse flags cleanly.
+func buildAgyCLIArgs(agyModel, permMode, resumeSessionID, promptBody string) []string {
+	mode := agyExecutionMode(permMode)
+	args := []string{
+		"--model", agyModel,
+		"--mode", mode,
+		"--output-format", "stream-json",
+	}
+	if mode != "plan" && !strings.EqualFold(strings.TrimSpace(permMode), "manual") {
+		args = append(args, "--dangerously-skip-permissions")
+	}
+	if sid := strings.TrimSpace(resumeSessionID); sid != "" {
+		args = append(args, "--conversation", sid)
+	}
+	args = append(args, "-p", promptBody)
+	return args
 }
 
 // buildNativeClaudeEnv returns a copy of environ with the CCR-injected proxy
@@ -1560,15 +1723,34 @@ func buildDirectAnthropicEnv(environ []string) []string {
 }
 
 func invokeWorkerCLI(paths config.Paths, opts Options, resolvedModel, promptBody string, cliArgs []string, metaPath, eventsPath string, meta *Meta, state *streamState) int {
+	// Native Antigravity (Gemini 4 Helium) runs the native `agy` CLI directly
+	// with zero CCR or OpenRouter dependency.
+	nativeAgy := IsNativeAgyModel(opts.Model) || IsNativeAgyModel(resolvedModel)
 	// Native Claude aliases run the real `claude` CLI directly: never the CCR
 	// wrapper, and never with CCR's proxy environment inherited.
-	nativeClaude := IsNativeClaudeModel(opts.Model) || IsNativeClaudeModel(resolvedModel)
+	nativeClaude := !nativeAgy && (IsNativeClaudeModel(opts.Model) || IsNativeClaudeModel(resolvedModel))
 	// Direct-Anthropic mode runs the same `claude` CLI against the endpoint in
 	// ANTHROPIC_BASE_URL with no local CCR in the path; a native Claude alias
 	// always wins so plan billing keeps its own transport and env.
-	directAnthropic := !nativeClaude && isDirectAnthropicMode(os.Environ())
+	directAnthropic := !nativeAgy && !nativeClaude && isDirectAnthropicMode(os.Environ())
 	var binPath, cliModel string
-	if nativeClaude {
+	var fullArgs []string
+	if nativeAgy {
+		binPath = paths.AgyCmd
+		if binPath == "" {
+			errMsg := "agy CLI not found on PATH. Install Antigravity CLI (`agy`) before using --model helium|gemini-helium|antigravity-helium."
+			_ = appendStderrEvent(eventsPath, errMsg)
+			state.recordStderrLine(errMsg)
+			fmt.Fprintln(os.Stderr, errMsg)
+			return 2
+		}
+		if IsNativeAgyModel(resolvedModel) && strings.HasPrefix(strings.ToLower(strings.TrimSpace(resolvedModel)), "gemini-helium-") {
+			cliModel = strings.ToLower(strings.TrimSpace(resolvedModel))
+		} else {
+			cliModel = ResolveAgyCLIModel(opts.Model, opts.Effort)
+		}
+		fullArgs = buildAgyCLIArgs(cliModel, opts.PermissionMode, opts.ResumeSessionID, promptBody)
+	} else if nativeClaude {
 		binPath = paths.ClaudeCmd
 		if binPath == "" {
 			errMsg := "claude CLI not found on PATH or in ~/.local/bin. Install Claude Code before using --model claude-opus|claude-sonnet|claude-haiku."
@@ -1581,6 +1763,7 @@ func invokeWorkerCLI(paths config.Paths, opts Options, resolvedModel, promptBody
 		if cliModel == "" {
 			cliModel = NativeClaudeCLIModel(resolvedModel)
 		}
+		fullArgs = append([]string{"--model", cliModel}, cliArgs...)
 	} else if directAnthropic {
 		binPath = paths.ClaudeCmd
 		if binPath == "" {
@@ -1590,6 +1773,7 @@ func invokeWorkerCLI(paths config.Paths, opts Options, resolvedModel, promptBody
 			return 2
 		}
 		cliModel = resolvedModel
+		fullArgs = append([]string{"--model", cliModel}, cliArgs...)
 	} else {
 		binPath = paths.CCRCmd
 		if binPath == "" {
@@ -1600,14 +1784,13 @@ func invokeWorkerCLI(paths config.Paths, opts Options, resolvedModel, promptBody
 			return 2
 		}
 		cliModel = resolvedModel
+		fullArgs = append([]string{"--model", cliModel}, cliArgs...)
 	}
-	fullArgs := append([]string{"--model", cliModel}, cliArgs...)
 	var cmd *exec.Cmd
 	if runtime.GOOS == "windows" {
 		lower := strings.ToLower(binPath)
-		// CCR ships as .cmd; a claude install (native or direct-Anthropic)
-		// may be .cmd or .bat, both of which need cmd.exe to launch.
-		if strings.HasSuffix(lower, ".cmd") || ((nativeClaude || directAnthropic) && strings.HasSuffix(lower, ".bat")) {
+		// CCR ships as .cmd; a claude/agy install or test fake may be .cmd or .bat.
+		if strings.HasSuffix(lower, ".cmd") || ((nativeClaude || directAnthropic || nativeAgy) && strings.HasSuffix(lower, ".bat")) {
 			cmd = exec.Command("cmd.exe", append([]string{"/c", binPath}, fullArgs...)...)
 		} else {
 			cmd = exec.Command(binPath, fullArgs...)
@@ -1615,7 +1798,9 @@ func invokeWorkerCLI(paths config.Paths, opts Options, resolvedModel, promptBody
 	} else {
 		cmd = exec.Command(binPath, fullArgs...)
 	}
-	if nativeClaude {
+	if nativeAgy {
+		cmd.Env = buildAgyEnv(os.Environ())
+	} else if nativeClaude {
 		cmd.Env = buildNativeClaudeEnv(os.Environ())
 	} else if directAnthropic {
 		cmd.Env = buildDirectAnthropicEnv(os.Environ())
@@ -1625,7 +1810,9 @@ func invokeWorkerCLI(paths config.Paths, opts Options, resolvedModel, promptBody
 	procutil.HideWindow(cmd)
 
 	cmd.Dir = opts.Cwd
-	cmd.Stdin = strings.NewReader(promptBody)
+	if !nativeAgy {
+		cmd.Stdin = strings.NewReader(promptBody)
+	}
 
 	stdoutPipe, err := cmd.StdoutPipe()
 	if err != nil {
@@ -1667,7 +1854,364 @@ func invokeWorkerCLI(paths config.Paths, opts Options, resolvedModel, promptBody
 		}
 		return 1
 	}
+	state.mu.Lock()
+	agyErr := nativeAgy && state.agyResultErr
+	state.mu.Unlock()
+	if agyErr {
+		return 1
+	}
 	return 0
+}
+
+func translateAgyUsage(raw map[string]interface{}) map[string]interface{} {
+	if raw == nil {
+		return map[string]interface{}{
+			usageTokens:        int64(0),
+			usageCacheCreation: int64(0),
+			usageCacheRead:     int64(0),
+			usageOutput:        int64(0),
+		}
+	}
+	cacheRead := intFromJSON(raw["cache_read_tokens"])
+	if cacheRead == 0 {
+		cacheRead = intFromJSON(raw["cache_read_input_tokens"])
+	}
+	out := map[string]interface{}{
+		usageTokens:        intFromJSON(raw["input_tokens"]),
+		usageCacheCreation: int64(0),
+		usageCacheRead:     cacheRead,
+		usageOutput:        intFromJSON(raw["output_tokens"]),
+	}
+	if th := intFromJSON(raw["thinking_tokens"]); th > 0 {
+		out["output_tokens_details"] = map[string]interface{}{"thinking_tokens": th}
+	}
+	return out
+}
+
+// handleAgyStreamEvent translates one native `agy --output-format stream-json`
+// event (`init`, `step_update`, `result`, `error`) into WolfeDen's standard
+// events.jsonl + meta.json telemetry. Caller holds state.mu and state.metaMu.
+func handleAgyStreamEvent(ev map[string]interface{}, metaPath, eventsPath string, meta *Meta, state *streamState) {
+	ts := isoNow()
+	kind, _ := ev["event"].(string)
+	convID, _ := ev["conversation_id"].(string)
+	updateConvID := func(cand string) {
+		cand = strings.TrimSpace(cand)
+		if cand == "" {
+			return
+		}
+		convID = cand
+		if meta.SessionID == nil || *meta.SessionID != cand {
+			cp := cand
+			meta.SessionID = &cp
+			meta.UpdatedAt = ts
+			_ = writeMeta(metaPath, meta)
+		}
+	}
+	updateConvID(convID)
+	if convID == "" && meta.SessionID != nil {
+		convID = *meta.SessionID
+	}
+
+	appendObj := func(obj map[string]interface{}) {
+		if b, err := json.Marshal(obj); err == nil {
+			_ = appendLine(eventsPath, string(b))
+		}
+	}
+
+	switch kind {
+	case "init":
+		initObj, _ := ev["init"].(map[string]interface{})
+		effModel := meta.ResolvedModel
+		if initObj != nil {
+			if m, ok := initObj["model"].(string); ok && strings.TrimSpace(m) != "" {
+				effModel = strings.TrimSpace(m)
+				meta.ResolvedModel = effModel
+			}
+			if cid, ok := initObj["conversation_id"].(string); ok {
+				updateConvID(cid)
+			}
+		}
+		meta.Transport = "agy_cli"
+		meta.BillingSource = "plan"
+		meta.BillingLabel = "Antigravity Plan"
+		meta.UpdatedAt = ts
+		_ = writeMeta(metaPath, meta)
+		appendObj(map[string]interface{}{
+			"type":       "system",
+			"subtype":    "init",
+			"timestamp":  ts,
+			"session_id": convID,
+			"model":      effModel,
+			"cwd":        meta.Cwd,
+		})
+
+	case "step_update":
+		su, _ := ev["step_update"].(map[string]interface{})
+		if su == nil {
+			return
+		}
+		if cid, ok := su["conversation_id"].(string); ok {
+			updateConvID(cid)
+		}
+		stType, _ := su["step_type"].(string)
+		stState, _ := su["state"].(string)
+		if delta, ok := su["text_delta"].(string); ok && delta != "" {
+			state.agyTextBuf.WriteString(delta)
+			state.estTextToolChars += int64(len(delta))
+		}
+		if u, ok := su["usage"].(map[string]interface{}); ok {
+			state.agyLastUsage = translateAgyUsage(u)
+			if th := intFromJSON(u["thinking_tokens"]); th > state.thinkingTokens {
+				state.thinkingTokens = th
+			}
+		}
+		if stType == "tool" && (stState == "ACTIVE" || stState == "DONE" || stState == "ERROR") {
+			info, _ := su["tool_info"].(map[string]interface{})
+			stepKey := fmt.Sprintf("%s:%v", convID, su["step_index"])
+			if su["step_index"] == nil {
+				stepKey = fmt.Sprintf("%s:unindexed:%d", convID, len(state.agyToolSeen))
+			}
+			toolID, seen := state.agyToolSeen[stepKey]
+			if !seen {
+				toolID = fmt.Sprintf("agy_tool_%d", len(state.agyToolSeen)+1)
+				state.agyToolSeen[stepKey] = toolID
+				toolName, _ := su["tool_name"].(string)
+				if toolName == "" && info != nil {
+					toolName, _ = info["name"].(string)
+				}
+				if toolName == "" {
+					toolName, _ = su["name"].(string)
+				}
+				if toolName == "" {
+					toolName = "tool"
+				}
+				params, _ := su["args"].(map[string]interface{})
+				if info != nil {
+					if p, ok := info["parameters"].(map[string]interface{}); ok {
+						params = p
+					}
+				}
+				if params == nil {
+					params = map[string]interface{}{}
+				}
+				state.lastTool = toolName
+				state.turns++
+				state.emitProgress()
+				appendObj(map[string]interface{}{
+					"type":       "assistant",
+					"timestamp":  ts,
+					"session_id": convID,
+					"message": map[string]interface{}{
+						"id":    toolID,
+						"model": meta.ResolvedModel,
+						"content": []map[string]interface{}{{
+							"type":  "tool_use",
+							"id":    toolID,
+							"name":  toolName,
+							"input": params,
+						}},
+						"usage": map[string]interface{}{usageTokens: 0, usageOutput: 0},
+					},
+				})
+			}
+			if (stState == "DONE" || stState == "ERROR") && !state.agyToolDone[stepKey] {
+				state.agyToolDone[stepKey] = true
+				outText := ""
+				if stState == "ERROR" {
+					if info != nil {
+						if errObj, ok := info["error"].(map[string]interface{}); ok {
+							if m, ok := errObj["message"].(string); ok && m != "" {
+								outText = m
+							}
+						}
+					}
+					if outText == "" {
+						outText = "Tool failed"
+					}
+				} else if info != nil && info["output"] != nil {
+					if s, ok := info["output"].(string); ok {
+						outText = s
+					} else if b, err := json.Marshal(info["output"]); err == nil {
+						outText = string(b)
+					}
+				}
+				if outText == "" {
+					outText = "(no output)"
+				}
+				appendObj(map[string]interface{}{
+					"type":       "user",
+					"timestamp":  ts,
+					"session_id": convID,
+					"message": map[string]interface{}{
+						"role": "user",
+						"content": []map[string]interface{}{{
+							"type":        "tool_result",
+							"tool_use_id": toolID,
+							"content":     outText,
+							"is_error":    stState == "ERROR",
+						}},
+					},
+				})
+			}
+		} else if stType == "agent_response" && stState == "DONE" {
+			msgTxt := strings.TrimSpace(state.agyTextBuf.String())
+			state.agyTextBuf.Reset()
+			if msgTxt != "" {
+				state.lastAssistantText = msgTxt
+				state.turns++
+				msgID := fmt.Sprintf("agy_msg_%d", state.turns)
+				state.seenMessageIDs[msgID] = true
+				stepUsage := state.agyLastUsage
+				if stepUsage == nil {
+					stepUsage = map[string]interface{}{usageTokens: 0, usageOutput: 0}
+				}
+				appendObj(map[string]interface{}{
+					"type":       "assistant",
+					"timestamp":  ts,
+					"session_id": convID,
+					"message": map[string]interface{}{
+						"id":      msgID,
+						"model":   meta.ResolvedModel,
+						"content": []map[string]interface{}{{"type": "text", "text": msgTxt}},
+						"usage":   stepUsage,
+					},
+				})
+				state.emitProgress()
+				state.flushIncrementalMeta(metaPath, meta, false)
+			}
+		}
+
+	case "result":
+		resObj, _ := ev["result"].(map[string]interface{})
+		if resObj == nil {
+			resObj = map[string]interface{}{}
+		}
+		if cid, ok := resObj["conversation_id"].(string); ok {
+			updateConvID(cid)
+		}
+		rStatus := strings.ToUpper(strings.TrimSpace(fmt.Sprintf("%v", resObj["status"])))
+		if resObj["status"] == nil {
+			rStatus = ""
+		}
+		rText, _ := resObj["response"].(string)
+		rText = strings.TrimSpace(rText)
+		rErr, _ := resObj["error"].(string)
+		rErr = strings.TrimSpace(rErr)
+		if rErr == "" {
+			if topErr, ok := ev["error"].(string); ok {
+				rErr = strings.TrimSpace(topErr)
+			}
+		}
+		isErr := false
+		if rStatus != "" {
+			isErr = rStatus != "SUCCESS"
+		} else if rErr != "" {
+			isErr = true
+		}
+
+		var rUsage map[string]interface{}
+		if rawU, ok := resObj["usage"].(map[string]interface{}); ok {
+			rUsage = translateAgyUsage(rawU)
+		} else if state.agyLastUsage != nil {
+			rUsage = state.agyLastUsage
+		} else {
+			rUsage = translateAgyUsage(nil)
+		}
+
+		if bufTxt := strings.TrimSpace(state.agyTextBuf.String()); bufTxt != "" {
+			state.agyTextBuf.Reset()
+			state.lastAssistantText = bufTxt
+			appendObj(map[string]interface{}{
+				"type":       "assistant",
+				"timestamp":  ts,
+				"session_id": convID,
+				"message": map[string]interface{}{
+					"id":      fmt.Sprintf("agy_msg_final_%d", state.turns+1),
+					"model":   meta.ResolvedModel,
+					"content": []map[string]interface{}{{"type": "text", "text": bufTxt}},
+					"usage":   map[string]interface{}{usageTokens: 0, usageOutput: 0},
+				},
+			})
+		}
+
+		if rText != "" {
+			state.finalResultText = rText
+		}
+		if isErr {
+			state.agyResultErr = true
+			if rErr != "" {
+				_ = appendStderrEvent(eventsPath, rErr)
+				state.lastStderrLines = append(state.lastStderrLines, rErr)
+				if len(state.lastStderrLines) > stderrLineLimit {
+					state.lastStderrLines = state.lastStderrLines[len(state.lastStderrLines)-stderrLineLimit:]
+				}
+			}
+		}
+
+		numTurns := numVal(resObj["num_turns"])
+		if numTurns <= 0 {
+			if state.turns > 0 {
+				numTurns = float64(state.turns)
+			} else if !isErr {
+				numTurns = 1
+			}
+		}
+		if !isErr && state.turns == 0 && rText != "" {
+			state.turns = int(numTurns)
+		}
+		durMs := numVal(resObj["duration_seconds"]) * 1000.0
+		if durMs <= 0 && !state.startTime.IsZero() {
+			durMs = float64(time.Since(state.startTime).Milliseconds())
+		}
+		subtype := "success"
+		if isErr {
+			subtype = "error"
+		}
+		resEv := map[string]interface{}{
+			"type":             "result",
+			"timestamp":        ts,
+			"subtype":          subtype,
+			"is_error":         isErr,
+			"session_id":       convID,
+			"duration_ms":      durMs,
+			"num_turns":        numTurns,
+			"total_cost_usd":   0.0,
+			"usage":            rUsage,
+			"usage_cumulative": true,
+			"result":           rText,
+		}
+		if isErr && rErr != "" {
+			resEv["result"] = rErr
+		}
+		appendObj(resEv)
+
+		state.accumulatedUsage = mergeResultUsage(state.accumulatedUsage, resEv, state.hitMaxTurns)
+		state.accumulatedUsage["output_tokens_estimated"] = false
+		if state.thinkingTokens > 0 && state.accumulatedUsage["estimated_thinking_tokens"] == nil {
+			state.accumulatedUsage["estimated_thinking_tokens"] = state.thinkingTokens
+		}
+		state.usage = state.accumulatedUsage
+		meta.Usage = state.usage
+		meta.UpdatedAt = ts
+		_ = writeMeta(metaPath, meta)
+
+	case "error":
+		errMsg, _ := ev["error"].(string)
+		if errMsg == "" {
+			errMsg, _ = ev["message"].(string)
+		}
+		errMsg = strings.TrimSpace(errMsg)
+		if errMsg == "" {
+			errMsg = "agy error"
+		}
+		state.agyResultErr = true
+		_ = appendStderrEvent(eventsPath, errMsg)
+		state.lastStderrLines = append(state.lastStderrLines, errMsg)
+		if len(state.lastStderrLines) > stderrLineLimit {
+			state.lastStderrLines = state.lastStderrLines[len(state.lastStderrLines)-stderrLineLimit:]
+		}
+	}
 }
 
 func handleStreamLine(line, metaPath, eventsPath string, meta *Meta, state *streamState) {
@@ -1689,6 +2233,11 @@ func handleStreamLine(line, metaPath, eventsPath string, meta *Meta, state *stre
 			// shared meta.json read-modify-write so neither clobbers the other.
 			state.metaMu.Lock()
 			defer state.metaMu.Unlock()
+
+			if agyEv, ok := ev["event"].(string); ok && agyEv != "" {
+				handleAgyStreamEvent(ev, metaPath, eventsPath, meta, state)
+				return
+			}
 
 			_ = appendLine(eventsPath, line)
 			if sid, ok := ev["session_id"].(string); ok && sid != "" {

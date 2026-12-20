@@ -574,10 +574,10 @@ class TestCapConfigPrecedence(BasaltCapIsolationCase):
         self.assertEqual(cfg["max_concurrent"], 4)
         self.assertTrue(cfg["allow_openrouter_spillover"])
         self.assertEqual(cfg["spillover_model"], _bs.DEFAULT_SPILLOVER_MODEL)
-        self.assertEqual(cfg["spillover_model"], "qwen4")
-        self.assertEqual(cfg["spillover_chain"], ["qwen4", "deepseek", "glm"])
+        self.assertEqual(cfg["spillover_model"], "helium")
+        self.assertEqual(cfg["spillover_chain"], ["helium", "qwen4", "deepseek", "glm"])
         self.assertEqual(cfg["source"], "default")
-        self.assertEqual(_bs.effective_spillover_chain(cfg), ["qwen4", "deepseek", "glm"])
+        self.assertEqual(_bs.effective_spillover_chain(cfg), ["helium", "qwen4", "deepseek", "glm"])
 
     def test_user_yaml_then_project_yaml_the_project_file_wins(self):
         repo = self._empty_repo()
@@ -646,7 +646,7 @@ class TestCapConfigPrecedence(BasaltCapIsolationCase):
         self.assertEqual(cfg["source"], "fleet_policy")
         self.assertEqual(cfg["spillover_model"], "glm")
         # The chain is untouched by a policy that only names a model.
-        self.assertEqual(_bs.effective_spillover_chain(cfg), ["glm", "qwen4", "deepseek"])
+        self.assertEqual(_bs.effective_spillover_chain(cfg), ["glm", "helium", "qwen4", "deepseek"])
 
     def test_fleet_policy_read_from_the_default_home_path(self):
         repo = self._empty_repo()
@@ -735,8 +735,8 @@ class TestCapConfigPrecedence(BasaltCapIsolationCase):
         self.assertEqual(cfg["source"], "wolfeden.json")
 
     def test_effective_spillover_chain_puts_the_model_first_and_dedupes(self):
-        self.assertEqual(_bs.effective_spillover_chain(None), ["qwen4", "deepseek", "glm"])
-        self.assertEqual(_bs.effective_spillover_chain({}), ["qwen4", "deepseek", "glm"])
+        self.assertEqual(_bs.effective_spillover_chain(None), ["helium", "qwen4", "deepseek", "glm"])
+        self.assertEqual(_bs.effective_spillover_chain({}), ["helium", "qwen4", "deepseek", "glm"])
         self.assertEqual(
             _bs.effective_spillover_chain({
                 "spillover_model": "deepseek",
@@ -749,7 +749,7 @@ class TestCapConfigPrecedence(BasaltCapIsolationCase):
             _bs.effective_spillover_chain({
                 "spillover_model": "qwen4", "spillover_chain": "not-a-list",
             }),
-            ["qwen4", "deepseek", "glm"],
+            ["qwen4", "helium", "deepseek", "glm"],
         )
 
     def test_spillover_meta_fields_shape_and_defaults(self):

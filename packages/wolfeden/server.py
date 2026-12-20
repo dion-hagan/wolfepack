@@ -220,7 +220,7 @@ EXTRA_RUNS_DIRS = []
 ALLOWED_MODELS = (
     "deepseek", "glm", "glm-pro", "local-vllm", "local-basalt",
     "claude-fable", "claude-opus", "claude-sonnet",
-    "antigravity-pro", "antigravity-carbon", "antigravity-flash", "antigravity-flash-lite",
+    "antigravity-pro", "antigravity-carbon", "antigravity-helium", "antigravity-flash", "antigravity-flash-lite",
     "codex-astra", "codex-gpt", "codex-mini",
 )
 
@@ -244,6 +244,7 @@ DEFAULT_MODEL_ALIASES = {
     "claude-sonnet": "Sonnet",
     "antigravity-pro": "Fable",
     "antigravity-carbon": "Opus",
+    "antigravity-helium": "Sonnet",
     "antigravity-flash": "Sonnet",
     "antigravity-flash-lite": "Haiku",
     "codex-astra": "Fable",
@@ -320,6 +321,7 @@ _HARNESS_MODEL_MAP = {
     "claude-sonnet": "Anthropic/claude-sonnet",
     "antigravity-pro": "OpenRouter/google/gemini-4-neon",
     "antigravity-carbon": "OpenRouter/google/gemini-4-carbon",
+    "antigravity-helium": "gemini-helium-high",
     "antigravity-flash": "OpenRouter/google/gemini-4-argon",
     "antigravity-flash-lite": "OpenRouter/google/gemini-4-hydrogen",
     "codex-astra": "OpenRouter/openai/gpt-6.2-astra",
@@ -5107,6 +5109,9 @@ def _post_council_completion_summary(council_obj):
 _MODEL_RATES = [
     ("gemini-4-neon", (3.0, 0.15, 3.0, 15.0), "Antigravity / OR", False, False),
     ("gemini-4-carbon", (2.0, 0.10, 2.0, 10.0), "Antigravity / OR", False, False),
+    ("gemini-helium", (0.0, 0.0, 0.0, 0.0), "Antigravity", False, False),
+    ("antigravity-helium", (0.0, 0.0, 0.0, 0.0), "Antigravity", False, False),
+    ("helium", (0.0, 0.0, 0.0, 0.0), "Antigravity", False, False),
     ("gemini-4-argon", (2.0, 0.10, 2.0, 10.0), "Antigravity / OR", False, False),
     ("gemini-4-hydrogen", (1.5, 0.075, 1.5, 7.5), "Antigravity / OR", False, False),
     ("gemini-2.5-pro", (1.25, 0.31, 1.25, 10.0), "Antigravity / OR", False, False),
@@ -5728,6 +5733,8 @@ def _models_match(requested_or_resolved, actual_model, requested_alias=""):
         return True
     if alias == "antigravity-carbon" and "gemini-4-carbon" in act:
         return True
+    if alias in ("antigravity-helium", "helium", "gemini-helium") and "gemini-helium" in act:
+        return True
     if alias in ("antigravity-flash", "antigravity-flash-lite") and ("gemini-4-hydrogen" in act or "gemini-4-argon" in act):
         return True
     if alias == "local-basalt" and ("qwen4-35b-a3b" in act or "basalt" in act):
@@ -5821,8 +5828,8 @@ def _session_billing_info(entry, meta_dict=None):
         return ("claude_api", "Claude API") if uses_claude_credits else ("plan", "Claude Plan")
     if explicit_src == "openrouter_api":
         return "openrouter_api", "OpenRouter API"
-    if explicit_src == "plan":
-        if "antigravity" in model.lower() or "gemini" in eff_low:
+    if explicit_src in ("plan", "antigravity"):
+        if "antigravity" in model.lower() or "gemini" in eff_low or "helium" in eff_low or explicit_src == "antigravity":
             return "plan", "Antigravity Plan"
         if "codex" in model.lower() or "gpt-" in eff_low:
             return "plan", "Codex Plan"

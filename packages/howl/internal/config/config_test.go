@@ -251,17 +251,20 @@ func TestReadLocalBasaltCapConfigDefaults(t *testing.T) {
 	if !cfg.AllowOpenRouterSpillover {
 		t.Error("AllowOpenRouterSpillover = false, want true by default")
 	}
-	if cfg.SpilloverModel != "qwen4" {
-		t.Errorf("SpilloverModel = %q, want qwen4", cfg.SpilloverModel)
+	if cfg.SpilloverModel != "helium" {
+		t.Errorf("SpilloverModel = %q, want helium", cfg.SpilloverModel)
 	}
-	if !reflect.DeepEqual(cfg.SpilloverChain, DefaultCloudFallbackChain) {
-		t.Errorf("SpilloverChain = %v, want %v", cfg.SpilloverChain, DefaultCloudFallbackChain)
+	if !reflect.DeepEqual(cfg.SpilloverChain, DefaultSpilloverChain) {
+		t.Errorf("SpilloverChain = %v, want %v", cfg.SpilloverChain, DefaultSpilloverChain)
+	}
+	if cfg.AntigravitySpilloverMaxPct != DefaultAntigravitySpilloverMaxPct {
+		t.Errorf("AntigravitySpilloverMaxPct = %v, want %v", cfg.AntigravitySpilloverMaxPct, DefaultAntigravitySpilloverMaxPct)
 	}
 	if cfg.Source != "default" {
 		t.Errorf("Source = %q, want default", cfg.Source)
 	}
-	if got := cfg.EffectiveSpilloverChain(); !reflect.DeepEqual(got, []string{"qwen4", "deepseek", "glm"}) {
-		t.Errorf("EffectiveSpilloverChain() = %v, want [qwen4 deepseek glm]", got)
+	if got := cfg.EffectiveSpilloverChain(); !reflect.DeepEqual(got, []string{"helium", "qwen4", "deepseek", "glm"}) {
+		t.Errorf("EffectiveSpilloverChain() = %v, want [helium qwen4 deepseek glm]", got)
 	}
 }
 
@@ -507,15 +510,15 @@ func TestReadLocalBasaltCapConfigInvalidAndClampedValues(t *testing.T) {
 func TestEffectiveSpilloverChain(t *testing.T) {
 	t.Run("a zero config still yields the default chain", func(t *testing.T) {
 		var cfg LocalBasaltCapConfig
-		if got := cfg.EffectiveSpilloverChain(); !reflect.DeepEqual(got, []string{"qwen4", "deepseek", "glm"}) {
-			t.Errorf("chain = %v, want [qwen4 deepseek glm]", got)
+		if got := cfg.EffectiveSpilloverChain(); !reflect.DeepEqual(got, []string{"helium", "qwen4", "deepseek", "glm"}) {
+			t.Errorf("chain = %v, want [helium qwen4 deepseek glm]", got)
 		}
 	})
 
 	t.Run("the preferred model leads and duplicates drop", func(t *testing.T) {
 		cfg := LocalBasaltCapConfig{SpilloverModel: "glm"}
-		if got := cfg.EffectiveSpilloverChain(); !reflect.DeepEqual(got, []string{"glm", "qwen4", "deepseek"}) {
-			t.Errorf("chain = %v, want [glm qwen4 deepseek]", got)
+		if got := cfg.EffectiveSpilloverChain(); !reflect.DeepEqual(got, []string{"glm", "helium", "qwen4", "deepseek"}) {
+			t.Errorf("chain = %v, want [glm helium qwen4 deepseek]", got)
 		}
 	})
 
@@ -526,10 +529,10 @@ func TestEffectiveSpilloverChain(t *testing.T) {
 		}
 	})
 
-	t.Run("an empty preferred model falls back to qwen4 ahead of the chain", func(t *testing.T) {
+	t.Run("an empty preferred model falls back to helium ahead of the chain", func(t *testing.T) {
 		cfg := LocalBasaltCapConfig{SpilloverChain: []string{"glm"}}
-		if got := cfg.EffectiveSpilloverChain(); !reflect.DeepEqual(got, []string{"qwen4", "glm"}) {
-			t.Errorf("chain = %v, want [qwen4 glm]", got)
+		if got := cfg.EffectiveSpilloverChain(); !reflect.DeepEqual(got, []string{"helium", "glm"}) {
+			t.Errorf("chain = %v, want [helium glm]", got)
 		}
 	})
 
@@ -538,6 +541,23 @@ func TestEffectiveSpilloverChain(t *testing.T) {
 		_ = cfg.EffectiveSpilloverChain()
 		if cfg.SpilloverModel != "glm" || !reflect.DeepEqual(cfg.SpilloverChain, []string{"qwen4"}) {
 			t.Errorf("config mutated by EffectiveSpilloverChain: %+v", cfg)
+		}
+	})
+
+	t.Run("env overrides spillover model, chain, and antigravity quota ceiling", func(t *testing.T) {
+		paths := basaltTestPaths(t)
+		t.Setenv("WOLFE_LOCAL_BASALT_SPILLOVER_MODEL", "deepseek")
+		t.Setenv("WOLFE_LOCAL_BASALT_SPILLOVER_CHAIN", "deepseek,glm")
+		t.Setenv("ANTIGRAVITY_SPILLOVER_MAX_PCT", "82.5")
+		cfg := ReadLocalBasaltCapConfig(paths)
+		if cfg.SpilloverModel != "deepseek" {
+			t.Errorf("SpilloverModel = %q, want deepseek", cfg.SpilloverModel)
+		}
+		if !reflect.DeepEqual(cfg.EffectiveSpilloverChain(), []string{"deepseek", "glm"}) {
+			t.Errorf("EffectiveSpilloverChain() = %v, want [deepseek glm]", cfg.EffectiveSpilloverChain())
+		}
+		if cfg.AntigravitySpilloverMaxPct != 82.5 {
+			t.Errorf("AntigravitySpilloverMaxPct = %v, want 82.5", cfg.AntigravitySpilloverMaxPct)
 		}
 	})
 }

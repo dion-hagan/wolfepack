@@ -15521,6 +15521,7 @@ body.light .pulse-popover {
                   <option value="claude-sonnet">Claude Sonnet 5.5</option>
                   <option value="antigravity-pro">Gemini 4 Neon (Antigravity Pro)</option>
                   <option value="OpenRouter/google/gemini-4-carbon">Gemini 4 Carbon</option>
+                  <option value="antigravity-helium">Gemini 4 Helium (Sonnet tier · Plan)</option>
                   <option value="antigravity-flash">Gemini 4 Argon</option>
                   <option value="codex-gpt">GPT-6.2 Sol (Codex)</option>
                   <option value="OpenRouter/openai/gpt-6.1-terra">GPT-6.1 Terra</option>
@@ -15537,6 +15538,7 @@ body.light .pulse-popover {
                   <option value="deepseek">DeepSeek V4.1 Flash</option>
                   <option value="glm">GLM-5.3 Flash</option>
                   <option value="glm-pro">GLM-5.4 Pro</option>
+                  <option value="antigravity-helium">Gemini 4 Helium (Sonnet tier · Plan)</option>
                   <option value="antigravity-flash">Gemini 4 Argon</option>
                   <option value="antigravity-flash-lite">Gemini 4 Hydrogen</option>
                   <option value="codex-mini">GPT-6 Luna</option>
@@ -15553,6 +15555,7 @@ body.light .pulse-popover {
                   <option value="claude-sonnet">Claude Sonnet 5.5</option>
                   <option value="antigravity-pro">Gemini 4 Neon</option>
                   <option value="OpenRouter/google/gemini-4-carbon">Gemini 4 Carbon</option>
+                  <option value="antigravity-helium">Gemini 4 Helium (Plan)</option>
                   <option value="codex-gpt">GPT-6.2 Sol</option>
                   <option value="OpenRouter/deepseek/deepseek-v4-pro">DeepSeek V4 Pro</option>
                 </select>
@@ -15683,6 +15686,11 @@ body.light .pulse-popover {
                 <td class="mono">antigravity-pro</td>
                 <td class="mono" style="color:#95baf7">OpenRouter/google/gemini-4-neon</td>
                 <td><select class="alias-select" data-alias-key="antigravity-pro"><option value="Fable">Fable</option><option value="Opus">Opus</option><option value="Sonnet">Sonnet</option><option value="Haiku">Haiku</option></select></td>
+              </tr>
+              <tr>
+                <td class="mono">antigravity-helium</td>
+                <td class="mono" style="color:#95baf7">gemini-helium-high (agy CLI · Plan)</td>
+                <td><select class="alias-select" data-alias-key="antigravity-helium"><option value="Fable">Fable</option><option value="Opus">Opus</option><option value="Sonnet">Sonnet</option><option value="Haiku">Haiku</option></select></td>
               </tr>
               <tr>
                 <td class="mono">antigravity-flash</td>
@@ -16317,6 +16325,7 @@ body.light .pulse-popover {
                   <option value="local-vllm">local-vllm ($0 GPU)</option>
                   <option value="local-basalt">local-basalt ($0 Basalt)</option>
                   <option value="claude-sonnet">claude-sonnet</option>
+                  <option value="antigravity-helium">antigravity-helium (Gemini 4 Helium · Plan)</option>
                   <option value="antigravity-flash">antigravity-flash</option>
                 </select>
               </label>
@@ -16555,6 +16564,7 @@ body.light .pulse-popover {
           <option value="claude-opus">Claude Opus (Alpha)</option>
           <option value="claude-sonnet">Claude Sonnet</option>
           <option value="antigravity-pro">Neon / Antigravity Pro</option>
+          <option value="antigravity-helium">Gemini 4 Helium (antigravity-helium · Plan)</option>
           <option value="antigravity-flash">Antigravity Flash</option>
           <option value="codex-gpt">Codex GPT</option>
           <option value="codex-mini">Codex Mini</option>
@@ -16646,6 +16656,7 @@ body.light .pulse-popover {
           <option value="claude-sonnet">claude-sonnet (Sonnet 5.5)</option>
           <option value="antigravity-pro">antigravity-pro (Gemini 4 Neon · Orchestrator)</option>
           <option value="antigravity-carbon">antigravity-carbon (Gemini 4 Carbon)</option>
+          <option value="antigravity-helium">antigravity-helium (Gemini 4 Helium · Sonnet tier)</option>
           <option value="antigravity-flash">antigravity-flash (Gemini 4 Argon)</option>
           <option value="antigravity-flash-lite">antigravity-flash-lite (Gemini 4 Hydrogen)</option>
           <option value="codex-astra">codex-astra (GPT-6.2 Astra · Orchestrator)</option>
@@ -17351,10 +17362,11 @@ body.light .pulse-popover {
           <div class="fleet-control">
             <div class="fleet-toggle-row">
               <input type="checkbox" id="fleetSimSpilloverToggle" checked>
-              <label for="fleetSimSpilloverToggle">Spill Pup #5+ to OpenRouter</label>
+              <label for="fleetSimSpilloverToggle">Spill Pup #5+ (Helium -&gt; OpenRouter)</label>
             </div>
             <select id="fleetSimSpilloverModel">
-              <option value="qwen4" selected>qwen4</option>
+              <option value="helium" selected>helium (Gemini 4 Helium · $0 Plan)</option>
+              <option value="qwen4">qwen4</option>
               <option value="deepseek">deepseek</option>
               <option value="glm">glm</option>
               <option value="glm-pro">glm-pro</option>
@@ -17656,6 +17668,7 @@ body.light .pulse-popover {
       "local-vllm": "Haiku",
       "local-basalt": "Haiku",
       "antigravity-pro": "Opus",
+      "antigravity-helium": "Sonnet",
       "antigravity-flash": "Sonnet",
       "antigravity-flash-lite": "Haiku",
       "codex-gpt": "Opus",
@@ -18266,6 +18279,7 @@ body.light .pulse-popover {
     "claude-sonnet": "Sonnet",
     "antigravity-pro": "Fable",
     "antigravity-carbon": "Opus",
+    "antigravity-helium": "Sonnet",
     "antigravity-flash": "Sonnet",
     "antigravity-flash-lite": "Haiku",
     "codex-astra": "Fable",
@@ -18281,6 +18295,7 @@ body.light .pulse-popover {
     { key: "claude-sonnet", actual: "claude-sonnet-5.5", full: "Anthropic/claude-sonnet" },
     { key: "antigravity-pro", actual: "gemini-4-neon (Orchestrator)", full: "OpenRouter/google/gemini-4-neon" },
     { key: "antigravity-carbon", actual: "gemini-4-carbon", full: "OpenRouter/google/gemini-4-carbon" },
+    { key: "antigravity-helium", actual: "gemini-helium-high (agy CLI)", full: "gemini-helium-high" },
     { key: "antigravity-flash", actual: "gemini-4-argon", full: "OpenRouter/google/gemini-4-argon" },
     { key: "antigravity-flash-lite", actual: "gemini-4-hydrogen", full: "OpenRouter/google/gemini-4-hydrogen" },
     { key: "codex-astra", actual: "gpt-6.2-astra (Orchestrator)", full: "OpenRouter/openai/gpt-6.2-astra" },
@@ -18363,6 +18378,7 @@ body.light .pulse-popover {
 
   function packrunAliasKeyFor(modelOrSession) {
     const m = String(rawModelOf(modelOrSession)).toLowerCase();
+    if (m.includes("antigravity-helium") || m.includes("gemini-helium") || m === "helium") return "antigravity-helium";
     if (m.includes("antigravity-flash-lite") || m.includes("flash-lite") || m.includes("hydrogen")) return "antigravity-flash-lite";
     if (m.includes("antigravity-flash") || m.includes("argon") || (m.includes("gemini") && m.includes("flash"))) return "antigravity-flash";
     if (m.includes("antigravity-pro") || m.includes("neon") || m.includes("carbon") || m.includes("gemini")) return "antigravity-pro";
@@ -47310,7 +47326,7 @@ body.light .pulse-popover {
   // Pure, DOM-free helpers (no document/window/state/cockpit access) so they can
   // be sliced out and unit-tested with only `esc()` in scope.
   const FLEET_SAFE_BASALT_CAP = 4;
-  const FLEET_DEFAULT_SPILLOVER_MODEL = "qwen4";
+  const FLEET_DEFAULT_SPILLOVER_MODEL = "helium";
   const FLEET_ALLOWED_WORK_SIZES = ["quick_fix", "task", "feature", "epic", "initiative"];
 
   // Every /api/fleet/* call goes through fleetFetchJson with this default bound,
@@ -47478,8 +47494,12 @@ body.light .pulse-popover {
       badgeText = "KV Thrash Risk: Basalt cap " + cap + " > safe " + FLEET_SAFE_BASALT_CAP
         + (spilloverPups > 0 ? (" · +" + spilloverPups + " on " + model) : "");
     } else if (spilloverPups > 0) {
-      badgeTone = "amber";
-      badgeText = "Pup #" + (basaltPups + 1) + "+ -> OpenRouter " + model + " (+" + spilloverPups + " spillover)";
+      const mLow = model.toLowerCase();
+      const isHelium = mLow === "helium" || mLow === "antigravity-helium" || mLow.indexOf("gemini-helium") === 0;
+      badgeTone = isHelium ? "green" : "amber";
+      badgeText = isHelium
+        ? ("Pup #" + (basaltPups + 1) + "+ -> Antigravity Plan " + model + " ($0 · +" + spilloverPups + " spillover)")
+        : ("Pup #" + (basaltPups + 1) + "+ -> OpenRouter " + model + " (+" + spilloverPups + " spillover)");
     } else if (queuedPups > 0) {
       badgeTone = "amber";
       badgeText = "Spillover off: " + queuedPups + " Pup(s) queued past " + basaltPups + " Basalt slots";

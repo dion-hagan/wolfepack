@@ -26,6 +26,13 @@ var BuiltinRouteKeys = map[string]string{
 	"claude-opus":            "Anthropic/claude-opus",
 	"claude-sonnet":          "Anthropic/claude-sonnet",
 	"claude-haiku":           "Anthropic/claude-haiku",
+	"helium":                 "gemini-helium-high",
+	"gemini-helium":          "gemini-helium-high",
+	"gemini-helium-low":      "gemini-helium-low",
+	"gemini-helium-medium":   "gemini-helium-medium",
+	"gemini-helium-high":     "gemini-helium-high",
+	"gemini-helium-xhigh":    "gemini-helium-xhigh",
+	"antigravity-helium":     "gemini-helium-high",
 	"antigravity-pro":        "OpenRouter/google/gemini-4-neon",
 	"antigravity-carbon":     "OpenRouter/google/gemini-4-carbon",
 	"antigravity-flash":      "OpenRouter/google/gemini-4-argon",
@@ -45,9 +52,22 @@ var NativeClaudeCLIModels = map[string]string{
 	"claude-haiku":  "haiku",
 }
 
-// DefaultCloudFallbackChain is the escalation order for cloud Pup builders:
-// qwen4 (OpenRouter Qwen4-35B-A3B) first, then deepseek, then glm.
+// DefaultCloudFallbackChain is the escalation order for OpenRouter cloud Pup
+// builders: qwen4 (OpenRouter Qwen4-35B-A3B) first, then deepseek, then glm.
 var DefaultCloudFallbackChain = []string{"qwen4", "deepseek", "glm"}
+
+// DefaultSpilloverModel is the default target when a local-basalt slot is full:
+// Gemini 4 Helium ($0 Antigravity Plan credits) ahead of OpenRouter.
+const DefaultSpilloverModel = "helium"
+
+// DefaultSpilloverChain is the default spillover order for local-basalt runs:
+// helium ($0 Antigravity Plan while quota < threshold) -> qwen4 -> deepseek -> glm.
+var DefaultSpilloverChain = []string{"helium", "qwen4", "deepseek", "glm"}
+
+// DefaultAntigravitySpilloverMaxPct is the default Antigravity 5h/7d quota
+// utilization threshold (%) at or above which helium spillover is skipped in
+// favor of OpenRouter (qwen4 -> deepseek -> glm).
+const DefaultAntigravitySpilloverMaxPct = 95.0
 
 // DefaultLocalBasaltMaxConcurrent is how many local-basalt Pups may run at once
 // before `howl run` queues or spills new runs over to OpenRouter. Four fits the
@@ -76,29 +96,30 @@ const MaxLocalBasaltConcurrent = 12
 // builders queue first, whether a run that exceeds the cap spills over to
 // OpenRouter, and which models it falls back through when it does.
 type LocalBasaltCapConfig struct {
-	MaxConcurrent            int
-	MaxBuilders              int
-	MaxReviewers             int
-	AllowOpenRouterSpillover bool
-	BuilderSpilloverPolicy   string // "queue" (default) or "spillover"
-	WaitSeconds              int    // optional queue wait timeout before spill/fail (default 0)
-	SpilloverModel           string
-	SpilloverChain           []string
-	Source                   string // "default", "config_yaml", "wolfeden_json", "fleet_policy", "env"
+	MaxConcurrent              int
+	MaxBuilders                int
+	MaxReviewers               int
+	AllowOpenRouterSpillover   bool
+	BuilderSpilloverPolicy     string // "queue" (default) or "spillover"
+	WaitSeconds                int    // optional queue wait timeout before spill/fail (default 0)
+	SpilloverModel             string
+	SpilloverChain             []string
+	AntigravitySpilloverMaxPct float64 // quota ceiling (%) for helium spillover (default 95)
+	Source                     string  // "default", "config_yaml", "wolfeden_json", "fleet_policy", "env"
 }
 
 // EffectiveSpilloverChain returns the ordered, deduplicated model list a
 // spilled-over run walks. The preferred SpilloverModel leads (defaulting to
-// "qwen4"), followed by SpilloverChain (defaulting to DefaultCloudFallbackChain),
-// with blanks dropped and the order preserved.
+// DefaultSpilloverModel "helium"), followed by SpilloverChain (defaulting to
+// DefaultSpilloverChain), with blanks dropped and the order preserved.
 func (c LocalBasaltCapConfig) EffectiveSpilloverChain() []string {
 	primary := strings.TrimSpace(c.SpilloverModel)
 	if primary == "" {
-		primary = "qwen4"
+		primary = DefaultSpilloverModel
 	}
 	rest := c.SpilloverChain
 	if len(rest) == 0 {
-		rest = DefaultCloudFallbackChain
+		rest = DefaultSpilloverChain
 	}
 	seen := map[string]bool{}
 	var chain []string
@@ -179,14 +200,15 @@ func firstPositiveInt(raw map[string]interface{}, keys ...string) (int, bool) {
 // cap, so a malformed config never silently disables the guardrail.
 func ReadLocalBasaltCapConfig(paths Paths) LocalBasaltCapConfig {
 	cfg := LocalBasaltCapConfig{
-		MaxConcurrent:            DefaultLocalBasaltMaxConcurrent,
-		MaxBuilders:              DefaultLocalBasaltMaxBuilders,
-		MaxReviewers:             DefaultLocalBasaltMaxReviewers,
-		AllowOpenRouterSpillover: true,
-		BuilderSpilloverPolicy:   "queue",
-		SpilloverModel:           "qwen4",
-		SpilloverChain:           append([]string{}, DefaultCloudFallbackChain...),
-		Source:                   "default",
+		MaxConcurrent:              DefaultLocalBasaltMaxConcurrent,
+		MaxBuilders:                DefaultLocalBasaltMaxBuilders,
+		MaxReviewers:               DefaultLocalBasaltMaxReviewers,
+		AllowOpenRouterSpillover:   true,
+		BuilderSpilloverPolicy:     "queue",
+		SpilloverModel:             DefaultSpilloverModel,
+		SpilloverChain:             append([]string{}, DefaultSpilloverChain...),
+		AntigravitySpilloverMaxPct: DefaultAntigravitySpilloverMaxPct,
+		Source:                     "default",
 	}
 
 	// 1. wolfepack.config.yaml: ~/.claude first, then the repo checkout so the
@@ -278,6 +300,9 @@ func ReadLocalBasaltCapConfig(paths Paths) LocalBasaltCapConfig {
 				cfg.SpilloverChain = chain
 			}
 		}
+		if pct, ok := raw["antigravity_spillover_max_pct"].(float64); ok && pct >= 1 && pct <= 100 {
+			cfg.AntigravitySpilloverMaxPct = pct
+		}
 	}
 
 	// 4. Environment variables (highest priority).
@@ -316,6 +341,25 @@ func ReadLocalBasaltCapConfig(paths Paths) LocalBasaltCapConfig {
 				n = 3600
 			}
 			cfg.WaitSeconds = n
+		}
+	}
+	if v := strings.TrimSpace(os.Getenv("WOLFE_LOCAL_BASALT_SPILLOVER_MODEL")); v != "" {
+		cfg.SpilloverModel = v
+	}
+	if v := strings.TrimSpace(os.Getenv("WOLFE_LOCAL_BASALT_SPILLOVER_CHAIN")); v != "" {
+		var chain []string
+		for _, part := range strings.Split(v, ",") {
+			if s := strings.TrimSpace(part); s != "" {
+				chain = append(chain, s)
+			}
+		}
+		if len(chain) > 0 {
+			cfg.SpilloverChain = chain
+		}
+	}
+	if v := strings.TrimSpace(os.Getenv("ANTIGRAVITY_SPILLOVER_MAX_PCT")); v != "" {
+		if pct, err := strconv.ParseFloat(v, 64); err == nil && pct >= 1 && pct <= 100 {
+			cfg.AntigravitySpilloverMaxPct = pct
 		}
 	}
 
@@ -370,16 +414,18 @@ type WolfeDenConfig struct {
 
 // Paths resolves all relevant WolfePack / Claude / CCR paths on the current OS.
 type Paths struct {
-	HomeDir        string
-	ClaudeHome     string
-	RepoRoot       string
-	RunsDir        string
-	WolfedenCfg    string
-	ProfilesCfg    string
-	FleetPolicyCfg string
-	HowlInstallBin string
-	CCRCmd         string
-	ClaudeCmd      string
+	HomeDir             string
+	ClaudeHome          string
+	RepoRoot            string
+	RunsDir             string
+	WolfedenCfg         string
+	ProfilesCfg         string
+	FleetPolicyCfg      string
+	AntigravityQuotaCfg string
+	HowlInstallBin      string
+	CCRCmd              string
+	ClaudeCmd           string
+	AgyCmd              string
 }
 
 // ResolvePaths locates directories cleanly across Windows, macOS, and Linux.
@@ -413,6 +459,11 @@ func ResolvePaths(repoOverride, claudeHomeOverride string) (Paths, error) {
 		fleetPolicyCfg = filepath.Join(claudeHome, "wolfeden-fleet-policy.json")
 	}
 
+	antigravityQuotaCfg := strings.TrimSpace(os.Getenv("WOLFEPACK_ANTIGRAVITY_QUOTA_FILE"))
+	if antigravityQuotaCfg == "" {
+		antigravityQuotaCfg = filepath.Join(claudeHome, "wolfeden-antigravity-quota.json")
+	}
+
 	binName := "howl"
 	installDir := filepath.Join(home, ".local", "bin")
 	if runtime.GOOS == "windows" {
@@ -425,16 +476,18 @@ func ResolvePaths(repoOverride, claudeHomeOverride string) (Paths, error) {
 	}
 
 	return Paths{
-		HomeDir:        home,
-		ClaudeHome:     claudeHome,
-		RepoRoot:       repoRoot,
-		RunsDir:        runsDir,
-		WolfedenCfg:    filepath.Join(claudeHome, "wolfeden.json"),
-		ProfilesCfg:    filepath.Join(claudeHome, "wolfeden-profiles.json"),
-		FleetPolicyCfg: fleetPolicyCfg,
-		HowlInstallBin: filepath.Join(installDir, binName),
-		CCRCmd:         FindCCRBinary(),
-		ClaudeCmd:      FindClaudeBinary(),
+		HomeDir:             home,
+		ClaudeHome:          claudeHome,
+		RepoRoot:            repoRoot,
+		RunsDir:             runsDir,
+		WolfedenCfg:         filepath.Join(claudeHome, "wolfeden.json"),
+		ProfilesCfg:         filepath.Join(claudeHome, "wolfeden-profiles.json"),
+		FleetPolicyCfg:      fleetPolicyCfg,
+		AntigravityQuotaCfg: antigravityQuotaCfg,
+		HowlInstallBin:      filepath.Join(installDir, binName),
+		CCRCmd:              FindCCRBinary(),
+		ClaudeCmd:           FindClaudeBinary(),
+		AgyCmd:              FindAgyBinary(),
 	}, nil
 }
 
@@ -594,6 +647,52 @@ func FindClaudeBinary() string {
 		candidates = append(candidates, filepath.Join(home, ".local", "bin", "claude.exe"))
 	}
 	candidates = append(candidates, filepath.Join(home, ".local", "bin", "claude"))
+	for _, cand := range candidates {
+		if info, err := os.Stat(cand); err == nil && !info.IsDir() {
+			return cand
+		}
+	}
+	return ""
+}
+
+// FindAgyBinary locates the native Antigravity CLI (`agy`) across Windows,
+// macOS, and Linux: WOLFE_AGY_DISABLE=1 disables discovery (for hermetic tests),
+// WOLFE_AGY_BIN overrides explicitly, otherwise PATH then standard install dirs.
+func FindAgyBinary() string {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("WOLFE_AGY_DISABLE"))) {
+	case "1", "true", "yes":
+		return ""
+	}
+	if explicit := strings.TrimSpace(os.Getenv("WOLFE_AGY_BIN")); explicit != "" {
+		if info, err := os.Stat(explicit); err == nil && !info.IsDir() {
+			return explicit
+		}
+		return ""
+	}
+	if p := LookPathSimple("agy"); p != "" {
+		return p
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		home = ""
+	}
+	var candidates []string
+	if runtime.GOOS == "windows" {
+		localApp := strings.TrimSpace(os.Getenv("LOCALAPPDATA"))
+		if localApp == "" && home != "" {
+			localApp = filepath.Join(home, "AppData", "Local")
+		}
+		if localApp != "" {
+			candidates = append(candidates,
+				filepath.Join(localApp, "agy", "bin", "agy.exe"),
+				filepath.Join(localApp, "agy", "bin", "agy.cmd"),
+			)
+		}
+	}
+	if home != "" {
+		candidates = append(candidates, filepath.Join(home, ".local", "bin", "agy"))
+	}
+	candidates = append(candidates, "/usr/local/bin/agy")
 	for _, cand := range candidates {
 		if info, err := os.Stat(cand); err == nil && !info.IsDir() {
 			return cand

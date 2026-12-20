@@ -92,8 +92,10 @@ SAFE_BASALT_REVIEWERS_CAP = 2
 DEFAULT_MAX_TOTAL_ACTIVE_AGENTS = 10
 MAX_UNSAFE_BASALT_PUP_CAP = 12
 
-DEFAULT_SPILLOVER_CHAIN = ("qwen4", "deepseek", "glm")
-ALLOWED_SPILLOVER_MODELS = ("qwen4", "deepseek", "glm", "glm-pro")
+DEFAULT_SPILLOVER_CHAIN = ("helium", "qwen4", "deepseek", "glm")
+DEFAULT_OPENROUTER_SPILLOVER_CHAIN = ("qwen4", "deepseek", "glm")
+DEFAULT_ANTIGRAVITY_SPILLOVER_MAX_PCT = 95.0
+ALLOWED_SPILLOVER_MODELS = ("helium", "antigravity-helium", "qwen4", "deepseek", "glm", "glm-pro")
 ALLOWED_BUILDER_SPILLOVER_POLICIES = ("queue", "spillover")
 _OPENROUTER_MODEL_RE = re.compile(r"^OpenRouter/[A-Za-z0-9._-]+/[A-Za-z0-9._:\[\]-]+$")
 
@@ -104,7 +106,7 @@ DEFAULT_FLEET_POLICY: dict[str, Any] = {
     "max_total_active_agents": DEFAULT_MAX_TOTAL_ACTIVE_AGENTS,
     "builder_spillover_policy": "queue",
     "allow_openrouter_spillover": True,
-    "spillover_model": "qwen4",
+    "spillover_model": "helium",
     "spillover_chain": list(DEFAULT_SPILLOVER_CHAIN),
     "target_beta_cap": 3,
     "max_total_seats": 15,
@@ -132,6 +134,9 @@ WORK_SIZE_DEFAULTS: dict[str, dict[str, int]] = {
 MODEL_COST_USD_PER_PUP_TASK: dict[str, float] = {
     "local-basalt": 0.0,
     "local-vllm": 0.0,
+    "helium": 0.0,
+    "antigravity-helium": 0.0,
+    "gemini-helium": 0.0,
     "qwen4": 0.012,
     "deepseek": 0.035,
     "glm": 0.025,
@@ -282,7 +287,7 @@ def _session_platform(sess: dict) -> str:
             return "local-vllm"
         if "claude" in text:
             return "claude"
-        if "gemini" in text or "antigravity" in text or "agy" in text:
+        if "gemini" in text or "antigravity" in text or "helium" in text or "agy" in text:
             return "antigravity"
         if "codex" in text or text.startswith("gpt") or "openai" in text:
             return "codex"
@@ -296,7 +301,7 @@ def _model_platform_hint(model: Any) -> str:
     text = str(model or "").strip().lower()
     if not text:
         return ""
-    if "antigravity" in text or "gemini" in text:
+    if "antigravity" in text or "gemini" in text or "helium" in text:
         return "antigravity"
     if "codex" in text or text.startswith("gpt") or "openai" in text:
         return "codex"
@@ -954,26 +959,70 @@ def _snapshot_target_is_human_only(snapshot: dict[str, Any] | None, target_proje
 # --- core worker split -----------------------------------------------------------
 
 
+def _is_helium_spillover_model(model: Any) -> bool:
+    """True when a spillover model string targets Gemini 4 Helium ($0 Antigravity Plan)."""
+    text = str(model or "").strip().lower()
+    return text in ("helium", "antigravity-helium", "gemini-helium") or text.startswith("gemini-helium-")
+
+
+def _antigravity_quota_pct_from_pace(pace: Any) -> float | None:
+    """Extract live Antigravity quota utilization (%) from a fleet pace payload, or None."""
+    if not isinstance(pace, dict):
+        return None
+    packs = pace.get("packs")
+    if not isinstance(packs, (list, tuple)):
+        return None
+    found: list[float] = []
+    for entry in packs:
+        if not isinstance(entry, dict):
+            continue
+        if str(entry.get("platform") or "").strip().lower() != "antigravity":
+            continue
+        if bool(entry.get("exhausted")):
+            found.append(100.0)
+            continue
+        used = _coerce_float(entry.get("used_pct"), -1.0)
+        if used >= 0.0:
+            found.append(min(100.0, used))
+    return max(found) if found else None
+
+
+def _resolve_antigravity_spillover_max_pct(env: dict[str, str] | None = None) -> float:
+    environ = os.environ if env is None else env
+    raw = str(environ.get("ANTIGRAVITY_SPILLOVER_MAX_PCT", "") or "").strip()
+    if raw:
+        val = _coerce_float(raw, DEFAULT_ANTIGRAVITY_SPILLOVER_MAX_PCT, 1.0, 100.0)
+        return val
+    return DEFAULT_ANTIGRAVITY_SPILLOVER_MAX_PCT
+
+
 def compute_worker_split(
     desired_pups: int,
     *,
     basalt_cap: int = SAFE_BASALT_PUP_CAP,
     allow_openrouter_spillover: bool = True,
-    spillover_model: str = "qwen4",
+    spillover_model: str = "helium",
     spillover_chain: Sequence[str] = DEFAULT_SPILLOVER_CHAIN,
     basalt_online: bool = True,
     max_basalt_builders: int | None = None,
     max_basalt_reviewers: int | None = None,
     desired_reviewers: int = 0,
     builder_spillover_policy: str | None = None,
+    antigravity_quota_pct: float | None = None,
+    antigravity_spillover_max_pct: float | None = None,
+    agy_available: bool = True,
 ) -> dict[str, Any]:
     """Place ``desired_pups`` on Basalt slots first, then spillover, then queue.
 
     Pure and deterministic: local Basalt seats are free and fast but bounded by
     the safe slot cap (2 Builders + 2 Reviewers <= 4; KV thrash above it).
+    When ``spillover_model`` is Gemini 4 Helium (``helium`` / ``antigravity-helium``),
+    the quota-aware gate automatically skips Helium and falls through to the
+    OpenRouter chain (``qwen4 -> deepseek -> glm``) when Antigravity quota is
+    ``>= antigravity_spillover_max_pct`` (default 95%) or ``agy`` CLI is unavailable.
     When ``builder_spillover_policy="queue"`` is selected, excess Builders past
     ``max_basalt_builders`` queue for $0 local-basalt rather than spilling big
-    monolith edits to Flash models (qwen4/deepseek/glm).
+    monolith edits to Flash models.
     """
     desired = max(0, _coerce_int(desired_pups, 0, 0))
     desired_rev = max(0, _coerce_int(desired_reviewers, 0, 0))
@@ -993,7 +1042,60 @@ def compute_worker_split(
     )
     online = bool(basalt_online)
 
+    raw_chain = [str(m) for m in (spillover_chain or ()) if str(m).strip()] or list(DEFAULT_SPILLOVER_CHAIN)
+    requested_spillover_model = str(spillover_model or "").strip() or raw_chain[0]
+    eff_chain: list[str] = [requested_spillover_model]
+    for item in raw_chain:
+        if item not in eff_chain:
+            eff_chain.append(item)
+
+    threshold_pct = (
+        _coerce_float(antigravity_spillover_max_pct, DEFAULT_ANTIGRAVITY_SPILLOVER_MAX_PCT, 1.0, 100.0)
+        if antigravity_spillover_max_pct is not None
+        else _resolve_antigravity_spillover_max_pct()
+    )
+    agy_pct = (
+        _coerce_float(antigravity_quota_pct, -1.0, 0.0, 100.0)
+        if antigravity_quota_pct is not None
+        else None
+    )
+    if agy_pct is not None and agy_pct < 0.0:
+        agy_pct = None
+
+    spillover_skipped: list[str] = []
+    spillover_skip_reason = ""
+    if _is_helium_spillover_model(requested_spillover_model):
+        if not agy_available:
+            spillover_skip_reason = "agy_cli_unavailable"
+        elif agy_pct is not None and agy_pct >= threshold_pct:
+            spillover_skip_reason = "antigravity_quota_exhausted"
+    if spillover_skip_reason:
+        spillover_skipped = [m for m in eff_chain if _is_helium_spillover_model(m)]
+        eff_chain = [m for m in eff_chain if not _is_helium_spillover_model(m)]
+        if not eff_chain:
+            eff_chain = list(DEFAULT_OPENROUTER_SPILLOVER_CHAIN)
+    effective_spillover_model = eff_chain[0]
+    spillover_is_plan = _is_helium_spillover_model(effective_spillover_model)
+    spillover_billing_source = "plan" if spillover_is_plan else "openrouter_api"
+    spillover_billing_label = (
+        "Antigravity Plan ($0 API cash · shared quota)" if spillover_is_plan else "OpenRouter API"
+    )
+
     warnings: list[dict[str, Any]] = []
+    if spillover_skip_reason:
+        if spillover_skip_reason == "agy_cli_unavailable":
+            skip_detail = "agy CLI is unavailable"
+        else:
+            skip_detail = f"Antigravity quota is {agy_pct:.1f}% (>= {threshold_pct:.0f}% gate)"
+        warnings.append({
+            "code": "helium_spillover_skipped",
+            "severity": "info",
+            "message": (
+                f"Skipped {requested_spillover_model} spillover ({skip_detail}); "
+                f"falling through to {effective_spillover_model} (OpenRouter)."
+            ),
+        })
+
     if policy_mode == "queue":
         basalt_builders = min(desired, eff_builder_cap) if online else 0
         remaining_for_rev = max(0, cap - basalt_builders) if online else 0
@@ -1010,7 +1112,7 @@ def compute_worker_split(
                 "message": (
                     f"Queue-first Builder policy: {queued_builders} excess Builder(s) beyond the "
                     f"{eff_builder_cap}-Builder local-Basalt cap queue for $0 local-basalt rather "
-                    f"than spilling big edits to Flash ({spillover_model})."
+                    f"than spilling big edits to {effective_spillover_model}."
                 ),
             })
     else:
@@ -1062,7 +1164,6 @@ def compute_worker_split(
             ),
         })
 
-    chain = [str(m) for m in (spillover_chain or ()) if str(m).strip()] or list(DEFAULT_SPILLOVER_CHAIN)
     return {
         "desired_pups": desired,
         "desired_reviewers": desired_rev,
@@ -1076,8 +1177,14 @@ def compute_worker_split(
         "max_basalt_reviewers": eff_reviewer_cap,
         "basalt_online": online,
         "spillover_pups": spillover_pups,
-        "spillover_model": str(spillover_model),
-        "spillover_chain": chain,
+        "spillover_model": effective_spillover_model,
+        "requested_spillover_model": requested_spillover_model,
+        "spillover_chain": eff_chain,
+        "spillover_skipped": spillover_skipped,
+        "spillover_skip_reason": spillover_skip_reason,
+        "spillover_billing_source": spillover_billing_source,
+        "spillover_billing_label": spillover_billing_label,
+        "spillover_uses_antigravity_quota": spillover_is_plan,
         "allow_openrouter_spillover": bool(allow_openrouter_spillover),
         "builder_spillover_policy": policy_mode,
         "queued_pups": queued_pups,
@@ -1962,6 +2069,7 @@ def build_fleet_snapshot(
         max_basalt_reviewers=max_basalt_reviewers,
         desired_reviewers=len(basalt_reviewers),
         builder_spillover_policy=builder_spillover_policy,
+        antigravity_quota_pct=_antigravity_quota_pct_from_pace(pace),
     )
 
     cap = split["basalt_slot_cap"]
@@ -2147,7 +2255,13 @@ def build_fleet_snapshot(
         "basalt_online": bool(basalt_online),
         "spillover_pups": split["spillover_pups"],
         "spillover_model": split["spillover_model"],
+        "requested_spillover_model": split["requested_spillover_model"],
         "spillover_chain": split["spillover_chain"],
+        "spillover_skipped": split["spillover_skipped"],
+        "spillover_skip_reason": split["spillover_skip_reason"],
+        "spillover_billing_source": split["spillover_billing_source"],
+        "spillover_billing_label": split["spillover_billing_label"],
+        "spillover_uses_antigravity_quota": split["spillover_uses_antigravity_quota"],
         "allow_openrouter_spillover": split["allow_openrouter_spillover"],
         "builder_spillover_policy": builder_spillover_policy,
         "queued_pups": split["queued_pups"],
@@ -2393,7 +2507,7 @@ def simulate_fleet_scenario(
     else:
         allow_spill = _scenario_bool(scen["allow_openrouter_spillover"], "allow_openrouter_spillover")
     if scen.get("spillover_model") is None:
-        spillover_model = str(pol.get("spillover_model") or "qwen4")
+        spillover_model = str(pol.get("spillover_model") or "helium")
     else:
         spillover_model = _validate_spillover_model(scen["spillover_model"], "spillover_model")
 
@@ -2532,7 +2646,9 @@ def simulate_fleet_scenario(
         spillover_model=spillover_model,
         spillover_chain=pol.get("spillover_chain") or DEFAULT_SPILLOVER_CHAIN,
         basalt_online=basalt_online,
+        antigravity_quota_pct=_antigravity_quota_pct_from_pace(pace),
     )
+    effective_spillover_model = split["spillover_model"]
     warnings.extend(split.get("warnings") or [])
 
     seats_section = snap.get("seats") if isinstance(snap, dict) else None
@@ -2595,7 +2711,7 @@ def simulate_fleet_scenario(
             estimated_clear_hours = round(bead_count / beads_per_hour, 2)
             estimated_clear_days = round(estimated_clear_hours / 24.0, 2)
             spillover_beads = round(bead_count * spillover_share, 2)
-            estimated_spillover_usd = round(spillover_beads * _cost_per_pup_task(spillover_model), 4)
+            estimated_spillover_usd = round(spillover_beads * _cost_per_pup_task(effective_spillover_model), 4)
 
     epic_etas: list[dict[str, Any]] = []
     for ep in resolved_epics:
@@ -2632,6 +2748,9 @@ def simulate_fleet_scenario(
         "coordination_efficiency": round(coord_eff, 4),
         "kv_factor": kv_factor,
         "effective_parallelism": effective_parallelism,
+        "spillover_billing_source": split["spillover_billing_source"],
+        "spillover_billing_label": split["spillover_billing_label"],
+        "spillover_uses_antigravity_quota": split["spillover_uses_antigravity_quota"],
         "beads_per_hour": beads_per_hour,
         "beads_per_day": beads_per_day,
         "estimated_clear_hours": estimated_clear_hours,
@@ -2845,7 +2964,7 @@ def simulate_fleet_scenario(
     rec_spillover_model = (
         str(pol.get("spillover_model"))
         if _is_valid_spillover_model(pol.get("spillover_model"))
-        else (pol_chain[0] if pol_chain else "qwen4")
+        else (pol_chain[0] if pol_chain else "helium")
     )
     recommend_off_peak = bool(
         will_exhaust_before_reset
@@ -3073,6 +3192,7 @@ def build_fleet_quote(
             spillover_model=spillover_model,
             spillover_chain=pol.get("spillover_chain") or DEFAULT_SPILLOVER_CHAIN,
             basalt_online=basalt_online,
+            antigravity_quota_pct=_antigravity_quota_pct_from_pace(pace),
         )
     projected_eta_hours = pass1.get("estimated_clear_hours")
     projected_cost_usd = _coerce_float(pass1.get("estimated_spillover_usd"), 0.0, 0.0)
@@ -3150,11 +3270,17 @@ def build_fleet_quote(
                 f"spillover is disabled: {projected_basalt_pups - basalt_cap} would queue.",
             )
         else:
+            spill_tier = (
+                "Antigravity Plan · $0 API cash, shared quota"
+                if _is_helium_spillover_model(worker_split.get("spillover_model") or spillover_model)
+                else "OpenRouter"
+            )
+            eff_sp_model = str(worker_split.get("spillover_model") or spillover_model)
             _add(
                 "basalt_spillover_active",
                 "info",
                 f"Pup #{SAFE_BASALT_PUP_CAP + 1}+ of this plan ({projected_basalt_pups} total vs "
-                f"{basalt_cap} Basalt slot(s)) spills to {spillover_model} (OpenRouter) instead "
+                f"{basalt_cap} Basalt slot(s)) spills to {eff_sp_model} ({spill_tier}) instead "
                 "of the local Basalt slots.",
             )
     if (

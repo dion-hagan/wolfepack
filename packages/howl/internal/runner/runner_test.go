@@ -2280,6 +2280,14 @@ func newBasaltRunEnv(t *testing.T) (string, string, string) {
 	t.Setenv("WOLFE_LOCAL_BASALT_MAX_CONCURRENT", "")
 	t.Setenv("LOCAL_BASALT_MAX_CONCURRENT_PUPS", "")
 	t.Setenv("WOLFEPACK_FLEET_POLICY_FILE", "")
+	t.Setenv("WOLFE_LOCAL_BASALT_SPILLOVER_MODEL", "")
+	t.Setenv("WOLFE_LOCAL_BASALT_SPILLOVER_CHAIN", "")
+	t.Setenv("ANTIGRAVITY_SPILLOVER_MAX_PCT", "")
+	t.Setenv("WOLFE_ANTIGRAVITY_QUOTA_PCT", "")
+	t.Setenv("WOLFEPACK_ANTIGRAVITY_QUOTA_FILE", "")
+	// Isolate real `agy` CLI discovery in legacy OpenRouter spillover tests;
+	// dedicated Helium tests inject a fake AgyBinary explicitly.
+	t.Setenv("WOLFE_AGY_DISABLE", "1")
 	return newNativeClaudeRunEnv(t)
 }
 
@@ -3524,6 +3532,323 @@ func TestRunDirectAnthropicMode(t *testing.T) {
 		}
 		if strings.Contains(string(events), "CCR wrapper not found") {
 			t.Errorf("the CCR branch must not run in direct-Anthropic mode: %s", events)
+		}
+	})
+}
+
+// --- Gemini 4 Helium native `agy` CLI & quota-aware spillover (wp-dcu.1) -----
+
+// writeFakeAgy writes a fake `agy` CLI wrapper that records its flags (before
+// `-p`), emits realistic `agy --output-format stream-json` events (init,
+// step_update tool + agent_response, result), and exits 0 (or exits 1 with an
+// error event when failBeforeTurn is true).
+func writeFakeAgy(t *testing.T, dir string, failBeforeTurn bool) (string, string) {
+	t.Helper()
+	recordPath := filepath.Join(dir, "fake-agy-observed.txt")
+	initLine := `{"event":"init","conversation_id":"11111111-2222-3333-4444-555555555555","init":{"model":"gemini-helium-high"}}`
+	toolStart := `{"event":"step_update","conversation_id":"11111111-2222-3333-4444-555555555555","step_update":{"step_index":1,"step_type":"tool","state":"ACTIVE","tool_name":"Read","tool_info":{"name":"Read","parameters":{"path":"README.md"}}}}`
+	toolDone := `{"event":"step_update","conversation_id":"11111111-2222-3333-4444-555555555555","step_update":{"step_index":1,"step_type":"tool","state":"DONE","tool_name":"Read","tool_info":{"name":"Read","output":"ok"}}}`
+	textDelta := `{"event":"step_update","conversation_id":"11111111-2222-3333-4444-555555555555","step_update":{"step_index":2,"step_type":"agent_response","state":"ACTIVE","text_delta":"helium ok"}}`
+	textDone := `{"event":"step_update","conversation_id":"11111111-2222-3333-4444-555555555555","step_update":{"step_index":2,"step_type":"agent_response","state":"DONE","usage":{"input_tokens":120,"cache_read_tokens":30,"output_tokens":45,"thinking_tokens":15}}}`
+	resLine := `{"event":"result","conversation_id":"11111111-2222-3333-4444-555555555555","result":{"conversation_id":"11111111-2222-3333-4444-555555555555","status":"SUCCESS","response":"helium ok","num_turns":2,"duration_seconds":1.4,"usage":{"input_tokens":120,"cache_read_tokens":30,"output_tokens":45,"thinking_tokens":15}}}`
+	errLine := `{"event":"error","error":"Antigravity quota exceeded (401)"}`
+
+	if runtime.GOOS == "windows" {
+		p := filepath.Join(dir, "fake-agy.cmd")
+		var b strings.Builder
+		b.WriteString("@echo off\r\n")
+		b.WriteString("echo ARGV:%1 %2 %3 %4 %5 %6 %7 %8 >> \"" + recordPath + "\"\r\n")
+		if failBeforeTurn {
+			b.WriteString("echo " + errLine + "\r\n")
+			b.WriteString("exit /b 1\r\n")
+		} else {
+			b.WriteString("echo " + initLine + "\r\n")
+			b.WriteString("echo " + toolStart + "\r\n")
+			b.WriteString("echo " + toolDone + "\r\n")
+			b.WriteString("echo " + textDelta + "\r\n")
+			b.WriteString("echo " + textDone + "\r\n")
+			b.WriteString("echo " + resLine + "\r\n")
+		}
+		if err := os.WriteFile(p, []byte(b.String()), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return p, recordPath
+	}
+	p := filepath.Join(dir, "fake-agy.sh")
+	var b strings.Builder
+	b.WriteString("#!/bin/sh\n")
+	b.WriteString("printf 'ARGV:%s\\n' \"$*\" >> \"" + recordPath + "\"\n")
+	if failBeforeTurn {
+		b.WriteString("printf '%s\\n' '" + errLine + "'\n")
+		b.WriteString("exit 1\n")
+	} else {
+		for _, l := range []string{initLine, toolStart, toolDone, textDelta, textDone, resLine} {
+			b.WriteString("printf '%s\\n' '" + l + "'\n")
+		}
+	}
+	if err := os.WriteFile(p, []byte(b.String()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return p, recordPath
+}
+
+func TestHeliumModelResolutionAndReviewerDefaults(t *testing.T) {
+	for _, alias := range []string{"helium", "gemini-helium", "antigravity-helium", "gemini-helium-low", "gemini-helium-medium", "gemini-helium-high", "gemini-helium-xhigh"} {
+		if !IsValidModel(alias) {
+			t.Errorf("IsValidModel(%q) = false, want true", alias)
+		}
+		if !IsNativeAgyModel(alias) {
+			t.Errorf("IsNativeAgyModel(%q) = false, want true", alias)
+		}
+		if got := ModelPlatform(alias); got != "antigravity" {
+			t.Errorf("ModelPlatform(%q) = %q, want antigravity", alias, got)
+		}
+	}
+
+	cases := []struct {
+		model, effort, want string
+	}{
+		{"helium", "", "gemini-helium-high"},
+		{"helium", "low", "gemini-helium-low"},
+		{"gemini-helium", "medium", "gemini-helium-medium"},
+		{"antigravity-helium", "high", "gemini-helium-high"},
+		{"antigravity-helium", "xhigh", "gemini-helium-xhigh"},
+		{"helium", "max", "gemini-helium-xhigh"},
+		{"gemini-helium-low", "high", "gemini-helium-low"},
+	}
+	for _, tc := range cases {
+		if got := ResolveAgyCLIModel(tc.model, tc.effort); got != tc.want {
+			t.Errorf("ResolveAgyCLIModel(%q, %q) = %q, want %q", tc.model, tc.effort, got, tc.want)
+		}
+	}
+
+	eff, warns := ResolveReviewerDefaults("helium", "reviewer", "", false)
+	if eff != "medium" || len(warns) != 0 {
+		t.Errorf("ResolveReviewerDefaults(helium, reviewer, '') = (%q, %v), want (medium, nil)", eff, warns)
+	}
+}
+
+func TestRunHeliumNativeAgyCLIAndStreamJSON(t *testing.T) {
+	t.Run("pup invokes native agy directly with zero CCR dependency and parses stream-json", func(t *testing.T) {
+		tmp, runsDir, cfgPath := newBasaltRunEnv(t)
+		fakeAgy, agyRecord := writeFakeAgy(t, tmp, false)
+		poisonCCR, ccrMarker := writePoisonCCR(t, tmp)
+
+		res, err := Run(Options{
+			Model:          "helium",
+			Effort:         "xhigh",
+			Task:           "implement helium feature",
+			Cwd:            tmp,
+			RunID:          "run-helium-pup",
+			Role:           "pup",
+			PermissionMode: "acceptEdits",
+			RunsDir:        runsDir,
+			ClaudeHome:     filepath.Dir(cfgPath),
+			WolfedenCfg:    cfgPath,
+			AgyBinary:      fakeAgy,
+			CCRBinary:      poisonCCR,
+		})
+		if err != nil {
+			t.Fatalf("Run failed: %v", err)
+		}
+		if res.ExitCode != 0 || res.OutputText != "helium ok" {
+			t.Fatalf("exit=%d output=%q, want 0 / helium ok", res.ExitCode, res.OutputText)
+		}
+		if _, err := os.Stat(ccrMarker); err == nil {
+			t.Fatal("CCR wrapper must NEVER be invoked for native helium runs")
+		}
+
+		rawArgs, err := os.ReadFile(agyRecord)
+		if err != nil {
+			t.Fatalf("fake agy was not invoked: %v", err)
+		}
+		argStr := string(rawArgs)
+		for _, want := range []string{"--model gemini-helium-xhigh", "--mode accept-edits", "--output-format stream-json", "--dangerously-skip-permissions"} {
+			if !strings.Contains(argStr, want) {
+				t.Errorf("agy argv missing %q: %s", want, argStr)
+			}
+		}
+
+		loaded := readMeta(t, res.MetaPath)
+		if loaded.Model != "helium" || loaded.Transport != "agy_cli" {
+			t.Errorf("model=%q transport=%q, want helium / agy_cli", loaded.Model, loaded.Transport)
+		}
+		if loaded.BillingSource != "plan" || loaded.BillingLabel != "Antigravity Plan" {
+			t.Errorf("billing = (%q, %q), want (plan, Antigravity Plan)", loaded.BillingSource, loaded.BillingLabel)
+		}
+		if loaded.Status != "done" || loaded.ExitCode == nil || *loaded.ExitCode != 0 {
+			t.Errorf("status=%q exit=%v, want done / 0", loaded.Status, loaded.ExitCode)
+		}
+		if loaded.SessionID == nil || *loaded.SessionID != "11111111-2222-3333-4444-555555555555" {
+			t.Errorf("session_id = %v, want conversation uuid", loaded.SessionID)
+		}
+		if usageInt(loaded.Usage, usageTokens) != 120 || usageInt(loaded.Usage, usageOutput) != 45 || usageInt(loaded.Usage, usageCacheRead) != 30 {
+			t.Errorf("usage tokens mismatch: %#v", loaded.Usage)
+		}
+	})
+
+	t.Run("reviewer in plan mode defaults to gemini-helium-medium without dangerously-skip-permissions", func(t *testing.T) {
+		tmp, runsDir, cfgPath := newBasaltRunEnv(t)
+		fakeAgy, agyRecord := writeFakeAgy(t, tmp, false)
+
+		res, err := Run(Options{
+			Model:          "antigravity-helium",
+			Task:           "review diff",
+			Cwd:            tmp,
+			RunID:          "run-helium-reviewer",
+			Role:           "reviewer",
+			PermissionMode: "plan",
+			RunsDir:        runsDir,
+			ClaudeHome:     filepath.Dir(cfgPath),
+			WolfedenCfg:    cfgPath,
+			AgyBinary:      fakeAgy,
+		})
+		if err != nil {
+			t.Fatalf("Run failed: %v", err)
+		}
+		rawArgs, err := os.ReadFile(agyRecord)
+		if err != nil {
+			t.Fatalf("fake agy was not invoked: %v", err)
+		}
+		argStr := string(rawArgs)
+		if !strings.Contains(argStr, "--model gemini-helium-medium") {
+			t.Errorf("reviewer must default to gemini-helium-medium: %s", argStr)
+		}
+		if !strings.Contains(argStr, "--mode plan") {
+			t.Errorf("reviewer must pass --mode plan: %s", argStr)
+		}
+		if strings.Contains(argStr, "--dangerously-skip-permissions") {
+			t.Errorf("plan mode must NOT pass --dangerously-skip-permissions: %s", argStr)
+		}
+		if res.ExitCode != 0 {
+			t.Errorf("exit=%d, want 0", res.ExitCode)
+		}
+	})
+}
+
+func TestRunLocalBasaltSpilloverQuotaAwareHelium(t *testing.T) {
+	t.Run("spills to helium ahead of OpenRouter when Antigravity quota < 95%", func(t *testing.T) {
+		tmp, runsDir, cfgPath := newBasaltRunEnv(t)
+		t.Setenv("WOLFE_AGY_DISABLE", "")
+		fakeAgy, agyRecord := writeFakeAgy(t, tmp, false)
+		poisonCCR, ccrMarker := writePoisonCCR(t, tmp)
+		quotaPath := filepath.Join(tmp, "wolfeden-antigravity-quota.json")
+		if err := os.WriteFile(quotaPath, []byte(`{"five_hour_pct": 42.0, "seven_day_pct": 55.0}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		holdLocalBasaltSlots(t, runsDir, 4, 4, "pre-holder")
+
+		res, err := Run(Options{
+			Model:               "local-basalt",
+			Task:                "helium spillover ok",
+			Cwd:                 tmp,
+			RunID:               "run-spill-helium-ok",
+			RunsDir:             runsDir,
+			ClaudeHome:          filepath.Dir(cfgPath),
+			WolfedenCfg:         cfgPath,
+			AntigravityQuotaCfg: quotaPath,
+			AgyBinary:           fakeAgy,
+			CCRBinary:           poisonCCR,
+		})
+		if err != nil {
+			t.Fatalf("Run failed: %v", err)
+		}
+		if _, err := os.Stat(ccrMarker); err == nil {
+			t.Fatal("CCR must not be called when helium absorbs the spillover")
+		}
+		if _, err := os.Stat(agyRecord); err != nil {
+			t.Fatalf("fake agy was not invoked for helium spillover: %v", err)
+		}
+		loaded := readMeta(t, res.MetaPath)
+		if loaded.SpilloverTo != "helium" || loaded.Transport != "agy_cli" || loaded.BillingSource != "plan" {
+			t.Errorf("spillover_to=%q transport=%q billing=%q, want helium/agy_cli/plan", loaded.SpilloverTo, loaded.Transport, loaded.BillingSource)
+		}
+		if !sameStrings(loaded.SpilloverChainAttempted, []string{"helium"}) {
+			t.Errorf("spillover_chain_attempted = %v, want [helium]", loaded.SpilloverChainAttempted)
+		}
+	})
+
+	t.Run("skips helium cleanly when Antigravity quota >= 95% and falls through to qwen4", func(t *testing.T) {
+		tmp, runsDir, cfgPath := newBasaltRunEnv(t)
+		t.Setenv("WOLFE_AGY_DISABLE", "")
+		fakeAgy, agyRecord := writeFakeAgy(t, tmp, false)
+		fakeCCR, ccrRecord := writeRecordingCCR(t, tmp)
+		quotaPath := filepath.Join(tmp, "wolfeden-antigravity-quota.json")
+		if err := os.WriteFile(quotaPath, []byte(`{"five_hour_pct": 96.5, "seven_day_pct": 60.0}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		holdLocalBasaltSlots(t, runsDir, 4, 4, "pre-holder")
+
+		res, err := Run(Options{
+			Model:               "local-basalt",
+			Task:                "helium quota exhausted fallthrough",
+			Cwd:                 tmp,
+			RunID:               "run-spill-helium-quota-skip",
+			RunsDir:             runsDir,
+			ClaudeHome:          filepath.Dir(cfgPath),
+			WolfedenCfg:         cfgPath,
+			AntigravityQuotaCfg: quotaPath,
+			AgyBinary:           fakeAgy,
+			CCRBinary:           fakeCCR,
+		})
+		if err != nil {
+			t.Fatalf("Run failed: %v", err)
+		}
+		if _, err := os.Stat(agyRecord); err == nil {
+			t.Fatal("agy must be skipped when Antigravity quota >= 95%")
+		}
+		models := recordedModels(t, ccrRecord)
+		if !sameStrings(models, []string{"OpenRouter/qwen/qwen4-35b-a3b"}) {
+			t.Errorf("CCR invocations = %v, want [OpenRouter/qwen/qwen4-35b-a3b]", models)
+		}
+		loaded := readMeta(t, res.MetaPath)
+		if loaded.SpilloverTo != "qwen4" || loaded.SpilloverSkipReason != SpilloverSkipReasonQuotaExhausted {
+			t.Errorf("spillover_to=%q skip_reason=%q, want qwen4 / %s", loaded.SpilloverTo, loaded.SpilloverSkipReason, SpilloverSkipReasonQuotaExhausted)
+		}
+		if !sameStrings(loaded.SpilloverSkipped, []string{"helium"}) {
+			t.Errorf("spillover_skipped = %v, want [helium]", loaded.SpilloverSkipped)
+		}
+		if !sameStrings(loaded.SpilloverChainAttempted, []string{"qwen4"}) {
+			t.Errorf("spillover_chain_attempted = %v, want [qwen4]", loaded.SpilloverChainAttempted)
+		}
+	})
+
+	t.Run("runtime agy failure before first turn falls through cleanly to qwen4", func(t *testing.T) {
+		tmp, runsDir, cfgPath := newBasaltRunEnv(t)
+		t.Setenv("WOLFE_AGY_DISABLE", "")
+		failingAgy, _ := writeFakeAgy(t, tmp, true)
+		fakeCCR, ccrRecord := writeRecordingCCR(t, tmp)
+		quotaPath := filepath.Join(tmp, "wolfeden-antigravity-quota.json")
+		if err := os.WriteFile(quotaPath, []byte(`{"five_hour_pct": 10.0, "seven_day_pct": 15.0}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		holdLocalBasaltSlots(t, runsDir, 4, 4, "pre-holder")
+
+		res, err := Run(Options{
+			Model:               "local-basalt",
+			Task:                "helium runtime error fallthrough",
+			Cwd:                 tmp,
+			RunID:               "run-spill-helium-runtime-fallback",
+			RunsDir:             runsDir,
+			ClaudeHome:          filepath.Dir(cfgPath),
+			WolfedenCfg:         cfgPath,
+			AntigravityQuotaCfg: quotaPath,
+			AgyBinary:           failingAgy,
+			CCRBinary:           fakeCCR,
+		})
+		if err != nil {
+			t.Fatalf("Run must fall through to qwen4 instead of failing hard: %v", err)
+		}
+		models := recordedModels(t, ccrRecord)
+		if !sameStrings(models, []string{"OpenRouter/qwen/qwen4-35b-a3b"}) {
+			t.Errorf("CCR invocations = %v, want [OpenRouter/qwen/qwen4-35b-a3b]", models)
+		}
+		loaded := readMeta(t, res.MetaPath)
+		if loaded.Model != "qwen4" || loaded.SpilloverTo != "qwen4" || loaded.Transport != "" {
+			t.Errorf("model=%q spillover_to=%q transport=%q, want qwen4/qwen4/''", loaded.Model, loaded.SpilloverTo, loaded.Transport)
+		}
+		if !sameStrings(loaded.SpilloverChainAttempted, []string{"helium", "qwen4"}) {
+			t.Errorf("spillover_chain_attempted = %v, want [helium qwen4]", loaded.SpilloverChainAttempted)
 		}
 	})
 }

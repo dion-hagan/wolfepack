@@ -80,8 +80,8 @@ EXPECTED_POLICY = {
     "max_total_active_agents": 10,
     "builder_spillover_policy": "queue",
     "allow_openrouter_spillover": True,
-    "spillover_model": "qwen4",
-    "spillover_chain": ["qwen4", "deepseek", "glm"],
+    "spillover_model": "helium",
+    "spillover_chain": ["helium", "qwen4", "deepseek", "glm"],
     "target_beta_cap": 3,
     "max_total_seats": 15,
     "max_pups_per_beta": 2,
@@ -320,13 +320,12 @@ class TestSaraQuoteJsonContract(_Phase3TestBase):
         self.assertEqual(workers["basalt_cap_after"], 6)
         self.assertEqual(workers["spillover_pups_before"], 4)
         self.assertEqual(workers["spillover_pups_after"], 2)
-        self.assertEqual(workers["spillover_model_before"], "qwen4")
-        self.assertEqual(workers["spillover_model_after"], "qwen4")
-        self.assertAlmostEqual(workers["spillover_usd_before"], 0.024,
+        self.assertEqual(workers["spillover_model_before"], "helium")
+        self.assertEqual(workers["spillover_model_after"], "helium")
+        self.assertAlmostEqual(workers["spillover_usd_before"], 0.0,
                                places=6)
-        self.assertAlmostEqual(workers["spillover_usd_after"], 0.012,
+        self.assertAlmostEqual(workers["spillover_usd_after"], 0.0,
                                places=6)
-        self.assertLess(workers["spillover_usd_delta"], 0)
         self.assertAlmostEqual(
             workers["spillover_usd_delta"],
             workers["spillover_usd_after"] - workers["spillover_usd_before"],
@@ -349,7 +348,7 @@ class TestSaraQuoteJsonContract(_Phase3TestBase):
         # diff pairs live in the apply response, asserted in Class 2).
         self.assertEqual(bva["current_policy"]["target_beta_cap"], 3)
         self.assertEqual(bva["proposed_policy"]["target_beta_cap"], 5)
-        self.assertEqual(bva["current_policy"]["spillover_model"], "qwen4")
+        self.assertEqual(bva["current_policy"]["spillover_model"], "helium")
         self.assertEqual(bva["proposed_policy"]["spillover_model"],
                          "deepseek")
         self.assertEqual(bva["workers"]["spillover_model_after"], "deepseek")
@@ -696,7 +695,7 @@ class TestFleetApplyAndAuditUnit(_Phase3TestBase):
                          ["spillover_model", "target_beta_cap"])
         self.assertEqual(res["diff"], {
             "target_beta_cap": {"before": 3, "after": 5},
-            "spillover_model": {"before": "qwen4", "after": "deepseek"},
+            "spillover_model": {"before": "helium", "after": "deepseek"},
         })
         self.assertEqual(res["policy"], EXPECTED_POLICY)
         self.assertEqual(res["quote_hash"], q["quote_hash"])
@@ -1408,7 +1407,7 @@ const assert = require("assert");
   assert.deepStrictEqual(diffInfo.changedKeys,
     ["spillover_model", "target_beta_cap"]);
   assert.deepStrictEqual(diffInfo.diffRows, [
-    {key: "spillover_model", before: "qwen4", after: "deepseek"},
+    {key: "spillover_model", before: "helium", after: "deepseek"},
     {key: "target_beta_cap", before: 3, after: 4},
   ]);
   // The confirm panel opens as a PURE state change: zero network calls.

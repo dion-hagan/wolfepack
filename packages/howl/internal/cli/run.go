@@ -81,7 +81,7 @@ func newRunCmd() *cobra.Command {
 		},
 	}
 
-	cmd.Flags().StringVarP(&opts.Model, "model", "m", "qwen4", "Pup model (qwen4, deepseek, glm, glm-pro, claude-opus, claude-sonnet, claude-haiku, local-basalt, local-vllm, auto [reviewer], antigravity-pro/carbon/flash/flash-lite, codex-astra/gpt/mini, or OpenRouter/...)")
+	cmd.Flags().StringVarP(&opts.Model, "model", "m", "qwen4", "Pup model (helium, gemini-helium, antigravity-helium, qwen4, deepseek, glm, glm-pro, claude-opus, claude-sonnet, claude-haiku, local-basalt, local-vllm, auto [reviewer], antigravity-pro/carbon/flash/flash-lite, codex-astra/gpt/mini, or OpenRouter/...)")
 	cmd.Flags().StringVarP(&opts.Task, "task", "t", "", "Task brief text")
 	cmd.Flags().StringVarP(&opts.TaskFile, "task-file", "f", "", "Path to markdown/text file containing the Pup brief")
 	cmd.Flags().BoolVar(&readStdin, "stdin", false, "Read task brief from standard input")
@@ -114,7 +114,8 @@ func newRunCmd() *cobra.Command {
 			for _, key := range keys {
 				fmt.Fprintf(out, "  %-22s %s\n", key, config.BuiltinRouteKeys[key])
 			}
-			fmt.Fprintf(out, "\nDefault cloud fallback chain: %s\n", strings.Join(config.DefaultCloudFallbackChain, " -> "))
+			fmt.Fprintf(out, "\nDefault local-basalt spillover chain: %s\n", strings.Join(config.DefaultSpilloverChain, " -> "))
+			fmt.Fprintf(out, "Default OpenRouter cloud fallback chain: %s\n", strings.Join(config.DefaultCloudFallbackChain, " -> "))
 			return &ExitError{Code: 0}
 		}
 		return nil

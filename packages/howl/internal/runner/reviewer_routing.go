@@ -119,6 +119,12 @@ func ResolveReviewerDefaults(model, role, effort string, forceModel bool) (resol
 		}
 		return eff, nil
 	}
+	if IsNativeAgyModel(model) {
+		if eff == "" {
+			return "medium", nil
+		}
+		return eff, nil
+	}
 	return effort, nil
 }
 

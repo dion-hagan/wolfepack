@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -14,11 +16,15 @@ import (
 )
 
 // Spillover/denial reason constants recorded in <run_id>.meta.json when a
-// local-basalt slot cannot be acquired.
+// local-basalt slot cannot be acquired or a spillover candidate is skipped.
 const (
 	SpilloverReasonCapReached         = "local_basalt_cap_reached"
 	SpilloverReasonBuilderCapReached  = "local_basalt_builder_cap_reached"
 	SpilloverReasonReviewerCapReached = "local_basalt_reviewer_cap_reached"
+
+	SpilloverSkipReasonQuotaExhausted = "antigravity_quota_exhausted"
+	SpilloverSkipReasonAgyUnavailable = "agy_cli_unavailable"
+	SpilloverSkipReasonAuthExpired    = "antigravity_auth_expired"
 )
 
 // isPIDAlive is the process-liveness probe the slot manager reaps stale locks
@@ -576,4 +582,210 @@ func AcquireLocalBasaltSlot(runsDir, runID, model string, cap int) (lease *Basal
 		return nil, outcome.ActiveTotal, false, err
 	}
 	return outcome.Lease, outcome.ActiveTotal, outcome.Acquired, nil
+}
+
+// IsHeliumModel reports whether model names Gemini 4 Helium (any alias or
+// effort-qualified agy model slug).
+func IsHeliumModel(model string) bool {
+	m := strings.ToLower(strings.TrimSpace(model))
+	return m == "helium" || m == "gemini-helium" || m == "antigravity-helium" || strings.HasPrefix(m, "gemini-helium-")
+}
+
+// AntigravityQuotaSnapshot is the subset of ~/.claude/wolfeden-antigravity-quota.json
+// inspected by the quota-aware Helium spillover gate.
+type AntigravityQuotaSnapshot struct {
+	FiveHourPct          *float64 `json:"five_hour_pct"`
+	FiveHourRemainingPct *float64 `json:"five_hour_remaining_pct"`
+	SevenDayPct          *float64 `json:"seven_day_pct"`
+	SevenDayRemainingPct *float64 `json:"seven_day_remaining_pct"`
+	AuthExpired          bool     `json:"auth_expired"`
+	Source               string   `json:"source"`
+}
+
+// MaxUsedPct returns the highest valid utilization percentage from the 5h/7d
+// fields (falling back to 100 - remaining when *_pct is absent).
+func (s AntigravityQuotaSnapshot) MaxUsedPct() (float64, bool) {
+	var vals []float64
+	addPct := func(v float64) {
+		if !math.IsNaN(v) && !math.IsInf(v, 0) {
+			if v < 0 {
+				v = 0
+			} else if v > 100 {
+				v = 100
+			}
+			vals = append(vals, v)
+		}
+	}
+	if s.FiveHourPct != nil {
+		addPct(*s.FiveHourPct)
+	} else if s.FiveHourRemainingPct != nil {
+		addPct(100.0 - *s.FiveHourRemainingPct)
+	}
+	if s.SevenDayPct != nil {
+		addPct(*s.SevenDayPct)
+	} else if s.SevenDayRemainingPct != nil {
+		addPct(100.0 - *s.SevenDayRemainingPct)
+	}
+	if len(vals) == 0 {
+		return 0, false
+	}
+	best := vals[0]
+	for _, v := range vals[1:] {
+		if v > best {
+			best = v
+		}
+	}
+	return best, true
+}
+
+// ReadAntigravityQuotaSnapshot reads WolfeDen's cached Antigravity quota file.
+func ReadAntigravityQuotaSnapshot(path string) (AntigravityQuotaSnapshot, bool) {
+	if strings.TrimSpace(path) == "" {
+		return AntigravityQuotaSnapshot{}, false
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return AntigravityQuotaSnapshot{}, false
+	}
+	var snap AntigravityQuotaSnapshot
+	if err := json.Unmarshal(b, &snap); err != nil {
+		return AntigravityQuotaSnapshot{}, false
+	}
+	_, hasPct := snap.MaxUsedPct()
+	return snap, hasPct || snap.AuthExpired
+}
+
+// HeliumSpilloverGateResult captures the quota-aware Helium spillover check.
+type HeliumSpilloverGateResult struct {
+	Eligible     bool
+	Reason       string
+	QuotaPct     *float64
+	ThresholdPct float64
+	AgyAvailable bool
+}
+
+// EvaluateHeliumSpilloverGate decides whether Gemini 4 Helium is eligible to
+// absorb local-basalt spillover ahead of OpenRouter:
+//  1. `agy` CLI must be available (`paths.AgyCmd != ""`).
+//  2. Antigravity must not be marked exhausted in Low-Spend config.
+//  3. Cached Antigravity quota (or WOLFE_ANTIGRAVITY_QUOTA_PCT) must be
+//     strictly below capCfg.AntigravitySpilloverMaxPct (default 95%) and not
+//     marked auth_expired.
+func EvaluateHeliumSpilloverGate(paths config.Paths, capCfg config.LocalBasaltCapConfig, lowSpend config.LowSpendConfig) HeliumSpilloverGateResult {
+	threshold := capCfg.AntigravitySpilloverMaxPct
+	if threshold <= 0 || threshold > 100 || math.IsNaN(threshold) {
+		threshold = config.DefaultAntigravitySpilloverMaxPct
+	}
+	if strings.TrimSpace(paths.AgyCmd) == "" {
+		return HeliumSpilloverGateResult{
+			Eligible:     false,
+			Reason:       SpilloverSkipReasonAgyUnavailable,
+			ThresholdPct: threshold,
+			AgyAvailable: false,
+		}
+	}
+	for _, plat := range lowSpend.ExhaustedPlatforms {
+		if strings.EqualFold(strings.TrimSpace(plat), "antigravity") {
+			full := 100.0
+			return HeliumSpilloverGateResult{
+				Eligible:     false,
+				Reason:       SpilloverSkipReasonQuotaExhausted,
+				QuotaPct:     &full,
+				ThresholdPct: threshold,
+				AgyAvailable: true,
+			}
+		}
+	}
+	if rawEnv := strings.TrimSpace(os.Getenv("WOLFE_ANTIGRAVITY_QUOTA_PCT")); rawEnv != "" {
+		if v, err := strconv.ParseFloat(rawEnv, 64); err == nil && !math.IsNaN(v) && !math.IsInf(v, 0) {
+			if v < 0 {
+				v = 0
+			} else if v > 100 {
+				v = 100
+			}
+			pct := v
+			if pct >= threshold {
+				return HeliumSpilloverGateResult{
+					Eligible:     false,
+					Reason:       SpilloverSkipReasonQuotaExhausted,
+					QuotaPct:     &pct,
+					ThresholdPct: threshold,
+					AgyAvailable: true,
+				}
+			}
+			return HeliumSpilloverGateResult{
+				Eligible:     true,
+				QuotaPct:     &pct,
+				ThresholdPct: threshold,
+				AgyAvailable: true,
+			}
+		}
+	}
+	if snap, ok := ReadAntigravityQuotaSnapshot(paths.AntigravityQuotaCfg); ok {
+		var pctPtr *float64
+		if v, has := snap.MaxUsedPct(); has {
+			cp := v
+			pctPtr = &cp
+		}
+		if snap.AuthExpired {
+			return HeliumSpilloverGateResult{
+				Eligible:     false,
+				Reason:       SpilloverSkipReasonAuthExpired,
+				QuotaPct:     pctPtr,
+				ThresholdPct: threshold,
+				AgyAvailable: true,
+			}
+		}
+		if pctPtr != nil && *pctPtr >= threshold {
+			return HeliumSpilloverGateResult{
+				Eligible:     false,
+				Reason:       SpilloverSkipReasonQuotaExhausted,
+				QuotaPct:     pctPtr,
+				ThresholdPct: threshold,
+				AgyAvailable: true,
+			}
+		}
+		return HeliumSpilloverGateResult{
+			Eligible:     true,
+			QuotaPct:     pctPtr,
+			ThresholdPct: threshold,
+			AgyAvailable: true,
+		}
+	}
+	return HeliumSpilloverGateResult{
+		Eligible:     true,
+		ThresholdPct: threshold,
+		AgyAvailable: true,
+	}
+}
+
+// SelectQuotaAwareSpilloverChain filters a spillover chain with the Antigravity
+// quota & CLI gate so exhausted/unavailable Helium falls through cleanly to
+// OpenRouter (qwen4 -> deepseek -> glm) without failing hard.
+func SelectQuotaAwareSpilloverChain(chain []string, paths config.Paths, capCfg config.LocalBasaltCapConfig, lowSpend config.LowSpendConfig) (selectedChain []string, skipped []string, skipReason string, gate HeliumSpilloverGateResult) {
+	hasHelium := false
+	for _, m := range chain {
+		if IsHeliumModel(m) {
+			hasHelium = true
+			break
+		}
+	}
+	if !hasHelium {
+		return chain, nil, "", HeliumSpilloverGateResult{Eligible: true}
+	}
+	gate = EvaluateHeliumSpilloverGate(paths, capCfg, lowSpend)
+	if gate.Eligible {
+		return chain, nil, "", gate
+	}
+	for _, m := range chain {
+		if IsHeliumModel(m) {
+			skipped = append(skipped, m)
+		} else {
+			selectedChain = append(selectedChain, m)
+		}
+	}
+	if len(selectedChain) == 0 {
+		selectedChain = append([]string{}, config.DefaultCloudFallbackChain...)
+	}
+	return selectedChain, skipped, gate.Reason, gate
 }

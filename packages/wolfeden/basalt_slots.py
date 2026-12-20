@@ -55,23 +55,34 @@ __all__ = [
     "MAX_LOCAL_BASALT_CONCURRENT",
     "DEFAULT_SPILLOVER_MODEL",
     "DEFAULT_SPILLOVER_CHAIN",
+    "DEFAULT_OPENROUTER_SPILLOVER_CHAIN",
+    "DEFAULT_ANTIGRAVITY_SPILLOVER_MAX_PCT",
     "SLOTS_DIRNAME",
     "SLOT_WRITE_GRACE_S",
     "SPILLOVER_REASON_CAP_REACHED",
     "SPILLOVER_REASON_BUILDER_CAP_REACHED",
     "SPILLOVER_REASON_REVIEWER_CAP_REACHED",
+    "SPILLOVER_SKIP_REASON_QUOTA_EXHAUSTED",
+    "SPILLOVER_SKIP_REASON_AGY_UNAVAILABLE",
+    "SPILLOVER_SKIP_REASON_AUTH_EXPIRED",
     "BasaltSlotLease",
     "acquire_slot",
     "acquire_slot_detailed",
+    "default_antigravity_quota_path",
     "default_repo_root",
     "default_fleet_policy_path",
     "effective_spillover_chain",
+    "evaluate_helium_spillover_gate",
     "has_free_reviewer_slot",
     "inspect_active_slots",
     "is_basalt_model",
+    "is_helium_model",
     "is_pid_alive",
     "normalize_slot_role",
+    "read_antigravity_quota_snapshot",
     "read_local_basalt_cap_config",
+    "resolve_antigravity_spillover_threshold",
+    "select_quota_aware_spillover_chain",
     "spillover_meta_fields",
 ]
 
@@ -85,10 +96,14 @@ DEFAULT_LOCAL_BASALT_MAX_BUILDERS = 2
 DEFAULT_LOCAL_BASALT_MAX_REVIEWERS = 2
 #: Hard ceiling; anything higher is clamped down to this.
 MAX_LOCAL_BASALT_CONCURRENT = 12
-#: OpenRouter model a capped local Pup spills over to.
-DEFAULT_SPILLOVER_MODEL = "qwen4"
-#: Fallback order after :data:`DEFAULT_SPILLOVER_MODEL` when that route is down.
-DEFAULT_SPILLOVER_CHAIN = ("qwen4", "deepseek", "glm")
+#: Default spillover model ahead of OpenRouter: Gemini 4 Helium ($0 Antigravity Plan credits).
+DEFAULT_SPILLOVER_MODEL = "helium"
+#: Fallback order: Helium ($0 Antigravity Plan while quota < threshold) -> OpenRouter chain.
+DEFAULT_SPILLOVER_CHAIN = ("helium", "qwen4", "deepseek", "glm")
+#: OpenRouter-only fallback chain used when Helium is skipped (quota >= threshold or agy unavailable).
+DEFAULT_OPENROUTER_SPILLOVER_CHAIN = ("qwen4", "deepseek", "glm")
+#: Default Antigravity 5h/7d utilization ceiling (%) at or above which Helium spillover is skipped.
+DEFAULT_ANTIGRAVITY_SPILLOVER_MAX_PCT = 95.0
 #: Sub-directory of ``runs/`` holding the slot lock files.
 SLOTS_DIRNAME = ".local-basalt-slots"
 #: A lock younger than this that is empty/unparseable is mid-write, not stale.
@@ -99,6 +114,10 @@ SPILLOVER_REASON_CAP_REACHED = "local_basalt_cap_reached"
 SPILLOVER_REASON_BUILDER_CAP_REACHED = "local_basalt_builder_cap_reached"
 #: ``meta.json`` value of ``spillover_reason`` when the Reviewer cap forced fallback.
 SPILLOVER_REASON_REVIEWER_CAP_REACHED = "local_basalt_reviewer_cap_reached"
+#: Reasons Helium was skipped in quota-aware spillover selection.
+SPILLOVER_SKIP_REASON_QUOTA_EXHAUSTED = "antigravity_quota_exhausted"
+SPILLOVER_SKIP_REASON_AGY_UNAVAILABLE = "agy_cli_unavailable"
+SPILLOVER_SKIP_REASON_AUTH_EXPIRED = "antigravity_auth_expired"
 
 #: Exclusive-create retries when every free slot name is lost to a race.
 _ACQUIRE_MAX_ATTEMPTS = 6
@@ -152,6 +171,19 @@ def is_basalt_model(model: Any) -> bool:
     if not text:
         return False
     return text in _BASALT_MODEL_NAMES or text.startswith(_BASALT_MODEL_PREFIXES)
+
+
+def is_helium_model(model: Any) -> bool:
+    """True for Gemini 4 Helium alias/model spellings (case-insensitive)."""
+    if not isinstance(model, str):
+        return False
+    text = model.strip().lower()
+    if not text:
+        return False
+    return (
+        text in ("helium", "gemini-helium", "antigravity-helium")
+        or text.startswith("gemini-helium-")
+    )
 
 
 def is_pid_alive(pid: Any) -> bool:
@@ -228,6 +260,37 @@ def default_fleet_policy_path(
     if raw:
         return pathlib.Path(raw)
     return _claude_home_dir(claude_home) / "wolfeden-fleet-policy.json"
+
+
+def default_antigravity_quota_path(
+    claude_home: Any = None, env: Mapping[str, str] | None = None
+) -> pathlib.Path:
+    """Antigravity quota cache path: ``$WOLFEPACK_ANTIGRAVITY_QUOTA_FILE``, else ``~/.claude/...``."""
+    environ = os.environ if env is None else env
+    raw = str(environ.get("WOLFEPACK_ANTIGRAVITY_QUOTA_FILE", "") or "").strip()
+    if raw:
+        return pathlib.Path(raw)
+    return _claude_home_dir(claude_home) / "wolfeden-antigravity-quota.json"
+
+
+def _coerce_pct(value: Any) -> float | None:
+    """Coerce a percentage scalar to a finite float in [0, 100], else None."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        num = float(str(value).strip()) if isinstance(value, str) else float(value)
+    except (TypeError, ValueError):
+        return None
+    if num != num or num in (float("inf"), float("-inf")):
+        return None
+    return max(0.0, min(100.0, num))
+
+
+def _coerce_threshold_pct(value: Any) -> float | None:
+    num = _coerce_pct(value)
+    if num is None or num <= 0.0:
+        return None
+    return max(1.0, min(100.0, num))
 
 
 def _clamp_cap(value: Any) -> int:
@@ -395,6 +458,7 @@ def read_local_basalt_cap_config(
         "builder_spillover_policy": "queue",
         "spillover_model": DEFAULT_SPILLOVER_MODEL,
         "spillover_chain": list(DEFAULT_SPILLOVER_CHAIN),
+        "antigravity_spillover_max_pct": DEFAULT_ANTIGRAVITY_SPILLOVER_MAX_PCT,
         "source": "default",
     }
 
@@ -488,6 +552,9 @@ def read_local_basalt_cap_config(
         chain = _coerce_chain(policy.get("spillover_chain"))
         if chain:
             cfg["spillover_chain"] = chain
+        agy_max_pct = _coerce_threshold_pct(policy.get("antigravity_spillover_max_pct"))
+        if agy_max_pct is not None:
+            cfg["antigravity_spillover_max_pct"] = agy_max_pct
 
     # 5. Environment variables (highest precedence).
     for var in ("WOLFE_LOCAL_BASALT_MAX_CONCURRENT", "LOCAL_BASALT_MAX_CONCURRENT_PUPS"):
@@ -506,8 +573,271 @@ def read_local_basalt_cap_config(
         cap = _coerce_cap(environ.get("WOLFE_LOCAL_BASALT_MAX_REVIEWERS"))
         if cap is not None:
             cfg["max_reviewers"] = _clamp_cap(cap)
+    if "WOLFE_LOCAL_BASALT_SPILLOVER_MODEL" in environ:
+        model = _coerce_model(environ.get("WOLFE_LOCAL_BASALT_SPILLOVER_MODEL"))
+        if model:
+            cfg["spillover_model"] = model
+    if "WOLFE_LOCAL_BASALT_SPILLOVER_CHAIN" in environ:
+        raw_chain = str(environ.get("WOLFE_LOCAL_BASALT_SPILLOVER_CHAIN") or "").strip()
+        if raw_chain:
+            parts = [part.strip() for part in raw_chain.split(",") if part.strip()]
+            chain = _coerce_chain(parts)
+            if chain:
+                cfg["spillover_chain"] = chain
+    if "ANTIGRAVITY_SPILLOVER_MAX_PCT" in environ:
+        agy_max_pct = _coerce_threshold_pct(environ.get("ANTIGRAVITY_SPILLOVER_MAX_PCT"))
+        if agy_max_pct is not None:
+            cfg["antigravity_spillover_max_pct"] = agy_max_pct
 
     return cfg
+
+
+def resolve_antigravity_spillover_threshold(
+    cfg: Mapping[str, Any] | None = None, *, env: Mapping[str, str] | None = None
+) -> float:
+    """Resolve the Antigravity quota ceiling (%) for Helium spillover (default 95%)."""
+    environ: Mapping[str, str] = os.environ if env is None else env
+    env_pct = _coerce_threshold_pct(environ.get("ANTIGRAVITY_SPILLOVER_MAX_PCT"))
+    if env_pct is not None:
+        return env_pct
+    if isinstance(cfg, Mapping):
+        cfg_pct = _coerce_threshold_pct(cfg.get("antigravity_spillover_max_pct"))
+        if cfg_pct is not None:
+            return cfg_pct
+    return DEFAULT_ANTIGRAVITY_SPILLOVER_MAX_PCT
+
+
+def read_antigravity_quota_snapshot(
+    *, claude_home: Any = None, env: Mapping[str, str] | None = None
+) -> dict[str, Any]:
+    """Read the cached WolfeDen Antigravity quota snapshot (pure disk read, never fails)."""
+    path = default_antigravity_quota_path(claude_home, env)
+    raw = _read_json_dict(path)
+    if not raw:
+        return {
+            "available": False,
+            "five_hour_pct": None,
+            "seven_day_pct": None,
+            "max_pct": None,
+            "auth_expired": False,
+            "source": None,
+        }
+    five_h = _coerce_pct(raw.get("five_hour_pct"))
+    if five_h is None:
+        rem_5h = _coerce_pct(raw.get("five_hour_remaining_pct"))
+        if rem_5h is not None:
+            five_h = round(max(0.0, min(100.0, 100.0 - rem_5h)), 2)
+    seven_d = _coerce_pct(raw.get("seven_day_pct"))
+    if seven_d is None:
+        rem_7d = _coerce_pct(raw.get("seven_day_remaining_pct"))
+        if rem_7d is not None:
+            seven_d = round(max(0.0, min(100.0, 100.0 - rem_7d)), 2)
+    pcts = [p for p in (five_h, seven_d) if p is not None]
+    max_pct = max(pcts) if pcts else None
+    auth_expired = bool(raw.get("auth_expired"))
+    return {
+        "available": max_pct is not None or auth_expired,
+        "five_hour_pct": five_h,
+        "seven_day_pct": seven_d,
+        "max_pct": max_pct,
+        "auth_expired": auth_expired,
+        "source": raw.get("source"),
+    }
+
+
+def _find_agy_cli_available(env: Mapping[str, str]) -> bool:
+    disable = str(env.get("WOLFE_AGY_DISABLE", "") or "").strip().lower()
+    if disable in ("1", "true", "yes"):
+        return False
+    override = str(env.get("WOLFE_AGY_BIN", "") or "").strip()
+    if override:
+        return pathlib.Path(override).is_file()
+    try:
+        import shutil
+
+        if shutil.which("agy"):
+            return True
+    except Exception:
+        pass
+    cands: list[pathlib.Path] = []
+    if os.name == "nt":
+        local_app = pathlib.Path(
+            env.get("LOCALAPPDATA") or (pathlib.Path.home() / "AppData" / "Local")
+        )
+        cands.extend([
+            local_app / "agy" / "bin" / "agy.exe",
+            local_app / "agy" / "bin" / "agy.cmd",
+        ])
+    cands.extend([
+        pathlib.Path.home() / ".local" / "bin" / "agy",
+        pathlib.Path("/usr/local/bin/agy"),
+    ])
+    return any(c.is_file() for c in cands)
+
+
+def evaluate_helium_spillover_gate(
+    *,
+    antigravity_quota_pct: float | None = None,
+    quota_snapshot: Mapping[str, Any] | None = None,
+    threshold_pct: float | None = None,
+    agy_available: bool | None = None,
+    low_spend_exhausted_platforms: Any = None,
+    claude_home: Any = None,
+    env: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
+    """Check whether Gemini 4 Helium is eligible for local-basalt spillover.
+
+    Skips Helium cleanly when:
+    - ``agy`` CLI is unavailable (or disabled via ``WOLFE_AGY_DISABLE=1``),
+    - Antigravity is marked exhausted in ``low_spend_exhausted_platforms``,
+    - Cached Antigravity quota marks ``auth_expired: true``, or
+    - Antigravity 5h/7d utilization ``>= threshold_pct`` (default 95%).
+    """
+    environ: Mapping[str, str] = os.environ if env is None else env
+    eff_threshold = (
+        _coerce_threshold_pct(threshold_pct)
+        if threshold_pct is not None
+        else resolve_antigravity_spillover_threshold(env=environ)
+    )
+    if eff_threshold is None:
+        eff_threshold = DEFAULT_ANTIGRAVITY_SPILLOVER_MAX_PCT
+
+    cli_ok = bool(agy_available) if agy_available is not None else _find_agy_cli_available(environ)
+    if not cli_ok:
+        return {
+            "eligible": False,
+            "reason": SPILLOVER_SKIP_REASON_AGY_UNAVAILABLE,
+            "quota_pct": None,
+            "threshold_pct": eff_threshold,
+            "agy_available": False,
+        }
+
+    if isinstance(low_spend_exhausted_platforms, (list, tuple, set)):
+        exhausted_low = {str(p).strip().lower() for p in low_spend_exhausted_platforms}
+        if "antigravity" in exhausted_low:
+            return {
+                "eligible": False,
+                "reason": SPILLOVER_SKIP_REASON_QUOTA_EXHAUSTED,
+                "quota_pct": 100.0,
+                "threshold_pct": eff_threshold,
+                "agy_available": True,
+            }
+
+    used_pct = _coerce_pct(antigravity_quota_pct)
+    if used_pct is None and "WOLFE_ANTIGRAVITY_QUOTA_PCT" in environ:
+        used_pct = _coerce_pct(environ.get("WOLFE_ANTIGRAVITY_QUOTA_PCT"))
+
+    snap = (
+        dict(quota_snapshot)
+        if isinstance(quota_snapshot, Mapping)
+        else (read_antigravity_quota_snapshot(claude_home=claude_home, env=environ) if used_pct is None else {})
+    )
+    if bool(snap.get("auth_expired")):
+        return {
+            "eligible": False,
+            "reason": SPILLOVER_SKIP_REASON_AUTH_EXPIRED,
+            "quota_pct": used_pct if used_pct is not None else _coerce_pct(snap.get("max_pct")),
+            "threshold_pct": eff_threshold,
+            "agy_available": True,
+        }
+    if used_pct is None:
+        pcts = [
+            p
+            for p in (
+                _coerce_pct(snap.get("max_pct")),
+                _coerce_pct(snap.get("five_hour_pct")),
+                _coerce_pct(snap.get("seven_day_pct")),
+            )
+            if p is not None
+        ]
+        if not pcts:
+            for rem_key in ("five_hour_remaining_pct", "seven_day_remaining_pct"):
+                rem = _coerce_pct(snap.get(rem_key))
+                if rem is not None:
+                    pcts.append(round(max(0.0, min(100.0, 100.0 - rem)), 2))
+        if pcts:
+            used_pct = max(pcts)
+
+    if used_pct is not None and used_pct >= eff_threshold:
+        return {
+            "eligible": False,
+            "reason": SPILLOVER_SKIP_REASON_QUOTA_EXHAUSTED,
+            "quota_pct": used_pct,
+            "threshold_pct": eff_threshold,
+            "agy_available": True,
+        }
+
+    return {
+        "eligible": True,
+        "reason": "",
+        "quota_pct": used_pct,
+        "threshold_pct": eff_threshold,
+        "agy_available": True,
+    }
+
+
+def select_quota_aware_spillover_chain(
+    cfg: Mapping[str, Any] | None = None,
+    *,
+    antigravity_quota_pct: float | None = None,
+    quota_snapshot: Mapping[str, Any] | None = None,
+    threshold_pct: float | None = None,
+    agy_available: bool | None = None,
+    low_spend_exhausted_platforms: Any = None,
+    claude_home: Any = None,
+    env: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
+    """Filter ``effective_spillover_chain`` with the Antigravity quota & CLI gate.
+
+    When Helium is ineligible (Antigravity quota ``>= threshold_pct`` or ``agy``
+    CLI unavailable), Helium entries are skipped cleanly and OpenRouter
+    (``qwen4 -> deepseek -> glm``) takes over with skip telemetry recorded.
+    """
+    raw_chain = effective_spillover_chain(cfg)
+    has_helium = any(is_helium_model(m) for m in raw_chain)
+    if not has_helium:
+        return {
+            "chain": raw_chain,
+            "selected": raw_chain[0],
+            "skipped": [],
+            "skip_reason": "",
+            "gate": None,
+        }
+
+    eff_threshold = (
+        threshold_pct
+        if threshold_pct is not None
+        else resolve_antigravity_spillover_threshold(cfg, env=env)
+    )
+    gate = evaluate_helium_spillover_gate(
+        antigravity_quota_pct=antigravity_quota_pct,
+        quota_snapshot=quota_snapshot,
+        threshold_pct=eff_threshold,
+        agy_available=agy_available,
+        low_spend_exhausted_platforms=low_spend_exhausted_platforms,
+        claude_home=claude_home,
+        env=env,
+    )
+    if gate["eligible"]:
+        return {
+            "chain": raw_chain,
+            "selected": raw_chain[0],
+            "skipped": [],
+            "skip_reason": "",
+            "gate": gate,
+        }
+
+    skipped = [m for m in raw_chain if is_helium_model(m)]
+    remaining = [m for m in raw_chain if not is_helium_model(m)]
+    if not remaining:
+        remaining = list(DEFAULT_OPENROUTER_SPILLOVER_CHAIN)
+    return {
+        "chain": remaining,
+        "selected": remaining[0],
+        "skipped": skipped,
+        "skip_reason": gate["reason"],
+        "gate": gate,
+    }
 
 
 def effective_spillover_chain(cfg: Mapping[str, Any] | None) -> list[str]:
@@ -530,10 +860,12 @@ def spillover_meta_fields(
     cap: int,
     chain_attempted: Any = None,
     reason: str = SPILLOVER_REASON_CAP_REACHED,
+    skipped: Any = None,
+    skip_reason: str | None = None,
 ) -> dict[str, Any]:
     """The ``meta.json`` telemetry block written only when a spillover happens."""
     attempted = _coerce_chain(chain_attempted) or [_coerce_model(spillover_to) or spillover_to]
-    return {
+    fields: dict[str, Any] = {
         "spillover_from": str(spillover_from),
         "spillover_to": str(spillover_to),
         "spillover_reason": str(reason),
@@ -541,6 +873,12 @@ def spillover_meta_fields(
         "local_basalt_cap": int(cap),
         "spillover_chain_attempted": attempted,
     }
+    skipped_list = _coerce_chain(skipped)
+    if skipped_list:
+        fields["spillover_skipped"] = skipped_list
+    if isinstance(skip_reason, str) and skip_reason.strip():
+        fields["spillover_skip_reason"] = skip_reason.strip()
+    return fields
 
 
 # --- slot locks ----------------------------------------------------------------

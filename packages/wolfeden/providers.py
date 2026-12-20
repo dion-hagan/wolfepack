@@ -58,6 +58,9 @@ DEFAULT_ROUTING_POLICY = {
 AGY_MODEL_MAP = {
     "antigravity-pro": "gemini-4-neon",
     "antigravity-carbon": "gemini-4-carbon",
+    "antigravity-helium": "gemini-helium",
+    "helium": "gemini-helium",
+    "gemini-helium": "gemini-helium",
     "antigravity-flash": "gemini-4-hydrogen",
     "antigravity-flash-lite": "gemini-4-hydrogen",
 }
@@ -139,6 +142,25 @@ PROVIDER_MODELS = {
         "context_window": 1_048_576,
         "is_local": False,
         "is_subscription": False,
+    },
+    "antigravity-helium": {
+        "id": "antigravity-helium",
+        "label": "Gemini 4 Helium",
+        "provider_id": "antigravity",
+        "family": "antigravity",
+        "agy_model": "gemini-helium-high",
+        "effort_variants": [
+            "gemini-helium-low",
+            "gemini-helium-medium",
+            "gemini-helium-high",
+            "gemini-helium-xhigh",
+        ],
+        "openrouter_model": None,
+        "context_window": 1_048_576,
+        "is_local": False,
+        "is_subscription": False,
+        "billing_source": "plan",
+        "billing_label": "Antigravity Plan",
     },
     "antigravity-flash": {
         "id": "antigravity-flash",
@@ -282,8 +304,8 @@ DEFAULT_PROFILES = [
         "color": "#5bc0eb",
         "slots": {
             "alpha": "antigravity-pro",
-            "beta": "antigravity-flash",
-            "pup": "antigravity-flash-lite",
+            "beta": "antigravity-helium",
+            "pup": "antigravity-helium",
             "reviewer": "glm-pro",
             "scout": "local-vllm",
         },
@@ -338,7 +360,7 @@ _FAILOVER_MODEL_MAP = {
 _BUILTIN_BY_ID = {p["id"]: p for p in DEFAULT_PROFILES}
 _PROFILE_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$")
 _DYNAMIC_MODEL_RE = re.compile(
-    r"^(?:OpenRouter/[A-Za-z0-9._-]+/[A-Za-z0-9._:-]+(?:\[1m\])?|vLLM/[A-Za-z0-9._:-]+|basalt/[A-Za-z0-9._:-]+|Basalt/[A-Za-z0-9._:-]+|Qwen4-35B-A3B-NVFP4|qwen4-35b-a3b-nvfp4)$"
+    r"^(?:OpenRouter/[A-Za-z0-9._-]+/[A-Za-z0-9._:-]+(?:\[1m\])?|vLLM/[A-Za-z0-9._:-]+|basalt/[A-Za-z0-9._:-]+|Basalt/[A-Za-z0-9._:-]+|Qwen4-35B-A3B-NVFP4|qwen4-35b-a3b-nvfp4|helium|gemini-helium(?:-(?:low|medium|high|xhigh))?)$"
 )
 
 
@@ -443,8 +465,9 @@ def _find_codex_bin():
 def resolve_agy_model(model, effort=""):
     """Map an Antigravity alias key to a valid `agy --model` identifier."""
     raw = str(model or "antigravity-pro").strip()
+    raw_low = raw.lower()
     eff = str(effort or "").strip().lower()
-    base = AGY_MODEL_MAP.get(raw, raw)
+    base = AGY_MODEL_MAP.get(raw, AGY_MODEL_MAP.get(raw_low, raw))
     if base.startswith("gemini-pro-orchestrator"):
         return base
     if re.search(r"-(?:low|medium|high|xhigh)$", base):
@@ -454,7 +477,7 @@ def resolve_agy_model(model, effort=""):
         tier = "low"
     elif eff == "medium":
         tier = "medium"
-    elif eff == "max" and base != "gemini-4-carbon":
+    elif eff in ("xhigh", "max") and base != "gemini-4-carbon":
         tier = "xhigh"
     return f"{base}-{tier}"
 
@@ -1272,7 +1295,7 @@ def provider_for_model(model, resolved_model=None):
             return "local-vllm"
         if tok.startswith("qwen") and "/" not in tok:
             return "local-vllm"
-        if tok.startswith("antigravity") or any(w in tok for w in ("gemini", "neon", "carbon", "argon", "hydrogen")):
+        if tok.startswith("antigravity") or tok == "helium" or any(w in tok for w in ("gemini", "neon", "carbon", "helium", "argon", "hydrogen")):
             return "antigravity"
         if tok.startswith("codex") or tok.startswith("gpt-") or tok.startswith("openai/") or any(w in tok for w in ("astra", "sol", "terra", "luna")):
             return "codex"
@@ -2058,8 +2081,13 @@ def resolve_execution_route(
     steps = []
     exact_or = meta.get("openrouter_model") if meta else (req if req.startswith("OpenRouter/") else None)
 
-    is_native_plan_family = req.startswith("antigravity-") or req.startswith("codex-")
-    if req.startswith("antigravity-"):
+    is_antigravity_model = (
+        req.startswith("antigravity-")
+        or req.lower() in ("helium", "gemini-helium")
+        or req.lower().startswith("gemini-helium-")
+    )
+    is_native_plan_family = is_antigravity_model or req.startswith("codex-")
+    if is_antigravity_model:
         a_info = cli.get("agy") or {}
         has_sdk = _has_module("google.antigravity")
         if has_sdk or (a_info.get("installed") and a_info.get("authenticated")):
@@ -2406,7 +2434,7 @@ def run_provider_prompt(
     meta = PROVIDER_MODELS.get(model)
 
     try:
-        if model.startswith("antigravity-"):
+        if model.startswith("antigravity-") or model.lower() in ("helium", "gemini-helium") or model.lower().startswith("gemini-helium-"):
             sdk_res = _try_antigravity_sdk(model, prompt, cwd, sub_timeout) if not is_valid_uuid(session_id) else None
             if sdk_res is not None:
                 ok, text, err = sdk_res
