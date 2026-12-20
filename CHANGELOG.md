@@ -5,6 +5,26 @@ All notable changes to WolfePack are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.0] - 2026-12-20
+
+### Changed
+
+- **Fleet Capacity, What-If Playground & Scaling Telemetry:** Shipped two-pass Fleet Capacity & What-If Playground (`fleet_planner.py`, `/api/fleet/*`, stateless Sara Quote JSON v1, Tier-3 confirmed Fleet Apply), role-aware **2-Builder / 2-Reviewer Basalt slot split** with 10-agent workstation ceiling, tiered Reviewer routing (`local-basalt` small diffs + `glm-pro` medium-effort default), **Gemini 4 Helium High (`antigravity-helium`)** Sonnet-tier Pup/Beta & quota-aware spillover ahead of OpenRouter, and interactive **KV Thrash & Failure SVG Line Charts** (`/api/usage/scaling`, `scaling_telemetry.py`, `js/scaling-charts.js`).
+- **Visual Beads Cockpit, Show Page, Previews & Self-Calibrating ETAs:** Full Tasks & Beads Cockpit UI (`Ready -> In Progress -> In Review -> Blocked -> Closed`), Bead Show Page (`#beadShowView`) with PACK-SITREP & live LOGSTAT rail, native inline Bead reference highlighting & hover/click Preview Deck (with cross-project resolution, 404-not-502, and 15s TTL single-flight cache), and aggressive self-calibrating Bead ETA engine (60d winsorized p35, Basalt saturation, browser-local TZ).
+- **Rich Agent Cards, Chat UX & Right Side Panel:** Inline theme-safe HTML/SVG report cards, interactive `dispatch-card` & `action-card`/`decision-card` (persisted state, local `/api/...` allowlist, busy-thread FIFO queueing), cardless left-aligned inter-agent author renderer (`wp-xas`), Beta/Pup user-read-only guard with explicit per-thread unlock, Claude-Desktop-style resizable Right Side Panel persisting open/pinned documents & prior-shift artifacts across shift rotations (`wp-e3l.3`), slim 48px chat header, scroll-driven chrome auto-hide, clickable fenced `/api/local-file` preview modal, sticky Settings search bar, and `renderSidebar()` render-signature guard stopping 1.2s DOM thrash.
+- **Multi-Pack v3, Safe Janitor, Graceful Restart & Pulse Checkpoints:** Consolidated Multi-Pack Rail with live quota failover & per-pack Usage analytics, **Pulse Release-Window Checkpoints** (`pulse.py`, 30m clock-aligned `:00/:30`, 5m wind-down, +3m soft grace, skip-if-clean, header Pulse pill & auto-resume), **Den-Lead-Orchestrated Graceful Server Restart** (`restart_drain.py`, `503 server_draining`, choice modal & resume banner), rotated-shift zombie reply guard (`409 shift_rotated` + boot auto-archive), Safe Janitor UI + Initiative hygiene audit phase + bounded worktree perf, and Antigravity Desktop opt-in toggle (default OFF).
+- **Same-Network LAN Hub, Quota Guard & Hardening:** Token/cookie-gated LAN/Tailscale Hub Mode (`lan_hub.py`, inline SVG QR, constant-time auth), multi-device quota-delta calibration guard (`quota_calibration.py`), `bg_tasks.py` Python 3.13 `_pyrepl` fix + runaway log cap, hard pytest-ngrok isolation (`tests/_isolation.py`), Windows no-flash `creationflags` across all subprocesses, Playwright Dark+Light E2E gate (`tests/test_wolfeden_e2e_smoke.py`), and `howl` runner allowlist + OpenRouter actual-cash retro pricing.
+- **OOB Readiness, Persistent Rules Ledger, `/about` & `wolfepack.dev` Website:** Unified OOB bootstrap across `setup.py` / `install.ps1` / `howl setup` / `sync-memory.py`, 2-scope persistent standing rules ledger (`~/.wolfepack/memory/RULES.md` + `standing-rules` skill), HTML/JS `source-index.py` + Phase 1 modular JS/route extraction, `/about` page with animated 5-station assembly line, and standalone `site/` public website (`wolfepack.dev` Early Access landing, native `/api/waitlist`, 12 Tech Blog stories, 9 Wiki Docs, 29 bundled assets, and `$5/mo` DigitalOcean App Platform spec).
+
+### Benchmark Verification
+
+- Suite: coder-eval
+- Model: local-basalt (basalt/qwen4-35b-a3b)
+- Tasks passed: 100.0% (6/6)
+- Weighted score: 1.000
+- Cost per pass: $0.00
+- Median duration: 13.3s
+
 ## [1.2.0] - 2026-12-19
 
 ### Changed
