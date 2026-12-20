@@ -26,3 +26,4 @@
   - [07 · Gating Releases with Evidence: Benchmarks & Sandbox Purity](Blog-07-Pre-Release-Benchmarks-and-Sandbox-Purity)
   - [08 · Git-Native Task Graphs: Beads & Health Cockpit](Blog-08-Beads-DAG-and-Health-Cockpit)
   - [09 · First-Class Workers: Pup Linking, Hygiene & Live Focus](Blog-09-Pup-Linking-Sidebar-Hygiene-and-Live-Focus)
+  - [10 · Leading the Pack: Command Post Vision](Blog-10-Leading-the-Pack-Command-Post-Vision)

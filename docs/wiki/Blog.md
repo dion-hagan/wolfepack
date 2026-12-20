@@ -8,6 +8,15 @@ Most AI write-ups show a cherry-picked screenshot and hide the messy engineering
 
 ---
 
+## Vision & Philosophy
+
+### 10 · [Leading the Pack: Why Multi-Agent AI Needs a Command Post, Not Another Chat Box](Blog-10-Leading-the-Pack-Command-Post-Vision)
+*Vision & Philosophy · 5 min read*
+
+When you move from one AI assistant to a team of twelve, the bottleneck stops being intelligence and becomes **trust**. Why we built WolfeDen around a clear chain of command, a single shared map, three-tier rules of engagement, and live supply-line war-gaming — so leading an AI pack feels **quiet, legible, and firmly under your command**.
+
+---
+
 ## Stories From Our `v1.2.0` Engineering Sprint
 
 ### 01 · [From 13 Seconds to 70ms: The Day Our Remote Dashboard Froze Solid](Blog-01-Session-Scan-Meltdown-and-Resilience)

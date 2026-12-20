@@ -60,4 +60,4 @@ Great agent infrastructure shouldn't just be fast in a benchmark — it should f
 
 ---
 
-[← Previous: Git-Native Task Graphs & Health Cockpit](Blog-08-Beads-DAG-and-Health-Cockpit) · [Engineering Blog Index](Blog) · [Back to Wiki Home →](Home)
+[← Previous: Git-Native Task Graphs & Health Cockpit](Blog-08-Beads-DAG-and-Health-Cockpit) · [Engineering Blog Index](Blog) · [Next: Leading the Pack: Command Post Vision →](Blog-10-Leading-the-Pack-Command-Post-Vision)
