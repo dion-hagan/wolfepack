@@ -26087,6 +26087,10 @@ body.light {
 
   function packrunAliasKeyFor(modelOrSession) {
     const m = String(rawModelOf(modelOrSession)).toLowerCase();
+    const extra = (modelOrSession && typeof modelOrSession === "object")
+      ? [modelOrSession.model, modelOrSession.actual_model, modelOrSession.provider, modelOrSession.billing_label]
+          .filter(Boolean).join(" ").toLowerCase()
+      : "";
     if (m.includes("antigravity-helium") || m.includes("gemini-helium") || m === "helium") return "antigravity-helium";
     if (m.includes("antigravity-flash-lite") || m.includes("flash-lite") || m.includes("hydrogen")) return "antigravity-flash-lite";
     if (m.includes("antigravity-flash") || m.includes("argon") || (m.includes("gemini") && m.includes("flash"))) return "antigravity-flash";
@@ -26096,7 +26100,7 @@ body.light {
     if (m.includes("glm-pro") || m.includes("glm-5.4")) return "glm-pro";
     if (m.includes("glm-5.3") || m.includes("glm-flash") || m === "glm" || m.endsWith("/glm")) return "glm";
     if (m.includes("deepseek")) return "deepseek";
-    if (m.includes("local-basalt") || m.includes("basalt") || m.includes("qwen4-35b-a3b-nvfp4")) return "local-basalt";
+    if (m.includes("local-basalt") || m.includes("basalt") || m.includes("qwen4-35b-a3b-nvfp4") || extra.includes("local-basalt") || extra.includes("basalt")) return "local-basalt";
     if (m.includes("local-vllm") || m.includes("vllm") || m.includes("qwen4-35b-a3b")) return "local-vllm";
     return null;
   }
@@ -47214,6 +47218,25 @@ body.light {
     return html;
   }
 
+  function formatTelemetryModelLabel(row, fallbackLabel) {
+    const base = String(fallbackLabel || "").trim();
+    if (!row || typeof row !== "object") return base;
+    const resolved = String(row.resolved_model || "").trim();
+    const resLow = resolved.toLowerCase();
+    if (resLow.startsWith("basalt/") && resolved.length > 7) {
+      return "basalt/" + resolved.slice(7);
+    }
+    if (resLow.startsWith("vllm/") && resolved.length > 5) {
+      return "vLLM/" + resolved.slice(5);
+    }
+    const hint = [row.model_alias, row.model, row.provider, row.billing_label]
+      .filter(Boolean).join(" ").toLowerCase();
+    if (base && !base.includes("/") && (hint.includes("basalt") || hint.includes("nvfp4"))) {
+      return "basalt/" + base;
+    }
+    return base;
+  }
+
   function renderPackBreakdownHtml(breakdown) {
     const rows = Array.isArray(breakdown) ? breakdown : [];
     if (!rows.length) {
@@ -47226,7 +47249,7 @@ body.light {
         : '<span class="pack-muted">&mdash;</span>';
       const label = String(r.model_label || r.model_alias || "");
       const resolved = String(r.resolved_model || "");
-      const shown = label || resolved;
+      const shown = formatTelemetryModelLabel(r, label || resolved);
       const localChip = isLocalRow(r)
         ? '<span class="pack-local-chip mono" title="Local model &mdash; no API cost">$0 local</span>'
         : "";
@@ -47372,8 +47395,9 @@ body.light {
     for (const r of list) {
       const planRow = isPlanRow(r);
       const localRow = isLocalRow(r);
-      const tierLabel = typeof o.claudeTierFor === "function" ? o.claudeTierFor(r.model) : String(r.family || r.model || "");
-      const actualLabel = typeof o.actualModelName === "function" ? o.actualModelName(r.model) : String(r.model || "");
+      const rawActual = typeof o.actualModelName === "function" ? o.actualModelName(r.model) : String(r.model || "");
+      const actualLabel = formatTelemetryModelLabel(r, rawActual);
+      const tierLabel = typeof o.claudeTierFor === "function" ? o.claudeTierFor(actualLabel || r.model) : String(r.family || r.model || "");
       const tierBadgeCls = copy.eco === "codex" ? "badge-codex" : (copy.eco === "gemini" ? "badge-antigravity" : "badge-claude");
       const col1 = '<td><span class="badge ' + tierBadgeCls + '" title="' + esc(copy.tierHeader + ": " + tierLabel + " (actual: " + actualLabel + ")") + '">' + esc(tierLabel) + "</span></td>";
       let col2 = '<td><span class="badge badge-' + esc(r.family || "unknown") + '" title="' + esc(copy.tierHeader + ": " + tierLabel) + '">' + esc(actualLabel) + "</span>";
@@ -47536,6 +47560,7 @@ body.light {
 
   window._wolfedenPackAnalyticsHelpers = {
     packKeyOf: packKeyOf,
+    formatTelemetryModelLabel: formatTelemetryModelLabel,
     formatBeadDuration: formatBeadDuration,
     formatTokRate: formatTokRate,
     formatPct: formatPct,

@@ -948,8 +948,8 @@ class TestPackUsageSpilloverAnalytics(BasaltCapIsolationCase):
         hybrid_slices = {
             (b["role"], b["resolved_model"]): b for b in packs["pack_hybrid"]["breakdown"]
         }
-        self.assertEqual(hybrid_slices[("pup", "local-basalt")]["spillover_runs_count"], 0)
-        self.assertEqual(hybrid_slices[("reviewer", "local-basalt")]["spillover_runs_count"], 0)
+        self.assertEqual(hybrid_slices[("pup", "basalt/qwen4-35b-a3b")]["spillover_runs_count"], 0)
+        self.assertEqual(hybrid_slices[("reviewer", "basalt/qwen4-35b-a3b")]["spillover_runs_count"], 0)
 
     def test_a_reason_without_a_from_model_still_counts_as_a_spillover(self):
         sessions = [

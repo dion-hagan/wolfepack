@@ -719,6 +719,7 @@ type Meta struct {
 	Label             string                 `json:"label"`
 	Model             string                 `json:"model"`
 	ResolvedModel     string                 `json:"resolved_model"`
+	ActualModel       string                 `json:"actual_model,omitempty"`
 	Transport         string                 `json:"transport,omitempty"`
 	BillingSource     string                 `json:"billing_source,omitempty"`
 	BillingLabel      string                 `json:"billing_label,omitempty"`
@@ -1480,7 +1481,7 @@ func Run(opts Options) (Result, error) {
 		RunID:             opts.RunID,
 		Label:             opts.Label,
 		Model:             opts.Model,
-		ResolvedModel:     dec.ResolvedModel,
+		ResolvedModel:     NormalizeBasaltResolvedModel(opts.Model, dec.ResolvedModel, BasaltEndpointFromEnv()),
 		Cwd:               opts.Cwd,
 		PermissionMode:    opts.PermissionMode,
 		Sender:            opts.Sender,
@@ -1651,7 +1652,8 @@ func Run(opts Options) (Result, error) {
 				dec.Model = nextModel
 				dec.ResolvedModel = nextResolved
 				meta.Model = nextModel
-				meta.ResolvedModel = nextResolved
+				meta.ResolvedModel = NormalizeBasaltResolvedModel(nextModel, nextResolved, BasaltEndpointFromEnv())
+				meta.ActualModel = ""
 				meta.SpilloverTo = nextModel
 				meta.SpilloverChainAttempted = append(meta.SpilloverChainAttempted, nextModel)
 				applyModelTransportMeta(&meta, nextModel)
@@ -2916,6 +2918,14 @@ func handleStreamLine(line, metaPath, eventsPath string, meta *Meta, state *stre
 			if sid, ok := ev["session_id"].(string); ok && sid != "" {
 				if meta.SessionID == nil || *meta.SessionID != sid {
 					meta.SessionID = &sid
+					meta.UpdatedAt = isoNow()
+					_ = writeMeta(metaPath, meta)
+				}
+			}
+			if rawModel, authoritative := extractStreamEventModel(ev); rawModel != "" {
+				normModel := NormalizeBasaltModelID(rawModel, meta.Model, meta.ResolvedModel, BasaltEndpointFromEnv())
+				if normModel != "" && (authoritative || meta.ActualModel == "") && meta.ActualModel != normModel {
+					meta.ActualModel = normModel
 					meta.UpdatedAt = isoNow()
 					_ = writeMeta(metaPath, meta)
 				}

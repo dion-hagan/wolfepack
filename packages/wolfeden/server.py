@@ -7170,6 +7170,145 @@ def _normalize_model_slug(raw):
     return text
 
 
+_NON_BASALT_CLOUD_MODEL_PREFIXES = ("claude-", "gemini-", "gpt-", "o1-", "o3-", "o4-")
+
+
+def _is_basalt_endpoint_url(raw):
+    """True when ``raw`` points at the local Basalt endpoint (:8085 or WOLFEPACK_BASALT_URL)."""
+    text = str(raw or "").strip()
+    if not text:
+        return False
+
+    def _host_port(val):
+        cand = str(val or "").strip()
+        if not cand:
+            return "", None
+        if "://" not in cand:
+            cand = "http://" + cand
+        try:
+            parsed = urllib.parse.urlparse(cand)
+            return (parsed.hostname or "").lower(), parsed.port
+        except ValueError:
+            return "", None
+
+    host, port = _host_port(text)
+    if port == 8085:
+        return True
+    cfg_url = os.environ.get("WOLFEPACK_BASALT_URL") or os.environ.get("BASALT_URL") or ""
+    if cfg_url:
+        cfg_host, cfg_port = _host_port(cfg_url)
+        if host and cfg_host and host == cfg_host and port is not None and port == cfg_port:
+            return True
+    return False
+
+
+def _is_basalt_telemetry_context(requested_model=None, resolved_model=None, provider=None, endpoint=None):
+    """True when a run or usage row executes on local Basalt (by alias, route, provider, or :8085)."""
+    for cand in (requested_model, resolved_model):
+        low = str(cand or "").strip().lower()
+        if low in ("local-basalt", "qwen4-35b-a3b-nvfp4") or low.startswith("basalt/"):
+            return True
+    prov = str(provider or "").strip().lower()
+    if prov in ("basalt", "local-basalt", "local basalt"):
+        return True
+    return _is_basalt_endpoint_url(endpoint)
+
+
+def _normalize_basalt_model(
+    raw_model,
+    *,
+    requested_model=None,
+    resolved_model=None,
+    provider=None,
+    endpoint=None,
+):
+    """Normalize local-basalt model telemetry to canonical ``basalt/<id>``.
+
+    Preserves any custom model family suffix served by Basalt (e.g.
+    ``mistral-5-nano`` -> ``basalt/mistral-5-nano``), normalizes mixed-case
+    ``Basalt/<id>`` prefixes to lowercase ``basalt/<id>``, and leaves non-Basalt
+    runs plus genuine cloud/provider mismatches untouched.
+    """
+    if raw_model is None:
+        return None
+    text = str(raw_model).strip()
+    if not text or text.lower() == "<synthetic>":
+        return None
+    low = text.lower()
+    if low.startswith("basalt/"):
+        suffix = text[len("basalt/"):].strip()
+        return f"basalt/{suffix}" if suffix else None
+    if not _is_basalt_telemetry_context(
+        requested_model=requested_model,
+        resolved_model=resolved_model,
+        provider=provider,
+        endpoint=endpoint,
+    ):
+        return text
+    if low == "local-basalt":
+        rm = str(resolved_model or "").strip()
+        if rm.lower().startswith("basalt/") and rm[len("basalt/"):].strip():
+            return f"basalt/{rm[len('basalt/'):].strip()}"
+        return "basalt/qwen4-35b-a3b"
+    if "/" in text or low.startswith(_NON_BASALT_CLOUD_MODEL_PREFIXES):
+        return text
+    return f"basalt/{text}"
+
+
+def _normalize_basalt_pair(
+    requested_model,
+    resolved_model,
+    actual_model,
+    *,
+    provider=None,
+    endpoint=None,
+):
+    """Return ``(resolved_model, actual_model)`` with local-basalt telemetry normalized."""
+    norm_actual = _normalize_basalt_model(
+        actual_model,
+        requested_model=requested_model,
+        resolved_model=resolved_model,
+        provider=provider,
+        endpoint=endpoint,
+    )
+    if resolved_model is not None and str(resolved_model).strip():
+        norm_resolved = _normalize_basalt_model(
+            resolved_model,
+            requested_model=requested_model,
+            resolved_model=resolved_model,
+            provider=provider,
+            endpoint=endpoint,
+        )
+    elif _is_basalt_telemetry_context(
+        requested_model=requested_model,
+        provider=provider,
+        endpoint=endpoint,
+    ):
+        if norm_actual and str(norm_actual).lower().startswith("basalt/"):
+            norm_resolved = norm_actual
+        else:
+            norm_resolved = "basalt/qwen4-35b-a3b"
+    else:
+        norm_resolved = resolved_model
+    return norm_resolved, norm_actual
+
+
+def _local_engine_bucket_key(billing_source, model=None, resolved_model=None, provider=None, billing_label=None):
+    """Disambiguate local Basalt vs local vLLM rows that share a bare model name."""
+    if str(billing_source or "") != "local":
+        return ""
+    if _is_basalt_telemetry_context(requested_model=model, resolved_model=resolved_model, provider=provider):
+        return "basalt"
+    blob = " ".join(
+        str(x or "").strip().lower() for x in (model, resolved_model, provider, billing_label)
+    )
+    if "basalt" in blob or "nvfp4" in blob:
+        return "basalt"
+    if "vllm" in blob or "local-vllm" in blob:
+        return "vllm"
+    return ""
+
+
 def _models_match(requested_or_resolved, actual_model, requested_alias=""):
     if not actual_model:
         return True
@@ -8419,6 +8558,13 @@ def _enrich_harness_entry(meta, key, events_path=None):
         raw_u = last_u if last_u is not None else live_u
         is_sampled = False
     blocker_summary = _sanitize_preview_text(meta_dict.get("blocker_summary") or "")
+    resolved_model, actual_model = _normalize_basalt_pair(
+        model,
+        resolved_model,
+        actual_model,
+        provider=meta_dict.get("provider_id") or meta_dict.get("provider"),
+        endpoint=meta_dict.get("api_base_url") or meta_dict.get("endpoint") or meta_dict.get("provider_url"),
+    )
     requested_target = resolved_model or model
     model_mismatch = bool(actual_model and not _models_match(requested_target, actual_model, requested_alias=model or ""))
     mismatch_detail = ""
@@ -10582,7 +10728,12 @@ def _list_sessions_uncached():
             if not owner.get("last_assistant_snippet") and c.get("last_assistant_snippet"):
                 owner["last_assistant_snippet"] = c["last_assistant_snippet"]
             if not owner.get("actual_model") and c.get("model"):
-                owner["actual_model"] = c["model"]
+                owner["actual_model"] = _normalize_basalt_model(
+                    c["model"],
+                    requested_model=owner.get("model"),
+                    resolved_model=owner.get("resolved_model"),
+                    provider=owner.get("provider_id"),
+                )
             continue
         kept_claude.append(c)
 
@@ -11593,12 +11744,23 @@ def _compute_usage_report(window="7d", harness_sessions=None, *, provider_quotas
 
     by_model_map = {}
 
-    def ensure_bucket(billing_source, model_label, provider, is_local, is_sub, billing_label=None):
-        key = (str(billing_source or "openrouter_api"), str(model_label or "").lower())
+    def ensure_bucket(
+        billing_source, model_label, provider, is_local, is_sub, billing_label=None, resolved_model=None
+    ):
+        b_src_key = str(billing_source or "openrouter_api")
+        local_eng = _local_engine_bucket_key(
+            b_src_key,
+            model=model_label,
+            resolved_model=resolved_model,
+            provider=provider,
+            billing_label=billing_label,
+        )
+        key = (b_src_key, str(model_label or "").lower(), local_eng)
         bucket = by_model_map.get(key)
         if bucket is None:
             bucket = {
                 "model": model_label,
+                "resolved_model": resolved_model or None,
                 "billing_source": key[0],
                 "billing_label": billing_label or _BILLING_SOURCE_LABELS.get(key[0], key[0]),
                 "family": _model_family(model_label),
@@ -11621,6 +11783,8 @@ def _compute_usage_report(window="7d", harness_sessions=None, *, provider_quotas
                 "first_ts_epoch": None,
             }
             by_model_map[key] = bucket
+        elif resolved_model and not bucket.get("resolved_model"):
+            bucket["resolved_model"] = resolved_model
         return bucket
 
     def touch_ts(bucket, ts_epoch):
@@ -11659,10 +11823,23 @@ def _compute_usage_report(window="7d", harness_sessions=None, *, provider_quotas
         is_running = s.get("status") == "running"
         if is_running:
             active_threads += 1
-        mlabel = _short_model_label(s.get("model"), s.get("resolved_model"))
+        h_resolved, _ = _normalize_basalt_pair(
+            s.get("model"),
+            s.get("resolved_model"),
+            s.get("actual_model"),
+            provider=s.get("provider_id"),
+        )
+        mlabel = _short_model_label(s.get("model"), h_resolved)
         b_src_h, b_lbl_h = _session_billing_info(s)
-        h_key = (b_src_h, mlabel.lower())
-        counts = harness_threads_by_model.setdefault(h_key, [0, 0, mlabel, b_lbl_h])
+        local_eng_h = _local_engine_bucket_key(
+            b_src_h,
+            model=s.get("model"),
+            resolved_model=h_resolved,
+            provider=(s.get("stats") or {}).get("provider"),
+            billing_label=b_lbl_h,
+        )
+        h_key = (b_src_h, mlabel.lower(), local_eng_h)
+        counts = harness_threads_by_model.setdefault(h_key, [0, 0, mlabel, b_lbl_h, h_resolved])
         counts[0] += 1
         if is_running:
             counts[1] += 1
@@ -11672,8 +11849,9 @@ def _compute_usage_report(window="7d", harness_sessions=None, *, provider_quotas
         cost_source = "ccr"
         matched_harness_keys = set()
         for provider, model, req_count, inp, cr, cw, out, cost_usd, min_ts_str, _max_ts_str in ccr_rows:
-            model_label = _short_model_label(model, model)
-            _, default_provider, is_local, is_sub = _rate_for_model(model, model)
+            eff_model = _normalize_basalt_model(model, provider=provider) or model
+            model_label = _short_model_label(eff_model, eff_model)
+            _, default_provider, is_local, is_sub = _rate_for_model(eff_model, eff_model)
             inp = int(inp or 0)
             cr = int(cr or 0)
             cw = int(cw or 0)
@@ -11684,7 +11862,7 @@ def _compute_usage_report(window="7d", harness_sessions=None, *, provider_quotas
             elif cost_usd is not None and float(cost_usd) > 0:
                 cost = float(cost_usd)
             else:
-                cost = _compute_usage_stats(model, model, {
+                cost = _compute_usage_stats(eff_model, eff_model, {
                     "input_tokens": inp,
                     "cache_read_input_tokens": cr,
                     "cache_creation_input_tokens": cw,
@@ -11697,11 +11875,15 @@ def _compute_usage_report(window="7d", harness_sessions=None, *, provider_quotas
 
             row_plan_prov = None
             if is_local:
-                row_b_src, row_b_lbl = "local", _BILLING_SOURCE_LABELS["local"]
-            elif _is_subscription_ccr_row(provider, model, is_local):
+                row_b_src = "local"
+                if _is_basalt_telemetry_context(resolved_model=eff_model, provider=provider):
+                    row_b_lbl = "Local Basalt ($0)"
+                else:
+                    row_b_lbl = _BILLING_SOURCE_LABELS["local"]
+            elif _is_subscription_ccr_row(provider, eff_model, is_local):
                 row_b_src = "plan"
                 row_plan_prov = _plan_provider_for_session(
-                    {"model": model, "resolved_model": model, "provider_id": provider},
+                    {"model": eff_model, "resolved_model": eff_model, "provider_id": provider},
                     "plan",
                     "",
                 )
@@ -11710,12 +11892,24 @@ def _compute_usage_report(window="7d", harness_sessions=None, *, provider_quotas
                     "codex": "Codex Plan",
                     "claude": "Claude Plan",
                 }.get(row_plan_prov, "Plan")
-            elif _is_direct_anthropic_ccr_row(provider, model, is_local):
+            elif _is_direct_anthropic_ccr_row(provider, eff_model, is_local):
                 row_b_src, row_b_lbl = "claude_api", _BILLING_SOURCE_LABELS["claude_api"]
             else:
                 row_b_src, row_b_lbl = "openrouter_api", _BILLING_SOURCE_LABELS["openrouter_api"]
-            bucket = ensure_bucket(row_b_src, model_label, provider or default_provider, is_local, is_sub, row_b_lbl)
-            row_h_key = (row_b_src, model_label.lower())
+            row_provider = default_provider if (
+                is_local and _is_basalt_telemetry_context(resolved_model=eff_model, provider=provider)
+            ) else (provider or default_provider)
+            bucket = ensure_bucket(
+                row_b_src, model_label, row_provider, is_local, is_sub, row_b_lbl, resolved_model=eff_model
+            )
+            row_local_eng = _local_engine_bucket_key(
+                row_b_src,
+                model=model_label,
+                resolved_model=eff_model,
+                provider=row_provider,
+                billing_label=row_b_lbl,
+            )
+            row_h_key = (row_b_src, model_label.lower(), row_local_eng)
             t_tot, t_act = harness_threads_by_model.get(row_h_key, [0, 0])[:2]
             matched_harness_keys.add(row_h_key)
             bucket["total_threads"] += t_tot
@@ -11754,9 +11948,11 @@ def _compute_usage_report(window="7d", harness_sessions=None, *, provider_quotas
         for h_key, grp in harness_threads_by_model.items():
             if h_key not in matched_harness_keys:
                 b_src_u = h_key[0]
-                t_tot, t_act, mlabel_u, b_lbl_u = grp[0], grp[1], grp[2], grp[3]
-                _, prov, is_loc, is_sub = _rate_for_model(mlabel_u, mlabel_u)
-                bucket = ensure_bucket(b_src_u, mlabel_u, prov, is_loc, is_sub, b_lbl_u)
+                t_tot, t_act, mlabel_u, b_lbl_u, h_res_u = grp[0], grp[1], grp[2], grp[3], grp[4]
+                _, prov, is_loc, is_sub = _rate_for_model(mlabel_u, h_res_u or mlabel_u)
+                bucket = ensure_bucket(
+                    b_src_u, mlabel_u, prov, is_loc, is_sub, b_lbl_u, resolved_model=h_res_u
+                )
                 bucket["total_threads"] += t_tot
                 bucket["active_threads"] += t_act
 
@@ -11764,8 +11960,9 @@ def _compute_usage_report(window="7d", harness_sessions=None, *, provider_quotas
         for day, provider, model, req_count, d_inp, d_cr, d_cw, d_out, d_cost in ccr_daily:
             if day not in daily_map:
                 continue
-            model_label = _short_model_label(model, model)
-            _, _def_prov, is_local, _is_sub = _rate_for_model(model, model)
+            eff_d_model = _normalize_basalt_model(model, provider=provider) or model
+            model_label = _short_model_label(eff_d_model, eff_d_model)
+            _, _def_prov, is_local, _is_sub = _rate_for_model(eff_d_model, eff_d_model)
             d_inp = int(d_inp or 0)
             d_cr = int(d_cr or 0)
             d_cw = int(d_cw or 0)
@@ -11796,7 +11993,13 @@ def _compute_usage_report(window="7d", harness_sessions=None, *, provider_quotas
         cost_source = "packrun"
         for s, ts in harness_filtered:
             st = s.get("stats") or {}
-            model_label = _short_model_label(s.get("model"), s.get("resolved_model"))
+            h_resolved, _ = _normalize_basalt_pair(
+                s.get("model"),
+                s.get("resolved_model"),
+                s.get("actual_model"),
+                provider=s.get("provider_id"),
+            )
+            model_label = _short_model_label(s.get("model"), h_resolved)
             b_src, b_lbl = _session_billing_info(s)
             is_plan_row = b_src == "plan"
             plan_prov = _plan_provider_for_session(s, b_src, b_lbl) if is_plan_row else None
@@ -11811,7 +12014,17 @@ def _compute_usage_report(window="7d", harness_sessions=None, *, provider_quotas
             if first_epoch is not None and (packrun_first_ts is None or first_epoch < packrun_first_ts):
                 packrun_first_ts = first_epoch
 
-            bucket = ensure_bucket(b_src, model_label, st.get("provider"), st.get("is_local"), st.get("is_subscription"), b_lbl)
+            h_provider = st.get("provider")
+            if (
+                h_resolved
+                and str(h_resolved).lower().startswith("basalt/")
+                and str(h_provider or "").strip().lower() in ("", "local gpu", "local", "other")
+            ):
+                h_provider = "Local Basalt"
+            bucket = ensure_bucket(
+                b_src, model_label, h_provider, st.get("is_local"), st.get("is_subscription"), b_lbl,
+                resolved_model=h_resolved or s.get("model"),
+            )
             bucket["total_threads"] += 1
             if s.get("status") == "running":
                 bucket["active_threads"] += 1
@@ -11977,7 +12190,7 @@ def _compute_usage_report(window="7d", harness_sessions=None, *, provider_quotas
             if b_src_f != "plan":
                 continue
             mlabel_f = _short_model_label(s_f.get("model"), s_f.get("resolved_model"))
-            if (b_src_f, mlabel_f.lower()) in matched_harness_keys:
+            if (b_src_f, mlabel_f.lower(), "") in matched_harness_keys:
                 continue
             _sid_f = str(s_f.get("session_id") or s_f.get("id") or "").strip()
             if b_lbl_f == "Claude Plan" and _sid_f and _sid_f in claude_transcript_sids:
@@ -12658,7 +12871,13 @@ def _compute_pack_usage_analytics(
         if s.get("model_mismatch") and s.get("actual_model"):
             resolved_model = str(s["actual_model"]).strip()
         else:
-            resolved_model = str(s.get("resolved_model") or s.get("actual_model") or s.get("model") or "unknown").strip()
+            norm_res, norm_act = _normalize_basalt_pair(
+                s.get("model"),
+                s.get("resolved_model"),
+                s.get("actual_model"),
+                provider=s.get("provider_id"),
+            )
+            resolved_model = str(norm_res or norm_act or s.get("model") or "unknown").strip()
         model_alias = str(s.get("model") or resolved_model).strip()
         model_label = _short_model_label(s.get("model"), resolved_model)
         b_src, b_lbl = _session_billing_info(s)
@@ -12766,14 +12985,26 @@ def _compute_pack_usage_analytics(
         # label (e.g. "OpenRouter/deepseek/x[1m]" folds into "deepseek/x"); the
         # full resolved_model string is kept on the row for display and the
         # forward-compat v3 key.
-        bd_key = (role, b_src, model_label.lower())
-        bd = bucket["breakdown"].get(bd_key)
         st_s = s.get("stats") if isinstance(s.get("stats"), dict) else {}
         _, default_prov, default_local, default_sub = _rate_for_model(s.get("model"), resolved_model)
         if str(resolved_model or "").strip().lower().startswith("openrouter/"):
             default_local = False
             default_prov = "OpenRouter"
         bd_provider = str(st_s.get("provider") or default_prov or "Other")
+        if (
+            str(resolved_model or "").strip().lower().startswith("basalt/")
+            and bd_provider.strip().lower() in ("", "local gpu", "local", "other")
+        ):
+            bd_provider = "Local Basalt"
+        bd_local_eng = _local_engine_bucket_key(
+            b_src,
+            model=model_alias,
+            resolved_model=resolved_model,
+            provider=bd_provider,
+            billing_label=b_lbl,
+        )
+        bd_key = (role, b_src, model_label.lower(), bd_local_eng)
+        bd = bucket["breakdown"].get(bd_key)
         if bd is None:
             bd = bucket["breakdown"][bd_key] = {
                 "model_alias": model_alias,
@@ -12976,7 +13207,7 @@ def _compute_pack_usage_analytics(
         breakdown_out = []
         pack_plan_acc = {}
         for bd_key, bd in bucket["breakdown"].items():
-            bd_rm = bd.get("resolved_model") or bd_key[-1]
+            bd_rm = bd.get("resolved_model") or bd_key[2]
             br = {
                 "project_id": ident["project_id"],
                 "project_name": ident["project_name"],
@@ -17421,6 +17652,13 @@ def _load_session_meta_light(source, key, *, need_context_pct=False):
         if ctx_used is None:
             ctx_used = 0
         _attach_context_stats(stats, raw.get("model"), raw.get("resolved_model"), ctx_used)
+    light_resolved, light_actual = _normalize_basalt_pair(
+        raw.get("model"),
+        raw.get("resolved_model"),
+        raw.get("actual_model"),
+        provider=raw.get("provider_id") or raw.get("provider"),
+        endpoint=raw.get("api_base_url") or raw.get("endpoint") or raw.get("provider_url"),
+    )
     out = dict(raw)
     out.update({
         "id": canonical_id,
@@ -17430,8 +17668,8 @@ def _load_session_meta_light(source, key, *, need_context_pct=False):
         "agy_conversation_id": raw.get("agy_conversation_id") or None,
         "cwd": raw.get("cwd") or None,
         "model": raw.get("model"),
-        "resolved_model": raw.get("resolved_model"),
-        "actual_model": (str(raw.get("actual_model") or "").strip() or None),
+        "resolved_model": light_resolved,
+        "actual_model": light_actual,
         "label": label,
         "display_title": custom_title or label,
         "role": raw.get("role"),
