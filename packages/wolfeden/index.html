@@ -18200,6 +18200,464 @@ body.light .pulse-popover {
 }
 /* --- End Pulse Release-Window Checkpoints (wp-4y0.7) --- */
 /* --- End Right Side Workspace Panel (wp-uu3) --- */
+
+/* Zero-Drop Health KPI & Drop Recovery Audit Drawer (wp-ynv.3) */
+.cockpit-strip.is-collapsed #cockpitZeroDropPill:not(.has-alert) {
+  display: none;
+}
+.cockpit-pill.zero-drop {
+  cursor: pointer;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text);
+  font-weight: 600;
+  transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
+}
+.cockpit-pill.zero-drop:hover {
+  background: var(--hover);
+}
+.cockpit-pill.zero-drop.state-ok {
+  border-color: color-mix(in srgb, var(--ok) 45%, var(--border));
+  color: var(--ok);
+}
+.cockpit-pill.zero-drop.state-warn {
+  border-color: color-mix(in srgb, var(--warn) 55%, var(--border));
+  color: var(--warn);
+}
+.cockpit-pill.zero-drop.state-danger {
+  border-color: color-mix(in srgb, var(--danger) 60%, var(--border));
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 12%, var(--surface));
+}
+.tasks-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.tr-kpi-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.3;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s ease, border-color 0.14s ease, transform 0.12s ease;
+}
+.tr-kpi-pill:hover {
+  background: var(--hover);
+}
+.tr-kpi-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--ok);
+  flex-shrink: 0;
+}
+.tr-kpi-label {
+  font-weight: 700;
+  color: var(--text);
+}
+.tr-kpi-metrics {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.tr-kpi-pill.state-ok {
+  border-color: color-mix(in srgb, var(--ok) 48%, var(--border));
+}
+.tr-kpi-pill.state-ok .tr-kpi-dot {
+  background: var(--ok);
+}
+.tr-kpi-pill.state-ok .tr-kpi-label {
+  color: var(--ok);
+}
+.tr-kpi-pill.state-warn {
+  border-color: color-mix(in srgb, var(--warn) 55%, var(--border));
+}
+.tr-kpi-pill.state-warn .tr-kpi-dot {
+  background: var(--warn);
+}
+.tr-kpi-pill.state-warn .tr-kpi-label {
+  color: var(--warn);
+}
+.tr-kpi-pill.state-danger {
+  border-color: color-mix(in srgb, var(--danger) 65%, var(--border));
+  background: color-mix(in srgb, var(--danger) 10%, var(--surface));
+}
+.tr-kpi-pill.state-danger .tr-kpi-dot {
+  background: var(--danger);
+}
+.tr-kpi-pill.state-danger .tr-kpi-label {
+  color: var(--danger);
+}
+.tr-drawer-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1250;
+  background: rgba(12, 10, 8, 0.62);
+  display: none;
+  justify-content: flex-end;
+  align-items: stretch;
+}
+.tr-drawer-backdrop.open {
+  display: flex;
+}
+.tr-drawer-panel {
+  width: min(620px, 96vw);
+  height: 100%;
+  background: var(--bg);
+  color: var(--text);
+  border-left: 1px solid var(--border-strong);
+  box-shadow: -12px 0 36px rgba(0, 0, 0, 0.42);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.tr-drawer-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 14px 18px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+.tr-drawer-title-group {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.tr-drawer-header h2 {
+  margin: 0;
+  font-size: 15.5px;
+  font-weight: 700;
+  color: var(--text);
+}
+.tr-health-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+}
+.tr-health-badge.state-ok {
+  color: var(--ok);
+  border-color: color-mix(in srgb, var(--ok) 48%, var(--border));
+}
+.tr-health-badge.state-warn {
+  color: var(--warn);
+  border-color: color-mix(in srgb, var(--warn) 55%, var(--border));
+}
+.tr-health-badge.state-danger {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 60%, var(--border));
+}
+.tr-drawer-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 16px 18px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.tr-drawer-error {
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--danger) 55%, var(--border));
+  background: color-mix(in srgb, var(--danger) 12%, var(--surface));
+  color: var(--danger);
+  font-size: 12.5px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.tr-drawer-error[hidden] {
+  display: none;
+}
+.tr-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+@media (max-width: 560px) {
+  .tr-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+.tr-kpi-card {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+.tr-kpi-card-label {
+  font-size: 11px;
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+.tr-kpi-card-val {
+  font-family: var(--font-mono);
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--text);
+}
+.tr-kpi-card.is-ok .tr-kpi-card-val {
+  color: var(--ok);
+}
+.tr-kpi-card.is-warn .tr-kpi-card-val {
+  color: var(--warn);
+}
+.tr-kpi-card.is-danger .tr-kpi-card-val {
+  color: var(--danger);
+}
+.tr-drawer-meta {
+  font-size: 12px;
+  color: var(--muted);
+  font-family: var(--font-mono);
+}
+.tr-actions-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.tr-scan-banner {
+  padding: 9px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12.5px;
+}
+.tr-scan-banner[hidden] {
+  display: none;
+}
+.tr-scan-banner.is-ok {
+  border-color: color-mix(in srgb, var(--ok) 48%, var(--border));
+  color: var(--ok);
+}
+.tr-scan-banner.is-warn {
+  border-color: color-mix(in srgb, var(--warn) 55%, var(--border));
+  color: var(--warn);
+}
+.tr-scan-banner.is-danger {
+  border-color: color-mix(in srgb, var(--danger) 60%, var(--border));
+  color: var(--danger);
+}
+.tr-section {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  padding: 12px 14px;
+}
+.tr-section-title {
+  margin: 0 0 10px;
+  font-size: 12.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+.tr-config-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 14px;
+  align-items: center;
+}
+@media (max-width: 520px) {
+  .tr-config-grid {
+    grid-template-columns: 1fr;
+  }
+}
+.tr-check-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text);
+  cursor: pointer;
+}
+.tr-select-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text);
+}
+.tr-select-row select {
+  background: var(--surface-2);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  padding: 4px 8px;
+  font-size: 12.5px;
+}
+.tr-config-footer {
+  margin-top: 10px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.tr-config-status {
+  font-size: 12px;
+  color: var(--muted);
+}
+.tr-config-status.is-ok {
+  color: var(--ok);
+}
+.tr-config-status.is-warn {
+  color: var(--warn);
+}
+.tr-config-status.is-danger {
+  color: var(--danger);
+}
+.tr-shift-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+.tr-shift-table th,
+.tr-shift-table td {
+  text-align: left;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+  color: var(--text);
+}
+.tr-shift-table th {
+  font-size: 11px;
+  color: var(--muted);
+  font-weight: 600;
+}
+.tr-cell-danger {
+  color: var(--danger);
+  font-weight: 700;
+}
+.tr-threads-cell {
+  color: var(--muted);
+  font-size: 11.5px;
+}
+.tr-drops-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.tr-drop-row {
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.tr-drop-row-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.tr-status-badge {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+}
+.tr-status-badge.status-open {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 55%, var(--border));
+}
+.tr-status-badge.status-recovering {
+  color: var(--warn);
+  border-color: color-mix(in srgb, var(--warn) 55%, var(--border));
+}
+.tr-status-badge.status-recovered {
+  color: var(--ok);
+  border-color: color-mix(in srgb, var(--ok) 48%, var(--border));
+}
+.tr-cause-badge {
+  font-size: 11.5px;
+  color: var(--muted);
+  font-weight: 600;
+}
+.tr-drop-time {
+  margin-left: auto;
+  font-size: 11.5px;
+  color: var(--muted);
+  font-family: var(--font-mono);
+}
+.tr-drop-summary {
+  font-size: 13px;
+  color: var(--text);
+  word-break: break-word;
+}
+.tr-drop-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+}
+.tr-chip {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--muted);
+}
+.tr-chip-bead {
+  color: var(--claude);
+  border-color: color-mix(in srgb, var(--claude) 45%, var(--border));
+}
+.tr-drop-rec-time {
+  color: var(--ok);
+  font-family: var(--font-mono);
+}
+.tr-mono {
+  font-family: var(--font-mono);
+}
+.tr-empty {
+  font-size: 12.5px;
+  color: var(--muted);
+  padding: 6px 2px;
+}
+:root[data-theme="light"] .tr-drawer-backdrop,
+body.theme-light .tr-drawer-backdrop,
+body.light .tr-drawer-backdrop {
+  background: rgba(36, 27, 21, 0.42);
+}
+:root[data-theme="light"] .tr-drawer-panel,
+body.theme-light .tr-drawer-panel,
+body.light .tr-drawer-panel {
+  background: var(--bg);
+  color: var(--text);
+  box-shadow: -12px 0 36px rgba(36, 27, 21, 0.18);
+}
+:root[data-theme="light"] .tr-kpi-pill,
+body.theme-light .tr-kpi-pill,
+body.light .tr-kpi-pill {
+  background: var(--surface);
+  color: var(--text);
+}
+/* End Zero-Drop Health KPI & Drop Recovery Audit Drawer (wp-ynv.3) */
 </style>
 </head>
 <body>
@@ -18502,6 +18960,7 @@ body.light .pulse-popover {
       <button class="cockpit-pill approvals" id="cockpitApprovalsPill" type="button" style="display:none" title="Open pending approvals">0 Approvals</button>
       <span class="cockpit-pill pr-ci" id="cockpitPrCiPill" title="PR / CI status">PR/CI: 0</span>
       <span class="cockpit-pill guard" id="cockpitGuardPill" title="Workload Guard status">Guard: OK</span>
+      <button class="cockpit-pill zero-drop state-ok" id="cockpitZeroDropPill" type="button" aria-haspopup="dialog" aria-controls="taskRecoveryDrawer" title="Zero-Drop Task Recovery Health — click to open audit drawer">Zero-Drop: 0/24h &middot; 100% &middot; 0h</button>
       <button class="cockpit-pill beads-jump" id="cockpitOpenBeadsBtn" type="button" title="Open Beads DAG board">Beads DAG <span class="count-pill" id="cockpitReadyCountPill" style="display:none">0</span></button>
       <div class="pulse-pill-wrap" id="pulsePillWrap">
         <button class="pulse-pill phase-sprint" id="pulsePillBtn" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="pulsePopover" title="Pulse Release-Window Checkpoints">
@@ -18925,6 +19384,11 @@ body.light .pulse-popover {
           <h1>Tasks &amp; Beads Cockpit</h1>
           <p>Every bead across your projects: initiatives, Kanban board, per-agent swimlanes and the DAG in one view.</p>
         </div>
+        <button class="tr-kpi-pill state-ok" id="tasksZeroDropPill" type="button" aria-haspopup="dialog" aria-controls="taskRecoveryDrawer" title="Zero-Drop Task Recovery Health — click to open audit drawer">
+          <span class="tr-kpi-dot" aria-hidden="true"></span>
+          <span class="tr-kpi-label">Zero-Drop</span>
+          <span class="tr-kpi-metrics" id="tasksZeroDropMetrics">0 drops/24h &middot; 100% rec &middot; 0h streak &middot; 0 at risk</span>
+        </button>
       </div>
 
       <div class="tasks-overload-banner" id="tasksOverloadBanner" style="display:none"></div>
@@ -21597,6 +22061,67 @@ body.light .pulse-popover {
 </div>
 <!-- End Fleet Capacity Phase 2 UI (wp-4yc.3) -->
 
+<!-- Zero-Drop Task Recovery Audit Drawer (wp-ynv.3) -->
+<div class="tr-drawer-backdrop" id="taskRecoveryDrawer" role="dialog" aria-modal="true" aria-labelledby="taskRecoveryDrawerTitle" aria-hidden="true">
+  <aside class="tr-drawer-panel">
+    <header class="tr-drawer-header">
+      <div class="tr-drawer-title-group">
+        <h2 id="taskRecoveryDrawerTitle">Drop Recovery Audit</h2>
+        <span class="tr-health-badge state-ok" id="trDrawerHealthBadge">Zero-Drop Healthy</span>
+      </div>
+      <button class="btn-ghost" id="trDrawerCloseBtn" type="button" aria-label="Close Drop Recovery Audit drawer">&times; Close</button>
+    </header>
+    <div class="tr-drawer-body">
+      <div class="tr-drawer-error" id="trDrawerError" role="alert" hidden></div>
+
+      <div class="tr-kpi-grid" id="trKpiGrid" aria-label="Zero-Drop Health KPIs"></div>
+      <div class="tr-drawer-meta" id="trDrawerMetaLine">Loading task recovery telemetry&hellip;</div>
+
+      <div class="tr-actions-bar">
+        <button class="btn-ghost" id="trDryRunScanBtn" type="button">Dry-Run Scan</button>
+        <button class="btn-send" id="trLiveScanBtn" type="button">Live Scan Now</button>
+        <button class="btn-ghost" id="trRefreshBtn" type="button">Refresh</button>
+      </div>
+      <div class="tr-scan-banner" id="trScanResultBanner" role="status" aria-live="polite" hidden></div>
+
+      <section class="tr-section" aria-label="Watchdog Settings">
+        <h3 class="tr-section-title">Zero-Token Watchdog Controls</h3>
+        <form id="trConfigForm">
+          <div class="tr-config-grid">
+            <label class="tr-check-row"><input type="checkbox" id="trCfgEnabled" checked> Watchdog enabled</label>
+            <label class="tr-select-row">
+              <span>Scan interval</span>
+              <select id="trCfgInterval" aria-label="Watchdog scan interval">
+                <option value="5">Every 5 min</option>
+                <option value="15" selected>Every 15 min</option>
+                <option value="30">Every 30 min</option>
+                <option value="60">Every 60 min</option>
+              </select>
+            </label>
+            <label class="tr-check-row"><input type="checkbox" id="trCfgAutoFile" checked> Auto-file [Auto-Recovered] Beads</label>
+            <label class="tr-check-row"><input type="checkbox" id="trCfgResurface" checked> Resurface orphaned cards</label>
+          </div>
+          <div class="tr-config-footer">
+            <button class="btn-ghost" id="trSaveConfigBtn" type="submit">Save Settings</button>
+            <span class="tr-config-status" id="trConfigStatus" role="status" aria-live="polite"></span>
+          </div>
+        </form>
+      </section>
+
+      <section class="tr-section" aria-label="Per-Shift Attribution">
+        <h3 class="tr-section-title">Per-Shift Attribution</h3>
+        <div id="trShiftAttribution"><div class="tr-empty">Loading shift attribution&hellip;</div></div>
+      </section>
+
+      <section class="tr-section" aria-label="Recent Drop and Recovery Events">
+        <h3 class="tr-section-title">Recent Drop &amp; Recovery Events</h3>
+        <div class="tr-drops-list" id="trRecentDropsList"><div class="tr-empty">Loading drop events&hellip;</div></div>
+      </section>
+    </div>
+  </aside>
+</div>
+<!-- End Zero-Drop Task Recovery Audit Drawer (wp-ynv.3) -->
+
 <script src="/js/async-ux.js"></script>
 <script src="/js/recall-modal.js"></script>
 <script src="/js/memory-skills.js"></script>
@@ -21606,6 +22131,7 @@ body.light .pulse-popover {
 <script src="/js/beads-timeline.js"></script>
 <script src="/js/beads-initiatives-bar.js"></script>
 <script src="/js/beads-saved-views.js"></script>
+<script src="/js/task-recovery-ui.js"></script>
 <script>
 (function () {
   const QUEUE_LS_KEY = "wolfeden_msg_queues_v1";
@@ -53946,6 +54472,9 @@ body.light .pulse-popover {
       expandBtn.title = collapsed ? "Expand pack health details" : "Collapse pack health strip";
       expandBtn.style.display = stripState.hasAlerts ? "none" : "inline-flex";
     }
+    if (window.WolfeTaskRecoveryUI && typeof window.WolfeTaskRecoveryUI.updateFromCockpit === "function") {
+      window.WolfeTaskRecoveryUI.updateFromCockpit(snap);
+    }
   }
 
   async function fetchCockpitHealth() {
@@ -53971,6 +54500,7 @@ body.light .pulse-popover {
       state.cockpitHealthInFlight = false;
     }
   }
+  window._refreshCockpitHealth = fetchCockpitHealth;
 
   function beadPriorityDigit(bead) {
     const raw = String(bead && bead.priority != null ? bead.priority : "").trim();

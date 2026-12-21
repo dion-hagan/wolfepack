@@ -95,6 +95,16 @@
 - **Why this happens:** The Visual Output Inbox defaults to a **curated** high-signal feed so user-requested deliverables, mockups, specs, audits, and action-required cards aren't buried under routine status rollups.
 - **How to avoid it next time:** Agents can explicitly opt a card **in** with `<!-- inbox:include -->`, `data-inbox="include"`, or fence info tags (`html inbox`, `html mockup`, `html design`, `html summary`, `html audit`, `html decision`), or opt it **out** with `<!-- inbox:exclude -->`, `data-inbox="exclude"`, or fence info tags (`html status`, `html no-inbox`, `html bead`).
 
+### "Why did an [Auto-Recovered] Bead suddenly appear in my Tasks board?"
+- **Quick fix:** Open the Bead, read its drop cause and the linked Bridge memo or source thread, confirm the work is still wanted, attach it to the right Initiative epic (`PATCH /api/beads/<id>` with `{"parent": "<epic-id>"}`), then either execute it or close it with a reason (duplicate / no longer needed).
+- **Why this happens:** The built-in **Task Recovery Watchdog** (`builtin-task-recovery`) swept Bridge logs, the commitment ledger, and shift-rotation state and found a request, decision card, or commitment that was never Bead-ed. After the grace window (`min_drop_age_minutes`, default `15`) it files an idempotent `[Auto-Recovered]` Bead so the work is not lost to a compaction or shift rotation.
+- **How to avoid it next time:** Bead committed work before your thread rotates. If a card keeps coming back with a wrong or stale owner, raise `min_drop_age_minutes` (or disable `auto_file_beads`) under `PATCH /api/task-recovery/config`. Never delete the Bead's `[recovery-key:<fingerprint>]` marker while it is open — it is what stops the next scan filing a duplicate.
+
+### "How do I check if any Bridge memos or cards were dropped across a compaction or shift rotation?"
+- **Quick fix:** Open the **Zero-Drop Health KPI** pill in the Pack Health Cockpit or the Tasks page to open the **Drop Recovery Audit Drawer**, `GET /api/task-recovery/status`, or run `python <wolfepack-path>/scripts/task-recovery-audit.py --limit 50`. A healthy pack reads `dropped_24h: 0` and `recovery_rate_pct: 100.0`. To see what a sweep *would* do without writing anything, add `--scan` (or `POST /api/task-recovery/scan` with `{"dry_run": true}`).
+- **Why this happens:** Compaction and rotation are invisible failure modes — a thread can rotate with an un-beaded commitment and nothing errors. The watchdog reconciles Bridge replies and resurfaced cards against the drops ledger, so both the audit drawer and the CLI report what was at risk, per shift, with recovery latency.
+- **How to avoid it next time:** Check the KPI before an Alpha goes idle or hands off a shift, and keep `GET /api/cockpit/health`'s `task_recovery` / `task_drops` counters in your drain pass. Every scan is zero-token, so there is no cost reason to skip the check.
+
 ---
 
 ## 6. Skills, Providers & Remote Access

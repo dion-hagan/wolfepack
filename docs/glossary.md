@@ -233,5 +233,20 @@
 - **Explicit markers:** Agents can force a card in with `<!-- inbox:include -->` / `data-inbox="include"` (or fence info tags like `html inbox`, `html mockup`, `html design`, `html summary`, `html audit`, `html decision`), or force it out with `<!-- inbox:exclude -->` / `data-inbox="exclude"` (or `html status`, `html no-inbox`, `html bead`).
 - **Why it matters:** Keeps the CEO's unread count and Threads peek strip focused on actual deliverables and decisions; toggling **Show routine status** (`?include_all=1`) reveals hidden status cards labeled with a `Status` / `Routine status` pill without inflating unread badges.
 
+### Zero-Drop Health KPI
+- **Plain English:** WolfeDen's headline safety metric for work that would otherwise vanish: how many Bridge memos, decision cards, and commitments were at risk of being dropped, and what share the watchdog recovered. A healthy pack shows `dropped_24h: 0` and `recovery_rate_pct: 100.0`.
+- **Where you see it:** Pack Health Cockpit and Tasks page (**Zero-Drop Health KPI** pill → **Drop Recovery Audit Drawer**), `GET /api/task-recovery/status`, `GET /api/cockpit/health` (`task_recovery` / `task_drops` counters).
+- **Why it matters:** Context compaction and shift rotation are invisible failure modes—work disappears without an error. The KPI turns "did anything quietly fall through?" into a number you can read in two seconds.
+
+### Task Recovery Watchdog
+- **Plain English:** The built-in `builtin-task-recovery` cron job that sweeps Bridge logs, the commitment ledger, and shift-rotation state every **15 minutes** for work nobody picked up. It resurfaces orphaned cards onto the live thread and auto-files idempotent `[Auto-Recovered]` Beads. It calls **no LLM**, so every scan costs **0 tokens** (`llm_tokens_used: 0`).
+- **Where you see it:** `GET /api/task-recovery/status`, the Cron tab's `Zero-Drop Task Recovery` schedule (logs `Clean (0 tokens)` / `skipped_zero_token` when idle), `python <wolfepack-path>/scripts/task-recovery-audit.py [--scan] [--live]`.
+- **Why it matters:** It is the safety net under the standing rule that committed work stays durable until it is Bead-ed or resolved—a draining watchdog that runs itself at `$0`, so "we forgot" is not an available excuse.
+
+### [Auto-Recovered] Bead
+- **Plain English:** A Bead the Task Recovery watchdog files on your behalf for a dropped Bridge memo, un-clicked decision card, or un-beaded commitment. It is titled with an `[Auto-Recovered]` prefix, labelled `auto-recovered` + `watchdog`, and its body carries a `[recovery-key:<fingerprint>]` marker so repeat scans link the existing Bead instead of filing a duplicate.
+- **Where you see it:** Tasks board (the Bead itself), `POST /api/task-recovery/scan` results (`auto_filed`, `would_auto_file`), `bd list --json`.
+- **Why it matters:** It is a **request to look**, not proof the work is still wanted—verify the commitment, attach it to its Initiative epic, then execute it or close it as a duplicate. Never delete the `[recovery-key:...]` marker while the Bead is open, or the next scan files a double.
+
 ### Turn Checkpoint (`/undo`)
 - **Plain English:** Automatic snapshots of thread/workspace state before risky turns so you can roll back cleanly from the Memory tab if an experiment goes sideways.

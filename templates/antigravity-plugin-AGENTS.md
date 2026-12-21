@@ -210,6 +210,34 @@ remember a standing rule or preference. Two scopes, routed explicitly:
   `python <wolfepack-path>/scripts/sync-skills.py` and `python <wolfepack-path>/scripts/sync-skills.py --check`.
 - Never commit personal habits, secrets, local paths, or private app references into repo-global defaults.
 
+## 12. Zero-Drop Compaction & Task Recovery (`task-recovery`)
+
+Applies to **ALL agents** across every provider/runtime — details in the `task-recovery` skill
+(`skills/task-recovery/SKILL.md`):
+
+- **Zero-drop shift continuity:** Alphas and Betas treat every Bridge memo (`request` /
+  `bug_report` / `handoff`), every actionable decision/dispatch card, and every active
+  commitment as **durable until it is Bead-ed or explicitly resolved**. A compaction or a shift
+  rotation must never let committed work drop silently on the floor — if you promised it, it
+  belongs in a Bead before your thread rotates.
+- **Built-in 15m zero-token watchdog (`builtin-task-recovery`, `0` LLM tokens):** the Task
+  Recovery watchdog scans Bridge logs, the commitment ledger and shift-rotation state on a
+  15-minute cron, resurfaces orphaned cards onto the live leaf thread, and auto-files
+  idempotent `[Auto-Recovered]` Beads carrying a `[recovery-key:<fingerprint>]` dedup marker.
+  Running a scan costs **zero tokens**, so there is never a reason to skip the check.
+- **Inspecting & operating:** check `GET /api/task-recovery/status` (or `GET /api/tasks/drops`
+  for open drops only), read the `task_recovery` / `task_drops` counters in
+  `GET /api/cockpit/health`, open the **Zero-Drop Health KPI** pill's
+  **Drop Recovery Audit Drawer** in WolfeDen's Pack Health Cockpit or Tasks page, or run
+  `python <wolfepack-path>/scripts/task-recovery-audit.py [--scan] [--live] [--json]`. Trigger
+  a scan with `POST /api/task-recovery/scan` (`{"dry_run": true}` first, always) and tune the
+  watchdog with `PATCH /api/task-recovery/config`.
+- **Triaging `[Auto-Recovered]` Beads:** load the `task-recovery` skill
+  (`skills/task-recovery/SKILL.md`). Verify the underlying commitment or Bridge memo, attach
+  the Bead to its matching Initiative epic, then execute it or close it as
+  duplicate/no-longer-needed. **Never delete the `[recovery-key:<fingerprint>]` marker while
+  the Bead is open** — it is the deduplication key that stops the next scan filing a double.
+
 ## Fast Escalation (No Wheel-Spinning)
 
 A stuck agent that keeps retrying the same failing command burns the whole team's budget and delays every
