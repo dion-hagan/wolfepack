@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import html
+import importlib.util
 import json
 import os
 import pathlib
@@ -39,6 +40,7 @@ from typing import Any
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 DEFAULT_WIKI_DIR = REPO_ROOT / "docs" / "wiki"
 DEFAULT_STATIC_DIR = pathlib.Path(__file__).resolve().parent / "static"
+DEFAULT_CONCEPTS_DIR = pathlib.Path(__file__).resolve().parent / "concepts"
 DEFAULT_OUT_DIR = pathlib.Path(__file__).resolve().parent / "dist"
 DEFAULT_SITE_BASE_URL = "https://wolfepack.dev"
 
@@ -138,10 +140,41 @@ class DocPage:
 
 
 @dataclass
+class ConceptGroup:
+    key: str
+    title: str
+    kicker: str
+    description: str
+
+
+@dataclass
+class ConceptPage:
+    order: int
+    slug: str
+    route: str
+    title: str
+    group_key: str
+    group: str
+    summary: str
+    visual_kind: str
+    visual_id: str
+    visual_focus: str
+    visual_label: str
+    source_file: str
+    glance: list[dict[str, str]] = field(default_factory=list)
+    related_concepts: list[str] = field(default_factory=list)
+    related_reading: list[dict[str, str]] = field(default_factory=list)
+    word_count: int = 0
+    reading_time: str = ""
+    updated_date: str = _DEFAULT_DOC_UPDATED_DATE
+
+
+@dataclass
 class BuildResult:
     out_dir: pathlib.Path
     posts: list[BlogPost] = field(default_factory=list)
     docs: list[DocPage] = field(default_factory=list)
+    concepts: list[ConceptPage] = field(default_factory=list)
     assets: list[str] = field(default_factory=list)
     pages_written: int = 0
     base_url: str = DEFAULT_SITE_BASE_URL
@@ -1404,6 +1437,75 @@ def _discover_wiki_catalog(
     return posts, docs, route_map
 
 
+def _load_concepts_diagrams_module(concepts_dir: pathlib.Path) -> Any:
+    """Dynamically load `site/concepts/diagrams.py` relative to `concepts_dir`."""
+    diagrams_path = concepts_dir / "diagrams.py"
+    if not diagrams_path.is_file():
+        raise FileNotFoundError(f"Concepts diagrams module not found: {diagrams_path}")
+    mod_name = "wolfepack_site_concepts_diagrams"
+    spec = importlib.util.spec_from_file_location(mod_name, diagrams_path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"Unable to load concepts diagrams module: {diagrams_path}")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[mod_name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _discover_concepts_catalog(
+    concepts_dir: pathlib.Path,
+) -> tuple[list[ConceptGroup], list[ConceptPage]]:
+    """Load the canonical 4-group, 16-concept catalog from `site/concepts/`."""
+    catalog_path = concepts_dir / "catalog.json"
+    if not catalog_path.is_file():
+        raise FileNotFoundError(f"Concepts catalog not found: {catalog_path}")
+    raw_catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
+
+    groups = [
+        ConceptGroup(
+            key=str(g["key"]),
+            title=str(g["title"]),
+            kicker=str(g.get("kicker", "Concepts")),
+            description=str(g.get("description", "")),
+        )
+        for g in raw_catalog.get("groups", [])
+    ]
+
+    concepts: list[ConceptPage] = []
+    pages_dir = concepts_dir / "pages"
+    for item in raw_catalog.get("concepts", []):
+        slug = str(item["slug"])
+        md_file = pages_dir / f"{slug}.md"
+        if not md_file.is_file():
+            raise FileNotFoundError(f"Concept markdown source missing: {md_file}")
+        md_raw = md_file.read_text(encoding="utf-8")
+        word_count = len(strip_markdown_inline(md_raw).split())
+        concepts.append(
+            ConceptPage(
+                order=int(item["order"]),
+                slug=slug,
+                route=f"/docs/concepts/{slug}",
+                title=str(item["title"]),
+                group_key=str(item["group_key"]),
+                group=str(item["group"]),
+                summary=str(item["summary"]),
+                visual_kind=str(item["visual_kind"]),
+                visual_id=str(item["visual_id"]),
+                visual_focus=str(item.get("visual_focus", "")),
+                visual_label=str(item.get("visual_label", "")),
+                source_file=f"pages/{slug}.md",
+                glance=list(item.get("glance", [])),
+                related_concepts=list(item.get("related_concepts", [])),
+                related_reading=list(item.get("related_reading", [])),
+                word_count=word_count,
+                reading_time=_estimate_reading_time(word_count),
+                updated_date=_DEFAULT_DOC_UPDATED_DATE,
+            )
+        )
+    concepts.sort(key=lambda c: c.order)
+    return groups, concepts
+
+
 def _theme_boot_script() -> str:
     return '<script src="/static/theme-init.js"></script>'
 
@@ -1422,6 +1524,7 @@ def _render_shell(
     article_section: str = "",
     include_canonical: bool = True,
     robots_meta: str = "",
+    extra_scripts: tuple[str, ...] = (),
 ) -> str:
     nav_items = [
         ("home", "Overview", "/"),
@@ -1429,6 +1532,7 @@ def _render_shell(
         ("architecture", "Architecture", "/#architecture"),
         ("blog", "Engineering Blog", "/blog"),
         ("docs", "Docs", "/docs"),
+        ("concepts", "Concepts", "/docs/concepts"),
         ("founder", "Founder", "/founder"),
     ]
     nav_links_html = "".join(
@@ -1464,6 +1568,11 @@ def _render_shell(
             f'  <meta property="article:section" content="{html.escape(article_section, quote=True)}">'
         )
     article_meta_html = ("\n" + "\n".join(article_meta_lines)) if article_meta_lines else ""
+
+    extra_scripts_html = "".join(
+        f'\n  <script src="{html.escape(src, quote=True)}" defer></script>'
+        for src in extra_scripts
+    )
 
     return f"""<!doctype html>
 <html lang="en" data-theme="dark">
@@ -1531,6 +1640,7 @@ def _render_shell(
         <a href="/#architecture">Architecture</a>
         <a href="/blog">Engineering Blog</a>
         <a href="/docs">Architecture Docs</a>
+        <a href="/docs/concepts">Concepts</a>
         <a href="/founder">Founder</a>
         <a href="/blog/feed.xml">RSS Feed</a>
         <a href="/sitemap.xml">Sitemap</a>
@@ -1538,7 +1648,7 @@ def _render_shell(
       </nav>
     </div>
   </footer>
-  <script src="/static/app.js" defer></script>
+  <script src="/static/app.js" defer></script>{extra_scripts_html}
 </body>
 </html>
 """
@@ -2351,7 +2461,7 @@ def _render_docs_index(
 
     search_widget = _render_search_widget(
         scope="docs",
-        placeholder="Search all 9 architecture docs & 12 blog stories (e.g. Pack Model, #bridge, Council, Uptime)...",
+        placeholder="Search concepts, architecture docs & blog stories (e.g. KV Thrash, Pulse, #bridge, Council)...",
         filter_groups=filter_groups,
     )
 
@@ -2369,6 +2479,20 @@ def _render_docs_index(
       </div>
     </section>
     <div data-catalog-container>
+      <section class="concepts-hub-callout" aria-labelledby="concepts-callout-heading">
+        <div class="container">
+          <div class="concepts-callout-panel">
+            <div>
+              <p class="section-kicker">New &middot; Visual Conceptual Guides</p>
+              <h2 id="concepts-callout-heading" class="section-title">Concepts Hub: 16 Plain-English Deep Dives &amp; 6 Interactive Simulators</h2>
+              <p class="section-lead">
+                Learn Pack Hierarchy, Workspaces, Observability &amp; Cadence, and Companion Guardrails with zero prerequisite jargon&mdash;complete with live KV Thrash, Pulse, Bead DAG, Fleet Runway, and Permission simulators.
+              </p>
+            </div>
+            <a class="btn btn-primary" href="/docs/concepts">Explore Concepts Hub &rarr;</a>
+          </div>
+        </div>
+      </section>
       {''.join(sections)}
     </div>
     """
@@ -2453,6 +2577,7 @@ def _render_doc_page(
     <div class="article-shell">
       <div class="container doc-layout">
         <aside class="doc-sidebar" aria-label="Documentation chapters">
+          <a class="sidebar-hub-link" href="/docs/concepts">Concepts Hub (16 Guides) &rarr;</a>
           <details class="doc-chapters-details" data-doc-chapters open>
             <summary class="toc-summary">
               <span>Field Guide &amp; Internals</span>
@@ -2482,6 +2607,311 @@ def _render_doc_page(
         og_image="/assets/blog-index-hero.jpg",
         canonical_path=doc.route,
         base_url=base_url,
+    )
+    return page_html, toc_items
+
+
+def _render_concepts_index(
+    groups: list[ConceptGroup],
+    concepts: list[ConceptPage],
+    *,
+    base_url: str = DEFAULT_SITE_BASE_URL,
+) -> str:
+    concepts_by_group: dict[str, list[ConceptPage]] = {}
+    for c in concepts:
+        concepts_by_group.setdefault(c.group_key, []).append(c)
+
+    filter_groups: list[tuple[str, str, int]] = [("all", "All Concepts", len(concepts))]
+    for grp in groups:
+        grp_items = concepts_by_group.get(grp.key, [])
+        filter_groups.append((grp.key, grp.title, len(grp_items)))
+
+    interactive_count = sum(1 for c in concepts if c.visual_kind == "interactive")
+
+    section_blocks: list[str] = []
+    for grp_idx, grp in enumerate(groups, 1):
+        grp_items = concepts_by_group.get(grp.key, [])
+        cards = "\n".join(
+            f"""<a class="concept-card" href="{html.escape(c.route, quote=True)}" data-filter-item="{html.escape(grp.key, quote=True)}">
+              <div class="concept-card-meta">
+                <span class="concept-num">{c.order:02d} &middot; {html.escape(c.group)}</span>
+                <span class="concept-visual-pill{' is-interactive' if c.visual_kind == 'interactive' else ''}">{html.escape('Interactive Simulator' if c.visual_kind == 'interactive' else 'Editorial Diagram')}</span>
+              </div>
+              <h3>{html.escape(c.title)}</h3>
+              <p>{html.escape(c.summary)}</p>
+              <div class="concept-card-footer">
+                <span>{html.escape(c.visual_label)}</span>
+                <span class="concept-read-time">{html.escape(c.reading_time)} &rarr;</span>
+              </div>
+            </a>"""
+            for c in grp_items
+        )
+        section_blocks.append(
+            f"""<section id="{html.escape(grp.key, quote=True)}" class="section concept-group-section" data-filter-section="{html.escape(grp.key, quote=True)}">
+              <div class="container">
+                <p class="section-kicker">0{grp_idx} &middot; {html.escape(grp.kicker)}</p>
+                <h2 class="section-title">{html.escape(grp.title)}</h2>
+                <p class="section-lead mb-md">{html.escape(grp.description)}</p>
+                <div class="concepts-grid">{cards}</div>
+              </div>
+            </section>"""
+        )
+
+    unique_sim_count = len({c.visual_id for c in concepts if c.visual_kind == "interactive"})
+    search_widget = _render_search_widget(
+        scope="concept",
+        placeholder=f"Search all {len(concepts)} concepts, docs & stories (e.g. KV Thrash, Pulse, Den Lead, Bead DAG, Tier 3)...",
+        filter_groups=filter_groups,
+    )
+
+    body = f"""
+    <section class="page-banner">
+      <div class="container">
+        <div class="breadcrumb">
+          <a href="/">Home</a><span>/</span>
+          <a href="/docs">Docs</a><span>/</span>
+          <span>Concepts</span>
+        </div>
+        <p class="section-kicker">WolfePack Conceptual Documentation</p>
+        <h1 class="section-title">Concepts: Every Mental Model in Plain English</h1>
+        <p class="section-lead">
+          {len(concepts)} crisp guides grouped across Pack Hierarchy, Workspaces, Observability &amp; Cadence,
+          and Companion Core Concepts &mdash; featuring {unique_sim_count} interactive zero-CDN simulators ({interactive_count} interactive pages)
+          and bespoke editorial diagrams so anyone can master WolfePack without prior jargon.
+        </p>
+        <div class="concepts-orientation-strip" aria-label="Recommended reading paths">
+          <a class="orientation-chip" href="/docs/concepts/den-lead">Start with Hierarchy: Den Lead &rarr; Pup</a>
+          <a class="orientation-chip" href="/docs/concepts/performance">Try KV Thrash Simulator &rarr;</a>
+          <a class="orientation-chip" href="/docs/concepts/pulse">Try Pulse Window Scrubber &rarr;</a>
+          <a class="orientation-chip" href="/docs/concepts/permissions-guardrails">Try 3-Tier Permission Router &rarr;</a>
+        </div>
+        {search_widget}
+      </div>
+    </section>
+    <div data-catalog-container>
+      {''.join(section_blocks)}
+    </div>
+    """
+
+    return _render_shell(
+        title="Concepts — WolfePack Docs",
+        description=(
+            "Sixteen plain-English conceptual guides and six interactive zero-CDN simulators covering "
+            "Pack Hierarchy, WolfeDen Workspaces, Performance, Simulations, Pulse, Pack Sprint, and Guardrails."
+        ),
+        body_html=body,
+        active_nav="concepts",
+        og_image="/assets/blog-index-hero.jpg",
+        canonical_path="/docs/concepts",
+        base_url=base_url,
+    )
+
+
+def _render_concept_page(
+    concept: ConceptPage,
+    groups: list[ConceptGroup],
+    all_concepts: list[ConceptPage],
+    md_text: str,
+    route_map: dict[str, str],
+    diagrams_mod: Any,
+    *,
+    base_url: str = DEFAULT_SITE_BASE_URL,
+) -> tuple[str, list[dict[str, Any]]]:
+    rendered_html, toc_items = render_markdown_with_toc(
+        md_text, route_map, skip_first_h1=True
+    )
+
+    visual_html = diagrams_mod.render_concept_visual(
+        visual_kind=concept.visual_kind,
+        visual_id=concept.visual_id,
+        visual_focus=concept.visual_focus,
+        concept_title=concept.title,
+    )
+    rendered_html = rendered_html.replace("<p>[[CONCEPT_VISUAL]]</p>", visual_html)
+
+    toc_html = _render_toc_panel(toc_items, label="On This Page")
+
+    # Quick-Jump section pills near the top (all H2 headings)
+    h2_items = [item for item in toc_items if item["level"] == 2]
+    quickjump_links = "\n".join(
+        f'<a class="quickjump-pill" href="#{html.escape(item["id"], quote=True)}">'
+        f"{html.escape(item['text'])}</a>"
+        for item in h2_items
+    )
+    quickjump_html = (
+        '<nav class="concept-quickjump" aria-label="Quick-jump sections">'
+        '<span class="quickjump-label">Jump to:</span>'
+        f"{quickjump_links}"
+        "</nav>"
+        if quickjump_links
+        else ""
+    )
+
+    # At-a-Glance key-value strip
+    glance_html = ""
+    if concept.glance:
+        glance_cards = "\n".join(
+            '<div class="concept-glance-item">'
+            f'<dt>{html.escape(str(item.get("label", "")))}</dt>'
+            f'<dd>{html.escape(str(item.get("value", "")))}</dd>'
+            "</div>"
+            for item in concept.glance
+        )
+        glance_html = f'<dl class="concept-glance-grid" aria-label="Concept at a glance">{glance_cards}</dl>'
+
+    # Grouped 4-section Concept Sidebar
+    concepts_by_group: dict[str, list[ConceptPage]] = {}
+    for item in all_concepts:
+        concepts_by_group.setdefault(item.group_key, []).append(item)
+
+    sidebar_groups_html: list[str] = []
+    for grp in groups:
+        grp_links = "\n".join(
+            f'<li><a href="{html.escape(c.route, quote=True)}"'
+            f'{" aria-current=\"page\"" if c.slug == concept.slug else ""}>'
+            f"{html.escape(c.title)}</a></li>"
+            for c in concepts_by_group.get(grp.key, [])
+        )
+        sidebar_groups_html.append(
+            '<div class="concept-sidebar-group">'
+            f'<div class="concept-sidebar-group-title">{html.escape(grp.title)}</div>'
+            f"<ul>{grp_links}</ul>"
+            "</div>"
+        )
+
+    # Related Concepts card grid + companion deep reading
+    concept_by_slug = {c.slug: c for c in all_concepts}
+    related_cards_html: list[str] = []
+    for rel_slug in concept.related_concepts:
+        rel_c = concept_by_slug.get(rel_slug)
+        if rel_c is None:
+            continue
+        related_cards_html.append(
+            f'<a class="related-concept-card" href="{html.escape(rel_c.route, quote=True)}">'
+            f'<span class="related-concept-group">{html.escape(rel_c.group)}</span>'
+            f"<strong>{html.escape(rel_c.title)}</strong>"
+            f"<span>{html.escape(rel_c.summary)}</span>"
+            "</a>"
+        )
+    related_reading_html = ""
+    if concept.related_reading:
+        reading_pills = "\n".join(
+            f'<a class="related-reading-pill" href="{html.escape(str(r["route"]), quote=True)}">'
+            f'{html.escape(str(r["title"]))} &rarr;</a>'
+            for r in concept.related_reading
+        )
+        related_reading_html = (
+            '<div class="related-reading-row">'
+            '<span class="related-reading-label">Deep-dive companion docs:</span>'
+            f"{reading_pills}"
+            "</div>"
+        )
+    related_block_html = (
+        '<div class="related-concepts-block">'
+        f'<div class="related-concepts-grid">{"".join(related_cards_html)}</div>'
+        f"{related_reading_html}"
+        "</div>"
+        if related_cards_html
+        else ""
+    )
+
+    # Sequential Prev / Next Concept links
+    idx = next((k for k, c in enumerate(all_concepts) if c.slug == concept.slug), 0)
+    prev_c = all_concepts[idx - 1] if idx > 0 else None
+    next_c = all_concepts[idx + 1] if idx + 1 < len(all_concepts) else None
+
+    nav_parts: list[str] = []
+    if prev_c:
+        nav_parts.append(
+            f'<a class="article-nav-link" href="{html.escape(prev_c.route, quote=True)}">'
+            f'<span class="article-nav-dir">&larr; Previous Concept</span>'
+            f'<strong>{html.escape(prev_c.title)}</strong></a>'
+        )
+    else:
+        nav_parts.append(
+            '<a class="article-nav-link" href="/docs/concepts">'
+            '<span class="article-nav-dir">&larr; Concepts Hub</span>'
+            "<strong>Browse All 16 Concepts</strong></a>"
+        )
+    if next_c:
+        nav_parts.append(
+            f'<a class="article-nav-link" href="{html.escape(next_c.route, quote=True)}">'
+            f'<span class="article-nav-dir">Next Concept &rarr;</span>'
+            f'<strong>{html.escape(next_c.title)}</strong></a>'
+        )
+    else:
+        nav_parts.append(
+            '<a class="article-nav-link" href="/docs">'
+            '<span class="article-nav-dir">Continue Exploring &rarr;</span>'
+            "<strong>Browse Architecture Docs &amp; Field Guide</strong></a>"
+        )
+
+    visual_badge = (
+        f"Interactive · {concept.visual_label}"
+        if concept.visual_kind == "interactive"
+        else f"Diagram · {concept.visual_label}"
+    )
+
+    body = f"""
+    <section class="page-banner concept-banner">
+      <div class="container">
+        <div class="breadcrumb">
+          <a href="/">Home</a><span>/</span>
+          <a href="/docs">Docs</a><span>/</span>
+          <a href="/docs/concepts">Concepts</a><span>/</span>
+          <span>{html.escape(concept.title)}</span>
+        </div>
+        <p class="section-kicker">Concept {concept.order:02d} &middot; {html.escape(concept.group)}</p>
+        <div class="article-meta-bar" aria-label="Concept metadata">
+          <span class="meta-pill meta-pill-series">{html.escape(concept.group)}</span>
+          <span class="meta-pill">Concept {concept.order} of {len(all_concepts)}</span>
+          <span class="meta-pill meta-pill-time">{html.escape(concept.reading_time)}</span>
+          <span class="meta-pill{' meta-pill-interactive' if concept.visual_kind == 'interactive' else ''}">{html.escape(visual_badge)}</span>
+        </div>
+        <h1 class="section-title">{html.escape(concept.title)}</h1>
+        <p class="section-lead">{html.escape(concept.summary)}</p>
+        {quickjump_html}
+      </div>
+    </section>
+    <div class="article-shell">
+      <div class="container doc-layout concept-layout">
+        <aside class="doc-sidebar concept-sidebar" aria-label="Concept guides">
+          <details class="doc-chapters-details" data-doc-chapters open>
+            <summary class="toc-summary">
+              <span>All 16 Concepts</span>
+              <span class="toc-chevron" aria-hidden="true">&#9662;</span>
+            </summary>
+            <a class="sidebar-hub-link" href="/docs/concepts">&larr; Concepts Hub Overview</a>
+            {''.join(sidebar_groups_html)}
+          </details>
+        </aside>
+        <article class="doc-main">
+          {glance_html}
+          <div class="prose">
+            {rendered_html}
+          </div>
+          {related_block_html}
+          <nav class="article-nav" aria-label="Concept navigation">
+            {''.join(nav_parts)}
+          </nav>
+        </article>
+        {toc_html}
+      </div>
+    </div>
+    """
+
+    scripts: tuple[str, ...] = (
+        ("/static/concepts.js",) if concept.visual_kind == "interactive" else ()
+    )
+    page_html = _render_shell(
+        title=f"{concept.title} — WolfePack Concepts",
+        description=concept.summary,
+        body_html=body,
+        active_nav="concepts",
+        og_image="/assets/blog-index-hero.jpg",
+        canonical_path=concept.route,
+        base_url=base_url,
+        extra_scripts=scripts,
     )
     return page_html, toc_items
 
@@ -2526,12 +2956,17 @@ def _xml_escape(text: str) -> str:
 
 
 def _render_sitemap_xml(
-    posts: list[BlogPost], docs: list[DocPage], *, base_url: str
+    posts: list[BlogPost],
+    docs: list[DocPage],
+    concepts: list[ConceptPage] | None = None,
+    *,
+    base_url: str,
 ) -> str:
     entries: list[tuple[str, str, str, str]] = [
         (absolute_url(base_url, "/"), _DEFAULT_DOC_UPDATED_DATE, "weekly", "1.0"),
         (absolute_url(base_url, "/blog"), _DEFAULT_DOC_UPDATED_DATE, "weekly", "0.9"),
         (absolute_url(base_url, "/docs"), _DEFAULT_DOC_UPDATED_DATE, "weekly", "0.9"),
+        (absolute_url(base_url, "/docs/concepts"), _DEFAULT_DOC_UPDATED_DATE, "weekly", "0.9"),
         (absolute_url(base_url, "/founder"), _DEFAULT_DOC_UPDATED_DATE, "monthly", "0.8"),
     ]
     for post in posts:
@@ -2548,6 +2983,15 @@ def _render_sitemap_xml(
             (
                 absolute_url(base_url, doc.route),
                 doc.updated_date or _DEFAULT_DOC_UPDATED_DATE,
+                "monthly",
+                "0.8",
+            )
+        )
+    for concept in concepts or []:
+        entries.append(
+            (
+                absolute_url(base_url, concept.route),
+                concept.updated_date or _DEFAULT_DOC_UPDATED_DATE,
                 "monthly",
                 "0.8",
             )
@@ -2682,12 +3126,14 @@ def build_site(
     *,
     wiki_dir: pathlib.Path = DEFAULT_WIKI_DIR,
     static_dir: pathlib.Path = DEFAULT_STATIC_DIR,
+    concepts_dir: pathlib.Path = DEFAULT_CONCEPTS_DIR,
     out_dir: pathlib.Path = DEFAULT_OUT_DIR,
     base_url: str | None = None,
 ) -> BuildResult:
-    """Compile `docs/wiki/` + `site/static/` into a self-contained static `out_dir`."""
+    """Compile `docs/wiki/` + `site/concepts/` + `site/static/` into a self-contained static `out_dir`."""
     wiki_dir = pathlib.Path(wiki_dir)
     static_dir = pathlib.Path(static_dir)
+    concepts_dir = pathlib.Path(concepts_dir)
     out_dir = pathlib.Path(out_dir)
     resolved_base_url = normalize_base_url(base_url)
 
@@ -2695,6 +3141,11 @@ def build_site(
         raise FileNotFoundError(f"Wiki directory not found: {wiki_dir}")
 
     posts, docs, route_map = _discover_wiki_catalog(wiki_dir)
+    concept_groups, concepts = _discover_concepts_catalog(concepts_dir)
+    diagrams_mod = _load_concepts_diagrams_module(concepts_dir)
+    for c in concepts:
+        route_map[c.slug] = c.route
+    route_map["concepts"] = "/docs/concepts"
 
     # Clean output directory deterministically
     if out_dir.exists():
@@ -2725,6 +3176,7 @@ def build_site(
         "/",
         "/blog",
         "/docs",
+        "/docs/concepts",
         "/founder",
         "/404",
         "/manifest.json",
@@ -2857,10 +3309,69 @@ def build_site(
             }
         )
 
+    # Concepts hub + 16 individual concept pages
+    _write_text(
+        out_dir / "docs" / "concepts" / "index.html",
+        _render_concepts_index(concept_groups, concepts, base_url=resolved_base_url),
+    )
+    pages_written += 1
+    search_entries.append(
+        {
+            "type": "page",
+            "title": "Concepts Hub — 16 Plain-English Guides & 6 Interactive Simulators",
+            "route": "/docs/concepts",
+            "slug": "concepts",
+            "badge": "Concepts Hub",
+            "category": "Documentation",
+            "section": "Concepts",
+            "reading_time": "16 guides",
+            "date": "",
+            "summary": (
+                "Explore all 16 WolfePack core concepts across Pack Hierarchy, Workspaces, "
+                "Observability & Cadence, and Companion Core Concepts with 6 interactive simulators."
+            ),
+            "headings": [g.title for g in concept_groups],
+            "body": " ".join(f"{c.title} {c.summary}" for c in concepts)[:1800],
+        }
+    )
+
+    for concept in concepts:
+        md_text = (concepts_dir / concept.source_file).read_text(encoding="utf-8")
+        html_doc, toc_items = _render_concept_page(
+            concept,
+            concept_groups,
+            concepts,
+            md_text,
+            route_map,
+            diagrams_mod,
+            base_url=resolved_base_url,
+        )
+        _write_text(out_dir / "docs" / "concepts" / concept.slug / "index.html", html_doc)
+        valid_routes.add(concept.route)
+        pages_written += 1
+        search_entries.append(
+            {
+                "type": "concept",
+                "title": concept.title,
+                "route": concept.route,
+                "slug": concept.slug,
+                "badge": f"Concept {concept.order:02d}",
+                "category": concept.group,
+                "section": concept.group,
+                "reading_time": concept.reading_time,
+                "date": "",
+                "summary": concept.summary,
+                "headings": [h["text"] for h in toc_items],
+                "body": _extract_searchable_body(
+                    md_text.replace("[[CONCEPT_VISUAL]]", concept.visual_label)
+                ),
+            }
+        )
+
     # SEO & Discovery artifacts: sitemap.xml, robots.txt, blog/feed.xml, search-index.json
     _write_text(
         out_dir / "sitemap.xml",
-        _render_sitemap_xml(posts, docs, base_url=resolved_base_url),
+        _render_sitemap_xml(posts, docs, concepts, base_url=resolved_base_url),
     )
     _write_text(
         out_dir / "robots.txt",
@@ -2895,15 +3406,18 @@ def build_site(
             "feed": "/blog/feed.xml",
             "search_index": "/search-index.json",
             "founder": "/founder",
+            "concepts": "/docs/concepts",
         },
         "counts": {
             "posts": len(posts),
             "docs": len(docs),
+            "concepts": len(concepts),
             "assets": len(copied_assets),
             "pages": pages_written,
         },
         "posts": [asdict(p) for p in posts],
         "docs": [asdict(d) for d in docs],
+        "concepts": [asdict(c) for c in concepts],
         "assets": [f"/assets/{name}" for name in copied_assets],
     }
     _write_text(out_dir / "manifest.json", json.dumps(manifest, indent=2, ensure_ascii=False) + "\n")
@@ -2915,6 +3429,7 @@ def build_site(
         out_dir=out_dir,
         posts=posts,
         docs=docs,
+        concepts=concepts,
         assets=copied_assets,
         pages_written=pages_written,
         base_url=resolved_base_url,
@@ -2925,6 +3440,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Build the WolfePack public static site.")
     parser.add_argument("--wiki-dir", type=pathlib.Path, default=DEFAULT_WIKI_DIR)
     parser.add_argument("--static-dir", type=pathlib.Path, default=DEFAULT_STATIC_DIR)
+    parser.add_argument("--concepts-dir", type=pathlib.Path, default=DEFAULT_CONCEPTS_DIR)
     parser.add_argument("--out-dir", type=pathlib.Path, default=DEFAULT_OUT_DIR)
     parser.add_argument(
         "--base-url",
@@ -2937,14 +3453,15 @@ def main(argv: list[str] | None = None) -> int:
     result = build_site(
         wiki_dir=args.wiki_dir,
         static_dir=args.static_dir,
+        concepts_dir=args.concepts_dir,
         out_dir=args.out_dir,
         base_url=args.base_url,
     )
     print(
         f"Built WolfePack site -> {result.out_dir} "
         f"({len(result.posts)} posts, {len(result.docs)} docs, "
-        f"{len(result.assets)} assets, {result.pages_written} HTML pages, "
-        f"base_url={result.base_url})"
+        f"{len(result.concepts)} concepts, {len(result.assets)} assets, "
+        f"{result.pages_written} HTML pages, base_url={result.base_url})"
     )
     return 0
 

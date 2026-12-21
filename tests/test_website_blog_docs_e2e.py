@@ -195,6 +195,7 @@ def default_built_dist(tmp_path_factory: pytest.TempPathFactory) -> pathlib.Path
     assert result.base_url == DEFAULT_CANONICAL_BASE
     assert len(result.posts) == 13
     assert len(result.docs) == 9
+    assert len(result.concepts) == 16
     assert len(result.assets) == 37
     return out_dir
 
@@ -213,8 +214,10 @@ def test_all_pages_assets_seo_links_and_zero_404s(
         assert manifest["base_url"] == DEFAULT_CANONICAL_BASE
         assert manifest["counts"]["posts"] == 13
         assert manifest["counts"]["docs"] == 9
+        assert manifest["counts"]["concepts"] == 16
         assert manifest["counts"]["assets"] == 37
         assert manifest["routes"]["founder"] == FOUNDER_ROUTE
+        assert manifest["routes"]["concepts"] == "/docs/concepts"
 
         # Core discovery & health endpoints
         st, _, body = _http_get(f"{base}/healthz")
@@ -245,17 +248,19 @@ def test_all_pages_assets_seo_links_and_zero_404s(
         locs = [el.text for el in sm_root.findall("sm:url/sm:loc", ns) if el.text]
 
         expected_routes = (
-            ["/", "/blog", "/docs", FOUNDER_ROUTE]
+            ["/", "/blog", "/docs", "/docs/concepts", FOUNDER_ROUTE]
             + [p["route"] for p in manifest["posts"]]
             + [d["route"] for d in manifest["docs"]]
+            + [c["route"] for c in manifest["concepts"]]
         )
         expected_locs = [
             f"{DEFAULT_CANONICAL_BASE}/" if r == "/" else f"{DEFAULT_CANONICAL_BASE}{r}"
             for r in expected_routes
         ]
-        assert len(locs) == 26
+        assert len(locs) == 43
         assert set(locs) == set(expected_locs)
         assert f"{DEFAULT_CANONICAL_BASE}{FOUNDER_ROUTE}" in locs
+        assert f"{DEFAULT_CANONICAL_BASE}/docs/concepts" in locs
 
         # /blog/feed.xml (RSS 2.0)
         st, hdrs, body = _http_get(f"{base}/blog/feed.xml")
@@ -277,10 +282,11 @@ def test_all_pages_assets_seo_links_and_zero_404s(
         assert st == 200
         assert "application/json" in hdrs.get("content-type", "")
         search_idx = json.loads(body.decode("utf-8"))
-        assert search_idx["count"] == 23
+        assert search_idx["count"] == 40
         assert sum(1 for e in search_idx["entries"] if e["type"] == "blog") == 13
         assert sum(1 for e in search_idx["entries"] if e["type"] == "doc") == 9
-        assert sum(1 for e in search_idx["entries"] if e["type"] == "page") == 1
+        assert sum(1 for e in search_idx["entries"] if e["type"] == "concept") == 16
+        assert sum(1 for e in search_idx["entries"] if e["type"] == "page") == 2
         founder_entries = [e for e in search_idx["entries"] if e["route"] == FOUNDER_ROUTE]
         assert len(founder_entries) == 1
         assert founder_entries[0]["type"] == "page"
@@ -410,8 +416,10 @@ def test_all_pages_assets_seo_links_and_zero_404s(
                 assert POST_13_ROUTE in parser.hrefs, "Missing Post 13 link on /founder"
                 assert "/#early-access" in parser.hrefs, "Missing /#early-access CTA on /founder"
 
-            # Story & Doc pages must have TOC and prev/next navigation
-            if route.startswith("/blog/") or route.startswith("/docs/"):
+            # Story, Doc & Concept detail pages must have TOC and prev/next navigation
+            if route.startswith("/blog/") or (
+                route.startswith("/docs/") and route != "/docs/concepts"
+            ):
                 assert parser.has_toc, f"Missing Table of Contents on {route}"
                 assert parser.has_article_nav, f"Missing prev/next nav on {route}"
                 total_code_copy_buttons += parser.code_copy_buttons

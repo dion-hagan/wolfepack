@@ -15,12 +15,14 @@ WORKDIR /src
 
 COPY docs/wiki /src/docs/wiki
 COPY site/build.py /src/site/build.py
+COPY site/concepts /src/site/concepts
 COPY site/static /src/site/static
 COPY site/server.py /src/site/server.py
 
 RUN python /src/site/build.py \
       --wiki-dir /src/docs/wiki \
       --static-dir /src/site/static \
+      --concepts-dir /src/site/concepts \
       --out-dir /src/site/dist \
       --base-url "${SITE_BASE_URL}"
 
