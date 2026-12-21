@@ -37,6 +37,163 @@
       .replace(/'/g, "&#39;");
   }
 
+  /* --- Shared async-UX adapter (wp-fat.7) ------------------------------
+   * Prefers window.WolfeDenAsyncUX (/js/async-ux.js) when it is loaded and
+   * degrades to plain fetch with the same structured result contract when it
+   * is not, so this module keeps working standalone. None of these helpers
+   * throw: every failure resolves to a structured result. All are Node-safe
+   * (no top-level DOM access) for the UMD unit-test harness.
+   * ------------------------------------------------------------------- */
+  function asyncUX() {
+    const g = (typeof window !== "undefined" && window) ? window : (typeof globalThis !== "undefined" ? globalThis : null);
+    return (g && g.WolfeDenAsyncUX) || null;
+  }
+
+  function fetchJson(url, opts, timeoutMs) {
+    const ux = asyncUX();
+    if (ux && typeof ux.apiFetchJson === "function") return ux.apiFetchJson(url, opts, timeoutMs);
+    const init = opts && typeof opts === "object" ? opts : {};
+    if (typeof fetch !== "function") {
+      return Promise.resolve({ ok: false, status: 0, data: null, error: "Network error — unable to reach WolfeDen server.", errorKind: "network", timedOut: false, aborted: false });
+    }
+    return Promise.resolve().then(function () { return fetch(url, init); }).then(function (res) {
+      if (res.status === 204) return { ok: true, status: res.status, data: {}, error: "", errorKind: "", timedOut: false, aborted: false };
+      return res.text().then(function (text) {
+        let parsed = null;
+        const trimmed = String(text || "").trim();
+        if (trimmed) { try { parsed = JSON.parse(trimmed); } catch (_) { parsed = null; } }
+        if (res.ok) {
+          if (!trimmed) return { ok: true, status: res.status, data: {}, error: "", errorKind: "", timedOut: false, aborted: false };
+          if (parsed === null) return { ok: false, status: res.status, data: null, error: "Invalid JSON response from server.", errorKind: "parse", timedOut: false, aborted: false };
+          return { ok: true, status: res.status, data: parsed, error: "", errorKind: "", timedOut: false, aborted: false };
+        }
+        return {
+          ok: false,
+          status: res.status,
+          data: parsed,
+          error: (parsed && (parsed.error || parsed.message)) || ("HTTP " + res.status),
+          errorKind: res.status === 404 ? "not_found" : "http",
+          code: (parsed && parsed.code) || "",
+          timedOut: false,
+          aborted: false,
+        };
+      }, function () {
+        return { ok: false, status: 0, data: null, error: "Network error — unable to reach WolfeDen server.", errorKind: "network", timedOut: false, aborted: false };
+      });
+    }).catch(function (err) {
+      if (init.signal && init.signal.aborted) return { ok: false, status: 0, data: null, error: "Request cancelled", errorKind: "aborted", timedOut: false, aborted: true };
+      return { ok: false, status: 0, data: null, error: (err && err.message) || "Network error — unable to reach WolfeDen server.", errorKind: "network", timedOut: false, aborted: false };
+    });
+  }
+
+  function buttonBusy(el, fn, opts) {
+    const ux = asyncUX();
+    if (ux && typeof ux.withButtonBusy === "function") return ux.withButtonBusy(el, fn, opts);
+    if (!el || typeof fn !== "function") return Promise.resolve({ ok: false, skipped: true });
+    if (typeof el.getAttribute === "function" && el.getAttribute("aria-busy") === "true") return Promise.resolve({ ok: false, skipped: true });
+    const prevDisabled = Boolean(el.disabled);
+    el.disabled = true;
+    if (typeof el.setAttribute === "function") el.setAttribute("aria-busy", "true");
+    return Promise.resolve().then(function () { return fn(undefined); }).then(function (res) {
+      el.disabled = prevDisabled;
+      if (typeof el.removeAttribute === "function") el.removeAttribute("aria-busy");
+      return res;
+    }, function (err) {
+      el.disabled = prevDisabled;
+      if (typeof el.removeAttribute === "function") el.removeAttribute("aria-busy");
+      return { ok: false, error: String((err && err.message) || err || "Action failed"), errorKind: "throw", thrown: true, skipped: false };
+    });
+  }
+
+  function makeLoader(name) {
+    const ux = asyncUX();
+    if (ux && typeof ux.createMonotonicLoader === "function") return ux.createMonotonicLoader(name);
+    let seq = 0;
+    let activeAc = null;
+    function safeAbort() {
+      if (activeAc) { try { activeAc.abort(); } catch (_) {} }
+      activeAc = null;
+    }
+    return {
+      name: String(name == null ? "loader" : name),
+      next: function () {
+        safeAbort();
+        seq += 1;
+        const mySeq = seq;
+        const ac = (typeof AbortController === "function") ? new AbortController() : null;
+        const myAc = ac;
+        activeAc = ac;
+        return {
+          seq: mySeq,
+          signal: ac ? ac.signal : undefined,
+          isCurrent: function () { return mySeq === seq; },
+          finish: function () { if (mySeq === seq && activeAc === myAc) activeAc = null; },
+        };
+      },
+      abort: function () { safeAbort(); seq += 1; },
+      isCurrent: function (s) { return s === seq; },
+      inFlight: function () { return activeAc !== null; },
+      currentSeq: function () { return seq; },
+    };
+  }
+
+  function makePoller(fn, opts) {
+    const ux = asyncUX();
+    if (ux && typeof ux.createSingleFlightPoller === "function") return ux.createSingleFlightPoller(fn, opts);
+    const o = opts && typeof opts === "object" ? opts : {};
+    const pauseWhenHidden = o.pauseWhenHidden !== false;
+    let inFlight = false;
+    let dirtyWhileHidden = false;
+    let runs = 0;
+    let skippedInFlight = 0;
+    let skippedHidden = 0;
+    function docHidden() {
+      return typeof document !== "undefined" && document.hidden === true;
+    }
+    function tick(arg) {
+      if (inFlight) {
+        skippedInFlight += 1;
+        return Promise.resolve({ ok: false, skipped: true, reason: "in-flight" });
+      }
+      if (pauseWhenHidden && docHidden()) {
+        dirtyWhileHidden = true;
+        skippedHidden += 1;
+        return Promise.resolve({ ok: false, skipped: true, reason: "hidden" });
+      }
+      inFlight = true;
+      runs += 1;
+      return Promise.resolve().then(function () { return fn(arg); }).then(function (res) {
+        inFlight = false;
+        return res;
+      }, function (err) {
+        inFlight = false;
+        return { ok: false, error: String((err && err.message) || err || "Poll tick failed"), errorKind: "throw", thrown: true, skipped: false };
+      });
+    }
+    function resumeIfHidden() {
+      if (!dirtyWhileHidden) return Promise.resolve({ ok: false, skipped: true, reason: "clean" });
+      if (docHidden()) return Promise.resolve({ ok: false, skipped: true, reason: "hidden" });
+      dirtyWhileHidden = false;
+      return tick();
+    }
+    return {
+      tick: tick,
+      resumeIfHidden: resumeIfHidden,
+      stats: function () {
+        return { runs: runs, skippedInFlight: skippedInFlight, skippedHidden: skippedHidden, inFlight: inFlight, dirtyWhileHidden: dirtyWhileHidden };
+      },
+    };
+  }
+
+  function showErrToast(msg) {
+    const text = String(msg == null ? "" : msg);
+    if (!text) return;
+    const ux = asyncUX();
+    if (ux && typeof ux.showAsyncToast === "function") { ux.showAsyncToast(text, { kind: "error" }); return; }
+    if (typeof alert === "function") { try { alert(text); } catch (_) {} return; }
+    if (typeof console !== "undefined" && typeof console.warn === "function") console.warn("[wolfeden] " + text);
+  }
+
   function formatLocalTimestamp(isoUtc) {
     if (isoUtc == null || isoUtc === "") return "";
     const d = new Date(isoUtc);
@@ -183,7 +340,14 @@
     let latestUnreadId = "";
     let selectedId = "";
     let pendingOutputId = "";
-    let reqSeq = 0;
+    // Monotonic loader (wp-fat.7): a newer list fetch supersedes and aborts the
+    // previous one, so a slow stale response can never clobber fresher data.
+    const inboxLoader = makeLoader("visualInbox");
+    // Single-flight + document.hidden guard for the silent background path
+    // (window._refreshVisualInbox -> refresh({ silent: true })); created lazily
+    // on the first silent refresh, flushed by the visibilitychange handler.
+    let inboxPoller = null;
+    let visibilityBound = false;
     let markAllInFlight = false;
     const viewModeById = new Map();
     const imageZoomById = new Map();
@@ -593,7 +757,10 @@
       const unread = !item.reviewed;
       const btn = article.querySelector('[data-inbox-action="toggle-review"]');
       if (btn) {
-        btn.textContent = unread ? "Mark Reviewed" : "Mark Unread";
+        // While withButtonBusy owns the button's content (spinner + label), let
+        // it finish; the click handler re-syncs the label after it settles.
+        const btnBusy = typeof btn.getAttribute === "function" && btn.getAttribute("aria-busy") === "true";
+        if (!btnBusy) btn.textContent = unread ? "Mark Reviewed" : "Mark Unread";
         btn.classList.toggle("is-primary", unread);
         btn.setAttribute("aria-pressed", unread ? "false" : "true");
       }
@@ -634,27 +801,29 @@
 
       if (typeof fetch !== "function") return Promise.resolve();
       const st = getState();
-      return fetch("/api/inbox/outputs/" + encodeURIComponent(String(item.id || "")) + "/review", {
+      function rollback() {
+        item.reviewed = prevReviewed;
+        unreadCount = prevUnreadCount;
+        latestUnreadId = prevLatestUnreadId;
+        updateSidebarCardState(item.id, undefined, !prevReviewed);
+        updateViewerReviewUi(item);
+        syncChrome();
+      }
+      // apiFetchJson never rejects: timeouts and HTTP failures arrive as
+      // structured results, and the optimistic update rolls back with a
+      // visible error toast instead of failing silently.
+      return fetchJson("/api/inbox/outputs/" + encodeURIComponent(String(item.id || "")) + "/review", {
         method: "POST",
         headers: { "Content-Type": "application/json", Accept: "application/json" },
         body: JSON.stringify({ reviewed: target, project_id: String(st.inboxProjectId || "").trim() }),
       })
         .then(function (res) {
-          return res.json().catch(function () { return null; }).then(function (data) {
-            return { ok: res.ok, data: data };
-          });
-        })
-        .then(function (r) {
-          if (!r.ok) {
-            item.reviewed = prevReviewed;
-            unreadCount = prevUnreadCount;
-            latestUnreadId = prevLatestUnreadId;
-            updateSidebarCardState(item.id, undefined, !prevReviewed);
-            updateViewerReviewUi(item);
-            syncChrome();
+          if (!res.ok) {
+            rollback();
+            if (!res.aborted) showErrToast(res.error || "Could not update review state");
             return;
           }
-          const d = r.data && typeof r.data === "object" ? r.data : null;
+          const d = res.data && typeof res.data === "object" ? res.data : null;
           if (d) {
             if (d.unread_count != null && Number.isFinite(Number(d.unread_count))) {
               unreadCount = Math.max(0, Math.floor(Number(d.unread_count)));
@@ -672,13 +841,11 @@
           updateViewerReviewUi(item);
           syncChrome(d && Object.prototype.hasOwnProperty.call(d, "latest_unread") ? buildPeekSummary(d) : undefined);
         })
-        .catch(function () {
-          item.reviewed = prevReviewed;
-          unreadCount = prevUnreadCount;
-          latestUnreadId = prevLatestUnreadId;
-          updateSidebarCardState(item.id, undefined, !prevReviewed);
-          updateViewerReviewUi(item);
-          syncChrome();
+        .catch(function (err) {
+          // fetchJson never rejects; defensive guard for render-level failures
+          // so the optimistic state still rolls back, visibly.
+          rollback();
+          showErrToast((err && err.message) || "Could not update review state");
         });
     }
 
@@ -694,21 +861,25 @@
       }
     }
 
-    function refresh(opts) {
+    function doRefresh(opts) {
       const o = opts && typeof opts === "object" ? opts : {};
       const st = getState();
       if (typeof fetch !== "function") return Promise.resolve();
       const summaryOnly = Boolean(o.silent && st.view !== "inbox");
-      const mySeq = (reqSeq += 1);
+      const ticket = inboxLoader.next();
       const url = buildOutputsUrl(st, summaryOnly);
-      return fetch(url, { headers: { Accept: "application/json" } })
+      return fetchJson(url, { headers: { Accept: "application/json" }, signal: ticket.signal })
         .then(function (res) {
-          if (!res.ok) return null;
-          return res.json().catch(function () { return null; });
-        })
-        .then(function (data) {
-          if (mySeq !== reqSeq) return;
-          if (!data || typeof data !== "object") return;
+          ticket.finish();
+          if (!ticket.isCurrent()) return;
+          if (!res.ok) {
+            if (!o.silent && !res.aborted) {
+              showErrToast(res.error || "Could not load visual inbox");
+            }
+            return;
+          }
+          const data = res.data && typeof res.data === "object" ? res.data : null;
+          if (!data) return;
           const peek = buildPeekSummary(data);
           unreadCount = peek.count;
           latestUnreadId = peek.itemId || "";
@@ -740,9 +911,37 @@
             }
           }
         })
-        .catch(function () {
-          // Network or server error: fail quietly without breaking shell UI.
+        .catch(function (err) {
+          ticket.finish();
+          if (!o.silent && ticket.isCurrent()) {
+            showErrToast((err && err.message) || "Could not load visual inbox");
+          }
         });
+    }
+
+    function ensureInboxPoller() {
+      if (!inboxPoller) {
+        inboxPoller = makePoller(function (arg) {
+          return doRefresh(arg && typeof arg === "object" ? arg : { silent: true });
+        }, { pauseWhenHidden: true });
+      }
+      if (!visibilityBound && typeof document !== "undefined" && typeof document.addEventListener === "function") {
+        visibilityBound = true;
+        document.addEventListener("visibilitychange", function () {
+          if (!document.hidden && inboxPoller) {
+            inboxPoller.resumeIfHidden();
+          }
+        });
+      }
+      return inboxPoller;
+    }
+
+    function refresh(opts) {
+      const o = opts && typeof opts === "object" ? opts : {};
+      if (o.silent) {
+        return ensureInboxPoller().tick(o);
+      }
+      return doRefresh(o);
     }
 
     function open(opts) {
@@ -776,29 +975,45 @@
     function markAllRead() {
       if (markAllInFlight || !(unreadCount > 0) || typeof fetch !== "function") return Promise.resolve();
       const st = getState();
-      markAllInFlight = true;
-      if (els.inboxMarkAllReadBtn) els.inboxMarkAllReadBtn.disabled = true;
       const body = {
         project_id: String(st.inboxProjectId || "").trim(),
         kind: String(st.inboxFilter || "all").trim().toLowerCase() || "all",
       };
-      return fetch("/api/inbox/outputs/mark-all-read", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Accept: "application/json" },
-        body: JSON.stringify(body),
-      })
-        .then(function (res) {
-          markAllInFlight = false;
-          if (!res.ok) {
-            syncChrome();
-            return null;
-          }
-          return refresh({ keepSelection: true, silent: false });
+      const run = function (signal) {
+        markAllInFlight = true;
+        return fetchJson("/api/inbox/outputs/mark-all-read", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Accept: "application/json" },
+          body: JSON.stringify(body),
+          signal: signal,
         })
-        .catch(function () {
-          markAllInFlight = false;
+          .then(function (res) {
+            markAllInFlight = false;
+            if (!res.ok) {
+              syncChrome();
+              return res;
+            }
+            return refresh({ keepSelection: true, silent: false }).then(function () { return res; });
+          })
+          .catch(function (err) {
+            markAllInFlight = false;
+            syncChrome();
+            return { ok: false, error: (err && err.message) || "Could not mark all read" };
+          });
+      };
+      if (els.inboxMarkAllReadBtn) {
+        return buttonBusy(els.inboxMarkAllReadBtn, run, {
+          busyLabel: "Marking...",
+          toastOnError: true,
+        }).then(function (r) {
           syncChrome();
+          return r;
         });
+      }
+      return run().then(function (res) {
+        if (res && !res.ok && !res.aborted) showErrToast(res.error || "Could not mark all read");
+        return res;
+      });
     }
 
     function clearFilters() {
@@ -879,7 +1094,12 @@
         const item = findItemById(selectedId);
         if (!item) return;
         if (action === "toggle-review") {
-          setItemReviewed(item.id, !item.reviewed);
+          buttonBusy(actionEl, function () {
+            return setItemReviewed(item.id, !item.reviewed);
+          }, { toastOnError: false }).then(function () {
+            const latest = findItemById(item.id);
+            if (latest) updateViewerReviewUi(latest);
+          });
         } else if (action === "jump-thread") {
           if (item.thread_id && typeof h.jumpToThread === "function") {
             h.jumpToThread(String(item.thread_id));

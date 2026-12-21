@@ -20598,6 +20598,7 @@ body.light .pulse-popover {
 </div>
 <!-- End Fleet Capacity Phase 2 UI (wp-4yc.3) -->
 
+<script src="/js/async-ux.js"></script>
 <script src="/js/recall-modal.js"></script>
 <script src="/js/memory-skills.js"></script>
 <script src="/js/scaling-charts.js"></script>
@@ -20831,7 +20832,133 @@ body.light .pulse-popover {
       "codex-gpt": "Opus",
       "codex-mini": "Sonnet",
     },
+    sidebarSseConnected: false,
+    archiveInFlight: new Set(),
+    approvalsInFlight: false,
+    pulseInFlight: false,
+    projectsInFlight: false,
+    cockpitHealthInFlight: false,
+    _lastSessionsPollAt: 0,
+    _pollDirtyWhileHidden: false,
+    _lastConfigRefreshAt: 0,
+    _pollDiag: {
+      ticks: 0,
+      skippedHidden: 0,
+      sessionsPolls: 0,
+      projectsPolls: 0,
+      cockpitPolls: 0,
+      configPolls: 0,
+      approvalsPolls: 0,
+    },
   };
+
+  window._wolfedenPollDiag = state._pollDiag;
+  window._wolfedenGetPollState = function () {
+    return {
+      sseConnected: Boolean(state.sseConnected),
+      sidebarSseConnected: Boolean(state.sidebarSseConnected),
+      view: state.view,
+      configLoaded: Boolean(state.configLoaded),
+      showArchived: Boolean(state.showArchived),
+      pollDirtyWhileHidden: Boolean(state._pollDirtyWhileHidden),
+      lastSessionsPollAt: state._lastSessionsPollAt || 0,
+    };
+  };
+
+  function getAsyncUX() {
+    return (typeof window !== "undefined" && window.WolfeDenAsyncUX) ? window.WolfeDenAsyncUX : null;
+  }
+  function uxApiFetchJson(url, opts, timeoutMs) {
+    const ux = getAsyncUX();
+    if (ux && typeof ux.apiFetchJson === "function") {
+      return ux.apiFetchJson(url, opts, timeoutMs);
+    }
+    const o = opts && typeof opts === "object" ? opts : {};
+    const f = typeof o.fetchImpl === "function" ? o.fetchImpl : fetch;
+    return f(url, o).then(function (res) {
+      if (!res) return { ok: false, status: 0, data: null, error: "Network error", errorKind: "network", timedOut: false, aborted: false };
+      return res.json().catch(function () { return null; }).then(function (parsed) {
+        if (!res.ok) {
+          return { ok: false, status: res.status || 0, data: parsed, error: (parsed && (parsed.error || parsed.message)) || ("HTTP " + (res.status || 0)), errorKind: res.status === 404 ? "not_found" : "http", timedOut: false, aborted: false };
+        }
+        return { ok: true, status: res.status || 200, data: parsed, error: "", errorKind: "", timedOut: false, aborted: false };
+      });
+    }, function (err) {
+      const ab = Boolean(err && err.name === "AbortError");
+      return { ok: false, status: 0, data: null, error: (err && err.message) || "Network error", errorKind: ab ? "aborted" : "network", timedOut: false, aborted: ab };
+    });
+  }
+  function uxWithButtonBusy(btnEl, fn, opts) {
+    const ux = getAsyncUX();
+    if (ux && typeof ux.withButtonBusy === "function" && btnEl) {
+      return ux.withButtonBusy(btnEl, fn, opts);
+    }
+    return Promise.resolve().then(function () { return fn(undefined); });
+  }
+  function uxCreateMonotonicLoader(name) {
+    const ux = getAsyncUX();
+    if (ux && typeof ux.createMonotonicLoader === "function") {
+      return ux.createMonotonicLoader(name);
+    }
+    let seq = 0;
+    return {
+      next: function () {
+        const cur = ++seq;
+        return { seq: cur, signal: undefined, isCurrent: function () { return cur === seq; }, finish: function () {} };
+      },
+      abort: function () { seq += 1; },
+      isCurrent: function (s) { return s === seq; },
+      inFlight: function () { return false; },
+      currentSeq: function () { return seq; },
+    };
+  }
+  function uxShowToast(message, opts) {
+    const ux = getAsyncUX();
+    if (ux && typeof ux.showAsyncToast === "function") {
+      return ux.showAsyncToast(message, opts);
+    }
+    return null;
+  }
+  function uxRenderStatusBanner(containerEl, opts) {
+    const ux = getAsyncUX();
+    if (ux && typeof ux.renderAsyncStatusBanner === "function") {
+      return ux.renderAsyncStatusBanner(containerEl, opts);
+    }
+    return null;
+  }
+  function uxRenderStagedProgress(containerEl, opts) {
+    const ux = getAsyncUX();
+    if (ux && typeof ux.renderStagedProgressBanner === "function") {
+      return ux.renderStagedProgressBanner(containerEl, opts);
+    }
+    return null;
+  }
+  function uxUpdateStagedJob(jobId, patch) {
+    const ux = getAsyncUX();
+    if (ux && typeof ux.updateStagedJob === "function") {
+      return ux.updateStagedJob(jobId, patch);
+    }
+    return null;
+  }
+  function uxSetHeaderLoading(headerEl, isLoading) {
+    const ux = getAsyncUX();
+    if (ux && typeof ux.setHeaderLoading === "function") {
+      ux.setHeaderLoading(headerEl, isLoading);
+    }
+  }
+  function uxStagedHostForView() {
+    if (state.view === "threads" && el.threadView) return el.threadView;
+    if (state.view === "tasks") return document.getElementById("tasksView") || document.body;
+    if (state.view === "settings") return document.getElementById("settingsView") || document.body;
+    return el.main || document.body;
+  }
+
+  const usageLoader = uxCreateMonotonicLoader("usage");
+  const beadsLoader = uxCreateMonotonicLoader("beads");
+  const beadShowLoader = uxCreateMonotonicLoader("beadShow");
+  const projectsLoader = uxCreateMonotonicLoader("projects");
+  const cockpitHealthLoader = uxCreateMonotonicLoader("cockpitHealth");
+  const sessionsLoader = uxCreateMonotonicLoader("sessions");
 
   const msgRawText = new WeakMap();
   const COPY_ICON_SVG = '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M3.5 10.5H3a1.5 1.5 0 0 1-1.5-1.5V3A1.5 1.5 0 0 1 3 1.5h6A1.5 1.5 0 0 1 10.5 3v.5"/></svg>';
@@ -23749,14 +23876,19 @@ body.light .pulse-popover {
     // Strict synchronous double-click guard: claim before any await.
     dispatchCardInFlight.add(cardKey);
     cardEl.setAttribute("data-dispatch-inflight", "1");
+    cardEl.setAttribute("aria-busy", "true");
     const btns = cardEl.querySelectorAll(".dispatch-card-btn");
-    for (let i = 0; i < btns.length; i++) btns[i].disabled = true;
+    for (let i = 0; i < btns.length; i++) {
+      btns[i].disabled = true;
+      btns[i].setAttribute("aria-busy", "true");
+    }
     const statusEl = cardEl.querySelector(".dispatch-card-status");
     const errorEl = cardEl.querySelector(".dispatch-card-error");
     if (statusEl) statusEl.textContent = action === "dispatch" ? "Dispatching…" : "Queueing…";
     if (errorEl) errorEl.textContent = "";
 
     const fetchImpl = options.fetchImpl || ((typeof fetch === "function") ? fetch : null);
+    let _dcTimeout = null;
     try {
       if (!fetchImpl) throw new Error("fetch is unavailable");
       const reg = dispatchCardRegistry.get(cardKey);
@@ -23790,11 +23922,19 @@ body.light .pulse-popover {
 
       const url = "/api/projects/" + encodeURIComponent(targetProject)
         + (action === "dispatch" ? "/bridge/dispatch" : "/bridge/inbox");
-      const res = await fetchImpl(url, {
+      const reqInit = {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(bodyObj),
-      });
+      };
+      if (typeof AbortController === "function" && !options.fetchImpl) {
+        const dcAc = new AbortController();
+        const ux = (typeof window !== "undefined" && window.WolfeDenAsyncUX) ? window.WolfeDenAsyncUX : null;
+        const ms = ux && typeof ux.getDefaultTimeouts === "function" ? ux.getDefaultTimeouts().writeMs : 15000;
+        if (ms > 0) _dcTimeout = setTimeout(function () { try { dcAc.abort(); } catch (_) {} }, ms);
+        reqInit.signal = dcAc.signal;
+      }
+      const res = await fetchImpl(url, reqInit);
       if (res && res.ok) {
         let data = null;
         try { data = await res.json(); } catch (_) { data = null; }
@@ -23879,6 +24019,10 @@ body.light .pulse-popover {
       if (errorEl) errorEl.textContent = errMsg;
       return { ok: false, error: errMsg };
     } finally {
+      if (_dcTimeout) clearTimeout(_dcTimeout);
+      cardEl.removeAttribute("aria-busy");
+      const allBtns = cardEl.querySelectorAll(".dispatch-card-btn");
+      for (let i = 0; i < allBtns.length; i++) allBtns[i].removeAttribute("aria-busy");
       dispatchCardInFlight.delete(cardKey);
     }
   }
@@ -24809,9 +24953,13 @@ body.light .pulse-popover {
     // Strict synchronous double-click guard: claim before any await.
     actionCardInFlight.add(cardKey);
     cardEl.setAttribute("data-action-inflight", "1");
+    cardEl.setAttribute("aria-busy", "true");
     if (typeof cardEl.querySelectorAll === "function") {
       const controls = cardEl.querySelectorAll(".action-card-opt, .action-card-btn, .action-card-checkbox, .action-card-note-input");
-      for (let i = 0; i < controls.length; i++) controls[i].disabled = true;
+      for (let i = 0; i < controls.length; i++) {
+        controls[i].disabled = true;
+        if (typeof controls[i].setAttribute === "function") controls[i].setAttribute("aria-busy", "true");
+      }
     }
     let statusEl = null;
     let errorEl = null;
@@ -24828,11 +24976,25 @@ body.light .pulse-popover {
       if (apiActions.length > 0 && !fetchImpl) throw new Error("fetch is unavailable");
       for (let i = 0; i < apiActions.length; i++) {
         const v = apiActions[i];
-        const res = await fetchImpl(v.path, {
+        let acTimer = null;
+        const reqInit = {
           method: v.method,
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(v.body),
-        });
+        };
+        if (typeof AbortController === "function" && !options.fetchImpl) {
+          const ac = new AbortController();
+          const ux = (typeof window !== "undefined" && window.WolfeDenAsyncUX) ? window.WolfeDenAsyncUX : null;
+          const ms = ux && typeof ux.getDefaultTimeouts === "function" ? ux.getDefaultTimeouts().writeMs : 15000;
+          if (ms > 0) acTimer = setTimeout(function () { try { ac.abort(); } catch (_) {} }, ms);
+          reqInit.signal = ac.signal;
+        }
+        let res;
+        try {
+          res = await fetchImpl(v.path, reqInit);
+        } finally {
+          if (acTimer !== null) clearTimeout(acTimer);
+        }
         const errMsg = await _actionCardReadErrorResponse(res);
         if (errMsg) {
           throw new Error(apiActions.length > 1 ? v.label + ": " + errMsg : errMsg);
@@ -24945,6 +25107,13 @@ body.light .pulse-popover {
       if (errorEl) errorEl.textContent = errMsg;
       return { ok: false, error: errMsg };
     } finally {
+      cardEl.removeAttribute("aria-busy");
+      if (typeof cardEl.querySelectorAll === "function") {
+        const allControls = cardEl.querySelectorAll(".action-card-opt, .action-card-btn, .action-card-checkbox, .action-card-note-input");
+        for (let i = 0; i < allControls.length; i++) {
+          if (typeof allControls[i].removeAttribute === "function") allControls[i].removeAttribute("aria-busy");
+        }
+      }
       actionCardInFlight.delete(cardKey);
     }
   }
@@ -29492,46 +29661,70 @@ body.light .pulse-popover {
     }
   }
 
-  async function persistThreadArchive(id, wantedArchived, aliasIds, seq, cascade, cascadedIds) {
+  async function persistThreadArchive(id, wantedArchived, aliasIds, seq, cascade, cascadedIds, signal) {
+    const clearPending = function () {
+      const curArch = state.pendingArchiveOps.get(id);
+      if (curArch && curArch.seq === seq) state.pendingArchiveOps.delete(id);
+      const curPin = state.pendingPinOps.get(id);
+      if (curPin && curPin.seq === seq) state.pendingPinOps.delete(id);
+      if (Array.isArray(cascadedIds)) {
+        for (const cid of cascadedIds) {
+          const cArch = state.pendingArchiveOps.get(cid);
+          if (cArch && cArch.seq === seq) state.pendingArchiveOps.delete(cid);
+        }
+      }
+    };
+    const inFlightSet = state.archiveInFlight || (state.archiveInFlight = new Set());
+    inFlightSet.add(id);
     try {
       const body = { archived: Boolean(wantedArchived) };
       if (Array.isArray(aliasIds) && aliasIds.length) body.alias_ids = aliasIds;
       if (typeof cascade === "boolean") body.cascade = cascade;
-      const res = await fetch("/api/sessions/" + encodeURIComponent(id) + "/archive", {
+      const url = "/api/sessions/" + encodeURIComponent(id) + "/archive";
+      const reqInit = {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
-      });
-      const data = await res.json().catch(function () { return {}; });
-      const curArch = state.pendingArchiveOps.get(id);
-      if (curArch && curArch.seq === seq) state.pendingArchiveOps.delete(id);
-      const curPin = state.pendingPinOps.get(id);
-      if (curPin && curPin.seq === seq) state.pendingPinOps.delete(id);
-      if (Array.isArray(cascadedIds)) {
-        for (const cid of cascadedIds) {
-          const cArch = state.pendingArchiveOps.get(cid);
-          if (cArch && cArch.seq === seq) state.pendingArchiveOps.delete(cid);
-        }
+      };
+      if (signal) reqInit.signal = signal;
+      let resOk = false;
+      let resStatus = 0;
+      let data = {};
+      let errMsg = "";
+      if (typeof uxApiFetchJson === "function") {
+        const out = await uxApiFetchJson(url, reqInit);
+        resOk = Boolean(out && out.ok);
+        resStatus = (out && out.status) || 0;
+        data = (out && out.data && typeof out.data === "object") ? out.data : {};
+        errMsg = (out && out.error) || "";
+      } else {
+        const res = await fetch(url, reqInit);
+        data = await res.json().catch(function () { return {}; });
+        resOk = Boolean(res && res.ok);
+        resStatus = (res && res.status) || 0;
+        errMsg = (data && (data.error || data.message)) || ("HTTP " + resStatus);
       }
-      if (res.ok) {
+      clearPending();
+      if (resOk) {
         applyServerThreadPrefs(data);
         renderSidebar();
         updateHeader(state.activeMeta);
-      } else if (res.status !== 403) {
+        return { ok: true, status: resStatus, data: data };
+      }
+      if (resStatus !== 403) {
         fetchConfig();
       }
-    } catch (_) {
-      const curArch = state.pendingArchiveOps.get(id);
-      if (curArch && curArch.seq === seq) state.pendingArchiveOps.delete(id);
-      const curPin = state.pendingPinOps.get(id);
-      if (curPin && curPin.seq === seq) state.pendingPinOps.delete(id);
-      if (Array.isArray(cascadedIds)) {
-        for (const cid of cascadedIds) {
-          const cArch = state.pendingArchiveOps.get(cid);
-          if (cArch && cArch.seq === seq) state.pendingArchiveOps.delete(cid);
-        }
-      }
+      const msg = errMsg || (wantedArchived ? "Could not archive thread" : "Could not restore thread");
+      if (typeof uxShowToast === "function") uxShowToast(msg, { kind: "error" });
+      return { ok: false, status: resStatus, error: msg };
+    } catch (err) {
+      clearPending();
       fetchConfig();
+      const msg = (err && err.message) || (wantedArchived ? "Could not archive thread" : "Could not restore thread");
+      if (typeof uxShowToast === "function") uxShowToast(msg, { kind: "error" });
+      return { ok: false, status: 0, error: msg };
+    } finally {
+      inFlightSet.delete(id);
     }
   }
 
@@ -29659,8 +29852,10 @@ body.light .pulse-popover {
     return eligible;
   }
 
-  function toggleArchive(id) {
+  function toggleArchive(id, triggerBtn) {
     if (!id) return;
+    const inFlightSet = state.archiveInFlight || (state.archiveInFlight = new Set());
+    if (inFlightSet.has(id)) return;
     const seq = ++state.prefOpSeq;
     const matched = (state.sessions || []).find(function (s) { return s && s.id === id; });
     const aliasIds = matched && Array.isArray(matched.alias_ids) ? matched.alias_ids : [];
@@ -29690,7 +29885,16 @@ body.light .pulse-popover {
     state.pendingArchiveOps.set(id, { wanted: wantedArchived, seq: seq, aliasIds: aliasIds });
     try { localStorage.setItem(MANUAL_UNARCHIVE_KEY, JSON.stringify(Array.from(state.manualUnarchivedIds))); } catch (_) {}
     syncThreadPrefsStorage();
-    persistThreadArchive(id, wantedArchived, aliasIds, seq, Boolean(wantedArchived), cascadedIds);
+    const btn = triggerBtn || (typeof el !== "undefined" && el && state.activeId === id ? el.hdrArchiveBtn : null);
+    if (btn && typeof uxWithButtonBusy === "function") {
+      uxWithButtonBusy(btn, function (signal) {
+        return persistThreadArchive(id, wantedArchived, aliasIds, seq, Boolean(wantedArchived), cascadedIds, signal);
+      }, { busyLabel: wantedArchived ? "Archiving..." : "Restoring...", toastOnError: false }).then(function () {
+        if (typeof updateHeader === "function") updateHeader(state.activeMeta);
+      });
+    } else {
+      persistThreadArchive(id, wantedArchived, aliasIds, seq, Boolean(wantedArchived), cascadedIds);
+    }
     renderSidebar();
     updateHeader(state.activeMeta);
   }
@@ -31534,15 +31738,15 @@ body.light .pulse-popover {
       try {
         const url = "/api/sessions/" + encodeURIComponent(reqSessionId)
           + "/approvals/" + encodeURIComponent(reqId);
-        const res = await fetch(url, {
+        const res = await uxApiFetchJson(url, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload),
         });
-        const data = await res.json().catch(function () { return {}; });
+        const data = (res.data && typeof res.data === "object") ? res.data : {};
         if (!res.ok) {
           statusLine.className = "approval-status err";
-          statusLine.textContent = stripAnsi(data.error || ("Decision failed (HTTP " + res.status + ")"));
+          statusLine.textContent = stripAnsi(res.error || data.error || ("Decision failed (HTTP " + res.status + ")"));
           if (res.status === 404 || res.status === 409) {
             keepDisabled = true;
             if (state.approvalBannerHeadKey === headKey) {
@@ -31762,7 +31966,9 @@ body.light .pulse-popover {
     el.hdrPinBtn.title = isPinned ? "Unpin thread" : "Pin thread";
     el.hdrArchiveBtn.style.display = "inline-flex";
     el.hdrArchiveBtn.classList.toggle("active", isArchived);
-    el.hdrArchiveBtn.innerHTML = ARCHIVE_SVG + "<span>" + (isArchived ? "Unarchive thread" : "Archive thread") + "</span>";
+    if (el.hdrArchiveBtn.getAttribute("aria-busy") !== "true") {
+      el.hdrArchiveBtn.innerHTML = ARCHIVE_SVG + "<span>" + (isArchived ? "Unarchive thread" : "Archive thread") + "</span>";
+    }
     el.hdrArchiveBtn.title = isArchived ? "Unarchive thread" : "Archive thread";
 
     if (meta.session_id) {
@@ -37676,45 +37882,51 @@ body.light .pulse-popover {
 
   async function requestGracefulServerRestart(reason) {
     const btn = el.hdrRestartBtn;
-    if (btn) btn.disabled = true;
-    try {
-      const bodyObj = reason ? { reason: String(reason) } : {};
-      const res = await fetch("/api/server/restart/graceful", {
+    const bodyObj = reason ? { reason: String(reason) } : {};
+    return uxWithButtonBusy(btn, async function (signal) {
+      const res = await uxApiFetchJson("/api/server/restart/graceful", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(bodyObj),
+        signal: signal,
       });
-      let data = null;
-      try { data = await res.json(); } catch (_) { data = null; }
+      const data = (res.data && typeof res.data === "object") ? res.data : null;
       if (res.ok && data) {
         closeRestartChoiceModal();
         renderServerDrainingBanner(data);
-        return;
+        uxRenderStagedProgress(uxStagedHostForView(), {
+          jobId: "server-drain",
+          visible: true,
+          title: "Graceful Server Drain",
+          stage: "running",
+          detail: "Pausing new runs and waiting for active turns to finish before restart...",
+        });
+        return { ok: true, data: data };
       }
-      const msg = String((data && (data.error || data.message)) || ("HTTP " + res.status));
+      const msg = res.error || ("HTTP " + res.status);
       console.error("WolfeDen graceful restart request failed:", msg);
       showSidebarReconnectError("restart", msg.slice(0, 48));
       setTimeout(function () { clearSidebarReconnectError("restart"); }, 5000);
-    } catch (err) {
-      console.error("WolfeDen graceful restart request threw:", err);
-      showSidebarReconnectError("restart", "offline");
-      setTimeout(function () { clearSidebarReconnectError("restart"); }, 5000);
-    } finally {
-      if (btn && !state.serverRestarting) btn.disabled = false;
-    }
+      return { ok: false, error: msg };
+    }, { busyLabel: "Draining...", toastOnError: true });
   }
 
   async function cancelServerDrain() {
-    try {
-      const res = await fetch("/api/server/restart/cancel-drain", {
+    const cancelBtn = document.getElementById("serverDrainingCancelBtn");
+    return uxWithButtonBusy(cancelBtn, async function (signal) {
+      const res = await uxApiFetchJson("/api/server/restart/cancel-drain", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: "{}",
+        signal: signal,
       });
       if (res.ok) {
         renderServerDrainingBanner({ draining: false });
+        uxUpdateStagedJob("server-drain", { visible: false });
+        return { ok: true };
       }
-    } catch (_) {}
+      return { ok: false, error: res.error || "Could not cancel server drain" };
+    }, { busyLabel: "Cancelling...", toastOnError: true });
   }
 
   function handleRestartButtonClick() {
@@ -37836,70 +38048,82 @@ body.light .pulse-popover {
   }
 
   async function fetchPulseStatus() {
+    if (state.pulseInFlight) return null;
+    state.pulseInFlight = true;
     try {
-      const res = await fetch("/api/pulse/status", { cache: "no-store" });
-      if (!res.ok) return null;
-      const data = await res.json();
-      renderPulsePill(data);
-      return data;
-    } catch (_) {
-      return null;
+      const res = await uxApiFetchJson("/api/pulse/status", { cache: "no-store" });
+      if (!res.ok || !res.data) return null;
+      renderPulsePill(res.data);
+      return res.data;
+    } finally {
+      state.pulseInFlight = false;
     }
   }
 
   async function skipNextPulseWindow() {
-    if (el.pulseSkipBtn) el.pulseSkipBtn.disabled = true;
-    try {
-      const res = await fetch("/api/pulse/skip", {
+    let latestPulse = null;
+    await uxWithButtonBusy(el.pulseSkipBtn, async function (signal) {
+      const res = await uxApiFetchJson("/api/pulse/skip", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: "{}",
+        signal: signal,
       });
-      if (res.ok) {
-        const data = await res.json();
-        renderPulsePill(data);
+      if (res.ok && res.data) {
+        latestPulse = res.data;
+        return { ok: true, data: res.data };
       }
-    } catch (_) {
-    } finally {
-      if (el.pulseSkipBtn) el.pulseSkipBtn.disabled = false;
-    }
+      return { ok: false, error: res.error || "Could not skip next Pulse window" };
+    }, { busyLabel: "Skipping...", toastOnError: true });
+    if (latestPulse) renderPulsePill(latestPulse);
   }
 
   async function triggerPulseNow() {
-    if (el.pulseTriggerBtn) el.pulseTriggerBtn.disabled = true;
-    try {
+    let latestPulse = null;
+    await uxWithButtonBusy(el.pulseTriggerBtn, async function (signal) {
       const st = state.pulseStatus || {};
       const force = !(Number(st.drift_commits || 0) > 0);
-      const res = await fetch("/api/pulse/trigger", {
+      const res = await uxApiFetchJson("/api/pulse/trigger", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ force: force }),
+        signal: signal,
       });
-      if (res.ok) {
-        const data = await res.json();
-        renderPulsePill(data);
-        if (data && data.drain) renderServerDrainingBanner(data.drain);
+      if (res.ok && res.data) {
+        latestPulse = res.data;
+        if (res.data.drain) {
+          renderServerDrainingBanner(res.data.drain);
+          uxRenderStagedProgress(uxStagedHostForView(), {
+            jobId: "server-drain",
+            visible: true,
+            title: "Pulse Release Window",
+            stage: "running",
+            detail: "Draining active threads before server checkpoint...",
+          });
+        }
         closePulsePopover();
+        return { ok: true, data: res.data };
       }
-    } catch (_) {
-    } finally {
-      if (el.pulseTriggerBtn) el.pulseTriggerBtn.disabled = false;
-    }
+      return { ok: false, error: res.error || "Could not trigger Pulse window" };
+    }, { busyLabel: "Triggering...", toastOnError: true });
+    if (latestPulse) renderPulsePill(latestPulse);
   }
 
   async function savePulseConfigPatch(patch) {
-    try {
-      const res = await fetch("/api/config", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(patch),
-      });
-      if (res.ok) {
-        const cfg = await res.json();
-        applyConfigPayload(cfg);
-        fetchPulseStatus();
-      }
-    } catch (_) {}
+    const res = await uxApiFetchJson("/api/config", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patch),
+    });
+    if (res.ok && res.data) {
+      applyConfigPayload(res.data);
+      fetchPulseStatus();
+      return { ok: true, data: res.data };
+    }
+    if (!res.aborted) {
+      uxShowToast(res.error || "Could not save Pulse setting", { kind: "error" });
+    }
+    return res;
   }
 
   window._wolfedenPulseHelpers = {
@@ -37989,6 +38213,11 @@ body.light .pulse-popover {
     if (el.hdrRestartBtn) el.hdrRestartBtn.disabled = false;
     clearSidebarReconnectError("restart");
     reconnectSidebarEvents();
+    uxUpdateStagedJob("server-restart", {
+      stage: "complete",
+      detail: "WolfeDen server reconnected.",
+      autoDismissOnComplete: true,
+    });
     Promise.resolve()
       .then(function () { return fetchConfig(); })
       .then(function () { return fetchSessions(); })
@@ -38018,6 +38247,10 @@ body.light .pulse-popover {
 
     const poll = async function () {
       if (Date.now() - startedAt > RESTART_POLL_TIMEOUT_MS) {
+        uxUpdateStagedJob("server-restart", {
+          stage: "failed",
+          detail: "Server reconnect timed out — reload page to verify.",
+        });
         finishRestartReconnect();
         return;
       }
@@ -38049,35 +38282,39 @@ body.light .pulse-popover {
 
   async function requestServerRestart(force) {
     const btn = el.hdrRestartBtn;
-    if (btn) btn.disabled = true;
-    try {
-      const res = await fetch("/api/server/restart", {
+    return uxWithButtonBusy(btn, async function (signal) {
+      const res = await uxApiFetchJson("/api/server/restart", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ force: Boolean(force), drain_timeout_s: 15 }),
+        signal: signal,
       });
-      let data = null;
-      try { data = await res.json(); } catch (_) { data = null; }
+      const data = (res.data && typeof res.data === "object") ? res.data : null;
       if (res.status === 409) {
         openRestartModal(data && data.active_run_ids);
-        return;
+        return { ok: true, conflict: true };
       }
       if (res.ok) {
         closeRestartModal();
+        uxRenderStagedProgress(uxStagedHostForView(), {
+          jobId: "server-restart",
+          visible: true,
+          title: "Server Restart",
+          stage: res.status === 202 ? "accepted" : "running",
+          detail: "Restarting WolfeDen server and waiting for reconnect...",
+          autoDismissOnComplete: true,
+        });
         beginRestartReconnectFlow(data && data.pid ? data.pid : null);
-        return;
+        return { ok: true, keepDisabled: Boolean(state.serverRestarting) };
       }
-      const msg = String((data && (data.error || data.message)) || ("HTTP " + res.status));
+      const msg = res.error || ("HTTP " + res.status);
       console.error("WolfeDen restart request failed:", msg);
       showSidebarReconnectError("restart", msg.slice(0, 48));
       setTimeout(function () { clearSidebarReconnectError("restart"); }, 5000);
-    } catch (err) {
-      console.error("WolfeDen restart request threw:", err);
-      showSidebarReconnectError("restart", "offline");
-      setTimeout(function () { clearSidebarReconnectError("restart"); }, 5000);
-    } finally {
-      if (btn && !state.serverRestarting) btn.disabled = false;
-    }
+      return { ok: false, error: msg };
+    }, { busyLabel: "Restarting...", toastOnError: true }).finally(function () {
+      if (btn && state.serverRestarting) btn.disabled = true;
+    });
   }
 
   const sidebarReconnectRetryBtnEl = document.getElementById("sidebarReconnectRetryBtn");
@@ -38098,17 +38335,19 @@ body.light .pulse-popover {
   async function fetchConfig() {
     if (state.configInFlight) return;
     state.configInFlight = true;
+    state._pollDiag.configPolls += 1;
     try {
-      const res = await fetch("/api/config");
+      const res = await uxApiFetchJson("/api/config", { cache: "no-store" });
       if (!res.ok) {
-        showSidebarReconnectError("config", "HTTP " + res.status);
-        if (res.status === 502 || res.status === 503 || res.status === 504) {
+        showSidebarReconnectError("config", res.timedOut ? "timeout" : (res.status ? ("HTTP " + res.status) : "offline"));
+        if (!res.status || res.status === 502 || res.status === 503 || res.status === 504) {
           scheduleSidebarReconnectRetry("config", fetchConfig);
         }
         return;
       }
-      const data = await res.json();
+      const data = res.data || {};
       state.configLoaded = true;
+      state._lastConfigRefreshAt = Date.now();
       clearSidebarReconnectRetry("config");
       clearSidebarReconnectError("config");
       applyConfigPayload(data);
@@ -38120,19 +38359,26 @@ body.light .pulse-popover {
     }
   }
 
-  async function fetchSessions() {
-    if (state.sessionsInFlight) return;
+  async function fetchSessions(opts) {
+    const force = Boolean(opts && opts.force);
+    if (state.sessionsInFlight && !force) return;
     state.sessionsInFlight = true;
+    const ticket = sessionsLoader.next();
+    state._lastSessionsPollAt = Date.now();
+    state._pollDiag.sessionsPolls += 1;
     try {
-      const res = await fetch("/api/sessions");
+      const sessionsUrl = state.showArchived ? "/api/sessions" : "/api/sessions?include_archived=0";
+      const res = await uxApiFetchJson(sessionsUrl, { cache: "no-store", signal: ticket.signal });
+      if (!ticket.isCurrent()) return;
       if (!res.ok) {
-        showSidebarReconnectError("sessions", "HTTP " + res.status);
-        if (res.status === 502 || res.status === 503 || res.status === 504) {
+        if (res.aborted) return;
+        showSidebarReconnectError("sessions", res.timedOut ? "timeout" : (res.status ? ("HTTP " + res.status) : "offline"));
+        if (!res.status || res.status === 502 || res.status === 503 || res.status === 504) {
           scheduleSidebarReconnectRetry("sessions", fetchSessions);
         }
         return;
       }
-      const data = await res.json();
+      const data = res.data || {};
       clearSidebarReconnectRetry("sessions");
       clearSidebarReconnectError("sessions");
       const nextSessions = Array.isArray(data.sessions) ? data.sessions : [];
@@ -38184,7 +38430,6 @@ body.light .pulse-popover {
       renderProjectContextHeader();
       if (window._renderDenLeadCard) window._renderDenLeadCard();
       if (window._renderDenLeadSettings) window._renderDenLeadSettings(false);
-      if (window._fetchGlobalApprovals) window._fetchGlobalApprovals();
       if (state.serverDrainState && state.serverDrainState.draining) fetchRestartStatus();
       for (const s of nextSessions) {
         if (s.status !== "running" && s.can_reply && ((state.messageQueues || {})["session:" + s.id] || []).length) {
@@ -38196,10 +38441,12 @@ body.light .pulse-popover {
         if (firstVisible) await selectSession(firstVisible.id);
       }
     } catch (err) {
+      if (!ticket.isCurrent()) return;
       showSidebarReconnectError("sessions", (err && err.name === "AbortError") ? "timeout" : "offline");
       scheduleSidebarReconnectRetry("sessions", fetchSessions);
     } finally {
-      state.sessionsInFlight = false;
+      ticket.finish();
+      if (ticket.isCurrent()) state.sessionsInFlight = false;
     }
   }
 
@@ -38731,13 +38978,35 @@ body.light .pulse-popover {
   };
 
   async function fetchUsage() {
+    const ticket = usageLoader.next();
+    const usageWindowAtStart = state.usageWindow;
+    const usageHead = el.usageView ? el.usageView.querySelector(".usage-head") : null;
+    const usageInner = el.usageView ? el.usageView.querySelector(".usage-inner") : null;
+    uxSetHeaderLoading(usageHead, true);
     try {
       fetchPackAnalytics();
       if (window._fetchUsageFleetPanel) window._fetchUsageFleetPanel();
-      if (window.WolfeDenScalingCharts) window.WolfeDenScalingCharts.refresh(state.usageWindow);
-      const res = await fetch("/api/usage?window=" + encodeURIComponent(state.usageWindow));
-      if (!res.ok) return;
-      const data = await res.json();
+      if (window.WolfeDenScalingCharts) window.WolfeDenScalingCharts.refresh(usageWindowAtStart);
+      const res = await uxApiFetchJson("/api/usage?window=" + encodeURIComponent(usageWindowAtStart), {
+        cache: "no-store",
+        signal: ticket.signal,
+      });
+      if (!ticket.isCurrent()) return;
+      if (!res.ok) {
+        if (!res.aborted) {
+          uxRenderStatusBanner(usageInner, {
+            id: "usage-load",
+            visible: true,
+            kind: res.timedOut ? "warn" : "error",
+            title: res.timedOut ? "Usage load timed out" : "Could not refresh usage",
+            message: res.error || "Showing last loaded usage metrics.",
+            onRetry: function () { fetchUsage(); },
+          });
+        }
+        return;
+      }
+      uxRenderStatusBanner(usageInner, { id: "usage-load", visible: false });
+      const data = res.data || {};
       // Live provider quotas (wp-15p): prefer this payload, fall back to the
       // cached spend-guard snapshot; missing sources render as Unavailable.
       const pqData = data.provider_quotas
@@ -38912,7 +39181,21 @@ body.light .pulse-popover {
         claudeTierFor: claudeTierFor,
         actualModelName: actualModelName,
       });
-    } catch (_) {}
+    } catch (err) {
+      if (ticket.isCurrent()) {
+        uxRenderStatusBanner(usageInner, {
+          id: "usage-load",
+          visible: true,
+          kind: "error",
+          title: "Could not render usage",
+          message: (err && err.message) || "Unexpected error loading usage.",
+          onRetry: function () { fetchUsage(); },
+        });
+      }
+    } finally {
+      ticket.finish();
+      if (ticket.isCurrent()) uxSetHeaderLoading(usageHead, false);
+    }
   }
 
   function disconnectStream() {
@@ -40048,12 +40331,33 @@ body.light .pulse-popover {
   }
 
   async function fetchProjects() {
+    if (state.projectsInFlight) return;
+    state.projectsInFlight = true;
+    const ticket = projectsLoader.next();
+    state._pollDiag.projectsPolls += 1;
+    const projContainer = document.getElementById("projectsView") || document.getElementById("projectDetailView");
     try {
-      const res = await fetch("/api/projects");
-      if (!res.ok) return;
-      const data = await res.json();
-      applyProjectsPayload(data);
-    } catch (_) {}
+      const res = await uxApiFetchJson("/api/projects", { cache: "no-store", signal: ticket.signal });
+      if (!ticket.isCurrent()) return;
+      if (!res.ok) {
+        if (!res.aborted && state.view === "projects" && projContainer) {
+          uxRenderStatusBanner(projContainer, {
+            id: "projects-load",
+            visible: true,
+            kind: res.timedOut ? "warn" : "error",
+            title: res.timedOut ? "Projects load timed out" : "Could not refresh projects",
+            message: res.error || "Showing last loaded projects.",
+            onRetry: function () { fetchProjects(); },
+          });
+        }
+        return;
+      }
+      if (projContainer) uxRenderStatusBanner(projContainer, { id: "projects-load", visible: false });
+      applyProjectsPayload(res.data || {});
+    } finally {
+      ticket.finish();
+      state.projectsInFlight = false;
+    }
     if (window._fetchDenLead) window._fetchDenLead();
     if (window._fetchGlobalApprovals) window._fetchGlobalApprovals();
   }
@@ -41525,18 +41829,22 @@ body.light .pulse-popover {
   }
 
   async function fetchGlobalApprovals() {
+    if (state.approvalsInFlight) return;
+    state.approvalsInFlight = true;
+    state._pollDiag.approvalsPolls += 1;
     try {
-      const res = await fetch("/api/approvals");
-      if (!res.ok) return;
-      const data = await res.json();
-      state.globalApprovals = Array.isArray(data.approvals) ? data.approvals : [];
+      const res = await uxApiFetchJson("/api/approvals", { cache: "no-store" });
+      if (!res.ok || !res.data) return;
+      state.globalApprovals = Array.isArray(res.data.approvals) ? res.data.approvals : [];
       renderProjectRail();
       renderDenLeadCard();
       const drawer = document.getElementById("globalApprovalsDrawer");
       if (drawer && drawer.classList.contains("open")) {
         renderGlobalApprovalsDrawer();
       }
-    } catch (_) {}
+    } finally {
+      state.approvalsInFlight = false;
+    }
   }
 
   // --- Den Lead Deduplication Helpers (wp-nf3) ---
@@ -42239,17 +42547,24 @@ body.light .pulse-popover {
           if (sk) await selectSession(sk);
           return;
         }
-        btn.disabled = true;
-        try {
-          await fetch("/api/sessions/" + encodeURIComponent(sk) + "/approvals/" + encodeURIComponent(rid), {
+        await uxWithButtonBusy(btn, async function (signal) {
+          const res = await uxApiFetchJson("/api/sessions/" + encodeURIComponent(sk) + "/approvals/" + encodeURIComponent(rid), {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ action: act }),
+            signal: signal,
           });
+          if (!res.ok) {
+            return { ok: false, error: res.error || "Approval decision failed" };
+          }
           await fetchGlobalApprovals();
-        } finally {
-          btn.disabled = false;
-        }
+          return { ok: true, data: res.data };
+        }, {
+          lockContainer: row,
+          lockSelector: "button, [data-ga-action]",
+          busyLabel: act === "deny" ? "Denying..." : "Approving...",
+          toastOnError: true,
+        });
       });
     }
   }
@@ -43883,7 +44198,7 @@ body.light .pulse-popover {
       toggleCouncilArchive(state.activeCouncilId, !state.activeCouncil.archived);
       return;
     }
-    if (state.activeId) toggleArchive(state.activeId);
+    if (state.activeId) toggleArchive(state.activeId, el.hdrArchiveBtn);
   });
 
   el.notifyToggleBtn.addEventListener("click", async function () {
@@ -44622,37 +44937,57 @@ body.light .pulse-popover {
     }
     state.compactInFlight = true;
     updateHeader(state.activeMeta);
+    const jobId = "compact-" + reqId;
+    const stagedHost = uxStagedHostForView();
+    uxRenderStagedProgress(stagedHost, {
+      jobId: jobId,
+      visible: true,
+      title: "Context Compaction",
+      stage: "accepted",
+      detail: "Starting compaction for thread...",
+    });
     try {
-      const res = await fetch("/api/sessions/" + encodeURIComponent(reqId) + "/compact", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: "{}",
-      });
-      const data = await res.json().catch(function () { return {}; });
-      if (!res.ok) {
-        if (state.activeId === reqId && el.replyError) {
-          el.replyError.textContent = data.error || ("Compact failed (HTTP " + res.status + ")");
-          el.replyError.classList.add("show");
+      await uxWithButtonBusy(el.hdrCompactBtn, async function (signal) {
+        uxUpdateStagedJob(jobId, { stage: "running", detail: "Compacting conversation context..." });
+        const res = await uxApiFetchJson("/api/sessions/" + encodeURIComponent(reqId) + "/compact", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: "{}",
+          signal: signal,
+        });
+        const data = (res.data && typeof res.data === "object") ? res.data : {};
+        if (!res.ok) {
+          const msg = res.error || data.error || ("Compact failed (HTTP " + res.status + ")");
+          if (state.activeId === reqId && el.replyError) {
+            el.replyError.textContent = msg;
+            el.replyError.classList.add("show");
+          }
+          uxUpdateStagedJob(jobId, { stage: "failed", detail: msg });
+          return { ok: false, error: msg };
         }
-        return;
-      }
-      if (data.meta && state.activeId === reqId) {
-        state.activeMeta = data.meta;
-      }
-      if (state.activeId === reqId && el.composerStatus) {
-        el.composerStatus.textContent = data.mode === "native_slash_compact"
-          ? "Native /compact started in this thread"
-          : "Context compacted in place — next reply starts fresh";
-      }
-      if (state.activeId === reqId) {
-        await pollActive(true);
-      }
-      await fetchSessions();
-    } catch (err) {
-      if (state.activeId === reqId && el.replyError) {
-        el.replyError.textContent = "Network error compacting session: " + err.message;
-        el.replyError.classList.add("show");
-      }
+        if (data.meta && state.activeId === reqId) {
+          state.activeMeta = data.meta;
+        }
+        if (state.activeId === reqId && el.composerStatus) {
+          el.composerStatus.textContent = data.mode === "native_slash_compact"
+            ? "Native /compact started in this thread"
+            : "Context compacted in place — next reply starts fresh";
+        }
+        if (res.status === 202 || data.status === "accepted") {
+          uxUpdateStagedJob(jobId, { stage: "running", detail: "Compaction queued — awaiting rotation..." });
+        } else {
+          uxUpdateStagedJob(jobId, {
+            stage: "complete",
+            detail: data.mode === "native_slash_compact" ? "Native /compact started" : "Context compacted",
+            autoDismissOnComplete: true,
+          });
+        }
+        if (state.activeId === reqId) {
+          await pollActive(true);
+        }
+        await fetchSessions();
+        return { ok: true, data: data };
+      }, { busyLabel: "Compacting...", toastOnError: true });
     } finally {
       state.compactInFlight = false;
       updateHeader(state.activeMeta);
@@ -47199,6 +47534,18 @@ body.light .pulse-popover {
       markSeen(state.activeId, state.activeMeta.updated_at);
       renderSidebar();
     }
+    if (!document.hidden && state._pollDirtyWhileHidden) {
+      state._pollDirtyWhileHidden = false;
+      fetchSessions();
+      if (state.view === "usage") fetchUsage();
+      else if (state.view === "tasks") {
+        fetchTasks();
+        if (window._fetchCockpitHealth) window._fetchCockpitHealth();
+        if (window._fetchBeadsList) window._fetchBeadsList();
+      } else if (state.view === "projects") {
+        fetchProjects();
+      }
+    }
   });
 
   try {
@@ -48330,6 +48677,12 @@ body.light .pulse-popover {
     if (typeof EventSource === "undefined" || state.eventsSource) return;
     const src = new EventSource("/api/events");
     state.eventsSource = src;
+    src.onopen = function () {
+      state.sidebarSseConnected = true;
+    };
+    src.onerror = function () {
+      state.sidebarSseConnected = false;
+    };
     src.addEventListener("preview", function (ev) {
       try {
         const data = JSON.parse(ev.data);
@@ -48385,6 +48738,13 @@ body.light .pulse-popover {
         }
         const detail = bits.length ? (" (" + bits.join(" · ") + ")") : "";
         showRotationToast(title + " rotated to a fresh shift" + detail, data.new_id);
+        if (data.old_id) {
+          uxUpdateStagedJob("compact-" + String(data.old_id), {
+            stage: "complete",
+            detail: "Rotated to fresh shift" + detail,
+            autoDismissOnComplete: true,
+          });
+        }
         const wasViewingOld = Boolean(data.old_id && state.activeId === data.old_id);
         Promise.resolve(fetchSessions()).then(function () {
           if (wasViewingOld && state.activeId === data.old_id && data.new_id) {
@@ -48424,6 +48784,35 @@ body.light .pulse-popover {
       try {
         const data = JSON.parse(ev.data || "{}");
         renderServerDrainingBanner(data);
+        if (data && data.draining) {
+          uxUpdateStagedJob("server-drain", { stage: "running", detail: "Draining active agents before restart..." });
+        } else {
+          uxUpdateStagedJob("server-drain", { stage: "complete", detail: "Drain complete", autoDismissOnComplete: true });
+        }
+      } catch (_) {}
+    });
+    src.addEventListener("async_job", function (ev) {
+      try {
+        const data = JSON.parse(ev.data || "{}");
+        if (data && data.job_id) {
+          uxUpdateStagedJob(String(data.job_id), {
+            stage: data.stage || data.status || "running",
+            detail: data.detail || data.message || "",
+            autoDismissOnComplete: true,
+          });
+        }
+      } catch (_) {}
+    });
+    src.addEventListener("job_progress", function (ev) {
+      try {
+        const data = JSON.parse(ev.data || "{}");
+        if (data && data.job_id) {
+          uxUpdateStagedJob(String(data.job_id), {
+            stage: data.stage || data.status || "running",
+            detail: data.detail || data.message || "",
+            autoDismissOnComplete: true,
+          });
+        }
       } catch (_) {}
     });
     src.addEventListener("pulse_tick", function (ev) {
@@ -48678,15 +49067,32 @@ body.light .pulse-popover {
             const obj = customSchedules.find(function (x) { return x.id === sid; });
             card.querySelector(".sched-run-btn").addEventListener("click", async function (ev) {
               const btn = ev.currentTarget;
-              btn.disabled = true;
-              btn.textContent = "Running...";
-              try {
-                await fetch("/api/schedules/" + encodeURIComponent(sid) + "/run", { method: "POST" });
+              const jobId = "cron-" + sid;
+              uxRenderStagedProgress(schedList, {
+                jobId: jobId,
+                visible: true,
+                title: "Cron: " + (obj && obj.name ? obj.name : sid),
+                stage: "accepted",
+                detail: "Submitting run request...",
+              });
+              await uxWithButtonBusy(btn, async function (signal) {
+                uxUpdateStagedJob(jobId, { stage: "running", detail: "Executing schedule..." });
+                const res = await uxApiFetchJson("/api/schedules/" + encodeURIComponent(sid) + "/run", {
+                  method: "POST",
+                  signal: signal,
+                });
+                if (!res.ok) {
+                  uxUpdateStagedJob(jobId, { stage: "failed", detail: res.error || "Schedule run failed" });
+                  return res;
+                }
+                if (res.status === 202 || (res.data && res.data.status === "accepted")) {
+                  uxUpdateStagedJob(jobId, { stage: "running", detail: "Accepted — running in background" });
+                } else {
+                  uxUpdateStagedJob(jobId, { stage: "complete", detail: "Schedule run completed", autoDismissOnComplete: true });
+                }
                 await fetchSchedules();
-              } finally {
-                btn.disabled = false;
-                btn.textContent = "Run Now";
-              }
+                return res;
+              }, { busyLabel: "Running...", toastOnError: true });
             });
             card.querySelector(".sched-toggle-btn").addEventListener("click", async function () {
               await fetch("/api/schedules/" + encodeURIComponent(sid), {
@@ -48971,46 +49377,80 @@ body.light .pulse-popover {
 
     if (janitorDryRunBtn) {
       janitorDryRunBtn.addEventListener("click", async function () {
-        janitorDryRunBtn.disabled = true;
-        try {
-          const res = await fetch("/api/janitor/run", {
+        const jCard = document.getElementById("janitorCard") || uxStagedHostForView();
+        uxRenderStagedProgress(jCard, {
+          jobId: "janitor-dry-run",
+          visible: true,
+          title: "Safe Janitor (Dry Run)",
+          stage: "accepted",
+          detail: "Queueing dry run...",
+        });
+        await uxWithButtonBusy(janitorDryRunBtn, async function (signal) {
+          uxUpdateStagedJob("janitor-dry-run", { stage: "running", detail: "Scanning workspace hygiene..." });
+          const res = await uxApiFetchJson("/api/janitor/run", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ dry_run: true }),
+            signal: signal,
           });
-          const data = await res.json().catch(function () { return {}; });
-          if (!res.ok) janitorShowError(janitorErrMsg(data, "Janitor dry run failed"));
-          else { janitorShowError(""); renderJanitorRunResult(data); }
+          const data = (res.data && typeof res.data === "object") ? res.data : {};
+          if (!res.ok) {
+            const msg = res.error || janitorErrMsg(data, "Janitor dry run failed");
+            janitorShowError(msg);
+            uxUpdateStagedJob("janitor-dry-run", { stage: "failed", detail: msg });
+            return { ok: false, error: msg };
+          }
+          janitorShowError("");
+          renderJanitorRunResult(data);
+          uxUpdateStagedJob("janitor-dry-run", {
+            stage: res.status === 202 ? "running" : "complete",
+            detail: res.status === 202 ? "Running in background..." : "Dry run complete",
+            autoDismissOnComplete: true,
+          });
           await fetchJanitorStatus();
           await fetchSchedules();
-        } catch (_) {
-          janitorShowError("Janitor dry run request failed");
-        } finally {
-          janitorDryRunBtn.disabled = false;
-        }
+          return res;
+        }, { busyLabel: "Scanning...", toastOnError: true });
       });
     }
 
     if (janitorRunNowBtn) {
       janitorRunNowBtn.addEventListener("click", async function () {
         if (!confirm("Run the Safe Janitor now? This performs a live cleanup pass using the current settings.")) return;
-        janitorRunNowBtn.disabled = true;
-        try {
-          const res = await fetch("/api/janitor/run", {
+        const jCard = document.getElementById("janitorCard") || uxStagedHostForView();
+        uxRenderStagedProgress(jCard, {
+          jobId: "janitor-live-run",
+          visible: true,
+          title: "Safe Janitor (Live Cleanup)",
+          stage: "accepted",
+          detail: "Queueing cleanup pass...",
+        });
+        await uxWithButtonBusy(janitorRunNowBtn, async function (signal) {
+          uxUpdateStagedJob("janitor-live-run", { stage: "running", detail: "Running live cleanup pass..." });
+          const res = await uxApiFetchJson("/api/janitor/run", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ dry_run: false }),
+            signal: signal,
           });
-          const data = await res.json().catch(function () { return {}; });
-          if (!res.ok) janitorShowError(janitorErrMsg(data, "Janitor run failed"));
-          else { janitorShowError(""); renderJanitorRunResult(data); }
+          const data = (res.data && typeof res.data === "object") ? res.data : {};
+          if (!res.ok) {
+            const msg = res.error || janitorErrMsg(data, "Janitor run failed");
+            janitorShowError(msg);
+            uxUpdateStagedJob("janitor-live-run", { stage: "failed", detail: msg });
+            return { ok: false, error: msg };
+          }
+          janitorShowError("");
+          renderJanitorRunResult(data);
+          uxUpdateStagedJob("janitor-live-run", {
+            stage: res.status === 202 ? "running" : "complete",
+            detail: res.status === 202 ? "Running in background..." : "Live cleanup complete",
+            autoDismissOnComplete: true,
+          });
           await fetchJanitorStatus();
           await fetchSchedules();
-        } catch (_) {
-          janitorShowError("Janitor run request failed");
-        } finally {
-          janitorRunNowBtn.disabled = false;
-        }
+          return res;
+        }, { busyLabel: "Cleaning...", toastOnError: true });
       });
     }
 
@@ -49976,16 +50416,27 @@ body.light .pulse-popover {
   }
 
   async function fetchCockpitHealth() {
+    if (state.cockpitHealthInFlight) return;
+    state.cockpitHealthInFlight = true;
+    state._pollDiag.cockpitPolls += 1;
+    const ticket = cockpitHealthLoader.next();
     try {
       const params = new URLSearchParams();
       if (state.activeProjectId) params.set("project_id", String(state.activeProjectId));
       const qs = params.toString();
-      const res = await fetch("/api/cockpit/health" + (qs ? "?" + qs : ""), { cache: "no-store" });
-      const data = await res.json().catch(function () { return null; });
+      const res = await uxApiFetchJson("/api/cockpit/health" + (qs ? "?" + qs : ""), {
+        cache: "no-store",
+        signal: ticket.signal,
+      });
+      if (!ticket.isCurrent() || res.aborted) return;
+      const data = res.data;
       if (!res.ok || !data || data.ok !== true) return;
       cockpit.snapshot = data;
       renderCockpitStrip(data);
-    } catch (_) { /* server unreachable: keep the last rendered strip */ }
+    } catch (_) { /* server unreachable: keep the last rendered strip */ } finally {
+      ticket.finish();
+      state.cockpitHealthInFlight = false;
+    }
   }
 
   function beadPriorityDigit(bead) {
@@ -51421,110 +51872,140 @@ body.light .pulse-popover {
   }
 
   async function fetchBeadsList(opts) {
-    const reqSeq = (cockpit.beadsFetchSeq = (cockpit.beadsFetchSeq || 0) + 1);
+    const ticket = beadsLoader.next();
+    const reqSeq = (cockpit.beadsFetchSeq = ticket.seq);
+    const beadsHost = $cid("tasksView") || $cid("beadsViewport");
+    const beadsHeader = beadsHost ? (beadsHost.querySelector(".beads-toolbar") || beadsHost.querySelector(".tasks-head")) : null;
+    uxSetHeaderLoading(beadsHeader, true);
     syncBeadsProjectSelect();
     const pid = resolveBeadsProjectId();
     cockpit.beadsProjectId = pid;
     const projs = (Array.isArray(state.projects) ? state.projects : []).filter(function (p) { return p && p.id; });
     const epicParam = opts && opts.epicId ? String(opts.epicId) : "";
 
-    if (pid === BEADS_ALL_PROJECTS) {
-      if (!projs.length) {
-        cockpit.beadsItems = [];
-        cockpit.timelineSummary = null;
-        updateTasksCountPillFromBeads([]);
-        renderUnifiedBeadsCockpit();
-        beadNotice("Create or select a project to load its beads DAG.");
+    try {
+      if (pid === BEADS_ALL_PROJECTS) {
+        if (!projs.length) {
+          cockpit.beadsItems = [];
+          cockpit.timelineSummary = null;
+          updateTasksCountPillFromBeads([]);
+          renderUnifiedBeadsCockpit();
+          beadNotice("Create or select a project to load its beads DAG.");
+          return;
+        }
+        const results = await Promise.all(projs.map(async function (p) {
+          try {
+            const params = new URLSearchParams();
+            params.set("project_id", String(p.id));
+            params.set("enriched", "1");
+            if (cockpit.whatIfBetas != null) params.set("what_if_betas", String(cockpit.whatIfBetas));
+            if (epicParam) params.set("epic_id", epicParam);
+            const res = await uxApiFetchJson("/api/beads?" + params.toString(), { cache: "no-store", signal: ticket.signal });
+            const data = res.data;
+            if (!res.ok || !data || data.ok !== true) {
+              return { ok: false, status: res.status, data: data, error: res.error, timedOut: res.timedOut, aborted: res.aborted, project: p };
+            }
+            const rows = (Array.isArray(data.beads) ? data.beads : []).map(function (b) {
+              return Object.assign({}, b, {
+                _project_id: String(p.id),
+                _project_name: String(p.name || p.slug || p.id),
+              });
+            });
+            return {
+              ok: true,
+              beads: rows,
+              timelineSummary: data.timeline_summary && typeof data.timeline_summary === "object" ? data.timeline_summary : null,
+              project: p,
+            };
+          } catch (err) {
+            return { ok: false, error: err && err.message ? err.message : String(err), project: p };
+          }
+        }));
+        if (!ticket.isCurrent() || reqSeq !== cockpit.beadsFetchSeq) return;
+        const merged = [];
+        const summaries = [];
+        let anyOk = false;
+        let anyTimedOut = false;
+        let firstErr = "";
+        let bdMissingHint = "";
+        for (const r of results) {
+          if (r.ok) {
+            anyOk = true;
+            for (const b of r.beads) merged.push(b);
+            if (r.timelineSummary) summaries.push(r.timelineSummary);
+          } else if (r.status === 503 && r.data && r.data.code === "bd_not_found") {
+            bdMissingHint = r.data.install_hint || "";
+          } else if (!r.aborted) {
+            if (r.timedOut) anyTimedOut = true;
+            if (!firstErr && r.error) firstErr = r.error;
+          }
+        }
+        if (anyOk) {
+          cockpit.beadsItems = merged;
+          cockpit.timelineSummary = (window.WolfeDenBeadsTimeline && typeof window.WolfeDenBeadsTimeline.mergeTimelineSummaries === "function")
+            ? window.WolfeDenBeadsTimeline.mergeTimelineSummaries(summaries, merged)
+            : (summaries.length ? summaries[0] : null);
+          updateTasksCountPillFromBeads(merged);
+          syncToolbarFilterOptions(merged);
+          beadNotice("");
+          uxRenderStatusBanner(beadsHost, { id: "beads-load", visible: false });
+          renderUnifiedBeadsCockpit();
+        } else if (bdMissingHint) {
+          cockpit.beadsItems = [];
+          cockpit.timelineSummary = null;
+          updateTasksCountPillFromBeads([]);
+          beadNotice("<strong>Beads CLI (<code>bd</code>) not detected on the server.</strong> "
+            + esc(bdMissingHint)
+            + " Live pack, PR/CI &amp; approval telemetry stay active in the health strip.");
+          uxRenderStatusBanner(beadsHost, { id: "beads-load", visible: false });
+          renderUnifiedBeadsCockpit();
+        } else {
+          // Keep stale beads visible while surfacing timeout/retry banner.
+          uxRenderStatusBanner(beadsHost, {
+            id: "beads-load",
+            visible: true,
+            title: anyTimedOut ? "Beads board timed out" : "Could not load beads",
+            message: firstErr || "Could not load beads for configured projects.",
+            onRetry: function () { fetchBeadsList(opts); },
+          });
+        }
         return;
       }
-      const results = await Promise.all(projs.map(async function (p) {
-        try {
-          const params = new URLSearchParams();
-          params.set("project_id", String(p.id));
-          params.set("enriched", "1");
-          if (cockpit.whatIfBetas != null) params.set("what_if_betas", String(cockpit.whatIfBetas));
-          if (epicParam) params.set("epic_id", epicParam);
-          const res = await fetch("/api/beads?" + params.toString(), { cache: "no-store" });
-          const data = await res.json().catch(function () { return null; });
-          if (!res.ok || !data || data.ok !== true) {
-            return { ok: false, status: res.status, data: data, project: p };
-          }
-          const rows = (Array.isArray(data.beads) ? data.beads : []).map(function (b) {
-            return Object.assign({}, b, {
-              _project_id: String(p.id),
-              _project_name: String(p.name || p.slug || p.id),
-            });
-          });
-          return {
-            ok: true,
-            beads: rows,
-            timelineSummary: data.timeline_summary && typeof data.timeline_summary === "object" ? data.timeline_summary : null,
-            project: p,
-          };
-        } catch (err) {
-          return { ok: false, error: err && err.message ? err.message : String(err), project: p };
-        }
-      }));
-      if (reqSeq !== cockpit.beadsFetchSeq) return;
-      const merged = [];
-      const summaries = [];
-      let anyOk = false;
-      let bdMissingHint = "";
-      for (const r of results) {
-        if (r.ok) {
-          anyOk = true;
-          for (const b of r.beads) merged.push(b);
-          if (r.timelineSummary) summaries.push(r.timelineSummary);
-        } else if (r.status === 503 && r.data && r.data.code === "bd_not_found") {
-          bdMissingHint = r.data.install_hint || "";
-        }
-      }
-      cockpit.beadsItems = merged;
-      cockpit.timelineSummary = (window.WolfeDenBeadsTimeline && typeof window.WolfeDenBeadsTimeline.mergeTimelineSummaries === "function")
-        ? window.WolfeDenBeadsTimeline.mergeTimelineSummaries(summaries, merged)
-        : (summaries.length ? summaries[0] : null);
-      updateTasksCountPillFromBeads(merged);
-      syncToolbarFilterOptions(merged);
-      if (!anyOk && bdMissingHint) {
-        beadNotice("<strong>Beads CLI (<code>bd</code>) not detected on the server.</strong> "
-          + esc(bdMissingHint)
-          + " Live pack, PR/CI &amp; approval telemetry stay active in the health strip.");
-      } else if (!anyOk) {
-        beadNotice("Could not load beads for configured projects.", "error");
-      } else {
-        beadNotice("");
-      }
-      renderUnifiedBeadsCockpit();
-      return;
-    }
 
-    const params = new URLSearchParams();
-    params.set("project_id", pid);
-    params.set("enriched", "1");
-    if (cockpit.whatIfBetas != null) params.set("what_if_betas", String(cockpit.whatIfBetas));
-    if (epicParam) params.set("epic_id", epicParam);
-    try {
-      const res = await fetch("/api/beads?" + params.toString(), { cache: "no-store" });
-      const data = await res.json().catch(function () { return null; });
-      if (reqSeq !== cockpit.beadsFetchSeq) return;
+      const params = new URLSearchParams();
+      params.set("project_id", pid);
+      params.set("enriched", "1");
+      if (cockpit.whatIfBetas != null) params.set("what_if_betas", String(cockpit.whatIfBetas));
+      if (epicParam) params.set("epic_id", epicParam);
+      const res = await uxApiFetchJson("/api/beads?" + params.toString(), { cache: "no-store", signal: ticket.signal });
+      const data = res.data;
+      if (!ticket.isCurrent() || reqSeq !== cockpit.beadsFetchSeq || res.aborted) return;
       if (res.status === 503 && data && data.code === "bd_not_found") {
         cockpit.beadsItems = [];
         cockpit.timelineSummary = null;
         updateTasksCountPillFromBeads([]);
         renderUnifiedBeadsCockpit();
+        uxRenderStatusBanner(beadsHost, { id: "beads-load", visible: false });
         beadNotice("<strong>Beads CLI (<code>bd</code>) not detected on the server.</strong> "
           + esc(data.install_hint || "Install the bd CLI to enable the DAG board.")
           + " Live pack, PR/CI &amp; approval telemetry stay active in the health strip.");
         return;
       }
       if (!res.ok || !data || data.ok !== true) {
-        cockpit.beadsItems = [];
-        cockpit.timelineSummary = null;
-        updateTasksCountPillFromBeads([]);
-        renderUnifiedBeadsCockpit();
-        beadNotice("Could not load beads: " + esc((data && data.error) || ("HTTP " + res.status)), "error");
+        const msg = res.error || (data && data.error) || ("HTTP " + res.status);
+        uxRenderStatusBanner(beadsHost, {
+          id: "beads-load",
+          visible: true,
+          title: res.timedOut ? "Beads board timed out" : "Could not load beads",
+          message: msg,
+          onRetry: function () { fetchBeadsList(opts); },
+        });
+        if (!Array.isArray(cockpit.beadsItems) || !cockpit.beadsItems.length) {
+          beadNotice("Could not load beads: " + esc(msg), "error");
+        }
         return;
       }
+      uxRenderStatusBanner(beadsHost, { id: "beads-load", visible: false });
       const proj = projectObjById(pid);
       const pName = proj ? String(proj.name || proj.slug || pid) : pid;
       cockpit.beadsItems = (Array.isArray(data.beads) ? data.beads : []).map(function (b) {
@@ -51542,11 +52023,18 @@ body.light .pulse-popover {
       syncToolbarFilterOptions(cockpit.beadsItems);
       renderUnifiedBeadsCockpit();
     } catch (err) {
-      if (reqSeq !== cockpit.beadsFetchSeq) return;
-      cockpit.beadsItems = [];
-      cockpit.timelineSummary = null;
-      renderUnifiedBeadsCockpit();
-      beadNotice("Network error loading beads: " + esc(err && err.message ? err.message : String(err)), "error");
+      if (!ticket.isCurrent() || reqSeq !== cockpit.beadsFetchSeq) return;
+      const msg = err && err.message ? err.message : String(err);
+      uxRenderStatusBanner(beadsHost, {
+        id: "beads-load",
+        visible: true,
+        title: "Could not load beads",
+        message: msg,
+        onRetry: function () { fetchBeadsList(opts); },
+      });
+    } finally {
+      ticket.finish();
+      if (ticket.isCurrent()) uxSetHeaderLoading(beadsHeader, false);
     }
   }
 
@@ -53321,6 +53809,8 @@ body.light .pulse-popover {
     const options = opts || {};
     const bid = String(beadId == null ? "" : beadId).trim();
     if (!bid) return;
+    // Monotonic token + AbortController fixes A -> B -> A clobbering races.
+    const ticket = beadShowLoader.next();
     const pid = beadShowResolveProjectId(bid, options);
     cockpit.activeShowBeadId = bid;
     cockpit.activeShowProjectId = pid;
@@ -53328,6 +53818,10 @@ body.light .pulse-popover {
     const cached = (cockpit.beadsItems || []).find(function (b) { return b && String(b.id) === bid; }) || null;
     cockpit.activeShowBead = cached ? Object.assign({}, cached) : null;
     cockpit.showLoading = true;
+    const showShell = $cid("beadShowView") ? ($cid("beadShowView").querySelector(".bead-show-shell") || $cid("beadShowView")) : null;
+    const showTopbar = showShell ? showShell.querySelector(".bead-show-topbar") : null;
+    uxSetHeaderLoading(showTopbar, true);
+    uxRenderStatusBanner(showShell, { id: "bead-show-load", visible: false });
     renderBeadShowPage();
     if (!options.skipHash) {
       const want = "#bead=" + encodeURIComponent(bid);
@@ -53336,11 +53830,30 @@ body.light .pulse-popover {
     switchView("bead-show");
     try {
       const qs = pid ? "?project_id=" + encodeURIComponent(pid) : "";
-      const res = await fetch("/api/beads/" + encodeURIComponent(bid) + qs, { cache: "no-store" });
-      const data = await res.json().catch(function () { return null; });
-      if (cockpit.activeShowBeadId !== bid) return;
+      const res = await uxApiFetchJson("/api/beads/" + encodeURIComponent(bid) + qs, {
+        cache: "no-store",
+        signal: ticket.signal,
+      });
+      if (!ticket.isCurrent() || cockpit.activeShowBeadId !== bid) return;
+      if (res.aborted) {
+        cockpit.showLoading = false;
+        renderBeadShowPage();
+        return;
+      }
+      const data = res.data;
       if (!res.ok || !data || data.ok === false || !data.bead || typeof data.bead !== "object") {
-        throw new Error((data && data.error) || ("HTTP " + res.status));
+        const msg = res.error || (data && data.error) || ("HTTP " + res.status);
+        cockpit.showLoading = false;
+        if (!cockpit.activeShowBead) cockpit.showError = msg;
+        uxRenderStatusBanner(showShell, {
+          id: "bead-show-load",
+          visible: true,
+          title: res.timedOut ? "Bead load timed out" : "Could not load bead",
+          message: msg,
+          onRetry: function () { openBeadShowPage(bid, { projectId: pid, skipHash: true }); },
+        });
+        renderBeadShowPage();
+        return;
       }
       const live = data.bead;
       if (!live.id) live.id = bid;
@@ -53351,21 +53864,39 @@ body.light .pulse-popover {
       }
       cockpit.activeShowBead = live;
       cockpit.showLoading = false;
+      uxRenderStatusBanner(showShell, { id: "bead-show-load", visible: false });
     } catch (err) {
-      if (cockpit.activeShowBeadId !== bid) return;
+      if (!ticket.isCurrent() || cockpit.activeShowBeadId !== bid) return;
+      const msg = String((err && err.message) || err);
       cockpit.showLoading = false;
-      if (!cockpit.activeShowBead) cockpit.showError = String((err && err.message) || err);
+      if (!cockpit.activeShowBead) cockpit.showError = msg;
+      uxRenderStatusBanner(showShell, {
+        id: "bead-show-load",
+        visible: true,
+        title: "Could not load bead",
+        message: msg,
+        onRetry: function () { openBeadShowPage(bid, { projectId: pid, skipHash: true }); },
+      });
+    } finally {
+      ticket.finish();
+      if (ticket.isCurrent()) {
+        cockpit.showLoading = false;
+        uxSetHeaderLoading(showTopbar, false);
+      }
     }
-    renderBeadShowPage();
+    if (ticket.isCurrent() && cockpit.activeShowBeadId === bid) renderBeadShowPage();
   }
 
   function closeBeadShowPage(opts) {
     const options = opts || {};
+    beadShowLoader.abort();
     cockpit.activeShowBeadId = "";
     cockpit.activeShowProjectId = "";
     cockpit.activeShowBead = null;
     cockpit.showLoading = false;
     cockpit.showError = "";
+    const showShell = $cid("beadShowView") ? ($cid("beadShowView").querySelector(".bead-show-shell") || $cid("beadShowView")) : null;
+    uxRenderStatusBanner(showShell, { id: "bead-show-load", visible: false });
     let h = "";
     try { h = String(window.location.hash || ""); } catch (_) {}
     if (h.indexOf("#bead=") === 0) {
@@ -53676,6 +54207,33 @@ body.light .pulse-popover {
     const schedule = (typeof o.scheduleTimer === "function") ? o.scheduleTimer : setTimeout;
     const clear = (typeof o.clearTimer === "function") ? o.clearTimer : clearTimeout;
     const baseInit = (init && typeof init === "object") ? init : {};
+    if (typeof window !== "undefined" && window.WolfeDenAsyncUX && typeof window.WolfeDenAsyncUX.apiFetchJson === "function") {
+      const r = await window.WolfeDenAsyncUX.apiFetchJson(url, Object.assign({}, baseInit, {
+        fetchImpl: fetchImpl,
+        scheduleTimer: schedule,
+        clearTimer: clear,
+      }), timeoutMs);
+      if (r.ok) {
+        if (!r.data || typeof r.data !== "object") {
+          return { ok: false, status: r.status || 200, errorKind: "error", error: "Invalid JSON response from server." };
+        }
+        return r.data;
+      }
+      if (r.timedOut || r.aborted) {
+        return { ok: false, status: 0, errorKind: "timeout", error: "Fleet Capacity request timed out. Check server health and retry." };
+      }
+      const parsed = (r.data && typeof r.data === "object") ? r.data : null;
+      const bodyErr = fleetSafeStr((parsed && parsed.error) || r.error).trim();
+      const stale = r.status === 404 || fleetIsNotFoundText(bodyErr);
+      return {
+        ok: false,
+        status: r.status || 0,
+        errorKind: stale ? "stale_server" : "error",
+        error: stale ? FLEET_STALE_SERVER_MSG : (bodyErr || ("Request failed (HTTP " + (r.status || 0) + ").")),
+        code: fleetSafeStr((parsed && parsed.code) || r.code),
+        expected_quote_hash: fleetSafeStr(parsed && parsed.expected_quote_hash) || undefined,
+      };
+    }
     let timer = null;
     let timedOut = false;
     try {
@@ -55870,8 +56428,18 @@ body.light .pulse-popover {
   fetchConfig().then(function () {
     fetchSessions();
     state.pollTimer = setInterval(function () {
+      state._pollDiag.ticks += 1;
+      if (typeof document !== "undefined" && document.hidden) {
+        state._pollDirtyWhileHidden = true;
+        state._pollDiag.skippedHidden += 1;
+        return;
+      }
       if (!state.configLoaded) fetchConfig();
-      fetchSessions();
+      const sseLive = Boolean(state.sidebarSseConnected || state.sseConnected);
+      const sessionsIntervalMs = sseLive ? 15000 : 3600;
+      if ((Date.now() - (state._lastSessionsPollAt || 0)) >= sessionsIntervalMs) {
+        fetchSessions();
+      }
       if (state.activeCouncilId) pollActiveCouncil();
       else if (!state.sseConnected) pollActive(false);
       if (state.view === "threads" && !state.activeCouncilId && state.activeMeta && state.activeMeta.status === "running") {
@@ -55879,13 +56447,12 @@ body.light .pulse-popover {
       }
       state.usagePollTick = (state.usagePollTick + 1) % 10;
       if (state.usagePollTick === 0) {
-        fetchConfig();
         fetchProjects();
+        fetchGlobalApprovals();
         fetchCouncils();
         if (state.view === "usage") fetchUsage();
         if (state.view === "tasks") fetchTasks();
-        if (state.view === "projects") fetchProjects();
-        if (window._fetchCockpitHealth) window._fetchCockpitHealth();
+        if (state.view === "tasks" && window._fetchCockpitHealth) window._fetchCockpitHealth();
         fetchPulseStatus();
         if (window._refreshVisualInbox) window._refreshVisualInbox();
         if (state.view === "tasks" && window._fetchBeadsList) window._fetchBeadsList();
