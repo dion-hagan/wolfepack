@@ -80,4 +80,4 @@ The day you find yourself coordinating multiple repositories, juggling two cloud
 
 ---
 
-[← Previous: The Co‐Evolution Mindset](The-Co‐Evolution-Mindset-—-Building-an-Agent-Studio-That-Rewrites-Itself-With-You) · [Engineering Blog Index](Blog)
+[← Previous: The Co‐Evolution Mindset](The-Co‐Evolution-Mindset-—-Building-an-Agent-Studio-That-Rewrites-Itself-With-You) · [Engineering Blog Index](Blog) · [Next: Owning Your Own Engine & Pack Stride →](Owning-Your-Own-Engine-Local-AI-Cloud-Freedom-and-Pack-Stride)

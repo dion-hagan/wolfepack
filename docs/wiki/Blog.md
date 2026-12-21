@@ -25,6 +25,11 @@ Getting extraordinary leverage out of a multi-agent pack means shifting from pas
 
 A candid engineering comparison answering *"Why would I use WolfeDen over Claude Code, Codex, Cursor, or tmux panes?"* — why WolfeDen commands frontier harnesses rather than replacing them, who gets massive leverage (and **who should skip it**), and honest evidence-backed answers to the six toughest questions around subagents, token economics, local GPUs, vendor lock-in, and multi-repo safety.
 
+### 13 · [Owning Your Own Engine: Local AI, Cloud Freedom, and Finding Your Pack Stride](Owning-Your-Own-Engine-Local-AI-Cloud-Freedom-and-Pack-Stride)
+*Vision & Philosophy · 7 min read*
+
+When cloud AI platforms tighten silent limits, shift training defaults, and lock down third-party tools, owning your own workshop stops being a hobby — it becomes freedom. A plain-English guide to combining **any** local compute (from a phone or laptop to a desktop rig) with cloud specialists, why studio inference engines like **Basalt** and **vLLM** beat chat runners, how **KV thrash** silently ruins code quality, and how **Pack Stride** keeps solo builders from drowning in their own best ideas — complete with an illustrated Visual Field Guide Glossary.
+
 ---
 
 ## Stories From Our `v1.2.0` Engineering Sprint

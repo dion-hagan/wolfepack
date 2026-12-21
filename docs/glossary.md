@@ -134,6 +134,11 @@
 
 ## 4. Spend, Quotas & Safety
 
+### Pack Stride
+- **Plain English:** WolfePack's coined term for the **homeostasis of speed and productivity** — the living equilibrium where your agent fleet ships its highest sustainable rate of clean, verified work given your real vector of constraints (budget, desired pace, local hardware headroom, and human review bandwidth).
+- **Where you see it:** Usage & Fleet Planner, Tasks Timeline forecasts, WIP/concurrency caps, and the *Owning Your Own Engine* engineering blog post.
+- **Why it matters:** Below Pack Stride, great ideas sit idle in single chat tabs. Above Pack Stride, local memory thrashes, tasks drop on the floor, and buggy code sneaks in. Inside Pack Stride, every idea is captured safely in Beads while the pack pulls only what it can finish cleanly on honest timelines.
+
 ### Burn Rate (`%/day` or `$/hr`)
 - **Plain English:** How fast your pack is consuming either a subscription quota window (`%/day` of weekly plan credits) or pay-as-you-go API spend (`$/hr`).
 - **Where you see it:** Usage tab, header quota pill, Settings → `6. Quota & Low-Spend`.

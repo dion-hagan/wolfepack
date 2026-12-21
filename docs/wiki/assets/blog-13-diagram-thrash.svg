@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 430" role="img" aria-label="Comparison showing how a spacious workspace produces calm, accurate work while a crowded workspace causes constant resetting, delays, and mistakes">
+  <rect width="900" height="430" rx="16" fill="#181512"/>
+
+  <!-- Header -->
+  <text x="40" y="44" font-family="system-ui, -apple-system, sans-serif" font-size="19" font-weight="700" fill="#f3ece4">Why Crowding Your Machine Hurts Quality, Not Just Speed</text>
+  <text x="40" y="66" font-family="system-ui, -apple-system, sans-serif" font-size="12.5" fill="#a89d90">Same helpers, same goals — the difference is whether everyone has room to keep their place</text>
+  <line x1="40" y1="82" x2="860" y2="82" stroke="#2d2721" stroke-width="1"/>
+
+  <!-- Left Panel: Calm Workspace -->
+  <rect x="40" y="100" width="398" height="248" rx="12" fill="#192522" stroke="#6bc48c" stroke-width="1.5"/>
+  <rect x="56" y="114" width="164" height="22" rx="11" fill="#192c23" stroke="#6bc48c" stroke-width="1"/>
+  <text x="138" y="129" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="11" font-weight="700" fill="#8ce0ab">ROOM TO WORK</text>
+  <text x="234" y="129" font-family="system-ui, -apple-system, sans-serif" font-size="11.5" fill="#a89d90">Spacious counter</text>
+
+  <!-- Visual Metaphor: Spacious cutting boards -->
+  <rect x="56" y="148" width="366" height="72" rx="8" fill="#201c18" stroke="#2d2721" stroke-width="1"/>
+  <rect x="74" y="162" width="144" height="44" rx="6" fill="#28352f" stroke="#6bc48c" stroke-width="1.2"/>
+  <circle cx="96" cy="184" r="9" fill="#6bc48c"/>
+  <rect x="114" y="176" width="88" height="6" rx="3" fill="#8ce0ab"/>
+  <rect x="114" y="187" width="62" height="5" rx="2.5" fill="#64bdd6"/>
+
+  <rect x="260" y="162" width="144" height="44" rx="6" fill="#28352f" stroke="#6bc48c" stroke-width="1.2"/>
+  <circle cx="282" cy="184" r="9" fill="#64bdd6"/>
+  <rect x="300" y="176" width="88" height="6" rx="3" fill="#89d4ea"/>
+  <rect x="300" y="187" width="70" height="5" rx="2.5" fill="#8ce0ab"/>
+
+  <!-- Calm Workspace Bullet Rows -->
+  <circle cx="66" cy="244" r="4" fill="#6bc48c"/>
+  <text x="80" y="248" font-family="system-ui, -apple-system, sans-serif" font-size="12" font-weight="600" fill="#f3ece4">Notes stay open on the desk</text>
+  <text x="80" y="263" font-family="system-ui, -apple-system, sans-serif" font-size="11" fill="#a89d90">Helpers pick up right where they left off</text>
+
+  <circle cx="66" cy="286" r="4" fill="#64bdd6"/>
+  <text x="80" y="290" font-family="system-ui, -apple-system, sans-serif" font-size="12" font-weight="600" fill="#f3ece4">Steady, unhurried rhythm</text>
+  <text x="80" y="305" font-family="system-ui, -apple-system, sans-serif" font-size="11" fill="#a89d90">Tasks finish with plenty of time left to test</text>
+
+  <rect x="56" y="318" width="366" height="20" rx="6" fill="#192c23"/>
+  <text x="239" y="332" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="11" font-weight="700" fill="#8ce0ab">Result: Complete reasoning &amp; clean, verified code</text>
+
+  <!-- Right Panel: Crowded Countertop -->
+  <rect x="462" y="100" width="398" height="248" rx="12" fill="#261c1b" stroke="#e06c65" stroke-width="1.5"/>
+  <rect x="478" y="114" width="164" height="22" rx="11" fill="#321e1d" stroke="#e06c65" stroke-width="1"/>
+  <text x="560" y="129" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="11" font-weight="700" fill="#f29b95">TOO CROWDED</text>
+  <text x="656" y="129" font-family="system-ui, -apple-system, sans-serif" font-size="11.5" fill="#a89d90">One tiny board</text>
+
+  <!-- Visual Metaphor: Overlapping cramped boards -->
+  <rect x="478" y="148" width="366" height="72" rx="8" fill="#201c18" stroke="#2d2721" stroke-width="1"/>
+  <rect x="556" y="160" width="210" height="48" rx="6" fill="#321e1d" stroke="#e06c65" stroke-width="1.4" stroke-dasharray="5 3"/>
+  <circle cx="586" cy="184" r="10" fill="#e06c65"/>
+  <circle cx="622" cy="178" r="10" fill="#e89c52"/>
+  <circle cx="658" cy="188" r="10" fill="#e06c65"/>
+  <circle cx="696" cy="179" r="10" fill="#e89c52"/>
+  <circle cx="732" cy="185" r="10" fill="#f29b95"/>
+  <path d="M598 166 Q622 152 646 166" fill="none" stroke="#e89c52" stroke-width="1.8"/>
+  <path d="M670 166 Q696 152 722 166" fill="none" stroke="#e06c65" stroke-width="1.8"/>
+
+  <!-- Crowded Bullet Rows -->
+  <circle cx="488" cy="244" r="4" fill="#e06c65"/>
+  <text x="502" y="248" font-family="system-ui, -apple-system, sans-serif" font-size="12" font-weight="600" fill="#f3ece4">Everyone wipes each other's prep</text>
+  <text x="502" y="263" font-family="system-ui, -apple-system, sans-serif" font-size="11" fill="#a89d90">Helpers constantly re-read the whole project from page one</text>
+
+  <circle cx="488" cy="286" r="4" fill="#e89c52"/>
+  <text x="502" y="290" font-family="system-ui, -apple-system, sans-serif" font-size="12" font-weight="600" fill="#f3ece4">Long stalls &amp; traffic jams</text>
+  <text x="502" y="305" font-family="system-ui, -apple-system, sans-serif" font-size="11" fill="#a89d90">Tasks hit time limits before they can verify their own work</text>
+
+  <rect x="478" y="318" width="366" height="20" rx="6" fill="#321e1d"/>
+  <text x="661" y="332" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="11" font-weight="700" fill="#f29b95">Result: Rushed shortcuts, lost context &amp; buggy edits</text>
+
+  <!-- Bottom Takeaway Banner -->
+  <rect x="40" y="364" width="820" height="44" rx="10" fill="#201c18" stroke="#e89c52" stroke-width="1.2"/>
+  <text x="450" y="384" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="12.5" font-weight="700" fill="#f3ece4">Bigger on paper loses when it doesn't fit on the counter.</text>
+  <text x="450" y="400" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="11.2" fill="#d2c8bc">A nimble model with room to think beats a giant that keeps losing its place.</text>
+</svg>
