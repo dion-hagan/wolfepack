@@ -32,9 +32,25 @@ import server as _server  # noqa: E402
 
 
 class _FakeHandler(_server.WolfeDenHandler):
-    def __init__(self, path="", body_bytes=b"", headers=None):
+    def __init__(self, path="", body_bytes=b"", headers=None, include_human_token=True):
         self.path = path
-        self.headers = dict(headers or {})
+        if headers is None:
+            # Simulated owner's browser: attach the verified human session token.
+            self.headers = {_server.HUMAN_SESSION_HEADER: _server.get_human_session_token()}
+        else:
+            self.headers = dict(headers)
+            agent_keys = {
+                "authorization",
+                "x-wolfeden-thread-id",
+                "x-wolfeden-human-token",
+                "x-wolfeden-role",
+                "x-wolfeden-actor",
+                "x-wolfeden-scope",
+            }
+            if include_human_token and not any(
+                str(k or "").strip().lower() in agent_keys for k in self.headers
+            ):
+                self.headers[_server.HUMAN_SESSION_HEADER] = _server.get_human_session_token()
         if body_bytes and "Content-Length" not in self.headers:
             self.headers["Content-Length"] = str(len(body_bytes))
         self.rfile = io.BytesIO(body_bytes)
@@ -534,6 +550,15 @@ class MockStdioEndToEndApprovalTests(unittest.TestCase):
         self.approvals = _server._ApprovalRegistry()
         self.pool = _server._WarmSessionPool()
         self._spawned_workers = []
+        # Prevent detached post-turn scheduler threads from racing with tmp cleanup on Windows.
+        self._bg_patches = [
+            mock.patch.object(_server, "_schedule_post_turn_auto_rotate", return_value=None),
+            mock.patch.object(_server, "_schedule_child_done_notification", return_value=None),
+            mock.patch.object(_server, "_schedule_parent_queue_drain", return_value=None),
+            mock.patch.object(_server._session_ops, "schedule_idle_notifications", return_value=None),
+        ]
+        for p in self._bg_patches:
+            p.start()
 
     def tearDown(self):
         self.pool.shutdown_all()
@@ -555,6 +580,8 @@ class MockStdioEndToEndApprovalTests(unittest.TestCase):
                             stream.close()
                         except Exception:
                             pass
+        for p in reversed(self._bg_patches):
+            p.stop()
         self._tmp.cleanup()
 
     def _start_mock_worker(self, run_id, control_req_obj, mode="normal", cancel_trigger=""):
@@ -1025,6 +1052,15 @@ class ApprovalSecurityAndSseTests(unittest.TestCase):
         self.approvals = _server._ApprovalRegistry()
         self.pool = _server._WarmSessionPool()
         self._spawned_workers = []
+        # Prevent detached post-turn scheduler threads from racing with tmp cleanup on Windows.
+        self._bg_patches = [
+            mock.patch.object(_server, "_schedule_post_turn_auto_rotate", return_value=None),
+            mock.patch.object(_server, "_schedule_child_done_notification", return_value=None),
+            mock.patch.object(_server, "_schedule_parent_queue_drain", return_value=None),
+            mock.patch.object(_server._session_ops, "schedule_idle_notifications", return_value=None),
+        ]
+        for p in self._bg_patches:
+            p.start()
 
     def tearDown(self):
         self.pool.shutdown_all()
@@ -1046,6 +1082,8 @@ class ApprovalSecurityAndSseTests(unittest.TestCase):
                             stream.close()
                         except Exception:
                             pass
+        for p in reversed(self._bg_patches):
+            p.stop()
         self._tmp.cleanup()
 
     def _register_via_worker_handler(self, session_key, ev):
@@ -1160,6 +1198,10 @@ class ApprovalSecurityAndSseTests(unittest.TestCase):
 
             def is_alive(self):
                 return True
+
+            def stop(self):
+                # Resilient to pool.shutdown_all() in tearDown even if a test fails midway.
+                pass
 
             def send_control_response(self, *args, **kwargs):
                 self.sent.append((args, kwargs))
@@ -1494,6 +1536,15 @@ class LocalVllmSkillAndChainedBashApprovalTests(unittest.TestCase):
         self.approvals = _server._ApprovalRegistry()
         self.pool = _server._WarmSessionPool()
         self._spawned_workers = []
+        # Prevent detached post-turn scheduler threads from racing with tmp cleanup on Windows.
+        self._bg_patches = [
+            mock.patch.object(_server, "_schedule_post_turn_auto_rotate", return_value=None),
+            mock.patch.object(_server, "_schedule_child_done_notification", return_value=None),
+            mock.patch.object(_server, "_schedule_parent_queue_drain", return_value=None),
+            mock.patch.object(_server._session_ops, "schedule_idle_notifications", return_value=None),
+        ]
+        for p in self._bg_patches:
+            p.start()
 
     def tearDown(self):
         self.pool.shutdown_all()
@@ -1515,6 +1566,8 @@ class LocalVllmSkillAndChainedBashApprovalTests(unittest.TestCase):
                             stream.close()
                         except Exception:
                             pass
+        for p in reversed(self._bg_patches):
+            p.stop()
         self._tmp.cleanup()
 
     def test_skill_tool_suggestions_and_blanket_wildcard_rejection(self):

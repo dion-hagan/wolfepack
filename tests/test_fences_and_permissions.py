@@ -138,7 +138,11 @@ class _HermeticM2Mixin:
 
     def _req(self, method: str, path: str, body=None, *, headers=None):
         url = self.base_url + path
-        req_headers = dict(headers or {})
+        if headers is None:
+            # headers=None models a Human/CEO browser request; agents pass explicit headers.
+            req_headers = {_server.HUMAN_SESSION_HEADER: _server.get_human_session_token()}
+        else:
+            req_headers = dict(headers)
         data = None
         if body is not None:
             data = json.dumps(body).encode("utf-8")
@@ -242,10 +246,18 @@ class TestCallerTokensAndThreadEnv(_HermeticM2Mixin, unittest.TestCase):
         self.assertEqual(unknown_fb["tier"], "pup")
         self.assertEqual(unknown_fb["project_id"], "")
 
-        # No agent headers -> Human/CEO.
-        human = _server._resolve_caller_from_headers({})
+        # H9: a bare request with no credential fails closed (no longer Human/CEO).
+        anon = _server._resolve_caller_from_headers({})
+        self.assertEqual(anon["kind"], "unauthenticated")
+        self.assertFalse(anon["authenticated"])
+
+        # Only a verified human session token resolves to Human/CEO.
+        human = _server._resolve_caller_from_headers(
+            {_server.HUMAN_SESSION_HEADER: _server.get_human_session_token()}
+        )
         self.assertEqual(human["kind"], "human")
         self.assertEqual(human["tier"], "human")
+        self.assertTrue(human["authenticated"])
 
 
 # ---------------------------------------------------------------------------

@@ -3505,6 +3505,11 @@ def can_agent_approve_project_request(project, caller, pending_entry, *, action=
     tier = str(caller_d.get("tier") or "").strip().lower()
     kind = str(caller_d.get("kind") or "").strip().lower()
 
+    if kind == "unauthenticated" or tier == "unauthenticated":
+        return (False, "human_auth_required", "Human session token or authenticated agent Bearer token required")
+    if caller_d.get("authenticated") is False:
+        return (False, "human_auth_required", "Authenticated caller required to approve or modify permissions")
+
     if tier == "pup":
         return (False, "pup_approval_denied", "Pups cannot approve or deny permission requests")
     if kind == "human" or tier == "human":

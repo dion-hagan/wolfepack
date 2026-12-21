@@ -25,6 +25,7 @@ import ctypes
 import datetime
 import errno
 import hashlib
+import hmac
 import json
 import math
 import os
@@ -46,6 +47,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from http import cookies as _http_cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -15564,6 +15566,16 @@ def _spawn_agy_run_thread(
     agy_mode = "plan" if permission_mode == "plan" else ("auto" if permission_mode in ("auto", "dontAsk") else "accept-edits")
     agy_add_dirs = _permissions.get_effective_additional_dirs(cwd=cwd)
 
+    # Credential-less Pup sandbox: an isolated per-run temp home so a Pup can never
+    # read the operator's real credentials, git identity or cloud keys.
+    base_env = _thread_env("harness:%s" % run_id, allow_gemini_key=True)
+    pup_sandbox_home = None
+    if _providers.is_pup_sandbox_role(base_env.get("WOLFEDEN_TIER")):
+        pup_sandbox_home = _providers.create_pup_sandbox_home(run_id)
+        base_env = _providers.scrub_pup_env(
+            base_env, sandbox_home=pup_sandbox_home, allow_gemini_key=True
+        )
+
     ev_payload = {
         "type": "harness_user",
         "timestamp": now,
@@ -15605,7 +15617,7 @@ def _spawn_agy_run_thread(
             "bufsize": 1,
             "encoding": "utf-8",
             "errors": "replace",
-            "env": _thread_env("harness:%s" % run_id),
+            "env": dict(base_env),
         }
         if os.name == "nt":
             kw["creationflags"] = CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
@@ -15615,7 +15627,11 @@ def _spawn_agy_run_thread(
 
     first_conv = str(existing_conversation_id).strip() if _providers.is_valid_uuid(existing_conversation_id) else None
     turn_t0 = time.monotonic()
-    proc = _popen(_build_cmd(prompt_text, first_conv))
+    try:
+        proc = _popen(_build_cmd(prompt_text, first_conv))
+    except BaseException:
+        _providers.cleanup_pup_sandbox_home(pup_sandbox_home)
+        raise
 
     def _write_meta(updates):
         try:
@@ -16009,6 +16025,7 @@ def _spawn_agy_run_thread(
                 if rc == 0:
                     _schedule_post_turn_auto_rotate(run_id)
         finally:
+            _providers.cleanup_pup_sandbox_home(pup_sandbox_home)
             with _PARENT_WAKE_LOCK:
                 _ACTIVE_PROVIDER_RUNS.discard(cid)
             try:
@@ -16181,8 +16198,23 @@ def _current_wolfeden_url():
     return "http://%s:%d" % (host, port)
 
 
-def _thread_env(thread_id, project_id=None, tier=None, alpha_handle=None):
-    """Child-process environment that tells the agent which WolfeDen thread and server it is running in."""
+def _thread_env(
+    thread_id,
+    project_id=None,
+    tier=None,
+    alpha_handle=None,
+    *,
+    sandbox_home=None,
+    allow_anthropic_auth=False,
+    allow_openrouter_key=False,
+    allow_openai_key=False,
+    allow_gemini_key=False,
+):
+    """Child-process environment that tells the agent which WolfeDen thread and server it is running in.
+
+    Human/owner credentials are always stripped, and credential-less Pup tiers are
+    additionally scrubbed of host vendor/cloud credentials (see ``providers``).
+    """
     env = dict(os.environ)
     tid = _validate_thread_id(str(thread_id or ""))
     resolved_pid = str(project_id or "").strip()
@@ -16261,7 +16293,105 @@ def _thread_env(thread_id, project_id=None, tier=None, alpha_handle=None):
         else:
             env.pop("WOLFEDEN_PROJECT_ID", None)
     env["WOLFEDEN_URL"] = _current_wolfeden_url()
+    env = _providers.strip_human_only_env(env)
+    if _providers.is_pup_sandbox_role(resolved_tier):
+        env = _providers.scrub_pup_env(
+            env,
+            sandbox_home=sandbox_home,
+            allow_anthropic_auth=allow_anthropic_auth,
+            allow_openrouter_key=allow_openrouter_key,
+            allow_openai_key=allow_openai_key,
+            allow_gemini_key=allow_gemini_key,
+        )
     return env
+
+
+HUMAN_SESSION_HEADER = "X-WolfeDen-Human-Token"
+HUMAN_SESSION_COOKIE_NAME = "wolfeden_human_session"
+_HUMAN_COOKIE_HMAC_DOMAIN = b"wolfeden-human-session-v1"
+_HUMAN_SESSION_TOKEN = secrets.token_urlsafe(32)
+
+
+def get_human_session_token() -> str:
+    """The per-process human session token handed to the owner's browser only."""
+    return _HUMAN_SESSION_TOKEN
+
+
+def _human_session_cookie_value(token=None) -> str:
+    """HMAC of *token* (default: the live session token) used as the cookie value."""
+    tok = str(token or _HUMAN_SESSION_TOKEN)
+    return hmac.new(tok.encode("utf-8"), _HUMAN_COOKIE_HMAC_DOMAIN, hashlib.sha256).hexdigest()
+
+
+def build_human_session_cookie_header(*, secure=False) -> str:
+    """Set-Cookie value that marks the caller as the human/owner session."""
+    val = _human_session_cookie_value()
+    hdr = f"{HUMAN_SESSION_COOKIE_NAME}={val}; HttpOnly; SameSite=Strict; Path=/"
+    if secure:
+        hdr += "; Secure"
+    return hdr
+
+
+def _header_get_ci(headers, name) -> str:
+    """Case-insensitive header lookup for both dicts and http.client.HTTPMessage."""
+    want = str(name or "").strip().lower()
+    if headers is None or not want:
+        return ""
+    if isinstance(headers, dict):
+        for hk, hv in headers.items():
+            if str(hk or "").strip().lower() == want:
+                return str(hv or "")
+        return ""
+    try:
+        return str(headers.get(name) or "")
+    except AttributeError:
+        return ""
+
+
+def verify_human_session_headers(headers) -> tuple:
+    """Return ``(is_valid_human, had_invalid_human_token)`` for owner credentials.
+
+    Fail closed: a present-but-wrong token reports ``(False, True)`` so callers can
+    reject the request instead of silently falling through to an anonymous caller.
+    """
+    hdr_tok = _header_get_ci(headers, HUMAN_SESSION_HEADER).strip()
+    if hdr_tok:
+        if hmac.compare_digest(hdr_tok, _HUMAN_SESSION_TOKEN):
+            return (True, False)
+        return (False, True)
+    cookie_raw = _header_get_ci(headers, "Cookie").strip()
+    if cookie_raw:
+        cval = ""
+        try:
+            jar = _http_cookies.SimpleCookie()
+            jar.load(cookie_raw)
+            morsel = jar.get(HUMAN_SESSION_COOKIE_NAME)
+            if morsel is not None:
+                cval = str(morsel.value or "")
+        except (_http_cookies.CookieError, ValueError):
+            for part in cookie_raw.split(";"):
+                k, _, v = part.partition("=")
+                if k.strip() == HUMAN_SESSION_COOKIE_NAME:
+                    cval = v.strip()
+                    break
+        if cval and hmac.compare_digest(cval, _human_session_cookie_value()):
+            return (True, False)
+    return (False, False)
+
+
+_NON_HUMAN_AGENT_TIERS = frozenset({"den_lead", "alpha", "beta", "pup", "reviewer", "agent", "sara"})
+
+
+def _has_explicit_agent_headers(headers) -> bool:
+    """True when the request names a non-human agent identity explicitly."""
+    scope = _header_get_ci(headers, "X-WolfeDen-Scope").strip().lower()
+    if scope and scope != "human":
+        return True
+    for hdr_name in ("X-WolfeDen-Role", "X-WolfeDen-Actor"):
+        val = _header_get_ci(headers, hdr_name).strip().lower()
+        if val and val in _NON_HUMAN_AGENT_TIERS:
+            return True
+    return False
 
 
 def _resolve_caller_from_headers(headers):
@@ -16369,15 +16499,21 @@ def _resolve_caller_from_headers(headers):
             "scope": "project" if project_id else "",
         }
 
-    return {
-        "kind": "human",
-        "authenticated": True,
-        "thread_id": "",
-        "tier": "human",
-        "project_id": "",
-        "alpha_handle": "",
-        "scope": "den",
-    }
+    is_human, bad_human = verify_human_session_headers(headers)
+    if bad_human:
+        return _blank("invalid_token", False)
+    if is_human and not _has_explicit_agent_headers(headers):
+        return {
+            "kind": "human",
+            "authenticated": True,
+            "thread_id": "",
+            "tier": "human",
+            "project_id": "",
+            "alpha_handle": "",
+            "scope": "den",
+        }
+    # Fail closed: a bare request with no credential is NOT the human owner.
+    return _blank("unauthenticated", False)
 
 
 _FENCE_SCAN_WRITE_TOOLS = frozenset({"edit", "write", "multiedit", "notebookedit", "write_file", "edit_file"})
@@ -16913,6 +17049,8 @@ class _WarmWorker:
         self.last_active = time.time()
         self._closing = False
         self._lock = threading.Lock()
+        self._reader_thread = None
+        self._pup_sandbox_home = None
         self._settings_override_path = None
         self._gate0_policy_path = None
         self._basalt_slot_lease = None
@@ -16939,12 +17077,16 @@ class _WarmWorker:
             self._settings_override_path = None
             policy_path = self._gate0_policy_path
             self._gate0_policy_path = None
-            for _tmp_path in (path, policy_path):
-                if _tmp_path:
-                    try:
-                        os.unlink(_tmp_path)
-                    except OSError:
-                        pass
+            sandbox_home = self._pup_sandbox_home
+            self._pup_sandbox_home = None
+        for _tmp_path in (path, policy_path):
+            if _tmp_path:
+                try:
+                    os.unlink(_tmp_path)
+                except OSError:
+                    pass
+        if sandbox_home:
+            _providers.cleanup_pup_sandbox_home(sandbox_home)
 
     def set_basalt_slot_lease(self, lease):
         prev = None
@@ -16972,6 +17114,8 @@ class _WarmWorker:
         return self.proc is not None and self.proc.poll() is None
 
     def _update_harness_meta(self, updates):
+        if getattr(self, "_closing", False):
+            return
         if self._meta_path is None:
             return
         try:
@@ -16980,6 +17124,8 @@ class _WarmWorker:
             pass
 
     def _append_harness_line(self, line_text):
+        if getattr(self, "_closing", False):
+            return
         if self._events_path is None:
             return
         try:
@@ -16991,8 +17137,16 @@ class _WarmWorker:
 
     def start(self):
         claude_exe = _find_claude_exe()
-        env = _thread_env(self.session_key)
+        allow_anthropic_auth = self.source == "claude" or self.model.startswith("claude-")
+        env = _thread_env(self.session_key, allow_anthropic_auth=allow_anthropic_auth)
         env.pop("CLAUDECODE", None)
+        if _providers.is_pup_sandbox_role(env.get("WOLFEDEN_TIER")):
+            self._pup_sandbox_home = _providers.create_pup_sandbox_home(self.run_id)
+            env = _providers.scrub_pup_env(
+                env,
+                sandbox_home=self._pup_sandbox_home,
+                allow_anthropic_auth=allow_anthropic_auth,
+            )
         stream_flags = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]
 
         if not _providers.is_valid_uuid(self.session_id):
@@ -17022,6 +17176,7 @@ class _WarmWorker:
         if self.source != "claude" and not self.model.startswith("claude-"):
             wrapper = _find_ccr_wrapper()
             if wrapper is None:
+                self._cleanup_settings_override()
                 raise OSError("CCR wrapper not found")
             if self.model.startswith(("OpenRouter/", "vLLM/", "basalt/", "Basalt/")):
                 resolved = self.model
@@ -17055,6 +17210,7 @@ class _WarmWorker:
                         os.unlink(_tmp_path)
                     except OSError:
                         pass
+            self._cleanup_settings_override()
             raise
         gate0_flags = ["--settings", override_path, "--setting-sources", "project"]
 
@@ -17119,7 +17275,8 @@ class _WarmWorker:
         except Exception:
             self._cleanup_settings_override()
             raise
-        threading.Thread(target=self._reader_loop, daemon=True).start()
+        self._reader_thread = threading.Thread(target=self._reader_loop, daemon=True)
+        self._reader_thread.start()
 
     def _send_control_error(self, request_id, error_message):
         with self._lock:
@@ -17407,10 +17564,6 @@ class _WarmWorker:
                             if ev.get("is_error") and _session_ops.is_auth_error_text(str(ev.get("result") or "")):
                                 _session_ops.reset_claude_auth_cache()
                             _APPROVALS.clear_session(self.session_key, worker_id=self.worker_id)
-                            with self._lock:
-                                self.busy = False
-                                self.last_active = time.time()
-                            self._release_basalt_slot_lease()
                             if self.source == "harness":
                                 now = _iso(_utcnow())
                                 self._update_harness_meta({
@@ -17426,8 +17579,12 @@ class _WarmWorker:
                                         "subtype": ev.get("subtype"),
                                     },
                                 })
-                                if not ev.get("is_error"):
-                                    _schedule_post_turn_auto_rotate(self.run_id)
+                            with self._lock:
+                                self.busy = False
+                                self.last_active = time.time()
+                            self._release_basalt_slot_lease()
+                            if self.source == "harness" and not ev.get("is_error"):
+                                _schedule_post_turn_auto_rotate(self.run_id)
                             if self.source == "harness":
                                 _schedule_child_done_notification(self.run_id, observed_running=True)
                             if self.source in ("harness", "claude"):
@@ -17555,6 +17712,13 @@ class _WarmWorker:
                 pass
             if proc.poll() is None:
                 _kill_pid_tree(proc.pid)
+            try:
+                proc.wait(timeout=2.0)
+            except (OSError, subprocess.SubprocessError, AttributeError):
+                pass
+        rt = getattr(self, "_reader_thread", None)
+        if rt is not None and rt is not threading.current_thread() and rt.is_alive():
+            rt.join(timeout=3.0)
         with self._lock:
             self.busy = False
         self._release_basalt_slot_lease()
@@ -17736,7 +17900,8 @@ class _WarmSessionPool:
             workers = list(self._workers.values())
             self._workers.clear()
         for worker in workers:
-            worker.stop()
+            if hasattr(worker, "stop"):
+                worker.stop()
 
 
 _WARM_POOL = _WarmSessionPool()
@@ -19591,6 +19756,37 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             return None
         return caller
 
+    def _require_authenticated_caller(self, *, drain_body=False):
+        """Caller must be the human owner or a Bearer-authenticated agent."""
+        caller = self._require_valid_caller()
+        if caller is None:
+            return None
+        if not caller.get("authenticated"):
+            if drain_body:
+                self._drain_unread_body()
+            self._json(401, {
+                "error": "Human session token or authenticated agent Bearer token required",
+                "code": "human_auth_required",
+            })
+            return None
+        return caller
+
+    def _require_human_caller(self, *, agent_code="human_approval_required",
+                              agent_msg="Restricted to Human/CEO", drain_body=False):
+        """Caller must be the human owner; authenticated agents get a 403."""
+        caller = self._require_valid_caller()
+        if caller is None:
+            return None
+        if caller.get("kind") == "human":
+            return caller
+        if drain_body:
+            self._drain_unread_body()
+        if caller.get("kind") == "unauthenticated":
+            self._json(401, {"error": "Human session token required", "code": "human_auth_required"})
+            return None
+        self._json(403, {"error": agent_msg, "code": agent_code})
+        return None
+
     def _fleet_caller_scope(self, caller):
         """Resolve (scope, is_agent) for fleet routes from caller + WolfeDen headers.
 
@@ -20142,7 +20338,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             self._json(200, {"ok": True, "den_lead": _enrich_den_lead()})
             return
         if path == "/api/approvals" and len(parts) == 2:
-            caller = self._require_valid_caller()
+            caller = self._require_authenticated_caller()
             if caller is None:
                 return
             st_proj = _projects.load_projects_state() or {}
@@ -20402,7 +20598,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             })
             return
         if len(parts) == 4 and parts[:2] == ["api", "projects"] and parts[3] == "approvals":
-            caller = self._require_valid_caller()
+            caller = self._require_authenticated_caller()
             if caller is None:
                 return
             if caller["tier"] == "pup":
@@ -21407,6 +21603,12 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             return None
         if caller["kind"] == "human":
             return caller
+        if caller["kind"] == "unauthenticated":
+            self._json(401, {
+                "error": "Human session token or authenticated Den Lead Bearer token required",
+                "code": "human_auth_required",
+            })
+            return None
         if caller["kind"] == "agent":
             if not caller.get("authenticated"):
                 self._json(401, {
@@ -21635,14 +21837,12 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 if DEMO_MODE:
                     self._json(403, {"error": "read-only in demo mode"})
                     return
-                caller = self._require_valid_caller()
+                caller = self._require_human_caller(
+                    agent_code="human_approval_required",
+                    agent_msg="Updating Den Lead configuration is restricted to Human/CEO",
+                    drain_body=True,
+                )
                 if caller is None:
-                    return
-                if caller["kind"] != "human":
-                    self._json(403, {
-                        "error": "Updating Den Lead configuration is restricted to Human/CEO",
-                        "code": "human_approval_required",
-                    })
                     return
                 try:
                     payload = self._read_json_body()
@@ -21666,6 +21866,13 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             if len(parts) == 3 and parts[:2] == ["api", "projects"]:
                 caller = self._require_valid_caller()
                 if caller is None:
+                    return
+                if caller["kind"] == "unauthenticated" or not caller.get("authenticated"):
+                    self._drain_unread_body()
+                    self._json(401, {
+                        "error": "Human session token or authenticated Den Lead token required",
+                        "code": "human_auth_required",
+                    })
                     return
                 if caller["kind"] != "human" and caller["tier"] != "den_lead":
                     self._json(403, {
@@ -21722,6 +21929,13 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     return
                 caller = self._require_valid_caller()
                 if caller is None:
+                    return
+                if caller["kind"] == "unauthenticated" or not caller.get("authenticated"):
+                    self._drain_unread_body()
+                    self._json(401, {
+                        "error": "Human session token or authenticated Den Lead token required",
+                        "code": "human_auth_required",
+                    })
                     return
                 if caller["kind"] != "human" and caller["tier"] != "den_lead":
                     self._json(403, {
@@ -21811,6 +22025,10 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                         "code": "human_approval_required",
                         "tier": 3,
                     })
+                    return
+                if caller.get("kind") != "human":
+                    self._drain_unread_body()
+                    self._json(401, {"error": "Human session token required", "code": "human_auth_required"})
                     return
                 try:
                     payload = self._read_json_body()
@@ -22018,7 +22236,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 if DEMO_MODE:
                     self._json(403, {"error": "read-only in demo mode"})
                     return
-                caller = self._require_valid_caller()
+                caller = self._require_authenticated_caller()
                 if caller is None:
                     return
                 if caller["tier"] in ("beta", "pup"):
@@ -22064,6 +22282,9 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 caller = self._require_valid_caller()
                 if caller is None:
                     return
+                if caller["kind"] == "unauthenticated":
+                    self._json(401, {"error": "Human session token required", "code": "human_auth_required"})
+                    return
                 if caller["kind"] != "human":
                     code_del = "human_approval_required" if caller["tier"] == "den_lead" else "human_only"
                     self._json(403, {
@@ -22089,6 +22310,9 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     return
                 caller = self._require_valid_caller()
                 if caller is None:
+                    return
+                if caller["kind"] == "unauthenticated":
+                    self._json(401, {"error": "Human session token required", "code": "human_auth_required"})
                     return
                 if caller["kind"] != "human":
                     code_pack_del = "human_approval_required" if caller["tier"] == "den_lead" else "human_only"
@@ -22449,7 +22673,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             if caller is None:
                 return
             scope, is_agent = self._fleet_caller_scope(caller)
-            if is_agent or caller.get("kind") != "human":
+            if is_agent:
                 self._drain_unread_body()
                 self._json(403, {
                     "error": "Applying fleet policy changes is a Tier-3 action requiring explicit Human/CEO approval",
@@ -22457,6 +22681,10 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     "tier": 3,
                     "actor_scope": scope,
                 })
+                return
+            if caller.get("kind") != "human":
+                self._drain_unread_body()
+                self._json(401, {"error": "Human session token required", "code": "human_auth_required"})
                 return
             try:
                 body_a = self._read_json_body(max_bytes=100_000)
@@ -22795,9 +23023,21 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             self._json(201, {"ok": True, "checkpoint": cp_obj})
             return
         if path == "/api/permissions/allow" and len(parts) == 3:
+            caller = self._require_human_caller(
+                agent_code="human_approval_required",
+                agent_msg="Global permission changes require Human/CEO approval",
+            )
+            if caller is None:
+                return
             self._handle_permissions_allow(payload)
             return
         if path == "/api/permissions/remove" and len(parts) == 3:
+            caller = self._require_human_caller(
+                agent_code="human_approval_required",
+                agent_msg="Global permission changes require Human/CEO approval",
+            )
+            if caller is None:
+                return
             self._handle_permissions_remove(payload)
             return
         if path == "/api/usage/overage":
@@ -23047,14 +23287,11 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             if DEMO_MODE:
                 self._json(403, {"error": "read-only in demo mode"})
                 return
-            caller = self._require_valid_caller()
+            caller = self._require_human_caller(
+                agent_code="human_approval_required",
+                agent_msg="Launching the Den Lead seat is restricted to Human/CEO",
+            )
             if caller is None:
-                return
-            if caller["kind"] != "human":
-                self._json(403, {
-                    "error": "Launching the Den Lead seat is restricted to Human/CEO",
-                    "code": "human_approval_required",
-                })
                 return
             dl = _projects.load_den_lead()
             req_handle = str(payload.get("alpha_handle") or dl.get("alpha_handle") or "").strip().lstrip("@").lower()
@@ -23085,6 +23322,12 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if path == "/api/projects" and len(parts) == 2:
             caller = self._require_valid_caller()
             if caller is None:
+                return
+            if caller["kind"] == "unauthenticated" or not caller.get("authenticated"):
+                self._json(401, {
+                    "error": "Human session token or authenticated Den Lead token required",
+                    "code": "human_auth_required",
+                })
                 return
             if caller["kind"] != "human" and caller["tier"] != "den_lead":
                 self._json(403, {
@@ -23135,6 +23378,9 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             caller = self._require_valid_caller()
             if caller is None:
                 return
+            if caller["kind"] == "unauthenticated":
+                self._json(401, {"error": "Human session token required", "code": "human_auth_required"})
+                return
             if caller["kind"] != "human":
                 code_merge = "human_approval_required" if caller["tier"] == "den_lead" else "human_only"
                 self._json(403, {
@@ -23166,6 +23412,9 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             caller = self._require_valid_caller()
             if caller is None:
                 return
+            if caller["kind"] == "unauthenticated":
+                self._json(401, {"error": "Human session token required", "code": "human_auth_required"})
+                return
             if caller["kind"] != "human":
                 self._json(403, {
                     "error": "Reassigning thread project membership is restricted to Human/CEO",
@@ -23194,6 +23443,9 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 return
             caller = self._require_valid_caller()
             if caller is None:
+                return
+            if caller["kind"] == "unauthenticated":
+                self._json(401, {"error": "Human session token required", "code": "human_auth_required"})
                 return
             if caller["kind"] != "human":
                 code_pack_new = "human_approval_required" if caller["tier"] == "den_lead" else "human_only"
@@ -23224,6 +23476,12 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 return
             caller = self._require_valid_caller()
             if caller is None:
+                return
+            if caller["kind"] == "unauthenticated" or not caller.get("authenticated"):
+                self._json(401, {
+                    "error": "Human session token or authenticated Den Lead token required",
+                    "code": "human_auth_required",
+                })
                 return
             if caller["kind"] != "human" and caller["tier"] != "den_lead":
                 self._json(403, {
@@ -23460,7 +23718,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             if DEMO_MODE:
                 self._json(403, {"error": "read-only in demo mode"})
                 return
-            caller = self._require_valid_caller()
+            caller = self._require_authenticated_caller()
             if caller is None:
                 return
             pid = urllib.parse.unquote(parts[2])
@@ -23495,6 +23753,9 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 return
             caller = self._require_valid_caller()
             if caller is None:
+                return
+            if caller["kind"] == "unauthenticated":
+                self._json(401, {"error": "Human session token required", "code": "human_auth_required"})
                 return
             if caller["kind"] != "human":
                 err_code = "human_approval_required" if caller["tier"] == "den_lead" else "human_only"
@@ -25713,7 +25974,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if DEMO_MODE:
             self._json(403, {"error": "Approvals cannot be answered in demo mode"})
             return
-        caller = self._require_valid_caller()
+        caller = self._require_authenticated_caller()
         if caller is None:
             return
         if caller["tier"] == "pup":
@@ -26013,6 +26274,12 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if DEMO_MODE:
             self._json(403, {"error": "Permissions cannot be modified in demo mode"})
             return
+        caller = self._require_human_caller(
+            agent_code="human_approval_required",
+            agent_msg="Global permission changes require Human/CEO approval",
+        )
+        if caller is None:
+            return
         if not isinstance(payload, dict):
             self._json(400, {"error": "body must be a JSON object"})
             return
@@ -26035,6 +26302,12 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
     def _handle_permissions_remove(self, payload):
         if DEMO_MODE:
             self._json(403, {"error": "Permissions cannot be modified in demo mode"})
+            return
+        caller = self._require_human_caller(
+            agent_code="human_approval_required",
+            agent_msg="Global permission changes require Human/CEO approval",
+        )
+        if caller is None:
             return
         if not isinstance(payload, dict):
             self._json(400, {"error": "body must be a JSON object"})
@@ -26997,7 +27270,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             self._json(500, {"error": "could not start worker: %s" % exc})
 
     def _post_launch(self, payload):
-        caller = self._require_valid_caller()
+        caller = self._require_authenticated_caller()
         if caller is None:
             return
         if _restart_drain.is_draining():

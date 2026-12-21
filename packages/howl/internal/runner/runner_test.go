@@ -4368,3 +4368,478 @@ func TestRunInjectsGate0SettingsAndSettingSourcesProject(t *testing.T) {
 		}
 	})
 }
+
+// --- wp-h9q.2: Credential-less Pup sandbox tests -------------------------------
+
+// findEnvEntry returns the value and occurrence count of key in an
+// environ-style []string, matching the key case-insensitively (Windows
+// environment keys are case-insensitive, and ScrubPupEnv must treat the
+// names it matches the same way).
+func findEnvEntry(lines []string, key string) (string, int) {
+	value := ""
+	count := 0
+	for _, line := range lines {
+		i := strings.Index(line, "=")
+		if i <= 0 {
+			continue
+		}
+		if strings.EqualFold(line[:i], key) {
+			value = line[i+1:]
+			count++
+		}
+	}
+	return value, count
+}
+
+func TestScrubPupEnvStripsSecretsAndIsolatesHome(t *testing.T) {
+	// A host environment with mixed-case credential names (the scrub must be
+	// case-insensitive), safe variables that must survive, and home pointers
+	// that ScrubPupEnv rewrites only when SandboxHome is set.
+	hostEnviron := []string{
+		`PATH=C:\Windows\system32`,
+		`WOLFEDEN_PROJECT_ID=proj_real`,
+		`WOLFEDEN_ROLE=beta`,
+		`WOLFEDEN_URL=http://127.0.0.1:4100`,
+		`AWS_ACCESS_KEY_ID=AKIAPOISONACCESSKEYID`,
+		`aws_secret_access_key=poison-aws-secret`,
+		`aws_session_token=poison-session-token`,
+		`GitHub_Token=poison-gh-token`,
+		`gh_TOKEN=poison-gh-cli-token`,
+		`do_TOKEN=poison-do-token`,
+		`DigitalOcean_Access_Token=poison-do-access-token`,
+		`openai_api_key=poison-openai-key`,
+		`anthropic_api_key=poison-anthropic-api-key`,
+		`ANTHROPIC_Auth_Token=poison-anthropic-auth-token`,
+		`openrouter_api_key=poison-openrouter-key`,
+		`BUNNY_API_KEY=poison-bunny-key`,
+		`Stripe_secret_key=poison-stripe-key`,
+		`DATABASE_URL=postgres://user:pass@db.example.com/app`,
+		`SSH_AUTH_SOCK=/tmp/ssh-agent.sock`,
+		`wolfeden_human_token=poison-human-token`,
+		`WOLFEDEN_HUMAN_SESSION_TOKEN=poison-human-session-token`,
+		`Wolfeden_LAN_TOKEN=poison-lan-token`,
+		`wolfepack_lan_token=poison-wolfepack-lan-token`,
+		`HOME=C:\Users\hostuser`,
+		`USERPROFILE=C:\Users\hostuser`,
+		`APPDATA=C:\Users\hostuser\AppData\Roaming`,
+		`XDG_CONFIG_HOME=C:\Users\hostuser\.config`,
+		`GIT_CONFIG_GLOBAL=C:\Users\hostuser\.gitconfig`,
+		`GIT_TERMINAL_PROMPT=1`,
+	}
+	scrubbedKeys := []string{
+		"AWS_ACCESS_KEY_ID",
+		"AWS_SECRET_ACCESS_KEY",
+		"AWS_SESSION_TOKEN",
+		"GITHUB_TOKEN",
+		"GH_TOKEN",
+		"DO_TOKEN",
+		"DIGITALOCEAN_ACCESS_TOKEN",
+		"OPENAI_API_KEY",
+		"ANTHROPIC_API_KEY",
+		"ANTHROPIC_AUTH_TOKEN",
+		"OPENROUTER_API_KEY",
+		"BUNNY_API_KEY",
+		"STRIPE_SECRET_KEY",
+		"DATABASE_URL",
+		"SSH_AUTH_SOCK",
+		"WOLFEDEN_HUMAN_TOKEN",
+		"WOLFEDEN_HUMAN_SESSION_TOKEN",
+		"WOLFEDEN_LAN_TOKEN",
+		"WOLFEPACK_LAN_TOKEN",
+	}
+	safeKeys := []string{"PATH", "WOLFEDEN_PROJECT_ID", "WOLFEDEN_ROLE", "WOLFEDEN_URL"}
+
+	t.Run("strips_every_credential_case_insensitively_and_keeps_safe_vars", func(t *testing.T) {
+		input := append([]string(nil), hostEnviron...)
+		got := ScrubPupEnv(input, PupSandboxOptions{})
+		for _, key := range scrubbedKeys {
+			if value, count := findEnvEntry(got, key); count != 0 {
+				t.Errorf("ScrubPupEnv kept %s (%d entries, %q)", key, count, value)
+			}
+		}
+		for _, key := range safeKeys {
+			if _, count := findEnvEntry(got, key); count != 1 {
+				t.Errorf("ScrubPupEnv must keep exactly one %s entry, got %d", key, count)
+			}
+		}
+		// Without SandboxHome the home pointers are left untouched.
+		for _, kv := range []string{
+			`HOME=C:\Users\hostuser`,
+			`USERPROFILE=C:\Users\hostuser`,
+			`APPDATA=C:\Users\hostuser\AppData\Roaming`,
+			`XDG_CONFIG_HOME=C:\Users\hostuser\.config`,
+			`GIT_CONFIG_GLOBAL=C:\Users\hostuser\.gitconfig`,
+			`GIT_TERMINAL_PROMPT=1`,
+		} {
+			if !contains(got, kv) {
+				t.Errorf("ScrubPupEnv without SandboxHome must not rewrite %q", kv)
+			}
+		}
+		if !sameStrings(input, hostEnviron) {
+			t.Errorf("ScrubPupEnv mutated its input slice")
+		}
+	})
+
+	t.Run("rewrites_home_pointers_strictly_into_sandbox_home", func(t *testing.T) {
+		sb := filepath.Join(t.TempDir(), "pup-sandbox-home")
+		input := append([]string(nil), hostEnviron...)
+		got := ScrubPupEnv(input, PupSandboxOptions{SandboxHome: sb})
+		want := map[string]string{
+			"HOME":                sb,
+			"USERPROFILE":         sb,
+			"APPDATA":             filepath.Join(sb, "appdata"),
+			"XDG_CONFIG_HOME":     filepath.Join(sb, "xdg-config"),
+			"GIT_CONFIG_GLOBAL":   filepath.Join(sb, ".gitconfig"),
+			"GIT_TERMINAL_PROMPT": "0",
+		}
+		for key, wantValue := range want {
+			gotValue, count := findEnvEntry(got, key)
+			if count != 1 {
+				t.Errorf("ScrubPupEnv emitted %d %s entries, want exactly 1", count, key)
+				continue
+			}
+			if gotValue != wantValue {
+				t.Errorf("ScrubPupEnv %s = %q, want %q", key, gotValue, wantValue)
+			}
+		}
+		// No host home path may survive anywhere in the scrubbed environ.
+		for _, line := range got {
+			if strings.Contains(line, `C:\Users\hostuser`) {
+				t.Errorf("ScrubPupEnv output leaks a host home path: %q", line)
+			}
+		}
+		if !sameStrings(input, hostEnviron) {
+			t.Errorf("ScrubPupEnv mutated its input slice")
+		}
+	})
+
+	t.Run("allow_anthropic_auth_keeps_provider_keys_but_never_human_tokens", func(t *testing.T) {
+		got := ScrubPupEnv(hostEnviron, PupSandboxOptions{AllowAnthropicAuth: true})
+		for _, key := range []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"} {
+			value, count := findEnvEntry(got, key)
+			if count != 1 || value == "" {
+				t.Errorf("AllowAnthropicAuth must keep exactly one non-empty %s, got count=%d value=%q", key, count, value)
+			}
+		}
+		for _, key := range []string{
+			"WOLFEDEN_HUMAN_TOKEN",
+			"WOLFEDEN_HUMAN_SESSION_TOKEN",
+			"WOLFEDEN_LAN_TOKEN",
+			"WOLFEPACK_LAN_TOKEN",
+			"AWS_SECRET_ACCESS_KEY",
+			"GITHUB_TOKEN",
+			"DO_TOKEN",
+			"OPENROUTER_API_KEY",
+			"BUNNY_API_KEY",
+			"STRIPE_SECRET_KEY",
+			"OPENAI_API_KEY",
+			"SSH_AUTH_SOCK",
+			"DATABASE_URL",
+		} {
+			if _, count := findEnvEntry(got, key); count != 0 {
+				t.Errorf("AllowAnthropicAuth must still strip %s", key)
+			}
+		}
+	})
+
+	t.Run("allow_openrouter_key_keeps_only_the_openrouter_key", func(t *testing.T) {
+		got := ScrubPupEnv(hostEnviron, PupSandboxOptions{AllowOpenRouterKey: true})
+		if _, count := findEnvEntry(got, "OPENROUTER_API_KEY"); count != 1 {
+			t.Errorf("AllowOpenRouterKey must keep exactly one OPENROUTER_API_KEY, got %d", count)
+		}
+		for _, key := range []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY"} {
+			if _, count := findEnvEntry(got, key); count != 0 {
+				t.Errorf("AllowOpenRouterKey must not keep %s", key)
+			}
+		}
+	})
+
+	t.Run("strip_human_only_env_removes_every_human_token_without_mutating_input", func(t *testing.T) {
+		input := append([]string(nil), hostEnviron...)
+		got := StripHumanOnlyEnv(input)
+		for key := range HumanOnlyEnvKeys {
+			if _, count := findEnvEntry(got, key); count != 0 {
+				t.Errorf("StripHumanOnlyEnv kept %s", key)
+			}
+		}
+		if _, count := findEnvEntry(got, "PATH"); count != 1 {
+			t.Errorf("StripHumanOnlyEnv must keep PATH, got %d entries", count)
+		}
+		// Non-human credentials are ScrubPupEnv's job, not StripHumanOnlyEnv's.
+		if _, count := findEnvEntry(got, "GITHUB_TOKEN"); count != 1 {
+			t.Errorf("StripHumanOnlyEnv must not strip GITHUB_TOKEN, got %d entries", count)
+		}
+		if !sameStrings(input, hostEnviron) {
+			t.Errorf("StripHumanOnlyEnv mutated its input slice")
+		}
+	})
+}
+
+func TestPreparePupSandboxHomeLayoutAndIsolation(t *testing.T) {
+	t.Run("hostile_runID_is_sanitized_and_home_cannot_escape_temp_root", func(t *testing.T) {
+		sb, err := PreparePupSandboxHome("run/../evil:id")
+		if err != nil {
+			t.Fatalf("PreparePupSandboxHome failed: %v", err)
+		}
+		defer os.RemoveAll(sb)
+
+		if !isInsideDir(sb, os.TempDir()) {
+			t.Fatalf("sandbox home %q escaped os.TempDir() %q", sb, os.TempDir())
+		}
+		base := filepath.Base(sb)
+		wantPrefix := "wolfepack-pup-home-run-..-evil-id-"
+		if !strings.HasPrefix(base, wantPrefix) {
+			t.Errorf("sandbox home base %q lacks sanitized runID prefix %q", base, wantPrefix)
+		}
+		if strings.ContainsAny(base, `/\:`) {
+			t.Errorf("sandbox home base %q contains a path separator or colon", base)
+		}
+
+		for _, sub := range []string{"appdata", "xdg-config", ".claude"} {
+			info, err := os.Stat(filepath.Join(sb, sub))
+			if err != nil || !info.IsDir() {
+				t.Errorf("expected directory %q inside the sandbox home, err=%v", sub, err)
+			}
+		}
+		gitconfig := filepath.Join(sb, ".gitconfig")
+		info, err := os.Stat(gitconfig)
+		if err != nil || info.IsDir() {
+			t.Errorf("expected an empty .gitconfig file inside the sandbox home, err=%v", err)
+		} else if info.Size() != 0 {
+			t.Errorf(".gitconfig must be empty, got %d bytes", info.Size())
+		}
+		for _, forbidden := range []string{".ssh", ".aws", ".git-credentials"} {
+			if _, err := os.Stat(filepath.Join(sb, forbidden)); !os.IsNotExist(err) {
+				t.Errorf("sandbox home must not contain %q, stat err=%v", forbidden, err)
+			}
+		}
+	})
+
+	t.Run("empty_runID_still_yields_a_unique_prefixed_home", func(t *testing.T) {
+		first, err := PreparePupSandboxHome("")
+		if err != nil {
+			t.Fatalf("PreparePupSandboxHome(\"\") failed: %v", err)
+		}
+		defer os.RemoveAll(first)
+		second, err := PreparePupSandboxHome("")
+		if err != nil {
+			t.Fatalf("PreparePupSandboxHome(\"\") second call failed: %v", err)
+		}
+		defer os.RemoveAll(second)
+		if first == second {
+			t.Errorf("two PreparePupSandboxHome(\"\") calls returned the same directory %q", first)
+		}
+		if base := filepath.Base(first); !strings.HasPrefix(base, "wolfepack-pup-home-") {
+			t.Errorf("sandbox home base %q lacks the wolfepack-pup-home- prefix", base)
+		}
+	})
+}
+
+// pupSandboxObservedVars are the environment variables the fake Pup sandbox
+// CLI records so the end-to-end test can prove the child never saw a host
+// credential and that its home pointers landed inside the sandbox.
+var pupSandboxObservedVars = []string{
+	"AWS_SECRET_ACCESS_KEY",
+	"GITHUB_TOKEN",
+	"GH_TOKEN",
+	"DO_TOKEN",
+	"BUNNY_API_KEY",
+	"STRIPE_SECRET_KEY",
+	"OPENROUTER_API_KEY",
+	"WOLFEDEN_HUMAN_TOKEN",
+	"HOME",
+	"USERPROFILE",
+	"APPDATA",
+	"XDG_CONFIG_HOME",
+	"GIT_CONFIG_GLOBAL",
+	"GIT_TERMINAL_PROMPT",
+	"WOLFEDEN_ROLE",
+}
+
+// pupSandboxSensitiveVars is the subset of pupSandboxObservedVars that must
+// reach the Pup child as empty strings.
+var pupSandboxSensitiveVars = []string{
+	"AWS_SECRET_ACCESS_KEY",
+	"GITHUB_TOKEN",
+	"GH_TOKEN",
+	"DO_TOKEN",
+	"BUNNY_API_KEY",
+	"STRIPE_SECRET_KEY",
+	"OPENROUTER_API_KEY",
+	"WOLFEDEN_HUMAN_TOKEN",
+}
+
+// writePupSandboxFakeCLI writes a fake worker CLI (.cmd on Windows, .sh on
+// Unix, matching the Gate 0 fake CLI pattern) that appends every variable in
+// pupSandboxObservedVars to a record file as "ENV_<NAME>:[<value>]" lines and
+// emits a valid stream-json result line on stdout.
+func writePupSandboxFakeCLI(t *testing.T, dir, prefix, resultLine string) (string, string) {
+	t.Helper()
+	recordPath := filepath.Join(dir, prefix+"-observed.txt")
+	var b strings.Builder
+	if runtime.GOOS == "windows" {
+		cliPath := filepath.Join(dir, prefix+".cmd")
+		b.WriteString("@echo off\r\n")
+		for _, name := range pupSandboxObservedVars {
+			b.WriteString(">> \"" + recordPath + "\" echo ENV_" + name + ":[%" + name + "%]\r\n")
+		}
+		b.WriteString("echo " + resultLine + "\r\n")
+		if err := os.WriteFile(cliPath, []byte(b.String()), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return cliPath, recordPath
+	}
+	cliPath := filepath.Join(dir, prefix+".sh")
+	b.WriteString("#!/bin/sh\n{\n")
+	for _, name := range pupSandboxObservedVars {
+		b.WriteString("printf 'ENV_" + name + ":[%s]\\n' \"$" + name + "\"\n")
+	}
+	b.WriteString("} >> \"" + recordPath + "\"\n")
+	b.WriteString("printf '%s\\n' '" + resultLine + "'\n")
+	if err := os.WriteFile(cliPath, []byte(b.String()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return cliPath, recordPath
+}
+
+// parsePupSandboxObserved reads the fake Pup sandbox CLI's record file into a
+// map of variable name -> observed value.
+func parsePupSandboxObserved(t *testing.T, recordPath string) map[string]string {
+	t.Helper()
+	raw, err := os.ReadFile(recordPath)
+	if err != nil {
+		t.Fatalf("read fake Pup sandbox CLI observation %q: %v", recordPath, err)
+	}
+	observed := map[string]string{}
+	for _, line := range strings.Split(string(raw), "\n") {
+		line = strings.TrimRight(line, "\r")
+		rest, ok := strings.CutPrefix(line, "ENV_")
+		if !ok {
+			continue
+		}
+		name, value, ok := strings.Cut(rest, ":[")
+		if !ok {
+			continue
+		}
+		observed[name] = strings.TrimSuffix(value, "]")
+	}
+	if len(observed) == 0 {
+		t.Fatalf("fake Pup sandbox CLI recorded no ENV_ lines: %s", string(raw))
+	}
+	return observed
+}
+
+func TestRunPupSubprocessReceivesScrubbedEnvAndSandboxHome(t *testing.T) {
+	resultLine := `{"type":"result","subtype":"success","session_id":"sess-pup-sandbox","result":"ok","num_turns":1,"duration_ms":10,"usage":{"input_tokens":1,"output_tokens":1}}`
+
+	tmp, runsDir, cfgPath := newNativeClaudeRunEnv(t)
+	cwdDir := filepath.Join(tmp, "worktree")
+	if err := os.MkdirAll(cwdDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Keep the deepseek route on the CCR wrapper regardless of the ambient
+	// session environment.
+	t.Setenv("HOWL_DIRECT_ANTHROPIC", "")
+	t.Setenv("ANTHROPIC_BASE_URL", "")
+
+	// Poison every credential the sandbox must strip, and point the home
+	// variables at host-shaped paths the child must never see.
+	hostHome := filepath.Join(tmp, "host-home")
+	hostProfile := filepath.Join(tmp, "host-userprofile")
+	hostAppdata := filepath.Join(tmp, "host-appdata")
+	hostXdg := filepath.Join(tmp, "host-xdg-config")
+	hostGitconfig := filepath.Join(tmp, "host.gitconfig")
+	hostValues := map[string]string{
+		"AWS_SECRET_ACCESS_KEY": "poison-aws-secret",
+		"GITHUB_TOKEN":          "poison-gh-token",
+		"GH_TOKEN":              "poison-gh-cli-token",
+		"DO_TOKEN":              "poison-do-token",
+		"BUNNY_API_KEY":         "poison-bunny-key",
+		"STRIPE_SECRET_KEY":     "poison-stripe-key",
+		"OPENROUTER_API_KEY":    "poison-openrouter-key",
+		"WOLFEDEN_HUMAN_TOKEN":  "poison-human-token",
+		"HOME":                  hostHome,
+		"USERPROFILE":           hostProfile,
+		"APPDATA":               hostAppdata,
+		"XDG_CONFIG_HOME":       hostXdg,
+		"GIT_CONFIG_GLOBAL":     hostGitconfig,
+		"GIT_TERMINAL_PROMPT":   "1",
+	}
+	for key, value := range hostValues {
+		t.Setenv(key, value)
+	}
+
+	fakeCCR, recordPath := writePupSandboxFakeCLI(t, tmp, "fake-pup-sandbox", resultLine)
+	res, err := Run(Options{
+		Model:          "deepseek",
+		Task:           "pup sandbox env check",
+		Cwd:            cwdDir,
+		RunID:          "run-pup-sandbox-env",
+		ProjectID:      "proj_pup_sandbox",
+		Role:           "pup",
+		PermissionMode: "acceptEdits",
+		RunsDir:        runsDir,
+		WolfedenCfg:    cfgPath,
+		CCRBinary:      fakeCCR,
+	})
+	if err != nil {
+		t.Fatalf("Run failed: %v", err)
+	}
+	if res.ExitCode != 0 {
+		t.Fatalf("expected exit code 0, got %d", res.ExitCode)
+	}
+
+	observed := parsePupSandboxObserved(t, recordPath)
+	for _, key := range pupSandboxSensitiveVars {
+		value, ok := observed[key]
+		if !ok {
+			t.Errorf("fake Pup CLI never recorded %s", key)
+			continue
+		}
+		if value != "" {
+			t.Errorf("child observed %s=%q, want an empty string (credentials must never reach a Pup)", key, value)
+		}
+	}
+	if got := observed["GIT_TERMINAL_PROMPT"]; got != "0" {
+		t.Errorf("child GIT_TERMINAL_PROMPT = %q, want %q", got, "0")
+	}
+	if got := observed["WOLFEDEN_ROLE"]; got != "pup" {
+		t.Errorf("child WOLFEDEN_ROLE = %q, want %q", got, "pup")
+	}
+
+	observedHome := observed["HOME"]
+	if observedHome == "" {
+		t.Fatal("fake Pup CLI never recorded HOME")
+	}
+	if !isInsideDir(observedHome, os.TempDir()) {
+		t.Errorf("child HOME %q must be inside os.TempDir() %q", observedHome, os.TempDir())
+	}
+	if base := filepath.Base(observedHome); !strings.HasPrefix(base, "wolfepack-pup-home-run-pup-sandbox-env-") {
+		t.Errorf("child HOME %q lacks the sandbox prefix wolfepack-pup-home-run-pup-sandbox-env-", observedHome)
+	}
+	for key, hostValue := range map[string]string{
+		"HOME":              hostHome,
+		"USERPROFILE":       hostProfile,
+		"APPDATA":           hostAppdata,
+		"XDG_CONFIG_HOME":   hostXdg,
+		"GIT_CONFIG_GLOBAL": hostGitconfig,
+	} {
+		got := observed[key]
+		if got == "" {
+			t.Errorf("fake Pup CLI never recorded %s", key)
+			continue
+		}
+		if got == hostValue {
+			t.Errorf("child %s = %q, the host path the sandbox must replace", key, got)
+		}
+		if !isInsideDir(got, observedHome) {
+			t.Errorf("child %s = %q must point inside the sandbox home %q", key, got, observedHome)
+		}
+	}
+
+	// invokeWorkerCLI defers os.RemoveAll on the sandbox home, so it must be
+	// gone by the time Run returns.
+	if _, err := os.Stat(observedHome); !os.IsNotExist(err) {
+		t.Errorf("sandbox home %q must be cleaned up after Run returned, stat err=%v", observedHome, err)
+	}
+}

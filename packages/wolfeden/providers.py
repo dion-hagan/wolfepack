@@ -2402,6 +2402,182 @@ def _try_antigravity_sdk(model, prompt, cwd, timeout):
     return True, str(out or ""), None
 
 
+# ---------------------------------------------------------------------------
+# Gate 0.2 — Credential-less Pup / worker / reviewer sandbox.
+#
+# Owner (human) tokens must never reach ANY child subprocess, and a Pup (or any
+# worker/reviewer role) must never see the operator's host credentials, cloud
+# keys, git identity, or real home directory. These helpers scrub the ambient
+# environment and point a child process at an isolated, per-run temp home.
+# ---------------------------------------------------------------------------
+
+# Tokens that authenticate the human owner / LAN control plane. Stripped from
+# EVERY child subprocess env regardless of role.
+HUMAN_ONLY_ENV_KEYS = frozenset({
+    "WOLFEDEN_HUMAN_TOKEN",
+    "WOLFEDEN_HUMAN_SESSION_TOKEN",
+    "WOLFEDEN_LAN_TOKEN",
+    "WOLFEPACK_LAN_TOKEN",
+})
+
+# Host credentials scrubbed from a Pup/worker/reviewer env (exact-name match).
+# Includes every human-only key. Provider API keys the active provider needs
+# are re-allowed by scrub_pup_env() via its allow_* flags, so listing them here
+# is safe: only the running provider's own key survives.
+PUP_SCRUB_ENV_EXACT = frozenset(HUMAN_ONLY_ENV_KEYS | {
+    "GITHUB_TOKEN", "GH_TOKEN", "GITHUB_PAT", "GH_ENTERPRISE_TOKEN",
+    "GITLAB_TOKEN", "BITBUCKET_TOKEN",
+    "NPM_TOKEN", "PYPI_TOKEN", "TWINE_PASSWORD", "DOCKER_PASSWORD", "DOCKER_TOKEN",
+    "DO_TOKEN", "DIGITALOCEAN_ACCESS_TOKEN", "DIGITALOCEAN_TOKEN", "DOCTL_ACCESS_TOKEN",
+    "CLOUDFLARE_API_TOKEN", "CLOUDFLARE_API_KEY", "FLY_API_TOKEN", "VERCEL_TOKEN",
+    "NETLIFY_AUTH_TOKEN", "HEROKU_API_KEY", "RENDER_API_KEY", "RAILWAY_TOKEN",
+    "SUPABASE_SERVICE_ROLE_KEY", "SUPABASE_KEY", "DATABASE_URL", "POSTGRES_PASSWORD",
+    "PGPASSWORD", "REDIS_PASSWORD", "REDIS_URL", "MONGO_URI", "MONGODB_URI",
+    "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENROUTER_API_KEY",
+    "GEMINI_API_KEY", "GOOGLE_API_KEY", "AZURE_OPENAI_API_KEY", "GROQ_API_KEY",
+    "XAI_API_KEY", "DEEPSEEK_API_KEY",
+    "SLACK_TOKEN", "SLACK_BOT_TOKEN", "DISCORD_TOKEN", "TELEGRAM_BOT_TOKEN",
+    "TWILIO_AUTH_TOKEN", "SENDGRID_API_KEY", "RESEND_API_KEY", "SENTRY_AUTH_TOKEN",
+    "DATADOG_API_KEY", "POSTHOG_API_KEY",
+    "SSH_AUTH_SOCK", "SSH_AGENT_PID", "GIT_ASKPASS", "SSH_ASKPASS", "GIT_CREDENTIALS",
+    "NETRC", "GOOGLE_APPLICATION_CREDENTIALS",
+})
+
+# Credential families scrubbed by prefix (covers vendor-specific key names).
+PUP_SCRUB_ENV_PREFIXES = (
+    "AWS_", "AZURE_", "GCP_", "DIGITALOCEAN_", "DOCTL_", "BUNNY_", "STRIPE_",
+    "TRELLO_", "TWILIO_", "SENDGRID_",
+)
+
+# Roles that run credential-less inside an isolated temp home.
+PUP_SANDBOX_ROLES = frozenset({"pup", "worker", "reviewer"})
+
+
+def is_pup_sandbox_role(role):
+    """True when *role* names a credential-less sandbox tier (pup/worker/reviewer)."""
+    return str(role or "").strip().lower() in PUP_SANDBOX_ROLES
+
+
+def strip_human_only_env(env):
+    """Return a copy of *env* with every human/owner/LAN token removed.
+
+    Never mutates the input. Applied to EVERY child subprocess env so owner
+    credentials can never leak into a spawned agent.
+    """
+    out = {}
+    for k, v in (env or {}).items():
+        if str(k).upper() in HUMAN_ONLY_ENV_KEYS:
+            continue
+        out[k] = v
+    return out
+
+
+def create_pup_sandbox_home(run_id=None):
+    """Create an isolated per-run temp home for a credential-less Pup.
+
+    Returns the root ``pathlib.Path``. Permissions are best-effort 0700 (ignored
+    on Windows / restricted filesystems). Callers MUST pair this with
+    :func:`cleanup_pup_sandbox_home` in a ``finally`` block.
+    """
+    prefix = "wolfeden-pup-sandbox-"
+    if run_id:
+        prefix += f"{run_id}-"
+    root = tempfile.mkdtemp(prefix=prefix)
+    try:
+        os.chmod(root, 0o700)
+    except OSError:
+        pass  # Windows / restricted fs: best-effort only
+    for sub in ("appdata", "xdg-config", ".claude"):
+        sub_path = os.path.join(root, sub)
+        try:
+            os.makedirs(sub_path, exist_ok=True)
+            os.chmod(sub_path, 0o700)
+        except OSError:
+            pass
+    # An empty global gitconfig so the child inherits no git identity or
+    # credential helper, and cannot prompt on the terminal.
+    try:
+        with open(os.path.join(root, ".gitconfig"), "w", encoding="utf-8"):
+            pass
+    except OSError:
+        pass
+    return pathlib.Path(root)
+
+
+def cleanup_pup_sandbox_home(sandbox_home):
+    """Best-effort removal of a home created by :func:`create_pup_sandbox_home`.
+
+    Safe to call with ``None`` or an already-removed path.
+    """
+    if not sandbox_home:
+        return
+    shutil.rmtree(str(sandbox_home), ignore_errors=True)
+
+
+def scrub_pup_env(
+    env,
+    *,
+    sandbox_home=None,
+    allow_anthropic_auth=False,
+    allow_openrouter_key=False,
+    allow_openai_key=False,
+    allow_gemini_key=False,
+):
+    """Return a copy of *env* with host credentials scrubbed for a Pup.
+
+    Never mutates the input. Human/owner tokens are always dropped. Vendor and
+    cloud credentials are dropped unless re-allowed for the active provider via
+    the ``allow_*`` flags. When *sandbox_home* is given, the child's home /
+    config / git-identity keys are repointed at the isolated temp home and
+    terminal git prompts are disabled.
+    """
+    allowed_upper = set()
+    if allow_anthropic_auth:
+        allowed_upper.add("ANTHROPIC_API_KEY")
+        allowed_upper.add("ANTHROPIC_AUTH_TOKEN")
+    if allow_openrouter_key:
+        allowed_upper.add("OPENROUTER_API_KEY")
+    if allow_openai_key:
+        allowed_upper.add("OPENAI_API_KEY")
+    if allow_gemini_key:
+        allowed_upper.add("GEMINI_API_KEY")
+        allowed_upper.add("GOOGLE_API_KEY")
+
+    sandboxed = sandbox_home is not None
+    home_keys_upper = {
+        "HOME", "USERPROFILE", "APPDATA", "XDG_CONFIG_HOME",
+        "GIT_CONFIG_GLOBAL", "GIT_TERMINAL_PROMPT",
+    }
+
+    out = {}
+    for k, v in (env or {}).items():
+        ku = str(k).upper()
+        # Human/owner tokens are never allowed for a Pup.
+        if ku in HUMAN_ONLY_ENV_KEYS:
+            continue
+        # Credentials scrubbed unless explicitly re-allowed for this provider.
+        if ku not in allowed_upper and (
+            ku in PUP_SCRUB_ENV_EXACT
+            or any(ku.startswith(p) for p in PUP_SCRUB_ENV_PREFIXES)
+        ):
+            continue
+        # Home / config / git-identity keys are replaced below when sandboxed.
+        if sandboxed and ku in home_keys_upper:
+            continue
+        out[k] = v
+
+    if sandboxed:
+        sb = pathlib.Path(sandbox_home)
+        out["HOME"] = str(sb)
+        out["USERPROFILE"] = str(sb)
+        out["APPDATA"] = str(sb / "appdata")
+        out["XDG_CONFIG_HOME"] = str(sb / "xdg-config")
+        out["GIT_CONFIG_GLOBAL"] = str(sb / ".gitconfig")
+        out["GIT_TERMINAL_PROMPT"] = "0"
+
+    return out
+
+
 def run_provider_prompt(
     model,
     prompt,
@@ -2454,10 +2630,28 @@ def run_provider_prompt(
     if isinstance(extra_env, dict):
         env.update(extra_env)
     env.pop("CLAUDECODE", None)
+    # Gate 0.2: owner/LAN tokens must never reach ANY child subprocess.
+    env = strip_human_only_env(env)
     mode = permission_mode or "acceptEdits"
     meta = PROVIDER_MODELS.get(model)
 
+    # Gate 0.2: a Pup/worker/reviewer runs credential-less inside an isolated
+    # per-run temp home so it cannot read the operator's real credentials, git
+    # identity or cloud keys. Only the active provider's own API key is allowed.
+    pup_sandbox_home = None
+
     try:
+        eff_role = str(env.get("WOLFEDEN_TIER") or env.get("WOLFEDEN_ROLE") or "").strip().lower()
+        if is_pup_sandbox_role(eff_role):
+            prov = provider_for_model(model)
+            pup_sandbox_home = create_pup_sandbox_home()
+            env = scrub_pup_env(
+                env,
+                sandbox_home=pup_sandbox_home,
+                allow_anthropic_auth=prov == "claude",
+                allow_openai_key=prov == "codex",
+                allow_gemini_key=prov == "antigravity",
+            )
         if model.startswith("antigravity-") or model.lower() in ("helium", "gemini-helium") or model.lower().startswith("gemini-helium-"):
             sdk_res = _try_antigravity_sdk(model, prompt, cwd, sub_timeout) if not is_valid_uuid(session_id) else None
             if sdk_res is not None:
@@ -2621,6 +2815,8 @@ def run_provider_prompt(
         return _result(False, transport="timeout", error=f"Timed out after {timeout}s")
     except OSError as exc:
         return _result(False, error=str(exc))
+    finally:
+        cleanup_pup_sandbox_home(pup_sandbox_home)
 
 
 __all__ = [
@@ -2629,13 +2825,19 @@ __all__ = [
     "DEFAULT_FAILOVER_POLICY",
     "DEFAULT_PROFILES",
     "DEFAULT_ROUTING_POLICY",
+    "HUMAN_ONLY_ENV_KEYS",
     "PROFILES_PATH",
     "PROVIDER_MODELS",
+    "PUP_SANDBOX_ROLES",
+    "PUP_SCRUB_ENV_EXACT",
+    "PUP_SCRUB_ENV_PREFIXES",
     "VALID_EXHAUSTION_ACTIONS",
     "VALID_FAILOVERS",
     "VALID_NATIVE_UNAVAILABLE_ACTIONS",
     "VALID_OPENROUTER_FAILURE_ACTIONS",
     "build_ccr_settings_override",
+    "cleanup_pup_sandbox_home",
+    "create_pup_sandbox_home",
     "delete_profile",
     "detect_providers",
     "first_enabled_pack",
@@ -2643,6 +2845,7 @@ __all__ = [
     "get_basalt_models_url",
     "get_cloud_fallback_chain",
     "invalidate_cli_probe_cache",
+    "is_pup_sandbox_role",
     "is_valid_uuid",
     "load_profiles_state",
     "next_failover_pack",
@@ -2655,8 +2858,10 @@ __all__ = [
     "run_provider_prompt",
     "sanitize_routing_policy",
     "save_profile",
+    "scrub_pup_env",
     "session_pack_id",
     "set_active_profile",
     "set_profile_enabled",
+    "strip_human_only_env",
     "update_failover_policy",
 ]

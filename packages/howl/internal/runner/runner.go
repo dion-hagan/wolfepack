@@ -1900,6 +1900,317 @@ func buildDirectAnthropicEnv(environ []string) []string {
 	return out
 }
 
+// --- Credential-less Pup sandbox (wp-h9q.2) ---------------------------------
+
+// HumanOnlyEnvKeys are the WolfeDen human and LAN operator tokens. They gate
+// the human-facing WolfeDen API, so they must never reach ANY child
+// subprocess — pup, worker, reviewer, or any other role — regardless of the
+// transport or the allow flags below. Keys are stored uppercase and matched
+// case-insensitively, as Windows environment keys are.
+var HumanOnlyEnvKeys = map[string]struct{}{
+	"WOLFEDEN_HUMAN_TOKEN":         {},
+	"WOLFEDEN_HUMAN_SESSION_TOKEN": {},
+	"WOLFEDEN_LAN_TOKEN":           {},
+	"WOLFEPACK_LAN_TOKEN":          {},
+}
+
+// PupScrubEnvExact lists the credential-bearing environment variable names a
+// Pup child must never see: VCS and package-registry tokens, cloud, hosting
+// and container-platform keys, database and cache credentials, third-party
+// API keys, the model-provider keys (kept only when PupSandboxOptions says
+// so), and the SSH-agent / credential-helper pointers. The HumanOnlyEnvKeys
+// tokens are listed here too, so even a future caller that scrubs only this
+// set still strips them. Keys are stored uppercase and matched
+// case-insensitively.
+var PupScrubEnvExact = map[string]struct{}{
+	// WolfeDen human/LAN tokens (always stripped; also in HumanOnlyEnvKeys).
+	"WOLFEDEN_HUMAN_TOKEN":         {},
+	"WOLFEDEN_HUMAN_SESSION_TOKEN": {},
+	"WOLFEDEN_LAN_TOKEN":           {},
+	"WOLFEPACK_LAN_TOKEN":          {},
+	// Version control and package registries.
+	"GITHUB_TOKEN":        {},
+	"GH_TOKEN":            {},
+	"GITHUB_PAT":          {},
+	"GH_ENTERPRISE_TOKEN": {},
+	"GITLAB_TOKEN":        {},
+	"BITBUCKET_TOKEN":     {},
+	"NPM_TOKEN":           {},
+	"PYPI_TOKEN":          {},
+	"TWINE_PASSWORD":      {},
+	"DOCKER_PASSWORD":     {},
+	"DOCKER_TOKEN":        {},
+	// DigitalOcean.
+	"DO_TOKEN":                  {},
+	"DIGITALOCEAN_ACCESS_TOKEN": {},
+	"DIGITALOCEAN_TOKEN":        {},
+	"DOCTL_ACCESS_TOKEN":        {},
+	// Hosting, edge and deploy platforms.
+	"CLOUDFLARE_API_TOKEN": {},
+	"CLOUDFLARE_API_KEY":   {},
+	"FLY_API_TOKEN":        {},
+	"VERCEL_TOKEN":         {},
+	"NETLIFY_AUTH_TOKEN":   {},
+	"HEROKU_API_KEY":       {},
+	"RENDER_API_KEY":       {},
+	"RAILWAY_TOKEN":        {},
+	// Databases and caches.
+	"SUPABASE_SERVICE_ROLE_KEY": {},
+	"SUPABASE_KEY":              {},
+	"DATABASE_URL":              {},
+	"POSTGRES_PASSWORD":         {},
+	"PGPASSWORD":                {},
+	"REDIS_PASSWORD":            {},
+	"REDIS_URL":                 {},
+	"MONGO_URI":                 {},
+	"MONGODB_URI":               {},
+	// Model providers. ANTHROPIC_API_KEY / ANTHROPIC_AUTH_TOKEN are kept only
+	// for direct-Anthropic and native-Claude children (AllowAnthropicAuth);
+	// OPENROUTER_API_KEY only when AllowOpenRouterKey is set.
+	"OPENAI_API_KEY":       {},
+	"ANTHROPIC_API_KEY":    {},
+	"ANTHROPIC_AUTH_TOKEN": {},
+	"OPENROUTER_API_KEY":   {},
+	"GEMINI_API_KEY":       {},
+	"GOOGLE_API_KEY":       {},
+	"AZURE_OPENAI_API_KEY": {},
+	"GROQ_API_KEY":         {},
+	"XAI_API_KEY":          {},
+	"DEEPSEEK_API_KEY":     {},
+	// SaaS, messaging and observability.
+	"SLACK_TOKEN":        {},
+	"SLACK_BOT_TOKEN":    {},
+	"DISCORD_TOKEN":      {},
+	"TELEGRAM_BOT_TOKEN": {},
+	"TWILIO_AUTH_TOKEN":  {},
+	"SENDGRID_API_KEY":   {},
+	"RESEND_API_KEY":     {},
+	"SENTRY_AUTH_TOKEN":  {},
+	"DATADOG_API_KEY":    {},
+	"POSTHOG_API_KEY":    {},
+	// SSH agent and credential-helper pointers.
+	"SSH_AUTH_SOCK":                  {},
+	"SSH_AGENT_PID":                  {},
+	"GIT_ASKPASS":                    {},
+	"SSH_ASKPASS":                    {},
+	"GIT_CREDENTIALS":                {},
+	"NETRC":                          {},
+	"GOOGLE_APPLICATION_CREDENTIALS": {},
+}
+
+// PupScrubEnvPrefixes are the vendor key families ScrubPupEnv strips by
+// prefix: any variable whose (uppercased) name starts with one of these is
+// treated as a host credential. The prefixes are stored uppercase and
+// matched case-insensitively.
+var PupScrubEnvPrefixes = []string{
+	"AWS_",
+	"AZURE_",
+	"GCP_",
+	"DIGITALOCEAN_",
+	"DOCTL_",
+	"BUNNY_",
+	"STRIPE_",
+	"TRELLO_",
+	"TWILIO_",
+	"SENDGRID_",
+}
+
+// pupSandboxHomeKeys are the environment variables that point a child
+// process at home-directory state. When ScrubPupEnv is given a SandboxHome
+// it replaces all of them with paths inside the sandbox, so a Pup can never
+// resolve the host's ~/.ssh, ~/.aws, ~/.config/gh, ~/.config/doctl,
+// %APPDATA% credential stores, or ~/.git-credentials.
+var pupSandboxHomeKeys = map[string]struct{}{
+	"HOME":                {},
+	"USERPROFILE":         {},
+	"APPDATA":             {},
+	"XDG_CONFIG_HOME":     {},
+	"GIT_CONFIG_GLOBAL":   {},
+	"GIT_TERMINAL_PROMPT": {},
+}
+
+// IsPupSandboxRole reports whether role gets the credential-less sandbox.
+// The empty role means a headless howl launch, which invokeWorkerCLI stamps
+// as "pup"; worker and reviewer children are sandboxed too. Any other role
+// keeps the ambient environment (minus the human-only tokens, which are
+// always stripped). Matching is case-insensitive and trimmed.
+func IsPupSandboxRole(role string) bool {
+	switch strings.ToLower(strings.TrimSpace(role)) {
+	case "", "pup", "worker", "reviewer":
+		return true
+	}
+	return false
+}
+
+// PupSandboxOptions tunes ScrubPupEnv for the transport the child CLI
+// speaks. The zero value scrubs everything and leaves the home pointers
+// untouched.
+type PupSandboxOptions struct {
+	// SandboxHome is the isolated per-run home directory the child sees as
+	// HOME / USERPROFILE / APPDATA / XDG_CONFIG_HOME / GIT_CONFIG_GLOBAL.
+	// When empty, ScrubPupEnv only scrubs credentials and never rewrites
+	// home pointers.
+	SandboxHome string
+
+	// AllowAnthropicAuth keeps ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN so
+	// a direct-Anthropic or native-Claude child can still authenticate. It
+	// is the only flag that keeps provider keys, and it never keeps a
+	// HumanOnlyEnvKeys token.
+	AllowAnthropicAuth bool
+
+	// AllowOpenRouterKey keeps OPENROUTER_API_KEY for a child that must call
+	// OpenRouter directly. The CCR wrapper reads its key from CCR's own
+	// config (absolute paths baked into the wrapper), so ordinary runs leave
+	// this false.
+	AllowOpenRouterKey bool
+}
+
+// PreparePupSandboxHome creates the isolated per-run home directory a Pup
+// child process sees: a fresh temp dir (0700, best effort on Windows) with
+// clean appdata/, xdg-config/ and .claude/ subdirs plus an empty .gitconfig,
+// so the child can never read the host's ~/.ssh, ~/.aws, ~/.config/gh,
+// ~/.config/doctl, %APPDATA% credential stores, or ~/.git-credentials. It
+// never copies host state in. The caller owns cleanup: defer os.RemoveAll
+// once the worker exits. runID only decorates the directory name (sanitized
+// to temp-name-safe characters); an empty or hostile runID still yields a
+// unique directory under os.TempDir().
+func PreparePupSandboxHome(runID string) (string, error) {
+	prefix := "wolfepack-pup-home-"
+	if token := sanitizeSandboxRunIDToken(runID); token != "" {
+		prefix += token + "-"
+	}
+	home, err := os.MkdirTemp("", prefix+"*")
+	if err != nil {
+		return "", fmt.Errorf("failed to create Pup sandbox home: %w", err)
+	}
+	fail := func(stage string, err error) error {
+		_ = os.RemoveAll(home)
+		return fmt.Errorf("failed to prepare Pup sandbox home (%s): %w", stage, err)
+	}
+	// 0700 is best effort: Windows cannot express POSIX permission bits, and
+	// the directory is per-run and removed after the worker exits either way.
+	_ = os.Chmod(home, 0o700)
+	for _, sub := range []string{"appdata", "xdg-config", ".claude"} {
+		if err := os.MkdirAll(filepath.Join(home, sub), 0o700); err != nil {
+			return "", fail(sub, err)
+		}
+	}
+	// An empty global gitconfig: the child's git sees no host user,
+	// credential helper or URL rewriting, and the GIT_TERMINAL_PROMPT=0 that
+	// ScrubPupEnv appends stops any credential prompt hanging the run.
+	if err := os.WriteFile(filepath.Join(home, ".gitconfig"), nil, 0o600); err != nil {
+		return "", fail(".gitconfig", err)
+	}
+	return home, nil
+}
+
+// sanitizeSandboxRunIDToken reduces a run ID to characters that are safe
+// inside a temp directory name: everything outside [A-Za-z0-9._-] becomes a
+// dash, and leading/trailing dashes and dots are trimmed, so a run ID like
+// "../../x" can never escape the temp root. The result is capped at 48 bytes
+// (ASCII-only, so the byte cut cannot split a rune). The token is decoration
+// only — the directory name always keeps the wolfepack-pup-home- prefix and
+// the random suffix os.MkdirTemp appends.
+func sanitizeSandboxRunIDToken(runID string) string {
+	var b strings.Builder
+	b.Grow(len(runID))
+	for _, r := range strings.TrimSpace(runID) {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_', r == '.':
+			b.WriteRune(r)
+		default:
+			b.WriteByte('-')
+		}
+	}
+	token := strings.Trim(b.String(), "-.")
+	if len(token) > 48 {
+		token = token[:48]
+	}
+	return token
+}
+
+// StripHumanOnlyEnv returns a copy of environ with every HumanOnlyEnvKeys
+// entry removed (case-insensitively). It never mutates environ. Every child
+// subprocess gets this strip before any other env shaping, so a human or LAN
+// token can never leak into a pup, worker or reviewer process — or into any
+// role added later on top.
+func StripHumanOnlyEnv(environ []string) []string {
+	out := make([]string, 0, len(environ))
+	for _, kv := range environ {
+		if i := strings.Index(kv, "="); i > 0 {
+			if _, ok := HumanOnlyEnvKeys[strings.ToUpper(kv[:i])]; ok {
+				continue
+			}
+		}
+		out = append(out, kv)
+	}
+	return out
+}
+
+// ScrubPupEnv returns a copy of environ hardened for a credential-less Pup
+// child: every PupScrubEnvExact / PupScrubEnvPrefixes credential is removed
+// (case-insensitively), the HumanOnlyEnvKeys tokens are removed whatever the
+// options say, and — when opts.SandboxHome is set — the home pointers
+// (HOME, USERPROFILE, APPDATA, XDG_CONFIG_HOME, GIT_CONFIG_GLOBAL,
+// GIT_TERMINAL_PROMPT) are replaced with paths inside the sandbox. It never
+// mutates environ.
+func ScrubPupEnv(environ []string, opts PupSandboxOptions) []string {
+	out := make([]string, 0, len(environ))
+	home := strings.TrimSpace(opts.SandboxHome)
+	for _, kv := range environ {
+		i := strings.Index(kv, "=")
+		if i <= 0 {
+			out = append(out, kv)
+			continue
+		}
+		upper := strings.ToUpper(kv[:i])
+		if _, ok := HumanOnlyEnvKeys[upper]; ok {
+			// No allow flag, role or transport ever keeps a human/LAN token.
+			continue
+		}
+		if _, ok := PupScrubEnvExact[upper]; ok {
+			if opts.AllowAnthropicAuth && (upper == "ANTHROPIC_API_KEY" || upper == "ANTHROPIC_AUTH_TOKEN") {
+				out = append(out, kv)
+			}
+			if opts.AllowOpenRouterKey && upper == "OPENROUTER_API_KEY" {
+				out = append(out, kv)
+			}
+			continue
+		}
+		if hasPupScrubEnvPrefix(upper) {
+			continue
+		}
+		if home != "" {
+			if _, ok := pupSandboxHomeKeys[upper]; ok {
+				continue
+			}
+		}
+		out = append(out, kv)
+	}
+	if home == "" {
+		return out
+	}
+	return append(out,
+		"HOME="+home,
+		"USERPROFILE="+home,
+		"APPDATA="+filepath.Join(home, "appdata"),
+		"XDG_CONFIG_HOME="+filepath.Join(home, "xdg-config"),
+		"GIT_CONFIG_GLOBAL="+filepath.Join(home, ".gitconfig"),
+		"GIT_TERMINAL_PROMPT=0",
+	)
+}
+
+// hasPupScrubEnvPrefix reports whether an already-uppercased key starts with
+// one of the PupScrubEnvPrefixes vendor families.
+func hasPupScrubEnvPrefix(upperKey string) bool {
+	for _, prefix := range PupScrubEnvPrefixes {
+		if strings.HasPrefix(upperKey, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
 func invokeWorkerCLI(paths config.Paths, opts Options, resolvedModel, promptBody string, cliArgs []string, metaPath, eventsPath string, meta *Meta, state *streamState) int {
 	// Native Antigravity (Gemini 4 Helium) runs the native `agy` CLI directly
 	// with zero CCR or OpenRouter dependency.
@@ -2013,6 +2324,30 @@ func invokeWorkerCLI(paths config.Paths, opts Options, resolvedModel, promptBody
 		}
 		filtered = append(filtered, "WOLFEDEN_ROLE="+roleVal)
 		cmd.Env = filtered
+
+		// Credential-less Pup sandbox (wp-h9q.2): the human/LAN tokens are
+		// stripped for EVERY child regardless of role, and a pup/worker/
+		// reviewer child additionally gets the credential scrub plus an
+		// isolated sandbox home, so it can never read the host's ~/.ssh,
+		// ~/.aws, gh/doctl credential stores, or ~/.git-credentials.
+		cmd.Env = StripHumanOnlyEnv(cmd.Env)
+		if IsPupSandboxRole(roleVal) {
+			sandboxHome, sbErr := PreparePupSandboxHome(meta.RunID)
+			if sbErr != nil {
+				// Fail closed: a Pup that cannot get an isolated home runs
+				// nowhere, and never with the host home as a fallback.
+				errMsg := fmt.Sprintf("failed to prepare the credential-less Pup sandbox home: %v", sbErr)
+				_ = appendStderrEvent(eventsPath, errMsg)
+				state.recordStderrLine(errMsg)
+				fmt.Fprintln(os.Stderr, errMsg)
+				return 2
+			}
+			defer os.RemoveAll(sandboxHome)
+			cmd.Env = ScrubPupEnv(cmd.Env, PupSandboxOptions{
+				SandboxHome:        sandboxHome,
+				AllowAnthropicAuth: directAnthropic || nativeClaude,
+			})
+		}
 	}
 	// The worker CLI is a console program: never let it flash a window when
 	// howl itself runs headless (no-op outside Windows).

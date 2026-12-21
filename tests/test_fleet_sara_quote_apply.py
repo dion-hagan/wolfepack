@@ -923,8 +923,11 @@ class TestFleetSaraQuoteAndApplyHttpApi(_Phase3TestBase):
     def _req(base, method, path, body=None, headers=None):
         data = json.dumps(body).encode("utf-8") if body is not None else None
         hdrs = {"Content-Type": "application/json"}
-        if headers:
+        if headers is not None:
             hdrs.update(headers)
+        else:
+            # headers=None models a Human/CEO browser request; agents pass explicit headers.
+            hdrs[_srv.HUMAN_SESSION_HEADER] = _srv.get_human_session_token()
         req = urllib.request.Request(base + path, data=data, headers=hdrs,
                                      method=method)
         try:

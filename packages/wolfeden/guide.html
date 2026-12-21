@@ -20,6 +20,40 @@
   } catch (e) { /* private mode: stay dark */ }
 })();
 </script>
+<script>
+/* Attach the per-process WolfeDen Human Session Token to same-origin /api/ requests. */
+(function () {
+  try {
+    var origFetch = window.fetch;
+    if (typeof origFetch !== "function") return;
+    function getHumanToken() {
+      var m = document.querySelector('meta[name="wolfeden-human-token"]');
+      return m ? (m.getAttribute("content") || "").trim() : "";
+    }
+    window.fetch = function (input, init) {
+      try {
+        var tok = getHumanToken();
+        if (tok) {
+          var rawUrl = (typeof input === "string") ? input : (input && typeof input.url === "string" ? input.url : "");
+          if (rawUrl) {
+            var parsed = new URL(rawUrl, window.location.origin);
+            if (parsed.origin === window.location.origin && parsed.pathname.indexOf("/api/") === 0) {
+              var nextInit = init ? Object.assign({}, init) : {};
+              var hdrs = new Headers(nextInit.headers || (input && typeof input !== "string" && input.headers ? input.headers : undefined));
+              if (!hdrs.has("X-WolfeDen-Human-Token") && !hdrs.has("Authorization")) {
+                hdrs.set("X-WolfeDen-Human-Token", tok);
+              }
+              nextInit.headers = hdrs;
+              return origFetch.call(this, input, nextInit);
+            }
+          }
+        }
+      } catch (e) { /* fall through to original fetch */ }
+      return origFetch.call(this, input, init);
+    };
+  } catch (e) { /* non-browser env */ }
+})();
+</script>
 <style>
 :root {
   color-scheme: dark;

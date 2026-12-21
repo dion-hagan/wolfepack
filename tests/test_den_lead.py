@@ -321,7 +321,11 @@ class _HermeticDenLeadMixin:
 
     def _req(self, method, path, body=None, headers=None):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
-        hdrs = dict(headers or {})
+        if headers is None:
+            # headers=None models a Human/CEO browser request; agents pass explicit headers.
+            hdrs = {_server.HUMAN_SESSION_HEADER: _server.get_human_session_token()}
+        else:
+            hdrs = dict(headers)
         raw = None
         if body is not None:
             raw = json.dumps(body).encode("utf-8")

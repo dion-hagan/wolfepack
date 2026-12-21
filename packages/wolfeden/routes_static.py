@@ -15,6 +15,10 @@ import urllib.parse
 
 _SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 
+# Headers that mark a request as agent-originated rather than a human browser.
+_AGENT_HEADER_NAMES = ("authorization", "x-wolfeden-thread-id", "x-wolfeden-role", "x-wolfeden-actor")
+_HEAD_OPEN_RE = re.compile(r"(<head\b[^>]*>)", re.IGNORECASE)
+
 _SERVICE_WORKER_JS = (
     'self.addEventListener("install", function () { self.skipWaiting(); });\n'
     'self.addEventListener("activate", function (ev) { ev.waitUntil(self.clients.claim()); });\n'
@@ -68,6 +72,86 @@ def _read_fenced_file(root_dirs, name: str) -> bytes | None:
     return None
 
 
+def _header_lookup(headers, name: str) -> str:
+    """Case-insensitive header fetch; works for plain dicts and ``HTTPMessage``."""
+    if headers is None:
+        return ""
+    name_lower = name.strip().lower()
+    try:
+        items = headers.items()
+    except (AttributeError, TypeError):
+        return ""
+    for key, value in items:
+        try:
+            if str(key).strip().lower() == name_lower:
+                return str(value or "").strip()
+        except (AttributeError, TypeError):
+            continue
+    return ""
+
+
+def _request_has_agent_headers(headers) -> bool:
+    """True when any agent-identity header is present (or the scope says non-human)."""
+    for hdr_name in _AGENT_HEADER_NAMES:
+        if _header_lookup(headers, hdr_name):
+            return True
+    scope = _header_lookup(headers, "X-WolfeDen-Scope").lower()
+    if scope and scope != "human":
+        return True
+    return False
+
+
+def _accepts_html(headers) -> bool:
+    """True only when the client's ``Accept`` header advertises ``text/html``."""
+    return "text/html" in _header_lookup(headers, "Accept").lower()
+
+
+_HUMAN_TOKEN_META_RE = re.compile(r'<meta\s+[^>]*name=["\']wolfeden-human-token["\']', re.IGNORECASE)
+
+
+def _inject_human_token_meta(raw_bytes: bytes, token: str) -> bytes:
+    """Insert the human-session-token meta tag right after the first ``<head>`` tag."""
+    text = raw_bytes.decode("utf-8", errors="replace")
+    if _HUMAN_TOKEN_META_RE.search(text):
+        return raw_bytes
+    injected = _HEAD_OPEN_RE.sub(
+        lambda m: m.group(1) + f'\n<meta name="wolfeden-human-token" content="{token}">',
+        text,
+        count=1,
+    )
+    return injected.encode("utf-8")
+
+
+def _serve_html_with_human_token(handler, raw_bytes: bytes, srv) -> None:
+    """Serve an HTML page, attaching the human session token only to real browsers.
+
+    Agents (identified by their headers, or a non-``text/html`` Accept) get the
+    bytes unchanged; DEMO_MODE never leaks a real token.
+    """
+    headers = getattr(handler, "headers", None)
+    attach_token = (
+        not getattr(srv, "DEMO_MODE", False)
+        and hasattr(srv, "get_human_session_token")
+        and hasattr(srv, "build_human_session_cookie_header")
+        and not _request_has_agent_headers(headers)
+        and _accepts_html(headers)
+    )
+    if attach_token:
+        token = srv.get_human_session_token()
+        out_bytes = _inject_human_token_meta(raw_bytes, token)
+        is_https = _header_lookup(headers, "X-Forwarded-Proto").lower() == "https"
+        cookie_hdr = srv.build_human_session_cookie_header(secure=is_https)
+        handler._send(
+            200,
+            out_bytes,
+            "text/html; charset=utf-8",
+            cache_control="no-store",
+            extra_headers={"Set-Cookie": cookie_hdr},
+        )
+        return
+    handler._send(200, raw_bytes, "text/html; charset=utf-8")
+
+
 def serve_asset(handler, raw_name: str, srv) -> None:
     """Serve an allowlisted image/SVG asset from ``ASSETS_DIR`` or ``DOCS_ASSETS_DIR``."""
     name = _safe_filename(raw_name)
@@ -116,7 +200,7 @@ def handle_static_get(handler, path: str, parts: list[str], srv) -> bool:
         except OSError:
             handler._json(500, {"error": "WolfeDen UI not found"})
             return True
-        handler._send(200, body, "text/html; charset=utf-8")
+        _serve_html_with_human_token(handler, body, srv)
         return True
 
     if path in ("/guide", "/guide.html"):
@@ -125,7 +209,7 @@ def handle_static_get(handler, path: str, parts: list[str], srv) -> bool:
         except OSError:
             handler._json(404, {"error": "WolfeDen guide not found"})
             return True
-        handler._send(200, body, "text/html; charset=utf-8")
+        _serve_html_with_human_token(handler, body, srv)
         return True
 
     if path in ("/about", "/about.html"):
@@ -134,7 +218,7 @@ def handle_static_get(handler, path: str, parts: list[str], srv) -> bool:
         except OSError:
             handler._json(404, {"error": "WolfeDen about page not found"})
             return True
-        handler._send(200, body, "text/html; charset=utf-8")
+        _serve_html_with_human_token(handler, body, srv)
         return True
 
     if parts and parts[0] == "assets":
