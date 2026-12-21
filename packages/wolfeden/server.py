@@ -2598,6 +2598,7 @@ def _set_thread_archived(thread_id, archived, alias_ids=None, cascade=True, *, c
         cfg = _read_wolfeden_config()
         archived_ids = _clean_archived_ids(cfg.get("archived_ids"))
         pinned_ids = _clean_id_list(cfg.get("pinned_ids"))
+        favorite_ids = _clean_id_list(cfg.get("favorite_ids"))
         pinned_set = set(pinned_ids)
         if archived:
             # Drop stale alias entries first so the canonical id counts once.
@@ -2605,6 +2606,7 @@ def _set_thread_archived(thread_id, archived, alias_ids=None, cascade=True, *, c
             _append_id_capped(archived_ids, tid, limit=ARCHIVED_IDS_LIMIT)
             remove_pins = {tid} | extra_keys
             pinned_ids = [x for x in pinned_ids if x not in remove_pins]
+            favorite_ids = [x for x in favorite_ids if x not in remove_pins]
             for child in descendants:
                 try:
                     cid, c_extra = _canonical_pref_keys(child.get("id"), child.get("alias_ids"))
@@ -2628,6 +2630,7 @@ def _set_thread_archived(thread_id, archived, alias_ids=None, cascade=True, *, c
                     continue
                 archived_ids = [x for x in archived_ids if x not in c_extra]
                 _append_id_capped(archived_ids, cid, limit=ARCHIVED_IDS_LIMIT)
+                favorite_ids = [x for x in favorite_ids if x not in c_keys]
                 if cid not in cascaded_ids:
                     cascaded_ids.append(cid)
             # Garbage-collect ids that no longer point at anything live before the
@@ -2640,14 +2643,26 @@ def _set_thread_archived(thread_id, archived, alias_ids=None, cascade=True, *, c
             remove_arch = {tid} | extra_keys
             archived_ids = [x for x in archived_ids if x not in remove_arch]
         prefs_ver = _next_prefs_version(cfg)
-        _write_wolfeden_config({"archived_ids": archived_ids, "pinned_ids": pinned_ids, "prefs_version": prefs_ver})
-    _SIDEBAR_SSE_HUB.publish("prefs", {"archived_ids": archived_ids, "pinned_ids": pinned_ids, "prefs_version": prefs_ver})
+        _write_wolfeden_config({
+            "archived_ids": archived_ids,
+            "pinned_ids": pinned_ids,
+            "favorite_ids": favorite_ids,
+            "prefs_version": prefs_ver,
+        })
+    _SIDEBAR_SSE_HUB.publish("prefs", {
+        "archived_ids": archived_ids,
+        "pinned_ids": pinned_ids,
+        "favorite_ids": favorite_ids,
+        "prefs_version": prefs_ver,
+    })
     return {
         "id": tid,
         "archived": archived,
         "pinned": tid in pinned_ids,
+        "favorite": tid in favorite_ids,
         "archived_ids": archived_ids,
         "pinned_ids": pinned_ids,
+        "favorite_ids": favorite_ids,
         "prefs_version": prefs_ver,
         "cascaded_ids": cascaded_ids,
         "skipped_running_ids": skipped_running_ids,
@@ -2684,6 +2699,7 @@ def _set_threads_archived(thread_ids, archived, *, sessions=None):
         cfg = _read_wolfeden_config()
         archived_ids = _clean_archived_ids(cfg.get("archived_ids"))
         pinned_ids = _clean_id_list(cfg.get("pinned_ids"))
+        favorite_ids = _clean_id_list(cfg.get("favorite_ids"))
         if archived:
             # Drop stale alias entries first so each canonical id counts once.
             archived_ids = [x for x in archived_ids if x not in alias_keys]
@@ -2691,6 +2707,7 @@ def _set_threads_archived(thread_ids, archived, *, sessions=None):
                 _append_id_capped(archived_ids, tid, limit=ARCHIVED_IDS_LIMIT)
             remove_pins = seen | alias_keys
             pinned_ids = [x for x in pinned_ids if x not in remove_pins]
+            favorite_ids = [x for x in favorite_ids if x not in remove_pins]
             # Garbage-collect stale ids before the write: the archived batch is
             # protected and an empty session scan is a no-op.
             archived_ids = _gc_archived_ids(
@@ -2699,13 +2716,24 @@ def _set_threads_archived(thread_ids, archived, *, sessions=None):
             remove_arch = seen | alias_keys
             archived_ids = [x for x in archived_ids if x not in remove_arch]
         prefs_ver = _next_prefs_version(cfg)
-        _write_wolfeden_config({"archived_ids": archived_ids, "pinned_ids": pinned_ids, "prefs_version": prefs_ver})
-    _SIDEBAR_SSE_HUB.publish("prefs", {"archived_ids": archived_ids, "pinned_ids": pinned_ids, "prefs_version": prefs_ver})
+        _write_wolfeden_config({
+            "archived_ids": archived_ids,
+            "pinned_ids": pinned_ids,
+            "favorite_ids": favorite_ids,
+            "prefs_version": prefs_ver,
+        })
+    _SIDEBAR_SSE_HUB.publish("prefs", {
+        "archived_ids": archived_ids,
+        "pinned_ids": pinned_ids,
+        "favorite_ids": favorite_ids,
+        "prefs_version": prefs_ver,
+    })
     return {
         "archived": archived,
         "updated_ids": valid_ids,
         "archived_ids": archived_ids,
         "pinned_ids": pinned_ids,
+        "favorite_ids": favorite_ids,
         "prefs_version": prefs_ver,
     }
 
@@ -2719,6 +2747,7 @@ def _set_thread_pinned(thread_id, pinned, alias_ids=None):
         cfg = _read_wolfeden_config()
         pinned_ids = _clean_id_list(cfg.get("pinned_ids"))
         archived_ids = _clean_archived_ids(cfg.get("archived_ids"))
+        favorite_ids = _clean_id_list(cfg.get("favorite_ids"))
         if pinned:
             # Drop stale alias entries first so the canonical id counts once toward the cap.
             pinned_ids = [x for x in pinned_ids if x not in extra_keys]
@@ -2730,13 +2759,55 @@ def _set_thread_pinned(thread_id, pinned, alias_ids=None):
             pinned_ids = [x for x in pinned_ids if x not in remove_pins]
         prefs_ver = _next_prefs_version(cfg)
         _write_wolfeden_config({"pinned_ids": pinned_ids, "archived_ids": archived_ids, "prefs_version": prefs_ver})
-    _SIDEBAR_SSE_HUB.publish("prefs", {"archived_ids": archived_ids, "pinned_ids": pinned_ids, "prefs_version": prefs_ver})
+    _SIDEBAR_SSE_HUB.publish("prefs", {
+        "archived_ids": archived_ids,
+        "pinned_ids": pinned_ids,
+        "favorite_ids": favorite_ids,
+        "prefs_version": prefs_ver,
+    })
     return {
         "id": tid,
         "pinned": pinned,
         "archived": tid in archived_ids,
         "archived_ids": archived_ids,
         "pinned_ids": pinned_ids,
+        "favorite_ids": favorite_ids,
+        "prefs_version": prefs_ver,
+    }
+
+
+def _set_thread_favorite(thread_id, favorite, alias_ids=None):
+    """Atomically favorite or unfavorite one thread under _WOLFEDEN_CONFIG_LOCK."""
+    tid, extra_keys = _canonical_pref_keys(thread_id, alias_ids)
+    if not isinstance(favorite, bool):
+        raise ValueError("favorite must be a boolean")
+    with _WOLFEDEN_CONFIG_LOCK:
+        cfg = _read_wolfeden_config()
+        favorite_ids = _clean_id_list(cfg.get("favorite_ids"))
+        pinned_ids = _clean_id_list(cfg.get("pinned_ids"))
+        archived_ids = _clean_archived_ids(cfg.get("archived_ids"))
+        if favorite:
+            favorite_ids = [x for x in favorite_ids if x not in extra_keys]
+            _append_id_capped(favorite_ids, tid)
+        else:
+            remove_favs = {tid} | extra_keys
+            favorite_ids = [x for x in favorite_ids if x not in remove_favs]
+        prefs_ver = _next_prefs_version(cfg)
+        _write_wolfeden_config({"favorite_ids": favorite_ids, "prefs_version": prefs_ver})
+    _SIDEBAR_SSE_HUB.publish("prefs", {
+        "archived_ids": archived_ids,
+        "pinned_ids": pinned_ids,
+        "favorite_ids": favorite_ids,
+        "prefs_version": prefs_ver,
+    })
+    return {
+        "id": tid,
+        "favorite": favorite,
+        "archived": tid in archived_ids,
+        "pinned": tid in pinned_ids,
+        "archived_ids": archived_ids,
+        "pinned_ids": pinned_ids,
+        "favorite_ids": favorite_ids,
         "prefs_version": prefs_ver,
     }
 
@@ -5976,6 +6047,7 @@ def _get_ui_config():
         "server_restart_mode": _restart_drain.normalize_restart_mode(cfg.get("server_restart_mode")),
         **_pulse.normalize_pulse_config(cfg),
         "pinned_ids": _clean_id_list(cfg.get("pinned_ids")),
+        "favorite_ids": _clean_id_list(cfg.get("favorite_ids")),
         "archived_ids": _clean_archived_ids(cfg.get("archived_ids")),
         "prefs_version": _read_prefs_version(cfg),
         "custom_titles": _clean_custom_titles(cfg.get("custom_titles")),
@@ -21589,11 +21661,16 @@ def _execute_handoff(source, key, payload, *, sessions=None):
                 cfg_updates["status_previews"] = status_previews
                 moved_preview = dict(src_preview)
             pinned_ids = _clean_id_list(cur_cfg.get("pinned_ids"))
+            favorite_ids = _clean_id_list(cur_cfg.get("favorite_ids"))
             archived_ids = _clean_archived_ids(cur_cfg.get("archived_ids"))
             prefs_changed = False
             if src_id in pinned_ids and canonical_new not in pinned_ids:
                 _append_id_capped(pinned_ids, canonical_new)
                 cfg_updates["pinned_ids"] = pinned_ids
+                prefs_changed = True
+            if src_id in favorite_ids and canonical_new not in favorite_ids:
+                _append_id_capped(favorite_ids, canonical_new)
+                cfg_updates["favorite_ids"] = favorite_ids
                 prefs_changed = True
             if archive_old:
                 if src_id not in archived_ids:
@@ -21609,6 +21686,10 @@ def _execute_handoff(source, key, payload, *, sessions=None):
                     pinned_ids = [x for x in pinned_ids if x != src_id]
                     cfg_updates["pinned_ids"] = pinned_ids
                     prefs_changed = True
+                if src_id in favorite_ids:
+                    favorite_ids = [x for x in favorite_ids if x != src_id]
+                    cfg_updates["favorite_ids"] = favorite_ids
+                    prefs_changed = True
             if prefs_changed:
                 prefs_ver = _next_prefs_version(cur_cfg)
                 cfg_updates["prefs_version"] = prefs_ver
@@ -21618,6 +21699,7 @@ def _execute_handoff(source, key, payload, *, sessions=None):
                     prefs_snapshot = {
                         "archived_ids": archived_ids,
                         "pinned_ids": pinned_ids,
+                        "favorite_ids": favorite_ids,
                         "prefs_version": prefs_ver,
                     }
     except OSError:
@@ -22729,6 +22811,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     "server_restart_mode": DEFAULT_SERVER_RESTART_MODE,
                     **_pulse.normalize_pulse_config({}),
                     "pinned_ids": ["claude:demo-wolfe-main"],
+                    "favorite_ids": ["claude:demo-wolfe-main"],
                     "archived_ids": [],
                     "prefs_version": 0,
                     "custom_titles": {},
@@ -27126,6 +27209,9 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "pin":
             self._post_session_pin(parts[2], payload)
             return
+        if len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "favorite":
+            self._post_session_favorite(parts[2], payload)
+            return
         if len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "preview":
             self._post_session_preview(parts[2], payload)
             return
@@ -28286,6 +28372,53 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             return
         self._json(200, {"ok": True, **res})
 
+    def _post_session_favorite(self, encoded, payload):
+        if DEMO_MODE:
+            self._json(403, {"error": "Thread favorite state cannot be modified in demo mode"})
+            return
+        caller = self._require_valid_caller()
+        if caller is None:
+            return
+        tid = _validate_thread_id(urllib.parse.unquote(encoded))
+        if not tid:
+            self._json(400, {"error": "invalid session id"})
+            return
+        favorite = payload.get("favorite")
+        if not isinstance(favorite, bool):
+            self._json(400, {"error": "favorite must be a boolean"})
+            return
+        alias_ids = payload.get("alias_ids")
+        if alias_ids is not None and (not isinstance(alias_ids, list) or not all(isinstance(x, str) for x in alias_ids)):
+            self._json(400, {"error": "alias_ids must be a list of strings"})
+            return
+        if caller["kind"] == "agent":
+            allowed_f, st_f, body_f = _session_ops.check_session_access(
+                caller, {"id": tid}, action="mutate", srv=sys.modules[__name__]
+            )
+            if not allowed_f:
+                self._json(st_f, body_f)
+                return
+            for raw_aid in alias_ids or ():
+                aid = _validate_thread_id(raw_aid)
+                if not aid:
+                    self._json(400, {"error": "invalid alias_id"})
+                    return
+                allowed_fa, st_fa, body_fa = _session_ops.check_session_access(
+                    caller, {"id": aid}, action="mutate", srv=sys.modules[__name__]
+                )
+                if not allowed_fa:
+                    self._json(st_fa, body_fa)
+                    return
+        try:
+            res = _set_thread_favorite(tid, favorite, alias_ids=alias_ids)
+        except ValueError as exc:
+            self._json(400, {"error": str(exc)})
+            return
+        except OSError as exc:
+            self._json(500, {"error": "could not update favorite state: %s" % exc})
+            return
+        self._json(200, {"ok": True, **res})
+
     def _post_session_parent(self, encoded, payload):
         if DEMO_MODE:
             self._json(403, {"error": "Thread parent cannot be modified in demo mode"})
@@ -28555,17 +28688,18 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             updates["default_cwd"] = str(pathlib.Path(dc.strip()).expanduser())
         def _stale_prefs_response(cur_cfg, cur_ver):
             self._json(409, {
-                "error": "stale or missing expected_prefs_version; use /api/sessions/<id>/archive or /api/sessions/<id>/pin",
+                "error": "stale or missing expected_prefs_version; use /api/sessions/<id>/archive, /api/sessions/<id>/pin, or /api/sessions/<id>/favorite",
                 "archived_ids": _clean_archived_ids(cur_cfg.get("archived_ids")),
                 "pinned_ids": _clean_id_list(cur_cfg.get("pinned_ids")),
+                "favorite_ids": _clean_id_list(cur_cfg.get("favorite_ids")),
                 "prefs_version": cur_ver,
             })
 
         expected_ver = payload.get("expected_prefs_version")
-        has_pref_lists = "pinned_ids" in payload or "archived_ids" in payload
+        has_pref_lists = "pinned_ids" in payload or "archived_ids" in payload or "favorite_ids" in payload
         if has_pref_lists:
             # A stale tab may post a whole pref list it read long ago, silently clobbering
-            # newer archives/pins. Reject that before any side-effect (warm pool shutdown,
+            # newer archives/pins/favorites. Reject that before any side-effect (warm pool shutdown,
             # config write, SSE) unless the caller proves it saw the current version.
             cur_cfg = _read_wolfeden_config()
             cur_ver = _read_prefs_version(cur_cfg)
@@ -28577,6 +28711,11 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self._json(400, {"error": "pinned_ids must be a list of strings"})
                 return
             updates["pinned_ids"] = _clean_id_list(payload["pinned_ids"])
+        if "favorite_ids" in payload:
+            if not isinstance(payload["favorite_ids"], list) or not all(isinstance(x, str) for x in payload["favorite_ids"]):
+                self._json(400, {"error": "favorite_ids must be a list of strings"})
+                return
+            updates["favorite_ids"] = _clean_id_list(payload["favorite_ids"])
         if "archived_ids" in payload:
             if not isinstance(payload["archived_ids"], list) or not all(isinstance(x, str) for x in payload["archived_ids"]):
                 self._json(400, {"error": "archived_ids must be a list of strings"})
@@ -28816,7 +28955,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         prefs_broadcast = None
         if updates:
             try:
-                if "pinned_ids" in updates or "archived_ids" in updates:
+                if "pinned_ids" in updates or "archived_ids" in updates or "favorite_ids" in updates:
                     stale_cfg = None
                     with _WOLFEDEN_CONFIG_LOCK:
                         cur_cfg = _read_wolfeden_config()
@@ -28834,6 +28973,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     prefs_broadcast = {
                         "archived_ids": _clean_archived_ids(saved.get("archived_ids")),
                         "pinned_ids": _clean_id_list(saved.get("pinned_ids")),
+                        "favorite_ids": _clean_id_list(saved.get("favorite_ids")),
                         "prefs_version": _read_prefs_version(saved),
                     }
                 else:
