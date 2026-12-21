@@ -86,10 +86,27 @@ class TestBasaltTelemetryHelpers(unittest.TestCase):
             ("<synthetic>", {"requested_model": "local-basalt"}, None),
             ("", {"requested_model": "local-basalt"}, None),
             (None, {"requested_model": "local-basalt"}, None),
+            # Leaked :8085 endpoint vetoed for known non-Basalt platforms (SF-2)
+            ("deepseek-v3.2", {"requested_model": "qwen4", "endpoint": "http://127.0.0.1:8085/v1"}, "deepseek-v3.2"),
+            ("qwen4-35b-a3b", {"requested_model": "local-vllm", "endpoint": "http://127.0.0.1:8085/v1"}, "qwen4-35b-a3b"),
         ]
         for raw, kw, want in cases:
             with self.subTest(raw=raw, kw=kw):
                 self.assertEqual(_server._normalize_basalt_model(raw, **kw), want)
+
+    def test_normalize_basalt_pair_does_not_synthesize_route_on_cloud_mismatch(self):
+        # SF-3: when resolved_model is empty and actual_model is a genuine cloud mismatch,
+        # never fabricate basalt/qwen4-35b-a3b as resolved_model.
+        res, act = _server._normalize_basalt_pair(
+            "local-basalt", None, "claude-sonnet-4-5"
+        )
+        self.assertIsNone(res)
+        self.assertEqual(act, "claude-sonnet-4-5")
+
+        # When actual_model is missing or basalt-prefixed, Basalt default synthesis still applies.
+        res2, act2 = _server._normalize_basalt_pair("local-basalt", None, None)
+        self.assertEqual(res2, "basalt/qwen4-35b-a3b")
+        self.assertIsNone(act2)
 
 
 class TestHarnessEnrichmentBasaltNormalization(unittest.TestCase):
@@ -264,23 +281,27 @@ class TestHarnessEnrichmentBasaltNormalization(unittest.TestCase):
         self.assertEqual(en_bad["actual_model"], "claude-opus-4-6")
         self.assertIs(en_bad["model_mismatch"], True)
 
-    def test_load_session_meta_light_normalizes_basalt(self):
+    def test_load_session_meta_light_normalizes_basalt_and_context_window(self):
         run_id = "light-basalt"
         _, ep = self._write_run(
             run_id,
             {
                 "run_id": run_id,
-                "model": "local-basalt",
+                "model": "qwen4-35b-a3b",
+                "api_base_url": "http://127.0.0.1:8085/v1",
                 "actual_model": "qwen4-35b-a3b",
                 "status": "done",
+                "usage": {"usage": {"input_tokens": 10000, "output_tokens": 1000}},
             },
             [],
         )
         mp = self.runs_dir / f"{run_id}.meta.json"
         with mock.patch.object(_server, "_find_harness_files", return_value=(mp, ep)):
-            out = _server._load_session_meta_light("harness", run_id)
+            out = _server._load_session_meta_light("harness", run_id, need_context_pct=True)
         self.assertEqual(out["actual_model"], "basalt/qwen4-35b-a3b")
         self.assertEqual(out["resolved_model"], "basalt/qwen4-35b-a3b")
+        # SF-4: context stats must use the normalized Basalt 262,144 window, not vLLM 65,536.
+        self.assertEqual(out["stats"].get("context_window_tokens"), 262144)
 
 
 class TestUsageAndPackAnalyticsBasaltSeparation(unittest.TestCase):

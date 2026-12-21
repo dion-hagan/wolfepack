@@ -129,6 +129,22 @@ func TestNormalizeBasaltModelID(t *testing.T) {
 			resolvedModel:  "basalt/qwen4-35b-a3b",
 			want:           "",
 		},
+		{
+			name:               "leaked basalt endpoint vetoed for known OpenRouter platform",
+			raw:                "deepseek-v3.2",
+			requestedModel:     "qwen4",
+			resolvedModel:      "OpenRouter/qwen/qwen4-35b-a3b",
+			providerOrEndpoint: "http://127.0.0.1:8085/v1",
+			want:               "deepseek-v3.2",
+		},
+		{
+			name:               "leaked basalt endpoint vetoed for local-vllm platform",
+			raw:                "qwen4-35b-a3b",
+			requestedModel:     "local-vllm",
+			resolvedModel:      "vLLM/qwen4-35b-a3b",
+			providerOrEndpoint: "http://127.0.0.1:8085/v1",
+			want:               "qwen4-35b-a3b",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

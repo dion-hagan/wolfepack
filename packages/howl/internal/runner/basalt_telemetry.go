@@ -53,7 +53,8 @@ func BasaltEndpointFromEnv() string {
 }
 
 // IsBasaltExecution reports whether a run targets local Basalt based on its
-// requested model alias, resolved route, or provider/endpoint hint.
+// requested model alias, resolved route, or provider/endpoint hint. A leaked
+// Basalt endpoint URL never overrides a known non-Basalt platform.
 func IsBasaltExecution(model, resolvedModel, providerOrEndpoint string) bool {
 	if ModelPlatform(model) == "local-basalt" || ModelPlatform(resolvedModel) == "local-basalt" {
 		return true
@@ -62,7 +63,16 @@ func IsBasaltExecution(model, resolvedModel, providerOrEndpoint string) bool {
 	if p == "basalt" || p == "local-basalt" || p == "local basalt" {
 		return true
 	}
-	return IsBasaltEndpointURL(providerOrEndpoint)
+	if IsBasaltEndpointURL(providerOrEndpoint) {
+		for _, m := range []string{model, resolvedModel} {
+			switch ModelPlatform(m) {
+			case "claude", "antigravity", "codex", "local-vllm", "openrouter":
+				return false
+			}
+		}
+		return true
+	}
+	return false
 }
 
 // isNonBasaltCloudModel reports whether a backend-reported model id is clearly

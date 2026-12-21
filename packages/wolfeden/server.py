@@ -7171,6 +7171,28 @@ def _normalize_model_slug(raw):
 
 
 _NON_BASALT_CLOUD_MODEL_PREFIXES = ("claude-", "gemini-", "gpt-", "o1-", "o3-", "o4-")
+_NON_BASALT_KNOWN_PLATFORM_PREFIXES = (
+    "openrouter/",
+    "vllm/",
+    "anthropic/",
+    "claude-",
+    "gpt-",
+    "codex-",
+    "antigravity-",
+    "gemini-",
+)
+_NON_BASALT_KNOWN_ALIASES = frozenset({
+    "local-vllm",
+    "qwen4",
+    "deepseek",
+    "glm",
+    "glm-pro",
+    "helium",
+    "opus",
+    "sonnet",
+    "haiku",
+    "fable",
+})
 
 
 def _is_basalt_endpoint_url(raw):
@@ -7211,7 +7233,13 @@ def _is_basalt_telemetry_context(requested_model=None, resolved_model=None, prov
     prov = str(provider or "").strip().lower()
     if prov in ("basalt", "local-basalt", "local basalt"):
         return True
-    return _is_basalt_endpoint_url(endpoint)
+    if _is_basalt_endpoint_url(endpoint):
+        for cand in (requested_model, resolved_model):
+            low = str(cand or "").strip().lower()
+            if low in _NON_BASALT_KNOWN_ALIASES or low.startswith(_NON_BASALT_KNOWN_PLATFORM_PREFIXES):
+                return False
+        return True
+    return False
 
 
 def _normalize_basalt_model(
@@ -7286,8 +7314,11 @@ def _normalize_basalt_pair(
     ):
         if norm_actual and str(norm_actual).lower().startswith("basalt/"):
             norm_resolved = norm_actual
-        else:
+        elif not norm_actual:
             norm_resolved = "basalt/qwen4-35b-a3b"
+        else:
+            # Preserve genuine non-Basalt actual_model mismatches without synthesizing a Basalt route.
+            norm_resolved = resolved_model
     else:
         norm_resolved = resolved_model
     return norm_resolved, norm_actual
@@ -11941,7 +11972,7 @@ def _compute_usage_report(window="7d", harness_sessions=None, *, provider_quotas
             tot_cr += cr
             tot_cw += cw
             tot_out += out
-            if _is_direct_anthropic_ccr_row(provider, model, is_local) and cost > 0:
+            if _is_direct_anthropic_ccr_row(provider, eff_model, is_local) and cost > 0:
                 direct_api_usd += cost
                 direct_api_events += int(req_count or 1)
 
@@ -11972,17 +12003,17 @@ def _compute_usage_report(window="7d", harness_sessions=None, *, provider_quotas
             elif d_cost is not None and float(d_cost) > 0:
                 row_cost = float(d_cost)
             else:
-                row_cost = _compute_usage_stats(model, model, {
+                row_cost = _compute_usage_stats(eff_d_model, eff_d_model, {
                     "input_tokens": d_inp,
                     "cache_read_input_tokens": d_cr,
                     "cache_creation_input_tokens": d_cw,
                     "output_tokens": d_out,
                 })["est_cost_usd"]
             slot = daily_map[day]
-            if _is_subscription_ccr_row(provider, model, is_local):
+            if _is_subscription_ccr_row(provider, eff_d_model, is_local):
                 if _model_family(model_label) == "claude":
                     slot["claude_sub_equiv_usd"] += row_cost
-            elif _is_direct_anthropic_ccr_row(provider, model, is_local) and row_cost > 0:
+            elif _is_direct_anthropic_ccr_row(provider, eff_d_model, is_local) and row_cost > 0:
                 slot["direct_api_usd"] += row_cost
                 slot["overage_events"] += int(req_count or 1)
             else:
@@ -12190,7 +12221,7 @@ def _compute_usage_report(window="7d", harness_sessions=None, *, provider_quotas
             if b_src_f != "plan":
                 continue
             mlabel_f = _short_model_label(s_f.get("model"), s_f.get("resolved_model"))
-            if (b_src_f, mlabel_f.lower(), "") in matched_harness_keys:
+            if (b_src_f, mlabel_f.lower(), _local_engine_bucket_key(b_src_f)) in matched_harness_keys:
                 continue
             _sid_f = str(s_f.get("session_id") or s_f.get("id") or "").strip()
             if b_lbl_f == "Claude Plan" and _sid_f and _sid_f in claude_transcript_sids:
@@ -17636,6 +17667,13 @@ def _load_session_meta_light(source, key, *, need_context_pct=False):
                     break
     except Exception:
         custom_title = ""
+    light_resolved, light_actual = _normalize_basalt_pair(
+        raw.get("model"),
+        raw.get("resolved_model"),
+        raw.get("actual_model"),
+        provider=raw.get("provider_id") or raw.get("provider"),
+        endpoint=raw.get("api_base_url") or raw.get("endpoint") or raw.get("provider_url"),
+    )
     stats = {}
     if need_context_pct and not has_pending_compaction:
         ctx_used = _harness_context_tokens(events_path)
@@ -17651,14 +17689,7 @@ def _load_session_meta_light(source, key, *, need_context_pct=False):
                 )
         if ctx_used is None:
             ctx_used = 0
-        _attach_context_stats(stats, raw.get("model"), raw.get("resolved_model"), ctx_used)
-    light_resolved, light_actual = _normalize_basalt_pair(
-        raw.get("model"),
-        raw.get("resolved_model"),
-        raw.get("actual_model"),
-        provider=raw.get("provider_id") or raw.get("provider"),
-        endpoint=raw.get("api_base_url") or raw.get("endpoint") or raw.get("provider_url"),
-    )
+        _attach_context_stats(stats, raw.get("model"), light_resolved, ctx_used)
     out = dict(raw)
     out.update({
         "id": canonical_id,
