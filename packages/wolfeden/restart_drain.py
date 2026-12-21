@@ -310,13 +310,22 @@ def collect_active_runs_snapshot(
     srv: Any,
     *,
     exclude_thread_ids: set[str] | None = None,
+    use_cache: bool = False,
+    sessions: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Collect active sessions + oneshot bg tasks with project metadata."""
     excluded = {str(x).strip() for x in (exclude_thread_ids or ()) if str(x or "").strip()}
-    try:
-        sessions = srv._list_sessions(use_cache=False)
-    except Exception:
-        sessions = []
+    if sessions is None:
+        try:
+            if use_cache:
+                sessions = srv._list_sessions()
+            else:
+                try:
+                    sessions = srv._list_sessions(use_cache=False)
+                except TypeError:
+                    sessions = srv._list_sessions()
+        except Exception:
+            sessions = []
     sessions = sessions if isinstance(sessions, list) else []
 
     projects_by_id, thread_projects = _projects_index_by_id(srv)
@@ -333,12 +342,16 @@ def collect_active_runs_snapshot(
         aliases = [str(a).strip() for a in (s.get("alias_ids") or ()) if a]
         if sid in excluded or any(a in excluded for a in aliases):
             continue
-        try:
-            busy = srv._is_session_busy(sid, s)
-        except Exception:
-            busy = False
-        if str(s.get("status") or "").strip().lower() != "running" and not busy:
-            continue
+        if str(s.get("status") or "").strip().lower() != "running":
+            try:
+                try:
+                    busy = srv._is_session_busy(sid, s, fast_only=use_cache)
+                except TypeError:
+                    busy = srv._is_session_busy(sid, s)
+            except Exception:
+                busy = False
+            if not busy:
+                continue
         seen_ids.add(sid)
         try:
             pid = str(srv._resolve_session_project_id(s, thread_projects=thread_projects) or "").strip()

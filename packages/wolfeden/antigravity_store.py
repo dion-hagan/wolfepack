@@ -949,15 +949,14 @@ def _build_session_dict(summary, stat, parent_conv_id=None, role_hint="", now_ts
     }
 
 
-def _scan_brain_summaries(roots):
+def _scan_brain_summaries(roots, limit=None):
     """Scan `<root>/*/.system_generated/logs/transcript.jsonl` across root(s) into (parsed_list, parent_map)."""
     if isinstance(roots, (list, tuple, set)):
         root_list = [pathlib.Path(r) for r in roots if r is not None]
     else:
         root_list = [pathlib.Path(roots)]
 
-    parsed_by_id = {}  # conv_id -> (summary, stat)
-    parent_map = {}    # child_conv_id -> (parent_conv_id, child_role_hint)
+    candidates_by_id = {}  # conv_id -> (st_mtime_ns, conv_id, transcript_path)
 
     for root in root_list:
         if not root.is_dir():
@@ -978,12 +977,35 @@ def _scan_brain_summaries(roots):
                     continue
                 if not transcript.is_file():
                     continue
-                summary, stat = _load_cached_summary(transcript, conv_id)
+                stat = transcript.stat()
             except OSError:
                 continue
-            existing = parsed_by_id.get(conv_id)
-            if existing is None or stat.st_mtime_ns > existing[1].st_mtime_ns:
-                parsed_by_id[conv_id] = (summary, stat)
+            existing = candidates_by_id.get(conv_id)
+            if existing is None or stat.st_mtime_ns > existing[0]:
+                candidates_by_id[conv_id] = (stat.st_mtime_ns, conv_id, transcript)
+
+    candidates = list(candidates_by_id.values())
+    if limit is not None:
+        try:
+            cap = max(0, int(limit))
+        except (TypeError, ValueError):
+            cap = 80
+        if cap == 0:
+            return [], {}
+        candidates.sort(key=lambda item: item[0], reverse=True)
+        candidates = candidates[:max(cap * 2, cap + 40)]
+
+    parsed_by_id = {}  # conv_id -> (summary, stat)
+    parent_map = {}    # child_conv_id -> (parent_conv_id, child_role_hint)
+
+    for _mtime_ns, conv_id, transcript in candidates:
+        try:
+            summary, stat = _load_cached_summary(transcript, conv_id)
+        except OSError:
+            continue
+        existing = parsed_by_id.get(conv_id)
+        if existing is None or stat.st_mtime_ns > existing[1].st_mtime_ns:
+            parsed_by_id[conv_id] = (summary, stat)
 
     parsed = list(parsed_by_id.values())
 
@@ -1030,7 +1052,7 @@ def list_antigravity_sessions(brain_dir=None, limit=80, include_council_internal
     if not roots:
         return []
 
-    parsed, parent_map = _scan_brain_summaries(roots)
+    parsed, parent_map = _scan_brain_summaries(roots, limit=limit)
     council_conv_ids = set()
     if not include_council_internal:
         for summary, _stat in parsed:

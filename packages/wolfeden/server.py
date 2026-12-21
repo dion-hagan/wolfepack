@@ -386,7 +386,7 @@ def _record_launch_event(now_epoch=None):
     with _RECENT_LAUNCH_LOCK:
         _RECENT_LAUNCH_TS[:] = [ts for ts in _RECENT_LAUNCH_TS if ts >= cutoff]
         _RECENT_LAUNCH_TS.append(now)
-    _invalidate_sessions_cache()
+    _invalidate_sessions_cache(keep_stale=True)
 _RATE_LIMIT_RE = re.compile(
     r"(?:usage\s+limit|rate\s+limit\s+reached|hit\s+your\s+(?:daily|weekly|5-hour|usage)?\s*limit|weekly\s+limit\s+reached|5-hour\s+limit)",
     re.I,
@@ -1285,12 +1285,16 @@ def _strip_nul_bytes(text):
 _SPEND_GUARD_LOCK = threading.Lock()
 _SPEND_GUARD_COMPUTE_LOCK = threading.Lock()
 _SPEND_GUARD_CACHE = {"ts": 0.0, "data": None, "profile_sig": None}
+_SPEND_GUARD_STALE_MAX_AGE_SECONDS = 300.0
+_SPEND_GUARD_WAIT_SECONDS = 0.08
+_SPEND_GUARD_REFRESH_INFLIGHT = False
 WOLFEDEN_CLAUDE_QUOTA_PATH = pathlib.Path.home() / ".claude" / "wolfeden-claude-quota.json"
 CLAUDE_DESKTOP_USAGE_MAX_AGE_SECONDS = 6 * 3600
 CLAUDE_STATUSLINE_QUOTA_MAX_AGE_SECONDS = 24 * 3600
 CLAUDE_OAUTH_POLL_SECONDS = 300.0
 _CLAUDE_QUOTA_LOCK = threading.Lock()
 _CLAUDE_QUOTA_CACHE = {"ts": 0.0, "data": None, "oauth_attempt_ts": 0.0}
+_CLAUDE_QUOTA_REFRESH_INFLIGHT = False
 # Realtime Antigravity (Gemini) quota via `agy usage --json`, with a persisted snapshot fallback.
 WOLFEDEN_ANTIGRAVITY_QUOTA_PATH = pathlib.Path.home() / ".claude" / "wolfeden-antigravity-quota.json"
 ANTIGRAVITY_QUOTA_CACHE_TTL_SECONDS = 60.0
@@ -1300,6 +1304,7 @@ ANTIGRAVITY_QUOTA_SNAPSHOT_MAX_AGE_SECONDS = 24 * 3600
 _AGY_USAGE_SUBPROCESS_ENABLED = True
 _ANTIGRAVITY_QUOTA_LOCK = threading.Lock()
 _ANTIGRAVITY_QUOTA_CACHE = {"ts": 0.0, "data": None, "attempt_ts": 0.0, "backoff_until": 0.0}
+_ANTIGRAVITY_QUOTA_REFRESH_INFLIGHT = False
 # Realtime Codex (GPT) quota via the ChatGPT OAuth usage API, with a local
 # rollout-JSONL rate_limits snapshot and a persisted snapshot as fallbacks.
 WOLFEDEN_CODEX_QUOTA_PATH = pathlib.Path.home() / ".claude" / "wolfeden-codex-quota.json"
@@ -1313,6 +1318,7 @@ CODEX_SESSION_SNAPSHOT_MAX_AGE_SECONDS = 6 * 3600
 CODEX_USAGE_API_URL = "https://chatgpt.com/backend-api/wham/usage"
 _CODEX_QUOTA_LOCK = threading.Lock()
 _CODEX_QUOTA_CACHE = {"ts": 0.0, "data": None, "oauth_attempt_ts": 0.0, "backoff_until": 0.0}
+_CODEX_QUOTA_REFRESH_INFLIGHT = False
 
 # Strict id pattern for run ids and Claude session ids (no separators, no traversal).
 _ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
@@ -1603,7 +1609,7 @@ def _write_wolfeden_config(updates):
             except OSError:
                 pass
             raise
-        _invalidate_sessions_cache()
+        _invalidate_sessions_cache(keep_stale=True)
         return data
 
 
@@ -3132,6 +3138,9 @@ _BASALT_PROBE_TIMEOUT_S = 0.25
 # times per cycle; a few seconds of dedup keeps each scan to once per round.
 _FLEET_ADAPTER_CACHE_LOCK = threading.Lock()
 _FLEET_ADAPTER_CACHE_TTL_S = 5.0
+_FLEET_BEADS_CACHE_TTL_S = 20.0
+_FLEET_BEADS_STALE_MAX_S = 120.0
+_FLEET_BEADS_INFLIGHT = set()
 _FLEET_BEADS_CACHE = {}  # norm_cwd -> (ts, beads_or_none)
 _FLEET_SESSIONS_CACHE = {"ts": 0.0, "env_key": None, "data": None}
 
@@ -3141,6 +3150,13 @@ def _invalidate_basalt_online_cache():
         _BASALT_ONLINE_CACHE["ts"] = 0.0
         _BASALT_ONLINE_CACHE["url"] = None
         _BASALT_ONLINE_CACHE["online"] = None
+
+
+def _invalidate_fleet_sessions_cache():
+    with _FLEET_ADAPTER_CACHE_LOCK:
+        _FLEET_SESSIONS_CACHE["ts"] = 0.0
+        _FLEET_SESSIONS_CACHE["env_key"] = None
+        _FLEET_SESSIONS_CACHE["data"] = None
 
 
 def _invalidate_fleet_caches():
@@ -3162,33 +3178,59 @@ def _invalidate_beads_cache(project_cwd=None):
             _FLEET_BEADS_CACHE.pop(norm, None)
 
 
+def _fetch_beads_for_fleet_sync(project_cwd):
+    try:
+        if not (pathlib.Path(str(project_cwd)) / ".beads").exists():
+            return None
+        client = _beads_store.BeadsClient(allowed_roots=[str(project_cwd)], timeout=2.0)
+        res = client.list_beads(project_cwd)
+        if isinstance(res, dict) and res.get("ok"):
+            return res.get("beads")
+        return None
+    except Exception:
+        return None
+
+
 def _list_beads_for_fleet(project_cwd):
     """Fleet adapter: open beads for one project cwd, or None when unavailable.
 
     Read-only and non-blocking: projects without a ``.beads`` directory never
     spawn a ``bd`` subprocess, and the call carries a short timeout. Results are
-    cached per cwd for a few seconds so one planning round scans each project once.
+    cached per cwd with stale-while-revalidate refresh so planning polls do not
+    stall behind serial ``bd list`` subprocesses.
     """
     if not project_cwd:
         return None
     norm_cwd = os.path.normcase(os.path.abspath(str(project_cwd)))
+    trigger_refresh = False
+    stale_val = None
     with _FLEET_ADAPTER_CACHE_LOCK:
         cached = _FLEET_BEADS_CACHE.get(norm_cwd)
-        if cached is not None and (time.monotonic() - cached[0]) < _FLEET_ADAPTER_CACHE_TTL_S:
-            val = cached[1]
-            return list(val) if isinstance(val, list) else None
-    try:
-        if not (pathlib.Path(str(project_cwd)) / ".beads").exists():
-            result = None
-        else:
-            client = _beads_store.BeadsClient(allowed_roots=[str(project_cwd)], timeout=2.0)
-            res = client.list_beads(project_cwd)
-            if isinstance(res, dict) and res.get("ok"):
-                result = res.get("beads")
-            else:
-                result = None
-    except Exception:
-        result = None
+        if cached is not None:
+            age = time.monotonic() - cached[0]
+            if age < _FLEET_BEADS_CACHE_TTL_S:
+                val = cached[1]
+                return list(val) if isinstance(val, list) else None
+            if age < _FLEET_BEADS_STALE_MAX_S:
+                stale_val = cached[1]
+                if norm_cwd not in _FLEET_BEADS_INFLIGHT:
+                    _FLEET_BEADS_INFLIGHT.add(norm_cwd)
+                    trigger_refresh = True
+                else:
+                    return list(stale_val) if isinstance(stale_val, list) else None
+    if trigger_refresh:
+        def _refresh_beads():
+            try:
+                res = _fetch_beads_for_fleet_sync(project_cwd)
+                with _FLEET_ADAPTER_CACHE_LOCK:
+                    _FLEET_BEADS_CACHE[norm_cwd] = (time.monotonic(), res)
+            finally:
+                with _FLEET_ADAPTER_CACHE_LOCK:
+                    _FLEET_BEADS_INFLIGHT.discard(norm_cwd)
+
+        threading.Thread(target=_refresh_beads, name="wolfeden-fleet-beads", daemon=True).start()
+        return list(stale_val) if isinstance(stale_val, list) else None
+    result = _fetch_beads_for_fleet_sync(project_cwd)
     with _FLEET_ADAPTER_CACHE_LOCK:
         _FLEET_BEADS_CACHE[norm_cwd] = (time.monotonic(), result)
     return list(result) if isinstance(result, list) else None
@@ -3242,21 +3284,27 @@ def _list_sessions_for_fleet():
     only read or written while the server sessions TTL cache is warm, which keeps
     mocked ``_list_sessions`` lambdas authoritative during tests.
     """
-    if _SESSIONS_CACHE["data"] is None:
+    with _SESSIONS_CACHE_LOCK:
+        sessions_warm = _SESSIONS_CACHE["data"] is not None
+    if not sessions_warm:
         return _list_sessions()
     env_key = (_sessions_env_key(), id(_list_sessions))
+    cached_fleet_ref = None
     with _FLEET_ADAPTER_CACHE_LOCK:
         if (
             _FLEET_SESSIONS_CACHE["data"] is not None
             and _FLEET_SESSIONS_CACHE["env_key"] == env_key
             and (time.monotonic() - _FLEET_SESSIONS_CACHE["ts"]) < _FLEET_ADAPTER_CACHE_TTL_S
         ):
-            return copy.deepcopy(_FLEET_SESSIONS_CACHE["data"])
+            cached_fleet_ref = _FLEET_SESSIONS_CACHE["data"]
+    if cached_fleet_ref is not None:
+        return _clone_session_list(cached_fleet_ref)
     data = _list_sessions()
+    snap = _clone_session_list(data)
     with _FLEET_ADAPTER_CACHE_LOCK:
         _FLEET_SESSIONS_CACHE["ts"] = time.monotonic()
         _FLEET_SESSIONS_CACHE["env_key"] = env_key
-        _FLEET_SESSIONS_CACHE["data"] = copy.deepcopy(data)
+        _FLEET_SESSIONS_CACHE["data"] = snap
     return data
 
 
@@ -3273,11 +3321,17 @@ def _get_spend_guard_for_fleet():
             and (time.time() - _SPEND_GUARD_CACHE["ts"]) < 15.0
         )
     if guard_fresh:
-        return _compute_spend_guard()
+        try:
+            return _compute_spend_guard(allow_stale=True)
+        except TypeError:
+            return _compute_spend_guard()
     sess = _list_sessions_for_fleet()
     h_sess = [s for s in sess if isinstance(s, dict) and s.get("source") == "harness"]
     a_sess = [s for s in sess if isinstance(s, dict) and s.get("source") == "antigravity"]
-    return _compute_spend_guard(harness_sessions=h_sess, agy_sessions=a_sess)
+    try:
+        return _compute_spend_guard(harness_sessions=h_sess, agy_sessions=a_sess, allow_stale=True)
+    except TypeError:
+        return _compute_spend_guard(harness_sessions=h_sess, agy_sessions=a_sess)
 
 
 def _get_fleet_planner():
@@ -4888,7 +4942,7 @@ def _update_harness_meta_atomic(meta_path, updater_or_dict, run_id=None):
             except OSError:
                 pass
             raise
-        _invalidate_sessions_cache()
+        _invalidate_sessions_cache(keep_stale=True)
         return cur
 
 
@@ -5804,7 +5858,9 @@ def _harness_last_assistant_snippet(events_path):
     except OSError:
         return ""
     key = (stat.st_mtime_ns, stat.st_size)
-    cached = _harness_snippet_cache.get(str(events_path))
+    path_key = str(events_path)
+    with _HARNESS_FILE_CACHE_LOCK:
+        cached = _harness_snippet_cache.get(path_key)
     if cached and cached[0] == key:
         return cached[1]
     try:
@@ -5823,7 +5879,8 @@ def _harness_last_assistant_snippet(events_path):
             if res_txt and res_txt.strip():
                 last_text = res_txt
     snippet = _extract_assistant_snippet(last_text)
-    _harness_snippet_cache[str(events_path)] = (key, snippet)
+    with _HARNESS_FILE_CACHE_LOCK:
+        _harness_snippet_cache[path_key] = (key, snippet)
     return snippet
 
 
@@ -8965,11 +9022,22 @@ def _pick_fallback_alpha(sess, candidates, alpha_proj, alpha_root, s_proj, s_pac
 _SESSIONS_CACHE_LOCK = threading.RLock()
 _SESSIONS_SCAN_LOCK = threading.Lock()
 _SESSIONS_CACHE_TTL_SECONDS = 3.0
+_SESSIONS_STALE_MAX_AGE_SECONDS = 60.0
+_SESSIONS_SCAN_WAIT_SECONDS = 0.08
+_SESSIONS_REFRESH_INFLIGHT = False
 _SESSIONS_CACHE_GENERATION = 0
-_SESSIONS_CACHE = {"ts": 0.0, "key": None, "data": None}
+_SESSIONS_CACHE = {
+    "ts": 0.0,
+    "key": None,
+    "data": None,
+    "stale_ts": 0.0,
+    "stale_struct_key": None,
+    "stale_env_key": None,
+    "stale_data": None,
+}
 
 
-def _invalidate_sessions_cache():
+def _invalidate_sessions_cache(keep_stale=False):
     """Drop the short-lived _list_sessions() TTL cache immediately after mutations."""
     global _SESSIONS_CACHE_GENERATION
     with _SESSIONS_CACHE_LOCK:
@@ -8977,11 +9045,19 @@ def _invalidate_sessions_cache():
         _SESSIONS_CACHE["ts"] = 0.0
         _SESSIONS_CACHE["key"] = None
         _SESSIONS_CACHE["data"] = None
-        _invalidate_worktree_runs_cache()
-    _invalidate_fleet_caches()
-    _invalidate_harness_usage_disk_index()
-    _roots_cache["roots"] = None
-    _roots_cache["at"] = 0.0
+        if not keep_stale:
+            _SESSIONS_CACHE["stale_ts"] = 0.0
+            _SESSIONS_CACHE["stale_struct_key"] = None
+            _SESSIONS_CACHE["stale_env_key"] = None
+            _SESSIONS_CACHE["stale_data"] = None
+            _invalidate_worktree_runs_cache()
+    if keep_stale:
+        _invalidate_fleet_sessions_cache()
+    else:
+        _invalidate_fleet_caches()
+        _invalidate_harness_usage_disk_index()
+        _roots_cache["roots"] = None
+        _roots_cache["at"] = 0.0
 
 
 def _safe_mtime_ns(path_obj):
@@ -9015,6 +9091,19 @@ def _runs_meta_signature():
     return (count, max_mtime, total_size)
 
 
+def _sessions_struct_key():
+    return (
+        str(RUNS_DIR),
+        tuple(str(d) for d in EXTRA_RUNS_DIRS),
+        str(WOLFEDEN_CONFIG_PATH),
+        str(_projects.PROJECTS_PATH),
+        id(_list_harness_sessions),
+        id(_list_claude_sessions),
+        id(_agy_store.list_antigravity_sessions),
+        id(_pid_alive),
+    )
+
+
 def _sessions_env_key():
     return (
         _SESSIONS_CACHE_GENERATION,
@@ -9036,21 +9125,137 @@ def _sessions_cache_key():
     return (_sessions_env_key(), _runs_meta_signature())
 
 
+def _clone_session_list(sessions):
+    """Fast isolated copy of a session list without holding any cache lock."""
+    out = []
+    for s in sessions:
+        if not isinstance(s, dict):
+            out.append(s)
+            continue
+        c = dict(s)
+        if isinstance(s.get("stats"), dict):
+            c["stats"] = dict(s["stats"])
+        if isinstance(s.get("alias_ids"), list):
+            c["alias_ids"] = list(s["alias_ids"])
+        if isinstance(s.get("prior_session_ids"), list):
+            c["prior_session_ids"] = list(s["prior_session_ids"])
+        if isinstance(s.get("spillover_chain_attempted"), list):
+            c["spillover_chain_attempted"] = list(s["spillover_chain_attempted"])
+        if isinstance(s.get("pending_approvals"), list):
+            c["pending_approvals"] = [dict(a) if isinstance(a, dict) else a for a in s["pending_approvals"]]
+        if isinstance(s.get("pr"), dict):
+            c["pr"] = dict(s["pr"])
+        out.append(c)
+    return out
+
+
+def _store_sessions_cache_if_valid(sessions, gen_before, env_before, struct_before):
+    snap = _clone_session_list(sessions)
+    with _SESSIONS_CACHE_LOCK:
+        # The scan reflects the environment as it was under env_before, so
+        # only drop it when generation or structural env state changed
+        # mid-scan. Active runs ticking .meta.json mid-scan should still
+        # populate the short TTL cache so concurrent polls coalesce.
+        if _SESSIONS_CACHE_GENERATION == gen_before and _sessions_env_key() == env_before:
+            now_m = time.monotonic()
+            _SESSIONS_CACHE["data"] = snap
+            _SESSIONS_CACHE["key"] = (env_before, _runs_meta_signature())
+            _SESSIONS_CACHE["ts"] = now_m
+            _SESSIONS_CACHE["stale_data"] = snap
+            _SESSIONS_CACHE["stale_env_key"] = env_before
+            _SESSIONS_CACHE["stale_struct_key"] = struct_before
+            _SESSIONS_CACHE["stale_ts"] = now_m
+
+
+def _trigger_sessions_refresh_async():
+    global _SESSIONS_REFRESH_INFLIGHT
+    with _SESSIONS_CACHE_LOCK:
+        if _SESSIONS_REFRESH_INFLIGHT:
+            return
+        _SESSIONS_REFRESH_INFLIGHT = True
+
+    def _worker():
+        global _SESSIONS_REFRESH_INFLIGHT
+        try:
+            if not _SESSIONS_SCAN_LOCK.acquire(blocking=False):
+                return
+            try:
+                with _SESSIONS_CACHE_LOCK:
+                    gen_before = _SESSIONS_CACHE_GENERATION
+                    env_before = _sessions_env_key()
+                    struct_before = _sessions_struct_key()
+                sessions = _list_sessions_uncached()
+                _store_sessions_cache_if_valid(sessions, gen_before, env_before, struct_before)
+            finally:
+                _SESSIONS_SCAN_LOCK.release()
+        except Exception:
+            pass
+        finally:
+            with _SESSIONS_CACHE_LOCK:
+                _SESSIONS_REFRESH_INFLIGHT = False
+
+    threading.Thread(target=_worker, name="wolfeden-sessions-refresh", daemon=True).start()
+
+
 def _list_sessions(use_cache=True):
     if not use_cache or _SESSIONS_CACHE_TTL_SECONDS <= 0:
         return _list_sessions_uncached()
 
+    fresh_ref = None
+    stale_fallback_ref = None
+    stale_copy_ref = None
+    trigger_refresh = False
     with _SESSIONS_CACHE_LOCK:
-        key_now = _sessions_cache_key()
+        env_now = _sessions_env_key()
+        struct_now = _sessions_struct_key()
+        meta_sig = _runs_meta_signature()
+        key_now = (env_now, meta_sig)
+        now_m = time.monotonic()
         cached = _SESSIONS_CACHE["data"]
         if (
             cached is not None
             and _SESSIONS_CACHE["key"] == key_now
-            and (time.monotonic() - _SESSIONS_CACHE["ts"]) < _SESSIONS_CACHE_TTL_SECONDS
+            and (now_m - _SESSIONS_CACHE["ts"]) < _SESSIONS_CACHE_TTL_SECONDS
         ):
-            return copy.deepcopy(cached)
+            fresh_ref = cached
+        else:
+            stale_data = _SESSIONS_CACHE["stale_data"]
+            has_stale = (
+                stale_data is not None
+                and _SESSIONS_CACHE["stale_struct_key"] == struct_now
+                and (now_m - _SESSIONS_CACHE["stale_ts"]) < _SESSIONS_STALE_MAX_AGE_SECONDS
+            )
+            if (
+                has_stale
+                and _SESSIONS_CACHE["stale_env_key"] == env_now
+                and (
+                    _SESSIONS_CACHE["key"] == key_now
+                    or (
+                        _SESSIONS_CACHE["ts"] > 0.0
+                        and (now_m - _SESSIONS_CACHE["ts"]) >= _SESSIONS_CACHE_TTL_SECONDS
+                    )
+                )
+            ):
+                stale_copy_ref = stale_data
+                trigger_refresh = True
+            elif has_stale:
+                stale_fallback_ref = stale_data
 
-    with _SESSIONS_SCAN_LOCK:
+    if fresh_ref is not None:
+        return _clone_session_list(fresh_ref)
+
+    if trigger_refresh:
+        _trigger_sessions_refresh_async()
+        return _clone_session_list(stale_copy_ref)
+
+    if stale_fallback_ref is not None:
+        if not _SESSIONS_SCAN_LOCK.acquire(timeout=_SESSIONS_SCAN_WAIT_SECONDS):
+            return _clone_session_list(stale_fallback_ref)
+    else:
+        _SESSIONS_SCAN_LOCK.acquire()
+
+    try:
+        cached_ref = None
         with _SESSIONS_CACHE_LOCK:
             key_now = _sessions_cache_key()
             cached = _SESSIONS_CACHE["data"]
@@ -9059,22 +9264,19 @@ def _list_sessions(use_cache=True):
                 and _SESSIONS_CACHE["key"] == key_now
                 and (time.monotonic() - _SESSIONS_CACHE["ts"]) < _SESSIONS_CACHE_TTL_SECONDS
             ):
-                return copy.deepcopy(cached)
-            gen_before = _SESSIONS_CACHE_GENERATION
-            env_before = key_now[0]
+                cached_ref = cached
+            else:
+                gen_before = _SESSIONS_CACHE_GENERATION
+                env_before = key_now[0]
+                struct_before = _sessions_struct_key()
+        if cached_ref is not None:
+            return _clone_session_list(cached_ref)
 
         sessions = _list_sessions_uncached()
-
-        with _SESSIONS_CACHE_LOCK:
-            # The scan reflects the environment as it was under env_before, so
-            # only drop it when generation or structural env state changed
-            # mid-scan. Active runs ticking .meta.json mid-scan should still
-            # populate the short TTL cache so concurrent polls coalesce.
-            if _SESSIONS_CACHE_GENERATION == gen_before and _sessions_env_key() == env_before:
-                _SESSIONS_CACHE["data"] = copy.deepcopy(sessions)
-                _SESSIONS_CACHE["key"] = (env_before, _runs_meta_signature())
-                _SESSIONS_CACHE["ts"] = time.monotonic()
+        _store_sessions_cache_if_valid(sessions, gen_before, env_before, struct_before)
         return sessions
+    finally:
+        _SESSIONS_SCAN_LOCK.release()
 
 
 def _list_sessions_uncached():
@@ -9265,7 +9467,14 @@ def _list_sessions_uncached():
     for s in sessions:
         _attach_git_pr(s)
 
-    sg = _compute_spend_guard(harness_sessions=harness_sessions, agy_sessions=agy_sessions)
+    try:
+        sg = _compute_spend_guard(
+            harness_sessions=harness_sessions,
+            agy_sessions=agy_sessions,
+            allow_stale=True,
+        )
+    except TypeError:
+        sg = _compute_spend_guard(harness_sessions=harness_sessions, agy_sessions=agy_sessions)
     _differentiate_alphas(sessions)
     cfg = _read_wolfeden_config()
     custom_titles = _clean_custom_titles(cfg.get("custom_titles"))
@@ -11342,7 +11551,27 @@ def _save_claude_quota_snapshot(payload):
     return snap
 
 
-def _fetch_claude_code_quota(force=False, now_epoch=None):
+def _trigger_claude_quota_refresh_async():
+    global _CLAUDE_QUOTA_REFRESH_INFLIGHT
+    with _CLAUDE_QUOTA_LOCK:
+        if _CLAUDE_QUOTA_REFRESH_INFLIGHT:
+            return
+        _CLAUDE_QUOTA_REFRESH_INFLIGHT = True
+
+    def _worker():
+        global _CLAUDE_QUOTA_REFRESH_INFLIGHT
+        try:
+            _fetch_claude_code_quota(force=False, nonblocking=False)
+        except Exception:
+            pass
+        finally:
+            with _CLAUDE_QUOTA_LOCK:
+                _CLAUDE_QUOTA_REFRESH_INFLIGHT = False
+
+    threading.Thread(target=_worker, name="wolfeden-claude-quota-refresh", daemon=True).start()
+
+
+def _fetch_claude_code_quota(force=False, now_epoch=None, nonblocking=False):
     """Read live Claude Code 5h/7d utilization via OAuth API, statusline file, or Claude Desktop cache."""
     now = time.time() if now_epoch is None else float(now_epoch)
     if not force:
@@ -11350,6 +11579,9 @@ def _fetch_claude_code_quota(force=False, now_epoch=None):
             cached_ts = _CLAUDE_QUOTA_CACHE["ts"]
             cached_data = _CLAUDE_QUOTA_CACHE["data"]
         if cached_data is not None and (now - cached_ts) < 60.0:
+            return dict(cached_data)
+        if nonblocking and cached_data is not None:
+            _trigger_claude_quota_refresh_async()
             return dict(cached_data)
 
     sub_type = ""
@@ -11381,7 +11613,11 @@ def _fetch_claude_code_quota(force=False, now_epoch=None):
     # 1) Live Anthropic OAuth usage endpoint (rate-limited to avoid 429; persists good snapshots)
     with _CLAUDE_QUOTA_LOCK:
         last_oauth_try = float(_CLAUDE_QUOTA_CACHE.get("oauth_attempt_ts") or 0.0)
-    if access_token and (force or (now - last_oauth_try) >= CLAUDE_OAUTH_POLL_SECONDS):
+    should_refresh_bg = False
+    can_try_tier1 = bool(access_token and (force or (now - last_oauth_try) >= CLAUDE_OAUTH_POLL_SECONDS))
+    if can_try_tier1 and nonblocking and not force:
+        should_refresh_bg = True
+    elif can_try_tier1:
         with _CLAUDE_QUOTA_LOCK:
             _CLAUDE_QUOTA_CACHE["oauth_attempt_ts"] = now
         try:
@@ -11545,8 +11781,15 @@ def _fetch_claude_code_quota(force=False, now_epoch=None):
         }
 
     with _CLAUDE_QUOTA_LOCK:
-        _CLAUDE_QUOTA_CACHE["ts"] = now
-        _CLAUDE_QUOTA_CACHE["data"] = dict(result)
+        if should_refresh_bg:
+            if not (_CLAUDE_QUOTA_CACHE["data"] is not None and _CLAUDE_QUOTA_CACHE["ts"] > 0.0):
+                _CLAUDE_QUOTA_CACHE["ts"] = 0.0
+                _CLAUDE_QUOTA_CACHE["data"] = dict(result)
+        else:
+            _CLAUDE_QUOTA_CACHE["ts"] = now
+            _CLAUDE_QUOTA_CACHE["data"] = dict(result)
+    if should_refresh_bg:
+        _trigger_claude_quota_refresh_async()
     return result
 
 
@@ -11663,7 +11906,27 @@ def _parse_antigravity_usage_payload(payload):
     }
 
 
-def _fetch_antigravity_quota(force=False, now_epoch=None):
+def _trigger_antigravity_quota_refresh_async():
+    global _ANTIGRAVITY_QUOTA_REFRESH_INFLIGHT
+    with _ANTIGRAVITY_QUOTA_LOCK:
+        if _ANTIGRAVITY_QUOTA_REFRESH_INFLIGHT:
+            return
+        _ANTIGRAVITY_QUOTA_REFRESH_INFLIGHT = True
+
+    def _worker():
+        global _ANTIGRAVITY_QUOTA_REFRESH_INFLIGHT
+        try:
+            _fetch_antigravity_quota(force=False, nonblocking=False)
+        except Exception:
+            pass
+        finally:
+            with _ANTIGRAVITY_QUOTA_LOCK:
+                _ANTIGRAVITY_QUOTA_REFRESH_INFLIGHT = False
+
+    threading.Thread(target=_worker, name="wolfeden-agy-quota-refresh", daemon=True).start()
+
+
+def _fetch_antigravity_quota(force=False, now_epoch=None, nonblocking=False):
     """Read live Antigravity (Gemini) 5h/weekly quota via `agy usage --json`.
 
     Tier order: live CLI, persisted snapshot, then an honest "unavailable"
@@ -11676,12 +11939,16 @@ def _fetch_antigravity_quota(force=False, now_epoch=None):
             cached_data = _ANTIGRAVITY_QUOTA_CACHE["data"]
         if cached_data is not None and (now - cached_ts) < ANTIGRAVITY_QUOTA_CACHE_TTL_SECONDS:
             return copy.deepcopy(cached_data)
+        if nonblocking and cached_data is not None:
+            _trigger_antigravity_quota_refresh_async()
+            return copy.deepcopy(cached_data)
 
     result = None
     err_code = None
     auth_expired = False
     hint = ""
     agy_bin = None
+    should_refresh_bg = False
     if _AGY_USAGE_SUBPROCESS_ENABLED:
         try:
             agy_bin = _providers._find_agy_bin()
@@ -11694,7 +11961,10 @@ def _fetch_antigravity_quota(force=False, now_epoch=None):
         with _ANTIGRAVITY_QUOTA_LOCK:
             attempt_ts = float(_ANTIGRAVITY_QUOTA_CACHE.get("attempt_ts") or 0.0)
             backoff_until = float(_ANTIGRAVITY_QUOTA_CACHE.get("backoff_until") or 0.0)
-        if force or (now >= backoff_until and (now - attempt_ts) >= ANTIGRAVITY_QUOTA_POLL_SECONDS):
+        can_try_tier1 = bool(force or (now >= backoff_until and (now - attempt_ts) >= ANTIGRAVITY_QUOTA_POLL_SECONDS))
+        if can_try_tier1 and nonblocking and not force:
+            should_refresh_bg = True
+        elif can_try_tier1:
             with _ANTIGRAVITY_QUOTA_LOCK:
                 _ANTIGRAVITY_QUOTA_CACHE["attempt_ts"] = now
             returncode, stdout, stderr = _run_agy_usage_cli(agy_bin, timeout=8.0)
@@ -11845,8 +12115,15 @@ def _fetch_antigravity_quota(force=False, now_epoch=None):
         }
 
     with _ANTIGRAVITY_QUOTA_LOCK:
-        _ANTIGRAVITY_QUOTA_CACHE["ts"] = now
-        _ANTIGRAVITY_QUOTA_CACHE["data"] = copy.deepcopy(result)
+        if should_refresh_bg:
+            if not (_ANTIGRAVITY_QUOTA_CACHE["data"] is not None and _ANTIGRAVITY_QUOTA_CACHE["ts"] > 0.0):
+                _ANTIGRAVITY_QUOTA_CACHE["ts"] = 0.0
+                _ANTIGRAVITY_QUOTA_CACHE["data"] = copy.deepcopy(result)
+        else:
+            _ANTIGRAVITY_QUOTA_CACHE["ts"] = now
+            _ANTIGRAVITY_QUOTA_CACHE["data"] = copy.deepcopy(result)
+    if should_refresh_bg:
+        _trigger_antigravity_quota_refresh_async()
     return result
 
 
@@ -12085,7 +12362,27 @@ def _read_codex_session_rate_limits(now_epoch=None):
     return best_parsed, best_epoch
 
 
-def _fetch_codex_quota(force=False, now_epoch=None):
+def _trigger_codex_quota_refresh_async():
+    global _CODEX_QUOTA_REFRESH_INFLIGHT
+    with _CODEX_QUOTA_LOCK:
+        if _CODEX_QUOTA_REFRESH_INFLIGHT:
+            return
+        _CODEX_QUOTA_REFRESH_INFLIGHT = True
+
+    def _worker():
+        global _CODEX_QUOTA_REFRESH_INFLIGHT
+        try:
+            _fetch_codex_quota(force=False, nonblocking=False)
+        except Exception:
+            pass
+        finally:
+            with _CODEX_QUOTA_LOCK:
+                _CODEX_QUOTA_REFRESH_INFLIGHT = False
+
+    threading.Thread(target=_worker, name="wolfeden-codex-quota-refresh", daemon=True).start()
+
+
+def _fetch_codex_quota(force=False, now_epoch=None, nonblocking=False):
     """Read live Codex (GPT) plan quota via the ChatGPT OAuth usage API.
 
     Tier order: live OAuth endpoint, newest local rollout-JSONL rate_limits
@@ -12100,6 +12397,9 @@ def _fetch_codex_quota(force=False, now_epoch=None):
             cached_data = _CODEX_QUOTA_CACHE["data"]
         if cached_data is not None and (now - cached_ts) < CODEX_QUOTA_CACHE_TTL_SECONDS:
             return copy.deepcopy(cached_data)
+        if nonblocking and cached_data is not None:
+            _trigger_codex_quota_refresh_async()
+            return copy.deepcopy(cached_data)
 
     oauth_expired = False
     err_code = None
@@ -12110,6 +12410,7 @@ def _fetch_codex_quota(force=False, now_epoch=None):
     account_id = None
     api_key_present = False
     result = None
+    should_refresh_bg = False
 
     if CODEX_AUTH_PATH.is_file():
         try:
@@ -12140,7 +12441,10 @@ def _fetch_codex_quota(force=False, now_epoch=None):
         with _CODEX_QUOTA_LOCK:
             last_oauth_try = float(_CODEX_QUOTA_CACHE.get("oauth_attempt_ts") or 0.0)
             backoff_until = float(_CODEX_QUOTA_CACHE.get("backoff_until") or 0.0)
-        if force or (now >= backoff_until and (now - last_oauth_try) >= CODEX_OAUTH_POLL_SECONDS):
+        can_try_tier1 = bool(force or (now >= backoff_until and (now - last_oauth_try) >= CODEX_OAUTH_POLL_SECONDS))
+        if can_try_tier1 and nonblocking and not force:
+            should_refresh_bg = True
+        elif can_try_tier1:
             with _CODEX_QUOTA_LOCK:
                 _CODEX_QUOTA_CACHE["oauth_attempt_ts"] = now
             try:
@@ -12367,22 +12671,40 @@ def _fetch_codex_quota(force=False, now_epoch=None):
         }
 
     with _CODEX_QUOTA_LOCK:
-        _CODEX_QUOTA_CACHE["ts"] = now
-        _CODEX_QUOTA_CACHE["data"] = copy.deepcopy(result)
+        if should_refresh_bg:
+            if not (_CODEX_QUOTA_CACHE["data"] is not None and _CODEX_QUOTA_CACHE["ts"] > 0.0):
+                _CODEX_QUOTA_CACHE["ts"] = 0.0
+                _CODEX_QUOTA_CACHE["data"] = copy.deepcopy(result)
+        else:
+            _CODEX_QUOTA_CACHE["ts"] = now
+            _CODEX_QUOTA_CACHE["data"] = copy.deepcopy(result)
+    if should_refresh_bg:
+        _trigger_codex_quota_refresh_async()
     return result
 
 
-def _fetch_all_provider_quotas(force=False, now_epoch=None, claude_quota=None):
+def _fetch_all_provider_quotas(force=False, now_epoch=None, claude_quota=None, nonblocking=False):
     """Unified realtime quota snapshot for claude, antigravity and codex.
 
     ``claude_quota`` accepts an already-fetched Claude quota dict so callers
     (e.g. _compute_spend_guard) never fetch the same feed twice.
     """
-    cq = claude_quota if isinstance(claude_quota, dict) else _fetch_claude_code_quota(force=force, now_epoch=now_epoch)
+    if isinstance(claude_quota, dict):
+        cq = claude_quota
+    else:
+        try:
+            cq = _fetch_claude_code_quota(force=force, now_epoch=now_epoch, nonblocking=nonblocking)
+        except TypeError:
+            cq = _fetch_claude_code_quota(force=force, now_epoch=now_epoch)
     if not isinstance(cq, dict):
         cq = {}
     try:
-        agy_q = _fetch_antigravity_quota(force=force, now_epoch=now_epoch)
+        agy_q = _fetch_antigravity_quota(force=force, now_epoch=now_epoch, nonblocking=nonblocking)
+    except TypeError:
+        try:
+            agy_q = _fetch_antigravity_quota(force=force, now_epoch=now_epoch)
+        except Exception:
+            agy_q = None
     except Exception:
         agy_q = None
     if not isinstance(agy_q, dict):
@@ -12408,7 +12730,12 @@ def _fetch_all_provider_quotas(force=False, now_epoch=None, claude_quota=None):
             "hint": "Install the Antigravity CLI (`agy`) and run `agy login` for live 5h/weekly quota.",
         }
     try:
-        codex_q = _fetch_codex_quota(force=force, now_epoch=now_epoch)
+        codex_q = _fetch_codex_quota(force=force, now_epoch=now_epoch, nonblocking=nonblocking)
+    except TypeError:
+        try:
+            codex_q = _fetch_codex_quota(force=force, now_epoch=now_epoch)
+        except Exception:
+            codex_q = None
     except Exception:
         codex_q = None
     if not isinstance(codex_q, dict):
@@ -12987,6 +13314,26 @@ def _evaluate_platform_quota_status(
     )
 
 
+def _trigger_spend_guard_refresh_async():
+    global _SPEND_GUARD_REFRESH_INFLIGHT
+    with _SPEND_GUARD_LOCK:
+        if _SPEND_GUARD_REFRESH_INFLIGHT:
+            return
+        _SPEND_GUARD_REFRESH_INFLIGHT = True
+
+    def _worker():
+        global _SPEND_GUARD_REFRESH_INFLIGHT
+        try:
+            _compute_spend_guard()
+        except Exception:
+            pass
+        finally:
+            with _SPEND_GUARD_LOCK:
+                _SPEND_GUARD_REFRESH_INFLIGHT = False
+
+    threading.Thread(target=_worker, name="wolfeden-spend-guard-refresh", daemon=True).start()
+
+
 def _compute_spend_guard(
     cfg=None,
     usage_24h=None,
@@ -12995,6 +13342,7 @@ def _compute_spend_guard(
     force=False,
     harness_sessions=None,
     agy_sessions=None,
+    allow_stale=False,
 ):
     """Compute the priority-pack chain quota state, 95% warning, auto Alpha-gated Low-Spend switch, and maintenance flag."""
     if cfg is None:
@@ -13013,12 +13361,12 @@ def _compute_spend_guard(
     agy_weekly_limit, _ = _weekly_limit_for_platform("antigravity", cfg=cfg)
     codex_weekly_limit, _ = _weekly_limit_for_platform("codex", cfg=cfg)
 
-    def _cached_guard_if_valid():
+    def _cached_guard_if_valid(max_age=15.0):
         with _SPEND_GUARD_LOCK:
             cached_ts = _SPEND_GUARD_CACHE["ts"]
             cached_data = _SPEND_GUARD_CACHE["data"]
             cached_profile_sig = _SPEND_GUARD_CACHE.get("profile_sig")
-        if cached_data is not None and (now - cached_ts) < 15.0:
+        if cached_data is not None and (now - cached_ts) < max_age:
             if (
                 bool(cached_data.get("manual_low_spend")) == bool(cfg.get("low_spend_mode", False))
                 and bool(cached_data.get("maintenance_cfg")) == bool(cfg.get("maintenance_mode", False))
@@ -13041,16 +13389,28 @@ def _compute_spend_guard(
 
     use_cache = usage_24h is None and usage_7d is None
     if not force and use_cache:
-        hit = _cached_guard_if_valid()
+        hit = _cached_guard_if_valid(max_age=15.0)
         if hit is not None:
             return hit
+        if allow_stale:
+            stale = _cached_guard_if_valid(max_age=_SPEND_GUARD_STALE_MAX_AGE_SECONDS)
+            if stale is not None:
+                _trigger_spend_guard_refresh_async()
+                return stale
 
     compute_lock = _SPEND_GUARD_COMPUTE_LOCK if use_cache else None
     if compute_lock is not None:
-        compute_lock.acquire()
+        if allow_stale and not force:
+            if not compute_lock.acquire(timeout=_SPEND_GUARD_WAIT_SECONDS):
+                stale = _cached_guard_if_valid(max_age=_SPEND_GUARD_STALE_MAX_AGE_SECONDS)
+                if stale is not None:
+                    return stale
+                compute_lock.acquire()
+        else:
+            compute_lock.acquire()
     try:
         if not force and use_cache:
-            hit = _cached_guard_if_valid()
+            hit = _cached_guard_if_valid(max_age=15.0)
             if hit is not None:
                 return hit
 
@@ -13067,6 +13427,7 @@ def _compute_spend_guard(
             codex_weekly_limit=codex_weekly_limit,
             harness_sessions=harness_sessions,
             agy_sessions=agy_sessions,
+            nonblocking_quotas=bool(allow_stale and not force),
         )
     finally:
         if compute_lock is not None:
@@ -13087,6 +13448,7 @@ def _compute_spend_guard_unlocked(
     codex_weekly_limit,
     harness_sessions=None,
     agy_sessions=None,
+    nonblocking_quotas=False,
 ):
     h_sessions = None
     if usage_24h is None or usage_7d is None:
@@ -13098,11 +13460,28 @@ def _compute_spend_guard_unlocked(
             except Exception:
                 h_sessions = []
 
+    try:
+        quota = _fetch_claude_code_quota(force=force, now_epoch=now, nonblocking=nonblocking_quotas)
+    except TypeError:
+        quota = _fetch_claude_code_quota(force=force, now_epoch=now)
+    try:
+        provider_quotas = _fetch_all_provider_quotas(
+            force=force,
+            now_epoch=now,
+            claude_quota=quota,
+            nonblocking=nonblocking_quotas,
+        )
+    except TypeError:
+        provider_quotas = _fetch_all_provider_quotas(force=force, now_epoch=now, claude_quota=quota)
+
     def _call_usage(win):
         try:
-            return _compute_usage_report(win, harness_sessions=h_sessions)
+            return _compute_usage_report(win, harness_sessions=h_sessions, provider_quotas=provider_quotas)
         except TypeError:
-            return _compute_usage_report(win)
+            try:
+                return _compute_usage_report(win, harness_sessions=h_sessions)
+            except TypeError:
+                return _compute_usage_report(win)
 
     u24 = usage_24h if usage_24h is not None else _call_usage("24h")
     u7 = usage_7d if usage_7d is not None else _call_usage("7d")
@@ -13112,8 +13491,6 @@ def _compute_spend_guard_unlocked(
     fallback_daily_pct = round((daily_usd / daily_limit) * 100.0, 1) if daily_limit > 0 else 0.0
     fallback_weekly_pct = round((weekly_usd / weekly_limit) * 100.0, 1) if weekly_limit > 0 else 0.0
 
-    quota = _fetch_claude_code_quota(force=force, now_epoch=now)
-    provider_quotas = _fetch_all_provider_quotas(force=force, now_epoch=now, claude_quota=quota)
     live_quota = bool(quota.get("live_available"))
     fh_pct = quota.get("five_hour_pct")
     sd_pct = quota.get("seven_day_pct")
@@ -16641,7 +17018,7 @@ def _spawn_claude_reply(session_id, cwd, task_file, model="", effort="", permiss
         cwd=cwd,
         env=_thread_env(canonical_tid),
     )
-    _invalidate_sessions_cache()
+    _invalidate_sessions_cache(keep_stale=True)
     return proc
 
 
@@ -16942,6 +17319,10 @@ class _ApprovalRegistry:
             od[rid]["internal"]["_permission_tier"] = 3
             self._version += 1
             return dict(pub)
+
+    def has_pending(self):
+        with self._lock:
+            return any(bool(od) for od in self._by_session.values())
 
     def count_for_session(self, session_key):
         sk = str(session_key or "").strip()
@@ -17784,7 +18165,7 @@ class _WarmSessionPool:
                 except Exception:
                     pass
             raise
-        _invalidate_sessions_cache()
+        _invalidate_sessions_cache(keep_stale=True)
         return worker
 
     def stop(self, session_key):
@@ -17793,7 +18174,7 @@ class _WarmSessionPool:
         if worker is None:
             return False
         worker.stop()
-        _invalidate_sessions_cache()
+        _invalidate_sessions_cache(keep_stale=True)
         return True
 
     def shutdown_all(self):
@@ -18324,7 +18705,7 @@ def _format_beta_completed_callback(child_meta, *, status_override=None, cfg=Non
     return "\n".join(lines)
 
 
-def _is_session_busy(session_id, session_meta=None):
+def _is_session_busy(session_id, session_meta=None, *, fast_only=False):
     """True when the given session currently has a turn in flight."""
     sid = str(session_id or "").strip()
     if not sid:
@@ -18338,6 +18719,10 @@ def _is_session_busy(session_id, session_meta=None):
         if sid in _ACTIVE_PROVIDER_RUNS:
             return True
     if sid.startswith("harness:"):
+        if fast_only:
+            if isinstance(session_meta, dict) and str(session_meta.get("status") or "").strip().lower() == "running":
+                return True
+            return False
         rid = sid.split(":", 1)[1]
         try:
             meta_path, events_path = _find_harness_files(rid)
@@ -20268,6 +20653,9 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             caller = self._require_valid_caller()
             if caller is None:
                 return
+            if not _APPROVALS.has_pending():
+                self._json(200, {"ok": True, "approvals": [], "count": 0})
+                return
             st_proj = _projects.load_projects_state() or {}
             tp = st_proj.get("thread_projects") or {}
             p_map = {str(p.get("id") or ""): p for p in (st_proj.get("projects") or []) if isinstance(p, dict)}
@@ -21759,7 +22147,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     return
                 st_p, body_p = _session_ops.patch_session(parts[2], payload, caller=caller, srv=sys.modules[__name__])
                 if st_p == 200:
-                    _invalidate_sessions_cache()
+                    _invalidate_sessions_cache(keep_stale=True)
                 self._json(st_p, body_p)
                 return
             if path == "/api/den-lead" and len(parts) == 2:
@@ -21791,7 +22179,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     updated_dl.get("thread_id") or "",
                     alpha_handle=updated_dl.get("alpha_handle") or "",
                 )
-                _invalidate_sessions_cache()
+                _invalidate_sessions_cache(keep_stale=True)
                 self._json(200, {"ok": True, "den_lead": _enrich_den_lead(updated_dl)})
                 return
             if len(parts) == 3 and parts[:2] == ["api", "projects"]:
@@ -22728,7 +23116,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 payload = {}
             st_c, body_c = _session_ops.clear_session(parts[2], payload, caller=caller, srv=sys.modules[__name__])
             if st_c in (200, 202):
-                _invalidate_sessions_cache()
+                _invalidate_sessions_cache(keep_stale=True)
             self._json(st_c, body_c)
             return
         # Background-task and restart routes sit before the generic body read so
@@ -25620,7 +26008,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             _kill_pid_tree(pid)
             _ACTIVE_CLAUDE_PROCS.pop(sid_key, None)
             _APPROVALS.clear_session(sid_key)
-            _invalidate_sessions_cache()
+            _invalidate_sessions_cache(keep_stale=True)
             _session_ops.schedule_idle_notifications(
                 sid_key, status_override="idle", srv=sys.modules[__name__]
             )
@@ -27105,7 +27493,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         try:
             proc = _spawn_claude_reply(session_id, cwd, task_file, model=req_model, effort=effort, permission_mode=claude_mode, thread_id=meta["id"])
             _ACTIVE_CLAUDE_PROCS[meta["id"]] = proc.pid
-            _invalidate_sessions_cache()
+            _invalidate_sessions_cache(keep_stale=True)
             _register_idle_if_needed(meta["id"], 0)
             if notify_when_idle and isinstance(proc, subprocess.Popen):
                 _cid_watch = meta["id"]
