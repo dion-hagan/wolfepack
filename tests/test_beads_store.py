@@ -1715,6 +1715,9 @@ class TestCockpitSnapshot(BeadsStoreTestBase):
             _fake_bead("bd-2004", status="in_progress"),
         ])
         client = self.fake_client(script)
+        # wp-fat.5: build_cockpit_snapshot derives ready beads in-memory from the
+        # cached full list without invoking ``bd ready``, so a broken ``bd ready``
+        # never degrades or slows /api/cockpit/health.
         with self.fake_bd_mode("ready_fail"):
             snap = beads_store.build_cockpit_snapshot(
                 {"id": "proj_x", "root_cwd": str(self.project_cwd)},
@@ -1727,14 +1730,14 @@ class TestCockpitSnapshot(BeadsStoreTestBase):
         self.assertTrue(snap["ok"])
         dag = snap["dag"]
         self.assertTrue(dag["available"])
-        self.assertIn("bd ready failed", dag["error"])
+        self.assertIsNone(dag["error"])
         self.assertEqual(dag["total_count"], 4)
         self.assertEqual(dag["open_count"], 2)
         self.assertEqual(dag["in_progress_count"], 1)
         self.assertEqual(dag["closed_count"], 1)
-        # fallback keeps only open beads with no dependency rows at all
-        self.assertEqual(dag["ready_count"], 1)
-        self.assertEqual([b["id"] for b in dag["ready_tasks"]], ["bd-2001"])
+        # In-memory derivation unblocks bd-2002 because its only dep (bd-2003) is closed.
+        self.assertEqual(dag["ready_count"], 2)
+        self.assertEqual([b["id"] for b in dag["ready_tasks"]], ["bd-2001", "bd-2002"])
         self.assertEqual(dag["ready_tasks"][0]["wolfeden"]["threads"], [])
         self.assertEqual(snap["health"]["status"], "healthy")
 

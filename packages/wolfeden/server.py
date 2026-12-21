@@ -3199,6 +3199,14 @@ def _invalidate_beads_cache(project_cwd=None):
             _FLEET_BEADS_CACHE.pop(norm, None)
 
 
+def _list_sessions_readonly():
+    """Return a read-only sessions snapshot without deep-copying when supported."""
+    try:
+        return _list_sessions(copy=False)
+    except TypeError:
+        return _list_sessions()
+
+
 def _fetch_beads_for_fleet_sync(project_cwd):
     try:
         if not (pathlib.Path(str(project_cwd)) / ".beads").exists():
@@ -21972,6 +21980,9 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 return
             self._json(200, {"ok": True, **_beads_store.detect_beads_cli()})
             return
+        if path == "/api/beads/batch" and len(parts) == 3:
+            self._handle_get_beads_batch(query)
+            return
         if path == "/api/beads" and len(parts) == 2:
             ctx = self._resolve_beads_context(
                 query.get("project_id", [""])[0],
@@ -22015,14 +22026,18 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 beads_list = res.get("beads") or []
                 history_beads = None
                 fleet_ctx = None
+                shared_t_store = None
+                shared_sessions = None
+                shared_pr_states = None
                 if enriched or pack_id:
                     epic_titles = None
                     is_filtered_list = bool(ready_only or status or assignee or label)
                     if is_filtered_list:
                         # A filtered subset can drop parent epics and closed
                         # cycle-time history needed for rolling 60d p35 ETAs.
+                        # Uses the unified full-list SWR cache key (no limit=500 mismatch).
                         try:
-                            all_res = client.list_beads(ctx["project_cwd"], limit=500)
+                            all_res = client.list_beads(ctx["project_cwd"])
                         except Exception:
                             all_res = None
                         if isinstance(all_res, dict) and all_res.get("ok"):
@@ -22048,6 +22063,21 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                         fleet_ctx = _get_fleet_planner().get_eta_context(demo_mode=DEMO_MODE)
                     except Exception:
                         fleet_ctx = None
+                    if ctx["project_id"]:
+                        try:
+                            shared_t_store = _beads_store.TaskLinkStore(
+                                ctx["project_id"], state_dir=_projects._resolve_projects_dir()
+                            )
+                        except Exception:
+                            shared_t_store = None
+                        try:
+                            shared_sessions = _list_sessions_readonly()
+                        except Exception:
+                            shared_sessions = []
+                        try:
+                            shared_pr_states = _get_pr_monitor().list_bindings()
+                        except Exception:
+                            shared_pr_states = []
                     beads_list = self._enrich_beads(
                         beads_list,
                         ctx["project_id"],
@@ -22055,6 +22085,9 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                         history_beads=history_beads,
                         what_if_betas=what_if_betas,
                         fleet_ctx=fleet_ctx,
+                        sessions=shared_sessions,
+                        pr_states=shared_pr_states,
+                        link_store=shared_t_store,
                     )
                 elif epic_id or initiative:
                     # Resolve epic/parent chains and initiative labels so the
@@ -22067,24 +22100,32 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 res_extra = {"beads": beads_list, "count": len(beads_list)}
                 if enriched:
                     link_map = {}
-                    sessions_for_summary = []
-                    pr_states_for_summary = []
+                    sessions_for_summary = shared_sessions if shared_sessions is not None else []
+                    pr_states_for_summary = shared_pr_states if shared_pr_states is not None else []
                     if ctx["project_id"]:
-                        try:
-                            t_store = _beads_store.TaskLinkStore(
-                                ctx["project_id"], state_dir=_projects._resolve_projects_dir()
-                            )
-                            link_map = t_store.get_links()
-                        except Exception:
-                            link_map = {}
-                        try:
-                            sessions_for_summary = _list_sessions()
-                        except Exception:
-                            sessions_for_summary = []
-                        try:
-                            pr_states_for_summary = _get_pr_monitor().list_bindings()
-                        except Exception:
-                            pr_states_for_summary = []
+                        if shared_t_store is not None:
+                            try:
+                                link_map = shared_t_store.get_links()
+                            except Exception:
+                                link_map = {}
+                        else:
+                            try:
+                                t_store = _beads_store.TaskLinkStore(
+                                    ctx["project_id"], state_dir=_projects._resolve_projects_dir()
+                                )
+                                link_map = t_store.get_links()
+                            except Exception:
+                                link_map = {}
+                        if shared_sessions is None:
+                            try:
+                                sessions_for_summary = _list_sessions_readonly()
+                            except Exception:
+                                sessions_for_summary = []
+                        if shared_pr_states is None:
+                            try:
+                                pr_states_for_summary = _get_pr_monitor().list_bindings()
+                            except Exception:
+                                pr_states_for_summary = []
                     res_extra["timeline_summary"] = _beads_store.build_timeline_summary(
                         beads_list,
                         all_beads=history_beads,
@@ -25454,6 +25495,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         other_without_beads = []
         any_has_beads = False
 
+        bid_pfx = _beads_store.extract_bead_prefix(bead_id)
         for cand in all_ctxs:
             proj = cand["project"] or {}
             cwd = cand["project_cwd"]
@@ -25461,15 +25503,18 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             has_dir = _beads_store.has_beads_dir(cwd)
             if has_dir:
                 any_has_beads = True
+            pfx_conflicts = bool(bid_pfx and pfx and not _beads_store.bead_matches_prefix(bead_id, pfx))
             if pfx and _beads_store.bead_matches_prefix(bead_id, pfx):
                 if cand["project_id"] == hinted_pid:
                     prefix_matched.insert(0, cand)
                 else:
                     prefix_matched.append(cand)
             elif cand["project_id"] == hinted_pid:
-                hinted_other.append(cand)
+                if not pfx_conflicts:
+                    hinted_other.append(cand)
             elif has_dir:
-                other_with_beads.append(cand)
+                if not pfx_conflicts:
+                    other_with_beads.append(cand)
             else:
                 other_without_beads.append(cand)
 
@@ -25483,7 +25528,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if not (res.get("ok") and isinstance(res.get("bead"), dict)):
             return res
         try:
-            all_res = client.list_beads(ctx["project_cwd"], limit=500)
+            all_res = client.list_beads(ctx["project_cwd"])
         except Exception:
             all_res = None
         all_beads = all_res.get("beads") if isinstance(all_res, dict) and all_res.get("ok") else []
@@ -25532,17 +25577,21 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         return dict(res, bead=bead_out)
 
     def _handle_get_single_bead(self, bead_id_raw, query):
-        """Handle ``GET /api/beads/<id>`` with Human / Den Lead cross-project resolution."""
+        """Handle ``GET /api/beads/<id>`` (and fast O(1) ``?view=preview``) with cross-project resolution."""
         caller = self._require_valid_caller()
         if caller is None:
             return
-        try:
-            what_if_betas = _beads_store.validate_what_if_betas(
-                query.get("what_if_betas", [None])[0]
-            )
-        except ValueError as exc:
-            self._json(400, {"error": str(exc)})
-            return
+        view = str(query.get("view", [""])[0] or "").strip().lower()
+        is_preview = view == "preview"
+        what_if_betas = None
+        if not is_preview:
+            try:
+                what_if_betas = _beads_store.validate_what_if_betas(
+                    query.get("what_if_betas", [None])[0]
+                )
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)})
+                return
         tier = str(caller.get("tier") or "").strip().lower()
         allow_cross_project = (caller["kind"] == "human" or tier == "den_lead")
         raw_pid = str(query.get("project_id", [""])[0] or "").strip()
@@ -25554,14 +25603,21 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 return
             client = _beads_store.BeadsClient(allowed_roots=ctx["allowed_roots"])
             try:
-                res = client.get_bead(ctx["project_cwd"], bead_id_raw)
+                if is_preview:
+                    res = client.get_bead_preview(ctx["project_cwd"], bead_id_raw)
+                else:
+                    res = client.get_bead(ctx["project_cwd"], bead_id_raw)
             except ValueError as exc:
                 self._json(400, {"error": str(exc)})
                 return
-            res = self._enrich_single_bead_response(
-                res, ctx, client, what_if_betas=what_if_betas
-            )
-            self._send_beads_result(res, extra={"project_id": ctx["project_id"]})
+            if not is_preview:
+                res = self._enrich_single_bead_response(
+                    res, ctx, client, what_if_betas=what_if_betas
+                )
+            extra = {"project_id": ctx["project_id"]}
+            if is_preview:
+                extra["view"] = "preview"
+            self._send_beads_result(res, extra=extra)
             return
 
         # Human / Den Lead caller: validate explicit project_id / cwd fence when supplied.
@@ -25597,12 +25653,19 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         infra_pid = ""
         for cand_ctx in candidates:
             client = _beads_store.BeadsClient(allowed_roots=cand_ctx["allowed_roots"])
-            res = client.get_bead(cand_ctx["project_cwd"], bead_id)
+            if is_preview:
+                res = client.get_bead_preview(cand_ctx["project_cwd"], bead_id)
+            else:
+                res = client.get_bead(cand_ctx["project_cwd"], bead_id)
             if res.get("ok") and isinstance(res.get("bead"), dict):
-                res = self._enrich_single_bead_response(
-                    res, cand_ctx, client, what_if_betas=what_if_betas
-                )
-                self._send_beads_result(res, extra={"project_id": cand_ctx["project_id"]})
+                if not is_preview:
+                    res = self._enrich_single_bead_response(
+                        res, cand_ctx, client, what_if_betas=what_if_betas
+                    )
+                extra = {"project_id": cand_ctx["project_id"]}
+                if is_preview:
+                    extra["view"] = "preview"
+                self._send_beads_result(res, extra=extra)
                 return
             code = str(res.get("code") or "")
             if code == "bd_not_found":
@@ -25625,6 +25688,148 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             "error": "bead_not_found",
             "message": f"bead not found: {bead_id}",
             "bead_id": bead_id,
+        })
+
+    def _handle_get_beads_batch(self, query):
+        """Handle ``GET /api/beads/batch?ids=id1,id2,...&view=preview`` in O(1) from warm list cache."""
+        caller = self._require_valid_caller()
+        if caller is None:
+            return
+        view = str(query.get("view", ["preview"])[0] or "preview").strip().lower()
+        if view not in ("preview", ""):
+            self._json(400, {"error": f"unsupported batch view: {view!r}"})
+            return
+        raw_ids_list = query.get("ids") or []
+        clean_ids = []
+        seen_ids = set()
+        for chunk in raw_ids_list:
+            for part in str(chunk or "").split(","):
+                tok = part.strip()
+                if not tok:
+                    continue
+                try:
+                    valid_id = _beads_store.validate_bead_id(tok)
+                except ValueError as exc:
+                    self._json(400, {"error": str(exc)})
+                    return
+                if valid_id not in seen_ids:
+                    seen_ids.add(valid_id)
+                    clean_ids.append(valid_id)
+        if not clean_ids:
+            self._json(400, {"error": "ids query parameter is required"})
+            return
+        if len(clean_ids) > 50:
+            self._json(400, {"error": "at most 50 bead ids may be requested per batch"})
+            return
+
+        tier = str(caller.get("tier") or "").strip().lower()
+        allow_cross_project = (caller["kind"] == "human" or tier == "den_lead")
+        raw_pid = str(query.get("project_id", [""])[0] or "").strip()
+        untrusted_cwd = query.get("project_cwd", [""])[0] or query.get("cwd", [""])[0]
+
+        if not allow_cross_project:
+            ctx = self._resolve_beads_context(raw_pid, untrusted_cwd=untrusted_cwd)
+            if ctx is None:
+                return
+            client = _beads_store.BeadsClient(allowed_roots=ctx["allowed_roots"])
+            res = client.get_beads_preview_batch(ctx["project_cwd"], clean_ids)
+            if not res.get("ok"):
+                self._send_beads_result(res, extra={"project_id": ctx["project_id"]})
+                return
+            found = res.get("beads") or {}
+            self._json(200, {
+                "ok": True,
+                "view": "preview",
+                "project_id": ctx["project_id"],
+                "beads": found,
+                "projects": {bid: ctx["project_id"] for bid in found},
+                "missing": res.get("missing") or [],
+                "count": len(found),
+            })
+            return
+
+        hinted_ctx = None
+        if raw_pid:
+            hinted_ctx = self._resolve_beads_context(raw_pid, untrusted_cwd=untrusted_cwd)
+            if hinted_ctx is None:
+                return
+        elif untrusted_cwd and str(untrusted_cwd).strip():
+            self._json(400, {"error": "project_id is required when cwd is provided", "code": "missing_project_id"})
+            return
+
+        # Build ordered candidate list per bead ID, then query each project at most once.
+        cand_map_by_id = {
+            bid: self._build_single_bead_candidates(bid, hinted_ctx, caller)
+            for bid in clean_ids
+        }
+        found_beads = {}
+        found_projects = {}
+        remaining = set(clean_ids)
+        queried_pids = set()
+        saw_any_ok = False
+        infra_error = None
+        infra_pid = ""
+
+        # Pass through candidate priority depths so prefix-matched projects run first.
+        max_depth = max((len(cands) for cands in cand_map_by_id.values()), default=0)
+        for depth in range(max_depth):
+            if not remaining:
+                break
+            by_pid_ctx = {}
+            by_pid_ids = {}
+            for bid in clean_ids:
+                if bid not in remaining:
+                    continue
+                cands = cand_map_by_id.get(bid) or []
+                if depth >= len(cands):
+                    continue
+                cand = cands[depth]
+                pid = cand["project_id"]
+                if pid in queried_pids:
+                    continue
+                by_pid_ctx[pid] = cand
+                by_pid_ids.setdefault(pid, []).append(bid)
+            for pid, batch_ids in by_pid_ids.items():
+                queried_pids.add(pid)
+                cand = by_pid_ctx[pid]
+                # Also opportunistically include any other remaining IDs that list this project.
+                extra_ids = [
+                    bid for bid in clean_ids
+                    if bid in remaining
+                    and bid not in batch_ids
+                    and any(c["project_id"] == pid for c in (cand_map_by_id.get(bid) or []))
+                ]
+                query_ids = batch_ids + extra_ids
+                client = _beads_store.BeadsClient(allowed_roots=cand["allowed_roots"])
+                res = client.get_beads_preview_batch(cand["project_cwd"], query_ids)
+                if res.get("ok"):
+                    saw_any_ok = True
+                    for bid, bead_obj in (res.get("beads") or {}).items():
+                        if bid in remaining:
+                            found_beads[bid] = bead_obj
+                            found_projects[bid] = pid
+                            remaining.discard(bid)
+                else:
+                    code = str(res.get("code") or "")
+                    if code == "bd_not_found":
+                        self._send_beads_result(res, extra={"project_id": pid})
+                        return
+                    if infra_error is None:
+                        infra_error = res
+                        infra_pid = pid
+
+        if not saw_any_ok and not found_beads and infra_error is not None:
+            self._send_beads_result(infra_error, extra={"project_id": infra_pid})
+            return
+
+        missing = [bid for bid in clean_ids if bid not in found_beads]
+        self._json(200, {
+            "ok": True,
+            "view": "preview",
+            "beads": found_beads,
+            "projects": found_projects,
+            "missing": missing,
+            "count": len(found_beads),
         })
 
     def _send_beads_result(self, res, *, success_status=200, extra=None):
@@ -25657,6 +25862,9 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         history_beads=None,
         what_if_betas=None,
         fleet_ctx=None,
+        sessions=None,
+        pr_states=None,
+        link_store=None,
     ):
         """Attach WolfeDen thread/PR linkage, self-calibrating ETAs, plus multi-pack routing & worktree hints.
 
@@ -25710,15 +25918,21 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     )
                 fallback.append(bead_copy)
             return fallback
-        store = _beads_store.TaskLinkStore(project_id, state_dir=_projects._resolve_projects_dir())
-        try:
-            sessions = _list_sessions()
-        except Exception:
-            sessions = []
-        try:
-            pr_states = _get_pr_monitor().list_bindings()
-        except Exception:
-            pr_states = []
+        store = (
+            link_store
+            if link_store is not None
+            else _beads_store.TaskLinkStore(project_id, state_dir=_projects._resolve_projects_dir())
+        )
+        if sessions is None:
+            try:
+                sessions = _list_sessions_readonly()
+            except Exception:
+                sessions = []
+        if pr_states is None:
+            try:
+                pr_states = _get_pr_monitor().list_bindings()
+            except Exception:
+                pr_states = []
         enriched = store.enrich_beads(
             beads,
             sessions=sessions,

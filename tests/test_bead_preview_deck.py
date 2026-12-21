@@ -1315,7 +1315,8 @@ class TestBeadPreviewDeckNodeBehavior(unittest.TestCase):
   assertEq(ref1.classList.contains("is-bead-selected"), true, "first ref selected by default");
   assertEq(ref2.classList.contains("is-bead-active"), false, "second ref not active by default");
   assertIncludes(deck.innerHTML, "Title for wp-88t", "hydrated stage shows first bead");
-  assertIncludes(fetchedUrls[0], "/api/beads/wp-88t?project_id=proj_dom_1", "activeProjectId passed");
+  assertIncludes(fetchedUrls[0], "project_id=proj_dom_1", "activeProjectId passed");
+  assertIncludes(fetchedUrls[0], "wp-88t", "first bead id requested");
 
   // Hover wp-muq -> immediately previews wp-muq; hover-out -> restores wp-88t.
   dispatch("pointerover", { target: ref2, relatedTarget: null });

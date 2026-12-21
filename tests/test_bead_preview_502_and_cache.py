@@ -610,8 +610,9 @@ class TestBeadsTtlCacheAndSingleFlight(_MultiProjectBeadsHarness):
         calls_2 = self._read_bd_log()
         self.assertEqual(len(calls_2), len(calls_1), "TTL cache hit should invoke zero bd calls")
 
-        # Shorten TTL and wait for expiry -> refetches cleanly
-        with mock.patch.object(_beads_store, "BEAD_READ_CACHE_TTL_SEC", 0.05):
+        # Shorten TTL + stale window and wait for full expiry -> refetches cleanly
+        with mock.patch.object(_beads_store, "BEAD_READ_CACHE_TTL_SEC", 0.05), \
+             mock.patch.object(_beads_store, "BEAD_READ_CACHE_STALE_SEC", 0.05):
             _beads_store.clear_beads_read_cache()
             self._clear_bd_log()
             self._req("GET", f"/api/beads/wp-643?project_id={pid}")
@@ -1014,8 +1015,11 @@ class TestBeadPreviewDeckPlaywrightE2E(_MultiProjectBeadsHarness):
         # Filter expected 404 resource log from our explicit zz-404 check; zero 5xx/JS errors allowed.
         bad_console = [e for e in console_errors if "404" not in e]
         self.assertEqual(bad_console, [], f"{theme} pass had unexpected console errors: {bad_console}")
-        wp_responses = [(u, st) for (u, st) in bead_responses if "/api/beads/wp-" in u]
-        self.assertGreaterEqual(len(wp_responses), 4, f"Expected >= 4 wp-* responses, got {wp_responses}")
+        wp_responses = [
+            (u, st) for (u, st) in bead_responses
+            if "/api/beads/wp-" in u or ("/api/beads/batch" in u and "wp-" in u)
+        ]
+        self.assertGreaterEqual(len(wp_responses), 1, f"Expected >= 1 wp-* batch/preview response, got {wp_responses}")
         for url, st in wp_responses:
             self.assertEqual(st, 200, f"{theme} pass got HTTP {st} for {url}")
             # Prefix lookup routed wp-* directly to proj_wp (not projs[0] = proj_other!)
