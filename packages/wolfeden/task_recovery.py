@@ -68,10 +68,9 @@ AUTO_FILE_ISSUE_TYPE = "task"
 MAX_AUTO_FILE_TITLE_CHARS = 180
 
 # Bridge message kinds that represent work a human or agent still owes.
-WORK_KINDS = frozenset({"request", "bug_report", "handoff"})
+WORK_KINDS = frozenset({"request", "bug_report", "handoff", "question"})
 # Automated noise that must never become a drop (Day-0 subject filters).
 IGNORE_SUBJ_PREFIXES = (
-    "pulse ",
     "graceful server restart",
     "quick dedup",
     "duplicate bead",
@@ -1039,13 +1038,77 @@ def _extract_created_bead_id(result: Any) -> str:
     return ""
 
 
-def _is_noise_subject(subject: str) -> bool:
-    text = str(subject or "").strip().lower()
+def _is_pulse_notice_subject(subject: str, *, bridge_kind: str = "") -> bool:
+    """Delegate to ``task_ledger.is_pulse_notice_subject`` (single source of truth)."""
+    module = _task_ledger_module()
+    fn = getattr(module, "is_pulse_notice_subject", None) if module is not None else None
+    if callable(fn):
+        return bool(fn(subject, bridge_kind=bridge_kind))
+    text = _collapse_ws(subject).lower()
+    return bool(text and "graceful server restart requested" in text)
+
+
+def _is_noise_subject(subject: str, *, bridge_kind: str = "") -> bool:
+    """Delegate to ``task_ledger.is_noise_bridge_subject`` (single source of truth)."""
+    module = _task_ledger_module()
+    fn = getattr(module, "is_noise_bridge_subject", None) if module is not None else None
+    if callable(fn):
+        return bool(fn(subject, bridge_kind=bridge_kind))
+    text = _collapse_ws(subject).lower()
     if not text:
         return True
     if any(text.startswith(prefix) for prefix in IGNORE_SUBJ_PREFIXES):
         return True
     return any(token in text for token in IGNORE_SUBJ_CONTAINS)
+
+
+def _is_excluded_bridge_message(kind: str, subject: str, body: str = "") -> bool:
+    """Delegate to ``task_ledger.is_excluded_bridge_message`` (single source of truth)."""
+    module = _task_ledger_module()
+    fn = getattr(module, "is_excluded_bridge_message", None) if module is not None else None
+    if callable(fn):
+        return bool(fn(kind, subject, body))
+    norm_kind = str(kind or "").strip().lower()
+    if _is_noise_subject(subject, bridge_kind=norm_kind):
+        return True
+    return norm_kind not in WORK_KINDS
+
+
+def _should_skip_commitment_for_bridge_or_pulse(
+    cmt: dict[str, Any],
+    *,
+    cmt_kind: str,
+    title: str,
+    summary_text: str,
+    aggregated: dict[str, dict[str, Any]],
+) -> bool:
+    """True when a non-card commitment represents a dismissed/excluded Bridge or Pulse notice."""
+    bridge_id = str(cmt.get("bridge_id") or "").strip()
+    cmt_meta = cmt.get("meta") if isinstance(cmt.get("meta"), dict) else {}
+    cmt_bridge_kind = str(cmt_meta.get("bridge_kind") or "").strip().lower()
+
+    if bridge_id:
+        brg_bucket = aggregated.get(bridge_id)
+        if brg_bucket is not None:
+            brg_rec = brg_bucket.get("record") if isinstance(brg_bucket.get("record"), dict) else {}
+            brg_statuses = brg_bucket.get("statuses") or set()
+            brg_status = str(brg_rec.get("status") or "").strip().lower()
+            if brg_status == "dismissed" or "dismissed" in brg_statuses:
+                return True
+            brg_kind = str(brg_rec.get("kind") or "").strip().lower() or cmt_bridge_kind
+            brg_subj = str(brg_rec.get("subject") or title).strip()
+            brg_body = str(brg_rec.get("body") or summary_text).strip()
+            return _is_excluded_bridge_message(brg_kind, brg_subj, brg_body)
+        if cmt_bridge_kind:
+            return _is_excluded_bridge_message(cmt_bridge_kind, title, summary_text)
+        return _is_noise_subject(title)
+
+    if cmt_kind in ("bridge_memo", "bridge_dispatch"):
+        if cmt_bridge_kind:
+            return _is_excluded_bridge_message(cmt_bridge_kind, title, summary_text)
+        return _is_noise_subject(title)
+
+    return _is_pulse_notice_subject(title)
 
 
 def _mint_drop_id(rows: list[dict[str, Any]], now_dt: datetime.datetime) -> str:
@@ -1662,14 +1725,13 @@ class TaskRecoveryService:
             if want_pid and pid != want_pid:
                 continue
             kind = str(rec.get("kind") or "").strip().lower()
-            if kind not in WORK_KINDS:
-                continue
             statuses = bucket.get("statuses") or set()
             status = str(rec.get("status") or "").strip().lower()
             if status == "dismissed" or "dismissed" in statuses:
                 continue
             subject = str(rec.get("subject") or "").strip()
-            if _is_noise_subject(subject):
+            body_text = str(rec.get("body") or "").strip()
+            if _is_excluded_bridge_message(kind, subject, body_text):
                 continue
 
             origin_dt = (
@@ -1817,6 +1879,15 @@ class TaskRecoveryService:
                     continue
 
             bridge_id = str(cmt.get("bridge_id") or "").strip()
+            cmt_meta = cmt.get("meta") if isinstance(cmt.get("meta"), dict) else {}
+            if not is_card_cmt and _should_skip_commitment_for_bridge_or_pulse(
+                cmt,
+                cmt_kind=cmt_kind,
+                title=title,
+                summary_text=summary_text,
+                aggregated=aggregated,
+            ):
+                continue
             if bridge_id:
                 bridge_row = by_key.get(f"bridge:{bridge_id}")
                 if bridge_row is not None:
@@ -1825,7 +1896,6 @@ class TaskRecoveryService:
 
             sess = sessions_by_id.get(tid) or {}
             sess_meta = sess.get("meta") if isinstance(sess.get("meta"), dict) else {}
-            cmt_meta = cmt.get("meta") if isinstance(cmt.get("meta"), dict) else {}
             override_target = str(rot_map.get(tid) or "").strip()
             is_rotated = bool(override_target) or bool(str(sess.get("rotated_to") or "").strip())
             if override_target:

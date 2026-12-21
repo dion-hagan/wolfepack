@@ -1207,8 +1207,111 @@ def cancel_auto_decide_for_thread(
     return cancelled
 
 
+# Bridge message kinds that represent work a human or agent still owes.
+BRIDGE_WORK_KINDS = frozenset({"request", "bug_report", "handoff", "question"})
+# Day-0 automated-noise subject filters shared by task_ledger and task_recovery.
+BRIDGE_IGNORE_SUBJ_PREFIXES = (
+    "graceful server restart",
+    "quick dedup",
+    "duplicate bead",
+    "reopen ",
+    "read-only audit:",
+)
+BRIDGE_IGNORE_SUBJ_CONTAINS = ("incident watch",)
+
+# Clock-stamped or server-emitted operational Pulse notices (e.g.,
+# "3:30 AM PT Pulse lock_drain active (grace 3:33 AM PT)",
+# "Pulse 4:00 AM lock_drain active", "6:30 AM PT Pulse checkpoint complete",
+# "Graceful Server Restart Requested (2 active runs)").
+_PULSE_CLOCK_NOTICE_RE = re.compile(
+    r"(?:"
+    r"\bpulse\s+\d{1,2}:\d{2}(?:\s*(?:am|pm))?(?:\s+[a-z]{2,4})?\s+(?:lock[_ -]?drain|checkpoint|wind[_ -]?down)\b"
+    r"|\b\d{1,2}:\d{2}(?:\s*(?:am|pm))?(?:\s+[a-z]{2,4})?\s+pulse\s+(?:lock[_ -]?drain|checkpoint|wind[_ -]?down)\b"
+    r"|^\s*pulse\s+(?:lock[_ -]?drain|checkpoint|wind[_ -]?down|auto[- ]?resume)\s+"
+    r"(?:active|started|starting|entered|triggered|complete|completed|finished|skipped|window|grace|notice)\s*(?:\(|$)"
+    r"|\bgraceful\s+server\s+restart\s+requested\b"
+    r")",
+    re.IGNORECASE,
+)
+_PULSE_FYI_SUBJ_RE = re.compile(
+    r"\bpulse\s+(?:lock[_ -]?drain|checkpoint|wind[_ -]?down|auto[- ]?resume)\b",
+    re.IGNORECASE,
+)
+_FYI_EXPLICIT_WORK_RE = re.compile(
+    r"(?:"
+    r"\baction\s+required\b"
+    r"|\bfollow[- ]?up\s+required\b"
+    r"|\btodo\s*:"
+    r"|\bplease\s+(?!note\b|disregard\b|ignore\b)[a-z]{3,}\b"
+    r"|\b(?:can|could|would)\s+you\s+[a-z]{3,}\b"
+    r"|\bneeds?\s+(?:a\s+)?(?:fix|fixing|bead|review|patch|patching|update|updating|investigation|investigating|triage|attention)\b"
+    r"|\b(?:fix\s+it|fix\s+this|file\s+a\s+bead|create\s+a\s+bead|open\s+a\s+bead)\b"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def is_pulse_notice_subject(subject: str, *, bridge_kind: str = "") -> bool:
+    """True when ``subject`` is an operational Pulse lock_drain/checkpoint notice.
+
+    Real ``bug_report`` and ``question`` memos about Pulse (e.g.,
+    ``"Pulse lock_drain active for 20 minutes"`` or ``"Pulse checkpoint restart loop"``)
+    are preserved; operational ``fyi`` notices and server-emitted restart/clock notices
+    are excluded.
+    """
+    text = re.sub(r"\s+", " ", str(subject or "")).strip().lower()
+    if not text:
+        return False
+    norm_kind = str(bridge_kind or "").strip().lower()
+    if norm_kind in ("bug_report", "question"):
+        return "graceful server restart requested" in text
+    if norm_kind == "fyi":
+        return bool(_PULSE_FYI_SUBJ_RE.search(text) or _PULSE_CLOCK_NOTICE_RE.search(text))
+    return bool(_PULSE_CLOCK_NOTICE_RE.search(text))
+
+
+def fyi_explicitly_requests_work(subject: str, body: str = "") -> bool:
+    """True when a non-Pulse ``kind == 'fyi'`` memo explicitly requests work."""
+    blob = f"{subject or ''}\n{body or ''}"
+    return bool(_FYI_EXPLICIT_WORK_RE.search(blob))
+
+
+def is_non_actionable_bridge_fyi(kind: str, subject: str, body: str = "") -> bool:
+    """True for informational/cheer ``kind == 'fyi'`` memos that do not request work."""
+    norm_kind = str(kind or "").strip().lower()
+    if norm_kind != "fyi":
+        return False
+    if is_pulse_notice_subject(subject, bridge_kind="fyi"):
+        return True
+    return not fyi_explicitly_requests_work(subject, body)
+
+
+def is_noise_bridge_subject(subject: str, *, bridge_kind: str = "") -> bool:
+    """Canonical Day-0 + Pulse operational noise subject check."""
+    text = re.sub(r"\s+", " ", str(subject or "")).strip().lower()
+    if not text:
+        return True
+    if is_pulse_notice_subject(text, bridge_kind=bridge_kind):
+        return True
+    if any(text.startswith(prefix) for prefix in BRIDGE_IGNORE_SUBJ_PREFIXES):
+        return True
+    return any(token in text for token in BRIDGE_IGNORE_SUBJ_CONTAINS)
+
+
+def is_excluded_bridge_message(kind: str, subject: str, body: str = "") -> bool:
+    """True when a Bridge memo should never be auto-recovered into a drop or Bead."""
+    norm_kind = str(kind or "").strip().lower()
+    if is_noise_bridge_subject(subject, bridge_kind=norm_kind):
+        return True
+    if norm_kind in BRIDGE_WORK_KINDS:
+        return False
+    if norm_kind == "fyi":
+        return is_non_actionable_bridge_fyi(norm_kind, subject, body)
+    return True
+
+
 def capture_bridge_message(record: dict[str, Any], *, path: Any = None) -> dict[str, Any] | None:
-    """Record an un-beaded Bridge memo/dispatch; return ``None`` if already beaded."""
+    """Record an un-beaded Bridge memo/dispatch; return ``None`` if already beaded or excluded."""
     if not isinstance(record, dict):
         return None
     bridge_id = str(record.get("id") or "").strip()
@@ -1218,8 +1321,14 @@ def capture_bridge_message(record: dict[str, Any], *, path: Any = None) -> dict[
     _, explicit_beads = _normalize_bead_ids("", record.get("bead_ids"))
     ref_beads = extract_bead_ids(record.get("refs") or [])
     subject = str(record.get("subject") or "").strip()
+    body = str(record.get("body") or "").strip()
+    bridge_kind = str(record.get("kind") or "").strip().lower()
     subj_beads = extract_bead_ids(subject)
     if explicit_beads or ref_beads or subj_beads:
+        return None
+    if is_pulse_notice_subject(subject, bridge_kind=bridge_kind):
+        return None
+    if bridge_kind and is_non_actionable_bridge_fyi(bridge_kind, subject, body):
         return None
 
     mode = str(record.get("mode") or "inbox").strip().lower()
@@ -1229,11 +1338,13 @@ def capture_bridge_message(record: dict[str, Any], *, path: Any = None) -> dict[
         meta["from_project_name"] = str(record.get("from_project_name")).strip()
     if record.get("from_alpha_handle"):
         meta["from_alpha_handle"] = str(record.get("from_alpha_handle")).strip()
+    if bridge_kind:
+        meta["bridge_kind"] = bridge_kind
 
     return record_commitment(
         title=subject or "Bridge memo",
         kind=kind,
-        summary=str(record.get("body") or "").strip(),
+        summary=body,
         project_id=str(record.get("to_project_id") or "").strip(),
         thread_id=str(record.get("to_thread_id") or "").strip(),
         source_id=bridge_id,

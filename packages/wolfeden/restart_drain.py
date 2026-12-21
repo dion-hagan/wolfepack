@@ -345,7 +345,18 @@ def collect_active_runs_snapshot(
         aliases = [str(a).strip() for a in (s.get("alias_ids") or ()) if a]
         if sid in excluded or any(a in excluded for a in aliases):
             continue
-        if str(s.get("status") or "").strip().lower() != "running":
+        active_check = getattr(srv, "_is_session_active_for_restart", None)
+        if callable(active_check):
+            try:
+                try:
+                    is_active = bool(active_check(s, fast_only=use_cache))
+                except TypeError:
+                    is_active = bool(active_check(s))
+            except Exception:
+                is_active = False
+            if not is_active:
+                continue
+        elif str(s.get("status") or "").strip().lower() != "running":
             try:
                 try:
                     busy = srv._is_session_busy(sid, s, fast_only=use_cache)

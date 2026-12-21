@@ -4516,8 +4516,190 @@ def _get_bg_tasks():
         return _BG_TASKS
 
 
+_RESTART_STALE_SESSION_SECONDS = 300.0
+_RESTART_TERMINAL_PREVIEW_KINDS = frozenset({"done", "idle"})
+
+
+def _session_last_activity_ts(session_meta, events_path=None):
+    """Most recent known activity epoch for a session (meta timestamps + events mtime)."""
+    best = None
+    if isinstance(session_meta, dict):
+        for key in ("updated_at", "turn_started_at", "started_at"):
+            dt = _parse_ts(session_meta.get(key))
+            if dt is not None:
+                ts = dt.timestamp()
+                if best is None or ts > best:
+                    best = ts
+    if events_path is not None:
+        try:
+            ev_mtime = events_path.stat().st_mtime
+            if best is None or ev_mtime > best:
+                best = ev_mtime
+        except OSError:
+            pass
+    return best
+
+
+def _is_preview_terminal_for_live_pid(session_meta, *, raw_meta=None, events_path=None, ref_now=None):
+    """True when a ``done``/``idle`` preview proves a lingering cold process is already finished.
+
+    A freshly started turn on a cold worker that still carries an older ``done``
+    preview from a prior turn (``turn_started_at > status_preview_updated_at`` and
+    recent activity within ``_RESTART_STALE_SESSION_SECONDS``) keeps blocking drain.
+    """
+    preview_kind = str((session_meta or {}).get("status_preview_kind") or "").strip().lower()
+    if preview_kind not in _RESTART_TERMINAL_PREVIEW_KINDS:
+        return False
+    now_val = time.time() if ref_now is None else float(ref_now)
+    prev_dt = _parse_ts((session_meta or {}).get("status_preview_updated_at"))
+    turn_src = raw_meta if isinstance(raw_meta, dict) and raw_meta.get("turn_started_at") else session_meta
+    turn_dt = _parse_ts((turn_src or {}).get("turn_started_at"))
+    # Agent explicitly set done/idle during or after the current turn started.
+    if prev_dt is not None and turn_dt is not None and prev_dt >= turn_dt:
+        return True
+    last_act = _session_last_activity_ts(raw_meta or session_meta, events_path=events_path)
+    if last_act is not None and (now_val - last_act) > _RESTART_STALE_SESSION_SECONDS:
+        return True
+    # No timestamps to prove a newer turn started after the terminal preview -> treat done.
+    if prev_dt is None or turn_dt is None:
+        return True
+    return False
+
+
+def _is_session_active_for_restart(session_meta, *, fast_only=False, now_ts=None):
+    """True only when ``session_meta`` has an active live execution for restart/drain.
+
+    Excludes cold/stale/completed sessions (external read-only ``antigravity:*`` IDE
+    transcripts, idle warm workers, archived/rotated threads, completed sessions, and
+    ``is_warm=False`` sessions with no live process or terminal ``done``/``idle``
+    preview / stale activity) while preserving genuinely active warm turns, in-flight
+    provider runs, and live headless ``howl``/harness or Claude child executions
+    (including long quiet turns with a live PID).
+    """
+    if not isinstance(session_meta, dict):
+        return False
+    sid = str(session_meta.get("id") or "").strip()
+    if not sid:
+        return False
+
+    # 1. Authoritative in-process live registries always reflect an in-flight turn.
+    _owner_sids = getattr(_DISPATCH_TLS, "sids", None)
+    if sid in _DISPATCHING_SESSIONS and not (_owner_sids and sid in _owner_sids):
+        return True
+    warm_info = None
+    try:
+        warm_info = _WARM_POOL.info(sid)
+    except Exception:
+        warm_info = None
+    if warm_info is not None:
+        return bool(warm_info.get("busy"))
+    with _PARENT_WAKE_LOCK:
+        if sid in _ACTIVE_PROVIDER_RUNS:
+            return True
+
+    # 2. Archived, rotated, or already-finished sessions never block restart.
+    if bool(session_meta.get("archived")) or str(session_meta.get("rotated_to") or "").strip():
+        return False
+    if _harness_has_finished_at(session_meta) or _harness_has_exit_code(session_meta):
+        return False
+
+    source = str(session_meta.get("source") or "").strip().lower()
+    status = str(session_meta.get("status") or "").strip().lower()
+    preview_kind = str(session_meta.get("status_preview_kind") or "").strip().lower()
+    is_warm_explicit_false = (session_meta.get("is_warm") is False)
+    ref_now = time.time() if now_ts is None else float(now_ts)
+
+    # 3. External read-only Antigravity IDE transcripts are not owned by WolfeDen.
+    if source == "antigravity" or sid.startswith("antigravity:"):
+        return False
+
+    # 4. Non-running sessions only count if a live Claude CLI process is attached.
+    if status != "running":
+        if sid.startswith("claude:"):
+            try:
+                return bool(_claude_active_pid(sid))
+            except Exception:
+                return False
+        return False
+
+    # 5. Harness sessions: verify live process / meta first so a live worker starting
+    #    a new turn isn't overridden by a stale prior-turn "done" preview (M2/M3).
+    if sid.startswith("harness:"):
+        if is_warm_explicit_false:
+            rid = sid.split(":", 1)[1]
+            meta_path = None
+            events_path = None
+            try:
+                meta_path, events_path = _find_harness_files(rid)
+            except Exception:
+                meta_path, events_path = None, None
+            if meta_path is not None and meta_path.is_file():
+                try:
+                    raw = json.loads(meta_path.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    raw = {}
+                if isinstance(raw, dict):
+                    rec_status = _reconcile_harness_status(
+                        raw, events_path, canonical_id=sid, warm_info=None, now_ts=ref_now
+                    )
+                    if str(rec_status or "").strip().lower() != "running":
+                        return False
+                    # Verified live PID: trust long quiet turns unless preview proves
+                    # this turn already completed or lingered stale with done/idle.
+                    if _is_preview_terminal_for_live_pid(
+                        session_meta, raw_meta=raw, events_path=events_path, ref_now=ref_now
+                    ):
+                        return False
+                    return True
+            if session_meta.get("pid") is not None:
+                if not _pid_alive(session_meta.get("pid")):
+                    return False
+                if _is_preview_terminal_for_live_pid(session_meta, ref_now=ref_now):
+                    return False
+                return True
+            # Cold (is_warm=False) harness session with no meta file and no live PID:
+            # terminal preview excludes immediately; otherwise allow only spawn grace.
+            if preview_kind in _RESTART_TERMINAL_PREVIEW_KINDS:
+                return False
+            last_act = _session_last_activity_ts(session_meta)
+            if last_act is None:
+                return False
+            return (ref_now - last_act) <= RUNNING_RECENT_SECONDS
+        # Minimal synthetic session dict (e.g., unit-test mocks omitting is_warm):
+        if preview_kind in _RESTART_TERMINAL_PREVIEW_KINDS:
+            return False
+        if session_meta.get("pid") is not None and not _pid_alive(session_meta.get("pid")):
+            return False
+        return True
+
+    # 6. Native Claude CLI sessions: require live PID or very recent activity when cold.
+    if sid.startswith("claude:"):
+        try:
+            if _claude_active_pid(sid):
+                return not _is_preview_terminal_for_live_pid(session_meta, ref_now=ref_now)
+        except Exception:
+            pass
+        if preview_kind in _RESTART_TERMINAL_PREVIEW_KINDS:
+            return False
+        if is_warm_explicit_false:
+            last_act = _session_last_activity_ts(session_meta)
+            if last_act is None:
+                return False
+            return (ref_now - last_act) <= RUNNING_RECENT_SECONDS
+        return True
+
+    # 7. Unknown session source: reject terminal previews and cold stale sessions.
+    if preview_kind in _RESTART_TERMINAL_PREVIEW_KINDS:
+        return False
+    if is_warm_explicit_false:
+        last_act = _session_last_activity_ts(session_meta)
+        if last_act is None or (ref_now - last_act) > _RESTART_STALE_SESSION_SECONDS:
+            return False
+    return True
+
+
 def _collect_active_restart_runs():
-    """Ids of sessions still running plus active oneshot bg tasks (restart guard)."""
+    """Ids of sessions with live executions plus active oneshot bg tasks (restart guard)."""
     ids = []
     seen = set()
 
@@ -4538,10 +4720,10 @@ def _collect_active_restart_runs():
         if not sid:
             continue
         try:
-            busy = _is_session_busy(sid, s)
+            active = _is_session_active_for_restart(s, fast_only=False)
         except Exception:
-            busy = False
-        if str(s.get("status") or "").strip().lower() == "running" or busy:
+            active = False
+        if active:
             _add(sid)
     try:
         for tid in _get_bg_tasks().active_oneshot_ids():
